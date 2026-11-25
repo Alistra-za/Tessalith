@@ -14,8 +14,9 @@ use crate::pgp::prefix::{
 };
 use crate::pgp::schema::{grass_ignores, spec, Group, KeyKind, KeySpec, NumRange, KEYS};
 use crate::pgp::settings::{
-    blocked_by, feature_key, feature_on, number_default, rgb_default, rgb_of, sub_edits, sub_mode,
-    subsurface_group_open, Feature, Settings, SubMode, FEATURE_KEYS, FOLIAGE_KEY, RGB_MAX,
+    blocked_by, feature_key, feature_on, number_default, rgb_default, rgb_of, start_number,
+    start_rgb, sub_edits, sub_mode, subsurface_group_open, Feature, Settings, SubMode,
+    FEATURE_KEYS, FOLIAGE_KEY, RGB_MAX,
 };
 use crate::pgp::writer::FIXED_NUMBERS;
 use eframe::egui;
@@ -765,7 +766,11 @@ pub(crate) fn control(
             });
             let unset_unknown = value.is_none() && default.is_none();
             let stored = value.as_ref().and_then(Value::as_f64);
-            let mut x = stored.or(default).unwrap_or(0.0);
+            // Note LU4: an unset box drags from where the key does something (LU1), not from 0.
+            let mut x = stored
+                .or(default)
+                .or_else(|| start_number(k.key))
+                .unwrap_or(0.0);
             let (lo, hi) = range.bounds();
             // The parser is the only place a typed number is seen before DragValue clamps it.
             let typed_outside = std::cell::Cell::new(false);
@@ -792,6 +797,7 @@ pub(crate) fn control(
                     let r = super::name_input(ui.add(drag), k.label);
                     let r = match stored.and_then(|s| k.drag.stored_hover(s)) {
                         Some(t) => r.on_hover_text(t),
+                        None if unset_unknown => r.on_hover_text(UNSET_HOVER),
                         None => r,
                     };
                     let stored_outside = stored.is_some_and(|s| range.clamp(s) != s);
@@ -840,6 +846,20 @@ pub(crate) fn control(
             }
             return Some(r);
         }
+        // Note LU4: an unset colour with no default of its own is the mesh's colour to PGPatcher, not black: say so,
+        // and offer Set (white, LU1) in place of a black swatch.
+        KeyKind::Rgb | KeyKind::Rgba if value.is_none() && rgb_default(k.key).is_none() => {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(UNSET_COLOUR).weak())
+                    .on_hover_text(UNSET_HOVER);
+                let r = ui
+                    .small_button("Set")
+                    .on_hover_text("Write a colour, starting from white");
+                if super::name_input(r, &format!("Set {}", k.label)).clicked() {
+                    edits.push((key, Some(json!(start_rgb(k.key)))));
+                }
+            });
+        }
         KeyKind::Rgb | KeyKind::Rgba => {
             // AG133: a float per channel, 0..=RGB_MAX; an old 0-255 colour reads as value/255.
             let mut rgb = value
@@ -880,6 +900,11 @@ pub(crate) fn control(
     }
     None
 }
+
+/// Note LU4: what an unset colour row reads, and the hover of every unset value with no default.
+pub const UNSET_COLOUR: &str = "not set: the mesh's own colour";
+pub const UNSET_HOVER: &str =
+    "Not set: the JSON leaves this key out, so PGPatcher keeps the value the mesh already has.";
 
 /// egui's own number parsing (whitespace ignored, U+2212 read as a minus), so the box accepts what it always did.
 fn parse_number(s: &str) -> Option<f64> {

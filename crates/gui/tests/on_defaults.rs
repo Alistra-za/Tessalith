@@ -415,6 +415,50 @@ fn an_emissive_turned_on_by_a_g_member_writes_no_colour_until_clicked() {
     assert_eq!(e["emissive_scale"], json!(1.0));
 }
 
+/// LU4: an unset colour reads as the mesh's own, not as a black swatch, and Set writes white; an unset number drags
+/// from its start value, not from 0.
+#[test]
+fn an_unset_colour_says_it_is_the_meshs_own_and_set_writes_white() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = panel(model(d.path(), &[("multilayer", json!(true))]));
+    assert_eq!(stored(h.state(), "coat_color"), None);
+    h.get_by_label(pgp_fields::UNSET_COLOUR);
+    assert!(
+        h.query_by_label("Coat colour colour").is_none(),
+        "no swatch while unset"
+    );
+    assert_eq!(
+        written(h.state()).get("coat_color"),
+        None,
+        "unset is left out"
+    );
+    h.get_by_role_and_label(Role::Button, "Set Coat colour")
+        .click();
+    h.step();
+    assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
+    h.run();
+    assert_eq!(
+        stored(h.state(), "coat_color"),
+        Some(json!([1.0, 1.0, 1.0]))
+    );
+    assert_eq!(written(h.state())["coat_color"], json!([1.0, 1.0, 1.0]));
+    h.get_by_label("Coat colour colour");
+
+    // Coat strength is unset: its box reads "not set" and a key press moves it up from 1, not from 0.
+    let n = h.get_by_role_and_label(Role::SpinButton, "Coat strength");
+    assert_eq!(n.value().as_deref(), Some("not set"));
+    n.focus();
+    h.run();
+    h.key_press(egui::Key::ArrowDown);
+    h.step();
+    assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
+    h.run();
+    let x = stored(h.state(), "coat_strength")
+        .and_then(|v| v.as_f64())
+        .unwrap();
+    assert!(x > 0.9 && x < 1.0, "started from 1: {x}");
+}
+
 /// The CS PBR card's texture-set ticks for subsurface and fuzz start visible; the subsurface values reach the
 /// PGPatcher entry through the block (design §5.1).
 #[test]
