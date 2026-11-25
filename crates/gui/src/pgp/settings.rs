@@ -104,11 +104,19 @@ pub fn enable_fills(
             if taken || !dead(own.get(key)) {
                 continue;
             }
-            let v = match start_number(key) {
-                Some(x) => serde_json::json!(x),
-                None => serde_json::json!(start_rgb(key)),
+            // By the key's schema kind, so a number with no start value is left alone, never given a colour.
+            let v = match super::schema::spec(key).map(|s| s.kind) {
+                Some(super::schema::KeyKind::Number(_)) => {
+                    start_number(key).map(|x| serde_json::json!(x))
+                }
+                Some(super::schema::KeyKind::Rgb | super::schema::KeyKind::Rgba) => {
+                    Some(serde_json::json!(start_rgb(key)))
+                }
+                _ => None,
             };
-            out.push((key.to_string(), Some(v)));
+            if let Some(v) = v {
+                out.push((key.to_string(), Some(v)));
+            }
         }
     }
     out

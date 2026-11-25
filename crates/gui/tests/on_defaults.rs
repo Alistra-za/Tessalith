@@ -14,6 +14,8 @@ use serde_json::{json, Value};
 use support::*;
 
 const SET: &str = "landscape/rock01";
+/// Settings written literally before a test acts.
+type Edits<'a> = &'a [(&'a str, Value)];
 
 fn model(dir: &std::path::Path, edits: &[(&str, Value)]) -> AppModel {
     let mut m = pbr_opened(dir);
@@ -219,21 +221,139 @@ fn the_json_editor_plus_menu_brings_the_same_values() {
     assert_eq!(written(m)["emissive_color"], json!([1.0, 1.0, 1.0, 1.0]));
     assert_eq!(written(m)["emissive_scale"], json!(1.0));
 
-    // A number added on its own starts where it does something, not at 0.
-    for (label, key, start) in [
-        ("Subsurface opacity", "subsurface_opacity", 1.0),
-        ("UV scale", "uv_scale", 1.0),
-    ] {
+    // Adding either Subsurface switch fills its colour and opacity.
+    for label in ["Subsurface", "Foliage subsurface"] {
         let d = tempfile::tempdir().unwrap();
-        let mut h = editor(d.path(), &[("subsurface", json!(true))]);
-        h.get_by_label("+ key").click();
-        h.run();
-        h.get_by_role_and_label(Role::Button, label).click();
-        h.step();
-        assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
-        h.run();
-        assert_eq!(stored(h.state(), key), Some(json!(start)), "{key}");
+        let mut h = editor(d.path(), &[]);
+        add_key(&mut h, label);
+        let e = written(h.state());
+        assert_eq!(e["subsurface_color"], json!([1.0, 1.0, 1.0]), "{label}");
+        assert_eq!(e["subsurface_opacity"], json!(1.0), "{label}");
     }
+
+    // A number added on its own starts where it does something, not at 0. Each key's feature is switched on first
+    // (literally, so nothing is filled), so the entry writes it.
+    let start = |k: &str| {
+        sdc_gui::pgp::settings::START_NUMBERS
+            .iter()
+            .find(|(n, _)| *n == k)
+            .map(|(_, x)| *x)
+            .unwrap()
+    };
+    let cases: [(&str, &str, Edits); 8] = [
+        ("Smooth angle", "smooth_angle", &[]),
+        ("Auto UV", "auto_uv", &[]),
+        ("UV scale", "uv_scale", &[]),
+        (
+            "Emissive scale",
+            "emissive_scale",
+            &[("emissive", json!(true))],
+        ),
+        (
+            "Subsurface opacity",
+            "subsurface_opacity",
+            &[("subsurface", json!(true))],
+        ),
+        (
+            "Coat specular level",
+            "coat_specular_level",
+            &[("multilayer", json!(true))],
+        ),
+        (
+            "Coat strength",
+            "coat_strength",
+            &[("multilayer", json!(true))],
+        ),
+        (
+            "Inner UV scale",
+            "inner_uv_scale",
+            &[("multilayer", json!(true))],
+        ),
+    ];
+    assert_eq!(
+        cases.len(),
+        sdc_gui::pgp::settings::START_NUMBERS.len(),
+        "every start value is checked"
+    );
+    for (label, key, on) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = editor(d.path(), on);
+        add_key(&mut h, label);
+        assert_eq!(stored(h.state(), key), Some(json!(start(key))), "{key}");
+        assert_eq!(written(h.state())[key], json!(start(key)), "{key} written");
+    }
+    assert_eq!(start("smooth_angle"), 75.0);
+    assert_eq!(start("coat_specular_level"), 0.04);
+}
+
+/// The JSON editor's pill of a switch stored off: ticking it fills, as the card does.
+#[test]
+fn the_json_editor_pill_brings_the_same_values() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = editor(d.path(), &[("emissive", json!(false))]);
+    tick(&mut h, "Emissive");
+    let e = written(h.state());
+    assert_eq!(e["emissive"], json!(true));
+    assert_eq!(e["emissive_color"], json!([1.0, 1.0, 1.0, 1.0]));
+    assert_eq!(e["emissive_scale"], json!(1.0));
+}
+
+/// Which stored values count as unset or dead (LU2); anything else stays.
+#[test]
+fn only_an_unset_null_or_zero_companion_is_filled() {
+    use sdc_gui::pgp::settings::{enable_fills, Settings};
+    let on = [("emissive".to_string(), Some(json!(true)))];
+    let fills = |colour: Value, scale: Value| {
+        let mut own = Settings::new();
+        own.insert("emissive_color".into(), colour);
+        own.insert("emissive_scale".into(), scale);
+        enable_fills(&on, &own)
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect::<Vec<_>>()
+    };
+    let both = vec!["emissive_color".to_string(), "emissive_scale".to_string()];
+    assert_eq!(fills(Value::Null, Value::Null), both, "null");
+    assert_eq!(
+        fills(json!([0, 0, 0]), json!(0)),
+        both,
+        "a legacy 0-255 black and an integer 0"
+    );
+    assert_eq!(
+        fills(json!([0.0, 0.0, 0.0, 0.0]), json!(0.0)),
+        both,
+        "four zero channels"
+    );
+    assert!(
+        fills(json!([0.0, 0.0, 0.1]), json!(0.5)).is_empty(),
+        "set values"
+    );
+    assert!(
+        fills(json!("red"), json!("x")).is_empty(),
+        "an invalid value is the user's"
+    );
+    // No switch turned on, or the switch turned off: nothing.
+    assert!(enable_fills(&[("emissive".into(), Some(json!(false)))], &Settings::new()).is_empty());
+    assert!(enable_fills(&[("parallax".into(), Some(json!(true)))], &Settings::new()).is_empty());
+    // A companion the same edits set is not filled over.
+    let mine = [
+        ("emissive".to_string(), Some(json!(true))),
+        ("emissive_scale".to_string(), Some(json!(2.0))),
+    ];
+    let got = enable_fills(&mine, &Settings::new());
+    assert_eq!(
+        got,
+        vec![("emissive_color".to_string(), Some(json!([1.0, 1.0, 1.0])))]
+    );
+}
+
+fn add_key(h: &mut Harness<'static, AppModel>, label: &str) {
+    h.get_by_label("+ key").click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, label).click();
+    h.step();
+    assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
+    h.run();
 }
 
 /// The CS PBR card's texture-set ticks for subsurface and fuzz start visible; the subsurface values reach the
