@@ -421,6 +421,27 @@ fn an_emissive_turned_on_by_a_g_member_writes_the_defaults_unless_the_mesh_is_as
         assert_eq!(entry(m).get(key), None, "{key} is left out");
     }
     assert_eq!(entry(h.state())["emissive"], json!(true));
+    h.get_by_label(pgp_fields::MESH_COLOUR);
+    h.get_by_label(pgp_fields::MESH_NUMBER);
+    // Emissive off and on again by hand: a stored "mesh" is the user's choice and stays.
+    tick(&mut h, "Emissive");
+    tick(&mut h, "Emissive");
+    let e = entry(h.state());
+    assert_eq!(e["emissive"], json!(true));
+    assert_eq!(e.get("emissive_color"), None);
+    assert_eq!(e.get("emissive_scale"), None);
+}
+
+/// LU6: only the emissive colour and scale read "mesh"; a text key holding that word is written as text.
+#[test]
+fn only_the_emissive_keys_read_the_mesh_marker() {
+    let d = tempfile::tempdir().unwrap();
+    let m = model(
+        d.path(),
+        &[("path_contains", json!("mesh")), ("emissive", json!(true))],
+    );
+    assert_eq!(written(&m)["path_contains"], json!("mesh"));
+    assert_eq!(written(&m)["emissive_scale"], json!(1.0));
 }
 
 /// LU6: a key that asks for the mesh's value reads "the mesh's own colour" (no swatch) and is left out of the entry;

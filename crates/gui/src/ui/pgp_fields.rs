@@ -14,7 +14,7 @@ use crate::pgp::prefix::{
 };
 use crate::pgp::schema::{grass_ignores, spec, Group, KeyKind, KeySpec, NumRange, KEYS};
 use crate::pgp::settings::{
-    blocked_by, feature_key, feature_on, is_mesh, number_default, rgb_default, rgb_of,
+    blocked_by, feature_key, feature_on, mesh_fallback, number_default, rgb_default, rgb_of,
     start_number, sub_edits, sub_mode, subsurface_group_open, Feature, Settings, SubMode,
     FEATURE_KEYS, FOLIAGE_KEY, MESH_FALLBACK_KEYS, MESH_VALUE, RGB_MAX,
 };
@@ -707,7 +707,7 @@ pub(crate) fn control(
 ) -> Option<egui::Response> {
     let key = edit_key(k.key).to_string();
     // Note LU6: a key stored as the mesh's own value says so; the row's reset brings the default back.
-    if value.as_ref().is_some_and(is_mesh) {
+    if value.as_ref().is_some_and(|v| mesh_fallback(k.key, v)) {
         let what = match k.kind {
             KeyKind::Rgb | KeyKind::Rgba => MESH_COLOUR,
             _ => MESH_NUMBER,

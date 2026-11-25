@@ -179,7 +179,7 @@ fn object(entry: &EntryInput) -> Vec<(String, Node)> {
         }
         let v = own.get(k.key).filter(|v| !v.is_null());
         // Note LU6: the mesh's own value is asked for by leaving the key out.
-        if v.is_some_and(super::settings::is_mesh) {
+        if v.is_some_and(|v| super::settings::mesh_fallback(k.key, v)) {
             continue;
         }
         let node = match k.kind {

@@ -51,6 +51,12 @@ pub fn is_mesh(v: &Value) -> bool {
     v.as_str() == Some(MESH_VALUE)
 }
 
+/// Note LU6: key `key` stores `MESH_VALUE` and is one that offers it. Every reader goes through this, so a text key
+/// whose value happens to be "mesh" stays a text value.
+pub fn mesh_fallback(key: &str, v: &Value) -> bool {
+    MESH_FALLBACK_KEYS.contains(&key) && is_mesh(v)
+}
+
 /// The value an unset number key of an enabled feature starts from (the card shows it, the writer writes it).
 pub fn number_default(key: &str) -> Option<f64> {
     GLINT_DEFAULTS
@@ -73,8 +79,7 @@ pub fn rgb_default(key: &str) -> Option<[f64; 3]> {
 }
 
 /// Note LU1: the value a number key with no default (`number_default`) starts from when it is first set (the JSON
-/// editor's + menu) and a switched-on feature's companion fills (`enable_fills`), where 0 would make the key do
-/// nothing. In the owner's 1394 mod JSONs `smooth_angle` 75 is the most common. `uv_scale` and `inner_uv_scale`
+/// editor's + menu, through `start_number`), where 0 would make the key do nothing. In the owner's 1394 mod JSONs `smooth_angle` 75 is the most common. `uv_scale` and `inner_uv_scale`
 /// multiply the UVs and `auto_uv` divides by its value, so 1 is neutral.
 pub const START_NUMBERS: [(&str, f64); 4] = [
     ("smooth_angle", 75.0),
