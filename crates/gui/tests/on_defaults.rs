@@ -607,6 +607,65 @@ fn the_texture_set_file_mirrors_the_pgpatcher_entry() {
     assert_eq!(f["glintParameters"], json!({"enabled": true}));
 }
 
+/// LU7 (review): glint turned on in the JSON settings with no glint key in the block turns the file's glint on too; a
+/// block value of the wrong type stays out and reported, never replaced by the entry's; the card's unset mapped rows
+/// name the entry's value while the entry is written, and CS's default alone once it is not.
+#[test]
+fn the_texture_set_mirror_turns_glint_on_and_keeps_a_wrong_type_value_out() {
+    use sdc_gui::model::cs_pbr::Statics;
+    use sdc_gui::ui::cs_pbr::ENTRY_VALUE;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = model(
+        d.path(),
+        &[("subsurface", json!(true)), ("glint_on", json!(true))],
+    );
+    m.set_shader(SET, Some(engine::shader::Shader::Pbr));
+    m.add_cs_block(SET, Kind::Txst);
+    m.set_cs_edids(SET, Kind::Txst, &["RockTXST".to_string()]);
+    m.set_cs_value(SET, Kind::Txst, "subsurfaceOpacity", Some(json!("half")));
+    m.set_cs_statics(SET, Statics::Always);
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let p = sdc_gui::model::cs_pbr_export::prepare(&m).unwrap();
+    let (_, text) = p
+        .files
+        .iter()
+        .find(|(path, _)| path.ends_with("RockTXST.json"))
+        .expect("the texture-set file");
+    let f: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(f["glintParameters"]["enabled"], json!(true), "{text}");
+    assert_eq!(f["glintParameters"]["logMicrofacetDensity"], json!(10.0));
+    assert_eq!(f["subsurfaceColor"], json!([1.0, 1.0, 1.0]));
+    assert_eq!(f.get("subsurfaceOpacity"), None, "{text}");
+    assert!(
+        p.notes
+            .iter()
+            .any(|n| n.contains("subsurfaceOpacity has the wrong type")),
+        "{:?}",
+        p.notes
+    );
+
+    let mut h = harness(m, |ui, m| {
+        let v = sdc_gui::model::sets::set_views(m)
+            .into_iter()
+            .find(|v| v.id == SET)
+            .unwrap();
+        sdc_gui::ui::cs_pbr::section(ui, m, &v);
+    });
+    h.get_by_label(sdc_gui::ui::cs_pbr::SECTION).click();
+    h.run();
+    assert!(h
+        .query_by_label_contains(&format!("{ENTRY_VALUE}CS default: 0, 0, 0"))
+        .is_some());
+    h.state_mut().set_cs_statics(SET, Statics::Never);
+    assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
+    h.run();
+    assert!(h.query_by_label_contains(ENTRY_VALUE).is_none());
+    assert!(h
+        .query_all_by_label_contains("CS default: 0, 0, 0")
+        .next()
+        .is_some());
+}
+
 /// The CS PBR card's texture-set ticks for subsurface and fuzz start visible; the subsurface values reach the
 /// PGPatcher entry through the block (design §5.1).
 #[test]

@@ -10,7 +10,9 @@ use crate::model::cs_pbr::{
     StaticsStatus, GLINT_FIELDS, LANDSCAPE_UNREAD, NOT_CHECKED, NO_TXST_USES, PGP_BOX,
     PGP_BOX_UNAVAILABLE,
 };
-use crate::model::cs_pbr::{field_note, mato_synced, tick_value, SHARED_FIELDS, SINGLE_PASS};
+use crate::model::cs_pbr::{
+    field_note, mato_synced, tick_value, PGP_MAP, SHARED_FIELDS, SINGLE_PASS,
+};
 use crate::model::cs_pbr_export::{refusals, MATO_SPECULAR};
 use crate::model::sets::{is_json_set, is_pbr_landscape, SetView};
 use crate::model::AppModel;
@@ -61,6 +63,8 @@ pub const SHARED: &str = "Shared (texture set, material object and PGPatcher JSO
 fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, card: bool) {
     let mut acts = vec![];
     let m: &AppModel = model;
+    // Note LU7: the texture set's unset mapped fields take the PGPatcher entry's values while the entry is written.
+    let linked = m.pgp_written(v);
     // Layout v2 A3 (A12): the records panel counts its blocks in the header; the card has no header value.
     let n = [Kind::Txst, Kind::Mato]
         .into_iter()
@@ -80,7 +84,7 @@ fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, card: bool) {
                 acts.push(Act::Refresh);
             }
             if card {
-                shared(ui, v, &mut acts);
+                shared(ui, v, linked, &mut acts);
             }
             for kind in [Kind::Txst, Kind::Mato] {
                 ui.separator();
@@ -123,7 +127,7 @@ fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, card: bool) {
 }
 
 /// Note BM16: the shared fields, shown with the texture set's value and written to every block that follows it.
-fn shared(ui: &mut egui::Ui, v: &SetView, acts: &mut Vec<Act>) {
+fn shared(ui: &mut egui::Ui, v: &SetView, linked: bool, acts: &mut Vec<Act>) {
     ui.separator();
     ui.strong(SHARED);
     let default = CsBlock::default();
@@ -133,7 +137,7 @@ fn shared(ui: &mut egui::Ui, v: &SetView, acts: &mut Vec<Act>) {
         .iter()
         .filter(|f| SHARED_FIELDS.contains(&f.name))
     {
-        field_row(ui, Kind::Txst, f, b.values.get(f.name), &mut own);
+        field_row(ui, Kind::Txst, f, b.values.get(f.name), linked, &mut own);
     }
     acts.extend(own.into_iter().map(|a| match a {
         Act::Value(_, k, x) => Act::Shared(k, x),
@@ -160,7 +164,7 @@ fn mato_shared(ui: &mut egui::Ui, v: &SetView, b: &CsBlock, acts: &mut Vec<Act>)
                 }
             });
         } else {
-            field_row(ui, Kind::Mato, f, b.values.get(f.name), acts);
+            field_row(ui, Kind::Mato, f, b.values.get(f.name), false, acts);
             if ui
                 .small_button(format!("Sync {}", field_label(f.name)))
                 .on_hover_text("Use the shared value again")
@@ -211,6 +215,7 @@ fn block(
         pgp_box(ui, m, v, b, acts);
     }
     let pgp = landscape && m.pgp_written(v);
+    let linked = kind == Kind::Txst && m.pgp_written(v);
     let mut hidden = 0;
     for f in fields(kind) {
         // Note BM16: in the card the shared fields are edited in the Shared section (and below for an unsynced block).
@@ -222,7 +227,7 @@ fn block(
             hidden += 1;
             continue;
         }
-        field_row(ui, kind, f, b.values.get(f.name), acts);
+        field_row(ui, kind, f, b.values.get(f.name), linked, acts);
     }
     if card && kind == Kind::Mato {
         mato_shared(ui, v, b, acts);
@@ -241,6 +246,9 @@ fn block(
         statics(ui, m, v, b, acts);
     }
 }
+
+/// Note LU7: the start of an unset mapped texture-set field's text while the PGPatcher entry is written.
+pub const ENTRY_VALUE: &str = "PGPatcher entry's value, else ";
 
 fn default_text(kind: Kind, f: &Field) -> String {
     match f.kind {
@@ -265,7 +273,16 @@ fn drag(ui: &mut egui::Ui, x: &mut f64, f: &Field) -> egui::Response {
     )
 }
 
-fn field_row(ui: &mut egui::Ui, kind: Kind, f: &Field, cur: Option<&Json>, acts: &mut Vec<Act>) {
+/// `linked`: a texture-set field whose block's PGPatcher entry is written, so an unset mapped field is exported as the
+/// entry writes it (Note LU7).
+fn field_row(
+    ui: &mut egui::Ui,
+    kind: Kind,
+    f: &Field,
+    cur: Option<&Json>,
+    linked: bool,
+    acts: &mut Vec<Act>,
+) {
     ui.horizontal_wrapped(|ui| {
         let mut on = cur.is_some();
         if ui
@@ -279,7 +296,14 @@ fn field_row(ui: &mut egui::Ui, kind: Kind, f: &Field, cur: Option<&Json>, acts:
             acts.push(Act::Value(kind, f.name.into(), on.then(|| tick_value(f))));
         }
         let Some(cur) = cur else {
-            ui.weak(default_text(kind, f));
+            let mapped = PGP_MAP
+                .iter()
+                .any(|(cs, _)| cs.split('.').next() == Some(f.name));
+            if linked && mapped {
+                ui.weak(format!("{ENTRY_VALUE}{}", default_text(kind, f)));
+            } else {
+                ui.weak(default_text(kind, f));
+            }
             return;
         };
         match f.kind {
