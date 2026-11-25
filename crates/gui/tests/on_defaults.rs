@@ -551,6 +551,62 @@ fn unset_subsurface_and_coat_values_are_written_as_their_pbr_defaults() {
     );
 }
 
+/// LU7 (owner): the texture-set file mirrors the PGPatcher entry: a mapped key the block leaves out is written as the
+/// entry writes it (the subsurface defaults of LU5, the glint values), a key the block holds stays the block's, and a
+/// set whose entry is not written keeps its block as it is.
+#[test]
+fn the_texture_set_file_mirrors_the_pgpatcher_entry() {
+    use sdc_gui::model::cs_pbr::Statics;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = model(d.path(), &[("subsurface", json!(true))]);
+    m.set_shader(SET, Some(engine::shader::Shader::Pbr));
+    m.add_cs_block(SET, Kind::Txst);
+    m.set_cs_edids(SET, Kind::Txst, &["RockTXST".to_string()]);
+    m.set_cs_value(
+        SET,
+        Kind::Txst,
+        "glintParameters",
+        Some(json!({"enabled": true})),
+    );
+    m.set_cs_value(SET, Kind::Txst, "specularLevel", Some(json!(0.06)));
+    // No scan in a test: Always writes the entry.
+    m.set_cs_statics(SET, Statics::Always);
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let file = |m: &AppModel| -> Value {
+        let p = sdc_gui::model::cs_pbr_export::prepare(m).unwrap();
+        let (_, text) = p
+            .files
+            .iter()
+            .find(|(path, _)| path.ends_with("RockTXST.json"))
+            .expect("the texture-set file");
+        serde_json::from_str(text).unwrap()
+    };
+    let f = file(&m);
+    let e = written(&m);
+    assert_eq!(f["subsurfaceColor"], json!([1.0, 1.0, 1.0]));
+    assert_eq!(f["subsurfaceOpacity"], json!(1.0));
+    assert_eq!(
+        f["subsurfaceColor"], e["subsurface_color"],
+        "the two files agree"
+    );
+    assert_eq!(f["specularLevel"], json!(0.06), "the block's own value");
+    let g = &f["glintParameters"];
+    assert_eq!(g["enabled"], json!(true));
+    assert_eq!(
+        g["logMicrofacetDensity"],
+        e["glint"]["log_microfacet_density"]
+    );
+    assert_eq!(g["logMicrofacetDensity"], json!(10.0), "AG123, not CS's 40");
+    assert_eq!(f.get("coatColor"), None, "multilayer is off");
+
+    // No entry written: the block as it is.
+    m.set_cs_statics(SET, Statics::Never);
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let f = file(&m);
+    assert_eq!(f.get("subsurfaceColor"), None);
+    assert_eq!(f["glintParameters"], json!({"enabled": true}));
+}
+
 /// The CS PBR card's texture-set ticks for subsurface and fuzz start visible; the subsurface values reach the
 /// PGPatcher entry through the block (design §5.1).
 #[test]

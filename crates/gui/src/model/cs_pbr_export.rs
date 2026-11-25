@@ -51,10 +51,11 @@ pub fn to_text(kind: Kind, values: &Map<String, Json>) -> String {
 
 use super::cs_pbr::{valid_value, CsBlock, StaticsStatus};
 use super::history::{orphans, records_at};
-use super::pbr_export::{file_name_problem, json_entries};
+use super::pbr_export::{file_name_problem, json_entries, written_json_entries};
 use super::AppModel;
 use crate::sets_doc::SetEntry;
 use engine::config::Target;
+use engine::sets::same_id;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -142,11 +143,22 @@ pub fn prepare(m: &AppModel) -> Option<PendingCs> {
         ..Default::default()
     };
     let mut done = BTreeSet::new();
+    // Note LU7: each set's PGPatcher entry as the writer writes it, which a texture-set file mirrors. Only the entries
+    // the file holds: a set whose entry is not written (the box off, statics Never) mirrors nothing.
+    let written: Vec<(String, Json)> = written_json_entries(m)
+        .iter()
+        .map(|(v, e)| (v.id.clone(), crate::pgp::writer::entry_node(e).to_value()))
+        .collect();
     // Note HF9: only the sets in the run write their files; the others' stay as they are.
     for e in entries.iter().filter(|e| m.in_run_id(&e.id)) {
         for (kind, b) in blocks(e) {
             let mut values = b.values.clone();
             values.retain(|k, v| writable(kind, k, v));
+            if kind == Kind::Txst {
+                if let Some((_, entry)) = written.iter().find(|(id, _)| same_id(id, &e.id)) {
+                    mirror(&mut values, entry);
+                }
+            }
             let left_out = b
                 .bad
                 .iter()
@@ -194,6 +206,36 @@ pub fn prepare(m: &AppModel) -> Option<PendingCs> {
         ));
     }
     Some(p)
+}
+
+/// Note LU7 (owner): "the texture set should always mirror values unless deliberately unlinked". A mapped key the
+/// block leaves out (design §5.1: the block is the source of the keys it maps) takes the value the set's PGPatcher
+/// entry writes for it, so the two files agree: the subsurface and coat defaults of a live feature (LU5) and the glint
+/// values (AG123) where CS's own defaults differ. A key the block holds is written as the block holds it. A set whose
+/// entry is not written (the PGPatcher box off, statics Never, no scan) writes its block as it is.
+fn mirror(values: &mut Map<String, Json>, entry: &Json) {
+    for (cs, pgp) in super::cs_pbr::PGP_MAP {
+        let got = match pgp.split_once('.') {
+            Some((o, k)) => entry.get(o).and_then(|g| g.get(k)),
+            None => entry.get(pgp),
+        };
+        // `glint_on` is never in the written entry (the writer writes the `glint` object), so `enabled` stays the block's.
+        let Some(v) = got else { continue };
+        match cs.split_once('.') {
+            Some((o, k)) => {
+                if let Some(g) = values
+                    .entry(o.to_string())
+                    .or_insert_with(|| json!({}))
+                    .as_object_mut()
+                {
+                    g.entry(k.to_string()).or_insert_with(|| v.clone());
+                }
+            }
+            None => {
+                values.entry(cs.to_string()).or_insert_with(|| v.clone());
+            }
+        }
+    }
 }
 
 /// After a clean export (design §5, ruling R4): write each file unless it was edited outside sdc, then report the
