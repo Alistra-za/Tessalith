@@ -63,8 +63,6 @@ pub const SHARED: &str = "Shared (texture set, material object and PGPatcher JSO
 fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, card: bool) {
     let mut acts = vec![];
     let m: &AppModel = model;
-    // Note LU7: the texture set's unset mapped fields take the PGPatcher entry's values while the entry is written.
-    let linked = m.pgp_written(v);
     // Layout v2 A3 (A12): the records panel counts its blocks in the header; the card has no header value.
     let n = [Kind::Txst, Kind::Mato]
         .into_iter()
@@ -84,7 +82,8 @@ fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, card: bool) {
                 acts.push(Act::Refresh);
             }
             if card {
-                shared(ui, v, linked, &mut acts);
+                // Note LU7: unset mapped texture-set fields take the PGPatcher entry's values while it is written.
+                shared(ui, v, m.pgp_written(v), &mut acts);
             }
             for kind in [Kind::Txst, Kind::Mato] {
                 ui.separator();
@@ -214,8 +213,9 @@ fn block(
     if landscape {
         pgp_box(ui, m, v, b, acts);
     }
-    let pgp = landscape && m.pgp_written(v);
+    // Note LU7: one `pgp_written` per texture-set block per frame; `linked`: unset mapped fields take the entry's.
     let linked = kind == Kind::Txst && m.pgp_written(v);
+    let pgp = landscape && linked;
     let mut hidden = 0;
     for f in fields(kind) {
         // Note BM16: in the card the shared fields are edited in the Shared section (and below for an unsynced block).

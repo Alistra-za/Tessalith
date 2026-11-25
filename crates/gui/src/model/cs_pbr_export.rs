@@ -374,5 +374,17 @@ mod tests {
             values["glintParameters"],
             json!({"enabled": true, "logMicrofacetDensity": 10.0})
         );
+
+        // A glint key the block holds stays the block's.
+        let mut values = Map::new();
+        values.insert(
+            "glintParameters".into(),
+            json!({"enabled": false, "logMicrofacetDensity": 20.0}),
+        );
+        mirror(&mut values, &entry, &[]);
+        assert_eq!(
+            values["glintParameters"],
+            json!({"enabled": false, "logMicrofacetDensity": 20.0})
+        );
     }
 }
