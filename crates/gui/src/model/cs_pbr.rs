@@ -88,6 +88,25 @@ pub const MATO_FIELDS: [Field; 4] = [
     f("glintParameters", Glint, 0.0, 0.0, 0.0),
 ];
 
+/// Note LU3: the value a field's tick writes. CS's default, except four texture-set fields whose CS default (0) makes
+/// the effect do nothing: subsurface colour and opacity start at 1 (as `subsurface_color` / `subsurface_opacity` do in
+/// the TruePBR card, Note LU1), fuzz colour and weight at the TruePBR fuzz start (AG133). The glint tick writes
+/// `{"enabled": true}`, so CS's own glint defaults apply.
+pub fn tick_value(f: &Field) -> Json {
+    use serde_json::json;
+    match f.name {
+        "subsurfaceColor" => json!([1.0, 1.0, 1.0]),
+        "subsurfaceOpacity" => json!(1.0),
+        "fuzzWeight" => json!(crate::pgp::settings::FUZZ_WEIGHT_DEFAULT),
+        "fuzzColor" => json!(crate::pgp::settings::FUZZ_COLOR_DEFAULT),
+        _ => match f.kind {
+            FieldKind::Num => json!(f.default),
+            FieldKind::Rgb => json!([f.default, f.default, f.default]),
+            FieldKind::Glint => json!({"enabled": true}),
+        },
+    }
+}
+
 /// The numeric glint fields (`enabled`, a bool defaulting to false, is not listed).
 pub const GLINT_FIELDS: [Field; 4] = [
     f("screenSpaceScale", Num, 0.0, 3.0, 1.5),

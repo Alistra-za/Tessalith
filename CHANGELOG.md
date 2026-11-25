@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- TruePBR: ticking **Emissive** writes a white emissive colour and a scale of 1, and picking a **Subsurface** mode a white subsurface colour and an opacity of 1, where those are unset or zero. A switch alone left PGPatcher with the mesh's own values, often a black emissive colour, so the glow didn't show. Values you set stay; sets that are already emissive export as before. Numbers added from the JSON editor's **+ key** start at a working value instead of 0, and the CS PBR texture set's subsurface and fuzz ticks start visible.
 - 3D preview: the bundled studio HDRI is gone. **View ▾ > Background > HDRI file…** loads your own Radiance `.hdr` (2:1, 64 to 4096 pixels wide) as the background and ambient light, remembered for both 3D panels; with a solid background, shiny surfaces reflect an environment made from the scene's ambient light. An old `hdri = true` in `gui.toml` loads as a solid background.
 - 3D preview: the sun and the point light cast shadows.
 - 3D preview: **View ▾ > Background > Gradient** is black from the middle of the view up and a warm grey at the bottom, with a floor of that grey under the model that catches the sun's and the point light's shadows.

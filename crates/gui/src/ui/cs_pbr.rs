@@ -10,7 +10,7 @@ use crate::model::cs_pbr::{
     StaticsStatus, GLINT_FIELDS, LANDSCAPE_UNREAD, NOT_CHECKED, NO_TXST_USES, PGP_BOX,
     PGP_BOX_UNAVAILABLE,
 };
-use crate::model::cs_pbr::{field_note, mato_synced, SHARED_FIELDS, SINGLE_PASS};
+use crate::model::cs_pbr::{field_note, mato_synced, tick_value, SHARED_FIELDS, SINGLE_PASS};
 use crate::model::cs_pbr_export::{refusals, MATO_SPECULAR};
 use crate::model::sets::{is_json_set, is_pbr_landscape, SetView};
 use crate::model::AppModel;
@@ -242,14 +242,6 @@ fn block(
     }
 }
 
-fn default_of(f: &Field) -> Json {
-    match f.kind {
-        FieldKind::Num => json!(f.default),
-        FieldKind::Rgb => json!([f.default, f.default, f.default]),
-        FieldKind::Glint => json!({"enabled": true}),
-    }
-}
-
 fn default_text(kind: Kind, f: &Field) -> String {
     match f.kind {
         _ if kind == Kind::Mato && f.name == "specularLevel" => {
@@ -284,7 +276,7 @@ fn field_row(ui: &mut egui::Ui, kind: Kind, f: &Field, cur: Option<&Json>, acts:
             })
             .changed()
         {
-            acts.push(Act::Value(kind, f.name.into(), on.then(|| default_of(f))));
+            acts.push(Act::Value(kind, f.name.into(), on.then(|| tick_value(f))));
         }
         let Some(cur) = cur else {
             ui.weak(default_text(kind, f));

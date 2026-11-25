@@ -33,6 +33,87 @@ pub fn rgb_default(key: &str) -> Option<[f64; 3]> {
     (key == "fuzz.color").then_some(FUZZ_COLOR_DEFAULT)
 }
 
+/// Note LU1: the value a number key starts from when it is first set (the JSON editor's + menu) and a switched-on
+/// feature's companion fills (`enable_fills`), where 0 would make the key do nothing. In the owner's 1394 mod JSONs
+/// `subsurface_opacity` is 1 in 7620 of 7621 entries, `coat_strength` 1.0 in 137 of 154, `coat_specular_level` 0.04
+/// the most common, `smooth_angle` 75 the most common, and `emissive_scale` 1 the most common with emissive on.
+/// `uv_scale` and `inner_uv_scale` multiply the UVs and `auto_uv` divides by its value, so 1 is neutral.
+pub const START_NUMBERS: [(&str, f64); 8] = [
+    ("smooth_angle", 75.0),
+    ("auto_uv", 1.0),
+    ("uv_scale", 1.0),
+    ("emissive_scale", 1.0),
+    ("subsurface_opacity", 1.0),
+    ("coat_specular_level", 0.04),
+    ("coat_strength", 1.0),
+    ("inner_uv_scale", 1.0),
+];
+
+/// Note LU1: the colour a colour key starts from when it is first set. White, except the fuzz colour (AG133).
+/// `emissive_color` is [1, 1, 1, 1] in 17 of the 43 emissive-on mod entries that set it (the most common), and
+/// `subsurface_color` [1, 1, 1] in 7488 of 7574.
+pub fn start_rgb(key: &str) -> [f64; 3] {
+    rgb_default(key).unwrap_or([1.0; 3])
+}
+
+/// Note LU1: the start value of number key `key`: its default where it has one, else `START_NUMBERS`.
+pub fn start_number(key: &str) -> Option<f64> {
+    number_default(key).or_else(|| {
+        START_NUMBERS
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, x)| *x)
+    })
+}
+
+/// Note LU1: the values a switch turned on brings with it. An unset one is the mesh's own value to PGPatcher, often
+/// black on a mesh made without a glow, so the switch alone showed nothing.
+const COMPANIONS: [(&str, [&str; 2]); 3] = [
+    ("emissive", ["emissive_color", "emissive_scale"]),
+    ("subsurface", ["subsurface_color", "subsurface_opacity"]),
+    (FOLIAGE_KEY, ["subsurface_color", "subsurface_opacity"]),
+];
+
+/// A stored value that makes its feature do nothing: absent, null, a zero number or a colour whose three channels are
+/// zero. Any other value (an invalid one included) is the user's and stays.
+fn dead(v: Option<&Value>) -> bool {
+    match v {
+        None | Some(Value::Null) => true,
+        Some(Value::Number(n)) => n.as_f64() == Some(0.0),
+        Some(v @ Value::Array(_)) => rgb_of(v).is_some_and(|c| c == [0.0; 3]),
+        Some(_) => false,
+    }
+}
+
+/// Note LU1: the edits that go with `edits` when one turns a switch on: each companion key of that switch whose value
+/// in `own` (the set's settings) is dead and that `edits` does not set itself gets its start value.
+pub fn enable_fills(
+    edits: &[(String, Option<Value>)],
+    own: &Settings,
+) -> Vec<(String, Option<Value>)> {
+    let mut out: Vec<(String, Option<Value>)> = vec![];
+    for (switch, keys) in COMPANIONS {
+        if !edits
+            .iter()
+            .any(|(k, v)| k == switch && *v == Some(Value::Bool(true)))
+        {
+            continue;
+        }
+        for key in keys {
+            let taken = edits.iter().chain(&out).any(|(k, _)| k == key);
+            if taken || !dead(own.get(key)) {
+                continue;
+            }
+            let v = match start_number(key) {
+                Some(x) => serde_json::json!(x),
+                None => serde_json::json!(start_rgb(key)),
+            };
+            out.push((key.to_string(), Some(v)));
+        }
+    }
+    out
+}
+
 /// The largest a colour channel may be (AG133): above 1.0 is real (fuzz.color 1.25 in 39 mod JSONs).
 pub const RGB_MAX: f64 = 10.0;
 

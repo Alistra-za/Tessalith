@@ -334,7 +334,7 @@ pub(super) fn panel_main(ui: &mut egui::Ui, model: &mut AppModel, c: &Ctx<'_>) {
     }
     alpha_section(ui, c, &mut edits);
     matching(ui, c, &mut edits);
-    model.set_json_values(c.set, edits);
+    model.set_json_from_control(c.set, edits);
 }
 
 /// Advanced TruePBR settings: the keys most sets never need, collapsed.
@@ -371,7 +371,7 @@ pub(super) fn panel_advanced(ui: &mut egui::Ui, model: &mut AppModel, c: &Ctx<'_
             }
         },
     );
-    model.set_json_values(c.set, edits);
+    model.set_json_from_control(c.set, edits);
 }
 
 /// Subsurface keys the selector owns instead of the generic rows.
