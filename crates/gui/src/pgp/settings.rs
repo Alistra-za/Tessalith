@@ -79,8 +79,9 @@ pub fn rgb_default(key: &str) -> Option<[f64; 3]> {
 }
 
 /// Note LU1: the value a number key with no default (`number_default`) starts from when it is first set (the JSON
-/// editor's + menu, through `start_number`), where 0 would make the key do nothing. In the owner's 1394 mod JSONs `smooth_angle` 75 is the most common. `uv_scale` and `inner_uv_scale`
-/// multiply the UVs and `auto_uv` divides by its value, so 1 is neutral.
+/// editor's + menu, through `start_number`), where 0 would make the key do nothing. In the owner's 1394 mod JSONs
+/// `smooth_angle` 75 is the most common. `uv_scale` and `inner_uv_scale` multiply the UVs and `auto_uv` divides by
+/// its value, so 1 is neutral.
 pub const START_NUMBERS: [(&str, f64); 4] = [
     ("smooth_angle", 75.0),
     ("auto_uv", 1.0),
