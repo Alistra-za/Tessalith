@@ -14,9 +14,9 @@ use crate::pgp::prefix::{
 };
 use crate::pgp::schema::{grass_ignores, spec, Group, KeyKind, KeySpec, NumRange, KEYS};
 use crate::pgp::settings::{
-    blocked_by, feature_key, feature_on, number_default, rgb_default, rgb_of, start_number,
-    start_rgb, sub_edits, sub_mode, subsurface_group_open, Feature, Settings, SubMode,
-    FEATURE_KEYS, FOLIAGE_KEY, RGB_MAX,
+    blocked_by, feature_key, feature_on, is_mesh, number_default, rgb_default, rgb_of,
+    start_number, sub_edits, sub_mode, subsurface_group_open, Feature, Settings, SubMode,
+    FEATURE_KEYS, FOLIAGE_KEY, MESH_FALLBACK_KEYS, MESH_VALUE, RGB_MAX,
 };
 use crate::pgp::writer::FIXED_NUMBERS;
 use eframe::egui;
@@ -706,6 +706,16 @@ pub(crate) fn control(
     edits: &mut Vec<(String, Option<Value>)>,
 ) -> Option<egui::Response> {
     let key = edit_key(k.key).to_string();
+    // Note LU6: a key stored as the mesh's own value says so; the row's reset brings the default back.
+    if value.as_ref().is_some_and(is_mesh) {
+        let what = match k.kind {
+            KeyKind::Rgb | KeyKind::Rgba => MESH_COLOUR,
+            _ => MESH_NUMBER,
+        };
+        ui.label(egui::RichText::new(what).weak())
+            .on_hover_text(MESH_HOVER);
+        return None;
+    }
     match k.kind {
         KeyKind::OnlyTrue | KeyKind::Object => {
             let mut on = value.and_then(|v| v.as_bool()).unwrap_or(false);
@@ -805,6 +815,7 @@ pub(crate) fn control(
                     if (typed_outside.get() || stored_outside) && !range.note().is_empty() {
                         ui.label(egui::RichText::new(range.note()).small().color(AMBER));
                     }
+                    mesh_button(ui, k, edits);
                     r
                 })
                 .inner;
@@ -846,20 +857,6 @@ pub(crate) fn control(
             }
             return Some(r);
         }
-        // Note LU4: an unset colour with no default of its own is the mesh's colour to PGPatcher, not black: say so,
-        // and offer Set (white, LU1) in place of a black swatch.
-        KeyKind::Rgb | KeyKind::Rgba if value.is_none() && rgb_default(k.key).is_none() => {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(UNSET_COLOUR).weak())
-                    .on_hover_text(UNSET_HOVER);
-                let r = ui
-                    .small_button("Set")
-                    .on_hover_text("Write a colour, starting from white");
-                if super::name_input(r, &format!("Set {}", k.label)).clicked() {
-                    edits.push((key, Some(json!(start_rgb(k.key)))));
-                }
-            });
-        }
         KeyKind::Rgb | KeyKind::Rgba => {
             // AG133: a float per channel, 0..=RGB_MAX; an old 0-255 colour reads as value/255.
             let mut rgb = value
@@ -891,6 +888,7 @@ pub(crate) fn control(
                     );
                     changed |= super::name_input(r, &format!("{} {channel}", k.label)).changed();
                 }
+                mesh_button(ui, k, edits);
             });
             if changed {
                 edits.push((key, Some(json!(rgb))));
@@ -901,8 +899,27 @@ pub(crate) fn control(
     None
 }
 
-/// Note LU4: what an unset colour row reads, and the hover of every unset value with no default.
-pub const UNSET_COLOUR: &str = "not set: the mesh's own colour";
+/// Note LU6: the "Use the mesh's" button of a `MESH_FALLBACK_KEYS` key: stores `MESH_VALUE`, so the writer leaves the
+/// key out and PGPatcher keeps the mesh's own value.
+fn mesh_button(ui: &mut egui::Ui, k: &KeySpec, edits: &mut Vec<Edit>) {
+    if !MESH_FALLBACK_KEYS.contains(&k.key) {
+        return;
+    }
+    let r = ui.small_button("Use the mesh's").on_hover_text(MESH_HOVER);
+    // Built only for a fallback key's row (two rows at most), so the name's allocation is not per row of the card.
+    if super::name_input(r, &format!("Use the mesh's {}", k.label.to_lowercase())).clicked() {
+        edits.push((edit_key(k.key).to_string(), Some(json!(MESH_VALUE))));
+    }
+}
+
+/// Note LU6: what a key stored as the mesh's own value reads, and its hover.
+pub const MESH_COLOUR: &str = "the mesh's own colour";
+pub const MESH_NUMBER: &str = "the mesh's own value";
+pub const MESH_HOVER: &str = "The JSON leaves this key out, so PGPatcher keeps the value the mesh already has. \
+     Many meshes store a black emissive colour because their vanilla shader could not use one. Reset writes the \
+     default again.";
+
+/// Note LU4: the hover of every unset number with no default.
 pub const UNSET_HOVER: &str =
     "Not set: the JSON leaves this key out, so PGPatcher keeps the value the mesh already has.";
 

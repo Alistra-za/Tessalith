@@ -233,13 +233,7 @@ fn the_json_editor_plus_menu_brings_the_same_values() {
 
     // A number added on its own starts where it does something, not at 0. Each key's feature is switched on first
     // (literally, so nothing is filled), so the entry writes it.
-    let start = |k: &str| {
-        sdc_gui::pgp::settings::START_NUMBERS
-            .iter()
-            .find(|(n, _)| *n == k)
-            .map(|(_, x)| *x)
-            .unwrap()
-    };
+    let start = |k: &str| sdc_gui::pgp::settings::start_number(k).unwrap();
     let cases: [(&str, &str, Edits); 8] = [
         ("Smooth angle", "smooth_angle", &[]),
         ("Auto UV", "auto_uv", &[]),
@@ -270,11 +264,9 @@ fn the_json_editor_plus_menu_brings_the_same_values() {
             &[("multilayer", json!(true))],
         ),
     ];
-    assert_eq!(
-        cases.len(),
-        sdc_gui::pgp::settings::START_NUMBERS.len(),
-        "every start value is checked"
-    );
+    for (k, _) in sdc_gui::pgp::settings::START_NUMBERS {
+        assert!(cases.iter().any(|c| c.1 == k), "{k} is checked");
+    }
     for (label, key, on) in cases {
         let d = tempfile::tempdir().unwrap();
         let mut h = editor(d.path(), on);
@@ -356,10 +348,10 @@ fn add_key(h: &mut Harness<'static, AppModel>, label: &str) {
     h.run();
 }
 
-/// LU2: a `_g` member turns emissive on by itself (AJ7) and writes nothing, so the entry keeps PGPatcher's mesh values
-/// (no colour, no scale), as before. A click that turns the auto value off and on again is a switch and fills.
+/// LU6 (owner): a `_g` member turns emissive on by itself (AJ7), and the entry writes the emissive defaults
+/// ([1, 1, 1, 1] and 1) with no click. "Use the mesh's" on each leaves that key out, so PGPatcher keeps the mesh's.
 #[test]
-fn an_emissive_turned_on_by_a_g_member_writes_no_colour_until_clicked() {
+fn an_emissive_turned_on_by_a_g_member_writes_the_defaults_unless_the_mesh_is_asked_for() {
     use image::{ImageBuffer, Rgb};
     let d = tempfile::tempdir().unwrap();
     let r = d.path().join("m");
@@ -397,8 +389,8 @@ fn an_emissive_turned_on_by_a_g_member_writes_no_colour_until_clicked() {
     };
     let e = entry(&m);
     assert_eq!(e["emissive"], json!(true), "on because the set has a _g");
-    assert_eq!(e.get("emissive_color"), None, "the mesh's colour stays");
-    assert_eq!(e.get("emissive_scale"), None);
+    assert_eq!(e["emissive_color"], json!([1.0, 1.0, 1.0, 1.0]));
+    assert_eq!(e["emissive_scale"], json!(1.0));
     let key = m
         .sets
         .iter()
@@ -408,44 +400,81 @@ fn an_emissive_turned_on_by_a_g_member_writes_no_colour_until_clicked() {
         .clone();
     m.select_set(&key);
     let mut h = harness(m, |ui, m| pgp_fields::panel(ui, m, ID));
-    tick(&mut h, "Emissive"); // the auto value off: an explicit false
-    tick(&mut h, "Emissive"); // on again, by hand
-    let e = entry(h.state());
-    assert_eq!(e["emissive_color"], json!([1.0, 1.0, 1.0, 1.0]));
-    assert_eq!(e["emissive_scale"], json!(1.0));
+    for (button, key) in [
+        ("Use the mesh's emissive colour", "emissive_color"),
+        ("Use the mesh's emissive scale", "emissive_scale"),
+    ] {
+        h.get_by_role_and_label(Role::Button, button).click();
+        h.step();
+        assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
+        h.run();
+        let m = h.state();
+        let stored = m
+            .sets_doc
+            .as_ref()
+            .unwrap()
+            .entries()
+            .iter()
+            .find(|e| e.id == ID)
+            .and_then(|e| e.settings.get(key).cloned());
+        assert_eq!(stored, Some(json!("mesh")), "{key}");
+        assert_eq!(entry(m).get(key), None, "{key} is left out");
+    }
+    assert_eq!(entry(h.state())["emissive"], json!(true));
 }
 
-/// LU4: an unset colour reads as the mesh's own, not as a black swatch, and Set writes white; an unset number drags
-/// from its start value, not from 0.
+/// LU6: a key that asks for the mesh's value reads "the mesh's own colour" (no swatch) and is left out of the entry;
+/// its reset brings the default back. LU4: an unset number with no default reads "not set" and steps from its start
+/// value, not from 0.
 #[test]
-fn an_unset_colour_says_it_is_the_meshs_own_and_set_writes_white() {
+fn the_mesh_fallback_reads_as_the_meshs_own_and_reset_brings_the_default_back() {
     let d = tempfile::tempdir().unwrap();
-    let mut h = panel(model(d.path(), &[("multilayer", json!(true))]));
-    assert_eq!(stored(h.state(), "coat_color"), None);
-    h.get_by_label(pgp_fields::UNSET_COLOUR);
-    assert!(
-        h.query_by_label("Coat colour colour").is_none(),
-        "no swatch while unset"
-    );
+    // Emissive on literally, so nothing is stored for the colour.
+    let mut h = panel(model(d.path(), &[("emissive", json!(true))]));
+    assert_eq!(stored(h.state(), "emissive_color"), None);
+    h.get_by_label("Emissive colour colour");
     assert_eq!(
-        written(h.state()).get("coat_color"),
-        None,
-        "unset is left out"
+        written(h.state())["emissive_color"],
+        json!([1.0, 1.0, 1.0, 1.0]),
+        "unset writes the default"
     );
-    h.get_by_role_and_label(Role::Button, "Set Coat colour")
+    h.get_by_role_and_label(Role::Button, "Use the mesh's emissive colour")
         .click();
     h.step();
     assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
     h.run();
-    assert_eq!(
-        stored(h.state(), "coat_color"),
-        Some(json!([1.0, 1.0, 1.0]))
+    h.get_by_label(pgp_fields::MESH_COLOUR);
+    assert!(
+        h.query_by_label("Emissive colour colour").is_none(),
+        "no swatch for the mesh's colour"
     );
-    assert_eq!(written(h.state())["coat_color"], json!([1.0, 1.0, 1.0]));
-    h.get_by_label("Coat colour colour");
+    assert_eq!(written(h.state()).get("emissive_color"), None);
+    // The reset on the colour's row: the one level with the "the mesh's own colour" label.
+    let y = h.get_by_label(pgp_fields::MESH_COLOUR).rect().center().y;
+    h.get_all_by_label("reset")
+        .min_by(|a, b| {
+            let d = |n: &egui_kittest::Node<'_>| (n.rect().center().y - y).abs();
+            d(a).total_cmp(&d(b))
+        })
+        .unwrap()
+        .click();
+    h.step();
+    assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
+    h.run();
+    assert_eq!(stored(h.state(), "emissive_color"), None);
+    assert_eq!(
+        written(h.state())["emissive_color"],
+        json!([1.0, 1.0, 1.0, 1.0])
+    );
 
-    // Coat strength is unset: its box reads "not set" and a key press moves it up from 1, not from 0.
-    let n = h.get_by_role_and_label(Role::SpinButton, "Coat strength");
+    // UV scale has no default: "not set", and a key press steps from 1, not from 0.
+    let d = tempfile::tempdir().unwrap();
+    let mut h = panel(model(d.path(), &[]));
+    h.get_by_label("Advanced TruePBR settings").click();
+    h.run();
+    h.get_by_label("UV and cubemap").click();
+    h.run();
+    let n = h.get_by_role_and_label(Role::SpinButton, "UV scale");
     assert_eq!(n.value().as_deref(), Some("not set"));
     n.focus();
     h.run();
@@ -453,10 +482,52 @@ fn an_unset_colour_says_it_is_the_meshs_own_and_set_writes_white() {
     h.step();
     assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
     h.run();
-    let x = stored(h.state(), "coat_strength")
+    let x = stored(h.state(), "uv_scale")
         .and_then(|v| v.as_f64())
         .unwrap();
     assert!(x > 0.9 && x < 1.0, "started from 1: {x}");
+}
+
+/// LU5 (owner): PGPatcher would take an unset subsurface or coat value from a mesh field made for something else
+/// (the specular colour, soft lighting, the multilayer parallax values), so while the feature is on an unset one is
+/// written as its PBR default and the card shows that default. A set value is written as set; a feature that is off
+/// writes none.
+#[test]
+fn unset_subsurface_and_coat_values_are_written_as_their_pbr_defaults() {
+    let d = tempfile::tempdir().unwrap();
+    let h = panel(model(d.path(), &[("subsurface", json!(true))]));
+    let e = written(h.state());
+    assert_eq!(e["subsurface_color"], json!([1.0, 1.0, 1.0]));
+    assert_eq!(e["subsurface_opacity"], json!(1.0));
+    assert_eq!(
+        stored(h.state(), "subsurface_color"),
+        None,
+        "nothing stored"
+    );
+    assert!(
+        h.query_by_label("Subsurface colour colour").is_some(),
+        "the card shows the default"
+    );
+    assert_eq!(e.get("coat_strength"), None, "multilayer is off");
+
+    let d = tempfile::tempdir().unwrap();
+    let mut h = panel(model(
+        d.path(),
+        &[("multilayer", json!(true)), ("coat_strength", json!(0.5))],
+    ));
+    h.run();
+    let e = written(h.state());
+    assert_eq!(e["coat_color"], json!([1.0, 1.0, 1.0]));
+    assert_eq!(e["coat_strength"], json!(0.5), "a set value stays");
+    assert_eq!(e["coat_roughness"], json!(1.0));
+    assert_eq!(e["coat_specular_level"], json!(0.04));
+    assert_eq!(e.get("subsurface_color"), None, "subsurface is off");
+    let n = h.get_by_role_and_label(Role::SpinButton, "Coat roughness");
+    assert_eq!(
+        n.value().as_deref(),
+        Some("1.0"),
+        "the card shows the default"
+    );
 }
 
 /// The CS PBR card's texture-set ticks for subsurface and fuzz start visible; the subsurface values reach the

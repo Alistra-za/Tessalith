@@ -19,33 +19,67 @@ pub const GLINT_DEFAULTS: [(&str, f64); 4] = [
 pub const FUZZ_COLOR_DEFAULT: [f64; 3] = [0.08, 0.08, 0.08];
 pub const FUZZ_WEIGHT_DEFAULT: f64 = 1.0;
 
-/// The value an unset number key of an enabled feature object starts from (the card shows it, the writer writes it).
+/// Note LU5 (owner): the subsurface and coat keys whose unset value PGPatcher takes from a mesh field authored for
+/// something else (`subsurface_color` and `coat_color` from the specular colour, `subsurface_opacity` and
+/// `coat_strength` from lighting effect 1, `coat_roughness` and `coat_specular_level` from the multilayer parallax
+/// thickness and refraction scale). While the feature is on, an unset one is written as this value. In the owner's
+/// mod JSONs `subsurface_opacity` is 1 in 7620 of 7621 entries, `coat_strength` 1.0 in 137 of 154, `coat_roughness`
+/// 1.0 in 148 of 154 and `coat_specular_level` 0.04 the most common; 0.04 is also CS's texture-set default.
+pub const PBR_NUMBER_DEFAULTS: [(&str, f64); 4] = [
+    ("subsurface_opacity", 1.0),
+    ("coat_specular_level", 0.04),
+    ("coat_roughness", 1.0),
+    ("coat_strength", 1.0),
+];
+
+/// Note LU5: the colours `PBR_NUMBER_DEFAULTS` explains, written white while their feature is on and they are unset
+/// (`subsurface_color` is [1, 1, 1] in 7488 of 7574 mod entries; CS's texture-set `coatColor` default is 1).
+pub const PBR_WHITE_DEFAULTS: [&str; 2] = ["subsurface_color", "coat_color"];
+
+/// Note LU6 (owner): emissive under PBR works differently from vanilla, and many meshes store a black emissive
+/// colour because their vanilla shader could not use one. So an unset emissive colour is written [1, 1, 1, 1] and an
+/// unset emissive scale 1 while emissive is live; `MESH_VALUE` asks for the mesh's own instead. In the owner's mod
+/// JSONs [1, 1, 1, 1] and 1 are the most common values with emissive on.
+pub const EMISSIVE_SCALE_DEFAULT: f64 = 1.0;
+
+/// Note LU6: the stored value that makes a key fall back to the mesh's own value: the writer leaves the key out, so
+/// PGPatcher keeps what the mesh has. Offered on `MESH_FALLBACK_KEYS`.
+pub const MESH_VALUE: &str = "mesh";
+pub const MESH_FALLBACK_KEYS: [&str; 2] = ["emissive_color", "emissive_scale"];
+
+pub fn is_mesh(v: &Value) -> bool {
+    v.as_str() == Some(MESH_VALUE)
+}
+
+/// The value an unset number key of an enabled feature starts from (the card shows it, the writer writes it).
 pub fn number_default(key: &str) -> Option<f64> {
     GLINT_DEFAULTS
         .iter()
         .chain(&[("fuzz.weight", FUZZ_WEIGHT_DEFAULT)])
+        .chain(&PBR_NUMBER_DEFAULTS)
+        .chain(&[("emissive_scale", EMISSIVE_SCALE_DEFAULT)])
         .find(|(k, _)| *k == key)
         .map(|(_, x)| *x)
 }
 
-/// The colour an unset colour key starts from: only `fuzz.color` has one.
+/// The colour an unset colour key of an enabled feature has (the card shows it, the writer writes it): the fuzz
+/// colour (AG133), and white for the subsurface and coat colours (LU5) and the emissive colour (LU6).
 pub fn rgb_default(key: &str) -> Option<[f64; 3]> {
-    (key == "fuzz.color").then_some(FUZZ_COLOR_DEFAULT)
+    if key == "fuzz.color" {
+        Some(FUZZ_COLOR_DEFAULT)
+    } else {
+        (PBR_WHITE_DEFAULTS.contains(&key) || key == "emissive_color").then_some([1.0; 3])
+    }
 }
 
-/// Note LU1: the value a number key starts from when it is first set (the JSON editor's + menu) and a switched-on
-/// feature's companion fills (`enable_fills`), where 0 would make the key do nothing. In the owner's 1394 mod JSONs
-/// `subsurface_opacity` is 1 in 7620 of 7621 entries, `coat_strength` 1.0 in 137 of 154, `coat_specular_level` 0.04
-/// the most common, `smooth_angle` 75 the most common, and `emissive_scale` 1 the most common with emissive on.
-/// `uv_scale` and `inner_uv_scale` multiply the UVs and `auto_uv` divides by its value, so 1 is neutral.
-pub const START_NUMBERS: [(&str, f64); 8] = [
+/// Note LU1: the value a number key with no default (`number_default`) starts from when it is first set (the JSON
+/// editor's + menu) and a switched-on feature's companion fills (`enable_fills`), where 0 would make the key do
+/// nothing. In the owner's 1394 mod JSONs `smooth_angle` 75 is the most common. `uv_scale` and `inner_uv_scale`
+/// multiply the UVs and `auto_uv` divides by its value, so 1 is neutral.
+pub const START_NUMBERS: [(&str, f64); 4] = [
     ("smooth_angle", 75.0),
     ("auto_uv", 1.0),
     ("uv_scale", 1.0),
-    ("emissive_scale", 1.0),
-    ("subsurface_opacity", 1.0),
-    ("coat_specular_level", 0.04),
-    ("coat_strength", 1.0),
     ("inner_uv_scale", 1.0),
 ];
 

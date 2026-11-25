@@ -581,9 +581,10 @@ fn an_unset_number_without_a_default_says_not_set() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
     rock_selected(&mut m);
+    // The coat numbers have defaults (Note LU5); Inner UV scale has none.
     m.set_json_value(
         "landscape/rock01",
-        "emissive",
+        "multilayer",
         Some(serde_json::json!(true)),
     );
     let mut h = harness(m);
