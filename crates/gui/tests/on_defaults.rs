@@ -356,6 +356,65 @@ fn add_key(h: &mut Harness<'static, AppModel>, label: &str) {
     h.run();
 }
 
+/// LU2: a `_g` member turns emissive on by itself (AJ7) and writes nothing, so the entry keeps PGPatcher's mesh values
+/// (no colour, no scale), as before. A click that turns the auto value off and on again is a switch and fills.
+#[test]
+fn an_emissive_turned_on_by_a_g_member_writes_no_colour_until_clicked() {
+    use image::{ImageBuffer, Rgb};
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path().join("m");
+    std::fs::create_dir_all(&r).unwrap();
+    for (n, c) in [
+        ("rock01.png", [90u8, 60, 30]),
+        ("rock01_n.png", [128, 128, 255]),
+        ("rock01_g.png", [200, 100, 0]),
+    ] {
+        ImageBuffer::from_fn(64, 64, |_, _| Rgb(c))
+            .save(r.join(n))
+            .unwrap();
+    }
+    let settings = sdc_gui::settings::GuiSettings {
+        export_folder: Some(d.path().join("export")),
+        ..Default::default()
+    };
+    let mut m = AppModel::new(settings, None, session());
+    m.accept = engine::policy::AcceptSuggestions::None;
+    m.open_folder(d.path().to_path_buf());
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    m.decide(
+        "m/rock01.png",
+        sdc_gui::model::Answer::Subtype(Subtype::PbrAlbedo),
+    );
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    const ID: &str = "m/rock01";
+    let entry = |m: &AppModel| {
+        let e = sdc_gui::model::pbr_export::json_entries(m)
+            .into_iter()
+            .find(|(v, _)| v.id == ID)
+            .expect("the set has an entry")
+            .1;
+        sdc_gui::pgp::writer::document(&[e]).to_value()["entries"][0].clone()
+    };
+    let e = entry(&m);
+    assert_eq!(e["emissive"], json!(true), "on because the set has a _g");
+    assert_eq!(e.get("emissive_color"), None, "the mesh's colour stays");
+    assert_eq!(e.get("emissive_scale"), None);
+    let key = m
+        .sets
+        .iter()
+        .find(|s| s.key.ends_with(ID))
+        .unwrap()
+        .key
+        .clone();
+    m.select_set(&key);
+    let mut h = harness(m, |ui, m| pgp_fields::panel(ui, m, ID));
+    tick(&mut h, "Emissive"); // the auto value off: an explicit false
+    tick(&mut h, "Emissive"); // on again, by hand
+    let e = entry(h.state());
+    assert_eq!(e["emissive_color"], json!([1.0, 1.0, 1.0, 1.0]));
+    assert_eq!(e["emissive_scale"], json!(1.0));
+}
+
 /// The CS PBR card's texture-set ticks for subsurface and fuzz start visible; the subsurface values reach the
 /// PGPatcher entry through the block (design §5.1).
 #[test]
