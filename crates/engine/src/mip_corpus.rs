@@ -1030,6 +1030,9 @@ impl Stage {
         let merged = with_pins(fs::read_to_string(&corpus_toml).unwrap(), &self.pins());
         crate::dds::write_atomic(&self.dir.join("sdc.toml"), merged.as_bytes()).unwrap();
         let replan = plan(&self.dir, &self.corpus_root.join("_plan"), "");
+        let inputs = crate::presets::ConfigFile::load(&self.dir.join("sdc.toml"))
+            .unwrap()
+            .inputs;
         let by_rel: BTreeMap<String, &ResolvedJob> = replan
             .jobs
             .iter()
@@ -1046,6 +1049,7 @@ impl Stage {
                         &replan.request.output_root,
                         &self.destination_output(
                             a,
+                            &inputs,
                             &replan.request.output_root,
                             &job.unwrap().output,
                         ),
@@ -1057,20 +1061,36 @@ impl Stage {
 
     /// The output the corpus's own plan writes for `a`: the staged plan sees only the staged files, so an alias that
     /// names a file already in `cutout/` is accepted there but refused in the destination, which keeps the input's name.
-    fn destination_output(&self, a: &Added, output_root: &Path, staged: &Path) -> PathBuf {
-        let own = Path::new(&a.rel).with_extension("dds");
-        let aliased = staged.strip_prefix(output_root).unwrap_or(staged);
-        if aliased == own {
+    /// The planner's occupied-name rule (`discover::apply_read_as`) on the alias as written: a file of `cutout/` is
+    /// already that name, a folder is not.
+    fn destination_output(
+        &self,
+        a: &Added,
+        inputs: &BTreeMap<String, crate::presets::ReadAs>,
+        output_root: &Path,
+        staged: &Path,
+    ) -> PathBuf {
+        let Some(read_as) = inputs
+            .iter()
+            .find(|(key, _)| crate::overrides::path_key_matches(key, &a.rel))
+            .map(|(_, r)| r)
+        else {
             return staged.to_owned();
-        }
+        };
+        let alias = read_as.path.trim().replace('\\', "/");
+        let alias = alias.trim_start_matches("./");
         let ext = Path::new(&a.rel).extension().unwrap_or_default();
-        if self
-            .corpus_root
-            .join("cutout")
-            .join(aliased.with_extension(ext))
-            .exists()
+        let named = Path::new(alias);
+        let with_ext = if named
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(ext))
         {
-            output_root.join(own)
+            named.to_owned()
+        } else {
+            PathBuf::from(format!("{alias}.{}", ext.to_string_lossy()))
+        };
+        if self.corpus_root.join("cutout").join(with_ext).is_file() {
+            output_root.join(Path::new(&a.rel).with_extension("dds"))
         } else {
             staged.to_owned()
         }
@@ -2222,6 +2242,60 @@ mod source_tests {
         let want = output_key(&replan.request.output_root, &job.output);
         assert!(want.ends_with("hair-lib/ck/a.dds"), "{want}");
         assert_eq!(entry["output"], want.as_str());
+    }
+
+    /// Adds `hair-lib/ck/a.png` to a base corpus whose `sdc.toml` aliases it as `alias`, after `prepare` has put
+    /// something at the alias in `cutout/`; the recorded output, and the one the destination plan writes.
+    fn aliased_entry(alias: &str, prepare: impl Fn(&Path)) -> (String, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let corpus = base_corpus(dir.path());
+        let root = dir.path().join("lib");
+        dds(&root.join("ck/a.dds"), 16, 16, halves(16));
+        prepare(&corpus.join("cutout"));
+        let toml = corpus.join("cutout/sdc.toml");
+        let mut text = fs::read_to_string(&toml).unwrap();
+        write!(text, "\n[inputs.\"hair-lib/ck/a.png\"]\nas = \"{alias}\"\n").unwrap();
+        fs::write(&toml, text).unwrap();
+        assert_eq!(add_folder_source(&corpus, &root, &lib(10), SEED), 1);
+        let body = body(&corpus);
+        let entry = body["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["source"] == "hair-lib")
+            .unwrap();
+        let replan = plan(&corpus.join("cutout"), &corpus.join("_plan"), "");
+        let job = replan
+            .jobs
+            .iter()
+            .find(|j| rel_of(&corpus.join("cutout"), &j.input) == "hair-lib/ck/a.png")
+            .unwrap();
+        (
+            entry["output"].as_str().unwrap().to_owned(),
+            output_key(&replan.request.output_root, &job.output),
+        )
+    }
+
+    #[test]
+    fn an_alias_naming_an_occupied_png_that_canonicalises_records_the_input_s_own_name() {
+        let (recorded, planned) = aliased_entry("textures/plants/leaf_basecolor.png", |cutout| {
+            fs::copy(
+                cutout.join("textures/plants/leaf0.png"),
+                cutout.join("textures/plants/leaf_basecolor.png"),
+            )
+            .unwrap();
+        });
+        assert!(planned.ends_with("hair-lib/ck/a.dds"), "{planned}");
+        assert_eq!(recorded, planned);
+    }
+
+    #[test]
+    fn a_folder_named_like_the_alias_is_not_a_collision() {
+        let (recorded, planned) = aliased_entry("textures/plants/folder.png", |cutout| {
+            fs::create_dir_all(cutout.join("textures/plants/folder.png")).unwrap();
+        });
+        assert!(planned.ends_with("textures/plants/folder.dds"), "{planned}");
+        assert_eq!(recorded, planned);
     }
 
     /// Left half opaque, right half clear: a cutout at any threshold.
