@@ -1471,8 +1471,7 @@ def render_mipq_compare_md(agg, verdicts=None):
 
 
 def run_mipq_compare(args):
-    # No check_out: its protected list guards the profiling run roots, and a comparison run root may sit under the
-    # repository's scratch folder. makedirs (no exist_ok) and mode "x" still refuse an existing folder or file.
+    check_out(args.out)  # before anything is read or created (MQ-C8)
     report = read_report(args.mipq_compare)
     agg = aggregate_mipq_compare(report)
     verdicts = evaluate_guards(report, read_json(args.guards)) if args.guards else None
@@ -1899,6 +1898,23 @@ def selftest_mipq_compare(t):
         with open(p, "w", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps({"commit": "c"}) + "\n" + json.dumps(rep, indent=1))
         t.ok("mipq_compare: a report is read from line 2 after its header", read_report(p)["jobs"][0]["output"] == "j0.dds")
+        # MQ-C8: a protected --out is refused before the report is read and before anything is created. The report
+        # does not exist, so a missing check_out would fail at the read with another message, and writes nothing.
+        global PATHS_PS1
+        keep, PATHS_PS1 = PATHS_PS1, os.path.join(d, "stand-in-paths.ps1")
+        try:
+            prot_dir = os.path.join(d, "protected-area")
+            write_new(PATHS_PS1, "function Get-ProtectedList {\n    @(\n        '%s'\n    )\n}\n" % prot_dir)
+            with contextlib.redirect_stdout(io.StringIO()) as buf:
+                code = main(["--mipq-compare", os.path.join(d, "absent.json"), "--out", os.path.join(prot_dir, "out")])
+        finally:
+            PATHS_PS1 = keep
+        t.ok("mipq_compare: a protected --out is refused before the report is read",
+             code == 1 and "overlaps the protected path" in buf.getvalue() and not os.path.exists(prot_dir), (code, buf.getvalue()))
+        ok_out = os.path.join(d, "summary")
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            code = main(["--mipq-compare", p, "--out", ok_out])
+        t.ok("mipq_compare: an unprotected --out is written", code == 0 and os.path.isfile(os.path.join(ok_out, "mipq-compare.json")), (code, buf.getvalue()))
 
 
 def selftest_mipq_guards(t):
