@@ -32,6 +32,8 @@ pub(crate) mod migrate;
 mod mip_metrics;
 #[cfg(test)]
 mod mip_quality;
+#[cfg(test)]
+mod mip_render;
 pub mod mips;
 pub mod ops;
 pub mod overrides;
