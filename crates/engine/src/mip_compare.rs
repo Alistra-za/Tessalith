@@ -367,29 +367,29 @@ pub(crate) struct TextureOutcome {
     pub pairs: Vec<Ssim2Pair>,
 }
 
-/// A configuration's name, and its job with manifest record: `None` when the output has no plan or manifest record.
-pub(crate) type Config<'a> = (&'a str, Option<(&'a ResolvedJob, &'a Value)>);
+/// A configuration's name, and its job with its manifest record: the job is `None` when the output has no plan,
+/// the record is `None` when the manifest has none.
+pub(crate) type Config<'a> = (&'a str, Option<(&'a ResolvedJob, Option<&'a Value>)>);
 
-// A name is a folder under each texture's work folder and a key in the report, so it must be one plain path
-// component that differs from every other name (and from `ref`) even when case is ignored.
+// A name is a folder under each texture's work folder and a key in the report: 1-32 characters of ASCII `a-z`, `0-9`,
+// `_` and `-`, different from every other name and from `ref`. Nothing else folds to another name on a case-insensitive
+// file system, so two candidates never share a folder.
 pub(crate) fn validate_names(names: &[String]) -> Result<(), String> {
     let mut seen = std::collections::BTreeSet::new();
     for n in names {
-        if n.is_empty() || n.contains(['/', '\\', ':']) || n.ends_with(['.', ' ']) {
+        let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-';
+        if !(1..=32).contains(&n.len()) || !n.chars().all(plain) {
             return Err(format!(
-                "configuration name {n:?} must be one plain path component"
+                "configuration name {n:?} must be 1-32 characters of a-z, 0-9, _ and -"
             ));
         }
-        let folded = n.to_lowercase();
-        if folded == "ref" {
+        if n == "ref" {
             return Err(format!(
                 "configuration name {n:?} clashes with the reference folder"
             ));
         }
-        if !seen.insert(folded) {
-            return Err(format!(
-                "configuration name {n:?} repeats another name when case is ignored"
-            ));
+        if !seen.insert(n) {
+            return Err(format!("configuration name {n:?} repeats another name"));
         }
     }
     Ok(())
@@ -417,8 +417,10 @@ pub(crate) fn score_texture(
     let mut pairs = vec![];
     let mut scored: Vec<(JobScore, Option<(Value, Value)>)> = vec![];
     for (idx, (name, entry)) in configs.iter().enumerate() {
-        let Some((job, record)) = entry else {
-            let row = json!({"output": key, "why": "no manifest record"});
+        let Some((job, Some(record))) = entry else {
+            // The job's subtype stays in the row when only the record is missing.
+            let subtype = entry.map_or(Value::Null, |(job, _)| json!(job.profile.subtype));
+            let row = json!({"output": key, "subtype": subtype, "why": "no manifest record"});
             scored.push((
                 JobScore {
                     row,
@@ -665,7 +667,9 @@ fn mip_quality_compare_on_a_corpus() {
         let texture: Vec<Config> = roots
             .iter()
             .map(|(name, jobs, records)| {
-                let entry = jobs.get(key).zip(records.get(key).map(|e| &e.raw));
+                let entry = jobs
+                    .get(key)
+                    .map(|job| (job, records.get(key).map(|e| &e.raw)));
                 (name.as_str(), entry)
             })
             .collect();
@@ -786,7 +790,7 @@ impl Roots {
     }
     fn config(&self, i: usize, file: &str) -> Config<'_> {
         let record = &self.records[i][&self.key(file)].raw;
-        (&self.names[i], Some((self.job(i, file), record)))
+        (&self.names[i], Some((self.job(i, file), Some(record))))
     }
     fn configs(&self, file: &str) -> Vec<Config<'_>> {
         (0..self.names.len())
@@ -936,8 +940,8 @@ fn an_isa_mismatch_is_flagged_in_the_row() {
     bogus["isa"] = json!("bogus");
     let (box_job, tent_job) = (r.job(0, file), r.job(1, file));
     let configs = [
-        ("box", Some((box_job, &r.records[0][&key].raw))),
-        ("tent", Some((tent_job, &bogus))),
+        ("box", Some((box_job, Some(&r.records[0][&key].raw)))),
+        ("tent", Some((tent_job, Some(&bogus)))),
     ];
     let work = tempfile::tempdir().unwrap();
     let outcome = score_texture(&configs, &key, "all", "", work.path());
@@ -956,8 +960,8 @@ fn an_isa_skip_is_counted_even_when_the_texture_is_dropped() {
     bogus["isa"] = json!("bogus");
     fs::remove_file(&r.job(0, file).output).unwrap();
     let configs = [
-        ("box", Some((r.job(0, file), &r.records[0][&key].raw))),
-        ("tent", Some((r.job(1, file), &bogus))),
+        ("box", Some((r.job(0, file), Some(&r.records[0][&key].raw)))),
+        ("tent", Some((r.job(1, file), Some(&bogus)))),
     ];
     let work = tempfile::tempdir().unwrap();
     let outcome = score_texture(&configs, &key, "all", "", work.path());
@@ -993,11 +997,14 @@ fn every_configurations_own_reason_is_recorded() {
     let mut gone = r.job(0, "wide.dds").clone();
     gone.output = r.dir.path().join("absent.dds");
     let configs = [
-        ("box", Some((r.job(0, "wide.dds"), &r.records[0][&key].raw))),
-        ("gone", Some((&gone, &r.records[0][&key].raw))),
+        (
+            "box",
+            Some((r.job(0, "wide.dds"), Some(&r.records[0][&key].raw))),
+        ),
+        ("gone", Some((&gone, Some(&r.records[0][&key].raw)))),
         (
             "tent",
-            Some((r.job(1, "wide.dds"), &r.records[1][&key].raw)),
+            Some((r.job(1, "wide.dds"), Some(&r.records[1][&key].raw))),
         ),
     ];
     let work = tempfile::tempdir().unwrap();
@@ -1059,6 +1066,16 @@ fn run_child(
     names: &[&str],
     ssim2: Option<&std::ffi::OsStr>,
 ) -> (std::process::Output, PathBuf) {
+    run_child_on(r, names, ssim2, None)
+}
+
+// `run_child` with the texture list of a corpus file (`SDC_MIPQ_CORPUS_JSON`) when one is given.
+fn run_child_on(
+    r: &Roots,
+    names: &[&str],
+    ssim2: Option<&std::ffi::OsStr>,
+    corpus: Option<&Path>,
+) -> (std::process::Output, PathBuf) {
     let input = r.dir.path().join("in");
     let configs = r.dir.path().join("configs.json");
     let report = r.dir.path().join("report.json");
@@ -1083,8 +1100,11 @@ fn run_child(
         .env("SDC_MIPQ_REPORT", &report)
         .env("APPDATA", &appdata)
         .env_remove("SDC_MIPQ_WORK")
-        .env_remove("SDC_MIPQ_BASELINE")
-        .env_remove("SDC_MIPQ_CORPUS_JSON");
+        .env_remove("SDC_MIPQ_BASELINE");
+    match corpus {
+        Some(file) => command.env("SDC_MIPQ_CORPUS_JSON", file),
+        None => command.env_remove("SDC_MIPQ_CORPUS_JSON"),
+    };
     match ssim2 {
         Some(exe) => command.env("SDC_SSIM2", exe),
         None => command.env_remove("SDC_SSIM2"),
@@ -1094,8 +1114,12 @@ fn run_child(
 
 // `run_child` over the roots' own names, which must succeed; returns the parsed report.
 fn run_compare(r: &Roots, ssim2: Option<&std::ffi::OsStr>) -> Value {
+    run_compare_on(r, ssim2, None)
+}
+
+fn run_compare_on(r: &Roots, ssim2: Option<&std::ffi::OsStr>, corpus: Option<&Path>) -> Value {
     let names: Vec<&str> = r.names.iter().map(String::as_str).collect();
-    let (run, report) = run_child(r, &names, ssim2);
+    let (run, report) = run_child_on(r, &names, ssim2, corpus);
     assert!(
         run.status.success(),
         "{}",
@@ -1263,13 +1287,48 @@ fn a_missing_record_on_the_baseline_still_scores_the_others() {
     edit_manifest(&r.out[0], |v| v["output"] != json!(key));
     let mut bogus = r.records[1][&key].raw.clone();
     bogus["isa"] = json!("bogus");
-    let configs = [("box", None), ("tent", Some((r.job(1, file), &bogus)))];
+    let configs = [
+        ("box", Some((r.job(0, file), None))),
+        ("tent", Some((r.job(1, file), Some(&bogus)))),
+    ];
     let work = tempfile::tempdir().unwrap();
     let outcome = score_texture(&configs, &key, "all", "", work.path());
     let entry = skipped(&outcome);
     assert_eq!(entry["why"], json!({"box": "no manifest record"}));
-    assert_eq!(entry["subtype"], json!(null));
+    assert_eq!(entry["subtype"], json!(r.job(0, file).profile.subtype));
     assert_eq!(entry["isa_skipped"], json!(["tent"]));
+}
+
+#[test]
+fn a_baseline_without_a_job_has_no_subtype_in_the_row() {
+    let r = convert_two();
+    let file = r.bc7_job();
+    let key = r.key(file);
+    let configs = [("box", None), ("tent", Some((r.job(1, file), None)))];
+    let work = tempfile::tempdir().unwrap();
+    let outcome = score_texture(&configs, &key, "all", "", work.path());
+    let entry = skipped(&outcome);
+    assert_eq!(
+        entry["why"],
+        json!({"box": "no manifest record", "tent": "no manifest record"})
+    );
+    assert_eq!(entry["subtype"], json!(null));
+}
+
+#[test]
+fn a_baseline_record_missing_from_the_report_keeps_the_job_s_subtype() {
+    // The harness, not just `score_texture`: the corpus file names the texture, the baseline has its job but no record.
+    let r = convert_two();
+    let file = r.bc7_job();
+    let key = r.key(file);
+    edit_manifest(&r.out[0], |v| v["output"] != json!(key));
+    let list = r.dir.path().join("corpus.json");
+    let entry = json!({"output": key, "class": "all", "source": ""});
+    fs::write(&list, format!("{{}}\n{}", json!({"entries": [entry]}))).unwrap();
+    let body = run_compare_on(&r, None, Some(&list));
+    let entry = entry_of(&body, "skipped", file);
+    assert_eq!(entry["why"], json!({"box": "no manifest record"}));
+    assert_eq!(entry["subtype"], json!(r.job(0, file).profile.subtype));
 }
 
 #[test]
@@ -1301,16 +1360,25 @@ fn unusable_configuration_names_are_rejected() {
     bad(&["a/b"]);
     bad(&["a\\b"]);
     bad(&[""]);
-    bad(&["box", "Box"]);
     bad(&["box", "box"]);
     bad(&["ref"]);
+    // ASCII lower case, digits, `_` and `-` only, so no Unicode case alias can share a folder on NTFS.
+    bad(&["Box"]);
     bad(&["Ref"]);
+    bad(&["\u{3c3}"]);
+    bad(&["\u{3c2}"]);
+    bad(&["\u{3a3}"]);
+    bad(&["caf\u{e9}"]);
+    bad(&["a b"]);
+    bad(&["a.b"]);
+    bad(&[&"a".repeat(33)]);
+    assert!(validate_names(&["a".repeat(32), "a_b-9".to_owned()]).is_ok());
 }
 
 #[test]
 fn bad_names_stop_the_run_before_any_folder_exists() {
     let r = convert_two();
-    let (run, report) = run_child(&r, &["box", "Box"], None);
+    let (run, report) = run_child(&r, &["box", "box"], None);
     assert!(!run.status.success());
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(stderr.contains("repeats another name"), "{stderr}");
