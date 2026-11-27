@@ -1313,7 +1313,11 @@ def flatten_job(job):
         flat = out.setdefault(cfg, {})
         for lv in c.get("levels", []):
             for grp, name in MQ_LEVEL:
-                v = _num((lv.get(grp) or {}).get(name))
+                g = lv.get(grp) or {}
+                v = _num(g.get(name))
+                # A halo over an empty edge set is 0.0 with no measured texel: it is no value (a pair needs both sides).
+                if name == "halo" and g.get("halo_texels") == 0:
+                    v = None
                 if v is not None:
                     flat[("level", "%s.%s" % (grp, name), lv["level"])] = v
         for vw in c.get("views", []):
@@ -1394,6 +1398,7 @@ def aggregate_mipq_compare(report):
             "isa_skips": report.get("isa_skips", {}), "ssim2_errors": len(report.get("ssim2_errors", [])), "rows": rows}
 
 
+COLOUR_B_METRICS = ("ssim2_box", "ssim2_gauss")
 GUARD_STATS = ("median_value_le", "delta_win", "delta_not_worse")
 
 
@@ -1434,9 +1439,21 @@ def evaluate_guards(report, guards):
             else:
                 d = _delta_stats(pairs, better, tol)
                 v.update(value=d["median"], lo=d["lo"], hi=d["hi"])
-                ok = d["median"] > tol and d["lo"] > 0 if g["statistic"] == "delta_win" else d["hi"] >= 0
+                # SSIMULACRA2 prints four decimals, so a median at the cutoff is a tie: it must clear tol by 1e-6.
+                ok = d["median"] > tol + 1e-6 and d["lo"] > 0 if g["statistic"] == "delta_win" else d["hi"] >= 0
             v["verdict"] = "pass" if ok else "fail"
         verdicts.append(v)
+    # Part "B" of the colour rule needs both SSIMULACRA2 metrics in all four views (design section 6); a candidate with
+    # a B comparison and not the whole set gets an insufficient verdict for each missing one, never a smaller pass.
+    # shortcut: a candidate with no B comparison at all is not caught here; Task 10 checks the file's names before hashing.
+    have = {(v["candidate"], v["metric"], v["at"]) for v in verdicts if v["part"] == "B"}
+    for cand in sorted({v["candidate"] for v in verdicts if v["part"] == "B"}):
+        for metric in COLOUR_B_METRICS:
+            for view in range(4):
+                if (cand, metric, view) not in have:
+                    verdicts.append({"name": "missing %s %s view %d" % (cand, metric, view), "part": "B", "candidate": cand,
+                                     "reference": None, "metric": metric, "at": view, "statistic": "delta_win",
+                                     "tolerance": None, "n": 0, "value": None, "lo": None, "hi": None, "verdict": "insufficient"})
     parts = {}
     for v in verdicts:
         p = parts.setdefault(v["candidate"], {}).setdefault(v["part"], [])
@@ -1961,7 +1978,7 @@ def selftest_mipq_guards(t):
     guards = [
         {"name": "halo1", "part": "guards", "candidate": "tent", "reference": "mitchell", "metric": "c.halo", "level": 1,
          "statistic": "median_value_le", "tolerance": 1e-6},
-        {"name": "b_box", "part": "B", "candidate": "tent", "reference": "box", "metric": "ssim2_box", "view": 0,
+        {"name": "b_box", "part": "Bone", "candidate": "tent", "reference": "box", "metric": "ssim2_box", "view": 0,
          "statistic": "delta_win", "tolerance": 0.005},
         {"name": "a_psnr", "part": "A", "candidate": "tent", "reference": "box", "metric": "a.psnr", "level": 0,
          "statistic": "delta_not_worse", "tolerance": 0}]
@@ -1981,7 +1998,7 @@ def selftest_mipq_guards(t):
     t.ok("mipq_guards: A fails with an interval wholly below 0", verdict(rep(0.1, tent_psnr=(29, 29.9, 31.1)), "a_psnr") == "fail")
     out = evaluate_guards(rep(0.1 - 1e-5), guards)
     t.ok("mipq_guards: the part roll-up names a failed part and a passed one",
-         out["parts"].get("tent") == {"guards": "fail", "B": "pass", "A": "pass"}, out["parts"])
+         out["parts"].get("tent") == {"guards": "fail", "Bone": "pass", "A": "pass"}, out["parts"])
     one = rep(0.1)
     for j in one["jobs"][1:]:
         j["configs"]["tent"]["views"][0]["ssim2_box"] = None
@@ -2019,6 +2036,49 @@ def selftest_mipq_guards(t):
                                             part("short", "P2", guards[1]), part("passes2", "P2", guards[2])])["parts"]
     t.ok("mipq_guards: a part holding a fail then a pass is a fail, one holding insufficient then a pass is insufficient",
          rolled.get("tent") == {"P1": "fail", "P2": "insufficient"}, rolled)
+
+    # The colour rule's part B needs both SSIMULACRA2 metrics in all four views: a file without one of them must not
+    # roll up to pass (here the missing comparison is the one that fails).
+    views = range(4)
+    full_b = [{"name": "b_%s_%d" % (m, v), "part": "B", "candidate": "tent", "reference": "box", "metric": m, "view": v,
+               "statistic": "delta_win", "tolerance": 0.005} for m in ("ssim2_box", "ssim2_gauss") for v in views]
+    vals = lambda delta: [80 + delta, 81 + delta, 82 + delta]
+    b_vals = {("view", m, v): vals(0.02) for m in ("ssim2_box", "ssim2_gauss") for v in views}
+    b_vals[("view", "ssim2_gauss", 3)] = vals(-0.02)
+    b_rep = mk_cmp({"box": {k: vals(0) for k in b_vals}, "tent": b_vals})
+    full = evaluate_guards(b_rep, full_b)["parts"]["tent"]["B"]
+    cut = [g for g in full_b if g["name"] != "b_ssim2_gauss_3"]
+    short = evaluate_guards(b_rep, cut)["parts"]["tent"]["B"]
+    t.ok("mipq_guards: all eight B comparisons fail on the failing Gaussian view 3", full == "fail", full)
+    t.ok("mipq_guards: a guard file without that view's ssim2_gauss is not a pass", short != "pass", short)
+    dup = [g if g["name"] != "b_ssim2_gauss_3" else dict(full_b[0], name="again") for g in full_b]
+    t.ok("mipq_guards: a repeated comparison does not stand in for the missing one",
+         evaluate_guards(b_rep, dup)["parts"]["tent"]["B"] != "pass")
+    t.ok("mipq_guards: a missing comparison is its own insufficient verdict, named",
+         any(v["verdict"] == "insufficient" and v["metric"] == "ssim2_gauss" and v["at"] == 3 and v["n"] == 0
+             for v in evaluate_guards(b_rep, cut)["verdicts"]))
+
+    # A halo of a level with no measured texel (halo_texels = 0) is no value: it drops the pair like a null.
+    def halo_rep(texels):
+        r = mk_cmp({"tent": {H1: [0.0, 0.0, 0.0]}, "mitchell": {H1: [0.0, 0.0, 0.0]}})
+        for j in r["jobs"]:
+            for cfg in j["configs"].values():
+                cfg["levels"][0]["c"]["halo_texels"] = texels[j["output"]]
+        return r
+    hg = [guards[0]]
+    zero = evaluate_guards(halo_rep({"j0.dds": 0, "j1.dds": 0, "j2.dds": 0}), hg)["verdicts"][0]
+    t.ok("mipq_guards: a halo guard with no measured texel in any texture is insufficient, not a pass",
+         zero["verdict"] == "insufficient" and zero["n"] == 0, zero)
+    one_t = evaluate_guards(halo_rep({"j0.dds": 0, "j1.dds": 0, "j2.dds": 7}), hg)["verdicts"][0]
+    t.ok("mipq_guards: one measured texture is still insufficient", one_t["verdict"] == "insufficient" and one_t["n"] == 1, one_t)
+    two_t = evaluate_guards(halo_rep({"j0.dds": 0, "j1.dds": 5, "j2.dds": 7}), hg)["verdicts"][0]
+    t.ok("mipq_guards: two measured textures count, the empty one contributes nothing",
+         two_t["verdict"] == "pass" and two_t["n"] == 2, two_t)
+
+    # SSIMULACRA2 prints four decimals: an improvement of exactly the cutoff (60.0050 against 60.0000) is a tie.
+    edge = lambda hi: evaluate_guards(mk_cmp({"box": {B: [60.0] * 3}, "tent": {B: [hi] * 3}}), [guards[1]])["verdicts"][0]["verdict"]
+    t.ok("mipq_guards: a median improvement of exactly 0.005 fails the strict cutoff", edge(60.005) == "fail")
+    t.ok("mipq_guards: 0.006 passes it", edge(60.006) == "pass")
 
 
 def selftest_mipq_paired_reference(t):
