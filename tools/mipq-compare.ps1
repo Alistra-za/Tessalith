@@ -12,8 +12,8 @@
   -Sdc        the release sdc.exe.
   -Scorer     the engine library's test executable (cargo test -p engine --lib --release --no-run prints its path).
   -Corpus     the source folder every configuration converts (recursively, --accept-suggestions high).
-  -Configs    a JSON file: [{"name": "...", "set": ["k=v", ...]}]. A name is 1 to 32 characters of a-z, 0-9, '_' or '-'
-              (the engine's rule for a configuration name).
+  -Configs    a JSON file: [{"name": "...", "set": ["k=v", ...]}]. A name is 1 to 32 characters of a-z, 0-9, '_' or '-',
+              and not "ref" (the engine's rule for a configuration name).
   -BaseSet    --set values passed to every configuration, before its own.
   -Baseline   the configuration the others are compared with (default: the first one).
   -CorpusJson the corpus file naming the scored entries (class and source per output); without it every baseline job is scored.
@@ -89,14 +89,18 @@ function Show-Command([string]$Label, [string]$Exe, [string[]]$CmdArgs, [System.
 foreach ($f in @($Sdc, $Scorer, $Configs, $Summary)) { if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "missing file: $f" } }
 if (-not (Test-Path -LiteralPath $Corpus -PathType Container)) { throw "missing folder: $Corpus" }
 foreach ($f in @($CorpusJson, $Ssim2, $Guards)) { if ($f -and -not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "missing file: $f" } }
+# A relative -Guards is read against PowerShell's location; .NET calls resolve against the process directory, which
+# differs after Push-Location. One full path, taken here, serves the hash and the copy.
+if ($Guards) { $Guards = (Resolve-Path -LiteralPath $Guards).ProviderPath }
 $RunRoot = [IO.Path]::GetFullPath($RunRoot)
 if (Test-Path -LiteralPath $RunRoot) { throw "RunRoot exists (this script never overwrites): $RunRoot" }
 
 $cfgs = @(Get-Content -LiteralPath $Configs -Raw -Encoding utf8 | ConvertFrom-Json)
 if ($cfgs.Count -eq 0) { throw "no configurations in $Configs" }
 $names = @($cfgs | ForEach-Object { $_.name })
-# The engine's rule for a configuration name: ASCII a-z, 0-9, '_' and '-', 1 to 32 characters (-cmatch: case counts).
-foreach ($n in $names) { if ($n -isnot [string] -or $n -cnotmatch '^[a-z0-9_-]{1,32}$') { throw "bad configuration name: '$n'" } }
+# The engine's rule for a configuration name: ASCII a-z, 0-9, '_' and '-', 1 to 32 characters (-cmatch: case counts;
+# \z, not $, which also matches before a final newline), and not 'ref', the reference folder.
+foreach ($n in $names) { if ($n -isnot [string] -or $n -cnotmatch '^[a-z0-9_-]{1,32}\z' -or $n -ceq 'ref') { throw "bad configuration name: '$n'" } }
 if (@($names | Sort-Object -Unique).Count -ne $names.Count) { throw "duplicate configuration name in $Configs" }
 if ($Baseline) {
     if ($names -notcontains $Baseline) { throw "baseline $Baseline is not a configuration" }

@@ -2123,15 +2123,15 @@ def selftest_mipq_driver(t):
         guards = put("guards-in.json", rule)
         leaks = {"SDC_MIPQ_BASELINE": "tent", "SDC_MIPQ_CORPUS_JSON": "C:\\leak\\corpus.json", "SDC_SSIM2": "C:\\leak\\ssim2.exe"}
 
-        def drive(label, exit_code=0, extra="", env=None, tail=""):
+        def drive(label, exit_code=0, extra="", env=None, tail="", pre="", cwd=None):
             root = os.path.join(d, label)
-            command = ("$PSNativeCommandUseErrorActionPreference = $true; & '%s' -Sdc '%s' -Scorer '%s' -Corpus '%s' -Configs '%s' "
-                       "-RunRoot '%s' %s; %s" % (script, sdc, scorer, corpus, configs, root, extra, tail))
+            command = ("$PSNativeCommandUseErrorActionPreference = $true; %s& '%s' -Sdc '%s' -Scorer '%s' -Corpus '%s' -Configs '%s' "
+                       "-RunRoot '%s' %s; %s" % (pre, script, sdc, scorer, corpus, configs, root, extra, tail))
             e = {k: v for k, v in os.environ.items() if k not in ("SDC_FAKE_GUARDS", *leaks)}
             e.update(SDC_FAKE_EXIT=str(exit_code), SDC_FAKE_REPORT=report)
             e.update(env or {})
             p = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-Command", command], capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", env=e, timeout=300)
+                               encoding="utf-8", errors="replace", env=e, timeout=300, cwd=cwd)
             return root, p.returncode, p.stdout + p.stderr
 
         for code in (0, 1, 4):
@@ -2166,6 +2166,17 @@ def selftest_mipq_driver(t):
              os.path.isfile(verdicts) and len(json.load(open(verdicts, encoding="utf-8"))["verdicts"]) == 1
              and open(guards, encoding="utf-8").read().strip() == "[]", text[-400:])
 
+        # A relative -Guards names a file under PowerShell's location, which is not the process directory after
+        # Push-Location: the process starts in an empty folder, the rule is only under the pushed location.
+        elsewhere = os.path.join(d, "elsewhere")
+        os.mkdir(elsewhere)
+        put("guards-rel.json", rule)
+        root, rc, text = drive("relative", extra="-Guards guards-rel.json", pre="Push-Location '%s'; " % d, cwd=elsewhere)
+        copy = os.path.join(root, "guards.json")
+        t.ok("%s: a relative -Guards path is resolved once, so the hash and the copy read the same file" % n,
+             rc == 0 and os.path.isfile(copy) and open(copy, encoding="utf-8").read() == rule
+             and os.path.isfile(os.path.join(root, "summary", "verdicts.json")), (rc, text[-600:]))
+
         # A stand-in summary script records the APPDATA it is started with.
         fake = put("fake-summary.py", "import os, sys\nout = sys.argv[sys.argv.index('--out') + 1]\nos.makedirs(out)\n"
                    "open(os.path.join(out, 'appdata.txt'), 'w').write(os.environ.get('APPDATA', ''))\n")
@@ -2178,8 +2189,8 @@ def selftest_mipq_driver(t):
         t.ok("%s: the summary runs with APPDATA at the run's appdata folder, like every other child" % n,
              os.path.isfile(said) and open(said, encoding="utf-8").read() == os.path.join(root, "appdata"), text[-400:])
 
-        # Configuration names follow the engine's rule: a-z, 0-9, '_' and '-', 1 to 32 characters.
-        bad = ["Box", "a.b", "x" * 33, "", "né"]
+        # Configuration names follow the engine's rule: a-z, 0-9, '_' and '-', 1 to 32 characters, not "ref".
+        bad = ["Box", "a.b", "x" * 33, "", "né", "box\n", "ref"]
         files = [put("cfg%d.json" % i, json.dumps([{"name": nm, "set": []}])) for i, nm in enumerate(bad)]
         files.append(put("cfg-ok.json", json.dumps([{"name": "a_b-9", "set": []}, {"name": "y" * 32, "set": []}])))
         loop = "foreach ($c in @(%s)) { try { & '%s' -Sdc '%s' -Scorer '%s' -Corpus '%s' -Configs $c -RunRoot '%s' -DryRun | Out-Null; \"ok $c\" } catch { \"refused $c\" } }" % (
@@ -2187,7 +2198,7 @@ def selftest_mipq_driver(t):
         p = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-Command", loop], capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=300)
         out = p.stdout.splitlines()
-        t.ok("%s: names with capitals, a dot, 33 characters, none or non-ASCII are refused, the allowed set passes" % n,
+        t.ok("%s: names with capitals, a dot, 33 characters, none, non-ASCII, a final newline or 'ref' are refused, the allowed set passes" % n,
              out == ["refused %s" % f for f in files[:-1]] + ["ok %s" % files[-1]], (out, p.stderr[-300:]))
         root, rc, text = drive("dry", extra="-DryRun -Baseline BOX -Guards '%s'" % guards, env=leaks)
         t.ok("%s: the dry run creates nothing and shows the cleared variables, the copy of the rule and the summary's APPDATA" % n,
