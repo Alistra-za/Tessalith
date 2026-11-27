@@ -670,6 +670,16 @@ fn score_job(job: &ResolvedJob, out_root: &Path) -> JobScore {
     score_record(job, &key, &records[&key].raw, prepare_job)
 }
 
+/// The seeded ranking key of `key`: SHA-256 of the seed and the key (the corpus builder orders by it too).
+pub(crate) fn sample_rank(seed: u64, key: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::new()
+        .chain_update(seed.to_le_bytes())
+        .chain_update(key.as_bytes())
+        .finalize()
+        .into()
+}
+
 // Seeded ordering within each sub-type, then one from each nonempty stratum per round.
 fn sample<'a>(
     jobs: &'a [ResolvedJob],
@@ -684,11 +694,7 @@ fn sample<'a>(
         if !records.contains_key(&key) {
             continue;
         }
-        use sha2::{Digest, Sha256};
-        let rank = Sha256::new()
-            .chain_update(seed.to_le_bytes())
-            .chain_update(key.as_bytes())
-            .finalize();
+        let rank = sample_rank(seed, &key);
         groups
             .entry(j.profile.subtype)
             .or_default()

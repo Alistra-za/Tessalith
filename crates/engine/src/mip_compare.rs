@@ -494,6 +494,24 @@ fn run_ssim2(
     (scores, errors)
 }
 
+/// The (output key, class, source) of each entry of a corpus file: line 1 is the results header
+/// (CODING_STANDARDS), the rest is JSON with `entries`.
+pub(crate) fn read_corpus_entries(text: &str) -> Vec<(String, String, String)> {
+    let body = text.split_once('\n').map_or("", |(_, rest)| rest);
+    let corpus: Value = serde_json::from_str(body).unwrap();
+    let field = |e: &Value, f: &str| {
+        e[f].as_str()
+            .unwrap_or_else(|| panic!("corpus entry {e} lacks {f}"))
+            .to_owned()
+    };
+    corpus["entries"]
+        .as_array()
+        .expect("the corpus has entries")
+        .iter()
+        .map(|e| (field(e, "output"), field(e, "class"), field(e, "source")))
+        .collect()
+}
+
 #[test]
 #[ignore = "needs converted output roots: SDC_MIPQ_INPUT, SDC_MIPQ_CONFIGS and SDC_MIPQ_REPORT"]
 fn mip_quality_compare_on_a_corpus() {
@@ -545,18 +563,7 @@ fn mip_quality_compare_on_a_corpus() {
     }
     // (key, class, source): the corpus file's entries, or every baseline job with a record.
     let selection: Vec<(String, String, String)> = match env::var_os("SDC_MIPQ_CORPUS_JSON") {
-        Some(file) => {
-            let text = fs::read_to_string(file).unwrap();
-            // Line 1 is the results header (CODING_STANDARDS); the rest is the corpus.
-            let body = text.split_once('\n').map_or("", |(_, rest)| rest);
-            let corpus: Value = serde_json::from_str(body).unwrap();
-            corpus["entries"]
-                .as_array()
-                .expect("the corpus has entries")
-                .iter()
-                .map(|e| (field(e, "output"), field(e, "class"), field(e, "source")))
-                .collect()
-        }
+        Some(file) => read_corpus_entries(&fs::read_to_string(file).unwrap()),
         None => roots[0]
             .1
             .keys()

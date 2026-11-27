@@ -31,6 +31,8 @@ pub(crate) mod migrate;
 #[cfg(test)]
 mod mip_compare;
 #[cfg(test)]
+mod mip_corpus;
+#[cfg(test)]
 mod mip_metrics;
 #[cfg(test)]
 mod mip_quality;
