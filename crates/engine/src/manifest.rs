@@ -711,6 +711,17 @@ mod tests {
         let auto: Profile = serde_json::from_value(v).unwrap();
         assert_eq!(auto.mips.edge, crate::config::MipEdge::Auto);
         assert_ne!(profile_sha256(&p).unwrap(), profile_sha256(&auto).unwrap());
+        // `mips.coverage_rank` (Note LX6): an explicit "box" is the default and keeps the hash; "tent" moves it.
+        let mut v = serde_json::to_value(&p).unwrap();
+        assert!(v["mips"].get("coverage_rank").is_none(), "{}", v["mips"]);
+        v["mips"]["coverage_rank"] = "box".into();
+        let q: Profile = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(q, p);
+        assert_eq!(profile_sha256(&p).unwrap(), profile_sha256(&q).unwrap());
+        v["mips"]["coverage_rank"] = "tent".into();
+        let tent: Profile = serde_json::from_value(v).unwrap();
+        assert_eq!(tent.mips.coverage_rank, crate::config::CoverageRank::Tent);
+        assert_ne!(profile_sha256(&p).unwrap(), profile_sha256(&tent).unwrap());
     }
 
     /// Note CL40: a `normal`'s `renormalize_bake` (the opt-in gloss bake) hashes as `renormalize`; a `coat_normal`'s

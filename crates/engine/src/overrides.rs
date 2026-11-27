@@ -351,6 +351,7 @@ pub const FIELD_PATHS: &[&str] = &[
     "mips.normal_base",
     "mips.bake_clamp",
     "mips.coverage",
+    "mips.coverage_rank",
     "format",
     "header",
     "resize",

@@ -204,6 +204,44 @@ pub fn resample_rgb_weighted_xy(
     out
 }
 
+/// The alpha channel of `src` resampled to `to` through [`axis_taps`] (`ex` across, `ey` down, neither `Auto`),
+/// separable, horizontal then vertical, accumulated in f64 with an f64 intermediate (Note LX6: the rank alpha of a
+/// tent-ranked coverage fit, never stored). Row-major, `to.0` values a row.
+pub fn resample_alpha(
+    src: &Rgba32F,
+    to: (u32, u32),
+    f: MipFilter,
+    ex: MipEdge,
+    ey: MipEdge,
+) -> Vec<f32> {
+    debug_assert!(src.width >= 1 && src.height >= 1 && to.0 >= 1 && to.1 >= 1);
+    let tx = axis_taps(src.width, to.0, f, ex);
+    let ty = axis_taps(src.height, to.1, f, ey);
+    let (sw, dw) = (src.width as usize, to.0 as usize);
+    // Each sum folds from +0.0, so an all-zero footprint ranks as +0.0 under `total_cmp`.
+    let mut mid = vec![0f64; src.height as usize * dw];
+    mid.par_chunks_mut(dw).enumerate().for_each(|(y, row)| {
+        let line = &src.px[y * sw..(y + 1) * sw];
+        for (o, taps) in row.iter_mut().zip(&tx) {
+            *o = taps.iter().fold(0.0f64, |acc, &(k, wt)| {
+                acc + wt * f64::from(line[k as usize][3])
+            });
+        }
+    });
+    let mut out = vec![0f32; dw * to.1 as usize];
+    out.par_chunks_mut(dw)
+        .zip(ty.par_iter())
+        .for_each(|(row, taps)| {
+            for (x, o) in row.iter_mut().enumerate() {
+                let a = taps
+                    .iter()
+                    .fold(0.0f64, |acc, &(k, wt)| acc + wt * mid[k as usize * dw + x]);
+                *o = a as f32;
+            }
+        });
+    out
+}
+
 /// The polyphase pass over `N` accumulator channels: `N == 3` is the plain RGB resample, `N == 4` the alpha-weighted
 /// one, which multiplies each tap by the source alpha, keeps the weight sum in the fourth channel and divides by it.
 /// A weighted texel with no weight comes back with alpha -1.0 for [`resample_rgb_weighted_xy`] to fill in. The plain
@@ -829,5 +867,37 @@ pub(crate) mod tests {
         }
         let o = resample_rgb(&img, (3, 2), MipFilter::Kaiser, MipEdge::Wrap);
         assert!(o.px.iter().zip(&img.px).all(|(a, b)| a[0] == b[0]));
+    }
+
+    /// Note LX6: `resample_alpha` is the polyphase pass on alpha, `ex` across and `ey` down. It matches the red channel
+    /// of `resample_rgb_xy` on an image whose red is that alpha (an f32 intermediate there, so within 1e-6), for both
+    /// mixed edge pairs, which differ on this fixture: a resampler that swapped or reused one edge would miss one.
+    #[test]
+    fn resample_alpha_is_the_polyphase_pass_on_alpha() {
+        let mut src = Rgba32F::new(16, 8, [0.0; 4]);
+        for (i, q) in src.px.iter_mut().enumerate() {
+            let a = ((i * 37 + 11) % 64) as f32 / 63.0;
+            *q = [a, 0.0, 0.0, a];
+        }
+        let pairs = [
+            (MipEdge::Clamp, MipEdge::Wrap),
+            (MipEdge::Wrap, MipEdge::Clamp),
+        ];
+        for (ex, ey) in pairs {
+            for f in [MipFilter::Tent, MipFilter::Kaiser] {
+                let got = resample_alpha(&src, (4, 2), f, ex, ey);
+                let want = resample_rgb_xy(&src, (4, 2), f, ex, ey);
+                assert_eq!(got.len(), want.px.len());
+                for (i, (g, w)) in got.iter().zip(&want.px).enumerate() {
+                    assert!(
+                        (g - w[0]).abs() <= 1e-6,
+                        "{f:?} {ex:?} {ey:?} [{i}]: {g} vs {}",
+                        w[0]
+                    );
+                }
+            }
+        }
+        let [a, b] = pairs.map(|(ex, ey)| resample_alpha(&src, (4, 2), MipFilter::Tent, ex, ey));
+        assert_ne!(a, b);
     }
 }

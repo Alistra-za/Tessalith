@@ -104,6 +104,17 @@ impl MipEdge {
         *self == MipEdge::Wrap
     }
 }
+cfg_enum!(#[derive(Default)] CoverageRank, "lowercase" {
+    // the stored box alpha (Note R13)
+    #[default] Box,
+    // a tent filter of mip 0's alpha, for ranking only (Note LX6)
+    Tent
+});
+impl CoverageRank {
+    pub fn is_box(&self) -> bool {
+        *self == CoverageRank::Box
+    }
+}
 impl ResizeMode {
     pub fn is_none(&self) -> bool {
         *self == ResizeMode::None
@@ -672,6 +683,11 @@ pub struct MipSpec {
     /// `cutout_blend`: `auto` and `on` both enable it there, `off` disables it, and on any other policy (`blend`,
     /// `data`, `remove`) every mode is a no-op, because blended alpha must keep box-averaged opacity.
     pub coverage: CoverageMode,
+    /// Which alpha decides the partly transparent texels a coverage-preserving level lets through: `box` (the stored
+    /// box alpha) or `tent` (a tent filter of mip 0's alpha, for ranking only). The stored alpha is the box alpha
+    /// remapped either way.
+    #[serde(default, skip_serializing_if = "CoverageRank::is_box")]
+    pub coverage_rank: CoverageRank,
 }
 
 fn default_normal_base() -> NormalBase {

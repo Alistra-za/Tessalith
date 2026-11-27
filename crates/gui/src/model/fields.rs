@@ -497,6 +497,8 @@ pub fn field_lock(target: Target, p: &Profile, field: &str) -> Option<&'static s
         CHANNEL_GUARD => hidden_reason(p, CHANNEL_GUARD),
         // The row's ticks lock one by one (`guard_channel_lock`): only A, only while on.
         "alpha.exact_opaque" => guard_channel_lock(p, 'A'),
+        // shortcut: with mips.coverage_rank = tent the edge also sets the rank alpha's taps, even under box; the lock
+        // and the help text (`field_help`) change with the GUI rows, phase 2 (Note LX6).
         "mips.edge" if p.mips.filter == MipFilter::Box => {
             Some("only tent, Mitchell and Kaiser read the edge")
         }

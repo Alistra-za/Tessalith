@@ -1033,6 +1033,39 @@ fn cutout_keeps_coverage_and_blend_has_none() {
     assert!(validation_of(&o, "blood.png").coverage.is_empty());
 }
 
+/// Note LX6: a cutout converted with `mips.coverage_rank = tent` (a bare set; the cutout pin stays per file) still
+/// converts and passes the coverage check, whose count the ranking does not change. A pin of that invariant: this
+/// fixture may rank the same under tent (the `uneven()` tests in `coverage.rs` show the difference).
+#[test]
+fn tent_ranked_cutout_passes_the_coverage_check() {
+    let d = tempfile::tempdir().unwrap();
+    let alpha = sparse_alpha();
+    put_leaf(d.path(), &alpha);
+    let o = convert(
+        d.path(),
+        Target::Cs,
+        &[
+            "file:**/leaf.png.subtype=diffuse",
+            "file:**/leaf.png.alpha.policy=cutout",
+            "mips.coverage_rank=tent",
+        ],
+        &[],
+    );
+    assert_eq!(
+        (o.summary.converted, o.summary.validation_failed),
+        (1, 0),
+        "{:?}",
+        warnings(&o)
+    );
+    assert!(!warnings(&o).contains(&Code::ValCoverage));
+    assert_profile(&o, "leaf.png", "diffuse", "cutout", false, "bc7");
+    assert_eq!(
+        planned(&o, "leaf.png")["profile"]["mips"]["coverage_rank"],
+        "tent"
+    );
+    assert_coverage_kept(&o, d.path(), alpha_share(&alpha, 127), 127);
+}
+
 /// DECISIONS Note E: coverage preservation is on by default for cutout_blend too.
 #[test]
 fn cutout_blend_keeps_coverage_by_default() {

@@ -9,7 +9,7 @@
 use crate::api::{BatchRequest, CancelToken, LowDetailMode};
 use crate::bake::NormalVariance;
 use crate::config::{Format, Profile, Subtype};
-use crate::coverage::{coverage_fraction, preserve_coverage, preserve_coverage_to};
+use crate::coverage::{coverage_fraction, fit_coverage};
 use crate::dds::{dds_bytes, dds_bytes_cube, resolve_header, write_atomic, DdsDesc};
 use crate::encode::{encode_level, EncodeCtx};
 use crate::events::{EventKind, Reporter, Stage};
@@ -95,13 +95,13 @@ fn apply_coverage(
     let (threshold, compare) = (p.alpha.threshold, p.alpha.compare);
     match source_coverage {
         Some(src) => {
-            preserve_coverage_to(chain, src, threshold, compare);
+            fit_coverage(chain, p, Some(src));
             Some(src)
         }
         None => {
             let base =
                 coverage_fraction(chain.first()?.px.iter().map(|q| q[3]), threshold, compare);
-            preserve_coverage(chain, threshold, compare);
+            fit_coverage(chain, p, None);
             Some(base)
         }
     }
@@ -998,6 +998,121 @@ mod tests {
         let base = apply_coverage(&mut chain, &p, work.alpha_present, work.source_coverage);
         assert_eq!(base, Some(0.125));
         assert_eq!(chain[0], work.img);
+    }
+
+    /// `coverage::tests::uneven()`'s mip 0 tiled to `w` x `h`, with RGB that varies by texel.
+    fn uneven_tiled(w: u32, h: u32) -> Rgba32F {
+        let mut img = Rgba32F::new(w, h, [0.0; 4]);
+        for y in 0..h {
+            for x in 0..w {
+                *img.at_mut(x, y) = [
+                    x as f32 / w as f32,
+                    y as f32 / h as f32,
+                    0.4,
+                    crate::coverage::tests::uneven_alpha(x),
+                ];
+            }
+        }
+        img
+    }
+
+    /// Per level: RGB as bits, and the alpha-test pass count under `p`.
+    fn rgb_bits_and_count(l: &Rgba32F, p: &Profile) -> (Vec<[u32; 3]>, usize) {
+        let rgb =
+            l.px.iter()
+                .map(|q| [0, 1, 2].map(|c| q[c].to_bits()))
+                .collect();
+        let count =
+            l.px.iter()
+                .filter(|q| {
+                    passes(
+                        crate::analyse::code8(q[3]),
+                        p.alpha.threshold,
+                        p.alpha.compare,
+                    )
+                })
+                .count();
+        (rgb, count)
+    }
+
+    /// Note LX6: `mips.coverage_rank = tent` on a cutout diffuse planned and prepared end to end (the working chain
+    /// kept): RGB of every level is bit-identical, every level passes as many texels, and the alpha moves on at least
+    /// one level. Catches a key that never reaches the pipeline's fit, or a fit that touches RGB.
+    #[test]
+    fn coverage_rank_tent_changes_only_the_alpha() {
+        let d = tempfile::tempdir().unwrap();
+        let input = d.path().join("leaf.png");
+        let img = uneven_tiled(32, 8);
+        ::image::RgbaImage::from_fn(32, 8, |x, y| {
+            ::image::Rgba(img.at(x, y).map(|v| (v * 255.0).round() as u8))
+        })
+        .save(&input)
+        .unwrap();
+        let prepared = |out: &str, sets: &str| {
+            let plan = crate::mip_quality::plan(&input, &d.path().join(out), sets);
+            let job = plan.jobs.into_iter().next().unwrap();
+            let prep = crate::mip_quality::prepare_job(&job).unwrap();
+            (job.profile, prep)
+        };
+        let base = "subtype=diffuse;alpha.policy=cutout";
+        let (p, off) = prepared("off", base);
+        let (q, on) = prepared("on", &format!("{base};mips.coverage_rank=tent"));
+        use crate::config::{CoverageRank, MipEdge};
+        assert_eq!(p.mips.coverage_rank, CoverageRank::Box);
+        assert_eq!(q.mips.coverage_rank, CoverageRank::Tent);
+        assert_eq!(q.mips.edge, MipEdge::Wrap);
+        assert!(q.coverage_enabled());
+        let dims = [(32, 8), (16, 4), (8, 2), (4, 1), (2, 1), (1, 1)];
+        for prep in [&off, &on] {
+            assert_eq!(prep.first_level, 0);
+            let got: Vec<(u32, u32)> = prep.chain.iter().map(|l| (l.width, l.height)).collect();
+            assert_eq!(got, dims);
+        }
+        assert_eq!(off.base_coverage, Some(3.0 / 8.0));
+        assert_eq!(on.base_coverage, off.base_coverage);
+        let mut moved = 0;
+        for (i, (a, b)) in off.chain.iter().zip(&on.chain).enumerate() {
+            assert_eq!(
+                rgb_bits_and_count(a, &p),
+                rgb_bits_and_count(b, &q),
+                "level {i}"
+            );
+            moved += usize::from(a.px.iter().zip(&b.px).any(|(x, y)| x[3] != y[3]));
+        }
+        assert!(moved > 0, "the key moved no alpha");
+    }
+
+    /// Note LX6 (pre-check): ranking goes through the same coverage predicate, so `blend` on a BC1 with one-bit alpha,
+    /// which preserves coverage, is ranked too, and `apply_coverage` still returns mip 0's coverage. Catches a
+    /// dispatch that lists only `cutout` and `cutout_blend`.
+    #[test]
+    fn coverage_rank_tent_reaches_a_bc1_one_bit_blend() {
+        let mut p = cutout_profile();
+        p.alpha.policy = crate::config::AlphaPolicy::Blend;
+        p.format = Format::Bc1;
+        p.encoder.bc1_alpha = true;
+        assert!(p.coverage_enabled());
+        let work = preprocess_with(uneven_tiled(32, 8), &p, SourceTransfer::Stored);
+        let boxed = build_chain_with(&work, &p, None);
+        let mut off = boxed.clone();
+        let base = apply_coverage(&mut off, &p, work.alpha_present, work.source_coverage);
+        p.mips.coverage_rank = crate::config::CoverageRank::Tent;
+        let mut on = boxed.clone();
+        assert_eq!(
+            apply_coverage(&mut on, &p, work.alpha_present, work.source_coverage),
+            base
+        );
+        assert_eq!(base, Some(3.0 / 8.0));
+        let mut moved = 0;
+        for (i, (a, b)) in off.iter().zip(&on).enumerate() {
+            assert_eq!(
+                rgb_bits_and_count(a, &p),
+                rgb_bits_and_count(b, &p),
+                "level {i}"
+            );
+            moved += usize::from(a != b);
+        }
+        assert!(moved > 0, "a BC1 one-bit blend was not ranked");
     }
 
     /// A folder under `root` deep enough that a file in it has a full path over MAX_PATH (260 characters), built

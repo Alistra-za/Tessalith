@@ -855,11 +855,49 @@ fn anti_ringing_bytes(src: (u32, u32), dst: (u32, u32)) -> u64 {
     32 * dw * sh + 32 * dw * dh + span * (dw + dh)
 }
 
+/// What a tent-ranked coverage fit holds at its peak (Note LX6), for a chain of `levels` levels from `l0` (each axis
+/// halved, at least 1, per level) whose level 0 is fitted too when `fit_level0` (after a resize). While resampling
+/// level i: the rank arrays of levels 1 to i (4 B a texel), both tap tables of `filter::axis_taps` (per row a `Vec`
+/// header and up to 2·reach + 2 entries, reach = ceil(stretch) + 1 for tent; one entry when the axis keeps its size)
+/// and the f64 row pass (level i's width x mip 0's height). While fitting: every rank array and the selection's
+/// indices (8 B a texel) of the largest level fitted. The larger of the two.
+fn rank_bytes(l0: (u32, u32), levels: u32, fit_level0: bool) -> u64 {
+    let entry = std::mem::size_of::<(u32, f64)>() as u64;
+    let row = std::mem::size_of::<Vec<(u32, f64)>>() as u64;
+    let taps = |n: u32, m: u32| {
+        let per_row = if n == m {
+            1
+        } else {
+            let s = f64::from(n) / f64::from(m);
+            2 * ((crate::filter::radius(MipFilter::Tent) * s).ceil() as u64 + 1) + 2
+        };
+        u64::from(m) * (row + per_row * entry)
+    };
+    let (mut l, mut ranks, mut resample, mut level1) = (l0, 0u64, 0u64, 0u64);
+    for i in 1..levels {
+        l = ((l.0 / 2).max(1), (l.1 / 2).max(1));
+        let texels = u64::from(l.0) * u64::from(l.1);
+        let mid = 8 * u64::from(l.0) * u64::from(l0.1);
+        resample = resample.max(ranks + taps(l0.0, l.0) + taps(l0.1, l.1) + mid + 4 * texels);
+        ranks += 4 * texels;
+        if i == 1 {
+            level1 = texels;
+        }
+    }
+    let sorted = if fit_level0 {
+        u64::from(l0.0) * u64::from(l0.1)
+    } else {
+        level1
+    };
+    resample.max(ranks + 8 * sorted)
+}
+
 /// [`estimated_bytes`] of the job's input, plus what its variance bake holds (DECISIONS R4; the M4 carry "the
 /// summed-area table counts against `--mem-budget`", a length pyramid since R5), plus (S-mips-11) 8 B/texel for a
 /// non-box filter's intermediate and 32 B/texel for a resize (64 when an axis grows), both on the input's size, plus, for complex grass,
 /// one more float chain (both half chains and the stacked chain are live together in `grass::build`), plus, with
-/// `mips.anti_ringing` on a Mitchell or Kaiser job, the footprint bounds of its largest step ([`anti_ringing_bytes`]).
+/// `mips.anti_ringing` on a Mitchell or Kaiser job, the footprint bounds of its largest step ([`anti_ringing_bytes`]),
+/// plus, with `mips.coverage_rank = tent` where coverage preservation applies, the ranked fit's peak ([`rank_bytes`]).
 fn job_bytes(job: &ResolvedJob) -> u64 {
     let p = &job.profile;
     let own = input_dims(&job.input);
@@ -918,6 +956,14 @@ fn job_bytes(job: &ResolvedJob) -> u64 {
         } else {
             0
         };
+        // Note LX6: whatever the RGB filter (box charges nothing above), on the written size. Complex grass is charged
+        // for the whole job, more than its top half needs.
+        let rank = if p.mips.coverage_rank == CoverageRank::Tent && p.coverage_enabled() {
+            let levels = crate::mips::level_count(to.0, to.1, &p.mips.levels);
+            rank_bytes(to, levels, to != (w, h))
+        } else {
+            0
+        };
         let grass = if p.subtype == Subtype::ComplexGrass {
             texels * 16 * 134 / 100
         } else {
@@ -936,7 +982,7 @@ fn job_bytes(job: &ResolvedJob) -> u64 {
             let output = if dj.kind == GrassStack { 2 } else { 1 };
             texels * 16 * (colour + 1 + detail + output)
         });
-        texels * (filter + resize) + grass + derived + lengths + ringing
+        texels * (filter + resize) + grass + derived + lengths + ringing + rank
     });
     // DECISIONS DS8: a cube holds every source plus three float cubes of its face size (base, blur copy, mip chain).
     let cube = job.cube.as_ref().map_or(0, |c| {
@@ -5144,6 +5190,66 @@ mod tests {
         let off = job_bytes(&j);
         j.profile.mips.anti_ringing = true;
         assert_eq!(job_bytes(&j) - off, 0);
+    }
+
+    /// Note LX6: with `mips.coverage_rank = tent` on a coverage-preserving job, `job_bytes` adds the larger of the rank
+    /// resample's peak and the fit's, from the actual level sizes. A tap table row is a 24 B `Vec` header and up to
+    /// 2·reach + 2 entries of 16 B (`(u32, f64)`, on the 64-bit targets built), reach = ceil(stretch) + 1 for tent; an
+    /// axis that keeps its size has one entry a row.
+    #[test]
+    fn job_bytes_counts_tent_rank() {
+        use crate::config::{
+            AlphaPolicy, CoverageRank, MipKeyword, MipLevels, Profile, ResizeMode,
+        };
+        let d = tempfile::tempdir().unwrap();
+        let added = |name: &str, dims: (u32, u32), set: &dyn Fn(&mut Profile)| {
+            let mut j = png_job(d.path(), name, dims, Subtype::Diffuse);
+            j.profile.alpha.policy = AlphaPolicy::Cutout;
+            j.profile.mips.filter = MipFilter::Box;
+            set(&mut j.profile);
+            let off = job_bytes(&j);
+            j.profile.mips.coverage_rank = CoverageRank::Tent;
+            job_bytes(&j) - off
+        };
+        let halved = |p: &mut Profile| {
+            p.resize = ResizeMode::Half;
+            p.resize_floor = 1;
+        };
+        let one_level = |p: &mut Profile| p.mips.levels = MipLevels::Keyword(MipKeyword::None);
+        // (a) 64x64: resampling level 1 (32x32) holds two tables of 32 rows at stretch 2 (reach 3, 8 entries), the f64
+        // row pass (32 x 64) and level 1's rank; that beats the fit, 4·(32·32 + 16·16 + 8·8 + 4·4 + 2·2 + 1·1) for every
+        // rank plus 8·32·32 for level 1's sort indices (13,652 B).
+        assert_eq!(
+            added("a.png", (64, 64), &|_| {}),
+            2 * 32 * (24 + 8 * 16) + 8 * 32 * 64 + 4 * 32 * 32
+        );
+        // Coverage off (`remove`): nothing.
+        assert_eq!(
+            added("a.png", (64, 64), &|p| p.alpha.policy = AlphaPolicy::Remove),
+            0
+        );
+        // (b) 1x64, wrapped 1x64 -> 1x32: x keeps its size (one row of one entry), y has 32 rows of 8; the row pass is
+        // 1 x 64 and level 1's rank 1 x 32. The fit, 4·(32 + 16 + 8 + 4 + 2 + 1) + 8·32, is smaller.
+        assert_eq!(
+            added("b.png", (1, 64), &|_| {}),
+            (24 + 16) + 32 * (24 + 8 * 16) + 8 * 64 + 4 * 32
+        );
+        // (c) 128x128 halved to 64x64: level 0 is fitted to the source's coverage, so the fit sorts all 64·64 texels,
+        // which beats the same resample peak as (a) (30,208 B).
+        assert_eq!(
+            added("c.png", (128, 128), &halved),
+            4 * (32 * 32 + 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2 + 1) + 8 * 64 * 64
+        );
+        // (d) MQ-C14: one level and no resize: no rank, nothing fitted.
+        assert_eq!(added("d.png", (64, 64), &one_level), 0);
+        // (e) One level after a resize: no rank, but level 0 is still sorted.
+        assert_eq!(
+            added("e.png", (128, 128), &|p| {
+                one_level(p);
+                halved(p);
+            }),
+            8 * 64 * 64
+        );
     }
 
     /// The kept lines end "it" after a count of 1 and "them" after more (the singular case is pinned in

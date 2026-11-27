@@ -520,6 +520,13 @@
       ],
       "type": "string"
     },
+    "CoverageRank": {
+      "enum": [
+        "box",
+        "tent"
+      ],
+      "type": "string"
+    },
     "CubeJob": {
       "description": "How a cube job is built (`plan::plan_cubes`): one cross/strip/cube DDS file, or six face files in +X..-Z order.",
       "properties": {
@@ -1285,6 +1292,10 @@
         "coverage": {
           "$ref": "#/$defs/CoverageMode",
           "description": "Coverage preservation (spec §5.5). It only ever applies to the alpha-tested policies `cutout` and\n`cutout_blend`: `auto` and `on` both enable it there, `off` disables it, and on any other policy (`blend`,\n`data`, `remove`) every mode is a no-op, because blended alpha must keep box-averaged opacity."
+        },
+        "coverage_rank": {
+          "$ref": "#/$defs/CoverageRank",
+          "description": "Which alpha decides the partly transparent texels a coverage-preserving level lets through: `box` (the stored\nbox alpha) or `tent` (a tent filter of mip 0's alpha, for ranking only). The stored alpha is the box alpha\nremapped either way."
         },
         "edge": {
           "$ref": "#/$defs/MipEdge",

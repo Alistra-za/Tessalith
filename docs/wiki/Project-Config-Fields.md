@@ -48,6 +48,7 @@ Every field works in `[defaults]`, `[subtypes.<id>]`, a rule's `overrides` and a
 | `mips.normal_base` | `renormalize`, `keep` | `renormalize` | Normal length after resizing. See [Normal length by output](#normal-length-by-output). |
 | `mips.bake_clamp` | greater than 0, up to 1 | 0.25 | Limits how much roughness the variance bake can add (at most the square of this value). |
 | `mips.coverage` | `auto`, `on`, `off` | `auto` | Alpha-coverage preservation. Applies to `cutout`, `cutout_blend`, and `blend` with `encoder.bc1_alpha`; there `auto` and `on` both enable it. A resized texture is matched to its source's coverage, the largest mip included. |
+| `mips.coverage_rank` | `box`, `tent` | `box` | Which texels a coverage-preserving mip lets pass the alpha test. Fully opaque texels go first either way; `box` ranks the rest by the mip's own alpha, `tent` by a tent filter of the full-size alpha. The number that pass is the same. |
 
 #### Normal length by output
 
