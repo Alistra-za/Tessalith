@@ -847,10 +847,12 @@ fn job_dims_by(
 }
 
 /// What `mips::footprint_bounds(src, dst)` holds (Note LX4): the row-pass min and max images (dst width x src
-/// height) and the two bounds images (dst width x dst height), 16 B a texel each.
+/// height) and the two bounds images (dst width x dst height), 16 B a texel each, plus its two span tables (one
+/// range per destination column and per destination row).
 fn anti_ringing_bytes(src: (u32, u32), dst: (u32, u32)) -> u64 {
     let (dw, sh, dh) = (u64::from(dst.0), u64::from(src.1), u64::from(dst.1));
-    32 * dw * sh + 32 * dw * dh
+    let span = std::mem::size_of::<std::ops::Range<usize>>() as u64;
+    32 * dw * sh + 32 * dw * dh + span * (dw + dh)
 }
 
 /// [`estimated_bytes`] of the job's input, plus what its variance bake holds (DECISIONS R4; the M4 carry "the
@@ -906,7 +908,13 @@ fn job_bytes(job: &ResolvedJob) -> u64 {
             } else {
                 0
             };
-            anti_ringing_bytes(to, level1).max(resize)
+            // MQ-C14: no chain term when only mip 0 is built (`mips.levels` none or one level).
+            let chain = if crate::mips::level_count(to.0, to.1, &p.mips.levels) > 1 {
+                anti_ringing_bytes(to, level1)
+            } else {
+                0
+            };
+            chain.max(resize)
         } else {
             0
         };
@@ -5104,28 +5112,38 @@ mod tests {
             j.profile.mips.anti_ringing = true;
             job_bytes(&j) - off
         };
-        // (a) 64x64, level 1 is 32x32: the row pass (32 x 64) and the bounds (32 x 32), 32 B a texel each.
+        // One span table entry is a `Range<usize>`: two words.
+        let span = std::mem::size_of::<std::ops::Range<usize>>() as u64;
+        // (a) 64x64, level 1 is 32x32: the row pass (32 x 64) and the bounds (32 x 32), 32 B a texel each, and the
+        // 32 + 32 span entries.
         for f in [MipFilter::Kaiser, MipFilter::Mitchell] {
             assert_eq!(
                 added("a.png", (64, 64), f),
-                32 * 32 * 64 + 32 * 32 * 32,
+                32 * 32 * 64 + 32 * 32 * 32 + span * (32 + 32),
                 "{f:?}"
             );
         }
         for f in [MipFilter::Tent, MipFilter::Box] {
             assert_eq!(added("a.png", (64, 64), f), 0, "{f:?}");
         }
-        // (b) 1x64 keeps its width of 1: level 1 is 1x32, so 32·1·64 + 32·1·32.
+        // (b) 1x64 keeps its width of 1: level 1 is 1x32, so 32·1·64 + 32·1·32 and 1 + 32 span entries.
         assert_eq!(
             added("b.png", (1, 64), MipFilter::Kaiser),
-            32 * 64 + 32 * 32
+            32 * 64 + 32 * 32 + span * (1 + 32)
         );
-        // (c) 64x40 is written 64x32 (only y shrinks): the resize's 32·64·40 + 32·64·32 beats level 1's (32x16)
-        // 32·32·32 + 32·32·16.
+        // (c) 64x40 is written 64x32 (only y shrinks): the resize's 32·64·40 + 32·64·32 + span·(64 + 32) beats
+        // level 1's (32x16) 32·32·32 + 32·32·16 + span·(32 + 16).
         assert_eq!(
             added("c.png", (64, 40), MipFilter::Kaiser),
-            32 * 64 * 40 + 32 * 64 * 32
+            32 * 64 * 40 + 32 * 64 * 32 + span * (64 + 32)
         );
+        // (d) MQ-C14: only mip 0 is built and nothing resizes, so there is no footprint pass and nothing is charged.
+        let mut j = png_job(d.path(), "d.png", (64, 64), Subtype::Diffuse);
+        j.profile.mips.filter = MipFilter::Kaiser;
+        j.profile.mips.levels = crate::config::MipLevels::Keyword(crate::config::MipKeyword::None);
+        let off = job_bytes(&j);
+        j.profile.mips.anti_ringing = true;
+        assert_eq!(job_bytes(&j) - off, 0);
     }
 
     /// The kept lines end "it" after a count of 1 and "them" after more (the singular case is pinned in

@@ -223,11 +223,15 @@ pub fn resize_work(work: &mut Work, p: &Profile) {
         if filt != MipFilter::Box {
             let direct = mips::resample_direct(&work.img, to, filt, weighted, p.mips.edge);
             // Note LX4: bounds of the grown, pre-downsample image; the domain clamp below runs after this one.
-            let bounds = mips::anti_ringing(p, filt).then(|| mips::footprint_bounds(&work.img, to));
-            for (i, (px, d)) in out.px.iter_mut().zip(&direct.px).enumerate() {
-                px[..3].copy_from_slice(&d[..3]);
-                if let Some((lo, hi)) = &bounds {
+            if mips::anti_ringing(p, filt) {
+                let (lo, hi) = mips::footprint_bounds(&work.img, to);
+                for (i, (px, d)) in out.px.iter_mut().zip(&direct.px).enumerate() {
+                    px[..3].copy_from_slice(&d[..3]);
                     mips::clamp_to_footprint(px, &lo.px[i], &hi.px[i]);
+                }
+            } else {
+                for (px, d) in out.px.iter_mut().zip(&direct.px) {
+                    px[..3].copy_from_slice(&d[..3]);
                 }
             }
         }
@@ -573,6 +577,75 @@ mod tests {
         let mut keyless = work(source, Domain::LinearLight, false);
         resize_work(&mut keyless, &kaiser_key(false));
         assert_ne!(keyed.img.px, keyless.img.px, "the key changed nothing");
+    }
+
+    /// Passes without the key too (a pin of the exact value): the resize twin of
+    /// `mips::tests::anti_ringing_keeps_alternating_columns_at_their_mean`, 16x16 halved to 8x8. Catches a clamp that
+    /// replaces every RGB with its footprint minimum (0.25) and one that reaches alpha (the bounds' 0 instead of the
+    /// box 0.5).
+    #[test]
+    fn anti_ringing_keeps_alternating_columns_at_their_mean_in_a_resize() {
+        let mut img = Rgba32F::new(16, 16, [0.0; 4]);
+        for y in 0..16 {
+            for x in 0..16 {
+                let even = x % 2 == 0;
+                let v = if even { 0.25 } else { 0.75 };
+                *img.at_mut(x, y) = [v, v, v, if even { 0.0 } else { 1.0 }];
+            }
+        }
+        for f in [MipFilter::Mitchell, MipFilter::Kaiser] {
+            let mut p = kaiser_key(true);
+            (p.mips.filter, p.mips.edge) = (f, MipEdge::Wrap);
+            (p.resize, p.resize_floor) = (ResizeMode::Half, 1);
+            let mut w = work(img.clone(), Domain::LinearLight, false);
+            resize_work(&mut w, &p);
+            assert_eq!((w.img.width, w.img.height), (8, 8));
+            for px in &w.img.px {
+                assert!(px.iter().all(|&v| (v - 0.5).abs() < 1e-6), "{f:?}: {px:?}");
+            }
+        }
+    }
+
+    /// A mixed resize, 31x20 written 32x16: x grows to 32 (enlarged first), y shrinks 20 to 16. The expected value is
+    /// an independent clamped resample of the 32x20 intermediate. R follows a ramp in x and steps in y at row 9, so
+    /// the enlarged columns hold values the 31 original columns do not: bounds taken from the original image
+    /// (before the enlarge) sit at other column values and move every clamped texel near the step by about 0.01.
+    #[test]
+    fn anti_ringing_bounds_come_from_the_grown_image() {
+        let mut img = Rgba32F::new(31, 20, [0.0, 0.0, 0.0, 1.0]);
+        for y in 0..20 {
+            for x in 0..31 {
+                let ramp = 0.1 + 0.5 * x as f32 / 30.0;
+                let px = img.at_mut(x, y);
+                px[0] = if y < 9 { ramp } else { ramp + 0.3 };
+                px[1] = if y < 9 { 0.2 } else { 0.8 };
+                px[2] = 0.5;
+            }
+        }
+        let mut p = kaiser_key(true);
+        p.mips.edge = MipEdge::Clamp;
+        assert_eq!(target_dims((31, 20), &p), (32, 16));
+        let mut w = work(img.clone(), Domain::LinearLight, false);
+        resize_work(&mut w, &p);
+        assert_eq!((w.img.width, w.img.height), (32, 16));
+        let grown = enlarge(&img, (32, 20), false);
+        let b = crate::mip_metrics::footprint_bounds(&grown, (32, 16));
+        let plain = crate::filter::resample_rgb(&grown, (32, 16), MipFilter::Kaiser, p.mips.edge);
+        let mut clamped = 0;
+        for (i, (got, raw)) in w.img.px.iter().zip(&plain.px).enumerate() {
+            for c in 0..3 {
+                let want = f64::from(raw[c])
+                    .clamp(b.min[i][c], b.max[i][c])
+                    .clamp(0.0, 1.0);
+                assert!(
+                    (f64::from(got[c]) - want).abs() < 1e-6,
+                    "texel {i} channel {c}: {} vs {want}",
+                    got[c]
+                );
+                clamped += usize::from((f64::from(raw[c]) - want).abs() > 1e-4);
+            }
+        }
+        assert!(clamped > 0, "the fixture must ring");
     }
 
     /// Passes at RED (`clamp_rgb` alone already gives 1.0); catches a reversed clamp order once footprint clamping

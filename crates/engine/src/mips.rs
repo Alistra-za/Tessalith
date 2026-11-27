@@ -275,19 +275,22 @@ pub(crate) fn footprint_bounds(src: &Rgba32F, to: (u32, u32)) -> (Rgba32F, Rgba3
     let ys: Vec<_> = (0..to.1)
         .map(|y| footprint_span(y, src.height, to.1))
         .collect();
-    // One output texel's bounds from the texels `each` yields (never empty: a footprint holds at least one texel).
-    fn min_max<'a>(
-        mut each: impl Iterator<Item = (&'a [f32; 4], &'a [f32; 4])>,
-    ) -> ([f32; 4], [f32; 4]) {
-        let (first_lo, first_hi) = each.next().unwrap_or((&[0.0; 4], &[0.0; 4]));
-        let (mut lo, mut hi) = (*first_lo, *first_hi);
-        for (l, h) in each {
-            for c in 0..3 {
-                lo[c] = lo[c].min(l[c]);
-                hi[c] = hi[c].max(h[c]);
-            }
+    // Two neighbouring spans share at most their boundary texel; `shares(spans, i)` says span `i` and `i + 1` do.
+    let shares = |spans: &[std::ops::Range<usize>], i: usize| {
+        spans
+            .get(i + 1)
+            .is_some_and(|next| next.start + 1 == spans[i].end)
+    };
+    // The identity for a bounds fold; alpha stays 0.
+    const EMPTY: ([f32; 4], [f32; 4]) = (
+        [f32::INFINITY, f32::INFINITY, f32::INFINITY, 0.0],
+        [f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY, 0.0],
+    );
+    fn fold(lo: &mut [f32; 4], hi: &mut [f32; 4], l: &[f32; 4], h: &[f32; 4]) {
+        for c in 0..3 {
+            lo[c] = lo[c].min(l[c]);
+            hi[c] = hi[c].max(h[c]);
         }
-        (lo, hi)
     }
     let mut row_lo = Rgba32F::new(to.0, src.height, [0.0; 4]);
     let mut row_hi = row_lo.clone();
@@ -297,26 +300,55 @@ pub(crate) fn footprint_bounds(src: &Rgba32F, to: (u32, u32)) -> (Rgba32F, Rgba3
         .zip(row_hi.px.par_chunks_mut(dw));
     rows.enumerate().for_each(|(y, (lo, hi))| {
         let line = &src.px[y * sw..(y + 1) * sw];
-        for ((l, h), span) in lo.iter_mut().zip(hi.iter_mut()).zip(&xs) {
-            let texels = &line[span.clone()];
-            (*l, *h) = min_max(texels.iter().zip(texels));
+        // The boundary texel the previous span ended on, which starts this one.
+        let mut carried: Option<[f32; 4]> = None;
+        for (i, (l, h)) in lo.iter_mut().zip(hi.iter_mut()).enumerate() {
+            let span = &xs[i];
+            let first = carried.take().unwrap_or(line[span.start]);
+            (*l, *h) = (first, first);
+            let mut last = first;
+            for px in &line[span.start + 1..span.end] {
+                fold(l, h, px, px);
+                last = *px;
+            }
+            if shares(&xs, i) {
+                carried = Some(last);
+            }
             (l[3], h[3]) = (0.0, 0.0);
         }
     });
     let mut out_lo = Rgba32F::new(to.0, to.1, [0.0; 4]);
     let mut out_hi = out_lo.clone();
+    // Each source row is read once by the span that owns it: a row shared with the next span is left out here and
+    // folded into both neighbours by the serial pass below.
     let rows = out_lo
         .px
         .par_chunks_mut(dw)
         .zip(out_hi.px.par_chunks_mut(dw));
-    rows.zip(ys.par_iter()).for_each(|((lo, hi), span)| {
-        for (x, (l, h)) in lo.iter_mut().zip(hi.iter_mut()).enumerate() {
-            let column = span
-                .clone()
-                .map(|r| (&row_lo.px[r * dw + x], &row_hi.px[r * dw + x]));
-            (*l, *h) = min_max(column);
+    rows.zip(ys.par_iter())
+        .enumerate()
+        .for_each(|(y, ((lo, hi), span))| {
+            let end = span.end - usize::from(shares(&ys, y));
+            for (x, (l, h)) in lo.iter_mut().zip(hi.iter_mut()).enumerate() {
+                (*l, *h) = EMPTY;
+                for r in span.start..end {
+                    fold(l, h, &row_lo.px[r * dw + x], &row_hi.px[r * dw + x]);
+                }
+            }
+        });
+    for y in 0..ys.len() {
+        if !shares(&ys, y) {
+            continue;
         }
-    });
+        let r = ys[y].end - 1;
+        let (above_lo, below_lo) = out_lo.px.split_at_mut((y + 1) * dw);
+        let (above_hi, below_hi) = out_hi.px.split_at_mut((y + 1) * dw);
+        for x in 0..dw {
+            let (l, h) = (&row_lo.px[r * dw + x], &row_hi.px[r * dw + x]);
+            fold(&mut above_lo[y * dw + x], &mut above_hi[y * dw + x], l, h);
+            fold(&mut below_lo[x], &mut below_hi[x], l, h);
+        }
+    }
     (out_lo, out_hi)
 }
 
@@ -514,13 +546,18 @@ pub(crate) fn build_chain_for_output(
             let size = (next.width, next.height);
             let direct = resample_direct(&out[0], size, filt, weighted, p.mips.edge);
             // Note LX4: the footprint clamp first, the domain clamp last, so the domain limit always holds.
-            let bounds = ringing.then(|| footprint_bounds(&out[0], size));
-            for (i, (px, d)) in fin.px.iter_mut().zip(&direct.px).enumerate() {
-                px[..3].copy_from_slice(&d[..3]);
-                if let Some((lo, hi)) = &bounds {
+            if ringing {
+                let (lo, hi) = footprint_bounds(&out[0], size);
+                for (i, (px, d)) in fin.px.iter_mut().zip(&direct.px).enumerate() {
+                    px[..3].copy_from_slice(&d[..3]);
                     clamp_to_footprint(px, &lo.px[i], &hi.px[i]);
+                    clamp_rgb(px, work.domain);
                 }
-                clamp_rgb(px, work.domain);
+            } else {
+                for (px, d) in fin.px.iter_mut().zip(&direct.px) {
+                    px[..3].copy_from_slice(&d[..3]);
+                    clamp_rgb(px, work.domain);
+                }
             }
         }
         if let Some(b) = rough {
@@ -1945,6 +1982,32 @@ mod tests {
             keyed.iter().zip(&keyless).any(|(a, b)| a.px != b.px),
             "the key changed nothing"
         );
+    }
+
+    /// Passes without the key too (a pin of the exact value): wrap edges, columns alternating 0.25 and 0.75 (alpha 0
+    /// and 1), 2:1. By symmetry every level-1 texel is the mean of both, 0.5, and 0.5 lies inside its footprint
+    /// [0.25, 0.75], so a correct clamp leaves it. Catches a clamp that replaces every RGB with its footprint
+    /// minimum (0.25) or maximum, and one that reaches the fourth lane (alpha would clamp to the bounds' 0).
+    #[test]
+    fn anti_ringing_keeps_alternating_columns_at_their_mean() {
+        let mut img = Rgba32F::new(16, 16, [0.0; 4]);
+        for y in 0..16 {
+            for x in 0..16 {
+                let even = x % 2 == 0;
+                let v = if even { 0.25 } else { 0.75 };
+                *img.at_mut(x, y) = [v, v, v, if even { 0.0 } else { 1.0 }];
+            }
+        }
+        let w = work(img, Domain::LinearLight, false);
+        for f in [MipFilter::Mitchell, MipFilter::Kaiser] {
+            let mut p = kaiser_diffuse(true);
+            (p.mips.filter, p.mips.edge) = (f, MipEdge::Wrap);
+            let c = build_chain(&w, &p);
+            assert_eq!((c[1].width, c[1].height), (8, 8));
+            for px in &c[1].px {
+                assert!(px.iter().all(|&v| (v - 0.5).abs() < 1e-6), "{f:?}: {px:?}");
+            }
+        }
     }
 
     #[test]
