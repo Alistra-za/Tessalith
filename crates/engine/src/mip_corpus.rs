@@ -459,67 +459,106 @@ pub(crate) fn enabled_mods(profile_dir: &Path, mods_dir: &Path) -> Vec<PathBuf> 
     mods
 }
 
-/// The loose files of `ext` below each mod's `sub` folder, by game path (lower-cased ASCII, `/`), each to the file of
-/// the last mod that has it.
+/// One walk or read failure kept in `corpus.json` under `scan_errors`: where, and why.
+fn scan_error(source: &str, path: &Path, why: impl std::fmt::Display) -> Value {
+    json!({"source": source, "path": path.display().to_string(), "why": why.to_string()})
+}
+
+/// The loose files of `ext` below each mod's `sub` folder (found without regard to case, as the game folder may be
+/// `Textures`), by game path (lower-cased ASCII, `/`), each to the file of the last mod that has it, and the walk
+/// errors met on the way.
 pub(crate) fn winning_files(
     mods: &[PathBuf],
     sub: &str,
     ext: &[&str],
-) -> BTreeMap<String, PathBuf> {
-    let mut won = BTreeMap::new();
+) -> (BTreeMap<String, PathBuf>, Vec<Value>) {
+    let (mut won, mut errors) = (BTreeMap::new(), vec![]);
     for m in mods {
-        let base = m.join(sub);
-        for e in walkdir::WalkDir::new(&base)
-            .into_iter()
-            .filter_map(Result::ok)
-            .filter(|e| e.file_type().is_file())
-        {
-            let wanted = e
-                .path()
-                .extension()
-                .and_then(|x| x.to_str())
-                .is_some_and(|x| ext.iter().any(|w| w.eq_ignore_ascii_case(x)));
-            if wanted {
-                let game = format!("{sub}/{}", rel_of(&base, e.path())).to_ascii_lowercase();
-                won.insert(game, e.into_path());
+        let mut bases: Vec<PathBuf> = match fs::read_dir(m) {
+            Ok(top) => top
+                .filter_map(Result::ok)
+                .filter(|e| {
+                    e.file_type().is_ok_and(|t| t.is_dir())
+                        && e.file_name().to_string_lossy().eq_ignore_ascii_case(sub)
+                })
+                .map(|e| e.path())
+                .collect(),
+            Err(e) => {
+                errors.push(scan_error("mo2", m, e));
+                continue;
+            }
+        };
+        bases.sort();
+        for base in bases {
+            for e in walkdir::WalkDir::new(&base).into_iter() {
+                let e = match e {
+                    Ok(e) => e,
+                    Err(e) => {
+                        errors.push(scan_error("mo2", e.path().unwrap_or(&base), &e));
+                        continue;
+                    }
+                };
+                let wanted = e.file_type().is_file()
+                    && e.path()
+                        .extension()
+                        .and_then(|x| x.to_str())
+                        .is_some_and(|x| ext.iter().any(|w| w.eq_ignore_ascii_case(x)));
+                if wanted {
+                    let game = format!("{sub}/{}", rel_of(&base, e.path())).to_ascii_lowercase();
+                    won.insert(game, e.into_path());
+                }
             }
         }
     }
-    won
+    (won, errors)
 }
 
 /// For each texture, the alpha properties of the slot-0 shapes that use it, read from the winning NIF of each mesh
-/// game path only (`read` is the NIF reader in the run).
+/// game path only (`read` is the NIF reader in the run), and the meshes `read` could not read, with the reason.
 pub(crate) fn mesh_evidence(
     winning_nifs: &BTreeMap<String, PathBuf>,
-    read: impl Fn(&Path) -> Vec<(String, MeshAlpha)> + Sync,
-) -> BTreeMap<String, Vec<MeshAlpha>> {
+    read: impl Fn(&Path) -> Result<Vec<(String, MeshAlpha)>, String> + Sync,
+) -> (BTreeMap<String, Vec<MeshAlpha>>, Vec<Value>) {
     let files: Vec<&PathBuf> = winning_nifs.values().collect();
-    let rows: Vec<Vec<(String, MeshAlpha)>> = files.par_iter().map(|p| read(p)).collect();
+    let rows: Vec<Result<Vec<(String, MeshAlpha)>, String>> =
+        files.par_iter().map(|p| read(p)).collect();
     let mut by_texture = BTreeMap::<String, Vec<MeshAlpha>>::new();
-    for (texture, alpha) in rows.into_iter().flatten() {
-        by_texture
-            .entry(texture.to_ascii_lowercase())
-            .or_default()
-            .push(alpha);
+    let mut errors = vec![];
+    for (file, row) in files.iter().zip(rows) {
+        match row {
+            Ok(row) => {
+                for (texture, alpha) in row {
+                    by_texture
+                        .entry(texture.to_ascii_lowercase())
+                        .or_default()
+                        .push(alpha);
+                }
+            }
+            Err(why) => errors.push(scan_error("mo2", file, why)),
+        }
     }
-    by_texture
+    (by_texture, errors)
 }
 
 /// The lighting shapes of one NIF as (slot-0 texture, alpha property); a shape without the property is all false.
-/// A panic in the reader, a Skyrim LE mesh or an unreadable file gives no rows.
-fn read_nif_alpha(path: &Path) -> Vec<(String, MeshAlpha)> {
-    let scanned = std::panic::catch_unwind(|| {
-        let bytes = fs::read(path).ok()?;
-        nif::scan::scan(&bytes).ok()
-    });
-    let Ok(Some(scan)) = scanned else {
-        return vec![];
-    };
+/// A Skyrim LE mesh gives no rows; a file that cannot be read or parsed, or a panic in the reader, is an `Err`.
+fn read_nif_alpha(path: &Path) -> Result<Vec<(String, MeshAlpha)>, String> {
+    let bytes = fs::read(path).map_err(|e| format!("read failed: {e}"))?;
+    let scan = std::panic::catch_unwind(|| nif::scan::scan(&bytes))
+        .map_err(|p| {
+            let text = p.downcast_ref::<&str>().map(|s| (*s).to_owned());
+            format!(
+                "the NIF reader panicked: {}",
+                text.or_else(|| p.downcast_ref::<String>().cloned())
+                    .unwrap_or_default()
+            )
+        })?
+        .map_err(|e| format!("parse failed: {e}"))?;
     if scan.le_mesh {
-        return vec![];
+        return Ok(vec![]);
     }
-    scan.shapes
+    let rows = scan
+        .shapes
         .iter()
         .filter_map(|row| {
             let nif::scan::Shader::Lighting(_, slots) = &row.shader else {
@@ -540,7 +579,8 @@ fn read_nif_alpha(path: &Path) -> Vec<(String, MeshAlpha)> {
             );
             Some((texture.norm.clone(), alpha))
         })
-        .collect()
+        .collect();
+    Ok(rows)
 }
 
 /// The pin the shapes decide: only a cutout or a cutout with blend is a cutout texture, the threshold 127 when the
@@ -569,23 +609,43 @@ pub(crate) fn pin_entry(
     )
 }
 
-/// Appends the pins to the corpus's `sdc.toml`: the only writer of the extra sources' pins.
-pub(crate) fn append_pins(
-    corpus: &Path,
-    pins: &[(String, String, AlphaPolicy, u8)],
-) -> std::io::Result<()> {
-    if pins.is_empty() {
-        return Ok(());
-    }
-    let file = corpus.join("sdc.toml");
-    let mut text = fs::read_to_string(&file)?;
-    if !text.is_empty() && !text.ends_with('\n') {
+type Pin = (String, String, AlphaPolicy, u8);
+
+/// `text` (an `sdc.toml`) followed by the pins' blocks.
+fn with_pins(mut text: String, pins: &[Pin]) -> String {
+    if !text.is_empty() && !text.ends_with('\n') && !pins.is_empty() {
         text.push('\n');
     }
     for (rel, subtype, policy, threshold) in pins {
         text += &pin_entry(rel, subtype, *policy, *threshold);
     }
-    fs::write(file, text)
+    text
+}
+
+/// `text` without the `[files."<prefix>..."]` blocks `pin_entry` wrote (a block runs to the next table header).
+fn without_pins(text: &str, prefix: &str) -> String {
+    let header = format!("[files.\"{prefix}");
+    let mut skipping = false;
+    let mut kept = String::new();
+    for line in text.split_inclusive('\n') {
+        if line.starts_with('[') {
+            skipping = line.starts_with(&header);
+        }
+        if !skipping {
+            kept += line;
+        }
+    }
+    kept
+}
+
+/// Appends the pins to the corpus's `sdc.toml` (written atomically): the writer of the extra sources' pins.
+pub(crate) fn append_pins(corpus: &Path, pins: &[Pin]) -> std::io::Result<()> {
+    if pins.is_empty() {
+        return Ok(());
+    }
+    let file = corpus.join("sdc.toml");
+    let text = with_pins(fs::read_to_string(&file)?, pins);
+    crate::dds::write_atomic(&file, text.as_bytes())
 }
 
 /// Width and height from the header alone: a DDS's first 128 bytes, a PNG's header; `None` when it cannot be read
@@ -661,35 +721,46 @@ fn shares(avail: &[usize], cap: usize) -> Vec<usize> {
     quota
 }
 
-/// Takes up to `cap` accepted files, spread evenly over the folders (`sizes[i]` files each, tried in their own order
-/// by `accept(folder, file)`). A rejected file is replaced by the next of its folder, and a folder that runs out of
-/// files gives its share to the others. Returns each folder's accepted file indices.
+/// Takes at most `cap` accepted files, spread evenly over the folders (`sizes[i]` files each, tried in their own order
+/// by `accept(folder, file)`, which is called only for a file that may still be taken). The quotas are computed once,
+/// from the folder sizes. A rejected file is replaced by the next of its folder; the quota a folder could not fill is
+/// then given out in one more pass, one file at a time over the folders in turn, never above `cap` in all. Returns
+/// each folder's accepted file indices.
 fn spread_pick(
     sizes: &[usize],
     cap: usize,
     mut accept: impl FnMut(usize, usize) -> bool,
 ) -> Vec<Vec<usize>> {
     let n = sizes.len();
+    let quota = shares(sizes, cap);
     let mut next = vec![0; n];
     let mut got: Vec<Vec<usize>> = vec![vec![]; n];
-    loop {
-        let avail: Vec<usize> = (0..n).map(|i| got[i].len() + sizes[i] - next[i]).collect();
-        let quota = shares(&avail, cap);
-        let mut tried = false;
-        for i in 0..n {
-            while got[i].len() < quota[i] && next[i] < sizes[i] {
-                let k = next[i];
-                next[i] += 1;
-                tried = true;
-                if accept(i, k) {
-                    got[i].push(k);
-                }
+    let mut try_next = |i: usize, got: &mut Vec<Vec<usize>>, next: &mut Vec<usize>| {
+        while next[i] < sizes[i] {
+            let k = next[i];
+            next[i] += 1;
+            if accept(i, k) {
+                got[i].push(k);
+                return true;
             }
         }
-        if !tried {
-            return got;
+        false
+    };
+    for i in 0..n {
+        while got[i].len() < quota[i] && try_next(i, &mut got, &mut next) {}
+    }
+    let mut left = cap.saturating_sub(got.iter().map(Vec::len).sum());
+    let mut progress = left > 0;
+    while progress && left > 0 {
+        progress = false;
+        for i in 0..n {
+            if left > 0 && try_next(i, &mut got, &mut next) {
+                left -= 1;
+                progress = true;
+            }
         }
     }
+    got
 }
 
 /// Where a candidate PNG is planned on its own: a scratch project holding that one file.
@@ -783,28 +854,56 @@ struct Added {
     source: &'static str,
 }
 
+/// Whether `corpus.json` records `source`: an entry of it, or its note in `extra_sources` (an addition that found
+/// nothing it could take is recorded by its drops and its note).
+fn recorded(dir: &Path, source: &str) -> bool {
+    let (_, body) = read_corpus(dir);
+    let has = |field: &str| {
+        body[field]
+            .as_array()
+            .is_some_and(|v| v.iter().any(|e| e["source"] == source))
+    };
+    has("entries") || has("extra_sources")
+}
+
+/// The folder a source's additions are staged in until they are recorded: inside the corpus root, beside `cutout`.
+fn staging_dir(corpus_root: &Path, source: &str) -> PathBuf {
+    corpus_root.join(format!("_staging-{source}"))
+}
+
+/// Makes the corpus consistent after an addition of `source` that stopped part way. `corpus.json` is written after
+/// `sdc.toml` and before the staged folder moves in. A staging folder of a source `corpus.json` does not record is
+/// removed with the pins `sdc.toml` already holds for it; one of a recorded source is moved into place.
+fn recover_interrupted(corpus_root: &Path, source: &str) {
+    let staging = staging_dir(corpus_root, source);
+    if !staging.exists() {
+        return;
+    }
+    let dir = corpus_root.join("cutout");
+    let staged = staging.join(source);
+    if recorded(&dir, source) {
+        if staged.exists() && !dir.join(source).exists() {
+            fs::rename(&staged, dir.join(source)).unwrap();
+        }
+    } else {
+        let file = dir.join("sdc.toml");
+        let text = fs::read_to_string(&file).unwrap();
+        let kept = without_pins(&text, &format!("{source}/"));
+        if kept != text {
+            crate::dds::write_atomic(&file, kept.as_bytes()).unwrap();
+        }
+    }
+    fs::remove_dir_all(&staging).unwrap();
+}
+
 /// Panics when `source` is already in the corpus: its pins would be a second `[files]` table of the same key.
 fn refuse_a_second_run(corpus_root: &Path, source: &str) {
     let dir = corpus_root.join("cutout");
     assert!(
-        !dir.join(source).exists() && !inputs_of(&dir).iter().any(|(_, s)| s == source),
+        !dir.join(source).exists() && !recorded(&dir, source),
         "{source} is already in {}",
         dir.display()
     );
-}
-
-/// `(input, source)` of each entry of `corpus.json`.
-fn inputs_of(dir: &Path) -> Vec<(String, String)> {
-    let (_, body) = read_corpus(dir);
-    body["entries"]
-        .as_array()
-        .expect("the corpus has entries")
-        .iter()
-        .map(|e| {
-            let f = |k: &str| e[k].as_str().unwrap_or_default().to_owned();
-            (f("input"), f("source"))
-        })
-        .collect()
 }
 
 /// The header line and the JSON body of `<dir>/corpus.json`.
@@ -815,69 +914,152 @@ fn read_corpus(dir: &Path) -> (String, Value) {
     (header.to_owned(), serde_json::from_str(body).unwrap())
 }
 
-/// Writes the pins of `added`, re-plans the cutout corpus as the builder does and adds the entries, the counts, the
-/// drops and the copies that did not re-plan as pinned to `corpus.json`. With nothing added and nothing dropped no
-/// file is touched.
-fn register(corpus_root: &Path, added: &[Added], dropped: Vec<Value>, note: Value) {
-    if added.is_empty() && dropped.is_empty() {
-        return;
+/// One source's additions, staged in `_staging-<source>/<source>/` (with their own `sdc.toml` of the new pins, so the
+/// staged project can be planned alone: a pin is per file, and the files of a source share no folder with another's).
+/// `commit` writes the corpus's `sdc.toml` and `corpus.json` atomically, then moves the folder into `cutout/`.
+struct Stage {
+    corpus_root: PathBuf,
+    source: &'static str,
+    dir: PathBuf,
+    added: Vec<Added>,
+    /// The re-plan of each added file: the entry's output key, or why it is not an entry.
+    verdicts: Vec<Result<String, String>>,
+}
+
+impl Stage {
+    /// Cleans up an interrupted earlier run, refuses a source that is already in the corpus, and makes the folder.
+    fn open(corpus_root: &Path, source: &'static str) -> Stage {
+        recover_interrupted(corpus_root, source);
+        refuse_a_second_run(corpus_root, source);
+        let dir = staging_dir(corpus_root, source);
+        fs::create_dir_all(&dir).unwrap();
+        Stage {
+            corpus_root: corpus_root.to_owned(),
+            source,
+            dir,
+            added: vec![],
+            verdicts: vec![],
+        }
     }
-    let dir = corpus_root.join("cutout");
-    let (header, mut body) = read_corpus(&dir);
-    let pins: Vec<_> = added
-        .iter()
-        .map(|a| {
-            (
-                a.rel.clone(),
-                a.subtype.id().to_owned(),
-                a.policy,
-                a.threshold,
-            )
-        })
-        .collect();
-    append_pins(&dir, &pins).unwrap();
-    let replan = plan(&dir, &corpus_root.join("_plan"), "");
-    let by_rel: BTreeMap<String, &ResolvedJob> = replan
-        .jobs
-        .iter()
-        .map(|j| (rel_of(&dir, &j.input), j))
-        .collect();
-    let (mut entries, mut mismatch) = (vec![], vec![]);
-    for a in added {
-        match replan_verdict(a.subtype, by_rel.get(&a.rel).copied()) {
-            Some(why) => mismatch.push(json!({"input": a.rel, "why": why})),
-            None => {
-                let j = by_rel[&a.rel];
-                let n = &mut body["counts"][a.class][a.subtype.id()];
-                *n = json!(n.as_u64().unwrap_or(0) + 1);
-                entries.push(json!({
-                    "output": output_key(&replan.request.output_root, &j.output),
-                    "input": a.rel,
-                    "class": a.class,
-                    "subtype": a.subtype.id(),
-                    "source": a.source,
-                }));
+
+    fn add(&mut self, a: Added) {
+        self.added.push(a);
+    }
+
+    fn pins(&self) -> Vec<Pin> {
+        self.added
+            .iter()
+            .map(|a| {
+                (
+                    a.rel.clone(),
+                    a.subtype.id().to_owned(),
+                    a.policy,
+                    a.threshold,
+                )
+            })
+            .collect()
+    }
+
+    /// Plans the staged project with the pins of everything added so far, as the builder re-plans a corpus: a file that
+    /// is not ready or whose sub-type moved is not an entry.
+    fn settle(&mut self) {
+        let pins = self.pins();
+        crate::dds::write_atomic(
+            &self.dir.join("sdc.toml"),
+            with_pins(String::new(), &pins).as_bytes(),
+        )
+        .unwrap();
+        let replan = plan(&self.dir, &self.corpus_root.join("_plan"), "");
+        let by_rel: BTreeMap<String, &ResolvedJob> = replan
+            .jobs
+            .iter()
+            .map(|j| (rel_of(&self.dir, &j.input), j))
+            .collect();
+        self.verdicts = self
+            .added
+            .iter()
+            .map(|a| {
+                let job = by_rel.get(&a.rel).copied();
+                match replan_verdict(a.subtype, job) {
+                    Some(why) => Err(why),
+                    None => Ok(output_key(
+                        &replan.request.output_root,
+                        &job.unwrap().output,
+                    )),
+                }
+            })
+            .collect();
+    }
+
+    /// The staged files of `class` that re-planned as pinned (as of the last `settle`).
+    fn entries_of(&self, class: &str) -> usize {
+        self.added
+            .iter()
+            .zip(&self.verdicts)
+            .filter(|(a, v)| a.class == class && v.is_ok())
+            .count()
+    }
+
+    /// Adds the entries, the counts, the drops, the scan errors and the copies that did not re-plan as pinned to
+    /// `corpus.json`, the pins to `sdc.toml`, and moves the staged folder into `cutout/`. With nothing added, nothing
+    /// dropped and no scan error nothing in the corpus is touched. Returns the number of entries added.
+    fn commit(mut self, dropped: Vec<Value>, scan_errors: Vec<Value>, note: Value) -> usize {
+        if self.added.is_empty() && dropped.is_empty() && scan_errors.is_empty() {
+            fs::remove_dir_all(&self.dir).unwrap();
+            return 0;
+        }
+        if self.verdicts.len() != self.added.len() {
+            self.settle();
+        }
+        let dir = self.corpus_root.join("cutout");
+        let (header, mut body) = read_corpus(&dir);
+        let (mut entries, mut mismatch) = (vec![], vec![]);
+        for (a, verdict) in self.added.iter().zip(&self.verdicts) {
+            match verdict {
+                Err(why) => mismatch.push(json!({"input": a.rel, "why": why})),
+                Ok(output) => {
+                    let n = &mut body["counts"][a.class][a.subtype.id()];
+                    *n = json!(n.as_u64().unwrap_or(0) + 1);
+                    entries.push(json!({
+                        "output": output,
+                        "input": a.rel,
+                        "class": a.class,
+                        "subtype": a.subtype.id(),
+                        "source": a.source,
+                    }));
+                }
             }
         }
-    }
-    for (field, new) in [
-        ("entries", entries),
-        ("dropped", dropped),
-        ("replan_mismatch", mismatch),
-    ] {
-        match body[field].as_array_mut() {
-            Some(v) => v.extend(new),
-            None => body[field] = json!(new),
+        let n = entries.len();
+        for (field, new) in [
+            ("entries", entries),
+            ("dropped", dropped),
+            ("replan_mismatch", mismatch),
+            ("scan_errors", scan_errors),
+            ("extra_sources", vec![note]),
+        ] {
+            match body[field].as_array_mut() {
+                Some(v) => v.extend(new),
+                None if new.is_empty() => {}
+                None => body[field] = json!(new),
+            }
         }
+        let mut file = header;
+        file.push('\n');
+        file += &serde_json::to_string_pretty(&body).unwrap();
+        // sdc.toml first, corpus.json (the record) second, the files last: a stop before the record is undone from
+        // the staging folder, a stop after it is finished from it (`recover_interrupted`).
+        let toml = dir.join("sdc.toml");
+        let text = with_pins(fs::read_to_string(&toml).unwrap(), &self.pins());
+        crate::dds::write_atomic(&toml, text.as_bytes()).unwrap();
+        crate::dds::write_atomic(&dir.join("corpus.json"), file.as_bytes()).unwrap();
+        let staged = self.dir.join(self.source);
+        if staged.exists() {
+            fs::rename(&staged, dir.join(self.source)).unwrap();
+        }
+        fs::remove_dir_all(&self.dir).unwrap();
+        n
     }
-    match body["extra_sources"].as_array_mut() {
-        Some(v) => v.push(note),
-        None => body["extra_sources"] = json!([note]),
-    }
-    let mut file = header;
-    file.push('\n');
-    file += &serde_json::to_string_pretty(&body).unwrap();
-    fs::write(dir.join("corpus.json"), file).unwrap();
 }
 
 /// A read-only source folder of `ext` files, class hair.
@@ -897,30 +1079,56 @@ const HAIR_ATLAS: Folder = Folder {
     cap: 150,
 };
 
+/// Panics unless every root is a folder that neither holds nor lies inside the cutout corpus or another root. Reads
+/// nothing but paths, so a run checks all its roots before it writes anything.
+fn check_roots(corpus_root: &Path, roots: &[&Path]) {
+    let cutout = corpus_root.join("cutout");
+    for (i, root) in roots.iter().enumerate() {
+        assert!(root.is_dir(), "{}: not a folder", root.display());
+        assert!(
+            !inside(root, &cutout) && !inside(&cutout, root),
+            "{} overlaps the corpus ({})",
+            root.display(),
+            corpus_root.display()
+        );
+        for other in &roots[i + 1..] {
+            assert!(
+                !inside(root, other) && !inside(other, root),
+                "{} overlaps {}",
+                root.display(),
+                other.display()
+            );
+        }
+    }
+}
+
+/// A source's run limit: the requested number, never above the source's own maximum.
+fn run_cap(requested: u64, ceiling: usize) -> usize {
+    usize::try_from(requested).map_or(ceiling, |r| r.min(ceiling))
+}
+
 /// Adds up to `f.cap` hair cutouts from the files below `root`, spread evenly over its first-level folders, each folder
 /// in `sample_rank` order, to the corpus at `corpus_root`. Nothing under `root` is written. Returns the number added.
 fn add_folder_source(corpus_root: &Path, root: &Path, f: &Folder, seed: u64) -> usize {
-    let cutout = corpus_root.join("cutout");
-    assert!(root.is_dir(), "{}: not a folder", root.display());
-    assert!(
-        !inside(root, &cutout) && !inside(&cutout, root),
-        "{} overlaps the corpus ({})",
-        root.display(),
-        corpus_root.display()
-    );
-    refuse_a_second_run(corpus_root, f.name);
+    check_roots(corpus_root, &[root]);
+    let mut stage = Stage::open(corpus_root, f.name);
     let mut folders = BTreeMap::<String, Vec<(String, PathBuf)>>::new();
-    for e in walkdir::WalkDir::new(root)
-        .sort_by_file_name()
-        .into_iter()
-        .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_file())
-        .filter(|e| {
-            e.path()
+    let mut scan_errors = vec![];
+    for e in walkdir::WalkDir::new(root).sort_by_file_name() {
+        let e = match e {
+            Ok(e) => e,
+            Err(e) => {
+                scan_errors.push(scan_error(f.name, e.path().unwrap_or(root), &e));
+                continue;
+            }
+        };
+        let wanted = e.file_type().is_file()
+            && e.path()
                 .extension()
-                .is_some_and(|x| x.eq_ignore_ascii_case(f.ext))
-        })
-    {
+                .is_some_and(|x| x.eq_ignore_ascii_case(f.ext));
+        if !wanted {
+            continue;
+        }
         let rel = rel_of(root, e.path());
         let folder = rel.split_once('/').map_or("", |(d, _)| d).to_owned();
         folders
@@ -936,14 +1144,14 @@ fn add_folder_source(corpus_root: &Path, root: &Path, f: &Folder, seed: u64) -> 
     let lists: Vec<&Vec<(String, PathBuf)>> = folders.values().collect();
     let sizes: Vec<usize> = lists.iter().map(|l| l.len()).collect();
     let alone = Alone::new();
-    let (mut added, mut dropped) = (vec![], vec![]);
+    let mut dropped = vec![];
     let picked = spread_pick(&sizes, f.cap, |folder, file| {
         let (rel, path) = &lists[folder][file];
         let out_rel = format!("{}/{}.png", f.name, without_extension(rel));
         match qualify(&alone, &out_rel, path, DEFAULT_THRESHOLD) {
             Ok(subtype) => {
-                alone.take(&out_rel, &cutout.join(&out_rel));
-                added.push(Added {
+                alone.take(&out_rel, &stage.dir.join(&out_rel));
+                stage.add(Added {
                     rel: out_rel,
                     class: "hair",
                     subtype,
@@ -969,61 +1177,109 @@ fn add_folder_source(corpus_root: &Path, root: &Path, f: &Folder, seed: u64) -> 
     for (folder, n) in &per_folder {
         eprintln!("{}: {folder}: {n} of {}", f.name, folders[*folder].len());
     }
-    let n = added.len();
     let note = json!({"source": f.name, "root": root.display().to_string(), "cap": f.cap, "seed": seed,
-        "files": folders.values().map(Vec::len).sum::<usize>(), "per_folder": per_folder, "added": n});
-    register(corpus_root, &added, dropped, note);
+        "files": folders.values().map(Vec::len).sum::<usize>(), "per_folder": per_folder,
+        "added": stage.added.len()});
+    let n = stage.commit(dropped, scan_errors, note);
     eprintln!("{}: added {n}", f.name);
     n
 }
 
 /// Adds the mesh-decided cutouts: for each class in `wants` (class to the number of entries it still takes), the
 /// textures of that class whose shapes pin a cutout (`mesh_pin`) and that have a loose file in `textures`, in
-/// `sample_rank` order of their game path, until the class has its number. Returns the number added.
+/// `sample_rank` order of their game path, until the class has its number of entries (a copy that does not re-plan as
+/// pinned is not one, and the next candidate is tried). Two references to the same output file keep the first by game
+/// path; the others go to `dropped`. Returns the number of entries added.
 fn add_mesh_textures(
     corpus_root: &Path,
     seed: u64,
     wants: &BTreeMap<&'static str, usize>,
     evidence: &BTreeMap<String, Vec<MeshAlpha>>,
     textures: &BTreeMap<String, PathBuf>,
+    scan_errors: Vec<Value>,
 ) -> usize {
-    refuse_a_second_run(corpus_root, "mo2");
-    let cutout = corpus_root.join("cutout");
+    add_mesh_textures_with(
+        corpus_root,
+        seed,
+        wants,
+        (evidence, textures),
+        scan_errors,
+        &qualify,
+    )
+}
+
+/// The candidate check: `qualify`'s signature.
+type Check<'a> = dyn Fn(&Alone, &str, &Path, u8) -> Result<Subtype, String> + 'a;
+
+/// `add_mesh_textures` with the candidate check given (a test supplies one that pins a wrong sub-type).
+fn add_mesh_textures_with(
+    corpus_root: &Path,
+    seed: u64,
+    wants: &BTreeMap<&'static str, usize>,
+    (evidence, textures): (
+        &BTreeMap<String, Vec<MeshAlpha>>,
+        &BTreeMap<String, PathBuf>,
+    ),
+    scan_errors: Vec<Value>,
+    check: &Check<'_>,
+) -> usize {
+    let mut stage = Stage::open(corpus_root, "mo2");
     let alone = Alone::new();
-    let (mut added, mut dropped) = (vec![], vec![]);
+    let mut dropped = vec![];
+    let mut seen = std::collections::BTreeSet::new();
+    let mut eligible: Vec<(&String, AlphaPolicy, u8, &PathBuf)> = vec![];
+    for (game, shapes) in evidence {
+        let Some((policy, threshold)) = mesh_pin(shapes) else {
+            continue;
+        };
+        let Some(file) = textures.get(game) else {
+            continue;
+        };
+        if seen.insert(mo2_rel(game)) {
+            eligible.push((game, policy, threshold, file));
+        } else {
+            dropped.push(json!({"input": game, "source": "mo2", "why": "duplicate output key"}));
+        }
+    }
     let mut per_class = BTreeMap::<&str, usize>::new();
     for (&class, &want) in wants {
-        let mut candidates: Vec<(&String, AlphaPolicy, u8, &PathBuf)> = evidence
+        let mut candidates: Vec<_> = eligible
             .iter()
-            .filter(|(game, _)| cutout_class(&mo2_rel(game)) == class)
-            .filter_map(|(game, shapes)| {
-                let (policy, threshold) = mesh_pin(shapes)?;
-                Some((game, policy, threshold, textures.get(game)?))
-            })
+            .filter(|(game, ..)| cutout_class(&mo2_rel(game)) == class)
             .collect();
         candidates.sort_by_cached_key(|(game, ..)| (sample_rank(seed, game), (*game).clone()));
-        let mut n = 0;
-        for (game, policy, threshold, file) in candidates {
-            if n >= want {
-                break;
-            }
-            let rel = mo2_rel(game);
-            match qualify(&alone, &rel, file, threshold) {
-                Ok(subtype) => {
-                    alone.take(&rel, &cutout.join(&rel));
-                    added.push(Added {
-                        rel,
-                        class,
-                        subtype,
-                        policy,
-                        threshold,
-                        source: "mo2",
-                    });
-                    n += 1;
+        let mut next = 0;
+        while stage.entries_of(class) < want && next < candidates.len() {
+            // Enough copies to fill the class if each re-plans as pinned; the re-plan then says how many did.
+            let take = want - stage.entries_of(class);
+            let mut copied = 0;
+            while copied < take && next < candidates.len() {
+                let &(game, policy, threshold, file) = candidates[next];
+                next += 1;
+                let rel = mo2_rel(game);
+                match check(&alone, &rel, file, threshold) {
+                    Ok(subtype) => {
+                        alone.take(&rel, &stage.dir.join(&rel));
+                        stage.add(Added {
+                            rel,
+                            class,
+                            subtype,
+                            policy,
+                            threshold,
+                            source: "mo2",
+                        });
+                        copied += 1;
+                    }
+                    Err(why) => {
+                        dropped.push(json!({"input": game, "source": "mo2", "why": why}));
+                    }
                 }
-                Err(why) => dropped.push(json!({"input": game, "source": "mo2", "why": why})),
+            }
+            if copied > 0 {
+                stage.settle();
             }
         }
+        let n = stage.entries_of(class);
         per_class.insert(class, n);
         if n == 0 {
             eprintln!("{class}: no mesh-decided textures found");
@@ -1031,15 +1287,13 @@ fn add_mesh_textures(
             eprintln!("{class}: {n} mesh-decided textures added");
         }
     }
-    let n = added.len();
     let note = json!({"source": "mo2", "wants": wants, "added": per_class});
-    register(corpus_root, &added, dropped, note);
-    n
+    stage.commit(dropped, scan_errors, note)
 }
 
-/// The classes the MO2 source fills (hair and foliage with fewer than `cap` candidates in the source corpus) and how
-/// many entries each still takes. The entries of the source corpus and of an earlier MO2 run count toward the cap; the
-/// folder sources' never do, so the result does not depend on which source ran first.
+/// The classes the MO2 source fills (hair and foliage with fewer than 200 candidates in the source corpus, whatever
+/// `cap` is) and how many entries each still takes up to `cap`. The entries of the source corpus and of an earlier MO2
+/// run count toward the cap; the folder sources' never do, so the result does not depend on which source ran first.
 fn mesh_wants(body: &Value, cap: usize) -> BTreeMap<&'static str, usize> {
     let mut wants = BTreeMap::new();
     for class in ["hair", "foliage"] {
@@ -1050,7 +1304,7 @@ fn mesh_wants(body: &Value, cap: usize) -> BTreeMap<&'static str, usize> {
                 .filter(|e| e["class"] == class && FILL_SOURCES.iter().any(|s| e["source"] == *s))
                 .count()
         });
-        if candidates < cap && have < cap {
+        if candidates < CUTOUT_CAP && have < cap {
             wants.insert(class, cap - have);
         } else {
             eprintln!("{class}: {candidates} candidates, no mesh-decided textures needed");
@@ -1092,9 +1346,17 @@ fn add_mesh_cutouts() {
         &instance.join("profiles").join(profile),
         &instance.join("mods"),
     );
-    let nifs = winning_files(&mods, "meshes", &["nif"]);
-    let evidence = mesh_evidence(&nifs, read_nif_alpha);
-    let all = winning_files(&mods, "textures", &["dds", "png"]);
+    let (nifs, mut scan_errors) = winning_files(&mods, "meshes", &["nif"]);
+    let (evidence, read_errors) = mesh_evidence(&nifs, read_nif_alpha);
+    let (all, texture_errors) = winning_files(&mods, "textures", &["dds", "png"]);
+    scan_errors.extend(read_errors);
+    scan_errors.extend(texture_errors);
+    if !scan_errors.is_empty() {
+        eprintln!(
+            "mo2: {} scan errors, kept in corpus.json",
+            scan_errors.len()
+        );
+    }
     let textures: BTreeMap<String, PathBuf> = evidence
         .keys()
         .filter_map(|game| {
@@ -1111,7 +1373,7 @@ fn add_mesh_cutouts() {
         evidence.len(),
         textures.len()
     );
-    let n = add_mesh_textures(&corpus, seed, &wants, &evidence, &textures);
+    let n = add_mesh_textures(&corpus, seed, &wants, &evidence, &textures, scan_errors);
     eprintln!("mo2: added {n}");
 }
 
@@ -1120,7 +1382,7 @@ fn add_mesh_cutouts() {
 fn add_hair_cutouts() {
     let corpus = env_path("SDC_MIPQ_CORPUS").expect("missing SDC_MIPQ_CORPUS");
     let seed = env_number("SDC_MIPQ_SEED", 20261127);
-    let mut any = false;
+    let mut configured = vec![];
     for (root_var, cap_var, source) in [
         ("SDC_MIPQ_HAIR_LIB", "SDC_MIPQ_HAIR_LIB_CAP", &HAIR_LIB),
         (
@@ -1130,16 +1392,33 @@ fn add_hair_cutouts() {
         ),
     ] {
         if let Some(root) = env_path(root_var) {
-            any = true;
-            let folder = Folder {
-                name: source.name,
-                ext: source.ext,
-                cap: env_number(cap_var, source.cap as u64) as usize,
-            };
-            add_folder_source(&corpus, &root, &folder, seed);
+            // A run may take fewer than the owner's maximum, never more.
+            let cap = run_cap(env_number(cap_var, source.cap as u64), source.cap);
+            configured.push((
+                root,
+                Folder {
+                    name: source.name,
+                    ext: source.ext,
+                    cap,
+                },
+            ));
         }
     }
-    assert!(any, "set SDC_MIPQ_HAIR_LIB or SDC_MIPQ_HAIR_ATLAS");
+    assert!(
+        !configured.is_empty(),
+        "set SDC_MIPQ_HAIR_LIB or SDC_MIPQ_HAIR_ATLAS"
+    );
+    // Everything is checked before the first source writes: the roots against the corpus and each other, and each
+    // source against an earlier run.
+    let roots: Vec<&Path> = configured.iter().map(|(root, _)| root.as_path()).collect();
+    check_roots(&corpus, &roots);
+    for (_, folder) in &configured {
+        recover_interrupted(&corpus, folder.name);
+        refuse_a_second_run(&corpus, folder.name);
+    }
+    for (root, folder) in &configured {
+        add_folder_source(&corpus, root, folder, seed);
+    }
 }
 
 #[cfg(test)]
@@ -1902,6 +2181,71 @@ mod source_tests {
         threshold: 0,
     };
 
+    /// The nif crate's `DeepGraph` fixture (a real file written by nifly) with `trap` spelled `fern` wherever it
+    /// occurs: its lighting shapes then use `textures/fern/tripwirefern01.dds`, a foliage path, with blend and test
+    /// at threshold 128 (same length, so every offset holds).
+    fn fern_mesh() -> Vec<u8> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../nif/tests/fixtures/TestNifFile_DeepGraph_SE.nif");
+        let mut bytes = fs::read(path).unwrap();
+        let mut at = 0;
+        while at + 4 <= bytes.len() {
+            if bytes[at..at + 4].eq_ignore_ascii_case(b"trap") {
+                bytes[at..at + 4].copy_from_slice(b"fern");
+                at += 4;
+            } else {
+                at += 1;
+            }
+        }
+        bytes
+    }
+
+    /// An MO2 instance with one mod `m` and the profile `Nexus`.
+    fn instance(dir: &Path) -> PathBuf {
+        let inst = dir.join("inst");
+        fs::create_dir_all(inst.join("profiles/Nexus")).unwrap();
+        fs::write(inst.join("profiles/Nexus/modlist.txt"), "+m\n").unwrap();
+        inst
+    }
+
+    fn mesh_run(dir: &Path, corpus: &Path, inst: &Path) -> std::process::Output {
+        child(
+            "mip_corpus::add_mesh_cutouts",
+            &[
+                ("SDC_MIPQ_MO2", inst.as_os_str()),
+                ("SDC_MIPQ_CORPUS", corpus.as_os_str()),
+            ],
+            &dir.join("appdata"),
+        )
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut c = !0u32;
+        for &b in bytes {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 == 1 {
+                    0xEDB8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
+            }
+        }
+        !c
+    }
+
+    /// Adds a `tEXt` chunk after the header: a PNG that a decode and re-save cannot reproduce byte for byte.
+    fn with_text_chunk(path: &Path) {
+        let mut bytes = fs::read(path).unwrap();
+        let mut body = b"tEXt".to_vec();
+        body.extend(b"note\0distinctive");
+        let mut chunk = ((body.len() - 4) as u32).to_be_bytes().to_vec();
+        chunk.extend(&body);
+        chunk.extend(crc32(&body).to_be_bytes());
+        bytes.splice(33..33, chunk);
+        fs::write(path, bytes).unwrap();
+    }
+
     #[test]
     fn enabled_mods_read_modlist_priority() {
         let dir = tempfile::tempdir().unwrap();
@@ -1929,7 +2273,8 @@ mod source_tests {
             fs::write(m.join("Textures/x/notes.txt"), b"x").unwrap();
         }
         fs::write(a.join("Textures/x/only_a.DDS"), b"x").unwrap();
-        let won = winning_files(&[a.clone(), b.clone()], "textures", &["dds"]);
+        let (won, errors) = winning_files(&[a.clone(), b.clone()], "textures", &["dds"]);
+        assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(
             won.keys().collect::<Vec<_>>(),
             ["textures/x/leaf.dds", "textures/x/only_a.dds"]
@@ -1937,7 +2282,7 @@ mod source_tests {
         assert!(won["textures/x/leaf.dds"].starts_with(&b));
         assert!(won["textures/x/only_a.dds"].starts_with(&a));
         // Mods listed the other way round: the other file wins.
-        let won = winning_files(&[b.clone(), a.clone()], "textures", &["dds"]);
+        let (won, _) = winning_files(&[b.clone(), a.clone()], "textures", &["dds"]);
         assert!(won["textures/x/leaf.dds"].starts_with(&a));
     }
 
@@ -1949,11 +2294,12 @@ mod source_tests {
             fs::create_dir_all(m.join("meshes/x")).unwrap();
             fs::write(m.join("meshes/x/plant.nif"), b"x").unwrap();
         }
-        let nifs = winning_files(&[a.clone(), b.clone()], "meshes", &["nif"]);
-        let evidence = mesh_evidence(&nifs, |p| {
+        let (nifs, _) = winning_files(&[a.clone(), b.clone()], "meshes", &["nif"]);
+        let (evidence, errors) = mesh_evidence(&nifs, |p| {
             let threshold = if p.starts_with(&a) { 200 } else { 100 };
-            vec![("textures/x/plant.dds".to_owned(), tested(threshold))]
+            Ok(vec![("textures/x/plant.dds".to_owned(), tested(threshold))])
         });
+        assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(evidence["textures/x/plant.dds"], [tested(100)]);
         let (policy, threshold) = mesh_pin(&evidence["textures/x/plant.dds"]).unwrap();
 
@@ -2129,6 +2475,12 @@ mod source_tests {
             .collect();
         assert_eq!(on_disk, want);
         assert_eq!(tree(&root), before);
+        // The fixture's bytes are [40, 90, 7 * y, alpha] in a `rgba8` DDS, which is stored B8G8R8A8: the texel at
+        // (1, 3) is red 21, green 90, blue 40. A decode that kept the byte order would give [40, 90, 21, 255].
+        let copy = image::open(corpus.join("cutout/hair-lib/ck/c0.png"))
+            .unwrap()
+            .to_rgba8();
+        assert_eq!(copy.get_pixel(1, 3).0, [21, 90, 40, 255]);
 
         // Class hair whatever the path says, `source` read back by Task 3's reader, drops with their reasons.
         let text = fs::read_to_string(corpus.join("cutout/corpus.json")).unwrap();
@@ -2186,6 +2538,8 @@ mod source_tests {
         let corpus = base_corpus(dir.path());
         let root = dir.path().join("atlas");
         png(&root.join("a/x.png"), 16, 16, halves(16));
+        // A chunk the `image` encoder does not write: a decode and re-save would lose it.
+        with_text_chunk(&root.join("a/x.png"));
         png(&root.join("a/y.png"), 16, 16, halves(16));
         png(&root.join("b/z.png"), 16, 16, halves(16));
         png(&root.join("b/soft.png"), 16, 16, |x, _| (x * 17) as u8);
@@ -2251,7 +2605,7 @@ mod source_tests {
         evidence.insert("textures/plants/fern6.dds".to_owned(), vec![tested(100)]);
 
         let wants = BTreeMap::from([("foliage", 10), ("hair", 10)]);
-        let n = add_mesh_textures(&corpus, SEED, &wants, &evidence, &textures);
+        let n = add_mesh_textures(&corpus, SEED, &wants, &evidence, &textures, vec![]);
         assert_eq!(n, 3);
         assert_eq!(
             inputs(&corpus, "mo2"),
@@ -2331,7 +2685,7 @@ mod source_tests {
         }
         let wants = BTreeMap::from([("foliage", 2)]);
         assert_eq!(
-            add_mesh_textures(&corpus, SEED, &wants, &evidence, &textures),
+            add_mesh_textures(&corpus, SEED, &wants, &evidence, &textures, vec![]),
             2
         );
         let mut ranked = names.clone();
@@ -2427,5 +2781,399 @@ mod source_tests {
         );
         assert!(!inside.status.success());
         assert!(String::from_utf8_lossy(&inside.stderr).contains("overlaps the corpus"));
+    }
+
+    #[test]
+    fn a_cap_is_never_exceeded_when_rejects_leave_quota_unfilled() {
+        // Sizes 3, 2, 2 at cap 4 give the quotas 1, 2, 1. Ranked outcomes: the first and third folders each reject
+        // their first file, so every quota fills with exactly 4 files and none is left to hand out.
+        let outcome = [
+            [false, true, true],
+            [true, true, false],
+            [false, true, false],
+        ];
+        let got = spread_pick(&[3, 2, 2], 4, |f, k| outcome[f][k]);
+        assert_eq!(got, [vec![1], vec![0, 1], vec![1]]);
+        // A folder that comes up short hands its quota on, and the total still stops at the cap: sizes 6, 1, 6 at cap
+        // 6 give 3, 1, 2; the single file of the middle folder is rejected, one more file goes to the first folder
+        // in the one extra pass.
+        let got = spread_pick(&[6, 1, 6], 6, |f, _| f != 1);
+        assert_eq!(got.iter().map(Vec::len).sum::<usize>(), 6, "{got:?}");
+        assert_eq!(got[1], Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_run_limit_is_never_above_the_owner_maximum() {
+        assert_eq!(run_cap(1000, 300), 300);
+        assert_eq!(run_cap(7, 300), 7);
+        assert_eq!(run_cap(u64::MAX, 150), 150);
+    }
+
+    #[test]
+    fn every_root_is_checked_before_the_first_source_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let corpus = base_corpus(dir.path());
+        let other = tempfile::tempdir().unwrap();
+        let lib_root = other.path().join("lib");
+        dds(&lib_root.join("ck/c0.dds"), 16, 16, halves(16));
+        let appdata = dir.path().join("appdata");
+        let state = |c: &Path| {
+            (
+                tree(c),
+                fs::read(c.join("cutout/corpus.json")).unwrap(),
+                fs::read(c.join("cutout/sdc.toml")).unwrap(),
+            )
+        };
+        let before = state(&corpus);
+        // The atlas root holds the corpus; the library, which comes first, is fine on its own.
+        let run = child(
+            "mip_corpus::add_hair_cutouts",
+            &[
+                ("SDC_MIPQ_HAIR_LIB", lib_root.as_os_str()),
+                ("SDC_MIPQ_HAIR_ATLAS", dir.path().as_os_str()),
+                ("SDC_MIPQ_CORPUS", corpus.as_os_str()),
+            ],
+            &appdata,
+        );
+        assert!(!run.status.success());
+        assert!(String::from_utf8_lossy(&run.stderr).contains("overlaps the corpus"));
+        assert_eq!(state(&corpus), before);
+        assert!(!corpus.join("cutout/hair-lib").exists());
+        // Two roots that hold one another are refused too.
+        let nested = lib_root.join("ck");
+        let run = child(
+            "mip_corpus::add_hair_cutouts",
+            &[
+                ("SDC_MIPQ_HAIR_LIB", lib_root.as_os_str()),
+                ("SDC_MIPQ_HAIR_ATLAS", nested.as_os_str()),
+                ("SDC_MIPQ_CORPUS", corpus.as_os_str()),
+            ],
+            &appdata,
+        );
+        assert!(!run.status.success());
+        let err = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            err.contains("overlaps") && !err.contains("the corpus"),
+            "{err}"
+        );
+        assert_eq!(state(&corpus), before);
+    }
+
+    #[test]
+    fn two_references_to_one_output_file_keep_the_first_by_game_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let corpus = base_corpus(dir.path());
+        let tex = dir.path().join("tex");
+        let (as_dds, as_png) = (
+            "textures/plants/leaf.dds".to_owned(),
+            "textures/plants/leaf.png".to_owned(),
+        );
+        dds(&tex.join(&as_dds), 16, 16, halves(16));
+        png(&tex.join(&as_png), 32, 32, halves(32));
+        let textures = BTreeMap::from([
+            (as_dds.clone(), tex.join(&as_dds)),
+            (as_png.clone(), tex.join(&as_png)),
+        ]);
+        let evidence = BTreeMap::from([
+            (as_dds.clone(), vec![tested(100)]),
+            (as_png.clone(), vec![tested(100)]),
+        ]);
+        let wants = BTreeMap::from([("foliage", 10)]);
+        let n = add_mesh_textures(&corpus, SEED, &wants, &evidence, &textures, vec![]);
+        assert_eq!(n, 1);
+        assert_eq!(inputs(&corpus, "mo2"), ["mo2/textures/plants/leaf.png"]);
+        // The .dds reference sorts first: its 16x16 texture is the copy.
+        assert_eq!(
+            image::image_dimensions(corpus.join("cutout/mo2/textures/plants/leaf.png")).unwrap(),
+            (16, 16)
+        );
+        let body = body(&corpus);
+        let dropped = body["dropped"].as_array().unwrap();
+        assert!(dropped.iter().any(|d| d["input"] == as_png
+            && d["source"] == "mo2"
+            && d["why"] == "duplicate output key"));
+        // One table per key: a second one is a TOML error.
+        let doc: toml::Table = fs::read_to_string(corpus.join("cutout/sdc.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(doc["files"]
+            .as_table()
+            .unwrap()
+            .contains_key("mo2/textures/plants/leaf.png"));
+    }
+
+    #[test]
+    fn a_class_counts_entries_and_goes_on_past_a_copy_that_does_not_replan() {
+        let dir = tempfile::tempdir().unwrap();
+        let corpus = base_corpus(dir.path());
+        let tex = dir.path().join("tex");
+        let (mut textures, mut evidence) = (BTreeMap::new(), BTreeMap::new());
+        let mut names: Vec<String> = (0..5)
+            .map(|i| format!("textures/plants/f{i}.dds"))
+            .collect();
+        for n in &names {
+            dds(&tex.join(n), 16, 16, halves(16));
+            textures.insert(n.clone(), tex.join(n));
+            evidence.insert(n.clone(), vec![tested(127)]);
+        }
+        names.sort_by_key(|n| sample_rank(SEED, n));
+        // The first-ranked copy is pinned with a sub-type its re-plan does not keep (as in Task 4's writer test).
+        let bad = mo2_rel(&names[0]);
+        let wants = BTreeMap::from([("foliage", 2)]);
+        let n = add_mesh_textures_with(
+            &corpus,
+            SEED,
+            &wants,
+            (&evidence, &textures),
+            vec![],
+            &|alone, rel, src, threshold| {
+                qualify(alone, rel, src, threshold).map(|st| {
+                    if rel == bad {
+                        Subtype::Height
+                    } else {
+                        st
+                    }
+                })
+            },
+        );
+        // Two copies fill the want, one of them is not an entry, so the third candidate is taken.
+        assert_eq!(n, 2);
+        let mut want: Vec<String> = names[1..3].iter().map(|n| mo2_rel(n)).collect();
+        want.sort();
+        assert_eq!(inputs(&corpus, "mo2"), want);
+        let body = body(&corpus);
+        assert_eq!(body["replan_mismatch"][0]["input"], bad.as_str());
+        assert_eq!(body["counts"]["foliage"]["diffuse"], 4 + 2);
+    }
+
+    #[test]
+    fn a_stopped_addition_is_cleaned_up_before_a_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let corpus = base_corpus(dir.path());
+        let root = dir.path().join("lib");
+        dds(&root.join("ck/a.dds"), 16, 16, halves(16));
+        dds(&root.join("ck/b.dds"), 16, 16, halves(16));
+        // What a run that stopped after `sdc.toml` and before `corpus.json` leaves: a staging folder, and its pin.
+        let staging = corpus.join("_staging-hair-lib");
+        png(&staging.join("hair-lib/ck/junk.png"), 16, 16, halves(16));
+        fs::write(staging.join("sdc.toml"), "").unwrap();
+        append_pins(
+            &corpus.join("cutout"),
+            &[(
+                "hair-lib/ck/junk.png".into(),
+                "diffuse".into(),
+                AlphaPolicy::Cutout,
+                127,
+            )],
+        )
+        .unwrap();
+        assert_eq!(add_folder_source(&corpus, &root, &lib(10), SEED), 2);
+        assert!(!staging.exists());
+        let doc: toml::Table = fs::read_to_string(corpus.join("cutout/sdc.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut pinned: Vec<&str> = doc["files"]
+            .as_table()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .filter(|k| k.starts_with("hair-lib/"))
+            .collect();
+        pinned.sort();
+        assert_eq!(pinned, ["hair-lib/ck/a.png", "hair-lib/ck/b.png"]);
+        assert_eq!(pinned, inputs(&corpus, "hair-lib"));
+        assert!(!corpus.join("cutout/hair-lib/ck/junk.png").exists());
+        assert_eq!(body(&corpus)["extra_sources"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_recorded_addition_whose_files_did_not_move_is_finished_on_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let corpus = base_corpus(dir.path());
+        let root = dir.path().join("lib");
+        dds(&root.join("ck/a.dds"), 16, 16, halves(16));
+        assert_eq!(add_folder_source(&corpus, &root, &lib(10), SEED), 1);
+        // A run that stopped after `corpus.json` and before the folder moved in.
+        let placed = corpus.join("cutout/hair-lib");
+        let staged = corpus.join("_staging-hair-lib/hair-lib");
+        fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        fs::rename(&placed, &staged).unwrap();
+        let again = std::panic::catch_unwind(|| add_folder_source(&corpus, &root, &lib(10), SEED))
+            .expect_err("a recorded source is not added twice");
+        let message = again.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(message.contains("hair-lib is already in"), "{message}");
+        assert!(placed.join("ck/a.png").is_file());
+        assert!(!corpus.join("_staging-hair-lib").exists());
+        assert_eq!(inputs(&corpus, "hair-lib"), ["hair-lib/ck/a.png"]);
+    }
+
+    #[test]
+    fn the_mesh_trigger_is_the_fixed_200_whatever_the_fill_cap() {
+        let entries = |class: &str, n: usize| -> Vec<Value> {
+            (0..n)
+                .map(|_| json!({"class": class, "source": "t10k"}))
+                .collect()
+        };
+        let mut all = entries("hair", 190);
+        all.extend(entries("foliage", 190));
+        // Hair has 210 candidates (not short), foliage 150: at a fill cap of 250 only foliage is filled, by 60.
+        let body = json!({"candidates": {"hair": 210, "foliage": 150}, "entries": all});
+        assert_eq!(mesh_wants(&body, 250), BTreeMap::from([("foliage", 60)]));
+        // A class at exactly 200 candidates is not short either.
+        let body = json!({"candidates": {"hair": 200, "foliage": 199}, "entries": []});
+        assert_eq!(mesh_wants(&body, 20), BTreeMap::from([("foliage", 20)]));
+    }
+
+    #[test]
+    fn a_mesh_that_cannot_be_read_is_a_scan_error_not_an_empty_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad = dir.path().join("bad.nif");
+        fs::write(&bad, b"not a nif at all").unwrap();
+        let why = read_nif_alpha(&bad).unwrap_err();
+        assert!(why.starts_with("parse failed"), "{why}");
+        let why = read_nif_alpha(&dir.path().join("gone.nif")).unwrap_err();
+        assert!(why.starts_with("read failed"), "{why}");
+        // The evidence carries the file and the reason.
+        let nifs = BTreeMap::from([("meshes/bad.nif".to_owned(), bad.clone())]);
+        let (evidence, errors) = mesh_evidence(&nifs, read_nif_alpha);
+        assert!(evidence.is_empty());
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0]["path"].as_str().unwrap().ends_with("bad.nif"));
+        assert!(errors[0]["why"]
+            .as_str()
+            .unwrap()
+            .starts_with("parse failed"));
+        // A mod folder that is not there is a walk error with its path.
+        let (files, errors) = winning_files(&[dir.path().join("no-such-mod")], "meshes", &["nif"]);
+        assert!(files.is_empty());
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0]["path"].as_str().unwrap().ends_with("no-such-mod"));
+    }
+
+    #[test]
+    fn the_nif_reader_gives_the_alpha_property_of_a_real_mesh() {
+        let dir = tempfile::tempdir().unwrap();
+        let mesh = dir.path().join("fern.nif");
+        fs::write(&mesh, fern_mesh()).unwrap();
+        let rows = read_nif_alpha(&mesh).unwrap();
+        let fern: Vec<_> = rows
+            .iter()
+            .filter(|(t, _)| t == "textures/fern/tripwirefern01.dds")
+            .collect();
+        assert!(!fern.is_empty(), "{rows:?}");
+        assert!(fern.iter().all(|(_, a)| *a == both(128)), "{fern:?}");
+        let (evidence, _) =
+            mesh_evidence(&BTreeMap::from([("m".to_owned(), mesh)]), read_nif_alpha);
+        assert_eq!(
+            mesh_pin(&evidence["textures/fern/tripwirefern01.dds"]),
+            Some((AlphaPolicy::CutoutBlend, 128))
+        );
+        // A Skyrim LE mesh is skipped, not an error.
+        let le = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../nif/tests/fixtures/TestNifFile_Animated_LE.nif");
+        assert_eq!(read_nif_alpha(&le), Ok(vec![]));
+    }
+
+    fn both(threshold: u8) -> MeshAlpha {
+        MeshAlpha {
+            blend: true,
+            test: true,
+            threshold,
+        }
+    }
+
+    #[test]
+    fn a_real_mesh_gives_its_texture_its_pin_through_the_entry_point() {
+        let dir = tempfile::tempdir().unwrap();
+        let corpus = base_corpus(dir.path());
+        let inst = instance(dir.path());
+        fs::create_dir_all(inst.join("mods/m/meshes/plants")).unwrap();
+        fs::write(inst.join("mods/m/meshes/plants/fern.nif"), fern_mesh()).unwrap();
+        dds(
+            &inst.join("mods/m/textures/fern/tripwirefern01.dds"),
+            16,
+            16,
+            halves(16),
+        );
+        let run = mesh_run(dir.path(), &corpus, &inst);
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(
+            inputs(&corpus, "mo2"),
+            ["mo2/textures/fern/tripwirefern01.png"]
+        );
+        let cutout = corpus.join("cutout");
+        let planned = plan(&cutout, &dir.path().join("out"), "");
+        let job = planned
+            .jobs
+            .iter()
+            .find(|j| rel_of(&cutout, &j.input) == "mo2/textures/fern/tripwirefern01.png")
+            .unwrap();
+        assert_eq!(job.profile.alpha.policy, AlphaPolicy::CutoutBlend);
+        assert_eq!(job.profile.alpha.threshold, 128);
+        assert_eq!(body(&corpus)["scan_errors"], Value::Null);
+    }
+
+    #[test]
+    fn an_unreadable_winning_mesh_is_kept_in_corpus_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let corpus = base_corpus(dir.path());
+        let inst = instance(dir.path());
+        fs::create_dir_all(inst.join("mods/m/meshes")).unwrap();
+        fs::write(inst.join("mods/m/meshes/bad.nif"), b"not a nif at all").unwrap();
+        let run = mesh_run(dir.path(), &corpus, &inst);
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let body = body(&corpus);
+        let errors = body["scan_errors"].as_array().expect("scan_errors");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0]["source"], "mo2");
+        assert!(errors[0]["path"].as_str().unwrap().ends_with("bad.nif"));
+        assert!(errors[0]["why"]
+            .as_str()
+            .unwrap()
+            .starts_with("parse failed"));
+        assert!(!corpus.join("_staging-mo2").exists());
+    }
+
+    #[test]
+    fn the_mesh_threshold_decides_the_alpha_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let corpus = base_corpus(dir.path());
+        let tex = dir.path().join("tex");
+        let (mut textures, mut evidence) = (BTreeMap::new(), BTreeMap::new());
+        // 248 texels at 0 and 8 at 110: near-binary 96.9 %, passing 3.1 % at 100 and none at 127.
+        for (name, threshold) in [("plants/a", 100), ("plants/b", 127)] {
+            let game = format!("textures/{name}.dds");
+            dds(&tex.join(&game), 16, 16, |x, y| {
+                if y == 0 && x < 8 {
+                    110
+                } else {
+                    0
+                }
+            });
+            textures.insert(game.clone(), tex.join(&game));
+            evidence.insert(game, vec![tested(threshold)]);
+        }
+        let wants = BTreeMap::from([("foliage", 10)]);
+        assert_eq!(
+            add_mesh_textures(&corpus, SEED, &wants, &evidence, &textures, vec![]),
+            1
+        );
+        assert_eq!(inputs(&corpus, "mo2"), ["mo2/textures/plants/a.png"]);
+        let body = body(&corpus);
+        let why = body["dropped"][0]["why"].as_str().unwrap();
+        assert!(
+            why.starts_with("alpha is not a near-binary cutout at threshold 127"),
+            "{why}"
+        );
     }
 }
