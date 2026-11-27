@@ -261,8 +261,236 @@ fn resample_core<const N: usize>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    // The keyless guard for the mip quality opt-ins (Note LX4): a verbatim copy of `axis_taps`, `resample_core` and
+    // `resample_rgb_weighted` as they stood before them, over a test-only edge type so a new `MipEdge` variant
+    // cannot break it. Never edit these; a change that moves default bytes must fail against them. Cost: the same
+    // as the production resample, once per call.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum FrozenEdge {
+        Wrap,
+        Clamp,
+    }
+
+    /// The two edge types paired at the boundary, with no conversion function (so no wildcard arm).
+    pub(crate) const EDGE_PAIRS: [(MipEdge, FrozenEdge); 2] = [
+        (MipEdge::Wrap, FrozenEdge::Wrap),
+        (MipEdge::Clamp, FrozenEdge::Clamp),
+    ];
+
+    pub(crate) fn frozen_axis_taps(
+        n: u32,
+        m: u32,
+        f: MipFilter,
+        edge: FrozenEdge,
+    ) -> Vec<Vec<(u32, f64)>> {
+        debug_assert!(n >= 1 && m >= 1, "axis_taps {n} -> {m}");
+        debug_assert!(n >= m, "axis_taps downscales only: {n} -> {m}");
+        if n == m {
+            return (0..n).map(|i| vec![(i, 1.0)]).collect();
+        }
+        let s = f64::from(n) / f64::from(m);
+        let reach = (radius(f) * s).ceil() + 1.0;
+        let last = i64::from(n) - 1;
+        (0..m)
+            .map(|i| {
+                let centre = (f64::from(i) + 0.5) * s;
+                let mut row: Vec<(u32, f64)> = Vec::new();
+                for j in (centre - reach).floor() as i64..=(centre + reach).ceil() as i64 {
+                    let w = kernel(f, ((j as f64 + 0.5) - centre) / s);
+                    if w == 0.0 {
+                        continue;
+                    }
+                    let k = match edge {
+                        FrozenEdge::Wrap => j.rem_euclid(i64::from(n)),
+                        FrozenEdge::Clamp => j.clamp(0, last),
+                    };
+                    row.push((k as u32, w));
+                }
+                row.sort_unstable_by_key(|t| t.0);
+                row.dedup_by(|cur, prev| {
+                    let same = cur.0 == prev.0;
+                    if same {
+                        prev.1 += cur.1;
+                    }
+                    same
+                });
+                let sum: f64 = row.iter().map(|t| t.1).sum();
+                if sum == 0.0 {
+                    let k = (u64::from(i) * u64::from(n) / u64::from(m)).min(last as u64);
+                    return vec![(k as u32, 1.0)];
+                }
+                for t in &mut row {
+                    t.1 /= sum;
+                }
+                row
+            })
+            .collect()
+    }
+
+    pub(crate) fn frozen_resample_rgb(
+        src: &Rgba32F,
+        to: (u32, u32),
+        f: MipFilter,
+        edge: FrozenEdge,
+    ) -> Rgba32F {
+        frozen_resample_core::<3>(src, to, f, edge)
+    }
+
+    pub(crate) fn frozen_resample_rgb_weighted(
+        src: &Rgba32F,
+        to: (u32, u32),
+        edge: FrozenEdge,
+    ) -> Rgba32F {
+        let mut out = frozen_resample_core::<4>(src, to, MipFilter::Tent, edge);
+        if out.px.iter().any(|p| p[3] < 0.0) {
+            let plain = frozen_resample_core::<3>(src, to, MipFilter::Tent, edge);
+            for (o, d) in out.px.iter_mut().zip(&plain.px) {
+                if o[3] < 0.0 {
+                    *o = *d;
+                }
+            }
+        }
+        out
+    }
+
+    fn frozen_resample_core<const N: usize>(
+        src: &Rgba32F,
+        (w, h): (u32, u32),
+        f: MipFilter,
+        edge: FrozenEdge,
+    ) -> Rgba32F {
+        const { assert!(N == 3 || N == 4) };
+        let weighted = N == 4;
+        debug_assert!(src.width >= 1 && src.height >= 1 && w >= 1 && h >= 1);
+        let tx = frozen_axis_taps(src.width, w, f, edge);
+        let ty = frozen_axis_taps(src.height, h, f, edge);
+        let (sw, dw) = (src.width as usize, w as usize);
+        let mut mid = vec![[0f32; N]; src.height as usize * dw];
+        let rows = mid.par_chunks_mut(dw).enumerate();
+        let horizontal = |(y, row): (usize, &mut [[f32; N]])| {
+            let line = &src.px[y * sw..(y + 1) * sw];
+            for (o, taps) in row.iter_mut().zip(&tx) {
+                let mut acc = [0f64; N];
+                for &(k, wt) in taps {
+                    let px = line[k as usize];
+                    let wt = if weighted { wt * f64::from(px[3]) } else { wt };
+                    for (a, v) in acc.iter_mut().zip(&px[..3]) {
+                        *a += wt * f64::from(*v);
+                    }
+                    if let Some(sum) = acc.get_mut(3) {
+                        *sum += wt;
+                    }
+                }
+                // Saturate: a huge finite source must not become Inf, then NaN in the vertical pass.
+                *o = acc.map(|v| v.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32);
+            }
+        };
+        match profile::capture() {
+            None => rows.for_each(horizontal),
+            Some(cap) => {
+                let _join = profile::span(Timing::RowJoin);
+                rows.for_each(|row| {
+                    let _row = cap.span(Timing::FilterRows);
+                    horizontal(row);
+                });
+            }
+        }
+        let mut out = Rgba32F::new(w, h, [0.0; 4]);
+        let rows = out.px.par_chunks_mut(dw).zip(ty.par_iter());
+        let vertical = |(row, taps): (&mut [[f32; 4]], &Vec<(u32, f64)>)| {
+            for (x, o) in row.iter_mut().enumerate() {
+                let mut acc = [0f64; N];
+                for &(k, wt) in taps {
+                    for (a, v) in acc.iter_mut().zip(mid[k as usize * dw + x]) {
+                        *a += wt * f64::from(v);
+                    }
+                }
+                let wsum = acc.get(3).copied().unwrap_or(1.0);
+                *o = if !weighted {
+                    [acc[0] as f32, acc[1] as f32, acc[2] as f32, 0.0]
+                } else if wsum > 0.0 {
+                    let [r, g, b] = [acc[0], acc[1], acc[2]].map(|v| (v / wsum) as f32);
+                    [r, g, b, 0.0]
+                } else {
+                    [0.0, 0.0, 0.0, -1.0]
+                };
+            }
+        };
+        match profile::capture() {
+            None => rows.for_each(vertical),
+            Some(cap) => {
+                let _join = profile::span(Timing::RowJoin);
+                rows.for_each(|row| {
+                    let _row = cap.span(Timing::FilterRows);
+                    vertical(row);
+                });
+            }
+        }
+        out
+    }
+
+    /// The seeded fixture of the frozen guards: a `w`x`h` image of LCG noise with RGB in [0, 0.25) left of the middle
+    /// column and [0.75, 1) from it, alpha in [0, 1). Noise alone stays inside its footprints; the hard step makes
+    /// Mitchell and Kaiser ring, so a footprint clamp that ran with the key off would change these bytes.
+    pub(crate) fn guard_image(w: u32, h: u32, seed: u32) -> Rgba32F {
+        let mut seed = seed;
+        let mut rnd = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / 16_777_216.0
+        };
+        let mut img = Rgba32F::new(w, h, [0.0; 4]);
+        for (i, p) in img.px.iter_mut().enumerate() {
+            let low = (i as u32 % w) < w / 2;
+            let rgb = |v: f32| if low { v * 0.25 } else { 0.75 + v * 0.25 };
+            *p = [rgb(rnd()), rgb(rnd()), rgb(rnd()), rnd()];
+        }
+        img
+    }
+
+    /// Pin of existing behaviour (Note LX4): today's resample equals its frozen copy bit for bit in all four lanes,
+    /// for the plain filters and for the weighted tent (whose seeded alpha has some zero-weight texels).
+    #[test]
+    fn the_resample_matches_its_frozen_copy() {
+        let img = guard_image(37, 23, 0x7a11);
+        let lanes = |a: &Rgba32F, b: &Rgba32F| {
+            a.px.len() == b.px.len()
+                && a.px
+                    .iter()
+                    .zip(&b.px)
+                    .all(|(x, y)| (0..4).all(|c| x[c].to_bits() == y[c].to_bits()))
+        };
+        for to in [(18, 11), (9, 5), (1, 1)] {
+            for (edge, fe) in EDGE_PAIRS {
+                for f in [MipFilter::Tent, MipFilter::Mitchell, MipFilter::Kaiser] {
+                    let (a, b) = (
+                        resample_rgb(&img, to, f, edge),
+                        frozen_resample_rgb(&img, to, f, fe),
+                    );
+                    assert!(lanes(&a, &b), "{f:?} {edge:?} {to:?}");
+                }
+                let (a, b) = (
+                    resample_rgb_weighted(&img, to, edge),
+                    frozen_resample_rgb_weighted(&img, to, fe),
+                );
+                assert!(lanes(&a, &b), "weighted {edge:?} {to:?}");
+            }
+        }
+        // A fully transparent row exercises the weighted fallback.
+        let mut clear = img.clone();
+        for p in &mut clear.px[..37 * 4] {
+            p[3] = 0.0;
+        }
+        for (edge, fe) in EDGE_PAIRS {
+            let (a, b) = (
+                resample_rgb_weighted(&clear, (18, 11), edge),
+                frozen_resample_rgb_weighted(&clear, (18, 11), fe),
+            );
+            assert!(lanes(&a, &b), "weighted fallback {edge:?}");
+        }
+    }
 
     #[test]
     fn kernel_values_at_known_points() {

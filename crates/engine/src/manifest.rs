@@ -686,6 +686,26 @@ mod tests {
         assert_eq!(profile_sha256(&p).unwrap(), profile_sha256(&q).unwrap());
     }
 
+    /// Note LX: the mip quality opt-ins serialise only when on, so no built-in profile's hash moves. Passes at RED (the
+    /// field exists in the stub); the mutation that drops `skip_serializing_if` fails it.
+    #[test]
+    fn profile_hash_is_unchanged_by_the_mip_quality_fields() {
+        let p = PresetRegistry::builtin()
+            .unwrap()
+            .profile("cs-quality", Target::Cs, Subtype::Diffuse)
+            .unwrap();
+        let mut v = serde_json::to_value(&p).unwrap();
+        assert!(v["mips"].get("anti_ringing").is_none(), "{}", v["mips"]);
+        v["mips"]["anti_ringing"] = false.into();
+        let q: Profile = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(q, p);
+        assert_eq!(profile_sha256(&p).unwrap(), profile_sha256(&q).unwrap());
+        v["mips"]["anti_ringing"] = true.into();
+        let on: Profile = serde_json::from_value(v).unwrap();
+        assert!(on.mips.anti_ringing);
+        assert_ne!(profile_sha256(&p).unwrap(), profile_sha256(&on).unwrap());
+    }
+
     /// Note CL40: a `normal`'s `renormalize_bake` (the opt-in gloss bake) hashes as `renormalize`; a `coat_normal`'s
     /// does not (its self-bake changes its bytes).
     #[test]

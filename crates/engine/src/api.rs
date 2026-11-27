@@ -846,10 +846,18 @@ fn job_dims_by(
         .or(own)
 }
 
+/// What `mips::footprint_bounds(src, dst)` holds (Note LX4): the row-pass min and max images (dst width x src
+/// height) and the two bounds images (dst width x dst height), 16 B a texel each.
+fn anti_ringing_bytes(src: (u32, u32), dst: (u32, u32)) -> u64 {
+    let (dw, sh, dh) = (u64::from(dst.0), u64::from(src.1), u64::from(dst.1));
+    32 * dw * sh + 32 * dw * dh
+}
+
 /// [`estimated_bytes`] of the job's input, plus what its variance bake holds (DECISIONS R4; the M4 carry "the
 /// summed-area table counts against `--mem-budget`", a length pyramid since R5), plus (S-mips-11) 8 B/texel for a
 /// non-box filter's intermediate and 32 B/texel for a resize (64 when an axis grows), both on the input's size, plus, for complex grass,
-/// one more float chain (both half chains and the stacked chain are live together in `grass::build`).
+/// one more float chain (both half chains and the stacked chain are live together in `grass::build`), plus, with
+/// `mips.anti_ringing` on a Mitchell or Kaiser job, the footprint bounds of its largest step ([`anti_ringing_bytes`]).
 fn job_bytes(job: &ResolvedJob) -> u64 {
     let p = &job.profile;
     let own = input_dims(&job.input);
@@ -888,6 +896,20 @@ fn job_bytes(job: &ResolvedJob) -> u64 {
         } else {
             32
         };
+        // Note LX4: the footprint bounds of the largest Mitchell or Kaiser step, level 1 (each axis halved, at least 1)
+        // or the down resize from the grown image, whichever is larger.
+        let ringing = if crate::mips::anti_ringing(p, p.mips.filter) {
+            let level1 = ((to.0 / 2).max(1), (to.1 / 2).max(1));
+            let grown = (to.0.max(w), to.1.max(h));
+            let resize = if grown != to {
+                anti_ringing_bytes(grown, to)
+            } else {
+                0
+            };
+            anti_ringing_bytes(to, level1).max(resize)
+        } else {
+            0
+        };
         let grass = if p.subtype == Subtype::ComplexGrass {
             texels * 16 * 134 / 100
         } else {
@@ -906,7 +928,7 @@ fn job_bytes(job: &ResolvedJob) -> u64 {
             let output = if dj.kind == GrassStack { 2 } else { 1 };
             texels * 16 * (colour + 1 + detail + output)
         });
-        texels * (filter + resize) + grass + derived + lengths
+        texels * (filter + resize) + grass + derived + lengths + ringing
     });
     // DECISIONS DS8: a cube holds every source plus three float cubes of its face size (base, blur copy, mip chain).
     let cube = job.cube.as_ref().map_or(0, |c| {
@@ -5068,6 +5090,42 @@ mod tests {
         image::GrayImage::new(31, 20).save(&grow).unwrap();
         job.input = grow;
         assert_eq!(job_bytes(&job), input_bytes(31, 20) + 31 * 20 * 64);
+    }
+
+    /// Note LX4: with `mips.anti_ringing` on a Mitchell or Kaiser job, the footprint bounds are charged from the
+    /// actual sizes: the larger of the chain's level-1 term and the down resize's term.
+    #[test]
+    fn job_bytes_counts_anti_ringing() {
+        let d = tempfile::tempdir().unwrap();
+        let added = |name: &str, dims: (u32, u32), filter: MipFilter| {
+            let mut j = png_job(d.path(), name, dims, Subtype::Diffuse);
+            j.profile.mips.filter = filter;
+            let off = job_bytes(&j);
+            j.profile.mips.anti_ringing = true;
+            job_bytes(&j) - off
+        };
+        // (a) 64x64, level 1 is 32x32: the row pass (32 x 64) and the bounds (32 x 32), 32 B a texel each.
+        for f in [MipFilter::Kaiser, MipFilter::Mitchell] {
+            assert_eq!(
+                added("a.png", (64, 64), f),
+                32 * 32 * 64 + 32 * 32 * 32,
+                "{f:?}"
+            );
+        }
+        for f in [MipFilter::Tent, MipFilter::Box] {
+            assert_eq!(added("a.png", (64, 64), f), 0, "{f:?}");
+        }
+        // (b) 1x64 keeps its width of 1: level 1 is 1x32, so 32·1·64 + 32·1·32.
+        assert_eq!(
+            added("b.png", (1, 64), MipFilter::Kaiser),
+            32 * 64 + 32 * 32
+        );
+        // (c) 64x40 is written 64x32 (only y shrinks): the resize's 32·64·40 + 32·64·32 beats level 1's (32x16)
+        // 32·32·32 + 32·32·16.
+        assert_eq!(
+            added("c.png", (64, 40), MipFilter::Kaiser),
+            32 * 64 * 40 + 32 * 64 * 32
+        );
     }
 
     /// The kept lines end "it" after a count of 1 and "them" after more (the singular case is pinned in

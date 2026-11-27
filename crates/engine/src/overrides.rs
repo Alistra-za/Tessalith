@@ -346,6 +346,7 @@ pub const FIELD_PATHS: &[&str] = &[
     "mips.levels",
     "mips.filter",
     "mips.edge",
+    "mips.anti_ringing",
     "mips.normal",
     "mips.normal_base",
     "mips.bake_clamp",

@@ -647,6 +647,10 @@ pub struct MipSpec {
     /// Edge handling of the mip filter taps: read only by tent, Mitchell and Kaiser (spec §3.2).
     #[serde(default, skip_serializing_if = "MipEdge::is_wrap")]
     pub edge: MipEdge,
+    /// Clamp Mitchell and Kaiser levels and resizes to each texel's source footprint (min to max per channel).
+    /// Box and tent are unaffected.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub anti_ringing: bool,
     pub normal: NormalMips,
     /// Normal length after resizing. `renormalize` (default) stores unit vectors.
     /// Advanced Skin detail normals and tangent-space normal outputs in formats that drop Z always start from unit length.

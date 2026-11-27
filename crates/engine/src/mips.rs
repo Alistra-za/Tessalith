@@ -5,6 +5,8 @@
 //! - **Non-box:** the box loop still runs, so the accumulation, alpha and the roughness and coat bakes are exactly
 //!   as for box. After `finalize` and before the bakes, RGB is overwritten by the direct resample and clamped to
 //!   the domain again (linear light [0, 1], HDR ≥ 0). Alpha always stays the recursive box.
+//! - **Anti-ringing** (`mips.anti_ringing`, off by default; Note LX4): Mitchell and Kaiser RGB is clamped to each
+//!   texel's mip-0 footprint ([`footprint_bounds`]) before that domain clamp.
 //! - **Coverage:** `preserve_coverage` reads only (box) alpha; with `cutout` or `cutout_blend` only tent is allowed
 //!   (S-mips-2, Note FM28).
 //! - **Alpha-weighted RGB** takes box or tent. Tent weights each tap by the source alpha
@@ -245,6 +247,86 @@ pub(crate) fn clamp_rgb(px: &mut [f32; 4], domain: Domain) {
     }
 }
 
+/// Whether the footprint clamp (`mips.anti_ringing`, Note LX4) runs for effective filter `filt`: only for Mitchell
+/// and Kaiser, whose negative lobes ring; box and tent have none and are left as they are.
+pub(crate) fn anti_ringing(p: &Profile, filt: MipFilter) -> bool {
+    p.mips.anti_ringing && matches!(filt, MipFilter::Mitchell | MipFilter::Kaiser)
+}
+
+/// The source texels of destination texel `i` of `m` from `n`: every texel [`axis_footprint`] gives a nonzero
+/// overlap, as one contiguous range.
+fn footprint_span(i: u32, n: u32, m: u32) -> std::ops::Range<usize> {
+    let mut texels = axis_footprint(i, n, m);
+    let first = texels.next().map_or(0, |t| t.0 as usize);
+    let last = texels.last().map_or(first, |t| t.0 as usize);
+    first..last + 1
+}
+
+/// Per-channel min and max of RGB over each `to` texel's source footprint ([`axis_footprint`] on both axes, odd sizes
+/// included); alpha 0. Separable: rows to `to.0` x `src.height`, then columns. Cost: reads every source texel once,
+/// once per level or resize and only with `mips.anti_ringing` on; it holds the two row-pass images and the two bounds
+/// images (`api::job_bytes` charges them).
+pub(crate) fn footprint_bounds(src: &Rgba32F, to: (u32, u32)) -> (Rgba32F, Rgba32F) {
+    use rayon::prelude::*;
+    let (sw, dw) = (src.width as usize, to.0 as usize);
+    let xs: Vec<_> = (0..to.0)
+        .map(|x| footprint_span(x, src.width, to.0))
+        .collect();
+    let ys: Vec<_> = (0..to.1)
+        .map(|y| footprint_span(y, src.height, to.1))
+        .collect();
+    // One output texel's bounds from the texels `each` yields (never empty: a footprint holds at least one texel).
+    fn min_max<'a>(
+        mut each: impl Iterator<Item = (&'a [f32; 4], &'a [f32; 4])>,
+    ) -> ([f32; 4], [f32; 4]) {
+        let (first_lo, first_hi) = each.next().unwrap_or((&[0.0; 4], &[0.0; 4]));
+        let (mut lo, mut hi) = (*first_lo, *first_hi);
+        for (l, h) in each {
+            for c in 0..3 {
+                lo[c] = lo[c].min(l[c]);
+                hi[c] = hi[c].max(h[c]);
+            }
+        }
+        (lo, hi)
+    }
+    let mut row_lo = Rgba32F::new(to.0, src.height, [0.0; 4]);
+    let mut row_hi = row_lo.clone();
+    let rows = row_lo
+        .px
+        .par_chunks_mut(dw)
+        .zip(row_hi.px.par_chunks_mut(dw));
+    rows.enumerate().for_each(|(y, (lo, hi))| {
+        let line = &src.px[y * sw..(y + 1) * sw];
+        for ((l, h), span) in lo.iter_mut().zip(hi.iter_mut()).zip(&xs) {
+            let texels = &line[span.clone()];
+            (*l, *h) = min_max(texels.iter().zip(texels));
+            (l[3], h[3]) = (0.0, 0.0);
+        }
+    });
+    let mut out_lo = Rgba32F::new(to.0, to.1, [0.0; 4]);
+    let mut out_hi = out_lo.clone();
+    let rows = out_lo
+        .px
+        .par_chunks_mut(dw)
+        .zip(out_hi.px.par_chunks_mut(dw));
+    rows.zip(ys.par_iter()).for_each(|((lo, hi), span)| {
+        for (x, (l, h)) in lo.iter_mut().zip(hi.iter_mut()).enumerate() {
+            let column = span
+                .clone()
+                .map(|r| (&row_lo.px[r * dw + x], &row_hi.px[r * dw + x]));
+            (*l, *h) = min_max(column);
+        }
+    });
+    (out_lo, out_hi)
+}
+
+/// RGB clamped into one texel's footprint bounds (Note LX4). `max` then `min`, so no bound order can panic.
+pub(crate) fn clamp_to_footprint(px: &mut [f32; 4], lo: &[f32; 4], hi: &[f32; 4]) {
+    for c in 0..3 {
+        px[c] = px[c].max(lo[c]).min(hi[c]);
+    }
+}
+
 /// Turn an accumulation level (>= 1) into its stored form: roughness √, then the domain's
 /// vector renormalisation or clamp. `SignedRg` (`_flow`) is deliberately left alone.
 fn finalize(acc: &Rgba32F, work: &Work) -> Rgba32F {
@@ -403,6 +485,7 @@ pub(crate) fn build_chain_for_output(
     let rough = bake.filter(|_| work.roughness_r_squared);
     let gloss = bake.filter(|_| p.subtype == Subtype::ComplexMaterial);
     let filt = effective_filter(work, p);
+    let ringing = anti_ringing(p, filt);
     let mut out = Vec::with_capacity(n as usize);
     // Mip 0 stays as authored (Note HD1).
     out.push(base_level(work, p, output));
@@ -430,8 +513,13 @@ pub(crate) fn build_chain_for_output(
             // S-mips-3: RGB straight from mip 0 at this level's size; alpha keeps the box value above.
             let size = (next.width, next.height);
             let direct = resample_direct(&out[0], size, filt, weighted, p.mips.edge);
-            for (px, d) in fin.px.iter_mut().zip(&direct.px) {
+            // Note LX4: the footprint clamp first, the domain clamp last, so the domain limit always holds.
+            let bounds = ringing.then(|| footprint_bounds(&out[0], size));
+            for (i, (px, d)) in fin.px.iter_mut().zip(&direct.px).enumerate() {
                 px[..3].copy_from_slice(&d[..3]);
+                if let Some((lo, hi)) = &bounds {
+                    clamp_to_footprint(px, &lo.px[i], &hi.px[i]);
+                }
                 clamp_rgb(px, work.domain);
             }
         }
@@ -1775,6 +1863,195 @@ mod tests {
         }
         assert_eq!(baked[0], plain[0]); // Note HD1
         assert!(add_ref(1, 0, 0) > 0.0); // and mip 1 still bakes
+    }
+
+    /// Pin of existing behaviour (Note LX4, the keyless guard): every non-box level's RGB is the frozen resample of
+    /// mip 0 after the domain clamp, and its alpha the box chain's, bit for bit.
+    #[test]
+    fn polyphase_chains_keep_their_bits() {
+        use crate::filter::tests::{frozen_resample_rgb, guard_image, EDGE_PAIRS};
+        let img = guard_image(37, 23, 0x7a11);
+        let w = work(img, Domain::LinearLight, false);
+        let mut bx = profile(Subtype::Diffuse);
+        bx.alpha.policy = AlphaPolicy::Remove;
+        let boxed = build_chain(&w, &bx);
+        for (edge, fe) in EDGE_PAIRS {
+            for f in [MipFilter::Tent, MipFilter::Mitchell, MipFilter::Kaiser] {
+                let mut p = bx.clone();
+                (p.mips.filter, p.mips.edge) = (f, edge);
+                let c = build_chain(&w, &p);
+                assert_eq!(c.len(), boxed.len());
+                for (k, level) in c.iter().enumerate().skip(1) {
+                    let want = frozen_resample_rgb(&c[0], (level.width, level.height), f, fe);
+                    for ((got, mut d), b) in level.px.iter().zip(want.px).zip(&boxed[k].px) {
+                        clamp_rgb(&mut d, Domain::LinearLight);
+                        let same = (0..3).all(|ch| got[ch].to_bits() == d[ch].to_bits());
+                        assert!(same, "{f:?} {edge:?} level {k}: {got:?} vs {d:?}");
+                        assert_eq!(got[3].to_bits(), b[3].to_bits(), "{f:?} {edge:?} level {k}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// 32x8: R is 0.2 in columns under 15 and 0.8 from there (an odd step, so level-1 texel 7 covers both), G the
+    /// reverse, B a flat 0.5; opaque.
+    fn step_image() -> Rgba32F {
+        let mut img = Rgba32F::new(32, 8, [0.0, 0.0, 0.5, 1.0]);
+        for y in 0..8 {
+            for x in 0..32 {
+                let low = x < 15;
+                let px = img.at_mut(x, y);
+                px[0] = if low { 0.2 } else { 0.8 };
+                px[1] = if low { 0.8 } else { 0.2 };
+            }
+        }
+        img
+    }
+
+    fn kaiser_diffuse(key: bool) -> Profile {
+        let mut p = profile(Subtype::Diffuse);
+        p.alpha.policy = AlphaPolicy::Remove;
+        p.mips.filter = MipFilter::Kaiser;
+        p.mips.anti_ringing = key;
+        p
+    }
+
+    /// The largest distance of any RGB value of `level` outside the harness's footprint bounds of `base`.
+    fn worst_outside(base: &Rgba32F, level: &Rgba32F) -> f64 {
+        let b = crate::mip_metrics::footprint_bounds(base, (level.width, level.height));
+        let mut worst = 0.0f64;
+        for (i, px) in level.px.iter().enumerate() {
+            for (c, &v) in px[..3].iter().enumerate() {
+                let v = f64::from(v);
+                worst = worst.max(b.min[i][c] - v).max(v - b.max[i][c]);
+            }
+        }
+        worst
+    }
+
+    #[test]
+    fn anti_ringing_keeps_kaiser_inside_each_footprint() {
+        let w = work(step_image(), Domain::LinearLight, false);
+        let keyless = build_chain(&w, &kaiser_diffuse(false));
+        let keyed = build_chain(&w, &kaiser_diffuse(true));
+        let ring = worst_outside(&keyless[0], &keyless[1]);
+        assert!(ring > 1e-4, "the fixture must ring: {ring}");
+        for (k, level) in keyed.iter().enumerate().skip(1) {
+            let out = worst_outside(&keyed[0], level);
+            assert!(out <= 1e-7, "level {k}: {out} outside its footprint");
+        }
+        assert!(
+            keyed.iter().zip(&keyless).any(|(a, b)| a.px != b.px),
+            "the key changed nothing"
+        );
+    }
+
+    #[test]
+    fn a_constant_footprint_keeps_its_value_exactly() {
+        let w = work(step_image(), Domain::LinearLight, false);
+        let c = build_chain(&w, &kaiser_diffuse(true));
+        let b = crate::mip_metrics::footprint_bounds(&c[0], (c[1].width, c[1].height));
+        let mut flat = 0;
+        for (i, px) in c[1].px.iter().enumerate() {
+            if b.min[i][0] == b.max[i][0] && b.max[i][0] == f64::from(0.2f32) {
+                flat += 1;
+                assert_eq!(&px[..3], &[0.2, 0.8, 0.5], "texel {i}");
+            }
+        }
+        assert!(flat > 0, "no all-0.2 footprint at level 1");
+    }
+
+    /// Passes at RED (the default and the gate); the mutation that drops the Mitchell/Kaiser gate fails it on tent.
+    #[test]
+    fn anti_ringing_is_off_by_default_and_a_no_op_for_box_and_tent() {
+        assert!(!profile(Subtype::Diffuse).mips.anti_ringing);
+        let w = work(rnd_image(16, 16, 13), Domain::LinearLight, false);
+        for f in [MipFilter::Box, MipFilter::Tent] {
+            let mut off = profile(Subtype::Diffuse);
+            off.alpha.policy = AlphaPolicy::Remove;
+            off.mips.filter = f;
+            let mut on = off.clone();
+            on.mips.anti_ringing = true;
+            let (a, b) = (build_chain(&w, &off), build_chain(&w, &on));
+            assert_eq!(a.len(), b.len());
+            for (la, lb) in a.iter().zip(&b) {
+                let same = la
+                    .px
+                    .iter()
+                    .zip(&lb.px)
+                    .all(|(x, y)| x.iter().zip(y).all(|(u, v)| u.to_bits() == v.to_bits()));
+                assert!(same, "{f:?}");
+            }
+        }
+    }
+
+    /// Beyond the brief's list, the chain's twin of `resize::tests::the_domain_clamp_runs_after_the_footprint_clamp`.
+    /// Passes at RED (`clamp_rgb` alone already gives 1.0); catches a reversed clamp order in the chain, where the
+    /// footprint clamp of an all-2.0 mip 0 would put 2.0 back after the domain clamp.
+    #[test]
+    fn the_chain_domain_clamp_runs_after_the_footprint_clamp() {
+        let w = work(
+            Rgba32F::new(16, 8, [2.0, 2.0, 2.0, 1.0]),
+            Domain::LinearLight,
+            false,
+        );
+        let c = build_chain(&w, &kaiser_diffuse(true));
+        assert!(c.len() > 2);
+        for (k, level) in c.iter().enumerate().skip(1) {
+            for px in &level.px {
+                assert_eq!(&px[..3], &[1.0, 1.0, 1.0], "level {k}: {px:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn footprint_bounds_agree_with_the_harness_on_odd_sizes() {
+        let img = rnd_image(13, 7, 21);
+        for to in [(6, 3), (3, 1), (1, 1)] {
+            let (lo, hi) = footprint_bounds(&img, to);
+            let b = crate::mip_metrics::footprint_bounds(&img, to);
+            assert_eq!(
+                (lo.width, lo.height, hi.width, hi.height),
+                (to.0, to.1, to.0, to.1)
+            );
+            for (i, (l, h)) in lo.px.iter().zip(&hi.px).enumerate() {
+                for c in 0..3 {
+                    assert!(
+                        (f64::from(l[c]) - b.min[i][c]).abs() <= 1e-7,
+                        "{to:?} texel {i}"
+                    );
+                    assert!(
+                        (f64::from(h[c]) - b.max[i][c]).abs() <= 1e-7,
+                        "{to:?} texel {i}"
+                    );
+                }
+                assert_eq!((l[3], h[3]), (0.0, 0.0), "{to:?} texel {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_halo_guard_sees_the_ringing_and_reads_zero_once_clamped() {
+        let w = work(step_image(), Domain::LinearLight, false);
+        let halo = |p: &Profile| {
+            let c = build_chain(&w, p);
+            let (lw, lh) = (c[1].width, c[1].height);
+            let b = crate::mip_metrics::footprint_bounds(&c[0], (lw, lh));
+            let level: Vec<[f64; 3]> = c[1]
+                .px
+                .iter()
+                .map(|q| [0, 1, 2].map(|i| f64::from(q[i])))
+                .collect();
+            crate::mip_metrics::halo(&level, &b, lw, lh, 0.1, 3)
+        };
+        let (ring, n) = halo(&kaiser_diffuse(false));
+        assert!(ring > 1e-4 && n > 0, "keyless halo {ring} over {n}");
+        let (clamped, n) = halo(&kaiser_diffuse(true));
+        assert!(
+            clamped.abs() <= 1e-6 && n > 0,
+            "keyed halo {clamped} over {n}"
+        );
     }
 
     #[test]

@@ -1271,6 +1271,10 @@
     "MipSpec": {
       "additionalProperties": false,
       "properties": {
+        "anti_ringing": {
+          "description": "Clamp Mitchell and Kaiser levels and resizes to each texel's source footprint (min to max per channel).\nBox and tent are unaffected.",
+          "type": "boolean"
+        },
         "bake_clamp": {
           "default": 0.25,
           "description": "Clamp `t` of the variance bake (spec §6.2, DECISIONS Note E): the added variance is at most `t²`. 0.25;\nallowed (0, 1]. Read from the profile the bake writes into: a roughness member, or a `_cnr`.",

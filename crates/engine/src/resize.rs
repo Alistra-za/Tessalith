@@ -3,8 +3,9 @@
 //! `mips.levels = "none"` keeps its own size and still shrinks. A growing axis is first enlarged by linear
 //! interpolation ([`enlarge`]); a shrinking one uses the down path, in the content's domain and with the mip filter.
 //! Alpha is always the area-exact box; RGB is the box too unless [`mips::effective_filter`] gives tent, Mitchell or
-//! Kaiser. Roughness is resized on r², alpha-weighted colour on area × alpha, exactly as the box chain does. Normals
-//! are not renormalised here (that is `base_level`'s job).
+//! Kaiser. With `mips.anti_ringing` a Mitchell or Kaiser down path clamps RGB to each texel's footprint in the grown
+//! image before the domain clamp (Note LX4). Roughness is resized on r², alpha-weighted colour on area × alpha,
+//! exactly as the box chain does. Normals are not renormalised here (that is `base_level`'s job).
 use crate::config::{MipFilter, MipKeyword, MipLevels, Profile, ResizeMode, Subtype};
 use crate::image::Rgba32F;
 use crate::mips;
@@ -221,8 +222,13 @@ pub fn resize_work(work: &mut Work, p: &Profile) {
         let mut out = mips::area_resample(&work.img, to, weighted);
         if filt != MipFilter::Box {
             let direct = mips::resample_direct(&work.img, to, filt, weighted, p.mips.edge);
-            for (px, d) in out.px.iter_mut().zip(&direct.px) {
+            // Note LX4: bounds of the grown, pre-downsample image; the domain clamp below runs after this one.
+            let bounds = mips::anti_ringing(p, filt).then(|| mips::footprint_bounds(&work.img, to));
+            for (i, (px, d)) in out.px.iter_mut().zip(&direct.px).enumerate() {
                 px[..3].copy_from_slice(&d[..3]);
+                if let Some((lo, hi)) = &bounds {
+                    mips::clamp_to_footprint(px, &lo.px[i], &hi.px[i]);
+                }
             }
         }
         work.img = out;
@@ -505,6 +511,83 @@ mod tests {
                     assert_eq!(a[c], b[c].clamp(0.0, 1.0), "row {y}");
                 }
             }
+        }
+    }
+
+    /// Pin of existing behaviour (Note LX4, the keyless guard): a polyphase resize's RGB is the frozen resample of the
+    /// source after the domain clamp, and its alpha the box resize's, bit for bit.
+    #[test]
+    fn polyphase_resizes_keep_their_bits() {
+        use crate::filter::tests::{frozen_resample_rgb, guard_image, EDGE_PAIRS};
+        let img = guard_image(37, 23, 0x7a11);
+        let mut bx = profile(Subtype::Diffuse);
+        bx.alpha.policy = AlphaPolicy::Remove;
+        (bx.resize, bx.resize_floor) = (ResizeMode::Half, 1);
+        assert_eq!(target_dims((37, 23), &bx), (16, 8));
+        let mut boxed = work(img.clone(), Domain::LinearLight, false);
+        resize_work(&mut boxed, &bx);
+        for (edge, fe) in EDGE_PAIRS {
+            for f in [MipFilter::Tent, MipFilter::Mitchell, MipFilter::Kaiser] {
+                let mut p = bx.clone();
+                (p.mips.filter, p.mips.edge) = (f, edge);
+                let mut w = work(img.clone(), Domain::LinearLight, false);
+                resize_work(&mut w, &p);
+                let want = frozen_resample_rgb(&img, (16, 8), f, fe);
+                assert_eq!(w.img.px.len(), want.px.len());
+                for ((got, mut d), b) in w.img.px.iter().zip(want.px).zip(&boxed.img.px) {
+                    mips::clamp_rgb(&mut d, Domain::LinearLight);
+                    let same = (0..3).all(|c| got[c].to_bits() == d[c].to_bits());
+                    assert!(same, "{f:?} {edge:?}: {got:?} vs {d:?}");
+                    assert_eq!(got[3].to_bits(), b[3].to_bits(), "{f:?} {edge:?}");
+                }
+            }
+        }
+    }
+
+    fn kaiser_key(key: bool) -> Profile {
+        let mut p = profile(Subtype::Diffuse);
+        p.alpha.policy = AlphaPolicy::Remove;
+        p.mips.filter = MipFilter::Kaiser;
+        p.mips.anti_ringing = key;
+        p
+    }
+
+    #[test]
+    fn anti_ringing_clamps_a_kaiser_resize() {
+        let source = rnd_image(12, 12, 17);
+        let b = crate::mip_metrics::footprint_bounds(&source, (8, 8));
+        let mut keyed = work(source.clone(), Domain::LinearLight, false);
+        resize_work(&mut keyed, &kaiser_key(true));
+        assert_eq!((keyed.img.width, keyed.img.height), (8, 8));
+        for (i, px) in keyed.img.px.iter().enumerate() {
+            for (c, &v) in px[..3].iter().enumerate() {
+                let v = f64::from(v);
+                assert!(
+                    v >= b.min[i][c] - 1e-7 && v <= b.max[i][c] + 1e-7,
+                    "texel {i} channel {c}: {v} outside [{}, {}]",
+                    b.min[i][c],
+                    b.max[i][c]
+                );
+            }
+        }
+        let mut keyless = work(source, Domain::LinearLight, false);
+        resize_work(&mut keyless, &kaiser_key(false));
+        assert_ne!(keyed.img.px, keyless.img.px, "the key changed nothing");
+    }
+
+    /// Passes at RED (`clamp_rgb` alone already gives 1.0); catches a reversed clamp order once footprint clamping
+    /// exists: the footprint clamp of an all-2.0 source would put 2.0 back after the domain clamp.
+    #[test]
+    fn the_domain_clamp_runs_after_the_footprint_clamp() {
+        let mut w = work(
+            Rgba32F::new(12, 12, [2.0, 2.0, 2.0, 1.0]),
+            Domain::LinearLight,
+            false,
+        );
+        resize_work(&mut w, &kaiser_key(true));
+        assert_eq!((w.img.width, w.img.height), (8, 8));
+        for px in &w.img.px {
+            assert_eq!(&px[..3], &[1.0, 1.0, 1.0], "{px:?}");
         }
     }
 
