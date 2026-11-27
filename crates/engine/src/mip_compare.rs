@@ -19,7 +19,7 @@ use crate::mip_render::{
     decoded_chain, ffd, frame_codes, render_candidate, render_reference, Cutout, Frame,
     PixelFilter, OFFSETS, VIEWS,
 };
-use crate::mips::{resolve_edges, seam_ratio};
+use crate::mips::{auto_axis, resolve_edges, seam_ratio};
 use crate::ops::Domain;
 use crate::pipeline::Prepared;
 use crate::policy::ResolvedJob;
@@ -366,22 +366,25 @@ fn candidate_metrics(
 
 // A job's `edges` row: what `mips.edge = auto` picks per axis on `mip0` under `p`'s sub-type, whatever `p` sets, and
 // the two seam ratios. A ratio is a number, or "inf" when only `d_in` is 0 (JSON has no infinity); one that cannot be
-// measured (a 1-texel axis) is left out. Cost: 4 columns and 4 rows of mip 0, once per texture.
+// measured (a 1-texel axis) is left out. Cost: the ratios read 4 columns and 4 rows of mip 0, once per texture; the
+// picks reuse them.
 pub(crate) fn edges_row(mip0: &Rgba32F, p: &Profile) -> Value {
-    let mut auto = p.clone();
-    auto.mips.edge = MipEdge::Auto;
-    let (x, y) = resolve_edges(mip0, &auto);
-    let mut row = json!({"x": x, "y": y});
-    for (key, along_x, n) in [
-        ("seam_ratio_x", true, mip0.width),
-        ("seam_ratio_y", false, mip0.height),
-    ] {
-        if n >= 2 {
-            let ratio = seam_ratio(mip0, along_x);
-            row[key] = if ratio.is_infinite() {
+    let ratio = |n: u32, along_x: bool| (n >= 2).then(|| seam_ratio(mip0, along_x));
+    let (rx, ry) = (ratio(mip0.width, true), ratio(mip0.height, false));
+    let pick = |n: u32, r: Option<f64>| {
+        if p.subtype == Subtype::LandscapeDiffuse {
+            MipEdge::Wrap
+        } else {
+            auto_axis(n, || r.unwrap_or(0.0))
+        }
+    };
+    let mut row = json!({"x": pick(mip0.width, rx), "y": pick(mip0.height, ry)});
+    for (key, r) in [("seam_ratio_x", rx), ("seam_ratio_y", ry)] {
+        if let Some(r) = r {
+            row[key] = if r.is_infinite() {
                 json!("inf")
             } else {
-                json!(ratio)
+                json!(r)
             };
         }
     }

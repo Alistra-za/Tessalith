@@ -284,14 +284,20 @@ pub(crate) fn resolve_edges(img: &Rgba32F, p: &Profile) -> (MipEdge, MipEdge) {
     if p.subtype == Subtype::LandscapeDiffuse {
         return (MipEdge::Wrap, MipEdge::Wrap);
     }
-    let axis = |n: u32, along_x: bool| {
-        if n < 4 || seam_ratio(img, along_x) <= SEAM_WRAP_RATIO {
-            MipEdge::Wrap
-        } else {
-            MipEdge::Clamp
-        }
-    };
-    (axis(img.width, true), axis(img.height, false))
+    (
+        auto_axis(img.width, || seam_ratio(img, true)),
+        auto_axis(img.height, || seam_ratio(img, false)),
+    )
+}
+
+/// One axis of `n` texels under `auto` (not `landscape_diffuse`): wrap under 4 texels, else by `ratio`, which is only
+/// measured when the axis is long enough.
+pub(crate) fn auto_axis(n: u32, ratio: impl FnOnce() -> f64) -> MipEdge {
+    if n < 4 || ratio() <= SEAM_WRAP_RATIO {
+        MipEdge::Wrap
+    } else {
+        MipEdge::Clamp
+    }
 }
 
 /// The domain clamp of RGB for a level >= 1: HDR at 0 and above, linear light and stored data in [0, 1]; vectors and
@@ -2231,6 +2237,19 @@ mod tests {
         assert_eq!(
             resolve_edges(&img, &auto_edge(Subtype::Diffuse)),
             (MipEdge::Clamp, MipEdge::Wrap)
+        );
+    }
+
+    /// Four texels [0, 1/8, 7/8, 1/2]: d_seam = 1/2, the inner differences are 1/8 and 3/8, so d_in = 1/4 and the ratio
+    /// is exactly 2, which wraps (the cut is inclusive). Either inner difference alone gives 4 or 4/3.
+    #[test]
+    fn a_seam_ratio_of_exactly_two_wraps_on_the_mean_of_both_inner_differences() {
+        let row = [0.0f32, 0.125, 0.875, 0.5];
+        let img = image_of(4, 4, |x, _| [row[x as usize]; 3]);
+        assert_eq!(seam_ratio(&img, true), 2.0);
+        assert_eq!(
+            resolve_edges(&img, &auto_edge(Subtype::Diffuse)),
+            (MipEdge::Wrap, MipEdge::Wrap)
         );
     }
 

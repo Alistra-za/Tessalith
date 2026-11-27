@@ -113,7 +113,7 @@ pub fn kernel(f: MipFilter, x: f64) -> f64 {
 /// (RESULTS-2 B8 `weight_matrix`, generalised to any n -> m; S-mips-4). The kernel is stretched by `n/m`, so a
 /// downscale widens it in source texels. Edges wrap or clamp; duplicate indices are merged and each row sums to 1.
 /// Not used for Box: the box chain is the recursive pair/area path in [`crate::mips`]. `Auto` is resolved before
-/// this ([`crate::mips::resolve_edges`]); a release build reads one that slips through as wrap, the default.
+/// this (`mips::resolve_edges`); a release build reads one that slips through as wrap, the default.
 pub fn axis_taps(n: u32, m: u32, f: MipFilter, edge: MipEdge) -> Vec<Vec<(u32, f64)>> {
     debug_assert!(edge != MipEdge::Auto, "auto is resolved before the taps");
     debug_assert!(n >= 1 && m >= 1, "axis_taps {n} -> {m}");
@@ -167,7 +167,7 @@ pub fn resample_rgb(src: &Rgba32F, to: (u32, u32), f: MipFilter, edge: MipEdge) 
 }
 
 /// [`resample_rgb`] with its own edge per axis: `ex` builds the horizontal taps, `ey` the vertical ones. Neither is
-/// `Auto` ([`crate::mips::resolve_edges`] resolves it first).
+/// `Auto` (`mips::resolve_edges` resolves it first).
 pub fn resample_rgb_xy(
     src: &Rgba32F,
     to: (u32, u32),

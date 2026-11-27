@@ -533,6 +533,48 @@ mod tests {
         assert_ne!(rgb(&w.img), rgb(&explicit(MipEdge::Wrap, MipEdge::Wrap)));
     }
 
+    /// Note LX5: the edges are resolved from the image after enlargement. 31x20 to 32x16 grows X first, which smooths
+    /// the last row's alternation: Y's seam ratio is 3 on the source (clamp) and 1.505859375 on the grown image (wrap).
+    #[test]
+    fn a_mixed_resize_resolves_auto_after_enlarging() {
+        let mut img = Rgba32F::new(31, 20, [0.5, 0.5, 0.5, 1.0]);
+        for x in 0..31u32 {
+            let odd = x % 2 == 1;
+            let (last, penult) = if odd { (0.125, 0.25) } else { (0.875, 1.0) };
+            for (y, v) in [(1, 0.625), (18, penult), (19, last)] {
+                img.at_mut(x, y)[..3].fill(v);
+            }
+        }
+        let mut p = profile(Subtype::Diffuse);
+        p.alpha.policy = AlphaPolicy::Remove;
+        p.mips.filter = MipFilter::Kaiser;
+        p.mips.edge = MipEdge::Auto;
+        assert_eq!(target_dims((31, 20), &p), (32, 16));
+        let grown = enlarge(&img, (32, 20), false);
+        assert_eq!(mips::seam_ratio(&img, false), 3.0);
+        assert_eq!(mips::seam_ratio(&grown, false), 1.505859375);
+        let (ex, ey) = mips::resolve_edges(&grown, &p);
+        assert_eq!(ey, MipEdge::Wrap);
+        assert_eq!(mips::resolve_edges(&img, &p).1, MipEdge::Clamp);
+        let mut w = work(img, Domain::LinearLight, false);
+        resize_work(&mut w, &p);
+        assert_eq!((w.img.width, w.img.height), (32, 16));
+        let explicit = |ex, ey| {
+            let mut o = crate::filter::resample_rgb_xy(&grown, (32, 16), MipFilter::Kaiser, ex, ey);
+            for px in &mut o.px {
+                mips::clamp_rgb(px, Domain::LinearLight);
+            }
+            o
+        };
+        let rgb = |o: &Rgba32F| -> Vec<[u32; 3]> {
+            o.px.iter()
+                .map(|px| [0, 1, 2].map(|c| px[c].to_bits()))
+                .collect()
+        };
+        assert_eq!(rgb(&w.img), rgb(&explicit(ex, ey)));
+        assert_ne!(rgb(&w.img), rgb(&explicit(ex, MipEdge::Clamp)));
+    }
+
     /// Task 4 review: an axis already a power of two is not filtered (one identity tap), so every output row is the
     /// 1-D Mitchell resample of its source row alone.
     #[test]

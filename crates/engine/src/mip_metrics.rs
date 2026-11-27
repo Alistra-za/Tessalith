@@ -565,6 +565,18 @@ mod tests {
         assert_eq!(share, OVERSHOOT_STEP_TEXELS as f64 / 64.0);
     }
 
+    /// The step transposed (down, not across) and scored with its own edge per axis: Clamp down sees one step, Wrap
+    /// down a second one at the seam, so the first axis's edge routed into both arguments changes the count.
+    #[test]
+    fn overshoot_takes_each_axis_its_own_edge() {
+        let base = image(8, 32, |_, y| if y < 16 { 0.0 } else { 1.0 });
+        let to = (4, 16);
+        let share = |ex, ey| overshoot_share(&base, to, MipFilter::Kaiser, ex, ey);
+        // 2 of the 16 rows overshoot with clamp down, 4 with wrap down; 4 columns each.
+        assert_eq!(share(MipEdge::Wrap, MipEdge::Clamp), 2.0 * 4.0 / 64.0);
+        assert_eq!(share(MipEdge::Wrap, MipEdge::Wrap), 4.0 * 4.0 / 64.0);
+    }
+
     fn flat_bounds(lo_hi: &[(f64, f64)]) -> Bounds {
         Bounds {
             min: lo_hi.iter().map(|&(l, _)| [l; 3]).collect(),
