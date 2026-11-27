@@ -112,8 +112,10 @@ pub fn kernel(f: MipFilter, x: f64) -> f64 {
 /// Normalised `(source index, weight)` taps for each of `m` destination texels resampled from `n` source texels
 /// (RESULTS-2 B8 `weight_matrix`, generalised to any n -> m; S-mips-4). The kernel is stretched by `n/m`, so a
 /// downscale widens it in source texels. Edges wrap or clamp; duplicate indices are merged and each row sums to 1.
-/// Not used for Box: the box chain is the recursive pair/area path in [`crate::mips`].
+/// Not used for Box: the box chain is the recursive pair/area path in [`crate::mips`]. `Auto` is resolved before
+/// this ([`crate::mips::resolve_edges`]); a release build reads one that slips through as wrap, the default.
 pub fn axis_taps(n: u32, m: u32, f: MipFilter, edge: MipEdge) -> Vec<Vec<(u32, f64)>> {
+    debug_assert!(edge != MipEdge::Auto, "auto is resolved before the taps");
     debug_assert!(n >= 1 && m >= 1, "axis_taps {n} -> {m}");
     debug_assert!(n >= m, "axis_taps downscales only: {n} -> {m}");
     if n == m {
@@ -132,7 +134,7 @@ pub fn axis_taps(n: u32, m: u32, f: MipFilter, edge: MipEdge) -> Vec<Vec<(u32, f
                     continue;
                 }
                 let k = match edge {
-                    MipEdge::Wrap => j.rem_euclid(i64::from(n)),
+                    MipEdge::Wrap | MipEdge::Auto => j.rem_euclid(i64::from(n)),
                     MipEdge::Clamp => j.clamp(0, last),
                 };
                 row.push((k as u32, w));
@@ -161,16 +163,38 @@ pub fn axis_taps(n: u32, m: u32, f: MipFilter, edge: MipEdge) -> Vec<Vec<(u32, f
 /// Separable polyphase resample of RGB to `(w, h)` (RESULTS-2 B8, S-mips-4): horizontal then vertical, each tap
 /// row accumulated in f64. Alpha of the result is 0.0; there is no clamping here (the caller clamps overshoot).
 pub fn resample_rgb(src: &Rgba32F, to: (u32, u32), f: MipFilter, edge: MipEdge) -> Rgba32F {
-    resample_core::<3>(src, to, f, edge)
+    resample_rgb_xy(src, to, f, edge, edge)
+}
+
+/// [`resample_rgb`] with its own edge per axis: `ex` builds the horizontal taps, `ey` the vertical ones. Neither is
+/// `Auto` ([`crate::mips::resolve_edges`] resolves it first).
+pub fn resample_rgb_xy(
+    src: &Rgba32F,
+    to: (u32, u32),
+    f: MipFilter,
+    ex: MipEdge,
+    ey: MipEdge,
+) -> Rgba32F {
+    resample_core::<3>(src, to, f, ex, ey)
 }
 
 /// Alpha-weighted tent (Note FM28): the taps of [`resample_rgb`] with `MipFilter::Tent`, each multiplied by the
 /// source alpha, RGB divided by the weighted sum. Where that sum is 0 (every tap transparent) the plain tent RGB is
 /// used. Alpha of the result is 0.0; the caller keeps the area-exact box alpha (S-mips-2).
 pub fn resample_rgb_weighted(src: &Rgba32F, to: (u32, u32), edge: MipEdge) -> Rgba32F {
-    let mut out = resample_core::<4>(src, to, MipFilter::Tent, edge);
+    resample_rgb_weighted_xy(src, to, edge, edge)
+}
+
+/// [`resample_rgb_weighted`] with its own edge per axis, for the weighted pass and its plain fallback alike.
+pub fn resample_rgb_weighted_xy(
+    src: &Rgba32F,
+    to: (u32, u32),
+    ex: MipEdge,
+    ey: MipEdge,
+) -> Rgba32F {
+    let mut out = resample_core::<4>(src, to, MipFilter::Tent, ex, ey);
     if out.px.iter().any(|p| p[3] < 0.0) {
-        let plain = resample_core::<3>(src, to, MipFilter::Tent, edge);
+        let plain = resample_core::<3>(src, to, MipFilter::Tent, ex, ey);
         for (o, d) in out.px.iter_mut().zip(&plain.px) {
             if o[3] < 0.0 {
                 *o = *d;
@@ -182,19 +206,21 @@ pub fn resample_rgb_weighted(src: &Rgba32F, to: (u32, u32), edge: MipEdge) -> Rg
 
 /// The polyphase pass over `N` accumulator channels: `N == 3` is the plain RGB resample, `N == 4` the alpha-weighted
 /// one, which multiplies each tap by the source alpha, keeps the weight sum in the fourth channel and divides by it.
-/// A weighted texel with no weight comes back with alpha -1.0 for [`resample_rgb_weighted`] to fill in. The plain
-/// path has a 3-channel intermediate and does the same arithmetic as before.
+/// A weighted texel with no weight comes back with alpha -1.0 for [`resample_rgb_weighted_xy`] to fill in. The plain
+/// path has a 3-channel intermediate and does the same arithmetic as before. The edge pair only picks which taps are
+/// built, once per axis; the loops below never read it.
 fn resample_core<const N: usize>(
     src: &Rgba32F,
     (w, h): (u32, u32),
     f: MipFilter,
-    edge: MipEdge,
+    ex: MipEdge,
+    ey: MipEdge,
 ) -> Rgba32F {
     const { assert!(N == 3 || N == 4) };
     let weighted = N == 4;
     debug_assert!(src.width >= 1 && src.height >= 1 && w >= 1 && h >= 1);
-    let tx = axis_taps(src.width, w, f, edge);
-    let ty = axis_taps(src.height, h, f, edge);
+    let tx = axis_taps(src.width, w, f, ex);
+    let ty = axis_taps(src.height, h, f, ey);
     let (sw, dw) = (src.width as usize, w as usize);
     let mut mid = vec![[0f32; N]; src.height as usize * dw];
     let rows = mid.par_chunks_mut(dw).enumerate();
@@ -490,6 +516,106 @@ pub(crate) mod tests {
             );
             assert!(lanes(&a, &b), "weighted fallback {edge:?}");
         }
+    }
+
+    /// Every lane of `a` equals `b`'s bit for bit.
+    fn bits_equal(a: &Rgba32F, b: &Rgba32F) -> bool {
+        (a.width, a.height) == (b.width, b.height)
+            && a.px
+                .iter()
+                .zip(&b.px)
+                .all(|(x, y)| (0..4).all(|c| x[c].to_bits() == y[c].to_bits()))
+    }
+
+    /// Pin (passes at RED): the one-edge forms are the `_xy` forms with that edge on both axes, bit for bit.
+    #[test]
+    fn the_one_edge_resample_is_the_xy_form_with_that_edge_twice() {
+        for (w, h, to) in [(16, 8, (4, 2)), (13, 7, (5, 3))] {
+            let img = guard_image(w, h, 0x2b);
+            for edge in [MipEdge::Wrap, MipEdge::Clamp] {
+                for f in [MipFilter::Tent, MipFilter::Mitchell, MipFilter::Kaiser] {
+                    let (a, b) = (
+                        resample_rgb(&img, to, f, edge),
+                        resample_rgb_xy(&img, to, f, edge, edge),
+                    );
+                    assert!(bits_equal(&a, &b), "{f:?} {edge:?} {w}x{h} -> {to:?}");
+                }
+                let (a, b) = (
+                    resample_rgb_weighted(&img, to, edge),
+                    resample_rgb_weighted_xy(&img, to, edge, edge),
+                );
+                assert!(bits_equal(&a, &b), "weighted {edge:?} {w}x{h} -> {to:?}");
+            }
+        }
+    }
+
+    /// Each axis takes its own edge. An axis kept at its size has identity taps, so its edge reads nothing, and the
+    /// `_xy` form must equal the frozen one-edge resample under the other axis's edge, bit for bit. The first three
+    /// lines of the resampled axis are transparent and the last opaque, so the weighted tent's first output line has
+    /// no weight under clamp (the plain fallback runs) and some under wrap: the fallback's edge is checked too.
+    #[test]
+    fn the_xy_forms_take_each_axis_its_own_edge() {
+        let (mut tall, mut wide) = (guard_image(8, 16, 0x51de), guard_image(16, 8, 0x51de));
+        for (i, p) in tall.px.iter_mut().enumerate() {
+            match i / 8 {
+                0..=2 => p[3] = 0.0,
+                15 => p[3] = 1.0,
+                _ => {}
+            }
+        }
+        for (i, p) in wide.px.iter_mut().enumerate() {
+            match i % 16 {
+                0..=2 => p[3] = 0.0,
+                15 => p[3] = 1.0,
+                _ => {}
+            }
+        }
+        for (other, _) in EDGE_PAIRS {
+            for (edge, fe) in EDGE_PAIRS {
+                for f in [MipFilter::Tent, MipFilter::Mitchell, MipFilter::Kaiser] {
+                    let want = frozen_resample_rgb(&tall, (8, 8), f, fe);
+                    let got = resample_rgb_xy(&tall, (8, 8), f, other, edge);
+                    assert!(
+                        bits_equal(&got, &want),
+                        "{f:?} across {other:?}, down {edge:?}"
+                    );
+                    let want = frozen_resample_rgb(&wide, (8, 8), f, fe);
+                    let got = resample_rgb_xy(&wide, (8, 8), f, edge, other);
+                    assert!(
+                        bits_equal(&got, &want),
+                        "{f:?} across {edge:?}, down {other:?}"
+                    );
+                }
+                let want = frozen_resample_rgb_weighted(&tall, (8, 8), fe);
+                let got = resample_rgb_weighted_xy(&tall, (8, 8), other, edge);
+                assert!(
+                    bits_equal(&got, &want),
+                    "weighted across {other:?}, down {edge:?}"
+                );
+                let want = frozen_resample_rgb_weighted(&wide, (8, 8), fe);
+                let got = resample_rgb_weighted_xy(&wide, (8, 8), edge, other);
+                assert!(
+                    bits_equal(&got, &want),
+                    "weighted across {edge:?}, down {other:?}"
+                );
+            }
+        }
+        // The fixture's premise: under clamp the first row falls back to the plain tent; under wrap it does not.
+        let first_row = |img: &Rgba32F| img.px[..8].to_vec();
+        let clamp = frozen_resample_rgb_weighted(&tall, (8, 8), FrozenEdge::Clamp);
+        let plain = frozen_resample_rgb(&tall, (8, 8), MipFilter::Tent, FrozenEdge::Clamp);
+        assert_eq!(first_row(&clamp), first_row(&plain));
+        let wrap = frozen_resample_rgb_weighted(&tall, (8, 8), FrozenEdge::Wrap);
+        assert_ne!(first_row(&clamp), first_row(&wrap));
+    }
+
+    /// `Auto` never reaches the taps: the callers resolve it per axis first (Note LX5). Debug builds only (the
+    /// `--release` scorer builds compile the assertion out).
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "auto is resolved before the taps")]
+    fn auto_is_resolved_before_the_taps() {
+        axis_taps(8, 4, MipFilter::Tent, MipEdge::Auto);
     }
 
     #[test]

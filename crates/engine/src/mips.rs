@@ -214,19 +214,83 @@ pub(crate) fn effective_filter(work: &Work, p: &Profile) -> MipFilter {
 }
 
 /// The non-box RGB of a level or resize from `src` (mip 0): the weighted tent for alpha-weighted colour, else the
-/// plain polyphase resample. Alpha of the result is 0.
+/// plain polyphase resample, with edge `ex` across and `ey` down ([`resolve_edges`]). Alpha of the result is 0.
 pub(crate) fn resample_direct(
     src: &Rgba32F,
     to: (u32, u32),
     filt: MipFilter,
     weighted: bool,
-    edge: MipEdge,
+    (ex, ey): (MipEdge, MipEdge),
 ) -> Rgba32F {
     if weighted {
-        crate::filter::resample_rgb_weighted(src, to, edge)
+        crate::filter::resample_rgb_weighted_xy(src, to, ex, ey)
     } else {
-        crate::filter::resample_rgb(src, to, filt, edge)
+        crate::filter::resample_rgb_xy(src, to, filt, ex, ey)
     }
+}
+
+// shortcut: picked without data; Note LX7 reports the measured distribution of seam ratios. Revisit the cut with it.
+pub(crate) const SEAM_WRAP_RATIO: f64 = 2.0;
+
+/// The seam ratio of one axis of `img` (spec §4), on RGB only: `d_seam` is the mean over the lines and channels of
+/// |first - last| texel, `d_in` the mean of the two inner neighbour differences at the edges (|first - second| and
+/// |second last - last|); the ratio is `d_seam / d_in`, 0 when both are 0 and infinite when only `d_in` is. A ratio
+/// near 1 says the opposite edges continue each other (the texture tiles). The axis needs 2 texels or more. Cost:
+/// reads 4 texels per line, once per call.
+pub(crate) fn seam_ratio(img: &Rgba32F, along_x: bool) -> f64 {
+    let (n, lines) = if along_x {
+        (img.width, img.height)
+    } else {
+        (img.height, img.width)
+    };
+    debug_assert!(n >= 2, "a seam needs 2 texels: {n}");
+    let at = |line: u32, i: u32| {
+        if along_x {
+            img.at(i, line)
+        } else {
+            img.at(line, i)
+        }
+    };
+    let diff = |a: [f32; 4], b: [f32; 4], c: usize| (f64::from(a[c]) - f64::from(b[c])).abs();
+    let (mut seam, mut inner) = (0.0f64, 0.0f64);
+    for line in 0..lines {
+        let (first, second) = (at(line, 0), at(line, 1));
+        let (penult, last) = (at(line, n - 2), at(line, n - 1));
+        for c in 0..3 {
+            seam += diff(first, last, c);
+            inner += diff(first, second, c) + diff(penult, last, c);
+        }
+    }
+    let samples = f64::from(lines) * 3.0;
+    let (d_seam, d_in) = (seam / samples, inner / (2.0 * samples));
+    if d_in > 0.0 {
+        d_seam / d_in
+    } else if d_seam > 0.0 {
+        f64::INFINITY
+    } else {
+        0.0
+    }
+}
+
+/// The edge pair (across, down) a polyphase resample of `img` uses. An explicit `wrap` or `clamp` is returned for
+/// both axes without reading the image. `auto` resolves per axis (Note LX5): `landscape_diffuse` always wraps; an
+/// axis under 4 texels wraps; otherwise the axis wraps when its [`seam_ratio`] is at most [`SEAM_WRAP_RATIO`], else
+/// clamps. Cost: under `auto`, [`seam_ratio`] on each axis (4 columns and 4 rows), once per output or resize.
+pub(crate) fn resolve_edges(img: &Rgba32F, p: &Profile) -> (MipEdge, MipEdge) {
+    if p.mips.edge != MipEdge::Auto {
+        return (p.mips.edge, p.mips.edge);
+    }
+    if p.subtype == Subtype::LandscapeDiffuse {
+        return (MipEdge::Wrap, MipEdge::Wrap);
+    }
+    let axis = |n: u32, along_x: bool| {
+        if n < 4 || seam_ratio(img, along_x) <= SEAM_WRAP_RATIO {
+            MipEdge::Wrap
+        } else {
+            MipEdge::Clamp
+        }
+    };
+    (axis(img.width, true), axis(img.height, false))
 }
 
 /// The domain clamp of RGB for a level >= 1: HDR at 0 and above, linear light and stored data in [0, 1]; vectors and
@@ -521,6 +585,8 @@ pub(crate) fn build_chain_for_output(
     let mut out = Vec::with_capacity(n as usize);
     // Mip 0 stays as authored (Note HD1).
     out.push(base_level(work, p, output));
+    // The polyphase edges, resolved once per output from mip 0 (Note LX5); box reads none.
+    let edges = (filt != MipFilter::Box).then(|| resolve_edges(&out[0], p));
     // `acc` is the unnormalised accumulation level; the first step reads the base directly unless roughness needs
     // squaring, so the base is not cloned a second time.
     let mut acc: Option<Rgba32F> = None;
@@ -541,10 +607,10 @@ pub(crate) fn build_chain_for_output(
             None => downsample(&work.img, weighted),
         };
         let mut fin = finalize(&next, work);
-        if filt != MipFilter::Box {
+        if let Some(edges) = edges {
             // S-mips-3: RGB straight from mip 0 at this level's size; alpha keeps the box value above.
             let size = (next.width, next.height);
-            let direct = resample_direct(&out[0], size, filt, weighted, p.mips.edge);
+            let direct = resample_direct(&out[0], size, filt, weighted, edges);
             // Note LX4: the footprint clamp first, the domain clamp last, so the domain limit always holds.
             if ringing {
                 let (lo, hi) = footprint_bounds(&out[0], size);
@@ -2141,5 +2207,160 @@ mod tests {
                 c[2].px
             );
         }
+    }
+
+    /// A `w`x`h` opaque image with RGB `rgb(x, y)`.
+    fn image_of(w: u32, h: u32, rgb: impl Fn(u32, u32) -> [f32; 3]) -> Rgba32F {
+        let mut img = Rgba32F::new(w, h, [0.0, 0.0, 0.0, 1.0]);
+        for y in 0..h {
+            for x in 0..w {
+                img.at_mut(x, y)[..3].copy_from_slice(&rgb(x, y));
+            }
+        }
+        img
+    }
+
+    /// 64x64, every channel `x/64` (exact in f32), rows equal: the left and right edges do not continue each other.
+    fn atlas() -> Rgba32F {
+        image_of(64, 64, |x, _| [x as f32 / 64.0; 3])
+    }
+
+    fn auto_edge(st: Subtype) -> Profile {
+        let mut p = profile(st);
+        p.mips.edge = MipEdge::Auto;
+        p
+    }
+
+    /// `0.5 + a * sin(2 pi * cycles * i / n)` as f32.
+    fn wave(a: f64, cycles: f64, i: u32, n: u32) -> f32 {
+        (0.5 + a * (2.0 * std::f64::consts::PI * cycles * f64::from(i) / f64::from(n)).sin()) as f32
+    }
+
+    #[test]
+    fn a_tiling_texture_has_a_seam_ratio_near_one() {
+        let img = image_of(64, 64, |x, _| [wave(0.4, 3.0, x, 64); 3]);
+        let r = seam_ratio(&img, true);
+        assert!((0.9..=1.1).contains(&r), "{r}");
+        assert_eq!(
+            resolve_edges(&img, &auto_edge(Subtype::Diffuse)),
+            (MipEdge::Wrap, MipEdge::Wrap)
+        );
+    }
+
+    #[test]
+    fn an_atlas_edge_clamps_its_axis_only() {
+        let img = atlas();
+        // d_seam = 63/64 and d_in = 1/64 on every row and channel, all exact.
+        assert_eq!(seam_ratio(&img, true), 63.0);
+        assert_eq!(seam_ratio(&img, false), 0.0);
+        assert_eq!(
+            resolve_edges(&img, &auto_edge(Subtype::Diffuse)),
+            (MipEdge::Clamp, MipEdge::Wrap)
+        );
+    }
+
+    #[test]
+    fn landscape_diffuse_always_wraps() {
+        assert_eq!(
+            resolve_edges(&atlas(), &auto_edge(Subtype::LandscapeDiffuse)),
+            (MipEdge::Wrap, MipEdge::Wrap)
+        );
+    }
+
+    /// The 3-wide case is a pin: on 3 texels d_seam is at most twice d_in, so the ratio alone already wraps; the
+    /// 1-wide one has no inner neighbour to read. Both have a `y/64` ramp down, so the long axis clamps (a length
+    /// check on the wrong axis would wrap it).
+    #[test]
+    fn narrow_flat_and_flat_inside_axes() {
+        let p = auto_edge(Subtype::Diffuse);
+        for w in [3, 1] {
+            let img = image_of(w, 64, |_, y| [y as f32 / 64.0; 3]);
+            assert_eq!(
+                resolve_edges(&img, &p),
+                (MipEdge::Wrap, MipEdge::Clamp),
+                "{w}x64"
+            );
+        }
+        // A constant image: d_seam = d_in = 0 reads as ratio 0, not NaN.
+        let flat = Rgba32F::new(8, 8, [0.25, 0.5, 0.75, 1.0]);
+        assert_eq!(seam_ratio(&flat, true), 0.0);
+        assert_eq!(resolve_edges(&flat, &p), (MipEdge::Wrap, MipEdge::Wrap));
+        // Columns 0 to 3 at 0, 4 to 7 at 1: flat inside each edge, a jump across the seam.
+        let step = image_of(8, 8, |x, _| [if x < 4 { 0.0 } else { 1.0 }; 3]);
+        assert_eq!(seam_ratio(&step, true), f64::INFINITY);
+        assert_eq!(resolve_edges(&step, &p).0, MipEdge::Clamp);
+    }
+
+    /// Pin (passes at RED): an explicit edge is used as set, against what the seam would pick.
+    #[test]
+    fn explicit_edges_resolve_to_themselves() {
+        let tiling = image_of(64, 64, |x, y| {
+            [wave(0.4, 3.0, x, 64), wave(0.3, 2.0, y, 64), 0.5]
+        });
+        for (img, edge) in [(atlas(), MipEdge::Wrap), (tiling, MipEdge::Clamp)] {
+            let mut p = profile(Subtype::Diffuse);
+            p.mips.edge = edge;
+            assert_eq!(resolve_edges(&img, &p), (edge, edge));
+        }
+    }
+
+    /// R = x/64 makes x an atlas (G and B do not vary across, so its ratio stays 63); G tiles down.
+    fn atlas_across_tiling_down() -> Rgba32F {
+        image_of(64, 64, |x, y| {
+            [x as f32 / 64.0, wave(0.25, 1.0, y, 64), 0.5]
+        })
+    }
+
+    #[test]
+    fn kaiser_auto_uses_the_resolved_edge_per_axis() {
+        let w = work(atlas_across_tiling_down(), Domain::LinearLight, false);
+        let mut p = auto_edge(Subtype::Diffuse);
+        p.alpha.policy = AlphaPolicy::Remove;
+        p.mips.filter = MipFilter::Kaiser;
+        assert_eq!(effective_filter(&w, &p), MipFilter::Kaiser);
+        let c = build_chain(&w, &p);
+        let base = &c[0];
+        assert_eq!(resolve_edges(base, &p), (MipEdge::Clamp, MipEdge::Wrap));
+        let mut bx = p.clone();
+        bx.mips.filter = MipFilter::Box;
+        let boxed = build_chain(&w, &bx);
+        assert!(c.len() > 2 && c.len() == boxed.len());
+        let clamped = |(ex, ey): (MipEdge, MipEdge), size: (u32, u32)| {
+            let mut img = crate::filter::resample_rgb_xy(base, size, MipFilter::Kaiser, ex, ey);
+            for px in &mut img.px {
+                clamp_rgb(px, Domain::LinearLight);
+            }
+            img
+        };
+        for (k, level) in c.iter().enumerate().skip(1) {
+            let want = clamped((MipEdge::Clamp, MipEdge::Wrap), (level.width, level.height));
+            for ((got, d), b) in level.px.iter().zip(&want.px).zip(&boxed[k].px) {
+                let same = (0..3).all(|ch| got[ch].to_bits() == d[ch].to_bits());
+                assert!(same, "level {k}: {got:?} vs {d:?}");
+                // Preprocessing set alpha to 1; the resampler's lane four is 0 and is never copied.
+                assert_eq!(got[3].to_bits(), b[3].to_bits(), "level {k}");
+            }
+        }
+        // The fixture tells the axes apart at level 1: clamping down changes G on a top or bottom row, and wrapping
+        // across changes R on a left or right column.
+        let (lw, lh) = (c[1].width, c[1].height);
+        let rows = |img: &Rgba32F| -> Vec<f32> {
+            (0..lw)
+                .flat_map(|x| [img.at(x, 0)[1], img.at(x, lh - 1)[1]])
+                .collect()
+        };
+        let cols = |img: &Rgba32F| -> Vec<f32> {
+            (0..lh)
+                .flat_map(|y| [img.at(0, y)[0], img.at(lw - 1, y)[0]])
+                .collect()
+        };
+        assert_ne!(
+            rows(&clamped((MipEdge::Clamp, MipEdge::Clamp), (lw, lh))),
+            rows(&c[1])
+        );
+        assert_ne!(
+            cols(&clamped((MipEdge::Wrap, MipEdge::Wrap), (lw, lh))),
+            cols(&c[1])
+        );
     }
 }

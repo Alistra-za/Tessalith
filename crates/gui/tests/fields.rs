@@ -490,6 +490,58 @@ fn filter_edge_and_resize_views_show_their_defaults() {
     assert_eq!((floor.value, floor.lock), (serde_json::json!(512), None));
 }
 
+/// Note LX5: the Edge combo lists only Wrap and Clamp (GUI rows for `auto` are phase 2), but a project's hand-set
+/// `mips.edge = "auto"` shows as its text and is kept: drawing the open Mipmaps group writes nothing. Passes once the
+/// engine knows the value (before it, the project fails to parse); an invariant, not a behaviour RED.
+#[test]
+fn a_hand_set_auto_edge_is_shown_and_kept() {
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    const ROCK: &str = "landscape/rock01.png";
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let toml = root.join("sdc.toml");
+    // Kaiser, so the Edge row is not locked (box reads no edge).
+    std::fs::write(
+        &toml,
+        "[files.\"landscape/rock01.png\"]\nsubtype = \"diffuse\"\nmips.filter = \"kaiser\"\nmips.edge = \"auto\"\n",
+    )
+    .unwrap();
+    let before = std::fs::read(&toml).unwrap();
+    let settings = sdc_gui::settings::GuiSettings {
+        export_folder: Some(d.path().join("export")),
+        ..sdc_gui::settings::GuiSettings::default()
+    };
+    let mut m = sdc_gui::model::AppModel::new(settings, None, session());
+    m.accept = engine::policy::AcceptSuggestions::None;
+    m.open_folder(root);
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let job = m.item(ROCK).unwrap().job.clone().expect("a job");
+    assert_eq!(job.profile.mips.edge, MipEdge::Auto);
+    m.select_item(ROCK);
+    open_texture_groups(&mut m);
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1280.0, 1600.0))
+        .build_ui_state(
+            |ui, model: &mut sdc_gui::model::AppModel| sdc_gui::ui::draw(ui, model),
+            m,
+        );
+    h.run();
+    let edge = h.get_by_role_and_label(eframe::egui::accesskit::Role::ComboBox, "Edge");
+    assert_eq!(edge.accesskit_node().value().as_deref(), Some("auto"));
+    assert!(!edge.accesskit_node().is_disabled());
+    h.run_steps(3);
+    let m = h.state();
+    assert_eq!(
+        m.project.as_ref().unwrap().file_value(ROCK, "mips.edge"),
+        Some(serde_json::json!("auto"))
+    );
+    assert!(!m.unsaved(), "drawing the row changed the project");
+    assert_eq!(std::fs::read(&toml).unwrap(), before);
+}
+
 /// Note FM29: the Resize row offers None, Half, Quarter and Eighth (the power of two is automatic); the Size floor
 /// row offers powers of two.
 #[test]

@@ -597,7 +597,8 @@
     "MipEdge": {
       "enum": [
         "wrap",
-        "clamp"
+        "clamp",
+        "auto"
       ],
       "type": "string"
     },

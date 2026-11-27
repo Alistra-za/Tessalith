@@ -221,7 +221,9 @@ pub fn resize_work(work: &mut Work, p: &Profile) {
         // Alpha (and RGB for box) is the area-exact box; `filt` is tent or box while `weighted`.
         let mut out = mips::area_resample(&work.img, to, weighted);
         if filt != MipFilter::Box {
-            let direct = mips::resample_direct(&work.img, to, filt, weighted, p.mips.edge);
+            // Note LX5: the edges of the grown image the filter reads, resolved once per resize.
+            let edges = mips::resolve_edges(&work.img, p);
+            let direct = mips::resample_direct(&work.img, to, filt, weighted, edges);
             // Note LX4: bounds of the grown, pre-downsample image; the domain clamp below runs after this one.
             if mips::anti_ringing(p, filt) {
                 let (lo, hi) = mips::footprint_bounds(&work.img, to);
@@ -491,6 +493,44 @@ mod tests {
             .iter()
             .zip(&wrap.px)
             .any(|(a, b)| a[0] != b[0].clamp(0.0, 1.0)));
+    }
+
+    /// Note LX5: under `auto` a polyphase resize resolves its edges from the image it filters. 12x12 to 8x8: R is the
+    /// atlas ramp `x/12` across (seam ratio 11, clamp), G tiles down (ratio about 1.2, wrap), B is flat.
+    #[test]
+    fn a_kaiser_resize_resolves_auto_from_the_source() {
+        let mut img = Rgba32F::new(12, 12, [0.0, 0.0, 0.5, 1.0]);
+        for y in 0..12 {
+            for x in 0..12 {
+                let g = 0.5 + 0.25 * (2.0 * std::f64::consts::PI * f64::from(y) / 12.0).sin();
+                let px = img.at_mut(x, y);
+                (px[0], px[1]) = (x as f32 / 12.0, g as f32);
+            }
+        }
+        let mut p = profile(Subtype::Diffuse);
+        p.alpha.policy = AlphaPolicy::Remove;
+        p.mips.filter = MipFilter::Kaiser;
+        p.mips.edge = MipEdge::Auto;
+        assert_eq!(target_dims((12, 12), &p), (8, 8));
+        let mut w = work(img.clone(), Domain::LinearLight, false);
+        resize_work(&mut w, &p);
+        assert_eq!((w.img.width, w.img.height), (8, 8));
+        let explicit = |ex, ey| {
+            let mut o = crate::filter::resample_rgb_xy(&img, (8, 8), MipFilter::Kaiser, ex, ey);
+            for px in &mut o.px {
+                mips::clamp_rgb(px, Domain::LinearLight);
+            }
+            o
+        };
+        let rgb = |o: &Rgba32F| -> Vec<[u32; 3]> {
+            o.px.iter()
+                .map(|px| [0, 1, 2].map(|c| px[c].to_bits()))
+                .collect()
+        };
+        assert_eq!(rgb(&w.img), rgb(&explicit(MipEdge::Clamp, MipEdge::Wrap)));
+        // Either axis on the other edge gives other bytes.
+        assert_ne!(rgb(&w.img), rgb(&explicit(MipEdge::Clamp, MipEdge::Clamp)));
+        assert_ne!(rgb(&w.img), rgb(&explicit(MipEdge::Wrap, MipEdge::Wrap)));
     }
 
     /// Task 4 review: an axis already a power of two is not filtered (one identity tap), so every output row is the

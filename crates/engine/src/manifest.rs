@@ -704,6 +704,13 @@ mod tests {
         let on: Profile = serde_json::from_value(v).unwrap();
         assert!(on.mips.anti_ringing);
         assert_ne!(profile_sha256(&p).unwrap(), profile_sha256(&on).unwrap());
+        // `mips.edge = "auto"` (Note LX5) is a value, not a default: it moves the hash. The explicit "wrap" case is
+        // `profile_hash_is_unchanged_by_the_m6_fields`.
+        let mut v = serde_json::to_value(&p).unwrap();
+        v["mips"]["edge"] = "auto".into();
+        let auto: Profile = serde_json::from_value(v).unwrap();
+        assert_eq!(auto.mips.edge, crate::config::MipEdge::Auto);
+        assert_ne!(profile_sha256(&p).unwrap(), profile_sha256(&auto).unwrap());
     }
 
     /// Note CL40: a `normal`'s `renormalize_bake` (the opt-in gloss bake) hashes as `renormalize`; a `coat_normal`'s

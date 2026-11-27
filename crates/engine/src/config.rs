@@ -92,7 +92,12 @@ impl GraySource {
 }
 cfg_enum!(MipKeyword, "lowercase" { Full, None });
 cfg_enum!(MipFilter, "lowercase" { Box, Tent, Mitchell, Kaiser });
-cfg_enum!(#[derive(Default)] MipEdge, "lowercase" { #[default] Wrap, Clamp });
+cfg_enum!(#[derive(Default)] MipEdge, "lowercase" {
+    #[default] Wrap,
+    Clamp,
+    // automatic per axis from the seam (Note LX)
+    Auto
+});
 cfg_enum!(#[derive(Default)] ResizeMode, "kebab-case" { #[default] None, Half, Quarter, Eighth });
 impl MipEdge {
     pub fn is_wrap(&self) -> bool {

@@ -19,6 +19,7 @@ use crate::mip_render::{
     decoded_chain, ffd, frame_codes, render_candidate, render_reference, Cutout, Frame,
     PixelFilter, OFFSETS, VIEWS,
 };
+use crate::mips::{resolve_edges, seam_ratio};
 use crate::ops::Domain;
 use crate::pipeline::Prepared;
 use crate::policy::ResolvedJob;
@@ -264,6 +265,8 @@ fn candidate_metrics(
         .map(|(w, h, range)| decode_codes(dds.format, *w, *h, &dds.data[range.clone()]))
         .collect::<ScoreResult<Vec<_>>>()?;
     let base = &prep.chain[0];
+    // The candidate's own edges, as its chain resolved them from the same mip 0 (Note LX5).
+    let (ex, ey) = resolve_edges(base, p);
     let name = escape(config);
     let mut pair = |reference: &Path, candidate: &Path, slot: String| {
         pairs.push(Ssim2Pair {
@@ -299,7 +302,7 @@ fn candidate_metrics(
                 .map(|q| [0, 1, 2].map(|c| srgb_to_linear(f64::from(q[c]) / 255.0)))
                 .collect();
             let (halo, texels) = halo(&linear, &refs.bounds[i - 1], w, h, EDGE_RANGE, HALO_REACH);
-            row["c"] = json!({"overshoot_share": overshoot_share(base, (w, h), effective_filter(prep, p), p.mips.edge),
+            row["c"] = json!({"overshoot_share": overshoot_share(base, (w, h), effective_filter(prep, p), ex, ey),
                 "halo": halo, "halo_texels": texels});
         } else {
             let alpha: Vec<u8> = level.iter().map(|q| q[3]).collect();
@@ -352,6 +355,30 @@ fn candidate_metrics(
         );
     }
     Ok((Value::Array(levels), Value::Array(views)))
+}
+
+// A job's `edges` row: what `mips.edge = auto` picks per axis on `mip0` under `p`'s sub-type, whatever `p` sets, and
+// the two seam ratios. A ratio is a number, or "inf" when only `d_in` is 0 (JSON has no infinity); one that cannot be
+// measured (a 1-texel axis) is left out. Cost: 4 columns and 4 rows of mip 0, once per texture.
+pub(crate) fn edges_row(mip0: &Rgba32F, p: &Profile) -> Value {
+    let mut auto = p.clone();
+    auto.mips.edge = MipEdge::Auto;
+    let (x, y) = resolve_edges(mip0, &auto);
+    let mut row = json!({"x": x, "y": y});
+    for (key, along_x, n) in [
+        ("seam_ratio_x", true, mip0.width),
+        ("seam_ratio_y", false, mip0.height),
+    ] {
+        if n >= 2 {
+            let ratio = seam_ratio(mip0, along_x);
+            row[key] = if ratio.is_infinite() {
+                json!("inf")
+            } else {
+                json!(ratio)
+            };
+        }
+    }
+    row
 }
 
 pub(crate) enum Entry {
@@ -412,6 +439,7 @@ pub(crate) fn score_texture(
         fs::create_dir_all(dir.join(name)).unwrap();
     }
     let mut mip0: Option<Rgba32F> = None;
+    let mut edges = Value::Null;
     let mut refs: Option<Refs> = None;
     let mut dropped = false;
     let mut pairs = vec![];
@@ -435,6 +463,7 @@ pub(crate) fn score_texture(
         let score = score_record_with(job, key, record, prepare_job, |prep, dds, score| {
             if idx == 0 {
                 mip0 = Some(prep.chain[0].clone());
+                edges = edges_row(&prep.chain[0], &job.profile);
                 refs = Some(build_refs(prep, &job.profile, &ref_dir)?);
             } else {
                 // The comparison runs for every configuration that prepared, even after an earlier one failed.
@@ -510,7 +539,7 @@ pub(crate) fn score_texture(
     }
     TextureOutcome {
         entry: Entry::Kept(json!({"output": key, "subtype": subtype, "class": class,
-            "source": source, "format": format, "configs": by_config})),
+            "source": source, "format": format, "edges": edges, "configs": by_config})),
         isa_skipped,
         pairs,
     }
@@ -862,6 +891,32 @@ fn a_polyphase_down_resize_changes_mip_0() {
     assert!(!same_mip0(&a.chain[0], &b.chain[0]));
 }
 
+/// The 8x8 step of `mips::tests::narrow_flat_and_flat_inside_axes` (columns 0 to 3 at 0, 4 to 7 at 1): d_in is 0 and
+/// d_seam 1 across, so the ratio is infinite and is written "inf"; down, both are 0 and the ratio is the number 0. The
+/// decision is what `auto` picks under a profile set to `wrap`. A 1-texel axis has no ratio.
+#[test]
+fn an_infinite_seam_ratio_is_written_as_inf() {
+    let mut step = Rgba32F::new(8, 8, [0.0, 0.0, 0.0, 1.0]);
+    for (i, px) in step.px.iter_mut().enumerate() {
+        let v = if i % 8 < 4 { 0.0 } else { 1.0 };
+        px[..3].copy_from_slice(&[v; 3]);
+    }
+    let p = crate::presets::PresetRegistry::builtin()
+        .unwrap()
+        .profile("cs-quality", Target::Cs, Subtype::Diffuse)
+        .unwrap();
+    assert_eq!(p.mips.edge, MipEdge::Wrap);
+    assert_eq!(
+        edges_row(&step, &p),
+        json!({"x": "clamp", "y": "wrap", "seam_ratio_x": "inf", "seam_ratio_y": 0.0})
+    );
+    let column = Rgba32F::new(1, 8, [0.5, 0.5, 0.5, 1.0]);
+    assert_eq!(
+        edges_row(&column, &p),
+        json!({"x": "wrap", "y": "wrap", "seam_ratio_y": 0.0})
+    );
+}
+
 #[test]
 fn same_mip0_compares_bits_and_size() {
     let a = Rgba32F::new(2, 1, [0.5; 4]);
@@ -1184,6 +1239,13 @@ fn compare_scores_two_configurations_on_the_fixture() {
     };
 
     let krate = scored("crate.dds");
+    // Note LX5: every kept job carries what `auto` would pick, with both ratios (crate is 64x64).
+    let edges = &krate["edges"];
+    assert!(edges["x"].is_string() && edges["y"].is_string(), "{edges}");
+    assert!(
+        !edges["seam_ratio_x"].is_null() && !edges["seam_ratio_y"].is_null(),
+        "{edges}"
+    );
     for name in NAMES {
         let cfg = &krate["configs"][name];
         let levels = cfg["levels"].as_array().unwrap();

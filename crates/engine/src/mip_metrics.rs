@@ -48,6 +48,7 @@ fn lanczos8_taps(n: u32, m: u32, edge: MipEdge) -> Vec<Vec<(u32, f64)>> {
                 let k = match edge {
                     MipEdge::Wrap => j.rem_euclid(i64::from(n)),
                     MipEdge::Clamp => j.clamp(0, last),
+                    MipEdge::Auto => unreachable!("the references are wrap and clamp"),
                 };
                 row.push((k as u32, w));
             }
@@ -186,12 +187,19 @@ pub(crate) fn footprint_bounds(base: &Rgba32F, to: (u32, u32)) -> Bounds {
     b
 }
 
-// The share of texels whose float direct resample has a channel outside [0, 1]. Box has no resample: 0.
-pub(crate) fn overshoot_share(base: &Rgba32F, to: (u32, u32), f: MipFilter, edge: MipEdge) -> f64 {
+// The share of texels whose float direct resample (edge `ex` across, `ey` down, as `mips::resolve_edges` gives
+// them) has a channel outside [0, 1]. Box has no resample: 0.
+pub(crate) fn overshoot_share(
+    base: &Rgba32F,
+    to: (u32, u32),
+    f: MipFilter,
+    ex: MipEdge,
+    ey: MipEdge,
+) -> f64 {
     if f == MipFilter::Box {
         return 0.0;
     }
-    let level = crate::filter::resample_rgb(base, to, f, edge);
+    let level = crate::filter::resample_rgb_xy(base, to, f, ex, ey);
     let out = level
         .px
         .iter()
@@ -521,16 +529,11 @@ mod tests {
     fn overshoot_is_zero_for_box_and_tent_and_positive_for_kaiser_on_a_step() {
         let base = image(32, 8, |x, _| if x < 16 { 0.0 } else { 1.0 });
         let to = (16, 4);
-        let kaiser = overshoot_share(&base, to, MipFilter::Kaiser, MipEdge::Wrap);
+        let wrap = MipEdge::Wrap;
+        let kaiser = overshoot_share(&base, to, MipFilter::Kaiser, wrap, wrap);
         assert!(kaiser > 0.0, "{kaiser}");
-        assert_eq!(
-            overshoot_share(&base, to, MipFilter::Tent, MipEdge::Wrap),
-            0.0
-        );
-        assert_eq!(
-            overshoot_share(&base, to, MipFilter::Box, MipEdge::Wrap),
-            0.0
-        );
+        assert_eq!(overshoot_share(&base, to, MipFilter::Tent, wrap, wrap), 0.0);
+        assert_eq!(overshoot_share(&base, to, MipFilter::Box, wrap, wrap), 0.0);
         // The share is the count of out-of-range texels over all texels.
         let level = resample_rgb(&base, to, MipFilter::Kaiser, MipEdge::Wrap);
         let out = level
@@ -552,7 +555,13 @@ mod tests {
                 base.at_mut(x, y)[1] = 1.0;
             }
         }
-        let share = overshoot_share(&base, (16, 4), MipFilter::Kaiser, MipEdge::Wrap);
+        let share = overshoot_share(
+            &base,
+            (16, 4),
+            MipFilter::Kaiser,
+            MipEdge::Wrap,
+            MipEdge::Wrap,
+        );
         assert_eq!(share, OVERSHOOT_STEP_TEXELS as f64 / 64.0);
     }
 
