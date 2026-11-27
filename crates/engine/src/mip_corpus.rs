@@ -464,6 +464,39 @@ fn scan_error(source: &str, path: &Path, why: impl std::fmt::Display) -> Value {
     json!({"source": source, "path": path.display().to_string(), "why": why.to_string()})
 }
 
+/// One entry of a mod's top level: its path, and whether it is the game folder looked for (a folder, through a link) or
+/// why that could not be told. An entry with another name is `Ok(false)`.
+struct Top {
+    path: PathBuf,
+    is_dir: std::io::Result<bool>,
+}
+
+/// The game folders among a mod's top-level entries, and one scan error for each entry that could not be read or
+/// typed (the mod's walk would otherwise lose a winning folder without a trace).
+fn game_folders(
+    mod_dir: &Path,
+    entries: impl Iterator<Item = std::io::Result<Top>>,
+) -> (Vec<PathBuf>, Vec<Value>) {
+    let (mut folders, mut errors) = (vec![], vec![]);
+    for entry in entries {
+        match entry {
+            Ok(Top {
+                path,
+                is_dir: Ok(true),
+            }) => folders.push(path),
+            Ok(Top {
+                is_dir: Ok(false), ..
+            }) => {}
+            Ok(Top {
+                path,
+                is_dir: Err(e),
+            }) => errors.push(scan_error("mo2", &path, e)),
+            Err(e) => errors.push(scan_error("mo2", mod_dir, e)),
+        }
+    }
+    (folders, errors)
+}
+
 /// The loose files of `ext` below each mod's `sub` folder (found without regard to case, as the game folder may be
 /// `Textures`), by game path (lower-cased ASCII, `/`), each to the file of the last mod that has it, and the walk
 /// errors met on the way.
@@ -474,15 +507,28 @@ pub(crate) fn winning_files(
 ) -> (BTreeMap<String, PathBuf>, Vec<Value>) {
     let (mut won, mut errors) = (BTreeMap::new(), vec![]);
     for m in mods {
-        let mut bases: Vec<PathBuf> = match fs::read_dir(m) {
-            Ok(top) => top
-                .filter_map(Result::ok)
-                .filter(|e| {
-                    e.file_type().is_ok_and(|t| t.is_dir())
-                        && e.file_name().to_string_lossy().eq_ignore_ascii_case(sub)
-                })
-                .map(|e| e.path())
-                .collect(),
+        let mut bases = match fs::read_dir(m) {
+            Ok(top) => {
+                let (bases, top_errors) = game_folders(
+                    m,
+                    top.map(|entry| {
+                        entry.map(|e| {
+                            let named = e.file_name().to_string_lossy().eq_ignore_ascii_case(sub);
+                            // `metadata` looks through a link: a linked `textures` folder is still the folder.
+                            Top {
+                                is_dir: if named {
+                                    fs::metadata(e.path()).map(|t| t.is_dir())
+                                } else {
+                                    Ok(false)
+                                },
+                                path: e.path(),
+                            }
+                        })
+                    }),
+                );
+                errors.extend(top_errors);
+                bases
+            }
             Err(e) => {
                 errors.push(scan_error("mo2", m, e));
                 continue;
@@ -544,6 +590,8 @@ pub(crate) fn mesh_evidence(
 /// A Skyrim LE mesh gives no rows; a file that cannot be read or parsed, or a panic in the reader, is an `Err`.
 fn read_nif_alpha(path: &Path) -> Result<Vec<(String, MeshAlpha)>, String> {
     let bytes = fs::read(path).map_err(|e| format!("read failed: {e}"))?;
+    // shortcut: the whole `nif::scan::scan` runs for each winning mesh, though only the shapes' alpha is wanted; this
+    // is a one-time corpus build, so a bounded header-only read is not worth it (MQ-C10), upgrade if it ever runs often.
     let scan = std::panic::catch_unwind(|| nif::scan::scan(&bytes))
         .map_err(|p| {
             let text = p.downcast_ref::<&str>().map(|s| (*s).to_owned());
@@ -879,6 +927,9 @@ fn recover_interrupted(corpus_root: &Path, source: &str) {
     if !staging.exists() {
         return;
     }
+    // shortcut: the folder's name is the only evidence that Tessalith made it; `check_roots` keeps every source root out
+    // of the corpus root, but a folder someone else put there is removed too. Upgrade with a marker file if a corpus
+    // root is ever shared.
     let dir = corpus_root.join("cutout");
     let staged = staging.join(source);
     if recorded(&dir, source) {
@@ -894,6 +945,17 @@ fn recover_interrupted(corpus_root: &Path, source: &str) {
         }
     }
     fs::remove_dir_all(&staging).unwrap();
+}
+
+/// The sources that stage their additions.
+const STAGED_SOURCES: [&str; 3] = ["mo2", HAIR_LIB.name, HAIR_ATLAS.name];
+
+/// Finishes or rolls back the staging folder of every source, whichever source this run adds: the first thing a run
+/// does after `check_roots`, before any quota or early return can skip it.
+fn recover_all(corpus_root: &Path) {
+    for source in STAGED_SOURCES {
+        recover_interrupted(corpus_root, source);
+    }
 }
 
 /// Panics when `source` is already in the corpus: its pins would be a second `[files]` table of the same key.
@@ -960,15 +1022,13 @@ impl Stage {
             .collect()
     }
 
-    /// Plans the staged project with the pins of everything added so far, as the builder re-plans a corpus: a file that
-    /// is not ready or whose sub-type moved is not an entry.
+    /// Plans the staged project with the corpus's own `sdc.toml` and the pins of everything added so far, which is the
+    /// `sdc.toml` the corpus will hold (an `[inputs]` alias already in it renames an output), as the builder re-plans
+    /// a corpus: a file that is not ready or whose sub-type moved is not an entry.
     fn settle(&mut self) {
-        let pins = self.pins();
-        crate::dds::write_atomic(
-            &self.dir.join("sdc.toml"),
-            with_pins(String::new(), &pins).as_bytes(),
-        )
-        .unwrap();
+        let corpus_toml = self.corpus_root.join("cutout/sdc.toml");
+        let merged = with_pins(fs::read_to_string(&corpus_toml).unwrap(), &self.pins());
+        crate::dds::write_atomic(&self.dir.join("sdc.toml"), merged.as_bytes()).unwrap();
         let replan = plan(&self.dir, &self.corpus_root.join("_plan"), "");
         let by_rel: BTreeMap<String, &ResolvedJob> = replan
             .jobs
@@ -1079,14 +1139,14 @@ const HAIR_ATLAS: Folder = Folder {
     cap: 150,
 };
 
-/// Panics unless every root is a folder that neither holds nor lies inside the cutout corpus or another root. Reads
-/// nothing but paths, so a run checks all its roots before it writes anything.
+/// Panics unless every root is a folder that neither holds nor lies inside the corpus root (`cutout/` and the staging
+/// folders beside it) or another root. Reads nothing but paths, so a run checks all its roots before it writes or
+/// recovers anything.
 fn check_roots(corpus_root: &Path, roots: &[&Path]) {
-    let cutout = corpus_root.join("cutout");
     for (i, root) in roots.iter().enumerate() {
         assert!(root.is_dir(), "{}: not a folder", root.display());
         assert!(
-            !inside(root, &cutout) && !inside(&cutout, root),
+            !inside(root, corpus_root) && !inside(corpus_root, root),
             "{} overlaps the corpus ({})",
             root.display(),
             corpus_root.display()
@@ -1337,6 +1397,8 @@ fn add_mesh_cutouts() {
         instance.display(),
         corpus.display()
     );
+    // Before the quota can end the run: an addition that stopped is finished or undone first.
+    recover_all(&corpus);
     let (_, body) = read_corpus(&corpus.join("cutout"));
     let wants = mesh_wants(&body, cap);
     if wants.is_empty() {
@@ -1408,12 +1470,13 @@ fn add_hair_cutouts() {
         !configured.is_empty(),
         "set SDC_MIPQ_HAIR_LIB or SDC_MIPQ_HAIR_ATLAS"
     );
-    // Everything is checked before the first source writes: the roots against the corpus and each other, and each
-    // source against an earlier run.
+    // Everything is checked before the first source writes: the roots against the corpus and each other, then every
+    // interrupted addition is finished or undone (the one of a source this run does not refuse too), then each source
+    // against an earlier run.
     let roots: Vec<&Path> = configured.iter().map(|(root, _)| root.as_path()).collect();
     check_roots(&corpus, &roots);
+    recover_all(&corpus);
     for (_, folder) in &configured {
-        recover_interrupted(&corpus, folder.name);
         refuse_a_second_run(&corpus, folder.name);
     }
     for (root, folder) in &configured {
@@ -2857,6 +2920,214 @@ mod source_tests {
             "{err}"
         );
         assert_eq!(state(&corpus), before);
+    }
+
+    #[test]
+    fn a_root_inside_a_staging_folder_is_refused_before_anything_is_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let corpus = base_corpus(dir.path());
+        let other = tempfile::tempdir().unwrap();
+        let lib_root = other.path().join("lib");
+        dds(&lib_root.join("ck/c0.dds"), 16, 16, halves(16));
+        // The atlas root lies in the folder the library's recovery would remove.
+        let atlas = corpus.join("_staging-hair-lib/atlas");
+        let owned = atlas.join("a/x.png");
+        png(&owned, 16, 16, halves(16));
+        let before = tree(&corpus);
+        let run = child(
+            "mip_corpus::add_hair_cutouts",
+            &[
+                ("SDC_MIPQ_HAIR_LIB", lib_root.as_os_str()),
+                ("SDC_MIPQ_HAIR_ATLAS", atlas.as_os_str()),
+                ("SDC_MIPQ_CORPUS", corpus.as_os_str()),
+            ],
+            &dir.path().join("appdata"),
+        );
+        assert!(!run.status.success());
+        assert!(String::from_utf8_lossy(&run.stderr).contains("overlaps the corpus"));
+        assert!(owned.is_file(), "the folder was removed");
+        assert_eq!(tree(&corpus), before);
+    }
+
+    #[test]
+    fn the_staged_plan_uses_the_corpus_sdc_toml_so_an_input_alias_names_the_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let corpus = base_corpus(dir.path());
+        let root = dir.path().join("lib");
+        dds(&root.join("ck/a.dds"), 16, 16, halves(16));
+        let toml = corpus.join("cutout/sdc.toml");
+        let mut text = fs::read_to_string(&toml).unwrap();
+        text += "\n[inputs.\"hair-lib/ck/a.png\"]\nas = \"hair-lib/ck/renamed.png\"\n";
+        fs::write(&toml, text).unwrap();
+        assert_eq!(add_folder_source(&corpus, &root, &lib(10), SEED), 1);
+        let body = body(&corpus);
+        let entry = body["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["source"] == "hair-lib")
+            .unwrap();
+        // The name the whole corpus plans, which is what Task 3's reader matches.
+        let replan = plan(&corpus.join("cutout"), &corpus.join("_plan"), "");
+        let job = replan
+            .jobs
+            .iter()
+            .find(|j| rel_of(&corpus.join("cutout"), &j.input) == "hair-lib/ck/a.png")
+            .unwrap();
+        let want = output_key(&replan.request.output_root, &job.output);
+        assert!(want.ends_with("renamed.dds"), "{want}");
+        assert_eq!(entry["output"], want.as_str());
+    }
+
+    /// `base_corpus` with `source`'s additions made and then moved back to staging: a run that stopped after
+    /// `corpus.json` and before the folder moved in.
+    fn stopped_after_the_record(corpus: &Path, source: &str) {
+        let placed = corpus.join("cutout").join(source);
+        let staged = corpus.join(format!("_staging-{source}")).join(source);
+        fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        fs::rename(&placed, &staged).unwrap();
+    }
+
+    #[test]
+    fn a_stopped_mo2_addition_is_finished_even_when_the_quota_is_already_full() {
+        let dir = tempfile::tempdir().unwrap();
+        let corpus = base_corpus(dir.path());
+        let tex = dir.path().join("tex");
+        let (mut textures, mut evidence) = (BTreeMap::new(), BTreeMap::new());
+        for i in 0..2 {
+            let n = format!("textures/plants/f{i}.dds");
+            dds(&tex.join(&n), 16, 16, halves(16));
+            textures.insert(n.clone(), tex.join(&n));
+            evidence.insert(n, vec![tested(127)]);
+        }
+        let wants = BTreeMap::from([("foliage", 2)]);
+        assert_eq!(
+            add_mesh_textures(&corpus, SEED, &wants, &evidence, &textures, vec![]),
+            2
+        );
+        stopped_after_the_record(&corpus, "mo2");
+        // Four entries per class are in already: with a cap of 4 nothing is wanted, and the run used to end there.
+        let run = child(
+            "mip_corpus::add_mesh_cutouts",
+            &[
+                ("SDC_MIPQ_MO2", instance(dir.path()).as_os_str()),
+                ("SDC_MIPQ_CORPUS", corpus.as_os_str()),
+                ("SDC_MIPQ_CUTOUT_CAP", OsStr::new("4")),
+            ],
+            &dir.path().join("appdata"),
+        );
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert!(!corpus.join("_staging-mo2").exists());
+        assert_eq!(inputs(&corpus, "mo2").len(), 2);
+        for rel in inputs(&corpus, "mo2") {
+            assert!(corpus.join("cutout").join(rel).is_file());
+        }
+    }
+
+    #[test]
+    fn a_stopped_atlas_addition_is_finished_though_the_library_is_already_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let corpus = base_corpus(dir.path());
+        let (lib_root, atlas) = (dir.path().join("lib"), dir.path().join("atlas"));
+        dds(&lib_root.join("ck/a.dds"), 16, 16, halves(16));
+        png(&atlas.join("a/x.png"), 16, 16, halves(16));
+        assert_eq!(add_folder_source(&corpus, &lib_root, &lib(10), SEED), 1);
+        assert_eq!(
+            add_folder_source(
+                &corpus,
+                &atlas,
+                &Folder {
+                    cap: 10,
+                    ..HAIR_ATLAS
+                },
+                SEED
+            ),
+            1
+        );
+        stopped_after_the_record(&corpus, "hair-atlas");
+        let run = child(
+            "mip_corpus::add_hair_cutouts",
+            &[
+                ("SDC_MIPQ_HAIR_LIB", lib_root.as_os_str()),
+                ("SDC_MIPQ_HAIR_ATLAS", atlas.as_os_str()),
+                ("SDC_MIPQ_CORPUS", corpus.as_os_str()),
+            ],
+            &dir.path().join("appdata"),
+        );
+        // The library is in, so the run is refused; the atlas was finished first.
+        assert!(!run.status.success());
+        assert!(String::from_utf8_lossy(&run.stderr).contains("hair-lib is already in"));
+        assert!(corpus.join("cutout/hair-atlas/a/x.png").is_file());
+        assert!(!corpus.join("_staging-hair-atlas").exists());
+    }
+
+    #[test]
+    fn a_mod_top_level_entry_that_cannot_be_read_or_typed_is_a_scan_error() {
+        let m = Path::new("mods/m");
+        let broken = std::io::Error::from;
+        let entries: Vec<std::io::Result<Top>> = vec![
+            Ok(Top {
+                path: m.join("Textures"),
+                is_dir: Ok(true),
+            }),
+            Ok(Top {
+                path: m.join("readme.txt"),
+                is_dir: Ok(false),
+            }),
+            Err(broken(std::io::ErrorKind::PermissionDenied)),
+            Ok(Top {
+                path: m.join("textures2"),
+                is_dir: Err(broken(std::io::ErrorKind::NotFound)),
+            }),
+        ];
+        let (folders, errors) = game_folders(m, entries.into_iter());
+        assert_eq!(folders, [m.join("Textures")]);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors.iter().all(|e| e["source"] == "mo2"));
+        assert_eq!(errors[0]["path"], m.display().to_string().as_str());
+        assert_eq!(
+            errors[1]["path"],
+            m.join("textures2").display().to_string().as_str()
+        );
+    }
+
+    #[test]
+    fn a_linked_game_folder_still_counts_in_the_winner_map() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real").join("files");
+        fs::create_dir_all(&real).unwrap();
+        fs::write(real.join("a.nif"), b"x").unwrap();
+        let m = dir.path().join("m");
+        fs::create_dir_all(&m).unwrap();
+        // A junction, which needs no privilege and is a link to `DirEntry::file_type` just as a symlink is.
+        #[cfg(windows)]
+        let link = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(m.join("meshes"))
+            .arg(&real)
+            .output()
+            .and_then(|o| {
+                o.status.success().then_some(()).ok_or_else(|| {
+                    std::io::Error::other(format!(
+                        "{} {}",
+                        String::from_utf8_lossy(&o.stdout),
+                        String::from_utf8_lossy(&o.stderr)
+                    ))
+                })
+            });
+        #[cfg(unix)]
+        let link = std::os::unix::fs::symlink(&real, m.join("meshes"));
+        if let Err(e) = link {
+            eprintln!("skipped: no permission to make a directory link ({e})");
+            return;
+        }
+        let (files, errors) = winning_files(&[m], "meshes", &["nif"]);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(files.keys().collect::<Vec<_>>(), ["meshes/a.nif"]);
     }
 
     #[test]
