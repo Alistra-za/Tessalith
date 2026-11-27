@@ -328,8 +328,9 @@ fn footprint_span(i: u32, n: u32, m: u32) -> std::ops::Range<usize> {
 }
 
 /// Per-channel min and max of RGB over each `to` texel's source footprint ([`axis_footprint`] on both axes, odd sizes
-/// included); alpha 0. Separable: rows to `to.0` x `src.height`, then columns. Cost: reads every source texel once,
-/// once per level or resize and only with `mips.anti_ringing` on; it holds the two row-pass images and the two bounds
+/// included); alpha 0. Separable: rows to `to.0` x `src.height`, then columns. Cost: reads every source texel about
+/// once (a boundary texel or row shared by two spans is read twice), once per level or resize and only with
+/// `mips.anti_ringing` on; both passes run in parallel; it holds the two row-pass images and the two bounds
 /// images (`api::job_bytes` charges them).
 pub(crate) fn footprint_bounds(src: &Rgba32F, to: (u32, u32)) -> (Rgba32F, Rgba32F) {
     use rayon::prelude::*;
@@ -340,12 +341,6 @@ pub(crate) fn footprint_bounds(src: &Rgba32F, to: (u32, u32)) -> (Rgba32F, Rgba3
     let ys: Vec<_> = (0..to.1)
         .map(|y| footprint_span(y, src.height, to.1))
         .collect();
-    // Two neighbouring spans share at most their boundary texel; `shares(spans, i)` says span `i` and `i + 1` do.
-    let shares = |spans: &[std::ops::Range<usize>], i: usize| {
-        spans
-            .get(i + 1)
-            .is_some_and(|next| next.start + 1 == spans[i].end)
-    };
     // The identity for a bounds fold; alpha stays 0.
     const EMPTY: ([f32; 4], [f32; 4]) = (
         [f32::INFINITY, f32::INFINITY, f32::INFINITY, 0.0],
@@ -365,55 +360,28 @@ pub(crate) fn footprint_bounds(src: &Rgba32F, to: (u32, u32)) -> (Rgba32F, Rgba3
         .zip(row_hi.px.par_chunks_mut(dw));
     rows.enumerate().for_each(|(y, (lo, hi))| {
         let line = &src.px[y * sw..(y + 1) * sw];
-        // The boundary texel the previous span ended on, which starts this one.
-        let mut carried: Option<[f32; 4]> = None;
-        for (i, (l, h)) in lo.iter_mut().zip(hi.iter_mut()).enumerate() {
-            let span = &xs[i];
-            let first = carried.take().unwrap_or(line[span.start]);
-            (*l, *h) = (first, first);
-            let mut last = first;
-            for px in &line[span.start + 1..span.end] {
+        for ((l, h), span) in lo.iter_mut().zip(hi.iter_mut()).zip(&xs) {
+            (*l, *h) = EMPTY;
+            for px in &line[span.clone()] {
                 fold(l, h, px, px);
-                last = *px;
             }
-            if shares(&xs, i) {
-                carried = Some(last);
-            }
-            (l[3], h[3]) = (0.0, 0.0);
         }
     });
     let mut out_lo = Rgba32F::new(to.0, to.1, [0.0; 4]);
     let mut out_hi = out_lo.clone();
-    // Each source row is read once by the span that owns it: a row shared with the next span is left out here and
-    // folded into both neighbours by the serial pass below.
+    // Each destination row folds its whole span; a boundary row shared by two spans is read twice (MQ-C16).
     let rows = out_lo
         .px
         .par_chunks_mut(dw)
         .zip(out_hi.px.par_chunks_mut(dw));
-    rows.zip(ys.par_iter())
-        .enumerate()
-        .for_each(|(y, ((lo, hi), span))| {
-            let end = span.end - usize::from(shares(&ys, y));
-            for (x, (l, h)) in lo.iter_mut().zip(hi.iter_mut()).enumerate() {
-                (*l, *h) = EMPTY;
-                for r in span.start..end {
-                    fold(l, h, &row_lo.px[r * dw + x], &row_hi.px[r * dw + x]);
-                }
+    rows.zip(ys.par_iter()).for_each(|((lo, hi), span)| {
+        for (x, (l, h)) in lo.iter_mut().zip(hi.iter_mut()).enumerate() {
+            (*l, *h) = EMPTY;
+            for r in span.clone() {
+                fold(l, h, &row_lo.px[r * dw + x], &row_hi.px[r * dw + x]);
             }
-        });
-    for y in 0..ys.len() {
-        if !shares(&ys, y) {
-            continue;
         }
-        let r = ys[y].end - 1;
-        let (above_lo, below_lo) = out_lo.px.split_at_mut((y + 1) * dw);
-        let (above_hi, below_hi) = out_hi.px.split_at_mut((y + 1) * dw);
-        for x in 0..dw {
-            let (l, h) = (&row_lo.px[r * dw + x], &row_hi.px[r * dw + x]);
-            fold(&mut above_lo[y * dw + x], &mut above_hi[y * dw + x], l, h);
-            fold(&mut below_lo[x], &mut below_hi[x], l, h);
-        }
-    }
+    });
     (out_lo, out_hi)
 }
 
@@ -2138,9 +2106,15 @@ mod tests {
     #[test]
     fn footprint_bounds_agree_with_the_harness_on_odd_sizes() {
         let img = rnd_image(13, 7, 21);
-        for to in [(6, 3), (3, 1), (1, 1)] {
-            let (lo, hi) = footprint_bounds(&img, to);
-            let b = crate::mip_metrics::footprint_bounds(&img, to);
+        let tall = rnd_image(64, 65, 22);
+        for (img, to) in [
+            (&img, (6, 3)),
+            (&img, (3, 1)),
+            (&img, (1, 1)),
+            (&tall, (64, 64)),
+        ] {
+            let (lo, hi) = footprint_bounds(img, to);
+            let b = crate::mip_metrics::footprint_bounds(img, to);
             assert_eq!(
                 (lo.width, lo.height, hi.width, hi.height),
                 (to.0, to.1, to.0, to.1)
