@@ -1044,11 +1044,36 @@ impl Stage {
                     Some(why) => Err(why),
                     None => Ok(output_key(
                         &replan.request.output_root,
-                        &job.unwrap().output,
+                        &self.destination_output(
+                            a,
+                            &replan.request.output_root,
+                            &job.unwrap().output,
+                        ),
                     )),
                 }
             })
             .collect();
+    }
+
+    /// The output the corpus's own plan writes for `a`: the staged plan sees only the staged files, so an alias that
+    /// names a file already in `cutout/` is accepted there but refused in the destination, which keeps the input's name.
+    fn destination_output(&self, a: &Added, output_root: &Path, staged: &Path) -> PathBuf {
+        let own = Path::new(&a.rel).with_extension("dds");
+        let aliased = staged.strip_prefix(output_root).unwrap_or(staged);
+        if aliased == own {
+            return staged.to_owned();
+        }
+        let ext = Path::new(&a.rel).extension().unwrap_or_default();
+        if self
+            .corpus_root
+            .join("cutout")
+            .join(aliased.with_extension(ext))
+            .exists()
+        {
+            output_root.join(own)
+        } else {
+            staged.to_owned()
+        }
     }
 
     /// The staged files of `class` that re-planned as pinned (as of the last `settle`).
@@ -2165,6 +2190,38 @@ mod source_tests {
             header: ResolvedHeader::Dx10,
         };
         fs::write(path, dds_bytes(&desc, &[data]).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn an_alias_naming_a_png_already_in_the_corpus_records_the_input_s_own_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let corpus = base_corpus(dir.path());
+        let root = dir.path().join("lib");
+        dds(&root.join("ck/a.dds"), 16, 16, halves(16));
+        let taken = "textures/plants/leaf0.png";
+        assert!(corpus.join("cutout").join(taken).is_file());
+        let toml = corpus.join("cutout/sdc.toml");
+        let mut text = fs::read_to_string(&toml).unwrap();
+        write!(text, "\n[inputs.\"hair-lib/ck/a.png\"]\nas = \"{taken}\"\n").unwrap();
+        fs::write(&toml, text).unwrap();
+        assert_eq!(add_folder_source(&corpus, &root, &lib(10), SEED), 1);
+        let body = body(&corpus);
+        let entry = body["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["source"] == "hair-lib")
+            .unwrap();
+        // The destination plan refuses the occupied alias and writes the input's own name.
+        let replan = plan(&corpus.join("cutout"), &corpus.join("_plan"), "");
+        let job = replan
+            .jobs
+            .iter()
+            .find(|j| rel_of(&corpus.join("cutout"), &j.input) == "hair-lib/ck/a.png")
+            .unwrap();
+        let want = output_key(&replan.request.output_root, &job.output);
+        assert!(want.ends_with("hair-lib/ck/a.dds"), "{want}");
+        assert_eq!(entry["output"], want.as_str());
     }
 
     /// Left half opaque, right half clear: a cutout at any threshold.
