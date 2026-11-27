@@ -564,6 +564,11 @@ fn score_prepared(
         score.row["why"] = json!("layout mismatch");
         return Ok(());
     }
+    // The format matches; its UNORM/sRGB bit must too (validate's check), since the renderer reads the DDS's own bit.
+    if dds.format.as_format().map(|(_, srgb)| srgb) != Some(p.srgb_tag()) {
+        score.row["why"] = json!("srgb flag mismatch");
+        return Ok(());
+    }
     score.isa_skipped =
         matches!(p.format, Format::Bc7 | Format::Bc6hUf16) && isa != dispatched_isa();
     if !score.isa_skipped {
@@ -1419,6 +1424,30 @@ fn self_check_skips_only_isa_dependent_encoders_on_a_different_isa() {
         assert_eq!(same.row["mismatched_levels"], json!([1]));
         assert!(!same.isa_skipped);
     }
+}
+
+// A header whose UNORM/sRGB bit differs from the planned profile's, over unchanged payload bytes, is not the file the
+// converter wrote: the renderer would decode it in the wrong transfer curve (a code of 0.5 is 0.214 or 0.5 in light).
+#[test]
+fn a_flipped_srgb_header_bit_is_a_skip_reason() {
+    let (dir, jobs) = fixture(true);
+    let mut job = named(&jobs, "plain.dds").clone();
+    assert_eq!(job.profile.format, Format::Bc7);
+    let mut bytes = fs::read(&job.output).unwrap();
+    let dds = read_dds(&bytes).unwrap();
+    let record = json!({"isa": dispatched_isa(), "validation": {"levels": dds.mip_count}});
+    let intact = score_record(&job, "plain.dds", &record, prepare_job);
+    assert!(intact.row.get("why").is_none(), "{}", intact.row);
+    // The DX10 header's DXGI format follows the 4-byte magic and the 124-byte header; BC7_UNORM is 98, _SRGB 99.
+    let at = 128;
+    let dxgi = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    assert!(dxgi == 98 || dxgi == 99, "{dxgi}");
+    bytes[at..at + 4].copy_from_slice(&(dxgi ^ 1).to_le_bytes());
+    job.output = dir.path().join("flipped.dds");
+    fs::write(&job.output, bytes).unwrap();
+    let flipped = score_record(&job, "plain.dds", &record, prepare_job);
+    assert_eq!(flipped.row["why"], "srgb flag mismatch", "{}", flipped.row);
+    assert!(flipped.row.get("per_level").is_none());
 }
 
 #[test]

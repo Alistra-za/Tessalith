@@ -255,7 +255,9 @@ fn candidate_metrics(
     dir: &Path,
     pairs: &mut Vec<Ssim2Pair>,
 ) -> ScoreResult<(Value, Value)> {
-    if refs.class == Class::BaseOnly {
+    // A chain of one level (mips.levels = none) has no filter output to score, and metric B would render every
+    // candidate from mip 0, a tie for any filter.
+    if refs.class == Class::BaseOnly || prep.dims.len() < 2 {
         return Ok((json!([]), json!([])));
     }
     let p = &job.profile;
@@ -325,7 +327,12 @@ fn candidate_metrics(
         }
         levels.push(row);
     }
-    let chain = decoded_chain(&decoded, &prep.dims, p.srgb_tag());
+    // The DDS's own UNORM/sRGB bit (the rebuild check made it equal the profile's, and a mismatch was skipped).
+    let srgb = dds
+        .format
+        .as_format()
+        .map_or(p.srgb_tag(), |(_, srgb)| srgb);
+    let chain = decoded_chain(&decoded, &prep.dims, srgb);
     let mut views = vec![];
     for (k, view) in VIEWS.iter().enumerate() {
         let vr = &refs.views[k];
@@ -1477,6 +1484,27 @@ fn a_candidate_with_another_chain_layout_is_skipped_in_either_order() {
             json!({"short": "layout differs"}),
             "{file}"
         );
+    }
+}
+
+// A texture pinned to `mips.levels = none` has one level: no filter ran, so it must give no A level and no B view
+// (every filter would render the same mip 0 and tie).
+#[test]
+fn a_chain_of_one_level_scores_no_levels_and_no_views() {
+    let r = convert(&[
+        ("box", "mips.filter=box;mips.levels=none"),
+        ("tent", "mips.filter=tent;mips.levels=none"),
+    ]);
+    for file in ["crate.dds", "leaf.dds"] {
+        let work = tempfile::tempdir().unwrap();
+        let outcome = score_texture(&r.configs(file), &r.key(file), "all", "", work.path());
+        let row = kept(&outcome);
+        for name in ["box", "tent"] {
+            let cfg = &row["configs"][name];
+            assert_eq!(cfg["levels"], json!([]), "{file} {name}");
+            assert_eq!(cfg["views"], json!([]), "{file} {name}");
+        }
+        assert!(outcome.pairs.is_empty(), "{file}");
     }
 }
 
