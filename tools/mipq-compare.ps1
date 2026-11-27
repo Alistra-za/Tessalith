@@ -12,24 +12,31 @@
   -Sdc        the release sdc.exe.
   -Scorer     the engine library's test executable (cargo test -p engine --lib --release --no-run prints its path).
   -Corpus     the source folder every configuration converts (recursively, --accept-suggestions high).
-  -Configs    a JSON file: [{"name": "...", "set": ["k=v", ...]}]. A name is letters, digits, '.', '_' or '-'.
+  -Configs    a JSON file: [{"name": "...", "set": ["k=v", ...]}]. A name is 1 to 32 characters of a-z, 0-9, '_' or '-'
+              (the engine's rule for a configuration name).
   -BaseSet    --set values passed to every configuration, before its own.
   -Baseline   the configuration the others are compared with (default: the first one).
   -CorpusJson the corpus file naming the scored entries (class and source per output); without it every baseline job is scored.
   -Ssim2      ssim2.exe: its scores fill the SSIMULACRA2 columns; without it they are null.
-  -Guards     the decision rule as data; adds verdicts.json and a verdict table to the summary.
+  -Guards     the decision rule as data; adds verdicts.json and a verdict table to the summary. The file is copied to
+              guards.json in RunRoot before the first convert and its SHA-256 recorded in guards.sha256; the summary reads
+              the copy and stops when its hash differs.
   -Summary    profile-summary.py (default: beside this script).
   -DryRun     prints the commands and the environment each would run with, creates nothing.
 
   Layout of RunRoot: appdata\ (empty; the children's APPDATA), logs\ (convert-<name>.txt, score.txt), out\<name>\,
-  configs.json, report.json, work\, summary\.
+  configs.json, report.json, work\, summary\, and with -Guards guards.json and guards.sha256.
 
-  Every child runs with APPDATA pointed at appdata\ so that no user config or preset is read; the environment is set just
-  before each call and restored in a finally block, because a child inherits the session's environment. The scorer also
-  gets SDC_TEST_AVX512=1: a test build caps ISPC at AVX2 unless it is set, while the release sdc.exe dispatches AVX-512
-  on a capable CPU, so without it the scorer's rebuild self-check of a BC7 or BC6H level would differ from the exe's bytes.
+  Every child (the converts, the scorer and the summary) runs with APPDATA pointed at appdata\ so that no user config or
+  preset is read; the environment is set just before each call and restored in a finally block, because a child inherits
+  the session's environment. The scorer's own variables are all set by this script: an option left out clears its variable
+  (SDC_MIPQ_BASELINE, SDC_MIPQ_CORPUS_JSON, SDC_SSIM2, and any other SDC_MIPQ_* the session holds) for that child, so a
+  value left in the session cannot choose the measurement. The scorer also gets SDC_TEST_AVX512=1: a test build caps ISPC
+  at AVX2 unless it is set, while the release sdc.exe dispatches AVX-512 on a capable CPU, so without it the scorer's
+  rebuild self-check of a BC7 or BC6H level would differ from the exe's bytes.
   A convert exit of 0, 1 (a partial batch) or 4 (a validation failure) continues, because outputs are written under all
-  three and the scorer scores only the corpus file's entries; 2 or 3 stops the script and names the log.
+  three and the scorer scores only the corpus file's entries; 2 or 3 stops the script and names the log. This holds
+  whatever $PSNativeCommandUseErrorActionPreference the caller has: the script turns it off for its own native calls.
 #>
 [CmdletBinding()]
 param(
@@ -47,15 +54,20 @@ param(
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
+# A native exit code is read below, not raised by the caller's preference (with it on, 1 and 4 would stop the script
+# and 2 and 3 would skip the error that names the log). This is the script's own scope: the caller's value is untouched.
+$PSNativeCommandUseErrorActionPreference = $false
 
 function Invoke-WithEnv {
-    # Runs $Body with $Vars set in the process environment; the old values (or their absence) come back in finally.
+    # Runs $Body with $Vars set in the process environment (a $null value clears the variable for the call); the old
+    # values (or their absence) come back in finally.
     param([System.Collections.IDictionary]$Vars, [scriptblock]$Body)
     $old = @{}
     try {
         foreach ($k in $Vars.Keys) {
             $old[$k] = [Environment]::GetEnvironmentVariable($k, 'Process')   # $null when it was not set
-            Set-Item -LiteralPath "Env:$k" -Value ([string]$Vars[$k])
+            if ($null -eq $Vars[$k]) { Remove-Item -LiteralPath "Env:$k" -ErrorAction SilentlyContinue }
+            else { Set-Item -LiteralPath "Env:$k" -Value ([string]$Vars[$k]) }
         }
         & $Body
     }
@@ -69,7 +81,9 @@ function Invoke-WithEnv {
 
 function Show-Command([string]$Label, [string]$Exe, [string[]]$CmdArgs, [System.Collections.IDictionary]$Vars) {
     Write-Output ("{0}: {1} {2}" -f $Label, $Exe, ($CmdArgs -join ' '))
-    foreach ($k in ($Vars.Keys | Sort-Object)) { Write-Output ("  env {0}={1}" -f $k, $Vars[$k]) }
+    foreach ($k in ($Vars.Keys | Sort-Object)) {
+        Write-Output ("  env {0}={1}" -f $k, $(if ($null -eq $Vars[$k]) { '<cleared>' } else { $Vars[$k] }))
+    }
 }
 
 foreach ($f in @($Sdc, $Scorer, $Configs, $Summary)) { if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "missing file: $f" } }
@@ -81,9 +95,13 @@ if (Test-Path -LiteralPath $RunRoot) { throw "RunRoot exists (this script never 
 $cfgs = @(Get-Content -LiteralPath $Configs -Raw -Encoding utf8 | ConvertFrom-Json)
 if ($cfgs.Count -eq 0) { throw "no configurations in $Configs" }
 $names = @($cfgs | ForEach-Object { $_.name })
-foreach ($n in $names) { if ($n -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$') { throw "bad configuration name: '$n'" } }
+# The engine's rule for a configuration name: ASCII a-z, 0-9, '_' and '-', 1 to 32 characters (-cmatch: case counts).
+foreach ($n in $names) { if ($n -isnot [string] -or $n -cnotmatch '^[a-z0-9_-]{1,32}$') { throw "bad configuration name: '$n'" } }
 if (@($names | Sort-Object -Unique).Count -ne $names.Count) { throw "duplicate configuration name in $Configs" }
-if ($Baseline -and ($names -notcontains $Baseline)) { throw "baseline $Baseline is not a configuration" }
+if ($Baseline) {
+    if ($names -notcontains $Baseline) { throw "baseline $Baseline is not a configuration" }
+    $Baseline = @($names | Where-Object { $_ -eq $Baseline })[0]   # the configuration's own spelling, whatever case was typed
+}
 
 $appdata = Join-Path $RunRoot 'appdata'
 $logs = Join-Path $RunRoot 'logs'
@@ -107,20 +125,39 @@ $scoreVars = [ordered]@{
 if ($Baseline) { $scoreVars['SDC_MIPQ_BASELINE'] = $Baseline }
 if ($CorpusJson) { $scoreVars['SDC_MIPQ_CORPUS_JSON'] = $CorpusJson }
 if ($Ssim2) { $scoreVars['SDC_SSIM2'] = $Ssim2 }
+# Every other scorer variable the session holds is cleared for the call: an option left out must not be answered by the
+# environment (SDC_MIPQ_BASELINE, SDC_MIPQ_CORPUS_JSON, SDC_SSIM2 and any SDC_MIPQ_* besides).
+foreach ($name in @('SDC_MIPQ_BASELINE', 'SDC_MIPQ_CORPUS_JSON', 'SDC_SSIM2') + @(Get-ChildItem Env: | Where-Object { $_.Name -like 'SDC_MIPQ_*' } | ForEach-Object { $_.Name })) {
+    if (-not $scoreVars.Contains($name)) { $scoreVars[$name] = $null }
+}
 $scoreArgs = @('--exact', 'mip_compare::mip_quality_compare_on_a_corpus', '--ignored', '--nocapture')
+# -Guards: the rule is copied into the run folder before the first convert and the summary reads the copy, checked
+# against the hash taken at the copy.
+$guardsCopy = Join-Path $RunRoot 'guards.json'
+$guardsHash = Join-Path $RunRoot 'guards.sha256'
+$guardsSha = $null
+if ($Guards) { $guardsSha = (Get-FileHash -LiteralPath $Guards -Algorithm SHA256).Hash.ToLowerInvariant() }
 $summaryArgs = @('-3.13', '-I', '-X', 'utf8', $Summary, '--mipq-compare', $report, '--out', $summaryOut)
-if ($Guards) { $summaryArgs += @('--guards', $Guards) }
+if ($Guards) { $summaryArgs += @('--guards', $guardsCopy, '--guards-sha256', $guardsSha) }
 
 if ($DryRun) {
     Write-Output "dry run: nothing is created (RunRoot $RunRoot)"
+    if ($Guards) { Write-Output "guards: copy $Guards to $guardsCopy (SHA-256 $guardsSha, recorded in $guardsHash) before the first convert" }
     foreach ($p in $convertPlans) { Show-Command "convert $($p.Name)" $Sdc $p.Args @{ APPDATA = $appdata } }
     Show-Command 'score' $Scorer $scoreArgs $scoreVars
-    Show-Command 'summary' 'py' $summaryArgs @{}
+    Show-Command 'summary' 'py' $summaryArgs @{ APPDATA = $appdata }
     return
 }
 
 New-Item -ItemType Directory -Path $RunRoot | Out-Null   # fails when it exists
 New-Item -ItemType Directory -Path $appdata, $logs | Out-Null
+if ($Guards) {
+    [IO.File]::Copy($Guards, $guardsCopy, $false)   # a new file or an error
+    $copied = (Get-FileHash -LiteralPath $guardsCopy -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($copied -ne $guardsSha) { throw "$Guards changed while it was copied" }
+    $fs = [IO.File]::Open($guardsHash, [IO.FileMode]::CreateNew)
+    try { $b = (New-Object Text.UTF8Encoding $false).GetBytes("$guardsSha  guards.json`n"); $fs.Write($b, 0, $b.Length) } finally { $fs.Dispose() }
+}
 foreach ($p in $convertPlans) { New-Item -ItemType Directory -Path $p.Out -Force | Out-Null }
 
 foreach ($p in $convertPlans) {
@@ -145,6 +182,8 @@ Invoke-WithEnv $scoreVars {
 if ($LASTEXITCODE -ne 0) { throw "the scorer exited ${LASTEXITCODE}: see $scoreLog" }
 
 Write-Output 'summary'
-& py @summaryArgs
+Invoke-WithEnv @{ APPDATA = $appdata } {
+    & py @summaryArgs
+}
 if ($LASTEXITCODE -ne 0) { throw "the summary exited $LASTEXITCODE" }
 Write-Output "done: $summaryOut"

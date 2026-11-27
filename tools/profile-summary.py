@@ -3,7 +3,8 @@ r"""Engine profiling summariser (plan 2026-11-21-engine-profile, Task 5). Standa
   py -3.13 -I -X utf8 tools\profile-summary.py --accept <list> --runroot <RunRoot> --out <new folder>
   py -3.13 -I -X utf8 tools\profile-summary.py --check <attempt folder> --runroot <RunRoot> [--reference <attempt folder>]
   py -3.13 -I -X utf8 tools\profile-summary.py --mipq <json>... --out <new folder>
-  py -3.13 -I -X utf8 tools\profile-summary.py --mipq-compare <report.json> --out <new folder> [--guards <guards.json>]
+  py -3.13 -I -X utf8 tools\profile-summary.py --mipq-compare <report.json> --out <new folder> [--guards <guards.json>
+      [--guards-sha256 <hex>]]
   py -3.13 -I -X utf8 tools\profile-summary.py --self-test
 
 --mipq-compare: the comparison summary of tools\mipq-compare.ps1's report (line 1 header, then JSON): per non-baseline
@@ -12,7 +13,9 @@ configuration, metric, level or view and group, the paired statistics against th
 statistic, tolerance}; metric is "<group>.<name>" for a level (a.psnr, c.halo, alpha.iou) and a view metric's name
 (ssim2_box) for a view; statistic is median_value_le (candidate median <= reference median + tolerance),
 delta_win (median delta > tolerance and the t-interval wholly above 0) or delta_not_worse (interval not wholly below 0).
-It writes verdicts.json and the verdict table. Fewer than 2 pairs is "insufficient".
+It writes verdicts.json and the verdict table. Fewer than 2 pairs is "insufficient". --guards-sha256 is the SHA-256 the
+driver recorded when it copied the rule into the run folder: the file read must match it, or the run stops. A metric of
+the metric list with no numbers (every value null) still gets its rows, with n = 0 and its statistics "unavailable".
 
 --accept: the list names accepted attempt folders (names inside RunRoot), one per line, grouped under
 `[<label> <cohort>]` headers; one `reference <attempt>` line per label (under any header of that label). An
@@ -48,12 +51,15 @@ import argparse
 import contextlib
 import csv
 import fnmatch
+import hashlib
 import io
 import json
 import math
 import os
 import re
+import shutil
 import statistics
+import subprocess
 import sys
 import tempfile
 import time
@@ -1318,6 +1324,20 @@ def flatten_job(job):
     return out
 
 
+def job_keys(job):
+    """The (kind, metric, at) of every metric field a job row holds, whether its value is a number or null: a null
+    group (or a missing one) holds none, a scored-null field is a metric whose scoring gave nothing."""
+    keys = set()
+    for c in job.get("configs", {}).values():
+        for lv in c.get("levels", []):
+            for grp, name in MQ_LEVEL:
+                if name in (lv.get(grp) or {}):
+                    keys.add(("level", "%s.%s" % (grp, name), lv["level"]))
+        for vw in c.get("views", []):
+            keys.update(("view", name, vw["view"]) for name in MQ_VIEW if name in vw)
+    return keys
+
+
 def _pairs(flats, jobs, cand, ref, key):
     """(candidate, reference) values of the jobs where both are numbers."""
     out = []
@@ -1355,7 +1375,7 @@ def aggregate_mipq_compare(report):
     jobs = report.get("jobs", [])
     flats = [flatten_job(j) for j in jobs]
     base = report.get("baseline") or report["configs"][0]["name"]
-    keys = sorted({k for f in flats for flat in f.values() for k in flat},
+    keys = sorted({k for j in jobs for k in job_keys(j)},
                   key=lambda k: (k[0], k[1], str(k[2]) if k[0] == "view" else "%06d" % k[2]))
     groups = _group_members(jobs)
     rows = []
@@ -1394,8 +1414,10 @@ def evaluate_guards(report, guards):
         if ("level" in g) == ("view" in g):
             raise ValueError("guard %s: name exactly one of level and view" % g.get("name"))
         key = ("level", g["metric"], g["level"]) if "level" in g else ("view", g["metric"], g["view"])
-        if _short(key) not in MQ_RANK:
-            raise ValueError("guard %s: unknown metric %s" % (g.get("name"), g["metric"]))
+        valid = ["%s.%s" % gn for gn in MQ_LEVEL] if "level" in g else MQ_VIEW
+        if g["metric"] not in valid:
+            raise ValueError("guard %s: %s is not a %s metric (%s)" % (
+                g.get("name"), g["metric"], "level" if "level" in g else "view", ", ".join(valid)))
         better, _ = MQ_RANK[_short(key)]
         if g["statistic"].startswith("delta") and better != "higher":
             raise ValueError("guard %s: %s reads a higher-is-better metric" % (g.get("name"), g["statistic"]))
@@ -1425,7 +1447,7 @@ def evaluate_guards(report, guards):
 
 
 def _f(x, nd=4):
-    return "-" if x is None else "%.*g" % (nd, x)
+    return "unavailable" if x is None else "%.*g" % (nd, x)
 
 
 def _at(kind, at):
@@ -1450,7 +1472,7 @@ def render_mipq_compare_md(agg, verdicts=None):
         for v in verdicts["verdicts"]:
             L.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %d | %s |" % (
                 v["candidate"], v["part"] or "-", v["name"], v["reference"], v["metric"], v["at"], v["statistic"],
-                _f(v["tolerance"]), _f(v["value"]), "-" if v["lo"] is None else "%s to %s" % (_f(v["lo"]), _f(v["hi"])),
+                _f(v["tolerance"]), _f(v["value"]), _f(None) if v["lo"] is None else "%s to %s" % (_f(v["lo"]), _f(v["hi"])),
                 v["n"], v["verdict"]))
         L.append("")
     for title, metrics in MQ_SECTIONS:
@@ -1464,17 +1486,26 @@ def render_mipq_compare_md(agg, verdicts=None):
             for r in sorted(rows, key=lambda r: (r["group"] != "all", r["group"], r["config"], str(r["at"]) if kind == "view" else r["at"])):
                 L.append("| %s | %s | %s | %d | %s | %s | %s | %d | %d | %d | %s | %s |" % (
                     r["group"], r["config"], _at(kind, r["at"]), r["n"], _f(r["mean"]),
-                    "-" if r["lo"] is None else "%s to %s" % (_f(r["lo"]), _f(r["hi"])), _f(r["median"]),
+                    _f(None) if r["lo"] is None else "%s to %s" % (_f(r["lo"]), _f(r["hi"])), _f(r["median"]),
                     r["wins"], r["losses"], r["ties"], _f(r["median_value"]), _f(r["baseline_median_value"])))
             L.append("")
     return "\n".join(L) + "\n"
+
+
+def read_guards(path, sha256=None):
+    """The decision rule; with `sha256` the bytes read must hash to it (the driver's record of what it copied)."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    if sha256 and hashlib.sha256(raw).hexdigest() != sha256.strip().lower():
+        raise ValueError("%s does not match the SHA-256 recorded when the run began (%s): the rule changed" % (path, sha256))
+    return json.loads(raw.decode("utf-8-sig"))
 
 
 def run_mipq_compare(args):
     check_out(args.out)  # before anything is read or created (MQ-C8)
     report = read_report(args.mipq_compare)
     agg = aggregate_mipq_compare(report)
-    verdicts = evaluate_guards(report, read_json(args.guards)) if args.guards else None
+    verdicts = evaluate_guards(report, read_guards(args.guards, args.guards_sha256)) if args.guards else None
     os.makedirs(args.out)
     write_new(os.path.join(args.out, "mipq-compare.json"), json.dumps(agg, indent=2) + "\n")
     if verdicts is not None:
@@ -1865,9 +1896,9 @@ def cmp_row(agg, **kv):
 def selftest_mipq_compare(t):
     P0, H0 = ("level", "a.psnr", 0), ("level", "c.halo", 0)
     rep = mk_cmp({"box": {P0: [30, 31, 32], H0: [0.2, 0.1, 0.3], ("level", "a.psnr", 1): [10, 10, 10], ("level", "c.halo", 1): [0.2, 0.2, 0.2],
-                          ("view", "ssim2_box", "front"): [80, 81, 82]},
+                          ("view", "ssim2_box", 0): [80, 81, 82]},
                   "tent": {P0: [31, 31, 34], H0: [0.1, 0.1, 0.4], ("level", "a.psnr", 1): [10.004, 10.006, 10.004], ("level", "c.halo", 1): [0.1, 0.1, 0.3],
-                           ("view", "ssim2_box", "front"): [81, 82, None]}})
+                           ("view", "ssim2_box", 0): [81, 82, None]}})
     agg = aggregate_mipq_compare(rep)
     r = cmp_row(agg, config="tent", metric="a.psnr", at=0, group="all")
     t.ok("mipq_compare: paired statistics of a psnr level", r is not None and r["n"] == 3 and abs(r["mean"] - 1.0) < 1e-9
@@ -1881,7 +1912,7 @@ def selftest_mipq_compare(t):
     t.ok("mipq_compare: a lower halo is a win, a higher one a loss (2 wins, 1 loss)", h1 is not None and (h1["wins"], h1["losses"], h1["ties"]) == (2, 1, 0), h1)
     p1 = cmp_row(agg, config="tent", metric="a.psnr", at=1, group="all")
     t.ok("mipq_compare: a psnr delta of 0.004 is a tie and 0.006 a win", p1 is not None and (p1["wins"], p1["ties"]) == (1, 2), p1)
-    v = cmp_row(agg, config="tent", metric="ssim2_box", at="front", group="all")
+    v = cmp_row(agg, config="tent", metric="ssim2_box", at=0, group="all")
     t.ok("mipq_compare: a null drops that pair only, n counts the rest", v is not None and v["n"] == 2 and v["wins"] == 2, v)
     t.ok("mipq_compare: a skipped job enters no n", agg["scored"] == 3 and agg["skipped"] == 1 and r is not None and r["n"] == 3)
     hair = cmp_row(agg, config="tent", metric="a.psnr", at=0, group="class=hair")
@@ -1890,7 +1921,7 @@ def selftest_mipq_compare(t):
     t.ok("mipq_compare: the baseline gets no row", cmp_row(agg, config="box") is None)
     md = render_mipq_compare_md(agg)
     t.ok("mipq_compare: the markdown leads with B and has a tent row per metric",
-         0 <= md.find("## B: views") < md.find("## A: levels") and "| all | tent | front | 2 |" in md and "| all | tent | L0 | 3 |" in md, md[:400])
+         0 <= md.find("## B: views") < md.find("## A: levels") and "| all | tent | 0 | 2 |" in md and "| all | tent | L0 | 3 |" in md, md[:400])
     t.ok("mipq_compare: t_interval matches the table for df 2 and a long series for df 40",
          abs(t_quantile(2) - 4.3027) < 1e-4 and abs(t_quantile(40) - 2.0211) < 1e-3)
     with tempfile.TemporaryDirectory() as d:
@@ -1919,7 +1950,7 @@ def selftest_mipq_compare(t):
 
 def selftest_mipq_guards(t):
     H1 = ("level", "c.halo", 1)
-    B = ("view", "ssim2_box", "front")
+    B = ("view", "ssim2_box", 0)
     P0 = ("level", "a.psnr", 0)
 
     def rep(mitchell_halo, b_delta=(0.02, 0.021, 0.019), tent_psnr=(31, 31, 34)):
@@ -1930,7 +1961,7 @@ def selftest_mipq_guards(t):
     guards = [
         {"name": "halo1", "part": "guards", "candidate": "tent", "reference": "mitchell", "metric": "c.halo", "level": 1,
          "statistic": "median_value_le", "tolerance": 1e-6},
-        {"name": "b_box", "part": "B", "candidate": "tent", "reference": "box", "metric": "ssim2_box", "view": "front",
+        {"name": "b_box", "part": "B", "candidate": "tent", "reference": "box", "metric": "ssim2_box", "view": 0,
          "statistic": "delta_win", "tolerance": 0.005},
         {"name": "a_psnr", "part": "A", "candidate": "tent", "reference": "box", "metric": "a.psnr", "level": 0,
          "statistic": "delta_not_worse", "tolerance": 0}]
@@ -1938,7 +1969,8 @@ def selftest_mipq_guards(t):
     def verdict(report, name):
         vs = [v for v in evaluate_guards(report, guards)["verdicts"] if v["name"] == name]
         return vs[0]["verdict"] if vs else None
-    t.ok("mipq_guards: a median halo within 1e-6 of mitchell's passes", verdict(rep(0.1 + 1e-7), "halo1") == "pass")
+    # The candidate's 0.1 is 1e-7 ABOVE mitchell's: only the tolerance of 1e-6 lets it pass (a zero tolerance fails it).
+    t.ok("mipq_guards: a median halo 1e-7 over mitchell's passes within the 1e-6 tolerance", verdict(rep(0.1 - 1e-7), "halo1") == "pass")
     t.ok("mipq_guards: a median halo 1e-5 over mitchell's fails", verdict(rep(0.1 - 1e-5), "halo1") == "fail")
     t.ok("mipq_guards: B passes at median 0.02 with the interval above 0", verdict(rep(0.1), "b_box") == "pass")
     t.ok("mipq_guards: B fails at median 0.004 although the interval is above 0",
@@ -1961,6 +1993,32 @@ def selftest_mipq_guards(t):
         t.ok("mipq_guards: an unknown configuration is refused", False)
     except ValueError as e:
         t.ok("mipq_guards: an unknown configuration is refused", "nope" in str(e), str(e))
+    # A metric is checked whole against its level or view schema: `psnr` exists under `a`, not under `alpha`.
+    for bad in (dict(guards[0], metric="alpha.psnr"), dict(guards[1], metric="a.psnr"), dict(guards[0], metric="halo")):
+        try:
+            evaluate_guards(rep(0.1), [bad])
+            t.ok("mipq_guards: %s is refused for its kind" % bad["metric"], False)
+        except ValueError as e:
+            t.ok("mipq_guards: %s is refused for its kind" % bad["metric"], bad["metric"] in str(e), str(e))
+
+    # Pairing: candidate [0.1, 0.3, 0.9, null] against reference [0.2, 0.4, null, 0]. The two jobs with both numbers
+    # give medians 0.2 and 0.3 (a pass, n 2); medians of each side alone are 0.3 and 0.2 (a fail, n 3 and 3).
+    H0 = ("level", "c.halo", 0)
+    paired = mk_cmp({"tent": {H0: [0.1, 0.3, 0.9, None]}, "mitchell": {H0: [0.2, 0.4, None, 0]}}, classes=("a", "a", "a", "a"))
+    one = evaluate_guards(paired, [dict(guards[0], level=0)])["verdicts"][0]
+    t.ok("mipq_guards: a median guard pairs the jobs before taking either median",
+         one["verdict"] == "pass" and one["n"] == 2 and abs(one["candidate_median"] - 0.2) < 1e-12
+         and abs(one["reference_median"] - 0.3) < 1e-12, one)
+
+    # Roll-up: a fail before a pass is a fail, an insufficient before a pass is insufficient (not the last verdict).
+    part = lambda name, p, base: dict(base, name=name, part=p)
+    insufficient = rep(0.1 - 1e-5)
+    for j in insufficient["jobs"][1:]:
+        j["configs"]["tent"]["views"][0]["ssim2_box"] = None
+    rolled = evaluate_guards(insufficient, [part("fails", "P1", guards[0]), part("passes", "P1", guards[2]),
+                                            part("short", "P2", guards[1]), part("passes2", "P2", guards[2])])["parts"]
+    t.ok("mipq_guards: a part holding a fail then a pass is a fail, one holding insufficient then a pass is insufficient",
+         rolled.get("tent") == {"P1": "fail", "P2": "insufficient"}, rolled)
 
 
 def selftest_mipq_paired_reference(t):
@@ -1980,6 +2038,162 @@ def selftest_mipq_paired_reference(t):
     w = verdicts(rep([0.7, None, None]))
     t.ok("mipq_paired_reference: a null in two jobs leaves 1 pair, insufficient",
          w.get("tent", {}).get("verdict") == "insufficient" and w["tent"]["n"] == 1, w)
+
+
+def selftest_mipq_unscored(t):
+    P0, H0, V0 = ("level", "a.psnr", 0), ("level", "c.halo", 0), ("view", "ssim2_box", 0)
+    # The value medians ride beside the delta, each in its own column: box [30, 31, 32], tent [31, 33, 34].
+    rep = mk_cmp({"box": {P0: [30, 31, 32], H0: [0.2, 0.1, 0.3], V0: [None] * 3},
+                  "tent": {P0: [31, 33, 34], H0: [0.1, 0.1, 0.4], V0: [None] * 3}})
+    agg = aggregate_mipq_compare(rep)
+    r = cmp_row(agg, config="tent", metric="a.psnr", at=0, group="all")
+    t.ok("mipq_unscored: the median value is the candidate's (33) and the baseline's (31) in their own columns",
+         r is not None and r["median_value"] == 33 and r["baseline_median_value"] == 31, r)
+    # A metric whose every value is null keeps its rows: n = 0, no statistic, "unavailable" in the table.
+    u = cmp_row(agg, config="tent", metric="ssim2_box", at=0, group="all")
+    t.ok("mipq_unscored: a view metric that is null in every job still has a row with n = 0",
+         u is not None and u["n"] == 0 and u["mean"] is None and u["lo"] is None and u["median"] is None
+         and u["median_value"] is None and (u["wins"], u["losses"], u["ties"]) == (0, 0, 0), u)
+    t.ok("mipq_unscored: and so has each group", cmp_row(agg, config="tent", metric="ssim2_box", at=0, group="class=hair") is not None)
+    md = render_mipq_compare_md(agg)
+    t.ok("mipq_unscored: the table says unavailable for it, not a number",
+         "| all | tent | 0 | 0 | unavailable | unavailable | unavailable | 0 | 0 | 0 | unavailable | unavailable |" in md, md[:600])
+    # A group that is null (or missing) is no metric of that job: no row, unlike a present metric that scored nothing.
+    for j in rep["jobs"]:
+        for c in j["configs"].values():
+            for lv in c["levels"]:
+                lv["c"] = None
+    agg = aggregate_mipq_compare(rep)
+    t.ok("mipq_unscored: a null group gives no rows while the scored metric beside it keeps them",
+         cmp_row(agg, metric="c.halo") is None and cmp_row(agg, config="tent", metric="a.psnr", at=0, group="all") is not None)
+    with tempfile.TemporaryDirectory() as d:
+        report = os.path.join(d, "report.json")
+        with open(report, "w", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps({"commit": "c"}) + "\n" + json.dumps(rep))
+        rule = [{"name": "a", "part": "A", "candidate": "tent", "reference": "box", "metric": "a.psnr", "level": 0,
+                 "statistic": "delta_not_worse", "tolerance": 0}]
+        gpath = os.path.join(d, "guards.json")
+        with open(gpath, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(rule, f)
+        sha = hashlib.sha256(open(gpath, "rb").read()).hexdigest()
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            bad = main(["--mipq-compare", report, "--out", os.path.join(d, "bad"), "--guards", gpath, "--guards-sha256", "0" * 64])
+        t.ok("mipq_unscored: a rule that does not match its recorded hash stops the run before anything is written",
+             bad == 1 and "SHA-256" in buf.getvalue() and not os.path.exists(os.path.join(d, "bad")), (bad, buf.getvalue()))
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            good = main(["--mipq-compare", report, "--out", os.path.join(d, "good"), "--guards", gpath, "--guards-sha256", sha.upper()])
+        t.ok("mipq_unscored: the matching hash (any case) is accepted and the verdicts are written",
+             good == 0 and os.path.isfile(os.path.join(d, "good", "verdicts.json")), (good, buf.getvalue()))
+        with contextlib.redirect_stderr(io.StringIO()):
+            try:
+                main(["--mipq-compare", report, "--out", os.path.join(d, "x"), "--guards-sha256", sha])
+                refused = False
+            except SystemExit:
+                refused = True
+        t.ok("mipq_unscored: a hash without a rule is a usage error", refused)
+
+
+def selftest_mipq_driver(t):
+    """Runs tools\\mipq-compare.ps1 end to end with stand-in executables (batch files) under a caller whose
+    PSNativeCommandUseErrorActionPreference is on."""
+    n = "mipq_driver"
+    pwsh, py = shutil.which("pwsh"), shutil.which("py")
+    if sys.platform != "win32" or not pwsh or not py:
+        print("SKIP %s: needs Windows, pwsh and the py launcher" % n)
+        return
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mipq-compare.ps1")
+    P0 = ("level", "a.psnr", 0)
+    with tempfile.TemporaryDirectory() as d:
+        def put(name, text):
+            path = os.path.join(d, name)
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+            return path
+        corpus = os.path.join(d, "corpus")
+        os.mkdir(corpus)
+        sdc = put("sdc.cmd", "@exit /b %SDC_FAKE_EXIT%\r\n")
+        scorer = put("scorer.cmd", "@echo off\r\nset SDC_>\"%APPDATA%\\scorer-env.txt\"\r\n"
+                     "copy /y \"%SDC_FAKE_REPORT%\" \"%SDC_MIPQ_REPORT%\" >nul\r\n"
+                     "if defined SDC_FAKE_GUARDS echo []>\"%SDC_FAKE_GUARDS%\"\r\nexit /b 0\r\n")
+        report = put("report.txt", json.dumps({"commit": "c"}) + "\n"
+                     + json.dumps(mk_cmp({"box": {P0: [30, 31, 32]}, "tent": {P0: [31, 31, 34]}})))
+        configs = put("configs.json", json.dumps([{"name": "box", "set": ["mips.filter=box"]}, {"name": "tent", "set": ["mips.filter=tent"]}]))
+        rule = json.dumps([{"name": "a", "part": "A", "candidate": "tent", "reference": "box", "metric": "a.psnr", "level": 0,
+                            "statistic": "delta_not_worse", "tolerance": 0}])
+        guards = put("guards-in.json", rule)
+        leaks = {"SDC_MIPQ_BASELINE": "tent", "SDC_MIPQ_CORPUS_JSON": "C:\\leak\\corpus.json", "SDC_SSIM2": "C:\\leak\\ssim2.exe"}
+
+        def drive(label, exit_code=0, extra="", env=None, tail=""):
+            root = os.path.join(d, label)
+            command = ("$PSNativeCommandUseErrorActionPreference = $true; & '%s' -Sdc '%s' -Scorer '%s' -Corpus '%s' -Configs '%s' "
+                       "-RunRoot '%s' %s; %s" % (script, sdc, scorer, corpus, configs, root, extra, tail))
+            e = {k: v for k, v in os.environ.items() if k not in ("SDC_FAKE_GUARDS", *leaks)}
+            e.update(SDC_FAKE_EXIT=str(exit_code), SDC_FAKE_REPORT=report)
+            e.update(env or {})
+            p = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-Command", command], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", env=e, timeout=300)
+            return root, p.returncode, p.stdout + p.stderr
+
+        for code in (0, 1, 4):
+            root, rc, text = drive("exit%d" % code, code)
+            t.ok("%s: a convert exit of %d continues to the summary, whatever the caller's native-command preference" % (n, code),
+                 rc == 0 and os.path.isfile(os.path.join(root, "summary", "mipq-compare.md")), (rc, text[-600:]))
+        for code in (2, 3):
+            root, rc, text = drive("exit%d" % code, code)
+            t.ok("%s: a convert exit of %d stops and names the log" % (n, code),
+                 rc != 0 and ("exited %d" % code) in text and "convert-box.txt" in text and not os.path.exists(os.path.join(root, "logs", "score.txt")),
+                 (rc, text[-600:]))
+
+        # Options left out: the scorer must not see the session's values; the session gets its own back afterwards.
+        tail = '"after=$env:SDC_MIPQ_BASELINE|$env:SDC_MIPQ_CORPUS_JSON|$env:SDC_SSIM2"'
+        root, rc, text = drive("omitted", extra="-Guards '%s'" % guards, env=dict(leaks, SDC_FAKE_GUARDS=guards), tail=tail)
+        seen = open(os.path.join(root, "appdata", "scorer-env.txt"), encoding="utf-8", errors="replace").read() if rc == 0 else ""
+        t.ok("%s: an omitted -Baseline, -CorpusJson and -Ssim2 are cleared for the scorer, not inherited" % n,
+             rc == 0 and "SDC_MIPQ_REPORT=" in seen and "SDC_TEST_AVX512=1" in seen
+             and not any(k in seen for k in leaks), (rc, seen, text[-400:]))
+        t.ok("%s: the session's own values are back after the run" % n,
+             "after=tent|C:\\leak\\corpus.json|C:\\leak\\ssim2.exe" in text, text[-400:])
+        # -Guards: the run holds the rule as it was before the first convert; the stand-in scorer rewrites the original
+        # to [] while it runs, and the summary still reads the copy, whose hash is recorded.
+        copy = os.path.join(root, "guards.json")
+        kept = os.path.isfile(copy) and open(copy, encoding="utf-8").read() == rule
+        recorded = os.path.join(root, "guards.sha256")
+        t.ok("%s: the rule is copied into the run folder with its SHA-256 before the converts" % n,
+             kept and os.path.isfile(recorded)
+             and open(recorded, encoding="utf-8").read().split()[0] == hashlib.sha256(rule.encode("utf-8")).hexdigest(), text[-400:])
+        verdicts = os.path.join(root, "summary", "verdicts.json")
+        t.ok("%s: the verdicts come from the copied rule, not from the file as it is by then" % n,
+             os.path.isfile(verdicts) and len(json.load(open(verdicts, encoding="utf-8"))["verdicts"]) == 1
+             and open(guards, encoding="utf-8").read().strip() == "[]", text[-400:])
+
+        # A stand-in summary script records the APPDATA it is started with.
+        fake = put("fake-summary.py", "import os, sys\nout = sys.argv[sys.argv.index('--out') + 1]\nos.makedirs(out)\n"
+                   "open(os.path.join(out, 'appdata.txt'), 'w').write(os.environ.get('APPDATA', ''))\n")
+        root, rc, text = drive("given", extra="-Baseline TENT -Ssim2 '%s' -Summary '%s'" % (scorer, fake), env=leaks)
+        seen = open(os.path.join(root, "appdata", "scorer-env.txt"), encoding="utf-8", errors="replace").read() if rc == 0 else ""
+        t.ok("%s: a given option reaches the scorer in the configuration's own spelling, an omitted one still does not" % n,
+             rc == 0 and "SDC_MIPQ_BASELINE=tent" in seen and ("SDC_SSIM2=%s" % scorer) in seen
+             and "SDC_MIPQ_CORPUS_JSON" not in seen, (rc, seen, text[-400:]))
+        said = os.path.join(root, "summary", "appdata.txt")
+        t.ok("%s: the summary runs with APPDATA at the run's appdata folder, like every other child" % n,
+             os.path.isfile(said) and open(said, encoding="utf-8").read() == os.path.join(root, "appdata"), text[-400:])
+
+        # Configuration names follow the engine's rule: a-z, 0-9, '_' and '-', 1 to 32 characters.
+        bad = ["Box", "a.b", "x" * 33, "", "né"]
+        files = [put("cfg%d.json" % i, json.dumps([{"name": nm, "set": []}])) for i, nm in enumerate(bad)]
+        files.append(put("cfg-ok.json", json.dumps([{"name": "a_b-9", "set": []}, {"name": "y" * 32, "set": []}])))
+        loop = "foreach ($c in @(%s)) { try { & '%s' -Sdc '%s' -Scorer '%s' -Corpus '%s' -Configs $c -RunRoot '%s' -DryRun | Out-Null; \"ok $c\" } catch { \"refused $c\" } }" % (
+            ", ".join("'%s'" % f for f in files), script, sdc, scorer, corpus, os.path.join(d, "never"))
+        p = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-Command", loop], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=300)
+        out = p.stdout.splitlines()
+        t.ok("%s: names with capitals, a dot, 33 characters, none or non-ASCII are refused, the allowed set passes" % n,
+             out == ["refused %s" % f for f in files[:-1]] + ["ok %s" % files[-1]], (out, p.stderr[-300:]))
+        root, rc, text = drive("dry", extra="-DryRun -Baseline BOX -Guards '%s'" % guards, env=leaks)
+        t.ok("%s: the dry run creates nothing and shows the cleared variables, the copy of the rule and the summary's APPDATA" % n,
+             rc == 0 and not os.path.exists(root) and "env SDC_MIPQ_CORPUS_JSON=<cleared>" in text and "env SDC_SSIM2=<cleared>" in text
+             and "env SDC_MIPQ_BASELINE=box" in text and "guards: copy" in text and "summary: py" in text
+             and text.count("env APPDATA=") == 4, (rc, text[-800:]))
 
 
 def selftest_paths(t):
@@ -2221,7 +2435,7 @@ def selftest_cli(t):
 
 def self_test():
     t = T()
-    for fn in (selftest_accounting, selftest_stats, selftest_acceptance, selftest_mipq, selftest_mipq_compare, selftest_mipq_guards, selftest_mipq_paired_reference, selftest_paths, selftest_scale, selftest_cli):
+    for fn in (selftest_accounting, selftest_stats, selftest_acceptance, selftest_mipq, selftest_mipq_compare, selftest_mipq_guards, selftest_mipq_paired_reference, selftest_mipq_unscored, selftest_mipq_driver, selftest_paths, selftest_scale, selftest_cli):
         try:
             fn(t)
         except Exception as e:  # a crashing case is a failure, with its traceback
@@ -2243,12 +2457,15 @@ def main(argv=None):
     ap.add_argument("--mipq", nargs="+")
     ap.add_argument("--mipq-compare")
     ap.add_argument("--guards")
+    ap.add_argument("--guards-sha256")
     ap.add_argument("--allow-contaminated", action="store_true")
     args = ap.parse_args(argv)
     if args.self_test:
         return self_test()
     if args.guards and not args.mipq_compare:
         ap.error("--guards is only for --mipq-compare")
+    if args.guards_sha256 and not args.guards:
+        ap.error("--guards-sha256 needs --guards")
     if args.allow_contaminated and not args.accept:
         ap.error("--allow-contaminated is only for --accept (a --check gate is never relaxed)")
     try:
