@@ -160,7 +160,8 @@ fn resolved(path: &Path) -> PathBuf {
                 tail.push(name);
                 head = parent;
             }
-            // shortcut: a `..` in the part that does not exist yet is compared as written, upgrade if a corpus is ever named so.
+            // shortcut: a path that reaches the source through another name for it (an SMB share of the same folder, a
+            // junction made after this check) keeps its own prefix, upgrade if a corpus is ever built through one.
             _ => return path.clone(),
         }
     }
@@ -1647,6 +1648,70 @@ mod tests {
     }
 
     #[test]
+    fn the_writer_lists_a_copy_whose_pin_does_not_hold_and_keeps_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("src");
+        fs::create_dir(&source).unwrap();
+        capped_source(&source);
+        let jobs = plan(&source, &dir.path().join("plan-out"), "").jobs;
+        let job = |file: &str| {
+            jobs.iter()
+                .find(|j| j.input.ends_with(file))
+                .unwrap()
+                .clone()
+        };
+        let good = job("leaf0.png");
+        // A height pin on a file with alpha: the copy planned alone is blocked, so the pin is not one it keeps.
+        let mut wrong = job("leaf1.png");
+        wrong.profile.subtype = Subtype::Height;
+        let corpus = dir.path().join("corpus");
+        fs::create_dir(&corpus).unwrap();
+        let counts = write_corpus(
+            &source,
+            &corpus,
+            1,
+            Corpus {
+                name: "cutout",
+                picks: vec![
+                    Pick {
+                        job: &good,
+                        rel: "textures/plants/leaf0.png".to_owned(),
+                        class: "foliage",
+                    },
+                    Pick {
+                        job: &wrong,
+                        rel: "textures/plants/leaf1.png".to_owned(),
+                        class: "foliage",
+                    },
+                ],
+                dropped: vec![],
+                cutout: true,
+                candidates: None,
+            },
+        );
+        let (_, body, _) = read(&corpus.join("cutout/corpus.json"));
+        let listed = |field: &str| -> Vec<String> {
+            body[field]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["input"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(listed("entries"), ["textures/plants/leaf0.png"]);
+        assert_eq!(listed("replan_mismatch"), ["textures/plants/leaf1.png"]);
+        let why = body["replan_mismatch"][0]["why"].as_str().unwrap();
+        assert!(why.starts_with("not ready"), "{why}");
+        assert_eq!(
+            counts,
+            BTreeMap::from([(
+                "foliage".to_owned(),
+                BTreeMap::from([("diffuse".to_owned(), 1)])
+            )])
+        );
+    }
+
+    #[test]
     fn a_corpus_inside_the_source_is_refused_before_anything_is_made() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("src");
@@ -1669,6 +1734,29 @@ mod tests {
         }
         // A sibling is not inside (the check alone: nothing is built).
         assert!(!inside(&source, &dir.path().join("elsewhere/corpus")));
+    }
+
+    #[test]
+    fn a_target_spelled_another_way_is_still_inside_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("src");
+        fs::create_dir(&source).unwrap();
+        // A `..` segment through a folder that exists, and one through a folder that does not.
+        assert!(inside(&source, &dir.path().join("src/a/../new/corpus")));
+        assert!(inside(
+            &source,
+            &dir.path().join("elsewhere/../src/new/corpus")
+        ));
+        assert!(!inside(
+            &source,
+            &dir.path().join("src/../elsewhere/corpus")
+        ));
+        // The file system folds case on Windows, so another spelling of the source resolves into it.
+        if cfg!(windows) {
+            let other = dir.path().join("SRC/New/corpus");
+            assert!(inside(&source, &other));
+            assert!(inside(&dir.path().join("SRC"), &source.join("new")));
+        }
     }
 }
 
