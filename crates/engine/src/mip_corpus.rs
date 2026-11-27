@@ -137,6 +137,46 @@ fn rel_of(root: &Path, path: &Path) -> String {
         .join("/")
 }
 
+/// `path` with its longest existing prefix canonicalised, so a folder that does not exist yet is compared by where it
+/// would be.
+fn resolved(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let mut tail = vec![];
+    let mut head = path.as_path();
+    loop {
+        if let Ok(canonical) = head.canonicalize() {
+            return tail.iter().rev().fold(canonical, |p, t| p.join(t));
+        }
+        match (head.parent(), head.file_name()) {
+            (Some(parent), Some(name)) => {
+                tail.push(name);
+                head = parent;
+            }
+            // shortcut: a `..` in the part that does not exist yet is compared as written, upgrade if a corpus is ever named so.
+            _ => return path.clone(),
+        }
+    }
+}
+
+/// Whether `corpus` is `source` or lies inside it.
+fn inside(source: &Path, corpus: &Path) -> bool {
+    resolved(corpus).starts_with(resolved(source))
+}
+
+/// Why a copy is not an entry: the re-plan has no job for it, it is not ready or its sub-type is not the pinned one.
+fn replan_verdict(pinned: Subtype, replanned: Option<&ResolvedJob>) -> Option<String> {
+    match replanned {
+        None => Some("the re-plan has no job for it".to_owned()),
+        Some(j) if j.status != JobStatus::Ready => Some(format!("not ready: {:?}", j.status)),
+        Some(j) if j.profile.subtype != pinned => Some(format!(
+            "sub-type {} after the copy, {} in the source plan",
+            j.profile.subtype.id(),
+            pinned.id()
+        )),
+        Some(_) => None,
+    }
+}
+
 struct Pick<'a> {
     job: &'a ResolvedJob,
     rel: String,
@@ -166,7 +206,9 @@ fn write_corpus(
     seed: u64,
     c: Corpus,
 ) -> BTreeMap<String, BTreeMap<String, usize>> {
+    // Created even with no pick: Task 5 reads `corpus.json` of an empty stratum too.
     let dir = corpus_root.join(c.name);
+    fs::create_dir_all(&dir).unwrap();
     let mut toml = String::new();
     for pick in &c.picks {
         let to = dir.join(&pick.rel);
@@ -203,17 +245,7 @@ fn write_corpus(
     let mut counts = BTreeMap::<String, BTreeMap<String, usize>>::new();
     for pick in &c.picks {
         let pinned = pick.job.profile.subtype;
-        let why = match by_rel.get(&pick.rel) {
-            None => Some("the re-plan has no job for it".to_owned()),
-            Some(j) if j.status != JobStatus::Ready => Some(format!("not ready: {:?}", j.status)),
-            Some(j) if j.profile.subtype != pinned => Some(format!(
-                "sub-type {} after the copy, {} in the source plan",
-                j.profile.subtype.id(),
-                pinned.id()
-            )),
-            Some(_) => None,
-        };
-        match why {
+        match replan_verdict(pinned, by_rel.get(&pick.rel).copied()) {
             Some(why) => mismatch.push(json!({"input": pick.rel, "why": why})),
             None => {
                 let j = by_rel[&pick.rel];
@@ -277,6 +309,13 @@ fn build_mip_corpora() {
     let seed = number("SDC_MIPQ_SEED", 20261127);
     let per_subtype = number("SDC_MIPQ_PER_SUBTYPE", 40) as usize;
     let cap = number("SDC_MIPQ_CUTOUT_CAP", 200) as usize;
+    // Before anything is created: a corpus inside the source would write into it.
+    assert!(
+        !inside(&source, &corpus),
+        "{} is the source or inside it ({})",
+        corpus.display(),
+        source.display()
+    );
     fs::create_dir_all(corpus.parent().expect("SDC_MIPQ_CORPUS has a parent")).unwrap();
     // An existing folder fails: a corpus is built once.
     fs::create_dir(&corpus).unwrap_or_else(|e| panic!("{}: {e}", corpus.display()));
@@ -320,18 +359,22 @@ fn build_mip_corpora() {
     );
     print_counts("colour", &counts);
 
-    // Cutout: the alpha of each eligible job is read once.
-    let loaded: Vec<_> = source_plan
+    // Cutout: the alpha of each eligible job is read once. Each worker reduces its decode to a small record
+    // (dimensions, verdict) before the next, so at most one alpha plane per pool thread is alive.
+    let scanned: Vec<_> = source_plan
         .jobs
         .par_iter()
         .filter(|j| cutout_eligible(j))
-        .map(|j| (j, source_alpha(j)))
+        .map(|j| {
+            let verdict = source_alpha(j).map(|(dims, alpha)| (dims, cutout_candidate(j, &alpha)));
+            (j, verdict)
+        })
         .collect();
     let mut dropped = vec![];
     let mut strata = BTreeMap::<&str, Vec<&ResolvedJob>>::new();
-    for (job, alpha) in loaded {
-        match alpha {
-            Ok((dims, alpha)) if cutout_candidate(job, &alpha) => {
+    for (job, verdict) in scanned {
+        match verdict {
+            Ok((dims, true)) => {
                 if power_of_two(dims) {
                     strata
                         .entry(cutout_class(&job.game_path))
@@ -341,7 +384,7 @@ fn build_mip_corpora() {
                     dropped.push(json!({"input": rel(job), "why": format!("not a power of two ({}x{})", dims.0, dims.1)}));
                 }
             }
-            Ok(_) => {}
+            Ok((_, false)) => {}
             Err(why) => dropped.push(json!({"input": rel(job), "why": why})),
         }
     }
@@ -483,22 +526,29 @@ mod tests {
         assert!(!cutout_candidate(leaf, &empty));
     }
 
-    fn child(source: &Path, corpus: &Path, appdata: &Path) -> std::process::Output {
-        std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "mip_corpus::build_mip_corpora",
-                "--ignored",
-                "--nocapture",
-            ])
-            .env("SDC_MIPQ_SOURCE", source)
-            .env("SDC_MIPQ_CORPUS", corpus)
-            .env("APPDATA", appdata)
-            .env_remove("SDC_MIPQ_SEED")
-            .env_remove("SDC_MIPQ_PER_SUBTYPE")
-            .env_remove("SDC_MIPQ_CUTOUT_CAP")
-            .output()
-            .unwrap()
+    fn child(
+        source: &Path,
+        corpus: &Path,
+        appdata: &Path,
+        caps: &[(&str, &str)],
+    ) -> std::process::Output {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "mip_corpus::build_mip_corpora",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("SDC_MIPQ_SOURCE", source)
+        .env("SDC_MIPQ_CORPUS", corpus)
+        .env("APPDATA", appdata)
+        .env_remove("SDC_MIPQ_SEED")
+        .env_remove("SDC_MIPQ_PER_SUBTYPE")
+        .env_remove("SDC_MIPQ_CUTOUT_CAP");
+        for (k, v) in caps {
+            cmd.env(k, v);
+        }
+        cmd.output().unwrap()
     }
 
     fn read(path: &Path) -> (Value, Value, String) {
@@ -558,7 +608,7 @@ mod tests {
         let appdata = dir.path().join("appdata");
         fs::create_dir(&appdata).unwrap();
         let corpus = dir.path().join("corpus");
-        let run = child(&source, &corpus, &appdata);
+        let run = child(&source, &corpus, &appdata, &[]);
         assert!(
             run.status.success(),
             "{}",
@@ -662,7 +712,234 @@ mod tests {
         assert!(cutout["candidates"]["foliage"].as_u64().unwrap() >= 1);
 
         // A second run over the same folder fails.
-        let again = child(&source, &corpus, &appdata);
+        let again = child(&source, &corpus, &appdata, &[]);
         assert!(!again.status.success());
+
+        // Plan the written copies on their own, and compare each entry with the source plan and its pin.
+        let source_subtype = |rel: &str| {
+            let job = source_plan
+                .jobs
+                .iter()
+                .find(|j| rel_of(&source, &j.input) == rel)
+                .unwrap();
+            job.profile.subtype.id()
+        };
+        for name in ["colour", "cutout"] {
+            let root = corpus.join(name);
+            let body = if name == "colour" { &colour } else { &cutout };
+            let pinned = pins(&root);
+            let replan = plan(&root, &dir.path().join(format!("replan-{name}")), "");
+            let planned = |rel: &str| replan.jobs.iter().find(|j| rel_of(&root, &j.input) == rel);
+            for e in body["entries"].as_array().unwrap() {
+                let rel = e["input"].as_str().unwrap();
+                let job = planned(rel).unwrap_or_else(|| panic!("{name} {rel}: not planned"));
+                assert_eq!(job.status, JobStatus::Ready, "{name} {rel}");
+                assert_eq!(pinned[rel].0, source_subtype(rel), "{name} {rel} pin");
+                assert_eq!(job.profile.subtype.id(), pinned[rel].0, "{name} {rel}");
+                assert_eq!(
+                    output_key(&replan.request.output_root, &job.output),
+                    e["output"].as_str().unwrap(),
+                    "{name} {rel}"
+                );
+            }
+            // A mismatch is a copy the independent re-plan also does not accept as pinned.
+            for e in body["replan_mismatch"].as_array().unwrap() {
+                let rel = e["input"].as_str().unwrap();
+                assert_eq!(pinned[rel].0, source_subtype(rel), "{name} {rel} pin");
+                assert!(
+                    planned(rel)
+                        .is_none_or(|j| j.status != JobStatus::Ready
+                            || j.profile.subtype.id() != pinned[rel].0),
+                    "{name} {rel} planned as pinned yet listed as a mismatch"
+                );
+            }
+        }
+        // `crate` keeps its source sub-type when copied alone, so it is an entry and not a mismatch.
+        let has_crate = |field: &str| {
+            listed(&colour, field)
+                .iter()
+                .any(|i| i.ends_with("crate.png"))
+        };
+        assert!(has_crate("entries"));
+        assert!(!has_crate("replan_mismatch"));
+    }
+
+    #[test]
+    fn a_pin_the_copy_does_not_keep_is_not_an_entry() {
+        let (_dir, jobs) = fixture(false);
+        let plain = named(&jobs, "plain.dds");
+        assert_eq!(plain.profile.subtype, Subtype::Diffuse);
+        assert_eq!(replan_verdict(Subtype::Diffuse, Some(plain)), None);
+        // Pinned to what the source plan said, the copy planned as another sub-type: caught.
+        let moved = replan_verdict(Subtype::Normal, Some(plain)).unwrap();
+        assert!(moved.contains("sub-type diffuse after the copy"), "{moved}");
+        assert!(replan_verdict(Subtype::Diffuse, None)
+            .unwrap()
+            .contains("no job"));
+        let mut blocked = plain.clone();
+        blocked.status = JobStatus::Error { codes: vec![] };
+        assert!(replan_verdict(Subtype::Diffuse, Some(&blocked))
+            .unwrap()
+            .contains("not ready"));
+    }
+
+    /// Four colour files in each of two sub-types, four cutouts in each of two classes, and a 32x20 of each kind.
+    fn capped_source(root: &Path) {
+        let rgb = |path: String, w: u32, h: u32| {
+            let file = root.join(&path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 9) as u8, (y * 9) as u8, 7]))
+                .save(file)
+                .unwrap();
+        };
+        let cut = |path: String, w: u32, h: u32| {
+            let file = root.join(&path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            image::RgbaImage::from_fn(w, h, |x, _| {
+                image::Rgba([40, 90, 20, if x < w / 2 { 255 } else { 0 }])
+            })
+            .save(file)
+            .unwrap();
+        };
+        let mut config = String::new();
+        let mut pin = |path: &str, subtype: &str| {
+            writeln!(config, "[files.\"{path}\"]\nsubtype = \"{subtype}\"").unwrap();
+        };
+        for i in 0..4 {
+            rgb(format!("textures/clutter/c{i}.png"), 16, 16);
+            pin(&format!("textures/clutter/c{i}.png"), "diffuse");
+            rgb(format!("textures/landscape/l{i}.png"), 16, 16);
+            pin(&format!("textures/landscape/l{i}.png"), "landscape_diffuse");
+            cut(format!("textures/plants/leaf{i}.png"), 16, 16);
+            pin(&format!("textures/plants/leaf{i}.png"), "diffuse");
+            cut(format!("textures/hair/hair{i}.png"), 16, 16);
+            pin(&format!("textures/hair/hair{i}.png"), "diffuse");
+        }
+        rgb("textures/clutter/wide.png".into(), 32, 20);
+        pin("textures/clutter/wide.png", "diffuse");
+        cut("textures/plants/leafwide.png".into(), 32, 20);
+        pin("textures/plants/leafwide.png", "diffuse");
+        fs::write(root.join("sdc.toml"), config).unwrap();
+    }
+
+    fn run_capped(caps: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf, Vec<ResolvedJob>) {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("src");
+        fs::create_dir(&source).unwrap();
+        capped_source(&source);
+        let jobs = plan(&source, &dir.path().join("plan-out"), "").jobs;
+        let appdata = dir.path().join("appdata");
+        fs::create_dir(&appdata).unwrap();
+        let corpus = dir.path().join("corpus");
+        let run = child(&source, &corpus, &appdata, caps);
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        (dir, corpus, jobs)
+    }
+
+    fn entries_of(corpus: &Path, name: &str) -> Vec<String> {
+        let (_, body, _) = read(&corpus.join(name).join("corpus.json"));
+        let mut v: Vec<String> = body["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["input"].as_str().unwrap().to_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// The first of `group` by the seeded rank (ties by path), found without sorting the group.
+    fn rank_winner(group: &[&str]) -> String {
+        let seed = 20261127;
+        group
+            .iter()
+            .min_by_key(|p| (sample_rank(seed, &p.to_lowercase()), p.to_string()))
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn a_cap_of_one_keeps_the_ranked_winner_of_each_stratum() {
+        let (_dir, corpus, _) =
+            run_capped(&[("SDC_MIPQ_PER_SUBTYPE", "1"), ("SDC_MIPQ_CUTOUT_CAP", "1")]);
+        let names = |dir: &str, stem: &str| -> Vec<String> {
+            (0..4)
+                .map(|i| format!("textures/{dir}/{stem}{i}.png"))
+                .collect()
+        };
+        let winner = |dir: &str, stem: &str| {
+            let all = names(dir, stem);
+            rank_winner(&all.iter().map(String::as_str).collect::<Vec<_>>())
+        };
+        let mut want_colour = vec![winner("clutter", "c"), winner("landscape", "l")];
+        want_colour.sort();
+        assert_eq!(entries_of(&corpus, "colour"), want_colour);
+        let mut want_cutout = vec![winner("plants", "leaf"), winner("hair", "hair")];
+        want_cutout.sort();
+        assert_eq!(entries_of(&corpus, "cutout"), want_cutout);
+        // The cap would pick a different file if it took the first by name rather than by rank.
+        let first_by_name = |dir: &str, stem: &str| format!("textures/{dir}/{stem}0.png");
+        assert!([
+            ("clutter", "c"),
+            ("landscape", "l"),
+            ("plants", "leaf"),
+            ("hair", "hair")
+        ]
+        .iter()
+        .any(|(d, s)| winner(d, s) != first_by_name(d, s)));
+        // The counts are those before the cap, and the 32x20 files are in no stratum.
+        let (_, cutout, _) = read(&corpus.join("cutout/corpus.json"));
+        assert_eq!(cutout["candidates"], json!({"foliage": 4, "hair": 4}));
+        let (_, colour, _) = read(&corpus.join("colour/corpus.json"));
+        for (body, wide) in [(&colour, "wide.png"), (&cutout, "leafwide.png")] {
+            let dropped = body["dropped"].as_array().unwrap();
+            assert!(dropped
+                .iter()
+                .any(|d| d["input"].as_str().unwrap().ends_with(wide)
+                    && d["why"].as_str().unwrap().contains("32x20")));
+        }
+    }
+
+    #[test]
+    fn an_empty_stratum_still_gets_its_files() {
+        let (_dir, corpus, _) = run_capped(&[("SDC_MIPQ_CUTOUT_CAP", "0")]);
+        assert!(entries_of(&corpus, "cutout").is_empty());
+        assert!(!entries_of(&corpus, "colour").is_empty());
+        let toml = fs::read_to_string(corpus.join("cutout/sdc.toml")).unwrap();
+        assert!(toml.trim().is_empty(), "{toml}");
+        let (head, cutout, text) = read(&corpus.join("cutout/corpus.json"));
+        assert_eq!(head["corpus"], "cutout");
+        // The counts are those before the cap.
+        assert_eq!(cutout["candidates"], json!({"foliage": 4, "hair": 4}));
+        assert!(read_corpus_entries(&text).is_empty());
+    }
+
+    #[test]
+    fn a_corpus_inside_the_source_is_refused_before_anything_is_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("src");
+        crate::profile_fixture::write_project(&source).unwrap();
+        let appdata = dir.path().join("appdata");
+        fs::create_dir(&appdata).unwrap();
+        for corpus in [
+            source.join("new/corpus"),
+            source.join("corpus"),
+            source.clone(),
+        ] {
+            let before = fs::read_dir(&source).unwrap().count();
+            let run = child(&source, &corpus, &appdata, &[]);
+            assert!(!run.status.success(), "{}", corpus.display());
+            let err = String::from_utf8_lossy(&run.stderr);
+            assert!(err.contains("is the source or inside it"), "{err}");
+            assert_eq!(fs::read_dir(&source).unwrap().count(), before);
+            assert!(!source.join("new").exists());
+            assert!(!source.join("corpus").exists());
+        }
+        // A sibling is not inside (the check alone: nothing is built).
+        assert!(!inside(&source, &dir.path().join("elsewhere/corpus")));
     }
 }
