@@ -394,10 +394,10 @@ fn edge_metrics(
     json!({"band_texels":band.len(),"interior_texels":inside.len(),"band_mse":mse(band),"interior_mse":mse(inside)})
 }
 
-fn reporter() -> Reporter {
+pub(crate) fn reporter() -> Reporter {
     Reporter::new(Arc::new(NullSink), "mip-quality")
 }
-fn plan(input: &Path, out: &Path, sets: &str) -> Plan {
+pub(crate) fn plan(input: &Path, out: &Path, sets: &str) -> Plan {
     let mut req = BatchRequest::new(vec![input.to_owned()], out.to_owned(), Target::Cs);
     req.target = None;
     req.recursive = true;
@@ -412,7 +412,7 @@ fn plan(input: &Path, out: &Path, sets: &str) -> Plan {
         .plan(req, &reporter(), &CancelToken::default())
         .unwrap()
 }
-fn prepare_job(job: &ResolvedJob) -> Result<Prepared, FileError> {
+pub(crate) fn prepare_job(job: &ResolvedJob) -> Result<Prepared, FileError> {
     prepare(
         job,
         &CancelToken::default(),
@@ -420,20 +420,20 @@ fn prepare_job(job: &ResolvedJob) -> Result<Prepared, FileError> {
         Keep::Preview { max_size: u32::MAX },
     )
 }
-type ScoreResult<T> = Result<T, (&'static str, String)>;
+pub(crate) type ScoreResult<T> = Result<T, (&'static str, String)>;
 
 fn encoded(prep: &Prepared, i: usize, p: &Profile) -> ScoreResult<Vec<u8>> {
     let (w, h) = prep.dims[i];
     encode_level(&prep.inputs[i], w, h, p, &Default::default())
         .map_err(|e| ("encode failed", format!("level {i}: {e}")))
 }
-fn ldr(input: &EncoderInput) -> &[[u8; 4]] {
+pub(crate) fn ldr(input: &EncoderInput) -> &[[u8; 4]] {
     let EncoderInput::Ldr(px) = input else {
         unreachable!("HDR is not scored")
     };
     px
 }
-fn codes(px: &[[u8; 4]]) -> Vec<[f64; 4]> {
+pub(crate) fn codes(px: &[[u8; 4]]) -> Vec<[f64; 4]> {
     px.iter().map(|p| p.map(|c| f64::from(c) / 255.)).collect()
 }
 fn engine_stored(img: &Rgba32F, domain: Domain) -> Vec<[f64; 4]> {
@@ -445,7 +445,7 @@ fn engine_stored(img: &Rgba32F, domain: Domain) -> Vec<[f64; 4]> {
         })
         .collect()
 }
-fn decode_codes(
+pub(crate) fn decode_codes(
     fmt: crate::dds::DdsPixelFormat,
     w: u32,
     h: u32,
@@ -537,9 +537,9 @@ fn score_level(
     Ok(row)
 }
 
-struct JobScore {
-    row: Value,
-    isa_skipped: bool,
+pub(crate) struct JobScore {
+    pub(crate) row: Value,
+    pub(crate) isa_skipped: bool,
 }
 
 fn score_prepared(
@@ -593,11 +593,23 @@ fn score_prepared(
     Ok(())
 }
 
-fn score_record(
+pub(crate) fn score_record(
     job: &ResolvedJob,
     output: &str,
     record: &Value,
     prepare_job: impl FnOnce(&ResolvedJob) -> Result<Prepared, FileError>,
+) -> JobScore {
+    score_record_with(job, output, record, prepare_job, |_, _, _| Ok(()))
+}
+
+// `score_record`, plus `then` run inside the same `catch_unwind` right after `score_prepared` returns with no
+// `why`, while the prepared data and the read DDS are both live (the multi-configuration scorer's hook).
+pub(crate) fn score_record_with(
+    job: &ResolvedJob,
+    output: &str,
+    record: &Value,
+    prepare_job: impl FnOnce(&ResolvedJob) -> Result<Prepared, FileError>,
+    then: impl FnOnce(&Prepared, &DdsFile, &mut JobScore) -> ScoreResult<()>,
 ) -> JobScore {
     let p = &job.profile;
     // The manifest retains the validated mip count even when the DDS is missing.
@@ -630,7 +642,11 @@ fn score_record(
             .as_str()
             .ok_or_else(|| ("missing isa", "manifest has no ISA string".into()))?;
         let prep = prepare_job(job).map_err(|e| ("prepare failed", e.to_string()))?;
-        score_prepared(job, &prep, &dds, isa, &mut score)
+        score_prepared(job, &prep, &dds, isa, &mut score)?;
+        if score.row.get("why").is_none() {
+            then(&prep, &dds, &mut score)?;
+        }
+        Ok(())
     }));
     let (why, detail) = match attempt {
         Ok(Ok(())) => return score,
@@ -743,7 +759,7 @@ fn mip_quality_on_a_corpus() {
     );
 }
 
-fn fixture(convert: bool) -> (tempfile::TempDir, Vec<ResolvedJob>) {
+pub(crate) fn fixture(convert: bool) -> (tempfile::TempDir, Vec<ResolvedJob>) {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("in");
     let expected = crate::profile_fixture::write_project(&input).unwrap();
@@ -764,7 +780,7 @@ fn prepared(job: &ResolvedJob) -> Prepared {
     prepare_job(job).unwrap()
 }
 
-fn named<'a>(jobs: &'a [ResolvedJob], name: &str) -> &'a ResolvedJob {
+pub(crate) fn named<'a>(jobs: &'a [ResolvedJob], name: &str) -> &'a ResolvedJob {
     jobs.iter().find(|j| j.output.ends_with(name)).unwrap()
 }
 
