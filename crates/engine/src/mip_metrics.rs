@@ -1,6 +1,8 @@
-// Test-only metrics for the mip quality harness (Note LX1). Cost: `lanczos8_level` reads every mip-0 texel
-// about 16 * scale times per level and runs once per texture (twice: wrap, clamp); every other function is one pass
-// over a level (or over mip 0 for the bounds and the reference mask), once per level.
+// Test-only metrics for the mip quality harness (Note LX1). Cost: `lanczos8_level` makes about 16 * scale
+// horizontal taps per destination position (duplicate indices merged), then a vertical pass, and runs once per
+// texture and edge mode (wrap, clamp). `overshoot_share` is one separable resample of mip 0, `tile_error` reads
+// the level and the matching mip-0 region, and the other metrics are one pass over a level (or over mip 0 for the
+// bounds and the reference mask), once per level.
 use crate::config::*;
 use crate::coverage::passes;
 use crate::image::Rgba32F;
@@ -301,6 +303,7 @@ pub(crate) fn reference_mask(
 }
 
 pub(crate) fn iou(a: &[bool], b: &[bool]) -> f64 {
+    assert_eq!(a.len(), b.len(), "iou masks must have the same layout");
     let both = a.iter().zip(b).filter(|(x, y)| **x && **y).count();
     let either = a.iter().zip(b).filter(|(x, y)| **x || **y).count();
     if either == 0 {
@@ -417,6 +420,18 @@ mod tests {
         let clamp = lanczos8_level(&base, (4, 1), MipEdge::Clamp);
         assert_eq!((wrap.len(), clamp.len()), (4, 4));
         assert!((wrap[0][0] - clamp[0][0]).abs() > 1e-3);
+        // Texel 0 reaches past the left edge: wrap pulls in the bright far side, clamp repeats the dark edge.
+        assert!((wrap[0][0] - 0.046809763).abs() < 1e-6, "{}", wrap[0][0]);
+        assert!((clamp[0][0] + 0.012261031).abs() < 1e-6, "{}", clamp[0][0]);
+    }
+
+    #[test]
+    fn the_vertical_pass_uses_the_same_edges() {
+        let base = image(4, 16, |_, y| if y < 8 { 0.0 } else { 1.0 });
+        let wrap = lanczos8_level(&base, (1, 4), MipEdge::Wrap);
+        let clamp = lanczos8_level(&base, (1, 4), MipEdge::Clamp);
+        assert!((wrap[0][0] - 0.046809763).abs() < 1e-6, "{}", wrap[0][0]);
+        assert!((clamp[0][0] + 0.012261031).abs() < 1e-6, "{}", clamp[0][0]);
     }
 
     #[test]
@@ -526,6 +541,21 @@ mod tests {
         assert!((kaiser - out as f64 / 64.0).abs() < 1e-12);
     }
 
+    // Out-of-range texels of the 16x4 Kaiser level of the 32x8 step (4 columns around the step, 4 rows).
+    const OVERSHOOT_STEP_TEXELS: usize = 16;
+
+    #[test]
+    fn overshoot_sees_a_step_in_green_alone() {
+        let mut base = Rgba32F::new(32, 8, [0.0, 0.0, 0.0, 1.0]);
+        for y in 0..8 {
+            for x in 16..32 {
+                base.at_mut(x, y)[1] = 1.0;
+            }
+        }
+        let share = overshoot_share(&base, (16, 4), MipFilter::Kaiser, MipEdge::Wrap);
+        assert_eq!(share, OVERSHOOT_STEP_TEXELS as f64 / 64.0);
+    }
+
     fn flat_bounds(lo_hi: &[(f64, f64)]) -> Bounds {
         Bounds {
             min: lo_hi.iter().map(|&(l, _)| [l; 3]).collect(),
@@ -553,9 +583,38 @@ mod tests {
     }
 
     #[test]
+    fn halo_reach_is_chebyshev_and_clipped_in_two_dimensions() {
+        // One mixed corner of a 3x3 level at reach 1: itself, two edge neighbours and the diagonal.
+        let mut spec = vec![(0.5, 0.5); 9];
+        spec[0] = (0.1, 0.9);
+        let b = flat_bounds(&spec);
+        let v = vec![[0.5; 3]; 9];
+        assert_eq!(halo(&v, &b, 3, 3, 0.1, 1).1, 4);
+    }
+
+    #[test]
     fn bilinear_coverage_of_a_half_mask_is_half() {
         let alpha: Vec<u8> = (0..64).map(|i| if i % 8 < 4 { 255 } else { 0 }).collect();
         assert_eq!(bilinear_coverage(&alpha, 8, 8, 127, AlphaCompare::Gt), 0.5);
+    }
+
+    #[test]
+    fn bilinear_coverage_interpolates_and_wraps_before_rounding() {
+        // Point sampling gives 1/2, clamped bilinear 3/8, truncated codes 0; wrapped and rounded gives 1/4.
+        assert_eq!(bilinear_coverage(&[0, 4], 2, 1, 3, AlphaCompare::Gt), 0.25);
+    }
+
+    #[test]
+    fn reference_mask_weights_partial_overlaps() {
+        // Each 2x1 footprint holds one third of passing area, so an unweighted vote would say true.
+        let m = reference_mask(&[0, 255, 0], (3, 1), (2, 1), 127, AlphaCompare::Gt);
+        assert_eq!(m, vec![false, false]);
+    }
+
+    #[test]
+    #[should_panic(expected = "same layout")]
+    fn iou_rejects_masks_of_different_lengths() {
+        iou(&[false], &[false, true]);
     }
 
     #[test]
@@ -589,11 +648,21 @@ mod tests {
         // A base that is all opaque against a level with a third of it passing is off by the share.
         let opaque = vec![255u8; 256];
         let e = tile_error(&level, (8, 8), &opaque, (16, 16), 127, AlphaCompare::Gt).unwrap();
-        assert!(e > 0.5, "{e}");
+        assert!((e - 43.0 / 64.0).abs() < 1e-12, "{e}");
         let small = vec![255u8; 16];
         assert_eq!(
             tile_error(&small, (4, 4), &base, (16, 16), 127, AlphaCompare::Gt),
             None
         );
+    }
+
+    #[test]
+    fn tile_error_scores_each_tile_and_the_partial_edge_tile_alike() {
+        // Level 9x8: only the last column passes. Base 18x16: only the first two columns pass. Both cover a
+        // ninth of the image, so one global coverage difference is 0; the tiles are off by 1/8 and 1.
+        let level: Vec<u8> = (0..72).map(|i| if i % 9 == 8 { 255 } else { 0 }).collect();
+        let base: Vec<u8> = (0..288).map(|i| if i % 18 < 2 { 255 } else { 0 }).collect();
+        let e = tile_error(&level, (9, 8), &base, (18, 16), 127, AlphaCompare::Gt).unwrap();
+        assert!((e - 9.0 / 16.0).abs() < 1e-12, "{e}");
     }
 }
