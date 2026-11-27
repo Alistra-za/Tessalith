@@ -25,18 +25,13 @@ pub const RELEASED_ENGINE_VERSION: &str = "3.1.0";
 /// `skin_wet`, `skin_detail`, `rmaos`, `skin_rfaos` and the complex `_m` have moved to 3.0.0 (the 2.1 work ships in 3.0, Note HW1), and with Note HR6
 /// `diffuse`, `pbr_albedo`, `ui_sky` and `skin_albedo`; `pbr_emissive` and `hdr_sky` moved to the current version
 /// with the BC6H kernel fixes (Note LO) and moved again with ISPC TC patch 0007 (Note LT); `msn` and `skin_wet` moved
-/// to the current version with the per-type BC7 settings (Note LR). No `_` arm: a new `Subtype` fails to compile
+/// to the current version with the per-type BC7 settings (Note LR); the colour types that can reach Kaiser moved to
+/// the current version with its texel-mean taps (Note LX8). No `_` arm: a new `Subtype` fails to compile
 /// until it gets one.
 /// An output whose record names an older arm is kept by `if-changed` unless the run's `--ev` covers it (Note JA).
 pub const fn encode_version(st: Subtype) -> &'static str {
     match st {
-        Subtype::LandscapeDiffuse
-        | Subtype::Glow
-        | Subtype::SubsurfaceTint
-        | Subtype::BacklightTint
-        | Subtype::PbrSubsurface
-        | Subtype::PbrFuzz
-        | Subtype::GenericData
+        Subtype::GenericData
         | Subtype::Envmask
         | Subtype::Flow
         | Subtype::Height
@@ -53,11 +48,24 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         // shortcut: a format = "bc6h_uf16" set by hand on any other sub-type is not marked. If that is reported, add a
         // BC6H-scoped `ispctc_patch` tag compared like `rgbcx_patch` (in api::currency) instead of moving more arms.
         Subtype::PbrEmissive | Subtype::HdrSky => ENGINE_VERSION,
-        // 3.0: a resized cutout texture is fitted to its source's coverage (Note HR6). These are the sub-types a
-        // built-in layer can make a cutout: the mesh layer and alpha suggestion (`alpha_from_mesh`), the hair shader.
+        // 3.2: Kaiser's taps are the kernel's mean over each source texel (Note LX8), so every sub-type that can reach
+        // Kaiser (sRGB colour through the polyphase chain or a down-resize; `ui_sky` through a resize even with mips
+        // off) follows the current version. The cubemap's faces use their own area resize, and complex grass falls
+        // back or is rejected before Kaiser. The first four were on 3.0.0, where a resized cutout began to be fitted
+        // to its source's coverage (Note HR6): the sub-types a built-in layer can make a cutout (the mesh layer and
+        // alpha suggestion, `alpha_from_mesh`; the hair shader).
         // shortcut: a hand-written cutout on any other sub-type that is also resized keeps its old bytes under
         // if-changed; move that arm if it is ever reported (Note HR6).
-        Subtype::Diffuse | Subtype::PbrAlbedo | Subtype::UiSky | Subtype::SkinAlbedo => "3.0.0",
+        Subtype::Diffuse
+        | Subtype::PbrAlbedo
+        | Subtype::UiSky
+        | Subtype::SkinAlbedo
+        | Subtype::LandscapeDiffuse
+        | Subtype::Glow
+        | Subtype::SubsurfaceTint
+        | Subtype::BacklightTint
+        | Subtype::PbrSubsurface
+        | Subtype::PbrFuzz => ENGINE_VERSION,
         // 3.2: `sdc-base` gives these the per-type BC7 flat tolerance (Note LR, LR8), which changes their profile hash
         // and may change their BC7 bytes. Every other type it sets that for is on `ENGINE_VERSION` below already.
         Subtype::Msn | Subtype::SkinWet => ENGINE_VERSION,
@@ -631,13 +639,10 @@ mod tests {
             // 3.1.0 changes kept normal lengths, XY bases and the angular variance bake (LA).
             // 3.1.0 changed BC6H bytes (ISPC TC patch 0004, Note LO); the current version changes them again
             // (patch 0007, Note LT). The per-type BC7 settings move Msn (from 2.0.0) and SkinWet (from 3.0.0) to the
-            // current version too (Note LR).
+            // current version too (Note LR). Kaiser's taps became the mean over each source texel (Note LX8), which
+            // moves every sub-type that can reach Kaiser (sRGB colour through the chain or a down-resize; not the
+            // cubemap, whose faces use their own area resize) to the current version.
             let want = if matches!(
-                st,
-                Subtype::Diffuse | Subtype::PbrAlbedo | Subtype::UiSky | Subtype::SkinAlbedo
-            ) {
-                "3.0.0"
-            } else if matches!(
                 st,
                 Subtype::Normal
                     | Subtype::LandscapeNormal
@@ -652,6 +657,16 @@ mod tests {
                     | Subtype::SkinWet
                     | Subtype::PbrEmissive
                     | Subtype::HdrSky
+                    | Subtype::Diffuse
+                    | Subtype::PbrAlbedo
+                    | Subtype::UiSky
+                    | Subtype::SkinAlbedo
+                    | Subtype::LandscapeDiffuse
+                    | Subtype::Glow
+                    | Subtype::SubsurfaceTint
+                    | Subtype::BacklightTint
+                    | Subtype::PbrSubsurface
+                    | Subtype::PbrFuzz
             ) {
                 ENGINE_VERSION
             } else {

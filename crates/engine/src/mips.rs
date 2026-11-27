@@ -1944,7 +1944,8 @@ mod tests {
     }
 
     /// Pin of existing behaviour (Note LX4, the keyless guard): every non-box level's RGB is the frozen resample of
-    /// mip 0 after the domain clamp, and its alpha the box chain's, bit for bit.
+    /// mip 0 after the domain clamp, and its alpha the box chain's, bit for bit. Tent and Mitchell only: Kaiser's taps
+    /// became the mean over each source texel on purpose (Note LX8, ruling MQ-C12).
     #[test]
     fn polyphase_chains_keep_their_bits() {
         use crate::filter::tests::{frozen_resample_rgb, guard_image, EDGE_PAIRS};
@@ -1954,7 +1955,7 @@ mod tests {
         bx.alpha.policy = AlphaPolicy::Remove;
         let boxed = build_chain(&w, &bx);
         for (edge, fe) in EDGE_PAIRS {
-            for f in [MipFilter::Tent, MipFilter::Mitchell, MipFilter::Kaiser] {
+            for f in [MipFilter::Tent, MipFilter::Mitchell] {
                 let mut p = bx.clone();
                 (p.mips.filter, p.mips.edge) = (f, edge);
                 let c = build_chain(&w, &p);

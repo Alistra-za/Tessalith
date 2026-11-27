@@ -109,10 +109,31 @@ pub fn kernel(f: MipFilter, x: f64) -> f64 {
     }
 }
 
+/// Samples of the Kaiser kernel averaged over one source texel (NVTT 2's `Filter::sampleBox`).
+const KAISER_SAMPLES: u32 = 32;
+
+/// The Kaiser weight of source texel `j` (spanning `[j, j + 1]`) for a destination texel centred at `centre`, both in
+/// source texels, with stretch `s = n/m`: the kernel's mean at the texel's 32 evenly spaced midpoints, as NVTT 2 and
+/// NVTT 3.2.5 weight their taps (Note LX8). Cost: 32 kernel calls per tap, in the tap setup only.
+fn kaiser_texel_mean(j: f64, centre: f64, s: f64) -> f64 {
+    let n = f64::from(KAISER_SAMPLES);
+    let sum: f64 = (0..KAISER_SAMPLES)
+        .map(|k| {
+            kernel(
+                MipFilter::Kaiser,
+                ((j + (f64::from(k) + 0.5) / n) - centre) / s,
+            )
+        })
+        .sum();
+    sum / n
+}
+
 /// Normalised `(source index, weight)` taps for each of `m` destination texels resampled from `n` source texels
 /// (RESULTS-2 B8 `weight_matrix`, generalised to any n -> m; S-mips-4). The kernel is stretched by `n/m`, so a
-/// downscale widens it in source texels. Edges wrap or clamp; duplicate indices are merged and each row sums to 1.
-/// Not used for Box: the box chain is the recursive pair/area path in [`crate::mips`]. `Auto` is resolved before
+/// downscale widens it in source texels. Tent and Mitchell take the kernel at each source texel's centre; Kaiser
+/// takes its mean over the texel ([`kaiser_texel_mean`], Note LX8). Edges wrap or clamp; duplicate indices are merged
+/// and each row sums to 1. Cost: runs once per axis per level of an output and once per axis of a down resize;
+/// Kaiser's 32 kernel calls per tap are spent here, never in the texel loops that read the taps. Not used for Box: the box chain is the recursive pair/area path in [`crate::mips`]. `Auto` is resolved before
 /// this (`mips::resolve_edges`); a release build reads one that slips through as wrap, the default.
 pub fn axis_taps(n: u32, m: u32, f: MipFilter, edge: MipEdge) -> Vec<Vec<(u32, f64)>> {
     debug_assert!(edge != MipEdge::Auto, "auto is resolved before the taps");
@@ -129,7 +150,11 @@ pub fn axis_taps(n: u32, m: u32, f: MipFilter, edge: MipEdge) -> Vec<Vec<(u32, f
             let centre = (f64::from(i) + 0.5) * s;
             let mut row: Vec<(u32, f64)> = Vec::new();
             for j in (centre - reach).floor() as i64..=(centre + reach).ceil() as i64 {
-                let w = kernel(f, ((j as f64 + 0.5) - centre) / s);
+                let w = if f == MipFilter::Kaiser {
+                    kaiser_texel_mean(j as f64, centre, s)
+                } else {
+                    kernel(f, ((j as f64 + 0.5) - centre) / s)
+                };
                 if w == 0.0 {
                     continue;
                 }
@@ -515,7 +540,8 @@ pub(crate) mod tests {
     }
 
     /// Pin of existing behaviour (Note LX4): today's resample equals its frozen copy bit for bit in all four lanes,
-    /// for the plain filters and for the weighted tent (whose seeded alpha has some zero-weight texels).
+    /// for tent and Mitchell and for the weighted tent (whose seeded alpha has some zero-weight texels). Kaiser left
+    /// the list when its taps became the mean over each source texel (Note LX8, ruling MQ-C12).
     #[test]
     fn the_resample_matches_its_frozen_copy() {
         let img = guard_image(37, 23, 0x7a11);
@@ -528,7 +554,7 @@ pub(crate) mod tests {
         };
         for to in [(18, 11), (9, 5), (1, 1)] {
             for (edge, fe) in EDGE_PAIRS {
-                for f in [MipFilter::Tent, MipFilter::Mitchell, MipFilter::Kaiser] {
+                for f in [MipFilter::Tent, MipFilter::Mitchell] {
                     let (a, b) = (
                         resample_rgb(&img, to, f, edge),
                         frozen_resample_rgb(&img, to, f, fe),
@@ -611,13 +637,19 @@ pub(crate) mod tests {
         for (other, _) in EDGE_PAIRS {
             for (edge, fe) in EDGE_PAIRS {
                 for f in [MipFilter::Tent, MipFilter::Mitchell, MipFilter::Kaiser] {
-                    let want = frozen_resample_rgb(&tall, (8, 8), f, fe);
+                    // Kaiser's taps are no longer the frozen ones (Note LX8, MQ-C12): its reference is the live
+                    // one-edge resample, which still tells a swapped or reused edge apart.
+                    let one_edge = |img: &Rgba32F| match f {
+                        MipFilter::Kaiser => resample_rgb(img, (8, 8), f, edge),
+                        _ => frozen_resample_rgb(img, (8, 8), f, fe),
+                    };
+                    let want = one_edge(&tall);
                     let got = resample_rgb_xy(&tall, (8, 8), f, other, edge);
                     assert!(
                         bits_equal(&got, &want),
                         "{f:?} across {other:?}, down {edge:?}"
                     );
-                    let want = frozen_resample_rgb(&wide, (8, 8), f, fe);
+                    let want = one_edge(&wide);
                     let got = resample_rgb_xy(&wide, (8, 8), f, edge, other);
                     assert!(
                         bits_equal(&got, &want),
@@ -707,6 +739,48 @@ pub(crate) mod tests {
         }
     }
 
+    /// Note LX8 (MQ-C12): the audit's stripe probe, 64 black texels with white at x = 32, halved with wrap. NVTT
+    /// 3.2.5's DLL returned linear 0.428814 at output x = 16, which is that tap's weight. Catches centre sampling
+    /// (0.443077), a 16-point mean (0.428854) and a 64-point mean (0.428804).
+    #[test]
+    fn kaiser_matches_nvtt3_on_the_stripe_probe() {
+        let taps = axis_taps(64, 32, MipFilter::Kaiser, MipEdge::Wrap);
+        let w = taps[16].iter().find(|t| t.0 == 32).map(|t| t.1).unwrap();
+        assert!((w - 0.428814).abs() < 2e-6, "{w}");
+    }
+
+    /// Note LX8: at 4:1 the mean is still over the source texel (model values of NVTT 2's formula; centre sampling
+    /// gives 0.1901665 and 0.2420662). Catches a mean over one destination texel (about 0.17127 and 0.20929).
+    #[test]
+    fn kaiser_mean_holds_at_four_to_one() {
+        let taps = axis_taps(64, 16, MipFilter::Kaiser, MipEdge::Wrap);
+        let at = |j: u32| taps[8].iter().find(|t| t.0 == j).map(|t| t.1).unwrap();
+        assert!((at(32) - 0.1889329).abs() < 2e-6, "{}", at(32));
+        assert!((at(33) - 0.2398711).abs() < 2e-6, "{}", at(33));
+    }
+
+    /// MQ-C15: tent and Mitchell keep centre-sampled taps, bit for bit against the frozen copy. Catches a mean applied
+    /// to every filter.
+    #[test]
+    fn tent_and_mitchell_taps_are_unchanged() {
+        for (n, m) in [(64, 32), (64, 16), (37, 9)] {
+            for (edge, fe) in EDGE_PAIRS {
+                for f in [MipFilter::Tent, MipFilter::Mitchell] {
+                    let bits = |rows: Vec<Vec<(u32, f64)>>| -> Vec<Vec<(u32, u64)>> {
+                        rows.into_iter()
+                            .map(|r| r.into_iter().map(|(k, w)| (k, w.to_bits())).collect())
+                            .collect()
+                    };
+                    assert_eq!(
+                        bits(axis_taps(n, m, f, edge)),
+                        bits(frozen_axis_taps(n, m, f, fe)),
+                        "{f:?} {edge:?} {n} -> {m}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn tent_edges_wrap_and_clamp_differ_as_computed_by_hand() {
         // 4 -> 2, input [1, 0, 0, 0]. Taps of each output: 1/8, 3/8, 3/8, 1/8 at j-1..j+2 around centre 2i+1.
@@ -763,17 +837,27 @@ pub(crate) mod tests {
         }
     }
 
-    /// b8.py `weight_matrix`, restated in f64: dense `n_in/factor × n_in`, wrap edges, rows normalised.
+    /// b8.py `weight_matrix`, restated in f64: dense `n_in/factor × n_in`, wrap edges, rows normalised. Kaiser's
+    /// weight is the kernel's mean at 32 midpoints across the source texel (NVTT 2 `sampleBox`, Note LX8), restated
+    /// here rather than calling the production helper.
     fn weight_matrix(n_in: usize, factor: usize, f: MipFilter) -> Vec<Vec<f64>> {
         let reach = (radius(f) * factor as f64).ceil() as i64 + 1;
+        let fac = factor as f64;
+        let weight = |i: i64, centre: f64| match f {
+            MipFilter::Kaiser => {
+                (0..32)
+                    .map(|k| kernel(f, (i as f64 + (k as f64 + 0.5) / 32.0 - centre) / fac))
+                    .sum::<f64>()
+                    / 32.0
+            }
+            _ => kernel(f, ((i as f64 + 0.5) - centre) / fac),
+        };
         (0..n_in / factor)
             .map(|j| {
                 let centre = (j as f64 + 0.5) * factor as f64;
                 let idx =
                     (centre - reach as f64).floor() as i64..=(centre + reach as f64).ceil() as i64;
-                let w: Vec<(i64, f64)> = idx
-                    .map(|i| (i, kernel(f, ((i as f64 + 0.5) - centre) / factor as f64)))
-                    .collect();
+                let w: Vec<(i64, f64)> = idx.map(|i| (i, weight(i, centre))).collect();
                 let s: f64 = w.iter().map(|t| t.1).sum();
                 let mut row = vec![0.0; n_in];
                 for (i, v) in w {

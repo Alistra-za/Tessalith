@@ -601,7 +601,8 @@ mod tests {
     }
 
     /// Pin of existing behaviour (Note LX4, the keyless guard): a polyphase resize's RGB is the frozen resample of the
-    /// source after the domain clamp, and its alpha the box resize's, bit for bit.
+    /// source after the domain clamp, and its alpha the box resize's, bit for bit. Tent and Mitchell only: Kaiser's
+    /// taps became the mean over each source texel on purpose (Note LX8, ruling MQ-C12).
     #[test]
     fn polyphase_resizes_keep_their_bits() {
         use crate::filter::tests::{frozen_resample_rgb, guard_image, EDGE_PAIRS};
@@ -613,7 +614,7 @@ mod tests {
         let mut boxed = work(img.clone(), Domain::LinearLight, false);
         resize_work(&mut boxed, &bx);
         for (edge, fe) in EDGE_PAIRS {
-            for f in [MipFilter::Tent, MipFilter::Mitchell, MipFilter::Kaiser] {
+            for f in [MipFilter::Tent, MipFilter::Mitchell] {
                 let mut p = bx.clone();
                 (p.mips.filter, p.mips.edge) = (f, edge);
                 let mut w = work(img.clone(), Domain::LinearLight, false);
