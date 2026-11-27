@@ -12,7 +12,7 @@ Each value says where it came from, for example "from sdc.toml", "suggested" or 
 
 ## Changing a setting
 
-Every row writes keys of the texture's `[files]` entry. The values each key takes are in [Project config](Project-Config.md#fields). Hover the **?** beside a row, or its label, for what the row does; it still works while the row is greyed out.
+Every row writes keys of the texture's `[files]` entry. The values each key takes are in [Project config](Project-Config-Fields.md#fields). Hover the **?** beside a row, or its label, for what the row does; it still works while the row is greyed out.
 
 | Row | Key |
 |---|---|
@@ -32,7 +32,7 @@ Every row writes keys of the texture's `[files]` entry. The values each key take
 | Channel guard (BC7) | `encoder.channel_guard.r`, `.g`, `.b` and `alpha.exact_opaque`: [below](#channel-guard) |
 | DDS header | `header` |
 
-- Under **Normal base level**, choose **Keep as authored** to carry deliberately short normals into the smaller mips of an XYZ base or coat normal. See [Normal length by output](Project-Config.md#normal-length-by-output) for other normal types.
+- Under **Normal base level**, choose **Keep as authored** to carry deliberately short normals into the smaller mips of an XYZ base or coat normal. See [Normal length by output](Project-Config-Fields.md#normal-length-by-output) for other normal types.
 - When the texture set enables the [roughness bake](Texture-Packing.md#variance-and-gloss-bake), the normal's **Normal handling** row reads *decided by the texture set*. If your project explicitly sets `renormalize_bake`, the row shows where that setting came from.
 - The **Texture type** picker is the one the Problems **Set type…** button opens. Each type shows its one-line description under its name, and its hover adds the file ending that gives it. **Search types** matches the name, the description and the id, ignoring case. <!-- D:LM1 -->
 - Every type, with the name the window shows, is in [Texture types](Texture-Types.md#types-what-each-file-becomes).
@@ -54,7 +54,7 @@ I'd reach for ×8 as the alternative to BC3 on delicate alpha, because it keeps 
 
 *Channel guard* keeps a flat 0 or 255 exact in BC7 where the encoder can: four ticks, **R**, **G**, **B** and **A**, in the **Compression** group, BC7 only. Tick the one channel your map needs exact, such as G on an `_rmaos`. <!-- D:LR8 -->
 
-- **A** is `alpha.exact_opaque`, also written `encoder.channel_guard.a`. What each tick keeps, and which wins: [Project config](Project-Config.md#encoder).
+- **A** is `alpha.exact_opaque`, also written `encoder.channel_guard.a`. What each tick keeps, and which wins: [Project config](Project-Config-Fields.md#encoder).
 - A complex `_m` and a BC7 env mask keep **A** on, greyed (`ALPHA-EXACT-OFF-M`), because PGPatcher and ENB read their alpha.
 
 ### Effort
@@ -69,13 +69,13 @@ I'd reach for ×8 as the alternative to BC3 on delicate alpha, because it keeps 
 | BC4, BC5 | The same four choices as BC3, written to `encoder.bc45_search_radius` alone. |
 | Any other | Nothing: the row is greyed with "this format has no search setting". |
 
-- **Fast** on BC1 and BC3 is for a quick look: it encodes in a fraction of the time and comes out a little less exact. The `fast-preview` preset sets it for you. What each value does: [Project config](Project-Config.md#encoder).
-- **Max** takes longer than **Slowest** for a small gain ([how much longer](Project-Config.md#encoder)); use it for a release build of a mod, not while you work. <!-- D:LI -->
+- **Fast** on BC1 and BC3 is for a quick look: it encodes in a fraction of the time and comes out a little less exact. The `fast-preview` preset sets it for you. What each value does: [Project config](Project-Config-Fields.md#encoder).
+- **Max** takes longer than **Slowest** for a small gain ([how much longer](Project-Config-Fields.md#encoder)); use it for a release build of a mod, not while you work. <!-- D:LI -->
 - A BC3 pair that no choice names, set by a preset or by hand in `[files]`, reads **Custom: search fast, radius max** (its own values). Pick a choice to set both.
 
 ### Resize and size floor
 
-**Resize** is `resize` (None, Half, Quarter, Eighth), **Relative to** is `resize_relative_to` (the texture's own size or one of the set's slots) and **Size floor** is `resize_floor`: the longer side a halving never goes below. A resized texture shows a `DIM-RESIZED` note. Values: [Project config](Project-Config.md#fields).
+**Resize** is `resize` (None, Half, Quarter, Eighth), **Relative to** is `resize_relative_to` (the texture's own size or one of the set's slots) and **Size floor** is `resize_floor`: the longer side a halving never goes below. A resized texture shows a `DIM-RESIZED` note. Values: [Project config](Project-Config-Fields.md#fields).
 
 ## Deciding
 
