@@ -97,6 +97,16 @@ fn effective_filter(prep: &Prepared, p: &Profile) -> MipFilter {
     }
 }
 
+// A reference file is written once per texture: `create_new` makes a second build of the references fail loudly.
+fn write_ref_png(path: &Path, codes: &[[u8; 3]], w: u32, h: u32) -> ScoreResult<()> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| png_error(path, e))?;
+    write_png(path, codes, w, h)
+}
+
 struct ViewRef {
     n: u32,
     box_codes: Vec<[u8; 3]>,
@@ -110,6 +120,8 @@ struct ViewRef {
 // Everything that does not depend on the configuration, built once per texture from the baseline.
 struct Refs {
     class: Class,
+    // The baseline's chain layout: a candidate with another one cannot be scored against these references.
+    dims: Vec<(u32, u32)>,
     cutout: Option<Cutout>,
     // Level i (1 to 4) is at index i - 1.
     a_wrap: Vec<Vec<[u8; 3]>>,
@@ -155,6 +167,7 @@ fn build_refs(prep: &Prepared, p: &Profile, ref_dir: &Path) -> ScoreResult<Refs>
     let class = classify(prep);
     let mut refs = Refs {
         class,
+        dims: prep.dims.clone(),
         cutout: (class == Class::Cutout).then_some(Cutout {
             threshold: p.alpha.threshold,
             compare: p.alpha.compare,
@@ -182,7 +195,7 @@ fn build_refs(prep: &Prepared, p: &Profile, ref_dir: &Path) -> ScoreResult<Refs>
                 let wrap = srgb_codes(&lanczos8_level(base, (w, h), MipEdge::Wrap));
                 let clamp = srgb_codes(&lanczos8_level(base, (w, h), MipEdge::Clamp));
                 let png = ref_dir.join(format!("a_wrap_L{i}.png"));
-                write_png(&png, &wrap, w, h)?;
+                write_ref_png(&png, &wrap, w, h)?;
                 refs.a_wrap.push(wrap);
                 refs.a_clamp.push(clamp);
                 refs.a_png.push(png);
@@ -217,8 +230,8 @@ fn build_refs(prep: &Prepared, p: &Profile, ref_dir: &Path) -> ScoreResult<Refs>
             ref_dir.join(format!("v{k}_box.png")),
             ref_dir.join(format!("v{k}_gauss.png")),
         );
-        write_png(&box_png, &box_codes, n, n)?;
-        write_png(&gauss_png, &gauss_codes, n, n)?;
+        write_ref_png(&box_png, &box_codes, n, n)?;
+        write_ref_png(&gauss_png, &gauss_codes, n, n)?;
         refs.views.push(ViewRef {
             n,
             box_codes,
@@ -354,17 +367,48 @@ pub(crate) struct TextureOutcome {
     pub pairs: Vec<Ssim2Pair>,
 }
 
-// `configs` is (name, job, manifest record) with the baseline first. `dir` is the texture's folder for PNGs.
+/// A configuration's name, and its job with manifest record: `None` when the output has no plan or manifest record.
+pub(crate) type Config<'a> = (&'a str, Option<(&'a ResolvedJob, &'a Value)>);
+
+// A name is a folder under each texture's work folder and a key in the report, so it must be one plain path
+// component that differs from every other name (and from `ref`) even when case is ignored.
+pub(crate) fn validate_names(names: &[String]) -> Result<(), String> {
+    let mut seen = std::collections::BTreeSet::new();
+    for n in names {
+        if n.is_empty() || n.contains(['/', '\\', ':']) || n.ends_with(['.', ' ']) {
+            return Err(format!(
+                "configuration name {n:?} must be one plain path component"
+            ));
+        }
+        let folded = n.to_lowercase();
+        if folded == "ref" {
+            return Err(format!(
+                "configuration name {n:?} clashes with the reference folder"
+            ));
+        }
+        if !seen.insert(folded) {
+            return Err(format!(
+                "configuration name {n:?} repeats another name when case is ignored"
+            ));
+        }
+    }
+    Ok(())
+}
+
+// `configs` has the baseline first. `dir` is the texture's folder for PNGs. A configuration without a record has
+// that as its reason; the others are still scored, so their reasons and ISA flags are kept.
 pub(crate) fn score_texture(
-    configs: &[(&str, &ResolvedJob, &Value)],
+    configs: &[Config],
     key: &str,
     class: &str,
     source: &str,
     dir: &Path,
 ) -> TextureOutcome {
+    let names: Vec<String> = configs.iter().map(|(n, _)| (*n).to_owned()).collect();
+    validate_names(&names).unwrap_or_else(|e| panic!("{e}"));
     let ref_dir = dir.join("ref");
     fs::create_dir_all(&ref_dir).unwrap();
-    for (name, _, _) in configs {
+    for (name, _) in configs {
         fs::create_dir_all(dir.join(name)).unwrap();
     }
     let mut mip0: Option<Rgba32F> = None;
@@ -372,7 +416,19 @@ pub(crate) fn score_texture(
     let mut dropped = false;
     let mut pairs = vec![];
     let mut scored: Vec<(JobScore, Option<(Value, Value)>)> = vec![];
-    for (idx, (name, job, record)) in configs.iter().enumerate() {
+    for (idx, (name, entry)) in configs.iter().enumerate() {
+        let Some((job, record)) = entry else {
+            let row = json!({"output": key, "why": "no manifest record"});
+            scored.push((
+                JobScore {
+                    row,
+                    isa_skipped: false,
+                },
+                None,
+            ));
+            dropped = true;
+            continue;
+        };
         let mut metrics = None;
         let score = score_record_with(job, key, record, prepare_job, |prep, dds, score| {
             if idx == 0 {
@@ -384,6 +440,20 @@ pub(crate) fn score_texture(
                 if !same_mip0(&prep.chain[0], base0) {
                     score.row["why"] = json!("mip 0 differs");
                     return Ok(());
+                }
+                // Equal mip 0 does not make the chains or the alpha test alike, and the references hold both.
+                if let Some(base) = &refs {
+                    if prep.dims != base.dims {
+                        score.row["why"] = json!("layout differs");
+                        return Ok(());
+                    }
+                    let alpha = &job.profile.alpha;
+                    if base.cutout.is_some_and(|c| {
+                        (c.threshold, c.compare) != (alpha.threshold, alpha.compare)
+                    }) {
+                        score.row["why"] = json!("alpha settings differ");
+                        return Ok(());
+                    }
                 }
                 if dropped {
                     return Ok(());
@@ -405,7 +475,7 @@ pub(crate) fn score_texture(
         scored.push((score, metrics));
     }
     let mut why = BTreeMap::new();
-    for ((name, _, _), (score, _)) in configs.iter().zip(&scored) {
+    for ((name, _), (score, _)) in configs.iter().zip(&scored) {
         if let Some(reason) = score.row.get("why") {
             why.insert((*name).to_owned(), reason.clone());
         }
@@ -414,7 +484,7 @@ pub(crate) fn score_texture(
         .iter()
         .zip(&scored)
         .filter(|(_, (score, _))| score.isa_skipped)
-        .map(|((name, _, _), _)| (*name).to_owned())
+        .map(|((name, _), _)| (*name).to_owned())
         .collect();
     let first = &scored[0].0.row;
     let (subtype, format) = (first["subtype"].clone(), first["format"].clone());
@@ -428,7 +498,7 @@ pub(crate) fn score_texture(
         };
     }
     let mut by_config = serde_json::Map::new();
-    for ((name, _, _), (score, metrics)) in configs.iter().zip(scored) {
+    for ((name, _), (score, metrics)) in configs.iter().zip(scored) {
         let (levels, views) =
             metrics.expect("metrics ran for every configuration of a kept texture");
         by_config.insert(
@@ -448,6 +518,19 @@ pub(crate) fn score_texture(
 fn tally_isa(isa_skips: &mut BTreeMap<String, usize>, outcome: &TextureOutcome) {
     for name in &outcome.isa_skipped {
         *isa_skips.entry(name.clone()).or_default() += 1;
+    }
+}
+
+// Writes each pair's score into its texture's row at the pair's slot; a pair without a score stays null.
+fn apply_ssim2(
+    jobs: &mut [Value],
+    pairs: &[(usize, Ssim2Pair)],
+    scores: &BTreeMap<(String, String), f64>,
+) {
+    for (job, p) in pairs {
+        if let Some(score) = scores.get(&(p.reference.clone(), p.candidate.clone())) {
+            *jobs[*job].pointer_mut(&p.slot).expect("ssim2 slot") = json!(score);
+        }
     }
 }
 
@@ -534,6 +617,7 @@ fn mip_quality_compare_on_a_corpus() {
             .to_owned()
     };
     let names: Vec<String> = configs.iter().map(|c| field(c, "name")).collect();
+    validate_names(&names).unwrap_or_else(|e| panic!("{e}"));
     let baseline = env::var("SDC_MIPQ_BASELINE").unwrap_or_else(|_| names[0].clone());
     let at = names
         .iter()
@@ -544,13 +628,14 @@ fn mip_quality_compare_on_a_corpus() {
         .chain((0..configs.len()).filter(|&i| i != at))
         .collect();
     let mut roots = vec![];
-    for &i in &order {
+    for (pos, &i) in order.iter().enumerate() {
         let c = &configs[i];
         let plan = plan(&input, Path::new(&field(c, "out")), &field(c, "set"));
         let root = plan.request.output_root.clone();
         let records = Manifest::at(&root).read().unwrap();
+        // An empty candidate manifest is that configuration's "no manifest record" on every texture.
         assert!(
-            !records.is_empty(),
+            pos > 0 || !records.is_empty(),
             "no manifest records in {}",
             root.display()
         );
@@ -572,22 +657,17 @@ fn mip_quality_compare_on_a_corpus() {
             .collect(),
     };
     fs::create_dir(&work).unwrap();
-    let (mut jobs, mut skipped, mut isa_skips) = (vec![], vec![], BTreeMap::<String, usize>::new());
+    // Every configuration has a count, 0 on a clean run.
+    let mut isa_skips: BTreeMap<String, usize> = names.iter().map(|n| (n.clone(), 0)).collect();
+    let (mut jobs, mut skipped) = (vec![], vec![]);
     let mut all_pairs: Vec<(usize, Ssim2Pair)> = vec![];
     for (n, (key, class, source)) in selection.iter().enumerate() {
-        let missing: BTreeMap<_, _> = roots
+        let texture: Vec<Config> = roots
             .iter()
-            .filter(|(_, jobs, records)| !jobs.contains_key(key) || !records.contains_key(key))
-            .map(|(name, _, _)| (name.clone(), "no manifest record"))
-            .collect();
-        if !missing.is_empty() {
-            skipped
-                .push(json!({"output": key, "subtype": null, "why": missing, "isa_skipped": []}));
-            continue;
-        }
-        let texture: Vec<(&str, &ResolvedJob, &Value)> = roots
-            .iter()
-            .map(|(name, jobs, records)| (name.as_str(), &jobs[key], &records[key].raw))
+            .map(|(name, jobs, records)| {
+                let entry = jobs.get(key).zip(records.get(key).map(|e| &e.raw));
+                (name.as_str(), entry)
+            })
             .collect();
         let outcome = score_texture(&texture, key, class, source, &work.join(n.to_string()));
         tally_isa(&mut isa_skips, &outcome);
@@ -607,11 +687,7 @@ fn mip_quality_compare_on_a_corpus() {
             .collect();
         let (scores, errors) = run_ssim2(Path::new(exe), &list, &work);
         ssim2_errors = errors;
-        for ((job, p), key) in all_pairs.iter().zip(&list) {
-            if let Some(score) = scores.get(key) {
-                *jobs[*job].pointer_mut(&p.slot).expect("ssim2 slot") = json!(score);
-            }
-        }
+        apply_ssim2(&mut jobs, &all_pairs, &scores);
     }
     let header = json!({"commit": crate::manifest::engine_commit(), "input": input.display().to_string(),
         "isa": dispatched_isa(), "baseline": baseline,
@@ -643,6 +719,8 @@ use crate::mip_quality::{fixture, named, reporter};
 
 struct Roots {
     dir: tempfile::TempDir,
+    names: Vec<String>,
+    sets: Vec<String>,
     out: Vec<PathBuf>,
     jobs: Vec<Vec<ResolvedJob>>,
     records: Vec<BTreeMap<String, ManifestEntry>>,
@@ -650,20 +728,22 @@ struct Roots {
 
 const NAMES: [&str; 2] = ["box", "tent"];
 
-// The fixture project converted in-process under `mips.filter=box` and `mips.filter=tent`.
-fn convert_two() -> Roots {
+// The fixture project converted in-process once per (name, override set).
+fn convert(configs: &[(&str, &str)]) -> Roots {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("in");
     crate::profile_fixture::write_project(&input).unwrap();
     let mut roots = Roots {
         dir,
+        names: vec![],
+        sets: vec![],
         out: vec![],
         jobs: vec![],
         records: vec![],
     };
-    for name in NAMES {
+    for (name, sets) in configs {
         let out = roots.dir.path().join(name);
-        let plan = plan(&input, &out, &format!("mips.filter={name}"));
+        let plan = plan(&input, &out, sets);
         roots.jobs.push(plan.jobs.clone());
         Engine::new()
             .unwrap()
@@ -671,8 +751,30 @@ fn convert_two() -> Roots {
             .unwrap();
         roots.records.push(Manifest::at(&out).read().unwrap());
         roots.out.push(out);
+        roots.names.push((*name).to_owned());
+        roots.sets.push((*sets).to_owned());
     }
     roots
+}
+
+// The fixture project converted in-process under `mips.filter=box` and `mips.filter=tent`.
+fn convert_two() -> Roots {
+    convert(&[("box", "mips.filter=box"), ("tent", "mips.filter=tent")])
+}
+
+// Rewrites the manifest of `root`: `edit` changes a record in place and returns whether to keep it.
+fn edit_manifest(root: &Path, edit: impl Fn(&mut Value) -> bool) {
+    let path = Manifest::at(root).path().to_owned();
+    let text = fs::read_to_string(&path).unwrap();
+    let mut out = String::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let mut record: Value = serde_json::from_str(line).unwrap();
+        if edit(&mut record) {
+            out += &serde_json::to_string(&record).unwrap();
+            out.push('\n');
+        }
+    }
+    fs::write(&path, out).unwrap();
 }
 
 impl Roots {
@@ -682,10 +784,13 @@ impl Roots {
     fn key(&self, file: &str) -> String {
         output_key(&self.out[0], &self.job(0, file).output)
     }
-    fn configs(&self, file: &str) -> Vec<(&str, &ResolvedJob, &Value)> {
-        let key = self.key(file);
-        (0..2)
-            .map(|i| (NAMES[i], self.job(i, file), &self.records[i][&key].raw))
+    fn config(&self, i: usize, file: &str) -> Config<'_> {
+        let record = &self.records[i][&self.key(file)].raw;
+        (&self.names[i], Some((self.job(i, file), record)))
+    }
+    fn configs(&self, file: &str) -> Vec<Config<'_>> {
+        (0..self.names.len())
+            .map(|i| self.config(i, file))
             .collect()
     }
     fn bc7_job(&self) -> &'static str {
@@ -761,6 +866,11 @@ fn same_mip0_compares_bits_and_size() {
     b.px[1][2] = f32::from_bits(0.5f32.to_bits() + 1);
     assert!(!same_mip0(&a, &b));
     assert!(!same_mip0(&a, &Rgba32F::new(1, 2, [0.5; 4])));
+    // +0.0 and -0.0 are equal as floats and differ in bits.
+    let (zero, negative) = (Rgba32F::new(1, 1, [0.0; 4]), Rgba32F::new(1, 1, [-0.0; 4]));
+    assert!(zero.px[0][0] == negative.px[0][0]);
+    assert!(!same_mip0(&zero, &negative));
+    assert!(same_mip0(&negative, &negative.clone()));
 }
 
 #[test]
@@ -826,8 +936,8 @@ fn an_isa_mismatch_is_flagged_in_the_row() {
     bogus["isa"] = json!("bogus");
     let (box_job, tent_job) = (r.job(0, file), r.job(1, file));
     let configs = [
-        ("box", box_job, &r.records[0][&key].raw),
-        ("tent", tent_job, &bogus),
+        ("box", Some((box_job, &r.records[0][&key].raw))),
+        ("tent", Some((tent_job, &bogus))),
     ];
     let work = tempfile::tempdir().unwrap();
     let outcome = score_texture(&configs, &key, "all", "", work.path());
@@ -846,8 +956,8 @@ fn an_isa_skip_is_counted_even_when_the_texture_is_dropped() {
     bogus["isa"] = json!("bogus");
     fs::remove_file(&r.job(0, file).output).unwrap();
     let configs = [
-        ("box", r.job(0, file), &r.records[0][&key].raw),
-        ("tent", r.job(1, file), &bogus),
+        ("box", Some((r.job(0, file), &r.records[0][&key].raw))),
+        ("tent", Some((r.job(1, file), &bogus))),
     ];
     let work = tempfile::tempdir().unwrap();
     let outcome = score_texture(&configs, &key, "all", "", work.path());
@@ -883,9 +993,12 @@ fn every_configurations_own_reason_is_recorded() {
     let mut gone = r.job(0, "wide.dds").clone();
     gone.output = r.dir.path().join("absent.dds");
     let configs = [
-        ("box", r.job(0, "wide.dds"), &r.records[0][&key].raw),
-        ("gone", &gone, &r.records[0][&key].raw),
-        ("tent", r.job(1, "wide.dds"), &r.records[1][&key].raw),
+        ("box", Some((r.job(0, "wide.dds"), &r.records[0][&key].raw))),
+        ("gone", Some((&gone, &r.records[0][&key].raw))),
+        (
+            "tent",
+            Some((r.job(1, "wide.dds"), &r.records[1][&key].raw)),
+        ),
     ];
     let work = tempfile::tempdir().unwrap();
     let outcome = score_texture(&configs, &key, "all", "", work.path());
@@ -939,17 +1052,22 @@ fn ssim2_scores_an_identical_pair_as_100() {
     assert!((scores[&pair] - 100.0).abs() < 0.01, "{scores:?}");
 }
 
-// The ignored scorer run as a child process over the two converted roots; returns the parsed report.
-fn run_compare(r: &Roots, ssim2: Option<&std::ffi::OsStr>) -> Value {
+// The ignored scorer run as a child process over the converted roots, with `names` as the configuration names;
+// returns the process output and the report's path.
+fn run_child(
+    r: &Roots,
+    names: &[&str],
+    ssim2: Option<&std::ffi::OsStr>,
+) -> (std::process::Output, PathBuf) {
     let input = r.dir.path().join("in");
     let configs = r.dir.path().join("configs.json");
     let report = r.dir.path().join("report.json");
     let appdata = r.dir.path().join("appdata");
     fs::create_dir(&appdata).unwrap();
-    let list: Vec<Value> = NAMES
+    let list: Vec<Value> = names
         .iter()
         .enumerate()
-        .map(|(i, n)| json!({"name": n, "set": format!("mips.filter={n}"), "out": r.out[i]}))
+        .map(|(i, n)| json!({"name": n, "set": r.sets[i], "out": r.out[i]}))
         .collect();
     fs::write(&configs, serde_json::to_vec(&list).unwrap()).unwrap();
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
@@ -971,7 +1089,13 @@ fn run_compare(r: &Roots, ssim2: Option<&std::ffi::OsStr>) -> Value {
         Some(exe) => command.env("SDC_SSIM2", exe),
         None => command.env_remove("SDC_SSIM2"),
     };
-    let run = command.output().unwrap();
+    (command.output().unwrap(), report)
+}
+
+// `run_child` over the roots' own names, which must succeed; returns the parsed report.
+fn run_compare(r: &Roots, ssim2: Option<&std::ffi::OsStr>) -> Value {
+    let names: Vec<&str> = r.names.iter().map(String::as_str).collect();
+    let (run, report) = run_child(r, &names, ssim2);
     assert!(
         run.status.success(),
         "{}",
@@ -1093,5 +1217,276 @@ fn compare_scores_two_configurations_on_the_fixture() {
         let why = entry["why"].as_object().unwrap();
         assert!(why.values().all(|w| w != "rebuild mismatch"), "{entry}");
     }
-    assert_eq!(body["isa_skips"], json!({}));
+    // A clean run counts 0 for every configuration.
+    assert_eq!(body["isa_skips"], json!({"box": 0, "tent": 0}));
+}
+
+fn entry_of<'a>(body: &'a Value, list: &str, file: &str) -> &'a Value {
+    body[list]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["output"].as_str().unwrap().ends_with(file))
+        .unwrap_or_else(|| panic!("{file} is not in {list}: {body}"))
+}
+
+#[test]
+fn a_missing_record_keeps_the_other_configurations_reasons_and_isa_flags() {
+    // box (baseline), tent without the record of the BC7 texture, and a box copy with an ISA mismatch on it.
+    let r = convert(&[
+        ("box", "mips.filter=box"),
+        ("tent", "mips.filter=tent"),
+        ("again", "mips.filter=box"),
+    ]);
+    let file = r.bc7_job();
+    let key = r.key(file);
+    edit_manifest(&r.out[1], |v| v["output"] != json!(key));
+    edit_manifest(&r.out[2], |v| {
+        if v["output"] == json!(key) {
+            v["isa"] = json!("bogus");
+        }
+        true
+    });
+    let body = run_compare(&r, None);
+    let entry = entry_of(&body, "skipped", file);
+    assert_eq!(entry["why"], json!({"tent": "no manifest record"}));
+    assert_eq!(entry["isa_skipped"], json!(["again"]));
+    assert_eq!(entry["subtype"], json!(r.job(0, file).profile.subtype));
+    assert_eq!(body["isa_skips"], json!({"box": 0, "tent": 0, "again": 1}));
+}
+
+#[test]
+fn a_missing_record_on_the_baseline_still_scores_the_others() {
+    let r = convert_two();
+    let file = r.bc7_job();
+    let key = r.key(file);
+    edit_manifest(&r.out[0], |v| v["output"] != json!(key));
+    let mut bogus = r.records[1][&key].raw.clone();
+    bogus["isa"] = json!("bogus");
+    let configs = [("box", None), ("tent", Some((r.job(1, file), &bogus)))];
+    let work = tempfile::tempdir().unwrap();
+    let outcome = score_texture(&configs, &key, "all", "", work.path());
+    let entry = skipped(&outcome);
+    assert_eq!(entry["why"], json!({"box": "no manifest record"}));
+    assert_eq!(entry["subtype"], json!(null));
+    assert_eq!(entry["isa_skipped"], json!(["tent"]));
+}
+
+#[test]
+fn an_empty_candidate_manifest_is_each_texture_s_reason_not_a_stop() {
+    let r = convert_two();
+    fs::remove_file(Manifest::at(&r.out[1]).path()).unwrap();
+    let body = run_compare(&r, None);
+    assert!(body["jobs"].as_array().unwrap().is_empty());
+    let skipped = body["skipped"].as_array().unwrap();
+    assert!(!skipped.is_empty());
+    for entry in skipped {
+        assert_eq!(entry["why"]["tent"], "no manifest record", "{entry}");
+    }
+    assert_eq!(body["isa_skips"], json!({"box": 0, "tent": 0}));
+}
+
+#[test]
+fn unusable_configuration_names_are_rejected() {
+    let bad = |names: &[&str]| {
+        let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+        validate_names(&names).expect_err(&format!("{names:?} was accepted"))
+    };
+    assert!(validate_names(&["box".to_owned(), "tent".to_owned()]).is_ok());
+    bad(&["/abs"]);
+    bad(&["C:\\abs"]);
+    bad(&["C:"]);
+    bad(&[".."]);
+    bad(&["."]);
+    bad(&["a/b"]);
+    bad(&["a\\b"]);
+    bad(&[""]);
+    bad(&["box", "Box"]);
+    bad(&["box", "box"]);
+    bad(&["ref"]);
+    bad(&["Ref"]);
+}
+
+#[test]
+fn bad_names_stop_the_run_before_any_folder_exists() {
+    let r = convert_two();
+    let (run, report) = run_child(&r, &["box", "Box"], None);
+    assert!(!run.status.success());
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("repeats another name"), "{stderr}");
+    assert!(!report.exists());
+    assert!(!PathBuf::from(format!("{}.work", report.display())).exists());
+}
+
+#[test]
+fn a_candidate_with_another_chain_layout_is_skipped_in_either_order() {
+    // Equal mip 0, two levels against the full chain.
+    let r = convert(&[
+        ("short", "mips.filter=box;mips.levels=2"),
+        ("full", "mips.filter=box"),
+    ]);
+    for file in ["crate.dds", "leaf.dds"] {
+        let key = r.key(file);
+        let (short, full) = (r.config(0, file), r.config(1, file));
+        assert_ne!(
+            r.job(0, file).profile.mips.levels,
+            r.job(1, file).profile.mips.levels
+        );
+        let work = tempfile::tempdir().unwrap();
+        let outcome = score_texture(&[short, full], &key, "all", "", work.path());
+        assert_eq!(
+            skipped(&outcome)["why"],
+            json!({"full": "layout differs"}),
+            "{file}"
+        );
+        let (short, full) = (r.config(0, file), r.config(1, file));
+        let work = tempfile::tempdir().unwrap();
+        let outcome = score_texture(&[full, short], &key, "all", "", work.path());
+        assert_eq!(
+            skipped(&outcome)["why"],
+            json!({"short": "layout differs"}),
+            "{file}"
+        );
+    }
+}
+
+#[test]
+fn a_cutout_candidate_with_another_alpha_test_is_skipped() {
+    let r = convert(&[
+        ("a", "mips.filter=box"),
+        ("threshold", "mips.filter=box;alpha.threshold=100"),
+        ("compare", "mips.filter=box;alpha.compare=ge"),
+        ("same", "mips.filter=box"),
+    ]);
+    let alpha = |i| r.job(i, "leaf.dds").profile.alpha.clone();
+    assert_ne!(alpha(0).threshold, alpha(1).threshold);
+    assert_ne!(alpha(0).compare, alpha(2).compare);
+    let work = tempfile::tempdir().unwrap();
+    let outcome = score_texture(
+        &r.configs("leaf.dds"),
+        &r.key("leaf.dds"),
+        "all",
+        "",
+        work.path(),
+    );
+    assert_eq!(
+        skipped(&outcome)["why"],
+        json!({"threshold": "alpha settings differ", "compare": "alpha settings differ"})
+    );
+    // The settings do not matter to a colour texture, which has no cutout.
+    let work = tempfile::tempdir().unwrap();
+    kept(&score_texture(
+        &r.configs("crate.dds"),
+        &r.key("crate.dds"),
+        "all",
+        "",
+        work.path(),
+    ));
+}
+
+#[test]
+fn ssim2_scores_land_at_their_own_destination() {
+    let r = convert_two();
+    let work = tempfile::tempdir().unwrap();
+    let outcome = score_texture(
+        &r.configs("crate.dds"),
+        &r.key("crate.dds"),
+        "all",
+        "",
+        work.path(),
+    );
+    let mut row = kept(&outcome).clone();
+    // A score that depends on which reference the pair has, so a swapped destination shows.
+    let score = |p: &Ssim2Pair| {
+        let name = Path::new(&p.reference)
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap();
+        match name {
+            n if n.ends_with("_box.png") => 70.0,
+            n if n.ends_with("_gauss.png") => 80.0,
+            n => {
+                10.0 * n
+                    .trim_start_matches("a_wrap_L")
+                    .trim_end_matches(".png")
+                    .parse::<f64>()
+                    .unwrap()
+            }
+        }
+    };
+    let pairs: Vec<(usize, Ssim2Pair)> = outcome.pairs.into_iter().map(|p| (0, p)).collect();
+    let scores: BTreeMap<_, _> = pairs
+        .iter()
+        .map(|(_, p)| ((p.reference.clone(), p.candidate.clone()), score(p)))
+        .collect();
+    let mut jobs = [std::mem::take(&mut row)];
+    apply_ssim2(&mut jobs, &pairs, &scores);
+    for name in NAMES {
+        let cfg = &jobs[0]["configs"][name];
+        for v in cfg["views"].as_array().unwrap() {
+            assert_eq!(v["ssim2_box"], 70.0, "{v}");
+            assert_eq!(v["ssim2_gauss"], 80.0, "{v}");
+        }
+        for lv in cfg["levels"].as_array().unwrap() {
+            let level = lv["level"].as_f64().unwrap();
+            let want = if level >= 1.0 && 64.0 / 2f64.powf(level) >= 8.0 {
+                json!(10.0 * level)
+            } else {
+                json!(null)
+            };
+            assert_eq!(lv["a"]["ssim2"], want, "{lv}");
+        }
+    }
+}
+
+#[test]
+fn cutout_iou_matches_a_hand_computed_value() {
+    // leaf.png is an opaque disc (centre (31.5, 30.5), radius 21) on a transparent field, 64x64. Level i's
+    // reference mask is true where at least half of the 2^i x 2^i block of mip-0 texels is inside; the
+    // candidate's mask is read from the stored level.
+    let r = convert_two();
+    let (job, key) = (r.job(0, "leaf.dds"), r.key("leaf.dds"));
+    let work = tempfile::tempdir().unwrap();
+    let outcome = score_texture(&r.configs("leaf.dds"), &key, "all", "", work.path());
+    let row = kept(&outcome);
+    let dds = crate::dds::read_dds(&fs::read(&job.output).unwrap()).unwrap();
+    let inside = |x: u32, y: u32| {
+        (f64::from(x) - 31.5).powi(2) + (f64::from(y) - 30.5).powi(2) <= 21.0 * 21.0
+    };
+    let mut values = vec![];
+    for level in 1..=4usize {
+        let (w, h, range) = &dds.levels[level];
+        let px = decode_codes(dds.format, *w, *h, &dds.data[range.clone()]).unwrap();
+        let block = 1u32 << level;
+        let (mut both, mut either) = (0usize, 0usize);
+        for (i, q) in px.iter().enumerate() {
+            let (x, y) = (i as u32 % w, i as u32 / w);
+            let candidate = crate::coverage::passes(
+                q[3],
+                job.profile.alpha.threshold,
+                job.profile.alpha.compare,
+            );
+            let covered = (0..block)
+                .flat_map(|dy| (0..block).map(move |dx| (dx, dy)))
+                .filter(|(dx, dy)| inside(x * block + dx, y * block + dy))
+                .count();
+            let reference = 2 * covered >= (block * block) as usize;
+            both += usize::from(candidate && reference);
+            either += usize::from(candidate || reference);
+        }
+        values.push(both as f64 / either as f64);
+    }
+    let got: Vec<f64> = row["configs"]["box"]["levels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|lv| lv["alpha"]["iou"].as_f64().unwrap())
+        .collect();
+    assert_eq!(got.len(), 4);
+    for (g, want) in got.iter().zip(&values) {
+        assert!((g - want).abs() < 1e-12, "{got:?} against {values:?}");
+    }
+    // The fixture must tell a constant 1 from the real value.
+    assert!(values.iter().any(|v| *v < 1.0), "{values:?}");
 }
