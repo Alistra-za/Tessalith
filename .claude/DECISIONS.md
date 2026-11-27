@@ -11,12 +11,12 @@ A new note goes at the end of this file and adds its letter to the index line of
 
 - Engine policy (formats, alpha gate, versions, writes): Answers, A, B, D, E, F, I, K, L, M, O, R, S, T, W, Y, AC, AG, AK, AV, AW, AX, AZ, BB, BC, BF, BJ, BL, BQ, BV, DB, DC, DM, DS, DY, FA, FF, FL, GJ, FM, FQ, FV, FZ, HB, HE, GU, GV, GW, GY, HF, IB, HR, HS, HW, HX, HY, HZ, JA, JB, JL, JP, JQ, JT, JU, JS, JZ, JY, LA, LB, LM, LE, LF, LG, LH, LI, LK, LS, LV, LW
 - Analysis and alpha: A, E, L, M, S, T, U, X, Y, AH, AK, BC, CL, CN, DQ, DS, DU, DV, DW, DZ, FC, FM, GY, HR, HV, JE, JO, JQ, JS, JY, LM
-- Mips and resize: E, R, S, W, X, Y, CL, FM, HR, JS, LA
+- Mips and resize: E, R, S, W, X, Y, CL, FM, HR, JS, LA, LX
 - Encoders: F, O, S, T, BZ, CB, CP, FE, FF, FJ, FM, FQ, FZ, HW, HX, HY, HZ, JB, JC, JT, JZ, LI, LN, LO, LT, LR, LU
 - Packing and helpers: B, H, I, M, R, W, AL, BB, BP, BQ, BV, CN, DR, DY, FB, FM, FQ, FV, HC, HE, HG, GV, GW, HL, HF, HH, HR, HS, JE, JQ, JR, JS, JW, LM
 - Bake: E, M, R, W, Y, AL, BP, CL, CO, DP, FM, FN, FO, FV, HD, GV, GW, JS, LA, LE
 - Cubemaps: DL, DN, DS, DT, FA, FC, FM, FO, FQ, FT, FY, GU, HX, JY
-- Presets and config: G, N, S, T, X, AE, AL, AM, AP, AS, AV, AZ, BC, BJ, BO, BQ, BR, BV, CN, CV, FB, FL, FM, FQ, FX, FY, GU, HB, GV, GW, IA, IB, HY, JG, JT, JR, JS, JY, LA, LM, LI, LS, LR
+- Presets and config: G, N, S, T, X, AE, AL, AM, AP, AS, AV, AZ, BC, BJ, BO, BQ, BR, BV, CN, CV, FB, FL, FM, FQ, FX, FY, GU, HB, GV, GW, IA, IB, HY, JG, JT, JR, JS, JY, LA, LM, LI, LS, LR, LX
 - Manifest and outputs: F, M, N, S, Y, AE, AF, AL, BJ, BQ, BV, CN, CT, DM, DY, FC, FM, FZ, HB, HE, HQ, HF, HR, HS, HZ, JA, JB, JC, JQ, JR, JT, JS, JZ, JY, LA, LG, LI, LO, LS, LT, LR, LU, LV
 - Exports (PGPatcher, CS PBR, CM, XPMF, Also): P, V, AA, AB, AC, AD, AF, AG, AN, AT, BO, BR, BV, BY, CN, CO, CV, GE, GI, FM, FN, FO, FP, FT, FW, FV, HB, GV, GW, HL, HQ, HF, HJ, HT, HS, JH, JI, JN, JR, JS, JY, LB, LJ
 - CLI: I, J, K, X, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW
@@ -2672,3 +2672,10 @@ A stage recorder in the engine, a switch to turn it on, and tools that measure t
   - EP-C19: `-CopyFrom` takes a release-build overhead attempt that passed its reference check as a warm-fresh copy source.
   - EP-C20: a corpus whose output paths reach 260 characters runs under a shorter run root, with its own baseline, expected set and base reference.
 - **LW8 The profiling self-tests delete only what they made.** A self-test deletes only a file it created new, in a folder it created new (the 256 MB file of `profile-evict.ps1 -SelfTest`); the other deletes are the prune's (EP-O5).
+
+## Note LX - Mip quality, phase 1 (main team, 2026-11-27)
+
+Phase 1 of the mip quality survey: a harness, corpora and three opt-ins. No default changes (owner 2026-11-27).
+
+- **LX1 Mip quality metrics.** The harness's metrics are test-only code (`mip_metrics.rs`) and are taken on the decoded DDS levels. Metric A compares each level with an f64 Lanczos-8 resample of mip 0 in linear light (wrap and clamp edges, then the exact sRGB encode and rounding to codes), as PSNR on RGB codes, with a border band of 3 texels. Metric C is the halo energy against the footprint bounds of mip 0 and the overshoot share; the alpha metrics are the bilinear coverage, the mask IoU against the area-averaged mip-0 mask, and the per-tile pass-share error (levels of 8x8 and up). The overshoot share is the one float exception (MQ-R2): it counts texels of the pre-clamp `resample_rgb` outside [0, 1], and Box reports 0. The harness's footprint bounds come from its own code over `mip_quality::overlaps`, not from any engine guard (MQ-R3).
+

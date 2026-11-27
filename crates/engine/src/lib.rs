@@ -29,6 +29,8 @@ pub use texcore::load;
 pub mod manifest;
 pub(crate) mod migrate;
 #[cfg(test)]
+mod mip_metrics;
+#[cfg(test)]
 mod mip_quality;
 pub mod mips;
 pub mod ops;

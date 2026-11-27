@@ -54,7 +54,7 @@ fn length([x, y, z]: [f64; 3]) -> f64 {
 
 // Integer footprint endpoints avoid drift on odd dimensions. Overlaps are in units
 // of 1/dest source texels and need only be divided by the footprint area once.
-fn overlaps(i: u32, src: u32, dest: u32) -> impl Iterator<Item = (u32, f64)> {
+pub(crate) fn overlaps(i: u32, src: u32, dest: u32) -> impl Iterator<Item = (u32, f64)> {
     let step = u64::from(dest);
     let lo = u64::from(i) * u64::from(src);
     let hi = lo + u64::from(src);
@@ -135,6 +135,16 @@ fn area_means(
     level
 }
 
+// The exact sRGB encode of a linear value, clamped to [0, 1] first.
+pub(crate) fn linear_to_srgb_f64(x: f64) -> f64 {
+    let x = x.clamp(0., 1.);
+    if x <= 0.0031308 {
+        12.92 * x
+    } else {
+        1.055 * x.powf(1. / 2.4) - 0.055
+    }
+}
+
 fn stored_from_reference(level: &[[f64; 4]], kind: RefKind) -> Vec<[f64; 4]> {
     level
         .iter()
@@ -142,14 +152,7 @@ fn stored_from_reference(level: &[[f64; 4]], kind: RefKind) -> Vec<[f64; 4]> {
             let mut p = src;
             for v in &mut p[..3] {
                 *v = match kind {
-                    RefKind::LinearLight { .. } => {
-                        let x = v.clamp(0., 1.);
-                        if x <= 0.0031308 {
-                            12.92 * x
-                        } else {
-                            1.055 * x.powf(1. / 2.4) - 0.055
-                        }
-                    }
+                    RefKind::LinearLight { .. } => linear_to_srgb_f64(*v),
                     RefKind::Vector { .. } | RefKind::KeptNormal | RefKind::SignedRg => {
                         0.5 * *v + 0.5
                     }
