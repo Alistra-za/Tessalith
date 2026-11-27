@@ -657,4 +657,88 @@ mod tests {
             t[0] / t[23]
         );
     }
+
+    // A single white column on black at unit scale and zero offset: the box and the Gaussian disagree at its centre.
+    #[test]
+    fn a_white_column_separates_the_box_from_the_gaussian() {
+        let mut base = Rgba32F::new(64, 64, [0.0, 0.0, 0.0, 1.0]);
+        for y in 0..64 {
+            *base.at_mut(32, y) = [1.0, 1.0, 1.0, 1.0];
+        }
+        let v = View {
+            sx: 1.0,
+            sy: 1.0,
+            theta: 0.0,
+        };
+        let at = |f: &Frame| f.px[5 * f.n as usize + 32];
+        let b = render_reference(&base, 7, &v, (0.0, 0.0), None, PixelFilter::Box);
+        assert_eq!(b.n, 64);
+        for c in at(&b) {
+            assert!((c - 0.75).abs() < 1e-9, "box {c}");
+        }
+        let g = render_reference(&base, 7, &v, (0.0, 0.0), None, PixelFilter::Gauss);
+        for c in at(&g) {
+            assert!((c - 0.61096227).abs() < 1e-6, "gauss {c}");
+        }
+    }
+
+    #[test]
+    fn a_tagged_midtone_is_decoded_to_light() {
+        let level = vec![vec![
+            [0, 0, 0, 0],
+            [255, 255, 255, 255],
+            [128, 128, 128, 128],
+            [0, 0, 0, 0],
+        ]];
+        let tagged = decoded_chain(&level, &[(4, 1)], true);
+        // u = 0.625 is the centre of texel 2.
+        let s = sample_linear(&tagged, 0.0, 0.625, 0.5);
+        for &c in &s[..3] {
+            assert!((c - 0.21586).abs() < 1e-4, "tagged midtone {c}");
+        }
+        assert!(
+            (s[3] - 128.0 / 255.0).abs() < 1e-12,
+            "tagged alpha {}",
+            s[3]
+        );
+    }
+
+    #[test]
+    fn the_alpha_test_comes_before_the_pixel_filter() {
+        // Alpha alternates by column, two texels a pixel: half of each pixel's samples pass, so the box mean of
+        // foreground 0.75 and background 0.18 is 0.465 (a test after the filter would see alpha 128 and pass).
+        let mut base = Rgba32F::new(64, 64, [0.75, 0.75, 0.75, 0.0]);
+        for (i, p) in base.px.iter_mut().enumerate() {
+            p[3] = if i % 2 == 0 { 1.0 } else { 0.0 };
+        }
+        let v = View {
+            sx: 2.0,
+            sy: 2.0,
+            theta: 0.0,
+        };
+        let cut = Some(Cutout {
+            threshold: 127,
+            compare: AlphaCompare::Gt,
+        });
+        let b = render_reference(&base, 7, &v, (0.0, 0.0), cut, PixelFilter::Box);
+        assert_eq!(b.n, 32);
+        assert_frame(&b, 0.465, 1e-9, "box alpha stripes");
+    }
+
+    #[test]
+    fn ffd_counts_decreases_as_well_as_increases() {
+        let frame = |v: f64| Frame {
+            n: 2,
+            px: vec![[v; 3]; 4],
+        };
+        // A monotone sequence gives the same total with signed differences (up to its sign), so reversing the
+        // frames cannot tell abs() from a missing one. A zigzag has both signs: |0.3|, |-0.2|, |0.3| give 0.8 / 3,
+        // where signed differences give -0.4 / 3 (or +0.4 / 3 the other way round).
+        let frames = [frame(0.0), frame(0.3), frame(0.1), frame(0.4)];
+        let d = ffd(&frames);
+        assert!((d - 0.8 / 3.0).abs() < 1e-12, "ffd {d}");
+        let reversed = [frame(0.4), frame(0.1), frame(0.3), frame(0.0)];
+        let d = ffd(&reversed);
+        assert!((d - 0.8 / 3.0).abs() < 1e-12, "reversed ffd {d}");
+    }
 }
