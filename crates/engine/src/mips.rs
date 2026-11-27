@@ -8,8 +8,8 @@
 //! - **Anti-ringing** (`mips.anti_ringing`, off by default; Note LX4): Mitchell and Kaiser RGB is clamped to each
 //!   texel's mip-0 footprint ([`footprint_bounds`]) before that domain clamp.
 //! - **Coverage:** the coverage fit stores a remap of the (box) alpha; with `mips.coverage_rank = tent` it also ranks
-//!   candidates by a tent resample of mip 0's alpha, never stored (Note LX6). With `cutout` or `cutout_blend` only tent
-//!   is allowed (S-mips-2, Note FM28).
+//!   candidates by a tent resample of mip 0's alpha, never stored (Note LX6). Tent is the only supported non-box RGB
+//!   filter for `cutout` and `cutout_blend` (S-mips-2, Note FM28).
 //! - **Alpha-weighted RGB** takes box or tent. Tent weights each tap by the source alpha
 //!   ([`crate::filter::resample_rgb_weighted`]); Mitchell and Kaiser would ring at cutout edges.
 //! - **Box-only contents:** normal renormalisation, the `_cnr` self-bake, `LengthPyramid` and roughness r² are box

@@ -159,13 +159,21 @@ fn bayer_key(i: usize, width: u32) -> (u32, u32, u32, usize) {
     )
 }
 
+/// The indices of the texels with `b > 0`. The vector is reserved at `b.len()` slots up front, so it never relocates
+/// while it fills and stays inside the one `usize` a texel that `api::rank_bytes` charges.
+fn eligible_indices(b: &[f32]) -> Vec<usize> {
+    let mut eligible = Vec::with_capacity(b.len());
+    eligible.extend((0..b.len()).filter(|&i| b[i] > 0.0));
+    eligible
+}
+
 /// Which texels pass under a rank alpha (Note LX6). The eligible texels have `b > 0` (zero is never raised). Opaque
 /// ones (`b >= 1`) come first, in [`bayer_key`] order (their rank is not read, so opaque stays opaque while there are
 /// `k` places); then the partly transparent ones by `r` descending, then [`bayer_key`]. The first `min(k, eligible)`
 /// pass; `None` when none is eligible. `b` is the level's alpha as [`unit_alpha`] reads it and `r` its rank, both
 /// row-major with `width` texels per row. Cost: one index a texel and a selection (linear), once per fitted level.
 fn exact_pass_set_ranked(b: &[f32], r: &[f32], width: u32, k: usize) -> Option<Vec<bool>> {
-    let mut eligible: Vec<usize> = (0..b.len()).filter(|&i| b[i] > 0.0).collect();
+    let mut eligible = eligible_indices(b);
     let k = k.min(eligible.len());
     if k == 0 {
         return None;
@@ -1176,25 +1184,79 @@ pub(crate) mod tests {
 
     /// Note LX6: `fit_coverage` takes the rank's edges from mip 0 through `mips::resolve_edges`. On `uneven()` wrap
     /// passes columns 1 and 2 of level 1; clamp (column 0's taps read source column 0 twice, column 3's never reach it)
-    /// ranks columns 0 to 2 all at 0.5, so the Bayer order passes columns 0 and 2; `auto` resolves to wrap here (8x2
-    /// with an all-zero RGB: no seam on x, and y has under 4 texels). Catches fixed edges, or an unresolved `auto`.
+    /// ranks columns 0 to 2 all at 0.5, so the Bayer order passes columns 0 and 2. Mip 0's RGB decides `auto`: all
+    /// zero has no seam on x (y has under 4 texels), so `auto` wraps; a step with constant pairs at each end of x
+    /// (0 for x < 4, 1 above) has `d_in` 0 and a seam of 1, so `auto` clamps. Catches fixed edges, an unresolved
+    /// `auto`, or an `auto` that always means wrap.
     #[test]
     fn fit_coverage_takes_the_rank_edges_from_mip_0() {
         let mut p = crate::ops::tests::cutout_profile();
         p.mips.coverage_rank = CoverageRank::Tent;
         let (t, cmp) = (p.alpha.threshold, p.alpha.compare);
         let (wrap, clamp) = ([false, true, true, false], [true, false, true, false]);
-        for (edge, want) in [
-            (MipEdge::Wrap, wrap),
-            (MipEdge::Clamp, clamp),
-            (MipEdge::Auto, wrap),
+        let stepped = || {
+            let mut c = uneven();
+            for y in 0..2 {
+                for x in 4..8 {
+                    c[0].at_mut(x, y)[..3].copy_from_slice(&[1.0; 3]);
+                }
+            }
+            c
+        };
+        for (edge, rgb_step, want) in [
+            (MipEdge::Wrap, false, wrap),
+            (MipEdge::Clamp, false, clamp),
+            (MipEdge::Auto, false, wrap),
+            (MipEdge::Wrap, true, wrap),
+            (MipEdge::Auto, true, clamp),
         ] {
             p.mips.edge = edge;
-            let mut c = uneven();
+            let mut c = if rgb_step { stepped() } else { uneven() };
             fit_coverage(&mut c, &p, None);
-            assert_eq!(pass_set(&c[1], t, cmp), want, "{edge:?}");
-            assert_eq!(pass_count(&c[1], t, cmp), 2, "{edge:?}");
+            assert_eq!(pass_set(&c[1], t, cmp), want, "{edge:?} step {rgb_step}");
+            assert_eq!(pass_count(&c[1], t, cmp), 2, "{edge:?} step {rgb_step}");
         }
+    }
+
+    /// Note LX6: the stored alpha of a partly transparent texel is the remap of its box alpha, not a flat value. Four
+    /// texels with box alpha 0.25, 0.5, 0.75, 0.875 and k = 2, the last two ranked on top: the lowest passing alpha
+    /// (0.75) lands on `t_pass`, 0.875 halfway to 1, the highest failing (0.5) on `t_fail` and 0.25 at `t_fail / 2`.
+    /// Catches a fit that flattens passing partials to `t_pass` and failing ones to `t_fail`.
+    #[test]
+    fn ranked_remap_keeps_the_gradient_of_partly_transparent_texels() {
+        let mut base = Rgba32F::new(8, 2, [0.0; 4]);
+        for q in &mut base.px[..8] {
+            q[3] = 1.0; // p = 1/2, so k = 2 at 4x1
+        }
+        let mut lvl1 = Rgba32F::new(4, 1, [0.0; 4]);
+        for (q, a) in lvl1.px.iter_mut().zip([0.25, 0.5, 0.75, 0.875]) {
+            q[3] = a;
+        }
+        let rank = vec![vec![], vec![0.0, 0.1, 0.5, 1.0]];
+        let mut c = vec![base, lvl1];
+        preserve_coverage_ranked(&mut c, None, 127, AlphaCompare::Gt, &rank);
+        let code = first_passing_code(127, AlphaCompare::Gt).unwrap();
+        let t_pass = first_float_with_code(code + EDGE_MARGIN_CODES);
+        let t_fail = first_float_with_code(code - EDGE_MARGIN_CODES).next_down();
+        let got: Vec<f32> = alpha_of(&c[1]).collect();
+        let want = [t_fail / 2.0, t_fail, t_pass, t_pass + (1.0 - t_pass) / 2.0];
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() < 1e-6, "{got:?} vs {want:?}");
+        }
+    }
+
+    /// Note LX6: the selection's index vector is reserved at `b.len()` slots, the one `usize` a texel that
+    /// `api::rank_bytes` charges. Growing from empty on 3000 eligible texels ends at capacity 4096. A test cannot see
+    /// the allocator relocate, so this checks the capacity left after the build.
+    #[test]
+    fn eligible_indices_are_reserved_at_the_texel_count() {
+        let b = vec![0.5f32; 3000];
+        assert_eq!(eligible_indices(&b).len(), 3000);
+        assert!(eligible_indices(&b).capacity() <= b.len());
+        let sparse: Vec<f32> = (0..3000).map(|i| (i % 3 == 0) as u8 as f32).collect();
+        let e = eligible_indices(&sparse);
+        assert_eq!(e.len(), 1000);
+        assert!(e.capacity() <= sparse.len());
     }
 
     /// Note LX6: no "already on target" shortcut under tent. 8x8 fitted to p = 1/16 (`target` Some, as after a resize),
