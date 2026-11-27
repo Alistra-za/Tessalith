@@ -3,7 +3,16 @@ r"""Engine profiling summariser (plan 2026-11-21-engine-profile, Task 5). Standa
   py -3.13 -I -X utf8 tools\profile-summary.py --accept <list> --runroot <RunRoot> --out <new folder>
   py -3.13 -I -X utf8 tools\profile-summary.py --check <attempt folder> --runroot <RunRoot> [--reference <attempt folder>]
   py -3.13 -I -X utf8 tools\profile-summary.py --mipq <json>... --out <new folder>
+  py -3.13 -I -X utf8 tools\profile-summary.py --mipq-compare <report.json> --out <new folder> [--guards <guards.json>]
   py -3.13 -I -X utf8 tools\profile-summary.py --self-test
+
+--mipq-compare: the comparison summary of tools\mipq-compare.ps1's report (line 1 header, then JSON): per non-baseline
+configuration, metric, level or view and group, the paired statistics against the baseline (writes mipq-compare.json and
+.md). --guards reads the decision rule as data, a list of {name, part, candidate, reference, metric, level | view,
+statistic, tolerance}; metric is "<group>.<name>" for a level (a.psnr, c.halo, alpha.iou) and a view metric's name
+(ssim2_box) for a view; statistic is median_value_le (candidate median <= reference median + tolerance),
+delta_win (median delta > tolerance and the t-interval wholly above 0) or delta_not_worse (interval not wholly below 0).
+It writes verdicts.json and the verdict table. Fewer than 2 pairs is "insufficient".
 
 --accept: the list names accepted attempt folders (names inside RunRoot), one per line, grouped under
 `[<label> <cohort>]` headers; one `reference <attempt>` line per label (under any header of that label). An
@@ -1231,6 +1240,251 @@ def run_mipq(args):
     return 0
 
 
+# ---------------------------------------------------------------- mip quality comparison (phase 1, Task 6)
+
+# 97.5 % quantile of Student's t for 1..30 degrees of freedom; beyond that the Cornish-Fisher series below.
+T975 = [12.7062, 4.3027, 3.1824, 2.7764, 2.5706, 2.4469, 2.3646, 2.3060, 2.2622, 2.2281, 2.2010, 2.1788, 2.1604,
+        2.1448, 2.1314, 2.1199, 2.1098, 2.1009, 2.0930, 2.0860, 2.0796, 2.0739, 2.0687, 2.0639, 2.0595, 2.0555,
+        2.0518, 2.0484, 2.0452, 2.0423]
+
+# Better direction and tie tolerance of each ranked metric (|delta| below the tolerance is a tie).
+MQ_RANK = {
+    "psnr": ("higher", 0.005), "border_psnr_wrap": ("higher", 0.005), "border_psnr_clamp": ("higher", 0.005),
+    "ssim2": ("higher", 0.005), "psnr_box": ("higher", 0.005), "psnr_gauss": ("higher", 0.005),
+    "ssim2_box": ("higher", 0.005), "ssim2_gauss": ("higher", 0.005), "iou": ("higher", 1e-4),
+    "halo": ("lower", 1e-6), "overshoot_share": ("lower", 1e-6), "bilinear_error_abs": ("lower", 1e-6),
+    "tile_error": ("lower", 1e-6), "shimmer_excess": ("lower", 1e-6)}
+# (group, metric) of a level row; `bilinear_error` is signed, reported in the report and never ranked.
+MQ_LEVEL = [("a", "psnr"), ("a", "ssim2"), ("a", "border_psnr_wrap"), ("a", "border_psnr_clamp"),
+            ("c", "overshoot_share"), ("c", "halo"), ("alpha", "bilinear_error_abs"), ("alpha", "iou"), ("alpha", "tile_error")]
+MQ_VIEW = ["ssim2_box", "ssim2_gauss", "psnr_box", "psnr_gauss", "shimmer_excess"]
+# Markdown order: B first, then A, C and alpha.
+MQ_SECTIONS = [("B: views", [("view", m) for m in ("ssim2_box", "ssim2_gauss", "psnr_box", "psnr_gauss")]),
+               ("A: levels", [("level", "a." + m) for m in ("psnr", "ssim2", "border_psnr_wrap", "border_psnr_clamp")]),
+               ("C: levels and views", [("level", "c.overshoot_share"), ("level", "c.halo"), ("view", "shimmer_excess")]),
+               ("Alpha: levels", [("level", "alpha." + m) for m in ("bilinear_error_abs", "iou", "tile_error")])]
+
+
+def t_quantile(df):
+    """97.5 % Student t quantile for df >= 1."""
+    if df <= len(T975):
+        return T975[df - 1]
+    z = 1.959964
+    return z + (z ** 3 + z) / (4 * df) + (5 * z ** 5 + 16 * z ** 3 + 3 * z) / (96 * df * df)
+
+
+def t_interval(deltas):
+    """(mean, lo, hi) of the 95 % t-interval of the mean; lo and hi are None under 2 values."""
+    n = len(deltas)
+    if n == 0:
+        return None, None, None
+    mean = sum(deltas) / n
+    if n < 2:
+        return mean, None, None
+    sd = math.sqrt(sum((d - mean) ** 2 for d in deltas) / (n - 1))
+    half = t_quantile(n - 1) * sd / math.sqrt(n)
+    return mean, mean - half, mean + half
+
+
+def read_report(path):
+    """A results file: line 1 is the header, the rest is the full JSON."""
+    with open(path, "r", encoding="utf-8-sig") as f:
+        head, _, rest = f.read().partition("\n")
+    json.loads(head)
+    if not rest.strip():
+        raise ValueError("%s has no JSON after its header line" % path)
+    return json.loads(rest)
+
+
+def _num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+
+
+def flatten_job(job):
+    """{config: {(kind, metric, at): number}} for one job row; a null or absent group is absent."""
+    out = {}
+    for cfg, c in job.get("configs", {}).items():
+        flat = out.setdefault(cfg, {})
+        for lv in c.get("levels", []):
+            for grp, name in MQ_LEVEL:
+                v = _num((lv.get(grp) or {}).get(name))
+                if v is not None:
+                    flat[("level", "%s.%s" % (grp, name), lv["level"])] = v
+        for vw in c.get("views", []):
+            for name in MQ_VIEW:
+                v = _num(vw.get(name))
+                if v is not None:
+                    flat[("view", name, vw["view"])] = v
+    return out
+
+
+def _pairs(flats, jobs, cand, ref, key):
+    """(candidate, reference) values of the jobs where both are numbers."""
+    out = []
+    for i in jobs:
+        c, r = flats[i].get(cand, {}).get(key), flats[i].get(ref, {}).get(key)
+        if c is not None and r is not None:
+            out.append((c, r))
+    return out
+
+
+def _delta_stats(pairs, better, tol):
+    ds = [c - r for c, r in pairs]
+    mean, lo, hi = t_interval(ds)
+    win = lambda d: abs(d) >= tol and (d > 0) == (better == "higher")
+    ties = sum(1 for d in ds if abs(d) < tol)
+    wins = sum(1 for d in ds if win(d))
+    return {"n": len(ds), "mean": mean, "lo": lo, "hi": hi, "median": statistics.median(ds) if ds else None,
+            "wins": wins, "losses": len(ds) - wins - ties, "ties": ties}
+
+
+def _group_members(jobs):
+    groups = {"all": list(range(len(jobs)))}
+    for field, label in (("class", "class"), ("subtype", "subtype"), ("source", "source")):
+        for i, j in enumerate(jobs):
+            if j.get(field):
+                groups.setdefault("%s=%s" % (label, j[field]), []).append(i)
+    return groups
+
+
+def _short(key):
+    return key[1].split(".")[-1]
+
+
+def aggregate_mipq_compare(report):
+    jobs = report.get("jobs", [])
+    flats = [flatten_job(j) for j in jobs]
+    base = report.get("baseline") or report["configs"][0]["name"]
+    keys = sorted({k for f in flats for flat in f.values() for k in flat},
+                  key=lambda k: (k[0], k[1], str(k[2]) if k[0] == "view" else "%06d" % k[2]))
+    groups = _group_members(jobs)
+    rows = []
+    for cfg in [c["name"] for c in report["configs"] if c["name"] != base]:
+        for key in keys:
+            better, tol = MQ_RANK[_short(key)]
+            for group, members in groups.items():
+                pairs = _pairs(flats, members, cfg, base, key)
+                row = {"config": cfg, "kind": key[0], "metric": key[1], "at": key[2], "group": group, "better": better}
+                row.update(_delta_stats(pairs, better, tol))
+                row["median_value"] = statistics.median([c for c, _ in pairs]) if pairs else None
+                row["baseline_median_value"] = statistics.median([r for _, r in pairs]) if pairs else None
+                rows.append(row)
+    return {"baseline": base, "ssim2": report.get("ssim2"), "isa": report.get("isa"), "commit": report.get("commit"),
+            "configs": [c["name"] for c in report["configs"]], "scored": len(jobs), "skipped": len(report.get("skipped", [])),
+            "isa_skips": report.get("isa_skips", {}), "ssim2_errors": len(report.get("ssim2_errors", [])), "rows": rows}
+
+
+GUARD_STATS = ("median_value_le", "delta_win", "delta_not_worse")
+
+
+def evaluate_guards(report, guards):
+    """Verdicts of the rule in `guards` (a list, or {"comparisons": [...]}), from the report's job rows."""
+    comps = guards["comparisons"] if isinstance(guards, dict) else guards
+    names = {c["name"] for c in report["configs"]}
+    jobs = report.get("jobs", [])
+    flats = [flatten_job(j) for j in jobs]
+    everyone = list(range(len(jobs)))
+    verdicts = []
+    for g in comps:
+        for f in ("candidate", "reference"):
+            if g[f] not in names:
+                raise ValueError("guard %s: %s %s is not a configuration of the report" % (g.get("name"), f, g[f]))
+        if g["statistic"] not in GUARD_STATS:
+            raise ValueError("guard %s: unknown statistic %s" % (g.get("name"), g["statistic"]))
+        if ("level" in g) == ("view" in g):
+            raise ValueError("guard %s: name exactly one of level and view" % g.get("name"))
+        key = ("level", g["metric"], g["level"]) if "level" in g else ("view", g["metric"], g["view"])
+        if _short(key) not in MQ_RANK:
+            raise ValueError("guard %s: unknown metric %s" % (g.get("name"), g["metric"]))
+        better, _ = MQ_RANK[_short(key)]
+        if g["statistic"].startswith("delta") and better != "higher":
+            raise ValueError("guard %s: %s reads a higher-is-better metric" % (g.get("name"), g["statistic"]))
+        pairs = _pairs(flats, everyone, g["candidate"], g["reference"], key)
+        v = {"name": g["name"], "part": g.get("part", ""), "candidate": g["candidate"], "reference": g["reference"],
+             "metric": g["metric"], "at": key[2], "statistic": g["statistic"], "tolerance": g["tolerance"], "n": len(pairs),
+             "value": None, "lo": None, "hi": None, "verdict": "insufficient"}
+        if len(pairs) >= 2:
+            tol = g["tolerance"]
+            if g["statistic"] == "median_value_le":
+                cm, rm = statistics.median([c for c, _ in pairs]), statistics.median([r for _, r in pairs])
+                v.update(value=cm - rm, candidate_median=cm, reference_median=rm)
+                ok = cm <= rm + tol
+            else:
+                d = _delta_stats(pairs, better, tol)
+                v.update(value=d["median"], lo=d["lo"], hi=d["hi"])
+                ok = d["median"] > tol and d["lo"] > 0 if g["statistic"] == "delta_win" else d["hi"] >= 0
+            v["verdict"] = "pass" if ok else "fail"
+        verdicts.append(v)
+    parts = {}
+    for v in verdicts:
+        p = parts.setdefault(v["candidate"], {}).setdefault(v["part"], [])
+        p.append(v["verdict"])
+    rolled = {c: {part: "fail" if "fail" in vs else "insufficient" if "insufficient" in vs else "pass" for part, vs in ps.items()}
+              for c, ps in parts.items()}
+    return {"verdicts": verdicts, "parts": rolled}
+
+
+def _f(x, nd=4):
+    return "-" if x is None else "%.*g" % (nd, x)
+
+
+def _at(kind, at):
+    return ("L%d" % at) if kind == "level" else str(at)
+
+
+def render_mipq_compare_md(agg, verdicts=None):
+    L = ["# Mip quality comparison", "",
+         "Baseline `%s`. Each row is configuration minus baseline over the jobs where both values are numbers (n); "
+         "the interval is the 95 %% t-interval of the mean. Wins, losses and ties follow each metric's better direction and tie "
+         "tolerance. The last two columns are the corpus medians of the values themselves over the same jobs (configuration, "
+         "baseline). SSIMULACRA2: %s. ISA: %s. Scored jobs: %d, skipped: %d." % (
+             agg["baseline"], agg["ssim2"], agg["isa"], agg["scored"], agg["skipped"]),
+         "`bilinear_error` (signed) is in the report and is not ranked.", ""]
+    if verdicts is not None:
+        L += ["## Verdicts", "", "| configuration | part | verdict |", "|---|---|---|"]
+        for c, ps in sorted(verdicts["parts"].items()):
+            for part, vd in sorted(ps.items()):
+                L.append("| %s | %s | %s |" % (c, part or "-", vd))
+        L += ["", "| configuration | part | comparison | against | metric | at | statistic | tolerance | value | interval | n | verdict |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+        for v in verdicts["verdicts"]:
+            L.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %d | %s |" % (
+                v["candidate"], v["part"] or "-", v["name"], v["reference"], v["metric"], v["at"], v["statistic"],
+                _f(v["tolerance"]), _f(v["value"]), "-" if v["lo"] is None else "%s to %s" % (_f(v["lo"]), _f(v["hi"])),
+                v["n"], v["verdict"]))
+        L.append("")
+    for title, metrics in MQ_SECTIONS:
+        L += ["## " + title, ""]
+        for kind, metric in metrics:
+            rows = [r for r in agg["rows"] if r["kind"] == kind and r["metric"] == metric]
+            if not rows:
+                continue
+            L += ["### %s" % metric, "", "| group | configuration | at | n | mean | 95 % interval | median | wins | losses | ties | median value | baseline median |",
+                  "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+            for r in sorted(rows, key=lambda r: (r["group"] != "all", r["group"], r["config"], str(r["at"]) if kind == "view" else r["at"])):
+                L.append("| %s | %s | %s | %d | %s | %s | %s | %d | %d | %d | %s | %s |" % (
+                    r["group"], r["config"], _at(kind, r["at"]), r["n"], _f(r["mean"]),
+                    "-" if r["lo"] is None else "%s to %s" % (_f(r["lo"]), _f(r["hi"])), _f(r["median"]),
+                    r["wins"], r["losses"], r["ties"], _f(r["median_value"]), _f(r["baseline_median_value"])))
+            L.append("")
+    return "\n".join(L) + "\n"
+
+
+def run_mipq_compare(args):
+    # No check_out: its protected list guards the profiling run roots, and a comparison run root may sit under the
+    # repository's scratch folder. makedirs (no exist_ok) and mode "x" still refuse an existing folder or file.
+    report = read_report(args.mipq_compare)
+    agg = aggregate_mipq_compare(report)
+    verdicts = evaluate_guards(report, read_json(args.guards)) if args.guards else None
+    os.makedirs(args.out)
+    write_new(os.path.join(args.out, "mipq-compare.json"), json.dumps(agg, indent=2) + "\n")
+    if verdicts is not None:
+        write_new(os.path.join(args.out, "verdicts.json"), json.dumps(verdicts, indent=2) + "\n")
+    write_new(os.path.join(args.out, "mipq-compare.md"), render_mipq_compare_md(agg, verdicts))
+    print("wrote %s" % args.out)
+    return 0
+
+
 # ---------------------------------------------------------------- self-test
 
 def mk_report(spans, calls, wall=None, jobs=None):
@@ -1579,6 +1833,139 @@ def _slow_stale(att, expected, copied):
     return probs
 
 
+def mk_cmp(values, classes=("hair", "hair", "tree")):
+    """A comparison report: values[config][(kind, metric, at)] is one number (or None) per job."""
+    n = len(classes)
+    jobs = []
+    for i in range(n):
+        cfgs = {}
+        for cfg, kv in values.items():
+            levels, views = {}, {}
+            for (kind, metric, at), vs in kv.items():
+                if kind == "level":
+                    grp, name = metric.split(".")
+                    levels.setdefault(at, {"level": at}).setdefault(grp, {})[name] = vs[i]
+                else:
+                    views.setdefault(at, {"view": at})[metric] = vs[i]
+            cfgs[cfg] = {"base": {}, "isa_skipped": False, "levels": [levels[k] for k in sorted(levels)],
+                         "views": list(views.values())}
+        jobs.append({"output": "j%d.dds" % i, "subtype": "diffuse", "class": classes[i], "source": "src", "format": "bc7", "configs": cfgs})
+    return {"commit": "c", "input": "i", "isa": "avx2", "baseline": "box", "ssim2": "run",
+            "configs": [{"name": c, "set": "", "out": ""} for c in values],
+            "jobs": jobs, "skipped": [{"output": "d.dds", "subtype": "diffuse", "why": {"tent": "rebuild mismatch"}, "isa_skipped": []}],
+            "isa_skips": {}, "ssim2_errors": []}
+
+
+def cmp_row(agg, **kv):
+    for r in agg["rows"]:
+        if all(r.get(k) == v for k, v in kv.items()):
+            return r
+    return None
+
+
+def selftest_mipq_compare(t):
+    P0, H0 = ("level", "a.psnr", 0), ("level", "c.halo", 0)
+    rep = mk_cmp({"box": {P0: [30, 31, 32], H0: [0.2, 0.1, 0.3], ("level", "a.psnr", 1): [10, 10, 10], ("level", "c.halo", 1): [0.2, 0.2, 0.2],
+                          ("view", "ssim2_box", "front"): [80, 81, 82]},
+                  "tent": {P0: [31, 31, 34], H0: [0.1, 0.1, 0.4], ("level", "a.psnr", 1): [10.004, 10.006, 10.004], ("level", "c.halo", 1): [0.1, 0.1, 0.3],
+                           ("view", "ssim2_box", "front"): [81, 82, None]}})
+    agg = aggregate_mipq_compare(rep)
+    r = cmp_row(agg, config="tent", metric="a.psnr", at=0, group="all")
+    t.ok("mipq_compare: paired statistics of a psnr level", r is not None and r["n"] == 3 and abs(r["mean"] - 1.0) < 1e-9
+         and abs(r["median"] - 1.0) < 1e-9 and (r["wins"], r["losses"], r["ties"]) == (2, 0, 1)
+         and abs(r["lo"] + 1.484) < 1e-3 and abs(r["hi"] - 3.484) < 1e-3, r)
+    t.ok("mipq_compare: the corpus medians of the values themselves ride beside the delta",
+         r is not None and r["median_value"] == 31 and r["baseline_median_value"] == 31, r)
+    h = cmp_row(agg, config="tent", metric="c.halo", at=0, group="all")
+    t.ok("mipq_compare: lower is better for halo", h is not None and (h["wins"], h["losses"], h["ties"]) == (1, 1, 1), h)
+    h1 = cmp_row(agg, config="tent", metric="c.halo", at=1, group="all")
+    t.ok("mipq_compare: a lower halo is a win, a higher one a loss (2 wins, 1 loss)", h1 is not None and (h1["wins"], h1["losses"], h1["ties"]) == (2, 1, 0), h1)
+    p1 = cmp_row(agg, config="tent", metric="a.psnr", at=1, group="all")
+    t.ok("mipq_compare: a psnr delta of 0.004 is a tie and 0.006 a win", p1 is not None and (p1["wins"], p1["ties"]) == (1, 2), p1)
+    v = cmp_row(agg, config="tent", metric="ssim2_box", at="front", group="all")
+    t.ok("mipq_compare: a null drops that pair only, n counts the rest", v is not None and v["n"] == 2 and v["wins"] == 2, v)
+    t.ok("mipq_compare: a skipped job enters no n", agg["scored"] == 3 and agg["skipped"] == 1 and r is not None and r["n"] == 3)
+    hair = cmp_row(agg, config="tent", metric="a.psnr", at=0, group="class=hair")
+    t.ok("mipq_compare: class=hair groups only its jobs", hair is not None and hair["n"] == 2 and abs(hair["mean"] - 0.5) < 1e-9
+         and (hair["wins"], hair["ties"]) == (1, 1), hair)
+    t.ok("mipq_compare: the baseline gets no row", cmp_row(agg, config="box") is None)
+    md = render_mipq_compare_md(agg)
+    t.ok("mipq_compare: the markdown leads with B and has a tent row per metric",
+         0 <= md.find("## B: views") < md.find("## A: levels") and "| all | tent | front | 2 |" in md and "| all | tent | L0 | 3 |" in md, md[:400])
+    t.ok("mipq_compare: t_interval matches the table for df 2 and a long series for df 40",
+         abs(t_quantile(2) - 4.3027) < 1e-4 and abs(t_quantile(40) - 2.0211) < 1e-3)
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "report.json")
+        with open(p, "w", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps({"commit": "c"}) + "\n" + json.dumps(rep, indent=1))
+        t.ok("mipq_compare: a report is read from line 2 after its header", read_report(p)["jobs"][0]["output"] == "j0.dds")
+
+
+def selftest_mipq_guards(t):
+    H1 = ("level", "c.halo", 1)
+    B = ("view", "ssim2_box", "front")
+    P0 = ("level", "a.psnr", 0)
+
+    def rep(mitchell_halo, b_delta=(0.02, 0.021, 0.019), tent_psnr=(31, 31, 34)):
+        base = [80, 81, 82]
+        return mk_cmp({"box": {B: base, P0: [30, 31, 32]},
+                       "tent": {H1: [0.1, 0.1, 0.1], B: [x + d for x, d in zip(base, b_delta)], P0: list(tent_psnr)},
+                       "mitchell": {H1: [mitchell_halo] * 3, B: base, P0: [30, 31, 32]}})
+    guards = [
+        {"name": "halo1", "part": "guards", "candidate": "tent", "reference": "mitchell", "metric": "c.halo", "level": 1,
+         "statistic": "median_value_le", "tolerance": 1e-6},
+        {"name": "b_box", "part": "B", "candidate": "tent", "reference": "box", "metric": "ssim2_box", "view": "front",
+         "statistic": "delta_win", "tolerance": 0.005},
+        {"name": "a_psnr", "part": "A", "candidate": "tent", "reference": "box", "metric": "a.psnr", "level": 0,
+         "statistic": "delta_not_worse", "tolerance": 0}]
+
+    def verdict(report, name):
+        vs = [v for v in evaluate_guards(report, guards)["verdicts"] if v["name"] == name]
+        return vs[0]["verdict"] if vs else None
+    t.ok("mipq_guards: a median halo within 1e-6 of mitchell's passes", verdict(rep(0.1 + 1e-7), "halo1") == "pass")
+    t.ok("mipq_guards: a median halo 1e-5 over mitchell's fails", verdict(rep(0.1 - 1e-5), "halo1") == "fail")
+    t.ok("mipq_guards: B passes at median 0.02 with the interval above 0", verdict(rep(0.1), "b_box") == "pass")
+    t.ok("mipq_guards: B fails at median 0.004 although the interval is above 0",
+         verdict(rep(0.1, b_delta=(0.004, 0.0041, 0.0039)), "b_box") == "fail")
+    t.ok("mipq_guards: B fails when the interval reaches below 0 although the median is large",
+         verdict(rep(0.1, b_delta=(0.03, -0.01, 0.03)), "b_box") == "fail")
+    t.ok("mipq_guards: A passes with an interval of (-1.484, 3.484)", verdict(rep(0.1), "a_psnr") == "pass")
+    t.ok("mipq_guards: A fails with an interval wholly below 0", verdict(rep(0.1, tent_psnr=(29, 29.9, 31.1)), "a_psnr") == "fail")
+    out = evaluate_guards(rep(0.1 - 1e-5), guards)
+    t.ok("mipq_guards: the part roll-up names a failed part and a passed one",
+         out["parts"].get("tent") == {"guards": "fail", "B": "pass", "A": "pass"}, out["parts"])
+    one = rep(0.1)
+    for j in one["jobs"][1:]:
+        j["configs"]["tent"]["views"][0]["ssim2_box"] = None
+    t.ok("mipq_guards: fewer than 2 pairs is insufficient, not a pass", verdict(one, "b_box") == "insufficient")
+    t.ok("mipq_guards: the verdicts read the job rows, not an aggregate",
+         [v["n"] for v in evaluate_guards(rep(0.1), guards)["verdicts"]] == [3, 3, 3])
+    try:
+        evaluate_guards(rep(0.1), [dict(guards[0], candidate="nope")])
+        t.ok("mipq_guards: an unknown configuration is refused", False)
+    except ValueError as e:
+        t.ok("mipq_guards: an unknown configuration is refused", "nope" in str(e), str(e))
+
+
+def selftest_mipq_paired_reference(t):
+    I0 = ("level", "alpha.iou", 0)
+    guards = [{"name": "iou_%s" % ref, "part": "cutout", "candidate": "tent-rank", "reference": ref, "metric": "alpha.iou",
+               "level": 0, "statistic": "delta_win", "tolerance": 1e-4} for ref in ("box", "tent")]
+
+    def rep(rank):
+        return mk_cmp({"box": {I0: [0.5, 0.5, 0.5]}, "tent": {I0: [0.7, 0.7, 0.71]}, "tent-rank": {I0: rank}})
+
+    def verdicts(report):
+        return {v["reference"]: v for v in evaluate_guards(report, guards)["verdicts"]}
+    v = verdicts(rep([0.7, 0.701, 0.71]))
+    t.ok("mipq_paired_reference: the IoU part against box passes (deltas 0.2, 0.201, 0.21)", v.get("box", {}).get("verdict") == "pass", v)
+    t.ok("mipq_paired_reference: against tent it fails (deltas 0, 0.001, 0; median 0)",
+         v.get("tent", {}).get("verdict") == "fail" and v["tent"]["value"] == 0 and v["tent"]["n"] == 3, v)
+    w = verdicts(rep([0.7, None, None]))
+    t.ok("mipq_paired_reference: a null in two jobs leaves 1 pair, insufficient",
+         w.get("tent", {}).get("verdict") == "insufficient" and w["tent"]["n"] == 1, w)
+
+
 def selftest_paths(t):
     n = "protected_out_paths"
     prot = protected_list()
@@ -1818,7 +2205,7 @@ def selftest_cli(t):
 
 def self_test():
     t = T()
-    for fn in (selftest_accounting, selftest_stats, selftest_acceptance, selftest_mipq, selftest_paths, selftest_scale, selftest_cli):
+    for fn in (selftest_accounting, selftest_stats, selftest_acceptance, selftest_mipq, selftest_mipq_compare, selftest_mipq_guards, selftest_mipq_paired_reference, selftest_paths, selftest_scale, selftest_cli):
         try:
             fn(t)
         except Exception as e:  # a crashing case is a failure, with its traceback
@@ -1838,10 +2225,14 @@ def main(argv=None):
     ap.add_argument("--runroot")
     ap.add_argument("--out")
     ap.add_argument("--mipq", nargs="+")
+    ap.add_argument("--mipq-compare")
+    ap.add_argument("--guards")
     ap.add_argument("--allow-contaminated", action="store_true")
     args = ap.parse_args(argv)
     if args.self_test:
         return self_test()
+    if args.guards and not args.mipq_compare:
+        ap.error("--guards is only for --mipq-compare")
     if args.allow_contaminated and not args.accept:
         ap.error("--allow-contaminated is only for --accept (a --check gate is never relaxed)")
     try:
@@ -1857,7 +2248,11 @@ def main(argv=None):
             if not args.out:
                 ap.error("--mipq needs --out")
             return run_mipq(args)
-    except ValueError as e:
+        if args.mipq_compare:
+            if not args.out:
+                ap.error("--mipq-compare needs --out")
+            return run_mipq_compare(args)
+    except (ValueError, json.JSONDecodeError) as e:
         # a protected --out is `--out <path> overlaps the protected path ...`
         print("FAIL %s" % e)
         return 1
