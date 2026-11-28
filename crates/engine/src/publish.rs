@@ -41,6 +41,7 @@ pub fn observe(path: &Path) -> Observation {
 }
 
 fn hash_reader(mut r: impl Read) -> io::Result<String> {
+    count_hash();
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
@@ -110,16 +111,24 @@ impl fmt::Display for NotWrittenReason {
 }
 
 /// A file Tessalith would have written but did not. `disk_sha256` is the hash seen there, when it could be read.
+/// `staged_left` is Tessalith's own temporary file for it, left in place because the drive gives only the 64-bit
+/// fallback file id, which never authorizes a delete (review r2 item 2); the text names it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct NotWritten {
     pub path: PathBuf,
     pub reason: NotWrittenReason,
     pub disk_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub staged_left: Option<PathBuf>,
 }
 
 impl fmt::Display for NotWritten {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.path.display(), self.reason)
+        write!(f, "{}: {}", self.path.display(), self.reason)?;
+        match &self.staged_left {
+            Some(staged) => write!(f, "; {}", left_text(staged)),
+            None => Ok(()),
+        }
     }
 }
 
@@ -133,7 +142,7 @@ pub enum Written {
 
 /// The result of [`publish`]. `sha256` is the hash of the buffer, never a re-read of the destination. `stamp` is the
 /// published file's own, read through a handle on it; an adopted file's is read through the handle its bytes were
-/// proved equal through.
+/// proved equal through, and left out when another program holds the file open for writing (FS-C7).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Done {
@@ -148,7 +157,9 @@ pub enum Outcome {
 /// observe now. A destination observed absent is published no-clobber under every claim. An existing one is replaced
 /// only when `claim` makes it ours and it is unchanged, and not a link (FS-C6), at a re-check right before the swap,
 /// which holds it against writers until just before the move. Equal bytes are adopted without a write. A folder at
-/// `path` is an error; any other I/O error names `path` as given.
+/// `path` is an error; any other I/O error names `path` as given. A staged file that was not moved is deleted only
+/// while its full file id is the one written (`remove_staged`); without one (no id, or the 64-bit fallback) it is
+/// left in place, and the refusal or error names it.
 pub fn publish(
     path: &Path,
     bytes: &[u8],
@@ -172,16 +183,28 @@ fn publish_checked(
     first: Option<Observation>,
 ) -> io::Result<Outcome> {
     let sha256 = sha256_hex(bytes);
+    // Without a supplied observation the destination is observed by `prove`, so equal bytes are hashed once (review
+    // r2 minor); `proved` is its handle, released before staging.
+    let (seen, mut proved) = match first {
+        Some(first) => (first, None),
+        None => {
+            let (seen, proof) = prove(path);
+            (seen, Some(proof))
+        }
+    };
     // The hash the destination had when it was judged ours; `None` for a new file.
-    let replacing = match first.unwrap_or_else(|| observe(path)) {
+    let replacing = match seen {
         Observation::Unreadable(e) => {
             return Ok(refused(path, NotWrittenReason::Unreadable(e), None));
         }
         Observation::Absent => None,
         Observation::Present { sha256: disk } if disk == sha256 => {
-            // BV3: equal bytes are adopted without a write. They are proved equal again, as a supplied observation may
-            // be stale after encoding, through a handle that denies writes; the stamp is read through that handle.
-            let (now, proof) = prove(path);
+            // BV3: equal bytes are adopted without a write. A supplied observation may be stale after encoding, so
+            // they are proved equal again; the proof's handle denies writes, and the stamp is read through it.
+            let (now, proof) = match proved.take() {
+                Some(proof) => (Observation::Present { sha256: disk }, proof),
+                None => prove(path),
+            };
             match now {
                 Observation::Present { sha256: now } if now == sha256 => {
                     run_hook(Kind::BeforeAdoptStamp, path);
@@ -203,33 +226,61 @@ fn publish_checked(
             None => Some(disk),
         },
     };
+    drop(proved);
 
     let (mut temp, _) = stage(path).map_err(cause_only)?;
+    // Review r2 C: tempfile's delete by name is off from here, as another file may be at the staged name by then. The
+    // staged file is removed only by `Staged`, and only while its id is the one read here from the writing handle.
+    temp.disable_cleanup(true);
+    let id = match file_id(temp.as_file()) {
+        Ok(id) => id,
+        Err(e) => return Err(left_at(e, temp.path())),
+    };
+    let mut staged = Staged {
+        path: temp.path().to_path_buf(),
+        id,
+        _hold: None,
+        settled: false,
+    };
+    let written = write_and_move(path, temp, bytes, sha256, replacing, &mut staged);
+    match (written, staged.clean()) {
+        (Ok(Outcome::NotWritten(nw)), Some(left)) => Ok(Outcome::NotWritten(NotWritten {
+            staged_left: Some(left),
+            ..nw
+        })),
+        (Err(e), Some(left)) => Err(left_at(e, &left)),
+        (written, _) => written,
+    }
+}
+
+/// The rest of `publish` once the staged file `temp` has its id in `staged`: write it, hold it, re-check and move.
+/// It leaves every cleanup to the caller's `staged`, so its handles close before the staged file is removed.
+fn write_and_move(
+    path: &Path,
+    mut temp: tempfile::NamedTempFile,
+    bytes: &[u8],
+    sha256: String,
+    replacing: Option<String>,
+    staged: &mut Staged,
+) -> io::Result<Outcome> {
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
-    let id = file_id(temp.as_file())?;
+    run_hook(Kind::BeforeHold, path);
     // Taken while the writing handle is still open, so the staged file's id cannot be reused until `Staged` drops
     // (review I1). tempfile closes its own handle at `into_temp_path`, and that handle must close before the stamp
     // handle opens, so this second one stands in for it.
-    let hold = open_entry(temp.path())?;
-    if file_id(&hold)? != id {
-        // Another file holds the staged name: tempfile would delete it by name.
-        temp.disable_cleanup(true);
+    let hold = open_entry(&staged.path)?;
+    if file_id(&hold)? != staged.id {
         return Err(staged_replaced());
     }
+    staged._hold = Some(hold);
     // `TempPath::keep` sets the staged file's attributes to NORMAL now, before the re-check, so nothing but the move
-    // runs after it (review r3 C1). From here `Staged` removes the staged file unless the move is made.
-    let mut staged = Staged {
-        path: temp.into_temp_path().keep().map_err(|e| e.error)?,
-        id,
-        _hold: hold,
-        moved: false,
-    };
-    // Declared after `staged`, so it closes before a refusal removes the staged file. Only a handle on the staged file
-    // itself gives the stamp.
+    // runs after it (review r3 C1).
+    temp.into_temp_path().keep().map_err(|e| e.error)?;
+    // Only a handle on the staged file itself gives the stamp.
     let held = open_stamp(&staged.path)
         .ok()
-        .filter(|h| file_id(h).is_ok_and(|now| now == id));
+        .filter(|h| file_id(h).is_ok_and(|now| now == staged.id));
     let swap = match replacing {
         Some(disk) => Some((disk, Swap::new(&staged.path, path)?)),
         None => None,
@@ -255,7 +306,7 @@ fn publish_checked(
             Written::Created
         }
     };
-    staged.moved = true;
+    staged.settled = true;
     run_hook(Kind::AfterPublish, path);
     Ok(Outcome::Done {
         kind,
@@ -287,16 +338,46 @@ fn open_stamp(path: &Path) -> io::Result<File> {
 }
 
 /// `path` hashed through an [`open_stamp`] handle, returned with it, so a stamp read through it is that of the bytes
-/// hashed. Absent and unreadable as in [`observe`], which shares writes.
+/// hashed. Absent and unreadable as in [`observe`], which shares writes. A file another program holds open for writing
+/// (an idle editor, review r2 I) keeps that handle out with a sharing violation; it is then hashed as [`observe`] does,
+/// with no handle, so a stamp is left out (FS-C7).
 fn prove(path: &Path) -> (Observation, Option<File>) {
     match open_stamp(path) {
         Ok(file) => match hash_reader(&file) {
             Ok(sha256) => (Observation::Present { sha256 }, Some(file)),
             Err(e) => (Observation::Unreadable(e.to_string()), None),
         },
+        Err(e) if sharing_violation(&e) => (observe(path), None),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (Observation::Absent, None),
         Err(e) => (Observation::Unreadable(e.to_string()), None),
     }
+}
+
+/// Whether an open failed because another handle's share mode denies the access asked for.
+#[cfg(windows)]
+fn sharing_violation(e: &io::Error) -> bool {
+    use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    e.raw_os_error().and_then(|c| u32::try_from(c).ok()) == Some(ERROR_SHARING_VIOLATION)
+}
+
+#[cfg(not(windows))]
+fn sharing_violation(_: &io::Error) -> bool {
+    // Non-Windows has no share modes.
+    false
+}
+
+/// `e` naming the staged file `publish` left in place at `staged` (review r2 item 2).
+fn left_at(e: io::Error, staged: &Path) -> io::Error {
+    io::Error::new(e.kind(), format!("{e}; {}", left_text(staged)))
+}
+
+/// What a caller prints for a staged file left in place: it is never deleted by name, and without a full file id
+/// (or any id) Tessalith cannot show it is still its own.
+fn left_text(staged: &Path) -> String {
+    format!(
+        "its temporary file {} was left there, as this drive cannot show it is still Tessalith's",
+        staged.display()
+    )
 }
 
 /// The stamp of the file `held` is open on; `None` without a usable timestamp.
@@ -342,6 +423,7 @@ fn refused(path: &Path, reason: NotWrittenReason, disk_sha256: Option<String>) -
         path: path.to_path_buf(),
         reason,
         disk_sha256,
+        staged_left: None,
     })
 }
 
@@ -436,15 +518,25 @@ fn count_stat() {
 #[inline(always)]
 fn count_stat() {}
 
+/// Counts this file's hashes of a file on this thread, for the adoption test.
+#[cfg(test)]
+fn count_hash() {
+    tests::HASHES.with(|n| n.set(n.get() + 1));
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn count_hash() {}
+
 /// The staged file of a `publish`, known by its file id: the move and the cleanup act only on that file, so another
 /// file put at its name meanwhile is never published or deleted (review I1). `_hold` keeps the file open from its
 /// writing until `Staged` drops, after the move, so no other file can take its id meanwhile; it has no data access
-/// and shares everything, so it blocks no reader, writer, move or delete. Removed on drop unless the move was made.
+/// and shares everything, so it blocks no reader, writer, move or delete. `settled` once moved or cleaned up.
 struct Staged {
     path: PathBuf,
     id: FileId,
-    _hold: File,
-    moved: bool,
+    _hold: Option<File>,
+    settled: bool,
 }
 
 impl Staged {
@@ -466,16 +558,32 @@ fn staged_replaced() -> io::Error {
     )
 }
 
-impl Drop for Staged {
-    fn drop(&mut self) {
-        if !self.moved {
-            remove_staged(&self.path, self.id);
+impl Staged {
+    /// Remove the staged file unless it was moved, only through [`remove_staged`]. A 64-bit fallback id never
+    /// authorizes a delete (review r2 item 2): two of them can match without the volume promising unique ids, so the
+    /// file is left in place and `Some` names it for the caller to report.
+    fn clean(&mut self) -> Option<PathBuf> {
+        if std::mem::replace(&mut self.settled, true) {
+            return None;
         }
+        if !self.id.full {
+            return Some(self.path.clone());
+        }
+        remove_staged(&self.path, self.id);
+        None
     }
 }
 
-/// Delete the staged file through a handle on it, only while it is the file Tessalith wrote. The handle is the
-/// identity, so it shares everything: a scanner holding the file open does not keep it from going.
+impl Drop for Staged {
+    // `publish` cleans up itself, to report a file left in place; this covers an unwind.
+    fn drop(&mut self) {
+        let _ = self.clean();
+    }
+}
+
+/// Delete the staged file through a handle on it, only while it is the file Tessalith wrote (its full id is `id`;
+/// [`Staged::clean`] never calls this with a fallback id). The handle is the identity, so it shares everything: a
+/// scanner holding the file open does not keep it from going.
 #[cfg(windows)]
 fn remove_staged(path: &Path, id: FileId) {
     use std::os::windows::fs::OpenOptionsExt;
@@ -505,7 +613,8 @@ fn remove_staged(path: &Path, id: FileId) {
 
 /// A file's identity: the volume serial and the full 128-bit file id on Windows (`FILE_ID_INFO`, unique on ReFS too,
 /// review I1/I2), device and inode elsewhere. `full` is false for the 64-bit fallback form of [`file_id`], so the two
-/// forms never compare equal.
+/// forms never compare equal. Two fallback ids can compare equal without the volume promising unique 64-bit ids, so
+/// one never authorizes a delete or the same-folder check (review r2 item 2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FileId {
     volume: u64,
@@ -533,22 +642,24 @@ fn file_id(file: &File) -> io::Result<FileId> {
         FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
         BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO,
     };
+    let only_fallback = id_seam()?;
     let mut info = FILE_ID_INFO::default();
     // SAFETY: `file` is an open handle for the whole call, and `info` is a live `FILE_ID_INFO` of the size passed.
-    let ok = unsafe {
-        GetFileInformationByHandleEx(
-            file.as_raw_handle(),
-            FileIdInfo,
-            (&raw mut info).cast(),
-            size_of::<FILE_ID_INFO>() as u32,
-        )
-    };
-    if ok != 0 {
+    let ok = !only_fallback
+        && unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileIdInfo,
+                (&raw mut info).cast(),
+                size_of::<FILE_ID_INFO>() as u32,
+            )
+        } != 0;
+    if ok {
         return Ok(FileId::from(&info));
     }
-    // shortcut: a volume without `FILE_ID_INFO` (some network shares and older file systems) gives the 64-bit index;
-    // ReFS, the file system whose ids need 128 bits, gives `FILE_ID_INFO`. Upgrade if a volume is seen that needs the
-    // full id and lacks it.
+    // shortcut: a volume without `FILE_ID_INFO` (some network shares and older file systems) gives the 64-bit index,
+    // which still decides a publish but never a delete or the same-folder check, so there a refused or failed publish
+    // leaves its staged file behind and names it. Upgrade if such a volume is seen to need the cleanup.
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: `file` is an open handle for the whole call, and `info` is a live `BY_HANDLE_FILE_INFORMATION`.
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &raw mut info) } == 0 {
@@ -564,12 +675,30 @@ fn file_id(file: &File) -> io::Result<FileId> {
 #[cfg(not(windows))]
 fn file_id(file: &File) -> io::Result<FileId> {
     use std::os::unix::fs::MetadataExt;
+    let only_fallback = id_seam()?;
     let m = file.metadata()?;
     Ok(FileId {
         volume: m.dev(),
         file: u128::from(m.ino()),
-        full: true,
+        full: !only_fallback,
     })
+}
+
+/// The test seam for [`file_id`] on this thread: `Err` when a test makes ids fail, `true` when it forces the 64-bit
+/// fallback form.
+#[cfg(test)]
+fn id_seam() -> io::Result<bool> {
+    match tests::IDS.with(std::cell::Cell::get) {
+        tests::Ids::Real => Ok(false),
+        tests::Ids::Fallback => Ok(true),
+        tests::Ids::Fail => Err(io::Error::other("test: no file id")),
+    }
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn id_seam() -> io::Result<bool> {
+    Ok(false)
 }
 
 /// `path` itself, file or folder, with no data access and every share mode; a link there is not followed.
@@ -845,8 +974,9 @@ fn move_noclobber_as(from: &Path, to: &Path, hooked: bool) -> io::Result<bool> {
 }
 
 /// `Err(InvalidInput)` unless the absolute forms of `from` and `to` share a folder. Folder spellings that differ only
-/// in ASCII case count as one folder only when they open as the same folder: a case-sensitive folder can hold `A`
-/// and `a` side by side (review I2).
+/// in ASCII case count as one folder only when they open as the same folder by full id: a case-sensitive folder can
+/// hold `A` and `a` side by side (review I2). With the 64-bit fallback id only the same spelling is one folder
+/// (review r2 item 2).
 fn one_folder(from: &Path, to: &Path, abs_from: &Path, abs_to: &Path) -> io::Result<()> {
     let same = match (abs_from.parent(), abs_to.parent()) {
         (Some(a), Some(b)) => {
@@ -854,7 +984,11 @@ fn one_folder(from: &Path, to: &Path, abs_from: &Path, abs_to: &Path) -> io::Res
                 a.as_os_str().as_encoded_bytes(),
                 b.as_os_str().as_encoded_bytes(),
             );
-            x == y || (x.eq_ignore_ascii_case(y) && entry_id(a)? == entry_id(b)?)
+            x == y
+                || (x.eq_ignore_ascii_case(y) && {
+                    let id = entry_id(a)?;
+                    id.full && id == entry_id(b)?
+                })
         }
         _ => false,
     };
@@ -1140,6 +1274,7 @@ enum Kind {
     Released,
     BeforeAdoptStamp,
     BeforeReopen,
+    BeforeHold,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -1226,6 +1361,13 @@ pub fn on_before_reopen(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Ho
     add_hook(Kind::BeforeReopen, path, f)
 }
 
+/// Run `f` in `publish` after the staged file is written and before its name is opened again for the hold that keeps
+/// its id in use; keyed by the destination path as given.
+#[cfg(feature = "test-hooks")]
+pub fn on_before_hold(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
+    add_hook(Kind::BeforeHold, path, f)
+}
+
 /// The hook for `kind` at `path`, run outside the registry's lock (a hook does I/O and may register others).
 #[cfg(feature = "test-hooks")]
 fn run_hook(kind: Kind, path: &Path) {
@@ -1248,6 +1390,25 @@ mod tests {
 
     thread_local! {
         pub(super) static PATH_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static IDS: std::cell::Cell<Ids> = const { std::cell::Cell::new(Ids::Real) };
+    }
+
+    /// What `file_id` gives on this thread (`id_seam`).
+    #[derive(Clone, Copy)]
+    pub(super) enum Ids {
+        Real,
+        // The 64-bit form of a volume without `FILE_ID_INFO`.
+        Fallback,
+        Fail,
+    }
+
+    /// `f` with `file_id` giving `ids` on this thread, set back to the real ids after.
+    fn with_ids<T>(ids: Ids, f: impl FnOnce() -> T) -> T {
+        IDS.with(|i| i.set(ids));
+        let out = f();
+        IDS.with(|i| i.set(Ids::Real));
+        out
     }
 
     fn sha(b: &[u8]) -> String {
@@ -1379,6 +1540,7 @@ mod tests {
                 path: p.clone(),
                 reason: NotWrittenReason::Unrecorded,
                 disk_sha256: Some(sha(b"theirs")),
+                staged_left: None,
             }
         );
         // Pin of the Display Task 5 prints.
@@ -2349,9 +2511,18 @@ mod tests {
         dest: &Path,
         keep_open: bool,
     ) -> (Hook, Arc<Mutex<Vec<File>>>) {
+        let (substitute, open) = substitution(dir, keep_open);
+        (on_before_reopen(dest, substitute), open)
+    }
+
+    /// The substitution [`substitute_the_temp`] makes, for any hook.
+    fn substitution(
+        dir: &Path,
+        keep_open: bool,
+    ) -> (impl Fn() + Send + Sync + 'static, Arc<Mutex<Vec<File>>>) {
         let (d, open) = (dir.to_path_buf(), Arc::new(Mutex::new(vec![])));
         let kept = open.clone();
-        let hook = on_before_reopen(dest, move || {
+        let substitute = move || {
             let names = temps(&d);
             let [name] = &names[..] else {
                 panic!("one temp file: {names:?}")
@@ -2362,8 +2533,8 @@ mod tests {
                 let f = File::options().write(true).open(d.join(name)).unwrap();
                 kept.lock().unwrap().push(f);
             }
-        });
-        (hook, open)
+        };
+        (substitute, open)
     }
 
     /// The substitute is still at the temp name, neither published nor deleted, and Tessalith's file is where the
@@ -2445,6 +2616,174 @@ mod tests {
         assert_eq!(fs::read(&new).unwrap(), b"ours");
         assert_eq!(fs::read(&old).unwrap(), b"ours");
         assert!(temps(d.path()).is_empty() && temps(e.path()).is_empty());
+    }
+
+    /// Review r2 Critical: another program moves the staged file away and puts its own at that name, and the lookup of
+    /// that name then fails. Nothing is deleted by name on the way out, so the other file stays, and Tessalith's is
+    /// where it was moved.
+    #[test]
+    fn a_substitute_at_the_staged_name_survives_a_failed_lookup() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("new.bin");
+        let (substitute, _open) = substitution(d.path(), false);
+        let _h = on_before_hold(&p, move || {
+            substitute();
+            IDS.with(|i| i.set(Ids::Fail));
+        });
+        let r = with_ids(Ids::Real, || publish(&p, b"ours", &Claim::default(), None));
+        let e = r.expect_err("the lookup failed");
+        assert!(e.to_string().contains("test: no file id"), "{e}");
+        assert!(fs::symlink_metadata(&p).is_err(), "nothing was published");
+        assert_the_substitute_stays(d.path());
+    }
+
+    /// Without the staged file's id there is no delete that is safe, so it is left in place and the error names it.
+    #[test]
+    fn a_staged_file_whose_id_cannot_be_read_is_left_and_named() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("new.bin");
+        let r = with_ids(Ids::Fail, || publish(&p, b"ours", &Claim::default(), None));
+        let text = r.expect_err("no id").to_string();
+        let staged = the_one_temp(d.path());
+        assert!(text.contains(&staged.display().to_string()), "{text}");
+        assert!(fs::symlink_metadata(&p).is_err(), "nothing was published");
+    }
+
+    /// The one staged file left in `dir`.
+    #[track_caller]
+    fn the_one_temp(dir: &Path) -> PathBuf {
+        let names = temps(dir);
+        let [name] = &names[..] else {
+            panic!("one temp file: {names:?}")
+        };
+        dir.join(name)
+    }
+
+    /// Review r2 item 2: a 64-bit fallback id never authorizes a delete, so with fallback ids a refused publish leaves
+    /// its staged file in place and names it.
+    #[cfg(windows)]
+    #[test]
+    fn with_fallback_ids_a_refused_publish_leaves_its_staged_file_and_names_it() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.bin");
+        fs::write(&p, b"old ours").unwrap();
+        let old = sha(b"old ours");
+        let q = p.clone();
+        let _h = on_before_swap(&p, move || fs::write(&q, b"edited").unwrap());
+        let r = with_ids(Ids::Fallback, || {
+            publish(&p, b"new ours", &claim_recorded(&old), None)
+        });
+        let nw = refused(r.unwrap());
+        assert_eq!(nw.reason, NotWrittenReason::ChangedDuringExport);
+        let staged = the_one_temp(d.path());
+        assert_eq!(fs::read(&staged).unwrap(), b"new ours");
+        let text = nw.to_string();
+        assert!(text.contains(&staged.display().to_string()), "{text}");
+        assert_eq!(fs::read(&p).unwrap(), b"edited");
+    }
+
+    /// The same for a publication that fails: the error names the staged file left in place.
+    #[cfg(windows)]
+    #[test]
+    fn with_fallback_ids_a_failed_replace_leaves_its_staged_file_and_names_it() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.bin");
+        fs::write(&p, b"old ours").unwrap();
+        let set_readonly = |on: bool| {
+            let mut perm = fs::metadata(&p).unwrap().permissions();
+            perm.set_readonly(on);
+            fs::set_permissions(&p, perm).unwrap();
+        };
+        set_readonly(true);
+        let old = sha(b"old ours");
+        let r = with_ids(Ids::Fallback, || {
+            publish(&p, b"new ours", &claim_recorded(&old), None)
+        });
+        set_readonly(false);
+        let text = r
+            .expect_err("a read-only destination is not replaced")
+            .to_string();
+        let staged = the_one_temp(d.path());
+        assert_eq!(fs::read(&staged).unwrap(), b"new ours");
+        assert!(text.contains(&staged.display().to_string()), "{text}");
+        assert!(text.starts_with(&p.display().to_string()), "{text}");
+        assert_eq!(fs::read(&p).unwrap(), b"old ours");
+    }
+
+    /// Review r2 item 2: with fallback ids, two folder spellings are one folder only when they are the same spelling.
+    #[cfg(windows)]
+    #[test]
+    fn with_fallback_ids_one_folder_needs_the_same_spelling() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir(d.path().join("Sub")).unwrap();
+        if !d.path().join("SUB").exists() {
+            eprintln!("skipped: the temp folder is case-sensitive");
+            return;
+        }
+        let from = d.path().join("Sub/from.bin");
+        fs::write(&from, b"from").unwrap();
+        let other_case = d.path().join("SUB/to.bin");
+        let r = with_ids(Ids::Fallback, || rename_noclobber(&from, &other_case));
+        let e = r.expect_err("another spelling is refused");
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(fs::read(&from).unwrap(), b"from");
+        let same = d.path().join("Sub/to.bin");
+        assert!(with_ids(Ids::Fallback, || rename_noclobber(&from, &same)).unwrap());
+        assert_eq!(fs::read(&same).unwrap(), b"from");
+    }
+
+    /// Review r2 Important: a program holds the output open for writing, sharing reads, and leaves its bytes as they
+    /// are. The write-denying proof cannot open it, so a shared read proves the bytes, and the file is adopted without
+    /// a stamp (FS-C7). Bytes it changed are still refused, with the hash seen.
+    #[cfg(windows)]
+    #[test]
+    fn an_idle_writer_with_unchanged_bytes_is_adopted_without_a_stamp() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.bin");
+        fs::write(&p, b"ours").unwrap();
+        // std shares reads, writes and deletes.
+        let mut writer = File::options().write(true).open(&p).unwrap();
+        for supplied in [false, true] {
+            let first = supplied.then(|| observe(&p));
+            match publish(&p, b"ours", &Claim::default(), first).unwrap() {
+                Outcome::Done {
+                    kind: Written::Adopted,
+                    stamp,
+                    ..
+                } => assert_eq!(stamp, None, "supplied: {supplied}"),
+                other => panic!("supplied: {supplied}: {other:?}"),
+            }
+        }
+        writer.write_all(b"EDIT").unwrap();
+        let stale = Some(Observation::Present {
+            sha256: sha(b"ours"),
+        });
+        let nw = refused(publish(&p, b"ours", &Claim::default(), stale).unwrap());
+        assert_eq!(
+            (nw.reason, nw.disk_sha256),
+            (NotWrittenReason::ChangedDuringExport, Some(sha(b"EDIT")))
+        );
+        drop(writer);
+        assert_eq!(fs::read(&p).unwrap(), b"EDIT");
+        assert!(temps(d.path()).is_empty());
+    }
+
+    /// Review r2 Minor: adopting equal bytes reads and hashes the destination once, with or without a supplied
+    /// observation.
+    #[test]
+    fn adopting_hashes_the_destination_once() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.bin");
+        fs::write(&p, b"ours").unwrap();
+        for supplied in [false, true] {
+            let first = supplied.then(|| Observation::Present {
+                sha256: sha(b"ours"),
+            });
+            HASHES.with(|n| n.set(0));
+            let (kind, _) = done(publish(&p, b"ours", &Claim::default(), first).unwrap());
+            assert_eq!(kind, Written::Adopted);
+            assert_eq!(HASHES.with(std::cell::Cell::get), 1, "supplied: {supplied}");
+        }
     }
 
     /// 20 KiB of bytes that differ along the file.
