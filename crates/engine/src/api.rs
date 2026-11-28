@@ -982,7 +982,8 @@ fn job_bytes(job: &ResolvedJob) -> u64 {
             0
         };
         // MQ-C17: every polyphase resample (tent, Mitchell and Kaiser alike) holds its two tap tables.
-        let taps = if p.mips.filter != MipFilter::Box {
+        // A cube's faces use area resizing and a direction-space chain, so a cube job builds no tap tables.
+        let taps = if p.mips.filter != MipFilter::Box && job.cube.is_none() {
             let levels = crate::mips::level_count(to.0, to.1, &p.mips.levels);
             let grown = (to.0.max(w), to.1.max(h));
             polyphase_tap_bytes(p.mips.filter, p.mips.kaiser_width, grown, to, levels)
@@ -4840,6 +4841,31 @@ mod tests {
         ));
         assert_eq!(face, 64);
         assert_eq!(job_bytes(&j), base + 6 * face * face * 16 * 3);
+    }
+
+    /// A cube job builds no tap tables (its faces use area resizing and a direction-space chain), so its estimate does
+    /// not move with the Kaiser width.
+    #[test]
+    fn a_cube_job_is_not_charged_tap_tables() {
+        let d = tempfile::tempdir().unwrap();
+        let mut j = png_job(d.path(), "sky_t.png", (384, 64), Subtype::Cubemap);
+        j.cube = Some(crate::cube::CubeJob {
+            layout: CubeLayout::Hstrip,
+            sources: vec![crate::cube::CubeSource {
+                path: j.input.clone(),
+                stamp: None,
+                face: None,
+            }],
+        });
+        j.profile.color = crate::config::ColorSpec {
+            content: crate::config::ColorContent::Srgb,
+            tag: crate::config::ColorTag::Srgb,
+        };
+        j.profile.mips.filter = MipFilter::Kaiser;
+        j.profile.mips.kaiser_width = 3;
+        let at3 = job_bytes(&j);
+        j.profile.mips.kaiser_width = 6;
+        assert_eq!(job_bytes(&j), at3);
     }
 
     #[test]

@@ -123,8 +123,8 @@ pub fn kernel_w(f: MipFilter, x: f64, kaiser_width: u8) -> f64 {
 const KAISER_SAMPLES: u32 = 32;
 
 /// The Kaiser weight of source texel `j` (spanning `[j, j + 1]`) for a destination texel centred at `centre`, both in
-/// source texels, with stretch `s = n/m`: the kernel's mean at the texel's 32 evenly spaced midpoints, as NVTT 2 and
-/// NVTT 3.2.5 weight their taps (Note LX8). Cost: 32 kernel calls per tap, in the tap setup only.
+/// source texels, with stretch `s = n/m`: the kernel's mean at the texel's 32 evenly spaced midpoints, as NVTT 2
+/// does, and NVTT 3.2.5 matched it on the measured stripe (Note LX8). Cost: 32 kernel calls per tap, in the tap setup only.
 fn kaiser_texel_mean(j: f64, centre: f64, s: f64, kaiser_width: u8) -> f64 {
     let n = f64::from(KAISER_SAMPLES);
     let sum: f64 = (0..KAISER_SAMPLES)
@@ -229,10 +229,9 @@ pub fn axis_taps(
         .collect()
 }
 
-/// Test shorthand: [`resample_rgb_xy`] with `edge` on both axes and Kaiser at the default width 3. Production
-/// resamples pass the profile's width to [`resample_rgb_xy`].
-#[cfg(test)]
-pub(crate) fn resample_rgb(src: &Rgba32F, to: (u32, u32), f: MipFilter, edge: MipEdge) -> Rgba32F {
+/// [`resample_rgb_xy`] with `edge` on both axes and Kaiser at the default width 3. Profile-driven resamples pass
+/// the profile's width to [`resample_rgb_xy`].
+pub fn resample_rgb(src: &Rgba32F, to: (u32, u32), f: MipFilter, edge: MipEdge) -> Rgba32F {
     resample_rgb_xy(src, to, f, DEFAULT_KAISER_WIDTH, edge, edge)
 }
 
@@ -855,6 +854,27 @@ pub(crate) mod tests {
         assert_eq!(sources(&three), (27..=38).collect::<Vec<_>>());
         let w = six.iter().find(|t| t.0 == 32).unwrap().1;
         assert!((w - 0.4359479550).abs() < 2e-6, "{w}");
+    }
+
+    /// Note LX8: an independent check of the vertical width. A 1x64 image with white at row 32, reduced to 1x32 with
+    /// wrap: output row 16 is the tap weight of source 32, 0.4359479550 at width 6 and 0.4288139762 at width 3 (the
+    /// value the horizontal tests pin). Catches a width hard-coded to 3 on the vertical taps only.
+    #[test]
+    fn kaiser_width_reaches_the_vertical_taps() {
+        let mut src = Rgba32F::new(1, 64, [0.0; 4]);
+        src.px[32] = [1.0; 4];
+        for (width, want) in [(6, 0.4359479550), (3, 0.4288139762)] {
+            let out = resample_rgb_xy(
+                &src,
+                (1, 32),
+                MipFilter::Kaiser,
+                width,
+                MipEdge::Wrap,
+                MipEdge::Wrap,
+            );
+            let got = f64::from(out.px[16][0]);
+            assert!((got - want).abs() < 2e-6, "width {width}: {got}");
+        }
     }
 
     /// MQ-C17: every tap row is allocated at the bound `api::job_bytes` charges, 2·reach + 2 entries. Catches rows that
