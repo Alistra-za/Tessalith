@@ -703,15 +703,29 @@ pub enum NewFile {
 
 /// Publish a complete new file without replacing a destination that appeared meanwhile.
 /// Only a collision at the final move is a skip. Staging and other move errors fail the job; a staging error names
-/// `path` as given.
+/// `path` as given, and so does the error for a temp file another program replaced before its stamp handle opened.
 pub fn publish_new(path: &Path, bytes: &[u8]) -> io::Result<NewFile> {
     let (mut temp, target) = stage(path).map_err(|e| at_destination(path, e))?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
+    let id = file_id(temp.as_file())?;
+    // Taken while the writing handle is still open, as in `publish`: the written file's id stays in use until the
+    // move, so the reopened handle's id below can only match that file (review r2 I2).
+    let _hold = open_entry(temp.path())?;
     // The writing handle closes here, before `held` opens.
-    let temp = temp.into_temp_path();
-    let held = open_stamp(&temp).ok();
+    let mut temp = temp.into_temp_path();
+    run_hook(Kind::BeforeReopen, path);
+    let held = match reopened(&temp, id) {
+        Ok(held) => held,
+        Err(e) => {
+            // The temp name may hold another file now: it is neither published nor deleted.
+            temp.disable_cleanup(true);
+            return Err(at_destination(path, e));
+        }
+    };
     run_hook(Kind::BeforeSwap, path);
+    // shortcut: FS-T1 R6 - a temp file swapped between the check above and this move is published, as the move takes
+    // a path; upgrade to a rename through the checked handle (FileRenameInfo) if that is ever seen, as in `publish`.
     match temp.persist_noclobber(&target) {
         Ok(()) => {
             run_hook(Kind::AfterPublish, path);
@@ -719,6 +733,18 @@ pub fn publish_new(path: &Path, bytes: &[u8]) -> io::Result<NewFile> {
         }
         Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => Ok(NewFile::Exists),
         Err(e) => Err(e.error),
+    }
+}
+
+/// The stamp handle on the temp file `temp`, reopened by name after its writing handle (whose file id is `id`) closed.
+/// `Err` when another file is at that name now, or its id cannot be read (review r2 I2). Without the handle the stamp
+/// is left out (FS-C7), but the name's own id must still be `id`.
+fn reopened(temp: &Path, id: FileId) -> io::Result<Option<File>> {
+    match open_stamp(temp) {
+        Ok(held) if file_id(&held)? == id => Ok(Some(held)),
+        Ok(_) => Err(staged_replaced()),
+        Err(_) if entry_id(temp)? == id => Ok(None),
+        Err(_) => Err(staged_replaced()),
     }
 }
 
@@ -755,7 +781,8 @@ pub fn publish_stream(path: &Path, mut input: impl Read) -> io::Result<Option<St
 /// read through a handle on it (`write_atomic_held`; `None` without that handle or a usable timestamp). The hook runs
 /// as in the other writers, after the rename.
 pub(crate) fn write_atomic_stamped(path: &Path, bytes: &[u8]) -> io::Result<Option<SourceStamp>> {
-    let held = crate::dds::write_atomic_held(path, bytes)?;
+    let held =
+        crate::dds::write_atomic_held(path, bytes, file_id, || run_hook(Kind::BeforeReopen, path))?;
     run_hook(Kind::AfterPublish, path);
     Ok(held.as_ref().and_then(stamp_of))
 }
@@ -1112,6 +1139,7 @@ enum Kind {
     DuringRecheck,
     Released,
     BeforeAdoptStamp,
+    BeforeReopen,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -1189,6 +1217,13 @@ pub fn on_release(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
 #[cfg(feature = "test-hooks")]
 pub fn on_adopt(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
     add_hook(Kind::BeforeAdoptStamp, path, f)
+}
+
+/// Run `f` in `publish_new` and `write_atomic_stamped` after the writing handle on the temp file closes and before the
+/// stamp handle reopens it by name; keyed by the destination path as given.
+#[cfg(feature = "test-hooks")]
+pub fn on_before_reopen(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
+    add_hook(Kind::BeforeReopen, path, f)
 }
 
 /// The hook for `kind` at `path`, run outside the registry's lock (a hook does I/O and may register others).
@@ -2301,6 +2336,115 @@ mod tests {
             NewFile::Created(SourceStamp::of(&fresh))
         );
         assert_eq!(seen.load(Ordering::SeqCst), 4);
+    }
+
+    const REPLACED: &str =
+        "its temporary file was moved or replaced by another program; nothing was written";
+
+    /// Between the write and the stamp handle's open, another program moves the temp file in `dir` away (to
+    /// `ours.moved`) and puts its own file at that name. With `keep_open`, it keeps the substitute open for writing
+    /// until the test ends, so the stamp handle, which denies writes, cannot open it.
+    fn substitute_the_temp(
+        dir: &Path,
+        dest: &Path,
+        keep_open: bool,
+    ) -> (Hook, Arc<Mutex<Vec<File>>>) {
+        let (d, open) = (dir.to_path_buf(), Arc::new(Mutex::new(vec![])));
+        let kept = open.clone();
+        let hook = on_before_reopen(dest, move || {
+            let names = temps(&d);
+            let [name] = &names[..] else {
+                panic!("one temp file: {names:?}")
+            };
+            fs::rename(d.join(name), d.join("ours.moved")).unwrap();
+            fs::write(d.join(name), b"substitute").unwrap();
+            if keep_open {
+                let f = File::options().write(true).open(d.join(name)).unwrap();
+                kept.lock().unwrap().push(f);
+            }
+        });
+        (hook, open)
+    }
+
+    /// The substitute is still at the temp name, neither published nor deleted, and Tessalith's file is where the
+    /// other program moved it.
+    fn assert_the_substitute_stays(dir: &Path) {
+        let names = temps(dir);
+        let [name] = &names[..] else {
+            panic!("one temp file: {names:?}")
+        };
+        assert_eq!(fs::read(dir.join(name)).unwrap(), b"substitute");
+        assert_eq!(fs::read(dir.join("ours.moved")).unwrap(), b"ours");
+    }
+
+    /// Task 2 review r2 I2: a file put at `publish_new`'s temp name before the stamp handle reopens it is refused, so
+    /// it is never published with the record of Tessalith's bytes; also when the stamp handle cannot open it and the
+    /// name's own id decides.
+    #[test]
+    fn publish_new_refuses_a_temp_replaced_before_the_reopen() {
+        for keep_open in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let p = d.path().join("new.bin");
+            let (h, open) = substitute_the_temp(d.path(), &p, keep_open);
+            let e = publish_new(&p, b"ours").expect_err("the substitute is refused");
+            drop((h, open));
+            assert_eq!(e.to_string(), format!("{}: {REPLACED}", p.display()));
+            assert!(fs::symlink_metadata(&p).is_err(), "nothing was published");
+            assert_the_substitute_stays(d.path());
+        }
+    }
+
+    /// Task 2 review r2 I2: the same for a replaced DDS (`write_atomic_stamped`); the destination keeps its bytes.
+    #[test]
+    fn write_atomic_stamped_refuses_a_temp_replaced_before_the_reopen() {
+        for keep_open in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let p = d.path().join("old.bin");
+            fs::write(&p, b"old").unwrap();
+            let (h, open) = substitute_the_temp(d.path(), &p, keep_open);
+            let e = write_atomic_stamped(&p, b"ours").expect_err("the substitute is refused");
+            drop((h, open));
+            assert_eq!(e.to_string(), format!("{}: {REPLACED}", p.display()));
+            assert_eq!(fs::read(&p).unwrap(), b"old");
+            assert_the_substitute_stays(d.path());
+        }
+    }
+
+    /// FS-C7 with review r2 I2: when another program holds Tessalith's own temp file open for writing, the stamp handle
+    /// cannot open it, but the name still holds the file written, so both writers publish it without a stamp.
+    #[cfg(windows)]
+    #[test]
+    fn a_temp_held_open_by_another_program_is_published_without_a_stamp() {
+        // A folder each, so that one writer's leftover temp file cannot affect the other's.
+        let (d, e) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (new, old) = (d.path().join("new.bin"), e.path().join("old.bin"));
+        fs::write(&old, b"old").unwrap();
+        let open = Arc::new(Mutex::new(vec![]));
+        let hold_the_temp = |dest: &Path| {
+            let (dir, kept) = (folder_of(dest).to_path_buf(), open.clone());
+            on_before_reopen(dest, move || {
+                let names = temps(&dir);
+                let [name] = &names[..] else {
+                    panic!("one temp file: {names:?}")
+                };
+                let f = File::options().write(true).open(dir.join(name)).unwrap();
+                kept.lock().unwrap().push(f);
+            })
+        };
+        let hooks = [hold_the_temp(&new), hold_the_temp(&old)];
+        let created = publish_new(&new, b"ours").map_err(|e| e.to_string());
+        let replaced = write_atomic_stamped(&old, b"ours").map_err(|e| e.to_string());
+        drop(hooks);
+        assert_eq!(
+            open.lock().unwrap().len(),
+            2,
+            "both hooks held the temp file"
+        );
+        open.lock().unwrap().clear();
+        assert_eq!((created, replaced), (Ok(NewFile::Created(None)), Ok(None)));
+        assert_eq!(fs::read(&new).unwrap(), b"ours");
+        assert_eq!(fs::read(&old).unwrap(), b"ours");
+        assert!(temps(d.path()).is_empty() && temps(e.path()).is_empty());
     }
 
     /// 20 KiB of bytes that differ along the file.

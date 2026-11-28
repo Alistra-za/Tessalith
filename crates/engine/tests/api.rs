@@ -619,6 +619,54 @@ fn a_recorded_output_whose_metadata_cannot_be_read_is_kept() {
     );
 }
 
+/// Task 2 review r2: an unrecorded output whose metadata cannot be read is not known to be absent, so even
+/// `--on-existing overwrite` never replaces it: it is published no-clobber, and a file that is really there is kept and
+/// listed.
+#[cfg(windows)]
+#[test]
+fn an_unrecorded_output_whose_metadata_cannot_be_read_is_never_replaced() {
+    let d = tempfile::tempdir().unwrap();
+    two_outputs(d.path());
+    let out = d.path().join("out/textures/armor/iron.dds");
+    std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+    let theirs: &[u8] = b"a file Tessalith has no record of";
+    std::fs::write(&out, theirs).unwrap();
+    let folder = out.parent().unwrap().to_path_buf();
+    let icacls = |path: &Path, args: &[&str]| {
+        std::process::Command::new("icacls")
+            .arg(path)
+            .args(args)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    // As in `a_recorded_output_whose_metadata_cannot_be_read_is_kept`.
+    let denied =
+        icacls(&out, &["/deny", "*S-1-1-0:(R)"]) && icacls(&folder, &["/deny", "*S-1-1-0:(RD)"]);
+    let looked = std::fs::metadata(&out).map(|_| ());
+    let ran = denied.then(|| {
+        let mut req = request(d.path());
+        req.on_existing = OnExisting::Overwrite;
+        run(req)
+    });
+    icacls(&folder, &["/remove:d", "*S-1-1-0"]);
+    icacls(&out, &["/remove:d", "*S-1-1-0"]);
+    let Some((s, ev)) = ran else {
+        eprintln!("skipped: icacls could not deny reading the output");
+        return;
+    };
+    let e = looked.expect_err("the denied output's metadata cannot be read");
+    assert_ne!(e.kind(), std::io::ErrorKind::NotFound, "{e}");
+    assert!(
+        std::fs::read(&out).unwrap() == theirs,
+        "the file was replaced"
+    );
+    // iron_n.dds is written; iron.dds is kept and listed as an existing output without a record.
+    assert_eq!((s.converted, s.skipped, s.failed), (1, 1, 0), "{ev:#?}");
+    let w = warnings(&ev, Code::OutUnknownExisting);
+    assert_eq!(w.len(), 1, "{ev:#?}");
+    assert!(w[0].message.contains("armor/iron.dds"), "{}", w[0].message);
+}
+
 /// Puts other bytes over `path` right after Tessalith publishes it (one rename, as a mod manager deploys a file), and
 /// keeps the bytes Tessalith had published there.
 fn replace_after_publication(

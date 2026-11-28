@@ -1229,12 +1229,22 @@ fn look_at(
             judged => (Look::Judged(judged), Currency::Stale),
         };
     }
-    let currency = if req.on_existing == OnExisting::IfChanged {
+    (Look::Unread, stamp_matched(e, job, req, encoders))
+}
+
+/// The `if-changed` verdict of a recorded output whose stamp matches its record's (`Stale` under the other modes); the
+/// caller has made the stamp check, so `currency` does not stat the file again.
+fn stamp_matched(
+    e: &ManifestEntry,
+    job: &ResolvedJob,
+    req: &BatchRequest,
+    encoders: &EncoderVersions,
+) -> Currency {
+    if req.on_existing == OnExisting::IfChanged {
         currency_with(e, job, encoders, ev_covers(req, e, job), || true)
     } else {
         Currency::Stale
-    };
-    (Look::Unread, currency)
+    }
 }
 
 // Recheck at the verdict: the output can appear or disappear after parallel currency classification. Only `NotFound`
@@ -1249,33 +1259,72 @@ fn ready_output_exists(output: &Path) -> std::io::Result<Option<std::fs::Metadat
     }
 }
 
-/// Whether a ready output exists at its verdict, and the ownership that verdict weighs. A recorded output whose
-/// metadata cannot be read now is not ours; one classification found absent but there now (not a folder) is judged
-/// now, as having appeared (review C1); otherwise classification's judgement stands. `existing` and `key` find the
+/// What the verdict's own look found at a ready output's path (Note LY).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Presence {
+    Absent,
+    Present,
+    /// Metadata that could not be read, on a path without a record: an existing output to the verdict, but never
+    /// replaced, even under `overwrite`; it is published no-clobber, so a file really there is kept and listed.
+    Unknown,
+}
+
+/// A ready output at its verdict: what is there, its record's `if-changed` verdict, and the ownership that weighs.
+type AtVerdict = (Presence, Option<Currency>, Option<Ownership>);
+
+/// A ready output at its verdict, from one metadata call. A recorded output whose metadata cannot be read now is not
+/// ours, and an unrecorded one is `Unknown`. A folder is never judged (FS-C3), whatever classification found. A file
+/// classification found absent is judged now from that metadata, by classification's rules, as having appeared
+/// (review C1). Otherwise classification's judgement and `recorded` (its currency) stand. `existing` and `key` find the
 /// record for that judgement.
 fn at_verdict(
-    output: &Path,
-    recorded: bool,
+    job: &ResolvedJob,
+    req: &BatchRequest,
+    encoders: &EncoderVersions,
+    (existing, key): (&BTreeMap<String, ManifestEntry>, &str),
+    recorded: Option<Currency>,
     look: Option<Look>,
-    existing: &BTreeMap<String, ManifestEntry>,
-    key: &str,
-) -> (bool, Option<Ownership>) {
-    match (ready_output_exists(output), look) {
-        (Ok(None), _) => (false, None),
-        (Err(err), _) if recorded => (true, Some(unreadable(&err))),
-        (Err(_), _) => (true, None),
-        (Ok(Some(m)), Some(Look::Absent)) if !m.is_dir() => match existing.get(key) {
-            Some(e) => match owned(e, output, true) {
-                Ownership::NotOurs {
-                    observed: Observation::Absent,
-                    ..
-                } => (false, None),
-                judged => (true, Some(judged)),
-            },
-            None => (true, None),
+) -> AtVerdict {
+    match (ready_output_exists(&job.output), look) {
+        (Ok(None), _) => (Presence::Absent, recorded, None),
+        (Err(err), _) if recorded.is_some() => {
+            (Presence::Present, recorded, Some(unreadable(&err)))
+        }
+        (Err(_), _) => (Presence::Unknown, recorded, None),
+        // Written, so the write fails (spec C4).
+        (Ok(Some(m)), _) if m.is_dir() => {
+            (Presence::Present, recorded.map(|_| Currency::Stale), None)
+        }
+        (Ok(Some(m)), Some(Look::Absent)) => match existing.get(key) {
+            Some(e) => appeared(&m, e, job, req, encoders),
+            None => (Presence::Present, recorded, None),
         },
-        (Ok(Some(_)), Some(Look::Judged(judged))) => (true, Some(judged)),
-        (Ok(Some(_)), _) => (true, None),
+        (Ok(Some(_)), Some(Look::Judged(judged))) => (Presence::Present, recorded, Some(judged)),
+        (Ok(Some(_)), _) => (Presence::Present, recorded, None),
+    }
+}
+
+/// A recorded output's file, absent at classification and there by its verdict, judged from the verdict's metadata
+/// `m`. P1, as at classification: a record without the hash vouches for a file whose size and mtime still match its
+/// stamp (one moved away and back), and its currency decides. Any other file is read and hashed once.
+fn appeared(
+    m: &std::fs::Metadata,
+    e: &ManifestEntry,
+    job: &ResolvedJob,
+    req: &BatchRequest,
+    encoders: &EncoderVersions,
+) -> AtVerdict {
+    let stamp = SourceStamp::of_metadata(m);
+    if e.output_sha256.is_none() && stamp.is_some() && stamp == e.output_stamp {
+        let currency = stamp_matched(e, job, req, encoders);
+        return (Presence::Present, Some(currency), None);
+    }
+    match owned(e, &job.output, true) {
+        Ownership::NotOurs {
+            observed: Observation::Absent,
+            ..
+        } => (Presence::Absent, Some(Currency::Stale), None),
+        judged => (Presence::Present, Some(Currency::Stale), Some(judged)),
     }
 }
 
@@ -3750,17 +3799,19 @@ impl Engine {
             EngineError::Fatal(format!("manifest {}: {e}", manifest.path().display()))
         })?;
         let pool = thread_pool(plan.request.jobs)?;
+        let encoders = EncoderVersions::current();
         let verdicts = classify_ready_jobs(None, plan, &existing, &pool, cancel)
             .into_iter()
             .take_while(|_| !cancel.is_cancelled())
             .map(|(job, key, recorded, look)| {
-                let (exists, ownership) =
-                    at_verdict(&job.output, recorded.is_some(), look, &existing, &key);
+                let record = (&existing, key.as_str());
+                let (presence, recorded, ownership) =
+                    at_verdict(job, &plan.request, &encoders, record, recorded, look);
                 (
                     key,
                     ready_verdict(
                         plan.request.on_existing,
-                        exists,
+                        presence != Presence::Absent,
                         recorded,
                         ownership.as_ref(),
                     ),
@@ -4050,6 +4101,7 @@ impl Engine {
             Check(&'a ResolvedJob, String, &'a ManifestEntry),
         }
         let mut todo = vec![];
+        let encoders = EncoderVersions::current();
         for (job, job_key, recorded, look) in {
             let _span = profile::span(Timing::RunClassify);
             classify_ready_jobs(run_call, &plan, &existing, &pool, cancel)
@@ -4058,8 +4110,10 @@ impl Engine {
                 summary.cancelled.push(job.input.clone());
                 continue;
             }
-            let (exists, ownership) =
-                at_verdict(&job.output, recorded.is_some(), look, &existing, &job_key);
+            let record = (&existing, job_key.as_str());
+            let (presence, recorded, ownership) =
+                at_verdict(job, req, &encoders, record, recorded, look);
+            let exists = presence != Presence::Absent;
             let verdict = ready_verdict(req.on_existing, exists, recorded, ownership.as_ref());
             let reason = match verdict {
                 PreviewVerdict::OnExistingSkip => {
@@ -4152,8 +4206,10 @@ impl Engine {
             };
             match preset {
                 Some(p) => {
-                    let replace_existing =
-                        recorded.is_some() || (exists && req.on_existing == OnExisting::Overwrite);
+                    // An `Unknown` output is published no-clobber even under `overwrite` (review r2).
+                    let replace_existing = recorded.is_some()
+                        || (presence == Presence::Present
+                            && req.on_existing == OnExisting::Overwrite);
                     todo.push(Work::Encode(job, p, replace_existing));
                 }
                 None => {
@@ -5627,6 +5683,20 @@ mod tests {
         Vec<String>,
         PathBuf,
     ) {
+        run_with_b_changing(|b| std::fs::remove_file(b).unwrap(), appear)
+    }
+
+    /// [`run_with_b_appearing`] with `setup(b.dds)` in place of the deletion.
+    fn run_with_b_changing(
+        setup: impl FnOnce(&Path),
+        appear: impl Fn(&Path) + Send + Sync + 'static,
+    ) -> (
+        tempfile::TempDir,
+        BatchSummary,
+        BatchSummary,
+        Vec<String>,
+        PathBuf,
+    ) {
         use crate::events::{EventSink, VecSink};
         let (dir, engine, req) = preview_fixture();
         let cancel = CancelToken::default();
@@ -5635,7 +5705,7 @@ mod tests {
         let first = engine.run(plan, &quiet, &cancel).unwrap();
         assert_eq!(first.converted, 3);
         let b = req.output_root.join("b.dds");
-        std::fs::remove_file(&b).unwrap();
+        setup(&b);
         let dest = b.clone();
         let events = Arc::new(VecSink::default());
         let log = events.clone();
@@ -5693,6 +5763,117 @@ mod tests {
         );
         assert!(b.is_dir());
         assert!(kept.is_empty(), "{kept:?}");
+    }
+
+    /// Removes the hash from every record in `root`'s manifest, leaving records of the stamp-only (P1) shape.
+    fn strip_hashes(root: &Path) {
+        let m = Manifest::at(root);
+        let lines: String = std::fs::read_to_string(m.path())
+            .unwrap()
+            .lines()
+            .map(|l| {
+                let mut v: Value = serde_json::from_str(l).unwrap();
+                assert!(v.as_object_mut().unwrap().remove("output_sha256").is_some());
+                format!("{v}\n")
+            })
+            .collect();
+        std::fs::write(m.path(), lines).unwrap();
+    }
+
+    /// Strips the hashes, then moves `b.dds` aside (a rename keeps its size and mtime) to bring it back at its verdict.
+    fn strip_and_move_aside(b: &Path) {
+        strip_hashes(b.parent().unwrap());
+        std::fs::rename(b, b.with_extension("away")).unwrap();
+    }
+
+    /// P1 (Task 2 review r2): a stamp-only output moved away before classification and back before its verdict still
+    /// has the size and mtime its record holds, so it is ours as classification would find it: `if-changed` keeps it
+    /// as up to date, with no warning.
+    #[test]
+    fn a_restored_stamp_only_output_is_up_to_date() {
+        let (_dir, first, summary, kept, b) = run_with_b_changing(strip_and_move_aside, |b| {
+            std::fs::rename(b.with_extension("away"), b).unwrap()
+        });
+        assert_eq!(
+            (summary.converted, summary.up_to_date, summary.skipped),
+            (0, 3, first.skipped)
+        );
+        assert!(kept.is_empty(), "{kept:?}");
+        assert!(b.is_file());
+    }
+
+    /// The control: brought back with a later mtime, the stamp-only record no longer vouches for it, so it is kept and
+    /// named as having appeared.
+    #[test]
+    fn a_restored_stamp_only_output_with_a_later_mtime_is_kept() {
+        let (_dir, first, summary, kept, _b) = run_with_b_changing(strip_and_move_aside, |b| {
+            std::fs::rename(b.with_extension("away"), b).unwrap();
+            let f = std::fs::File::options().write(true).open(b).unwrap();
+            let later =
+                f.metadata().unwrap().modified().unwrap() + std::time::Duration::from_secs(10);
+            f.set_modified(later).unwrap();
+        });
+        assert_eq!(
+            (summary.converted, summary.up_to_date, summary.skipped),
+            (0, 2, first.skipped + 1)
+        );
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(
+            kept[0].ends_with("b.dds: appeared during the export; kept"),
+            "{kept:?}"
+        );
+    }
+
+    /// FS-C3 (Task 2 review r2): a folder seen at the verdict is never judged, whatever classification found there, so
+    /// neither an unreadable verdict nor a current one carries over: it is written, and the write fails.
+    #[test]
+    fn a_folder_at_the_verdict_drops_what_classification_found() {
+        let (_dir, engine, req) = preview_fixture();
+        let cancel = CancelToken::default();
+        let rep = Reporter::new(Arc::new(crate::events::VecSink::default()), "folder");
+        let plan = engine.plan(req.clone(), &rep, &cancel).unwrap();
+        assert_eq!(engine.run(plan, &rep, &cancel).unwrap().converted, 3);
+        let plan = engine.plan(req.clone(), &rep, &cancel).unwrap();
+        let existing = Manifest::at(&req.output_root).read().unwrap();
+        let job = plan
+            .ready_jobs()
+            .find(|j| j.output.ends_with("b.dds"))
+            .unwrap();
+        std::fs::remove_file(&job.output).unwrap();
+        std::fs::create_dir(&job.output).unwrap();
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let encoders = EncoderVersions::current();
+        let got: Vec<_> = [
+            (Look::Judged(unreadable(&denied)), Currency::Stale),
+            (Look::Unread, Currency::Current),
+        ]
+        .into_iter()
+        .map(|(look, currency)| {
+            let record = (&existing, "b.dds");
+            let (presence, recorded, ownership) = at_verdict(
+                job,
+                &plan.request,
+                &encoders,
+                record,
+                Some(currency),
+                Some(look),
+            );
+            let verdict = ready_verdict(
+                plan.request.on_existing,
+                presence != Presence::Absent,
+                recorded,
+                ownership.as_ref(),
+            );
+            (presence, recorded, ownership.is_some(), verdict)
+        })
+        .collect();
+        let written = (
+            Presence::Present,
+            Some(Currency::Stale),
+            false,
+            PreviewVerdict::WillWrite,
+        );
+        assert_eq!(got, [written; 2]);
     }
 
     #[test]

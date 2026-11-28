@@ -272,7 +272,8 @@ fn atomic_write_held_keeps_the_published_files_handle() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("x.dds");
     std::fs::write(&p, b"old").unwrap();
-    let held = write_atomic_held(&p, b"published")
+    // The identity check has its own tests (`publish`); here every handle counts as the file written.
+    let held = write_atomic_held(&p, b"published", |_| Ok(()), || ())
         .unwrap()
         .expect("the handle opens");
     assert_eq!(std::fs::read(&p).unwrap(), b"published");
