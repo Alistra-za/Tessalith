@@ -163,6 +163,11 @@ pub(crate) fn tap_table_bytes(n: u32, m: u32, f: MipFilter, kaiser_width: u8) ->
     u64::from(m) * (row + tap_row_capacity(n, m, f, kaiser_width) as u64 * entry)
 }
 
+/// [`axis_taps_width`] at the default Kaiser width ([`DEFAULT_KAISER_WIDTH`]), like [`resample_rgb`].
+pub fn axis_taps(n: u32, m: u32, f: MipFilter, edge: MipEdge) -> Vec<Vec<(u32, f64)>> {
+    axis_taps_width(n, m, f, DEFAULT_KAISER_WIDTH, edge)
+}
+
 /// Normalised `(source index, weight)` taps for each of `m` destination texels resampled from `n` source texels
 /// (RESULTS-2 B8 `weight_matrix`, generalised to any n -> m; S-mips-4). The kernel is stretched by `n/m`, so a
 /// downscale widens it in source texels. Tent and Mitchell take the kernel at each source texel's centre; Kaiser,
@@ -172,7 +177,7 @@ pub(crate) fn tap_table_bytes(n: u32, m: u32, f: MipFilter, kaiser_width: u8) ->
 /// never in the texel loops that read the taps, and a wider Kaiser makes longer rows (the texel loops scale with the
 /// width). Not used for Box: the box chain is the recursive pair/area path in [`crate::mips`]. `Auto` is resolved
 /// before this (`mips::resolve_edges`); a release build reads one that slips through as wrap, the default.
-pub fn axis_taps(
+pub fn axis_taps_width(
     n: u32,
     m: u32,
     f: MipFilter,
@@ -284,8 +289,8 @@ pub fn resample_rgb_weighted_xy(
 pub fn resample_alpha(src: &Rgba32F, to: (u32, u32), ex: MipEdge, ey: MipEdge) -> Vec<f32> {
     debug_assert!(src.width >= 1 && src.height >= 1 && to.0 >= 1 && to.1 >= 1);
     let (tent, w) = (MipFilter::Tent, DEFAULT_KAISER_WIDTH);
-    let tx = axis_taps(src.width, to.0, tent, w, ex);
-    let ty = axis_taps(src.height, to.1, tent, w, ey);
+    let tx = axis_taps_width(src.width, to.0, tent, w, ex);
+    let ty = axis_taps_width(src.height, to.1, tent, w, ey);
     let (sw, dw) = (src.width as usize, to.0 as usize);
     // Each sum folds from +0.0, so an all-zero footprint ranks as +0.0 under `total_cmp`.
     let mut mid = vec![0f64; src.height as usize * dw];
@@ -327,8 +332,8 @@ fn resample_core<const N: usize>(
     const { assert!(N == 3 || N == 4) };
     let weighted = N == 4;
     debug_assert!(src.width >= 1 && src.height >= 1 && w >= 1 && h >= 1);
-    let tx = axis_taps(src.width, w, f, kaiser_width, ex);
-    let ty = axis_taps(src.height, h, f, kaiser_width, ey);
+    let tx = axis_taps_width(src.width, w, f, kaiser_width, ex);
+    let ty = axis_taps_width(src.height, h, f, kaiser_width, ey);
     let (sw, dw) = (src.width as usize, w as usize);
     let mut mid = vec![[0f32; N]; src.height as usize * dw];
     let rows = mid.par_chunks_mut(dw).enumerate();
@@ -730,7 +735,7 @@ pub(crate) mod tests {
     #[test]
     #[should_panic(expected = "auto is resolved before the taps")]
     fn auto_is_resolved_before_the_taps() {
-        axis_taps(8, 4, MipFilter::Tent, DEFAULT_KAISER_WIDTH, MipEdge::Auto);
+        axis_taps(8, 4, MipFilter::Tent, MipEdge::Auto);
     }
 
     #[test]
@@ -774,7 +779,7 @@ pub(crate) mod tests {
                     (5, 2),
                     (3, 1),
                 ] {
-                    for row in axis_taps(n, m, f, DEFAULT_KAISER_WIDTH, edge) {
+                    for row in axis_taps(n, m, f, edge) {
                         let s: f64 = row.iter().map(|t| t.1).sum();
                         assert!((s - 1.0).abs() < 1e-12, "{f:?} {edge:?} {n}->{m}: {s}");
                         assert!(row.iter().all(|t| t.0 < n));
@@ -789,7 +794,7 @@ pub(crate) mod tests {
     /// (0.443077), a 16-point mean (0.428854) and a 64-point mean (0.428804).
     #[test]
     fn kaiser_matches_nvtt3_on_the_stripe_probe() {
-        let taps = axis_taps(
+        let taps = axis_taps_width(
             64,
             32,
             MipFilter::Kaiser,
@@ -804,7 +809,7 @@ pub(crate) mod tests {
     /// gives 0.1901665 and 0.2420662). Catches a mean over one destination texel (about 0.17127 and 0.20929).
     #[test]
     fn kaiser_mean_holds_at_four_to_one() {
-        let taps = axis_taps(
+        let taps = axis_taps_width(
             64,
             16,
             MipFilter::Kaiser,
@@ -830,7 +835,7 @@ pub(crate) mod tests {
                     };
                     for width in [DEFAULT_KAISER_WIDTH, 8] {
                         assert_eq!(
-                            bits(axis_taps(n, m, f, width, edge)),
+                            bits(axis_taps_width(n, m, f, width, edge)),
                             bits(frozen_axis_taps(n, m, f, fe)),
                             "{f:?} width {width} {edge:?} {n} -> {m}"
                         );
@@ -846,8 +851,9 @@ pub(crate) mod tests {
     /// support) and a wrong window shape with the right support.
     #[test]
     fn kaiser_width_six_widens_the_taps() {
-        let row =
-            |width: u8| axis_taps(64, 32, MipFilter::Kaiser, width, MipEdge::Wrap).swap_remove(16);
+        let row = |width: u8| {
+            axis_taps_width(64, 32, MipFilter::Kaiser, width, MipEdge::Wrap).swap_remove(16)
+        };
         let sources = |r: &[(u32, f64)]| r.iter().map(|t| t.0).collect::<Vec<_>>();
         let (six, three) = (row(6), row(3));
         assert_eq!(sources(&six), (21..=44).collect::<Vec<_>>());
@@ -887,7 +893,7 @@ pub(crate) mod tests {
         ] {
             assert_eq!(tap_row_capacity(64, 32, f, width), bound);
             for edge in [MipEdge::Wrap, MipEdge::Clamp] {
-                for row in axis_taps(64, 32, f, width, edge) {
+                for row in axis_taps_width(64, 32, f, width, edge) {
                     assert_eq!(row.capacity(), bound, "{f:?} width {width} {edge:?}");
                 }
             }

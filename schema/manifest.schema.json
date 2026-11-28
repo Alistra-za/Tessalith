@@ -660,7 +660,7 @@
         },
         "edge": {
           "$ref": "#/$defs/MipEdge",
-          "description": "Edge handling of the mip filter taps: read only by tent, Mitchell and Kaiser (spec §3.2)."
+          "description": "Edge handling of the mip filter taps: read by tent, Mitchell and Kaiser, and by the tent that ranks the coverage fit (`coverage_rank = tent`, even under box RGB)."
         },
         "filter": {
           "$ref": "#/$defs/MipFilter"

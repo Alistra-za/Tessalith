@@ -955,7 +955,8 @@ fn job_bytes(job: &ResolvedJob) -> u64 {
         };
         // Note LX4: the footprint bounds of the largest Mitchell or Kaiser step, level 1 (each axis halved, at least 1)
         // or the down resize from the grown image, whichever is larger.
-        let ringing = if crate::mips::anti_ringing(p, p.mips.filter) {
+        // A cube builds its mips in direction space: no footprint pass and no ranked fit (so no charge for either).
+        let ringing = if job.cube.is_none() && crate::mips::anti_ringing(p, p.mips.filter) {
             let level1 = ((to.0 / 2).max(1), (to.1 / 2).max(1));
             let grown = (to.0.max(w), to.1.max(h));
             let resize = if grown != to {
@@ -975,7 +976,10 @@ fn job_bytes(job: &ResolvedJob) -> u64 {
         };
         // Note LX6: whatever the RGB filter (box charges nothing above), on the written size. Complex grass is charged
         // for the whole job, more than its top half needs.
-        let rank = if p.mips.coverage_rank == CoverageRank::Tent && p.coverage_enabled() {
+        let rank = if job.cube.is_none()
+            && p.mips.coverage_rank == CoverageRank::Tent
+            && p.coverage_enabled()
+        {
             let levels = crate::mips::level_count(to.0, to.1, &p.mips.levels);
             rank_bytes(to, levels, to != (w, h))
         } else {
@@ -4865,6 +4869,10 @@ mod tests {
         j.profile.mips.kaiser_width = 3;
         let at3 = job_bytes(&j);
         j.profile.mips.kaiser_width = 6;
+        assert_eq!(job_bytes(&j), at3);
+        // Nor anti-ringing or the ranked coverage fit: a cube builds its mips in direction space.
+        j.profile.mips.anti_ringing = true;
+        j.profile.mips.coverage_rank = CoverageRank::Tent;
         assert_eq!(job_bytes(&j), at3);
     }
 

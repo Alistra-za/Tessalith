@@ -150,6 +150,7 @@ $guardsSha = $null
 if ($Guards) { $guardsSha = (Get-FileHash -LiteralPath $Guards -Algorithm SHA256).Hash.ToLowerInvariant() }
 $summaryArgs = @('-3.13', '-I', '-X', 'utf8', $Summary, '--mipq-compare', $report, '--out', $summaryOut)
 # shortcut: the summary trusts this config list; one that disagrees with the report (edited during conversion) can hide a candidate. Phase 2 passes the report's own list and rejects a mismatch.
+# shortcut: PowerShell matches -RunType case-insensitively but the Python choices are lowercase-only, so 'Colour' passes here and fails there; upgrade in phase 2 by lowercasing it before the call.
 if ($Guards) { $summaryArgs += @('--guards', $guardsCopy, '--guards-sha256', $guardsSha, '--run-type', $RunType, '--expected-configs', $Configs) }
 
 if ($DryRun) {

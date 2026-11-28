@@ -1502,6 +1502,7 @@ def evaluate_guards(report, guards, run_type=None, expected=None):
                 verdicts.append({"name": "missing candidate %s" % cand, "part": "guards", "candidate": cand, "reference": base,
                                  "metric": None, "at": None, "statistic": None, "tolerance": None, "n": 0,
                                  "value": None, "lo": None, "hi": None, "verdict": "insufficient"})
+    # shortcut: an explicit cutout run still inherits the colour requirements when a guard names part B; upgrade in phase 2 by making the run type decide the required parts alone.
     if run_type == "colour" or any(v["part"] == "B" for v in verdicts):
         for cand in sorted({v["candidate"] for v in verdicts} | set(wanted if run_type == "colour" else [])):
             for metric in COLOUR_B_METRICS:
