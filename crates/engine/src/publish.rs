@@ -70,6 +70,9 @@ pub struct Claim<'a> {
     pub accept: Option<&'a Accept<'a>>,
     /// Any observed file is ours. Never applies to a destination observed absent.
     pub any: bool,
+    /// FS-C10: the destination's state was unknown when the caller looked (its metadata could not be read), so it is
+    /// published no-clobber only. Nothing found there is ours, equal bytes included, whatever else the claim says.
+    pub no_clobber: bool,
 }
 
 /// Why a file was not written.
@@ -154,12 +157,14 @@ pub enum Outcome {
 }
 
 /// Publish `bytes` at `path` (spec C4). `first` is the observation the caller made before encoding, or `None` to
-/// observe now. A destination observed absent is published no-clobber under every claim. An existing one is replaced
-/// only when `claim` makes it ours and it is unchanged, and not a link (FS-C6), at a re-check right before the swap,
-/// which holds it against writers until just before the move. Equal bytes are adopted without a write. A folder at
-/// `path` is an error; any other I/O error names `path` as given. A staged file that was not moved is deleted only
-/// while its full file id is the one written (`remove_staged`); without one (no id, or the 64-bit fallback) it is
-/// left in place, and the refusal or error names it.
+/// observe now. A destination observed absent is published no-clobber under every claim, and so is every destination
+/// under `claim.no_clobber`, which keeps any file found there (FS-C10). An existing one is replaced only when `claim`
+/// makes it ours and it is unchanged, and not a link (FS-C6), at a re-check right before the swap, which holds it
+/// against writers until just before the move; a legacy stamp that vouched for it must still match there. Equal bytes
+/// are adopted without a write, except under `no_clobber`. A folder at `path` is an error; any other I/O error names
+/// `path` as given. A staged file that was not moved is deleted only while its full file id is the one written
+/// (`remove_staged`); without one (no id, or the 64-bit fallback) it is left in place, and the refusal or error names
+/// it.
 pub fn publish(
     path: &Path,
     bytes: &[u8],
@@ -192,12 +197,17 @@ fn publish_checked(
             (seen, Some(proof))
         }
     };
-    // The hash the destination had when it was judged ours; `None` for a new file.
+    // The hash the destination had when it was judged ours, and the legacy stamp when that alone vouched for it;
+    // `None` for a new file.
     let replacing = match seen {
         Observation::Unreadable(e) => {
             return Ok(refused(path, NotWrittenReason::Unreadable(e), None));
         }
         Observation::Absent => None,
+        // FS-C10: an unknown destination is never adopted or replaced, so nothing there is judged.
+        Observation::Present { sha256: disk } if claim.no_clobber => {
+            return Ok(refused(path, NotWrittenReason::Unrecorded, Some(disk)));
+        }
         Observation::Present { sha256: disk } if disk == sha256 => {
             // BV3: equal bytes are adopted without a write. A supplied observation may be stale after encoding, so
             // they are proved equal again; the proof's handle denies writes, and the stamp is read through it.
@@ -215,15 +225,22 @@ fn publish_checked(
                     });
                 }
                 Observation::Absent => None,
-                now => {
-                    let disk = present(now);
-                    return Ok(refused(path, NotWrittenReason::ChangedDuringExport, disk));
+                // A lock taken since the first look is a read failure, not a change (review T3).
+                Observation::Unreadable(e) => {
+                    return Ok(refused(path, NotWrittenReason::Unreadable(e), None));
+                }
+                Observation::Present { sha256: now } => {
+                    return Ok(refused(
+                        path,
+                        NotWrittenReason::ChangedDuringExport,
+                        Some(now),
+                    ));
                 }
             }
         }
         Observation::Present { sha256: disk } => match judge(path, &disk, claim) {
-            Some(reason) => return Ok(refused(path, reason, Some(disk))),
-            None => Some(disk),
+            Err(reason) => return Ok(refused(path, reason, Some(disk))),
+            Ok(stamp) => Some((disk, stamp)),
         },
     };
     drop(proved);
@@ -254,13 +271,14 @@ fn publish_checked(
 }
 
 /// The rest of `publish` once the staged file `temp` has its id in `staged`: write it, hold it, re-check and move.
-/// It leaves every cleanup to the caller's `staged`, so its handles close before the staged file is removed.
+/// `replacing` is the judged destination's hash and the legacy stamp that alone vouched for it, if one did. It leaves
+/// every cleanup to the caller's `staged`, so its handles close before the staged file is removed.
 fn write_and_move(
     path: &Path,
     mut temp: tempfile::NamedTempFile,
     bytes: &[u8],
     sha256: String,
-    replacing: Option<String>,
+    replacing: Option<(String, Option<SourceStamp>)>,
     staged: &mut Staged,
 ) -> io::Result<Outcome> {
     temp.write_all(bytes)?;
@@ -282,13 +300,13 @@ fn write_and_move(
         .ok()
         .filter(|h| file_id(h).is_ok_and(|now| now == staged.id));
     let swap = match replacing {
-        Some(disk) => Some((disk, Swap::new(&staged.path, path)?)),
+        Some(judged) => Some((judged, Swap::new(&staged.path, path)?)),
         None => None,
     };
     run_hook(Kind::BeforeSwap, path);
     let kind = match swap {
-        Some((disk, swap)) => {
-            let held = match recheck(path, &disk) {
+        Some(((disk, stamp), swap)) => {
+            let held = match recheck(path, &disk, stamp) {
                 Ok(held) => held,
                 Err((reason, now)) => return Ok(refused(path, reason, now)),
             };
@@ -391,11 +409,16 @@ fn at_destination(path: &Path, e: io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("{}: {e}", path.display()))
 }
 
-/// Why an existing file whose bytes hash to `disk` is not ours under `claim`, or `None` when it is.
-fn judge(path: &Path, disk: &str, claim: &Claim) -> Option<NotWrittenReason> {
+/// Why an existing file whose bytes hash to `disk` is not ours under `claim`, or `Ok` when it is. `Ok(Some(stamp))`
+/// when the legacy stamp alone vouched for it: the final re-check then asks it of the file it holds (review T3).
+fn judge(path: &Path, disk: &str, claim: &Claim) -> Result<Option<SourceStamp>, NotWrittenReason> {
     // An approval alone decides: a record, a stamp or a shape cannot rescue a file approved under another hash.
     if let Some(approved) = claim.approved_sha256 {
-        return (approved != disk).then_some(NotWrittenReason::ChangedSinceApproved);
+        return if approved == disk {
+            Ok(None)
+        } else {
+            Err(NotWrittenReason::ChangedSinceApproved)
+        };
     }
     // P1: a legacy record counts while the file's size and mtime still match it.
     let stamp_matches = || {
@@ -409,12 +432,16 @@ fn judge(path: &Path, disk: &str, claim: &Claim) -> Option<NotWrittenReason> {
             std::fs::read(path).is_ok_and(|b| sha256_hex(&b) == disk && accept(&b))
         })
     };
-    if claim.any || claim.recorded_sha256 == Some(disk) || stamp_matches() || accepted() {
-        None
+    if claim.any || claim.recorded_sha256 == Some(disk) {
+        Ok(None)
+    } else if stamp_matches() {
+        Ok(claim.legacy_stamp)
+    } else if accepted() {
+        Ok(None)
     } else if claim.recorded_sha256.is_some() || claim.legacy_stamp.is_some() {
-        Some(NotWrittenReason::Changed)
+        Err(NotWrittenReason::Changed)
     } else {
-        Some(NotWrittenReason::Unrecorded)
+        Err(NotWrittenReason::Unrecorded)
     }
 }
 
@@ -455,24 +482,36 @@ fn stat_link(path: &Path) -> io::Result<std::fs::Metadata> {
     std::fs::symlink_metadata(path)
 }
 
-/// The final re-check of a destination judged ours with hash `disk`. It holds the entry at `path` itself, never a
-/// file a link there names, through a handle that denies writes and deletes; refuses a link (FS-C6); compares while
-/// holding it; and returns it for the caller to release right before the move (review C2). `Err` carries the reason
-/// and the hash seen there when it changed (`None` when it could not be read, or for a link).
-fn recheck(path: &Path, disk: &str) -> Result<File, (NotWrittenReason, Option<String>)> {
+/// The final re-check of a destination judged ours with hash `disk`, and with `stamp` when a legacy stamp alone
+/// vouched for it (P1). It holds the entry at `path` itself, never a file a link there names, through a handle that
+/// denies writes and deletes; refuses a link (FS-C6); compares the hash, and the stamp of that same held file, while
+/// holding it (review T3: a stamp read by path could be another file's); and returns it for the caller to release
+/// right before the move (review C2). `Err` carries the reason and the hash seen there when it changed (`None` when
+/// it could not be read, or for a link). A file gone since is changed; any other failure to open or read it, such as
+/// a lock another program took meanwhile, is `Unreadable` (review T3).
+fn recheck(
+    path: &Path,
+    disk: &str,
+    stamp: Option<SourceStamp>,
+) -> Result<File, (NotWrittenReason, Option<String>)> {
     let changed = |now| (NotWrittenReason::ChangedDuringExport, now);
-    let held = open_held(path).map_err(|_| changed(None))?;
+    let unreadable = |e: io::Error| (NotWrittenReason::Unreadable(e.to_string()), None);
+    let held = open_held(path).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => changed(None),
+        _ => unreadable(e),
+    })?;
     match is_link(&held, path) {
         Ok(false) => {}
         Ok(true) => return Err((NotWrittenReason::Link, None)),
-        Err(_) => return Err(changed(None)),
+        Err(e) => return Err(unreadable(e)),
     }
     let now = hash_reader(&held);
     run_hook(Kind::DuringRecheck, path);
     match now {
-        Ok(now) if now == disk => Ok(held),
-        Ok(now) => Err(changed(Some(now))),
-        Err(_) => Err(changed(None)),
+        Ok(now) if now != disk => Err(changed(Some(now))),
+        Ok(now) if stamp.is_some() && stamp_of(&held) != stamp => Err(changed(Some(now))),
+        Ok(_) => Ok(held),
+        Err(e) => Err(unreadable(e)),
     }
 }
 
@@ -527,6 +566,12 @@ fn count_hash() {
 #[cfg(not(test))]
 #[inline(always)]
 fn count_hash() {}
+
+/// How many files this thread has hashed here (unit tests: FS-C14 checks the run's calling thread hashes none).
+#[cfg(test)]
+pub(crate) fn hashes_on_this_thread() -> usize {
+    tests::HASHES.with(std::cell::Cell::get)
+}
 
 /// The staged file of a `publish`, known by its file id: the move and the cleanup act only on that file, so another
 /// file put at its name meanwhile is never published or deleted (review I1). `_hold` keeps the file open from its
@@ -2009,6 +2054,135 @@ mod tests {
         assert_eq!(nw.disk_sha256, None);
         drop(lock);
         assert_eq!(fs::read(&p).unwrap(), b"theirs");
+        assert!(temps(d.path()).is_empty());
+    }
+
+    /// Task 3 review Important: a lock another program takes after the first observation is a read failure, not a
+    /// change, both where equal bytes are proved again and at a replace's final re-check.
+    #[cfg(windows)]
+    #[test]
+    fn a_lock_taken_after_the_first_look_is_listed_unreadable() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.bin");
+        fs::write(&p, b"ours").unwrap();
+        let lock = |q: &Path| File::options().read(true).share_mode(0).open(q).unwrap();
+        let seen = Some(observe(&p));
+        let held = lock(&p);
+        let nw = refused(publish(&p, b"ours", &Claim::default(), seen).unwrap());
+        drop(held);
+        assert!(
+            matches!(nw.reason, NotWrittenReason::Unreadable(_)),
+            "equal bytes: {nw:?}"
+        );
+        let held = Arc::new(Mutex::new(None));
+        let (h, q) = (held.clone(), p.clone());
+        let _hook = on_before_swap(&p, move || *h.lock().unwrap() = Some(lock(&q)));
+        let ours = sha(b"ours");
+        let nw =
+            refused(publish(&p, b"new ours", &claim_recorded(&ours), Some(observe(&p))).unwrap());
+        drop(held.lock().unwrap().take().expect("the hook ran"));
+        assert!(
+            matches!(nw.reason, NotWrittenReason::Unreadable(_)),
+            "a replace: {nw:?}"
+        );
+        assert_eq!(nw.disk_sha256, None);
+        assert_eq!(fs::read(&p).unwrap(), b"ours");
+        assert!(temps(d.path()).is_empty());
+    }
+
+    /// Task 3 review Critical: a stamp-only record (P1) vouches by the size and mtime of the file the final re-check
+    /// holds, beside its hash. The first observation read a foreign file, the original was back for `judge`, and the
+    /// foreign file returned before the re-check: its hash is the one observed, its stamp is not the record's.
+    #[test]
+    fn a_legacy_stamp_is_checked_on_the_file_the_recheck_holds() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.bin");
+        fs::write(&p, b"old ours").unwrap();
+        let legacy = Claim {
+            legacy_stamp: SourceStamp::of(&p),
+            ..Claim::default()
+        };
+        let foreign = sha(b"a foreign file");
+        let first = Some(Observation::Present {
+            sha256: foreign.clone(),
+        });
+        let q = p.clone();
+        let _h = on_before_swap(&p, move || fs::write(&q, b"a foreign file").unwrap());
+        let nw = refused(publish(&p, b"new ours", &legacy, first).unwrap());
+        assert_eq!(
+            (nw.reason, nw.disk_sha256),
+            (NotWrittenReason::ChangedDuringExport, Some(foreign))
+        );
+        assert_eq!(fs::read(&p).unwrap(), b"a foreign file");
+        assert!(temps(d.path()).is_empty());
+    }
+
+    /// FS-C10: a destination whose state was unknown is published no-clobber only, even with `any`: equal bytes found
+    /// there are not adopted, so the file is kept and listed; an absent one is created.
+    #[test]
+    fn an_unknown_destination_never_adopts_or_replaces() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.bin");
+        fs::write(&p, b"ours").unwrap();
+        let unknown = Claim {
+            no_clobber: true,
+            any: true,
+            ..Claim::default()
+        };
+        let ours: &[u8] = b"ours";
+        for (bytes, first) in [(ours, None), (ours, Some(observe(&p))), (&b"new"[..], None)] {
+            let nw = refused(publish(&p, bytes, &unknown, first).unwrap());
+            assert_eq!(
+                (nw.reason, nw.disk_sha256),
+                (NotWrittenReason::Unrecorded, Some(sha(b"ours")))
+            );
+        }
+        assert_eq!(fs::read(&p).unwrap(), b"ours");
+        fs::remove_file(&p).unwrap();
+        let (kind, _) = done(publish(&p, b"ours", &unknown, None).unwrap());
+        assert_eq!(kind, Written::Created);
+        assert!(temps(d.path()).is_empty());
+    }
+
+    /// FS-C7 on the replacing path: when another program holds the staged file open for writing, the stamp handle
+    /// cannot open it, but the name still holds the file written, so the replace goes ahead without a stamp. The same
+    /// replace without the holder has one.
+    #[cfg(windows)]
+    #[test]
+    fn a_replacement_whose_staged_file_is_held_open_is_published_without_a_stamp() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.bin");
+        let old = sha(b"old ours");
+        let open = Arc::new(Mutex::new(vec![]));
+        for hold in [false, true] {
+            fs::write(&p, b"old ours").unwrap();
+            let hook = hold.then(|| {
+                let (dir, kept) = (d.path().to_path_buf(), open.clone());
+                on_before_hold(&p, move || {
+                    let staged = the_one_temp(&dir);
+                    let f = File::options().write(true).open(staged).unwrap();
+                    kept.lock().unwrap().push(f);
+                })
+            });
+            let r = publish(&p, b"new ours", &claim_recorded(&old), None).unwrap();
+            drop(hook);
+            assert_eq!(
+                open.lock().unwrap().len(),
+                usize::from(hold),
+                "the hook held it"
+            );
+            open.lock().unwrap().clear();
+            match r {
+                Outcome::Done {
+                    kind: Written::Replaced,
+                    stamp,
+                    ..
+                } => assert_eq!(stamp.is_some(), !hold, "hold: {hold}"),
+                other => panic!("hold: {hold}: {other:?}"),
+            }
+            assert_eq!(fs::read(&p).unwrap(), b"new ours");
+        }
         assert!(temps(d.path()).is_empty());
     }
 

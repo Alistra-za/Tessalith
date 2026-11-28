@@ -491,14 +491,22 @@ fn a_1x_bc1_target_re_copies_the_plain_sets() {
     rec.output_sha256 = Some(engine::publish::sha256_hex(&older));
     rec.output_stamp = engine::policy::SourceStamp::of(&twin);
     Manifest::at(&pbr).append(&rec).unwrap();
+    // Its Vanilla copy was made from that older twin: the same bytes, and a record that says so (CN33).
+    let f = "textures/clutter/cup.dds";
+    let van = loc.join("Mod Vanilla");
+    let copy = van.join(f);
+    let mut copy_rec: ManifestRecord = serde_json::from_value(record(&van, f).raw).unwrap();
+    std::fs::write(&copy, &older).unwrap();
+    copy_rec.output_sha256 = Some(engine::publish::sha256_hex(&older));
+    copy_rec.output_stamp = engine::policy::SourceStamp::of(&copy);
+    copy_rec.copied_from = rec.output_stamp;
+    Manifest::at(&van).append(&copy_rec).unwrap();
     let s = also(req, &spec(&loc, &[AlsoTarget::Vanilla])).0.unwrap();
     assert_eq!(phase(&s, Phase::Pbr).converted, 1, "{s:#?}");
     assert_eq!(s.copied, 1, "{s:#?}");
-    let f = "textures/clutter/cup.dds";
-    assert_eq!(
-        std::fs::read(loc.join("Mod PBR").join(f)).unwrap(),
-        std::fs::read(loc.join("Mod Vanilla").join(f)).unwrap()
-    );
+    let now = std::fs::read(&copy).unwrap();
+    assert!(now != older, "the copy was written again");
+    assert!(std::fs::read(&twin).unwrap() == now);
 }
 
 #[test]
