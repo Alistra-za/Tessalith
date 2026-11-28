@@ -1904,12 +1904,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
-name = "lzzzz"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac94cca0c9c2ac03c63092f1377df5b83e4c35441f9d83a53ca214c58685f7bd"
+name = "lz4f"
+version = "3.2.0"
 dependencies = [
  "cc",
+ "hex",
+ "sha2",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3785,7 +3786,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "vfs"
 version = "3.2.0"
 dependencies = [
- "lzzzz",
+ "lz4f",
  "nif",
  "tempfile",
  "thiserror 2.0.21",

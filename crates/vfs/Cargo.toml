@@ -9,7 +9,7 @@ rust-version.workspace = true
 [dependencies]
 thiserror.workspace = true
 walkdir.workspace = true
-lzzzz.workspace = true
+lz4f.workspace = true
 nif = { path = "../nif" }
 
 [dev-dependencies]

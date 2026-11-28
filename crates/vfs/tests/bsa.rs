@@ -51,12 +51,7 @@ fn build(entries: &[(&str, &str, &[u8], bool)], embed_names: bool) -> Vec<u8> {
             }
             if *comp {
                 blob.extend((bytes.len() as u32).to_le_bytes());
-                lzzzz::lz4f::compress_to_vec(
-                    bytes,
-                    &mut blob,
-                    &lzzzz::lz4f::Preferences::default(),
-                )
-                .unwrap();
+                lz4f::compress_frame(bytes, &mut blob).unwrap();
             } else {
                 blob.extend(*bytes);
             }
