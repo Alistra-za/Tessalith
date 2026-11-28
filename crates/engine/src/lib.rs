@@ -29,7 +29,15 @@ pub use texcore::load;
 pub mod manifest;
 pub(crate) mod migrate;
 #[cfg(test)]
+mod mip_compare;
+#[cfg(test)]
+mod mip_corpus;
+#[cfg(test)]
+mod mip_metrics;
+#[cfg(test)]
 mod mip_quality;
+#[cfg(test)]
+mod mip_render;
 pub mod mips;
 pub mod ops;
 pub mod overrides;

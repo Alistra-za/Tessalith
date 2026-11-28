@@ -28,6 +28,9 @@
 //!   onto `[T_pass, 1]` (1.0 stays 1.0) and failing ones onto `[0, T_fail]`, each side keeping
 //!   the order of its alphas; only the tied boundary group is split (controller ruling, owner
 //!   check; spec §5.5 note).
+//! - **Tent ranking (opt-in, Note LX6).** With `mips.coverage_rank = tent` ([`fit_coverage`]) `k` and the remap are
+//!   unchanged, but the texels let through are the opaque ones first (Bayer order), then the partly transparent ones
+//!   by a tent resample of mip 0's alpha ([`preserve_coverage_ranked`]), and a level already on target is refitted.
 //! - **`k = 0`.** A level whose target rounds to zero keeps its box alpha, except that texels
 //!   within two codes of the threshold are pushed clear of it (spec §5.5, R13). Its "within
 //!   one texel" result relies on the level being a box-filtered descendant of level 0: a box
@@ -37,7 +40,8 @@
 //! - **Task 37 (wiring).** For `cutout_blend` this rewrites the only alpha channel in place:
 //!   the blended edge is the remapped alpha, not the box average.
 use crate::analyse::code8;
-use crate::config::AlphaCompare;
+use crate::config::{AlphaCompare, CoverageRank, Profile};
+use crate::filter::resample_alpha;
 use crate::image::Rgba32F;
 
 /// Does the 8-bit alpha `code` pass an alpha test with `threshold` under `compare`?
@@ -135,19 +139,60 @@ fn exact_pass_set(w: &[f32], width: u32, k: usize) -> Option<Vec<bool>> {
     let mut pass: Vec<bool> = w.iter().map(|&a| a > v).collect();
     let above = pass.iter().filter(|&&p| p).count();
     let mut tied: Vec<usize> = (0..w.len()).filter(|&i| w[i] == v).collect();
-    // Hierarchical Bayer: the 8x8 rank first, then the rank of the 8x8 block, then of the 64x64 block, so a partial
-    // rank class is spread over the whole level (on a grid-aligned tied set the fine rank alone has only 8 values
-    // and the index tie-break would fill it top rows first).
-    tied.sort_by_cached_key(|&i| {
-        let (x, y) = (i as u32 % width, i as u32 / width);
-        (
-            bayer8(x, y),
-            bayer8(x >> 3, y >> 3),
-            bayer8(x >> 6, y >> 6),
-            i,
-        )
-    });
+    tied.sort_by_cached_key(|&i| bayer_key(i, width));
     for &i in tied.iter().take(k - above) {
+        pass[i] = true;
+    }
+    Some(pass)
+}
+
+/// The order in which tied texels are let through: hierarchical Bayer, the 8x8 rank first, then the rank of the 8x8
+/// block, then of the 64x64 block, so a partial rank class is spread over the whole level (on a grid-aligned tied set
+/// the fine rank alone has only 8 values and the index tie-break would fill it top rows first); then the index.
+fn bayer_key(i: usize, width: u32) -> (u32, u32, u32, usize) {
+    let (x, y) = (i as u32 % width, i as u32 / width);
+    (
+        bayer8(x, y),
+        bayer8(x >> 3, y >> 3),
+        bayer8(x >> 6, y >> 6),
+        i,
+    )
+}
+
+/// The indices of the texels with `b > 0`. The vector is reserved at `b.len()` slots up front, so it never relocates
+/// while it fills and stays inside the one `usize` a texel that `api::rank_bytes` charges.
+fn eligible_indices(b: &[f32]) -> Vec<usize> {
+    let mut eligible = Vec::with_capacity(b.len());
+    eligible.extend((0..b.len()).filter(|&i| b[i] > 0.0));
+    eligible
+}
+
+/// Which texels pass under a rank alpha (Note LX6). The eligible texels have `b > 0` (zero is never raised). Opaque
+/// ones (`b >= 1`) come first, in [`bayer_key`] order (their rank is not read, so opaque stays opaque while there are
+/// `k` places); then the partly transparent ones by `r` descending, then [`bayer_key`]. The first `min(k, eligible)`
+/// pass; `None` when none is eligible. `b` is the level's alpha as [`unit_alpha`] reads it and `r` its rank, both
+/// row-major with `width` texels per row. Cost: one index a texel and a selection (linear), once per fitted level.
+fn exact_pass_set_ranked(b: &[f32], r: &[f32], width: u32, k: usize) -> Option<Vec<bool>> {
+    let mut eligible = eligible_indices(b);
+    let k = k.min(eligible.len());
+    if k == 0 {
+        return None;
+    }
+    // A strict total order (the key ends in the index), so the k selected are the same however the selection runs.
+    eligible.select_nth_unstable_by(k - 1, |&i, &j| {
+        let (oi, oj) = (b[i] >= 1.0, b[j] >= 1.0);
+        oj.cmp(&oi)
+            .then_with(|| {
+                if oi {
+                    std::cmp::Ordering::Equal
+                } else {
+                    r[j].total_cmp(&r[i])
+                }
+            })
+            .then_with(|| bayer_key(i, width).cmp(&bayer_key(j, width)))
+    });
+    let mut pass = vec![false; b.len()];
+    for &i in &eligible[..k] {
         pass[i] = true;
     }
     Some(pass)
@@ -219,17 +264,80 @@ pub fn preserve_coverage(chain: &mut [Rgba32F], threshold: u8, compare: AlphaCom
         return;
     };
     let p = coverage_fraction(base.px.iter().map(|q| q[3]), threshold, compare);
-    fit_levels(rest, p, threshold, compare);
+    fit_levels(rest, p, threshold, compare, None);
 }
 
 /// [`preserve_coverage`] against a given pass fraction `p`: every level, level 0 included, is fitted to
 /// `k = round(p · n)`. A resized texture's reference is its source's coverage (Note HR6).
 pub fn preserve_coverage_to(chain: &mut [Rgba32F], p: f64, threshold: u8, compare: AlphaCompare) {
-    fit_levels(chain, p, threshold, compare);
+    fit_levels(chain, p, threshold, compare, None);
 }
 
-/// Fit each of `levels` to pass `k = round(p · n)` texels, by the rules of [`preserve_coverage`].
-fn fit_levels(levels: &mut [Rgba32F], p: f64, threshold: u8, compare: AlphaCompare) {
+/// The coverage fit under `mips.coverage_rank = tent` (Note LX6). `target` `None`: level 0 is the reference and is left
+/// alone, as [`preserve_coverage`]; `Some(p)`: every level is fitted to `p`, as [`preserve_coverage_to`]. `rank[i]` is
+/// level i's rank alpha (row-major, one value a texel); `rank[0]` is unused, level 0 ranks by its own alpha. `k` and
+/// the remap are [`preserve_coverage`]'s; the pass set is [`exact_pass_set_ranked`]'s, and a level already on target
+/// is fitted too (the rank may place its `k` texels elsewhere).
+pub fn preserve_coverage_ranked(
+    chain: &mut [Rgba32F],
+    target: Option<f64>,
+    threshold: u8,
+    compare: AlphaCompare,
+    rank: &[Vec<f32>],
+) {
+    debug_assert_eq!(rank.len(), chain.len(), "one rank per level");
+    match target {
+        None => {
+            let Some((base, rest)) = chain.split_first_mut() else {
+                return;
+            };
+            let p = coverage_fraction(base.px.iter().map(|q| q[3]), threshold, compare);
+            fit_levels(rest, p, threshold, compare, Some((1, rank)));
+        }
+        Some(p) => fit_levels(chain, p, threshold, compare, Some((0, rank))),
+    }
+}
+
+/// The coverage fit of a finished chain for profile `p` (both production callers, `pipeline::apply_coverage` and
+/// `grass::build`, check `alpha_present && p.coverage_enabled()` first). `target` as [`preserve_coverage_ranked`]. With
+/// `mips.coverage_rank = tent` each level >= 1 gets a rank alpha, a tent resample of mip 0's alpha before the fit with
+/// mip 0's resolved edges (Note LX6); with `box` this is [`preserve_coverage`] or [`preserve_coverage_to`]. Cost
+/// under tent: one single-channel resample from mip 0 and one ranked selection per level; `api::job_bytes` charges
+/// what they hold.
+pub(crate) fn fit_coverage(chain: &mut [Rgba32F], p: &Profile, target: Option<f64>) {
+    let (threshold, compare) = (p.alpha.threshold, p.alpha.compare);
+    if p.mips.coverage_rank == CoverageRank::Box {
+        match target {
+            None => preserve_coverage(chain, threshold, compare),
+            Some(src) => preserve_coverage_to(chain, src, threshold, compare),
+        }
+        return;
+    }
+    let rank: Vec<Vec<f32>> = match chain.split_first() {
+        Some((base, rest)) if !rest.is_empty() => {
+            let (ex, ey) = crate::mips::resolve_edges(base, p);
+            std::iter::once(Vec::new())
+                .chain(
+                    rest.iter()
+                        .map(|l| resample_alpha(base, (l.width, l.height), ex, ey)),
+                )
+                .collect()
+        }
+        _ => vec![Vec::new(); chain.len()],
+    };
+    preserve_coverage_ranked(chain, target, threshold, compare, &rank);
+}
+
+/// Fit each of `levels` to pass `k = round(p · n)` texels, by the rules of [`preserve_coverage`]. With `ranked`
+/// (`first`, the chain index of `levels[0]`, and every level's rank) the pass set is [`exact_pass_set_ranked`]'s and
+/// no level is skipped as already on target (Note LX6).
+fn fit_levels(
+    levels: &mut [Rgba32F],
+    p: f64,
+    threshold: u8,
+    compare: AlphaCompare,
+    ranked: Option<(usize, &[Vec<f32>])>,
+) {
     // No passing code (`gt 255`): p = 0. Every code passes (`ge 0`): every level is full.
     let Some(c) = first_passing_code(threshold, compare) else {
         return;
@@ -246,18 +354,27 @@ fn fit_levels(levels: &mut [Rgba32F], p: f64, threshold: u8, compare: AlphaCompa
             .filter(|q| passes(code8(q[3]), threshold, compare))
             .count()
     };
-    for level in levels {
+    for (i, level) in levels.iter_mut().enumerate() {
         let n = level.px.len();
         let k = ((p * n as f64).round() as usize).min(n);
-        // "No texel passes" is the target: the box alpha is left alone (spec §5.5). So is a level already on target.
-        // Those levels keep their box alpha, but texels inside the margin are pushed clear on their own side.
-        if k == 0 || pass_count(level) == k {
+        // "No texel passes" is the target: the box alpha is left alone (spec §5.5). So is a level already on target,
+        // unless it is ranked. Those levels keep their box alpha, but texels inside the margin are pushed clear on their
+        // own side.
+        if k == 0 || (ranked.is_none() && pass_count(level) == k) {
             clear_of_threshold(level, t_pass, t_fail, threshold, compare);
             continue;
         }
         let w: Vec<f32> = level.px.iter().map(|q| unit_alpha(q[3])).collect();
         // `None`: no positive alpha to let through, so the dither cannot apply and the box alpha stays.
-        let Some(pass) = exact_pass_set(&w, level.width, k) else {
+        let pass = match ranked {
+            None => exact_pass_set(&w, level.width, k),
+            // Level 0 ranks by its own alpha.
+            Some((first, rank)) => {
+                let r = if first + i == 0 { &w } else { &rank[first + i] };
+                exact_pass_set_ranked(&w, r, level.width, k)
+            }
+        };
+        let Some(pass) = pass else {
             continue;
         };
         remap(level, &w, &pass, t_pass, t_fail);
@@ -266,9 +383,9 @@ fn fit_levels(levels: &mut [Rgba32F], p: f64, threshold: u8, compare: AlphaCompa
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::config::AlphaCompare;
+    use crate::config::{AlphaCompare, MipEdge};
     use crate::image::Rgba32F;
 
     fn alpha_of(img: &Rgba32F) -> impl Iterator<Item = f32> + '_ {
@@ -883,5 +1000,306 @@ mod tests {
         );
         // A fully tied 1x1.
         assert_eq!(exact_pass_set(&[0.5], 1, 1).unwrap(), [true]);
+    }
+
+    /// Note LX6: the alpha of `uneven()`'s mip 0 at column `x`, tiled every 8 columns: 1.0 in columns 0, 3 and 4.
+    pub(crate) fn uneven_alpha(x: u32) -> f32 {
+        if matches!(x % 8, 0 | 3 | 4) {
+            1.0
+        } else {
+            0.0
+        }
+    }
+
+    /// Note LX6: an uneven mask, 8x2 with alpha 1.0 in columns 0, 3 and 4 of both rows (p = 3/8), box-filtered by
+    /// `mips::box_down` to 4x1, 2x1 and 1x1 (`box_chain` halves the height unconditionally and would give 2x0). Its
+    /// level 1 is 0.5, 0.5, 0.5, 0: three tied candidates, unlike `strands()`, whose evenly spaced strands also tie on
+    /// the tent rank.
+    pub(crate) fn uneven() -> Vec<Rgba32F> {
+        let mut base = Rgba32F::new(8, 2, [0.0; 4]);
+        for y in 0..2 {
+            for x in 0..8 {
+                base.at_mut(x, y)[3] = uneven_alpha(x);
+            }
+        }
+        let mut chain = vec![base];
+        while chain.last().unwrap().px.len() > 1 {
+            let next = crate::mips::box_down(chain.last().unwrap());
+            chain.push(next);
+        }
+        chain
+    }
+
+    /// The rank alpha of every level >= 1 as `fit_coverage` builds it under tent with wrap edges; `rank[0]` unused.
+    fn tent_rank(chain: &[Rgba32F]) -> Vec<Vec<f32>> {
+        std::iter::once(vec![])
+            .chain(chain[1..].iter().map(|l| {
+                crate::filter::resample_alpha(
+                    &chain[0],
+                    (l.width, l.height),
+                    MipEdge::Wrap,
+                    MipEdge::Wrap,
+                )
+            }))
+            .collect()
+    }
+
+    fn pass_set(img: &Rgba32F, threshold: u8, compare: AlphaCompare) -> Vec<bool> {
+        alpha_of(img)
+            .map(|a| passes(code8(a), threshold, compare))
+            .collect()
+    }
+
+    /// Note LX6: the ranked fit passes min(k, positive texels) on every level and never lifts a zero. Catches a fit
+    /// that counts zero alpha as eligible: `uneven()`'s last level-1 column is 0 and is given the highest rank.
+    #[test]
+    fn tent_rank_passes_exactly_k_and_never_lifts_zero() {
+        let boxed = foliage_chain();
+        let mut c = boxed.clone();
+        preserve_coverage_ranked(&mut c, None, 127, AlphaCompare::Gt, &tent_rank(&boxed));
+        assert_eq!(c[0], boxed[0], "level 0 is the reference");
+        let p = coverage_fraction(alpha_of(&c[0]), 127, AlphaCompare::Gt);
+        for (l, b) in c.iter().zip(&boxed).skip(1) {
+            let n = l.px.len();
+            let k = ((p * n as f64).round() as usize).min(n);
+            let positive = alpha_of(b).filter(|&a| a > 0.0).count();
+            let (w, h) = (l.width, l.height);
+            assert_eq!(
+                pass_count(l, 127, AlphaCompare::Gt),
+                k.min(positive),
+                "{w}x{h}"
+            );
+            for (a, was) in alpha_of(l).zip(alpha_of(b)) {
+                if was == 0.0 {
+                    assert_eq!(a, 0.0, "{w}x{h}");
+                }
+            }
+        }
+        // The zero witness: column 3 of level 1 has box alpha 0 and the highest rank; k = 2 of the three 0.5s pass.
+        let mut c = uneven();
+        let mut rank = tent_rank(&c);
+        rank[1] = vec![0.0, 0.0, 0.0, 1.0];
+        preserve_coverage_ranked(&mut c, None, 127, AlphaCompare::Gt, &rank);
+        assert_eq!(c[1].px[3][3], 0.0);
+        assert_eq!(pass_count(&c[1], 127, AlphaCompare::Gt), 2);
+    }
+
+    /// Note LX6: opaque texels go first whatever their rank. 16x16 whose level 1 has 3 opaque texels and 8 at 0.25
+    /// (one opaque base texel each), so p = 20/256 and k = 5. Catches a fit that orders opaque texels by the rank too:
+    /// the second rank puts every 0.25 above every opaque texel.
+    #[test]
+    fn tent_rank_lets_opaque_texels_through_first() {
+        let mut base = Rgba32F::new(16, 16, [0.0; 4]);
+        let opaque = [(1, 1), (5, 2), (3, 6)];
+        for &(x, y) in &opaque {
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                base.at_mut(2 * x + dx, 2 * y + dy)[3] = 1.0;
+            }
+        }
+        for (x, y) in [
+            (0, 4),
+            (2, 3),
+            (4, 0),
+            (6, 5),
+            (7, 7),
+            (6, 1),
+            (1, 6),
+            (4, 4),
+        ] {
+            base.at_mut(2 * x, 2 * y)[3] = 1.0;
+        }
+        let boxed = box_chain(base);
+        assert_eq!(alpha_of(&boxed[1]).filter(|&a| a == 1.0).count(), 3);
+        assert_eq!(alpha_of(&boxed[1]).filter(|&a| a == 0.25).count(), 8);
+        let tent = tent_rank(&boxed);
+        let mut against = tent.clone();
+        against[1] = alpha_of(&boxed[1])
+            .map(|a| if a == 1.0 { 0.0 } else { 1.0 })
+            .collect();
+        for rank in [tent, against] {
+            let mut c = boxed.clone();
+            preserve_coverage_ranked(&mut c, None, 127, AlphaCompare::Gt, &rank);
+            assert_eq!(pass_count(&c[1], 127, AlphaCompare::Gt), 5);
+            for &(x, y) in &opaque {
+                assert_eq!(c[1].at(x, y)[3], 1.0, "({x}, {y})");
+            }
+        }
+    }
+
+    /// Note LX6: with more opaque texels than k, the opaque texels split in the hierarchical Bayer key and index order,
+    /// never by rank. Level 1 (4x4) has 10 opaque texels and k = 4; the Bayer ranks of the opaque indices 7, 13, 1, 11
+    /// are 24, 28, 32, 36, the lowest four. The rank prefers the 0.3s, and among opaque texels the higher Bayer ranks,
+    /// so a fit that read it for opaque texels would pass others.
+    #[test]
+    fn more_opaque_texels_than_k_split_in_bayer_order() {
+        let mut base = Rgba32F::new(8, 8, [0.0; 4]);
+        for q in &mut base.px[..16] {
+            q[3] = 1.0; // p = 16/64, so k = 4 at 4x4
+        }
+        let opaque = [1, 3, 4, 6, 7, 9, 11, 12, 13, 14];
+        let mut lvl1 = Rgba32F::new(4, 4, [0.0, 0.0, 0.0, 0.3]);
+        let mut rank = vec![1.0f32; 16];
+        for &i in &opaque {
+            lvl1.px[i][3] = 1.0;
+            rank[i] = bayer8(i as u32 % 4, i as u32 / 4) as f32 / 64.0;
+        }
+        let mut c = vec![base, lvl1];
+        preserve_coverage_ranked(&mut c, None, 127, AlphaCompare::Gt, &[vec![], rank]);
+        let passing: Vec<usize> = (0..16)
+            .filter(|&i| passes(code8(c[1].px[i][3]), 127, AlphaCompare::Gt))
+            .collect();
+        assert_eq!(passing, [1, 7, 11, 13]);
+        assert!(passing.iter().all(|&i| c[1].px[i][3] == 1.0));
+    }
+
+    /// Note LX6: on `uneven()`'s level 1 (box alpha 0.5, 0.5, 0.5, 0; k = round(1.5) = 2) the box fit passes columns 0
+    /// and 2 (Bayer order among ties) and the tent-ranked fit columns 1 and 2: columns 1 and 2 each hold two opaque
+    /// source columns in the tent's reach, column 0 one. Catches a rank that is ignored or point-sampled.
+    #[test]
+    fn tent_rank_moves_the_pass_set_on_an_uneven_mask() {
+        let boxed = uneven();
+        let dims: Vec<(u32, u32)> = boxed.iter().map(|l| (l.width, l.height)).collect();
+        assert_eq!(dims, [(8, 2), (4, 1), (2, 1), (1, 1)]);
+        assert_eq!(
+            alpha_of(&boxed[1]).collect::<Vec<_>>(),
+            [0.5, 0.5, 0.5, 0.0]
+        );
+        let rank = tent_rank(&boxed);
+        let mut plain = boxed.clone();
+        preserve_coverage(&mut plain, 127, AlphaCompare::Gt);
+        let mut ranked = boxed.clone();
+        preserve_coverage_ranked(&mut ranked, None, 127, AlphaCompare::Gt, &rank);
+        assert_eq!(
+            pass_set(&plain[1], 127, AlphaCompare::Gt),
+            [true, false, true, false]
+        );
+        assert_eq!(
+            pass_set(&ranked[1], 127, AlphaCompare::Gt),
+            [false, true, true, false]
+        );
+        // Wrap: column 3's taps reach source column 0 (8 wraps to 0) with weight 1/8.
+        assert_eq!(rank[1], [0.375, 0.5, 0.5, 0.125]);
+    }
+
+    /// Note LX6: `fit_coverage` takes the rank's edges from mip 0 through `mips::resolve_edges`. On `uneven()` wrap
+    /// passes columns 1 and 2 of level 1; clamp (column 0's taps read source column 0 twice, column 3's never reach it)
+    /// ranks columns 0 to 2 all at 0.5, so the Bayer order passes columns 0 and 2. Mip 0's RGB decides `auto`: all
+    /// zero has no seam on x (y has under 4 texels), so `auto` wraps; a step with constant pairs at each end of x
+    /// (0 for x < 4, 1 above) has `d_in` 0 and a seam of 1, so `auto` clamps. Catches fixed edges, an unresolved
+    /// `auto`, or an `auto` that always means wrap.
+    #[test]
+    fn fit_coverage_takes_the_rank_edges_from_mip_0() {
+        let mut p = crate::ops::tests::cutout_profile();
+        p.mips.coverage_rank = CoverageRank::Tent;
+        let (t, cmp) = (p.alpha.threshold, p.alpha.compare);
+        let (wrap, clamp) = ([false, true, true, false], [true, false, true, false]);
+        let stepped = || {
+            let mut c = uneven();
+            for y in 0..2 {
+                for x in 4..8 {
+                    c[0].at_mut(x, y)[..3].copy_from_slice(&[1.0; 3]);
+                }
+            }
+            c
+        };
+        for (edge, rgb_step, want) in [
+            (MipEdge::Wrap, false, wrap),
+            (MipEdge::Clamp, false, clamp),
+            (MipEdge::Auto, false, wrap),
+            (MipEdge::Wrap, true, wrap),
+            (MipEdge::Auto, true, clamp),
+        ] {
+            p.mips.edge = edge;
+            let mut c = if rgb_step { stepped() } else { uneven() };
+            fit_coverage(&mut c, &p, None);
+            assert_eq!(pass_set(&c[1], t, cmp), want, "{edge:?} step {rgb_step}");
+            assert_eq!(pass_count(&c[1], t, cmp), 2, "{edge:?} step {rgb_step}");
+        }
+    }
+
+    /// Note LX6: the stored alpha of a partly transparent texel is the remap of its box alpha, not a flat value. Four
+    /// texels with box alpha 0.25, 0.5, 0.75, 0.875 and k = 2, the last two ranked on top: the lowest passing alpha
+    /// (0.75) lands on `t_pass`, 0.875 halfway to 1, the highest failing (0.5) on `t_fail` and 0.25 at `t_fail / 2`.
+    /// Catches a fit that flattens passing partials to `t_pass` and failing ones to `t_fail`.
+    #[test]
+    fn ranked_remap_keeps_the_gradient_of_partly_transparent_texels() {
+        let mut base = Rgba32F::new(8, 2, [0.0; 4]);
+        for q in &mut base.px[..8] {
+            q[3] = 1.0; // p = 1/2, so k = 2 at 4x1
+        }
+        let mut lvl1 = Rgba32F::new(4, 1, [0.0; 4]);
+        for (q, a) in lvl1.px.iter_mut().zip([0.25, 0.5, 0.75, 0.875]) {
+            q[3] = a;
+        }
+        let rank = vec![vec![], vec![0.0, 0.1, 0.5, 1.0]];
+        let mut c = vec![base, lvl1];
+        preserve_coverage_ranked(&mut c, None, 127, AlphaCompare::Gt, &rank);
+        let code = first_passing_code(127, AlphaCompare::Gt).unwrap();
+        let t_pass = first_float_with_code(code + EDGE_MARGIN_CODES);
+        let t_fail = first_float_with_code(code - EDGE_MARGIN_CODES).next_down();
+        let got: Vec<f32> = alpha_of(&c[1]).collect();
+        let want = [t_fail / 2.0, t_fail, t_pass, t_pass + (1.0 - t_pass) / 2.0];
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() < 1e-6, "{got:?} vs {want:?}");
+        }
+    }
+
+    /// Note LX6: the selection's index vector is reserved at `b.len()` slots, the one `usize` a texel that
+    /// `api::rank_bytes` charges. Growing from empty on 3000 eligible texels ends at capacity 4096. A test cannot see
+    /// the allocator relocate, so this checks the capacity left after the build.
+    #[test]
+    fn eligible_indices_are_reserved_at_the_texel_count() {
+        let b = vec![0.5f32; 3000];
+        assert_eq!(eligible_indices(&b).len(), 3000);
+        assert!(eligible_indices(&b).capacity() <= b.len());
+        let sparse: Vec<f32> = (0..3000).map(|i| (i % 3 == 0) as u8 as f32).collect();
+        let e = eligible_indices(&sparse);
+        assert_eq!(e.len(), 1000);
+        assert!(e.capacity() <= sparse.len());
+    }
+
+    /// Note LX6: no "already on target" shortcut under tent. 8x8 fitted to p = 1/16 (`target` Some, as after a resize),
+    /// gt 150: level 1 (4x4) has one passing 0.75 at (0, 0) and five failing 0.5s in a cross around (2, 2), so its box
+    /// count already equals k = 1 and the box fit keeps (0, 0). The tent rank of (2, 2) is 0.65625 (its own two
+    /// opaque texels plus two from each arm), of (0, 0) 0.421875, so the ranked fit passes (2, 2) instead.
+    #[test]
+    fn tent_rank_refits_a_level_already_on_target() {
+        let mut base = Rgba32F::new(8, 8, [0.0; 4]);
+        for (x, y) in [
+            (0, 0),
+            (1, 0),
+            (0, 1), // (0, 0) at level 1: 0.75
+            (4, 4),
+            (5, 5), // (2, 2): 0.5
+            (3, 4),
+            (3, 5), // (1, 2), next to (2, 2)
+            (6, 4),
+            (6, 5), // (3, 2)
+            (4, 3),
+            (5, 3), // (2, 1)
+            (4, 6),
+            (5, 6), // (2, 3)
+        ] {
+            base.at_mut(x, y)[3] = 1.0;
+        }
+        let boxed = box_chain(base);
+        let (t, cmp, p) = (150, AlphaCompare::Gt, 1.0 / 16.0);
+        let on_target = pass_set(&boxed[1], t, cmp);
+        assert_eq!(on_target.iter().filter(|&&b| b).count(), 1);
+        assert!(on_target[0]);
+        let rank = tent_rank(&boxed);
+        let mut plain = boxed.clone();
+        preserve_coverage_to(&mut plain, p, t, cmp);
+        let mut ranked = boxed.clone();
+        preserve_coverage_ranked(&mut ranked, Some(p), t, cmp, &rank);
+        let (a, b) = (pass_set(&plain[1], t, cmp), pass_set(&ranked[1], t, cmp));
+        assert_eq!(a, on_target, "the box fit keeps the on-target set");
+        assert_eq!(b.iter().filter(|&&x| x).count(), 1);
+        assert!(b[10], "{b:?}");
+        assert_ne!(plain[1], ranked[1]);
+        // Level 0 is fitted too (k = 4 of its 13 opaque texels) and ranks by its own alpha, as the box fit does.
+        assert_eq!(pass_count(&ranked[0], t, cmp), 4);
+        assert_eq!(ranked[0], plain[0]);
+        assert_eq!((rank[1][0], rank[1][10]), (0.421875, 0.65625));
     }
 }

@@ -3,7 +3,22 @@ r"""Engine profiling summariser (plan 2026-11-21-engine-profile, Task 5). Standa
   py -3.13 -I -X utf8 tools\profile-summary.py --accept <list> --runroot <RunRoot> --out <new folder>
   py -3.13 -I -X utf8 tools\profile-summary.py --check <attempt folder> --runroot <RunRoot> [--reference <attempt folder>]
   py -3.13 -I -X utf8 tools\profile-summary.py --mipq <json>... --out <new folder>
+  py -3.13 -I -X utf8 tools\profile-summary.py --mipq-compare <report.json> --out <new folder> [--guards <guards.json>
+      --run-type colour|cutout --expected-configs <configs file> [--guards-sha256 <hex>]]
   py -3.13 -I -X utf8 tools\profile-summary.py --self-test
+
+--mipq-compare: the comparison summary of tools\mipq-compare.ps1's report (line 1 header, then JSON): per non-baseline
+configuration, metric, level or view and group, the paired statistics against the baseline (writes mipq-compare.json and
+.md). --guards reads the decision rule as data, a list of {name, part, candidate, reference, metric, level | view,
+statistic, tolerance}; metric is "<group>.<name>" for a level (a.psnr, c.halo, alpha.iou) and a view metric's name
+(ssim2_box) for a view; statistic is median_value_le (candidate median <= reference median + tolerance),
+delta_win (median delta > tolerance and the t-interval wholly above 0) or delta_not_worse (interval not wholly below 0).
+It writes verdicts.json and the verdict table. Fewer than 2 pairs is "insufficient". --guards-sha256 is the SHA-256 the
+driver recorded when it copied the rule into the run folder: the file read must match it, or the run stops. --run-type
+and --expected-configs (the run's configs file) make the rule's completeness part of the verdict: a configuration
+other than the baseline that no guard names, and a colour run with no part B comparison, are "insufficient". A report
+row repeating an earlier output key is dropped into the skipped list when the report is read. A metric of
+the metric list with no numbers (every value null) still gets its rows, with n = 0 and its statistics "unavailable".
 
 --accept: the list names accepted attempt folders (names inside RunRoot), one per line, grouped under
 `[<label> <cohort>]` headers; one `reference <attempt>` line per label (under any header of that label). An
@@ -39,12 +54,15 @@ import argparse
 import contextlib
 import csv
 import fnmatch
+import hashlib
 import io
 import json
 import math
 import os
 import re
+import shutil
 import statistics
+import subprocess
 import sys
 import tempfile
 import time
@@ -1231,6 +1249,350 @@ def run_mipq(args):
     return 0
 
 
+# ---------------------------------------------------------------- mip quality comparison (phase 1, Task 6)
+
+# 97.5 % quantile of Student's t for 1..30 degrees of freedom; beyond that the Cornish-Fisher series below.
+T975 = [12.7062, 4.3027, 3.1824, 2.7764, 2.5706, 2.4469, 2.3646, 2.3060, 2.2622, 2.2281, 2.2010, 2.1788, 2.1604,
+        2.1448, 2.1314, 2.1199, 2.1098, 2.1009, 2.0930, 2.0860, 2.0796, 2.0739, 2.0687, 2.0639, 2.0595, 2.0555,
+        2.0518, 2.0484, 2.0452, 2.0423]
+
+# Better direction and tie tolerance of each ranked metric (|delta| below the tolerance is a tie).
+MQ_RANK = {
+    "psnr": ("higher", 0.005), "border_psnr_wrap": ("higher", 0.005), "border_psnr_clamp": ("higher", 0.005),
+    "ssim2": ("higher", 0.005), "psnr_box": ("higher", 0.005), "psnr_gauss": ("higher", 0.005),
+    "ssim2_box": ("higher", 0.005), "ssim2_gauss": ("higher", 0.005), "iou": ("higher", 1e-4),
+    "halo": ("lower", 1e-6), "overshoot_share": ("lower", 1e-6), "bilinear_error_abs": ("lower", 1e-6),
+    "tile_error": ("lower", 1e-6), "shimmer_excess": ("lower", 1e-6)}
+# (group, metric) of a level row; `bilinear_error` is signed, reported in the report and never ranked.
+MQ_LEVEL = [("a", "psnr"), ("a", "ssim2"), ("a", "border_psnr_wrap"), ("a", "border_psnr_clamp"),
+            ("c", "overshoot_share"), ("c", "halo"), ("alpha", "bilinear_error_abs"), ("alpha", "iou"), ("alpha", "tile_error")]
+MQ_VIEW = ["ssim2_box", "ssim2_gauss", "psnr_box", "psnr_gauss", "shimmer_excess"]
+# Markdown order: B first, then A, C and alpha.
+MQ_SECTIONS = [("B: views", [("view", m) for m in ("ssim2_box", "ssim2_gauss", "psnr_box", "psnr_gauss")]),
+               ("A: levels", [("level", "a." + m) for m in ("psnr", "ssim2", "border_psnr_wrap", "border_psnr_clamp")]),
+               ("C: levels and views", [("level", "c.overshoot_share"), ("level", "c.halo"), ("view", "shimmer_excess")]),
+               ("Alpha: levels", [("level", "alpha." + m) for m in ("bilinear_error_abs", "iou", "tile_error")])]
+
+
+def t_quantile(df):
+    """97.5 % Student t quantile for df >= 1."""
+    if df <= len(T975):
+        return T975[df - 1]
+    z = 1.959964
+    return z + (z ** 3 + z) / (4 * df) + (5 * z ** 5 + 16 * z ** 3 + 3 * z) / (96 * df * df)
+
+
+def t_interval(deltas):
+    """(mean, lo, hi) of the 95 % t-interval of the mean; lo and hi are None under 2 values."""
+    n = len(deltas)
+    if n == 0:
+        return None, None, None
+    mean = sum(deltas) / n
+    if n < 2:
+        return mean, None, None
+    sd = math.sqrt(sum((d - mean) ** 2 for d in deltas) / (n - 1))
+    half = t_quantile(n - 1) * sd / math.sqrt(n)
+    return mean, mean - half, mean + half
+
+
+def read_report(path):
+    """A results file: line 1 is the header, the rest is the full JSON."""
+    with open(path, "r", encoding="utf-8-sig") as f:
+        head, _, rest = f.read().partition("\n")
+    json.loads(head)
+    if not rest.strip():
+        raise ValueError("%s has no JSON after its header line" % path)
+    report = json.loads(rest)
+    # shortcut: a report from elsewhere can still count one DDS twice under path aliases ("A.dds" and "./a.dds"); phase 2 normalises keys like the engine.
+    # A repeated output key is one texture counted twice: the later row is dropped into `skipped`, with its reason, so
+    # two copies of one row cannot make n = 2 (the scorer drops them too; a report from elsewhere may not).
+    seen, kept = set(), []
+    for j in report.get("jobs", []):
+        if j.get("output") in seen:
+            report.setdefault("skipped", []).append({"output": j.get("output"), "why": "repeated output key", "isa_skipped": []})
+        else:
+            seen.add(j.get("output"))
+            kept.append(j)
+    if "jobs" in report:
+        report["jobs"] = kept
+    return report
+
+
+def read_expected_configs(path):
+    """The configuration names of the driver's configs file: [{"name": ...}, ...]."""
+    with open(path, "r", encoding="utf-8-sig") as f:
+        rows = json.load(f)
+    if isinstance(rows, dict):
+        rows = [rows]
+    return [r["name"] for r in rows]
+
+
+def _num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+
+
+def flatten_job(job):
+    """{config: {(kind, metric, at): number}} for one job row; a null or absent group is absent."""
+    out = {}
+    for cfg, c in job.get("configs", {}).items():
+        flat = out.setdefault(cfg, {})
+        for lv in c.get("levels", []):
+            for grp, name in MQ_LEVEL:
+                g = lv.get(grp) or {}
+                v = _num(g.get(name))
+                # A halo needs a positive measured-texel count: an empty edge set gives 0.0, and an absent or null count
+                # is no measurement either (a pair needs both sides, and each side is read here).
+                if name == "halo":
+                    n = g.get("halo_texels")
+                    if not (isinstance(n, int) and not isinstance(n, bool) and n > 0):
+                        v = None
+                if v is not None:
+                    flat[("level", "%s.%s" % (grp, name), lv["level"])] = v
+        for vw in c.get("views", []):
+            for name in MQ_VIEW:
+                v = _num(vw.get(name))
+                if v is not None:
+                    flat[("view", name, vw["view"])] = v
+    return out
+
+
+def job_keys(job):
+    """The (kind, metric, at) of every metric field a job row holds, whether its value is a number or null: a null
+    group (or a missing one) holds none, a scored-null field is a metric whose scoring gave nothing."""
+    keys = set()
+    for c in job.get("configs", {}).values():
+        for lv in c.get("levels", []):
+            for grp, name in MQ_LEVEL:
+                if name in (lv.get(grp) or {}):
+                    keys.add(("level", "%s.%s" % (grp, name), lv["level"]))
+        for vw in c.get("views", []):
+            keys.update(("view", name, vw["view"]) for name in MQ_VIEW if name in vw)
+    return keys
+
+
+def _pairs(flats, jobs, cand, ref, key):
+    """(candidate, reference) values of the jobs where both are numbers."""
+    out = []
+    for i in jobs:
+        c, r = flats[i].get(cand, {}).get(key), flats[i].get(ref, {}).get(key)
+        if c is not None and r is not None:
+            out.append((c, r))
+    return out
+
+
+def _delta_stats(pairs, better, tol):
+    ds = [c - r for c, r in pairs]
+    mean, lo, hi = t_interval(ds)
+    win = lambda d: abs(d) >= tol and (d > 0) == (better == "higher")
+    ties = sum(1 for d in ds if abs(d) < tol)
+    wins = sum(1 for d in ds if win(d))
+    return {"n": len(ds), "mean": mean, "lo": lo, "hi": hi, "median": statistics.median(ds) if ds else None,
+            "wins": wins, "losses": len(ds) - wins - ties, "ties": ties}
+
+
+def _group_members(jobs):
+    groups = {"all": list(range(len(jobs)))}
+    for field, label in (("class", "class"), ("subtype", "subtype"), ("source", "source")):
+        for i, j in enumerate(jobs):
+            if j.get(field):
+                groups.setdefault("%s=%s" % (label, j[field]), []).append(i)
+    return groups
+
+
+def _short(key):
+    return key[1].split(".")[-1]
+
+
+def aggregate_mipq_compare(report):
+    jobs = report.get("jobs", [])
+    flats = [flatten_job(j) for j in jobs]
+    base = report.get("baseline") or report["configs"][0]["name"]
+    keys = sorted({k for j in jobs for k in job_keys(j)},
+                  key=lambda k: (k[0], k[1], str(k[2]) if k[0] == "view" else "%06d" % k[2]))
+    groups = _group_members(jobs)
+    rows = []
+    for cfg in [c["name"] for c in report["configs"] if c["name"] != base]:
+        for key in keys:
+            better, tol = MQ_RANK[_short(key)]
+            for group, members in groups.items():
+                pairs = _pairs(flats, members, cfg, base, key)
+                row = {"config": cfg, "kind": key[0], "metric": key[1], "at": key[2], "group": group, "better": better}
+                row.update(_delta_stats(pairs, better, tol))
+                row["median_value"] = statistics.median([c for c, _ in pairs]) if pairs else None
+                row["baseline_median_value"] = statistics.median([r for _, r in pairs]) if pairs else None
+                rows.append(row)
+    return {"baseline": base, "ssim2": report.get("ssim2"), "isa": report.get("isa"), "commit": report.get("commit"),
+            "configs": [c["name"] for c in report["configs"]], "scored": len(jobs), "skipped": len(report.get("skipped", [])),
+            "isa_skips": report.get("isa_skips", {}), "ssim2_errors": len(report.get("ssim2_errors", [])), "rows": rows}
+
+
+COLOUR_B_METRICS = ("ssim2_box", "ssim2_gauss")
+COLOUR_B_REFERENCE = "box"
+COLOUR_B_TOLERANCE = 0.005
+GUARD_STATS = ("median_value_le", "delta_win", "delta_not_worse")
+
+
+def evaluate_guards(report, guards, run_type=None, expected=None):
+    """Verdicts of the rule in `guards` (a list, or {"comparisons": [...]}), from the report's job rows.
+
+    `run_type` ("colour" or "cutout") and `expected` (the run's configuration names, the baseline among them) make the
+    rule's completeness part of the verdict: an expected candidate (every configuration but the baseline) that no
+    guard names, and a colour run with no part B comparison, get insufficient verdicts, never a pass."""
+    # shortcut: called without run_type and expected, an incomplete guard or config list gives no insufficient verdict; phase 2 makes both required.
+    if run_type not in (None, "colour", "cutout"):
+        raise ValueError("run type %s is not colour or cutout" % run_type)
+    if (run_type is None) != (expected is None):
+        raise ValueError("the run type and the expected configurations go together")
+    comps = guards["comparisons"] if isinstance(guards, dict) else guards
+    names = {c["name"] for c in report["configs"]}
+    jobs = report.get("jobs", [])
+    flats = [flatten_job(j) for j in jobs]
+    everyone = list(range(len(jobs)))
+    verdicts = []
+    for g in comps:
+        for f in ("candidate", "reference"):
+            if g[f] not in names:
+                raise ValueError("guard %s: %s %s is not a configuration of the report" % (g.get("name"), f, g[f]))
+        if g["statistic"] not in GUARD_STATS:
+            raise ValueError("guard %s: unknown statistic %s" % (g.get("name"), g["statistic"]))
+        if ("level" in g) == ("view" in g):
+            raise ValueError("guard %s: name exactly one of level and view" % g.get("name"))
+        key = ("level", g["metric"], g["level"]) if "level" in g else ("view", g["metric"], g["view"])
+        valid = ["%s.%s" % gn for gn in MQ_LEVEL] if "level" in g else MQ_VIEW
+        if g["metric"] not in valid:
+            raise ValueError("guard %s: %s is not a %s metric (%s)" % (
+                g.get("name"), g["metric"], "level" if "level" in g else "view", ", ".join(valid)))
+        better, _ = MQ_RANK[_short(key)]
+        if g["statistic"].startswith("delta") and better != "higher":
+            raise ValueError("guard %s: %s reads a higher-is-better metric" % (g.get("name"), g["statistic"]))
+        pairs = _pairs(flats, everyone, g["candidate"], g["reference"], key)
+        v = {"name": g["name"], "part": g.get("part", ""), "candidate": g["candidate"], "reference": g["reference"],
+             "metric": g["metric"], "at": key[2], "statistic": g["statistic"], "tolerance": g["tolerance"], "n": len(pairs),
+             "value": None, "lo": None, "hi": None, "verdict": "insufficient"}
+        if len(pairs) >= 2:
+            tol = g["tolerance"]
+            if g["statistic"] == "median_value_le":
+                cm, rm = statistics.median([c for c, _ in pairs]), statistics.median([r for _, r in pairs])
+                v.update(value=cm - rm, candidate_median=cm, reference_median=rm)
+                ok = cm <= rm + tol
+            else:
+                d = _delta_stats(pairs, better, tol)
+                v.update(value=d["median"], lo=d["lo"], hi=d["hi"])
+                # SSIMULACRA2 prints four decimals, so a median at the cutoff is a tie: it must clear tol by 1e-6.
+                # Other delta metrics (the cutout IoU) take the cutoff as written.
+                margin = 1e-6 if g["metric"].startswith("ssim2_") else 0
+                ok = d["median"] > tol + margin and d["lo"] > 0 if g["statistic"] == "delta_win" else d["hi"] >= 0
+            v["verdict"] = "pass" if ok else "fail"
+        verdicts.append(v)
+    # Part "B" of the colour rule needs both SSIMULACRA2 metrics in all four views against `box`, as a delta_win at the
+    # rule's cutoff (design section 6). When any comparison is part B the file is the colour rule, and then every
+    # candidate in it needs all eight: each slot not filled by a comparison with that candidate, reference, statistic
+    # and a cutoff no looser than the rule's gets an insufficient verdict, never a smaller pass.
+    def fills(v):
+        return (v["part"] == "B" and v["reference"] == COLOUR_B_REFERENCE and v["statistic"] == "delta_win"
+                and v["tolerance"] >= COLOUR_B_TOLERANCE)
+    have = {(v["candidate"], v["metric"], v["at"]) for v in verdicts if fills(v)}
+    wanted = []
+    if expected is not None:
+        base = report.get("baseline") or report["configs"][0]["name"]
+        wanted = [c for c in expected if c != base]
+        named = {v["candidate"] for v in verdicts}
+        for cand in wanted:
+            if cand not in named:
+                verdicts.append({"name": "missing candidate %s" % cand, "part": "guards", "candidate": cand, "reference": base,
+                                 "metric": None, "at": None, "statistic": None, "tolerance": None, "n": 0,
+                                 "value": None, "lo": None, "hi": None, "verdict": "insufficient"})
+    # shortcut: an explicit cutout run still inherits the colour requirements when a guard names part B; upgrade in phase 2 by making the run type decide the required parts alone.
+    if run_type == "colour" or any(v["part"] == "B" for v in verdicts):
+        for cand in sorted({v["candidate"] for v in verdicts} | set(wanted if run_type == "colour" else [])):
+            for metric in COLOUR_B_METRICS:
+                for view in range(4):
+                    if (cand, metric, view) not in have:
+                        verdicts.append({"name": "missing %s %s view %d" % (cand, metric, view), "part": "B", "candidate": cand,
+                                         "reference": COLOUR_B_REFERENCE, "metric": metric, "at": view, "statistic": "delta_win",
+                                         "tolerance": None, "n": 0, "value": None, "lo": None, "hi": None,
+                                         "verdict": "insufficient"})
+    parts = {}
+    for v in verdicts:
+        p = parts.setdefault(v["candidate"], {}).setdefault(v["part"], [])
+        p.append(v["verdict"])
+    rolled = {c: {part: "fail" if "fail" in vs else "insufficient" if "insufficient" in vs else "pass" for part, vs in ps.items()}
+              for c, ps in parts.items()}
+    return {"verdicts": verdicts, "parts": rolled}
+
+
+def _f(x, nd=4):
+    return "unavailable" if x is None else "%.*g" % (nd, x)
+
+
+def _at(kind, at):
+    return ("L%d" % at) if kind == "level" else str(at)
+
+
+def render_mipq_compare_md(agg, verdicts=None):
+    L = ["# Mip quality comparison", "",
+         "Baseline `%s`. Each row is configuration minus baseline over the jobs where both values are numbers (n); "
+         "the interval is the 95 %% t-interval of the mean. Wins, losses and ties follow each metric's better direction and tie "
+         "tolerance. The last two columns are the corpus medians of the values themselves over the same jobs (configuration, "
+         "baseline). SSIMULACRA2: %s. ISA: %s. Scored jobs: %d, skipped: %d." % (
+             agg["baseline"], agg["ssim2"], agg["isa"], agg["scored"], agg["skipped"]),
+         "`bilinear_error` (signed) is in the report and is not ranked.", ""]
+    if verdicts is not None:
+        L += ["## Verdicts", "", "| configuration | part | verdict |", "|---|---|---|"]
+        for c, ps in sorted(verdicts["parts"].items()):
+            for part, vd in sorted(ps.items()):
+                L.append("| %s | %s | %s |" % (c, part or "-", vd))
+        L += ["", "| configuration | part | comparison | against | metric | at | statistic | tolerance | value | interval | n | verdict |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+        for v in verdicts["verdicts"]:
+            L.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %d | %s |" % (
+                v["candidate"], v["part"] or "-", v["name"], v["reference"], v["metric"], v["at"], v["statistic"],
+                _f(v["tolerance"]), _f(v["value"]), _f(None) if v["lo"] is None else "%s to %s" % (_f(v["lo"]), _f(v["hi"])),
+                v["n"], v["verdict"]))
+        L.append("")
+    for title, metrics in MQ_SECTIONS:
+        L += ["## " + title, ""]
+        for kind, metric in metrics:
+            rows = [r for r in agg["rows"] if r["kind"] == kind and r["metric"] == metric]
+            if not rows:
+                continue
+            L += ["### %s" % metric, "", "| group | configuration | at | n | mean | 95 % interval | median | wins | losses | ties | median value | baseline median |",
+                  "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+            for r in sorted(rows, key=lambda r: (r["group"] != "all", r["group"], r["config"], str(r["at"]) if kind == "view" else r["at"])):
+                L.append("| %s | %s | %s | %d | %s | %s | %s | %d | %d | %d | %s | %s |" % (
+                    r["group"], r["config"], _at(kind, r["at"]), r["n"], _f(r["mean"]),
+                    _f(None) if r["lo"] is None else "%s to %s" % (_f(r["lo"]), _f(r["hi"])), _f(r["median"]),
+                    r["wins"], r["losses"], r["ties"], _f(r["median_value"]), _f(r["baseline_median_value"])))
+            L.append("")
+    return "\n".join(L) + "\n"
+
+
+def read_guards(path, sha256=None):
+    """The decision rule; with `sha256` the bytes read must hash to it (the driver's record of what it copied)."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    if sha256 and hashlib.sha256(raw).hexdigest() != sha256.strip().lower():
+        raise ValueError("%s does not match the SHA-256 recorded when the run began (%s): the rule changed" % (path, sha256))
+    return json.loads(raw.decode("utf-8-sig"))
+
+
+def run_mipq_compare(args):
+    check_out(args.out)  # before anything is read or created (MQ-C8)
+    report = read_report(args.mipq_compare)
+    agg = aggregate_mipq_compare(report)
+    verdicts = None
+    if args.guards:
+        verdicts = evaluate_guards(report, read_guards(args.guards, args.guards_sha256), args.run_type,
+                                   read_expected_configs(args.expected_configs))
+    os.makedirs(args.out)
+    write_new(os.path.join(args.out, "mipq-compare.json"), json.dumps(agg, indent=2) + "\n")
+    if verdicts is not None:
+        write_new(os.path.join(args.out, "verdicts.json"), json.dumps(verdicts, indent=2) + "\n")
+    write_new(os.path.join(args.out, "mipq-compare.md"), render_mipq_compare_md(agg, verdicts))
+    print("wrote %s" % args.out)
+    return 0
+
+
 # ---------------------------------------------------------------- self-test
 
 def mk_report(spans, calls, wall=None, jobs=None):
@@ -1579,6 +1941,490 @@ def _slow_stale(att, expected, copied):
     return probs
 
 
+def mk_cmp(values, classes=("hair", "hair", "tree")):
+    """A comparison report: values[config][(kind, metric, at)] is one number (or None) per job."""
+    n = len(classes)
+    jobs = []
+    for i in range(n):
+        cfgs = {}
+        for cfg, kv in values.items():
+            levels, views = {}, {}
+            for (kind, metric, at), vs in kv.items():
+                if kind == "level":
+                    grp, name = metric.split(".")
+                    levels.setdefault(at, {"level": at}).setdefault(grp, {})[name] = vs[i]
+                    if metric == "c.halo" and vs[i] is not None:
+                        levels[at][grp]["halo_texels"] = 1  # a measured halo has a texel count
+                else:
+                    views.setdefault(at, {"view": at})[metric] = vs[i]
+            cfgs[cfg] = {"base": {}, "isa_skipped": False, "levels": [levels[k] for k in sorted(levels)],
+                         "views": list(views.values())}
+        jobs.append({"output": "j%d.dds" % i, "subtype": "diffuse", "class": classes[i], "source": "src", "format": "bc7", "configs": cfgs})
+    return {"commit": "c", "input": "i", "isa": "avx2", "baseline": "box", "ssim2": "run",
+            "configs": [{"name": c, "set": "", "out": ""} for c in values],
+            "jobs": jobs, "skipped": [{"output": "d.dds", "subtype": "diffuse", "why": {"tent": "rebuild mismatch"}, "isa_skipped": []}],
+            "isa_skips": {}, "ssim2_errors": []}
+
+
+def cmp_row(agg, **kv):
+    for r in agg["rows"]:
+        if all(r.get(k) == v for k, v in kv.items()):
+            return r
+    return None
+
+
+def selftest_mipq_compare(t):
+    P0, H0 = ("level", "a.psnr", 0), ("level", "c.halo", 0)
+    rep = mk_cmp({"box": {P0: [30, 31, 32], H0: [0.2, 0.1, 0.3], ("level", "a.psnr", 1): [10, 10, 10], ("level", "c.halo", 1): [0.2, 0.2, 0.2],
+                          ("view", "ssim2_box", 0): [80, 81, 82]},
+                  "tent": {P0: [31, 31, 34], H0: [0.1, 0.1, 0.4], ("level", "a.psnr", 1): [10.004, 10.006, 10.004], ("level", "c.halo", 1): [0.1, 0.1, 0.3],
+                           ("view", "ssim2_box", 0): [81, 82, None]}})
+    agg = aggregate_mipq_compare(rep)
+    r = cmp_row(agg, config="tent", metric="a.psnr", at=0, group="all")
+    t.ok("mipq_compare: paired statistics of a psnr level", r is not None and r["n"] == 3 and abs(r["mean"] - 1.0) < 1e-9
+         and abs(r["median"] - 1.0) < 1e-9 and (r["wins"], r["losses"], r["ties"]) == (2, 0, 1)
+         and abs(r["lo"] + 1.484) < 1e-3 and abs(r["hi"] - 3.484) < 1e-3, r)
+    t.ok("mipq_compare: the corpus medians of the values themselves ride beside the delta",
+         r is not None and r["median_value"] == 31 and r["baseline_median_value"] == 31, r)
+    h = cmp_row(agg, config="tent", metric="c.halo", at=0, group="all")
+    t.ok("mipq_compare: lower is better for halo", h is not None and (h["wins"], h["losses"], h["ties"]) == (1, 1, 1), h)
+    h1 = cmp_row(agg, config="tent", metric="c.halo", at=1, group="all")
+    t.ok("mipq_compare: a lower halo is a win, a higher one a loss (2 wins, 1 loss)", h1 is not None and (h1["wins"], h1["losses"], h1["ties"]) == (2, 1, 0), h1)
+    p1 = cmp_row(agg, config="tent", metric="a.psnr", at=1, group="all")
+    t.ok("mipq_compare: a psnr delta of 0.004 is a tie and 0.006 a win", p1 is not None and (p1["wins"], p1["ties"]) == (1, 2), p1)
+    v = cmp_row(agg, config="tent", metric="ssim2_box", at=0, group="all")
+    t.ok("mipq_compare: a null drops that pair only, n counts the rest", v is not None and v["n"] == 2 and v["wins"] == 2, v)
+    t.ok("mipq_compare: a skipped job enters no n", agg["scored"] == 3 and agg["skipped"] == 1 and r is not None and r["n"] == 3)
+    hair = cmp_row(agg, config="tent", metric="a.psnr", at=0, group="class=hair")
+    t.ok("mipq_compare: class=hair groups only its jobs", hair is not None and hair["n"] == 2 and abs(hair["mean"] - 0.5) < 1e-9
+         and (hair["wins"], hair["ties"]) == (1, 1), hair)
+    t.ok("mipq_compare: the baseline gets no row", cmp_row(agg, config="box") is None)
+    md = render_mipq_compare_md(agg)
+    t.ok("mipq_compare: the markdown leads with B and has a tent row per metric",
+         0 <= md.find("## B: views") < md.find("## A: levels") and "| all | tent | 0 | 2 |" in md and "| all | tent | L0 | 3 |" in md, md[:400])
+    t.ok("mipq_compare: t_interval matches the table for df 2 and a long series for df 40",
+         abs(t_quantile(2) - 4.3027) < 1e-4 and abs(t_quantile(40) - 2.0211) < 1e-3)
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "report.json")
+        with open(p, "w", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps({"commit": "c"}) + "\n" + json.dumps(rep, indent=1))
+        t.ok("mipq_compare: a report is read from line 2 after its header", read_report(p)["jobs"][0]["output"] == "j0.dds")
+        # MQ-C8: a protected --out is refused before the report is read and before anything is created. The report
+        # does not exist, so a missing check_out would fail at the read with another message, and writes nothing.
+        global PATHS_PS1
+        keep, PATHS_PS1 = PATHS_PS1, os.path.join(d, "stand-in-paths.ps1")
+        try:
+            prot_dir = os.path.join(d, "protected-area")
+            write_new(PATHS_PS1, "function Get-ProtectedList {\n    @(\n        '%s'\n    )\n}\n" % prot_dir)
+            with contextlib.redirect_stdout(io.StringIO()) as buf:
+                code = main(["--mipq-compare", os.path.join(d, "absent.json"), "--out", os.path.join(prot_dir, "out")])
+        finally:
+            PATHS_PS1 = keep
+        t.ok("mipq_compare: a protected --out is refused before the report is read",
+             code == 1 and "overlaps the protected path" in buf.getvalue() and not os.path.exists(prot_dir), (code, buf.getvalue()))
+        ok_out = os.path.join(d, "summary")
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            code = main(["--mipq-compare", p, "--out", ok_out])
+        t.ok("mipq_compare: an unprotected --out is written", code == 0 and os.path.isfile(os.path.join(ok_out, "mipq-compare.json")), (code, buf.getvalue()))
+
+
+def selftest_mipq_guards(t):
+    H1 = ("level", "c.halo", 1)
+    B = ("view", "ssim2_box", 0)
+    P0 = ("level", "a.psnr", 0)
+
+    def rep(mitchell_halo, b_delta=(0.02, 0.021, 0.019), tent_psnr=(31, 31, 34)):
+        base = [80, 81, 82]
+        return mk_cmp({"box": {B: base, P0: [30, 31, 32]},
+                       "tent": {H1: [0.1, 0.1, 0.1], B: [x + d for x, d in zip(base, b_delta)], P0: list(tent_psnr)},
+                       "mitchell": {H1: [mitchell_halo] * 3, B: base, P0: [30, 31, 32]}})
+    guards = [
+        {"name": "halo1", "part": "guards", "candidate": "tent", "reference": "mitchell", "metric": "c.halo", "level": 1,
+         "statistic": "median_value_le", "tolerance": 1e-6},
+        {"name": "b_box", "part": "Bone", "candidate": "tent", "reference": "box", "metric": "ssim2_box", "view": 0,
+         "statistic": "delta_win", "tolerance": 0.005},
+        {"name": "a_psnr", "part": "A", "candidate": "tent", "reference": "box", "metric": "a.psnr", "level": 0,
+         "statistic": "delta_not_worse", "tolerance": 0}]
+
+    def verdict(report, name):
+        vs = [v for v in evaluate_guards(report, guards)["verdicts"] if v["name"] == name]
+        return vs[0]["verdict"] if vs else None
+    # The candidate's 0.1 is 1e-7 ABOVE mitchell's: only the tolerance of 1e-6 lets it pass (a zero tolerance fails it).
+    t.ok("mipq_guards: a median halo 1e-7 over mitchell's passes within the 1e-6 tolerance", verdict(rep(0.1 - 1e-7), "halo1") == "pass")
+    t.ok("mipq_guards: a median halo 1e-5 over mitchell's fails", verdict(rep(0.1 - 1e-5), "halo1") == "fail")
+    t.ok("mipq_guards: B passes at median 0.02 with the interval above 0", verdict(rep(0.1), "b_box") == "pass")
+    t.ok("mipq_guards: B fails at median 0.004 although the interval is above 0",
+         verdict(rep(0.1, b_delta=(0.004, 0.0041, 0.0039)), "b_box") == "fail")
+    t.ok("mipq_guards: B fails when the interval reaches below 0 although the median is large",
+         verdict(rep(0.1, b_delta=(0.03, -0.01, 0.03)), "b_box") == "fail")
+    t.ok("mipq_guards: A passes with an interval of (-1.484, 3.484)", verdict(rep(0.1), "a_psnr") == "pass")
+    t.ok("mipq_guards: A fails with an interval wholly below 0", verdict(rep(0.1, tent_psnr=(29, 29.9, 31.1)), "a_psnr") == "fail")
+    out = evaluate_guards(rep(0.1 - 1e-5), guards)
+    t.ok("mipq_guards: the part roll-up names a failed part and a passed one",
+         out["parts"].get("tent") == {"guards": "fail", "Bone": "pass", "A": "pass"}, out["parts"])
+    one = rep(0.1)
+    for j in one["jobs"][1:]:
+        j["configs"]["tent"]["views"][0]["ssim2_box"] = None
+    t.ok("mipq_guards: fewer than 2 pairs is insufficient, not a pass", verdict(one, "b_box") == "insufficient")
+    t.ok("mipq_guards: the verdicts read the job rows, not an aggregate",
+         [v["n"] for v in evaluate_guards(rep(0.1), guards)["verdicts"]] == [3, 3, 3])
+    try:
+        evaluate_guards(rep(0.1), [dict(guards[0], candidate="nope")])
+        t.ok("mipq_guards: an unknown configuration is refused", False)
+    except ValueError as e:
+        t.ok("mipq_guards: an unknown configuration is refused", "nope" in str(e), str(e))
+    # A metric is checked whole against its level or view schema: `psnr` exists under `a`, not under `alpha`.
+    for bad in (dict(guards[0], metric="alpha.psnr"), dict(guards[1], metric="a.psnr"), dict(guards[0], metric="halo")):
+        try:
+            evaluate_guards(rep(0.1), [bad])
+            t.ok("mipq_guards: %s is refused for its kind" % bad["metric"], False)
+        except ValueError as e:
+            t.ok("mipq_guards: %s is refused for its kind" % bad["metric"], bad["metric"] in str(e), str(e))
+
+    # Pairing: candidate [0.1, 0.3, 0.9, null] against reference [0.2, 0.4, null, 0]. The two jobs with both numbers
+    # give medians 0.2 and 0.3 (a pass, n 2); medians of each side alone are 0.3 and 0.2 (a fail, n 3 and 3).
+    H0 = ("level", "c.halo", 0)
+    paired = mk_cmp({"tent": {H0: [0.1, 0.3, 0.9, None]}, "mitchell": {H0: [0.2, 0.4, None, 0]}}, classes=("a", "a", "a", "a"))
+    one = evaluate_guards(paired, [dict(guards[0], level=0)])["verdicts"][0]
+    t.ok("mipq_guards: a median guard pairs the jobs before taking either median",
+         one["verdict"] == "pass" and one["n"] == 2 and abs(one["candidate_median"] - 0.2) < 1e-12
+         and abs(one["reference_median"] - 0.3) < 1e-12, one)
+
+    # Roll-up: a fail before a pass is a fail, an insufficient before a pass is insufficient (not the last verdict).
+    part = lambda name, p, base: dict(base, name=name, part=p)
+    insufficient = rep(0.1 - 1e-5)
+    for j in insufficient["jobs"][1:]:
+        j["configs"]["tent"]["views"][0]["ssim2_box"] = None
+    rolled = evaluate_guards(insufficient, [part("fails", "P1", guards[0]), part("passes", "P1", guards[2]),
+                                            part("short", "P2", guards[1]), part("passes2", "P2", guards[2])])["parts"]
+    t.ok("mipq_guards: a part holding a fail then a pass is a fail, one holding insufficient then a pass is insufficient",
+         rolled.get("tent") == {"P1": "fail", "P2": "insufficient"}, rolled)
+
+    # The colour rule's part B needs both SSIMULACRA2 metrics in all four views: a file without one of them must not
+    # roll up to pass (here the missing comparison is the one that fails).
+    views = range(4)
+    full_b = [{"name": "b_%s_%d" % (m, v), "part": "B", "candidate": "tent", "reference": "box", "metric": m, "view": v,
+               "statistic": "delta_win", "tolerance": 0.005} for m in ("ssim2_box", "ssim2_gauss") for v in views]
+    vals = lambda delta: [80 + delta, 81 + delta, 82 + delta]
+    b_vals = {("view", m, v): vals(0.02) for m in ("ssim2_box", "ssim2_gauss") for v in views}
+    b_vals[("view", "ssim2_gauss", 3)] = vals(-0.02)
+    b_rep = mk_cmp({"box": {k: vals(0) for k in b_vals}, "tent": b_vals})
+    full = evaluate_guards(b_rep, full_b)["parts"]["tent"]["B"]
+    cut = [g for g in full_b if g["name"] != "b_ssim2_gauss_3"]
+    short = evaluate_guards(b_rep, cut)["parts"]["tent"]["B"]
+    t.ok("mipq_guards: all eight B comparisons fail on the failing Gaussian view 3", full == "fail", full)
+    t.ok("mipq_guards: a guard file without that view's ssim2_gauss is not a pass", short != "pass", short)
+    dup = [g if g["name"] != "b_ssim2_gauss_3" else dict(full_b[0], name="again") for g in full_b]
+    t.ok("mipq_guards: a repeated comparison does not stand in for the missing one",
+         evaluate_guards(b_rep, dup)["parts"]["tent"]["B"] != "pass")
+    t.ok("mipq_guards: a missing comparison is its own insufficient verdict, named",
+         any(v["verdict"] == "insufficient" and v["metric"] == "ssim2_gauss" and v["at"] == 3 and v["n"] == 0
+             and v["name"] == "missing tent ssim2_gauss view 3"
+             for v in evaluate_guards(b_rep, cut)["verdicts"]))
+
+    # A halo of a level with no measured texel (halo_texels = 0) is no value: it drops the pair like a null.
+    def halo_rep(texels):
+        r = mk_cmp({"tent": {H1: [0.0, 0.0, 0.0]}, "mitchell": {H1: [0.0, 0.0, 0.0]}})
+        for j in r["jobs"]:
+            for cfg in j["configs"].values():
+                cfg["levels"][0]["c"]["halo_texels"] = texels[j["output"]]
+        return r
+    hg = [guards[0]]
+    zero = evaluate_guards(halo_rep({"j0.dds": 0, "j1.dds": 0, "j2.dds": 0}), hg)["verdicts"][0]
+    t.ok("mipq_guards: a halo guard with no measured texel in any texture is insufficient, not a pass",
+         zero["verdict"] == "insufficient" and zero["n"] == 0, zero)
+    one_t = evaluate_guards(halo_rep({"j0.dds": 0, "j1.dds": 0, "j2.dds": 7}), hg)["verdicts"][0]
+    t.ok("mipq_guards: one measured texture is still insufficient", one_t["verdict"] == "insufficient" and one_t["n"] == 1, one_t)
+    two_t = evaluate_guards(halo_rep({"j0.dds": 0, "j1.dds": 5, "j2.dds": 7}), hg)["verdicts"][0]
+    t.ok("mipq_guards: two measured textures count, the empty one contributes nothing",
+         two_t["verdict"] == "pass" and two_t["n"] == 2, two_t)
+
+    # An absent or null count is no measurement, on either side: the same three jobs with the count removed.
+    def strip_count(report, side, how):
+        for j in report["jobs"]:
+            g = j["configs"][side]["levels"][0]["c"]
+            if how == "absent":
+                del g["halo_texels"]
+            else:
+                g["halo_texels"] = None
+        return report
+    for how in ("absent", "null"):
+        both = evaluate_guards(strip_count(strip_count(halo_rep({"j0.dds": 5, "j1.dds": 5, "j2.dds": 5}), "tent", how),
+                                           "mitchell", how), hg)["verdicts"][0]
+        t.ok("mipq_guards: a halo with %s counts on both sides is insufficient, not a pass" % how,
+             both["verdict"] == "insufficient" and both["n"] == 0, both)
+        ref_only = evaluate_guards(strip_count(halo_rep({"j0.dds": 5, "j1.dds": 5, "j2.dds": 5}), "mitchell", how),
+                                   hg)["verdicts"][0]
+        t.ok("mipq_guards: a halo whose reference alone has %s counts is insufficient" % how,
+             ref_only["verdict"] == "insufficient" and ref_only["n"] == 0, ref_only)
+
+    # Colour rule B: eight slots against box, for every candidate in the file. A fully winning candidate passes B.
+    win = lambda cand, ref="box", stat="delta_win", tol=0.005: [
+        {"name": "b_%s_%s_%d" % (cand, m, v), "part": "B", "candidate": cand, "reference": ref, "metric": m, "view": v,
+         "statistic": stat, "tolerance": tol} for m in ("ssim2_box", "ssim2_gauss") for v in views]
+    win_vals = {("view", m, v): vals(0.02) for m in ("ssim2_box", "ssim2_gauss") for v in views}
+    win_rep = mk_cmp({"box": {k: vals(0) for k in win_vals}, "mitchell": {k: vals(0.01) for k in win_vals},
+                      "tent": win_vals, "kaiser": win_vals})
+    t.ok("mipq_guards: a complete winning B matrix against box passes",
+         evaluate_guards(win_rep, win("tent"))["parts"]["tent"]["B"] == "pass")
+    # A candidate with no B comparison at all (another candidate has them) is insufficient, not absent from B.
+    whole = evaluate_guards(win_rep, win("tent") + [dict(guards[2], candidate="kaiser")])
+    t.ok("mipq_guards: a candidate whose whole part B is missing is insufficient", whole["parts"]["kaiser"].get("B") == "insufficient"
+         and whole["parts"]["tent"]["B"] == "pass", whole["parts"])
+    # The slot of ssim2_gauss view 3 filled by a comparison against mitchell, or by another statistic, is still empty.
+    wrong = [g if g["name"] != "b_tent_ssim2_gauss_3" else dict(g, reference="mitchell") for g in win("tent")]
+    t.ok("mipq_guards: a comparison against the wrong reference does not fill a B slot",
+         evaluate_guards(win_rep, wrong)["parts"]["tent"]["B"] == "insufficient")
+    other = [g if g["name"] != "b_tent_ssim2_gauss_3" else dict(g, statistic="median_value_le") for g in win("tent")]
+    t.ok("mipq_guards: another statistic does not fill a B slot (the slot gets its own insufficient verdict)",
+         any(v["verdict"] == "insufficient" and v["metric"] == "ssim2_gauss" and v["at"] == 3
+             for v in evaluate_guards(win_rep, other)["verdicts"]))
+    loose = [g if g["name"] != "b_tent_ssim2_gauss_3" else dict(g, tolerance=0.0) for g in win("tent")]
+    t.ok("mipq_guards: a looser cutoff does not fill a B slot", evaluate_guards(win_rep, loose)["parts"]["tent"]["B"] == "insufficient")
+    # A cutout file has no part B at all: nothing is added.
+    t.ok("mipq_guards: a file with no B comparison gets no B verdict at all",
+         "B" not in evaluate_guards(win_rep, [guards[2]])["parts"]["tent"])
+
+    # Completeness against the expected run: the run's configuration names come from its configs file.
+    names = ["box", "mitchell", "tent", "kaiser"]
+    both = win("tent") + win("kaiser")
+    full = evaluate_guards(win_rep, both, "colour", names)
+    t.ok("mipq_guards: a colour run whose guards cover every candidate (mitchell too) with part B still passes B",
+         full["parts"]["tent"]["B"] == "pass" and full["parts"]["kaiser"]["B"] == "pass"
+         and full["parts"]["mitchell"]["guards"] == "insufficient", full["parts"])
+    short = evaluate_guards(win_rep, win("tent"), "colour", ["box", "tent", "kaiser"])
+    t.ok("mipq_guards: a listed candidate absent from every guard is insufficient, named, and so is its part B",
+         any(v["name"] == "missing candidate kaiser" and v["verdict"] == "insufficient" for v in short["verdicts"])
+         and short["parts"]["kaiser"]["B"] == "insufficient" and short["parts"]["tent"]["B"] == "pass", short["parts"])
+    a_rep = mk_cmp({"box": {P0: [30, 31, 32]}, "tent": {P0: [31, 33, 34]}, "kaiser": {P0: [31, 33, 34]}})
+    only_a = evaluate_guards(a_rep, [guards[2]], "colour", ["box", "tent"])
+    t.ok("mipq_guards: a colour run with no B row at all gives B insufficient, not just A",
+         only_a["parts"]["tent"]["A"] == "pass" and only_a["parts"]["tent"]["B"] == "insufficient", only_a["parts"])
+    cut = evaluate_guards(a_rep, [guards[2]], "cutout", ["box", "tent", "kaiser"])
+    t.ok("mipq_guards: a cutout run needs no B, but a listed candidate with no guard is insufficient",
+         "B" not in cut["parts"]["tent"] and cut["parts"]["kaiser"]["guards"] == "insufficient"
+         and cut["parts"]["tent"]["A"] == "pass", cut["parts"])
+    try:
+        evaluate_guards(win_rep, both, "colour", None)
+        t.ok("mipq_guards: a run type without its configuration list is refused", False)
+    except ValueError:
+        t.ok("mipq_guards: a run type without its configuration list is refused", True)
+
+    # A report repeating an output key is read with the repeat dropped and counted, so two copies of one winning row
+    # cannot give n = 2.
+    dup_rep = mk_cmp({"box": {B: [80.0]}, "tent": {B: [81.0]}}, classes=("hair",))
+    dup_rep["jobs"].append(json.loads(json.dumps(dup_rep["jobs"][0])))
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "report.json")
+        with open(p, "w", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps({"commit": "c"}) + "\n" + json.dumps(dup_rep))
+        got = read_report(p)
+    one_b = evaluate_guards(got, [guards[1]])["verdicts"][0]
+    two_b = evaluate_guards(dup_rep, [guards[1]])["verdicts"][0]
+    t.ok("mipq_guards: a repeated output key is dropped when the report is read, counted as skipped, and n stays 1",
+         len(got["jobs"]) == 1 and any(s["why"] == "repeated output key" for s in got["skipped"])
+         and one_b["n"] == 1 and one_b["verdict"] == "insufficient" and two_b["n"] == 2, (one_b, two_b))
+
+    # SSIMULACRA2 prints four decimals: an improvement of exactly the cutoff (60.0050 against 60.0000) is a tie.
+    edge = lambda hi: evaluate_guards(mk_cmp({"box": {B: [60.0] * 3}, "tent": {B: [hi] * 3}}), [guards[1]])["verdicts"][0]["verdict"]
+    t.ok("mipq_guards: a median improvement of exactly 0.005 fails the strict cutoff", edge(60.005) == "fail")
+    t.ok("mipq_guards: 0.006 passes it", edge(60.006) == "pass")
+
+
+def selftest_mipq_paired_reference(t):
+    I0 = ("level", "alpha.iou", 0)
+    guards = [{"name": "iou_%s" % ref, "part": "cutout", "candidate": "tent-rank", "reference": ref, "metric": "alpha.iou",
+               "level": 0, "statistic": "delta_win", "tolerance": 1e-4} for ref in ("box", "tent")]
+
+    def rep(rank):
+        return mk_cmp({"box": {I0: [0.5, 0.5, 0.5]}, "tent": {I0: [0.7, 0.7, 0.71]}, "tent-rank": {I0: rank}})
+
+    def verdicts(report):
+        return {v["reference"]: v for v in evaluate_guards(report, guards)["verdicts"]}
+    v = verdicts(rep([0.7, 0.701, 0.71]))
+    t.ok("mipq_paired_reference: the IoU part against box passes (deltas 0.2, 0.201, 0.21)", v.get("box", {}).get("verdict") == "pass", v)
+    t.ok("mipq_paired_reference: against tent it fails (deltas 0, 0.001, 0; median 0)",
+         v.get("tent", {}).get("verdict") == "fail" and v["tent"]["value"] == 0 and v["tent"]["n"] == 3, v)
+    # The 1e-6 margin is SSIMULACRA2's: an IoU improvement of 0.0001005 clears the cutoff of 0.0001 as specified.
+    iou = verdicts(mk_cmp({"box": {I0: [0.5, 0.6, 0.7]}, "tent": {I0: [0.7, 0.7, 0.71]},
+                           "tent-rank": {I0: [0.5001005, 0.6001005, 0.7001005]}}))
+    t.ok("mipq_paired_reference: an IoU median 0.0001005 over box passes the 0.0001 cutoff", iou["box"]["verdict"] == "pass", iou["box"])
+    w = verdicts(rep([0.7, None, None]))
+    t.ok("mipq_paired_reference: a null in two jobs leaves 1 pair, insufficient",
+         w.get("tent", {}).get("verdict") == "insufficient" and w["tent"]["n"] == 1, w)
+
+
+def selftest_mipq_unscored(t):
+    P0, H0, V0 = ("level", "a.psnr", 0), ("level", "c.halo", 0), ("view", "ssim2_box", 0)
+    # The value medians ride beside the delta, each in its own column: box [30, 31, 32], tent [31, 33, 34].
+    rep = mk_cmp({"box": {P0: [30, 31, 32], H0: [0.2, 0.1, 0.3], V0: [None] * 3},
+                  "tent": {P0: [31, 33, 34], H0: [0.1, 0.1, 0.4], V0: [None] * 3}})
+    agg = aggregate_mipq_compare(rep)
+    r = cmp_row(agg, config="tent", metric="a.psnr", at=0, group="all")
+    t.ok("mipq_unscored: the median value is the candidate's (33) and the baseline's (31) in their own columns",
+         r is not None and r["median_value"] == 33 and r["baseline_median_value"] == 31, r)
+    # A metric whose every value is null keeps its rows: n = 0, no statistic, "unavailable" in the table.
+    u = cmp_row(agg, config="tent", metric="ssim2_box", at=0, group="all")
+    t.ok("mipq_unscored: a view metric that is null in every job still has a row with n = 0",
+         u is not None and u["n"] == 0 and u["mean"] is None and u["lo"] is None and u["median"] is None
+         and u["median_value"] is None and (u["wins"], u["losses"], u["ties"]) == (0, 0, 0), u)
+    t.ok("mipq_unscored: and so has each group", cmp_row(agg, config="tent", metric="ssim2_box", at=0, group="class=hair") is not None)
+    md = render_mipq_compare_md(agg)
+    t.ok("mipq_unscored: the table says unavailable for it, not a number",
+         "| all | tent | 0 | 0 | unavailable | unavailable | unavailable | 0 | 0 | 0 | unavailable | unavailable |" in md, md[:600])
+    # A group that is null (or missing) is no metric of that job: no row, unlike a present metric that scored nothing.
+    for j in rep["jobs"]:
+        for c in j["configs"].values():
+            for lv in c["levels"]:
+                lv["c"] = None
+    agg = aggregate_mipq_compare(rep)
+    t.ok("mipq_unscored: a null group gives no rows while the scored metric beside it keeps them",
+         cmp_row(agg, metric="c.halo") is None and cmp_row(agg, config="tent", metric="a.psnr", at=0, group="all") is not None)
+    with tempfile.TemporaryDirectory() as d:
+        report = os.path.join(d, "report.json")
+        with open(report, "w", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps({"commit": "c"}) + "\n" + json.dumps(rep))
+        rule = [{"name": "a", "part": "A", "candidate": "tent", "reference": "box", "metric": "a.psnr", "level": 0,
+                 "statistic": "delta_not_worse", "tolerance": 0}]
+        gpath = os.path.join(d, "guards.json")
+        with open(gpath, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(rule, f)
+        sha = hashlib.sha256(open(gpath, "rb").read()).hexdigest()
+        cpath = os.path.join(d, "configs.json")
+        with open(cpath, "w", encoding="utf-8", newline="\n") as f:
+            json.dump([{"name": "box"}, {"name": "tent"}], f)
+        run = ["--run-type", "cutout", "--expected-configs", cpath]
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            bad = main(["--mipq-compare", report, "--out", os.path.join(d, "bad"), "--guards", gpath, "--guards-sha256", "0" * 64] + run)
+        t.ok("mipq_unscored: a rule that does not match its recorded hash stops the run before anything is written",
+             bad == 1 and "SHA-256" in buf.getvalue() and not os.path.exists(os.path.join(d, "bad")), (bad, buf.getvalue()))
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            good = main(["--mipq-compare", report, "--out", os.path.join(d, "good"), "--guards", gpath, "--guards-sha256", sha.upper()] + run)
+        t.ok("mipq_unscored: the matching hash (any case) is accepted and the verdicts are written",
+             good == 0 and os.path.isfile(os.path.join(d, "good", "verdicts.json")), (good, buf.getvalue()))
+        with contextlib.redirect_stderr(io.StringIO()):
+            try:
+                main(["--mipq-compare", report, "--out", os.path.join(d, "x"), "--guards-sha256", sha])
+                refused = False
+            except SystemExit:
+                refused = True
+        t.ok("mipq_unscored: a hash without a rule is a usage error", refused)
+
+
+def selftest_mipq_driver(t):
+    """Runs tools\\mipq-compare.ps1 end to end with stand-in executables (batch files) under a caller whose
+    PSNativeCommandUseErrorActionPreference is on."""
+    n = "mipq_driver"
+    pwsh, py = shutil.which("pwsh"), shutil.which("py")
+    if sys.platform != "win32" or not pwsh or not py:
+        print("SKIP %s: needs Windows, pwsh and the py launcher" % n)
+        return
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mipq-compare.ps1")
+    P0 = ("level", "a.psnr", 0)
+    with tempfile.TemporaryDirectory() as d:
+        def put(name, text):
+            path = os.path.join(d, name)
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+            return path
+        corpus = os.path.join(d, "corpus")
+        os.mkdir(corpus)
+        sdc = put("sdc.cmd", "@exit /b %SDC_FAKE_EXIT%\r\n")
+        scorer = put("scorer.cmd", "@echo off\r\nset SDC_>\"%APPDATA%\\scorer-env.txt\"\r\n"
+                     "copy /y \"%SDC_FAKE_REPORT%\" \"%SDC_MIPQ_REPORT%\" >nul\r\n"
+                     "if defined SDC_FAKE_GUARDS echo []>\"%SDC_FAKE_GUARDS%\"\r\nexit /b 0\r\n")
+        report = put("report.txt", json.dumps({"commit": "c"}) + "\n"
+                     + json.dumps(mk_cmp({"box": {P0: [30, 31, 32]}, "tent": {P0: [31, 31, 34]}})))
+        configs = put("configs.json", json.dumps([{"name": "box", "set": ["mips.filter=box"]}, {"name": "tent", "set": ["mips.filter=tent"]}]))
+        rule = json.dumps([{"name": "a", "part": "A", "candidate": "tent", "reference": "box", "metric": "a.psnr", "level": 0,
+                            "statistic": "delta_not_worse", "tolerance": 0}])
+        guards = put("guards-in.json", rule)
+        leaks = {"SDC_MIPQ_BASELINE": "tent", "SDC_MIPQ_CORPUS_JSON": "C:\\leak\\corpus.json", "SDC_SSIM2": "C:\\leak\\ssim2.exe"}
+
+        def drive(label, exit_code=0, extra="", env=None, tail="", pre="", cwd=None):
+            root = os.path.join(d, label)
+            command = ("$PSNativeCommandUseErrorActionPreference = $true; %s& '%s' -Sdc '%s' -Scorer '%s' -Corpus '%s' -Configs '%s' "
+                       "-RunRoot '%s' %s; %s" % (pre, script, sdc, scorer, corpus, configs, root, extra, tail))
+            e = {k: v for k, v in os.environ.items() if k not in ("SDC_FAKE_GUARDS", *leaks)}
+            e.update(SDC_FAKE_EXIT=str(exit_code), SDC_FAKE_REPORT=report)
+            e.update(env or {})
+            p = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-Command", command], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", env=e, timeout=300, cwd=cwd)
+            return root, p.returncode, p.stdout + p.stderr
+
+        for code in (0, 1, 4):
+            root, rc, text = drive("exit%d" % code, code)
+            t.ok("%s: a convert exit of %d continues to the summary, whatever the caller's native-command preference" % (n, code),
+                 rc == 0 and os.path.isfile(os.path.join(root, "summary", "mipq-compare.md")), (rc, text[-600:]))
+        for code in (2, 3):
+            root, rc, text = drive("exit%d" % code, code)
+            t.ok("%s: a convert exit of %d stops and names the log" % (n, code),
+                 rc != 0 and ("exited %d" % code) in text and "convert-box.txt" in text and not os.path.exists(os.path.join(root, "logs", "score.txt")),
+                 (rc, text[-600:]))
+
+        # Options left out: the scorer must not see the session's values; the session gets its own back afterwards.
+        tail = '"after=$env:SDC_MIPQ_BASELINE|$env:SDC_MIPQ_CORPUS_JSON|$env:SDC_SSIM2"'
+        root, rc, text = drive("omitted", extra="-Guards '%s' -RunType cutout" % guards, env=dict(leaks, SDC_FAKE_GUARDS=guards), tail=tail)
+        seen = open(os.path.join(root, "appdata", "scorer-env.txt"), encoding="utf-8", errors="replace").read() if rc == 0 else ""
+        t.ok("%s: an omitted -Baseline, -CorpusJson and -Ssim2 are cleared for the scorer, not inherited" % n,
+             rc == 0 and "SDC_MIPQ_REPORT=" in seen and "SDC_TEST_AVX512=1" in seen
+             and not any(k in seen for k in leaks), (rc, seen, text[-400:]))
+        t.ok("%s: the session's own values are back after the run" % n,
+             "after=tent|C:\\leak\\corpus.json|C:\\leak\\ssim2.exe" in text, text[-400:])
+        # -Guards: the run holds the rule as it was before the first convert; the stand-in scorer rewrites the original
+        # to [] while it runs, and the summary still reads the copy, whose hash is recorded.
+        copy = os.path.join(root, "guards.json")
+        kept = os.path.isfile(copy) and open(copy, encoding="utf-8").read() == rule
+        recorded = os.path.join(root, "guards.sha256")
+        t.ok("%s: the rule is copied into the run folder with its SHA-256 before the converts" % n,
+             kept and os.path.isfile(recorded)
+             and open(recorded, encoding="utf-8").read().split()[0] == hashlib.sha256(rule.encode("utf-8")).hexdigest(), text[-400:])
+        verdicts = os.path.join(root, "summary", "verdicts.json")
+        t.ok("%s: the verdicts come from the copied rule, not from the file as it is by then" % n,
+             os.path.isfile(verdicts) and len(json.load(open(verdicts, encoding="utf-8"))["verdicts"]) == 1
+             and open(guards, encoding="utf-8").read().strip() == "[]", text[-400:])
+
+        # A relative -Guards names a file under PowerShell's location, which is not the process directory after
+        # Push-Location: the process starts in an empty folder, the rule is only under the pushed location.
+        elsewhere = os.path.join(d, "elsewhere")
+        os.mkdir(elsewhere)
+        put("guards-rel.json", rule)
+        root, rc, text = drive("relative", extra="-Guards guards-rel.json -RunType cutout", pre="Push-Location '%s'; " % d, cwd=elsewhere)
+        copy = os.path.join(root, "guards.json")
+        t.ok("%s: a relative -Guards path is resolved once, so the hash and the copy read the same file" % n,
+             rc == 0 and os.path.isfile(copy) and open(copy, encoding="utf-8").read() == rule
+             and os.path.isfile(os.path.join(root, "summary", "verdicts.json")), (rc, text[-600:]))
+
+        # A stand-in summary script records the APPDATA it is started with.
+        fake = put("fake-summary.py", "import os, sys\nout = sys.argv[sys.argv.index('--out') + 1]\nos.makedirs(out)\n"
+                   "open(os.path.join(out, 'appdata.txt'), 'w').write(os.environ.get('APPDATA', ''))\n")
+        root, rc, text = drive("given", extra="-Baseline TENT -Ssim2 '%s' -Summary '%s'" % (scorer, fake), env=leaks)
+        seen = open(os.path.join(root, "appdata", "scorer-env.txt"), encoding="utf-8", errors="replace").read() if rc == 0 else ""
+        t.ok("%s: a given option reaches the scorer in the configuration's own spelling, an omitted one still does not" % n,
+             rc == 0 and "SDC_MIPQ_BASELINE=tent" in seen and ("SDC_SSIM2=%s" % scorer) in seen
+             and "SDC_MIPQ_CORPUS_JSON" not in seen, (rc, seen, text[-400:]))
+        said = os.path.join(root, "summary", "appdata.txt")
+        t.ok("%s: the summary runs with APPDATA at the run's appdata folder, like every other child" % n,
+             os.path.isfile(said) and open(said, encoding="utf-8").read() == os.path.join(root, "appdata"), text[-400:])
+
+        # Configuration names follow the engine's rule: a-z, 0-9, '_' and '-', 1 to 32 characters, not "ref".
+        bad = ["Box", "a.b", "x" * 33, "", "né", "box\n", "ref"]
+        files = [put("cfg%d.json" % i, json.dumps([{"name": nm, "set": []}])) for i, nm in enumerate(bad)]
+        files.append(put("cfg-ok.json", json.dumps([{"name": "a_b-9", "set": []}, {"name": "y" * 32, "set": []}])))
+        loop = "foreach ($c in @(%s)) { try { & '%s' -Sdc '%s' -Scorer '%s' -Corpus '%s' -Configs $c -RunRoot '%s' -DryRun | Out-Null; \"ok $c\" } catch { \"refused $c\" } }" % (
+            ", ".join("'%s'" % f for f in files), script, sdc, scorer, corpus, os.path.join(d, "never"))
+        p = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-Command", loop], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=300)
+        out = p.stdout.splitlines()
+        t.ok("%s: names with capitals, a dot, 33 characters, none, non-ASCII, a final newline or 'ref' are refused, the allowed set passes" % n,
+             out == ["refused %s" % f for f in files[:-1]] + ["ok %s" % files[-1]], (out, p.stderr[-300:]))
+        root, rc, text = drive("dry", extra="-DryRun -Baseline BOX -Guards '%s' -RunType cutout" % guards, env=leaks)
+        t.ok("%s: the dry run creates nothing and shows the cleared variables, the copy of the rule and the summary's APPDATA" % n,
+             rc == 0 and not os.path.exists(root) and "env SDC_MIPQ_CORPUS_JSON=<cleared>" in text and "env SDC_SSIM2=<cleared>" in text
+             and "env SDC_MIPQ_BASELINE=box" in text and "guards: copy" in text and "summary: py" in text
+             and text.count("env APPDATA=") == 4, (rc, text[-800:]))
+
+
 def selftest_paths(t):
     n = "protected_out_paths"
     prot = protected_list()
@@ -1818,7 +2664,7 @@ def selftest_cli(t):
 
 def self_test():
     t = T()
-    for fn in (selftest_accounting, selftest_stats, selftest_acceptance, selftest_mipq, selftest_paths, selftest_scale, selftest_cli):
+    for fn in (selftest_accounting, selftest_stats, selftest_acceptance, selftest_mipq, selftest_mipq_compare, selftest_mipq_guards, selftest_mipq_paired_reference, selftest_mipq_unscored, selftest_mipq_driver, selftest_paths, selftest_scale, selftest_cli):
         try:
             fn(t)
         except Exception as e:  # a crashing case is a failure, with its traceback
@@ -1838,10 +2684,23 @@ def main(argv=None):
     ap.add_argument("--runroot")
     ap.add_argument("--out")
     ap.add_argument("--mipq", nargs="+")
+    ap.add_argument("--mipq-compare")
+    ap.add_argument("--guards")
+    ap.add_argument("--guards-sha256")
+    ap.add_argument("--run-type", choices=("colour", "cutout"))
+    ap.add_argument("--expected-configs")
     ap.add_argument("--allow-contaminated", action="store_true")
     args = ap.parse_args(argv)
     if args.self_test:
         return self_test()
+    if args.guards and not args.mipq_compare:
+        ap.error("--guards is only for --mipq-compare")
+    if args.guards and not (args.run_type and args.expected_configs):
+        ap.error("--guards needs --run-type and --expected-configs (the configs file of the run)")
+    if (args.run_type or args.expected_configs) and not args.guards:
+        ap.error("--run-type and --expected-configs need --guards")
+    if args.guards_sha256 and not args.guards:
+        ap.error("--guards-sha256 needs --guards")
     if args.allow_contaminated and not args.accept:
         ap.error("--allow-contaminated is only for --accept (a --check gate is never relaxed)")
     try:
@@ -1857,7 +2716,11 @@ def main(argv=None):
             if not args.out:
                 ap.error("--mipq needs --out")
             return run_mipq(args)
-    except ValueError as e:
+        if args.mipq_compare:
+            if not args.out:
+                ap.error("--mipq-compare needs --out")
+            return run_mipq_compare(args)
+    except (ValueError, json.JSONDecodeError) as e:
         # a protected --out is `--out <path> overlaps the protected path ...`
         print("FAIL %s" % e)
         return 1

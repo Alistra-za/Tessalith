@@ -520,6 +520,13 @@
       ],
       "type": "string"
     },
+    "CoverageRank": {
+      "enum": [
+        "box",
+        "tent"
+      ],
+      "type": "string"
+    },
     "CubeJob": {
       "description": "How a cube job is built (`plan::plan_cubes`): one cross/strip/cube DDS file, or six face files in +X..-Z order.",
       "properties": {
@@ -1236,7 +1243,8 @@
     "MipEdge": {
       "enum": [
         "wrap",
-        "clamp"
+        "clamp",
+        "auto"
       ],
       "type": "string"
     },
@@ -1271,6 +1279,10 @@
     "MipSpec": {
       "additionalProperties": false,
       "properties": {
+        "anti_ringing": {
+          "description": "Clamp Mitchell and Kaiser levels and resizes to each texel's source footprint (min to max per channel).\nBox and tent are unaffected.",
+          "type": "boolean"
+        },
         "bake_clamp": {
           "default": 0.25,
           "description": "Clamp `t` of the variance bake (spec §6.2, DECISIONS Note E): the added variance is at most `t²`. 0.25;\nallowed (0, 1]. Read from the profile the bake writes into: a roughness member, or a `_cnr`.",
@@ -1281,12 +1293,23 @@
           "$ref": "#/$defs/CoverageMode",
           "description": "Coverage preservation (spec §5.5). It only ever applies to the alpha-tested policies `cutout` and\n`cutout_blend`: `auto` and `on` both enable it there, `off` disables it, and on any other policy (`blend`,\n`data`, `remove`) every mode is a no-op, because blended alpha must keep box-averaged opacity."
         },
+        "coverage_rank": {
+          "$ref": "#/$defs/CoverageRank",
+          "description": "Which alpha decides the partly transparent texels a coverage-preserving level lets through: `box` (the stored\nbox alpha) or `tent` (a tent filter of mip 0's alpha, for ranking only). The stored alpha is the box alpha\nremapped either way."
+        },
         "edge": {
           "$ref": "#/$defs/MipEdge",
-          "description": "Edge handling of the mip filter taps: read only by tent, Mitchell and Kaiser (spec §3.2)."
+          "description": "Edge handling of the mip filter taps: read by tent, Mitchell and Kaiser, and by the tent that ranks the coverage fit (`coverage_rank = tent`, even under box RGB)."
         },
         "filter": {
           "$ref": "#/$defs/MipFilter"
+        },
+        "kaiser_width": {
+          "description": "Kaiser filter half-width in destination texels, 3 to 8. 3 matches NVTT. In 1-D tests wider kept more fine\ndetail and passed less false pattern, with halos that reach further (pair with `mips.anti_ringing`). Other\nfilters ignore it.",
+          "format": "uint8",
+          "maximum": 8,
+          "minimum": 3,
+          "type": "integer"
         },
         "levels": {
           "$ref": "#/$defs/MipLevels"

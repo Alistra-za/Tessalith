@@ -92,11 +92,27 @@ impl GraySource {
 }
 cfg_enum!(MipKeyword, "lowercase" { Full, None });
 cfg_enum!(MipFilter, "lowercase" { Box, Tent, Mitchell, Kaiser });
-cfg_enum!(#[derive(Default)] MipEdge, "lowercase" { #[default] Wrap, Clamp });
+cfg_enum!(#[derive(Default)] MipEdge, "lowercase" {
+    #[default] Wrap,
+    Clamp,
+    // automatic per axis from the seam (Note LX)
+    Auto
+});
 cfg_enum!(#[derive(Default)] ResizeMode, "kebab-case" { #[default] None, Half, Quarter, Eighth });
 impl MipEdge {
     pub fn is_wrap(&self) -> bool {
         *self == MipEdge::Wrap
+    }
+}
+cfg_enum!(#[derive(Default)] CoverageRank, "lowercase" {
+    // the stored box alpha (Note R13)
+    #[default] Box,
+    // a tent filter of mip 0's alpha, for ranking only (Note LX6)
+    Tent
+});
+impl CoverageRank {
+    pub fn is_box(&self) -> bool {
+        *self == CoverageRank::Box
     }
 }
 impl ResizeMode {
@@ -136,6 +152,14 @@ fn default_resize_floor() -> u32 {
 }
 fn is_default_resize_floor(v: &u32) -> bool {
     *v == DEFAULT_RESIZE_FLOOR
+}
+/// `mips.kaiser_width` when nothing sets it: NVTT's half-width (Note LX8).
+pub const DEFAULT_KAISER_WIDTH: u8 = 3;
+fn default_kaiser_width() -> u8 {
+    DEFAULT_KAISER_WIDTH
+}
+fn is_default_kaiser_width(v: &u8) -> bool {
+    *v == DEFAULT_KAISER_WIDTH
 }
 cfg_enum!(#[derive(Default)] ValidationMips, "lowercase" { #[default] All, Smallest });
 impl ValidationMips {
@@ -644,9 +668,22 @@ pub struct ChannelSpec {
 pub struct MipSpec {
     pub levels: MipLevels,
     pub filter: MipFilter,
-    /// Edge handling of the mip filter taps: read only by tent, Mitchell and Kaiser (spec §3.2).
+    /// Edge handling of the mip filter taps: read by tent, Mitchell and Kaiser, and by the tent that ranks the coverage fit (`coverage_rank = tent`, even under box RGB).
     #[serde(default, skip_serializing_if = "MipEdge::is_wrap")]
     pub edge: MipEdge,
+    /// Clamp Mitchell and Kaiser levels and resizes to each texel's source footprint (min to max per channel).
+    /// Box and tent are unaffected.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub anti_ringing: bool,
+    /// Kaiser filter half-width in destination texels, 3 to 8. 3 matches NVTT. In 1-D tests wider kept more fine
+    /// detail and passed less false pattern, with halos that reach further (pair with `mips.anti_ringing`). Other
+    /// filters ignore it.
+    #[serde(
+        default = "default_kaiser_width",
+        skip_serializing_if = "is_default_kaiser_width"
+    )]
+    #[schemars(range(min = 3, max = 8))]
+    pub kaiser_width: u8,
     pub normal: NormalMips,
     /// Normal length after resizing. `renormalize` (default) stores unit vectors.
     /// Advanced Skin detail normals and tangent-space normal outputs in formats that drop Z always start from unit length.
@@ -663,6 +700,11 @@ pub struct MipSpec {
     /// `cutout_blend`: `auto` and `on` both enable it there, `off` disables it, and on any other policy (`blend`,
     /// `data`, `remove`) every mode is a no-op, because blended alpha must keep box-averaged opacity.
     pub coverage: CoverageMode,
+    /// Which alpha decides the partly transparent texels a coverage-preserving level lets through: `box` (the stored
+    /// box alpha) or `tent` (a tent filter of mip 0's alpha, for ranking only). The stored alpha is the box alpha
+    /// remapped either way.
+    #[serde(default, skip_serializing_if = "CoverageRank::is_box")]
+    pub coverage_rank: CoverageRank,
 }
 
 fn default_normal_base() -> NormalBase {

@@ -39,12 +39,12 @@ For modders who ask why Tessalith picked a format, encoder or filter. One bullet
 
 ## Why these mip filters?
 
-- **Box is the default,** colour is filtered in linear light, and Kaiser is fixed at width 3, α 4: larger radii ring ([mip filters](../research/mipmaps-and-alpha.md)). No published PSNR benchmark of mip filters for game textures exists.
+- **Box is the default,** colour is filtered in linear light, and Kaiser is width 3 by default, selectable 3 to 8 with `mips.kaiser_width`, at α 4: larger radii ring further, and the gain in detail is from 1-D probes only: on real textures width 6 without anti-ringing had a negative mean against box in all eight view and pixel-filter combinations, though a positive median in five ([mip filters](../research/mipmaps-and-alpha.md), [measurement](../research/mip-quality.md)). No published PSNR benchmark of mip filters for game textures exists.
 - **Tent, Mitchell and Kaiser build every level from mip 0.** Chaining them cost 0.8 to 2.7 dB against a direct Lanczos-8 reference. Box stays recursive, where that's exact.
 
 ## Why renormalise normal mips?
 
-- A box of unit normals has a shorter average vector when the directions differ. Unity HDRP and other engines use this loss to widen GGX roughness. Tessalith uses a vMF fit to estimate the added variance from that average vector's length. See the [clamp and normal length settings](Project-Config.md#mipmaps) and the [variance and gloss bake](Texture-Packing.md#variance-and-gloss-bake).
+- A box of unit normals has a shorter average vector when the directions differ. Unity HDRP and other engines use this loss to widen GGX roughness. Tessalith uses a vMF fit to estimate the added variance from that average vector's length. See the [clamp and normal length settings](Project-Config-Fields.md#mipmaps) and the [variance and gloss bake](Texture-Packing.md#variance-and-gloss-bake).
 - Quantisation noise alone on a flat normal map lifts roughness at lower mips, so a noise floor at L = 0.999 adds no variance (about a 2° tilt).
 
 ## Why the BC4/BC5 search?

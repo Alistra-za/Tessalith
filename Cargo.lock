@@ -1116,6 +1116,7 @@ dependencies = [
  "hex",
  "humantime",
  "image",
+ "nif",
  "rayon",
  "schemars",
  "serde",

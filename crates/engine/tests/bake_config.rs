@@ -1,4 +1,5 @@
-//! M4 Task 3: the profile fields `mips.normal_base` and `mips.bake_clamp`, their checks, and provenance `set`.
+//! M4 Task 3: the profile fields `mips.normal_base` and `mips.bake_clamp`, their checks, and provenance `set`; and
+//! the range check of `mips.kaiser_width` (Note LX8), planned the same way.
 use engine::api::*;
 use engine::codes::Code;
 use engine::config::*;
@@ -79,6 +80,48 @@ fn a_bake_clamp_outside_zero_to_one_is_cfg_invalid_on_a_roughness_member() {
                 matches!(&j.status, JobStatus::Error { codes } if codes.contains(&Code::CfgInvalid)),
                 "{v}: {:?}",
                 j.status
+            );
+        }
+    }
+}
+
+/// Note LX8: `mips.kaiser_width` outside 3 to 8 is CFG-INVALID, checked like `mips.bake_clamp` above, on an
+/// otherwise eligible Kaiser diffuse. Catches a missing range check (a `u8` parses 2 and 9) and an off-by-one bound.
+#[test]
+fn a_kaiser_width_outside_three_to_eight_is_rejected() {
+    for (v, bad) in [("2", true), ("9", true), ("3", false), ("8", false)] {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("in/textures/clutter/wall.png");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        ImageBuffer::from_fn(16, 16, |x, y| {
+            Rgba([(x * 16) as u8, (y * 16) as u8, 90, 255])
+        })
+        .save(p)
+        .unwrap();
+        let p = plan(
+            d.path(),
+            &[
+                "file:**/wall.png.subtype=diffuse",
+                "file:**/wall.png.mips.filter=kaiser",
+                &format!("file:**/wall.png.mips.kaiser_width={v}"),
+            ],
+        );
+        let j = &p.jobs[0];
+        assert_eq!(j.profile.mips.filter, MipFilter::Kaiser, "{v}");
+        let invalid = j.warnings.iter().any(|w| w.code == Code::CfgInvalid);
+        assert_eq!(invalid, bad, "{v}: {:?}", j.warnings);
+        if bad {
+            assert!(
+                matches!(&j.status, JobStatus::Error { codes } if codes.contains(&Code::CfgInvalid)),
+                "{v}: {:?}",
+                j.status
+            );
+        } else {
+            assert!(
+                matches!(j.status, JobStatus::Ready),
+                "{v}: {:?} {:?}",
+                j.status,
+                j.warnings
             );
         }
     }

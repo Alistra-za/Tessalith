@@ -1827,6 +1827,13 @@ pub fn check_profile(p: &Profile, f: &FileFacts, alpha_explicit: bool) -> Vec<Wa
             format!("resize_floor {} outside 1..=16384", p.resize_floor),
         );
     }
+    // Note LX8: the Kaiser half-width is a key of its own, checked whatever the filter, like `resize_floor`.
+    if !(3..=8).contains(&p.mips.kaiser_width) {
+        add(
+            CfgInvalid,
+            format!("mips.kaiser_width {} outside 3..=8", p.mips.kaiser_width),
+        );
+    }
     // An explicit `legacy` header needs a legacy FourCC: BC1/BC3/BC4/BC5 UNORM only. `auto` falls back to DX10.
     if p.header == HeaderForm::Legacy
         && resolve_header(p.format, p.srgb_tag(), HeaderForm::Legacy) != ResolvedHeader::Legacy

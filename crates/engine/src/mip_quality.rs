@@ -54,7 +54,7 @@ fn length([x, y, z]: [f64; 3]) -> f64 {
 
 // Integer footprint endpoints avoid drift on odd dimensions. Overlaps are in units
 // of 1/dest source texels and need only be divided by the footprint area once.
-fn overlaps(i: u32, src: u32, dest: u32) -> impl Iterator<Item = (u32, f64)> {
+pub(crate) fn overlaps(i: u32, src: u32, dest: u32) -> impl Iterator<Item = (u32, f64)> {
     let step = u64::from(dest);
     let lo = u64::from(i) * u64::from(src);
     let hi = lo + u64::from(src);
@@ -135,6 +135,16 @@ fn area_means(
     level
 }
 
+// The exact sRGB encode of a linear value, clamped to [0, 1] first.
+pub(crate) fn linear_to_srgb_f64(x: f64) -> f64 {
+    let x = x.clamp(0., 1.);
+    if x <= 0.0031308 {
+        12.92 * x
+    } else {
+        1.055 * x.powf(1. / 2.4) - 0.055
+    }
+}
+
 fn stored_from_reference(level: &[[f64; 4]], kind: RefKind) -> Vec<[f64; 4]> {
     level
         .iter()
@@ -142,14 +152,7 @@ fn stored_from_reference(level: &[[f64; 4]], kind: RefKind) -> Vec<[f64; 4]> {
             let mut p = src;
             for v in &mut p[..3] {
                 *v = match kind {
-                    RefKind::LinearLight { .. } => {
-                        let x = v.clamp(0., 1.);
-                        if x <= 0.0031308 {
-                            12.92 * x
-                        } else {
-                            1.055 * x.powf(1. / 2.4) - 0.055
-                        }
-                    }
+                    RefKind::LinearLight { .. } => linear_to_srgb_f64(*v),
                     RefKind::Vector { .. } | RefKind::KeptNormal | RefKind::SignedRg => {
                         0.5 * *v + 0.5
                     }
@@ -391,10 +394,10 @@ fn edge_metrics(
     json!({"band_texels":band.len(),"interior_texels":inside.len(),"band_mse":mse(band),"interior_mse":mse(inside)})
 }
 
-fn reporter() -> Reporter {
+pub(crate) fn reporter() -> Reporter {
     Reporter::new(Arc::new(NullSink), "mip-quality")
 }
-fn plan(input: &Path, out: &Path, sets: &str) -> Plan {
+pub(crate) fn plan(input: &Path, out: &Path, sets: &str) -> Plan {
     let mut req = BatchRequest::new(vec![input.to_owned()], out.to_owned(), Target::Cs);
     req.target = None;
     req.recursive = true;
@@ -409,7 +412,7 @@ fn plan(input: &Path, out: &Path, sets: &str) -> Plan {
         .plan(req, &reporter(), &CancelToken::default())
         .unwrap()
 }
-fn prepare_job(job: &ResolvedJob) -> Result<Prepared, FileError> {
+pub(crate) fn prepare_job(job: &ResolvedJob) -> Result<Prepared, FileError> {
     prepare(
         job,
         &CancelToken::default(),
@@ -417,20 +420,20 @@ fn prepare_job(job: &ResolvedJob) -> Result<Prepared, FileError> {
         Keep::Preview { max_size: u32::MAX },
     )
 }
-type ScoreResult<T> = Result<T, (&'static str, String)>;
+pub(crate) type ScoreResult<T> = Result<T, (&'static str, String)>;
 
 fn encoded(prep: &Prepared, i: usize, p: &Profile) -> ScoreResult<Vec<u8>> {
     let (w, h) = prep.dims[i];
     encode_level(&prep.inputs[i], w, h, p, &Default::default())
         .map_err(|e| ("encode failed", format!("level {i}: {e}")))
 }
-fn ldr(input: &EncoderInput) -> &[[u8; 4]] {
+pub(crate) fn ldr(input: &EncoderInput) -> &[[u8; 4]] {
     let EncoderInput::Ldr(px) = input else {
         unreachable!("HDR is not scored")
     };
     px
 }
-fn codes(px: &[[u8; 4]]) -> Vec<[f64; 4]> {
+pub(crate) fn codes(px: &[[u8; 4]]) -> Vec<[f64; 4]> {
     px.iter().map(|p| p.map(|c| f64::from(c) / 255.)).collect()
 }
 fn engine_stored(img: &Rgba32F, domain: Domain) -> Vec<[f64; 4]> {
@@ -442,7 +445,7 @@ fn engine_stored(img: &Rgba32F, domain: Domain) -> Vec<[f64; 4]> {
         })
         .collect()
 }
-fn decode_codes(
+pub(crate) fn decode_codes(
     fmt: crate::dds::DdsPixelFormat,
     w: u32,
     h: u32,
@@ -534,9 +537,9 @@ fn score_level(
     Ok(row)
 }
 
-struct JobScore {
-    row: Value,
-    isa_skipped: bool,
+pub(crate) struct JobScore {
+    pub(crate) row: Value,
+    pub(crate) isa_skipped: bool,
 }
 
 fn score_prepared(
@@ -559,6 +562,11 @@ fn score_prepared(
             .eq(prep.dims.iter().copied());
     if !layout_matches {
         score.row["why"] = json!("layout mismatch");
+        return Ok(());
+    }
+    // The format matches; its UNORM/sRGB bit must too (validate's check), since the renderer reads the DDS's own bit.
+    if dds.format.as_format().map(|(_, srgb)| srgb) != Some(p.srgb_tag()) {
+        score.row["why"] = json!("srgb flag mismatch");
         return Ok(());
     }
     score.isa_skipped =
@@ -590,11 +598,23 @@ fn score_prepared(
     Ok(())
 }
 
-fn score_record(
+pub(crate) fn score_record(
     job: &ResolvedJob,
     output: &str,
     record: &Value,
     prepare_job: impl FnOnce(&ResolvedJob) -> Result<Prepared, FileError>,
+) -> JobScore {
+    score_record_with(job, output, record, prepare_job, |_, _, _| Ok(()))
+}
+
+// `score_record`, plus `then` run inside the same `catch_unwind` right after `score_prepared` returns with no
+// `why`, while the prepared data and the read DDS are both live (the multi-configuration scorer's hook).
+pub(crate) fn score_record_with(
+    job: &ResolvedJob,
+    output: &str,
+    record: &Value,
+    prepare_job: impl FnOnce(&ResolvedJob) -> Result<Prepared, FileError>,
+    then: impl FnOnce(&Prepared, &DdsFile, &mut JobScore) -> ScoreResult<()>,
 ) -> JobScore {
     let p = &job.profile;
     // The manifest retains the validated mip count even when the DDS is missing.
@@ -627,7 +647,11 @@ fn score_record(
             .as_str()
             .ok_or_else(|| ("missing isa", "manifest has no ISA string".into()))?;
         let prep = prepare_job(job).map_err(|e| ("prepare failed", e.to_string()))?;
-        score_prepared(job, &prep, &dds, isa, &mut score)
+        score_prepared(job, &prep, &dds, isa, &mut score)?;
+        if score.row.get("why").is_none() {
+            then(&prep, &dds, &mut score)?;
+        }
+        Ok(())
     }));
     let (why, detail) = match attempt {
         Ok(Ok(())) => return score,
@@ -651,6 +675,16 @@ fn score_job(job: &ResolvedJob, out_root: &Path) -> JobScore {
     score_record(job, &key, &records[&key].raw, prepare_job)
 }
 
+/// The seeded ranking key of `key`: SHA-256 of the seed and the key (the corpus builder orders by it too).
+pub(crate) fn sample_rank(seed: u64, key: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::new()
+        .chain_update(seed.to_le_bytes())
+        .chain_update(key.as_bytes())
+        .finalize()
+        .into()
+}
+
 // Seeded ordering within each sub-type, then one from each nonempty stratum per round.
 fn sample<'a>(
     jobs: &'a [ResolvedJob],
@@ -665,11 +699,7 @@ fn sample<'a>(
         if !records.contains_key(&key) {
             continue;
         }
-        use sha2::{Digest, Sha256};
-        let rank = Sha256::new()
-            .chain_update(seed.to_le_bytes())
-            .chain_update(key.as_bytes())
-            .finalize();
+        let rank = sample_rank(seed, &key);
         groups
             .entry(j.profile.subtype)
             .or_default()
@@ -740,7 +770,7 @@ fn mip_quality_on_a_corpus() {
     );
 }
 
-fn fixture(convert: bool) -> (tempfile::TempDir, Vec<ResolvedJob>) {
+pub(crate) fn fixture(convert: bool) -> (tempfile::TempDir, Vec<ResolvedJob>) {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("in");
     let expected = crate::profile_fixture::write_project(&input).unwrap();
@@ -761,7 +791,7 @@ fn prepared(job: &ResolvedJob) -> Prepared {
     prepare_job(job).unwrap()
 }
 
-fn named<'a>(jobs: &'a [ResolvedJob], name: &str) -> &'a ResolvedJob {
+pub(crate) fn named<'a>(jobs: &'a [ResolvedJob], name: &str) -> &'a ResolvedJob {
     jobs.iter().find(|j| j.output.ends_with(name)).unwrap()
 }
 
@@ -1394,6 +1424,30 @@ fn self_check_skips_only_isa_dependent_encoders_on_a_different_isa() {
         assert_eq!(same.row["mismatched_levels"], json!([1]));
         assert!(!same.isa_skipped);
     }
+}
+
+// A header whose UNORM/sRGB bit differs from the planned profile's, over unchanged payload bytes, is not the file the
+// converter wrote: the renderer would decode it in the wrong transfer curve (a code of 0.5 is 0.214 or 0.5 in light).
+#[test]
+fn a_flipped_srgb_header_bit_is_a_skip_reason() {
+    let (dir, jobs) = fixture(true);
+    let mut job = named(&jobs, "plain.dds").clone();
+    assert_eq!(job.profile.format, Format::Bc7);
+    let mut bytes = fs::read(&job.output).unwrap();
+    let dds = read_dds(&bytes).unwrap();
+    let record = json!({"isa": dispatched_isa(), "validation": {"levels": dds.mip_count}});
+    let intact = score_record(&job, "plain.dds", &record, prepare_job);
+    assert!(intact.row.get("why").is_none(), "{}", intact.row);
+    // The DX10 header's DXGI format follows the 4-byte magic and the 124-byte header; BC7_UNORM is 98, _SRGB 99.
+    let at = 128;
+    let dxgi = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    assert!(dxgi == 98 || dxgi == 99, "{dxgi}");
+    bytes[at..at + 4].copy_from_slice(&(dxgi ^ 1).to_le_bytes());
+    job.output = dir.path().join("flipped.dds");
+    fs::write(&job.output, bytes).unwrap();
+    let flipped = score_record(&job, "plain.dds", &record, prepare_job);
+    assert_eq!(flipped.row["why"], "srgb flag mismatch", "{}", flipped.row);
+    assert!(flipped.row.get("per_level").is_none());
 }
 
 #[test]

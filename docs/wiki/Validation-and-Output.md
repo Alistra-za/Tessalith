@@ -30,7 +30,7 @@ Every file is written to a temporary `.sdc-*.tmp` file in the target folder, the
 
 ### The DDS header
 
-Tessalith writes its own headers: legacy or DX10, picked from the format and the `_SRGB` tag, and never the non-standard `DDPF_NORMAL` flag. The `header` field ([Project config](Project-Config.md#format-and-size)) overrides the pick.
+Tessalith writes its own headers: legacy or DX10, picked from the format and the `_SRGB` tag, and never the non-standard `DDPF_NORMAL` flag. The `header` field ([Project config](Project-Config-Fields.md#format-and-size)) overrides the pick.
 
 ## What is checked
 

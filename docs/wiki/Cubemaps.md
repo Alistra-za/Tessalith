@@ -122,11 +122,11 @@ They work on every layout, six separate files included. Faces exported by a cube
 
 ## Settings
 
-Every `cubemap.*` key (ranges and defaults on [Project config](Project-Config.md#cubemap)) works in `[defaults]`, `[subtypes.cubemap]`, a rule and a `[files]` entry.
+Every `cubemap.*` key (ranges and defaults on [Project config](Project-Config-Fields.md#cubemap)) works in `[defaults]`, `[subtypes.cubemap]`, a rule and a `[files]` entry.
 
 ### Styles
 
-`cubemap.style` is a starting point for size, format and blur. The values each style sets are on its [key row](Project-Config.md#cubemap); any of them can be overridden by its own key.
+`cubemap.style` is a starting point for size, format and blur. The values each style sets are on its [key row](Project-Config-Fields.md#cubemap); any of them can be overridden by its own key.
 
 | Style | Use it for |
 |---|---|
@@ -154,7 +154,7 @@ An `.hdr` or `.exr` face whose brightest value is above 1 and that has no `cubem
 
 ### Face size
 
-The default is one source cell rounded to a power of two, at most 4096 ([`cubemap.face_size`](Project-Config.md#cubemap)). A 1536×1152 cross has 384-pixel cells and becomes 256. Larger values scale up. Tessalith notes `DIM-RESIZED` when the face differs from the cell, and never `DIM-NPOT` on a cube.
+The default is one source cell rounded to a power of two, at most 4096 ([`cubemap.face_size`](Project-Config-Fields.md#cubemap)). A 1536×1152 cross has 384-pixel cells and becomes 256. Larger values scale up. Tessalith notes `DIM-RESIZED` when the face differs from the cell, and never `DIM-NPOT` on a cube.
 
 ## The cube panel in the GUI
 
