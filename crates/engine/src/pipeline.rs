@@ -31,7 +31,7 @@ use crate::validate::{
     always_validated, validate, ValidationInput, ValidationReport, ValidationSummary,
 };
 use std::cell::Cell;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -498,92 +498,6 @@ pub(crate) fn encode_levels(
     Ok(levels)
 }
 
-/// Publish a complete new DDS without replacing a destination that appeared during encoding.
-/// Only a collision at the final move is a skip. Staging and other move errors fail the job.
-fn write_new_dds(path: &Path, bytes: &[u8]) -> io::Result<bool> {
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir)?;
-    // Note LV1: tempfile's Windows persist hands both paths to the Win32 calls as they are, so a path that reaches
-    // MAX_PATH needs the long form that std::fs adds for its own calls. Below that the paths stay as given, so an
-    // error names the path the user knows.
-    let (dir, path) = if needs_long_form(dir, path)? {
-        (long_form(dir)?, long_form(path)?)
-    } else {
-        (dir.to_path_buf(), path.to_path_buf())
-    };
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(".sdc-").suffix(".tmp");
-    #[cfg(unix)]
-    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
-    let mut temp = builder.tempfile_in(&dir)?;
-    temp.write_all(bytes)?;
-    temp.as_file().sync_all()?;
-    match temp.persist_noclobber(&path) {
-        Ok(_) => Ok(true),
-        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        Err(e) => Err(e.error),
-    }
-}
-
-/// Whether the output `path` in `dir` needs the long form: Win32 MAX_PATH (260, counting the NUL) for the file calls
-/// tempfile makes, 248 for folders (std's own legacy limit), checked for the folder, the output, and the longest temp
-/// file tempfile makes in the folder (`.sdc-` + 6 random characters + `.tmp`, and a separator). Each length is the
-/// larger of the raw path and the absolute path, in bytes of the OS string, which is never fewer than the UTF-16 units
-/// Win32 counts, so a non-ASCII name converts a little early, never late, and a raw path with `..` that is longer than
-/// its normalised form still converts (Note LV1).
-fn needs_long_form(dir: &Path, path: &Path) -> io::Result<bool> {
-    const DIR_LIMIT: usize = 248;
-    const FILE_LIMIT: usize = 260;
-    const TEMP_NAME: usize = 1 + ".sdc-".len() + 6 + ".tmp".len();
-    let dir = dir
-        .as_os_str()
-        .len()
-        .max(std::path::absolute(dir)?.as_os_str().len());
-    let file = path
-        .as_os_str()
-        .len()
-        .max(std::path::absolute(path)?.as_os_str().len());
-    Ok(dir >= DIR_LIMIT || dir + TEMP_NAME >= FILE_LIMIT || file >= FILE_LIMIT)
-}
-
-/// `p` as an absolute verbatim (`\\?\`) path, the form Win32 file calls accept past MAX_PATH without a long-path
-/// manifest (Note LV1). `std::path::absolute` first applies the normalisation a verbatim path skips (separators, `.`
-/// and `..`), as std does before adding the prefix for its own calls; a UNC path takes `\\?\UNC\`, and a path that is
-/// already verbatim stays as it is. A device path (`\\.\`) also stays as it is and is still capped at MAX_PATH: Win32
-/// normalises it again, so an output root given in that form does not work past 260 characters.
-#[cfg(windows)]
-fn long_form(p: &Path) -> io::Result<PathBuf> {
-    use std::path::{Component, Prefix};
-    let abs = std::path::absolute(p)?;
-    let mut parts = abs.components();
-    let Some(Component::Prefix(prefix)) = parts.next() else {
-        return Ok(abs);
-    };
-    let mut out = match prefix.kind() {
-        Prefix::Disk(_) => std::ffi::OsString::from(r"\\?\"),
-        Prefix::UNC(server, share) => {
-            let mut s = std::ffi::OsString::from(r"\\?\UNC\");
-            s.push(server);
-            s.push(r"\");
-            s.push(share);
-            s.push(parts.as_path());
-            return Ok(s.into());
-        }
-        _ => return Ok(abs),
-    };
-    out.push(&abs);
-    Ok(out.into())
-}
-
-/// Elsewhere paths have no MAX_PATH form to add.
-#[cfg(not(windows))]
-fn long_form(p: &Path) -> io::Result<PathBuf> {
-    Ok(p.to_path_buf())
-}
-
 /// Convert one file and append its manifest record. Returns `None` when a late unrecorded output was kept.
 /// Cancellation is checked between stages and encode bands, last just before the write.
 /// A cancelled file never leaves an output behind. Everything that can fail
@@ -768,7 +682,7 @@ pub fn process_file(
         let _span = profile::span(Timing::Write);
         if replace_existing {
             write_atomic(&job.output, &bytes).map_err(write_error)?;
-        } else if !write_new_dds(&job.output, &bytes).map_err(write_error)? {
+        } else if !crate::publish::publish_new(&job.output, &bytes).map_err(write_error)? {
             return Ok(None);
         }
     }
@@ -873,6 +787,7 @@ mod tests {
     use crate::config::{AlphaCompare, ResizeMode};
     use crate::coverage::passes;
     use crate::ops::tests::{cutout_profile, sparse_cutout};
+    use crate::publish::{long_form, needs_long_form, publish_new};
 
     fn unchecked_output(dir: &Path) -> (ResolvedJob, Manifest, ManifestEntry) {
         use crate::api::Engine;
@@ -1075,7 +990,7 @@ mod tests {
         let dir = dir_of_len(d.path(), 245);
         let path = dir.join("a.dds");
         assert!(path.as_os_str().len() < 260, "{}", path.display());
-        assert!(write_new_dds(&path, b"first").unwrap());
+        assert!(publish_new(&path, b"first").unwrap());
         assert_eq!(std::fs::read(&path).unwrap(), b"first");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     }
@@ -1100,7 +1015,7 @@ mod tests {
             eprintln!("skipped: icacls could not deny file creation");
             return;
         }
-        let r = write_new_dds(&out.join("a.dds"), b"x");
+        let r = publish_new(&out.join("a.dds"), b"x");
         icacls("/remove:d", "*S-1-1-0");
         let e = r.expect_err("the denied folder takes no new file");
         assert!(!e.to_string().contains(r"\\?\"), "{e}");
@@ -1116,9 +1031,9 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let path = past_max_path(d.path()).join("stone.dds");
         assert!(path.as_os_str().len() > 260, "{}", path.display());
-        assert!(write_new_dds(&path, b"first").unwrap());
+        assert!(publish_new(&path, b"first").unwrap());
         assert_eq!(std::fs::read(&path).unwrap(), b"first");
-        assert!(!write_new_dds(&path, b"second").unwrap());
+        assert!(!publish_new(&path, b"second").unwrap());
         assert_eq!(std::fs::read(&path).unwrap(), b"first");
         let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
