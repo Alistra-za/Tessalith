@@ -1189,6 +1189,7 @@ fn edit_between_check_and_publish_is_kept() {
         Err(PackError::PublishStopped {
             path,
             kept_at: Some(k),
+            restored: true,
             written,
         }) => {
             assert_eq!(path, t);
@@ -1219,6 +1220,7 @@ fn edit_between_check_and_publish_is_kept() {
         Err(PackError::PublishStopped {
             path,
             kept_at: Some(k),
+            restored: true,
             written,
         }) => {
             assert_eq!(path, s);
@@ -1535,7 +1537,7 @@ fn a_file_at_the_move_destination_stops_the_run() {
     run(&fx.opts(CAP3)).unwrap();
     let old = fx.read(T0);
     fx.shrink();
-    let planted = fx.sdc().join(r"displaced\1-a1").join(T0);
+    let planted = fx.sdc().join("displaced").join("1-a1").join(T0);
     let plant = {
         let planted = planted.clone();
         move || std::fs::write(&planted, b"planted").unwrap()
@@ -1559,6 +1561,123 @@ fn a_file_at_the_move_destination_stops_the_run() {
     }
     assert_eq!(std::fs::read(&planted).unwrap(), b"planted");
     assert_eq!(fx.read(T0), old);
+}
+
+#[test]
+fn a_copy_planted_after_the_move_drops_the_path_from_the_record() {
+    // Pack moves archive A aside to install B; a copy of A appears at the target before the install.
+    let fx = Fx::new();
+    fx.twelve();
+    run(&fx.opts(CAP3)).unwrap();
+    let a = fx.read(T0);
+    fx.shrink();
+    let t = fx.dest.join(T0);
+    let plant = {
+        let (t, a) = (t.clone(), a.clone());
+        move || std::fs::write(&t, &a).unwrap()
+    };
+    match hooked(
+        &fx.opts(CAP3),
+        Fault::Pause(Step::AfterDisplaceTarget(0), Box::new(plant)),
+    ) {
+        Err(PackError::PublishStopped {
+            path,
+            kept_at: Some(_),
+            ..
+        }) => assert_eq!(path, t),
+        other => panic!("want PublishStopped with kept_at, got {other:?}"),
+    }
+    // Neither A nor B is accepted for that path any more.
+    assert!(
+        !record_files(&fx.record()).iter().any(|(f, _, _)| f == T0),
+        "{}",
+        fx.record()
+    );
+    // So a retry never takes the planted copy for Pack's.
+    match run(&fx.opts(CAP3)) {
+        Err(PackError::Foreign(p)) => assert_eq!(p, t),
+        other => panic!("want Foreign, got {other:?}"),
+    }
+    assert_eq!(fx.read(T0), a);
+}
+
+#[test]
+#[cfg(windows)]
+fn a_stop_says_whether_the_moved_file_went_back() {
+    // The moved-aside copy is edited (its path stays free), another file takes its path, or another program holds it
+    // with no sharing: the message names the moved-aside copy and says it is back only when it is.
+    for case in ["edited", "path taken", "held"] {
+        let fx = Fx::new();
+        fx.twelve();
+        run(&fx.opts(CAP3)).unwrap();
+        fx.shrink();
+        let t = fx.dest.join(T0);
+        let held = Arc::new(Mutex::new(None));
+        let (dest, t2, h) = (fx.dest.clone(), t.clone(), held.clone());
+        let act = move || {
+            let d = displaced(&dest);
+            match case {
+                "edited" => std::fs::write(&d[0], b"edited aside").unwrap(),
+                "path taken" => std::fs::write(&t2, b"new at T").unwrap(),
+                _ => *h.lock().unwrap() = Some(hold(&d[0], 0)),
+            }
+        };
+        let r = hooked(
+            &fx.opts(CAP3),
+            Fault::Pause(Step::AfterDisplaceTarget(0), Box::new(act)),
+        );
+        drop(held.lock().unwrap().take());
+        let (msg, k) = match &r {
+            Err(
+                e @ PackError::PublishStopped {
+                    kept_at: Some(k), ..
+                },
+            ) => (e.to_string(), k.clone()),
+            other => panic!("{case}: want PublishStopped with kept_at, got {other:?}"),
+        };
+        assert!(msg.contains(&k.display().to_string()), "{case}: {msg}");
+        let back = format!("Pack also put it back at {}", t.display());
+        let not_back = format!("It was not put back at {}", t.display());
+        // Back at its path only when the path holds the moved file (the planted file is not it).
+        let is_back = case != "path taken" && t.exists();
+        if is_back {
+            assert!(
+                msg.contains(&back) && !msg.contains(&not_back),
+                "{case}: {msg}"
+            );
+        } else {
+            assert!(
+                msg.contains(&not_back) && !msg.contains(&back),
+                "{case}: {msg}"
+            );
+        }
+        if case == "path taken" {
+            assert_eq!(std::fs::read(&t).unwrap(), b"new at T", "{case}");
+        }
+    }
+}
+
+#[test]
+fn staging_belongs_to_its_whole_run_id() {
+    // A valid marker for `1-abc`; staging of `1-abc-1`, which has no marker, and of `1-abc` itself.
+    let fx = Fx::new();
+    fx.add(r"textures\a\b.dds", &noise(1000, 1));
+    let sdc = fx.sdc();
+    let tmp = sdc.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    std::fs::write(sdc.join("run-1-abc"), "Tessalith Pack run 1-abc\n").unwrap();
+    let other = tmp.join(".sdc-pack-1-abc-1.x7Yq2z.tmp");
+    let own = tmp.join(".sdc-pack-1-abc.x7Yq2z.tmp");
+    std::fs::write(&other, b"run 1-abc-1").unwrap();
+    std::fs::write(&own, b"run 1-abc").unwrap();
+    run(&fx.opts(CAP3)).unwrap();
+    assert_eq!(
+        std::fs::read(&other).unwrap(),
+        b"run 1-abc-1",
+        "staging of a run with no marker stays"
+    );
+    assert!(!own.exists(), "the marked run's staging goes");
+    assert!(!sdc.join("run-1-abc").exists(), "and then its marker");
 }
 
 #[test]
@@ -1600,7 +1719,7 @@ fn only_pack_run_markers_are_cleaned() {
     std::fs::write(sdc.join("run-notes"), b"my notes").unwrap();
     // A well-formed name with contents Pack never writes, and staging under its id.
     std::fs::write(sdc.join("run-1-abc"), b"not a marker").unwrap();
-    let staged = sdc.join(r"tmp\.sdc-pack-1-abc-x.tmp");
+    let staged = sdc.join("tmp").join(".sdc-pack-1-abc.x7Yq2z.tmp");
     std::fs::write(&staged, b"keep").unwrap();
     run(&fx.opts(CAP3)).unwrap();
     assert_eq!(std::fs::read(sdc.join("run-notes")).unwrap(), b"my notes");
@@ -1661,16 +1780,22 @@ fn publish_errors_state_each_fact() {
     assert!(!e.contains("left as found"), "{e}");
     assert!(e.contains("Already written") && e.contains(T0), "{e}");
     assert!(e.contains(r"_sdc\displaced\1-a\X - Textures.bsa"), "{e}");
-    let s = PackError::PublishStopped {
-        path: PathBuf::from(r"D:\out\X.esp"),
-        kept_at: Some(PathBuf::from(r"D:\out\_sdc\displaced\1-a\X.esp")),
-        written: vec![],
+    for restored in [false, true] {
+        let s = PackError::PublishStopped {
+            path: PathBuf::from(r"D:\out\X.esp"),
+            kept_at: Some(PathBuf::from(r"D:\out\_sdc\displaced\1-a\X.esp")),
+            restored,
+            written: vec![],
+        }
+        .to_string();
+        assert!(
+            s.contains("did not replace") && s.contains(r"displaced\1-a\X.esp"),
+            "{s}"
+        );
+        let claim = s.contains(r"Pack also put it back at D:\out\X.esp");
+        assert_eq!(claim, restored, "{s}");
+        assert_eq!(s.contains("was not put back"), !restored, "{s}");
     }
-    .to_string();
-    assert!(
-        s.contains("did not replace") && s.contains(r"displaced\1-a\X.esp"),
-        "{s}"
-    );
 }
 
 #[test]

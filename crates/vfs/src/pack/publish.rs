@@ -23,7 +23,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use tempfile::TempPath;
 
-/// Every temp file Pack makes is `_sdc\tmp\.sdc-pack-<run id>-*.tmp`.
+/// Every temp file Pack makes is `_sdc\tmp\.sdc-pack-<run id>.*.tmp` (see `staged_run_id`).
 pub(super) const TEMP_PREFIX: &str = ".sdc-pack-";
 
 pub(super) struct Dirs {
@@ -46,12 +46,13 @@ impl Dirs {
 }
 
 /// This run's own places: `_sdc\displaced\<id>\` (created here, so nothing is in it) and the marker `_sdc\run-<id>`
-/// (holding `marker_text(id)`) that tells a later run the staging named `.sdc-pack-<id>-*.tmp` is a killed run's.
-/// Dropping it removes the folder when it is empty and the marker when none of its staging is left; it is declared
-/// before any staged file, so it drops after them.
+/// (holding `marker_text(id)`) that tells a later run the staging named `.sdc-pack-<id>.*.tmp` is a killed run's.
+/// Dropping it removes the folder when it is empty and the marker when `tmp\` lists completely with none of its
+/// staging left; it is declared before any staged file, so it drops after them.
 pub(super) struct Run {
     pub dir: PathBuf,
     pub prefix: String,
+    id: String,
     marker: PathBuf,
     tmp: PathBuf,
 }
@@ -113,7 +114,8 @@ impl Run {
                 Ok(()) => {
                     return Ok(Run {
                         dir,
-                        prefix: format!("{TEMP_PREFIX}{id}-"),
+                        prefix: format!("{TEMP_PREFIX}{id}."),
+                        id,
                         marker,
                         tmp: dirs.tmp.clone(),
                     })
@@ -133,15 +135,40 @@ impl Run {
 impl Drop for Run {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir(&self.dir);
-        // A staged file whose delete failed (another program held it) keeps the marker, so a later run removes it.
-        let staging_left = std::fs::read_dir(&self.tmp).map_or(true, |rd| {
-            rd.flatten()
-                .any(|e| e.file_name().to_string_lossy().starts_with(&self.prefix))
+        // A staged file whose delete failed (another program held it), or a listing that fails part way, keeps the
+        // marker, so a later run removes what is left.
+        let left = std::fs::read_dir(&self.tmp).map_or(true, |rd| {
+            staging_left(rd.map(|e| e.map(|e| e.file_name())), &self.id)
         });
-        if !staging_left {
+        if !left {
             let _ = std::fs::remove_file(&self.marker);
         }
     }
+}
+
+/// Whether the names in `tmp\` show staging of run `id`, or could not all be read (an entry lost to an error may be
+/// one, so the marker stays).
+fn staging_left(
+    entries: impl IntoIterator<Item = io::Result<std::ffi::OsString>>,
+    id: &str,
+) -> bool {
+    entries.into_iter().any(|e| {
+        e.map_or(true, |n| {
+            n.to_str()
+                .and_then(staged_run_id)
+                .is_some_and(|run| run == id)
+        })
+    })
+}
+
+/// The run id in a staged file name `.sdc-pack-<id>.<rest>.tmp`, when it has that form and the id has Pack's form.
+/// The id form has no `.`, so the first `.` after the prefix ends the id: `1-abc` never claims `1-abc-1`'s staging.
+pub(super) fn staged_run_id(name: &str) -> Option<&str> {
+    let (id, _) = name
+        .strip_prefix(TEMP_PREFIX)?
+        .strip_suffix(".tmp")?
+        .split_once('.')?;
+    is_run_id(id).then_some(id)
 }
 
 /// A file this run writes: its staged copy, its new tuple, and the recorded tuple its file on disk matched at the final
@@ -262,7 +289,7 @@ pub(super) fn publish(
                     }
                     // Something is at the move's destination: nothing was moved.
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                        return Err(stopped(path, None, &written))
+                        return Err(stopped(path, None, false, &written))
                     }
                     Err(e) => return Err(failed(&path, None, &written, e)),
                 }
@@ -274,16 +301,20 @@ pub(super) fn publish(
         if let Err(e) = t.temp.persist_noclobber(&to) {
             let collided = e.error.kind() == io::ErrorKind::AlreadyExists;
             let cause = (!collided).then_some(e.error);
-            let kept_at = held.map(|h| {
-                let aside = h.path.clone();
-                drop(h);
-                restore(&aside, &path)
-            });
+            let (kept_at, restored) = match held {
+                None => (None, false),
+                Some(h) => {
+                    let aside = h.path.clone();
+                    drop(h);
+                    let back = restore(&aside, &path);
+                    (Some(aside), back)
+                }
+            };
             if collided {
-                // Another file took the path: the record stops accepting this run's tuple for it, so a later run
-                // never takes that file for Pack's.
+                // Another file took the path: the record drops the path's whole entry (the tuple Pack moved away and
+                // this run's), so a later run never takes that file, even a copy of the old one, for Pack's.
                 let mut r = prov.clone();
-                forget(&mut r, &t.name, &t.new);
+                r.files.retain(|f| f.file != t.name);
                 write_record(
                     dirs,
                     run,
@@ -294,7 +325,7 @@ pub(super) fn publish(
                 )?;
             }
             return Err(match cause {
-                None => stopped(path, kept_at, &written),
+                None => stopped(path, kept_at, restored, &written),
                 Some(source) => failed(&path, kept_at, &written, source),
             });
         }
@@ -318,7 +349,7 @@ pub(super) fn publish(
             && match displace(&path, &aside) {
                 Ok(moved) => moved,
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    return Err(stopped(path, None, &written))
+                    return Err(stopped(path, None, false, &written))
                 }
                 Err(e) => return Err(failed(&path, None, &written, e)),
             };
@@ -346,10 +377,16 @@ pub(super) fn publish(
     Ok(removed)
 }
 
-fn stopped(path: PathBuf, kept_at: Option<PathBuf>, written: &[String]) -> PackError {
+fn stopped(
+    path: PathBuf,
+    kept_at: Option<PathBuf>,
+    restored: bool,
+    written: &[String],
+) -> PackError {
     PackError::PublishStopped {
         path,
         kept_at,
+        restored,
         written: written.to_vec(),
     }
 }
@@ -371,19 +408,12 @@ fn failed(
 /// The one way out after `path` was moved aside to `aside`: puts it back when nothing is at `path`, and names the
 /// moved-aside name, which is always kept. `cause` is an I/O error (else the file changed, is in use, or is a link).
 fn undo(aside: &Path, path: PathBuf, written: &[String], cause: Option<io::Error>) -> PackError {
-    let kept_at = Some(restore(aside, &path));
+    let restored = restore(aside, &path);
+    let kept_at = Some(aside.to_path_buf());
     match cause {
-        None => stopped(path, kept_at, written),
+        None => stopped(path, kept_at, restored, written),
         Some(source) => failed(&path, kept_at, written, source),
     }
-}
-
-/// `r` without the tuple `new` for `file`, and without `file` when nothing else is accepted for it.
-fn forget(r: &mut Record, file: &str, new: &Tuple) {
-    for f in r.files.iter_mut().filter(|f| f.file == file) {
-        f.accepted.retain(|t| t != new);
-    }
-    r.files.retain(|f| !f.accepted.is_empty());
 }
 
 /// Moves whatever entry is at `path` right now to `aside` in this run's fresh folder, never replacing a file there
@@ -430,11 +460,11 @@ fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Puts a moved-aside file back at `path` without replacing anything there: a hard link fails when `path` exists, and
 /// keeps the file's attributes, which `tempfile`'s persist would reset (and a dropped `TempPath` would delete the
-/// file). The moved-aside name is never removed afterwards (a reopen by name could meet another file); it is returned
-/// so the error names it.
-fn restore(aside: &Path, path: &Path) -> PathBuf {
-    let _ = std::fs::hard_link(aside, path);
-    aside.to_path_buf()
+/// file). The moved-aside name is never removed afterwards (a reopen by name could meet another file), so the error
+/// names it either way. Returns whether the link put the file back; it fails when `path` is taken, and can fail for
+/// other reasons (access, another program holding the file, a file system without hard links).
+fn restore(aside: &Path, path: &Path) -> bool {
+    std::fs::hard_link(aside, path).is_ok()
 }
 
 /// A moved-aside file Pack has checked, open so that no other program can open, rename or delete it until it is
@@ -597,7 +627,7 @@ fn write_record(
             match std::fs::read(path) {
                 Ok(b) if b == want => {}
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(fail(e)),
-                _ => return Err(stopped(path.to_path_buf(), None, written)),
+                _ => return Err(stopped(path.to_path_buf(), None, false, written)),
             }
             temp.persist(&to).map(|_| ())
         }
@@ -605,7 +635,7 @@ fn write_record(
     match result {
         Ok(()) => Ok(()),
         Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
-            Err(stopped(path.to_path_buf(), None, written))
+            Err(stopped(path.to_path_buf(), None, false, written))
         }
         Err(e) => Err(fail(e.error)),
     }
@@ -678,11 +708,39 @@ fn long_form(p: &Path) -> io::Result<PathBuf> {
     Ok(p.to_path_buf())
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn a_listing_that_breaks_off_keeps_the_marker() {
+        let names = |v: Vec<io::Result<&str>>| {
+            v.into_iter()
+                .map(|r| r.map(std::ffi::OsString::from))
+                .collect::<Vec<_>>()
+        };
+        // An entry that could not be read may be this run's staging.
+        assert!(
+            staging_left(
+                names(vec![Ok("notes.txt"), Err(io::Error::other("lost"))]),
+                "1-abc"
+            ),
+            "an entry that could not be read keeps the marker"
+        );
+        // Only the whole run id counts.
+        assert!(!staging_left(
+            names(vec![Ok(".sdc-pack-1-abc-1.x7Yq2z.tmp")]),
+            "1-abc"
+        ));
+        assert!(staging_left(
+            names(vec![Ok(".sdc-pack-1-abc.x7Yq2z.tmp")]),
+            "1-abc"
+        ));
+        assert!(!staging_left(names(vec![Ok("notes.txt")]), "1-abc"));
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn a_link_entry_is_kept_unread() {
         // A junction (no privilege needed, unlike a file symlink) is a reparse entry: kept, never hashed or deleted.
         let dir = tempfile::tempdir().unwrap();

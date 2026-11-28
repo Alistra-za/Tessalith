@@ -131,14 +131,15 @@ pub enum PackError {
     #[error("another Pack is writing to {}", .0.display())]
     Busy(PathBuf),
     /// Publishing had started: `written` were already replaced or removed. Pack did not replace `path`. When Pack had
-    /// moved the file at `path` aside, `kept_at` names that copy (inside `_sdc\displaced\`); Pack put it back at
-    /// `path` when nothing else was there, and keeps the moved-aside name either way.
+    /// moved the file at `path` aside, `kept_at` names that copy (inside `_sdc\displaced\`), which Pack keeps either
+    /// way, and `restored` says whether a hard link also put it back at `path`.
     #[error("{} changed while Pack was publishing, so Pack did not replace it.{} Already written: {written:?}. Pack again to finish",
             path.display(),
-            kept_at.as_ref().map(|k| format!(" The file Pack had moved from there is also kept at {} (put back where nothing else took its place).", k.display())).unwrap_or_default())]
+            kept_text(kept_at.as_deref(), *restored, path))]
     PublishStopped {
         path: PathBuf,
         kept_at: Option<PathBuf>,
+        restored: bool,
         written: Vec<String>,
     },
     /// An I/O error after publishing had started at `path`. `written` were already replaced or removed (`path` among
@@ -162,6 +163,23 @@ pub enum PackError {
     },
     #[error("cancelled")]
     Cancelled,
+}
+
+/// `PublishStopped`'s sentences on the moved-aside copy: where it is kept, and whether it is back at `path` (only
+/// when the hard link succeeded).
+fn kept_text(kept_at: Option<&Path>, restored: bool, path: &Path) -> String {
+    let Some(k) = kept_at else {
+        return String::new();
+    };
+    let back = if restored {
+        format!("Pack also put it back at {}.", path.display())
+    } else {
+        format!("It was not put back at {}.", path.display())
+    };
+    format!(
+        " The file Pack had moved from there is kept at {}. {back}",
+        k.display()
+    )
 }
 
 fn io_at(path: &Path) -> impl FnOnce(io::Error) -> PackError + '_ {
@@ -1081,7 +1099,7 @@ impl<W: Write> Write for HashWriter<W> {
 
 /// Deletes the staging of killed runs: for each marker `_sdc\run-<id>` (written by that run under the lock before it
 /// staged anything; only a name with Pack's id form holding exactly Pack's marker text counts), the files
-/// `_sdc\tmp\.sdc-pack-<id>-*.tmp`, then the marker. Other files in `_sdc` and `tmp\` stay. Empty run folders in
+/// `_sdc\tmp\.sdc-pack-<id>.*.tmp` whose id is that whole id, then the marker. Other files in `_sdc` and `tmp\` stay. Empty run folders in
 /// `displaced\` go; files in them are never touched.
 fn clear_interrupted(dirs: &Dirs) -> Result<(), PackError> {
     let entries = |dir: &Path| -> Result<Vec<std::fs::DirEntry>, PackError> {
@@ -1114,11 +1132,11 @@ fn clear_interrupted(dirs: &Dirs) -> Result<(), PackError> {
         if !pack_wrote {
             continue;
         }
-        let prefix = format!("{}{id}-", publish::TEMP_PREFIX);
         for t in &staged {
             let n = t.file_name();
-            let n = n.to_string_lossy();
-            if n.starts_with(&prefix) && n.ends_with(".tmp") && is_file(t) {
+            // The whole id must match: a marker for `1-abc` never claims `1-abc-1`'s staging.
+            let ours = n.to_str().and_then(publish::staged_run_id) == Some(id);
+            if ours && is_file(t) {
                 remove(&t.path())?;
             }
         }
