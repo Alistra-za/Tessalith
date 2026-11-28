@@ -1602,6 +1602,56 @@ fn a_copy_planted_after_the_move_drops_the_path_from_the_record() {
 }
 
 #[test]
+fn a_copy_planted_before_the_restore_drops_the_path_from_the_record() {
+    // The author's edit of A is in the file Pack moved aside (so the check fails and Pack puts it back), and the
+    // author's saved copy of A is planted at the free target first: the restore meets it.
+    let fx = Fx::new();
+    fx.twelve();
+    run(&fx.opts(CAP3)).unwrap();
+    let a = fx.read(T0);
+    fx.shrink();
+    let t = fx.dest.join(T0);
+    let act = {
+        let (dest, t, a) = (fx.dest.clone(), t.clone(), a.clone());
+        move || {
+            let d = displaced(&dest);
+            assert_eq!(d.len(), 1, "{d:?}");
+            std::fs::write(&d[0], b"edited by the author").unwrap();
+            std::fs::write(&t, &a).unwrap();
+        }
+    };
+    let k = match hooked(
+        &fx.opts(CAP3),
+        Fault::Pause(Step::AfterDisplaceTarget(0), Box::new(act)),
+    ) {
+        Err(PackError::PublishStopped {
+            path,
+            kept_at: Some(k),
+            ..
+        }) => {
+            assert_eq!(path, t);
+            k
+        }
+        other => panic!("want PublishStopped with kept_at, got {other:?}"),
+    };
+    assert!(
+        !record_files(&fx.record()).iter().any(|(f, _, _)| f == T0),
+        "{}",
+        fx.record()
+    );
+    match run(&fx.opts(CAP3)) {
+        Err(PackError::Foreign(p)) => assert_eq!(p, t),
+        other => panic!("want Foreign, got {other:?}"),
+    }
+    assert_eq!(fx.read(T0), a, "the planted copy");
+    assert_eq!(
+        std::fs::read(&k).unwrap(),
+        b"edited by the author",
+        "the moved-aside copy"
+    );
+}
+
+#[test]
 #[cfg(windows)]
 fn a_stop_says_whether_the_moved_file_went_back() {
     // The moved-aside copy is edited (its path stays free), another file takes its path, or another program holds it
@@ -1659,7 +1709,8 @@ fn a_stop_says_whether_the_moved_file_went_back() {
 
 #[test]
 fn staging_belongs_to_its_whole_run_id() {
-    // A valid marker for `1-abc`; staging of `1-abc-1`, which has no marker, and of `1-abc` itself.
+    // A valid marker for `1-abc`; staging of `1-abc-1`, which has no marker, and of `1-abc` itself; beside them, names
+    // under `1-abc` that Pack never makes (a 6-character alphanumeric random part, nothing else).
     let fx = Fx::new();
     fx.add(r"textures\a\b.dds", &noise(1000, 1));
     let sdc = fx.sdc();
@@ -1670,12 +1721,30 @@ fn staging_belongs_to_its_whole_run_id() {
     let own = tmp.join(".sdc-pack-1-abc.x7Yq2z.tmp");
     std::fs::write(&other, b"run 1-abc-1").unwrap();
     std::fs::write(&own, b"run 1-abc").unwrap();
+    let foreign = [
+        ".sdc-pack-1-abc.x7Yq2z.backup.tmp",
+        ".sdc-pack-1-abc.x7Yq2.tmp",
+        ".sdc-pack-1-abc.x7Yq2z9.tmp",
+        ".sdc-pack-1-abc.x7Yq2-.tmp",
+    ]
+    .map(|n| tmp.join(n));
+    for p in &foreign {
+        std::fs::write(p, b"author's").unwrap();
+    }
     run(&fx.opts(CAP3)).unwrap();
     assert_eq!(
         std::fs::read(&other).unwrap(),
         b"run 1-abc-1",
         "staging of a run with no marker stays"
     );
+    for p in &foreign {
+        assert_eq!(
+            std::fs::read(p).ok().as_deref(),
+            Some(&b"author's"[..]),
+            "a name Pack never makes stays: {}",
+            p.display()
+        );
+    }
     assert!(!own.exists(), "the marked run's staging goes");
     assert!(!sdc.join("run-1-abc").exists(), "and then its marker");
 }

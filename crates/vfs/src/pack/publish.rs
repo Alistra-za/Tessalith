@@ -23,8 +23,11 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use tempfile::TempPath;
 
-/// Every temp file Pack makes is `_sdc\tmp\.sdc-pack-<run id>.*.tmp` (see `staged_run_id`).
+/// Every temp file Pack makes is `_sdc\tmp\.sdc-pack-<run id>.<random>.tmp` (see `staged_run_id`).
 pub(super) const TEMP_PREFIX: &str = ".sdc-pack-";
+
+/// The length of the random part of a staged name, set on tempfile's builder (its letters and digits).
+const RAND_LEN: usize = 6;
 
 pub(super) struct Dirs {
     pub dest: PathBuf,
@@ -161,14 +164,17 @@ fn staging_left(
     })
 }
 
-/// The run id in a staged file name `.sdc-pack-<id>.<rest>.tmp`, when it has that form and the id has Pack's form.
-/// The id form has no `.`, so the first `.` after the prefix ends the id: `1-abc` never claims `1-abc-1`'s staging.
+/// The run id in a staged file name, when the whole name is one Pack makes: `.sdc-pack-<id>.<random>.tmp`, the id in
+/// Pack's form and the random part `RAND_LEN` ASCII letters and digits (tempfile's alphabet), nothing else. The id
+/// form has no `.`, so the first `.` after the prefix ends the id: `1-abc` never claims `1-abc-1`'s staging, and an
+/// author's `.sdc-pack-1-abc.x7Yq2z.backup.tmp` is not staging.
 pub(super) fn staged_run_id(name: &str) -> Option<&str> {
-    let (id, _) = name
+    let (id, random) = name
         .strip_prefix(TEMP_PREFIX)?
         .strip_suffix(".tmp")?
         .split_once('.')?;
-    is_run_id(id).then_some(id)
+    let random_ok = random.len() == RAND_LEN && random.bytes().all(|b| b.is_ascii_alphanumeric());
+    (is_run_id(id) && random_ok).then_some(id)
 }
 
 /// A file this run writes: its staged copy, its new tuple, and the recorded tuple its file on disk matched at the final
@@ -256,6 +262,13 @@ pub(super) fn publish(
         &written,
     )?;
     hooks.at(Step::A, &dirs.sdc);
+    let w = Withdraw {
+        dirs,
+        run,
+        record: &record.path,
+        prov: &prov,
+        provisional: &provisional,
+    };
 
     let finals: Vec<FileEntry> = targets
         .iter()
@@ -282,9 +295,11 @@ pub(super) fn publish(
                         match check_held(&aside, std::slice::from_ref(m)) {
                             Ok(Check::Match(h)) => Some(h),
                             Ok(Check::Mismatch | Check::InUse | Check::NotAFile) => {
-                                return Err(undo(&aside, path, &written, None))
+                                return Err(undo(&aside, path, &t.name, &written, None, &w))
                             }
-                            Err(e) => return Err(undo(&aside, path, &written, Some(e))),
+                            Err(e) => {
+                                return Err(undo(&aside, path, &t.name, &written, Some(e), &w))
+                            }
                         }
                     }
                     // Something is at the move's destination: nothing was moved.
@@ -301,28 +316,18 @@ pub(super) fn publish(
         if let Err(e) = t.temp.persist_noclobber(&to) {
             let collided = e.error.kind() == io::ErrorKind::AlreadyExists;
             let cause = (!collided).then_some(e.error);
-            let (kept_at, restored) = match held {
-                None => (None, false),
+            let (kept_at, back) = match held {
+                None => (None, None),
                 Some(h) => {
                     let aside = h.path.clone();
                     drop(h);
                     let back = restore(&aside, &path);
-                    (Some(aside), back)
+                    (Some(aside), Some(back))
                 }
             };
-            if collided {
-                // Another file took the path: the record drops the path's whole entry (the tuple Pack moved away and
-                // this run's), so a later run never takes that file, even a copy of the old one, for Pack's.
-                let mut r = prov.clone();
-                r.files.retain(|f| f.file != t.name);
-                write_record(
-                    dirs,
-                    run,
-                    &record.path,
-                    &r.to_bytes(),
-                    Some(&provisional),
-                    &written,
-                )?;
+            let restored = matches!(back, Some(Ok(())));
+            if collided || back.as_ref().is_some_and(is_taken) {
+                w.entry(&t.name, &written)?;
             }
             return Err(match cause {
                 None => stopped(path, kept_at, restored, &written),
@@ -359,11 +364,11 @@ pub(super) fn publish(
             match check_held(&aside, &s.keep) {
                 Ok(Check::Match(h)) => h
                     .delete()
-                    .map_err(|e| undo(&aside, path.clone(), &written, Some(e)))?,
+                    .map_err(|e| undo(&aside, path.clone(), &s.name, &written, Some(e), &w))?,
                 Ok(Check::Mismatch | Check::InUse | Check::NotAFile) => {
-                    return Err(undo(&aside, path, &written, None))
+                    return Err(undo(&aside, path, &s.name, &written, None, &w))
                 }
-                Err(e) => return Err(undo(&aside, path, &written, Some(e))),
+                Err(e) => return Err(undo(&aside, path, &s.name, &written, Some(e), &w)),
             }
             removed.push(s.name.clone());
             written.push(s.name.clone());
@@ -405,14 +410,60 @@ fn failed(
     }
 }
 
-/// The one way out after `path` was moved aside to `aside`: puts it back when nothing is at `path`, and names the
-/// moved-aside name, which is always kept. `cause` is an I/O error (else the file changed, is in use, or is a link).
-fn undo(aside: &Path, path: PathBuf, written: &[String], cause: Option<io::Error>) -> PackError {
-    let restored = restore(aside, &path);
+/// The one way out after `path` (the file `name`) was moved aside to `aside`: puts it back when nothing is at `path`,
+/// and names the moved-aside name, which is always kept. When another file took `path` meanwhile, the record first
+/// drops `name`'s entry. `cause` is an I/O error (else the file changed, is in use, or is a link).
+fn undo(
+    aside: &Path,
+    path: PathBuf,
+    name: &str,
+    written: &[String],
+    cause: Option<io::Error>,
+    w: &Withdraw,
+) -> PackError {
+    let back = restore(aside, &path);
+    if is_taken(&back) {
+        if let Err(e) = w.entry(name, written) {
+            return e;
+        }
+    }
     let kept_at = Some(aside.to_path_buf());
     match cause {
-        None => stopped(path, kept_at, restored, written),
+        None => stopped(path, kept_at, back.is_ok(), written),
         Some(source) => failed(&path, kept_at, written, source),
+    }
+}
+
+/// Whether a restore failed because another file is at the path.
+fn is_taken(back: &io::Result<()>) -> bool {
+    back.as_ref()
+        .is_err_and(|e| e.kind() == io::ErrorKind::AlreadyExists)
+}
+
+/// What withdrawing a path's ownership needs: the provisional record this run wrote, and where.
+struct Withdraw<'a> {
+    dirs: &'a Dirs,
+    run: &'a Run,
+    record: &'a Path,
+    prov: &'a Record,
+    provisional: &'a [u8],
+}
+
+impl Withdraw<'_> {
+    /// Another file took `name`'s path (an install or a restore met it): the record drops the path's whole entry (the
+    /// tuple Pack moved away and this run's), so a later run never takes that file, even a copy of the old one, for
+    /// Pack's. A failed write is returned instead of the stop.
+    fn entry(&self, name: &str, written: &[String]) -> Result<(), PackError> {
+        let mut r = self.prov.clone();
+        r.files.retain(|f| f.file != name);
+        write_record(
+            self.dirs,
+            self.run,
+            self.record,
+            &r.to_bytes(),
+            Some(self.provisional),
+            written,
+        )
     }
 }
 
@@ -461,10 +512,10 @@ fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
 /// Puts a moved-aside file back at `path` without replacing anything there: a hard link fails when `path` exists, and
 /// keeps the file's attributes, which `tempfile`'s persist would reset (and a dropped `TempPath` would delete the
 /// file). The moved-aside name is never removed afterwards (a reopen by name could meet another file), so the error
-/// names it either way. Returns whether the link put the file back; it fails when `path` is taken, and can fail for
-/// other reasons (access, another program holding the file, a file system without hard links).
-fn restore(aside: &Path, path: &Path) -> bool {
-    std::fs::hard_link(aside, path).is_ok()
+/// names it either way. The link's result is returned as it is: `AlreadyExists` when another file took `path`, other
+/// errors for other reasons (access, another program holding the file, a file system without hard links).
+fn restore(aside: &Path, path: &Path) -> io::Result<()> {
+    std::fs::hard_link(aside, path)
 }
 
 /// A moved-aside file Pack has checked, open so that no other program can open, rename or delete it until it is
@@ -596,7 +647,7 @@ fn is_sharing_violation(_: &io::Error) -> bool {
 pub(super) fn new_temp(tmp: &Path, prefix: &str) -> io::Result<tempfile::NamedTempFile> {
     let dir = temp_dir_form(tmp, prefix)?;
     let mut builder = tempfile::Builder::new();
-    builder.prefix(prefix).suffix(".tmp");
+    builder.prefix(prefix).suffix(".tmp").rand_bytes(RAND_LEN);
     #[cfg(unix)]
     builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
     builder.tempfile_in(dir)
@@ -656,10 +707,10 @@ fn os_len(p: &Path) -> io::Result<usize> {
 }
 
 /// The form of the staging folder to create a temp file in: long when the folder or the temp files in it (a
-/// separator, `prefix`, tempfile's 6 random characters and `.tmp`) reach the Win32 limits.
+/// separator, `prefix`, the `RAND_LEN` random characters and `.tmp`) reach the Win32 limits.
 fn temp_dir_form(dir: &Path, prefix: &str) -> io::Result<PathBuf> {
     let n = os_len(dir)?;
-    let temp_name = 1 + prefix.len() + 6 + ".tmp".len();
+    let temp_name = 1 + prefix.len() + RAND_LEN + ".tmp".len();
     if n >= DIR_LIMIT || n + temp_name >= FILE_LIMIT {
         long_form(dir)
     } else {
@@ -737,6 +788,27 @@ mod tests {
             "1-abc"
         ));
         assert!(!staging_left(names(vec![Ok("notes.txt")]), "1-abc"));
+    }
+
+    #[test]
+    fn only_names_pack_makes_are_staging() {
+        assert_eq!(staged_run_id(".sdc-pack-1-abc.x7Yq2z.tmp"), Some("1-abc"));
+        assert_eq!(
+            staged_run_id(".sdc-pack-1-abc-2.ABC019.tmp"),
+            Some("1-abc-2")
+        );
+        for n in [
+            ".sdc-pack-1-abc.x7Yq2z.backup.tmp",
+            ".sdc-pack-1-abc.x7Yq2.tmp",
+            ".sdc-pack-1-abc.x7Yq2z9.tmp",
+            ".sdc-pack-1-abc.x7Yq2-.tmp",
+            ".sdc-pack-1-abc.x7Yq2\u{e9}.tmp",
+            ".sdc-pack-1-abc..tmp",
+            ".sdc-pack-1-abc.x7Yq2z.TMP",
+            ".sdc-pack-1-ABC.x7Yq2z.tmp",
+        ] {
+            assert_eq!(staged_run_id(n), None, "{n}");
+        }
     }
 
     #[test]
