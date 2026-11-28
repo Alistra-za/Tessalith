@@ -1,6 +1,6 @@
 // Test-only metrics for the mip quality harness (Note LX1). Cost: `lanczos8_level` makes about 16 * scale
 // horizontal taps per destination position (duplicate indices merged), then a vertical pass, and runs once per
-// texture and edge mode (wrap, clamp). `overshoot_share` is one separable resample of mip 0, `tile_error` reads
+// scored colour level and edge mode (wrap, clamp), from the baseline's mip 0 (the harness shares the results across configurations). `overshoot_share` is one separable resample of mip 0, `tile_error` reads
 // the level and the matching mip-0 region, and the other metrics are one pass over a level (or over mip 0 for the
 // bounds and the reference mask), once per level.
 use crate::config::*;

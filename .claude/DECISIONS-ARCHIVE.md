@@ -520,6 +520,12 @@ ARCHIVED (wording before the edit; superseded in part by Note LU, 2026-11-25)
 ARCHIVED (wording before the edit; superseded in part by Note LU, 2026-11-25)
 - Encoders: F, O, S, T, BZ, CB, CP, FE, FF, FJ, FM, FQ, FZ, HW, HX, HY, HZ, JB, JC, JT, JZ, LI, LN, LO, LT, LR
 
+ARCHIVED (wording before the edit; superseded in part by Note LX, 2026-11-27)
+- Mips and resize: E, R, S, W, X, Y, CL, FM, HR, JS, LA
+
+ARCHIVED (wording before the edit; superseded in part by Note LX, 2026-11-27)
+- Presets and config: G, N, S, T, X, AE, AL, AM, AP, AS, AV, AZ, BC, BJ, BO, BQ, BR, BV, CN, CV, FB, FL, FM, FQ, FX, FY, GU, HB, GV, GW, IA, IB, HY, JG, JT, JR, JS, JY, LA, LM, LI, LS, LR
+
 ## Digest
 
 ARCHIVED (wording before the edit; superseded in part by Note JW6, 2026-11-20)
@@ -970,6 +976,18 @@ ARCHIVED (wording before the edit; superseded in part by Note LR8 and Note LR15,
 ARCHIVED (wording before the edit; superseded in part by Note LU5, 2026-11-26)
 - An engine change that alters a type's bytes or verdict moves that type's arm in `encode_version` (Note DM), except the AVX-512 path (HZ2), the `max` search (LI5) and bc7e patch 0005, which the BC7-only tag `bc7e_fixes` records (LR4); the byte-identity pins in `encode_versions/identity.json` are strict, with the AVX-512 path the one exception there. [DM1, DM4, FM1, HZ2, LI5, LR4]
 
+ARCHIVED (wording before the edit; superseded in part by Note LX, 2026-11-27)
+- `mips.edge` = `wrap` (default) or `clamp`; only the polyphase kernels read it. [S-mips-5]
+
+ARCHIVED (wording before the edit; superseded in part by Note LX, 2026-11-27)
+- A hair diffuse's default layer sets `alpha.policy = cutout`, so a user's `mips.filter = kaiser` or `mitchell` on it is `CFG-INVALID` at sub-type or file scope and falls back to box with `CFG-FILTER-IGNORED` when unscoped. [S-mips-0, S-mips-2, S-mips-13]
+
+ARCHIVED (wording before the edit; superseded in part by Note LX, 2026-11-27)
+- Kaiser is fixed at width 3, α 4, stretch 1; Mitchell is B = C = 1/3, radius 2; tent radius 1. [S-mips-4]
+
+ARCHIVED (wording before the edit; superseded in part by Note LX, 2026-11-27)
+- Coverage preservation passes exactly `k = round(p·n)` texels on every level ≥ 1 (level 0 too after a resize, Note HR6): those above the k-th largest alpha plus enough ties, split in a deterministic hierarchical Bayer order (no RNG; owner asked for the dither). `k = 0`, or a level with no positive alpha, keeps the box alpha; zero alpha is never raised. Remapped texels sit at least 2 codes clear of the threshold, saturating at the range ends (`alpha.threshold` 1–254). [R13]
+
 ## Note GQ — NIF trace-debug fixes (NIF team, 2026-11-04)
 
 ARCHIVED (superseded by Note GT, 2026-11-06)
@@ -1192,6 +1210,9 @@ ARCHIVED (wording before the edit; superseded in part by Note JY, 2026-11-20)
 - **HR2 The GUI records a mesh `remove` (owner).** `record_auto_decisions` writes every mesh-alpha verdict, `remove` included, as `alpha.policy` in `sdc.toml`, a mesh `remove` on a `complex_grass` file too (`tests/complex_grass.rs`) (amends FC1; closes OPEN [FC]); the threshold is still written only when the mesh set it, and an Undo stays undone. With HR1 the CLI plans the same format from the text. Test `auto_accept::a_mesh_remove_is_recorded_and_stays_undone`.
 
 ## Note HW — Tessalith 3.0: version 3.0.0 and one licence (owner, 2026-11-11)
+
+ARCHIVED (wording before the edit; superseded in part by Note LX8, 2026-11-27)
+- **HW1 The workspace version is 3.0.0.** The 2.1 work never shipped on its own, so it ships in 3.0 (Note DM8: MAJOR, because v3 removes features). The `encode_version` arms that read `ENGINE_VERSION` (the 2.1.0 and HR6 arms) now name 3.0.0, so a 2.0.0 record of those types is of an older encode version: re-encoded with `--ev`, kept and counted without it (Note JA). `RELEASED_ENGINE_VERSION` stays 2.0.0 until the release commit sets it.
 
 ARCHIVED (wording before the edit; narrowed by Note JA, 2026-11-14)
 - **HW1 The workspace version is 3.0.0.** The 2.1 work never shipped on its own, so it ships in 3.0 (Note DM8: MAJOR, because v3 removes features). The `encode_version` arms that read `ENGINE_VERSION` (the 2.1.0 and HR6 arms) now name 3.0.0, so their types re-encode once against a 2.0.0 record, as before. `RELEASED_ENGINE_VERSION` stays 2.0.0 until the release commit sets it.

@@ -668,7 +668,7 @@ pub struct ChannelSpec {
 pub struct MipSpec {
     pub levels: MipLevels,
     pub filter: MipFilter,
-    /// Edge handling of the mip filter taps: read only by tent, Mitchell and Kaiser (spec §3.2).
+    /// Edge handling of the mip filter taps: read by tent, Mitchell and Kaiser, and by the tent that ranks the coverage fit (`coverage_rank = tent`, even under box RGB).
     #[serde(default, skip_serializing_if = "MipEdge::is_wrap")]
     pub edge: MipEdge,
     /// Clamp Mitchell and Kaiser levels and resizes to each texel's source footprint (min to max per channel).

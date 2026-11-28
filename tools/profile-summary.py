@@ -1303,6 +1303,7 @@ def read_report(path):
     if not rest.strip():
         raise ValueError("%s has no JSON after its header line" % path)
     report = json.loads(rest)
+    # shortcut: a report from elsewhere can still count one DDS twice under path aliases ("A.dds" and "./a.dds"); phase 2 normalises keys like the engine.
     # A repeated output key is one texture counted twice: the later row is dropped into `skipped`, with its reason, so
     # two copies of one row cannot make n = 2 (the scorer drops them too; a report from elsewhere may not).
     seen, kept = set(), []
@@ -1437,6 +1438,7 @@ def evaluate_guards(report, guards, run_type=None, expected=None):
     `run_type` ("colour" or "cutout") and `expected` (the run's configuration names, the baseline among them) make the
     rule's completeness part of the verdict: an expected candidate (every configuration but the baseline) that no
     guard names, and a colour run with no part B comparison, get insufficient verdicts, never a pass."""
+    # shortcut: called without run_type and expected, an incomplete guard or config list gives no insufficient verdict; phase 2 makes both required.
     if run_type not in (None, "colour", "cutout"):
         raise ValueError("run type %s is not colour or cutout" % run_type)
     if (run_type is None) != (expected is None):
