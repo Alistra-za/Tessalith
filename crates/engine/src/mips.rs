@@ -52,7 +52,7 @@ fn pair_footprint(d: u32, src: u32) -> std::ops::Range<u32> {
 
 /// One box step. Even and size-1 axes take the 2x2 pair path; any axis with an odd size > 1 uses
 /// [`downsample_area`]. Power-of-two images only ever run the pair path.
-fn downsample(prev: &Rgba32F, weighted: bool) -> Rgba32F {
+pub(crate) fn downsample(prev: &Rgba32F, weighted: bool) -> Rgba32F {
     let odd = |n: u32| n > 1 && n % 2 == 1;
     if odd(prev.width) || odd(prev.height) {
         return downsample_area(prev, weighted);
@@ -402,7 +402,7 @@ pub(crate) fn clamp_to_footprint(px: &mut [f32; 4], lo: &[f32; 4], hi: &[f32; 4]
 
 /// Turn an accumulation level (>= 1) into its stored form: roughness √, then the domain's
 /// vector renormalisation or clamp. `SignedRg` (`_flow`) is deliberately left alone.
-fn finalize(acc: &Rgba32F, work: &Work) -> Rgba32F {
+pub(crate) fn finalize(acc: &Rgba32F, work: &Work) -> Rgba32F {
     let mut img = acc.clone();
     for px in &mut img.px {
         if work.roughness_r_squared {

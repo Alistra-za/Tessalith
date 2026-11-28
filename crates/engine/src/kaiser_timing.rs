@@ -1,0 +1,936 @@
+//! Test-only measurement tools of the faster-Kaiser plan (Task 1). [`diff_trees`] compares two DDS output trees on
+//! decoded values; two `#[ignore]` runners are called by name from the release lib test exe by the plan's run-root
+//! scripts: `dds_tree_diff` writes [`diff_trees`] as JSON, and `kaiser_mip_step_breakdown` times the parts of the
+//! Kaiser mip step. The JSON field names and the harness's `pool` and `t1_sum` lines are fixed by those scripts
+//! (`check-criteria.py`, `time-block.ps1`); do not rename them.
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// Differences between two decoded files, or summed over a tree.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Counts {
+    /// RGB values (one per channel and texel) that differ at levels 1 and above.
+    rgb_changed_l1: u64,
+    /// RGB values (three per texel) at levels 1 and above.
+    rgb_values_l1: u64,
+    /// The largest decoded code difference in R, G and B, over every level.
+    max_code_diff: [u8; 3],
+    /// Alpha values that differ, over every level.
+    alpha_changed: u64,
+    /// RGBA values (one per channel and texel) that differ at level 0.
+    level0_changed: u64,
+    /// BC7 16-byte blocks that differ, one count per level; 0 at every level of any other format.
+    bc7_blocks_changed: Vec<u64>,
+}
+
+/// One file present in both trees.
+#[derive(Debug, Serialize)]
+pub(crate) struct FileDiff {
+    #[serde(flatten)]
+    counts: Counts,
+    /// `[[width, height] base, [width, height] candidate]`.
+    dims: [[u32; 2]; 2],
+    /// `[base, candidate]` header mip counts.
+    mips: [u32; 2],
+}
+
+/// Two trees compared. `contract` is "PASS" only when every DDS file has a partner with the same dimensions, mip
+/// count and format, every level decodes to RGBA8, and the trees hold at least one DDS file.
+#[derive(Debug, Serialize)]
+pub(crate) struct TreeDiff {
+    base: String,
+    cand: String,
+    contract: &'static str,
+    reasons: Vec<String>,
+    /// Canonical keys found in one tree only.
+    one_side_only: Vec<String>,
+    decode_errors: Vec<String>,
+    total: Counts,
+    /// Keyed by the canonical key (`manifest::output_key`: `/` separators, lower case).
+    files: BTreeMap<String, FileDiff>,
+}
+
+impl Counts {
+    fn add(&mut self, o: &Counts) {
+        self.rgb_changed_l1 += o.rgb_changed_l1;
+        self.rgb_values_l1 += o.rgb_values_l1;
+        for (m, v) in self.max_code_diff.iter_mut().zip(o.max_code_diff) {
+            *m = (*m).max(v);
+        }
+        self.alpha_changed += o.alpha_changed;
+        self.level0_changed += o.level0_changed;
+        if self.bc7_blocks_changed.len() < o.bc7_blocks_changed.len() {
+            self.bc7_blocks_changed
+                .resize(o.bc7_blocks_changed.len(), 0);
+        }
+        for (t, v) in self
+            .bc7_blocks_changed
+            .iter_mut()
+            .zip(&o.bc7_blocks_changed)
+        {
+            *t += v;
+        }
+    }
+}
+
+/// Every `.dds` file under `root` (any depth, extension in any case), by canonical key. Two files with one key are
+/// a reason.
+fn dds_files(root: &Path, side: &str, reasons: &mut Vec<String>) -> BTreeMap<String, PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+        for e in std::fs::read_dir(dir)? {
+            let e = e?;
+            let p = e.path();
+            if e.file_type()?.is_dir() {
+                walk(&p, out)?;
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dds")) {
+                out.push(p);
+            }
+        }
+        Ok(())
+    }
+    let mut found = Vec::new();
+    if let Err(e) = walk(root, &mut found) {
+        reasons.push(format!("{side}: cannot read {}: {e}", root.display()));
+    }
+    let mut keys = BTreeMap::new();
+    for p in found {
+        let key = crate::manifest::output_key(root, &p);
+        if let Some(prev) = keys.insert(key.clone(), p) {
+            reasons.push(format!("{side}: duplicate key {key} ({})", prev.display()));
+        }
+    }
+    keys
+}
+
+/// One side's file: the parsed DDS, or the reason it cannot be read.
+fn read(path: &Path) -> Result<crate::dds::DdsFile, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    crate::dds::read_dds(&bytes).map_err(|e| e.to_string())
+}
+
+/// Compares two files of equal dimensions, mip count and format, level by level on decoded RGBA8.
+fn diff_levels(a: &crate::dds::DdsFile, b: &crate::dds::DdsFile) -> Result<Counts, String> {
+    use crate::decode::{decode_level, Decoded};
+    let bc7 = matches!(a.format, crate::dds::DdsPixelFormat::Bc7 { .. });
+    let mut c = Counts::default();
+    if a.levels.len() != a.mip_count as usize || b.levels.len() != b.mip_count as usize {
+        return Err(format!(
+            "{} and {} levels for header mip counts {} and {}",
+            a.levels.len(),
+            b.levels.len(),
+            a.mip_count,
+            b.mip_count
+        ));
+    }
+    for (i, ((w, h, ra), (_, _, rb))) in a.levels.iter().zip(&b.levels).enumerate() {
+        let (da, db) = (&a.data[ra.clone()], &b.data[rb.clone()]);
+        let decode = |d: &[u8]| match decode_level(a.format, *w, *h, d) {
+            Ok(Decoded::Ldr(px)) => Ok(px),
+            Ok(Decoded::Hdr(_)) => Err(format!("level {i}: HDR, not compared")),
+            Err(e) => Err(format!("level {i}: {e}")),
+        };
+        let (pa, pb) = (decode(da)?, decode(db)?);
+        if pa.len() != pb.len() {
+            return Err(format!("level {i}: {} and {} texels", pa.len(), pb.len()));
+        }
+        if i >= 1 {
+            c.rgb_values_l1 += 3 * pa.len() as u64;
+        }
+        for (x, y) in pa.iter().zip(&pb) {
+            for ch in 0..3 {
+                if x[ch] != y[ch] {
+                    if i >= 1 {
+                        c.rgb_changed_l1 += 1;
+                    }
+                    c.max_code_diff[ch] = c.max_code_diff[ch].max(x[ch].abs_diff(y[ch]));
+                }
+            }
+            if x[3] != y[3] {
+                c.alpha_changed += 1;
+            }
+            if i == 0 {
+                c.level0_changed += (0..4).filter(|&ch| x[ch] != y[ch]).count() as u64;
+            }
+        }
+        let blocks = if bc7 {
+            da.chunks(16)
+                .zip(db.chunks(16))
+                .filter(|(x, y)| x != y)
+                .count() as u64
+        } else {
+            0
+        };
+        c.bc7_blocks_changed.push(blocks);
+    }
+    Ok(c)
+}
+
+/// Compares every DDS file of `base` with its partner in `cand` on decoded values (`decode::decode_level`, RGBA8;
+/// sRGB tags not applied). Files pair by canonical key. Fail closed: a file on one side only, a dimension, mip count
+/// or format that differs, a file or level that does not decode to RGBA8, a duplicate key, or two trees without any
+/// DDS file make the contract FAIL with the reason; such a pair is not counted as equal.
+pub(crate) fn diff_trees(base: &Path, cand: &Path) -> TreeDiff {
+    let mut reasons = Vec::new();
+    let a = dds_files(base, "base", &mut reasons);
+    let b = dds_files(cand, "cand", &mut reasons);
+    if a.is_empty() && b.is_empty() {
+        reasons.push("no DDS files in either tree".to_owned());
+    }
+    let mut one_side_only = Vec::new();
+    for (key, side) in a
+        .keys()
+        .filter(|k| !b.contains_key(*k))
+        .map(|k| (k, "base"))
+        .chain(
+            b.keys()
+                .filter(|k| !a.contains_key(*k))
+                .map(|k| (k, "cand")),
+        )
+    {
+        reasons.push(format!("one side only: {key} ({side})"));
+        one_side_only.push(key.clone());
+    }
+    let (mut decode_errors, mut total, mut files) =
+        (Vec::new(), Counts::default(), BTreeMap::new());
+    for (key, pa) in &a {
+        let Some(pb) = b.get(key) else { continue };
+        let (fa, fb) = match (read(pa), read(pb)) {
+            (Ok(fa), Ok(fb)) => (fa, fb),
+            (ra, rb) => {
+                for (side, r) in [("base", ra.err()), ("cand", rb.err())] {
+                    if let Some(e) = r {
+                        decode_errors.push(format!("{key} ({side}): {e}"));
+                    }
+                }
+                reasons.push(format!("does not parse: {key}"));
+                continue;
+            }
+        };
+        let dims = [[fa.width, fa.height], [fb.width, fb.height]];
+        let mips = [fa.mip_count, fb.mip_count];
+        let mut counts = Counts::default();
+        if dims[0] != dims[1] {
+            reasons.push(format!(
+                "dims differ: {key} {:?} and {:?}",
+                dims[0], dims[1]
+            ));
+        } else if mips[0] != mips[1] {
+            reasons.push(format!("mips differ: {key} {} and {}", mips[0], mips[1]));
+        } else if fa.format != fb.format {
+            reasons.push(format!(
+                "formats differ: {key} {:?} and {:?}",
+                fa.format, fb.format
+            ));
+        } else {
+            match diff_levels(&fa, &fb) {
+                Ok(c) => counts = c,
+                Err(e) => {
+                    decode_errors.push(format!("{key}: {e}"));
+                    reasons.push(format!("not compared: {key}"));
+                }
+            }
+        }
+        total.add(&counts);
+        files.insert(key.clone(), FileDiff { counts, dims, mips });
+    }
+    TreeDiff {
+        base: base.display().to_string(),
+        cand: cand.display().to_string(),
+        contract: if reasons.is_empty() { "PASS" } else { "FAIL" },
+        reasons,
+        one_side_only,
+        decode_errors,
+        total,
+        files,
+    }
+}
+
+/// The paths in `names`, or `None` when any is unset or empty.
+fn env_paths<const N: usize>(names: [&str; N]) -> Option<[PathBuf; N]> {
+    let mut out: [PathBuf; N] = std::array::from_fn(|_| PathBuf::new());
+    for (o, n) in out.iter_mut().zip(names) {
+        *o = std::env::var_os(n).filter(|v| !v.is_empty())?.into();
+    }
+    Some(out)
+}
+
+/// A new file at `path`; never replaces one.
+fn create_new(path: &Path) -> std::fs::File {
+    std::fs::File::create_new(path)
+        .unwrap_or_else(|e| panic!("{}: {e} (the output must be a new file)", path.display()))
+}
+
+/// Writes [`diff_trees`] of `SDC_KAISER_DIFF_BASE` against `SDC_KAISER_DIFF_CAND` to the new file
+/// `SDC_KAISER_DIFF_OUT` as JSON, then fails when the contract is FAIL.
+#[test]
+#[ignore = "needs SDC_KAISER_DIFF_BASE, SDC_KAISER_DIFF_CAND and SDC_KAISER_DIFF_OUT"]
+fn dds_tree_diff() {
+    use std::io::Write;
+    let names = [
+        "SDC_KAISER_DIFF_BASE",
+        "SDC_KAISER_DIFF_CAND",
+        "SDC_KAISER_DIFF_OUT",
+    ];
+    let Some([base, cand, out]) = env_paths(names) else {
+        eprintln!(
+            "skipped: set SDC_KAISER_DIFF_BASE, SDC_KAISER_DIFF_CAND and SDC_KAISER_DIFF_OUT"
+        );
+        return;
+    };
+    let mut file = create_new(&out);
+    let diff = diff_trees(&base, &cand);
+    serde_json::to_writer_pretty(&mut file, &diff).unwrap();
+    file.write_all(b"\n").unwrap();
+    file.sync_all().unwrap();
+    assert_eq!(diff.contract, "PASS", "{:?}", diff.reasons);
+}
+
+mod breakdown {
+    //! `kaiser_mip_step_breakdown`: per texture and level, the median of 5 timings of each part of the Kaiser mip
+    //! step, in a 1-thread pool (the CPU cost a full batch pays) and on the global pool (the wall).
+    use super::create_new;
+    use crate::config::{MipFilter, Profile, DEFAULT_KAISER_WIDTH};
+    use crate::filter::pass_marks::{self, Part};
+    use crate::image::Rgba32F;
+    use crate::mips::{
+        build_chain_for_output, clamp_rgb, downsample, effective_filter, finalize,
+        footprint_bounds, level_count, resample_direct, resolve_edges, weighted_rgb,
+    };
+    use crate::ops::{Domain, Work};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fmt::Write as _;
+    use std::hint::black_box;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    const FOUR: [Part; 4] = [Part::TapsX, Part::TapsY, Part::Horizontal, Part::Vertical];
+    /// The pool names `time-block.ps1` reads.
+    const POOLS: [&str; 2] = ["1thread", "global"];
+    /// The whole-chain configurations of measure (g); `chain_kaiser` is Kaiser width 3, T1's measure.
+    const CHAINS: [&str; 4] = [
+        "chain_box",
+        "chain_kaiser",
+        "chain_kaiser_ar",
+        "chain_kaiser_w6",
+    ];
+
+    fn part_name(p: Part) -> &'static str {
+        match p {
+            Part::TapsX => "taps_x",
+            Part::TapsY => "taps_y",
+            Part::Horizontal => "horizontal",
+            Part::Vertical => "vertical",
+        }
+    }
+
+    struct Row {
+        texture: String,
+        level: Option<usize>,
+        part: &'static str,
+        pool: &'static str,
+        ns: u128,
+    }
+
+    fn median5(mut f: impl FnMut() -> Duration) -> Duration {
+        let mut v = [Duration::ZERO; 5];
+        for d in &mut v {
+            *d = f();
+        }
+        v.sort_unstable();
+        v[2]
+    }
+
+    /// `f` in the 1-thread pool, or on a worker of the global pool (as a batch runs a chain), with its thread count.
+    fn on_pool<T: Send>(
+        pool: Option<&rayon::ThreadPool>,
+        f: impl FnOnce() -> T + Send,
+    ) -> (T, usize) {
+        let g = || (f(), rayon::current_num_threads());
+        match pool {
+            Some(p) => p.install(g),
+            None => rayon::scope(|_| g()),
+        }
+    }
+
+    fn with(p: &Profile, filter: MipFilter, width: u8, anti_ringing: bool) -> Profile {
+        let mut q = p.clone();
+        q.mips.filter = filter;
+        q.mips.kaiser_width = width;
+        q.mips.anti_ringing = anti_ringing;
+        q
+    }
+
+    /// Measure (g): the whole `build_chain_for_output` of each configuration in `chains`, without recording.
+    fn chains(
+        work: &Work,
+        configs: &[(&'static str, Profile)],
+        row: &mut impl FnMut(Option<usize>, &'static str, Duration),
+    ) {
+        for (name, p) in configs {
+            let d = median5(|| {
+                let t = Instant::now();
+                let c = build_chain_for_output(work, p, None, p.subtype);
+                let d = t.elapsed();
+                black_box(c);
+                d
+            });
+            row(None, name, d);
+        }
+    }
+
+    /// Measures (a) to (f) of one texture whose effective filter is Kaiser (`pk`): the four recorded parts of each
+    /// level's resample, the box step (`downsample` plus `finalize`, as `build_chain_for_output` calls them), the
+    /// footprint bounds and the copy-and-clamp loop.
+    fn parts(
+        work: &Work,
+        pk: &Profile,
+        row: &mut impl FnMut(Option<usize>, &'static str, Duration),
+    ) {
+        let n = level_count(work.img.width, work.img.height, &pk.mips.levels) as usize;
+        let runs: Vec<Vec<(Part, Duration)>> = (0..5)
+            .map(|_| {
+                let (chain, parts) =
+                    pass_marks::record(|| build_chain_for_output(work, pk, None, pk.subtype));
+                black_box(chain);
+                assert_eq!(parts.len(), 4 * (n - 1), "one quadruple per level >= 1");
+                for (q, quad) in parts.chunks(4).enumerate() {
+                    let names: Vec<_> = quad.iter().map(|p| p.0).collect();
+                    assert_eq!(names, FOUR, "level {}", q + 1);
+                }
+                parts
+            })
+            .collect();
+        for level in 1..n {
+            for (k, part) in FOUR.into_iter().enumerate() {
+                let mut v: Vec<Duration> = runs.iter().map(|r| r[4 * (level - 1) + k].1).collect();
+                v.sort_unstable();
+                row(Some(level), part_name(part), v[2]);
+            }
+        }
+        // The box chain's first step reads mip 0 as authored, and the resample reads `out[0]`, which equals
+        // `work.img` here: Kaiser is effective only on linear-light colour (`filter_allowed`), never on a vector or
+        // roughness chain.
+        assert!(
+            !work.roughness_r_squared && !matches!(work.domain, Domain::Normal | Domain::Msn),
+            "a Kaiser chain on {:?}",
+            work.domain
+        );
+        let weighted = weighted_rgb(work, pk);
+        let edges = resolve_edges(&work.img, pk);
+        let mut prev: Option<Rgba32F> = None;
+        for level in 1..n {
+            let src = prev.as_ref().unwrap_or(&work.img);
+            let mut last = None;
+            let d = median5(|| {
+                let t = Instant::now();
+                let next = downsample(src, weighted);
+                let fin = finalize(&next, work);
+                let d = t.elapsed();
+                last = Some((next, fin));
+                d
+            });
+            row(Some(level), "box_step", d);
+            let (next, fin) = last.expect("five runs");
+            let size = (next.width, next.height);
+            let d = median5(|| {
+                let t = Instant::now();
+                let b = footprint_bounds(&work.img, size);
+                let d = t.elapsed();
+                black_box(b);
+                d
+            });
+            row(Some(level), "footprint_bounds", d);
+            let width = pk.mips.kaiser_width;
+            let direct =
+                resample_direct(&work.img, size, MipFilter::Kaiser, width, weighted, edges);
+            let d = median5(|| {
+                let mut out = fin.clone();
+                let t = Instant::now();
+                // `build_chain_for_output`'s loop without the footprint clamp (`mips.anti_ringing` off).
+                for (px, d) in out.px.iter_mut().zip(&direct.px) {
+                    px[..3].copy_from_slice(&d[..3]);
+                    clamp_rgb(px, work.domain);
+                }
+                let d = t.elapsed();
+                black_box(out);
+                d
+            });
+            row(Some(level), "copy_clamp", d);
+            prev = Some(next);
+        }
+    }
+
+    /// See `kaiser_mip_step_breakdown`.
+    pub(super) fn run(input: &Path, out: &Path) {
+        use std::io::Write;
+        let only_kaiser = match std::env::var("SDC_KAISER_TIMING_ONLY").as_deref() {
+            Err(_) | Ok("") => false,
+            Ok("kaiser") => true,
+            Ok(other) => panic!("SDC_KAISER_TIMING_ONLY={other}: only `kaiser` is known"),
+        };
+        let count = match std::env::var("SDC_KAISER_TIMING_COUNT").as_deref() {
+            Err(_) | Ok("") => (!only_kaiser).then_some(24),
+            Ok(n) => Some(
+                n.parse::<usize>()
+                    .expect("SDC_KAISER_TIMING_COUNT is a count"),
+            ),
+        };
+        let mut file = create_new(out);
+        let scratch = tempfile::tempdir().unwrap();
+        let plan = crate::mip_quality::plan(input, scratch.path(), "mips.filter=kaiser");
+        let mut jobs: Vec<_> = plan.jobs.iter().collect();
+        jobs.sort_by(|a, b| a.output.cmp(&b.output));
+        if let Some(n) = count {
+            jobs.truncate(n);
+        }
+        assert!(!jobs.is_empty(), "no jobs planned in {}", input.display());
+        // Profiling off: no span is timed, so the spans' cost cannot differ between builds.
+        assert!(crate::profile::capture().is_none(), "profiling is on");
+        let one = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        let mut rows: Vec<Row> = Vec::new();
+        let mut timed = [0usize; 2];
+        let mut threads = [0usize; 2];
+        let mut kaiser_textures = BTreeSet::new();
+        for job in &jobs {
+            assert!(
+                job.pack.is_none()
+                    && job.derive.is_none()
+                    && job.cube.is_none()
+                    && job.fill.is_none(),
+                "{}: the harness times plain file jobs only",
+                job.input.display()
+            );
+            let texture = crate::manifest::output_key(scratch.path(), &job.output);
+            let p = &job.profile;
+            let (img, info) = crate::load::load_image_as(&job.input, p.alpha.exr_straight)
+                .unwrap_or_else(|e| panic!("{}: {e}", job.input.display()));
+            let work = crate::ops::preprocess_with(img, p, crate::ops::SourceTransfer::of(&info));
+            let pk = with(p, MipFilter::Kaiser, DEFAULT_KAISER_WIDTH, false);
+            let configs: Vec<(&'static str, Profile)> = if only_kaiser {
+                vec![(CHAINS[1], pk.clone())]
+            } else {
+                vec![
+                    (
+                        CHAINS[0],
+                        with(p, MipFilter::Box, DEFAULT_KAISER_WIDTH, false),
+                    ),
+                    (CHAINS[1], pk.clone()),
+                    (
+                        CHAINS[2],
+                        with(p, MipFilter::Kaiser, DEFAULT_KAISER_WIDTH, true),
+                    ),
+                    (CHAINS[3], with(p, MipFilter::Kaiser, 6, false)),
+                ]
+            };
+            let kaiser = effective_filter(&work, &pk) == MipFilter::Kaiser;
+            if kaiser {
+                kaiser_textures.insert(texture.clone());
+            }
+            for (i, pool) in POOLS.into_iter().enumerate() {
+                let (got, t) = on_pool((i == 0).then_some(&one), || {
+                    let mut got = Vec::new();
+                    let mut row = |level: Option<usize>, part: &'static str, d: Duration| {
+                        got.push((level, part, d))
+                    };
+                    if !only_kaiser {
+                        if kaiser {
+                            parts(&work, &pk, &mut row);
+                        } else {
+                            // Not Kaiser here (alpha weighting or a non-colour type falls back to box): no resample.
+                            let (c, marks) = pass_marks::record(|| {
+                                build_chain_for_output(&work, &pk, None, pk.subtype)
+                            });
+                            black_box(c);
+                            assert!(marks.is_empty(), "{texture}: a resample ran without Kaiser");
+                        }
+                    }
+                    chains(&work, &configs, &mut row);
+                    got
+                });
+                threads[i] = t;
+                timed[i] += 1;
+                rows.extend(got.into_iter().map(|(level, part, d)| Row {
+                    texture: texture.clone(),
+                    level,
+                    part,
+                    pool,
+                    ns: d.as_nanos(),
+                }));
+            }
+        }
+        let mut text = String::new();
+        let w = &mut text;
+        writeln!(
+            w,
+            "commit {} input {}",
+            crate::manifest::engine_commit(),
+            input.display()
+        )
+        .unwrap();
+        for (i, pool) in POOLS.into_iter().enumerate() {
+            writeln!(w, "pool {pool} jobs {} threads {}", timed[i], threads[i]).unwrap();
+        }
+        let mode = if only_kaiser { "t1" } else { "full" };
+        writeln!(
+            w,
+            "mode {mode} textures {} kaiser_textures {}",
+            jobs.len(),
+            kaiser_textures.len()
+        )
+        .unwrap();
+        writeln!(w, "#row\ttexture\tlevel\tpart\tpool\tmedian_ns").unwrap();
+        for r in &rows {
+            let level = r.level.map_or("all".to_owned(), |l| l.to_string());
+            writeln!(
+                w,
+                "row\t{}\t{level}\t{}\t{}\t{}",
+                r.texture, r.part, r.pool, r.ns
+            )
+            .unwrap();
+        }
+        // Totals per pool and part, summed over the textures whose effective filter is Kaiser (scope `kaiser`), each
+        // with its share of `chain_kaiser` summed the same way; the chains also over every texture (scope `all`).
+        writeln!(w, "#total\tpool\tscope\tpart\tns\tshare_of_chain_kaiser").unwrap();
+        let order = [
+            "taps_x",
+            "taps_y",
+            "taps",
+            "horizontal",
+            "vertical",
+            "passes",
+            "box_step",
+            "footprint_bounds",
+            "copy_clamp",
+        ];
+        for pool in POOLS {
+            for (scope, all) in [("kaiser", false), ("all", true)] {
+                let mut sums: BTreeMap<&str, u128> = BTreeMap::new();
+                for r in rows
+                    .iter()
+                    .filter(|r| r.pool == pool && (all || kaiser_textures.contains(&r.texture)))
+                {
+                    *sums.entry(r.part).or_default() += r.ns;
+                    let group = match r.part {
+                        "taps_x" | "taps_y" => Some("taps"),
+                        "horizontal" | "vertical" => Some("passes"),
+                        _ => None,
+                    };
+                    if let Some(g) = group {
+                        *sums.entry(g).or_default() += r.ns;
+                    }
+                }
+                let base = sums.get("chain_kaiser").copied().unwrap_or(0);
+                let listed = if all { &[][..] } else { &order[..] };
+                for part in listed.iter().chain(&CHAINS) {
+                    let Some(ns) = sums.get(part) else { continue };
+                    let share = if base > 0 {
+                        *ns as f64 / base as f64
+                    } else {
+                        f64::NAN
+                    };
+                    writeln!(w, "total\t{pool}\t{scope}\t{part}\t{ns}\t{share:.4}").unwrap();
+                }
+            }
+        }
+        if only_kaiser {
+            for pool in POOLS {
+                let sum: u128 = rows
+                    .iter()
+                    .filter(|r| r.pool == pool && r.part == CHAINS[1])
+                    .map(|r| r.ns)
+                    .sum();
+                writeln!(w, "t1_sum {pool} {sum}").unwrap();
+            }
+        }
+        file.write_all(text.as_bytes()).unwrap();
+        file.sync_all().unwrap();
+    }
+}
+
+/// Times the Kaiser mip step of the folder `SDC_KAISER_TIMING_INPUT`, planned with `mips.filter=kaiser`, and writes the
+/// new file `SDC_KAISER_TIMING_OUT`: the commit and input, one `pool <1thread|global> jobs <n> threads <t>` line per
+/// pool, one `row` per texture, level, part and pool (median of 5, ns) and the `total` per part with its share of the
+/// whole Kaiser chain. `SDC_KAISER_TIMING_COUNT` (default 24) takes the first jobs by output path.
+/// `SDC_KAISER_TIMING_ONLY=kaiser` (T1 mode) times only the whole Kaiser width-3 chain, of every job unless a count is
+/// set, and ends with one `t1_sum <pool> <ns>` line per pool, the sum over textures of the per-texture medians.
+#[test]
+#[ignore = "timing: needs SDC_KAISER_TIMING_INPUT and SDC_KAISER_TIMING_OUT"]
+fn kaiser_mip_step_breakdown() {
+    let Some([input, out]) = env_paths(["SDC_KAISER_TIMING_INPUT", "SDC_KAISER_TIMING_OUT"]) else {
+        eprintln!("skipped: set SDC_KAISER_TIMING_INPUT and SDC_KAISER_TIMING_OUT");
+        return;
+    };
+    breakdown::run(&input, &out);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Format;
+    use crate::dds::{dds_bytes, DdsDesc, DdsPixelFormat, ResolvedHeader};
+    use crate::decode::{decode_level, Decoded};
+
+    fn write(root: &Path, rel: &str, desc: &DdsDesc, levels: &[Vec<u8>]) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, dds_bytes(desc, levels).unwrap()).unwrap();
+    }
+
+    fn rgba8(w: u32, h: u32) -> DdsDesc {
+        DdsDesc {
+            width: w,
+            height: h,
+            format: Format::Rgba8,
+            srgb: false,
+            header: ResolvedHeader::Legacy,
+        }
+    }
+
+    /// `n` levels of a `w`x`h` rgba8 file in its stored B8G8R8A8 order, every code in 20..220 so a test can raise one
+    /// by 3 without wrapping, and no two channels equal at a texel.
+    fn rgba8_levels(w: u32, h: u32, n: u32) -> Vec<Vec<u8>> {
+        (0..n)
+            .map(|l| {
+                let texels = ((w >> l).max(1) * (h >> l).max(1)) as usize;
+                (0..texels * 4)
+                    .map(|i| ((i * 7 + (i % 4) * 31 + l as usize * 13) % 200 + 20) as u8)
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// One BC7 mode-6 block: both endpoints `(r, g, b, a)` as 7-bit values, p-bits 0, every index 0, so every texel
+    /// decodes to `(r << 1, g << 1, b << 1, a << 1)`. Bits: mode 0-6 (bit 6 set, first byte 0x40), R 7-20, G 21-34,
+    /// B 35-48, A 49-62, p-bits 63-64, indices 65-127.
+    fn mode6(r: u8, g: u8, b: u8, a: u8) -> [u8; 16] {
+        let e = |v: u8, at: u32| (u128::from(v & 0x7f) << at) | (u128::from(v & 0x7f) << (at + 7));
+        ((1u128 << 6) | e(r, 7) | e(g, 21) | e(b, 35) | e(a, 49)).to_le_bytes()
+    }
+
+    struct Pair {
+        _dir: tempfile::TempDir,
+        base: PathBuf,
+        cand: PathBuf,
+    }
+
+    fn pair() -> Pair {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, cand) = (dir.path().join("base"), dir.path().join("cand"));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::create_dir_all(&cand).unwrap();
+        Pair {
+            _dir: dir,
+            base,
+            cand,
+        }
+    }
+
+    impl Pair {
+        fn diff(&self) -> TreeDiff {
+            diff_trees(&self.base, &self.cand)
+        }
+    }
+
+    /// The JSON shape `check-criteria.py` reads (fixed by the plan's run root).
+    fn assert_shape(d: &TreeDiff) {
+        let v = serde_json::to_value(d).unwrap();
+        let keys = |v: &serde_json::Value| {
+            v.as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let counts = [
+            "rgb_changed_l1",
+            "rgb_values_l1",
+            "max_code_diff",
+            "alpha_changed",
+            "level0_changed",
+            "bc7_blocks_changed",
+        ];
+        let want = |extra: &[&str]| {
+            counts
+                .iter()
+                .chain(extra)
+                .map(|s| s.to_string())
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let top = [
+            "base",
+            "cand",
+            "contract",
+            "reasons",
+            "one_side_only",
+            "decode_errors",
+            "total",
+            "files",
+        ];
+        assert_eq!(keys(&v), top.iter().map(|s| s.to_string()).collect());
+        assert_eq!(keys(&v["total"]), want(&[]));
+        assert_eq!(v["total"]["max_code_diff"].as_array().unwrap().len(), 3);
+        for f in v["files"].as_object().unwrap().values() {
+            assert_eq!(keys(f), want(&["dims", "mips"]));
+        }
+    }
+
+    /// `dds_tree_diff_counts_what_changed` (faster-Kaiser plan, Task 1): decoded counts per case, hand values. Catches
+    /// a raw-byte comparison of rgba8 (B8G8R8A8 order puts the red change in blue), alpha read from raw BC7 bytes (the
+    /// alpha bits span two bytes, not 16 texels), a missing file counted as equal, and a level-0 change counted in the
+    /// level >= 1 share.
+    #[test]
+    fn dds_tree_diff_counts_what_changed() {
+        let desc = rgba8(16, 16);
+        let levels = rgba8_levels(16, 16, 5);
+        // RGB values at levels 1-4: (64 + 16 + 4 + 1) texels x 3 (hand value).
+        let values_l1 = 255;
+
+        // Against itself: no difference. The on-disk spelling folds to the canonical key.
+        let p = pair();
+        write(&p.base, "Sub/Tex.dds", &desc, &levels);
+        write(&p.cand, "Sub/Tex.dds", &desc, &levels);
+        let d = p.diff();
+        assert_shape(&d);
+        assert_eq!(d.contract, "PASS", "{:?}", d.reasons);
+        let same = Counts {
+            rgb_values_l1: values_l1,
+            bc7_blocks_changed: vec![0; 5],
+            ..Counts::default()
+        };
+        assert_eq!(d.total, same);
+        let f = &d.files["sub/tex.dds"];
+        assert_eq!((f.dims, f.mips, &f.counts), ([[16, 16]; 2], [5, 5], &same));
+
+        // One texel's red code + 1 at level 1 (byte 2 of B8G8R8A8).
+        let p = pair();
+        let mut red = levels.clone();
+        red[1][5 * 4 + 2] += 1;
+        write(&p.base, "t.dds", &desc, &levels);
+        write(&p.cand, "t.dds", &desc, &red);
+        let d = p.diff();
+        assert_eq!(d.contract, "PASS", "{:?}", d.reasons);
+        let want = Counts {
+            rgb_changed_l1: 1,
+            max_code_diff: [1, 0, 0],
+            ..same.clone()
+        };
+        assert_eq!(d.total, want);
+        assert_eq!(d.files["t.dds"].counts, want);
+
+        // One texel's alpha + 3 at level 2: an alpha change, no RGB change.
+        let p = pair();
+        let mut alpha = levels.clone();
+        alpha[2][3 * 4 + 3] += 3;
+        write(&p.base, "t.dds", &desc, &levels);
+        write(&p.cand, "t.dds", &desc, &alpha);
+        let d = p.diff();
+        let want = Counts {
+            alpha_changed: 1,
+            ..same.clone()
+        };
+        assert_eq!((d.contract, &d.total), ("PASS", &want));
+
+        // A level-0 change counts at level 0, not in the level >= 1 share.
+        let p = pair();
+        let mut top = levels.clone();
+        top[0][7 * 4 + 2] += 1;
+        write(&p.base, "t.dds", &desc, &levels);
+        write(&p.cand, "t.dds", &desc, &top);
+        let d = p.diff();
+        let want = Counts {
+            level0_changed: 1,
+            max_code_diff: [1, 0, 0],
+            ..same.clone()
+        };
+        assert_eq!((d.contract, &d.total), ("PASS", &want));
+
+        // BC7, 8x8, one level of four mode-6 blocks; block 2's endpoint alpha differs: 16 texels, 1 block (hand values).
+        let bc7 = DdsDesc {
+            width: 8,
+            height: 8,
+            format: Format::Bc7,
+            srgb: false,
+            header: ResolvedHeader::Dx10,
+        };
+        let block = mode6(10, 40, 90, 120);
+        let base: Vec<u8> = block.repeat(4);
+        let mut cand = base.clone();
+        cand[32..48].copy_from_slice(&mode6(10, 40, 90, 20));
+        let decoded =
+            |bytes: &[u8]| match decode_level(DdsPixelFormat::Bc7 { srgb: false }, 8, 8, bytes) {
+                Ok(Decoded::Ldr(px)) => px,
+                other => panic!("{other:?}"),
+            };
+        assert!(
+            decoded(&base).iter().all(|p| *p == [20, 80, 180, 240]),
+            "premise: mode 6 with index 0 decodes to endpoint 0"
+        );
+        let p = pair();
+        write(&p.base, "c.dds", &bc7, &[base]);
+        write(&p.cand, "c.dds", &bc7, &[cand]);
+        let d = p.diff();
+        assert_shape(&d);
+        let want = Counts {
+            alpha_changed: 16,
+            level0_changed: 16,
+            bc7_blocks_changed: vec![1],
+            ..Counts::default()
+        };
+        assert_eq!((d.contract, &d.total), ("PASS", &want), "{:?}", d.reasons);
+
+        // A file on one side only: FAIL, named.
+        let p = pair();
+        write(&p.base, "t.dds", &desc, &levels);
+        write(&p.cand, "t.dds", &desc, &levels);
+        write(&p.base, "gone.dds", &desc, &levels);
+        let d = p.diff();
+        assert_eq!(d.contract, "FAIL");
+        assert_eq!(d.one_side_only, ["gone.dds"]);
+        assert!(
+            d.reasons
+                .iter()
+                .any(|r| r.contains("one side only") && r.contains("gone.dds")),
+            "{:?}",
+            d.reasons
+        );
+
+        // A mip count that differs: FAIL, named.
+        let p = pair();
+        write(&p.base, "t.dds", &desc, &levels);
+        write(&p.cand, "t.dds", &desc, &levels[..4]);
+        let d = p.diff();
+        assert_eq!(d.contract, "FAIL");
+        assert_eq!(d.files["t.dds"].mips, [5, 4]);
+        assert!(
+            d.reasons
+                .iter()
+                .any(|r| r.contains("mips") && r.contains("t.dds")),
+            "{:?}",
+            d.reasons
+        );
+
+        // A file that does not parse, and two empty trees: FAIL, never equal.
+        let p = pair();
+        std::fs::write(p.base.join("bad.dds"), b"not a dds").unwrap();
+        std::fs::write(p.cand.join("bad.dds"), b"not a dds").unwrap();
+        let d = p.diff();
+        assert_eq!(d.contract, "FAIL");
+        assert_eq!(
+            d.decode_errors.len(),
+            2,
+            "one per side: {:?}",
+            d.decode_errors
+        );
+        let d = pair().diff();
+        assert_eq!(d.contract, "FAIL");
+        assert!(
+            d.reasons.iter().any(|r| r.contains("no DDS")),
+            "{:?}",
+            d.reasons
+        );
+    }
+}

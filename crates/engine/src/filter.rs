@@ -332,8 +332,14 @@ fn resample_core<const N: usize>(
     const { assert!(N == 3 || N == 4) };
     let weighted = N == 4;
     debug_assert!(src.width >= 1 && src.height >= 1 && w >= 1 && h >= 1);
+    #[cfg(test)]
+    pass_marks::mark(None);
     let tx = axis_taps_width(src.width, w, f, kaiser_width, ex);
+    #[cfg(test)]
+    pass_marks::mark(Some(pass_marks::Part::TapsX));
     let ty = axis_taps_width(src.height, h, f, kaiser_width, ey);
+    #[cfg(test)]
+    pass_marks::mark(Some(pass_marks::Part::TapsY));
     let (sw, dw) = (src.width as usize, w as usize);
     let mut mid = vec![[0f32; N]; src.height as usize * dw];
     let rows = mid.par_chunks_mut(dw).enumerate();
@@ -365,6 +371,8 @@ fn resample_core<const N: usize>(
             });
         }
     }
+    #[cfg(test)]
+    pass_marks::mark(Some(pass_marks::Part::Horizontal));
     let mut out = Rgba32F::new(w, h, [0.0; 4]);
     let rows = out.px.par_chunks_mut(dw).zip(ty.par_iter());
     let vertical = |(row, taps): (&mut [[f32; 4]], &Vec<(u32, f64)>)| {
@@ -396,7 +404,73 @@ fn resample_core<const N: usize>(
             });
         }
     }
+    #[cfg(test)]
+    pass_marks::mark(Some(pass_marks::Part::Vertical));
     out
+}
+
+/// Test-only pass marks for the faster-Kaiser timing harness (`kaiser_timing`): `resample_core` marks its entry and
+/// the end of each part, and [`pass_marks::record`] returns each part's time since the previous mark. Recording is
+/// per thread: `record` must run on the thread that calls `resample_core` (inside a pool's `install`, never around
+/// it). Cost when recording is off: one thread-local read per mark, five marks per resample.
+#[cfg(test)]
+pub(crate) mod pass_marks {
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Part {
+        TapsX,
+        TapsY,
+        Horizontal,
+        Vertical,
+    }
+
+    struct Recording {
+        last: Instant,
+        parts: Vec<(Part, Duration)>,
+    }
+
+    thread_local! {
+        static RECORDING: RefCell<Option<Recording>> = const { RefCell::new(None) };
+    }
+
+    /// Puts back the recording state `record` found, also when `f` panics.
+    struct Restore(Option<Option<Recording>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Some(prev) = self.0.take() {
+                RECORDING.with(|r| *r.borrow_mut() = prev);
+            }
+        }
+    }
+
+    /// Runs `f` with recording on for the current thread and returns each part's duration, in call order.
+    pub(crate) fn record<T>(f: impl FnOnce() -> T) -> (T, Vec<(Part, Duration)>) {
+        let fresh = Recording {
+            last: Instant::now(),
+            parts: Vec::new(),
+        };
+        let mut restore = Restore(Some(RECORDING.with(|r| r.replace(Some(fresh)))));
+        let out = f();
+        let prev = restore.0.take().expect("set above");
+        let mine = RECORDING.with(|r| r.replace(prev));
+        (out, mine.map(|m| m.parts).unwrap_or_default())
+    }
+
+    /// `None` marks the reference instant (the entry of a resample); `Some(part)` ends that part. A no-op unless
+    /// [`record`] is running on this thread.
+    pub(super) fn mark(p: Option<Part>) {
+        RECORDING.with(|r| {
+            if let Some(rec) = r.borrow_mut().as_mut() {
+                let now = Instant::now();
+                if let Some(p) = p {
+                    rec.parts.push((p, now - rec.last));
+                }
+                rec.last = now;
+            }
+        });
+    }
 }
 
 #[cfg(test)]
@@ -639,6 +713,86 @@ pub(crate) mod tests {
                 .iter()
                 .zip(&b.px)
                 .all(|(x, y)| (0..4).all(|c| x[c].to_bits() == y[c].to_bits()))
+    }
+
+    /// The test-only pass marks (faster-Kaiser plan, Task 1) bracket one resample: each `resample_core` call records
+    /// tap setup x, tap setup y, the horizontal and the vertical pass once each, in that order, on the calling thread
+    /// and inside a 1-thread pool, and the image is the unmarked one bit for bit. Catches a mark inside a row loop (a
+    /// part more than once), a missing mark, recording that leaks across calls, and a hook that changes output.
+    #[test]
+    fn the_pass_marks_bracket_one_resample() {
+        use pass_marks::{record, Part};
+        use std::time::Duration;
+        const FOUR: [Part; 4] = [Part::TapsX, Part::TapsY, Part::Horizontal, Part::Vertical];
+        let names = |parts: &[(Part, Duration)]| parts.iter().map(|p| p.0).collect::<Vec<_>>();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        // No target is larger than its source on either axis (`axis_taps_width` downscales only).
+        let cases = [
+            (guard_image(37, 23, 0x7a11), vec![(18, 11), (9, 5), (1, 1)]),
+            (
+                guard_image(64, 64, 0x6464),
+                vec![(32, 32), (18, 11), (9, 5), (1, 1)],
+            ),
+        ];
+        let filters = [
+            (MipFilter::Kaiser, 3),
+            (MipFilter::Kaiser, 6),
+            (MipFilter::Tent, DEFAULT_KAISER_WIDTH),
+            (MipFilter::Mitchell, DEFAULT_KAISER_WIDTH),
+        ];
+        let edges = [
+            (MipEdge::Wrap, MipEdge::Clamp),
+            (MipEdge::Clamp, MipEdge::Wrap),
+        ];
+        for (img, sizes) in &cases {
+            for &to in sizes {
+                for (f, width) in filters {
+                    for (ex, ey) in edges {
+                        let at = format!(
+                            "{}x{} -> {to:?} {f:?} width {width} {ex:?}/{ey:?}",
+                            img.width, img.height
+                        );
+                        let run = || resample_rgb_xy(img, to, f, width, ex, ey);
+                        let plain = run();
+                        assert!(record(|| ()).1.is_empty(), "{at}: a call outside record");
+                        let (marked, parts) = record(run);
+                        assert_eq!(names(&parts), FOUR, "{at}");
+                        assert!(
+                            bits_equal(&marked, &plain),
+                            "{at}: the marks changed the image"
+                        );
+                        run();
+                        assert!(record(|| ()).1.is_empty(), "{at}: recording leaked");
+                        let (_, parts) = pool.install(|| record(run));
+                        assert_eq!(names(&parts), FOUR, "{at}: 1-thread pool");
+                    }
+                }
+            }
+        }
+        // The transparent-rows fixture of `the_resample_matches_its_frozen_copy`, clamped down, so output row 0 reads
+        // only transparent rows and the weighted tent runs its plain fallback: two resamples, two quadruples.
+        let mut clear = guard_image(37, 23, 0x7a11);
+        for p in &mut clear.px[..37 * 4] {
+            p[3] = 0.0;
+        }
+        let (ex, ey) = (MipEdge::Wrap, MipEdge::Clamp);
+        let weighted = resample_core::<4>(
+            &clear,
+            (18, 11),
+            MipFilter::Tent,
+            DEFAULT_KAISER_WIDTH,
+            ex,
+            ey,
+        );
+        assert!(
+            weighted.px.iter().any(|p| p[3] < 0.0),
+            "premise: some texel has no weight, so the fallback runs"
+        );
+        let (_, parts) = record(|| resample_rgb_weighted_xy(&clear, (18, 11), ex, ey));
+        assert_eq!(names(&parts), [FOUR, FOUR].concat(), "weighted fallback");
     }
 
     /// Pin (passes at RED): the one-edge forms are the `_xy` forms with that edge on both axes, bit for bit.
