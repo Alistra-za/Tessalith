@@ -54,7 +54,7 @@ fn hash_reader(mut r: impl Read) -> io::Result<String> {
 }
 
 /// A shape test on an existing file's bytes ([`Claim::accept`]).
-pub type Accept = dyn Fn(&[u8]) -> bool + Sync;
+pub type Accept<'a> = dyn Fn(&[u8]) -> bool + Sync + 'a;
 
 /// What makes an existing file Tessalith's. `Claim::default()` means nothing existing is ours.
 #[derive(Default)]
@@ -66,7 +66,7 @@ pub struct Claim<'a> {
     /// The hash the user approved overwriting. When set it alone decides.
     pub approved_sha256: Option<&'a str>,
     /// A shape test on the file's bytes (FO12's cube marker).
-    pub accept: Option<&'a Accept>,
+    pub accept: Option<&'a Accept<'a>>,
     /// Any observed file is ours. Never applies to a destination observed absent.
     pub any: bool,
 }
@@ -134,15 +134,16 @@ pub enum Outcome {
 
 /// Publish `bytes` at `path` (spec C4). `first` is the observation the caller made before encoding, or `None` to
 /// observe now. A destination observed absent is published no-clobber under every claim. An existing one is replaced
-/// only when `claim` makes it ours and it is unchanged at a re-check right before the swap. Equal bytes are adopted
-/// without a write. A folder at `path` is an error; any other I/O error names `path` as given.
+/// only when `claim` makes it ours and it is unchanged at a re-check right before the swap, which holds it against
+/// writers until just before the move. Equal bytes are adopted without a write. A folder at `path` is an error; any
+/// other I/O error names `path` as given.
 pub fn publish(
     path: &Path,
     bytes: &[u8],
     claim: &Claim,
     first: Option<Observation>,
 ) -> io::Result<Outcome> {
-    if std::fs::metadata(path).is_ok_and(|m| m.is_dir()) {
+    if folder_at(path) {
         return Err(io::Error::new(
             io::ErrorKind::IsADirectory,
             format!("{} is a folder", path.display()),
@@ -194,40 +195,35 @@ fn publish_checked(
         },
     };
 
-    let (mut temp, _) = stage(path)?;
+    let (mut temp, _) = stage(path).map_err(cause_only)?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
+    let id = file_id(temp.as_file())?;
     // `TempPath::keep` sets the staged file's attributes to NORMAL now, before the re-check, so nothing but the move
     // runs after it (review r3 C1). From here `Staged` removes the staged file unless the move is made.
     let mut staged = Staged {
         path: temp.into_temp_path().keep().map_err(|e| e.error)?,
+        id,
         moved: false,
     };
     let swap = match replacing {
-        Some(_) => Some(Swap::new(&staged.path, path)?),
+        Some(disk) => Some((disk, Swap::new(&staged.path, path)?)),
         None => None,
     };
     run_hook(Kind::BeforeSwap, path);
-    match &replacing {
-        Some(disk) => match observe(path) {
-            Observation::Present { sha256: now } if now == *disk => {}
-            now => {
-                let disk = present(now);
-                return Ok(refused(path, NotWrittenReason::ChangedDuringExport, disk));
-            }
-        },
-        None if !absent(path) => {
-            let disk = present(observe(path));
-            return Ok(refused(path, NotWrittenReason::AppearedDuringExport, disk));
-        }
-        None => {}
-    }
     let kind = match swap {
-        Some(swap) => {
+        Some((disk, swap)) => {
+            let held = match recheck(path, &disk) {
+                Ok(held) => held,
+                Err(now) => return Ok(refused(path, NotWrittenReason::ChangedDuringExport, now)),
+            };
+            staged.check()?;
+            drop(held);
             swap.replace()?;
             Written::Replaced
         }
         None => {
+            staged.check()?;
             if !move_noclobber(&staged.path, path)? {
                 let disk = present(observe(path));
                 return Ok(refused(path, NotWrittenReason::AppearedDuringExport, disk));
@@ -286,23 +282,173 @@ fn present(o: Observation) -> Option<String> {
     }
 }
 
-/// A metadata check only: a new output's budget has no hash of its destination (spec C5).
-fn absent(path: &Path) -> bool {
-    matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound)
+/// Whether a folder is at `path`: `publish`'s one metadata query of its destination. With the caller's check before
+/// encoding and the no-clobber move, it is a new file's whole budget (spec C5).
+fn folder_at(path: &Path) -> bool {
+    count_dest_stat();
+    std::fs::metadata(path).is_ok_and(|m| m.is_dir())
 }
 
-/// The staged file of a `publish`, removed on drop unless the move was made.
+/// The final re-check of a destination judged ours with hash `disk`. It reads through a handle that denies writes
+/// and deletes, compares while holding it, and returns it for the caller to release right before the move (review
+/// C2). `Err` carries the hash seen there when it changed, or `None` when it could not be read.
+fn recheck(path: &Path, disk: &str) -> Result<File, Option<String>> {
+    let held = open_held(path).map_err(|_| None)?;
+    let now = hash_reader(&held);
+    run_hook(Kind::DuringRecheck, path);
+    match now {
+        Ok(now) if now == disk => Ok(held),
+        Ok(now) => Err(Some(now)),
+        Err(_) => Err(None),
+    }
+}
+
+/// `path` for reading, shared with readers only.
+#[cfg(windows)]
+fn open_held(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+}
+
+#[cfg(not(windows))]
+fn open_held(path: &Path) -> io::Result<File> {
+    // shortcut: non-Windows has no share modes, so a write during the re-check's hash is replaced; Windows is the
+    // supported target.
+    File::open(path)
+}
+
+/// Tempfile's staging error without the path it appends (`<cause> at path "<path>"`), which can be the `\\?\` form;
+/// `publish` names the destination instead (review I4).
+fn cause_only(e: io::Error) -> io::Error {
+    let text = e.to_string();
+    match text.split_once(" at path \"") {
+        Some((cause, _)) => io::Error::new(e.kind(), cause.to_owned()),
+        None => e,
+    }
+}
+
+/// Counts `publish`'s metadata queries of its destination on this thread, for the C5 budget test.
+#[cfg(test)]
+fn count_dest_stat() {
+    tests::DEST_STATS.with(|n| n.set(n.get() + 1));
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn count_dest_stat() {}
+
+/// The staged file of a `publish`, known by its file id: the move and the cleanup act only on that file, so another
+/// file put at its name meanwhile is never published or deleted (review I1). Removed on drop unless the move was made.
 struct Staged {
     path: PathBuf,
+    id: FileId,
     moved: bool,
+}
+
+impl Staged {
+    /// `Err` unless the staged name still holds the file Tessalith wrote there. Both moves run right after it.
+    fn check(&self) -> io::Result<()> {
+        // shortcut: FS-T1 rule 2 - a swap of the staged file between this check and the move is published, as the
+        // move takes a path; upgrade to a rename through the staged handle (FileRenameInfo) if that is ever seen.
+        match entry_id(&self.path) {
+            Ok(now) if now == self.id => Ok(()),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Err(io::Error::other(
+                "its temporary file was moved or replaced by another program; nothing was written",
+            )),
+        }
+    }
 }
 
 impl Drop for Staged {
     fn drop(&mut self) {
         if !self.moved {
-            let _ = std::fs::remove_file(&self.path);
+            remove_staged(&self.path, self.id);
         }
     }
+}
+
+/// Delete the staged file through a handle on it, only while it is the file Tessalith wrote. The handle is the
+/// identity, so it shares everything: a scanner holding the file open does not keep it from going.
+#[cfg(windows)]
+fn remove_staged(path: &Path, id: FileId) {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let file = File::options()
+        .access_mode(DELETE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path);
+    if let Ok(file) = file {
+        if file_id(&file).is_ok_and(|now| now == id) {
+            let _ = delete_through(file, path);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn remove_staged(path: &Path, id: FileId) {
+    // shortcut: non-Windows checks the id, then deletes by name; Windows deletes through the checked handle and is the
+    // supported target.
+    if entry_id(path).is_ok_and(|now| now == id) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// A file's identity: volume serial and file index on Windows, device and inode elsewhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileId(u64, u64);
+
+/// The identity of the open `file`.
+#[cfg(windows)]
+fn file_id(file: &File) -> io::Result<FileId> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `file` is an open handle for the whole call, and `info` is a live `BY_HANDLE_FILE_INFORMATION`.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &raw mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Ok(FileId(u64::from(info.dwVolumeSerialNumber), index))
+}
+
+#[cfg(not(windows))]
+fn file_id(file: &File) -> io::Result<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    let m = file.metadata()?;
+    Ok(FileId(m.dev(), m.ino()))
+}
+
+/// The identity of `path` itself, file or folder; a link there is not followed.
+#[cfg(windows)]
+fn entry_id(path: &Path) -> io::Result<FileId> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let file = File::options()
+        .access_mode(0)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    file_id(&file)
+}
+
+#[cfg(not(windows))]
+fn entry_id(path: &Path) -> io::Result<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::symlink_metadata(path)?;
+    Ok(FileId(m.dev(), m.ino()))
 }
 
 /// The replacing move of a `publish`, its paths prepared before the re-check so that only the move runs after it.
@@ -319,7 +465,8 @@ impl Swap {
         use windows_sys::Win32::Storage::FileSystem::{
             MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
         };
-        // shortcut: FS-T1 R1 - a write between the re-check and this rename is replaced; Windows has no replace-if-unchanged.
+        // shortcut: FS-T1 R1 - the re-check holds the destination until just before this call, so a write in the
+        // instant between that release and this rename is replaced; Windows has no replace-if-unchanged.
         // SAFETY: both arguments are NUL-terminated UTF-16 paths that live across the call.
         let ok = unsafe {
             MoveFileExW(
@@ -435,8 +582,7 @@ pub fn publish_stream(path: &Path, mut input: impl Read) -> io::Result<Option<St
 /// `to` exists; any other failure is an error, and `from` is untouched. Not tempfile's `persist_noclobber`, which sets
 /// the source's attributes before the move and again after a refusal, altering a file that may not be ours.
 pub fn rename_noclobber(from: &Path, to: &Path) -> io::Result<bool> {
-    run_hook(Kind::BeforeSwap, to);
-    let moved = move_noclobber(from, to)?;
+    let moved = move_noclobber_as(from, to, true)?;
     if moved {
         run_hook(Kind::AfterPublish, to);
     }
@@ -444,13 +590,21 @@ pub fn rename_noclobber(from: &Path, to: &Path) -> io::Result<bool> {
 }
 
 /// `rename_noclobber` without its hooks, for the moves inside `publish` and `remove_if`.
-#[cfg(windows)]
 fn move_noclobber(from: &Path, to: &Path) -> io::Result<bool> {
+    move_noclobber_as(from, to, false)
+}
+
+/// The no-clobber move; `hooked` runs the `BeforeSwap` hook keyed by `to` directly before the move call.
+#[cfg(windows)]
+fn move_noclobber_as(from: &Path, to: &Path, hooked: bool) -> io::Result<bool> {
     use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
     use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
     let (long_from, long_to) = (long_form(from)?, long_form(to)?);
     one_folder(from, to, &long_from, &long_to)?;
     let (from_w, to_w) = (wide(&long_from), wide(&long_to));
+    if hooked {
+        run_hook(Kind::BeforeSwap, to);
+    }
     // SAFETY: both arguments are NUL-terminated UTF-16 paths that live across the call.
     if unsafe { MoveFileExW(from_w.as_ptr(), to_w.as_ptr(), MOVEFILE_WRITE_THROUGH) } != 0 {
         return Ok(true);
@@ -463,28 +617,36 @@ fn move_noclobber(from: &Path, to: &Path) -> io::Result<bool> {
 }
 
 #[cfg(not(windows))]
-fn move_noclobber(from: &Path, to: &Path) -> io::Result<bool> {
+fn move_noclobber_as(from: &Path, to: &Path, hooked: bool) -> io::Result<bool> {
     one_folder(
         from,
         to,
         &std::path::absolute(from)?,
         &std::path::absolute(to)?,
     )?;
-    // shortcut: non-Windows has no no-replace move here; Windows is the supported target.
+    // shortcut: non-Windows has no no-replace move here, so a file that appears after this check is replaced;
+    // Windows is the supported target.
     if std::fs::symlink_metadata(to).is_ok() {
         return Ok(false);
+    }
+    if hooked {
+        run_hook(Kind::BeforeSwap, to);
     }
     std::fs::rename(from, to).map(|()| true)
 }
 
-/// `Err(InvalidInput)` unless the absolute forms of `from` and `to` share a folder (ASCII case folded, as Windows
-/// compares names).
+/// `Err(InvalidInput)` unless the absolute forms of `from` and `to` share a folder. Folder spellings that differ only
+/// in ASCII case count as one folder only when they open as the same folder: a case-sensitive folder can hold `A`
+/// and `a` side by side (review I2).
 fn one_folder(from: &Path, to: &Path, abs_from: &Path, abs_to: &Path) -> io::Result<()> {
     let same = match (abs_from.parent(), abs_to.parent()) {
-        (Some(a), Some(b)) => a
-            .as_os_str()
-            .as_encoded_bytes()
-            .eq_ignore_ascii_case(b.as_os_str().as_encoded_bytes()),
+        (Some(a), Some(b)) => {
+            let (x, y) = (
+                a.as_os_str().as_encoded_bytes(),
+                b.as_os_str().as_encoded_bytes(),
+            );
+            x == y || (x.eq_ignore_ascii_case(y) && entry_id(a)? == entry_id(b)?)
+        }
         _ => false,
     };
     if same {
@@ -505,9 +667,9 @@ fn one_folder(from: &Path, to: &Path, abs_from: &Path, abs_to: &Path) -> io::Res
 pub enum Removed {
     Removed,
     Absent,
-    // The bytes were not the expected ones; the file is back at its name.
+    // The file was not the expected one (other bytes, or a link); it is back at its name.
     Different,
-    // The bytes were not the expected ones and the name was taken meanwhile; the file is kept here.
+    // The file was not the expected one and the name was taken meanwhile; it is kept here.
     KeptAs(PathBuf),
     // The file could not be read (or deleted) after the move aside; it is kept at `kept_at`.
     Unreadable { kept_at: PathBuf, error: String },
@@ -526,7 +688,8 @@ impl Removed {
 /// Delete `path` only if its bytes hash to `sha256` (spec C4). The file is first moved aside to a fresh
 /// `.sdc-del-<n>.tmp` in its folder, then hashed and deleted through one handle, so the bytes deleted are the bytes
 /// hashed and nothing is deleted by name. A file that does not match goes back to its name, or to the first free
-/// `<name>.kept-<n>` when that name was taken meanwhile.
+/// `<name>.kept-<n>` when that name was taken meanwhile. So does a link (a symbolic link or junction): neither it nor
+/// the file it names is deleted.
 pub fn remove_if(path: &Path, sha256: &str) -> io::Result<Removed> {
     let named = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", path.display()));
     let dir = folder_of(path);
@@ -551,15 +714,23 @@ pub fn remove_if(path: &Path, sha256: &str) -> io::Result<Removed> {
         return Err(named(e));
     };
     run_hook(Kind::AfterAside, path);
+    // A link is held as itself, never the file it names, and is not hashed: it goes back like other bytes (review C1).
     let checked = open_aside(&aside).and_then(|file| {
-        let disk = hash_reader(&file)?;
+        let disk = if is_link(&file, &aside)? {
+            None
+        } else {
+            Some(hash_reader(&file)?)
+        };
         Ok((file, disk))
     });
     let error = match checked {
-        Ok((file, disk)) if disk == sha256 => match delete_through(file, &aside) {
-            Ok(()) => return Ok(Removed::Removed),
-            Err(e) => e,
-        },
+        Ok((file, Some(disk))) if disk == sha256 => {
+            run_hook(Kind::BeforeDelete, path);
+            match delete_through(file, &aside) {
+                Ok(()) => return Ok(Removed::Removed),
+                Err(e) => e,
+            }
+        }
         Ok((file, _)) => {
             drop(file);
             return match put_back(&aside, path) {
@@ -604,21 +775,59 @@ fn put_back(aside: &Path, path: &Path) -> io::Result<Option<PathBuf>> {
     ))
 }
 
-/// The aside file, opened with no sharing and DELETE access so it can be deleted through this handle.
+/// The aside file itself (a link there is not followed), opened with no sharing and DELETE access so it can be
+/// deleted through this handle.
 #[cfg(windows)]
 fn open_aside(aside: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Foundation::GENERIC_READ;
-    use windows_sys::Win32::Storage::FileSystem::DELETE;
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_OPEN_REPARSE_POINT};
     File::options()
         .access_mode(GENERIC_READ | DELETE)
         .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(aside)
 }
 
 #[cfg(not(windows))]
 fn open_aside(aside: &Path) -> io::Result<File> {
     File::open(aside)
+}
+
+/// Whether the open `file` is a link: a name-surrogate reparse point (a symbolic link, junction or mount point),
+/// which names another file. Other reparse points, such as cloud-synced or deduplicated files, hold their own bytes.
+#[cfg(windows)]
+fn is_link(file: &File, _aside: &Path) -> io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileAttributeTagInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_ATTRIBUTE_TAG_INFO,
+    };
+    // `IsReparseTagNameSurrogate` (winnt.h): bit 29 of the tag.
+    const NAME_SURROGATE: u32 = 0x2000_0000;
+    let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
+    // SAFETY: `file` is an open handle for the whole call, and `info` is a live `FILE_ATTRIBUTE_TAG_INFO` of the size
+    // passed.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileAttributeTagInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        && info.ReparseTag & NAME_SURROGATE != 0)
+}
+
+#[cfg(not(windows))]
+fn is_link(_file: &File, aside: &Path) -> io::Result<bool> {
+    // shortcut: non-Windows asks the aside name after opening it; Windows asks the open handle and is the supported
+    // target.
+    Ok(std::fs::symlink_metadata(aside)?.is_symlink())
 }
 
 /// Mark the hashed handle's file for deletion; it goes when the handle closes.
@@ -716,6 +925,8 @@ enum Kind {
     BeforeSwap,
     AfterPublish,
     AfterAside,
+    DuringRecheck,
+    BeforeDelete,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -752,7 +963,8 @@ fn add_hook(kind: Kind, path: &Path, f: impl Fn() + Send + Sync + 'static) -> Ho
 }
 
 /// Run `f` after staging and before the second observation (`publish`) or the no-clobber move (`publish_new`,
-/// `publish_stream`; `rename_noclobber` keyed by its `to`), keyed by the destination path as given.
+/// `publish_stream`), keyed by the destination path as given. `rename_noclobber` runs it keyed by its `to`, directly
+/// before its one move call, after every check it makes.
 #[cfg(feature = "test-hooks")]
 pub fn on_before_swap(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
     add_hook(Kind::BeforeSwap, path, f)
@@ -768,6 +980,20 @@ pub fn on_after_publish(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Ho
 #[cfg(feature = "test-hooks")]
 pub fn on_after_aside(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
     add_hook(Kind::AfterAside, path, f)
+}
+
+/// Run `f` in `publish`'s final re-check of a destination it replaces, after the hash and before the compare, while
+/// the re-check still holds the destination open; keyed by the destination path as given.
+#[cfg(feature = "test-hooks")]
+pub fn on_recheck(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
+    add_hook(Kind::DuringRecheck, path, f)
+}
+
+/// Run `f` in `remove_if` after the moved-aside file's hash matched and before it is deleted, keyed by the path being
+/// removed.
+#[cfg(feature = "test-hooks")]
+pub fn on_before_delete(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
+    add_hook(Kind::BeforeDelete, path, f)
 }
 
 /// The hook for `kind` at `path`, run outside the registry's lock (a hook does I/O and may register others).
@@ -788,7 +1014,11 @@ mod tests {
     use super::*;
     use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
+
+    thread_local! {
+        pub(super) static DEST_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     fn sha(b: &[u8]) -> String {
         sha256_hex(b)
@@ -1003,8 +1233,50 @@ mod tests {
         };
         let e = publish(&p, b"ours", &any, None).expect_err("a folder is an error");
         assert_eq!(e.to_string(), format!("{} is a folder", p.display()));
+        // The caller's own observation of the folder gives the same error, and so does a folder made after the
+        // caller observed the destination absent.
+        let e = publish(&p, b"ours", &any, Some(observe(&p))).expect_err("a folder is an error");
+        assert_eq!(e.to_string(), format!("{} is a folder", p.display()));
+        let absent = Some(Observation::Absent);
+        let e = publish(&p, b"ours", &any, absent).expect_err("a folder is an error");
+        assert_eq!(e.to_string(), format!("{} is a folder", p.display()));
         assert!(p.is_dir());
         assert!(temps(d.path()).is_empty());
+    }
+
+    #[test]
+    fn a_new_file_makes_one_metadata_query_of_its_destination() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.bin");
+        DEST_STATS.with(|n| n.set(0));
+        let first = Some(Observation::Absent);
+        let (kind, _) = done(publish(&p, b"ours", &Claim::default(), first).unwrap());
+        assert_eq!(kind, Written::Created);
+        // C5: the caller's check before encoding, this one (the folder check) and the no-clobber move are a new
+        // file's whole budget.
+        assert_eq!(DEST_STATS.with(std::cell::Cell::get), 1);
+        assert_eq!(fs::read(&p).unwrap(), b"ours");
+    }
+
+    #[test]
+    fn a_borrowing_shape_test_makes_a_file_ours() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.bin");
+        // Caller-local data the predicate borrows for the length of the export.
+        let marker = b"CUBE".to_vec();
+        let cube = |b: &[u8]| b.starts_with(&marker);
+        let claim = Claim {
+            accept: Some(&cube),
+            ..Claim::default()
+        };
+        fs::write(&p, b"CUBE old").unwrap();
+        let (kind, _) = done(publish(&p, b"new", &claim, None).unwrap());
+        assert_eq!(kind, Written::Replaced);
+        assert_eq!(fs::read(&p).unwrap(), b"new");
+        // `new` has no marker, so the test reads the file on disk, not the buffer.
+        let nw = refused(publish(&p, b"newer", &claim, None).unwrap());
+        assert_eq!(nw.reason, NotWrittenReason::Unrecorded);
+        assert_eq!(fs::read(&p).unwrap(), b"new");
     }
 
     #[test]
@@ -1097,6 +1369,134 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn the_final_check_holds_the_destination_against_writers() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.bin");
+        let late = d.path().join("late.bin");
+        fs::write(&p, b"old ours").unwrap();
+        let old = sha(b"old ours");
+        let tried = Arc::new(Mutex::new(Vec::new()));
+        let (t, q, l) = (tried.clone(), p.clone(), late.clone());
+        // A writer that renames its file over the destination, then one that writes it in place, both while the
+        // re-check has hashed the destination and not yet compared.
+        let _h = on_recheck(&p, move || {
+            fs::write(&l, b"late").unwrap();
+            let renamed = fs::rename(&l, &q).is_ok();
+            let written = fs::write(&q, b"late").is_ok();
+            t.lock().unwrap().extend([renamed, written]);
+        });
+        let r = publish(&p, b"new ours", &claim_recorded(&old), None).unwrap();
+        // Neither got in, so the replace overwrote nothing of theirs.
+        assert_eq!(*tried.lock().unwrap(), [false, false]);
+        assert_eq!(done(r).0, Written::Replaced);
+        assert_eq!(fs::read(&p).unwrap(), b"new ours");
+        assert!(temps(d.path()).is_empty());
+    }
+
+    /// The staged file in `dir`, moved to `ours.moved`, with other bytes put under its name; returns that name.
+    fn substitute_staged(dir: &Path) -> PathBuf {
+        let staged = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(".sdc-")
+            })
+            .expect("a staged file");
+        fs::rename(&staged, dir.join("ours.moved")).unwrap();
+        fs::write(&staged, b"substitute").unwrap();
+        staged
+    }
+
+    #[test]
+    fn a_substituted_staged_file_is_never_published_or_deleted() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.bin");
+        let old = sha(b"old ours");
+        let seen = Arc::new(Mutex::new(None));
+        let swap = |edit: bool| {
+            let (s, dir, q) = (seen.clone(), d.path().to_path_buf(), p.clone());
+            on_before_swap(&p, move || {
+                *s.lock().unwrap() = Some(substitute_staged(&dir));
+                if edit {
+                    fs::write(&q, b"edited").unwrap();
+                }
+            })
+        };
+        // Each case leaves the substitute where it was put and `ours.moved` beside it; both are cleared after.
+        let keeps_substitute = || {
+            let staged = seen.lock().unwrap().take().expect("the hook ran");
+            assert_eq!(fs::read(&staged).unwrap(), b"substitute");
+            fs::remove_file(staged).unwrap();
+            fs::remove_file(d.path().join("ours.moved")).unwrap();
+        };
+        let replaced_text = format!(
+            "{}: its temporary file was moved or replaced by another program; nothing was written",
+            p.display()
+        );
+
+        // A refusal never deletes the substitute.
+        fs::write(&p, b"old ours").unwrap();
+        let h = swap(true);
+        let nw = refused(publish(&p, b"new ours", &claim_recorded(&old), None).unwrap());
+        drop(h);
+        assert_eq!(nw.reason, NotWrittenReason::ChangedDuringExport);
+        keeps_substitute();
+
+        // A replace never publishes it under the buffer's hash.
+        fs::write(&p, b"old ours").unwrap();
+        let h = swap(false);
+        let e = publish(&p, b"new ours", &claim_recorded(&old), None).expect_err("refused");
+        drop(h);
+        assert_eq!(e.to_string(), replaced_text);
+        assert_eq!(fs::read(&p).unwrap(), b"old ours");
+        keeps_substitute();
+
+        // Nor does a new file.
+        fs::remove_file(&p).unwrap();
+        let h = swap(false);
+        let e = publish(&p, b"new ours", &Claim::default(), None).expect_err("refused");
+        drop(h);
+        assert_eq!(e.to_string(), replaced_text);
+        assert!(!p.exists());
+        keeps_substitute();
+        assert!(temps(d.path()).is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_staged_file_a_reader_holds_is_still_removed_after_a_refusal() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.bin");
+        fs::write(&p, b"old ours").unwrap();
+        let old = sha(b"old ours");
+        let reader = Arc::new(Mutex::new(None));
+        let (r, dir, q) = (reader.clone(), d.path().to_path_buf(), p.clone());
+        // A scanner opens the staged file, sharing everything, and the destination changes, so it is refused.
+        let _h = on_before_swap(&p, move || {
+            let staged = temps(&dir).pop().expect("a staged file");
+            let all = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+            let f = File::options()
+                .read(true)
+                .share_mode(all)
+                .open(dir.join(staged));
+            *r.lock().unwrap() = Some(f.unwrap());
+            fs::write(&q, b"edited").unwrap();
+        });
+        let nw = refused(publish(&p, b"new ours", &claim_recorded(&old), None).unwrap());
+        assert_eq!(nw.reason, NotWrittenReason::ChangedDuringExport);
+        drop(reader.lock().unwrap().take().expect("the hook ran"));
+        assert!(temps(d.path()).is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn a_locked_destination_is_listed_unreadable() {
         use std::os::windows::fs::OpenOptionsExt;
         let d = tempfile::tempdir().unwrap();
@@ -1154,6 +1554,28 @@ mod tests {
         assert!(temps(d.path()).is_empty());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_denied_staging_past_max_path_names_the_destination_and_the_cause() {
+        let d = tempfile::tempdir().unwrap();
+        // Everyone is denied adding files here and in every folder made under it later, so staging is refused.
+        let deny = std::process::Command::new("icacls")
+            .arg(d.path())
+            .args(["/deny", "*S-1-1-0:(CI)(WD)"])
+            .output();
+        if !deny.as_ref().is_ok_and(|o| o.status.success()) {
+            eprintln!("skipped: icacls could not deny adding files ({deny:?})");
+            return;
+        }
+        let dir = past_max_path(d.path());
+        let p = dir.join("a.bin");
+        let e = publish(&p, b"ours", &Claim::default(), None).expect_err("staging is denied");
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        let cause = io::Error::from_raw_os_error(5);
+        assert_eq!(e.to_string(), format!("{}: {cause}", p.display()));
+        assert!(fs::read_dir(&dir).unwrap().next().is_none());
+    }
+
     #[test]
     fn remove_if_removes_only_matching_bytes() {
         let d = tempfile::tempdir().unwrap();
@@ -1190,6 +1612,103 @@ mod tests {
         assert_eq!(fs::read(kept).unwrap(), b"y");
         assert_eq!(fs::read(&p).unwrap(), b"new");
         assert!(temps(d.path()).is_empty());
+    }
+
+    /// The `.sdc-del-` file `remove_if` moved aside in `dir`.
+    fn aside_in(dir: &Path) -> PathBuf {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(".sdc-del-")
+            })
+            .expect("the file was moved aside")
+    }
+
+    // Windows only: non-Windows deletes the aside by name (its shortcut), so the swap there gets in.
+    #[cfg(windows)]
+    #[test]
+    fn remove_if_never_deletes_a_file_swapped_in_at_the_aside_name() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.bin");
+        fs::write(&p, b"x").unwrap();
+        let swapped = Arc::new(Mutex::new(None));
+        let (s, dir) = (swapped.clone(), d.path().to_path_buf());
+        // After the hash matched and before the delete: move the hashed file away and put another at the aside name.
+        let _h = on_before_delete(&p, move || {
+            let aside = aside_in(&dir);
+            if fs::rename(&aside, dir.join("hashed.bin")).is_ok() {
+                fs::write(&aside, b"other").unwrap();
+                *s.lock().unwrap() = Some(aside);
+            }
+        });
+        let r = remove_if(&p, &sha(b"x")).unwrap();
+        if let Some(aside) = swapped.lock().unwrap().take() {
+            panic!(
+                "the hashed file was not held: {r:?}, and the file put at the aside name holds {:?}",
+                fs::read(aside).ok()
+            );
+        }
+        assert_eq!(r, Removed::Removed);
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn remove_if_never_deletes_through_a_link() {
+        let d = tempfile::tempdir().unwrap();
+        let (target, link) = (d.path().join("theirs.bin"), d.path().join("a.bin"));
+        fs::write(&target, b"x").unwrap();
+        if let Err(e) = std::os::windows::fs::symlink_file(&target, &link) {
+            eprintln!("skipped: this account cannot create a symbolic link ({e})");
+            return;
+        }
+        // Following the link would hash the target's bytes, which match.
+        assert_eq!(remove_if(&link, &sha(b"x")).unwrap(), Removed::Different);
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read_link(&link).unwrap(), target);
+        assert_eq!(fs::read(&target).unwrap(), b"x");
+        assert!(temps(d.path()).is_empty());
+    }
+
+    // A junction needs no privilege, so this runs where the symbolic-link test above cannot.
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_is_a_link_and_a_folder_or_file_is_not() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        let d = tempfile::tempdir().unwrap();
+        let (target, junction, file) = (
+            d.path().join("target"),
+            d.path().join("j"),
+            d.path().join("f.bin"),
+        );
+        fs::create_dir(&target).unwrap();
+        fs::write(&file, b"x").unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&target)
+            .output();
+        if !made.as_ref().is_ok_and(|o| o.status.success()) {
+            eprintln!("skipped: mklink could not make a junction ({made:?})");
+            return;
+        }
+        let open = |p: &Path| {
+            File::options()
+                .access_mode(0)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+                .open(p)
+                .unwrap()
+        };
+        assert!(is_link(&open(&junction), &junction).unwrap());
+        assert!(!is_link(&open(&target), &target).unwrap());
+        assert!(!is_link(&open(&file), &file).unwrap());
     }
 
     #[test]
@@ -1247,6 +1766,47 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn rename_noclobber_refuses_sibling_folders_that_differ_only_in_case() {
+        let d = tempfile::tempdir().unwrap();
+        let cs = d.path().join("cs");
+        fs::create_dir(&cs).unwrap();
+        let _ = std::process::Command::new("fsutil")
+            .args(["file", "setCaseSensitiveInfo"])
+            .arg(&cs)
+            .arg("enable")
+            .output();
+        // fsutil can refuse with exit code zero, so the two folders prove the fixture.
+        let (upper, lower) = (cs.join("A"), cs.join("a"));
+        fs::create_dir(&upper).unwrap();
+        if let Err(e) = fs::create_dir(&lower) {
+            eprintln!("skipped: this machine cannot make a case-sensitive folder ({e})");
+            return;
+        }
+        let (from, to) = (upper.join("from.bin"), lower.join("to.bin"));
+        fs::write(&from, b"from").unwrap();
+        let e = rename_noclobber(&from, &to).expect_err("two folders are refused");
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(fs::read(&from).unwrap(), b"from");
+        assert!(!to.exists());
+    }
+
+    #[test]
+    fn rename_noclobber_accepts_one_folder_spelled_in_two_cases() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir(d.path().join("Sub")).unwrap();
+        if !d.path().join("SUB").exists() {
+            eprintln!("skipped: the temp folder is case-sensitive");
+            return;
+        }
+        let (from, to) = (d.path().join("Sub/from.bin"), d.path().join("SUB/to.bin"));
+        fs::write(&from, b"from").unwrap();
+        assert!(rename_noclobber(&from, &to).unwrap());
+        assert_eq!(fs::read(d.path().join("Sub/to.bin")).unwrap(), b"from");
+        assert!(!from.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn remove_if_keeps_a_file_it_cannot_read() {
         use std::os::windows::fs::OpenOptionsExt;
         static PARKED: std::sync::Mutex<Option<File>> = std::sync::Mutex::new(None);
@@ -1282,6 +1842,9 @@ mod tests {
         assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
     }
 
+    // Windows only: the hook runs directly before the one move call, after every check `rename_noclobber` makes, so a
+    // check-then-rename sees no target and replaces `late`. Non-Windows is such a check-then-rename (its shortcut).
+    #[cfg(windows)]
     #[test]
     fn rename_noclobber_refuses_a_target_that_appears_first() {
         let d = tempfile::tempdir().unwrap();
@@ -1333,17 +1896,22 @@ mod tests {
         assert_eq!(seen.load(Ordering::SeqCst), bytes.len());
     }
 
-    /// A reader that gives 8 KiB, then fails.
-    struct FailsAfter8K(usize);
+    /// A reader that gives 8 KiB, then fails; it records whether `dest` existed when it failed.
+    struct FailsAfter8K {
+        given: usize,
+        dest: PathBuf,
+        dest_at_failure: Option<bool>,
+    }
 
     impl Read for FailsAfter8K {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            if self.0 >= 8 * 1024 {
+            if self.given >= 8 * 1024 {
+                self.dest_at_failure = Some(self.dest.exists());
                 return Err(io::Error::other("source went away"));
             }
-            let n = buf.len().min(8 * 1024 - self.0);
+            let n = buf.len().min(8 * 1024 - self.given);
             buf[..n].fill(7);
-            self.0 += n;
+            self.given += n;
             Ok(n)
         }
     }
@@ -1352,7 +1920,14 @@ mod tests {
     fn publish_stream_hashes_what_it_streamed_and_never_shows_a_partial() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("a.bin");
-        assert!(publish_stream(&p, FailsAfter8K(0)).is_err());
+        let mut failing = FailsAfter8K {
+            given: 0,
+            dest: p.clone(),
+            dest_at_failure: None,
+        };
+        assert!(publish_stream(&p, &mut failing).is_err());
+        // Nothing was at the destination while the 8 KiB were streamed, not only after the error.
+        assert_eq!(failing.dest_at_failure, Some(false));
         assert!(!p.exists());
         assert!(temps(d.path()).is_empty());
 
@@ -1362,6 +1937,22 @@ mod tests {
             Some(sha(&bytes))
         );
         assert_eq!(fs::read(&p).unwrap(), bytes);
+        assert!(temps(d.path()).is_empty());
+    }
+
+    #[test]
+    fn publish_stream_never_replaces_an_existing_file() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.bin");
+        fs::write(&p, b"theirs").unwrap();
+        assert_eq!(publish_stream(&p, streamed().as_slice()).unwrap(), None);
+        assert_eq!(fs::read(&p).unwrap(), b"theirs");
+
+        let late = d.path().join("late.bin");
+        let q = late.clone();
+        let _h = on_before_swap(&late, move || fs::write(&q, b"late").unwrap());
+        assert_eq!(publish_stream(&late, streamed().as_slice()).unwrap(), None);
+        assert_eq!(fs::read(&late).unwrap(), b"late");
         assert!(temps(d.path()).is_empty());
     }
 }
