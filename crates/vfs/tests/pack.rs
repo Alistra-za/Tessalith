@@ -120,8 +120,7 @@ fn hooked(o: &PackOptions, fault: Fault) -> Result<PackReport, PackError> {
         &mut |_| {},
         TestHooks {
             fault,
-            max_entry: None,
-            max_files: None,
+            ..TestHooks::default()
         },
     )
 }
@@ -162,10 +161,12 @@ fn names(list: &[&str]) -> Vec<String> {
     v
 }
 
+/// The entries of `dir`; a folder that does not exist is empty, any other error fails the test.
 fn files_in(dir: &Path) -> Vec<PathBuf> {
     match std::fs::read_dir(dir) {
         Ok(rd) => rd.map(|e| e.unwrap().path()).collect(),
-        Err(_) => Vec::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => panic!("{}: {e}", dir.display()),
     }
 }
 
@@ -173,8 +174,18 @@ fn temps(dest: &Path) -> Vec<PathBuf> {
     files_in(&dest.join("_sdc").join("tmp"))
 }
 
+/// Every file under `_sdc\displaced\` (the run folders included), sorted.
 fn displaced(dest: &Path) -> Vec<PathBuf> {
-    files_in(&dest.join("_sdc").join("displaced"))
+    let mut out = Vec::new();
+    for p in files_in(&dest.join("_sdc").join("displaced")) {
+        if p.is_dir() {
+            out.extend(files_in(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out.sort();
+    out
 }
 
 /// An archive's files by stored name (`/`-separated, as `Bsa` lists them) with their decoded bytes.
@@ -504,6 +515,42 @@ fn foreign_file_blocks_and_nothing_changes() {
     assert_eq!(listing(&fx.dest), before);
     assert_eq!(std::fs::read(fx.record_path()).unwrap(), rec);
     assert!(temps(&fx.dest).is_empty());
+
+    // Same length, one byte changed: the hash alone tells it apart.
+    let fx = Fx::new();
+    fx.twelve();
+    run(&fx.opts(CAP3)).unwrap();
+    let mut edited = fx.read("X.bsa");
+    let last = edited.len() - 1;
+    edited[last] ^= 0xFF;
+    std::fs::write(fx.dest.join("X.bsa"), &edited).unwrap();
+    fx.shrink();
+    let before = listing(&fx.dest);
+    match run(&fx.opts(CAP3)) {
+        Err(PackError::Foreign(p)) => assert!(p.ends_with("X.bsa"), "{}", p.display()),
+        other => panic!("want Foreign, got {other:?}"),
+    }
+    assert_eq!(listing(&fx.dest), before);
+
+    // The right digest with the wrong size: the size alone tells it apart.
+    let fx = Fx::new();
+    fx.add(r"textures\a\b.dds", &noise(1000, 1));
+    run(&fx.opts(CAP3)).unwrap();
+    let t0 = fx.read(T0);
+    let wrong = format!(
+        r#"{{"version": 1, "name": "X", "files": [{{"file": "{T0}", "accepted": [{{"sha256": "{}", "size": {}}}], "pending_removal": false}}]}}"#,
+        sha(&t0),
+        t0.len() + 1
+    );
+    std::fs::write(fx.record_path(), &wrong).unwrap();
+    fx.add(r"textures\a\b.dds", &noise(1000, 2));
+    let before = listing(&fx.dest);
+    match run(&fx.opts(CAP3)) {
+        Err(PackError::Foreign(p)) => assert!(p.ends_with(T0), "{}", p.display()),
+        other => panic!("want Foreign, got {other:?}"),
+    }
+    assert_eq!(listing(&fx.dest), before);
+    assert_eq!(std::fs::read_to_string(fx.record_path()).unwrap(), wrong);
 }
 
 #[test]
@@ -628,22 +675,79 @@ fn invalid_record_is_refused_and_kept() {
 
 #[test]
 fn staging_cleanup_waits_for_a_valid_record() {
-    // A bad record stops the run before Pack touches its staging.
+    // A killed run leaves its staging; beside it, files Pack did not stage, one with a matching name.
     let fx = Fx::new();
     fx.add(r"textures\a\b.dds", &noise(1000, 1));
+    crash(&fx, Step::A);
+    let staged = temps(&fx.dest);
+    assert!(!staged.is_empty(), "the killed run's staged files");
     let tmp = fx.sdc().join("tmp");
-    std::fs::create_dir_all(&tmp).unwrap();
-    std::fs::write(tmp.join(".sdc-pack-left.tmp"), b"x").unwrap();
+    std::fs::write(tmp.join(".sdc-pack-left.tmp"), b"not Pack's").unwrap();
+    std::fs::write(tmp.join("notes.txt"), b"mine").unwrap();
+
+    // A bad record stops the run before Pack touches its staging.
     std::fs::write(fx.record_path(), b"{").unwrap();
     assert!(matches!(run(&fx.opts(CAP3)), Err(PackError::BadRecord(..))));
-    assert!(tmp.join(".sdc-pack-left.tmp").is_file());
+    for p in &staged {
+        assert!(p.is_file(), "{}", p.display());
+    }
 
-    // A good run deletes only its own leftovers.
+    // A good run deletes only what the killed run staged.
     std::fs::remove_file(fx.record_path()).unwrap();
-    std::fs::write(tmp.join("notes.txt"), b"mine").unwrap();
     run(&fx.opts(CAP3)).unwrap();
-    assert!(!tmp.join(".sdc-pack-left.tmp").exists());
+    for p in &staged {
+        assert!(!p.exists(), "{}", p.display());
+    }
+    assert_eq!(
+        std::fs::read(tmp.join(".sdc-pack-left.tmp")).unwrap(),
+        b"not Pack's"
+    );
     assert_eq!(std::fs::read(tmp.join("notes.txt")).unwrap(), b"mine");
+    assert_eq!(temps(&fx.dest).len(), 2);
+}
+
+/// Makes `link` a junction to `target` (no privilege needed); `false` when the system refuses.
+#[cfg(windows)]
+fn junction(link: &Path, target: &Path) -> bool {
+    std::process::Command::new("cmd")
+        .arg("/c")
+        .arg("mklink")
+        .arg("/J")
+        .arg(link)
+        .arg(target)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+#[test]
+#[cfg(windows)]
+fn linked_pack_folders_are_refused() {
+    for part in [r"_sdc", r"_sdc\tmp", r"_sdc\displaced"] {
+        let fx = Fx::new();
+        fx.add(r"textures\a\b.dds", &noise(1000, 1));
+        let elsewhere = fx.root.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join(".sdc-pack-x.tmp"), b"keep").unwrap();
+        let link = fx.dest.join(part);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        if !junction(&link, &elsewhere) {
+            eprintln!(
+                "skipped: this system refused to make a junction at {}",
+                link.display()
+            );
+            return;
+        }
+        match run(&fx.opts(CAP3)) {
+            Err(PackError::Usage(m)) => assert!(m.contains("link"), "{part}: {m}"),
+            other => panic!("{part}: want Usage, got {other:?}"),
+        }
+        assert_eq!(
+            files_in(&elsewhere),
+            [elsewhere.join(".sdc-pack-x.tmp")],
+            "{part}"
+        );
+        assert!(!fx.dest.join(T0).exists(), "{part}");
+    }
 }
 
 #[test]
@@ -1155,6 +1259,12 @@ fn edit_between_check_and_publish_is_kept() {
     };
     let t = fx.dest.join(T0);
     assert_eq!(displaced(&fx.dest), std::slice::from_ref(&kept));
+    // Kept under its own name, in this run's folder.
+    assert_eq!(kept.file_name().unwrap(), T0);
+    assert_eq!(
+        kept.parent().unwrap().parent().unwrap(),
+        fx.sdc().join("displaced")
+    );
     assert_eq!(std::fs::read(&kept).unwrap(), b"edited aside");
     assert_eq!(std::fs::read(&t).unwrap(), b"new at T");
     assert!(std::fs::metadata(&kept).unwrap().permissions().readonly());
@@ -1166,6 +1276,256 @@ fn set_readonly(p: &Path, on: bool) {
     let mut perm = std::fs::metadata(p).unwrap().permissions();
     perm.set_readonly(on);
     std::fs::set_permissions(p, perm).unwrap();
+}
+
+#[test]
+fn displacement_never_lands_on_an_existing_file() {
+    // Leftovers of earlier runs, one in the folder this run tries first: all survive and are named.
+    let fx = Fx::new();
+    fx.twelve();
+    run(&fx.opts(CAP3)).unwrap();
+    fx.shrink();
+    let d = fx.sdc().join("displaced");
+    std::fs::create_dir_all(d.join("first")).unwrap();
+    let planted = [
+        d.join(T0),
+        d.join("first").join(T0),
+        d.join("1-X - Textures.bsa"),
+    ];
+    for (i, p) in planted.iter().enumerate() {
+        std::fs::write(p, format!("leftover {i}")).unwrap();
+    }
+    let r = pack_with_hooks(
+        &fx.opts(CAP3),
+        &|| false,
+        &mut |_| {},
+        TestHooks {
+            run_id: Some("first".into()),
+            ..TestHooks::default()
+        },
+    )
+    .unwrap();
+    for (i, p) in planted.iter().enumerate() {
+        assert_eq!(
+            std::fs::read(p).unwrap(),
+            format!("leftover {i}").as_bytes()
+        );
+        assert!(
+            r.warnings
+                .iter()
+                .any(|w| w.contains(&p.display().to_string())),
+            "{} not in {:?}",
+            p.display(),
+            r.warnings
+        );
+    }
+    assert_eq!(displaced(&fx.dest).len(), 3, "this run left nothing aside");
+    assert_eq!(root_names(&fx.dest), [T0]);
+}
+
+#[test]
+fn long_archive_names_repack() {
+    // `<N> - Textures.bsa` of 255 characters, the longest a file name can be.
+    let fx = Fx::new();
+    fx.add(r"textures\a\b.dds", &noise(1000, 1));
+    let mut o = fx.opts(CAP3);
+    o.name = "n".repeat(255 - " - Textures.bsa".len());
+    let t0 = format!("{} - Textures.bsa", o.name);
+    assert_eq!(t0.len(), 255);
+    run(&o).unwrap();
+    fx.add(r"textures\a\b.dds", &noise(1000, 2));
+    let r = run(&o).unwrap_or_else(|e| panic!("repack: {e}"));
+    assert_eq!(r.archives[0].file_name, t0);
+    assert_eq!(root_names(&fx.dest), [t0]);
+    assert!(displaced(&fx.dest).is_empty());
+}
+
+/// Opens `p` with the given Windows share mode (FILE_SHARE_READ 1, WRITE 2, DELETE 4) and keeps it open.
+#[cfg(windows)]
+fn hold(p: &Path, share: u32) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(share)
+        .open(p)
+        .unwrap()
+}
+
+#[test]
+#[cfg(windows)]
+fn a_moved_copy_held_open_by_another_program_is_kept() {
+    // A handle opened on the moved-aside copy before Pack checks it, with and without delete sharing, or none.
+    for (step, share) in [
+        (Step::AfterDisplaceTarget(0), 7),
+        (Step::AfterDisplaceTarget(0), 3),
+        (Step::AfterDisplaceTarget(0), 0),
+        (Step::AfterDisplaceStale(0), 7),
+    ] {
+        let ctx = format!("{step:?} share {share}");
+        let fx = Fx::new();
+        fx.twelve();
+        run(&fx.opts(CAP3)).unwrap();
+        fx.shrink();
+        let (name, old) = match step {
+            Step::AfterDisplaceStale(_) => ("X1.esp", fx.read("X1.esp")),
+            _ => (T0, fx.read(T0)),
+        };
+        let held = Arc::new(Mutex::new(None));
+        let (dest, h) = (fx.dest.clone(), held.clone());
+        let grab = move || {
+            let d = displaced(&dest);
+            assert_eq!(d.len(), 1, "{d:?}");
+            *h.lock().unwrap() = Some(hold(&d[0], share));
+        };
+        let r = hooked(&fx.opts(CAP3), Fault::Pause(step, Box::new(grab)));
+        drop(held.lock().unwrap().take());
+        let kept_at = match r {
+            Err(PackError::PublishStopped { path, kept_at, .. }) => {
+                assert!(path.ends_with(name), "{ctx}: {}", path.display());
+                kept_at
+            }
+            other => panic!("{ctx}: want PublishStopped, got {other:?}"),
+        };
+        // The copy survives: back at its path, or kept aside.
+        let at_path = std::fs::read(fx.dest.join(name)).ok();
+        let aside = kept_at.as_ref().map(|k| std::fs::read(k).unwrap());
+        assert!(
+            at_path.as_ref() == Some(&old) || aside.as_ref() == Some(&old),
+            "{ctx}: the copy is gone (kept_at {kept_at:?})"
+        );
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn the_moved_copy_is_held_from_check_to_delete() {
+    // Once Pack has checked the moved-aside copy, nothing can rename it or put another file in its place.
+    let fx = Fx::new();
+    fx.twelve();
+    run(&fx.opts(CAP3)).unwrap();
+    fx.shrink();
+    let swapped = Arc::new(Mutex::new(None));
+    let (dest, s) = (fx.dest.clone(), swapped.clone());
+    let swap = move || {
+        let d = displaced(&dest);
+        let moved = d[0].with_extension("moved");
+        let r = std::fs::rename(&d[0], &moved);
+        if r.is_ok() {
+            std::fs::write(&d[0], b"another file").unwrap();
+        }
+        *s.lock().unwrap() = Some((r.is_ok(), d[0].clone()));
+    };
+    hooked(
+        &fx.opts(CAP3),
+        Fault::Pause(Step::AfterInstallTarget(0), Box::new(swap)),
+    )
+    .unwrap();
+    let (renamed, path) = swapped.lock().unwrap().take().unwrap();
+    assert!(
+        !renamed,
+        "the checked copy could be renamed before its delete"
+    );
+    assert!(!path.exists());
+}
+
+#[test]
+fn an_identical_file_at_an_empty_slot_is_not_taken() {
+    // No X.esp at the final check; the author's own blank X.esp appears before Pack installs one.
+    let fx = Fx::new();
+    fx.add(r"textures\a\b.dds", &noise(1000, 1));
+    run(&fx.opts(CAP3)).unwrap();
+    let mut o = fx.opts(CAP3);
+    o.loader_plugin = true;
+    let esp = fx.dest.join("X.esp");
+    let author = {
+        let esp = esp.clone();
+        move || {
+            std::fs::write(&esp, BLANK_PLUGIN).unwrap();
+            set_readonly(&esp, true);
+        }
+    };
+    match hooked(&o, Fault::Pause(Step::BeforeTarget(1), Box::new(author))) {
+        Err(PackError::PublishStopped {
+            path,
+            kept_at: None,
+            ..
+        }) => assert_eq!(path, esp),
+        other => panic!("want PublishStopped, got {other:?}"),
+    }
+    // Still the author's file (Pack's copy would not be read-only).
+    assert!(std::fs::metadata(&esp).unwrap().permissions().readonly());
+    assert!(displaced(&fx.dest).is_empty());
+    set_readonly(&esp, false);
+}
+
+#[test]
+fn an_unlink_failure_after_a_restore_is_reported() {
+    // The moved-aside copy is edited and made read-only: it goes back, but its second name cannot be removed.
+    let fx = Fx::new();
+    fx.twelve();
+    run(&fx.opts(CAP3)).unwrap();
+    fx.shrink();
+    let dest = fx.dest.clone();
+    let edit = move || {
+        let d = displaced(&dest);
+        std::fs::write(&d[0], b"edited aside").unwrap();
+        set_readonly(&d[0], true);
+    };
+    let kept = match hooked(
+        &fx.opts(CAP3),
+        Fault::Pause(Step::AfterDisplaceTarget(0), Box::new(edit)),
+    ) {
+        Err(PackError::PublishStopped {
+            path,
+            kept_at: Some(k),
+            ..
+        }) => {
+            assert!(path.ends_with(T0));
+            k
+        }
+        other => panic!("want PublishStopped with kept_at, got {other:?}"),
+    };
+    let t = fx.dest.join(T0);
+    assert_eq!(std::fs::read(&t).unwrap(), b"edited aside");
+    assert_eq!(std::fs::read(&kept).unwrap(), b"edited aside");
+    set_readonly(&t, false);
+}
+
+#[test]
+#[cfg(windows)]
+fn a_verbatim_destination_inside_the_textures_is_refused() {
+    // `x.` (a trailing dot) only exists in the verbatim form, which canonicalising keeps.
+    let fx = Fx::new();
+    fx.twelve();
+    let abs = std::path::absolute(fx.input.join("textures")).unwrap();
+    let mut verbatim = std::ffi::OsString::from(r"\\?\");
+    verbatim.push(abs.as_os_str());
+    verbatim.push(r"\x.");
+    let dest = PathBuf::from(verbatim);
+    std::fs::create_dir(&dest).unwrap();
+    match run(&opts_for(&fx.input, &dest, CAP3)) {
+        Err(PackError::Usage(m)) => assert!(m.contains("inside the textures"), "{m}"),
+        other => panic!("want Usage, got {other:?}"),
+    }
+    assert!(files_in(&dest).is_empty(), "nothing written into it");
+}
+
+#[test]
+fn a_recorded_spelling_of_a_file_is_kept() {
+    // The record names the archive `x - textures.bsa` under the pack name `X`.
+    let fx = Fx::new();
+    fx.add(r"textures\a\b.dds", &noise(1000, 1));
+    run(&fx.opts(CAP3)).unwrap();
+    let lower = "x - textures.bsa";
+    std::fs::rename(fx.dest.join(T0), fx.dest.join("tmp-name")).unwrap();
+    std::fs::rename(fx.dest.join("tmp-name"), fx.dest.join(lower)).unwrap();
+    let text = std::fs::read_to_string(fx.record_path()).unwrap();
+    std::fs::write(fx.record_path(), text.replace(T0, lower)).unwrap();
+    fx.add(r"textures\a\b.dds", &noise(1000, 2));
+    let r = run(&fx.opts(CAP3)).unwrap();
+    assert_eq!(root_names(&fx.dest), [lower]);
+    assert_eq!(r.archives[0].file_name, lower);
+    assert_eq!(record_files(&fx.record()), [(lower.to_string(), 1, false)]);
 }
 
 const STEPS: [Step; 10] = [
@@ -1206,7 +1566,16 @@ fn pack_crash_child() {
     );
 }
 
-/// Runs `pack_crash_child` for `fx` and `step`; asserts it died there.
+/// Whether a process ended by `std::process::abort()`: on Windows its fast-fail status 0xC0000409 (observed for this
+/// test binary), elsewhere SIGABRT. A panic ends a test binary with exit code 101 instead.
+fn aborted(status: &std::process::ExitStatus) -> bool {
+    #[cfg(windows)]
+    return status.code() == Some(0xC000_0409_u32 as i32);
+    #[cfg(unix)]
+    return std::os::unix::process::ExitStatusExt::signal(status) == Some(6);
+}
+
+/// Runs `pack_crash_child` for `fx` and `step`; asserts it aborted there.
 fn crash(fx: &Fx, step: Step) {
     let label = format!("{step:?}");
     let out = std::process::Command::new(std::env::current_exe().unwrap())
@@ -1222,7 +1591,7 @@ fn crash(fx: &Fx, step: Step) {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(!out.status.success(), "the child did not die: {log}");
+    assert!(aborted(&out.status), "the child did not abort: {log}");
     assert!(
         log.contains("running 1 test"),
         "the filter ran no test: {log}"
@@ -1255,16 +1624,34 @@ fn publish_killed_at_each_step_then_rerun() {
         crash(&fx, step);
 
         let here = |n: &str| fx.dest.join(n).exists();
-        let aside: Vec<Vec<u8>> = displaced(&fx.dest)
+        let aside_paths = displaced(&fx.dest);
+        let aside: Vec<Vec<u8>> = aside_paths
             .iter()
             .map(|p| std::fs::read(p).unwrap())
             .collect();
-        let rec = fx.record();
         let ctx = format!("{step:?}");
+        // A moved-aside file keeps its name, inside this run's own folder in `displaced\`.
+        for p in &aside_paths {
+            let run_dir = p.parent().unwrap();
+            assert_eq!(
+                run_dir.parent().unwrap(),
+                fx.sdc().join("displaced"),
+                "{ctx}"
+            );
+            let want = if matches!(step, Step::AfterDisplaceStale(_)) {
+                "X1.esp"
+            } else {
+                T0
+            };
+            assert_eq!(p.file_name().unwrap(), want, "{ctx}");
+        }
+        let rec = fx.record();
         match step {
             Step::A | Step::BeforeTarget(_) => {
                 assert_eq!(fx.read(T0), old, "{ctx}");
                 assert!(aside.is_empty(), "{ctx}");
+                // The staged archive outlived the killed process (no destructor ran).
+                assert!(!temps(&fx.dest).is_empty(), "{ctx}: staged files");
                 assert_eq!(accepted(&rec, T0).len(), 2, "{ctx}: old and new");
                 assert!(
                     record_files(&rec).iter().all(|(f, _, p)| *p == (f != T0)),
@@ -1310,9 +1697,9 @@ fn publish_killed_at_each_step_then_rerun() {
             "{ctx}"
         );
         let left = displaced(&fx.dest);
-        assert_eq!(left.len(), aside.len(), "{ctx}");
+        assert_eq!(left, aside_paths, "{ctx}");
         for p in &left {
-            let n = p.file_name().unwrap().to_string_lossy().into_owned();
+            let n = p.display().to_string();
             assert!(
                 r.warnings
                     .iter()
@@ -1403,7 +1790,7 @@ fn grown_last_input_keeps_previous_pack() {
         TestHooks {
             fault: Fault::Pause(Step::AfterWalk, Box::new(grow)),
             max_entry: Some(4096),
-            max_files: None,
+            ..TestHooks::default()
         },
     );
     match r {
@@ -1475,27 +1862,30 @@ fn q1_frames_match_ba2() {
     let head: Vec<&str> = lines.next().unwrap().split(',').collect();
     let col = |n: &str| head.iter().position(|h| *h == n).unwrap();
     let (ci, cs) = (col("entry"), col("stored"));
-    let want: BTreeMap<String, u64> = lines
+    let mut want: BTreeMap<String, u64> = lines
         .filter(|l| !l.trim().is_empty())
         .map(|l| {
             let f: Vec<&str> = l.split(',').collect();
             (f[ci].replace('\\', "/"), f[cs].parse().unwrap())
         })
         .collect();
+    let total = want.len();
+    assert_eq!(total, 12);
     let bsa = Bsa::open(&fx.dest.join(T0)).unwrap();
     let mut equal = 0;
     for e in &bsa.entries {
         let frame = u64::from(e.size) - 4 - 1 - e.norm.len() as u64;
+        // Each csv row is matched once.
         let w = want
-            .get(&e.norm)
-            .unwrap_or_else(|| panic!("{} not in the csv", e.norm));
+            .remove(&e.norm)
+            .unwrap_or_else(|| panic!("{} not in the csv, or seen twice", e.norm));
         eprintln!("{}: ours {frame}, ba2 {w}", e.norm);
-        if frame == *w {
+        if frame == w {
             equal += 1;
         }
     }
-    eprintln!("equal {equal}/{}", want.len());
+    eprintln!("equal {equal}/{total}");
+    assert!(want.is_empty(), "csv rows with no entry: {want:?}");
     assert_eq!(bsa.entries.len(), 12);
-    assert_eq!(want.len(), 12);
     assert_eq!(equal, 12);
 }

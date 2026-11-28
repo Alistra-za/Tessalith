@@ -115,12 +115,17 @@ pub(crate) fn hash_file(path: &Path) -> io::Result<Option<Tuple>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
+    hash_read(&f).map(Some)
+}
+
+/// The streamed SHA-256 and size of what `r` reads.
+pub(crate) fn hash_read(r: impl io::Read) -> io::Result<Tuple> {
     let mut h = Sha256::new();
-    let size = io::copy(&mut io::BufReader::with_capacity(1 << 20, f), &mut h)?;
-    Ok(Some(Tuple {
+    let size = io::copy(&mut io::BufReader::with_capacity(1 << 20, r), &mut h)?;
+    Ok(Tuple {
         sha256: hex::encode(h.finalize()),
         size,
-    }))
+    })
 }
 
 pub(crate) fn tuple_of(bytes: &[u8]) -> Tuple {

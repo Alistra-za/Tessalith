@@ -5,7 +5,7 @@ mod record;
 
 use crate::bsa::MAX_ENTRY;
 use crate::bsa_write::{check_name, write_archive, Entry, NameError, Tally, MAX_FILES};
-use publish::{Dirs, RecordFile, Stale, Target};
+use publish::{Dirs, RecordFile, Run, Stale, Target};
 use rayon::prelude::*;
 use record::{hash_file, tuple_of, Record, Tuple};
 use sha2::{Digest, Sha256};
@@ -139,6 +139,17 @@ pub enum PackError {
         path: PathBuf,
         kept_at: Option<PathBuf>,
         written: Vec<String>,
+    },
+    /// An I/O error after publishing had started: `path` was put back when it had been moved aside, or sits at
+    /// `kept_at` (inside `_sdc\displaced\`); `written` were already replaced or removed.
+    #[error("{}: {source}; it was left as found{}. Already written: {written:?}. Pack again to finish",
+            path.display(),
+            kept_at.as_ref().map(|k| format!(" (moved aside to {})", k.display())).unwrap_or_default())]
+    PublishFailed {
+        path: PathBuf,
+        kept_at: Option<PathBuf>,
+        written: Vec<String>,
+        source: std::io::Error,
     },
     #[error("{name}: {msg}")]
     Compress { name: String, msg: String },
@@ -296,14 +307,29 @@ pub struct TestHooks {
     pub fault: Fault,
     pub max_entry: Option<usize>,
     pub max_files: Option<usize>,
+    /// The first run id tried (its folder in `_sdc\displaced\` may already exist).
+    pub run_id: Option<String>,
 }
 
-/// Test parameters `pack` runs with: no fault, the reader's limits.
+#[cfg(feature = "fault-inject")]
+impl Default for TestHooks {
+    fn default() -> Self {
+        Self {
+            fault: Fault::None,
+            max_entry: None,
+            max_files: None,
+            run_id: None,
+        }
+    }
+}
+
+/// Test parameters `pack` runs with: no fault, the reader's limits, a run id from the clock.
 struct Hooks {
     #[cfg(feature = "fault-inject")]
     fault: Fault,
     max_entry: usize,
     max_files: usize,
+    run_id: Option<String>,
 }
 
 impl Default for Hooks {
@@ -313,6 +339,7 @@ impl Default for Hooks {
             fault: Fault::None,
             max_entry: MAX_ENTRY,
             max_files: MAX_FILES,
+            run_id: None,
         }
     }
 }
@@ -363,6 +390,7 @@ pub fn pack_with_hooks(
     if let Some(n) = hooks.max_files {
         h.max_files = n;
     }
+    h.run_id = hooks.run_id;
     pack_impl(opts, cancelled, progress, &mut h)
 }
 
@@ -416,7 +444,20 @@ fn pack_impl(
             "the destination is inside the textures being packed".into(),
         ));
     }
+    // Pack's folders must be real folders: a link would send its writes and deletes elsewhere.
     let sdc = dest.join(SDC);
+    for p in [sdc.clone(), sdc.join("tmp"), sdc.join("displaced")] {
+        match std::fs::symlink_metadata(&p) {
+            Ok(m) if is_link(&m) => {
+                return Err(PackError::Usage(format!(
+                    "{} is a link (a symlink or junction); Pack writes only into a real folder",
+                    p.display()
+                )))
+            }
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(io_at(&p)(e)),
+            _ => {}
+        }
+    }
     std::fs::create_dir_all(&sdc).map_err(io_at(&sdc))?;
     let dirs = Dirs::new(canon(&dest).map_err(io_at(&dest))?);
 
@@ -469,16 +510,14 @@ fn pack_impl(
         });
     }
 
-    // 4. A killed run's staging goes; what it moved aside stays and is reported.
+    // 4. A killed run's staging goes; what it moved aside stays and is reported. Then this run claims its own id.
     for d in [&dirs.tmp, &dirs.displaced] {
         std::fs::create_dir_all(d).map_err(io_at(d))?;
     }
-    clear_staging(&dirs.tmp)?;
-    let mut leftovers: Vec<PathBuf> = std::fs::read_dir(&dirs.displaced)
-        .map_err(io_at(&dirs.displaced))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .collect();
-    leftovers.sort();
+    clear_interrupted(&dirs)?;
+    let leftovers = leftovers(&dirs.displaced)?;
+    // Declared before every staged file, so it drops after them (it removes its marker and empty folder).
+    let run = Run::start(&dirs, hooks.run_id.as_deref()).map_err(io_at(&dirs.displaced))?;
 
     // 6. Fail fast on a recorded file someone changed.
     if let Some(r) = &record {
@@ -495,6 +534,7 @@ fn pack_impl(
     // 7-9. Compress in fill order and fill the slots.
     let mut fill = Fill {
         tmp: &dirs.tmp,
+        prefix: &run.prefix,
         base: &base,
         keep_main_free: opts.keep_main_free,
         max_size: opts.max_size,
@@ -511,25 +551,19 @@ fn pack_impl(
         ..Progress::default()
     };
     let max_entry = hooks.max_entry;
+    let mut carry = None;
     let mut i = 0;
     while i < walk.textures.len() {
         if cancelled() {
             return Err(PackError::Cancelled);
         }
-        let mut j = i;
-        let mut bytes = 0u64;
-        while j < walk.textures.len() && j - i < BATCH_FILES {
-            let s = walk.textures[j].size;
-            if j > i && bytes + s > BATCH_BYTES {
-                break;
-            }
-            bytes += s;
-            j += 1;
-        }
+        let reads = read_batch(&walk.textures, i, &mut carry, BATCH_BYTES, max_entry)?;
+        let j = i + reads.len();
         let batch = &walk.textures[i..j];
         let frames: Vec<_> = batch
             .par_iter()
-            .map(|c| compress_one(c, max_entry))
+            .zip(reads)
+            .map(|(c, data)| compress_one(c, data))
             .collect();
         for (c, frame) in batch.iter().zip(frames) {
             if cancelled() {
@@ -560,7 +594,7 @@ fn pack_impl(
         });
     }
     let packed_bytes = fill.packed_bytes;
-    let archives = fill.done;
+    let mut archives = fill.done;
     let mut plugins: Vec<String> = Vec::new();
     if opts.loader_plugin {
         plugins.push(format!("{base}.esp"));
@@ -572,6 +606,15 @@ fn pack_impl(
             }
         }
     }
+    // A slot the record already lists keeps the record's exact spelling of its file.
+    let recorded = |n: &str| record.as_ref().and_then(|r| r.get(n));
+    let spelled = |n: &mut String| {
+        if let Some(f) = recorded(n) {
+            n.clone_from(&f.file);
+        }
+    };
+    archives.iter_mut().for_each(|a| spelled(&mut a.name));
+    plugins.iter_mut().for_each(spelled);
     let record_name = record_path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -601,12 +644,11 @@ fn pack_impl(
         .collect();
     let plugin_tuple = tuple_of(&BLANK_PLUGIN);
     for p in &plugins {
-        let mut t = publish::new_temp(&dirs.tmp).map_err(io_at(&dirs.tmp))?;
+        let mut t = publish::new_temp(&dirs.tmp, &run.prefix).map_err(io_at(&dirs.tmp))?;
         t.write_all(&BLANK_PLUGIN).map_err(io_at(t.path()))?;
         t.as_file().sync_all().map_err(io_at(t.path()))?;
         staged.push((p.clone(), t.into_temp_path(), plugin_tuple.clone()));
     }
-    let recorded = |n: &str| record.as_ref().and_then(|r| r.get(n));
     let mut targets = Vec::with_capacity(staged.len());
     for (name, temp, new) in staged {
         let path = dirs.dest.join(&name);
@@ -652,7 +694,7 @@ fn pack_impl(
         path: record_path,
         found,
     };
-    let removed = publish::publish(&dirs, &base, targets, stale, &record_file, hooks)?;
+    let removed = publish::publish(&dirs, &run, &base, targets, stale, &record_file, hooks)?;
 
     // 12. Warnings.
     let mut warnings = Vec::new();
@@ -679,6 +721,7 @@ fn pack_impl(
             root.display()
         ));
     }
+    drop(run);
     drop(lock);
     Ok(PackReport {
         packed_archive_bytes: summary.iter().map(|a| a.bytes).sum(),
@@ -716,6 +759,7 @@ fn walk(
     max_entry: usize,
 ) -> Result<Walk, PackError> {
     let skip_dest = !same_path(dest, input) && within(dest, input);
+    let dest_key = path_key(dest);
     let mut textures = Vec::new();
     let mut loose = Vec::new();
     let entries = walkdir::WalkDir::new(input)
@@ -725,7 +769,7 @@ fn walk(
             !(e.depth() > 0
                 && e.file_type().is_dir()
                 && (e.file_name().eq_ignore_ascii_case(SDC)
-                    || skip_dest && same_path(e.path(), dest)))
+                    || skip_dest && path_key(e.path()) == dest_key))
         });
     for e in entries {
         let e = e.map_err(|err| PackError::Io {
@@ -759,6 +803,14 @@ fn walk(
             Err(reason) => loose.push(Loose { rel, reason }),
         }
     }
+    Ok(Walk {
+        textures: fill_order(textures, &mut loose),
+        loose,
+    })
+}
+
+/// `textures` sorted by stored name; a second file with the same stored name goes to `loose`.
+fn fill_order(mut textures: Vec<Candidate>, loose: &mut Vec<Loose>) -> Vec<Candidate> {
     textures.sort_by(|a, b| a.name.cmp(&b.name));
     let mut kept: Vec<Candidate> = Vec::with_capacity(textures.len());
     for c in textures {
@@ -771,10 +823,7 @@ fn walk(
             kept.push(c);
         }
     }
-    Ok(Walk {
-        textures: kept,
-        loose,
-    })
+    kept
 }
 
 /// The stored name of the file at `rel` (relative to the input folder, which is itself `textures` when
@@ -806,17 +855,52 @@ fn classify(
     Ok(name)
 }
 
-/// Reads and compresses one file; `None` when it is now longer than the reader takes (it grew after the walk).
-fn compress_one(c: &Candidate, max_entry: usize) -> Result<Option<(Vec<u8>, u32)>, PackError> {
+/// Reads one file, at most `max_entry + 1` bytes; `None` when it is longer than the reader takes (it grew after the
+/// walk).
+fn read_capped(c: &Candidate, max_entry: usize) -> Result<Option<Vec<u8>>, PackError> {
     let f = File::open(&c.path).map_err(io_at(&c.path))?;
     let limit = max_entry as u64 + 1;
     let mut data = Vec::with_capacity(c.size.min(limit) as usize);
     f.take(limit)
         .read_to_end(&mut data)
         .map_err(io_at(&c.path))?;
-    if data.len() > max_entry {
-        return Ok(None);
+    Ok((data.len() <= max_entry).then_some(data))
+}
+
+/// Reads the next compress batch from `cands[start..]`: at most `BATCH_FILES` files and `budget` bytes, a larger file
+/// alone. Returns one read per file (`None`: over `max_entry`); a read that would overflow the batch is kept in
+/// `carry` for the next one.
+fn read_batch(
+    cands: &[Candidate],
+    start: usize,
+    carry: &mut Option<Option<Vec<u8>>>,
+    budget: u64,
+    max_entry: usize,
+) -> Result<Vec<Option<Vec<u8>>>, PackError> {
+    let mut reads = Vec::new();
+    let mut bytes = 0u64;
+    // Counted at the length read, not the size the walk saw (a file may have grown since).
+    while start + reads.len() < cands.len() && reads.len() < BATCH_FILES {
+        let data = match carry.take() {
+            Some(d) => d,
+            None => read_capped(&cands[start + reads.len()], max_entry)?,
+        };
+        let n = data.as_ref().map_or(0, |d| d.len() as u64);
+        if !reads.is_empty() && bytes + n > budget {
+            *carry = Some(data);
+            break;
+        }
+        bytes += n;
+        reads.push(data);
     }
+    Ok(reads)
+}
+
+/// Compresses one file read by `read_batch`; `None` passes through (the file stays loose).
+fn compress_one(c: &Candidate, data: Option<Vec<u8>>) -> Result<Option<(Vec<u8>, u32)>, PackError> {
+    let Some(data) = data else {
+        return Ok(None);
+    };
     let mut frame = Vec::new();
     lz4f::compress_frame(&data, &mut frame).map_err(|e| PackError::Compress {
         name: c.name.clone(),
@@ -842,6 +926,7 @@ struct Spool {
 
 struct Fill<'a> {
     tmp: &'a Path,
+    prefix: &'a str,
     base: &'a str,
     keep_main_free: bool,
     max_size: u64,
@@ -897,7 +982,7 @@ impl Fill<'_> {
             let spool = match &mut self.spool {
                 Some(s) => s,
                 None => self.spool.insert(Spool {
-                    file: publish::new_temp(self.tmp).map_err(io_at(self.tmp))?,
+                    file: publish::new_temp(self.tmp, self.prefix).map_err(io_at(self.tmp))?,
                     at: Vec::new(),
                     len: 0,
                 }),
@@ -926,7 +1011,7 @@ impl Fill<'_> {
             return Ok(());
         };
         let (name, _) = slot(self.base, self.done.len(), self.keep_main_free);
-        let temp = publish::new_temp(self.tmp).map_err(io_at(self.tmp))?;
+        let temp = publish::new_temp(self.tmp, self.prefix).map_err(io_at(self.tmp))?;
         let (predicted, hash, len) = {
             let mut out = HashWriter {
                 inner: BufWriter::with_capacity(1 << 20, temp.as_file()),
@@ -992,25 +1077,77 @@ impl<W: Write> Write for HashWriter<W> {
     }
 }
 
-/// Deletes a killed run's staging: every `.sdc-pack-*.tmp` in `_sdc\tmp\` (only Pack writes there, under the lock).
-fn clear_staging(tmp: &Path) -> Result<(), PackError> {
-    for e in std::fs::read_dir(tmp).map_err(io_at(tmp))? {
-        let e = e.map_err(io_at(tmp))?;
-        let name = e.file_name();
-        let name = name.to_string_lossy();
-        if !(name.starts_with(publish::TEMP_PREFIX) && name.ends_with(".tmp")) {
+/// Deletes the staging of killed runs: for each marker `_sdc\run-<id>` (written by that run under the lock before it
+/// staged anything), the files `_sdc\tmp\.sdc-pack-<id>-*.tmp`, then the marker. Other files in `tmp\` stay. Empty run
+/// folders in `displaced\` go; files in them are never touched.
+fn clear_interrupted(dirs: &Dirs) -> Result<(), PackError> {
+    let entries = |dir: &Path| -> Result<Vec<std::fs::DirEntry>, PackError> {
+        std::fs::read_dir(dir)
+            .map_err(io_at(dir))?
+            .map(|e| e.map_err(io_at(dir)))
+            .collect()
+    };
+    let remove = |p: &Path| match std::fs::remove_file(p) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(io_at(p)(e)),
+        _ => Ok(()),
+    };
+    let is_file = |e: &std::fs::DirEntry| e.file_type().is_ok_and(|t| t.is_file());
+    let staged = entries(&dirs.tmp)?;
+    for marker in entries(&dirs.sdc)? {
+        let name = marker.file_name();
+        let Some(id) = name.to_str().and_then(|n| n.strip_prefix("run-")) else {
+            continue;
+        };
+        if !is_file(&marker) {
             continue;
         }
-        if e.file_type().is_ok_and(|t| t.is_file()) {
-            match std::fs::remove_file(e.path()) {
-                Err(err) if err.kind() != io::ErrorKind::NotFound => {
-                    return Err(io_at(&e.path())(err))
-                }
-                _ => {}
+        let prefix = format!("{}{id}-", publish::TEMP_PREFIX);
+        for t in &staged {
+            let n = t.file_name();
+            let n = n.to_string_lossy();
+            if n.starts_with(&prefix) && n.ends_with(".tmp") && is_file(t) {
+                remove(&t.path())?;
             }
+        }
+        remove(&marker.path())?;
+    }
+    for d in entries(&dirs.displaced)? {
+        if d.file_type().is_ok_and(|t| t.is_dir()) {
+            // Fails, and is left, when it holds anything.
+            let _ = std::fs::remove_dir(d.path());
         }
     }
     Ok(())
+}
+
+/// The files in `displaced\` and in its run folders: what earlier runs moved aside and could not put back.
+fn leftovers(displaced: &Path) -> Result<Vec<PathBuf>, PackError> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(displaced).map_err(io_at(displaced))? {
+        let e = e.map_err(io_at(displaced))?;
+        if e.file_type().map_err(io_at(&e.path()))?.is_dir() {
+            let dir = e.path();
+            for f in std::fs::read_dir(&dir).map_err(io_at(&dir))? {
+                out.push(f.map_err(io_at(&dir))?.path());
+            }
+        } else {
+            out.push(e.path());
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Whether `m` (from `symlink_metadata`) is a link: on Windows any reparse point, a junction included.
+#[cfg(windows)]
+fn is_link(m: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    m.file_attributes() & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_link(m: &std::fs::Metadata) -> bool {
+    m.file_type().is_symlink()
 }
 
 /// `p` canonicalised, in the plain form (see `plain`).
@@ -1086,14 +1223,34 @@ fn plain(p: PathBuf) -> PathBuf {
     p
 }
 
-/// Whether `p` is `root` or inside it, comparing components ASCII case-insensitively.
+/// `p`'s components in one form for comparing: a verbatim prefix as its ordinary one (`\\?\C:` as `c:`, `\\?\UNC\s\x`
+/// as `\\s\x`), every component ASCII-lowercased. A verbatim path with a trailing-dot component compares as the
+/// folder it names.
+fn path_key(p: &Path) -> Vec<String> {
+    use std::path::Prefix;
+    p.components()
+        .map(|c| {
+            let mut s = match c {
+                Component::Prefix(pre) => match pre.kind() {
+                    Prefix::Disk(d) | Prefix::VerbatimDisk(d) => format!("{}:", d as char),
+                    Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => format!(
+                        r"\\{}\{}",
+                        server.to_string_lossy(),
+                        share.to_string_lossy()
+                    ),
+                    _ => c.as_os_str().to_string_lossy().into_owned(),
+                },
+                _ => c.as_os_str().to_string_lossy().into_owned(),
+            };
+            s.make_ascii_lowercase();
+            s
+        })
+        .collect()
+}
+
+/// Whether `p` is `root` or inside it (see `path_key`).
 fn within(p: &Path, root: &Path) -> bool {
-    let mut parts = p.components();
-    root.components().all(|r| {
-        parts
-            .next()
-            .is_some_and(|c| c.as_os_str().eq_ignore_ascii_case(r.as_os_str()))
-    })
+    path_key(p).starts_with(&path_key(root))
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -1152,5 +1309,93 @@ mod tests {
         assert_eq!(files, [3, 3, 1]);
         let names: Vec<&str> = r.archives.iter().map(|a| a.file_name.as_str()).collect();
         assert_eq!(names, ["X - Textures.bsa", "X.bsa", "X1 - Textures.bsa"]);
+    }
+
+    /// Files of `on_disk` bytes each, listed with `walked` as their size at the walk.
+    fn cands(dir: &Path, on_disk: &[usize], walked: &[u64]) -> Vec<Candidate> {
+        on_disk
+            .iter()
+            .zip(walked)
+            .enumerate()
+            .map(|(i, (&n, &w))| {
+                let path = dir.join(format!("{i}.dds"));
+                std::fs::write(&path, vec![i as u8; n]).unwrap();
+                Candidate {
+                    path,
+                    rel: PathBuf::from(format!(r"textures\{i}.dds")),
+                    name: format!(r"textures\{i}.dds"),
+                    size: w,
+                }
+            })
+            .collect()
+    }
+
+    /// The batches `read_batch` makes, as index lists, with the read lengths checked.
+    fn batches(c: &[Candidate], budget: u64) -> Vec<Vec<usize>> {
+        let (mut out, mut carry, mut i) = (Vec::new(), None, 0);
+        while i < c.len() {
+            let reads = read_batch(c, i, &mut carry, budget, MAX_ENTRY).unwrap();
+            assert!(!reads.is_empty());
+            for (k, r) in reads.iter().enumerate() {
+                let want = std::fs::metadata(&c[i + k].path).unwrap().len();
+                assert_eq!(r.as_ref().unwrap().len() as u64, want);
+            }
+            out.push((i..i + reads.len()).collect());
+            i += reads.len();
+        }
+        assert!(carry.is_none());
+        out
+    }
+
+    #[test]
+    fn batches_follow_the_bytes_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = cands(dir.path(), &[100, 100, 100], &[100, 100, 100]);
+        assert_eq!(batches(&c, 200), [vec![0, 1], vec![2]], "200 bytes fit 200");
+        assert_eq!(batches(&c, 199), [vec![0], vec![1], vec![2]]);
+        // A file over the budget is a batch of its own, first or after others.
+        let c = cands(dir.path(), &[300, 100], &[300, 100]);
+        assert_eq!(batches(&c, 200), [vec![0], vec![1]]);
+        let c = cands(dir.path(), &[100, 300, 50], &[100, 300, 50]);
+        assert_eq!(batches(&c, 200), [vec![0], vec![1], vec![2]]);
+        // Files that grew after the walk count at the size read, not the size listed.
+        let c = cands(dir.path(), &[100, 100, 100], &[10, 10, 10]);
+        assert_eq!(batches(&c, 150), [vec![0], vec![1], vec![2]]);
+        // At most BATCH_FILES files.
+        let n = BATCH_FILES + 6;
+        let c = cands(dir.path(), &vec![1; n], &vec![1; n]);
+        let sizes: Vec<usize> = batches(&c, BATCH_BYTES).iter().map(Vec::len).collect();
+        assert_eq!(sizes, [BATCH_FILES, 6]);
+    }
+
+    #[test]
+    fn a_second_file_with_one_stored_name_stays_loose() {
+        let c = |rel: &str, name: &str| Candidate {
+            path: PathBuf::from(rel),
+            rel: PathBuf::from(rel),
+            name: name.into(),
+            size: 1,
+        };
+        let mut loose = Vec::new();
+        let kept = fill_order(
+            vec![
+                c(r"textures\b.dds", r"textures\b.dds"),
+                c(r"Textures\A.dds", r"textures\a.dds"),
+                c(r"textures\a.dds", r"textures\a.dds"),
+            ],
+            &mut loose,
+        );
+        let names: Vec<&Path> = kept.iter().map(|k| k.rel.as_path()).collect();
+        assert_eq!(
+            names,
+            [Path::new(r"Textures\A.dds"), Path::new(r"textures\b.dds")]
+        );
+        assert_eq!(
+            loose,
+            [Loose {
+                rel: PathBuf::from(r"textures\a.dds"),
+                reason: LooseReason::Name(NameError::Duplicate)
+            }]
+        );
     }
 }
