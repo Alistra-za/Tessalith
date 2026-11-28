@@ -485,7 +485,7 @@ Exit codes: 0 every image written; 1 an input wrote nothing (no mask, a mask of 
 sdc pack <FOLDER> --out <dir> [--name <name>] [--max-size <size>] [--keep-main-bsa-free] [--loader-plugin]
 ```
 
-Packs the `.dds` files under `textures\` of a folder (normally your export folder) into Skyrim SE BSA archives, so a mod uploads as a few files instead of thousands. Everything else stays loose: files outside `textures\`, files that are not `.dds`, and any texture Pack can't store (a name that isn't plain ASCII, a path over 255 bytes, a file over 512 MiB). `sdc pack` lists each of them with its reason <!-- D:IK6 -->, and it never changes a loose source file. Archives and Pack's `_sdc` folder go to `--out`; if that is the folder you pack, they land inside it.
+Packs the `.dds` files under `textures\` of a folder (normally your export folder) into Skyrim SE BSA archives, so a mod uploads as a few files instead of thousands. Everything else stays loose: files outside `textures\`, files that are not `.dds`, and any texture Pack can't store (a name that isn't plain ASCII, a path over 255 bytes, a file over 512 MiB). `sdc pack` lists each of those it scans with its reason <!-- D:IK6 -->; it skips any `_sdc` folder and a destination nested inside the folder, so files there are not listed. It never changes a loose source file. Archives and Pack's `_sdc` folder go to `--out`; if that is the folder you pack, they land inside it.
 
 | Argument | Meaning |
 |---|---|
@@ -505,7 +505,7 @@ sdc pack export\MyMod --out release --max-size 1900M
 sdc pack export\MyMod --out release --keep-main-bsa-free --loader-plugin
 ```
 
-Exit codes: 0 written; 1 cancelled (no archive or plugin was published), or publishing stopped part way, either because a file at an output name changed or was in use, or because an I/O error hit after the first output was written (the message lists what was already written; pack again to finish); 2 a usage error or a refusal before any output was published (nothing to pack, a size over the limit, a file Pack didn't write, another Pack running); 3 a read, write or compress error before publishing started, and a second Ctrl+C. Any run may leave `<out>\_sdc\pack.lock` behind; it is Pack's own file.
+Exit codes: 0 written; 1 cancelled (no archive or plugin was published), or publishing stopped part way, either because a file at an output name changed or was in use, or because an I/O error hit during publishing (the message lists what was already written, which may be nothing; pack again to finish); 2 a usage error or a refusal before any output was published (nothing to pack, a size over the limit, a file Pack didn't write, another Pack running); 3 a read, write or compress error before publishing started, and a second Ctrl+C. Any run may leave `<out>\_sdc\pack.lock` behind; it is Pack's own file. <!-- D:IK8 -->
 
 ## Cubemaps from the command line
 

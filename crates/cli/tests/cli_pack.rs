@@ -193,6 +193,7 @@ fn loose_files_all_listed() {
         .iter()
         .take_while(|l| l.starts_with("  "))
         .collect();
+    assert_eq!(listed.len(), 25, "{out}");
     let want: std::collections::BTreeSet<String> = (0..25)
         .map(|i| format!("  meshes\\m{i:02}.nif (not a .dds under textures\\)"))
         .collect();
@@ -220,7 +221,9 @@ fn rerun_with_fewer_outputs_prints_removed() {
 /// Two owned archives (`X - Textures.bsa`, `X.bsa`), then both inputs change so a repack replaces both; the second is
 /// held open by this process. Pack installs the first, then stops on the second: exit 1, and stderr names both.
 #[cfg(windows)]
-fn publish_stopped_by_a_held_file(share: u32, what: &str) {
+fn publish_stopped_by_a_held_file(share: u32, stopped: bool) {
+    // only `PublishStopped` says this; both variants say "Pack again to finish"
+    const STOPPED: &str = "changed while Pack was publishing";
     use std::os::windows::fs::OpenOptionsExt;
     let fx = Fx::new("Mod");
     for i in 0..8 {
@@ -241,7 +244,8 @@ fn publish_stopped_by_a_held_file(share: u32, what: &str) {
     drop(held);
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("X.bsa"), "{err}");
-    assert!(err.contains(what), "{err}");
+    assert!(err.contains("Pack again to finish"), "{err}");
+    assert_eq!(err.contains(STOPPED), stopped, "{err}");
     assert!(
         err.contains("Already written: [\"X - Textures.bsa\"]"),
         "{err}"
@@ -253,14 +257,14 @@ fn publish_stopped_by_a_held_file(share: u32, what: &str) {
 #[cfg(windows)]
 #[test]
 fn held_without_delete_sharing_is_exit_1_publish_failed() {
-    publish_stopped_by_a_held_file(1, "Pack again to finish");
+    publish_stopped_by_a_held_file(1, false);
 }
 
 /// Read and delete sharing: the move succeeds, then Pack's exclusive open finds the handle and stops on the file.
 #[cfg(windows)]
 #[test]
 fn held_with_delete_sharing_is_exit_1_publish_stopped() {
-    publish_stopped_by_a_held_file(1 | 4, "changed while Pack was publishing");
+    publish_stopped_by_a_held_file(1 | 4, true);
 }
 
 #[test]

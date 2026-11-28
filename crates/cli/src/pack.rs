@@ -4,7 +4,7 @@ use crate::cancel::on_interrupt;
 use engine::api::{CancelToken, EngineError};
 use std::fmt::Write as _;
 use std::io::IsTerminal;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 use vfs::pack::{default_name, pack, PackError, PackOptions, DEFAULT_MAX_SIZE};
@@ -23,11 +23,21 @@ const CANCELLING_NOTE: &str =
 /// How often the file count is printed to a terminal.
 const PROGRESS_EVERY: Duration = Duration::from_secs(2);
 
-/// The latest count Pack reported, read by the timer thread.
+/// The latest count Pack reported, read by the timer thread. Done and total are one `u64` (done in the high half),
+/// so a reader never sees a new done beside an old total. Pack's file limit is far below 2^32.
 #[derive(Default)]
-struct Counts {
-    done: AtomicUsize,
-    total: AtomicUsize,
+struct Counts(AtomicU64);
+
+impl Counts {
+    fn set(&self, done: usize, total: usize) {
+        let pair = (u64::from(done as u32) << 32) | u64::from(total as u32);
+        self.0.store(pair, Ordering::Relaxed);
+    }
+
+    fn get(&self) -> (u32, u32) {
+        let pair = self.0.load(Ordering::Relaxed);
+        ((pair >> 32) as u32, pair as u32)
+    }
 }
 
 /// Calls `emit("packing <done>/<total>")` every `every` until `stop`'s sender is dropped.
@@ -38,11 +48,8 @@ fn report_every(
     mut emit: impl FnMut(String),
 ) {
     while let Err(mpsc::RecvTimeoutError::Timeout) = stop.recv_timeout(every) {
-        emit(format!(
-            "packing {}/{}",
-            counts.done.load(Ordering::Relaxed),
-            counts.total.load(Ordering::Relaxed)
-        ));
+        let (done, total) = counts.get();
+        emit(format!("packing {done}/{total}"));
     }
 }
 
@@ -128,8 +135,7 @@ pub fn run(a: PackArgs) -> Result<i32, EngineError> {
             s.spawn(move || report_every(&stop_rx, PROGRESS_EVERY, counts, |l| err!("{l}")));
         }
         let r = pack(&opts, &|| cancel.is_cancelled(), &mut |p| {
-            counts.done.store(p.files_done, Ordering::Relaxed);
-            counts.total.store(p.files_total, Ordering::Relaxed);
+            counts.set(p.files_done, p.files_total);
         });
         drop(stop_tx);
         r
@@ -179,6 +185,7 @@ pub fn run(a: PackArgs) -> Result<i32, EngineError> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use std::time::Instant;
 
     #[test]
     fn publish_stopped_is_exit_1_and_names_what_was_written() {
@@ -199,8 +206,7 @@ mod tests {
     #[test]
     fn progress_ticks_without_a_completed_file_and_stops_with_pack() {
         let counts = Counts::default();
-        counts.done.store(0, Ordering::Relaxed);
-        counts.total.store(7, Ordering::Relaxed);
+        counts.set(0, 7);
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let (line_tx, line_rx) = mpsc::channel::<String>();
         std::thread::scope(|s| {
@@ -210,13 +216,23 @@ mod tests {
                     let _ = line_tx.send(l);
                 })
             });
-            let wait = Duration::from_secs(10);
-            assert_eq!(line_rx.recv_timeout(wait).unwrap(), "packing 0/7");
-            counts.done.store(3, Ordering::Relaxed);
-            // a tick after the update shows the new count; earlier queued ticks may still say 0
-            let mut seen = line_rx.recv_timeout(wait).unwrap();
-            while seen != "packing 3/7" {
-                seen = line_rx.recv_timeout(wait).unwrap();
+            assert_eq!(
+                line_rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+                "packing 0/7"
+            );
+            counts.set(3, 7);
+            // One deadline for the whole wait: a reporter stuck on the old count fails here, within it, instead of
+            // renewing a timeout on every line. Earlier queued ticks may still say 0.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                assert!(
+                    Instant::now() < deadline,
+                    "no `packing 3/7` within the deadline"
+                );
+                let left = deadline.saturating_duration_since(Instant::now());
+                if line_rx.recv_timeout(left).is_ok_and(|l| l == "packing 3/7") {
+                    break;
+                }
             }
             drop(stop_tx);
             t.join().unwrap();
