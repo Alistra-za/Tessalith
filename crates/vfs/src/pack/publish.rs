@@ -7,9 +7,15 @@
 //! power loss (not a process crash) can lose the last rename or record write; upgrade if a user reports a damaged
 //! record after a power cut.
 //!
-//! shortcut: an edit written through a handle another program opened before Pack ran, and kept writable, is caught
-//! only up to Pack's own exclusive open of the moved-aside file (a handle still open then makes Pack keep the copy).
-//! Every Tessalith export that checks a recorded hash has the same limit; upgrade if a user reports a lost edit.
+//! shortcut (accepted limit 1, narrowed): Pack opens the moved-aside copy with no sharing, then hashes and deletes it
+//! through that one handle. A handle another program still holds then makes Pack keep the copy, and a write closed
+//! before that open is in the hash, so on Windows an edit is not lost this way; outside Windows the delete goes by
+//! name after the check. Upgrade if a user reports a lost edit.
+//!
+//! shortcut (accepted limit 5): `_sdc` is Pack's private folder while `pack.lock` is held. Another program creating,
+//! replacing or re-linking entries inside it during a run (in `tmp\`, this run's `displaced\<id>\`, the record) is out
+//! of scope; what is there at the start, and every path outside `_sdc`, keeps the full rule. Upgrade if a user reports
+//! another tool writing into `_sdc`.
 use super::record::{hash_read, FileEntry, Record, Tuple};
 use super::{Hooks, PackError, Step};
 use std::fs::File;
@@ -40,12 +46,33 @@ impl Dirs {
 }
 
 /// This run's own places: `_sdc\displaced\<id>\` (created here, so nothing is in it) and the marker `_sdc\run-<id>`
-/// that tells a later run the staging named `.sdc-pack-<id>-*.tmp` is a killed run's. Dropping it removes the marker
-/// and the folder when it is empty; it is declared before any staged file, so it drops after them.
+/// (holding `marker_text(id)`) that tells a later run the staging named `.sdc-pack-<id>-*.tmp` is a killed run's.
+/// Dropping it removes the folder when it is empty and the marker when none of its staging is left; it is declared
+/// before any staged file, so it drops after them.
 pub(super) struct Run {
     pub dir: PathBuf,
     pub prefix: String,
     marker: PathBuf,
+    tmp: PathBuf,
+}
+
+/// What Pack writes into a run marker; a `run-*` file holding anything else is not Pack's.
+pub(super) fn marker_text(id: &str) -> String {
+    format!("Tessalith Pack run {id}\n")
+}
+
+/// Whether `id` has the form Pack makes: hex process id, `-`, hex clock, and an optional `-<n>` retry number.
+pub(super) fn is_run_id(id: &str) -> bool {
+    let hex = |s: &str| !s.is_empty() && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let mut parts = id.split('-');
+    let (Some(pid), Some(clock)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    let retry = parts.next();
+    hex(pid)
+        && hex(clock)
+        && retry.is_none_or(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        && parts.next().is_none()
 }
 
 impl Run {
@@ -74,16 +101,21 @@ impl Run {
                 Err(e) => return Err(e),
             }
             let marker = dirs.sdc.join(format!("run-{id}"));
-            match std::fs::OpenOptions::new()
+            let made = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(&marker)
-            {
-                Ok(_) => {
+                .and_then(|mut f| {
+                    f.write_all(marker_text(&id).as_bytes())?;
+                    f.sync_all()
+                });
+            match made {
+                Ok(()) => {
                     return Ok(Run {
                         dir,
                         prefix: format!("{TEMP_PREFIX}{id}-"),
                         marker,
+                        tmp: dirs.tmp.clone(),
                     })
                 }
                 Err(e) => {
@@ -100,8 +132,15 @@ impl Run {
 
 impl Drop for Run {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.marker);
         let _ = std::fs::remove_dir(&self.dir);
+        // A staged file whose delete failed (another program held it) keeps the marker, so a later run removes it.
+        let staging_left = std::fs::read_dir(&self.tmp).map_or(true, |rd| {
+            rd.flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with(&self.prefix))
+        });
+        if !staging_left {
+            let _ = std::fs::remove_file(&self.marker);
+        }
     }
 }
 
@@ -115,10 +154,11 @@ pub(super) struct Target {
 }
 
 /// A recorded file this run does not write: the tuple its file matched at the final check, or every recorded tuple when
-/// it was already gone.
+/// it was already gone (`present` false: nothing at its path then, so nothing is moved from there now).
 pub(super) struct Stale {
     pub name: String,
     pub keep: Vec<Tuple>,
+    pub present: bool,
 }
 
 /// The record as step 3 found it: its path and the bytes that were validated (`None`: there was no record).
@@ -157,7 +197,7 @@ pub(super) fn publish(
 
     let mut written: Vec<String> = Vec::new();
     let mut removed = Vec::new();
-    let provisional = Record::new(
+    let prov = Record::new(
         name,
         targets
             .iter()
@@ -178,8 +218,8 @@ pub(super) fn publish(
                 pending_removal: true,
             }))
             .collect(),
-    )
-    .to_bytes();
+    );
+    let provisional = prov.to_bytes();
     write_record(
         dirs,
         run,
@@ -214,14 +254,15 @@ pub(super) fn publish(
                         hooks.at(Step::AfterDisplaceTarget(n), &dirs.sdc);
                         match check_held(&aside, std::slice::from_ref(m)) {
                             Ok(Check::Match(h)) => Some(h),
-                            Ok(Check::Mismatch(found)) => {
-                                return Err(undo(&aside, path, Some(&found), &written, None))
+                            Ok(Check::Mismatch | Check::InUse | Check::NotAFile) => {
+                                return Err(undo(&aside, path, &written, None))
                             }
-                            Ok(Check::InUse) => {
-                                return Err(undo(&aside, path, None, &written, None))
-                            }
-                            Err(e) => return Err(undo(&aside, path, None, &written, Some(e))),
+                            Err(e) => return Err(undo(&aside, path, &written, Some(e))),
                         }
+                    }
+                    // Something is at the move's destination: nothing was moved.
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                        return Err(stopped(path, None, &written))
                     }
                     Err(e) => return Err(failed(&path, None, &written, e)),
                 }
@@ -231,17 +272,30 @@ pub(super) fn publish(
             hooks.at(Step::AfterDisplaceTarget(n), &dirs.sdc);
         }
         if let Err(e) = t.temp.persist_noclobber(&to) {
-            let cause = (e.error.kind() != io::ErrorKind::AlreadyExists).then_some(e.error);
-            return Err(match held {
-                Some(h) => {
-                    let (aside, found) = (h.path.clone(), h.tuple.clone());
-                    drop(h);
-                    undo(&aside, path, Some(&found), &written, cause)
-                }
-                None => match cause {
-                    None => stopped(path, None, &written),
-                    Some(source) => failed(&path, None, &written, source),
-                },
+            let collided = e.error.kind() == io::ErrorKind::AlreadyExists;
+            let cause = (!collided).then_some(e.error);
+            let kept_at = held.map(|h| {
+                let aside = h.path.clone();
+                drop(h);
+                restore(&aside, &path)
+            });
+            if collided {
+                // Another file took the path: the record stops accepting this run's tuple for it, so a later run
+                // never takes that file for Pack's.
+                let mut r = prov.clone();
+                forget(&mut r, &t.name, &t.new);
+                write_record(
+                    dirs,
+                    run,
+                    &record.path,
+                    &r.to_bytes(),
+                    Some(&provisional),
+                    &written,
+                )?;
+            }
+            return Err(match cause {
+                None => stopped(path, kept_at, &written),
+                Some(source) => failed(&path, kept_at, &written, source),
             });
         }
         hooks.at(Step::AfterInstallTarget(n), &dirs.sdc);
@@ -250,7 +304,7 @@ pub(super) fn publish(
             let aside = h.path.clone();
             // The new file is at the path, so an undo keeps the old copy aside and says where.
             h.delete()
-                .map_err(|e| undo(&aside, path, None, &written, Some(e)))?;
+                .map_err(|e| failed(&path, Some(aside), &written, e))?;
         }
         hooks.at(Step::AfterTarget(n), &dirs.sdc);
     }
@@ -259,19 +313,26 @@ pub(super) fn publish(
         hooks.at(Step::BeforeStale(n), &dirs.sdc);
         let path = dirs.dest.join(&s.name);
         let aside = run.dir.join(&s.name);
-        let moved = displace(&path, &aside).map_err(|e| failed(&path, None, &written, e))?;
+        // Absent at the final check: whatever is there now is not Pack's and is never moved.
+        let moved = s.present
+            && match displace(&path, &aside) {
+                Ok(moved) => moved,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    return Err(stopped(path, None, &written))
+                }
+                Err(e) => return Err(failed(&path, None, &written, e)),
+            };
         hooks.at(Step::AfterDisplaceStale(n), &dirs.sdc);
         // Gone already (an interrupted run removed it): dropped from the record, not listed as removed.
         if moved {
             match check_held(&aside, &s.keep) {
                 Ok(Check::Match(h)) => h
                     .delete()
-                    .map_err(|e| undo(&aside, path.clone(), None, &written, Some(e)))?,
-                Ok(Check::Mismatch(found)) => {
-                    return Err(undo(&aside, path, Some(&found), &written, None))
+                    .map_err(|e| undo(&aside, path.clone(), &written, Some(e)))?,
+                Ok(Check::Mismatch | Check::InUse | Check::NotAFile) => {
+                    return Err(undo(&aside, path, &written, None))
                 }
-                Ok(Check::InUse) => return Err(undo(&aside, path, None, &written, None)),
-                Err(e) => return Err(undo(&aside, path, None, &written, Some(e))),
+                Err(e) => return Err(undo(&aside, path, &written, Some(e))),
             }
             removed.push(s.name.clone());
             written.push(s.name.clone());
@@ -307,52 +368,73 @@ fn failed(
     }
 }
 
-/// The one way out after `path` was moved aside to `aside`: puts it back when nothing is at `path`, and names where a
-/// copy stays. `found` is the tuple Pack read from the copy, if it could; `cause` an I/O error (else the file changed
-/// or is in use).
-fn undo(
-    aside: &Path,
-    path: PathBuf,
-    found: Option<&Tuple>,
-    written: &[String],
-    cause: Option<io::Error>,
-) -> PackError {
-    let kept_at = restore(aside, &path, found);
+/// The one way out after `path` was moved aside to `aside`: puts it back when nothing is at `path`, and names the
+/// moved-aside name, which is always kept. `cause` is an I/O error (else the file changed, is in use, or is a link).
+fn undo(aside: &Path, path: PathBuf, written: &[String], cause: Option<io::Error>) -> PackError {
+    let kept_at = Some(restore(aside, &path));
     match cause {
         None => stopped(path, kept_at, written),
         Some(source) => failed(&path, kept_at, written, source),
     }
 }
 
-/// Moves whatever file is at `path` right now to `aside` in this run's fresh folder; `false` when there is none. The
-/// file moved is the file Pack then checks, so an edit that lands before the move is seen.
+/// `r` without the tuple `new` for `file`, and without `file` when nothing else is accepted for it.
+fn forget(r: &mut Record, file: &str, new: &Tuple) {
+    for f in r.files.iter_mut().filter(|f| f.file == file) {
+        f.accepted.retain(|t| t != new);
+    }
+    r.files.retain(|f| !f.accepted.is_empty());
+}
+
+/// Moves whatever entry is at `path` right now to `aside` in this run's fresh folder, never replacing a file there
+/// (`AlreadyExists`); `false` when there is none. The entry moved is the entry Pack then checks, so an edit that lands
+/// before the move is seen.
 fn displace(path: &Path, aside: &Path) -> io::Result<bool> {
-    match std::fs::rename(path, aside) {
+    match move_no_replace(path, aside) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
 }
 
+/// `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` (std's rename replaces): fails when `to` exists. Same volume.
+#[cfg(windows)]
+fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    let wide = |p: &Path| -> io::Result<Vec<u16>> {
+        Ok(file_form(p)?
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect())
+    };
+    let (from, to) = (wide(from)?, wide(to)?);
+    // SAFETY: both are NUL-terminated UTF-16 strings that live for the whole call; flags 0 asks for a same-volume move
+    // that fails when the destination exists.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// shortcut: elsewhere a check then a rename (the move can replace a file created in between); upgrade to
+/// `renameat2(RENAME_NOREPLACE)` if Pack is used outside Windows.
+#[cfg(not(windows))]
+fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    std::fs::rename(from, to)
+}
+
 /// Puts a moved-aside file back at `path` without replacing anything there: a hard link fails when `path` exists, and
 /// keeps the file's attributes, which `tempfile`'s persist would reset (and a dropped `TempPath` would delete the
-/// file). The second name in `displaced\` goes only when it still holds `found`, deleted through an exclusive handle.
-/// Returns where a copy stays in `displaced\` (`None`: the file is only at `path`).
-fn restore(aside: &Path, path: &Path, found: Option<&Tuple>) -> Option<PathBuf> {
-    let kept = Some(aside.to_path_buf());
-    if std::fs::hard_link(aside, path).is_err() {
-        return kept;
-    }
-    let Some(found) = found else {
-        return kept;
-    };
-    match check_held(aside, std::slice::from_ref(found)) {
-        Ok(Check::Match(h)) => match h.delete() {
-            Ok(()) => None,
-            Err(_) => kept,
-        },
-        _ => kept,
-    }
+/// file). The moved-aside name is never removed afterwards (a reopen by name could meet another file); it is returned
+/// so the error names it.
+fn restore(aside: &Path, path: &Path) -> PathBuf {
+    let _ = std::fs::hard_link(aside, path);
+    aside.to_path_buf()
 }
 
 /// A moved-aside file Pack has checked, open so that no other program can open, rename or delete it until it is
@@ -360,43 +442,73 @@ fn restore(aside: &Path, path: &Path, found: Option<&Tuple>) -> Option<PathBuf> 
 struct Held {
     file: File,
     path: PathBuf,
-    tuple: Tuple,
 }
 
 enum Check {
     Match(Held),
-    /// It holds other bytes (the tuple read).
-    Mismatch(Tuple),
+    /// It holds other bytes.
+    Mismatch,
     /// Another program has it open.
     InUse,
+    /// A link or a folder, never followed: kept without hashing.
+    NotAFile,
 }
 
-/// Opens `path` exclusively (Windows: no sharing, with delete access) and hashes it through that handle.
+/// Opens the entry at `path` itself, not what a link points to, exclusively (Windows: no sharing, delete access),
+/// keeps a link or folder as found, and hashes a file through that handle.
 fn check_held(path: &Path, ok: &[Tuple]) -> io::Result<Check> {
+    // Elsewhere the open follows links, so the entry is looked at first.
+    #[cfg(not(windows))]
+    if !std::fs::symlink_metadata(path)?.file_type().is_file() {
+        return Ok(Check::NotAFile);
+    }
     let file = match open_exclusive(path) {
         Ok(f) => f,
         Err(e) if is_sharing_violation(&e) => return Ok(Check::InUse),
         Err(e) => return Err(e),
     };
+    if !is_plain_file(&file.metadata()?) {
+        return Ok(Check::NotAFile);
+    }
     let tuple = hash_read(&file)?;
     Ok(if ok.contains(&tuple) {
         Check::Match(Held {
             file,
             path: path.to_path_buf(),
-            tuple,
         })
     } else {
-        Check::Mismatch(tuple)
+        Check::Mismatch
     })
 }
 
+/// A regular file, not a reparse point (symlink, junction) and not a folder; read through the handle, so it describes
+/// the entry opened.
+#[cfg(windows)]
+fn is_plain_file(m: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    };
+    m.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) == 0
+}
+
+#[cfg(not(windows))]
+fn is_plain_file(m: &std::fs::Metadata) -> bool {
+    m.file_type().is_file()
+}
+
+/// The entry itself (`FILE_FLAG_OPEN_REPARSE_POINT`: a link is opened, not its target; `FILE_FLAG_BACKUP_SEMANTICS`
+/// lets a folder or junction open so it can be told apart and kept).
 #[cfg(windows)]
 fn open_exclusive(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_GENERIC_READ};
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+    };
     std::fs::OpenOptions::new()
         .access_mode(FILE_GENERIC_READ | DELETE)
         .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)
 }
 
@@ -564,4 +676,38 @@ fn long_form(p: &Path) -> io::Result<PathBuf> {
 #[cfg(not(windows))]
 fn long_form(p: &Path) -> io::Result<PathBuf> {
     Ok(p.to_path_buf())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_entry_is_kept_unread() {
+        // A junction (no privilege needed, unlike a file symlink) is a reparse entry: kept, never hashed or deleted.
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("inside.txt"), b"keep").unwrap();
+        let link = dir.path().join("link");
+        let made = std::process::Command::new("cmd")
+            .arg("/c")
+            .arg("mklink")
+            .arg("/J")
+            .arg(&link)
+            .arg(&target)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !made {
+            eprintln!("skipped: this system refused to make a junction");
+            return;
+        }
+        assert!(matches!(check_held(&link, &[]), Ok(Check::NotAFile)));
+        assert!(link.exists());
+        assert_eq!(std::fs::read(target.join("inside.txt")).unwrap(), b"keep");
+        // A plain file is read.
+        let file = dir.path().join("f.bin");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(matches!(check_held(&file, &[]), Ok(Check::Mismatch)));
+    }
 }

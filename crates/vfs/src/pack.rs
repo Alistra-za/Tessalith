@@ -130,21 +130,23 @@ pub enum PackError {
     BadRecord(PathBuf, String),
     #[error("another Pack is writing to {}", .0.display())]
     Busy(PathBuf),
-    /// Publishing had started: `written` were already replaced or removed; `path` was left as found, or, when
-    /// putting it back failed, sits at `kept_at` (inside `_sdc\displaced\`).
-    #[error("{} changed while Pack was publishing; it was left as found{}. Already written: {written:?}. Pack again to finish",
+    /// Publishing had started: `written` were already replaced or removed. Pack did not replace `path`. When Pack had
+    /// moved the file at `path` aside, `kept_at` names that copy (inside `_sdc\displaced\`); Pack put it back at
+    /// `path` when nothing else was there, and keeps the moved-aside name either way.
+    #[error("{} changed while Pack was publishing, so Pack did not replace it.{} Already written: {written:?}. Pack again to finish",
             path.display(),
-            kept_at.as_ref().map(|k| format!(" (moved aside to {})", k.display())).unwrap_or_default())]
+            kept_at.as_ref().map(|k| format!(" The file Pack had moved from there is also kept at {} (put back where nothing else took its place).", k.display())).unwrap_or_default())]
     PublishStopped {
         path: PathBuf,
         kept_at: Option<PathBuf>,
         written: Vec<String>,
     },
-    /// An I/O error after publishing had started: `path` was put back when it had been moved aside, or sits at
-    /// `kept_at` (inside `_sdc\displaced\`); `written` were already replaced or removed.
-    #[error("{}: {source}; it was left as found{}. Already written: {written:?}. Pack again to finish",
+    /// An I/O error after publishing had started at `path`. `written` were already replaced or removed (`path` among
+    /// them when its new file was installed); `kept_at` names the file Pack had moved from `path`, inside
+    /// `_sdc\displaced\`.
+    #[error("{}: {source}. Already written: {written:?}.{} Pack again to finish",
             path.display(),
-            kept_at.as_ref().map(|k| format!(" (moved aside to {})", k.display())).unwrap_or_default())]
+            kept_at.as_ref().map(|k| format!(" The file Pack had moved from there is kept at {}.", k.display())).unwrap_or_default())]
     PublishFailed {
         path: PathBuf,
         kept_at: Option<PathBuf>,
@@ -444,20 +446,8 @@ fn pack_impl(
             "the destination is inside the textures being packed".into(),
         ));
     }
-    // Pack's folders must be real folders: a link would send its writes and deletes elsewhere.
     let sdc = dest.join(SDC);
-    for p in [sdc.clone(), sdc.join("tmp"), sdc.join("displaced")] {
-        match std::fs::symlink_metadata(&p) {
-            Ok(m) if is_link(&m) => {
-                return Err(PackError::Usage(format!(
-                    "{} is a link (a symlink or junction); Pack writes only into a real folder",
-                    p.display()
-                )))
-            }
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(io_at(&p)(e)),
-            _ => {}
-        }
-    }
+    refuse_links(&sdc)?;
     std::fs::create_dir_all(&sdc).map_err(io_at(&sdc))?;
     let dirs = Dirs::new(canon(&dest).map_err(io_at(&dest))?);
 
@@ -514,6 +504,7 @@ fn pack_impl(
     for d in [&dirs.tmp, &dirs.displaced] {
         std::fs::create_dir_all(d).map_err(io_at(d))?;
     }
+    refuse_links(&dirs.sdc)?;
     clear_interrupted(&dirs)?;
     let leftovers = leftovers(&dirs.displaced)?;
     // Declared before every staged file, so it drops after them (it removes its marker and empty folder).
@@ -531,7 +522,8 @@ fn pack_impl(
         }
     }
 
-    // 7-9. Compress in fill order and fill the slots.
+    // 7-9. Compress in fill order and fill the slots (the first staged file is written below).
+    refuse_links(&dirs.sdc)?;
     let mut fill = Fill {
         tmp: &dirs.tmp,
         prefix: &run.prefix,
@@ -675,14 +667,15 @@ fn pack_impl(
     let mut stale = Vec::with_capacity(stale_files.len());
     for f in stale_files {
         let path = dirs.dest.join(&f.file);
-        let keep = match hash_file(&path).map_err(io_at(&path))? {
-            None => f.accepted.clone(),
-            Some(t) if f.accepted.contains(&t) => vec![t],
+        let (keep, present) = match hash_file(&path).map_err(io_at(&path))? {
+            None => (f.accepted.clone(), false),
+            Some(t) if f.accepted.contains(&t) => (vec![t], true),
             Some(_) => return Err(PackError::Foreign(path)),
         };
         stale.push(Stale {
             name: f.file.clone(),
             keep,
+            present,
         });
     }
     if cancelled() {
@@ -864,7 +857,12 @@ fn read_capped(c: &Candidate, max_entry: usize) -> Result<Option<Vec<u8>>, PackE
     f.take(limit)
         .read_to_end(&mut data)
         .map_err(io_at(&c.path))?;
-    Ok((data.len() <= max_entry).then_some(data))
+    if data.len() > max_entry {
+        return Ok(None);
+    }
+    // A file that shrank since the walk keeps no room beyond what was read.
+    data.shrink_to_fit();
+    Ok(Some(data))
 }
 
 /// Reads the next compress batch from `cands[start..]`: at most `BATCH_FILES` files and `budget` bytes, a larger file
@@ -892,6 +890,10 @@ fn read_batch(
         }
         bytes += n;
         reads.push(data);
+        // Full, or one file over the budget alone: done before reading the next.
+        if bytes >= budget {
+            break;
+        }
     }
     Ok(reads)
 }
@@ -1078,8 +1080,9 @@ impl<W: Write> Write for HashWriter<W> {
 }
 
 /// Deletes the staging of killed runs: for each marker `_sdc\run-<id>` (written by that run under the lock before it
-/// staged anything), the files `_sdc\tmp\.sdc-pack-<id>-*.tmp`, then the marker. Other files in `tmp\` stay. Empty run
-/// folders in `displaced\` go; files in them are never touched.
+/// staged anything; only a name with Pack's id form holding exactly Pack's marker text counts), the files
+/// `_sdc\tmp\.sdc-pack-<id>-*.tmp`, then the marker. Other files in `_sdc` and `tmp\` stay. Empty run folders in
+/// `displaced\` go; files in them are never touched.
 fn clear_interrupted(dirs: &Dirs) -> Result<(), PackError> {
     let entries = |dir: &Path| -> Result<Vec<std::fs::DirEntry>, PackError> {
         std::fs::read_dir(dir)
@@ -1095,10 +1098,20 @@ fn clear_interrupted(dirs: &Dirs) -> Result<(), PackError> {
     let staged = entries(&dirs.tmp)?;
     for marker in entries(&dirs.sdc)? {
         let name = marker.file_name();
-        let Some(id) = name.to_str().and_then(|n| n.strip_prefix("run-")) else {
+        let Some(id) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix("run-"))
+            .filter(|id| publish::is_run_id(id))
+        else {
             continue;
         };
-        if !is_file(&marker) {
+        let want = publish::marker_text(id);
+        let pack_wrote = is_file(&marker)
+            && marker
+                .metadata()
+                .is_ok_and(|m| m.len() == want.len() as u64)
+            && std::fs::read(marker.path()).is_ok_and(|b| b == want.as_bytes());
+        if !pack_wrote {
             continue;
         }
         let prefix = format!("{}{id}-", publish::TEMP_PREFIX);
@@ -1136,6 +1149,28 @@ fn leftovers(displaced: &Path) -> Result<Vec<PathBuf>, PackError> {
     }
     out.sort();
     Ok(out)
+}
+
+/// Refuses `_sdc`, `_sdc\tmp` and `_sdc\displaced` when one is a link: a link would send Pack's writes and deletes
+/// elsewhere. Checked at the start, before cleanup and before the first staged file.
+///
+/// shortcut (accepted limit 5): `_sdc` is Pack's private folder while `pack.lock` is held, so a link made there by
+/// another program between these checks is out of scope; one present at the start is refused. Upgrade if a user
+/// reports another tool re-linking `_sdc` during a pack.
+fn refuse_links(sdc: &Path) -> Result<(), PackError> {
+    for p in [sdc.to_path_buf(), sdc.join("tmp"), sdc.join("displaced")] {
+        match std::fs::symlink_metadata(&p) {
+            Ok(m) if is_link(&m) => {
+                return Err(PackError::Usage(format!(
+                    "{} is a link (a symlink or junction); Pack writes only into a real folder",
+                    p.display()
+                )))
+            }
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(io_at(&p)(e)),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Whether `m` (from `symlink_metadata`) is a link: on Windows any reparse point, a junction included.
@@ -1366,6 +1401,29 @@ mod tests {
         let c = cands(dir.path(), &vec![1; n], &vec![1; n]);
         let sizes: Vec<usize> = batches(&c, BATCH_BYTES).iter().map(Vec::len).collect();
         assert_eq!(sizes, [BATCH_FILES, 6]);
+    }
+
+    #[test]
+    fn an_oversized_file_is_returned_before_the_next_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = cands(dir.path(), &[300, 300, 10], &[300, 300, 10]);
+        let mut carry = None;
+        let first = read_batch(&c, 0, &mut carry, 200, MAX_ENTRY).unwrap();
+        assert_eq!(first.len(), 1);
+        assert!(carry.is_none(), "the second file was read with the first");
+        let second = read_batch(&c, 1, &mut carry, 200, MAX_ENTRY).unwrap();
+        assert_eq!(second.len(), 1);
+        assert!(carry.is_none());
+    }
+
+    #[test]
+    fn a_read_keeps_no_more_room_than_it_read() {
+        // Listed at 1 000 000 bytes by the walk, 100 on disk now.
+        let dir = tempfile::tempdir().unwrap();
+        let c = cands(dir.path(), &[100], &[1_000_000]);
+        let data = read_capped(&c[0], MAX_ENTRY).unwrap().unwrap();
+        assert_eq!(data.len(), 100);
+        assert!(data.capacity() < 1000, "capacity {}", data.capacity());
     }
 
     #[test]
