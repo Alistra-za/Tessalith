@@ -304,7 +304,9 @@ fn candidate_metrics(
                 .map(|q| [0, 1, 2].map(|c| srgb_to_linear(f64::from(q[c]) / 255.0)))
                 .collect();
             let (halo, texels) = halo(&linear, &refs.bounds[i - 1], w, h, EDGE_RANGE, HALO_REACH);
-            row["c"] = json!({"overshoot_share": overshoot_share(base, (w, h), effective_filter(prep, p), ex, ey),
+            let filt = effective_filter(prep, p);
+            let overshoot = overshoot_share(base, (w, h), filt, p.mips.kaiser_width, ex, ey);
+            row["c"] = json!({"overshoot_share": overshoot,
                 "halo": halo, "halo_texels": texels});
         } else {
             let alpha: Vec<u8> = level.iter().map(|q| q[3]).collect();
@@ -773,9 +775,19 @@ const NAMES: [&str; 2] = ["box", "tent"];
 
 // The fixture project converted in-process once per (name, override set).
 fn convert(configs: &[(&str, &str)]) -> Roots {
+    convert_project(
+        |input| {
+            crate::profile_fixture::write_project(input).unwrap();
+        },
+        configs,
+    )
+}
+
+// The project `write` puts in a new input folder, converted in-process once per (name, override set).
+fn convert_project(write: impl Fn(&Path), configs: &[(&str, &str)]) -> Roots {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("in");
-    crate::profile_fixture::write_project(&input).unwrap();
+    write(&input);
     let mut roots = Roots {
         dir,
         names: vec![],
@@ -1599,6 +1611,46 @@ fn ssim2_scores_land_at_their_own_destination() {
             assert_eq!(lv["a"]["ssim2"], want, "{lv}");
         }
     }
+}
+
+/// Note LX8: the emitted overshoot share reruns the resampler at each configuration's own `mips.kaiser_width`. A
+/// 32x8 opaque Kaiser diffuse, black with green from column 16 (wrapped, so two steps), at level 1 (16x4): 16 of 64
+/// texels overshoot at width 3 and 32 at width 6 (plan review values). Catches a scorer that assumes width 3.
+#[test]
+fn overshoot_share_reads_each_configuration_s_kaiser_width() {
+    let write = |input: &Path| {
+        let png = input.join("textures/clutter/step.png");
+        fs::create_dir_all(png.parent().unwrap()).unwrap();
+        let toml = "[files.\"textures/clutter/step.png\"]\nsubtype = \"diffuse\"\nmips.filter = \"kaiser\"\n";
+        fs::write(input.join("sdc.toml"), toml).unwrap();
+        let step = |x: u32| if x < 16 { 0 } else { 255 };
+        image::RgbImage::from_fn(32, 8, |x, _| image::Rgb([0, step(x), 0]))
+            .save(&png)
+            .unwrap();
+    };
+    let r = convert_project(
+        write,
+        &[("w3", "mips.kaiser_width=3"), ("w6", "mips.kaiser_width=6")],
+    );
+    for (i, width) in [3u8, 6].into_iter().enumerate() {
+        let p = &r.job(i, "step.dds").profile;
+        assert_eq!(
+            (p.mips.filter, p.mips.kaiser_width),
+            (MipFilter::Kaiser, width)
+        );
+    }
+    let work = tempfile::tempdir().unwrap();
+    let outcome = score_texture(
+        &r.configs("step.dds"),
+        &r.key("step.dds"),
+        "all",
+        "",
+        work.path(),
+    );
+    let row = kept(&outcome);
+    let share = |name: &str| row["configs"][name]["levels"][0]["c"]["overshoot_share"].as_f64();
+    assert_eq!(share("w3"), Some(16.0 / 64.0), "{row}");
+    assert_eq!(share("w6"), Some(32.0 / 64.0), "{row}");
 }
 
 #[test]

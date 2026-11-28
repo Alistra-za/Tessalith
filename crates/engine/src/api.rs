@@ -857,21 +857,13 @@ fn anti_ringing_bytes(src: (u32, u32), dst: (u32, u32)) -> u64 {
 
 /// What a tent-ranked coverage fit holds at its peak (Note LX6), for a chain of `levels` levels from `l0` (each axis
 /// halved, at least 1, per level) whose level 0 is fitted too when `fit_level0` (after a resize). While resampling
-/// level i: the rank arrays of levels 1 to i (4 B a texel), both tap tables of `filter::axis_taps` (per row a `Vec`
-/// header and up to 2·reach + 2 entries, reach = ceil(stretch) + 1 for tent; one entry when the axis keeps its size)
-/// and the f64 row pass (level i's width x mip 0's height). While fitting: every rank array and the selection's
-/// indices (8 B a texel) of the largest level fitted. The larger of the two.
+/// level i: the rank arrays of levels 1 to i (4 B a texel), both tent tap tables of `filter::axis_taps`
+/// (`filter::tap_table_bytes`: per row a `Vec` header and 2·reach + 2 entries, reach = ceil(stretch) + 1 for tent;
+/// one entry when the axis keeps its size) and the f64 row pass (level i's width x mip 0's height). While fitting:
+/// every rank array and the selection's indices (8 B a texel) of the largest level fitted. The larger of the two.
 fn rank_bytes(l0: (u32, u32), levels: u32, fit_level0: bool) -> u64 {
-    let entry = std::mem::size_of::<(u32, f64)>() as u64;
-    let row = std::mem::size_of::<Vec<(u32, f64)>>() as u64;
     let taps = |n: u32, m: u32| {
-        let per_row = if n == m {
-            1
-        } else {
-            let s = f64::from(n) / f64::from(m);
-            2 * ((crate::filter::radius(MipFilter::Tent) * s).ceil() as u64 + 1) + 2
-        };
-        u64::from(m) * (row + per_row * entry)
+        crate::filter::tap_table_bytes(n, m, MipFilter::Tent, crate::config::DEFAULT_KAISER_WIDTH)
     };
     let (mut l, mut ranks, mut resample, mut level1) = (l0, 0u64, 0u64, 0u64);
     for i in 1..levels {
@@ -892,10 +884,35 @@ fn rank_bytes(l0: (u32, u32), levels: u32, fit_level0: bool) -> u64 {
     resample.max(ranks + 8 * sorted)
 }
 
+/// The tap tables of the largest polyphase resample of a job filtered with `f` (MQ-C17, Note LX8): both axes'
+/// `filter::axis_taps` tables (`filter::tap_table_bytes`, Kaiser at `kaiser_width`) of each level below mip 0, each
+/// resampled from mip 0 at `to` (each axis halved, at least 1, per level), and of a down resize from the grown image.
+/// One resample's tables are live at a time, so the largest counts.
+fn polyphase_tap_bytes(
+    f: MipFilter,
+    kaiser_width: u8,
+    grown: (u32, u32),
+    to: (u32, u32),
+    levels: u32,
+) -> u64 {
+    use crate::filter::tap_table_bytes;
+    let pair = |src: (u32, u32), dst: (u32, u32)| {
+        tap_table_bytes(src.0, dst.0, f, kaiser_width)
+            + tap_table_bytes(src.1, dst.1, f, kaiser_width)
+    };
+    let resize = if grown != to { pair(grown, to) } else { 0 };
+    let (mut l, mut chain) = (to, 0u64);
+    for _ in 1..levels {
+        l = ((l.0 / 2).max(1), (l.1 / 2).max(1));
+        chain = chain.max(pair(to, l));
+    }
+    resize.max(chain)
+}
+
 /// [`estimated_bytes`] of the job's input, plus what its variance bake holds (DECISIONS R4; the M4 carry "the
 /// summed-area table counts against `--mem-budget`", a length pyramid since R5), plus (S-mips-11) 8 B/texel for a
-/// non-box filter's intermediate and 32 B/texel for a resize (64 when an axis grows), both on the input's size, plus, for complex grass,
-/// one more float chain (both half chains and the stacked chain are live together in `grass::build`), plus, with
+/// non-box filter's intermediate and 32 B/texel for a resize (64 when an axis grows), both on the input's size,
+/// plus a non-box filter's tap tables ([`polyphase_tap_bytes`]), plus, for complex grass, one more float chain (both half chains and the stacked chain are live together in `grass::build`), plus, with
 /// `mips.anti_ringing` on a Mitchell or Kaiser job, the footprint bounds of its largest step ([`anti_ringing_bytes`]),
 /// plus, with `mips.coverage_rank = tent` where coverage preservation applies, the ranked fit's peak ([`rank_bytes`]).
 fn job_bytes(job: &ResolvedJob) -> u64 {
@@ -964,6 +981,14 @@ fn job_bytes(job: &ResolvedJob) -> u64 {
         } else {
             0
         };
+        // MQ-C17: every polyphase resample (tent, Mitchell and Kaiser alike) holds its two tap tables.
+        let taps = if p.mips.filter != MipFilter::Box {
+            let levels = crate::mips::level_count(to.0, to.1, &p.mips.levels);
+            let grown = (to.0.max(w), to.1.max(h));
+            polyphase_tap_bytes(p.mips.filter, p.mips.kaiser_width, grown, to, levels)
+        } else {
+            0
+        };
         let grass = if p.subtype == Subtype::ComplexGrass {
             texels * 16 * 134 / 100
         } else {
@@ -982,7 +1007,7 @@ fn job_bytes(job: &ResolvedJob) -> u64 {
             let output = if dj.kind == GrassStack { 2 } else { 1 };
             texels * 16 * (colour + 1 + detail + output)
         });
-        texels * (filter + resize) + grass + derived + lengths + ringing + rank
+        texels * (filter + resize) + taps + grass + derived + lengths + ringing + rank
     });
     // DECISIONS DS8: a cube holds every source plus three float cubes of its face size (base, blur copy, mip chain).
     let cube = job.cube.as_ref().map_or(0, |c| {
@@ -5190,6 +5215,53 @@ mod tests {
         let off = job_bytes(&j);
         j.profile.mips.anti_ringing = true;
         assert_eq!(job_bytes(&j) - off, 0);
+    }
+
+    /// MQ-C17, Note LX8: a polyphase job (tent, Mitchell and Kaiser alike) is charged, beyond the box job and its 8 B a
+    /// texel, the two tap tables of its largest resample. A row is a 24 B `Vec` header and 2·reach + 2 entries of 16 B
+    /// (`(u32, f64)` on the 64-bit targets built), reach = ceil(radius · stretch) + 1, with the Kaiser radius its width.
+    #[test]
+    fn job_bytes_counts_polyphase_tap_tables() {
+        use crate::config::ResizeMode;
+        let d = tempfile::tempdir().unwrap();
+        let taps = |name: &str, dims: (u32, u32), filter: MipFilter, width: u8, half: bool| {
+            let mut j = png_job(d.path(), name, dims, Subtype::Diffuse);
+            if half {
+                j.profile.resize = ResizeMode::Half;
+            }
+            (j.profile.mips.filter, j.profile.mips.kaiser_width) = (MipFilter::Box, width);
+            let boxed = job_bytes(&j);
+            j.profile.mips.filter = filter;
+            job_bytes(&j) - boxed - 8 * u64::from(dims.0) * u64::from(dims.1)
+        };
+        // (a) 64x64: level 1 (32x32, stretch 2) has the largest tables, 32 rows an axis. Kaiser width 3: reach 7, 16
+        // entries a row; width 6: reach 13, 28 entries.
+        let k = MipFilter::Kaiser;
+        assert_eq!(
+            taps("a.png", (64, 64), k, 3, false),
+            2 * 32 * (24 + 16 * 16)
+        );
+        assert_eq!(
+            taps("a.png", (64, 64), k, 6, false),
+            2 * 32 * (24 + 28 * 16)
+        );
+        // Tent (reach 3, 8 entries) and Mitchell (reach 5, 12 entries) ignore the width.
+        for width in [3, 6] {
+            let tent = taps("a.png", (64, 64), MipFilter::Tent, width, false);
+            assert_eq!(tent, 2 * 32 * (24 + 8 * 16), "width {width}");
+            let mitchell = taps("a.png", (64, 64), MipFilter::Mitchell, width, false);
+            assert_eq!(mitchell, 2 * 32 * (24 + 12 * 16), "width {width}");
+        }
+        // (b) 4096x16 with `resize = half` is written 2048x8. The down resize (2048 rows from 4096 and 8 from 16, both
+        // stretch 2) beats level 1 of the chain (1024 + 4 rows at the same stretch).
+        assert_eq!(
+            taps("b.png", (4096, 16), k, 3, true),
+            (2048 + 8) * (24 + 16 * 16)
+        );
+        assert_eq!(
+            taps("b.png", (4096, 16), k, 6, true),
+            (2048 + 8) * (24 + 28 * 16)
+        );
     }
 
     /// Note LX6: with `mips.coverage_rank = tent` on a coverage-preserving job, `job_bytes` adds the larger of the rank

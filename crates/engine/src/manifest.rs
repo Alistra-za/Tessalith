@@ -739,6 +739,34 @@ mod tests {
         assert_ne!(profile_sha256(&p).unwrap(), profile_sha256(&tent).unwrap());
     }
 
+    /// Note LX8: `mips.kaiser_width` follows `resize_floor`'s numeric pattern. 3 is the default and never serialised,
+    /// so no built-in profile hash moves; an absent key reads as 3, an explicit 3 keeps the hash, 6 moves it. Catches
+    /// a field serialised at its default (every profile hash moves) and a default other than 3.
+    #[test]
+    fn kaiser_width_three_is_the_default_and_not_serialised() {
+        let p = PresetRegistry::builtin()
+            .unwrap()
+            .profile("cs-quality", Target::Cs, Subtype::Diffuse)
+            .unwrap();
+        assert_eq!(p.mips.kaiser_width, 3);
+        let mut v = serde_json::to_value(&p).unwrap();
+        assert!(v["mips"].get("kaiser_width").is_none(), "{}", v["mips"]);
+        let absent: Profile = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(absent.mips.kaiser_width, 3);
+        v["mips"]["kaiser_width"] = 3.into();
+        let three: Profile = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(three, p);
+        assert_eq!(profile_sha256(&p).unwrap(), profile_sha256(&three).unwrap());
+        v["mips"]["kaiser_width"] = 6.into();
+        let six: Profile = serde_json::from_value(v).unwrap();
+        assert_eq!(six.mips.kaiser_width, 6);
+        assert_eq!(
+            serde_json::to_value(&six).unwrap()["mips"]["kaiser_width"],
+            6
+        );
+        assert_ne!(profile_sha256(&p).unwrap(), profile_sha256(&six).unwrap());
+    }
+
     /// Note CL40: a `normal`'s `renormalize_bake` (the opt-in gloss bake) hashes as `renormalize`; a `coat_normal`'s
     /// does not (its self-bake changes its bytes).
     #[test]

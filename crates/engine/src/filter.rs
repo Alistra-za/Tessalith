@@ -1,5 +1,5 @@
 //! Mip and resize filters (spec §5.5, DECISIONS S-mips-2).
-use crate::config::{Category, MipEdge, MipFilter, Profile};
+use crate::config::{Category, MipEdge, MipFilter, Profile, DEFAULT_KAISER_WIDTH};
 use crate::image::Rgba32F;
 use crate::profile::{self, Stage as Timing};
 use rayon::prelude::*;
@@ -42,13 +42,18 @@ pub fn filter_allowed(p: &Profile) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Kernel support in destination texels (RESULTS-2 B8, S-mips-4).
+/// Kernel support in destination texels (RESULTS-2 B8, S-mips-4), Kaiser at the default width 3.
 pub fn radius(f: MipFilter) -> f64 {
+    radius_w(f, DEFAULT_KAISER_WIDTH)
+}
+
+/// [`radius`] with Kaiser at half-width `kaiser_width` (`mips.kaiser_width`, Note LX8); the other filters ignore it.
+pub fn radius_w(f: MipFilter, kaiser_width: u8) -> f64 {
     match f {
         MipFilter::Box => 0.5,
         MipFilter::Tent => 1.0,
         MipFilter::Mitchell => 2.0,
-        MipFilter::Kaiser => 3.0,
+        MipFilter::Kaiser => f64::from(kaiser_width),
     }
 }
 
@@ -73,6 +78,12 @@ fn sinc(t: f64) -> f64 {
 /// Kernel weight at `x` destination texels from the centre, as RESULTS-2 B8 measured them (S-mips-4): tent,
 /// Mitchell B = C = 1/3, Kaiser width 3, alpha 4, stretch 1. Box is the unit box of half-width 0.5.
 pub fn kernel(f: MipFilter, x: f64) -> f64 {
+    kernel_w(f, x, DEFAULT_KAISER_WIDTH)
+}
+
+/// [`kernel`] with Kaiser at half-width `kaiser_width`, which sets both its cutoff and its Bessel window; alpha stays 4
+/// and stretch 1 at every width (Note LX8). The other filters ignore it.
+pub fn kernel_w(f: MipFilter, x: f64, kaiser_width: u8) -> f64 {
     let a = x.abs();
     match f {
         MipFilter::Box => f64::from(u8::from(a <= 0.5)),
@@ -96,10 +107,9 @@ pub fn kernel(f: MipFilter, x: f64) -> f64 {
             }
         }
         MipFilter::Kaiser => {
-            const W: f64 = 3.0;
             const ALPHA: f64 = 4.0;
             const STRETCH: f64 = 1.0;
-            let t = x / W;
+            let t = x / f64::from(kaiser_width);
             if t.abs() < 1.0 {
                 sinc(x * STRETCH) * bessel_i0(ALPHA * (1.0 - t * t).sqrt()) / bessel_i0(ALPHA)
             } else {
@@ -115,27 +125,60 @@ const KAISER_SAMPLES: u32 = 32;
 /// The Kaiser weight of source texel `j` (spanning `[j, j + 1]`) for a destination texel centred at `centre`, both in
 /// source texels, with stretch `s = n/m`: the kernel's mean at the texel's 32 evenly spaced midpoints, as NVTT 2 and
 /// NVTT 3.2.5 weight their taps (Note LX8). Cost: 32 kernel calls per tap, in the tap setup only.
-fn kaiser_texel_mean(j: f64, centre: f64, s: f64) -> f64 {
+fn kaiser_texel_mean(j: f64, centre: f64, s: f64, kaiser_width: u8) -> f64 {
     let n = f64::from(KAISER_SAMPLES);
     let sum: f64 = (0..KAISER_SAMPLES)
         .map(|k| {
-            kernel(
+            kernel_w(
                 MipFilter::Kaiser,
                 ((j + (f64::from(k) + 0.5) / n) - centre) / s,
+                kaiser_width,
             )
         })
         .sum();
     sum / n
 }
 
+/// How many source texels either side of a destination centre [`axis_taps`] visits: `ceil(radius · n/m) + 1`.
+fn tap_reach(n: u32, m: u32, f: MipFilter, kaiser_width: u8) -> f64 {
+    let s = f64::from(n) / f64::from(m);
+    (radius_w(f, kaiser_width) * s).ceil() + 1.0
+}
+
+/// The capacity of each tap row [`axis_taps`] builds: 1 when the axis keeps its size, else `2·reach + 2`, every
+/// source texel the row's loop can visit (`floor(c − reach) ..= ceil(c + reach)` with a whole `reach`). The rows are
+/// allocated at exactly this, so `api::job_bytes` charges the allocation (MQ-C17).
+pub(crate) fn tap_row_capacity(n: u32, m: u32, f: MipFilter, kaiser_width: u8) -> usize {
+    if n == m {
+        1
+    } else {
+        2 * tap_reach(n, m, f, kaiser_width) as usize + 2
+    }
+}
+
+/// The bytes one [`axis_taps`] table holds: `m` rows, each a `Vec` header and [`tap_row_capacity`] entries.
+pub(crate) fn tap_table_bytes(n: u32, m: u32, f: MipFilter, kaiser_width: u8) -> u64 {
+    let entry = std::mem::size_of::<(u32, f64)>() as u64;
+    let row = std::mem::size_of::<Vec<(u32, f64)>>() as u64;
+    u64::from(m) * (row + tap_row_capacity(n, m, f, kaiser_width) as u64 * entry)
+}
+
 /// Normalised `(source index, weight)` taps for each of `m` destination texels resampled from `n` source texels
 /// (RESULTS-2 B8 `weight_matrix`, generalised to any n -> m; S-mips-4). The kernel is stretched by `n/m`, so a
-/// downscale widens it in source texels. Tent and Mitchell take the kernel at each source texel's centre; Kaiser
-/// takes its mean over the texel ([`kaiser_texel_mean`], Note LX8). Edges wrap or clamp; duplicate indices are merged
-/// and each row sums to 1. Cost: runs once per axis per level of an output and once per axis of a down resize;
-/// Kaiser's 32 kernel calls per tap are spent here, never in the texel loops that read the taps. Not used for Box: the box chain is the recursive pair/area path in [`crate::mips`]. `Auto` is resolved before
-/// this (`mips::resolve_edges`); a release build reads one that slips through as wrap, the default.
-pub fn axis_taps(n: u32, m: u32, f: MipFilter, edge: MipEdge) -> Vec<Vec<(u32, f64)>> {
+/// downscale widens it in source texels. Tent and Mitchell take the kernel at each source texel's centre; Kaiser,
+/// at half-width `kaiser_width`, takes its mean over the texel ([`kaiser_texel_mean`], Note LX8); the other filters
+/// ignore the width. Edges wrap or clamp; duplicate indices are merged and each row sums to 1. Cost: runs once per
+/// axis per level of an output and once per axis of a down resize; Kaiser's 32 kernel calls per tap are spent here,
+/// never in the texel loops that read the taps, and a wider Kaiser makes longer rows (the texel loops scale with the
+/// width). Not used for Box: the box chain is the recursive pair/area path in [`crate::mips`]. `Auto` is resolved
+/// before this (`mips::resolve_edges`); a release build reads one that slips through as wrap, the default.
+pub fn axis_taps(
+    n: u32,
+    m: u32,
+    f: MipFilter,
+    kaiser_width: u8,
+    edge: MipEdge,
+) -> Vec<Vec<(u32, f64)>> {
     debug_assert!(edge != MipEdge::Auto, "auto is resolved before the taps");
     debug_assert!(n >= 1 && m >= 1, "axis_taps {n} -> {m}");
     debug_assert!(n >= m, "axis_taps downscales only: {n} -> {m}");
@@ -143,15 +186,16 @@ pub fn axis_taps(n: u32, m: u32, f: MipFilter, edge: MipEdge) -> Vec<Vec<(u32, f
         return (0..n).map(|i| vec![(i, 1.0)]).collect();
     }
     let s = f64::from(n) / f64::from(m);
-    let reach = (radius(f) * s).ceil() + 1.0;
+    let reach = tap_reach(n, m, f, kaiser_width);
+    let capacity = tap_row_capacity(n, m, f, kaiser_width);
     let last = i64::from(n) - 1;
     (0..m)
         .map(|i| {
             let centre = (f64::from(i) + 0.5) * s;
-            let mut row: Vec<(u32, f64)> = Vec::new();
+            let mut row: Vec<(u32, f64)> = Vec::with_capacity(capacity);
             for j in (centre - reach).floor() as i64..=(centre + reach).ceil() as i64 {
                 let w = if f == MipFilter::Kaiser {
-                    kaiser_texel_mean(j as f64, centre, s)
+                    kaiser_texel_mean(j as f64, centre, s, kaiser_width)
                 } else {
                     kernel(f, ((j as f64 + 0.5) - centre) / s)
                 };
@@ -185,25 +229,29 @@ pub fn axis_taps(n: u32, m: u32, f: MipFilter, edge: MipEdge) -> Vec<Vec<(u32, f
         .collect()
 }
 
-/// Separable polyphase resample of RGB to `(w, h)` (RESULTS-2 B8, S-mips-4): horizontal then vertical, each tap
-/// row accumulated in f64. Alpha of the result is 0.0; there is no clamping here (the caller clamps overshoot).
-pub fn resample_rgb(src: &Rgba32F, to: (u32, u32), f: MipFilter, edge: MipEdge) -> Rgba32F {
-    resample_rgb_xy(src, to, f, edge, edge)
+/// Test shorthand: [`resample_rgb_xy`] with `edge` on both axes and Kaiser at the default width 3. Production
+/// resamples pass the profile's width to [`resample_rgb_xy`].
+#[cfg(test)]
+pub(crate) fn resample_rgb(src: &Rgba32F, to: (u32, u32), f: MipFilter, edge: MipEdge) -> Rgba32F {
+    resample_rgb_xy(src, to, f, DEFAULT_KAISER_WIDTH, edge, edge)
 }
 
-/// [`resample_rgb`] with its own edge per axis: `ex` builds the horizontal taps, `ey` the vertical ones. Neither is
-/// `Auto` (`mips::resolve_edges` resolves it first).
+/// Separable polyphase resample of RGB to `(w, h)` (RESULTS-2 B8, S-mips-4): horizontal then vertical, each tap
+/// row accumulated in f64, Kaiser at half-width `kaiser_width` (the other filters ignore it). `ex` builds the
+/// horizontal taps, `ey` the vertical ones; neither is `Auto` (`mips::resolve_edges` resolves it first). Alpha of the
+/// result is 0.0; there is no clamping here (the caller clamps overshoot).
 pub fn resample_rgb_xy(
     src: &Rgba32F,
     to: (u32, u32),
     f: MipFilter,
+    kaiser_width: u8,
     ex: MipEdge,
     ey: MipEdge,
 ) -> Rgba32F {
-    resample_core::<3>(src, to, f, ex, ey)
+    resample_core::<3>(src, to, f, kaiser_width, ex, ey)
 }
 
-/// Alpha-weighted tent (Note FM28): the taps of [`resample_rgb`] with `MipFilter::Tent`, each multiplied by the
+/// Alpha-weighted tent (Note FM28): the taps of [`resample_rgb_xy`] with `MipFilter::Tent`, each multiplied by the
 /// source alpha, RGB divided by the weighted sum. Where that sum is 0 (every tap transparent) the plain tent RGB is
 /// used. Alpha of the result is 0.0; the caller keeps the area-exact box alpha (S-mips-2).
 pub fn resample_rgb_weighted(src: &Rgba32F, to: (u32, u32), edge: MipEdge) -> Rgba32F {
@@ -217,9 +265,10 @@ pub fn resample_rgb_weighted_xy(
     ex: MipEdge,
     ey: MipEdge,
 ) -> Rgba32F {
-    let mut out = resample_core::<4>(src, to, MipFilter::Tent, ex, ey);
+    let (tent, w) = (MipFilter::Tent, DEFAULT_KAISER_WIDTH);
+    let mut out = resample_core::<4>(src, to, tent, w, ex, ey);
     if out.px.iter().any(|p| p[3] < 0.0) {
-        let plain = resample_core::<3>(src, to, MipFilter::Tent, ex, ey);
+        let plain = resample_core::<3>(src, to, tent, w, ex, ey);
         for (o, d) in out.px.iter_mut().zip(&plain.px) {
             if o[3] < 0.0 {
                 *o = *d;
@@ -229,19 +278,15 @@ pub fn resample_rgb_weighted_xy(
     out
 }
 
-/// The alpha channel of `src` resampled to `to` through [`axis_taps`] (`ex` across, `ey` down, neither `Auto`),
-/// separable, horizontal then vertical, accumulated in f64 with an f64 intermediate (Note LX6: the rank alpha of a
-/// tent-ranked coverage fit, never stored). Row-major, `to.0` values a row.
-pub fn resample_alpha(
-    src: &Rgba32F,
-    to: (u32, u32),
-    f: MipFilter,
-    ex: MipEdge,
-    ey: MipEdge,
-) -> Vec<f32> {
+/// The alpha channel of `src` resampled to `to` with tent taps from [`axis_taps`] (`ex` across, `ey` down, neither
+/// `Auto`), separable, horizontal then vertical, accumulated in f64 with an f64 intermediate (Note LX6: the rank alpha
+/// of a tent-ranked coverage fit, never stored). Tent only, so no Kaiser width reaches it (MQ-C17). Row-major, `to.0`
+/// values a row.
+pub fn resample_alpha(src: &Rgba32F, to: (u32, u32), ex: MipEdge, ey: MipEdge) -> Vec<f32> {
     debug_assert!(src.width >= 1 && src.height >= 1 && to.0 >= 1 && to.1 >= 1);
-    let tx = axis_taps(src.width, to.0, f, ex);
-    let ty = axis_taps(src.height, to.1, f, ey);
+    let (tent, w) = (MipFilter::Tent, DEFAULT_KAISER_WIDTH);
+    let tx = axis_taps(src.width, to.0, tent, w, ex);
+    let ty = axis_taps(src.height, to.1, tent, w, ey);
     let (sw, dw) = (src.width as usize, to.0 as usize);
     // Each sum folds from +0.0, so an all-zero footprint ranks as +0.0 under `total_cmp`.
     let mut mid = vec![0f64; src.height as usize * dw];
@@ -276,14 +321,15 @@ fn resample_core<const N: usize>(
     src: &Rgba32F,
     (w, h): (u32, u32),
     f: MipFilter,
+    kaiser_width: u8,
     ex: MipEdge,
     ey: MipEdge,
 ) -> Rgba32F {
     const { assert!(N == 3 || N == 4) };
     let weighted = N == 4;
     debug_assert!(src.width >= 1 && src.height >= 1 && w >= 1 && h >= 1);
-    let tx = axis_taps(src.width, w, f, ex);
-    let ty = axis_taps(src.height, h, f, ey);
+    let tx = axis_taps(src.width, w, f, kaiser_width, ex);
+    let ty = axis_taps(src.height, h, f, kaiser_width, ey);
     let (sw, dw) = (src.width as usize, w as usize);
     let mut mid = vec![[0f32; N]; src.height as usize * dw];
     let rows = mid.par_chunks_mut(dw).enumerate();
@@ -600,7 +646,7 @@ pub(crate) mod tests {
                 for f in [MipFilter::Tent, MipFilter::Mitchell, MipFilter::Kaiser] {
                     let (a, b) = (
                         resample_rgb(&img, to, f, edge),
-                        resample_rgb_xy(&img, to, f, edge, edge),
+                        resample_rgb_xy(&img, to, f, DEFAULT_KAISER_WIDTH, edge, edge),
                     );
                     assert!(bits_equal(&a, &b), "{f:?} {edge:?} {w}x{h} -> {to:?}");
                 }
@@ -644,13 +690,13 @@ pub(crate) mod tests {
                         _ => frozen_resample_rgb(img, (8, 8), f, fe),
                     };
                     let want = one_edge(&tall);
-                    let got = resample_rgb_xy(&tall, (8, 8), f, other, edge);
+                    let got = resample_rgb_xy(&tall, (8, 8), f, DEFAULT_KAISER_WIDTH, other, edge);
                     assert!(
                         bits_equal(&got, &want),
                         "{f:?} across {other:?}, down {edge:?}"
                     );
                     let want = one_edge(&wide);
-                    let got = resample_rgb_xy(&wide, (8, 8), f, edge, other);
+                    let got = resample_rgb_xy(&wide, (8, 8), f, DEFAULT_KAISER_WIDTH, edge, other);
                     assert!(
                         bits_equal(&got, &want),
                         "{f:?} across {edge:?}, down {other:?}"
@@ -685,7 +731,7 @@ pub(crate) mod tests {
     #[test]
     #[should_panic(expected = "auto is resolved before the taps")]
     fn auto_is_resolved_before_the_taps() {
-        axis_taps(8, 4, MipFilter::Tent, MipEdge::Auto);
+        axis_taps(8, 4, MipFilter::Tent, DEFAULT_KAISER_WIDTH, MipEdge::Auto);
     }
 
     #[test]
@@ -729,7 +775,7 @@ pub(crate) mod tests {
                     (5, 2),
                     (3, 1),
                 ] {
-                    for row in axis_taps(n, m, f, edge) {
+                    for row in axis_taps(n, m, f, DEFAULT_KAISER_WIDTH, edge) {
                         let s: f64 = row.iter().map(|t| t.1).sum();
                         assert!((s - 1.0).abs() < 1e-12, "{f:?} {edge:?} {n}->{m}: {s}");
                         assert!(row.iter().all(|t| t.0 < n));
@@ -744,7 +790,13 @@ pub(crate) mod tests {
     /// (0.443077), a 16-point mean (0.428854) and a 64-point mean (0.428804).
     #[test]
     fn kaiser_matches_nvtt3_on_the_stripe_probe() {
-        let taps = axis_taps(64, 32, MipFilter::Kaiser, MipEdge::Wrap);
+        let taps = axis_taps(
+            64,
+            32,
+            MipFilter::Kaiser,
+            DEFAULT_KAISER_WIDTH,
+            MipEdge::Wrap,
+        );
         let w = taps[16].iter().find(|t| t.0 == 32).map(|t| t.1).unwrap();
         assert!((w - 0.428814).abs() < 2e-6, "{w}");
     }
@@ -753,14 +805,20 @@ pub(crate) mod tests {
     /// gives 0.1901665 and 0.2420662). Catches a mean over one destination texel (about 0.17127 and 0.20929).
     #[test]
     fn kaiser_mean_holds_at_four_to_one() {
-        let taps = axis_taps(64, 16, MipFilter::Kaiser, MipEdge::Wrap);
+        let taps = axis_taps(
+            64,
+            16,
+            MipFilter::Kaiser,
+            DEFAULT_KAISER_WIDTH,
+            MipEdge::Wrap,
+        );
         let at = |j: u32| taps[8].iter().find(|t| t.0 == j).map(|t| t.1).unwrap();
         assert!((at(32) - 0.1889329).abs() < 2e-6, "{}", at(32));
         assert!((at(33) - 0.2398711).abs() < 2e-6, "{}", at(33));
     }
 
-    /// MQ-C15: tent and Mitchell keep centre-sampled taps, bit for bit against the frozen copy. Catches a mean applied
-    /// to every filter.
+    /// MQ-C15: tent and Mitchell keep centre-sampled taps, bit for bit against the frozen copy, at any Kaiser width.
+    /// Catches a mean applied to every filter, and a width that reaches them.
     #[test]
     fn tent_and_mitchell_taps_are_unchanged() {
         for (n, m) in [(64, 32), (64, 16), (37, 9)] {
@@ -771,14 +829,50 @@ pub(crate) mod tests {
                             .map(|r| r.into_iter().map(|(k, w)| (k, w.to_bits())).collect())
                             .collect()
                     };
-                    assert_eq!(
-                        bits(axis_taps(n, m, f, edge)),
-                        bits(frozen_axis_taps(n, m, f, fe)),
-                        "{f:?} {edge:?} {n} -> {m}"
-                    );
+                    for width in [DEFAULT_KAISER_WIDTH, 8] {
+                        assert_eq!(
+                            bits(axis_taps(n, m, f, width, edge)),
+                            bits(frozen_axis_taps(n, m, f, fe)),
+                            "{f:?} width {width} {edge:?} {n} -> {m}"
+                        );
+                    }
                 }
             }
         }
+    }
+
+    /// Note LX8: `mips.kaiser_width = 6` widens the taps and the window. 64 -> 32, row 16 (centre 33, wrap): nonzero
+    /// weights on exactly sources 21..=44 at width 6 and 27..=38 at width 3, and the width-6 weight on source 32 is
+    /// 0.4359479550 (recomputed by the plan review). Catches a width that widens the reach but not the kernel (width-3
+    /// support) and a wrong window shape with the right support.
+    #[test]
+    fn kaiser_width_six_widens_the_taps() {
+        let row =
+            |width: u8| axis_taps(64, 32, MipFilter::Kaiser, width, MipEdge::Wrap).swap_remove(16);
+        let sources = |r: &[(u32, f64)]| r.iter().map(|t| t.0).collect::<Vec<_>>();
+        let (six, three) = (row(6), row(3));
+        assert_eq!(sources(&six), (21..=44).collect::<Vec<_>>());
+        assert_eq!(sources(&three), (27..=38).collect::<Vec<_>>());
+        let w = six.iter().find(|t| t.0 == 32).unwrap().1;
+        assert!((w - 0.4359479550).abs() < 2e-6, "{w}");
+    }
+
+    /// MQ-C17: every tap row is allocated at the bound `api::job_bytes` charges, 2·reach + 2 entries. Catches rows that
+    /// grow by doubling: 4 entries for a tent row of bound 8, 32 for a width-6 Kaiser row of bound 28.
+    #[test]
+    fn tap_rows_are_allocated_at_the_charged_bound() {
+        for (f, width, bound) in [
+            (MipFilter::Tent, DEFAULT_KAISER_WIDTH, 8),
+            (MipFilter::Kaiser, 6, 28),
+        ] {
+            assert_eq!(tap_row_capacity(64, 32, f, width), bound);
+            for edge in [MipEdge::Wrap, MipEdge::Clamp] {
+                for row in axis_taps(64, 32, f, width, edge) {
+                    assert_eq!(row.capacity(), bound, "{f:?} width {width} {edge:?}");
+                }
+            }
+        }
+        assert_eq!(tap_row_capacity(16, 16, MipFilter::Kaiser, 8), 1);
     }
 
     #[test]
@@ -953,9 +1047,10 @@ pub(crate) mod tests {
         assert!(o.px.iter().zip(&img.px).all(|(a, b)| a[0] == b[0]));
     }
 
-    /// Note LX6: `resample_alpha` is the polyphase pass on alpha, `ex` across and `ey` down. It matches the red channel
-    /// of `resample_rgb_xy` on an image whose red is that alpha (an f32 intermediate there, so within 1e-6), for both
-    /// mixed edge pairs, which differ on this fixture: a resampler that swapped or reused one edge would miss one.
+    /// Note LX6: `resample_alpha` is the tent polyphase pass on alpha, `ex` across and `ey` down (tent only since
+    /// MQ-C17). It matches the red channel of the tent `resample_rgb_xy` on an image whose red is that alpha (an f32
+    /// intermediate there, so within 1e-6), for both mixed edge pairs, which differ on this fixture: a resampler that
+    /// swapped or reused one edge would miss one.
     #[test]
     fn resample_alpha_is_the_polyphase_pass_on_alpha() {
         let mut src = Rgba32F::new(16, 8, [0.0; 4]);
@@ -968,20 +1063,19 @@ pub(crate) mod tests {
             (MipEdge::Wrap, MipEdge::Clamp),
         ];
         for (ex, ey) in pairs {
-            for f in [MipFilter::Tent, MipFilter::Kaiser] {
-                let got = resample_alpha(&src, (4, 2), f, ex, ey);
-                let want = resample_rgb_xy(&src, (4, 2), f, ex, ey);
-                assert_eq!(got.len(), want.px.len());
-                for (i, (g, w)) in got.iter().zip(&want.px).enumerate() {
-                    assert!(
-                        (g - w[0]).abs() <= 1e-6,
-                        "{f:?} {ex:?} {ey:?} [{i}]: {g} vs {}",
-                        w[0]
-                    );
-                }
+            let got = resample_alpha(&src, (4, 2), ex, ey);
+            let tent = MipFilter::Tent;
+            let want = resample_rgb_xy(&src, (4, 2), tent, DEFAULT_KAISER_WIDTH, ex, ey);
+            assert_eq!(got.len(), want.px.len());
+            for (i, (g, w)) in got.iter().zip(&want.px).enumerate() {
+                assert!(
+                    (g - w[0]).abs() <= 1e-6,
+                    "{ex:?} {ey:?} [{i}]: {g} vs {}",
+                    w[0]
+                );
             }
         }
-        let [a, b] = pairs.map(|(ex, ey)| resample_alpha(&src, (4, 2), MipFilter::Tent, ex, ey));
+        let [a, b] = pairs.map(|(ex, ey)| resample_alpha(&src, (4, 2), ex, ey));
         assert_ne!(a, b);
     }
 }

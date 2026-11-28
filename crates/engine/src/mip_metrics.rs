@@ -187,19 +187,20 @@ pub(crate) fn footprint_bounds(base: &Rgba32F, to: (u32, u32)) -> Bounds {
     b
 }
 
-// The share of texels whose float direct resample (edge `ex` across, `ey` down, as `mips::resolve_edges` gives
-// them) has a channel outside [0, 1]. Box has no resample: 0.
+// The share of texels whose float direct resample (Kaiser at the configuration's `kaiser_width`; edge `ex` across,
+// `ey` down, as `mips::resolve_edges` gives them) has a channel outside [0, 1]. Box has no resample: 0.
 pub(crate) fn overshoot_share(
     base: &Rgba32F,
     to: (u32, u32),
     f: MipFilter,
+    kaiser_width: u8,
     ex: MipEdge,
     ey: MipEdge,
 ) -> f64 {
     if f == MipFilter::Box {
         return 0.0;
     }
-    let level = crate::filter::resample_rgb_xy(base, to, f, ex, ey);
+    let level = crate::filter::resample_rgb_xy(base, to, f, kaiser_width, ex, ey);
     let out = level
         .px
         .iter()
@@ -529,11 +530,17 @@ mod tests {
     fn overshoot_is_zero_for_box_and_tent_and_positive_for_kaiser_on_a_step() {
         let base = image(32, 8, |x, _| if x < 16 { 0.0 } else { 1.0 });
         let to = (16, 4);
-        let wrap = MipEdge::Wrap;
-        let kaiser = overshoot_share(&base, to, MipFilter::Kaiser, wrap, wrap);
+        let (wrap, w3) = (MipEdge::Wrap, DEFAULT_KAISER_WIDTH);
+        let kaiser = overshoot_share(&base, to, MipFilter::Kaiser, w3, wrap, wrap);
         assert!(kaiser > 0.0, "{kaiser}");
-        assert_eq!(overshoot_share(&base, to, MipFilter::Tent, wrap, wrap), 0.0);
-        assert_eq!(overshoot_share(&base, to, MipFilter::Box, wrap, wrap), 0.0);
+        assert_eq!(
+            overshoot_share(&base, to, MipFilter::Tent, w3, wrap, wrap),
+            0.0
+        );
+        assert_eq!(
+            overshoot_share(&base, to, MipFilter::Box, w3, wrap, wrap),
+            0.0
+        );
         // The share is the count of out-of-range texels over all texels.
         let level = resample_rgb(&base, to, MipFilter::Kaiser, MipEdge::Wrap);
         let out = level
@@ -559,6 +566,7 @@ mod tests {
             &base,
             (16, 4),
             MipFilter::Kaiser,
+            DEFAULT_KAISER_WIDTH,
             MipEdge::Wrap,
             MipEdge::Wrap,
         );
@@ -571,7 +579,8 @@ mod tests {
     fn overshoot_takes_each_axis_its_own_edge() {
         let base = image(8, 32, |_, y| if y < 16 { 0.0 } else { 1.0 });
         let to = (4, 16);
-        let share = |ex, ey| overshoot_share(&base, to, MipFilter::Kaiser, ex, ey);
+        let share =
+            |ex, ey| overshoot_share(&base, to, MipFilter::Kaiser, DEFAULT_KAISER_WIDTH, ex, ey);
         // 2 of the 16 rows overshoot with clamp down, 4 with wrap down; 4 columns each.
         assert_eq!(share(MipEdge::Wrap, MipEdge::Clamp), 2.0 * 4.0 / 64.0);
         assert_eq!(share(MipEdge::Wrap, MipEdge::Wrap), 4.0 * 4.0 / 64.0);

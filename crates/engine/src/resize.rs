@@ -223,7 +223,8 @@ pub fn resize_work(work: &mut Work, p: &Profile) {
         if filt != MipFilter::Box {
             // Note LX5: the edges of the grown image the filter reads, resolved once per resize.
             let edges = mips::resolve_edges(&work.img, p);
-            let direct = mips::resample_direct(&work.img, to, filt, weighted, edges);
+            let direct =
+                mips::resample_direct(&work.img, to, filt, p.mips.kaiser_width, weighted, edges);
             // Note LX4: bounds of the grown, pre-downsample image; the domain clamp below runs after this one.
             if mips::anti_ringing(p, filt) {
                 let (lo, hi) = mips::footprint_bounds(&work.img, to);
@@ -495,6 +496,35 @@ mod tests {
             .any(|(a, b)| a[0] != b[0].clamp(0.0, 1.0)));
     }
 
+    /// Note LX8: `mips.kaiser_width` reaches a down resize, 12x12 to 8x8: at width 6 the RGB is the width-6 resample
+    /// after the domain clamp, bit for bit, and differs from width 3. Catches a resize that drops the width.
+    #[test]
+    fn kaiser_width_reaches_a_down_resize() {
+        let img = rnd_image(12, 12, 23);
+        let mut p = profile(Subtype::Diffuse);
+        p.alpha.policy = AlphaPolicy::Remove;
+        p.mips.filter = MipFilter::Kaiser;
+        let resized = |p: &Profile| {
+            let mut w = work(img.clone(), Domain::LinearLight, false);
+            resize_work(&mut w, p);
+            assert_eq!((w.img.width, w.img.height), (8, 8));
+            w.img
+        };
+        let three = resized(&p);
+        p.mips.kaiser_width = 6;
+        let six = resized(&p);
+        let wrap = MipEdge::Wrap;
+        let want = crate::filter::resample_rgb_xy(&img, (8, 8), MipFilter::Kaiser, 6, wrap, wrap);
+        for (got, mut d) in six.px.iter().zip(want.px) {
+            mips::clamp_rgb(&mut d, Domain::LinearLight);
+            assert!(
+                (0..3).all(|c| got[c].to_bits() == d[c].to_bits()),
+                "{got:?} vs {d:?}"
+            );
+        }
+        assert_ne!(six.px, three.px);
+    }
+
     /// Note LX5: under `auto` a polyphase resize resolves its edges from the image it filters. 12x12 to 8x8: R is the
     /// atlas ramp `x/12` across (seam ratio 11, clamp), G tiles down (ratio about 1.2, wrap), B is flat.
     #[test]
@@ -516,7 +546,8 @@ mod tests {
         resize_work(&mut w, &p);
         assert_eq!((w.img.width, w.img.height), (8, 8));
         let explicit = |ex, ey| {
-            let mut o = crate::filter::resample_rgb_xy(&img, (8, 8), MipFilter::Kaiser, ex, ey);
+            let w = p.mips.kaiser_width;
+            let mut o = crate::filter::resample_rgb_xy(&img, (8, 8), MipFilter::Kaiser, w, ex, ey);
             for px in &mut o.px {
                 mips::clamp_rgb(px, Domain::LinearLight);
             }
@@ -560,7 +591,9 @@ mod tests {
         resize_work(&mut w, &p);
         assert_eq!((w.img.width, w.img.height), (32, 16));
         let explicit = |ex, ey| {
-            let mut o = crate::filter::resample_rgb_xy(&grown, (32, 16), MipFilter::Kaiser, ex, ey);
+            let w = p.mips.kaiser_width;
+            let mut o =
+                crate::filter::resample_rgb_xy(&grown, (32, 16), MipFilter::Kaiser, w, ex, ey);
             for px in &mut o.px {
                 mips::clamp_rgb(px, Domain::LinearLight);
             }

@@ -153,6 +153,14 @@ fn default_resize_floor() -> u32 {
 fn is_default_resize_floor(v: &u32) -> bool {
     *v == DEFAULT_RESIZE_FLOOR
 }
+/// `mips.kaiser_width` when nothing sets it: NVTT's half-width (Note LX8).
+pub const DEFAULT_KAISER_WIDTH: u8 = 3;
+fn default_kaiser_width() -> u8 {
+    DEFAULT_KAISER_WIDTH
+}
+fn is_default_kaiser_width(v: &u8) -> bool {
+    *v == DEFAULT_KAISER_WIDTH
+}
 cfg_enum!(#[derive(Default)] ValidationMips, "lowercase" { #[default] All, Smallest });
 impl ValidationMips {
     pub fn is_all(&self) -> bool {
@@ -667,6 +675,15 @@ pub struct MipSpec {
     /// Box and tent are unaffected.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub anti_ringing: bool,
+    /// Kaiser filter half-width in destination texels, 3 to 8. 3 matches NVTT. In 1-D tests wider kept more fine
+    /// detail and passed less false pattern, with halos that reach further (pair with `mips.anti_ringing`). Other
+    /// filters ignore it.
+    #[serde(
+        default = "default_kaiser_width",
+        skip_serializing_if = "is_default_kaiser_width"
+    )]
+    #[schemars(range(min = 3, max = 8))]
+    pub kaiser_width: u8,
     pub normal: NormalMips,
     /// Normal length after resizing. `renormalize` (default) stores unit vectors.
     /// Advanced Skin detail normals and tangent-space normal outputs in formats that drop Z always start from unit length.

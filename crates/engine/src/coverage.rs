@@ -40,7 +40,7 @@
 //! - **Task 37 (wiring).** For `cutout_blend` this rewrites the only alpha channel in place:
 //!   the blended edge is the remapped alpha, not the box average.
 use crate::analyse::code8;
-use crate::config::{AlphaCompare, CoverageRank, MipFilter, Profile};
+use crate::config::{AlphaCompare, CoverageRank, Profile};
 use crate::filter::resample_alpha;
 use crate::image::Rgba32F;
 
@@ -313,18 +313,18 @@ pub(crate) fn fit_coverage(chain: &mut [Rgba32F], p: &Profile, target: Option<f6
         }
         return;
     }
-    let rank: Vec<Vec<f32>> =
-        match chain.split_first() {
-            Some((base, rest)) if !rest.is_empty() => {
-                let (ex, ey) = crate::mips::resolve_edges(base, p);
-                std::iter::once(Vec::new())
-                    .chain(rest.iter().map(|l| {
-                        resample_alpha(base, (l.width, l.height), MipFilter::Tent, ex, ey)
-                    }))
-                    .collect()
-            }
-            _ => vec![Vec::new(); chain.len()],
-        };
+    let rank: Vec<Vec<f32>> = match chain.split_first() {
+        Some((base, rest)) if !rest.is_empty() => {
+            let (ex, ey) = crate::mips::resolve_edges(base, p);
+            std::iter::once(Vec::new())
+                .chain(
+                    rest.iter()
+                        .map(|l| resample_alpha(base, (l.width, l.height), ex, ey)),
+                )
+                .collect()
+        }
+        _ => vec![Vec::new(); chain.len()],
+    };
     preserve_coverage_ranked(chain, target, threshold, compare, &rank);
 }
 
@@ -385,7 +385,7 @@ fn fit_levels(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::config::{AlphaCompare, MipEdge, MipFilter};
+    use crate::config::{AlphaCompare, MipEdge};
     use crate::image::Rgba32F;
 
     fn alpha_of(img: &Rgba32F) -> impl Iterator<Item = f32> + '_ {
@@ -1037,7 +1037,6 @@ pub(crate) mod tests {
                 crate::filter::resample_alpha(
                     &chain[0],
                     (l.width, l.height),
-                    MipFilter::Tent,
                     MipEdge::Wrap,
                     MipEdge::Wrap,
                 )

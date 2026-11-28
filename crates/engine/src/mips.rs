@@ -215,18 +215,20 @@ pub(crate) fn effective_filter(work: &Work, p: &Profile) -> MipFilter {
 }
 
 /// The non-box RGB of a level or resize from `src` (mip 0): the weighted tent for alpha-weighted colour, else the
-/// plain polyphase resample, with edge `ex` across and `ey` down ([`resolve_edges`]). Alpha of the result is 0.
+/// plain polyphase resample with Kaiser at half-width `kaiser_width` (`mips.kaiser_width`), with edge `ex` across and
+/// `ey` down ([`resolve_edges`]). Alpha of the result is 0.
 pub(crate) fn resample_direct(
     src: &Rgba32F,
     to: (u32, u32),
     filt: MipFilter,
+    kaiser_width: u8,
     weighted: bool,
     (ex, ey): (MipEdge, MipEdge),
 ) -> Rgba32F {
     if weighted {
         crate::filter::resample_rgb_weighted_xy(src, to, ex, ey)
     } else {
-        crate::filter::resample_rgb_xy(src, to, filt, ex, ey)
+        crate::filter::resample_rgb_xy(src, to, filt, kaiser_width, ex, ey)
     }
 }
 
@@ -585,7 +587,7 @@ pub(crate) fn build_chain_for_output(
         if let Some(edges) = edges {
             // S-mips-3: RGB straight from mip 0 at this level's size; alpha keeps the box value above.
             let size = (next.width, next.height);
-            let direct = resample_direct(&out[0], size, filt, weighted, edges);
+            let direct = resample_direct(&out[0], size, filt, p.mips.kaiser_width, weighted, edges);
             // Note LX4: the footprint clamp first, the domain clamp last, so the domain limit always holds.
             if ringing {
                 let (lo, hi) = footprint_bounds(&out[0], size);
@@ -1973,6 +1975,37 @@ mod tests {
         }
     }
 
+    /// Note LX8: `mips.kaiser_width` reaches the chain. On a noisy opaque 32x32, every Kaiser level at width 6 is the
+    /// width-6 resample of mip 0 after the domain clamp, bit for bit, and differs from width 3; a tent chain is the
+    /// same at both widths. Catches a chain that drops the width (width-3 bytes) and one that hands it to tent.
+    #[test]
+    fn kaiser_width_reaches_the_chain() {
+        let w = work(rnd_image(32, 32, 19), Domain::LinearLight, false);
+        let mut p = profile(Subtype::Diffuse);
+        p.alpha.policy = AlphaPolicy::Remove;
+        p.mips.filter = MipFilter::Kaiser;
+        let three = build_chain(&w, &p);
+        p.mips.kaiser_width = 6;
+        let six = build_chain(&w, &p);
+        assert!(six.len() > 2 && six.len() == three.len());
+        let wrap = MipEdge::Wrap;
+        for (k, (level, old)) in six.iter().zip(&three).enumerate().skip(1) {
+            let size = (level.width, level.height);
+            let want =
+                crate::filter::resample_rgb_xy(&six[0], size, MipFilter::Kaiser, 6, wrap, wrap);
+            for (got, mut d) in level.px.iter().zip(want.px) {
+                clamp_rgb(&mut d, Domain::LinearLight);
+                let same = (0..3).all(|ch| got[ch].to_bits() == d[ch].to_bits());
+                assert!(same, "level {k}: {got:?} vs {d:?}");
+            }
+            assert_ne!(level.px, old.px, "level {k}: width 6 equals width 3");
+        }
+        p.mips.filter = MipFilter::Tent;
+        let tent_six = build_chain(&w, &p);
+        p.mips.kaiser_width = 3;
+        assert_eq!(tent_six, build_chain(&w, &p));
+    }
+
     /// 32x8: R is 0.2 in columns under 15 and 0.8 from there (an odd step, so level-1 texel 7 covers both), G the
     /// reverse, B a flat 0.5; opaque.
     fn step_image() -> Rgba32F {
@@ -2321,7 +2354,14 @@ mod tests {
         let boxed = build_chain(&w, &bx);
         assert!(c.len() > 2 && c.len() == boxed.len());
         let clamped = |(ex, ey): (MipEdge, MipEdge), size: (u32, u32)| {
-            let mut img = crate::filter::resample_rgb_xy(base, size, MipFilter::Kaiser, ex, ey);
+            let mut img = crate::filter::resample_rgb_xy(
+                base,
+                size,
+                MipFilter::Kaiser,
+                p.mips.kaiser_width,
+                ex,
+                ey,
+            );
             for px in &mut img.px {
                 clamp_rgb(px, Domain::LinearLight);
             }

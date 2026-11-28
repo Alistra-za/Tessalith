@@ -594,6 +594,13 @@
         "filter": {
           "$ref": "#/$defs/MipFilter"
         },
+        "kaiser_width": {
+          "description": "Kaiser filter half-width in destination texels, 3 to 8. 3 matches NVTT. In 1-D tests wider kept more fine\ndetail and passed less false pattern, with halos that reach further (pair with `mips.anti_ringing`). Other\nfilters ignore it.",
+          "format": "uint8",
+          "maximum": 8,
+          "minimum": 3,
+          "type": "integer"
+        },
         "levels": {
           "$ref": "#/$defs/MipLevels"
         },
@@ -1056,6 +1063,13 @@
         },
         "filter": {
           "$ref": "#/$defs/MipFilter"
+        },
+        "kaiser_width": {
+          "description": "Kaiser filter half-width in destination texels, 3 to 8. 3 matches NVTT. In 1-D tests wider kept more fine\ndetail and passed less false pattern, with halos that reach further (pair with `mips.anti_ringing`). Other\nfilters ignore it.",
+          "format": "uint8",
+          "maximum": 8,
+          "minimum": 3,
+          "type": "integer"
         },
         "levels": {
           "$ref": "#/$defs/MipLevels"
