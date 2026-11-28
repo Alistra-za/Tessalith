@@ -1953,7 +1953,7 @@
         },
         {
           "const": "unknown_existing",
-          "description": "`OUT-UNKNOWN-EXISTING`.",
+          "description": "An existing output kept as not Tessalith's: without a manifest record (`OUT-UNKNOWN-EXISTING`), or recorded but\nchanged, unproven or unreadable (`OUT-CHANGED-EXISTING`).",
           "type": "string"
         },
         {

@@ -76,6 +76,8 @@ pub struct Claim<'a> {
 pub enum NotWrittenReason {
     Unrecorded,
     Changed,
+    // FS-C2: a record with neither a hash nor a size and mtime cannot show the file is Tessalith's.
+    Unproven,
     Unreadable(String),
     AppearedDuringExport,
     ChangedDuringExport,
@@ -89,6 +91,9 @@ impl fmt::Display for NotWrittenReason {
                 f.write_str("exists, and Tessalith has no record of writing it")
             }
             NotWrittenReason::Changed => f.write_str("changed since Tessalith wrote it"),
+            NotWrittenReason::Unproven => {
+                f.write_str("Tessalith has no record of this file's contents")
+            }
             NotWrittenReason::Unreadable(e) => write!(f, "could not be read ({e})"),
             NotWrittenReason::AppearedDuringExport => f.write_str("appeared during the export"),
             NotWrittenReason::ChangedDuringExport => f.write_str("changed during the export"),
@@ -121,7 +126,8 @@ pub enum Written {
     Adopted,
 }
 
-/// The result of [`publish`]. `sha256` is the hash of the buffer, never a re-read of the destination.
+/// The result of [`publish`]. `sha256` is the hash of the buffer, never a re-read of the destination. `stamp` is the
+/// published file's own, read through a handle on it; an adopted file's is read by its path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Done {
@@ -206,6 +212,8 @@ fn publish_checked(
         id,
         moved: false,
     };
+    // Declared after `staged`, so it closes before a refusal removes the staged file.
+    let held = open_stamp(&staged.path).ok();
     let swap = match replacing {
         Some(disk) => Some((disk, Swap::new(&staged.path, path)?)),
         None => None,
@@ -236,8 +244,41 @@ fn publish_checked(
     Ok(Outcome::Done {
         kind,
         sha256,
-        stamp: SourceStamp::of(path),
+        stamp: held.as_ref().and_then(stamp_of),
     })
+}
+
+/// A handle on the staged file that its stamp is read through after the move: it shares reads and the move but no
+/// writes. So the stamp is the published file's own, never that of a file put at the destination after the move, nor
+/// of a write to ours before the stamp is read (Task 2 review I2). Opened after the writing handle closes, so the
+/// stamp is final. When it cannot be opened, the stamp is left out rather than read by path (the next run then hashes
+/// the file once).
+#[cfg(windows)]
+fn open_stamp(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
+    File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+        .open(path)
+}
+
+#[cfg(not(windows))]
+fn open_stamp(path: &Path) -> io::Result<File> {
+    // shortcut: non-Windows has no share modes, so a write to the published file before its stamp is read is stamped;
+    // Windows is the supported target.
+    File::open(path)
+}
+
+/// The stamp of the file `held` is open on; `None` without a usable timestamp.
+fn stamp_of(held: &File) -> Option<SourceStamp> {
+    SourceStamp::of_metadata(&held.metadata().ok()?)
+}
+
+/// `e` naming `path` as given, for the no-clobber writers whose callers print only the error's text (review I4).
+fn at_destination(path: &Path, e: io::Error) -> io::Error {
+    let e = cause_only(e);
+    io::Error::new(e.kind(), format!("{}: {e}", path.display()))
 }
 
 /// Why an existing file whose bytes hash to `disk` is not ours under `claim`, or `None` when it is.
@@ -533,27 +574,42 @@ fn stage(path: &Path) -> io::Result<(tempfile::NamedTempFile, PathBuf)> {
     Ok((builder.tempfile_in(&dir)?, path))
 }
 
+/// What [`publish_new`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewFile {
+    /// Published, with the stamp of the file published, read through a handle on it (`None` without that handle or a
+    /// usable timestamp).
+    Created(Option<SourceStamp>),
+    /// A file was at the destination by the move; nothing was written.
+    Exists,
+}
+
 /// Publish a complete new file without replacing a destination that appeared meanwhile.
-/// Only a collision at the final move is a skip. Staging and other move errors fail the job.
-pub fn publish_new(path: &Path, bytes: &[u8]) -> io::Result<bool> {
-    let (mut temp, target) = stage(path)?;
+/// Only a collision at the final move is a skip. Staging and other move errors fail the job; a staging error names
+/// `path` as given.
+pub fn publish_new(path: &Path, bytes: &[u8]) -> io::Result<NewFile> {
+    let (mut temp, target) = stage(path).map_err(|e| at_destination(path, e))?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
+    // The writing handle closes here, before `held` opens.
+    let temp = temp.into_temp_path();
+    let held = open_stamp(&temp).ok();
     run_hook(Kind::BeforeSwap, path);
     match temp.persist_noclobber(&target) {
-        Ok(_) => {
+        Ok(()) => {
             run_hook(Kind::AfterPublish, path);
-            Ok(true)
+            Ok(NewFile::Created(held.as_ref().and_then(stamp_of)))
         }
-        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => Ok(NewFile::Exists),
         Err(e) => Err(e.error),
     }
 }
 
 /// Stream `input` into a staged temp while hashing it, then publish it no-clobber. Returns the hash of the bytes
-/// streamed, or `None` when `path` exists by then. A failed read leaves nothing at `path` and no temp.
+/// streamed, or `None` when `path` exists by then. A failed read leaves nothing at `path` and no temp; a staging error
+/// names `path` as given.
 pub fn publish_stream(path: &Path, mut input: impl Read) -> io::Result<Option<String>> {
-    let (mut temp, target) = stage(path)?;
+    let (mut temp, target) = stage(path).map_err(|e| at_destination(path, e))?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
@@ -576,6 +632,15 @@ pub fn publish_stream(path: &Path, mut input: impl Read) -> io::Result<Option<St
         Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
         Err(e) => Err(e.error),
     }
+}
+
+/// Replace whatever is at `path` with `bytes` by `write_atomic` (Note BC10), returning the stamp of the file published,
+/// read through a handle on it (`write_atomic_held`; `None` without that handle or a usable timestamp). The hook runs
+/// as in the other writers, after the rename.
+pub(crate) fn write_atomic_stamped(path: &Path, bytes: &[u8]) -> io::Result<Option<SourceStamp>> {
+    let held = crate::dds::write_atomic_held(path, bytes)?;
+    run_hook(Kind::AfterPublish, path);
+    Ok(held.as_ref().and_then(stamp_of))
 }
 
 /// One same-folder move that never replaces (FS-T1 rule 2: no link-then-unlink, no copy fallback). `Ok(false)` when
@@ -970,7 +1035,9 @@ pub fn on_before_swap(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook
     add_hook(Kind::BeforeSwap, path, f)
 }
 
-/// Run `f` right after the publishing move, keyed by the destination path as given.
+/// Run `f` right after the publishing move (the rename in `write_atomic_stamped`), keyed by the destination path as
+/// given. In `publish`, `publish_new` and `write_atomic_stamped` it runs before the stamp is read, and on Windows the
+/// published file can then be renamed over but not written.
 #[cfg(feature = "test-hooks")]
 pub fn on_after_publish(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
     add_hook(Kind::AfterPublish, path, f)
@@ -1089,16 +1156,52 @@ mod tests {
         assert!(temps(d.path()).is_empty());
     }
 
+    /// The hash is the buffer's, and (Task 2 review I2) the stamp is the published file's own, read through its handle:
+    /// a file put over the destination right after the move is not stamped as ours, for a new or a replaced file.
     #[test]
     fn the_recorded_hash_is_the_buffer_even_if_the_file_changes_after_publication() {
         let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("a.bin");
-        let q = p.clone();
-        let _h = on_after_publish(&p, move || fs::write(&q, b"later").unwrap());
-        let (kind, sha256) = done(publish(&p, b"ours", &Claim::default(), None).unwrap());
-        assert_eq!(kind, Written::Created);
-        assert_eq!(sha256, sha(b"ours"));
-        assert_eq!(fs::read(&p).unwrap(), b"later");
+        for (name, old) in [("new.bin", None), ("replaced.bin", Some(&b"old ours"[..]))] {
+            let p = d.path().join(name);
+            let claim = match old {
+                Some(old) => {
+                    fs::write(&p, old).unwrap();
+                    Claim {
+                        any: true,
+                        ..Claim::default()
+                    }
+                }
+                None => Claim::default(),
+            };
+            let q = p.clone();
+            let _h = on_after_publish(&p, move || {
+                let other = q.with_extension("later");
+                fs::write(&other, b"later!").unwrap();
+                fs::rename(&other, &q).unwrap();
+            });
+            match publish(&p, b"ours", &claim, None).unwrap() {
+                Outcome::Done {
+                    kind,
+                    sha256,
+                    stamp,
+                } => {
+                    let want = if old.is_some() {
+                        Written::Replaced
+                    } else {
+                        Written::Created
+                    };
+                    assert_eq!(kind, want, "{name}");
+                    assert_eq!(sha256, sha(b"ours"), "{name}");
+                    assert_eq!(
+                        stamp.map(|s| s.size),
+                        Some(4),
+                        "{name}: the published file's"
+                    );
+                }
+                other => panic!("{name}: {other:?}"),
+            }
+            assert_eq!(fs::read(&p).unwrap(), b"later!", "{name}");
+        }
     }
 
     #[test]
@@ -1576,6 +1679,37 @@ mod tests {
         assert!(fs::read_dir(&dir).unwrap().next().is_none());
     }
 
+    /// Review I4 (Task 1), for the two no-clobber writers: the pipeline prints only the error's text, so a denied
+    /// staging names the destination as given (never tempfile's `\\?\` temp path) and keeps the cause.
+    #[cfg(windows)]
+    #[test]
+    fn publish_new_and_publish_stream_name_the_destination_when_staging_is_denied() {
+        let d = tempfile::tempdir().unwrap();
+        let deny = std::process::Command::new("icacls")
+            .arg(d.path())
+            .args(["/deny", "*S-1-1-0:(CI)(WD)"])
+            .output();
+        if !deny.as_ref().is_ok_and(|o| o.status.success()) {
+            eprintln!("skipped: icacls could not deny adding files ({deny:?})");
+            return;
+        }
+        let dir = past_max_path(d.path());
+        let p = dir.join("a.bin");
+        let cause = io::Error::from_raw_os_error(5);
+        let want = format!("{}: {cause}", p.display());
+        let e = publish_new(&p, b"ours").expect_err("staging is denied");
+        assert_eq!(
+            (e.kind(), e.to_string()),
+            (io::ErrorKind::PermissionDenied, want.clone())
+        );
+        let e = publish_stream(&p, &b"ours"[..]).expect_err("staging is denied");
+        assert_eq!(
+            (e.kind(), e.to_string()),
+            (io::ErrorKind::PermissionDenied, want)
+        );
+        assert!(fs::read_dir(&dir).unwrap().next().is_none());
+    }
+
     #[test]
     fn remove_if_removes_only_matching_bytes() {
         let d = tempfile::tempdir().unwrap();
@@ -1863,7 +1997,7 @@ mod tests {
         let p = d.path().join("a.bin");
         let q = p.clone();
         let _h = on_before_swap(&p, move || fs::write(&q, b"late").unwrap());
-        assert!(!publish_new(&p, b"ours").unwrap());
+        assert_eq!(publish_new(&p, b"ours").unwrap(), NewFile::Exists);
         assert_eq!(fs::read(&p).unwrap(), b"late");
         assert!(temps(d.path()).is_empty());
 
@@ -1873,7 +2007,10 @@ mod tests {
         let _h = on_after_publish(&fresh, move || {
             s.store(fs::read(&q).unwrap().len(), Ordering::SeqCst)
         });
-        assert!(publish_new(&fresh, b"ours").unwrap());
+        assert_eq!(
+            publish_new(&fresh, b"ours").unwrap(),
+            NewFile::Created(SourceStamp::of(&fresh))
+        );
         assert_eq!(seen.load(Ordering::SeqCst), 4);
     }
 

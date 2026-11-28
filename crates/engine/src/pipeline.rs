@@ -10,7 +10,7 @@ use crate::api::{BatchRequest, CancelToken, LowDetailMode};
 use crate::bake::NormalVariance;
 use crate::config::{Format, Profile, Subtype};
 use crate::coverage::{coverage_fraction, preserve_coverage, preserve_coverage_to};
-use crate::dds::{dds_bytes, dds_bytes_cube, resolve_header, write_atomic, DdsDesc};
+use crate::dds::{dds_bytes, dds_bytes_cube, resolve_header, DdsDesc};
 use crate::encode::{encode_level, EncodeCtx};
 use crate::events::{EventKind, Reporter, Stage};
 use crate::image::Rgba32F;
@@ -680,19 +680,22 @@ pub fn process_file(
     stop()?;
 
     let write_error = |e: io::Error| fail(Stage::Write)(e.to_string());
-    {
+    let stamp = {
         let _span = profile::span(Timing::Write);
         if replace_existing {
-            write_atomic(&job.output, &bytes).map_err(write_error)?;
-        } else if !crate::publish::publish_new(&job.output, &bytes).map_err(write_error)? {
-            return Ok(None);
+            crate::publish::write_atomic_stamped(&job.output, &bytes).map_err(write_error)?
+        } else {
+            match crate::publish::publish_new(&job.output, &bytes).map_err(write_error)? {
+                crate::publish::NewFile::Created(stamp) => stamp,
+                crate::publish::NewFile::Exists => return Ok(None),
+            }
         }
-    }
+    };
     tracker.written.set(true);
     drop(bytes);
-    // Note Y1: taken after the rename, so `if-changed` notices a replaced output. Any failure from here on removes
-    // the output (`run_one`, `tracker.written`).
-    record.output_stamp = SourceStamp::of(&job.output);
+    // Note Y1: the published file's own stamp, read through a handle on it after the rename (Note LY), so `if-changed`
+    // notices any file put there since. Any failure from here on removes the output (`run_one`, `tracker.written`).
+    record.output_stamp = stamp;
     {
         let _span = profile::span(Timing::ManifestAppend);
         manifest.append(&record)
@@ -789,7 +792,7 @@ mod tests {
     use crate::config::{AlphaCompare, ResizeMode};
     use crate::coverage::passes;
     use crate::ops::tests::{cutout_profile, sparse_cutout};
-    use crate::publish::{long_form, needs_long_form, publish_new};
+    use crate::publish::{long_form, needs_long_form, publish_new, NewFile};
 
     fn unchecked_output(dir: &Path) -> (ResolvedJob, Manifest, ManifestEntry) {
         use crate::api::Engine;
@@ -992,7 +995,10 @@ mod tests {
         let dir = dir_of_len(d.path(), 245);
         let path = dir.join("a.dds");
         assert!(path.as_os_str().len() < 260, "{}", path.display());
-        assert!(publish_new(&path, b"first").unwrap());
+        assert!(matches!(
+            publish_new(&path, b"first").unwrap(),
+            NewFile::Created(Some(_))
+        ));
         assert_eq!(std::fs::read(&path).unwrap(), b"first");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     }
@@ -1000,8 +1006,7 @@ mod tests {
     /// Note LV1: a write that fails on a short path names the path as given, never in the `\\?\` form.
     #[test]
     fn a_failed_write_on_a_short_path_names_no_verbatim_path() {
-        // The temp cannot be created in the output folder: everyone is denied creating files there (the error
-        // names the temp's path).
+        // The temp cannot be created in the output folder: everyone is denied creating files there.
         let d = tempfile::tempdir().unwrap();
         let out = d.path().join("out");
         std::fs::create_dir(&out).unwrap();
@@ -1017,13 +1022,14 @@ mod tests {
             eprintln!("skipped: icacls could not deny file creation");
             return;
         }
-        let r = publish_new(&out.join("a.dds"), b"x");
+        let path = out.join("a.dds");
+        let r = publish_new(&path, b"x");
         icacls("/remove:d", "*S-1-1-0");
         let e = r.expect_err("the denied folder takes no new file");
         assert!(!e.to_string().contains(r"\\?\"), "{e}");
-        // The message prints the path with its backslashes escaped, as `Path`'s Debug does.
-        let given = format!("{out:?}");
-        assert!(e.to_string().contains(given.trim_matches('"')), "{e}");
+        // The message names the destination as given (review I4).
+        let given = format!("{}: ", path.display());
+        assert!(e.to_string().starts_with(&given), "{e}");
     }
 
     /// Note LV1: a new DDS whose full path is over MAX_PATH is written, a second write to it is still a skip that
@@ -1033,9 +1039,12 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let path = past_max_path(d.path()).join("stone.dds");
         assert!(path.as_os_str().len() > 260, "{}", path.display());
-        assert!(publish_new(&path, b"first").unwrap());
+        assert!(matches!(
+            publish_new(&path, b"first").unwrap(),
+            NewFile::Created(Some(_))
+        ));
         assert_eq!(std::fs::read(&path).unwrap(), b"first");
-        assert!(!publish_new(&path, b"second").unwrap());
+        assert_eq!(publish_new(&path, b"second").unwrap(), NewFile::Exists);
         assert_eq!(std::fs::read(&path).unwrap(), b"first");
         let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
             .unwrap()

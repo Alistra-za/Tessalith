@@ -540,6 +540,41 @@ pub fn same_file(src: &Path, out: &Path) -> bool {
 /// Failures surface as `io::Error`: for example the rename fails with access denied when the target is read-only
 /// or open elsewhere without delete sharing, and when it is a directory.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomic_then(path, bytes, |_| Ok(()))
+}
+
+/// [`write_atomic`], returning a read handle on the file it published. The handle is opened on the temp file before
+/// the rename and denies writes on Windows, so metadata read through it is the published file's own: neither a file
+/// put at `path` after the rename nor a write to the published file before the handle is dropped can change it.
+/// `None` when that handle could not be opened; the write itself still happened.
+pub fn write_atomic_held(path: &Path, bytes: &[u8]) -> std::io::Result<Option<std::fs::File>> {
+    write_atomic_then(path, bytes, |tmp| Ok(open_held(tmp).ok()))
+}
+
+/// `path` for reading, sharing reads and the rename but no writes (Windows).
+#[cfg(windows)]
+fn open_held(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // FILE_SHARE_READ | FILE_SHARE_DELETE: texcore has no `windows-sys`.
+    std::fs::File::options()
+        .read(true)
+        .share_mode(0x1 | 0x4)
+        .open(path)
+}
+
+#[cfg(not(windows))]
+fn open_held(path: &Path) -> std::io::Result<std::fs::File> {
+    // shortcut: non-Windows has no share modes, so a write to the published file before its metadata is read is
+    // stamped; Windows is the supported target.
+    std::fs::File::open(path)
+}
+
+/// `write_atomic`'s steps, with `before_rename` run on the flushed, closed temp file right before the rename.
+fn write_atomic_then<T>(
+    path: &Path,
+    bytes: &[u8],
+    before_rename: impl FnOnce(&Path) -> std::io::Result<T>,
+) -> std::io::Result<T> {
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -566,10 +601,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
+    let then = before_rename(&tmp_path)?;
     // On Windows std::fs::rename replaces an existing target (MoveFileExW with MOVEFILE_REPLACE_EXISTING).
     std::fs::rename(&tmp_path, path)?;
     guard.0 = None;
-    Ok(())
+    Ok(then)
 }
 
 /// Why [`may_replace`] keeps an existing file.

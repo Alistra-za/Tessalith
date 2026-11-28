@@ -72,7 +72,8 @@ pub enum SkipKind {
     DdsInput,
     /// A raw map not packed (`IN-PACKING-INPUT`, `PACK-UNUSED-INPUT`).
     PackingInput,
-    /// `OUT-UNKNOWN-EXISTING`.
+    /// An existing output kept as not Tessalith's: without a manifest record (`OUT-UNKNOWN-EXISTING`), or recorded but
+    /// changed, unproven or unreadable (`OUT-CHANGED-EXISTING`).
     UnknownExisting,
     /// `PACK-CONFLICT`: a pre-packed file replaced under `packing.prefer = raw`.
     PackConflict,
