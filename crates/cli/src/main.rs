@@ -13,6 +13,7 @@ mod args;
 mod cancel;
 mod dilate;
 mod human;
+mod pack;
 mod uv;
 mod verbs;
 
@@ -145,6 +146,7 @@ fn run(cli: Cli) -> Result<i32, EngineError> {
         Command::CubemapMarker(a) => verbs::cubemap_marker(a),
         Command::Uv(a) => uv::run(a),
         Command::Dilate(a) => dilate::run(a),
+        Command::Pack(a) => pack::run(a),
     }
 }
 

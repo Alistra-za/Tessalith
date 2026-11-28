@@ -1,0 +1,226 @@
+//! `sdc pack`: the CLI front end of the texture BSA pack (Note IK). Fixtures are generated payloads in temp folders
+//! (bytes, not real DDS; Pack never parses them).
+mod common;
+
+use std::path::{Path, PathBuf};
+use vfs::bsa::Bsa;
+
+/// 100 KiB noise files: 4 fit 414 720 bytes (72 + n x 102 464 bytes each).
+const CAP3: &str = "414720";
+const T0: &str = "X - Textures.bsa";
+
+fn run(args: &[&str]) -> (i32, String, String) {
+    let o = common::sdc().arg("pack").args(args).output().unwrap();
+    (
+        o.status.code().unwrap(),
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+    )
+}
+
+fn s(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+fn noise(len: usize, seed: u64) -> Vec<u8> {
+    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut v = Vec::with_capacity(len + 8);
+    while v.len() < len {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        v.extend_from_slice(&x.to_le_bytes());
+    }
+    v.truncate(len);
+    v
+}
+
+struct Fx {
+    _dir: tempfile::TempDir,
+    input: PathBuf,
+    out: PathBuf,
+}
+
+impl Fx {
+    /// A mod folder named `folder` under a temp root, and an `out` folder beside it.
+    fn new(folder: &str) -> Fx {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join(folder);
+        std::fs::create_dir_all(&input).unwrap();
+        Fx {
+            out: dir.path().join("out"),
+            input,
+            _dir: dir,
+        }
+    }
+
+    fn add(&self, rel: &str, bytes: &[u8]) {
+        let p = self.input.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    }
+
+    fn twelve(&self) {
+        for i in 0..12 {
+            self.add(&format!(r"textures\l\{i:02}.dds"), &noise(102_400, i));
+        }
+    }
+
+    fn args<'a>(&'a self, name: &'a str, extra: &[&'a str]) -> Vec<String> {
+        let mut a = vec![
+            s(&self.input),
+            "--name".into(),
+            name.into(),
+            "--out".into(),
+            s(&self.out),
+        ];
+        a.extend(extra.iter().map(|e| e.to_string()));
+        a
+    }
+
+    fn run(&self, name: &str, extra: &[&str]) -> (i32, String, String) {
+        let a = self.args(name, extra);
+        run(&a.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
+    /// The archive and plugin names in the output folder (not `_sdc`), sorted.
+    fn names(&self) -> Vec<String> {
+        let Ok(rd) = std::fs::read_dir(&self.out) else {
+            return vec![];
+        };
+        let mut v: Vec<String> = rd
+            .flatten()
+            .filter(|e| e.path().is_file())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+}
+
+#[test]
+fn packs_and_prints_summary() {
+    let fx = Fx::new("Mod");
+    for i in 0..3 {
+        fx.add(&format!(r"textures\a\{i}.dds"), &noise(5_000, i));
+    }
+    let (code, out, err) = fx.run("X", &[]);
+    assert_eq!(code, 0, "{err}");
+    let line = out
+        .lines()
+        .find(|l| l.starts_with(T0))
+        .unwrap_or_else(|| panic!("no archive line: {out}"));
+    assert!(line.ends_with(" MiB  3 files"), "{line}");
+    assert!(out.lines().any(|l| l == "loose: 0 files"), "{out}");
+    assert!(out.lines().any(|l| l.contains("packed ")), "{out}");
+    let bsa = Bsa::open(&fx.out.join(T0)).unwrap();
+    assert_eq!(bsa.entries.len(), 3);
+}
+
+#[test]
+fn name_defaults_to_folder() {
+    let fx = Fx::new("MyMod");
+    fx.add(r"textures\a\b.dds", &noise(2_000, 1));
+    let (code, _, err) = run(&[&s(&fx.input), "--out", &s(&fx.out)]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(fx.names(), ["MyMod - Textures.bsa"]);
+}
+
+#[test]
+fn max_size_flag_and_layout() {
+    let fx = Fx::new("Mod");
+    fx.twelve();
+    let (code, out, err) = fx.run("X", &["--max-size", CAP3]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(fx.names(), [T0, "X.bsa", "X1 - Textures.bsa", "X1.esp"]);
+    assert!(
+        out.lines().any(|l| l.contains("X1.esp")),
+        "plugin line: {out}"
+    );
+
+    let again = Fx::new("Mod");
+    again.twelve();
+    let (code, _, err) = again.run("X", &["--max-size", CAP3, "--keep-main-bsa-free"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(again.names(), [T0, "X1 - Textures.bsa", "X1.bsa", "X1.esp"]);
+}
+
+#[test]
+fn bad_size_is_usage() {
+    let fx = Fx::new("Mod");
+    fx.add(r"textures\a\b.dds", &noise(2_000, 1));
+    let (code, _, err) = fx.run("X", &["--max-size", "0"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("--max-size"), "{err}");
+    assert!(fx.names().is_empty());
+}
+
+#[test]
+fn foreign_file_is_exit_2_and_untouched() {
+    let fx = Fx::new("Mod");
+    fx.add(r"textures\a\b.dds", &noise(2_000, 1));
+    std::fs::create_dir_all(&fx.out).unwrap();
+    std::fs::write(fx.out.join(T0), b"not ours").unwrap();
+    let (code, _, err) = fx.run("X", &[]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("not a file Pack wrote"), "{err}");
+    assert_eq!(std::fs::read(fx.out.join(T0)).unwrap(), b"not ours");
+}
+
+#[test]
+fn no_textures_is_exit_2() {
+    let fx = Fx::new("Mod");
+    fx.add(r"meshes\a.nif", b"nif");
+    let (code, _, err) = fx.run("X", &[]);
+    assert_eq!(code, 2, "{err}");
+    assert!(fx.names().is_empty());
+}
+
+#[test]
+fn loose_files_all_listed() {
+    let fx = Fx::new("Mod");
+    fx.add(r"textures\a\b.dds", &noise(2_000, 1));
+    for i in 0..25 {
+        fx.add(&format!(r"meshes\m{i:02}.nif"), b"nif");
+    }
+    let (code, out, err) = fx.run("X", &[]);
+    assert_eq!(code, 0, "{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    let at = lines.iter().position(|l| *l == "loose: 25 files").unwrap();
+    let listed: Vec<&&str> = lines[at + 1..]
+        .iter()
+        .take_while(|l| l.starts_with("  "))
+        .collect();
+    assert_eq!(listed.len(), 25, "{out}");
+    assert!(listed[0].contains(r"meshes\m00.nif"), "{}", listed[0]);
+    assert!(
+        listed[0].ends_with("(not a .dds under textures\\)"),
+        "{}",
+        listed[0]
+    );
+}
+
+#[test]
+fn nothing_to_pack_lists_reasons() {
+    let fx = Fx::new("Mod");
+    fx.add("textures\\\u{e9}.dds", &noise(2_000, 1));
+    let (code, _, err) = fx.run("X", &[]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("textures\\"), "{err}");
+    let line = err
+        .lines()
+        .find(|l| l.contains("\u{e9}.dds"))
+        .unwrap_or_else(|| panic!("the file is not listed: {err}"));
+    assert!(line.starts_with("  "), "{line}");
+    assert!(line.contains("not ASCII"), "{line}");
+}
+
+#[test]
+fn warning_goes_to_stderr() {
+    let fx = Fx::new("Mod");
+    fx.add(r"textures\a\b.dds", &noise(2_000, 1));
+    let (code, out, err) = fx.run("X", &[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("sdc: warning:"), "{err}");
+    assert!(!out.contains("warning:"), "{out}");
+}

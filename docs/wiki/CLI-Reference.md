@@ -87,10 +87,11 @@ Point `sdc convert --recursive` at the folder. Expect unresolved files on the fi
 | [`cubemap-marker`](#sdc-cubemap-marker) | Write the 1×1 dynamic-cubemap marker DDS. |
 | [`uv`](#sdc-uv) | Write an image of the UV islands of the meshes that use a texture. |
 | [`dilate`](#sdc-dilate) | Fill the texels outside a `_matid` or `_uvmask` mask. |
+| [`pack`](#sdc-pack) | Pack exported textures into Skyrim SE BSA archives. |
 
 - `sdc --version` prints the Tessalith version and the version of each linked encoder. Paste it into bug reports.
 - `sdc --help` and `sdc <command> --help` print the built-in help.
-- `convert` writes its log to stderr; `inspect`, `validate` and `presets` print their results to stdout; `uv` and `dilate` print one stdout line per written file and their errors to stderr. With `--json`, stdout carries only JSON.
+- `convert` writes its log to stderr; `inspect`, `validate` and `presets` print their results to stdout; `uv` and `dilate` print one stdout line per written file and their errors to stderr; `pack` prints one per archive and plugin written, and its warnings and errors go to stderr. With `--json`, stdout carries only JSON.
 
 ## Flags shared by convert and inspect
 
@@ -477,6 +478,34 @@ sdc dilate textures\armor --recursive --mask uvmasks\armor_uvmask.png --out fill
 ```
 
 Exit codes: 0 every image written; 1 an input wrote nothing (no mask, a mask of another size, a float image, a second input for the same output, an output that would replace an input, the file exists and `--overwrite` is missing); 2 a usage error: no image matches; 3 a write failed.
+
+## sdc pack
+
+```text
+sdc pack <FOLDER> --out <dir> [--name <name>] [--max-size <size>] [--keep-main-bsa-free] [--loader-plugin]
+```
+
+Packs the `.dds` files under `textures\` of a folder (normally your export folder) into Skyrim SE BSA archives, so a mod uploads as a few files instead of thousands. Everything else stays loose: files outside `textures\`, files that are not `.dds`, and any texture Pack can't store (a name that isn't plain ASCII, a path over 255 bytes, a file over 512 MiB). `sdc pack` lists every one of them with its reason, and your folder is never changed.
+
+| Argument | Meaning |
+|---|---|
+| `<FOLDER>` | The folder to pack. |
+| `--out <dir>` | Where the archives go. Required. |
+| `--name <name>` | The base name of the archives. Default: the folder's name. |
+| `--max-size <size>` | The largest archive, in bytes or with `K`, `M` or `G` (a whole number: `1900M`, not `1.9G`). Default: 2115271393 (1.97 GiB), the size most tools use for Skyrim SE. |
+| `--keep-main-bsa-free` | Never write `<Name>.bsa`, so you can keep it for meshes and scripts. |
+| `--loader-plugin` | Also write a blank `<Name>.esp` (a light plugin) that loads the archives. |
+
+Files go into the archives in the byte order of their lowercase path, and a new archive starts when the next file would push the current one past `--max-size`. The first archive is `<Name> - Textures.bsa`, then `<Name>.bsa`; more archives come in pairs, `<Name>1 - Textures.bsa` and `<Name>1.bsa` with `<Name>1.esp` to load them, then `<Name>2`, and so on. A small mod is one archive. The archives named after `<Name>` load only beside a plugin named `<Name>.esp`, `.esm` or `.esl`; if there is none in the folder or in `--out`, `sdc pack` warns you, and `--loader-plugin` writes one.
+
+Pack records what it wrote in `<out>\_sdc`. It replaces and removes only files that record lists and that still match it. If a file with one of its names is there and Pack didn't write it, or you changed it since, `sdc pack` stops with exit 2 and changes nothing: move or delete the file, then pack again. A pack run again on the same folder rewrites the archives and removes the ones an earlier, larger run left over. Because files fill the archives in path order, adding or changing one texture can change every archive after it. An `--out` inside the `textures` folder being packed is refused. Two runs into one `--out` at once are refused.
+
+```powershell
+sdc pack export\MyMod --out release --max-size 1900M
+sdc pack export\MyMod --out release --keep-main-bsa-free --loader-plugin
+```
+
+Exit codes: 0 written; 1 cancelled with nothing written, or stopped part way because a file at an output name changed while publishing (the message lists what was already written; pack again to finish); 2 a usage error or a refusal before anything was written (nothing to pack, a size over the limit, a file Pack didn't write); 3 an I/O error, and a second Ctrl+C.
 
 ## Cubemaps from the command line
 
