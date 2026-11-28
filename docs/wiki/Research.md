@@ -39,7 +39,7 @@ For modders who ask why Tessalith picked a format, encoder or filter. One bullet
 
 ## Why these mip filters?
 
-- **Box is the default,** colour is filtered in linear light, and Kaiser is width 3 by default, selectable 3 to 8 with `mips.kaiser_width`, at α 4: larger radii ring further, and the gain in detail is from 1-D probes only: on real textures width 6 lost to box in every view unless anti-ringing was on ([mip filters](../research/mipmaps-and-alpha.md), [measurement](../research/mip-quality.md)). No published PSNR benchmark of mip filters for game textures exists.
+- **Box is the default,** colour is filtered in linear light, and Kaiser is width 3 by default, selectable 3 to 8 with `mips.kaiser_width`, at α 4: larger radii ring further, and the gain in detail is from 1-D probes only: on real textures width 6 without anti-ringing had a negative mean against box in all eight view and pixel-filter combinations, though a positive median in five ([mip filters](../research/mipmaps-and-alpha.md), [measurement](../research/mip-quality.md)). No published PSNR benchmark of mip filters for game textures exists.
 - **Tent, Mitchell and Kaiser build every level from mip 0.** Chaining them cost 0.8 to 2.7 dB against a direct Lanczos-8 reference. Box stays recursive, where that's exact.
 
 ## Why renormalise normal mips?
