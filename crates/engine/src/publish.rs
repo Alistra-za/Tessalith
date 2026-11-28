@@ -82,6 +82,8 @@ pub enum NotWrittenReason {
     AppearedDuringExport,
     ChangedDuringExport,
     ChangedSinceApproved,
+    // FS-C6: the path is a link (a symbolic link or junction), the user's setup; it is never replaced.
+    Link,
 }
 
 impl fmt::Display for NotWrittenReason {
@@ -100,6 +102,9 @@ impl fmt::Display for NotWrittenReason {
             NotWrittenReason::ChangedSinceApproved => {
                 f.write_str("changed since you chose to overwrite it")
             }
+            NotWrittenReason::Link => f.write_str(
+                "is a link (a symbolic link or junction), which Tessalith never replaces",
+            ),
         }
     }
 }
@@ -127,7 +132,8 @@ pub enum Written {
 }
 
 /// The result of [`publish`]. `sha256` is the hash of the buffer, never a re-read of the destination. `stamp` is the
-/// published file's own, read through a handle on it; an adopted file's is read by its path.
+/// published file's own, read through a handle on it; an adopted file's is read through the handle its bytes were
+/// proved equal through.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Done {
@@ -140,9 +146,9 @@ pub enum Outcome {
 
 /// Publish `bytes` at `path` (spec C4). `first` is the observation the caller made before encoding, or `None` to
 /// observe now. A destination observed absent is published no-clobber under every claim. An existing one is replaced
-/// only when `claim` makes it ours and it is unchanged at a re-check right before the swap, which holds it against
-/// writers until just before the move. Equal bytes are adopted without a write. A folder at `path` is an error; any
-/// other I/O error names `path` as given.
+/// only when `claim` makes it ours and it is unchanged, and not a link (FS-C6), at a re-check right before the swap,
+/// which holds it against writers until just before the move. Equal bytes are adopted without a write. A folder at
+/// `path` is an error; any other I/O error names `path` as given.
 pub fn publish(
     path: &Path,
     bytes: &[u8],
@@ -166,7 +172,6 @@ fn publish_checked(
     first: Option<Observation>,
 ) -> io::Result<Outcome> {
     let sha256 = sha256_hex(bytes);
-    let supplied = first.is_some();
     // The hash the destination had when it was judged ours; `None` for a new file.
     let replacing = match first.unwrap_or_else(|| observe(path)) {
         Observation::Unreadable(e) => {
@@ -174,18 +179,16 @@ fn publish_checked(
         }
         Observation::Absent => None,
         Observation::Present { sha256: disk } if disk == sha256 => {
-            // BV3: equal bytes are adopted without a write. A supplied observation may be stale after encoding.
-            let now = if supplied {
-                observe(path)
-            } else {
-                Observation::Present { sha256: disk }
-            };
+            // BV3: equal bytes are adopted without a write. They are proved equal again, as a supplied observation may
+            // be stale after encoding, through a handle that denies writes; the stamp is read through that handle.
+            let (now, proof) = prove(path);
             match now {
                 Observation::Present { sha256: now } if now == sha256 => {
+                    run_hook(Kind::BeforeAdoptStamp, path);
                     return Ok(Outcome::Done {
                         kind: Written::Adopted,
                         sha256,
-                        stamp: SourceStamp::of(path),
+                        stamp: proof.as_ref().and_then(stamp_of),
                     });
                 }
                 Observation::Absent => None,
@@ -205,15 +208,28 @@ fn publish_checked(
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
     let id = file_id(temp.as_file())?;
+    // Taken while the writing handle is still open, so the staged file's id cannot be reused until `Staged` drops
+    // (review I1). tempfile closes its own handle at `into_temp_path`, and that handle must close before the stamp
+    // handle opens, so this second one stands in for it.
+    let hold = open_entry(temp.path())?;
+    if file_id(&hold)? != id {
+        // Another file holds the staged name: tempfile would delete it by name.
+        temp.disable_cleanup(true);
+        return Err(staged_replaced());
+    }
     // `TempPath::keep` sets the staged file's attributes to NORMAL now, before the re-check, so nothing but the move
     // runs after it (review r3 C1). From here `Staged` removes the staged file unless the move is made.
     let mut staged = Staged {
         path: temp.into_temp_path().keep().map_err(|e| e.error)?,
         id,
+        _hold: hold,
         moved: false,
     };
-    // Declared after `staged`, so it closes before a refusal removes the staged file.
-    let held = open_stamp(&staged.path).ok();
+    // Declared after `staged`, so it closes before a refusal removes the staged file. Only a handle on the staged file
+    // itself gives the stamp.
+    let held = open_stamp(&staged.path)
+        .ok()
+        .filter(|h| file_id(h).is_ok_and(|now| now == id));
     let swap = match replacing {
         Some(disk) => Some((disk, Swap::new(&staged.path, path)?)),
         None => None,
@@ -223,7 +239,7 @@ fn publish_checked(
         Some((disk, swap)) => {
             let held = match recheck(path, &disk) {
                 Ok(held) => held,
-                Err(now) => return Ok(refused(path, NotWrittenReason::ChangedDuringExport, now)),
+                Err((reason, now)) => return Ok(refused(path, reason, now)),
             };
             staged.check()?;
             drop(held);
@@ -248,11 +264,11 @@ fn publish_checked(
     })
 }
 
-/// A handle on the staged file that its stamp is read through after the move: it shares reads and the move but no
-/// writes. So the stamp is the published file's own, never that of a file put at the destination after the move, nor
-/// of a write to ours before the stamp is read (Task 2 review I2). Opened after the writing handle closes, so the
-/// stamp is final. When it cannot be opened, the stamp is left out rather than read by path (the next run then hashes
-/// the file once).
+/// A handle that a stamp is read through: it shares reads and the move but no writes. On the staged file, read after
+/// the move, the stamp is the published file's own, never that of a file put at the destination after the move, nor
+/// of a write to ours before the stamp is read (Task 2 review I2); it is opened after the writing handle closes, so
+/// the stamp is final. When it cannot be opened, the stamp is left out rather than read by path (the next run then
+/// hashes the file once).
 #[cfg(windows)]
 fn open_stamp(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
@@ -268,6 +284,19 @@ fn open_stamp(path: &Path) -> io::Result<File> {
     // shortcut: non-Windows has no share modes, so a write to the published file before its stamp is read is stamped;
     // Windows is the supported target.
     File::open(path)
+}
+
+/// `path` hashed through an [`open_stamp`] handle, returned with it, so a stamp read through it is that of the bytes
+/// hashed. Absent and unreadable as in [`observe`], which shares writes.
+fn prove(path: &Path) -> (Observation, Option<File>) {
+    match open_stamp(path) {
+        Ok(file) => match hash_reader(&file) {
+            Ok(sha256) => (Observation::Present { sha256 }, Some(file)),
+            Err(e) => (Observation::Unreadable(e.to_string()), None),
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (Observation::Absent, None),
+        Err(e) => (Observation::Unreadable(e.to_string()), None),
+    }
 }
 
 /// The stamp of the file `held` is open on; `None` without a usable timestamp.
@@ -291,7 +320,7 @@ fn judge(path: &Path, disk: &str, claim: &Claim) -> Option<NotWrittenReason> {
     let stamp_matches = || {
         claim
             .legacy_stamp
-            .is_some_and(|s| SourceStamp::of(path) == Some(s))
+            .is_some_and(|s| stat(path).ok().and_then(|m| SourceStamp::of_metadata(&m)) == Some(s))
     };
     // The shape test needs the bytes, and they count only when they are the bytes observed.
     let accepted = || {
@@ -326,39 +355,64 @@ fn present(o: Observation) -> Option<String> {
 /// Whether a folder is at `path`: `publish`'s one metadata query of its destination. With the caller's check before
 /// encoding and the no-clobber move, it is a new file's whole budget (spec C5).
 fn folder_at(path: &Path) -> bool {
-    count_dest_stat();
-    std::fs::metadata(path).is_ok_and(|m| m.is_dir())
+    stat(path).is_ok_and(|m| m.is_dir())
 }
 
-/// The final re-check of a destination judged ours with hash `disk`. It reads through a handle that denies writes
-/// and deletes, compares while holding it, and returns it for the caller to release right before the move (review
-/// C2). `Err` carries the hash seen there when it changed, or `None` when it could not be read.
-fn recheck(path: &Path, disk: &str) -> Result<File, Option<String>> {
-    let held = open_held(path).map_err(|_| None)?;
+/// `std::fs::metadata`, counted for the C5 budget test. Every path stat in this file goes through it or [`stat_link`]
+/// (`no_path_stat_bypasses_the_counted_wrappers`).
+fn stat(path: &Path) -> io::Result<std::fs::Metadata> {
+    count_stat();
+    std::fs::metadata(path)
+}
+
+/// `std::fs::symlink_metadata`, counted like [`stat`]; only the non-Windows shortcuts stat a name without following
+/// it.
+#[cfg(not(windows))]
+fn stat_link(path: &Path) -> io::Result<std::fs::Metadata> {
+    count_stat();
+    std::fs::symlink_metadata(path)
+}
+
+/// The final re-check of a destination judged ours with hash `disk`. It holds the entry at `path` itself, never a
+/// file a link there names, through a handle that denies writes and deletes; refuses a link (FS-C6); compares while
+/// holding it; and returns it for the caller to release right before the move (review C2). `Err` carries the reason
+/// and the hash seen there when it changed (`None` when it could not be read, or for a link).
+fn recheck(path: &Path, disk: &str) -> Result<File, (NotWrittenReason, Option<String>)> {
+    let changed = |now| (NotWrittenReason::ChangedDuringExport, now);
+    let held = open_held(path).map_err(|_| changed(None))?;
+    match is_link(&held, path) {
+        Ok(false) => {}
+        Ok(true) => return Err((NotWrittenReason::Link, None)),
+        Err(_) => return Err(changed(None)),
+    }
     let now = hash_reader(&held);
     run_hook(Kind::DuringRecheck, path);
     match now {
         Ok(now) if now == disk => Ok(held),
-        Ok(now) => Err(Some(now)),
-        Err(_) => Err(None),
+        Ok(now) => Err(changed(Some(now))),
+        Err(_) => Err(changed(None)),
     }
 }
 
-/// `path` for reading, shared with readers only.
+/// The entry at `path` itself (a link there is not followed; a junction opens too) for reading, shared with readers
+/// only.
 #[cfg(windows)]
 fn open_held(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    };
     File::options()
         .read(true)
         .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)
 }
 
 #[cfg(not(windows))]
 fn open_held(path: &Path) -> io::Result<File> {
-    // shortcut: non-Windows has no share modes, so a write during the re-check's hash is replaced; Windows is the
-    // supported target.
+    // shortcut: non-Windows has no share modes, so a write during the re-check's hash is replaced, and it asks the
+    // name whether it is a link after opening it; Windows is the supported target.
     File::open(path)
 }
 
@@ -372,21 +426,24 @@ fn cause_only(e: io::Error) -> io::Error {
     }
 }
 
-/// Counts `publish`'s metadata queries of its destination on this thread, for the C5 budget test.
+/// Counts this file's path stats on this thread, for the C5 budget test.
 #[cfg(test)]
-fn count_dest_stat() {
-    tests::DEST_STATS.with(|n| n.set(n.get() + 1));
+fn count_stat() {
+    tests::PATH_STATS.with(|n| n.set(n.get() + 1));
 }
 
 #[cfg(not(test))]
 #[inline(always)]
-fn count_dest_stat() {}
+fn count_stat() {}
 
 /// The staged file of a `publish`, known by its file id: the move and the cleanup act only on that file, so another
-/// file put at its name meanwhile is never published or deleted (review I1). Removed on drop unless the move was made.
+/// file put at its name meanwhile is never published or deleted (review I1). `_hold` keeps the file open from its
+/// writing until `Staged` drops, after the move, so no other file can take its id meanwhile; it has no data access
+/// and shares everything, so it blocks no reader, writer, move or delete. Removed on drop unless the move was made.
 struct Staged {
     path: PathBuf,
     id: FileId,
+    _hold: File,
     moved: bool,
 }
 
@@ -398,11 +455,15 @@ impl Staged {
         match entry_id(&self.path) {
             Ok(now) if now == self.id => Ok(()),
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Err(io::Error::other(
-                "its temporary file was moved or replaced by another program; nothing was written",
-            )),
+            _ => Err(staged_replaced()),
         }
     }
+}
+
+fn staged_replaced() -> io::Error {
+    io::Error::other(
+        "its temporary file was moved or replaced by another program; nothing was written",
+    )
 }
 
 impl Drop for Staged {
@@ -428,7 +489,7 @@ fn remove_staged(path: &Path, id: FileId) {
         .open(path);
     if let Ok(file) = file {
         if file_id(&file).is_ok_and(|now| now == id) {
-            let _ = delete_through(file, path);
+            let _ = delete_through(file, path, path);
         }
     }
 }
@@ -442,54 +503,110 @@ fn remove_staged(path: &Path, id: FileId) {
     }
 }
 
-/// A file's identity: volume serial and file index on Windows, device and inode elsewhere.
+/// A file's identity: the volume serial and the full 128-bit file id on Windows (`FILE_ID_INFO`, unique on ReFS too,
+/// review I1/I2), device and inode elsewhere. `full` is false for the 64-bit fallback form of [`file_id`], so the two
+/// forms never compare equal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct FileId(u64, u64);
+struct FileId {
+    volume: u64,
+    file: u128,
+    full: bool,
+}
 
-/// The identity of the open `file`.
+#[cfg(windows)]
+impl From<&windows_sys::Win32::Storage::FileSystem::FILE_ID_INFO> for FileId {
+    fn from(info: &windows_sys::Win32::Storage::FileSystem::FILE_ID_INFO) -> FileId {
+        FileId {
+            volume: info.VolumeSerialNumber,
+            file: u128::from_le_bytes(info.FileId.Identifier),
+            full: true,
+        }
+    }
+}
+
+/// The identity of the open `file`. Where the volume cannot give `FILE_ID_INFO`, the 32-bit serial and 64-bit index of
+/// `BY_HANDLE_FILE_INFORMATION` stand in; a mix of the two forms refuses rather than matches.
 #[cfg(windows)]
 fn file_id(file: &File) -> io::Result<FileId> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+        BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO,
     };
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: `file` is an open handle for the whole call, and `info` is a live `FILE_ID_INFO` of the size passed.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if ok != 0 {
+        return Ok(FileId::from(&info));
+    }
+    // shortcut: a volume without `FILE_ID_INFO` (some network shares and older file systems) gives the 64-bit index;
+    // ReFS, the file system whose ids need 128 bits, gives `FILE_ID_INFO`. Upgrade if a volume is seen that needs the
+    // full id and lacks it.
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: `file` is an open handle for the whole call, and `info` is a live `BY_HANDLE_FILE_INFORMATION`.
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &raw mut info) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-    Ok(FileId(u64::from(info.dwVolumeSerialNumber), index))
+    Ok(FileId {
+        volume: u64::from(info.dwVolumeSerialNumber),
+        file: (u128::from(info.nFileIndexHigh) << 32) | u128::from(info.nFileIndexLow),
+        full: false,
+    })
 }
 
 #[cfg(not(windows))]
 fn file_id(file: &File) -> io::Result<FileId> {
     use std::os::unix::fs::MetadataExt;
     let m = file.metadata()?;
-    Ok(FileId(m.dev(), m.ino()))
+    Ok(FileId {
+        volume: m.dev(),
+        file: u128::from(m.ino()),
+        full: true,
+    })
 }
 
-/// The identity of `path` itself, file or folder; a link there is not followed.
+/// `path` itself, file or folder, with no data access and every share mode; a link there is not followed.
 #[cfg(windows)]
-fn entry_id(path: &Path) -> io::Result<FileId> {
+fn open_entry(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
         FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
-    let file = File::options()
+    File::options()
         .access_mode(0)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-        .open(path)?;
-    file_id(&file)
+        .open(path)
+}
+
+#[cfg(not(windows))]
+fn open_entry(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
+
+/// The identity of `path` itself, file or folder; a link there is not followed.
+#[cfg(windows)]
+fn entry_id(path: &Path) -> io::Result<FileId> {
+    file_id(&open_entry(path)?)
 }
 
 #[cfg(not(windows))]
 fn entry_id(path: &Path) -> io::Result<FileId> {
     use std::os::unix::fs::MetadataExt;
-    let m = std::fs::symlink_metadata(path)?;
-    Ok(FileId(m.dev(), m.ino()))
+    let m = stat_link(path)?;
+    Ok(FileId {
+        volume: m.dev(),
+        file: u128::from(m.ino()),
+        full: true,
+    })
 }
 
 /// The replacing move of a `publish`, its paths prepared before the re-check so that only the move runs after it.
@@ -691,7 +808,7 @@ fn move_noclobber_as(from: &Path, to: &Path, hooked: bool) -> io::Result<bool> {
     )?;
     // shortcut: non-Windows has no no-replace move here, so a file that appears after this check is replaced;
     // Windows is the supported target.
-    if std::fs::symlink_metadata(to).is_ok() {
+    if stat_link(to).is_ok() {
         return Ok(false);
     }
     if hooked {
@@ -789,13 +906,10 @@ pub fn remove_if(path: &Path, sha256: &str) -> io::Result<Removed> {
         Ok((file, disk))
     });
     let error = match checked {
-        Ok((file, Some(disk))) if disk == sha256 => {
-            run_hook(Kind::BeforeDelete, path);
-            match delete_through(file, &aside) {
-                Ok(()) => return Ok(Removed::Removed),
-                Err(e) => e,
-            }
-        }
+        Ok((file, Some(disk))) if disk == sha256 => match delete_through(file, &aside, path) {
+            Ok(()) => return Ok(Removed::Removed),
+            Err(e) => e,
+        },
         Ok((file, _)) => {
             drop(file);
             return match put_back(&aside, path) {
@@ -840,17 +954,19 @@ fn put_back(aside: &Path, path: &Path) -> io::Result<Option<PathBuf>> {
     ))
 }
 
-/// The aside file itself (a link there is not followed), opened with no sharing and DELETE access so it can be
-/// deleted through this handle.
+/// The aside file itself (a link there is not followed, and a junction opens too, so its tag is read), opened with no
+/// sharing and DELETE access so it can be deleted through this handle.
 #[cfg(windows)]
 fn open_aside(aside: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Foundation::GENERIC_READ;
-    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_OPEN_REPARSE_POINT};
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
     File::options()
         .access_mode(GENERIC_READ | DELETE)
         .share_mode(0)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(aside)
 }
 
@@ -859,10 +975,11 @@ fn open_aside(aside: &Path) -> io::Result<File> {
     File::open(aside)
 }
 
-/// Whether the open `file` is a link: a name-surrogate reparse point (a symbolic link, junction or mount point),
-/// which names another file. Other reparse points, such as cloud-synced or deduplicated files, hold their own bytes.
+/// Whether the open `file` (opened at `path` without following a link) is a link: a name-surrogate reparse point (a
+/// symbolic link, junction or mount point), which names another file. Other reparse points, such as cloud-synced or
+/// deduplicated files, hold their own bytes (FS-C4).
 #[cfg(windows)]
-fn is_link(file: &File, _aside: &Path) -> io::Result<bool> {
+fn is_link(file: &File, _path: &Path) -> io::Result<bool> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         FileAttributeTagInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_REPARSE_POINT,
@@ -889,15 +1006,15 @@ fn is_link(file: &File, _aside: &Path) -> io::Result<bool> {
 }
 
 #[cfg(not(windows))]
-fn is_link(_file: &File, aside: &Path) -> io::Result<bool> {
-    // shortcut: non-Windows asks the aside name after opening it; Windows asks the open handle and is the supported
-    // target.
-    Ok(std::fs::symlink_metadata(aside)?.is_symlink())
+fn is_link(_file: &File, path: &Path) -> io::Result<bool> {
+    // shortcut: non-Windows asks the name after opening it; Windows asks the open handle and is the supported target.
+    Ok(stat_link(path)?.is_symlink())
 }
 
-/// Mark the hashed handle's file for deletion; it goes when the handle closes.
+/// Mark the hashed handle's file for deletion; it goes when the handle closes. The `Released` hook, keyed by `hook`,
+/// runs right after the handle is released, where a delete by name would follow (review I3).
 #[cfg(windows)]
-fn delete_through(file: File, _aside: &Path) -> io::Result<()> {
+fn delete_through(file: File, _aside: &Path, hook: &Path) -> io::Result<()> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         FileDispositionInfo, SetFileInformationByHandle, FILE_DISPOSITION_INFO,
@@ -917,12 +1034,14 @@ fn delete_through(file: File, _aside: &Path) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     drop(file);
+    run_hook(Kind::Released, hook);
     Ok(())
 }
 
 #[cfg(not(windows))]
-fn delete_through(file: File, aside: &Path) -> io::Result<()> {
+fn delete_through(file: File, aside: &Path, hook: &Path) -> io::Result<()> {
     drop(file);
+    run_hook(Kind::Released, hook);
     // shortcut: non-Windows deletes the aside name it just hashed; Windows deletes through the hashed handle and is
     // the supported target.
     std::fs::remove_file(aside)
@@ -991,7 +1110,8 @@ enum Kind {
     AfterPublish,
     AfterAside,
     DuringRecheck,
-    BeforeDelete,
+    Released,
+    BeforeAdoptStamp,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -1056,11 +1176,19 @@ pub fn on_recheck(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
     add_hook(Kind::DuringRecheck, path, f)
 }
 
-/// Run `f` in `remove_if` after the moved-aside file's hash matched and before it is deleted, keyed by the path being
-/// removed.
+/// Run `f` in `remove_if`, after the moved-aside file's hash matched, right after the handle it was hashed through is
+/// released: on Windows the file was deleted through that handle, so nothing is left at the aside name; the
+/// non-Windows shortcut deletes the aside name next. Keyed by the path being removed.
 #[cfg(feature = "test-hooks")]
-pub fn on_before_delete(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
-    add_hook(Kind::BeforeDelete, path, f)
+pub fn on_release(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
+    add_hook(Kind::Released, path, f)
+}
+
+/// Run `f` in `publish` when it adopts equal bytes, after they were proved equal and before the stamp is read; keyed by
+/// the destination path as given.
+#[cfg(feature = "test-hooks")]
+pub fn on_adopt(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
+    add_hook(Kind::BeforeAdoptStamp, path, f)
 }
 
 /// The hook for `kind` at `path`, run outside the registry's lock (a hook does I/O and may register others).
@@ -1084,7 +1212,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     thread_local! {
-        pub(super) static DEST_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static PATH_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     fn sha(b: &[u8]) -> String {
@@ -1347,18 +1475,68 @@ mod tests {
         assert!(temps(d.path()).is_empty());
     }
 
+    // Windows only: the non-Windows shortcuts also stat the staged name and the destination by name.
+    #[cfg(windows)]
     #[test]
     fn a_new_file_makes_one_metadata_query_of_its_destination() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("a.bin");
-        DEST_STATS.with(|n| n.set(0));
+        PATH_STATS.with(|n| n.set(0));
         let first = Some(Observation::Absent);
         let (kind, _) = done(publish(&p, b"ours", &Claim::default(), first).unwrap());
         assert_eq!(kind, Written::Created);
         // C5: the caller's check before encoding, this one (the folder check) and the no-clobber move are a new
-        // file's whole budget.
-        assert_eq!(DEST_STATS.with(std::cell::Cell::get), 1);
+        // file's whole budget. Every path stat this file makes is counted, so this is the only one.
+        assert_eq!(PATH_STATS.with(std::cell::Cell::get), 1);
         assert_eq!(fs::read(&p).unwrap(), b"ours");
+    }
+
+    /// Review I1/I2: ReFS ids are 128 bits, so two files whose ids differ only in the high 64 bits are two files.
+    #[cfg(windows)]
+    #[test]
+    fn file_ids_compare_all_128_bits() {
+        use windows_sys::Win32::Storage::FileSystem::{FILE_ID_128, FILE_ID_INFO};
+        let info = |high: u8| {
+            let mut id = [7u8; 16];
+            id[15] = high;
+            FILE_ID_INFO {
+                VolumeSerialNumber: 0x1234_5678_9abc_def0,
+                FileId: FILE_ID_128 { Identifier: id },
+            }
+        };
+        assert_eq!(FileId::from(&info(1)), FileId::from(&info(1)));
+        assert_ne!(FileId::from(&info(1)), FileId::from(&info(2)));
+    }
+
+    /// The local temp folder is NTFS (or ReFS), which gives `FILE_ID_INFO`: the full form is the one in use, through a
+    /// data handle and through `entry_id`'s no-access one alike.
+    #[cfg(windows)]
+    #[test]
+    fn a_local_file_has_its_full_id() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.bin");
+        fs::write(&p, b"x").unwrap();
+        let id = file_id(&File::open(&p).unwrap()).unwrap();
+        assert!(id.full, "{id:?}");
+        assert_eq!(entry_id(&p).unwrap(), id);
+    }
+
+    /// The budget test above counts only the stats made through `stat` and `stat_link`, so every path stat in this
+    /// file goes through them: a direct one, such as the old absence check by `symlink_metadata`, fails here.
+    #[test]
+    fn no_path_stat_bypasses_the_counted_wrappers() {
+        let src = include_str!("publish.rs");
+        let code = &src[..src.find("mod tests {").expect("the tests module")];
+        let allowed = [
+            ("fs::metadata(", 1),
+            ("fs::symlink_metadata(", 1),
+            ("SourceStamp::of(", 0),
+            (".exists()", 0),
+            (".try_exists(", 0),
+        ];
+        for (needle, n) in allowed {
+            assert_eq!(code.matches(needle).count(), n, "{needle}");
+        }
     }
 
     #[test]
@@ -1453,6 +1631,33 @@ mod tests {
         );
         assert_eq!(fs::metadata(&p).unwrap().modified().unwrap(), old);
         assert!(temps(d.path()).is_empty());
+    }
+
+    /// Task 2 review, left over: an adopted file's stamp is read through the handle that proved its bytes equal, so a
+    /// file renamed over the destination right after is not stamped as ours, with or without a supplied observation.
+    #[test]
+    fn an_adopted_file_is_stamped_through_the_handle_that_proved_it() {
+        let d = tempfile::tempdir().unwrap();
+        for supplied in [false, true] {
+            let p = d.path().join(format!("a{supplied}.bin"));
+            fs::write(&p, b"ours").unwrap();
+            let q = p.clone();
+            let _h = on_adopt(&p, move || {
+                let other = q.with_extension("later");
+                fs::write(&other, b"later!").unwrap();
+                fs::rename(&other, &q).unwrap();
+            });
+            let first = supplied.then(|| observe(&p));
+            match publish(&p, b"ours", &Claim::default(), first).unwrap() {
+                Outcome::Done {
+                    kind: Written::Adopted,
+                    stamp,
+                    ..
+                } => assert_eq!(stamp.map(|s| s.size), Some(4), "supplied: {supplied}"),
+                other => panic!("supplied: {supplied}: {other:?}"),
+            }
+            assert_eq!(fs::read(&p).unwrap(), b"later!");
+        }
     }
 
     #[test]
@@ -1748,8 +1953,8 @@ mod tests {
         assert!(temps(d.path()).is_empty());
     }
 
-    /// The `.sdc-del-` file `remove_if` moved aside in `dir`.
-    fn aside_in(dir: &Path) -> PathBuf {
+    /// The `.sdc-del-` file `remove_if` moved aside in `dir`, if it is still there.
+    fn aside_in(dir: &Path) -> Option<PathBuf> {
         fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -1759,7 +1964,6 @@ mod tests {
                     .to_string_lossy()
                     .starts_with(".sdc-del-")
             })
-            .expect("the file was moved aside")
     }
 
     // Windows only: non-Windows deletes the aside by name (its shortcut), so the swap there gets in.
@@ -1771,9 +1975,13 @@ mod tests {
         fs::write(&p, b"x").unwrap();
         let swapped = Arc::new(Mutex::new(None));
         let (s, dir) = (swapped.clone(), d.path().to_path_buf());
-        // After the hash matched and before the delete: move the hashed file away and put another at the aside name.
-        let _h = on_before_delete(&p, move || {
-            let aside = aside_in(&dir);
+        // After the hash matched, where the hashed handle is released (review I3): move the hashed file away and put
+        // another at the aside name. Deleted through that handle, the hashed file is already gone, so there is no
+        // aside to move; a delete by name after the release would delete the other file.
+        let _h = on_release(&p, move || {
+            let Some(aside) = aside_in(&dir) else {
+                return;
+            };
             if fs::rename(&aside, dir.join("hashed.bin")).is_ok() {
                 fs::write(&aside, b"other").unwrap();
                 *s.lock().unwrap() = Some(aside);
@@ -1824,13 +2032,8 @@ mod tests {
         );
         fs::create_dir(&target).unwrap();
         fs::write(&file, b"x").unwrap();
-        let made = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(&junction)
-            .arg(&target)
-            .output();
-        if !made.as_ref().is_ok_and(|o| o.status.success()) {
-            eprintln!("skipped: mklink could not make a junction ({made:?})");
+        if let Err(e) = make_junction(&junction, &target) {
+            eprintln!("skipped: mklink could not make a junction ({e})");
             return;
         }
         let open = |p: &Path| {
@@ -1843,6 +2046,92 @@ mod tests {
         assert!(is_link(&open(&junction), &junction).unwrap());
         assert!(!is_link(&open(&target), &target).unwrap());
         assert!(!is_link(&open(&file), &file).unwrap());
+    }
+
+    /// A junction at `link` to the folder `target`; needs no privilege.
+    #[cfg(windows)]
+    fn make_junction(link: &Path, target: &Path) -> Result<(), String> {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output();
+        match made {
+            Ok(o) if o.status.success() => Ok(()),
+            other => Err(format!("{other:?}")),
+        }
+    }
+
+    // Review C2 (FS-C6): the re-check holds the link itself, never the file it names, and refuses it.
+    #[cfg(windows)]
+    #[test]
+    fn a_destination_that_becomes_a_junction_is_never_replaced() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, target) = (d.path().join("a.bin"), d.path().join("target"));
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("theirs.bin"), b"theirs").unwrap();
+        fs::write(&p, b"old ours").unwrap();
+        let old = sha(b"old ours");
+        let made = Arc::new(Mutex::new(None));
+        let (m, q, t) = (made.clone(), p.clone(), target.clone());
+        // After the judgement and before the final re-check, the user puts a junction at the output path.
+        let _h = on_before_swap(&p, move || {
+            fs::remove_file(&q).unwrap();
+            *m.lock().unwrap() = Some(make_junction(&q, &t));
+        });
+        let r = publish(&p, b"new ours", &claim_recorded(&old), None).unwrap();
+        if let Some(Err(e)) = made.lock().unwrap().take() {
+            eprintln!("skipped: mklink could not make a junction ({e})");
+            return;
+        }
+        let nw = refused(r);
+        assert_eq!((nw.reason, nw.disk_sha256), (NotWrittenReason::Link, None));
+        assert!(fs::symlink_metadata(&p).unwrap().is_symlink());
+        assert_eq!(fs::read(p.join("theirs.bin")).unwrap(), b"theirs");
+        assert!(temps(d.path()).is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_symlink_destination_is_never_replaced() {
+        let d = tempfile::tempdir().unwrap();
+        let (target, link) = (d.path().join("theirs.bin"), d.path().join("a.bin"));
+        fs::write(&target, b"old ours").unwrap();
+        if let Err(e) = std::os::windows::fs::symlink_file(&target, &link) {
+            eprintln!("skipped: this account cannot create a symbolic link ({e})");
+            return;
+        }
+        // Following the link, the bytes match the record.
+        let old = sha(b"old ours");
+        let nw = refused(publish(&link, b"new ours", &claim_recorded(&old), None).unwrap());
+        assert_eq!((nw.reason, nw.disk_sha256), (NotWrittenReason::Link, None));
+        assert_eq!(fs::read_link(&link).unwrap(), target);
+        assert_eq!(fs::read(&target).unwrap(), b"old ours");
+        assert!(temps(d.path()).is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn remove_if_puts_a_junction_back() {
+        let d = tempfile::tempdir().unwrap();
+        let (target, junction) = (d.path().join("target"), d.path().join("a.bin"));
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("theirs.bin"), b"x").unwrap();
+        if let Err(e) = make_junction(&junction, &target) {
+            eprintln!("skipped: mklink could not make a junction ({e})");
+            return;
+        }
+        // An empty read would hash to this.
+        assert_eq!(remove_if(&junction, &sha(b"")).unwrap(), Removed::Different);
+        assert!(fs::symlink_metadata(&junction).unwrap().is_symlink());
+        assert_eq!(fs::read(junction.join("theirs.bin")).unwrap(), b"x");
+        // A plain empty folder now opens too (BACKUP_SEMANTICS); it cannot be read as bytes, so it stays.
+        let folder = d.path().join("b.bin");
+        fs::create_dir(&folder).unwrap();
+        let r = remove_if(&folder, &sha(b"")).unwrap();
+        assert!(!matches!(r, Removed::Removed), "{r:?}");
+        assert!(folder.is_dir());
+        assert!(temps(d.path()).is_empty());
     }
 
     #[test]
