@@ -36,9 +36,10 @@ pub enum NameError {
     NoFolder,
     #[error("path longer than 255 bytes")]
     TooLong,
-    /// Names the file already in the archive; for two different folder names with one hash, names that folder.
+    /// A byte below 0x20 or 0x7F; a NUL would split the file-name table.
     #[error("contains a control character")]
     ControlChar,
+    /// Names the file already in the archive; for two different folder names with one hash, names that folder.
     #[error("same name hash as {0}")]
     Collision(String),
     #[error("listed twice")]
@@ -180,6 +181,16 @@ fn bad(msg: &str) -> io::Error {
 pub fn write_archive<W: Write>(
     out: &mut W,
     tally: &Tally,
+    frame: impl FnMut(usize, &mut W) -> io::Result<()>,
+) -> io::Result<u64> {
+    write_archive_limited(out, tally, MAX_FILES, frame)
+}
+
+/// `write_archive` with the file-count limit as a parameter, so a test can reach the refusal with a few entries.
+fn write_archive_limited<W: Write>(
+    out: &mut W,
+    tally: &Tally,
+    max_files: usize,
     mut frame: impl FnMut(usize, &mut W) -> io::Result<()>,
 ) -> io::Result<u64> {
     let total = tally.len();
@@ -188,8 +199,10 @@ pub fn write_archive<W: Write>(
             "archive longer than 2147483647 bytes (bit 31 of an offset means a secondary archive)",
         ));
     }
-    if tally.entries.len() > MAX_FILES {
-        return Err(bad("more than 4000000 files (the reader refuses them)"));
+    if tally.entries.len() > max_files {
+        return Err(bad(&format!(
+            "more than {max_files} files (the reader refuses them)"
+        )));
     }
     if tally
         .entries
@@ -259,4 +272,62 @@ pub fn write_archive<W: Write>(
         }
     }
     Ok(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tally_of(n: usize) -> Tally {
+        let mut t = Tally::default();
+        for i in 0..n {
+            t.add(Entry {
+                name: format!("textures\\many\\file{i}.dds"),
+                frame_len: 1,
+                orig_len: 1,
+            })
+            .unwrap();
+        }
+        assert_eq!(t.file_count(), n);
+        t
+    }
+
+    /// Writes with the injected limit; returns (result, bytes written, callback calls).
+    fn run(t: &Tally, max_files: usize) -> (io::Result<u64>, usize, usize) {
+        let mut out = Vec::new();
+        let mut calls = 0;
+        let r = write_archive_limited(&mut out, t, max_files, |_, w: &mut Vec<u8>| {
+            calls += 1;
+            w.write_all(&[0])
+        });
+        (r, out.len(), calls)
+    }
+
+    #[test]
+    fn the_file_count_limit_is_inclusive() {
+        let t = tally_of(5);
+        let (r, len, calls) = run(&t, 5);
+        assert_eq!(r.unwrap(), t.len(), "5 files at a limit of 5");
+        assert_eq!((len as u64, calls), (t.len(), 5));
+    }
+
+    #[test]
+    fn one_file_over_the_limit_is_refused_before_any_byte() {
+        let t = tally_of(6);
+        let (r, len, calls) = run(&t, 5);
+        let e = r.expect_err("6 files at a limit of 5");
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert!(e.to_string().contains("more than 5 files"), "{e}");
+        assert_eq!((len, calls), (0, 0), "nothing written, no frame asked for");
+    }
+
+    #[test]
+    fn write_archive_uses_the_reader_limit() {
+        // The public entry point passes MAX_FILES (what `Bsa::open` accepts).
+        let t = tally_of(2);
+        let mut out = Vec::new();
+        let n = write_archive(&mut out, &t, |_, w: &mut Vec<u8>| w.write_all(&[0])).unwrap();
+        assert_eq!(n, out.len() as u64);
+        assert_eq!(MAX_FILES, 4_000_000);
+    }
 }

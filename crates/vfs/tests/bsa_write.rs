@@ -171,7 +171,8 @@ fn hash_vectors_match_ba2() {
     assert_eq!(file_hash(b"dog.dds"), 0x8ddb_a9c5_6403_efe7);
     // Hand-derived from ba2's rules (tes4/hashing.rs): no extension and a 2-byte stem (no crc, last2 stays 0); the
     // .wav LUT slot (i = 4: first += 0x80, last and last2 unchanged after the u8 truncation); an extension sharing
-    // the first four bytes of ".dds" ("make_four" cuts it to ".dds", so the LUT adjust applies, the crc does not).
+    // the first four bytes of ".dds" ("make_four" cuts it to ".dds", so the .dds LUT adjustment applies, while the
+    // crc still runs over the whole ".ddsx" extension).
     assert_eq!(file_hash(b"ab"), 0x6102_0062);
     assert_eq!(file_hash(b"a.wav"), 0x9733_CF9E_E101_0061);
     assert_eq!(file_hash(b"a.ddsx"), 0x92D3_C7F3_6101_80E1);
@@ -480,21 +481,6 @@ fn decoded_length_over_the_reader_limit_is_refused() {
     // Above what `Bsa::read` accepts (512 MiB).
     let t = synthetic(1, 10, 536_870_913);
     assert!(refused(&t).to_string().contains("decoded"));
-}
-
-#[test]
-fn more_files_than_the_reader_accepts_are_refused() {
-    let mut t = Tally::default();
-    let mut i = 0u64;
-    while t.file_count() <= vfs::bsa_write::MAX_FILES {
-        let _ = t.add(Entry {
-            name: format!("textures\\many\\f{i}.dds"),
-            frame_len: 1,
-            orig_len: 1,
-        });
-        i += 1;
-    }
-    assert!(refused(&t).to_string().contains("files"));
 }
 
 #[test]
