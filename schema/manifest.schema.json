@@ -1219,6 +1219,13 @@
       "description": "The canonical key from [`output_key`].",
       "type": "string"
     },
+    "output_sha256": {
+      "description": "SHA-256 of the bytes written (Note LY): what makes the file on disk Tessalith's. `None` in records written\nbefore it.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "output_stamp": {
       "anyOf": [
         {

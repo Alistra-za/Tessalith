@@ -38,6 +38,7 @@ fn record(
             wanted: Some(Shader::Pbr),
         }),
         output_stamp: None,
+        output_sha256: None,
         copied_from: None,
     }
 }

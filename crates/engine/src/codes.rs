@@ -130,6 +130,8 @@ codes! {
     InAliasInvalid = "IN-ALIAS-INVALID" => Warning,
     InAliasStale = "IN-ALIAS-STALE" => Info,
     OutUnknownExisting = "OUT-UNKNOWN-EXISTING" => Warning,
+    // Note LY: a recorded output whose bytes are no longer what Tessalith wrote (or cannot be shown to be) is kept.
+    OutChangedExisting = "OUT-CHANGED-EXISTING" => Warning,
     // Note JA: one run-level line counting the outputs `if-changed` kept although an older encode version wrote them
     // (`--ev` re-encodes them), and one counting those kept at a higher quality target than asked.
     OutKeptOlderEncode = "OUT-KEPT-OLDER-ENCODE" => Info,
@@ -261,7 +263,12 @@ mod tests {
 
     #[test]
     fn codes_count() {
-        assert_eq!(Code::ALL.len(), 95);
+        assert_eq!(Code::ALL.len(), 96);
+        assert_eq!(
+            Code::parse("OUT-CHANGED-EXISTING"),
+            Some(Code::OutChangedExisting)
+        );
+        assert_eq!(Code::OutChangedExisting.severity(), Severity::Warning);
         assert_eq!(Code::OutKeptOlderEncode.severity(), Severity::Info);
         assert_eq!(Code::OutKeptLowerTarget.severity(), Severity::Info);
         assert_eq!(

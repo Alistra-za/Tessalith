@@ -890,7 +890,9 @@ impl AppModel {
                     Some(PreviewVerdict::Kept { .. } | PreviewVerdict::OnExistingSkip) => {
                         writes.kept.push(path)
                     }
-                    Some(PreviewVerdict::UnknownExisting) => writes.protected.push(path),
+                    Some(PreviewVerdict::UnknownExisting | PreviewVerdict::ChangedExisting) => {
+                        writes.protected.push(path)
+                    }
                     Some(PreviewVerdict::WillWrite) => {
                         writes.known_writes += 1;
                         return Some((path, false));

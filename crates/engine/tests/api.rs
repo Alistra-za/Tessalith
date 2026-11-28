@@ -384,51 +384,134 @@ fn a_failed_manifest_append_removes_the_output() {
     assert_eq!((s.converted, s.failed), (2, 0));
 }
 
-/// Audit 5 (DECISIONS Note Y1): an output replaced after it was recorded is re-encoded, not kept as up to date.
+/// The two-output fixture: `iron.dds` and `iron_n.dds`, without `leaf.png` (whose low-confidence skip would add one
+/// to every `skipped` count and make the exit code 1 on its own).
+fn two_outputs(dir: &Path) {
+    fixtures(dir);
+    std::fs::remove_file(dir.join("textures/armor/leaf.png")).unwrap();
+}
+
+/// Note LY: each record holds the SHA-256 of the bytes written, which is what makes the file on disk Tessalith's.
 #[test]
-fn a_replaced_output_is_reencoded() {
+fn a_record_holds_the_hash_of_the_written_bytes() {
     let d = tempfile::tempdir().unwrap();
-    fixtures(d.path());
+    two_outputs(d.path());
+    let (s, ev) = run(request(d.path()));
+    assert_eq!(s.converted, 2, "{ev:#?}");
+    let root = d.path().join("out/textures");
+    let m = Manifest::at(&root).load().unwrap();
+    assert_eq!(m.len(), 2, "{:?}", m.keys());
+    for (key, e) in &m {
+        let want = engine::publish::sha256_hex(&std::fs::read(root.join(key)).unwrap());
+        assert_eq!(e.output_sha256.as_deref(), Some(want.as_str()), "{key}");
+        assert_eq!(e.raw["output_sha256"], want.as_str(), "{key}: the raw line");
+    }
+}
+
+/// Note LY (owner: refuse and warn): an output replaced by hand after it was recorded is not Tessalith's, so it is
+/// kept and named, not re-encoded.
+#[test]
+fn a_hand_replaced_output_is_kept_and_named() {
+    let d = tempfile::tempdir().unwrap();
+    two_outputs(d.path());
     run(request(d.path()));
     let out = d.path().join("out/textures/armor/iron.dds");
     let good = std::fs::read(&out).unwrap();
-    std::fs::write(&out, &good[..good.len() / 2]).unwrap();
-    let (s, _) = run(request(d.path()));
-    assert_eq!((s.converted, s.up_to_date), (1, 1));
+    let half = &good[..good.len() / 2];
+    std::fs::write(&out, half).unwrap();
+    let (s, ev) = run(request(d.path()));
+    // Two outputs: iron_n.dds is current, iron.dds is kept.
+    assert_eq!((s.converted, s.up_to_date, s.skipped), (0, 1, 1), "{ev:#?}");
+    assert_eq!(std::fs::read(&out).unwrap(), half);
+    let w = warnings(&ev, Code::OutChangedExisting);
+    assert_eq!(w.len(), 1, "{ev:#?}");
+    assert!(
+        w[0].message.contains("armor/iron.dds")
+            && w[0].message.contains("changed since Tessalith wrote it"),
+        "{}",
+        w[0].message
+    );
+    assert!(ev.iter().any(|e| matches!(
+        e.kind,
+        EventKind::FileSkipped {
+            kind: SkipKind::UnknownExisting,
+            code: Some(Code::OutChangedExisting),
+            ..
+        }
+    )));
+    assert_eq!(s.exit_code(), 1);
+}
+
+/// Note LY: a stamp that moved over the same bytes is still Tessalith's output; it is written as stale.
+#[test]
+fn a_touched_output_with_the_same_bytes_is_still_ours() {
+    let d = tempfile::tempdir().unwrap();
+    two_outputs(d.path());
+    run(request(d.path()));
+    let out = d.path().join("out/textures/armor/iron.dds");
+    let good = std::fs::read(&out).unwrap();
+    let f = std::fs::File::options().write(true).open(&out).unwrap();
+    let later = f.metadata().unwrap().modified().unwrap() + std::time::Duration::from_secs(10);
+    f.set_modified(later).unwrap();
+    drop(f);
+    let (s, ev) = run(request(d.path()));
+    assert_eq!((s.converted, s.up_to_date, s.skipped), (1, 1, 0), "{ev:#?}");
+    assert!(warnings(&ev, Code::OutChangedExisting).is_empty());
     assert_eq!(std::fs::read(&out).unwrap(), good);
 }
 
-/// Note Y1: a record from before the stamp re-encodes once, then is up to date.
+/// P1: a record from before the hash whose stamp still matches the file counts as ours, so a changed source
+/// replaces it.
 #[test]
-fn a_record_without_an_output_stamp_is_stale_once() {
+fn a_hashless_record_with_a_matching_stamp_is_replaced() {
     let d = tempfile::tempdir().unwrap();
-    fixtures(d.path());
+    two_outputs(d.path());
     run(request(d.path()));
-    let m = Manifest::at(&d.path().join("out/textures"));
-    let text = std::fs::read_to_string(m.path()).unwrap();
-    let legacy: String = text
-        .lines()
-        .map(|l| {
-            let mut v: serde_json::Value = serde_json::from_str(l).unwrap();
-            assert!(v.as_object_mut().unwrap().remove("output_stamp").is_some());
-            format!("{v}\n")
-        })
-        .collect();
-    std::fs::write(m.path(), legacy).unwrap();
-    let (s, _) = run(request(d.path()));
-    assert_eq!((s.converted, s.up_to_date), (2, 0));
-    let (s, _) = run(request(d.path()));
-    assert_eq!((s.converted, s.up_to_date), (0, 2));
+    let root = d.path().join("out/textures");
+    // `a_record_holds_the_hash_of_the_written_bytes` shows the hash is there.
+    edit_records(&root, |_, v| {
+        v.as_object_mut().unwrap().remove("output_sha256");
+    });
+    ImageBuffer::from_fn(64, 64, |x, y| Rgb([y as u8 * 4, x as u8 * 4, 30]))
+        .save(d.path().join("textures/armor/iron.png"))
+        .unwrap();
+    let (s, ev) = run(request(d.path()));
+    assert_eq!((s.converted, s.up_to_date, s.skipped), (1, 1, 0), "{ev:#?}");
+    assert!(warnings(&ev, Code::OutChangedExisting).is_empty());
 }
 
-/// Note FM: a 1.x record (no `encode_version`, older engine and schema) is a known, stale baseline. The
-/// output is re-encoded and replaced, not kept as an unknown file (`OUT-UNKNOWN-EXISTING`). The record may still
-/// carry `encoders.nvtt` (and an `nvtt` backend) from a 1.x NVTT run (FM14).
+/// P1: a record with neither a stamp nor a hash (written before Note Y1) cannot show the file is Tessalith's, so the
+/// output is kept; `--on-existing overwrite` replaces it.
+#[test]
+fn a_record_without_a_stamp_or_hash_is_not_ours() {
+    let d = tempfile::tempdir().unwrap();
+    two_outputs(d.path());
+    run(request(d.path()));
+    let root = d.path().join("out/textures");
+    edit_records(&root, |_, v| {
+        let o = v.as_object_mut().unwrap();
+        assert!(o.remove("output_stamp").is_some());
+        // `a_record_holds_the_hash_of_the_written_bytes` shows the hash is there.
+        o.remove("output_sha256");
+    });
+    let (s, ev) = run(request(d.path()));
+    assert_eq!((s.converted, s.skipped), (0, 2), "{ev:#?}");
+    assert_eq!(warnings(&ev, Code::OutChangedExisting).len(), 2);
+    let mut req = request(d.path());
+    req.on_existing = OnExisting::Overwrite;
+    let (s, ev) = run(req);
+    assert_eq!(s.converted, 2, "{ev:#?}");
+}
+
+/// Note FM, narrowed by P1: a 1.x record (no `encode_version`, stamp or hash, older engine and schema) cannot show
+/// the file is Tessalith's, so the output is kept as changed (`OUT-CHANGED-EXISTING`, not `OUT-UNKNOWN-EXISTING`),
+/// and `--on-existing overwrite` replaces it. The record may still carry `encoders.nvtt` (and an `nvtt` backend)
+/// from a 1.x NVTT run (FM14).
 #[test]
 fn a_1x_manifest_record_is_known_and_stale() {
     for (schema, engine) in [(1, "1.0.0"), (2, "1.1.0")] {
         let d = tempfile::tempdir().unwrap();
-        fixtures(d.path());
+        two_outputs(d.path());
         run(request(d.path()));
         let out = d.path().join("out/textures/armor/iron.dds");
         let first = std::fs::read(&out).unwrap();
@@ -440,6 +523,9 @@ fn a_1x_manifest_record_is_known_and_stale() {
                 let mut v: serde_json::Value = serde_json::from_str(l).unwrap();
                 let o = v.as_object_mut().unwrap();
                 assert!(o.remove("encode_version").is_some());
+                // Fields 1.x never wrote (`a_record_holds_the_hash_of_the_written_bytes` shows the hash is there).
+                assert!(o.remove("output_stamp").is_some());
+                o.remove("output_sha256");
                 o.insert("schema".into(), schema.into());
                 o.insert("engine_version".into(), engine.into());
                 o["bc1_model"] = "ideal".into();
@@ -451,22 +537,33 @@ fn a_1x_manifest_record_is_known_and_stale() {
             })
             .collect();
         std::fs::write(m.path(), old).unwrap();
+        // A same-length edit keeps the size; the record no longer has a stamp to compare it with.
+        let mut edited = first.clone();
+        *edited.last_mut().unwrap() ^= 1;
+        std::fs::write(&out, &edited).unwrap();
         let (s, ev) = run(request(d.path()));
         assert_eq!(
-            (s.converted, s.up_to_date),
-            (2, 0),
+            (s.converted, s.up_to_date, s.skipped),
+            (0, 0, 2),
             "schema {schema} {ev:#?}"
         );
-        assert!(
-            !ev.iter().any(|e| matches!(
-                &e.kind,
-                EventKind::Warning(w) if w.code == Code::OutUnknownExisting
-            )),
+        assert_eq!(
+            warnings(&ev, Code::OutChangedExisting).len(),
+            2,
             "schema {schema}"
         );
+        assert!(
+            warnings(&ev, Code::OutUnknownExisting).is_empty(),
+            "schema {schema}"
+        );
+        assert_eq!(std::fs::read(&out).unwrap(), edited);
+        let mut req = request(d.path());
+        req.on_existing = OnExisting::Overwrite;
+        let (s, _) = run(req);
+        assert_eq!((s.converted, s.up_to_date), (2, 0), "schema {schema}");
         assert_eq!(std::fs::read(&out).unwrap(), first);
         let (s, _) = run(request(d.path()));
-        assert_eq!((s.converted, s.up_to_date), (0, 2));
+        assert_eq!((s.converted, s.up_to_date), (0, 2), "schema {schema}");
     }
 }
 

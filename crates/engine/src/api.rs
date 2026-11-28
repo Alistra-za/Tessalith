@@ -25,6 +25,7 @@ use crate::pipeline::{check_in_place, process_file, FileError, FileTracker};
 use crate::policy::*;
 use crate::presets::*;
 use crate::profile::{self, Stage as Timing};
+use crate::publish::{observe, NotWrittenReason, Observation};
 use crate::session::{fill_cache_key, pack_cache_key, AnalysisCache, PackEntry};
 use crate::shader::{MeshAlpha, Shader, ShaderPick};
 use crate::suggest::{is_pbr_set, SuggestContext};
@@ -67,6 +68,9 @@ pub enum PreviewVerdict {
         lower_target: bool,
     },
     UnknownExisting,
+    // Note LY: a recorded output whose bytes are not the ones recorded (or a legacy record whose stamp moved or is
+    // missing, P1): not Tessalith's, so kept under `if-changed` and re-encode.
+    ChangedExisting,
     OnExistingSkip,
 }
 
@@ -1094,14 +1098,59 @@ thread_local! {
     static READY_EXISTENCE_CHECKS: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Hash recorded outputs in parallel, preserving plan order for the final existence check and reporting.
+/// Whether a recorded output whose stamp moved is still the file Tessalith wrote (Note LY). Both keep the one
+/// observation made to decide it, so the write that follows starts from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Ownership {
+    Ours { observed: Observation },
+    NotOurs { observed: Observation },
+}
+
+impl Ownership {
+    fn observed(&self) -> &Observation {
+        match self {
+            Ownership::Ours { observed } | Ownership::NotOurs { observed } => observed,
+        }
+    }
+
+    // Why a not-ours output is kept: the reason text the not-written list uses.
+    fn reason(&self) -> NotWrittenReason {
+        match self.observed() {
+            Observation::Present { .. } => NotWrittenReason::Changed,
+            Observation::Unreadable(e) => NotWrittenReason::Unreadable(e.clone()),
+            // Gone at the look but there again at the verdict.
+            Observation::Absent => NotWrittenReason::AppearedDuringExport,
+        }
+    }
+}
+
+/// Read and hash `output` once: ours only when its bytes hash to the record's `output_sha256` (Note LY). A record
+/// without the hash (P1: written before it) is not ours once its stamp has moved or when it has none, and neither is
+/// an unreadable file.
+fn owned(e: &ManifestEntry, output: &Path) -> Ownership {
+    let observed = observe(output);
+    match (&observed, e.output_sha256.as_deref()) {
+        (Observation::Present { sha256 }, Some(recorded)) if sha256 == recorded => {
+            Ownership::Ours { observed }
+        }
+        _ => Ownership::NotOurs { observed },
+    }
+}
+
+/// One ready job as classification leaves it: its output key, the `if-changed` verdict of its record, and whether a
+/// recorded output whose stamp moved is still ours.
+type Classified<'a> = (&'a ResolvedJob, String, Option<Currency>, Option<Ownership>);
+
+/// Hash recorded outputs in parallel, preserving plan order for the final existence check and reporting. A recorded
+/// output whose stamp differs from its record's (or whose record has none) is read and hashed once, under every mode,
+/// to decide whether it is still Tessalith's (`Ownership`, Note LY); an untouched one, or a folder there, is not read.
 fn classify_ready_jobs<'a>(
     run_call: Option<u32>,
     plan: &'a Plan,
     existing: &BTreeMap<String, ManifestEntry>,
     pool: &rayon::ThreadPool,
     cancel: &CancelToken,
-) -> Vec<(&'a ResolvedJob, String, Option<Currency>)> {
+) -> Vec<Classified<'a>> {
     use rayon::prelude::*;
     let req = &plan.request;
     let encoders = EncoderVersions::current();
@@ -1117,17 +1166,30 @@ fn classify_ready_jobs<'a>(
                     .zip(run_call)
                     .map(|(r, call)| r.enter_job(call, &key));
                 let _span = profile::span(Timing::Currency);
+                let mut ownership = None;
                 let recorded = existing.get(&key).map(|e| {
-                    if req.on_existing == OnExisting::IfChanged
-                        && !cancel.is_cancelled()
-                        && job.output.exists()
-                    {
+                    if cancel.is_cancelled() {
+                        return Currency::Stale;
+                    }
+                    let stamp = SourceStamp::of(&job.output);
+                    // A file without a usable timestamp still exists: `None` alone does not mean absent.
+                    if !(stamp.is_some() || job.output.exists()) {
+                        return Currency::Stale;
+                    }
+                    if stamp.is_none() || stamp != e.output_stamp {
+                        // `currency` is `Stale` for a moved stamp too (Note Y1), so it is not asked. A folder at the
+                        // output is an error at the write, never a listed refusal (spec C4), so it is not judged.
+                        if !job.output.is_dir() {
+                            ownership = Some(owned(e, &job.output));
+                        }
+                        Currency::Stale
+                    } else if req.on_existing == OnExisting::IfChanged {
                         currency(e, job, &encoders, ev_covers(req, e, job))
                     } else {
                         Currency::Stale
                     }
                 });
-                (job, key, recorded)
+                (job, key, recorded, ownership)
             })
             .collect()
     })
@@ -1140,12 +1202,23 @@ fn ready_output_exists(output: &Path) -> bool {
     output.exists()
 }
 
-fn ready_verdict(policy: OnExisting, exists: bool, recorded: Option<Currency>) -> PreviewVerdict {
+/// `Overwrite` writes and `Skip` keeps whatever exists. Under `IfChanged` and `Reencode` an existing output is kept
+/// when it has no record (`UnknownExisting`) or is not ours (`ChangedExisting`, Note LY); otherwise its currency
+/// decides.
+fn ready_verdict(
+    policy: OnExisting,
+    exists: bool,
+    recorded: Option<Currency>,
+    ownership: Option<&Ownership>,
+) -> PreviewVerdict {
     match (policy, recorded) {
         _ if !exists => PreviewVerdict::WillWrite,
         (OnExisting::Overwrite, _) => PreviewVerdict::WillWrite,
         (OnExisting::Skip, _) => PreviewVerdict::OnExistingSkip,
         (_, None) => PreviewVerdict::UnknownExisting,
+        _ if matches!(ownership, Some(Ownership::NotOurs { .. })) => {
+            PreviewVerdict::ChangedExisting
+        }
         (_, Some(Currency::Stale)) => PreviewVerdict::WillWrite,
         (_, Some(Currency::Current)) => PreviewVerdict::Current,
         (
@@ -1194,7 +1267,8 @@ pub(crate) fn currency(
     {
         return Currency::Stale;
     }
-    // Note Y1: metadata only, and before any hashing; a legacy record (no stamp) is stale once.
+    // Note Y1: metadata only, and before any hashing. `classify_ready_jobs` never asks about such an output: it decides
+    // first whether the output is still ours (Note LY).
     if e.output_stamp.is_none() || SourceStamp::of(&job.output) != e.output_stamp {
         return Currency::Stale;
     }
@@ -3589,11 +3663,16 @@ impl Engine {
         let verdicts = classify_ready_jobs(None, plan, &existing, &pool, cancel)
             .into_iter()
             .take_while(|_| !cancel.is_cancelled())
-            .map(|(job, key, recorded)| {
+            .map(|(job, key, recorded, ownership)| {
                 let exists = ready_output_exists(&job.output);
                 (
                     key,
-                    ready_verdict(plan.request.on_existing, exists, recorded),
+                    ready_verdict(
+                        plan.request.on_existing,
+                        exists,
+                        recorded,
+                        ownership.as_ref(),
+                    ),
                 )
             })
             .collect();
@@ -3880,7 +3959,7 @@ impl Engine {
             Check(&'a ResolvedJob, String, &'a ManifestEntry),
         }
         let mut todo = vec![];
-        for (job, job_key, recorded) in {
+        for (job, job_key, recorded, ownership) in {
             let _span = profile::span(Timing::RunClassify);
             classify_ready_jobs(run_call, &plan, &existing, &pool, cancel)
         } {
@@ -3889,7 +3968,7 @@ impl Engine {
                 continue;
             }
             let exists = ready_output_exists(&job.output);
-            let verdict = ready_verdict(req.on_existing, exists, recorded);
+            let verdict = ready_verdict(req.on_existing, exists, recorded, ownership.as_ref());
             let reason = match verdict {
                 PreviewVerdict::OnExistingSkip => {
                     skip(
@@ -3906,6 +3985,15 @@ impl Engine {
                 }
                 PreviewVerdict::UnknownExisting => {
                     report_unknown_existing(rep, job, &job_key);
+                    summary.skipped += 1;
+                    continue;
+                }
+                PreviewVerdict::ChangedExisting => {
+                    // `ready_verdict` gives it only with an ownership; a missing one still keeps the file.
+                    let reason = ownership
+                        .as_ref()
+                        .map_or(NotWrittenReason::Changed, Ownership::reason);
+                    report_changed_existing(rep, job, &job_key, &reason);
                     summary.skipped += 1;
                     continue;
                 }
@@ -4168,6 +4256,26 @@ fn report_unknown_existing(rep: &Reporter, job: &ResolvedJob, key: &str) {
         kind: SkipKind::UnknownExisting,
         code: Some(Code::OutUnknownExisting),
         reason: "existing output without a manifest record".into(),
+    });
+}
+
+// Note LY: a recorded output that is not ours is kept and named, with why.
+fn report_changed_existing(
+    rep: &Reporter,
+    job: &ResolvedJob,
+    key: &str,
+    reason: &NotWrittenReason,
+) {
+    let emit = |kind| rep.emit_job(Some(key), Some(&job.set_key), Some(&job.input), kind);
+    let reason = reason.to_string();
+    emit(EventKind::Warning(Warning::new(
+        Code::OutChangedExisting,
+        format!("{}: {reason}; kept", slash(&job.output)),
+    )));
+    emit(EventKind::FileSkipped {
+        kind: SkipKind::UnknownExisting,
+        code: Some(Code::OutChangedExisting),
+        reason,
     });
 }
 
@@ -5139,6 +5247,48 @@ mod tests {
         (dir, Engine::new().unwrap(), req)
     }
 
+    /// Note LY: a recorded output that is not ours is kept under `if-changed` and re-encode, while `skip` keeps and
+    /// `overwrite` writes whatever exists. An output that is ours (stamp moved, same bytes) is written as stale.
+    #[test]
+    fn the_verdict_maps_ownership_under_every_mode() {
+        use OnExisting::*;
+        let not_ours = Ownership::NotOurs {
+            observed: Observation::Present {
+                sha256: "ab".into(),
+            },
+        };
+        let ours = Ownership::Ours {
+            observed: Observation::Present {
+                sha256: "ab".into(),
+            },
+        };
+        let stale = Some(Currency::Stale);
+        for (mode, want) in [
+            (IfChanged, PreviewVerdict::ChangedExisting),
+            (Reencode, PreviewVerdict::ChangedExisting),
+            (Skip, PreviewVerdict::OnExistingSkip),
+            (Overwrite, PreviewVerdict::WillWrite),
+        ] {
+            assert_eq!(
+                ready_verdict(mode, true, stale, Some(&not_ours)),
+                want,
+                "{mode:?}"
+            );
+        }
+        for mode in [IfChanged, Reencode, Overwrite] {
+            assert_eq!(
+                ready_verdict(mode, true, stale, Some(&ours)),
+                PreviewVerdict::WillWrite,
+                "{mode:?} ours"
+            );
+        }
+        // Gone by the verdict: nothing to keep.
+        assert_eq!(
+            ready_verdict(IfChanged, false, stale, Some(&not_ours)),
+            PreviewVerdict::WillWrite
+        );
+    }
+
     #[test]
     fn currency_preview_agrees_with_the_run() {
         use PreviewVerdict::{Current, WillWrite};
@@ -5344,6 +5494,33 @@ mod tests {
         }
     }
 
+    /// Note LY (spec C5): Review's preview knows a hand-replaced recorded output is not ours before anything runs, as
+    /// the run does.
+    #[test]
+    fn currency_preview_names_a_replaced_recorded_output() {
+        let (_dir, engine, mut req) = preview_fixture();
+        let cancel = CancelToken::default();
+        let rep = Reporter::new(Arc::new(crate::events::VecSink::default()), "preview");
+        req.write_only = Some([crate::sets::set_key(&req.output_root, "a")].into());
+        let plan = engine.plan(req.clone(), &rep, &cancel).unwrap();
+        assert_eq!(engine.run(plan, &rep, &cancel).unwrap().converted, 1);
+        std::fs::write(req.output_root.join("a.dds"), b"replaced by hand").unwrap();
+        let mut plan = engine.plan(req, &rep, &cancel).unwrap();
+        for (policy, want) in [
+            (OnExisting::IfChanged, PreviewVerdict::ChangedExisting),
+            (OnExisting::Reencode, PreviewVerdict::ChangedExisting),
+            (OnExisting::Skip, PreviewVerdict::OnExistingSkip),
+            (OnExisting::Overwrite, PreviewVerdict::WillWrite),
+        ] {
+            plan.request.on_existing = policy;
+            assert_eq!(
+                engine.currency_preview(&plan, &cancel).unwrap(),
+                [("a.dds".into(), want)].into(),
+                "{policy:?}"
+            );
+        }
+    }
+
     #[test]
     fn currency_preview_counts_a_doubly_kept_output_once() {
         let (_dir, engine, mut req) = preview_fixture();
@@ -5461,6 +5638,7 @@ mod tests {
                 preset: PresetRef::for_preset(&reg, "cs-quality", None),
                 bc1_model: Some(BC1_ENCODE_ID.into()),
                 output_stamp: SourceStamp::of(&job.output),
+                output_sha256: None,
                 copied_from: None,
                 raw: serde_json::json!({
                     "validation": { "passed": true, "levels": 7 },
@@ -6057,6 +6235,7 @@ mod tests {
             preset: None,
             bc1_model: None,
             output_stamp: None,
+            output_sha256: None,
             copied_from: None,
             raw: serde_json::json!({}),
         };

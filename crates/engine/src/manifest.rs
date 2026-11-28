@@ -362,6 +362,10 @@ pub struct ManifestRecord {
     /// Size and mtime of the output as written (audit 5, DECISIONS Note Y1); `None` in records written before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_stamp: Option<crate::policy::SourceStamp>,
+    /// SHA-256 of the bytes written (Note LY): what makes the file on disk Tessalith's. `None` in records written
+    /// before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_sha256: Option<String>,
     /// Track A (Note CN): a Vanilla-folder copy of a PBR-folder output records the PBR file's `output_stamp` it was
     /// copied from, so the copy is redone when the PBR file changes. Absent on every encoded output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -389,6 +393,8 @@ pub struct ManifestEntry {
     pub preset: Option<PresetRef>,
     pub bc1_model: Option<String>,
     pub output_stamp: Option<crate::policy::SourceStamp>,
+    /// `ManifestRecord::output_sha256`.
+    pub output_sha256: Option<String>,
     /// `ManifestRecord::copied_from`.
     pub copied_from: Option<crate::policy::SourceStamp>,
     pub raw: serde_json::Value,
@@ -429,6 +435,7 @@ impl ManifestEntry {
             preset: lenient(&raw, "preset"),
             bc1_model: lenient(&raw, "bc1_model"),
             output_stamp: lenient(&raw, "output_stamp"),
+            output_sha256: lenient(&raw, "output_sha256"),
             copied_from: lenient(&raw, "copied_from"),
             raw,
         })

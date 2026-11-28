@@ -672,6 +672,8 @@ pub fn process_file(
             bc1_model: Some(BC1_ENCODE_ID.into()),
             shader: job.shader.clone(),
             output_stamp: None,
+            // Note LY: the buffer about to be written, never a re-read of the destination.
+            output_sha256: Some(crate::publish::sha256_hex(&bytes)),
             copied_from: None,
         }
     };
