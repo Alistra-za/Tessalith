@@ -104,7 +104,7 @@ fn garbage_is_corrupt() {
 }
 
 #[test]
-fn concatenated_frames_decode_like_lzzzz() {
+fn concatenated_frames_decode_in_order() {
     let a = mixed(100_000);
     let b = noise(1_000, 99);
     let mut f = frame(&a);

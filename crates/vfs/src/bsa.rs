@@ -195,6 +195,7 @@ impl Bsa {
             lz4f::Error::TooLong(n) | lz4f::Error::TooShort { got: n, .. } => {
                 VfsError::Corrupt(format!("{}: {n} bytes, header says {orig}", e.norm))
             }
+            lz4f::Error::Corrupt(s) => VfsError::Corrupt(s),
             other => VfsError::Corrupt(other.to_string()),
         })
     }

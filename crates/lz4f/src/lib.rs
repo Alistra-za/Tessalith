@@ -64,7 +64,8 @@ pub fn compress_frame(src: &[u8], dst: &mut Vec<u8>) -> Result<usize, Error> {
     let start = dst.len();
     let mut written = 0usize;
     let mut err: *const c_char = std::ptr::null();
-    // SAFETY: `src` is readable for `src.len()` bytes; `dst` has `bound` spare bytes after `start` (reserved above)
+    // SAFETY: `src` is readable for `src.len()` bytes (an empty slice's pointer may dangle; the shim then passes
+    // liblz4 a static byte, so no pointer arithmetic runs on it); `dst` has `bound` spare bytes after `start` (reserved above)
     // and the shim writes at most the `cap` it is given; `written` and `err` are valid for the call.
     let rc = unsafe {
         lz4f_shim_compress(
@@ -118,20 +119,17 @@ pub fn decompress_frame(src: &[u8], expected: usize) -> Result<Vec<u8>, Error> {
     let mut out: Vec<u8> = Vec::new();
     let mut pos = 0usize;
     let mut window = FIRST_WINDOW;
-    // 1 until a frame completes, so an empty `src` is a truncated frame and not an empty result.
-    let mut status = 1;
     loop {
-        if pos == src.len() && status == 0 {
-            break;
-        }
         let offered = window.min(cap - out.len());
         out.reserve(offered);
         let mut src_len = src.len() - pos;
         let mut dst_len = offered;
         let mut err: *const c_char = std::ptr::null();
-        // SAFETY: `src[pos..]` is readable for `src_len` bytes; `out` has `offered` spare bytes after its length
-        // (reserved above); liblz4 reads at most `src_len` and writes at most `dst_len`, both updated in place.
-        status = unsafe {
+        // SAFETY: `src[pos..]` is readable for `src_len` bytes (empty at the end of the input, where its pointer may
+        // be one past the end or dangling; the shim then passes a static byte); `out` has `offered` spare bytes after
+        // its length (reserved above); liblz4 reads at most `src_len` and writes at most `dst_len`, both updated in
+        // place.
+        let status = unsafe {
             lz4f_shim_decompress_step(
                 dctx.0,
                 src.as_ptr().add(pos).cast(),
@@ -149,6 +147,10 @@ pub fn decompress_frame(src: &[u8], expected: usize) -> Result<Vec<u8>, Error> {
         pos += src_len;
         if out.len() == cap {
             return Err(Error::TooLong(cap));
+        }
+        // This call completed a frame and the input is used up: done, whatever it produced.
+        if status == 0 && pos == src.len() {
+            break;
         }
         if src_len == 0 && dst_len == 0 {
             return Err(Error::Corrupt(if pos < src.len() {
