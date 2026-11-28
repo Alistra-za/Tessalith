@@ -1,0 +1,235 @@
+//! Skyrim SE BSA (version 105) writer for texture archives: archive flags 0x107 (folder names, file names, compressed,
+//! embedded names), file flags 0x2, every file an LZ4 frame behind its original length. `Tally` collects the names and
+//! sizes and knows the archive's exact length before any byte is written; `write_archive` then lays the file out with
+//! folders and files in name-hash order, which is how the game looks them up. Hashes: `bsa_hash`.
+use crate::bsa_hash::{file_hash, folder_hash};
+use std::collections::BTreeMap;
+use std::io::{self, Write};
+
+pub const HEADER_LEN: u64 = 36;
+pub const ARCHIVE_FLAGS: u32 = 0x107;
+pub const FILE_FLAGS_TEXTURES: u16 = 0x2;
+/// The reader refuses more files (`bsa.rs`); pack rolls over to the next archive at this count.
+pub const MAX_FILES: usize = 4_000_000;
+
+const FOLDER_RECORD: u64 = 24;
+const FILE_RECORD: u64 = 16;
+/// A file record's size field keeps bit 30 for the compression toggle, which this writer never sets.
+const MAX_ENTRY_SIZE: u64 = 1 << 30;
+
+/// One file: its stored name, the length of its LZ4 frame and its decoded length.
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub name: String,
+    pub frame_len: u32,
+    pub orig_len: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum NameError {
+    #[error("not ASCII")]
+    NotAscii,
+    #[error("not in a folder")]
+    NoFolder,
+    #[error("path longer than 255 bytes")]
+    TooLong,
+    /// Names the file already in the archive; for two different folder names with one hash, names that folder.
+    #[error("same name hash as {0}")]
+    Collision(String),
+    #[error("listed twice")]
+    Duplicate,
+}
+
+/// `(folder, file)` of a stored name, split at its last `\`.
+fn split(name: &str) -> Option<(&str, &str)> {
+    let i = name.rfind('\\')?;
+    let (folder, file) = (&name[..i], &name[i + 1..]);
+    (!folder.is_empty() && !file.is_empty()).then_some((folder, file))
+}
+
+/// A stored name must be ASCII, sit in a folder, and fit the one-byte lengths of the folder name and the embedded
+/// full path (at most 255 bytes).
+pub fn check_name(name: &str) -> Result<(), NameError> {
+    if !name.is_ascii() {
+        return Err(NameError::NotAscii);
+    }
+    if split(name).is_none() {
+        return Err(NameError::NoFolder);
+    }
+    if name.len() > 255 {
+        return Err(NameError::TooLong);
+    }
+    Ok(())
+}
+
+/// Entries grouped as the archive stores them. Folders and files sit in maps keyed by hash, so record order is hash
+/// order whatever order entries arrive in.
+#[derive(Default)]
+pub struct Tally {
+    /// folder hash -> (folder name, file hash -> index into `entries`)
+    folders: BTreeMap<u64, (String, BTreeMap<u64, usize>)>,
+    entries: Vec<Entry>,
+    /// Sum of folder name length + 1 (the header's folder-names field).
+    folder_names: u64,
+    /// Sum of file name length + 1 (the header's file-names field).
+    file_names: u64,
+    /// Sum of embedded name (1 + path) + original length (4) + frame length.
+    data: u64,
+}
+
+impl Tally {
+    /// The archive length if `e` were added. Checks the name, then refuses a duplicate or a hash collision.
+    pub fn len_with(&self, e: &Entry) -> Result<u64, NameError> {
+        check_name(&e.name)?;
+        let (folder, file) = split(&e.name).ok_or(NameError::NoFolder)?;
+        let mut new_folder = true;
+        if let Some((known, files)) = self.folders.get(&folder_hash(folder.as_bytes())) {
+            if known != folder {
+                return Err(NameError::Collision(known.clone()));
+            }
+            new_folder = false;
+            if let Some(&i) = files.get(&file_hash(file.as_bytes())) {
+                let other = &self.entries[i].name;
+                return Err(if *other == e.name {
+                    NameError::Duplicate
+                } else {
+                    NameError::Collision(other.clone())
+                });
+            }
+        }
+        let mut add = FILE_RECORD + file.len() as u64 + 1 + data_len(e);
+        if new_folder {
+            add += FOLDER_RECORD + folder.len() as u64 + 2;
+        }
+        Ok(self.len() + add)
+    }
+
+    pub fn add(&mut self, e: Entry) -> Result<(), NameError> {
+        self.len_with(&e)?;
+        let (folder, file) = split(&e.name).ok_or(NameError::NoFolder)?;
+        let (folder, file) = (folder.to_owned(), file.to_owned());
+        let slot = self
+            .folders
+            .entry(folder_hash(folder.as_bytes()))
+            .or_insert_with(|| (folder.clone(), BTreeMap::new()));
+        if slot.1.is_empty() {
+            self.folder_names += folder.len() as u64 + 1;
+        }
+        slot.1
+            .insert(file_hash(file.as_bytes()), self.entries.len());
+        self.file_names += file.len() as u64 + 1;
+        self.data += data_len(&e);
+        self.entries.push(e);
+        Ok(())
+    }
+
+    /// Total archive length in bytes.
+    pub fn len(&self) -> u64 {
+        let f = self.folders.len() as u64;
+        // each folder block also holds its name's length byte
+        HEADER_LEN
+            + FOLDER_RECORD * f
+            + self.folder_names
+            + f
+            + FILE_RECORD * self.entries.len() as u64
+            + self.file_names
+            + self.data
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn file_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// The entries in the order they were added; `write_archive` passes indices into this slice to its frame callback.
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+}
+
+/// Bytes one file adds to the data section: embedded name (length byte + path), original length, frame.
+fn data_len(e: &Entry) -> u64 {
+    1 + e.name.len() as u64 + 4 + u64::from(e.frame_len)
+}
+
+fn bad(msg: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, msg.to_owned())
+}
+
+/// Header, folder records, folder blocks, file names, then per entry in record order: embedded name (bstring), u32
+/// original length, and the frame bytes `frame(i, out)` writes (`i` indexes `tally.entries()`; it must write exactly
+/// `frame_len` bytes). Returns the bytes written, which equals `tally.len()`.
+pub fn write_archive<W: Write>(
+    out: &mut W,
+    tally: &Tally,
+    mut frame: impl FnMut(usize, &mut W) -> io::Result<()>,
+) -> io::Result<u64> {
+    let total = tally.len();
+    if total > u64::from(u32::MAX) {
+        return Err(bad("archive longer than 4 GiB"));
+    }
+    if tally.entries.iter().any(|e| data_len(e) >= MAX_ENTRY_SIZE) {
+        return Err(bad("file of 1 GiB or more"));
+    }
+    let nf = tally.folders.len() as u64;
+    let nfiles = tally.entries.len() as u64;
+    let le32 = |v: u64| (v as u32).to_le_bytes();
+
+    out.write_all(b"BSA\0")?;
+    out.write_all(&105u32.to_le_bytes())?;
+    out.write_all(&le32(HEADER_LEN))?;
+    out.write_all(&ARCHIVE_FLAGS.to_le_bytes())?;
+    out.write_all(&le32(nf))?;
+    out.write_all(&le32(nfiles))?;
+    out.write_all(&le32(tally.folder_names))?;
+    out.write_all(&le32(tally.file_names))?;
+    out.write_all(&FILE_FLAGS_TEXTURES.to_le_bytes())?;
+    out.write_all(&0u16.to_le_bytes())?;
+
+    // A folder record's offset is its block's position plus the total file-name length (Bethesda's quirk).
+    let mut block = HEADER_LEN + FOLDER_RECORD * nf;
+    for (hash, (name, files)) in &tally.folders {
+        out.write_all(&hash.to_le_bytes())?;
+        out.write_all(&le32(files.len() as u64))?;
+        out.write_all(&0u32.to_le_bytes())?;
+        out.write_all(&(block + tally.file_names).to_le_bytes())?;
+        block += name.len() as u64 + 2 + FILE_RECORD * files.len() as u64;
+    }
+
+    let mut data_off = block + tally.file_names;
+    for (name, files) in tally.folders.values() {
+        out.write_all(&[(name.len() + 1) as u8])?;
+        out.write_all(name.as_bytes())?;
+        out.write_all(&[0])?;
+        for (hash, &i) in files {
+            let size = data_len(&tally.entries[i]);
+            out.write_all(&hash.to_le_bytes())?;
+            out.write_all(&le32(size))?;
+            out.write_all(&le32(data_off))?;
+            data_off += size;
+        }
+    }
+
+    for (_, files) in tally.folders.values() {
+        for &i in files.values() {
+            let (_, file) =
+                split(&tally.entries[i].name).ok_or_else(|| bad("name without folder"))?;
+            out.write_all(file.as_bytes())?;
+            out.write_all(&[0])?;
+        }
+    }
+
+    for (_, files) in tally.folders.values() {
+        for &i in files.values() {
+            let e = &tally.entries[i];
+            out.write_all(&[e.name.len() as u8])?;
+            out.write_all(e.name.as_bytes())?;
+            out.write_all(&e.orig_len.to_le_bytes())?;
+            frame(i, out)?;
+        }
+    }
+    Ok(total)
+}
