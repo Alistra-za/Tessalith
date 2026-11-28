@@ -2,6 +2,7 @@
 //! embedded names), file flags 0x2, every file an LZ4 frame behind its original length. `Tally` collects the names and
 //! sizes and knows the archive's exact length before any byte is written; `write_archive` then lays the file out with
 //! folders and files in name-hash order, which is how the game looks them up. Hashes: `bsa_hash`.
+use crate::bsa::MAX_ENTRY;
 use crate::bsa_hash::{file_hash, folder_hash};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -12,6 +13,8 @@ pub const FILE_FLAGS_TEXTURES: u16 = 0x2;
 /// The reader refuses more files (`bsa.rs`); pack rolls over to the next archive at this count.
 pub const MAX_FILES: usize = 4_000_000;
 
+/// Bit 31 of a file offset marks a secondary archive when ba2 reads it, so every offset stays below 2^31.
+const MAX_ARCHIVE_LEN: u64 = 2_147_483_647;
 const FOLDER_RECORD: u64 = 24;
 const FILE_RECORD: u64 = 16;
 /// A file record's size field keeps bit 30 for the compression toggle, which this writer never sets.
@@ -34,6 +37,8 @@ pub enum NameError {
     #[error("path longer than 255 bytes")]
     TooLong,
     /// Names the file already in the archive; for two different folder names with one hash, names that folder.
+    #[error("contains a control character")]
+    ControlChar,
     #[error("same name hash as {0}")]
     Collision(String),
     #[error("listed twice")]
@@ -52,6 +57,10 @@ fn split(name: &str) -> Option<(&str, &str)> {
 pub fn check_name(name: &str) -> Result<(), NameError> {
     if !name.is_ascii() {
         return Err(NameError::NotAscii);
+    }
+    // A NUL would split the file-name table; the other control bytes are never in a game path.
+    if name.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(NameError::ControlChar);
     }
     if split(name).is_none() {
         return Err(NameError::NoFolder);
@@ -107,16 +116,22 @@ impl Tally {
     pub fn add(&mut self, e: Entry) -> Result<(), NameError> {
         self.len_with(&e)?;
         let (folder, file) = split(&e.name).ok_or(NameError::NoFolder)?;
-        let (folder, file) = (folder.to_owned(), file.to_owned());
-        let slot = self
-            .folders
-            .entry(folder_hash(folder.as_bytes()))
-            .or_insert_with(|| (folder.clone(), BTreeMap::new()));
-        if slot.1.is_empty() {
-            self.folder_names += folder.len() as u64 + 1;
+        let (fh, lh, index) = (
+            folder_hash(folder.as_bytes()),
+            file_hash(file.as_bytes()),
+            self.entries.len(),
+        );
+        // The folder name is copied only when its folder is new.
+        match self.folders.get_mut(&fh) {
+            Some((_, files)) => {
+                files.insert(lh, index);
+            }
+            None => {
+                self.folders
+                    .insert(fh, (folder.to_owned(), BTreeMap::from([(lh, index)])));
+                self.folder_names += folder.len() as u64 + 1;
+            }
         }
-        slot.1
-            .insert(file_hash(file.as_bytes()), self.entries.len());
         self.file_names += file.len() as u64 + 1;
         self.data += data_len(&e);
         self.entries.push(e);
@@ -168,8 +183,20 @@ pub fn write_archive<W: Write>(
     mut frame: impl FnMut(usize, &mut W) -> io::Result<()>,
 ) -> io::Result<u64> {
     let total = tally.len();
-    if total > u64::from(u32::MAX) {
-        return Err(bad("archive longer than 4 GiB"));
+    if total > MAX_ARCHIVE_LEN {
+        return Err(bad(
+            "archive longer than 2147483647 bytes (bit 31 of an offset means a secondary archive)",
+        ));
+    }
+    if tally.entries.len() > MAX_FILES {
+        return Err(bad("more than 4000000 files (the reader refuses them)"));
+    }
+    if tally
+        .entries
+        .iter()
+        .any(|e| e.orig_len as usize > MAX_ENTRY)
+    {
+        return Err(bad("decoded length over 512 MiB (the reader refuses it)"));
     }
     if tally.entries.iter().any(|e| data_len(e) >= MAX_ENTRY_SIZE) {
         return Err(bad("file of 1 GiB or more"));

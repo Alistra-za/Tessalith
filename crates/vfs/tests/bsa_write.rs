@@ -102,17 +102,10 @@ fn fixture() -> Vec<(String, Vec<u8>)> {
     let names = [
         ("textures\\armor\\iron", "cuirass_d.dds", 10usize),
         ("textures\\armor\\iron", "cuirass_n.dds", 1000),
-        ("textures\\armor\\iron", "cuirass_s.dds", 5000),
-        ("textures\\armor\\iron", "gauntlets_d.dds", 40_000),
-        ("textures\\armor\\iron", "helmet_d.dds", 60_000),
         ("textures\\armor\\iron", "boots_d.dds", 3000),
         ("textures\\actors\\dog", "dog.dds", 70_000),
         ("textures\\actors\\dog", "dog_n.dds", 250_000),
-        ("textures\\actors\\dog", "dog_s.dds", 800),
-        ("textures\\actors\\dog", "eyes.dds", 17),
         ("textures\\landscape", "grass01.dds", 100_000),
-        ("textures\\landscape", "grass01_n.dds", 2_048),
-        ("textures\\landscape", "dirt.dds", 4_321),
         ("textures\\landscape", "stone.dds", 6_000),
     ];
     names
@@ -176,6 +169,37 @@ fn hash_vectors_match_ba2() {
         0x011F_11B0_641B_5F31
     );
     assert_eq!(file_hash(b"dog.dds"), 0x8ddb_a9c5_6403_efe7);
+    // Hand-derived from ba2's rules (tes4/hashing.rs): no extension and a 2-byte stem (no crc, last2 stays 0); the
+    // .wav LUT slot (i = 4: first += 0x80, last and last2 unchanged after the u8 truncation); an extension sharing
+    // the first four bytes of ".dds" ("make_four" cuts it to ".dds", so the LUT adjust applies, the crc does not).
+    assert_eq!(file_hash(b"ab"), 0x6102_0062);
+    assert_eq!(file_hash(b"a.wav"), 0x9733_CF9E_E101_0061);
+    assert_eq!(file_hash(b"a.ddsx"), 0x92D3_C7F3_6101_80E1);
+    // A folder of 259 bytes keeps its (truncated) length byte 3, so no crc; 260 bytes hashes as ".".
+    assert_eq!(folder_hash("a".repeat(259).as_bytes()), 0x6103_6161);
+    assert_eq!(folder_hash("a".repeat(260).as_bytes()), 0x2E01_002E);
+    assert_eq!(folder_hash("a".repeat(260).as_bytes()), folder_hash(b"."));
+    // Folding: ASCII case and `/` fold; trailing and leading separators are trimmed.
+    assert_eq!(
+        folder_hash(b"Textures/Armor/IRON/"),
+        folder_hash(b"textures\\armor\\iron")
+    );
+    assert_eq!(
+        file_hash(b"Textures/Armor/Elder_Council_Amulet_N.DDS"),
+        file_hash(b"elder_council_amulet_n.dds")
+    );
+    // Extension length: 15 bytes (with the dot) hashes, 16 gives 0 (ba2's own pair). An extension outside the LUT
+    // adds only crc32(ext) to the stem's folder hash, so the expected value is built from `folder_hash` and a local
+    // crc32 instead of `file_hash`'s own path.
+    let crc32 = |s: &[u8]| {
+        s.iter().fold(0u32, |c, &b| {
+            u32::from(b).wrapping_add(c.wrapping_mul(0x1003F))
+        })
+    };
+    // The path is folded first, so the crc runs over the lowercase extension.
+    let want = folder_hash(b"test").wrapping_add(u64::from(crc32(b".123456789abcde")) << 32);
+    assert_eq!(file_hash(b"test.123456789ABCDE"), want);
+    assert_eq!(file_hash(b"test.123456789ABCDEF"), 0);
 }
 
 #[test]
@@ -221,6 +245,7 @@ fn lookup_records_are_right() {
     let nf = p.folders.len();
     let mut block = 36 + 24 * nf as u64;
     let mut last_data = 0u32;
+    let mut last_end = 0u64;
     let mut prev_folder: Option<u64> = None;
     let mut embedded = p.embedded.iter();
     let mut name_order_differs = false;
@@ -239,8 +264,18 @@ fn lookup_records_are_right() {
         prev_name = name.clone();
         let mut prev_file: Option<u64> = None;
         let mut prev_fname = String::new();
-        for (fh, fname, _size, off) in files {
+        for (fh, fname, size, off) in files {
             assert_eq!(*fh, file_hash(fname.as_bytes()), "{fname}");
+            let full = format!("{name}\\{fname}");
+            let frame_len = tally
+                .entries()
+                .iter()
+                .find(|e| e.name == full)
+                .unwrap()
+                .frame_len;
+            // raw field: no toggle bit, embedded name + original length + frame
+            assert_eq!(*size, 1 + full.len() as u32 + 4 + frame_len, "{full}");
+            last_end = u64::from(*off) + u64::from(*size);
             if let Some(h) = prev_file {
                 assert!(h < *fh, "file hashes strictly ascend in {name}");
             }
@@ -255,6 +290,7 @@ fn lookup_records_are_right() {
         }
     }
     assert!(embedded.next().is_none());
+    assert_eq!(last_end, bytes.len() as u64, "last record ends at EOF");
     assert!(
         name_order_differs,
         "fixture must hold names whose byte order and hash order differ"
@@ -348,6 +384,131 @@ fn collision_detected() {
     assert_eq!(t.file_count(), 1);
     t.add(e("textures\\d\\accugnhsszz.dds")).unwrap();
     assert_eq!(t.file_count(), 2);
+}
+
+#[test]
+fn folder_collision_detected() {
+    assert_eq!(folder_hash(b"apmplvkomzz"), folder_hash(b"accugnhsszz"));
+    assert_eq!(folder_hash(b"apmplvkomzz"), 0x8A6B_BF2C_610B_7A7A);
+    let e = |n: &str| Entry {
+        name: n.into(),
+        frame_len: 5,
+        orig_len: 9,
+    };
+    let mut t = Tally::default();
+    t.add(e("apmplvkomzz\\one.dds")).unwrap();
+    let (before, count) = (t.len(), t.file_count());
+    let second = e("accugnhsszz\\two.dds");
+    let want = Err(NameError::Collision("apmplvkomzz".into()));
+    assert_eq!(t.len_with(&second), want);
+    assert_eq!(t.add(second), want.map(|_: u64| ()));
+    assert_eq!(t.len(), before);
+    assert_eq!(t.file_count(), count);
+}
+
+#[test]
+fn control_characters_refused() {
+    assert_eq!(
+        check_name("textures\\a\u{0}b.dds"),
+        Err(NameError::ControlChar)
+    );
+    assert_eq!(
+        check_name("textures\\a\u{7f}.dds"),
+        Err(NameError::ControlChar)
+    );
+    assert_eq!(
+        check_name("textures\\a\tb.dds"),
+        Err(NameError::ControlChar)
+    );
+    let mut t = Tally::default();
+    t.add(Entry {
+        name: "textures\\ok.dds".into(),
+        frame_len: 5,
+        orig_len: 9,
+    })
+    .unwrap();
+    let (before, count) = (t.len(), t.file_count());
+    let bad = Entry {
+        name: "textures\\a\u{0}b.dds".into(),
+        frame_len: 5,
+        orig_len: 9,
+    };
+    assert_eq!(t.add(bad), Err(NameError::ControlChar));
+    assert_eq!(t.len(), before);
+    assert_eq!(t.file_count(), count);
+}
+
+/// Runs `write_archive` on `t` with a callback that must never run; asserts nothing was written.
+fn refused(t: &Tally) -> std::io::Error {
+    let mut out = Vec::new();
+    let mut called = false;
+    let r = write_archive(&mut out, t, |_, _: &mut Vec<u8>| {
+        called = true;
+        Ok(())
+    });
+    assert!(!called, "frame callback ran");
+    assert!(out.is_empty(), "bytes were written before the refusal");
+    let e = r.expect_err("tally should be refused");
+    assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+    e
+}
+
+fn synthetic(n: usize, frame_len: u32, orig_len: u32) -> Tally {
+    let mut t = Tally::default();
+    for i in 0..n {
+        t.add(Entry {
+            name: format!("textures\\big\\f{i}.dds"),
+            frame_len,
+            orig_len,
+        })
+        .unwrap();
+    }
+    t
+}
+
+#[test]
+fn an_archive_past_the_offset_cap_is_refused() {
+    // Bit 31 of an offset means "secondary archive": the archive must stay at or below 2_147_483_647 bytes.
+    // 3 x 1_000_000_000 stored bytes stay under the 2^30 per-entry size limit and pass 2^31 in total.
+    let t = synthetic(3, 1_000_000_000, 5);
+    assert!(t.len() > 2_147_483_647);
+    assert!(refused(&t).to_string().contains("2147483647"));
+}
+
+#[test]
+fn decoded_length_over_the_reader_limit_is_refused() {
+    // Above what `Bsa::read` accepts (512 MiB).
+    let t = synthetic(1, 10, 536_870_913);
+    assert!(refused(&t).to_string().contains("decoded"));
+}
+
+#[test]
+fn more_files_than_the_reader_accepts_are_refused() {
+    let mut t = Tally::default();
+    let mut i = 0u64;
+    while t.file_count() <= vfs::bsa_write::MAX_FILES {
+        let _ = t.add(Entry {
+            name: format!("textures\\many\\f{i}.dds"),
+            frame_len: 1,
+            orig_len: 1,
+        });
+        i += 1;
+    }
+    assert!(refused(&t).to_string().contains("files"));
+}
+
+#[test]
+fn decoded_length_at_the_reader_limit_is_written() {
+    let mut t = Tally::default();
+    t.add(Entry {
+        name: "textures\\a.dds".into(),
+        frame_len: 0,
+        orig_len: 536_870_912,
+    })
+    .unwrap();
+    let mut out = Vec::new();
+    let n = write_archive(&mut out, &t, |_, _: &mut Vec<u8>| Ok(())).unwrap();
+    assert_eq!(n, out.len() as u64);
 }
 
 #[test]
