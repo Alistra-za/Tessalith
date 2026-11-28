@@ -6,7 +6,7 @@
 
 .DESCRIPTION
   tools\mipq-compare.ps1 -Sdc <sdc.exe> -Scorer <engine lib test exe> -Corpus <folder> -Configs <json> -RunRoot <new folder>
-      [-BaseSet <string[]>] [-Baseline <name>] [-CorpusJson <path>] [-Ssim2 <exe>] [-Guards <guards.json>]
+      [-BaseSet <string[]>] [-Baseline <name>] [-CorpusJson <path>] [-Ssim2 <exe>] [-Guards <guards.json> -RunType <colour|cutout>]
       [-Summary <profile-summary.py>] [-DryRun]
 
   -Sdc        the release sdc.exe.
@@ -21,6 +21,9 @@
   -Guards     the decision rule as data; adds verdicts.json and a verdict table to the summary. The file is copied to
               guards.json in RunRoot before the first convert and its SHA-256 recorded in guards.sha256; the summary reads
               the copy and stops when its hash differs.
+  -RunType    colour or cutout, required with -Guards. The summary checks the rule against this run: every configuration of
+              -Configs but the baseline must be named by a guard, and a colour run needs its part B comparisons (an
+              unmet part is "insufficient").
   -Summary    profile-summary.py (default: beside this script).
   -DryRun     prints the commands and the environment each would run with, creates nothing.
 
@@ -50,6 +53,7 @@ param(
     [string]$CorpusJson,
     [string]$Ssim2,
     [string]$Guards,
+    [ValidateSet('colour', 'cutout')][string]$RunType,
     [string]$Summary = (Join-Path $PSScriptRoot 'profile-summary.py'),
     [switch]$DryRun
 )
@@ -92,6 +96,9 @@ foreach ($f in @($CorpusJson, $Ssim2, $Guards)) { if ($f -and -not (Test-Path -L
 # A relative -Guards is read against PowerShell's location; .NET calls resolve against the process directory, which
 # differs after Push-Location. One full path, taken here, serves the hash and the copy.
 if ($Guards) { $Guards = (Resolve-Path -LiteralPath $Guards).ProviderPath }
+if ($Guards -and -not $RunType) { throw '-Guards needs -RunType colour or cutout' }
+if ($RunType -and -not $Guards) { throw '-RunType needs -Guards' }
+$Configs = (Resolve-Path -LiteralPath $Configs).ProviderPath
 $RunRoot = [IO.Path]::GetFullPath($RunRoot)
 if (Test-Path -LiteralPath $RunRoot) { throw "RunRoot exists (this script never overwrites): $RunRoot" }
 
@@ -142,7 +149,7 @@ $guardsHash = Join-Path $RunRoot 'guards.sha256'
 $guardsSha = $null
 if ($Guards) { $guardsSha = (Get-FileHash -LiteralPath $Guards -Algorithm SHA256).Hash.ToLowerInvariant() }
 $summaryArgs = @('-3.13', '-I', '-X', 'utf8', $Summary, '--mipq-compare', $report, '--out', $summaryOut)
-if ($Guards) { $summaryArgs += @('--guards', $guardsCopy, '--guards-sha256', $guardsSha) }
+if ($Guards) { $summaryArgs += @('--guards', $guardsCopy, '--guards-sha256', $guardsSha, '--run-type', $RunType, '--expected-configs', $Configs) }
 
 if ($DryRun) {
     Write-Output "dry run: nothing is created (RunRoot $RunRoot)"

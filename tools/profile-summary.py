@@ -4,7 +4,7 @@ r"""Engine profiling summariser (plan 2026-11-21-engine-profile, Task 5). Standa
   py -3.13 -I -X utf8 tools\profile-summary.py --check <attempt folder> --runroot <RunRoot> [--reference <attempt folder>]
   py -3.13 -I -X utf8 tools\profile-summary.py --mipq <json>... --out <new folder>
   py -3.13 -I -X utf8 tools\profile-summary.py --mipq-compare <report.json> --out <new folder> [--guards <guards.json>
-      [--guards-sha256 <hex>]]
+      --run-type colour|cutout --expected-configs <configs file> [--guards-sha256 <hex>]]
   py -3.13 -I -X utf8 tools\profile-summary.py --self-test
 
 --mipq-compare: the comparison summary of tools\mipq-compare.ps1's report (line 1 header, then JSON): per non-baseline
@@ -14,7 +14,10 @@ statistic, tolerance}; metric is "<group>.<name>" for a level (a.psnr, c.halo, a
 (ssim2_box) for a view; statistic is median_value_le (candidate median <= reference median + tolerance),
 delta_win (median delta > tolerance and the t-interval wholly above 0) or delta_not_worse (interval not wholly below 0).
 It writes verdicts.json and the verdict table. Fewer than 2 pairs is "insufficient". --guards-sha256 is the SHA-256 the
-driver recorded when it copied the rule into the run folder: the file read must match it, or the run stops. A metric of
+driver recorded when it copied the rule into the run folder: the file read must match it, or the run stops. --run-type
+and --expected-configs (the run's configs file) make the rule's completeness part of the verdict: a configuration
+other than the baseline that no guard names, and a colour run with no part B comparison, are "insufficient". A report
+row repeating an earlier output key is dropped into the skipped list when the report is read. A metric of
 the metric list with no numbers (every value null) still gets its rows, with n = 0 and its statistics "unavailable".
 
 --accept: the list names accepted attempt folders (names inside RunRoot), one per line, grouped under
@@ -1299,7 +1302,28 @@ def read_report(path):
     json.loads(head)
     if not rest.strip():
         raise ValueError("%s has no JSON after its header line" % path)
-    return json.loads(rest)
+    report = json.loads(rest)
+    # A repeated output key is one texture counted twice: the later row is dropped into `skipped`, with its reason, so
+    # two copies of one row cannot make n = 2 (the scorer drops them too; a report from elsewhere may not).
+    seen, kept = set(), []
+    for j in report.get("jobs", []):
+        if j.get("output") in seen:
+            report.setdefault("skipped", []).append({"output": j.get("output"), "why": "repeated output key", "isa_skipped": []})
+        else:
+            seen.add(j.get("output"))
+            kept.append(j)
+    if "jobs" in report:
+        report["jobs"] = kept
+    return report
+
+
+def read_expected_configs(path):
+    """The configuration names of the driver's configs file: [{"name": ...}, ...]."""
+    with open(path, "r", encoding="utf-8-sig") as f:
+        rows = json.load(f)
+    if isinstance(rows, dict):
+        rows = [rows]
+    return [r["name"] for r in rows]
 
 
 def _num(v):
@@ -1407,8 +1431,16 @@ COLOUR_B_TOLERANCE = 0.005
 GUARD_STATS = ("median_value_le", "delta_win", "delta_not_worse")
 
 
-def evaluate_guards(report, guards):
-    """Verdicts of the rule in `guards` (a list, or {"comparisons": [...]}), from the report's job rows."""
+def evaluate_guards(report, guards, run_type=None, expected=None):
+    """Verdicts of the rule in `guards` (a list, or {"comparisons": [...]}), from the report's job rows.
+
+    `run_type` ("colour" or "cutout") and `expected` (the run's configuration names, the baseline among them) make the
+    rule's completeness part of the verdict: an expected candidate (every configuration but the baseline) that no
+    guard names, and a colour run with no part B comparison, get insufficient verdicts, never a pass."""
+    if run_type not in (None, "colour", "cutout"):
+        raise ValueError("run type %s is not colour or cutout" % run_type)
+    if (run_type is None) != (expected is None):
+        raise ValueError("the run type and the expected configurations go together")
     comps = guards["comparisons"] if isinstance(guards, dict) else guards
     names = {c["name"] for c in report["configs"]}
     jobs = report.get("jobs", [])
@@ -1458,8 +1490,18 @@ def evaluate_guards(report, guards):
         return (v["part"] == "B" and v["reference"] == COLOUR_B_REFERENCE and v["statistic"] == "delta_win"
                 and v["tolerance"] >= COLOUR_B_TOLERANCE)
     have = {(v["candidate"], v["metric"], v["at"]) for v in verdicts if fills(v)}
-    if any(v["part"] == "B" for v in verdicts):
-        for cand in sorted({v["candidate"] for v in verdicts}):
+    wanted = []
+    if expected is not None:
+        base = report.get("baseline") or report["configs"][0]["name"]
+        wanted = [c for c in expected if c != base]
+        named = {v["candidate"] for v in verdicts}
+        for cand in wanted:
+            if cand not in named:
+                verdicts.append({"name": "missing candidate %s" % cand, "part": "guards", "candidate": cand, "reference": base,
+                                 "metric": None, "at": None, "statistic": None, "tolerance": None, "n": 0,
+                                 "value": None, "lo": None, "hi": None, "verdict": "insufficient"})
+    if run_type == "colour" or any(v["part"] == "B" for v in verdicts):
+        for cand in sorted({v["candidate"] for v in verdicts} | set(wanted if run_type == "colour" else [])):
             for metric in COLOUR_B_METRICS:
                 for view in range(4):
                     if (cand, metric, view) not in have:
@@ -1535,7 +1577,10 @@ def run_mipq_compare(args):
     check_out(args.out)  # before anything is read or created (MQ-C8)
     report = read_report(args.mipq_compare)
     agg = aggregate_mipq_compare(report)
-    verdicts = evaluate_guards(report, read_guards(args.guards, args.guards_sha256)) if args.guards else None
+    verdicts = None
+    if args.guards:
+        verdicts = evaluate_guards(report, read_guards(args.guards, args.guards_sha256), args.run_type,
+                                   read_expected_configs(args.expected_configs))
     os.makedirs(args.out)
     write_new(os.path.join(args.out, "mipq-compare.json"), json.dumps(agg, indent=2) + "\n")
     if verdicts is not None:
@@ -2071,6 +2116,7 @@ def selftest_mipq_guards(t):
          evaluate_guards(b_rep, dup)["parts"]["tent"]["B"] != "pass")
     t.ok("mipq_guards: a missing comparison is its own insufficient verdict, named",
          any(v["verdict"] == "insufficient" and v["metric"] == "ssim2_gauss" and v["at"] == 3 and v["n"] == 0
+             and v["name"] == "missing tent ssim2_gauss view 3"
              for v in evaluate_guards(b_rep, cut)["verdicts"]))
 
     # A halo of a level with no measured texel (halo_texels = 0) is no value: it drops the pair like a null.
@@ -2135,6 +2181,46 @@ def selftest_mipq_guards(t):
     # A cutout file has no part B at all: nothing is added.
     t.ok("mipq_guards: a file with no B comparison gets no B verdict at all",
          "B" not in evaluate_guards(win_rep, [guards[2]])["parts"]["tent"])
+
+    # Completeness against the expected run: the run's configuration names come from its configs file.
+    names = ["box", "mitchell", "tent", "kaiser"]
+    both = win("tent") + win("kaiser")
+    full = evaluate_guards(win_rep, both, "colour", names)
+    t.ok("mipq_guards: a colour run whose guards cover every candidate (mitchell too) with part B still passes B",
+         full["parts"]["tent"]["B"] == "pass" and full["parts"]["kaiser"]["B"] == "pass"
+         and full["parts"]["mitchell"]["guards"] == "insufficient", full["parts"])
+    short = evaluate_guards(win_rep, win("tent"), "colour", ["box", "tent", "kaiser"])
+    t.ok("mipq_guards: a listed candidate absent from every guard is insufficient, named, and so is its part B",
+         any(v["name"] == "missing candidate kaiser" and v["verdict"] == "insufficient" for v in short["verdicts"])
+         and short["parts"]["kaiser"]["B"] == "insufficient" and short["parts"]["tent"]["B"] == "pass", short["parts"])
+    a_rep = mk_cmp({"box": {P0: [30, 31, 32]}, "tent": {P0: [31, 33, 34]}, "kaiser": {P0: [31, 33, 34]}})
+    only_a = evaluate_guards(a_rep, [guards[2]], "colour", ["box", "tent"])
+    t.ok("mipq_guards: a colour run with no B row at all gives B insufficient, not just A",
+         only_a["parts"]["tent"]["A"] == "pass" and only_a["parts"]["tent"]["B"] == "insufficient", only_a["parts"])
+    cut = evaluate_guards(a_rep, [guards[2]], "cutout", ["box", "tent", "kaiser"])
+    t.ok("mipq_guards: a cutout run needs no B, but a listed candidate with no guard is insufficient",
+         "B" not in cut["parts"]["tent"] and cut["parts"]["kaiser"]["guards"] == "insufficient"
+         and cut["parts"]["tent"]["A"] == "pass", cut["parts"])
+    try:
+        evaluate_guards(win_rep, both, "colour", None)
+        t.ok("mipq_guards: a run type without its configuration list is refused", False)
+    except ValueError:
+        t.ok("mipq_guards: a run type without its configuration list is refused", True)
+
+    # A report repeating an output key is read with the repeat dropped and counted, so two copies of one winning row
+    # cannot give n = 2.
+    dup_rep = mk_cmp({"box": {B: [80.0]}, "tent": {B: [81.0]}}, classes=("hair",))
+    dup_rep["jobs"].append(json.loads(json.dumps(dup_rep["jobs"][0])))
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "report.json")
+        with open(p, "w", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps({"commit": "c"}) + "\n" + json.dumps(dup_rep))
+        got = read_report(p)
+    one_b = evaluate_guards(got, [guards[1]])["verdicts"][0]
+    two_b = evaluate_guards(dup_rep, [guards[1]])["verdicts"][0]
+    t.ok("mipq_guards: a repeated output key is dropped when the report is read, counted as skipped, and n stays 1",
+         len(got["jobs"]) == 1 and any(s["why"] == "repeated output key" for s in got["skipped"])
+         and one_b["n"] == 1 and one_b["verdict"] == "insufficient" and two_b["n"] == 2, (one_b, two_b))
 
     # SSIMULACRA2 prints four decimals: an improvement of exactly the cutoff (60.0050 against 60.0000) is a tie.
     edge = lambda hi: evaluate_guards(mk_cmp({"box": {B: [60.0] * 3}, "tent": {B: [hi] * 3}}), [guards[1]])["verdicts"][0]["verdict"]
@@ -2201,12 +2287,16 @@ def selftest_mipq_unscored(t):
         with open(gpath, "w", encoding="utf-8", newline="\n") as f:
             json.dump(rule, f)
         sha = hashlib.sha256(open(gpath, "rb").read()).hexdigest()
+        cpath = os.path.join(d, "configs.json")
+        with open(cpath, "w", encoding="utf-8", newline="\n") as f:
+            json.dump([{"name": "box"}, {"name": "tent"}], f)
+        run = ["--run-type", "cutout", "--expected-configs", cpath]
         with contextlib.redirect_stdout(io.StringIO()) as buf:
-            bad = main(["--mipq-compare", report, "--out", os.path.join(d, "bad"), "--guards", gpath, "--guards-sha256", "0" * 64])
+            bad = main(["--mipq-compare", report, "--out", os.path.join(d, "bad"), "--guards", gpath, "--guards-sha256", "0" * 64] + run)
         t.ok("mipq_unscored: a rule that does not match its recorded hash stops the run before anything is written",
              bad == 1 and "SHA-256" in buf.getvalue() and not os.path.exists(os.path.join(d, "bad")), (bad, buf.getvalue()))
         with contextlib.redirect_stdout(io.StringIO()) as buf:
-            good = main(["--mipq-compare", report, "--out", os.path.join(d, "good"), "--guards", gpath, "--guards-sha256", sha.upper()])
+            good = main(["--mipq-compare", report, "--out", os.path.join(d, "good"), "--guards", gpath, "--guards-sha256", sha.upper()] + run)
         t.ok("mipq_unscored: the matching hash (any case) is accepted and the verdicts are written",
              good == 0 and os.path.isfile(os.path.join(d, "good", "verdicts.json")), (good, buf.getvalue()))
         with contextlib.redirect_stderr(io.StringIO()):
@@ -2271,7 +2361,7 @@ def selftest_mipq_driver(t):
 
         # Options left out: the scorer must not see the session's values; the session gets its own back afterwards.
         tail = '"after=$env:SDC_MIPQ_BASELINE|$env:SDC_MIPQ_CORPUS_JSON|$env:SDC_SSIM2"'
-        root, rc, text = drive("omitted", extra="-Guards '%s'" % guards, env=dict(leaks, SDC_FAKE_GUARDS=guards), tail=tail)
+        root, rc, text = drive("omitted", extra="-Guards '%s' -RunType cutout" % guards, env=dict(leaks, SDC_FAKE_GUARDS=guards), tail=tail)
         seen = open(os.path.join(root, "appdata", "scorer-env.txt"), encoding="utf-8", errors="replace").read() if rc == 0 else ""
         t.ok("%s: an omitted -Baseline, -CorpusJson and -Ssim2 are cleared for the scorer, not inherited" % n,
              rc == 0 and "SDC_MIPQ_REPORT=" in seen and "SDC_TEST_AVX512=1" in seen
@@ -2296,7 +2386,7 @@ def selftest_mipq_driver(t):
         elsewhere = os.path.join(d, "elsewhere")
         os.mkdir(elsewhere)
         put("guards-rel.json", rule)
-        root, rc, text = drive("relative", extra="-Guards guards-rel.json", pre="Push-Location '%s'; " % d, cwd=elsewhere)
+        root, rc, text = drive("relative", extra="-Guards guards-rel.json -RunType cutout", pre="Push-Location '%s'; " % d, cwd=elsewhere)
         copy = os.path.join(root, "guards.json")
         t.ok("%s: a relative -Guards path is resolved once, so the hash and the copy read the same file" % n,
              rc == 0 and os.path.isfile(copy) and open(copy, encoding="utf-8").read() == rule
@@ -2325,7 +2415,7 @@ def selftest_mipq_driver(t):
         out = p.stdout.splitlines()
         t.ok("%s: names with capitals, a dot, 33 characters, none, non-ASCII, a final newline or 'ref' are refused, the allowed set passes" % n,
              out == ["refused %s" % f for f in files[:-1]] + ["ok %s" % files[-1]], (out, p.stderr[-300:]))
-        root, rc, text = drive("dry", extra="-DryRun -Baseline BOX -Guards '%s'" % guards, env=leaks)
+        root, rc, text = drive("dry", extra="-DryRun -Baseline BOX -Guards '%s' -RunType cutout" % guards, env=leaks)
         t.ok("%s: the dry run creates nothing and shows the cleared variables, the copy of the rule and the summary's APPDATA" % n,
              rc == 0 and not os.path.exists(root) and "env SDC_MIPQ_CORPUS_JSON=<cleared>" in text and "env SDC_SSIM2=<cleared>" in text
              and "env SDC_MIPQ_BASELINE=box" in text and "guards: copy" in text and "summary: py" in text
@@ -2594,12 +2684,18 @@ def main(argv=None):
     ap.add_argument("--mipq-compare")
     ap.add_argument("--guards")
     ap.add_argument("--guards-sha256")
+    ap.add_argument("--run-type", choices=("colour", "cutout"))
+    ap.add_argument("--expected-configs")
     ap.add_argument("--allow-contaminated", action="store_true")
     args = ap.parse_args(argv)
     if args.self_test:
         return self_test()
     if args.guards and not args.mipq_compare:
         ap.error("--guards is only for --mipq-compare")
+    if args.guards and not (args.run_type and args.expected_configs):
+        ap.error("--guards needs --run-type and --expected-configs (the configs file of the run)")
+    if (args.run_type or args.expected_configs) and not args.guards:
+        ap.error("--run-type and --expected-configs need --guards")
     if args.guards_sha256 and not args.guards:
         ap.error("--guards-sha256 needs --guards")
     if args.allow_contaminated and not args.accept:
