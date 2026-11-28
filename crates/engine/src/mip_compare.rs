@@ -638,6 +638,25 @@ pub(crate) fn read_corpus_entries(text: &str) -> Vec<(String, String, String)> {
         .collect()
 }
 
+/// Splits a selection into its first use of each output key and a skipped row (reason "repeated output key") for
+/// every later one: one DDS must count once, whatever the corpus file lists.
+pub(crate) fn drop_repeated_keys(
+    selection: Vec<(String, String, String)>,
+) -> (Vec<(String, String, String)>, Vec<Value>) {
+    let mut seen = std::collections::BTreeSet::new();
+    let (mut first, mut repeats) = (vec![], vec![]);
+    for entry in selection {
+        if seen.contains(&entry.0) {
+            repeats
+                .push(json!({"output": entry.0, "why": "repeated output key", "isa_skipped": []}));
+        } else {
+            seen.insert(entry.0.clone());
+            first.push(entry);
+        }
+    }
+    (first, repeats)
+}
+
 #[test]
 #[ignore = "needs converted output roots: SDC_MIPQ_INPUT, SDC_MIPQ_CONFIGS and SDC_MIPQ_REPORT"]
 fn mip_quality_compare_on_a_corpus() {
@@ -699,10 +718,11 @@ fn mip_quality_compare_on_a_corpus() {
             .map(|k| (k.clone(), "all".to_owned(), String::new()))
             .collect(),
     };
+    let (selection, repeats) = drop_repeated_keys(selection);
     fs::create_dir(&work).unwrap();
     // Every configuration has a count, 0 on a clean run.
     let mut isa_skips: BTreeMap<String, usize> = names.iter().map(|n| (n.clone(), 0)).collect();
-    let (mut jobs, mut skipped) = (vec![], vec![]);
+    let (mut jobs, mut skipped) = (vec![], repeats);
     let mut all_pairs: Vec<(usize, Ssim2Pair)> = vec![];
     for (n, (key, class, source)) in selection.iter().enumerate() {
         let texture: Vec<Config> = roots
@@ -1499,6 +1519,23 @@ fn a_candidate_with_another_chain_layout_is_skipped_in_either_order() {
             json!({"short": "layout differs"}),
             "{file}"
         );
+    }
+}
+
+#[test]
+fn a_repeated_output_key_is_skipped_and_counted() {
+    let row = |key: &str, class: &str| (key.to_owned(), class.to_owned(), String::new());
+    let (first, skipped) = drop_repeated_keys(vec![
+        row("a.dds", "x"),
+        row("b.dds", "x"),
+        row("a.dds", "y"),
+        row("a.dds", "x"),
+    ]);
+    assert_eq!(first, [row("a.dds", "x"), row("b.dds", "x")]);
+    assert_eq!(skipped.len(), 2);
+    for s in &skipped {
+        assert_eq!(s["output"], "a.dds");
+        assert_eq!(s["why"], "repeated output key");
     }
 }
 

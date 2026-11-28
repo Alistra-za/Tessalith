@@ -1315,9 +1315,12 @@ def flatten_job(job):
             for grp, name in MQ_LEVEL:
                 g = lv.get(grp) or {}
                 v = _num(g.get(name))
-                # A halo over an empty edge set is 0.0 with no measured texel: it is no value (a pair needs both sides).
-                if name == "halo" and g.get("halo_texels") == 0:
-                    v = None
+                # A halo needs a positive measured-texel count: an empty edge set gives 0.0, and an absent or null count
+                # is no measurement either (a pair needs both sides, and each side is read here).
+                if name == "halo":
+                    n = g.get("halo_texels")
+                    if not (isinstance(n, int) and not isinstance(n, bool) and n > 0):
+                        v = None
                 if v is not None:
                     flat[("level", "%s.%s" % (grp, name), lv["level"])] = v
         for vw in c.get("views", []):
@@ -1399,6 +1402,8 @@ def aggregate_mipq_compare(report):
 
 
 COLOUR_B_METRICS = ("ssim2_box", "ssim2_gauss")
+COLOUR_B_REFERENCE = "box"
+COLOUR_B_TOLERANCE = 0.005
 GUARD_STATS = ("median_value_le", "delta_win", "delta_not_worse")
 
 
@@ -1440,20 +1445,28 @@ def evaluate_guards(report, guards):
                 d = _delta_stats(pairs, better, tol)
                 v.update(value=d["median"], lo=d["lo"], hi=d["hi"])
                 # SSIMULACRA2 prints four decimals, so a median at the cutoff is a tie: it must clear tol by 1e-6.
-                ok = d["median"] > tol + 1e-6 and d["lo"] > 0 if g["statistic"] == "delta_win" else d["hi"] >= 0
+                # Other delta metrics (the cutout IoU) take the cutoff as written.
+                margin = 1e-6 if g["metric"].startswith("ssim2_") else 0
+                ok = d["median"] > tol + margin and d["lo"] > 0 if g["statistic"] == "delta_win" else d["hi"] >= 0
             v["verdict"] = "pass" if ok else "fail"
         verdicts.append(v)
-    # Part "B" of the colour rule needs both SSIMULACRA2 metrics in all four views (design section 6); a candidate with
-    # a B comparison and not the whole set gets an insufficient verdict for each missing one, never a smaller pass.
-    # shortcut: a candidate with no B comparison at all is not caught here; Task 10 checks the file's names before hashing.
-    have = {(v["candidate"], v["metric"], v["at"]) for v in verdicts if v["part"] == "B"}
-    for cand in sorted({v["candidate"] for v in verdicts if v["part"] == "B"}):
-        for metric in COLOUR_B_METRICS:
-            for view in range(4):
-                if (cand, metric, view) not in have:
-                    verdicts.append({"name": "missing %s %s view %d" % (cand, metric, view), "part": "B", "candidate": cand,
-                                     "reference": None, "metric": metric, "at": view, "statistic": "delta_win",
-                                     "tolerance": None, "n": 0, "value": None, "lo": None, "hi": None, "verdict": "insufficient"})
+    # Part "B" of the colour rule needs both SSIMULACRA2 metrics in all four views against `box`, as a delta_win at the
+    # rule's cutoff (design section 6). When any comparison is part B the file is the colour rule, and then every
+    # candidate in it needs all eight: each slot not filled by a comparison with that candidate, reference, statistic
+    # and a cutoff no looser than the rule's gets an insufficient verdict, never a smaller pass.
+    def fills(v):
+        return (v["part"] == "B" and v["reference"] == COLOUR_B_REFERENCE and v["statistic"] == "delta_win"
+                and v["tolerance"] >= COLOUR_B_TOLERANCE)
+    have = {(v["candidate"], v["metric"], v["at"]) for v in verdicts if fills(v)}
+    if any(v["part"] == "B" for v in verdicts):
+        for cand in sorted({v["candidate"] for v in verdicts}):
+            for metric in COLOUR_B_METRICS:
+                for view in range(4):
+                    if (cand, metric, view) not in have:
+                        verdicts.append({"name": "missing %s %s view %d" % (cand, metric, view), "part": "B", "candidate": cand,
+                                         "reference": COLOUR_B_REFERENCE, "metric": metric, "at": view, "statistic": "delta_win",
+                                         "tolerance": None, "n": 0, "value": None, "lo": None, "hi": None,
+                                         "verdict": "insufficient"})
     parts = {}
     for v in verdicts:
         p = parts.setdefault(v["candidate"], {}).setdefault(v["part"], [])
@@ -1892,6 +1905,8 @@ def mk_cmp(values, classes=("hair", "hair", "tree")):
                 if kind == "level":
                     grp, name = metric.split(".")
                     levels.setdefault(at, {"level": at}).setdefault(grp, {})[name] = vs[i]
+                    if metric == "c.halo" and vs[i] is not None:
+                        levels[at][grp]["halo_texels"] = 1  # a measured halo has a texel count
                 else:
                     views.setdefault(at, {"view": at})[metric] = vs[i]
             cfgs[cfg] = {"base": {}, "isa_skipped": False, "levels": [levels[k] for k in sorted(levels)],
@@ -2075,6 +2090,52 @@ def selftest_mipq_guards(t):
     t.ok("mipq_guards: two measured textures count, the empty one contributes nothing",
          two_t["verdict"] == "pass" and two_t["n"] == 2, two_t)
 
+    # An absent or null count is no measurement, on either side: the same three jobs with the count removed.
+    def strip_count(report, side, how):
+        for j in report["jobs"]:
+            g = j["configs"][side]["levels"][0]["c"]
+            if how == "absent":
+                del g["halo_texels"]
+            else:
+                g["halo_texels"] = None
+        return report
+    for how in ("absent", "null"):
+        both = evaluate_guards(strip_count(strip_count(halo_rep({"j0.dds": 5, "j1.dds": 5, "j2.dds": 5}), "tent", how),
+                                           "mitchell", how), hg)["verdicts"][0]
+        t.ok("mipq_guards: a halo with %s counts on both sides is insufficient, not a pass" % how,
+             both["verdict"] == "insufficient" and both["n"] == 0, both)
+        ref_only = evaluate_guards(strip_count(halo_rep({"j0.dds": 5, "j1.dds": 5, "j2.dds": 5}), "mitchell", how),
+                                   hg)["verdicts"][0]
+        t.ok("mipq_guards: a halo whose reference alone has %s counts is insufficient" % how,
+             ref_only["verdict"] == "insufficient" and ref_only["n"] == 0, ref_only)
+
+    # Colour rule B: eight slots against box, for every candidate in the file. A fully winning candidate passes B.
+    win = lambda cand, ref="box", stat="delta_win", tol=0.005: [
+        {"name": "b_%s_%s_%d" % (cand, m, v), "part": "B", "candidate": cand, "reference": ref, "metric": m, "view": v,
+         "statistic": stat, "tolerance": tol} for m in ("ssim2_box", "ssim2_gauss") for v in views]
+    win_vals = {("view", m, v): vals(0.02) for m in ("ssim2_box", "ssim2_gauss") for v in views}
+    win_rep = mk_cmp({"box": {k: vals(0) for k in win_vals}, "mitchell": {k: vals(0.01) for k in win_vals},
+                      "tent": win_vals, "kaiser": win_vals})
+    t.ok("mipq_guards: a complete winning B matrix against box passes",
+         evaluate_guards(win_rep, win("tent"))["parts"]["tent"]["B"] == "pass")
+    # A candidate with no B comparison at all (another candidate has them) is insufficient, not absent from B.
+    whole = evaluate_guards(win_rep, win("tent") + [dict(guards[2], candidate="kaiser")])
+    t.ok("mipq_guards: a candidate whose whole part B is missing is insufficient", whole["parts"]["kaiser"].get("B") == "insufficient"
+         and whole["parts"]["tent"]["B"] == "pass", whole["parts"])
+    # The slot of ssim2_gauss view 3 filled by a comparison against mitchell, or by another statistic, is still empty.
+    wrong = [g if g["name"] != "b_tent_ssim2_gauss_3" else dict(g, reference="mitchell") for g in win("tent")]
+    t.ok("mipq_guards: a comparison against the wrong reference does not fill a B slot",
+         evaluate_guards(win_rep, wrong)["parts"]["tent"]["B"] == "insufficient")
+    other = [g if g["name"] != "b_tent_ssim2_gauss_3" else dict(g, statistic="median_value_le") for g in win("tent")]
+    t.ok("mipq_guards: another statistic does not fill a B slot (the slot gets its own insufficient verdict)",
+         any(v["verdict"] == "insufficient" and v["metric"] == "ssim2_gauss" and v["at"] == 3
+             for v in evaluate_guards(win_rep, other)["verdicts"]))
+    loose = [g if g["name"] != "b_tent_ssim2_gauss_3" else dict(g, tolerance=0.0) for g in win("tent")]
+    t.ok("mipq_guards: a looser cutoff does not fill a B slot", evaluate_guards(win_rep, loose)["parts"]["tent"]["B"] == "insufficient")
+    # A cutout file has no part B at all: nothing is added.
+    t.ok("mipq_guards: a file with no B comparison gets no B verdict at all",
+         "B" not in evaluate_guards(win_rep, [guards[2]])["parts"]["tent"])
+
     # SSIMULACRA2 prints four decimals: an improvement of exactly the cutoff (60.0050 against 60.0000) is a tie.
     edge = lambda hi: evaluate_guards(mk_cmp({"box": {B: [60.0] * 3}, "tent": {B: [hi] * 3}}), [guards[1]])["verdicts"][0]["verdict"]
     t.ok("mipq_guards: a median improvement of exactly 0.005 fails the strict cutoff", edge(60.005) == "fail")
@@ -2095,6 +2156,10 @@ def selftest_mipq_paired_reference(t):
     t.ok("mipq_paired_reference: the IoU part against box passes (deltas 0.2, 0.201, 0.21)", v.get("box", {}).get("verdict") == "pass", v)
     t.ok("mipq_paired_reference: against tent it fails (deltas 0, 0.001, 0; median 0)",
          v.get("tent", {}).get("verdict") == "fail" and v["tent"]["value"] == 0 and v["tent"]["n"] == 3, v)
+    # The 1e-6 margin is SSIMULACRA2's: an IoU improvement of 0.0001005 clears the cutoff of 0.0001 as specified.
+    iou = verdicts(mk_cmp({"box": {I0: [0.5, 0.6, 0.7]}, "tent": {I0: [0.7, 0.7, 0.71]},
+                           "tent-rank": {I0: [0.5001005, 0.6001005, 0.7001005]}}))
+    t.ok("mipq_paired_reference: an IoU median 0.0001005 over box passes the 0.0001 cutoff", iou["box"]["verdict"] == "pass", iou["box"])
     w = verdicts(rep([0.7, None, None]))
     t.ok("mipq_paired_reference: a null in two jobs leaves 1 pair, insufficient",
          w.get("tent", {}).get("verdict") == "insufficient" and w["tent"]["n"] == 1, w)
