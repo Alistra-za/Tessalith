@@ -481,6 +481,15 @@ fn a_1x_bc1_target_re_copies_the_plain_sets() {
     let mut rec: ManifestRecord =
         serde_json::from_value(record(&pbr, "textures/clutter/cup.dds").raw).unwrap();
     rec.encode_version = None;
+    // The older encode wrote other bytes, which its record vouches for; equal bytes would be adopted without a write
+    // (Note LY), leaving the twin's stamp, and so its copy, as they were.
+    let twin = pbr.join("textures/clutter/cup.dds");
+    let mut older = std::fs::read(&twin).unwrap();
+    let last = older.len() - 1;
+    older[last] ^= 0xff;
+    std::fs::write(&twin, &older).unwrap();
+    rec.output_sha256 = Some(engine::publish::sha256_hex(&older));
+    rec.output_stamp = engine::policy::SourceStamp::of(&twin);
     Manifest::at(&pbr).append(&rec).unwrap();
     let s = also(req, &spec(&loc, &[AlsoTarget::Vanilla])).0.unwrap();
     assert_eq!(phase(&s, Phase::Pbr).converted, 1, "{s:#?}");

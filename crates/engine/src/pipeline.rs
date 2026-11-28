@@ -25,13 +25,13 @@ use crate::ops::{preprocess_with, Domain, SourceTransfer};
 use crate::pack::assemble::assemble;
 use crate::policy::{ResolvedJob, SourceStamp};
 use crate::profile::{self, Stage as Timing};
+use crate::publish::{Claim, NotWritten, Observation, Outcome, Written};
 use crate::quantize::{to_encoder_input, EncoderInput};
 use crate::session::first_level_within;
 use crate::validate::{
     always_validated, validate, ValidationInput, ValidationReport, ValidationSummary,
 };
-use std::cell::Cell;
-use std::io;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -57,19 +57,28 @@ pub struct FileOutcome {
     pub report: ValidationReport,
 }
 
+/// What `process_file` did with a file it converted: wrote (or adopted) its output, or kept the file found there
+/// (Note LY).
+#[derive(Debug)]
+pub enum FileResult {
+    Written(FileOutcome),
+    NotWritten(NotWritten),
+}
+
 /// What the caller needs when `process_file` fails or panics: the last stage the file entered (the stage a panic
-/// is reported at) and whether its output has been written (so the caller removes it; see `process_file`).
+/// is reported at) and, once its output was published, the kind of write and the written buffer's hash, set before
+/// the manifest append (so the caller cleans up by kind; see `process_file`).
 #[derive(Debug)]
 pub struct FileTracker {
     pub stage: Cell<Stage>,
-    pub written: Cell<bool>,
+    pub written: RefCell<Option<(Written, String)>>,
 }
 
 impl Default for FileTracker {
     fn default() -> Self {
         FileTracker {
             stage: Cell::new(Stage::Load),
-            written: Cell::new(false),
+            written: RefCell::new(None),
         }
     }
 }
@@ -498,14 +507,17 @@ pub(crate) fn encode_levels(
     Ok(levels)
 }
 
-/// Convert one file and append its manifest record. Returns `None` when a late unrecorded output was kept.
-/// Cancellation is checked between stages and encode bands, last just before the write.
+/// Convert one file, publish it through `publish::publish` under `claim` from the observation `first` made before
+/// encoding, and append its manifest record. Returns `FileResult::NotWritten` when the file found there is not
+/// Tessalith's (Note LY). Cancellation is checked between stages and encode bands, last just before the write.
 /// A cancelled file never leaves an output behind. Everything that can fail
 /// before the output exists (validation of the in-memory DDS bytes, the profile hash, the record)
 /// runs before the write; only the manifest append comes after it. When that fails,
-/// or anything panics, `tracker.written` tells the caller to remove the output, so an output on disk has its
-/// record, except after a second Ctrl-C: that aborts the process (exit 3) and can leave `.sdc-*.tmp` files, or an
-/// output without a record (`OUT-UNKNOWN-EXISTING` on the next run). A failed validation (`passed = false`) is not a failure here: the output is written and recorded.
+/// or anything panics, `tracker.written` gives the caller the write's kind and hash, so it removes a created output
+/// whose bytes are still the ones written and keeps a replaced one (spec C4). An output on disk then has its record,
+/// or is a replaced one the next run lists as changed; except after a second Ctrl-C: that aborts the process (exit
+/// 3) and can leave `.sdc-*.tmp` files, or an output without a record (`OUT-UNKNOWN-EXISTING` on the next run). A
+/// failed validation (`passed = false`) is not a failure here: the output is written and recorded.
 /// With `req.validate` off the output is not decoded again and its record says `validation.skipped`, unless its
 /// sub-type is always validated (`validate::always_validated`, Note LG9).
 ///
@@ -513,7 +525,7 @@ pub(crate) fn encode_levels(
 /// `Warn`.
 #[allow(
     clippy::too_many_arguments,
-    reason = "one file's whole conversion: the job, request, preset, cancel token, reporter, manifest and replace flag from the batch worker, and the tracker its caller reads after a panic, each with a different owner"
+    reason = "one file's whole conversion: the job, request, preset, cancel token, reporter, manifest, claim and first observation from the batch worker, and the tracker its caller reads after a panic, each with a different owner"
 )]
 pub fn process_file(
     job: &ResolvedJob,
@@ -523,8 +535,9 @@ pub fn process_file(
     rep: &Reporter,
     manifest: &Manifest,
     tracker: &FileTracker,
-    replace_existing: bool,
-) -> Result<Option<FileOutcome>, FileError> {
+    claim: &Claim,
+    first: Option<Observation>,
+) -> Result<FileResult, FileError> {
     let enter = |st: Stage| tracker.stage.set(st);
     enter(Stage::Load);
     // Test hook (Task 44, `test-hooks` feature only): panic on the named input file to prove per-file panic isolation.
@@ -671,42 +684,64 @@ pub fn process_file(
             validation: report.summary.clone(),
             bc1_model: Some(BC1_ENCODE_ID.into()),
             shader: job.shader.clone(),
+            // Both set from what `publish` reports below.
             output_stamp: None,
-            // Note LY: the buffer about to be written, never a re-read of the destination.
-            output_sha256: Some(crate::publish::sha256_hex(&bytes)),
+            output_sha256: None,
             copied_from: None,
         }
     };
     stop()?;
 
-    let write_error = |e: io::Error| fail(Stage::Write)(e.to_string());
-    let stamp = {
+    let published = {
         let _span = profile::span(Timing::Write);
-        if replace_existing {
-            crate::publish::write_atomic_stamped(&job.output, &bytes).map_err(write_error)?
-        } else {
-            match crate::publish::publish_new(&job.output, &bytes).map_err(write_error)? {
-                crate::publish::NewFile::Created(stamp) => stamp,
-                crate::publish::NewFile::Exists => return Ok(None),
-            }
-        }
+        crate::publish::publish(&job.output, &bytes, claim, first)
+            .map_err(|e| fail(Stage::Write)(e.to_string()))?
     };
-    tracker.written.set(true);
     drop(bytes);
-    // Note Y1: the published file's own stamp, read through a handle on it after the rename (Note LY), so `if-changed`
-    // notices any file put there since. Any failure from here on removes the output (`run_one`, `tracker.written`).
+    let (kind, sha256, stamp) = match published {
+        Outcome::Done {
+            kind,
+            sha256,
+            stamp,
+        } => (kind, sha256, stamp),
+        Outcome::NotWritten(nw) => return Ok(FileResult::NotWritten(nw)),
+    };
+    // Note LY: the hash of the buffer written, never a re-read of the destination. Note Y1: the published file's own
+    // stamp, read through a handle on it, so `if-changed` notices any file put there since.
+    record.output_sha256 = Some(sha256.clone());
     record.output_stamp = stamp;
+    // Review r3 I1: known before the append, so a failure or panic from here on cleans up by kind (`run_one`).
+    tracker.written.replace(Some((kind, sha256)));
     {
         let _span = profile::span(Timing::ManifestAppend);
+        #[cfg(test)]
+        panic_on_append(&job.output);
         manifest.append(&record)
     }
     .map_err(|e| fail(Stage::Write)(format!("manifest {}: {e}", manifest.path().display())))?;
     // `Warn`: listed with the file's warnings only; the record and its validation summary do not carry it.
     report.warnings.extend(low_detail);
-    Ok(Some(FileOutcome {
+    Ok(FileResult::Written(FileOutcome {
         output: job.output.clone(),
         report,
     }))
+}
+
+/// Outputs whose manifest append panics (unit tests only), keyed by output path so parallel tests never meet.
+#[cfg(test)]
+pub(crate) static PANIC_ON_APPEND: std::sync::Mutex<Vec<PathBuf>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn panic_on_append(output: &Path) {
+    let listed = PANIC_ON_APPEND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|p| p == output);
+    if listed {
+        panic!("test hook: the manifest append panics");
+    }
 }
 
 /// Mips per face: the header's count, and the level count validation expects, on the encode and the check path alike.

@@ -391,6 +391,44 @@ fn two_outputs(dir: &Path) {
     std::fs::remove_file(dir.join("textures/armor/leaf.png")).unwrap();
 }
 
+/// Spec C4: a failed manifest append after a replace keeps the new output, a complete DDS without a record (the old
+/// one was Tessalith's and stale, and is already gone), and the failure says so.
+#[test]
+fn a_failed_append_after_a_replace_keeps_the_new_output() {
+    let d = tempfile::tempdir().unwrap();
+    two_outputs(d.path());
+    let (s, ev) = run(request(d.path()));
+    assert_eq!(s.converted, 2, "{ev:#?}");
+    ImageBuffer::from_fn(64, 64, |x, y| Rgb([y as u8 * 4, x as u8 * 4, 30]))
+        .save(d.path().join("textures/armor/iron.png"))
+        .unwrap();
+    let manifest = Manifest::at(&d.path().join("out/textures"));
+    let set_readonly = |ro: bool| {
+        let mut perm = std::fs::metadata(manifest.path()).unwrap().permissions();
+        perm.set_readonly(ro);
+        std::fs::set_permissions(manifest.path(), perm).unwrap();
+    };
+    set_readonly(true);
+    let (s, ev) = run(request(d.path()));
+    set_readonly(false);
+    assert_eq!((s.converted, s.failed), (0, 1), "{ev:#?}");
+    let out = d.path().join("out/textures/armor/iron.dds");
+    engine::dds::read_dds(&std::fs::read(&out).expect("the new output is kept"))
+        .expect("a complete DDS");
+    let failed: Vec<_> = ev
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::FileFailed { error, .. } => Some(error.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(
+        failed[0].contains("manifest") && failed[0].ends_with("kept without a record"),
+        "{failed:?}"
+    );
+}
+
 /// Note LY: each record holds the SHA-256 of the bytes written, which is what makes the file on disk Tessalith's.
 #[test]
 fn a_record_holds_the_hash_of_the_written_bytes() {
@@ -1543,7 +1581,7 @@ fn a_dry_run_in_place_does_not_rewrite_a_big_stale_manifest() {
 }
 
 /// FM (supersedes BQ, BV3, BV4, BQ10): Tessalith neither writes nor deletes `.dds.json` files. One left by 1.x next to
-/// a DDS survives a re-encode and a failed manifest append, which removes only the new DDS.
+/// a DDS survives a re-encode and a failed manifest append after a replace, which keeps the new DDS (spec C4).
 #[test]
 fn a_1x_dds_json_is_never_deleted() {
     let d = tempfile::tempdir().unwrap();
@@ -1578,7 +1616,8 @@ fn a_1x_dds_json_is_never_deleted() {
     let (s, ev) = run(request(d.path()));
     set_readonly(false);
     assert_eq!(s.failed, 1, "{ev:#?}");
-    assert!(!d.path().join("out/textures/armor/iron.dds").exists());
+    // Spec C4: a replaced output is kept after a failed append; the cleanup deletes neither it nor the sidecar.
+    assert!(d.path().join("out/textures/armor/iron.dds").exists());
     assert_eq!(std::fs::read_to_string(&side).unwrap(), record);
 }
 

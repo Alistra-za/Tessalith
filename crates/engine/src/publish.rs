@@ -906,16 +906,6 @@ pub fn publish_stream(path: &Path, mut input: impl Read) -> io::Result<Option<St
     }
 }
 
-/// Replace whatever is at `path` with `bytes` by `write_atomic` (Note BC10), returning the stamp of the file published,
-/// read through a handle on it (`write_atomic_held`; `None` without that handle or a usable timestamp). The hook runs
-/// as in the other writers, after the rename.
-pub(crate) fn write_atomic_stamped(path: &Path, bytes: &[u8]) -> io::Result<Option<SourceStamp>> {
-    let held =
-        crate::dds::write_atomic_held(path, bytes, file_id, || run_hook(Kind::BeforeReopen, path))?;
-    run_hook(Kind::AfterPublish, path);
-    Ok(held.as_ref().and_then(stamp_of))
-}
-
 /// One same-folder move that never replaces (FS-T1 rule 2: no link-then-unlink, no copy fallback). `Ok(false)` when
 /// `to` exists; any other failure is an error, and `from` is untouched. Not tempfile's `persist_noclobber`, which sets
 /// the source's attributes before the move and again after a refusal, altering a file that may not be ours.
@@ -1318,9 +1308,8 @@ pub fn on_before_swap(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook
     add_hook(Kind::BeforeSwap, path, f)
 }
 
-/// Run `f` right after the publishing move (the rename in `write_atomic_stamped`), keyed by the destination path as
-/// given. In `publish`, `publish_new` and `write_atomic_stamped` it runs before the stamp is read, and on Windows the
-/// published file can then be renamed over but not written.
+/// Run `f` right after the publishing move, keyed by the destination path as given. In `publish` and `publish_new` it
+/// runs before the stamp is read, and on Windows the published file can then be renamed over but not written.
 #[cfg(feature = "test-hooks")]
 pub fn on_after_publish(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
     add_hook(Kind::AfterPublish, path, f)
@@ -1354,8 +1343,8 @@ pub fn on_adopt(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
     add_hook(Kind::BeforeAdoptStamp, path, f)
 }
 
-/// Run `f` in `publish_new` and `write_atomic_stamped` after the writing handle on the temp file closes and before the
-/// stamp handle reopens it by name; keyed by the destination path as given.
+/// Run `f` in `publish_new` after the writing handle on the temp file closes and before the stamp handle reopens it by
+/// name; keyed by the destination path as given.
 #[cfg(feature = "test-hooks")]
 pub fn on_before_reopen(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
     add_hook(Kind::BeforeReopen, path, f)
@@ -2565,31 +2554,13 @@ mod tests {
         }
     }
 
-    /// Task 2 review r2 I2: the same for a replaced DDS (`write_atomic_stamped`); the destination keeps its bytes.
-    #[test]
-    fn write_atomic_stamped_refuses_a_temp_replaced_before_the_reopen() {
-        for keep_open in [false, true] {
-            let d = tempfile::tempdir().unwrap();
-            let p = d.path().join("old.bin");
-            fs::write(&p, b"old").unwrap();
-            let (h, open) = substitute_the_temp(d.path(), &p, keep_open);
-            let e = write_atomic_stamped(&p, b"ours").expect_err("the substitute is refused");
-            drop((h, open));
-            assert_eq!(e.to_string(), format!("{}: {REPLACED}", p.display()));
-            assert_eq!(fs::read(&p).unwrap(), b"old");
-            assert_the_substitute_stays(d.path());
-        }
-    }
-
     /// FS-C7 with review r2 I2: when another program holds Tessalith's own temp file open for writing, the stamp handle
-    /// cannot open it, but the name still holds the file written, so both writers publish it without a stamp.
+    /// cannot open it, but the name still holds the file written, so `publish_new` publishes it without a stamp.
     #[cfg(windows)]
     #[test]
     fn a_temp_held_open_by_another_program_is_published_without_a_stamp() {
-        // A folder each, so that one writer's leftover temp file cannot affect the other's.
-        let (d, e) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let (new, old) = (d.path().join("new.bin"), e.path().join("old.bin"));
-        fs::write(&old, b"old").unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let new = d.path().join("new.bin");
         let open = Arc::new(Mutex::new(vec![]));
         let hold_the_temp = |dest: &Path| {
             let (dir, kept) = (folder_of(dest).to_path_buf(), open.clone());
@@ -2602,20 +2573,14 @@ mod tests {
                 kept.lock().unwrap().push(f);
             })
         };
-        let hooks = [hold_the_temp(&new), hold_the_temp(&old)];
+        let hook = hold_the_temp(&new);
         let created = publish_new(&new, b"ours").map_err(|e| e.to_string());
-        let replaced = write_atomic_stamped(&old, b"ours").map_err(|e| e.to_string());
-        drop(hooks);
-        assert_eq!(
-            open.lock().unwrap().len(),
-            2,
-            "both hooks held the temp file"
-        );
+        drop(hook);
+        assert_eq!(open.lock().unwrap().len(), 1, "the hook held the temp file");
         open.lock().unwrap().clear();
-        assert_eq!((created, replaced), (Ok(NewFile::Created(None)), Ok(None)));
+        assert_eq!(created, Ok(NewFile::Created(None)));
         assert_eq!(fs::read(&new).unwrap(), b"ours");
-        assert_eq!(fs::read(&old).unwrap(), b"ours");
-        assert!(temps(d.path()).is_empty() && temps(e.path()).is_empty());
+        assert!(temps(d.path()).is_empty());
     }
 
     /// Review r2 Critical: another program moves the staged file away and puts its own at that name, and the lookup of
