@@ -9,11 +9,11 @@ For modders and contributors weighing `mips.filter`, `mips.anti_ringing`, `mips.
 The labels C1 to C7 are the candidate changes of the mip quality survey: C1 a sharper default filter for plain sRGB colour, C2 a better alpha ranking before the coverage fit, C3 tent by default on alpha-weighted colour, C4 the automatic edge, C5 the anti-ringing clamp, C6 and C7 two normal and gloss changes this run does not measure.
 
 - **Sharper colour mips (C1).** `kaiser` with `mips.anti_ringing = true` is the only configuration that beat box in every view under both pixel filters (median Δ SSIMULACRA2 0.2424 to 1.112, every interval above 0, n 248). It still fails the guards: its frame-to-frame change (shimmer excess) is above box's in views 1 to 3, and its overshoot share is Kaiser's own, because that guard is taken before the clamp. Plain `kaiser` wins on most textures, but five of its eight intervals reach 0 or below. `tent` and `mitchell` fall behind box whenever pixels are box-filtered.
-- **Anti-ringing (C5)** cuts the halo energy next to edges to about a third (`kaiser` 0.0007347 to `kaiser-ar` 0.0002329 at level 1). Against plain Kaiser its render-test cost sits in view 0, with gains in views 2 and 3 ([paired table](#what-anti-ringing-and-width-6-cost-in-the-render-test)). Against box, all 8 of `kaiser-ar`'s intervals lie above 0, against 3 of 8 for `kaiser`.
-- **Automatic edge (C4)** keeps most of `clamp`'s border gain on atlases and `wrap`'s on tiling textures (border band, A), but the render test barely sees edges, so it decides nothing there.
+- **Anti-ringing (C5)** cuts the halo energy next to edges to about a third (`kaiser` 0.0007347 to `kaiser-ar` 0.0002329 at level 1, n 208). Against plain Kaiser its render-test cost sits in view 0, with gains in views 2 and 3 ([paired table](#what-anti-ringing-and-width-6-cost-in-the-render-test)). Against box, all 8 of `kaiser-ar`'s intervals lie above 0, against 3 of 8 for `kaiser`.
+- **Automatic edge (C4)** keeps most of `clamp`'s border gain on atlases and `wrap`'s on tiling textures (border band, A). The render test shows nothing of it in views 0 and 1, which never reach an edge; in views 2 and 3 it changes the score of 108 and 126 of 248 textures against plain Kaiser (box pixel filter), but the median change against box stays within 0.01 of plain Kaiser's, so the rule's test does not decide it.
 - **Tent coverage ranking (C2)** is worse than box ranking on cutouts: mask IoU drops at levels 1 and 2 and the alpha-tested render loses in views 1 to 3 (n 500), for box and tent RGB alike.
 
-To try the best colour result on your own textures, add this to your project's `sdc.toml`:
+To reproduce the `kaiser-ar` comparison on your own textures, add this to your project's `sdc.toml`:
 
 ```toml
 [defaults]
@@ -79,7 +79,7 @@ Notice: most hair textures in the two hair sources have soft alpha, so the near-
 
 ### The configurations
 
-Every configuration converted the whole corpus with `sdc convert --recursive --accept-suggestions high` and its own `--set` values, under an empty user folder (no user config or preset read).
+Every configuration converted the whole corpus with `sdc convert --recursive --accept-suggestions high` and its own `--set` values, under an empty user folder (no user config or preset read; three help and version calls ran under the real user folder and wrote nothing).
 
 | Corpus | Name | `--set` |
 |---|---|---|
@@ -158,7 +158,7 @@ Median Δ SSIMULACRA2 against `box` per view and pixel filter (positive is bette
 | `kaiser-w6-ar` | 248 | 0.6276 | 1.344 | 1.113 | 0.7028 | 0.084 | 0.1615 | 1.003 | 0 |
 
 - **Kaiser at width 3 wins on most textures.** Its median is positive in all 8 cells and it wins on 131 to 169 of 248 textures, but a tail of losses pulls the mean down, so the interval reaches 0 or below in views 2 and 3 (box pixel filter) and views 1 to 3 (Gaussian). With anti-ringing (`kaiser-ar`) every interval lies above 0.
-- **Width 6 sharpens the wins and the losses.** `kaiser-w6` has positive medians in 5 of 8 cells, but its means are negative in all 8 and its intervals reach well below 0. `kaiser-w6-ar` passes all four views under the box pixel filter, and three of its four Gaussian intervals reach 0 or below.
+- **Width 6 sharpens the wins and the losses.** `kaiser-w6` (anti-ringing off) has positive medians in 5 of 8 cells, but its means are negative in all 8 and its intervals reach well below 0. `kaiser-w6-ar` has a positive mean against box in 7 of 8 cells (the exception is Gaussian view 3). It passes all four views under the box pixel filter, and three of its four Gaussian intervals reach 0 or below.
 - **Tent and Mitchell (with or without anti-ringing) depend on the pixel filter.** Under the box pixel filter their medians are negative in every view. Under the Gaussian their intervals lie above 0 in views 0, 1 and 3 (tent's view 1 median is 0) and below 0 in view 2, the 4:1 anisotropic one. Read the two pixel filters together.
 - **The edge settings change only views 2 and 3.** `kaiser-clamp` and `kaiser-auto` are identical to `kaiser` in views 0 and 1, which never reach the edges of a 1024² texture.
 
@@ -332,21 +332,21 @@ Read each row against the reference edge that fits the class: clamp for `atlas` 
 
 ### C: overshoot, halo and shimmer
 
-The guard medians, each over the textures the configuration and its reference both scored (halo counts only textures with texels next to an edge, so its n is lower):
+The guard medians, each over the textures the configuration and its reference both scored. Halo counts only textures with texels next to an edge, so its n is lower and differs by level (208, 220, 222 and 223 at levels 1 to 4); the overshoot n is 248 at every level, `mitchell`'s reference values included:
 
-| configuration | n (L1) | halo L1 | halo L2 | halo L3 | halo L4 | overshoot L1 | overshoot L2 | overshoot L3 | overshoot L4 |
-|---|---|---|---|---|---|---|---|---|---|
-| `tent` | 208 | 0.001004 | 0.0001543 | 7.684e-05 | 5.835e-05 | 0 | 0 | 0 | 0 |
-| `mitchell` | - | 0.0007315 | 0.000111 | 7.315e-05 | 5.146e-05 | 0.001698 | 0.001816 | 0.0007629 | 0.0003662 |
-| `kaiser` | 208 | 0.0007347 | 0.0002691 | 0.0001294 | 0.0001177 | 0.005159 | 0.008514 | 0.01096 | 0.01086 |
-| `mitchell-ar` | 208 | 0.0002378 | 3.728e-05 | 1.471e-05 | 8.518e-06 | 0.001698 | 0.001816 | 0.0007629 | 0.0003662 |
-| `kaiser-ar` | 208 | 0.0002329 | 5.369e-05 | 2.405e-05 | 1.248e-05 | 0.005159 | 0.008514 | 0.01096 | 0.01086 |
-| `kaiser-clamp` | 208 | 0.0007342 | 0.0002404 | 0.0001174 | 9.714e-05 | 0.004999 | 0.008018 | 0.0108 | 0.01074 |
-| `kaiser-auto` | 208 | 0.0007342 | 0.0002404 | 0.0001175 | 9.802e-05 | 0.004999 | 0.008072 | 0.01096 | 0.01074 |
-| `kaiser-w6` | 208 | 0.001048 | 0.0004222 | 0.0002364 | 0.0001941 | 0.0105 | 0.01727 | 0.01837 | 0.01953 |
-| `kaiser-w6-ar` | 208 | 0.0002655 | 7.678e-05 | 3.689e-05 | 1.908e-05 | 0.0105 | 0.01727 | 0.01837 | 0.01953 |
+| configuration | halo L1 (n 208) | halo L2 (n 220) | halo L3 (n 222) | halo L4 (n 223) | overshoot L1 (n 248) | overshoot L2 (n 248) | overshoot L3 (n 248) | overshoot L4 (n 248) |
+|---|---|---|---|---|---|---|---|---|
+| `tent` | 0.001004 | 0.0001543 | 7.684e-05 | 5.835e-05 | 0 | 0 | 0 | 0 |
+| `mitchell` | 0.0007315 | 0.000111 | 7.315e-05 | 5.146e-05 | 0.001698 | 0.001816 | 0.0007629 | 0.0003662 |
+| `kaiser` | 0.0007347 | 0.0002691 | 0.0001294 | 0.0001177 | 0.005159 | 0.008514 | 0.01096 | 0.01086 |
+| `mitchell-ar` | 0.0002378 | 3.728e-05 | 1.471e-05 | 8.518e-06 | 0.001698 | 0.001816 | 0.0007629 | 0.0003662 |
+| `kaiser-ar` | 0.0002329 | 5.369e-05 | 2.405e-05 | 1.248e-05 | 0.005159 | 0.008514 | 0.01096 | 0.01086 |
+| `kaiser-clamp` | 0.0007342 | 0.0002404 | 0.0001174 | 9.714e-05 | 0.004999 | 0.008018 | 0.0108 | 0.01074 |
+| `kaiser-auto` | 0.0007342 | 0.0002404 | 0.0001175 | 9.802e-05 | 0.004999 | 0.008072 | 0.01096 | 0.01074 |
+| `kaiser-w6` | 0.001048 | 0.0004222 | 0.0002364 | 0.0001941 | 0.0105 | 0.01727 | 0.01837 | 0.01953 |
+| `kaiser-w6-ar` | 0.0002655 | 7.678e-05 | 3.689e-05 | 1.908e-05 | 0.0105 | 0.01727 | 0.01837 | 0.01953 |
 
-`mitchell`'s own row is the reference median of the others' comparisons (each over the jobs both scored, so n can differ by a few).
+`mitchell`'s own row is the reference median of the others' comparisons (each over the jobs both scored).
 
 | configuration | n | shimmer excess, view 0 | view 1 | view 2 | view 3 |
 |---|---|---|---|---|---|
@@ -362,8 +362,8 @@ The guard medians, each over the textures the configuration and its reference bo
 | `box` | 248 | -0.0004988 | -0.001017 | -0.001804 | -0.001416 |
 
 - **Halo:** anti-ringing cuts the halo energy of Mitchell and Kaiser to about a third at level 1 and further at levels 2 to 4, below `mitchell`'s, so `mitchell-ar`, `kaiser-ar` and `kaiser-w6-ar` pass the halo guard. Plain Kaiser and `tent` sit above `mitchell` (tent's taps reach past the area footprint the halo bounds come from, and halo includes the encoder's error, so no filter scores 0).
-- **Overshoot:** taken on the filter before the anti-ringing clamp, so each `-ar` row repeats its filter's value. Kaiser overshoots on more texels than Mitchell at every level, and width 6 on roughly twice as many as width 3, so every Kaiser row fails this guard; the `-ar` rows fail it by construction.
-- **Shimmer:** every median is negative, box's included, so every mip chain changes less between sub-pixel frames than the supersampled reference does: they are all softer than it. Every Kaiser setting changes more than box (a higher shimmer excess, closer to the reference) in views 1 to 3, and both width-6 settings in all four views; `tent` and `mitchell` change less than box in every view. Anti-ringing changes it little. The guard counts any rise above box's as a fail, so it may penalise retained detail as well as aliasing; it is the guard `kaiser-ar` fails on the rendered output.
+- **Overshoot:** taken on the filter before the anti-ringing clamp, so each `-ar` row repeats its filter's value. Kaiser overshoots on more texels than Mitchell at every level, and width 6 on roughly twice as many as width 3, so every Kaiser row fails this guard. Each `-ar` row inherits its base filter's overshoot: `mitchell-ar` passes at all four levels, `kaiser-ar` and `kaiser-w6-ar` fail by construction.
+- **Shimmer:** every median is negative, box's included, so the typical mip chain changes less between sub-pixel frames than the supersampled reference does. That is not true of every texture: in view 0, 15 of the 248 plain-`kaiser` textures have a positive excess. Every Kaiser setting changes more than box (a higher shimmer excess, closer to the reference) in views 1 to 3, and both width-6 settings in all four views; `tent` and `mitchell` change less than box in every view. Anti-ringing changes it little. The guard counts any rise above box's as a fail, so it may penalise retained detail as well as aliasing; it is the guard `kaiser-ar` fails on the rendered output.
 
 ### What anti-ringing and width 6 cost in the render test
 
@@ -396,7 +396,7 @@ The same summary tool, run with each base configuration as the reference, pairs 
 | `kaiser-w6-ar` | `kaiser-w6` | Gaussian | 2 | 248 | 1.704 | 1.131 to 2.277 | 0.02 | 139 | 68 | 41 |
 | `kaiser-w6-ar` | `kaiser-w6` | Gaussian | 3 | 248 | 1.708 | 1.259 to 2.157 | 0.1996 | 170 | 39 | 39 |
 
-Anti-ringing leaves most textures nearly unchanged (medians near 0) but moves the means. On Kaiser at width 3 it costs in view 0 (mean -0.5871 under the box pixel filter, -1.036 under the Gaussian) and gains in views 2 and 3, where both intervals lie above 0. On Mitchell it costs in views 0 and 1 and in Gaussian view 3, and gains a little in view 2. At width 6 its mean is positive in every view, with the interval above 0 in views 1 to 3: it removes the large losses width 6 has on its own.
+The medians sit near 0, but that does not mean most textures are unchanged: for `kaiser-ar` against `kaiser` under the Gaussian in view 0, the median is 0 with 118 wins, 93 losses and 37 ties of 248. The wins and losses are balanced, and the means move. On Kaiser at width 3 it costs in view 0 (mean -0.5871 under the box pixel filter, -1.036 under the Gaussian) and gains in views 2 and 3, where both intervals lie above 0. On Mitchell it costs in views 0 and 1 and in Gaussian view 3, and gains a little in view 2. At width 6 its mean is positive in every view, with the interval above 0 in views 1 to 3: it removes the large losses width 6 has on its own.
 
 | configuration | against | pixel filter | view | n | mean change | 95 % interval | median change | wins | losses | ties |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -417,7 +417,7 @@ Anti-ringing leaves most textures nearly unchanged (medians near 0) but moves th
 | `kaiser-w6-ar` | `kaiser-ar` | Gaussian | 2 | 248 | 0.08572 | -0.008586 to 0.18 | 0.1087 | 141 | 83 | 24 |
 | `kaiser-w6-ar` | `kaiser-ar` | Gaussian | 3 | 248 | -0.625 | -0.7382 to -0.5118 | -0.3639 | 36 | 191 | 21 |
 
-Width 6 against width 3: without anti-ringing it loses on average in every view, every interval below 0. With anti-ringing on both sides it gains under the box pixel filter in views 0 to 2 and loses in box view 3 and in Gaussian views 0, 1 and 3.
+Width 6 against width 3: without anti-ringing it loses on average in every view, every interval below 0. With anti-ringing on both sides (`kaiser-w6-ar` against `kaiser-ar`), counted over the 8 view and pixel filter combinations, 3 intervals lie above 0 (box views 0 to 2), 4 below (box view 3, Gaussian views 0, 1 and 3) and 1 crosses 0 (Gaussian view 2).
 
 ### Verdicts on colour
 
@@ -432,6 +432,10 @@ Width 6 against width 3: without anti-ringing it loses on average in every view,
 | `kaiser-auto` | fail | pass | fail | no |
 | `kaiser-w6` | fail | pass | fail | no |
 | `kaiser-w6-ar` | fail | pass | fail | no |
+
+The verdicts stand as the rule fixed them. Two flaws in the guards showed in the results, and phase 2 changes both:
+- **Overshoot is measured before the clamp.** Each `-ar` configuration inherits its base filter's overshoot, so `mitchell-ar` passes and the Kaiser `-ar` rows fail whatever the clamp does. Phase 2 measures overshoot on the final output.
+- **A negative shimmer median does not mean every chain is softer.** Every median is negative, box's included, and "at most box's" then penalises kept detail, while some textures do flicker beyond the reference (count in the shimmer notes above). Phase 2 counts only positive shimmer excess (flicker beyond the reference).
 
 The comparisons that did not pass, by the level or view numbers that failed (`-`: all passed; `mitchell` has no halo or overshoot comparison):
 
@@ -556,20 +560,21 @@ Tent ranking lowers the mean mask IoU and raises the mean per-tile error in ever
 
 ## Does the 2.0 seam cut fit?
 
-`mips.edge = auto` wraps an axis when its seam ratio (the step across the opposite edges over the steps just inside them) is at most 2.0, else clamps; an infinite ratio (a step across the seam between two flat insides) clamps. The table counts each colour texture's two axes once. `landscape_diffuse` always wraps, so its axes are shown apart: auto never reads them.
+`mips.edge = auto` wraps an axis when its seam ratio (the step across the opposite edges over the steps just inside them) is at most 2.0, else clamps; an infinite ratio (a step across the seam between two flat insides) clamps. The table counts each colour texture's two axes once. `landscape_diffuse` always wraps, so auto never reads its axes and they are left out of this table:
 
 | class | axes | finite | finite at most 2.0 (wrap) | finite above 2.0 (clamp) | `inf` (clamp) | missing | p25 | median | p75 | p90 |
 |---|---|---|---|---|---|---|---|---|---|---|
 | tiling | 4 | 4 | 2 | 2 | 0 | 0 | 1.302 | 1.931 | 18.32 | 47.46 |
 | atlas | 220 | 212 | 111 | 101 | 8 | 0 | 0 | 1.891 | 8.723 | 60.53 |
 | other | 200 | 194 | 74 | 120 | 6 | 0 | 1.09 | 3.234 | 16.66 | 42.51 |
-| tiling (forced wrap, `landscape_diffuse`) | 80 | 80 | 71 | 9 | 0 | 0 | 1.066 | 1.116 | 1.261 | 2.47 |
 
-- **Tiling textures fit the cut.** On the `landscape_diffuse` axes, which really tile, the median ratio is 1.116 and 71 of 80 axes are at most 2.0. Only 4 tiling axes are not `landscape_diffuse`, too few to say more.
+For description only, the 80 `landscape_diffuse` axes (all wrap): 71 at most 2.0, 9 above, 0 `inf`, median 1.116.
+
+- **Tiling textures: the cut is not tested.** The 4 tiling axes auto reads (2 wrap, 2 clamp) are too few to say anything. The 80 `landscape_diffuse` axes, which really tile, have a median ratio of 1.116 and 71 of 80 at most 2.0, which is consistent with the cut, but auto never decides those axes.
 - **Atlases split almost in half.** 111 of 212 finite atlas axes are at most 2.0 and would wrap; the median is 1.891, right at the cut. A ratio of 0 (identical edge columns, such as a flat padding colour) counts as wrap. Whether the atlas axes that wrap would look better clamped is not measured here; in the border band (A, above) `kaiser-auto` stays close to `kaiser-clamp` on atlases.
 - **`inf` is rare:** 8 atlas and 6 `other` axes; auto clamps them.
 
-The cut was picked without data and is marked `shortcut:` in the code. These numbers suggest it suits tiling textures; whether a lower cut would serve atlases better is untested.
+The cut was picked without data and is marked `shortcut:` in the code. Whether it suits the tiling textures auto decides is not shown by 4 axes, and whether a lower cut would serve atlases better is untested.
 
 ## What the numbers say
 
@@ -577,11 +582,11 @@ No default changed. These are data for the owner's call on the mip defaults.
 
 ### C1, a sharper colour default (with C4 and C5)
 
-- Only `kaiser-ar` passes the render test (B) and A. It fails the guards on overshoot, which the clamp cannot change because that guard is measured before it, and on shimmer in views 1 to 3, which is measured on the output.
+- Only `kaiser-ar` passes the render test (B) and A. It fails the guards on overshoot, which the clamp cannot change because that guard is measured before it (`mitchell-ar` passes it, Kaiser's `-ar` rows inherit Kaiser's), and on shimmer in views 1 to 3, which is measured on the output.
 - Plain `kaiser` wins on 131 to 169 of 248 textures per view and pixel filter, but loses enough on the rest that five of its eight intervals reach 0 or below, and its halo, overshoot and shimmer guards fail.
-- Width 6 alone loses to width 3 in every view. With anti-ringing on both sides it gains in three views and loses in four, and it has roughly twice the overshoot share.
+- Width 6 alone loses to width 3 in every view. With anti-ringing on both sides the result is split (counts in the paired table above), and width 6 has roughly twice the overshoot share.
 - `tent` and `mitchell` score below box in the render test under the box pixel filter, and change less than box between frames.
-- C5 removes about two thirds of the halo energy. Against plain Kaiser it costs render score in view 0 and gains in views 2 and 3; against Mitchell it mostly costs. C4 (`auto`) helps atlas borders in A; the render test cannot see it.
+- C5 removes about two thirds of the halo energy. Against plain Kaiser it costs render score in view 0 and gains in views 2 and 3; against Mitchell it mostly costs. C4 (`auto`) helps atlas borders in A; the render test sees it only in views 2 and 3 (108 and 126 of 248 textures change against plain Kaiser, box pixel filter), not at all in views 0 and 1.
 
 ### C3, tent for weighted colour
 
