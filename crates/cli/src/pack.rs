@@ -4,9 +4,9 @@ use crate::cancel::on_interrupt;
 use engine::api::{CancelToken, EngineError};
 use std::fmt::Write as _;
 use std::io::IsTerminal;
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use vfs::pack::{default_name, pack, PackError, PackOptions, DEFAULT_MAX_SIZE};
 
 macro_rules! out {
@@ -22,6 +22,29 @@ const CANCELLING_NOTE: &str =
 
 /// How often the file count is printed to a terminal.
 const PROGRESS_EVERY: Duration = Duration::from_secs(2);
+
+/// The latest count Pack reported, read by the timer thread.
+#[derive(Default)]
+struct Counts {
+    done: AtomicUsize,
+    total: AtomicUsize,
+}
+
+/// Calls `emit("packing <done>/<total>")` every `every` until `stop`'s sender is dropped.
+fn report_every(
+    stop: &mpsc::Receiver<()>,
+    every: Duration,
+    counts: &Counts,
+    mut emit: impl FnMut(String),
+) {
+    while let Err(mpsc::RecvTimeoutError::Timeout) = stop.recv_timeout(every) {
+        emit(format!(
+            "packing {}/{}",
+            counts.done.load(Ordering::Relaxed),
+            counts.total.load(Ordering::Relaxed)
+        ));
+    }
+}
 
 /// Installs this command's Ctrl-C handler, with `cancel.rs`'s rules: the handler does no I/O, the first Ctrl-C sets
 /// the flag and wakes the thread that prints the note, a second one exits 3 at once.
@@ -83,7 +106,7 @@ pub fn run(a: PackArgs) -> Result<i32, EngineError> {
     let cancel = CancelToken::default();
     if let Err(e) = install_ctrlc(cancel.clone()) {
         err!(
-            "warning: could not install the Ctrl-C handler ({e}); Ctrl-C will end sdc immediately"
+            "sdc: warning: could not install the Ctrl-C handler ({e}); Ctrl-C will end sdc immediately"
         );
     }
     let opts = PackOptions {
@@ -95,12 +118,21 @@ pub fn run(a: PackArgs) -> Result<i32, EngineError> {
         loader_plugin: a.loader_plugin,
     };
     let tty = std::io::stderr().is_terminal();
-    let mut last = Instant::now();
-    let result = pack(&opts, &|| cancel.is_cancelled(), &mut |p| {
-        if tty && last.elapsed() >= PROGRESS_EVERY {
-            last = Instant::now();
-            err!("packing {}/{}", p.files_done, p.files_total);
+    let counts = Counts::default();
+    let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    // The count is printed by a timer, not by Pack's per-file callback: Pack reports a file only after its whole
+    // batch is compressed, so a callback-driven line can stay silent for the slow part.
+    let result = std::thread::scope(|s| {
+        if tty {
+            let counts = &counts;
+            s.spawn(move || report_every(&stop_rx, PROGRESS_EVERY, counts, |l| err!("{l}")));
         }
+        let r = pack(&opts, &|| cancel.is_cancelled(), &mut |p| {
+            counts.done.store(p.files_done, Ordering::Relaxed);
+            counts.total.store(p.files_total, Ordering::Relaxed);
+        });
+        drop(stop_tx);
+        r
     });
     let rep = match result {
         Ok(r) => r,
@@ -161,5 +193,33 @@ mod tests {
         assert!(text.contains("X1 - Textures.bsa"), "{text}");
         assert!(text.contains("X - Textures.bsa"), "{text}");
         assert!(text.contains("Already written"), "{text}");
+    }
+
+    /// A tick prints the latest count with no file completing in between, and the loop ends when Pack returns.
+    #[test]
+    fn progress_ticks_without_a_completed_file_and_stops_with_pack() {
+        let counts = Counts::default();
+        counts.done.store(0, Ordering::Relaxed);
+        counts.total.store(7, Ordering::Relaxed);
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
+        let (line_tx, line_rx) = mpsc::channel::<String>();
+        std::thread::scope(|s| {
+            let counts = &counts;
+            let t = s.spawn(move || {
+                report_every(&stop_rx, Duration::from_millis(5), counts, |l| {
+                    let _ = line_tx.send(l);
+                })
+            });
+            let wait = Duration::from_secs(10);
+            assert_eq!(line_rx.recv_timeout(wait).unwrap(), "packing 0/7");
+            counts.done.store(3, Ordering::Relaxed);
+            // a tick after the update shows the new count; earlier queued ticks may still say 0
+            let mut seen = line_rx.recv_timeout(wait).unwrap();
+            while seen != "packing 3/7" {
+                seen = line_rx.recv_timeout(wait).unwrap();
+            }
+            drop(stop_tx);
+            t.join().unwrap();
+        });
     }
 }

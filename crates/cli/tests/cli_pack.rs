@@ -133,10 +133,12 @@ fn max_size_flag_and_layout() {
     let (code, out, err) = fx.run("X", &["--max-size", CAP3]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(fx.names(), [T0, "X.bsa", "X1 - Textures.bsa", "X1.esp"]);
-    assert!(
-        out.lines().any(|l| l.contains("X1.esp")),
-        "plugin line: {out}"
-    );
+    // 4 files of 100 KiB noise: 414 720 bytes = 0.4 MiB (bytes printed instead would not match)
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], "X - Textures.bsa  0.4 MiB  4 files", "{out}");
+    assert_eq!(lines[1], "X.bsa  0.4 MiB  4 files", "{out}");
+    assert_eq!(lines[2], "X1 - Textures.bsa  0.4 MiB  4 files", "{out}");
+    assert!(lines.contains(&"wrote X1.esp"), "plugin line: {out}");
 
     let again = Fx::new("Mod");
     again.twelve();
@@ -191,13 +193,74 @@ fn loose_files_all_listed() {
         .iter()
         .take_while(|l| l.starts_with("  "))
         .collect();
-    assert_eq!(listed.len(), 25, "{out}");
-    assert!(listed[0].contains(r"meshes\m00.nif"), "{}", listed[0]);
+    let want: std::collections::BTreeSet<String> = (0..25)
+        .map(|i| format!("  meshes\\m{i:02}.nif (not a .dds under textures\\)"))
+        .collect();
+    let got: std::collections::BTreeSet<String> = listed.iter().map(|l| l.to_string()).collect();
+    assert_eq!(got, want, "{out}");
+}
+
+#[test]
+fn rerun_with_fewer_outputs_prints_removed() {
+    let fx = Fx::new("Mod");
+    fx.twelve();
+    let (code, _, err) = fx.run("X", &["--max-size", CAP3]);
+    assert_eq!(code, 0, "{err}");
+    for i in 4..12 {
+        std::fs::remove_file(fx.input.join(format!(r"textures\l\{i:02}.dds"))).unwrap();
+    }
+    let (code, out, err) = fx.run("X", &["--max-size", CAP3]);
+    assert_eq!(code, 0, "{err}");
+    for gone in ["X.bsa", "X1 - Textures.bsa", "X1.esp"] {
+        assert!(out.lines().any(|l| l == format!("removed {gone}")), "{out}");
+    }
+    assert_eq!(fx.names(), [T0]);
+}
+
+/// Two owned archives (`X - Textures.bsa`, `X.bsa`), then both inputs change so a repack replaces both; the second is
+/// held open by this process. Pack installs the first, then stops on the second: exit 1, and stderr names both.
+#[cfg(windows)]
+fn publish_stopped_by_a_held_file(share: u32, what: &str) {
+    use std::os::windows::fs::OpenOptionsExt;
+    let fx = Fx::new("Mod");
+    for i in 0..8 {
+        fx.add(&format!(r"textures\l\{i:02}.dds"), &noise(102_400, i));
+    }
+    let (code, _, err) = fx.run("X", &["--max-size", CAP3]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(fx.names(), [T0, "X.bsa"]);
+    let before = std::fs::read(fx.out.join(T0)).unwrap();
+    fx.add(r"textures\l\00.dds", &noise(102_400, 100));
+    fx.add(r"textures\l\07.dds", &noise(102_400, 107));
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(share)
+        .open(fx.out.join("X.bsa"))
+        .unwrap();
+    let (code, _, err) = fx.run("X", &["--max-size", CAP3]);
+    drop(held);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("X.bsa"), "{err}");
+    assert!(err.contains(what), "{err}");
     assert!(
-        listed[0].ends_with("(not a .dds under textures\\)"),
-        "{}",
-        listed[0]
+        err.contains("Already written: [\"X - Textures.bsa\"]"),
+        "{err}"
     );
+    assert_ne!(std::fs::read(fx.out.join(T0)).unwrap(), before);
+}
+
+/// Read sharing only: preflight reads the file, moving it aside is refused, and Pack stops on an I/O error.
+#[cfg(windows)]
+#[test]
+fn held_without_delete_sharing_is_exit_1_publish_failed() {
+    publish_stopped_by_a_held_file(1, "Pack again to finish");
+}
+
+/// Read and delete sharing: the move succeeds, then Pack's exclusive open finds the handle and stops on the file.
+#[cfg(windows)]
+#[test]
+fn held_with_delete_sharing_is_exit_1_publish_stopped() {
+    publish_stopped_by_a_held_file(1 | 4, "changed while Pack was publishing");
 }
 
 #[test]

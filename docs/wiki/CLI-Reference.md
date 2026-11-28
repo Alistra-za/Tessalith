@@ -485,27 +485,27 @@ Exit codes: 0 every image written; 1 an input wrote nothing (no mask, a mask of 
 sdc pack <FOLDER> --out <dir> [--name <name>] [--max-size <size>] [--keep-main-bsa-free] [--loader-plugin]
 ```
 
-Packs the `.dds` files under `textures\` of a folder (normally your export folder) into Skyrim SE BSA archives, so a mod uploads as a few files instead of thousands. Everything else stays loose: files outside `textures\`, files that are not `.dds`, and any texture Pack can't store (a name that isn't plain ASCII, a path over 255 bytes, a file over 512 MiB). `sdc pack` lists every one of them with its reason, and your folder is never changed.
+Packs the `.dds` files under `textures\` of a folder (normally your export folder) into Skyrim SE BSA archives, so a mod uploads as a few files instead of thousands. Everything else stays loose: files outside `textures\`, files that are not `.dds`, and any texture Pack can't store (a name that isn't plain ASCII, a path over 255 bytes, a file over 512 MiB). `sdc pack` lists each of them with its reason <!-- D:IK6 -->, and it never changes a loose source file. Archives and Pack's `_sdc` folder go to `--out`; if that is the folder you pack, they land inside it.
 
 | Argument | Meaning |
 |---|---|
 | `<FOLDER>` | The folder to pack. |
 | `--out <dir>` | Where the archives go. Required. |
 | `--name <name>` | The base name of the archives. Default: the folder's name. |
-| `--max-size <size>` | The largest archive, in bytes or with `K`, `M` or `G` (a whole number: `1900M`, not `1.9G`). Default: 2115271393 (1.97 GiB), the size most tools use for Skyrim SE. |
+| `--max-size <size>` | The largest archive, in bytes or with `K`, `M` or `G` (a whole number: `1900M`, not `1.9G`). Default: 2115271393 (1.97 GiB). The limit counts the archive's own bytes. <!-- D:IK4 --> |
 | `--keep-main-bsa-free` | Never write `<Name>.bsa`, so you can keep it for meshes and scripts. |
 | `--loader-plugin` | Also write a blank `<Name>.esp` (a light plugin) that loads the archives. |
 
-Files go into the archives in the byte order of their lowercase path, and a new archive starts when the next file would push the current one past `--max-size`. The first archive is `<Name> - Textures.bsa`, then `<Name>.bsa`; more archives come in pairs, `<Name>1 - Textures.bsa` and `<Name>1.bsa` with `<Name>1.esp` to load them, then `<Name>2`, and so on. A small mod is one archive. The archives named after `<Name>` load only beside a plugin named `<Name>.esp`, `.esm` or `.esl`; if there is none in the folder or in `--out`, `sdc pack` warns you, and `--loader-plugin` writes one.
+Files go into the archives in the byte order of their lowercase path <!-- D:IK3 -->, and a new archive starts when the next file would push the current one past `--max-size`. <!-- D:IK4 --> The first archive is `<Name> - Textures.bsa`, then `<Name>.bsa`; more archives come in pairs, `<Name>1 - Textures.bsa` and `<Name>1.bsa` with `<Name>1.esp` to load them, then `<Name>2`, and so on. A small mod is one archive. The archives named after `<Name>` load only beside a plugin named `<Name>.esp`, `.esm` or `.esl`; if there is none in the folder or in `--out`, `sdc pack` warns you, and `--loader-plugin` writes one. <!-- D:IK2 -->
 
-Pack records what it wrote in `<out>\_sdc`. It replaces and removes only files that record lists and that still match it. If a file with one of its names is there and Pack didn't write it, or you changed it since, `sdc pack` stops with exit 2 and changes nothing: move or delete the file, then pack again. A pack run again on the same folder rewrites the archives and removes the ones an earlier, larger run left over. Because files fill the archives in path order, adding or changing one texture can change every archive after it. An `--out` inside the `textures` folder being packed is refused. Two runs into one `--out` at once are refused.
+Pack records what it wrote in `<out>\_sdc`. It replaces and removes only files that record lists and that still match it. If a file at one of the names it is about to write or remove is there and Pack didn't write it, or you changed it since, `sdc pack` stops with exit 2 before publishing anything: move or delete that file, then pack again. A `<Name>.esp` of your own is left alone unless `--loader-plugin` would write that name. <!-- D:IK5 --> A pack run again on the same folder rewrites the archives and removes the ones an earlier, larger run left over. Because files fill the archives in path order, adding or changing one texture can change every archive after it. An `--out` inside the `textures` folder being packed is refused. Two runs into one `--out` at once are refused.
 
 ```powershell
 sdc pack export\MyMod --out release --max-size 1900M
 sdc pack export\MyMod --out release --keep-main-bsa-free --loader-plugin
 ```
 
-Exit codes: 0 written; 1 cancelled with nothing written, or stopped part way because a file at an output name changed while publishing (the message lists what was already written; pack again to finish); 2 a usage error or a refusal before anything was written (nothing to pack, a size over the limit, a file Pack didn't write); 3 an I/O error, and a second Ctrl+C.
+Exit codes: 0 written; 1 cancelled (no archive or plugin was published), or publishing stopped part way, either because a file at an output name changed or was in use, or because an I/O error hit after the first output was written (the message lists what was already written; pack again to finish); 2 a usage error or a refusal before any output was published (nothing to pack, a size over the limit, a file Pack didn't write, another Pack running); 3 a read, write or compress error before publishing started, and a second Ctrl+C. Any run may leave `<out>\_sdc\pack.lock` behind; it is Pack's own file.
 
 ## Cubemaps from the command line
 

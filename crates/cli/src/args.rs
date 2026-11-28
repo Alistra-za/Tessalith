@@ -60,6 +60,25 @@ pub enum Command {
 }
 
 #[derive(Args)]
+pub struct DilateArgs {
+    /// Image files, folders (the images directly in them) or globs on disk (`*` and `?` match within one name).
+    #[arg(required = true)]
+    pub patterns: Vec<String>,
+    /// Take the images below a folder too.
+    #[arg(long)]
+    pub recursive: bool,
+    /// The mask for every input (default: `<base>_matid.*` or `<base>_uvmask.png` beside each input).
+    #[arg(long)]
+    pub mask: Option<PathBuf>,
+    /// Where the images go (default: a `dilated` folder beside each input).
+    #[arg(long)]
+    pub out: Option<PathBuf>,
+    /// Replace an existing image (never an input of this run or the --mask file).
+    #[arg(long)]
+    pub overwrite: bool,
+}
+
+#[derive(Args)]
 pub struct PackArgs {
     /// The folder to pack (normally Tessalith's export folder).
     pub folder: PathBuf,
@@ -78,25 +97,6 @@ pub struct PackArgs {
     /// Also write a blank <Name>.esp that loads the archives.
     #[arg(long)]
     pub loader_plugin: bool,
-}
-
-#[derive(Args)]
-pub struct DilateArgs {
-    /// Image files, folders (the images directly in them) or globs on disk (`*` and `?` match within one name).
-    #[arg(required = true)]
-    pub patterns: Vec<String>,
-    /// Take the images below a folder too.
-    #[arg(long)]
-    pub recursive: bool,
-    /// The mask for every input (default: `<base>_matid.*` or `<base>_uvmask.png` beside each input).
-    #[arg(long)]
-    pub mask: Option<PathBuf>,
-    /// Where the images go (default: a `dilated` folder beside each input).
-    #[arg(long)]
-    pub out: Option<PathBuf>,
-    /// Replace an existing image (never an input of this run or the --mask file).
-    #[arg(long)]
-    pub overwrite: bool,
 }
 
 #[derive(Args)]
