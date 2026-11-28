@@ -1,0 +1,21 @@
+[package]
+name = "lz4f"
+version.workspace = true
+edition.workspace = true
+license.workspace = true # Tessalith's own files; vendor/liblz4 keeps its BSD-2-Clause licence (THIRD_PARTY_NOTICES.md)
+publish.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[dependencies]
+thiserror.workspace = true
+
+[build-dependencies]
+cc.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true
+hex.workspace = true
+
+[lints]
+workspace = true
