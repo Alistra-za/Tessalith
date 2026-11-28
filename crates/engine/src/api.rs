@@ -4872,8 +4872,14 @@ mod tests {
         assert_eq!(job_bytes(&j), at3);
         // Nor anti-ringing or the ranked coverage fit: a cube builds its mips in direction space.
         j.profile.mips.anti_ringing = true;
-        j.profile.mips.coverage_rank = CoverageRank::Tent;
         assert_eq!(job_bytes(&j), at3);
+        // Coverage preservation applies here, so only the cube gate keeps the rank term out.
+        j.profile.alpha.policy = AlphaPolicy::Cutout;
+        assert!(j.profile.coverage_enabled());
+        j.profile.mips.coverage_rank = CoverageRank::Box;
+        let box_rank = job_bytes(&j);
+        j.profile.mips.coverage_rank = CoverageRank::Tent;
+        assert_eq!(job_bytes(&j), box_rank);
     }
 
     #[test]
