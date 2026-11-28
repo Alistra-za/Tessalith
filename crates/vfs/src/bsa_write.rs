@@ -322,8 +322,8 @@ mod tests {
     }
 
     #[test]
-    fn write_archive_uses_the_reader_limit() {
-        // The public entry point passes MAX_FILES (what `Bsa::open` accepts).
+    fn a_small_write_through_the_public_entry_succeeds() {
+        // `write_archive` writes a two-file tally and reports its length; the limit itself is tested above.
         let t = tally_of(2);
         let mut out = Vec::new();
         let n = write_archive(&mut out, &t, |_, w: &mut Vec<u8>| w.write_all(&[0])).unwrap();

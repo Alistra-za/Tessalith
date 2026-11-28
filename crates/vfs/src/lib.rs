@@ -3,6 +3,7 @@ pub mod bsa;
 pub mod bsa_hash;
 pub mod bsa_write;
 pub mod loose;
+pub mod pack;
 
 #[derive(Debug, thiserror::Error)]
 pub enum VfsError {

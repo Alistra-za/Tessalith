@@ -1,0 +1,1501 @@
+//! Pack (Note IK): layouts, the record, publishing and its failure cases. Fixtures are generated payloads under a temp
+//! `Mod\textures\...` (bytes, not real DDS; Pack never parses them).
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use vfs::bsa::Bsa;
+use vfs::bsa_write::NameError;
+use vfs::pack::{
+    check_pack_name, default_name, pack, pack_with_hooks, parse_size, slot, ArchiveSummary, Fault,
+    Loose, LooseReason, PackError, PackOptions, PackReport, Step, TestHooks, BLANK_PLUGIN,
+    DEFAULT_MAX_SIZE,
+};
+
+/// 100 KiB noise files: 12 fit 1 242 112 bytes, 6 fit 621 568, 4 fit 414 720 (72 + n x 102 464 bytes each).
+const CAP1: u64 = 1_242_112;
+const CAP2: u64 = 621_568;
+const CAP3: u64 = 414_720;
+const T0: &str = "X - Textures.bsa";
+
+fn noise(len: usize, seed: u64) -> Vec<u8> {
+    let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut v = Vec::with_capacity(len + 8);
+    while v.len() < len {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        v.extend_from_slice(&s.to_le_bytes());
+    }
+    v.truncate(len);
+    v
+}
+
+fn sha(b: &[u8]) -> String {
+    hex::encode(Sha256::digest(b))
+}
+
+struct Fx {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    input: PathBuf,
+    dest: PathBuf,
+}
+
+impl Fx {
+    fn new() -> Fx {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let input = root.join("Mod");
+        std::fs::create_dir_all(&input).unwrap();
+        Fx {
+            input,
+            dest: root.join("out"),
+            root,
+            _dir: dir,
+        }
+    }
+
+    fn add(&self, rel: &str, bytes: &[u8]) {
+        let p = self.input.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    }
+
+    fn twelve(&self) {
+        for i in 0..12 {
+            self.add(&format!(r"textures\l\{i:02}.dds"), &noise(102_400, i));
+        }
+    }
+
+    /// Layout 3 to layout 1: eight inputs gone and `00` changed, so slot 0 changes and the rest goes stale.
+    fn shrink(&self) {
+        for i in 4..12 {
+            std::fs::remove_file(self.input.join(format!(r"textures\l\{i:02}.dds"))).unwrap();
+        }
+        self.add(r"textures\l\00.dds", &noise(102_400, 100));
+    }
+
+    fn opts(&self, max_size: u64) -> PackOptions {
+        opts_for(&self.input, &self.dest, max_size)
+    }
+
+    fn sdc(&self) -> PathBuf {
+        self.dest.join("_sdc")
+    }
+
+    fn record_path(&self) -> PathBuf {
+        self.sdc().join("pack-x.json")
+    }
+
+    fn record(&self) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(self.record_path()).unwrap()).unwrap()
+    }
+
+    fn read(&self, name: &str) -> Vec<u8> {
+        std::fs::read(self.dest.join(name)).unwrap()
+    }
+}
+
+fn opts_for(input: &Path, dest: &Path, max_size: u64) -> PackOptions {
+    PackOptions {
+        input: input.to_path_buf(),
+        name: "X".into(),
+        dest: dest.to_path_buf(),
+        max_size,
+        keep_main_free: false,
+        loader_plugin: false,
+    }
+}
+
+fn run(o: &PackOptions) -> Result<PackReport, PackError> {
+    pack(o, &|| false, &mut |_| {})
+}
+
+fn hooked(o: &PackOptions, fault: Fault) -> Result<PackReport, PackError> {
+    pack_with_hooks(
+        o,
+        &|| false,
+        &mut |_| {},
+        TestHooks {
+            fault,
+            max_entry: None,
+            max_files: None,
+        },
+    )
+}
+
+/// Every file under `dir` apart from `_sdc\`, by relative path, with its bytes.
+fn listing(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    if !dir.exists() {
+        return out;
+    }
+    for e in walkdir::WalkDir::new(dir)
+        .into_iter()
+        .filter_entry(|e| !(e.depth() == 1 && e.file_name() == "_sdc"))
+    {
+        let e = e.unwrap();
+        if e.file_type().is_file() {
+            let rel = e.path().strip_prefix(dir).unwrap().display().to_string();
+            out.insert(rel, std::fs::read(e.path()).unwrap());
+        }
+    }
+    out
+}
+
+/// File names at the top of `dir` (spelling as stored), sorted, without `_sdc`.
+fn root_names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n != "_sdc")
+        .collect();
+    v.sort();
+    v
+}
+
+fn names(list: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> = list.iter().map(|s| s.to_string()).collect();
+    v.sort();
+    v
+}
+
+fn files_in(dir: &Path) -> Vec<PathBuf> {
+    match std::fs::read_dir(dir) {
+        Ok(rd) => rd.map(|e| e.unwrap().path()).collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn temps(dest: &Path) -> Vec<PathBuf> {
+    files_in(&dest.join("_sdc").join("tmp"))
+}
+
+fn displaced(dest: &Path) -> Vec<PathBuf> {
+    files_in(&dest.join("_sdc").join("displaced"))
+}
+
+/// An archive's files by stored name (`/`-separated, as `Bsa` lists them) with their decoded bytes.
+fn contents(path: &Path) -> BTreeMap<String, Vec<u8>> {
+    let bsa = Bsa::open(path).unwrap();
+    bsa.entries
+        .iter()
+        .map(|e| (e.norm.clone(), bsa.read(e).unwrap()))
+        .collect()
+}
+
+fn input_files(fx: &Fx) -> BTreeMap<String, Vec<u8>> {
+    listing(&fx.input)
+        .into_iter()
+        .map(|(k, v)| (k.replace('\\', "/").to_ascii_lowercase(), v))
+        .collect()
+}
+
+/// The record's files as (file, accepted count, pending_removal).
+fn record_files(v: &serde_json::Value) -> Vec<(String, usize, bool)> {
+    v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["file"].as_str().unwrap().to_string(),
+                f["accepted"].as_array().unwrap().len(),
+                f["pending_removal"].as_bool().unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn accepted(v: &serde_json::Value, file: &str) -> Vec<(String, u64)> {
+    v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["file"] == file)
+        .unwrap_or_else(|| panic!("{file} not in the record: {v}"))["accepted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            (
+                t["sha256"].as_str().unwrap().to_string(),
+                t["size"].as_u64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn blank_plugin_bytes() {
+    let want: [u8; 42] = [
+        b'T', b'E', b'S', b'4', 18, 0, 0, 0, 0x00, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 44, 0, 0, 0,
+        b'H', b'E', b'D', b'R', 12, 0, 0x9A, 0x99, 0xD9, 0x3F, 0, 0, 0, 0, 0x00, 0x08, 0, 0,
+    ];
+    assert_eq!(BLANK_PLUGIN, want);
+    assert_eq!(f32::from_le_bytes([0x9A, 0x99, 0xD9, 0x3F]), 1.7);
+    let facts = esp::parse("X.esp", &BLANK_PLUGIN);
+    assert_eq!(facts.flags, 0x200);
+    assert!(facts.masters.is_empty());
+    assert!(facts.records.is_empty());
+    assert!(facts.errors.is_empty(), "{:?}", facts.errors);
+}
+
+#[test]
+fn slots_default_and_keep_main_free() {
+    let s = |i, k| slot("Mod", i, k);
+    let o = |a: &str, p: Option<&str>| (a.to_string(), p.map(str::to_string));
+    assert_eq!(s(0, false), o("Mod - Textures.bsa", None));
+    assert_eq!(s(1, false), o("Mod.bsa", None));
+    assert_eq!(s(2, false), o("Mod1 - Textures.bsa", Some("Mod1.esp")));
+    assert_eq!(s(3, false), o("Mod1.bsa", Some("Mod1.esp")));
+    assert_eq!(s(4, false), o("Mod2 - Textures.bsa", Some("Mod2.esp")));
+    assert_eq!(s(5, false), o("Mod2.bsa", Some("Mod2.esp")));
+    assert_eq!(s(0, true), o("Mod - Textures.bsa", None));
+    assert_eq!(s(1, true), o("Mod1 - Textures.bsa", Some("Mod1.esp")));
+    assert_eq!(s(2, true), o("Mod1.bsa", Some("Mod1.esp")));
+    assert_eq!(s(3, true), o("Mod2 - Textures.bsa", Some("Mod2.esp")));
+    assert_eq!(s(4, true), o("Mod2.bsa", Some("Mod2.esp")));
+    assert_eq!(s(5, true), o("Mod3 - Textures.bsa", Some("Mod3.esp")));
+}
+
+#[test]
+fn default_name_is_the_input_folder_name() {
+    assert_eq!(default_name(Path::new(r"C:\Mods\My Mod")), "My Mod");
+    assert_eq!(default_name(Path::new(r"C:\Mods\My Mod\")), "My Mod");
+    let fx = Fx::new();
+    assert_eq!(default_name(&fx.input.join(r"textures\..")), "Mod");
+}
+
+#[test]
+fn parse_size_cases() {
+    assert_eq!(parse_size("2115271393"), Ok(2_115_271_393));
+    assert_eq!(parse_size("1G"), Ok(1 << 30));
+    assert_eq!(parse_size("512m"), Ok(1 << 29));
+    assert_eq!(parse_size("4k"), Ok(4096));
+    assert_eq!(parse_size("2147483647"), Ok(2_147_483_647));
+    for bad in ["0", "3G", "abc", "", "2G", "1.5G", "-1", "G"] {
+        assert!(parse_size(bad).is_err(), "{bad:?} accepted");
+    }
+}
+
+#[test]
+fn pack_names_checked() {
+    assert_eq!(check_pack_name("MyMod"), Ok(()));
+    assert_eq!(check_pack_name("My Mod-2_x"), Ok(()));
+    assert_eq!(check_pack_name("COM0"), Ok(()));
+    for bad in [
+        "", "a/b", "a\\b", "NUL", "com1.x", "COM", "lpt", "x.", "x ", "\u{e9}", "a:b", "a?",
+        "a\tb", "Lpt9", "aux.esp",
+    ] {
+        assert!(check_pack_name(bad).is_err(), "{bad:?} accepted");
+    }
+}
+
+/// Packs `fx` with `o` into a fresh dest and checks names, caps and that every input file is in exactly one archive.
+fn check_layout(fx: &Fx, o: &PackOptions, want: &[&str], per_archive: &[usize]) {
+    let r = run(o).unwrap_or_else(|e| panic!("{want:?}: {e}"));
+    assert_eq!(root_names(&o.dest), names(want), "cap {}", o.max_size);
+    let sizes: Vec<usize> = r.archives.iter().map(|a| a.files).collect();
+    assert_eq!(sizes, per_archive, "cap {}", o.max_size);
+    let mut seen = BTreeMap::new();
+    for ArchiveSummary {
+        file_name, bytes, ..
+    } in &r.archives
+    {
+        let p = o.dest.join(file_name);
+        let len = std::fs::metadata(&p).unwrap().len();
+        assert_eq!(len, *bytes);
+        assert!(len <= o.max_size, "{file_name}: {len} > {}", o.max_size);
+        for (k, v) in contents(&p) {
+            assert!(seen.insert(k.clone(), v).is_none(), "{k} in two archives");
+        }
+    }
+    assert_eq!(seen, input_files(fx));
+    for p in want.iter().filter(|n| n.ends_with(".esp")) {
+        assert_eq!(std::fs::read(o.dest.join(p)).unwrap(), BLANK_PLUGIN, "{p}");
+    }
+}
+
+#[test]
+fn layout_1_2_3_and_switches() {
+    let fx = Fx::new();
+    fx.twelve();
+    let cases: [(bool, bool, [&[&str]; 3]); 3] = [
+        (
+            false,
+            false,
+            [
+                &[T0],
+                &[T0, "X.bsa"],
+                &[T0, "X.bsa", "X1 - Textures.bsa", "X1.esp"],
+            ],
+        ),
+        (
+            true,
+            false,
+            [
+                &[T0],
+                &[T0, "X1 - Textures.bsa", "X1.esp"],
+                &[T0, "X1 - Textures.bsa", "X1.bsa", "X1.esp"],
+            ],
+        ),
+        (
+            false,
+            true,
+            [
+                &[T0, "X.esp"],
+                &[T0, "X.bsa", "X.esp"],
+                &[T0, "X.bsa", "X1 - Textures.bsa", "X1.esp", "X.esp"],
+            ],
+        ),
+    ];
+    for (n, (kmf, loader, wants)) in cases.iter().enumerate() {
+        for (j, (cap, per)) in [(CAP1, &[12][..]), (CAP2, &[6, 6]), (CAP3, &[4, 4, 4])]
+            .iter()
+            .enumerate()
+        {
+            let mut o = fx.opts(*cap);
+            o.dest = fx.root.join(format!("out{n}{j}"));
+            o.keep_main_free = *kmf;
+            o.loader_plugin = *loader;
+            check_layout(&fx, &o, wants[j], per);
+        }
+    }
+}
+
+#[test]
+fn cap_counts_archive_bytes() {
+    let fx = Fx::new();
+    for i in 0..40 {
+        fx.add(&format!(r"textures\z\{i:02}.dds"), &vec![0u8; 1 << 20]);
+    }
+    let r = run(&fx.opts(4 << 20)).unwrap();
+    assert_eq!(
+        root_names(&fx.dest),
+        [T0],
+        "40 MiB loose fits 4 MiB of archive"
+    );
+    assert_eq!(r.archives[0].files, 40);
+    assert_eq!(r.packed_loose_bytes, 40 << 20);
+
+    // The last file in fill order opens a new folder, so the boundary includes its folder record and name.
+    let fx = Fx::new();
+    for i in 0..5 {
+        fx.add(&format!(r"textures\a\{i}.dds"), &noise(1000, i));
+    }
+    fx.add(r"textures\b\z.dds", &noise(1000, 9));
+    let big = run(&fx.opts(DEFAULT_MAX_SIZE)).unwrap();
+    let l = big.archives[0].bytes;
+    let mut o = fx.opts(l);
+    o.dest = fx.root.join("at");
+    run(&o).unwrap();
+    assert_eq!(root_names(&o.dest), [T0], "cap L");
+    o.max_size = l - 1;
+    o.dest = fx.root.join("below");
+    let r = run(&o).unwrap();
+    assert_eq!(root_names(&o.dest), names(&[T0, "X.bsa"]), "cap L - 1");
+    assert_eq!(r.archives[1].files, 1);
+    let second = contents(&o.dest.join("X.bsa"));
+    assert_eq!(
+        second.keys().collect::<Vec<_>>(),
+        ["textures/b/z.dds"],
+        "the second archive holds only the last file"
+    );
+}
+
+#[test]
+fn fill_order_is_backslash_name_order() {
+    let fx = Fx::new();
+    fx.add(r"textures\a\x.dds", &noise(1000, 1));
+    fx.add(r"textures\a0.dds", &noise(1000, 2));
+    run(&fx.opts(1500)).unwrap();
+    let first = contents(&fx.dest.join(T0));
+    let second = contents(&fx.dest.join("X.bsa"));
+    assert_eq!(first.keys().collect::<Vec<_>>(), ["textures/a0.dds"]);
+    assert_eq!(second.keys().collect::<Vec<_>>(), ["textures/a/x.dds"]);
+}
+
+#[test]
+fn files_past_one_batch_all_pack() {
+    // 130 files: three compress batches of at most 64.
+    let fx = Fx::new();
+    for i in 0..130u64 {
+        fx.add(&format!(r"textures\m\{i:03}.dds"), &noise(200, i));
+    }
+    let mut calls = 0;
+    let r = pack(&fx.opts(DEFAULT_MAX_SIZE), &|| false, &mut |_| calls += 1).unwrap();
+    assert_eq!(calls, 130);
+    assert_eq!(r.archives.len(), 1);
+    assert_eq!(contents(&fx.dest.join(T0)), input_files(&fx));
+}
+
+#[test]
+fn deterministic_across_runs() {
+    let fx = Fx::new();
+    fx.twelve();
+    let mut a = fx.opts(CAP3);
+    a.dest = fx.root.join("a");
+    let mut b = fx.opts(CAP3);
+    b.dest = fx.root.join("b");
+    run(&a).unwrap();
+    run(&b).unwrap();
+    assert_eq!(listing(&a.dest), listing(&b.dest));
+    assert_eq!(listing(&a.dest).len(), 4);
+    assert_eq!(
+        std::fs::read(a.dest.join(r"_sdc\pack-x.json")).unwrap(),
+        std::fs::read(b.dest.join(r"_sdc\pack-x.json")).unwrap()
+    );
+}
+
+#[test]
+fn rerun_replaces_own_files_and_removes_stale() {
+    let fx = Fx::new();
+    fx.twelve();
+    run(&fx.opts(CAP3)).unwrap();
+    let old = fx.read(T0);
+    fx.shrink();
+    let r = run(&fx.opts(CAP3)).unwrap();
+    assert_eq!(root_names(&fx.dest), [T0]);
+    let new = fx.read(T0);
+    assert_ne!(new, old);
+    assert_eq!(
+        names(&r.removed.iter().map(String::as_str).collect::<Vec<_>>()),
+        names(&["X.bsa", "X1 - Textures.bsa", "X1.esp"])
+    );
+    assert_eq!(contents(&fx.dest.join(T0)), input_files(&fx));
+    let rec = fx.record();
+    assert_eq!(record_files(&rec), [(T0.to_string(), 1, false)]);
+    assert_eq!(accepted(&rec, T0), [(sha(&new), new.len() as u64)]);
+    assert!(temps(&fx.dest).is_empty());
+}
+
+#[test]
+fn foreign_file_blocks_and_nothing_changes() {
+    let fx = Fx::new();
+    fx.twelve();
+    std::fs::create_dir_all(&fx.dest).unwrap();
+    std::fs::write(fx.dest.join(T0), b"made by hand").unwrap();
+    let before = listing(&fx.dest);
+    match run(&fx.opts(CAP3)) {
+        Err(PackError::Foreign(p)) => assert!(p.ends_with(T0), "{}", p.display()),
+        other => panic!("want Foreign, got {other:?}"),
+    }
+    assert_eq!(listing(&fx.dest), before);
+    assert!(temps(&fx.dest).is_empty());
+    assert!(!fx.record_path().exists());
+
+    // A recorded archive edited after the pack.
+    let fx = Fx::new();
+    fx.twelve();
+    run(&fx.opts(CAP3)).unwrap();
+    let mut edited = fx.read("X.bsa");
+    edited.push(0);
+    std::fs::write(fx.dest.join("X.bsa"), &edited).unwrap();
+    fx.shrink();
+    let before = listing(&fx.dest);
+    let rec = std::fs::read(fx.record_path()).unwrap();
+    match run(&fx.opts(CAP3)) {
+        Err(PackError::Foreign(p)) => assert!(p.ends_with("X.bsa"), "{}", p.display()),
+        other => panic!("want Foreign, got {other:?}"),
+    }
+    assert_eq!(listing(&fx.dest), before);
+    assert_eq!(std::fs::read(fx.record_path()).unwrap(), rec);
+    assert!(temps(&fx.dest).is_empty());
+}
+
+#[test]
+fn second_pack_into_same_dest_is_refused() {
+    let fx = Fx::new();
+    fx.twelve();
+    let other = |fx: &Fx| {
+        let mut o = fx.opts(CAP3);
+        o.name = "Y".into();
+        o
+    };
+
+    // Held while compressing (in its progress callback).
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let o = fx.opts(CAP3);
+    let first = std::thread::spawn(move || {
+        let mut once = Some((ready_tx, go_rx));
+        pack(&o, &|| false, &mut |_| {
+            if let Some((ready, go)) = once.take() {
+                ready.send(()).unwrap();
+                go.recv().unwrap();
+            }
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    });
+    ready_rx.recv().unwrap();
+    assert!(
+        matches!(run(&other(&fx)), Err(PackError::Busy(_))),
+        "second pack while the first compresses"
+    );
+    go_tx.send(()).unwrap();
+    first.join().unwrap().unwrap();
+
+    // Held while publishing (after the provisional record): the lock must still be held.
+    fx.shrink();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let o = fx.opts(CAP3);
+    let first = std::thread::spawn(move || {
+        let pause = move || {
+            ready_tx.send(()).unwrap();
+            go_rx.recv().unwrap();
+        };
+        hooked(&o, Fault::Pause(Step::A, Box::new(pause)))
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    });
+    ready_rx.recv().unwrap();
+    assert!(
+        matches!(run(&other(&fx)), Err(PackError::Busy(_))),
+        "second pack while the first publishes"
+    );
+    go_tx.send(()).unwrap();
+    first.join().unwrap().unwrap();
+    run(&other(&fx)).unwrap();
+    assert!(root_names(&fx.dest).contains(&"Y - Textures.bsa".to_string()));
+}
+
+#[test]
+fn invalid_record_is_refused_and_kept() {
+    let h = "a".repeat(64);
+    let rec = |version: &str, name: &str, files: &str| {
+        format!(r#"{{"version": {version}, "name": "{name}", "files": [{files}]}}"#)
+    };
+    let file = |f: &str, acc: &str| {
+        format!(r#"{{"file": "{f}", "accepted": [{acc}], "pending_removal": false}}"#)
+    };
+    let t = |hash: &str, size: u64| format!(r#"{{"sha256": "{hash}", "size": {size}}}"#);
+    let one = t(&h, 1);
+    let cases = [
+        ("version 2", rec("2", "X", &file(T0, &one))),
+        ("other name", rec("1", "Y", &file(T0, &one))),
+        ("not owned", rec("1", "X", &file(r"..\\other.txt", &one))),
+        ("broken JSON", "{\"version\": 1, ".to_string()),
+        ("empty accepted", rec("1", "X", &file(T0, ""))),
+        (
+            "three accepted",
+            rec(
+                "1",
+                "X",
+                &file(T0, &[t(&h, 1), t(&h, 2), t(&h, 3)].join(",")),
+            ),
+        ),
+        (
+            "same tuple twice",
+            rec("1", "X", &file(T0, &[t(&h, 1), t(&h, 1)].join(","))),
+        ),
+        ("63 digits", rec("1", "X", &file(T0, &t(&h[1..], 1)))),
+        (
+            "uppercase",
+            rec("1", "X", &file(T0, &t(&"A".repeat(64), 1))),
+        ),
+        (
+            "case twins",
+            rec(
+                "1",
+                "X",
+                &[file("X.bsa", &one), file("x.bsa", &one)].join(","),
+            ),
+        ),
+    ];
+    for (what, text) in cases {
+        let fx = Fx::new();
+        fx.add(r"textures\a\b.dds", &noise(1000, 1));
+        std::fs::create_dir_all(fx.sdc()).unwrap();
+        std::fs::write(fx.record_path(), &text).unwrap();
+        let before = listing(&fx.dest);
+        match run(&fx.opts(CAP3)) {
+            Err(PackError::BadRecord(p, _)) => assert_eq!(p.file_name().unwrap(), "pack-x.json"),
+            other => panic!("{what}: want BadRecord, got {other:?}"),
+        }
+        assert_eq!(
+            std::fs::read_to_string(fx.record_path()).unwrap(),
+            text,
+            "{what}"
+        );
+        assert_eq!(listing(&fx.dest), before, "{what}");
+    }
+}
+
+#[test]
+fn staging_cleanup_waits_for_a_valid_record() {
+    // A bad record stops the run before Pack touches its staging.
+    let fx = Fx::new();
+    fx.add(r"textures\a\b.dds", &noise(1000, 1));
+    let tmp = fx.sdc().join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    std::fs::write(tmp.join(".sdc-pack-left.tmp"), b"x").unwrap();
+    std::fs::write(fx.record_path(), b"{").unwrap();
+    assert!(matches!(run(&fx.opts(CAP3)), Err(PackError::BadRecord(..))));
+    assert!(tmp.join(".sdc-pack-left.tmp").is_file());
+
+    // A good run deletes only its own leftovers.
+    std::fs::remove_file(fx.record_path()).unwrap();
+    std::fs::write(tmp.join("notes.txt"), b"mine").unwrap();
+    run(&fx.opts(CAP3)).unwrap();
+    assert!(!tmp.join(".sdc-pack-left.tmp").exists());
+    assert_eq!(std::fs::read(tmp.join("notes.txt")).unwrap(), b"mine");
+}
+
+#[test]
+fn record_changed_during_the_run_stops_publishing() {
+    // An existing record edited after Pack read it.
+    let fx = Fx::new();
+    fx.twelve();
+    run(&fx.opts(CAP3)).unwrap();
+    fx.shrink();
+    let before = listing(&fx.dest);
+    let path = fx.record_path();
+    let edit = {
+        let path = path.clone();
+        move || {
+            let mut b = std::fs::read(&path).unwrap();
+            b.extend_from_slice(b"\n\n");
+            std::fs::write(&path, b).unwrap();
+        }
+    };
+    let edited = {
+        let mut b = std::fs::read(&path).unwrap();
+        b.extend_from_slice(b"\n\n");
+        b
+    };
+    match hooked(
+        &fx.opts(CAP3),
+        Fault::Pause(Step::AfterWalk, Box::new(edit)),
+    ) {
+        Err(PackError::PublishStopped {
+            path: p, written, ..
+        }) => {
+            assert_eq!(p.file_name().unwrap(), "pack-x.json");
+            assert!(written.is_empty(), "{written:?}");
+        }
+        other => panic!("want PublishStopped, got {other:?}"),
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), edited);
+    assert_eq!(listing(&fx.dest), before);
+    assert!(temps(&fx.dest).is_empty());
+
+    // A record that appears where there was none is not replaced.
+    let fx = Fx::new();
+    fx.add(r"textures\a\b.dds", &noise(1000, 1));
+    let path = fx.record_path();
+    let plant = {
+        let path = path.clone();
+        move || std::fs::write(&path, b"planted").unwrap()
+    };
+    match hooked(
+        &fx.opts(CAP3),
+        Fault::Pause(Step::AfterWalk, Box::new(plant)),
+    ) {
+        Err(PackError::PublishStopped { path: p, .. }) => {
+            assert_eq!(p.file_name().unwrap(), "pack-x.json")
+        }
+        other => panic!("want PublishStopped, got {other:?}"),
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), b"planted");
+    assert!(listing(&fx.dest).is_empty());
+}
+
+#[test]
+fn dest_fresh_same_and_nested_through_two_runs() {
+    // A destination that does not exist yet, two folders deep.
+    let fx = Fx::new();
+    fx.twelve();
+    let mut o = fx.opts(CAP3);
+    o.dest = fx.root.join("new").join("deeper");
+    run(&o).unwrap();
+    let first = listing(&o.dest);
+    let r = run(&o).unwrap();
+    assert_eq!(listing(&o.dest), first);
+    assert!(r.removed.is_empty());
+    assert_eq!(first.len(), 4);
+
+    // dest == input, with the author's own X.esp and X.bsa.
+    let fx = Fx::new();
+    fx.twelve();
+    fx.add("X.esp", b"");
+    fx.add("X.bsa", b"author's archive");
+    let mut o = fx.opts(CAP3);
+    o.dest = fx.input.clone();
+    o.keep_main_free = true;
+    for pass in 0..2 {
+        let r = run(&o).unwrap_or_else(|e| panic!("pass {pass}: {e}"));
+        let mut loose: Vec<String> = r
+            .loose
+            .iter()
+            .map(|l| l.rel.display().to_string())
+            .collect();
+        loose.sort();
+        assert_eq!(loose, ["X.bsa", "X.esp"], "pass {pass}");
+        assert!(r.loose.iter().all(|l| l.reason == LooseReason::NotTexture));
+        assert_eq!(
+            std::fs::read(fx.input.join("X.esp")).unwrap(),
+            b"",
+            "pass {pass}"
+        );
+        assert_eq!(
+            std::fs::read(fx.input.join("X.bsa")).unwrap(),
+            b"author's archive",
+            "pass {pass}"
+        );
+        assert!(
+            r.warnings
+                .iter()
+                .any(|w| w.contains("override the archives")),
+            "pass {pass}: {:?}",
+            r.warnings
+        );
+        assert!(
+            !r.warnings.iter().any(|w| w.contains("load only beside")),
+            "the author's X.esp loads them: {:?}",
+            r.warnings
+        );
+        assert_eq!(
+            root_names(&fx.input),
+            names(&[
+                T0,
+                "X1 - Textures.bsa",
+                "X1.bsa",
+                "X1.esp",
+                "X.bsa",
+                "X.esp",
+                "textures"
+            ])
+        );
+    }
+
+    // dest inside input: never read or listed.
+    let fx = Fx::new();
+    fx.twelve();
+    fx.add(r"packed\textures\old.dds", b"inside dest");
+    let mut o = fx.opts(CAP3);
+    o.dest = fx.input.join("packed");
+    for pass in 0..2 {
+        let r = run(&o).unwrap();
+        assert!(r.loose.is_empty(), "pass {pass}: {:?}", r.loose);
+        let all: usize = r.archives.iter().map(|a| a.files).sum();
+        assert_eq!(all, 12, "pass {pass}");
+    }
+
+    // dest inside the textures being packed: refused, nothing written.
+    for (input_is_root, existing) in [(false, true), (false, false), (true, true)] {
+        let fx = Fx::new();
+        fx.twelve();
+        fx.add(r"textures\armor\a.dds", b"x");
+        let input = if input_is_root {
+            fx.input.join("textures")
+        } else {
+            fx.input.clone()
+        };
+        let dest = if existing {
+            fx.input.join(r"textures\armor")
+        } else {
+            fx.input.join(r"textures\armor\new")
+        };
+        let before = listing(&fx.input);
+        match run(&opts_for(&input, &dest, CAP3)) {
+            Err(PackError::Usage(m)) => assert!(m.contains("inside the textures"), "{m}"),
+            other => panic!("want Usage, got {other:?}"),
+        }
+        assert_eq!(listing(&fx.input), before);
+        assert!(!fx.input.join(r"textures\armor\_sdc").exists());
+        assert!(!fx.input.join(r"textures\armor\new").exists());
+    }
+}
+
+#[test]
+fn pack_with_no_textures_writes_nothing() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a.nif", b"nif");
+    fx.add("a.dds", b"dds");
+    match run(&fx.opts(CAP3)) {
+        Err(PackError::NothingToPack { loose, .. }) => {
+            let mut got: Vec<(String, LooseReason)> = loose
+                .into_iter()
+                .map(|Loose { rel, reason }| (rel.display().to_string(), reason))
+                .collect();
+            got.sort_by(|a, b| a.0.cmp(&b.0));
+            assert_eq!(
+                got,
+                [
+                    ("a.dds".to_string(), LooseReason::NotTexture),
+                    (r"meshes\a.nif".to_string(), LooseReason::NotTexture)
+                ]
+            );
+        }
+        other => panic!("want NothingToPack, got {other:?}"),
+    }
+    assert!(listing(&fx.dest).is_empty());
+
+    let fx = Fx::new();
+    fx.add("textures\\\u{e9}.dds", b"dds");
+    match run(&fx.opts(CAP3)) {
+        Err(PackError::NothingToPack { loose, .. }) => assert_eq!(
+            loose,
+            [Loose {
+                rel: PathBuf::from("textures\\\u{e9}.dds"),
+                reason: LooseReason::Name(NameError::NotAscii)
+            }]
+        ),
+        other => panic!("want NothingToPack, got {other:?}"),
+    }
+    assert!(listing(&fx.dest).is_empty());
+}
+
+/// The length of an archive holding only `rel` (packed alone into a scratch folder).
+fn alone_len(rel: &str, bytes: &[u8]) -> u64 {
+    let fx = Fx::new();
+    fx.add(rel, bytes);
+    run(&fx.opts(DEFAULT_MAX_SIZE)).unwrap().archives[0].bytes
+}
+
+#[test]
+fn single_file_over_cap_is_an_error_naming_it() {
+    let big = noise(5000, 7);
+    let big_len = alone_len(r"textures\a\big.dds", &big);
+    let small_len = alone_len(r"textures\a\a.dds", &noise(100, 8));
+
+    // (a) the only file; (b) after a smaller file that filled the first archive (rollover).
+    for with_small in [false, true] {
+        let fx = Fx::new();
+        fx.add(r"textures\a\big.dds", &big);
+        if with_small {
+            fx.add(r"textures\a\a.dds", &noise(100, 8));
+        }
+        let cap = small_len + 10;
+        assert!(cap < big_len);
+        match run(&fx.opts(cap)) {
+            Err(PackError::TooBig {
+                name,
+                packed,
+                cap: c,
+            }) => {
+                assert_eq!(name, r"textures\a\big.dds");
+                assert_eq!(packed, big_len);
+                assert_eq!(c, cap);
+            }
+            other => panic!("want TooBig, got {other:?}"),
+        }
+        assert!(listing(&fx.dest).is_empty());
+        assert!(temps(&fx.dest).is_empty());
+    }
+}
+
+#[test]
+fn unpackable_files_stay_loose_with_reasons() {
+    let fx = Fx::new();
+    fx.add("textures\\\u{e9}.dds", b"a");
+    let long = format!(r"textures\{}.dds", "x".repeat(243));
+    assert_eq!(long.len(), 256);
+    fx.add(&long, b"b");
+    fx.add(r"textures\c\apmplvkomzz.dds", b"c");
+    fx.add(r"textures\c\accugnhsszz.dds", b"d");
+    let r = run(&fx.opts(DEFAULT_MAX_SIZE)).unwrap();
+    let mut got: Vec<(String, LooseReason)> = r
+        .loose
+        .iter()
+        .map(|l| (l.rel.display().to_string(), l.reason.clone()))
+        .collect();
+    got.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        got,
+        [
+            (
+                r"textures\c\apmplvkomzz.dds".to_string(),
+                LooseReason::Name(NameError::Collision(r"textures\c\accugnhsszz.dds".into()))
+            ),
+            (long.clone(), LooseReason::Name(NameError::TooLong)),
+            (
+                "textures\\\u{e9}.dds".to_string(),
+                LooseReason::Name(NameError::NotAscii)
+            ),
+        ]
+    );
+    let packed = contents(&fx.dest.join(T0));
+    assert_eq!(
+        packed.keys().collect::<Vec<_>>(),
+        ["textures/c/accugnhsszz.dds"]
+    );
+    assert_eq!(
+        LooseReason::Name(NameError::Collision(r"textures\c\accugnhsszz.dds".into())).to_string(),
+        r"same name hash as textures\c\accugnhsszz.dds"
+    );
+    assert_eq!(
+        LooseReason::NotTexture.to_string(),
+        r"not a .dds under textures\"
+    );
+    assert_eq!(LooseReason::OverReaderLimit.to_string(), "over 512 MiB");
+}
+
+#[test]
+fn warning_without_author_plugin() {
+    let fx = Fx::new();
+    fx.add(r"textures\a\b.dds", &noise(1000, 1));
+    let r = run(&fx.opts(CAP3)).unwrap();
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| w.contains("load only beside a plugin named X.esp, .esm or .esl")),
+        "{:?}",
+        r.warnings
+    );
+
+    let fx = Fx::new();
+    fx.add(r"textures\a\b.dds", &noise(1000, 1));
+    fx.add("X.esp", b"");
+    let r = run(&fx.opts(CAP3)).unwrap();
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+
+    // Pack's own loader plugin, removed by this run, does not count.
+    let fx = Fx::new();
+    fx.add(r"textures\a\b.dds", &noise(1000, 1));
+    let mut o = fx.opts(CAP3);
+    o.loader_plugin = true;
+    let r = run(&o).unwrap();
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!(r.plugins, ["X.esp"]);
+    o.loader_plugin = false;
+    let r = run(&o).unwrap();
+    assert_eq!(r.removed, ["X.esp"]);
+    assert!(
+        r.warnings.iter().any(|w| w.contains("load only beside")),
+        "{:?}",
+        r.warnings
+    );
+}
+
+#[test]
+fn cancel_leaves_no_trace() {
+    let fx = Fx::new();
+    fx.twelve();
+    let calls = AtomicUsize::new(0);
+    let r = pack(
+        &fx.opts(CAP3),
+        &|| calls.load(Ordering::SeqCst) >= 3,
+        &mut |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+        },
+    );
+    assert!(matches!(r, Err(PackError::Cancelled)), "{r:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert!(listing(&fx.dest).is_empty());
+    assert!(temps(&fx.dest).is_empty());
+    assert!(!fx.record_path().exists());
+}
+
+/// `dir` extended with nested folders to exactly `len` characters.
+fn path_of_len(dir: &Path, len: usize) -> PathBuf {
+    let mut p = dir.to_path_buf();
+    let mut i = 0;
+    while p.as_os_str().len() + 1 + 40 < len {
+        p.push(format!("{i:0>40}"));
+        i += 1;
+    }
+    let rest = len - p.as_os_str().len() - 1;
+    p.push("d".repeat(rest));
+    assert_eq!(p.as_os_str().len(), len);
+    p
+}
+
+#[test]
+fn long_destination_path() {
+    // 270: every path is past MAX_PATH. 236: `<dest>\X - Textures.bsa` (253) fits, `<dest>\_sdc\tmp\.sdc-pack-*.tmp`
+    // (266) does not, so the long form is decided per path, not from the final path.
+    for len in [270usize, 236] {
+        let fx = Fx::new();
+        fx.add(r"textures\a\b.dds", &noise(1000, 1));
+        let dest = path_of_len(&fx.root, len);
+        assert!(dest.join(T0).as_os_str().len() < 260 || len == 270);
+        let o = opts_for(&fx.input, &dest, CAP3);
+        run(&o).unwrap_or_else(|e| panic!("{len}: first pack: {e}"));
+        let first = std::fs::read(dest.join(T0)).unwrap();
+        fx.add(r"textures\a\b.dds", &noise(1000, 2));
+        run(&o).unwrap_or_else(|e| panic!("{len}: second pack: {e}"));
+        let second = std::fs::read(dest.join(T0)).unwrap();
+        assert_ne!(first, second);
+        let rec: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dest.join(r"_sdc\pack-x.json")).unwrap())
+                .unwrap();
+        assert_eq!(accepted(&rec, T0), [(sha(&second), second.len() as u64)]);
+        assert!(temps(&dest).is_empty());
+    }
+}
+
+#[test]
+fn progress_reaches_total() {
+    let fx = Fx::new();
+    fx.twelve();
+    fx.add(r"textures\l\small.dds", b"tiny");
+    let mut seen: Vec<vfs::pack::Progress> = Vec::new();
+    pack(&fx.opts(CAP3), &|| false, &mut |p| seen.push(p)).unwrap();
+    assert_eq!(seen.len(), 13);
+    let last = seen.last().unwrap();
+    assert_eq!((last.files_done, last.files_total), (13, 13));
+    assert_eq!(last.bytes_total, 12 * 102_400 + 4);
+    assert_eq!(last.bytes_done, last.bytes_total);
+    for w in seen.windows(2) {
+        assert!(w[1].files_done == w[0].files_done + 1 && w[1].bytes_done > w[0].bytes_done);
+    }
+}
+
+#[test]
+fn saving_line_cases() {
+    assert_eq!(PackReport::default().saving_line(), None);
+    let r = PackReport {
+        packed_loose_bytes: 100 << 20,
+        packed_archive_bytes: 150 << 20,
+        ..PackReport::default()
+    };
+    let line = r.saving_line().unwrap();
+    assert!(line.contains("larger") && line.contains("50%"), "{line}");
+    let r = PackReport {
+        packed_loose_bytes: 100 << 20,
+        packed_archive_bytes: 25 << 20,
+        ..PackReport::default()
+    };
+    let line = r.saving_line().unwrap();
+    assert!(line.contains("smaller") && line.contains("75%"), "{line}");
+}
+
+#[test]
+fn edit_between_check_and_publish_is_kept() {
+    // T is replaced by someone else after Pack's last check: the edited file stays at T.
+    let fx = Fx::new();
+    fx.twelve();
+    run(&fx.opts(CAP3)).unwrap();
+    fx.shrink();
+    let t = fx.dest.join(T0);
+    let edit = {
+        let t = t.clone();
+        move || std::fs::write(&t, b"edited by the author").unwrap()
+    };
+    match hooked(
+        &fx.opts(CAP3),
+        Fault::Pause(Step::BeforeTarget(0), Box::new(edit)),
+    ) {
+        Err(PackError::PublishStopped {
+            path,
+            kept_at,
+            written,
+        }) => {
+            assert_eq!(path, t);
+            assert_eq!(kept_at, None);
+            assert!(written.is_empty());
+        }
+        other => panic!("want PublishStopped, got {other:?}"),
+    }
+    assert_eq!(std::fs::read(&t).unwrap(), b"edited by the author");
+    assert!(displaced(&fx.dest).is_empty());
+    assert!(temps(&fx.dest).is_empty());
+
+    // The same for a stale file (plugins go first).
+    let fx = Fx::new();
+    fx.twelve();
+    run(&fx.opts(CAP3)).unwrap();
+    fx.shrink();
+    let s = fx.dest.join("X1.esp");
+    let edit = {
+        let s = s.clone();
+        move || std::fs::write(&s, b"author's plugin").unwrap()
+    };
+    match hooked(
+        &fx.opts(CAP3),
+        Fault::Pause(Step::BeforeStale(0), Box::new(edit)),
+    ) {
+        Err(PackError::PublishStopped {
+            path,
+            kept_at,
+            written,
+        }) => {
+            assert_eq!(path, s);
+            assert_eq!(kept_at, None);
+            assert_eq!(written, [T0]);
+        }
+        other => panic!("want PublishStopped, got {other:?}"),
+    }
+    assert_eq!(std::fs::read(&s).unwrap(), b"author's plugin");
+    assert!(displaced(&fx.dest).is_empty());
+
+    // The moved-aside copy is edited and a new file appears at T: both survive, attributes included.
+    let fx = Fx::new();
+    fx.twelve();
+    run(&fx.opts(CAP3)).unwrap();
+    fx.shrink();
+    let (dest, t2) = (fx.dest.clone(), fx.dest.join(T0));
+    let race = move || {
+        let d = displaced(&dest);
+        assert_eq!(d.len(), 1, "{d:?}");
+        std::fs::write(&d[0], b"edited aside").unwrap();
+        set_readonly(&d[0], true);
+        // Writable, so a restore that renames over it (instead of failing) would replace it.
+        std::fs::write(&t2, b"new at T").unwrap();
+    };
+    let kept = match hooked(
+        &fx.opts(CAP3),
+        Fault::Pause(Step::AfterDisplaceTarget(0), Box::new(race)),
+    ) {
+        Err(PackError::PublishStopped {
+            path,
+            kept_at: Some(k),
+            ..
+        }) => {
+            assert!(path.ends_with(T0));
+            k
+        }
+        other => panic!("want PublishStopped with kept_at, got {other:?}"),
+    };
+    let t = fx.dest.join(T0);
+    assert_eq!(displaced(&fx.dest), std::slice::from_ref(&kept));
+    assert_eq!(std::fs::read(&kept).unwrap(), b"edited aside");
+    assert_eq!(std::fs::read(&t).unwrap(), b"new at T");
+    assert!(std::fs::metadata(&kept).unwrap().permissions().readonly());
+    assert!(!std::fs::metadata(&t).unwrap().permissions().readonly());
+    set_readonly(&kept, false);
+}
+
+fn set_readonly(p: &Path, on: bool) {
+    let mut perm = std::fs::metadata(p).unwrap().permissions();
+    perm.set_readonly(on);
+    std::fs::set_permissions(p, perm).unwrap();
+}
+
+const STEPS: [Step; 10] = [
+    Step::AfterWalk,
+    Step::A,
+    Step::BeforeTarget(0),
+    Step::AfterDisplaceTarget(0),
+    Step::AfterInstallTarget(0),
+    Step::AfterTarget(0),
+    Step::BeforeStale(0),
+    Step::AfterDisplaceStale(0),
+    Step::AfterStale(0),
+    Step::D,
+];
+
+/// Run by `crash` in a child process: packs `PACK_CRASH_DIR\Mod` into `PACK_CRASH_DIR\out` (cap `CAP3`) and aborts
+/// at `PACK_CRASH_STEP`.
+#[test]
+#[ignore = "child process of the crash tests; needs PACK_CRASH_DIR and PACK_CRASH_STEP"]
+fn pack_crash_child() {
+    let (Ok(dir), Ok(label)) = (
+        std::env::var("PACK_CRASH_DIR"),
+        std::env::var("PACK_CRASH_STEP"),
+    ) else {
+        eprintln!("skipped: PACK_CRASH_DIR and PACK_CRASH_STEP are set only by the crash tests");
+        return;
+    };
+    let step = *STEPS
+        .iter()
+        .find(|s| format!("{s:?}") == label)
+        .unwrap_or_else(|| panic!("unknown step {label}"));
+    let dir = PathBuf::from(dir);
+    let o = opts_for(&dir.join("Mod"), &dir.join("out"), CAP3);
+    let r = hooked(&o, Fault::Abort(step));
+    panic!(
+        "pack returned instead of aborting at {label}: {:?}",
+        r.map(|_| ())
+    );
+}
+
+/// Runs `pack_crash_child` for `fx` and `step`; asserts it died there.
+fn crash(fx: &Fx, step: Step) {
+    let label = format!("{step:?}");
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "pack_crash_child", "--ignored", "--nocapture"])
+        .args(["--test-threads", "1"])
+        .env("PACK_CRASH_DIR", &fx.root)
+        .env("PACK_CRASH_STEP", &label)
+        .output()
+        .unwrap();
+    let log = format!(
+        "{label}: {:?}\n{}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!out.status.success(), "the child did not die: {log}");
+    assert!(
+        log.contains("running 1 test"),
+        "the filter ran no test: {log}"
+    );
+    let ack = fx.sdc().join(format!("reached-{label}"));
+    assert!(ack.is_file(), "no {}: {log}", ack.display());
+    std::fs::remove_file(ack).unwrap();
+}
+
+/// What a clean pack of `fx`'s current input writes for slot 0.
+fn reference_slot0(fx: &Fx) -> Vec<u8> {
+    let mut o = fx.opts(CAP3);
+    o.dest = fx.root.join("reference");
+    let _ = std::fs::remove_dir_all(&o.dest);
+    run(&o).unwrap();
+    std::fs::read(o.dest.join(T0)).unwrap()
+}
+
+#[test]
+fn publish_killed_at_each_step_then_rerun() {
+    for step in &STEPS[1..] {
+        let step = *step;
+        let fx = Fx::new();
+        fx.twelve();
+        run(&fx.opts(CAP3)).unwrap();
+        let old = fx.read(T0);
+        fx.shrink();
+        let new = reference_slot0(&fx);
+        assert_ne!(old, new);
+        crash(&fx, step);
+
+        let here = |n: &str| fx.dest.join(n).exists();
+        let aside: Vec<Vec<u8>> = displaced(&fx.dest)
+            .iter()
+            .map(|p| std::fs::read(p).unwrap())
+            .collect();
+        let rec = fx.record();
+        let ctx = format!("{step:?}");
+        match step {
+            Step::A | Step::BeforeTarget(_) => {
+                assert_eq!(fx.read(T0), old, "{ctx}");
+                assert!(aside.is_empty(), "{ctx}");
+                assert_eq!(accepted(&rec, T0).len(), 2, "{ctx}: old and new");
+                assert!(
+                    record_files(&rec).iter().all(|(f, _, p)| *p == (f != T0)),
+                    "{ctx}: stale files pending removal: {rec}"
+                );
+            }
+            Step::AfterDisplaceTarget(_) => {
+                assert!(!here(T0), "{ctx}");
+                assert_eq!(aside, std::slice::from_ref(&old), "{ctx}");
+            }
+            Step::AfterInstallTarget(_) => {
+                assert_eq!(fx.read(T0), new, "{ctx}");
+                assert_eq!(aside, std::slice::from_ref(&old), "{ctx}");
+            }
+            Step::AfterTarget(_) | Step::BeforeStale(_) => {
+                assert_eq!(fx.read(T0), new, "{ctx}");
+                assert!(aside.is_empty(), "{ctx}");
+                assert!(here("X1.esp") && here("X.bsa"), "{ctx}");
+            }
+            Step::AfterDisplaceStale(_) => {
+                assert!(!here("X1.esp"), "{ctx}");
+                assert_eq!(aside, [BLANK_PLUGIN.to_vec()], "{ctx}");
+                assert!(here("X.bsa"), "{ctx}");
+            }
+            Step::AfterStale(_) => {
+                assert!(!here("X1.esp") && here("X.bsa"), "{ctx}");
+                assert!(aside.is_empty(), "{ctx}");
+            }
+            Step::D => {
+                assert_eq!(root_names(&fx.dest), [T0], "{ctx}");
+                assert_eq!(record_files(&rec), [(T0.to_string(), 1, false)], "{ctx}");
+            }
+            Step::AfterWalk => unreachable!(),
+        }
+
+        let r = run(&fx.opts(CAP3)).unwrap_or_else(|e| panic!("{ctx}: rerun: {e}"));
+        assert_eq!(fx.read(T0), new, "{ctx}");
+        assert_eq!(root_names(&fx.dest), [T0], "{ctx}");
+        assert!(temps(&fx.dest).is_empty(), "{ctx}");
+        assert_eq!(
+            record_files(&fx.record()),
+            [(T0.to_string(), 1, false)],
+            "{ctx}"
+        );
+        let left = displaced(&fx.dest);
+        assert_eq!(left.len(), aside.len(), "{ctx}");
+        for p in &left {
+            let n = p.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(
+                r.warnings
+                    .iter()
+                    .any(|w| w.contains("left from an interrupted Pack") && w.contains(&n)),
+                "{ctx}: {n} not in {:?}",
+                r.warnings
+            );
+        }
+    }
+}
+
+#[test]
+fn retry_from_a_provisional_record() {
+    let fx = Fx::new();
+    fx.twelve();
+    run(&fx.opts(CAP3)).unwrap();
+    let a = fx.read(T0);
+    fx.shrink();
+    let b = reference_slot0(&fx);
+    crash(&fx, Step::AfterTarget(0));
+    assert_eq!(fx.read(T0), b);
+    let rec = fx.record();
+    assert_eq!(
+        names(
+            &accepted(&rec, T0)
+                .iter()
+                .map(|t| t.0.as_str())
+                .collect::<Vec<_>>()
+        ),
+        names(&[&sha(&a), &sha(&b)])
+    );
+
+    fx.add(r"textures\l\01.dds", &noise(102_400, 101));
+    let c = reference_slot0(&fx);
+    crash(&fx, Step::A);
+    let rec = fx.record();
+    assert_eq!(
+        names(
+            &accepted(&rec, T0)
+                .iter()
+                .map(|t| t.0.as_str())
+                .collect::<Vec<_>>()
+        ),
+        names(&[&sha(&b), &sha(&c)]),
+        "the tuple on disk plus the new one, never three"
+    );
+    assert!(record_files(&rec)
+        .iter()
+        .all(|(_, n, _)| (1..=2).contains(n)));
+
+    run(&fx.opts(CAP3)).unwrap();
+    assert_eq!(fx.read(T0), c);
+    assert_eq!(accepted(&fx.record(), T0), [(sha(&c), c.len() as u64)]);
+
+    // An unchanged re-pack: old tuple == new tuple, so the provisional record holds one.
+    let seen = Arc::new(Mutex::new(None));
+    let path = fx.record_path();
+    let probe = {
+        let seen = seen.clone();
+        move || {
+            let v: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            *seen.lock().unwrap() = Some(accepted(&v, T0).len());
+        }
+    };
+    hooked(&fx.opts(CAP3), Fault::Pause(Step::A, Box::new(probe))).unwrap();
+    assert_eq!(*seen.lock().unwrap(), Some(1));
+    assert_eq!(fx.read(T0), c);
+}
+
+#[test]
+fn grown_last_input_keeps_previous_pack() {
+    let fx = Fx::new();
+    fx.add(r"textures\a\b.dds", &noise(1024, 1));
+    run(&fx.opts(CAP3)).unwrap();
+    let before = listing(&fx.dest);
+    let rec = std::fs::read(fx.record_path()).unwrap();
+    let file = fx.input.join(r"textures\a\b.dds");
+    let grow = move || {
+        let mut b = std::fs::read(&file).unwrap();
+        b.extend(noise(8192, 2));
+        std::fs::write(&file, b).unwrap();
+    };
+    let r = pack_with_hooks(
+        &fx.opts(CAP3),
+        &|| false,
+        &mut |_| {},
+        TestHooks {
+            fault: Fault::Pause(Step::AfterWalk, Box::new(grow)),
+            max_entry: Some(4096),
+            max_files: None,
+        },
+    );
+    match r {
+        Err(PackError::NothingToPack { loose, .. }) => assert_eq!(
+            loose,
+            [Loose {
+                rel: PathBuf::from(r"textures\a\b.dds"),
+                reason: LooseReason::OverReaderLimit
+            }]
+        ),
+        other => panic!("want NothingToPack, got {other:?}"),
+    }
+    assert_eq!(listing(&fx.dest), before);
+    assert_eq!(std::fs::read(fx.record_path()).unwrap(), rec);
+    assert!(temps(&fx.dest).is_empty());
+}
+
+#[test]
+fn name_case_keeps_recorded_spelling() {
+    let fx = Fx::new();
+    fx.add(r"textures\a\b.dds", &noise(1000, 1));
+    run(&fx.opts(CAP3)).unwrap();
+    fx.add(r"textures\a\b.dds", &noise(1000, 2));
+    let mut o = fx.opts(CAP3);
+    o.name = "x".into();
+    let r = run(&o).unwrap();
+    assert_eq!(root_names(&fx.dest), [T0]);
+    assert_eq!(r.archives[0].file_name, T0);
+    let rec = fx.record();
+    assert_eq!(rec["name"], "X");
+    assert_eq!(record_files(&rec), [(T0.to_string(), 1, false)]);
+    assert_eq!(
+        files_in(&fx.sdc())
+            .iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "json"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+#[ignore = "needs SDC_RDO_RESEARCH (the RDO study's Q1 textures and ba2_q1.csv)"]
+fn q1_frames_match_ba2() {
+    let Ok(root) = std::env::var("SDC_RDO_RESEARCH") else {
+        eprintln!("skipped: SDC_RDO_RESEARCH is not set");
+        return;
+    };
+    let root = PathBuf::from(root);
+    let src = root.join(r"work\q1\data\textures\rdotest");
+    let csv = root.join(r"data\probe\ba2_q1.csv");
+    if !src.is_dir() || !csv.is_file() {
+        eprintln!("skipped: {} or {} is missing", src.display(), csv.display());
+        return;
+    }
+    let fx = Fx::new();
+    for e in std::fs::read_dir(&src).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dds")) {
+            let rel = format!(
+                r"textures\rdotest\{}",
+                p.file_name().unwrap().to_string_lossy()
+            );
+            fx.add(&rel, &std::fs::read(&p).unwrap());
+        }
+    }
+    run(&fx.opts(DEFAULT_MAX_SIZE)).unwrap();
+    let text = std::fs::read_to_string(&csv).unwrap();
+    let mut lines = text.lines();
+    let head: Vec<&str> = lines.next().unwrap().split(',').collect();
+    let col = |n: &str| head.iter().position(|h| *h == n).unwrap();
+    let (ci, cs) = (col("entry"), col("stored"));
+    let want: BTreeMap<String, u64> = lines
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let f: Vec<&str> = l.split(',').collect();
+            (f[ci].replace('\\', "/"), f[cs].parse().unwrap())
+        })
+        .collect();
+    let bsa = Bsa::open(&fx.dest.join(T0)).unwrap();
+    let mut equal = 0;
+    for e in &bsa.entries {
+        let frame = u64::from(e.size) - 4 - 1 - e.norm.len() as u64;
+        let w = want
+            .get(&e.norm)
+            .unwrap_or_else(|| panic!("{} not in the csv", e.norm));
+        eprintln!("{}: ours {frame}, ba2 {w}", e.norm);
+        if frame == *w {
+            equal += 1;
+        }
+    }
+    eprintln!("equal {equal}/{}", want.len());
+    assert_eq!(bsa.entries.len(), 12);
+    assert_eq!(want.len(), 12);
+    assert_eq!(equal, 12);
+}
