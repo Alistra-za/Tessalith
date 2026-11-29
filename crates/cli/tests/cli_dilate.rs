@@ -389,7 +389,11 @@ fn an_existing_output_is_kept_without_overwrite() {
     let src = s(&d.path().join("foo_p.png"));
     let (code, _, err) = run(&[&src]);
     assert_eq!(code, 1);
-    assert!(err.contains("--overwrite"), "{err}");
+    assert!(err.contains("Not written (1):"), "{err}");
+    assert!(
+        err.trim_end().ends_with("run again with --overwrite"),
+        "{err}"
+    );
     assert_eq!(std::fs::read(&dest).unwrap(), b"mine");
     assert_eq!(run(&[&src, "--overwrite"]).0, 0);
     assert_eq!(read_png(&dest).0, 1);

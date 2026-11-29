@@ -1,10 +1,12 @@
 //! `sdc dilate`: fills the texels outside a `_matid` or `_uvmask` mask by push-pull, keeping the masked texels as
 //! they are (Note IB).
 use crate::args::DilateArgs;
+use crate::not_written::{existing, OVERWRITE_HINT};
 use crate::uv::glob;
 use engine::api::EngineError;
 use engine::config::{Category, Subtype, Target};
 use engine::presets::{AlphaContent, PresetRegistry};
+use engine::publish::{self, Claim, NotWritten, Observation, Outcome};
 use engine::suggest::{suggest, SuggestContext};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -245,13 +247,76 @@ fn dest_of(src: &Path, a: &DilateArgs) -> PathBuf {
     ))
 }
 
+/// Publish an encoded image at `dest` (spec C4). `first` is what `dest` held before the encode. A file that appeared
+/// since is kept (`AppearedDuringExport`); under `--overwrite` any file seen in `first` is replaced, unless it changed
+/// since. `Ok(None)` means written.
+pub fn write_output(
+    dest: &Path,
+    bytes: &[u8],
+    overwrite: bool,
+    first: Observation,
+) -> Result<Option<NotWritten>, String> {
+    if let Some(dir) = dest.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let claim = Claim {
+        any: overwrite,
+        ..Claim::default()
+    };
+    match publish::publish(dest, bytes, &claim, Some(first)) {
+        Ok(Outcome::Done { .. }) => Ok(None),
+        Ok(Outcome::NotWritten(nw)) => Ok(Some(nw)),
+        // `publish` names the path in its errors.
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static ENCODE_START: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Test seam: run `f` in `process` after the destination was observed and before the image is encoded.
+#[cfg(test)]
+#[must_use = "the hook is removed when this guard drops"]
+pub struct EncodeHook;
+
+#[cfg(test)]
+impl Drop for EncodeHook {
+    fn drop(&mut self) {
+        ENCODE_START.with(|h| *h.borrow_mut() = None);
+    }
+}
+
+#[cfg(test)]
+pub fn on_encode_start(f: impl Fn() + 'static) -> EncodeHook {
+    ENCODE_START.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+    EncodeHook
+}
+
+fn encode_start() {
+    #[cfg(test)]
+    ENCODE_START.with(|h| {
+        if let Some(f) = &*h.borrow() {
+            f();
+        }
+    });
+}
+
+/// What one input came to: the line to print, or the file kept.
+enum Done {
+    Wrote(String),
+    Kept(NotWritten),
+}
+
 /// One input. `Err((code, message))`: 1 nothing written for this input, 3 the write failed.
 fn process(
     src: &Path,
     a: &DilateArgs,
     reg: &PresetRegistry,
     inputs: &HashSet<PathBuf>,
-) -> Result<String, (i32, String)> {
+) -> Result<Done, (i32, String)> {
     let skip = |m: String| (1, format!("{}: {m}", src.display()));
     let (img, info) = engine::load::load_image(src).map_err(|e| (1, e.to_string()))?;
     if info.is_float || !matches!(info.bit_depth, 8 | 16) {
@@ -296,12 +361,8 @@ fn process(
     });
     let valid = valid_of(&mask, uv);
     let dest = dest_of(src, a);
-    let dest_dir = dest.parent().unwrap_or(Path::new(".")).to_path_buf();
     if dest.exists() && !a.overwrite {
-        return Err(skip(format!(
-            "{} exists, kept (--overwrite replaces it)",
-            dest.display()
-        )));
+        return Ok(Done::Kept(existing(&dest)));
     }
     // Note HS10: no output replaces any input of the run (or the explicit mask), `--overwrite` or not.
     if std::fs::canonicalize(&dest).is_ok_and(|d| inputs.contains(&d)) {
@@ -310,6 +371,9 @@ fn process(
             dest.display()
         )));
     }
+    // Looked at once, before the encode: what `write_output` judges the file against (spec C4, review r2 I2).
+    let first = publish::observe(&dest);
+    encode_start();
     let (kind, what) = kind_of(&stem, reg);
 
     let orig = img.px.clone();
@@ -374,22 +438,28 @@ fn process(
         info.bit_depth,
     )
     .map_err(|e| (3, format!("{}: {e}", dest.display())))?;
-    std::fs::create_dir_all(&dest_dir).map_err(|e| (3, format!("{}: {e}", dest_dir.display())))?;
-    engine::dds::write_atomic(&dest, &bytes)
-        .map_err(|e| (3, format!("{}: {e}", dest.display())))?;
+    if let Some(nw) = write_output(&dest, &bytes, a.overwrite, first).map_err(|e| (3, e))? {
+        return Ok(Done::Kept(nw));
+    }
     let filled = valid.iter().filter(|v| !**v).count();
-    Ok(format!(
+    Ok(Done::Wrote(format!(
         "wrote {}: {what}, mask {}, filled {filled} of {} texels",
         dest.display(),
         mask_path.display(),
         valid.len()
-    ))
+    )))
 }
 
 /// Exit codes: 0 every input written; 1 some input wrote nothing (no mask, size mismatch, float, an output that
-/// would replace an input, exists without `--overwrite`); 2 a usage error, including patterns that match no image;
-/// 3 a write failed.
+/// would replace an input, exists without `--overwrite` or changed while it was encoded); 2 a usage error, including
+/// patterns that match no image; 3 a write failed. Files kept are listed after the run.
 pub fn run(a: DilateArgs) -> Result<i32, EngineError> {
+    let (code, kept) = run_inner(a)?;
+    crate::not_written::print(&kept, OVERWRITE_HINT);
+    Ok(code)
+}
+
+fn run_inner(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
     let mut found = BTreeSet::new();
     let mut missed = false;
     for p in &a.patterns {
@@ -412,6 +482,7 @@ pub fn run(a: DilateArgs) -> Result<i32, EngineError> {
         .filter_map(|p| std::fs::canonicalize(p).ok())
         .collect();
     let mut code = i32::from(missed);
+    let mut kept = vec![];
     // The first input written to an output path keeps it; a later one is refused, `--overwrite` or not.
     let mut claimed: std::collections::HashMap<String, PathBuf> = Default::default();
     for src in found {
@@ -427,9 +498,15 @@ pub fn run(a: DilateArgs) -> Result<i32, EngineError> {
             continue;
         }
         match process(&src, &a, &reg, &inputs) {
-            Ok(line) => {
+            Ok(Done::Wrote(line)) => {
                 claimed.insert(key, src.clone());
                 out!("{line}");
+            }
+            // A kept output is claimed too, so a later input for the same path is not judged against it again.
+            Ok(Done::Kept(nw)) => {
+                claimed.insert(key, src.clone());
+                kept.push(nw);
+                code = code.max(1);
             }
             Err((c, m)) => {
                 err!("{m}");
@@ -437,5 +514,70 @@ pub fn run(a: DilateArgs) -> Result<i32, EngineError> {
             }
         }
     }
-    Ok(code)
+    Ok((code, kept))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine::publish::NotWrittenReason;
+
+    /// `<root>/foo_p.png` (4x4, 8-bit gray) with its `foo_matid.png` (left half valid), and the args to dilate it.
+    fn foo_run(root: &Path, overwrite: bool) -> DilateArgs {
+        image::GrayImage::from_fn(4, 4, |_, _| image::Luma([90]))
+            .save(root.join("foo_p.png"))
+            .unwrap();
+        image::GrayImage::from_fn(4, 4, |x, _| image::Luma([if x < 2 { 255 } else { 0 }]))
+            .save(root.join("foo_matid.png"))
+            .unwrap();
+        DilateArgs {
+            patterns: vec![root.join("foo_p.png").to_string_lossy().into_owned()],
+            recursive: false,
+            mask: None,
+            out: Some(root.join("out")),
+            overwrite,
+        }
+    }
+
+    /// Catches `exists()` then `write_atomic` for a new output: the file that appeared while encoding is replaced.
+    #[test]
+    fn an_output_that_appears_while_encoding_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("foo_p.png");
+        let q = dest.clone();
+        let _h = publish::on_before_swap(&dest, move || std::fs::write(&q, b"late").unwrap());
+        let r = write_output(&dest, b"png", false, Observation::Absent).unwrap();
+        assert_eq!(r.unwrap().reason, NotWrittenReason::AppearedDuringExport);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"late");
+    }
+
+    /// Catches a command that observes the destination after encoding (a helper given `first` cannot show it):
+    /// `--overwrite` would then replace a file that changed since the command began.
+    #[test]
+    fn an_overwrite_target_changed_while_encoding_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("out").join("foo_p.png");
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::write(&dest, b"old").unwrap();
+        let q = dest.clone();
+        let _h = on_encode_start(move || std::fs::write(&q, b"new").unwrap());
+        let (code, kept) = run_inner(foo_run(d.path(), true)).unwrap();
+        assert_eq!(code, 1);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0].reason, NotWrittenReason::ChangedDuringExport);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+    }
+
+    /// An `--overwrite` over an unchanged file still replaces it, so the guard above is not a command that never
+    /// writes.
+    #[test]
+    fn an_overwrite_target_that_did_not_change_is_replaced() {
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("out").join("foo_p.png");
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::write(&dest, b"old").unwrap();
+        let (code, kept) = run_inner(foo_run(d.path(), true)).unwrap();
+        assert_eq!((code, kept.len()), (0, 0));
+        assert!(std::fs::read(&dest).unwrap().starts_with(b"\x89PNG"));
+    }
 }

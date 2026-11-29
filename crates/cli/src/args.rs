@@ -424,6 +424,9 @@ pub struct MarkerArgs {
     /// The DDS file to write.
     #[arg(short = 'o', long)]
     pub out: PathBuf,
+    /// Replace the file even when it is not a marker Tessalith could have written.
+    #[arg(long)]
+    pub overwrite: bool,
 }
 
 fn parse_rgb(s: &str) -> Result<[u8; 3], String> {

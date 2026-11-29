@@ -956,13 +956,18 @@ fn alias_list(aliases: &BTreeMap<String, String>) -> Option<String> {
 pub fn cubemap_marker(a: MarkerArgs) -> Result<i32, EngineError> {
     use engine::cube::marker::{alpha_of, write_marker, MarkerOverwrite};
     let alpha = alpha_of(a.roughness).map_err(EngineError::Usage)?;
-    match write_marker(&a.out, a.color, alpha, MarkerOverwrite::No).map_err(EngineError::Fatal)? {
+    let overwrite = if a.overwrite {
+        MarkerOverwrite::Any
+    } else {
+        MarkerOverwrite::No
+    };
+    match write_marker(&a.out, a.color, alpha, overwrite).map_err(EngineError::Fatal)? {
         Ok(()) => {
             out!("wrote {}", a.out.display());
             Ok(0)
         }
         Err(nw) => {
-            out!("{nw}");
+            crate::not_written::print(&[nw], crate::not_written::OVERWRITE_HINT);
             Ok(1)
         }
     }

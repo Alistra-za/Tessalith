@@ -344,7 +344,11 @@ fn an_existing_output_is_kept_without_overwrite() {
     put(&f.out(), "wall_uvmask.png", b"mine");
     let (code, out, err) = f.uv("wall", &["--s", "512"]);
     assert_eq!((code, out.as_str()), (1, ""), "{err}");
-    assert!(err.contains("--overwrite"), "{err}");
+    assert!(err.contains("Not written (1):"), "{err}");
+    assert!(
+        err.trim_end().ends_with("run again with --overwrite"),
+        "{err}"
+    );
     assert_eq!(
         std::fs::read(f.out().join("wall_uvmask.png")).unwrap(),
         b"mine"
