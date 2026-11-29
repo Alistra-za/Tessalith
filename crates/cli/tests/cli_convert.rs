@@ -1403,6 +1403,81 @@ fn an_also_copy_refusal_is_one_json_line_row() {
         "{rows:?}"
     );
     assert_eq!(std::fs::read(&copy).unwrap(), bytes, "the edit stays");
+    let err = text(&o.stderr);
+    assert!(err.contains("Not written (1):"), "{err}");
+}
+
+/// One output overwritten with `theirs` and its source changed: the rerun has a file it must not replace.
+fn a_foreign_output(fx: &Fx) -> PathBuf {
+    fx.rgb("wall.png");
+    assert_eq!(code(&fx.convert(&DIFFUSE)), 0);
+    let out = fx.dds("textures/a/wall.dds");
+    std::fs::write(&out, b"theirs").unwrap();
+    fx.rgb_sized("wall.png", 32, 200);
+    out
+}
+
+/// Note LY: the run lists what it kept, on stderr after `done:`, with the hint for the mode; stdout stays JSON. Catches:
+/// no section, the section before `done:`, and the section on stdout.
+#[test]
+fn a_kept_output_is_listed_after_the_run() {
+    let fx = Fx::new();
+    let out = a_foreign_output(&fx);
+    let o = fx.convert(&DIFFUSE);
+    let err = text(&o.stderr);
+    assert_eq!(code(&o), 1, "{err}");
+    assert_eq!(std::fs::read(&out).unwrap(), b"theirs");
+    let at = |needle: &str| {
+        err.find(needle)
+            .unwrap_or_else(|| panic!("{needle}: {err}"))
+    };
+    assert!(at("done:") < at("Not written (1):"), "{err}");
+    // The section's own line (the per-file warning above it names the file too).
+    let line = err[at("Not written (1):")..]
+        .lines()
+        .nth(1)
+        .unwrap_or_else(|| panic!("{err}"));
+    assert!(
+        line.starts_with("  ")
+            && line.contains("wall.dds")
+            && line.ends_with("changed since Tessalith wrote it"),
+        "{line}"
+    );
+    assert!(at("Not written (1):") < at("run again with --overwrite-foreign"));
+    assert!(
+        text(&o.stdout).lines().all(|l| l.starts_with('{')),
+        "{}",
+        text(&o.stdout)
+    );
+}
+
+/// Catches the flag left unmapped: the rerun would keep the file again.
+#[test]
+fn overwrite_foreign_writes_them_on_a_rerun() {
+    let fx = Fx::new();
+    let out = a_foreign_output(&fx);
+    let mut args = DIFFUSE.to_vec();
+    args.push("--overwrite-foreign");
+    let o = fx.convert(&args);
+    assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+    assert!(!text(&o.stderr).contains("Not written"));
+    assert!(read_dds(&std::fs::read(&out).unwrap()).is_ok());
+}
+
+/// Catches a flag that is accepted with a mode that never reads it.
+#[test]
+fn overwrite_foreign_needs_if_changed() {
+    let fx = Fx::new();
+    fx.rgb("wall.png");
+    for mode in ["skip", "overwrite"] {
+        let o = fx.convert(&["--on-existing", mode, "--overwrite-foreign"]);
+        let err = text(&o.stderr);
+        assert_eq!(code(&o), 2, "{mode}: {err}");
+        assert!(
+            err.contains("--overwrite-foreign applies only with --on-existing if-changed"),
+            "{err}"
+        );
+    }
 }
 
 /// DECISIONS Note M5: `--set packing.fill.<role>` writes a packed channel that has no source; it is provenance

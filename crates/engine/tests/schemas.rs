@@ -14,7 +14,7 @@ fn committed_schemas_match_the_types() {
         let committed = std::fs::read(&path).unwrap_or_default();
         assert!(
             committed == schema_json(kind).as_bytes(),
-            "schema/{} is stale: run `sdc presets schema all --out schema`",
+            "schema/{} is stale: run `sdc presets schema all --out schema --overwrite`",
             kind.file_name()
         );
     }
@@ -94,7 +94,7 @@ fn a_unit_enum_is_never_written_as_one_of_in_a_committed_schema() {
     assert!(
         failures.is_empty(),
         "a unit enum is written as `oneOf` because its variants have `///` docs. Use `//` on the variants, \
-         then regenerate with `sdc presets schema all --out schema`:\n{}",
+         then regenerate with `sdc presets schema all --out schema --overwrite`:\n{}",
         failures.join("\n")
     );
     let stale: Vec<String> = UNIT_ENUMS_AS_ONE_OF
@@ -165,7 +165,8 @@ fn schema_json_is_deterministic_lf_and_newline_terminated() {
 #[test]
 fn write_all_writes_every_file_and_names_round_trip() {
     let dir = tempfile::tempdir().unwrap();
-    write_all(dir.path()).unwrap();
+    let done = write_all(dir.path(), false);
+    assert!(done.kept.is_empty() && done.error.is_none(), "{done:?}");
     for kind in SchemaKind::FILES {
         let text = std::fs::read_to_string(dir.path().join(kind.file_name())).unwrap();
         assert_eq!(text, schema_json(kind));
@@ -174,6 +175,28 @@ fn write_all_writes_every_file_and_names_round_trip() {
     }
     assert_eq!("all".parse::<SchemaKind>(), Ok(SchemaKind::All));
     assert!("nope".parse::<SchemaKind>().is_err());
+}
+
+/// P3, BV3: a second write of the same text keeps nothing; a changed file is kept and listed (its bytes stay) until
+/// `overwrite`, and the other files are written either way.
+#[test]
+fn write_all_keeps_a_changed_file_until_overwrite() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(write_all(dir.path(), false).kept.is_empty());
+    assert!(write_all(dir.path(), false).kept.is_empty());
+    let edited = dir.path().join(SchemaKind::Config.file_name());
+    std::fs::write(&edited, b"{\"hand\": true}").unwrap();
+    let done = write_all(dir.path(), false);
+    assert!(done.error.is_none(), "{done:?}");
+    assert_eq!(done.kept.len(), 1, "{done:?}");
+    assert_eq!(done.kept[0].path, edited);
+    assert_eq!(std::fs::read(&edited).unwrap(), b"{\"hand\": true}");
+    let done = write_all(dir.path(), true);
+    assert!(done.kept.is_empty() && done.error.is_none(), "{done:?}");
+    assert_eq!(
+        std::fs::read_to_string(&edited).unwrap(),
+        schema_json(SchemaKind::Config)
+    );
 }
 
 /// The shapes added in review fixes are in the schemas (the verbs' reports are checked against their types in

@@ -7,6 +7,7 @@ use crate::config::Profile;
 use crate::events::EngineEvent;
 use crate::manifest::ManifestRecord;
 use crate::presets::{ConfigFile, PresetFile};
+use crate::publish::{publish, Claim, NotWritten, Outcome};
 use crate::reports::{DdsInfo, DdsValidation};
 use serde_json::{Map, Value};
 use std::fmt;
@@ -121,13 +122,51 @@ pub fn schema_json(kind: SchemaKind) -> String {
     text
 }
 
-/// Writes `<name>.schema.json` for every kind into `dir` (created if missing).
-pub fn write_all(dir: &Path) -> std::io::Result<()> {
+/// What [`write_all`] and [`write_one`] did: the files kept (a schema file has no record, so one that differs from the
+/// generated text is not Tessalith's to replace without `overwrite`, P3), and the I/O error that stopped the run, if any.
+#[derive(Debug, Default)]
+pub struct SchemaWrite {
+    pub kept: Vec<NotWritten>,
+    pub error: Option<std::io::Error>,
+}
+
+/// Writes `kind`'s schema file into `dir` (created if missing) through `publish`: a byte-identical file is adopted, a
+/// differing one is kept and returned unless `overwrite`. A folder at the destination is an error naming it.
+pub fn write_one(
+    dir: &Path,
+    kind: SchemaKind,
+    overwrite: bool,
+) -> std::io::Result<Option<NotWritten>> {
     std::fs::create_dir_all(dir)?;
-    for kind in SchemaKind::FILES {
-        std::fs::write(dir.join(kind.file_name()), schema_json(kind))?;
+    let claim = Claim {
+        any: overwrite,
+        ..Claim::default()
+    };
+    match publish(
+        &dir.join(kind.file_name()),
+        schema_json(kind).as_bytes(),
+        &claim,
+        None,
+    )? {
+        Outcome::Done { .. } => Ok(None),
+        Outcome::NotWritten(nw) => Ok(Some(nw)),
     }
-    Ok(())
+}
+
+/// Writes `<name>.schema.json` for every kind into `dir` (created if missing). A refusal is listed and the run goes
+/// on; the first I/O error stops it with the list so far kept.
+pub fn write_all(dir: &Path, overwrite: bool) -> SchemaWrite {
+    let mut done = SchemaWrite::default();
+    for kind in SchemaKind::FILES {
+        match write_one(dir, kind, overwrite) {
+            Ok(kept) => done.kept.extend(kept),
+            Err(e) => {
+                done.error = Some(e);
+                break;
+            }
+        }
+    }
+    done
 }
 
 /// The `#/$defs/` prefix of the generator's references.
