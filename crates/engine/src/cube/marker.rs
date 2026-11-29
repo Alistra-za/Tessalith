@@ -33,7 +33,7 @@ pub fn alpha_of(roughness: Option<f64>) -> Result<u8, String> {
 /// Which existing marker file `write_marker` may replace besides one it can show is a marker (Note LY).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarkerOverwrite {
-    /// Only a valid marker cube, or equal bytes.
+    /// Only a marker cube (a 152-byte 1x1 cube DDS, FO12), or equal bytes.
     No,
     /// Only a file whose bytes hash to this SHA-256, whatever it is: the user's approval of that file. A different
     /// file, a valid marker included, is kept.
@@ -51,9 +51,11 @@ pub fn write_marker(
     overwrite: MarkerOverwrite,
 ) -> Result<Result<(), NotWritten>, String> {
     let bytes = marker_bytes(rgb, alpha);
-    // FO12: a valid marker is Tessalith's whatever its colour. An approval alone decides when there is one.
-    let is_marker =
-        |b: &[u8]| b.len() == 152 && read_dds(b).is_ok_and(|f| f.is_cubemap && f.width == 1);
+    // FO12: a 152-byte 1x1 cube DDS is a marker, Tessalith's whatever its colour. An approval alone decides when there
+    // is one.
+    let is_marker = |b: &[u8]| {
+        b.len() == 152 && read_dds(b).is_ok_and(|f| f.is_cubemap && f.width == 1 && f.height == 1)
+    };
     let claim = match &overwrite {
         MarkerOverwrite::No => Claim {
             accept: Some(&is_marker),
@@ -156,6 +158,29 @@ mod tests {
         let r = write_marker(&p, [1, 2, 3], 255, MarkerOverwrite::Approved(ten));
         assert_eq!(reason(r), NotWrittenReason::ChangedSinceApproved);
         assert_eq!(std::fs::read(&p).unwrap(), valid);
+    }
+
+    /// FO12 covers a 1x1 cube only: a 152-byte legacy cube of another shape (1x4 R8 fills the same 24 payload bytes)
+    /// is another program's file. Catches a guard that checks the width alone.
+    #[test]
+    fn a_152_byte_cube_that_is_not_1x1_is_kept() {
+        let mut b = marker_bytes([1, 2, 3], 255);
+        let mut put = |at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        put(12, 4); // height
+        put(80, 0x40); // DDPF_RGB, no alpha
+        put(88, 8); // bits, then the R, G, B and A masks
+        put(92, 0xff);
+        put(96, 0);
+        put(100, 0);
+        put(104, 0);
+        let f = read_dds(&b).unwrap();
+        assert!(f.is_cubemap && (f.width, f.height) == (1, 4) && b.len() == 152);
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("m_e.dds");
+        std::fs::write(&p, &b).unwrap();
+        let r = write_marker(&p, [1, 2, 3], 255, MarkerOverwrite::No);
+        assert_eq!(reason(r), NotWrittenReason::Unrecorded);
+        assert_eq!(std::fs::read(&p).unwrap(), b);
     }
 
     #[test]

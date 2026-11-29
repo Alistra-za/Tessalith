@@ -1316,15 +1316,6 @@ pub(crate) enum Presence {
     Unknown,
 }
 
-/// What one metadata call finds at `output`, for a writer that has no classification of its own (the Also copies).
-pub(crate) fn presence_at(output: &Path) -> Presence {
-    match std::fs::metadata(output) {
-        Ok(_) => Presence::Present,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Presence::Absent,
-        Err(_) => Presence::Unknown,
-    }
-}
-
 /// A ready output at its verdict: what is there, its record's `if-changed` verdict, and the ownership that weighs.
 type AtVerdict = (Presence, Option<Currency>, Option<Ownership>);
 
@@ -5236,15 +5227,18 @@ fn done_event(s: &BatchSummary) -> EventKind {
         failed: s.failed,
         validation_failed: s.validation_failed,
         cancelled: s.cancelled.iter().map(|p| slash(p)).collect(),
-        not_written: s
-            .not_written
-            .iter()
-            .map(|nw| crate::events::NotWrittenEvent {
-                path: slash(&nw.path),
-                reason: nw.reason.to_string(),
-            })
-            .collect(),
+        not_written: not_written_events(&s.not_written),
     }
+}
+
+/// The not-written list as `batch_done` carries it, in the order given.
+pub(crate) fn not_written_events(list: &[NotWritten]) -> Vec<crate::events::NotWrittenEvent> {
+    list.iter()
+        .map(|nw| crate::events::NotWrittenEvent {
+            path: slash(&nw.path),
+            reason: nw.reason.to_string(),
+        })
+        .collect()
 }
 
 #[cfg(test)]

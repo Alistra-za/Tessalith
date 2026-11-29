@@ -173,7 +173,8 @@ codes! {
     DeriveNotConverted = "DERIVE-NOT-CONVERTED" => Info,
     // Data {glossiness, specular_strength, env_map}: suggested NIF values for the set.
     DeriveNifSuggest = "DERIVE-NIF-SUGGEST" => Info,
-    // Track A Also export (Note CN): the Vanilla or CM phase stopped with an engine error; its exit code is kept.
+    // Track A Also export (Note CN): the Vanilla or CM phase stopped with an engine error; its exit code is kept. A
+    // Vanilla run that failed after Vanilla copies were refused lists them in `data.not_written` (`batch_done`'s rows).
     AlsoPhaseFailed = "ALSO-PHASE-FAILED" => Error,
     // A `_generated` file (Note CO, GV) skipped because a real map fills its slot.
     GenReplaced = "GEN-REPLACED" => Info,

@@ -1742,3 +1742,156 @@ fn a_hashless_vanilla_record_with_a_matching_stamp_is_replaced() {
         Some(engine::publish::sha256_hex(&now).as_str())
     );
 }
+
+/// Catches a copy that looks at its destination again after reading its twin: a file that appeared during the twin read
+/// is there by then, and `overwrite` would replace it. The first look found the path absent, so it is published
+/// no-clobber.
+#[test]
+fn a_file_that_appears_during_the_twin_read_is_kept_even_under_overwrite() {
+    let (_d, m, loc) = project(cup);
+    let copy = loc.join("Mod Vanilla/textures/clutter/cup.dds");
+    let late = copy.clone();
+    let _hook = engine::publish::on_before_copy_read(&copy, move || {
+        std::fs::create_dir_all(late.parent().unwrap()).unwrap();
+        std::fs::write(&late, b"late").unwrap();
+    });
+    let mut req = request(&m, &loc);
+    req.on_existing = OnExisting::Overwrite;
+    let s = also(req, &spec(&loc, &[AlsoTarget::Vanilla])).0.unwrap();
+    assert_eq!(std::fs::read(&copy).unwrap(), b"late");
+    let v = phase(&s, Phase::Vanilla);
+    assert_eq!(v.not_written.len(), 1, "{s:#?}");
+    assert_eq!(v.not_written[0].path, copy);
+    assert_eq!(
+        v.not_written[0].reason,
+        engine::publish::NotWrittenReason::AppearedDuringExport
+    );
+}
+
+/// FS-C2: a copy whose record holds neither a hash nor a stamp cannot be shown to be Tessalith's, so it is kept and
+/// listed `Unproven`. Catches the refusal listed as `Unrecorded` (as if the copy had no record at all).
+#[test]
+fn a_vanilla_record_with_neither_hash_nor_stamp_lists_the_copy_unproven() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    also(request(&m, &loc), &sp).0.unwrap();
+    let van = loc.join("Mod Vanilla");
+    let mut rec: ManifestRecord = serde_json::from_value(record(&van, CUP_N).raw).unwrap();
+    rec.output_sha256 = None;
+    rec.output_stamp = None;
+    Manifest::at(&van).append(&rec).unwrap();
+    let before = std::fs::read(van.join(CUP_N)).unwrap();
+    change_cup_n_source(&m);
+    let s = also(request(&m, &loc), &sp).0.unwrap();
+    assert_eq!(std::fs::read(van.join(CUP_N)).unwrap(), before, "kept");
+    let v = phase(&s, Phase::Vanilla);
+    assert_eq!(v.not_written.len(), 1, "{s:#?}");
+    assert_eq!(v.not_written[0].path, van.join(CUP_N));
+    assert_eq!(
+        v.not_written[0].reason,
+        engine::publish::NotWrittenReason::Unproven
+    );
+}
+
+/// Replaces the Vanilla manifest with a folder when the refused copy's skip event goes out, so the Vanilla run fails
+/// before its `batch_done`.
+struct BreakManifest {
+    inner: Arc<VecSink>,
+    key: String,
+    manifest: std::path::PathBuf,
+}
+
+impl EventSink for BreakManifest {
+    fn emit(&self, ev: &EngineEvent) {
+        if ev.job.as_deref() == Some(self.key.as_str())
+            && matches!(
+                ev.kind,
+                EventKind::FileSkipped {
+                    kind: SkipKind::UnknownExisting,
+                    ..
+                }
+            )
+        {
+            std::fs::remove_file(&self.manifest).unwrap();
+            std::fs::create_dir(&self.manifest).unwrap();
+        }
+        self.inner.emit(ev);
+    }
+}
+
+/// A copy's refusal reaches a terminal event even when the Vanilla run then fails before its `batch_done` (its manifest
+/// cannot be read): the `ALSO-PHASE-FAILED` warning's `data.not_written` lists it once. Catches the carried list put
+/// back into the summary only.
+#[test]
+fn a_copy_refusal_reaches_the_phase_failure_when_the_vanilla_run_fails() {
+    let Edited {
+        _dir, m, loc, copy, ..
+    } = an_edited_copy_and_a_new_twin();
+    let inner = Arc::new(VecSink::default());
+    let sink = Arc::new(BreakManifest {
+        inner: inner.clone(),
+        key: format!("Mod Vanilla/{CUP_N}"),
+        manifest: Manifest::at(&loc.join("Mod Vanilla")).path().to_path_buf(),
+    });
+    let s = also_with(
+        request(&m, &loc),
+        &spec(&loc, &[AlsoTarget::Vanilla]),
+        sink,
+        &CancelToken::default(),
+    )
+    .unwrap();
+    let ev = inner.take();
+    assert_eq!(
+        s.error.as_ref().map(|e| e.0),
+        Some(Phase::Vanilla),
+        "{s:#?}"
+    );
+    let rows: Vec<_> = ev
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::Warning(w) if w.code == engine::codes::Code::AlsoPhaseFailed => {
+                Some(w.data["not_written"].clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rows.len(), 1, "one phase failure");
+    let rows = rows[0].as_array().expect("the failure lists the refusal");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0]["path"].as_str().unwrap().ends_with(CUP_N),
+        "{rows:?}"
+    );
+    assert_eq!(
+        rows[0]["reason"],
+        engine::publish::NotWrittenReason::Changed.to_string()
+    );
+    assert_eq!(s.combined().not_written.len(), 1, "{s:#?}");
+    assert_eq!(s.combined().not_written[0].path, copy);
+}
+
+/// The copy's record holds the hash of the bytes it published, not its twin's: the twin's record here carries another
+/// hash, and the twin is still current (its stamp matches, so it is not read). Catches the twin's `output_sha256` left
+/// in the copy's record.
+#[test]
+fn a_copy_records_the_hash_of_its_own_bytes() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    also(request(&m, &loc), &sp).0.unwrap();
+    let (pbr, van) = (loc.join("Mod PBR"), loc.join("Mod Vanilla"));
+    let mut twin: ManifestRecord = serde_json::from_value(record(&pbr, CUP_N).raw).unwrap();
+    let other = engine::publish::sha256_hex(b"not the twin's bytes");
+    twin.output_sha256 = Some(other.clone());
+    Manifest::at(&pbr).append(&twin).unwrap();
+    std::fs::remove_file(van.join(CUP_N)).unwrap();
+    let s = also(request(&m, &loc), &sp).0.unwrap();
+    assert_eq!(phase(&s, Phase::Pbr).converted, 0, "the twin is current");
+    assert_eq!(s.copied, 1, "{s:#?}");
+    let now = std::fs::read(van.join(CUP_N)).unwrap();
+    let got = record(&van, CUP_N).output_sha256;
+    assert_ne!(got.as_deref(), Some(other.as_str()));
+    assert_eq!(
+        got.as_deref(),
+        Some(engine::publish::sha256_hex(&now).as_str())
+    );
+}

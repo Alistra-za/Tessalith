@@ -1355,7 +1355,7 @@ fn a_check_in_a_later_also_phase_keys_its_events_with_the_phase_prefix() {
 
 /// Note LY (review r2 I3): a Vanilla copy the export keeps (its file was edited, size and mtime unchanged) is listed once
 /// on the Vanilla phase's `batch_done` line, not twice and not on another phase's. Catches the copy summary's list
-/// added to the run's again.
+/// added to the run's again, and the row carried on another phase's line.
 #[test]
 fn an_also_copy_refusal_is_one_json_line_row() {
     let fx = Fx::new();
@@ -1385,6 +1385,14 @@ fn an_also_copy_refusal_is_one_json_line_row() {
         .filter(|e| e["not_written"].as_array().is_some_and(|a| !a.is_empty()))
         .collect();
     assert_eq!(carrying.len(), 1, "{}", text(&o.stdout));
+    // The Vanilla phase's line: the batch of the copy's own skip event.
+    let skip = ev
+        .iter()
+        .find(|e| {
+            e["kind"] == "file_skipped" && e["job_key"] == "in Vanilla/textures/clutter/cup_n.dds"
+        })
+        .expect("the copy's skip event");
+    assert_eq!(carrying[0]["batch"], skip["batch"]);
     let rows = carrying[0]["not_written"].as_array().unwrap();
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert!(

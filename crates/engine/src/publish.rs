@@ -1463,6 +1463,7 @@ enum Kind {
     BeforeAdoptStamp,
     BeforeReopen,
     BeforeHold,
+    BeforeCopyRead,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -1553,6 +1554,18 @@ pub fn on_before_reopen(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Ho
 #[cfg(feature = "test-hooks")]
 pub fn on_before_hold(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
     add_hook(Kind::BeforeHold, path, f)
+}
+
+/// Run `f` in an Also copy after its destination's first look and before its PBR twin is read; keyed by the copy's
+/// destination path as given.
+#[cfg(feature = "test-hooks")]
+pub fn on_before_copy_read(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
+    add_hook(Kind::BeforeCopyRead, path, f)
+}
+
+/// The `on_before_copy_read` seam, which `also`'s copies run.
+pub(crate) fn before_copy_read(path: &Path) {
+    run_hook(Kind::BeforeCopyRead, path);
 }
 
 /// The hook for `kind` at `path`, run outside the registry's lock (a hook does I/O and may register others).
