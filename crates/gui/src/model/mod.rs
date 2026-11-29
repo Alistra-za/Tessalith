@@ -3793,14 +3793,14 @@ impl AppModel {
         // so it proves nothing here.
         let recorded = history::record_for(&shas, &p.path).map(str::to_owned);
         // Note LY: the export's approval for this exact path; transitional (P2, until Review's question goes in Task
-        // 11b): Review's Overwrite answer for this path. A Keep answer never authorizes.
-        let answered = answer
-            .as_ref()
-            .filter(|a| a.path == p.path && a.overwrite)
-            .and_then(|a| a.sha.clone());
-        let approved = json_finish::approved_for(&self.export.approvals, &p.path)
-            .map(str::to_owned)
-            .or(answered);
+        // 11b): Review's Overwrite answer for this path. A Keep answer never authorizes. FS-C35: when both exist the
+        // one the file holds now grants, as in Review's preview (`pgp_grant`).
+        let answered = answer.as_ref().and_then(|a| a.overwrite_sha(&p.path));
+        let approved = json_finish::granting_hash(
+            json_finish::approved_for(&self.export.approvals, &p.path),
+            answered,
+            || history::sha256_of(&p.path),
+        );
         let kept_by_answer = answer
             .as_ref()
             .is_some_and(|a| a.path == p.path && !a.overwrite);

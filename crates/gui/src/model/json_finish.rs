@@ -24,10 +24,26 @@ pub(super) fn approved_for<'a>(approvals: &'a Approvals, path: &Path) -> Option<
         .map(|(_, sha)| sha.as_str())
 }
 
+/// FS-C35: the one answer precedence of Review's preview and the export. From the drawer's approval (`approved`) and
+/// Review's Overwrite answer (`answered`) for one path, the hash that grants: when both exist and differ, the one the
+/// file holds now (`current`, read only then); otherwise, or when neither matches, the approval, then the answer. Both
+/// alone decide, so a stale approval never grants the answered bytes, and never refuses them either.
+pub(super) fn granting_hash(
+    approved: Option<&str>,
+    answered: Option<&str>,
+    current: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    match (approved, answered) {
+        (Some(a), Some(b)) if a != b && current().as_deref() == Some(b) => Some(b.to_owned()),
+        (a, b) => a.or(b).map(str::to_owned),
+    }
+}
+
 /// One guarded JSON write, for every kind (Note LY): `publish` writes `text` when the file is absent, holds these
 /// bytes, hashes to the record written for this very file in `out` (spec C1, FS-C31: `history::record_for`) or to
-/// `approved`, which alone decides; the record then gets the hash of `text` under the exact path (C3). A file kept (not Tessalith's, changed during the export, unreadable)
-/// adds its note and a `kind` row to `refused`, and its record stays. A case-only rename (O6, C14) is settled only
+/// `approved`, which alone decides; the record then gets the hash of `text` under the exact path (C3). A file kept
+/// (not Tessalith's, changed during the export, unreadable) adds its note and a `kind` row to `refused`, and its
+/// record stays. A case-only rename (O6, C14) is settled only
 /// after the write: the old spelling, when it is the same regular file, gets the new name; a link or another file
 /// is kept with a note (FS-C29, `history::fix_case`). Returns whether the file holds `text` now.
 pub(super) fn guarded_write(

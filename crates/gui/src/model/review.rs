@@ -112,6 +112,14 @@ impl JsonAnswer {
     pub fn answers(&self, l: &JsonLine) -> bool {
         self.path == l.path && self.sha == l.sha
     }
+
+    /// Note LY: the hash this answer approves for `path`: an Overwrite answer for that path, tied to the bytes it was
+    /// given for. Keep approves nothing.
+    pub fn overwrite_sha(&self, path: &Path) -> Option<&str> {
+        (self.overwrite && self.path == path)
+            .then_some(self.sha.as_deref())
+            .flatten()
+    }
 }
 
 /// What is at `path` against the hash recorded for Tessalith's last write there.
@@ -808,13 +816,13 @@ impl AppModel {
             if run_dep {
                 run_records = true;
                 let last = self.pgp_record(&p.root, &p.path);
-                // A file edited outside Tessalith changes only under an approval of its bytes or Review's Overwrite
-                // answer (otherwise only the same bytes are written over it, which can still rename its old spelling).
-                let changes = match disk_state(&p.path, approved.or(last.as_deref())) {
+                // A file edited outside Tessalith changes only under the granting hash, an approval of its bytes or
+                // Review's Overwrite answer (FS-C35; otherwise only the same bytes are written over it, which can
+                // still rename its old spelling).
+                let grant = self.pgp_grant(p, approved);
+                let changes = match disk_state(&p.path, grant.as_deref().or(last.as_deref())) {
                     DiskState::New | DiskState::Ours => true,
-                    DiskState::Edited => {
-                        self.pgp_overwrite_answered(p) || renamed_twin(&p.path).is_some()
-                    }
+                    DiskState::Edited => renamed_twin(&p.path).is_some(),
                     DiskState::Unreadable => false,
                 };
                 if changes {
@@ -1061,20 +1069,17 @@ impl AppModel {
     }
 
     /// `finish_json`'s decision for the PGPatcher JSON `text` (ruling 3c-46): `pbr_export::finish` writes a file that is
-    /// absent, holds these bytes or hashes to `approved` (the export's approval for this path, which alone decides) or
-    /// else to Tessalith's record (`may_replace`); a file edited outside Tessalith only with Review's Overwrite answer
-    /// for the bytes on disk now.
+    /// absent, holds these bytes or hashes to the granting hash (`pgp_grant`: the export's approval for this path or
+    /// Review's Overwrite answer, which alone decides) or else to Tessalith's record (`may_replace`).
     fn pgp_writes(&self, p: &pbr_export::PendingJson, text: &str, approved: Option<&str>) -> bool {
+        let grant = self.pgp_grant(p, approved);
         let last = self.pgp_record(&p.root, &p.path);
-        match engine::dds::may_replace(
+        engine::dds::may_replace(
             &p.path,
             text.as_bytes(),
-            super::history::recorded(approved.or(last.as_deref())),
-        ) {
-            Ok(()) => true,
-            Err(engine::dds::Kept::Foreign) => self.pgp_overwrite_answered(p),
-            Err(_) => false,
-        }
+            super::history::recorded(grant.as_deref().or(last.as_deref())),
+        )
+        .is_ok()
     }
 
     /// Ruling 3c-55: `Produced` before the copies: the output of every job in the run, whatever its state, and the
@@ -1096,14 +1101,15 @@ impl AppModel {
         produced
     }
 
-    /// `finish_json`'s Overwrite arm: Review's answer is Overwrite, for the PGPatcher JSON as it is on disk now.
-    fn pgp_overwrite_answered(&self, p: &pbr_export::PendingJson) -> bool {
-        self.review
+    /// FS-C35: the hash that grants replacing the PGPatcher JSON, from the export's approval (`approved`) and Review's
+    /// Overwrite answer, by `finish_json`'s precedence (`json_finish::granting_hash`).
+    fn pgp_grant(&self, p: &pbr_export::PendingJson, approved: Option<&str>) -> Option<String> {
+        let answered = self
+            .review
             .as_ref()
             .and_then(|r| r.json_answer.as_ref())
-            .is_some_and(|a| {
-                a.overwrite && a.path == p.path && a.sha.is_some() && sha256_of(&p.path) == a.sha
-            })
+            .and_then(|a| a.overwrite_sha(&p.path));
+        super::json_finish::granting_hash(approved, answered, || sha256_of(&p.path))
     }
 
     /// Preview `copy_files` for an owner outside this run. Each borrower checks its destination against the owner's

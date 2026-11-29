@@ -848,6 +848,52 @@ fn a_pgpatcher_record_never_grants_the_json_of_a_fold_twin_folder() {
     );
 }
 
+/// FS-C35 (T11 r1 review): Review and export use one answer precedence. The drawer approves the PGPatcher JSON as `A`,
+/// the file changes to `B`, and Review answers Overwrite for `B`: the fresh answer grants, so the preview lists the
+/// JSON as written and the export writes it. Catches a preview that lets the answer grant while the finisher lets the
+/// stale approval alone decide (and refuse), and a fix that makes the approval refuse in both.
+#[test]
+fn a_fresh_overwrite_answer_wins_over_a_stale_approval_in_preview_and_export() {
+    const B: &str = "{ \"edited\": \"again\" }\n";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    export_through_and_wait(&mut m);
+    let p = pgp_json_path(&m);
+    std::fs::write(&p, FOREIGN_JSON).unwrap();
+    idle(&mut m);
+    m.export_clicked();
+    if m.review.is_some() {
+        m.answer_review_json(false);
+        m.export_from_review();
+    }
+    idle(&mut m);
+    assert_eq!(
+        listed(&m),
+        [(p.clone(), NotWrittenReason::Changed)],
+        "guard"
+    );
+    m.set_nif_review_rows(vec![nif_row(r"meshes\x.nif")]);
+    tick_all(&mut m);
+    m.overwrite_not_written().unwrap();
+    assert!(m.review.is_some() && m.export.running.is_none(), "guard");
+    std::fs::write(&p, B).unwrap();
+    m.expire_review_json();
+    idle(&mut m);
+    assert!(m.pgp_json_edited(), "guard: Review asks about B");
+    m.answer_review_json(true);
+    let previewed = previewed_written(&mut m, &p);
+    m.export.summary = None;
+    m.export_from_review();
+    idle(&mut m);
+    assert!(m.export.summary.is_some(), "{:?}", m.review_gate());
+    let written = read(&p) != B.as_bytes();
+    assert_eq!(
+        (previewed, written),
+        (true, true),
+        "(previewed, written): the fresh answer for B grants in both"
+    );
+}
+
 /// FS-C27 (T11 review): Review's preview does not read the legacy single hash as ownership either. A foreign JSON
 /// whose bytes hash to it, with no per-name record, is shown as not Tessalith's and is not listed as written, as the
 /// export keeps it.
