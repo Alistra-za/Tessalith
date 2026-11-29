@@ -601,6 +601,29 @@ mod breakdown {
         q
     }
 
+    /// The profiles one planned job is timed under: `pk`, the width-3 chain `chain_kaiser` (T1's measure), and the whole
+    /// chains of measure (g). Each carries the filter the planner resolved for the job (`p.mips.filter`), so an
+    /// above-range HDR job that the range rule sent to tent (Note LZ2) is timed as tent, never as a Kaiser chain
+    /// production would not run.
+    fn job_profiles(p: &Profile, only_kaiser: bool) -> (Profile, Vec<(&'static str, Profile)>) {
+        let filter = p.mips.filter;
+        let pk = with(p, filter, DEFAULT_KAISER_WIDTH, false);
+        let configs = if only_kaiser {
+            vec![(CHAINS[1], pk.clone())]
+        } else {
+            vec![
+                (
+                    CHAINS[0],
+                    with(p, MipFilter::Box, DEFAULT_KAISER_WIDTH, false),
+                ),
+                (CHAINS[1], pk.clone()),
+                (CHAINS[2], with(p, filter, DEFAULT_KAISER_WIDTH, true)),
+                (CHAINS[3], with(p, filter, 6, false)),
+            ]
+        };
+        (pk, configs)
+    }
+
     /// Measure (g): the whole `build_chain_for_output` of each configuration in `chains`, without recording.
     fn chains(
         work: &Work,
@@ -694,9 +717,10 @@ mod breakdown {
         if !only_kaiser {
             if kaiser {
                 parts(work, pk, row);
-            } else {
+            } else if effective_filter(work, pk) == MipFilter::Box {
                 fallback(work, pk, row);
             }
+            // A tent job (an above-range HDR image) has no Kaiser part and no box step: its whole chain only.
         }
         chains(work, configs, row);
     }
@@ -866,23 +890,7 @@ mod breakdown {
             let (img, info) = crate::load::load_image_as(&job.input, p.alpha.exr_straight)
                 .unwrap_or_else(|e| panic!("{}: {e}", job.input.display()));
             let work = crate::ops::preprocess_with(img, p, crate::ops::SourceTransfer::of(&info));
-            let pk = with(p, MipFilter::Kaiser, DEFAULT_KAISER_WIDTH, false);
-            let configs: Vec<(&'static str, Profile)> = if only_kaiser {
-                vec![(CHAINS[1], pk.clone())]
-            } else {
-                vec![
-                    (
-                        CHAINS[0],
-                        with(p, MipFilter::Box, DEFAULT_KAISER_WIDTH, false),
-                    ),
-                    (CHAINS[1], pk.clone()),
-                    (
-                        CHAINS[2],
-                        with(p, MipFilter::Kaiser, DEFAULT_KAISER_WIDTH, true),
-                    ),
-                    (CHAINS[3], with(p, MipFilter::Kaiser, 6, false)),
-                ]
-            };
+            let (pk, configs) = job_profiles(p, only_kaiser);
             let kaiser = effective_filter(&work, &pk) == MipFilter::Kaiser;
             if kaiser {
                 kaiser_textures.insert(texture.clone());
@@ -1024,6 +1032,52 @@ mod breakdown {
             measure(&work, &pk, &[], false, false, &mut sink);
             let want: Vec<_> = (1..5).map(|l| (Some(l), "box_step")).collect();
             assert_eq!(got, want);
+        }
+
+        /// A BC6H glow whose image peaks at 4 and that the planner sent to tent (Note LZ2) is timed as tent: every
+        /// Kaiser-labelled chain carries tent, the effective filter is not Kaiser, and the job emits whole-chain rows
+        /// only (no resample part, no box step). Catches a harness that assigns Kaiser to every job: its chain would
+        /// be a Kaiser chain production never runs and the job would count among the Kaiser textures.
+        #[test]
+        fn an_above_range_hdr_job_is_timed_as_tent_and_is_no_kaiser_texture() {
+            let mut p = PresetRegistry::builtin()
+                .unwrap()
+                .profile("cs-quality", Target::Cs, Subtype::Glow)
+                .unwrap();
+            p.format = crate::config::Format::Bc6hUf16;
+            p.alpha.policy = AlphaPolicy::Remove;
+            p.mips.filter = MipFilter::Tent;
+            assert_eq!(crate::filter::filter_allowed(&p), Ok(()), "premise");
+            let mut img = Rgba32F::new(16, 16, [0.5, 0.25, 0.75, 1.0]);
+            img.px[37][0] = 4.0;
+            let work = Work {
+                img,
+                alpha_present: false,
+                domain: Domain::Hdr,
+                roughness_r_squared: false,
+                nonfinite_samples: 0,
+                source_coverage: None,
+            };
+            let (pk, configs) = job_profiles(&p, false);
+            assert_eq!(pk.mips.filter, MipFilter::Tent);
+            let filters: Vec<_> = configs.iter().map(|c| (c.0, c.1.mips.filter)).collect();
+            assert_eq!(
+                filters,
+                [
+                    (CHAINS[0], MipFilter::Box),
+                    (CHAINS[1], MipFilter::Tent),
+                    (CHAINS[2], MipFilter::Tent),
+                    (CHAINS[3], MipFilter::Tent),
+                ]
+            );
+            let kaiser = effective_filter(&work, &pk) == MipFilter::Kaiser;
+            assert!(!kaiser, "the job does not run Kaiser");
+            let mut got = Vec::new();
+            let mut sink = |level: Option<usize>, part: &'static str, _: Duration| {
+                got.push((level, part));
+            };
+            measure(&work, &pk, &configs, false, kaiser, &mut sink);
+            assert_eq!(got, CHAINS.map(|c| (None, c)));
         }
 
         /// A mixed selection (a normal map, a model-space normal map, a squared-roughness map) in full mode measures
