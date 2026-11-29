@@ -393,12 +393,16 @@ fn json_dds(path: &Path) -> PathBuf {
 
 /// After a clean export (design §6): write each file whose `_m` is on disk, unless it was edited outside Tessalith,
 /// then report the recorded files this run did not write (D7: never deleted). `shas` is the record (path → hash of
-/// what was last written there); returns the new record.
+/// what was last written there); returns the new record. A file kept adds its row to `refused`; `approvals` are the
+/// export's (Note LY).
 pub fn finish(
     p: &PendingCm,
     shas: &BTreeMap<String, String>,
+    approvals: &super::json_finish::Approvals,
     notes: &mut Vec<String>,
+    refused: &mut Vec<super::export::NotWrittenRow>,
 ) -> BTreeMap<String, String> {
+    use super::json_finish::{approved_for, guarded_write};
     notes.extend(p.notes.iter().cloned());
     // Audit 08c-1: every record is kept, whatever folder it names and whether its file is there.
     let mut out = records_at(shas, &p.root);
@@ -414,9 +418,10 @@ pub fn finish(
             ));
             continue;
         }
-        // O6 (as in cs_pbr_export): a case-only rename drops sdc's own unchanged file under the old name; a hand
-        // edit stays.
-        if super::json_finish::guarded_write(&path, text, &mut out, notes) {
+        // O6, spec C14 (as in cs_pbr_export): a case-only rename gives sdc's own file the new name; a hand edit stays.
+        let approved = approved_for(approvals, &path);
+        let kind = super::review::JsonKind::ComplexMaterial;
+        if guarded_write(&path, text, kind, approved, &mut out, notes, refused) {
             written += 1;
         }
     }
@@ -461,9 +466,11 @@ impl super::json_finish::Guarded for PendingCm {
     fn write(
         &self,
         recorded: &BTreeMap<String, String>,
+        approvals: &super::json_finish::Approvals,
         notes: &mut Vec<String>,
+        refused: &mut Vec<super::export::NotWrittenRow>,
     ) -> BTreeMap<String, String> {
-        finish(self, recorded, notes)
+        finish(self, recorded, approvals, notes, refused)
     }
     fn current(&self) -> Vec<PathBuf> {
         super::also::current_files(&self.root, &self.files)

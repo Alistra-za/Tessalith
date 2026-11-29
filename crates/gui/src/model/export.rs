@@ -267,6 +267,9 @@ pub struct ExportModel {
     pub(super) finished: bool,
     /// The NIF edits run after this export: the result is made final when they report (`nif_export_result`).
     pub(super) finish_after_nif: bool,
+    /// Note LY: the overwrite approvals this export runs with (`OverwriteScope::Approved`'s map, empty without one);
+    /// the JSON finishers read them, so they expire with the export.
+    pub(super) approvals: BTreeMap<String, (std::path::PathBuf, String)>,
 }
 
 /// The source of `ExportModel::revision`: unique across models, so a cache never mistakes one for another.

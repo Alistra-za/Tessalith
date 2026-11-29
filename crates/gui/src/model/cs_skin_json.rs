@@ -401,12 +401,16 @@ fn text_now(f: &CsSkinFile) -> std::io::Result<(String, Vec<&'static str>)> {
 }
 
 /// After a clean export: write each file whose diffuse is on disk, unless it was edited outside Tessalith, then report
-/// the recorded files this run did not write (never deleted). Returns the new record.
+/// the recorded files this run did not write (never deleted). Returns the new record. A file kept adds its row to
+/// `refused`; `approvals` are the export's (Note LY).
 pub(super) fn finish(
     p: &PendingCsSkin,
     shas: &BTreeMap<String, String>,
+    approvals: &super::json_finish::Approvals,
     notes: &mut Vec<String>,
+    refused: &mut Vec<super::export::NotWrittenRow>,
 ) -> BTreeMap<String, String> {
+    use super::json_finish::{approved_for, guarded_write};
     notes.extend(p.notes.iter().cloned());
     let mut out = records_at(shas, &p.root);
     let mut written = 0;
@@ -435,7 +439,9 @@ pub(super) fn finish(
                 path.display()
             ));
         }
-        if super::json_finish::guarded_write(&path, &text, &mut out, notes) {
+        let approved = approved_for(approvals, &path);
+        let kind = super::review::JsonKind::CsSkin;
+        if guarded_write(&path, &text, kind, approved, &mut out, notes, refused) {
             written += 1;
         }
     }
@@ -471,9 +477,11 @@ impl super::json_finish::Guarded for PendingCsSkin {
     fn write(
         &self,
         recorded: &BTreeMap<String, String>,
+        approvals: &super::json_finish::Approvals,
         notes: &mut Vec<String>,
+        refused: &mut Vec<super::export::NotWrittenRow>,
     ) -> BTreeMap<String, String> {
-        finish(self, recorded, notes)
+        finish(self, recorded, approvals, notes, refused)
     }
     fn current(&self) -> Vec<PathBuf> {
         let files: Vec<(String, String)> = self
@@ -552,7 +560,13 @@ mod tests {
             vec![("controls", t.join("h_rfaos.dds"))],
         );
         let mut notes = vec![];
-        let shas = finish(&p, &BTreeMap::new(), &mut notes);
+        let shas = finish(
+            &p,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &mut notes,
+            &mut vec![],
+        );
         let text = std::fs::read_to_string(t.join("h.csskin.json")).unwrap();
         assert!(!text.contains("textures/h_rfaos.dds"), "{text}");
         assert!(text.contains("authoredFor"), "{text}");
@@ -579,7 +593,9 @@ mod tests {
             finish(
                 &pending(d.path(), diffuse, vec![]),
                 &BTreeMap::new(),
+                &BTreeMap::new(),
                 &mut notes,
+                &mut vec![],
             );
             let all = notes.join("\n");
             assert!(all.contains(want) && !all.contains(not), "{all}");

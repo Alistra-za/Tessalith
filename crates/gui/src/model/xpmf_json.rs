@@ -633,12 +633,16 @@ fn missing_texture<'a>(
 
 /// After a clean export: write each profile whose own textures are on disk, unless it was edited outside Tessalith,
 /// then report the recorded profiles this run did not write (never deleted). `shas` is the record (path → hash of
-/// what was last written there); returns the new record.
+/// what was last written there); returns the new record. A file kept adds its row to `refused`; `approvals` are the
+/// export's (Note LY).
 pub fn finish(
     p: &PendingXpmf,
     shas: &BTreeMap<String, String>,
+    approvals: &super::json_finish::Approvals,
     notes: &mut Vec<String>,
+    refused: &mut Vec<super::export::NotWrittenRow>,
 ) -> BTreeMap<String, String> {
+    use super::json_finish::{approved_for, guarded_write};
     notes.extend(p.notes.iter().cloned());
     let mut out = records_at(shas, &p.root);
     let mut written = 0;
@@ -651,7 +655,9 @@ pub fn finish(
             ));
             continue;
         }
-        if super::json_finish::guarded_write(&path, text, &mut out, notes) {
+        let approved = approved_for(approvals, &path);
+        let kind = super::review::JsonKind::Xpmf;
+        if guarded_write(&path, text, kind, approved, &mut out, notes, refused) {
             written += 1;
         }
     }
@@ -674,7 +680,7 @@ pub fn finish(
     }
     // Note GI27: the Vanilla folder's copies, with the same guard and reports (their records are absolute already).
     match p.vanilla.as_deref() {
-        Some(v) => finish(v, &out, notes),
+        Some(v) => finish(v, &out, approvals, notes, refused),
         None => out,
     }
 }
@@ -744,9 +750,11 @@ impl super::json_finish::Guarded for PendingXpmf {
     fn write(
         &self,
         recorded: &BTreeMap<String, String>,
+        approvals: &super::json_finish::Approvals,
         notes: &mut Vec<String>,
+        refused: &mut Vec<super::export::NotWrittenRow>,
     ) -> BTreeMap<String, String> {
-        finish(self, recorded, notes)
+        finish(self, recorded, approvals, notes, refused)
     }
     fn current(&self) -> Vec<PathBuf> {
         self.folders()

@@ -4875,10 +4875,11 @@ fn cm_project(dir: &std::path::Path, stem: &str) -> AppModel {
 }
 
 /// B1: the folder holds both the recorded JSON under its old spelling and a foreign JSON under the current one.
-/// The writer removes its own old spelling first, then keeps the foreign file (ruling 3c-51 (a)): the
-/// JSON is listed and the removed spelling counts under it.
+/// The writer keeps the foreign file, and, as it wrote nothing, its own old spelling too (spec C14: the old spelling
+/// is settled only after a write): nothing changes, Review lists the JSON as decided by the run (its `_m` is this
+/// run's), and it is a not-written row.
 #[test]
-fn a_case_twin_beside_a_foreign_json_lists_the_json_and_counts_the_twin_under_it() {
+fn a_case_twin_beside_a_foreign_json_keeps_both_and_lists_the_json_as_not_written() {
     use std::io::Write;
     let d = tempfile::tempdir().unwrap();
     let mut m = cm_project(d.path(), "silk");
@@ -4886,6 +4887,7 @@ fn a_case_twin_beside_a_foreign_json_lists_the_json_and_counts_the_twin_under_it
     export_and_compare(&mut m, d.path());
     let json = folder.join("silk_m.json");
     assert!(json.is_file(), "{:?}", m.export.notes);
+    let ours = std::fs::read(&json).unwrap();
     // The Kelvin sign lowercases to k in a JSON record key, but NTFS allows both names in an ordinary directory.
     let twin = folder.join("SIL\u{212A}_M.json");
     std::fs::rename(&json, &twin).unwrap();
@@ -4895,10 +4897,23 @@ fn a_case_twin_beside_a_foreign_json_lists_the_json_and_counts_the_twin_under_it
         .unwrap();
     assert!(twin.is_file(), "guard: both spellings are on disk");
     let s = export_and_compare(&mut m, d.path());
-    assert!(!twin.exists(), "the writer removed its own old spelling");
-    assert!(s.changed.contains(&twin) && !s.changed.contains(&json));
+    assert_eq!(
+        std::fs::read(&twin).unwrap(),
+        ours,
+        "the old spelling stays"
+    );
+    assert!(!s.changed.contains(&twin) && !s.changed.contains(&json));
     assert_eq!(std::fs::read(&json).unwrap(), b"{ \"theirs\": true }\n");
-    assert!(s.listed.contains(&json), "{:?}", s.w.outputs);
+    assert!(
+        s.w.outputs.iter().any(|o| o.path == json && o.marked),
+        "{:?}",
+        s.w.outputs
+    );
+    assert!(
+        m.export.not_written.iter().any(|r| r.entry.path == json),
+        "{:?}",
+        m.export.not_written
+    );
 }
 
 /// B7: new Tree Anim evidence lands while Review is open on an exported set with an automatic subsurface: the

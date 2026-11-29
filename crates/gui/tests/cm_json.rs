@@ -656,7 +656,13 @@ fn a_member_whose_dds_is_missing_gets_a_note_and_no_json() {
         ..Default::default()
     };
     let mut n = vec![];
-    let shas = finish(&p, &BTreeMap::new(), &mut n);
+    let shas = finish(
+        &p,
+        &BTreeMap::new(),
+        &Default::default(),
+        &mut n,
+        &mut vec![],
+    );
     assert!(shas.is_empty());
     assert!(!d.path().join("textures/a/x_m.json").exists());
     assert!(
@@ -1007,13 +1013,15 @@ fn finish_case_only_rename_rewrites_own_json_and_keeps_record() {
     let mut rec = finish(
         &cm_pending(d.path(), "m/Iron_M.json", 1.0),
         &BTreeMap::new(),
+        &Default::default(),
         &mut n,
+        &mut vec![],
     );
     std::fs::rename(d.path().join("m/Iron_M.dds"), d.path().join("m/iron_m.dds")).unwrap();
     for strength in [2.0, 3.0] {
         let p = cm_pending(d.path(), "m/iron_m.json", strength);
         let mut n = vec![];
-        rec = finish(&p, &rec, &mut n);
+        rec = finish(&p, &rec, &Default::default(), &mut n, &mut vec![]);
         assert!(!n.iter().any(|x| x.contains("edited outside")), "{n:?}");
         assert_eq!(
             rec.keys().collect::<Vec<_>>(),
@@ -1037,11 +1045,19 @@ fn finish_case_only_rename_keeps_a_hand_edit_and_its_record() {
     let r1 = finish(
         &cm_pending(d.path(), "m/Iron_M.json", 1.0),
         &BTreeMap::new(),
+        &Default::default(),
         &mut n,
+        &mut vec![],
     );
     std::fs::write(d.path().join("m/Iron_M.json"), "{ \"hand\": 1 }\n").unwrap();
     let mut n = vec![];
-    let r2 = finish(&cm_pending(d.path(), "m/iron_m.json", 2.0), &r1, &mut n);
+    let r2 = finish(
+        &cm_pending(d.path(), "m/iron_m.json", 2.0),
+        &r1,
+        &Default::default(),
+        &mut n,
+        &mut vec![],
+    );
     assert!(n.iter().any(|x| x.contains("edited outside")), "{n:?}");
     assert_eq!(r2, r1);
     let kept = d.path().join("m/Iron_M.json");

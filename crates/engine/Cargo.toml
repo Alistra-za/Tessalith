@@ -26,6 +26,9 @@ sha2.workspace = true
 hex.workspace = true
 globset.workspace = true
 walkdir.workspace = true
+# engine::publish::same_file: file identity (volume serial and file index) for case-only renames (spec C14); already in
+# the lock through walkdir.
+same-file.workspace = true
 humantime.workspace = true
 tempfile.workspace = true
 # The analysis cache's thumbnails are stored deflated (Note HV); already in the lock through esp.

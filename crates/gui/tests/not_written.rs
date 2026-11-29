@@ -446,3 +446,155 @@ fn review_opened_by_an_overwrite_previews_the_approvals() {
     );
     assert!(!written.contains(&&shown(&b)));
 }
+
+/// Bytes another program wrote over a JSON Tessalith wrote.
+const FOREIGN_JSON: &str = "{ \"edited\": \"elsewhere\" }\n";
+
+/// Through Review when the export opens it, then settled.
+fn export_through_and_wait(m: &mut AppModel) {
+    idle(m);
+    export_through(m);
+    idle(m);
+    assert!(m.export.summary.is_some(), "{:?}", m.review_gate());
+}
+
+/// A PBR project with one CS PBR texture set, exported, then `FOREIGN_JSON` written over its JSON and exported
+/// again; returns the JSON's path.
+fn cs_pbr_json_changed_after_export(dir: &Path) -> (AppModel, PathBuf) {
+    use sdc_gui::model::cs_pbr::Kind;
+    let mut m = pbr_opened_plain(dir);
+    m.add_cs_block("landscape/rock01", Kind::Txst);
+    m.set_cs_edids("landscape/rock01", Kind::Txst, &["LandscapeRock01".into()]);
+    export_through_and_wait(&mut m);
+    let f = m
+        .export_root()
+        .join("PBRTextureSets")
+        .join("LandscapeRock01.json");
+    assert!(f.is_file(), "{:?}", m.export.notes);
+    std::fs::write(&f, FOREIGN_JSON).unwrap();
+    export_through_and_wait(&mut m);
+    (m, f)
+}
+
+/// Note LY: a CS PBR JSON edited outside Tessalith is a not-written row, and Overwrite writes it and records the hash
+/// of what it wrote.
+#[test]
+fn an_edited_cs_pbr_json_is_listed_and_overwritable() {
+    use sdc_gui::model::review::JsonKind;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, f) = cs_pbr_json_changed_after_export(d.path());
+    assert_eq!(listed(&m), [(f.clone(), NotWrittenReason::Changed)]);
+    let row = &m.export.not_written[0];
+    assert_eq!(
+        row.kind,
+        RowKind::Json {
+            kind: JsonKind::CsPbr
+        }
+    );
+    assert_eq!(
+        row.entry.disk_sha256.as_deref(),
+        Some(sha256_hex(FOREIGN_JSON.as_bytes()).as_str())
+    );
+    assert_eq!(read(&f), FOREIGN_JSON.as_bytes(), "the file is kept");
+    tick_all(&mut m);
+    m.overwrite_not_written().unwrap();
+    if m.review.is_some() {
+        m.export_from_review();
+    }
+    idle(&mut m);
+    let now = read(&f);
+    assert_ne!(now, FOREIGN_JSON.as_bytes(), "the approved file is written");
+    let key = sdc_gui::model::history::record_key(&f);
+    let shas = m.sets_doc.as_ref().unwrap().cs_pbr_shas();
+    assert_eq!(shas.get(&key), Some(&sha256_hex(&now)));
+    assert!(m.export.not_written.is_empty(), "{:?}", listed(&m));
+}
+
+/// Review r3 I3: the toast is made after the JSON finishers, so it counts a refusal made after the engine finished.
+#[test]
+fn the_toast_counts_a_refusal_made_after_the_engine_finished() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, f) = cs_pbr_json_changed_after_export(d.path());
+    assert_eq!(
+        listed(&m),
+        [(f, NotWrittenReason::Changed)],
+        "the only refusal"
+    );
+    let last = m.messages.entries().last().map(|e| e.text.clone());
+    assert!(
+        last.as_deref()
+            .is_some_and(|t| t.starts_with("Export finished:") && t.contains("1 not written")),
+        "{last:?}"
+    );
+}
+
+/// Spec C1: a project from before per-name PGPatcher records has one legacy hash with no path. It proves nothing about
+/// the JSON's own path, so a foreign file there whose bytes happen to hash to it is kept and listed.
+#[test]
+fn a_legacy_single_hash_is_not_a_claim() {
+    use sdc_gui::model::review::JsonKind;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    let p = pgp_json_path(&m);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    // The legacy hash is that of a JSON at another name.
+    std::fs::write(p.with_file_name("older name.json"), FOREIGN_JSON).unwrap();
+    std::fs::write(&p, FOREIGN_JSON).unwrap();
+    let doc = m.sets_doc.as_mut().unwrap();
+    doc.set_last_json_sha256(&sha256_hex(FOREIGN_JSON.as_bytes()))
+        .unwrap();
+    assert!(doc.pgp_json_shas().is_empty(), "guard: no per-name record");
+    export_through_and_wait(&mut m);
+    assert_eq!(listed(&m), [(p.clone(), NotWrittenReason::Unrecorded)]);
+    assert_eq!(
+        m.export.not_written[0].kind,
+        RowKind::Json {
+            kind: JsonKind::PgPatcher
+        }
+    );
+    assert_eq!(read(&p), FOREIGN_JSON.as_bytes(), "the file is kept");
+}
+
+/// Review C6, spec C14: a case-only rename whose text is unchanged keeps Tessalith's file: publication adopts it
+/// under the new spelling (on Windows the same file), and only its name changes.
+#[test]
+fn a_case_only_rename_with_unchanged_text_keeps_the_file() {
+    use sdc_gui::model::cm_json::{finish, PendingCm};
+    let d = tempfile::tempdir().unwrap();
+    let m = d.path().join("m");
+    std::fs::create_dir_all(&m).unwrap();
+    let text = "{\n    \"specular_strength\": 1.0\n}\n";
+    let pending = |rel: &str| PendingCm {
+        root: d.path().to_path_buf(),
+        files: vec![(rel.into(), text.into())],
+        ..Default::default()
+    };
+    let (mut notes, mut refused) = (vec![], vec![]);
+    std::fs::write(m.join("Iron_M.dds"), b"dds").unwrap();
+    let none = Default::default();
+    let rec = finish(
+        &pending("m/Iron_M.json"),
+        &Default::default(),
+        &none,
+        &mut notes,
+        &mut refused,
+    );
+    std::fs::rename(m.join("Iron_M.dds"), m.join("iron_m.dds")).unwrap();
+    let rec = finish(
+        &pending("m/iron_m.json"),
+        &rec,
+        &none,
+        &mut notes,
+        &mut refused,
+    );
+    assert!(refused.is_empty(), "{notes:?}");
+    let mut names: Vec<String> = std::fs::read_dir(&m)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["iron_m.dds", "iron_m.json"], "{notes:?}");
+    assert_eq!(read(&m.join("iron_m.json")), text.as_bytes());
+    let key = sdc_gui::model::history::record_key(&m.join("iron_m.json"));
+    assert_eq!(rec.get(&key), Some(&sha256_hex(text.as_bytes())));
+}

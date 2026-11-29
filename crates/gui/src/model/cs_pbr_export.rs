@@ -198,19 +198,25 @@ pub fn prepare(m: &AppModel) -> Option<PendingCs> {
 
 /// After a clean export (design §5, ruling R4): write each file unless it was edited outside sdc, then report the
 /// files sdc wrote before that no block binds any more (never deleted). `shas` = the record (path → hash of what
-/// sdc last wrote there); returns the new record.
+/// sdc last wrote there); returns the new record. A file kept adds its row to `refused`; `approvals` are the export's
+/// (Note LY).
 pub fn finish(
     p: &PendingCs,
     shas: &BTreeMap<String, String>,
+    approvals: &super::json_finish::Approvals,
     notes: &mut Vec<String>,
+    refused: &mut Vec<super::export::NotWrittenRow>,
 ) -> BTreeMap<String, String> {
+    use super::json_finish::{approved_for, guarded_write};
     notes.extend(p.notes.iter().cloned());
     // Audit 08c-1: every record is kept, whatever folder it names and whether its file is there.
     let mut out = records_at(shas, &p.root);
     let mut written = 0;
     for (rel, text) in &p.files {
         let path = p.root.join(rel);
-        if super::json_finish::guarded_write(&path, text, &mut out, notes) {
+        let approved = approved_for(approvals, &path);
+        let kind = super::review::JsonKind::CsPbr;
+        if guarded_write(&path, text, kind, approved, &mut out, notes, refused) {
             written += 1;
         }
     }
@@ -255,9 +261,11 @@ impl super::json_finish::Guarded for PendingCs {
     fn write(
         &self,
         recorded: &BTreeMap<String, String>,
+        approvals: &super::json_finish::Approvals,
         notes: &mut Vec<String>,
+        refused: &mut Vec<super::export::NotWrittenRow>,
     ) -> BTreeMap<String, String> {
-        finish(self, recorded, notes)
+        finish(self, recorded, approvals, notes, refused)
     }
     fn current(&self) -> Vec<PathBuf> {
         super::also::current_files(&self.root, &self.files)

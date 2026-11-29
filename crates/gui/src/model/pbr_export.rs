@@ -1,7 +1,7 @@
 //! Export of PBR sets (M3b spec §6): the checks that block or ask, and the JSON entries. No egui types.
 use super::bottom::Fix;
 use super::export::{Row, RowState};
-use super::history::{recorded, sha256_of};
+use super::history::recorded;
 use super::sets::{
     engine_inputs, feature_slots, has_slot_clear, has_slot_link, item_output_key,
     item_output_key_in, json_files, json_keeps_fill, output_candidates, packed_owners,
@@ -823,9 +823,10 @@ pub struct PendingJson {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Finish {
+    /// Written (or already holding these bytes), with the hash of the text.
     Written(String),
-    /// The file was edited outside the GUI: ask, with this text ready to write.
-    Overwrite(String),
+    /// Kept: not Tessalith's, or not readable (Note LY: a not-written row).
+    Refused(engine::publish::NotWritten),
     Nothing,
 }
 
@@ -1065,51 +1066,48 @@ pub(super) fn json_text(
     Some((to_text(&doc), kept.len()))
 }
 
-/// After a successful export: the JSON of the sets that fully exported (spec §6.1, §6.4).
+/// After a successful export: the JSON of the sets that fully exported (spec §6.1, §6.4), published (Note LY, spec
+/// C1) when the file is absent, holds these bytes, hashes to `recorded` (the record for this exact path) or to
+/// `approved` (an overwrite the user approved, which alone decides). `Written` carries the hash of the text (C3). A
+/// case-only rename of the file is settled after the write, as for the guarded JSON (`history::fix_case`, C14).
 pub fn finish(
     p: &PendingJson,
     rows: &[Row],
-    last_sha: Option<&str>,
+    recorded: Option<&str>,
+    approved: Option<&str>,
     notes: &mut Vec<String>,
 ) -> Finish {
+    use engine::publish::{publish, Claim, Outcome};
     let Some((text, kept)) = json_text(p, rows, notes) else {
         return Finish::Nothing;
     };
-    // Note BV3: a file edited outside Tessalith asks (P21); one that cannot be read is kept.
-    match engine::dds::may_replace(&p.path, text.as_bytes(), recorded(last_sha)) {
-        Ok(()) => {}
-        Err(engine::dds::Kept::Foreign) => return Finish::Overwrite(text),
-        Err(k) => {
-            notes.push(format!("PGPatcher JSON not written: {}", k.note(&p.path)));
-            return Finish::Nothing;
-        }
-    }
-    match engine::dds::write_atomic(&p.path, text.as_bytes()) {
-        Ok(()) => {
+    let claim = Claim {
+        recorded_sha256: recorded,
+        approved_sha256: approved,
+        ..Claim::default()
+    };
+    let twin = super::history::case_twin(&p.path);
+    match publish(&p.path, text.as_bytes(), &claim, None) {
+        Ok(Outcome::Done { sha256, .. }) => {
+            if let Some(old) = twin {
+                if let Err(e) = super::history::fix_case(&old, &p.path, recorded) {
+                    notes.push(format!(
+                        "PGPatcher JSON {}: its old spelling was left: {e}",
+                        p.path.display()
+                    ));
+                }
+            }
             notes.push(format!(
                 "PGPatcher JSON written: {} ({})",
                 p.path.display(),
                 super::code_text::counted(kept, "entry", "entries")
             ));
-            sha256_of(&p.path).map_or(Finish::Nothing, Finish::Written)
+            Finish::Written(sha256)
         }
+        Ok(Outcome::NotWritten(nw)) => Finish::Refused(nw),
         Err(e) => {
             notes.push(format!("PGPatcher JSON not written: {e}"));
             Finish::Nothing
-        }
-    }
-}
-
-/// Write `text` over an existing (hand-edited) JSON: Review's answer "Overwrite it" (Note FC5).
-pub fn overwrite(path: &std::path::Path, text: &str, notes: &mut Vec<String>) -> Option<String> {
-    match engine::dds::write_atomic(path, text.as_bytes()) {
-        Ok(()) => {
-            notes.push(format!("PGPatcher JSON written: {}", path.display()));
-            sha256_of(path)
-        }
-        Err(e) => {
-            notes.push(format!("PGPatcher JSON not written: {e}"));
-            None
         }
     }
 }

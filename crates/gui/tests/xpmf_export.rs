@@ -373,7 +373,8 @@ fn a_refused_profile_does_not_orphan_the_recorded_vanilla_copy() {
     let rec: std::collections::BTreeMap<String, String> =
         [(record_key(&path), sha256_of(&path).unwrap())].into();
     let mut notes = vec![];
-    let out = sdc_gui::model::xpmf_json::finish(&p, &rec, &mut notes);
+    let out =
+        sdc_gui::model::xpmf_json::finish(&p, &rec, &Default::default(), &mut notes, &mut vec![]);
     assert!(
         !notes.iter().any(|n| n.contains("no set writes")),
         "{notes:?}"

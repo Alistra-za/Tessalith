@@ -181,13 +181,10 @@ pub fn sha256_of(p: &std::path::Path) -> Option<String> {
     Some(hex::encode(Sha256::digest(std::fs::read(p).ok()?)))
 }
 
-/// The key of a hash record for an exported file: its absolute path, `/`-separated and lower-cased.
+/// The key of a hash record for an exported file: its absolute path, `/`-separated and lower-cased (`path_key`).
 pub fn record_key(p: &std::path::Path) -> String {
-    std::path::absolute(p)
-        .unwrap_or_else(|_| p.to_path_buf())
-        .to_string_lossy()
-        .replace('\\', "/")
-        .to_lowercase()
+    // shortcut: FS-T1 R3 - approvals for two case-distinct files on a case-sensitive folder share a key.
+    engine::publish::path_key(p)
 }
 
 /// Audit 08c-1: a hash record map with every key a `record_key`. A key from before (a path relative to the export
@@ -221,19 +218,47 @@ pub fn case_twin(path: &std::path::Path) -> Option<std::path::PathBuf> {
         .map(|n| path.with_file_name(n))
 }
 
-/// O6: a case-only rename drops sdc's own unchanged file under the old name: `path`'s case twin is removed only when
-/// a record `last` exists and the twin still hashes to it. No record, or a twin that cannot be read, is not sdc's
-/// file and stays (wave 2 #48).
-pub fn remove_own_case_twin(path: &std::path::Path, last: Option<&str>) {
-    if let Some(old) = own_case_twin(path, last) {
-        let _ = std::fs::remove_file(old);
-    }
-}
-
-/// The case twin `remove_own_case_twin` removes: `path`'s twin when a record `last` exists and the twin hashes to it.
+/// The case twin Review's preview counts as renamed or removed after a guarded JSON write (O6, `fix_case`): `path`'s
+/// twin when a record `last` exists and the twin hashes to it. No record, or a twin that cannot be read, is not sdc's
+/// file (wave 2 #48).
 pub fn own_case_twin(path: &std::path::Path, last: Option<&str>) -> Option<std::path::PathBuf> {
     let (old, last) = (case_twin(path)?, last?);
     (sha256_of(&old).as_deref() == Some(last)).then_some(old)
+}
+
+/// Spec C14, after Tessalith published `new` and `old` is its case twin (a name that differs only in case): when they
+/// are one file (file identity, never the names), the file gets `new`'s spelling by one rename, and nothing is
+/// unlinked; when they are two (a case-sensitive folder), `old` is removed only while it hashes to `last`, the record
+/// of what Tessalith wrote there. A twin gone meanwhile is left alone. Errors name the path.
+pub fn fix_case(
+    old: &std::path::Path,
+    new: &std::path::Path,
+    last: Option<&str>,
+) -> std::io::Result<()> {
+    use engine::publish::{remove_if, same_file};
+    let named =
+        |e: std::io::Error| std::io::Error::new(e.kind(), format!("{}: {e}", old.display()));
+    match same_file(old, new) {
+        Ok(true) => {
+            // shortcut: FS-T1 R3 - on a case-sensitive folder with A/a hard-linked, publishing then renaming can restore old bytes; exotic in modding setups (controller, round 3).
+            std::fs::rename(old, new).map_err(named)
+        }
+        Ok(false) => {
+            let Some(last) = last else {
+                return Ok(());
+            };
+            match remove_if(old, last)?.retained() {
+                Some(kept) => Err(std::io::Error::other(format!(
+                    "{} was not removed; it is kept at {}",
+                    old.display(),
+                    kept.display()
+                ))),
+                None => Ok(()),
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(named(e)),
+    }
 }
 
 /// The recorded files under `root` this run did not write (`this_run`, relative to `root`) that are still on disk,
@@ -410,6 +435,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Spec C14 (review r2 C6): on a case-sensitive folder `A.json` and `a.json` are two files. `fix_case` renames
+    /// neither over the other, and removes the old spelling only while it holds what Tessalith recorded there.
+    #[cfg(windows)]
+    #[test]
+    fn fix_case_leaves_two_distinct_case_twins_intact() {
+        use std::io::Write;
+        let d = tempfile::tempdir().unwrap();
+        let cs = d.path().join("cs");
+        std::fs::create_dir(&cs).unwrap();
+        let _ = std::process::Command::new("fsutil.exe")
+            .args(["file", "setCaseSensitiveInfo"])
+            .arg(&cs)
+            .arg("enable")
+            .output();
+        let (old, new) = (cs.join("A.json"), cs.join("a.json"));
+        std::fs::write(&old, b"upper").unwrap();
+        // fsutil can refuse with exit code zero, so an exclusive create proves the folder holds two files.
+        let made = std::fs::File::create_new(&new).and_then(|mut f| f.write_all(b"lower"));
+        if let Err(e) = made {
+            eprintln!("skipped: case-sensitive folders unavailable ({e})");
+            return;
+        }
+        let other = engine::publish::sha256_hex(b"what Tessalith recorded");
+        fix_case(&old, &new, Some(&other)).unwrap();
+        assert_eq!(std::fs::read(&old).unwrap(), b"upper");
+        assert_eq!(std::fs::read(&new).unwrap(), b"lower");
+        // The old spelling still holding Tessalith's record is its own file under the old name.
+        let upper = engine::publish::sha256_hex(b"upper");
+        fix_case(&old, &new, Some(&upper)).unwrap();
+        assert!(!old.exists(), "Tessalith's own old spelling is removed");
+        assert_eq!(std::fs::read(&new).unwrap(), b"lower");
     }
 
     #[test]

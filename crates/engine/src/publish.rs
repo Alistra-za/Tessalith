@@ -993,6 +993,13 @@ pub fn rename_noclobber(from: &Path, to: &Path) -> io::Result<bool> {
     Ok(moved)
 }
 
+/// Whether `a` and `b` name one file (spec C14): file identity, the volume serial and file index, never the paths, so
+/// two distinct files whose names differ only in case on a case-sensitive folder are two, and two hard links are one.
+/// An error when either cannot be opened (a missing file included).
+pub fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
+    same_file::is_same_file(a, b)
+}
+
 /// `rename_noclobber` without its hooks, for the moves inside `publish` and `remove_if`.
 fn move_noclobber(from: &Path, to: &Path) -> io::Result<bool> {
     move_noclobber_as(from, to, false)
@@ -2784,6 +2791,46 @@ mod tests {
         assert!(rename_noclobber(&from, &to).unwrap());
         assert_eq!(fs::read(d.path().join("Sub/to.bin")).unwrap(), b"from");
         assert!(!from.exists());
+    }
+
+    /// Spec C14: identity, never names or bytes: a hard link is the same file, an equal copy is not.
+    #[test]
+    fn a_hard_link_is_the_same_file() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b, c) = (
+            d.path().join("a.json"),
+            d.path().join("b.json"),
+            d.path().join("c.json"),
+        );
+        fs::write(&a, b"{}").unwrap();
+        fs::hard_link(&a, &b).unwrap();
+        fs::write(&c, b"{}").unwrap();
+        assert!(same_file(&a, &b).unwrap(), "a hard link");
+        assert!(!same_file(&a, &c).unwrap(), "a copy with equal bytes");
+    }
+
+    /// Spec C14 (review r2 C6): on a case-sensitive folder `A.json` and `a.json` are two files.
+    #[cfg(windows)]
+    #[test]
+    fn two_distinct_files_differing_in_case_are_not_one() {
+        let d = tempfile::tempdir().unwrap();
+        let cs = d.path().join("cs");
+        fs::create_dir(&cs).unwrap();
+        let _ = std::process::Command::new("fsutil.exe")
+            .args(["file", "setCaseSensitiveInfo"])
+            .arg(&cs)
+            .arg("enable")
+            .output();
+        let (upper, lower) = (cs.join("A.json"), cs.join("a.json"));
+        fs::write(&upper, b"upper").unwrap();
+        // fsutil can refuse with exit code zero, so an exclusive create proves the folder holds two files.
+        if let Err(e) = File::create_new(&lower).and_then(|mut f| f.write_all(b"lower")) {
+            eprintln!("skipped: case-sensitive folders unavailable ({e})");
+            return;
+        }
+        assert!(!same_file(&upper, &lower).unwrap());
+        assert_eq!(fs::read(&upper).unwrap(), b"upper");
+        assert_eq!(fs::read(&lower).unwrap(), b"lower");
     }
 
     #[cfg(windows)]

@@ -607,7 +607,7 @@ fn finish_leaves_out_sets_whose_outputs_did_not_export() {
         },
     ];
     let mut notes = vec![];
-    let r = finish(&p, &rows, None, &mut notes);
+    let r = finish(&p, &rows, None, None, &mut notes);
     assert!(matches!(r, Finish::Written(_)), "{r:?}");
     let text = std::fs::read_to_string(&p.path).unwrap();
     assert!(
@@ -659,7 +659,7 @@ fn finish_with_every_set_failed_keeps_the_old_json_even_with_a_delete_section() 
     }];
     let mut notes = vec![];
     assert_eq!(
-        finish(&p, &rows, last.as_deref(), &mut notes),
+        finish(&p, &rows, last.as_deref(), None, &mut notes),
         Finish::Nothing
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "old good json");
@@ -680,7 +680,7 @@ fn finish_with_every_set_failed_keeps_the_old_json_even_with_a_delete_section() 
     };
     let mut notes = vec![];
     assert_eq!(
-        finish(&only, &rows, last.as_deref(), &mut notes),
+        finish(&only, &rows, last.as_deref(), None, &mut notes),
         Finish::Nothing
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "old good json");
@@ -729,7 +729,7 @@ fn finish_copies_borrowed_slots_and_skips_what_did_not_export() {
     ];
     let mut notes = vec![];
     copy_files(&p, &rows, &mut Default::default(), &mut notes);
-    assert_eq!(finish(&p, &rows, None, &mut notes), Finish::Nothing);
+    assert_eq!(finish(&p, &rows, None, None, &mut notes), Finish::Nothing);
     assert_eq!(
         std::fs::read(dir.path().join("borrower_n.dds")).unwrap(),
         b"dds"
@@ -895,18 +895,18 @@ fn an_identical_file_on_disk_is_not_asked_about() {
     }];
     let mut notes = vec![];
     assert!(matches!(
-        finish(&p, &rows, None, &mut notes),
+        finish(&p, &rows, None, None, &mut notes),
         Finish::Written(_)
     ));
     // Same content, no recorded hash: still no prompt.
     assert!(matches!(
-        finish(&p, &rows, None, &mut notes),
+        finish(&p, &rows, None, None, &mut notes),
         Finish::Written(_)
     ));
     std::fs::write(&p.path, "{ \"edited\": true }\n").unwrap();
     assert!(matches!(
-        finish(&p, &rows, None, &mut notes),
-        Finish::Overwrite(_)
+        finish(&p, &rows, None, None, &mut notes),
+        Finish::Refused(_)
     ));
 }
 

@@ -1117,6 +1117,7 @@ dependencies = [
  "humantime",
  "image",
  "rayon",
+ "same-file",
  "schemars",
  "serde",
  "serde_json",

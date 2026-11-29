@@ -348,7 +348,7 @@ fn a_hand_edited_old_case_file_survives_the_rename() {
         scoped: false,
     };
     let mut notes = vec![];
-    finish(&p, &shas, &mut notes);
+    finish(&p, &shas, &Default::default(), &mut notes, &mut vec![]);
     assert!(
         names(&d.path().join("PBRTextureSets")).contains(&"landscapeRock01.json".to_string()),
         "the old-case file is kept"
@@ -534,7 +534,13 @@ fn an_unrecorded_unreadable_old_case_file_survives_the_rename() {
         scoped: false,
     };
     let mut notes = vec![];
-    finish(&p, &Default::default(), &mut notes);
+    finish(
+        &p,
+        &Default::default(),
+        &Default::default(),
+        &mut notes,
+        &mut vec![],
+    );
     drop(held);
     assert_eq!(
         std::fs::read_to_string(&old).ok().as_deref(),

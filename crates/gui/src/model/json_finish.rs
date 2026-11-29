@@ -1,40 +1,85 @@
 //! The four guarded JSON finishers (CS PBR, complex material, CS skin, XPMF) as one (Note FW). Each kind says how it
 //! reads and writes its files and which Also phase gates it; the gate, the guarded write, the hash record and the Also
 //! walk's file list are here once.
+use super::export::{NotWrittenRow, RowKind};
+use super::review::JsonKind;
 use super::{also, AppModel};
 use crate::sets_doc::SetsDoc;
 use engine::also::Phase;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// One guarded JSON write, for every kind: drop sdc's own case twin (O6: a name whose case changed renames sdc's own
-/// unchanged file; a replace may keep the old name's case), keep a file Tessalith did not write or cannot read, else
-/// write `text` atomically and record its hash in `out`. A kept or failed file adds its note. Returns whether it was
-/// written.
+/// Note LY: an export's overwrite approvals, `publish::path_key` to the exact path approved and its disk hash.
+pub type Approvals = BTreeMap<String, (PathBuf, String)>;
+
+/// The hash approved for overwriting `path`, only when the approval was made for this exact path (FS-C18).
+pub(super) fn approved_for<'a>(approvals: &'a Approvals, path: &Path) -> Option<&'a str> {
+    if approvals.is_empty() {
+        return None;
+    }
+    approvals
+        .get(&engine::publish::path_key(path))
+        .filter(|(exact, _)| exact == path)
+        .map(|(_, sha)| sha.as_str())
+}
+
+/// One guarded JSON write, for every kind (Note LY): `publish` writes `text` when the file is absent, holds these
+/// bytes, hashes to the record for this exact path in `out` (spec C1) or to `approved`, which alone decides; the
+/// record then gets the hash of `text` (C3). A file kept (not Tessalith's, changed during the export, unreadable)
+/// adds its note and a `kind` row to `refused`, and its record stays. A case-only rename (O6, C14) is settled only
+/// after the write: the old spelling, when it is the same file, gets the new name; when it is another file, it is
+/// removed only while it holds the record. Returns whether the file holds `text` now.
 pub(super) fn guarded_write(
     path: &Path,
     text: &str,
+    kind: JsonKind,
+    approved: Option<&str>,
     out: &mut BTreeMap<String, String>,
     notes: &mut Vec<String>,
+    refused: &mut Vec<NotWrittenRow>,
 ) -> bool {
-    use super::history::{record_key, recorded, remove_own_case_twin, sha256_of};
+    use super::history::{case_twin, fix_case, record_key};
+    use engine::publish::{publish, Claim, NotWrittenReason, Outcome};
     let key = record_key(path);
     let last = out.get(&key).cloned();
-    let last = last.as_deref();
-    remove_own_case_twin(path, last);
-    if let Err(k) = engine::dds::may_replace(path, text.as_bytes(), recorded(last)) {
-        notes.push(k.note(path));
-        return false;
-    }
-    match engine::dds::write_atomic(path, text.as_bytes()) {
-        Ok(()) => {
-            if let Some(s) = sha256_of(path) {
-                out.insert(key, s);
+    let twin = case_twin(path);
+    let claim = Claim {
+        recorded_sha256: last.as_deref(),
+        approved_sha256: approved,
+        ..Claim::default()
+    };
+    match publish(path, text.as_bytes(), &claim, None) {
+        Ok(Outcome::Done { sha256, .. }) => {
+            if let Some(old) = twin {
+                if let Err(e) = fix_case(&old, path, last.as_deref()) {
+                    notes.push(format!(
+                        "{}: its old spelling was left: {e}",
+                        path.display()
+                    ));
+                }
             }
+            out.insert(key, sha256);
             true
         }
+        Ok(Outcome::NotWritten(entry)) => {
+            notes.push(match &entry.reason {
+                NotWrittenReason::Unreadable(e) => {
+                    format!("{} kept: it could not be read ({e})", path.display())
+                }
+                why => format!(
+                    "{} kept as edited outside Tessalith ({why})",
+                    path.display()
+                ),
+            });
+            refused.push(NotWrittenRow {
+                kind: RowKind::Json { kind },
+                entry,
+                selected: false,
+            });
+            false
+        }
         Err(e) => {
-            notes.push(format!("{} not written: {e}", path.display()));
+            notes.push(format!("JSON not written: {e}"));
             false
         }
     }
@@ -43,9 +88,10 @@ pub(super) fn guarded_write(
 /// E7 (ruling 3c-50): what `guarded_write` does at `path`, asked of the disk now and written nowhere. `text`: the text it
 /// writes, known before the run; `out` then gets the hash it records. `None`: this run decides whether the file is
 /// written and with what, so nothing is recorded here. Returns whether the file is listed (`Some(marked)`) and whether
-/// the run decides a hash record. Ruling 3c-48: a case-only rename (`remove_own_case_twin` drops sdc's own file under
-/// the old spelling) changes the file's name on disk, so it is a change; the removed spelling counts under this entry,
-/// whatever `may_replace` then says of the file (3c-51 (a)).
+/// the run decides a hash record. Ruling 3c-48: a case-only rename (`fix_case` gives sdc's own file the new spelling,
+/// or removes its old spelling when that is another file) changes the file's name on disk, so it is a change, and the
+/// removed spelling counts under this entry. Spec C14: the rename follows the write, so a file `may_replace` keeps
+/// keeps its old spelling too, and is not listed (this replaces 3c-51 (a)'s removal before the check).
 pub(super) fn guarded_plan(
     path: &Path,
     text: Option<&str>,
@@ -55,15 +101,15 @@ pub(super) fn guarded_plan(
     use sha2::{Digest, Sha256};
     let key = record_key(path);
     let last = out.get(&key).cloned();
-    // On a case-insensitive disk `path` reads the twin, which is ours, so `may_replace` answers as after the removal.
+    // On a case-insensitive disk `path` reads the twin, which is ours, so `may_replace` answers for that file.
     let renamed = own_case_twin(path, last.as_deref()).is_some();
     let Some(text) = text else {
         let changes = renamed || super::review::may_change(path, last.as_deref());
         return (changes.then_some(true), true);
     };
-    // Ruling 3c-51 (a): the twin goes before `may_replace` is asked, so a kept file still loses its old spelling.
+    // Spec C14: a kept file is left as it is, old spelling included.
     if engine::dds::may_replace(path, text.as_bytes(), recorded(last.as_deref())).is_err() {
-        return (renamed.then_some(false), false);
+        return (None, false);
     }
     out.insert(key, hex::encode(Sha256::digest(text.as_bytes())));
     let changes = renamed || std::fs::read(path).map_or(true, |b| b != text.as_bytes());
@@ -106,11 +152,14 @@ pub(super) trait Guarded {
     const GATE: Option<Phase>;
     fn has_files(&self) -> bool;
     fn recorded(d: &SetsDoc) -> BTreeMap<String, String>;
-    /// Write what may be written; returns the new hash record.
+    /// Write what may be written, each file under its approval in `approvals`; returns the new hash record. A file not
+    /// written because it is not Tessalith's adds its row to `refused`.
     fn write(
         &self,
         recorded: &BTreeMap<String, String>,
+        approvals: &Approvals,
         notes: &mut Vec<String>,
+        refused: &mut Vec<NotWrittenRow>,
     ) -> BTreeMap<String, String>;
     /// Files of this export that now hold their text (for the Also walk).
     fn current(&self) -> Vec<PathBuf>;
@@ -168,8 +217,9 @@ impl AppModel {
         }
     }
 
-    /// The export ended: after a clean one (see `json_gate`) write the files of `p` and record their hashes (saved,
-    /// like the PGPatcher JSON's); otherwise only a note.
+    /// The export ended: after a clean one (see `json_gate`) write the files of `p` under the export's approvals and
+    /// record their hashes (saved, like the PGPatcher JSON's), and add each file kept as a not-written row; otherwise
+    /// only a note.
     pub(super) fn finish_guarded<P: Guarded>(&mut self, p: Option<P>) {
         let Some(p) = p else {
             return;
@@ -186,7 +236,13 @@ impl AppModel {
             Some(d) => P::recorded(d),
             None => return,
         };
-        let shas = p.write(&recorded, &mut self.export.notes);
+        let export = &mut self.export;
+        let shas = p.write(
+            &recorded,
+            &export.approvals,
+            &mut export.notes,
+            &mut export.pending_rows,
+        );
         self.also_json.extend(p.current());
         if shas == recorded {
             return;
@@ -201,5 +257,139 @@ impl AppModel {
             return;
         }
         self.save_hash_record(was_dirty);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine::publish::{sha256_hex, NotWrittenReason};
+
+    /// `bytes` at `path`, recorded as Tessalith's.
+    fn recorded_at(path: &Path, bytes: &[u8]) -> BTreeMap<String, String> {
+        std::fs::write(path, bytes).unwrap();
+        [(super::super::history::record_key(path), sha256_hex(bytes))].into()
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Note LY (FS Critical 2): a file replaced between the ownership check and the swap is kept, listed and not
+    /// recorded.
+    #[test]
+    fn a_json_replaced_before_the_swap_is_kept_and_not_recorded() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("a.json");
+        let mut out = recorded_at(&path, b"old");
+        let before = out.clone();
+        let late = path.clone();
+        let _hook = engine::publish::on_before_swap(&path, move || {
+            std::fs::write(&late, b"late").unwrap();
+        });
+        let (mut notes, mut refused) = (vec![], vec![]);
+        let kind = JsonKind::CsPbr;
+        let written = guarded_write(&path, "new", kind, None, &mut out, &mut notes, &mut refused);
+        assert!(!written, "{notes:?}");
+        assert_eq!(out, before, "the record keeps the old hash");
+        assert_eq!(refused.len(), 1, "{notes:?}");
+        assert_eq!(refused[0].kind, RowKind::Json { kind });
+        assert_eq!(refused[0].entry.path, path);
+        assert_eq!(
+            refused[0].entry.reason,
+            NotWrittenReason::ChangedDuringExport
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"late");
+    }
+
+    /// Spec C3 (review minor): the record is the hash of the text written, never a re-read of the file.
+    #[test]
+    fn the_record_is_the_text_even_if_the_file_changes_after_publication() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("a.json");
+        let (dest, later) = (path.clone(), d.path().join("later.tmp"));
+        let _hook = engine::publish::on_after_publish(&path, move || {
+            // On Windows the published file can be renamed over here, not written.
+            std::fs::write(&later, b"later").unwrap();
+            std::fs::rename(&later, &dest).unwrap();
+        });
+        let mut out = BTreeMap::new();
+        let (mut notes, mut refused) = (vec![], vec![]);
+        let kind = JsonKind::ComplexMaterial;
+        let written = guarded_write(
+            &path,
+            "text",
+            kind,
+            None,
+            &mut out,
+            &mut notes,
+            &mut refused,
+        );
+        assert!(written, "{notes:?}");
+        assert!(refused.is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), b"later", "the file changed");
+        let key = super::super::history::record_key(&path);
+        assert_eq!(out.get(&key), Some(&sha256_hex(b"text")));
+    }
+
+    /// Spec C14, Review's preview: a file the writer keeps is not listed, though its own old spelling is beside it,
+    /// since the run leaves both as they are.
+    #[test]
+    fn the_preview_lists_nothing_for_a_kept_file_beside_its_own_old_spelling() {
+        use std::io::Write;
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("silk_m.json");
+        // The Kelvin sign lowercases to k in a record key, but names a file of its own.
+        let twin = d.path().join("SIL\u{212A}_M.json");
+        std::fs::write(&twin, b"ours").unwrap();
+        let key = super::super::history::record_key(&path);
+        let mut out: BTreeMap<String, String> = [(key, sha256_hex(b"ours"))].into();
+        std::fs::File::create_new(&path)
+            .expect("the current spelling names a separate file")
+            .write_all(b"theirs")
+            .unwrap();
+        let before = out.clone();
+        assert_eq!(guarded_plan(&path, Some("new"), &mut out), (None, false));
+        assert_eq!(out, before, "no record for a kept file");
+    }
+
+    /// Spec C14: nothing is renamed or removed before publication decides, so a refused publish keeps the old case
+    /// twin as it was.
+    #[cfg(windows)]
+    #[test]
+    fn a_refused_publish_keeps_the_old_case_twin() {
+        let d = tempfile::tempdir().unwrap();
+        let old = d.path().join("A.json");
+        let mut out = recorded_at(&old, b"old");
+        let path = d.path().join("a.json");
+        if !path.exists() {
+            eprintln!("skipped: the temp folder is case-sensitive");
+            return;
+        }
+        let other = sha256_hex(b"the bytes the user approved");
+        let (mut notes, mut refused) = (vec![], vec![]);
+        let kind = JsonKind::Xpmf;
+        let written = guarded_write(
+            &path,
+            "new",
+            kind,
+            Some(&other),
+            &mut out,
+            &mut notes,
+            &mut refused,
+        );
+        assert!(!written, "{notes:?}");
+        assert_eq!(names(d.path()), ["A.json"]);
+        assert_eq!(std::fs::read(&old).unwrap(), b"old");
+        assert_eq!(refused.len(), 1, "{notes:?}");
+        assert_eq!(
+            refused[0].entry.reason,
+            NotWrittenReason::ChangedSinceApproved
+        );
     }
 }

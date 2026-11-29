@@ -2882,6 +2882,17 @@ impl AppModel {
         if std::mem::replace(&mut self.export.finished, true) {
             return;
         }
+        // The engine's rows are counted from its events already; the producers after it (the JSON finishers, the NIF
+        // edits) count here, so the result line and the toast hold every refusal.
+        let later = self
+            .export
+            .pending_rows
+            .iter()
+            .filter(|r| r.kind != export::RowKind::Dds)
+            .count();
+        if let Some(result) = self.export.result.as_mut() {
+            result.primary.not_written += later;
+        }
         self.export.set_not_written();
         self.export.revision_at_end = Some(self.project_revision());
         if self.export.error.is_some() {
@@ -3632,6 +3643,11 @@ impl AppModel {
         let (Some(session), Some(mut req)) = (self.session.clone(), self.export_request()) else {
             return;
         };
+        // Note LY: the JSON finishers publish under the same approvals, after the engine.
+        let approvals = match &overwrite {
+            engine::api::OverwriteScope::Approved(map) => map.clone(),
+            _ => BTreeMap::new(),
+        };
         req.overwrite = overwrite;
         self.reencode_all = false;
         self.nif_export_queued = None;
@@ -3672,6 +3688,7 @@ impl AppModel {
             validated: req.validate,
             outside_run,
             scope: self.export_scope.clone(),
+            approvals,
             ..Default::default()
         };
         self.show_tab(bottom::BottomTab::Files);
@@ -3720,7 +3737,21 @@ impl AppModel {
             .as_ref()
             .map(|d| history::records_at(&d.pgp_json_shas(), &root))
             .unwrap_or_default();
-        let last = self.pgp_record(&root, &p.path);
+        // Spec C1: the claim is the record for this exact path; the legacy single hash (`pgp_record`'s fallback) names
+        // no path, so it proves nothing here.
+        let recorded = shas.get(&key).cloned();
+        // Note LY: the export's approval for this exact path; transitional (P2, until Review's question goes in Task
+        // 11b): Review's Overwrite answer for this path. A Keep answer never authorizes.
+        let answered = answer
+            .as_ref()
+            .filter(|a| a.path == p.path && a.overwrite)
+            .and_then(|a| a.sha.clone());
+        let approved = json_finish::approved_for(&self.export.approvals, &p.path)
+            .map(str::to_owned)
+            .or(answered);
+        let kept_by_answer = answer
+            .as_ref()
+            .is_some_and(|a| a.path == p.path && !a.overwrite);
         let named: Vec<String> = vec![p
             .path
             .strip_prefix(&root)
@@ -3742,7 +3773,8 @@ impl AppModel {
         match pbr_export::finish(
             &p,
             &self.export.rows,
-            last.as_deref(),
+            recorded.as_deref(),
+            approved.as_deref(),
             &mut self.export.notes,
         ) {
             pbr_export::Finish::Written(sha) => {
@@ -3750,36 +3782,28 @@ impl AppModel {
                 self.also_json.push(p.path.clone());
                 self.record_json_sha(&root, &key, &sha)
             }
-            // C4: answered in Review for this very file (same path, same bytes); a file changed since asks again.
-            pbr_export::Finish::Overwrite(text)
-                if answer.as_ref().is_some_and(|a| {
-                    a.path == p.path && a.sha.is_some() && history::sha256_of(&p.path) == a.sha
-                }) =>
-            {
-                if answer.is_some_and(|a| a.overwrite) {
-                    if let Some(sha) = pbr_export::overwrite(&p.path, &text, &mut self.export.notes)
-                    {
-                        self.export.notes.splice(at..at, orphans);
-                        self.also_json.push(p.path.clone());
-                        self.record_json_sha(&root, &key, &sha);
-                    }
-                } else {
+            // Note LY: a file kept is a not-written row, which the drawer's Overwrite approves; nothing asks after the
+            // export (Note FC5).
+            pbr_export::Finish::Refused(entry) => {
+                if kept_by_answer {
                     self.export.notes.push(format!(
                         "PGPatcher JSON kept as edited: {}",
                         p.path.display()
                     ));
+                } else {
+                    let t = format!(
+                        "PGPatcher JSON not written: {}; see Not written in the Files tab",
+                        p.path.display()
+                    );
+                    self.messages.notify(messages::Severity::Warning, t);
                 }
-            }
-            // Note FC5 (supersedes CA7's question after the export and BV10 08f-6's dialog half): Review waits for
-            // the answer, so an edited file here is one with no answer for these bytes (changed during the export,
-            // or exported without Review). It is kept, with a note; nothing asks after the export.
-            pbr_export::Finish::Overwrite(_) => {
-                let t = format!(
-                    "PGPatcher JSON not written: {} was edited outside Tessalith and is kept; export again to choose",
-                    p.path.display()
-                );
-                self.messages.notify(messages::Severity::Warning, t.clone());
-                self.export.notes.push(t);
+                self.export.pending_rows.push(export::NotWrittenRow {
+                    kind: export::RowKind::Json {
+                        kind: review::JsonKind::PgPatcher,
+                    },
+                    entry,
+                    selected: false,
+                });
             }
             pbr_export::Finish::Nothing => {}
         }
@@ -3815,7 +3839,8 @@ impl AppModel {
     }
 
     /// The hash recorded for Tessalith's last PGPatcher JSON at `path` (#43: per name; a project from before
-    /// per-name records has only the legacy one).
+    /// per-name records has only the legacy one). Review's preview reads it; `finish_json`'s claim is the per-name
+    /// record alone (spec C1).
     fn pgp_record(&self, root: &std::path::Path, path: &std::path::Path) -> Option<String> {
         let d = self.sets_doc.as_ref()?;
         let shas = history::records_at(&d.pgp_json_shas(), root);
@@ -6820,10 +6845,11 @@ mod tests {
         }
     }
 
-    /// Note FC5 (supersedes N1, #44 and #48's overwrite question): a JSON edited again during the export has no
-    /// answer for its bytes at the end: it is kept, with a note and a message, and nothing asks after the export.
+    /// Note FC5 (supersedes N1, #44 and #48's overwrite question), Note LY: a JSON edited again during the export has
+    /// no answer for its bytes at the end: it is kept, listed as not written with a message, and nothing asks after
+    /// the export.
     #[test]
-    fn a_json_edited_during_the_export_is_kept_with_a_note_and_no_dialog() {
+    fn a_json_edited_during_the_export_is_kept_and_listed_with_no_dialog() {
         let d = tempfile::tempdir().unwrap();
         let (mut m, p) = hand_edited_json_and_a_second_export(d.path());
         let again = p.clone();
@@ -6832,13 +6858,22 @@ mod tests {
         });
         assert!(m.dialog.is_none(), "{:?}", m.dialog);
         assert!(std::fs::read_to_string(&p).unwrap().contains("edited"));
-        let note = |t: &str| t.contains("PGPatcher JSON not written");
-        assert!(
-            m.export.notes.iter().any(|n| note(n)),
-            "{:?}",
-            m.export.notes
+        let rows: Vec<_> = m
+            .export
+            .not_written
+            .iter()
+            .map(|r| (r.kind, r.entry.path.clone(), r.entry.reason.clone()))
+            .collect();
+        let pgp = export::RowKind::Json {
+            kind: review::JsonKind::PgPatcher,
+        };
+        let changed = engine::publish::NotWrittenReason::ChangedSinceApproved;
+        assert_eq!(rows, [(pgp, p.clone(), changed)]);
+        let toast = format!(
+            "PGPatcher JSON not written: {}; see Not written in the Files tab",
+            p.display()
         );
-        assert!(m.messages.entries().any(|e| note(&e.text)));
+        assert!(m.messages.entries().any(|e| e.text == toast));
     }
 
     /// Note FC5: a cancelled run makes no NIF export due; a run that ended otherwise (here a failure) does.
