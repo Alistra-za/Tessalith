@@ -269,10 +269,8 @@ fn an_edid_whose_case_changed_renames_sdcs_own_file() {
         m.export.notes
     );
     let shas = m.sets_doc.as_ref().unwrap().cs_pbr_shas();
-    let txst: Vec<&String> = shas
-        .keys()
-        .filter(|k| k.contains("/pbrtexturesets/"))
-        .collect();
+    let folder = format!("{}/", record_key(&m.export_root().join("PBRTextureSets")));
+    let txst: Vec<&String> = shas.keys().filter(|k| k.starts_with(&folder)).collect();
     assert_eq!(txst, [&record_key(&txst_file(&m, "landscapeRock01"))]);
 }
 

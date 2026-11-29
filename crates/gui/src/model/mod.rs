@@ -3873,7 +3873,7 @@ impl AppModel {
             );
             return;
         };
-        let old = d.copy_shas();
+        let old = history::refolded(&d.copy_shas());
         let mut shas = old.clone();
         pbr_export::copy_files(p, &self.export.rows, &mut shas, &mut self.export.notes);
         if shas == old {

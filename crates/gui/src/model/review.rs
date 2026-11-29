@@ -740,7 +740,9 @@ impl AppModel {
         let mut run_copy_destination = false;
         if let Some(p) = &prep.pgp {
             // `finish_json`: `copy_files` first, against the copy record.
-            let old = doc.map(|d| d.copy_shas()).unwrap_or_default();
+            let old = doc
+                .map(|d| super::history::refolded(&d.copy_shas()))
+                .unwrap_or_default();
             let mut shas = old.clone();
             let mut sources = SourceReads::new();
             for (src, dst, owner_key) in &p.copies {

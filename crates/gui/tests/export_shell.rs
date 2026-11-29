@@ -4945,7 +4945,7 @@ fn a_case_twin_beside_a_foreign_json_keeps_both_and_lists_the_json_as_not_writte
     let json = folder.join("silk_m.json");
     assert!(json.is_file(), "{:?}", m.export.notes);
     let ours = std::fs::read(&json).unwrap();
-    // The Kelvin sign lowercases to k in a JSON record key, but NTFS allows both names in an ordinary directory.
+    // The Kelvin sign lowercases to k, so `case_twin` finds it, but NTFS allows both names in an ordinary directory.
     let twin = folder.join("SIL\u{212A}_M.json");
     std::fs::rename(&json, &twin).unwrap();
     std::fs::File::create_new(&json)

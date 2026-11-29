@@ -173,8 +173,8 @@ const CM_SHA: &str = "cm_json_sha256";
 /// #43: `[project] pgp_json_sha256`, path under the export root → hash of the PGPatcher JSON sdc last wrote there (one
 /// per name it has had). `last_json_sha256` stays the current name's hash, for older builds.
 const PGP_SHA: &str = "pgp_json_sha256";
-/// Note BV3: `[project] copy_sha256`, absolute lower-case path → hash of the vanilla borrowed-slot copy sdc last
-/// wrote there.
+/// Note BV3: `[project] copy_sha256`, absolute case-folded path (`history::record_key`) → hash of the vanilla
+/// borrowed-slot copy sdc last wrote there.
 const COPY_SHA: &str = "copy_sha256";
 /// XPMF profile export: `[project] xpmf_sha256` (and the sidecar table of the same name), path under the export
 /// root → hash of the profile JSON sdc last wrote there.

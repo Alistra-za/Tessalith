@@ -6211,14 +6211,27 @@ mod tests {
         assert_eq!((summary.converted, summary.skipped), (0, 1));
     }
 
-    /// FS-C18: an approval binds the exact path. Two folders whose names fold to one `path_key` (`İ` U+0130 and `i`
-    /// with U+0307) hold the same foreign `a.dds`; approving the first leaves the second's file alone.
+    /// FS-C18: an approval binds the exact path. Two folders whose names fold to one `path_key` (`A` and `a` in a
+    /// case-sensitive folder) hold the same foreign `a.dds`; approving the first leaves the second's file alone.
     #[test]
     fn an_approval_binds_the_exact_path_not_its_folded_key() {
         let (dir, engine, mut req) = preview_fixture();
-        let (first, second) = (dir.path().join("\u{130}"), dir.path().join("i\u{307}"));
+        let cs = dir.path().join("cs");
+        std::fs::create_dir(&cs).unwrap();
+        #[cfg(windows)]
+        let _ = std::process::Command::new("fsutil.exe")
+            .args(["file", "setCaseSensitiveInfo"])
+            .arg(&cs)
+            .arg("enable")
+            .output();
+        let (first, second) = (cs.join("A"), cs.join("a"));
+        std::fs::create_dir(&first).unwrap();
+        // fsutil can refuse with exit code zero; a second folder made proves the two names are two folders.
+        if let Err(e) = std::fs::create_dir(&second) {
+            eprintln!("skipped: case-sensitive folders unavailable ({e})");
+            return;
+        }
         for folder in [&first, &second] {
-            std::fs::create_dir(folder).unwrap();
             std::fs::write(folder.join("a.dds"), b"same foreign bytes").unwrap();
         }
         let (approved_path, run_path) = (first.join("a.dds"), second.join("a.dds"));

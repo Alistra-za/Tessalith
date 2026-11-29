@@ -1,7 +1,7 @@
 //! `sdc dilate`: fills the texels outside a `_matid` or `_uvmask` mask by push-pull, keeping the masked texels as
 //! they are (Note IB).
 use crate::args::DilateArgs;
-use crate::not_written::{existing, OVERWRITE_HINT};
+use crate::not_written::{existing, Claims, OVERWRITE_HINT};
 use crate::uv::glob;
 use engine::api::EngineError;
 use engine::config::{Category, Subtype, Target};
@@ -466,39 +466,6 @@ pub fn run(a: DilateArgs) -> Result<i32, EngineError> {
     Ok(code)
 }
 
-/// Which input holds each output path of a run, under the engine's `publish::path_key` (absolute, Unicode case
-/// folded, `/` for `\`): two inputs must not write one file on a case-insensitive disk, and a refusal protects every
-/// case or separator alias of its destination for the rest of the run (FS-C25). On a case-sensitive folder that may
-/// leave a distinct file unwritten; it is listed, never lost.
-#[derive(Default)]
-struct Claims {
-    written: std::collections::HashMap<String, PathBuf>,
-    kept: std::collections::HashMap<String, (PathBuf, NotWritten)>,
-}
-
-impl Claims {
-    /// The input that wrote `dest` or an alias of it.
-    fn written_by(&self, dest: &Path) -> Option<&PathBuf> {
-        self.written.get(&publish::path_key(dest))
-    }
-
-    /// The input whose refusal covers `dest` or an alias of it, and that refusal.
-    fn kept_by(&self, dest: &Path) -> Option<&(PathBuf, NotWritten)> {
-        self.kept.get(&publish::path_key(dest))
-    }
-
-    fn wrote(&mut self, dest: &Path, src: &Path) {
-        self.written
-            .insert(publish::path_key(dest), src.to_path_buf());
-    }
-
-    fn kept(&mut self, dest: &Path, src: &Path, nw: &NotWritten) {
-        self.kept
-            .entry(publish::path_key(dest))
-            .or_insert_with(|| (src.to_path_buf(), nw.clone()));
-    }
-}
-
 fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
     let mut found = BTreeSet::new();
     let mut missed = false;
@@ -527,29 +494,7 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
     let mut claims = Claims::default();
     for src in found {
         let dest = dest_of(&src, &a);
-        // FS-C25: an alias of a refused path is not published, and gets its own row.
-        if let Some((first, nw)) = claims.kept_by(&dest) {
-            err!(
-                "{}: the output {} is also {}'s, whose refusal covers it",
-                src.display(),
-                dest.display(),
-                first.display()
-            );
-            kept.push(NotWritten {
-                path: dest,
-                staged_left: None,
-                ..nw.clone()
-            });
-            code = code.max(1);
-            continue;
-        }
-        if let Some(first) = claims.written_by(&dest) {
-            err!(
-                "{}: the output {} is also {}'s, kept for that one",
-                src.display(),
-                dest.display(),
-                first.display()
-            );
+        if claims.skip(&src, &dest, &mut kept) {
             code = code.max(1);
             continue;
         }
@@ -654,7 +599,10 @@ mod tests {
         assert!(c.kept_by(Path::new("out\\\u{e9}.png")).is_some());
         let mut w = Claims::default();
         w.wrote(rock, Path::new("a.png"));
-        assert_eq!(w.written_by(lower), Some(&PathBuf::from("a.png")));
+        assert_eq!(
+            w.written_by(lower).map(|(src, _)| src),
+            Some(&PathBuf::from("a.png"))
+        );
     }
 
     /// FS-C25. Catches an alias judged on its own: with `--overwrite`, `b/rock.png` observes the foreign `Rock.png`
@@ -772,6 +720,137 @@ mod tests {
             &out.join("\u{c9}.png"),
             &out.join("\u{e9}.png"),
         );
+    }
+
+    /// FS-C28: `σ` and `ς` both upcase to `Σ`, so they share a claim. Catches a key that lowercases Unicode, which
+    /// keeps them apart: where the folder folds them the second input replaces the foreign `σ.png` under
+    /// `--overwrite`, and where it does not the second is written with no row. Either way the claim lists both.
+    #[test]
+    fn a_refusal_protects_a_final_sigma_alias() {
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        inputs(
+            d.path(),
+            &[("a", "\u{3c3}", "png"), ("b", "\u{3c2}", "png")],
+        );
+        let patterns = [("a", "\u{3c3}"), ("b", "\u{3c2}")]
+            .iter()
+            .map(|(sub, n)| {
+                let p = d.path().join(sub).join(format!("{n}.png"));
+                p.to_string_lossy().into_owned()
+            })
+            .collect();
+        alias_kept(
+            patterns,
+            Some(out.clone()),
+            &out.join("\u{3c3}.png"),
+            &out.join("\u{3c2}.png"),
+        );
+    }
+
+    /// FS-C28. Catches Unicode lowercasing, which joins `İ` (U+0130) with `i` + U+0307: NTFS keeps them as two
+    /// names, so neither's claim covers the other.
+    #[test]
+    fn a_claim_keeps_a_dotted_capital_i_apart_from_i_with_a_dot() {
+        let (dotted, combining) = (Path::new("out/\u{130}.png"), Path::new("out/i\u{307}.png"));
+        let nw = NotWritten {
+            path: dotted.to_path_buf(),
+            reason: NotWrittenReason::AppearedDuringExport,
+            disk_sha256: None,
+            staged_left: None,
+        };
+        let mut c = Claims::default();
+        c.kept(dotted, Path::new("a.png"), &nw);
+        c.wrote(dotted, Path::new("a.png"));
+        assert!(c.kept_by(combining).is_none());
+        assert!(c.written_by(combining).is_none());
+        assert!(c.kept_by(dotted).is_some() && c.written_by(dotted).is_some());
+    }
+
+    /// T910 review: on a case-sensitive folder `Rock.png` and `rock.png` are two files with one claim key. The first
+    /// input writes `Rock.png`; the second is skipped for that claim, and a foreign `rock.png` at its own exact path is
+    /// still listed and kept. Catches the written-claim branch skipping before the refusal is recorded.
+    #[cfg(windows)]
+    #[test]
+    fn a_foreign_file_at_a_skipped_aliass_own_path_is_listed() {
+        use std::io::Write;
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let _ = std::process::Command::new("fsutil.exe")
+            .args(["file", "setCaseSensitiveInfo"])
+            .arg(&out)
+            .arg("enable")
+            .output();
+        let foreign = out.join("rock.png");
+        std::fs::File::create_new(&foreign)
+            .and_then(|mut f| f.write_all(b"foreign"))
+            .unwrap();
+        // fsutil can refuse with exit code zero, so an exclusive create proves the folder holds two names.
+        if let Err(e) = std::fs::File::create_new(out.join("Rock.png")) {
+            eprintln!("skipped: case-sensitive folders unavailable ({e})");
+            return;
+        }
+        std::fs::remove_file(out.join("Rock.png")).unwrap();
+        inputs(d.path(), &[("a", "Rock", "png"), ("b", "rock", "png")]);
+        let patterns = [("a", "Rock"), ("b", "rock")]
+            .iter()
+            .map(|(sub, n)| {
+                let p = d.path().join(sub).join(format!("{n}.png"));
+                p.to_string_lossy().into_owned()
+            })
+            .collect();
+        let (code, kept) = collect(DilateArgs {
+            patterns,
+            recursive: false,
+            mask: None,
+            out: Some(out.clone()),
+            overwrite: false,
+        })
+        .unwrap();
+        assert_eq!(code, 1);
+        assert!(std::fs::read(out.join("Rock.png"))
+            .unwrap()
+            .starts_with(b"\x89PNG"));
+        assert_eq!(std::fs::read(&foreign).unwrap(), b"foreign");
+        let rows: Vec<_> = kept.iter().map(|k| (k.path.clone(), &k.reason)).collect();
+        assert_eq!(rows, [(foreign, &NotWrittenReason::Unrecorded)]);
+    }
+
+    /// Control for the test above: on a case-insensitive folder `rock.png` is the `Rock.png` the first input wrote, so
+    /// the skipped alias lists nothing. Catches listing every alias of a written path whose name exists.
+    #[test]
+    fn an_alias_of_the_file_just_written_is_not_listed() {
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("probe.txt"), b"x").unwrap();
+        if !out.join("PROBE.TXT").exists() {
+            eprintln!("skipped: the temp folder is case-sensitive");
+            return;
+        }
+        inputs(d.path(), &[("a", "Rock", "png"), ("b", "rock", "png")]);
+        let patterns = [("a", "Rock"), ("b", "rock")]
+            .iter()
+            .map(|(sub, n)| {
+                let p = d.path().join(sub).join(format!("{n}.png"));
+                p.to_string_lossy().into_owned()
+            })
+            .collect();
+        let (code, kept) = collect(DilateArgs {
+            patterns,
+            recursive: false,
+            mask: None,
+            out: Some(out.clone()),
+            overwrite: false,
+        })
+        .unwrap();
+        assert_eq!(code, 1, "the alias wrote nothing");
+        assert!(kept.is_empty(), "{kept:?}");
+        assert!(std::fs::read(out.join("Rock.png"))
+            .unwrap()
+            .starts_with(b"\x89PNG"));
     }
 
     /// Catches a key that keeps the separators as spelled: `set/a/Rock.png` and `set\a\Rock.tga` both go to

@@ -351,7 +351,7 @@ mod tests {
         use std::io::Write;
         let d = tempfile::tempdir().unwrap();
         let path = d.path().join("silk_m.json");
-        // The Kelvin sign lowercases to k in a record key, but names a file of its own.
+        // The Kelvin sign lowercases to k, so `case_twin` finds it, but it names a file of its own.
         let twin = d.path().join("SIL\u{212A}_M.json");
         std::fs::write(&twin, b"ours").unwrap();
         let key = super::super::history::record_key(&path);

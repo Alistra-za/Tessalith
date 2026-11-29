@@ -181,14 +181,15 @@ pub fn sha256_of(p: &std::path::Path) -> Option<String> {
     Some(hex::encode(Sha256::digest(std::fs::read(p).ok()?)))
 }
 
-/// The key of a hash record for an exported file: its absolute path, `/`-separated and lower-cased (`path_key`).
+/// The key of a hash record for an exported file: its absolute path, `/`-separated and case folded as NTFS folds it
+/// (`publish::path_key`, FS-C28).
 pub fn record_key(p: &std::path::Path) -> String {
     // shortcut: FS-T1 R3 - approvals for two case-distinct files on a case-sensitive folder share a key.
     engine::publish::path_key(p)
 }
 
 /// Audit 08c-1: a hash record map with every key a `record_key`. A key from before (a path relative to the export
-/// folder) is read as a file under `root`.
+/// folder) is read as a file under `root`; an absolute key saved under an older fold is folded again (FS-C28).
 pub fn records_at(
     shas: &std::collections::BTreeMap<String, String>,
     root: &std::path::Path,
@@ -197,7 +198,7 @@ pub fn records_at(
         .map(|(k, v)| {
             let p = std::path::Path::new(k);
             let k = if p.is_absolute() {
-                k.clone()
+                engine::publish::fold_key(k)
             } else {
                 record_key(&root.join(p))
             };
@@ -206,8 +207,18 @@ pub fn records_at(
         .collect()
 }
 
+/// A record map keyed by absolute paths (the borrowed-slot copies, Note BV3) with every key folded as `record_key`
+/// folds it, so a key saved under an older fold still matches (FS-C28).
+pub fn refolded(
+    shas: &std::collections::BTreeMap<String, String>,
+) -> std::collections::BTreeMap<String, String> {
+    shas.iter()
+        .map(|(k, v)| (engine::publish::fold_key(k), v.clone()))
+        .collect()
+}
+
 /// The file on disk whose name equals `path`'s apart from case, when the case differs (Note O6: a case-only
-/// rename). Records are lower-case (audit 08c-1), so the old spelling is read from the folder.
+/// rename). Record keys are case folded (audit 08c-1, FS-C28), so the old spelling is read from the folder.
 pub fn case_twin(path: &std::path::Path) -> Option<std::path::PathBuf> {
     let name = path.file_name()?.to_string_lossy().into_owned();
     std::fs::read_dir(path.parent()?)
@@ -461,6 +472,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// FS-C28: a record saved under the old lower-cased key still claims its file after the key folds to upper case,
+    /// and so does a borrowed-slot copy record. Catches `records_at` passing an absolute saved key through as it is.
+    #[test]
+    fn a_saved_lower_case_key_still_claims_its_file() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("PBRNIFPatcher").join("Rock.json");
+        let old = std::path::absolute(&file)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_lowercase();
+        let saved: std::collections::BTreeMap<String, String> = [(old, "sha".into())].into();
+        let key = record_key(&file);
+        assert_eq!(records_at(&saved, d.path()).get(&key), Some(&"sha".into()));
+        assert_eq!(refolded(&saved).get(&key), Some(&"sha".into()));
     }
 
     /// Spec C14 (review r2 C6) and FS-C29: on a case-sensitive folder `A.json` and `a.json` are two files. `fix_case`

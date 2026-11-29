@@ -13,14 +13,31 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-/// The key of a hash record for an exported file: its absolute path, `/`-separated and lower-cased (the formula of
-/// the GUI's `history::record_key`).
+/// The key of a hash record or a claim for an exported file: its absolute path, folded by [`fold_key`] (the formula
+/// of the GUI's `history::record_key`).
 pub fn path_key(path: &Path) -> String {
-    std::path::absolute(path)
-        .unwrap_or_else(|_| path.to_path_buf())
-        .to_string_lossy()
-        .replace('\\', "/")
-        .to_lowercase()
+    fold_key(
+        &std::path::absolute(path)
+            .unwrap_or_else(|_| path.to_path_buf())
+            .to_string_lossy(),
+    )
+}
+
+/// FS-C28: a path's text folded as NTFS folds names: `\` becomes `/`, and each character becomes its uppercase when
+/// that is one character, else stays as it is (no full Unicode lowercasing, no expansion). So `σ` and `ς` share a
+/// key and `İ` stays apart from `i` + U+0307. Also re-folds a key saved by an older formula.
+pub fn fold_key(s: &str) -> String {
+    // shortcut: Rust's case tables are not NTFS's $UpCase table byte for byte; upgrade if a real collision is found.
+    s.chars()
+        .map(|c| {
+            let mut up = c.to_uppercase();
+            match (c, up.next(), up.next()) {
+                ('\\', ..) => '/',
+                (_, Some(u), None) => u,
+                _ => c,
+            }
+        })
+        .collect()
 }
 
 /// What was at a destination when it was looked at.
@@ -2791,6 +2808,23 @@ mod tests {
         assert!(rename_noclobber(&from, &to).unwrap());
         assert_eq!(fs::read(d.path().join("Sub/to.bin")).unwrap(), b"from");
         assert!(!from.exists());
+    }
+
+    /// FS-C28: the key folds case one character at a time to its single-character uppercase, as NTFS does. Catches
+    /// Unicode lowercasing, which keeps `σ` and `ς` apart (NTFS upcases both to `Σ`) and joins `İ` with `i` + U+0307
+    /// (two names on NTFS), and a key that keeps `\` as spelled.
+    #[test]
+    fn the_path_key_folds_case_like_ntfs() {
+        let key = |s: &str| path_key(Path::new(s));
+        assert_eq!(key("/out/\u{3c3}.png"), key("/out/\u{3c2}.png"));
+        assert_eq!(key("/out/\u{3c3}.png"), key("/OUT/\u{3a3}.PNG"));
+        assert_ne!(key("/out/\u{130}.png"), key("/out/i\u{307}.png"));
+        assert_eq!(key("/out/\u{c9}.png"), key("/out/\u{e9}.png"));
+        assert_eq!(key("/out/a\\b.png"), key("/out/A/B.png"));
+        assert_ne!(key("/out/a.png"), key("/out/b.png"));
+        // A character whose uppercase is several characters stays as it is.
+        assert_ne!(key("/out/\u{df}.png"), key("/out/ss.png"));
+        assert_eq!(fold_key("c:/x/a.json"), fold_key("C:/X/A.JSON"));
     }
 
     /// Spec C14: identity, never names or bytes: a hard link is the same file, an equal copy is not.

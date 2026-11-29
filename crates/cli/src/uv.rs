@@ -635,8 +635,9 @@ fn render_start() {
     });
 }
 
-/// Exit codes: 0 every matched texture written; 1 some wrote nothing (no triangles, or the file exists without
-/// `--overwrite`, or it changed while the mask was rendered); 2 a usage error, including a pattern that matches no
+/// Exit codes: 0 every matched texture written; 1 some wrote nothing (no triangles, the file exists without
+/// `--overwrite`, it changed while the mask was rendered, or an earlier texture's mask is the same file under another
+/// case or separator); 2 a usage error, including a pattern that matches no
 /// texture; 3 a write failed. Files kept are listed after the run.
 pub fn run(a: UvArgs) -> Result<i32, EngineError> {
     let mut kept = vec![];
@@ -674,12 +675,19 @@ fn collect(a: UvArgs, kept: &mut Vec<NotWritten>) -> Result<i32, EngineError> {
     let pad = pad_for(w, l);
     let reader = Reader::default();
     let mut code = 0;
+    // The first texture written to a mask path keeps it, and a refusal covers its aliases, as in `sdc dilate`.
+    let mut claims = crate::not_written::Claims::default();
     for (tex, base) in matched {
         let segs: Vec<&str> = tex.split('/').collect();
         let stem = segs[segs.len() - 1].trim_end_matches(".dds");
         let mut dest = out_root.clone();
         dest.extend(&segs[base..segs.len() - 1]);
         dest.push(format!("{stem}_uvmask.png"));
+        let src = Path::new(&tex);
+        if claims.skip(src, &dest, kept) {
+            code = code.max(1);
+            continue;
+        }
         // A folder at the output is a write failure (spec C4, FS-C3), not a file to retry with `--overwrite`.
         if dest.is_dir() {
             err!("{}: {} is a folder", dest.display(), dest.display());
@@ -687,7 +695,9 @@ fn collect(a: UvArgs, kept: &mut Vec<NotWritten>) -> Result<i32, EngineError> {
             continue;
         }
         if dest.exists() && !a.overwrite {
-            kept.push(crate::not_written::existing(&dest));
+            let nw = crate::not_written::existing(&dest);
+            claims.kept(&dest, src, &nw);
+            kept.push(nw);
             code = code.max(1);
             continue;
         }
@@ -739,8 +749,9 @@ fn collect(a: UvArgs, kept: &mut Vec<NotWritten>) -> Result<i32, EngineError> {
         let written =
             png(&img, w, l).and_then(|bytes| write_mask(&dest, &bytes, a.overwrite, first));
         match written {
-            Ok(None) => {}
+            Ok(None) => claims.wrote(&dest, src),
             Ok(Some(nw)) => {
+                claims.kept(&dest, src, &nw);
                 kept.push(nw);
                 code = code.max(1);
                 continue;
@@ -1017,7 +1028,12 @@ mod tests {
 
     /// A NIF whose one BSTriShape quad covers UV box 0.25..0.5 and uses texture `tex` in slot 0. UVs are halves.
     fn wall_nif(tex: &str) -> Vec<u8> {
-        use builder::scenes::{avobj, lsp, net, texset};
+        wall_nif_raw(tex.as_bytes())
+    }
+
+    /// `wall_nif` with the texture path as the bytes the NIF stores (read back as Windows-1252, not UTF-8).
+    fn wall_nif_raw(tex: &[u8]) -> Vec<u8> {
+        use builder::scenes::{avobj, lsp, net};
         // 0.25 and 0.5 as half floats
         let (q, h) = (0x3400u16, 0x3800u16);
         let w = avobj(net(-1)).fs(&[0.0; 4]).i32(-1).i32(1).i32(-1);
@@ -1031,7 +1047,8 @@ mod tests {
         let mut n = builder::Nif::new(100);
         n.block("BSTriShape", w.u32(0).0);
         n.block("BSLightingShaderProperty", lsp(0, 2));
-        n.block("BSShaderTextureSet", texset(&[tex]));
+        let texset = builder::W::default().u32(1).u32(tex.len() as u32).raw(tex);
+        n.block("BSShaderTextureSet", texset.0);
         n.bytes()
     }
 
@@ -1117,6 +1134,59 @@ mod tests {
         assert!(r.is_err(), "{r:?}");
         assert_eq!(kept.len(), 1, "{kept:?}");
         assert!(kept[0].path.ends_with("a_uvmask.png"), "{kept:?}");
+    }
+
+    /// FS-C25 for `uv` (T910 review): the texture keys `textures/É` and `textures/é` render one mask file on NTFS.
+    /// Under `--overwrite` the second must not replace the foreign file the first refused, and both are listed.
+    /// Catches `uv` judging each destination on its own, with no refusal claims.
+    #[test]
+    fn a_uv_refusal_protects_a_unicode_case_alias() {
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("\u{c9}.txt"), b"x").unwrap();
+        if !out.join("\u{e9}.txt").exists() {
+            eprintln!("skipped: the temp folder does not fold Unicode case");
+            return;
+        }
+        let meshes = d.path().join("meshes");
+        std::fs::create_dir_all(&meshes).unwrap();
+        // NIF strings are Windows-1252: 0xC9 is `É`, 0xE9 is `é`.
+        for (n, t) in [("a", b"textures/\xc9.dds"), ("b", b"textures/\xe9.dds")] {
+            std::fs::write(meshes.join(format!("{n}.nif")), wall_nif_raw(t)).unwrap();
+        }
+        let textures = Meshes::folder(&meshes).unwrap().textures().unwrap();
+        assert!(
+            textures.len() == 2 && textures.iter().any(|t| t.contains('\u{c9}')),
+            "guard: two texture keys {textures:?}"
+        );
+        let foreign = out.join("\u{c9}_uvmask.png");
+        let q = foreign.clone();
+        let _h = on_render_start(move || std::fs::write(&q, b"foreign").unwrap());
+        let a = UvArgs {
+            pattern: "*".into(),
+            recursive: false,
+            s: Some(512),
+            w: None,
+            l: None,
+            meshes: Some(meshes),
+            scan: None,
+            out: Some(out.clone()),
+            overwrite: true,
+        };
+        let mut kept = vec![];
+        let code = collect(a, &mut kept).unwrap();
+        assert!(std::fs::read(&foreign).unwrap() == b"foreign", "kept");
+        assert_eq!(code, 1);
+        let rows: Vec<_> = kept.iter().map(|k| (k.path.clone(), &k.reason)).collect();
+        let appeared = &NotWrittenReason::AppearedDuringExport;
+        assert_eq!(
+            rows,
+            [
+                (foreign, appeared),
+                (out.join("\u{e9}_uvmask.png"), appeared)
+            ]
+        );
     }
 
     /// The untouched path still writes (an `--overwrite` over an unchanged file replaces it), so the guard above
