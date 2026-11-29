@@ -7,7 +7,7 @@ use crate::config::Profile;
 use crate::events::EngineEvent;
 use crate::manifest::ManifestRecord;
 use crate::presets::{ConfigFile, PresetFile};
-use crate::publish::{publish, Claim, NotWritten, Outcome};
+use crate::publish::{observe, publish, Claim, NotWritten, Outcome};
 use crate::reports::{DdsInfo, DdsValidation};
 use serde_json::{Map, Value};
 use std::fmt;
@@ -137,17 +137,26 @@ pub fn write_one(
     kind: SchemaKind,
     overwrite: bool,
 ) -> std::io::Result<Option<NotWritten>> {
+    write_one_with(dir, kind, overwrite, || schema_json(kind))
+}
+
+/// `write_one` with the generator passed in, so a test can act while the schema is being generated.
+fn write_one_with(
+    dir: &Path,
+    kind: SchemaKind,
+    overwrite: bool,
+    generate: impl FnOnce() -> String,
+) -> std::io::Result<Option<NotWritten>> {
     std::fs::create_dir_all(dir)?;
     let claim = Claim {
         any: overwrite,
         ..Claim::default()
     };
-    match publish(
-        &dir.join(kind.file_name()),
-        schema_json(kind).as_bytes(),
-        &claim,
-        None,
-    )? {
+    // FS-T1/C4: look at the destination before generating, so a file that appears meanwhile is not taken for one that was
+    // there to replace.
+    let dest = dir.join(kind.file_name());
+    let first = observe(&dest);
+    match publish(&dest, generate().as_bytes(), &claim, Some(first))? {
         Outcome::Done { .. } => Ok(None),
         Outcome::NotWritten(nw) => Ok(Some(nw)),
     }
@@ -333,4 +342,27 @@ pub fn files_table_schema(gen: &mut schemars::SchemaGenerator) -> schemars::Sche
         "type": "object",
         "additionalProperties": { "$ref": format!("{prefix}FileEntry") }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::publish::NotWrittenReason;
+
+    /// FS-T1/C4: the destination is observed before the schema is generated, so a file another tool creates during
+    /// generation is kept even under `overwrite`. Catches an observation taken after generation (it would see the new
+    /// file as an existing, replaceable one and write over it).
+    #[test]
+    fn a_file_that_appears_during_generation_is_kept_even_with_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join(SchemaKind::Profile.file_name());
+        let nw = write_one_with(dir.path(), SchemaKind::Profile, true, || {
+            std::fs::write(&dest, b"{\"hand\": true}").unwrap();
+            schema_json(SchemaKind::Profile)
+        })
+        .unwrap()
+        .expect("kept");
+        assert_eq!(nw.reason, NotWrittenReason::AppearedDuringExport);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"{\"hand\": true}");
+    }
 }

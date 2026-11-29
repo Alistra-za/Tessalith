@@ -124,6 +124,37 @@ fn schema_out_keeps_a_hand_edited_file() {
     assert_eq!(std::fs::read_to_string(&hand).unwrap(), want);
 }
 
+/// Review T8: the single-kind form `schema <kind> --out` has the same safety: a file with differing bytes is kept
+/// (exit 1, listed), and `--overwrite` writes it. Catches the old unconditional write in the single-kind branch.
+#[test]
+fn single_schema_out_keeps_a_differing_file_until_overwrite() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("out");
+    std::fs::create_dir_all(&dir).unwrap();
+    let hand = dir.join("profile.schema.json");
+    std::fs::write(&hand, b"{\"hand\": true}").unwrap();
+    let args = [
+        "presets",
+        "schema",
+        "profile",
+        "--out",
+        dir.to_str().unwrap(),
+    ];
+    let (code, _, err) = stdout_of(&args);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(std::fs::read(&hand).unwrap(), b"{\"hand\": true}");
+    assert!(
+        err.contains("Not written (1):") && err.contains("profile.schema.json"),
+        "{err}"
+    );
+    let mut again = args.to_vec();
+    again.push("--overwrite");
+    let (code, _, err) = stdout_of(&again);
+    assert_eq!(code, 0, "{err}");
+    let want = engine::schemas::schema_json(engine::schemas::SchemaKind::Profile);
+    assert_eq!(std::fs::read_to_string(&hand).unwrap(), want);
+}
+
 /// Review I5: a folder where a schema file belongs is an error, and the list of kept files survives it. Catches an
 /// `io::Result<Vec<_>>` that loses the list on the error.
 #[test]
