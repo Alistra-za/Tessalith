@@ -218,46 +218,73 @@ pub fn case_twin(path: &std::path::Path) -> Option<std::path::PathBuf> {
         .map(|n| path.with_file_name(n))
 }
 
-/// The case twin Review's preview counts as renamed or removed after a guarded JSON write (O6, `fix_case`): `path`'s
-/// twin when a record `last` exists and the twin hashes to it. No record, or a twin that cannot be read, is not sdc's
-/// file (wave 2 #48).
+/// The case twin Review's preview counts as renamed after a guarded JSON write (O6, `fix_case`): `path`'s twin when a
+/// record `last` exists, the twin hashes to it, and `fix_case` would rename it (`one_regular_file`). No record, or a
+/// twin that cannot be read, is not sdc's file (wave 2 #48).
 pub fn own_case_twin(path: &std::path::Path, last: Option<&str>) -> Option<std::path::PathBuf> {
     let (old, last) = (case_twin(path)?, last?);
-    (sha256_of(&old).as_deref() == Some(last)).then_some(old)
+    (sha256_of(&old).as_deref() == Some(last) && one_regular_file(&old, path).unwrap_or(false))
+        .then_some(old)
 }
 
-/// Spec C14, after Tessalith published `new` and `old` is its case twin (a name that differs only in case): when they
-/// are one file (file identity, never the names), the file gets `new`'s spelling by one rename, and nothing is
-/// unlinked; when they are two (a case-sensitive folder), `old` is removed only while it hashes to `last`, the record
-/// of what Tessalith wrote there. A twin gone meanwhile is left alone. Errors name the path.
-pub fn fix_case(
-    old: &std::path::Path,
-    new: &std::path::Path,
-    last: Option<&str>,
-) -> std::io::Result<()> {
-    use engine::publish::{remove_if, same_file};
-    let named =
-        |e: std::io::Error| std::io::Error::new(e.kind(), format!("{}: {e}", old.display()));
-    match same_file(old, new) {
+/// FS-C29: whether the directory entry at `p` is a regular file, asked of the entry itself without following it. A
+/// symbolic link or any other reparse point is not.
+fn regular_entry(p: &std::path::Path) -> std::io::Result<bool> {
+    let m = std::fs::symlink_metadata(p)?;
+    Ok(m.file_type().is_file() && !reparse_point(&m))
+}
+
+#[cfg(windows)]
+fn reparse_point(m: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    // winnt.h `FILE_ATTRIBUTE_REPARSE_POINT`.
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn reparse_point(_: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// `fix_case`'s test: `old` and `new` are both regular files (`regular_entry`) and one file by identity.
+fn one_regular_file(old: &std::path::Path, new: &std::path::Path) -> std::io::Result<bool> {
+    Ok(regular_entry(old)? && regular_entry(new)? && engine::publish::same_file(old, new)?)
+}
+
+/// Spec C14 and FS-C29, after Tessalith published `new` and `old` is its case twin (a name that differs only in
+/// case): when both are regular files (neither a link nor another reparse point, asked of each entry without
+/// following it) and one file by identity (never by the names), the file gets `new`'s spelling by one rename, and
+/// nothing is unlinked. Otherwise nothing is touched: a link stays, and two distinct files both stay, so the old
+/// spelling is reported as kept (an `Err` naming it). A twin gone meanwhile is left alone. Errors name the path.
+pub fn fix_case(old: &std::path::Path, new: &std::path::Path) -> std::io::Result<()> {
+    let named = |p: &std::path::Path, e: std::io::Error| {
+        std::io::Error::new(e.kind(), format!("{}: {e}", p.display()))
+    };
+    for p in [old, new] {
+        match regular_entry(p) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(std::io::Error::other(format!(
+                    "{} is a link or not a regular file; it is kept",
+                    p.display()
+                )))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && p == old => return Ok(()),
+            Err(e) => return Err(named(p, e)),
+        }
+    }
+    match engine::publish::same_file(old, new) {
         Ok(true) => {
             // shortcut: FS-T1 R3 - on a case-sensitive folder with A/a hard-linked, publishing then renaming can restore old bytes; exotic in modding setups (controller, round 3).
-            std::fs::rename(old, new).map_err(named)
+            std::fs::rename(old, new).map_err(|e| named(old, e))
         }
-        Ok(false) => {
-            let Some(last) = last else {
-                return Ok(());
-            };
-            match remove_if(old, last)?.retained() {
-                Some(kept) => Err(std::io::Error::other(format!(
-                    "{} was not removed; it is kept at {}",
-                    old.display(),
-                    kept.display()
-                ))),
-                None => Ok(()),
-            }
-        }
+        Ok(false) => Err(std::io::Error::other(format!(
+            "{} is a separate file; it is kept",
+            old.display()
+        ))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(named(e)),
+        Err(e) => Err(named(old, e)),
     }
 }
 
@@ -437,8 +464,9 @@ mod tests {
         }
     }
 
-    /// Spec C14 (review r2 C6): on a case-sensitive folder `A.json` and `a.json` are two files. `fix_case` renames
-    /// neither over the other, and removes the old spelling only while it holds what Tessalith recorded there.
+    /// Spec C14 (review r2 C6) and FS-C29: on a case-sensitive folder `A.json` and `a.json` are two files. `fix_case`
+    /// renames neither over the other and removes neither, even when the old spelling holds Tessalith's bytes; it
+    /// reports the old spelling as kept.
     #[cfg(windows)]
     #[test]
     fn fix_case_leaves_two_distinct_case_twins_intact() {
@@ -459,14 +487,9 @@ mod tests {
             eprintln!("skipped: case-sensitive folders unavailable ({e})");
             return;
         }
-        let other = engine::publish::sha256_hex(b"what Tessalith recorded");
-        fix_case(&old, &new, Some(&other)).unwrap();
+        let e = fix_case(&old, &new).expect_err("the old spelling is kept");
+        assert!(e.to_string().contains("is a separate file"), "{e}");
         assert_eq!(std::fs::read(&old).unwrap(), b"upper");
-        assert_eq!(std::fs::read(&new).unwrap(), b"lower");
-        // The old spelling still holding Tessalith's record is its own file under the old name.
-        let upper = engine::publish::sha256_hex(b"upper");
-        fix_case(&old, &new, Some(&upper)).unwrap();
-        assert!(!old.exists(), "Tessalith's own old spelling is removed");
         assert_eq!(std::fs::read(&new).unwrap(), b"lower");
     }
 

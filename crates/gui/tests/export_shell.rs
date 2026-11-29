@@ -4410,6 +4410,39 @@ fn the_listing_rules_reject_twins_of_the_sidecar_and_pgpatcher_json() {
     }
 }
 
+/// FS-C29 (T11 review Important): a separate, byte-identical file beside the PGPatcher JSON under another spelling of
+/// its name is not Tessalith's old spelling, though it hashes to the record. An export to the unchanged spelling
+/// touches neither file, and the note says the other spelling is kept.
+#[test]
+fn a_separate_twin_of_the_pgpatcher_json_is_kept() {
+    use std::io::Write;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_opened_chosen_decided(d.path());
+    // A name with a k: the Kelvin sign lowercases to it, and an ordinary NTFS folder holds both spellings.
+    m.set_json_name("rock");
+    export_and_compare(&mut m, d.path());
+    let json = support::pgp_json_path(&m);
+    assert!(json.ends_with("rock.json"), "{json:?}");
+    let ours = std::fs::read(&json).unwrap();
+    let twin = json.with_file_name("ROC\u{212A}.json");
+    let made = std::fs::File::create_new(&twin).and_then(|mut f| f.write_all(&ours));
+    if let Err(e) = made {
+        eprintln!("skipped: the folder cannot hold both spellings as two files ({e})");
+        return;
+    }
+    let s = export_and_compare(&mut m, d.path());
+    assert!(m.export.summary.as_ref().is_some_and(|s| s.failed == 0));
+    assert_eq!(std::fs::read(&twin).unwrap(), ours, "the twin stays");
+    assert_eq!(std::fs::read(&json).unwrap(), ours);
+    assert!(!s.changed.contains(&twin), "{:?}", s.changed);
+    let kept = format!("{} is a separate file; it is kept", twin.display());
+    assert!(
+        m.export.notes.iter().any(|n| n.contains(&kept)),
+        "{:?}",
+        m.export.notes
+    );
+}
+
 #[test]
 fn the_listing_rules_reject_recovery_removal_by_a_record_only_save() {
     let d = tempfile::tempdir().unwrap();
@@ -4876,8 +4909,8 @@ fn cm_project(dir: &std::path::Path, stem: &str) -> AppModel {
 
 /// B1: the folder holds both the recorded JSON under its old spelling and a foreign JSON under the current one.
 /// The writer keeps the foreign file, and, as it wrote nothing, its own old spelling too (spec C14: the old spelling
-/// is settled only after a write): nothing changes, Review lists the JSON as decided by the run (its `_m` is this
-/// run's), and it is a not-written row.
+/// is settled only after a write; FS-C29: a separate file is never touched): nothing changes, Review does not list
+/// the JSON, and it is a not-written row.
 #[test]
 fn a_case_twin_beside_a_foreign_json_keeps_both_and_lists_the_json_as_not_written() {
     use std::io::Write;
@@ -4905,7 +4938,7 @@ fn a_case_twin_beside_a_foreign_json_keeps_both_and_lists_the_json_as_not_writte
     assert!(!s.changed.contains(&twin) && !s.changed.contains(&json));
     assert_eq!(std::fs::read(&json).unwrap(), b"{ \"theirs\": true }\n");
     assert!(
-        s.w.outputs.iter().any(|o| o.path == json && o.marked),
+        !s.w.outputs.iter().any(|o| o.path == json || o.path == twin),
         "{:?}",
         s.w.outputs
     );

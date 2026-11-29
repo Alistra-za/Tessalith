@@ -1090,7 +1090,7 @@ pub fn finish(
     match publish(&p.path, text.as_bytes(), &claim, None) {
         Ok(Outcome::Done { sha256, .. }) => {
             if let Some(old) = twin {
-                if let Err(e) = super::history::fix_case(&old, &p.path, recorded) {
+                if let Err(e) = super::history::fix_case(&old, &p.path) {
                     notes.push(format!(
                         "PGPatcher JSON {}: its old spelling was left: {e}",
                         p.path.display()

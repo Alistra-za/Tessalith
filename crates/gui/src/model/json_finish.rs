@@ -27,8 +27,8 @@ pub(super) fn approved_for<'a>(approvals: &'a Approvals, path: &Path) -> Option<
 /// bytes, hashes to the record for this exact path in `out` (spec C1) or to `approved`, which alone decides; the
 /// record then gets the hash of `text` (C3). A file kept (not Tessalith's, changed during the export, unreadable)
 /// adds its note and a `kind` row to `refused`, and its record stays. A case-only rename (O6, C14) is settled only
-/// after the write: the old spelling, when it is the same file, gets the new name; when it is another file, it is
-/// removed only while it holds the record. Returns whether the file holds `text` now.
+/// after the write: the old spelling, when it is the same regular file, gets the new name; a link or another file
+/// is kept with a note (FS-C29, `history::fix_case`). Returns whether the file holds `text` now.
 pub(super) fn guarded_write(
     path: &Path,
     text: &str,
@@ -51,7 +51,7 @@ pub(super) fn guarded_write(
     match publish(path, text.as_bytes(), &claim, None) {
         Ok(Outcome::Done { sha256, .. }) => {
             if let Some(old) = twin {
-                if let Err(e) = fix_case(&old, path, last.as_deref()) {
+                if let Err(e) = fix_case(&old, path) {
                     notes.push(format!(
                         "{}: its old spelling was left: {e}",
                         path.display()
@@ -88,10 +88,11 @@ pub(super) fn guarded_write(
 /// E7 (ruling 3c-50): what `guarded_write` does at `path`, asked of the disk now and written nowhere. `text`: the text it
 /// writes, known before the run; `out` then gets the hash it records. `None`: this run decides whether the file is
 /// written and with what, so nothing is recorded here. Returns whether the file is listed (`Some(marked)`) and whether
-/// the run decides a hash record. Ruling 3c-48: a case-only rename (`fix_case` gives sdc's own file the new spelling,
-/// or removes its old spelling when that is another file) changes the file's name on disk, so it is a change, and the
-/// removed spelling counts under this entry. Spec C14: the rename follows the write, so a file `may_replace` keeps
-/// keeps its old spelling too, and is not listed (this replaces 3c-51 (a)'s removal before the check).
+/// the run decides a hash record. Ruling 3c-48: a case-only rename (`fix_case` gives sdc's own file the new spelling)
+/// changes the file's name on disk, so it is a change, and the old spelling counts under this entry; an old spelling
+/// that is a link or another file is never touched (FS-C29). Spec C14: the rename follows the write, so a file
+/// `may_replace` keeps keeps its old spelling too, and is not listed (this replaces 3c-51 (a)'s removal before the
+/// check).
 pub(super) fn guarded_plan(
     path: &Path,
     text: Option<&str>,
@@ -356,6 +357,44 @@ mod tests {
         let before = out.clone();
         assert_eq!(guarded_plan(&path, Some("new"), &mut out), (None, false));
         assert_eq!(out, before, "no record for a kept file");
+    }
+
+    /// FS-C29 (T11 review Critical): an old spelling that is a link to the file just published is never renamed over
+    /// it. The published file stays a regular file with its bytes, the link stays, and the old spelling is reported as
+    /// left, not cleaned up.
+    #[test]
+    fn a_linked_old_spelling_never_replaces_the_published_file() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("silk_m.json");
+        let mut out = recorded_at(&path, b"old");
+        // The Kelvin sign lowercases to k, so the link is the old spelling even in a case-insensitive folder.
+        let link = d.path().join("SIL\u{212A}_M.json");
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&path, &link);
+        #[cfg(not(windows))]
+        let made = std::os::unix::fs::symlink(&path, &link);
+        if let Err(e) = made {
+            eprintln!("skipped: symbolic links unavailable ({e})");
+            return;
+        }
+        let (mut notes, mut refused) = (vec![], vec![]);
+        let kind = JsonKind::CsPbr;
+        let written = guarded_write(&path, "new", kind, None, &mut out, &mut notes, &mut refused);
+        assert!(written, "{notes:?}");
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        assert!(
+            meta.file_type().is_file(),
+            "the published file is a regular file"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(
+            notes.iter().any(|n| n.contains("old spelling was left")),
+            "{notes:?}"
+        );
     }
 
     /// Spec C14: nothing is renamed or removed before publication decides, so a refused publish keeps the old case
