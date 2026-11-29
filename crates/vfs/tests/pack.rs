@@ -1397,19 +1397,68 @@ fn a_stopped_run_keeps_its_marker_while_it_has_files_aside() {
     // The author moves the restored copy away; the next pack names the copy still aside as an interrupted Pack's.
     std::fs::remove_file(fx.dest.join(T0)).unwrap();
     let r = run(&fx.opts(CAP3)).unwrap();
-    let n = k.display().to_string();
-    assert!(
-        r.warnings
-            .iter()
-            .any(|w| w.contains("interrupted Pack") && w.contains(&n)),
-        "{:?}",
-        r.warnings
-    );
+    assert!(names_kept_copy(&r.warnings, &k), "{:?}", r.warnings);
     assert_eq!(markers(), 1);
     std::fs::remove_file(&k).unwrap();
     run(&fx.opts(CAP3)).unwrap();
     assert_eq!(markers(), 0, "an empty run folder and its marker go");
     assert!(files_in(&fx.sdc().join("displaced")).is_empty());
+}
+
+/// Whether a warning names `kept` as a copy an interrupted Pack kept: its folder, then its name.
+fn names_kept_copy(warnings: &[String], kept: &Path) -> bool {
+    let folder = kept.parent().unwrap().display().to_string();
+    let name = kept.file_name().unwrap().to_string_lossy().into_owned();
+    warnings.iter().any(|w| {
+        w.strip_prefix("kept by an interrupted Pack in ")
+            .and_then(|rest| rest.strip_prefix(&folder))
+            .is_some_and(|rest| rest.contains(&name))
+    })
+}
+
+#[test]
+fn a_note_beside_a_kept_copy_is_not_called_packs() {
+    // A stop keeps Pack's copy in its run folder; the author adds a note there before the next pack.
+    let fx = Fx::new();
+    fx.twelve();
+    run(&fx.opts(CAP3)).unwrap();
+    fx.shrink();
+    let dest = fx.dest.clone();
+    let edit = move || {
+        let d = displaced(&dest);
+        std::fs::write(&d[0], b"edited aside").unwrap();
+    };
+    let k = match hooked(
+        &fx.opts(CAP3),
+        Fault::Pause(Step::AfterDisplaceTarget(0), Box::new(edit)),
+    ) {
+        Err(PackError::PublishStopped {
+            kept_at: Some(k), ..
+        }) => k,
+        other => panic!("want PublishStopped with kept_at, got {other:?}"),
+    };
+    let note = k.parent().unwrap().join("recovery-notes.txt");
+    std::fs::write(&note, b"mine").unwrap();
+    std::fs::remove_file(fx.dest.join(T0)).unwrap();
+    let r = run(&fx.opts(CAP3)).unwrap();
+    assert!(names_kept_copy(&r.warnings, &k), "{:?}", r.warnings);
+    assert!(
+        !r.warnings
+            .iter()
+            .any(|w| w.contains("interrupted Pack") && w.contains("recovery-notes.txt")),
+        "{:?}",
+        r.warnings
+    );
+    let n = note.display().to_string();
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| w.contains("not Pack's") && w.contains(&n)),
+        "{:?}",
+        r.warnings
+    );
+    assert_eq!(std::fs::read(&note).unwrap(), b"mine");
+    assert_eq!(std::fs::read(&k).unwrap(), b"edited aside");
 }
 
 #[test]
@@ -1465,6 +1514,8 @@ fn a_linked_record_is_refused_and_kept() {
     std::fs::rename(&rec, &elsewhere).unwrap();
     let bytes = std::fs::read(&elsewhere).unwrap();
     if let Err(e) = std::os::windows::fs::symlink_file(&elsewhere, &rec) {
+        // Only the missing symlink privilege (ERROR_PRIVILEGE_NOT_HELD) skips; any other failure is the fixture's.
+        assert_eq!(e.raw_os_error(), Some(1314), "making the symlink: {e}");
         eprintln!("skipped: this system refused to make a file symlink ({e})");
         return;
     }
@@ -1493,10 +1544,8 @@ fn a_junction_at_the_record_is_refused_and_kept() {
     let elsewhere = fx.root.join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
     std::fs::write(elsewhere.join("keep.txt"), b"keep").unwrap();
-    if !junction(&rec, &elsewhere) {
-        eprintln!("skipped: this system refused to make a junction");
-        return;
-    }
+    // A junction needs no privilege, so this test always runs: a setup failure fails it.
+    assert!(junction(&rec, &elsewhere), "could not make the junction");
     match run(&fx.opts(CAP3)) {
         Err(PackError::BadRecord(p, why)) => {
             assert_eq!(p, rec);
@@ -2276,12 +2325,10 @@ fn publish_killed_at_each_step_then_rerun() {
         let left = displaced(&fx.dest);
         assert_eq!(left, aside_paths, "{ctx}");
         for p in &left {
-            let n = p.display().to_string();
             assert!(
-                r.warnings
-                    .iter()
-                    .any(|w| w.contains("left from an interrupted Pack") && w.contains(&n)),
-                "{ctx}: {n} not in {:?}",
+                names_kept_copy(&r.warnings, p),
+                "{ctx}: {} not in {:?}",
+                p.display(),
                 r.warnings
             );
         }

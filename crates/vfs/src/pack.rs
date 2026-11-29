@@ -576,7 +576,7 @@ fn pack_impl(
     }
     refuse_links(&dirs.sdc)?;
     let runs = clear_interrupted(&dirs)?;
-    let (leftovers, unknown) = leftovers(&dirs.displaced, &runs)?;
+    let (leftovers, unknown) = leftovers(&dirs.displaced, &runs, &base)?;
     // Declared before every staged file, so it drops after them (it removes its marker and empty folder).
     let run = Run::start(&dirs, hooks.run_id.as_deref()).map_err(io_at(&dirs.displaced))?;
 
@@ -761,11 +761,11 @@ fn pack_impl(
 
     // 12. Warnings.
     let mut warnings = Vec::new();
-    if !leftovers.is_empty() {
-        let list: Vec<String> = leftovers.iter().map(|p| p.display().to_string()).collect();
+    for (folder, names) in &leftovers {
         warnings.push(format!(
-            "left from an interrupted Pack: {}; check and delete them",
-            list.join(", ")
+            "kept by an interrupted Pack in {}: {}; check them before deleting",
+            folder.display(),
+            names.join(", ")
         ));
     }
     if !unknown.is_empty() {
@@ -1222,10 +1222,19 @@ fn clear_interrupted(dirs: &Dirs) -> Result<Vec<String>, PackError> {
     Ok(kept)
 }
 
-/// What is in `displaced\`: the files in the folders of `runs` (verified Pack runs: what they moved aside and could not
-/// put back), and everything else (any other entry, and the files in any other folder), which is not Pack's.
-fn leftovers(displaced: &Path, runs: &[String]) -> Result<(Vec<PathBuf>, Vec<PathBuf>), PackError> {
-    let (mut packs, mut unknown) = (Vec::new(), Vec::new());
+/// What a verified run's folder in `displaced\` holds that Pack could have moved there: the folder and those names.
+type KeptCopies = (PathBuf, Vec<String>);
+
+/// What is in `displaced\`. Pack's copies: in the folder of a verified run (`runs`), the entries named as a file Pack
+/// writes for the pack `base` (`record::owned`, which every recorded target and stale name is), one list per folder.
+/// Everything else (any other entry in such a folder, any entry outside one, the entries of any other folder) is not
+/// Pack's.
+fn leftovers(
+    displaced: &Path,
+    runs: &[String],
+    base: &str,
+) -> Result<(Vec<KeptCopies>, Vec<PathBuf>), PackError> {
+    let (mut kept, mut unknown) = (Vec::new(), Vec::new());
     for e in std::fs::read_dir(displaced).map_err(io_at(displaced))? {
         let e = e.map_err(io_at(displaced))?;
         if e.file_type().map_err(io_at(&e.path()))?.is_dir() {
@@ -1234,17 +1243,26 @@ fn leftovers(displaced: &Path, runs: &[String]) -> Result<(Vec<PathBuf>, Vec<Pat
                 .to_str()
                 .is_some_and(|n| runs.iter().any(|r| r == n));
             let dir = e.path();
-            let out = if ours { &mut packs } else { &mut unknown };
+            let mut copies = Vec::new();
             for f in std::fs::read_dir(&dir).map_err(io_at(&dir))? {
-                out.push(f.map_err(io_at(&dir))?.path());
+                let f = f.map_err(io_at(&dir))?;
+                let name = f.file_name().to_str().map(str::to_owned);
+                match name {
+                    Some(n) if ours && record::owned(base, &n) => copies.push(n),
+                    _ => unknown.push(f.path()),
+                }
+            }
+            if !copies.is_empty() {
+                copies.sort();
+                kept.push((dir, copies));
             }
         } else {
             unknown.push(e.path());
         }
     }
-    packs.sort();
+    kept.sort();
     unknown.sort();
-    Ok((packs, unknown))
+    Ok((kept, unknown))
 }
 
 /// Refuses `_sdc`, `_sdc\tmp` and `_sdc\displaced` when one is a link: a link would send Pack's writes and deletes
