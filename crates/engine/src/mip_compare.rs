@@ -173,6 +173,29 @@ struct HdrLevel {
     clamped_count: u64,
 }
 
+// Metric C's halo of one decoded level against its footprint bounds. An HDR level reads its raw floats (BC6H keeps
+// overshoot above 1, which a clamped read would hide); any other reads the linear values of its sRGB codes.
+fn level_halo(
+    hdr: Option<&HdrLevel>,
+    codes: &[[u8; 4]],
+    bounds: &Bounds,
+    w: u32,
+    h: u32,
+) -> (f64, usize) {
+    let decoded_linear: Vec<[f64; 3]>;
+    let linear: &[[f64; 3]] = match hdr {
+        Some(l) => &l.raw,
+        None => {
+            decoded_linear = codes
+                .iter()
+                .map(|q| [0, 1, 2].map(|c| srgb_to_linear(f64::from(q[c]) / 255.0)))
+                .collect();
+            &decoded_linear
+        }
+    };
+    halo(linear, bounds, w, h, EDGE_RANGE, HALO_REACH)
+}
+
 fn hdr_level(px: &[[f32; 3]]) -> HdrLevel {
     let mut l = HdrLevel {
         raw: Vec::with_capacity(px.len()),
@@ -292,14 +315,14 @@ fn candidate_metrics(
 ) -> ScoreResult<Metrics> {
     // A chain of one level (mips.levels = none) has no filter output to score, and metric B would render every
     // candidate from mip 0, a tie for any filter.
-    if refs.class == Class::BaseOnly || prep.dims.len() < 2 {
+    if refs.class == Class::BaseOnly {
         return Ok((json!([]), json!([]), None));
     }
     let p = &job.profile;
     // An in-range HDR job (the only HDR job classed as colour) decodes to floats: metrics A and B read them clamped to
     // [0, 1] (as sRGB codes and as linear values), metric C's halo reads them raw.
     let mut hdr = vec![];
-    let decoded = if p.format.is_hdr() {
+    if p.format.is_hdr() {
         for (w, h, range) in &dds.levels {
             let Decoded::Hdr(px) = decode_level(dds.format, *w, *h, &dds.data[range.clone()])
                 .map_err(|e| ("decode failed", e.to_string()))?
@@ -308,6 +331,14 @@ fn candidate_metrics(
             };
             hdr.push(hdr_level(&px));
         }
+    }
+    // The clamp count covers every decoded mip, mip 0 of a one-level chain included.
+    let clamped_counts =
+        (!hdr.is_empty()).then(|| json!(hdr.iter().map(|l| l.clamped_count).collect::<Vec<_>>()));
+    if prep.dims.len() < 2 {
+        return Ok((json!([]), json!([]), clamped_counts));
+    }
+    let decoded = if p.format.is_hdr() {
         hdr.iter_mut()
             .map(|l| std::mem::take(&mut l.codes))
             .collect()
@@ -350,18 +381,7 @@ fn candidate_metrics(
                     format!("/configs/{name}/levels/{at}/a/ssim2"),
                 );
             }
-            let decoded_linear: Vec<[f64; 3]>;
-            let linear: &[[f64; 3]] = match hdr.get(i) {
-                Some(l) => &l.raw,
-                None => {
-                    decoded_linear = level
-                        .iter()
-                        .map(|q| [0, 1, 2].map(|c| srgb_to_linear(f64::from(q[c]) / 255.0)))
-                        .collect();
-                    &decoded_linear
-                }
-            };
-            let (halo, texels) = halo(linear, &refs.bounds[i - 1], w, h, EDGE_RANGE, HALO_REACH);
+            let (halo, texels) = level_halo(hdr.get(i), level, &refs.bounds[i - 1], w, h);
             let filt = effective_filter(prep, p);
             let overshoot = overshoot_share(base, (w, h), filt, p.mips.kaiser_width, ex, ey);
             row["c"] = json!({"overshoot_share": overshoot,
@@ -429,9 +449,7 @@ fn candidate_metrics(
             "shimmer_excess": ffd(&frames) - vr.shimmer}),
         );
     }
-    let clamped =
-        (!hdr.is_empty()).then(|| json!(hdr.iter().map(|l| l.clamped_count).collect::<Vec<_>>()));
-    Ok((Value::Array(levels), Value::Array(views), clamped))
+    Ok((Value::Array(levels), Value::Array(views), clamped_counts))
 }
 
 // A job's `edges` row: what `mips.edge = auto` picks per axis on `mip0` under `p`'s sub-type, whatever `p` sets, and
@@ -1812,6 +1830,11 @@ fn cutout_iou_matches_a_hand_computed_value() {
 
 // A 64x64 16-bit `glow` within [0, 1] (a hard step at the middle column) converted as BC6H with box and with tent.
 fn convert_in_range_bc6h() -> Roots {
+    convert_in_range_bc6h_with("")
+}
+
+// The same, with `extra` appended to both configurations' settings.
+fn convert_in_range_bc6h_with(extra: &str) -> Roots {
     let write = |input: &Path| {
         let png = input.join("textures/fx/lamp.png");
         fs::create_dir_all(png.parent().unwrap()).unwrap();
@@ -1826,10 +1849,57 @@ fn convert_in_range_bc6h() -> Roots {
     convert_project(
         write,
         &[
-            ("box", &format!("{base};mips.filter=box")),
-            ("tent", &format!("{base};mips.filter=tent")),
+            ("box", &format!("{base};mips.filter=box{extra}")),
+            ("tent", &format!("{base};mips.filter=tent{extra}")),
         ],
     )
+}
+
+/// A BC6H job pinned to `mips.levels = none` has one level: no levels or views are scored, but mip 0 is still decoded
+/// and its clamp count recorded (hand value: the fixture is within [0, 1], so a single count and it is a number).
+/// Catches the early return that skipped the decode and left `hdr_clamped` out.
+#[test]
+fn a_single_mip_hdr_job_still_records_mip_zeros_clamp_count() {
+    let r = convert_in_range_bc6h_with(";mips.levels=none");
+    let work = tempfile::tempdir().unwrap();
+    let outcome = score_texture(
+        &r.configs("lamp.dds"),
+        &r.key("lamp.dds"),
+        "all",
+        "",
+        work.path(),
+    );
+    let row = kept(&outcome);
+    for name in NAMES {
+        let cfg = &row["configs"][name];
+        assert_eq!(cfg["levels"], json!([]), "{name}");
+        assert_eq!(cfg["views"], json!([]), "{name}");
+        let clamped = cfg["hdr_clamped"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{cfg}"));
+        assert_eq!(clamped.len(), 1, "{name}: mip 0 only");
+        assert!(clamped[0].is_u64(), "{clamped:?}");
+    }
+    assert!(outcome.pairs.is_empty());
+}
+
+/// Metric C's halo of an HDR level reads the raw floats: a texel decoded at 1.02 over footprint bounds [0, 1] adds
+/// (1.02 - 1) / 3 (hand value, in f32 precision), where the clamped 1.0 would add nothing. Catches a halo fed the
+/// clamped values.
+#[test]
+fn the_halo_of_an_hdr_level_reads_raw_values() {
+    let l = hdr_level(&[[1.02, 0.5, 0.5]]);
+    let b = Bounds {
+        min: vec![[0.0; 3]],
+        max: vec![[1.0; 3]],
+    };
+    let (halo, texels) = level_halo(Some(&l), &l.codes, &b, 1, 1);
+    assert_eq!(texels, 1);
+    let want = (f64::from(1.02f32) - 1.0) / 3.0;
+    assert!((halo - want).abs() < 1e-12, "{halo} against {want}");
+    // The same texel as clamped values gives 0: the fixture tells the two reads apart.
+    let c = hdr_level(&[[1.0, 0.5, 0.5]]);
+    assert_eq!(level_halo(Some(&c), &c.codes, &b, 1, 1).0, 0.0);
 }
 
 /// Task 6 Step 6 (K5): an in-range BC6H job is scored as colour by the compare scorer: metric A and C rows at levels 1

@@ -54,17 +54,18 @@ pub fn load_image(path: &Path) -> Result<(Rgba32F, SourceInfo), LoadError> {
 /// `load_image`; `exr_straight` reads an OpenEXR with alpha as straight alpha (as stored) instead of
 /// un-premultiplying it (`alpha.exr_straight`, Note BQ15).
 pub fn load_image_as(path: &Path, exr_straight: bool) -> Result<(Rgba32F, SourceInfo), LoadError> {
-    load_meta(path, exr_straight).map(|(img, info, _)| (img, info))
+    load_meta(path, exr_straight, false).map(|(img, info, _)| (img, info))
 }
 
 /// `load_image`, with the ICC flag and a DDS input's DXGI format. A `.dds` path is read as a DDS (mip 0).
 pub fn load_image_meta(path: &Path) -> Result<(Rgba32F, SourceInfo, SourceMeta), LoadError> {
-    load_meta(path, false)
+    load_meta(path, false, true)
 }
 
 fn load_meta(
     path: &Path,
     exr_straight: bool,
+    want_meta: bool,
 ) -> Result<(Rgba32F, SourceInfo, SourceMeta), LoadError> {
     if path
         .extension()
@@ -88,7 +89,7 @@ fn load_meta(
             path: path.to_path_buf(),
             msg: e.to_string(),
         })?;
-    decode(reader, path, exr_straight)
+    decode(reader, path, exr_straight, want_meta)
 }
 
 /// Note FM: Krita (`.kra`) and OpenRaster (`.ora`) files are discovered but not read. The name decides, so the
@@ -138,6 +139,7 @@ fn decode<R: std::io::BufRead + std::io::Seek>(
     mut reader: image::ImageReader<R>,
     path: &Path,
     exr_straight: bool,
+    want_meta: bool,
 ) -> Result<(Rgba32F, SourceInfo, SourceMeta), LoadError> {
     let err = |e: image::ImageError| LoadError::Decode {
         path: path.to_path_buf(),
@@ -170,7 +172,11 @@ fn decode<R: std::io::BufRead + std::io::Seek>(
     let mut px: Vec<[f32; 4]> = bytemuck::allocation::try_cast_vec(raw)
         .unwrap_or_else(|(_, raw)| raw.as_chunks::<4>().0.to_vec());
     // The same pass records the stored (straight) RGB, before the division, for a conversion that reads it straight.
-    let exr_stored = (exr && info.has_alpha && !exr_straight).then(|| {
+    // A load that does not ask for the metadata skips the accumulation: the plan has recorded it already.
+    let unpremultiply = exr && info.has_alpha && !exr_straight;
+    let exr_stored = if !unpremultiply {
+        None
+    } else if want_meta {
         let mut max = [f32::NEG_INFINITY; 3];
         let mut nonfinite = [0u64; 3];
         for p in &mut px {
@@ -188,11 +194,21 @@ fn decode<R: std::io::BufRead + std::io::Seek>(
                 }
             }
         }
-        ExrStored {
+        Some(ExrStored {
             max_bits: max.map(|m| if m.is_finite() { m } else { 0.0 }.to_bits()),
             nonfinite,
+        })
+    } else {
+        for p in &mut px {
+            let a = p[3];
+            if a > 0.0 {
+                for c in &mut p[..3] {
+                    *c /= a;
+                }
+            }
         }
-    });
+        None
+    };
     let meta = SourceMeta {
         exr_stored,
         ..SourceMeta::default()
@@ -393,9 +409,21 @@ mod tests {
         assert_eq!(stored.max(), [0.9, 0.3, 0.1]);
         assert_eq!(stored.nonfinite, [0; 3]);
         // The straight load keeps both texels as stored and records nothing.
-        let (img, _, meta) = load_meta(&f.0, true).unwrap();
+        let (img, _, meta) = load_meta(&f.0, true, true).unwrap();
         assert_eq!(img.px, [[0.75, 0.2, 0.1, 0.5], [0.9, 0.3, 0.05, 0.0]]);
         assert_eq!(meta.exr_stored, None);
+    }
+
+    /// A load that does not ask for the metadata un-premultiplies the same pixels and records no maxima (the plan
+    /// recorded them already). Catches a load that accumulates for every caller, and one that skips the division too.
+    #[test]
+    fn a_load_without_metadata_unpremultiplies_but_records_nothing() {
+        let f = temp("nometa.exr");
+        exr(&f.0, [[0.75, 0.2, 0.1, 0.5], [0.9, 0.3, 0.05, 0.0]]);
+        let (img, _, meta) = load_meta(&f.0, false, false).unwrap();
+        assert_eq!(img.px, [[1.5, 0.4, 0.2, 0.5], [0.9, 0.3, 0.05, 0.0]]);
+        assert_eq!(meta.exr_stored, None);
+        assert_eq!(load_image_as(&f.0, false).unwrap().0.px, img.px);
     }
 
     /// Non-finite stored values are counted per channel and left out of the maxima (hand values: R holds +inf and 0.5,

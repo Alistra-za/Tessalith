@@ -457,6 +457,27 @@ fn the_filter_menu_offers_tent_for_a_cutout_texture() {
     }
 }
 
+/// The Filter tooltip names what the picker leaves open under see-through alpha: Tent for sRGB colour, nothing but Box
+/// for RGBA16F (`filter_option_lock` bars Tent there). Catches a tooltip that offers Tent to a cutout RGBA16F job.
+#[test]
+fn the_filter_help_agrees_with_the_locks_under_see_through_alpha() {
+    use MipFilter::*;
+    let reg = PresetRegistry::builtin().unwrap();
+    let mut p = reg.base_profile(Target::Cs, Subtype::Diffuse);
+    p.alpha.policy = AlphaPolicy::Cutout;
+    assert_eq!(filter_option_lock(&p, Tent), None);
+    let mut r = p.clone();
+    r.format = Format::Rgba16f;
+    assert!(filter_option_lock(&r, Tent).is_some());
+    assert_eq!(filter_option_lock(&r, Box), None);
+    let help = field_help("mips.filter").unwrap();
+    assert!(
+        help.contains("sRGB colour takes Box or Tent") && help.contains("RGBA16F takes Box only"),
+        "{help}"
+    );
+    assert!(!help.contains("the only other choice is Tent"), "{help}");
+}
+
 #[test]
 fn edge_is_locked_while_the_filter_is_box() {
     let reg = PresetRegistry::builtin().unwrap();

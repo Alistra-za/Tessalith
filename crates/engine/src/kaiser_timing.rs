@@ -292,8 +292,9 @@ fn dds_tree_diff() {
 /// K3 of the faster-Kaiser plan (KF-C3, Task 6): the HDR path's Kaiser chain, clamped at 1, against the sRGB path's
 /// Kaiser chain from the same linear mip 0. The JSON field names are read by `check-criteria.py`; do not rename them.
 pub(crate) mod k3 {
-    use crate::config::MipFilter;
+    use crate::config::{Format, MipFilter};
     use crate::image::Rgba32F;
+    use crate::ops::Domain;
     use crate::policy::{JobStatus, ResolvedJob};
     use serde::Serialize;
     use std::collections::{BTreeMap, BTreeSet};
@@ -364,6 +365,20 @@ pub(crate) mod k3 {
             ));
         }
         let same_size = |a: &Rgba32F, b: &Rgba32F| (a.width, a.height) == (b.width, b.height);
+        // A short buffer is an error: `zip` below stops at the shorter one and would count fewer texels.
+        for (side, chain) in [("hdr", hdr), ("srgb", srgb)] {
+            for (k, l) in chain.iter().enumerate() {
+                let want = u64::from(l.width) * u64::from(l.height);
+                if l.px.len() as u64 != want {
+                    return Err(format!(
+                        "{side} level {k} holds {} texels, not {}x{}",
+                        l.px.len(),
+                        l.width,
+                        l.height
+                    ));
+                }
+            }
+        }
         let (h0, s0) = (&hdr[0], &srgb[0]);
         if !same_size(h0, s0)
             || !h0
@@ -405,7 +420,16 @@ pub(crate) mod k3 {
 
     /// The BC6H and the BC7 job of one output compared, or why not.
     fn pair(h: &ResolvedJob, s: &ResolvedJob) -> Result<Vec<Level>, String> {
-        for (side, j) in [("bc6h", h), ("bc7", s)] {
+        for (side, j, formats) in [
+            ("bc6h", h, &[Format::Bc6hUf16, Format::Rgba16f][..]),
+            ("bc7", s, &[Format::Bc7][..]),
+        ] {
+            if !formats.contains(&j.profile.format) {
+                return Err(format!(
+                    "the {side} job resolved format {:?}",
+                    j.profile.format
+                ));
+            }
             if !matches!(j.status, JobStatus::Ready) {
                 return Err(format!("the {side} job is not ready: {:?}", j.status));
             }
@@ -420,6 +444,14 @@ pub(crate) mod k3 {
             crate::mip_quality::prepare_job(j).map_err(|e| format!("{side} prepare error: {e}"))
         };
         let (ph, ps) = (prep("bc6h", h)?, prep("bc7", s)?);
+        for (side, got, want) in [
+            ("bc6h", ph.domain, Domain::Hdr),
+            ("bc7", ps.domain, Domain::LinearLight),
+        ] {
+            if got != want {
+                return Err(format!("the {side} chain is in {got:?}, not {want:?}"));
+            }
+        }
         compare(&ph.chain, &ps.chain)
     }
 
@@ -427,9 +459,15 @@ pub(crate) mod k3 {
     /// time). The BC7 side sets no blanket tag: `glow`, `diffuse` and `landscape_diffuse` keep their `unorm`, and
     /// `pbr_emissive` takes `srgb`, the only tag BC7 allows it; the chain's domain follows `color.content`, `srgb` for all.
     pub(crate) fn report(input: &Path) -> Report {
-        const HDR: &str = "format=bc6h_uf16;color.tag=n/a;alpha.policy=remove;mips.filter=kaiser";
-        const SRGB: &str =
-            "format=bc7;alpha.policy=remove;mips.filter=kaiser;subtype:pbr_emissive.color.tag=srgb";
+        report_with(input, HDR, SRGB)
+    }
+
+    const HDR: &str = "format=bc6h_uf16;color.tag=n/a;alpha.policy=remove;mips.filter=kaiser";
+    const SRGB: &str =
+        "format=bc7;alpha.policy=remove;mips.filter=kaiser;subtype:pbr_emissive.color.tag=srgb";
+
+    /// [`report`] with the two plans' set strings given (a test passes a wrong pair).
+    pub(super) fn report_with(input: &Path, hdr_sets: &str, srgb_sets: &str) -> Report {
         let scratch = tempfile::tempdir().unwrap();
         let side = |sets: &str, name: &str| {
             let plan = crate::mip_quality::plan(input, &scratch.path().join(name), sets);
@@ -439,7 +477,7 @@ pub(crate) mod k3 {
                 .map(|j| (crate::manifest::output_key(&root, &j.output), j))
                 .collect::<BTreeMap<_, _>>()
         };
-        let (hdr, srgb) = (side(HDR, "bc6h"), side(SRGB, "bc7"));
+        let (hdr, srgb) = (side(hdr_sets, "bc6h"), side(srgb_sets, "bc7"));
         let mut r = Report::default();
         let keys: BTreeSet<&String> = hdr.keys().chain(srgb.keys()).collect();
         for key in keys {
@@ -1408,6 +1446,61 @@ mod tests {
         other[0].px[1][2] = 0.75;
         let e = k3::compare(&chain([0.0, 0.5, 0.25]), &other).unwrap_err();
         assert_eq!(e, "mip 0 differs");
+    }
+
+    /// K3 counts every texel of every level: a buffer shorter than `width x height` is an error on either side and at
+    /// any level (hand values: a 2x1 level holds 2 texels). Catches a `zip` that stops at the shorter buffer and a
+    /// count read from the HDR side alone, either of which passes with fewer texels compared than reported.
+    #[test]
+    fn k3_refuses_a_short_buffer_at_any_level() {
+        use crate::image::Rgba32F;
+        let chain = || {
+            vec![
+                Rgba32F::new(2, 1, [0.5, 0.5, 0.5, 1.0]),
+                Rgba32F::new(2, 1, [0.25, 0.25, 0.25, 1.0]),
+            ]
+        };
+        assert!(k3::compare(&chain(), &chain()).is_ok());
+        for level in [0, 1] {
+            let mut short = chain();
+            short[level].px.pop();
+            let e = k3::compare(&chain(), &short).unwrap_err();
+            assert!(
+                e.contains("srgb") && e.contains(&format!("level {level}")),
+                "{e}"
+            );
+            let e = k3::compare(&short, &chain()).unwrap_err();
+            assert!(
+                e.contains("hdr") && e.contains(&format!("level {level}")),
+                "{e}"
+            );
+        }
+    }
+
+    /// K3 compares a BC6H plan with a BC7 plan only: the sRGB settings given to both plans leave nothing compared,
+    /// every output skipped with its format named. Catches a pair that checks readiness and the filter but not the
+    /// format, which compares BC7 with itself and passes with zero differences.
+    #[test]
+    fn k3_refuses_a_pair_that_is_not_bc6h_against_bc7() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("textures/fx/lamp.png");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        image::ImageBuffer::from_fn(64, 64, |x, y| {
+            let v = if x < 32 { 9000u16 } else { 52000 };
+            image::Rgb([v, 20000 + (y * 400) as u16, 65535 - v])
+        })
+        .save(&p)
+        .unwrap();
+        let sets = "format=bc7;alpha.policy=remove;mips.filter=kaiser";
+        let r = k3::report_with(d.path(), sets, sets);
+        assert_eq!(r.pairs, 0);
+        assert_eq!(r.skipped.len(), 1, "{:?}", r.skipped);
+        assert!(
+            r.skipped[0].reason.contains("bc6h job resolved format"),
+            "{:?}",
+            r.skipped
+        );
+        assert!(r.files.is_empty());
     }
 
     /// The K3 run on three generated 64x64 16-bit sources (mid-tones with a hard step), typed by `[files]` as the
