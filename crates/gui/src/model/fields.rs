@@ -736,7 +736,11 @@ pub(crate) fn views_of(
                 field,
                 label,
                 value,
-                edited: provenance == "project_file",
+                // A Kaiser the range rule replaced with tent (Note LZ2) is still the texture's own when it was set there.
+                edited: provenance == "project_file"
+                    || (field == FILTER_FIELD.0
+                        && job.provenance.get(engine::policy::FILTER_REPLACED)
+                            == Some(&Provenance::ProjectFile)),
                 provenance,
                 lock,
             }

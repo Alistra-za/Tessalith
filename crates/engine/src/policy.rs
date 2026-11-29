@@ -986,6 +986,10 @@ fn unscoped_filter_falls_back(
     Some((dropped, why))
 }
 
+/// The provenance key beside `mips.filter` that holds where a Kaiser came from when the range rule replaced it with
+/// tent ([`kaiser_range_falls_back`]); absent otherwise. `mips.filter` itself then reads `Fallback`.
+pub const FILTER_REPLACED: &str = "mips.filter.replaced";
+
 /// The largest RGB value a job would filter (Note LZ2): a finite value, or a non-finite sample in a channel it reads.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Peak {
@@ -1014,6 +1018,10 @@ fn kaiser_range_falls_back(
     let peak = rgb_peak(p, a);
     if matches!(peak, Peak::Value(v) if v <= 1.0) {
         return None;
+    }
+    // The Kaiser stays authored where it was set: a file's own entry keeps its reset (Note LZ2).
+    if let Some(was) = prov.get("mips.filter").cloned() {
+        prov.insert(FILTER_REPLACED.into(), was);
     }
     p.mips.filter = MipFilter::Tent;
     prov.insert("mips.filter".into(), Provenance::Fallback);

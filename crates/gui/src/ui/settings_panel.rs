@@ -1370,7 +1370,12 @@ fn filter_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Acti
                         Some(why) => {
                             r.on_disabled_hover_text(why);
                         }
-                        None if r.clicked() && m != current => picked = Some(m),
+                        // A pick equal to the shown filter writes only over a fallback of the texture's own Kaiser.
+                        None if r.clicked()
+                            && (m != current || f.edited && f.provenance == "fallback") =>
+                        {
+                            picked = Some(m);
+                        }
                         None => {}
                     }
                 }
