@@ -881,30 +881,27 @@ impl AppModel {
         self.statics_and_key(v).0
     }
 
-    /// `statics_status` and the match key it was read with (on Auto only), so a card that needs both builds the key
-    /// once.
+    /// `statics_status` and the set's match key, so a card that needs both (the status, and the EDID picker's scan
+    /// suggestions, which the statics mode does not change) builds the key once. `None` key: the set has no match.
     pub fn statics_and_key(&self, v: &SetView) -> (Option<StaticsStatus>, Option<TexKey>) {
         let Some(b) = v.cs_block(Kind::Txst) else {
             return (None, None);
         };
-        match b.statics {
-            Statics::Never => (Some(StaticsStatus::Never), None),
-            Statics::Always => (Some(StaticsStatus::Always), None),
-            Statics::Auto => {
-                let key = set_key(v);
-                let st = match &key {
-                    None => StaticsStatus::Unused,
-                    Some(k) => match self.scan_facts(k) {
-                        Err(e) => StaticsStatus::NoScan(e),
-                        Ok(f) if f.statics.is_empty() => StaticsStatus::Unused,
-                        Ok(f) => StaticsStatus::Used(f.statics),
-                    },
-                };
-                (Some(st), key)
-            }
-        }
+        let key = set_key(v);
+        let st = match b.statics {
+            Statics::Never => StaticsStatus::Never,
+            Statics::Always => StaticsStatus::Always,
+            Statics::Auto => match &key {
+                None => StaticsStatus::Unused,
+                Some(k) => match self.scan_facts(k) {
+                    Err(e) => StaticsStatus::NoScan(e),
+                    Ok(f) if f.statics.is_empty() => StaticsStatus::Unused,
+                    Ok(f) => StaticsStatus::Used(f.statics),
+                },
+            },
+        };
+        (Some(st), key)
     }
-
     /// The statics rule keeps the set's PGPatcher entry. Note BM6 (owner): a PBR Landscape set on auto with no usable
     /// scan keeps it too, so the card's first edit (which creates the block) never turns the entry off.
     pub fn pgp_entry_wanted(&self, v: &SetView) -> bool {

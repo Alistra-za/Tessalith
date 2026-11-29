@@ -935,6 +935,42 @@ fn the_card_and_the_file_agree_for_a_set_that_matches_nothing() {
         .is_none());
 }
 
+/// Round 3: the texture-set EDID picker offers the scan's records whatever the statics mode.
+#[test]
+fn the_edid_picker_keeps_scan_suggestions_on_every_statics_mode() {
+    use sdc_gui::model::cs_pbr::{set_key, SetFacts, Statics};
+    for statics in [Statics::Auto, Statics::Always, Statics::Never] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = model(d.path(), &[]);
+        m.set_shader(SET, Some(engine::shader::Shader::Pbr));
+        m.add_cs_block(SET, Kind::Txst);
+        m.set_cs_statics(SET, statics);
+        assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+        let v = sdc_gui::model::sets::set_views(&m)
+            .into_iter()
+            .find(|v| v.id == SET)
+            .unwrap();
+        m.cs_pbr.facts.borrow_mut().insert(
+            set_key(&v).unwrap(),
+            Ok(SetFacts {
+                txst_edids: vec!["ScanRock".to_string()],
+                statics: vec![],
+            }),
+        );
+        let mut h = harness(m, |ui, m| {
+            let views = sdc_gui::model::sets::views(m);
+            let v = views.iter().find(|v| v.id == SET).expect("the set");
+            sdc_gui::ui::cs_pbr::section(ui, m, v);
+        });
+        h.get_by_label(sdc_gui::ui::cs_pbr::SECTION).click();
+        h.run();
+        assert!(
+            h.query_all_by_label_contains("+ ScanRock").next().is_some(),
+            "{statics:?}"
+        );
+    }
+}
+
 /// Round 2: the CS card's mirror answer is the plan's, however the plan arrives. A re-plan (`carry_views` keeps the
 /// views' storage) that stops the set being a PGPatcher JSON set takes the mirrored row texts away.
 #[test]
