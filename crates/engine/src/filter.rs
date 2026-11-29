@@ -908,8 +908,10 @@ pub(crate) mod tests {
 
     /// The test-only pass marks (faster-Kaiser plan, Task 1) bracket one resample: each `resample_core` call records
     /// tap setup x, tap setup y, the horizontal and the vertical pass once each, in that order, on the calling thread
-    /// and inside a 1-thread pool, and the image is the unmarked one bit for bit. Catches a mark inside a row loop (a
-    /// part more than once), a missing mark, recording that leaks across calls, and a hook that changes output.
+    /// and inside a 1-thread pool, and the image is the same with recording on or off (both runs use the instrumented
+    /// code, so this does not pin the image against the pre-mark build; the frozen-copy tests do). Catches a mark
+    /// inside a row loop (a part more than once), a missing mark, a missing entry mark (the first tap setup would take
+    /// the time since `record` began), recording that leaks across calls, and recording that changes output.
     #[test]
     fn the_pass_marks_bracket_one_resample() {
         use pass_marks::{record, Part};
@@ -984,6 +986,21 @@ pub(crate) mod tests {
         );
         let (_, parts) = record(|| resample_rgb_weighted_xy(&clear, (18, 11), ex, ey));
         assert_eq!(names(&parts), [FOUR, FOUR].concat(), "weighted fallback");
+        // Each resample marks its own entry, so tap setup x never includes work outside the call: a pause before each
+        // of two resamples (and the setup before the first) must not reach any TapsX.
+        let (img, to) = (&cases[0].0, (18, 11));
+        let (_, parts) = record(|| {
+            std::thread::sleep(Duration::from_millis(200));
+            resample_rgb_xy(img, to, MipFilter::Kaiser, 3, ex, ey);
+            std::thread::sleep(Duration::from_millis(200));
+            resample_rgb_xy(img, to, MipFilter::Kaiser, 3, ex, ey);
+        });
+        assert_eq!(names(&parts), [FOUR, FOUR].concat());
+        for (part, d) in &parts {
+            if *part == Part::TapsX {
+                assert!(*d < Duration::from_millis(100), "TapsX took {d:?}");
+            }
+        }
     }
 
     /// Pin (passes at RED): the one-edge forms are the `_xy` forms with that edge on both axes, bit for bit.

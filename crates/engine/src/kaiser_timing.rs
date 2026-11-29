@@ -39,8 +39,6 @@ pub(crate) struct FileDiff {
 /// count and format, every level decodes to RGBA8, and the trees hold at least one DDS file.
 #[derive(Debug, Serialize)]
 pub(crate) struct TreeDiff {
-    base: String,
-    cand: String,
     contract: &'static str,
     reasons: Vec<String>,
     /// Canonical keys found in one tree only.
@@ -168,8 +166,8 @@ fn diff_levels(a: &crate::dds::DdsFile, b: &crate::dds::DdsFile) -> Result<Count
 
 /// Compares every DDS file of `base` with its partner in `cand` on decoded values (`decode::decode_level`, RGBA8;
 /// sRGB tags not applied). Files pair by canonical key. Fail closed: a file on one side only, a dimension, mip count
-/// or format that differs, a file or level that does not decode to RGBA8, a duplicate key, or two trees without any
-/// DDS file make the contract FAIL with the reason; such a pair is not counted as equal.
+/// or format that differs, a file or level that does not decode to RGBA8, a cubemap or an array (the corpus is 2D), a
+/// duplicate key, or two trees without any DDS file make the contract FAIL with the reason; such a pair is not counted as equal.
 pub(crate) fn diff_trees(base: &Path, cand: &Path) -> TreeDiff {
     let mut reasons = Vec::new();
     let a = dds_files(base, "base", &mut reasons);
@@ -210,7 +208,13 @@ pub(crate) fn diff_trees(base: &Path, cand: &Path) -> TreeDiff {
         let dims = [[fa.width, fa.height], [fb.width, fb.height]];
         let mips = [fa.mip_count, fb.mip_count];
         let mut counts = Counts::default();
-        if dims[0] != dims[1] {
+        // `DdsFile::levels` describes face 0 and slice 0 only, so a later surface would pass unseen.
+        if [&fa, &fb]
+            .iter()
+            .any(|f| f.is_cubemap || f.dx10.is_some_and(|d| d.array_size > 1))
+        {
+            reasons.push(format!("cubemap or array, only 2D is compared: {key}"));
+        } else if dims[0] != dims[1] {
             reasons.push(format!(
                 "dims differ: {key} {:?} and {:?}",
                 dims[0], dims[1]
@@ -235,8 +239,6 @@ pub(crate) fn diff_trees(base: &Path, cand: &Path) -> TreeDiff {
         files.insert(key.clone(), FileDiff { counts, dims, mips });
     }
     TreeDiff {
-        base: base.display().to_string(),
-        cand: cand.display().to_string(),
         contract: if reasons.is_empty() { "PASS" } else { "FAIL" },
         reasons,
         one_side_only,
@@ -379,6 +381,79 @@ mod breakdown {
         }
     }
 
+    /// Whether the chain's RGB is alpha-weighted, for a chain the harness can reproduce. The box chain's first step
+    /// reads mip 0 as authored, and the resample reads `out[0]`, which equals `work.img` here: a box or Kaiser chain
+    /// on linear-light colour, never a vector or roughness chain.
+    fn plain_colour_weighted(work: &Work, pk: &Profile) -> bool {
+        assert!(
+            !work.roughness_r_squared && !matches!(work.domain, Domain::Normal | Domain::Msn),
+            "a chain on {:?}",
+            work.domain
+        );
+        weighted_rgb(work, pk)
+    }
+
+    /// The box step of `level` (`downsample` plus `finalize`, as `build_chain_for_output` calls them) from `prev`, or
+    /// from mip 0 at level 1; emits its median and returns the accumulation level and the finalized level.
+    fn box_step(
+        work: &Work,
+        weighted: bool,
+        level: usize,
+        prev: Option<&Rgba32F>,
+        row: &mut impl FnMut(Option<usize>, &'static str, Duration),
+    ) -> (Rgba32F, Rgba32F) {
+        let src = prev.unwrap_or(&work.img);
+        let mut last = None;
+        let d = median5(|| {
+            let t = Instant::now();
+            let next = downsample(src, weighted);
+            let fin = finalize(&next, work);
+            let d = t.elapsed();
+            last = Some((next, fin));
+            d
+        });
+        row(Some(level), "box_step", d);
+        last.expect("five runs")
+    }
+
+    /// Measures one texture whose effective filter is not Kaiser (alpha weighting or a non-colour type falls back to
+    /// box): no resample runs, but the chain still pays the box step for every level, which Step 6's share counts.
+    fn fallback(
+        work: &Work,
+        pk: &Profile,
+        row: &mut impl FnMut(Option<usize>, &'static str, Duration),
+    ) {
+        let (c, marks) = pass_marks::record(|| build_chain_for_output(work, pk, None, pk.subtype));
+        black_box(c);
+        assert!(marks.is_empty(), "a resample ran without Kaiser");
+        let weighted = plain_colour_weighted(work, pk);
+        let n = level_count(work.img.width, work.img.height, &pk.mips.levels) as usize;
+        let mut prev: Option<Rgba32F> = None;
+        for level in 1..n {
+            prev = Some(box_step(work, weighted, level, prev.as_ref(), row).0);
+        }
+    }
+
+    /// Everything one texture contributes to one pool: the parts of a Kaiser texture or the box step of a fallback
+    /// one, then the whole chains. `kaiser` is whether the effective filter is Kaiser.
+    fn measure(
+        work: &Work,
+        pk: &Profile,
+        configs: &[(&'static str, Profile)],
+        only_kaiser: bool,
+        kaiser: bool,
+        row: &mut impl FnMut(Option<usize>, &'static str, Duration),
+    ) {
+        if !only_kaiser {
+            if kaiser {
+                parts(work, pk, row);
+            } else {
+                fallback(work, pk, row);
+            }
+        }
+        chains(work, configs, row);
+    }
+
     /// Measures (a) to (f) of one texture whose effective filter is Kaiser (`pk`): the four recorded parts of each
     /// level's resample, the box step (`downsample` plus `finalize`, as `build_chain_for_output` calls them), the
     /// footprint bounds and the copy-and-clamp loop.
@@ -408,30 +483,11 @@ mod breakdown {
                 row(Some(level), part_name(part), v[2]);
             }
         }
-        // The box chain's first step reads mip 0 as authored, and the resample reads `out[0]`, which equals
-        // `work.img` here: Kaiser is effective only on linear-light colour (`filter_allowed`), never on a vector or
-        // roughness chain.
-        assert!(
-            !work.roughness_r_squared && !matches!(work.domain, Domain::Normal | Domain::Msn),
-            "a Kaiser chain on {:?}",
-            work.domain
-        );
-        let weighted = weighted_rgb(work, pk);
+        let weighted = plain_colour_weighted(work, pk);
         let edges = resolve_edges(&work.img, pk);
         let mut prev: Option<Rgba32F> = None;
         for level in 1..n {
-            let src = prev.as_ref().unwrap_or(&work.img);
-            let mut last = None;
-            let d = median5(|| {
-                let t = Instant::now();
-                let next = downsample(src, weighted);
-                let fin = finalize(&next, work);
-                let d = t.elapsed();
-                last = Some((next, fin));
-                d
-            });
-            row(Some(level), "box_step", d);
-            let (next, fin) = last.expect("five runs");
+            let (next, fin) = box_step(work, weighted, level, prev.as_ref(), row);
             let size = (next.width, next.height);
             let d = median5(|| {
                 let t = Instant::now();
@@ -459,6 +515,57 @@ mod breakdown {
             row(Some(level), "copy_clamp", d);
             prev = Some(next);
         }
+    }
+
+    /// `(pool, scope, part, ns, share)` per pool, scope and part: the parts summed over the textures whose effective
+    /// filter is Kaiser (scope `kaiser`) or over every selected texture (scope `all`, which also counts the box step of
+    /// a texture that fell back to box), each with its share of `chain_kaiser` summed over the same textures.
+    fn totals(
+        rows: &[Row],
+        kaiser_textures: &BTreeSet<String>,
+    ) -> Vec<(&'static str, &'static str, &'static str, u128, f64)> {
+        const ORDER: [&str; 9] = [
+            "taps_x",
+            "taps_y",
+            "taps",
+            "horizontal",
+            "vertical",
+            "passes",
+            "box_step",
+            "footprint_bounds",
+            "copy_clamp",
+        ];
+        let mut out = Vec::new();
+        for pool in POOLS {
+            for (scope, all) in [("kaiser", false), ("all", true)] {
+                let mut sums: BTreeMap<&str, u128> = BTreeMap::new();
+                for r in rows
+                    .iter()
+                    .filter(|r| r.pool == pool && (all || kaiser_textures.contains(&r.texture)))
+                {
+                    *sums.entry(r.part).or_default() += r.ns;
+                    let group = match r.part {
+                        "taps_x" | "taps_y" => Some("taps"),
+                        "horizontal" | "vertical" => Some("passes"),
+                        _ => None,
+                    };
+                    if let Some(g) = group {
+                        *sums.entry(g).or_default() += r.ns;
+                    }
+                }
+                let base = sums.get("chain_kaiser").copied().unwrap_or(0);
+                for part in ORDER.iter().chain(&CHAINS) {
+                    let Some(&ns) = sums.get(part) else { continue };
+                    let share = if base > 0 {
+                        ns as f64 / base as f64
+                    } else {
+                        f64::NAN
+                    };
+                    out.push((pool, scope, *part, ns, share));
+                }
+            }
+        }
+        out
     }
 
     /// See `kaiser_mip_step_breakdown`.
@@ -536,19 +643,7 @@ mod breakdown {
                     let mut row = |level: Option<usize>, part: &'static str, d: Duration| {
                         got.push((level, part, d))
                     };
-                    if !only_kaiser {
-                        if kaiser {
-                            parts(&work, &pk, &mut row);
-                        } else {
-                            // Not Kaiser here (alpha weighting or a non-colour type falls back to box): no resample.
-                            let (c, marks) = pass_marks::record(|| {
-                                build_chain_for_output(&work, &pk, None, pk.subtype)
-                            });
-                            black_box(c);
-                            assert!(marks.is_empty(), "{texture}: a resample ran without Kaiser");
-                        }
-                    }
-                    chains(&work, &configs, &mut row);
+                    measure(&work, &pk, &configs, only_kaiser, kaiser, &mut row);
                     got
                 });
                 threads[i] = t;
@@ -592,49 +687,9 @@ mod breakdown {
             )
             .unwrap();
         }
-        // Totals per pool and part, summed over the textures whose effective filter is Kaiser (scope `kaiser`), each
-        // with its share of `chain_kaiser` summed the same way; the chains also over every texture (scope `all`).
         writeln!(w, "#total\tpool\tscope\tpart\tns\tshare_of_chain_kaiser").unwrap();
-        let order = [
-            "taps_x",
-            "taps_y",
-            "taps",
-            "horizontal",
-            "vertical",
-            "passes",
-            "box_step",
-            "footprint_bounds",
-            "copy_clamp",
-        ];
-        for pool in POOLS {
-            for (scope, all) in [("kaiser", false), ("all", true)] {
-                let mut sums: BTreeMap<&str, u128> = BTreeMap::new();
-                for r in rows
-                    .iter()
-                    .filter(|r| r.pool == pool && (all || kaiser_textures.contains(&r.texture)))
-                {
-                    *sums.entry(r.part).or_default() += r.ns;
-                    let group = match r.part {
-                        "taps_x" | "taps_y" => Some("taps"),
-                        "horizontal" | "vertical" => Some("passes"),
-                        _ => None,
-                    };
-                    if let Some(g) = group {
-                        *sums.entry(g).or_default() += r.ns;
-                    }
-                }
-                let base = sums.get("chain_kaiser").copied().unwrap_or(0);
-                let listed = if all { &[][..] } else { &order[..] };
-                for part in listed.iter().chain(&CHAINS) {
-                    let Some(ns) = sums.get(part) else { continue };
-                    let share = if base > 0 {
-                        *ns as f64 / base as f64
-                    } else {
-                        f64::NAN
-                    };
-                    writeln!(w, "total\t{pool}\t{scope}\t{part}\t{ns}\t{share:.4}").unwrap();
-                }
-            }
+        for (pool, scope, part, ns, share) in totals(&rows, &kaiser_textures) {
+            writeln!(w, "total\t{pool}\t{scope}\t{part}\t{ns}\t{share:.4}").unwrap();
         }
         if only_kaiser {
             for pool in POOLS {
@@ -648,6 +703,78 @@ mod breakdown {
         }
         file.write_all(text.as_bytes()).unwrap();
         file.sync_all().unwrap();
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::config::{AlphaPolicy, Subtype, Target};
+        use crate::presets::PresetRegistry;
+
+        fn row(texture: &str, part: &'static str, ns: u128) -> Row {
+            Row {
+                texture: texture.to_owned(),
+                level: None,
+                part,
+                pool: "global",
+                ns,
+            }
+        }
+
+        /// A texture that fell back to box pays the box step: `all` counts it against every selected texture's whole
+        /// chain, `kaiser` leaves it out. Catches a total that filters scope `all` by the Kaiser set too (box_step 10,
+        /// share 0.1, instead of 40 and 0.2).
+        #[test]
+        fn the_box_step_share_counts_every_selected_texture() {
+            let rows = [
+                row("kaiser.dds", "box_step", 10),
+                row("kaiser.dds", "chain_kaiser", 100),
+                row("fallback.dds", "box_step", 30),
+                row("fallback.dds", "chain_kaiser", 100),
+            ];
+            let kaiser = BTreeSet::from(["kaiser.dds".to_owned()]);
+            let t = totals(&rows, &kaiser);
+            let get = |scope: &str, part: &str| {
+                t.iter()
+                    .find(|r| r.1 == scope && r.2 == part)
+                    .map(|r| (r.3, (r.4 * 1000.0).round() / 1000.0))
+            };
+            assert_eq!(get("kaiser", "box_step"), Some((10, 0.1)));
+            assert_eq!(get("all", "box_step"), Some((40, 0.2)));
+            assert_eq!(get("all", "chain_kaiser"), Some((200, 1.0)));
+        }
+
+        /// A texture whose alpha weighting forces the box path emits one `box_step` per level 1.. and no resample part.
+        /// Catches a harness that skips the box step of a fallback texture (no rows) or measures a wrong level count.
+        #[test]
+        fn a_fallback_texture_measures_its_box_step_per_level() {
+            let mut pk = PresetRegistry::builtin()
+                .unwrap()
+                .profile("cs-quality", Target::Cs, Subtype::Diffuse)
+                .unwrap();
+            pk.alpha.policy = AlphaPolicy::Cutout;
+            pk.mips.filter = MipFilter::Kaiser;
+            let mut img = Rgba32F::new(16, 16, [0.5, 0.25, 0.75, 1.0]);
+            for (i, p) in img.px.iter_mut().enumerate() {
+                p[3] = (i % 5) as f32 / 4.0;
+            }
+            let work = Work {
+                img,
+                alpha_present: true,
+                domain: Domain::LinearLight,
+                roughness_r_squared: false,
+                nonfinite_samples: 0,
+                source_coverage: None,
+            };
+            assert_eq!(effective_filter(&work, &pk), MipFilter::Box, "premise");
+            let mut got = Vec::new();
+            let mut sink = |level: Option<usize>, part: &'static str, _: Duration| {
+                got.push((level, part));
+            };
+            measure(&work, &pk, &[], false, false, &mut sink);
+            let want: Vec<_> = (1..5).map(|l| (Some(l), "box_step")).collect();
+            assert_eq!(got, want);
+        }
     }
 }
 
@@ -761,8 +888,6 @@ mod tests {
                 .collect::<std::collections::BTreeSet<_>>()
         };
         let top = [
-            "base",
-            "cand",
             "contract",
             "reasons",
             "one_side_only",
@@ -776,6 +901,68 @@ mod tests {
         for f in v["files"].as_object().unwrap().values() {
             assert_eq!(keys(f), want(&["dims", "mips"]));
         }
+    }
+
+    /// `dds_tree_diff_rejects_cubemaps_and_arrays`: `DdsFile::levels` describes face 0 and slice 0 only, so a pair that
+    /// differs on its second surface only must FAIL the contract, not pass as equal. Catches a comparer that walks
+    /// `levels` of a cube or an array and reports zero changes.
+    #[test]
+    fn dds_tree_diff_rejects_cubemaps_and_arrays() {
+        let write_bytes = |root: &Path, rel: &str, bytes: Vec<u8>| {
+            std::fs::write(root.join(rel), bytes).unwrap();
+        };
+        let desc = rgba8(4, 4);
+        let face = rgba8_levels(4, 4, 1);
+        let faces = |second: &[Vec<u8>]| {
+            let mut all = face.clone();
+            all.extend_from_slice(second);
+            all.extend(std::iter::repeat_n(face[0].clone(), 4));
+            all
+        };
+        let mut other = face.clone();
+        other[0][2] += 1;
+        let p = pair();
+        write_bytes(
+            &p.base,
+            "cube.dds",
+            crate::dds::dds_bytes_cube(&desc, &faces(&face)).unwrap(),
+        );
+        write_bytes(
+            &p.cand,
+            "cube.dds",
+            crate::dds::dds_bytes_cube(&desc, &faces(&other)).unwrap(),
+        );
+        let d = p.diff();
+        assert_eq!(d.contract, "FAIL", "cube: {:?}", d.total);
+        assert!(
+            d.reasons
+                .iter()
+                .any(|r| r.contains("cube.dds") && r.contains("only 2D")),
+            "{:?}",
+            d.reasons
+        );
+
+        // A DX10 array of two slices (array_size, byte 140, patched to 2; the second slice appended).
+        let dx10 = DdsDesc {
+            header: ResolvedHeader::Dx10,
+            ..rgba8(4, 4)
+        };
+        let array = |second: &[u8]| {
+            let mut b = dds_bytes(&dx10, &face).unwrap();
+            b[140..144].copy_from_slice(&2u32.to_le_bytes());
+            b.extend_from_slice(second);
+            b
+        };
+        let p = pair();
+        write_bytes(&p.base, "arr.dds", array(&face[0]));
+        write_bytes(&p.cand, "arr.dds", array(&other[0]));
+        let d = p.diff();
+        assert_eq!(d.contract, "FAIL", "array: {:?}", d.total);
+        assert!(
+            d.reasons.iter().any(|r| r.contains("arr.dds")),
+            "{:?}",
+            d.reasons
+        );
     }
 
     /// `dds_tree_diff_counts_what_changed` (faster-Kaiser plan, Task 1): decoded counts per case, hand values. Catches
