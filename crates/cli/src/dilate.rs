@@ -466,34 +466,38 @@ pub fn run(a: DilateArgs) -> Result<i32, EngineError> {
     Ok(code)
 }
 
-/// Which input holds each output path of a run. A written output is claimed under its ASCII-lowercased path (two
-/// inputs must not write one file on a case-insensitive disk); a kept output only under its exact path, so a
-/// distinct name on a case-sensitive disk is still judged on its own.
-// shortcut: on a case-insensitive disk a kept `Rock.png` does not stop a later `rock.png` input from judging the
-// same file again; it is listed under that name too, upgrade if that duplicate row proves confusing.
+/// Which input holds each output path of a run, under its ASCII-lowercased path: two inputs must not write one file on
+/// a case-insensitive disk, and a refusal protects every case alias of its destination for the rest of the run
+/// (FS-C25). On a case-sensitive folder that may leave a distinct file unwritten; it is listed, never lost.
 #[derive(Default)]
 struct Claims {
     written: std::collections::HashMap<String, PathBuf>,
-    kept: std::collections::HashMap<PathBuf, PathBuf>,
+    kept: std::collections::HashMap<String, (PathBuf, NotWritten)>,
+}
+
+fn fold(dest: &Path) -> String {
+    dest.to_string_lossy().to_ascii_lowercase()
 }
 
 impl Claims {
-    fn holder(&self, dest: &Path) -> Option<&PathBuf> {
-        self.kept.get(dest).or_else(|| {
-            self.written
-                .get(&dest.to_string_lossy().to_ascii_lowercase())
-        })
+    /// The input that wrote `dest` or an alias of it.
+    fn written_by(&self, dest: &Path) -> Option<&PathBuf> {
+        self.written.get(&fold(dest))
+    }
+
+    /// The input whose refusal covers `dest` or an alias of it, and that refusal.
+    fn kept_by(&self, dest: &Path) -> Option<&(PathBuf, NotWritten)> {
+        self.kept.get(&fold(dest))
     }
 
     fn wrote(&mut self, dest: &Path, src: &Path) {
-        self.written.insert(
-            dest.to_string_lossy().to_ascii_lowercase(),
-            src.to_path_buf(),
-        );
+        self.written.insert(fold(dest), src.to_path_buf());
     }
 
-    fn kept(&mut self, dest: &Path, src: &Path) {
-        self.kept.insert(dest.to_path_buf(), src.to_path_buf());
+    fn kept(&mut self, dest: &Path, src: &Path, nw: &NotWritten) {
+        self.kept
+            .entry(fold(dest))
+            .or_insert_with(|| (src.to_path_buf(), nw.clone()));
     }
 }
 
@@ -525,7 +529,23 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
     let mut claims = Claims::default();
     for src in found {
         let dest = dest_of(&src, &a);
-        if let Some(first) = claims.holder(&dest) {
+        // FS-C25: an alias of a refused path is not published, and gets its own row.
+        if let Some((first, nw)) = claims.kept_by(&dest) {
+            err!(
+                "{}: the output {} is also {}'s, whose refusal covers it",
+                src.display(),
+                dest.display(),
+                first.display()
+            );
+            kept.push(NotWritten {
+                path: dest,
+                staged_left: None,
+                ..nw.clone()
+            });
+            code = code.max(1);
+            continue;
+        }
+        if let Some(first) = claims.written_by(&dest) {
             err!(
                 "{}: the output {} is also {}'s, kept for that one",
                 src.display(),
@@ -540,9 +560,8 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
                 claims.wrote(&dest, &src);
                 out!("{line}");
             }
-            // A kept output is claimed too, so a later input for the same path is not judged against it again.
             Ok(Done::Kept(nw)) => {
-                claims.kept(&dest, &src);
+                claims.kept(&dest, &src, &nw);
                 kept.push(nw);
                 code = code.max(1);
             }
@@ -616,18 +635,73 @@ mod tests {
         assert!(dest.is_dir());
     }
 
-    /// Catches refusals recorded under a lowercased path: a kept `Rock.png` would suppress a distinct `rock.png`
-    /// (a case-sensitive folder), while a written one still claims every casing (a case-insensitive disk).
+    /// FS-C25. Catches a refusal keyed by the exact path: the alias `rock.png` would be judged again.
     #[test]
-    fn a_kept_output_claims_its_exact_path_only() {
+    fn a_refusal_protects_every_case_alias_of_its_path() {
         let (rock, lower) = (Path::new("out/Rock.png"), Path::new("out/rock.png"));
+        let nw = NotWritten {
+            path: rock.to_path_buf(),
+            reason: NotWrittenReason::AppearedDuringExport,
+            disk_sha256: None,
+            staged_left: None,
+        };
         let mut c = Claims::default();
-        c.kept(rock, Path::new("a.png"));
-        assert_eq!(c.holder(rock), Some(&PathBuf::from("a.png")));
-        assert_eq!(c.holder(lower), None);
+        c.kept(rock, Path::new("a.png"), &nw);
+        let (src, held) = c.kept_by(lower).unwrap();
+        assert_eq!(src, &PathBuf::from("a.png"));
+        assert_eq!(held.reason, NotWrittenReason::AppearedDuringExport);
+        assert!(c.kept_by(Path::new("out/other.png")).is_none());
         let mut w = Claims::default();
         w.wrote(rock, Path::new("a.png"));
-        assert_eq!(w.holder(lower), Some(&PathBuf::from("a.png")));
+        assert_eq!(w.written_by(lower), Some(&PathBuf::from("a.png")));
+    }
+
+    /// FS-C25. Catches an alias judged on its own: with `--overwrite`, `b/rock.png` observes the foreign `Rock.png`
+    /// that appeared during the first encode and replaces it.
+    #[test]
+    fn an_alias_of_a_refused_output_is_listed_and_never_overwritten() {
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("probe.txt"), b"x").unwrap();
+        if !out.join("PROBE.TXT").exists() {
+            eprintln!("skipped: the temp folder is case-sensitive");
+            return;
+        }
+        let mut patterns = vec![];
+        for (sub, name) in [("a", "Rock"), ("b", "rock")] {
+            let dir = d.path().join(sub);
+            std::fs::create_dir_all(&dir).unwrap();
+            let args = foo_run(&dir, true);
+            std::fs::rename(dir.join("foo_p.png"), dir.join(format!("{name}.png"))).unwrap();
+            std::fs::rename(
+                dir.join("foo_matid.png"),
+                dir.join(format!("{name}_matid.png")),
+            )
+            .unwrap();
+            drop(args);
+            patterns.push(
+                dir.join(format!("{name}.png"))
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+        let foreign = out.join("Rock.png");
+        let q = foreign.clone();
+        let _h = on_encode_start(move || std::fs::write(&q, b"foreign").unwrap());
+        let (code, kept) = collect(DilateArgs {
+            patterns,
+            recursive: false,
+            mask: None,
+            out: Some(out.clone()),
+            overwrite: true,
+        })
+        .unwrap();
+        assert_eq!(code, 1);
+        assert_eq!(std::fs::read(&foreign).unwrap(), b"foreign");
+        let rows: Vec<_> = kept.iter().map(|k| k.path.clone()).collect();
+        assert_eq!(rows, [out.join("Rock.png"), out.join("rock.png")]);
+        assert_eq!(kept[1].reason, NotWrittenReason::AppearedDuringExport);
     }
 
     /// An `--overwrite` over an unchanged file still replaces it, so the guard above is not a command that never
