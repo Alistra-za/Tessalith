@@ -111,16 +111,30 @@ pub fn kernel_w(f: MipFilter, x: f64, kaiser_width: u8) -> f64 {
                 0.0
             }
         }
-        MipFilter::Kaiser => {
-            const ALPHA: f64 = 4.0;
-            const STRETCH: f64 = 1.0;
-            let t = x / f64::from(kaiser_width);
-            if t.abs() < 1.0 {
-                sinc(x * STRETCH) * bessel_i0(ALPHA * (1.0 - t * t).sqrt()) / bessel_i0(ALPHA)
-            } else {
-                0.0
-            }
-        }
+        MipFilter::Kaiser => kaiser_kernel(x, kaiser_width, bessel_i0(KAISER_ALPHA)),
+    }
+}
+
+/// The Kaiser window's alpha, at every width (Note LX8).
+const KAISER_ALPHA: f64 = 4.0;
+
+#[cfg(all(test, debug_assertions))]
+thread_local! {
+    /// Test-only count of [`kaiser_kernel`] calls on this thread (debug builds only, so the release test exe that the
+    /// timing harness runs carries no counter).
+    static KAISER_KERNEL_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// [`kernel_w`]'s Kaiser arm, with `bessel_i0(KAISER_ALPHA)` passed in as `i0_alpha` so a tap table computes it once.
+fn kaiser_kernel(x: f64, kaiser_width: u8, i0_alpha: f64) -> f64 {
+    const STRETCH: f64 = 1.0;
+    #[cfg(all(test, debug_assertions))]
+    KAISER_KERNEL_CALLS.with(|c| c.set(c.get() + 1));
+    let t = x / f64::from(kaiser_width);
+    if t.abs() < 1.0 {
+        sinc(x * STRETCH) * bessel_i0(KAISER_ALPHA * (1.0 - t * t).sqrt()) / i0_alpha
+    } else {
+        0.0
     }
 }
 
@@ -130,14 +144,14 @@ const KAISER_SAMPLES: u32 = 32;
 /// The Kaiser weight of source texel `j` (spanning `[j, j + 1]`) for a destination texel centred at `centre`, both in
 /// source texels, with stretch `s = n/m`: the kernel's mean at the texel's 32 evenly spaced midpoints, as NVTT 2
 /// does, and NVTT 3.2.5 matched it on the measured stripe (Note LX8). Cost: 32 kernel calls per tap, in the tap setup only.
-fn kaiser_texel_mean(j: f64, centre: f64, s: f64, kaiser_width: u8) -> f64 {
+fn kaiser_texel_mean(j: f64, centre: f64, s: f64, kaiser_width: u8, i0_alpha: f64) -> f64 {
     let n = f64::from(KAISER_SAMPLES);
     let sum: f64 = (0..KAISER_SAMPLES)
         .map(|k| {
-            kernel_w(
-                MipFilter::Kaiser,
+            kaiser_kernel(
                 ((j + (f64::from(k) + 0.5) / n) - centre) / s,
                 kaiser_width,
+                i0_alpha,
             )
         })
         .sum();
@@ -161,6 +175,47 @@ pub(crate) fn tap_row_capacity(n: u32, m: u32, f: MipFilter, kaiser_width: u8) -
     }
 }
 
+/// The raw-weight vector [`axis_taps_width`] holds while it builds one Kaiser table at an integer stretch
+/// (`n != m`, `n % m == 0`): `tap_row_capacity` weights of 8 B. 0 for any other filter or stretch.
+pub(crate) fn kaiser_raw_bytes(n: u32, m: u32, f: MipFilter, kaiser_width: u8) -> u64 {
+    if f == MipFilter::Kaiser && n != m && n.is_multiple_of(m) {
+        tap_row_capacity(n, m, f, kaiser_width) as u64 * std::mem::size_of::<f64>() as u64
+    } else {
+        0
+    }
+}
+
+/// Row 0's raw Kaiser weights, one per source texel its loop visits (`floor(c0 − reach) ..= ceil(c0 + reach)`), for
+/// an integer stretch (`n != m`, `n % m == 0`); `None` otherwise. With `s` whole, row `i`'s centre is `c0 + i·s`, so
+/// translating `j` and the centre by the same whole number leaves every one of the 32 sample arguments bit-identical:
+/// each row reads these weights at `j − floor(c_i − reach)`. At a fractional stretch the translation is not exact.
+fn kaiser_raw_row0(n: u32, m: u32, kaiser_width: u8, i0_alpha: f64) -> Option<Vec<f64>> {
+    let f = MipFilter::Kaiser;
+    if n == m || !n.is_multiple_of(m) {
+        return None;
+    }
+    let s = f64::from(n) / f64::from(m);
+    let reach = tap_reach(n, m, f, kaiser_width);
+    let centre = 0.5 * s;
+    let mut raw = Vec::with_capacity(tap_row_capacity(n, m, f, kaiser_width));
+    for j in (centre - reach).floor() as i64..=(centre + reach).ceil() as i64 {
+        raw.push(kaiser_texel_mean(
+            j as f64,
+            centre,
+            s,
+            kaiser_width,
+            i0_alpha,
+        ));
+    }
+    Some(raw)
+}
+
+/// The raw weights [`axis_taps_width`] caches for `(n, m)` at `kaiser_width`; `None` when it caches none.
+#[cfg(test)]
+pub(crate) fn kaiser_raw_weights(n: u32, m: u32, kaiser_width: u8) -> Option<Vec<f64>> {
+    kaiser_raw_row0(n, m, kaiser_width, bessel_i0(KAISER_ALPHA))
+}
+
 /// The bytes one [`axis_taps`] table holds: `m` rows, each a `Vec` header and [`tap_row_capacity`] entries.
 pub(crate) fn tap_table_bytes(n: u32, m: u32, f: MipFilter, kaiser_width: u8) -> u64 {
     let entry = std::mem::size_of::<(u32, f64)>() as u64;
@@ -180,7 +235,9 @@ pub fn axis_taps(n: u32, m: u32, f: MipFilter, edge: MipEdge) -> Vec<Vec<(u32, f
 /// ignore the width. Edges wrap or clamp; duplicate indices are merged and each row sums to 1. Cost: runs once per
 /// axis per level of an output and once per axis of a down resize; Kaiser's 32 kernel calls per tap are spent here,
 /// never in the texel loops that read the taps, and a wider Kaiser makes longer rows (the texel loops scale with the
-/// width). Not used for Box: the box chain is the recursive pair/area path in [`crate::mips`]. `Auto` is resolved
+/// width). At an integer stretch Kaiser computes row 0's raw weights once ([`kaiser_raw_row0`]) and every row reads
+/// them, so the kernel is called `(row length) x 32` times, not `m` times that; the bytes are the per-row ones. That
+/// vector is live while the table builds ([`kaiser_raw_bytes`]). Not used for Box: the box chain is the recursive pair/area path in [`crate::mips`]. `Auto` is resolved
 /// before this (`mips::resolve_edges`); a release build reads one that slips through as wrap, the default.
 pub fn axis_taps_width(
     n: u32,
@@ -199,13 +256,22 @@ pub fn axis_taps_width(
     let reach = tap_reach(n, m, f, kaiser_width);
     let capacity = tap_row_capacity(n, m, f, kaiser_width);
     let last = i64::from(n) - 1;
+    let i0_alpha = bessel_i0(KAISER_ALPHA);
+    let raw = if f == MipFilter::Kaiser {
+        kaiser_raw_row0(n, m, kaiser_width, i0_alpha)
+    } else {
+        None
+    };
     (0..m)
         .map(|i| {
             let centre = (f64::from(i) + 0.5) * s;
             let mut row: Vec<(u32, f64)> = Vec::with_capacity(capacity);
-            for j in (centre - reach).floor() as i64..=(centre + reach).ceil() as i64 {
-                let w = if f == MipFilter::Kaiser {
-                    kaiser_texel_mean(j as f64, centre, s, kaiser_width)
+            let first = (centre - reach).floor() as i64;
+            for j in first..=(centre + reach).ceil() as i64 {
+                let w = if let Some(raw) = &raw {
+                    raw[(j - first) as usize]
+                } else if f == MipFilter::Kaiser {
+                    kaiser_texel_mean(j as f64, centre, s, kaiser_width, i0_alpha)
                 } else {
                     kernel(f, ((j as f64 + 0.5) - centre) / s)
                 };
@@ -342,7 +408,14 @@ fn resample_core<const N: usize>(
     let tx = axis_taps_width(src.width, w, f, kaiser_width, ex);
     #[cfg(test)]
     pass_marks::mark(Some(pass_marks::Part::TapsX));
-    let ty = axis_taps_width(src.height, h, f, kaiser_width, ey);
+    // A square resample with equal edges has equal tables: borrow the horizontal one (no clone).
+    let ty_own;
+    let ty: &[Vec<(u32, f64)>] = if src.width == src.height && w == h && ex == ey {
+        &tx
+    } else {
+        ty_own = axis_taps_width(src.height, h, f, kaiser_width, ey);
+        &ty_own
+    };
     #[cfg(test)]
     pass_marks::mark(Some(pass_marks::Part::TapsY));
     let (sw, dw) = (src.width as usize, w as usize);
@@ -952,6 +1025,130 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    /// Kernel calls `f` makes on this thread (debug builds carry the counter).
+    #[cfg(debug_assertions)]
+    fn kernel_calls<T>(f: impl FnOnce() -> T) -> (T, usize) {
+        KAISER_KERNEL_CALLS.with(|c| c.set(0));
+        let out = f();
+        (out, KAISER_KERNEL_CALLS.with(std::cell::Cell::get))
+    }
+
+    /// Kaiser taps make `(row length) x 32` kernel calls at an integer stretch (one raw row, shared by every row), and
+    /// `m` times that at a fractional one; a square resample with equal edges builds one table. Catches no reuse
+    /// (1024 -> 128 would count 128 x 51 x 32), reuse at a fractional stretch (1000 -> 62 would count too few), and a
+    /// vertical table rebuilt for equal axes (the 32 -> 8 resample would count double one table).
+    #[cfg(debug_assertions)]
+    #[test]
+    fn kaiser_taps_reuse_the_raw_weights_only_at_integer_stretch() {
+        let k = MipFilter::Kaiser;
+        let (_, c) = kernel_calls(|| axis_taps_width(1024, 128, k, 3, MipEdge::Wrap));
+        // Hand value: s = 8, reach = 25, so at most 2 * 25 + 2 = 52 texels x 32 calls = 1664.
+        assert_eq!(tap_reach(1024, 128, k, 3), 25.0);
+        assert!(c <= 52 * 32, "{c} calls at 1024 -> 128");
+        assert!(c >= 51 * 32, "{c} calls at 1024 -> 128 (one raw row)");
+        let (_, c) = kernel_calls(|| axis_taps_width(1000, 62, k, 3, MipEdge::Wrap));
+        let s = 1000.0 / 62.0;
+        let reach = tap_reach(1000, 62, k, 3);
+        let visited: usize = (0..62)
+            .map(|i| {
+                let centre = (f64::from(i) + 0.5) * s;
+                ((centre + reach).ceil() as i64 - (centre - reach).floor() as i64 + 1) as usize
+            })
+            .sum();
+        assert_eq!(c, 32 * visited, "no reuse at 1000 -> 62");
+        let img = guard_image(32, 32, 9);
+        let (_, one) = kernel_calls(|| axis_taps_width(32, 8, k, 3, MipEdge::Wrap));
+        let (_, clamp) = kernel_calls(|| axis_taps_width(32, 8, k, 3, MipEdge::Clamp));
+        let (_, same) =
+            kernel_calls(|| resample_rgb_xy(&img, (8, 8), k, 3, MipEdge::Wrap, MipEdge::Wrap));
+        assert_eq!(same, one, "equal edges build one table");
+        let (_, mixed) =
+            kernel_calls(|| resample_rgb_xy(&img, (8, 8), k, 3, MipEdge::Wrap, MipEdge::Clamp));
+        assert_eq!(mixed, one + clamp, "different edges build both");
+    }
+
+    /// Kaiser taps equal the frozen copy bit for bit (a pin at RED: the old code already matched; the mutation that
+    /// drops the `n % m == 0` condition reuses rows at any stretch and must fail it at 1000 -> 62 and 5 -> 2), and the
+    /// premises the reuse rests on hold. Catches normalised-row reuse (edge rows differ), raw reuse at a fractional
+    /// stretch (rows differ in bits), a kernel that is not exact under translation (rows differ at 1024 -> 128), and a
+    /// vertical table borrowed when it is not equal.
+    #[test]
+    fn kaiser_taps_match_the_frozen_taps_bit_for_bit() {
+        let k = MipFilter::Kaiser;
+        for (n, m) in [
+            (64, 32),
+            (64, 16),
+            (1024, 512),
+            (1024, 1),
+            (1000, 125),
+            (1000, 62),
+            (5, 2),
+            (3, 1),
+            (37, 9),
+            (8192, 2),
+            (16, 4),
+            (48, 16),
+            (96, 32),
+        ] {
+            for width in [3u8, 6, 8] {
+                for (edge, fe) in EDGE_PAIRS {
+                    let a = axis_taps_width(n, m, k, width, edge);
+                    let b = frozen_kaiser_axis_taps(n, m, width, fe);
+                    let same = a.len() == b.len()
+                        && a.iter().zip(&b).all(|(x, y)| {
+                            x.len() == y.len()
+                                && x.iter()
+                                    .zip(y)
+                                    .all(|(p, q)| p.0 == q.0 && p.1.to_bits() == q.1.to_bits())
+                        });
+                    assert!(same, "taps {n} -> {m} width {width} {edge:?}");
+                }
+            }
+        }
+        // Premise 1: at the clamped edge a normalised row differs from an inner one, by offset from the centre.
+        let t = frozen_kaiser_axis_taps(64, 16, 3, FrozenEdge::Clamp);
+        let by_offset = |i: usize| -> Vec<(i64, u64)> {
+            t[i].iter()
+                .map(|&(k, w)| (i64::from(k) - 4 * i as i64, w.to_bits()))
+                .collect()
+        };
+        assert_ne!(by_offset(0), by_offset(8), "edge rows differ");
+        // Premise 2: at a fractional stretch the raw weights differ from row to row.
+        let raw_bits = |n, m, i| -> Vec<u64> {
+            frozen_kaiser_raw_row(n, m, 3, i)
+                .iter()
+                .map(|r| r.1.to_bits())
+                .collect()
+        };
+        assert_ne!(raw_bits(5, 2, 0), raw_bits(5, 2, 1), "5 -> 2 rows differ");
+        // Premise 3: at an integer stretch they are the same bits on every row.
+        let row0 = raw_bits(1024, 128, 0);
+        for i in [1, 64, 127] {
+            assert_eq!(raw_bits(1024, 128, i), row0, "1024 -> 128 row {i}");
+        }
+        assert_eq!(
+            kaiser_raw_weights(1024, 128, 3)
+                .unwrap()
+                .iter()
+                .map(|w| w.to_bits())
+                .collect::<Vec<_>>(),
+            row0
+        );
+        assert!(kaiser_raw_weights(1000, 62, 3).is_none());
+        // The vertical table is borrowed for a square resample with equal edges, and only then.
+        let img = guard_image(32, 32, 9);
+        for (e, fe) in EDGE_PAIRS {
+            let a = resample_rgb_xy(&img, (8, 8), k, 3, e, e);
+            assert!(bits_equal(
+                &a,
+                &frozen_kaiser_resample(&img, (8, 8), 3, fe, fe)
+            ));
+        }
+        let a = resample_rgb_xy(&img, (8, 8), k, 3, MipEdge::Wrap, MipEdge::Clamp);
+        let b = frozen_kaiser_resample(&img, (8, 8), 3, FrozenEdge::Wrap, FrozenEdge::Clamp);
+        assert!(bits_equal(&a, &b), "mixed edges");
     }
 
     /// Every lane of `a` equals `b`'s bit for bit.
