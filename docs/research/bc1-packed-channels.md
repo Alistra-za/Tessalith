@@ -138,15 +138,19 @@ Encode time is 1.0415x for 4x and 1.036x for 2x. I picked 4x on the owner's call
 
 ### Example on a generated map
 
-A synthetic 128 x 128 `_rmaos`-like image (no game texture), seed `0x5EED2026`, encoded with `bcenc` at level 18 and decoded with the NVIDIA model. Its channels are independent:
+A synthetic 128 x 128 `_rmaos`-like image (no game texture), encoded with `bcenc` at level 18 and decoded with the NVIDIA model. Its channels are independent, drawn from seed `0x5EED2026`:
 - **R, roughness:** 140 plus smooth noise (16-pixel cells, plus or minus 15) and per-texel grain (plus or minus 8).
-- **G, metallic:** 255 where smooth noise (12-pixel cells) is above 0.5, inside a rectangle, a disc and a diagonal band; 0 elsewhere.
-- **B, AO:** 235 falling to 185 down the image, six cavities 100 to 130 deep and 7 to 14 pixels in radius, grain plus or minus 5.
+- **G, metallic:** 255 wherever smooth noise (12-pixel cells) is above 0.5 or the pixel is inside a rectangle, a disc or a diagonal band; 0 elsewhere.
+- **B, AO:** 235 falling to 185 down the image, minus six cavities 100 to 130 deep that fade to zero at 14 to 28 pixels from their centres, plus grain (plus or minus 5).
 - **A:** 255.
 
-![Three rows (R, G, B) of the generated map in grey, each as source, today's BC1 and Channel weighted, at 4x. In R, today's column has flat 4 x 4 squares that the Channel weighted column breaks up into texture; in G the Channel weighted column has a few stray pixels along the edges; in B the two look alike.](../img/research/bc1-channel-weighted.png)
+I tried a few parameter sets and kept the one where the effect is easiest to see.
 
-Each row is stretched so the source's lowest value is black and its highest white, the same in all three columns. Nearest-neighbour zoom, 4x. Of the 4 x 4 blocks where R varies by 8 or more (all 1,024), today's BC1 decodes 212 flat and Channel weighted 185; for B (985 blocks) 370 and 318. The generated map has far noisier R and B than a real `_rmaos`, so the drop is a smaller share than the 30 % measured above.
+![The generated map in grey, three rows by three columns. In the R row, today's BC1 shows flat 4 x 4 squares that Channel weighted breaks up into texture; in the G row, Channel weighted has a few stray pixels along the edges; in the B row the two look alike.](../img/research/bc1-channel-weighted.png)
+
+Columns, left to right: source, today's BC1, Channel weighted. Rows, top to bottom: R, G, B. Each row is stretched so the source's lowest value is black and its highest white, the same in all three columns; nearest-neighbour zoom, 4x.
+
+Of the 4 x 4 blocks where R varies by 8 or more (all 1,024), today's BC1 decodes 212 flat and Channel weighted 185; for B (985 blocks) 370 and 318. The measured drop on real maps is in [the confirm results](#results-on-the-confirm-150).
 
 ## Reproduce
 
@@ -157,6 +161,6 @@ The harness is a throwaway example, `crates/bcenc/examples/packed_channels.rs`, 
 3. `packed_channels.exe sample.txt results.csv` runs in about 55 seconds on 6 threads.
 4. `py -3.13 -X utf8 -I analyze.py results.csv > summary.md` prints the tables on this page.
 
-The channel weighted harness is `crates/bcenc/examples/channel_weighted.rs` on the spike branch. The picture comes from a generator, `figure.rs` (seed `0x5EED2026`), in `.claude\scratch\bc1-channel-weighted\figure\` of the `bc1-channel-weighted` worktree (uncommitted). Copy it to `crates/bcenc/examples/cw_figure.rs` and run `cargo run --offline --release -p bcenc --example cw_figure -- out.png`.
+The channel weighted harness is `crates/bcenc/examples/channel_weighted.rs` on the spike branch. The picture comes from `crates/bcenc/examples/channel_weighted_figure.rs`: `cargo run --offline --release -p bcenc --example channel_weighted_figure -- out.png` writes it and prints the flat-block counts.
 
 Next: to try the weights, turn on the "Channel weighted" BC1 setting and compare an `_rmaos` of yours. For the refit, nothing to do for `bcenc`. Revisit only if someone wants a smaller `_rmaos` than BC7 and can live with BC1's error, and then measure a per-channel-scored search, not dxt_cpt's refit.
