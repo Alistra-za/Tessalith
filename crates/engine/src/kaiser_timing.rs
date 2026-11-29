@@ -703,7 +703,8 @@ mod breakdown {
 
     /// Measures (a) to (f) of one texture whose effective filter is Kaiser (`pk`): the four recorded parts of each
     /// level's resample, the box step (`downsample` plus `finalize`, as `build_chain_for_output` calls them), the
-    /// footprint bounds and the copy-and-clamp loop.
+    /// footprint bounds (timed alone: only the anti-ringing path runs it, so its share is relative to the plain
+    /// chain's time, not part of it) and the copy-and-clamp loop.
     fn parts(
         work: &Work,
         pk: &Profile,

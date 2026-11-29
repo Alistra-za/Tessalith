@@ -616,7 +616,7 @@ For anyone who uses `mips.filter = kaiser` on a big set and wants to know what g
 - **Kaiser taps at an integer stretch (Task 3, 826ebcc1).** Each tap is the kernel's mean over its source texel, which costs 32 kernel calls (Note LX8). When the source size is a whole multiple of the output size (every level of a power-of-two texture), every row of the tap table is row 0's weights shifted by whole texels, bit for bit. The table now computes row 0 once and every row reads it. A fractional stretch (a resize to a size that is not a divisor) keeps the per-row computation. Bytes unchanged.
 - **Box step: skipped.** The decision table runs a task only when its part is a big enough share of the Kaiser chain (taps 10 %, box step 10 %, passes 25 %). After Task 3 the box step was 6.2 % at 1024² and 8.9 % at 8192², under 10 %.
 - **Row and column passes (Task 5, 723e772f): tried and reverted (4acbe510).** It kept every byte. In one same-block A/B on the VM the passes took 1.044 s with Task 3 and 1.355 s with Task 5 on one thread (0.203 against 0.297 s over all threads), and the whole Kaiser chain 1.466 against 1.782 s (0.649 against 0.732 s). A byte-identical speed change that measures slower does not stay.
-- **Footprint bounds: not touched.** It is the largest part nobody targeted, see the profile below.
+- **Footprint bounds: not touched.** Only the anti-ringing path runs it; plain Kaiser never does. See the profile below.
 - **Stage B, f32 accumulation: not run.** T1 passed with the byte-identical changes alone, so the precision change the plan kept in reserve was not needed. Tent and Mitchell are unchanged.
 
 ### How it was judged
@@ -657,17 +657,17 @@ T1 is the mip step alone. A whole Kaiser convert spends 0.62 of its summed mips 
 
 ### Where the Kaiser time goes
 
-The in-process profile of the Kaiser chain on one thread, as shares of `chain_kaiser` (VM, clean blocks). The parts overlap, so the shares add to more than 1. The base and after-Task-3 rows are separate blocks, so their `chain_kaiser` times are indicative; T1 is the judged ratio.
+The in-process profile of the Kaiser chain on one thread, as shares of `chain_kaiser` (VM, clean blocks). The footprint bounds row is a separate measurement: plain Kaiser (anti-ringing off) never calls it, so its share is the cost the anti-ringing path adds, given relative to the plain chain's time. The parts overlap, so the shares add to more than 1. The base and after-Task-3 rows are separate blocks, so their `chain_kaiser` times are indicative; T1 is the judged ratio.
 
 | Part | Base 1024² (24 textures) | After Task 3, 1024² | Base 8192² (2 tiled) | After Task 3, 8192² |
 |---|---|---|---|---|
 | Taps (x and y) | 0.611 | 0.143 | 0.158 | 0.015 |
 | Row and column passes | 0.321 | 0.713 | 0.729 | 0.848 |
 | Box step | 0.028 | 0.062 | 0.076 | 0.089 |
-| Footprint bounds | 0.211 | 0.470 | 0.424 | 0.486 |
+| Footprint bounds (anti-ringing path only) | 0.211 | 0.470 | 0.424 | 0.486 |
 | `chain_kaiser` time | 3.282 s | 1.465 s | 11.021 s | 9.297 s |
 
-On a whole base convert of the 252 textures the summed `mips` spans were 3.65 s for box and 86.52 s for Kaiser (wall 5.05 s and 18.73 s). Footprint bounds, the work of finding which source texels each output texel covers, is 47 to 49 % of the chain after Task 3 and no task targeted it; with the passes (71 % and 85 %) it is what is left.
+On a whole base convert of the 252 textures the summed `mips` spans were 3.65 s for box and 86.52 s for Kaiser (wall 5.05 s and 18.73 s). Footprint bounds, the work of finding which source texels each output texel covers, runs only with anti-ringing; timed alone it equals 47 to 49 % of the plain chain's time after Task 3, which is what anti-ringing adds on top of the plain chain. No task targeted it. The plain chain's remaining time is the passes (71 % and 85 %).
 
 ## Kaiser on BC6H and RGBA16F
 
@@ -687,7 +687,7 @@ For anyone who sets `mips.filter = kaiser` and has colour textures going to BC6H
 - **K1:** SSIMULACRA2 in the render test (views 0 to 3, box and Gaussian pixel filter), Kaiser against tent. Pass: median difference at least -0.005 and interval lower end at least -0.02.
 - **K2:** PSNR and SSIMULACRA2 against the Lanczos-8 reference at levels 1 to 4, Kaiser against tent, the same limits.
 - **K3:** the HDR path's Kaiser levels equal the sRGB path's Kaiser levels from the same linear source, texel for texel. After the clamp this is exact equality.
-- **K4, K5:** reported. K4 is K1 and K2 against box. K5 counts the decoded BC6H values outside 0 to 1 that the scorer clamps.
+- **K4, K5:** reported. K4 is K1 and K2 against box. K5 counts the decoded BC6H RGB channel values (not texels) outside 0 to 1 that the scorer clamps.
 - **K0, K6, K_filter:** K0 the set is complete (56 jobs, 16 gated rows); K6 the box and tent outputs of BC6H and RGBA16F and the above-1 sources are byte-equal to the base, and an above-1 source asked for Kaiser writes the tent bytes with one `CFG-FILTER-RANGE` per file; K_filter the three trees hold the filter they were asked for.
 
 ### K0, K3, K6 and K_filter
@@ -725,7 +725,7 @@ Kaiser against box (clamped build): PSNR to the reference is higher at every lev
 
 Against tent, the reported guard rows (median difference, Kaiser minus tent): halo energy -0.00014 at level 1 (n 47) and +0.00008, +0.00006, +0.00005 at levels 2 to 4; shimmer excess +0.00032, +0.00049, +0.00044, +0.00070 in views 0 to 3. The overshoot share (counted before the clamp) is 0.0031, 0.0060, 0.0066 and 0.0059 at levels 1 to 4, where tent's is 0.
 
-K5, decoded BC6H texels clamped per mip level (levels 0 to 7; levels 8 to 10 are 0 in every row):
+K5, decoded BC6H RGB channel values clamped per mip level (a texel with two such channels counts twice) (levels 0 to 7; levels 8 to 10 are 0 in every row):
 
 | Build | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
 |---|---|---|---|---|---|---|---|---|
@@ -734,7 +734,7 @@ K5, decoded BC6H texels clamped per mip level (levels 0 to 7; levels 8 to 10 are
 | Kaiser, plain | 155070 | 49433 | 18940 | 6050 | 828 | 170 | 16 | 1 |
 | Kaiser, clamped at 1 | 155070 | 36154 | 11641 | 3633 | 461 | 101 | 16 | 1 |
 
-The clamp took Kaiser's clamped counts at level 1 from 49,433 to 36,154, close to box's 36,181.
+The clamp took Kaiser's clamped channel-value counts at level 1 from 49,433 to 36,154, close to box's 36,181.
 
 ## Next step
 
