@@ -83,7 +83,8 @@ fn install_ctrlc(cancel: CancelToken) -> Result<(), ctrlc::Error> {
 }
 
 /// The exit code and the stderr text of a failed Pack. 1: nothing published (cancelled), or publishing stopped part
-/// way (the text lists what was written); 2: refused before anything was published; 3: an I/O or compress error.
+/// way (the text lists what was already replaced, installed or removed); 2: refused before anything was published; 3:
+/// an I/O or compress error.
 fn map_error(e: &PackError) -> (i32, String) {
     match e {
         PackError::Cancelled
@@ -105,7 +106,7 @@ fn map_error(e: &PackError) -> (i32, String) {
     }
 }
 
-/// Exit codes: 0 written; 1 cancelled, or publishing stopped part way (the message lists what was written); 2 a usage
+/// Exit codes: 0 written; 1 cancelled, or publishing stopped part way (the message lists what was already done); 2 a usage
 /// error or a refusal before publishing; 3 an I/O or compress error, and the second Ctrl-C.
 pub fn run(a: PackArgs) -> Result<i32, EngineError> {
     let cancel = CancelToken::default();
@@ -184,6 +185,7 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use std::time::Instant;
+    use vfs::pack::Op;
 
     #[test]
     fn publish_stopped_is_exit_1_and_names_what_was_written() {
@@ -191,13 +193,15 @@ mod tests {
             path: PathBuf::from(r"out\X1 - Textures.bsa"),
             kept_at: None,
             restored: false,
-            written: vec!["X - Textures.bsa".into()],
+            written: vec![("X - Textures.bsa".into(), Op::Replaced)],
         };
         let (code, text) = map_error(&e);
         assert_eq!(code, 1);
         assert!(text.contains("X1 - Textures.bsa"), "{text}");
-        assert!(text.contains("X - Textures.bsa"), "{text}");
-        assert!(text.contains("Already written"), "{text}");
+        assert!(
+            text.contains(r#"Already replaced: ["X - Textures.bsa"]"#),
+            "{text}"
+        );
     }
 
     /// Counts above `u32::MAX` come back whole: a snapshot is never cut to 32 bits.

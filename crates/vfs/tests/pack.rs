@@ -9,7 +9,7 @@ use vfs::bsa::Bsa;
 use vfs::bsa_write::NameError;
 use vfs::pack::{
     check_pack_name, default_name, pack, pack_with_hooks, parse_size, slot, ArchiveSummary, Fault,
-    Loose, LooseReason, PackError, PackOptions, PackReport, Step, TestHooks, BLANK_PLUGIN,
+    Loose, LooseReason, Op, PackError, PackOptions, PackReport, Step, TestHooks, BLANK_PLUGIN,
     DEFAULT_MAX_SIZE,
 };
 
@@ -1224,7 +1224,7 @@ fn edit_between_check_and_publish_is_kept() {
             written,
         }) => {
             assert_eq!(path, s);
-            assert_eq!(written, [T0]);
+            assert_eq!(written, [(T0.to_string(), Op::Replaced)]);
             assert_eq!(displaced(&fx.dest), std::slice::from_ref(&k));
         }
         other => panic!("want PublishStopped with kept_at, got {other:?}"),
@@ -1323,6 +1323,190 @@ fn displacement_never_lands_on_an_existing_file() {
     }
     assert_eq!(displaced(&fx.dest).len(), 3, "this run left nothing aside");
     assert_eq!(root_names(&fx.dest), [T0]);
+}
+
+#[test]
+fn only_verified_run_folders_in_displaced_are_cleaned() {
+    // An author's empty folder and a folder with a note in `displaced\`, with no run marker: both stay, and the note is
+    // reported as unknown content, not as left by an interrupted Pack.
+    let fx = Fx::new();
+    fx.add(r"textures\a\b.dds", &noise(1000, 1));
+    let d = fx.sdc().join("displaced");
+    let backup = d.join("backup");
+    std::fs::create_dir_all(&backup).unwrap();
+    let notes = d.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(notes.join("n.txt"), b"mine").unwrap();
+    // A folder with Pack's id form but no marker is not a run's either.
+    let unmarked = d.join("1-abc");
+    std::fs::create_dir_all(&unmarked).unwrap();
+    let r = run(&fx.opts(CAP3)).unwrap();
+    assert!(backup.is_dir(), "the author's empty folder stays");
+    assert!(unmarked.is_dir(), "an unmarked run folder stays");
+    assert_eq!(std::fs::read(notes.join("n.txt")).unwrap(), b"mine");
+    let n = notes.display().to_string();
+    assert!(
+        !r.warnings
+            .iter()
+            .any(|w| w.contains("interrupted Pack") && w.contains(&n)),
+        "{:?}",
+        r.warnings
+    );
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| w.contains("not Pack's") && w.contains(&n)),
+        "{:?}",
+        r.warnings
+    );
+}
+
+#[test]
+fn a_stopped_run_keeps_its_marker_while_it_has_files_aside() {
+    // A stop leaves the moved-aside copy in the run folder: the next runs still name it as Pack's, and once the user
+    // deletes it the folder and the marker go.
+    let fx = Fx::new();
+    fx.twelve();
+    run(&fx.opts(CAP3)).unwrap();
+    fx.shrink();
+    let dest = fx.dest.clone();
+    let edit = move || {
+        let d = displaced(&dest);
+        std::fs::write(&d[0], b"edited aside").unwrap();
+    };
+    let k = match hooked(
+        &fx.opts(CAP3),
+        Fault::Pause(Step::AfterDisplaceTarget(0), Box::new(edit)),
+    ) {
+        Err(PackError::PublishStopped {
+            kept_at: Some(k), ..
+        }) => k,
+        other => panic!("want PublishStopped with kept_at, got {other:?}"),
+    };
+    let markers = || {
+        files_in(&fx.sdc())
+            .into_iter()
+            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("run-"))
+            .count()
+    };
+    assert_eq!(
+        markers(),
+        1,
+        "the stopped run's marker stays with its files"
+    );
+    // The author moves the restored copy away; the next pack names the copy still aside as an interrupted Pack's.
+    std::fs::remove_file(fx.dest.join(T0)).unwrap();
+    let r = run(&fx.opts(CAP3)).unwrap();
+    let n = k.display().to_string();
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| w.contains("interrupted Pack") && w.contains(&n)),
+        "{:?}",
+        r.warnings
+    );
+    assert_eq!(markers(), 1);
+    std::fs::remove_file(&k).unwrap();
+    run(&fx.opts(CAP3)).unwrap();
+    assert_eq!(markers(), 0, "an empty run folder and its marker go");
+    assert!(files_in(&fx.sdc().join("displaced")).is_empty());
+}
+
+#[test]
+fn a_failure_after_a_removal_lists_it_as_removed() {
+    // X1.esp (stale plugins go first) is removed, then the author edits X.bsa before Pack moves it.
+    let fx = Fx::new();
+    fx.twelve();
+    run(&fx.opts(CAP3)).unwrap();
+    fx.shrink();
+    let bsa = fx.dest.join("X.bsa");
+    let edit = {
+        let bsa = bsa.clone();
+        move || std::fs::write(&bsa, b"author's").unwrap()
+    };
+    let r = hooked(
+        &fx.opts(CAP3),
+        Fault::Pause(Step::BeforeStale(1), Box::new(edit)),
+    );
+    let msg = match &r {
+        Err(e @ PackError::PublishStopped { path, .. }) => {
+            assert_eq!(path, &bsa);
+            e.to_string()
+        }
+        other => panic!("want PublishStopped, got {other:?}"),
+    };
+    assert!(!fx.dest.join("X1.esp").exists());
+    assert!(msg.contains(r#"Already removed: ["X1.esp"]"#), "{msg}");
+    assert!(
+        msg.contains(&format!(r#"Already replaced: ["{T0}"]"#)),
+        "{msg}"
+    );
+    match r {
+        Err(PackError::PublishStopped { written, .. }) => assert_eq!(
+            written,
+            [
+                (T0.to_string(), Op::Replaced),
+                ("X1.esp".to_string(), Op::Removed)
+            ]
+        ),
+        other => panic!("want PublishStopped, got {other:?}"),
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn a_linked_record_is_refused_and_kept() {
+    // The record is a file symlink to a valid record elsewhere.
+    let fx = Fx::new();
+    fx.add(r"textures\a\b.dds", &noise(1000, 1));
+    run(&fx.opts(CAP3)).unwrap();
+    let rec = fx.record_path();
+    let elsewhere = fx.root.join("record.json");
+    std::fs::rename(&rec, &elsewhere).unwrap();
+    let bytes = std::fs::read(&elsewhere).unwrap();
+    if let Err(e) = std::os::windows::fs::symlink_file(&elsewhere, &rec) {
+        eprintln!("skipped: this system refused to make a file symlink ({e})");
+        return;
+    }
+    let before = listing(&fx.dest);
+    fx.add(r"textures\a\b.dds", &noise(1000, 2));
+    match run(&fx.opts(CAP3)) {
+        Err(PackError::BadRecord(p, why)) => {
+            assert_eq!(p, rec);
+            assert!(why.contains("link"), "{why}");
+        }
+        other => panic!("want BadRecord, got {other:?}"),
+    }
+    assert!(std::fs::symlink_metadata(&rec).is_ok_and(|m| m.file_type().is_symlink()));
+    assert_eq!(std::fs::read(&elsewhere).unwrap(), bytes);
+    assert_eq!(listing(&fx.dest), before);
+}
+
+#[test]
+#[cfg(windows)]
+fn a_junction_at_the_record_is_refused_and_kept() {
+    // A junction needs no privilege: the record path is a reparse point to a folder.
+    let fx = Fx::new();
+    fx.add(r"textures\a\b.dds", &noise(1000, 1));
+    let rec = fx.record_path();
+    std::fs::create_dir_all(rec.parent().unwrap()).unwrap();
+    let elsewhere = fx.root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("keep.txt"), b"keep").unwrap();
+    if !junction(&rec, &elsewhere) {
+        eprintln!("skipped: this system refused to make a junction");
+        return;
+    }
+    match run(&fx.opts(CAP3)) {
+        Err(PackError::BadRecord(p, why)) => {
+            assert_eq!(p, rec);
+            assert!(why.contains("link"), "{why}");
+        }
+        other => panic!("want BadRecord, got {other:?}"),
+    }
+    assert!(std::fs::symlink_metadata(&rec).is_ok());
+    assert_eq!(files_in(&elsewhere), [elsewhere.join("keep.txt")]);
+    assert!(!fx.dest.join(T0).exists());
 }
 
 #[test]
@@ -1842,12 +2026,25 @@ fn publish_errors_state_each_fact() {
     let e = PackError::PublishFailed {
         path: PathBuf::from(r"D:\out\X - Textures.bsa"),
         kept_at: Some(PathBuf::from(r"D:\out\_sdc\displaced\1-a\X - Textures.bsa")),
-        written: vec![T0.into()],
+        written: vec![
+            (T0.into(), Op::Replaced),
+            ("X1 - Textures.bsa".into(), Op::Installed),
+            ("X1.esp".into(), Op::Removed),
+        ],
         source: std::io::Error::other("access denied"),
     }
     .to_string();
     assert!(!e.contains("left as found"), "{e}");
-    assert!(e.contains("Already written") && e.contains(T0), "{e}");
+    assert!(
+        e.contains(&format!(r#"Already replaced: ["{T0}"]."#)),
+        "{e}"
+    );
+    assert!(
+        e.contains(r#"Already installed: ["X1 - Textures.bsa"]."#),
+        "{e}"
+    );
+    assert!(e.contains(r#"Already removed: ["X1.esp"]."#), "{e}");
+    assert!(!e.contains("Already written"), "{e}");
     assert!(e.contains(r"_sdc\displaced\1-a\X - Textures.bsa"), "{e}");
     for restored in [false, true] {
         let s = PackError::PublishStopped {
@@ -1864,6 +2061,10 @@ fn publish_errors_state_each_fact() {
         let claim = s.contains(r"Pack also put it back at D:\out\X.esp");
         assert_eq!(claim, restored, "{s}");
         assert_eq!(s.contains("was not put back"), !restored, "{s}");
+        assert!(
+            s.contains("Nothing was replaced, installed or removed yet."),
+            "{s}"
+        );
     }
 }
 

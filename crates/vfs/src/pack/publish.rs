@@ -17,7 +17,7 @@
 //! of scope; what is there at the start, and every path outside `_sdc`, keeps the full rule. Upgrade if a user reports
 //! another tool writing into `_sdc`.
 use super::record::{hash_read, FileEntry, Record, Tuple};
-use super::{Hooks, PackError, Step};
+use super::{Hooks, Op, PackError, Step};
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -50,8 +50,8 @@ impl Dirs {
 
 /// This run's own places: `_sdc\displaced\<id>\` (created here, so nothing is in it) and the marker `_sdc\run-<id>`
 /// (holding `marker_text(id)`) that tells a later run the staging named `.sdc-pack-<id>.*.tmp` is a killed run's.
-/// Dropping it removes the folder when it is empty and the marker when `tmp\` lists completely with none of its
-/// staging left; it is declared before any staged file, so it drops after them.
+/// Dropping it removes the folder when it is empty, and the marker when the folder is gone and `tmp\` lists completely
+/// with none of its staging left; it is declared before any staged file, so it drops after them.
 pub(super) struct Run {
     pub dir: PathBuf,
     pub prefix: String,
@@ -137,13 +137,18 @@ impl Run {
 
 impl Drop for Run {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir(&self.dir);
+        // A copy kept aside (a stop) keeps the folder, and the folder keeps the marker: a later run still knows its
+        // files for Pack's.
+        let dir_gone = match std::fs::remove_dir(&self.dir) {
+            Ok(()) => true,
+            Err(e) => e.kind() == io::ErrorKind::NotFound,
+        };
         // A staged file whose delete failed (another program held it), or a listing that fails part way, keeps the
         // marker, so a later run removes what is left.
         let left = std::fs::read_dir(&self.tmp).map_or(true, |rd| {
             staging_left(rd.map(|e| e.map(|e| e.file_name())), &self.id)
         });
-        if !left {
+        if dir_gone && !left {
             let _ = std::fs::remove_file(&self.marker);
         }
     }
@@ -228,7 +233,7 @@ pub(super) fn publish(
         });
     }
 
-    let mut written: Vec<String> = Vec::new();
+    let mut written: Vec<(String, Op)> = Vec::new();
     let mut removed = Vec::new();
     let prov = Record::new(
         name,
@@ -335,7 +340,12 @@ pub(super) fn publish(
             });
         }
         hooks.at(Step::AfterInstallTarget(n), &dirs.sdc);
-        written.push(t.name);
+        let op = if held.is_some() {
+            Op::Replaced
+        } else {
+            Op::Installed
+        };
+        written.push((t.name, op));
         if let Some(h) = held {
             let aside = h.path.clone();
             // The new file is at the path, so an undo keeps the old copy aside and says where.
@@ -371,7 +381,7 @@ pub(super) fn publish(
                 Err(e) => return Err(undo(&aside, path, &s.name, &written, Some(e), &w)),
             }
             removed.push(s.name.clone());
-            written.push(s.name.clone());
+            written.push((s.name.clone(), Op::Removed));
         }
         hooks.at(Step::AfterStale(n), &dirs.sdc);
     }
@@ -386,7 +396,7 @@ fn stopped(
     path: PathBuf,
     kept_at: Option<PathBuf>,
     restored: bool,
-    written: &[String],
+    written: &[(String, Op)],
 ) -> PackError {
     PackError::PublishStopped {
         path,
@@ -399,7 +409,7 @@ fn stopped(
 fn failed(
     path: &Path,
     kept_at: Option<PathBuf>,
-    written: &[String],
+    written: &[(String, Op)],
     source: io::Error,
 ) -> PackError {
     PackError::PublishFailed {
@@ -417,7 +427,7 @@ fn undo(
     aside: &Path,
     path: PathBuf,
     name: &str,
-    written: &[String],
+    written: &[(String, Op)],
     cause: Option<io::Error>,
     w: &Withdraw,
 ) -> PackError {
@@ -453,7 +463,7 @@ impl Withdraw<'_> {
     /// Another file took `name`'s path (an install or a restore met it): the record drops the path's whole entry (the
     /// tuple Pack moved away and this run's), so a later run never takes that file, even a copy of the old one, for
     /// Pack's. A failed write is returned instead of the stop.
-    fn entry(&self, name: &str, written: &[String]) -> Result<(), PackError> {
+    fn entry(&self, name: &str, written: &[(String, Op)]) -> Result<(), PackError> {
         let mut r = self.prov.clone();
         r.files.retain(|f| f.file != name);
         write_record(
@@ -665,7 +675,7 @@ fn write_record(
     path: &Path,
     bytes: &[u8],
     expect: Option<&[u8]>,
-    written: &[String],
+    written: &[(String, Op)],
 ) -> Result<(), PackError> {
     let fail = |e| failed(path, None, written, e);
     let mut temp = new_temp(&dirs.tmp, &run.prefix).map_err(fail)?;
@@ -675,6 +685,13 @@ fn write_record(
     let result = match expect {
         None => temp.persist_noclobber(&to).map(|_| ()),
         Some(want) => {
+            // The entry itself must still be a file: a link is never read through or replaced.
+            match std::fs::symlink_metadata(path) {
+                Ok(m) if super::is_link(&m) => {
+                    return Err(stopped(path.to_path_buf(), None, false, written))
+                }
+                _ => {}
+            }
             match std::fs::read(path) {
                 Ok(b) if b == want => {}
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(fail(e)),

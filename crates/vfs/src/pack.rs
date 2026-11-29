@@ -130,28 +130,30 @@ pub enum PackError {
     BadRecord(PathBuf, String),
     #[error("another Pack is writing to {}", .0.display())]
     Busy(PathBuf),
-    /// Publishing had started: `written` were already replaced or removed. Pack did not replace `path`. When Pack had
-    /// moved the file at `path` aside, `kept_at` names that copy (inside `_sdc\displaced\`), which Pack keeps either
-    /// way, and `restored` says whether a hard link also put it back at `path`.
-    #[error("{} changed while Pack was publishing, so Pack did not replace it.{} Already written: {written:?}. Pack again to finish",
+    /// Publishing had started: `written` lists what was already done, per file. Pack did not replace `path`. When Pack
+    /// had moved the file at `path` aside, `kept_at` names that copy (inside `_sdc\displaced\`), which Pack keeps
+    /// either way, and `restored` says whether a hard link also put it back at `path`.
+    #[error("{} changed while Pack was publishing, so Pack did not replace it.{} {} Pack again to finish",
             path.display(),
-            kept_text(kept_at.as_deref(), *restored, path))]
+            kept_text(kept_at.as_deref(), *restored, path),
+            done_text(written))]
     PublishStopped {
         path: PathBuf,
         kept_at: Option<PathBuf>,
         restored: bool,
-        written: Vec<String>,
+        written: Vec<(String, Op)>,
     },
-    /// An I/O error after publishing had started at `path`. `written` were already replaced or removed (`path` among
-    /// them when its new file was installed); `kept_at` names the file Pack had moved from `path`, inside
+    /// An I/O error after publishing had started at `path`. `written` lists what was already done, per file (`path`
+    /// among them when its new file was installed); `kept_at` names the file Pack had moved from `path`, inside
     /// `_sdc\displaced\`.
-    #[error("{}: {source}. Already written: {written:?}.{} Pack again to finish",
+    #[error("{}: {source}. {}{} Pack again to finish",
             path.display(),
+            done_text(written),
             kept_at.as_ref().map(|k| format!(" The file Pack had moved from there is kept at {}.", k.display())).unwrap_or_default())]
     PublishFailed {
         path: PathBuf,
         kept_at: Option<PathBuf>,
-        written: Vec<String>,
+        written: Vec<(String, Op)>,
         source: std::io::Error,
     },
     #[error("{name}: {msg}")]
@@ -163,6 +165,42 @@ pub enum PackError {
     },
     #[error("cancelled")]
     Cancelled,
+}
+
+/// What publishing had already done to a file when it stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    /// Pack's earlier file at the path was replaced by the new one.
+    Replaced,
+    /// The new file went to a path where there was none.
+    Installed,
+    /// A stale file of Pack's was deleted.
+    Removed,
+}
+
+/// The files publishing had already done, one sentence per kind (`Already replaced: [..]. Already removed: [..].`);
+/// a kind with no file is left out.
+fn done_text(done: &[(String, Op)]) -> String {
+    let parts: Vec<String> = [
+        (Op::Replaced, "replaced"),
+        (Op::Installed, "installed"),
+        (Op::Removed, "removed"),
+    ]
+    .into_iter()
+    .filter_map(|(op, word)| {
+        let names: Vec<&str> = done
+            .iter()
+            .filter(|(_, o)| *o == op)
+            .map(|(n, _)| n.as_str())
+            .collect();
+        (!names.is_empty()).then(|| format!("Already {word}: {names:?}."))
+    })
+    .collect();
+    if parts.is_empty() {
+        "Nothing was replaced, installed or removed yet.".into()
+    } else {
+        parts.join(" ")
+    }
 }
 
 /// `PublishStopped`'s sentences on the moved-aside copy: where it is kept, and whether it is back at `path` (only
@@ -294,25 +332,31 @@ pub fn slot(name: &str, i: usize, keep_main_free: bool) -> (String, Option<Strin
     (archive, (k > 0).then(|| format!("{base}.esp")))
 }
 
-/// A point in a run where a test can pause or stop it (`pack_with_hooks`).
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step {
-    /// After the walk, before any file is read.
-    AfterWalk,
-    /// After the provisional record.
-    A,
-    BeforeTarget(usize),
-    AfterDisplaceTarget(usize),
-    /// The new file is at the target; its displaced copy is not deleted yet.
-    AfterInstallTarget(usize),
-    AfterTarget(usize),
-    BeforeStale(usize),
-    AfterDisplaceStale(usize),
-    AfterStale(usize),
-    /// After the final record.
-    D,
+mod step {
+    /// A point in a run where a test can pause or stop it (`pack_with_hooks`). Public only with `fault-inject`.
+    #[doc(hidden)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Step {
+        /// After the walk, before any file is read.
+        AfterWalk,
+        /// After the provisional record.
+        A,
+        BeforeTarget(usize),
+        AfterDisplaceTarget(usize),
+        /// The new file is at the target; its displaced copy is not deleted yet.
+        AfterInstallTarget(usize),
+        AfterTarget(usize),
+        BeforeStale(usize),
+        AfterDisplaceStale(usize),
+        AfterStale(usize),
+        /// After the final record.
+        D,
+    }
 }
+#[cfg(feature = "fault-inject")]
+pub use step::Step;
+#[cfg(not(feature = "fault-inject"))]
+pub(crate) use step::Step;
 
 #[cfg(feature = "fault-inject")]
 pub enum Fault {
@@ -487,6 +531,14 @@ fn pack_impl(
     let record_path = dirs
         .sdc
         .join(format!("pack-{}.json", opts.name.to_ascii_lowercase()));
+    // A link at the record is never read through or replaced (the write re-checks).
+    match std::fs::symlink_metadata(&record_path) {
+        Ok(m) if is_link(&m) => {
+            return Err(PackError::BadRecord(record_path, LINKED_RECORD.into()))
+        }
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(io_at(&record_path)(e)),
+        _ => {}
+    }
     let (record, found) = match std::fs::read(&record_path) {
         Ok(b) => {
             let r = record::validate(&b, &opts.name)
@@ -523,8 +575,8 @@ fn pack_impl(
         std::fs::create_dir_all(d).map_err(io_at(d))?;
     }
     refuse_links(&dirs.sdc)?;
-    clear_interrupted(&dirs)?;
-    let leftovers = leftovers(&dirs.displaced)?;
+    let runs = clear_interrupted(&dirs)?;
+    let (leftovers, unknown) = leftovers(&dirs.displaced, &runs)?;
     // Declared before every staged file, so it drops after them (it removes its marker and empty folder).
     let run = Run::start(&dirs, hooks.run_id.as_deref()).map_err(io_at(&dirs.displaced))?;
 
@@ -713,6 +765,14 @@ fn pack_impl(
         let list: Vec<String> = leftovers.iter().map(|p| p.display().to_string()).collect();
         warnings.push(format!(
             "left from an interrupted Pack: {}; check and delete them",
+            list.join(", ")
+        ));
+    }
+    if !unknown.is_empty() {
+        let list: Vec<String> = unknown.iter().map(|p| p.display().to_string()).collect();
+        warnings.push(format!(
+            "in {}, not Pack's, so Pack left them alone: {}",
+            dirs.displaced.display(),
             list.join(", ")
         ));
     }
@@ -1099,9 +1159,11 @@ impl<W: Write> Write for HashWriter<W> {
 
 /// Deletes the staging of killed runs: for each marker `_sdc\run-<id>` (written by that run under the lock before it
 /// staged anything; only a name with Pack's id form holding exactly Pack's marker text counts), the files
-/// `_sdc\tmp\.sdc-pack-<id>.*.tmp` whose id is that whole id, then the marker. Other files in `_sdc` and `tmp\` stay. Empty run folders in
-/// `displaced\` go; files in them are never touched.
-fn clear_interrupted(dirs: &Dirs) -> Result<(), PackError> {
+/// `_sdc\tmp\.sdc-pack-<id>.*.tmp` whose id is that whole id, then its folder `displaced\<id>\` when it is a real,
+/// empty folder, then the marker. A run folder that still holds files keeps its marker, and its id is returned, so
+/// the files stay known as Pack's. Other files in `_sdc` and `tmp\`, and every other entry in `displaced\` (an
+/// author's folder, a folder with no marker), stay; files are never deleted from `displaced\`.
+fn clear_interrupted(dirs: &Dirs) -> Result<Vec<String>, PackError> {
     let entries = |dir: &Path| -> Result<Vec<std::fs::DirEntry>, PackError> {
         std::fs::read_dir(dir)
             .map_err(io_at(dir))?
@@ -1114,6 +1176,7 @@ fn clear_interrupted(dirs: &Dirs) -> Result<(), PackError> {
     };
     let is_file = |e: &std::fs::DirEntry| e.file_type().is_ok_and(|t| t.is_file());
     let staged = entries(&dirs.tmp)?;
+    let mut kept = Vec::new();
     for marker in entries(&dirs.sdc)? {
         let name = marker.file_name();
         let Some(id) = name
@@ -1140,33 +1203,48 @@ fn clear_interrupted(dirs: &Dirs) -> Result<(), PackError> {
                 remove(&t.path())?;
             }
         }
-        remove(&marker.path())?;
-    }
-    for d in entries(&dirs.displaced)? {
-        if d.file_type().is_ok_and(|t| t.is_dir()) {
-            // Fails, and is left, when it holds anything.
-            let _ = std::fs::remove_dir(d.path());
+        // Its folder goes only when it is a real folder with nothing in it (`remove_dir` fails otherwise).
+        let folder = dirs.displaced.join(id);
+        let gone = match std::fs::symlink_metadata(&folder) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+            Ok(m) if m.is_dir() && !is_link(&m) => match std::fs::remove_dir(&folder) {
+                Ok(()) => true,
+                Err(e) => e.kind() == io::ErrorKind::NotFound,
+            },
+            _ => false,
+        };
+        if gone {
+            remove(&marker.path())?;
+        } else {
+            kept.push(id.to_owned());
         }
     }
-    Ok(())
+    Ok(kept)
 }
 
-/// The files in `displaced\` and in its run folders: what earlier runs moved aside and could not put back.
-fn leftovers(displaced: &Path) -> Result<Vec<PathBuf>, PackError> {
-    let mut out = Vec::new();
+/// What is in `displaced\`: the files in the folders of `runs` (verified Pack runs: what they moved aside and could not
+/// put back), and everything else (any other entry, and the files in any other folder), which is not Pack's.
+fn leftovers(displaced: &Path, runs: &[String]) -> Result<(Vec<PathBuf>, Vec<PathBuf>), PackError> {
+    let (mut packs, mut unknown) = (Vec::new(), Vec::new());
     for e in std::fs::read_dir(displaced).map_err(io_at(displaced))? {
         let e = e.map_err(io_at(displaced))?;
         if e.file_type().map_err(io_at(&e.path()))?.is_dir() {
+            let ours = e
+                .file_name()
+                .to_str()
+                .is_some_and(|n| runs.iter().any(|r| r == n));
             let dir = e.path();
+            let out = if ours { &mut packs } else { &mut unknown };
             for f in std::fs::read_dir(&dir).map_err(io_at(&dir))? {
                 out.push(f.map_err(io_at(&dir))?.path());
             }
         } else {
-            out.push(e.path());
+            unknown.push(e.path());
         }
     }
-    out.sort();
-    Ok(out)
+    packs.sort();
+    unknown.sort();
+    Ok((packs, unknown))
 }
 
 /// Refuses `_sdc`, `_sdc\tmp` and `_sdc\displaced` when one is a link: a link would send Pack's writes and deletes
@@ -1190,6 +1268,10 @@ fn refuse_links(sdc: &Path) -> Result<(), PackError> {
     }
     Ok(())
 }
+
+/// Why a record that is a link is refused (`BadRecord`).
+const LINKED_RECORD: &str =
+    "it is a link (a symlink or junction); Pack reads and replaces only a real file";
 
 /// Whether `m` (from `symlink_metadata`) is a link: on Windows any reparse point, a junction included.
 #[cfg(windows)]

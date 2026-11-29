@@ -247,7 +247,7 @@ fn publish_stopped_by_a_held_file(share: u32, stopped: bool) {
     assert!(err.contains("Pack again to finish"), "{err}");
     assert_eq!(err.contains(STOPPED), stopped, "{err}");
     assert!(
-        err.contains("Already written: [\"X - Textures.bsa\"]"),
+        err.contains("Already replaced: [\"X - Textures.bsa\"]"),
         "{err}"
     );
     assert_ne!(std::fs::read(fx.out.join(T0)).unwrap(), before);
