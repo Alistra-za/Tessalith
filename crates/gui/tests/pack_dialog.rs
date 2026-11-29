@@ -722,7 +722,7 @@ fn a_worker_that_ends_without_its_result() {
 fn open_folder_says_a_missing_destination() {
     let d = tempfile::tempdir().unwrap();
     let input = twelve(d.path());
-    let dest = input.join(r"textures\packed");
+    let dest = input.join("textures").join("packed");
     let mut h = harness(ready(&input, &dest));
     h.get_by_role_and_label(Role::Button, "Pack").click();
     h.run_steps(1);
