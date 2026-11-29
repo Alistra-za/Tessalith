@@ -521,9 +521,10 @@ fn a_dropped_review_export_leaves_no_approval() {
     assert_eq!(listed(&m), [(a, NotWrittenReason::Changed)]);
 }
 
-/// Review r1 (Task 10): Review's Export queued behind a plan carries the approval; another Export click drops it.
+/// FS-C30 (T910 review): Review's Export queued behind a plan does not survive another Export click, even with the
+/// scope unchanged: it never runs, so neither it nor its approval writes anything.
 #[test]
-fn another_export_click_drops_a_pressed_review_overwrite() {
+fn another_export_click_cancels_a_pressed_review_export() {
     let d = tempfile::tempdir().unwrap();
     let mut m = overwrite_in_review(d.path(), &["a"]);
     let a = output(&m, "a");
@@ -537,13 +538,39 @@ fn another_export_click_drops_a_pressed_review_overwrite() {
     m.export.summary = None;
     idle(&mut m);
     assert!(
-        m.export.summary.is_some(),
-        "guard: Review's Export ran when the plan landed"
+        m.export.summary.is_none() && m.export.running.is_none(),
+        "Review's queued Export was cancelled"
     );
+    assert!(read(&a) == FOREIGN, "the file is kept");
+}
+
+/// FS-C30 (T910 review): Review's Export takes the approval as it is pressed, so a dialog that opens before the
+/// deferred handler runs drops the press with its approval: after the dialog is dismissed, another Export with no new
+/// Overwrite keeps the foreign file.
+#[test]
+fn a_press_a_dialog_drops_carries_no_approval() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = overwrite_in_review(d.path(), &["a"]);
+    let a = output(&m, "a");
     assert!(
-        read(&a) == FOREIGN,
-        "the header's Export dropped the approval"
+        previewed_written(&mut m, &a),
+        "guard: Review previews the approval"
     );
+    m.dialog = Some(Dialog::Error("a question".into()));
+    m.export_from_review();
+    assert!(m.export.running.is_none() && !m.export_queued());
+    m.dialog = None;
+    assert!(m.review.is_some(), "guard: Review stays open");
+    assert!(
+        !previewed_written(&mut m, &a),
+        "the preview no longer shows the dropped approval"
+    );
+    m.export_from_review();
+    assert!(m.export.running.is_some(), "guard: the second Export runs");
+    idle(&mut m);
+    assert!(read(&a) == FOREIGN, "the dropped press's approval is gone");
+    end_nif_tail(&mut m);
+    assert_eq!(listed(&m), [(a, NotWrittenReason::Changed)]);
 }
 
 /// Review r1 (Task 10): an overwrite queued behind a plan is cancelled by a newer Export set click, so it never runs
@@ -792,6 +819,27 @@ fn review_lists_an_approved_cs_pbr_json() {
         previewed_written(&mut m, &f),
         "the approved JSON is written"
     );
+}
+
+/// FS-C30 (T910 review): a second Review Export pressed while the first waits for the plan replaces the first's
+/// continuation with one that carries no approval, and Review's cached preview is made again without it.
+#[test]
+fn a_second_review_press_drops_the_first_presss_preview() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, f) = cs_pbr_json_changed_after_export(d.path());
+    m.set_nif_review_rows(vec![nif_row(r"meshes\x.nif")]);
+    tick_all(&mut m);
+    m.overwrite_not_written().unwrap();
+    assert!(previewed_written(&mut m, &f), "guard: Review previews it");
+    let shown: PathBuf = f.components().collect();
+    let listed_now = |m: &AppModel| m.review_writes().outputs.iter().any(|o| o.path == shown);
+    m.replan();
+    m.export_from_review();
+    assert!(m.export_queued(), "guard: the first press waits");
+    assert!(listed_now(&m), "guard: the pressed approval is previewed");
+    m.export_from_review();
+    assert!(m.export_queued(), "guard: the second press waits");
+    assert!(!listed_now(&m), "the replaced press's approval is gone");
 }
 
 /// Review C6, spec C14: a case-only rename whose text is unchanged keeps Tessalith's file: publication adopts it

@@ -1904,8 +1904,13 @@ impl AppModel {
 
     /// `export_from_review` for the press `press` (ruling 3c-38: Review's button can wait a frame).
     pub(crate) fn review_export_pressed(&mut self, press: ExportPress, nif_paths: Vec<PathBuf>) {
+        // Note LY, FS-C30: the overwrite Review holds moves into this press before anything can drop it (a dialog that
+        // opened before this deferred handler ran), so a dropped press drops it too; a later Export carries one only
+        // after a new Overwrite.
+        let intent = self.review.as_mut().and_then(|r| r.intent.take());
         // Rulings 3c-37, 3c-38: before anything is queued or started.
         if self.press_refused(press) {
+            self.intent_dropped(intent.is_some());
             return;
         }
         // Note GH8: Review's Export also works with no project (it writes the NIF edits alone).
@@ -1913,9 +1918,6 @@ impl AppModel {
             return;
         }
         self.status_note = None;
-        // Note LY: the overwrite Review holds moves into this click; a later Export carries it only after a new
-        // Overwrite.
-        let intent = self.review.as_mut().and_then(|r| r.intent.take());
         // Ruling 3c-35: confirmed for the scope Review showed at the press (`press_refused`: the same as now).
         self.continue_review(Continue::Review {
             scope_rev: press.scope_rev,
@@ -1932,15 +1934,22 @@ impl AppModel {
             return;
         }
         if self.planning.is_some() || self.votes_pending.is_some() {
-            self.continue_after_plan = Some(how);
+            self.queue_continue(how);
             return;
         }
         if self.check_sources() > 0 && self.session.is_some() {
-            self.continue_after_plan = Some(how);
+            self.queue_continue(how);
             self.replan();
             return;
         }
         self.run_continue(how);
+    }
+
+    /// `how` waits for the plan or scan read in flight. FS-C30: it replaces an earlier queued Review Export, whose
+    /// approval Review's preview may show, so the preview is made again.
+    fn queue_continue(&mut self, how: Continue) {
+        let replaced = self.continue_after_plan.replace(how).is_some();
+        self.intent_dropped(replaced);
     }
 }
 

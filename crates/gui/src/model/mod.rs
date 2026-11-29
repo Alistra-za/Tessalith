@@ -2883,9 +2883,9 @@ impl AppModel {
         }
     }
 
-    /// Note LY: another Export click supersedes the export still waiting for a plan: the queued click is cancelled
-    /// with its overwrite, so it never runs under the newer click's scope, and the overwrite held by Review or by its
-    /// pressed Export is dropped.
+    /// Note LY, FS-C30: another Export click supersedes every export still waiting for a plan: the queued click and
+    /// Review's queued Export are cancelled with their overwrites, so neither runs under the newer click's scope (an
+    /// unchanged scope included), and the overwrite held by Review is dropped.
     fn drop_intents(&mut self) {
         self.export_after_plan = false;
         self.queued_intent = None;
@@ -2893,10 +2893,7 @@ impl AppModel {
             .review
             .as_mut()
             .is_some_and(|r| r.intent.take().is_some());
-        let pressed = match self.continue_after_plan.as_mut() {
-            Some(Continue::Review { intent, .. }) => intent.take().is_some(),
-            None => false,
-        };
+        let pressed = self.continue_after_plan.take().is_some();
         self.intent_dropped(held || pressed);
     }
 

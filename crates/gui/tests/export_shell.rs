@@ -2518,8 +2518,8 @@ fn the_header_reads_the_disk_only_after_the_cheap_gate_checks() {
 
 /// Round 4, ruling 3c-35 (re-review, out-of-scope observation 2): Review's Export, queued behind a plan, was
 /// confirmed for one scope. The header's "Review…" pressed before the plan lands clears the scope (the open Review
-/// becomes the whole project's); the queued export must not run for the whole project: nothing is written, the
-/// continuation is dropped and the user is told.
+/// becomes the whole project's); the queued export must not run for the whole project: nothing is written and the
+/// continuation is dropped. FS-C30: the newer click cancels it at once, so it never meets the moved scope.
 #[test]
 fn a_queued_scoped_review_export_never_widens_to_the_whole_project() {
     let d = tempfile::tempdir().unwrap();
@@ -2543,6 +2543,10 @@ fn a_queued_scoped_review_export_never_widens_to_the_whole_project() {
         m.review.is_some() && m.export_scope().is_none(),
         "guard: the header's Review made the open Review the whole project's"
     );
+    assert!(
+        !m.export_queued(),
+        "the newer click cancels the continuation"
+    );
     let msgs = held_plan(&mut m);
     land_plan(&mut m, msgs);
     assert!(
@@ -2550,15 +2554,6 @@ fn a_queued_scoped_review_export_never_widens_to_the_whole_project() {
         "the export confirmed for set g/u ran for the whole project"
     );
     assert!(!m.export_queued(), "the continuation is dropped");
-    assert!(
-        m.status_line.contains("press Export again"),
-        "{}",
-        m.status_line
-    );
-    assert!(m
-        .messages
-        .entries()
-        .any(|e| e.text.contains("press Export again")));
 }
 
 /// Round 4, ruling 3c-34 (re-review B1): a fresh blocker read drops what was derived from the old one. The export
