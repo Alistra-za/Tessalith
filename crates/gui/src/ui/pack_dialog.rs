@@ -34,7 +34,10 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
     match model.pack_state() {
         PackState::Editing => editing(ctx, model, &mut act),
         PackState::Running { progress, pace } => {
-            let line = if progress.files_done == 0 {
+            let line = if model.pack.stopping() {
+                "Stopping: Pack ends at its next file, or once it has put the archives in place."
+                    .to_owned()
+            } else if progress.files_done == 0 {
                 // Pack reports a file only after its batch is compressed: no count is not a stuck pack.
                 "Packing: starting…".to_owned()
             } else {
@@ -240,14 +243,12 @@ fn editing(ctx: &egui::Context, model: &mut AppModel, act: &mut Option<Act>) {
         },
     );
     model.pack.draft = d;
-    // FC5's rule for a button that writes (the footer's Destructive check, `problems::click_only_button`): egui turns
-    // Enter or Space on a focused button into a click, and that click never starts Pack. A pointer or AccessKit click
-    // presses no key.
-    let by_key = ctx.memory(|m| m.focused().is_some())
-        && ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
+    // FC5's rule for a button that writes: egui turns Enter or Space on a focused button into a click, and that click
+    // never starts Pack. The footer reads the source from Pack's own click (`Keys::key_click`), so a pointer or
+    // AccessKit click starts it even when a key is pressed in the same frame.
     if clicked == Some(0) || k.cancel {
         *act = Some(Act::Close);
-    } else if clicked == Some(1) && !by_key {
+    } else if clicked == Some(1) && !k.key_click {
         *act = Some(Act::Pack);
     } else if let Some(input) = pick {
         *act = Some(Act::Pick { input });

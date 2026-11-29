@@ -285,6 +285,72 @@ fn focused_pack_ignores_enter_and_space() {
     assert_eq!(names(&dest), ["X - Textures.bsa"]);
 }
 
+/// Note FC5 decides by the click itself, not by the keys of its frame: a pointer or AccessKit click on the focused
+/// Pack starts it even when Space or Enter is pressed in the same frame.
+#[test]
+fn a_click_with_a_key_in_the_same_frame_starts_pack() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    for (key, accesskit) in [
+        (egui::Key::Space, false),
+        (egui::Key::Space, true),
+        (egui::Key::Enter, true),
+        (egui::Key::Enter, false),
+    ] {
+        let source = if accesskit {
+            "an AccessKit"
+        } else {
+            "a pointer"
+        };
+        let what = format!("{key:?} with {source} click");
+        let dest = d.path().join(format!("out-{key:?}-{accesskit}"));
+        let mut h = harness(ready(&input, &dest));
+        h.run();
+        h.get_by_role_and_label(Role::Button, "Pack").focus();
+        h.run();
+        assert!(h.get_by_role_and_label(Role::Button, "Pack").is_focused());
+        // kittest runs one frame per queued event, so the frame's events go straight into its input: the key press,
+        // then the click (the AccessKit one is the single queued event, and `step` adds it to that same input).
+        let at = h
+            .get_by_role_and_label(Role::Button, "Pack")
+            .rect()
+            .center();
+        let mut events = Vec::new();
+        for pressed in [true, false] {
+            events.push(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        if accesskit {
+            h.input_mut().events.extend(events);
+            h.get_by_role_and_label(Role::Button, "Pack")
+                .click_accesskit();
+        } else {
+            events.push(egui::Event::PointerMoved(at));
+            for pressed in [true, false] {
+                events.push(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            h.input_mut().events.extend(events);
+        }
+        h.step();
+        assert!(
+            !matches!(h.state().pack_state(), PackState::Editing),
+            "{what}: it starts"
+        );
+        run_until(&mut h, "the pack", is_done);
+        assert_eq!(names(&dest), ["X - Textures.bsa"], "{what}");
+    }
+}
+
 /// Busy pickers and a destination that is not there say why their buttons are off, on hover and to AccessKit.
 #[test]
 fn off_buttons_give_their_reason() {
@@ -479,6 +545,54 @@ fn closing_the_window_waits_for_the_pack() {
     }
 }
 
+/// Once Pack is stopping (Stop in the close question, or the dialog's Cancel), a close request asks nothing: Keep
+/// packing could not undo the cancel. The window waits, the dialog says Pack is stopping, and the window closes once
+/// the job has ended.
+#[test]
+fn a_close_while_stopping_waits_without_asking() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    for by_question in [true, false] {
+        let dest = d.path().join(format!("out-{by_question}"));
+        let mut m = ready(&input, &dest);
+        let (release, hold) = channel::<()>();
+        m.pack.hold_after_first_file = Some(hold);
+        m.start_pack();
+        poll_until(&mut m, "the first progress", first_file);
+        if by_question {
+            assert!(!m.request_close());
+            m.resolve_pack_running(true);
+        } else {
+            m.cancel_pack();
+        }
+        assert!(
+            !m.request_close(),
+            "by_question={by_question}: the window waits for the stopping job"
+        );
+        assert_eq!(
+            m.dialog,
+            Some(Dialog::Pack),
+            "by_question={by_question}: no Keep packing once the cancel is set"
+        );
+        let mut h = harness(m);
+        assert!(
+            h.query_by_label_contains("Stopping").is_some(),
+            "by_question={by_question}: the dialog says so"
+        );
+        assert!(!h.state_mut().take_close_ready(), "not while it is held");
+        release.send(()).unwrap();
+        run_until(&mut h, "the end", is_done);
+        let PackState::Done(r) = h.state().pack_state() else {
+            unreachable!()
+        };
+        assert_eq!(r.as_ref().unwrap_err().message, "cancelled");
+        assert!(
+            h.state_mut().take_close_ready(),
+            "by_question={by_question}: the window closes once it has ended"
+        );
+    }
+}
+
 /// Important 3: a result that lands while the dialog is hidden (another dialog replaced it) comes back on the next
 /// Pack…; only Close acknowledges it.
 #[test]
@@ -599,6 +713,30 @@ fn a_worker_that_ends_without_its_result() {
     assert_eq!(
         reason(&h, "Open folder").as_deref(),
         Some("Pack stopped before it could check the destination folder")
+    );
+}
+
+/// A destination inside the textures being packed is refused before Pack creates it, so the worker finds no folder
+/// there: Open folder is off and says why.
+#[test]
+fn open_folder_says_a_missing_destination() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let dest = input.join(r"textures\packed");
+    let mut h = harness(ready(&input, &dest));
+    h.get_by_role_and_label(Role::Button, "Pack").click();
+    h.run_steps(1);
+    run_until(&mut h, "the end", is_done);
+    h.run();
+    let PackState::Done(Err(f)) = h.state().pack_state() else {
+        panic!("{:?}", h.state().pack_state())
+    };
+    assert!(f.message.contains("inside the textures"), "{f:?}");
+    assert!(!dest.exists(), "Pack refused before creating it");
+    assert!(disabled(&h, "Open folder"), "the destination is not there");
+    assert_eq!(
+        reason(&h, "Open folder").as_deref(),
+        Some("The destination folder is not there")
     );
 }
 

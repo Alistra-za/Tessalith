@@ -45,6 +45,9 @@ pub struct Keys {
     /// Enter, while no widget has the keyboard focus (a focused button takes Enter itself) and not on the frame the
     /// dialog opened: the dialog's safe default.
     pub enter: bool,
+    /// The footer click this frame came only from Enter or Space on the focused button: neither a pointer click nor
+    /// an AccessKit Click reached it. Set by [`dialog_hover`]; a Plain button that writes ignores such a click (FC5).
+    pub key_click: bool,
 }
 
 /// A modal dialog. `outside`: whether a click outside cancels it; false where a stray click could lose typed input
@@ -71,6 +74,7 @@ pub fn modal_keys(
             && was_open
             && ctx.memory(|m| m.focused().is_none())
             && ctx.input(|i| i.key_pressed(egui::Key::Enter)),
+        key_click: false,
     }
 }
 
@@ -146,7 +150,8 @@ pub fn dialog_hover(
         "a dialog has at most one Enter default"
     );
     let mut clicked = None;
-    let keys = modal_keys(ctx, id, outside, true, |ui| {
+    let mut key_click = false;
+    let mut keys = modal_keys(ctx, id, outside, true, |ui| {
         ui.set_max_width(width);
         ui.heading(title);
         ui.separator();
@@ -182,11 +187,19 @@ pub fn dialog_hover(
                         });
                     if r.clicked() && !by_key {
                         clicked = Some(i);
+                        // egui marks Enter or Space on focus and an AccessKit Click alike (a "fake" primary click),
+                        // so the source is read from the click itself: a primary pointer click, or a Click request
+                        // for this button.
+                        key_click = !r.clicked_by(egui::PointerButton::Primary)
+                            && !ui.input(|i| {
+                                i.has_accesskit_action_request(r.id, egui::accesskit::Action::Click)
+                            });
                     }
                 }
             },
         );
     });
+    keys.key_click = key_click;
     (keys, clicked)
 }
 

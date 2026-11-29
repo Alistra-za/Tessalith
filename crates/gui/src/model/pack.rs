@@ -130,6 +130,12 @@ impl PackModel {
         matches!(self.state, PackState::Running { .. })
     }
 
+    /// Running with its cancel set (Cancel, or Stop in the close question): it ends at its next file, or once its
+    /// publication is done. Nothing undoes that.
+    pub fn stopping(&self) -> bool {
+        self.running() && self.cancel.load(Ordering::Relaxed)
+    }
+
     /// Why Open folder is off once the job has ended, or `None` when the destination was a folder.
     pub fn open_folder_off(&self) -> Option<&'static str> {
         match self.dest {
@@ -290,18 +296,25 @@ impl AppModel {
         }
     }
 
-    /// The window's close request while Pack runs: `Dialog::PackRunning` asks first, as `ExportRunning` does.
+    /// The window's close request while Pack runs: `Dialog::PackRunning` asks first, as `ExportRunning` does. Once
+    /// Pack is stopping there is nothing to ask (Keep packing could not undo the cancel): the window waits for the
+    /// job to end, then closes.
     pub(super) fn pack_blocks_close(&mut self) -> bool {
         if !self.pack.running() {
             return false;
         }
-        self.dialog = Some(Dialog::PackRunning);
+        if self.pack.stopping() {
+            self.pack.close_after = true;
+            self.dialog = Some(Dialog::Pack);
+        } else {
+            self.dialog = Some(Dialog::PackRunning);
+        }
         true
     }
 
     /// The answer to `Dialog::PackRunning`. Stop: cancel (Pack stops at its next file unless it is already
-    /// publishing, which it then finishes) and close the window once the job has ended. Keep: withdraw an earlier
-    /// stop's close. Either way the Pack dialog shows again.
+    /// publishing, which it then finishes) and close the window once the job has ended. Keep: the window stays (the
+    /// question is never asked once Pack is stopping). Either way the Pack dialog shows again.
     pub fn resolve_pack_running(&mut self, stop: bool) {
         self.dialog = Some(Dialog::Pack);
         self.pack.close_after = stop;
