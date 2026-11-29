@@ -2537,6 +2537,7 @@ mod tests {
         // aside to move; a delete by name after the release would delete the other file.
         let _h = on_release(&p, move || {
             let Some(aside) = aside_in(&dir) else {
+                eprintln!("skipped: no aside file in the folder to swap");
                 return;
             };
             if fs::rename(&aside, dir.join("hashed.bin")).is_ok() {
