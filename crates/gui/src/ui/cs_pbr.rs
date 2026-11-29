@@ -21,6 +21,8 @@ use modscan::store::TexKey;
 use serde_json::{json, Value as Json};
 
 pub const SECTION: &str = "CS PBR records";
+/// Note NA2: beside the row of a field whose stored value has the wrong type.
+pub const WRONG_TYPE_ROW: &str = "wrong type, not exported; untick to clear it";
 /// Note BM: the PBR Landscape card's title.
 pub const CARD: &str = "PBR Landscape";
 /// Note BM: after the count of texture-set rows the card hides.
@@ -146,7 +148,7 @@ fn shared(ui: &mut egui::Ui, v: &SetView, link: Link, acts: &mut Vec<Act>) {
         .iter()
         .filter(|f| SHARED_FIELDS.contains(&f.name))
     {
-        field_row(ui, Kind::Txst, f, b.values.get(f.name), link, &mut own);
+        field_row(ui, Kind::Txst, f, b, link, &mut own);
     }
     acts.extend(own.into_iter().map(|a| match a {
         Act::Value(_, k, x) => Act::Shared(k, x),
@@ -173,7 +175,7 @@ fn mato_shared(ui: &mut egui::Ui, v: &SetView, b: &CsBlock, acts: &mut Vec<Act>)
                 }
             });
         } else {
-            field_row(ui, Kind::Mato, f, b.values.get(f.name), Link::NONE, acts);
+            field_row(ui, Kind::Mato, f, b, Link::NONE, acts);
             if ui
                 .small_button(format!("Sync {}", field_label(f.name)))
                 .on_hover_text("Use the shared value again")
@@ -252,7 +254,7 @@ fn block(
             hidden += 1;
             continue;
         }
-        field_row(ui, kind, f, b.values.get(f.name), link, acts);
+        field_row(ui, kind, f, b, link, acts);
     }
     if card && kind == Kind::Mato {
         mato_shared(ui, v, b, acts);
@@ -336,12 +338,15 @@ fn field_row(
     ui: &mut egui::Ui,
     kind: Kind,
     f: &Field,
-    cur: Option<&Json>,
+    b: &CsBlock,
     link: Link,
     acts: &mut Vec<Act>,
 ) {
+    let cur = b.values.get(f.name);
+    // Note NA2: a value of the wrong type is the user's: its row reads as set, and a click only clears it.
+    let bad = b.bad.iter().any(|k| k == f.name);
     ui.horizontal_wrapped(|ui| {
-        let mut on = cur.is_some();
+        let mut on = cur.is_some() || bad;
         if ui
             .checkbox(&mut on, field_label(f.name))
             .on_hover_text(match field_note(kind, f.name) {
@@ -353,6 +358,10 @@ fn field_row(
             acts.push(Act::Value(kind, f.name.into(), on.then(|| tick_value(f))));
         }
         let Some(cur) = cur else {
+            if bad {
+                ui.colored_label(AMBER, WRONG_TYPE_ROW);
+                return;
+            }
             let mapped = PGP_MAP
                 .iter()
                 .any(|(cs, _)| cs.split('.').next() == Some(f.name));

@@ -386,6 +386,50 @@ fn a_colour_with_a_non_number_channel_is_not_black() {
     assert!(enable_fills(&on, &own, &[]).is_empty());
 }
 
+/// NA2: a value of the wrong kind for its key is the user's, whatever it holds: an array of zeros where a number
+/// belongs is not a zero scale.
+#[test]
+fn a_wrong_kind_companion_is_not_dead() {
+    use sdc_gui::pgp::settings::{enable_fills, Settings};
+    let on = [("emissive".to_string(), Some(json!(true)))];
+    let mut own = Settings::new();
+    own.insert("emissive_scale".into(), json!([0, 0, 0]));
+    own.insert("emissive_color".into(), json!(0));
+    assert!(enable_fills(&on, &own, &[]).is_empty());
+}
+
+/// NA2: a texture-set row whose value has the wrong type reads as set (ticked), and a click on it only clears it:
+/// the tick never writes the start value over it.
+#[test]
+fn a_wrong_type_texture_set_row_reads_as_set_and_a_click_keeps_it_out_of_the_way() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = model(d.path(), &[]);
+    m.set_shader(SET, Some(engine::shader::Shader::Pbr));
+    m.add_cs_block(SET, Kind::Txst);
+    m.set_cs_value(SET, Kind::Txst, "subsurfaceOpacity", Some(json!("half")));
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let mut h = harness(m, |ui, m| {
+        let views = sdc_gui::model::sets::views(m);
+        let v = views.iter().find(|v| v.id == SET).expect("the set");
+        sdc_gui::ui::cs_pbr::section(ui, m, v);
+    });
+    h.get_by_label(sdc_gui::ui::cs_pbr::SECTION).click();
+    h.run();
+    let row = |h: &Harness<'static, AppModel>| {
+        h.get_by_role_and_label(Role::CheckBox, field_label("subsurfaceOpacity"))
+            .accesskit_node()
+            .toggled()
+    };
+    assert_eq!(
+        row(&h),
+        Some(egui::accesskit::Toggled::True),
+        "reads as set"
+    );
+    tick(&mut h, field_label("subsurfaceOpacity"));
+    let b = h.state().cs_block(SET, Kind::Txst).unwrap();
+    assert_eq!(b.values.get("subsurfaceOpacity"), None, "nothing written");
+}
+
 /// NA2: a texture-set value of the wrong type is not in the set's settings (the block reports it), yet it is the
 /// user's: choosing Subsurface fills the colour and leaves the opacity as it is.
 #[test]

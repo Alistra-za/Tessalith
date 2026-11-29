@@ -116,12 +116,18 @@ const COMPANIONS: [(&str, [&str; 2]); 3] = [
 
 /// A stored value that makes its feature do nothing: absent, null, a zero number or a colour whose three channels are
 /// zero. Any other value (an invalid one included) is the user's and stays.
-fn dead(v: Option<&Value>) -> bool {
+fn dead(v: Option<&Value>, kind: Option<&super::schema::KeyKind>) -> bool {
+    use super::schema::KeyKind;
+    // A value of the wrong kind for its key (an array where a number belongs, a number where a colour does) is the
+    // user's, whatever it holds.
+    let colour = matches!(kind, Some(KeyKind::Rgb | KeyKind::Rgba));
     match v {
         None | Some(Value::Null) => true,
-        Some(Value::Number(n)) => n.as_f64() == Some(0.0),
+        Some(Value::Number(n)) => !colour && n.as_f64() == Some(0.0),
         // Three real zero channels: a channel that is not a number makes the colour the user's, not black.
-        Some(Value::Array(a)) => a.len() >= 3 && a.iter().take(3).all(|c| c.as_f64() == Some(0.0)),
+        Some(Value::Array(a)) => {
+            colour && a.len() >= 3 && a.iter().take(3).all(|c| c.as_f64() == Some(0.0))
+        }
         Some(_) => false,
     }
 }
@@ -144,12 +150,14 @@ pub fn enable_fills(
             continue;
         }
         for key in keys {
+            // By the key's schema kind, so a number with no start value is left alone, never given a colour, and a
+            // value of the wrong kind stays.
+            let kind = super::schema::spec(key).map(|s| s.kind);
             let taken = edits.iter().chain(&out).any(|(k, _)| k == key);
-            if taken || unreadable.contains(&key) || !dead(own.get(key)) {
+            if taken || unreadable.contains(&key) || !dead(own.get(key), kind.as_ref()) {
                 continue;
             }
-            // By the key's schema kind, so a number with no start value is left alone, never given a colour.
-            let v = match super::schema::spec(key).map(|s| s.kind) {
+            let v = match kind {
                 Some(super::schema::KeyKind::Number(_)) => {
                     start_number(key).map(|x| serde_json::json!(x))
                 }
