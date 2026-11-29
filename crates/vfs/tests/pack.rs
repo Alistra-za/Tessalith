@@ -1994,6 +1994,8 @@ fn a_symlink_at_a_target_is_kept_with_what_it_points_to() {
     std::fs::copy(&t, &outside).unwrap();
     std::fs::remove_file(&t).unwrap();
     if let Err(e) = std::os::windows::fs::symlink_file(&outside, &t) {
+        // Only the missing symlink privilege (ERROR_PRIVILEGE_NOT_HELD) skips; any other failure is the fixture's.
+        assert_eq!(e.raw_os_error(), Some(1314), "making the symlink: {e}");
         eprintln!("skipped: this system refused to make a file symlink ({e})");
         return;
     }
@@ -2455,6 +2457,78 @@ fn name_case_keeps_recorded_spelling() {
     );
 }
 
+/// Each stored entry of the archive at `path`, by name: its declared decoded length and its LZ4 frame as stored (after
+/// the embedded name and the length word).
+fn stored_frames(path: &Path) -> BTreeMap<String, (u32, Vec<u8>)> {
+    let bsa = Bsa::open(path).unwrap();
+    let raw = std::fs::read(path).unwrap();
+    bsa.entries
+        .iter()
+        .map(|e| {
+            assert!(e.compressed, "{}", e.norm);
+            let rec = &raw[e.offset as usize..(e.offset + e.size) as usize];
+            let p = 1 + rec[0] as usize;
+            let orig = u32::from_le_bytes(rec[p..p + 4].try_into().unwrap());
+            (e.norm.clone(), (orig, rec[p + 4..].to_vec()))
+        })
+        .collect()
+}
+
+/// The frame descriptor's FLG byte has the block-independence bit (0x20).
+fn independent(frame: &[u8]) -> bool {
+    assert_eq!(frame[0..4], [0x04, 0x22, 0x4D, 0x18], "LZ4 frame magic");
+    frame[4] & 0x20 != 0
+}
+
+/// `n` bytes that compress far below their length: a 1000-byte noise run repeated.
+fn compressible(n: usize, seed: u64) -> Vec<u8> {
+    noise(1000, seed).into_iter().cycle().take(n).collect()
+}
+
+#[test]
+fn large_entries_use_independent_blocks() {
+    // 300 KiB is over the 256 KiB line; 100 KiB is under it and over one 64 KiB block, so its frame is linked.
+    let fx = Fx::new();
+    let big = noise(300 * 1024, 1);
+    let small = noise(100 * 1024, 2);
+    fx.add(r"textures\a\big.dds", &big);
+    fx.add(r"textures\a\small.dds", &small);
+    run(&fx.opts(DEFAULT_MAX_SIZE)).unwrap();
+    let frames = stored_frames(&fx.dest.join(T0));
+    let (orig, f) = &frames["textures/a/big.dds"];
+    assert_eq!(*orig as usize, big.len());
+    assert!(independent(f), "FLG {:#04x}", f[4]);
+    assert_eq!(f[5], 0x40, "64 KiB blocks");
+    let (_, f) = &frames["textures/a/small.dds"];
+    assert!(!independent(f), "FLG {:#04x}", f[4]);
+    assert_eq!(f[5], 0x40);
+    assert_eq!(contents(&fx.dest.join(T0)), input_files(&fx));
+}
+
+#[test]
+fn the_independent_line_is_the_decoded_length() {
+    // Exactly 256 KiB keeps the existing compressor, byte for byte; one byte more is independent, though it stores in
+    // far less than 256 KiB.
+    let fx = Fx::new();
+    let at = compressible(262_144, 3);
+    let over = compressible(262_145, 4);
+    fx.add(r"textures\a\at.dds", &at);
+    fx.add(r"textures\a\over.dds", &over);
+    run(&fx.opts(DEFAULT_MAX_SIZE)).unwrap();
+    let frames = stored_frames(&fx.dest.join(T0));
+    let (_, f) = &frames["textures/a/at.dds"];
+    let mut want = Vec::new();
+    lz4f::compress_frame(&at, &mut want).unwrap();
+    assert_eq!(f, &want, "the 262 144-byte entry is compress_frame's frame");
+    assert!(!independent(f), "FLG {:#04x}", f[4]);
+    let (orig, f) = &frames["textures/a/over.dds"];
+    assert_eq!(*orig, 262_145);
+    assert!(f.len() < 64 * 1024, "stored {} bytes", f.len());
+    assert!(independent(f), "FLG {:#04x}", f[4]);
+    assert_eq!(f[5], 0x40);
+    assert_eq!(contents(&fx.dest.join(T0)), input_files(&fx));
+}
+
 #[test]
 #[ignore = "needs SDC_RDO_RESEARCH (the RDO study's Q1 textures and ba2_q1.csv)"]
 fn q1_frames_match_ba2() {
@@ -2486,7 +2560,7 @@ fn q1_frames_match_ba2() {
     let head: Vec<&str> = lines.next().unwrap().split(',').collect();
     let col = |n: &str| head.iter().position(|h| *h == n).unwrap();
     let (ci, cs) = (col("entry"), col("stored"));
-    let mut want: BTreeMap<String, u64> = lines
+    let mut want: BTreeMap<String, usize> = lines
         .filter(|l| !l.trim().is_empty())
         .map(|l| {
             let f: Vec<&str> = l.split(',').collect();
@@ -2495,21 +2569,34 @@ fn q1_frames_match_ba2() {
         .collect();
     let total = want.len();
     assert_eq!(total, 12);
-    let bsa = Bsa::open(&fx.dest.join(T0)).unwrap();
-    let mut equal = 0;
+    let archive = fx.dest.join(T0);
+    let bsa = Bsa::open(&archive).unwrap();
+    let frames = stored_frames(&archive);
+    let inputs = input_files(&fx);
+    // ba2 writes linked frames, so only an entry Pack keeps on the existing compressor (decoded 256 KiB or less) can
+    // match ba2's stored size; a larger one is checked for its independent descriptor and an exact round trip.
+    let (mut sized, mut indep) = (0, 0);
     for e in &bsa.entries {
-        let frame = u64::from(e.size) - 4 - 1 - e.norm.len() as u64;
         // Each csv row is matched once.
         let w = want
             .remove(&e.norm)
             .unwrap_or_else(|| panic!("{} not in the csv, or seen twice", e.norm));
-        eprintln!("{}: ours {frame}, ba2 {w}", e.norm);
-        if frame == w {
-            equal += 1;
+        let (orig, f) = &frames[&e.norm];
+        if *orig as usize > 262_144 {
+            assert!(independent(f), "{}: FLG {:#04x}", e.norm, f[4]);
+            assert_eq!(f[5], 0x40, "{}", e.norm);
+            assert_eq!(bsa.read(e).unwrap(), inputs[&e.norm], "{}", e.norm);
+            indep += 1;
+        } else {
+            eprintln!("{}: ours {}, ba2 {w}", e.norm, f.len());
+            assert_eq!(f.len(), w, "{}", e.norm);
+            sized += 1;
         }
     }
-    eprintln!("equal {equal}/{total}");
+    eprintln!(
+        "{indep} independent descriptors and byte-exact round trips, {sized} size comparisons"
+    );
     assert!(want.is_empty(), "csv rows with no entry: {want:?}");
     assert_eq!(bsa.entries.len(), 12);
-    assert_eq!(equal, 12);
+    assert_eq!(indep + sized, 12);
 }
