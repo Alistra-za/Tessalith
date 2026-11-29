@@ -412,11 +412,12 @@ pub fn without_codes(text: &str) -> String {
 }
 
 /// Note HC2 (amends FB8): the codes whose engine text names the map, channel or file at fault, which their sentence
-/// cannot.
+/// cannot. ENC-BC1-WEIGHTS-IGNORED's text names the reason (Note LY2), so its Note row keeps it too.
 fn names_its_map(code: Code) -> bool {
     matches!(
         code,
-        Code::PackDefaulted
+        Code::EncBc1WeightsIgnored
+            | Code::PackDefaulted
             | Code::PackConflict
             | Code::PackUnusedInput
             | Code::ShaderExtraMap
@@ -501,6 +502,9 @@ mod tests {
             "The BC1 channel weighting has no effect: encoder.bc1_alpha is on, so it is ignored. The file is fine."
         );
         assert_eq!(note_sentence(&w("other text")), "other text");
+        // The row shows that sentence, not the code's bare one.
+        let row = "The BC1 channel weighting has no effect: the format is not BC1, so it is ignored. The file is fine.";
+        assert_eq!(shown_for(Some(Code::EncBc1WeightsIgnored), row), row);
     }
 
     /// Note HC2: "add the missing map" never said which map.

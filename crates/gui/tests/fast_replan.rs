@@ -1210,6 +1210,64 @@ fn subtype_edit_on_the_fast_path_clears_an_invalid_format() {
         .is_some());
 }
 
+/// Note LY2 (CODING_STANDARDS B3b): rock01 is BC3 under an inherited `encoder.bc1_weights = "channel"`, so the full
+/// plan gives it one ENC-BC1-WEIGHTS-IGNORED Note naming the format. A file-level `linear` removes the Note on the
+/// fast re-plan alone, and the full plan behind it and a fresh open agree.
+#[test]
+fn an_ignored_bc1_weighting_note_clears_on_the_fast_replan() {
+    use engine::codes::Code;
+    use engine::config::{Bc1Weights, Format};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |root| {
+        std::fs::write(
+            root.join("sdc.toml"),
+            "[defaults.encoder]\nbc1_weights = \"channel\"\n\n[files.\"landscape/rock01.png\"]\nformat = \"bc3\"\n",
+        )
+        .unwrap();
+    });
+    // Undecided, rock01 has a Decide row and no Note.
+    decided(&mut m, ROCK, Subtype::Diffuse);
+    let notes = |m: &AppModel| -> Vec<(Level, String)> {
+        problems(m)
+            .iter()
+            .filter(|p| {
+                p.code == Some(Code::EncBc1WeightsIgnored) && p.at == At::Texture(ROCK.into())
+            })
+            .map(|p| (p.level, p.shown().to_string()))
+            .collect()
+    };
+    let weights = |m: &AppModel| {
+        let p = &m.item(ROCK).unwrap().job.as_ref().unwrap().profile;
+        (p.format, p.encoder.bc1_weights)
+    };
+    assert_eq!(weights(&m), (Format::Bc3, Some(Bc1Weights::Channel)));
+    assert_eq!(
+        notes(&m),
+        [(
+            Level::Info,
+            "The BC1 channel weighting has no effect: the format is not BC1, so it is ignored. The file is fine."
+                .to_string()
+        )],
+        "the full plan's one Note"
+    );
+    m.set_field(ROCK, "encoder.bc1_weights", json!("linear"));
+    let (partials, full) = collect(&mut m, 1, 1);
+    assert!(
+        matches!(partials[0], WorkerMsg::Partial { result: Ok(_), .. }),
+        "the fast path ran"
+    );
+    deliver(&mut m, partials);
+    assert!(m.busy(), "the full plan is still out");
+    assert_eq!(weights(&m), (Format::Bc3, Some(Bc1Weights::Linear)));
+    assert_eq!(notes(&m), vec![], "the partial alone removed the Note");
+    finish(&mut m, full);
+    assert_eq!(notes(&m), vec![], "the full plan agrees");
+    m.save().unwrap();
+    let again = fresh(d.path(), m.root.clone().unwrap());
+    assert_eq!(weights(&again), (Format::Bc3, Some(Bc1Weights::Linear)));
+    assert_eq!(notes(&again), vec![], "a fresh open agrees");
+}
+
 /// The bulk BC7 weighting row's reach of (Linear, Perceptual) over the diffuse and the normal, checked against what
 /// the planner's write reaches.
 fn weighting_reach(m: &AppModel) -> (usize, usize) {
