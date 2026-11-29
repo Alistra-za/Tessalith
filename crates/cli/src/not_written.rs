@@ -1,6 +1,6 @@
 //! The `Not written` section (spec C7): the files a run kept because they are not Tessalith's, on stderr.
 use crate::args::OnExistingArg;
-use engine::publish::{path_key, NotWritten, NotWrittenReason};
+use engine::publish::{entry_identity, path_key, EntryId, NotWritten, NotWrittenReason};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -40,14 +40,14 @@ pub fn existing(path: &Path) -> NotWritten {
 /// unwritten and listed, never lost.
 #[derive(Default)]
 pub struct Claims {
-    /// Key → the input that wrote it and the path it wrote.
-    written: HashMap<String, (PathBuf, PathBuf)>,
+    /// Key → the input that wrote it and the identity of the file it wrote (FS-C34), when it could be read.
+    written: HashMap<String, (PathBuf, Option<EntryId>)>,
     kept: HashMap<String, (PathBuf, NotWritten)>,
 }
 
 impl Claims {
-    /// The input that wrote `dest` or an alias of it, and the path it wrote.
-    pub fn written_by(&self, dest: &Path) -> Option<&(PathBuf, PathBuf)> {
+    /// The input that wrote `dest` or an alias of it, and the identity of the file it wrote.
+    pub fn written_by(&self, dest: &Path) -> Option<&(PathBuf, Option<EntryId>)> {
         self.written.get(&path_key(dest))
     }
 
@@ -56,9 +56,13 @@ impl Claims {
         self.kept.get(&path_key(dest))
     }
 
+    /// `src` just wrote `dest`. FS-C34: the claim keeps the identity of the file there now, read without following a
+    /// link; one that cannot be read claims no file, so every later file at an alias is listed.
     pub fn wrote(&mut self, dest: &Path, src: &Path) {
-        self.written
-            .insert(path_key(dest), (src.to_path_buf(), dest.to_path_buf()));
+        // shortcut: the identity is read right after the write returns, not from the write's own handle; a file put
+        // there in between is taken for the one written (upgrade if a writer here returns its handle).
+        let id = entry_identity(dest).ok();
+        self.written.insert(path_key(dest), (src.to_path_buf(), id));
     }
 
     pub fn kept(&mut self, dest: &Path, src: &Path, nw: &NotWritten) {
@@ -68,8 +72,9 @@ impl Claims {
     }
 
     /// Whether input `src` must not write `dest` because an earlier input holds it. An alias of a refused path gets
-    /// that refusal's row (FS-C25). An alias of a written path is skipped, and a file at its own exact path that is not
-    /// the one written (a case-sensitive folder) is listed as kept.
+    /// that refusal's row (FS-C25). An alias of a written path is skipped, and a file at `dest` that is not the one
+    /// written (another name on a case-sensitive folder, a file put in its place, a link to it; FS-C34) is listed as
+    /// kept.
     pub fn skip(&self, src: &Path, dest: &Path, kept: &mut Vec<NotWritten>) -> bool {
         if let Some((first, nw)) = self.kept_by(dest) {
             err!(
@@ -94,8 +99,9 @@ impl Claims {
             dest.display(),
             first.display()
         );
-        let own = match std::fs::symlink_metadata(dest) {
-            Ok(_) => !engine::publish::same_file(dest, wrote).unwrap_or(false),
+        // FS-C34: the entry's own identity, never the file a link there points at.
+        let own = match entry_identity(dest) {
+            Ok(now) => *wrote != Some(now),
             Err(e) => e.kind() != std::io::ErrorKind::NotFound,
         };
         if own {

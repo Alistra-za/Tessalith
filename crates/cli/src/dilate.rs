@@ -853,6 +853,110 @@ mod tests {
             .starts_with(b"\x89PNG"));
     }
 
+    /// Runs `files` (made by `inputs`, in this order) into `out` without `--overwrite`, with `between` run during the
+    /// second input's encode, after the first input's output was written.
+    fn run_with_between(
+        root: &Path,
+        out: &Path,
+        files: &[(&str, &str, &str)],
+        between: impl Fn() + 'static,
+    ) -> (i32, Vec<NotWritten>) {
+        inputs(root, files);
+        let patterns = files
+            .iter()
+            .map(|(sub, n, ext)| {
+                let p = root.join(sub).join(format!("{n}.{ext}"));
+                p.to_string_lossy().into_owned()
+            })
+            .collect();
+        let calls = std::cell::Cell::new(0);
+        let _h = on_encode_start(move || {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 {
+                between();
+            }
+        });
+        collect(DilateArgs {
+            patterns,
+            recursive: false,
+            mask: None,
+            out: Some(out.to_path_buf()),
+            overwrite: false,
+        })
+        .unwrap()
+    }
+
+    /// FS-C34 (T11 r1 review): the written claim is the file written, by identity. `a/foo.png` writes `out/foo.png`;
+    /// during the next input's encode another program replaces that file with its own; `c/foo.png` goes to the same
+    /// path and is skipped for the claim, and the replacement is listed and kept. Catches a claim that trusts the path
+    /// (or whatever file the path names now): the foreign file would be skipped with no row.
+    #[test]
+    fn a_file_put_in_place_of_a_written_output_is_listed() {
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let dest = out.join("foo.png");
+        let q = dest.clone();
+        let files = [
+            ("a", "foo", "png"),
+            ("b", "bar", "png"),
+            ("c", "foo", "png"),
+        ];
+        let (code, kept) = run_with_between(d.path(), &out, &files, move || {
+            std::fs::remove_file(&q).unwrap();
+            std::fs::write(&q, b"foreign").unwrap();
+        });
+        assert_eq!(code, 1);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"foreign");
+        let rows: Vec<_> = kept.iter().map(|k| (k.path.clone(), &k.reason)).collect();
+        assert_eq!(rows, [(dest, &NotWrittenReason::Unrecorded)]);
+    }
+
+    #[cfg(windows)]
+    fn file_link(target: &Path, link: &Path) -> std::io::Result<()> {
+        std::os::windows::fs::symlink_file(target, link)
+    }
+
+    #[cfg(not(windows))]
+    fn file_link(target: &Path, link: &Path) -> std::io::Result<()> {
+        std::os::unix::fs::symlink(target, link)
+    }
+
+    /// FS-C34 (T11 r1 review): a link is not the file it points at. `a/σ.png` writes `out/σ.png`; during the next
+    /// input's encode a symbolic link `out/ς.png` to it appears (`σ` and `ς` share a claim key, FS-C28, but are two
+    /// names on a volume that does not fold them); `c/ς.png` is skipped for the claim, and the link is listed and kept.
+    /// Catches an identity check that follows links.
+    #[test]
+    fn a_link_to_a_written_output_is_listed() {
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let probe = out.join("\u{3c3}.txt");
+        std::fs::write(&probe, b"x").unwrap();
+        if out.join("\u{3c2}.txt").exists() {
+            eprintln!("skipped: the temp folder folds the two sigmas into one name");
+            return;
+        }
+        if let Err(e) = file_link(&probe, &out.join("probe link.txt")) {
+            eprintln!("skipped: symbolic links cannot be made here ({e})");
+            return;
+        }
+        let (written, link) = (out.join("\u{3c3}.png"), out.join("\u{3c2}.png"));
+        let (t, l) = (written.clone(), link.clone());
+        let files = [
+            ("a", "\u{3c3}", "png"),
+            ("b", "bar", "png"),
+            ("c", "\u{3c2}", "png"),
+        ];
+        let (code, kept) = run_with_between(d.path(), &out, &files, move || {
+            file_link(&t, &l).unwrap();
+        });
+        assert_eq!(code, 1);
+        assert!(link.is_symlink(), "the link is kept");
+        let rows: Vec<_> = kept.iter().map(|k| (k.path.clone(), &k.reason)).collect();
+        assert_eq!(rows, [(link, &NotWrittenReason::Unrecorded)]);
+    }
+
     /// Catches a key that keeps the separators as spelled: `set/a/Rock.png` and `set\a\Rock.tga` both go to
     /// `set\a\dilated\Rock.png`, so the second input would replace the foreign file the first one refused.
     #[cfg(windows)]

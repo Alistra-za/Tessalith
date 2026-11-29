@@ -785,6 +785,16 @@ fn open_entry(path: &Path) -> io::Result<File> {
     File::open(path)
 }
 
+/// FS-C34: the identity of a directory entry's own file, for a caller that must tell the file it wrote from a file put
+/// at that path since or a link to it. Two names of one file (a hard link, a case alias) are equal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EntryId(FileId);
+
+/// FS-C34: the [`EntryId`] of `path` itself, file or folder; a link there is not followed.
+pub fn entry_identity(path: &Path) -> io::Result<EntryId> {
+    entry_id(path).map(EntryId)
+}
+
 /// The identity of `path` itself, file or folder; a link there is not followed.
 #[cfg(windows)]
 fn entry_id(path: &Path) -> io::Result<FileId> {
