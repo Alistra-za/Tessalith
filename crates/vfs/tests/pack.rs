@@ -2530,6 +2530,33 @@ fn the_independent_line_is_the_decoded_length() {
 }
 
 #[test]
+fn the_independent_line_uses_the_length_read() {
+    // Found at exactly 256 KiB, grown by one byte after the walk: the entry is what was read, so it is independent.
+    let fx = Fx::new();
+    let found = compressible(262_144, 5);
+    fx.add(r"textures\a\grown.dds", &found);
+    let file = fx.input.join(r"textures\a\grown.dds");
+    let grow = move || {
+        let mut b = std::fs::read(&file).unwrap();
+        b.push(0x5A);
+        std::fs::write(&file, b).unwrap();
+    };
+    hooked(
+        &fx.opts(DEFAULT_MAX_SIZE),
+        Fault::Pause(Step::AfterWalk, Box::new(grow)),
+    )
+    .unwrap();
+    let frames = stored_frames(&fx.dest.join(T0));
+    let (orig, f) = &frames["textures/a/grown.dds"];
+    assert_eq!(*orig, 262_145);
+    assert_eq!(f[4], 0x60, "FLG {:#04x}", f[4]);
+    assert_eq!(f[5], 0x40);
+    let mut want = found;
+    want.push(0x5A);
+    assert_eq!(contents(&fx.dest.join(T0))["textures/a/grown.dds"], want);
+}
+
+#[test]
 #[ignore = "needs SDC_RDO_RESEARCH (the RDO study's Q1 textures and ba2_q1.csv)"]
 fn q1_frames_match_ba2() {
     let Ok(root) = std::env::var("SDC_RDO_RESEARCH") else {
@@ -2582,10 +2609,13 @@ fn q1_frames_match_ba2() {
             .remove(&e.norm)
             .unwrap_or_else(|| panic!("{} not in the csv, or seen twice", e.norm));
         let (orig, f) = &frames[&e.norm];
-        if *orig as usize > 262_144 {
+        let source = &inputs[&e.norm];
+        // The header's length is the source's, and the source's length picks the check.
+        assert_eq!(*orig as usize, source.len(), "{}", e.norm);
+        if source.len() > 262_144 {
             assert!(independent(f), "{}: FLG {:#04x}", e.norm, f[4]);
             assert_eq!(f[5], 0x40, "{}", e.norm);
-            assert_eq!(bsa.read(e).unwrap(), inputs[&e.norm], "{}", e.norm);
+            assert_eq!(&bsa.read(e).unwrap(), source, "{}", e.norm);
             indep += 1;
         } else {
             eprintln!("{}: ours {}, ba2 {w}", e.norm, f.len());
@@ -2598,5 +2628,6 @@ fn q1_frames_match_ba2() {
     );
     assert!(want.is_empty(), "csv rows with no entry: {want:?}");
     assert_eq!(bsa.entries.len(), 12);
-    assert_eq!(indep + sized, 12);
+    // Every Q1 texture is over 256 KiB.
+    assert_eq!((indep, sized), (12, 0));
 }
