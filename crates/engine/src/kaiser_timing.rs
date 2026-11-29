@@ -542,7 +542,6 @@ mod breakdown {
     use std::fmt::Write as _;
     use std::hint::black_box;
     use std::path::Path;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
     const FOUR: [Part; 4] = [Part::TapsX, Part::TapsY, Part::Horizontal, Part::Vertical];
@@ -629,6 +628,7 @@ mod breakdown {
     fn chains(
         work: &Work,
         configs: &[(&'static str, Profile)],
+        capture_mip1: bool,
         row: &mut impl FnMut(Option<usize>, &'static str, Duration),
     ) {
         for (name, p) in configs {
@@ -636,7 +636,7 @@ mod breakdown {
                 let t = Instant::now();
                 let c = build_chain_for_output(work, p, None, p.subtype);
                 let d = t.elapsed();
-                if *name == CHAINS[1] && CAPTURE_MIP1.load(Ordering::Relaxed) {
+                if *name == CHAINS[1] && capture_mip1 {
                     *MIP1_OF_KAISER_CHAIN.lock().unwrap() = c.get(1).cloned();
                 }
                 black_box(c);
@@ -646,9 +646,7 @@ mod breakdown {
         }
     }
 
-    /// Set by the entry-point test only (`run_with`'s `capture_mip1`): the harness keeps no chain beyond its sample.
-    static CAPTURE_MIP1: AtomicBool = AtomicBool::new(false);
-    /// Mip 1 of the last `chain_kaiser` chain `chains` timed while `CAPTURE_MIP1` was set: what the entry-point test
+    /// Mip 1 of the last `chain_kaiser` chain `chains` timed when `capture_mip1` was asked for (the entry-point test only; the harness keeps no chain beyond its sample): what the entry-point test
     /// reads to see which filter the timed chain really used.
     static MIP1_OF_KAISER_CHAIN: std::sync::Mutex<Option<Rgba32F>> = std::sync::Mutex::new(None);
 
@@ -727,6 +725,7 @@ mod breakdown {
         configs: &[(&'static str, Profile)],
         only_kaiser: bool,
         kaiser: bool,
+        capture_mip1: bool,
         row: &mut impl FnMut(Option<usize>, &'static str, Duration),
     ) {
         if !only_kaiser {
@@ -737,7 +736,7 @@ mod breakdown {
                 fallback(work, pk, row);
             }
         }
-        chains(work, configs, row);
+        chains(work, configs, capture_mip1, row);
     }
 
     /// Measures (a) to (f) of one texture whose effective filter is Kaiser (`pk`): the four recorded parts of each
@@ -883,7 +882,6 @@ mod breakdown {
         sets: &str,
         capture_mip1: bool,
     ) {
-        CAPTURE_MIP1.store(capture_mip1, Ordering::Relaxed);
         use std::io::Write;
         let mut file = create_new(out);
         let scratch = tempfile::tempdir().unwrap();
@@ -929,7 +927,15 @@ mod breakdown {
                     let mut row = |level: Option<usize>, part: &'static str, d: Duration| {
                         got.push((level, part, d))
                     };
-                    measure(&work, &pk, &configs, only_kaiser, kaiser, &mut row);
+                    measure(
+                        &work,
+                        &pk,
+                        &configs,
+                        only_kaiser,
+                        kaiser,
+                        capture_mip1,
+                        &mut row,
+                    );
                     got
                 });
                 threads[i] = t;
@@ -1057,7 +1063,7 @@ mod breakdown {
             let mut sink = |level: Option<usize>, part: &'static str, _: Duration| {
                 got.push((level, part));
             };
-            measure(&work, &pk, &[], false, false, &mut sink);
+            measure(&work, &pk, &[], false, false, false, &mut sink);
             let want: Vec<_> = (1..5).map(|l| (Some(l), "box_step")).collect();
             assert_eq!(got, want);
         }
@@ -1168,7 +1174,7 @@ mod breakdown {
             let mut sink = |level: Option<usize>, part: &'static str, _: Duration| {
                 got.push((level, part));
             };
-            measure(&work, &pk, &configs, false, kaiser, &mut sink);
+            measure(&work, &pk, &configs, false, kaiser, false, &mut sink);
             // Production runs the box step for each lower mip of a tent job too: one row per level, then the chains.
             let want: Vec<_> = (1..5)
                 .map(|l| (Some(l), "box_step"))
@@ -1212,7 +1218,7 @@ mod breakdown {
                 let mut sink = |level: Option<usize>, part: &'static str, d: Duration| {
                     got.push((level, part, d))
                 };
-                measure(&work, &pk, &[], false, false, &mut sink);
+                measure(&work, &pk, &[], false, false, false, &mut sink);
                 let levels: Vec<_> = got.iter().map(|g| (g.0, g.1)).collect();
                 let want: Vec<_> = (1..5).map(|l| (Some(l), "box_step")).collect();
                 assert_eq!(levels, want, "{texture}");
