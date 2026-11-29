@@ -1986,6 +1986,25 @@ pub fn check_profile(p: &Profile, f: &FileFacts, alpha_explicit: bool) -> Vec<Wa
             );
         }
     }
+    // Note LY2: channel weights reach plain BC1 only, and perceptual wins over them; `p` is the resolved profile, so a
+    // preset's perceptual counts. The first reason is named. `linear` is the plain encode, so it is never "ignored".
+    if p.encoder.bc1_weights == Some(Bc1Weights::Channel) {
+        let why = if p.format != Format::Bc1 {
+            Some("the format is not BC1")
+        } else if p.encoder.bc1_alpha {
+            Some("encoder.bc1_alpha is on")
+        } else if p.encoder.perceptual {
+            Some("encoder.perceptual is on")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            add(
+                EncBc1WeightsIgnored,
+                format!("`encoder.bc1_weights = channel` has no effect: {why}"),
+            );
+        }
+    }
     // Owner 2026-10-11 (DECISIONS P25): an alpha the user explicitly removed is their decision, not a loss; a
     // PBR normal's alpha is vanilla specular that PBR does not use, so dropping it is silent. Any other
     // discarded varying alpha (an inferred remove, or a format that cannot store it) still blocks.

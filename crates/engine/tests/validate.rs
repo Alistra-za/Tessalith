@@ -836,6 +836,63 @@ fn perceptual_mips_are_scored_on_luma() {
     assert!(w.message.contains("luma"), "{}", w.message);
 }
 
+/// Note LY3: a channel-weighted BC1 is scored by RGB PSNR, as any BC1 without perceptual. The equal-luma file of
+/// `perceptual_mips_are_scored_on_luma` warns with the RGB score, not the luma one; and a packed map encoded with
+/// the weights raises no Error-severity code.
+#[test]
+fn channel_weighted_bc1_is_scored_on_rgb() {
+    let mut p = profile(Subtype::Diffuse);
+    p.format = Format::Bc1;
+    p.alpha.policy = AlphaPolicy::Remove;
+    p.encoder.perceptual = false;
+    p.encoder.bc1_weights = Some(Bc1Weights::Channel);
+    let input = [EncoderInput::Ldr(vec![[200, 90, 30, 255]; 64])];
+    let (b, _) = dds(&p, &[flat(8, [60, 110, 235, 255])]);
+    let r = run(&b, &p, Some(&input), None, None);
+    let w = r
+        .warnings
+        .iter()
+        .find(|w| w.code == Code::ValMipError)
+        .expect("the RGB score warns");
+    assert!(!w.message.contains("luma"), "{}", w.message);
+    let rgb = r.summary.min_mip_psnr_db.unwrap();
+    assert!(rgb < 10.0, "{rgb}");
+    let mut luma = p.clone();
+    luma.encoder.perceptual = true;
+    let (bl, _) = dds(&luma, &[flat(8, [60, 110, 235, 255])]);
+    assert!(
+        run(&bl, &luma, Some(&input), None, None)
+            .summary
+            .min_mip_psnr_db
+            .unwrap()
+            > 40.0
+    );
+
+    let mut rmaos = profile(Subtype::Rmaos);
+    rmaos.format = Format::Bc1;
+    rmaos.encoder.bc1_weights = Some(Bc1Weights::Channel);
+    let packed: Vec<[u8; 4]> = (0..64u32 * 64)
+        .map(|i| {
+            let (x, y) = (i % 64, i / 64);
+            let g = if (x / 8 + y / 8) % 2 == 0 { 40 } else { 210 };
+            [
+                (x * 3 + (y * 7) % 16) as u8,
+                g,
+                (y * 3 + (x * 5) % 16) as u8,
+                255,
+            ]
+        })
+        .collect();
+    let (b, inputs) = dds(&rmaos, &[(64, 64, packed)]);
+    let r = run(&b, &rmaos, Some(&inputs), None, Some(1));
+    assert!(
+        r.warnings.iter().all(|w| w.severity != Severity::Error),
+        "{:?}",
+        r.warnings
+    );
+    assert!(r.summary.min_mip_psnr_db.unwrap() > 30.0);
+}
+
 /// M6 Track D (Note T5): `validation.mips = smallest` checks PSNR on the last level only; coverage on every level (audit 13, DECISIONS Note Y6).
 #[test]
 fn smallest_mip_validation_checks_psnr_on_the_last_level_and_coverage_on_all() {

@@ -174,6 +174,8 @@ fn encode_band(b: &[[u8; 4]], o: &mut [u8], p: &Profile) {
             let bs = f.block_bytes().expect("block format");
             let max = e.bc45_search_radius == SearchRadius::Max;
             let bc1s = bc1_search(e.bc1_search);
+            // Note LY2: channel weights reach plain BC1 only (the `bc1_alpha` arm comes first), and perceptual wins.
+            let channel = e.bc1_weights == Some(Bc1Weights::Channel) && !e.perceptual;
             // A closure: `alpha_cut` asserts a cut of 1 or more, which only BC3 needs.
             let cut = || bc3_cut(alpha_cut(&p.alpha));
             for (blk, src) in o.chunks_mut(bs).zip(b.chunks(BLOCK_TEXELS)) {
@@ -197,6 +199,9 @@ fn encode_band(b: &[[u8; 4]], o: &mut [u8], p: &Profile) {
                             e.perceptual,
                             bc1s,
                         ))
+                    }
+                    Format::Bc1 if channel => {
+                        blk.copy_from_slice(&bcenc::bc1_encode_block_channel_with(src, bc1s))
                     }
                     // FM42: `perceptual` weights the BC1 colour error by Rec.709 luma (BC3's colour block too).
                     Format::Bc1 => blk.copy_from_slice(&bcenc::bc1_encode_block_with(

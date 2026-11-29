@@ -3548,3 +3548,78 @@ fn bc1_refuses_a_complex_material_with_empty_alpha_and_says_why() {
         "BC1 cannot keep a complex material's alpha 0; an opaque `_m` is read as an env mask. Use BC7/BC3, or the envmask type."
     );
 }
+
+/// Note LY2: `encoder.bc1_weights = channel` gives one ENC-BC1-WEIGHTS-IGNORED where it has no effect, naming the
+/// first reason in the order format, `bc1_alpha`, perceptual, read on the resolved profile (a preset's perceptual
+/// counts). Plain BC1 is silent, and so are unset and `linear` everywhere.
+#[test]
+fn enc_bc1_weights_ignored_names_the_first_reason() {
+    let ignored = |j: &ResolvedJob| -> Vec<String> {
+        j.warnings
+            .iter()
+            .filter(|w| w.code == Code::EncBc1WeightsIgnored)
+            .map(|w| w.message.clone())
+            .collect()
+    };
+    let says = |why: &str| {
+        vec![format!(
+            "`encoder.bc1_weights = channel` has no effect: {why}"
+        )]
+    };
+    let diffuse = |target: Target, sets: &[&str]| {
+        let mut all = vec!["subtype=diffuse", "alpha.policy=remove"];
+        all.extend_from_slice(sets);
+        run(target, "textures/a/x.png", None, &[], opaque(), &all, &[])
+    };
+    let channel = "encoder.bc1_weights=channel";
+    let (alpha, perceptual) = ("encoder.bc1_alpha=true", "encoder.perceptual=true");
+    for (sets, why) in [
+        (
+            vec!["format=bc3", alpha, perceptual],
+            "the format is not BC1",
+        ),
+        (vec!["format=bc7"], "the format is not BC1"),
+        (
+            vec!["format=bc1", alpha, perceptual],
+            "encoder.bc1_alpha is on",
+        ),
+        (vec!["format=bc1", perceptual], "encoder.perceptual is on"),
+    ] {
+        let mut sets = sets;
+        sets.push(channel);
+        assert_eq!(ignored(&diffuse(Target::Cs, &sets)), says(why), "{sets:?}");
+    }
+    // The vanilla preset makes a diffuse perceptual (FM43); nothing here sets it.
+    let j = diffuse(Target::Vanilla, &["format=bc1", channel]);
+    assert!(j.profile.encoder.perceptual, "{:?}", j.profile.encoder);
+    assert_eq!(ignored(&j), says("encoder.perceptual is on"));
+    // Plain BC1: the setting applies.
+    let rmaos = |sets: &[&str]| {
+        let mut all = vec!["subtype=rmaos", "format=bc1", "alpha.policy=data"];
+        all.extend_from_slice(sets);
+        run(
+            Target::Cs,
+            "textures/a/x_rmaos.png",
+            Some("rmaos"),
+            &["rmaos"],
+            opaque(),
+            &all,
+            &[],
+        )
+    };
+    let j = rmaos(&[channel]);
+    assert_eq!(j.status, JobStatus::Ready, "{:?}", j.warnings);
+    assert!(ignored(&j).is_empty(), "{:?}", j.warnings);
+    for unset_or_linear in [None, Some("encoder.bc1_weights=linear")] {
+        for sets in [
+            vec!["format=bc3", alpha, perceptual],
+            vec!["format=bc1", alpha, perceptual],
+            vec!["format=bc1", perceptual],
+        ] {
+            let mut sets = sets;
+            sets.extend(unset_or_linear);
+            assert!(ignored(&diffuse(Target::Cs, &sets)).is_empty(), "{sets:?}");
+        }
+        assert!(ignored(&rmaos(Vec::from_iter(unset_or_linear).as_slice())).is_empty());
+    }
+}

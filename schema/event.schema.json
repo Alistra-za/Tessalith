@@ -178,6 +178,13 @@
       ],
       "type": "string"
     },
+    "Bc1Weights": {
+      "enum": [
+        "linear",
+        "channel"
+      ],
+      "type": "string"
+    },
     "Bc7FlatTolerance": {
       "enum": [
         "default",
@@ -426,6 +433,7 @@
         "VAL-HEADER",
         "VAL-MIP-ERROR",
         "ENC-WEIGHTS-IGNORED",
+        "ENC-BC1-WEIGHTS-IGNORED",
         "IN-DUPLICATE",
         "IN-DDS-SKIPPED",
         "IN-PACKING-INPUT",
@@ -861,6 +869,17 @@
         "bc1_search": {
           "$ref": "#/$defs/Bc1Search",
           "description": "BC1 search depth: `default` is rgbcx level 18, `fast` the fast level. It reaches BC1, BC3's colour half and the\nfully opaque blocks of one-bit-alpha BC1; every other format ignores it. Not serialised at `default`, so existing\nprofile hashes hold (Note HY17)."
+        },
+        "bc1_weights": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bc1Weights"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Plain BC1 only (Note LY2, LY3): `channel` weights each block's colour error by its own channel ranges, for\npacked maps. BC1 with 1-bit alpha, BC3's colour half and other formats ignore it, and `perceptual` wins over it.\nNot serialised when unset, so existing profile hashes hold."
         },
         "bc45_search_radius": {
           "$ref": "#/$defs/SearchRadius"

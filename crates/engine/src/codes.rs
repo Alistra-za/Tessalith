@@ -16,6 +16,7 @@
 //! and PBR-GRASS-DETECT (a PBR grass albedo CS would read as complex grass) (PBR grass design 2026-10-14 §4.4).
 //! and the four `CHK-*` codes of the GUI's artist checks, and CHK-LOW-DETAIL of check 3 at convert time (v2 artist checks, DECISIONS Note CL).
 //! and ENC-WEIGHTS-IGNORED (an `encoder.bc7_weights` that perceptual or the format overrides, DECISIONS Note CP).
+//! and ENC-BC1-WEIGHTS-IGNORED (an `encoder.bc1_weights = channel` on a profile that is not plain BC1, DECISIONS Note LY).
 //! and the two `GEN-*` codes of generated maps: GEN-REPLACED and GEN-AO (`_generated` files, DECISIONS Notes CO and GV).
 //! and CUBE-FACES / CUBE-NO-MIPS of cubemaps (cubemap support v1, DECISIONS Note DS).
 //! and ALPHA-BC1-ONE-BIT (BC1 1-bit alpha on a source with soft alpha, DECISIONS Note FM)
@@ -120,6 +121,8 @@ codes! {
     ValHeader = "VAL-HEADER" => Error,
     ValMipError = "VAL-MIP-ERROR" => Warning,
     EncWeightsIgnored = "ENC-WEIGHTS-IGNORED" => Warning,
+    // Note LY2: `encoder.bc1_weights = channel` where it does not apply (not plain BC1, or perceptual on).
+    EncBc1WeightsIgnored = "ENC-BC1-WEIGHTS-IGNORED" => Warning,
     InDuplicate = "IN-DUPLICATE" => Blocking,
     InDdsSkipped = "IN-DDS-SKIPPED" => Info,
     InPackingInput = "IN-PACKING-INPUT" => Warning,
@@ -261,7 +264,12 @@ mod tests {
 
     #[test]
     fn codes_count() {
-        assert_eq!(Code::ALL.len(), 95);
+        assert_eq!(Code::ALL.len(), 96);
+        assert_eq!(Code::EncBc1WeightsIgnored.severity(), Severity::Warning);
+        assert_eq!(
+            Code::parse("ENC-BC1-WEIGHTS-IGNORED"),
+            Some(Code::EncBc1WeightsIgnored)
+        );
         assert_eq!(Code::OutKeptOlderEncode.severity(), Severity::Info);
         assert_eq!(Code::OutKeptLowerTarget.severity(), Severity::Info);
         assert_eq!(
