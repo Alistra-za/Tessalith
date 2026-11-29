@@ -247,7 +247,7 @@ pub fn resize_work(work: &mut Work, p: &Profile) {
         // Only the polyphase pass overshoots (M8): a box resize and linear interpolation stay in range, so a float
         // LDR source keeps any value > 1 until Quantise, as without resize.
         if down && filt != MipFilter::Box {
-            mips::clamp_rgb(px, work.domain);
+            mips::clamp_rgb_filtered(px, work.domain, filt);
         }
     }
 }
@@ -664,6 +664,36 @@ mod tests {
         }
     }
 
+    /// Pin (passes at RED; the mutation `KAISER_SAMPLES` 32 -> 16 makes it fail): a Kaiser resize of a 48x24 noise
+    /// source to 32x16 (no enlarge step, so the source is the resampled image) has RGB equal to the self-contained
+    /// frozen Kaiser resample after the domain clamp, bit for bit. Catches a resize that changes any Kaiser bit.
+    #[test]
+    fn kaiser_resizes_keep_their_bits() {
+        use crate::filter::tests::{frozen_kaiser_resample, FrozenEdge};
+        let img = rnd_image(48, 24, 11);
+        let mut p = profile(Subtype::Diffuse);
+        p.alpha.policy = AlphaPolicy::Remove;
+        (p.mips.filter, p.mips.edge) = (MipFilter::Kaiser, MipEdge::Wrap);
+        assert_eq!(target_dims((48, 24), &p), (32, 16));
+        let mut w = work(img.clone(), Domain::LinearLight, false);
+        resize_work(&mut w, &p);
+        let want = frozen_kaiser_resample(
+            &img,
+            (32, 16),
+            p.mips.kaiser_width,
+            FrozenEdge::Wrap,
+            FrozenEdge::Wrap,
+        );
+        assert_eq!(p.mips.kaiser_width, 3, "the default width");
+        assert_eq!((w.img.width, w.img.height), (32, 16));
+        assert_eq!(w.img.px.len(), want.px.len());
+        for (got, mut d) in w.img.px.iter().zip(want.px) {
+            mips::clamp_rgb(&mut d, Domain::LinearLight);
+            let same = (0..3).all(|c| got[c].to_bits() == d[c].to_bits());
+            assert!(same, "{got:?} vs {d:?}");
+        }
+    }
+
     fn kaiser_key(key: bool) -> Profile {
         let mut p = profile(Subtype::Diffuse);
         p.alpha.policy = AlphaPolicy::Remove;
@@ -778,6 +808,69 @@ mod tests {
         for px in &w.img.px {
             assert_eq!(&px[..3], &[1.0, 1.0, 1.0], "{px:?}");
         }
+    }
+
+    /// KF-C18: an Hdr-domain Kaiser down resize of an in-range 0/1 step ends in [0, 1] although the raw resample rings
+    /// above 1; the output is the raw resample clamped, so the clamp runs after resampling. Catches the
+    /// output clamp missing from the resize (the ringing stays) and a clamp applied to the source only (the source is
+    /// already in range, so nothing would change and the ringing would stay).
+    #[test]
+    fn an_hdr_kaiser_resize_of_an_in_range_step_is_clamped_after_resampling() {
+        let mut p = profile(Subtype::Glow);
+        p.format = Format::Bc6hUf16;
+        p.color.tag = ColorTag::NotApplicable;
+        p.alpha.policy = AlphaPolicy::Remove;
+        p.resize = ResizeMode::Half;
+        p.resize_floor = 4;
+        p.mips.filter = MipFilter::Kaiser;
+        let mut img = Rgba32F::new(12, 12, [0.0, 0.0, 0.0, 1.0]);
+        for (i, px) in img.px.iter_mut().enumerate() {
+            if i % 12 >= 5 {
+                px[..3].copy_from_slice(&[1.0; 3]);
+            }
+        }
+        let mut w = work(img.clone(), Domain::Hdr, false);
+        assert_eq!(mips::effective_filter(&w, &p), MipFilter::Kaiser);
+        resize_work(&mut w, &p);
+        assert_eq!((w.img.width, w.img.height), (4, 4));
+        let raw = crate::filter::resample_rgb(&img, (4, 4), MipFilter::Kaiser, p.mips.edge);
+        assert!(
+            raw.px.iter().any(|q| q[..3].iter().any(|&v| v > 1.0)),
+            "the fixture must ring above 1: {:?}",
+            raw.px
+        );
+        for (got, raw) in w.img.px.iter().zip(&raw.px) {
+            for c in 0..3 {
+                assert_eq!(got[c], raw[c].clamp(0.0, 1.0), "{got:?} vs raw {raw:?}");
+            }
+        }
+    }
+
+    /// KF-C18: an Hdr-domain Kaiser down resize clamps to [0, 1] like sRGB; a tent one on the same image keeps the 4.
+    /// Catches the clamp applied to tent as well (and, with the 0/1 test above, one missing from Kaiser).
+    #[test]
+    fn an_hdr_kaiser_resize_clamps_at_1_and_tent_does_not() {
+        let mut p = profile(Subtype::Glow);
+        p.format = Format::Bc6hUf16;
+        p.color.tag = ColorTag::NotApplicable;
+        p.alpha.policy = AlphaPolicy::Remove;
+        p.resize = ResizeMode::Half;
+        p.resize_floor = 4;
+        let run = |f: MipFilter| {
+            let mut p = p.clone();
+            p.mips.filter = f;
+            let mut w = work(
+                Rgba32F::new(12, 12, [4.0, 4.0, 4.0, 1.0]),
+                Domain::Hdr,
+                false,
+            );
+            assert_eq!(mips::effective_filter(&w, &p), f);
+            resize_work(&mut w, &p);
+            assert_eq!((w.img.width, w.img.height), (4, 4));
+            w.img.px[0]
+        };
+        assert_eq!(&run(MipFilter::Kaiser)[..3], &[1.0, 1.0, 1.0]);
+        assert!(run(MipFilter::Tent)[0] > 3.9);
     }
 
     /// M8: the box resize is area-exact and does not clamp, so a float LDR value above 1 survives until Quantise.

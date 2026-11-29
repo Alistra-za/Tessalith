@@ -6,6 +6,7 @@
 //! view and offset. Nothing here runs outside a test.
 use crate::config::*;
 use crate::dds::DdsFile;
+use crate::decode::{decode_level, Decoded};
 use crate::image::Rgba32F;
 use crate::manifest::{dispatched_isa, output_key, Manifest};
 use crate::mip_metrics::{
@@ -13,11 +14,11 @@ use crate::mip_metrics::{
     overshoot_share, psnr_db, reference_mask, srgb_codes, srgb_to_linear, tile_error, Bounds,
 };
 use crate::mip_quality::{
-    decode_codes, plan, prepare_job, score_record_with, JobScore, ScoreResult,
+    decode_codes, hdr_in_range, plan, prepare_job, score_record_with, JobScore, ScoreResult,
 };
 use crate::mip_render::{
-    decoded_chain, ffd, frame_codes, render_candidate, render_reference, Cutout, Frame,
-    PixelFilter, OFFSETS, VIEWS,
+    decoded_chain, decoded_chain_linear, ffd, frame_codes, render_candidate, render_reference,
+    Cutout, Frame, PixelFilter, OFFSETS, VIEWS,
 };
 use crate::mips::{auto_axis, resolve_edges, seam_ratio};
 use crate::ops::Domain;
@@ -70,7 +71,7 @@ pub(crate) fn same_mip0(a: &Rgba32F, b: &Rgba32F) -> bool {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Class {
-    // Unweighted colour in linear light: metrics A, C and B.
+    // Unweighted colour in linear light, or an in-range HDR job (`hdr_in_range`): metrics A, C and B.
     Colour,
     // Coverage preservation: the alpha metrics and B with the cutout composite.
     Cutout,
@@ -81,7 +82,7 @@ enum Class {
 fn classify(prep: &Prepared) -> Class {
     if prep.base_coverage.is_some() {
         Class::Cutout
-    } else if prep.domain == Domain::LinearLight && !prep.weighted {
+    } else if (prep.domain == Domain::LinearLight && !prep.weighted) || hdr_in_range(prep) {
         Class::Colour
     } else {
         Class::BaseOnly
@@ -158,6 +159,60 @@ fn escape(name: &str) -> String {
 
 fn rgb_of(px: &[[u8; 4]]) -> Vec<[u8; 3]> {
     px.iter().map(|p| [p[0], p[1], p[2]]).collect()
+}
+
+// One decoded level of an in-range HDR job (Task 6 of the faster-Kaiser plan) in the three forms the metrics read.
+struct HdrLevel {
+    // The decoded linear floats, for metric C's halo (BC6H keeps overshoot above 1).
+    raw: Vec<[f64; 3]>,
+    // Clamped to [0, 1], alpha 1, for metric B's renderer.
+    clamped: Vec<[f64; 4]>,
+    // sRGB codes of the clamped floats, alpha 255, for metric A and its PNG.
+    codes: Vec<[u8; 4]>,
+    // Values (one per channel and texel) the clamp changed (K5).
+    clamped_count: u64,
+}
+
+// Metric C's halo of one decoded level against its footprint bounds. An HDR level reads its raw floats (BC6H keeps
+// overshoot above 1, which a clamped read would hide); any other reads the linear values of its sRGB codes.
+fn level_halo(
+    hdr: Option<&HdrLevel>,
+    codes: &[[u8; 4]],
+    bounds: &Bounds,
+    w: u32,
+    h: u32,
+) -> (f64, usize) {
+    let decoded_linear: Vec<[f64; 3]>;
+    let linear: &[[f64; 3]] = match hdr {
+        Some(l) => &l.raw,
+        None => {
+            decoded_linear = codes
+                .iter()
+                .map(|q| [0, 1, 2].map(|c| srgb_to_linear(f64::from(q[c]) / 255.0)))
+                .collect();
+            &decoded_linear
+        }
+    };
+    halo(linear, bounds, w, h, EDGE_RANGE, HALO_REACH)
+}
+
+fn hdr_level(px: &[[f32; 3]]) -> HdrLevel {
+    let mut l = HdrLevel {
+        raw: Vec::with_capacity(px.len()),
+        clamped: Vec::with_capacity(px.len()),
+        codes: Vec::with_capacity(px.len()),
+        clamped_count: 0,
+    };
+    for p in px {
+        let raw = p.map(f64::from);
+        let c = raw.map(|v| v.clamp(0.0, 1.0));
+        l.clamped_count += raw.iter().zip(&c).filter(|(r, c)| r != c).count() as u64;
+        let code = |v: f64| (crate::mip_quality::linear_to_srgb_f64(v) * 255.0).round() as u8;
+        l.raw.push(raw);
+        l.clamped.push([c[0], c[1], c[2], 1.0]);
+        l.codes.push([code(c[0]), code(c[1]), code(c[2]), 255]);
+    }
+    l
 }
 
 fn level_count(prep: &Prepared) -> usize {
@@ -245,7 +300,10 @@ fn build_refs(prep: &Prepared, p: &Profile, ref_dir: &Path) -> ScoreResult<Refs>
     Ok(refs)
 }
 
-// One configuration's metrics (the `levels` and `views` arrays) from its decoded DDS against the references.
+// One configuration's metrics from its decoded DDS against the references: the `levels` and `views` arrays, and for
+// an HDR DDS the clamped count of every decoded mip (`hdr_clamped`, K5).
+type Metrics = (Value, Value, Option<Value>);
+
 fn candidate_metrics(
     job: &ResolvedJob,
     prep: &Prepared,
@@ -254,18 +312,42 @@ fn candidate_metrics(
     config: &str,
     dir: &Path,
     pairs: &mut Vec<Ssim2Pair>,
-) -> ScoreResult<(Value, Value)> {
+) -> ScoreResult<Metrics> {
     // A chain of one level (mips.levels = none) has no filter output to score, and metric B would render every
     // candidate from mip 0, a tie for any filter.
-    if refs.class == Class::BaseOnly || prep.dims.len() < 2 {
-        return Ok((json!([]), json!([])));
+    if refs.class == Class::BaseOnly {
+        return Ok((json!([]), json!([]), None));
     }
     let p = &job.profile;
-    let decoded = dds
-        .levels
-        .iter()
-        .map(|(w, h, range)| decode_codes(dds.format, *w, *h, &dds.data[range.clone()]))
-        .collect::<ScoreResult<Vec<_>>>()?;
+    // An in-range HDR job (the only HDR job classed as colour) decodes to floats: metrics A and B read them clamped to
+    // [0, 1] (as sRGB codes and as linear values), metric C's halo reads them raw.
+    let mut hdr = vec![];
+    if p.format.is_hdr() {
+        for (w, h, range) in &dds.levels {
+            let Decoded::Hdr(px) = decode_level(dds.format, *w, *h, &dds.data[range.clone()])
+                .map_err(|e| ("decode failed", e.to_string()))?
+            else {
+                return Err(("decode failed", "an HDR DDS decoded to codes".into()));
+            };
+            hdr.push(hdr_level(&px));
+        }
+    }
+    // The clamp count covers every decoded mip, mip 0 of a one-level chain included.
+    let clamped_counts =
+        (!hdr.is_empty()).then(|| json!(hdr.iter().map(|l| l.clamped_count).collect::<Vec<_>>()));
+    if prep.dims.len() < 2 {
+        return Ok((json!([]), json!([]), clamped_counts));
+    }
+    let decoded = if p.format.is_hdr() {
+        hdr.iter_mut()
+            .map(|l| std::mem::take(&mut l.codes))
+            .collect()
+    } else {
+        dds.levels
+            .iter()
+            .map(|(w, h, range)| decode_codes(dds.format, *w, *h, &dds.data[range.clone()]))
+            .collect::<ScoreResult<Vec<_>>>()?
+    };
     let base = &prep.chain[0];
     // The candidate's own edges, as its chain resolved them from the same mip 0 (Note LX5).
     let (ex, ey) = resolve_edges(base, p);
@@ -299,11 +381,7 @@ fn candidate_metrics(
                     format!("/configs/{name}/levels/{at}/a/ssim2"),
                 );
             }
-            let linear: Vec<[f64; 3]> = level
-                .iter()
-                .map(|q| [0, 1, 2].map(|c| srgb_to_linear(f64::from(q[c]) / 255.0)))
-                .collect();
-            let (halo, texels) = halo(&linear, &refs.bounds[i - 1], w, h, EDGE_RANGE, HALO_REACH);
+            let (halo, texels) = level_halo(hdr.get(i), level, &refs.bounds[i - 1], w, h);
             let filt = effective_filter(prep, p);
             let overshoot = overshoot_share(base, (w, h), filt, p.mips.kaiser_width, ex, ey);
             row["c"] = json!({"overshoot_share": overshoot,
@@ -334,7 +412,15 @@ fn candidate_metrics(
         .format
         .as_format()
         .map_or(p.srgb_tag(), |(_, srgb)| srgb);
-    let chain = decoded_chain(&decoded, &prep.dims, srgb);
+    let chain = if hdr.is_empty() {
+        decoded_chain(&decoded, &prep.dims, srgb)
+    } else {
+        let clamped: Vec<Vec<[f64; 4]>> = hdr
+            .iter_mut()
+            .map(|l| std::mem::take(&mut l.clamped))
+            .collect();
+        decoded_chain_linear(&clamped, &prep.dims)
+    };
     let mut views = vec![];
     for (k, view) in VIEWS.iter().enumerate() {
         let vr = &refs.views[k];
@@ -363,7 +449,7 @@ fn candidate_metrics(
             "shimmer_excess": ffd(&frames) - vr.shimmer}),
         );
     }
-    Ok((Value::Array(levels), Value::Array(views)))
+    Ok((Value::Array(levels), Value::Array(views), clamped_counts))
 }
 
 // A job's `edges` row: what `mips.edge = auto` picks per axis on `mip0` under `p`'s sub-type, whatever `p` sets, and
@@ -455,7 +541,7 @@ pub(crate) fn score_texture(
     let mut refs: Option<Refs> = None;
     let mut dropped = false;
     let mut pairs = vec![];
-    let mut scored: Vec<(JobScore, Option<(Value, Value)>)> = vec![];
+    let mut scored: Vec<(JobScore, Option<Metrics>)> = vec![];
     for (idx, (name, entry)) in configs.iter().enumerate() {
         let Some((job, Some(record))) = entry else {
             // The job's subtype stays in the row when only the record is missing.
@@ -542,12 +628,13 @@ pub(crate) fn score_texture(
     }
     let mut by_config = serde_json::Map::new();
     for ((name, _), (score, metrics)) in configs.iter().zip(scored) {
-        let (levels, views) =
+        let (levels, views, clamped) =
             metrics.expect("metrics ran for every configuration of a kept texture");
-        by_config.insert(
-            (*name).to_owned(),
-            json!({"base": score.row, "isa_skipped": score.isa_skipped, "levels": levels, "views": views}),
-        );
+        let mut cfg = json!({"base": score.row, "isa_skipped": score.isa_skipped, "levels": levels, "views": views});
+        if let Some(c) = clamped {
+            cfg["hdr_clamped"] = c;
+        }
+        by_config.insert((*name).to_owned(), cfg);
     }
     TextureOutcome {
         entry: Entry::Kept(json!({"output": key, "subtype": subtype, "class": class,
@@ -1739,4 +1826,178 @@ fn cutout_iou_matches_a_hand_computed_value() {
     }
     // The fixture must tell a constant 1 from the real value.
     assert!(values.iter().any(|v| *v < 1.0), "{values:?}");
+}
+
+// A 64x64 16-bit `glow` within [0, 1] (a hard step at the middle column) converted as BC6H with box and with tent.
+fn convert_in_range_bc6h() -> Roots {
+    convert_in_range_bc6h_with("")
+}
+
+// The same, with `extra` appended to both configurations' settings.
+fn convert_in_range_bc6h_with(extra: &str) -> Roots {
+    let write = |input: &Path| {
+        let png = input.join("textures/fx/lamp.png");
+        fs::create_dir_all(png.parent().unwrap()).unwrap();
+        image::ImageBuffer::from_fn(64, 64, |x, y| {
+            let v = if x < 32 { 3000u16 } else { 60000 };
+            image::Rgb([v, (y * 1000) as u16, 65535 - v])
+        })
+        .save(&png)
+        .unwrap();
+    };
+    let base = "subtype=glow;format=bc6h_uf16;color.tag=n/a;alpha.policy=remove";
+    convert_project(
+        write,
+        &[
+            ("box", &format!("{base};mips.filter=box{extra}")),
+            ("tent", &format!("{base};mips.filter=tent{extra}")),
+        ],
+    )
+}
+
+/// A BC6H job pinned to `mips.levels = none` has one level: no levels or views are scored, but mip 0 is still decoded
+/// and its clamp count recorded (hand value: the fixture is within [0, 1], so a single count and it is a number).
+/// Catches the early return that skipped the decode and left `hdr_clamped` out.
+#[test]
+fn a_single_mip_hdr_job_still_records_mip_zeros_clamp_count() {
+    let r = convert_in_range_bc6h_with(";mips.levels=none");
+    let work = tempfile::tempdir().unwrap();
+    let outcome = score_texture(
+        &r.configs("lamp.dds"),
+        &r.key("lamp.dds"),
+        "all",
+        "",
+        work.path(),
+    );
+    let row = kept(&outcome);
+    for name in NAMES {
+        let cfg = &row["configs"][name];
+        assert_eq!(cfg["levels"], json!([]), "{name}");
+        assert_eq!(cfg["views"], json!([]), "{name}");
+        let clamped = cfg["hdr_clamped"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{cfg}"));
+        assert_eq!(clamped.len(), 1, "{name}: mip 0 only");
+        assert!(clamped[0].is_u64(), "{clamped:?}");
+    }
+    assert!(outcome.pairs.is_empty());
+}
+
+/// Metric C's halo of an HDR level reads the raw floats: a texel decoded at 1.02 over footprint bounds [0, 1] adds
+/// (1.02 - 1) / 3 (hand value, in f32 precision), where the clamped 1.0 would add nothing. Catches a halo fed the
+/// clamped values.
+#[test]
+fn the_halo_of_an_hdr_level_reads_raw_values() {
+    let l = hdr_level(&[[1.02, 0.5, 0.5]]);
+    let b = Bounds {
+        min: vec![[0.0; 3]],
+        max: vec![[1.0; 3]],
+    };
+    let (halo, texels) = level_halo(Some(&l), &l.codes, &b, 1, 1);
+    assert_eq!(texels, 1);
+    let want = (f64::from(1.02f32) - 1.0) / 3.0;
+    assert!((halo - want).abs() < 1e-12, "{halo} against {want}");
+    // The same texel as clamped values gives 0: the fixture tells the two reads apart.
+    let c = hdr_level(&[[1.0, 0.5, 0.5]]);
+    assert_eq!(level_halo(Some(&c), &c.codes, &b, 1, 1).0, 0.0);
+}
+
+/// Task 6 Step 6 (K5): an in-range BC6H job is scored as colour by the compare scorer: metric A and C rows at levels 1
+/// to 4, four views, the SSIMULACRA2 pair slots of every level of 8 x 8 or more and of every view, and one clamped
+/// count per decoded mip. Catches the HDR skip left in place, metric A or B dropped for HDR, and a clamp count for the
+/// metric rows only.
+#[test]
+fn an_in_range_bc6h_job_is_scored_as_colour() {
+    let r = convert_in_range_bc6h();
+    assert_eq!(r.job(0, "lamp.dds").profile.format, Format::Bc6hUf16);
+    let work = tempfile::tempdir().unwrap();
+    let outcome = score_texture(
+        &r.configs("lamp.dds"),
+        &r.key("lamp.dds"),
+        "all",
+        "",
+        work.path(),
+    );
+    let row = kept(&outcome);
+    let mut want = std::collections::BTreeSet::new();
+    for name in NAMES {
+        let cfg = &row["configs"][name];
+        let levels = cfg["levels"].as_array().unwrap();
+        assert_eq!(levels.len(), 4, "{name}: {cfg}");
+        for (at, lv) in levels.iter().enumerate() {
+            assert_eq!(lv["level"], at + 1);
+            assert!(lv["a"]["psnr"].is_number(), "{lv}");
+            assert!(lv["c"]["halo"].is_number(), "{lv}");
+            if 64 >> (at + 1) >= SSIM2_MIN {
+                want.insert(format!("/configs/{name}/levels/{at}/a/ssim2"));
+            }
+        }
+        assert_eq!(cfg["views"].as_array().unwrap().len(), 4, "{name}");
+        for k in 0..4 {
+            want.insert(format!("/configs/{name}/views/{k}/ssim2_box"));
+            want.insert(format!("/configs/{name}/views/{k}/ssim2_gauss"));
+        }
+        let clamped = cfg["hdr_clamped"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{cfg}"));
+        assert_eq!(clamped.len(), 7, "{name}: one count per decoded mip");
+        assert!(clamped.iter().all(Value::is_u64), "{clamped:?}");
+    }
+    let got: std::collections::BTreeSet<String> =
+        outcome.pairs.iter().map(|p| p.slot.clone()).collect();
+    assert_eq!(got, want);
+    assert_eq!(
+        want.len(),
+        2 * (3 + 8),
+        "hand count: three levels and eight views each"
+    );
+}
+
+/// The standalone scorer has no HDR metric, so an eligible job stays under `skipped` there with its eligibility shown.
+/// Catches an eligible job listed as scored with no metric (the corpus report would count it).
+#[test]
+fn the_standalone_scorer_keeps_an_in_range_hdr_job_skipped() {
+    let r = convert_in_range_bc6h();
+    let (job, key) = (r.job(0, "lamp.dds"), r.key("lamp.dds"));
+    let score = crate::mip_quality::score_record(job, &key, &r.records[0][&key].raw, prepare_job);
+    assert_eq!(score.row["why"], "hdr", "{}", score.row);
+    assert_eq!(score.row["hdr_in_range"], true, "{}", score.row);
+    assert!(score.row.get("per_level").is_none());
+}
+
+/// Metric B of an HDR chain filters linear values and encodes sRGB once, when the frame is written: the midpoint of 0
+/// and 1 is linear 0.5, display code 188 (hand value: round(linear_to_srgb(0.5) * 255)). Interpolating codes and
+/// decoding afterwards, as `decoded_chain(.., false)` does with BC6H's UNORM bit, gives 128.
+#[test]
+fn an_hdr_chain_renders_linear_values() {
+    let chain = decoded_chain_linear(
+        &[vec![[0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]]],
+        &[(2, 1)],
+    );
+    let mid = |c: &crate::mip_render::DecodedChain| {
+        let s = crate::mip_render::sample_linear(c, 0.0, 0.5, 0.5);
+        frame_codes(&Frame {
+            n: 1,
+            px: vec![[s[0], s[1], s[2]]],
+        })[0]
+    };
+    assert_eq!(mid(&chain), [188; 3]);
+    let codes = decoded_chain(
+        &[vec![[0, 0, 0, 255], [255, 255, 255, 255]]],
+        &[(2, 1)],
+        false,
+    );
+    assert_eq!(mid(&codes), [128; 3]);
+}
+
+/// A decoded HDR level's three forms: the clamped floats give codes 0 and 255 and two clamped values (hand values:
+/// -0.01 and 1.02), while the raw 1.02 is kept for the halo. Catches a halo on clamped values (overshoot above 1 would
+/// read as 1) and an unclamped code conversion.
+#[test]
+fn an_hdr_level_keeps_raw_clamped_and_code_forms() {
+    let l = hdr_level(&[[-0.01, 1.02, 0.5]]);
+    assert_eq!(l.codes, [[0, 255, 188, 255]]);
+    assert_eq!(l.clamped_count, 2);
+    assert_eq!(l.clamped, [[0.0, 1.0, 0.5, 1.0]]);
+    assert_eq!(l.raw, [[f64::from(-0.01f32), f64::from(1.02f32), 0.5]]);
 }

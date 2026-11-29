@@ -1370,7 +1370,12 @@ fn filter_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Acti
                         Some(why) => {
                             r.on_disabled_hover_text(why);
                         }
-                        None if r.clicked() && m != current => picked = Some(m),
+                        // A pick equal to the shown filter writes only over a fallback of the texture's own Kaiser.
+                        None if r.clicked()
+                            && (m != current || f.edited && f.provenance == "fallback") =>
+                        {
+                            picked = Some(m);
+                        }
                         None => {}
                     }
                 }
@@ -1398,6 +1403,9 @@ fn filter_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Acti
     let hint = |ui: &mut egui::Ui| {
         if cx.compact {
             ui.label("");
+        } else if current == MipFilter::Tent && f.provenance == "fallback" {
+            // Tent as a fallback is the range rule (Note LZ2): a static text, nothing built per frame.
+            hint_label(ui, crate::model::fields::FILTER_RANGE_TEXT);
         } else {
             hint_label(ui, &provenance_text(&f.provenance));
         }

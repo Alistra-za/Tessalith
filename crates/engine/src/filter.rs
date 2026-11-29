@@ -1,19 +1,21 @@
 //! Mip and resize filters (spec §5.5, DECISIONS S-mips-2).
-use crate::config::{Category, MipEdge, MipFilter, Profile, DEFAULT_KAISER_WIDTH};
+use crate::config::{Category, MipEdge, MipFilter, Profile, Subtype, DEFAULT_KAISER_WIDTH};
 use crate::image::Rgba32F;
 use crate::profile::{self, Stage as Timing};
 use rayon::prelude::*;
 
 const NOT_SRGB_COLOUR: &str =
     "tent, Mitchell and Kaiser are for sRGB colour only; this texture uses box";
-const HDR_NOT_COLOUR: &str =
-    "HDR mips use box or tent, and tent only on colour or HDR maps without alpha weighting";
+const HDR_NOT_COLOUR: &str = "HDR mips use box, tent or Kaiser, and tent or Kaiser only on colour or HDR maps without alpha weighting";
 const ALPHA_WEIGHTED: &str =
     "alpha-tested and blended colour takes box or tent; Mitchell and Kaiser ring at cutout edges";
+const CUBE_KAISER: &str = "a cubemap builds its mips in direction space; Kaiser does not apply";
 
 /// Why `p.mips.filter` cannot be used for this profile (S-mips-2), or Ok. Box is always allowed. Tent, Mitchell
 /// and Kaiser need sRGB colour; alpha-weighted colour takes box or tent (Note FM28). An HDR format (`is_hdr()`) on
-/// a colour or HDR sub-type without alpha weighting takes tent only.
+/// a colour or HDR sub-type without alpha weighting takes tent or Kaiser, Kaiser not on a cubemap (Note LZ2); policy
+/// turns that Kaiser into tent for an image with a value above 1 (CFG-FILTER-RANGE). An HDR Kaiser result is clamped
+/// to [0, 1] like sRGB (KF-C18, `mips::clamp_rgb_filtered`); HDR box and tent keep values above 1.
 pub fn filter_allowed(p: &Profile) -> Result<(), &'static str> {
     use crate::ops::{domain_for, Domain};
     let f = p.mips.filter;
@@ -22,11 +24,15 @@ pub fn filter_allowed(p: &Profile) -> Result<(), &'static str> {
     }
     let domain = domain_for(p);
     if domain == Domain::Hdr {
-        if f != MipFilter::Tent {
-            return Err("HDR mips use box or tent");
+        if !matches!(f, MipFilter::Tent | MipFilter::Kaiser) {
+            return Err("HDR mips use box, tent or Kaiser");
         }
         if !matches!(p.category, Category::Color | Category::Hdr) {
             return Err(HDR_NOT_COLOUR);
+        }
+        // Its faces get their own area resize and a direction-space chain with no tap tables.
+        if f == MipFilter::Kaiser && p.subtype == Subtype::Cubemap {
+            return Err(CUBE_KAISER);
         }
     } else if p.category != Category::Color || domain != Domain::LinearLight {
         return Err(NOT_SRGB_COLOUR);
@@ -106,16 +112,30 @@ pub fn kernel_w(f: MipFilter, x: f64, kaiser_width: u8) -> f64 {
                 0.0
             }
         }
-        MipFilter::Kaiser => {
-            const ALPHA: f64 = 4.0;
-            const STRETCH: f64 = 1.0;
-            let t = x / f64::from(kaiser_width);
-            if t.abs() < 1.0 {
-                sinc(x * STRETCH) * bessel_i0(ALPHA * (1.0 - t * t).sqrt()) / bessel_i0(ALPHA)
-            } else {
-                0.0
-            }
-        }
+        MipFilter::Kaiser => kaiser_kernel(x, kaiser_width, bessel_i0(KAISER_ALPHA)),
+    }
+}
+
+/// The Kaiser window's alpha, at every width (Note LX8).
+const KAISER_ALPHA: f64 = 4.0;
+
+#[cfg(all(test, debug_assertions))]
+thread_local! {
+    /// Test-only count of [`kaiser_kernel`] calls on this thread (debug builds only, so the release test exe that the
+    /// timing harness runs carries no counter).
+    static KAISER_KERNEL_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// [`kernel_w`]'s Kaiser arm, with `bessel_i0(KAISER_ALPHA)` passed in as `i0_alpha` so a tap table computes it once.
+fn kaiser_kernel(x: f64, kaiser_width: u8, i0_alpha: f64) -> f64 {
+    const STRETCH: f64 = 1.0;
+    #[cfg(all(test, debug_assertions))]
+    KAISER_KERNEL_CALLS.with(|c| c.set(c.get() + 1));
+    let t = x / f64::from(kaiser_width);
+    if t.abs() < 1.0 {
+        sinc(x * STRETCH) * bessel_i0(KAISER_ALPHA * (1.0 - t * t).sqrt()) / i0_alpha
+    } else {
+        0.0
     }
 }
 
@@ -125,14 +145,14 @@ const KAISER_SAMPLES: u32 = 32;
 /// The Kaiser weight of source texel `j` (spanning `[j, j + 1]`) for a destination texel centred at `centre`, both in
 /// source texels, with stretch `s = n/m`: the kernel's mean at the texel's 32 evenly spaced midpoints, as NVTT 2
 /// does, and NVTT 3.2.5 matched it on the measured stripe (Note LX8). Cost: 32 kernel calls per tap, in the tap setup only.
-fn kaiser_texel_mean(j: f64, centre: f64, s: f64, kaiser_width: u8) -> f64 {
+fn kaiser_texel_mean(j: f64, centre: f64, s: f64, kaiser_width: u8, i0_alpha: f64) -> f64 {
     let n = f64::from(KAISER_SAMPLES);
     let sum: f64 = (0..KAISER_SAMPLES)
         .map(|k| {
-            kernel_w(
-                MipFilter::Kaiser,
+            kaiser_kernel(
                 ((j + (f64::from(k) + 0.5) / n) - centre) / s,
                 kaiser_width,
+                i0_alpha,
             )
         })
         .sum();
@@ -156,6 +176,47 @@ pub(crate) fn tap_row_capacity(n: u32, m: u32, f: MipFilter, kaiser_width: u8) -
     }
 }
 
+/// The raw-weight vector [`axis_taps_width`] holds while it builds one Kaiser table at an integer stretch
+/// (`n != m`, `n % m == 0`): `tap_row_capacity` weights of 8 B. 0 for any other filter or stretch.
+pub(crate) fn kaiser_raw_bytes(n: u32, m: u32, f: MipFilter, kaiser_width: u8) -> u64 {
+    if f == MipFilter::Kaiser && n != m && n.is_multiple_of(m) {
+        tap_row_capacity(n, m, f, kaiser_width) as u64 * std::mem::size_of::<f64>() as u64
+    } else {
+        0
+    }
+}
+
+/// Row 0's raw Kaiser weights, one per source texel its loop visits (`floor(c0 − reach) ..= ceil(c0 + reach)`), for
+/// an integer stretch (`n != m`, `n % m == 0`); `None` otherwise. With `s` whole, row `i`'s centre is `c0 + i·s`, so
+/// translating `j` and the centre by the same whole number leaves every one of the 32 sample arguments bit-identical:
+/// each row reads these weights at `j − floor(c_i − reach)`. At a fractional stretch the translation is not exact.
+fn kaiser_raw_row0(n: u32, m: u32, kaiser_width: u8, i0_alpha: f64) -> Option<Vec<f64>> {
+    let f = MipFilter::Kaiser;
+    if n == m || !n.is_multiple_of(m) {
+        return None;
+    }
+    let s = f64::from(n) / f64::from(m);
+    let reach = tap_reach(n, m, f, kaiser_width);
+    let centre = 0.5 * s;
+    let mut raw = Vec::with_capacity(tap_row_capacity(n, m, f, kaiser_width));
+    for j in (centre - reach).floor() as i64..=(centre + reach).ceil() as i64 {
+        raw.push(kaiser_texel_mean(
+            j as f64,
+            centre,
+            s,
+            kaiser_width,
+            i0_alpha,
+        ));
+    }
+    Some(raw)
+}
+
+/// The raw weights [`axis_taps_width`] caches for `(n, m)` at `kaiser_width`; `None` when it caches none.
+#[cfg(test)]
+pub(crate) fn kaiser_raw_weights(n: u32, m: u32, kaiser_width: u8) -> Option<Vec<f64>> {
+    kaiser_raw_row0(n, m, kaiser_width, bessel_i0(KAISER_ALPHA))
+}
+
 /// The bytes one [`axis_taps`] table holds: `m` rows, each a `Vec` header and [`tap_row_capacity`] entries.
 pub(crate) fn tap_table_bytes(n: u32, m: u32, f: MipFilter, kaiser_width: u8) -> u64 {
     let entry = std::mem::size_of::<(u32, f64)>() as u64;
@@ -175,7 +236,9 @@ pub fn axis_taps(n: u32, m: u32, f: MipFilter, edge: MipEdge) -> Vec<Vec<(u32, f
 /// ignore the width. Edges wrap or clamp; duplicate indices are merged and each row sums to 1. Cost: runs once per
 /// axis per level of an output and once per axis of a down resize; Kaiser's 32 kernel calls per tap are spent here,
 /// never in the texel loops that read the taps, and a wider Kaiser makes longer rows (the texel loops scale with the
-/// width). Not used for Box: the box chain is the recursive pair/area path in [`crate::mips`]. `Auto` is resolved
+/// width). At an integer stretch Kaiser computes row 0's raw weights once ([`kaiser_raw_row0`]) and every row reads
+/// them, so the kernel is called `(row length) x 32` times, not `m` times that; the bytes are the per-row ones. That
+/// vector is live while the table builds ([`kaiser_raw_bytes`]). Not used for Box: the box chain is the recursive pair/area path in [`crate::mips`]. `Auto` is resolved
 /// before this (`mips::resolve_edges`); a release build reads one that slips through as wrap, the default.
 pub fn axis_taps_width(
     n: u32,
@@ -194,13 +257,22 @@ pub fn axis_taps_width(
     let reach = tap_reach(n, m, f, kaiser_width);
     let capacity = tap_row_capacity(n, m, f, kaiser_width);
     let last = i64::from(n) - 1;
+    let i0_alpha = bessel_i0(KAISER_ALPHA);
+    let raw = if f == MipFilter::Kaiser {
+        kaiser_raw_row0(n, m, kaiser_width, i0_alpha)
+    } else {
+        None
+    };
     (0..m)
         .map(|i| {
             let centre = (f64::from(i) + 0.5) * s;
             let mut row: Vec<(u32, f64)> = Vec::with_capacity(capacity);
-            for j in (centre - reach).floor() as i64..=(centre + reach).ceil() as i64 {
-                let w = if f == MipFilter::Kaiser {
-                    kaiser_texel_mean(j as f64, centre, s, kaiser_width)
+            let first = (centre - reach).floor() as i64;
+            for j in first..=(centre + reach).ceil() as i64 {
+                let w = if let Some(raw) = &raw {
+                    raw[(j - first) as usize]
+                } else if f == MipFilter::Kaiser {
+                    kaiser_texel_mean(j as f64, centre, s, kaiser_width, i0_alpha)
                 } else {
                     kernel(f, ((j as f64 + 0.5) - centre) / s)
                 };
@@ -332,8 +404,21 @@ fn resample_core<const N: usize>(
     const { assert!(N == 3 || N == 4) };
     let weighted = N == 4;
     debug_assert!(src.width >= 1 && src.height >= 1 && w >= 1 && h >= 1);
+    #[cfg(test)]
+    pass_marks::mark(None);
     let tx = axis_taps_width(src.width, w, f, kaiser_width, ex);
-    let ty = axis_taps_width(src.height, h, f, kaiser_width, ey);
+    #[cfg(test)]
+    pass_marks::mark(Some(pass_marks::Part::TapsX));
+    // A square resample with equal edges has equal tables: borrow the horizontal one (no clone).
+    let ty_own;
+    let ty: &[Vec<(u32, f64)>] = if src.width == src.height && w == h && ex == ey {
+        &tx
+    } else {
+        ty_own = axis_taps_width(src.height, h, f, kaiser_width, ey);
+        &ty_own
+    };
+    #[cfg(test)]
+    pass_marks::mark(Some(pass_marks::Part::TapsY));
     let (sw, dw) = (src.width as usize, w as usize);
     let mut mid = vec![[0f32; N]; src.height as usize * dw];
     let rows = mid.par_chunks_mut(dw).enumerate();
@@ -365,6 +450,8 @@ fn resample_core<const N: usize>(
             });
         }
     }
+    #[cfg(test)]
+    pass_marks::mark(Some(pass_marks::Part::Horizontal));
     let mut out = Rgba32F::new(w, h, [0.0; 4]);
     let rows = out.px.par_chunks_mut(dw).zip(ty.par_iter());
     let vertical = |(row, taps): (&mut [[f32; 4]], &Vec<(u32, f64)>)| {
@@ -396,7 +483,88 @@ fn resample_core<const N: usize>(
             });
         }
     }
+    #[cfg(test)]
+    pass_marks::mark(Some(pass_marks::Part::Vertical));
     out
+}
+
+/// Test-only pass marks for the faster-Kaiser timing harness (`kaiser_timing`): `resample_core` marks its entry and
+/// the end of each part, and [`pass_marks::record`] returns each part's time since the previous mark. Recording is
+/// per thread: `record` must run on the thread that calls `resample_core` (inside a pool's `install`, never around
+/// it). Cost when recording is off: one thread-local read per mark, five marks per resample.
+#[cfg(test)]
+pub(crate) mod pass_marks {
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Part {
+        TapsX,
+        TapsY,
+        Horizontal,
+        Vertical,
+    }
+
+    struct Recording {
+        last: Instant,
+        parts: Vec<(Part, Duration)>,
+        /// Every mark in call order, entry marks as `None`.
+        events: Vec<Option<Part>>,
+    }
+
+    thread_local! {
+        static RECORDING: RefCell<Option<Recording>> = const { RefCell::new(None) };
+    }
+
+    /// Puts back the recording state `record` found, also when `f` panics.
+    struct Restore(Option<Option<Recording>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Some(prev) = self.0.take() {
+                RECORDING.with(|r| *r.borrow_mut() = prev);
+            }
+        }
+    }
+
+    /// Runs `f` with recording on for the current thread and returns each part's duration, in call order.
+    pub(crate) fn record<T>(f: impl FnOnce() -> T) -> (T, Vec<(Part, Duration)>) {
+        let (out, mine) = run(f);
+        (out, mine.map(|m| m.parts).unwrap_or_default())
+    }
+
+    /// Runs `f` with recording on and returns every mark in call order: `None` for an entry, `Some(part)` for a part end.
+    pub(crate) fn record_events<T>(f: impl FnOnce() -> T) -> (T, Vec<Option<Part>>) {
+        let (out, mine) = run(f);
+        (out, mine.map(|m| m.events).unwrap_or_default())
+    }
+
+    fn run<T>(f: impl FnOnce() -> T) -> (T, Option<Recording>) {
+        let fresh = Recording {
+            last: Instant::now(),
+            parts: Vec::new(),
+            events: Vec::new(),
+        };
+        let mut restore = Restore(Some(RECORDING.with(|r| r.replace(Some(fresh)))));
+        let out = f();
+        let prev = restore.0.take().expect("set above");
+        let mine = RECORDING.with(|r| r.replace(prev));
+        (out, mine)
+    }
+
+    /// `None` marks the reference instant (the entry of a resample); `Some(part)` ends that part. A no-op unless
+    /// [`record`] is running on this thread.
+    pub(super) fn mark(p: Option<Part>) {
+        RECORDING.with(|r| {
+            if let Some(rec) = r.borrow_mut().as_mut() {
+                let now = Instant::now();
+                rec.events.push(p);
+                if let Some(p) = p {
+                    rec.parts.push((p, now - rec.last));
+                }
+                rec.last = now;
+            }
+        });
+    }
 }
 
 #[cfg(test)]
@@ -571,6 +739,145 @@ pub(crate) mod tests {
         out
     }
 
+    // The faster-Kaiser guard (Note LZ): a verbatim copy of today's Kaiser taps and resample, self-contained. It calls
+    // no production function or constant of this file (its own sinc, Bessel I0, kernel, texel mean, sample count and
+    // reach), so a production change cannot move both sides. Never edit these after the faster-Kaiser plan's Task 2.
+    const FROZEN_KAISER_SAMPLES: u32 = 32;
+
+    fn frozen_bessel_i0(z: f64) -> f64 {
+        let (mut term, mut sum) = (1.0f64, 1.0f64);
+        for k in 1..25 {
+            term *= z / 2.0 / k as f64;
+            sum += term * term;
+        }
+        sum
+    }
+
+    fn frozen_sinc(t: f64) -> f64 {
+        if t == 0.0 {
+            return 1.0;
+        }
+        let a = std::f64::consts::PI * t;
+        a.sin() / a
+    }
+
+    fn frozen_kaiser_kernel(x: f64, width: u8) -> f64 {
+        const ALPHA: f64 = 4.0;
+        const STRETCH: f64 = 1.0;
+        let t = x / f64::from(width);
+        if t.abs() < 1.0 {
+            frozen_sinc(x * STRETCH) * frozen_bessel_i0(ALPHA * (1.0 - t * t).sqrt())
+                / frozen_bessel_i0(ALPHA)
+        } else {
+            0.0
+        }
+    }
+
+    fn frozen_kaiser_texel_mean(j: f64, centre: f64, s: f64, width: u8) -> f64 {
+        let n = f64::from(FROZEN_KAISER_SAMPLES);
+        let sum: f64 = (0..FROZEN_KAISER_SAMPLES)
+            .map(|k| frozen_kaiser_kernel(((j + (f64::from(k) + 0.5) / n) - centre) / s, width))
+            .sum();
+        sum / n
+    }
+
+    /// Row `i`'s visit sequence `(j, raw weight)` in visit order, before the zero skip, fold, sort and merge.
+    pub(crate) fn frozen_kaiser_raw_row(n: u32, m: u32, width: u8, i: u32) -> Vec<(i64, f64)> {
+        let s = f64::from(n) / f64::from(m);
+        let reach = (f64::from(width) * s).ceil() + 1.0;
+        let centre = (f64::from(i) + 0.5) * s;
+        (((centre - reach).floor() as i64)..=((centre + reach).ceil() as i64))
+            .map(|j| (j, frozen_kaiser_texel_mean(j as f64, centre, s, width)))
+            .collect()
+    }
+
+    pub(crate) fn frozen_kaiser_axis_taps(
+        n: u32,
+        m: u32,
+        width: u8,
+        edge: FrozenEdge,
+    ) -> Vec<Vec<(u32, f64)>> {
+        if n == m {
+            return (0..n).map(|i| vec![(i, 1.0)]).collect();
+        }
+        let last = i64::from(n) - 1;
+        (0..m)
+            .map(|i| {
+                let mut row: Vec<(u32, f64)> = Vec::new();
+                for (j, w) in frozen_kaiser_raw_row(n, m, width, i) {
+                    if w == 0.0 {
+                        continue;
+                    }
+                    let k = match edge {
+                        FrozenEdge::Wrap => j.rem_euclid(i64::from(n)),
+                        FrozenEdge::Clamp => j.clamp(0, last),
+                    };
+                    row.push((k as u32, w));
+                }
+                row.sort_unstable_by_key(|t| t.0);
+                row.dedup_by(|cur, prev| {
+                    let same = cur.0 == prev.0;
+                    if same {
+                        prev.1 += cur.1;
+                    }
+                    same
+                });
+                let sum: f64 = row.iter().map(|t| t.1).sum();
+                if sum == 0.0 {
+                    let k = (u64::from(i) * u64::from(n) / u64::from(m)).min(last as u64);
+                    return vec![(k as u32, 1.0)];
+                }
+                for t in &mut row {
+                    t.1 /= sum;
+                }
+                row
+            })
+            .collect()
+    }
+
+    pub(crate) fn frozen_kaiser_resample(
+        src: &Rgba32F,
+        (w, h): (u32, u32),
+        width: u8,
+        ex: FrozenEdge,
+        ey: FrozenEdge,
+    ) -> Rgba32F {
+        let tx = frozen_kaiser_axis_taps(src.width, w, width, ex);
+        let ty = frozen_kaiser_axis_taps(src.height, h, width, ey);
+        let (sw, dw) = (src.width as usize, w as usize);
+        let mut mid = vec![[0f32; 3]; src.height as usize * dw];
+        mid.par_chunks_mut(dw)
+            .enumerate()
+            .for_each(|(y, row): (usize, &mut [[f32; 3]])| {
+                let line = &src.px[y * sw..(y + 1) * sw];
+                for (o, taps) in row.iter_mut().zip(&tx) {
+                    let mut acc = [0f64; 3];
+                    for &(k, wt) in taps {
+                        let px = line[k as usize];
+                        for (a, v) in acc.iter_mut().zip(&px[..3]) {
+                            *a += wt * f64::from(*v);
+                        }
+                    }
+                    *o = acc.map(|v| v.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32);
+                }
+            });
+        let mut out = Rgba32F::new(w, h, [0.0; 4]);
+        out.px.par_chunks_mut(dw).zip(ty.par_iter()).for_each(
+            |(row, taps): (&mut [[f32; 4]], &Vec<(u32, f64)>)| {
+                for (x, o) in row.iter_mut().enumerate() {
+                    let mut acc = [0f64; 3];
+                    for &(k, wt) in taps {
+                        for (a, v) in acc.iter_mut().zip(mid[k as usize * dw + x]) {
+                            *a += wt * f64::from(v);
+                        }
+                    }
+                    *o = [acc[0] as f32, acc[1] as f32, acc[2] as f32, 0.0];
+                }
+            },
+        );
+        out
+    }
+
     /// The seeded fixture of the frozen guards: a `w`x`h` image of LCG noise with RGB in [0, 0.25) left of the middle
     /// column and [0.75, 1) from it, alpha in [0, 1). Noise alone stays inside its footprints; the hard step makes
     /// Mitchell and Kaiser ring, so a footprint clamp that ran with the key off would change these bytes.
@@ -587,6 +894,41 @@ pub(crate) mod tests {
             *p = [rgb(rnd()), rgb(rnd()), rgb(rnd()), rnd()];
         }
         img
+    }
+
+    /// KF-C3 and KF-C18 in small: the HDR path's Kaiser chain, clamped at 1 like sRGB, equals the sRGB path's Kaiser
+    /// chain from the same linear mip 0, exactly (an f32 value comparison: signed zeros agree, NaN differs). A 64x32
+    /// hard 0/1 step, so an unclamped chain would ring above 1 (the comparison is not vacuous). Catches Kaiser still
+    /// refused on HDR (its box chain differs), a different width, edge or arithmetic on the HDR side, and the clamp
+    /// at 1 missing (the overshoot above 1 differs from sRGB's 1).
+    #[test]
+    fn hdr_and_srgb_kaiser_chains_agree() {
+        use crate::config::{AlphaPolicy, ColorTag, Format, Target};
+        use crate::ops::{preprocess_with, SourceTransfer};
+        let mut img = Rgba32F::new(64, 32, [0.0, 0.0, 0.0, 1.0]);
+        for (i, px) in img.px.iter_mut().enumerate() {
+            if i % 64 >= 32 {
+                px[..3].copy_from_slice(&[1.0; 3]);
+            }
+        }
+        let reg = crate::presets::PresetRegistry::builtin().unwrap();
+        let mut srgb = reg.base_profile(Target::Cs, Subtype::Glow);
+        srgb.format = Format::Bc7;
+        srgb.color.tag = ColorTag::Unorm;
+        srgb.alpha.policy = AlphaPolicy::Remove;
+        srgb.mips.filter = MipFilter::Kaiser;
+        let mut hdr = srgb.clone();
+        hdr.format = Format::Bc6hUf16;
+        hdr.color.tag = ColorTag::NotApplicable;
+        let chain = |p: &Profile| {
+            let w = preprocess_with(img.clone(), p, SourceTransfer::Stored);
+            crate::mips::build_chain_for_output(&w, p, None, Subtype::Glow)
+        };
+        // The K3 harness's own comparison (`kaiser_timing::k3`).
+        let levels = crate::kaiser_timing::k3::compare(&chain(&hdr), &chain(&srgb)).unwrap();
+        assert_eq!(levels.len(), 6, "64x32 has levels 1 to 6");
+        assert_eq!(levels.iter().map(|l| l.differing).sum::<u64>(), 0);
+        assert_eq!(levels.iter().map(|l| l.above_one).sum::<u64>(), 0);
     }
 
     /// Pin of existing behaviour (Note LX4): today's resample equals its frozen copy bit for bit in all four lanes,
@@ -632,13 +974,289 @@ pub(crate) mod tests {
         }
     }
 
+    /// Pin (passes at RED; the mutation `KAISER_SAMPLES` 32 -> 16 in production makes it fail): Kaiser's resample and
+    /// tap tables equal the self-contained frozen copy bit for bit, at widths 3, 6 and 8, both edges on each axis.
+    /// Catches a later change to any Kaiser bit (fewer samples, another reach, another kernel or fold order).
+    #[test]
+    fn kaiser_matches_its_frozen_copy() {
+        for img in [guard_image(37, 23, 0x7a11), guard_image(64, 32, 0x2b)] {
+            for to in [(18, 11), (9, 5), (1, 1), (32, 16), (4, 2)] {
+                for width in [3u8, 6, 8] {
+                    for (ex, fx) in EDGE_PAIRS {
+                        for (ey, fy) in EDGE_PAIRS {
+                            let a = resample_rgb_xy(&img, to, MipFilter::Kaiser, width, ex, ey);
+                            let b = frozen_kaiser_resample(&img, to, width, fx, fy);
+                            assert!(
+                                bits_equal(&a, &b),
+                                "{}x{} to {to:?} width {width} {ex:?}/{ey:?}",
+                                img.width,
+                                img.height
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        for (n, m) in [
+            (64, 32),
+            (64, 16),
+            (1024, 512),
+            (1024, 1),
+            (1000, 125),
+            (1000, 62),
+            (5, 2),
+            (3, 1),
+            (37, 9),
+            (8192, 2),
+        ] {
+            for width in [3u8, 6, 8] {
+                for (edge, fe) in EDGE_PAIRS {
+                    let a = axis_taps_width(n, m, MipFilter::Kaiser, width, edge);
+                    let b = frozen_kaiser_axis_taps(n, m, width, fe);
+                    let same = a.len() == b.len()
+                        && a.iter().zip(&b).all(|(x, y)| {
+                            x.len() == y.len()
+                                && x.iter()
+                                    .zip(y)
+                                    .all(|(p, q)| p.0 == q.0 && p.1.to_bits() == q.1.to_bits())
+                        });
+                    assert!(same, "taps {n} -> {m} width {width} {edge:?}");
+                }
+            }
+        }
+    }
+
+    /// Kernel calls `f` makes on this thread (debug builds carry the counter).
+    #[cfg(debug_assertions)]
+    fn kernel_calls<T>(f: impl FnOnce() -> T) -> (T, usize) {
+        KAISER_KERNEL_CALLS.with(|c| c.set(0));
+        let out = f();
+        (out, KAISER_KERNEL_CALLS.with(std::cell::Cell::get))
+    }
+
+    /// Kaiser taps make `(row length) x 32` kernel calls at an integer stretch (one raw row, shared by every row), and
+    /// `m` times that at a fractional one; a square resample with equal edges builds one table. Catches no reuse
+    /// (1024 -> 128 would count 128 x 51 x 32), reuse at a fractional stretch (1000 -> 62 would count too few), and a
+    /// vertical table rebuilt for equal axes (the 32 -> 8 resample would count double one table).
+    #[cfg(debug_assertions)]
+    #[test]
+    fn kaiser_taps_reuse_the_raw_weights_only_at_integer_stretch() {
+        let k = MipFilter::Kaiser;
+        let (_, c) = kernel_calls(|| axis_taps_width(1024, 128, k, 3, MipEdge::Wrap));
+        // Hand value: s = 8, reach = 25, so at most 2 * 25 + 2 = 52 texels x 32 calls = 1664.
+        assert_eq!(tap_reach(1024, 128, k, 3), 25.0);
+        assert!(c <= 52 * 32, "{c} calls at 1024 -> 128");
+        assert!(c >= 51 * 32, "{c} calls at 1024 -> 128 (one raw row)");
+        let (_, c) = kernel_calls(|| axis_taps_width(1000, 62, k, 3, MipEdge::Wrap));
+        let s = 1000.0 / 62.0;
+        let reach = tap_reach(1000, 62, k, 3);
+        let visited: usize = (0..62)
+            .map(|i| {
+                let centre = (f64::from(i) + 0.5) * s;
+                ((centre + reach).ceil() as i64 - (centre - reach).floor() as i64 + 1) as usize
+            })
+            .sum();
+        assert_eq!(c, 32 * visited, "no reuse at 1000 -> 62");
+        let img = guard_image(32, 32, 9);
+        let (_, one) = kernel_calls(|| axis_taps_width(32, 8, k, 3, MipEdge::Wrap));
+        let (_, clamp) = kernel_calls(|| axis_taps_width(32, 8, k, 3, MipEdge::Clamp));
+        let (_, same) =
+            kernel_calls(|| resample_rgb_xy(&img, (8, 8), k, 3, MipEdge::Wrap, MipEdge::Wrap));
+        assert_eq!(same, one, "equal edges build one table");
+        let (_, mixed) =
+            kernel_calls(|| resample_rgb_xy(&img, (8, 8), k, 3, MipEdge::Wrap, MipEdge::Clamp));
+        assert_eq!(mixed, one + clamp, "different edges build both");
+    }
+
+    /// Kaiser taps equal the frozen copy bit for bit (a pin at RED: the old code already matched; the mutation that
+    /// drops the `n % m == 0` condition reuses rows at any stretch and must fail it at 1000 -> 62 and 5 -> 2), and the
+    /// premises the reuse rests on hold. Catches normalised-row reuse (edge rows differ), raw reuse at a fractional
+    /// stretch (rows differ in bits), a kernel that is not exact under translation (rows differ at 1024 -> 128), and a
+    /// vertical table borrowed when it is not equal.
+    #[test]
+    fn kaiser_taps_match_the_frozen_taps_bit_for_bit() {
+        let k = MipFilter::Kaiser;
+        for (n, m) in [
+            (64, 32),
+            (64, 16),
+            (1024, 512),
+            (1024, 1),
+            (1000, 125),
+            (1000, 62),
+            (5, 2),
+            (3, 1),
+            (37, 9),
+            (8192, 2),
+            (16, 4),
+            (48, 16),
+            (96, 32),
+        ] {
+            for width in [3u8, 6, 8] {
+                for (edge, fe) in EDGE_PAIRS {
+                    let a = axis_taps_width(n, m, k, width, edge);
+                    let b = frozen_kaiser_axis_taps(n, m, width, fe);
+                    let same = a.len() == b.len()
+                        && a.iter().zip(&b).all(|(x, y)| {
+                            x.len() == y.len()
+                                && x.iter()
+                                    .zip(y)
+                                    .all(|(p, q)| p.0 == q.0 && p.1.to_bits() == q.1.to_bits())
+                        });
+                    assert!(same, "taps {n} -> {m} width {width} {edge:?}");
+                }
+            }
+        }
+        // Premise 1: at the clamped edge a normalised row differs from an inner one, by offset from the centre.
+        let t = frozen_kaiser_axis_taps(64, 16, 3, FrozenEdge::Clamp);
+        let by_offset = |i: usize| -> Vec<(i64, u64)> {
+            t[i].iter()
+                .map(|&(k, w)| (i64::from(k) - 4 * i as i64, w.to_bits()))
+                .collect()
+        };
+        let (edge_row, inner_row) = (by_offset(0), by_offset(8));
+        let differs_at_a_shared_offset = edge_row
+            .iter()
+            .any(|&(o, wa)| inner_row.iter().any(|&(p, wb)| o == p && wa != wb));
+        assert!(
+            differs_at_a_shared_offset,
+            "edge rows differ in weight bits at an offset both share"
+        );
+        // Premise 2: at a fractional stretch the raw weights differ from row to row.
+        let raw_bits = |n, m, i| -> Vec<u64> {
+            frozen_kaiser_raw_row(n, m, 3, i)
+                .iter()
+                .map(|r| r.1.to_bits())
+                .collect()
+        };
+        assert_ne!(raw_bits(5, 2, 0), raw_bits(5, 2, 1), "5 -> 2 rows differ");
+        // Premise 3: at an integer stretch they are the same bits on every row.
+        let row0 = raw_bits(1024, 128, 0);
+        for i in [1, 64, 127] {
+            assert_eq!(raw_bits(1024, 128, i), row0, "1024 -> 128 row {i}");
+        }
+        assert_eq!(
+            kaiser_raw_weights(1024, 128, 3)
+                .unwrap()
+                .iter()
+                .map(|w| w.to_bits())
+                .collect::<Vec<_>>(),
+            row0
+        );
+        assert!(kaiser_raw_weights(1000, 62, 3).is_none());
+        // The vertical table is borrowed for a square resample with equal edges, and only then.
+        let img = guard_image(32, 32, 9);
+        for (e, fe) in EDGE_PAIRS {
+            let a = resample_rgb_xy(&img, (8, 8), k, 3, e, e);
+            assert!(bits_equal(
+                &a,
+                &frozen_kaiser_resample(&img, (8, 8), 3, fe, fe)
+            ));
+        }
+        let a = resample_rgb_xy(&img, (8, 8), k, 3, MipEdge::Wrap, MipEdge::Clamp);
+        let b = frozen_kaiser_resample(&img, (8, 8), 3, FrozenEdge::Wrap, FrozenEdge::Clamp);
+        assert!(bits_equal(&a, &b), "mixed edges");
+    }
+
     /// Every lane of `a` equals `b`'s bit for bit.
     fn bits_equal(a: &Rgba32F, b: &Rgba32F) -> bool {
         (a.width, a.height) == (b.width, b.height)
+            && a.px.len() == b.px.len()
             && a.px
                 .iter()
                 .zip(&b.px)
                 .all(|(x, y)| (0..4).all(|c| x[c].to_bits() == y[c].to_bits()))
+    }
+
+    /// The test-only pass marks (faster-Kaiser plan, Task 1) bracket one resample: each `resample_core` call records
+    /// tap setup x, tap setup y, the horizontal and the vertical pass once each, in that order, on the calling thread
+    /// and inside a 1-thread pool, and the image is the same with recording on or off (both runs use the instrumented
+    /// code, so this does not pin the image against the pre-mark build; the frozen-copy tests do). Catches a mark
+    /// inside a row loop (a part more than once), a missing mark, a missing entry mark (the event log lacks the
+    /// `None` before each quadruple), recording that leaks across calls, and recording that changes output.
+    #[test]
+    fn the_pass_marks_bracket_one_resample() {
+        use pass_marks::{record, record_events, Part};
+        use std::time::Duration;
+        const FOUR: [Part; 4] = [Part::TapsX, Part::TapsY, Part::Horizontal, Part::Vertical];
+        let names = |parts: &[(Part, Duration)]| parts.iter().map(|p| p.0).collect::<Vec<_>>();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        // No target is larger than its source on either axis (`axis_taps_width` downscales only).
+        let cases = [
+            (guard_image(37, 23, 0x7a11), vec![(18, 11), (9, 5), (1, 1)]),
+            (
+                guard_image(64, 64, 0x6464),
+                vec![(32, 32), (18, 11), (9, 5), (1, 1)],
+            ),
+        ];
+        let filters = [
+            (MipFilter::Kaiser, 3),
+            (MipFilter::Kaiser, 6),
+            (MipFilter::Tent, DEFAULT_KAISER_WIDTH),
+            (MipFilter::Mitchell, DEFAULT_KAISER_WIDTH),
+        ];
+        let edges = [
+            (MipEdge::Wrap, MipEdge::Clamp),
+            (MipEdge::Clamp, MipEdge::Wrap),
+        ];
+        for (img, sizes) in &cases {
+            for &to in sizes {
+                for (f, width) in filters {
+                    for (ex, ey) in edges {
+                        let at = format!(
+                            "{}x{} -> {to:?} {f:?} width {width} {ex:?}/{ey:?}",
+                            img.width, img.height
+                        );
+                        let run = || resample_rgb_xy(img, to, f, width, ex, ey);
+                        let plain = run();
+                        assert!(record(|| ()).1.is_empty(), "{at}: a call outside record");
+                        let (marked, parts) = record(run);
+                        assert_eq!(names(&parts), FOUR, "{at}");
+                        assert!(
+                            bits_equal(&marked, &plain),
+                            "{at}: the marks changed the image"
+                        );
+                        run();
+                        assert!(record(|| ()).1.is_empty(), "{at}: recording leaked");
+                        let (_, parts) = pool.install(|| record(run));
+                        assert_eq!(names(&parts), FOUR, "{at}: 1-thread pool");
+                    }
+                }
+            }
+        }
+        // The transparent-rows fixture of `the_resample_matches_its_frozen_copy`, clamped down, so output row 0 reads
+        // only transparent rows and the weighted tent runs its plain fallback: two resamples, two quadruples.
+        let mut clear = guard_image(37, 23, 0x7a11);
+        for p in &mut clear.px[..37 * 4] {
+            p[3] = 0.0;
+        }
+        let (ex, ey) = (MipEdge::Wrap, MipEdge::Clamp);
+        let weighted = resample_core::<4>(
+            &clear,
+            (18, 11),
+            MipFilter::Tent,
+            DEFAULT_KAISER_WIDTH,
+            ex,
+            ey,
+        );
+        assert!(
+            weighted.px.iter().any(|p| p[3] < 0.0),
+            "premise: some texel has no weight, so the fallback runs"
+        );
+        let (_, parts) = record(|| resample_rgb_weighted_xy(&clear, (18, 11), ex, ey));
+        assert_eq!(names(&parts), [FOUR, FOUR].concat(), "weighted fallback");
+        // Each resample marks its own entry, so tap setup x never includes work outside the call: two resamples log
+        // an entry mark before each quadruple, in order (no timing involved).
+        let (img, to) = (&cases[0].0, (18, 11));
+        let (_, events) = record_events(|| {
+            resample_rgb_xy(img, to, MipFilter::Kaiser, 3, ex, ey);
+            resample_rgb_xy(img, to, MipFilter::Kaiser, 3, ex, ey);
+        });
+        let quad = || FOUR.map(Some);
+        let want: Vec<Option<Part>> = [[None].as_slice(), &quad(), &[None], &quad()].concat();
+        assert_eq!(events, want, "an entry mark opens each resample");
     }
 
     /// Pin (passes at RED): the one-edge forms are the `_xy` forms with that edge on both axes, bit for bit.

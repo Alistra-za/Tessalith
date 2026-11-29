@@ -52,7 +52,7 @@ fn pair_footprint(d: u32, src: u32) -> std::ops::Range<u32> {
 
 /// One box step. Even and size-1 axes take the 2x2 pair path; any axis with an odd size > 1 uses
 /// [`downsample_area`]. Power-of-two images only ever run the pair path.
-fn downsample(prev: &Rgba32F, weighted: bool) -> Rgba32F {
+pub(crate) fn downsample(prev: &Rgba32F, weighted: bool) -> Rgba32F {
     let odd = |n: u32| n > 1 && n % 2 == 1;
     if odd(prev.width) || odd(prev.height) {
         return downsample_area(prev, weighted);
@@ -180,7 +180,7 @@ fn vector_length(px: &[f32; 4]) -> f32 {
 /// Mip 0 as stored (spec §5.4, DECISIONS R1): a normal map's base vectors at unit length unless
 /// `mips.normal_base = keep` and the output supports that base. Other domains keep the authored values.
 /// Advanced Skin detail needs unit directions because CS reconstructs BC5 Z and normalizes BC7 RGB.
-fn base_level(work: &Work, p: &Profile, output: Subtype) -> Rgba32F {
+pub(crate) fn base_level(work: &Work, p: &Profile, output: Subtype) -> Rgba32F {
     let mut out = work.img.clone();
     if (p.mips.normal_base == NormalBase::Renormalize || output.always_unit_base(p.format))
         && matches!(work.domain, Domain::Normal | Domain::Msn)
@@ -320,6 +320,17 @@ pub(crate) fn clamp_rgb(px: &mut [f32; 4], domain: Domain) {
     }
 }
 
+/// [`clamp_rgb`] for a polyphase result of effective filter `filt`: an Hdr-domain Kaiser result is also clamped at 1
+/// like sRGB (KF-C18, owner decision 2026-11-29): the ceiling is 1, not the source's peak, so a source peaking below
+/// 1 can still ring above its peak; Hdr box and tent keep their values above 1.
+pub(crate) fn clamp_rgb_filtered(px: &mut [f32; 4], domain: Domain, filt: MipFilter) {
+    if domain == Domain::Hdr && filt == MipFilter::Kaiser {
+        clamp_rgb(px, Domain::LinearLight);
+    } else {
+        clamp_rgb(px, domain);
+    }
+}
+
 /// Whether the footprint clamp (`mips.anti_ringing`, Note LX4) runs for effective filter `filt`: only for Mitchell
 /// and Kaiser, whose negative lobes ring; box and tent have none and are left as they are.
 pub(crate) fn anti_ringing(p: &Profile, filt: MipFilter) -> bool {
@@ -402,7 +413,7 @@ pub(crate) fn clamp_to_footprint(px: &mut [f32; 4], lo: &[f32; 4], hi: &[f32; 4]
 
 /// Turn an accumulation level (>= 1) into its stored form: roughness √, then the domain's
 /// vector renormalisation or clamp. `SignedRg` (`_flow`) is deliberately left alone.
-fn finalize(acc: &Rgba32F, work: &Work) -> Rgba32F {
+pub(crate) fn finalize(acc: &Rgba32F, work: &Work) -> Rgba32F {
     let mut img = acc.clone();
     for px in &mut img.px {
         if work.roughness_r_squared {
@@ -594,12 +605,12 @@ pub(crate) fn build_chain_for_output(
                 for (i, (px, d)) in fin.px.iter_mut().zip(&direct.px).enumerate() {
                     px[..3].copy_from_slice(&d[..3]);
                     clamp_to_footprint(px, &lo.px[i], &hi.px[i]);
-                    clamp_rgb(px, work.domain);
+                    clamp_rgb_filtered(px, work.domain, filt);
                 }
             } else {
                 for (px, d) in fin.px.iter_mut().zip(&direct.px) {
                     px[..3].copy_from_slice(&d[..3]);
-                    clamp_rgb(px, work.domain);
+                    clamp_rgb_filtered(px, work.domain, filt);
                 }
             }
         }
@@ -1975,6 +1986,34 @@ mod tests {
         }
     }
 
+    /// Pin (passes at RED; the mutation `KAISER_SAMPLES` 32 -> 16 makes it fail): a Kaiser chain of a 64x32 noise
+    /// image at widths 3 and 6, edge Wrap, has every level's RGB equal to the self-contained frozen Kaiser resample of
+    /// mip 0 after the domain clamp, bit for bit. Catches a chain that changes any Kaiser bit or builds from the level above.
+    #[test]
+    fn kaiser_chains_keep_their_bits() {
+        use crate::filter::tests::{frozen_kaiser_resample, FrozenEdge};
+        let w = work(rnd_image(64, 32, 7), Domain::LinearLight, false);
+        let mut p = profile(Subtype::Diffuse);
+        p.alpha.policy = AlphaPolicy::Remove;
+        (p.mips.filter, p.mips.edge) = (MipFilter::Kaiser, MipEdge::Wrap);
+        for width in [3u8, 6] {
+            p.mips.kaiser_width = width;
+            let c = build_chain(&w, &p);
+            assert!(c.len() > 3);
+            for (k, level) in c.iter().enumerate().skip(1) {
+                let size = (level.width, level.height);
+                let want =
+                    frozen_kaiser_resample(&c[0], size, width, FrozenEdge::Wrap, FrozenEdge::Wrap);
+                assert_eq!(level.px.len(), want.px.len(), "width {width} level {k}");
+                for (got, mut d) in level.px.iter().zip(want.px) {
+                    clamp_rgb(&mut d, Domain::LinearLight);
+                    let same = (0..3).all(|ch| got[ch].to_bits() == d[ch].to_bits());
+                    assert!(same, "width {width} level {k}: {got:?} vs {d:?}");
+                }
+            }
+        }
+    }
+
     /// Note LX8: `mips.kaiser_width` reaches the chain. On a noisy opaque 32x32, every Kaiser level at width 6 is the
     /// width-6 resample of mip 0 after the domain clamp, bit for bit, and differs from width 3; a tent chain is the
     /// same at both widths. Catches a chain that drops the width (width-3 bytes) and one that hands it to tent.
@@ -2057,6 +2096,150 @@ mod tests {
             keyed.iter().zip(&keyless).any(|(a, b)| a.px != b.px),
             "the key changed nothing"
         );
+    }
+
+    /// A 64x32 hard step, 0 left of the middle column and 1 from it, opaque: Kaiser rings below 0 and above 1 at it.
+    fn hard_step() -> Rgba32F {
+        let mut img = Rgba32F::new(64, 32, [0.0, 0.0, 0.0, 1.0]);
+        for (i, px) in img.px.iter_mut().enumerate() {
+            if i % 64 >= 32 {
+                px[..3].copy_from_slice(&[1.0; 3]);
+            }
+        }
+        img
+    }
+
+    fn kaiser_glow_bc6h() -> Profile {
+        let mut p = profile(Subtype::Glow);
+        p.format = Format::Bc6hUf16;
+        p.color.tag = ColorTag::NotApplicable;
+        p.alpha.policy = AlphaPolicy::Remove;
+        p.mips.filter = MipFilter::Kaiser;
+        p
+    }
+
+    /// Note LZ2, KF-C18: an Hdr-domain `glow` BC6H chain with Kaiser over a 0/1 step is clamped to [0, 1] at every
+    /// level, like sRGB. The premise: the direct resample of level 1 goes below 0 and above 1, so both clamps are
+    /// live. Catches Kaiser still falling back to box on HDR, the clamp at 1 missing on the Hdr Kaiser path (the
+    /// overshoot above 1 survives), and the Hdr clamp at 0 dropped.
+    #[test]
+    fn hdr_kaiser_chain_clamps_to_0_and_1() {
+        let p = kaiser_glow_bc6h();
+        let w = work(hard_step(), Domain::Hdr, false);
+        let c = build_chain_for_output(&w, &p, None, Subtype::Glow);
+        let (ex, ey) = resolve_edges(&c[0], &p);
+        let raw = crate::filter::resample_rgb_xy(
+            &c[0],
+            (c[1].width, c[1].height),
+            MipFilter::Kaiser,
+            p.mips.kaiser_width,
+            ex,
+            ey,
+        );
+        assert!(
+            raw.px.iter().any(|q| q[..3].iter().any(|&v| v < 0.0)),
+            "the fixture must ring below 0"
+        );
+        assert!(
+            raw.px.iter().any(|q| q[..3].iter().any(|&v| v > 1.0)),
+            "the fixture must ring above 1"
+        );
+        for (k, level) in c.iter().enumerate().skip(1) {
+            assert!(
+                level
+                    .px
+                    .iter()
+                    .all(|q| q[..3].iter().all(|&v| (0.0..=1.0).contains(&v))),
+                "level {k} outside [0, 1]"
+            );
+        }
+    }
+
+    /// KF-C18: the clamp at 1 is the HDR Kaiser path's alone. A 0/4 step through box and tent on the Hdr domain keeps
+    /// its values above 1 (the flat side stays near 4 at every level); Kaiser on the same image is 1 there. Catches the clamp at 1 applied to every Hdr chain
+    /// (box or tent bytes moved) and one missing from Kaiser.
+    #[test]
+    fn only_the_hdr_kaiser_chain_clamps_at_1() {
+        let mut img = hard_step();
+        for px in &mut img.px {
+            for v in &mut px[..3] {
+                *v *= 4.0;
+            }
+        }
+        let w = work(img, Domain::Hdr, false);
+        let max = |f: MipFilter| {
+            let mut p = kaiser_glow_bc6h();
+            p.mips.filter = f;
+            let c = build_chain_for_output(&w, &p, None, Subtype::Glow);
+            c.iter()
+                .skip(1)
+                .flat_map(|l| l.px.iter().flat_map(|q| q[..3].iter().copied()))
+                .fold(0.0f32, f32::max)
+        };
+        assert!(max(MipFilter::Box) > 3.9, "box keeps 4");
+        assert!(max(MipFilter::Tent) > 3.9, "tent keeps 4");
+        assert_eq!(max(MipFilter::Kaiser), 1.0, "Kaiser stops at 1");
+    }
+
+    /// FNV-1a over the bits of every texel (all four lanes) of every level of `c`, level sizes included.
+    fn chain_digest(c: &[Rgba32F]) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut eat = |v: u32| {
+            for b in v.to_le_bytes() {
+                h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        for l in c {
+            eat(l.width);
+            eat(l.height);
+            for q in &l.px {
+                for v in q {
+                    eat(v.to_bits());
+                }
+            }
+        }
+        h
+    }
+
+    /// KF-C18 pin: the complete Hdr box and tent chains of the ringing 0/1 step keep the bits they had before the
+    /// Kaiser clamp. The digests are the values of those chains at 4acbe510 (the commit before the clamp), computed
+    /// from a build of it, not by hand. Catches a clamp at 1 reaching box or tent, and box substituted for tent (or
+    /// the reverse), which the plateau value alone does not see.
+    #[test]
+    fn hdr_box_and_tent_chains_keep_their_bits() {
+        let w = work(hard_step(), Domain::Hdr, false);
+        let digest = |f: MipFilter| {
+            let mut p = kaiser_glow_bc6h();
+            p.mips.filter = f;
+            chain_digest(&build_chain_for_output(&w, &p, None, Subtype::Glow))
+        };
+        assert_eq!(digest(MipFilter::Box), 0x5937_a8b0_1cde_6349, "box chain");
+        assert_eq!(digest(MipFilter::Tent), 0xa34d_0574_714b_8dd7, "tent chain");
+        assert_ne!(digest(MipFilter::Box), digest(MipFilter::Tent));
+    }
+
+    /// `mips.anti_ringing` and `mips.kaiser_width` apply on the HDR Kaiser path as on sRGB colour: keyless, level 1
+    /// rings outside its footprint, keyed every level stays inside; width 6 changes level 1. Catches the two settings
+    /// ignored on the Hdr domain (a box chain is inside its footprints and the same at every width).
+    #[test]
+    fn hdr_kaiser_takes_anti_ringing_and_kaiser_width() {
+        let w = work(hard_step(), Domain::Hdr, false);
+        let mut p = kaiser_glow_bc6h();
+        let keyless = build_chain_for_output(&w, &p, None, Subtype::Glow);
+        assert!(
+            worst_outside(&keyless[0], &keyless[1]) > 1e-4,
+            "keyless must ring"
+        );
+        p.mips.anti_ringing = true;
+        let keyed = build_chain_for_output(&w, &p, None, Subtype::Glow);
+        for (k, level) in keyed.iter().enumerate().skip(1) {
+            let out = worst_outside(&keyed[0], level);
+            assert!(out <= 1e-7, "level {k}: {out} outside its footprint");
+        }
+        p.mips.anti_ringing = false;
+        p.mips.kaiser_width = 6;
+        let wide = build_chain_for_output(&w, &p, None, Subtype::Glow);
+        assert_ne!(wide[1].px, keyless[1].px, "width 6 must change level 1");
     }
 
     /// Passes without the key too (a pin of the exact value): wrap edges, columns alternating 0.25 and 0.75 (alpha 0

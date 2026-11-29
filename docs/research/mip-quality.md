@@ -1,6 +1,6 @@
 # Mip filters and coverage ranking, measured on the decoded output
 
-For modders and contributors weighing `mips.filter`, `mips.anti_ringing`, `mips.edge`, `mips.kaiser_width` and `mips.coverage_rank` on colour textures: how each one scores against box on the decoded DDS, on 252 colour textures and 500 cutouts. Measured 2026-11-27 with the release build of commit f971f99c (engine 3.2.0, BC7 on the AVX-512 path). The background reading on mip filters is in [Mipmap filters, normal maps and alpha coverage](mipmaps-and-alpha.md); the rulings are DECISIONS [Note LX](../../.claude/DECISIONS.md).
+For modders and contributors weighing `mips.filter`, `mips.anti_ringing`, `mips.edge`, `mips.kaiser_width` and `mips.coverage_rank` on colour textures: how each one scores against box on the decoded DDS, on 252 colour textures and 500 cutouts. Measured 2026-11-27 with the release build of commit f971f99c (engine 3.2.0, BC7 on the AVX-512 path). Two later sections have their own date and build: [Kaiser speed](#kaiser-speed) (2026-11-28) and [Kaiser on BC6H and RGBA16F](#kaiser-on-bc6h-and-rgba16f) (2026-11-29). The background reading on mip filters is in [Mipmap filters, normal maps and alpha coverage](mipmaps-and-alpha.md); the rulings are DECISIONS [Note LX](../../.claude/DECISIONS.md).
 
 ## The verdict
 
@@ -601,6 +601,140 @@ No default changed. These are data for the owner's call on the mip defaults.
 ### Not measured
 
 - C6 and C7 have no shading metric in this run, so these numbers cannot decide C6; it also needs the meshes' glossiness.
+
+## Kaiser speed
+
+For anyone who uses `mips.filter = kaiser` on a big set and wants to know what got faster and whether any pixel moved: the mip step builds about 2.2 times as fast on one thread and 3.8 times as fast across six, and no output byte changed. Measured 2026-11-28 on the Linux test VM (Wine, 6 vCPUs, on an Intel Core i9-13900K host). Only ratios between two builds timed in one block mean anything on that VM; the seconds are not comparable with other pages.
+
+### The builds
+
+- **Base:** commit 0188f3de, the build before this work. T1's base side is its test harness (`bin\t1-4c9ebaf3`; its production code equals the base's, the diff holds only test code). T2 and T3's base side is the 0188f3de `sdc.exe`.
+- **Candidate:** `bin\a-4acbe510`, the branch head 4acbe510 (the tree of ee7dbd68: Task 3 and the BC6H work below; the reverted Task 5 is not in it).
+
+### What changed
+
+- **Kaiser taps at an integer stretch (Task 3, 826ebcc1).** Each tap is the kernel's mean over its source texel, which costs 32 kernel calls (Note LX8). When the source size is a whole multiple of the output size (every level of a power-of-two texture), every row of the tap table is row 0's weights shifted by whole texels, bit for bit. The table now computes row 0 once and every row reads it. A fractional stretch (a resize to a size that is not a divisor) keeps the per-row computation. Bytes unchanged.
+- **Box step: skipped.** The decision table runs a task only when its part is a big enough share of the Kaiser chain (taps 10 %, box step 10 %, passes 25 %). After Task 3 the box step was 6.2 % at 1024² and 8.9 % at 8192², under 10 %.
+- **Row and column passes (Task 5, 723e772f): tried and reverted (4acbe510).** It kept every byte. In one same-block A/B on the VM the passes took 1.044 s with Task 3 and 1.355 s with Task 5 on one thread (0.203 against 0.297 s over all threads), and the whole Kaiser chain 1.466 against 1.782 s (0.649 against 0.732 s). A byte-identical speed change that measures slower does not stay.
+- **Footprint bounds: not touched.** Only the anti-ringing path runs it; plain Kaiser never does. See the profile below.
+- **Stage B, f32 accumulation: not run.** T1 passed with the byte-identical changes alone, so the precision change the plan kept in reserve was not needed. Tent and Mitchell are unchanged.
+
+### How it was judged
+
+The pass marks were written as data before any number was seen: `criteria.json` (SHA-256 e9d2c248b1f8df96b8540680aef0555d23399e0de244706494c1fbb575baae28). The checker that reads the timing files went through four versions while a Codex review found ways an honest mistake could pass; the final inventory is hashed in `criteria-v4.sha256` (SHA-256 ce87eb4abddcea574acbc6b6b4c5d0e78c77bb2a0fa3895069899539e410c9da), and v4 only added mechanical checks. All files live in the run root `kaiser-fast\` under the bench folder, outside the repo.
+
+- **A1:** every output byte equal, base against candidate. 4,608 files in 30 reports (24 comparisons, the tiled ones as 4096² and 8192²), 0 unequal. **PASS.**
+- **T1:** the candidate's Kaiser mip step takes at most 0.50 of the base's, on one thread and on the global pool. The in-process harness times the whole Kaiser chain over the 252 corpus textures, profiling off. **PASS on both.**
+- **T2:** a box convert is no slower than the base by more than max(3 %, the base's own spread). **PASS on both measures.**
+- **T3:** reported, no threshold.
+
+Every block was clean on its first attempts: T1 and T2 5 clean pairs of 5 each, T3 one clean pair each, one warm-up pair per block not counted, no repeat rejected.
+
+### Timing
+
+| Test | Base median | Candidate median | Ratio |
+|---|---|---|---|
+| T1, one thread (5 pairs) | 34.147 s | 15.238 s | **0.4463** |
+| T1, global pool, 6 threads (5 pairs) | 25.658 s | 6.712 s | **0.2616** |
+
+| Test (box rgba8 convert, 252 textures, 5 pairs) | Base median | Candidate median | Base spread | Limit |
+|---|---|---|---|---|
+| T2 wall | 4686.7 ms | 4656.8 ms | 3.54 % | 4852.5 ms |
+| T2 summed `mips` spans | 2.3881 s | 2.3866 s | 5.47 % | 2.519 s |
+
+Both T2 spreads are above the 3 % floor, so the limit widened to the spread. The candidate sits below the base on both, so it would pass at 3 % too.
+
+| T3, one clean pair each | Measure | Candidate / base |
+|---|---|---|
+| Kaiser, `mips` spans summed | 40.29 s / 64.96 s | 0.620 |
+| Kaiser with anti-ringing, wall | 14.80 s / 23.11 s | 0.641 |
+| Kaiser, width 6, wall | 14.72 s / 24.25 s | 0.607 |
+| BC7 convert, wall | 76.16 s / 82.54 s | 0.923 |
+| Tiled 4096², wall | 3.11 s / 3.57 s | 0.871 |
+| Tiled 8192², wall | 23.08 s / 25.37 s | 0.910 |
+
+T1 is the mip step alone. A whole Kaiser convert spends 0.62 of its summed mips time; with BC7 encoding in the same run the wall time falls to 0.92.
+
+### Where the Kaiser time goes
+
+The in-process profile of the Kaiser chain on one thread, as shares of `chain_kaiser` (VM, clean blocks). The footprint bounds row is a separate measurement: plain Kaiser (anti-ringing off) never calls it, so its share is the cost of computing the bounds alone, given relative to the plain chain's time. The parts overlap, so the shares add to more than 1. The base and after-Task-3 rows are separate blocks, so their `chain_kaiser` times are indicative; T1 is the judged ratio.
+
+| Part | Base 1024² (24 textures) | After Task 3, 1024² | Base 8192² (2 tiled) | After Task 3, 8192² |
+|---|---|---|---|---|
+| Taps (x and y) | 0.611 | 0.143 | 0.158 | 0.015 |
+| Row and column passes | 0.321 | 0.713 | 0.729 | 0.848 |
+| Box step | 0.028 | 0.062 | 0.076 | 0.089 |
+| Footprint bounds (anti-ringing path only) | 0.211 | 0.470 | 0.424 | 0.486 |
+| `chain_kaiser` time | 3.282 s | 1.465 s | 11.021 s | 9.297 s |
+
+On a whole base convert of the 252 textures the summed `mips` spans were 3.65 s for box and 86.52 s for Kaiser (wall 5.05 s and 18.73 s). Footprint bounds, the work of finding which source texels each output texel covers, runs only with anti-ringing; timing the bounds computation alone gives 47 to 49 % of the plain chain's time after Task 3 (production also clamps every output texel to the bounds, which this does not time). No task targeted it. The plain chain's remaining time is the passes (71 % and 85 %).
+
+## Kaiser on BC6H and RGBA16F
+
+For anyone who sets `mips.filter = kaiser` and has colour textures going to BC6H or RGBA16F: Kaiser is allowed there when the image stays within 0 to 1. Measured 2026-11-29 with build `bin\k-26936db9` (branch head 26936db9, engine 3.2.0), untimed, on the PC. The rulings are DECISIONS [Note LZ](../../.claude/DECISIONS.md), LZ2.
+
+### The rule
+
+- **Who:** colour and HDR sub-types without alpha weighting, in BC6H or RGBA16F. The cubemap is left out: its mips are built in direction space, so Kaiser would never run.
+- **Per image:** Kaiser when every RGB value the conversion reads is within 0 to 1; otherwise tent, with the Info note `CFG-FILTER-RANGE` that names the peak. A NaN or infinite value counts as out of range.
+- **Clamp (owner decision 2026-11-29, "Ship, clamp at 1"):** an HDR Kaiser result is clamped to 0 to 1 at every level, as sRGB Kaiser is. HDR box and tent keep values above 1.
+- **Anti-ringing and width:** `mips.anti_ringing` and `mips.kaiser_width` apply as on sRGB colour.
+
+### What was measured
+
+56 corpus PNGs promoted to 16-bit (all within 0 to 1), each converted to BC6H with box, tent and Kaiser. With every value within 0 to 1 the image is display-referred colour in a half-float container, so SSIMULACRA2 applies once the decoded BC6H is clamped to 0 to 1 and encoded to sRGB, as metric B does on sRGB colour (the clamped values are counted in K5). Lower ends below are the lower end of the 95 % interval of the mean difference over the 56 textures, n 56 in every row.
+
+- **K1:** SSIMULACRA2 in the render test (views 0 to 3, box and Gaussian pixel filter), Kaiser against tent. Pass: median difference at least -0.005 and interval lower end at least -0.02.
+- **K2:** PSNR and SSIMULACRA2 against the Lanczos-8 reference at levels 1 to 4, Kaiser against tent, the same limits.
+- **K3:** the HDR path's Kaiser levels equal the sRGB path's Kaiser levels from the same linear source, texel for texel. After the clamp this is exact equality.
+- **K4, K5:** reported. K4 is K1 and K2 against box. K5 counts the decoded BC6H RGB channel values (not texels) outside 0 to 1 that the scorer clamps.
+- **K0, K6, K_filter:** K0 the set is complete (56 jobs, 16 gated rows); K6 the box and tent outputs of BC6H and RGBA16F and the above-1 sources are byte-equal to the base, and an above-1 source asked for Kaiser writes the tent bytes with one `CFG-FILTER-RANGE` per file; K_filter the three trees hold the filter they were asked for.
+
+### K0, K3, K6 and K_filter
+
+All four **PASS**. K1, K2, K4 and K5 are reported and gate nothing after the owner's decision. K3: 56 pairs, 0 differing texels, none above 1. K6: every box and tent file equal (56 of 56 in each BC6H and RGBA16F tree, 2 of 2 on the above-1 sources `bright-exr` and `bright-hdr`), and both above-1 sources write tent bytes with their note (peak 100). K_filter: 56 records per tree, none with another filter. No sRGB byte moved: base against this build, 252 corpus textures, box and Kaiser, rgba8 and BC7, 4 reports, 252 of 252 equal each.
+
+### K1 and K2: Kaiser against tent
+
+Kaiser misses K1 on 5 of 8 view rows and K2 on SSIMULACRA2 at level 4, with or without the clamp. The owner accepted that with the clamp (2026-11-29). Median and interval lower end, plain Kaiser (the run on build a-4acbe510, no clamp at 1) against clamped (this build):
+
+| Row | Plain median / lower end | Clamped median / lower end | Limit met |
+|---|---|---|---|
+| View 0, Gaussian | 0.075 / -1.484 | 0.018 / -1.507 | no |
+| View 1, Gaussian | 0.157 / -1.590 | 0.157 / -1.612 | no |
+| View 2, Gaussian | 1.846 / -0.097 | 1.846 / -0.054 | no |
+| View 3, Gaussian | -1.348 / -5.290 | -1.640 / -5.388 | no |
+| View 0, box | 2.413 / 1.616 | 2.321 / 1.594 | yes |
+| View 1, box | 3.446 / 1.887 | 3.446 / 1.867 | yes |
+| View 2, box | 2.551 / 0.912 | 2.551 / 0.952 | yes |
+| View 3, box | 0.184 / -1.735 | 0.184 / -1.821 | no |
+| Level 1, PSNR | 4.317 / 3.659 | 4.317 / 3.658 | yes |
+| Level 2, PSNR | 4.533 / 3.606 | 4.524 / 3.600 | yes |
+| Level 3, PSNR | 4.675 / 3.856 | 4.676 / 3.849 | yes |
+| Level 4, PSNR | 4.587 / 3.838 | 4.583 / 3.831 | yes |
+| Level 1, SSIMULACRA2 | 4.424 / 3.781 | 4.425 / 3.772 | yes |
+| Level 2, SSIMULACRA2 | 4.710 / 4.017 | 4.726 / 3.994 | yes |
+| Level 3, SSIMULACRA2 | 5.802 / 5.048 | 5.799 / 5.035 | yes |
+| Level 4, SSIMULACRA2 | 1.037 / -0.655 | 0.947 / -0.828 | no |
+
+The clamp is not uniformly worse: the lower end fell on 14 rows and rose on 2 (view 2, both pixel filters). The biggest move is Gaussian view 3, median -1.348 to -1.640.
+
+### K4, K5 and the reported rows
+
+Kaiser against box (clamped build): PSNR to the reference is higher at every level, median +2.57 dB (level 1) to +3.94 dB (level 4), lower ends +1.91 to +3.27. SSIMULACRA2 to the reference is higher by a median of +2.71, +4.44, +5.12 and +0.71 at levels 1 to 4 (the level 4 lower end is -0.74). In the render test the medians range from -0.49 to +0.57 and the lowest lower end is -4.67 (Gaussian view 3).
+
+Against tent, the reported guard rows (median difference, Kaiser minus tent): halo energy -0.00014 at level 1 (n 47) and +0.00008, +0.00006, +0.00005 at levels 2 to 4; shimmer excess +0.00032, +0.00049, +0.00044, +0.00070 in views 0 to 3. The overshoot share (counted before the clamp) is 0.0031, 0.0060, 0.0066 and 0.0059 at levels 1 to 4, where tent's is 0.
+
+K5, decoded BC6H RGB channel values clamped per mip level (a texel with two such channels counts twice) (levels 0 to 7; levels 8 to 10 are 0 in every row):
+
+| Build | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|---|---|
+| Box | 155070 | 36181 | 9912 | 3047 | 467 | 103 | 15 | 0 |
+| Tent | 155070 | 32381 | 7403 | 1933 | 257 | 19 | 9 | 0 |
+| Kaiser, plain | 155070 | 49433 | 18940 | 6050 | 828 | 170 | 16 | 1 |
+| Kaiser, clamped at 1 | 155070 | 36154 | 11641 | 3633 | 461 | 101 | 16 | 1 |
+
+The clamp took Kaiser's clamped channel-value counts at level 1 from 49,433 to 36,154, close to box's 36,181.
 
 ## Next step
 

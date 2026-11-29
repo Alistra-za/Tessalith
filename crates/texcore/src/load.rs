@@ -25,6 +25,24 @@ pub struct SourceMeta {
     pub dds_dxgi: Option<u32>,
     /// A single cube DDS (DECISIONS DS7): the image is its six mip-0 faces side by side, a 6:1 strip.
     pub dds_cube: bool,
+    /// The RGB of an OpenEXR with alpha as stored (straight), recorded while it was un-premultiplied; `None` when the
+    /// load did not un-premultiply (no EXR, no alpha, or `exr_straight`).
+    pub exr_stored: Option<ExrStored>,
+}
+
+/// Per channel R, G, B of an un-premultiplied OpenEXR's stored values: the largest finite value (as `f32::to_bits`, so
+/// [`SourceMeta`] keeps `Eq`; 0 when a channel has no finite value) and the count of NaN and infinite values.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExrStored {
+    pub max_bits: [u32; 3],
+    pub nonfinite: [u64; 3],
+}
+
+impl ExrStored {
+    /// The largest finite stored value of R, G and B.
+    pub fn max(&self) -> [f32; 3] {
+        self.max_bits.map(f32::from_bits)
+    }
 }
 
 /// Decode `path` to float RGBA. The dimension limit is checked from the header before the float pixel buffer is
@@ -36,17 +54,18 @@ pub fn load_image(path: &Path) -> Result<(Rgba32F, SourceInfo), LoadError> {
 /// `load_image`; `exr_straight` reads an OpenEXR with alpha as straight alpha (as stored) instead of
 /// un-premultiplying it (`alpha.exr_straight`, Note BQ15).
 pub fn load_image_as(path: &Path, exr_straight: bool) -> Result<(Rgba32F, SourceInfo), LoadError> {
-    load_meta(path, exr_straight).map(|(img, info, _)| (img, info))
+    load_meta(path, exr_straight, false).map(|(img, info, _)| (img, info))
 }
 
 /// `load_image`, with the ICC flag and a DDS input's DXGI format. A `.dds` path is read as a DDS (mip 0).
 pub fn load_image_meta(path: &Path) -> Result<(Rgba32F, SourceInfo, SourceMeta), LoadError> {
-    load_meta(path, false)
+    load_meta(path, false, true)
 }
 
 fn load_meta(
     path: &Path,
     exr_straight: bool,
+    want_meta: bool,
 ) -> Result<(Rgba32F, SourceInfo, SourceMeta), LoadError> {
     if path
         .extension()
@@ -70,7 +89,7 @@ fn load_meta(
             path: path.to_path_buf(),
             msg: e.to_string(),
         })?;
-    decode(reader, path, exr_straight)
+    decode(reader, path, exr_straight, want_meta)
 }
 
 /// Note FM: Krita (`.kra`) and OpenRaster (`.ora`) files are discovered but not read. The name decides, so the
@@ -114,11 +133,13 @@ pub fn decoded_header(path: &Path) -> Option<(u32, u32, u8)> {
 
 /// Decode with the `image` decoder `reader` picked, MAX_DIM-checked from its header first.
 /// An OpenEXR with alpha is un-premultiplied (OpenEXR stores premultiplied colour; trace-debug #30, Note BQ15):
-/// RGB / A where A > 0, unclamped; A = 0 texels stay as stored. `exr_straight` skips it.
+/// RGB / A where A > 0, unclamped; A = 0 texels stay as stored. `exr_straight` skips it. While it un-premultiplies, the
+/// stored RGB maxima and non-finite counts go into [`SourceMeta::exr_stored`].
 fn decode<R: std::io::BufRead + std::io::Seek>(
     mut reader: image::ImageReader<R>,
     path: &Path,
     exr_straight: bool,
+    want_meta: bool,
 ) -> Result<(Rgba32F, SourceInfo, SourceMeta), LoadError> {
     let err = |e: image::ImageError| LoadError::Decode {
         path: path.to_path_buf(),
@@ -150,15 +171,49 @@ fn decode<R: std::io::BufRead + std::io::Seek>(
     let raw = img.into_rgba32f().into_raw();
     let mut px: Vec<[f32; 4]> = bytemuck::allocation::try_cast_vec(raw)
         .unwrap_or_else(|(_, raw)| raw.as_chunks::<4>().0.to_vec());
-    if exr && info.has_alpha && !exr_straight {
-        for p in px.iter_mut().filter(|p| p[3] > 0.0) {
+    // The same pass records the stored (straight) RGB, before the division, for a conversion that reads it straight.
+    // A load that does not ask for the metadata skips the accumulation: the plan has recorded it already.
+    let unpremultiply = exr && info.has_alpha && !exr_straight;
+    let exr_stored = if !unpremultiply {
+        None
+    } else if want_meta {
+        let mut max = [f32::NEG_INFINITY; 3];
+        let mut nonfinite = [0u64; 3];
+        for p in &mut px {
+            for c in 0..3 {
+                if p[c].is_finite() {
+                    max[c] = max[c].max(p[c]);
+                } else {
+                    nonfinite[c] += 1;
+                }
+            }
             let a = p[3];
-            for c in &mut p[..3] {
-                *c /= a;
+            if a > 0.0 {
+                for c in &mut p[..3] {
+                    *c /= a;
+                }
             }
         }
-    }
-    Ok((Rgba32F { width, height, px }, info, SourceMeta::default()))
+        Some(ExrStored {
+            max_bits: max.map(|m| if m.is_finite() { m } else { 0.0 }.to_bits()),
+            nonfinite,
+        })
+    } else {
+        for p in &mut px {
+            let a = p[3];
+            if a > 0.0 {
+                for c in &mut p[..3] {
+                    *c /= a;
+                }
+            }
+        }
+        None
+    };
+    let meta = SourceMeta {
+        exr_stored,
+        ..SourceMeta::default()
+    };
+    Ok((Rgba32F { width, height, px }, info, meta))
 }
 
 /// Width and height of `path` from its header alone, MAX_DIM-checked: a `.dds` from its DDS header, anything else
@@ -315,6 +370,91 @@ fn load_dds(path: &Path) -> Result<(Rgba32F, SourceInfo, SourceMeta), LoadError>
         SourceMeta {
             dds_dxgi: Some(f.format.dxgi()),
             dds_cube: f.is_cubemap,
+            exr_stored: None,
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A path in the system temp folder; the file is removed when this drops.
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    fn temp(name: &str) -> Temp {
+        Temp(std::env::temp_dir().join(format!("texcore-load-{}-{name}", std::process::id())))
+    }
+
+    fn exr(path: &Path, px: [[f32; 4]; 2]) {
+        let img = image::ImageBuffer::from_fn(2, 1, |x, _| image::Rgba(px[x as usize]));
+        image::DynamicImage::ImageRgba32F(img).save(path).unwrap();
+    }
+
+    /// Stored texels (0.75, 0.2, 0.1, A 0.5) and (0.9, 0.3, 0.05, A 0): the planned load un-premultiplies the first to
+    /// (1.5, 0.4, 0.2) and leaves the A = 0 one alone, and records the stored maxima over both, (0.9, 0.3, 0.1) (hand
+    /// values). Catches maxima recorded after the division (R would be 1.5) and maxima of the divided texels only (B
+    /// would be 0.2, G 0.4).
+    #[test]
+    fn an_unpremultiplied_exr_records_its_stored_maxima() {
+        let f = temp("stored.exr");
+        exr(&f.0, [[0.75, 0.2, 0.1, 0.5], [0.9, 0.3, 0.05, 0.0]]);
+        let (img, _, meta) = load_image_meta(&f.0).unwrap();
+        assert_eq!(img.px, [[1.5, 0.4, 0.2, 0.5], [0.9, 0.3, 0.05, 0.0]]);
+        let stored = meta.exr_stored.expect("the load un-premultiplied");
+        assert_eq!(stored.max(), [0.9, 0.3, 0.1]);
+        assert_eq!(stored.nonfinite, [0; 3]);
+        // The straight load keeps both texels as stored and records nothing.
+        let (img, _, meta) = load_meta(&f.0, true, true).unwrap();
+        assert_eq!(img.px, [[0.75, 0.2, 0.1, 0.5], [0.9, 0.3, 0.05, 0.0]]);
+        assert_eq!(meta.exr_stored, None);
+    }
+
+    /// A load that does not ask for the metadata un-premultiplies the same pixels and records no maxima (the plan
+    /// recorded them already). Catches a load that accumulates for every caller, and one that skips the division too.
+    #[test]
+    fn a_load_without_metadata_unpremultiplies_but_records_nothing() {
+        let f = temp("nometa.exr");
+        exr(&f.0, [[0.75, 0.2, 0.1, 0.5], [0.9, 0.3, 0.05, 0.0]]);
+        let (img, _, meta) = load_meta(&f.0, false, false).unwrap();
+        assert_eq!(img.px, [[1.5, 0.4, 0.2, 0.5], [0.9, 0.3, 0.05, 0.0]]);
+        assert_eq!(meta.exr_stored, None);
+        assert_eq!(load_image_as(&f.0, false).unwrap().0.px, img.px);
+    }
+
+    /// Non-finite stored values are counted per channel and left out of the maxima (hand values: R holds +inf and 0.5,
+    /// B NaN and 0.25). Catches an infinite maximum and a missed count.
+    #[test]
+    fn an_unpremultiplied_exr_counts_non_finite_stored_values() {
+        let f = temp("nonfinite.exr");
+        exr(
+            &f.0,
+            [[f32::INFINITY, 0.25, f32::NAN, 0.5], [0.5, 0.5, 0.25, 1.0]],
+        );
+        let (_, _, meta) = load_image_meta(&f.0).unwrap();
+        let stored = meta.exr_stored.expect("the load un-premultiplied");
+        assert_eq!(stored.nonfinite, [1, 0, 1]);
+        assert_eq!(stored.max(), [0.5, 0.5, 0.25]);
+    }
+
+    /// Pin (passes at RED for the trait check): a PNG and an EXR without alpha are not un-premultiplied, so they record
+    /// nothing, and `SourceMeta` keeps its public traits. Catches stored maxima recorded for every load.
+    #[test]
+    fn only_an_unpremultiplied_exr_records_stored_maxima() {
+        fn assert_eq_copy<T: Eq + Copy + Default>() {}
+        assert_eq_copy::<SourceMeta>();
+        let png = temp("plain.png");
+        image::RgbImage::from_pixel(2, 2, image::Rgb([200, 10, 30]))
+            .save(&png.0)
+            .unwrap();
+        assert_eq!(load_image_meta(&png.0).unwrap().2.exr_stored, None);
+        let rgb = temp("rgb.exr");
+        let img = image::ImageBuffer::from_pixel(2, 2, image::Rgb([2.0f32, 0.5, 0.25]));
+        image::DynamicImage::ImageRgb32F(img).save(&rgb.0).unwrap();
+        assert_eq!(load_image_meta(&rgb.0).unwrap().2.exr_stored, None);
+    }
 }
