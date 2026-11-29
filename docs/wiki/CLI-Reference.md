@@ -219,6 +219,7 @@ warning <input>: <CODE> <message>
 blocking <input>: <CODE> <message>
 error <input>: <CODE> <message>
 info  <input>: CFG-FILTER-IGNORED <message>
+info  <input>: CFG-FILTER-RANGE <message>
 done: N converted, N up to date, N skipped (N on purpose), N failed, N failed validation, N cancelled
 done: N converted, N up to date, N skipped (N on purpose), N failed, validation off, N cancelled
 done: ..., N failed, N failed validation (complex types only), N cancelled
@@ -227,7 +228,7 @@ done: ..., N cancelled, N kept from an older encode version (--ev re-encodes), N
 done: ..., N cancelled, N kept at a higher target
 ```
 
-- Codes of severity warning and above are printed, plus the info code `CFG-FILTER-IGNORED`; other info codes are recorded but not printed. Paths use forward slashes.
+- Codes of severity warning and above are printed, plus the info codes `CFG-FILTER-IGNORED` and `CFG-FILTER-RANGE`; other info codes are recorded but not printed. Paths use forward slashes.
 - The `done` line gains a kept count for each kind `if-changed` kept at least one output of, and names no count of 0 ([why](#re-runs-and-if-changed)). Kept outputs also count under "up to date".
 - With `[export] also`, only the PBR folder's `done` line shows kept counts. The Vanilla and CM folders' `done` lines never do, even when outputs there were kept.
 - With `--json`, the `OUT-KEPT-OLDER-ENCODE` event splits its count by format and texture type.
