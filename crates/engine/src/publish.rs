@@ -1299,6 +1299,159 @@ pub(crate) fn long_form(p: &Path) -> io::Result<PathBuf> {
     Ok(p.to_path_buf())
 }
 
+/// A cross-process lock: a lock file opened with share mode 0 and held for as long as the value lives, as `modscan`'s
+/// `ScanLock` does (spec C13). The manifest takes `_sdc/manifest.lock` with it; the GUI's sidecar takes its own.
+///
+/// Stale-lock rule (FS-T1 rule 3): exclusion is the live handle, not the file. A crashed holder's handle is closed by
+/// the OS, and the next [`FileLock::take`] reopens the leftover file. The file is never deleted and has no age
+/// threshold.
+pub struct FileLock {
+    #[cfg(windows)]
+    _file: File,
+}
+
+impl FileLock {
+    /// Creates `path`'s folder, then opens `path` exclusively, retrying every 50 ms while another handle holds it;
+    /// `None` once `wait` has run out (`Duration::ZERO` tries once).
+    #[cfg(windows)]
+    pub fn take(path: &Path, wait: std::time::Duration) -> io::Result<Option<FileLock>> {
+        use std::os::windows::fs::OpenOptionsExt;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let end = std::time::Instant::now() + wait;
+        loop {
+            match File::options()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .share_mode(0)
+                .open(path)
+            {
+                Ok(file) => return Ok(Some(FileLock { _file: file })),
+                Err(e) if sharing_violation(&e) => {
+                    if std::time::Instant::now() >= end {
+                        return Ok(None);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// shortcut: no lock off Windows, where Tessalith does not ship; upgrade to std `File::try_lock` if it ever does.
+    #[cfg(not(windows))]
+    pub fn take(_path: &Path, _wait: std::time::Duration) -> io::Result<Option<FileLock>> {
+        Ok(Some(FileLock {}))
+    }
+}
+
+/// A real second process for the lock tests (Tasks 6 and 13): an in-process pair is already serialised by the
+/// process's own mutexes and proves nothing.
+#[cfg(feature = "test-hooks")]
+pub mod test_support {
+    use super::FileLock;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::path::Path;
+    use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+    const VAR: &str = "SDC_LOCK_CHILD";
+
+    /// The child's half, run by a test binary's `lock_child` test: with `SDC_LOCK_CHILD=<lock path>` it takes that
+    /// lock, prints `locked` and holds it until `release` (or the end of stdin); without the variable it does nothing.
+    pub fn run_lock_child() {
+        let Some(lock) = std::env::var_os(VAR) else {
+            eprintln!("skipped: lock child only");
+            return;
+        };
+        let held = FileLock::take(Path::new(&lock), std::time::Duration::from_secs(5))
+            .expect("open the lock file")
+            .expect("the lock is free");
+        let mut out = std::io::stdout().lock();
+        // On its own line: libtest has printed its header before the test runs.
+        writeln!(out, "\nlocked").unwrap();
+        out.flush().unwrap();
+        drop(out);
+        let mut line = String::new();
+        while std::io::stdin().lock().read_line(&mut line).unwrap_or(0) > 0 {
+            if line.trim() == "release" {
+                break;
+            }
+            line.clear();
+        }
+        drop(held);
+    }
+
+    /// A child process holding a lock, started by [`LockChild::spawn`]. Dropping it kills the child, so a failed
+    /// assertion never leaves a holder behind.
+    pub struct LockChild {
+        child: Child,
+        stdin: Option<ChildStdin>,
+        stdout: BufReader<ChildStdout>,
+    }
+
+    impl LockChild {
+        /// Re-runs the current test binary on its test `test_name` (a `lock_child` test) with `SDC_LOCK_CHILD=lock`,
+        /// set on this command only, and returns once the child printed `locked`.
+        pub fn spawn(test_name: &str, lock: &Path) -> LockChild {
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test_name, "--nocapture"])
+                .env(VAR, lock)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .unwrap();
+            let stdin = child.stdin.take();
+            let stdout = BufReader::new(child.stdout.take().unwrap());
+            let mut this = LockChild {
+                child,
+                stdin,
+                stdout,
+            };
+            let mut seen = String::new();
+            loop {
+                let mut line = String::new();
+                if this.stdout.read_line(&mut line).unwrap() == 0 {
+                    panic!(
+                        "the lock child exited before it took {}: {seen}",
+                        lock.display()
+                    );
+                }
+                if line.trim() == "locked" {
+                    return this;
+                }
+                seen.push_str(&line);
+            }
+        }
+
+        /// Tells the child to release the lock and waits for it to exit.
+        pub fn release(mut self) {
+            if let Some(mut stdin) = self.stdin.take() {
+                writeln!(stdin, "release").unwrap();
+            }
+            let mut rest = String::new();
+            let _ = self.stdout.read_to_string(&mut rest);
+            let status = self.child.wait().unwrap();
+            assert!(status.success(), "the lock child failed: {rest}");
+        }
+
+        /// Kills the child (TerminateProcess, so no error reporting can stall it) and waits for it to exit.
+        pub fn crash(mut self) {
+            self.child.kill().unwrap();
+            self.child.wait().unwrap();
+        }
+    }
+
+    impl Drop for LockChild {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
 /// Which seam a test hook fills.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
@@ -3002,5 +3155,48 @@ mod tests {
         assert_eq!(publish_stream(&late, streamed().as_slice()).unwrap(), None);
         assert_eq!(fs::read(&late).unwrap(), b"late");
         assert!(temps(d.path()).is_empty());
+    }
+
+    /// The second process of the lock tests (`test_support::LockChild`); a plain run only says so.
+    #[test]
+    fn lock_child() {
+        test_support::run_lock_child()
+    }
+
+    #[cfg(windows)]
+    const LOCK_CHILD: &str = "publish::tests::lock_child";
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_lock_excludes_another_process() {
+        use std::time::Duration;
+        let d = tempfile::tempdir().unwrap();
+        let lock = d.path().join("x.lock");
+        let child = test_support::LockChild::spawn(LOCK_CHILD, &lock);
+        assert!(FileLock::take(&lock, Duration::ZERO).unwrap().is_none());
+        child.release();
+        assert!(FileLock::take(&lock, Duration::ZERO).unwrap().is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_crashed_holder_leaves_a_takeable_lock() {
+        use std::time::Duration;
+        let d = tempfile::tempdir().unwrap();
+        let lock = d.path().join("x.lock");
+        test_support::LockChild::spawn(LOCK_CHILD, &lock).crash();
+        assert!(FileLock::take(&lock, Duration::ZERO).unwrap().is_some());
+        assert!(lock.is_file(), "the lock file is never deleted");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn take_creates_the_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let lock = d.path().join("_sdc").join("x.lock");
+        assert!(FileLock::take(&lock, std::time::Duration::ZERO)
+            .unwrap()
+            .is_some());
+        assert!(lock.is_file());
     }
 }
