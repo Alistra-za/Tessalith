@@ -466,37 +466,35 @@ pub fn run(a: DilateArgs) -> Result<i32, EngineError> {
     Ok(code)
 }
 
-/// Which input holds each output path of a run, under its ASCII-lowercased path: two inputs must not write one file on
-/// a case-insensitive disk, and a refusal protects every case alias of its destination for the rest of the run
-/// (FS-C25). On a case-sensitive folder that may leave a distinct file unwritten; it is listed, never lost.
+/// Which input holds each output path of a run, under the engine's `publish::path_key` (absolute, Unicode case
+/// folded, `/` for `\`): two inputs must not write one file on a case-insensitive disk, and a refusal protects every
+/// case or separator alias of its destination for the rest of the run (FS-C25). On a case-sensitive folder that may
+/// leave a distinct file unwritten; it is listed, never lost.
 #[derive(Default)]
 struct Claims {
     written: std::collections::HashMap<String, PathBuf>,
     kept: std::collections::HashMap<String, (PathBuf, NotWritten)>,
 }
 
-fn fold(dest: &Path) -> String {
-    dest.to_string_lossy().to_ascii_lowercase()
-}
-
 impl Claims {
     /// The input that wrote `dest` or an alias of it.
     fn written_by(&self, dest: &Path) -> Option<&PathBuf> {
-        self.written.get(&fold(dest))
+        self.written.get(&publish::path_key(dest))
     }
 
     /// The input whose refusal covers `dest` or an alias of it, and that refusal.
     fn kept_by(&self, dest: &Path) -> Option<&(PathBuf, NotWritten)> {
-        self.kept.get(&fold(dest))
+        self.kept.get(&publish::path_key(dest))
     }
 
     fn wrote(&mut self, dest: &Path, src: &Path) {
-        self.written.insert(fold(dest), src.to_path_buf());
+        self.written
+            .insert(publish::path_key(dest), src.to_path_buf());
     }
 
     fn kept(&mut self, dest: &Path, src: &Path, nw: &NotWritten) {
         self.kept
-            .entry(fold(dest))
+            .entry(publish::path_key(dest))
             .or_insert_with(|| (src.to_path_buf(), nw.clone()));
     }
 }
@@ -651,6 +649,9 @@ mod tests {
         assert_eq!(src, &PathBuf::from("a.png"));
         assert_eq!(held.reason, NotWrittenReason::AppearedDuringExport);
         assert!(c.kept_by(Path::new("out/other.png")).is_none());
+        // The engine's key: Unicode case and either separator.
+        c.kept(Path::new("out/\u{c9}.png"), Path::new("e.png"), &nw);
+        assert!(c.kept_by(Path::new("out\\\u{e9}.png")).is_some());
         let mut w = Claims::default();
         w.wrote(rock, Path::new("a.png"));
         assert_eq!(w.written_by(lower), Some(&PathBuf::from("a.png")));
@@ -702,6 +703,100 @@ mod tests {
         let rows: Vec<_> = kept.iter().map(|k| k.path.clone()).collect();
         assert_eq!(rows, [out.join("Rock.png"), out.join("rock.png")]);
         assert_eq!(kept[1].reason, NotWrittenReason::AppearedDuringExport);
+    }
+
+    /// For each `(folder, name, ext)`: `<root>/<folder>/<name>.<ext>` (4x4, 8-bit gray) with `<name>_matid.png`
+    /// (left half valid) beside it.
+    fn inputs(root: &Path, files: &[(&str, &str, &str)]) {
+        for (sub, name, ext) in files {
+            let dir = root.join(sub);
+            std::fs::create_dir_all(&dir).unwrap();
+            image::GrayImage::from_fn(4, 4, |_, _| image::Luma([90]))
+                .save(dir.join(format!("{name}.{ext}")))
+                .unwrap();
+            image::GrayImage::from_fn(4, 4, |x, _| image::Luma([if x < 2 { 255 } else { 0 }]))
+                .save(dir.join(format!("{name}_matid.png")))
+                .unwrap();
+        }
+    }
+
+    /// Runs `patterns` with `--overwrite` while a foreign file appears at `foreign` during the first encode, and
+    /// checks it survives and that both inputs' outputs are listed, the second as covered by the first refusal.
+    fn alias_kept(patterns: Vec<String>, out: Option<PathBuf>, foreign: &Path, second: &Path) {
+        let q = foreign.to_path_buf();
+        let _h = on_encode_start(move || std::fs::write(&q, b"foreign").unwrap());
+        let (code, kept) = collect(DilateArgs {
+            patterns,
+            recursive: false,
+            mask: None,
+            out,
+            overwrite: true,
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(foreign).unwrap(), b"foreign");
+        assert_eq!(code, 1);
+        let rows: Vec<_> = kept.iter().map(|k| (k.path.clone(), &k.reason)).collect();
+        let appeared = &NotWrittenReason::AppearedDuringExport;
+        assert_eq!(
+            rows,
+            [
+                (foreign.to_path_buf(), appeared),
+                (second.to_path_buf(), appeared)
+            ]
+        );
+    }
+
+    /// Catches a key that folds ASCII only: `é.png` is `É.png` on NTFS, so the second input would observe the
+    /// foreign `É.png` and replace it under `--overwrite`.
+    #[test]
+    fn a_refusal_protects_a_unicode_case_alias() {
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("\u{c9}.txt"), b"x").unwrap();
+        if !out.join("\u{e9}.txt").exists() {
+            eprintln!("skipped: the temp folder does not fold Unicode case");
+            return;
+        }
+        inputs(d.path(), &[("a", "\u{c9}", "png"), ("b", "\u{e9}", "png")]);
+        let patterns = [("a", "\u{c9}"), ("b", "\u{e9}")]
+            .iter()
+            .map(|(sub, n)| {
+                let p = d.path().join(sub).join(format!("{n}.png"));
+                p.to_string_lossy().into_owned()
+            })
+            .collect();
+        alias_kept(
+            patterns,
+            Some(out.clone()),
+            &out.join("\u{c9}.png"),
+            &out.join("\u{e9}.png"),
+        );
+    }
+
+    /// Catches a key that keeps the separators as spelled: `set/a/Rock.png` and `set\a\Rock.tga` both go to
+    /// `set\a\dilated\Rock.png`, so the second input would replace the foreign file the first one refused.
+    #[cfg(windows)]
+    #[test]
+    fn a_refusal_protects_a_separator_alias() {
+        let d = tempfile::tempdir().unwrap();
+        inputs(
+            d.path(),
+            &[("set/a", "Rock", "png"), ("set/a", "Rock", "tga")],
+        );
+        let root = d.path().display();
+        let patterns = vec![
+            format!("{root}/set/a/Rock.png"),
+            format!("{root}\\set\\a\\Rock.tga"),
+        ];
+        let dest = d
+            .path()
+            .join("set")
+            .join("a")
+            .join("dilated")
+            .join("Rock.png");
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        alias_kept(patterns, None, &dest, &dest);
     }
 
     /// An `--overwrite` over an unchanged file still replaces it, so the guard above is not a command that never
