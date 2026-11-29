@@ -52,7 +52,7 @@ fn every_panel_field_has_one_place() {
 #[test]
 fn the_whole_field_to_group_table_is_pinned() {
     use PanelGroup::*;
-    let table: [(&str, Option<PanelGroup>); 31] = [
+    let table: [(&str, Option<PanelGroup>); 35] = [
         ("subtype", None),
         ("format", None),
         ("channels.green_convention", None),
@@ -61,7 +61,6 @@ fn the_whole_field_to_group_table_is_pinned() {
         ("alpha.compare", Some(Alpha)),
         ("mips.coverage", Some(Alpha)),
         ("encoder.bc1_alpha", Some(Alpha)),
-        ("alpha.exact_opaque", Some(Alpha)),
         ("alpha.parallax", Some(Alpha)),
         ("alpha.exr_straight", Some(Alpha)),
         ("mips.levels", Some(Mipmaps)),
@@ -77,6 +76,12 @@ fn the_whole_field_to_group_table_is_pinned() {
         ("color.content", Some(Compression)),
         ("encoder.effort", Some(Compression)),
         ("encoder.bc7_weights", Some(Compression)),
+        // Note LR, LR8: the Channel guard row and its four fields; exact opaque is the guard's A, in Compression.
+        ("encoder.channel_guard", Some(Compression)),
+        ("encoder.channel_guard.r", Some(Compression)),
+        ("encoder.channel_guard.g", Some(Compression)),
+        ("encoder.channel_guard.b", Some(Compression)),
+        ("alpha.exact_opaque", Some(Compression)),
         ("encoder.perceptual", Some(Compression)),
         ("header", Some(Compression)),
         ("encoder.bc3_search", Some(Compression)),

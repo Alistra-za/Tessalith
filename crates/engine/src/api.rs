@@ -24,6 +24,7 @@ use crate::pack;
 use crate::pipeline::{check_in_place, process_file, FileError, FileTracker};
 use crate::policy::*;
 use crate::presets::*;
+use crate::profile::{self, Stage as Timing};
 use crate::session::{fill_cache_key, pack_cache_key, AnalysisCache, PackEntry};
 use crate::shader::{MeshAlpha, Shader, ShaderPick};
 use crate::suggest::{is_pbr_set, SuggestContext};
@@ -159,6 +160,7 @@ pub struct BatchRequest {
     pub validate: bool,
     /// GUI (DECISIONS AG91): counters the planner updates while it loads and resolves; nothing is emitted or written.
     pub plan_progress: Option<PlanProgress>,
+    pub profile: Option<crate::profile::Recorder>,
     /// GUI (v2 artist checks, check 3, DECISIONS Note CL20): measure each eligible texture's detail ratio during the
     /// run. `Off` for the CLI.
     pub low_detail: LowDetailMode,
@@ -234,6 +236,7 @@ impl BatchRequest {
             dry_run: false,
             validate: false, // Note LG: off, as the owner ruled ("Off, like sdc").
             plan_progress: None,
+            profile: None,
             low_detail: LowDetailMode::Off,
             derive: None,
             skip_root: None,
@@ -314,6 +317,7 @@ impl BatchRequest {
             // A run setting: it changes no plan, so toggling it re-plans nothing.
             validate: _,
             plan_progress: _,
+            profile: _, // stage timing; not a planning input
             low_detail,
             derive,
             skip_root,
@@ -450,6 +454,14 @@ impl PlanFailure {
     }
 }
 
+fn profile_first_source<T>(
+    recorder: Option<&profile::Recorder>,
+    sources: &[T],
+    path: impl FnOnce(&T) -> &Path,
+) -> Option<profile::Scope> {
+    recorder.and_then(|r| sources.first().map(|s| r.enter_input(path(s))))
+}
+
 /// Packing pass 2 and the derive step (spec §5.9, §6.4; Note CN): each item is admitted on the calling thread at
 /// `est(item)` bytes, then `work` runs on the pool under `catch_unwind`, so a panic fails that item alone at the stage
 /// it had entered (preflight P18). One result per item, in order; `None` = cancelled before its Load started.
@@ -471,13 +483,21 @@ fn admit_all<T: Sync>(
 ) -> Vec<Option<Result<ResolvedJob, PlanFailure>>> {
     let slots: Vec<Mutex<Option<Result<ResolvedJob, PlanFailure>>>> =
         items.iter().map(|_| Mutex::new(None)).collect();
+    let join = profile::span(Timing::ScopeJoin);
     pool.in_place_scope(|scope| {
+        let _span = profile::span(Timing::Dispatch);
         for (item, slot) in items.iter().zip(&slots) {
             if cancel.is_cancelled() {
                 continue;
             }
-            let est = est(item);
-            budget.acquire(est);
+            let est = {
+                let _span = profile::span(Timing::PlanAdmitEstimate);
+                est(item)
+            };
+            {
+                let _span = profile::span(Timing::PlanAdmitWait);
+                budget.acquire(est);
+            }
             let admitted = Admitted(budget, est);
             let work = &work;
             #[cfg(feature = "test-hooks")]
@@ -502,6 +522,7 @@ fn admit_all<T: Sync>(
             });
         }
     });
+    drop(join);
     slots
         .into_iter()
         .map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner()))
@@ -825,10 +846,75 @@ fn job_dims_by(
         .or(own)
 }
 
+/// What `mips::footprint_bounds(src, dst)` holds (Note LX4): the row-pass min and max images (dst width x src
+/// height) and the two bounds images (dst width x dst height), 16 B a texel each, plus its two span tables (one
+/// range per destination column and per destination row).
+fn anti_ringing_bytes(src: (u32, u32), dst: (u32, u32)) -> u64 {
+    let (dw, sh, dh) = (u64::from(dst.0), u64::from(src.1), u64::from(dst.1));
+    let span = std::mem::size_of::<std::ops::Range<usize>>() as u64;
+    32 * dw * sh + 32 * dw * dh + span * (dw + dh)
+}
+
+/// What a tent-ranked coverage fit holds at its peak (Note LX6), for a chain of `levels` levels from `l0` (each axis
+/// halved, at least 1, per level) whose level 0 is fitted too when `fit_level0` (after a resize). While resampling
+/// level i: the rank arrays of levels 1 to i (4 B a texel), both tent tap tables of `filter::axis_taps`
+/// (`filter::tap_table_bytes`: per row a `Vec` header and 2·reach + 2 entries, reach = ceil(stretch) + 1 for tent;
+/// one entry when the axis keeps its size) and the f64 row pass (level i's width x mip 0's height). While fitting:
+/// every rank array and the selection's indices (8 B a texel) of the largest level fitted. The larger of the two.
+fn rank_bytes(l0: (u32, u32), levels: u32, fit_level0: bool) -> u64 {
+    let taps = |n: u32, m: u32| {
+        crate::filter::tap_table_bytes(n, m, MipFilter::Tent, crate::config::DEFAULT_KAISER_WIDTH)
+    };
+    let (mut l, mut ranks, mut resample, mut level1) = (l0, 0u64, 0u64, 0u64);
+    for i in 1..levels {
+        l = ((l.0 / 2).max(1), (l.1 / 2).max(1));
+        let texels = u64::from(l.0) * u64::from(l.1);
+        let mid = 8 * u64::from(l.0) * u64::from(l0.1);
+        resample = resample.max(ranks + taps(l0.0, l.0) + taps(l0.1, l.1) + mid + 4 * texels);
+        ranks += 4 * texels;
+        if i == 1 {
+            level1 = texels;
+        }
+    }
+    let sorted = if fit_level0 {
+        u64::from(l0.0) * u64::from(l0.1)
+    } else {
+        level1
+    };
+    resample.max(ranks + 8 * sorted)
+}
+
+/// The tap tables of the largest polyphase resample of a job filtered with `f` (MQ-C17, Note LX8): both axes'
+/// `filter::axis_taps` tables (`filter::tap_table_bytes`, Kaiser at `kaiser_width`) of each level below mip 0, each
+/// resampled from mip 0 at `to` (each axis halved, at least 1, per level), and of a down resize from the grown image.
+/// One resample's tables are live at a time, so the largest counts.
+fn polyphase_tap_bytes(
+    f: MipFilter,
+    kaiser_width: u8,
+    grown: (u32, u32),
+    to: (u32, u32),
+    levels: u32,
+) -> u64 {
+    use crate::filter::tap_table_bytes;
+    let pair = |src: (u32, u32), dst: (u32, u32)| {
+        tap_table_bytes(src.0, dst.0, f, kaiser_width)
+            + tap_table_bytes(src.1, dst.1, f, kaiser_width)
+    };
+    let resize = if grown != to { pair(grown, to) } else { 0 };
+    let (mut l, mut chain) = (to, 0u64);
+    for _ in 1..levels {
+        l = ((l.0 / 2).max(1), (l.1 / 2).max(1));
+        chain = chain.max(pair(to, l));
+    }
+    resize.max(chain)
+}
+
 /// [`estimated_bytes`] of the job's input, plus what its variance bake holds (DECISIONS R4; the M4 carry "the
 /// summed-area table counts against `--mem-budget`", a length pyramid since R5), plus (S-mips-11) 8 B/texel for a
-/// non-box filter's intermediate and 32 B/texel for a resize (64 when an axis grows), both on the input's size, plus, for complex grass,
-/// one more float chain (both half chains and the stacked chain are live together in `grass::build`).
+/// non-box filter's intermediate and 32 B/texel for a resize (64 when an axis grows), both on the input's size,
+/// plus a non-box filter's tap tables ([`polyphase_tap_bytes`]), plus, for complex grass, one more float chain (both half chains and the stacked chain are live together in `grass::build`), plus, with
+/// `mips.anti_ringing` on a Mitchell or Kaiser job, the footprint bounds of its largest step ([`anti_ringing_bytes`]),
+/// plus, with `mips.coverage_rank = tent` where coverage preservation applies, the ranked fit's peak ([`rank_bytes`]).
 fn job_bytes(job: &ResolvedJob) -> u64 {
     let p = &job.profile;
     let own = input_dims(&job.input);
@@ -867,6 +953,47 @@ fn job_bytes(job: &ResolvedJob) -> u64 {
         } else {
             32
         };
+        // Note LX4: the footprint bounds of the largest Mitchell or Kaiser step, level 1 (each axis halved, at least 1)
+        // or the down resize from the grown image, whichever is larger.
+        // A cube builds its mips in direction space: no footprint pass and no ranked fit (so no charge for either).
+        let ringing = if job.cube.is_none() && crate::mips::anti_ringing(p, p.mips.filter) {
+            let level1 = ((to.0 / 2).max(1), (to.1 / 2).max(1));
+            let grown = (to.0.max(w), to.1.max(h));
+            let resize = if grown != to {
+                anti_ringing_bytes(grown, to)
+            } else {
+                0
+            };
+            // MQ-C14: no chain term when only mip 0 is built (`mips.levels` none or one level).
+            let chain = if crate::mips::level_count(to.0, to.1, &p.mips.levels) > 1 {
+                anti_ringing_bytes(to, level1)
+            } else {
+                0
+            };
+            chain.max(resize)
+        } else {
+            0
+        };
+        // Note LX6: whatever the RGB filter (box charges nothing above), on the written size. Complex grass is charged
+        // for the whole job, more than its top half needs.
+        let rank = if job.cube.is_none()
+            && p.mips.coverage_rank == CoverageRank::Tent
+            && p.coverage_enabled()
+        {
+            let levels = crate::mips::level_count(to.0, to.1, &p.mips.levels);
+            rank_bytes(to, levels, to != (w, h))
+        } else {
+            0
+        };
+        // MQ-C17: every polyphase resample (tent, Mitchell and Kaiser alike) holds its two tap tables.
+        // A cube's faces use area resizing and a direction-space chain, so a cube job builds no tap tables.
+        let taps = if p.mips.filter != MipFilter::Box && job.cube.is_none() {
+            let levels = crate::mips::level_count(to.0, to.1, &p.mips.levels);
+            let grown = (to.0.max(w), to.1.max(h));
+            polyphase_tap_bytes(p.mips.filter, p.mips.kaiser_width, grown, to, levels)
+        } else {
+            0
+        };
         let grass = if p.subtype == Subtype::ComplexGrass {
             texels * 16 * 134 / 100
         } else {
@@ -885,7 +1012,7 @@ fn job_bytes(job: &ResolvedJob) -> u64 {
             let output = if dj.kind == GrassStack { 2 } else { 1 };
             texels * 16 * (colour + 1 + detail + output)
         });
-        texels * (filter + resize) + grass + derived + lengths
+        texels * (filter + resize) + taps + grass + derived + lengths + ringing + rank
     });
     // DECISIONS DS8: a cube holds every source plus three float cubes of its face size (base, blur copy, mip chain).
     let cube = job.cube.as_ref().map_or(0, |c| {
@@ -912,6 +1039,33 @@ fn job_bytes(job: &ResolvedJob) -> u64 {
             .map_or(0, crate::bake::BakeJob::estimated_bytes)
 }
 
+/// Declared before the batch scope and its root span, so both close before the call ends,
+/// including when planning or conversion returns early.
+struct ProfileCall<'a> {
+    recorder: &'a profile::Recorder,
+    id: u32,
+    limit: u64,
+    peak: u64,
+}
+
+impl<'a> ProfileCall<'a> {
+    fn begin(req: &'a BatchRequest, kind: profile::CallKind) -> Option<Self> {
+        let recorder = req.profile.as_ref()?;
+        Some(Self {
+            recorder,
+            id: recorder.begin_call(kind, 0),
+            limit: 0,
+            peak: 0,
+        })
+    }
+}
+
+impl Drop for ProfileCall<'_> {
+    fn drop(&mut self) {
+        self.recorder.end_call(self.id, self.limit, self.peak);
+    }
+}
+
 /// The admission limit: `--mem-budget`, else half of physical memory (spec §5.9).
 fn budget_limit(req: &BatchRequest) -> u64 {
     if req.mem_budget > 0 {
@@ -922,10 +1076,12 @@ fn budget_limit(req: &BatchRequest) -> u64 {
 }
 
 fn thread_pool(jobs: usize) -> Result<rayon::ThreadPool, EngineError> {
+    let _span = profile::span(Timing::PoolBuild);
     rayon::ThreadPoolBuilder::new()
         .num_threads(jobs)
         .thread_name(|i| format!("sdc-worker-{i}"))
         .build()
+        .inspect(|pool| profile::note_pool_threads(pool.current_num_threads()))
         .map_err(|e| EngineError::Fatal(format!("thread pool: {e}")))
 }
 
@@ -1046,6 +1202,7 @@ thread_local! {
 
 /// Hash recorded outputs in parallel, preserving plan order for the final existence check and reporting.
 fn classify_ready_jobs<'a>(
+    run_call: Option<u32>,
     plan: &'a Plan,
     existing: &BTreeMap<String, ManifestEntry>,
     pool: &rayon::ThreadPool,
@@ -1060,6 +1217,12 @@ fn classify_ready_jobs<'a>(
             .into_par_iter()
             .map(|job| {
                 let key = output_key(&req.output_root, &job.output);
+                let _job = req
+                    .profile
+                    .as_ref()
+                    .zip(run_call)
+                    .map(|(r, call)| r.enter_job(call, &key));
+                let _span = profile::span(Timing::Currency);
                 let recorded = existing.get(&key).map(|e| {
                     if req.on_existing == OnExisting::IfChanged
                         && !cancel.is_cancelled()
@@ -1112,7 +1275,7 @@ fn ready_verdict(policy: OnExisting, exists: bool, recorded: Option<Currency>) -
 /// - `Stale`: another output stamp (Note Y1), a failed or missing validation (ruling O2), other sources or pack
 ///   roles, or another source SHA-256.
 /// - The encode version: another `encode_version` for the sub-type, another encoder tag (the rgbcx patch only for
-///   BC1/BC3/BC4/BC5), or on BC1/BC3 a `bc1_model` other than [`BC1_ENCODE_ID`] (missing counts). With `ev` (the
+///   BC1/BC3/BC4/BC5, the bc7e fixes only for BC7), or on BC1/BC3 a `bc1_model` other than [`BC1_ENCODE_ID`] (missing counts). With `ev` (the
 ///   run's `--ev` scope covers the output) `Stale`, else kept (`older_encode`).
 /// - The profile: the same hash changes nothing, except a `max` record of engine 3.0.0 or older, or of unknown
 ///   version, against a job at `max` on a format that reads the radius (Note LI4). Else the record's own profile
@@ -1159,10 +1322,11 @@ pub(crate) fn currency(
             }))
         })
     };
-    if !(passed
-        && same_sources()
-        && pack_roles_match(e, job)
-        && sha256_file(&job.input).is_ok_and(|h| h == e.source_sha256))
+    if !(passed && same_sources() && pack_roles_match(e, job) && {
+        let _span = profile::span(Timing::CurrencyHash);
+        sha256_file(&job.input)
+    }
+    .is_ok_and(|h| h == e.source_sha256))
     {
         return Currency::Stale;
     }
@@ -1174,14 +1338,14 @@ pub(crate) fn currency(
         Format::Bc1 | Format::Bc3 | Format::Bc4 | Format::Bc5
     );
     let older_encode = !encode_current(e, encode_version(job.profile.subtype))
-        || (&rec.bc7enc_rdo, &rec.ispctc, &rec.ispc, &rec.bc7e_patch)
-            != (
-                &encoders.bc7enc_rdo,
-                &encoders.ispctc,
-                &encoders.ispc,
-                &encoders.bc7e_patch,
-            )
+        || (&rec.bc7enc_rdo, &rec.ispctc, &rec.bc7e_patch)
+            != (&encoders.bc7enc_rdo, &encoders.ispctc, &encoders.bc7e_patch)
+        // The ISPC compiler builds only the bc7e (BC7) and ISPC TC (BC6H) objects, so other formats ignore the tag
+        // (Note LU2).
+        || (matches!(format, Format::Bc6hUf16 | Format::Bc7) && rec.ispc != encoders.ispc)
         || (rgbcx && rec.rgbcx_patch != encoders.rgbcx_patch)
+        // bc7e patch 0005 changes only BC7 bytes, so other formats ignore the tag (Note LR).
+        || (format == Format::Bc7 && rec.bc7e_fixes != encoders.bc7e_fixes)
         || (matches!(format, Format::Bc1 | Format::Bc3)
             && e.bc1_model.as_deref() != Some(BC1_ENCODE_ID));
     if older_encode && ev {
@@ -1852,8 +2016,25 @@ impl Engine {
         cancel: &CancelToken,
         cache: &AnalysisCache,
     ) -> Result<(Plan, Prepared, BTreeSet<String>, BTreeSet<String>), EngineError> {
+        let mut timing = ProfileCall::begin(req, profile::CallKind::Plan);
+        let _batch = timing.as_ref().map(|t| t.recorder.enter_batch(t.id));
+        let _span = profile::span(Timing::Plan);
         let p = self.prepare(req, rep, cancel)?;
         let (plan, pbr, f) = self.plan_sets(&p, None, rep, cancel, cache)?;
+        if let Some(t) = &mut timing {
+            t.limit = budget_limit(req);
+            t.peak = plan.peak_admitted_bytes;
+            t.recorder.note_request(
+                req.inputs.first().map(PathBuf::as_path),
+                &req.output_root,
+                req.jobs,
+                &plan.preset_id,
+                match plan.target {
+                    Target::Cs => "cs",
+                    Target::Vanilla => "vanilla",
+                },
+            );
+        }
         Ok((plan, p, pbr, f))
     }
 
@@ -1867,6 +2048,7 @@ impl Engine {
         rep: &Reporter,
         cancel: &CancelToken,
     ) -> Result<Prepared, EngineError> {
+        let _span = profile::span(Timing::PlanPrepare);
         let _ = cancel; // nothing here checks it yet
         let Setup {
             registry,
@@ -1886,12 +2068,15 @@ impl Engine {
                 )));
             }
         }
-        let (mut files, unreadable) = discover_reporting(
-            &req.inputs,
-            &req.output_root,
-            req.recursive,
-            req.skip_root.as_deref(),
-        )
+        let (mut files, unreadable) = {
+            let _span = profile::span(Timing::PlanDiscover);
+            discover_reporting(
+                &req.inputs,
+                &req.output_root,
+                req.recursive,
+                req.skip_root.as_deref(),
+            )
+        }
         .map_err(|e| EngineError::Usage(format!("discover: {e}")))?;
         // F3b: `[inputs]` aliases rename files before anything reads their names.
         let read_as_warnings = match (&project_config, project_root(req)) {
@@ -2303,6 +2488,8 @@ impl Engine {
              source: Option<SourceStamp>,
              hints: crate::analyse::AnalyseHints|
              -> Result<(ResolvedJob, crate::analyse::Analysis, SourceInfo), LoadError> {
+                let _input = req.profile.as_ref().map(|r| r.enter_input(&f.path));
+                let _span = profile::span(Timing::PlanFile);
                 let enter = |st: Stage| {
                     stage.set(st);
                     #[cfg(feature = "test-hooks")]
@@ -2317,9 +2504,13 @@ impl Engine {
                         hit
                     }
                     None => {
-                        let (img, info, meta) = load_image_meta(&f.path)?;
+                        let (img, info, meta) = {
+                            let _span = profile::span(Timing::PlanLoad);
+                            load_image_meta(&f.path)?
+                        };
                         cache.count_loads(1);
                         enter(Stage::Analyse);
+                        let _span = profile::span(Timing::PlanAnalyse);
                         let mut a = analyse_with(&img, &info, hints);
                         a.dds_dxgi = meta.dds_dxgi;
                         a.dds_cube = meta.dds_cube;
@@ -2333,6 +2524,7 @@ impl Engine {
                                 cache.make_thumb(&img, &info),
                             );
                         }
+                        drop(_span);
                         drop(img);
                         drop(admitted);
                         (a, info)
@@ -2348,7 +2540,10 @@ impl Engine {
                     info: &info,
                 };
                 let gras_diffuse = gras.contains(&crate::shader::gras_key(&f.game_path, &f.output));
-                let mut job = resolve_file_with(&ctx, &facts, gras_diffuse);
+                let mut job = {
+                    let _span = profile::span(Timing::PlanResolve);
+                    resolve_file_with(&ctx, &facts, gras_diffuse)
+                };
                 job.provenance.insert("target".into(), target_src.clone());
                 job.source = source;
                 Ok((job, a, info))
@@ -2363,7 +2558,9 @@ impl Engine {
         if let Some(p) = &progress {
             p.total.store(work.len(), Ordering::Relaxed);
         }
+        let join = profile::span(Timing::ScopeJoin);
         pool.in_place_scope(|scope| {
+            let _span = profile::span(Timing::Dispatch);
             for (item, slot) in work.iter().zip(&slots) {
                 #[cfg(feature = "test-hooks")]
                 cancel_on_load_for_test(&item.1.path, cancel);
@@ -2377,8 +2574,16 @@ impl Engine {
                 // Taken before the read, so a change made while it is loaded is seen as a change too.
                 let source = SourceStamp::of(path);
                 let cached = source.is_some_and(|s| cache.file(path, s, hints).is_some());
-                let est = if cached { 0 } else { estimated_bytes(path) };
-                budget.acquire(est);
+                let est = if cached {
+                    0
+                } else {
+                    let _span = profile::span(Timing::PlanAdmitEstimate);
+                    estimated_bytes(path)
+                };
+                {
+                    let _span = profile::span(Timing::PlanAdmitWait);
+                    budget.acquire(est);
+                }
                 let admitted = Admitted(&budget, est);
                 let resolve_one = &resolve_one;
                 let progress = &progress;
@@ -2404,6 +2609,7 @@ impl Engine {
                 });
             }
         });
+        drop(join);
 
         // Pass-1 jobs, with the work index, analysis and source info each one needs to be re-resolved (6c).
         let mut pass1_jobs: Vec<ResolvedJob> = vec![];
@@ -2733,6 +2939,9 @@ impl Engine {
             },
             |c| &c.virtual_input.output,
             |c, admitted, stage| {
+                let _input =
+                    profile_first_source(req.profile.as_ref(), &c.job.sources, |s| &s.path);
+                let _span = profile::span(Timing::PlanPack);
                 // The key includes every source's stamp, so an edited source misses the cache. A recipe
                 // without a key (a source with no stamp) is assembled every time and never stored.
                 let key = pack_cache_key(&c.job);
@@ -2891,6 +3100,8 @@ impl Engine {
             |(c, ..)| estimated_bytes(&c.target) + estimated_bytes(&c.fill.source.path),
             |(_, ji, ..)| jobs[*ji].output.as_path(),
             |&(c, ji, set, f), admitted, stage| {
+                let _input = req.profile.as_ref().map(|r| r.enter_input(&c.target));
+                let _span = profile::span(Timing::PlanFill);
                 let old = &jobs[ji];
                 // Fuzz-1a: against the set 6c resolved this member with.
                 let read = member_set(set, f, &f_sets);
@@ -3035,6 +3246,9 @@ impl Engine {
                 },
                 |c| &c.input.output,
                 |c, admitted, stage| {
+                    let _input =
+                        profile_first_source(req.profile.as_ref(), &c.job.sources, |s| &s.path);
+                    let _span = profile::span(Timing::PlanDerive);
                     let (asm, mean_rough) = crate::derive::assemble::assemble_derived_rough(&c.job)
                         .map_err(PlanFailure::of_pack)?;
                     cache.count_loads(c.job.sources.len() as u64);
@@ -3478,7 +3692,7 @@ impl Engine {
             EngineError::Fatal(format!("manifest {}: {e}", manifest.path().display()))
         })?;
         let pool = thread_pool(plan.request.jobs)?;
-        let verdicts = classify_ready_jobs(plan, &existing, &pool, cancel)
+        let verdicts = classify_ready_jobs(None, plan, &existing, &pool, cancel)
             .into_iter()
             .take_while(|_| !cancel.is_cancelled())
             .map(|(job, key, recorded)| {
@@ -3505,6 +3719,10 @@ impl Engine {
         rep: &Reporter,
         cancel: &CancelToken,
     ) -> Result<BatchSummary, EngineError> {
+        let mut timing = ProfileCall::begin(&plan.request, profile::CallKind::Run);
+        let _batch = timing.as_ref().map(|t| t.recorder.enter_batch(t.id));
+        let _span = profile::span(Timing::Run);
+        let run_call = timing.as_ref().map(|t| t.id);
         // Note HF9: a partial or excluding run covers the listed sets only, from its first event and count; an entry
         // with no set (an input duplicate) is a project-wide fact and stays.
         if let Some(only) = &plan.request.write_only {
@@ -3768,7 +3986,10 @@ impl Engine {
             Check(&'a ResolvedJob, String, &'a ManifestEntry),
         }
         let mut todo = vec![];
-        for (job, job_key, recorded) in classify_ready_jobs(&plan, &existing, &pool, cancel) {
+        for (job, job_key, recorded) in {
+            let _span = profile::span(Timing::RunClassify);
+            classify_ready_jobs(run_call, &plan, &existing, &pool, cancel)
+        } {
             if cancel.is_cancelled() {
                 summary.cancelled.push(job.input.clone());
                 continue;
@@ -3881,7 +4102,9 @@ impl Engine {
         // Admission runs on the calling thread (outside the pool) and only spawns admitted files, so no pool thread
         // ever blocks on the budget. A pool thread blocked in `acquire` while its nested band-parallel encode stole
         // another file's task could otherwise hold budget forever (deadlock).
+        let join = profile::span(Timing::ScopeJoin);
         pool.in_place_scope(|scope| {
+            let _span = profile::span(Timing::Dispatch);
             for work in &todo {
                 let job = match *work {
                     Work::Check(job, ..) | Work::Encode(job, ..) => job,
@@ -3890,8 +4113,14 @@ impl Engine {
                     lock(&state).cancelled.push(job.input.clone());
                     continue;
                 }
-                let est = job_bytes(job);
-                budget.acquire(est);
+                let est = {
+                    let _span = profile::span(Timing::RunAdmitEstimate);
+                    job_bytes(job)
+                };
+                {
+                    let _span = profile::span(Timing::RunAdmitWait);
+                    budget.acquire(est);
+                }
                 let admitted = Admitted(&budget, est);
                 if cancel.is_cancelled() {
                     drop(admitted);
@@ -3910,6 +4139,7 @@ impl Engine {
                             check_one(job, job_key, entry, cancel, rep, manifest, state)
                         }
                         Work::Encode(_, ref preset, replace_existing) => run_one(
+                            run_call,
                             job,
                             req,
                             preset,
@@ -3923,6 +4153,11 @@ impl Engine {
                 });
             }
         });
+        drop(join);
+        if let Some(t) = &mut timing {
+            t.limit = budget.limit;
+            t.peak = budget.peak.load(Ordering::Relaxed);
+        }
         let mut summary = state.into_inner().unwrap_or_else(|e| e.into_inner());
         summary.cancelled.sort();
         for w in kept_warnings(&summary, &req.ev, &older_by_format, &older_by_subtype) {
@@ -4099,6 +4334,7 @@ fn check_one(
     reason = "one file's call from the batch worker, whose job, request, preset, cancel token, reporter, manifest, summary state and replace flag each have a different owner; most go on unchanged to process_file"
 )]
 fn run_one(
+    run_call: Option<u32>,
     job: &ResolvedJob,
     req: &BatchRequest,
     preset: &PresetRef,
@@ -4110,10 +4346,16 @@ fn run_one(
 ) {
     let (set, path) = (Some(job.set_key.as_str()), Some(job.input.as_path()));
     let key = output_key(&req.output_root, &job.output);
+    let _job = req
+        .profile
+        .as_ref()
+        .zip(run_call)
+        .map(|(r, call)| r.enter_job(call, &key));
     let emit = |kind: EventKind| rep.emit_job(Some(&key), set, path, kind);
     emit(EventKind::FileStarted);
     let tracker = FileTracker::default();
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _span = profile::span(Timing::File);
         process_file(
             job,
             req,
@@ -4544,6 +4786,19 @@ mod tests {
     use super::*;
     use crate::manifest::ENGINE_VERSION;
 
+    #[test]
+    fn empty_candidate_has_no_profile_input() {
+        let recorder = profile::Recorder::new();
+        let result = std::panic::catch_unwind(|| {
+            profile_first_source(Some(&recorder), &[] as &[PathBuf], PathBuf::as_path)
+        });
+        assert!(
+            matches!(result, Ok(None)),
+            "profiling an empty candidate must leave it to the planner"
+        );
+        assert!(recorder.report("empty", vec![]).inputs.is_empty());
+    }
+
     /// DECISIONS DS7: admission counts a cube DDS as the 6w x h strip it loads as, in both header forms.
     #[test]
     fn cube_dds_input_dims_are_the_loaded_strip() {
@@ -4590,6 +4845,41 @@ mod tests {
         ));
         assert_eq!(face, 64);
         assert_eq!(job_bytes(&j), base + 6 * face * face * 16 * 3);
+    }
+
+    /// A cube job builds no tap tables (its faces use area resizing and a direction-space chain), so its estimate does
+    /// not move with the Kaiser width.
+    #[test]
+    fn a_cube_job_is_not_charged_tap_tables() {
+        let d = tempfile::tempdir().unwrap();
+        let mut j = png_job(d.path(), "sky_t.png", (384, 64), Subtype::Cubemap);
+        j.cube = Some(crate::cube::CubeJob {
+            layout: CubeLayout::Hstrip,
+            sources: vec![crate::cube::CubeSource {
+                path: j.input.clone(),
+                stamp: None,
+                face: None,
+            }],
+        });
+        j.profile.color = crate::config::ColorSpec {
+            content: crate::config::ColorContent::Srgb,
+            tag: crate::config::ColorTag::Srgb,
+        };
+        j.profile.mips.filter = MipFilter::Kaiser;
+        j.profile.mips.kaiser_width = 3;
+        let at3 = job_bytes(&j);
+        j.profile.mips.kaiser_width = 6;
+        assert_eq!(job_bytes(&j), at3);
+        // Nor anti-ringing or the ranked coverage fit: a cube builds its mips in direction space.
+        j.profile.mips.anti_ringing = true;
+        assert_eq!(job_bytes(&j), at3);
+        // Coverage preservation applies here, so only the cube gate keeps the rank term out.
+        j.profile.alpha.policy = AlphaPolicy::Cutout;
+        assert!(j.profile.coverage_enabled());
+        j.profile.mips.coverage_rank = CoverageRank::Box;
+        let box_rank = job_bytes(&j);
+        j.profile.mips.coverage_rank = CoverageRank::Tent;
+        assert_eq!(job_bytes(&j), box_rank);
     }
 
     #[test]
@@ -4919,6 +5209,159 @@ mod tests {
         image::GrayImage::new(31, 20).save(&grow).unwrap();
         job.input = grow;
         assert_eq!(job_bytes(&job), input_bytes(31, 20) + 31 * 20 * 64);
+    }
+
+    /// Note LX4: with `mips.anti_ringing` on a Mitchell or Kaiser job, the footprint bounds are charged from the
+    /// actual sizes: the larger of the chain's level-1 term and the down resize's term.
+    #[test]
+    fn job_bytes_counts_anti_ringing() {
+        let d = tempfile::tempdir().unwrap();
+        let added = |name: &str, dims: (u32, u32), filter: MipFilter| {
+            let mut j = png_job(d.path(), name, dims, Subtype::Diffuse);
+            j.profile.mips.filter = filter;
+            let off = job_bytes(&j);
+            j.profile.mips.anti_ringing = true;
+            job_bytes(&j) - off
+        };
+        // One span table entry is a `Range<usize>`: two words.
+        let span = std::mem::size_of::<std::ops::Range<usize>>() as u64;
+        // (a) 64x64, level 1 is 32x32: the row pass (32 x 64) and the bounds (32 x 32), 32 B a texel each, and the
+        // 32 + 32 span entries.
+        for f in [MipFilter::Kaiser, MipFilter::Mitchell] {
+            assert_eq!(
+                added("a.png", (64, 64), f),
+                32 * 32 * 64 + 32 * 32 * 32 + span * (32 + 32),
+                "{f:?}"
+            );
+        }
+        for f in [MipFilter::Tent, MipFilter::Box] {
+            assert_eq!(added("a.png", (64, 64), f), 0, "{f:?}");
+        }
+        // (b) 1x64 keeps its width of 1: level 1 is 1x32, so 32·1·64 + 32·1·32 and 1 + 32 span entries.
+        assert_eq!(
+            added("b.png", (1, 64), MipFilter::Kaiser),
+            32 * 64 + 32 * 32 + span * (1 + 32)
+        );
+        // (c) 64x40 is written 64x32 (only y shrinks): the resize's 32·64·40 + 32·64·32 + span·(64 + 32) beats
+        // level 1's (32x16) 32·32·32 + 32·32·16 + span·(32 + 16).
+        assert_eq!(
+            added("c.png", (64, 40), MipFilter::Kaiser),
+            32 * 64 * 40 + 32 * 64 * 32 + span * (64 + 32)
+        );
+        // (d) MQ-C14: only mip 0 is built and nothing resizes, so there is no footprint pass and nothing is charged.
+        let mut j = png_job(d.path(), "d.png", (64, 64), Subtype::Diffuse);
+        j.profile.mips.filter = MipFilter::Kaiser;
+        j.profile.mips.levels = crate::config::MipLevels::Keyword(crate::config::MipKeyword::None);
+        let off = job_bytes(&j);
+        j.profile.mips.anti_ringing = true;
+        assert_eq!(job_bytes(&j) - off, 0);
+    }
+
+    /// MQ-C17, Note LX8: a polyphase job (tent, Mitchell and Kaiser alike) is charged, beyond the box job and its 8 B a
+    /// texel, the two tap tables of its largest resample. A row is a 24 B `Vec` header and 2·reach + 2 entries of 16 B
+    /// (`(u32, f64)` on the 64-bit targets built), reach = ceil(radius · stretch) + 1, with the Kaiser radius its width.
+    #[test]
+    fn job_bytes_counts_polyphase_tap_tables() {
+        use crate::config::ResizeMode;
+        let d = tempfile::tempdir().unwrap();
+        let taps = |name: &str, dims: (u32, u32), filter: MipFilter, width: u8, half: bool| {
+            let mut j = png_job(d.path(), name, dims, Subtype::Diffuse);
+            if half {
+                j.profile.resize = ResizeMode::Half;
+            }
+            (j.profile.mips.filter, j.profile.mips.kaiser_width) = (MipFilter::Box, width);
+            let boxed = job_bytes(&j);
+            j.profile.mips.filter = filter;
+            job_bytes(&j) - boxed - 8 * u64::from(dims.0) * u64::from(dims.1)
+        };
+        // (a) 64x64: level 1 (32x32, stretch 2) has the largest tables, 32 rows an axis. Kaiser width 3: reach 7, 16
+        // entries a row; width 6: reach 13, 28 entries.
+        let k = MipFilter::Kaiser;
+        assert_eq!(
+            taps("a.png", (64, 64), k, 3, false),
+            2 * 32 * (24 + 16 * 16)
+        );
+        assert_eq!(
+            taps("a.png", (64, 64), k, 6, false),
+            2 * 32 * (24 + 28 * 16)
+        );
+        // Tent (reach 3, 8 entries) and Mitchell (reach 5, 12 entries) ignore the width.
+        for width in [3, 6] {
+            let tent = taps("a.png", (64, 64), MipFilter::Tent, width, false);
+            assert_eq!(tent, 2 * 32 * (24 + 8 * 16), "width {width}");
+            let mitchell = taps("a.png", (64, 64), MipFilter::Mitchell, width, false);
+            assert_eq!(mitchell, 2 * 32 * (24 + 12 * 16), "width {width}");
+        }
+        // (b) 4096x16 with `resize = half` is written 2048x8. The down resize (2048 rows from 4096 and 8 from 16, both
+        // stretch 2) beats level 1 of the chain (1024 + 4 rows at the same stretch).
+        assert_eq!(
+            taps("b.png", (4096, 16), k, 3, true),
+            (2048 + 8) * (24 + 16 * 16)
+        );
+        assert_eq!(
+            taps("b.png", (4096, 16), k, 6, true),
+            (2048 + 8) * (24 + 28 * 16)
+        );
+    }
+
+    /// Note LX6: with `mips.coverage_rank = tent` on a coverage-preserving job, `job_bytes` adds the larger of the rank
+    /// resample's peak and the fit's, from the actual level sizes. A tap table row is a 24 B `Vec` header and up to
+    /// 2·reach + 2 entries of 16 B (`(u32, f64)`, on the 64-bit targets built), reach = ceil(stretch) + 1 for tent; an
+    /// axis that keeps its size has one entry a row.
+    #[test]
+    fn job_bytes_counts_tent_rank() {
+        use crate::config::{
+            AlphaPolicy, CoverageRank, MipKeyword, MipLevels, Profile, ResizeMode,
+        };
+        let d = tempfile::tempdir().unwrap();
+        let added = |name: &str, dims: (u32, u32), set: &dyn Fn(&mut Profile)| {
+            let mut j = png_job(d.path(), name, dims, Subtype::Diffuse);
+            j.profile.alpha.policy = AlphaPolicy::Cutout;
+            j.profile.mips.filter = MipFilter::Box;
+            set(&mut j.profile);
+            let off = job_bytes(&j);
+            j.profile.mips.coverage_rank = CoverageRank::Tent;
+            job_bytes(&j) - off
+        };
+        let halved = |p: &mut Profile| {
+            p.resize = ResizeMode::Half;
+            p.resize_floor = 1;
+        };
+        let one_level = |p: &mut Profile| p.mips.levels = MipLevels::Keyword(MipKeyword::None);
+        // (a) 64x64: resampling level 1 (32x32) holds two tables of 32 rows at stretch 2 (reach 3, 8 entries), the f64
+        // row pass (32 x 64) and level 1's rank; that beats the fit, 4·(32·32 + 16·16 + 8·8 + 4·4 + 2·2 + 1·1) for every
+        // rank plus 8·32·32 for level 1's sort indices (13,652 B).
+        assert_eq!(
+            added("a.png", (64, 64), &|_| {}),
+            2 * 32 * (24 + 8 * 16) + 8 * 32 * 64 + 4 * 32 * 32
+        );
+        // Coverage off (`remove`): nothing.
+        assert_eq!(
+            added("a.png", (64, 64), &|p| p.alpha.policy = AlphaPolicy::Remove),
+            0
+        );
+        // (b) 1x64, wrapped 1x64 -> 1x32: x keeps its size (one row of one entry), y has 32 rows of 8; the row pass is
+        // 1 x 64 and level 1's rank 1 x 32. The fit, 4·(32 + 16 + 8 + 4 + 2 + 1) + 8·32, is smaller.
+        assert_eq!(
+            added("b.png", (1, 64), &|_| {}),
+            (24 + 16) + 32 * (24 + 8 * 16) + 8 * 64 + 4 * 32
+        );
+        // (c) 128x128 halved to 64x64: level 0 is fitted to the source's coverage, so the fit sorts all 64·64 texels,
+        // which beats the same resample peak as (a) (30,208 B).
+        assert_eq!(
+            added("c.png", (128, 128), &halved),
+            4 * (32 * 32 + 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2 + 1) + 8 * 64 * 64
+        );
+        // (d) MQ-C14: one level and no resize: no rank, nothing fitted.
+        assert_eq!(added("d.png", (64, 64), &one_level), 0);
+        // (e) One level after a resize: no rank, but level 0 is still sorted.
+        assert_eq!(
+            added("e.png", (128, 128), &|p| {
+                one_level(p);
+                halved(p);
+            }),
+            8 * 64 * 64
+        );
     }
 
     /// The kept lines end "it" after a count of 1 and "them" after more (the singular case is pinned in
@@ -5395,13 +5838,36 @@ mod tests {
             );
         }
         row("empty encode_version", same, same, &ev(""), [Stale, Stale]);
-        row(
-            "other ispc",
-            same,
-            same,
-            &|e| e.encoders.as_mut().unwrap().ispc = "1.0.0".into(),
-            [ENC, Stale],
-        );
+        // The ISPC compiler builds only the bc7e (BC7) and ISPC TC (BC6H) objects; other formats ignore the tag (Note LU).
+        for f in [
+            Format::Bc1,
+            Format::Bc3,
+            Format::Bc4,
+            Format::Bc5,
+            Format::Bc6hUf16,
+            Format::Bc7,
+            Format::Rgba8,
+        ] {
+            let want = match f {
+                Format::Bc6hUf16 | Format::Bc7 => [ENC, Stale],
+                _ => [Current, Current],
+            };
+            row(
+                &format!("{f:?} other ispc"),
+                &fmt(f),
+                same,
+                &|e| e.encoders.as_mut().unwrap().ispc = "1.0.0".into(),
+                want,
+            );
+            // A missing value cannot parse (the field has no serde default), so an empty one stands for it.
+            row(
+                &format!("{f:?} empty ispc"),
+                &fmt(f),
+                same,
+                &|e| e.encoders.as_mut().unwrap().ispc = String::new(),
+                want,
+            );
+        }
         // The rgbcx patches only change BC1/BC3/BC4/BC5 output; a record from before them is current for the rest.
         for f in [
             Format::Bc1,
@@ -5431,6 +5897,39 @@ mod tests {
                 &|e| {
                     e.encoders.as_mut().unwrap().rgbcx_patch =
                         Some("bc4-round-to-nearest@sha256:00".into())
+                },
+                want,
+            );
+        }
+        // bc7e patch 0005 only changes BC7 output; a record from before it is current for the rest (Note LR).
+        for f in [
+            Format::Bc1,
+            Format::Bc3,
+            Format::Bc4,
+            Format::Bc5,
+            Format::Bc6hUf16,
+            Format::Bc7,
+            Format::Rgba8,
+        ] {
+            let want = match f {
+                Format::Bc7 => [ENC, Stale],
+                _ => [Current, Current],
+            };
+            row(
+                &format!("{f:?} without bc7e_fixes"),
+                &fmt(f),
+                same,
+                &|e| e.encoders.as_mut().unwrap().bc7e_fixes = None,
+                want,
+            );
+            // The fake hash only proves that any other tag string counts.
+            row(
+                &format!("{f:?} old bc7e_fixes"),
+                &fmt(f),
+                same,
+                &|e| {
+                    e.encoders.as_mut().unwrap().bc7e_fixes =
+                        Some("0005-bc7e-fixes@sha256:00".into())
                 },
                 want,
             );

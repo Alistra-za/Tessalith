@@ -5,8 +5,9 @@ use super::bulk::BulkField;
 use super::code_text::{row_class, RowClass};
 use super::fields::{
     cube_views, edge_view, exr_straight_view, field_hidden, field_views, filter_view, levels_view,
-    mips_on, no_effect_reason, FieldView, BC3_SEARCH, CUBE_FIELDS, EDGE_FIELD, EFFORT_FIELDS,
-    EXR_STRAIGHT_FIELD, FIELDS, FILTER_FIELD, LEVELS_FIELD, MSN_SOURCE, SEARCH_FIELDS, WEIGHTING,
+    mips_on, no_effect_reason, FieldView, BC3_SEARCH, CHANNEL_GUARD, CUBE_FIELDS, EDGE_FIELD,
+    EFFORT_FIELDS, EXR_STRAIGHT_FIELD, FIELDS, FILTER_FIELD, GUARD_FIELDS, LEVELS_FIELD,
+    MSN_SOURCE, SEARCH_FIELDS, WEIGHTING,
 };
 use crate::settings::GuiSettings;
 use crate::ui::settings_panel::option_label;
@@ -92,7 +93,9 @@ pub fn panel_group(field: &str) -> Option<PanelGroup> {
         return Some(PanelGroup::Alpha);
     }
     // The Effort row's search fields and the BC3 Effort row are Compression rows no `FIELDS` entry lists.
-    if listed(&SEARCH_FIELDS) || field == BC3_SEARCH {
+    // The Channel guard row's four fields, the guard's A (`alpha.exact_opaque`) included, sit in its row in
+    // Compression (Note LR, LR8); no `FIELDS` entry lists them, the row itself is `CHANNEL_GUARD` below.
+    if listed(&SEARCH_FIELDS) || listed(&GUARD_FIELDS) || field == BC3_SEARCH {
         return Some(PanelGroup::Compression);
     }
     // Only a key `FIELDS` lists is placed, so a field added there without a line here has no group and the table
@@ -103,10 +106,10 @@ pub fn panel_group(field: &str) -> Option<PanelGroup> {
     match field {
         MSN_SOURCE | "mips.normal" | "mips.normal_base" => Some(PanelGroup::NormalMap),
         "alpha.policy" | "alpha.threshold" | "alpha.compare" | "mips.coverage"
-        | "encoder.bc1_alpha" | "alpha.exact_opaque" | "alpha.parallax" => Some(PanelGroup::Alpha),
+        | "encoder.bc1_alpha" | "alpha.parallax" => Some(PanelGroup::Alpha),
         "resize" | "resize_relative_to" | "resize_floor" => Some(PanelGroup::Size),
-        "color.tag" | "color.content" | "encoder.effort" | WEIGHTING | "encoder.perceptual"
-        | "header" => Some(PanelGroup::Compression),
+        "color.tag" | "color.content" | "encoder.effort" | WEIGHTING | CHANNEL_GUARD
+        | "encoder.perceptual" | "header" => Some(PanelGroup::Compression),
         _ => None,
     }
 }
@@ -418,11 +421,11 @@ pub fn is_panel_problem(p: &Problem) -> bool {
 /// as a Note is not here (it never opens a group), and SET-BAKE-RATIO is never raised (Note HD2).
 ///
 /// Every field here is drawn by a row that follows `settings_panel::focus_if` (`field_row`, the Filter row, the Levels
-/// row, the cube rows), and Go to focuses it. Where no control can take the focus the group still opens: a locked or
-/// disabled row (a plan pending) and `cubemap.layout` of a six-file cube (a plain label, "Six face files") scroll into
-/// view and take the request with nothing focused; a row the panel leaves out (`fields::hidden_reason`, for example
-/// `alpha.parallax` outside a complex material) has nothing to scroll to, and the request expires after
-/// `REVEAL_FIELD_PASSES`.
+/// row, the cube rows, the Channel guard row's ticks), and Go to focuses it. Where no control can take the focus the
+/// group still opens: a locked or disabled row (a plan pending) and `cubemap.layout` of a six-file cube (a plain label,
+/// "Six face files") scroll into view and take the request with nothing focused; a row the panel leaves out
+/// (`fields::hidden_reason`, for example `alpha.parallax` outside a complex material) has nothing to scroll to, and the
+/// request expires after `REVEAL_FIELD_PASSES`.
 pub const FIX_FIELDS: &[(&str, &str)] = &[
     ("LOSS-ALPHA-DATA", "format"),
     ("FMT-BC1-ALPHA", "format"),

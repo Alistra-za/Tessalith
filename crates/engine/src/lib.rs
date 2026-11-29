@@ -28,6 +28,16 @@ pub use texcore::image;
 pub use texcore::load;
 pub mod manifest;
 pub(crate) mod migrate;
+#[cfg(test)]
+mod mip_compare;
+#[cfg(test)]
+mod mip_corpus;
+#[cfg(test)]
+mod mip_metrics;
+#[cfg(test)]
+mod mip_quality;
+#[cfg(test)]
+mod mip_render;
 pub mod mips;
 pub mod ops;
 pub mod overrides;
@@ -35,6 +45,9 @@ pub mod pack;
 pub(crate) mod pipeline;
 pub mod policy;
 pub mod presets;
+pub mod profile;
+#[cfg(test)]
+mod profile_fixture;
 pub mod quantize;
 pub mod reports;
 pub mod resize;

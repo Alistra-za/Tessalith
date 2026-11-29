@@ -9,7 +9,7 @@
 use crate::api::{BatchRequest, CancelToken, LowDetailMode};
 use crate::bake::NormalVariance;
 use crate::config::{Format, Profile, Subtype};
-use crate::coverage::{coverage_fraction, preserve_coverage, preserve_coverage_to};
+use crate::coverage::{coverage_fraction, fit_coverage};
 use crate::dds::{dds_bytes, dds_bytes_cube, resolve_header, write_atomic, DdsDesc};
 use crate::encode::{encode_level, EncodeCtx};
 use crate::events::{EventKind, Reporter, Stage};
@@ -24,6 +24,7 @@ use crate::mips::build_chain_with;
 use crate::ops::{preprocess_with, Domain, SourceTransfer};
 use crate::pack::assemble::assemble;
 use crate::policy::{ResolvedJob, SourceStamp};
+use crate::profile::{self, Stage as Timing};
 use crate::quantize::{to_encoder_input, EncoderInput};
 use crate::session::first_level_within;
 use crate::validate::{
@@ -94,13 +95,13 @@ fn apply_coverage(
     let (threshold, compare) = (p.alpha.threshold, p.alpha.compare);
     match source_coverage {
         Some(src) => {
-            preserve_coverage_to(chain, src, threshold, compare);
+            fit_coverage(chain, p, Some(src));
             Some(src)
         }
         None => {
             let base =
                 coverage_fraction(chain.first()?.px.iter().map(|q| q[3]), threshold, compare);
-            preserve_coverage(chain, threshold, compare);
+            fit_coverage(chain, p, None);
             Some(base)
         }
     }
@@ -181,6 +182,10 @@ pub(crate) enum Keep {
 /// The stages up to quantise. `chain` and `inputs` start at mip `first_level`; `dims` covers every mip. `chain` is
 /// empty for `Keep::Encode`, `inputs` for `Keep::SourceOnly`.
 pub(crate) struct Prepared {
+    #[cfg(test)]
+    pub alpha_present: bool,
+    #[cfg(test)]
+    pub weighted: bool,
     pub first_level: usize,
     pub dims: Vec<(u32, u32)>,
     pub chain: Vec<Rgba32F>,
@@ -275,12 +280,21 @@ fn prepare_then<T>(
         }
     };
     enter(Stage::Load);
-    check_stamps(job)?;
-    let extra = after_stamps()?;
+    {
+        let _span = profile::span(Timing::StampCheck);
+        check_stamps(job)?
+    };
+    let extra = {
+        let _span = profile::span(Timing::HashSource);
+        after_stamps()?
+    };
     // DECISIONS DS10: a cube job builds its faces and mips in direction space.
     if let Some(cj) = &job.cube {
         return Ok((
-            crate::cube::run::prepare(job, cj, keep, cancel, tracker)?,
+            {
+                let _span = profile::span(Timing::CubePrepare);
+                crate::cube::run::prepare(job, cj, keep, cancel, tracker)?
+            },
             extra,
         ));
     }
@@ -288,27 +302,39 @@ fn prepare_then<T>(
     // so the two images are never held together.
     let lengths = match &job.bake {
         // `load_image`'s errors already name the `_n`.
-        Some(b) => Some(b.load_lengths().map_err(fail(Stage::Load))?),
+        Some(b) => Some(
+            {
+                let _span = profile::span(Timing::BakeLoad);
+                b.load_lengths()
+            }
+            .map_err(fail(Stage::Load))?,
+        ),
         None => None,
     };
     stop()?;
     let (mut img, mut info) = match (&job.pack, &job.derive) {
         (Some(pk), _) => {
             // The gray source fixed at plan time (Note M6), not `p.channels.grayscale_source` of the final profile.
+            let _span = profile::span(Timing::PackAssemble);
             let asm = assemble(pk, pk.gray).map_err(|e| fail(Stage::Load)(e.to_string()))?;
             (asm.image, asm.info)
         }
         // Note CN11: the recipe's image, encoded as any other.
         (None, Some(dj)) => {
+            let _span = profile::span(Timing::DeriveAssemble);
             let asm = crate::derive::assemble::assemble_derived(dj)
                 .map_err(|e| fail(Stage::Load)(e.to_string()))?;
             (asm.image, asm.info)
         }
-        (None, None) => load_image_as(&job.input, p.alpha.exr_straight)
-            .map_err(|e| fail(Stage::Load)(e.to_string()))?,
+        (None, None) => {
+            let _span = profile::span(Timing::Decode);
+            load_image_as(&job.input, p.alpha.exr_straight)
+        }
+        .map_err(|e| fail(Stage::Load)(e.to_string()))?,
     };
     // Note DY: the helper's channel becomes the alpha, as the plan analysed it (Ruling 11: a cube returned above).
     if let Some(f) = &job.fill {
+        let _span = profile::span(Timing::Fill);
         crate::helper::apply_fill(&mut img, &mut info, f).map_err(fail(Stage::Load))?;
     }
     let transfer = SourceTransfer::of(&info);
@@ -340,9 +366,11 @@ fn prepare_then<T>(
     // Complex grass builds each half's chain on its own (design §3.4); the stacked chain comes with its Work.
     let grass = p.subtype == Subtype::ComplexGrass;
     let (mut work, grass_chain) = if grass {
+        let _span = profile::span(Timing::Preprocess);
         let (w, c) = crate::grass::build(img, p, transfer).map_err(fail(Stage::Preprocess))?;
         (w, Some(c))
     } else {
+        let _span = profile::span(Timing::Preprocess);
         (preprocess_with(img, p, transfer), None)
     };
     stop()?;
@@ -350,7 +378,10 @@ fn prepare_then<T>(
     enter(Stage::Mipmaps);
     let mut chain = match grass_chain {
         Some(c) => c,
-        None => build_chain_with(&work, p, bake.as_ref()),
+        None => {
+            let _span = profile::span(Timing::Mips);
+            build_chain_with(&work, p, bake.as_ref())
+        }
     };
     drop(bake);
     // Audit 21: mip 0 is in `chain` now; nothing below reads `work.img` (`to_encoder_input` reads only
@@ -363,12 +394,16 @@ fn prepare_then<T>(
     let base_coverage = if grass {
         None
     } else {
+        let _span = profile::span(Timing::Coverage);
         apply_coverage(&mut chain, p, alpha_present, work.source_coverage)
     };
     // Check 3 runs on the finished chain. An eligible job has `resize = none`, so `chain[0]` is the power-of-two size.
     let detail_ratio = (detail
         && crate::checks::low_detail_eligible(p, (chain[0].width, chain[0].height)))
-    .then(|| crate::checks::detail_ratio(&chain))
+    .then(|| {
+        let _span = profile::span(Timing::DetailCheck);
+        crate::checks::detail_ratio(&chain)
+    })
     .flatten();
     let dims: Vec<(u32, u32)> = chain.iter().map(|l| (l.width, l.height)).collect();
     let first_level = match keep {
@@ -384,10 +419,13 @@ fn prepare_then<T>(
     // Quantise clamps mip 0 (Task 31). These exact levels are encoded and handed to Validate (Task 35).
     let inputs: Vec<EncoderInput> = match keep {
         Keep::SourceOnly { .. } => vec![],
-        _ => chain[first_level..]
-            .iter()
-            .map(|l| to_encoder_input(l, &work, p))
-            .collect(),
+        _ => {
+            let _span = profile::span(Timing::Quantize);
+            chain[first_level..]
+                .iter()
+                .map(|l| to_encoder_input(l, &work, p))
+                .collect()
+        }
     };
     let chain = match keep {
         Keep::Encode => {
@@ -397,10 +435,16 @@ fn prepare_then<T>(
         _ => chain.split_off(first_level),
     };
     let domain = work.domain;
+    #[cfg(test)]
+    let weighted = crate::mips::weighted_rgb(&work, p);
     drop(work);
     stop()?;
     Ok((
         Prepared {
+            #[cfg(test)]
+            alpha_present,
+            #[cfg(test)]
+            weighted,
             first_level,
             dims,
             chain,
@@ -462,18 +506,82 @@ fn write_new_dds(path: &Path, bytes: &[u8]) -> io::Result<bool> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
+    // Note LV1: tempfile's Windows persist hands both paths to the Win32 calls as they are, so a path that reaches
+    // MAX_PATH needs the long form that std::fs adds for its own calls. Below that the paths stay as given, so an
+    // error names the path the user knows.
+    let (dir, path) = if needs_long_form(dir, path)? {
+        (long_form(dir)?, long_form(path)?)
+    } else {
+        (dir.to_path_buf(), path.to_path_buf())
+    };
     let mut builder = tempfile::Builder::new();
     builder.prefix(".sdc-").suffix(".tmp");
     #[cfg(unix)]
     builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
-    let mut temp = builder.tempfile_in(dir)?;
+    let mut temp = builder.tempfile_in(&dir)?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
-    match temp.persist_noclobber(path) {
+    match temp.persist_noclobber(&path) {
         Ok(_) => Ok(true),
         Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
         Err(e) => Err(e.error),
     }
+}
+
+/// Whether the output `path` in `dir` needs the long form: Win32 MAX_PATH (260, counting the NUL) for the file calls
+/// tempfile makes, 248 for folders (std's own legacy limit), checked for the folder, the output, and the longest temp
+/// file tempfile makes in the folder (`.sdc-` + 6 random characters + `.tmp`, and a separator). Each length is the
+/// larger of the raw path and the absolute path, in bytes of the OS string, which is never fewer than the UTF-16 units
+/// Win32 counts, so a non-ASCII name converts a little early, never late, and a raw path with `..` that is longer than
+/// its normalised form still converts (Note LV1).
+fn needs_long_form(dir: &Path, path: &Path) -> io::Result<bool> {
+    const DIR_LIMIT: usize = 248;
+    const FILE_LIMIT: usize = 260;
+    const TEMP_NAME: usize = 1 + ".sdc-".len() + 6 + ".tmp".len();
+    let dir = dir
+        .as_os_str()
+        .len()
+        .max(std::path::absolute(dir)?.as_os_str().len());
+    let file = path
+        .as_os_str()
+        .len()
+        .max(std::path::absolute(path)?.as_os_str().len());
+    Ok(dir >= DIR_LIMIT || dir + TEMP_NAME >= FILE_LIMIT || file >= FILE_LIMIT)
+}
+
+/// `p` as an absolute verbatim (`\\?\`) path, the form Win32 file calls accept past MAX_PATH without a long-path
+/// manifest (Note LV1). `std::path::absolute` first applies the normalisation a verbatim path skips (separators, `.`
+/// and `..`), as std does before adding the prefix for its own calls; a UNC path takes `\\?\UNC\`, and a path that is
+/// already verbatim stays as it is. A device path (`\\.\`) also stays as it is and is still capped at MAX_PATH: Win32
+/// normalises it again, so an output root given in that form does not work past 260 characters.
+#[cfg(windows)]
+fn long_form(p: &Path) -> io::Result<PathBuf> {
+    use std::path::{Component, Prefix};
+    let abs = std::path::absolute(p)?;
+    let mut parts = abs.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return Ok(abs);
+    };
+    let mut out = match prefix.kind() {
+        Prefix::Disk(_) => std::ffi::OsString::from(r"\\?\"),
+        Prefix::UNC(server, share) => {
+            let mut s = std::ffi::OsString::from(r"\\?\UNC\");
+            s.push(server);
+            s.push(r"\");
+            s.push(share);
+            s.push(parts.as_path());
+            return Ok(s.into());
+        }
+        _ => return Ok(abs),
+    };
+    out.push(&abs);
+    Ok(out.into())
+}
+
+/// Elsewhere paths have no MAX_PATH form to add.
+#[cfg(not(windows))]
+fn long_form(p: &Path) -> io::Result<PathBuf> {
+    Ok(p.to_path_buf())
 }
 
 /// Convert one file and append its manifest record. Returns `None` when a late unrecorded output was kept.
@@ -556,7 +664,10 @@ pub fn process_file(
     let (width, height) = prep.dims[0];
 
     enter(Stage::Compress);
-    let levels = encode_levels(&prep, p, cancel, rep, &key, set, path)?;
+    let levels = {
+        let _span = profile::span(Timing::Encode);
+        encode_levels(&prep, p, cancel, rep, &key, set, path)?
+    };
     let total = levels_per_face(&prep);
 
     enter(Stage::Write);
@@ -568,10 +679,13 @@ pub fn process_file(
         srgb,
         header: resolve_header(p.format, srgb, p.header),
     };
-    let bytes = if prep.faces == 6 {
-        dds_bytes_cube(&desc, &levels)
-    } else {
-        dds_bytes(&desc, &levels)
+    let bytes = {
+        let _span = profile::span(Timing::DdsAssemble);
+        if prep.faces == 6 {
+            dds_bytes_cube(&desc, &levels)
+        } else {
+            dds_bytes(&desc, &levels)
+        }
     }
     .map_err(|e| fail(Stage::Write)(e.to_string()))?;
     drop(levels);
@@ -581,6 +695,7 @@ pub fn process_file(
     let validated = req.validate || always_validated(p.subtype);
     let mut report = if validated {
         enter(Stage::Validate);
+        let _span = profile::span(Timing::Validate);
         validate_prepared(&bytes, p, &prep)
     } else {
         ValidationReport {
@@ -597,6 +712,23 @@ pub fn process_file(
         let file = Path::new(&dir).join(format!("{}.json", key.replace('/', "~")));
         std::fs::write(file, json.to_string()).expect("encode input hook");
     }
+    profile::note_job(|| profile::JobNote {
+        input: job.input.clone(),
+        subtype: p.subtype.id().into(),
+        format: p.format.id().into(),
+        // The serde name (Note LH4 removed the generic `serde_id`; `AlphaPolicy` has no `id`); profiling only, so the
+        // allocation is off the plain path.
+        alpha_policy: serde_json::to_value(p.alpha.policy)
+            .expect("unit enum serialises as a string")
+            .as_str()
+            .expect("unit enum serialises as a string")
+            .to_owned(),
+        packed: job.pack.is_some(),
+        baked: job.bake.is_some(),
+        width,
+        height,
+        levels: total,
+    });
     drop(prep);
     // Note K: the hook fails a validation, so it runs only when one ran.
     #[cfg(feature = "test-hooks")]
@@ -604,44 +736,52 @@ pub fn process_file(
         force_validation_failure_for_test(job, &mut report);
     }
     enter(Stage::Write);
-    let mut record = ManifestRecord {
-        schema: MANIFEST_SCHEMA,
-        ts: now_rfc3339(),
-        engine_version: ENGINE_VERSION.into(),
-        encode_version: Some(crate::manifest::encode_version(p.subtype).into()),
-        engine_commit: engine_commit().into(),
-        encoders: EncoderVersions::current(),
-        isa: dispatched_isa().into(),
-        preset: preset.clone(),
-        profile: p.clone(),
-        profile_sha256: profile_sha256(p).map_err(|e| fail(Stage::Write)(e.to_string()))?,
-        provenance: job.provenance.clone(),
-        source: job.input.to_string_lossy().replace('\\', "/"),
-        source_sha256,
-        sources,
-        output: output_key(&req.output_root, &job.output),
-        validation: report.summary.clone(),
-        bc1_model: Some(BC1_ENCODE_ID.into()),
-        shader: job.shader.clone(),
-        output_stamp: None,
-        copied_from: None,
+    let mut record = {
+        let _span = profile::span(Timing::ManifestRecord);
+        ManifestRecord {
+            schema: MANIFEST_SCHEMA,
+            ts: now_rfc3339(),
+            engine_version: ENGINE_VERSION.into(),
+            encode_version: Some(crate::manifest::encode_version(p.subtype).into()),
+            engine_commit: engine_commit().into(),
+            encoders: EncoderVersions::current(),
+            isa: dispatched_isa().into(),
+            preset: preset.clone(),
+            profile: p.clone(),
+            profile_sha256: profile_sha256(p).map_err(|e| fail(Stage::Write)(e.to_string()))?,
+            provenance: job.provenance.clone(),
+            source: job.input.to_string_lossy().replace('\\', "/"),
+            source_sha256,
+            sources,
+            output: output_key(&req.output_root, &job.output),
+            validation: report.summary.clone(),
+            bc1_model: Some(BC1_ENCODE_ID.into()),
+            shader: job.shader.clone(),
+            output_stamp: None,
+            copied_from: None,
+        }
     };
     stop()?;
 
     let write_error = |e: io::Error| fail(Stage::Write)(e.to_string());
-    if replace_existing {
-        write_atomic(&job.output, &bytes).map_err(write_error)?;
-    } else if !write_new_dds(&job.output, &bytes).map_err(write_error)? {
-        return Ok(None);
+    {
+        let _span = profile::span(Timing::Write);
+        if replace_existing {
+            write_atomic(&job.output, &bytes).map_err(write_error)?;
+        } else if !write_new_dds(&job.output, &bytes).map_err(write_error)? {
+            return Ok(None);
+        }
     }
     tracker.written.set(true);
     drop(bytes);
     // Note Y1: taken after the rename, so `if-changed` notices a replaced output. Any failure from here on removes
     // the output (`run_one`, `tracker.written`).
     record.output_stamp = SourceStamp::of(&job.output);
-    manifest
-        .append(&record)
-        .map_err(|e| fail(Stage::Write)(format!("manifest {}: {e}", manifest.path().display())))?;
+    {
+        let _span = profile::span(Timing::ManifestAppend);
+        manifest.append(&record)
+    }
+    .map_err(|e| fail(Stage::Write)(format!("manifest {}: {e}", manifest.path().display())))?;
     // `Warn`: listed with the file's warnings only; the record and its validation summary do not carry it.
     report.warnings.extend(low_detail);
     Ok(Some(FileOutcome {
@@ -858,5 +998,291 @@ mod tests {
         let base = apply_coverage(&mut chain, &p, work.alpha_present, work.source_coverage);
         assert_eq!(base, Some(0.125));
         assert_eq!(chain[0], work.img);
+    }
+
+    /// `coverage::tests::uneven()`'s mip 0 tiled to `w` x `h`, with RGB that varies by texel.
+    fn uneven_tiled(w: u32, h: u32) -> Rgba32F {
+        let mut img = Rgba32F::new(w, h, [0.0; 4]);
+        for y in 0..h {
+            for x in 0..w {
+                *img.at_mut(x, y) = [
+                    x as f32 / w as f32,
+                    y as f32 / h as f32,
+                    0.4,
+                    crate::coverage::tests::uneven_alpha(x),
+                ];
+            }
+        }
+        img
+    }
+
+    /// Per level: RGB as bits, and the alpha-test pass count under `p`.
+    fn rgb_bits_and_count(l: &Rgba32F, p: &Profile) -> (Vec<[u32; 3]>, usize) {
+        let rgb =
+            l.px.iter()
+                .map(|q| [0, 1, 2].map(|c| q[c].to_bits()))
+                .collect();
+        let count =
+            l.px.iter()
+                .filter(|q| {
+                    passes(
+                        crate::analyse::code8(q[3]),
+                        p.alpha.threshold,
+                        p.alpha.compare,
+                    )
+                })
+                .count();
+        (rgb, count)
+    }
+
+    /// Note LX6: `mips.coverage_rank = tent` on a cutout diffuse planned and prepared end to end (the working chain
+    /// kept): RGB of every level is bit-identical, every level passes as many texels, and the alpha moves on at least
+    /// one level. Catches a key that never reaches the pipeline's fit, or a fit that touches RGB.
+    #[test]
+    fn coverage_rank_tent_changes_only_the_alpha() {
+        let d = tempfile::tempdir().unwrap();
+        let input = d.path().join("leaf.png");
+        let img = uneven_tiled(32, 8);
+        ::image::RgbaImage::from_fn(32, 8, |x, y| {
+            ::image::Rgba(img.at(x, y).map(|v| (v * 255.0).round() as u8))
+        })
+        .save(&input)
+        .unwrap();
+        let prepared = |out: &str, sets: &str| {
+            let plan = crate::mip_quality::plan(&input, &d.path().join(out), sets);
+            let job = plan.jobs.into_iter().next().unwrap();
+            let prep = crate::mip_quality::prepare_job(&job).unwrap();
+            (job.profile, prep)
+        };
+        let base = "subtype=diffuse;alpha.policy=cutout";
+        let (p, off) = prepared("off", base);
+        let (q, on) = prepared("on", &format!("{base};mips.coverage_rank=tent"));
+        use crate::config::{CoverageRank, MipEdge};
+        assert_eq!(p.mips.coverage_rank, CoverageRank::Box);
+        assert_eq!(q.mips.coverage_rank, CoverageRank::Tent);
+        assert_eq!(q.mips.edge, MipEdge::Wrap);
+        assert!(q.coverage_enabled());
+        let dims = [(32, 8), (16, 4), (8, 2), (4, 1), (2, 1), (1, 1)];
+        for prep in [&off, &on] {
+            assert_eq!(prep.first_level, 0);
+            let got: Vec<(u32, u32)> = prep.chain.iter().map(|l| (l.width, l.height)).collect();
+            assert_eq!(got, dims);
+        }
+        assert_eq!(off.base_coverage, Some(3.0 / 8.0));
+        assert_eq!(on.base_coverage, off.base_coverage);
+        let mut moved = 0;
+        for (i, (a, b)) in off.chain.iter().zip(&on.chain).enumerate() {
+            assert_eq!(
+                rgb_bits_and_count(a, &p),
+                rgb_bits_and_count(b, &q),
+                "level {i}"
+            );
+            moved += usize::from(a.px.iter().zip(&b.px).any(|(x, y)| x[3] != y[3]));
+        }
+        assert!(moved > 0, "the key moved no alpha");
+    }
+
+    /// Note LX6 (pre-check): ranking goes through the same coverage predicate, so `blend` on a BC1 with one-bit alpha,
+    /// which preserves coverage, is ranked too, and `apply_coverage` still returns mip 0's coverage. Catches a
+    /// dispatch that lists only `cutout` and `cutout_blend`.
+    #[test]
+    fn coverage_rank_tent_reaches_a_bc1_one_bit_blend() {
+        let mut p = cutout_profile();
+        p.alpha.policy = crate::config::AlphaPolicy::Blend;
+        p.format = Format::Bc1;
+        p.encoder.bc1_alpha = true;
+        assert!(p.coverage_enabled());
+        let work = preprocess_with(uneven_tiled(32, 8), &p, SourceTransfer::Stored);
+        let boxed = build_chain_with(&work, &p, None);
+        let mut off = boxed.clone();
+        let base = apply_coverage(&mut off, &p, work.alpha_present, work.source_coverage);
+        p.mips.coverage_rank = crate::config::CoverageRank::Tent;
+        let mut on = boxed.clone();
+        assert_eq!(
+            apply_coverage(&mut on, &p, work.alpha_present, work.source_coverage),
+            base
+        );
+        assert_eq!(base, Some(3.0 / 8.0));
+        let mut moved = 0;
+        for (i, (a, b)) in off.iter().zip(&on).enumerate() {
+            assert_eq!(
+                rgb_bits_and_count(a, &p),
+                rgb_bits_and_count(b, &p),
+                "level {i}"
+            );
+            moved += usize::from(a != b);
+        }
+        assert!(moved > 0, "a BC1 one-bit blend was not ranked");
+    }
+
+    /// A folder under `root` deep enough that a file in it has a full path over MAX_PATH (260 characters), built
+    /// from 60-character parts so the length does not depend on TEMP (Note LC3).
+    fn past_max_path(root: &Path) -> PathBuf {
+        let mut dir = std::path::absolute(root).unwrap();
+        while dir.as_os_str().len() < 265 {
+            dir.push("x".repeat(60));
+        }
+        dir
+    }
+
+    /// Note LV1: the long form normalises a drive path before its `\\?\`, gives a UNC path `\\?\UNC\`, keeps a
+    /// verbatim or device path, and makes a relative path absolute.
+    #[cfg(windows)]
+    #[test]
+    fn the_long_form_keeps_each_kind_of_path() {
+        let long = |p: &str| long_form(Path::new(p)).unwrap();
+        assert_eq!(long("C:/out/./a/../b.dds"), Path::new(r"\\?\C:\out\b.dds"));
+        assert_eq!(
+            long(r"\\server\share\out\b.dds"),
+            Path::new(r"\\?\UNC\server\share\out\b.dds")
+        );
+        assert_eq!(long(r"\\?\C:\out\b.dds"), Path::new(r"\\?\C:\out\b.dds"));
+        assert_eq!(long(r"\\.\pipe\x"), Path::new(r"\\.\pipe\x"));
+        // A relative path is made absolute from the current directory, whatever form that has.
+        let rel = long("b.dds");
+        let want = long_form(&std::env::current_dir().unwrap().join("b.dds")).unwrap();
+        assert_eq!(rel, want);
+        let cwd = std::env::current_dir().unwrap();
+        if matches!(cwd.components().next(), Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
+        {
+            assert_eq!(rel, Path::new(&format!(r"\\?\{}\b.dds", cwd.display())));
+        } else {
+            eprintln!("skipped the drive-form check: the current directory is not a drive path");
+        }
+    }
+
+    /// A folder of exactly `len` characters under `root` (parts of at most 60 characters).
+    fn dir_of_len(root: &Path, len: usize) -> PathBuf {
+        let mut dir = std::path::absolute(root).unwrap();
+        assert!(dir.as_os_str().len() + 2 <= len, "{}", dir.display());
+        while dir.as_os_str().len() < len {
+            // Each part is at least 1 character: never leave a gap of 1 that only a separator could fill.
+            let left = len - dir.as_os_str().len();
+            let part = if left == 62 { 59 } else { (left - 1).min(60) };
+            dir.push("x".repeat(part));
+        }
+        assert_eq!(dir.as_os_str().len(), len);
+        dir
+    }
+
+    /// Note LV1: the long form is added only where the folder, the output or its temp file reaches the legacy limit.
+    #[test]
+    fn the_long_form_is_only_for_paths_near_the_limit() {
+        let d = tempfile::tempdir().unwrap();
+        let short = d.path().join("out");
+        assert!(!needs_long_form(&short, &short.join("a.dds")).unwrap());
+        // A folder of 243: the temp (243 + 16 = 259) still fits.
+        let dir = dir_of_len(d.path(), 243);
+        assert!(!needs_long_form(&dir, &dir.join("a.dds")).unwrap());
+        // 244: the output is 250, but the temp is 260.
+        let dir = dir_of_len(d.path(), 244);
+        assert!(dir.join("a.dds").as_os_str().len() < 260);
+        assert!(needs_long_form(&dir, &dir.join("a.dds")).unwrap());
+        // A long file name in a short folder reaches the file limit.
+        let name = "n".repeat(250);
+        assert!(needs_long_form(&short, &short.join(name)).unwrap());
+    }
+
+    /// Note LV1: an output under MAX_PATH whose temp file in the same folder reaches it is written, and leaves no temp.
+    #[test]
+    fn a_new_dds_whose_temp_path_reaches_max_path_is_written() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = dir_of_len(d.path(), 245);
+        let path = dir.join("a.dds");
+        assert!(path.as_os_str().len() < 260, "{}", path.display());
+        assert!(write_new_dds(&path, b"first").unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    }
+
+    /// Note LV1: a write that fails on a short path names the path as given, never in the `\\?\` form.
+    #[test]
+    fn a_failed_write_on_a_short_path_names_no_verbatim_path() {
+        // The temp cannot be created in the output folder: everyone is denied creating files there (the error
+        // names the temp's path).
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let icacls = |flag: &str, rule: &str| {
+            std::process::Command::new("icacls")
+                .arg(&out)
+                .arg(flag)
+                .arg(rule)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        if !icacls("/deny", "*S-1-1-0:(WD,AD)") {
+            eprintln!("skipped: icacls could not deny file creation");
+            return;
+        }
+        let r = write_new_dds(&out.join("a.dds"), b"x");
+        icacls("/remove:d", "*S-1-1-0");
+        let e = r.expect_err("the denied folder takes no new file");
+        assert!(!e.to_string().contains(r"\\?\"), "{e}");
+        // The message prints the path with its backslashes escaped, as `Path`'s Debug does.
+        let given = format!("{out:?}");
+        assert!(e.to_string().contains(given.trim_matches('"')), "{e}");
+    }
+
+    /// Note LV1: a new DDS whose full path is over MAX_PATH is written, a second write to it is still a skip that
+    /// keeps the first bytes, and no temp file is left.
+    #[test]
+    fn a_new_dds_past_max_path_is_written_and_never_replaced() {
+        let d = tempfile::tempdir().unwrap();
+        let path = past_max_path(d.path()).join("stone.dds");
+        assert!(path.as_os_str().len() > 260, "{}", path.display());
+        assert!(write_new_dds(&path, b"first").unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        assert!(!write_new_dds(&path, b"second").unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [std::ffi::OsString::from("stone.dds")]);
+    }
+
+    /// Note LV1: a convert from a short input writes its output and manifest record under an output folder whose
+    /// files are over MAX_PATH, and a changed source then replaces that output.
+    #[test]
+    fn a_convert_writes_and_replaces_an_output_past_max_path() {
+        use crate::api::Engine;
+        use crate::config::Target;
+        use crate::events::{EventKind, VecSink};
+        let d = tempfile::tempdir().unwrap();
+        let input = d.path().join("stone.png");
+        ::image::RgbImage::new(32, 32).save(&input).unwrap();
+        let out = past_max_path(d.path());
+        let run = || {
+            let mut req = BatchRequest::new(vec![input.clone()], out.clone(), Target::Cs);
+            req.overrides
+                .push(crate::overrides::parse_set("subtype=diffuse").unwrap());
+            let sink = std::sync::Arc::new(VecSink::default());
+            let rep = Reporter::new(sink.clone(), "long-paths");
+            let engine = Engine::new().unwrap();
+            let cancel = CancelToken::default();
+            let plan = engine.plan(req, &rep, &cancel).unwrap();
+            let output = plan.jobs[0].output.clone();
+            let summary = engine.run(plan, &rep, &cancel).unwrap();
+            let failures: Vec<String> = sink
+                .take()
+                .into_iter()
+                .filter_map(|e| match e.kind {
+                    EventKind::FileFailed { error, .. } => Some(error),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(summary.converted, 1, "{failures:?}");
+            output
+        };
+        let output = run();
+        assert!(output.as_os_str().len() > 260, "{}", output.display());
+        let first = std::fs::read(&output).unwrap();
+        ::image::RgbImage::from_pixel(32, 32, ::image::Rgb([200, 40, 10]))
+            .save(&input)
+            .unwrap();
+        assert_eq!(run(), output);
+        assert_ne!(std::fs::read(&output).unwrap(), first);
+        assert_eq!(Manifest::at(&out).load().unwrap().len(), 1);
     }
 }

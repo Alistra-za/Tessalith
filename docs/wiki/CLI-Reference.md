@@ -134,7 +134,7 @@ The GUI accepts High suggestions and writes each into `sdc.toml` as a `[files]` 
 | `file:<glob>.field=value` | Files matching the glob ([glob rules](Project-Config.md#rules)). | |
 | `set:<set id>.shader=<shader>` | A texture set's shader ([shader ids](Set-Shaders.md)). The set id is what `inspect` prints after `set`; an id with no `/` matches every set with that base name. An id that names no set gives `SET-EDIT-STALE`. | Anything but `shader` |
 
-- Every profile field works with `--set` ([the field list](Project-Config.md#fields)), except `target`, `category` and `resize_reference`, which the planner alone writes. `subtype` takes the `file:` form only: the type is decided per file.
+- Every profile field works with `--set` ([the field list](Project-Config-Fields.md#fields)), except `target`, `category` and `resize_reference`, which the planner alone writes. `subtype` takes the `file:` form only: the type is decided per file.
 - `helper.role`, `helper.fills`, `helper.read` and `helper.invert` take only the `file:` form: an unscoped `helper.role=ao` would make every image a helper.
 - Values are TOML literals (`true`, `127`, `0.5`); anything else is a string, so `format=bc1` needs no quotes.
 - A misspelt field or type is an error, never ignored.
@@ -285,7 +285,7 @@ Notice: a comma list means all of its words, so `cutout,mips` is a cutout output
 
 | Word | An output has it when |
 |---|---|
-| a format id (`bc1`, `bc7`, ...) | Its format is that one, spelled as `format=` takes it ([the ids](Project-Config.md#fields)). |
+| a format id (`bc1`, `bc7`, ...) | Its format is that one, spelled as `format=` takes it ([the ids](Project-Config-Fields.md#fields)). |
 | `alpha` | It stores alpha: the alpha policy isn't `remove` and the format has an alpha channel (BC1 only with 1-bit alpha). A `data` alpha, such as a parallax height, counts. |
 | `cutout` | It has `alpha` and the game alpha-tests it: a `cutout` or `cutout_blend` policy, or `blend` written as 1-bit-alpha BC1. |
 | `mips` | The written file has more than one mip level, as its manifest record says. A record that doesn't say how many levels the file has counts as having mips, so `--ev` encodes it again rather than keep it by mistake. |
@@ -370,7 +370,7 @@ Runs the post-encode checks that need no source on DDS files that already exist,
 | `--target cs\|vanilla` | `cs` | Whose rules apply. |
 | `--subtype <id>` | inferred from the file's suffix, its game path and, for formats with alpha, its mip-0 alpha | What the files are meant to be. A type the target doesn't have is an error. |
 | `--alpha-policy remove\|cutout\|blend\|cutout_blend\|data` | inferred | The alpha meaning to check against. Inferred as `remove` when every mip-0 alpha value is at least 254. Otherwise the type's default, except that a type whose default is `remove` is inferred as `data`. |
-| `--exact-opaque` | off | Hold BC7 files under `remove` to Tessalith's own guarantee that opaque alpha decodes as exactly 255. Off by default because other encoders don't promise it. |
+| `--exact-opaque` | off | Hold BC7 files under `remove` to Tessalith's own guarantee with channel guard A on: opaque alpha decodes as exactly 255. Off by default because other encoders don't promise it. |
 | `--json` | off | One JSON object per file on stdout; the human report moves to stderr. |
 
 The format and `_SRGB` tag are taken from the file, so third-party files are judged on header and alpha rules, not on Tessalith's preferred format. A format Tessalith never writes has only its header checked and is reported as not judged.
@@ -590,7 +590,7 @@ An error that stops a run prints `sdc: <message>` to stderr and exits 2 (3 for a
 
 | Message | Cause and fix |
 |---|---|
-| `--set '<s>': unknown field '<f>'` and `unknown type '<id>'` | A misspelt field or type. [The field list](Project-Config.md#fields). |
+| `--set '<s>': unknown field '<f>'` and `unknown type '<id>'` | A misspelt field or type. [The field list](Project-Config-Fields.md#fields). |
 | ``--set '<s>': a `subtype:` scope cannot set the type`` | A `subtype:` scope can't set `subtype`, `reencode` or `helper.*`, and an unscoped `--set` can't set `helper.*`: use `file:<glob>.…`. |
 | `--set '<s>': a set scope sets only shader` | `set:<id>.` takes `shader` and nothing else. |
 | `--allow <X>: unknown code` | A misspelt code. [All codes](Diagnostic-Codes.md). |

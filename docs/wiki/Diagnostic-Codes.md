@@ -61,8 +61,8 @@ For anyone who saw a code in the Problems list or a conversion log: what it mean
 
 | Code | Severity | Meaning | Fix |
 |---|---|---|---|
-| `ALPHA-EXACT-OFF-M` | blocking | `exact_opaque` turned off on a BC7 `_m`; decoded 254s may trip PGPatcher's 50% rule or ENB checks. | Keep it on, or acknowledge. |
-| `ALPHA-PARALLAX-NO-ALPHA` | warning | A complex `_m` has [`alpha.parallax`](Project-Config.md#alpha) on and no source alpha. It's written with alpha 0: complex material on, parallax off. | Give the source a height alpha, or set `alpha.parallax = false`. |
+| `ALPHA-EXACT-OFF-M` | blocking | Channel guard A (`alpha.exact_opaque`) turned off on a BC7 `_m`; alpha 0 and 255 may not stay exact, which can trip PGPatcher's 50% rule or ENB checks. An `_m` whose alpha is 0 throughout is exempt. | Keep it on, or acknowledge. |
+| `ALPHA-PARALLAX-NO-ALPHA` | warning | A complex `_m` has [`alpha.parallax`](Project-Config-Fields.md#alpha) on and no source alpha. It's written with alpha 0: complex material on, parallax off. | Give the source a height alpha, or set `alpha.parallax = false`. |
 | `ALPHA-BC1-ONE-BIT` | warning | BC1 1-bit alpha on a source whose soft alpha would turn hard ([BC1 alpha](Texture-Types.md#alpha)). | Use BC7 or BC3 to keep the soft edges, or accept. |
 
 ## Configuration
@@ -72,20 +72,20 @@ For anyone who saw a code in the Problems list or a conversion log: what it mean
 | `CFG-UNAVAILABLE` | blocking | The type or format isn't available under the target. | Accept the fallback, or change the type or target. |
 | `CFG-INVALID` | error | A value is outside its range or settings conflict (legacy header on BC7 or `_SRGB`, bad swizzle or filter scope). A config, preset or rule with an invalid value is refused. After layering, only the affected file fails. On `normal`, `landscape_normal` or `pbr_normal`, `mips.normal_base = "keep"` conflicts with BC5, RG8, BC4 or R8 even if you acknowledge `FMT-BC5-NORMAL`. <!-- D:LA1 --> | Fix the invalid value. For Keep, choose XYZ storage such as BC7, or set `mips.normal_base = "renormalize"`. |
 | `CFG-FILE-UNMATCHED` | info | A `[files]` key matches no file. | Fix or remove the entry. |
-| `CFG-FILTER-IGNORED` | info | An unscoped [`mips.filter`](Project-Config.md#mipmaps) this texture can't use; it uses box. | Scope the filter to colour maps, or ignore. |
+| `CFG-FILTER-IGNORED` | info | An unscoped [`mips.filter`](Project-Config-Fields.md#mipmaps) this texture can't use; it uses box. | Scope the filter to colour maps, or ignore. |
 | `CFG-PRESET-SKIPPED` | warning | A user preset file failed to load ([presets](Presets-and-Targets.md#checking-and-installing)). | Fix the file. When another preset already declares its suffix aliases, the Problems row has **Remove aliases from {id}**. |
-| `CFG-GREEN-CONFLICT` | warning | An explicit `flip_green` contradicts the [green convention](Project-Config.md#channels). | Remove one. |
+| `CFG-GREEN-CONFLICT` | warning | An explicit `flip_green` contradicts the [green convention](Project-Config-Fields.md#channels). | Remove one. |
 
 ## Sizes
 
 | Code | Severity | Meaning | Fix |
 |---|---|---|---|
-| `DIM-NPOT` | warning | A texture with `mips.levels = "none"` keeps a side that isn't a power of two (textures with mips are [resized to one](Project-Config.md#format-and-size)). | |
+| `DIM-NPOT` | warning | A texture with `mips.levels = "none"` keeps a side that isn't a power of two (textures with mips are [resized to one](Project-Config-Fields.md#format-and-size)). | |
 | `DIM-SMALL` | blocking | A side is under 4 pixels. A cube face under 4 is also `CFG-INVALID`, which can't be acknowledged. | Resize, or acknowledge (not for a cube). |
 | `DIM-FLOW-SMALL` | warning | A `_flow` map is 32 px or smaller; Community Shaders ignores it. | Use 64 px or more. |
 | `DIM-RESIZED` | info | The input was resized, for example `1000x600 → 1024x512`. | |
 | `DIM-TOO-LARGE` | error | A side is over the [limit](Texture-Types.md#which-files-tessalith-reads). | Downscale the source. |
-| `RESIZE-NO-REFERENCE` | info | [`resize_relative_to`](Project-Config.md#format-and-size) names a slot the set has no map in, or more than one, so `resize` was applied to the texture's own size. The message names the slot. | Add the map, pick a slot the set fills, or set `self`. |
+| `RESIZE-NO-REFERENCE` | info | [`resize_relative_to`](Project-Config-Fields.md#format-and-size) names a slot the set has no map in, or more than one, so `resize` was applied to the texture's own size. The message names the slot. | Add the map, pick a slot the set fills, or set `self`. |
 
 ## Cubemaps
 
@@ -120,8 +120,8 @@ The rules and thresholds are on [Validation and output](Validation-and-Output.md
 | `VAL-M-COMPLEX-MARGIN` | warning | A complex `_m`'s smallest-mip alpha is 247/255 or more: within the margin below Community Shaders' 251/255 gate, or past it (complex off). | Adjust the height range. |
 | `VAL-M-GRAYSCALE` | warning | A complex `_m`'s smallest mip is grey, so it reads as a plain env mask. | Check the channels. |
 | `VAL-M-HEIGHT-CLIP` | warning | Large `_m` alpha areas with no parallax. | Remap the height. |
-| `VAL-PGPATCHER-50` | warning | A plain `_m` with alpha is 50% or more non-white; PGPatcher would treat it as complex. | Use BC4, or turn `exact_opaque` on. |
-| `VAL-BC6H-PEAK` | warning | A BC6H texture's peak ratio is below 0.8. | Remove the `encoder.effort` set for that texture ([the BC6H default](Project-Config.md#encoder)). |
+| `VAL-PGPATCHER-50` | warning | A plain `_m` with alpha is 50% or more non-white; PGPatcher would treat it as complex. | Use BC4, or turn channel guard A (`alpha.exact_opaque`) on. |
+| `VAL-BC6H-PEAK` | warning | A BC6H texture's peak ratio is below 0.8. | Remove the `encoder.effort` set for that texture ([the BC6H default](Project-Config-Fields.md#encoder)). |
 | `VAL-GRASS-DETECT` | error | The encoded complex-grass corner texel still fails detection after a slowest re-encode. The file is written. | Fix the source corner. |
 
 ## Encoders and output

@@ -39,6 +39,8 @@ test-hooks = ["encoders-sys/test-hooks"]
 
 [dev-dependencies]
 engine = { path = ".", features = ["test-hooks"] }
+# The mip quality corpus reads the NiAlphaProperty of loose meshes from an MO2 instance (test only; Note LX3).
+nif = { path = "../nif" }
 
 [lints]
 workspace = true

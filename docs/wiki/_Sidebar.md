@@ -43,6 +43,7 @@ Reference and help
 
 - [CLI reference](CLI-Reference.md)
 - [Project config (sdc.toml)](Project-Config.md)
+- [Project config fields](Project-Config-Fields.md)
 - [Validation and output](Validation-and-Output.md)
 - [Diagnostic codes](Diagnostic-Codes.md)
 - [Troubleshooting](Troubleshooting.md)

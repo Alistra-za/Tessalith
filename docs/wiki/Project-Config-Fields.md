@@ -1,0 +1,134 @@
+# Project config fields
+
+For anyone setting a profile field by hand in `sdc.toml`, in a `--set` or in a preset: every field with its values and default. The file layout, `[files]`, `[inputs]` and `[export]` are on [Project config](Project-Config.md).
+
+## Fields
+
+Every field works in `[defaults]`, `[subtypes.<id>]`, a rule's `overrides` and a `[files]` entry, except `subtype`, `target`, `category` and `resize_reference`: the type is decided per file, and the planner alone writes the other three. Defaults are the base preset's; a type or preset may change them, as noted.
+
+### Type and colour
+
+| Field | Values | Default | Notes |
+|---|---|---|---|
+| `subtype` | a type id | from the file name | Per file: `[files]` or a rule's `subtype`. |
+| `color.content` | `srgb`, `linear` | `linear`; `srgb` for colour types | What the pixels mean. Affects mip filtering. On a `cubemap` it stays `srgb` but means the game's `pow(c, 1.6)` curve, not the sRGB curve. |
+| `color.tag` | `srgb`, `unorm`, `n/a` | `unorm`; `srgb` for PBR colour under `cs`; `n/a` for HDR | The DDS format's `_SRGB` flag. `n/a` for BC6H and RGBA16F. Which types take which tag: [sRGB or UNORM](Texture-Types.md#srgb-or-unorm). |
+
+### Alpha
+
+| Field | Values | Default | Notes |
+|---|---|---|---|
+| `alpha.policy` | `remove`, `cutout`, `blend`, `cutout_blend`, `data` | `remove`; `data` for packed and data maps | `remove` stores opaque alpha. `cutout` is alpha testing, `blend` alpha blending, `cutout_blend` both. `data` keeps alpha as numbers with no visual meaning. |
+| `alpha.threshold` | 1 to 254 | 127 | The alpha-test threshold the mesh uses. Used for coverage preservation. |
+| `alpha.compare` | `gt`, `ge` | `gt` | Greater than, or greater than or equal, as the mesh tests. |
+| `alpha.exact_opaque` | `true`, `false` | `false`; `true` for `envmask` and `complex_material` | The BC7 channel guard's **A**, also written `encoder.channel_guard.a`. Fully opaque 4x4 blocks decode alpha as exactly 255, and blocks whose alpha is 0 throughout as exactly 0; where only part of a block is 0 or 255, the encoder keeps it when it can, ahead of R, G and B. Avoid turning it off on a BC7 `_m`: `ALPHA-EXACT-OFF-M`. <!-- D:LR8,LR17 --> |
+| `alpha.parallax` | `true`, `false` | unset | `complex_material` only (GUI: **Enable parallax**). `true` keeps the source alpha as the height map. `false` writes alpha 0: complex material on, parallax off. Unset is decided from the source: on only when its alpha varies, off for a constant alpha or none. `true` with no source alpha writes alpha 0 and raises `ALPHA-PARALLAX-NO-ALPHA`; with `alpha.exact_opaque` also off, that 0 may decode as 1. <!-- D:LR18 --> |
+| `alpha.exr_straight` | `true`, `false` | `false` | An OpenEXR source with alpha is read as premultiplied (the OpenEXR standard) and its colour divided by alpha on load. `true` reads it as straight alpha, as stored. |
+
+### Channels
+
+| Field | Values | Default | Notes |
+|---|---|---|---|
+| `channels.swizzle` | four characters from `r g b a 0 1` | none | Reorder channels before encoding, for example `"bgra"` or `"rrr1"`. Anything else is `CFG-INVALID`. |
+| `channels.flip_green` | `true`, `false` | `false` | Invert the green channel of a normal map. |
+| `channels.green_convention` | `directx`, `opengl` | unset | Which way the source normal map's green points. `opengl` turns on `flip_green`. A plain `_normal` file with this unset is converted as DirectX and notes `IN-GREEN-UNSTATED`. An explicit `flip_green` that contradicts the convention gives `CFG-GREEN-CONFLICT`, and `flip_green` wins. |
+| `channels.msn_source` | `skyrim`, `swap_gb`, `invert_b`, `invert_gb` | `skyrim` | `msn` only; other types ignore it. The baker a model-space normal came from, which Tessalith changes to Skyrim's layout when it encodes. `swap_gb` for a Blender object-space bake, `invert_b` for Marmoset right-handed or Substance, `invert_gb` for Marmoset left-handed. The GUI row is **Baked in** ([its choices](Texture-Types.md#baking-an-msn-for-skyrim)). <!-- D:IA1 --> |
+| `channels.reconstruct_z` | `true`, `false` | `false` | Rebuild the normal's blue channel from red and green. |
+| `channels.grayscale_source` | `r`, `g`, `b`, `a`, `luma` | `r` | The channel a grayscale value is read from in a colour source: red, green, blue, alpha or Rec. 709 luminance. It applies to grayscale types and to the raw maps that [pack](Texture-Packing.md#packing-loose-maps) into a recipe. With `a` the alpha is the data, so it isn't reported as discarded; a source with no alpha channel reads 255 (`CHAN-NOT-GRAY`). To pick for one raw map only, set `helper.read` on that file; it beats this value. |
+
+### Mipmaps
+
+| Field | Values | Default | Notes |
+|---|---|---|---|
+| `mips.levels` | `full`, `none`, or a count | `full`; `none` for `ui_sky` and under `interface` and `sky` folders | Number of mip levels. |
+| `mips.filter` | `box`, `tent`, `mitchell`, `kaiser` | `box` | Downsampling filter. Tent, Mitchell and Kaiser are for sRGB colour content. With `cutout`, `blend` or `cutout_blend` only `tent` is allowed: it weights each tap by alpha, and Mitchell and Kaiser ring at cutout edges. HDR textures without alpha weighting may use `box` or `tent`. An unscoped filter a texture can't use falls back to box with `CFG-FILTER-IGNORED`; a scoped one is `CFG-INVALID`. |
+| `mips.edge` | `wrap`, `clamp`, `auto` | `wrap` | How tent, Mitchell and Kaiser read past the texture edge. Box ignores it, except that with `mips.coverage_rank = tent` it also sets the edge of the tent that ranks the alpha. `auto` picks per axis: wrap when the texture's opposite edges continue each other (it tiles), clamp when they do not; `landscape_diffuse` always wraps. |
+| `mips.anti_ringing` | `true`, `false` | `false` | Clamps Mitchell and Kaiser mips and resizes to the range of the source texels each texel covers, before encoding, which cuts the bright and dark halos those filters leave at hard edges (median level-1 Kaiser halo energy 0.0007347 to 0.0002329, n = 208). Box and tent are unaffected. |
+| `mips.kaiser_width` | `3` to `8` | `3` | How far the Kaiser filter reaches, in mip texels. `3` matches NVTT. In our 1-D tests wider kept more fine detail and showed less false pattern on repeating detail, but halos at hard edges reach further, so pair it with `mips.anti_ringing`. Width 6 without it had a negative mean against box in all eight test combinations, a positive median in five. Other filters ignore it. |
+| `mips.normal` | `renormalize`, `renormalize_bake` | `renormalize`; `renormalize_bake` for `coat_normal` | Controls the [variance and gloss bake](Texture-Packing.md#variance-and-gloss-bake). On a `_cnr`, `renormalize_bake` widens coat roughness where the normal directions vary. |
+| `mips.normal_base` | `renormalize`, `keep` | `renormalize` | Normal length after resizing. See [Normal length by output](#normal-length-by-output). |
+| `mips.bake_clamp` | greater than 0, up to 1 | 0.25 | Limits how much roughness the variance bake can add (at most the square of this value). |
+| `mips.coverage` | `auto`, `on`, `off` | `auto` | Alpha-coverage preservation. Applies to `cutout`, `cutout_blend`, and `blend` with `encoder.bc1_alpha`; there `auto` and `on` both enable it. A resized texture is matched to its source's coverage, the largest mip included. |
+| `mips.coverage_rank` | `box`, `tent` | `box` | Which texels a coverage-preserving mip lets pass the alpha test. Fully opaque texels go first either way; `box` ranks the rest by the mip's own alpha, `tent` by a tent filter of the full-size alpha. The fit keeps the same number either way before compression. |
+
+#### Normal length by output
+
+These rules apply to normal-map filtering. HDR outputs use the mip rules for their format.
+
+| Output | `renormalize` (default) | `keep` |
+|---|---|---|
+| `normal`, `landscape_normal`, `pbr_normal` | Unit vectors at every level. | Mip 0 keeps its authored vectors. Each lower mip takes the direction of the average vector and scales it to the average authored length of the texels it covers, up to what XYZ can hold. Use a format that stores XYZ, such as BC7. <!-- D:LA1,LA2 --> |
+| `coat_normal` (`_cnr`) | Unit vectors at every level. | With XYZ storage, the same length rule applies even when the coat roughness bake is off. <!-- D:LA3 --> |
+| Advanced Skin detail normal (`skin_detail`) | Unit vectors at every level. | Unit vectors at every level, including mip 0. BC5 is valid with Keep. <!-- D:LA6 --> |
+| Other XYZ normal maps, model-space normals and the normal half of complex grass | Renormalises each normal mip. | Keeps the full-size normal vectors only. Smaller normal mips still renormalise. <!-- D:LA2 --> |
+| Baked `_rmaos`, `_rfaos`, complex `_m` gloss and coat roughness | The bake reads the source normal's directions. | The bake reads unit directions regardless of the normal's base mode. See [Variance and gloss bake](Texture-Packing.md#variance-and-gloss-bake). |
+
+The first row includes a standalone PBR Grass normal and a derived legacy normal whose own profile selects Keep. A copied twin follows the output it copies. A size-capped preview can start at a lower mip.
+
+BC5, RG8, BC4 and R8 discard Z. Tangent normal outputs using these formats start from unit length under either base mode. The three base normals in the first row require XYZ storage with Keep. <!-- D:LA1,LA7 -->
+
+### Format and size
+
+| Field | Values | Default | Notes |
+|---|---|---|---|
+| `format` | `bc1`, `bc3`, `bc4`, `bc5`, `bc6h_uf16`, `bc7`, `rgba8`, `rgb8`, `r8`, `rg8`, `rgba16f` | `bc7` (per type: [Texture types](Texture-Types.md#types-what-each-file-becomes)) | `bc6h_uf16` and `rgba16f` only under `cs`. BC1 keeps alpha only with `encoder.bc1_alpha`. `rgb8` is 24-bit: no alpha (`FMT-RGB8-ALPHA`), linear tag only, legacy header only. <!-- D:FM38 --> Which encoder each format uses: [Research](Research.md). |
+| `header` | `auto`, `dx10`, `legacy` | `auto` | DDS header form. `auto` writes a legacy header for BC1, BC3 and RGBA8 without the `_SRGB` tag, and the DX10 header for everything else. `legacy` is valid only for formats that have a legacy form (BC1, BC3, BC4, BC5) and no `_SRGB` tag; otherwise it is `CFG-INVALID`. |
+| `resize` | `none`, `half`, `quarter`, `eighth` | `none` | Halves both sides once, twice or three times. Each halving happens only while the longer side stays at or above `resize_floor`: with the 512 floor, 2048x1024 under `quarter` becomes 512x256, and 1024x1024 under `eighth` stops at 512x512. A changed size is noted as `DIM-RESIZED`. A `cubemap` ignores it (its size is [`cubemap.face_size`](#cubemap)). Textures with mips are first rounded to a power of two (below the table). <!-- D:FM29 --> |
+| `resize_relative_to` | `self`, `slot1` to `slot8` | `self` | What `resize` is measured from. `self` halves the texture's own size. A slot measures from the source size of the set's map in that texture-set slot (1 diffuse, 2 normal, 3 glow or skin, 4 height, 5 environment, 6 environment mask, complex material or RMAOS, 7 multilayer or coat, 8 back-light, specular or PBR subsurface): the texture halves while its longer side is above that map's size after the same `resize` and power-of-two step, and is never enlarged. With a 2048 diffuse and `half`, a 2048 normal becomes 1024 and a 1024 or 512 normal keeps its size. It does nothing under `resize = "none"`, and the texture's own slot works as `self`. When the set has no map in the slot, or more than one, `resize` applies to the texture's own size and the texture gets `RESIZE-NO-REFERENCE`. <!-- D:FM44 --> |
+| `resize_floor` | pixels, 1 to 16384 | 512; 256 for `height` | The longer side `resize` never halves below. Outside 1 to 16384 it is `CFG-INVALID`. <!-- D:FM29 --> |
+
+Every texture with mips is written at a power-of-two size, before `resize` applies. The longer side rounds up to the next power of two when it is at least 95 % of it, otherwise down: 1000 becomes 1024, 900 becomes 512. The shorter side is first scaled by the same factor, then rounds up when it is at least 85 % of the next power of two, so 1024x768 becomes 1024x512 and 1000x600 becomes 1024x512. A side that grows is enlarged with linear interpolation. A texture with `mips.levels = "none"` keeps its own size, gets the `DIM-NPOT` warning, and still takes `resize`. A `cubemap` ignores `resize` and `resize_floor`. <!-- D:FM29 -->
+
+### Encoder
+
+| Field | Values | Default | Notes |
+|---|---|---|---|
+| `encoder.effort` | `ultrafast`, `veryfast`, `fast`, `basic`, `veryslow`, `slowest`, `max` | `veryslow` | bc7e quality level; `max` costs several times `veryslow`'s time ([timings](Research.md)). For BC6H, `ultrafast` and `veryfast` map to veryfast and `veryslow` to veryslow; `slowest` and `max` both use a peak-preserving veryslow that keeps small, very bright highlights (a sun) near their source brightness. A BC6H texture with no effort set anywhere but the built-in defaults uses `slowest`; set `veryslow` for the plain mode. <!-- D:FM43 --> |
+| `encoder.perceptual` | `true`, `false` | `false` | Perceptual error metric for BC1, BC3 and BC7: BC7 uses bc7e's own weights; BC1 and BC3's colour block weight red, green and blue error by Rec.709 luma (54, 183, 19 of 256). It keeps luma detail at some cost in colour ([measurements](Research.md)). Other formats ignore it. Colour types whose alpha policy isn't `data` only: anywhere else it is `FMT-PERCEPTUAL-DATA`. Which presets turn it on: [Presets and targets](Presets-and-Targets.md). <!-- D:FM43 --> |
+| `encoder.bc7_weights` | `linear`, `alpha2`, `alpha4`, `alpha8`, `alpha16`, `alpha32`, `alpha64` | unset | BC7 linear error weights for bc7e (R, G, B, A): `linear` 1,1,1,1 (as unset; overrides an inherited weighting), `alphaN` 1,1,1,N ([which to pick](GUI-Texture-Panel.md#bc7-weighting-against-bc3)). BC7 ranks linear encodes at 16 times these weights (finer steps), so `alphaN` still counts alpha N times RGB. On another format or under `encoder.perceptual = true` it does nothing and raises `ENC-WEIGHTS-IGNORED`. <!-- D:LR15 --> |
+| `encoder.bc7_flat_tolerance` | `default`, `data` | `default`; `data` for [some types](Texture-Types.md#bc7-per-type-settings) | BC7 only, perceptual too: a channel stays flat in a block while its fitted endpoints differ by at most `default` 0.5/255 or `data` 2/255. <!-- D:LR3,LR8 --> |
+| `encoder.channel_guard.r`, `.g`, `.b` | `true`, `false` | `false`; `g` for [some types](Texture-Types.md#bc7-per-type-settings) | BC7 only, perceptual too: where that channel is 0 or 255 in part of a block, BC7 keeps it exact if it can. In a clash A (`alpha.exact_opaque`) wins, then G, B, R, and a channel guarded at 255 can stop another reaching an exact 0. <!-- D:LR8,LR12,LR14 --> |
+| `encoder.bc1_alpha` | `true`, `false` | `false` | BC1 with 1-bit alpha for `cutout`, `blend` and `cutout_blend` ([BC1 alpha](Texture-Types.md#alpha)). Ignored by other formats. |
+| `encoder.bc45_search_radius` | `fast`, `default`, `slowest`, `max` | `default` | BC4/BC5 endpoint search, and BC3's alpha. `fast` searches a radius of 4, `default` 5, `slowest` 10; `max` runs the `slowest` search, then tries every endpoint pair within 16 of the block's lowest and highest value. `max` takes about 2.6 times `slowest`'s time on BC4 and BC5 and 1.06 times on BC3 (AVX2, in a VM; [measurements](../research/bc4-family.md#max-near-exhaustive)). A config that sets `slowest` can't be read by 3.0.0. <!-- D:LI --> |
+| `encoder.bc1_search` | `default`, `fast` | `default` | BC1 search depth. `fast` runs rgbcx level 12 instead of 18 on BC1, the colour half of BC3 and fully opaque blocks of 1-bit-alpha BC1; other formats and blocks with a transparent texel ignore it. It encodes BC1 and BC3 colour in about a third of the time and costs about 0.1 dB of colour PSNR ([measurements](../research/encoder-benchmark.md#fast-bc1-search-2026-11-14)). A config that sets `fast` can't be read by 3.0.0. <!-- D:HY17 --> |
+
+### Validation
+
+| Field | Values | Default | Notes |
+|---|---|---|---|
+| `validation.mips` | `all`, `smallest` | `all` | `smallest` runs the PSNR check on the smallest mip only (`fast-preview` uses it). Coverage is always checked on every level. |
+
+### Packing
+
+| Field | Values | Default | Notes |
+|---|---|---|---|
+| `packing.enabled` | `true`, `false` | `true` | Build this packed output. `false` leaves its raw maps as packing inputs (`IN-PACKING-INPUT`). |
+| `packing.roughness_default` | 0 to 1 | 0.5 | Roughness used when there is no roughness or glossiness source. |
+| `packing.prefer` | `prepacked`, `raw` | `prepacked` | When a set has both a packed file (such as `_rmaos.png`) and raw maps: keep the packed file, or build from the raw maps (`PACK-CONFLICT`). A lone specular beside a packed image with a flat alpha fills that alpha under either value. |
+| `packing.recipe` | `auto`, `rmaos`, `rfaos` | `auto` | Which `cs` recipe a set packs. `auto` builds `_rfaos` when you picked **Advanced Skin** as the set's shader (with a roughness, glossiness or AO source), or when a skin fuzz mask fills G: a `_fuzz`, `_sheen` or plain `_f` map in a set that is [Advanced skin](Texture-Types.md#suffixes) for another reason, or a file with `helper.role = "fuzz"`. Otherwise `auto` builds `_rmaos`. A written `rfaos` or `rmaos` wins over the shader. <!-- D:JQ1,JQ23 --> |
+| `packing.fill.<role>` | 0 to 255 | unset | Value for a channel with no source map. Roles: `roughness`, `metallic`, `ao`, `specular`, `glossiness`, `height`, `opacity`, `fuzz`. Unset means the neutral default (AO 1, metallic 0, specular 1, roughness `roughness_default`, height 0). `[defaults]` takes no fills: set them per file or type. |
+
+Packing fields go on the packed output's key, for example `[files."textures/armor/iron/iron_rmaos"]`.
+
+### Cubemap
+
+These apply to the `cubemap` type (`_e` files and files under a `cubemaps` folder) and are ignored by every other. A cube's formats are on [Cubemaps](Cubemaps.md#checks): any other `format`, or an sRGB tag, is `CFG-INVALID`; `mips.levels = "none"` raises `CUBE-NO-MIPS`.
+
+| Field | Values | Default | Notes |
+|---|---|---|---|
+| `cubemap.style` | `vanilla_metal`, `room`, `eye`, `hd` | unset | Fills the keys below that nothing else set: `vanilla_metal` 32 px, BC1, blur 0.6, saturation 0.8; `room` 128 px, BC1, blur 0.35; `eye` 256 px, BC7, blur 0.35; `hd` 512 px, BC7, blur 0.1. |
+| `cubemap.layout` | `faces`, `hcross`, `vcross`, `hstrip`, `vstrip` | from the image shape | `faces` is six separate files. A cube DDS must leave it unset. How each is detected: [Ways to make one](Cubemaps.md#ways-to-make-one). |
+| `cubemap.face_size` | a power of two, 4 to 4096 | by layout | Face edge in pixels ([source cell per layout](Cubemaps.md#settings)). |
+| `cubemap.yaw` | −360 to 360 | 0 | Turns the cube about world up, in degrees. Positive is clockwise seen from above, the way Skyrim headings turn: 90 moves east to south. |
+| `cubemap.mirror` | `true`, `false` | `false` | Swaps world east and west. |
+| `cubemap.face_rotate` | six of 0, 90, 180, 270 | `[0, 0, 0, 0, 0, 0]` | Clockwise turn per face, in the order +X, −X, +Y, −Y, +Z, −Z. Applied before the flip. Works on every layout. |
+| `cubemap.face_flip` | six of `"none"`, `"h"`, `"v"` | all `"none"` | `h` mirrors left-right, `v` flips top-bottom. |
+| `cubemap.vcross_negz_rotate` | `true`, `false` | `true` | Turn a vertical cross's bottom cell (−Z) by 180°. Other layouts ignore it. |
+| `cubemap.blur` | 0 to 1 | none (0) or the style's | Cone blur across the faces. |
+| `cubemap.exposure` | −10 to 10 | 0 | Stops, in linear light. 1 doubles the light. |
+| `cubemap.brightness` | −1 to 1 | 0 | Added to each channel, on the game curve. |
+| `cubemap.contrast` | −1 to 1 | 0 | Scales around mid-grey by (1 + contrast), on the game curve. |
+| `cubemap.midtones` | 0.1 to 10 | 1 | A power curve on the game curve: above 1 brightens the mid-tones, below 1 darkens them, 1 is off. |
+| `cubemap.saturation` | 0 to 2 | 1 | 0 is grey. |
+| `cubemap.tint` | `[R, G, B]`, each 0 to 255 | unset | Each channel is multiplied by its value / 255, on the game curve (255, 255, 255 changes nothing). |
+| `cubemap.highlight_clamp` | 1 or more | unset | Soft-compresses brightness so that this linear level becomes full white; lower values are also pulled down a little, and hue is kept. For HDR sources. |

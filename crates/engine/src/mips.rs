@@ -5,8 +5,11 @@
 //! - **Non-box:** the box loop still runs, so the accumulation, alpha and the roughness and coat bakes are exactly
 //!   as for box. After `finalize` and before the bakes, RGB is overwritten by the direct resample and clamped to
 //!   the domain again (linear light [0, 1], HDR ≥ 0). Alpha always stays the recursive box.
-//! - **Coverage:** `preserve_coverage` reads only (box) alpha; with `cutout` or `cutout_blend` only tent is allowed
-//!   (S-mips-2, Note FM28).
+//! - **Anti-ringing** (`mips.anti_ringing`, off by default; Note LX4): Mitchell and Kaiser RGB is clamped to each
+//!   texel's mip-0 footprint ([`footprint_bounds`]) before that domain clamp.
+//! - **Coverage:** the coverage fit stores a remap of the (box) alpha; with `mips.coverage_rank = tent` it also ranks
+//!   candidates by a tent resample of mip 0's alpha, never stored (Note LX6). Tent is the only supported non-box RGB
+//!   filter for `cutout` and `cutout_blend` (S-mips-2, Note FM28).
 //! - **Alpha-weighted RGB** takes box or tent. Tent weights each tap by the source alpha
 //!   ([`crate::filter::resample_rgb_weighted`]); Mitchell and Kaiser would ring at cutout edges.
 //! - **Box-only contents:** normal renormalisation, the `_cnr` self-bake, `LengthPyramid` and roughness r² are box
@@ -212,18 +215,90 @@ pub(crate) fn effective_filter(work: &Work, p: &Profile) -> MipFilter {
 }
 
 /// The non-box RGB of a level or resize from `src` (mip 0): the weighted tent for alpha-weighted colour, else the
-/// plain polyphase resample. Alpha of the result is 0.
+/// plain polyphase resample with Kaiser at half-width `kaiser_width` (`mips.kaiser_width`), with edge `ex` across and
+/// `ey` down ([`resolve_edges`]). Alpha of the result is 0.
 pub(crate) fn resample_direct(
     src: &Rgba32F,
     to: (u32, u32),
     filt: MipFilter,
+    kaiser_width: u8,
     weighted: bool,
-    edge: MipEdge,
+    (ex, ey): (MipEdge, MipEdge),
 ) -> Rgba32F {
     if weighted {
-        crate::filter::resample_rgb_weighted(src, to, edge)
+        crate::filter::resample_rgb_weighted_xy(src, to, ex, ey)
     } else {
-        crate::filter::resample_rgb(src, to, filt, edge)
+        crate::filter::resample_rgb_xy(src, to, filt, kaiser_width, ex, ey)
+    }
+}
+
+// shortcut: picked without data; Note LX7 reports the measured distribution of seam ratios. Revisit the cut with it.
+pub(crate) const SEAM_WRAP_RATIO: f64 = 2.0;
+
+/// The seam ratio of one axis of `img` (spec §4), on RGB only: `d_seam` is the mean over the lines and channels of
+/// |first - last| texel, `d_in` the mean of the two inner neighbour differences at the edges (|first - second| and
+/// |second last - last|); the ratio is `d_seam / d_in`, 0 when both are 0 and infinite when only `d_in` is. A ratio
+/// near 1 says the opposite edges continue each other (the texture tiles). The axis needs 2 texels or more. Cost:
+/// reads 4 texels per line, once per call.
+pub(crate) fn seam_ratio(img: &Rgba32F, along_x: bool) -> f64 {
+    let (n, lines) = if along_x {
+        (img.width, img.height)
+    } else {
+        (img.height, img.width)
+    };
+    debug_assert!(n >= 2, "a seam needs 2 texels: {n}");
+    let at = |line: u32, i: u32| {
+        if along_x {
+            img.at(i, line)
+        } else {
+            img.at(line, i)
+        }
+    };
+    let diff = |a: [f32; 4], b: [f32; 4], c: usize| (f64::from(a[c]) - f64::from(b[c])).abs();
+    let (mut seam, mut inner) = (0.0f64, 0.0f64);
+    for line in 0..lines {
+        let (first, second) = (at(line, 0), at(line, 1));
+        let (penult, last) = (at(line, n - 2), at(line, n - 1));
+        for c in 0..3 {
+            seam += diff(first, last, c);
+            inner += diff(first, second, c) + diff(penult, last, c);
+        }
+    }
+    let samples = f64::from(lines) * 3.0;
+    let (d_seam, d_in) = (seam / samples, inner / (2.0 * samples));
+    if d_in > 0.0 {
+        d_seam / d_in
+    } else if d_seam > 0.0 {
+        f64::INFINITY
+    } else {
+        0.0
+    }
+}
+
+/// The edge pair (across, down) a polyphase resample of `img` uses. An explicit `wrap` or `clamp` is returned for
+/// both axes without reading the image. `auto` resolves per axis (Note LX5): `landscape_diffuse` always wraps; an
+/// axis under 4 texels wraps; otherwise the axis wraps when its [`seam_ratio`] is at most [`SEAM_WRAP_RATIO`], else
+/// clamps. Cost: under `auto`, [`seam_ratio`] on each axis (4 columns and 4 rows), once per output or resize.
+pub(crate) fn resolve_edges(img: &Rgba32F, p: &Profile) -> (MipEdge, MipEdge) {
+    if p.mips.edge != MipEdge::Auto {
+        return (p.mips.edge, p.mips.edge);
+    }
+    if p.subtype == Subtype::LandscapeDiffuse {
+        return (MipEdge::Wrap, MipEdge::Wrap);
+    }
+    (
+        auto_axis(img.width, || seam_ratio(img, true)),
+        auto_axis(img.height, || seam_ratio(img, false)),
+    )
+}
+
+/// One axis of `n` texels under `auto` (not `landscape_diffuse`): wrap under 4 texels, else by `ratio`, which is only
+/// measured when the axis is long enough.
+pub(crate) fn auto_axis(n: u32, ratio: impl FnOnce() -> f64) -> MipEdge {
+    if n < 4 || ratio() <= SEAM_WRAP_RATIO {
+        MipEdge::Wrap
+    } else {
+        MipEdge::Clamp
     }
 }
 
@@ -242,6 +317,86 @@ pub(crate) fn clamp_rgb(px: &mut [f32; 4], domain: Domain) {
             }
         }
         Domain::Normal | Domain::Msn | Domain::SignedRg => {}
+    }
+}
+
+/// Whether the footprint clamp (`mips.anti_ringing`, Note LX4) runs for effective filter `filt`: only for Mitchell
+/// and Kaiser, whose negative lobes ring; box and tent have none and are left as they are.
+pub(crate) fn anti_ringing(p: &Profile, filt: MipFilter) -> bool {
+    p.mips.anti_ringing && matches!(filt, MipFilter::Mitchell | MipFilter::Kaiser)
+}
+
+/// The source texels of destination texel `i` of `m` from `n`: every texel [`axis_footprint`] gives a nonzero
+/// overlap, as one contiguous range.
+fn footprint_span(i: u32, n: u32, m: u32) -> std::ops::Range<usize> {
+    let mut texels = axis_footprint(i, n, m);
+    let first = texels.next().map_or(0, |t| t.0 as usize);
+    let last = texels.last().map_or(first, |t| t.0 as usize);
+    first..last + 1
+}
+
+/// Per-channel min and max of RGB over each `to` texel's source footprint ([`axis_footprint`] on both axes, odd sizes
+/// included); alpha 0. Separable: rows to `to.0` x `src.height`, then columns. Cost: reads every source texel about
+/// once (a boundary texel or row shared by two spans is read twice), once per level or resize and only with
+/// `mips.anti_ringing` on; both passes run in parallel; it holds the two row-pass images and the two bounds
+/// images (`api::job_bytes` charges them).
+pub(crate) fn footprint_bounds(src: &Rgba32F, to: (u32, u32)) -> (Rgba32F, Rgba32F) {
+    use rayon::prelude::*;
+    let (sw, dw) = (src.width as usize, to.0 as usize);
+    let xs: Vec<_> = (0..to.0)
+        .map(|x| footprint_span(x, src.width, to.0))
+        .collect();
+    let ys: Vec<_> = (0..to.1)
+        .map(|y| footprint_span(y, src.height, to.1))
+        .collect();
+    // The identity for a bounds fold; alpha stays 0.
+    const EMPTY: ([f32; 4], [f32; 4]) = (
+        [f32::INFINITY, f32::INFINITY, f32::INFINITY, 0.0],
+        [f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY, 0.0],
+    );
+    fn fold(lo: &mut [f32; 4], hi: &mut [f32; 4], l: &[f32; 4], h: &[f32; 4]) {
+        for c in 0..3 {
+            lo[c] = lo[c].min(l[c]);
+            hi[c] = hi[c].max(h[c]);
+        }
+    }
+    let mut row_lo = Rgba32F::new(to.0, src.height, [0.0; 4]);
+    let mut row_hi = row_lo.clone();
+    let rows = row_lo
+        .px
+        .par_chunks_mut(dw)
+        .zip(row_hi.px.par_chunks_mut(dw));
+    rows.enumerate().for_each(|(y, (lo, hi))| {
+        let line = &src.px[y * sw..(y + 1) * sw];
+        for ((l, h), span) in lo.iter_mut().zip(hi.iter_mut()).zip(&xs) {
+            (*l, *h) = EMPTY;
+            for px in &line[span.clone()] {
+                fold(l, h, px, px);
+            }
+        }
+    });
+    let mut out_lo = Rgba32F::new(to.0, to.1, [0.0; 4]);
+    let mut out_hi = out_lo.clone();
+    // Each destination row folds its whole span; a boundary row shared by two spans is read twice (MQ-C16).
+    let rows = out_lo
+        .px
+        .par_chunks_mut(dw)
+        .zip(out_hi.px.par_chunks_mut(dw));
+    rows.zip(ys.par_iter()).for_each(|((lo, hi), span)| {
+        for (x, (l, h)) in lo.iter_mut().zip(hi.iter_mut()).enumerate() {
+            (*l, *h) = EMPTY;
+            for r in span.clone() {
+                fold(l, h, &row_lo.px[r * dw + x], &row_hi.px[r * dw + x]);
+            }
+        }
+    });
+    (out_lo, out_hi)
+}
+
+/// RGB clamped into one texel's footprint bounds (Note LX4). `max` then `min`, so no bound order can panic.
+pub(crate) fn clamp_to_footprint(px: &mut [f32; 4], lo: &[f32; 4], hi: &[f32; 4]) {
+    for c in 0..3 {
+        px[c] = px[c].max(lo[c]).min(hi[c]);
     }
 }
 
@@ -403,9 +558,12 @@ pub(crate) fn build_chain_for_output(
     let rough = bake.filter(|_| work.roughness_r_squared);
     let gloss = bake.filter(|_| p.subtype == Subtype::ComplexMaterial);
     let filt = effective_filter(work, p);
+    let ringing = anti_ringing(p, filt);
     let mut out = Vec::with_capacity(n as usize);
     // Mip 0 stays as authored (Note HD1).
     out.push(base_level(work, p, output));
+    // The polyphase edges, resolved once per output from mip 0 (Note LX5); box reads none.
+    let edges = (filt != MipFilter::Box).then(|| resolve_edges(&out[0], p));
     // `acc` is the unnormalised accumulation level; the first step reads the base directly unless roughness needs
     // squaring, so the base is not cloned a second time.
     let mut acc: Option<Rgba32F> = None;
@@ -426,13 +584,23 @@ pub(crate) fn build_chain_for_output(
             None => downsample(&work.img, weighted),
         };
         let mut fin = finalize(&next, work);
-        if filt != MipFilter::Box {
+        if let Some(edges) = edges {
             // S-mips-3: RGB straight from mip 0 at this level's size; alpha keeps the box value above.
             let size = (next.width, next.height);
-            let direct = resample_direct(&out[0], size, filt, weighted, p.mips.edge);
-            for (px, d) in fin.px.iter_mut().zip(&direct.px) {
-                px[..3].copy_from_slice(&d[..3]);
-                clamp_rgb(px, work.domain);
+            let direct = resample_direct(&out[0], size, filt, p.mips.kaiser_width, weighted, edges);
+            // Note LX4: the footprint clamp first, the domain clamp last, so the domain limit always holds.
+            if ringing {
+                let (lo, hi) = footprint_bounds(&out[0], size);
+                for (i, (px, d)) in fin.px.iter_mut().zip(&direct.px).enumerate() {
+                    px[..3].copy_from_slice(&d[..3]);
+                    clamp_to_footprint(px, &lo.px[i], &hi.px[i]);
+                    clamp_rgb(px, work.domain);
+                }
+            } else {
+                for (px, d) in fin.px.iter_mut().zip(&direct.px) {
+                    px[..3].copy_from_slice(&d[..3]);
+                    clamp_rgb(px, work.domain);
+                }
             }
         }
         if let Some(b) = rough {
@@ -1777,6 +1945,259 @@ mod tests {
         assert!(add_ref(1, 0, 0) > 0.0); // and mip 1 still bakes
     }
 
+    /// Pin of existing behaviour (Note LX4, the keyless guard): every non-box level's RGB is the frozen resample of
+    /// mip 0 after the domain clamp, and its alpha the box chain's, bit for bit. Tent and Mitchell only: Kaiser's taps
+    /// became the mean over each source texel on purpose (Note LX8, ruling MQ-C12).
+    #[test]
+    fn polyphase_chains_keep_their_bits() {
+        use crate::filter::tests::{frozen_resample_rgb, guard_image, EDGE_PAIRS};
+        let img = guard_image(37, 23, 0x7a11);
+        let w = work(img, Domain::LinearLight, false);
+        let mut bx = profile(Subtype::Diffuse);
+        bx.alpha.policy = AlphaPolicy::Remove;
+        let boxed = build_chain(&w, &bx);
+        for (edge, fe) in EDGE_PAIRS {
+            for f in [MipFilter::Tent, MipFilter::Mitchell] {
+                let mut p = bx.clone();
+                (p.mips.filter, p.mips.edge) = (f, edge);
+                let c = build_chain(&w, &p);
+                assert_eq!(c.len(), boxed.len());
+                for (k, level) in c.iter().enumerate().skip(1) {
+                    let want = frozen_resample_rgb(&c[0], (level.width, level.height), f, fe);
+                    for ((got, mut d), b) in level.px.iter().zip(want.px).zip(&boxed[k].px) {
+                        clamp_rgb(&mut d, Domain::LinearLight);
+                        let same = (0..3).all(|ch| got[ch].to_bits() == d[ch].to_bits());
+                        assert!(same, "{f:?} {edge:?} level {k}: {got:?} vs {d:?}");
+                        assert_eq!(got[3].to_bits(), b[3].to_bits(), "{f:?} {edge:?} level {k}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Note LX8: `mips.kaiser_width` reaches the chain. On a noisy opaque 32x32, every Kaiser level at width 6 is the
+    /// width-6 resample of mip 0 after the domain clamp, bit for bit, and differs from width 3; a tent chain is the
+    /// same at both widths. Catches a chain that drops the width (width-3 bytes) and one that hands it to tent.
+    #[test]
+    fn kaiser_width_reaches_the_chain() {
+        let w = work(rnd_image(32, 32, 19), Domain::LinearLight, false);
+        let mut p = profile(Subtype::Diffuse);
+        p.alpha.policy = AlphaPolicy::Remove;
+        p.mips.filter = MipFilter::Kaiser;
+        let three = build_chain(&w, &p);
+        p.mips.kaiser_width = 6;
+        let six = build_chain(&w, &p);
+        assert!(six.len() > 2 && six.len() == three.len());
+        let wrap = MipEdge::Wrap;
+        for (k, (level, old)) in six.iter().zip(&three).enumerate().skip(1) {
+            let size = (level.width, level.height);
+            let want =
+                crate::filter::resample_rgb_xy(&six[0], size, MipFilter::Kaiser, 6, wrap, wrap);
+            for (got, mut d) in level.px.iter().zip(want.px) {
+                clamp_rgb(&mut d, Domain::LinearLight);
+                let same = (0..3).all(|ch| got[ch].to_bits() == d[ch].to_bits());
+                assert!(same, "level {k}: {got:?} vs {d:?}");
+            }
+            assert_ne!(level.px, old.px, "level {k}: width 6 equals width 3");
+        }
+        p.mips.filter = MipFilter::Tent;
+        let tent_six = build_chain(&w, &p);
+        p.mips.kaiser_width = 3;
+        assert_eq!(tent_six, build_chain(&w, &p));
+    }
+
+    /// 32x8: R is 0.2 in columns under 15 and 0.8 from there (an odd step, so level-1 texel 7 covers both), G the
+    /// reverse, B a flat 0.5; opaque.
+    fn step_image() -> Rgba32F {
+        let mut img = Rgba32F::new(32, 8, [0.0, 0.0, 0.5, 1.0]);
+        for y in 0..8 {
+            for x in 0..32 {
+                let low = x < 15;
+                let px = img.at_mut(x, y);
+                px[0] = if low { 0.2 } else { 0.8 };
+                px[1] = if low { 0.8 } else { 0.2 };
+            }
+        }
+        img
+    }
+
+    fn kaiser_diffuse(key: bool) -> Profile {
+        let mut p = profile(Subtype::Diffuse);
+        p.alpha.policy = AlphaPolicy::Remove;
+        p.mips.filter = MipFilter::Kaiser;
+        p.mips.anti_ringing = key;
+        p
+    }
+
+    /// The largest distance of any RGB value of `level` outside the harness's footprint bounds of `base`.
+    fn worst_outside(base: &Rgba32F, level: &Rgba32F) -> f64 {
+        let b = crate::mip_metrics::footprint_bounds(base, (level.width, level.height));
+        let mut worst = 0.0f64;
+        for (i, px) in level.px.iter().enumerate() {
+            for (c, &v) in px[..3].iter().enumerate() {
+                let v = f64::from(v);
+                worst = worst.max(b.min[i][c] - v).max(v - b.max[i][c]);
+            }
+        }
+        worst
+    }
+
+    #[test]
+    fn anti_ringing_keeps_kaiser_inside_each_footprint() {
+        let w = work(step_image(), Domain::LinearLight, false);
+        let keyless = build_chain(&w, &kaiser_diffuse(false));
+        let keyed = build_chain(&w, &kaiser_diffuse(true));
+        let ring = worst_outside(&keyless[0], &keyless[1]);
+        assert!(ring > 1e-4, "the fixture must ring: {ring}");
+        for (k, level) in keyed.iter().enumerate().skip(1) {
+            let out = worst_outside(&keyed[0], level);
+            assert!(out <= 1e-7, "level {k}: {out} outside its footprint");
+        }
+        assert!(
+            keyed.iter().zip(&keyless).any(|(a, b)| a.px != b.px),
+            "the key changed nothing"
+        );
+    }
+
+    /// Passes without the key too (a pin of the exact value): wrap edges, columns alternating 0.25 and 0.75 (alpha 0
+    /// and 1), 2:1. By symmetry every level-1 texel is the mean of both, 0.5, and 0.5 lies inside its footprint
+    /// [0.25, 0.75], so a correct clamp leaves it. Catches a clamp that replaces every RGB with its footprint
+    /// minimum (0.25) or maximum, and one that reaches the fourth lane (alpha would clamp to the bounds' 0).
+    #[test]
+    fn anti_ringing_keeps_alternating_columns_at_their_mean() {
+        let mut img = Rgba32F::new(16, 16, [0.0; 4]);
+        for y in 0..16 {
+            for x in 0..16 {
+                let even = x % 2 == 0;
+                let v = if even { 0.25 } else { 0.75 };
+                *img.at_mut(x, y) = [v, v, v, if even { 0.0 } else { 1.0 }];
+            }
+        }
+        let w = work(img, Domain::LinearLight, false);
+        for f in [MipFilter::Mitchell, MipFilter::Kaiser] {
+            let mut p = kaiser_diffuse(true);
+            (p.mips.filter, p.mips.edge) = (f, MipEdge::Wrap);
+            let c = build_chain(&w, &p);
+            assert_eq!((c[1].width, c[1].height), (8, 8));
+            for px in &c[1].px {
+                assert!(px.iter().all(|&v| (v - 0.5).abs() < 1e-6), "{f:?}: {px:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_constant_footprint_keeps_its_value_exactly() {
+        let w = work(step_image(), Domain::LinearLight, false);
+        let c = build_chain(&w, &kaiser_diffuse(true));
+        let b = crate::mip_metrics::footprint_bounds(&c[0], (c[1].width, c[1].height));
+        let mut flat = 0;
+        for (i, px) in c[1].px.iter().enumerate() {
+            if b.min[i][0] == b.max[i][0] && b.max[i][0] == f64::from(0.2f32) {
+                flat += 1;
+                assert_eq!(&px[..3], &[0.2, 0.8, 0.5], "texel {i}");
+            }
+        }
+        assert!(flat > 0, "no all-0.2 footprint at level 1");
+    }
+
+    /// Passes at RED (the default and the gate); the mutation that drops the Mitchell/Kaiser gate fails it on tent.
+    #[test]
+    fn anti_ringing_is_off_by_default_and_a_no_op_for_box_and_tent() {
+        assert!(!profile(Subtype::Diffuse).mips.anti_ringing);
+        let w = work(rnd_image(16, 16, 13), Domain::LinearLight, false);
+        for f in [MipFilter::Box, MipFilter::Tent] {
+            let mut off = profile(Subtype::Diffuse);
+            off.alpha.policy = AlphaPolicy::Remove;
+            off.mips.filter = f;
+            let mut on = off.clone();
+            on.mips.anti_ringing = true;
+            let (a, b) = (build_chain(&w, &off), build_chain(&w, &on));
+            assert_eq!(a.len(), b.len());
+            for (la, lb) in a.iter().zip(&b) {
+                let same = la
+                    .px
+                    .iter()
+                    .zip(&lb.px)
+                    .all(|(x, y)| x.iter().zip(y).all(|(u, v)| u.to_bits() == v.to_bits()));
+                assert!(same, "{f:?}");
+            }
+        }
+    }
+
+    /// Beyond the brief's list, the chain's twin of `resize::tests::the_domain_clamp_runs_after_the_footprint_clamp`.
+    /// Passes at RED (`clamp_rgb` alone already gives 1.0); catches a reversed clamp order in the chain, where the
+    /// footprint clamp of an all-2.0 mip 0 would put 2.0 back after the domain clamp.
+    #[test]
+    fn the_chain_domain_clamp_runs_after_the_footprint_clamp() {
+        let w = work(
+            Rgba32F::new(16, 8, [2.0, 2.0, 2.0, 1.0]),
+            Domain::LinearLight,
+            false,
+        );
+        let c = build_chain(&w, &kaiser_diffuse(true));
+        assert!(c.len() > 2);
+        for (k, level) in c.iter().enumerate().skip(1) {
+            for px in &level.px {
+                assert_eq!(&px[..3], &[1.0, 1.0, 1.0], "level {k}: {px:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn footprint_bounds_agree_with_the_harness_on_odd_sizes() {
+        let img = rnd_image(13, 7, 21);
+        let tall = rnd_image(64, 65, 22);
+        for (img, to) in [
+            (&img, (6, 3)),
+            (&img, (3, 1)),
+            (&img, (1, 1)),
+            (&tall, (64, 64)),
+        ] {
+            let (lo, hi) = footprint_bounds(img, to);
+            let b = crate::mip_metrics::footprint_bounds(img, to);
+            assert_eq!(
+                (lo.width, lo.height, hi.width, hi.height),
+                (to.0, to.1, to.0, to.1)
+            );
+            for (i, (l, h)) in lo.px.iter().zip(&hi.px).enumerate() {
+                for c in 0..3 {
+                    assert!(
+                        (f64::from(l[c]) - b.min[i][c]).abs() <= 1e-7,
+                        "{to:?} texel {i}"
+                    );
+                    assert!(
+                        (f64::from(h[c]) - b.max[i][c]).abs() <= 1e-7,
+                        "{to:?} texel {i}"
+                    );
+                }
+                assert_eq!((l[3], h[3]), (0.0, 0.0), "{to:?} texel {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_halo_guard_sees_the_ringing_and_reads_zero_once_clamped() {
+        let w = work(step_image(), Domain::LinearLight, false);
+        let halo = |p: &Profile| {
+            let c = build_chain(&w, p);
+            let (lw, lh) = (c[1].width, c[1].height);
+            let b = crate::mip_metrics::footprint_bounds(&c[0], (lw, lh));
+            let level: Vec<[f64; 3]> = c[1]
+                .px
+                .iter()
+                .map(|q| [0, 1, 2].map(|i| f64::from(q[i])))
+                .collect();
+            crate::mip_metrics::halo(&level, &b, lw, lh, 0.1, 3)
+        };
+        let (ring, n) = halo(&kaiser_diffuse(false));
+        assert!(ring > 1e-4 && n > 0, "keyless halo {ring} over {n}");
+        let (clamped, n) = halo(&kaiser_diffuse(true));
+        assert!(
+            clamped.abs() <= 1e-6 && n > 0,
+            "keyed halo {clamped} over {n}"
+        );
+    }
+
     #[test]
     fn thin_lines_are_exact_for_box_and_tent() {
         // B8 "Thin lines: box and tent are exact either way": a 1-texel line every 4 columns of a 16x16 image;
@@ -1801,5 +2222,180 @@ mod tests {
                 c[2].px
             );
         }
+    }
+
+    /// A `w`x`h` opaque image with RGB `rgb(x, y)`.
+    fn image_of(w: u32, h: u32, rgb: impl Fn(u32, u32) -> [f32; 3]) -> Rgba32F {
+        let mut img = Rgba32F::new(w, h, [0.0, 0.0, 0.0, 1.0]);
+        for y in 0..h {
+            for x in 0..w {
+                img.at_mut(x, y)[..3].copy_from_slice(&rgb(x, y));
+            }
+        }
+        img
+    }
+
+    /// 64x64, every channel `x/64` (exact in f32), rows equal: the left and right edges do not continue each other.
+    fn atlas() -> Rgba32F {
+        image_of(64, 64, |x, _| [x as f32 / 64.0; 3])
+    }
+
+    fn auto_edge(st: Subtype) -> Profile {
+        let mut p = profile(st);
+        p.mips.edge = MipEdge::Auto;
+        p
+    }
+
+    /// `0.5 + a * sin(2 pi * cycles * i / n)` as f32.
+    fn wave(a: f64, cycles: f64, i: u32, n: u32) -> f32 {
+        (0.5 + a * (2.0 * std::f64::consts::PI * cycles * f64::from(i) / f64::from(n)).sin()) as f32
+    }
+
+    #[test]
+    fn a_tiling_texture_has_a_seam_ratio_near_one() {
+        let img = image_of(64, 64, |x, _| [wave(0.4, 3.0, x, 64); 3]);
+        let r = seam_ratio(&img, true);
+        assert!((0.9..=1.1).contains(&r), "{r}");
+        assert_eq!(
+            resolve_edges(&img, &auto_edge(Subtype::Diffuse)),
+            (MipEdge::Wrap, MipEdge::Wrap)
+        );
+    }
+
+    #[test]
+    fn an_atlas_edge_clamps_its_axis_only() {
+        let img = atlas();
+        // d_seam = 63/64 and d_in = 1/64 on every row and channel, all exact.
+        assert_eq!(seam_ratio(&img, true), 63.0);
+        assert_eq!(seam_ratio(&img, false), 0.0);
+        assert_eq!(
+            resolve_edges(&img, &auto_edge(Subtype::Diffuse)),
+            (MipEdge::Clamp, MipEdge::Wrap)
+        );
+    }
+
+    /// Four texels [0, 1/8, 7/8, 1/2]: d_seam = 1/2, the inner differences are 1/8 and 3/8, so d_in = 1/4 and the ratio
+    /// is exactly 2, which wraps (the cut is inclusive). Either inner difference alone gives 4 or 4/3.
+    #[test]
+    fn a_seam_ratio_of_exactly_two_wraps_on_the_mean_of_both_inner_differences() {
+        let row = [0.0f32, 0.125, 0.875, 0.5];
+        let img = image_of(4, 4, |x, _| [row[x as usize]; 3]);
+        assert_eq!(seam_ratio(&img, true), 2.0);
+        assert_eq!(
+            resolve_edges(&img, &auto_edge(Subtype::Diffuse)),
+            (MipEdge::Wrap, MipEdge::Wrap)
+        );
+    }
+
+    #[test]
+    fn landscape_diffuse_always_wraps() {
+        assert_eq!(
+            resolve_edges(&atlas(), &auto_edge(Subtype::LandscapeDiffuse)),
+            (MipEdge::Wrap, MipEdge::Wrap)
+        );
+    }
+
+    /// The 3-wide case is a pin: on 3 texels d_seam is at most twice d_in, so the ratio alone already wraps; the
+    /// 1-wide one has no inner neighbour to read. Both have a `y/64` ramp down, so the long axis clamps (a length
+    /// check on the wrong axis would wrap it).
+    #[test]
+    fn narrow_flat_and_flat_inside_axes() {
+        let p = auto_edge(Subtype::Diffuse);
+        for w in [3, 1] {
+            let img = image_of(w, 64, |_, y| [y as f32 / 64.0; 3]);
+            assert_eq!(
+                resolve_edges(&img, &p),
+                (MipEdge::Wrap, MipEdge::Clamp),
+                "{w}x64"
+            );
+        }
+        // A constant image: d_seam = d_in = 0 reads as ratio 0, not NaN.
+        let flat = Rgba32F::new(8, 8, [0.25, 0.5, 0.75, 1.0]);
+        assert_eq!(seam_ratio(&flat, true), 0.0);
+        assert_eq!(resolve_edges(&flat, &p), (MipEdge::Wrap, MipEdge::Wrap));
+        // Columns 0 to 3 at 0, 4 to 7 at 1: flat inside each edge, a jump across the seam.
+        let step = image_of(8, 8, |x, _| [if x < 4 { 0.0 } else { 1.0 }; 3]);
+        assert_eq!(seam_ratio(&step, true), f64::INFINITY);
+        assert_eq!(resolve_edges(&step, &p).0, MipEdge::Clamp);
+    }
+
+    /// Pin (passes at RED): an explicit edge is used as set, against what the seam would pick.
+    #[test]
+    fn explicit_edges_resolve_to_themselves() {
+        let tiling = image_of(64, 64, |x, y| {
+            [wave(0.4, 3.0, x, 64), wave(0.3, 2.0, y, 64), 0.5]
+        });
+        for (img, edge) in [(atlas(), MipEdge::Wrap), (tiling, MipEdge::Clamp)] {
+            let mut p = profile(Subtype::Diffuse);
+            p.mips.edge = edge;
+            assert_eq!(resolve_edges(&img, &p), (edge, edge));
+        }
+    }
+
+    /// R = x/64 makes x an atlas (G and B do not vary across, so its ratio stays 63); G tiles down.
+    fn atlas_across_tiling_down() -> Rgba32F {
+        image_of(64, 64, |x, y| {
+            [x as f32 / 64.0, wave(0.25, 1.0, y, 64), 0.5]
+        })
+    }
+
+    #[test]
+    fn kaiser_auto_uses_the_resolved_edge_per_axis() {
+        let w = work(atlas_across_tiling_down(), Domain::LinearLight, false);
+        let mut p = auto_edge(Subtype::Diffuse);
+        p.alpha.policy = AlphaPolicy::Remove;
+        p.mips.filter = MipFilter::Kaiser;
+        assert_eq!(effective_filter(&w, &p), MipFilter::Kaiser);
+        let c = build_chain(&w, &p);
+        let base = &c[0];
+        assert_eq!(resolve_edges(base, &p), (MipEdge::Clamp, MipEdge::Wrap));
+        let mut bx = p.clone();
+        bx.mips.filter = MipFilter::Box;
+        let boxed = build_chain(&w, &bx);
+        assert!(c.len() > 2 && c.len() == boxed.len());
+        let clamped = |(ex, ey): (MipEdge, MipEdge), size: (u32, u32)| {
+            let mut img = crate::filter::resample_rgb_xy(
+                base,
+                size,
+                MipFilter::Kaiser,
+                p.mips.kaiser_width,
+                ex,
+                ey,
+            );
+            for px in &mut img.px {
+                clamp_rgb(px, Domain::LinearLight);
+            }
+            img
+        };
+        for (k, level) in c.iter().enumerate().skip(1) {
+            let want = clamped((MipEdge::Clamp, MipEdge::Wrap), (level.width, level.height));
+            for ((got, d), b) in level.px.iter().zip(&want.px).zip(&boxed[k].px) {
+                let same = (0..3).all(|ch| got[ch].to_bits() == d[ch].to_bits());
+                assert!(same, "level {k}: {got:?} vs {d:?}");
+                // Preprocessing set alpha to 1; the resampler's lane four is 0 and is never copied.
+                assert_eq!(got[3].to_bits(), b[3].to_bits(), "level {k}");
+            }
+        }
+        // The fixture tells the axes apart at level 1: clamping down changes G on a top or bottom row, and wrapping
+        // across changes R on a left or right column.
+        let (lw, lh) = (c[1].width, c[1].height);
+        let rows = |img: &Rgba32F| -> Vec<f32> {
+            (0..lw)
+                .flat_map(|x| [img.at(x, 0)[1], img.at(x, lh - 1)[1]])
+                .collect()
+        };
+        let cols = |img: &Rgba32F| -> Vec<f32> {
+            (0..lh)
+                .flat_map(|y| [img.at(0, y)[0], img.at(lw - 1, y)[0]])
+                .collect()
+        };
+        assert_ne!(
+            rows(&clamped((MipEdge::Clamp, MipEdge::Clamp), (lw, lh))),
+            rows(&c[1])
+        );
+        assert_ne!(
+            cols(&clamped((MipEdge::Wrap, MipEdge::Wrap), (lw, lh))),
+            cols(&c[1])
+        );
     }
 }

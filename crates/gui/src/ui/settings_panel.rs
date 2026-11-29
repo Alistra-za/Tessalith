@@ -9,10 +9,11 @@ use crate::model::code_text::{
     alpha_confirm_text, alpha_label, change_line, code_line, not_a_cube,
 };
 use crate::model::fields::{
-    auto_subtype_reason, bc3_pair, channel_text, encoding_options, filter_option_lock,
-    format_choices, mips_on, provenance_text, weighting_option_lock, FieldView, BC1_ALPHA_HOVER,
-    BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, EDGE_FIELD, EXR_STRAIGHT_HOVER, FILTER_FIELD,
-    FILTER_OPTIONS, HELPER_HELP, LEVELS_FIELD, NOT_VALID, PARALLAX_HOVER, PERCEPTUAL_HOVER,
+    auto_subtype_reason, bc3_pair, channel_text, encoding_options, field_help, filter_option_lock,
+    format_choices, guard_channel_lock, guard_on, mips_on, provenance_text, weighting_option_lock,
+    FieldView, BC1_ALPHA_HOVER, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD,
+    EXR_STRAIGHT_HOVER, FILTER_FIELD, FILTER_OPTIONS, GUARD_A_HOVER, GUARD_FIELDS, GUARD_LETTERS,
+    GUARD_RGB_HOVER, HELPER_HELP, LEVELS_FIELD, NOT_VALID, PARALLAX_HOVER, PERCEPTUAL_HOVER,
     WEIGHTING, WEIGHTING_OPTIONS,
 };
 use crate::model::items::{Decision, ItemKind, ItemStatus};
@@ -823,7 +824,11 @@ fn checkbox_hover(field: &str) -> Option<Option<&'static str>> {
         "encoder.bc1_alpha" => Some(BC1_ALPHA_HOVER),
         "encoder.perceptual" => Some(PERCEPTUAL_HOVER),
         "alpha.exr_straight" => Some(EXR_STRAIGHT_HOVER),
-        "alpha.exact_opaque" => None,
+        // Task 6g: the Channel guard row's fields, as the bulk panel's rows draw them.
+        "alpha.exact_opaque" => Some(GUARD_A_HOVER),
+        "encoder.channel_guard.r" | "encoder.channel_guard.g" | "encoder.channel_guard.b" => {
+            Some(GUARD_RGB_HOVER)
+        }
         _ => return None,
     })
 }
@@ -1039,7 +1044,23 @@ fn control_cell(
     help: Option<&str>,
     add: impl FnOnce(&mut egui::Ui) -> (Option<Value>, egui::Response),
 ) -> (Option<Value>, egui::Response) {
-    let l = if !cx.compact {
+    let l = row_label(ui, cx, label, help);
+    let (v, r) = control_slot(ui, control_width(ui, cx), add);
+    (v, r.labelled_by(l.id))
+}
+
+/// A row's width of control cell: `COMPACT_CONTROL_W` in the strip, else the grid's control column.
+fn control_width(ui: &egui::Ui, cx: &Ctx) -> f32 {
+    if cx.compact {
+        COMPACT_CONTROL_W
+    } else {
+        column_widths(ui).1
+    }
+}
+
+/// A row's label cell (Note HI1, HI3), in the grid's label column or, in the strip, in what the control leaves.
+fn row_label(ui: &mut egui::Ui, cx: &Ctx, label: &str, help: Option<&str>) -> egui::Response {
+    if !cx.compact {
         field_label(ui, true, label, help)
     } else {
         // The strip's labels take the room the control and ↺ leave (bounded by the visible edge, rule 3.8), cut
@@ -1054,14 +1075,73 @@ fn control_cell(
             Some(t) => help_hover(l, t),
             None => l,
         }
+    }
+}
+
+/// The Channel guard row (Task 6g, Note LR, LR8): its label, then four ticks, R, G, B and A, each over its own field
+/// of `GUARD_FIELDS`, then the row's provenance and ↺ (which clears the four). Not through `control_cell`: its
+/// `labelled_by` would take each tick's own name, "Channel guard R", away. Drawn once per frame for the selected
+/// texture, so it builds nothing but the four boxes (no `format!`, hover text on `on_hover_ui`, which runs only
+/// while a tooltip shows).
+fn guard_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Action>) {
+    let p = &cx.job.profile;
+    let on = guard_on(p);
+    row_label(ui, cx, f.label, field_help(CHANNEL_GUARD));
+    control_slot(ui, control_width(ui, cx), |ui| {
+        ui.scope(|ui| {
+            // Four boxes with their letters fit the strip's 140 px with a tighter gap.
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if f.lock.is_some() {
+                ui.disable();
+            }
+            for (i, (field, name)) in GUARD_FIELDS.into_iter().enumerate() {
+                let letter = GUARD_LETTERS[i];
+                let lock = (i == 3).then(|| guard_channel_lock(p, 'A')).flatten();
+                let mut b = on[i];
+                let r = ui.add_enabled(lock.is_none(), egui::Checkbox::new(&mut b, letter));
+                // The box's text is the letter alone; a screen reader hears "Channel guard A".
+                r.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::CheckBox, r.enabled(), b, name)
+                });
+                let hover = if i == 3 {
+                    GUARD_A_HOVER
+                } else {
+                    GUARD_RGB_HOVER
+                };
+                let r = if r.enabled() {
+                    r.on_hover_ui(|ui| {
+                        ui.label(hover);
+                    })
+                } else {
+                    // A disabled box shows only its disabled hover: the text, then why it is off.
+                    r.on_disabled_hover_ui(|ui| {
+                        ui.label(hover);
+                        if let Some(why) = lock.or(cx.edit_off.as_deref()) {
+                            ui.label(why);
+                        }
+                    })
+                };
+                // A Go to for one of the four fields (ALPHA-EXACT-OFF-M names the A) focuses its tick.
+                take_field_focus(cx, field, &r, actions);
+                if r.changed() {
+                    actions.push(Action::Set(field, json!(b)));
+                }
+            }
+        });
+    });
+    let hint = |ui: &mut egui::Ui| {
+        if cx.compact {
+            ui.label("");
+        } else if let Some(reason) = f.lock {
+            hint_label(ui, reason);
+        } else {
+            hint_label(ui, &provenance_text(&f.provenance));
+        }
     };
-    let w = if cx.compact {
-        COMPACT_CONTROL_W
-    } else {
-        column_widths(ui).1
-    };
-    let (v, r) = control_slot(ui, w, add);
-    (v, r.labelled_by(l.id))
+    if hint_and_reset(ui, f.edited, hint) {
+        actions.push(Action::Clear(CHANNEL_GUARD));
+    }
+    ui.end_row();
 }
 
 /// One grid row of a field: its label, its editor (disabled with the reason when locked), where the value came from
@@ -1149,7 +1229,8 @@ pub(super) fn take_field_focus(
     }
 }
 
-/// The one rule every row that can be a `FIX_FIELDS` target follows (the field rows, the Filter row, the cube rows):
+/// The one rule every row that can be a `FIX_FIELDS` target follows (the field rows, the Filter row, the cube rows, the
+/// Channel guard row's ticks):
 /// when the waiting Go to names `field`, focus `r` (a disabled control keeps no focus; the group is open and the row
 /// scrolled to all the same) and scroll it to the middle. True when the request was for this row, so it is taken.
 pub(super) fn focus_if(reveal: Option<&RevealField>, field: &str, r: &egui::Response) -> bool {
@@ -1499,7 +1580,11 @@ pub fn group_section(
                         !(cx.compact && (f.field.starts_with("color.") || f.field == "header"))
                     })
                 {
-                    field_row(ui, cx, f, actions);
+                    if f.field == CHANNEL_GUARD {
+                        guard_row(ui, cx, f, actions);
+                    } else {
+                        field_row(ui, cx, f, actions);
+                    }
                 }
             });
         if g == PanelGroup::Compression {

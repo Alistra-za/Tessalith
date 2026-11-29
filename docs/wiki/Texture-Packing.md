@@ -5,7 +5,7 @@ For modders whose sources come as separate maps (Substance or Blender exports): 
 ## Packing loose maps
 
 - **Raw maps are never their own DDS.** They pack into the layout the target reads.
-- **A raw map is read from its red channel.** For a map that keeps its value elsewhere, set [`channels.grayscale_source`](Project-Config.md#channels).
+- **A raw map is read from its red channel.** For a map that keeps its value elsewhere, set [`channels.grayscale_source`](Project-Config-Fields.md#channels).
 - **Packed maps in a different format, _orm, can be used for the maps they contain.
 
 ### Community Shaders
@@ -19,7 +19,7 @@ For modders whose sources come as separate maps (Substance or Blender exports): 
 | B | AO | 1 |
 | A | specular | 1 |
 
-`_rfaos` replaces it when you picked **Advanced Skin** as the set's shader, or when a skin fuzz mask fills G: a `_fuzz` or `_sheen` map in a set its other maps or types make skin ([which sets are skin](Texture-Types.md#suffixes)). Under a picked **Advanced Skin** the fuzz map fills G too. In a PBR set the same map is written as the PBR fuzz texture (`<base>_f.dds`), and the set keeps `_rmaos`. <!-- D:JQ1,JQ2 --> The recipe key is [`packing.recipe`](Project-Config.md#packing).
+`_rfaos` replaces it when you picked **Advanced Skin** as the set's shader, or when a skin fuzz mask fills G: a `_fuzz` or `_sheen` map in a set its other maps or types make skin ([which sets are skin](Texture-Types.md#suffixes)). Under a picked **Advanced Skin** the fuzz map fills G too. In a PBR set the same map is written as the PBR fuzz texture (`<base>_f.dds`), and the set keeps `_rmaos`. <!-- D:JQ1,JQ2 --> The recipe key is [`packing.recipe`](Project-Config-Fields.md#packing).
 
 The channels are the same as in the `_rmaos` table, except G is the fuzzmask (default 0).
 
@@ -50,7 +50,7 @@ Use the packed output's card in the [set editor](GUI-Set-Editor.md#packed-channe
 
 - **Packed file and raw maps both present:** the packed file (`iron_rmaos.png`) wins and the raw maps are reported (`PACK-CONFLICT`). `packing.prefer = "raw"` builds from the raw maps instead.
 - **Sizes:** sources of one recipe may differ if they share an aspect ratio; each smaller one is enlarged to the largest (`PACK-SOURCE-RESIZED` names it). Different aspect ratios fail the recipe (`PACK-SIZE-MISMATCH`).
-- **`packing.enabled = false`** turns that packed output off ([key](Project-Config.md#packing)).
+- **`packing.enabled = false`** turns that packed output off ([key](Project-Config-Fields.md#packing)).
 
 ## Helper textures
 

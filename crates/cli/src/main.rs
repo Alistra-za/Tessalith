@@ -39,7 +39,20 @@ fn reporter(json: bool, validated: bool) -> Reporter {
     Reporter::new(tee_sink(json, validated), new_batch_id())
 }
 
+/// `SDC_PROFILE`'s folder: `None` when unset or empty; a missing folder is created. A path that is not a folder, or
+/// cannot be created, is an error (a usage error: nothing has been written).
+fn profile_dir(v: Option<std::ffi::OsString>) -> Result<Option<std::path::PathBuf>, String> {
+    let Some(v) = v.filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let path = std::path::PathBuf::from(v);
+    engine::profile::Recorder::ensure_dir(&path)
+        .map_err(|e| format!("SDC_PROFILE must name a folder: {}: {e}", path.display()))?;
+    Ok(Some(path))
+}
+
 fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
+    let profile_out = profile_dir(std::env::var_os("SDC_PROFILE")).map_err(EngineError::Usage)?;
     let out = a
         .output
         .clone()
@@ -67,6 +80,10 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
     };
     req.dry_run = a.dry_run;
     req.validate = a.validate;
+    let profile = profile_out
+        .as_deref()
+        .map(|dir| (dir, engine::profile::Recorder::new()));
+    req.profile = profile.as_ref().map(|(_, r)| r.clone());
     // Before planning, so a Ctrl-C during a long scan is not lost. A failed install is not fatal, but it is
     // reported: without the handler Ctrl-C ends the process at once, as for any console program.
     let cancel = CancelToken::default();
@@ -95,7 +112,11 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
             &spec,
             tee_sink(a.batch.json, a.validate),
             &cancel,
-        )?;
+        );
+        if let Some((dir, rec)) = &profile {
+            rec.write_and_note(dir, &new_batch_id(), true);
+        }
+        let sum = sum?;
         // Plain lines on stderr (stdout carries the JSON lines): the files this export did not write, and the sets left out.
         for n in &sum.notes {
             err!("{n}");
@@ -106,8 +127,13 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         return Ok(sum.exit_code());
     }
     let rep = reporter(a.batch.json, a.validate);
-    let plan = engine.plan(req, &rep, &cancel)?;
-    Ok(engine.run(plan, &rep, &cancel)?.exit_code())
+    let result = engine
+        .plan(req, &rep, &cancel)
+        .and_then(|plan| engine.run(plan, &rep, &cancel));
+    if let Some((dir, rec)) = &profile {
+        rec.write_and_note(dir, &rep.batch, true);
+    }
+    Ok(result?.exit_code())
 }
 
 fn run(cli: Cli) -> Result<i32, EngineError> {

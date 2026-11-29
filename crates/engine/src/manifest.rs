@@ -1,6 +1,7 @@
 //! Batch manifest (spec §3.6): one JSON Lines file per output root, last record per output wins.
 use crate::config::{NormalMips, Profile, RawMap, Subtype};
 use crate::presets::{PresetFile, PresetRegistry, Provenance};
+use crate::profile::{self, Stage as Timing};
 use crate::validate::ValidationSummary;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -19,22 +20,18 @@ pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const RELEASED_ENGINE_VERSION: &str = "3.1.0";
 
 /// The engine version in which each sub-type's output last changed. Set an arm to the current `ENGINE_VERSION` in
-/// the same commit that changes that type's output bytes or validation verdict. Bumping the engine version alone
-/// changes no arm. 2.0.0 re-encodes everything once, so every type started on one version (Note FM9); the arms for
+/// the same commit that changes that type's output bytes or validation verdict. Bumping the engine version moves
+/// only the arms written as `ENGINE_VERSION`; every other arm is a literal and stays. 2.0.0 re-encodes everything once, so every type started on one version (Note FM9); the arms for
 /// `skin_wet`, `skin_detail`, `rmaos`, `skin_rfaos` and the complex `_m` have moved to 3.0.0 (the 2.1 work ships in 3.0, Note HW1), and with Note HR6
 /// `diffuse`, `pbr_albedo`, `ui_sky` and `skin_albedo`; `pbr_emissive` and `hdr_sky` moved to the current version
-/// with the BC6H kernel fixes (Note LO). No `_` arm: a new `Subtype` fails to compile until it gets one.
+/// with the BC6H kernel fixes (Note LO) and moved again with ISPC TC patch 0007 (Note LT); `msn` and `skin_wet` moved
+/// to the current version with the per-type BC7 settings (Note LR); the colour types that can reach Kaiser moved to
+/// the current version with its texel-mean taps (Note LX8). No `_` arm: a new `Subtype` fails to compile
+/// until it gets one.
 /// An output whose record names an older arm is kept by `if-changed` unless the run's `--ev` covers it (Note JA).
 pub const fn encode_version(st: Subtype) -> &'static str {
     match st {
-        Subtype::LandscapeDiffuse
-        | Subtype::Glow
-        | Subtype::SubsurfaceTint
-        | Subtype::BacklightTint
-        | Subtype::PbrSubsurface
-        | Subtype::PbrFuzz
-        | Subtype::Msn
-        | Subtype::GenericData
+        Subtype::GenericData
         | Subtype::Envmask
         | Subtype::Flow
         | Subtype::Height
@@ -45,22 +42,39 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         | Subtype::ComplexGrass
         | Subtype::Cubemap
         | Subtype::Gray => "2.0.0",
-        // The built-in BC6H types: ISPC TC patch 0004 changes BC6H bytes (Note LO). A pbr_emissive written as BC7 is
+        // The built-in BC6H types: ISPC TC patch 0004 changed BC6H bytes (Note LO) and patch 0007 changes them again
+        // (Note LT), so they follow the current version until the release names it. A pbr_emissive written as BC7 is
         // reported as an older encode too (ruling BC6H-Q1); `--ev --property bc6h_uf16` re-encodes only the BC6H outputs.
         // shortcut: a format = "bc6h_uf16" set by hand on any other sub-type is not marked. If that is reported, add a
         // BC6H-scoped `ispctc_patch` tag compared like `rgbcx_patch` (in api::currency) instead of moving more arms.
         Subtype::PbrEmissive | Subtype::HdrSky => ENGINE_VERSION,
-        // 3.0: a resized cutout texture is fitted to its source's coverage (Note HR6). These are the sub-types a
-        // built-in layer can make a cutout: the mesh layer and alpha suggestion (`alpha_from_mesh`), the hair shader.
+        // 3.2: Kaiser's taps are the kernel's mean over each source texel (Note LX8), so every sub-type that can reach
+        // Kaiser (sRGB colour through the polyphase chain or a down-resize; `ui_sky` through a resize even with mips
+        // off) follows the current version. The cubemap's faces use their own area resize, and complex grass falls
+        // back or is rejected before Kaiser. The first four were on 3.0.0, where a resized cutout began to be fitted
+        // to its source's coverage (Note HR6): the sub-types a built-in layer can make a cutout (the mesh layer and
+        // alpha suggestion, `alpha_from_mesh`; the hair shader).
         // shortcut: a hand-written cutout on any other sub-type that is also resized keeps its old bytes under
         // if-changed; move that arm if it is ever reported (Note HR6).
-        Subtype::Diffuse | Subtype::PbrAlbedo | Subtype::UiSky | Subtype::SkinAlbedo => "3.0.0",
-        Subtype::SkinWet => "3.0.0",
+        Subtype::Diffuse
+        | Subtype::PbrAlbedo
+        | Subtype::UiSky
+        | Subtype::SkinAlbedo
+        | Subtype::LandscapeDiffuse
+        | Subtype::Glow
+        | Subtype::SubsurfaceTint
+        | Subtype::BacklightTint
+        | Subtype::PbrSubsurface
+        | Subtype::PbrFuzz => ENGINE_VERSION,
+        // 3.2: `sdc-base` gives these the per-type BC7 flat tolerance (Note LR, LR8), which changes their profile hash
+        // and may change their BC7 bytes. Every other type it sets that for is on `ENGINE_VERSION` below already.
+        Subtype::Msn | Subtype::SkinWet => ENGINE_VERSION,
         // XY-only normal outputs need unit directions even with Keep (Note LA7).
         Subtype::DetailNormal => ENGINE_VERSION,
         // Advanced Skin detail needs a unit base even with Keep (Note LA6).
         Subtype::SkinDetail => ENGINE_VERSION,
-        // Keep carries authored normal length and bakes angular spread (Note LA).
+        // Keep carries authored normal length and bakes angular spread (Note LA). 3.2 also gives these, and the two
+        // above, the per-type BC7 settings (Note LR, LR8).
         Subtype::Normal
         | Subtype::LandscapeNormal
         | Subtype::PbrNormal
@@ -75,10 +89,15 @@ pub const fn encode_version(st: Subtype) -> &'static str {
 /// (see [`ManifestEntry::is_newer_schema`]) instead of interpreting them.
 pub const MANIFEST_SCHEMA: u32 = 2;
 
-/// The vendored bc7e patch as built into `encoders-sys`; hashed for the manifest (it is the only change to a
-/// vendored encoder). `vendor/**` is `-text` in `.gitattributes`, so the bytes do not depend on the checkout.
+/// The vendored bc7e patch 0001 as built into `encoders-sys`; hashed for the manifest's `bc7e_patch` tag on every
+/// format. `vendor/**` is `-text` in `.gitattributes`, so the bytes do not depend on the checkout.
 const BC7E_PATCH: &[u8] =
     include_bytes!("../../encoders-sys/vendor/bc7e/patches/0001-exact-opaque-alpha.patch");
+
+/// bc7e patch 0005, which changes BC7 bytes; hashed whole (its `index` line included) into the BC7-only tag
+/// `bc7e_fixes` (Note LR).
+const BC7E_FIXES: &[u8] =
+    include_bytes!("../../encoders-sys/vendor/bc7e/patches/0005-bc7e-fixes.patch");
 
 /// The patched vendored `rgbcx.h` and `rgbcx.cpp` (the patches are applied in place, so both files are hashed,
 /// header first; DECISIONS T13).
@@ -107,6 +126,10 @@ pub struct EncoderVersions {
     /// `<patch name>@sha256:<hash of the patched rgbcx.h and rgbcx.cpp>`; `None` before the patch, so BC3/BC4/BC5 re-encode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rgbcx_patch: Option<String>,
+    /// `<patch name>@sha256:<hash of the patch file>`; `None` before patch 0005, so BC7 outputs written before it
+    /// re-encode under `--ev`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bc7e_fixes: Option<String>,
 }
 
 impl EncoderVersions {
@@ -130,6 +153,9 @@ impl EncoderVersions {
             bc7e_patch: v
                 .bc7e_patch
                 .map(|name| format!("{name}@sha256:{}", hex::encode(Sha256::digest(BC7E_PATCH)))),
+            bc7e_fixes: v
+                .bc7e_fixes
+                .map(|name| format!("{name}@sha256:{}", hex::encode(Sha256::digest(BC7E_FIXES)))),
         }
     }
 }
@@ -471,7 +497,10 @@ impl Manifest {
     pub fn append(&self, r: &ManifestRecord) -> io::Result<()> {
         let mut line = serde_json::to_vec(r).map_err(io::Error::other)?;
         line.push(b'\n');
-        let _g = APPEND_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = {
+            let _span = profile::span(Timing::ManifestWait);
+            APPEND_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+        };
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -608,18 +637,12 @@ mod tests {
         for st in Subtype::ALL {
             // 3.0.0 changed skin maps, bake mip 0 (HD1) and resized cutout coverage (HR6).
             // 3.1.0 changes kept normal lengths, XY bases and the angular variance bake (LA).
-            // SkinWet stays at 3.0.0 because every writable format stores XYZ.
-            // 3.1.0 also changes BC6H bytes (ISPC TC patch 0004, Note LO).
+            // 3.1.0 changed BC6H bytes (ISPC TC patch 0004, Note LO); the current version changes them again
+            // (patch 0007, Note LT). The per-type BC7 settings move Msn (from 2.0.0) and SkinWet (from 3.0.0) to the
+            // current version too (Note LR). Kaiser's taps became the mean over each source texel (Note LX8), which
+            // moves every sub-type that can reach Kaiser (sRGB colour through the chain or a down-resize; not the
+            // cubemap, whose faces use their own area resize) to the current version.
             let want = if matches!(
-                st,
-                Subtype::Diffuse
-                    | Subtype::PbrAlbedo
-                    | Subtype::UiSky
-                    | Subtype::SkinAlbedo
-                    | Subtype::SkinWet
-            ) {
-                "3.0.0"
-            } else if matches!(
                 st,
                 Subtype::Normal
                     | Subtype::LandscapeNormal
@@ -630,8 +653,20 @@ mod tests {
                     | Subtype::SkinRfaos
                     | Subtype::ComplexMaterial
                     | Subtype::CoatNormal
+                    | Subtype::Msn
+                    | Subtype::SkinWet
                     | Subtype::PbrEmissive
                     | Subtype::HdrSky
+                    | Subtype::Diffuse
+                    | Subtype::PbrAlbedo
+                    | Subtype::UiSky
+                    | Subtype::SkinAlbedo
+                    | Subtype::LandscapeDiffuse
+                    | Subtype::Glow
+                    | Subtype::SubsurfaceTint
+                    | Subtype::BacklightTint
+                    | Subtype::PbrSubsurface
+                    | Subtype::PbrFuzz
             ) {
                 ENGINE_VERSION
             } else {
@@ -664,6 +699,72 @@ mod tests {
         let q: Profile = serde_json::from_value(v).unwrap();
         assert_eq!(q, p);
         assert_eq!(profile_sha256(&p).unwrap(), profile_sha256(&q).unwrap());
+    }
+
+    /// Note LX: the mip quality opt-ins serialise only when on, so no built-in profile's hash moves. Passes at RED (the
+    /// field exists in the stub); the mutation that drops `skip_serializing_if` fails it.
+    #[test]
+    fn profile_hash_is_unchanged_by_the_mip_quality_fields() {
+        let p = PresetRegistry::builtin()
+            .unwrap()
+            .profile("cs-quality", Target::Cs, Subtype::Diffuse)
+            .unwrap();
+        let mut v = serde_json::to_value(&p).unwrap();
+        assert!(v["mips"].get("anti_ringing").is_none(), "{}", v["mips"]);
+        v["mips"]["anti_ringing"] = false.into();
+        let q: Profile = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(q, p);
+        assert_eq!(profile_sha256(&p).unwrap(), profile_sha256(&q).unwrap());
+        v["mips"]["anti_ringing"] = true.into();
+        let on: Profile = serde_json::from_value(v).unwrap();
+        assert!(on.mips.anti_ringing);
+        assert_ne!(profile_sha256(&p).unwrap(), profile_sha256(&on).unwrap());
+        // `mips.edge = "auto"` (Note LX5) is a value, not a default: it moves the hash. The explicit "wrap" case is
+        // `profile_hash_is_unchanged_by_the_m6_fields`.
+        let mut v = serde_json::to_value(&p).unwrap();
+        v["mips"]["edge"] = "auto".into();
+        let auto: Profile = serde_json::from_value(v).unwrap();
+        assert_eq!(auto.mips.edge, crate::config::MipEdge::Auto);
+        assert_ne!(profile_sha256(&p).unwrap(), profile_sha256(&auto).unwrap());
+        // `mips.coverage_rank` (Note LX6): an explicit "box" is the default and keeps the hash; "tent" moves it.
+        let mut v = serde_json::to_value(&p).unwrap();
+        assert!(v["mips"].get("coverage_rank").is_none(), "{}", v["mips"]);
+        v["mips"]["coverage_rank"] = "box".into();
+        let q: Profile = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(q, p);
+        assert_eq!(profile_sha256(&p).unwrap(), profile_sha256(&q).unwrap());
+        v["mips"]["coverage_rank"] = "tent".into();
+        let tent: Profile = serde_json::from_value(v).unwrap();
+        assert_eq!(tent.mips.coverage_rank, crate::config::CoverageRank::Tent);
+        assert_ne!(profile_sha256(&p).unwrap(), profile_sha256(&tent).unwrap());
+    }
+
+    /// Note LX8: `mips.kaiser_width` follows `resize_floor`'s numeric pattern. 3 is the default and never serialised,
+    /// so no built-in profile hash moves; an absent key reads as 3, an explicit 3 keeps the hash, 6 moves it. Catches
+    /// a field serialised at its default (every profile hash moves) and a default other than 3.
+    #[test]
+    fn kaiser_width_three_is_the_default_and_not_serialised() {
+        let p = PresetRegistry::builtin()
+            .unwrap()
+            .profile("cs-quality", Target::Cs, Subtype::Diffuse)
+            .unwrap();
+        assert_eq!(p.mips.kaiser_width, 3);
+        let mut v = serde_json::to_value(&p).unwrap();
+        assert!(v["mips"].get("kaiser_width").is_none(), "{}", v["mips"]);
+        let absent: Profile = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(absent.mips.kaiser_width, 3);
+        v["mips"]["kaiser_width"] = 3.into();
+        let three: Profile = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(three, p);
+        assert_eq!(profile_sha256(&p).unwrap(), profile_sha256(&three).unwrap());
+        v["mips"]["kaiser_width"] = 6.into();
+        let six: Profile = serde_json::from_value(v).unwrap();
+        assert_eq!(six.mips.kaiser_width, 6);
+        assert_eq!(
+            serde_json::to_value(&six).unwrap()["mips"]["kaiser_width"],
+            6
+        );
+        assert_ne!(profile_sha256(&p).unwrap(), profile_sha256(&six).unwrap());
     }
 
     /// Note CL40: a `normal`'s `renormalize_bake` (the opt-in gloss bake) hashes as `renormalize`; a `coat_normal`'s

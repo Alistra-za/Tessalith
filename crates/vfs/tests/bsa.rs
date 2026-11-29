@@ -51,12 +51,7 @@ fn build(entries: &[(&str, &str, &[u8], bool)], embed_names: bool) -> Vec<u8> {
             }
             if *comp {
                 blob.extend((bytes.len() as u32).to_le_bytes());
-                lzzzz::lz4f::compress_to_vec(
-                    bytes,
-                    &mut blob,
-                    &lzzzz::lz4f::Preferences::default(),
-                )
-                .unwrap();
+                lz4f::compress_frame(bytes, &mut blob).unwrap();
             } else {
                 blob.extend(*bytes);
             }
@@ -223,6 +218,12 @@ fn garbled_lz4_frame_is_corrupt() {
         let Err(vfs::VfsError::Corrupt(msg)) = bsa.read(&bsa.entries[0]) else {
             panic!("{what}: not Corrupt");
         };
+        // the payload is liblz4's or the decoder's own text, with no wrapper prefix
+        match what {
+            "header checksum byte" => assert_eq!(msg, "ERROR_headerChecksum_invalid"),
+            "frame cut to half" => assert_eq!(msg, "truncated frame"),
+            _ => {}
+        }
         if what == "declared size half" {
             // with the cap the decode yields orig + 1 bytes; without it, the whole payload
             assert!(msg.contains(&format!("{} bytes,", half_orig + 1)), "{msg}");

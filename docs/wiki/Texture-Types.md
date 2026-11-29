@@ -12,7 +12,7 @@ For anyone naming source files: this page says what each file becomes (set, type
 | `.kra`, `.ora` | Refused with `IN-DECODE`: export the image as PNG. |
 | `.dds` | Skipped (`IN-DDS-SKIPPED`). Set `reencode = true` on the file to convert it anyway, at a quality cost (`LOSS-REENCODE`). |
 
-Other extensions in a folder (`.xcf`, `.pdn`) are ignored: export to PNG or TGA first. Images over 16384 px on a side fail with `DIM-TOO-LARGE`. Any smaller size is accepted; [Format and size](Project-Config.md#format-and-size) says what size gets written.
+Other extensions in a folder (`.xcf`, `.pdn`) are ignored: export to PNG or TGA first. Images over 16384 px on a side fail with `DIM-TOO-LARGE`. Any smaller size is accepted; [Format and size](Project-Config-Fields.md#format-and-size) says what size gets written.
 
 ## How files form a set
 
@@ -124,17 +124,17 @@ One row per type: the first column is the id `sdc.toml` and the command line use
 | `landscape_normal` | Landscape normal | Normal | BC7 | UNORM | data | yes | |
 | `pbr_normal` | PBR normal | Normal | BC7 | UNORM | remove | `normal` | `cs` only. The default drops specular alpha silently. Pick **Data** on the Alpha row to keep it. For shared normals, see [Sharing specular alpha](GUI-Sets-Column.md#sharing-specular-alpha). <!-- D:JS8 --> |
 | `detail_normal` | Detail normal | Normal | BC7 | UNORM | data | yes | A landscape set's detail normal ([Detail names](#detail-names)). |
-| `msn` | Model-space normal | Normal | BC7 | UNORM | remove | yes | Pick the baker with [`channels.msn_source`](Project-Config.md#channels) (*Baked in* in the GUI). |
+| `msn` | Model-space normal | Normal | BC7 | UNORM | remove | yes | Pick the baker with [`channels.msn_source`](Project-Config-Fields.md#channels) (*Baked in* in the GUI). |
 | `coat_normal` | PBR coat normal | Normal | BC7 | UNORM | data | no | `cs` only. Coat roughness in alpha. |
 | `skin_wet` | Skin wet | Normal | BC7 | UNORM | data | no | A grey source isn't written (`SKIN-WET-GREY`). CS reads only some formats here: see `FMT-CS-SKIN-LOADER`. <!-- D:HB3,HB4 --> |
 | `skin_detail` | Skin detail | Normal | BC5 when the source is opaque, else BC7 | UNORM | data | no | A tangent normal with a strength mask in alpha. BC5 is allowed on it. <!-- D:HB4 --> |
-| `envmask` | Environment mask | Grayscale | BC4 | UNORM | remove, exact opaque | yes | `_m`. |
+| `envmask` | Environment mask | Grayscale | BC4 | UNORM | remove, guard A | yes | `_m`. |
 | `height` | Height (parallax) | Grayscale | BC4 | UNORM | remove | yes | `_p`. |
 | `projected_noise` | Projected noise | Grayscale | BC4 | UNORM | remove | yes | `_noise`, for an XPMF profile. |
 | `msn_specular` | Model-space specular | Grayscale | BC4 | UNORM | remove | yes | `_s` beside an `_msn`. |
 | `skin_sk` | Skin subsurface mask | Grayscale | BC4 | UNORM | remove | no | Red channel only. |
-| `gray` | Grey map | Grayscale | BC4 | UNORM | remove | yes | A plain grey map you pick on the file. BC4 or R8 only. Reads red unless [`channels.grayscale_source`](Project-Config.md#channels) says otherwise. <!-- D:FM37 --> |
-| `complex_material` | Complex material | MixedPacked | BC7 | UNORM | data, exact opaque | yes | Complex `_m`. |
+| `gray` | Grey map | Grayscale | BC4 | UNORM | remove | yes | A plain grey map you pick on the file. BC4 or R8 only. Reads red unless [`channels.grayscale_source`](Project-Config-Fields.md#channels) says otherwise. <!-- D:FM37 --> |
+| `complex_material` | Complex material | MixedPacked | BC7 | UNORM | data, guard A | yes | Complex `_m`. |
 | `rmaos` | PBR RMAOS | MixedPacked | BC7 | UNORM | data | no | `cs` only. |
 | `skin_rfaos` | Skin RFAOS | MixedPacked | BC7 | UNORM | data | no | |
 | `flow` | Hair flow | MixedPacked | BC5 | UNORM | remove | no | At 32 px or less CS ignores it (`DIM-FLOW-SMALL`). |
@@ -144,12 +144,19 @@ One row per type: the first column is the id `sdc.toml` and the command line use
 | `hdr_sky` | HDR sky | Hdr | BC6H | n/a | | no | `cs` only. |
 
 - **Default alpha is a start.** Analysis decides: no alpha channel resolves to `remove`; alpha is opaque when its minimum is 251 or more, or when fewer than 0.1 % of texels are below 251 and no connected group of them is larger than 16 texels (stray noise from a re-encode). <!-- D:FM34 --> A colour map whose alpha really varies is undecided unless scanned meshes answer.
-- **Exact opaque** means opaque alpha decodes as exactly 255 in BC7, not 254. PGPatcher and ENB read the alpha of `_m`, so it is on for those, and turning it off on a BC7 `_m` is blocked (`ALPHA-EXACT-OFF-M`).
+- **Guard A** (`alpha.exact_opaque`, the **A** tick of [Channel guard](GUI-Texture-Panel.md#channel-guard)) keeps BC7 alpha at exactly 255 on fully opaque blocks and exactly 0 on blocks whose alpha is 0 throughout ([details](Project-Config-Fields.md#alpha)). PGPatcher and ENB read the alpha of `_m`, so it is on for those, and turning it off on a BC7 `_m` is blocked (`ALPHA-EXACT-OFF-M`). A complex `_m` whose alpha is 0 throughout is encoded with A whatever the setting. <!-- D:LR18 -->
 - **HDR formats** (BC6H, RGBA16F) exist only under `cs`; an emissive becomes BC6H only from a float source above 1.0.
 
 ### sRGB or UNORM
 
 Under `cs`, PBR colour maps (`pbr_albedo`, `pbr_emissive` as BC7, `pbr_subsurface`, `pbr_fuzz`) are tagged `_SRGB` (`TAG-UNORM-PBR` if not) and everything else is UNORM, `diffuse` and `skin_albedo` included (`TAG-SRGB-NONPBR`). Vanilla tags nothing `_SRGB` (`TAG-SRGB-VANILLA`), and neither does anything under a `lod` folder, because LOD shaders reject it (`TAG-SRGB-LOD`). A wrong tag makes the texture look too dark or washed out.
+
+### BC7 per-type settings
+
+Packed data and normal maps hold flat values that BC7 should keep, so `sdc-base` sets two encoder keys for them ([what each does](Project-Config-Fields.md#encoder)): <!-- D:LR8 -->
+- `rmaos`, `skin_rfaos` and `complex_material` guard G, their metal or mask channel, and take `encoder.bc7_flat_tolerance = "data"`.
+- Every [normal type](#normal-maps) takes `data` alone.
+- Every other type sets neither, and other formats ignore both.
 
 ## Normal maps
 
@@ -162,7 +169,7 @@ Skyrim reads DirectX normals. A file named only `_normal`, `_nrm` or `_norm` doe
 ### Formats and mips
 
 - **Use XYZ storage for a base normal.** Skyrim reads Z from blue. BC5, RG8, BC4 and R8 discard Z and alpha, so `FMT-BC5-NORMAL` blocks conversion until acknowledged. The Advanced Skin loader accepts BC5 for [`skin_detail`](#detail-names).
-- **Normal mips default to unit length.** For deliberately short normals, see [Normal length by output](Project-Config.md#normal-length-by-output). A set can bake the spread of normal directions into its [roughness mips](Texture-Packing.md#variance-and-gloss-bake).
+- **Normal mips default to unit length.** For deliberately short normals, see [Normal length by output](Project-Config-Fields.md#normal-length-by-output). A set can bake the spread of normal directions into its [roughness mips](Texture-Packing.md#variance-and-gloss-bake).
 
 ### Model-space normals (MSN)
 
@@ -176,7 +183,7 @@ An `_msn` stores each normal in the model's own frame instead of relative to the
 
 #### Baking an MSN for Skyrim
 
-Tell Tessalith which baker made the map and it makes the change when it encodes. The **Baked in** row appears on an `_msn` file and is saved per file (key `channels.msn_source`, see [Project config](Project-Config.md#channels)). Unset means the map is already Skyrim MSN and is stored as it is, the list is non exhaustive, I do not have access to every baking program, these are the ones I've looked at. <!-- D:IA2 -->
+Tell Tessalith which baker made the map and it makes the change when it encodes. The **Baked in** row appears on an `_msn` file and is saved per file (key `channels.msn_source`, see [Project config](Project-Config-Fields.md#channels)). Unset means the map is already Skyrim MSN and is stored as it is, the list is non exhaustive, I do not have access to every baking program, these are the ones I've looked at. <!-- D:IA2 -->
 
 | Source | Change to reach Skyrim MSN | **Baked in** |
 |---|---|---|
@@ -231,7 +238,7 @@ The green-direction test is weak on straight ridges: look at the map.
 
 ### Low detail
 
-With **Low detail** on, Export measures each texture it writes and writes it at its planned size; a texture that adds little detail gets the warning in Problems. Nothing is asked and nothing is held back. To write it at half size, set the texture's **Resize** (Size group) to *Half* ([`resize`](Project-Config.md#format-and-size)). Only textures that *Half* would shrink, with no resize set yet, are measured. <!-- D:FM29 -->
+With **Low detail** on, Export measures each texture it writes and writes it at its planned size; a texture that adds little detail gets the warning in Problems. Nothing is asked and nothing is held back. To write it at half size, set the texture's **Resize** (Size group) to *Half* ([`resize`](Project-Config-Fields.md#format-and-size)). Only textures that *Half* would shrink, with no resize set yet, are measured. <!-- D:FM29 -->
 
 ## Height maps
 

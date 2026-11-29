@@ -5,7 +5,7 @@
 //! (owner ruling 2026-10-12).
 use crate::analyse::{code8, CS_COMPLEX_GATE_CODE};
 use crate::config::*;
-use crate::coverage::preserve_coverage;
+use crate::coverage::fit_coverage;
 use crate::image::Rgba32F;
 use crate::mips::build_chain_for_output;
 use crate::ops::{preprocess_with, Domain, SourceTransfer, Work};
@@ -102,7 +102,7 @@ pub(crate) fn build(
     let bw = preprocess_with(bottom, &bp, transfer);
     let mut tc = build_chain_for_output(&tw, &tp, None, p.subtype);
     if tw.alpha_present && tp.coverage_enabled() {
-        preserve_coverage(&mut tc, tp.alpha.threshold, tp.alpha.compare);
+        fit_coverage(&mut tc, &tp, None);
     }
     let bc = build_chain_for_output(&bw, &bp, None, p.subtype);
     // Both half chains and the stacked chain are live together; `api::job_bytes` admits the extra chain (Note BB).
@@ -188,6 +188,7 @@ fn half_profile(p: &Profile, bottom: bool) -> Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::coverage::preserve_coverage;
     use crate::mips::build_chain;
     use crate::presets::PresetRegistry;
 
@@ -365,6 +366,60 @@ mod tests {
                 "bottom, level {l}"
             );
         }
+    }
+
+    /// Note LX6: `mips.coverage_rank = tent` reaches the complex grass top half, which `build` fits itself (the pipeline
+    /// skips grass), and leaves the bottom half alone. Top: `coverage::tests::uneven()`'s pattern tiled to 32x32
+    /// (cutout); bottom: unit normals with a specular ramp in alpha. Compared as LDR codes, never as working floats.
+    /// Catches a grass fit that ignores the key, or one that reaches the bottom half's specular alpha.
+    #[test]
+    fn tent_rank_reaches_the_complex_grass_top_half() {
+        let w = 32;
+        let mut src = Rgba32F::new(w, 2 * w, [0.0; 4]);
+        for y in 0..2 * w {
+            for x in 0..w {
+                *src.at_mut(x, y) = if y < w {
+                    let a = crate::coverage::tests::uneven_alpha(x);
+                    [0.25 + x as f32 / 128.0, 0.5, 0.15 + y as f32 / 128.0, a]
+                } else {
+                    let t = (x as f32 / w as f32 - 0.5) * 0.8;
+                    let spec = (x + w * (y - w)) as f32 / (w * w - 1) as f32;
+                    [t.sin() * 0.5 + 0.5, 0.5, t.cos() * 0.5 + 0.5, spec]
+                };
+            }
+        }
+        let off = profile();
+        let mut on = profile();
+        on.mips.coverage_rank = CoverageRank::Tent;
+        assert_eq!(on.mips.edge, MipEdge::Wrap);
+        let (_, plain) = build(src.clone(), &off, SourceTransfer::Stored).unwrap();
+        let (_, ranked) = build(src.clone(), &on, SourceTransfer::Stored).unwrap();
+        // (a) The standalone top half, built and fitted with the key.
+        let (top, _) = split(src);
+        let tp = half_profile(&on, false);
+        let tw = preprocess_with(top, &tp, SourceTransfer::Stored);
+        let mut tc = build_chain(&tw, &tp);
+        fit_coverage(&mut tc, &tp, None);
+        let ldr = |e: EncoderInput| match e {
+            EncoderInput::Ldr(v) => v,
+            EncoderInput::Hdr(_) => panic!("LDR expected"),
+        };
+        assert_eq!(plain.len(), ranked.len());
+        let mut moved = 0;
+        for (l, (a, b)) in plain.iter().zip(&ranked).enumerate() {
+            let n = (a.width * a.width) as usize;
+            let (ca, cb) = (codes(a), codes(b));
+            assert_eq!(
+                cb[..n],
+                ldr(to_encoder_input(&tc[l], &tw, &tp))[..],
+                "top, level {l}"
+            );
+            // (c) The bottom half, specular alpha included, does not depend on the key.
+            assert_eq!(ca[n..], cb[n..], "bottom, level {l}");
+            moved += usize::from(ca[..n] != cb[..n]);
+        }
+        // (b) The key moved the top half's alpha on at least one level.
+        assert!(moved > 0, "the key did not reach the grass top half");
     }
 
     /// Review Focus 1: a job with the wrong shape (e.g. previewed while it is `GRASS-SHAPE`) is an error, not a panic.

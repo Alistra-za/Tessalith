@@ -102,6 +102,13 @@
       ],
       "type": "string"
     },
+    "Bc7FlatTolerance": {
+      "enum": [
+        "default",
+        "data"
+      ],
+      "type": "string"
+    },
     "Bc7Weights": {
       "enum": [
         "linear",
@@ -123,6 +130,22 @@
         "hdr"
       ],
       "type": "string"
+    },
+    "ChannelGuard": {
+      "additionalProperties": false,
+      "description": "The channel guard's R, G and B (Note LR): a guarded channel that is 0 on every texel of a subset, or 255 on every\ntexel, decodes exactly wherever bc7e finds such a solution (best effort per subset). Where guarded channels cannot\nall be kept, the higher one wins: A > G > B > R. A is stored as `alpha.exact_opaque`; a settings table may also\nwrite it as `encoder.channel_guard.a`.",
+      "properties": {
+        "b": {
+          "type": "boolean"
+        },
+        "g": {
+          "type": "boolean"
+        },
+        "r": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
     },
     "ChannelSpec": {
       "additionalProperties": false,
@@ -203,6 +226,13 @@
         "auto",
         "on",
         "off"
+      ],
+      "type": "string"
+    },
+    "CoverageRank": {
+      "enum": [
+        "box",
+        "tent"
       ],
       "type": "string"
     },
@@ -370,6 +400,10 @@
         "bc45_search_radius": {
           "$ref": "#/$defs/SearchRadius"
         },
+        "bc7_flat_tolerance": {
+          "$ref": "#/$defs/Bc7FlatTolerance",
+          "description": "BC7 only: the flat tolerance bc7e spreads a channel past (Note LR): `data` keeps near-constant channels of data\nmaps flat. It applies under `perceptual` too (a defect threshold, not a weighting). Not serialised at `default`,\nso profiles that do not set it keep their hash."
+        },
         "bc7_weights": {
           "anyOf": [
             {
@@ -380,6 +414,10 @@
             }
           ],
           "description": "BC7 linear error weights (bc7e only; ignored when `perceptual` is on). Not serialised when unset, so existing\nprofile hashes hold (DECISIONS Note CP)."
+        },
+        "channel_guard": {
+          "$ref": "#/$defs/ChannelGuard",
+          "description": "BC7 only: the channel guard's R, G and B (Note LR): bc7e keeps a guarded channel that is 0 or 255 across a\nsubset exact, best effort, the higher channel first (A > G > B > R). It applies under `perceptual` too (a\nconstraint, not a weighting); other formats ignore it. A is `alpha.exact_opaque`. Not serialised when no channel\nis guarded."
         },
         "effort": {
           "$ref": "#/$defs/Effort"
@@ -397,6 +435,13 @@
     },
     "EncoderVersions": {
       "properties": {
+        "bc7e_fixes": {
+          "description": "`<patch name>@sha256:<hash of the patch file>`; `None` before patch 0005, so BC7 outputs written before it\nre-encode under `--ev`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "bc7e_patch": {
           "description": "`<patch name>@sha256:<hash of the patch file>`; `None` when the vendored bc7e is unpatched.",
           "type": [
@@ -559,7 +604,8 @@
     "MipEdge": {
       "enum": [
         "wrap",
-        "clamp"
+        "clamp",
+        "auto"
       ],
       "type": "string"
     },
@@ -594,6 +640,10 @@
     "MipSpec": {
       "additionalProperties": false,
       "properties": {
+        "anti_ringing": {
+          "description": "Clamp Mitchell and Kaiser levels and resizes to each texel's source footprint (min to max per channel).\nBox and tent are unaffected.",
+          "type": "boolean"
+        },
         "bake_clamp": {
           "default": 0.25,
           "description": "Clamp `t` of the variance bake (spec §6.2, DECISIONS Note E): the added variance is at most `t²`. 0.25;\nallowed (0, 1]. Read from the profile the bake writes into: a roughness member, or a `_cnr`.",
@@ -604,12 +654,23 @@
           "$ref": "#/$defs/CoverageMode",
           "description": "Coverage preservation (spec §5.5). It only ever applies to the alpha-tested policies `cutout` and\n`cutout_blend`: `auto` and `on` both enable it there, `off` disables it, and on any other policy (`blend`,\n`data`, `remove`) every mode is a no-op, because blended alpha must keep box-averaged opacity."
         },
+        "coverage_rank": {
+          "$ref": "#/$defs/CoverageRank",
+          "description": "Which alpha decides the partly transparent texels a coverage-preserving level lets through: `box` (the stored\nbox alpha) or `tent` (a tent filter of mip 0's alpha, for ranking only). The stored alpha is the box alpha\nremapped either way."
+        },
         "edge": {
           "$ref": "#/$defs/MipEdge",
-          "description": "Edge handling of the mip filter taps: read only by tent, Mitchell and Kaiser (spec §3.2)."
+          "description": "Edge handling of the mip filter taps: read by tent, Mitchell and Kaiser, and by the tent that ranks the coverage fit (`coverage_rank = tent`, even under box RGB)."
         },
         "filter": {
           "$ref": "#/$defs/MipFilter"
+        },
+        "kaiser_width": {
+          "description": "Kaiser filter half-width in destination texels, 3 to 8. 3 matches NVTT. In 1-D tests wider kept more fine\ndetail and passed less false pattern, with halos that reach further (pair with `mips.anti_ringing`). Other\nfilters ignore it.",
+          "format": "uint8",
+          "maximum": 8,
+          "minimum": 3,
+          "type": "integer"
         },
         "levels": {
           "$ref": "#/$defs/MipLevels"

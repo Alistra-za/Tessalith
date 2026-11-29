@@ -34,5 +34,10 @@ bcenc.workspace = true
 name = "bc6h_quality"
 test = true
 
+# The example's unit tests (parsing, CSV, compare) run with `cargo test`, so the gate covers them.
+[[example]]
+name = "bc7_quality"
+test = true
+
 [lints]
 workspace = true

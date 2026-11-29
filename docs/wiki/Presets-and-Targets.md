@@ -109,7 +109,7 @@ rmaosultrahigh = "rmaos"
 | `[[rules]]` | no | Same format as in `sdc.toml`: [rules](Project-Config.md#rules). |
 | `[suffix_aliases]` | no | Extra file-name suffixes, as `alias = "canonical suffix"`. |
 
-The tables take the same fields as `sdc.toml` ([fields](Project-Config.md#fields)); inheritance and rule order follow [How settings layer](Project-Config.md#how-settings-layer).
+The tables take the same fields as `sdc.toml` ([fields](Project-Config-Fields.md#fields)); inheritance and rule order follow [How settings layer](Project-Config.md#how-settings-layer).
 
 ### Suffix aliases
 
