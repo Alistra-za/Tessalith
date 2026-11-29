@@ -1012,6 +1012,34 @@ fn the_fast_re_plan_keeps_the_kaiser_overrides_reset_too() {
     assert_eq!(view.provenance, "fallback");
     assert!(view.edited, "the fast re-plan: the override is authored");
 }
+/// The expanded Filter row says why the shown Tent is not the Kaiser the file asked for, not "fallback value (type or
+/// box filter)". Catches the generic fallback text, which names neither the range rule nor Kaiser.
+#[test]
+fn the_filter_row_says_why_kaiser_became_tent() {
+    use egui_kittest::kittest::Queryable;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = bright_glow(d.path());
+    m.select_item(LAMP);
+    open_texture_groups(&mut m);
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1280.0, 1600.0))
+        .build_ui_state(
+            |ui, model: &mut sdc_gui::model::AppModel| {
+                model.poll();
+                sdc_gui::ui::draw(ui, model)
+            },
+            m,
+        );
+    h.run();
+    assert!(
+        h.query_by_label(FILTER_RANGE_TEXT).is_some(),
+        "the row's hint is {FILTER_RANGE_TEXT:?}"
+    );
+}
+
 /// Picking Tent on that row writes Tent into the texture's own entry, where the combo showing Tent used to ignore the
 /// click. Catches a pick filtered by "equals the effective filter".
 #[test]

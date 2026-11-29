@@ -808,6 +808,9 @@ fn guard_view(target: Target, job: &ResolvedJob, label: &'static str) -> FieldVi
     }
 }
 
+/// The Filter row's hint when the range rule replaced a Kaiser with the Tent shown (Note LZ2).
+pub const FILTER_RANGE_TEXT: &str = "Kaiser was replaced by Tent: the image has a value above 1";
+
 /// Provenance as a reader sees it.
 pub fn provenance_text(p: &str) -> String {
     match p {
