@@ -1023,12 +1023,15 @@ mod tests {
     /// FS-C23: a relative `SDC_PROFILE` folder still gives the warning the absolute destination.
     #[test]
     fn a_profile_report_collision_names_the_absolute_path_of_a_relative_folder() {
-        let rel = PathBuf::from(format!("sdc-test-profile-rel-{}", std::process::id()));
-        std::fs::create_dir_all(&rel).unwrap();
+        // An exclusively owned folder under the working directory, so the path is relative; the guard removes it.
+        let owned = tempfile::Builder::new()
+            .prefix("sdc-test-profile-rel-")
+            .tempdir_in(std::env::current_dir().unwrap())
+            .unwrap();
+        let rel = PathBuf::from(owned.path().file_name().unwrap());
         std::fs::write(rel.join("profile-b.json"), b"mine").unwrap();
         let result = Recorder::new().write_report(&rel, "b", vec![]);
-        let abs = std::path::absolute(&rel).unwrap().join("profile-b.json");
-        std::fs::remove_dir_all(&rel).unwrap();
+        let abs = owned.path().join("profile-b.json");
         let e = result.unwrap_err();
         assert!(e.to_string().contains(&abs.display().to_string()), "{e}");
     }
