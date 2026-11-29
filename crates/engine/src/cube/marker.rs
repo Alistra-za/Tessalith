@@ -33,7 +33,8 @@ pub fn alpha_of(roughness: Option<f64>) -> Result<u8, String> {
 /// Which existing marker file `write_marker` may replace besides one it can show is a marker (Note LY).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarkerOverwrite {
-    /// Only a marker cube (a 152-byte 1x1 cube DDS, FO12), or equal bytes.
+    /// Only a marker this writer could have written in another colour (152 bytes, a six-face 1x1 cube, the writer's
+    /// format, one mip; FO12, FS-C22), or equal bytes.
     No,
     /// Only a file whose bytes hash to this SHA-256, whatever it is: the user's approval of that file. A different
     /// file, a valid marker included, is kept.
@@ -51,10 +52,16 @@ pub fn write_marker(
     overwrite: MarkerOverwrite,
 ) -> Result<Result<(), NotWritten>, String> {
     let bytes = marker_bytes(rgb, alpha);
-    // FO12: a 152-byte 1x1 cube DDS is a marker, Tessalith's whatever its colour. An approval alone decides when there
-    // is one.
+    let ours = read_dds(&bytes).map_err(|e| e.to_string())?;
+    // FO12, FS-C22: a file is Tessalith's marker, whatever its colour, only when every field this writer sets matches:
+    // the exact size, a six-face 1x1 cube, the writer's format and one mip. An approval alone decides when there is one.
     let is_marker = |b: &[u8]| {
-        b.len() == 152 && read_dds(b).is_ok_and(|f| f.is_cubemap && f.width == 1 && f.height == 1)
+        b.len() == bytes.len()
+            && read_dds(b).is_ok_and(|f| {
+                f.is_cubemap
+                    && (f.width, f.height, f.format, f.mip_count)
+                        == (ours.width, ours.height, ours.format, ours.mip_count)
+            })
     };
     let claim = match &overwrite {
         MarkerOverwrite::No => Claim {
@@ -181,6 +188,59 @@ mod tests {
         let r = write_marker(&p, [1, 2, 3], 255, MarkerOverwrite::No);
         assert_eq!(reason(r), NotWrittenReason::Unrecorded);
         assert_eq!(std::fs::read(&p).unwrap(), b);
+    }
+
+    /// `bytes`, a 152-byte 1x1 six-face cube that differs from a real marker in one header field, written at a new
+    /// path: `No` keeps it as it is (FS-C22).
+    fn kept_under_no(bytes: &[u8]) {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("m_e.dds");
+        std::fs::write(&p, bytes).unwrap();
+        let r = write_marker(&p, [1, 2, 3], 255, MarkerOverwrite::No);
+        assert_eq!(reason(r), NotWrittenReason::Unrecorded);
+        assert_eq!(std::fs::read(&p).unwrap(), bytes);
+    }
+
+    fn put(b: &mut [u8], at: usize, v: u32) {
+        b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    /// FS-C22: a 1x1 cube in another format (RGBA texel order instead of the writer's BGRA) is another program's
+    /// file. Catches a guard that checks size and shape alone.
+    #[test]
+    fn a_1x1_cube_in_another_format_is_kept() {
+        let mut b = marker_bytes([1, 2, 3], 255);
+        put(&mut b, 92, 0xff); // the R mask
+        put(&mut b, 100, 0xff_0000); // the B mask
+        let f = read_dds(&b).unwrap();
+        let ours = read_dds(&marker_bytes([1, 2, 3], 255)).unwrap();
+        assert!(f.is_cubemap && (f.width, f.height, f.mip_count) == (1, 1, 1) && b.len() == 152);
+        assert_ne!(f.format, ours.format);
+        kept_under_no(&b);
+    }
+
+    /// FS-C22: a 1x1 cube whose header declares two mips is not the writer's one-mip marker. Catches a guard that
+    /// ignores the mip count.
+    #[test]
+    fn a_1x1_cube_with_two_mips_is_kept() {
+        let mut b = marker_bytes([1, 2, 3], 255);
+        put(&mut b, 28, 2); // the mip count
+        let f = read_dds(&b).unwrap();
+        let ours = read_dds(&marker_bytes([1, 2, 3], 255)).unwrap();
+        assert!(f.is_cubemap && (f.width, f.height, f.format) == (1, 1, ours.format));
+        assert!(f.mip_count == 2 && b.len() == 152);
+        kept_under_no(&b);
+    }
+
+    /// A marker of another colour is still the writer's marker, so `No` replaces it (FO12, FS-C22).
+    #[test]
+    fn a_marker_of_another_colour_is_replaced() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("m_e.dds");
+        std::fs::write(&p, marker_bytes([9, 9, 9], 5)).unwrap();
+        let r = write_marker(&p, [1, 2, 3], 255, MarkerOverwrite::No);
+        assert_eq!(r, Ok(Ok(())));
+        assert_eq!(std::fs::read(&p).unwrap(), marker_bytes([1, 2, 3], 255));
     }
 
     #[test]
