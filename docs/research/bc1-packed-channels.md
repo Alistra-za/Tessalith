@@ -138,7 +138,7 @@ Encode time is 1.0415x for 4x and 1.036x for 2x. I picked 4x on the owner's call
 
 ### Examples from the test set
 
-Each sheet is one 128 x 128 crop of an `_rmaos` from the test set, zoomed 4x with nearest neighbour. Columns, left to right: source, today's BC1 (`bcenc`), `b2:p1F8`, `b4:p1F8` and the dxt_cpt port. Rows, top to bottom: R, G, B. Each row is stretched by the source crop's range, the same in every column; the caption under the row gives the mapping. The `b2` and `b4` columns are the refit variants I measured, which differ from the shipped no-refit 4x encoder on about 0.2 % of blocks. The crops come from installed-mod textures in the owner's test set, so they cannot be regenerated from the repo (the owner allowed them as an exception to the no-real-textures rule).
+Each sheet is one 128 x 128 crop of an `_rmaos` from the test set, zoomed 4x with nearest neighbour. Columns, left to right: source, today's BC1 (`bcenc`), `b2:p1F8`, `b4:p1F8` and the dxt_cpt port. Rows, top to bottom: R, G, B. Each row is stretched by the source crop's range, the same in every column; the caption under the row gives the mapping. Both weighted columns use the refit; the pictured `b4` differs from the shipped no-refit 4x on about 0.2 % of blocks. The crops come from installed-mod textures in the owner's test set, so they cannot be regenerated from the repo (the owner allowed them as an exception to the no-real-textures rule).
 
 Where it helps most, three files of the confirm set:
 
