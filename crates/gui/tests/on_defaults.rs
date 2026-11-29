@@ -553,7 +553,7 @@ fn unset_subsurface_and_coat_values_are_written_as_their_pbr_defaults() {
 
 /// NA7 (owner): the texture-set file mirrors the PGPatcher entry: a mapped key the block leaves out is written as the
 /// entry writes it (the subsurface defaults of NA5, the glint values), a key the block holds stays the block's, and a
-/// set whose entry is not written keeps its block as it is.
+/// set with statics Never keeps its block as it is.
 #[test]
 fn the_texture_set_file_mirrors_the_pgpatcher_entry() {
     use sdc_gui::model::cs_pbr::Statics;
@@ -605,6 +605,78 @@ fn the_texture_set_file_mirrors_the_pgpatcher_entry() {
     let f = file(&m);
     assert_eq!(f.get("subsurfaceColor"), None);
     assert_eq!(f["glintParameters"], json!({"enabled": true}));
+}
+
+/// NA7 (owner, 2026-11-29: "prefer keeping"): statics on Auto with a scan that cannot be read ("no scan") is not
+/// unlinked. The set's PGPatcher entry is not written, but its texture-set file keeps the values mirrored from the
+/// entry it would write; Never still writes the block as it is.
+#[test]
+fn a_missing_scan_keeps_the_texture_set_mirror() {
+    use sdc_gui::model::cs_pbr::{Statics, StaticsStatus};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = model(d.path(), &[("subsurface", json!(true))]);
+    m.set_shader(SET, Some(engine::shader::Shader::Pbr));
+    m.add_cs_block(SET, Kind::Txst);
+    m.set_cs_edids(SET, Kind::Txst, &["RockTXST".to_string()]);
+    m.set_cs_value(
+        SET,
+        Kind::Txst,
+        "glintParameters",
+        Some(json!({"enabled": true})),
+    );
+    m.set_cs_value(SET, Kind::Txst, "specularLevel", Some(json!(0.06)));
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let v = sdc_gui::model::sets::set_views(&m)
+        .into_iter()
+        .find(|v| v.id == SET)
+        .unwrap();
+    assert!(
+        matches!(m.statics_status(&v), Some(StaticsStatus::NoScan(_))),
+        "the fixture has no readable scan"
+    );
+    assert!(!m.pgp_written(&v), "no entry is written without a scan");
+    let file = |m: &AppModel| -> Value {
+        let p = sdc_gui::model::cs_pbr_export::prepare(m).unwrap();
+        let (_, text) = p
+            .files
+            .iter()
+            .find(|(path, _)| path.ends_with("RockTXST.json"))
+            .expect("the texture-set file");
+        serde_json::from_str(text).unwrap()
+    };
+    let f = file(&m);
+    assert_eq!(f["subsurfaceColor"], json!([1.0, 1.0, 1.0]), "{f}");
+    assert_eq!(f["subsurfaceOpacity"], json!(1.0));
+    assert_eq!(f["specularLevel"], json!(0.06), "the block's own value");
+    assert_eq!(
+        f["glintParameters"]["logMicrofacetDensity"],
+        json!(10.0),
+        "AG123, not CS's 40"
+    );
+
+    // The card says the same as the file.
+    let mut h = harness(m, |ui, m| {
+        let v = sdc_gui::model::sets::set_views(m)
+            .into_iter()
+            .find(|v| v.id == SET)
+            .unwrap();
+        sdc_gui::ui::cs_pbr::section(ui, m, &v);
+    });
+    h.get_by_label(sdc_gui::ui::cs_pbr::SECTION).click();
+    h.run();
+    assert!(h
+        .query_all_by_label_contains(sdc_gui::ui::cs_pbr::ENTRY_VALUE)
+        .next()
+        .is_some());
+    h.state_mut().set_cs_statics(SET, Statics::Never);
+    assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
+    h.run();
+    assert!(h
+        .query_all_by_label_contains(sdc_gui::ui::cs_pbr::ENTRY_VALUE)
+        .next()
+        .is_none());
+    let f = file(h.state());
+    assert_eq!(f.get("subsurfaceColor"), None, "Never is unlinked");
 }
 
 /// NA7 (review): glint turned on in the JSON settings with no glint key in the block turns the file's glint on too; a

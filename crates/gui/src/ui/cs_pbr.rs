@@ -82,8 +82,8 @@ fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, card: bool) {
                 acts.push(Act::Refresh);
             }
             if card {
-                // Note NA7: unset mapped texture-set fields take the PGPatcher entry's values while it is written.
-                shared(ui, v, m.pgp_written(v), &mut acts);
+                // Note NA7: unset mapped texture-set fields take the PGPatcher entry's values while the file mirrors it.
+                shared(ui, v, m.mirrors_entry(v), &mut acts);
             }
             for kind in [Kind::Txst, Kind::Mato] {
                 ui.separator();
@@ -213,9 +213,9 @@ fn block(
     if landscape {
         pgp_box(ui, m, v, b, acts);
     }
-    // Note NA7: one `pgp_written` per texture-set block per frame; `linked`: unset mapped fields take the entry's.
-    let linked = kind == Kind::Txst && m.pgp_written(v);
-    let pgp = landscape && linked;
+    // Note NA7: `linked`: unset mapped fields take the entry's values (the file mirrors it); `pgp`: the entry is written.
+    let linked = kind == Kind::Txst && m.mirrors_entry(v);
+    let pgp = landscape && kind == Kind::Txst && m.pgp_written(v);
     let mut hidden = 0;
     for f in fields(kind) {
         // Note BM16: in the card the shared fields are edited in the Shared section (and below for an unsynced block).
@@ -247,7 +247,7 @@ fn block(
     }
 }
 
-/// Note NA7: the start of an unset mapped texture-set field's text while the PGPatcher entry is written.
+/// Note NA7: the start of an unset mapped texture-set field's text while the file mirrors the PGPatcher entry.
 pub const ENTRY_VALUE: &str = "PGPatcher entry's value, else ";
 
 fn default_text(kind: Kind, f: &Field) -> String {

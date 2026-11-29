@@ -51,7 +51,7 @@ pub fn to_text(kind: Kind, values: &Map<String, Json>) -> String {
 
 use super::cs_pbr::{valid_value, CsBlock, StaticsStatus};
 use super::history::{orphans, records_at};
-use super::pbr_export::{file_name_problem, json_entries, written_json_entries};
+use super::pbr_export::{file_name_problem, json_entries};
 use super::AppModel;
 use crate::sets_doc::SetEntry;
 use engine::config::Target;
@@ -143,10 +143,12 @@ pub fn prepare(m: &AppModel) -> Option<PendingCs> {
         ..Default::default()
     };
     let mut done = BTreeSet::new();
-    // Note NA7: each set's PGPatcher entry as the writer writes it, which a texture-set file mirrors. Only the entries
-    // the file holds: a set whose entry is not written (the box off, statics Never, no scan) mirrors nothing.
-    let written: Vec<(String, Json)> = written_json_entries(m)
+    // Note NA7: each set's PGPatcher entry as the writer writes it, which a texture-set file mirrors. A set whose
+    // entry is written mirrors it, and so does one on statics Auto whose scan cannot be read (owner, 2026-11-29); the
+    // box off and statics Never mirror nothing.
+    let written: Vec<(String, Json)> = json_entries(m)
         .iter()
+        .filter(|(v, _)| m.mirrors_entry(v))
         .map(|(v, e)| (v.id.clone(), crate::pgp::writer::entry_node(e).to_value()))
         .collect();
     // Note HF9: only the sets in the run write their files; the others' stay as they are.
@@ -215,8 +217,8 @@ pub fn prepare(m: &AppModel) -> Option<PendingCs> {
 /// entry writes for it, so the two files agree: the subsurface and coat defaults of a live feature (NA5) and the glint
 /// values (AG123) where CS's own defaults differ, glint's `enabled` included. A key the block holds is written as the
 /// block holds it; one it holds with the wrong type (`rejected`, reported as left out) stays out, never replaced. A
-/// value CS would not read is not written. A set whose entry is not written (the PGPatcher box off, statics Never, no
-/// scan) writes its block as it is.
+/// value CS would not read is not written. A set that mirrors nothing (the PGPatcher box off, statics Never) writes its
+/// block as it is.
 fn mirror(values: &mut Map<String, Json>, entry: &Json, rejected: &[String]) {
     for (cs, pgp) in super::cs_pbr::PGP_MAP {
         let (top, inner) = match cs.split_once('.') {

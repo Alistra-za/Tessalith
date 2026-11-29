@@ -869,6 +869,15 @@ impl AppModel {
         super::sets::is_json_set(v, self.target) && self.pgp_entry_wanted(v)
     }
 
+    /// Note NA7 (owner, 2026-11-29): the set's texture-set file mirrors its PGPatcher entry: the entry is written, or
+    /// statics are on Auto and the scan cannot be read, which keeps the mirrored values. Statics Never and a set that
+    /// is no PGPatcher JSON set do not mirror.
+    pub fn mirrors_entry(&self, v: &SetView) -> bool {
+        self.pgp_written(v)
+            || (super::sets::is_json_set(v, self.target)
+                && matches!(self.statics_status(v), Some(StaticsStatus::NoScan(_))))
+    }
+
     /// Note BM (review I2): the set writes CS records: a texture-set or material-object block with an EDID.
     pub fn cs_records_written(&self, v: &SetView) -> bool {
         [Kind::Txst, Kind::Mato]
