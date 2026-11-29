@@ -14,7 +14,8 @@ const CUBE_KAISER: &str = "a cubemap builds its mips in direction space; Kaiser 
 /// Why `p.mips.filter` cannot be used for this profile (S-mips-2), or Ok. Box is always allowed. Tent, Mitchell
 /// and Kaiser need sRGB colour; alpha-weighted colour takes box or tent (Note FM28). An HDR format (`is_hdr()`) on
 /// a colour or HDR sub-type without alpha weighting takes tent or Kaiser, Kaiser not on a cubemap (Note LZ2); policy
-/// turns that Kaiser into tent for an image with a value above 1 (CFG-FILTER-RANGE).
+/// turns that Kaiser into tent for an image with a value above 1 (CFG-FILTER-RANGE). An HDR Kaiser result is clamped
+/// to [0, 1] like sRGB (KF-C18, `mips::clamp_rgb_filtered`); HDR box and tent keep values above 1.
 pub fn filter_allowed(p: &Profile) -> Result<(), &'static str> {
     use crate::ops::{domain_for, Domain};
     let f = p.mips.filter;
@@ -895,12 +896,13 @@ pub(crate) mod tests {
         img
     }
 
-    /// KF-C3 in small: the HDR path's Kaiser chain, clamped at 1, equals the sRGB path's Kaiser chain from the same
-    /// linear mip 0, as an f32 value comparison (signed zeros agree, NaN differs). A 64x32 hard 0/1 step, so the HDR
-    /// chain surely rings above 1 (the comparison is not vacuous). Catches Kaiser still refused on HDR (its box chain
-    /// differs), a different width, edge or arithmetic on the HDR side, and a clamp at 1 on the Hdr domain.
+    /// KF-C3 and KF-C18 in small: the HDR path's Kaiser chain, clamped at 1 like sRGB, equals the sRGB path's Kaiser
+    /// chain from the same linear mip 0, exactly (an f32 value comparison: signed zeros agree, NaN differs). A 64x32
+    /// hard 0/1 step, so an unclamped chain would ring above 1 (the comparison is not vacuous). Catches Kaiser still
+    /// refused on HDR (its box chain differs), a different width, edge or arithmetic on the HDR side, and the clamp
+    /// at 1 missing (the overshoot above 1 differs from sRGB's 1).
     #[test]
-    fn hdr_and_srgb_kaiser_chains_agree_below_one() {
+    fn hdr_and_srgb_kaiser_chains_agree() {
         use crate::config::{AlphaPolicy, ColorTag, Format, Target};
         use crate::ops::{preprocess_with, SourceTransfer};
         let mut img = Rgba32F::new(64, 32, [0.0, 0.0, 0.0, 1.0]);
@@ -926,10 +928,7 @@ pub(crate) mod tests {
         let levels = crate::kaiser_timing::k3::compare(&chain(&hdr), &chain(&srgb)).unwrap();
         assert_eq!(levels.len(), 6, "64x32 has levels 1 to 6");
         assert_eq!(levels.iter().map(|l| l.differing).sum::<u64>(), 0);
-        assert!(
-            levels.iter().map(|l| l.above_one).sum::<u64>() > 0,
-            "the HDR chain must ring above 1"
-        );
+        assert_eq!(levels.iter().map(|l| l.above_one).sum::<u64>(), 0);
     }
 
     /// Pin of existing behaviour (Note LX4): today's resample equals its frozen copy bit for bit in all four lanes,

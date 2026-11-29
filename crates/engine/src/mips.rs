@@ -320,6 +320,17 @@ pub(crate) fn clamp_rgb(px: &mut [f32; 4], domain: Domain) {
     }
 }
 
+/// [`clamp_rgb`] for a polyphase result of effective filter `filt`: an Hdr-domain Kaiser result is also clamped at 1
+/// like sRGB (KF-C18, owner decision 2026-11-29), so it never rings above the source's peak; Hdr box and tent keep
+/// their values above 1.
+pub(crate) fn clamp_rgb_filtered(px: &mut [f32; 4], domain: Domain, filt: MipFilter) {
+    if domain == Domain::Hdr && filt == MipFilter::Kaiser {
+        clamp_rgb(px, Domain::LinearLight);
+    } else {
+        clamp_rgb(px, domain);
+    }
+}
+
 /// Whether the footprint clamp (`mips.anti_ringing`, Note LX4) runs for effective filter `filt`: only for Mitchell
 /// and Kaiser, whose negative lobes ring; box and tent have none and are left as they are.
 pub(crate) fn anti_ringing(p: &Profile, filt: MipFilter) -> bool {
@@ -594,12 +605,12 @@ pub(crate) fn build_chain_for_output(
                 for (i, (px, d)) in fin.px.iter_mut().zip(&direct.px).enumerate() {
                     px[..3].copy_from_slice(&d[..3]);
                     clamp_to_footprint(px, &lo.px[i], &hi.px[i]);
-                    clamp_rgb(px, work.domain);
+                    clamp_rgb_filtered(px, work.domain, filt);
                 }
             } else {
                 for (px, d) in fin.px.iter_mut().zip(&direct.px) {
                     px[..3].copy_from_slice(&d[..3]);
-                    clamp_rgb(px, work.domain);
+                    clamp_rgb_filtered(px, work.domain, filt);
                 }
             }
         }
@@ -2107,12 +2118,12 @@ mod tests {
         p
     }
 
-    /// Note LZ2: an Hdr-domain `glow` BC6H chain with Kaiser over a 0/1 step is clamped at 0 only. The premise: the
-    /// direct resample of level 1 goes below 0, so the clamp at 0 is live; some level goes above 1, so nothing clamps
-    /// at 1 (a box chain of a 0/1 image never does). Catches Kaiser still falling back to box on HDR, a clamp at 1 on
-    /// the Hdr domain, and the Hdr clamp at 0 dropped.
+    /// Note LZ2, KF-C18: an Hdr-domain `glow` BC6H chain with Kaiser over a 0/1 step is clamped to [0, 1] at every
+    /// level, like sRGB. The premise: the direct resample of level 1 goes below 0 and above 1, so both clamps are
+    /// live. Catches Kaiser still falling back to box on HDR, the clamp at 1 missing on the Hdr Kaiser path (the
+    /// overshoot above 1 survives), and the Hdr clamp at 0 dropped.
     #[test]
-    fn hdr_kaiser_chain_clamps_at_0_only() {
+    fn hdr_kaiser_chain_clamps_to_0_and_1() {
         let p = kaiser_glow_bc6h();
         let w = work(hard_step(), Domain::Hdr, false);
         let c = build_chain_for_output(&w, &p, None, Subtype::Glow);
@@ -2129,18 +2140,45 @@ mod tests {
             raw.px.iter().any(|q| q[..3].iter().any(|&v| v < 0.0)),
             "the fixture must ring below 0"
         );
+        assert!(
+            raw.px.iter().any(|q| q[..3].iter().any(|&v| v > 1.0)),
+            "the fixture must ring above 1"
+        );
         for (k, level) in c.iter().enumerate().skip(1) {
             assert!(
-                level.px.iter().all(|q| q[..3].iter().all(|&v| v >= 0.0)),
-                "level {k} below 0"
+                level
+                    .px
+                    .iter()
+                    .all(|q| q[..3].iter().all(|&v| (0.0..=1.0).contains(&v))),
+                "level {k} outside [0, 1]"
             );
         }
-        assert!(
+    }
+
+    /// KF-C18: the clamp at 1 is the HDR Kaiser path's alone. A 0/4 step through box and tent on the Hdr domain keeps
+    /// its values above 1 (the flat side stays near 4 at every level); Kaiser on the same image is 1 there. Catches the clamp at 1 applied to every Hdr chain
+    /// (box or tent bytes moved) and one missing from Kaiser.
+    #[test]
+    fn only_the_hdr_kaiser_chain_clamps_at_1() {
+        let mut img = hard_step();
+        for px in &mut img.px {
+            for v in &mut px[..3] {
+                *v *= 4.0;
+            }
+        }
+        let w = work(img, Domain::Hdr, false);
+        let max = |f: MipFilter| {
+            let mut p = kaiser_glow_bc6h();
+            p.mips.filter = f;
+            let c = build_chain_for_output(&w, &p, None, Subtype::Glow);
             c.iter()
                 .skip(1)
-                .any(|l| l.px.iter().any(|q| q[..3].iter().any(|&v| v > 1.0))),
-            "some level must keep its overshoot above 1"
-        );
+                .flat_map(|l| l.px.iter().flat_map(|q| q[..3].iter().copied()))
+                .fold(0.0f32, f32::max)
+        };
+        assert!(max(MipFilter::Box) > 3.9, "box keeps 4");
+        assert!(max(MipFilter::Tent) > 3.9, "tent keeps 4");
+        assert_eq!(max(MipFilter::Kaiser), 1.0, "Kaiser stops at 1");
     }
 
     /// `mips.anti_ringing` and `mips.kaiser_width` apply on the HDR Kaiser path as on sRGB colour: keyless, level 1

@@ -247,7 +247,7 @@ pub fn resize_work(work: &mut Work, p: &Profile) {
         // Only the polyphase pass overshoots (M8): a box resize and linear interpolation stay in range, so a float
         // LDR source keeps any value > 1 until Quantise, as without resize.
         if down && filt != MipFilter::Box {
-            mips::clamp_rgb(px, work.domain);
+            mips::clamp_rgb_filtered(px, work.domain, filt);
         }
     }
 }
@@ -808,6 +808,33 @@ mod tests {
         for px in &w.img.px {
             assert_eq!(&px[..3], &[1.0, 1.0, 1.0], "{px:?}");
         }
+    }
+
+    /// KF-C18: an Hdr-domain Kaiser down resize clamps to [0, 1] like sRGB; a tent one on the same image keeps the 4.
+    /// Catches the clamp at 1 missing from the resize (an all-4 source stays 4) and applied to tent as well.
+    #[test]
+    fn an_hdr_kaiser_resize_clamps_at_1_and_tent_does_not() {
+        let mut p = profile(Subtype::Glow);
+        p.format = Format::Bc6hUf16;
+        p.color.tag = ColorTag::NotApplicable;
+        p.alpha.policy = AlphaPolicy::Remove;
+        p.resize = ResizeMode::Half;
+        p.resize_floor = 4;
+        let run = |f: MipFilter| {
+            let mut p = p.clone();
+            p.mips.filter = f;
+            let mut w = work(
+                Rgba32F::new(12, 12, [4.0, 4.0, 4.0, 1.0]),
+                Domain::Hdr,
+                false,
+            );
+            assert_eq!(mips::effective_filter(&w, &p), f);
+            resize_work(&mut w, &p);
+            assert_eq!((w.img.width, w.img.height), (4, 4));
+            w.img.px[0]
+        };
+        assert_eq!(&run(MipFilter::Kaiser)[..3], &[1.0, 1.0, 1.0]);
+        assert!(run(MipFilter::Tent)[0] > 3.9);
     }
 
     /// M8: the box resize is area-exact and does not clamp, so a float LDR value above 1 survives until Quantise.

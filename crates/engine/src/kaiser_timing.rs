@@ -308,10 +308,9 @@ pub(crate) mod k3 {
         pub height: u32,
         /// Texels compared: every texel of the level.
         pub texels: u64,
-        /// Texels with an RGB lane where `hdr.min(1.0) == srgb` fails as an f32 comparison (a NaN on either side
-        /// fails it).
+        /// Texels with an RGB lane where `hdr == srgb` fails as an f32 comparison (a NaN on either side fails it).
         pub differing: u64,
-        /// Texels with an RGB lane above 1 in the HDR chain.
+        /// Texels with an RGB lane above 1 in the HDR chain (0 once the HDR Kaiser path clamps at 1, KF-C18).
         pub above_one: u64,
         /// The largest RGB value of the HDR level; `None` when it has no finite value.
         pub max_hdr: Option<f64>,
@@ -404,9 +403,8 @@ pub(crate) mod k3 {
                 max_hdr: None,
             };
             for (a, b) in h.px.iter().zip(&s.px) {
-                // `f32::min` returns the other operand for a NaN, so a NaN is checked first.
-                let differs =
-                    (0..3).any(|c| a[c].is_nan() || b[c].is_nan() || a[c].min(1.0) != b[c]);
+                // An f32 value comparison: -0.0 equals 0.0 and a NaN equals nothing.
+                let differs = (0..3).any(|c| a[c] != b[c]);
                 l.differing += u64::from(differs);
                 l.above_one += u64::from(a[..3].iter().any(|&v| v > 1.0));
                 for &v in a[..3].iter().filter(|v| v.is_finite()) {
@@ -536,8 +534,8 @@ mod breakdown {
     use crate::filter::pass_marks::{self, Part};
     use crate::image::Rgba32F;
     use crate::mips::{
-        base_level, build_chain_for_output, clamp_rgb, downsample, effective_filter, finalize,
-        footprint_bounds, level_count, resample_direct, resolve_edges, weighted_rgb,
+        base_level, build_chain_for_output, clamp_rgb_filtered, downsample, effective_filter,
+        finalize, footprint_bounds, level_count, resample_direct, resolve_edges, weighted_rgb,
     };
     use crate::ops::{Domain, Work};
     use std::collections::{BTreeMap, BTreeSet};
@@ -757,7 +755,7 @@ mod breakdown {
                 // `build_chain_for_output`'s loop without the footprint clamp (`mips.anti_ringing` off).
                 for (px, d) in out.px.iter_mut().zip(&direct.px) {
                     px[..3].copy_from_slice(&d[..3]);
-                    clamp_rgb(px, work.domain);
+                    clamp_rgb_filtered(px, work.domain, MipFilter::Kaiser);
                 }
                 let d = t.elapsed();
                 black_box(out);
@@ -1426,8 +1424,9 @@ mod tests {
     }
 
     /// K3's comparison by value (hand values): -0.0 against 0.0 agrees (`c.max(0.0)` and `c.clamp(0.0, 1.0)` may give
-    /// either sign), 1.5 against 1.0 agrees and counts above 1, a NaN differs, and another mip 0 is not compared.
-    /// Catches a bit comparison, a NaN read through `f32::min` (which returns 1.0), and an unchecked mip 0.
+    /// either sign), 1.5 against 1.0 differs and counts above 1, a NaN differs, and another mip 0 is not compared.
+    /// Catches a bit comparison, a `min(1)` step that hides 1.5 against 1.0 (or reads a NaN as 1.0), and an
+    /// unchecked mip 0.
     #[test]
     fn k3_compares_values_not_bits() {
         use crate::image::Rgba32F;
@@ -1437,9 +1436,12 @@ mod tests {
                 Rgba32F::new(1, 1, [level1[0], level1[1], level1[2], 1.0]),
             ]
         };
-        let l = k3::compare(&chain([-0.0, 1.5, 0.25]), &chain([0.0, 1.0, 0.25])).unwrap();
-        assert_eq!((l[0].differing, l[0].above_one, l[0].texels), (0, 1, 1));
-        assert_eq!(l[0].max_hdr, Some(1.5));
+        let l = k3::compare(&chain([-0.0, 1.0, 0.25]), &chain([0.0, 1.0, 0.25])).unwrap();
+        assert_eq!((l[0].differing, l[0].above_one, l[0].texels), (0, 0, 1));
+        assert_eq!(l[0].max_hdr, Some(1.0));
+        // KF-C18: the HDR chain is clamped at 1 too, so 1.5 against 1.0 is a difference and counts above 1.
+        let l = k3::compare(&chain([0.0, 1.5, 0.25]), &chain([0.0, 1.0, 0.25])).unwrap();
+        assert_eq!((l[0].differing, l[0].above_one), (1, 1));
         let l = k3::compare(&chain([f32::NAN, 0.5, 0.25]), &chain([1.0, 0.5, 0.25])).unwrap();
         assert_eq!(l[0].differing, 1);
         let mut other = chain([0.0, 0.5, 0.25]);
