@@ -207,9 +207,10 @@ fn choosing_a_subsurface_mode_writes_a_white_colour_and_opacity_1() {
 
 #[test]
 fn the_json_editor_plus_menu_brings_the_same_values() {
-    // Adding the Emissive switch fills its colour and scale.
+    // Adding the Emissive switch fills its colour and scale: the stored values (the writer would write the same
+    // defaults with nothing stored), and a stored zero scale is replaced.
     let d = tempfile::tempdir().unwrap();
-    let mut h = editor(d.path(), &[]);
+    let mut h = editor(d.path(), &[("emissive_scale", json!(0.0))]);
     h.get_by_label("+ key").click();
     h.run();
     h.get_by_role_and_label(Role::Button, "Emissive").click();
@@ -218,72 +219,95 @@ fn the_json_editor_plus_menu_brings_the_same_values() {
     h.run();
     let m = h.state();
     assert_eq!(stored(m, "emissive"), Some(json!(true)));
+    assert_eq!(stored(m, "emissive_color"), Some(json!([1.0, 1.0, 1.0])));
+    assert_eq!(stored(m, "emissive_scale"), Some(json!(1.0)));
     assert_eq!(written(m)["emissive_color"], json!([1.0, 1.0, 1.0, 1.0]));
     assert_eq!(written(m)["emissive_scale"], json!(1.0));
 
-    // Adding either Subsurface switch fills its colour and opacity.
+    // Adding either Subsurface switch fills its colour and opacity, a stored zero opacity included.
     for label in ["Subsurface", "Foliage subsurface"] {
         let d = tempfile::tempdir().unwrap();
-        let mut h = editor(d.path(), &[]);
+        let mut h = editor(d.path(), &[("subsurface_opacity", json!(0.0))]);
         add_key(&mut h, label);
+        let m = h.state();
+        assert_eq!(
+            stored(m, "subsurface_color"),
+            Some(json!([1.0, 1.0, 1.0])),
+            "{label}"
+        );
+        assert_eq!(stored(m, "subsurface_opacity"), Some(json!(1.0)), "{label}");
         let e = written(h.state());
         assert_eq!(e["subsurface_color"], json!([1.0, 1.0, 1.0]), "{label}");
         assert_eq!(e["subsurface_opacity"], json!(1.0), "{label}");
     }
 
     // A number added on its own starts where it does something, not at 0. Each key's feature is switched on first
-    // (literally, so nothing is filled), so the entry writes it.
-    let start = |k: &str| sdc_gui::pgp::settings::start_number(k).unwrap();
-    let cases: [(&str, &str, Edits); 8] = [
-        ("Smooth angle", "smooth_angle", &[]),
-        ("Auto UV", "auto_uv", &[]),
-        ("UV scale", "uv_scale", &[]),
+    // (literally, so nothing is filled), so the entry writes it. The start values are written out here, so changing
+    // one in production fails its case.
+    let cases: [(&str, &str, Edits, f64); 8] = [
+        ("Smooth angle", "smooth_angle", &[], 75.0),
+        ("Auto UV", "auto_uv", &[], 1.0),
+        ("UV scale", "uv_scale", &[], 1.0),
         (
             "Emissive scale",
             "emissive_scale",
             &[("emissive", json!(true))],
+            1.0,
         ),
         (
             "Subsurface opacity",
             "subsurface_opacity",
             &[("subsurface", json!(true))],
+            1.0,
         ),
         (
             "Coat specular level",
             "coat_specular_level",
             &[("multilayer", json!(true))],
+            0.04,
         ),
         (
             "Coat strength",
             "coat_strength",
             &[("multilayer", json!(true))],
+            1.0,
         ),
         (
             "Inner UV scale",
             "inner_uv_scale",
             &[("multilayer", json!(true))],
+            1.0,
         ),
     ];
     for (k, _) in sdc_gui::pgp::settings::START_NUMBERS {
         assert!(cases.iter().any(|c| c.1 == k), "{k} is checked");
     }
-    for (label, key, on) in cases {
+    for (label, key, on, want) in cases {
         let d = tempfile::tempdir().unwrap();
         let mut h = editor(d.path(), on);
         add_key(&mut h, label);
-        assert_eq!(stored(h.state(), key), Some(json!(start(key))), "{key}");
-        assert_eq!(written(h.state())[key], json!(start(key)), "{key} written");
+        assert_eq!(stored(h.state(), key), Some(json!(want)), "{key}");
+        assert_eq!(written(h.state())[key], json!(want), "{key} written");
     }
-    assert_eq!(start("smooth_angle"), 75.0);
-    assert_eq!(start("coat_specular_level"), 0.04);
 }
 
-/// The JSON editor's pill of a switch stored off: ticking it fills, as the card does.
+/// The JSON editor's pill of a switch stored off: ticking it fills, as the card does. The colour and scale are stored
+/// as zero, which only the click replaces (the writer writes a stored zero as it is).
 #[test]
 fn the_json_editor_pill_brings_the_same_values() {
     let d = tempfile::tempdir().unwrap();
-    let mut h = editor(d.path(), &[("emissive", json!(false))]);
+    let mut h = editor(
+        d.path(),
+        &[
+            ("emissive", json!(false)),
+            ("emissive_color", json!([0.0, 0.0, 0.0])),
+            ("emissive_scale", json!(0.0)),
+        ],
+    );
     tick(&mut h, "Emissive");
+    let m = h.state();
+    assert_eq!(stored(m, "emissive_color"), Some(json!([1.0, 1.0, 1.0])));
+    assert_eq!(stored(m, "emissive_scale"), Some(json!(1.0)));
     let e = written(h.state());
     assert_eq!(e["emissive"], json!(true));
     assert_eq!(e["emissive_color"], json!([1.0, 1.0, 1.0, 1.0]));
