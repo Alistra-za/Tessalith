@@ -182,6 +182,8 @@ mod no_rnm_ui;
 mod no_set;
 #[path = "../normal_alpha.rs"]
 mod normal_alpha;
+#[path = "../not_written.rs"]
+mod not_written;
 #[path = "../open_cancel.rs"]
 mod open_cancel;
 #[path = "../open_in_textures.rs"]

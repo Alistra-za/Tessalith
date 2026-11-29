@@ -137,6 +137,8 @@ impl AppModel {
     /// It runs as the header's Export does (E3): through Review, or at once when the project opted out and
     /// nothing needs the user's eyes under this scope; the scope ends when Review closes or the export ends.
     pub fn export_sets(&mut self, keys: BTreeSet<String>, label: String) {
+        // Note LY: another export drops an overwrite still waiting, whatever happens to this click.
+        self.drop_intents();
         // Rulings 3c-32, 3c-37: first, before the scope changes.
         if self.dialog_drops_click() {
             return;

@@ -1,9 +1,12 @@
 //! Export and its report (M3a spec §2.5, §2.6, §5.5).
 use super::bottom::open_export_warnings;
+use super::export_scope::ExportScope;
+use super::review::JsonKind;
 use super::AppModel;
 use engine::api::{BatchSummary, CancelToken, CHECKED_IN_PLACE, CHECKED_IN_PLACE_FAILED};
 use engine::codes::{Code, Warning};
 use engine::events::{EngineEvent, EventKind, SkipKind};
+use engine::publish::NotWritten;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -82,12 +85,37 @@ pub struct ExportSummary {
     pub sets: usize,
 }
 
+/// What a not-written row is (Note LY): which writer refused it, so the drawer and the overwrite route it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowKind {
+    Dds,
+    Json { kind: JsonKind },
+    Copy,
+    Sidecar,
+    Nif,
+}
+
+/// One file the export did not write because it was not Tessalith's (Note LY), and whether the user ticked it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotWrittenRow {
+    pub kind: RowKind,
+    pub entry: NotWritten,
+    pub selected: bool,
+}
+
+impl NotWrittenRow {
+    /// An overwrite is bound to the hash the row showed, so a row whose file could not be hashed cannot be approved.
+    pub fn approvable(&self) -> bool {
+        self.entry.disk_sha256.is_some()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Terminal {
     Written,
     Current,
     Kept,
-    Protected,
+    NotWritten,
     Failed,
 }
 
@@ -103,7 +131,7 @@ impl Terminal {
                 SkipKind::UpToDate if reason.starts_with("kept:") => Some(Self::Kept),
                 SkipKind::UpToDate => Some(Self::Current),
                 SkipKind::OnExistingSkip => Some(Self::Kept),
-                SkipKind::UnknownExisting => Some(Self::Protected),
+                SkipKind::UnknownExisting => Some(Self::NotWritten),
                 _ => None,
             },
             _ => None,
@@ -128,7 +156,8 @@ pub struct Outcomes {
     pub current: usize,
     pub failed: usize,
     pub kept: usize,
-    pub protected: usize,
+    /// Outputs kept because they were not Tessalith's (Note LY): the rows of the not-written list.
+    pub not_written: usize,
     pub cancelled: usize,
     pub skipped_sources: usize,
 }
@@ -141,7 +170,7 @@ impl Outcomes {
         );
         for (n, label) in [
             (self.kept, "kept"),
-            (self.protected, "protected"),
+            (self.not_written, "not written"),
             (self.cancelled, "cancelled"),
         ] {
             if n > 0 {
@@ -224,6 +253,20 @@ pub struct ExportModel {
     /// Note HF9: job keys (lower case) of textures outside this run. The plan still discovers them, but they get no
     /// row: the engine's `write_only` never runs them, so a row would end as "not run".
     pub(crate) outside_run: std::collections::HashSet<String>,
+    /// Note LY: the files this export did not write because they were not Tessalith's, sorted by path. Set once, when
+    /// the last producer is done (`AppModel::finish_export_result`); empty before. A NIF export that ends no texture
+    /// export appends its refusals (`AppModel::nif_export_result`).
+    pub not_written: Vec<NotWrittenRow>,
+    /// Note LY: the project revision when the list was made; a later edit makes the list stale (`not_written_stale`).
+    pub revision_at_end: Option<u64>,
+    /// Note LY: the Export set / group this export ran for, so an overwrite runs the same scope again.
+    pub scope: Option<ExportScope>,
+    /// The rows the producers reported so far; they become `not_written` when the export is final.
+    pub(super) pending_rows: Vec<NotWrittenRow>,
+    /// The export's result was made final (`finish_export_result` runs once per export).
+    pub(super) finished: bool,
+    /// The NIF edits run after this export: the result is made final when they report (`nif_export_result`).
+    pub(super) finish_after_nif: bool,
 }
 
 /// The source of `ExportModel::revision`: unique across models, so a cache never mistakes one for another.
@@ -243,6 +286,34 @@ fn same_path(a: &str, b: &str) -> bool {
 }
 
 impl ExportModel {
+    /// The engine's refusals as DDS rows, in the order it reported them; an Also export's summary holds every phase's.
+    pub(super) fn add_engine_rows(&mut self, rows: &[NotWritten]) {
+        self.pending_rows
+            .extend(rows.iter().map(|entry| NotWrittenRow {
+                kind: RowKind::Dds,
+                entry: entry.clone(),
+                selected: false,
+            }));
+    }
+
+    /// The final list: every row reported, sorted by path. The Files list re-reads on the new revision.
+    pub(super) fn set_not_written(&mut self) {
+        let mut rows = std::mem::take(&mut self.pending_rows);
+        rows.sort_by(|a, b| a.entry.path.cmp(&b.entry.path));
+        self.not_written = rows;
+        self.revision = REV.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Keep: the list is cleared; returns how many rows it held.
+    pub(super) fn keep_not_written(&mut self) -> usize {
+        let n = self.not_written.len();
+        if n > 0 {
+            self.not_written.clear();
+            self.revision = REV.fetch_add(1, Ordering::Relaxed);
+        }
+        n
+    }
+
     /// Primary outputs only. A later Also phase or a discovery cannot change this denominator.
     pub fn progress(&self) -> (usize, usize) {
         let total = self.primary_keys.len();
@@ -270,7 +341,7 @@ impl ExportModel {
                 Some(Terminal::Written) => outcomes.written += 1,
                 Some(Terminal::Current) => outcomes.current += 1,
                 Some(Terminal::Kept) => outcomes.kept += 1,
-                Some(Terminal::Protected) => outcomes.protected += 1,
+                Some(Terminal::NotWritten) => outcomes.not_written += 1,
                 None if cancelled => outcomes.cancelled += 1,
                 Some(Terminal::Failed) | None => outcomes.failed += 1,
             }
@@ -285,7 +356,7 @@ impl ExportModel {
         );
         let mut current = 0;
         let mut kept = 0;
-        let mut protected = 0;
+        let mut not_written = 0;
         let mut skipped_sources = HashSet::new();
         for ev in self.events.iter().filter(|e| {
             self.events
@@ -296,7 +367,7 @@ impl ExportModel {
             match Terminal::from_event(&ev.kind) {
                 Some(Terminal::Current) => current += 1,
                 Some(Terminal::Kept) => kept += 1,
-                Some(Terminal::Protected) => protected += 1,
+                Some(Terminal::NotWritten) => not_written += 1,
                 _ => {}
             }
             skipped_sources.extend(skipped_source(ev));
@@ -307,7 +378,7 @@ impl ExportModel {
             failed: (summary.failed + summary.validation_failed + summary.checked_failed) as usize,
             current,
             kept,
-            protected,
+            not_written,
             cancelled: summary.cancelled.len(),
             skipped_sources: skipped_sources.len(),
         }

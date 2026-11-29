@@ -64,6 +64,9 @@ pub struct Review {
     /// Note CN (Review Focus 5, P9): with a tick on, why `sdc.toml` cannot be saved; taken when Review opens and
     /// again on its Export, never per frame. `None`: writable (or no tick).
     pub toml_unwritable: Option<String>,
+    /// Note LY: the overwrite this Review was opened for. Review's Export takes it; closing Review drops it, and so does
+    /// opening it again for any other reason.
+    pub(crate) intent: Option<super::ExportIntent>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -514,12 +517,19 @@ impl AppModel {
 
     /// Open Review (its answers are kept when it is already open) and show its tab.
     pub fn open_review(&mut self) {
+        self.open_review_with(None);
+    }
+
+    /// `open_review` for an overwrite (Note LY): Review holds `intent` (an open Review's earlier one is replaced) and
+    /// previews what its approvals do.
+    pub(crate) fn open_review_with(&mut self, intent: Option<super::ExportIntent>) {
         let unwritable = self.also_toml_unwritable();
         if self.review.is_none() {
             self.currency.reconciled = false;
         }
         let review = self.review.get_or_insert_with(Review::default);
         review.toml_unwritable = unwritable;
+        review.intent = intent;
         self.show_tab(BottomTab::Review);
         self.invalidate_currency();
         self.request_currency();
@@ -1486,21 +1496,30 @@ impl AppModel {
     }
 
     /// Note FC5: the NIF export's result, in Messages and in the export's notes (Review is closed by then; the notes
-    /// are the Files tab's lines).
-    pub fn nif_export_result(&mut self, result: Result<usize, String>) {
-        let (sev, text) = match result {
-            Ok(0) => return,
-            Ok(n) => (
+    /// are the Files tab's lines). Note LY: when they were the last producer of the texture export Review started,
+    /// that export's result is made final here, their refusals included.
+    pub fn nif_export_result(&mut self, result: super::NifExportResult) {
+        let text = match (result.error, result.written) {
+            (None, 0) => None,
+            (None, n) => Some((
                 super::messages::Severity::Info,
                 format!("NIF edits written: {}", counted(n, "file", "files")),
-            ),
-            Err(why) => (
+            )),
+            (Some(why), _) => Some((
                 super::messages::Severity::Warning,
                 format!("NIF edits skipped: {why}"),
-            ),
+            )),
         };
-        self.export.notes.push(text.clone());
-        self.messages.notify(sev, text);
+        if let Some((sev, text)) = text {
+            self.export.notes.push(text.clone());
+            self.messages.notify(sev, text);
+        }
+        if std::mem::take(&mut self.export.finish_after_nif) {
+            self.export.pending_rows.extend(result.refused);
+            self.finish_export_result();
+        } else {
+            self.export.not_written.extend(result.refused);
+        }
     }
 
     /// Note FB1: Review would write without skipping anything: a finished plan with files to write, the gate open and

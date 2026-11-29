@@ -441,6 +441,24 @@ pub enum Dialog {
     Error(String),
 }
 
+/// Note LY: Overwrite on the not-written list. It is passed as a value through the one export it starts and is never
+/// read by a later one. `approvals` is `OverwriteScope::Approved`'s map: `publish::path_key` of each output to the
+/// exact path the row named and the hash the row showed (FS-C18). `revision` is `project_revision()` at the click.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportIntent {
+    pub approvals: BTreeMap<String, (PathBuf, String)>,
+    pub scope: Option<export_scope::ExportScope>,
+    pub revision: u64,
+}
+
+/// Note LY: what the NIF edits written after an export report. `refused` holds the NIF files they did not write.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NifExportResult {
+    pub written: usize,
+    pub refused: Vec<export::NotWrittenRow>,
+    pub error: Option<String>,
+}
+
 /// How the export continues once the plan in flight has landed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Continue {
@@ -1113,6 +1131,9 @@ pub struct AppModel {
     missing_preset_id: Option<String>,
     /// Export was clicked while sources had changed: it starts when the fresh plan arrives.
     export_after_plan: bool,
+    /// Note LY: the overwrite intent of the export `export_after_plan` waits with, taken at delivery. It is set and
+    /// cleared with `export_after_plan`, so no later export can read it.
+    queued_intent: Option<ExportIntent>,
     /// E3: a WHOLE-PROJECT click (the header's Export, the "export" action) waits for the plan in flight, with what it
     /// was made against (ruling 3c-26); no scoped click ever sets it (3c-25). `settle_queued` runs it through
     /// `write_gate` when the plan settles, which compares it before anything else.
@@ -1455,6 +1476,7 @@ impl AppModel {
             gpu_max_dim: 16384,
             gpu_available: true,
             export_after_plan: false,
+            queued_intent: None,
             armed: None,
             settled_writes_now: false,
             settled_export_files: 0,
@@ -1566,6 +1588,10 @@ impl AppModel {
         self.pending_cs_skin = None;
         self.pending_json_answer = None;
         self.nif_export_queued = None;
+        // Note LY: an export whose NIF edits are dropped here ends now.
+        if std::mem::take(&mut self.export.finish_after_nif) {
+            self.finish_export_result();
+        }
         self.nif_export_due = None;
         self.weighting_follow.clear();
         self.reencode_follow = None;
@@ -1578,6 +1604,7 @@ impl AppModel {
         self.close_review();
         // An export waiting for a plan of the previous folder no longer applies.
         self.export_after_plan = false;
+        self.queued_intent = None;
         self.disarm_write();
         self.continue_after_plan = None;
         self.last_inputs = None;
@@ -2014,13 +2041,15 @@ impl AppModel {
             std::mem::take(&mut self.export_after_plan),
             self.continue_after_plan.take(),
         );
+        // Note LY: taken with `export_after_plan`; a dropped click drops it.
+        let intent = self.queued_intent.take();
         let queued = clicked || continued.is_some() || self.armed.is_some();
         if queued && self.dialog_drops_click() {
             self.disarm_write();
         } else {
             match continued {
-                // Note HF10: through `export_go`; the scope stays.
-                _ if clicked => self.export_go(),
+                // Note HF10: through `export_go`; the scope stays (an overwrite's is its own).
+                _ if clicked => self.export_go_with(intent),
                 // A plan may still be in flight, or sources changed: the same front half as Review's Export.
                 Some(how) if read => self.continue_review(how),
                 Some(how) => self.run_continue(how),
@@ -2251,6 +2280,7 @@ impl AppModel {
                 self.last_inputs = None;
                 // An export queued behind the cancelled plan has no folder to run on (AG129).
                 self.export_after_plan = false;
+                self.queued_intent = None;
                 self.disarm_write();
                 self.continue_after_plan = None;
                 self.close_review();
@@ -2524,6 +2554,7 @@ impl AppModel {
     fn plan_failed(&mut self, f: PlanFailure) {
         self.next_step_pending = false;
         self.export_after_plan = false;
+        self.queued_intent = None;
         self.disarm_write();
         self.continue_after_plan = None;
         // An error naming the user config is not the project's fault; ignoring `sdc.toml` would not help.
@@ -2602,6 +2633,8 @@ impl AppModel {
     /// stops, the JSON/CS/CM files are written or noted, and an error is always logged.
     fn export_ended(&mut self, result: Result<engine::api::BatchSummary, String>) {
         let token = self.export.running.take();
+        // Note LY: this end's result is made final once, after its last producer.
+        self.export.finished = false;
         let cancelled = token.as_ref().is_some_and(|c| c.is_cancelled());
         // Note FC5: a cancelled export writes no NIF edits either (as `finish_json` writes no JSON).
         if cancelled || result.as_ref().is_ok_and(|s| !s.cancelled.is_empty()) {
@@ -2637,17 +2670,9 @@ impl AppModel {
         let mut completed = false;
         match result {
             Ok(summary) => {
-                let sev = if self.also_error.is_some() {
-                    // Note CN: a Vanilla or CM phase failed; the PBR folder is complete, its JSON is still written.
-                    messages::Severity::Error
-                } else if summary.failed > 0 {
-                    messages::Severity::Warning
-                } else {
-                    messages::Severity::Info
-                };
-                if let Some(result) = &self.export.result {
-                    self.messages.notify(sev, export_finished_text(result));
-                }
+                // Note LY: the toast waits for the last producer (`finish_export_result`); an Also export's summary
+                // holds every phase's refusals.
+                self.export.add_engine_rows(&summary.not_written);
                 self.export.notes.extend(export::kept_note(&summary));
                 completed = summary.cancelled.is_empty();
                 self.export.summary = Some(summary);
@@ -2667,7 +2692,8 @@ impl AppModel {
     }
 
     /// After the export: the JSON/CS/CM/XPMF files, the checks summary once, then what was asked while the export ran
-    /// (close, or open another folder), else its error as a dialog.
+    /// (close, or open another folder), else its error as a dialog. The export's result is made final at its end
+    /// (`after_export`).
     fn finish_export(&mut self, completed: bool, failure: Option<String>) {
         // CL19: only a completed export gets the checks line; a cancel logs just "Export finished".
         if let Some(t) = checks::checks_summary(self).filter(|_| completed) {
@@ -2708,8 +2734,16 @@ impl AppModel {
         // Note HF9: an Export set / group ends with its run.
         self.set_scope(None);
         // Note FC5: the run has fully ended (with Also on, after its walk). Opening another folder below clears it.
-        if let Some(paths) = self.nif_export_queued.take() {
-            self.nif_export_due = Some(paths);
+        // Note LY: the result is final now, or, when NIF edits are due, once they report (`nif_export_result`).
+        match self.nif_export_queued.take() {
+            Some(paths) => {
+                self.export.finish_after_nif = !paths.is_empty();
+                self.nif_export_due = Some(paths);
+            }
+            None => self.export.finish_after_nif = false,
+        }
+        if !self.export.finish_after_nif {
+            self.finish_export_result();
         }
         // A user who cancelled the export to leave does not need its error as a dialog.
         if !self.run_after_export() {
@@ -2760,6 +2794,113 @@ impl AppModel {
         }
     }
 
+    /// Note LY: the documents' revisions summed. Each revision comes from one rising counter, so any change to either
+    /// document raises the sum.
+    fn project_revision(&self) -> u64 {
+        let p = self.project.as_ref().map_or(0, ProjectDoc::rev);
+        let s = self
+            .sets_doc
+            .as_ref()
+            .map_or(0, crate::sets_doc::SetsDoc::rev);
+        p.wrapping_add(s)
+    }
+
+    /// Note LY: the project changed since the not-written list was made, so its rows no longer describe what an
+    /// export would do.
+    pub fn not_written_stale(&self) -> bool {
+        self.export
+            .revision_at_end
+            .is_some_and(|r| r != self.project_revision())
+    }
+
+    /// Note LY: Overwrite on the not-written list: the same export again (its scope), approving each ticked row's file
+    /// while it still has the hash the row showed. Refused while an export runs, when no ticked row has a hash, and
+    /// when the project changed since the list was made. The export's own checks and Review run as for any export.
+    pub fn overwrite_not_written(&mut self) -> Result<(), String> {
+        if self.export.running.is_some() {
+            return Err("An export is running.".into());
+        }
+        let approvals: BTreeMap<String, (PathBuf, String)> = self
+            .export
+            .not_written
+            .iter()
+            .filter(|r| r.selected)
+            .filter_map(|r| {
+                let sha = r.entry.disk_sha256.clone()?;
+                let key = engine::publish::path_key(&r.entry.path);
+                Some((key, (r.entry.path.clone(), sha)))
+            })
+            .collect();
+        if approvals.is_empty() {
+            return Err("Nothing that can be overwritten is selected.".into());
+        }
+        if self.not_written_stale() {
+            return Err("The project changed since this export; export again to choose".into());
+        }
+        let intent = ExportIntent {
+            approvals,
+            scope: self.export.scope.clone(),
+            revision: self.project_revision(),
+        };
+        self.export_go_with(Some(intent));
+        Ok(())
+    }
+
+    /// Note LY: Keep on the not-written list: the files stay as they are and the list is cleared, with a note.
+    pub fn keep_not_written(&mut self) {
+        let n = self.export.keep_not_written();
+        if n > 0 {
+            let note = format!(
+                "Kept {} Tessalith did not write",
+                code_text::counted(n, "file", "files")
+            );
+            self.messages.log(messages::Severity::Info, note.clone());
+            self.export.notes.push(note);
+        }
+    }
+
+    /// Note LY: an intent's approvals as the run's overwrite scope, while the project is still the one the list was
+    /// made for (a project edit since makes them void).
+    fn approved_scope(&self, intent: Option<&ExportIntent>) -> engine::api::OverwriteScope {
+        match intent.filter(|i| i.revision == self.project_revision()) {
+            Some(i) => engine::api::OverwriteScope::Approved(i.approvals.clone()),
+            None => engine::api::OverwriteScope::None,
+        }
+    }
+
+    /// Note LY: an overwrite queued or held in Review is dropped by another Export click.
+    fn drop_intents(&mut self) {
+        self.queued_intent = None;
+        if let Some(r) = self.review.as_mut() {
+            r.intent = None;
+        }
+    }
+
+    /// Note LY: the export's not-written list, the project revision and the toast, once per export, after its last
+    /// producer (the engine, the JSON finishers and the Also walk, or the NIF edits Review queued).
+    fn finish_export_result(&mut self) {
+        if std::mem::replace(&mut self.export.finished, true) {
+            return;
+        }
+        self.export.set_not_written();
+        self.export.revision_at_end = Some(self.project_revision());
+        if self.export.error.is_some() {
+            return;
+        }
+        let failed = self.export.summary.as_ref().is_some_and(|s| s.failed > 0);
+        let sev = if self.also_error.is_some() {
+            // Note CN: a Vanilla or CM phase failed; the PBR folder is complete, its JSON is still written.
+            messages::Severity::Error
+        } else if failed {
+            messages::Severity::Warning
+        } else {
+            messages::Severity::Info
+        };
+        if let (Some(result), Some(_)) = (&self.export.result, &self.export.summary) {
+            self.messages.notify(sev, export_finished_text(result));
+        }
+    }
+
     /// An export waits for a plan to land (Export clicked while planning, or a Continue after a re-plan).
     pub fn export_queued(&self) -> bool {
         self.export_after_plan || self.armed.is_some() || self.continue_after_plan.is_some()
@@ -2768,6 +2909,8 @@ impl AppModel {
     /// Export the folder; first the checks that need an answer (M3a spec §2.5). Sources that changed since the plan
     /// are flagged and the plan is made again first, so the export starts from fresh plans (M3a spec §7).
     pub fn export_clicked(&mut self) {
+        // Note LY: another export drops an overwrite still waiting, whatever happens to this click.
+        self.drop_intents();
         // Ruling 3c-37: before the scope is cleared.
         if self.dialog_drops_click() {
             return;
@@ -2784,6 +2927,8 @@ impl AppModel {
 
     /// `header_export_clicked` for the press `press` (ruling 3c-38: the header's button can wait a frame).
     pub fn header_export_pressed(&mut self, press: ExportPress) {
+        // Note LY: another export drops an overwrite still waiting, whatever happens to this click.
+        self.drop_intents();
         // Rulings 3c-32, 3c-37, 3c-38: before the scope of an open scoped Review is cleared.
         if self.press_refused(press) {
             return;
@@ -2999,9 +3144,18 @@ impl AppModel {
     }
     /// `export_clicked` for the scope as it is (Export set / group keeps theirs).
     fn export_go(&mut self) {
-        // Ruling 3c-37.
+        self.export_go_with(None);
+    }
+
+    /// `export_go` carrying an overwrite intent (Note LY): its scope is applied first, then the intent goes as a value
+    /// into the continuation that runs: the queued delivery, Review, or the export's start. Every other return drops it.
+    fn export_go_with(&mut self, intent: Option<ExportIntent>) {
+        // Ruling 3c-37: before the scope changes.
         if self.dialog_drops_click() {
             return;
+        }
+        if let Some(i) = &intent {
+            self.set_scope(i.scope.clone());
         }
         self.status_note = None;
         if self.root.is_none() || self.refuse_failed_export_plan() {
@@ -3011,15 +3165,17 @@ impl AppModel {
         // wait for the plan that lands (spec §2.6: the button is never silently disabled).
         if self.full_plan_pending() {
             self.export_after_plan = true;
+            self.queued_intent = intent;
             return;
         }
         if self.check_sources() > 0 && self.session.is_some() {
             self.export_after_plan = true;
+            self.queued_intent = intent;
             self.replan();
             return;
         }
         self.expand_scope_hosts();
-        self.export_checks();
+        self.export_checks_with(intent);
     }
 
     /// The guards that stop an export outright, in order: the plan on screen is not the one for these sets, the
@@ -3053,7 +3209,8 @@ impl AppModel {
 
     /// The export checks, then the export itself. C2: a clean project exports without Review; blocks, `export_asks`
     /// pitfalls or undecided textures open Review instead (R1).
-    fn export_checks(&mut self) {
+    /// Note LY: an overwrite intent goes to Review or to the export's start; a stop drops it.
+    fn export_checks_with(&mut self, intent: Option<ExportIntent>) {
         // Error dialog, or blocks: Review.
         if self.export_stopped() {
             return;
@@ -3068,10 +3225,10 @@ impl AppModel {
             || self.also_runs()
             || self.export_folder_chosen().is_none()
         {
-            self.open_review();
+            self.open_review_with(intent);
             return;
         }
-        self.start_export_pass();
+        self.start_export_pass_with(intent);
     }
 
     /// The plan on screen is not the one for these sets: the inputs the latest plan was requested with differ from
@@ -3230,6 +3387,7 @@ impl AppModel {
         self.replan_with(files_edit, cause);
         if cancel {
             self.export_after_plan = false;
+            self.queued_intent = None;
             self.disarm_write();
             self.status_note = Some(
                 "Export cancelled: the project changed while scan results were loading — click Export again."
@@ -3353,7 +3511,9 @@ impl AppModel {
                 }
                 match self.review_gate() {
                     Ok(_) => {
-                        self.start_export_pass();
+                        // Note LY: the overwrite Review was opened with goes to this run, and only to it.
+                        let intent = self.review.as_mut().and_then(|r| r.intent.take());
+                        self.start_export_pass_with(intent);
                         // Note FC5: Review's Export also writes the NIF edits, once the run has ended.
                         self.nif_export_queued = self.export.running.is_some().then_some(nif_paths);
                     }
@@ -3436,8 +3596,11 @@ impl AppModel {
         self.replan();
     }
 
+    /// The export's request. Note LY, FS-C19: its overwrite scope is the approvals of the intent open Review holds, so
+    /// Review's preview shows what they do; the run sets its own (`start_export_pass_with`).
     fn export_request(&self) -> Option<BatchRequest> {
         let mut req = self.request()?;
+        req.overwrite = self.approved_scope(self.review.as_ref().and_then(|r| r.intent.as_ref()));
         req.on_existing = if self.reencode_all {
             engine::api::OnExisting::Reencode
         } else {
@@ -3455,13 +3618,21 @@ impl AppModel {
 
     /// Save first, then consume Re-encode once the pass has its request.
     fn start_export_pass(&mut self) {
+        self.start_export_pass_with(None);
+    }
+
+    /// `start_export_pass` with the overwrite intent of this export (Note LY). Its approvals are used only while the
+    /// project is the one the list was made for, read before the save (a save moves the documents' revisions).
+    fn start_export_pass_with(&mut self, intent: Option<ExportIntent>) {
+        let overwrite = self.approved_scope(intent.as_ref());
         if self.export.running.is_some() || self.save().is_err() {
             return;
         }
         self.expand_scope_hosts();
-        let (Some(session), Some(req)) = (self.session.clone(), self.export_request()) else {
+        let (Some(session), Some(mut req)) = (self.session.clone(), self.export_request()) else {
             return;
         };
+        req.overwrite = overwrite;
         self.reencode_all = false;
         self.nif_export_queued = None;
         let also = self.also_runs();
@@ -3500,6 +3671,7 @@ impl AppModel {
             pace: Some(export::Pace::new(Instant::now())),
             validated: req.validate,
             outside_run,
+            scope: self.export_scope.clone(),
             ..Default::default()
         };
         self.show_tab(bottom::BottomTab::Files);
@@ -5708,7 +5880,9 @@ impl AppModel {
         self.close_review();
         // Review Focus 2: so does a JSON answer; the running export asks instead (the safe side).
         self.pending_json_answer = None;
+        // Note LY: so does an overwrite waiting for a plan (Review's went with `close_review`).
         self.export_after_plan = false;
+        self.queued_intent = None;
         self.disarm_write();
         self.continue_after_plan = None;
         self.reset_type_follow();

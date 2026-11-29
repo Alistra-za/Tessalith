@@ -493,13 +493,24 @@ impl eframe::App for SdcApp {
             written.push(self.meshes.export_reviewed_nif_edits(Some(&paths)));
         }
         written.extend(self.meshes.quick_export_result.take());
+        // Note LY: Review's NIF edits come first. Their export's result is made final in `nif_export_result` in this
+        // frame (`poll` above queued them), so a quick export's result after them never ends a texture export.
         for r in written {
-            // FC5 adds its own "NIF edits skipped: " prefix.
-            let r = r.map_err(|e| {
-                e.strip_prefix("NIF edits skipped: ")
-                    .map_or(e.clone(), str::to_string)
-            });
-            self.model.nif_export_result(r);
+            let result = match r {
+                Ok(written) => crate::model::NifExportResult {
+                    written,
+                    ..Default::default()
+                },
+                // FC5 adds its own "NIF edits skipped: " prefix.
+                Err(e) => crate::model::NifExportResult {
+                    error: Some(
+                        e.strip_prefix("NIF edits skipped: ")
+                            .map_or(e.clone(), str::to_string),
+                    ),
+                    ..Default::default()
+                },
+            };
+            self.model.nif_export_result(result);
         }
         if let Some(path) = self.model.nif_diff_request.take() {
             self.model.centre_over_meshes = false;

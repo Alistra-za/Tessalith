@@ -896,7 +896,7 @@ fn six_faces_one_cube_and_a_source_dds_have_separate_units() {
 }
 
 #[test]
-fn a_foreign_dds_is_protected_in_review_and_in_the_result() {
+fn a_foreign_dds_is_protected_in_review_and_not_written_in_the_result() {
     let d = tempfile::tempdir().unwrap();
     let mut m = support::opened_chosen_decided(d.path());
     let path = m
@@ -920,7 +920,7 @@ fn a_foreign_dds_is_protected_in_review_and_in_the_result() {
     assert!(m
         .messages
         .entries()
-        .any(|e| e.text == "Export finished: 3 written, 0 up to date, 0 failed, 1 protected"));
+        .any(|e| e.text == "Export finished: 3 written, 0 up to date, 0 failed, 1 not written"));
 }
 
 #[test]
