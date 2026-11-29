@@ -1,12 +1,12 @@
 //! Track A (DECISIONS Note CN): "Also export as" Vanilla and Complex Material. One export writes `<name> PBR` (the
 //! plain cs export, byte for byte), `<name> Vanilla` and `<name> CM` side by side, as three engine runs in sequence.
 use crate::api::{
-    currency, ev_covers, BatchRequest, BatchSummary, CancelToken, Currency, Engine, EngineError,
-    LowDetailMode, OnExisting, Plan,
+    claim_spec, cleanup_after_failure, currency, ev_covers, kept_note, presence_at,
+    report_not_written, scoped, BatchRequest, BatchSummary, CancelToken, Currency, Engine,
+    EngineError, LowDetailMode, OnExisting, Plan, Presence,
 };
 use crate::codes::{Code, Warning};
 use crate::config::{GraySource, Profile, RawMap, Subtype, Target};
-use crate::dds::{may_replace, write_atomic};
 use crate::derive::{vanilla_rel, DeriveKind, DeriveMode, DeriveRequest, DeriveSet};
 use crate::events::{
     new_batch_id, EngineEvent, EventKind, EventSink, PrefixSink, Reporter, SkipKind, Stage,
@@ -15,6 +15,7 @@ use crate::manifest::{output_key, EncoderVersions, Manifest, ManifestEntry, Mani
 use crate::pack::{rmaos_channel, ChannelSource, RecipeKind, Slot};
 use crate::policy::{JobStatus, Provenance, ResolvedJob, SourceStamp};
 use crate::presets::{AlsoTarget, ExportConfig};
+use crate::publish::{observe, publish, Outcome};
 use crate::session::AnalysisCache;
 use crate::shader::{assign, MemberMap, Shader};
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,7 +63,7 @@ pub struct AlsoSummary {
     pub error: Option<(Phase, String, i32)>,
 }
 
-/// `b`'s counts added to `a`, `cancelled` concatenated.
+/// `b`'s counts added to `a`, `cancelled` and `not_written` concatenated.
 fn add(a: &mut BatchSummary, b: &BatchSummary) {
     a.converted += b.converted;
     a.up_to_date += b.up_to_date;
@@ -75,10 +76,11 @@ fn add(a: &mut BatchSummary, b: &BatchSummary) {
     a.failed += b.failed;
     a.validation_failed += b.validation_failed;
     a.cancelled.extend(b.cancelled.iter().cloned());
+    a.not_written.extend(b.not_written.iter().cloned());
 }
 
 impl AlsoSummary {
-    /// Every phase's counts summed, `cancelled` concatenated.
+    /// Every phase's counts summed, `cancelled` and `not_written` concatenated.
     pub fn combined(&self) -> BatchSummary {
         let mut s = BatchSummary::default();
         for (_, p) in &self.phases {
@@ -621,9 +623,12 @@ struct Copy {
     twin_output: PathBuf,
 }
 
-/// The copy rule (O4, TA25): write each copy into the Vanilla folder and append its record, under `on_existing`
-/// and fix/pre-v2's `may_replace`. Each copy ends with one terminal event; counts go into `sum`. The record is the
-/// twin's (cs profile, hash and preset included; Note CN33, review L1).
+/// The copy rule (O4, TA25): publish each copy into the Vanilla folder through `publish::publish` and append its
+/// record, under `on_existing` and the request's overwrite scope (Note LY). The destination is observed once, after the
+/// skip and up-to-date checks, and `publish` replaces it only when the copy's own record, or the scope, makes it ours:
+/// a file kept is listed in `sum.not_written` (and counted in `sum.skipped`), and the caller carries the list into the
+/// phase's run. Each copy ends with one terminal event; counts go into `sum`. The record is the twin's (cs profile,
+/// hash and preset included; Note CN33, review L1), with the hash and stamp of the file published.
 fn do_copies(
     copies: &[Copy],
     req: &BatchRequest,
@@ -699,27 +704,23 @@ fn do_copies(
                 continue;
             }
         };
-        if matches!(
-            req.on_existing,
-            OnExisting::IfChanged | OnExisting::Reencode
-        ) {
-            let ours = |_: &[u8]| {
-                mine.is_some_and(|e| e.output_stamp.is_some() && e.output_stamp == dest_stamp)
-            };
-            if let Err(k) = may_replace(&job.output, &bytes, ours) {
-                emit(EventKind::Warning(Warning::new(
-                    Code::OutUnknownExisting,
-                    k.note(&job.output),
-                )));
-                skipped(
-                    sum,
-                    SkipKind::UnknownExisting,
-                    Some(Code::OutUnknownExisting),
-                    "existing output without a manifest record".into(),
-                );
-                continue;
-            }
-        }
+        // The one observation of the destination, read and hashed here unless it is absent (cost: one read of an
+        // existing Vanilla file per copy that is not up to date). `claim_spec` is the run's own rule: the record
+        // vouches by its hash, or by its stamp when it has none (P1); `overwrite` and the scope make a file present
+        // ours; an unreadable destination is published no-clobber (FS-C10).
+        let scope = scoped(req, &job.output);
+        let presence = match dest_stamp {
+            Some(_) => Presence::Present,
+            None => presence_at(&job.output),
+        };
+        let spec = claim_spec(
+            mine,
+            presence,
+            None,
+            req.on_existing == OnExisting::Overwrite || scope.foreign,
+            scope.approved,
+            || observe(&job.output),
+        );
         let mut rec: ManifestRecord = match serde_json::from_value(c.twin.raw.clone()) {
             Ok(r) => r,
             Err(e) => {
@@ -731,19 +732,38 @@ fn do_copies(
                 continue;
             }
         };
-        if let Err(e) = write_atomic(&job.output, &bytes) {
-            fail(sum, Stage::Write, e.to_string());
-            continue;
-        }
+        let (kind, sha256, stamp) =
+            match publish(&job.output, &bytes, &spec.claim(), spec.first.clone()) {
+                Ok(Outcome::Done {
+                    kind,
+                    sha256,
+                    stamp,
+                }) => (kind, sha256, stamp),
+                Ok(Outcome::NotWritten(nw)) => {
+                    report_not_written(rep, job, &key, &nw, mine.is_some());
+                    sum.skipped += 1;
+                    sum.not_written.push(nw);
+                    continue;
+                }
+                Err(e) => {
+                    fail(sum, Stage::Write, e.to_string());
+                    continue;
+                }
+            };
         rec.output.clone_from(&key);
         rec.ts = crate::manifest::now_rfc3339();
-        rec.output_stamp = SourceStamp::of(&job.output);
+        rec.output_sha256 = Some(sha256.clone());
+        rec.output_stamp = stamp;
         rec.copied_from = c.twin.output_stamp;
         rec.encode_version = Some(crate::manifest::encode_version(rec.profile.subtype).into());
         if let Err(e) = manifest.append(&rec) {
-            // As `run_one`: no output is left without its record.
-            let _ = std::fs::remove_file(&job.output);
-            fail(sum, Stage::Write, format!("manifest: {e}"));
+            // As `run_one`: a created output is removed only while it is still the bytes written; a replaced one is
+            // kept, and the failure says so.
+            let kept = kept_note(
+                Some(kind),
+                cleanup_after_failure(&job.output, Some((&kind, &sha256))),
+            );
+            fail(sum, Stage::Write, format!("manifest: {e}{kept}"));
             continue;
         }
         emit(EventKind::FileDone {
@@ -1039,9 +1059,14 @@ fn run_phases(
     // them out; they are in this phase's summary).
     let mut vsum = BatchSummary::default();
     s.copied = do_copies(&copies, &vreq, &vrep, cancel, &mut vsum);
+    // Review r2 I3: the copies' refusals ride in the run, so the phase's `batch_done` lists them. The run's summary
+    // then holds them, and `add` brings them into `vsum` once; they come back only when the run fails.
+    let carried = std::mem::take(&mut vsum.not_written);
+    vplan.carried_not_written.clone_from(&carried);
     let run = engine.run(vplan, &vrep, cancel);
-    if let Ok(r) = &run {
-        add(&mut vsum, r);
+    match &run {
+        Ok(r) => add(&mut vsum, r),
+        Err(_) => vsum.not_written = carried,
     }
     vsum.cancelled.sort();
     s.phases.push((Phase::Vanilla, vsum));

@@ -612,6 +612,10 @@ pub struct Plan {
     /// Note HH4: the sets whose jobs `run` never writes (every member is in `no_set`); a set sharing a no-set helper
     /// is not one.
     pub no_set_sets: BTreeSet<String>,
+    /// Note LY: refusals an earlier step of the same phase already made (the Also export's Vanilla copies), listed in
+    /// this run's `not_written` and `batch_done`. Their counts (`skipped`) stay with the step that made them, so the
+    /// run's own `skipped` leaves them out. `plan` leaves it empty.
+    pub carried_not_written: Vec<NotWritten>,
 }
 
 impl Plan {
@@ -663,7 +667,8 @@ pub struct BatchSummary {
     /// Sorted.
     pub cancelled: Vec<PathBuf>,
     /// The outputs kept because they are not Tessalith's, with why and the hash seen there (Note LY); each is also
-    /// counted in `skipped`. Sorted by path.
+    /// counted in `skipped`, except one carried into the run (`Plan::carried_not_written`), whose count the step that
+    /// made it holds. Sorted by path.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_written: Vec<NotWritten>,
 }
@@ -1303,12 +1308,21 @@ fn ready_output_exists(output: &Path) -> std::io::Result<Option<std::fs::Metadat
 
 /// What the verdict's own look found at a ready output's path (Note LY).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Presence {
+pub(crate) enum Presence {
     Absent,
     Present,
     /// Metadata that could not be read, on a path without a record: an existing output to the verdict, but never
     /// replaced, even under `overwrite`; it is published no-clobber, so a file really there is kept and listed.
     Unknown,
+}
+
+/// What one metadata call finds at `output`, for a writer that has no classification of its own (the Also copies).
+pub(crate) fn presence_at(output: &Path) -> Presence {
+    match std::fs::metadata(output) {
+        Ok(_) => Presence::Present,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Presence::Absent,
+        Err(_) => Presence::Unknown,
+    }
 }
 
 /// A ready output at its verdict: what is there, its record's `if-changed` verdict, and the ownership that weighs.
@@ -1377,11 +1391,11 @@ pub(crate) struct ClaimSpec {
     approved_sha256: Option<String>,
     any: bool,
     no_clobber: bool,
-    first: Option<Observation>,
+    pub(crate) first: Option<Observation>,
 }
 
 impl ClaimSpec {
-    fn claim(&self) -> crate::publish::Claim<'_> {
+    pub(crate) fn claim(&self) -> crate::publish::Claim<'_> {
         crate::publish::Claim {
             recorded_sha256: self.recorded_sha256.as_deref(),
             legacy_stamp: self.legacy_stamp,
@@ -1413,7 +1427,7 @@ struct ClaimInput<'a> {
 /// (Note LY). FS-C10: an output whose metadata or bytes could not be read is in an unknown state and gets none of
 /// these; its claim is `no_clobber`, so it never selects the replacing writer, and a file found there, equal bytes
 /// included, is kept.
-fn claim_spec(
+pub(crate) fn claim_spec(
     entry: Option<&ManifestEntry>,
     presence: Presence,
     ownership: Option<Ownership>,
@@ -1475,14 +1489,14 @@ fn ready_verdict(
 /// The request's `OverwriteScope` as it bears on one ready output (Note LY): `foreign` makes every file observed there
 /// ours, and `approved` is the hash approved for it. Empty under `Overwrite` and `Skip`, which ignore the scope.
 #[derive(Debug, Clone, Copy, Default)]
-struct Scoped<'a> {
-    foreign: bool,
-    approved: Option<&'a str>,
+pub(crate) struct Scoped<'a> {
+    pub(crate) foreign: bool,
+    pub(crate) approved: Option<&'a str>,
 }
 
 /// `output`'s part of `req.overwrite`. Under `Approved` its `publish::path_key` is built to look it up, once per ready
 /// output and only then.
-fn scoped<'a>(req: &'a BatchRequest, output: &Path) -> Scoped<'a> {
+pub(crate) fn scoped<'a>(req: &'a BatchRequest, output: &Path) -> Scoped<'a> {
     if !matches!(
         req.on_existing,
         OnExisting::IfChanged | OnExisting::Reencode
@@ -3978,6 +3992,7 @@ impl Engine {
             helpers,
             no_set,
             no_set_sets,
+            carried_not_written: Vec::new(),
         };
         Ok((plan, pbr_sets, f_sets))
     }
@@ -4048,10 +4063,12 @@ impl Engine {
             plan.failed.retain(|f| listed(f.set.as_ref()));
             plan.fill_ends.retain(|(_, _, set)| only.contains(set));
         }
+        let carried = std::mem::take(&mut plan.carried_not_written);
         let req = &plan.request;
         let mut summary = BatchSummary {
             failed: plan.failed.len() as u32,
             cancelled: plan.cancelled.clone(),
+            not_written: carried,
             ..Default::default()
         };
         // Every skip carries the file's set key (review M9).
@@ -4634,7 +4651,7 @@ fn not_written(output: &Path, reason: NotWrittenReason, observed: Observation) -
 
 // Note LY: an output that is not ours is kept and named, with why: `OUT-UNKNOWN-EXISTING` without a record,
 // `OUT-CHANGED-EXISTING` with one. The text names no flag, as the right one depends on the mode (FS-C10).
-fn report_not_written(
+pub(crate) fn report_not_written(
     rep: &Reporter,
     job: &ResolvedJob,
     key: &str,
@@ -4813,7 +4830,10 @@ fn run_one(
 }
 
 /// The end of a failure message after `cleanup_after_failure`: what was kept, and where (review r2 C2, r3 I1).
-fn kept_note(kind: Option<Written>, cleanup: std::io::Result<Option<Removed>>) -> String {
+pub(crate) fn kept_note(
+    kind: Option<Written>,
+    cleanup: std::io::Result<Option<Removed>>,
+) -> String {
     match (kind, cleanup) {
         (Some(Written::Replaced), _) => "; the new file is kept without a record".to_owned(),
         (_, Ok(Some(removed))) => match (&removed, removed.retained()) {
@@ -4835,7 +4855,7 @@ fn kept_note(kind: Option<Written>, cleanup: std::io::Result<Option<Removed>>) -
 /// A created output is removed through `publish::remove_if`, so only while its bytes are the ones written; what it
 /// keeps instead (`Removed::retained`) the failure names. A replaced output is kept: it is complete, the file it
 /// replaced was Tessalith's and is already gone, and the next run lists it as changed. An adopted one is left alone.
-fn cleanup_after_failure(
+pub(crate) fn cleanup_after_failure(
     output: &Path,
     written: Option<(&Written, &str)>,
 ) -> std::io::Result<Option<Removed>> {

@@ -1,7 +1,8 @@
 //! The CS/ENB dynamic-cubemap marker: a 1x1 six-face RGBA8 cube DDS (152 bytes) whose texel carries the F0 colour
 //! in RGB and the roughness in alpha. Only `sdc cubemap-marker` writes a 1x1 cube.
 use crate::config::Format;
-use crate::dds::{header_bytes_with, may_replace, read_dds, write_atomic, DdsDesc, ResolvedHeader};
+use crate::dds::{header_bytes_with, read_dds, DdsDesc, ResolvedHeader};
+use crate::publish::{publish, Claim, NotWritten, Outcome};
 use std::path::Path;
 
 /// Header plus six BGRA texels (face 0 carries the colour; the other five are zero).
@@ -29,23 +30,56 @@ pub fn alpha_of(roughness: Option<f64>) -> Result<u8, String> {
     }
 }
 
-/// Writes the marker. `Ok(Ok(()))` written; `Ok(Err(note))` kept (a file Tessalith did not write, or an
+/// Which existing marker file `write_marker` may replace besides one it can show is a marker (Note LY).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MarkerOverwrite {
+    /// Only a valid marker cube, or equal bytes.
+    No,
+    /// Only a file whose bytes hash to this SHA-256, whatever it is: the user's approval of that file. A different
+    /// file, a valid marker included, is kept.
+    Approved(String),
+    /// Whatever file is there.
+    Any,
+}
+
+/// Writes the marker. `Ok(Ok(()))` written; `Ok(Err(nw))` kept (a file Tessalith did not write, or an
 /// unreadable one); `Err(msg)` the write itself failed.
-pub fn write_marker(path: &Path, rgb: [u8; 3], alpha: u8) -> Result<Result<(), String>, String> {
+pub fn write_marker(
+    path: &Path,
+    rgb: [u8; 3],
+    alpha: u8,
+    overwrite: MarkerOverwrite,
+) -> Result<Result<(), NotWritten>, String> {
     let bytes = marker_bytes(rgb, alpha);
-    if let Err(k) = may_replace(path, &bytes, |b| {
-        b.len() == 152 && read_dds(b).is_ok_and(|f| f.is_cubemap && f.width == 1)
-    }) {
-        return Ok(Err(k.note(path)));
+    // FO12: a valid marker is Tessalith's whatever its colour. An approval alone decides when there is one.
+    let is_marker =
+        |b: &[u8]| b.len() == 152 && read_dds(b).is_ok_and(|f| f.is_cubemap && f.width == 1);
+    let claim = match &overwrite {
+        MarkerOverwrite::No => Claim {
+            accept: Some(&is_marker),
+            ..Claim::default()
+        },
+        MarkerOverwrite::Approved(sha256) => Claim {
+            approved_sha256: Some(sha256),
+            ..Claim::default()
+        },
+        MarkerOverwrite::Any => Claim {
+            any: true,
+            ..Claim::default()
+        },
+    };
+    match publish(path, &bytes, &claim, None) {
+        Ok(Outcome::Done { .. }) => Ok(Ok(())),
+        Ok(Outcome::NotWritten(nw)) => Ok(Err(nw)),
+        // `publish` names the path in its errors.
+        Err(e) => Err(e.to_string()),
     }
-    write_atomic(path, &bytes)
-        .map(Ok)
-        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::publish::NotWrittenReason;
 
     fn u(b: &[u8], i: usize) -> u32 {
         u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])
@@ -65,6 +99,63 @@ mod tests {
         assert_eq!((u(&b, 108), u(&b, 112)), (0x1008, 0xFE00));
         assert_eq!(&b[128..132], &[78, 197, 255, 26]);
         assert!(b[132..].iter().all(|&x| x == 0));
+    }
+
+    const TEN: &[u8] = b"0123456789";
+
+    fn reason(r: Result<Result<(), NotWritten>, String>) -> NotWrittenReason {
+        r.unwrap().unwrap_err().reason
+    }
+
+    /// Catches `write_atomic` for a new marker: it replaces the file that appeared before the move.
+    #[test]
+    fn a_new_marker_never_replaces_a_late_file() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("m_e.dds");
+        let late = p.clone();
+        let _hook = crate::publish::on_before_swap(&p, move || {
+            std::fs::write(&late, b"late").unwrap();
+        });
+        let r = write_marker(&p, [1, 2, 3], 255, MarkerOverwrite::No);
+        assert_eq!(reason(r), NotWrittenReason::AppearedDuringExport);
+        assert_eq!(std::fs::read(&p).unwrap(), b"late");
+    }
+
+    /// Catches an approval that degrades to a blanket overwrite: the wrong hash would be written over.
+    #[test]
+    fn the_marker_keeps_a_foreign_file_unless_told() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("m_e.dds");
+        let want = marker_bytes([1, 2, 3], 255);
+        std::fs::write(&p, TEN).unwrap();
+        let r = write_marker(&p, [1, 2, 3], 255, MarkerOverwrite::No);
+        assert_eq!(reason(r), NotWrittenReason::Unrecorded);
+        let other = crate::publish::sha256_hex(b"other");
+        let r = write_marker(&p, [1, 2, 3], 255, MarkerOverwrite::Approved(other));
+        assert_eq!(reason(r), NotWrittenReason::ChangedSinceApproved);
+        assert_eq!(std::fs::read(&p).unwrap(), TEN, "kept twice");
+        let ten = crate::publish::sha256_hex(TEN);
+        let r = write_marker(&p, [1, 2, 3], 255, MarkerOverwrite::Approved(ten));
+        assert_eq!(r, Ok(Ok(())));
+        assert_eq!(std::fs::read(&p).unwrap(), want);
+        std::fs::write(&p, TEN).unwrap();
+        let r = write_marker(&p, [1, 2, 3], 255, MarkerOverwrite::Any);
+        assert_eq!(r, Ok(Ok(())));
+        assert_eq!(std::fs::read(&p).unwrap(), want);
+    }
+
+    /// Catches the shape test rescuing a file the user approved under another hash (FO12).
+    #[test]
+    fn an_approved_marker_replaced_by_a_valid_marker_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("m_e.dds");
+        let valid = marker_bytes([9, 9, 9], 5);
+        assert_eq!(valid.len(), 152);
+        std::fs::write(&p, &valid).unwrap();
+        let ten = crate::publish::sha256_hex(TEN);
+        let r = write_marker(&p, [1, 2, 3], 255, MarkerOverwrite::Approved(ten));
+        assert_eq!(reason(r), NotWrittenReason::ChangedSinceApproved);
+        assert_eq!(std::fs::read(&p).unwrap(), valid);
     }
 
     #[test]

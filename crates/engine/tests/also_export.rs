@@ -1503,3 +1503,242 @@ fn a_textures_root_notes_none_of_its_own_files() {
     );
     assert!(all.iter().all(|f| f.starts_with("textures/")), "{all:?}");
 }
+
+// ---- Note LY: a copy publishes through `publish`, so it never replaces a file it cannot show is its own ----
+
+const CUP_N: &str = "textures/clutter/cup_n.dds";
+
+/// Flip the last byte of `p` and restore its mtime, so its size and mtime still match a record made before. Returns the
+/// bytes now there.
+fn edit_in_place(p: &Path) -> Vec<u8> {
+    let mtime = std::fs::metadata(p).unwrap().modified().unwrap();
+    let mut b = std::fs::read(p).unwrap();
+    let last = b.len() - 1;
+    b[last] ^= 0xff;
+    std::fs::write(p, &b).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(p)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    b
+}
+
+/// Another normal map, so the PBR twin of `cup_n` is encoded again with other bytes.
+fn change_cup_n_source(m: &Path) {
+    png(
+        &m.join("textures/clutter/cup_n.png"),
+        16,
+        16,
+        [100, 150, 255, 255],
+    );
+}
+
+/// An Also export (Vanilla only) of `cup`, then `cup_n`'s copy edited in place with its size and mtime kept, then
+/// `cup_n`'s source changed, so the next export re-encodes the twin and attempts the copy. Returns the project, the
+/// copy's path and the edited bytes.
+struct Edited {
+    _dir: tempfile::TempDir,
+    m: std::path::PathBuf,
+    loc: std::path::PathBuf,
+    copy: std::path::PathBuf,
+    bytes: Vec<u8>,
+}
+
+fn an_edited_copy_and_a_new_twin() -> Edited {
+    let (_dir, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let s = also(request(&m, &loc), &sp).0.unwrap();
+    assert_eq!(s.copied, 2, "{s:#?}");
+    let copy = loc.join("Mod Vanilla").join(CUP_N);
+    let bytes = edit_in_place(&copy);
+    change_cup_n_source(&m);
+    Edited {
+        _dir,
+        m,
+        loc,
+        copy,
+        bytes,
+    }
+}
+
+/// Catches `write_atomic` for a first copy: it replaces the file that appeared between the look and the move.
+#[test]
+fn a_first_vanilla_copy_never_replaces_a_late_file() {
+    let (_d, m, loc) = project(cup);
+    let copy = loc.join("Mod Vanilla/textures/clutter/cup.dds");
+    let late = copy.clone();
+    let _hook = engine::publish::on_before_swap(&copy, move || {
+        std::fs::write(&late, b"late").unwrap();
+    });
+    let (s, _) = also(request(&m, &loc), &spec(&loc, &[AlsoTarget::Vanilla]));
+    let s = s.unwrap();
+    assert_eq!(std::fs::read(&copy).unwrap(), b"late");
+    let v = phase(&s, Phase::Vanilla);
+    assert_eq!(v.not_written.len(), 1, "{s:#?}");
+    assert_eq!(v.not_written[0].path, copy);
+    assert_eq!(
+        v.not_written[0].reason,
+        engine::publish::NotWrittenReason::AppearedDuringExport
+    );
+    assert_eq!(s.copied, 1, "cup_n only");
+}
+
+/// Catches `any` applied to a destination that was absent: `overwrite` would replace the late file.
+#[test]
+fn a_late_file_is_kept_even_under_overwrite() {
+    let (_d, m, loc) = project(cup);
+    let copy = loc.join("Mod Vanilla/textures/clutter/cup.dds");
+    let late = copy.clone();
+    let _hook = engine::publish::on_before_swap(&copy, move || {
+        std::fs::write(&late, b"late").unwrap();
+    });
+    let mut req = request(&m, &loc);
+    req.on_existing = OnExisting::Overwrite;
+    let s = also(req, &spec(&loc, &[AlsoTarget::Vanilla])).0.unwrap();
+    assert_eq!(std::fs::read(&copy).unwrap(), b"late");
+    let v = phase(&s, Phase::Vanilla);
+    assert_eq!(v.not_written.len(), 1, "{s:#?}");
+    assert_eq!(
+        v.not_written[0].reason,
+        engine::publish::NotWrittenReason::AppearedDuringExport
+    );
+}
+
+/// Catches the stamp-only `ours`: the edit kept the copy's size and mtime, so only its hash shows it changed.
+#[test]
+fn an_edited_vanilla_copy_is_kept_when_a_copy_is_attempted() {
+    let Edited {
+        _dir,
+        m,
+        loc,
+        copy,
+        bytes,
+    } = an_edited_copy_and_a_new_twin();
+    let (s, ev) = also(request(&m, &loc), &spec(&loc, &[AlsoTarget::Vanilla]));
+    let s = s.unwrap();
+    assert_eq!(
+        phase(&s, Phase::Pbr).converted,
+        1,
+        "the twin is encoded again"
+    );
+    assert_eq!(std::fs::read(&copy).unwrap(), bytes, "the edit stays");
+    let v = phase(&s, Phase::Vanilla);
+    assert_eq!(v.not_written.len(), 1, "{s:#?}");
+    assert_eq!(v.not_written[0].path, copy);
+    assert_eq!(
+        v.not_written[0].reason,
+        engine::publish::NotWrittenReason::Changed
+    );
+    assert_eq!(s.copied, 0, "{s:#?}");
+    let key = format!("Mod Vanilla/{CUP_N}");
+    assert!(ev.iter().any(|e| e.job.as_deref() == Some(key.as_str())
+        && matches!(&e.kind, EventKind::Warning(w) if w.code == engine::codes::Code::OutChangedExisting)));
+}
+
+/// Catches refusals added to the summary only after `batch_done` was emitted, and a refusal listed twice (the copy
+/// summary's list added again when the phase's run summary already holds it).
+#[test]
+fn a_vanilla_phase_whose_only_refusal_is_a_copy_says_so_in_batch_done() {
+    let Edited {
+        _dir, m, loc, copy, ..
+    } = an_edited_copy_and_a_new_twin();
+    let (s, ev) = also(request(&m, &loc), &spec(&loc, &[AlsoTarget::Vanilla]));
+    let s = s.unwrap();
+    let key = format!("Mod Vanilla/{CUP_N}");
+    let batch = ev
+        .iter()
+        .find(|e| {
+            e.job.as_deref() == Some(key.as_str())
+                && matches!(e.kind, EventKind::FileSkipped { .. })
+        })
+        .expect("the copy's skip event")
+        .batch
+        .clone();
+    let listed: Vec<_> = ev
+        .iter()
+        .filter(|e| e.batch == batch)
+        .filter_map(|e| match &e.kind {
+            EventKind::BatchDone { not_written, .. } => Some(not_written.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(listed.len(), 1, "one batch_done for the phase");
+    assert_eq!(listed[0].len(), 1, "{:?}", listed[0]);
+    assert!(listed[0][0].path.ends_with(CUP_N), "{:?}", listed[0]);
+    assert_eq!(s.combined().not_written.len(), 1, "{s:#?}");
+    assert_eq!(s.combined().not_written[0].path, copy);
+}
+
+/// The request's overwrite scope reaches a copy: a foreign file at its path is written under `Foreign`, and under an
+/// approval of its own hash by its exact path, and kept under an approval of another hash. Catches a copy that ignores
+/// the scope (`Scoped::default()`), and an approval that degrades to a blanket overwrite.
+#[test]
+fn the_overwrite_scope_reaches_a_vanilla_copy() {
+    let foreign = b"mine";
+    let run = |scope: &dyn Fn(&Path) -> OverwriteScope| {
+        let (_d, m, loc) = project(cup);
+        let copy = loc.join("Mod Vanilla/textures/clutter/cup.dds");
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(&copy, foreign).unwrap();
+        let mut req = request(&m, &loc);
+        req.overwrite = scope(&copy);
+        let s = also(req, &spec(&loc, &[AlsoTarget::Vanilla])).0.unwrap();
+        (s, std::fs::read(&copy).unwrap() == foreign, copy, _d)
+    };
+    let approval = |sha: &[u8]| {
+        let sha = engine::publish::sha256_hex(sha);
+        move |p: &Path| {
+            OverwriteScope::Approved(
+                [(engine::publish::path_key(p), (p.to_path_buf(), sha.clone()))].into(),
+            )
+        }
+    };
+    let (s, kept, ..) = run(&|_| OverwriteScope::None);
+    assert!(kept, "no scope keeps it");
+    assert_eq!(phase(&s, Phase::Vanilla).not_written.len(), 1, "{s:#?}");
+    let (s, kept, ..) = run(&|_| OverwriteScope::Foreign);
+    assert!(!kept, "foreign writes it");
+    assert!(phase(&s, Phase::Vanilla).not_written.is_empty(), "{s:#?}");
+    assert_eq!(s.copied, 2, "{s:#?}");
+    let (s, kept, ..) = run(&approval(foreign));
+    assert!(!kept, "its own hash, by its exact path, writes it");
+    assert!(phase(&s, Phase::Vanilla).not_written.is_empty(), "{s:#?}");
+    let (s, kept, copy, _d) = run(&approval(b"other"));
+    assert!(kept, "an approval of another hash keeps it");
+    let v = phase(&s, Phase::Vanilla);
+    assert_eq!(v.not_written.len(), 1, "{s:#?}");
+    assert_eq!(v.not_written[0].path, copy);
+    assert_eq!(
+        v.not_written[0].reason,
+        engine::publish::NotWrittenReason::ChangedSinceApproved
+    );
+}
+
+/// P1: a record from before hashes (no `output_sha256`) vouches for a copy whose size and mtime still match it.
+#[test]
+fn a_hashless_vanilla_record_with_a_matching_stamp_is_replaced() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    also(request(&m, &loc), &sp).0.unwrap();
+    let (pbr, van) = (loc.join("Mod PBR"), loc.join("Mod Vanilla"));
+    let mut rec: ManifestRecord = serde_json::from_value(record(&van, CUP_N).raw).unwrap();
+    assert!(rec.output_sha256.is_some() && rec.output_stamp.is_some());
+    rec.output_sha256 = None;
+    Manifest::at(&van).append(&rec).unwrap();
+    let before = std::fs::read(van.join(CUP_N)).unwrap();
+    change_cup_n_source(&m);
+    let s = also(request(&m, &loc), &sp).0.unwrap();
+    let v = phase(&s, Phase::Vanilla);
+    assert!(v.not_written.is_empty(), "{s:#?}");
+    assert_eq!(s.copied, 1, "{s:#?}");
+    let now = std::fs::read(van.join(CUP_N)).unwrap();
+    assert!(now != before, "the copy was written again");
+    assert!(std::fs::read(pbr.join(CUP_N)).unwrap() == now);
+    let after = record(&van, CUP_N);
+    assert_eq!(
+        after.output_sha256.as_deref(),
+        Some(engine::publish::sha256_hex(&now).as_str())
+    );
+}

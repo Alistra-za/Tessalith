@@ -4,7 +4,7 @@ use super::messages::Severity;
 use super::picker::{PickerKind, PickerPurpose, PickerSpec};
 use super::{AppModel, Dialog};
 use eframe::egui;
-use engine::cube::marker::{alpha_of, write_marker};
+use engine::cube::marker::{alpha_of, write_marker, MarkerOverwrite};
 use std::path::Path;
 
 /// What the dialog edits: the raw RGB codes (F0 = (code/255)^1.6 in CS) and the optional roughness (off = alpha 255).
@@ -28,9 +28,9 @@ pub fn make_marker(path: &Path, d: &MarkerDraft) -> MarkerOutcome {
         Ok(a) => a,
         Err(e) => return MarkerOutcome::Failed(e),
     };
-    match write_marker(path, d.rgb, alpha) {
+    match write_marker(path, d.rgb, alpha, MarkerOverwrite::No) {
         Ok(Ok(())) => MarkerOutcome::Written,
-        Ok(Err(note)) => MarkerOutcome::Kept(note),
+        Ok(Err(nw)) => MarkerOutcome::Kept(nw.to_string()),
         Err(e) => MarkerOutcome::Failed(e),
     }
 }

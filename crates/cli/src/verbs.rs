@@ -942,15 +942,15 @@ fn alias_list(aliases: &BTreeMap<String, String>) -> Option<String> {
 
 /// `sdc cubemap-marker`: 0 written, 1 kept (a file Tessalith did not write), 2 usage, 3 write failed.
 pub fn cubemap_marker(a: MarkerArgs) -> Result<i32, EngineError> {
-    use engine::cube::marker::{alpha_of, write_marker};
+    use engine::cube::marker::{alpha_of, write_marker, MarkerOverwrite};
     let alpha = alpha_of(a.roughness).map_err(EngineError::Usage)?;
-    match write_marker(&a.out, a.color, alpha).map_err(EngineError::Fatal)? {
+    match write_marker(&a.out, a.color, alpha, MarkerOverwrite::No).map_err(EngineError::Fatal)? {
         Ok(()) => {
             out!("wrote {}", a.out.display());
             Ok(0)
         }
-        Err(note) => {
-            out!("{note}");
+        Err(nw) => {
+            out!("{nw}");
             Ok(1)
         }
     }

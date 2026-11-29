@@ -42,7 +42,10 @@ fn cli_writes_a_marker_and_keeps_foreign_files() {
         String::from_utf8_lossy(&o.stdout),
         String::from_utf8_lossy(&o.stderr)
     );
-    assert!(all.contains("kept as edited outside Tessalith"), "{all}");
+    assert!(
+        all.contains("exists, and Tessalith has no record of writing it"),
+        "{all}"
+    );
     assert_eq!(std::fs::read(&foreign).unwrap(), b"0123456789");
 
     let o = sdc()

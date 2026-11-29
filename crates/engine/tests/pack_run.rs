@@ -106,6 +106,7 @@ fn plan_with(
         helpers: vec![],
         no_set: Default::default(),
         no_set_sets: Default::default(),
+        carried_not_written: vec![],
     }
 }
 

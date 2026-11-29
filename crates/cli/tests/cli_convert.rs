@@ -1353,6 +1353,50 @@ fn a_check_in_a_later_also_phase_keys_its_events_with_the_phase_prefix() {
     assert!(checked.iter().any(|k| k == key), "{checked:?}");
 }
 
+/// Note LY (review r2 I3): a Vanilla copy the export keeps (its file was edited, size and mtime unchanged) is listed once
+/// on the Vanilla phase's `batch_done` line, not twice and not on another phase's. Catches the copy summary's list
+/// added to the run's again.
+#[test]
+fn an_also_copy_refusal_is_one_json_line_row() {
+    let fx = Fx::new();
+    fx.pbr_and_plain();
+    fx.project_config("[export]\nalso = [\"vanilla\"]\n");
+    assert_eq!(code(&fx.convert_cmd("out", &HI).output().unwrap()), 0);
+    let copy = fx.dds("in Vanilla/textures/clutter/cup_n.dds");
+    let mtime = std::fs::metadata(&copy).unwrap().modified().unwrap();
+    let mut bytes = std::fs::read(&copy).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xff;
+    std::fs::write(&copy, &bytes).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&copy)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    ImageBuffer::from_pixel(16, 16, Rgb([100u8, 150, 255]))
+        .save(fx.p("in/textures/clutter/cup_n.png"))
+        .unwrap();
+    let o = fx.convert_cmd("out", &HI).output().unwrap();
+    let ev = events(&o);
+    let carrying: Vec<&Value> = ev
+        .iter()
+        .filter(|e| e["kind"] == "batch_done")
+        .filter(|e| e["not_written"].as_array().is_some_and(|a| !a.is_empty()))
+        .collect();
+    assert_eq!(carrying.len(), 1, "{}", text(&o.stdout));
+    let rows = carrying[0]["not_written"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("in Vanilla/textures/clutter/cup_n.dds"),
+        "{rows:?}"
+    );
+    assert_eq!(std::fs::read(&copy).unwrap(), bytes, "the edit stays");
+}
+
 /// DECISIONS Note M5: `--set packing.fill.<role>` writes a packed channel that has no source; it is provenance
 /// `fill:<v>` and not a defaulted channel.
 #[test]
