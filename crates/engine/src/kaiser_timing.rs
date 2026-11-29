@@ -542,6 +542,7 @@ mod breakdown {
     use std::fmt::Write as _;
     use std::hint::black_box;
     use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
     const FOUR: [Part; 4] = [Part::TapsX, Part::TapsY, Part::Horizontal, Part::Vertical];
@@ -631,24 +632,25 @@ mod breakdown {
         row: &mut impl FnMut(Option<usize>, &'static str, Duration),
     ) {
         for (name, p) in configs {
-            let mut last = None;
             let d = median5(|| {
                 let t = Instant::now();
                 let c = build_chain_for_output(work, p, None, p.subtype);
                 let d = t.elapsed();
-                last = Some(black_box(c));
+                if *name == CHAINS[1] && CAPTURE_MIP1.load(Ordering::Relaxed) {
+                    *MIP1_OF_KAISER_CHAIN.lock().unwrap() = c.get(1).cloned();
+                }
+                black_box(c);
                 d
             });
             row(None, name, d);
-            if *name == CHAINS[1] {
-                *LAST_KAISER_CHAIN.lock().unwrap() = last.unwrap_or_default();
-            }
         }
     }
 
-    /// The levels of the last `chain_kaiser` chain `chains` timed: what the entry-point test reads to see which filter
-    /// the timed chain really used.
-    static LAST_KAISER_CHAIN: std::sync::Mutex<Vec<Rgba32F>> = std::sync::Mutex::new(Vec::new());
+    /// Set by the entry-point test only (`run_with`'s `capture_mip1`): the harness keeps no chain beyond its sample.
+    static CAPTURE_MIP1: AtomicBool = AtomicBool::new(false);
+    /// Mip 1 of the last `chain_kaiser` chain `chains` timed while `CAPTURE_MIP1` was set: what the entry-point test
+    /// reads to see which filter the timed chain really used.
+    static MIP1_OF_KAISER_CHAIN: std::sync::Mutex<Option<Rgba32F>> = std::sync::Mutex::new(None);
 
     /// What `build_chain_for_output`'s first downsample reads: the squared roughness, a vector chain's written mip 0
     /// (`out[0]`, [`base_level`]), else `work.img`. Built once per texture, outside the timed step.
@@ -869,11 +871,19 @@ mod breakdown {
                     .expect("SDC_KAISER_TIMING_COUNT is a count"),
             ),
         };
-        run_with(input, out, only_kaiser, count, "mips.filter=kaiser");
+        run_with(input, out, only_kaiser, count, "mips.filter=kaiser", false);
     }
 
     /// [`run`] with its environment settings and the planner's `;`-separated `--set` overrides as arguments.
-    fn run_with(input: &Path, out: &Path, only_kaiser: bool, count: Option<usize>, sets: &str) {
+    fn run_with(
+        input: &Path,
+        out: &Path,
+        only_kaiser: bool,
+        count: Option<usize>,
+        sets: &str,
+        capture_mip1: bool,
+    ) {
+        CAPTURE_MIP1.store(capture_mip1, Ordering::Relaxed);
         use std::io::Write;
         let mut file = create_new(out);
         let scratch = tempfile::tempdir().unwrap();
@@ -1052,7 +1062,7 @@ mod breakdown {
             assert_eq!(got, want);
         }
 
-        /// The tests that run `chains` share `LAST_KAISER_CHAIN`; each holds this while it reads it.
+        /// The tests that run `chains` share `MIP1_OF_KAISER_CHAIN`; each holds this while it reads it.
         static CHAIN_STATIC: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
         /// Through the timing entry point (`run_with`, which `run` calls): an `.hdr` peaking at 4, planned as a BC6H
@@ -1075,14 +1085,18 @@ mod breakdown {
             let input = d.path().join("textures");
             let sets = "subtype=glow;format=bc6h_uf16;color.tag=n/a;alpha.policy=remove;mips.filter=kaiser";
             let out = d.path().join("timing.txt");
-            run_with(&input, &out, false, None, sets);
+            run_with(&input, &out, false, None, sets, true);
             let text = std::fs::read_to_string(&out).unwrap();
             assert!(
                 text.contains("mode full textures 1 kaiser_textures 0"),
                 "{text}"
             );
             assert!(text.contains("\tbox_step\t"), "the tent job's box steps");
-            let timed = LAST_KAISER_CHAIN.lock().unwrap().clone();
+            let timed = MIP1_OF_KAISER_CHAIN
+                .lock()
+                .unwrap()
+                .take()
+                .expect("mip 1 captured");
             // The reference: the planned job's own profile, which the range rule sent to tent.
             let scratch = tempfile::tempdir().unwrap();
             let plan = crate::mip_quality::plan(&input, scratch.path(), sets);
@@ -1104,9 +1118,8 @@ mod breakdown {
                 tent[1].px != kaiser[1].px,
                 "premise: Kaiser differs from tent at mip 1"
             );
-            assert_eq!(timed.len(), tent.len());
             assert!(
-                timed[1].px == tent[1].px,
+                timed.px == tent[1].px,
                 "the timed chain is not the tent chain"
             );
         }
