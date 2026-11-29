@@ -321,8 +321,8 @@ pub(crate) fn clamp_rgb(px: &mut [f32; 4], domain: Domain) {
 }
 
 /// [`clamp_rgb`] for a polyphase result of effective filter `filt`: an Hdr-domain Kaiser result is also clamped at 1
-/// like sRGB (KF-C18, owner decision 2026-11-29), so it never rings above the source's peak; Hdr box and tent keep
-/// their values above 1.
+/// like sRGB (KF-C18, owner decision 2026-11-29): the ceiling is 1, not the source's peak, so a source peaking below
+/// 1 can still ring above its peak; Hdr box and tent keep their values above 1.
 pub(crate) fn clamp_rgb_filtered(px: &mut [f32; 4], domain: Domain, filt: MipFilter) {
     if domain == Domain::Hdr && filt == MipFilter::Kaiser {
         clamp_rgb(px, Domain::LinearLight);
@@ -2179,6 +2179,43 @@ mod tests {
         assert!(max(MipFilter::Box) > 3.9, "box keeps 4");
         assert!(max(MipFilter::Tent) > 3.9, "tent keeps 4");
         assert_eq!(max(MipFilter::Kaiser), 1.0, "Kaiser stops at 1");
+    }
+
+    /// FNV-1a over the bits of every texel (all four lanes) of every level of `c`, level sizes included.
+    fn chain_digest(c: &[Rgba32F]) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut eat = |v: u32| {
+            for b in v.to_le_bytes() {
+                h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        for l in c {
+            eat(l.width);
+            eat(l.height);
+            for q in &l.px {
+                for v in q {
+                    eat(v.to_bits());
+                }
+            }
+        }
+        h
+    }
+
+    /// KF-C18 pin: the complete Hdr box and tent chains of the ringing 0/1 step keep the bits they had before the
+    /// Kaiser clamp. The digests are the values of those chains at 4acbe510 (the commit before the clamp), computed
+    /// from a build of it, not by hand. Catches a clamp at 1 reaching box or tent, and box substituted for tent (or
+    /// the reverse), which the plateau value alone does not see.
+    #[test]
+    fn hdr_box_and_tent_chains_keep_their_bits() {
+        let w = work(hard_step(), Domain::Hdr, false);
+        let digest = |f: MipFilter| {
+            let mut p = kaiser_glow_bc6h();
+            p.mips.filter = f;
+            chain_digest(&build_chain_for_output(&w, &p, None, Subtype::Glow))
+        };
+        assert_eq!(digest(MipFilter::Box), 0x5937_a8b0_1cde_6349, "box chain");
+        assert_eq!(digest(MipFilter::Tent), 0xa34d_0574_714b_8dd7, "tent chain");
+        assert_ne!(digest(MipFilter::Box), digest(MipFilter::Tent));
     }
 
     /// `mips.anti_ringing` and `mips.kaiser_width` apply on the HDR Kaiser path as on sRGB colour: keyless, level 1

@@ -810,8 +810,44 @@ mod tests {
         }
     }
 
+    /// KF-C18: an Hdr-domain Kaiser down resize of an in-range 0/1 step ends in [0, 1] although the raw resample rings
+    /// above 1; the output is the raw resample clamped, so the clamp runs after resampling. Catches the
+    /// output clamp missing from the resize (the ringing stays) and a clamp applied to the source only (the source is
+    /// already in range, so nothing would change and the ringing would stay).
+    #[test]
+    fn an_hdr_kaiser_resize_of_an_in_range_step_is_clamped_after_resampling() {
+        let mut p = profile(Subtype::Glow);
+        p.format = Format::Bc6hUf16;
+        p.color.tag = ColorTag::NotApplicable;
+        p.alpha.policy = AlphaPolicy::Remove;
+        p.resize = ResizeMode::Half;
+        p.resize_floor = 4;
+        p.mips.filter = MipFilter::Kaiser;
+        let mut img = Rgba32F::new(12, 12, [0.0, 0.0, 0.0, 1.0]);
+        for (i, px) in img.px.iter_mut().enumerate() {
+            if i % 12 >= 5 {
+                px[..3].copy_from_slice(&[1.0; 3]);
+            }
+        }
+        let mut w = work(img.clone(), Domain::Hdr, false);
+        assert_eq!(mips::effective_filter(&w, &p), MipFilter::Kaiser);
+        resize_work(&mut w, &p);
+        assert_eq!((w.img.width, w.img.height), (4, 4));
+        let raw = crate::filter::resample_rgb(&img, (4, 4), MipFilter::Kaiser, p.mips.edge);
+        assert!(
+            raw.px.iter().any(|q| q[..3].iter().any(|&v| v > 1.0)),
+            "the fixture must ring above 1: {:?}",
+            raw.px
+        );
+        for (got, raw) in w.img.px.iter().zip(&raw.px) {
+            for c in 0..3 {
+                assert_eq!(got[c], raw[c].clamp(0.0, 1.0), "{got:?} vs raw {raw:?}");
+            }
+        }
+    }
+
     /// KF-C18: an Hdr-domain Kaiser down resize clamps to [0, 1] like sRGB; a tent one on the same image keeps the 4.
-    /// Catches the clamp at 1 missing from the resize (an all-4 source stays 4) and applied to tent as well.
+    /// Catches the clamp applied to tent as well (and, with the 0/1 test above, one missing from Kaiser).
     #[test]
     fn an_hdr_kaiser_resize_clamps_at_1_and_tent_does_not() {
         let mut p = profile(Subtype::Glow);
