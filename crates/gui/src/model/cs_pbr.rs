@@ -923,29 +923,29 @@ impl AppModel {
         self.entry_state_of(v).mirrors
     }
 
-    /// `pgp_written` and `mirrors_entry` from one statics lookup, which on Auto builds the match key (a clone of the
-    /// set's settings) and reads the scan.
+    /// `pgp_written` and `mirrors_entry` from one statics lookup, which on Auto builds the match key and reads the
+    /// scan.
     fn entry_state_of(&self, v: &SetView) -> EntryState {
-        if !super::pbr_export::exports_json(self, v) {
+        if !super::sets::is_json_set(v, self.target) {
             return EntryState::NONE;
         }
         self.entry_state_with(v, &self.statics_status(v))
     }
 
     /// `entry_state_of` for a set whose statics status `st` the caller has read: the CS card reads it once a draw.
-    /// The export's own test comes first (`exports_json`: a JSON set whose match applies), so the card and the
-    /// export never disagree about a set the export leaves out.
+    /// `mirrors` also needs the export's own test (`exports_json`: the match applies), as the export asks it before
+    /// it mirrors, so the card never shows a mirrored value for a set the PGPatcher JSON leaves out.
     pub fn entry_state_with(&self, v: &SetView, st: &Option<StaticsStatus>) -> EntryState {
-        if !super::pbr_export::exports_json(self, v) {
+        if !super::sets::is_json_set(v, self.target) {
             return EntryState::NONE;
         }
         let written = entry_wanted(v, st.as_ref());
+        let kept = written || matches!(st, Some(StaticsStatus::NoScan(_)));
         EntryState {
             written,
-            mirrors: written || matches!(st, Some(StaticsStatus::NoScan(_))),
+            mirrors: kept && super::pbr_export::exports_json(self, v),
         }
     }
-
     /// Note BM (review I2): the set writes CS records: a texture-set or material-object block with an EDID.
     pub fn cs_records_written(&self, v: &SetView) -> bool {
         [Kind::Txst, Kind::Mato]
