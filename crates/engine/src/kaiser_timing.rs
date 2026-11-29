@@ -704,8 +704,9 @@ mod breakdown {
         }
     }
 
-    /// Everything one texture contributes to one pool: the parts of a Kaiser texture or the box step of a fallback
-    /// one, then the whole chains. `kaiser` is whether the effective filter is Kaiser.
+    /// Everything one texture contributes to one pool: the parts of a Kaiser texture, the box step of a texture that
+    /// fell back to box, or nothing of either for a tent texture (an above-range HDR image), then the whole chains.
+    /// `kaiser` is whether the effective filter is Kaiser.
     fn measure(
         work: &Work,
         pk: &Profile,

@@ -1798,7 +1798,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/Provenance"
           },
-          "description": "Dotted field path → where its value came from; includes `subtype`, `category` and `target`.",
+          "description": "Dotted field path → where its value came from; includes `subtype`, `category` and `target`, and `mips.filter.replaced` (where a Kaiser came from when the range rule replaced it with tent).",
           "type": "object"
         },
         "set_key": {

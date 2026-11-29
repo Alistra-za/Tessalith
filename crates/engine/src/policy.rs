@@ -1410,7 +1410,7 @@ pub struct ResolvedJob {
     pub game_path: String,
     pub set_key: String,
     pub profile: Profile,
-    /// Dotted field path → where its value came from; includes `subtype`, `category` and `target`.
+    /// Dotted field path → where its value came from; includes `subtype`, `category` and `target`, and `mips.filter.replaced` (where a Kaiser came from when the range rule replaced it with tent).
     pub provenance: BTreeMap<String, Provenance>,
     pub suggestions: Vec<Suggestion>,
     pub warnings: Vec<Warning>,

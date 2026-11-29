@@ -953,11 +953,11 @@ fn lamp_filter(m: &sdc_gui::model::AppModel) -> (FieldView, MipFilter) {
 
 /// The Filter row of a texture whose own Kaiser the range rule turned into tent still counts as edited, with the
 /// fallback's reason kept. Catches the row reading only the provenance of the effective value (`fallback`), which
-/// hides the reset and the pick of Tent. Full plan and fast re-plan (`apply_partial`), each on its own.
+/// hides the reset and the pick of Tent. The full plan (`apply_plan`) alone.
 #[test]
 fn a_kaiser_override_that_falls_back_to_tent_keeps_its_reset() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = bright_glow(d.path());
+    let m = bright_glow(d.path());
     let (view, filter) = lamp_filter(&m);
     assert_eq!(filter, MipFilter::Tent, "premise: the range rule fell back");
     assert_eq!(view.provenance, "fallback", "the reason stays visible");
@@ -967,7 +967,26 @@ fn a_kaiser_override_that_falls_back_to_tent_keeps_its_reset() {
         Some(serde_json::json!("kaiser")),
         "premise: the override is in the project"
     );
-    // The fast re-plan alone: the full plan of the edit stays parked.
+}
+
+/// The same row after the fast re-plan (`apply_partial`) of an edit to another field, with the edit's full plan still
+/// parked: the partial's job (its Edge is Clamp) carries the same authored mark. Catches a fast re-plan that rebuilds
+/// the job without the replaced Kaiser's provenance.
+#[test]
+fn the_fast_re_plan_keeps_the_kaiser_overrides_reset_too() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = bright_glow(d.path());
+    let edge = |m: &sdc_gui::model::AppModel| {
+        m.item(LAMP)
+            .unwrap()
+            .job
+            .as_ref()
+            .unwrap()
+            .profile
+            .mips
+            .edge
+    };
+    assert_ne!(edge(&m), MipEdge::Clamp, "premise: Edge is not Clamp yet");
     m.hold_plan_results = true;
     m.select_item(LAMP);
     m.set_field(LAMP, "mips.edge", serde_json::json!("clamp"));
@@ -987,12 +1006,12 @@ fn a_kaiser_override_that_falls_back_to_tent_keeps_its_reset() {
         }
     }
     m.handle_held(partial.unwrap());
+    assert_eq!(edge(&m), MipEdge::Clamp, "the partial replaced the job");
     let (view, filter) = lamp_filter(&m);
     assert_eq!(filter, MipFilter::Tent);
     assert_eq!(view.provenance, "fallback");
     assert!(view.edited, "the fast re-plan: the override is authored");
 }
-
 /// Picking Tent on that row writes Tent into the texture's own entry, where the combo showing Tent used to ignore the
 /// click. Catches a pick filtered by "equals the effective filter".
 #[test]
