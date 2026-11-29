@@ -11,7 +11,7 @@ use crate::model::cs_pbr::{
     PGP_BOX_UNAVAILABLE,
 };
 use crate::model::cs_pbr::{
-    field_note, mato_synced, tick_value, EntryState, PGP_MAP, SHARED_FIELDS, SINGLE_PASS,
+    field_note, mato_synced, tick_value, PGP_MAP, SHARED_FIELDS, SINGLE_PASS,
 };
 use crate::model::cs_pbr_export::{refusals, MATO_SPECULAR};
 use crate::model::sets::{is_json_set, is_pbr_landscape, SetView};
@@ -100,7 +100,6 @@ fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, card: bool) {
                         ui,
                         m,
                         v,
-                        state,
                         kind,
                         b.unwrap_or(&CsBlock::default()),
                         card,
@@ -184,12 +183,13 @@ fn block(
     ui: &mut egui::Ui,
     m: &AppModel,
     v: &SetView,
-    state: EntryState,
     kind: Kind,
     b: &CsBlock,
     card: bool,
     acts: &mut Vec<Act>,
 ) {
+    // The frame's answer (`draw` asked first, so this is the kept one).
+    let state = m.entry_state(v);
     let removable = !(card && kind == Kind::Txst);
     ui.horizontal(|ui| {
         ui.strong(kind.label());
