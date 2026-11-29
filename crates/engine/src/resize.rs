@@ -664,6 +664,34 @@ mod tests {
         }
     }
 
+    /// Pin (passes at RED; the mutation `KAISER_SAMPLES` 32 -> 16 makes it fail): a Kaiser resize of a 48x24 noise
+    /// source to 32x16 (no enlarge step, so the source is the resampled image) has RGB equal to the self-contained
+    /// frozen Kaiser resample after the domain clamp, bit for bit. Catches a resize that changes any Kaiser bit.
+    #[test]
+    fn kaiser_resizes_keep_their_bits() {
+        use crate::filter::tests::{frozen_kaiser_resample, FrozenEdge};
+        let img = rnd_image(48, 24, 11);
+        let mut p = profile(Subtype::Diffuse);
+        p.alpha.policy = AlphaPolicy::Remove;
+        (p.mips.filter, p.mips.edge) = (MipFilter::Kaiser, MipEdge::Wrap);
+        assert_eq!(target_dims((48, 24), &p), (32, 16));
+        let mut w = work(img.clone(), Domain::LinearLight, false);
+        resize_work(&mut w, &p);
+        let want = frozen_kaiser_resample(
+            &img,
+            (32, 16),
+            p.mips.kaiser_width,
+            FrozenEdge::Wrap,
+            FrozenEdge::Wrap,
+        );
+        assert_eq!((w.img.width, w.img.height), (32, 16));
+        for (got, mut d) in w.img.px.iter().zip(want.px) {
+            mips::clamp_rgb(&mut d, Domain::LinearLight);
+            let same = (0..3).all(|c| got[c].to_bits() == d[c].to_bits());
+            assert!(same, "{got:?} vs {d:?}");
+        }
+    }
+
     fn kaiser_key(key: bool) -> Profile {
         let mut p = profile(Subtype::Diffuse);
         p.alpha.policy = AlphaPolicy::Remove;

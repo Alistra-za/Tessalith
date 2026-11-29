@@ -645,6 +645,145 @@ pub(crate) mod tests {
         out
     }
 
+    // The faster-Kaiser guard (Note LZ): a verbatim copy of today's Kaiser taps and resample, self-contained. It calls
+    // no production function or constant of this file (its own sinc, Bessel I0, kernel, texel mean, sample count and
+    // reach), so a production change cannot move both sides. Never edit these after the faster-Kaiser plan's Task 2.
+    const FROZEN_KAISER_SAMPLES: u32 = 32;
+
+    fn frozen_bessel_i0(z: f64) -> f64 {
+        let (mut term, mut sum) = (1.0f64, 1.0f64);
+        for k in 1..25 {
+            term *= z / 2.0 / k as f64;
+            sum += term * term;
+        }
+        sum
+    }
+
+    fn frozen_sinc(t: f64) -> f64 {
+        if t == 0.0 {
+            return 1.0;
+        }
+        let a = std::f64::consts::PI * t;
+        a.sin() / a
+    }
+
+    fn frozen_kaiser_kernel(x: f64, width: u8) -> f64 {
+        const ALPHA: f64 = 4.0;
+        const STRETCH: f64 = 1.0;
+        let t = x / f64::from(width);
+        if t.abs() < 1.0 {
+            frozen_sinc(x * STRETCH) * frozen_bessel_i0(ALPHA * (1.0 - t * t).sqrt())
+                / frozen_bessel_i0(ALPHA)
+        } else {
+            0.0
+        }
+    }
+
+    fn frozen_kaiser_texel_mean(j: f64, centre: f64, s: f64, width: u8) -> f64 {
+        let n = f64::from(FROZEN_KAISER_SAMPLES);
+        let sum: f64 = (0..FROZEN_KAISER_SAMPLES)
+            .map(|k| frozen_kaiser_kernel(((j + (f64::from(k) + 0.5) / n) - centre) / s, width))
+            .sum();
+        sum / n
+    }
+
+    /// Row `i`'s visit sequence `(j, raw weight)` in visit order, before the zero skip, fold, sort and merge.
+    pub(crate) fn frozen_kaiser_raw_row(n: u32, m: u32, width: u8, i: u32) -> Vec<(i64, f64)> {
+        let s = f64::from(n) / f64::from(m);
+        let reach = (f64::from(width) * s).ceil() + 1.0;
+        let centre = (f64::from(i) + 0.5) * s;
+        (((centre - reach).floor() as i64)..=((centre + reach).ceil() as i64))
+            .map(|j| (j, frozen_kaiser_texel_mean(j as f64, centre, s, width)))
+            .collect()
+    }
+
+    pub(crate) fn frozen_kaiser_axis_taps(
+        n: u32,
+        m: u32,
+        width: u8,
+        edge: FrozenEdge,
+    ) -> Vec<Vec<(u32, f64)>> {
+        if n == m {
+            return (0..n).map(|i| vec![(i, 1.0)]).collect();
+        }
+        let last = i64::from(n) - 1;
+        (0..m)
+            .map(|i| {
+                let mut row: Vec<(u32, f64)> = Vec::new();
+                for (j, w) in frozen_kaiser_raw_row(n, m, width, i) {
+                    if w == 0.0 {
+                        continue;
+                    }
+                    let k = match edge {
+                        FrozenEdge::Wrap => j.rem_euclid(i64::from(n)),
+                        FrozenEdge::Clamp => j.clamp(0, last),
+                    };
+                    row.push((k as u32, w));
+                }
+                row.sort_unstable_by_key(|t| t.0);
+                row.dedup_by(|cur, prev| {
+                    let same = cur.0 == prev.0;
+                    if same {
+                        prev.1 += cur.1;
+                    }
+                    same
+                });
+                let sum: f64 = row.iter().map(|t| t.1).sum();
+                if sum == 0.0 {
+                    let k = (u64::from(i) * u64::from(n) / u64::from(m)).min(last as u64);
+                    return vec![(k as u32, 1.0)];
+                }
+                for t in &mut row {
+                    t.1 /= sum;
+                }
+                row
+            })
+            .collect()
+    }
+
+    pub(crate) fn frozen_kaiser_resample(
+        src: &Rgba32F,
+        (w, h): (u32, u32),
+        width: u8,
+        ex: FrozenEdge,
+        ey: FrozenEdge,
+    ) -> Rgba32F {
+        let tx = frozen_kaiser_axis_taps(src.width, w, width, ex);
+        let ty = frozen_kaiser_axis_taps(src.height, h, width, ey);
+        let (sw, dw) = (src.width as usize, w as usize);
+        let mut mid = vec![[0f32; 3]; src.height as usize * dw];
+        mid.par_chunks_mut(dw)
+            .enumerate()
+            .for_each(|(y, row): (usize, &mut [[f32; 3]])| {
+                let line = &src.px[y * sw..(y + 1) * sw];
+                for (o, taps) in row.iter_mut().zip(&tx) {
+                    let mut acc = [0f64; 3];
+                    for &(k, wt) in taps {
+                        let px = line[k as usize];
+                        for (a, v) in acc.iter_mut().zip(&px[..3]) {
+                            *a += wt * f64::from(*v);
+                        }
+                    }
+                    *o = acc.map(|v| v.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32);
+                }
+            });
+        let mut out = Rgba32F::new(w, h, [0.0; 4]);
+        out.px.par_chunks_mut(dw).zip(ty.par_iter()).for_each(
+            |(row, taps): (&mut [[f32; 4]], &Vec<(u32, f64)>)| {
+                for (x, o) in row.iter_mut().enumerate() {
+                    let mut acc = [0f64; 3];
+                    for &(k, wt) in taps {
+                        for (a, v) in acc.iter_mut().zip(mid[k as usize * dw + x]) {
+                            *a += wt * f64::from(v);
+                        }
+                    }
+                    *o = [acc[0] as f32, acc[1] as f32, acc[2] as f32, 0.0];
+                }
+            },
+        );
+        out
+    }
+
     /// The seeded fixture of the frozen guards: a `w`x`h` image of LCG noise with RGB in [0, 0.25) left of the middle
     /// column and [0.75, 1) from it, alpha in [0, 1). Noise alone stays inside its footprints; the hard step makes
     /// Mitchell and Kaiser ring, so a footprint clamp that ran with the key off would change these bytes.
@@ -703,6 +842,58 @@ pub(crate) mod tests {
                 frozen_resample_rgb_weighted(&clear, (18, 11), fe),
             );
             assert!(lanes(&a, &b), "weighted fallback {edge:?}");
+        }
+    }
+
+    /// Pin (passes at RED; the mutation `KAISER_SAMPLES` 32 -> 16 in production makes it fail): Kaiser's resample and
+    /// tap tables equal the self-contained frozen copy bit for bit, at widths 3, 6 and 8, both edges on each axis.
+    /// Catches a later change to any Kaiser bit (fewer samples, another reach, another kernel or fold order).
+    #[test]
+    fn kaiser_matches_its_frozen_copy() {
+        for img in [guard_image(37, 23, 0x7a11), guard_image(64, 32, 0x2b)] {
+            for to in [(18, 11), (9, 5), (1, 1), (32, 16), (4, 2)] {
+                for width in [3u8, 6, 8] {
+                    for (ex, fx) in EDGE_PAIRS {
+                        for (ey, fy) in EDGE_PAIRS {
+                            let a = resample_rgb_xy(&img, to, MipFilter::Kaiser, width, ex, ey);
+                            let b = frozen_kaiser_resample(&img, to, width, fx, fy);
+                            assert!(
+                                bits_equal(&a, &b),
+                                "{}x{} to {to:?} width {width} {ex:?}/{ey:?}",
+                                img.width,
+                                img.height
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        for (n, m) in [
+            (64, 32),
+            (64, 16),
+            (1024, 512),
+            (1024, 1),
+            (1000, 125),
+            (1000, 62),
+            (5, 2),
+            (3, 1),
+            (37, 9),
+            (8192, 2),
+        ] {
+            for width in [3u8, 6, 8] {
+                for (edge, fe) in EDGE_PAIRS {
+                    let a = axis_taps_width(n, m, MipFilter::Kaiser, width, edge);
+                    let b = frozen_kaiser_axis_taps(n, m, width, fe);
+                    let same = a.len() == b.len()
+                        && a.iter().zip(&b).all(|(x, y)| {
+                            x.len() == y.len()
+                                && x.iter()
+                                    .zip(y)
+                                    .all(|(p, q)| p.0 == q.0 && p.1.to_bits() == q.1.to_bits())
+                        });
+                    assert!(same, "taps {n} -> {m} width {width} {edge:?}");
+                }
+            }
         }
     }
 

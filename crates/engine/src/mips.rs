@@ -1975,6 +1975,33 @@ mod tests {
         }
     }
 
+    /// Pin (passes at RED; the mutation `KAISER_SAMPLES` 32 -> 16 makes it fail): a Kaiser chain of a 64x32 noise
+    /// image at widths 3 and 6, edge Wrap, has every level's RGB equal to the self-contained frozen Kaiser resample of
+    /// mip 0 after the domain clamp, bit for bit. Catches a chain that changes any Kaiser bit or builds from the level above.
+    #[test]
+    fn kaiser_chains_keep_their_bits() {
+        use crate::filter::tests::{frozen_kaiser_resample, FrozenEdge};
+        let w = work(rnd_image(64, 32, 7), Domain::LinearLight, false);
+        let mut p = profile(Subtype::Diffuse);
+        p.alpha.policy = AlphaPolicy::Remove;
+        (p.mips.filter, p.mips.edge) = (MipFilter::Kaiser, MipEdge::Wrap);
+        for width in [3u8, 6] {
+            p.mips.kaiser_width = width;
+            let c = build_chain(&w, &p);
+            assert!(c.len() > 3);
+            for (k, level) in c.iter().enumerate().skip(1) {
+                let size = (level.width, level.height);
+                let want =
+                    frozen_kaiser_resample(&c[0], size, width, FrozenEdge::Wrap, FrozenEdge::Wrap);
+                for (got, mut d) in level.px.iter().zip(want.px) {
+                    clamp_rgb(&mut d, Domain::LinearLight);
+                    let same = (0..3).all(|ch| got[ch].to_bits() == d[ch].to_bits());
+                    assert!(same, "width {width} level {k}: {got:?} vs {d:?}");
+                }
+            }
+        }
+    }
+
     /// Note LX8: `mips.kaiser_width` reaches the chain. On a noisy opaque 32x32, every Kaiser level at width 6 is the
     /// width-6 resample of mip 0 after the domain clamp, bit for bit, and differs from width 3; a tent chain is the
     /// same at both widths. Catches a chain that drops the width (width-3 bytes) and one that hands it to tent.
