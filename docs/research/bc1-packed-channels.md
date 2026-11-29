@@ -136,21 +136,29 @@ Against `bcenc`, per file, better / tie / worse (mean change for R and B):
 
 Encode time is 1.0415x for 4x and 1.036x for 2x. I picked 4x on the owner's call, "stepping is much more visible on roughness and ao". The setting reaches output identity through the profile hash, so no `encode_version` arm moves.
 
-### Example on a generated map
+### Examples from the test set
 
-A synthetic 128 x 128 `_rmaos`-like image (no game texture), encoded with `bcenc` at level 18 and decoded with the NVIDIA model. Its channels are independent, drawn from seed `0x5EED2026`:
-- **R, roughness:** 140 plus smooth noise (16-pixel cells, plus or minus 15) and per-texel grain (plus or minus 8).
-- **G, metallic:** 255 wherever smooth noise (12-pixel cells) is above 0.5 or the pixel is inside a rectangle, a disc or a diagonal band; 0 elsewhere.
-- **B, AO:** 235 falling to 185 down the image, minus six cavities 100 to 130 deep that fade to zero at 14 to 28 pixels from their centres, plus grain (plus or minus 5).
-- **A:** 255.
+Each sheet is one 128 x 128 crop of an `_rmaos` from the test set, zoomed 4x with nearest neighbour. Columns, left to right: source, today's BC1 (`bcenc`), `b2:p1F8`, `b4:p1F8` and the dxt_cpt port. Rows, top to bottom: R, G, B. Each row is stretched by the source crop's range, the same in every column; the caption under the row gives the mapping. The `b2` and `b4` columns are the refit variants I measured, which differ from the shipped no-refit 4x encoder on about 0.2 % of blocks. The crops come from installed-mod textures in the owner's test set, so they cannot be regenerated from the repo (the owner allowed them as an exception to the no-real-textures rule).
 
-I tried a few parameter sets and kept the one where the effect is easiest to see.
+Where it helps most, three files of the confirm set:
 
-![The generated map in grey, three rows by three columns. In the R row, today's BC1 shows flat 4 x 4 squares that Channel weighted breaks up into texture; in the G row, Channel weighted has a few stray pixels along the edges; in the B row the two look alike.](../img/research/bc1-channel-weighted.png)
+![Crop of dwedoor01 in R, G and B. In the R row today's BC1 is flat 4 x 4 squares, and b2 and b4 keep the grain; in the G row b4 shows more blocks than today's BC1.](../img/research/bc1-channel-weighted/dwedoor01_rmaos_R_sheet.png)
 
-Columns, left to right: source, today's BC1, Channel weighted. Rows, top to bottom: R, G, B. Each row is stretched so the source's lowest value is black and its highest white, the same in all three columns; nearest-neighbour zoom, 4x.
+![Crop of dwemetaltiles02, same layout. The R row's flat squares in today's BC1 mostly disappear in b2 and b4; the G row is blockier in b2 and b4.](../img/research/bc1-channel-weighted/dwemetaltiles02_rmaos_R_sheet.png)
 
-Of the 4 x 4 blocks where R varies by 8 or more (all 1,024), today's BC1 decodes 212 flat and Channel weighted 185; for B (985 blocks) 370 and 318. The measured drop on real maps is in [the confirm results](#results-on-the-confirm-150).
+![Crop of dwarvenspherecenturion, same layout. In the B row (AO) today's BC1 is blocky in the smooth areas and b2 and b4 are smoother.](../img/research/bc1-channel-weighted/dwarvenspherecenturion_rmaos_B_sheet.png)
+
+Where today's BC1 flattens most (the five worst files in the table above), and the change helps little:
+
+![Crop of forswornarmorf, same layout. In the R row b2 and b4 are as flat and blocky as today's BC1, while the dxt_cpt port keeps more texture; the G row is constant at 0.](../img/research/bc1-channel-weighted/forswornarmorf_rmaos_R_sheet.png)
+
+![Crop of apocryphabanner01, same layout (R is the channel flattened most).](../img/research/bc1-channel-weighted/apocryphabanner01_rmaos_R_sheet.png)
+
+![Crop of castlewallstone03, same layout (B is the channel flattened most).](../img/research/bc1-channel-weighted/castlewallstone03_rmaos_B_sheet.png)
+
+![Crop of redoran01, same layout (B is the channel flattened most).](../img/research/bc1-channel-weighted/redoran01_rmaos_B_sheet.png)
+
+![Crop of dwestoneborders03, same layout (B is the channel flattened most).](../img/research/bc1-channel-weighted/dwestoneborders03_rmaos_B_sheet.png)
 
 ## Reproduce
 
@@ -161,6 +169,5 @@ The harness is a throwaway example, `crates/bcenc/examples/packed_channels.rs`, 
 3. `packed_channels.exe sample.txt results.csv` runs in about 55 seconds on 6 threads.
 4. `py -3.13 -X utf8 -I analyze.py results.csv > summary.md` prints the tables on this page.
 
-The channel weighted harness is `crates/bcenc/examples/channel_weighted.rs` on the spike branch. The picture comes from `crates/bcenc/examples/channel_weighted_figure.rs`: `cargo run --offline --release -p bcenc --example channel_weighted_figure -- out.png` writes it and prints the flat-block counts.
-
+The channel weighted harness is `crates/bcenc/examples/channel_weighted.rs` on the spike branch. 
 Next: to try the weights, turn on the "Channel weighted" BC1 setting and compare an `_rmaos` of yours. For the refit, nothing to do for `bcenc`. Revisit only if someone wants a smaller `_rmaos` than BC7 and can live with BC1's error, and then measure a per-channel-scored search, not dxt_cpt's refit.
