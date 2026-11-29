@@ -223,18 +223,6 @@ pub(crate) fn tap_table_bytes(n: u32, m: u32, f: MipFilter, kaiser_width: u8) ->
     u64::from(m) * (row + tap_row_capacity(n, m, f, kaiser_width) as u64 * entry)
 }
 
-/// Source rows per block of [`resample_core`]'s horizontal pass.
-pub(crate) const RESAMPLE_BLOCK_ROWS: usize = 8;
-
-/// The scratch [`resample_core`] holds per live worker, times `threads`: the horizontal pass's block copy
-/// ([`RESAMPLE_BLOCK_ROWS`] rows of `src_width` texels, at most four f32 lanes) or the vertical pass's accumulator row
-/// (`dst_width` texels, at most four f64 lanes), whichever is larger, as the two passes never overlap.
-pub(crate) fn resample_scratch_bytes(src_width: u32, dst_width: u32, threads: usize) -> u64 {
-    let block = RESAMPLE_BLOCK_ROWS as u64 * u64::from(src_width) * 16;
-    let row = u64::from(dst_width) * 8 * 4;
-    threads as u64 * block.max(row)
-}
-
 /// [`axis_taps_width`] at the default Kaiser width ([`DEFAULT_KAISER_WIDTH`]), like [`resample_rgb`].
 pub fn axis_taps(n: u32, m: u32, f: MipFilter, edge: MipEdge) -> Vec<Vec<(u32, f64)>> {
     axis_taps_width(n, m, f, DEFAULT_KAISER_WIDTH, edge)
@@ -403,10 +391,7 @@ pub fn resample_alpha(src: &Rgba32F, to: (u32, u32), ex: MipEdge, ey: MipEdge) -
 /// one, which multiplies each tap by the source alpha, keeps the weight sum in the fourth channel and divides by it.
 /// A weighted texel with no weight comes back with alpha -1.0 for [`resample_rgb_weighted_xy`] to fill in. The plain
 /// path has a 3-channel intermediate and does the same arithmetic as before. The edge pair only picks which taps are
-/// built, once per axis; the loops below never read it. The horizontal pass works on blocks of
-/// [`RESAMPLE_BLOCK_ROWS`] source rows and the vertical pass on whole output rows, each texel's taps summed in row
-/// order, so the bytes are those of a texel-at-a-time loop; each worker's scratch is [`resample_scratch_bytes`]. Cost:
-/// runs once per level of every non-box output and once per down resize.
+/// built, once per axis; the loops below never read it.
 fn resample_core<const N: usize>(
     src: &Rgba32F,
     (w, h): (u32, u32),
@@ -433,53 +418,34 @@ fn resample_core<const N: usize>(
     };
     #[cfg(test)]
     pass_marks::mark(Some(pass_marks::Part::TapsY));
-    const R: usize = RESAMPLE_BLOCK_ROWS;
     let (sw, dw) = (src.width as usize, w as usize);
     let mut mid = vec![[0f32; N]; src.height as usize * dw];
-    let blocks = mid.par_chunks_mut(R * dw).enumerate();
-    // Each worker's block copy, `[x][r]` texels of N lanes (the weighted pass reads alpha in lane 3), so a tap reads
-    // its R rows' texels side by side. One per rayon job group, never one per block (`api::job_bytes` charges it).
-    let block_copy = || vec![[0f32; N]; R * sw];
-    let horizontal = |copy: &mut Vec<[f32; N]>, (b, out): (usize, &mut [[f32; N]])| {
-        let rows = out.len() / dw;
-        for r in 0..rows {
-            let y = b * R + r;
-            for (x, px) in src.px[y * sw..(y + 1) * sw].iter().enumerate() {
-                copy[x * R + r] = std::array::from_fn(|c| px[c]);
-            }
-        }
-        for (x, taps) in tx.iter().enumerate() {
-            // Each texel's sum runs over its taps in row order, as before; only the R rows run side by side.
-            let mut acc = [[0f64; N]; R];
+    let rows = mid.par_chunks_mut(dw).enumerate();
+    let horizontal = |(y, row): (usize, &mut [[f32; N]])| {
+        let line = &src.px[y * sw..(y + 1) * sw];
+        for (o, taps) in row.iter_mut().zip(&tx) {
+            let mut acc = [0f64; N];
             for &(k, wt) in taps {
-                for (a, v) in acc.iter_mut().zip(&copy[k as usize * R..][..rows]) {
-                    let wt = if weighted {
-                        wt * f64::from(v[N - 1])
-                    } else {
-                        wt
-                    };
-                    for (s, c) in a.iter_mut().zip(&v[..3]) {
-                        *s += wt * f64::from(*c);
-                    }
-                    if let Some(sum) = a.get_mut(3) {
-                        *sum += wt;
-                    }
+                let px = line[k as usize];
+                let wt = if weighted { wt * f64::from(px[3]) } else { wt };
+                for (a, v) in acc.iter_mut().zip(&px[..3]) {
+                    *a += wt * f64::from(*v);
+                }
+                if let Some(sum) = acc.get_mut(3) {
+                    *sum += wt;
                 }
             }
-            for (r, a) in acc[..rows].iter().enumerate() {
-                // Saturate: a huge finite source must not become Inf, then NaN in the vertical pass.
-                out[r * dw + x] =
-                    a.map(|v| v.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32);
-            }
+            // Saturate: a huge finite source must not become Inf, then NaN in the vertical pass.
+            *o = acc.map(|v| v.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32);
         }
     };
     match profile::capture() {
-        None => blocks.for_each_init(block_copy, horizontal),
+        None => rows.for_each(horizontal),
         Some(cap) => {
             let _join = profile::span(Timing::RowJoin);
-            blocks.for_each_init(block_copy, |copy, block| {
+            rows.for_each(|row| {
                 let _row = cap.span(Timing::FilterRows);
-                horizontal(copy, block);
+                horizontal(row);
             });
         }
     }
@@ -487,18 +453,14 @@ fn resample_core<const N: usize>(
     pass_marks::mark(Some(pass_marks::Part::Horizontal));
     let mut out = Rgba32F::new(w, h, [0.0; 4]);
     let rows = out.px.par_chunks_mut(dw).zip(ty.par_iter());
-    // Each worker's accumulator row, one per rayon job group; a tap adds a whole `mid` row to it.
-    let acc_row = || vec![[0f64; N]; dw];
-    let vertical = |acc: &mut Vec<[f64; N]>, (row, taps): (&mut [[f32; 4]], &Vec<(u32, f64)>)| {
-        acc.fill([0.0; N]);
-        for &(k, wt) in taps {
-            for (a, m) in acc.iter_mut().zip(&mid[k as usize * dw..][..dw]) {
-                for (s, v) in a.iter_mut().zip(m) {
-                    *s += wt * f64::from(*v);
+    let vertical = |(row, taps): (&mut [[f32; 4]], &Vec<(u32, f64)>)| {
+        for (x, o) in row.iter_mut().enumerate() {
+            let mut acc = [0f64; N];
+            for &(k, wt) in taps {
+                for (a, v) in acc.iter_mut().zip(mid[k as usize * dw + x]) {
+                    *a += wt * f64::from(v);
                 }
             }
-        }
-        for (o, acc) in row.iter_mut().zip(acc.iter()) {
             let wsum = acc.get(3).copied().unwrap_or(1.0);
             *o = if !weighted {
                 [acc[0] as f32, acc[1] as f32, acc[2] as f32, 0.0]
@@ -511,12 +473,12 @@ fn resample_core<const N: usize>(
         }
     };
     match profile::capture() {
-        None => rows.for_each_init(acc_row, vertical),
+        None => rows.for_each(vertical),
         Some(cap) => {
             let _join = profile::span(Timing::RowJoin);
-            rows.for_each_init(acc_row, |acc, row| {
+            rows.for_each(|row| {
                 let _row = cap.span(Timing::FilterRows);
-                vertical(acc, row);
+                vertical(row);
             });
         }
     }
@@ -1194,157 +1156,6 @@ pub(crate) mod tests {
         let a = resample_rgb_xy(&img, (8, 8), k, 3, MipEdge::Wrap, MipEdge::Clamp);
         let b = frozen_kaiser_resample(&img, (8, 8), 3, FrozenEdge::Wrap, FrozenEdge::Clamp);
         assert!(bits_equal(&a, &b), "mixed edges");
-    }
-
-    /// Pin (passes at RED; the mutations that split the horizontal or the vertical per-texel sum into even- and
-    /// odd-tap accumulators added at the end make it fail on the cancellation fixtures): the texel-parallel loops of
-    /// `resample_core` (faster-Kaiser Task 5) equal the frozen copies bit for bit in all four lanes. Kaiser at widths 3
-    /// and 6, tent, Mitchell and the weighted tent (with its plain fallback and a uniform alpha 0.5), on sources whose
-    /// row count is not a multiple of the block, 1-texel axes, and a cancellation fixture per pass. Catches a reordered
-    /// per-texel sum (cancellation fixtures), a dropped tail block (37x23 has 23 rows), the saturating clamp moved
-    /// before the last tap (a constant `f32::MAX` row, whose tap sums run above `f32::MAX` before their negative-lobe
-    /// taps), and a weight sum that takes `w x alpha` (RGB doubled at alpha 0.5).
-    #[test]
-    fn the_texel_parallel_loops_keep_every_bit() {
-        fn check(bad: &mut Vec<String>, a: &Rgba32F, b: &Rgba32F, at: String) {
-            if !bits_equal(a, b) {
-                bad.push(at);
-            }
-        }
-        let mut bad = Vec::new();
-        let (k, m, wrap) = (MipFilter::Kaiser, MipFilter::Mitchell, MipEdge::Wrap);
-        // Cancellation: +H, 1.0 and -H at texels 24, 25 and 26 of 48, reduced to 16 (stretch 3), output 8 (centre
-        // 25.5). Sequentially 1.0 is absorbed into w24·H before -w26·H cancels it; an even/odd split keeps w25.
-        const H: f32 = (1u64 << 60) as f32;
-        let spike = |w: u32, h: u32| {
-            let mut img = Rgba32F::new(w, h, [0.0, 0.0, 0.0, 1.0]);
-            img.px[24] = [H, H, H, 1.0];
-            img.px[25] = [1.0, 1.0, 1.0, 1.0];
-            img.px[26] = [-H, -H, -H, 1.0];
-            img
-        };
-        let (row, col) = (spike(48, 1), spike(1, 48));
-        // Premise: row 8 has 19 (Kaiser) and 11 (Mitchell) taps, 24 and 26 at positions of one parity and 25 at the
-        // other, and the sequential f64 sum and the even/odd split sum differ once cast to f32.
-        let premise = |taps: &[(u32, f64)], count: usize, name: &str| {
-            assert_eq!(taps.len(), count, "{name}: tap count");
-            let pos = |j: u32| taps.iter().position(|t| t.0 == j).unwrap();
-            assert_eq!(pos(24) % 2, pos(26) % 2, "{name}: 24 and 26 share a parity");
-            assert_ne!(pos(25) % 2, pos(24) % 2, "{name}: 25 sits between them");
-            let v = |j: u32| f64::from(row.px[j as usize][0]);
-            let seq = taps.iter().fold(0.0f64, |a, &(j, w)| a + w * v(j));
-            let (mut even, mut odd) = (0.0f64, 0.0f64);
-            for (p, &(j, w)) in taps.iter().enumerate() {
-                if p % 2 == 0 {
-                    even += w * v(j);
-                } else {
-                    odd += w * v(j);
-                }
-            }
-            assert_ne!(
-                (seq as f32).to_bits(),
-                ((even + odd) as f32).to_bits(),
-                "{name}: the split must show in f32"
-            );
-        };
-        premise(
-            &frozen_kaiser_axis_taps(48, 16, 3, FrozenEdge::Wrap)[8],
-            19,
-            "Kaiser",
-        );
-        premise(
-            &frozen_axis_taps(48, 16, m, FrozenEdge::Wrap)[8],
-            11,
-            "Mitchell",
-        );
-        for (src, to, pass) in [(&row, (16, 1), "horizontal"), (&col, (1, 16), "vertical")] {
-            let fw = FrozenEdge::Wrap;
-            let a = resample_rgb_xy(src, to, k, 3, wrap, wrap);
-            let b = frozen_kaiser_resample(src, to, 3, fw, fw);
-            check(&mut bad, &a, &b, format!("cancellation {pass}: Kaiser"));
-            let (a, b) = (
-                resample_rgb(src, to, m, wrap),
-                frozen_resample_rgb(src, to, m, fw),
-            );
-            check(&mut bad, &a, &b, format!("cancellation {pass}: Mitchell"));
-        }
-        // A constant f32::MAX line, so a tap sum runs above f32::MAX before its last (negative-lobe) taps.
-        for (w, h, to) in [(16, 1, (8, 1)), (1, 16, (1, 8))] {
-            let huge = Rgba32F::new(w, h, [f32::MAX, f32::MAX, f32::MAX, 1.0]);
-            for (edge, fe) in EDGE_PAIRS {
-                let (a, b) = (
-                    resample_rgb(&huge, to, m, edge),
-                    frozen_resample_rgb(&huge, to, m, fe),
-                );
-                check(&mut bad, &a, &b, format!("MAX {w}x{h} Mitchell {edge:?}"));
-                let a = resample_rgb_xy(&huge, to, k, 3, edge, edge);
-                let b = frozen_kaiser_resample(&huge, to, 3, fe, fe);
-                check(&mut bad, &a, &b, format!("MAX {w}x{h} Kaiser {edge:?}"));
-            }
-        }
-        // Seeded noise with a hard step. Every target is no larger than its source on either axis.
-        let mut half = guard_image(37, 23, 0x7a11);
-        for p in &mut half.px {
-            p[3] = 0.5;
-        }
-        let cases = [
-            (guard_image(37, 23, 0x7a11), vec![(18, 11), (9, 5), (1, 1)]),
-            (guard_image(9, 64, 0x964), vec![(4, 32), (9, 16), (1, 1)]),
-            (guard_image(64, 1, 0x641), vec![(32, 1), (5, 1), (1, 1)]),
-            (guard_image(1, 64, 0x164), vec![(1, 32), (1, 5), (1, 1)]),
-            (guard_image(13, 7, 0x137), vec![(5, 3)]),
-            (half, vec![(18, 11), (9, 5), (1, 1)]),
-        ];
-        for (img, sizes) in &cases {
-            let (iw, ih) = (img.width, img.height);
-            for &to in sizes {
-                for (ex, fx) in EDGE_PAIRS {
-                    for (ey, fy) in EDGE_PAIRS {
-                        for width in [3u8, 6] {
-                            let a = resample_rgb_xy(img, to, k, width, ex, ey);
-                            let b = frozen_kaiser_resample(img, to, width, fx, fy);
-                            let at = format!("{iw}x{ih} -> {to:?} Kaiser {width} {ex:?}/{ey:?}");
-                            check(&mut bad, &a, &b, at);
-                        }
-                    }
-                    for f in [MipFilter::Tent, m] {
-                        let (a, b) = (
-                            resample_rgb(img, to, f, ex),
-                            frozen_resample_rgb(img, to, f, fx),
-                        );
-                        check(
-                            &mut bad,
-                            &a,
-                            &b,
-                            format!("{iw}x{ih} -> {to:?} {f:?} {ex:?}"),
-                        );
-                    }
-                    let (a, b) = (
-                        resample_rgb_weighted(img, to, ex),
-                        frozen_resample_rgb_weighted(img, to, fx),
-                    );
-                    check(
-                        &mut bad,
-                        &a,
-                        &b,
-                        format!("{iw}x{ih} -> {to:?} weighted {ex:?}"),
-                    );
-                }
-            }
-        }
-        // The transparent rows of `the_resample_matches_its_frozen_copy`: the weighted tent's plain fallback.
-        let mut clear = guard_image(37, 23, 0x7a11);
-        for p in &mut clear.px[..37 * 4] {
-            p[3] = 0.0;
-        }
-        for (edge, fe) in EDGE_PAIRS {
-            let (a, b) = (
-                resample_rgb_weighted(&clear, (18, 11), edge),
-                frozen_resample_rgb_weighted(&clear, (18, 11), fe),
-            );
-            check(&mut bad, &a, &b, format!("weighted fallback {edge:?}"));
-        }
-        assert!(bad.is_empty(), "differ in bits: {bad:#?}");
     }
 
     /// Every lane of `a` equals `b`'s bit for bit.
