@@ -178,7 +178,7 @@ fn object(entry: &EntryInput) -> Vec<(String, Node)> {
             }
         }
         let v = own.get(k.key).filter(|v| !v.is_null());
-        // Note LU6: the mesh's own value is asked for by leaving the key out.
+        // Note NA6: the mesh's own value is asked for by leaving the key out.
         if v.is_some_and(|v| super::settings::mesh_fallback(k.key, v)) {
             continue;
         }
@@ -196,7 +196,7 @@ fn object(entry: &EntryInput) -> Vec<(String, Node)> {
                 let fixed = FIXED_NUMBERS.iter().find(|(n, _)| *n == k.key);
                 v.map(|v| clamped(v, range))
                     .filter(|v| fixed.is_none_or(|(_, x)| v.as_f64() != Some(*x)))
-                    // Note LU5: an unset subsurface or coat number of a live feature writes its default.
+                    // Note NA5: an unset subsurface or coat number of a live feature writes its default.
                     .or_else(|| {
                         v.is_none()
                             .then(|| number_default(k.key))
@@ -233,12 +233,12 @@ fn object(entry: &EntryInput) -> Vec<(String, Node)> {
                     .filter(|s| !s.is_empty())
                     .map(|s| Node::Scalar(json!(s))),
             },
-            // Note LU5: an unset subsurface or coat colour of a live feature writes its default.
+            // Note NA5: an unset subsurface or coat colour of a live feature writes its default.
             KeyKind::Rgb => match v {
                 Some(v) => colour(v, false),
                 None => rgb_default(k.key).and_then(|c| colour(&json!(c), false)),
             },
-            // Note LU6: an unset emissive colour of a live emissive writes white.
+            // Note NA6: an unset emissive colour of a live emissive writes white.
             KeyKind::Rgba => match v {
                 Some(v) => colour(v, true),
                 None => rgb_default(k.key).and_then(|c| colour(&json!(c), true)),

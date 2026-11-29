@@ -216,7 +216,7 @@ fn pgp_rows(e: &SetEntry) -> Vec<JsonRow> {
         };
         let mapped = pgp_mapped(key);
         let value = match spec.kind {
-            // Note LU6: "use the mesh's value" copies as itself.
+            // Note NA6: "use the mesh's value" copies as itself.
             _ if crate::pgp::settings::mesh_fallback(key, v) => Some(v.clone()),
             KeyKind::OnlyTrue | KeyKind::Tri | KeyKind::Object => v.is_boolean().then(|| v.clone()),
             KeyKind::Number(range) => v.is_number().then(|| {

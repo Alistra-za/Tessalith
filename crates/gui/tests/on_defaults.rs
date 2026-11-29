@@ -1,4 +1,4 @@
-//! Note LU: a PBR feature switched on starts with values that make it show. Emissive and Subsurface fill their colour
+//! Note NA: a PBR feature switched on starts with values that make it show. Emissive and Subsurface fill their colour
 //! and strength when those are unset or zero (a value the user set stays); the JSON editor's + menu starts a number
 //! where it does something; the CS PBR texture-set ticks start subsurface and fuzz visible. Each test checks the
 //! stored settings and the JSON the export writes.
@@ -290,7 +290,7 @@ fn the_json_editor_pill_brings_the_same_values() {
     assert_eq!(e["emissive_scale"], json!(1.0));
 }
 
-/// Which stored values count as unset or dead (LU2); anything else stays.
+/// Which stored values count as unset or dead (NA2); anything else stays.
 #[test]
 fn only_an_unset_null_or_zero_companion_is_filled() {
     use sdc_gui::pgp::settings::{enable_fills, Settings};
@@ -348,7 +348,7 @@ fn add_key(h: &mut Harness<'static, AppModel>, label: &str) {
     h.run();
 }
 
-/// LU6 (owner): a `_g` member turns emissive on by itself (AJ7), and the entry writes the emissive defaults
+/// NA6 (owner): a `_g` member turns emissive on by itself (AJ7), and the entry writes the emissive defaults
 /// ([1, 1, 1, 1] and 1) with no click. "Use the mesh's" on each leaves that key out, so PGPatcher keeps the mesh's.
 #[test]
 fn an_emissive_turned_on_by_a_g_member_writes_the_defaults_unless_the_mesh_is_asked_for() {
@@ -432,7 +432,7 @@ fn an_emissive_turned_on_by_a_g_member_writes_the_defaults_unless_the_mesh_is_as
     assert_eq!(e.get("emissive_scale"), None);
 }
 
-/// LU6: only the emissive colour and scale read "mesh"; a text key holding that word is written as text.
+/// NA6: only the emissive colour and scale read "mesh"; a text key holding that word is written as text.
 #[test]
 fn only_the_emissive_keys_read_the_mesh_marker() {
     let d = tempfile::tempdir().unwrap();
@@ -444,8 +444,8 @@ fn only_the_emissive_keys_read_the_mesh_marker() {
     assert_eq!(written(&m)["emissive_scale"], json!(1.0));
 }
 
-/// LU6: a key that asks for the mesh's value reads "the mesh's own colour" (no swatch) and is left out of the entry;
-/// its reset brings the default back. LU4: an unset number with no default reads "not set" and steps from its start
+/// NA6: a key that asks for the mesh's value reads "the mesh's own colour" (no swatch) and is left out of the entry;
+/// its reset brings the default back. NA4: an unset number with no default reads "not set" and steps from its start
 /// value, not from 0.
 #[test]
 fn the_mesh_fallback_reads_as_the_meshs_own_and_reset_brings_the_default_back() {
@@ -509,7 +509,7 @@ fn the_mesh_fallback_reads_as_the_meshs_own_and_reset_brings_the_default_back() 
     assert!(x > 0.9 && x < 1.0, "started from 1: {x}");
 }
 
-/// LU5 (owner): PGPatcher would take an unset subsurface or coat value from a mesh field made for something else
+/// NA5 (owner): PGPatcher would take an unset subsurface or coat value from a mesh field made for something else
 /// (the specular colour, soft lighting, the multilayer parallax values), so while the feature is on an unset one is
 /// written as its PBR default and the card shows that default. A set value is written as set; a feature that is off
 /// writes none.
@@ -551,8 +551,8 @@ fn unset_subsurface_and_coat_values_are_written_as_their_pbr_defaults() {
     );
 }
 
-/// LU7 (owner): the texture-set file mirrors the PGPatcher entry: a mapped key the block leaves out is written as the
-/// entry writes it (the subsurface defaults of LU5, the glint values), a key the block holds stays the block's, and a
+/// NA7 (owner): the texture-set file mirrors the PGPatcher entry: a mapped key the block leaves out is written as the
+/// entry writes it (the subsurface defaults of NA5, the glint values), a key the block holds stays the block's, and a
 /// set whose entry is not written keeps its block as it is.
 #[test]
 fn the_texture_set_file_mirrors_the_pgpatcher_entry() {
@@ -607,7 +607,7 @@ fn the_texture_set_file_mirrors_the_pgpatcher_entry() {
     assert_eq!(f["glintParameters"], json!({"enabled": true}));
 }
 
-/// LU7 (review): glint turned on in the JSON settings with no glint key in the block turns the file's glint on too; a
+/// NA7 (review): glint turned on in the JSON settings with no glint key in the block turns the file's glint on too; a
 /// block value of the wrong type stays out and reported, never replaced by the entry's; the card's unset mapped rows
 /// name the entry's value while the entry is written, and CS's default alone once it is not.
 #[test]

@@ -5053,7 +5053,7 @@ impl AppModel {
         });
     }
 
-    /// Note LU2: the edits of a TruePBR control (the set editor's card, the JSON editor) as `set_json_values` makes
+    /// Note NA2: the edits of a TruePBR control (the set editor's card, the JSON editor) as `set_json_values` makes
     /// them, plus the companion values a switch turned on brings (`pgp::settings::enable_fills`): the same undo step.
     /// Only a companion that is unset or zero in the set is filled. Paste, undo and Problems fixes call
     /// `set_json_value(s)` and write only what they hold.

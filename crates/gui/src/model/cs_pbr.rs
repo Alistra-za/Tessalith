@@ -88,9 +88,9 @@ pub const MATO_FIELDS: [Field; 4] = [
     f("glintParameters", Glint, 0.0, 0.0, 0.0),
 ];
 
-/// Note LU3: the value a field's tick writes. CS's default, except four texture-set fields whose CS default (0) makes
+/// Note NA3: the value a field's tick writes. CS's default, except four texture-set fields whose CS default (0) makes
 /// the effect do nothing: subsurface colour and opacity start at 1 (as `subsurface_color` / `subsurface_opacity` do in
-/// the TruePBR card, Note LU1), fuzz colour and weight at the TruePBR fuzz start (AG133). The glint tick writes
+/// the TruePBR card, Note NA1), fuzz colour and weight at the TruePBR fuzz start (AG133). The glint tick writes
 /// `{"enabled": true}`, so CS's own glint defaults apply.
 pub fn tick_value(f: &Field) -> Json {
     use serde_json::json;

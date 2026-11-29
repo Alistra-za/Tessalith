@@ -82,7 +82,7 @@ fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, card: bool) {
                 acts.push(Act::Refresh);
             }
             if card {
-                // Note LU7: unset mapped texture-set fields take the PGPatcher entry's values while it is written.
+                // Note NA7: unset mapped texture-set fields take the PGPatcher entry's values while it is written.
                 shared(ui, v, m.pgp_written(v), &mut acts);
             }
             for kind in [Kind::Txst, Kind::Mato] {
@@ -213,7 +213,7 @@ fn block(
     if landscape {
         pgp_box(ui, m, v, b, acts);
     }
-    // Note LU7: one `pgp_written` per texture-set block per frame; `linked`: unset mapped fields take the entry's.
+    // Note NA7: one `pgp_written` per texture-set block per frame; `linked`: unset mapped fields take the entry's.
     let linked = kind == Kind::Txst && m.pgp_written(v);
     let pgp = landscape && linked;
     let mut hidden = 0;
@@ -247,7 +247,7 @@ fn block(
     }
 }
 
-/// Note LU7: the start of an unset mapped texture-set field's text while the PGPatcher entry is written.
+/// Note NA7: the start of an unset mapped texture-set field's text while the PGPatcher entry is written.
 pub const ENTRY_VALUE: &str = "PGPatcher entry's value, else ";
 
 fn default_text(kind: Kind, f: &Field) -> String {
@@ -274,7 +274,7 @@ fn drag(ui: &mut egui::Ui, x: &mut f64, f: &Field) -> egui::Response {
 }
 
 /// `linked`: a texture-set field whose block's PGPatcher entry is written, so an unset mapped field is exported as the
-/// entry writes it (Note LU7).
+/// entry writes it (Note NA7).
 fn field_row(
     ui: &mut egui::Ui,
     kind: Kind,

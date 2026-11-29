@@ -706,7 +706,7 @@ pub(crate) fn control(
     edits: &mut Vec<(String, Option<Value>)>,
 ) -> Option<egui::Response> {
     let key = edit_key(k.key).to_string();
-    // Note LU6: a key stored as the mesh's own value says so; the row's reset brings the default back.
+    // Note NA6: a key stored as the mesh's own value says so; the row's reset brings the default back.
     if value.as_ref().is_some_and(|v| mesh_fallback(k.key, v)) {
         let what = match k.kind {
             KeyKind::Rgb | KeyKind::Rgba => MESH_COLOUR,
@@ -776,7 +776,7 @@ pub(crate) fn control(
             });
             let unset_unknown = value.is_none() && default.is_none();
             let stored = value.as_ref().and_then(Value::as_f64);
-            // Note LU4: an unset box drags from where the key does something (LU1), not from 0.
+            // Note NA4: an unset box drags from where the key does something (NA1), not from 0.
             let mut x = stored
                 .or(default)
                 .or_else(|| start_number(k.key))
@@ -899,7 +899,7 @@ pub(crate) fn control(
     None
 }
 
-/// Note LU6: the "Use the mesh's" button of a `MESH_FALLBACK_KEYS` key: stores `MESH_VALUE`, so the writer leaves the
+/// Note NA6: the "Use the mesh's" button of a `MESH_FALLBACK_KEYS` key: stores `MESH_VALUE`, so the writer leaves the
 /// key out and PGPatcher keeps the mesh's own value.
 fn mesh_button(ui: &mut egui::Ui, k: &KeySpec, edits: &mut Vec<Edit>) {
     if !MESH_FALLBACK_KEYS.contains(&k.key) {
@@ -912,14 +912,14 @@ fn mesh_button(ui: &mut egui::Ui, k: &KeySpec, edits: &mut Vec<Edit>) {
     }
 }
 
-/// Note LU6: what a key stored as the mesh's own value reads, and its hover.
+/// Note NA6: what a key stored as the mesh's own value reads, and its hover.
 pub const MESH_COLOUR: &str = "the mesh's own colour";
 pub const MESH_NUMBER: &str = "the mesh's own value";
 pub const MESH_HOVER: &str = "The JSON leaves this key out, so PGPatcher keeps the value the mesh already has. \
      Many meshes store a black emissive colour because their vanilla shader could not use one. Reset writes the \
      default again.";
 
-/// Note LU4: the hover of every unset number with no default.
+/// Note NA4: the hover of every unset number with no default.
 pub const UNSET_HOVER: &str =
     "Not set: the JSON leaves this key out, so PGPatcher keeps the value the mesh already has.";
 

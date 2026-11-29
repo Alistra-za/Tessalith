@@ -143,7 +143,7 @@ pub fn prepare(m: &AppModel) -> Option<PendingCs> {
         ..Default::default()
     };
     let mut done = BTreeSet::new();
-    // Note LU7: each set's PGPatcher entry as the writer writes it, which a texture-set file mirrors. Only the entries
+    // Note NA7: each set's PGPatcher entry as the writer writes it, which a texture-set file mirrors. Only the entries
     // the file holds: a set whose entry is not written (the box off, statics Never, no scan) mirrors nothing.
     let written: Vec<(String, Json)> = written_json_entries(m)
         .iter()
@@ -210,9 +210,9 @@ pub fn prepare(m: &AppModel) -> Option<PendingCs> {
     Some(p)
 }
 
-/// Note LU7 (owner): "the texture set should always mirror values unless deliberately unlinked". A mapped key the
+/// Note NA7 (owner): "the texture set should always mirror values unless deliberately unlinked". A mapped key the
 /// block leaves out (design §5.1: the block is the source of the keys it maps) takes the value the set's PGPatcher
-/// entry writes for it, so the two files agree: the subsurface and coat defaults of a live feature (LU5) and the glint
+/// entry writes for it, so the two files agree: the subsurface and coat defaults of a live feature (NA5) and the glint
 /// values (AG123) where CS's own defaults differ, glint's `enabled` included. A key the block holds is written as the
 /// block holds it; one it holds with the wrong type (`rejected`, reported as left out) stays out, never replaced. A
 /// value CS would not read is not written. A set whose entry is not written (the PGPatcher box off, statics Never, no
@@ -344,7 +344,7 @@ impl super::json_finish::Guarded for PendingCs {
 mod tests {
     use super::*;
 
-    /// Note LU7: a key the block holds stays the block's even where the entry differs; a rejected key stays out; glint's
+    /// Note NA7: a key the block holds stays the block's even where the entry differs; a rejected key stays out; glint's
     /// `enabled` follows the entry's `glint` object; a value CS would not read is not written.
     #[test]
     fn mirror_fills_only_what_the_block_leaves_out() {
