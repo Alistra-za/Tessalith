@@ -34,6 +34,7 @@ pub mod nav;
 mod new_set_note;
 mod normal_follow;
 pub mod out_size;
+mod pack;
 pub mod pack_fills;
 pub mod panel_groups;
 pub mod pbr_export;
@@ -388,6 +389,7 @@ impl AppModel {
 }
 
 pub use auto_record::FUZZ_SWITCH_HOVER;
+pub use pack::{PackFailure, PackState};
 pub use texture_view::Filter;
 
 /// (sdc.toml rev, dirty, only automatic types unsaved), (sdc-project.toml rev, dirty, read-only).
@@ -438,6 +440,8 @@ pub enum Dialog {
     Rename(rename::RenameDialog),
     /// Make marker cube… (cubemap GUI, Task 6); the draft is AppModel::marker.
     MakeMarker,
+    /// Pack… (Note IK9); the draft and the job are AppModel::pack.
+    Pack,
     Error(String),
 }
 
@@ -1047,6 +1051,8 @@ pub struct AppModel {
     pub marker: marker::MarkerDraft,
     /// The last kept or failed marker write's note, shown inside the dialog (DT34); cleared when it opens.
     pub marker_note: Option<(messages::Severity, String)>,
+    /// The Pack dialog's draft, its job and the result (Note IK9).
+    pub pack: pack::PackModel,
     /// F3b D4: the rename dialog's last applied recipe, offered again on the next open (this session only).
     pub last_recipe: rename::Recipe,
     /// The Copy JSON settings clipboard (SM-R1): kept across opening another project, never saved.
@@ -1445,6 +1451,7 @@ impl AppModel {
             dialog: None,
             marker: Default::default(),
             marker_note: None,
+            pack: Default::default(),
             last_recipe: Default::default(),
             json_clip: None,
             expanded: None,
@@ -2350,6 +2357,7 @@ impl AppModel {
             changed = true;
             self.picked(d);
         }
+        self.pack_poll();
         let mut thumbs_landed = false;
         while let Ok(msg) = self.rx.try_recv() {
             changed = true;

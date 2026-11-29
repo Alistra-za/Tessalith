@@ -49,6 +49,7 @@ fn toolbar(ui: &mut egui::Ui, model: &mut AppModel, stats: &mut StatCache) {
     let (finished, total) = model.export.progress();
     let running = model.export.running.is_some();
     let (mut cancel, mut close, mut save, mut copy, mut open) = (false, false, false, false, false);
+    let mut pack = false;
     ui.horizontal_wrapped(|ui| {
         if running {
             super::name_input(
@@ -120,8 +121,23 @@ fn toolbar(ui: &mut egui::Ui, model: &mut AppModel, stats: &mut StatCache) {
                 false
             }
         };
+        // Note IK9: packs the export folder's textures into BSAs.
+        let blocked = model.pack_blocked(&state);
+        let r = ui.add_enabled(blocked.is_none(), egui::Button::new("Pack…"));
+        pack = match blocked {
+            None => r
+                .on_hover_text("Pack the textures in the export folder into BSAs")
+                .clicked(),
+            Some(why) => {
+                super::disabled_reason(r, why);
+                false
+            }
+        };
         close = ui.button("Close").clicked();
     });
+    if pack {
+        model.open_pack_dialog();
+    }
     if cancel {
         model.cancel_export();
     }

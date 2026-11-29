@@ -84,3 +84,16 @@ The **Files** tab opens when Export starts, with one row per file and its state.
 - **Export details** lists what the export did besides converting, including JSON files written or kept, borrowed-slot copies and files left in place. The Markdown report has the same lines under **Export details**. <!-- D:FN4,JY19 -->
 
 Read the result in **Files** or **Messages**. Written, up-to-date, failed, kept, protected and cancelled outputs account for the progress total. Skipped source files have a separate count. With Also folders, each phase reports its own results. <!-- D:JY8 --> An Info line counts the artist-check warnings.
+
+## Packing the export into BSAs
+
+**Pack…** in the Files tab packs your export folder's textures into Skyrim SE BSAs, as [`sdc pack`](CLI-Reference.md#sdc-pack) does. It is greyed while an export runs or while the export folder isn't on disk; hover it for the reason.
+
+1. Click **Pack…**. **Pack textures into BSAs** opens with your export folder, its folder name as **Name**, and a `<folder> packed` folder beside it as **Destination**.
+2. Change what you need. **Choose…** picks another folder or destination. **Max size** takes what [`--max-size`](CLI-Reference.md#sdc-pack) takes. **Leave `<Name>.bsa` free for meshes and scripts** and **Add a loader plugin (`<Name>.esp`)** match `--keep-main-bsa-free` and `--loader-plugin`.
+3. Click **Pack**. Enter doesn't start it, because Pack writes files. The dialog counts the files as they go in.
+4. Read the result: each archive with its size and file count, the plugins written, the files removed, warnings in amber, and every file left loose with its reason. **Open folder** opens the destination.
+
+- Files Pack can't store stay loose, and so does everything that isn't a `.dds` under `textures\` ([what stays loose, and how the archives are named](CLI-Reference.md#sdc-pack)).
+- Pack replaces or removes only files it wrote into that destination. Anything else at one of its names stops it before it publishes, and the dialog names that file in red ([the ownership rule](CLI-Reference.md#sdc-pack)).
+- **Cancel** while it runs stops it before the archives are put in place, so nothing is published. Once that step has started, it finishes. <!-- D:IK9 -->

@@ -26,6 +26,10 @@ pub enum PickerPurpose {
     TargetMod,
     /// A 3D panel's View menu: the HDRI file for its background (`Viewport3d::picker` takes the result itself).
     HdriFile,
+    /// The Pack dialog's folder to pack, for the dialog opened as this generation (Note IK9).
+    PackInput(u64),
+    /// The Pack dialog's destination, for the dialog opened as this generation.
+    PackDest(u64),
 }
 
 /// The file picker of the HDRI background: the title and the filter it opens with.
@@ -408,6 +412,9 @@ impl AppModel {
             PickerPurpose::SaveReport => self.save_report(path),
             PickerPurpose::MakeMarker => self.marker_picked(&path),
             PickerPurpose::TargetMod => self.target_picked(path),
+            PickerPurpose::PackInput(_) | PickerPurpose::PackDest(_) => {
+                self.pack_picked(d.purpose, path)
+            }
             // The meshes model and each 3D viewport handle their own.
             PickerPurpose::ChooseMo2 | PickerPurpose::ScanFolder | PickerPurpose::HdriFile => {}
         }

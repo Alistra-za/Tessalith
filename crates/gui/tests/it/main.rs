@@ -192,6 +192,8 @@ mod out_size;
 mod output_names;
 #[path = "../overlay.rs"]
 mod overlay;
+#[path = "../pack_dialog.rs"]
+mod pack_dialog;
 #[path = "../packing_fills.rs"]
 mod packing_fills;
 #[path = "../parallax.rs"]

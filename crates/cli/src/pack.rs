@@ -4,8 +4,8 @@ use crate::cancel::on_interrupt;
 use engine::api::{CancelToken, EngineError};
 use std::fmt::Write as _;
 use std::io::IsTerminal;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::atomic::AtomicU32;
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::Duration;
 use vfs::pack::{default_name, pack, PackError, PackOptions, DEFAULT_MAX_SIZE};
 
@@ -23,20 +23,18 @@ const CANCELLING_NOTE: &str =
 /// How often the file count is printed to a terminal.
 const PROGRESS_EVERY: Duration = Duration::from_secs(2);
 
-/// The latest count Pack reported, read by the timer thread. Done and total are one `u64` (done in the high half),
-/// so a reader never sees a new done beside an old total. Pack's file limit is far below 2^32.
+/// The latest count Pack reported, read by the timer thread. Done and total sit under one lock, so a reader never
+/// sees a new done beside an old total.
 #[derive(Default)]
-struct Counts(AtomicU64);
+struct Counts(Mutex<(usize, usize)>);
 
 impl Counts {
     fn set(&self, done: usize, total: usize) {
-        let pair = (u64::from(done as u32) << 32) | u64::from(total as u32);
-        self.0.store(pair, Ordering::Relaxed);
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = (done, total);
     }
 
-    fn get(&self) -> (u32, u32) {
-        let pair = self.0.load(Ordering::Relaxed);
-        ((pair >> 32) as u32, pair as u32)
+    fn get(&self) -> (usize, usize) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -200,6 +198,15 @@ mod tests {
         assert!(text.contains("X1 - Textures.bsa"), "{text}");
         assert!(text.contains("X - Textures.bsa"), "{text}");
         assert!(text.contains("Already written"), "{text}");
+    }
+
+    /// Counts above `u32::MAX` come back whole: a snapshot is never cut to 32 bits.
+    #[test]
+    fn counts_keep_values_past_u32() {
+        let counts = Counts::default();
+        counts.set(5_000_000_000, 6_000_000_001);
+        let (done, total) = counts.get();
+        assert_eq!(format!("{done}/{total}"), "5000000000/6000000001");
     }
 
     /// A tick prints the latest count with no file completing in between, and the loop ends when Pack returns.
