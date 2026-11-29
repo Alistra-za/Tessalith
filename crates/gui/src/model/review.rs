@@ -1910,11 +1910,19 @@ impl AppModel {
         // opened before this deferred handler ran), so a dropped press drops it too; a later Export carries one only
         // after a new Overwrite.
         let intent = self.review.as_mut().and_then(|r| r.intent.take());
+        // FS-C33: any Review press cancels a continuation still queued (an earlier press's) and a queued approval,
+        // before any early return, so a dropped press never leaves an older one to run.
+        let queued = self
+            .continue_after_plan
+            .take()
+            .is_some_and(|c| c.carries_intent());
+        let approval = self.queued_intent.take().is_some();
         // Rulings 3c-37, 3c-38: before anything is queued or started.
         if self.press_refused(press) {
-            self.intent_dropped(intent.is_some());
+            self.intent_dropped(intent.is_some() || queued || approval);
             return;
         }
+        self.intent_dropped(queued || approval);
         // Note GH8: Review's Export also works with no project (it writes the NIF edits alone).
         if self.review.is_none() {
             return;
@@ -1948,7 +1956,7 @@ impl AppModel {
     }
 
     /// `how` waits for the plan or scan read in flight. FS-C30: it replaces an earlier queued Review Export, whose
-    /// approval Review's preview may show, so the preview is made again.
+    /// approval Review's preview may show, so the preview is made again (a press has cancelled one already, FS-C33).
     fn queue_continue(&mut self, how: Continue) {
         let replaced = self.continue_after_plan.replace(how).is_some();
         self.intent_dropped(replaced);
