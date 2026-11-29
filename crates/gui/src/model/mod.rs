@@ -3793,8 +3793,8 @@ impl AppModel {
             .as_ref()
             .map(|d| history::records_at(&d.pgp_json_shas(), &root))
             .unwrap_or_default();
-        // Spec C1: the claim is the record for this exact path; the legacy single hash (`pgp_record`'s fallback) names
-        // no path, so it proves nothing here.
+        // Spec C1: the claim is the record for this exact path; the legacy single hash names no path, so it proves
+        // nothing here.
         let recorded = shas.get(&key).cloned();
         // Note LY: the export's approval for this exact path; transitional (P2, until Review's question goes in Task
         // 11b): Review's Overwrite answer for this path. A Keep answer never authorizes.
@@ -3894,17 +3894,14 @@ impl AppModel {
         self.save_hash_record(was_dirty);
     }
 
-    /// The hash recorded for Tessalith's last PGPatcher JSON at `path` (#43: per name; a project from before
-    /// per-name records has only the legacy one). Review's preview reads it; `finish_json`'s claim is the per-name
-    /// record alone (spec C1).
+    /// The hash recorded for Tessalith's last PGPatcher JSON at `path` (#43: per name), which Review's preview reads.
+    /// Like `finish_json`'s claim it is the per-name record alone (spec C1, FS-C27): the legacy single hash of a
+    /// project from before per-name records names no path, so it proves nothing.
     fn pgp_record(&self, root: &std::path::Path, path: &std::path::Path) -> Option<String> {
         let d = self.sets_doc.as_ref()?;
-        let shas = history::records_at(&d.pgp_json_shas(), root);
-        if shas.is_empty() {
-            d.last_json_sha256()
-        } else {
-            shas.get(&history::record_key(path)).cloned()
-        }
+        history::records_at(&d.pgp_json_shas(), root)
+            .get(&history::record_key(path))
+            .cloned()
     }
 
     /// Record the hash of the JSON just written and save `sdc-project.toml`, so the record matches the disk. While

@@ -218,13 +218,12 @@ pub fn case_twin(path: &std::path::Path) -> Option<std::path::PathBuf> {
         .map(|n| path.with_file_name(n))
 }
 
-/// The case twin Review's preview counts as renamed after a guarded JSON write (O6, `fix_case`): `path`'s twin when a
-/// record `last` exists, the twin hashes to it, and `fix_case` would rename it (`one_regular_file`). No record, or a
-/// twin that cannot be read, is not sdc's file (wave 2 #48).
-pub fn own_case_twin(path: &std::path::Path, last: Option<&str>) -> Option<std::path::PathBuf> {
-    let (old, last) = (case_twin(path)?, last?);
-    (sha256_of(&old).as_deref() == Some(last) && one_regular_file(&old, path).unwrap_or(false))
-        .then_some(old)
+/// The old spelling `fix_case` renames after a JSON write to `path` (O6, C14): `path`'s case twin when the two are one
+/// regular file (`one_regular_file`, FS-C29), recorded or not, since publication adopts a file that already holds the
+/// text. Review's preview counts the rename as a change.
+pub fn renamed_twin(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let old = case_twin(path)?;
+    one_regular_file(&old, path).unwrap_or(false).then_some(old)
 }
 
 /// FS-C29: whether the directory entry at `p` is a regular file, asked of the entry itself without following it. A

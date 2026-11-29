@@ -695,7 +695,13 @@ impl AppModel {
     /// the run's bytes. The finishers run in `finish_export`'s order (copies, the PGPatcher JSON, CS PBR, complex
     /// material, XPMF, CS skin), each exact one against Review's copy of the hash records.
     fn build_review_writes(&self, prep: &Prepared) -> ReviewWrites {
-        use super::json_finish::{plan_guarded, Guarded};
+        use super::history::renamed_twin;
+        use super::json_finish::{self, plan_guarded, Guarded};
+        // FS-C17: the JSON finishers run under the approvals the DDS preview shows (`export_request`).
+        let approvals = match self.approved_scope(self.review_intent()) {
+            engine::api::OverwriteScope::Approved(map) => map,
+            _ => json_finish::Approvals::new(),
+        };
         let written_items = || {
             self.primary_items()
                 .filter_map(|i| i.job.as_ref().map(|j| (i, j)))
@@ -796,23 +802,28 @@ impl AppModel {
                                     .is_some_and(|f| produced.may_read_output(f))))
                 })
             });
+            let approved = json_finish::approved_for(&approvals, &p.path);
             if run_dep {
                 run_records = true;
                 let last = self.pgp_record(&p.root, &p.path);
-                // A file edited outside Tessalith changes only with Review's Overwrite answer (otherwise only the same
-                // bytes are written over it).
-                let changes = match disk_state(&p.path, last.as_deref()) {
+                // A file edited outside Tessalith changes only under an approval of its bytes or Review's Overwrite
+                // answer (otherwise only the same bytes are written over it, which can still rename its old spelling).
+                let changes = match disk_state(&p.path, approved.or(last.as_deref())) {
                     DiskState::New | DiskState::Ours => true,
-                    DiskState::Edited => self.pgp_overwrite_answered(p),
+                    DiskState::Edited => {
+                        self.pgp_overwrite_answered(p) || renamed_twin(&p.path).is_some()
+                    }
                     DiskState::Unreadable => false,
                 };
                 if changes {
                     json.push((p.path.clone(), true));
                 }
             } else if let Some((text, _)) = pbr_export::json_text(p, &[], &mut vec![]) {
-                if self.pgp_writes(p, &text) {
+                if self.pgp_writes(p, &text, approved) {
                     self.writes_fs_query();
-                    if std::fs::read(&p.path).map_or(true, |b| b != text.as_bytes()) {
+                    // `finish` gives an old spelling that is the same file the new name (C14).
+                    let renamed = renamed_twin(&p.path).is_some();
+                    if renamed || std::fs::read(&p.path).map_or(true, |b| b != text.as_bytes()) {
                         json.push((p.path.clone(), false));
                     }
                     if let (Some(r), Some(d)) = (preview.as_mut(), doc) {
@@ -831,18 +842,21 @@ impl AppModel {
         // `finish_guarded` for each kind: written only with a project document, and recorded when the record moves.
         fn guarded<P: Guarded>(
             p: Option<&P>,
-            doc: Option<&crate::sets_doc::SetsDoc>,
-            preview: Option<&mut crate::sets_doc::RecordPreview>,
+            doc_preview: Option<(
+                &crate::sets_doc::SetsDoc,
+                &mut crate::sets_doc::RecordPreview,
+            )>,
+            approvals: &json_finish::Approvals,
             written: &dyn Fn(&Path) -> bool,
             json: &mut Vec<(PathBuf, bool)>,
             saves: &mut bool,
             run_records: &mut bool,
         ) {
-            let (Some(p), Some(d), Some(r)) = (p, doc, preview) else {
+            let (Some(p), Some((d, r))) = (p, doc_preview) else {
                 return;
             };
             let recorded = P::recorded(d);
-            let (out, run) = plan_guarded(p, &recorded, written, json);
+            let (out, run) = plan_guarded(p, &recorded, approvals, written, json);
             *run_records |= run;
             if out != recorded {
                 P::preview(r, &out);
@@ -851,8 +865,8 @@ impl AppModel {
         }
         guarded(
             prep.cs.as_ref(),
-            doc,
-            preview.as_mut(),
+            doc.zip(preview.as_mut()),
+            &approvals,
             &written,
             &mut json,
             &mut saves,
@@ -860,8 +874,8 @@ impl AppModel {
         );
         guarded(
             prep.cm.as_ref(),
-            doc,
-            preview.as_mut(),
+            doc.zip(preview.as_mut()),
+            &approvals,
             &written,
             &mut json,
             &mut saves,
@@ -869,8 +883,8 @@ impl AppModel {
         );
         guarded(
             prep.xpmf.as_ref(),
-            doc,
-            preview.as_mut(),
+            doc.zip(preview.as_mut()),
+            &approvals,
             &written,
             &mut json,
             &mut saves,
@@ -878,8 +892,8 @@ impl AppModel {
         );
         guarded(
             prep.skin.as_ref(),
-            doc,
-            preview.as_mut(),
+            doc.zip(preview.as_mut()),
+            &approvals,
             &written,
             &mut json,
             &mut saves,
@@ -1045,14 +1059,15 @@ impl AppModel {
     }
 
     /// `finish_json`'s decision for the PGPatcher JSON `text` (ruling 3c-46): `pbr_export::finish` writes a file that is
-    /// absent, holds these bytes or is Tessalith's (`may_replace`); a file edited outside Tessalith only with Review's
-    /// Overwrite answer for the bytes on disk now.
-    fn pgp_writes(&self, p: &pbr_export::PendingJson, text: &str) -> bool {
+    /// absent, holds these bytes or hashes to `approved` (the export's approval for this path, which alone decides) or
+    /// else to Tessalith's record (`may_replace`); a file edited outside Tessalith only with Review's Overwrite answer
+    /// for the bytes on disk now.
+    fn pgp_writes(&self, p: &pbr_export::PendingJson, text: &str, approved: Option<&str>) -> bool {
         let last = self.pgp_record(&p.root, &p.path);
         match engine::dds::may_replace(
             &p.path,
             text.as_bytes(),
-            super::history::recorded(last.as_deref()),
+            super::history::recorded(approved.or(last.as_deref())),
         ) {
             Ok(()) => true,
             Err(engine::dds::Kept::Foreign) => self.pgp_overwrite_answered(p),

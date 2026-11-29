@@ -4443,6 +4443,35 @@ fn a_separate_twin_of_the_pgpatcher_json_is_kept() {
     );
 }
 
+/// T11 review minor: a scoped export whose PGPatcher JSON text is decided before the run and unchanged still renames
+/// the file's old spelling (publication adopts it and `fix_case` gives it the new name), so Review lists the JSON.
+#[test]
+fn a_known_pgpatcher_text_lists_the_case_rename_of_its_file() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_exported_once(d.path());
+    let json = support::pgp_json_path(&m);
+    let upper = json.with_file_name(json.file_name().unwrap().to_ascii_uppercase());
+    std::fs::rename(&json, &upper).unwrap();
+    let odd = sdc_gui::model::sets::set_views(&m)
+        .into_iter()
+        .find(|v| v.id == "landscape/odd")
+        .expect("the odd set")
+        .key;
+    m.export_sets([odd].into(), "Export set".into());
+    assert!(m.review.is_some(), "the scoped export opens Review");
+    let s = export_and_compare(&mut m, d.path());
+    let after = support::tree_hashes(&[json.parent().unwrap()]);
+    assert!(
+        after.contains_key(&json) && !after.contains_key(&upper),
+        "guard: the file has the new spelling"
+    );
+    assert!(
+        s.w.outputs.iter().any(|o| o.path == json && !o.marked),
+        "{:?}",
+        s.w.outputs
+    );
+}
+
 #[test]
 fn the_listing_rules_reject_recovery_removal_by_a_record_only_save() {
     let d = tempfile::tempdir().unwrap();

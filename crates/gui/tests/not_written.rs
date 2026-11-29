@@ -727,7 +727,15 @@ fn a_legacy_single_hash_is_not_a_claim() {
     doc.set_last_json_sha256(&sha256_hex(FOREIGN_JSON.as_bytes()))
         .unwrap();
     assert!(doc.pgp_json_shas().is_empty(), "guard: no per-name record");
-    export_through_and_wait(&mut m);
+    // FS-C27: Review does not take the file for Tessalith's either, so its PGPatcher question asks (until Task 11b).
+    // Keep never authorizes a write: a legacy claim alone would replace the file.
+    idle(&mut m);
+    m.export_clicked();
+    assert!(m.review.is_some(), "guard: Review asks about the file");
+    m.answer_review_json(false);
+    m.export_from_review();
+    idle(&mut m);
+    assert!(m.export.summary.is_some(), "{:?}", m.review_gate());
     assert_eq!(listed(&m), [(p.clone(), NotWrittenReason::Unrecorded)]);
     assert_eq!(
         m.export.not_written[0].kind,
@@ -736,6 +744,54 @@ fn a_legacy_single_hash_is_not_a_claim() {
         }
     );
     assert_eq!(read(&p), FOREIGN_JSON.as_bytes(), "the file is kept");
+}
+
+/// FS-C27 (T11 review): Review's preview does not read the legacy single hash as ownership either. A foreign JSON
+/// whose bytes hash to it, with no per-name record, is shown as not Tessalith's and is not listed as written, as the
+/// export keeps it.
+#[test]
+fn review_does_not_read_the_legacy_single_hash_as_ownership() {
+    use sdc_gui::model::review::{DiskState, JsonKind};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    let p = pgp_json_path(&m);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, FOREIGN_JSON).unwrap();
+    let doc = m.sets_doc.as_mut().unwrap();
+    doc.set_last_json_sha256(&sha256_hex(FOREIGN_JSON.as_bytes()))
+        .unwrap();
+    assert!(doc.pgp_json_shas().is_empty(), "guard: no per-name record");
+    idle(&mut m);
+    m.open_review();
+    assert!(m.review.is_some(), "guard: Review is open");
+    idle(&mut m);
+    m.expire_review_json();
+    let line = m
+        .review_json()
+        .into_iter()
+        .find(|l| l.kind == JsonKind::PgPatcher)
+        .expect("the PGPatcher line");
+    assert_eq!(line.state, DiskState::Edited, "not Tessalith's file");
+    assert!(!previewed_written(&mut m, &p), "the export keeps the file");
+}
+
+/// FS-C17 (T11 review): Review's preview follows the overwrite: an edited CS PBR JSON chosen for Overwrite is listed
+/// as written.
+#[test]
+fn review_lists_an_approved_cs_pbr_json() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, f) = cs_pbr_json_changed_after_export(d.path());
+    assert_eq!(listed(&m), [(f.clone(), NotWrittenReason::Changed)]);
+    assert!(!previewed_written(&mut m, &f), "guard: no approval yet");
+    // NIF edits send the export to Review and leave the documents alone.
+    m.set_nif_review_rows(vec![nif_row(r"meshes\x.nif")]);
+    tick_all(&mut m);
+    m.overwrite_not_written().unwrap();
+    assert!(m.review.is_some() && m.export.running.is_none());
+    assert!(
+        previewed_written(&mut m, &f),
+        "the approved JSON is written"
+    );
 }
 
 /// Review C6, spec C14: a case-only rename whose text is unchanged keeps Tessalith's file: publication adopts it

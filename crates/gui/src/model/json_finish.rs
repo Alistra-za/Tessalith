@@ -88,28 +88,31 @@ pub(super) fn guarded_write(
 /// E7 (ruling 3c-50): what `guarded_write` does at `path`, asked of the disk now and written nowhere. `text`: the text it
 /// writes, known before the run; `out` then gets the hash it records. `None`: this run decides whether the file is
 /// written and with what, so nothing is recorded here. Returns whether the file is listed (`Some(marked)`) and whether
-/// the run decides a hash record. Ruling 3c-48: a case-only rename (`fix_case` gives sdc's own file the new spelling)
-/// changes the file's name on disk, so it is a change, and the old spelling counts under this entry; an old spelling
-/// that is a link or another file is never touched (FS-C29). Spec C14: the rename follows the write, so a file
-/// `may_replace` keeps keeps its old spelling too, and is not listed (this replaces 3c-51 (a)'s removal before the
-/// check).
+/// the run decides a hash record. `approved`: the export's approval for this exact path, which alone decides, as in
+/// `guarded_write` (FS-C17). Ruling 3c-48: a case-only rename (`fix_case` gives the published file the new spelling,
+/// `history::renamed_twin`) changes the file's name on disk, so it is a change, and the old spelling counts under this
+/// entry; an old spelling that is a link or another file is never touched (FS-C29). Spec C14: the rename follows the
+/// write, so a file `may_replace` keeps keeps its old spelling too, and is not listed (this replaces 3c-51 (a)'s
+/// removal before the check).
 pub(super) fn guarded_plan(
     path: &Path,
     text: Option<&str>,
     out: &mut BTreeMap<String, String>,
+    approved: Option<&str>,
 ) -> (Option<bool>, bool) {
-    use super::history::{own_case_twin, record_key, recorded};
+    use super::history::{record_key, recorded, renamed_twin};
     use sha2::{Digest, Sha256};
     let key = record_key(path);
     let last = out.get(&key).cloned();
-    // On a case-insensitive disk `path` reads the twin, which is ours, so `may_replace` answers for that file.
-    let renamed = own_case_twin(path, last.as_deref()).is_some();
+    let claim = approved.or(last.as_deref());
+    // On a case-insensitive disk `path` reads the twin, so `may_replace` answers for that file.
+    let renamed = renamed_twin(path).is_some();
     let Some(text) = text else {
-        let changes = renamed || super::review::may_change(path, last.as_deref());
+        let changes = renamed || super::review::may_change(path, claim);
         return (changes.then_some(true), true);
     };
     // Spec C14: a kept file is left as it is, old spelling included.
-    if engine::dds::may_replace(path, text.as_bytes(), recorded(last.as_deref())).is_err() {
+    if engine::dds::may_replace(path, text.as_bytes(), recorded(claim)).is_err() {
         return (None, false);
     }
     out.insert(key, hex::encode(Sha256::digest(text.as_bytes())));
@@ -117,11 +120,13 @@ pub(super) fn guarded_plan(
     (changes.then_some(false), false)
 }
 
-/// E7 (ruling 3c-50): `Guarded::write` asked instead of done: the record it returns for the files decided before the
-/// run, whether the run decides some record, and in `list` each file it may change, marked when the run decides it.
+/// E7 (ruling 3c-50): `Guarded::write` asked instead of done, under the approvals the export would run with: the
+/// record it returns for the files decided before the run, whether the run decides some record, and in `list` each
+/// file it may change, marked when the run decides it.
 pub(super) fn plan_guarded<P: Guarded>(
     p: &P,
     recorded: &BTreeMap<String, String>,
+    approvals: &Approvals,
     written: &dyn Fn(&Path) -> bool,
     list: &mut Vec<(PathBuf, bool)>,
 ) -> (BTreeMap<String, String>, bool) {
@@ -130,7 +135,8 @@ pub(super) fn plan_guarded<P: Guarded>(
     for (root, files) in p.planned(written) {
         out = super::history::records_at(&out, &root);
         for (path, text) in files {
-            let (listed, by_run) = guarded_plan(&path, text.as_deref(), &mut out);
+            let approved = approved_for(approvals, &path);
+            let (listed, by_run) = guarded_plan(&path, text.as_deref(), &mut out, approved);
             run |= by_run;
             if let Some(marked) = listed {
                 list.push((path, marked));
@@ -355,7 +361,10 @@ mod tests {
             .write_all(b"theirs")
             .unwrap();
         let before = out.clone();
-        assert_eq!(guarded_plan(&path, Some("new"), &mut out), (None, false));
+        assert_eq!(
+            guarded_plan(&path, Some("new"), &mut out, None),
+            (None, false)
+        );
         assert_eq!(out, before, "no record for a kept file");
     }
 
@@ -395,6 +404,38 @@ mod tests {
             notes.iter().any(|n| n.contains("old spelling was left")),
             "{notes:?}"
         );
+    }
+
+    /// T11 review minor: an unrecorded old spelling that holds the very text is adopted by `publish` and given the new
+    /// spelling by `fix_case`, so the preview lists that rename as a change.
+    #[test]
+    fn the_preview_lists_the_rename_of_an_adopted_unrecorded_old_spelling() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("IRON_M.json"), b"text").unwrap();
+        let path = d.path().join("iron_m.json");
+        if !path.exists() {
+            eprintln!("skipped: the temp folder is case-sensitive");
+            return;
+        }
+        let mut out = BTreeMap::new();
+        assert_eq!(
+            guarded_plan(&path, Some("text"), &mut out, None),
+            (Some(false), false)
+        );
+        // Control: the export adopts the file and renames it.
+        let (mut notes, mut refused, mut rec) = (vec![], vec![], BTreeMap::new());
+        let kind = JsonKind::ComplexMaterial;
+        let written = guarded_write(
+            &path,
+            "text",
+            kind,
+            None,
+            &mut rec,
+            &mut notes,
+            &mut refused,
+        );
+        assert!(written, "{notes:?}");
+        assert_eq!(names(d.path()), ["iron_m.json"], "{notes:?}");
     }
 
     /// Spec C14: nothing is renamed or removed before publication decides, so a refused publish keeps the old case
