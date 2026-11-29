@@ -299,7 +299,7 @@ fn only_an_unset_null_or_zero_companion_is_filled() {
         let mut own = Settings::new();
         own.insert("emissive_color".into(), colour);
         own.insert("emissive_scale".into(), scale);
-        enable_fills(&on, &own)
+        enable_fills(&on, &own, &[])
             .into_iter()
             .map(|(k, _)| k)
             .collect::<Vec<_>>()
@@ -325,18 +325,62 @@ fn only_an_unset_null_or_zero_companion_is_filled() {
         "an invalid value is the user's"
     );
     // No switch turned on, or the switch turned off: nothing.
-    assert!(enable_fills(&[("emissive".into(), Some(json!(false)))], &Settings::new()).is_empty());
-    assert!(enable_fills(&[("parallax".into(), Some(json!(true)))], &Settings::new()).is_empty());
+    assert!(enable_fills(
+        &[("emissive".into(), Some(json!(false)))],
+        &Settings::new(),
+        &[]
+    )
+    .is_empty());
+    assert!(enable_fills(
+        &[("parallax".into(), Some(json!(true)))],
+        &Settings::new(),
+        &[]
+    )
+    .is_empty());
     // A companion the same edits set is not filled over.
     let mine = [
         ("emissive".to_string(), Some(json!(true))),
         ("emissive_scale".to_string(), Some(json!(2.0))),
     ];
-    let got = enable_fills(&mine, &Settings::new());
+    let got = enable_fills(&mine, &Settings::new(), &[]);
     assert_eq!(
         got,
         vec![("emissive_color".to_string(), Some(json!([1.0, 1.0, 1.0])))]
     );
+}
+
+/// NA2: a colour with a channel that is not a number is not black: a click keeps it (it read as 0 and was replaced).
+#[test]
+fn a_colour_with_a_non_number_channel_is_not_black() {
+    use sdc_gui::pgp::settings::{enable_fills, Settings};
+    let on = [("emissive".to_string(), Some(json!(true)))];
+    let mut own = Settings::new();
+    own.insert("emissive_color".into(), json!(["red", 0, 0]));
+    own.insert("emissive_scale".into(), json!(2.0));
+    assert!(enable_fills(&on, &own, &[]).is_empty());
+    own.insert("emissive_color".into(), json!([0.0, 0.0, "x"]));
+    assert!(enable_fills(&on, &own, &[]).is_empty());
+}
+
+/// NA2: a texture-set value of the wrong type is not in the set's settings (the block reports it), yet it is the
+/// user's: choosing Subsurface fills the colour and leaves the opacity as it is.
+#[test]
+fn a_click_keeps_a_wrong_type_texture_set_value() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = model(d.path(), &[]);
+    m.set_shader(SET, Some(engine::shader::Shader::Pbr));
+    m.add_cs_block(SET, Kind::Txst);
+    m.set_cs_value(SET, Kind::Txst, "subsurfaceOpacity", Some(json!("half")));
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    m.set_json_from_control(
+        SET,
+        vec![("subsurface".to_string(), Some(Value::Bool(true)))],
+    );
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let b = m.cs_block(SET, Kind::Txst).unwrap();
+    assert_eq!(b.bad, vec!["subsurfaceOpacity".to_string()], "still wrong");
+    assert_eq!(b.values.get("subsurfaceOpacity"), None);
+    assert_eq!(stored(&m, "subsurface_color"), Some(json!([1.0, 1.0, 1.0])));
 }
 
 fn add_key(h: &mut Harness<'static, AppModel>, label: &str) {

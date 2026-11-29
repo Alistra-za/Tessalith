@@ -5061,7 +5061,15 @@ impl AppModel {
         // The card calls this every frame, mostly with no edit: look the set up only for a switch turned on.
         let switched_on = edits.iter().any(|(_, v)| *v == Some(Value::Bool(true)));
         if let Some(v) = switched_on.then(|| self.view_of(set)).flatten() {
-            let fills = crate::pgp::settings::enable_fills(&edits, &v.settings);
+            // A texture-set value of the wrong type is left out of the settings, but it stays the user's.
+            let unreadable: Vec<&str> = v.cs_txst.as_deref().map_or(vec![], |b| {
+                super::cs_pbr::PGP_MAP
+                    .iter()
+                    .filter(|(cs, _)| b.bad.iter().any(|k| k == cs))
+                    .map(|&(_, pgp)| pgp)
+                    .collect()
+            });
+            let fills = crate::pgp::settings::enable_fills(&edits, &v.settings, &unreadable);
             edits.extend(fills);
         }
         self.set_json_values(set, edits);

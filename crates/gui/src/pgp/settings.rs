@@ -120,16 +120,20 @@ fn dead(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => true,
         Some(Value::Number(n)) => n.as_f64() == Some(0.0),
-        Some(v @ Value::Array(_)) => rgb_of(v).is_some_and(|c| c == [0.0; 3]),
+        // Three real zero channels: a channel that is not a number makes the colour the user's, not black.
+        Some(Value::Array(a)) => a.len() >= 3 && a.iter().take(3).all(|c| c.as_f64() == Some(0.0)),
         Some(_) => false,
     }
 }
 
 /// Note NA1: the edits that go with `edits` when one turns a switch on: each companion key of that switch whose value
-/// in `own` (the set's settings) is dead and that `edits` does not set itself gets its start value.
+/// in `own` (the set's settings) is dead and that `edits` does not set itself gets its start value. `unreadable`
+/// names the keys whose stored value is the user's although `own` lacks it (a texture-set value of the wrong type):
+/// they are never filled.
 pub fn enable_fills(
     edits: &[(String, Option<Value>)],
     own: &Settings,
+    unreadable: &[&str],
 ) -> Vec<(String, Option<Value>)> {
     let mut out: Vec<(String, Option<Value>)> = vec![];
     for (switch, keys) in COMPANIONS {
@@ -141,7 +145,7 @@ pub fn enable_fills(
         }
         for key in keys {
             let taken = edits.iter().chain(&out).any(|(k, _)| k == key);
-            if taken || !dead(own.get(key)) {
+            if taken || unreadable.contains(&key) || !dead(own.get(key)) {
                 continue;
             }
             // By the key's schema kind, so a number with no start value is left alone, never given a colour.
