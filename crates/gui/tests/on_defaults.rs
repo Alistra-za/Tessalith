@@ -782,6 +782,50 @@ fn the_texture_set_mirror_turns_glint_on_and_keeps_a_wrong_type_value_out() {
         .is_some());
 }
 
+/// NA7: a glint box the block leaves unset starts from the value the file will carry: the entry's 10 while the file
+/// mirrors the entry, CS's 40 when it does not (statics Never) or when the entry writes no glint (multilayer wins).
+#[test]
+fn the_glint_density_box_starts_from_the_mirrored_value() {
+    use sdc_gui::model::cs_pbr::Statics;
+    let shown = |extra: Edits, statics: Statics| -> f64 {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = model(d.path(), extra);
+        m.set_shader(SET, Some(engine::shader::Shader::Pbr));
+        m.add_cs_block(SET, Kind::Txst);
+        m.set_cs_edids(SET, Kind::Txst, &["RockTXST".to_string()]);
+        m.set_cs_value(
+            SET,
+            Kind::Txst,
+            "glintParameters",
+            Some(json!({"enabled": true})),
+        );
+        m.set_cs_statics(SET, statics);
+        assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+        let mut h = harness(m, |ui, m| {
+            let v = sdc_gui::model::sets::set_views(m)
+                .into_iter()
+                .find(|v| v.id == SET)
+                .unwrap();
+            sdc_gui::ui::cs_pbr::section(ui, m, &v);
+        });
+        h.get_by_label(sdc_gui::ui::cs_pbr::SECTION).click();
+        h.run();
+        let n = h.get_by_role_and_label(Role::SpinButton, "Log microfacet density");
+        n.value().unwrap().parse().unwrap()
+    };
+    assert_eq!(shown(&[], Statics::Always), 10.0, "the entry's value");
+    assert_eq!(
+        shown(&[], Statics::Never),
+        40.0,
+        "CS's own: nothing is mirrored"
+    );
+    assert_eq!(
+        shown(&[("multilayer", json!(true))], Statics::Always),
+        40.0,
+        "the entry writes no glint beside multilayer"
+    );
+}
+
 /// The CS PBR card's texture-set ticks for subsurface and fuzz start visible; the subsurface values reach the
 /// PGPatcher entry through the block (design §5.1).
 #[test]

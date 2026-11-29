@@ -111,7 +111,7 @@ fn feature_of_object(key: &str) -> Option<Feature> {
 /// Whether feature `f` is written as on. Two exclusive features can both be on only through hand-edited settings
 /// (the UI greys the second); then exactly one is written, by precedence: hair, then multilayer, then glint, then
 /// fuzz; emissive and parallax yield to hair, subsurface to hair and multilayer.
-fn live(own: &Settings, f: Feature) -> bool {
+pub fn live(own: &Settings, f: Feature) -> bool {
     use Feature::*;
     let on = |g| feature_on(own, g);
     let hair = on(Hair);

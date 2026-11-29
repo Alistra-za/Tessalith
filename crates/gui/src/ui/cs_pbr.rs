@@ -83,7 +83,7 @@ fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, card: bool) {
             }
             if card {
                 // Note NA7: unset mapped texture-set fields take the PGPatcher entry's values while the file mirrors it.
-                shared(ui, v, m.mirrors_entry(v), &mut acts);
+                shared(ui, v, Link::of(v, m.mirrors_entry(v)), &mut acts);
             }
             for kind in [Kind::Txst, Kind::Mato] {
                 ui.separator();
@@ -126,7 +126,7 @@ fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, card: bool) {
 }
 
 /// Note BM16: the shared fields, shown with the texture set's value and written to every block that follows it.
-fn shared(ui: &mut egui::Ui, v: &SetView, linked: bool, acts: &mut Vec<Act>) {
+fn shared(ui: &mut egui::Ui, v: &SetView, link: Link, acts: &mut Vec<Act>) {
     ui.separator();
     ui.strong(SHARED);
     let default = CsBlock::default();
@@ -136,7 +136,7 @@ fn shared(ui: &mut egui::Ui, v: &SetView, linked: bool, acts: &mut Vec<Act>) {
         .iter()
         .filter(|f| SHARED_FIELDS.contains(&f.name))
     {
-        field_row(ui, Kind::Txst, f, b.values.get(f.name), linked, &mut own);
+        field_row(ui, Kind::Txst, f, b.values.get(f.name), link, &mut own);
     }
     acts.extend(own.into_iter().map(|a| match a {
         Act::Value(_, k, x) => Act::Shared(k, x),
@@ -163,7 +163,7 @@ fn mato_shared(ui: &mut egui::Ui, v: &SetView, b: &CsBlock, acts: &mut Vec<Act>)
                 }
             });
         } else {
-            field_row(ui, Kind::Mato, f, b.values.get(f.name), false, acts);
+            field_row(ui, Kind::Mato, f, b.values.get(f.name), Link::NONE, acts);
             if ui
                 .small_button(format!("Sync {}", field_label(f.name)))
                 .on_hover_text("Use the shared value again")
@@ -214,7 +214,11 @@ fn block(
         pgp_box(ui, m, v, b, acts);
     }
     // Note NA7: `linked`: unset mapped fields take the entry's values (the file mirrors it); `pgp`: the entry is written.
-    let linked = kind == Kind::Txst && m.mirrors_entry(v);
+    let link = if kind == Kind::Txst {
+        Link::of(v, m.mirrors_entry(v))
+    } else {
+        Link::NONE
+    };
     let pgp = landscape && kind == Kind::Txst && m.pgp_written(v);
     let mut hidden = 0;
     for f in fields(kind) {
@@ -227,7 +231,7 @@ fn block(
             hidden += 1;
             continue;
         }
-        field_row(ui, kind, f, b.values.get(f.name), linked, acts);
+        field_row(ui, kind, f, b.values.get(f.name), link, acts);
     }
     if card && kind == Kind::Mato {
         mato_shared(ui, v, b, acts);
@@ -261,6 +265,14 @@ fn default_text(kind: Kind, f: &Field) -> String {
     }
 }
 
+/// Note NA7: the number the PGPatcher entry writes for glint field `name` when nothing sets it (AG123).
+fn mirrored_glint(name: &str) -> Option<f64> {
+    let (_, pgp) = PGP_MAP
+        .iter()
+        .find(|(cs, _)| cs.strip_prefix("glintParameters.") == Some(name))?;
+    crate::pgp::settings::number_default(pgp)
+}
+
 /// A number box for `f`; the caller names it (E28).
 fn drag(ui: &mut egui::Ui, x: &mut f64, f: &Field) -> egui::Response {
     ui.add(
@@ -273,14 +285,38 @@ fn drag(ui: &mut egui::Ui, x: &mut f64, f: &Field) -> egui::Response {
     )
 }
 
-/// `linked`: a texture-set field whose block's PGPatcher entry is written, so an unset mapped field is exported as the
-/// entry writes it (Note NA7).
+/// What a texture-set field's block mirrors of the set's PGPatcher entry (Note NA7).
+#[derive(Clone, Copy)]
+struct Link {
+    /// The file mirrors the entry: an unset mapped field is exported as the entry writes it.
+    entry: bool,
+    /// An unset glint number starts from the entry's value: the entry carries a glint object, which it does only while
+    /// glint is live.
+    glint: bool,
+}
+
+impl Link {
+    const NONE: Link = Link {
+        entry: false,
+        glint: false,
+    };
+
+    fn of(v: &SetView, mirrors: bool) -> Link {
+        Link {
+            entry: mirrors,
+            glint: mirrors
+                && crate::pgp::writer::live(&v.settings, crate::pgp::settings::Feature::Glint),
+        }
+    }
+}
+
+/// A texture-set field row; `link` says what of the PGPatcher entry an unset field takes.
 fn field_row(
     ui: &mut egui::Ui,
     kind: Kind,
     f: &Field,
     cur: Option<&Json>,
-    linked: bool,
+    link: Link,
     acts: &mut Vec<Act>,
 ) {
     ui.horizontal_wrapped(|ui| {
@@ -299,7 +335,7 @@ fn field_row(
             let mapped = PGP_MAP
                 .iter()
                 .any(|(cs, _)| cs.split('.').next() == Some(f.name));
-            if linked && mapped {
+            if link.entry && mapped {
                 ui.weak(format!("{ENTRY_VALUE}{}", default_text(kind, f)));
             } else {
                 ui.weak(default_text(kind, f));
@@ -340,7 +376,12 @@ fn field_row(
                     ));
                 }
                 for g in &GLINT_FIELDS {
-                    let mut x = cur.get(g.name).and_then(Json::as_f64).unwrap_or(g.default);
+                    let start = link
+                        .glint
+                        .then(|| mirrored_glint(g.name))
+                        .flatten()
+                        .unwrap_or(g.default);
+                    let mut x = cur.get(g.name).and_then(Json::as_f64).unwrap_or(start);
                     let l = ui
                         .label(field_label(g.name))
                         .on_hover_text(format!("JSON key: {}.{}", f.name, g.name));
