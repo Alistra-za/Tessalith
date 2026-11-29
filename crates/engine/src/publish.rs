@@ -951,6 +951,27 @@ pub fn publish_stream(path: &Path, mut input: impl Read) -> io::Result<Option<St
     }
 }
 
+/// Replace `path` with `bytes` while its stamp is still `stamp`: the bytes are staged in its folder and flushed first,
+/// so only the stamp check and the move are left (spec §3.7 R1). `Ok(false)` when the stamp changed; nothing is
+/// written then, and the staged file is removed, as on any error. For Tessalith's own records (the manifest's
+/// compaction), whose ownership is the stamp read with them rather than one of `publish`'s claims.
+pub(crate) fn replace_if_unchanged(
+    path: &Path,
+    bytes: &[u8],
+    stamp: SourceStamp,
+) -> io::Result<bool> {
+    let (mut temp, target) = stage(path).map_err(|e| at_destination(path, e))?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    run_hook(Kind::BeforeSwap, path);
+    // shortcut: FS-T1 R1 - a non-Tessalith write after this check is replaced.
+    if stat(path).ok().and_then(|m| SourceStamp::of_metadata(&m)) != Some(stamp) {
+        return Ok(false);
+    }
+    temp.persist(&target).map_err(|e| e.error)?;
+    Ok(true)
+}
+
 /// One same-folder move that never replaces (FS-T1 rule 2: no link-then-unlink, no copy fallback). `Ok(false)` when
 /// `to` exists; any other failure is an error, and `from` is untouched. Not tempfile's `persist_noclobber`, which sets
 /// the source's attributes before the move and again after a refusal, altering a file that may not be ours.
@@ -1499,9 +1520,9 @@ fn add_hook(kind: Kind, path: &Path, f: impl Fn() + Send + Sync + 'static) -> Ho
     Hook(key)
 }
 
-/// Run `f` after staging and before the second observation (`publish`) or the no-clobber move (`publish_new`,
-/// `publish_stream`), keyed by the destination path as given. `rename_noclobber` runs it keyed by its `to`, directly
-/// before its one move call, after every check it makes.
+/// Run `f` after staging and before the second observation (`publish`), the no-clobber move (`publish_new`,
+/// `publish_stream`) or the stamp check (`replace_if_unchanged`), keyed by the destination path as given.
+/// `rename_noclobber` runs it keyed by its `to`, directly before its one move call, after every check it makes.
 #[cfg(feature = "test-hooks")]
 pub fn on_before_swap(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
     add_hook(Kind::BeforeSwap, path, f)

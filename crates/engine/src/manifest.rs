@@ -472,8 +472,8 @@ pub fn output_key(output_root: &Path, output: &Path) -> String {
     }
 }
 
-/// Audit EC-5 (Note BJ): `load` compacts a manifest bigger than this whose line count is over 3x its entry count
-/// (`Manifest::compact`).
+/// Audit EC-5 (Note BJ): `load` compacts a manifest bigger than this whose record lines number over 3x its entries;
+/// foreign lines do not count (FS-C20, `Manifest::compact`).
 pub const COMPACT_MIN_BYTES: u64 = 32 << 20;
 
 /// Serialises appends and compaction from every `Manifest` in the process, so two values on one root cannot
@@ -580,61 +580,62 @@ impl Manifest {
         }
     }
 
-    /// Audit EC-5 (Note BJ): reads the manifest and, when it has more than 3 lines per entry, rewrites it as the latest
-    /// records followed by every line it does not recognise, byte for byte in their order. A file with no record is
-    /// never rewritten. Runs under [`with_locks`] from the read through the rename, so no cooperating append lands
-    /// in between; a file whose stamp changed since the read is left as it is.
+    /// Audit EC-5 (Note BJ): reads the manifest and, when it has more than 3 record lines per entry (FS-C20: foreign
+    /// lines never count, so a file with no record, or with no record to drop, is never rewritten), rewrites it as
+    /// the latest records followed by every line it does not recognise, byte for byte in their order with the
+    /// delimiter each was read with. Runs under [`with_locks`] from the read through the rename, so no cooperating
+    /// append lands in between; the rewrite is staged first and skipped when the stamp changed since the read.
     fn compact(&self) -> io::Result<BTreeMap<String, ManifestEntry>> {
         let Some(f) = self.open()? else {
             return Ok(BTreeMap::new());
         };
         let stamp = SourceStamp::of_metadata(&f.metadata()?);
         let mut foreign = vec![];
-        let (map, lines) = records(f, Some(&mut foreign))?;
-        if map.is_empty() || lines <= 3 * map.len() {
+        let (map, record_lines) = records(f, Some(&mut foreign))?;
+        let Some(stamp) = stamp.filter(|_| record_lines > 3 * map.len()) else {
             return Ok(map);
-        }
+        };
         let mut bytes = vec![];
         for e in map.values() {
             serde_json::to_writer(&mut bytes, &e.raw).map_err(io::Error::other)?;
             bytes.push(b'\n');
         }
         bytes.extend_from_slice(&foreign);
-        // shortcut: FS-T1 R1 - a non-Tessalith write after this check is replaced.
-        if stamp.is_some() && SourceStamp::of(&self.path) == stamp {
-            // A failed rewrite leaves the old file whole; the next load tries again.
-            let _ = crate::dds::write_atomic(&self.path, &bytes);
-        }
+        // A failed rewrite leaves the old file whole; the next load tries again.
+        let _ = crate::publish::replace_if_unchanged(&self.path, &bytes, stamp);
         Ok(map)
     }
 }
 
-/// The latest entry per key in `f`, and its line count. With `foreign`, every line that is not a record is copied to
-/// it, followed by a newline.
+/// The latest entry per key in `f`, and how many of its lines are records. With `foreign`, every line that is not a
+/// record is copied to it with the delimiter read (none for an unterminated last line).
 fn records(
     f: std::fs::File,
     mut foreign: Option<&mut Vec<u8>>,
 ) -> io::Result<(BTreeMap<String, ManifestEntry>, usize)> {
     let mut map = BTreeMap::new();
-    let mut lines = 0usize;
-    for line in io::BufReader::new(f).split(b'\n') {
-        lines += 1;
-        let line = line?;
-        let entry = serde_json::from_slice::<serde_json::Value>(&line)
+    let mut record_lines = 0usize;
+    let mut r = io::BufReader::new(f);
+    let mut line = vec![];
+    loop {
+        line.clear();
+        if r.read_until(b'\n', &mut line)? == 0 {
+            break;
+        }
+        let body = line.strip_suffix(b"\n").unwrap_or(&line);
+        let entry = serde_json::from_slice::<serde_json::Value>(body)
             .ok()
             .and_then(ManifestEntry::from_value);
         match (entry, foreign.as_deref_mut()) {
             (Some(e), _) => {
+                record_lines += 1;
                 map.insert(e.output.clone(), e);
             }
-            (None, Some(keep)) => {
-                keep.extend_from_slice(&line);
-                keep.push(b'\n');
-            }
+            (None, Some(keep)) => keep.extend_from_slice(&line),
             (None, None) => {}
         }
     }
-    Ok((map, lines))
+    Ok((map, record_lines))
 }
 
 /// Runs `f` holding the process's [`APPEND_LOCK`], then `dir`'s cross-process `manifest.lock`: the one place either
@@ -859,16 +860,132 @@ mod tests {
         std::fs::write(m.path(), bytes).unwrap();
     }
 
-    /// A big file with no record is never compacted: compaction would leave nothing of it.
+    /// `write_manifest` with the file's mtime set to a fixed old time, which a rewrite would change; returns it.
+    fn write_aged(m: &Manifest, bytes: &[u8]) -> std::time::SystemTime {
+        write_manifest(m, bytes);
+        let t = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        let f = std::fs::File::options().write(true).open(m.path()).unwrap();
+        f.set_modified(t).unwrap();
+        t
+    }
+
+    fn mtime(m: &Manifest) -> std::time::SystemTime {
+        std::fs::metadata(m.path()).unwrap().modified().unwrap()
+    }
+
+    /// A big file with no record is never compacted: compaction would leave nothing of it, and rewriting the same
+    /// bytes is a needless write (the mtime shows it).
     #[test]
     fn a_big_file_of_foreign_lines_is_never_emptied() {
         let d = tempfile::tempdir().unwrap();
         let m = Manifest::at(d.path());
         let line = b"not a record\n";
-        write_manifest(&m, &line.repeat((33 << 20) / line.len()));
+        let t = write_aged(&m, &line.repeat((33 << 20) / line.len()));
         let before = std::fs::metadata(m.path()).unwrap().len();
         assert!(m.load().unwrap().is_empty());
         assert_eq!(std::fs::metadata(m.path()).unwrap().len(), before);
+        assert_eq!(mtime(&m), t, "rewritten");
+    }
+
+    /// FS-C20: only record lines compaction would drop count toward its trigger. A big file of mostly foreign lines
+    /// with a few unique records has none to drop, so loads read it and never rewrite it.
+    #[test]
+    fn a_big_file_of_mostly_foreign_lines_is_not_rewritten() {
+        let d = tempfile::tempdir().unwrap();
+        let m = Manifest::at(d.path());
+        let line = b"not a record\n";
+        let half = line.repeat((17 << 20) / line.len());
+        let mut bytes = half.clone();
+        for i in 0..3 {
+            bytes.extend(format!("{{\"schema\":1,\"output\":\"r{i}.dds\"}}\n").bytes());
+        }
+        bytes.extend_from_slice(&half);
+        let t = write_aged(&m, &bytes);
+        for _ in 0..2 {
+            assert_eq!(m.load().unwrap().len(), 3);
+        }
+        assert!(std::fs::read(m.path()).unwrap() == bytes, "rewritten");
+        assert_eq!(mtime(&m), t, "rewritten");
+    }
+
+    /// Compaction copies each foreign line with the delimiter it was read with: an unterminated final fragment (not
+    /// UTF-8 either) stays unterminated.
+    #[test]
+    fn compaction_keeps_an_unterminated_foreign_fragment_as_it_is() {
+        let d = tempfile::tempdir().unwrap();
+        let m = Manifest::at(d.path());
+        let tail = b"\xff\xfe torn";
+        let mut bytes = compactable(b"");
+        bytes.extend_from_slice(tail);
+        write_manifest(&m, &bytes);
+        assert_eq!(m.load().unwrap().len(), 4);
+        let after = std::fs::read(m.path()).unwrap();
+        assert!(after.len() < 1024, "{} bytes left", after.len());
+        let (head, end) = after.split_at(after.len() - tail.len());
+        assert_eq!(end, tail);
+        let lines: Vec<&[u8]> = head.split(|&b| b == b'\n').collect();
+        assert_eq!(lines.len(), 5, "{:?}", String::from_utf8_lossy(&after));
+        for (i, line) in lines[..4].iter().enumerate() {
+            let v: serde_json::Value = serde_json::from_slice(line).unwrap();
+            assert_eq!(v["output"], format!("r{i}.dds"));
+        }
+    }
+
+    /// FS-T1 R1: the stamp is compared after the compacted file is staged and flushed, right before the rename. An
+    /// append that lands after staging survives, the compaction is skipped, and its staged file is removed.
+    #[test]
+    fn an_append_after_staging_survives_compaction() {
+        let d = tempfile::tempdir().unwrap();
+        let m = Manifest::at(d.path());
+        let bytes = compactable(b"");
+        write_manifest(&m, &bytes);
+        let late = b"{\"other\":\"late\"}\n";
+        let path = m.path().to_path_buf();
+        let _hook = crate::publish::on_before_swap(m.path(), move || {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            f.write_all(late).unwrap();
+        });
+        assert_eq!(m.load().unwrap().len(), 4);
+        let mut want = bytes;
+        want.extend_from_slice(late);
+        assert!(
+            std::fs::read(m.path()).unwrap() == want,
+            "the late append was not kept as the only change"
+        );
+        let mut names: Vec<String> = std::fs::read_dir(m.path().parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        let lock = if cfg!(windows) {
+            vec!["manifest.lock"]
+        } else {
+            vec![]
+        };
+        assert_eq!(names, [vec!["manifest.jsonl"], lock].concat());
+    }
+
+    /// FS-C21: a lock file that cannot be opened at all (a folder at its path) is not contention. `load` skips the
+    /// compaction and reads normally; `append` returns the I/O error and writes nothing.
+    #[cfg(windows)]
+    #[test]
+    fn an_unopenable_lock_skips_compaction_and_fails_an_append() {
+        let d = tempfile::tempdir().unwrap();
+        let m = Manifest::at(d.path());
+        let bytes = compactable(b"");
+        let t = write_aged(&m, &bytes);
+        std::fs::create_dir(m.path().with_file_name("manifest.lock")).unwrap();
+        assert_eq!(m.load().unwrap().len(), 4);
+        let e = m.append(&record("b.dds")).unwrap_err();
+        assert!(
+            e.kind() != io::ErrorKind::ResourceBusy && e.raw_os_error().is_some(),
+            "not the lock file's own error: {e:?}"
+        );
+        assert!(std::fs::read(m.path()).unwrap() == bytes, "rewritten");
+        assert_eq!(mtime(&m), t, "rewritten");
     }
 
     /// Compaction writes the latest records, then every line it does not recognise, byte for byte and in order.

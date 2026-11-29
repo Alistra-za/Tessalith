@@ -3718,8 +3718,14 @@ fn assert_every_changed_file_is_listed(mut m: AppModel, dir: &std::path::Path) {
     let Seen {
         listed, changed, w, ..
     } = export_and_compare(&mut m, dir);
-    // A file under a listed Also folder is that folder's entry.
+    // A file under a listed Also folder is that folder's entry, and the manifest's lock file (credit (e) of
+    // `compare_listing`) is its listed manifest's.
     let folders = w.also_folders();
+    let manifest_of = |p: &std::path::Path| {
+        let manifest = p.with_file_name("manifest.jsonl");
+        (p.file_name() == Some("manifest.lock".as_ref()) && listed.contains(&manifest))
+            .then_some(manifest)
+    };
     let changed: std::collections::BTreeSet<std::path::PathBuf> = changed
         .into_iter()
         .map(|p| {
@@ -3727,6 +3733,7 @@ fn assert_every_changed_file_is_listed(mut m: AppModel, dir: &std::path::Path) {
                 .iter()
                 .find(|f| p.starts_with(f))
                 .cloned()
+                .or_else(|| manifest_of(&p))
                 .unwrap_or(p)
         })
         .collect();
