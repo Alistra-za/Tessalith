@@ -686,7 +686,7 @@ mod breakdown {
     }
 
     /// Measures one texture whose effective filter is not Kaiser (alpha weighting or a non-colour type falls back to
-    /// box): no resample runs, but the chain still pays the box step for every level, which Step 6's share counts.
+    /// box, an above-range HDR image to tent): no Kaiser resample runs, but the chain still pays the box step for every level, which Step 6's share counts.
     fn fallback(
         work: &Work,
         pk: &Profile,
@@ -694,7 +694,11 @@ mod breakdown {
     ) {
         let (c, marks) = pass_marks::record(|| build_chain_for_output(work, pk, None, pk.subtype));
         black_box(c);
-        assert!(marks.is_empty(), "a resample ran without Kaiser");
+        // A box chain resamples nothing; a tent chain (above-range HDR, Note LZ2) resamples but is no Kaiser part.
+        assert!(
+            marks.is_empty() || effective_filter(work, pk) == MipFilter::Tent,
+            "a resample ran without Kaiser"
+        );
         let weighted = weighted_rgb(work, pk);
         let first = first_source(work, pk);
         let n = level_count(work.img.width, work.img.height, &pk.mips.levels) as usize;
@@ -705,7 +709,7 @@ mod breakdown {
     }
 
     /// Everything one texture contributes to one pool: the parts of a Kaiser texture, the box step of a texture that
-    /// fell back to box, or nothing of either for a tent texture (an above-range HDR image), then the whole chains.
+    /// fell back to box or tent (an above-range HDR image), then the whole chains.
     /// `kaiser` is whether the effective filter is Kaiser.
     fn measure(
         work: &Work,
@@ -718,10 +722,10 @@ mod breakdown {
         if !only_kaiser {
             if kaiser {
                 parts(work, pk, row);
-            } else if effective_filter(work, pk) == MipFilter::Box {
+            } else {
+                // Box, or tent (an above-range HDR image): production runs the box step for every lower mip first.
                 fallback(work, pk, row);
             }
-            // A tent job (an above-range HDR image) has no Kaiser part and no box step: its whole chain only.
         }
         chains(work, configs, row);
     }
@@ -1036,9 +1040,10 @@ mod breakdown {
         }
 
         /// A BC6H glow whose image peaks at 4 and that the planner sent to tent (Note LZ2) is timed as tent: every
-        /// Kaiser-labelled chain carries tent, the effective filter is not Kaiser, and the job emits whole-chain rows
-        /// only (no resample part, no box step). Catches a harness that assigns Kaiser to every job: its chain would
-        /// be a Kaiser chain production never runs and the job would count among the Kaiser textures.
+        /// Kaiser-labelled chain carries tent, the effective filter is not Kaiser, and the job emits the box step
+        /// of each lower mip, then the whole chains (no Kaiser part). Catches a harness that assigns Kaiser to every
+        /// job (a Kaiser chain production never runs, counted as a Kaiser texture) and one that leaves out the box
+        /// steps production runs for tent.
         #[test]
         fn an_above_range_hdr_job_is_timed_as_tent_and_is_no_kaiser_texture() {
             let mut p = PresetRegistry::builtin()
@@ -1078,7 +1083,12 @@ mod breakdown {
                 got.push((level, part));
             };
             measure(&work, &pk, &configs, false, kaiser, &mut sink);
-            assert_eq!(got, CHAINS.map(|c| (None, c)));
+            // Production runs the box step for each lower mip of a tent job too: one row per level, then the chains.
+            let want: Vec<_> = (1..5)
+                .map(|l| (Some(l), "box_step"))
+                .chain(CHAINS.map(|c| (None, c)))
+                .collect();
+            assert_eq!(got, want);
         }
 
         /// A mixed selection (a normal map, a model-space normal map, a squared-roughness map) in full mode measures
