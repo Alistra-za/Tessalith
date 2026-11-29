@@ -429,6 +429,8 @@ pub(crate) mod pass_marks {
     struct Recording {
         last: Instant,
         parts: Vec<(Part, Duration)>,
+        /// Every mark in call order, entry marks as `None`.
+        events: Vec<Option<Part>>,
     }
 
     thread_local! {
@@ -447,15 +449,27 @@ pub(crate) mod pass_marks {
 
     /// Runs `f` with recording on for the current thread and returns each part's duration, in call order.
     pub(crate) fn record<T>(f: impl FnOnce() -> T) -> (T, Vec<(Part, Duration)>) {
+        let (out, mine) = run(f);
+        (out, mine.map(|m| m.parts).unwrap_or_default())
+    }
+
+    /// Runs `f` with recording on and returns every mark in call order: `None` for an entry, `Some(part)` for a part end.
+    pub(crate) fn record_events<T>(f: impl FnOnce() -> T) -> (T, Vec<Option<Part>>) {
+        let (out, mine) = run(f);
+        (out, mine.map(|m| m.events).unwrap_or_default())
+    }
+
+    fn run<T>(f: impl FnOnce() -> T) -> (T, Option<Recording>) {
         let fresh = Recording {
             last: Instant::now(),
             parts: Vec::new(),
+            events: Vec::new(),
         };
         let mut restore = Restore(Some(RECORDING.with(|r| r.replace(Some(fresh)))));
         let out = f();
         let prev = restore.0.take().expect("set above");
         let mine = RECORDING.with(|r| r.replace(prev));
-        (out, mine.map(|m| m.parts).unwrap_or_default())
+        (out, mine)
     }
 
     /// `None` marks the reference instant (the entry of a resample); `Some(part)` ends that part. A no-op unless
@@ -464,6 +478,7 @@ pub(crate) mod pass_marks {
         RECORDING.with(|r| {
             if let Some(rec) = r.borrow_mut().as_mut() {
                 let now = Instant::now();
+                rec.events.push(p);
                 if let Some(p) = p {
                     rec.parts.push((p, now - rec.last));
                 }
@@ -900,6 +915,7 @@ pub(crate) mod tests {
     /// Every lane of `a` equals `b`'s bit for bit.
     fn bits_equal(a: &Rgba32F, b: &Rgba32F) -> bool {
         (a.width, a.height) == (b.width, b.height)
+            && a.px.len() == b.px.len()
             && a.px
                 .iter()
                 .zip(&b.px)
@@ -910,11 +926,11 @@ pub(crate) mod tests {
     /// tap setup x, tap setup y, the horizontal and the vertical pass once each, in that order, on the calling thread
     /// and inside a 1-thread pool, and the image is the same with recording on or off (both runs use the instrumented
     /// code, so this does not pin the image against the pre-mark build; the frozen-copy tests do). Catches a mark
-    /// inside a row loop (a part more than once), a missing mark, a missing entry mark (the first tap setup would take
-    /// the time since `record` began), recording that leaks across calls, and recording that changes output.
+    /// inside a row loop (a part more than once), a missing mark, a missing entry mark (the event log lacks the
+    /// `None` before each quadruple), recording that leaks across calls, and recording that changes output.
     #[test]
     fn the_pass_marks_bracket_one_resample() {
-        use pass_marks::{record, Part};
+        use pass_marks::{record, record_events, Part};
         use std::time::Duration;
         const FOUR: [Part; 4] = [Part::TapsX, Part::TapsY, Part::Horizontal, Part::Vertical];
         let names = |parts: &[(Part, Duration)]| parts.iter().map(|p| p.0).collect::<Vec<_>>();
@@ -986,21 +1002,16 @@ pub(crate) mod tests {
         );
         let (_, parts) = record(|| resample_rgb_weighted_xy(&clear, (18, 11), ex, ey));
         assert_eq!(names(&parts), [FOUR, FOUR].concat(), "weighted fallback");
-        // Each resample marks its own entry, so tap setup x never includes work outside the call: a pause before each
-        // of two resamples (and the setup before the first) must not reach any TapsX.
+        // Each resample marks its own entry, so tap setup x never includes work outside the call: two resamples log
+        // an entry mark before each quadruple, in order (no timing involved).
         let (img, to) = (&cases[0].0, (18, 11));
-        let (_, parts) = record(|| {
-            std::thread::sleep(Duration::from_millis(200));
+        let (_, events) = record_events(|| {
             resample_rgb_xy(img, to, MipFilter::Kaiser, 3, ex, ey);
-            std::thread::sleep(Duration::from_millis(200));
             resample_rgb_xy(img, to, MipFilter::Kaiser, 3, ex, ey);
         });
-        assert_eq!(names(&parts), [FOUR, FOUR].concat());
-        for (part, d) in &parts {
-            if *part == Part::TapsX {
-                assert!(*d < Duration::from_millis(100), "TapsX took {d:?}");
-            }
-        }
+        let quad = || FOUR.map(Some);
+        let want: Vec<Option<Part>> = [[None].as_slice(), &quad(), &[None], &quad()].concat();
+        assert_eq!(events, want, "an entry mark opens each resample");
     }
 
     /// Pin (passes at RED): the one-edge forms are the `_xy` forms with that edge on both axes, bit for bit.

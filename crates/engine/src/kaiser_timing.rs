@@ -296,7 +296,7 @@ mod breakdown {
     use crate::filter::pass_marks::{self, Part};
     use crate::image::Rgba32F;
     use crate::mips::{
-        build_chain_for_output, clamp_rgb, downsample, effective_filter, finalize,
+        base_level, build_chain_for_output, clamp_rgb, downsample, effective_filter, finalize,
         footprint_bounds, level_count, resample_direct, resolve_edges, weighted_rgb,
     };
     use crate::ops::{Domain, Work};
@@ -381,28 +381,36 @@ mod breakdown {
         }
     }
 
-    /// Whether the chain's RGB is alpha-weighted, for a chain the harness can reproduce. The box chain's first step
-    /// reads mip 0 as authored, and the resample reads `out[0]`, which equals `work.img` here: a box or Kaiser chain
-    /// on linear-light colour, never a vector or roughness chain.
-    fn plain_colour_weighted(work: &Work, pk: &Profile) -> bool {
-        assert!(
-            !work.roughness_r_squared && !matches!(work.domain, Domain::Normal | Domain::Msn),
-            "a chain on {:?}",
-            work.domain
-        );
-        weighted_rgb(work, pk)
+    /// What `build_chain_for_output`'s first downsample reads: the squared roughness, a vector chain's written mip 0
+    /// (`out[0]`, [`base_level`]), else `work.img`. Built once per texture, outside the timed step.
+    // shortcut: a kept-length normal chain (`normal_base = keep`) runs `kept_normal_chain`, not this box step; its rows
+    // here approximate it with the plain box step, upgrade if a run selects `keep` normals.
+    fn first_source(work: &Work, pk: &Profile) -> Rgba32F {
+        if work.roughness_r_squared {
+            let mut squared = work.img.clone();
+            for px in &mut squared.px {
+                px[0] *= px[0];
+            }
+            squared
+        } else if matches!(work.domain, Domain::Normal | Domain::Msn) {
+            base_level(work, pk, pk.subtype)
+        } else {
+            work.img.clone()
+        }
     }
 
     /// The box step of `level` (`downsample` plus `finalize`, as `build_chain_for_output` calls them) from `prev`, or
-    /// from mip 0 at level 1; emits its median and returns the accumulation level and the finalized level.
+    /// from `first` (the first downsample's source) at level 1; emits its median and returns the accumulation level
+    /// and the finalized level.
     fn box_step(
         work: &Work,
         weighted: bool,
+        first: &Rgba32F,
         level: usize,
         prev: Option<&Rgba32F>,
         row: &mut impl FnMut(Option<usize>, &'static str, Duration),
     ) -> (Rgba32F, Rgba32F) {
-        let src = prev.unwrap_or(&work.img);
+        let src = prev.unwrap_or(first);
         let mut last = None;
         let d = median5(|| {
             let t = Instant::now();
@@ -426,11 +434,12 @@ mod breakdown {
         let (c, marks) = pass_marks::record(|| build_chain_for_output(work, pk, None, pk.subtype));
         black_box(c);
         assert!(marks.is_empty(), "a resample ran without Kaiser");
-        let weighted = plain_colour_weighted(work, pk);
+        let weighted = weighted_rgb(work, pk);
+        let first = first_source(work, pk);
         let n = level_count(work.img.width, work.img.height, &pk.mips.levels) as usize;
         let mut prev: Option<Rgba32F> = None;
         for level in 1..n {
-            prev = Some(box_step(work, weighted, level, prev.as_ref(), row).0);
+            prev = Some(box_step(work, weighted, &first, level, prev.as_ref(), row).0);
         }
     }
 
@@ -483,23 +492,25 @@ mod breakdown {
                 row(Some(level), part_name(part), v[2]);
             }
         }
-        let weighted = plain_colour_weighted(work, pk);
-        let edges = resolve_edges(&work.img, pk);
+        let weighted = weighted_rgb(work, pk);
+        let first = first_source(work, pk);
+        // Mip 0 as written (`out[0]`), which the resample and the footprint read.
+        let base = base_level(work, pk, pk.subtype);
+        let edges = resolve_edges(&base, pk);
         let mut prev: Option<Rgba32F> = None;
         for level in 1..n {
-            let (next, fin) = box_step(work, weighted, level, prev.as_ref(), row);
+            let (next, fin) = box_step(work, weighted, &first, level, prev.as_ref(), row);
             let size = (next.width, next.height);
             let d = median5(|| {
                 let t = Instant::now();
-                let b = footprint_bounds(&work.img, size);
+                let b = footprint_bounds(&base, size);
                 let d = t.elapsed();
                 black_box(b);
                 d
             });
             row(Some(level), "footprint_bounds", d);
             let width = pk.mips.kaiser_width;
-            let direct =
-                resample_direct(&work.img, size, MipFilter::Kaiser, width, weighted, edges);
+            let direct = resample_direct(&base, size, MipFilter::Kaiser, width, weighted, edges);
             let d = median5(|| {
                 let mut out = fin.clone();
                 let t = Instant::now();
@@ -774,6 +785,59 @@ mod breakdown {
             measure(&work, &pk, &[], false, false, &mut sink);
             let want: Vec<_> = (1..5).map(|l| (Some(l), "box_step")).collect();
             assert_eq!(got, want);
+        }
+
+        /// A mixed selection (a normal map, a model-space normal map, a squared-roughness map) in full mode measures
+        /// every texture's box step, from the source the production chain's first downsample reads, and its totals
+        /// count all of them. Catches a fallback that asserts the input is plain colour (a panic on the first non-colour
+        /// texture, which aborted the run before it wrote any total).
+        #[test]
+        fn a_mixed_selection_measures_non_colour_box_steps_and_writes_totals() {
+            let mut rows = Vec::new();
+            for (subtype, domain, squared) in [
+                (Subtype::Normal, Domain::Normal, false),
+                (Subtype::Msn, Domain::Msn, false),
+                (Subtype::Rmaos, Domain::LinearLight, true),
+            ] {
+                let pk = PresetRegistry::builtin()
+                    .unwrap()
+                    .profile("cs-quality", Target::Cs, subtype)
+                    .unwrap();
+                let mut img = Rgba32F::new(16, 16, [0.0; 4]);
+                for (i, p) in img.px.iter_mut().enumerate() {
+                    let t = i as f32 * 0.37;
+                    *p = [t.sin() * 0.6, t.cos() * 0.6, 0.5 + t.sin() * 0.1, 0.5];
+                }
+                let work = Work {
+                    img,
+                    alpha_present: true,
+                    domain,
+                    roughness_r_squared: squared,
+                    nonfinite_samples: 0,
+                    source_coverage: None,
+                };
+                assert_eq!(effective_filter(&work, &pk), MipFilter::Box, "premise");
+                let texture = format!("{subtype:?}.dds");
+                let mut got = Vec::new();
+                let mut sink = |level: Option<usize>, part: &'static str, d: Duration| {
+                    got.push((level, part, d))
+                };
+                measure(&work, &pk, &[], false, false, &mut sink);
+                let levels: Vec<_> = got.iter().map(|g| (g.0, g.1)).collect();
+                let want: Vec<_> = (1..5).map(|l| (Some(l), "box_step")).collect();
+                assert_eq!(levels, want, "{texture}");
+                rows.extend(got.into_iter().map(|(level, part, d)| Row {
+                    texture: texture.clone(),
+                    level,
+                    part,
+                    pool: "global",
+                    ns: d.as_nanos().max(1),
+                }));
+            }
+            let t = totals(&rows, &BTreeSet::new());
+            let all = t.iter().find(|r| r.1 == "all" && r.2 == "box_step");
+            let sum: u128 = rows.iter().map(|r| r.ns).sum();
+            assert_eq!(all.map(|r| r.3), Some(sum));
         }
     }
 }

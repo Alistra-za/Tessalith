@@ -684,7 +684,9 @@ mod tests {
             FrozenEdge::Wrap,
             FrozenEdge::Wrap,
         );
+        assert_eq!(p.mips.kaiser_width, 3, "the default width");
         assert_eq!((w.img.width, w.img.height), (32, 16));
+        assert_eq!(w.img.px.len(), want.px.len());
         for (got, mut d) in w.img.px.iter().zip(want.px) {
             mips::clamp_rgb(&mut d, Domain::LinearLight);
             let same = (0..3).all(|c| got[c].to_bits() == d[c].to_bits());

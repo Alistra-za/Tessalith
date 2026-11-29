@@ -180,7 +180,7 @@ fn vector_length(px: &[f32; 4]) -> f32 {
 /// Mip 0 as stored (spec §5.4, DECISIONS R1): a normal map's base vectors at unit length unless
 /// `mips.normal_base = keep` and the output supports that base. Other domains keep the authored values.
 /// Advanced Skin detail needs unit directions because CS reconstructs BC5 Z and normalizes BC7 RGB.
-fn base_level(work: &Work, p: &Profile, output: Subtype) -> Rgba32F {
+pub(crate) fn base_level(work: &Work, p: &Profile, output: Subtype) -> Rgba32F {
     let mut out = work.img.clone();
     if (p.mips.normal_base == NormalBase::Renormalize || output.always_unit_base(p.format))
         && matches!(work.domain, Domain::Normal | Domain::Msn)
@@ -1993,6 +1993,7 @@ mod tests {
                 let size = (level.width, level.height);
                 let want =
                     frozen_kaiser_resample(&c[0], size, width, FrozenEdge::Wrap, FrozenEdge::Wrap);
+                assert_eq!(level.px.len(), want.px.len(), "width {width} level {k}");
                 for (got, mut d) in level.px.iter().zip(want.px) {
                     clamp_rgb(&mut d, Domain::LinearLight);
                     let same = (0..3).all(|ch| got[ch].to_bits() == d[ch].to_bits());
