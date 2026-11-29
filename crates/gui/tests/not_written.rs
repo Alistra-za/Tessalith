@@ -310,13 +310,22 @@ fn another_export_click_drops_a_queued_overwrite() {
     m.replan();
     m.overwrite_not_written().unwrap();
     assert!(m.export_queued(), "guard: the overwrite waits for the plan");
-    // The header's Export while the overwrite waits: that click is the user's latest export, with no approval.
+    // The header's Export while the overwrite waits: that click is the user's latest export, with no approval. It
+    // cancels the queued overwrite and opens its own Review (review r1, Task 10: the queued click never runs).
     m.header_export_clicked();
     idle(&mut m);
     assert_eq!(
         finished_toasts(&m).len(),
+        toasts,
+        "the queued overwrite did not run when the plan landed"
+    );
+    assert!(m.review.is_some(), "guard: the header's Review is open");
+    m.export_from_review();
+    idle(&mut m);
+    assert_eq!(
+        finished_toasts(&m).len(),
         toasts + 1,
-        "guard: an export ran when the plan landed"
+        "guard: the header's export ran from its Review"
     );
     assert!(
         read(&a) == FOREIGN,
@@ -445,6 +454,180 @@ fn review_opened_by_an_overwrite_previews_the_approvals() {
         w.protected
     );
     assert!(!written.contains(&&shown(&b)));
+}
+
+/// `changed_after_export` with `names` and `a` changed, a NIF edit that sends the export to Review and leaves the
+/// documents alone, every row ticked, and Overwrite pressed: Review is open with the approval of `a`.
+fn overwrite_in_review(dir: &Path, names: &[&str]) -> AppModel {
+    let mut m = changed_after_export(dir, names, &["a"]);
+    m.set_nif_review_rows(vec![nif_row(r"meshes\x.nif")]);
+    assert!(!m.not_written_stale(), "guard: the documents are unchanged");
+    tick_all(&mut m);
+    m.overwrite_not_written().unwrap();
+    assert!(m.review.is_some() && m.export.running.is_none());
+    m
+}
+
+/// Review's preview after the model settled: whether `p` is listed as written.
+fn previewed_written(m: &mut AppModel, p: &Path) -> bool {
+    idle(m);
+    m.expire_review_json();
+    let shown: PathBuf = p.components().collect();
+    m.review_writes().outputs.iter().any(|o| o.path == shown)
+}
+
+/// Ends the NIF tail Review's Export queued, so the export's not-written list is made.
+fn end_nif_tail(m: &mut AppModel) {
+    assert!(m.take_nif_export_due(), "guard: Review's Export ran");
+    m.nif_export_result(NifExportResult::default());
+}
+
+/// Review r1 (Task 10): Review's Export carries the approval; a dialog that drops that click drops it, so the next
+/// Review Export, with no new Overwrite, writes nothing over the foreign file.
+#[test]
+fn a_dropped_review_export_leaves_no_approval() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = overwrite_in_review(d.path(), &["a"]);
+    let a = output(&m, "a");
+    assert!(
+        previewed_written(&mut m, &a),
+        "guard: Review previews the approval"
+    );
+    m.replan();
+    m.export_from_review();
+    assert!(
+        m.export_queued(),
+        "guard: Review's Export waits for the plan"
+    );
+    m.dialog = Some(Dialog::Error("a question".into()));
+    idle(&mut m);
+    assert!(m.export.running.is_none() && !m.export_queued());
+    assert!(
+        m.status_line.starts_with("Export not started"),
+        "guard: the click was dropped: {}",
+        m.status_line
+    );
+    m.dialog = None;
+    assert!(m.review.is_some(), "guard: Review stays open");
+    assert!(
+        !previewed_written(&mut m, &a),
+        "the preview no longer shows the dropped approval"
+    );
+    m.export_from_review();
+    assert!(m.export.running.is_some(), "guard: the second Export runs");
+    idle(&mut m);
+    assert!(read(&a) == FOREIGN, "the dropped click's approval is gone");
+    end_nif_tail(&mut m);
+    assert_eq!(listed(&m), [(a, NotWrittenReason::Changed)]);
+}
+
+/// Review r1 (Task 10): Review's Export queued behind a plan carries the approval; another Export click drops it.
+#[test]
+fn another_export_click_drops_a_pressed_review_overwrite() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = overwrite_in_review(d.path(), &["a"]);
+    let a = output(&m, "a");
+    m.replan();
+    m.export_from_review();
+    assert!(
+        m.export_queued(),
+        "guard: Review's Export waits for the plan"
+    );
+    m.header_export_clicked();
+    m.export.summary = None;
+    idle(&mut m);
+    assert!(
+        m.export.summary.is_some(),
+        "guard: Review's Export ran when the plan landed"
+    );
+    assert!(
+        read(&a) == FOREIGN,
+        "the header's Export dropped the approval"
+    );
+}
+
+/// Review r1 (Task 10): an overwrite queued behind a plan is cancelled by a newer Export set click, so it never runs
+/// under the newer scope before the user confirms that click's Review.
+#[test]
+fn a_newer_export_set_click_cancels_a_queued_overwrite() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = changed_after_export(d.path(), &["a", "b"], &["a"]);
+    let (a, b) = (output(&m, "a"), output(&m, "b"));
+    // `b` is Tessalith's and its source changed: any run that includes it writes it again.
+    colour(&d.path().join("textures/g/b.png"), 200);
+    let b_before = read(&b);
+    tick_all(&mut m);
+    m.replan();
+    m.overwrite_not_written().unwrap();
+    assert!(m.export_queued(), "guard: the overwrite waits for the plan");
+    m.export_sets([key_of(&m, "g/b")].into(), "Export set g/b".into());
+    assert!(
+        m.review.is_some(),
+        "guard: the scoped click opens its Review"
+    );
+    idle(&mut m);
+    assert!(
+        m.export.running.is_none() && m.review.is_some(),
+        "nothing runs before the newer Review is confirmed"
+    );
+    assert!(
+        read(&b) == b_before,
+        "the set is not written before its Review"
+    );
+    m.export_from_review();
+    idle(&mut m);
+    assert!(
+        read(&b) != b_before,
+        "control: Review's Export writes the set"
+    );
+    assert!(read(&a) == FOREIGN, "the set outside the scope is kept");
+}
+
+/// Review r1 (Task 10): another Export click removes the approval an open Review holds, and Review's preview stops
+/// showing it as written.
+#[test]
+fn a_dropped_approval_leaves_reviews_preview() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = overwrite_in_review(d.path(), &["a"]);
+    let a = output(&m, "a");
+    assert!(
+        previewed_written(&mut m, &a),
+        "guard: Review previews the approval"
+    );
+    // The header's Export pressed while a dialog is open: dropped, but it still drops the approval.
+    m.dialog = Some(Dialog::Error("a question".into()));
+    m.header_export_clicked();
+    m.dialog = None;
+    assert!(m.review.is_some(), "guard: Review stays open");
+    assert!(
+        !previewed_written(&mut m, &a),
+        "the preview no longer shows the dropped approval"
+    );
+}
+
+/// Review r1 minor (Task 10): Review's Export with an unchanged project writes the approved file; after a document
+/// edit it carries no approval and the file is kept.
+#[test]
+fn a_review_retry_writes_unless_the_project_changed() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = overwrite_in_review(d.path(), &["a"]);
+    let a = output(&m, "a");
+    m.export_from_review();
+    idle(&mut m);
+    assert!(is_dds(&a), "the approved file is written");
+
+    let d = tempfile::tempdir().unwrap();
+    let mut m = overwrite_in_review(d.path(), &["a"]);
+    let a = output(&m, "a");
+    m.set_field("g/a.png", "header", serde_json::json!("dx10"));
+    idle(&mut m);
+    assert!(m.review.is_some(), "guard: Review stays open");
+    m.export_from_review();
+    assert!(m.export.running.is_some(), "guard: the export runs");
+    idle(&mut m);
+    assert!(read(&a) == FOREIGN, "the edit made the approval void");
+    end_nif_tail(&mut m);
+    assert_eq!(listed(&m), [(a, NotWrittenReason::Changed)]);
 }
 
 /// Bytes another program wrote over a JSON Tessalith wrote.

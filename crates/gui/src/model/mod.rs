@@ -464,10 +464,21 @@ pub struct NifExportResult {
 enum Continue {
     /// R3: Review's Export: the guards and the Review gate again, then the export (undecided textures skipped).
     /// Ruling 3c-35: `scope_rev` is the scope the user confirmed it for; a different one when it runs drops it.
+    /// Note LY: `intent` is the overwrite Review held at the press, moved into this click, so dropping the click
+    /// drops its approvals.
     Review {
         scope_rev: u64,
         nif_paths: Vec<PathBuf>,
+        intent: Option<ExportIntent>,
     },
+}
+
+impl Continue {
+    fn carries_intent(&self) -> bool {
+        match self {
+            Continue::Review { intent, .. } => intent.is_some(),
+        }
+    }
 }
 
 /// What was asked while an export ran: it happens when the export has ended.
@@ -2046,10 +2057,14 @@ impl AppModel {
         let queued = clicked || continued.is_some() || self.armed.is_some();
         if queued && self.dialog_drops_click() {
             self.disarm_write();
+            self.intent_dropped(continued.is_some_and(|c| c.carries_intent()));
+        } else if clicked {
+            // A Review Export that waited beside the click is dropped with its approvals.
+            self.intent_dropped(continued.is_some_and(|c| c.carries_intent()));
+            // Note HF10: through `export_go`; the scope stays (an overwrite's is its own).
+            self.export_go_with(intent);
         } else {
             match continued {
-                // Note HF10: through `export_go`; the scope stays (an overwrite's is its own).
-                _ if clicked => self.export_go_with(intent),
                 // A plan may still be in flight, or sources changed: the same front half as Review's Export.
                 Some(how) if read => self.continue_review(how),
                 Some(how) => self.run_continue(how),
@@ -2868,11 +2883,42 @@ impl AppModel {
         }
     }
 
-    /// Note LY: an overwrite queued or held in Review is dropped by another Export click.
+    /// Note LY: another Export click supersedes the export still waiting for a plan: the queued click is cancelled
+    /// with its overwrite, so it never runs under the newer click's scope, and the overwrite held by Review or by its
+    /// pressed Export is dropped.
     fn drop_intents(&mut self) {
+        self.export_after_plan = false;
         self.queued_intent = None;
-        if let Some(r) = self.review.as_mut() {
-            r.intent = None;
+        let held = self
+            .review
+            .as_mut()
+            .is_some_and(|r| r.intent.take().is_some());
+        let pressed = match self.continue_after_plan.as_mut() {
+            Some(Continue::Review { intent, .. }) => intent.take().is_some(),
+            None => false,
+        };
+        self.intent_dropped(held || pressed);
+    }
+
+    /// Note LY: the overwrite Review's preview shows: the one Review holds, or the one its pressed Export carries
+    /// while it waits for a plan.
+    fn review_intent(&self) -> Option<&ExportIntent> {
+        let pressed = match &self.continue_after_plan {
+            Some(Continue::Review { intent, .. }) => intent.as_ref(),
+            None => None,
+        };
+        self.review
+            .as_ref()
+            .and_then(|r| r.intent.as_ref())
+            .or(pressed)
+    }
+
+    /// Note LY: an overwrite was dropped (`dropped`) while Review may be open: its preview is made again without the
+    /// approvals.
+    fn intent_dropped(&mut self, dropped: bool) {
+        if dropped && self.review.is_some() {
+            self.invalidate_currency();
+            self.request_currency();
         }
     }
 
@@ -3474,7 +3520,10 @@ impl AppModel {
             Continue::Review {
                 scope_rev,
                 nif_paths,
+                intent,
             } => {
+                // Note LY: every return below that starts no run drops the click's overwrite with it.
+                let carried = intent.is_some();
                 // K4: Review closed (another folder, Reload) drops its queued export.
                 if self.review.is_none() {
                     return;
@@ -3482,6 +3531,7 @@ impl AppModel {
                 // Ruling 3c-35: confirmed for one scope; the header's Review (or Export set) changed it meanwhile.
                 if scope_rev != self.scope_rev {
                     self.scope_moved_dropped();
+                    self.intent_dropped(carried);
                     return;
                 }
                 // Note GH8: no project means no texture run (`start_export_pass` needs one): the NIF export is due now,
@@ -3497,6 +3547,7 @@ impl AppModel {
                             self.status_line = format!("Export not started: {why}");
                             self.messages
                                 .log(messages::Severity::Info, self.status_line.clone());
+                            self.intent_dropped(carried);
                         }
                     }
                     return;
@@ -3506,6 +3557,7 @@ impl AppModel {
                     self.continue_after_plan = Some(Continue::Review {
                         scope_rev,
                         nif_paths,
+                        intent,
                     });
                     return;
                 }
@@ -3513,6 +3565,7 @@ impl AppModel {
                 // checks on), and an edit after the click can add a pitfall, so the guards and the gate run again
                 // on the settled plan (audit 08f-2, Review Focus 1).
                 if self.export_stopped() {
+                    self.intent_dropped(carried);
                     return;
                 }
                 // P9: `sdc.toml`'s writability again, once per Export click.
@@ -3522,16 +3575,19 @@ impl AppModel {
                 }
                 match self.review_gate() {
                     Ok(_) => {
-                        // Note LY: the overwrite Review was opened with goes to this run, and only to it.
-                        let intent = self.review.as_mut().and_then(|r| r.intent.take());
+                        // Note LY: the overwrite this click carries goes to this run, and only to it.
                         self.start_export_pass_with(intent);
                         // Note FC5: Review's Export also writes the NIF edits, once the run has ended.
                         self.nif_export_queued = self.export.running.is_some().then_some(nif_paths);
+                        if self.export.running.is_none() {
+                            self.intent_dropped(carried);
+                        }
                     }
                     Err(why) => {
                         self.status_line = format!("Export not started: {why}");
                         self.messages
                             .log(messages::Severity::Info, self.status_line.clone());
+                        self.intent_dropped(carried);
                     }
                 }
             }
@@ -3607,11 +3663,11 @@ impl AppModel {
         self.replan();
     }
 
-    /// The export's request. Note LY, FS-C19: its overwrite scope is the approvals of the intent open Review holds, so
-    /// Review's preview shows what they do; the run sets its own (`start_export_pass_with`).
+    /// The export's request. Note LY, FS-C19: its overwrite scope is the approvals of Review's intent
+    /// (`review_intent`), so Review's preview shows what they do; the run sets its own (`start_export_pass_with`).
     fn export_request(&self) -> Option<BatchRequest> {
         let mut req = self.request()?;
-        req.overwrite = self.approved_scope(self.review.as_ref().and_then(|r| r.intent.as_ref()));
+        req.overwrite = self.approved_scope(self.review_intent());
         req.on_existing = if self.reencode_all {
             engine::api::OnExisting::Reencode
         } else {

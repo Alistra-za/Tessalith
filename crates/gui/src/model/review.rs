@@ -64,8 +64,8 @@ pub struct Review {
     /// Note CN (Review Focus 5, P9): with a tick on, why `sdc.toml` cannot be saved; taken when Review opens and
     /// again on its Export, never per frame. `None`: writable (or no tick).
     pub toml_unwritable: Option<String>,
-    /// Note LY: the overwrite this Review was opened for. Review's Export takes it; closing Review drops it, and so does
-    /// opening it again for any other reason.
+    /// Note LY: the overwrite this Review was opened for. Review's Export moves it into its click (`Continue::Review`);
+    /// closing Review drops it, and so do opening it again for any other reason and another Export click.
     pub(crate) intent: Option<super::ExportIntent>,
 }
 
@@ -1898,10 +1898,14 @@ impl AppModel {
             return;
         }
         self.status_note = None;
+        // Note LY: the overwrite Review holds moves into this click; a later Export carries it only after a new
+        // Overwrite.
+        let intent = self.review.as_mut().and_then(|r| r.intent.take());
         // Ruling 3c-35: confirmed for the scope Review showed at the press (`press_refused`: the same as now).
         self.continue_review(Continue::Review {
             scope_rev: press.scope_rev,
             nif_paths,
+            intent,
         });
     }
 
@@ -1909,6 +1913,7 @@ impl AppModel {
     /// read it waited for lands.
     pub(super) fn continue_review(&mut self, how: Continue) {
         if self.refuse_failed_export_plan() {
+            self.intent_dropped(how.carries_intent());
             return;
         }
         if self.planning.is_some() || self.votes_pending.is_some() {
