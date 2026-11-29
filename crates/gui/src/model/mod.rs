@@ -1127,8 +1127,6 @@ pub struct AppModel {
     /// E3 (ruling 3c-14): set while the whole-project header answer is computed, so `export_scope()` reads `None` and
     /// view lookups use the separate whole-project cache.
     whole_view: std::cell::Cell<bool>,
-    /// How many times the sets' views were built (`sets::views`): what `entry_state` keys its kept answer on.
-    views_built: std::cell::Cell<u64>,
     /// E3: the whole project's keyed header terms while a scope is set (`review::WholeTerms`).
     whole_cache: std::cell::RefCell<Option<WholeAnswer>>,
     /// E3 (ruling 3c-28): the whole project's filesystem-derived header terms while a scope is set, re-read once per
@@ -1462,7 +1460,6 @@ impl AppModel {
             settled_export_files: 0,
             landing: 0,
             whole_view: std::cell::Cell::new(false),
-            views_built: std::cell::Cell::new(0),
             whole_cache: std::cell::RefCell::new(None),
             whole_disk: std::cell::RefCell::new(None),
             continue_after_plan: None,

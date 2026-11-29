@@ -850,6 +850,52 @@ fn the_glint_density_box_starts_from_the_mirrored_value() {
     );
 }
 
+/// Round 2: the CS card's mirror answer is the plan's, however the plan arrives. A re-plan (`carry_views` keeps the
+/// views' storage) that stops the set being a PGPatcher JSON set takes the mirrored row texts away.
+#[test]
+fn the_card_follows_a_replan_that_changes_what_the_set_writes() {
+    use sdc_gui::model::cs_pbr::Statics;
+    use sdc_gui::ui::cs_pbr::ENTRY_VALUE;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = model(d.path(), &[]);
+    m.add_cs_block(SET, Kind::Txst);
+    m.set_cs_edids(SET, Kind::Txst, &["RockTXST".to_string()]);
+    m.set_cs_statics(SET, Statics::Always);
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    // The set stays a PBR Landscape set (its card) when the plan stops it being a PGPatcher JSON set.
+    let mut h = harness(m, |ui, m| {
+        let views = sdc_gui::model::sets::views(m);
+        let v = views.iter().find(|v| v.id == SET).expect("the set");
+        sdc_gui::ui::cs_pbr::card(ui, m, v);
+    });
+    h.run();
+    assert!(
+        h.query_all_by_label_contains(ENTRY_VALUE).next().is_some(),
+        "written"
+    );
+    for k in ["landscape/rock01.png", "landscape/rock01_normal.png"] {
+        h.state_mut().decide(
+            k,
+            sdc_gui::model::Answer::Subtype(if k.ends_with("_normal.png") {
+                Subtype::Normal
+            } else {
+                Subtype::Diffuse
+            }),
+        );
+        assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
+    }
+    h.run();
+    let v = sdc_gui::model::sets::set_views(h.state())
+        .into_iter()
+        .find(|v| v.id == SET)
+        .unwrap();
+    assert!(!v.json, "the plan made it no JSON set");
+    assert!(
+        h.query_all_by_label_contains(ENTRY_VALUE).next().is_none(),
+        "the card says what the new plan writes"
+    );
+}
+
 /// The CS PBR card's texture-set ticks for subsurface and fuzz start visible; the subsurface values reach the
 /// PGPatcher entry through the block (design §5.1).
 #[test]

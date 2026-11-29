@@ -5,8 +5,8 @@
 use super::columns::{AMBER, RED};
 use crate::look::Combo036 as _;
 use crate::model::cs_pbr::{
-    check_edid, check_text, field_label, fields, pgp_box_text, set_key, single_pass_text,
-    statics_text, templates, CsBlock, EdidCheck, Field, FieldKind, Kind, ScanRecords, Statics,
+    check_edid, check_text, field_label, fields, pgp_box_text, single_pass_text, statics_text,
+    templates, CsBlock, EdidCheck, EntryState, Field, FieldKind, Kind, ScanRecords, Statics,
     StaticsStatus, GLINT_FIELDS, LANDSCAPE_UNREAD, NOT_CHECKED, NO_TXST_USES, PGP_BOX,
     PGP_BOX_UNAVAILABLE,
 };
@@ -17,6 +17,7 @@ use crate::model::cs_pbr_export::{refusals, MATO_SPECULAR};
 use crate::model::sets::{is_json_set, is_pbr_landscape, SetView};
 use crate::model::AppModel;
 use eframe::egui;
+use modscan::store::TexKey;
 use serde_json::{json, Value as Json};
 
 pub const SECTION: &str = "CS PBR records";
@@ -63,8 +64,15 @@ pub const SHARED: &str = "Shared (texture set, material object and PGPatcher JSO
 fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, card: bool) {
     let mut acts = vec![];
     let m: &AppModel = model;
-    // Once per frame: on Auto it builds the match key and reads the scan (kept while nothing it reads changes).
-    let state = m.entry_state(v);
+    // Once per draw: on Auto the statics status builds the match key and reads the scan. Every row below takes it
+    // from here, so one frame asks once.
+    let (st, key) = m.statics_and_key(v);
+    let frame = Frame {
+        card,
+        state: m.entry_state_with(v, &st),
+        st: &st,
+        key: key.as_ref(),
+    };
     // Layout v2 A3 (A12): the records panel counts its blocks in the header; the card has no header value.
     let n = [Kind::Txst, Kind::Mato]
         .into_iter()
@@ -85,7 +93,7 @@ fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, card: bool) {
             }
             if card {
                 // Note NA7: unset mapped texture-set fields take the PGPatcher entry's values while the file mirrors it.
-                shared(ui, v, Link::of(v, state.mirrors), &mut acts);
+                shared(ui, v, Link::of(v, frame.state.mirrors), &mut acts);
             }
             for kind in [Kind::Txst, Kind::Mato] {
                 ui.separator();
@@ -100,9 +108,9 @@ fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, card: bool) {
                         ui,
                         m,
                         v,
+                        frame,
                         kind,
                         b.unwrap_or(&CsBlock::default()),
-                        card,
                         &mut acts,
                     ),
                 }
@@ -177,19 +185,28 @@ fn mato_shared(ui: &mut egui::Ui, v: &SetView, b: &CsBlock, acts: &mut Vec<Act>)
     }
 }
 
-/// `card`: drawn in the PBR Landscape card, where the texture set has no Remove and the PGPatcher box replaces the
-/// statics choice.
+/// What one draw of the CS card reads once: the card flag, the mirror answer, the statics status and the match key it
+/// was read with (`AppModel::statics_and_key`).
+#[derive(Clone, Copy)]
+struct Frame<'a> {
+    /// Drawn in the PBR Landscape card, where the texture set has no Remove and the PGPatcher box replaces the
+    /// statics choice.
+    card: bool,
+    state: EntryState,
+    st: &'a Option<StaticsStatus>,
+    key: Option<&'a TexKey>,
+}
+
 fn block(
     ui: &mut egui::Ui,
     m: &AppModel,
     v: &SetView,
+    frame: Frame,
     kind: Kind,
     b: &CsBlock,
-    card: bool,
     acts: &mut Vec<Act>,
 ) {
-    // The frame's answer (`draw` asked first, so this is the kept one).
-    let state = m.entry_state(v);
+    let Frame { card, state, .. } = frame;
     let removable = !(card && kind == Kind::Txst);
     ui.horizontal(|ui| {
         ui.strong(kind.label());
@@ -215,7 +232,7 @@ fn block(
     // Note BM: in the card the box comes first, since it decides which texture-set rows apply.
     let landscape = card && kind == Kind::Txst;
     if landscape {
-        pgp_box(ui, m, v, state.written, b, acts);
+        pgp_box(ui, m, v, frame, b, acts);
     }
     // Note NA7: `link`: unset mapped fields take the entry's values (the file mirrors it); `pgp`: the entry is written.
     let link = if kind == Kind::Txst {
@@ -249,9 +266,9 @@ fn block(
             format!("{k}: wrong type in sdc-project.toml; not exported"),
         );
     }
-    edids(ui, m, v, kind, b, acts);
+    edids(ui, m, v, frame, kind, b, acts);
     if kind == Kind::Txst && !card {
-        statics(ui, m, v, b, acts);
+        statics(ui, v, frame, b, acts);
     }
 }
 
@@ -406,6 +423,7 @@ fn edids(
     ui: &mut egui::Ui,
     m: &AppModel,
     v: &SetView,
+    frame: Frame,
     kind: Kind,
     b: &CsBlock,
     acts: &mut Vec<Act>,
@@ -462,7 +480,7 @@ fn edids(
         }
     });
     let suggestions: Vec<(String, String)> = match kind {
-        Kind::Txst => match set_key(v).map(|k| m.scan_facts(&k)) {
+        Kind::Txst => match frame.key.map(|k| m.scan_facts(k)) {
             Some(Ok(f)) => {
                 if f.txst_edids.is_empty() {
                     ui.weak(NO_TXST_USES);
@@ -522,13 +540,13 @@ fn pgp_box(
     ui: &mut egui::Ui,
     m: &AppModel,
     v: &SetView,
-    written: bool,
+    frame: Frame,
     b: &CsBlock,
     acts: &mut Vec<Act>,
 ) {
     let json = is_json_set(v, m.target);
-    let st = m.statics_status(v);
-    let mut on = written;
+    let st = frame.st;
+    let mut on = frame.state.written;
     ui.horizontal_wrapped(|ui| {
         if ui
             .add_enabled(json, egui::Checkbox::new(&mut on, PGP_BOX))
@@ -567,7 +585,7 @@ fn meshes(ui: &mut egui::Ui, v: &SetView, st: Option<&StaticsStatus>) {
 /// Why the statics choice is off on a shared set (Note HG4).
 pub const SHARED_NO_PGP: &str = "A shared set has no diffuse, so it writes no PGPatcher entry.";
 
-fn statics(ui: &mut egui::Ui, m: &AppModel, v: &SetView, b: &CsBlock, acts: &mut Vec<Act>) {
+fn statics(ui: &mut egui::Ui, v: &SetView, frame: Frame, b: &CsBlock, acts: &mut Vec<Act>) {
     ui.horizontal(|ui| {
         ui.label("PGPatcher entry for statics:");
         for (s, name) in [
@@ -587,8 +605,8 @@ fn statics(ui: &mut egui::Ui, m: &AppModel, v: &SetView, b: &CsBlock, acts: &mut
         ui.weak(SHARED_NO_PGP);
         return;
     }
-    let st = m.statics_status(v);
-    match &st {
+    let st = frame.st;
+    match st {
         Some(s @ StaticsStatus::Unused) => {
             ui.weak(statics_text(s));
         }
@@ -616,7 +634,7 @@ pub fn pgp_panel(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView) {
     if model.target != engine::config::Target::Cs || !is_pbr_landscape(v) {
         return super::pgp_fields::panel_of(ui, model, v);
     }
-    let on = model.entry_state(v).written;
+    let on = model.pgp_written(v);
     let title = if on { PGP_PANEL } else { PGP_PANEL_OFF };
     super::group::group_with(
         ui,
