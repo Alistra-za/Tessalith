@@ -217,14 +217,20 @@ impl AnalysisStore {
                 let e = e.ok()?;
                 let path = e.path();
                 let m = e.metadata().ok()?;
-                if path.extension()? == "tmp" {
+                let name = e.file_name();
+                let name = name.to_str()?;
+                // Only Tessalith's own names (Note LY): another program's `.tmp` or `.ent` is not ours to delete.
+                if name.starts_with(".sdc-") && name.ends_with(".tmp") {
                     let day = std::time::Duration::from_secs(24 * 3600);
                     if m.modified().ok()?.elapsed().is_ok_and(|age| age > day) {
                         let _ = std::fs::remove_file(&path);
                     }
                     return None;
                 }
-                (path.extension()? == EXT).then_some(())?;
+                let stem = name.strip_suffix(EXT)?.strip_suffix('.')?;
+                let is_hex = stem.len() == 64
+                    && stem.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+                is_hex.then_some(())?;
                 Some((m.modified().ok()?, m.len(), path))
             })
             .collect();
@@ -454,15 +460,16 @@ mod tests {
     fn prune_keeps_the_newest_entries() {
         let dir = tempfile::tempdir().unwrap();
         let t0 = std::time::SystemTime::now();
+        let named = |c: &str| format!("{}.{EXT}", c.repeat(64));
         for (i, name) in ["a", "b", "c"].iter().enumerate() {
-            let f = std::fs::File::create(dir.path().join(format!("{name}.{EXT}"))).unwrap();
+            let f = std::fs::File::create(dir.path().join(named(name))).unwrap();
             f.set_len(100).unwrap();
             f.set_modified(t0 + std::time::Duration::from_secs(i as u64))
                 .unwrap();
         }
         AnalysisStore::new(dir.path().into()).prune(250);
-        assert!(!dir.path().join("a.ent").exists());
-        assert!(dir.path().join("b.ent").exists() && dir.path().join("c.ent").exists());
+        assert!(!dir.path().join(named("a")).exists());
+        assert!(dir.path().join(named("b")).exists() && dir.path().join(named("c")).exists());
     }
 
     fn age(path: &Path, by: Duration) {
@@ -545,6 +552,31 @@ mod tests {
         AnalysisStore::new(dir.path().into()).prune(u64::MAX);
         assert!(!dir.path().join(".sdc-1-2-3.tmp").exists());
         assert!(dir.path().join(".sdc-1-2-4.tmp").exists());
+    }
+
+    /// Note LY: the prune deletes only Tessalith's own names (`.sdc-*.tmp`, `<64 hex>.ent`); another program's files in
+    /// the folder stay, whatever their extension.
+    #[test]
+    fn prune_leaves_foreign_tmp_and_ent_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let day = std::time::Duration::from_secs(24 * 3600);
+        let hex64 = format!("{}.{EXT}", "ab12".repeat(16));
+        for name in ["notes.tmp", ".sdc-1-1-1.tmp"] {
+            let f = std::fs::File::create(dir.path().join(name)).unwrap();
+            f.set_modified(std::time::SystemTime::now() - 2 * day)
+                .unwrap();
+        }
+        for name in ["mine.ent", hex64.as_str()] {
+            let f = std::fs::File::create(dir.path().join(name)).unwrap();
+            f.set_len(100).unwrap();
+        }
+        AnalysisStore::new(dir.path().into()).prune(0);
+        let mut left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["mine.ent", "notes.tmp"]);
     }
 
     #[test]
