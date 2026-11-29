@@ -2456,7 +2456,10 @@ fn hdr_filter_reasons_cite_no_spec() {
     p.format = Format::Rgba16f;
     p.mips.filter = MipFilter::Mitchell;
     let non_tent = engine::filter::filter_allowed(&p).unwrap_err();
-    assert!(non_tent.contains("HDR mips use box or tent"), "{non_tent}");
+    assert!(
+        non_tent.contains("HDR mips use box, tent or Kaiser"),
+        "{non_tent}"
+    );
     p.mips.filter = MipFilter::Tent;
     p.category = Category::Normal;
     let not_colour = engine::filter::filter_allowed(&p).unwrap_err();
@@ -2577,65 +2580,355 @@ fn tent_is_allowed_for_cutout_colour() {
     }
 }
 
-/// S-mips-2 with F2/M9: an HDR format (`is_hdr()`, set explicitly so the source rule does not pick BC7) on a
-/// colour or HDR sub-type without alpha weighting takes tent; every other non-box case is CFG-INVALID.
+/// S-mips-2 with F2/M9 and Note LZ2 (owner, 2026-11-28): an HDR format (`is_hdr()`, set explicitly so the source rule
+/// does not pick BC7) on a colour or HDR sub-type without alpha weighting takes tent or Kaiser; every other non-box
+/// case is CFG-INVALID. Catches Kaiser left barred on HDR, Mitchell let through, and alpha weighting, a non-colour
+/// map or the cubemap let through.
 #[test]
-fn hdr_allows_tent_only() {
+fn hdr_allows_tent_and_kaiser() {
     for fmt in ["bc6h_uf16", "rgba16f"] {
-        for st in ["pbr_emissive", "hdr_sky"] {
-            for f in ["tent", "mitchell", "kaiser"] {
-                let (s, ff, m) = (
-                    format!("subtype={st}"),
-                    format!("format={fmt}"),
-                    format!("file:**/x.png.mips.filter={f}"),
-                );
-                let j = m6_job(&[&s, &ff, "color.tag=n/a", "alpha.policy=remove", &m]);
-                let bad = cfg_invalid(&j);
-                if f == "tent" {
-                    assert!(bad.is_empty(), "{fmt} {st} {f}: {:?}", j.warnings);
-                } else {
-                    assert!(
-                        bad.iter().any(|m| m.contains("box or tent")),
-                        "{fmt} {st} {f}: {:?}",
-                        j.warnings
+        for st in ["diffuse", "glow", "pbr_emissive", "hdr_sky"] {
+            for alpha in ["remove", "data"] {
+                for f in ["tent", "mitchell", "kaiser"] {
+                    let (s, ff, a, m) = (
+                        format!("subtype={st}"),
+                        format!("format={fmt}"),
+                        format!("alpha.policy={alpha}"),
+                        format!("file:**/x.png.mips.filter={f}"),
                     );
+                    let j = m6_job(&[&s, &ff, "color.tag=n/a", &a, &m]);
+                    let bad = cfg_invalid(&j);
+                    if f == "mitchell" {
+                        assert!(
+                            bad.iter().any(|m| m.starts_with("mips.filter = mitchell: ")
+                                && m.contains("HDR mips use box, tent or Kaiser")),
+                            "{fmt} {st} {alpha} {f}: {:?}",
+                            j.warnings
+                        );
+                    } else {
+                        assert!(bad.is_empty(), "{fmt} {st} {alpha} {f}: {:?}", j.warnings);
+                    }
                 }
             }
         }
     }
     // F2: alpha-weighted HDR colour keeps box (the weighted tent is for LDR colour, Note FM28).
     for alpha in ["cutout", "blend", "cutout_blend"] {
-        let a = format!("alpha.policy={alpha}");
-        let j = m6_job(&[
-            "subtype=pbr_emissive",
-            "format=rgba16f",
-            "color.tag=n/a",
-            &a,
-            "file:**/x.png.mips.filter=tent",
-        ]);
-        assert!(
-            cfg_invalid(&j)
-                .iter()
-                .any(|m| m.contains("without alpha weighting")),
-            "{alpha}: {:?}",
-            j.warnings
-        );
-    }
-    // F2: HDR-format normals and grayscale keep box (spec §5.5).
-    for st in ["normal", "height", "envmask"] {
-        for fmt in ["bc6h_uf16", "rgba16f"] {
-            let (s, ff) = (format!("subtype={st}"), format!("format={fmt}"));
-            let j = m6_job(&[&s, &ff, "color.tag=n/a", "file:**/x.png.mips.filter=tent"]);
+        for f in ["tent", "kaiser"] {
+            let (a, m) = (
+                format!("alpha.policy={alpha}"),
+                format!("file:**/x.png.mips.filter={f}"),
+            );
+            let j = m6_job(&[
+                "subtype=pbr_emissive",
+                "format=rgba16f",
+                "color.tag=n/a",
+                &a,
+                &m,
+            ]);
             assert!(
                 cfg_invalid(&j)
                     .iter()
-                    .any(|m| m.starts_with("mips.filter = tent: ")
-                        && m.contains("tent only on colour or HDR maps")),
-                "{st} {fmt}: {:?}",
+                    .any(|m| m.contains("without alpha weighting")),
+                "{alpha} {f}: {:?}",
                 j.warnings
             );
         }
     }
+    // F2: HDR-format normals and grayscale keep box (spec §5.5).
+    for st in ["normal", "height", "envmask"] {
+        for fmt in ["bc6h_uf16", "rgba16f"] {
+            for f in ["tent", "kaiser"] {
+                let (s, ff, m) = (
+                    format!("subtype={st}"),
+                    format!("format={fmt}"),
+                    format!("file:**/x.png.mips.filter={f}"),
+                );
+                let j = m6_job(&[&s, &ff, "color.tag=n/a", &m]);
+                let id = format!("mips.filter = {f}: ");
+                assert!(
+                    cfg_invalid(&j).iter().any(|m| m.starts_with(&id)
+                        && m.contains("tent or Kaiser only on colour or HDR maps")),
+                    "{st} {fmt} {f}: {:?}",
+                    j.warnings
+                );
+            }
+        }
+    }
+    // A cubemap builds its mips in direction space, with no tap tables: Kaiser is refused there. Checked on the
+    // filter rule itself, since a cubemap job already gets a CFG-INVALID for its HDR output format.
+    let mut cube = PresetRegistry::builtin()
+        .unwrap()
+        .base_profile(Target::Cs, Subtype::Cubemap);
+    cube.format = Format::Bc6hUf16;
+    cube.alpha.policy = AlphaPolicy::Remove;
+    cube.mips.filter = MipFilter::Kaiser;
+    let why = engine::filter::filter_allowed(&cube).unwrap_err();
+    assert!(why.contains("cubemap"), "{why}");
+    cube.mips.filter = MipFilter::Tent;
+    assert_eq!(engine::filter::filter_allowed(&cube), Ok(()));
+}
+
+const FLOAT_RGBA: SourceInfo = SourceInfo {
+    bit_depth: 32,
+    channels: 4,
+    has_alpha: true,
+    is_float: true,
+};
+
+/// A float source's facts with R, G, B maxima `rgb` and alpha maximum `a` (every minimum 0); no image exists, so the
+/// range rule can only read `Analysis`.
+fn peaks(rgb: [f32; 3], a: f32) -> engine::analyse::Analysis {
+    let mut an = analyse(&Rgba32F::new(8, 8, [0.5, 0.5, 0.5, 1.0]), &FLOAT_RGBA);
+    for (c, m) in rgb.into_iter().chain([a]).enumerate() {
+        an.channels[c].min = 0.0;
+        an.channels[c].max = m;
+    }
+    an
+}
+
+/// A profile with the source of every field, as `layered_profile` returns it.
+type Layered = (Profile, std::collections::BTreeMap<String, Provenance>);
+
+/// `textures/a/x.png` under cs with the given `--set`s and facts: `resolve_file`'s job, and what the public
+/// `layered_profile` and `layered_profile_placeholder` give for the job's sub-type.
+fn range_job(a: &engine::analyse::Analysis, sets_cli: &[&str]) -> (ResolvedJob, Layered, Layered) {
+    let reg = PresetRegistry::builtin().unwrap();
+    let overrides: Vec<_> = sets_cli.iter().map(|s| parse_set(s).unwrap()).collect();
+    let allow = BTreeSet::new();
+    let ctx = ResolveCtx {
+        target: Target::Cs,
+        registry: &reg,
+        preset: default_preset_for(Target::Cs),
+        user_config: None,
+        project_config: None,
+        overrides: &overrides,
+        accept: AcceptSuggestions::High,
+        allow: &allow,
+        files: &NO_FILE_SCOPES,
+        shaders: &NO_SHADERS,
+        mesh_alpha: &NO_MESH_ALPHA,
+    };
+    let f = InputFile {
+        path: "x.png".into(),
+        rel: "x.png".into(),
+        game_path: "textures/a/x.png".into(),
+        output: PathBuf::from("x.dds"),
+        kind: InputKind::Image,
+        real_rel: None,
+    };
+    let set = TextureSet {
+        key: "k".into(),
+        members: vec![0],
+        suffixes: BTreeSet::new(),
+        shared_skin: false,
+        shares: vec![],
+    };
+    let facts = FileFacts {
+        input: &f,
+        suffix: None,
+        alias: None,
+        set: &set,
+        analysis: a,
+        info: &FLOAT_RGBA,
+    };
+    let j = resolve_file(&ctx, &facts);
+    let layered = layered_profile(&ctx, &facts, j.profile.subtype).unwrap();
+    let placeholder = layered_profile_placeholder(&ctx, &facts, j.profile.subtype).unwrap();
+    (j, layered, placeholder)
+}
+
+const GLOW_BC6H: [&str; 4] = [
+    "subtype=glow",
+    "format=bc6h_uf16",
+    "color.tag=n/a",
+    "file:**/x.png.mips.filter=kaiser",
+];
+
+fn range_notes(j: &ResolvedJob) -> Vec<&engine::codes::Warning> {
+    j.warnings
+        .iter()
+        .filter(|w| w.code == Code::CfgFilterRange)
+        .collect()
+}
+
+/// Owner request (2026-11-28, Note LZ2): Kaiser on an HDR format when every RGB value of the source is within [0, 1],
+/// 1 itself included. Catches a strict `< 1` bound (peak exactly 1.0 would fall back) and Kaiser left barred on HDR.
+#[test]
+fn kaiser_range_keeps_kaiser_within_0_to_1() {
+    for peak in [0.9f32, 1.0] {
+        let sets = [&GLOW_BC6H[..], &["alpha.policy=remove"]].concat();
+        let (j, _, _) = range_job(&peaks([peak, 0.5, 0.25], 1.0), &sets);
+        assert_eq!(j.profile.mips.filter, MipFilter::Kaiser, "{peak}");
+        assert!(range_notes(&j).is_empty(), "{peak}: {:?}", j.warnings);
+        assert!(cfg_invalid(&j).is_empty(), "{peak}: {:?}", j.warnings);
+    }
+}
+
+/// Above 1 the job falls back to tent with one CFG-FILTER-RANGE Info (hand values: 1.5 to 3 significant digits is
+/// "1.5"). Catches a rule that keeps Kaiser and clamps or scans instead, and a missing or doubled note.
+#[test]
+fn kaiser_range_falls_back_to_tent_above_1() {
+    let sets = [&GLOW_BC6H[..], &["alpha.policy=remove"]].concat();
+    let (j, _, _) = range_job(&peaks([0.5, 1.5, 0.25], 1.0), &sets);
+    assert_eq!(j.profile.mips.filter, MipFilter::Tent);
+    assert_eq!(j.provenance["mips.filter"], Provenance::Fallback);
+    let notes = range_notes(&j);
+    assert_eq!(notes.len(), 1, "{:?}", j.warnings);
+    assert_eq!(notes[0].severity, engine::codes::Severity::Info);
+    assert_eq!(
+        notes[0].message,
+        "Kaiser needs values within 0-1; this image peaks at 1.5; used tent"
+    );
+    assert_eq!(
+        notes[0].data,
+        serde_json::json!({"filter": "kaiser", "used": "tent", "peak": 1.5})
+    );
+    assert!(cfg_invalid(&j).is_empty(), "{:?}", j.warnings);
+    assert!(matches!(j.status, JobStatus::Ready), "{:?}", j.status);
+}
+
+/// The rule is in the shared profile path: the public `layered_profile` agrees with `resolve_file` (which resolves
+/// through `resolve_decided`) at both peaks, and the packed placeholder (no image yet) keeps Kaiser. Catches the rule
+/// placed in `resolve_decided` only, and one run on a placeholder analysis.
+#[test]
+fn kaiser_range_agrees_across_the_public_entry_points() {
+    let sets = [&GLOW_BC6H[..], &["alpha.policy=remove"]].concat();
+    for (peak, want) in [(1.5f32, MipFilter::Tent), (0.9, MipFilter::Kaiser)] {
+        let (j, (lp, lprov), (pp, _)) = range_job(&peaks([peak, 0.5, 0.25], 1.0), &sets);
+        assert_eq!(lp.mips.filter, want, "{peak}");
+        assert_eq!(lp, j.profile, "{peak}");
+        if want == MipFilter::Tent {
+            assert_eq!(lprov["mips.filter"], Provenance::Fallback);
+            assert_eq!(
+                pp.mips.filter,
+                MipFilter::Kaiser,
+                "the placeholder keeps Kaiser"
+            );
+        }
+    }
+}
+
+/// A non-finite R sample puts the image out of range whatever the finite maxima. Catches non-finite samples missed
+/// (the finite maxima alone are 0.5).
+#[test]
+fn kaiser_range_counts_a_non_finite_sample_as_out_of_range() {
+    let mut a = peaks([0.5, 0.5, 0.5], 1.0);
+    a.nonfinite[0] = 1;
+    let sets = [&GLOW_BC6H[..], &["alpha.policy=remove"]].concat();
+    let (j, _, _) = range_job(&a, &sets);
+    assert_eq!(j.profile.mips.filter, MipFilter::Tent);
+    let notes = range_notes(&j);
+    assert_eq!(notes.len(), 1, "{:?}", j.warnings);
+    assert_eq!(
+        notes[0].message,
+        "Kaiser needs values within 0-1; this image peaks at a non-finite value; used tent"
+    );
+    assert_eq!(notes[0].data["peak"], "non-finite");
+}
+
+/// The peak per output lane of `channels.swizzle` (RGB maxima 0.8, alpha 1.2): a fourth lane never feeds RGB, a kept
+/// alpha does, a removed one is 1 before the swizzle, and a channel no lane reads does not count. Catches an alpha
+/// lane counted when it feeds no RGB lane or was replaced by 1, and the plain R, G, B maximum used under a swizzle.
+#[test]
+fn kaiser_range_follows_the_swizzle_lanes() {
+    for (swizzle, alpha, rgb, want, peak) in [
+        ("rgba", "data", [0.8f32, 0.8, 0.8], MipFilter::Kaiser, None),
+        ("argb", "data", [0.8, 0.8, 0.8], MipFilter::Tent, Some(1.2)),
+        ("argb", "remove", [0.8, 0.8, 0.8], MipFilter::Kaiser, None),
+        ("rrr1", "remove", [0.8, 3.0, 0.8], MipFilter::Kaiser, None),
+    ] {
+        let (s, a) = (
+            format!("channels.swizzle={swizzle}"),
+            format!("alpha.policy={alpha}"),
+        );
+        let sets = [&GLOW_BC6H[..], &[&s, &a]].concat();
+        let (j, _, _) = range_job(&peaks(rgb, 1.2), &sets);
+        assert_eq!(
+            j.profile.mips.filter, want,
+            "{swizzle} {alpha}: {:?}",
+            j.warnings
+        );
+        assert!(
+            cfg_invalid(&j).is_empty(),
+            "{swizzle} {alpha}: {:?}",
+            j.warnings
+        );
+        let notes = range_notes(&j);
+        match peak {
+            Some(p) => {
+                assert_eq!(notes.len(), 1, "{swizzle} {alpha}: {:?}", j.warnings);
+                assert_eq!(notes[0].data["peak"], p, "{swizzle} {alpha}");
+            }
+            None => assert!(notes.is_empty(), "{swizzle} {alpha}: {:?}", j.warnings),
+        }
+    }
+}
+
+/// An EXR with alpha read straight is judged by its stored maxima, not the un-premultiplied ones Analyse saw.
+/// Catches the un-premultiplied maxima used for a straight-alpha conversion.
+#[test]
+fn kaiser_range_reads_the_exr_straight_maxima_when_set() {
+    let mut a = peaks([1.5, 0.4, 0.2], 1.0);
+    a.exr_stored = Some(engine::analyse::ExrStoredStats {
+        max: [0.75, 0.2, 0.1],
+        nonfinite: [0; 3],
+    });
+    for (straight, want) in [("true", MipFilter::Kaiser), ("false", MipFilter::Tent)] {
+        let s = format!("alpha.exr_straight={straight}");
+        let sets = [&GLOW_BC6H[..], &["alpha.policy=remove", &s]].concat();
+        let (j, _, _) = range_job(&a, &sets);
+        assert_eq!(j.profile.mips.filter, want, "{straight}: {:?}", j.warnings);
+        let notes = range_notes(&j);
+        if want == MipFilter::Tent {
+            assert_eq!(notes.len(), 1, "{:?}", j.warnings);
+            assert_eq!(notes[0].data["peak"], 1.5);
+        } else {
+            assert!(notes.is_empty(), "{:?}", j.warnings);
+        }
+    }
+}
+
+/// The rule is for HDR formats only: a float source peaking at 1.5 keeps Kaiser on sRGB BC7. Catches the rule leaking
+/// onto sRGB outputs.
+#[test]
+fn kaiser_range_leaves_srgb_outputs_alone() {
+    let (j, _, _) = range_job(
+        &peaks([1.5, 0.5, 0.5], 1.0),
+        &[
+            "subtype=diffuse",
+            "format=bc7",
+            "alpha.policy=remove",
+            "file:**/x.png.mips.filter=kaiser",
+        ],
+    );
+    assert_eq!(j.profile.mips.filter, MipFilter::Kaiser);
+    assert!(range_notes(&j).is_empty(), "{:?}", j.warnings);
+}
+
+/// Note LZ2 amends S-mips-13 for HDR colour: an unscoped Kaiser on `hdr_sky` BC6H is no longer barred, so it is not
+/// dropped to box with CFG-FILTER-IGNORED; above 1 the range rule gives tent with CFG-FILTER-RANGE. Catches the old
+/// box fallback and the range rule skipped for an unscoped filter.
+#[test]
+fn kaiser_range_applies_to_an_unscoped_kaiser_on_hdr() {
+    let (j, _, _) = range_job(
+        &peaks([4.0, 2.0, 0.25], 1.0),
+        &[
+            "subtype=hdr_sky",
+            "format=bc6h_uf16",
+            "color.tag=n/a",
+            "alpha.policy=remove",
+            "mips.filter=kaiser",
+        ],
+    );
+    assert_eq!(j.profile.mips.filter, MipFilter::Tent, "{:?}", j.warnings);
+    assert_eq!(range_notes(&j).len(), 1, "{:?}", j.warnings);
+    assert!(
+        !codes(&j).contains(&Code::CfgFilterIgnored),
+        "{:?}",
+        j.warnings
+    );
+    assert_eq!(range_notes(&j)[0].data["peak"], 4.0);
 }
 
 #[test]

@@ -2514,6 +2514,7 @@ impl Engine {
                         let mut a = analyse_with(&img, &info, hints);
                         a.dds_dxgi = meta.dds_dxgi;
                         a.dds_cube = meta.dds_cube;
+                        a.exr_stored = meta.exr_stored.map(Into::into);
                         if let Some(s) = source {
                             cache.put_file(
                                 &f.path,

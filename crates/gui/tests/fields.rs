@@ -418,19 +418,22 @@ fn filter_options_lock_per_s_mips_2() {
             "cutout {f:?}"
         );
     }
+    // Note LZ2: an unweighted HDR colour output takes tent or Kaiser; Mitchell stays locked.
     let mut e = reg.base_profile(Target::Cs, Subtype::PbrEmissive);
     e.format = Format::Bc6hUf16;
     e.alpha.policy = AlphaPolicy::Remove;
     assert_eq!(filter_option_lock(&e, Tent), None);
+    assert_eq!(filter_option_lock(&e, Kaiser), None);
     assert!(filter_option_lock(&e, Mitchell).is_some());
-    assert!(filter_option_lock(&e, Kaiser).is_some());
-    // F2: rgba16f is HDR too; tent only without alpha weighting.
+    // F2: rgba16f is HDR too; tent or Kaiser only without alpha weighting.
     let mut r = p.clone();
     r.format = Format::Rgba16f;
     assert_eq!(filter_option_lock(&r, Tent), None);
-    assert!(filter_option_lock(&r, Kaiser).is_some());
+    assert_eq!(filter_option_lock(&r, Kaiser), None);
+    assert!(filter_option_lock(&r, Mitchell).is_some());
     r.alpha.policy = AlphaPolicy::Cutout;
     assert!(filter_option_lock(&r, Tent).is_some_and(|m| m.contains("alpha weighting")));
+    assert!(filter_option_lock(&r, Kaiser).is_some_and(|m| m.contains("alpha weighting")));
 }
 
 /// Note FM28: alpha-weighted colour (cutout, blend, cutout_blend) can pick tent; Mitchell and Kaiser stay barred

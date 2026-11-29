@@ -1,19 +1,20 @@
 //! Mip and resize filters (spec §5.5, DECISIONS S-mips-2).
-use crate::config::{Category, MipEdge, MipFilter, Profile, DEFAULT_KAISER_WIDTH};
+use crate::config::{Category, MipEdge, MipFilter, Profile, Subtype, DEFAULT_KAISER_WIDTH};
 use crate::image::Rgba32F;
 use crate::profile::{self, Stage as Timing};
 use rayon::prelude::*;
 
 const NOT_SRGB_COLOUR: &str =
     "tent, Mitchell and Kaiser are for sRGB colour only; this texture uses box";
-const HDR_NOT_COLOUR: &str =
-    "HDR mips use box or tent, and tent only on colour or HDR maps without alpha weighting";
+const HDR_NOT_COLOUR: &str = "HDR mips use box, tent or Kaiser, and tent or Kaiser only on colour or HDR maps without alpha weighting";
 const ALPHA_WEIGHTED: &str =
     "alpha-tested and blended colour takes box or tent; Mitchell and Kaiser ring at cutout edges";
+const CUBE_KAISER: &str = "a cubemap builds its mips in direction space; Kaiser does not apply";
 
 /// Why `p.mips.filter` cannot be used for this profile (S-mips-2), or Ok. Box is always allowed. Tent, Mitchell
 /// and Kaiser need sRGB colour; alpha-weighted colour takes box or tent (Note FM28). An HDR format (`is_hdr()`) on
-/// a colour or HDR sub-type without alpha weighting takes tent only.
+/// a colour or HDR sub-type without alpha weighting takes tent or Kaiser, Kaiser not on a cubemap (Note LZ2); policy
+/// turns that Kaiser into tent for an image with a value above 1 (CFG-FILTER-RANGE).
 pub fn filter_allowed(p: &Profile) -> Result<(), &'static str> {
     use crate::ops::{domain_for, Domain};
     let f = p.mips.filter;
@@ -22,11 +23,15 @@ pub fn filter_allowed(p: &Profile) -> Result<(), &'static str> {
     }
     let domain = domain_for(p);
     if domain == Domain::Hdr {
-        if f != MipFilter::Tent {
-            return Err("HDR mips use box or tent");
+        if !matches!(f, MipFilter::Tent | MipFilter::Kaiser) {
+            return Err("HDR mips use box, tent or Kaiser");
         }
         if !matches!(p.category, Category::Color | Category::Hdr) {
             return Err(HDR_NOT_COLOUR);
+        }
+        // Its faces get their own area resize and a direction-space chain with no tap tables.
+        if f == MipFilter::Kaiser && p.subtype == Subtype::Cubemap {
+            return Err(CUBE_KAISER);
         }
     } else if p.category != Category::Color || domain != Domain::LinearLight {
         return Err(NOT_SRGB_COLOUR);
@@ -815,6 +820,43 @@ pub(crate) mod tests {
             *p = [rgb(rnd()), rgb(rnd()), rgb(rnd()), rnd()];
         }
         img
+    }
+
+    /// KF-C3 in small: the HDR path's Kaiser chain, clamped at 1, equals the sRGB path's Kaiser chain from the same
+    /// linear mip 0, as an f32 value comparison (signed zeros agree, NaN differs). A 64x32 hard 0/1 step, so the HDR
+    /// chain surely rings above 1 (the comparison is not vacuous). Catches Kaiser still refused on HDR (its box chain
+    /// differs), a different width, edge or arithmetic on the HDR side, and a clamp at 1 on the Hdr domain.
+    #[test]
+    fn hdr_and_srgb_kaiser_chains_agree_below_one() {
+        use crate::config::{AlphaPolicy, ColorTag, Format, Target};
+        use crate::ops::{preprocess_with, SourceTransfer};
+        let mut img = Rgba32F::new(64, 32, [0.0, 0.0, 0.0, 1.0]);
+        for (i, px) in img.px.iter_mut().enumerate() {
+            if i % 64 >= 32 {
+                px[..3].copy_from_slice(&[1.0; 3]);
+            }
+        }
+        let reg = crate::presets::PresetRegistry::builtin().unwrap();
+        let mut srgb = reg.base_profile(Target::Cs, Subtype::Glow);
+        srgb.format = Format::Bc7;
+        srgb.color.tag = ColorTag::Unorm;
+        srgb.alpha.policy = AlphaPolicy::Remove;
+        srgb.mips.filter = MipFilter::Kaiser;
+        let mut hdr = srgb.clone();
+        hdr.format = Format::Bc6hUf16;
+        hdr.color.tag = ColorTag::NotApplicable;
+        let chain = |p: &Profile| {
+            let w = preprocess_with(img.clone(), p, SourceTransfer::Stored);
+            crate::mips::build_chain_for_output(&w, p, None, Subtype::Glow)
+        };
+        // The K3 harness's own comparison (`kaiser_timing::k3`).
+        let levels = crate::kaiser_timing::k3::compare(&chain(&hdr), &chain(&srgb)).unwrap();
+        assert_eq!(levels.len(), 6, "64x32 has levels 1 to 6");
+        assert_eq!(levels.iter().map(|l| l.differing).sum::<u64>(), 0);
+        assert!(
+            levels.iter().map(|l| l.above_one).sum::<u64>() > 0,
+            "the HDR chain must ring above 1"
+        );
     }
 
     /// Pin of existing behaviour (Note LX4): today's resample equals its frozen copy bit for bit in all four lanes,

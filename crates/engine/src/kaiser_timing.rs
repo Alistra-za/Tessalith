@@ -1,8 +1,9 @@
 //! Test-only measurement tools of the faster-Kaiser plan (Task 1). [`diff_trees`] compares two DDS output trees on
 //! decoded values; two `#[ignore]` runners are called by name from the release lib test exe by the plan's run-root
 //! scripts: `dds_tree_diff` writes [`diff_trees`] as JSON, and `kaiser_mip_step_breakdown` times the parts of the
-//! Kaiser mip step. The JSON field names and the harness's `pool` and `t1_sum` lines are fixed by those scripts
-//! (`check-criteria.py`, `time-block.ps1`); do not rename them.
+//! Kaiser mip step. Task 6 adds `hdr_kaiser_matches_srgb_kaiser`, which writes the K3 comparison ([`k3`]). The JSON
+//! field names and the harness's `pool` and `t1_sum` lines are fixed by those scripts (`check-criteria.py`,
+//! `time-block.ps1`); do not rename them.
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -286,6 +287,207 @@ fn dds_tree_diff() {
     file.write_all(b"\n").unwrap();
     file.sync_all().unwrap();
     assert_eq!(diff.contract, "PASS", "{:?}", diff.reasons);
+}
+
+/// K3 of the faster-Kaiser plan (KF-C3, Task 6): the HDR path's Kaiser chain, clamped at 1, against the sRGB path's
+/// Kaiser chain from the same linear mip 0. The JSON field names are read by `check-criteria.py`; do not rename them.
+pub(crate) mod k3 {
+    use crate::config::MipFilter;
+    use crate::image::Rgba32F;
+    use crate::policy::{JobStatus, ResolvedJob};
+    use serde::Serialize;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::Path;
+
+    /// One level >= 1 of a compared pair.
+    #[derive(Debug, Serialize)]
+    pub(crate) struct Level {
+        pub level: usize,
+        pub width: u32,
+        pub height: u32,
+        /// Texels compared: every texel of the level.
+        pub texels: u64,
+        /// Texels with an RGB lane where `hdr.min(1.0) == srgb` fails as an f32 comparison (a NaN on either side
+        /// fails it).
+        pub differing: u64,
+        /// Texels with an RGB lane above 1 in the HDR chain.
+        pub above_one: u64,
+        /// The largest RGB value of the HDR level; `None` when it has no finite value.
+        pub max_hdr: Option<f64>,
+    }
+
+    #[derive(Debug, Serialize)]
+    pub(crate) struct File {
+        pub levels: Vec<Level>,
+    }
+
+    /// A pair not compared, and why.
+    #[derive(Debug, Serialize)]
+    pub(crate) struct Skip {
+        pub output: String,
+        pub reason: String,
+    }
+
+    #[derive(Debug, Default, Serialize)]
+    pub(crate) struct Totals {
+        pub differing: u64,
+        pub above_one: u64,
+        pub max_hdr: Option<f64>,
+    }
+
+    #[derive(Debug, Default, Serialize)]
+    pub(crate) struct Report {
+        /// Job pairs compared.
+        pub pairs: usize,
+        pub skipped: Vec<Skip>,
+        /// By canonical output key (`manifest::output_key`).
+        pub files: BTreeMap<String, File>,
+        pub totals: Totals,
+    }
+
+    fn max_opt(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+        match (a, b) {
+            (Some(x), Some(y)) => Some(x.max(y)),
+            (x, None) => x,
+            (None, y) => y,
+        }
+    }
+
+    /// Levels >= 1 of the two chains compared, or why they cannot be: both must have the same levels and sizes and
+    /// mip 0 equal in value in every RGB lane. Alpha is not compared.
+    pub(crate) fn compare(hdr: &[Rgba32F], srgb: &[Rgba32F]) -> Result<Vec<Level>, String> {
+        if hdr.len() != srgb.len() {
+            return Err(format!(
+                "chain lengths differ: {} and {}",
+                hdr.len(),
+                srgb.len()
+            ));
+        }
+        let same_size = |a: &Rgba32F, b: &Rgba32F| (a.width, a.height) == (b.width, b.height);
+        let (h0, s0) = (&hdr[0], &srgb[0]);
+        if !same_size(h0, s0)
+            || !h0
+                .px
+                .iter()
+                .zip(&s0.px)
+                .all(|(a, b)| (0..3).all(|c| a[c] == b[c]))
+        {
+            return Err("mip 0 differs".into());
+        }
+        let mut levels = vec![];
+        for (k, (h, s)) in hdr.iter().zip(srgb).enumerate().skip(1) {
+            if !same_size(h, s) {
+                return Err(format!("level {k} sizes differ"));
+            }
+            let mut l = Level {
+                level: k,
+                width: h.width,
+                height: h.height,
+                texels: h.px.len() as u64,
+                differing: 0,
+                above_one: 0,
+                max_hdr: None,
+            };
+            for (a, b) in h.px.iter().zip(&s.px) {
+                // `f32::min` returns the other operand for a NaN, so a NaN is checked first.
+                let differs =
+                    (0..3).any(|c| a[c].is_nan() || b[c].is_nan() || a[c].min(1.0) != b[c]);
+                l.differing += u64::from(differs);
+                l.above_one += u64::from(a[..3].iter().any(|&v| v > 1.0));
+                for &v in a[..3].iter().filter(|v| v.is_finite()) {
+                    l.max_hdr = max_opt(l.max_hdr, Some(f64::from(v)));
+                }
+            }
+            levels.push(l);
+        }
+        Ok(levels)
+    }
+
+    /// The BC6H and the BC7 job of one output compared, or why not.
+    fn pair(h: &ResolvedJob, s: &ResolvedJob) -> Result<Vec<Level>, String> {
+        for (side, j) in [("bc6h", h), ("bc7", s)] {
+            if !matches!(j.status, JobStatus::Ready) {
+                return Err(format!("the {side} job is not ready: {:?}", j.status));
+            }
+            if j.profile.mips.filter != MipFilter::Kaiser {
+                return Err(format!(
+                    "the {side} job resolved mips.filter {:?}",
+                    j.profile.mips.filter
+                ));
+            }
+        }
+        let prep = |side: &str, j: &ResolvedJob| {
+            crate::mip_quality::prepare_job(j).map_err(|e| format!("{side} prepare error: {e}"))
+        };
+        let (ph, ps) = (prep("bc6h", h)?, prep("bc7", s)?);
+        compare(&ph.chain, &ps.chain)
+    }
+
+    /// Plans `input` as BC6H and as BC7, both with Kaiser, and compares each output's pair (one pair prepared at a
+    /// time). The BC7 side sets no blanket tag: `glow`, `diffuse` and `landscape_diffuse` keep their `unorm`, and
+    /// `pbr_emissive` takes `srgb`, the only tag BC7 allows it; the chain's domain follows `color.content`, `srgb` for all.
+    pub(crate) fn report(input: &Path) -> Report {
+        const HDR: &str = "format=bc6h_uf16;color.tag=n/a;alpha.policy=remove;mips.filter=kaiser";
+        const SRGB: &str =
+            "format=bc7;alpha.policy=remove;mips.filter=kaiser;subtype:pbr_emissive.color.tag=srgb";
+        let scratch = tempfile::tempdir().unwrap();
+        let side = |sets: &str, name: &str| {
+            let plan = crate::mip_quality::plan(input, &scratch.path().join(name), sets);
+            let root = plan.request.output_root.clone();
+            plan.jobs
+                .into_iter()
+                .map(|j| (crate::manifest::output_key(&root, &j.output), j))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let (hdr, srgb) = (side(HDR, "bc6h"), side(SRGB, "bc7"));
+        let mut r = Report::default();
+        let keys: BTreeSet<&String> = hdr.keys().chain(srgb.keys()).collect();
+        for key in keys {
+            let outcome = match (hdr.get(key), srgb.get(key)) {
+                (Some(h), Some(s)) => pair(h, s),
+                _ => Err("unmatched key".into()),
+            };
+            match outcome {
+                Ok(levels) => {
+                    r.pairs += 1;
+                    for l in &levels {
+                        r.totals.differing += l.differing;
+                        r.totals.above_one += l.above_one;
+                        r.totals.max_hdr = max_opt(r.totals.max_hdr, l.max_hdr);
+                    }
+                    r.files.insert(key.clone(), File { levels });
+                }
+                Err(reason) => r.skipped.push(Skip {
+                    output: key.clone(),
+                    reason,
+                }),
+            }
+        }
+        r
+    }
+}
+
+/// Writes [`k3::report`] of `SDC_KAISER_K3_INPUT` to the new file `SDC_KAISER_K3_OUT` as JSON.
+#[test]
+#[ignore = "needs SDC_KAISER_K3_INPUT and SDC_KAISER_K3_OUT"]
+fn hdr_kaiser_matches_srgb_kaiser() {
+    use std::io::Write;
+    let Some([input, out]) = env_paths(["SDC_KAISER_K3_INPUT", "SDC_KAISER_K3_OUT"]) else {
+        eprintln!("skipped: set SDC_KAISER_K3_INPUT and SDC_KAISER_K3_OUT");
+        return;
+    };
+    let mut file = create_new(&out);
+    let report = k3::report(&input);
+    serde_json::to_writer_pretty(&mut file, &report).unwrap();
+    file.write_all(b"\n").unwrap();
+    file.sync_all().unwrap();
+    eprintln!(
+        "{} pairs, {} skipped, {} differing texels; {}",
+        report.pairs,
+        report.skipped.len(),
+        report.totals.differing,
+        out.display()
+    );
 }
 
 mod breakdown {
@@ -1183,5 +1385,92 @@ mod tests {
             "{:?}",
             d.reasons
         );
+    }
+
+    /// K3's comparison by value (hand values): -0.0 against 0.0 agrees (`c.max(0.0)` and `c.clamp(0.0, 1.0)` may give
+    /// either sign), 1.5 against 1.0 agrees and counts above 1, a NaN differs, and another mip 0 is not compared.
+    /// Catches a bit comparison, a NaN read through `f32::min` (which returns 1.0), and an unchecked mip 0.
+    #[test]
+    fn k3_compares_values_not_bits() {
+        use crate::image::Rgba32F;
+        let chain = |level1: [f32; 3]| {
+            vec![
+                Rgba32F::new(2, 1, [0.5, 0.5, 0.5, 1.0]),
+                Rgba32F::new(1, 1, [level1[0], level1[1], level1[2], 1.0]),
+            ]
+        };
+        let l = k3::compare(&chain([-0.0, 1.5, 0.25]), &chain([0.0, 1.0, 0.25])).unwrap();
+        assert_eq!((l[0].differing, l[0].above_one, l[0].texels), (0, 1, 1));
+        assert_eq!(l[0].max_hdr, Some(1.5));
+        let l = k3::compare(&chain([f32::NAN, 0.5, 0.25]), &chain([1.0, 0.5, 0.25])).unwrap();
+        assert_eq!(l[0].differing, 1);
+        let mut other = chain([0.0, 0.5, 0.25]);
+        other[0].px[1][2] = 0.75;
+        let e = k3::compare(&chain([0.0, 0.5, 0.25]), &other).unwrap_err();
+        assert_eq!(e, "mip 0 differs");
+    }
+
+    /// The K3 run on three generated 64x64 16-bit sources (mid-tones with a hard step), typed by `[files]` as the
+    /// BC6H corpus's `sdc.toml` types them: `pbr_emissive`, `glow` and `diffuse`. Every job resolves Ready with Kaiser
+    /// on both sides, every pair is compared with levels 1 to 6 at their sizes, the HDR chain clamped at 1 equals the
+    /// sRGB chain, and the JSON carries the field names `check-criteria.py` reads. Catches a set string that leaves a
+    /// job not Ready or not Kaiser, keys that do not match across the two plans, a level row with the wrong size or
+    /// count, and a pair whose two sides start from different mip 0s.
+    #[test]
+    fn k3_report_compares_both_kaiser_paths_on_generated_sources() {
+        let d = tempfile::tempdir().unwrap();
+        let toml = "[files.\"pbr/lamp_g.png\"]\nsubtype = \"pbr_emissive\"\n\
+                    [files.\"effects/flame_g.png\"]\nsubtype = \"glow\"\n\
+                    [files.\"armor/iron.png\"]\nsubtype = \"diffuse\"\n";
+        std::fs::write(d.path().join("sdc.toml"), toml).unwrap();
+        for rel in [
+            "textures/pbr/lamp_g.png",
+            "textures/effects/flame_g.png",
+            "textures/armor/iron.png",
+        ] {
+            let p = d.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            image::ImageBuffer::from_fn(64, 64, |x, y| {
+                let v = if x < 32 { 9000u16 } else { 52000 };
+                image::Rgb([v, 20000 + (y * 400) as u16, 65535 - v])
+            })
+            .save(&p)
+            .unwrap();
+        }
+        let r = k3::report(d.path());
+        assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+        assert_eq!(r.pairs, 3);
+        assert_eq!(r.files.len(), 3);
+        for (key, f) in &r.files {
+            let sizes: Vec<_> = f
+                .levels
+                .iter()
+                .map(|l| (l.level, l.width, l.height))
+                .collect();
+            let want: Vec<_> = (1..=6usize).map(|l| (l, 64 >> l, 64 >> l)).collect();
+            assert_eq!(sizes, want, "{key}");
+            assert!(f
+                .levels
+                .iter()
+                .all(|l| l.texels == u64::from(l.width * l.height)));
+        }
+        assert_eq!(r.totals.differing, 0);
+        let v = serde_json::to_value(&r).unwrap();
+        let level = &v["files"].as_object().unwrap().values().next().unwrap()["levels"][0];
+        for k in [
+            "level",
+            "width",
+            "height",
+            "texels",
+            "differing",
+            "above_one",
+            "max_hdr",
+        ] {
+            assert!(level.get(k).is_some(), "{k}: {level}");
+        }
+        for k in ["differing", "above_one", "max_hdr"] {
+            assert!(v["totals"].get(k).is_some(), "{k}");
+        }
+        assert!(v["pairs"].is_u64() && v["skipped"].is_array());
     }
 }

@@ -35,8 +35,9 @@ fn info(bit_depth: u8, has_alpha: bool, is_float: bool) -> SourceInfo {
     }
 }
 
-/// What a planned load of PNGs made here (8-bit RGBA, 16-bit RGB, gray) and of one packed image (two gray members)
-/// gives: the decoder and pack assembly are as much a part of a cached analysis as `analyse_with` is.
+/// What a planned load of PNGs made here (8-bit RGBA, 16-bit RGB, gray), of an OpenEXR with alpha and of one packed
+/// image (two gray members) gives: the decoder and pack assembly are as much a part of a cached analysis as
+/// `analyse_with` is.
 fn hash_loaded(h: &mut Sha256, hints: &[AnalyseHints]) {
     let d = tempfile::tempdir().unwrap();
     let p = |n: &str| d.path().join(n);
@@ -56,11 +57,21 @@ fn hash_loaded(h: &mut Sha256, hints: &[AnalyseHints]) {
     ImageBuffer::from_fn(16, 16, |x, _| Luma([255 - x as u8 * 11]))
         .save(p("gray2.png"))
         .unwrap();
-    for name in ["rgba8.png", "rgb16.png", "gray.png"] {
+    // Premultiplied colour, one texel at A = 0: planning un-premultiplies it and records the stored maxima.
+    image::DynamicImage::ImageRgba32F(ImageBuffer::from_fn(6, 4, |x, y| {
+        let a = if x == 0 { 0.0 } else { x as f32 / 5.0 };
+        Rgba([0.8 * a, y as f32 / 4.0, 0.3, a])
+    }))
+    .save(p("rgba.exr"))
+    .unwrap();
+    for name in ["rgba8.png", "rgb16.png", "gray.png", "rgba.exr"] {
         let (im, info, meta) = load_image_meta(&p(name)).unwrap();
         h.update(format!("{info:?}{meta:?}"));
         for &hi in hints {
-            h.update(serde_json::to_vec(&analyse_with(&im, &info, hi)).unwrap());
+            // As planning fills it (api.rs): the stored maxima are part of a cached entry.
+            let mut a = analyse_with(&im, &info, hi);
+            a.exr_stored = meta.exr_stored.map(Into::into);
+            h.update(serde_json::to_vec(&a).unwrap());
         }
         let t = make_thumbnail(&im, &info);
         h.update(&t.rgba);

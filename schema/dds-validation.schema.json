@@ -76,6 +76,7 @@
         "CFG-INVALID",
         "CFG-FILE-UNMATCHED",
         "CFG-FILTER-IGNORED",
+        "CFG-FILTER-RANGE",
         "CFG-PRESET-SKIPPED",
         "CFG-GREEN-CONFLICT",
         "DIM-NPOT",

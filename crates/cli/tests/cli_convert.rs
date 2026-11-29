@@ -707,6 +707,44 @@ fn unscoped_kaiser_prints_a_colour_only_line() {
     assert!(fx.dds("textures/a/wall_n.dds").exists());
 }
 
+/// Note LZ2: Kaiser on BC6H for an image above 1 uses tent, and the console says so in one Info line with the input's
+/// path and the peak (hand value: the fixture peaks at 4). The CLI shows Info only for named codes, so a dropped code
+/// would pass every engine test.
+#[test]
+fn hdr_kaiser_above_one_prints_a_range_line() {
+    let fx = Fx::new();
+    image::DynamicImage::ImageRgb32F(ImageBuffer::from_fn(16, 16, |x, y| {
+        Rgb([4.0 * x as f32 / 15.0, 2.0 * y as f32 / 15.0, 0.25])
+    }))
+    .save(fx.p("in/textures/a/lamp.hdr"))
+    .unwrap();
+    let o = fx.convert(&[
+        "--set",
+        "subtype=glow",
+        "--set",
+        "format=bc6h_uf16",
+        "--set",
+        "color.tag=n/a",
+        "--set",
+        "alpha.policy=remove",
+        "--set",
+        "mips.filter=kaiser",
+    ]);
+    assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+    let log = text(&o.stderr);
+    let lines: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("CFG-FILTER-RANGE"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{log}");
+    assert!(
+        lines[0].starts_with("info ")
+            && lines[0].contains("lamp.hdr: CFG-FILTER-RANGE ")
+            && lines[0].ends_with("peaks at 4; used tent"),
+        "{log}"
+    );
+}
+
 #[test]
 fn if_changed_skip_and_unknown_existing() {
     let fx = Fx::new();

@@ -105,6 +105,17 @@ pub(crate) fn decoded_chain(
     }
 }
 
+// A chain of linear RGB already (a decoded HDR DDS clamped to [0, 1]): tagged, so `sample_linear` filters the values
+// as they are and `frame_codes` applies sRGB once, when it writes the frame.
+pub(crate) fn decoded_chain_linear(levels: &[Vec<[f64; 4]>], dims: &[(u32, u32)]) -> DecodedChain {
+    debug_assert_eq!(levels.len(), dims.len());
+    DecodedChain {
+        dims: dims.to_vec(),
+        px: levels.to_vec(),
+        srgb_tag: true,
+    }
+}
+
 fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }

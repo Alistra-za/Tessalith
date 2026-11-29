@@ -2087,6 +2087,86 @@ mod tests {
         );
     }
 
+    /// A 64x32 hard step, 0 left of the middle column and 1 from it, opaque: Kaiser rings below 0 and above 1 at it.
+    fn hard_step() -> Rgba32F {
+        let mut img = Rgba32F::new(64, 32, [0.0, 0.0, 0.0, 1.0]);
+        for (i, px) in img.px.iter_mut().enumerate() {
+            if i % 64 >= 32 {
+                px[..3].copy_from_slice(&[1.0; 3]);
+            }
+        }
+        img
+    }
+
+    fn kaiser_glow_bc6h() -> Profile {
+        let mut p = profile(Subtype::Glow);
+        p.format = Format::Bc6hUf16;
+        p.color.tag = ColorTag::NotApplicable;
+        p.alpha.policy = AlphaPolicy::Remove;
+        p.mips.filter = MipFilter::Kaiser;
+        p
+    }
+
+    /// Note LZ2: an Hdr-domain `glow` BC6H chain with Kaiser over a 0/1 step is clamped at 0 only. The premise: the
+    /// direct resample of level 1 goes below 0, so the clamp at 0 is live; some level goes above 1, so nothing clamps
+    /// at 1 (a box chain of a 0/1 image never does). Catches Kaiser still falling back to box on HDR, a clamp at 1 on
+    /// the Hdr domain, and the Hdr clamp at 0 dropped.
+    #[test]
+    fn hdr_kaiser_chain_clamps_at_0_only() {
+        let p = kaiser_glow_bc6h();
+        let w = work(hard_step(), Domain::Hdr, false);
+        let c = build_chain_for_output(&w, &p, None, Subtype::Glow);
+        let (ex, ey) = resolve_edges(&c[0], &p);
+        let raw = crate::filter::resample_rgb_xy(
+            &c[0],
+            (c[1].width, c[1].height),
+            MipFilter::Kaiser,
+            p.mips.kaiser_width,
+            ex,
+            ey,
+        );
+        assert!(
+            raw.px.iter().any(|q| q[..3].iter().any(|&v| v < 0.0)),
+            "the fixture must ring below 0"
+        );
+        for (k, level) in c.iter().enumerate().skip(1) {
+            assert!(
+                level.px.iter().all(|q| q[..3].iter().all(|&v| v >= 0.0)),
+                "level {k} below 0"
+            );
+        }
+        assert!(
+            c.iter()
+                .skip(1)
+                .any(|l| l.px.iter().any(|q| q[..3].iter().any(|&v| v > 1.0))),
+            "some level must keep its overshoot above 1"
+        );
+    }
+
+    /// `mips.anti_ringing` and `mips.kaiser_width` apply on the HDR Kaiser path as on sRGB colour: keyless, level 1
+    /// rings outside its footprint, keyed every level stays inside; width 6 changes level 1. Catches the two settings
+    /// ignored on the Hdr domain (a box chain is inside its footprints and the same at every width).
+    #[test]
+    fn hdr_kaiser_takes_anti_ringing_and_kaiser_width() {
+        let w = work(hard_step(), Domain::Hdr, false);
+        let mut p = kaiser_glow_bc6h();
+        let keyless = build_chain_for_output(&w, &p, None, Subtype::Glow);
+        assert!(
+            worst_outside(&keyless[0], &keyless[1]) > 1e-4,
+            "keyless must ring"
+        );
+        p.mips.anti_ringing = true;
+        let keyed = build_chain_for_output(&w, &p, None, Subtype::Glow);
+        for (k, level) in keyed.iter().enumerate().skip(1) {
+            let out = worst_outside(&keyed[0], level);
+            assert!(out <= 1e-7, "level {k}: {out} outside its footprint");
+        }
+        p.mips.anti_ringing = false;
+        p.mips.kaiser_width = 6;
+        let wide = build_chain_for_output(&w, &p, None, Subtype::Glow);
+        assert_ne!(wide[1].px, keyless[1].px, "width 6 must change level 1");
+    }
+
     /// Passes without the key too (a pin of the exact value): wrap edges, columns alternating 0.25 and 0.75 (alpha 0
     /// and 1), 2:1. By symmetry every level-1 texel is the mean of both, 0.5, and 0.5 lies inside its footprint
     /// [0.25, 0.75], so a correct clamp leaves it. Catches a clamp that replaces every RGB with its footprint

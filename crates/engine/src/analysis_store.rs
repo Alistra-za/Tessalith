@@ -21,9 +21,10 @@ const TOUCH_AFTER: Duration = Duration::from_secs(24 * 3600);
 
 /// Bump whenever decoding (`load_image_meta`), `analyse_with`, `make_thumbnail`, pack assembly or any `Analysis` field
 /// changes what it produces: entries written under another value are ignored. The pin test (analysis_version.rs)
-/// fails when those change for what it runs: PNG (8-bit, 16-bit, gray), 2D BC1/BC5/BC7 and single-cube DDS, two
-/// packs, and the `Analysis` schema. PSD and Krita/ORA decoding are not run by it: bump by hand (Note DZ4).
-pub const ANALYSIS_VERSION: u32 = 3;
+/// fails when those change for what it runs: PNG (8-bit, 16-bit, gray), an OpenEXR with alpha, 2D BC1/BC5/BC7 and
+/// single-cube DDS, two packs, and the `Analysis` schema. PSD and Krita/ORA decoding are not run by it: bump by hand
+/// (Note DZ4). 4: `Analysis::exr_stored`, so a cached entry serves both `alpha.exr_straight` settings.
+pub const ANALYSIS_VERSION: u32 = 4;
 
 const EXT: &str = "ent";
 
