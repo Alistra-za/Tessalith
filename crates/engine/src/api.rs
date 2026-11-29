@@ -5316,6 +5316,18 @@ mod tests {
             taps("b.png", (4096, 16), k, 6, true),
             (2048 + 8) * (24 + 28 * 16) + 28 * 8
         );
+        // (c) One axis keeps its size of 1, so only the other holds raw weights, and the charge takes that axis's.
+        // 1x64, width 3: the chain's largest step is 64 -> 1 (stretch 64, reach 193, capacity 388): the kept axis's
+        // table 1·(24 + 16) plus the other's 24 + 388·16 and its raw vector 388·8 = 9,376 (level 1 gives 9,128).
+        // Charging only the x axis's raw weights (0 here) would give 9,000 at level 1. The transpose pins the y axis.
+        // hand value
+        for (name, dims) in [("c.png", (1, 64)), ("d.png", (64, 1))] {
+            assert_eq!(
+                taps(name, dims, k, 3, false),
+                (24 + 16) + (24 + 388 * 16) + 388 * 8,
+                "{dims:?}"
+            );
+        }
     }
 
     /// Note LX6: with `mips.coverage_rank = tent` on a coverage-preserving job, `job_bytes` adds the larger of the rank

@@ -1114,7 +1114,14 @@ pub(crate) mod tests {
                 .map(|&(k, w)| (i64::from(k) - 4 * i as i64, w.to_bits()))
                 .collect()
         };
-        assert_ne!(by_offset(0), by_offset(8), "edge rows differ");
+        let (edge_row, inner_row) = (by_offset(0), by_offset(8));
+        let differs_at_a_shared_offset = edge_row
+            .iter()
+            .any(|&(o, wa)| inner_row.iter().any(|&(p, wb)| o == p && wa != wb));
+        assert!(
+            differs_at_a_shared_offset,
+            "edge rows differ in weight bits at an offset both share"
+        );
         // Premise 2: at a fractional stretch the raw weights differ from row to row.
         let raw_bits = |n, m, i| -> Vec<u64> {
             frozen_kaiser_raw_row(n, m, 3, i)
