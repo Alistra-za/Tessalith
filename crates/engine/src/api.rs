@@ -73,8 +73,10 @@ pub enum OverwriteScope {
     /// before its write.
     Foreign,
     /// Also write each listed output while its bytes still hash to the approved SHA-256, whatever its verdict was. Keyed
-    /// by `publish::path_key(output)`; a key naming no output of the run is ignored.
-    Approved(BTreeMap<String, String>),
+    /// by `publish::path_key(output)`; the value is the exact path the approval was made for (FS-C18) and the hash. An
+    /// output counts as approved only when its path equals that path exactly, with no case or Unicode folding, so a
+    /// different file whose key folds to the same one is not approved. A key naming no output of the run is ignored.
+    Approved(BTreeMap<String, (PathBuf, String)>),
 }
 
 /// The disposition of one scoped, ready primary output under the request's existing-output policy.
@@ -91,6 +93,12 @@ pub enum PreviewVerdict {
     // a stamp that moved or is missing: P1, FS-C2), that cannot be read, or that appeared where classification found
     // none: not Tessalith's, so kept under `if-changed` and re-encode.
     ChangedExisting,
+    // Note LY, FS-C19: an approved output (`OverwriteScope::Approved`) whose bytes, as classification already read
+    // them, no longer hash to the approved SHA-256: kept, as the run keeps it (`ChangedSinceApproved`).
+    ChangedSinceApproved,
+    // Note LY, FS-C19: an approved output the preview did not read (no record, or its stamp matched): written only if
+    // its bytes still hash to the approved SHA-256, which the run checks again at publication.
+    WillWriteIfUnchanged,
     OnExistingSkip,
 }
 
@@ -1490,9 +1498,11 @@ fn scoped<'a>(req: &'a BatchRequest, output: &Path) -> Scoped<'a> {
         OverwriteScope::Approved(map) if map.is_empty() => Scoped::default(),
         OverwriteScope::Approved(map) => Scoped {
             foreign: false,
+            // FS-C18: the folded key finds the approval, the exact path decides it.
             approved: map
                 .get(&crate::publish::path_key(output))
-                .map(String::as_str),
+                .filter(|(path, _)| path == output)
+                .map(|(_, sha256)| sha256.as_str()),
         },
     }
 }
@@ -1520,6 +1530,32 @@ fn scope_verdict(
             PreviewVerdict::WillWrite
         }
         verdict => verdict,
+    }
+}
+
+/// The preview's view of an approval (FS-C19): a write the scope approved is `ChangedSinceApproved` when the hash
+/// classification already took of the file differs from the approved one, `WillWrite` when it matches, and
+/// `WillWriteIfUnchanged` when it took none (the preview adds no read). The run decides at publication regardless.
+fn preview_approval(
+    verdict: PreviewVerdict,
+    scope: Scoped,
+    presence: Presence,
+    ownership: Option<&Ownership>,
+) -> PreviewVerdict {
+    let (PreviewVerdict::WillWrite, Some(approved), Presence::Present) =
+        (verdict, scope.approved, presence)
+    else {
+        return verdict;
+    };
+    match ownership {
+        Some(Ownership::Ours { observed } | Ownership::NotOurs { observed, .. }) => {
+            match observed {
+                Observation::Present { sha256 } if sha256 == approved => verdict,
+                Observation::Present { .. } => PreviewVerdict::ChangedSinceApproved,
+                _ => verdict,
+            }
+        }
+        None => PreviewVerdict::WillWriteIfUnchanged,
     }
 }
 
@@ -3977,9 +4013,10 @@ impl Engine {
                     ownership.as_ref(),
                 );
                 let scope = scoped(&plan.request, &job.output);
+                let verdict = scope_verdict(verdict, scope, presence, ownership.as_ref());
                 (
                     key,
-                    scope_verdict(verdict, scope, presence, ownership.as_ref()),
+                    preview_approval(verdict, scope, presence, ownership.as_ref()),
                 )
             })
             .collect();
@@ -4333,6 +4370,10 @@ impl Engine {
                     continue;
                 }
                 PreviewVerdict::WillWrite => None,
+                // Only `preview_approval` makes these; the run decides an approval at publication.
+                PreviewVerdict::ChangedSinceApproved | PreviewVerdict::WillWriteIfUnchanged => {
+                    unreachable!("a preview-only verdict reached the run")
+                }
                 PreviewVerdict::Current => {
                     if req.validate && req.on_existing == OnExisting::IfChanged {
                         if let Some(entry) = existing.get(&job_key).filter(|entry| {
@@ -5782,7 +5823,7 @@ mod tests {
         );
         assert_eq!(
             preview(IfChanged, approved(&[(&a, b"a foreign")])),
-            (WillWrite, UnknownExisting)
+            (WillWriteIfUnchanged, UnknownExisting)
         );
         assert_eq!(
             preview(Skip, OverwriteScope::Foreign),
@@ -6083,12 +6124,17 @@ mod tests {
         (dir, summary, sink.take(), out)
     }
 
-    /// `Approved` of `(path_key(output), sha256_hex(bytes))` pairs.
+    /// `Approved` of `(path_key(output), (output, sha256_hex(bytes)))` pairs.
     fn approved(pairs: &[(&Path, &[u8])]) -> OverwriteScope {
         OverwriteScope::Approved(
             pairs
                 .iter()
-                .map(|(p, b)| (crate::publish::path_key(p), crate::publish::sha256_hex(b)))
+                .map(|(p, b)| {
+                    (
+                        crate::publish::path_key(p),
+                        (p.to_path_buf(), crate::publish::sha256_hex(b)),
+                    )
+                })
                 .collect(),
         )
     }
@@ -6151,6 +6197,134 @@ mod tests {
         assert_eq!((summary.converted, summary.skipped), (0, 1));
     }
 
+    /// FS-C18: an approval binds the exact path. Two folders whose names fold to one `path_key` (`İ` U+0130 and `i`
+    /// with U+0307) hold the same foreign `a.dds`; approving the first leaves the second's file alone.
+    #[test]
+    fn an_approval_binds_the_exact_path_not_its_folded_key() {
+        let (dir, engine, mut req) = preview_fixture();
+        let (first, second) = (dir.path().join("\u{130}"), dir.path().join("i\u{307}"));
+        for folder in [&first, &second] {
+            std::fs::create_dir(folder).unwrap();
+            std::fs::write(folder.join("a.dds"), b"same foreign bytes").unwrap();
+        }
+        let (approved_path, run_path) = (first.join("a.dds"), second.join("a.dds"));
+        assert_eq!(
+            crate::publish::path_key(&approved_path),
+            crate::publish::path_key(&run_path),
+            "the fixture needs one folded key"
+        );
+        assert!(
+            approved_path != run_path,
+            "and two names (a filesystem that folds them is no fixture)"
+        );
+        req.output_root = second;
+        req.write_only = Some([crate::sets::set_key(&req.output_root, "a")].into());
+        req.overwrite = approved(&[(&approved_path, b"same foreign bytes")]);
+        let cancel = CancelToken::default();
+        let rep = Reporter::new(Arc::new(crate::events::VecSink::default()), "exact path");
+        let plan = engine.plan(req, &rep, &cancel).unwrap();
+        let summary = engine.run(plan, &rep, &cancel).unwrap();
+        assert_eq!(std::fs::read(&run_path).unwrap(), b"same foreign bytes");
+        assert_eq!((summary.converted, summary.skipped), (0, 1), "{summary:?}");
+        assert_eq!(summary.not_written.len(), 1, "{summary:?}");
+        assert_eq!(summary.not_written[0].path, run_path);
+        assert_eq!(summary.not_written[0].reason, NotWrittenReason::Unrecorded);
+    }
+
+    /// `a.dds` with the bytes `edited` on disk (recorded as written by a first export when `recorded`, else just
+    /// there), approved as `approve`: the preview's verdict for it, then the run's summary on the same unchanged disk.
+    fn preview_then_run(
+        recorded: bool,
+        approve: &[u8],
+    ) -> (PreviewVerdict, BatchSummary, PathBuf, tempfile::TempDir) {
+        let (dir, engine, mut req) = preview_fixture();
+        req.write_only = Some([crate::sets::set_key(&req.output_root, "a")].into());
+        let cancel = CancelToken::default();
+        let rep = Reporter::new(Arc::new(crate::events::VecSink::default()), "approval");
+        let a = req.output_root.join("a.dds");
+        if recorded {
+            let plan = engine.plan(req.clone(), &rep, &cancel).unwrap();
+            assert_eq!(engine.run(plan, &rep, &cancel).unwrap().converted, 1);
+        } else {
+            std::fs::create_dir_all(&req.output_root).unwrap();
+        }
+        std::fs::write(&a, b"edited").unwrap();
+        req.overwrite = approved(&[(&a, approve)]);
+        let plan = engine.plan(req, &rep, &cancel).unwrap();
+        let verdict = engine.currency_preview(&plan, &cancel).unwrap()["a.dds"];
+        let summary = engine.run(plan, &rep, &cancel).unwrap();
+        (verdict, summary, a, dir)
+    }
+
+    /// FS-C19: a recorded output edited since it was approved previews as kept, and the run keeps it for that reason;
+    /// the same edit approved as it is previews and runs as a write.
+    #[test]
+    fn the_preview_shows_a_stale_approval_the_run_refuses() {
+        let (verdict, summary, a, _dir) = preview_then_run(true, b"seen");
+        assert_eq!(verdict, PreviewVerdict::ChangedSinceApproved);
+        assert_eq!(std::fs::read(&a).unwrap(), b"edited");
+        assert_eq!(summary.not_written.len(), 1, "{summary:?}");
+        assert_eq!(
+            summary.not_written[0].reason,
+            NotWrittenReason::ChangedSinceApproved
+        );
+        let (verdict, summary, a, _dir) = preview_then_run(true, b"edited");
+        assert_eq!(verdict, PreviewVerdict::WillWrite);
+        assert!(std::fs::read(&a).unwrap() != b"edited");
+        assert_eq!(summary.converted, 1, "{summary:?}");
+    }
+
+    /// FS-C19: an unrecorded output is not read by the preview, so an approved write is marked conditional; the run
+    /// then reads it and keeps a stale one.
+    #[test]
+    fn the_preview_marks_an_unread_approved_write_conditional() {
+        let (verdict, summary, a, _dir) = preview_then_run(false, b"seen");
+        assert_eq!(verdict, PreviewVerdict::WillWriteIfUnchanged);
+        assert_eq!(std::fs::read(&a).unwrap(), b"edited");
+        assert_eq!(summary.not_written.len(), 1, "{summary:?}");
+        assert_eq!(
+            summary.not_written[0].reason,
+            NotWrittenReason::ChangedSinceApproved
+        );
+        let (verdict, summary, _, _dir) = preview_then_run(false, b"edited");
+        assert_eq!(verdict, PreviewVerdict::WillWriteIfUnchanged);
+        assert_eq!(summary.converted, 1, "{summary:?}");
+    }
+
+    /// Review Minor: one batch keeps `a.dds` at classification (unrecorded)
+    /// and `b.dds` at publication (a stale approval), and `batch_done` lists both once, in path order, each with its
+    /// own reason.
+    #[test]
+    fn batch_done_lists_each_refusal_once_with_its_reason() {
+        let (_dir, summary, events, out) = export_over(
+            &["a", "b"],
+            &[("a", b"a foreign"), ("b", b"edited")],
+            OnExisting::IfChanged,
+            |out| approved(&[(&out.join("b.dds"), b"seen")]),
+        );
+        assert_eq!(summary.not_written.len(), 2, "{summary:?}");
+        let done = events
+            .into_iter()
+            .find(|e| matches!(e.kind, EventKind::BatchDone { .. }))
+            .expect("batch_done");
+        let value = serde_json::to_value(&done).unwrap();
+        let listed = value
+            .as_object()
+            .and_then(|o| {
+                o.values()
+                    .find_map(|v| v.get("not_written"))
+                    .or(o.get("not_written"))
+            })
+            .expect("not_written")
+            .clone();
+        let want = serde_json::json!([
+            {"path": slash(&out.join("a.dds")), "reason": NotWrittenReason::Unrecorded.to_string()},
+            {"path": slash(&out.join("b.dds")), "reason": NotWrittenReason::ChangedSinceApproved.to_string()},
+        ]);
+        assert_eq!(listed, want);
+        assert_ne!(want[0]["reason"], want[1]["reason"]);
+    }
+
     /// Review C1 setup: `a.dds` exported, then edited with its size and mtime kept, and its source changed. The
     /// rerun finds it stale without reading it, so only publication sees the edit. A third export runs under
     /// `scope(a.dds, the hash the rerun listed)`. Gives the rerun's and the third export's summaries, `a.dds` and the
@@ -6207,7 +6381,13 @@ mod tests {
     #[test]
     fn an_approval_reaches_a_job_the_verdict_called_stale() {
         let (_dir, listed, rerun, a, edited) = rerun_a_same_stamp_edit(|a, disk| {
-            OverwriteScope::Approved([(crate::publish::path_key(a), disk.to_owned())].into())
+            OverwriteScope::Approved(
+                [(
+                    crate::publish::path_key(a),
+                    (a.to_path_buf(), disk.to_owned()),
+                )]
+                .into(),
+            )
         });
         assert_listed_changed(&listed, &edited);
         assert_eq!((rerun.converted, rerun.skipped), (1, 0), "{rerun:?}");
@@ -6256,7 +6436,7 @@ mod tests {
         let (_dir, _, req) = preview_fixture();
         for scope in [
             OverwriteScope::Foreign,
-            OverwriteScope::Approved([("k".into(), "v".into())].into()),
+            OverwriteScope::Approved([("k".into(), ("p".into(), "v".into()))].into()),
         ] {
             let other = BatchRequest {
                 overwrite: scope,

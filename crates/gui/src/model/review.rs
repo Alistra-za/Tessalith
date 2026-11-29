@@ -890,9 +890,13 @@ impl AppModel {
                     Some(PreviewVerdict::Kept { .. } | PreviewVerdict::OnExistingSkip) => {
                         writes.kept.push(path)
                     }
-                    Some(PreviewVerdict::UnknownExisting | PreviewVerdict::ChangedExisting) => {
-                        writes.protected.push(path)
-                    }
+                    Some(
+                        PreviewVerdict::UnknownExisting
+                        | PreviewVerdict::ChangedExisting
+                        | PreviewVerdict::ChangedSinceApproved,
+                    ) => writes.protected.push(path),
+                    // An approved file the preview did not read: a write the hash check may still refuse.
+                    Some(PreviewVerdict::WillWriteIfUnchanged) => return Some((path, true)),
                     Some(PreviewVerdict::WillWrite) => {
                         writes.known_writes += 1;
                         return Some((path, false));
