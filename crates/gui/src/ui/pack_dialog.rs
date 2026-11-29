@@ -1,9 +1,10 @@
 //! "Pack textures into BSAs" (Note IK9). The draft is `model.pack.draft`; Pack runs `vfs::pack` on a thread
 //! (`model::pack`), and the dialog shows its progress, then what it wrote or why it stopped. Keys: while editing Esc
 //! closes and Enter does nothing (Note FC5: Pack writes, so it needs a pointer or AccessKit click, never Enter or
-//! Space on its focused button); while running only Cancel acts (it stops the job, the dialog stays until it ends);
+//! Space on its focused button); while running only Cancel acts (it stops the job, the dialog stays until it ends, and Cancel is off once
+//! Pack is stopping);
 //! once done Enter and Esc close, which acknowledges the result.
-use super::dialogs::{dialog, dialog_hover, Role, DIALOG_LIST_SHARE};
+use super::dialogs::{dialog, footer_dialog, Footer, Role, DIALOG_LIST_SHARE};
 use crate::model::code_text::counted;
 use crate::model::export::fmt_duration;
 use crate::model::picker::BUSY_HOVER;
@@ -19,6 +20,21 @@ const WIDTH: f32 = 560.0;
 const LABEL_WIDTH: f32 = 80.0;
 /// A path longer than this is cut in the middle; the row's room at `WIDTH`, less a Choose… button.
 const PATH_CHARS: usize = 60;
+
+/// The running Cancel's reason once Pack is stopping.
+pub const STOPPING_HOVER: &str = "Pack is already stopping";
+
+/// Pack's footers: a disabled button's reason is on hover and is its AccessKit description (Note IK9).
+fn described<'a>(
+    buttons: &'a [(&'a str, Role, bool)],
+    hovers: &'a [Option<&'a str>],
+) -> Footer<'a> {
+    Footer {
+        buttons,
+        hovers,
+        describe: true,
+    }
+}
 
 /// What the footer clicked or the body asked for this frame.
 enum Act {
@@ -48,8 +64,12 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
                 }
                 s
             };
-            let buttons = [("Cancel", Role::Plain, true)];
-            let (_, clicked) = dialog(ctx, "pack", false, WIDTH, TITLE, &buttons, |ui| {
+            // Once stopping, a second Cancel could do nothing more (ui-rules: a control that cannot act is off).
+            let stopping = model.pack.stopping();
+            let buttons = [("Cancel", Role::Plain, !stopping)];
+            let hovers = [stopping.then_some(STOPPING_HOVER)];
+            let footer = described(&buttons, &hovers);
+            let (_, clicked) = footer_dialog(ctx, "pack", false, WIDTH, TITLE, footer, |ui| {
                 ui.label(line);
                 ui.weak(
                     "Cancel stops it before the archives are put in place; once that has started, it finishes.",
@@ -66,16 +86,11 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
                 ("Open folder", Role::Plain, off.is_none()),
             ];
             let height = ctx.content_rect().height() * DIALOG_LIST_SHARE;
-            let (k, clicked) = dialog_hover(
-                ctx,
-                "pack",
-                false,
-                WIDTH,
-                TITLE,
-                &buttons,
-                &[None, off],
-                |ui| result_body(ui, result, height),
-            );
+            let hovers = [None, off];
+            let footer = described(&buttons, &hovers);
+            let (k, clicked) = footer_dialog(ctx, "pack", false, WIDTH, TITLE, footer, |ui| {
+                result_body(ui, result, height)
+            });
             if clicked == Some(0) || k.cancel || k.enter {
                 act = Some(Act::Close);
             } else if clicked == Some(1) {
@@ -194,14 +209,14 @@ fn editing(ctx: &egui::Context, model: &mut AppModel, act: &mut Option<Act>) {
         ("Cancel", Role::Plain, true),
         ("Pack", Role::Plain, problem.is_none()),
     ];
-    let (k, clicked) = dialog_hover(
+    let hovers = [None, problem.as_deref()];
+    let (k, clicked) = footer_dialog(
         ctx,
         "pack",
         false,
         WIDTH,
         TITLE,
-        &buttons,
-        &[None, problem.as_deref()],
+        described(&buttons, &hovers),
         |ui| {
             let warn = ui.visuals().warn_fg_color;
             if path_row(ui, "Folder", &d.input, "Choose the folder to pack", busy) {

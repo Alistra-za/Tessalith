@@ -145,6 +145,38 @@ pub fn dialog_hover(
     hovers: &[Option<&str>],
     body: impl FnOnce(&mut egui::Ui),
 ) -> (Keys, Option<usize>) {
+    let footer = Footer {
+        buttons,
+        hovers,
+        describe: false,
+    };
+    footer_dialog(ctx, id, outside, width, title, footer, body)
+}
+
+/// A footer for [`footer_dialog`]: the buttons and their disabled hovers as [`dialog_hover`] takes them.
+pub struct Footer<'a> {
+    pub buttons: &'a [(&'a str, Role, bool)],
+    pub hovers: &'a [Option<&'a str>],
+    /// A disabled button's hover is also its AccessKit description (Pack's dialog, Note IK9). Opt-in: the other
+    /// dialogs keep hover-only reasons.
+    pub describe: bool,
+}
+
+/// [`dialog_hover`] with its footer in one value, for a dialog that opts in to [`Footer::describe`].
+pub fn footer_dialog(
+    ctx: &egui::Context,
+    id: &str,
+    outside: bool,
+    width: f32,
+    title: &str,
+    footer: Footer<'_>,
+    body: impl FnOnce(&mut egui::Ui),
+) -> (Keys, Option<usize>) {
+    let Footer {
+        buttons,
+        hovers,
+        describe,
+    } = footer;
     debug_assert!(
         buttons.iter().filter(|b| b.1 == Role::Default).count() <= 1,
         "a dialog has at most one Enter default"
@@ -174,9 +206,13 @@ pub fn dialog_hover(
                         Role::Default => b.fill(ui.visuals().selection.bg_fill),
                     };
                     let mut r = ui.add_enabled(enabled, b);
-                    if let Some(Some(h)) = hovers.get(i).filter(|_| !enabled) {
-                        // As the drawer's: the reason on hover and as the AccessKit description.
-                        r = super::disabled_reason(r, h);
+                    if let Some(Some(h)) = hovers.get(i) {
+                        r = if describe && !enabled {
+                            // As the drawer's: the reason on hover and as the AccessKit description.
+                            super::disabled_reason(r, h)
+                        } else {
+                            r.on_disabled_hover_text(*h)
+                        };
                     }
                     // Note FC5: egui turns Enter or Space on a focused button into a click; a Destructive one needs
                     // a pointer or AccessKit click (as CZ4's NIF guard did).

@@ -414,6 +414,13 @@ fn cancel_while_running_leaves_no_files() {
     h.state_mut().poll();
     assert_eq!(h.state().dialog, Some(Dialog::Pack), "the dialog stays");
     assert!(h.state().pack.running(), "until the job ends");
+    // A second Cancel could do nothing more: it is off with its reason, and the dialog says Pack is stopping.
+    assert!(disabled(&h, "Cancel"), "Cancel once Pack is stopping");
+    assert_eq!(
+        reason(&h, "Cancel").as_deref(),
+        Some("Pack is already stopping")
+    );
+    assert!(h.query_by_label_contains("Stopping").is_some());
     release.send(()).unwrap();
     run_until(&mut h, "the cancel", is_done);
     let PackState::Done(Err(f)) = h.state().pack_state() else {
@@ -499,6 +506,43 @@ fn a_foreign_file_stops_the_pack_and_open_folder_stays() {
     h.get_by_role_and_label(Role::Button, "Open folder").click();
     h.run();
     assert_eq!(h.state_mut().take_shell(), vec![ShellRequest::Open(dest)]);
+}
+
+/// A publish that stopped part way shows Pack's whole message, which says per file what was already done: a removed
+/// plugin is listed as removed, never as written.
+#[test]
+fn a_partial_publish_lists_what_was_done() {
+    use vfs::pack::{Op, PackError};
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let dest = d.path().join("out");
+    let mut m = ready(&input, &dest);
+    let e = PackError::PublishStopped {
+        path: dest.join("X - Textures1.bsa"),
+        kept_at: None,
+        restored: false,
+        written: vec![
+            ("X - Textures.bsa".into(), Op::Replaced),
+            ("X.esp".into(), Op::Removed),
+        ],
+    };
+    m.pack.state = PackState::Done(Err(e.into()));
+    let h = harness(m);
+    let PackState::Done(Err(f)) = h.state().pack_state() else {
+        unreachable!()
+    };
+    assert!(
+        f.message
+            .contains(r#"Already replaced: ["X - Textures.bsa"]. Already removed: ["X.esp"]."#),
+        "{f:?}"
+    );
+    assert!(!f.message.contains("written"), "{f:?}");
+    assert_eq!(
+        h.query_all_by_label(&format!("Pack stopped: {}", f.message))
+            .count(),
+        1,
+        "the whole message in the body"
+    );
 }
 
 /// Important 1: the window's close request while Pack runs asks first (`Dialog::PackRunning`), as an export does.
