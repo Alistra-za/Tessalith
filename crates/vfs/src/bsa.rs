@@ -189,21 +189,14 @@ impl Bsa {
                 e.norm
             )));
         }
-        // Grown by the decoder: a capacity of `orig` would commit up to MAX_ENTRY per reader on the word of the
-        // entry header, before one byte is decoded (audit 2026-10-14 finding 1).
-        let mut out = Vec::new();
-        lzzzz::lz4f::BufReadDecompressor::new(&data[p + 4..])
-            .map_err(|x| VfsError::Corrupt(x.to_string()))?
-            .take(orig as u64 + 1)
-            .read_to_end(&mut out)
-            .map_err(|x| VfsError::Corrupt(x.to_string()))?;
-        if out.len() != orig {
-            return Err(VfsError::Corrupt(format!(
-                "{}: {} bytes, header says {orig}",
-                e.norm,
-                out.len()
-            )));
-        }
-        Ok(out)
+        // Grown by the decoder (`lz4f`): a capacity of `orig` would commit up to MAX_ENTRY per reader on the word of
+        // the entry header, before one byte is decoded (audit 2026-10-14 finding 1).
+        lz4f::decompress_frame(&data[p + 4..], orig).map_err(|x| match x {
+            lz4f::Error::TooLong(n) | lz4f::Error::TooShort { got: n, .. } => {
+                VfsError::Corrupt(format!("{}: {n} bytes, header says {orig}", e.norm))
+            }
+            lz4f::Error::Corrupt(s) => VfsError::Corrupt(s),
+            other => VfsError::Corrupt(other.to_string()),
+        })
     }
 }
