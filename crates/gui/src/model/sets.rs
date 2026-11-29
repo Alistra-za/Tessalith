@@ -1280,7 +1280,10 @@ pub fn views(m: &AppModel) -> Arc<Vec<SetView>> {
         m,
         |c| c.views.clone(),
         |c, v| c.views = Some(v),
-        || Arc::new(build_views(m)),
+        || {
+            m.views_built.set(m.views_built.get() + 1);
+            Arc::new(build_views(m))
+        },
     );
     m.view_cache().borrow_mut().root_inputs = Some((
         m.project.as_ref().map(|p| (p.rev(), p.read_only())),

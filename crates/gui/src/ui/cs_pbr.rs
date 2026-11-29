@@ -11,7 +11,7 @@ use crate::model::cs_pbr::{
     PGP_BOX_UNAVAILABLE,
 };
 use crate::model::cs_pbr::{
-    field_note, mato_synced, tick_value, PGP_MAP, SHARED_FIELDS, SINGLE_PASS,
+    field_note, mato_synced, tick_value, EntryState, PGP_MAP, SHARED_FIELDS, SINGLE_PASS,
 };
 use crate::model::cs_pbr_export::{refusals, MATO_SPECULAR};
 use crate::model::sets::{is_json_set, is_pbr_landscape, SetView};
@@ -63,6 +63,8 @@ pub const SHARED: &str = "Shared (texture set, material object and PGPatcher JSO
 fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, card: bool) {
     let mut acts = vec![];
     let m: &AppModel = model;
+    // Once per frame: on Auto it builds the match key and reads the scan (kept while nothing it reads changes).
+    let state = m.entry_state(v);
     // Layout v2 A3 (A12): the records panel counts its blocks in the header; the card has no header value.
     let n = [Kind::Txst, Kind::Mato]
         .into_iter()
@@ -83,7 +85,7 @@ fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, card: bool) {
             }
             if card {
                 // Note NA7: unset mapped texture-set fields take the PGPatcher entry's values while the file mirrors it.
-                shared(ui, v, Link::of(v, m.mirrors_entry(v)), &mut acts);
+                shared(ui, v, Link::of(v, state.mirrors), &mut acts);
             }
             for kind in [Kind::Txst, Kind::Mato] {
                 ui.separator();
@@ -98,6 +100,7 @@ fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, card: bool) {
                         ui,
                         m,
                         v,
+                        state,
                         kind,
                         b.unwrap_or(&CsBlock::default()),
                         card,
@@ -181,6 +184,7 @@ fn block(
     ui: &mut egui::Ui,
     m: &AppModel,
     v: &SetView,
+    state: EntryState,
     kind: Kind,
     b: &CsBlock,
     card: bool,
@@ -211,15 +215,15 @@ fn block(
     // Note BM: in the card the box comes first, since it decides which texture-set rows apply.
     let landscape = card && kind == Kind::Txst;
     if landscape {
-        pgp_box(ui, m, v, b, acts);
+        pgp_box(ui, m, v, state.written, b, acts);
     }
-    // Note NA7: `linked`: unset mapped fields take the entry's values (the file mirrors it); `pgp`: the entry is written.
+    // Note NA7: `link`: unset mapped fields take the entry's values (the file mirrors it); `pgp`: the entry is written.
     let link = if kind == Kind::Txst {
-        Link::of(v, m.mirrors_entry(v))
+        Link::of(v, state.mirrors)
     } else {
         Link::NONE
     };
-    let pgp = landscape && kind == Kind::Txst && m.pgp_written(v);
+    let pgp = landscape && kind == Kind::Txst && state.written;
     let mut hidden = 0;
     for f in fields(kind) {
         // Note BM16: in the card the shared fields are edited in the Shared section (and below for an unsynced block).
@@ -514,10 +518,17 @@ pub(super) fn mato_picks(r: &ScanRecords, typed: &str, single_pass: bool) -> Vec
 /// Note BM6: ticked = the set's PGPatcher entry is written (`pgp_written`). A click stores always/never; "Back to
 /// auto" clears it. A set that is not a PGPatcher JSON set (its colour map is not `pbr_albedo`) gets the box off and
 /// disabled, with the reason (review I2).
-fn pgp_box(ui: &mut egui::Ui, m: &AppModel, v: &SetView, b: &CsBlock, acts: &mut Vec<Act>) {
+fn pgp_box(
+    ui: &mut egui::Ui,
+    m: &AppModel,
+    v: &SetView,
+    written: bool,
+    b: &CsBlock,
+    acts: &mut Vec<Act>,
+) {
     let json = is_json_set(v, m.target);
     let st = m.statics_status(v);
-    let mut on = m.pgp_written(v);
+    let mut on = written;
     ui.horizontal_wrapped(|ui| {
         if ui
             .add_enabled(json, egui::Checkbox::new(&mut on, PGP_BOX))
@@ -605,7 +616,7 @@ pub fn pgp_panel(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView) {
     if model.target != engine::config::Target::Cs || !is_pbr_landscape(v) {
         return super::pgp_fields::panel_of(ui, model, v);
     }
-    let on = model.pgp_written(v);
+    let on = model.entry_state(v).written;
     let title = if on { PGP_PANEL } else { PGP_PANEL_OFF };
     super::group::group_with(
         ui,

@@ -87,6 +87,38 @@ fn the_counter_counts_each_allocation() {
     );
 }
 
+/// The CS card asks twice per frame whether the texture-set file mirrors the PGPatcher entry. On statics Auto that
+/// builds the match key (a clone of the set's settings) and reads the scan; once a frame has the answer, an idle card
+/// asks again for nothing.
+#[test]
+fn an_idle_cs_card_checks_the_mirror_without_allocating() {
+    use sdc_gui::model::cs_pbr::{Kind, Statics};
+    // A model with no scan database, which touches no user folder, so no `redirect_app_data` (it sets environment
+    // variables the other tests of this binary read).
+    let tmp = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_opened(tmp.path());
+    let id = "landscape/rock01";
+    m.set_shader(id, Some(engine::shader::Shader::Pbr));
+    m.add_cs_block(id, Kind::Txst);
+    m.set_cs_statics(id, Statics::Auto);
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let views = sdc_gui::model::sets::views(&m);
+    let v = views.iter().find(|v| v.id == id).expect("the set");
+    let first = m.entry_state(v);
+    assert!(
+        first.mirrors && !first.written,
+        "no scan: kept, not written"
+    );
+    let (_, uncached, _) = counted(|| m.mirrors_entry(v));
+    assert!(
+        uncached > 0,
+        "the Auto lookup allocates, or this guards nothing"
+    );
+    let (again, calls, _) = counted(|| m.entry_state(v));
+    assert_eq!(again, first);
+    assert_eq!(calls, 0, "an idle card's mirror check allocated");
+}
+
 #[test]
 fn a_settled_frame_stays_within_its_allocation_budget() {
     let tmp = tempfile::tempdir().unwrap();

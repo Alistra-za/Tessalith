@@ -614,7 +614,19 @@ pub struct CsPbrScan {
     stamp: RefCell<Stamp>,
     /// This frame's open database (dropped by `new_frame`, so the file is never held across frames).
     store: RefCell<Option<std::rc::Rc<Store>>>,
+    /// The last `AppModel::entry_state` answer and what it was for (`entry_state` says which).
+    entry: std::cell::Cell<Option<EntryMemo>>,
 }
+
+/// Note NA7: whether a set's PGPatcher entry is written, and whether its texture-set file mirrors that entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntryState {
+    pub written: bool,
+    pub mirrors: bool,
+}
+
+/// (views built, whole view, the view's address, its answer).
+type EntryMemo = (u64, bool, usize, EntryState);
 
 impl std::fmt::Debug for CsPbrScan {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -764,6 +776,7 @@ impl CsPbrScan {
     }
 
     pub fn refresh(&self) {
+        self.entry.set(None);
         self.facts.borrow_mut().clear();
         *self.records.borrow_mut() = None;
         *self.store.borrow_mut() = None;
@@ -780,6 +793,16 @@ impl AppModel {
     pub fn scan_records(&self) -> Result<Arc<ScanRecords>, String> {
         self.cs_pbr
             .records(self.scan_db.as_deref(), self.scan_stamp)
+    }
+}
+
+/// Whether the statics rule keeps the entry of `v` (`st` is its status).
+fn entry_wanted(v: &SetView, st: Option<&StaticsStatus>) -> bool {
+    match st {
+        // Note HL6: a diffuse no mesh uses yet is a missing link (an Info row), not a reason to drop the entry.
+        None | Some(StaticsStatus::Always | StaticsStatus::Used(_) | StaticsStatus::Unused) => true,
+        Some(StaticsStatus::NoScan(_)) => super::sets::is_pbr_landscape(v),
+        Some(StaticsStatus::Never) => false,
     }
 }
 
@@ -854,28 +877,55 @@ impl AppModel {
     /// The statics rule keeps the set's PGPatcher entry. Note BM6 (owner): a PBR Landscape set on auto with no usable
     /// scan keeps it too, so the card's first edit (which creates the block) never turns the entry off.
     pub fn pgp_entry_wanted(&self, v: &SetView) -> bool {
-        match self.statics_status(v) {
-            // Note HL6: a diffuse no mesh uses yet is a missing link (an Info row), not a reason to drop the entry.
-            None | Some(StaticsStatus::Always | StaticsStatus::Used(_) | StaticsStatus::Unused) => {
-                true
-            }
-            Some(StaticsStatus::NoScan(_)) => super::sets::is_pbr_landscape(v),
-            Some(StaticsStatus::Never) => false,
-        }
+        entry_wanted(v, self.statics_status(v).as_ref())
     }
 
     /// Note BM (review I2): the set's PGPatcher entry is written: a PGPatcher JSON set the statics rule keeps.
     pub fn pgp_written(&self, v: &SetView) -> bool {
-        super::sets::is_json_set(v, self.target) && self.pgp_entry_wanted(v)
+        self.entry_state_of(v).written
     }
 
     /// Note NA7 (owner, 2026-11-29): the set's texture-set file mirrors its PGPatcher entry: the entry is written, or
     /// statics are on Auto and the scan cannot be read, which keeps the mirrored values. Statics Never and a set that
     /// is no PGPatcher JSON set do not mirror.
     pub fn mirrors_entry(&self, v: &SetView) -> bool {
-        self.pgp_written(v)
-            || (super::sets::is_json_set(v, self.target)
-                && matches!(self.statics_status(v), Some(StaticsStatus::NoScan(_))))
+        self.entry_state_of(v).mirrors
+    }
+
+    /// `pgp_written` and `mirrors_entry` from one statics lookup, which on Auto builds the match key (a clone of the
+    /// set's settings) and reads the scan.
+    fn entry_state_of(&self, v: &SetView) -> EntryState {
+        if !super::sets::is_json_set(v, self.target) {
+            return EntryState {
+                written: false,
+                mirrors: false,
+            };
+        }
+        let st = self.statics_status(v);
+        let written = entry_wanted(v, st.as_ref());
+        EntryState {
+            written,
+            mirrors: written || matches!(st, Some(StaticsStatus::NoScan(_))),
+        }
+    }
+
+    /// The CS card's answer, drawn every frame: `entry_state_of`, kept for the view `v` while the sets' views and the
+    /// scan are as they were (the views are rebuilt on any change of what `v` holds, the target, the scan stamp
+    /// included; a Refresh scan clears it). `v` must be one of the shared views, never a copy a caller edits.
+    pub fn entry_state(&self, v: &SetView) -> EntryState {
+        let at = (
+            self.views_built.get(),
+            self.whole_view.get(),
+            std::ptr::from_ref(v) as usize,
+        );
+        if let Some((a, b, c, s)) = self.cs_pbr.entry.get() {
+            if (a, b, c) == at {
+                return s;
+            }
+        }
+        let s = self.entry_state_of(v);
+        self.cs_pbr.entry.set(Some((at.0, at.1, at.2, s)));
+        s
     }
 
     /// Note BM (review I2): the set writes CS records: a texture-set or material-object block with an EDID.
