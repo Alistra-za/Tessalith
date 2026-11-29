@@ -1,9 +1,12 @@
 //! The CS/ENB dynamic-cubemap marker: a 1x1 six-face RGBA8 cube DDS (152 bytes) whose texel carries the F0 colour
 //! in RGB and the roughness in alpha. Only `sdc cubemap-marker` writes a 1x1 cube.
 use crate::config::Format;
-use crate::dds::{header_bytes_with, read_dds, DdsDesc, ResolvedHeader};
+use crate::dds::{header_bytes_with, DdsDesc, ResolvedHeader};
 use crate::publish::{publish, Claim, NotWritten, Outcome};
 use std::path::Path;
+
+/// The magic and header: the marker's bytes before face 0's texel.
+const HEADER_LEN: usize = 128;
 
 /// Header plus six BGRA texels (face 0 carries the colour; the other five are zero).
 pub fn marker_bytes(rgb: [u8; 3], alpha: u8) -> Vec<u8> {
@@ -33,8 +36,8 @@ pub fn alpha_of(roughness: Option<f64>) -> Result<u8, String> {
 /// Which existing marker file `write_marker` may replace besides one it can show is a marker (Note LY).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarkerOverwrite {
-    /// Only a marker this writer could have written in another colour (152 bytes, a six-face 1x1 cube, the writer's
-    /// format, one mip; FO12, FS-C22), or equal bytes.
+    /// Only a marker this writer could have written in another colour (the same bytes but face 0's texel; FO12,
+    /// FS-C22), or equal bytes.
     No,
     /// Only a file whose bytes hash to this SHA-256, whatever it is: the user's approval of that file. A different
     /// file, a valid marker included, is kept.
@@ -52,16 +55,14 @@ pub fn write_marker(
     overwrite: MarkerOverwrite,
 ) -> Result<Result<(), NotWritten>, String> {
     let bytes = marker_bytes(rgb, alpha);
-    let ours = read_dds(&bytes).map_err(|e| e.to_string())?;
-    // FO12, FS-C22: a file is Tessalith's marker, whatever its colour, only when every field this writer sets matches:
-    // the exact size, a six-face 1x1 cube, the writer's format and one mip. An approval alone decides when there is one.
+    // FO12, FS-C22: a file is Tessalith's marker, whatever its colour, only when its bytes are what this writer would
+    // produce for some colour: the header and every byte but face 0's four texel bytes, exactly. A parsed-field
+    // comparison would pass data on faces 1-5 and a raw mip count of 0. An approval alone decides when there is one.
     let is_marker = |b: &[u8]| {
+        let texel = HEADER_LEN..HEADER_LEN + 4;
         b.len() == bytes.len()
-            && read_dds(b).is_ok_and(|f| {
-                f.is_cubemap
-                    && (f.width, f.height, f.format, f.mip_count)
-                        == (ours.width, ours.height, ours.format, ours.mip_count)
-            })
+            && b[..HEADER_LEN] == bytes[..HEADER_LEN]
+            && b[texel.end..] == bytes[texel.end..]
     };
     let claim = match &overwrite {
         MarkerOverwrite::No => Claim {
@@ -88,6 +89,7 @@ pub fn write_marker(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dds::read_dds;
     use crate::publish::NotWrittenReason;
 
     fn u(b: &[u8], i: usize) -> u32 {
@@ -229,6 +231,26 @@ mod tests {
         let ours = read_dds(&marker_bytes([1, 2, 3], 255)).unwrap();
         assert!(f.is_cubemap && (f.width, f.height, f.format) == (1, 1, ours.format));
         assert!(f.mip_count == 2 && b.len() == 152);
+        kept_under_no(&b);
+    }
+
+    /// FS-C22: a nonzero texel on face 1 (the writer zeroes faces 1-5) is a real cube's data. Catches a guard that
+    /// compares the header and face 0 only.
+    #[test]
+    fn a_marker_shaped_cube_with_data_on_face_1_is_kept() {
+        let mut b = marker_bytes([1, 2, 3], 255);
+        b[132] = 7;
+        assert_eq!(b.len(), 152);
+        kept_under_no(&b);
+    }
+
+    /// FS-C22: a raw mip count of 0 reads as 1 (`read_dds` normalises it) but is not what the writer writes. Catches a
+    /// guard that compares the parsed fields instead of the bytes.
+    #[test]
+    fn a_marker_shaped_cube_with_a_raw_mip_count_of_0_is_kept() {
+        let mut b = marker_bytes([1, 2, 3], 255);
+        put(&mut b, 28, 0);
+        assert_eq!(read_dds(&b).unwrap().mip_count, 1);
         kept_under_no(&b);
     }
 

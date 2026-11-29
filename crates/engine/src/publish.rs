@@ -963,13 +963,23 @@ pub(crate) fn replace_if_unchanged(
     let (mut temp, target) = stage(path).map_err(|e| at_destination(path, e))?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
-    run_hook(Kind::BeforeSwap, path);
-    // shortcut: FS-T1 R1 - a non-Tessalith write after this check is replaced.
-    if stat(path).ok().and_then(|m| SourceStamp::of_metadata(&m)) != Some(stamp) {
-        return Ok(false);
+    // `keep` sets the staged file's attributes and closes its handle, and `Swap::new` readies the paths, both before
+    // the check, so only the move runs after it (tempfile's `persist` would set attributes after the check).
+    let staged = temp.into_temp_path().keep().map_err(|e| e.error)?;
+    let swap = Swap::new(&staged, &target);
+    let moved = swap.and_then(|swap| {
+        run_hook(Kind::BeforeSwap, path);
+        // shortcut: FS-T1 R1 - a non-Tessalith write after this check is replaced.
+        if stat(path).ok().and_then(|m| SourceStamp::of_metadata(&m)) != Some(stamp) {
+            return Ok(false);
+        }
+        swap.replace().map(|()| true)
+    });
+    if !matches!(moved, Ok(true)) {
+        // Best effort: the staged file is Tessalith's own (FS-C12), and a failure to remove it is not worth another error.
+        let _ = std::fs::remove_file(&staged);
     }
-    temp.persist(&target).map_err(|e| e.error)?;
-    Ok(true)
+    moved
 }
 
 /// One same-folder move that never replaces (FS-T1 rule 2: no link-then-unlink, no copy fallback). `Ok(false)` when

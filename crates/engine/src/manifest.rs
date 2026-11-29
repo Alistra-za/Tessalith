@@ -968,6 +968,51 @@ mod tests {
         assert_eq!(names, [vec!["manifest.jsonl"], lock].concat());
     }
 
+    /// FS-T1 R1, Windows: tempfile's `persist` clears the staged file's TEMPORARY attribute before its move, a filesystem
+    /// call after the stamp check. The staged file's attributes are final when the before-swap hook runs, so only the
+    /// swap follows the check, and a foreign append made there survives. Catches `persist` after the check.
+    #[cfg(windows)]
+    #[test]
+    fn nothing_but_the_swap_follows_the_stamp_check() {
+        use std::os::windows::fs::MetadataExt;
+        const TEMPORARY: u32 = 0x100;
+        let d = tempfile::tempdir().unwrap();
+        let m = Manifest::at(d.path());
+        let bytes = compactable(b"");
+        write_manifest(&m, &bytes);
+        let late = b"{\"other\":\"late\"}\n";
+        let path = m.path().to_path_buf();
+        let dir = path.parent().unwrap().to_path_buf();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s = seen.clone();
+        let _hook = crate::publish::on_before_swap(m.path(), move || {
+            for e in std::fs::read_dir(&dir).unwrap() {
+                let e = e.unwrap();
+                if e.file_name().to_string_lossy().starts_with(".sdc-") {
+                    s.lock()
+                        .unwrap()
+                        .push(e.metadata().unwrap().file_attributes());
+                }
+            }
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            f.write_all(late).unwrap();
+        });
+        assert_eq!(m.load().unwrap().len(), 4);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "one staged file at the hook");
+        assert_eq!(
+            seen[0] & TEMPORARY,
+            0,
+            "the staged file was still TEMPORARY"
+        );
+        let mut want = bytes;
+        want.extend_from_slice(late);
+        assert!(std::fs::read(m.path()).unwrap() == want);
+    }
+
     /// FS-C21: a lock file that cannot be opened at all (a folder at its path) is not contention. `load` skips the
     /// compaction and reads normally; `append` returns the I/O error and writes nothing.
     #[cfg(windows)]
