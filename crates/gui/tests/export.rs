@@ -260,6 +260,7 @@ fn packed_source_skips_make_no_row_and_cancelled_inputs_mark_their_rows() {
             checked: 0,
             checked_failed: 0,
             cancelled: vec!["C:/in/a/b.png".into()],
+            not_written: vec![],
         },
     );
     done.job = None;

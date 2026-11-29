@@ -60,6 +60,23 @@ pub enum OnExisting {
     Reencode,
 }
 
+/// Which existing outputs that are not Tessalith's a run may write anyway (Note LY). Read only under
+/// `OnExisting::IfChanged` and `Reencode`; `Overwrite` and `Skip` ignore it. A file whose state is unknown (its
+/// metadata or bytes could not be read, FS-C10) is never written through it, and neither is a file that appears where
+/// the verdict found none.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum OverwriteScope {
+    /// Write only what is Tessalith's.
+    #[default]
+    None,
+    /// Also write every output observed present that is not Tessalith's (`--overwrite-foreign`), each re-checked right
+    /// before its write.
+    Foreign,
+    /// Also write each listed output while its bytes still hash to the approved SHA-256, whatever its verdict was. Keyed
+    /// by `publish::path_key(output)`; a key naming no output of the run is ignored.
+    Approved(BTreeMap<String, String>),
+}
+
 /// The disposition of one scoped, ready primary output under the request's existing-output policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewVerdict {
@@ -185,6 +202,9 @@ pub struct BatchRequest {
     /// fill end of a set not listed before its first event, so the summary and events cover only them; an entry with
     /// no set stays. `None` (the CLI, and a whole-project export with nothing left out) writes everything.
     pub write_only: Option<BTreeSet<String>>,
+    /// Note LY: the outputs that are not Tessalith's this run writes anyway (`--overwrite-foreign`, the GUI's
+    /// Overwrite). Not a planning input: left out of `sig_without_files`.
+    pub overwrite: OverwriteScope,
 }
 
 /// What a run does with a texture whose mip 0 adds little detail over mip 1 (`CHK-LOW-DETAIL`).
@@ -249,6 +269,7 @@ impl BatchRequest {
             skip_root: None,
             export_root: None,
             write_only: None,
+            overwrite: OverwriteScope::None,
         };
         r.set_export(export);
         r
@@ -331,6 +352,8 @@ impl BatchRequest {
             export_root,
             // Note HF9: the run's filter, not a planning input (the export plan does not use the skeleton).
             write_only: _,
+            // Note LY: left out as `write_only` is: it changes what the run writes, not the plan.
+            overwrite: _,
         } = self;
         let fields: [&dyn std::fmt::Debug; 34] = [
             inputs,
@@ -1363,12 +1386,14 @@ impl ClaimSpec {
 }
 
 /// What a ready output's verdict saw, from which its job finishes its claim at its start (`claim_spec`, FS-C14): its
-/// record, what was at its path, the ownership classification judged, and whether the mode is `overwrite`.
+/// record, what was at its path, the ownership classification judged, whether any file present is ours (the mode is
+/// `overwrite`, or the scope is `Foreign`), and the hash the scope approved for it.
 struct ClaimInput<'a> {
     entry: Option<&'a ManifestEntry>,
     presence: Presence,
     ownership: Option<Ownership>,
     overwrite: bool,
+    approved: Option<&'a str>,
 }
 
 /// The claim of a ready output the verdict writes, and its first observation (spec §3.2, C4). The first observation
@@ -1376,14 +1401,16 @@ struct ClaimInput<'a> {
 /// (an output classification did not read: same stamp with its source changed, unrecorded under `overwrite`, or one
 /// whose metadata could not be read without a record), which the run calls at the start of the job, on the pool
 /// (FS-C14). The record vouches by its hash, or by its stamp only when it has no hash (P1). `overwrite` makes any file
-/// present at the verdict ours. FS-C10: an output whose metadata or bytes could not be read is in an unknown state
-/// and gets neither; its claim is `no_clobber`, so it never selects the replacing writer, and a file found there,
-/// equal bytes included, is kept.
+/// present at the verdict ours. `approved` is carried whatever the verdict was, and at publication it alone decides
+/// (Note LY). FS-C10: an output whose metadata or bytes could not be read is in an unknown state and gets none of
+/// these; its claim is `no_clobber`, so it never selects the replacing writer, and a file found there, equal bytes
+/// included, is kept.
 fn claim_spec(
     entry: Option<&ManifestEntry>,
     presence: Presence,
     ownership: Option<Ownership>,
     overwrite: bool,
+    approved: Option<&str>,
     observe_now: impl FnOnce() -> Observation,
 ) -> ClaimSpec {
     let first = match (presence, ownership) {
@@ -1398,7 +1425,7 @@ fn claim_spec(
         legacy_stamp: entry
             .filter(|e| e.output_sha256.is_none())
             .and_then(|e| e.output_stamp),
-        approved_sha256: None,
+        approved_sha256: approved.filter(|_| known).map(str::to_owned),
         any: known && overwrite && presence == Presence::Present,
         no_clobber: !known,
         first: Some(first),
@@ -1434,6 +1461,65 @@ fn ready_verdict(
             older_encode,
             lower_target,
         },
+    }
+}
+
+/// The request's `OverwriteScope` as it bears on one ready output (Note LY): `foreign` makes every file observed there
+/// ours, and `approved` is the hash approved for it. Empty under `Overwrite` and `Skip`, which ignore the scope.
+#[derive(Debug, Clone, Copy, Default)]
+struct Scoped<'a> {
+    foreign: bool,
+    approved: Option<&'a str>,
+}
+
+/// `output`'s part of `req.overwrite`. Under `Approved` its `publish::path_key` is built to look it up, once per ready
+/// output and only then.
+fn scoped<'a>(req: &'a BatchRequest, output: &Path) -> Scoped<'a> {
+    if !matches!(
+        req.on_existing,
+        OnExisting::IfChanged | OnExisting::Reencode
+    ) {
+        return Scoped::default();
+    }
+    match &req.overwrite {
+        OverwriteScope::None => Scoped::default(),
+        OverwriteScope::Foreign => Scoped {
+            foreign: true,
+            approved: None,
+        },
+        OverwriteScope::Approved(map) if map.is_empty() => Scoped::default(),
+        OverwriteScope::Approved(map) => Scoped {
+            foreign: false,
+            approved: map
+                .get(&crate::publish::path_key(output))
+                .map(String::as_str),
+        },
+    }
+}
+
+/// A file kept as not Tessalith's (`UnknownExisting`, `ChangedExisting`) is written when the scope covers it; the
+/// write's claim then decides (an approval of another hash refuses it there). One in an unknown state, or unreadable,
+/// stays kept (FS-C10), as its write would refuse it.
+fn scope_verdict(
+    verdict: PreviewVerdict,
+    scope: Scoped,
+    presence: Presence,
+    ownership: Option<&Ownership>,
+) -> PreviewVerdict {
+    let unreadable = matches!(
+        ownership,
+        Some(Ownership::NotOurs {
+            observed: Observation::Unreadable(_),
+            ..
+        })
+    );
+    let covered =
+        (scope.foreign || scope.approved.is_some()) && presence == Presence::Present && !unreadable;
+    match verdict {
+        PreviewVerdict::UnknownExisting | PreviewVerdict::ChangedExisting if covered => {
+            PreviewVerdict::WillWrite
+        }
+        verdict => verdict,
     }
 }
 
@@ -3884,14 +3970,16 @@ impl Engine {
                 let record = (&existing, key.as_str());
                 let (presence, recorded, ownership) =
                     at_verdict(job, &plan.request, &encoders, record, recorded, look);
+                let verdict = ready_verdict(
+                    plan.request.on_existing,
+                    presence != Presence::Absent,
+                    recorded,
+                    ownership.as_ref(),
+                );
+                let scope = scoped(&plan.request, &job.output);
                 (
                     key,
-                    ready_verdict(
-                        plan.request.on_existing,
-                        presence != Presence::Absent,
-                        recorded,
-                        ownership.as_ref(),
-                    ),
+                    scope_verdict(verdict, scope, presence, ownership.as_ref()),
                 )
             })
             .collect();
@@ -4191,7 +4279,13 @@ impl Engine {
             let (mut presence, recorded, ownership) =
                 at_verdict(job, req, &encoders, record, recorded, look);
             let exists = presence != Presence::Absent;
-            let verdict = ready_verdict(req.on_existing, exists, recorded, ownership.as_ref());
+            let scope = scoped(req, &job.output);
+            let verdict = scope_verdict(
+                ready_verdict(req.on_existing, exists, recorded, ownership.as_ref()),
+                scope,
+                presence,
+                ownership.as_ref(),
+            );
             let reason = match verdict {
                 PreviewVerdict::OnExistingSkip => {
                     skip(
@@ -4306,7 +4400,8 @@ impl Engine {
                         entry: existing.get(&job_key),
                         presence,
                         ownership,
-                        overwrite: req.on_existing == OnExisting::Overwrite,
+                        overwrite: req.on_existing == OnExisting::Overwrite || scope.foreign,
+                        approved: scope.approved,
                     };
                     todo.push(Work::Encode(job, p, input));
                 }
@@ -4605,6 +4700,7 @@ fn run_one(
         input.presence,
         input.ownership.clone(),
         input.overwrite,
+        input.approved,
         || observe(&job.output),
     );
     let recorded = input.entry.is_some();
@@ -5079,6 +5175,14 @@ fn done_event(s: &BatchSummary) -> EventKind {
         failed: s.failed,
         validation_failed: s.validation_failed,
         cancelled: s.cancelled.iter().map(|p| slash(p)).collect(),
+        not_written: s
+            .not_written
+            .iter()
+            .map(|nw| crate::events::NotWrittenEvent {
+                path: slash(&nw.path),
+                reason: nw.reason.to_string(),
+            })
+            .collect(),
     }
 }
 
@@ -5589,6 +5693,103 @@ mod tests {
         );
     }
 
+    /// Note LY: the scope turns a kept file that is not ours into a write only when it covers the output and the file
+    /// was seen present and readable (FS-C10); every other verdict passes through, and an empty scope changes nothing.
+    #[test]
+    fn the_scope_writes_only_a_readable_file_that_is_not_ours() {
+        use PreviewVerdict::*;
+        let not_ours = |observed| Ownership::NotOurs {
+            observed,
+            reason: NotWrittenReason::Changed,
+        };
+        let seen = not_ours(Observation::Present {
+            sha256: "ab".into(),
+        });
+        let locked = not_ours(Observation::Unreadable("denied".into()));
+        let foreign = Scoped {
+            foreign: true,
+            approved: None,
+        };
+        let approval = Scoped {
+            foreign: false,
+            approved: Some("ab"),
+        };
+        let kept = Kept {
+            older_encode: true,
+            lower_target: false,
+        };
+        let present = Presence::Present;
+        for scope in [foreign, approval] {
+            let cases = [
+                (ChangedExisting, present, Some(&seen), WillWrite),
+                (UnknownExisting, present, None, WillWrite),
+                (ChangedExisting, present, Some(&locked), ChangedExisting),
+                (UnknownExisting, Presence::Unknown, None, UnknownExisting),
+                (Current, present, None, Current),
+                (kept, present, None, kept),
+                (OnExistingSkip, present, None, OnExistingSkip),
+                (WillWrite, present, None, WillWrite),
+            ];
+            for (verdict, presence, ownership, want) in cases {
+                assert_eq!(
+                    scope_verdict(verdict, scope, presence, ownership),
+                    want,
+                    "{scope:?} {verdict:?} {presence:?} {ownership:?}"
+                );
+            }
+        }
+        for verdict in [ChangedExisting, UnknownExisting] {
+            assert_eq!(
+                scope_verdict(verdict, Scoped::default(), present, Some(&seen)),
+                verdict,
+                "an empty scope"
+            );
+        }
+    }
+
+    /// Note LY: the preview predicts the run under a scope: `Foreign` writes every foreign output, an approval only its
+    /// own, and `skip` ignores the scope.
+    #[test]
+    fn the_preview_follows_the_overwrite_scope() {
+        use PreviewVerdict::*;
+        let (_dir, engine, mut req) = preview_fixture();
+        req.write_only = Some(
+            ["a", "b"]
+                .map(|s| crate::sets::set_key(&req.output_root, s))
+                .into(),
+        );
+        std::fs::create_dir_all(&req.output_root).unwrap();
+        let a = req.output_root.join("a.dds");
+        std::fs::write(&a, b"a foreign").unwrap();
+        std::fs::write(req.output_root.join("b.dds"), b"b foreign").unwrap();
+        let cancel = CancelToken::default();
+        let rep = Reporter::new(Arc::new(crate::events::VecSink::default()), "preview");
+        let mut plan = engine.plan(req, &rep, &cancel).unwrap();
+        let mut preview = |mode, scope| {
+            plan.request.on_existing = mode;
+            plan.request.overwrite = scope;
+            let got = engine.currency_preview(&plan, &cancel).unwrap();
+            (got["a.dds"], got["b.dds"])
+        };
+        use OnExisting::{IfChanged, Skip};
+        assert_eq!(
+            preview(IfChanged, OverwriteScope::None),
+            (UnknownExisting, UnknownExisting)
+        );
+        assert_eq!(
+            preview(IfChanged, OverwriteScope::Foreign),
+            (WillWrite, WillWrite)
+        );
+        assert_eq!(
+            preview(IfChanged, approved(&[(&a, b"a foreign")])),
+            (WillWrite, UnknownExisting)
+        );
+        assert_eq!(
+            preview(Skip, OverwriteScope::Foreign),
+            (OnExistingSkip, OnExistingSkip)
+        );
+    }
+
     #[test]
     fn currency_preview_agrees_with_the_run() {
         use PreviewVerdict::{Current, WillWrite};
@@ -5845,6 +6046,251 @@ mod tests {
             nw.disk_sha256,
             Some(crate::publish::sha256_hex(b"foreign bytes"))
         );
+    }
+
+    /// The preview fixture's sets `sets` exported once under `mode`, with each `existing` output (`<name>.dds`, bytes)
+    /// there first and no manifest, and `req.overwrite = scope(output root)`. Gives the summary, the events and the
+    /// output root.
+    fn export_over(
+        sets: &[&str],
+        existing: &[(&str, &[u8])],
+        mode: OnExisting,
+        scope: impl FnOnce(&Path) -> OverwriteScope,
+    ) -> (
+        tempfile::TempDir,
+        BatchSummary,
+        Vec<crate::events::EngineEvent>,
+        PathBuf,
+    ) {
+        let (dir, engine, mut req) = preview_fixture();
+        req.on_existing = mode;
+        req.write_only = Some(
+            sets.iter()
+                .map(|s| crate::sets::set_key(&req.output_root, s))
+                .collect(),
+        );
+        std::fs::create_dir_all(&req.output_root).unwrap();
+        for (name, bytes) in existing {
+            std::fs::write(req.output_root.join(format!("{name}.dds")), bytes).unwrap();
+        }
+        req.overwrite = scope(&req.output_root);
+        let out = req.output_root.clone();
+        let sink = Arc::new(crate::events::VecSink::default());
+        let rep = Reporter::new(sink.clone(), "export over");
+        let cancel = CancelToken::default();
+        let plan = engine.plan(req, &rep, &cancel).unwrap();
+        let summary = engine.run(plan, &rep, &cancel).unwrap();
+        (dir, summary, sink.take(), out)
+    }
+
+    /// `Approved` of `(path_key(output), sha256_hex(bytes))` pairs.
+    fn approved(pairs: &[(&Path, &[u8])]) -> OverwriteScope {
+        OverwriteScope::Approved(
+            pairs
+                .iter()
+                .map(|(p, b)| (crate::publish::path_key(p), crate::publish::sha256_hex(b)))
+                .collect(),
+        )
+    }
+
+    /// Note LY: `Foreign` writes an existing output that is not Tessalith's, under `if-changed` and re-encode.
+    #[test]
+    fn foreign_scope_writes_outputs_that_are_not_ours() {
+        for mode in [OnExisting::IfChanged, OnExisting::Reencode] {
+            let (_dir, summary, _, out) = export_over(&["a"], &[("a", b"a foreign")], mode, |_| {
+                OverwriteScope::Foreign
+            });
+            assert_eq!(
+                (summary.converted, summary.skipped),
+                (1, 0),
+                "{mode:?}: {summary:?}"
+            );
+            assert!(summary.not_written.is_empty(), "{mode:?}: {summary:?}");
+            assert!(std::fs::read(out.join("a.dds")).unwrap() != b"a foreign");
+        }
+    }
+
+    /// Note LY: an approval writes its own file only, and a key that names no output of the run (here with `b.dds`'s
+    /// hash) is ignored; `b.dds` is kept as unrecorded.
+    #[test]
+    fn an_approval_writes_only_the_listed_file() {
+        let (_dir, summary, _, out) = export_over(
+            &["a", "b"],
+            &[("a", b"a foreign"), ("b", b"b foreign")],
+            OnExisting::IfChanged,
+            |out| {
+                approved(&[
+                    (&out.join("a.dds"), b"a foreign"),
+                    (&out.join("elsewhere.dds"), b"b foreign"),
+                ])
+            },
+        );
+        assert_eq!((summary.converted, summary.skipped), (1, 1), "{summary:?}");
+        assert!(std::fs::read(out.join("a.dds")).unwrap() != b"a foreign");
+        assert_eq!(std::fs::read(out.join("b.dds")).unwrap(), b"b foreign");
+        assert_eq!(summary.not_written.len(), 1, "{summary:?}");
+        let nw = &summary.not_written[0];
+        assert_eq!(
+            (&nw.path, &nw.reason),
+            (&out.join("b.dds"), &NotWrittenReason::Unrecorded)
+        );
+    }
+
+    /// Note LY: an approval binds the hash the user saw; a file that changed since is kept and says so.
+    #[test]
+    fn a_stale_approval_is_not_written() {
+        let (_dir, summary, _, out) =
+            export_over(&["a"], &[("a", b"edited")], OnExisting::IfChanged, |out| {
+                approved(&[(&out.join("a.dds"), b"seen")])
+            });
+        assert_eq!(std::fs::read(out.join("a.dds")).unwrap(), b"edited");
+        assert_eq!(summary.not_written.len(), 1, "{summary:?}");
+        let nw = &summary.not_written[0];
+        assert_eq!(nw.reason, NotWrittenReason::ChangedSinceApproved);
+        assert_eq!(nw.disk_sha256, Some(crate::publish::sha256_hex(b"edited")));
+        assert_eq!((summary.converted, summary.skipped), (0, 1));
+    }
+
+    /// Review C1 setup: `a.dds` exported, then edited with its size and mtime kept, and its source changed. The
+    /// rerun finds it stale without reading it, so only publication sees the edit. A third export runs under
+    /// `scope(a.dds, the hash the rerun listed)`. Gives the rerun's and the third export's summaries, `a.dds` and the
+    /// edited bytes.
+    fn rerun_a_same_stamp_edit(
+        scope: impl FnOnce(&Path, &str) -> OverwriteScope,
+    ) -> (
+        tempfile::TempDir,
+        BatchSummary,
+        BatchSummary,
+        PathBuf,
+        Vec<u8>,
+    ) {
+        let (dir, engine, mut req) = preview_fixture();
+        req.write_only = Some([crate::sets::set_key(&req.output_root, "a")].into());
+        let cancel = CancelToken::default();
+        let rep = Reporter::new(Arc::new(crate::events::VecSink::default()), "same stamp");
+        let run = |req: &BatchRequest| {
+            let plan = engine.plan(req.clone(), &rep, &cancel).unwrap();
+            engine.run(plan, &rep, &cancel).unwrap()
+        };
+        assert_eq!(run(&req).converted, 1);
+        let a = req.output_root.join("a.dds");
+        let mut edited = std::fs::read(&a).unwrap();
+        let mtime = std::fs::metadata(&a).unwrap().modified().unwrap();
+        let last = edited.len() - 1;
+        edited[last] ^= 0xff;
+        std::fs::write(&a, &edited).unwrap();
+        let f = std::fs::File::options().write(true).open(&a).unwrap();
+        f.set_modified(mtime).unwrap();
+        drop(f);
+        change_source(&a);
+        let listed = run(&req);
+        let disk = listed
+            .not_written
+            .first()
+            .and_then(|nw| nw.disk_sha256.clone())
+            .unwrap_or_default();
+        req.overwrite = scope(&a, &disk);
+        let rerun = run(&req);
+        (dir, listed, rerun, a, edited)
+    }
+
+    /// The rerun of [`rerun_a_same_stamp_edit`] lists `a.dds` as changed, with the edited bytes' hash.
+    fn assert_listed_changed(listed: &BatchSummary, edited: &[u8]) {
+        assert_eq!(listed.not_written.len(), 1, "{listed:?}");
+        let nw = &listed.not_written[0];
+        assert_eq!(nw.reason, NotWrittenReason::Changed);
+        assert_eq!(nw.disk_sha256, Some(crate::publish::sha256_hex(edited)));
+    }
+
+    /// Review C1: an approval reaches a job whose verdict was `WillWrite` (a stale record, its edit found only at
+    /// publication), not only the `ChangedExisting` and `UnknownExisting` ones.
+    #[test]
+    fn an_approval_reaches_a_job_the_verdict_called_stale() {
+        let (_dir, listed, rerun, a, edited) = rerun_a_same_stamp_edit(|a, disk| {
+            OverwriteScope::Approved([(crate::publish::path_key(a), disk.to_owned())].into())
+        });
+        assert_listed_changed(&listed, &edited);
+        assert_eq!((rerun.converted, rerun.skipped), (1, 0), "{rerun:?}");
+        assert!(rerun.not_written.is_empty(), "{rerun:?}");
+        assert!(std::fs::read(&a).unwrap() != edited, "written");
+    }
+
+    /// Review r2 I5: `Foreign` covers an output whose mismatch only publication found, so the rerun the list
+    /// advertises writes it rather than listing it forever.
+    #[test]
+    fn foreign_scope_covers_a_mismatch_found_at_publication() {
+        let (_dir, listed, rerun, a, edited) =
+            rerun_a_same_stamp_edit(|_, _| OverwriteScope::Foreign);
+        assert_listed_changed(&listed, &edited);
+        assert_eq!((rerun.converted, rerun.skipped), (1, 0), "{rerun:?}");
+        assert!(rerun.not_written.is_empty(), "{rerun:?}");
+        assert!(std::fs::read(&a).unwrap() != edited, "written");
+    }
+
+    /// Note LY: `overwrite` and `skip` ignore the scope: a stale approval does not stop `overwrite` writing, and
+    /// `Foreign` does not make `skip` write.
+    #[test]
+    fn overwrite_and_skip_ignore_the_overwrite_scope() {
+        let (_dir, summary, _, out) =
+            export_over(&["a"], &[("a", b"edited")], OnExisting::Overwrite, |out| {
+                approved(&[(&out.join("a.dds"), b"seen")])
+            });
+        assert_eq!((summary.converted, summary.skipped), (1, 0), "{summary:?}");
+        assert!(std::fs::read(out.join("a.dds")).unwrap() != b"edited");
+        let (_dir, summary, _, out) =
+            export_over(&["a"], &[("a", b"foreign")], OnExisting::Skip, |_| {
+                OverwriteScope::Foreign
+            });
+        assert_eq!(
+            (summary.converted, summary.skipped_intentional),
+            (0, 1),
+            "{summary:?}"
+        );
+        assert!(summary.not_written.is_empty(), "{summary:?}");
+        assert_eq!(std::fs::read(out.join("a.dds")).unwrap(), b"foreign");
+    }
+
+    /// Note LY: the scope changes what the run writes, not the plan, so it is not part of the signature.
+    #[test]
+    fn the_overwrite_scope_is_not_part_of_the_signature() {
+        let (_dir, _, req) = preview_fixture();
+        for scope in [
+            OverwriteScope::Foreign,
+            OverwriteScope::Approved([("k".into(), "v".into())].into()),
+        ] {
+            let other = BatchRequest {
+                overwrite: scope,
+                ..req.clone()
+            };
+            assert_eq!(other.sig_without_files(), req.sig_without_files());
+        }
+    }
+
+    /// Note LY: `batch_done` lists each file not written with its path, as `file_done` gives an output, and its
+    /// reason; a run that kept nothing has no `not_written` key.
+    #[test]
+    fn batch_done_lists_what_was_not_written() {
+        let done = |events: Vec<crate::events::EngineEvent>| {
+            let e = events
+                .into_iter()
+                .find(|e| matches!(e.kind, EventKind::BatchDone { .. }))
+                .expect("batch_done");
+            serde_json::to_string(&e).unwrap()
+        };
+        let (_dir, _, events, out) =
+            export_over(&["a"], &[("a", b"foreign")], OnExisting::IfChanged, |_| {
+                OverwriteScope::None
+            });
+        let path = serde_json::to_string(&slash(&out.join("a.dds"))).unwrap();
+        let want = format!(
+            r#""not_written":[{{"path":{path},"reason":"exists, and Tessalith has no record of writing it"}}]"#
+        );
+        let line = done(events);
+        assert!(line.contains(&want), "{line}");
+        let (_dir, _, events, _) =
+            export_over(&["a"], &[], OnExisting::IfChanged, |_| OverwriteScope::None);
+        let line = done(events);
+        assert!(!line.contains("not_written"), "{line}");
     }
 
     /// Note LY: a recorded output another program holds open with no sharing cannot be read, so it is listed as
@@ -6134,8 +6580,9 @@ mod tests {
     }
 
     /// Spec §3.2 and FS-C10: a recorded output vouches by its hash (by its stamp only without one, P1), `overwrite`
-    /// makes a present file ours, and the first observation is classification's when it made one. An output whose
-    /// metadata or bytes could not be read gets neither the record nor `any`, even under `overwrite`.
+    /// makes a present file ours, an approval is carried (Note LY), and the first observation is classification's when
+    /// it made one. An output whose metadata or bytes could not be read gets none of the record, `any` or the approval,
+    /// even under `overwrite`.
     #[test]
     fn the_claim_follows_the_record_the_mode_and_what_was_seen() {
         let stamp = Some(SourceStamp {
@@ -6153,6 +6600,7 @@ mod tests {
             Presence::Present,
             Some(ours),
             true,
+            None,
             unreachable,
         );
         let want = ClaimSpec {
@@ -6165,13 +6613,25 @@ mod tests {
         };
         assert_eq!(got, want, "a hashed record; overwrite");
         let legacy = entry(None, stamp);
-        let got = claim_spec(Some(&legacy), Presence::Present, None, false, seen);
+        let got = claim_spec(
+            Some(&legacy),
+            Presence::Present,
+            None,
+            false,
+            Some("seen"),
+            seen,
+        );
         assert_eq!(
             (got.recorded_sha256, got.legacy_stamp, got.any, got.first),
             (None, stamp, false, Some(seen())),
             "a stamp-only record, observed when queued"
         );
-        let got = claim_spec(None, Presence::Absent, None, true, unreachable);
+        assert_eq!(
+            got.approved_sha256.as_deref(),
+            Some("seen"),
+            "an approval is carried beside the record (Note LY)"
+        );
+        let got = claim_spec(None, Presence::Absent, None, true, None, unreachable);
         assert_eq!(
             (got.any, got.first),
             (false, Some(Observation::Absent)),
@@ -6188,10 +6648,14 @@ mod tests {
             Presence::Present,
             Some(unreadable(&denied)),
             true,
+            Some("seen"),
             unreachable,
         );
-        assert_eq!(got, unknown, "a recorded output whose metadata failed");
-        let got = claim_spec(None, Presence::Unknown, None, true, seen);
+        assert_eq!(
+            got, unknown,
+            "a recorded output whose metadata failed; no approval either"
+        );
+        let got = claim_spec(None, Presence::Unknown, None, true, None, seen);
         assert_eq!(
             (got.any, got.no_clobber, got.first),
             (false, true, Some(seen())),

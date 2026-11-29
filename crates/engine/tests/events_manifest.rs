@@ -181,6 +181,10 @@ fn paths_use_forward_slashes_and_every_kind_round_trips() {
             checked: 2,
             checked_failed: 1,
             cancelled: vec!["z".into()],
+            not_written: vec![NotWrittenEvent {
+                path: "b.dds".into(),
+                reason: "changed since Tessalith wrote it".into(),
+            }],
         },
     ];
     for k in kinds {
