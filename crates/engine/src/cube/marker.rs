@@ -2,8 +2,41 @@
 //! in RGB and the roughness in alpha. Only `sdc cubemap-marker` writes a 1x1 cube.
 use crate::config::Format;
 use crate::dds::{header_bytes_with, DdsDesc, ResolvedHeader};
-use crate::publish::{publish, Claim, NotWritten, Outcome};
+use crate::publish::{observe, publish, Claim, NotWritten, Outcome};
 use std::path::Path;
+
+#[cfg(test)]
+thread_local! {
+    static BUILD_START: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Test seam: run `f` in `write_marker` after the destination was observed and before the bytes are built.
+#[cfg(test)]
+#[must_use = "the hook is removed when this guard drops"]
+struct BuildHook;
+
+#[cfg(test)]
+impl Drop for BuildHook {
+    fn drop(&mut self) {
+        BUILD_START.with(|h| *h.borrow_mut() = None);
+    }
+}
+
+#[cfg(test)]
+fn on_build_start(f: impl Fn() + 'static) -> BuildHook {
+    BUILD_START.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+    BuildHook
+}
+
+fn build_start() {
+    #[cfg(test)]
+    BUILD_START.with(|h| {
+        if let Some(f) = &*h.borrow() {
+            f();
+        }
+    });
+}
 
 /// The magic and header: the marker's bytes before face 0's texel.
 const HEADER_LEN: usize = 128;
@@ -54,6 +87,10 @@ pub fn write_marker(
     alpha: u8,
     overwrite: MarkerOverwrite,
 ) -> Result<Result<(), NotWritten>, String> {
+    // Looked at once, before the bytes are built: `publish` judges the file against what it held then, so an edit
+    // made while the marker is built is kept, not taken as the baseline.
+    let first = observe(path);
+    build_start();
     let bytes = marker_bytes(rgb, alpha);
     // FO12, FS-C22: a file is Tessalith's marker, whatever its colour, only when its bytes are what this writer would
     // produce for some colour: the header and every byte but face 0's four texel bytes, exactly. A parsed-field
@@ -78,7 +115,7 @@ pub fn write_marker(
             ..Claim::default()
         },
     };
-    match publish(path, &bytes, &claim, None) {
+    match publish(path, &bytes, &claim, Some(first)) {
         Ok(Outcome::Done { .. }) => Ok(Ok(())),
         Ok(Outcome::NotWritten(nw)) => Ok(Err(nw)),
         // `publish` names the path in its errors.
@@ -153,6 +190,20 @@ mod tests {
         let r = write_marker(&p, [1, 2, 3], 255, MarkerOverwrite::Any);
         assert_eq!(r, Ok(Ok(())));
         assert_eq!(std::fs::read(&p).unwrap(), want);
+    }
+
+    /// Catches a marker that observes the destination after building its bytes (or passes `None`): `--overwrite`
+    /// would take the edited bytes as its baseline and replace them.
+    #[test]
+    fn a_file_edited_while_the_marker_is_built_is_kept_under_any() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("m_e.dds");
+        std::fs::write(&p, TEN).unwrap();
+        let q = p.clone();
+        let _h = on_build_start(move || std::fs::write(&q, b"edited by hand").unwrap());
+        let r = write_marker(&p, [1, 2, 3], 255, MarkerOverwrite::Any);
+        assert_eq!(reason(r), NotWrittenReason::ChangedDuringExport);
+        assert_eq!(std::fs::read(&p).unwrap(), b"edited by hand");
     }
 
     /// Catches the shape test rescuing a file the user approved under another hash (FO12).

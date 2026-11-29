@@ -90,6 +90,12 @@ fn a_foreign_file_is_listed_and_overwritten_on_request() {
     assert_eq!(o.status.code(), Some(1));
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.contains("Not written (1):"), "{err}");
+    // The destination and its reason are on one row.
+    let row = format!(
+        "{}: exists, and Tessalith has no record of writing it",
+        p.display()
+    );
+    assert!(err.lines().any(|l| l.trim() == row), "{err}");
     assert!(
         err.trim_end().ends_with("run again with --overwrite"),
         "{err}"

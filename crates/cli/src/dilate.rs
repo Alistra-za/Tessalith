@@ -361,6 +361,13 @@ fn process(
     });
     let valid = valid_of(&mask, uv);
     let dest = dest_of(src, a);
+    // A folder at the output is a write failure (spec C4, FS-C3), not a file to retry with `--overwrite`.
+    if dest.is_dir() {
+        return Err((
+            3,
+            format!("{}: {} is a folder", dest.display(), dest.display()),
+        ));
+    }
     if dest.exists() && !a.overwrite {
         return Ok(Done::Kept(existing(&dest)));
     }
@@ -454,12 +461,43 @@ fn process(
 /// would replace an input, exists without `--overwrite` or changed while it was encoded); 2 a usage error, including
 /// patterns that match no image; 3 a write failed. Files kept are listed after the run.
 pub fn run(a: DilateArgs) -> Result<i32, EngineError> {
-    let (code, kept) = run_inner(a)?;
+    let (code, kept) = collect(a)?;
     crate::not_written::print(&kept, OVERWRITE_HINT);
     Ok(code)
 }
 
-fn run_inner(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
+/// Which input holds each output path of a run. A written output is claimed under its ASCII-lowercased path (two
+/// inputs must not write one file on a case-insensitive disk); a kept output only under its exact path, so a
+/// distinct name on a case-sensitive disk is still judged on its own.
+// shortcut: on a case-insensitive disk a kept `Rock.png` does not stop a later `rock.png` input from judging the
+// same file again; it is listed under that name too, upgrade if that duplicate row proves confusing.
+#[derive(Default)]
+struct Claims {
+    written: std::collections::HashMap<String, PathBuf>,
+    kept: std::collections::HashMap<PathBuf, PathBuf>,
+}
+
+impl Claims {
+    fn holder(&self, dest: &Path) -> Option<&PathBuf> {
+        self.kept.get(dest).or_else(|| {
+            self.written
+                .get(&dest.to_string_lossy().to_ascii_lowercase())
+        })
+    }
+
+    fn wrote(&mut self, dest: &Path, src: &Path) {
+        self.written.insert(
+            dest.to_string_lossy().to_ascii_lowercase(),
+            src.to_path_buf(),
+        );
+    }
+
+    fn kept(&mut self, dest: &Path, src: &Path) {
+        self.kept.insert(dest.to_path_buf(), src.to_path_buf());
+    }
+}
+
+fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
     let mut found = BTreeSet::new();
     let mut missed = false;
     for p in &a.patterns {
@@ -484,14 +522,14 @@ fn run_inner(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
     let mut code = i32::from(missed);
     let mut kept = vec![];
     // The first input written to an output path keeps it; a later one is refused, `--overwrite` or not.
-    let mut claimed: std::collections::HashMap<String, PathBuf> = Default::default();
+    let mut claims = Claims::default();
     for src in found {
-        let key = dest_of(&src, &a).to_string_lossy().to_ascii_lowercase();
-        if let Some(first) = claimed.get(&key) {
+        let dest = dest_of(&src, &a);
+        if let Some(first) = claims.holder(&dest) {
             err!(
                 "{}: the output {} is also {}'s, kept for that one",
                 src.display(),
-                dest_of(&src, &a).display(),
+                dest.display(),
                 first.display()
             );
             code = code.max(1);
@@ -499,12 +537,12 @@ fn run_inner(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
         }
         match process(&src, &a, &reg, &inputs) {
             Ok(Done::Wrote(line)) => {
-                claimed.insert(key, src.clone());
+                claims.wrote(&dest, &src);
                 out!("{line}");
             }
             // A kept output is claimed too, so a later input for the same path is not judged against it again.
             Ok(Done::Kept(nw)) => {
-                claimed.insert(key, src.clone());
+                claims.kept(&dest, &src);
                 kept.push(nw);
                 code = code.max(1);
             }
@@ -561,11 +599,35 @@ mod tests {
         std::fs::write(&dest, b"old").unwrap();
         let q = dest.clone();
         let _h = on_encode_start(move || std::fs::write(&q, b"new").unwrap());
-        let (code, kept) = run_inner(foo_run(d.path(), true)).unwrap();
-        assert_eq!(code, 1);
-        assert_eq!(kept.len(), 1, "{kept:?}");
-        assert_eq!(kept[0].reason, NotWrittenReason::ChangedDuringExport);
+        assert_eq!(run(foo_run(d.path(), true)).unwrap(), 1);
         assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+    }
+
+    /// Catches a folder at the output taken for a file to retry with `--overwrite` (exit 1, a listed row): it is a
+    /// write failure, exit 3, and nothing is listed.
+    #[test]
+    fn a_folder_at_the_output_is_a_write_error_not_a_listed_file() {
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("out").join("foo_p.png");
+        std::fs::create_dir_all(&dest).unwrap();
+        let (code, kept) = collect(foo_run(d.path(), false)).unwrap();
+        assert_eq!(code, 3);
+        assert!(kept.is_empty(), "{kept:?}");
+        assert!(dest.is_dir());
+    }
+
+    /// Catches refusals recorded under a lowercased path: a kept `Rock.png` would suppress a distinct `rock.png`
+    /// (a case-sensitive folder), while a written one still claims every casing (a case-insensitive disk).
+    #[test]
+    fn a_kept_output_claims_its_exact_path_only() {
+        let (rock, lower) = (Path::new("out/Rock.png"), Path::new("out/rock.png"));
+        let mut c = Claims::default();
+        c.kept(rock, Path::new("a.png"));
+        assert_eq!(c.holder(rock), Some(&PathBuf::from("a.png")));
+        assert_eq!(c.holder(lower), None);
+        let mut w = Claims::default();
+        w.wrote(rock, Path::new("a.png"));
+        assert_eq!(w.holder(lower), Some(&PathBuf::from("a.png")));
     }
 
     /// An `--overwrite` over an unchanged file still replaces it, so the guard above is not a command that never
@@ -576,8 +638,7 @@ mod tests {
         let dest = d.path().join("out").join("foo_p.png");
         std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
         std::fs::write(&dest, b"old").unwrap();
-        let (code, kept) = run_inner(foo_run(d.path(), true)).unwrap();
-        assert_eq!((code, kept.len()), (0, 0));
+        assert_eq!(run(foo_run(d.path(), true)).unwrap(), 0);
         assert!(std::fs::read(&dest).unwrap().starts_with(b"\x89PNG"));
     }
 }

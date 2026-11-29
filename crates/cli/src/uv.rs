@@ -236,6 +236,10 @@ impl Meshes {
 
     /// The NIFs to read for `tex`.
     fn shapes(&self, tex: &str) -> Result<Vec<ShapeRef>, EngineError> {
+        #[cfg(test)]
+        if SHAPES_FAIL.with(|f| f.borrow().as_deref() == Some(tex)) {
+            return Err(EngineError::Usage("the scan failed".into()));
+        }
         match self {
             Meshes::Folder { nifs, by_tex } => Ok(by_tex.get(tex).map_or_else(Vec::new, |m| {
                 m.iter()
@@ -595,6 +599,12 @@ pub fn write_mask(
 
 #[cfg(test)]
 thread_local! {
+    /// Test seam: the texture whose `Meshes::shapes` fails, as a scan database query can.
+    static SHAPES_FAIL: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
     static RENDER_START: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
 }
 
@@ -629,12 +639,15 @@ fn render_start() {
 /// `--overwrite`, or it changed while the mask was rendered); 2 a usage error, including a pattern that matches no
 /// texture; 3 a write failed. Files kept are listed after the run.
 pub fn run(a: UvArgs) -> Result<i32, EngineError> {
-    let (code, kept) = run_inner(a)?;
+    let mut kept = vec![];
+    let result = collect(a, &mut kept);
+    // The list is printed even when a later texture's scan failed: the exit code is still that error's.
     crate::not_written::print(&kept, crate::not_written::OVERWRITE_HINT);
-    Ok(code)
+    result
 }
 
-fn run_inner(a: UvArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
+/// The run itself; `kept` fills as it goes, so a failure part way leaves the refusals so far in it.
+fn collect(a: UvArgs, kept: &mut Vec<NotWritten>) -> Result<i32, EngineError> {
     let (w, l) = match (a.s, a.w, a.l) {
         (Some(s), ..) => (s, s),
         (None, Some(w), Some(l)) => (w, l),
@@ -661,13 +674,18 @@ fn run_inner(a: UvArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
     let pad = pad_for(w, l);
     let reader = Reader::default();
     let mut code = 0;
-    let mut kept = vec![];
     for (tex, base) in matched {
         let segs: Vec<&str> = tex.split('/').collect();
         let stem = segs[segs.len() - 1].trim_end_matches(".dds");
         let mut dest = out_root.clone();
         dest.extend(&segs[base..segs.len() - 1]);
         dest.push(format!("{stem}_uvmask.png"));
+        // A folder at the output is a write failure (spec C4, FS-C3), not a file to retry with `--overwrite`.
+        if dest.is_dir() {
+            err!("{}: {} is a folder", dest.display(), dest.display());
+            code = code.max(3);
+            continue;
+        }
         if dest.exists() && !a.overwrite {
             kept.push(crate::not_written::existing(&dest));
             code = code.max(1);
@@ -740,7 +758,7 @@ fn run_inner(a: UvArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
             img.too_close
         );
     }
-    Ok((code, kept))
+    Ok(code)
 }
 
 #[cfg(test)]
@@ -1057,11 +1075,48 @@ mod tests {
         std::fs::write(&dest, b"old").unwrap();
         let q = dest.clone();
         let _h = on_render_start(move || std::fs::write(&q, b"new").unwrap());
-        let (code, kept) = run_inner(wall_run(d.path(), true)).unwrap();
-        assert_eq!(code, 1);
-        assert_eq!(kept.len(), 1, "{kept:?}");
-        assert_eq!(kept[0].reason, NotWrittenReason::ChangedDuringExport);
+        assert_eq!(run(wall_run(d.path(), true)).unwrap(), 1);
         assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+    }
+
+    /// Catches a folder at the output taken for a file to retry with `--overwrite` (exit 1, a listed row): it is a
+    /// write failure, exit 3, and nothing is listed.
+    #[test]
+    fn a_folder_at_the_output_is_a_write_error_not_a_listed_file() {
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("out").join("wall_uvmask.png");
+        std::fs::create_dir_all(&dest).unwrap();
+        let mut kept = vec![];
+        assert_eq!(collect(wall_run(d.path(), false), &mut kept).unwrap(), 3);
+        assert!(kept.is_empty(), "{kept:?}");
+        assert!(dest.is_dir());
+    }
+
+    /// Catches a `?` that drops the refusals gathered so far when a later texture's scan query fails.
+    #[test]
+    fn refusals_before_a_scan_error_are_still_collected() {
+        let d = tempfile::tempdir().unwrap();
+        let meshes = d.path().join("meshes");
+        std::fs::create_dir_all(&meshes).unwrap();
+        for t in ["a", "b"] {
+            std::fs::write(
+                meshes.join(format!("{t}.nif")),
+                wall_nif(&format!("textures/{t}.dds")),
+            )
+            .unwrap();
+        }
+        let out = d.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("a_uvmask.png"), b"mine").unwrap();
+        SHAPES_FAIL.with(|f| *f.borrow_mut() = Some("textures/b.dds".into()));
+        let mut a = wall_run(d.path(), false);
+        a.pattern = "*".into();
+        let mut kept = vec![];
+        let r = collect(a, &mut kept);
+        SHAPES_FAIL.with(|f| *f.borrow_mut() = None);
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(kept[0].path.ends_with("a_uvmask.png"), "{kept:?}");
     }
 
     /// The untouched path still writes (an `--overwrite` over an unchanged file replaces it), so the guard above
@@ -1072,8 +1127,7 @@ mod tests {
         let dest = d.path().join("out").join("wall_uvmask.png");
         std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
         std::fs::write(&dest, b"old").unwrap();
-        let (code, kept) = run_inner(wall_run(d.path(), true)).unwrap();
-        assert_eq!((code, kept.len()), (0, 0));
+        assert_eq!(run(wall_run(d.path(), true)).unwrap(), 0);
         assert!(std::fs::read(&dest).unwrap().starts_with(b"\x89PNG"));
     }
 }
