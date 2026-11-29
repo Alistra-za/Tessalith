@@ -217,6 +217,11 @@ impl AnalysisStore {
                 let e = e.ok()?;
                 let path = e.path();
                 let m = e.metadata().ok()?;
+                // FS-C23: regular files only; a link or a folder is never deleted or counted (`DirEntry::metadata`
+                // does not follow a link).
+                if !m.is_file() {
+                    return None;
+                }
                 let name = e.file_name();
                 let name = name.to_str()?;
                 // Only Tessalith's own names (Note LY): another program's `.tmp` or `.ent` is not ours to delete.
@@ -566,7 +571,10 @@ mod tests {
             f.set_modified(std::time::SystemTime::now() - 2 * day)
                 .unwrap();
         }
-        for name in ["mine.ent", hex64.as_str()] {
+        // A 64-character stem that is not hex, and one in uppercase hex, are not ours either.
+        let non_hex = format!("{}.{EXT}", "xy12".repeat(16));
+        let upper = format!("{}.{EXT}", "CD56".repeat(16));
+        for name in ["mine.ent", hex64.as_str(), non_hex.as_str(), upper.as_str()] {
             let f = std::fs::File::create(dir.path().join(name)).unwrap();
             f.set_len(100).unwrap();
         }
@@ -576,7 +584,69 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         left.sort();
-        assert_eq!(left, ["mine.ent", "notes.tmp"]);
+        let mut want = vec![
+            "mine.ent".to_string(),
+            "notes.tmp".to_string(),
+            non_hex,
+            upper,
+        ];
+        want.sort();
+        assert_eq!(left, want);
+    }
+
+    /// FS-C23: the prune considers regular files only. An old link named like a stray temp file is not unlinked, and a
+    /// folder named like an entry is neither removed nor counted toward the quota.
+    #[test]
+    fn prune_touches_regular_files_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let hex_dir = dir.path().join(format!("{}.{EXT}", "cd34".repeat(16)));
+        std::fs::create_dir(&hex_dir).unwrap();
+        #[cfg(windows)]
+        let link = {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            let target = dir.path().join("target.bin");
+            std::fs::write(&target, b"x").unwrap();
+            let link = dir.path().join(".sdc-x.tmp");
+            if std::os::windows::fs::symlink_file(&target, &link).is_err() {
+                eprintln!("skipped: cannot create a file symlink here (no privilege)");
+                return;
+            }
+            // Age the link itself, not its target.
+            let handle = std::fs::OpenOptions::new()
+                .access_mode(0x100) // FILE_WRITE_ATTRIBUTES
+                .custom_flags(0x0020_0000) // FILE_FLAG_OPEN_REPARSE_POINT
+                .open(&link)
+                .unwrap();
+            handle
+                .set_modified(
+                    std::time::SystemTime::now() - std::time::Duration::from_secs(48 * 3600),
+                )
+                .unwrap();
+            drop(handle);
+            let age = std::fs::symlink_metadata(&link)
+                .unwrap()
+                .modified()
+                .unwrap();
+            assert!(
+                age.elapsed().unwrap().as_secs() > 24 * 3600,
+                "the link itself is old"
+            );
+            link
+        };
+        #[cfg(not(windows))]
+        let link = {
+            eprintln!("skipped: the old-link half is Windows-only (aging a link needs utimensat)");
+            dir.path().join(".sdc-x.tmp")
+        };
+        AnalysisStore::new(dir.path().into()).prune(0);
+        assert!(hex_dir.is_dir(), "a folder named like an entry stays");
+        #[cfg(windows)]
+        assert!(
+            std::fs::symlink_metadata(&link).is_ok(),
+            "an old link named like a temp file is not unlinked"
+        );
+        #[cfg(not(windows))]
+        let _ = link;
     }
 
     #[test]

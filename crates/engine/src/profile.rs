@@ -551,7 +551,10 @@ impl Recorder {
                 "invalid profile filename",
             ));
         }
-        let path = dir.join(name);
+        // FS-C23: the warning names the absolute path, so a relative `SDC_PROFILE` is resolved here.
+        let path = std::path::absolute(dir)
+            .unwrap_or_else(|_| dir.into())
+            .join(name);
         // Note LY: the report is never listed (P4); a collision is an error the caller prints as a warning.
         let bytes = serde_json::to_vec(&self.report(batch, args))?;
         match crate::publish::publish_new(&path, &bytes)? {
@@ -1015,6 +1018,19 @@ mod tests {
         assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
         assert!(e.to_string().contains(&path.display().to_string()), "{e}");
         assert_eq!(std::fs::read(&path).unwrap(), b"mine");
+    }
+
+    /// FS-C23: a relative `SDC_PROFILE` folder still gives the warning the absolute destination.
+    #[test]
+    fn a_profile_report_collision_names_the_absolute_path_of_a_relative_folder() {
+        let rel = PathBuf::from(format!("sdc-test-profile-rel-{}", std::process::id()));
+        std::fs::create_dir_all(&rel).unwrap();
+        std::fs::write(rel.join("profile-b.json"), b"mine").unwrap();
+        let result = Recorder::new().write_report(&rel, "b", vec![]);
+        let abs = std::path::absolute(&rel).unwrap().join("profile-b.json");
+        std::fs::remove_dir_all(&rel).unwrap();
+        let e = result.unwrap_err();
+        assert!(e.to_string().contains(&abs.display().to_string()), "{e}");
     }
 
     #[test]
