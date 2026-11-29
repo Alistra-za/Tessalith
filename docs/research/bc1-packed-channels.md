@@ -7,7 +7,7 @@ Short answer:
 - **dxt_cpt's refit stops the flattening and makes the map worse.** It flattens 0.4 %, 0.05 % and 0.8 % of those blocks, but its error is higher on 146 of 149 roughness files, 76 of 84 metallic files and every AO file, by SSIM and by RMSE. It is worse even on the blocks `bcenc` flattens (RMSE 6.53 against 5.87 on roughness).
 - **BC7, the `_rmaos` default, has about 2.7x less RMSE than `bcenc`** on every channel, and flattens 0.02 to 0.03 % of blocks.
 - **Verdict on the refit: not worth a plan.** A packed BC1 mode built on it would trade a few flat blocks for more error everywhere. Leave `_rmaos` on BC7.
-- **Changing the weights does help, at a price.** The setting "Channel weighted" (measured below) cuts flat blocks on roughness and AO by about 30 % and improves both. Metallic gets worse: its flat blocks rise from 1.66 % to 2.71 %.
+- **Changing the weights does help, at a price.** The setting "Channel weighted" (measured below) cuts flat blocks on roughness and AO and improves both. Metallic gets worse.
 
 ## What you'd use this for
 
@@ -114,7 +114,7 @@ LPIPS is AlexNet in fp16 only. That needed three fixes: features times 1/16 befo
 
 ### Results on the confirm 150
 - **The refit alone changed almost nothing:** LPIPS R 0.04529 against 0.04530, flat R 4.41 against 4.42 %, for 1.34x the encode time. I dropped it.
-- **Strong weights (p=2) failed.** In round 1, `w:2:8` halved the flat blocks and lost on R and G by SSIM. In round 2 the tune pick `b4:p2F16` failed on confirm: B flat 3.21 % against a limit of 3.14 %, and R LPIPS 0.04673 against 0.04530.
+- **Strong weights (p=2) failed.** In round 1 the pick `rw:c1:2:8` (p=2, F=8, with the refit) met rule 1 on the 75-file confirm half (flat R 1.71 %, B 1.99 %) and failed rule 2 by SSIM: R -0.0097, worse on 50 of 75 files; G -0.0078, worse on 33 of 43. In round 2 the tune pick `b4:p2F16` failed on confirm: B flat 3.21 % against a limit of 3.14 %, and R LPIPS 0.04673 against 0.04530.
 - **Mild weights (p=1, F=8) passed rule 2 but not rule 1:** flat blocks on R and B fall about 30 %, not half. That pass is post hoc on the confirm set. The owner took it knowing that.
 
 | Encoder | Flat R / G / B | LPIPS R / G / B / RGB | SSIM R / G / B |
@@ -132,7 +132,7 @@ Against `bcenc`, per file, better / tie / worse (mean change for R and B):
 | `b2w:p1F8` | LPIPS | 77 / 22 / 49, -0.00142 | 3 / 13 / 57 | 86 / 22 / 38, -0.00392 |
 | | SSIM | 83 / 20 / 45, +0.0027 | 3 / 8 / 62 | 95 / 19 / 32, +0.0041 |
 
-4x on R is better on 74 of 148 files, exactly half, the least rule 2 allows. G is a cost: LPIPS goes from 0.013 to 0.030 (2x: 0.021), RMSE from 3.16 to 4.75, and its flat blocks rise from 1.66 % to 2.71 % (2x: 2.07 %).
+4x on R is better on exactly half the files, the least rule 2 allows. The cost is metallic: its RMSE goes from 3.16 to 4.75 (2x: 4.04), and its flat blocks rise (table).
 
 Encode time is 1.0415x for 4x and 1.036x for 2x. I picked 4x on the owner's call, "stepping is much more visible on roughness and ao". The setting reaches output identity through the profile hash, so no `encode_version` arm moves.
 
