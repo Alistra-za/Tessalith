@@ -657,7 +657,7 @@ T1 is the mip step alone. A whole Kaiser convert spends 0.62 of its summed mips 
 
 ### Where the Kaiser time goes
 
-The in-process profile of the Kaiser chain on one thread, as shares of `chain_kaiser` (VM, clean blocks). The footprint bounds row is a separate measurement: plain Kaiser (anti-ringing off) never calls it, so its share is the cost the anti-ringing path adds, given relative to the plain chain's time. The parts overlap, so the shares add to more than 1. The base and after-Task-3 rows are separate blocks, so their `chain_kaiser` times are indicative; T1 is the judged ratio.
+The in-process profile of the Kaiser chain on one thread, as shares of `chain_kaiser` (VM, clean blocks). The footprint bounds row is a separate measurement: plain Kaiser (anti-ringing off) never calls it, so its share is the cost of computing the bounds alone, given relative to the plain chain's time. The parts overlap, so the shares add to more than 1. The base and after-Task-3 rows are separate blocks, so their `chain_kaiser` times are indicative; T1 is the judged ratio.
 
 | Part | Base 1024² (24 textures) | After Task 3, 1024² | Base 8192² (2 tiled) | After Task 3, 8192² |
 |---|---|---|---|---|
@@ -667,7 +667,7 @@ The in-process profile of the Kaiser chain on one thread, as shares of `chain_ka
 | Footprint bounds (anti-ringing path only) | 0.211 | 0.470 | 0.424 | 0.486 |
 | `chain_kaiser` time | 3.282 s | 1.465 s | 11.021 s | 9.297 s |
 
-On a whole base convert of the 252 textures the summed `mips` spans were 3.65 s for box and 86.52 s for Kaiser (wall 5.05 s and 18.73 s). Footprint bounds, the work of finding which source texels each output texel covers, runs only with anti-ringing; timed alone it equals 47 to 49 % of the plain chain's time after Task 3, which is what anti-ringing adds on top of the plain chain. No task targeted it. The plain chain's remaining time is the passes (71 % and 85 %).
+On a whole base convert of the 252 textures the summed `mips` spans were 3.65 s for box and 86.52 s for Kaiser (wall 5.05 s and 18.73 s). Footprint bounds, the work of finding which source texels each output texel covers, runs only with anti-ringing; timing the bounds computation alone gives 47 to 49 % of the plain chain's time after Task 3 (production also clamps every output texel to the bounds, which this does not time). No task targeted it. The plain chain's remaining time is the passes (71 % and 85 %).
 
 ## Kaiser on BC6H and RGBA16F
 
