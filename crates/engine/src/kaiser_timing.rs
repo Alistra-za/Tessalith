@@ -631,16 +631,24 @@ mod breakdown {
         row: &mut impl FnMut(Option<usize>, &'static str, Duration),
     ) {
         for (name, p) in configs {
+            let mut last = None;
             let d = median5(|| {
                 let t = Instant::now();
                 let c = build_chain_for_output(work, p, None, p.subtype);
                 let d = t.elapsed();
-                black_box(c);
+                last = Some(black_box(c));
                 d
             });
             row(None, name, d);
+            if *name == CHAINS[1] {
+                *LAST_KAISER_CHAIN.lock().unwrap() = last.unwrap_or_default();
+            }
         }
     }
+
+    /// The levels of the last `chain_kaiser` chain `chains` timed: what the entry-point test reads to see which filter
+    /// the timed chain really used.
+    static LAST_KAISER_CHAIN: std::sync::Mutex<Vec<Rgba32F>> = std::sync::Mutex::new(Vec::new());
 
     /// What `build_chain_for_output`'s first downsample reads: the squared roughness, a vector chain's written mip 0
     /// (`out[0]`, [`base_level`]), else `work.img`. Built once per texture, outside the timed step.
@@ -849,7 +857,6 @@ mod breakdown {
 
     /// See `kaiser_mip_step_breakdown`.
     pub(super) fn run(input: &Path, out: &Path) {
-        use std::io::Write;
         let only_kaiser = match std::env::var("SDC_KAISER_TIMING_ONLY").as_deref() {
             Err(_) | Ok("") => false,
             Ok("kaiser") => true,
@@ -862,9 +869,15 @@ mod breakdown {
                     .expect("SDC_KAISER_TIMING_COUNT is a count"),
             ),
         };
+        run_with(input, out, only_kaiser, count, "mips.filter=kaiser");
+    }
+
+    /// [`run`] with its environment settings and the planner's `;`-separated `--set` overrides as arguments.
+    fn run_with(input: &Path, out: &Path, only_kaiser: bool, count: Option<usize>, sets: &str) {
+        use std::io::Write;
         let mut file = create_new(out);
         let scratch = tempfile::tempdir().unwrap();
-        let plan = crate::mip_quality::plan(input, scratch.path(), "mips.filter=kaiser");
+        let plan = crate::mip_quality::plan(input, scratch.path(), sets);
         let mut jobs: Vec<_> = plan.jobs.iter().collect();
         jobs.sort_by(|a, b| a.output.cmp(&b.output));
         if let Some(n) = count {
@@ -1039,6 +1052,65 @@ mod breakdown {
             assert_eq!(got, want);
         }
 
+        /// The tests that run `chains` share `LAST_KAISER_CHAIN`; each holds this while it reads it.
+        static CHAIN_STATIC: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+        /// Through the timing entry point (`run_with`, which `run` calls): an `.hdr` peaking at 4, planned as a BC6H
+        /// glow with Kaiser requested, is timed as the tent the planner chose (Note LZ2). The report counts no Kaiser
+        /// texture and has box-step rows, and the `chain_kaiser` chain that was actually timed equals an explicit tent
+        /// chain of the same image, which differs from the Kaiser chain (checked). Catches Kaiser forced anywhere
+        /// between the plan and the timed `build_chain_for_output`: in `job_profiles`, in `run` before it, or at the
+        /// chain call alone (which leaves the row labels and the Kaiser count unchanged).
+        #[test]
+        fn the_timing_entry_point_keeps_the_hdr_tent_fallback() {
+            let _one = CHAIN_STATIC.lock().unwrap_or_else(|e| e.into_inner());
+            let d = tempfile::tempdir().unwrap();
+            let t = d.path().join("textures/fx");
+            std::fs::create_dir_all(&t).unwrap();
+            image::DynamicImage::ImageRgb32F(image::ImageBuffer::from_fn(64, 64, |x, y| {
+                image::Rgb([4.0 * x as f32 / 63.0, 2.0 * y as f32 / 63.0, 0.25f32])
+            }))
+            .save(t.join("lamp.hdr"))
+            .unwrap();
+            let input = d.path().join("textures");
+            let sets = "subtype=glow;format=bc6h_uf16;color.tag=n/a;alpha.policy=remove;mips.filter=kaiser";
+            let out = d.path().join("timing.txt");
+            run_with(&input, &out, false, None, sets);
+            let text = std::fs::read_to_string(&out).unwrap();
+            assert!(
+                text.contains("mode full textures 1 kaiser_textures 0"),
+                "{text}"
+            );
+            assert!(text.contains("\tbox_step\t"), "the tent job's box steps");
+            let timed = LAST_KAISER_CHAIN.lock().unwrap().clone();
+            // The reference: the planned job's own profile, which the range rule sent to tent.
+            let scratch = tempfile::tempdir().unwrap();
+            let plan = crate::mip_quality::plan(&input, scratch.path(), sets);
+            let job = &plan.jobs[0];
+            assert_eq!(job.profile.mips.filter, MipFilter::Tent, "premise");
+            let (img, info) =
+                crate::load::load_image_as(&job.input, job.profile.alpha.exr_straight).unwrap();
+            let work = crate::ops::preprocess_with(
+                img,
+                &job.profile,
+                crate::ops::SourceTransfer::of(&info),
+            );
+            let chain = |f| {
+                let q = with(&job.profile, f, DEFAULT_KAISER_WIDTH, false);
+                build_chain_for_output(&work, &q, None, q.subtype)
+            };
+            let (tent, kaiser) = (chain(MipFilter::Tent), chain(MipFilter::Kaiser));
+            assert!(
+                tent[1].px != kaiser[1].px,
+                "premise: Kaiser differs from tent at mip 1"
+            );
+            assert_eq!(timed.len(), tent.len());
+            assert!(
+                timed[1].px == tent[1].px,
+                "the timed chain is not the tent chain"
+            );
+        }
+
         /// A BC6H glow whose image peaks at 4 and that the planner sent to tent (Note LZ2) is timed as tent: every
         /// Kaiser-labelled chain carries tent, the effective filter is not Kaiser, and the job emits the box step
         /// of each lower mip, then the whole chains (no Kaiser part). Catches a harness that assigns Kaiser to every
@@ -1046,6 +1118,7 @@ mod breakdown {
         /// steps production runs for tent.
         #[test]
         fn an_above_range_hdr_job_is_timed_as_tent_and_is_no_kaiser_texture() {
+            let _one = CHAIN_STATIC.lock().unwrap_or_else(|e| e.into_inner());
             let mut p = PresetRegistry::builtin()
                 .unwrap()
                 .profile("cs-quality", Target::Cs, Subtype::Glow)
