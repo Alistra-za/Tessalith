@@ -926,7 +926,7 @@ impl AppModel {
     /// `pgp_written` and `mirrors_entry` from one statics lookup, which on Auto builds the match key (a clone of the
     /// set's settings) and reads the scan.
     fn entry_state_of(&self, v: &SetView) -> EntryState {
-        if !super::sets::is_json_set(v, self.target) {
+        if !super::pbr_export::exports_json(self, v) {
             return EntryState::NONE;
         }
         self.entry_state_with(v, &self.statics_status(v))
@@ -936,7 +936,7 @@ impl AppModel {
     /// The export's own test comes first (`exports_json`: a JSON set whose match applies), so the card and the
     /// export never disagree about a set the export leaves out.
     pub fn entry_state_with(&self, v: &SetView, st: &Option<StaticsStatus>) -> EntryState {
-        if !super::sets::is_json_set(v, self.target) {
+        if !super::pbr_export::exports_json(self, v) {
             return EntryState::NONE;
         }
         let written = entry_wanted(v, st.as_ref());

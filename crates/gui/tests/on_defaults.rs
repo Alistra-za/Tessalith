@@ -850,6 +850,47 @@ fn the_glint_density_box_starts_from_the_mirrored_value() {
     );
 }
 
+/// Round 2 (NA7): a set with no active matcher is left out of the PGPatcher JSON, so its texture-set file takes
+/// nothing from the entry: the card shows CS's 40 for the glint density, as the file will, not the entry's 10.
+#[test]
+fn the_card_and_the_file_agree_for_a_set_that_matches_nothing() {
+    use sdc_gui::model::cs_pbr::Statics;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = model(d.path(), &[("match1", json!(""))]);
+    m.set_shader(SET, Some(engine::shader::Shader::Pbr));
+    m.add_cs_block(SET, Kind::Txst);
+    m.set_cs_edids(SET, Kind::Txst, &["RockTXST".to_string()]);
+    m.set_cs_value(
+        SET,
+        Kind::Txst,
+        "glintParameters",
+        Some(json!({"enabled": true})),
+    );
+    m.set_cs_statics(SET, Statics::Always);
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let p = sdc_gui::model::cs_pbr_export::prepare(&m).unwrap();
+    let (_, text) = p
+        .files
+        .iter()
+        .find(|(path, _)| path.ends_with("RockTXST.json"))
+        .expect("the texture-set file");
+    let f: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(f["glintParameters"], json!({"enabled": true}), "{text}");
+    let mut h = harness(m, |ui, m| {
+        let views = sdc_gui::model::sets::views(m);
+        let v = views.iter().find(|v| v.id == SET).expect("the set");
+        sdc_gui::ui::cs_pbr::section(ui, m, v);
+    });
+    h.get_by_label(sdc_gui::ui::cs_pbr::SECTION).click();
+    h.run();
+    let n = h.get_by_role_and_label(Role::SpinButton, "Log microfacet density");
+    assert_eq!(n.value().unwrap().parse::<f64>().unwrap(), 40.0);
+    assert!(h
+        .query_all_by_label_contains(sdc_gui::ui::cs_pbr::ENTRY_VALUE)
+        .next()
+        .is_none());
+}
+
 /// Round 2: the CS card's mirror answer is the plan's, however the plan arrives. A re-plan (`carry_views` keeps the
 /// views' storage) that stops the set being a PGPatcher JSON set takes the mirrored row texts away.
 #[test]
