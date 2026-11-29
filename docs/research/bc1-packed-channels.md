@@ -6,8 +6,8 @@ Short answer:
 - **Yes, rgbcx-style BC1 flattens channels, a little.** Of the 4x4 blocks where a channel varies by 8 or more, `bcenc` turns 3.8 % (roughness), 1.3 % (metallic) and 5.5 % (AO) into a single flat value. At a range of 32 or more it is 0.75 %, 0.06 % and 0.5 %.
 - **dxt_cpt's refit stops the flattening and makes the map worse.** It flattens 0.4 %, 0.05 % and 0.8 % of those blocks, but its error is higher on 146 of 149 roughness files, 76 of 84 metallic files and every AO file, by SSIM and by RMSE. It is worse even on the blocks `bcenc` flattens (RMSE 6.53 against 5.87 on roughness).
 - **BC7, the `_rmaos` default, has about 2.7x less RMSE than `bcenc`** on every channel, and flattens 0.02 to 0.03 % of blocks.
-- **Verdict on the refit: not worth a plan.** A packed BC1 mode built on it would trade a few flat blocks for more error everywhere, and would cost its own encode version. Leave `_rmaos` on BC7.
-- **Changing the weights does help, at a price.** The setting "Channel weighted" (measured below) cuts flat blocks by about 30 % and improves roughness and AO, and metallic gets worse.
+- **Verdict on the refit: not worth a plan.** A packed BC1 mode built on it would trade a few flat blocks for more error everywhere. Leave `_rmaos` on BC7.
+- **Changing the weights does help, at a price.** The setting "Channel weighted" (measured below) cuts flat blocks on roughness and AO by about 30 % and improves both. Metallic gets worse: its flat blocks rise from 1.66 % to 2.71 %.
 
 ## What you'd use this for
 
@@ -87,10 +87,10 @@ This is my reading of the numbers above; I did not measure the mechanism block b
 
 Also not measured: a packed BC1 mode that really helped would need a search that scores each channel's error against the indices it actually picks, the way rgbcx's search already does in RGB. With one line and 4 points per block, that search runs into the same limit rgbcx does: the packed channels are unrelated, and BC1 can follow only one direction per block. BC7 has partitions, more index bits and modes with a separate scalar channel, which is why it keeps both roughness and AO.
 
-## What a packed BC1 mode would cost
+## What a packed BC1 mode built on the refit would cost
 
+This is the cost as I saw it on 2026-11-22, before the weights below.
 - **It can never be `bcenc`'s default:** `bcenc` must equal rgbcx byte for byte (DECISIONS HY), so a packed mode would be a second encoder path beside it.
-- **Its own encode version:** every `_rmaos` written as BC1 with the mode on gets new bytes, so the `Rmaos` and `SkinRfaos` arms of `encode_version` move and those outputs re-encode once.
 - **A setting, its schema entry, GUI row and docs,** plus golden and encode-version pins.
 - **A worse result on this data:** by these numbers the setting would raise the error in 146 of 149 roughness files, 76 of 84 metallic files and all 148 AO files (SSIM).
 
@@ -106,15 +106,16 @@ For anyone choosing BC1 for an `_rmaos` and asking whether the encoder can keep 
 - **R and B bias.** Those weights times 4 on R and B (or 2) against G, because roughness and AO are the channels where stepping shows.
 
 ### Pass rules (fixed before the confirm files were read)
-1. Flat blocks at range 8 or more on R and B at most half of `bcenc`'s.
-2. Per channel (R and B), the mean per-file change no worse than `bcenc`, and better on at least half the files.
+A channel is active in a file when its source range across the file is 8 or more; only active files count.
+- **Round 1** split the 150 files above by line: the first 75 to tune, the last 75 to confirm. Rule 1: flat blocks (range 8 or more), pooled over the half, on R and B at most half of `bcenc`'s. Rule 2, scored by SSIM, on each of R, G and B: the mean per-file change at least -0.0005, and fewer than half the active files worse.
+- **Round 2** tuned on all 150 files above and confirmed on 150 other `_rmaos` files. Rule 1 as in round 1. Rule 2, scored by LPIPS, on R and B only: the mean per-file change no worse than `bcenc`, and better on at least half the active files (R 148, B 146 on confirm).
 
-Round 1 scored by SSIM, round 2 by LPIPS (AlexNet, fp16 only). fp16 needed three fixes: features times 1/16 before the sum of squares (it overflowed past 65504 on 12 files), eps 2^-24 (1e-10 flushes to 0), and a power-of-two rescale at the 11 positions where the scaled sum still flushed to 0. The tune set is the 150 files above; the confirm set is 150 other `_rmaos` files.
+LPIPS is AlexNet in fp16 only. That needed three fixes: features times 1/16 before the sum of squares (it overflowed past 65504 on 12 files), eps 2^-24 (1e-10 flushes to 0), and a power-of-two rescale at the 11 positions where the scaled sum still flushed to 0.
 
 ### Results on the confirm 150
 - **The refit alone changed almost nothing:** LPIPS R 0.04529 against 0.04530, flat R 4.41 against 4.42 %, for 1.34x the encode time. I dropped it.
-- **Strong weights (p=2) failed.** They halve the flat blocks and lose on R and G. The pick `b4:p2F16` failed both rules on confirm.
-- **Mild weights (p=1, F=8) passed rule 2 but not rule 1:** flat blocks fall about 30 %, not half. That pass is post hoc on the confirm set. The owner took it knowing that.
+- **Strong weights (p=2) failed.** In round 1, `w:2:8` halved the flat blocks and lost on R and G by SSIM. In round 2 the tune pick `b4:p2F16` failed on confirm: B flat 3.21 % against a limit of 3.14 %, and R LPIPS 0.04673 against 0.04530.
+- **Mild weights (p=1, F=8) passed rule 2 but not rule 1:** flat blocks on R and B fall about 30 %, not half. That pass is post hoc on the confirm set. The owner took it knowing that.
 
 | Encoder | Flat R / G / B | LPIPS R / G / B / RGB | SSIM R / G / B |
 |---|---|---|---|
@@ -122,16 +123,18 @@ Round 1 scored by SSIM, round 2 by LPIPS (AlexNet, fp16 only). fp16 needed three
 | `b4w:p1F8` (shipped, 4x) | 3.01 / 2.71 / 4.31 % | 0.04351 / 0.03030 / 0.03960 / 0.00937 | 0.9477 / 0.9644 / 0.9590 |
 | `b2w:p1F8` (2x, not taken) | 3.14 / 2.07 / 4.41 % | 0.04388 / 0.02149 / 0.04075 / 0.00847 | 0.9469 / 0.9727 / 0.9581 |
 
-Against `bcenc`, per file (LPIPS better / tie / worse, mean change):
+Against `bcenc`, per file, better / tie / worse (mean change for R and B):
 
-| Encoder | R | B |
-|---|---|---|
-| `b4w:p1F8` | 74 / 22 / 52, -0.00179 | 92 / 21 / 33, -0.00507 |
-| `b2w:p1F8` | 77 / 22 / 49, -0.00142 | 86 / 22 / 38, -0.00392 |
+| Encoder | Metric | R (148 files) | G (73) | B (146) |
+|---|---|---|---|---|
+| `b4w:p1F8` | LPIPS | 74 / 22 / 52, -0.00179 | 2 / 13 / 58 | 92 / 21 / 33, -0.00507 |
+| | SSIM | 79 / 20 / 49, +0.0035 | 2 / 8 / 63 | 99 / 20 / 27, +0.0049 |
+| `b2w:p1F8` | LPIPS | 77 / 22 / 49, -0.00142 | 3 / 13 / 57 | 86 / 22 / 38, -0.00392 |
+| | SSIM | 83 / 20 / 45, +0.0027 | 3 / 8 / 62 | 95 / 19 / 32, +0.0041 |
 
-SSIM agrees (R +0.0035 and B +0.0049 for 4x). 4x on R is better on exactly half the files, the least rule 2 allows.
+4x on R is better on 74 of 148 files, exactly half, the least rule 2 allows. G is a cost: LPIPS goes from 0.013 to 0.030 (2x: 0.021), RMSE from 3.16 to 4.75, and its flat blocks rise from 1.66 % to 2.71 % (2x: 2.07 %).
 
-The cost is metallic: G LPIPS goes from 0.013 to 0.030 (2x: 0.021) and G RMSE from 3.16 to 4.75. Encode time is 1.0415x for 4x and 1.036x for 2x. I picked 4x on the owner's call, "stepping is much more visible on roughness and ao".
+Encode time is 1.0415x for 4x and 1.036x for 2x. I picked 4x on the owner's call, "stepping is much more visible on roughness and ao". The setting reaches output identity through the profile hash, so no `encode_version` arm moves.
 
 ## Reproduce
 
