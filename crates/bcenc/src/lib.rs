@@ -12,6 +12,7 @@
 //! default; the `_with` functions take a [`Bc1Search`], whose `Fast` is a lower level (Note HY16). Each call runs on
 //! the widest code path the CPU has, picked per call; `Path` and the `_on` entries are hidden, for tests and the speed
 //! example.
+//! `bc1_encode_block_channel_with` runs the same search with weights chosen per block from its channel ranges (Note LY1).
 //! The `_max` functions run a search the C++ does not have (Note LI); their reference is
 //! `bc4::tests::search_max_reference`, a literal port of the bench measurement, and `tests/bc4.rs` pins bytes taken
 //! from the bench code itself.
@@ -180,6 +181,24 @@ pub fn bc1_encode_block_on(
     match search {
         Bc1Search::Default => bc1::frames::encode_on::<18>(path, px, allow_3color, w),
         Bc1Search::Fast => bc1::frames::encode_on::<BC1_FAST_LEVEL>(path, px, allow_3color, w),
+    }
+}
+
+/// The three-colour-allowed BC1 encode with per-block channel weights ([`bc1::channel::channel_weights`], Note LY1) at
+/// the rgbcx level `search` stands for: rgbcx's search unchanged, only its error weights differ from
+/// [`bc1_encode_block_with`]`(px, true, false, search)`.
+pub fn bc1_encode_block_channel_with(px: &[[u8; 4]; 16], search: Bc1Search) -> [u8; 8] {
+    bc1_encode_block_channel_on(Path::best(), px, search)
+}
+
+/// [`bc1_encode_block_channel_with`] on `path`. Panics if this machine cannot run `path`.
+#[doc(hidden)]
+pub fn bc1_encode_block_channel_on(path: Path, px: &[[u8; 4]; 16], search: Bc1Search) -> [u8; 8] {
+    path.assert_available();
+    let w = bc1::channel::channel_weights(px);
+    match search {
+        Bc1Search::Default => bc1::frames::encode_on::<18>(path, px, true, w),
+        Bc1Search::Fast => bc1::frames::encode_on::<BC1_FAST_LEVEL>(path, px, true, w),
     }
 }
 
