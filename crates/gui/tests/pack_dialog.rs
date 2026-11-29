@@ -92,16 +92,24 @@ fn is_done(m: &AppModel) -> bool {
     matches!(m.pack_state(), PackState::Done(_))
 }
 
-/// The names in `dest` outside `_sdc`, sorted.
-fn names(dest: &Path) -> Vec<String> {
-    let Ok(rd) = std::fs::read_dir(dest) else {
-        return Vec::new();
+/// The names in `dir`, sorted; a folder that is not there is empty, any other read error fails the test.
+fn listing(dir: &Path) -> Vec<String> {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => panic!("{}: {e}", dir.display()),
     };
     let mut v: Vec<String> = rd
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|n| n != "_sdc")
         .collect();
     v.sort();
+    v
+}
+
+/// The names in `dest` outside `_sdc`, sorted.
+fn names(dest: &Path) -> Vec<String> {
+    let mut v = listing(dest);
+    v.retain(|n| n != "_sdc");
     v
 }
 
@@ -109,6 +117,36 @@ fn disabled(h: &H, label: &str) -> bool {
     h.get_by_role_and_label(Role::Button, label)
         .accesskit_node()
         .is_disabled()
+}
+
+/// The AccessKit description of the button `label` (a disabled button's reason).
+fn reason(h: &H, label: &str) -> Option<String> {
+    h.get_by_role_and_label(Role::Button, label)
+        .accesskit_node()
+        .description()
+}
+
+/// Polls the model alone (no frames) until `done` holds, within 30 s.
+fn poll_until(m: &mut AppModel, what: &str, done: impl Fn(&AppModel) -> bool) {
+    let end = Instant::now() + Duration::from_secs(30);
+    while !done(m) {
+        assert!(Instant::now() < end, "{what} within 30 s");
+        std::thread::sleep(Duration::from_millis(10));
+        m.poll();
+    }
+}
+
+fn first_file(m: &AppModel) -> bool {
+    matches!(m.pack_state(), PackState::Running { progress, .. } if progress.files_done == 1)
+}
+
+/// A model with the dialog open on the twelve-file fixture, Name `X`, destination `dest`.
+fn ready(input: &Path, dest: &Path) -> AppModel {
+    let mut m = model(input);
+    m.open_pack_dialog();
+    dest.clone_into(&mut m.pack.draft.dest);
+    m.pack.draft.name = "X".into();
+    m
 }
 
 /// Clears the text field `label` in the draft first (`clear`), then types `text` into it through the UI.
@@ -202,12 +240,80 @@ fn bad_size_disables_pack() {
     h.state_mut().pack.draft.max_size_text = "abc".into();
     h.run();
     assert!(disabled(&h, "Pack"), "a size that does not parse");
+    let why = "\"abc\" is not a size: give bytes, or a whole number with K, M or G";
     assert_eq!(
-        h.query_all_by_label_contains("\"abc\" is not a size")
-            .count(),
+        h.query_all_by_label(why).count(),
         1,
         "the parse error under the field"
     );
+    assert_eq!(reason(&h, "Pack").as_deref(), Some(why), "and on Pack");
+}
+
+/// Note FC5: egui turns Enter or Space on a focused button into a click; on Pack that click starts nothing. A
+/// pointer click (`pack_writes_archives_and_shows_summary`) and an AccessKit click start it.
+#[test]
+fn focused_pack_ignores_enter_and_space() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        let dest = d.path().join(format!("out-{key:?}"));
+        let mut h = harness(ready(&input, &dest));
+        h.run();
+        h.get_by_role_and_label(Role::Button, "Pack").focus();
+        h.run();
+        assert!(h.get_by_role_and_label(Role::Button, "Pack").is_focused());
+        h.key_press(key);
+        h.run();
+        h.state_mut().poll();
+        assert!(
+            matches!(h.state().pack_state(), PackState::Editing),
+            "{key:?} on the focused Pack"
+        );
+        assert!(names(&dest).is_empty(), "{key:?}: nothing written");
+    }
+    let dest = d.path().join("out-accesskit");
+    let mut h = harness(ready(&input, &dest));
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Pack")
+        .click_accesskit();
+    h.run_steps(1);
+    assert!(
+        !matches!(h.state().pack_state(), PackState::Editing),
+        "an AccessKit click starts it"
+    );
+    run_until(&mut h, "the pack", is_done);
+    assert_eq!(names(&dest), ["X - Textures.bsa"]);
+}
+
+/// Busy pickers and a destination that is not there say why their buttons are off, on hover and to AccessKit.
+#[test]
+fn off_buttons_give_their_reason() {
+    use sdc_gui::model::picker::{PickerBackend, PickerSpec, BUSY_HOVER};
+    use std::sync::Mutex;
+    struct Blocked(Mutex<std::sync::mpsc::Receiver<()>>);
+    impl PickerBackend for Blocked {
+        fn pick(&self, _: &PickerSpec) -> Option<PathBuf> {
+            let _ = self.0.lock().unwrap().recv();
+            None
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let mut h = harness(ready(&input, &d.path().join("out")));
+    let (release, wait) = channel();
+    h.state()
+        .picker
+        .set_backend(std::sync::Arc::new(Blocked(Mutex::new(wait))));
+    h.get_by_label("Choose the folder to pack").click();
+    h.run();
+    for b in ["Choose the folder to pack", "Choose the destination folder"] {
+        assert!(disabled(&h, b), "{b}");
+        assert_eq!(reason(&h, b).as_deref(), Some(BUSY_HOVER), "{b}");
+    }
+    release.send(()).unwrap();
+    support::wait_picker(h.state_mut());
+    h.run();
+    assert!(!disabled(&h, "Choose the folder to pack"));
 }
 
 #[test]
@@ -251,13 +357,7 @@ fn cancel_while_running_leaves_no_files() {
     // Only Pack's lock and its empty work folders may be left.
     assert!(names(&dest).is_empty(), "{:?}", names(&dest));
     let sdc = dest.join("_sdc");
-    let mut left: Vec<String> = std::fs::read_dir(&sdc)
-        .map(|rd| {
-            rd.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
-    left.sort();
+    let left = listing(&sdc);
     for n in &left {
         assert!(
             ["pack.lock", "tmp", "displaced"].contains(&n.as_str()),
@@ -265,11 +365,8 @@ fn cancel_while_running_leaves_no_files() {
         );
     }
     for folder in ["tmp", "displaced"] {
-        let p = sdc.join(folder);
-        if p.exists() {
-            let inside: Vec<_> = std::fs::read_dir(&p).unwrap().collect();
-            assert!(inside.is_empty(), "_sdc\\{folder} holds {inside:?}");
-        }
+        let inside = listing(&sdc.join(folder));
+        assert!(inside.is_empty(), "_sdc\\{folder} holds {inside:?}");
     }
 }
 
@@ -336,6 +433,173 @@ fn a_foreign_file_stops_the_pack_and_open_folder_stays() {
     h.get_by_role_and_label(Role::Button, "Open folder").click();
     h.run();
     assert_eq!(h.state_mut().take_shell(), vec![ShellRequest::Open(dest)]);
+}
+
+/// Important 1: the window's close request while Pack runs asks first (`Dialog::PackRunning`), as an export does.
+/// Keep packing: no cancel, and the window stays when it ends. Stop: Pack is cancelled, and the window closes only
+/// once the job has ended (`take_close_ready`), never while it is held mid-run.
+#[test]
+fn closing_the_window_waits_for_the_pack() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    for stop in [false, true] {
+        let dest = d.path().join(format!("out-{stop}"));
+        let mut m = ready(&input, &dest);
+        let (release, hold) = channel::<()>();
+        m.pack.hold_after_first_file = Some(hold);
+        m.start_pack();
+        poll_until(&mut m, "the first progress", first_file);
+        assert!(
+            !m.request_close(),
+            "stop={stop}: a running Pack keeps the window"
+        );
+        assert_eq!(m.dialog, Some(Dialog::PackRunning));
+        m.resolve_pack_running(stop);
+        assert_eq!(m.dialog, Some(Dialog::Pack), "the Pack dialog shows again");
+        m.poll();
+        assert!(
+            !m.take_close_ready(),
+            "stop={stop}: not while the job is held"
+        );
+        assert!(m.pack.running());
+        release.send(()).unwrap();
+        poll_until(&mut m, "the end", is_done);
+        let PackState::Done(r) = m.pack_state() else {
+            unreachable!()
+        };
+        if stop {
+            assert_eq!(r.as_ref().unwrap_err().message, "cancelled");
+            assert!(m.take_close_ready(), "the window closes once it has ended");
+            assert!(m.request_close(), "and nothing holds it then");
+        } else {
+            assert!(r.is_ok(), "{r:?}");
+            assert!(!m.take_close_ready(), "Keep packing leaves the window open");
+            assert_eq!(m.dialog, Some(Dialog::Pack), "with the result");
+        }
+    }
+}
+
+/// Important 3: a result that lands while the dialog is hidden (another dialog replaced it) comes back on the next
+/// Pack…; only Close acknowledges it.
+#[test]
+fn a_hidden_result_stays_until_closed() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let mut m = ready(&input, &d.path().join("out"));
+    let (release, hold) = channel::<()>();
+    m.pack.hold_after_first_file = Some(hold);
+    m.start_pack();
+    poll_until(&mut m, "the first progress", first_file);
+    m.dialog = None;
+    release.send(()).unwrap();
+    poll_until(&mut m, "the end", is_done);
+    assert_eq!(m.dialog, None, "still hidden");
+    m.open_pack_dialog();
+    assert_eq!(m.dialog, Some(Dialog::Pack));
+    assert!(
+        matches!(m.pack_state(), PackState::Done(Ok(_))),
+        "the result is still there: {:?}",
+        m.pack_state()
+    );
+    let mut h = harness(m);
+    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.run();
+    assert_eq!(h.state().dialog, None);
+    h.state_mut().open_pack_dialog();
+    assert!(matches!(h.state().pack_state(), PackState::Editing));
+    assert_eq!(
+        h.state().pack.draft.name,
+        "Mod",
+        "a fresh draft after Close"
+    );
+}
+
+/// Important 4: a report with many archives scrolls inside the dialog, and its footer stays on screen and clickable.
+#[test]
+fn a_long_report_keeps_the_footer_on_screen() {
+    let d = tempfile::tempdir().unwrap();
+    let input = d.path().join("Mod");
+    // 40 incompressible 10 000-byte files and a 12 000-byte cap: one file per archive.
+    for i in 0..40 {
+        add(
+            &input,
+            &format!(r"textures\l\{i:02}.dds"),
+            &noise(10_000, i),
+        );
+    }
+    for i in 0..60 {
+        add(&input, &format!(r"docs\note_{i:02}.txt"), b"loose");
+    }
+    let mut m = ready(&input, &d.path().join("out"));
+    m.pack.draft.max_size_text = "12000".into();
+    let mut h = harness(m);
+    h.get_by_role_and_label(Role::Button, "Pack").click();
+    h.run_steps(1);
+    run_until(&mut h, "the pack", is_done);
+    h.run();
+    let PackState::Done(Ok(r)) = h.state().pack_state() else {
+        panic!("{:?}", h.state().pack_state())
+    };
+    assert_eq!(r.archives.len(), 40, "premise: one row per archive");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
+    let close = h.get_by_role_and_label(Role::Button, "Close").rect();
+    assert!(screen.contains_rect(close), "Close at {close:?}");
+    let open = h.get_by_role_and_label(Role::Button, "Open folder").rect();
+    assert!(screen.contains_rect(open), "Open folder at {open:?}");
+    // Still there a few frames on: the body does not keep growing.
+    h.run_steps(3);
+    assert_eq!(
+        h.get_by_role_and_label(Role::Button, "Close").rect(),
+        close,
+        "the footer stays put"
+    );
+    assert_eq!(
+        h.query_all_by_role(Role::ScrollBar).count(),
+        1,
+        "the body scrolls"
+    );
+    // The loose rows are drawn only where they are on screen: none below the archives, a screenful once scrolled.
+    let loose_rows = |h: &H| {
+        h.query_all_by_label_contains("(not a .dds under textures\\)")
+            .count()
+    };
+    assert_eq!(loose_rows(&h), 0, "off screen below the archives");
+    h.get_by_label("Loose: 60 files").scroll_to_me();
+    h.run();
+    let shown = loose_rows(&h);
+    assert!(shown > 0 && shown < 60, "{shown} of 60 loose rows drawn");
+    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.run();
+    assert_eq!(h.state().dialog, None, "Close is clickable");
+}
+
+/// Important 6: a worker that ends without its result is "the pack stopped"; the UI thread never stats the
+/// destination, so Open folder is off with the reason, and later polls keep the failure.
+#[test]
+fn a_worker_that_ends_without_its_result() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let dest = d.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let mut m = ready(&input, &dest);
+    m.pack.drop_result = true;
+    let mut h = harness(m);
+    h.get_by_role_and_label(Role::Button, "Pack").click();
+    h.run_steps(1);
+    run_until(&mut h, "the end", is_done);
+    for _ in 0..3 {
+        h.state_mut().poll();
+        h.run();
+    }
+    let PackState::Done(Err(f)) = h.state().pack_state() else {
+        panic!("{:?}", h.state().pack_state())
+    };
+    assert_eq!(f.message, "the pack stopped");
+    assert!(disabled(&h, "Open folder"), "the destination is unknown");
+    assert_eq!(
+        reason(&h, "Open folder").as_deref(),
+        Some("Pack stopped before it could check the destination folder")
+    );
 }
 
 #[test]

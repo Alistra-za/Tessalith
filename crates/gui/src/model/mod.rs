@@ -442,6 +442,8 @@ pub enum Dialog {
     MakeMarker,
     /// Pack… (Note IK9); the draft and the job are AppModel::pack.
     Pack,
+    /// Pack is running; closing the window would have to stop it first (Note IK9, as `ExportRunning`).
+    PackRunning,
     Error(String),
 }
 
@@ -5909,6 +5911,8 @@ impl AppModel {
     pub fn request_close(&mut self) -> bool {
         if self.export.running.is_some() {
             self.dialog = Some(Dialog::ExportRunning(AfterExport::Close));
+            false
+        } else if self.pack_blocks_close() {
             false
         } else if self.unsaved() {
             self.dialog = Some(Dialog::CloseUnsaved);

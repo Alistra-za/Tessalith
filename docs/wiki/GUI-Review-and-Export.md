@@ -91,9 +91,13 @@ Read the result in **Files** or **Messages**. Written, up-to-date, failed, kept,
 
 1. Click **Pack…**. **Pack textures into BSAs** opens with your export folder, its folder name as **Name**, and a `<folder> packed` folder beside it as **Destination**.
 2. Change what you need. **Choose…** picks another folder or destination. **Max size** takes what [`--max-size`](CLI-Reference.md#sdc-pack) takes. **Leave `<Name>.bsa` free for meshes and scripts** and **Add a loader plugin (`<Name>.esp`)** match `--keep-main-bsa-free` and `--loader-plugin`.
-3. Click **Pack**. Enter doesn't start it, because Pack writes files. The dialog counts the files as they go in.
-4. Read the result: each archive with its size and file count, the plugins written, the files removed, warnings in amber, and every file left loose with its reason. **Open folder** opens the destination.
+3. Click **Pack**. Enter and Space don't start it, because Pack writes files. The dialog counts the files as they go in.
+4. Read the result: each archive with its size and file count, the plugins written, the files removed, warnings, and every loose file Pack scanned, with its reason. **Open folder** opens the destination. The result stays until you click **Close**, even if another dialog hid it: **Pack…** shows it again.
+
+![The Pack textures into BSAs dialog with its folder, name, destination and size fields.](../img/gui/GUI-Review-and-Export/pack-dialog.png)
 
 - Files Pack can't store stay loose, and so does everything that isn't a `.dds` under `textures\` ([what stays loose, and how the archives are named](CLI-Reference.md#sdc-pack)).
-- Pack replaces or removes only files it wrote into that destination. Anything else at one of its names stops it before it publishes, and the dialog names that file in red ([the ownership rule](CLI-Reference.md#sdc-pack)).
-- **Cancel** while it runs stops it before the archives are put in place, so nothing is published. Once that step has started, it finishes. <!-- D:IK9 -->
+- Pack replaces or removes only files it wrote into that destination. If a file it didn't write is at one of its names when it checks, before it puts anything in place, it stops with nothing changed and names that file in red ([the ownership rule](CLI-Reference.md#sdc-pack)).
+- A file that appears or changes while Pack is putting the archives in place stops it there. The red text lists what was already written and where any moved file is kept; pack again to finish.
+- **Cancel** while it runs stops it before the archives are put in place, so nothing is published. Once that step has started, it finishes.
+- Closing Tessalith while Pack runs asks first. **Stop the pack and close** cancels it the same way and closes the window once Pack has ended; **Keep packing** keeps the window. <!-- D:IK9 -->

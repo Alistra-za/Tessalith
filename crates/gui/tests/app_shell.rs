@@ -772,6 +772,9 @@ fn running_pack_keeps_frames_coming() {
     let poll = Duration::from_millis(50);
     let delay =
         |h: &app_harness::H| h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    // The idle app asks for no frame at all.
+    h.run_steps(1);
+    assert_eq!(delay(&h), Duration::MAX, "premise: idle before the pack");
     let (release, hold) = std::sync::mpsc::channel::<()>();
     {
         let m = &mut h.state_mut().model;
@@ -817,9 +820,10 @@ fn running_pack_keeps_frames_coming() {
     for _ in 0..10 {
         h.run_steps(1);
     }
-    assert!(
-        delay(&h) > poll,
-        "a finished Pack still asks for frames: {:?}",
-        delay(&h)
+    // Idle again, as before the pack: no slower repaint left behind either.
+    assert_eq!(
+        delay(&h),
+        Duration::MAX,
+        "a finished Pack still asks for frames"
     );
 }

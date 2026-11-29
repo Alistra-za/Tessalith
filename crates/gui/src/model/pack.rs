@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::Instant;
 use vfs::pack::{
     check_pack_name, default_name, pack, parse_size, Loose, PackError, PackOptions, PackReport,
@@ -88,19 +89,40 @@ enum Msg {
     Done(Result<PackReport, PackFailure>, bool),
 }
 
+/// Whether the destination was a folder when the job ended, as the worker found it (the UI thread never asks).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Dest {
+    Exists,
+    Missing,
+    /// The worker ended without its result, so it never looked.
+    #[default]
+    Unknown,
+}
+
+/// Open folder's disabled reasons.
+pub const DEST_MISSING: &str = "The destination folder is not there";
+pub const DEST_UNKNOWN: &str = "Pack stopped before it could check the destination folder";
+
 #[derive(Default)]
 pub struct PackModel {
     pub draft: PackDraft,
     pub state: PackState,
-    /// Whether the destination was a folder when the job ended: "Open folder"'s enabled state, read once.
-    dest_exists: bool,
+    /// "Open folder"'s state, from the worker's last message.
+    dest: Dest,
     rx: Option<Receiver<Msg>>,
+    /// Joined when the result arrives (its last statement sends it), so a close never cuts the worker short.
+    worker: Option<JoinHandle<()>>,
     cancel: Arc<AtomicBool>,
-    /// Moves on every open, so a folder picker opened for an earlier dialog changes nothing in this one.
+    /// The window waits for this job: when it ends the window closes (`close_ready`), as after an export.
+    close_after: bool,
+    /// Moves on every fresh open, so a folder picker opened for an earlier dialog changes nothing in this one.
     generation: u64,
     /// Tests: the worker blocks after sending its first progress until this receives (or its sender is dropped).
     #[cfg(feature = "test-hooks")]
     pub hold_after_first_file: Option<Receiver<()>>,
+    /// Tests: the worker ends without sending its result, as a panic would.
+    #[cfg(feature = "test-hooks")]
+    pub drop_result: bool,
 }
 
 impl PackModel {
@@ -108,9 +130,13 @@ impl PackModel {
         matches!(self.state, PackState::Running { .. })
     }
 
-    /// Whether the destination was a folder when the job ended.
-    pub fn dest_exists(&self) -> bool {
-        self.dest_exists
+    /// Why Open folder is off once the job has ended, or `None` when the destination was a folder.
+    pub fn open_folder_off(&self) -> Option<&'static str> {
+        match self.dest {
+            Dest::Exists => None,
+            Dest::Missing => Some(DEST_MISSING),
+            Dest::Unknown => Some(DEST_UNKNOWN),
+        }
     }
 }
 
@@ -124,10 +150,11 @@ fn packed_beside(input: &Path) -> PathBuf {
 }
 
 impl AppModel {
-    /// The Files tab's Pack…: a fresh draft for the export folder. While a job runs it only shows the dialog again.
+    /// The Files tab's Pack…: a fresh draft for the export folder. While a job runs, or its result has not been
+    /// closed yet, it only shows the dialog again: only Close acknowledges a result.
     pub fn open_pack_dialog(&mut self) {
         self.dialog = Some(Dialog::Pack);
-        if self.pack.running() {
+        if !matches!(self.pack.state, PackState::Editing) {
             return;
         }
         let input = self.export_folder_state().folder.unwrap_or_default();
@@ -224,6 +251,10 @@ impl AppModel {
         let hold = self.pack.hold_after_first_file.take();
         #[cfg(not(feature = "test-hooks"))]
         let hold: Option<Receiver<()>> = None;
+        #[cfg(feature = "test-hooks")]
+        let drop_result = std::mem::take(&mut self.pack.drop_result);
+        #[cfg(not(feature = "test-hooks"))]
+        let drop_result = false;
         let (tx, rx) = channel();
         let work = move || {
             let mut hold = hold;
@@ -234,11 +265,15 @@ impl AppModel {
                     let _ = h.recv();
                 }
             });
+            if drop_result {
+                return;
+            }
             let exists = opts.dest.is_dir();
             let _ = tx.send(Msg::Done(r.map_err(PackFailure::from), exists));
         };
         match std::thread::Builder::new().name("pack".into()).spawn(work) {
-            Ok(_) => {
+            Ok(h) => {
+                self.pack.worker = Some(h);
                 self.pack.rx = Some(rx);
                 self.pack.state = PackState::Running {
                     progress: Progress::default(),
@@ -246,12 +281,39 @@ impl AppModel {
                 };
             }
             Err(e) => {
-                self.pack.dest_exists = false;
+                self.pack.dest = Dest::Unknown;
                 self.pack.state = PackState::Done(Err(PackFailure {
                     message: format!("could not start the pack: {e}"),
                     loose: Vec::new(),
                 }));
             }
+        }
+    }
+
+    /// The window's close request while Pack runs: `Dialog::PackRunning` asks first, as `ExportRunning` does.
+    pub(super) fn pack_blocks_close(&mut self) -> bool {
+        if !self.pack.running() {
+            return false;
+        }
+        self.dialog = Some(Dialog::PackRunning);
+        true
+    }
+
+    /// The answer to `Dialog::PackRunning`. Stop: cancel (Pack stops at its next file unless it is already
+    /// publishing, which it then finishes) and close the window once the job has ended. Keep: withdraw an earlier
+    /// stop's close. Either way the Pack dialog shows again.
+    pub fn resolve_pack_running(&mut self, stop: bool) {
+        self.dialog = Some(Dialog::Pack);
+        self.pack.close_after = stop;
+        if !stop {
+            return;
+        }
+        if self.pack.running() {
+            self.cancel_pack();
+        } else {
+            // It ended while the question was up.
+            self.pack.close_after = false;
+            self.close_ready = true;
         }
     }
 
@@ -265,9 +327,17 @@ impl AppModel {
 
     /// The finished dialog's Open folder.
     pub fn open_pack_folder(&mut self) {
-        if self.pack.dest_exists {
+        if self.pack.open_folder_off().is_none() {
             self.shell
                 .push(ShellRequest::Open(self.pack.draft.dest.clone()));
+        }
+    }
+
+    /// The finished dialog's Close (Enter, Esc): the result is acknowledged, and the next Pack… starts fresh.
+    pub fn close_pack_result(&mut self) {
+        self.dialog = None;
+        if matches!(self.pack.state, PackState::Done(_)) {
+            self.pack.state = PackState::Editing;
         }
     }
 
@@ -276,14 +346,14 @@ impl AppModel {
         &self.pack.state
     }
 
-    /// Once per frame: drains the job's messages, nothing else. A job that ends without its result (a panic) is
-    /// "the pack stopped".
+    /// Once per frame: drains the job's messages, nothing else (no file is read here). A job that ends without its
+    /// result (a panic) is "the pack stopped", with the destination unknown.
     pub(super) fn pack_poll(&mut self) {
         let p = &mut self.pack;
         let Some(rx) = &p.rx else {
             return;
         };
-        let (r, exists) = loop {
+        let (r, dest) = loop {
             match rx.try_recv() {
                 Ok(Msg::Progress(new)) => {
                     if let PackState::Running { progress, pace } = &mut p.state {
@@ -294,19 +364,36 @@ impl AppModel {
                         *progress = new;
                     }
                 }
-                Ok(Msg::Done(r, exists)) => break (r, exists),
+                Ok(Msg::Done(r, exists)) => {
+                    // Its last statement sent this, so the join returns at once.
+                    if let Some(h) = p.worker.take() {
+                        let _ = h.join();
+                    }
+                    break (r, if exists { Dest::Exists } else { Dest::Missing });
+                }
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
+                    // shortcut: the thread may still be unwinding, so it is not joined here; a close right after
+                    // can end the process before it finishes. Upgrade if a worker panic is ever seen in the field.
+                    p.worker = None;
                     let stopped = PackFailure {
                         message: "the pack stopped".into(),
                         loose: Vec::new(),
                     };
-                    break (Err(stopped), p.draft.dest.is_dir());
+                    break (Err(stopped), Dest::Unknown);
                 }
             }
         };
         p.rx = None;
         p.state = PackState::Done(r);
-        p.dest_exists = exists;
+        p.dest = dest;
+        // A close question still up when the job ends is dropped (the window stays, with the result), as after an
+        // export; a stop answered earlier closes the window now.
+        if self.dialog == Some(Dialog::PackRunning) {
+            self.dialog = Some(Dialog::Pack);
+        }
+        if std::mem::take(&mut self.pack.close_after) {
+            self.close_ready = true;
+        }
     }
 }

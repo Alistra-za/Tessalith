@@ -1,8 +1,9 @@
 //! "Pack textures into BSAs" (Note IK9). The draft is `model.pack.draft`; Pack runs `vfs::pack` on a thread
 //! (`model::pack`), and the dialog shows its progress, then what it wrote or why it stopped. Keys: while editing Esc
-//! closes and Enter does nothing (Note FC5: Pack writes, so it needs a click); while running only Cancel acts (it stops
-//! the job, the dialog stays until it ends); once done Enter and Esc close.
-use super::dialogs::{dialog_hover, Role, DIALOG_LIST_SHARE};
+//! closes and Enter does nothing (Note FC5: Pack writes, so it needs a pointer or AccessKit click, never Enter or
+//! Space on its focused button); while running only Cancel acts (it stops the job, the dialog stays until it ends);
+//! once done Enter and Esc close, which acknowledges the result.
+use super::dialogs::{dialog, dialog_hover, Role, DIALOG_LIST_SHARE};
 use crate::model::code_text::counted;
 use crate::model::export::fmt_duration;
 use crate::model::picker::BUSY_HOVER;
@@ -45,28 +46,23 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
                 s
             };
             let buttons = [("Cancel", Role::Plain, true)];
-            let (_, clicked) = dialog_hover(
-                ctx,
-                "pack",
-                false,
-                WIDTH,
-                TITLE,
-                &buttons,
-                &[],
-                |ui| {
-                    ui.label(line);
-                    ui.weak("Cancel stops it before the archives are put in place; once that has started, it finishes.");
-                },
-            );
+            let (_, clicked) = dialog(ctx, "pack", false, WIDTH, TITLE, &buttons, |ui| {
+                ui.label(line);
+                ui.weak(
+                    "Cancel stops it before the archives are put in place; once that has started, it finishes.",
+                );
+            });
             if clicked == Some(0) {
                 act = Some(Act::Cancel);
             }
         }
         PackState::Done(result) => {
+            let off = model.pack.open_folder_off();
             let buttons = [
                 ("Close", Role::Default, true),
-                ("Open folder", Role::Plain, model.pack.dest_exists()),
+                ("Open folder", Role::Plain, off.is_none()),
             ];
+            let height = ctx.content_rect().height() * DIALOG_LIST_SHARE;
             let (k, clicked) = dialog_hover(
                 ctx,
                 "pack",
@@ -74,11 +70,8 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
                 WIDTH,
                 TITLE,
                 &buttons,
-                &[],
-                |ui| match result {
-                    Ok(r) => summary(ui, r),
-                    Err(f) => failure(ui, f),
-                },
+                &[None, off],
+                |ui| result_body(ui, result, height),
             );
             if clicked == Some(0) || k.cancel || k.enter {
                 act = Some(Act::Close);
@@ -88,7 +81,7 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
         }
     }
     match act {
-        Some(Act::Close) => model.dialog = None,
+        Some(Act::Close) => model.close_pack_result(),
         Some(Act::Pack) => model.start_pack(),
         Some(Act::Cancel) => model.cancel_pack(),
         Some(Act::OpenFolder) => model.open_pack_folder(),
@@ -96,6 +89,34 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
             model.pick_pack_folder(ctx, input);
         }
         None => {}
+    }
+}
+
+/// `Dialog::PackRunning`, the window's close request while Pack runs (as `dialogs::export_running`). Enter and Esc
+/// keep packing; only a click stops it.
+pub fn close_question(ctx: &egui::Context, model: &mut AppModel) {
+    let buttons = [
+        ("Stop the pack and close", Role::Destructive, true),
+        ("Keep packing", Role::Default, true),
+    ];
+    let (k, clicked) = dialog(
+        ctx,
+        "pack-running",
+        true,
+        420.0,
+        "Pack is running",
+        &buttons,
+        |ui| {
+            ui.label(
+                "Stop it and close? Pack stops before it puts the archives in place; if it has started that, it \
+                 finishes first, then the window closes.",
+            );
+        },
+    );
+    if clicked == Some(0) {
+        model.resolve_pack_running(true);
+    } else if clicked == Some(1) || k.cancel || k.enter {
+        model.resolve_pack_running(false);
     }
 }
 
@@ -133,10 +154,13 @@ fn path_row(
             });
         },
         |ui| {
-            let r = ui.add_enabled(!busy, egui::Button::new("Choose…"));
-            super::name_input(r, choose)
-                .on_disabled_hover_text(BUSY_HOVER)
-                .clicked()
+            let r = super::name_input(ui.add_enabled(!busy, egui::Button::new("Choose…")), choose);
+            if busy {
+                super::disabled_reason(r, BUSY_HOVER);
+                false
+            } else {
+                r.clicked()
+            }
         },
     );
     clicked
@@ -162,7 +186,7 @@ fn editing(ctx: &egui::Context, model: &mut AppModel, act: &mut Option<Act>) {
     let problem = model.pack.draft.problem();
     let mut d = std::mem::take(&mut model.pack.draft);
     let mut pick = None;
-    // Note FC5: Enter never starts a write, so Pack is not the Enter default; it needs a click.
+    // Note FC5: Enter never starts a write, so Pack is not the Enter default.
     let buttons = [
         ("Cancel", Role::Plain, true),
         ("Pack", Role::Plain, problem.is_none()),
@@ -176,12 +200,13 @@ fn editing(ctx: &egui::Context, model: &mut AppModel, act: &mut Option<Act>) {
         &buttons,
         &[None, problem.as_deref()],
         |ui| {
+            let warn = ui.visuals().warn_fg_color;
             if path_row(ui, "Folder", &d.input, "Choose the folder to pack", busy) {
                 pick = Some(true);
             }
             text_row(ui, "Name", &mut d.name, "the archive name");
             if let Some(e) = d.name_error() {
-                ui.colored_label(super::status::AMBER, e);
+                ui.colored_label(warn, e);
             }
             if path_row(
                 ui,
@@ -199,7 +224,7 @@ fn editing(ctx: &egui::Context, model: &mut AppModel, act: &mut Option<Act>) {
                 "bytes, or a number with K, M or G",
             );
             if let Some(e) = d.size_error() {
-                ui.colored_label(super::status::AMBER, e);
+                ui.colored_label(warn, e);
             }
             ui.checkbox(
                 &mut d.keep_main_free,
@@ -215,13 +240,50 @@ fn editing(ctx: &egui::Context, model: &mut AppModel, act: &mut Option<Act>) {
         },
     );
     model.pack.draft = d;
+    // FC5's rule for a button that writes (the footer's Destructive check, `problems::click_only_button`): egui turns
+    // Enter or Space on a focused button into a click, and that click never starts Pack. A pointer or AccessKit click
+    // presses no key.
+    let by_key = ctx.memory(|m| m.focused().is_some())
+        && ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
     if clicked == Some(0) || k.cancel {
         *act = Some(Act::Close);
-    } else if clicked == Some(1) {
+    } else if clicked == Some(1) && !by_key {
         *act = Some(Act::Pack);
     } else if let Some(input) = pick {
         *act = Some(Act::Pick { input });
     }
+}
+
+/// The whole result in one scroll area at most `height` tall, so the footer stays on screen whatever the report
+/// holds; the loose rows are drawn only where they are on screen.
+fn result_body(ui: &mut egui::Ui, result: &Result<PackReport, PackFailure>, height: f32) {
+    // ui-rules 3.2: a bar drawn without hover, so a body that overflows says so.
+    ui.spacing_mut().scroll = crate::look::thin_scroll();
+    egui::ScrollArea::vertical()
+        .id_salt("pack-result")
+        .max_height(height)
+        // A body that needs the bar takes the whole height at once; without this the area grew from egui's 64 pt
+        // minimum a few points a frame, and the footer moved under a click.
+        .min_scrolled_height(height)
+        .auto_shrink([false, true])
+        .show_viewport(ui, |ui, viewport| {
+            let loose = match result {
+                Ok(r) => {
+                    summary(ui, r);
+                    &r.loose[..]
+                }
+                Err(f) => {
+                    // DT34: the failure is in the body, not only in a toast behind the backdrop.
+                    let red = ui.visuals().error_fg_color;
+                    ui.colored_label(red, format!("Pack stopped: {}", f.message));
+                    if f.loose.is_empty() {
+                        return;
+                    }
+                    &f.loose[..]
+                }
+            };
+            loose_rows(ui, loose, viewport);
+        });
 }
 
 fn summary(ui: &mut egui::Ui, r: &PackReport) {
@@ -248,37 +310,43 @@ fn summary(ui: &mut egui::Ui, r: &PackReport) {
         ui.label(line);
     }
     // Not colour alone: the words say it too.
+    let warn = ui.visuals().warn_fg_color;
     for w in &r.warnings {
-        ui.colored_label(super::status::AMBER, format!("Warning: {w}"));
-    }
-    loose_list(ui, &r.loose);
-}
-
-/// DT34: the failure is in the body, not only in a toast behind the backdrop.
-fn failure(ui: &mut egui::Ui, f: &PackFailure) {
-    ui.colored_label(super::status::RED, format!("Pack stopped: {}", f.message));
-    if !f.loose.is_empty() {
-        loose_list(ui, &f.loose);
+        ui.colored_label(warn, format!("Warning: {w}"));
     }
 }
 
-/// Every loose file with its reason, the rows on screen only.
-fn loose_list(ui: &mut egui::Ui, loose: &[Loose]) {
+/// Every loose file with its reason, one fixed-height row each. The block takes its whole height in the scroll area;
+/// only the rows inside `viewport` (the visible part, in content coordinates) are drawn, as `show_rows` does.
+fn loose_rows(ui: &mut egui::Ui, loose: &[Loose], viewport: egui::Rect) {
     ui.label(format!("Loose: {}", counted(loose.len(), "file", "files")));
-    if loose.is_empty() {
+    let n = loose.len();
+    if n == 0 {
         return;
     }
-    let height = ui.ctx().content_rect().height() * DIALOG_LIST_SHARE / 2.0;
     let row = ui.text_style_height(&egui::TextStyle::Body);
-    // ui-rules 3.2: a bar drawn without hover, so a list that overflows says so.
-    ui.spacing_mut().scroll = crate::look::thin_scroll();
-    egui::ScrollArea::vertical()
-        .id_salt("pack-loose")
-        .max_height(height)
-        .auto_shrink([false, true])
-        .show_rows(ui, row, loose.len(), |ui, range| {
-            for l in &loose[range] {
-                ui.add(egui::Label::new(format!("{} ({})", l.rel.display(), l.reason)).truncate());
-            }
-        });
+    let gap = ui.spacing().item_spacing.y;
+    let stride = row + gap;
+    let origin = ui.max_rect().top();
+    let (block, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), n as f32 * stride - gap),
+        egui::Sense::hover(),
+    );
+    let base = block.top() - origin;
+    if viewport.max.y <= base {
+        // The block starts below the visible part.
+        return;
+    }
+    let first = (((viewport.min.y - base) / stride).floor().max(0.0) as usize).min(n);
+    let last = ((((viewport.max.y - base) / stride).ceil().max(0.0)) as usize + 1).min(n);
+    if first >= last {
+        return;
+    }
+    let top = block.top() + first as f32 * stride;
+    let rect = egui::Rect::from_x_y_ranges(block.x_range(), top..=block.bottom());
+    let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    rows.skip_ahead_auto_ids(first);
+    for l in &loose[first..last] {
+        rows.add(egui::Label::new(format!("{} ({})", l.rel.display(), l.reason)).truncate());
+    }
 }

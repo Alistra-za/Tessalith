@@ -170,6 +170,12 @@ page = "GUI-Main-Window"
 scenario = "tools_menu"
 used_by = ["GUI-Main-Window.md"]
 
+[[shot]]
+id = "pack-dialog"
+page = "GUI-Review-and-Export"
+scenario = "pack_dialog"
+used_by = ["GUI-Review-and-Export.md"]
+
 [[exempt]]
 what = "3D set preview content"
 page = "Previews"

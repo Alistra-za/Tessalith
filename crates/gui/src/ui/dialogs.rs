@@ -30,6 +30,7 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
         Dialog::Rename(d) => super::rename_dialog::draw(ctx, model, d),
         Dialog::MakeMarker => super::marker_dialog::draw(ctx, model),
         Dialog::Pack => super::pack_dialog::draw(ctx, model),
+        Dialog::PackRunning => super::pack_dialog::close_question(ctx, model),
     }
 }
 
@@ -168,8 +169,9 @@ pub fn dialog_hover(
                         Role::Default => b.fill(ui.visuals().selection.bg_fill),
                     };
                     let mut r = ui.add_enabled(enabled, b);
-                    if let Some(Some(h)) = hovers.get(i) {
-                        r = r.on_disabled_hover_text(*h);
+                    if let Some(Some(h)) = hovers.get(i).filter(|_| !enabled) {
+                        // As the drawer's: the reason on hover and as the AccessKit description.
+                        r = super::disabled_reason(r, h);
                     }
                     // Note FC5: egui turns Enter or Space on a focused button into a click; a Destructive one needs
                     // a pointer or AccessKit click (as CZ4's NIF guard did).
