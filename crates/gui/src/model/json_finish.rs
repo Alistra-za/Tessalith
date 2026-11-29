@@ -17,6 +17,7 @@ pub(super) fn approved_for<'a>(approvals: &'a Approvals, path: &Path) -> Option<
     if approvals.is_empty() {
         return None;
     }
+    // shortcut: FS-T1 R3 - approvals for two case-distinct files on a case-sensitive folder share a key.
     approvals
         .get(&engine::publish::path_key(path))
         .filter(|(exact, _)| exact == path)
@@ -24,8 +25,8 @@ pub(super) fn approved_for<'a>(approvals: &'a Approvals, path: &Path) -> Option<
 }
 
 /// One guarded JSON write, for every kind (Note LY): `publish` writes `text` when the file is absent, holds these
-/// bytes, hashes to the record for this exact path in `out` (spec C1) or to `approved`, which alone decides; the
-/// record then gets the hash of `text` (C3). A file kept (not Tessalith's, changed during the export, unreadable)
+/// bytes, hashes to the record written for this very file in `out` (spec C1, FS-C31: `history::record_for`) or to
+/// `approved`, which alone decides; the record then gets the hash of `text` under the exact path (C3). A file kept (not Tessalith's, changed during the export, unreadable)
 /// adds its note and a `kind` row to `refused`, and its record stays. A case-only rename (O6, C14) is settled only
 /// after the write: the old spelling, when it is the same regular file, gets the new name; a link or another file
 /// is kept with a note (FS-C29, `history::fix_case`). Returns whether the file holds `text` now.
@@ -38,10 +39,10 @@ pub(super) fn guarded_write(
     notes: &mut Vec<String>,
     refused: &mut Vec<NotWrittenRow>,
 ) -> bool {
-    use super::history::{case_twin, fix_case, record_key};
+    use super::history::{case_twin, fix_case, put_record, record_for};
     use engine::publish::{publish, Claim, NotWrittenReason, Outcome};
-    let key = record_key(path);
-    let last = out.get(&key).cloned();
+    // FS-C31: only a record written for this very file is a claim.
+    let last = record_for(out, path).map(str::to_owned);
     let twin = case_twin(path);
     let claim = Claim {
         recorded_sha256: last.as_deref(),
@@ -58,7 +59,7 @@ pub(super) fn guarded_write(
                     ));
                 }
             }
-            out.insert(key, sha256);
+            put_record(out, path, sha256);
             true
         }
         Ok(Outcome::NotWritten(entry)) => {
@@ -100,10 +101,9 @@ pub(super) fn guarded_plan(
     out: &mut BTreeMap<String, String>,
     approved: Option<&str>,
 ) -> (Option<bool>, bool) {
-    use super::history::{record_key, recorded, renamed_twin};
+    use super::history::{put_record, record_for, recorded, renamed_twin};
     use sha2::{Digest, Sha256};
-    let key = record_key(path);
-    let last = out.get(&key).cloned();
+    let last = record_for(out, path).map(str::to_owned);
     let claim = approved.or(last.as_deref());
     // On a case-insensitive disk `path` reads the twin, so `may_replace` answers for that file.
     let renamed = renamed_twin(path).is_some();
@@ -115,7 +115,7 @@ pub(super) fn guarded_plan(
     if engine::dds::may_replace(path, text.as_bytes(), recorded(claim)).is_err() {
         return (None, false);
     }
-    out.insert(key, hex::encode(Sha256::digest(text.as_bytes())));
+    put_record(out, path, hex::encode(Sha256::digest(text.as_bytes())));
     let changes = renamed || std::fs::read(path).map_or(true, |b| b != text.as_bytes());
     (changes.then_some(false), false)
 }
@@ -285,6 +285,80 @@ mod tests {
             .collect();
         v.sort();
         v
+    }
+
+    /// `guarded_write` of `text` at `path` under the records `out`: whether it wrote, and the rows it refused.
+    fn write(path: &Path, out: &mut BTreeMap<String, String>) -> (bool, Vec<NotWrittenRow>) {
+        let (mut notes, mut refused) = (vec![], vec![]);
+        let kind = JsonKind::CsPbr;
+        let written = guarded_write(path, "new", kind, None, out, &mut notes, &mut refused);
+        (written, refused)
+    }
+
+    /// FS-C31 (T11 r1 Critical): a record found through the conservative fold grants only the file it was written
+    /// for. `σ` and `ς` are two folders on NTFS that share a fold; a foreign `ς/textures.json` holding the bytes
+    /// Tessalith recorded for `σ/textures.json` is refused as unrecorded and keeps its bytes.
+    #[test]
+    fn a_record_for_one_folder_never_grants_a_file_in_its_fold_twin() {
+        let d = tempfile::tempdir().unwrap();
+        let (sigma, final_sigma) = (d.path().join("\u{3c3}"), d.path().join("\u{3c2}"));
+        std::fs::create_dir(&sigma).unwrap();
+        if final_sigma.exists() {
+            eprintln!("skipped: this volume folds the two sigmas into one folder");
+            return;
+        }
+        std::fs::create_dir(&final_sigma).unwrap();
+        let ours = sigma.join("textures.json");
+        let mut out = recorded_at(&ours, b"old");
+        let foreign = final_sigma.join("textures.json");
+        std::fs::write(&foreign, b"old").unwrap();
+        let (written, refused) = write(&foreign, &mut out);
+        assert!(!written);
+        assert_eq!(std::fs::read(&foreign).unwrap(), b"old");
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].entry.reason, NotWrittenReason::Unrecorded);
+        // Control: the record still grants the file it was written for.
+        assert!(write(&ours, &mut out).0);
+        assert_eq!(std::fs::read(&ours).unwrap(), b"new");
+    }
+
+    /// FS-C32: a legacy record (a lower-cased key, no exact path) grants only the file its own key names. The old key
+    /// of `İ.json` lower-cases it to `i` + U+0307, which names another file: `İ.json` is refused, not replaced. A legacy
+    /// `σ` record never grants a separate `ς` file holding its bytes, and still grants its own file.
+    #[test]
+    fn legacy_records_grant_only_their_own_file() {
+        let d = tempfile::tempdir().unwrap();
+        let legacy = |p: &Path| super::super::history::record_key(p).to_lowercase();
+        let dotted = d.path().join("\u{130}.json");
+        std::fs::write(&dotted, b"old").unwrap();
+        let mut out: BTreeMap<String, String> = [(legacy(&dotted), sha256_hex(b"old"))].into();
+        let (written, refused) = write(&dotted, &mut out);
+        assert!(!written);
+        assert_eq!(std::fs::read(&dotted).unwrap(), b"old");
+        assert_eq!(refused[0].entry.reason, NotWrittenReason::Unrecorded);
+        let (sigma, final_sigma) = (d.path().join("\u{3c3}"), d.path().join("\u{3c2}"));
+        std::fs::create_dir(&sigma).unwrap();
+        if final_sigma.exists() {
+            eprintln!("skipped: this volume folds the two sigmas into one folder");
+            return;
+        }
+        std::fs::create_dir(&final_sigma).unwrap();
+        let (ours, foreign) = (sigma.join("t.json"), final_sigma.join("t.json"));
+        for p in [&ours, &foreign] {
+            std::fs::write(p, b"old").unwrap();
+        }
+        let mut out: BTreeMap<String, String> = [(legacy(&ours), sha256_hex(b"old"))].into();
+        let (written, refused) = write(&foreign, &mut out);
+        assert!(!written);
+        assert_eq!(std::fs::read(&foreign).unwrap(), b"old");
+        assert_eq!(refused[0].entry.reason, NotWrittenReason::Unrecorded);
+        assert!(write(&ours, &mut out).0, "its own file");
+        let key = super::super::history::record_key(&ours);
+        assert_eq!(
+            out.keys().collect::<Vec<_>>(),
+            [&key],
+            "the legacy key gives way to the exact one"
+        );
     }
 
     /// Note LY (FS Critical 2): a file replaced between the ownership check and the swap is kept, listed and not

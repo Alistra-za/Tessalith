@@ -34,9 +34,10 @@ pub fn existing(path: &Path) -> NotWritten {
 }
 
 /// Which input holds each output path of a `dilate` or `uv` run, under the engine's `publish::path_key` (absolute,
-/// case folded as NTFS folds it, `/` for `\`; FS-C28): two inputs must not write one file on a case-insensitive disk,
-/// and a refusal protects every case or separator alias of its destination for the rest of the run (FS-C25). On a
-/// case-sensitive folder that may leave a distinct file unwritten; it is listed, never lost.
+/// `/` for `\`, case folded conservatively: it may join names a disk keeps apart; FS-C28 amended): two inputs must not
+/// write one file on a case-insensitive disk, and a refusal protects every case or separator alias of its destination
+/// for the rest of the run (FS-C25). These claims only block: where the fold over-matches, a distinct file is left
+/// unwritten and listed, never lost.
 #[derive(Default)]
 pub struct Claims {
     /// Key → the input that wrote it and the path it wrote.

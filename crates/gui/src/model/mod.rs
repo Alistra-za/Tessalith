@@ -3784,15 +3784,14 @@ impl AppModel {
         }
         self.copy_files(&p);
         let root = p.root.clone();
-        let key = history::record_key(&p.path);
         let shas = self
             .sets_doc
             .as_ref()
             .map(|d| history::records_at(&d.pgp_json_shas(), &root))
             .unwrap_or_default();
-        // Spec C1: the claim is the record for this exact path; the legacy single hash names no path, so it proves
-        // nothing here.
-        let recorded = shas.get(&key).cloned();
+        // Spec C1, FS-C31: the claim is the record written for this very file; the legacy single hash names no path,
+        // so it proves nothing here.
+        let recorded = history::record_for(&shas, &p.path).map(str::to_owned);
         // Note LY: the export's approval for this exact path; transitional (P2, until Review's question goes in Task
         // 11b): Review's Overwrite answer for this path. A Keep answer never authorizes.
         let answered = answer
@@ -3833,7 +3832,7 @@ impl AppModel {
             pbr_export::Finish::Written(sha) => {
                 self.export.notes.splice(at..at, orphans);
                 self.also_json.push(p.path.clone());
-                self.record_json_sha(&root, &key, &sha)
+                self.record_json_sha(&root, &p.path, &sha)
             }
             // Note LY: a file kept is a not-written row, which the drawer's Overwrite approves; nothing asks after the
             // export (Note FC5).
@@ -3873,7 +3872,7 @@ impl AppModel {
             );
             return;
         };
-        let old = history::refolded(&d.copy_shas());
+        let old = d.copy_shas();
         let mut shas = old.clone();
         pbr_export::copy_files(p, &self.export.rows, &mut shas, &mut self.export.notes);
         if shas == old {
@@ -3896,23 +3895,22 @@ impl AppModel {
     /// project from before per-name records names no path, so it proves nothing.
     fn pgp_record(&self, root: &std::path::Path, path: &std::path::Path) -> Option<String> {
         let d = self.sets_doc.as_ref()?;
-        history::records_at(&d.pgp_json_shas(), root)
-            .get(&history::record_key(path))
-            .cloned()
+        history::record_for(&history::records_at(&d.pgp_json_shas(), root), path).map(str::to_owned)
     }
 
     /// Record the hash of the JSON just written and save `sdc-project.toml`, so the record matches the disk. While
     /// the project file is read-only (a bad `sdc-project.toml`, ruling P8) the JSON is still written but no hash is
     /// recorded: the next export then asks before overwriting it.
-    fn record_json_sha(&mut self, root: &std::path::Path, key: &str, sha: &str) {
+    fn record_json_sha(&mut self, root: &std::path::Path, path: &std::path::Path, sha: &str) {
         let root = root.to_path_buf();
         let Some(d) = self.sets_doc.as_mut() else {
             return;
         };
         let was_dirty = d.defer_record_save();
-        // #43: one record per name; audit 08c-1: keyed by `record_key`, and kept when its file is gone.
+        // #43: one record per name; audit 08c-1: keyed by `record_key`, and kept when its file is gone; FS-C31: under
+        // the exact path written.
         let mut shas = history::records_at(&d.pgp_json_shas(), &root);
-        shas.insert(key.to_string(), sha.to_string());
+        history::put_record(&mut shas, path, sha.to_string());
         let side = d.set_last_json_sha256(sha).and(d.set_pgp_json_shas(&shas));
         // Note FC11 (supersedes P21's next-export ask): a read-only document still gets the sidecar's record.
         if d.read_only() {

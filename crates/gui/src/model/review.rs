@@ -1,7 +1,7 @@
 //! Review (layout v2 B2, C2, C5; rulings R1–R4): the pre-export gate as a bottom-panel tab, not a modal. It holds
 //! only what the user answered; blockers and undecided textures are read live from the model.
 use super::code_text::counted;
-use super::history::{record_key, records_at, sha256_of};
+use super::history::{put_record, record_for, records_at, sha256_of};
 use super::meshes::export::GuardChoice;
 use super::{
     bottom::BottomTab, cm_json, cs_pbr_export, cs_skin_json, pbr_export, xpmf_json, AppModel,
@@ -322,7 +322,7 @@ impl Produced {
             .entry(dir.to_path_buf())
             .or_insert_with(|| {
                 let resolved = super::target_mod::resolve_review_directory(dir);
-                let key = record_key(resolved.as_deref().unwrap_or(dir));
+                let key = engine::publish::path_key(resolved.as_deref().unwrap_or(dir));
                 (PathBuf::from(key), resolved.is_some())
             })
             .clone()
@@ -332,7 +332,8 @@ impl Produced {
         match (p.parent(), p.file_name()) {
             (Some(parent), Some(name)) => {
                 let (dir, resolved) = self.directory_key(parent);
-                (dir.join(name.to_string_lossy().to_lowercase()), resolved)
+                let name = engine::publish::fold_key(&name.to_string_lossy());
+                (dir.join(name), resolved)
             }
             _ => self.directory_key(p),
         }
@@ -741,7 +742,7 @@ impl AppModel {
         if let Some(p) = &prep.pgp {
             // `finish_json`: `copy_files` first, against the copy record.
             let old = doc
-                .map(|d| super::history::refolded(&d.copy_shas()))
+                .map(crate::sets_doc::SetsDoc::copy_shas)
                 .unwrap_or_default();
             let mut shas = old.clone();
             let mut sources = SourceReads::new();
@@ -754,13 +755,12 @@ impl AppModel {
                     produced.add(dst);
                     continue;
                 }
-                let key = record_key(dst);
                 let by_run =
                     (!owner_key.is_empty() && touched(owner_key)) || produced.may_read_output(src);
                 if by_run {
                     // The owner's DDS comes from this run (its job, or an earlier copy): whether it is copied, and
                     // its bytes, are the run's.
-                    match disk_state(dst, shas.get(&key).map(String::as_str)) {
+                    match disk_state(dst, record_for(&shas, dst)) {
                         DiskState::Unreadable => continue,
                         DiskState::New | DiskState::Ours => {
                             copies.insert(dst.clone(), true);
@@ -777,12 +777,12 @@ impl AppModel {
                 {
                     continue;
                 }
-                let last = shas.get(&key).cloned();
+                let last = record_for(&shas, dst).map(str::to_owned);
                 let Some((sha, changes)) = self.copy_exact(src, dst, last.as_deref(), &mut sources)
                 else {
                     continue;
                 };
-                shas.insert(key, sha);
+                put_record(&mut shas, dst, sha);
                 if changes {
                     copies.insert(dst.clone(), false);
                 }
@@ -832,7 +832,7 @@ impl AppModel {
                         use sha2::{Digest, Sha256};
                         let sha = hex::encode(Sha256::digest(text.as_bytes()));
                         let mut shas = records_at(&d.pgp_json_shas(), &p.root);
-                        shas.insert(record_key(&p.path), sha.clone());
+                        put_record(&mut shas, &p.path, sha.clone());
                         r.set_last_json_sha256(&sha);
                         r.set_pgp_json_shas(&shas);
                         saves = true;
@@ -1171,7 +1171,7 @@ impl AppModel {
             let shas = records_at(&shas, root);
             for rel in rels {
                 let path = root.join(rel);
-                let state = disk_state(&path, shas.get(&record_key(&path)).map(String::as_str));
+                let state = disk_state(&path, record_for(&shas, &path));
                 lines.push(JsonLine {
                     kind,
                     path,

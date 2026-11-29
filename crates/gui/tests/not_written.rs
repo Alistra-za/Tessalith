@@ -773,6 +773,49 @@ fn a_legacy_single_hash_is_not_a_claim() {
     assert_eq!(read(&p), FOREIGN_JSON.as_bytes(), "the file is kept");
 }
 
+/// FS-C31 (T11 r1 Critical): the PGPatcher JSON's record for the export folder `σ` never grants the JSON in the export
+/// folder `ς`, a separate folder on NTFS with the same fold. A foreign file there holding the first export's bytes is
+/// kept and listed when a changed export goes to `ς`.
+#[test]
+fn a_pgpatcher_record_never_grants_the_json_of_a_fold_twin_folder() {
+    use serde_json::json;
+    let d = tempfile::tempdir().unwrap();
+    let (sigma, final_sigma) = (d.path().join("\u{3c3}"), d.path().join("\u{3c2}"));
+    std::fs::create_dir(&sigma).unwrap();
+    if final_sigma.exists() {
+        eprintln!("skipped: this volume folds the two sigmas into one folder");
+        return;
+    }
+    let mut m = pbr_opened_plain(d.path());
+    choose_export(&mut m, sigma);
+    export_through_and_wait(&mut m);
+    let first = pgp_json_path(&m);
+    let bytes = read(&first);
+    choose_export(&mut m, final_sigma);
+    let second = pgp_json_path(&m);
+    assert_ne!(first, second, "guard");
+    std::fs::create_dir_all(second.parent().unwrap()).unwrap();
+    std::fs::write(&second, &bytes).unwrap();
+    m.set_json_value("landscape/rock01", "specular_level", Some(json!(0.07)));
+    idle(&mut m);
+    m.export_clicked();
+    if m.review.is_some() {
+        // Review's PGPatcher question (until Task 11b): Keep never authorizes a write.
+        if m.pgp_json_edited() {
+            m.answer_review_json(false);
+        }
+        m.export_from_review();
+    }
+    idle(&mut m);
+    assert!(m.export.summary.is_some(), "{:?}", m.review_gate());
+    assert_eq!(read(&second), bytes, "the foreign file is kept");
+    assert!(
+        listed(&m).contains(&(second.clone(), NotWrittenReason::Unrecorded)),
+        "{:?}",
+        listed(&m)
+    );
+}
+
 /// FS-C27 (T11 review): Review's preview does not read the legacy single hash as ownership either. A foreign JSON
 /// whose bytes hash to it, with no per-name record, is shown as not Tessalith's and is not listed as written, as the
 /// export keeps it.

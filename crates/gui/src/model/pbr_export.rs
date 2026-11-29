@@ -967,7 +967,7 @@ pub(super) fn dep_ok(
 }
 
 /// After a successful export, the vanilla borrowed-slot copies (P4, P22). A copy replaces only a file it wrote
-/// before (its hash is in `shas`, keyed by `history::record_key`) or one with the same bytes; any other file is
+/// before (its hash is in `shas`, found by `history::record_for`, FS-C31) or one with the same bytes; any other file is
 /// kept with a note (Note BV3). `shas` gets the hash of each copy written.
 pub fn copy_files(
     p: &PendingJson,
@@ -992,17 +992,16 @@ pub fn copy_files(
                 continue;
             }
         };
-        let key = super::history::record_key(dst);
-        if let Err(k) =
-            engine::dds::may_replace(dst, &bytes, recorded(shas.get(&key).map(String::as_str)))
-        {
+        // FS-C31: only the record written for this very file grants.
+        let last = super::history::record_for(shas, dst);
+        if let Err(k) = engine::dds::may_replace(dst, &bytes, recorded(last)) {
             notes.push(k.note(dst));
             continue;
         }
         match engine::dds::write_atomic(dst, &bytes) {
             Ok(()) => {
                 use sha2::{Digest, Sha256};
-                shas.insert(key, hex::encode(Sha256::digest(&bytes)));
+                super::history::put_record(shas, dst, hex::encode(Sha256::digest(&bytes)));
                 notes.push(format!("copied {} → {}", src.display(), dst.display()));
             }
             Err(e) => notes.push(format!("could not copy {} ({e})", src.display())),

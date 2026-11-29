@@ -13,8 +13,8 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-/// The key of a hash record or a claim for an exported file: its absolute path, folded by [`fold_key`] (the formula
-/// of the GUI's `history::record_key`).
+/// The folded key of an exported file's path, for lookups and blocking claims: its absolute path, folded by
+/// [`fold_key`]. It may join names a disk keeps apart, so a granting record checks the exact path too (FS-C31).
 pub fn path_key(path: &Path) -> String {
     fold_key(
         &std::path::absolute(path)
@@ -23,9 +23,11 @@ pub fn path_key(path: &Path) -> String {
     )
 }
 
-/// FS-C28: a path's text folded as NTFS folds names: `\` becomes `/`, and each character becomes its uppercase when
-/// that is one character, else stays as it is (no full Unicode lowercasing, no expansion). So `σ` and `ς` share a
-/// key and `İ` stays apart from `i` + U+0307. Also re-folds a key saved by an older formula.
+/// FS-C28 (amended): a conservative fold of a path's text: `\` becomes `/`, and each character becomes its uppercase
+/// when that is one character, else stays as it is (no full Unicode lowercasing, no expansion). So `σ` and `ς` share
+/// a key and `İ` stays apart from `i` + U+0307. It is not a disk's fold: it may join two names a folder keeps apart
+/// (this machine's NTFS keeps `σ` and `ς` apart), so it finds and blocks, and never grants alone (FS-C31). Also
+/// re-folds a key saved by an older formula.
 pub fn fold_key(s: &str) -> String {
     // shortcut: Rust's case tables are not NTFS's $UpCase table byte for byte; upgrade if a real collision is found.
     s.chars()
@@ -2810,11 +2812,11 @@ mod tests {
         assert!(!from.exists());
     }
 
-    /// FS-C28: the key folds case one character at a time to its single-character uppercase, as NTFS does. Catches
-    /// Unicode lowercasing, which keeps `σ` and `ς` apart (NTFS upcases both to `Σ`) and joins `İ` with `i` + U+0307
-    /// (two names on NTFS), and a key that keeps `\` as spelled.
+    /// FS-C28 (amended): the key folds case one character at a time to its single-character uppercase, a conservative
+    /// fold that may join more names than a disk does. Catches Unicode lowercasing, which keeps `σ` and `ς` apart and
+    /// joins `İ` with `i` + U+0307 (two names on NTFS), and a key that keeps `\` as spelled.
     #[test]
-    fn the_path_key_folds_case_like_ntfs() {
+    fn the_path_key_folds_case_conservatively() {
         let key = |s: &str| path_key(Path::new(s));
         assert_eq!(key("/out/\u{3c3}.png"), key("/out/\u{3c2}.png"));
         assert_eq!(key("/out/\u{3c3}.png"), key("/OUT/\u{3a3}.PNG"));
