@@ -102,6 +102,7 @@ pub(super) fn guarded_plan(
     text: Option<&str>,
     out: &mut BTreeMap<String, String>,
     approved: Option<&str>,
+    link: bool,
 ) -> (Option<bool>, bool) {
     use super::history::{put_record, record_for, recorded, renamed_twin};
     use sha2::{Digest, Sha256};
@@ -110,11 +111,14 @@ pub(super) fn guarded_plan(
     // On a case-insensitive disk `path` reads the twin, so `may_replace` answers for that file.
     let renamed = renamed_twin(path).is_some();
     let Some(text) = text else {
-        let changes = renamed || super::review::may_change(path, claim);
+        // FS-C47: `publish` never replaces a link, whatever its target holds.
+        let changes = !link && (renamed || super::review::may_change(path, claim));
         return (changes.then_some(true), true);
     };
-    // Spec C14: a kept file is left as it is, old spelling included.
-    if engine::dds::may_replace(path, text.as_bytes(), recorded(claim)).is_err() {
+    // Spec C14: a kept file is left as it is, old spelling included. A link is kept too; equal bytes behind it are
+    // adopted, as `publish` does (FS-C45).
+    let ours = recorded(claim);
+    if engine::dds::may_replace(path, text.as_bytes(), |b| !link && ours(b)).is_err() {
         return (None, false);
     }
     put_record(out, path, hex::encode(Sha256::digest(text.as_bytes())));
@@ -137,7 +141,9 @@ pub(super) fn plan_guarded<P: Guarded>(
     for (_, files) in p.planned(written) {
         for (path, text) in files {
             let approved = approved_for(approvals, &path);
-            let (listed, by_run) = guarded_plan(&path, text.as_deref(), &mut out, approved);
+            // FS-C47: the entry itself, as `publish` asks it (once per planned file and build).
+            let link = matches!(engine::publish::link_at(&path), Ok(true));
+            let (listed, by_run) = guarded_plan(&path, text.as_deref(), &mut out, approved, link);
             run |= by_run;
             if let Some(marked) = listed {
                 list.push((path, marked));
@@ -506,10 +512,50 @@ mod tests {
             .unwrap();
         let before = out.clone();
         assert_eq!(
-            guarded_plan(&path, Some("new"), &mut out, None),
+            guarded_plan(&path, Some("new"), &mut out, None, false),
             (None, false)
         );
         assert_eq!(out, before, "no record for a kept file");
+    }
+
+    /// FS-C47: a destination observed as a link previews as not written, whether its text is known (one table row
+    /// per kind of answer) or the run decides it. The control rows are the same file observed as a plain file.
+    /// Catches a preview that ignores the observation and grants on the recorded or approved hash of the target.
+    #[test]
+    fn the_preview_lists_nothing_for_a_link() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("rock.json");
+        std::fs::write(&path, b"old").unwrap();
+        let recorded = || recorded_at(&path, b"old");
+        let approved = Some(sha256_hex(b"old"));
+        for (text, approved) in [
+            (Some("new"), None),
+            (Some("new"), approved.as_deref()),
+            (None, None),
+            (None, approved.as_deref()),
+        ] {
+            let by_run = text.is_none();
+            let mut out = recorded();
+            assert_eq!(
+                guarded_plan(&path, text, &mut out, approved, false),
+                (Some(by_run), by_run),
+                "control {text:?} {approved:?}"
+            );
+            let mut out = recorded();
+            let before = out.clone();
+            assert_eq!(
+                guarded_plan(&path, text, &mut out, approved, true),
+                (None, by_run),
+                "link {text:?} {approved:?}"
+            );
+            assert_eq!(out, before, "a link gets no record");
+        }
+        // Equal bytes behind a link are adopted, as in `publish`: no change to list, record kept.
+        let mut out = BTreeMap::new();
+        assert_eq!(
+            guarded_plan(&path, Some("old"), &mut out, None, true),
+            (None, false)
+        );
     }
 
     /// FS-C29 (T11 review Critical): an old spelling that is a link to the file just published is never renamed over
@@ -563,7 +609,7 @@ mod tests {
         }
         let mut out = BTreeMap::new();
         assert_eq!(
-            guarded_plan(&path, Some("text"), &mut out, None),
+            guarded_plan(&path, Some("text"), &mut out, None, false),
             (Some(false), false)
         );
         // Control: the export adopts the file and renames it.
