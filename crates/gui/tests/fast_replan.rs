@@ -1728,6 +1728,29 @@ fn one_undo_takes_back_a_copy_whose_weighting_was_skipped() {
     );
 }
 
+/// Note LY4 (fix round 4, re-review r3 finding 2): leaf's own 1-bit alpha locks Channel weighted before the copy, but
+/// that lock reads the old type's profile, so Copy of Texture type and Channel weighted reports the type's reason, not
+/// the 1-bit lock's; the full plan shows no own pick.
+#[test]
+fn a_copied_type_replaces_an_earlier_lock_reason() {
+    use engine::config::{Format, Target};
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _) = copy_type_fixture(d.path(), Target::Vanilla, "", |_| {});
+    m.hold_plan_results = false;
+    m.set_field(LEAF, "encoder.bc1_alpha", json!(true));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert!(job_of(&m, LEAF).profile.bc1_one_bit_alpha(), "premise");
+    copy_type_and_channel(&mut m);
+    assert_eq!(weighting_line(&m), type_copied_line(), "at the click");
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(job_of(&m, LEAF).profile.subtype, Subtype::Diffuse);
+    assert_eq!(
+        bc1_state(&m, LEAF),
+        (Format::Bc1, None, false),
+        "the full plan"
+    );
+}
+
 /// Note LY4 (fix round 4, a control for the skip): Copy of Channel weighted alone onto leaf (its own BC1, no 1-bit
 /// alpha) still writes it at the click; the partial and the full plan both encode leaf Channel weighted.
 #[test]
