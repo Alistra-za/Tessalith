@@ -51,6 +51,7 @@ pub const SCENARIOS: &[(&str, Scenario)] = &[
     ("mo2_popup", mo2_popup),
     ("skin_card", skin_card),
     ("landscape_card", landscape_card),
+    ("pack_dialog", pack_dialog),
 ];
 
 /// The topmost widget of `role` whose label starts with `start`.
@@ -370,6 +371,20 @@ fn rename_inputs(dir: &Path) -> Frame {
 }
 fn marker_dialog(dir: &Path) -> Frame {
     dialog(dir, |_| {}, |m| m.open_marker_dialog())
+}
+
+/// GUI-Review-and-Export: the Pack dialog (Note IK9), with fixed paths (the demo's export folder is not on disk).
+fn pack_dialog(dir: &Path) -> Frame {
+    dialog(
+        dir,
+        |_| {},
+        |m| {
+            m.open_pack_dialog();
+            m.pack.draft.input = EXPORT.into();
+            m.pack.draft.name = "StoneWork".into();
+            m.pack.draft.dest = "D:\\Mods\\StoneWork\\release".into();
+        },
+    )
 }
 
 fn set_key(m: &AppModel, id: &str) -> String {

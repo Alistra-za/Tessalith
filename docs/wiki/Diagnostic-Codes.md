@@ -73,6 +73,7 @@ For anyone who saw a code in the Problems list or a conversion log: what it mean
 | `CFG-INVALID` | error | A value is outside its range or settings conflict (legacy header on BC7 or `_SRGB`, bad swizzle or filter scope). A config, preset or rule with an invalid value is refused. After layering, only the affected file fails. On `normal`, `landscape_normal` or `pbr_normal`, `mips.normal_base = "keep"` conflicts with BC5, RG8, BC4 or R8 even if you acknowledge `FMT-BC5-NORMAL`. <!-- D:LA1 --> | Fix the invalid value. For Keep, choose XYZ storage such as BC7, or set `mips.normal_base = "renormalize"`. |
 | `CFG-FILE-UNMATCHED` | info | A `[files]` key matches no file. | Fix or remove the entry. |
 | `CFG-FILTER-IGNORED` | info | An unscoped [`mips.filter`](Project-Config-Fields.md#mipmaps) this texture can't use; it uses box. | Scope the filter to colour maps, or ignore. |
+| `CFG-FILTER-RANGE` | info | Kaiser on a BC6H or RGBA16F colour output whose source has a colour value above 1 (or a NaN or infinite one); it uses tent. The message gives the peak. | Ignore, or pick tent for that file. |
 | `CFG-PRESET-SKIPPED` | warning | A user preset file failed to load ([presets](Presets-and-Targets.md#checking-and-installing)). | Fix the file. When another preset already declares its suffix aliases, the Problems row has **Remove aliases from {id}**. |
 | `CFG-GREEN-CONFLICT` | warning | An explicit `flip_green` contradicts the [green convention](Project-Config-Fields.md#channels). | Remove one. |
 

@@ -84,3 +84,20 @@ The **Files** tab opens when Export starts, with one row per file and its state.
 - **Export details** lists what the export did besides converting, including JSON files written or kept, borrowed-slot copies and files left in place. The Markdown report has the same lines under **Export details**. <!-- D:FN4,JY19 -->
 
 Read the result in **Files** or **Messages**. Written, up-to-date, failed, kept, protected and cancelled outputs account for the progress total. Skipped source files have a separate count. With Also folders, each phase reports its own results. <!-- D:JY8 --> An Info line counts the artist-check warnings.
+
+## Packing the export into BSAs
+
+**Pack…** in the Files tab packs your export folder's textures into Skyrim SE BSAs, as [`sdc pack`](CLI-Reference.md#sdc-pack) does. It is greyed while an export runs or while the export folder isn't on disk; hover it for the reason.
+
+1. Click **Pack…**. **Pack textures into BSAs** opens with your export folder, its folder name as **Name**, and a `<folder> packed` folder beside it as **Destination**.
+2. Change what you need. **Choose…** picks another folder or destination. **Max size** takes what [`--max-size`](CLI-Reference.md#sdc-pack) takes. **Leave `<Name>.bsa` free for meshes and scripts** and **Add a loader plugin (`<Name>.esp`)** match `--keep-main-bsa-free` and `--loader-plugin`.
+3. Click **Pack**. Enter and Space don't start it, because Pack writes files. The dialog counts the files as they go in.
+4. Read the result: each archive with its size and file count, the plugins written, the files removed, warnings, and every loose file Pack scanned, with its reason. **Open folder** opens the destination. The result stays until you click **Close**, even if another dialog hid it: **Pack…** shows it again.
+
+![The Pack textures into BSAs dialog with its folder, name, destination and size fields.](../img/gui/GUI-Review-and-Export/pack-dialog.png)
+
+- Files Pack can't store stay loose, and so does everything that isn't a `.dds` under `textures\` ([what stays loose, and how the archives are named](CLI-Reference.md#sdc-pack)). Large textures are stored so the Faster Archives mod can unpack them in parallel, and the game reads them with or without it ([how](CLI-Reference.md#sdc-pack)).
+- Pack replaces or removes only files it wrote into that destination. If a file it didn't write is at one of its names when it checks, before it puts anything in place, it stops and names that file in red: no archive or plugin was published or removed ([the ownership rule](CLI-Reference.md#sdc-pack)). Pack recognises its own files by content, so a byte-identical copy of a file Pack recorded counts as Pack's. <!-- D:IK5 -->
+- A file that appears or changes while Pack is putting the archives in place stops it there. The red text lists what was already replaced, installed or removed, and where any moved file is kept; pack again to finish.
+- **Cancel** while it runs stops it before the archives are put in place, so nothing is published. Once that step has started, it finishes. While Pack stops, **Cancel** is greyed and the dialog says it is stopping.
+- Closing Tessalith while Pack runs asks first. **Stop the pack and close** cancels it the same way and closes the window once Pack has ended; **Keep packing** keeps the window. Once Pack is stopping (after **Cancel** or **Stop the pack and close**), closing asks nothing: the window waits for Pack to stop, then closes. <!-- D:IK9 -->

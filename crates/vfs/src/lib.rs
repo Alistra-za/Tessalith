@@ -1,6 +1,9 @@
 //! Virtual file sources for the NIF scan: loose folders and SSE BSA v105 archives. FaceGen is skipped here.
 pub mod bsa;
+pub mod bsa_hash;
+pub mod bsa_write;
 pub mod loose;
+pub mod pack;
 
 #[derive(Debug, thiserror::Error)]
 pub enum VfsError {

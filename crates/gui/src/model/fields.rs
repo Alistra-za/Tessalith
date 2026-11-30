@@ -677,7 +677,7 @@ pub fn field_help(field: &str) -> Option<&'static str> {
         "alpha.compare" => "How the mesh tests alpha against the threshold: greater than, or greater than or equal.",
         "mips.coverage" => "Keeps a cutout from thinning out in smaller mipmaps. Applies to Cutout, Cutout + Blend, and Blend with BC1 1-bit alpha; Auto and On both turn it on there.",
         "mips.levels" => "How many mipmaps to write: the smaller copies the game shows at a distance.",
-        "mips.filter" => "How each smaller mipmap is averaged. Box is the default. Tent, Mitchell and Kaiser are for sRGB colour. With see-through alpha the only other choice is Tent.",
+        "mips.filter" => "How each smaller mipmap is averaged. Box is the default. Tent, Mitchell and Kaiser are for sRGB colour. BC6H and RGBA16F colour takes Tent, or Kaiser for an image whose values stay within 0 to 1 (Tent otherwise). With see-through alpha, sRGB colour takes Box or Tent, and RGBA16F takes Box only.",
         "mips.edge" => "How Tent, Mitchell and Kaiser read past the texture's edge: Wrap for a tiling texture, Clamp for one that doesn't tile. Box ignores it.",
         "mips.normal" => "How normal-map mipmaps are built. The bake option puts the detail each mipmap loses into the roughness stored in the same texture, or into a complex material's gloss.",
         "mips.normal_base" => "Renormalise to unit length is the default. Keep as authored preserves the average authored length in lower mips of XYZ tangent-space base normals and coat normals, up to what XYZ can hold. Advanced Skin detail normals always start from unit length, as do tangent normal outputs in formats that drop Z. On other normal maps Keep preserves the full-size level only.",
@@ -816,7 +816,11 @@ pub(crate) fn views_of(
                 field,
                 label,
                 value,
-                edited: provenance == "project_file",
+                // A Kaiser the range rule replaced with tent (Note LZ2) is still the texture's own when it was set there.
+                edited: provenance == "project_file"
+                    || (field == FILTER_FIELD.0
+                        && job.provenance.get(engine::policy::FILTER_REPLACED)
+                            == Some(&Provenance::ProjectFile)),
                 provenance,
                 lock,
             }
@@ -893,6 +897,9 @@ fn guard_view(target: Target, job: &ResolvedJob, label: &'static str) -> FieldVi
         lock: field_lock(target, &job.profile, CHANNEL_GUARD),
     }
 }
+
+/// The Filter row's hint when the range rule replaced a Kaiser with the Tent shown (Note LZ2).
+pub const FILTER_RANGE_TEXT: &str = "Kaiser was replaced by Tent: the image has a value above 1";
 
 /// Provenance as a reader sees it.
 pub fn provenance_text(p: &str) -> String {

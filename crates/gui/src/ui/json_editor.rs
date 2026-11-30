@@ -16,7 +16,7 @@ use crate::pgp::prefix::{
     active_matches, json_rename, match_toggle, stored_set_match, RENAMED_MATCH_NOTE,
 };
 use crate::pgp::schema::{grass_ignores, spec, KeyKind, KeySpec, NumRange, KEYS};
-use crate::pgp::settings::{number_default, rgb_default, Settings};
+use crate::pgp::settings::{start_number, start_rgb, Settings};
 use crate::pgp::writer::{document, to_text, EntryInput, FIXED_NUMBERS};
 use eframe::egui;
 use engine::config::Target;
@@ -253,9 +253,10 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
     acts.sort_by_key(|a| matches!(a, Act::RemoveSection(_)));
     for a in acts {
         match a {
-            Act::Edit(Owner::Set(id), k, v) => model.set_json_value(&id, &k, v),
+            // Note NA2: a switch turned on here brings its companion values, as in the set editor.
+            Act::Edit(Owner::Set(id), k, v) => model.set_json_from_control(&id, vec![(k, v)]),
             Act::Edit(Owner::Section(i), k, v) => model.set_section_value(i, &k, v),
-            Act::Edits(Owner::Set(id), e) => model.set_json_values(&id, e),
+            Act::Edits(Owner::Set(id), e) => model.set_json_from_control(&id, e),
             Act::Edits(Owner::Section(i), e) => model.set_section_values(i, e),
             Act::AddSection => model.add_section(""),
             Act::RemoveSection(i) => {
@@ -642,7 +643,8 @@ fn start_value(k: &KeySpec) -> Option<Value> {
     match k.kind {
         KeyKind::OnlyTrue | KeyKind::Object | KeyKind::Tri => Some(json!(true)),
         KeyKind::Number(NumRange::Int(_)) => Some(json!(alpha_default(k.key))),
-        KeyKind::Number(_) => Some(json!(number_default(k.key)
+        // Note NA1: a number starts where it does something (`start_number`), else at its fixed default, else 0.
+        KeyKind::Number(_) => Some(json!(start_number(k.key)
             .or_else(|| {
                 FIXED_NUMBERS
                     .iter()
@@ -651,7 +653,7 @@ fn start_value(k: &KeySpec) -> Option<Value> {
             })
             .unwrap_or(0.0))),
         // AG133: floats; the fuzz colour starts from its default, the others from white.
-        KeyKind::Rgb | KeyKind::Rgba => Some(json!(rgb_default(k.key).unwrap_or([1.0; 3]))),
+        KeyKind::Rgb | KeyKind::Rgba => Some(json!(start_rgb(k.key))),
         KeyKind::Text | KeyKind::Slot => None,
     }
 }

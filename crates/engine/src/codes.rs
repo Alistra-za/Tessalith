@@ -7,7 +7,8 @@
 //! could not follow, packing-fills Task 1) and
 //! FMT-HDR-SOURCE (why `pbr_emissive` is or is not BC6H, O2) and
 //! DIM-RESIZED (the power of two or `resize` changed the base size, S-mips-7) and CFG-FILTER-IGNORED (an unscoped non-box
-//! `mips.filter` a texture cannot use, which then uses box, S-mips-13) and the four `SHADER-*` codes of M6 Track A and
+//! `mips.filter` a texture cannot use, which then uses box, S-mips-13) and CFG-FILTER-RANGE (Kaiser on an HDR format
+//! whose source peaks above 1, which then uses tent) and the four `SHADER-*` codes of M6 Track A and
 //! CFG-PRESET-SKIPPED (a user preset folder file that failed to load, skipped) and CFG-GREEN-CONFLICT (an explicit
 //! `flip_green` that contradicts `green_convention`) (M6 Track D).
 //! and the five `GRASS-*` codes and VAL-GRASS-DETECT (complex grass design 2026-10-12 §3.6, §3.7, §4)
@@ -91,6 +92,8 @@ codes! {
     CfgInvalid = "CFG-INVALID" => Error,
     CfgFileUnmatched = "CFG-FILE-UNMATCHED" => Info,
     CfgFilterIgnored = "CFG-FILTER-IGNORED" => Info,
+    // Kaiser on an HDR format whose source has an RGB value above 1 (or a non-finite one) uses tent instead.
+    CfgFilterRange = "CFG-FILTER-RANGE" => Info,
     CfgPresetSkipped = "CFG-PRESET-SKIPPED" => Warning,
     CfgGreenConflict = "CFG-GREEN-CONFLICT" => Warning,
     // Note FM29: only a `mips.levels = "none"` texture keeps an odd size, and it may.
@@ -224,6 +227,8 @@ mod tests {
         assert_eq!(Code::CfgInvalid.severity(), Severity::Error);
         assert_eq!(Code::DimResized.severity(), Severity::Info);
         assert_eq!(Code::CfgFilterIgnored.severity(), Severity::Info);
+        assert_eq!(Code::CfgFilterRange.severity(), Severity::Info);
+        assert_eq!(Code::parse("CFG-FILTER-RANGE"), Some(Code::CfgFilterRange));
         assert_eq!(Code::InPackingInput.severity(), Severity::Warning);
         assert_eq!(Code::InGreenUnstated.severity(), Severity::Info);
         assert_eq!(
@@ -264,7 +269,7 @@ mod tests {
 
     #[test]
     fn codes_count() {
-        assert_eq!(Code::ALL.len(), 96);
+        assert_eq!(Code::ALL.len(), 97);
         assert_eq!(Code::EncBc1WeightsIgnored.severity(), Severity::Warning);
         assert_eq!(
             Code::parse("ENC-BC1-WEIGHTS-IGNORED"),

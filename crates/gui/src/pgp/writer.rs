@@ -111,7 +111,7 @@ fn feature_of_object(key: &str) -> Option<Feature> {
 /// Whether feature `f` is written as on. Two exclusive features can both be on only through hand-edited settings
 /// (the UI greys the second); then exactly one is written, by precedence: hair, then multilayer, then glint, then
 /// fuzz; emissive and parallax yield to hair, subsurface to hair and multilayer.
-fn live(own: &Settings, f: Feature) -> bool {
+pub fn live(own: &Settings, f: Feature) -> bool {
     use Feature::*;
     let on = |g| feature_on(own, g);
     let hair = on(Hair);
@@ -178,6 +178,10 @@ fn object(entry: &EntryInput) -> Vec<(String, Node)> {
             }
         }
         let v = own.get(k.key).filter(|v| !v.is_null());
+        // Note NA6: the mesh's own value is asked for by leaving the key out.
+        if v.is_some_and(|v| super::settings::mesh_fallback(k.key, v)) {
+            continue;
+        }
         let node = match k.kind {
             KeyKind::OnlyTrue => {
                 let on = v.and_then(Value::as_bool) == Some(true);
@@ -192,6 +196,13 @@ fn object(entry: &EntryInput) -> Vec<(String, Node)> {
                 let fixed = FIXED_NUMBERS.iter().find(|(n, _)| *n == k.key);
                 v.map(|v| clamped(v, range))
                     .filter(|v| fixed.is_none_or(|(_, x)| v.as_f64() != Some(*x)))
+                    // Note NA5: an unset subsurface or coat number of a live feature writes its default.
+                    .or_else(|| {
+                        v.is_none()
+                            .then(|| number_default(k.key))
+                            .flatten()
+                            .map(|x| json!(x))
+                    })
                     .map(Node::Scalar)
             }
             KeyKind::Tri => v.map(|v| Node::Scalar(v.clone())),
@@ -222,8 +233,16 @@ fn object(entry: &EntryInput) -> Vec<(String, Node)> {
                     .filter(|s| !s.is_empty())
                     .map(|s| Node::Scalar(json!(s))),
             },
-            KeyKind::Rgb => v.and_then(|v| colour(v, false)),
-            KeyKind::Rgba => v.and_then(|v| colour(v, true)),
+            // Note NA5: an unset subsurface or coat colour of a live feature writes its default.
+            KeyKind::Rgb => match v {
+                Some(v) => colour(v, false),
+                None => rgb_default(k.key).and_then(|c| colour(&json!(c), false)),
+            },
+            // Note NA6: an unset emissive colour of a live emissive writes white.
+            KeyKind::Rgba => match v {
+                Some(v) => colour(v, true),
+                None => rgb_default(k.key).and_then(|c| colour(&json!(c), true)),
+            },
             KeyKind::Slot => {
                 let n: u8 = k.key[4..].parse().expect("slotN");
                 entry.written_slot(n).map(|p| Node::Scalar(json!(p)))

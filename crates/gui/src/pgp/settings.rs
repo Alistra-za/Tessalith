@@ -19,18 +19,159 @@ pub const GLINT_DEFAULTS: [(&str, f64); 4] = [
 pub const FUZZ_COLOR_DEFAULT: [f64; 3] = [0.08, 0.08, 0.08];
 pub const FUZZ_WEIGHT_DEFAULT: f64 = 1.0;
 
-/// The value an unset number key of an enabled feature object starts from (the card shows it, the writer writes it).
+/// Note NA5 (owner): the subsurface and coat keys whose unset value PGPatcher takes from a mesh field authored for
+/// something else (`subsurface_color` and `coat_color` from the specular colour, `subsurface_opacity` and
+/// `coat_strength` from lighting effect 1, `coat_roughness` and `coat_specular_level` from the multilayer parallax
+/// thickness and refraction scale). While the feature is on, an unset one is written as this value. In the owner's
+/// mod JSONs `subsurface_opacity` is 1 in 7620 of 7621 entries, `coat_strength` 1.0 in 137 of 154, `coat_roughness`
+/// 1.0 in 148 of 154 and `coat_specular_level` 0.04 the most common; 0.04 is also CS's texture-set default.
+pub const PBR_NUMBER_DEFAULTS: [(&str, f64); 4] = [
+    ("subsurface_opacity", 1.0),
+    ("coat_specular_level", 0.04),
+    ("coat_roughness", 1.0),
+    ("coat_strength", 1.0),
+];
+
+/// Note NA5: the colours `PBR_NUMBER_DEFAULTS` explains, written white while their feature is on and they are unset
+/// (`subsurface_color` is [1, 1, 1] in 7488 of 7574 mod entries; CS's texture-set `coatColor` default is 1).
+pub const PBR_WHITE_DEFAULTS: [&str; 2] = ["subsurface_color", "coat_color"];
+
+/// Note NA6 (owner): emissive under PBR works differently from vanilla, and many meshes store a black emissive
+/// colour because their vanilla shader could not use one. So an unset emissive colour is written [1, 1, 1, 1] and an
+/// unset emissive scale 1 while emissive is live; `MESH_VALUE` asks for the mesh's own instead. In the owner's mod
+/// JSONs [1, 1, 1, 1] and 1 are the most common values with emissive on.
+pub const EMISSIVE_SCALE_DEFAULT: f64 = 1.0;
+
+/// Note NA6: the stored value that makes a key fall back to the mesh's own value: the writer leaves the key out, so
+/// PGPatcher keeps what the mesh has. Offered on `MESH_FALLBACK_KEYS`.
+pub const MESH_VALUE: &str = "mesh";
+pub const MESH_FALLBACK_KEYS: [&str; 2] = ["emissive_color", "emissive_scale"];
+
+pub fn is_mesh(v: &Value) -> bool {
+    v.as_str() == Some(MESH_VALUE)
+}
+
+/// Note NA6: key `key` stores `MESH_VALUE` and is one that offers it. Every reader goes through this, so a text key
+/// whose value happens to be "mesh" stays a text value.
+pub fn mesh_fallback(key: &str, v: &Value) -> bool {
+    MESH_FALLBACK_KEYS.contains(&key) && is_mesh(v)
+}
+
+/// The value an unset number key of an enabled feature starts from (the card shows it, the writer writes it).
 pub fn number_default(key: &str) -> Option<f64> {
     GLINT_DEFAULTS
         .iter()
         .chain(&[("fuzz.weight", FUZZ_WEIGHT_DEFAULT)])
+        .chain(&PBR_NUMBER_DEFAULTS)
+        .chain(&[("emissive_scale", EMISSIVE_SCALE_DEFAULT)])
         .find(|(k, _)| *k == key)
         .map(|(_, x)| *x)
 }
 
-/// The colour an unset colour key starts from: only `fuzz.color` has one.
+/// The colour an unset colour key of an enabled feature has (the card shows it, the writer writes it): the fuzz
+/// colour (AG133), and white for the subsurface and coat colours (NA5) and the emissive colour (NA6).
 pub fn rgb_default(key: &str) -> Option<[f64; 3]> {
-    (key == "fuzz.color").then_some(FUZZ_COLOR_DEFAULT)
+    if key == "fuzz.color" {
+        Some(FUZZ_COLOR_DEFAULT)
+    } else {
+        (PBR_WHITE_DEFAULTS.contains(&key) || key == "emissive_color").then_some([1.0; 3])
+    }
+}
+
+/// Note NA1: the value a number key with no default (`number_default`) starts from when it is first set (the JSON
+/// editor's + menu, through `start_number`), where 0 would make the key do nothing. In the owner's 1394 mod JSONs
+/// `smooth_angle` 75 is the most common. `uv_scale` and `inner_uv_scale` multiply the UVs and `auto_uv` divides by
+/// its value, so 1 is neutral.
+pub const START_NUMBERS: [(&str, f64); 4] = [
+    ("smooth_angle", 75.0),
+    ("auto_uv", 1.0),
+    ("uv_scale", 1.0),
+    ("inner_uv_scale", 1.0),
+];
+
+/// Note NA1: the colour a colour key starts from when it is first set. White, except the fuzz colour (AG133).
+/// `emissive_color` is [1, 1, 1, 1] in 17 of the 43 emissive-on mod entries that set it (the most common), and
+/// `subsurface_color` [1, 1, 1] in 7488 of 7574.
+pub fn start_rgb(key: &str) -> [f64; 3] {
+    rgb_default(key).unwrap_or([1.0; 3])
+}
+
+/// Note NA1: the start value of number key `key`: its default where it has one, else `START_NUMBERS`.
+pub fn start_number(key: &str) -> Option<f64> {
+    number_default(key).or_else(|| {
+        START_NUMBERS
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, x)| *x)
+    })
+}
+
+/// Note NA1: the values a switch turned on brings with it. An unset one is the mesh's own value to PGPatcher, often
+/// black on a mesh made without a glow, so the switch alone showed nothing.
+const COMPANIONS: [(&str, [&str; 2]); 3] = [
+    ("emissive", ["emissive_color", "emissive_scale"]),
+    ("subsurface", ["subsurface_color", "subsurface_opacity"]),
+    (FOLIAGE_KEY, ["subsurface_color", "subsurface_opacity"]),
+];
+
+/// A stored value that makes its feature do nothing: absent, null, a zero number or a colour whose three channels are
+/// zero. Any other value (an invalid one included) is the user's and stays.
+fn dead(v: Option<&Value>, kind: Option<&super::schema::KeyKind>) -> bool {
+    use super::schema::KeyKind;
+    // A value of the wrong kind for its key (an array where a number belongs, a number where a colour does) is the
+    // user's, whatever it holds.
+    let colour = matches!(kind, Some(KeyKind::Rgb | KeyKind::Rgba));
+    match v {
+        None | Some(Value::Null) => true,
+        Some(Value::Number(n)) => !colour && n.as_f64() == Some(0.0),
+        // Three real zero channels: a channel that is not a number makes the colour the user's, not black.
+        Some(Value::Array(a)) => {
+            colour && a.len() >= 3 && a.iter().take(3).all(|c| c.as_f64() == Some(0.0))
+        }
+        Some(_) => false,
+    }
+}
+
+/// Note NA1: the edits that go with `edits` when one turns a switch on: each companion key of that switch whose value
+/// in `own` (the set's settings) is dead and that `edits` does not set itself gets its start value. `unreadable`
+/// names the keys whose stored value is the user's although `own` lacks it (a texture-set value of the wrong type):
+/// they are never filled.
+pub fn enable_fills(
+    edits: &[(String, Option<Value>)],
+    own: &Settings,
+    unreadable: &[&str],
+) -> Vec<(String, Option<Value>)> {
+    let mut out: Vec<(String, Option<Value>)> = vec![];
+    for (switch, keys) in COMPANIONS {
+        if !edits
+            .iter()
+            .any(|(k, v)| k == switch && *v == Some(Value::Bool(true)))
+        {
+            continue;
+        }
+        for key in keys {
+            // By the key's schema kind, so a number with no start value is left alone, never given a colour, and a
+            // value of the wrong kind stays.
+            let kind = super::schema::spec(key).map(|s| s.kind);
+            let taken = edits.iter().chain(&out).any(|(k, _)| k == key);
+            if taken || unreadable.contains(&key) || !dead(own.get(key), kind.as_ref()) {
+                continue;
+            }
+            let v = match kind {
+                Some(super::schema::KeyKind::Number(_)) => {
+                    start_number(key).map(|x| serde_json::json!(x))
+                }
+                Some(super::schema::KeyKind::Rgb | super::schema::KeyKind::Rgba) => {
+                    Some(serde_json::json!(start_rgb(key)))
+                }
+                _ => None,
+            };
+            if let Some(v) = v {
+                out.push((key.to_string(), Some(v)));
+            }
+        }
+    }
+    out
 }
 
 /// The largest a colour channel may be (AG133): above 1.0 is real (fuzz.color 1.25 in 39 mod JSONs).

@@ -87,6 +87,42 @@ fn the_counter_counts_each_allocation() {
     );
 }
 
+/// The CS card reads the statics status once a draw. On Auto that builds the set's match key; it copies the keys the
+/// key is made of, not every setting, so a set with a hundred other settings costs what a set with none does.
+#[test]
+fn an_idle_cs_cards_lookup_does_not_copy_the_settings() {
+    use sdc_gui::model::cs_pbr::{Kind, Statics};
+    // A model with no scan database, which touches no user folder, so no `redirect_app_data` (it sets environment
+    // variables the other tests of this binary read).
+    let tmp = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_opened(tmp.path());
+    let id = "landscape/rock01";
+    m.add_cs_block(id, Kind::Txst);
+    m.set_cs_statics(id, Statics::Auto);
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let calls_of = |m: &sdc_gui::model::AppModel| {
+        let views = sdc_gui::model::sets::views(m);
+        let v = views.iter().find(|v| v.id == id).expect("the set");
+        // The first read fills the scan cache; the idle card's frames are the ones after it.
+        m.statics_and_key(v);
+        let (r, calls, _) = counted(|| m.statics_and_key(v));
+        assert!(r.1.is_some(), "Auto built a key");
+        calls
+    };
+    let few = calls_of(&m);
+    for i in 0..100 {
+        m.set_json_value(
+            id,
+            &format!("path_contains_{i}"),
+            Some(serde_json::json!("x")),
+        );
+    }
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let many = calls_of(&m);
+    eprintln!("statics_and_key: {few} allocation calls, {many} with 100 more settings");
+    assert_eq!(few, many, "the lookup copies the set's settings");
+    assert!(few <= 40, "a lookup made {few} allocation calls");
+}
 #[test]
 fn a_settled_frame_stays_within_its_allocation_budget() {
     let tmp = tempfile::tempdir().unwrap();

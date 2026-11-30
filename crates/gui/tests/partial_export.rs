@@ -1311,13 +1311,19 @@ const NO_COMMAND_JSON: &str = r#"{
       "lock_normal": true,
       "lock_rmaos": true,
       "multilayer": true,
+      "coat_color": [1.0, 1.0, 1.0],
+      "coat_specular_level": 0.04,
+      "coat_roughness": 1.0,
+      "coat_strength": 1.0,
       "coat_normal": true,
       "slot1": "textures\\arch\\lacq.dds",
       "slot7": "textures\\arch\\lacq_f.dds"
     },
     {
       "match1": "arch\\stone.dds",
-      "emissive": true
+      "emissive": true,
+      "emissive_scale": 1.0,
+      "emissive_color": [1.0, 1.0, 1.0, 1.0]
     },
     {
       "match1": "arch\\leaf.dds",

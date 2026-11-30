@@ -436,7 +436,8 @@ pub enum Provenance {
     ProjectFile,
     User,
     /// A fallback value stood in: the sub-type replaced by its spec §4.2 fallback (accepted with `--allow CFG-UNAVAILABLE`),
-    /// or box for an unscoped `mips.filter` the texture cannot use (CFG-FILTER-IGNORED).
+    /// box for an unscoped `mips.filter` the texture cannot use (CFG-FILTER-IGNORED), or tent for Kaiser on an HDR
+    /// format whose image has a value above 1 (CFG-FILTER-RANGE).
     Fallback,
     /// A packed channel read from a raw source (spec §6.4, DECISIONS Note M12): `source:<file>:R`,
     /// `source:<file>:luma`, `source:1-<file>:R` when stored inverted.

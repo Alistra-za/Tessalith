@@ -208,8 +208,12 @@ fn every_code_has_one_class_and_the_counts_match_the_plan() {
         .iter()
         .filter(|c| row_class(**c) == RowClass::Note)
         .count();
-    assert_eq!(engine::codes::Code::ALL.len(), 96);
-    assert_eq!(notes, 23);
+    assert_eq!(engine::codes::Code::ALL.len(), 97);
+    assert_eq!(notes, 24);
+    assert_eq!(
+        row_class(engine::codes::Code::CfgFilterRange),
+        RowClass::Note
+    );
     assert_eq!(
         row_class(engine::codes::Code::ShaderUnavailable),
         RowClass::Problem

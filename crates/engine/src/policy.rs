@@ -628,7 +628,7 @@ pub fn layered_profile(
     f: &FileFacts,
     st: Subtype,
 ) -> Result<(Profile, BTreeMap<String, Provenance>), PresetError> {
-    layered_profile_with(ctx, f, st, false).map(|(p, prov, _)| (p, prov))
+    layered_profile_with(ctx, f, st, false).map(|(p, prov, ..)| (p, prov))
 }
 
 /// `layered_profile` for a packed output whose image does not exist yet (DECISIONS Note M6): `f.analysis` is a
@@ -638,14 +638,16 @@ pub fn layered_profile_placeholder(
     f: &FileFacts,
     st: Subtype,
 ) -> Result<(Profile, BTreeMap<String, Provenance>), PresetError> {
-    layered_profile_with(ctx, f, st, true).map(|(p, prov, _)| (p, prov))
+    layered_profile_with(ctx, f, st, true).map(|(p, prov, ..)| (p, prov))
 }
 
-/// The profile, its provenance and the filter dropped by `unscoped_filter_falls_back` (with why), if any.
+/// The profile, its provenance, the filter dropped by `unscoped_filter_falls_back` (with why), if any, and the peak
+/// for which `kaiser_range_falls_back` used tent, if it did.
 type Layered = (
     Profile,
     BTreeMap<String, Provenance>,
     Option<(MipFilter, &'static str)>,
+    Option<Peak>,
 );
 
 fn layered_profile_with(
@@ -912,7 +914,14 @@ fn layered_profile_with(
     }
     // Last: `filter_allowed` reads the final format, content, category and alpha policy.
     let dropped = unscoped_filter_falls_back(&mut profile, &mut prov, &sources);
-    Ok((profile, prov, dropped))
+    // Note LZ2: then the image, so an unscoped Kaiser the profile may use is judged too. A packed output's placeholder
+    // facts are no image yet; its job is judged on the assembled image when `resolve_decided` runs again.
+    let range = if ignore_alpha_rules {
+        None
+    } else {
+        kaiser_range_falls_back(&mut profile, &mut prov, f.analysis)
+    };
+    Ok((profile, prov, dropped, range))
 }
 
 /// DECISIONS DS4: a cubemap's `cubemap.style` fills `face_size`, `format`, `blur` (and `saturation`) where no
@@ -975,6 +984,129 @@ fn unscoped_filter_falls_back(
     p.mips.filter = MipFilter::Box;
     prov.insert("mips.filter".into(), Provenance::Fallback);
     Some((dropped, why))
+}
+
+/// The provenance key beside `mips.filter` that holds where a Kaiser came from when the range rule replaced it with
+/// tent ([`kaiser_range_falls_back`]); absent otherwise. `mips.filter` itself then reads `Fallback`.
+pub const FILTER_REPLACED: &str = "mips.filter.replaced";
+
+/// The largest RGB value a job would filter (Note LZ2): a finite value, or a non-finite sample in a channel it reads.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Peak {
+    Value(f32),
+    NonFinite,
+}
+
+/// Note LZ2 (owner, 2026-11-28): Kaiser on an HDR format (BC6H, RGBA16F) needs every RGB value it filters within
+/// [0, 1]; for an image above 1, or with a non-finite sample, the profile uses tent (`Provenance::Fallback`) and
+/// `resolve_decided` reports the peak as CFG-FILTER-RANGE. Acts only on a Kaiser that `filter_allowed` lets the
+/// profile use. The peak is Analyse's, from its one pass over the image as the conversion loads it ([`rgb_peak`]),
+/// taken before any resize, which picks its filter from this same profile. Runs once per resolved job and reads no
+/// pixel.
+fn kaiser_range_falls_back(
+    p: &mut Profile,
+    prov: &mut BTreeMap<String, Provenance>,
+    a: &Analysis,
+) -> Option<Peak> {
+    use crate::ops::{domain_for, Domain};
+    if p.mips.filter != MipFilter::Kaiser
+        || domain_for(p) != Domain::Hdr
+        || crate::filter::filter_allowed(p).is_err()
+    {
+        return None;
+    }
+    let peak = rgb_peak(p, a);
+    if matches!(peak, Peak::Value(v) if v <= 1.0) {
+        return None;
+    }
+    // The Kaiser stays authored where it was set: a file's own entry keeps its reset (Note LZ2).
+    if let Some(was) = prov.get("mips.filter").cloned() {
+        prov.insert(FILTER_REPLACED.into(), was);
+    }
+    p.mips.filter = MipFilter::Tent;
+    prov.insert("mips.filter".into(), Provenance::Fallback);
+    Some(peak)
+}
+
+/// The peak of the three RGB output lanes. A channel's maximum is `Analysis::channels`, or for an EXR read straight
+/// (`alpha.exr_straight`) the stored maxima `Analysis::exr_stored`; a channel with a non-finite sample is
+/// [`Peak::NonFinite`]. Without `channels.swizzle` the lanes read R, G and B. With one, each of its first three
+/// characters: `r`, `g`, `b` that channel; `a` the alpha maximum when alpha is kept, else 1 (Preprocess sets a removed
+/// alpha to 1 before it swizzles); `1` gives 1 and `0` (or no character) 0.
+fn rgb_peak(p: &Profile, a: &Analysis) -> Peak {
+    let (max, nonfinite) = match a.exr_stored {
+        Some(s) if p.alpha.exr_straight => (s.max, s.nonfinite),
+        _ => (
+            [a.channels[0].max, a.channels[1].max, a.channels[2].max],
+            [a.nonfinite[0], a.nonfinite[1], a.nonfinite[2]],
+        ),
+    };
+    let channel = |c: usize| {
+        if nonfinite[c] > 0 {
+            Peak::NonFinite
+        } else {
+            Peak::Value(max[c])
+        }
+    };
+    let lane = |l: char| match l {
+        'r' => channel(0),
+        'g' => channel(1),
+        'b' => channel(2),
+        'a' if p.alpha.policy == AlphaPolicy::Remove => Peak::Value(1.0),
+        'a' if a.nonfinite[3] > 0 => Peak::NonFinite,
+        'a' => Peak::Value(a.channels[3].max),
+        '0' => Peak::Value(0.0),
+        _ => Peak::Value(1.0),
+    };
+    let lanes = match &p.channels.swizzle {
+        Some(s) => {
+            let mut chars = s.chars();
+            [(); 3].map(|_| chars.next().unwrap_or('0'))
+        }
+        None => ['r', 'g', 'b'],
+    };
+    lanes
+        .into_iter()
+        .map(lane)
+        .fold(Peak::Value(f32::NEG_INFINITY), |acc, l| match (acc, l) {
+            (Peak::Value(x), Peak::Value(y)) => Peak::Value(x.max(y)),
+            _ => Peak::NonFinite,
+        })
+}
+
+/// `v` (above 1) to 3 significant digits with trailing zeros dropped (1.5, 4, 65500). A value that would round to 1
+/// keeps its shortest exact form, so the note never says the image peaks at 1.
+fn three_digits(v: f32) -> String {
+    let x = f64::from(v);
+    let digits = x.abs().log10().floor() as i32;
+    let decimals = (2 - digits).max(0) as usize;
+    let scale = 10f64.powi(digits - 2);
+    let mut s = format!("{:.decimals$}", (x / scale).round() * scale);
+    if s.contains('.') {
+        s = s.trim_end_matches('0').trim_end_matches('.').to_string();
+    }
+    if s.parse::<f64>().is_ok_and(|r| r <= 1.0) {
+        return v.to_string();
+    }
+    s
+}
+
+/// The CFG-FILTER-RANGE notice (Note LZ2): the peak as the message gives it, also in `data.peak` (a number, or
+/// "non-finite").
+fn filter_range_notice(peak: Peak) -> Warning {
+    let (x, value) = match peak {
+        Peak::Value(v) => {
+            let s = three_digits(v);
+            let n = s.parse::<f64>().map_or(Value::Null, |n| json!(n));
+            (s, n)
+        }
+        Peak::NonFinite => ("a non-finite value".to_string(), json!("non-finite")),
+    };
+    Warning::new(
+        Code::CfgFilterRange,
+        format!("Kaiser needs values within 0-1; this image peaks at {x}; used tent"),
+    )
+    .with_data(json!({ "filter": MipFilter::Kaiser, "used": MipFilter::Tent, "peak": value }))
 }
 
 /// Carried fix 4 (DECISIONS Note T10): an explicit `channels.flip_green` that contradicts the resolved
@@ -1278,7 +1410,7 @@ pub struct ResolvedJob {
     pub game_path: String,
     pub set_key: String,
     pub profile: Profile,
-    /// Dotted field path → where its value came from; includes `subtype`, `category` and `target`.
+    /// Dotted field path → where its value came from; includes `subtype`, `category` and `target`, and `mips.filter.replaced` (where a Kaiser came from when the range rule replaced it with tent).
     pub provenance: BTreeMap<String, Provenance>,
     pub suggestions: Vec<Suggestion>,
     pub warnings: Vec<Warning>,
@@ -2509,7 +2641,7 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
             subtype_prov = Provenance::Fallback;
         }
     }
-    let (profile, mut provenance, dropped_filter) =
+    let (profile, mut provenance, dropped_filter, range_peak) =
         match layered_profile_with(ctx, f, subtype, false) {
             Ok(v) => v,
             Err(e) => {
@@ -2587,6 +2719,7 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
     }
     let mut warnings: Vec<Warning> = fallback_note.into_iter().collect();
     warnings.extend(dropped_filter.map(|d| filter_ignored_notice(&profile, f, d)));
+    warnings.extend(range_peak.map(filter_range_notice));
     warnings.extend(check_profile(
         &profile,
         f,
@@ -2647,5 +2780,28 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
         cube: None,
         fill: None,
         unknown_suffix,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CFG-FILTER-RANGE's peak to 3 significant digits (hand values), never written as 1 for a value above 1: the
+    /// checker of the plan's run root reads the number back and requires it above 1. Catches a plain `{:.2}` (4.00,
+    /// 65504.00), a rounding that carries 9.996 to "10.0", and 1.0004 written "1".
+    #[test]
+    fn three_digits_rounds_and_never_says_1() {
+        for (v, want) in [
+            (1.5f32, "1.5"),
+            (4.0, "4"),
+            (1.2345, "1.23"),
+            (12.345, "12.3"),
+            (9.996, "10"),
+            (65504.0, "65500"),
+            (1.0004, "1.0004"),
+        ] {
+            assert_eq!(three_digits(v), want, "{v}");
+        }
     }
 }

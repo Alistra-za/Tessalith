@@ -11,7 +11,7 @@ const INCLUDE_DIR_NAMES: u32 = 0x1;
 const INCLUDE_FILE_NAMES: u32 = 0x2;
 const COMPRESSED_DEFAULT: u32 = 0x4;
 const EMBED_NAMES: u32 = 0x100;
-const MAX_ENTRY: usize = 512 * 1024 * 1024;
+pub(crate) const MAX_ENTRY: usize = 512 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BsaEntry {

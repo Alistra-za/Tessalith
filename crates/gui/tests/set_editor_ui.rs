@@ -581,14 +581,16 @@ fn an_unset_number_without_a_default_says_not_set() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
     rock_selected(&mut m);
+    // The coat numbers have defaults (Note NA5); Inner UV scale has none.
     m.set_json_value(
         "landscape/rock01",
-        "emissive",
+        "multilayer",
         Some(serde_json::json!(true)),
     );
     let mut h = harness(m);
     h.run();
-    assert!(spin_values(&h).contains(&"not set".to_string()));
+    let n = h.get_by_role_and_label(eframe::egui::accesskit::Role::SpinButton, "Inner UV scale");
+    assert_eq!(n.value().as_deref(), Some("not set"));
 }
 
 fn rock_with(keys: &[(&str, serde_json::Value)]) -> Harness<'static, AppModel> {

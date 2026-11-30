@@ -122,9 +122,11 @@ impl EventSink for HumanSink {
             EventKind::FileFailed { stage, error } => {
                 Some(format!("FAIL  {path} at {stage:?}: {error}"))
             }
-            // S-mips-13: the one Info the log shows, so an unscoped filter that a texture ignores is not silent.
+            // S-mips-13 and Note LZ2: the two Info codes the log shows, so a filter the texture does not use (an unscoped
+            // one it ignores, or Kaiser on an HDR image above 1) is not silent.
             EventKind::Warning(w)
-                if w.severity >= Severity::Warning || w.code == Code::CfgFilterIgnored =>
+                if w.severity >= Severity::Warning
+                    || matches!(w.code, Code::CfgFilterIgnored | Code::CfgFilterRange) =>
             {
                 Some(warning_line(Some(path), w))
             }

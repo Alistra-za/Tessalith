@@ -10,12 +10,13 @@
    written (length 0). */
 static unsigned char empty_byte = 0;
 
-/* HC9 frame settings: level 9, max 64 KB blocks, linked, auto-flush; no checksums, content size or dict id. */
-static LZ4F_preferences_t hc9_prefs(void) {
+/* HC9 frame settings: level 9, max 64 KB blocks, auto-flush; no checksums, content size or dict id. Blocks are
+   linked unless `independent` is nonzero. */
+static LZ4F_preferences_t hc9_prefs(int independent) {
     LZ4F_preferences_t p;
     memset(&p, 0, sizeof p);
     p.frameInfo.blockSizeID = LZ4F_max64KB;
-    p.frameInfo.blockMode = LZ4F_blockLinked;
+    p.frameInfo.blockMode = independent ? LZ4F_blockIndependent : LZ4F_blockLinked;
     p.compressionLevel = 9;
     p.autoFlush = 1;
     p.favorDecSpeed = 0;
@@ -24,13 +25,13 @@ static LZ4F_preferences_t hc9_prefs(void) {
 
 unsigned lz4f_shim_version(void) { return (unsigned)LZ4_versionNumber(); }
 
-size_t lz4f_shim_bound(size_t n) {
-    LZ4F_preferences_t p = hc9_prefs();
+size_t lz4f_shim_bound(size_t n, int independent) {
+    LZ4F_preferences_t p = hc9_prefs(independent);
     return LZ4F_compressFrameBound(n, &p);
 }
 
-int lz4f_shim_compress(const void* src, size_t n, void* dst, size_t cap, size_t* written, const char** err) {
-    LZ4F_preferences_t p = hc9_prefs();
+int lz4f_shim_compress(const void* src, size_t n, int independent, void* dst, size_t cap, size_t* written, const char** err) {
+    LZ4F_preferences_t p = hc9_prefs(independent);
     if (n == 0) src = &empty_byte;
     size_t r = LZ4F_compressFrame(dst, cap, src, n, &p);
     if (LZ4F_isError(r)) {

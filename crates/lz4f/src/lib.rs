@@ -1,14 +1,16 @@
-//! liblz4 1.11.1's frame API (vendored in `vendor/liblz4`, compiled by `build.rs`) behind two functions: a one-shot
-//! HC9 frame compressor and an exact-length frame decompressor (Note IJ). A C shim (`shim/lz4f_shim.c`) owns every
+//! liblz4 1.11.1's frame API (vendored in `vendor/liblz4`, compiled by `build.rs`) behind a one-shot HC9 frame
+//! compressor (linked blocks, or independent blocks with `compress_frame_independent`) and an exact-length frame
+//! decompressor (Note IJ). A C shim (`shim/lz4f_shim.c`) owns every
 //! liblz4 struct, so no struct layout is mirrored here.
 use std::ffi::{c_char, c_int, c_void, CStr};
 
 unsafe extern "C" {
     fn lz4f_shim_version() -> u32;
-    fn lz4f_shim_bound(n: usize) -> usize;
+    fn lz4f_shim_bound(n: usize, independent: c_int) -> usize;
     fn lz4f_shim_compress(
         src: *const c_void,
         n: usize,
+        independent: c_int,
         dst: *mut c_void,
         cap: usize,
         written: *mut usize,
@@ -58,8 +60,20 @@ pub fn liblz4_version() -> u32 {
 /// Appends one LZ4 frame of `src` to `dst` at level 9 (64 KB linked blocks, auto-flush, no checksums, no content
 /// size) and returns the bytes appended. Reserves the compress bound in `dst` and nothing else.
 pub fn compress_frame(src: &[u8], dst: &mut Vec<u8>) -> Result<usize, Error> {
-    // SAFETY: pure arithmetic on `src.len()`.
-    let bound = unsafe { lz4f_shim_bound(src.len()) };
+    compress(src, dst, false)
+}
+
+/// `compress_frame` with independent blocks (FLG 0x60): each 64 KB block decodes on its own, so a reader can decode
+/// the blocks of one frame in parallel (Note IJ3). Every other setting is `compress_frame`'s.
+pub fn compress_frame_independent(src: &[u8], dst: &mut Vec<u8>) -> Result<usize, Error> {
+    compress(src, dst, true)
+}
+
+/// The one frame compressor behind both public functions; `independent` picks the block mode.
+fn compress(src: &[u8], dst: &mut Vec<u8>, independent: bool) -> Result<usize, Error> {
+    let mode = c_int::from(independent);
+    // SAFETY: pure arithmetic on `src.len()` and the block mode.
+    let bound = unsafe { lz4f_shim_bound(src.len(), mode) };
     dst.reserve(bound);
     let start = dst.len();
     let mut written = 0usize;
@@ -71,6 +85,7 @@ pub fn compress_frame(src: &[u8], dst: &mut Vec<u8>) -> Result<usize, Error> {
         lz4f_shim_compress(
             src.as_ptr().cast(),
             src.len(),
+            mode,
             dst.as_mut_ptr().add(start).cast(),
             bound,
             &mut written,

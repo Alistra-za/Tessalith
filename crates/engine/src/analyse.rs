@@ -64,6 +64,27 @@ pub struct Analysis {
     /// Artist check stats (DECISIONS Note CL); `None` unless [`AnalyseHints::bands`] asked for them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<CheckStats>,
+    /// An OpenEXR with alpha read straight (`alpha.exr_straight`): its stored RGB maxima and non-finite counts, beside
+    /// the un-premultiplied statistics above. Set by the caller from `SourceMeta`; `None` for every other input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exr_stored: Option<ExrStoredStats>,
+}
+
+/// [`Analysis::exr_stored`]: per channel R, G, B, the largest finite stored value (0 when there is none) and the count
+/// of NaN and infinite stored values.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ExrStoredStats {
+    pub max: [f32; 3],
+    pub nonfinite: [u64; 3],
+}
+
+impl From<crate::load::ExrStored> for ExrStoredStats {
+    fn from(s: crate::load::ExrStored) -> Self {
+        ExrStoredStats {
+            max: s.max(),
+            nonfinite: s.nonfinite,
+        }
+    }
 }
 
 /// `normal_len_err` below this reads as unit length, above it as "far from unit length" (CHAN-NORMAL-LENGTH).
@@ -283,6 +304,7 @@ pub fn analyse_with(img: &Rgba32F, info: &SourceInfo, hints: AnalyseHints) -> An
                 crate::grass::unit_err([c[0], c[1], c[2]])
             }),
         checks,
+        exr_stored: None,
     }
 }
 

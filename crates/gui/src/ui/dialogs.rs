@@ -29,6 +29,8 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
         Dialog::ConfirmResetAll(keys) => confirm_reset_all(ctx, model, &keys),
         Dialog::Rename(d) => super::rename_dialog::draw(ctx, model, d),
         Dialog::MakeMarker => super::marker_dialog::draw(ctx, model),
+        Dialog::Pack => super::pack_dialog::draw(ctx, model),
+        Dialog::PackRunning => super::pack_dialog::close_question(ctx, model),
     }
 }
 
@@ -43,6 +45,9 @@ pub struct Keys {
     /// Enter, while no widget has the keyboard focus (a focused button takes Enter itself) and not on the frame the
     /// dialog opened: the dialog's safe default.
     pub enter: bool,
+    /// The footer click this frame came only from Enter or Space on the focused button: neither a pointer click nor
+    /// an AccessKit Click reached it. Set by [`dialog_hover`]; a Plain button that writes ignores such a click (FC5).
+    pub key_click: bool,
 }
 
 /// A modal dialog. `outside`: whether a click outside cancels it; false where a stray click could lose typed input
@@ -69,6 +74,7 @@ pub fn modal_keys(
             && was_open
             && ctx.memory(|m| m.focused().is_none())
             && ctx.input(|i| i.key_pressed(egui::Key::Enter)),
+        key_click: false,
     }
 }
 
@@ -139,12 +145,45 @@ pub fn dialog_hover(
     hovers: &[Option<&str>],
     body: impl FnOnce(&mut egui::Ui),
 ) -> (Keys, Option<usize>) {
+    let footer = Footer {
+        buttons,
+        hovers,
+        describe: false,
+    };
+    footer_dialog(ctx, id, outside, width, title, footer, body)
+}
+
+/// A footer for [`footer_dialog`]: the buttons and their disabled hovers as [`dialog_hover`] takes them.
+pub struct Footer<'a> {
+    pub buttons: &'a [(&'a str, Role, bool)],
+    pub hovers: &'a [Option<&'a str>],
+    /// A disabled button's hover is also its AccessKit description (Pack's dialog, Note IK9). Opt-in: the other
+    /// dialogs keep hover-only reasons.
+    pub describe: bool,
+}
+
+/// [`dialog_hover`] with its footer in one value, for a dialog that opts in to [`Footer::describe`].
+pub fn footer_dialog(
+    ctx: &egui::Context,
+    id: &str,
+    outside: bool,
+    width: f32,
+    title: &str,
+    footer: Footer<'_>,
+    body: impl FnOnce(&mut egui::Ui),
+) -> (Keys, Option<usize>) {
+    let Footer {
+        buttons,
+        hovers,
+        describe,
+    } = footer;
     debug_assert!(
         buttons.iter().filter(|b| b.1 == Role::Default).count() <= 1,
         "a dialog has at most one Enter default"
     );
     let mut clicked = None;
-    let keys = modal_keys(ctx, id, outside, true, |ui| {
+    let mut key_click = false;
+    let mut keys = modal_keys(ctx, id, outside, true, |ui| {
         ui.set_max_width(width);
         ui.heading(title);
         ui.separator();
@@ -168,7 +207,12 @@ pub fn dialog_hover(
                     };
                     let mut r = ui.add_enabled(enabled, b);
                     if let Some(Some(h)) = hovers.get(i) {
-                        r = r.on_disabled_hover_text(*h);
+                        r = if describe && !enabled {
+                            // As the drawer's: the reason on hover and as the AccessKit description.
+                            super::disabled_reason(r, h)
+                        } else {
+                            r.on_disabled_hover_text(*h)
+                        };
                     }
                     // Note FC5: egui turns Enter or Space on a focused button into a click; a Destructive one needs
                     // a pointer or AccessKit click (as CZ4's NIF guard did).
@@ -179,11 +223,19 @@ pub fn dialog_hover(
                         });
                     if r.clicked() && !by_key {
                         clicked = Some(i);
+                        // egui marks Enter or Space on focus and an AccessKit Click alike (a "fake" primary click),
+                        // so the source is read from the click itself: a primary pointer click, or a Click request
+                        // for this button.
+                        key_click = !r.clicked_by(egui::PointerButton::Primary)
+                            && !ui.input(|i| {
+                                i.has_accesskit_action_request(r.id, egui::accesskit::Action::Click)
+                            });
                     }
                 }
             },
         );
     });
+    keys.key_click = key_click;
     (keys, clicked)
 }
 
