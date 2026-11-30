@@ -3973,9 +3973,33 @@ impl AppModel {
         };
         let was_dirty = d.defer_record_save();
         let before = (!changed).then(|| d.text());
-        let side = d.record_table(table, shas, touched);
+        let changes = d.table_changes(table, shas, touched);
+        let side = d.record_changes(&changes);
         let changed = changed || before.is_some_and(|t| t != d.text());
+        self.settle_carried(&side, &changes);
         self.after_record(side, changed, was_dirty);
+    }
+
+    /// FS-C59: a record written to the sidecar resolves the carried `Sidecar` rows of this export path by path: each
+    /// path it recorded or removed leaves every row, and a row left with nothing to record goes. An Overwrite of what
+    /// stays then never merges an older hash over this one.
+    fn settle_carried(
+        &mut self,
+        side: &std::io::Result<crate::sets_doc::SideWrite>,
+        changes: &crate::sets_doc::SideChanges,
+    ) {
+        if !matches!(side, Ok(crate::sets_doc::SideWrite::Written)) {
+            return;
+        }
+        self.export
+            .pending_rows
+            .retain_mut(|row| match &mut row.kind {
+                export::RowKind::Sidecar { pending } => {
+                    pending.forget(changes);
+                    !pending.is_empty()
+                }
+                _ => true,
+            });
     }
 
     /// After a hash record: its note, then the save of `sdc-project.toml` (`save_hash_record`). FS-C54: a run that
@@ -4088,7 +4112,9 @@ impl AppModel {
         history::put_record(&mut shas, path, sha.to_string());
         // FS-C54: the file written (or adopted) names its record even when the hash is the same.
         let touched = history::recorded_keys(&shas, [path]);
-        let side = d.record_pgp_json(&shas, &touched, sha);
+        let changes = d.pgp_changes(&shas, &touched, sha);
+        let side = d.record_changes(&changes);
+        self.settle_carried(&side, &changes);
         // Note FC11 (supersedes P21's next-export ask): a read-only document still gets the sidecar's record.
         if self.note_side(side) {
             return;
@@ -7150,6 +7176,94 @@ mod tests {
         let now: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&side).unwrap()).unwrap();
         assert_eq!(now["cs_pbr_sha256"]["a.json"], "1");
+    }
+
+    /// A model on a writable project in a temp folder whose `_sdc/generated.json` holds `{}`, with a `Sidecar` row
+    /// carried from an earlier export (FS-C57) that lists those bytes and holds the CS PBR records `pending`.
+    fn with_carried_row(d: &std::path::Path, pending: &[(&str, &str)]) -> AppModel {
+        use crate::sets_doc::{SetsDoc, SideChanges};
+        std::fs::write(d.join(crate::sets_doc::FILE_NAME), "[project]\n").unwrap();
+        let mut m = bare_model();
+        m.sets_doc = Some(SetsDoc::open(d));
+        let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+        std::fs::create_dir_all(side.parent().unwrap()).unwrap();
+        std::fs::write(&side, b"{}").unwrap();
+        let table = pending
+            .iter()
+            .map(|(p, h)| (p.to_string(), Some(h.to_string())))
+            .collect();
+        m.export.pending_rows.push(export::NotWrittenRow {
+            kind: export::RowKind::Sidecar {
+                pending: SideChanges {
+                    tables: [("cs_pbr_sha256".to_string(), table)].into(),
+                    last_json_sha256: None,
+                },
+            },
+            entry: engine::publish::NotWritten {
+                path: side,
+                reason: engine::publish::NotWrittenReason::ChangedDuringExport,
+                disk_sha256: Some(engine::publish::sha256_hex(b"{}")),
+                staged_left: None,
+            },
+            selected: false,
+        });
+        m
+    }
+
+    /// FS-C59 (fix round 2): a newer successful record of a path a carried `Sidecar` row still holds takes that path
+    /// out of the row, so the row's Overwrite (refused once, as the file changed since it was listed, then approved
+    /// on the bytes it shows now) records only the other path, and the newer hash survives. Catches a row that keeps
+    /// its old hash and merges it over the newer one.
+    #[test]
+    fn a_newer_record_survives_an_overwrite_of_a_carried_row() {
+        use crate::sets_doc::HashTable;
+        let d = tempfile::tempdir().unwrap();
+        let mut m = with_carried_row(d.path(), &[("a.json", "OLD"), ("b.json", "B")]);
+        let newer: BTreeMap<String, String> = [("a.json".to_string(), "NEW".to_string())].into();
+        m.record_run(HashTable::CsPbr, &newer, &Default::default(), true);
+        m.finish_export_result();
+        let [row] = &m.export.not_written[..] else {
+            panic!("one row: {:?}", m.export.not_written);
+        };
+        let export::RowKind::Sidecar { pending } = &row.kind else {
+            panic!("a sidecar row: {:?}", row.kind);
+        };
+        let left: Vec<&String> = pending.tables["cs_pbr_sha256"].keys().collect();
+        assert_eq!(left, ["b.json"], "the newer record took a.json out");
+        for _ in 0..2 {
+            for r in &mut m.export.not_written {
+                r.selected = true;
+            }
+            m.overwrite_not_written().unwrap();
+        }
+        let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+        let now: serde_json::Value = serde_json::from_slice(&std::fs::read(side).unwrap()).unwrap();
+        assert_eq!(
+            now["cs_pbr_sha256"],
+            serde_json::json!({"a.json": "NEW", "b.json": "B"})
+        );
+        assert!(
+            m.export.not_written.is_empty(),
+            "{:?}",
+            m.export.not_written
+        );
+    }
+
+    /// FS-C59: a carried row whose every path a newer record wrote is dropped. Catches a row kept with nothing left
+    /// to record.
+    #[test]
+    fn a_carried_row_with_no_paths_left_is_dropped() {
+        use crate::sets_doc::HashTable;
+        let d = tempfile::tempdir().unwrap();
+        let mut m = with_carried_row(d.path(), &[("a.json", "OLD")]);
+        let newer: BTreeMap<String, String> = [("a.json".to_string(), "NEW".to_string())].into();
+        m.record_run(HashTable::CsPbr, &newer, &Default::default(), true);
+        m.finish_export_result();
+        assert!(
+            m.export.not_written.is_empty(),
+            "{:?}",
+            m.export.not_written
+        );
     }
 
     /// FS-C54: a run that changed no record still re-asserts the ones it wrote; one the document lacked (another

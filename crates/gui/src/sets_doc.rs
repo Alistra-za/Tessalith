@@ -157,6 +157,20 @@ impl SideChanges {
         }
     }
 
+    /// FS-C59: `self` without every path `done` recorded or removed (and without the scalar when `done` set it), so a
+    /// later write is never undone by these older changes. A table left with no path goes.
+    pub fn forget(&mut self, done: &SideChanges) {
+        for (kind, delta) in &done.tables {
+            if let Some(t) = self.tables.get_mut(kind) {
+                t.retain(|p, _| !delta.contains_key(p));
+            }
+        }
+        self.tables.retain(|_, t| !t.is_empty());
+        if done.last_json_sha256.is_some() {
+            self.last_json_sha256 = None;
+        }
+    }
+
     /// The changes applied to the sidecar's map. A table is created only for a path to record; one already there stays,
     /// even when its last path goes.
     fn apply(&self, side: &mut serde_json::Map<String, Json>) {
@@ -1176,17 +1190,17 @@ impl SetsDoc {
         })
     }
 
-    /// The PGPatcher JSON's per-name records and the legacy scalar, merged in one write. `touched`: as in
-    /// `record_table`.
-    pub fn record_pgp_json(
-        &mut self,
+    /// The PGPatcher JSON's per-name records and the legacy scalar, as one change for `record_changes`. `touched`: as
+    /// in `record_table`.
+    pub fn pgp_changes(
+        &self,
         shas: &BTreeMap<String, String>,
         touched: &BTreeSet<String>,
         last_sha: &str,
-    ) -> std::io::Result<SideWrite> {
+    ) -> SideChanges {
         let mut changes = SideChanges::of_table(PGP_SHA, &self.shas(PGP_SHA), shas, touched);
         changes.last_json_sha256 = Some(Some(last_sha.to_string()));
-        self.record_changes(&changes)
+        changes
     }
 
     /// A hash table: the sidecar's copy when it has one (Note FC11), else the document's.
@@ -1227,9 +1241,19 @@ impl SetsDoc {
         shas: &BTreeMap<String, String>,
         touched: &BTreeSet<String>,
     ) -> std::io::Result<SideWrite> {
-        let key = table.key();
-        let changes = SideChanges::of_table(key, &self.shas(key), shas, touched);
+        let changes = self.table_changes(table, shas, touched);
         self.record_changes(&changes)
+    }
+
+    /// The change `record_table` records, for a caller that needs it afterwards (FS-C59).
+    pub fn table_changes(
+        &self,
+        table: HashTable,
+        shas: &BTreeMap<String, String>,
+        touched: &BTreeSet<String>,
+    ) -> SideChanges {
+        let key = table.key();
+        SideChanges::of_table(key, &self.shas(key), shas, touched)
     }
 
     /// `record_table` for a run that wrote nothing.
