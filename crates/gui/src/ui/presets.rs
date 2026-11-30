@@ -744,9 +744,10 @@ fn threshold_row(
 
 /// Note LY4: the texture panel's BC1/BC3 weighting dropdown (`settings_panel::weighting_combo`, the same options,
 /// hovers and locks) over the scope's own `encoder.perceptual` and `encoder.bc1_weights`. A pick writes CP10's pair
-/// (`fields::weighting_writes`) over what the scope resolves to without those two keys (the sub-type: the draft's
-/// `[defaults]` included, `Row::weighting_inherited`; a branch: `Branch::inherited`), so an inherited perceptual or
-/// channel pick is overridden explicitly and Linear over nothing clears both; ↺ drops both.
+/// (`fields::weighting_writes`) over what the scope resolves to without its own two keys (the sub-type: the draft's
+/// `[defaults]` included, `Row::weighting_inherited`; a branch: every other rule, a base's of the same shape included,
+/// `Branch::weighting_inherited`), so an inherited perceptual or channel pick is overridden explicitly and Linear over
+/// nothing clears both; ↺ drops both.
 fn weighting_row(
     ui: &mut egui::Ui,
     pm: &PresetsModel,
@@ -774,9 +775,13 @@ fn weighting_row(
         let own_p = scoped(pm, st, scope, "encoder.perceptual");
         let own_w = scoped(pm, st, scope, BC1_WEIGHTING);
         let inherited = match scope {
-            None if own_p.is_none() && own_w.is_none() => Some(p),
+            _ if own_p.is_none() && own_w.is_none() => Some(p),
             None => row.weighting_inherited.as_ref(),
-            Some(_) => h,
+            Some(s) => row
+                .branches
+                .iter()
+                .find(|b| b.suffix == s)
+                .and_then(|b| b.weighting_inherited.as_ref()),
         };
         let (inherited, own_p, own_w) = match inherited {
             Some(b) => (b, None, None),

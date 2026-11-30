@@ -796,6 +796,89 @@ fn a_preset_linear_pick_over_an_own_perceptual_holds_after_reload() {
     );
 }
 
+/// Final review 2: a parent preset's `_d` branch rule makes the diffuse BC1 with Channel weighted, and its child picks
+/// Linear on its own `_d` branch. The pick is written over what the branch resolves to with only the child rule's two
+/// weighting keys left out (the parent's rule of the same shape kept), so the child saves an explicit Linear, which
+/// still holds after a reload and in the registry.
+#[test]
+fn a_child_branch_linear_pick_holds_over_the_parents_same_suffix_rule() {
+    let (f, t) = engine::policy::allowed_encodings(Subtype::Diffuse, Target::Cs)
+        .into_iter()
+        .find(|(f, _)| *f == Format::Bc1)
+        .expect("a BC1 diffuse under cs");
+    let id = |v: Value| v.as_str().unwrap().to_string();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("parent.toml"),
+        format!(
+            "schema_version = 1\nid = \"parent\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\n\
+             [[rules]]\nmatch = {{ subtypes = [\"diffuse\"], suffix = \"d\" }}\n\
+             overrides = {{ format = \"{}\", color = {{ tag = \"{}\" }}, encoder = {{ bc1_weights = \"channel\" }} }}\n",
+            id(json!(f)),
+            id(json!(t))
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("child.toml"),
+        "schema_version = 1\nid = \"child\"\nversion = \"1.0.0\"\nbase = \"parent\"\n",
+    )
+    .unwrap();
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    m.user_presets = Some(dir.path().to_path_buf());
+    m.open_presets();
+    m.presets_model().select("child");
+    let mut h = presets_harness(m);
+    h.query_all_by_role(Role::DisclosureTriangle)
+        .find(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.starts_with("_d — "))
+        })
+        .expect("the _d branch")
+        .click();
+    h.run();
+    assert_eq!(
+        shown(&h).as_deref(),
+        Some("Channel weighted"),
+        "premise: the parent's rule"
+    );
+    open_combo(&mut h);
+    h.get_by_label("Linear").click();
+    h.run();
+    let branch = |h: &mut Harness<'static, AppModel>| {
+        let pm = h.state_mut().presets_model();
+        let p = pm
+            .row(Subtype::Diffuse)
+            .and_then(|r| r.branches.iter().find(|b| b.suffix == "d"))
+            .and_then(|b| b.profile.as_ref().ok())
+            .map(|p| (p.format, p.encoder.perceptual, p.encoder.bc1_weights));
+        (
+            pm.branch_field(Subtype::Diffuse, "d", "encoder.perceptual"),
+            pm.branch_field(Subtype::Diffuse, "d", BC1_WEIGHTING),
+            p,
+        )
+    };
+    let want = (
+        Some(json!(false)),
+        Some(json!("linear")),
+        Some((Format::Bc1, false, Some(Bc1Weights::Linear))),
+    );
+    assert_eq!(branch(&mut h), want, "the pick");
+    assert_eq!(shown(&h).as_deref(), Some("Linear"));
+    h.state_mut().presets_model().save().unwrap();
+    h.state_mut().presets_model().select("child");
+    h.run();
+    assert_eq!(branch(&mut h), want, "reloaded");
+    let mut r = engine::presets::PresetRegistry::builtin().unwrap();
+    r.add_dir(dir.path());
+    assert!(
+        r.check_preset("child").is_ok(),
+        "the saved child loads: {:?}",
+        r.check_preset("child")
+    );
+}
+
 /// Review A2: a copied format can turn on a destination's own 1-bit alpha (BC3 ignored it), so a Channel weighted
 /// write the first plan let through is checked again against the format the copy leaves, and skipped with the lock.
 #[test]

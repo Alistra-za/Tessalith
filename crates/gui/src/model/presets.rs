@@ -170,6 +170,10 @@ pub struct Branch {
     pub profile: Result<Profile, String>,
     /// The same without this branch's own rule: what its fields' hints show.
     pub inherited: Result<Profile, String>,
+    /// Note LY4: `profile` with only the draft's own branch rule stripped of `encoder.perceptual` and
+    /// `encoder.bc1_weights` (every other rule kept, a base's rule of the same shape included), which the BC1/BC3
+    /// weighting row writes over; `None` when that rule sets neither, or when the profile does not resolve.
+    pub weighting_inherited: Option<Profile>,
     /// A rule on alpha content may also apply; it is left out of `profile`.
     pub by_alpha: bool,
     /// The fields the branch sets (a format and its tag count once).
@@ -865,17 +869,24 @@ impl PresetsModel {
             _ => vec![],
         };
         let aliases = self.aliases();
-        // The branch rules' overrides, read once (L59): `scope` would clone the rules and re-key each per branch.
-        let branch_overrides: Vec<(Subtype, String, &toml::Table)> = self
+        // Where the draft's rules start in `rules`: its `[[rules]]` parse one to one into `PresetFile::rules`.
+        let draft_start = match &parsed {
+            Ok(p) => rules.len().saturating_sub(p.rules.len()),
+            Err(_) => 0,
+        };
+        // The branch rules' overrides and their index in `rules`, read once (L59): `scope` would clone the rules and
+        // re-key each per branch.
+        let branch_overrides: Vec<(Subtype, String, usize, &toml::Table)> = self
             .draft
             .as_ref()
             .and_then(|d| d.table.get("rules"))
             .and_then(toml::Value::as_array)
             .into_iter()
             .flatten()
-            .filter_map(|r| {
+            .enumerate()
+            .filter_map(|(i, r)| {
                 let (st, suffix, _) = self.branch_key(r)?;
-                Some((st, suffix, r.get("overrides")?.as_table()?))
+                Some((st, suffix, draft_start + i, r.get("overrides")?.as_table()?))
             })
             .collect();
         let rows = Subtype::ALL
@@ -955,18 +966,29 @@ impl PresetsModel {
                     .map(|(suffix, canon, alias)| {
                         let own = branch_overrides
                             .iter()
-                            .find(|(s, x, _)| *s == st && *x == suffix)
-                            .map(|(_, _, t)| *t);
+                            .find(|(s, x, _, _)| *s == st && *x == suffix);
                         let facts = BranchFacts {
                             st,
                             canon: &canon,
                             alias: alias.then_some(suffix.as_str()),
                         };
-                        let layered = |with_own: bool| {
+                        // `with_own`: the own-shaped rules apply (AP11's hint leaves them all out); `strip`: the rule
+                        // at that index in `rules` applies without its two weighting keys (Note LY4).
+                        let layered = |with_own: bool, strip: Option<usize>| {
                             doc.clone().map(|mut d| {
                                 let mut by_alpha = false;
-                                for r in &rules {
+                                for (i, r) in rules.iter().enumerate() {
                                     match facts.applies(r) {
+                                        Some(true) if Some(i) == strip => {
+                                            let mut o = r.overrides.clone();
+                                            if let Some(e) =
+                                                o.get_mut("encoder").and_then(Value::as_object_mut)
+                                            {
+                                                e.remove("perceptual");
+                                                e.remove("bc1_weights");
+                                            }
+                                            merge_json(&mut d, &o)
+                                        }
                                         Some(true) if with_own || !facts.is_own(r) => {
                                             merge_json(&mut d, &r.overrides)
                                         }
@@ -977,12 +999,28 @@ impl PresetsModel {
                                 (d, by_alpha)
                             })
                         };
-                        let with_own = layered(true);
+                        let with_own = layered(true, None);
                         let by_alpha = with_own.as_ref().is_ok_and(|(_, a)| *a);
+                        // Only a branch rule that sets one of the two keys needs its own profile without them.
+                        let weighting_inherited = own
+                            .filter(|(_, _, _, t)| {
+                                t.get("encoder")
+                                    .and_then(toml::Value::as_table)
+                                    .is_some_and(|e| {
+                                        e.contains_key("perceptual")
+                                            || e.contains_key("bc1_weights")
+                                    })
+                            })
+                            .and_then(|(_, _, i, _)| {
+                                layered(true, Some(*i))
+                                    .and_then(|(d, _)| finish_branch(d))
+                                    .ok()
+                            });
                         Branch {
-                            overrides: own.map_or(0, count_fields),
+                            overrides: own.map_or(0, |(_, _, _, t)| count_fields(t)),
                             profile: with_own.and_then(|(d, _)| finish_branch(d)),
-                            inherited: layered(false).and_then(|(d, _)| finish_branch(d)),
+                            inherited: layered(false, None).and_then(|(d, _)| finish_branch(d)),
+                            weighting_inherited,
                             by_alpha,
                             suffix,
                             alias,
