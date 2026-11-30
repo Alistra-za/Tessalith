@@ -112,19 +112,27 @@ pub struct SideChanges {
 }
 
 impl SideChanges {
-    /// The changes that make the table `kind` hold `new` where it held `now`: every path of `new` is set (the file is
-    /// compared with what it holds, not with `now`), and a path only `now` held is forgotten.
+    /// FS-C53: the changes one run made to the table `kind`, which held `now` and holds `new` after it: a path whose
+    /// hash is new, and a path `now` held that `new` lacks. A path the run left as it was is not named, so a stale
+    /// in-memory hash never restores an old record, or a path another instance removed. `new` is keyed as
+    /// `history::normalized_records` keys it: a legacy key whose re-keyed form keeps its hash is no change, and it goes
+    /// only when that form goes or is set.
     fn of_table(
         kind: &str,
         now: &BTreeMap<String, String>,
         new: &BTreeMap<String, String>,
     ) -> Self {
+        let base = crate::model::history::normalized_records(now);
         let mut delta: BTreeMap<String, Option<String>> = new
             .iter()
+            .filter(|(p, sha)| base.get(*p) != Some(sha))
             .map(|(p, sha)| (p.clone(), Some(sha.clone())))
             .collect();
         for p in now.keys().filter(|p| !new.contains_key(*p)) {
-            delta.insert(p.clone(), None);
+            let keyed = crate::model::history::normalized_key(p);
+            if !new.contains_key(&keyed) || delta.contains_key(&keyed) {
+                delta.insert(p.clone(), None);
+            }
         }
         SideChanges {
             tables: BTreeMap::from([(kind.to_string(), delta)]),
@@ -1154,8 +1162,8 @@ impl SetsDoc {
         self.set_project(key, shas_value(shas));
     }
 
-    /// A hash table made now: it becomes `shas` in the document's copy (if writable) and, path by path, in the sidecar
-    /// (Note FC11). Err: the sidecar was not written (Note FC14).
+    /// A hash table made now, recorded as the paths it changes (FS-C53) in the document's copy (if writable) and in the
+    /// sidecar (Note FC11). Err: the sidecar was not written (Note FC14).
     fn record_shas(
         &mut self,
         key: &str,
@@ -2943,6 +2951,64 @@ mod tests {
             b.cs_pbr_shas(),
             shas(&[("a.json", "1"), ("b.json", "2")]),
             "the second instance reads what it merged"
+        );
+    }
+
+    /// Two instances opened on a sidecar holding `a.json -> H1`.
+    fn two_on_h1(dir: &Path) -> (SetsDoc, SetsDoc) {
+        let p = dir.join("_sdc").join("generated.json");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, br#"{"cs_pbr_sha256":{"a.json":"H1"}}"#).unwrap();
+        (SetsDoc::open(dir), SetsDoc::open(dir))
+    }
+
+    /// FS-C53 (fs-t13 C1): B's whole map still holds `a.json -> H1` when it records only `b.json`; A's `H2` stays.
+    /// Catches a record that sets every path of the caller's map, which restores B's stale hash.
+    #[test]
+    fn a_record_never_restores_a_stale_hash_of_another_path() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut a, mut b) = two_on_h1(d.path());
+        a.set_cs_pbr_shas(&shas(&[("a.json", "H2")])).unwrap();
+        b.set_cs_pbr_shas(&shas(&[("a.json", "H1"), ("b.json", "Hb")]))
+            .unwrap();
+        assert_eq!(
+            side_file(&a),
+            json!({"cs_pbr_sha256": {"a.json": "H2", "b.json": "Hb"}})
+        );
+    }
+
+    /// FS-C53: A removes `a.json`; B's later record of `b.json`, from a map still holding `a.json`, does not bring it
+    /// back. Catches a record that sets every path of the caller's map.
+    #[test]
+    fn a_record_never_resurrects_a_path_another_instance_removed() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut a, mut b) = two_on_h1(d.path());
+        a.set_cs_pbr_shas(&BTreeMap::new()).unwrap();
+        b.set_cs_pbr_shas(&shas(&[("a.json", "H1"), ("b.json", "Hb")]))
+            .unwrap();
+        assert_eq!(side_file(&a), json!({"cs_pbr_sha256": {"b.json": "Hb"}}));
+    }
+
+    /// FS-C53: a legacy key (an absolute path with `\`, audit 08c-1) that the caller's map holds re-keyed with `/` and
+    /// the same hash is no change; with a new hash the `/` key is set and the legacy key goes. Catches a diff against
+    /// the raw map, which writes the legacy (possibly stale) hash under the `/` key.
+    #[test]
+    fn a_legacy_key_is_re_keyed_only_with_a_new_hash() {
+        let legacy = if cfg!(windows) {
+            r"C:\x\a.json"
+        } else {
+            r"/x\a.json"
+        };
+        let slash = legacy.replace('\\', "/");
+        let now = shas(&[(legacy, "H1")]);
+        assert!(SideChanges::of_table(CS_SHA, &now, &shas(&[(&slash, "H1")])).is_empty());
+        let ch = SideChanges::of_table(CS_SHA, &now, &shas(&[(&slash, "H2")]));
+        assert_eq!(
+            ch.tables[CS_SHA],
+            BTreeMap::from([
+                (legacy.to_string(), None),
+                (slash.clone(), Some("H2".to_string()))
+            ])
         );
     }
 

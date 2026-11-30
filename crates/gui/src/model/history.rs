@@ -259,15 +259,17 @@ pub fn normalized_records(
     shas: &std::collections::BTreeMap<String, String>,
 ) -> std::collections::BTreeMap<String, String> {
     shas.iter()
-        .map(|(k, v)| {
-            let k = if std::path::Path::new(k).is_absolute() {
-                k.replace('\\', "/")
-            } else {
-                k.clone()
-            };
-            (k, v.clone())
-        })
+        .map(|(k, v)| (normalized_key(k), v.clone()))
         .collect()
+}
+
+/// One key as `normalized_records` keys it.
+pub fn normalized_key(k: &str) -> String {
+    if std::path::Path::new(k).is_absolute() {
+        k.replace('\\', "/")
+    } else {
+        k.to_string()
+    }
 }
 
 /// The file on disk whose name equals `path`'s apart from case, when the case differs (Note O6: a case-only
