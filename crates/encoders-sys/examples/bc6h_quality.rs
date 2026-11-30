@@ -16,8 +16,9 @@
 //! The metrics are ported from branch `bench` 87c5539f (`crates/bench/src/metrics.rs`, `s7b.rs` `peak`,
 //! `bc6peak.rs` `mean_ci`, `corpus.rs` `load_f16`).
 //!
-//! `compare` joins the rows of two CSVs on (set, image) and prints, per level pair (each level with itself, or
-//! `--pair a:b` for level a of the first file against level b of the second), the paired mean deltas of the 18
+//! `compare` joins the rows of two CSVs on (set, image) and prints, per level pair (each level with itself, where a
+//! level only one file holds is named as having no baseline, or `--pair a:b` for level a of the first file against
+//! level b of the second), the paired mean deltas of the 18
 //! `hdr_real` images with their 95 % Student-t half-widths, the count of byte-identical encodes, the total seconds
 //! and the `hdr_grad` rows. RMSLE deltas are sign-flipped and shown x1000, so a positive delta is better everywhere.
 //!
@@ -556,20 +557,30 @@ fn compare(args: &[String]) -> Res<()> {
         return Err("compare needs <before.csv> <after.csv>".into());
     };
     let (before, after) = (read_csv(fa)?, read_csv(fb)?);
-    let pairs: Vec<(String, String)> = match pair {
+    match pair {
         Some(p) => {
             let (a, b) = p.split_once(':').ok_or("--pair needs a:b")?;
-            vec![(a.into(), b.into())]
+            print!("{}", compare_pair(&before, &after, a, b)?);
         }
-        None => LEVELS
-            .iter()
-            .map(|l| (level_name(*l).into(), level_name(*l).into()))
-            .collect(),
-    };
-    for (a, b) in pairs {
-        print!("{}", compare_pair(&before, &after, &a, &b)?);
+        None => print!("{}", compare_levels(&before, &after)?),
     }
     Ok(())
+}
+
+/// `compare` without `--pair`: each level with itself. A level only one file holds (a run from before a level was
+/// added, such as `veryslow_value` against a pre-0008 CSV) is named as having no baseline; within a level both files
+/// hold, an image in only one file is still an error.
+fn compare_levels(before: &[Row], after: &[Row]) -> Res<String> {
+    let has = |rows: &[Row], l: &str| rows.iter().any(|r| r.level == l);
+    let mut s = String::new();
+    for l in LEVELS.map(level_name) {
+        match (has(before, l), has(after, l)) {
+            (true, false) => writeln!(s, "== {l}: in the before file only, no comparison")?,
+            (false, true) => writeln!(s, "== {l}: in the after file only, no baseline")?,
+            _ => s += &compare_pair(before, after, l, l)?,
+        }
+    }
+    Ok(s)
 }
 
 // ---- diag ----
@@ -1563,6 +1574,51 @@ mod tests {
         }
         let (n, mean, median) = hist_stats(&h, 0, 0xFFFF);
         assert_eq!((n, mean, median), (4, 0.5, 0.0));
+    }
+
+    /// One `hdr_real` and one `hdr_grad` row per level in `levels`, plus `extra` rows.
+    fn levels_csv(levels: &[Bc6hLevel], extra: &[(&str, &str, &str)]) -> Vec<Row> {
+        let mut rows: Vec<(&str, &str, &str)> = levels
+            .iter()
+            .flat_map(|l| {
+                [
+                    ("hdr_real", "a", level_name(*l)),
+                    ("hdr_grad", "g", level_name(*l)),
+                ]
+            })
+            .collect();
+        rows.extend_from_slice(extra);
+        csv(&rows)
+    }
+
+    /// A CSV from before patch 0008 (six levels) against one with `veryslow_value`: the default comparison covers the
+    /// six shared levels and names the new one as having no baseline, instead of failing on its unpaired images. An
+    /// image missing within a shared level is still an error.
+    #[test]
+    fn the_default_compare_skips_a_level_with_no_baseline() {
+        let before = levels_csv(&LEVELS[..6], &[]);
+        let after = levels_csv(&LEVELS, &[]);
+        let s = compare_levels(&before, &after).unwrap();
+        for l in &LEVELS[..6] {
+            let n = level_name(*l);
+            assert!(
+                s.contains(&format!("== {n} (before) vs {n} (after)")),
+                "{s}"
+            );
+        }
+        assert!(
+            s.contains("== veryslow_value: in the after file only, no baseline"),
+            "{s}"
+        );
+        assert!(!s.contains("== veryslow_value (before)"), "{s}");
+        let s = compare_levels(&after, &before).unwrap();
+        assert!(
+            s.contains("== veryslow_value: in the before file only, no comparison"),
+            "{s}"
+        );
+        let after = levels_csv(&LEVELS, &[("hdr_real", "b", "veryslow")]);
+        let e = compare_levels(&before, &after).unwrap_err();
+        assert!(e.to_string().contains("only one file: b"), "{e}");
     }
 
     #[test]
