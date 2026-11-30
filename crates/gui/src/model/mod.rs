@@ -3123,7 +3123,7 @@ impl AppModel {
             }
             return;
         }
-        // Ruling 3c-18: the JSON state is read fresh, here and nowhere before.
+        // Ruling 3c-18: the filesystem-derived terms are read fresh, here and nowhere before.
         if self.writes_without_review_fresh()
             && (!waited || self.export_files() == self.settled_export_files)
         {

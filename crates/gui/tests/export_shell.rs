@@ -1376,22 +1376,47 @@ fn with_the_opt_out_a_clean_project_exports_now() {
     assert!(m.review.is_none() && m.export.running.is_some());
 }
 
-// Review Focus 1: each trigger, under the opt-out, opens Review and writes nothing.
+/// A PGPatcher JSON edited outside Tessalith.
+const EDITED_JSON: &str = "{ \"edited\": true }\n";
+
+/// The JSON at `json` still holds `edited` after the export that just ended, and is listed as changed since Tessalith
+/// wrote it.
+fn kept_and_listed(m: &AppModel, json: &std::path::Path, edited: &[u8]) {
+    use engine::publish::NotWrittenReason;
+    assert!(m.export.summary.is_some(), "{}", m.status_line);
+    assert_eq!(std::fs::read(json).unwrap(), edited, "the JSON is kept");
+    let listed: Vec<_> = m
+        .export
+        .not_written
+        .iter()
+        .map(|r| (r.entry.path.as_path(), r.entry.reason.clone()))
+        .collect();
+    assert_eq!(listed, [(json, NotWrittenReason::Changed)]);
+}
+
+// Spec C9, FS-C41: under the opt-out an edited PGPatcher JSON is no reason for Review. A header click queued behind a
+// plan reads the rule again when the plan lands; the JSON is edited meanwhile, and the export still runs, writes the
+// textures, keeps the JSON and lists it. Catches the rule still counting an edited JSON on the queued path.
 #[test]
-fn the_opt_out_never_skips_an_edited_json() {
+fn the_opt_out_exports_past_an_edited_json() {
     let d = tempfile::tempdir().unwrap();
-    let (mut m, _json) = support::pbr_with_edited_json(d.path()); // moved from review.rs
-    m.set_export_without_review(true);
-    m.expire_review_json(); // no stale 1 s cache from before the edit
-    assert!(m.header_export_text().starts_with("Review "));
+    let (mut m, json) = exported_row_free_pbr(d.path());
+    m.hold_plan_results = true;
+    m.replan();
+    assert!(m.full_plan_pending(), "guard");
     m.header_export_clicked();
-    assert!(m.review.is_some() && m.export.running.is_none());
+    assert!(m.export_queued(), "guard: queued behind the plan");
+    let msgs = held_plan(&mut m);
+    std::fs::write(&json, EDITED_JSON).unwrap();
+    land_plan(&mut m, msgs);
+    assert!(m.review.is_none(), "an edited JSON opened Review");
+    assert!(steel_written(d.path()), "the textures are written");
+    kept_and_listed(&m, &json, EDITED_JSON.as_bytes());
 }
 
 #[test]
-fn the_opt_out_never_skips_an_edited_json_on_a_row_free_project() {
-    // `pbr_with_edited_json`'s fixture also keeps warning rows, which alone keep Review. This one has none, so the
-    // edited PGPatcher JSON is the only thing that can open Review.
+fn the_opt_out_exports_past_an_edited_json_on_a_row_free_project() {
+    // The project as the app builds it, with no row, so nothing else could open Review.
     let d = tempfile::tempdir().unwrap();
     let t = d.path().join("textures/pbr/arm");
     support::colour(&t.join("steel.png"), 200);
@@ -1413,34 +1438,23 @@ fn the_opt_out_never_skips_an_edited_json_on_a_row_free_project() {
     assert!(m.wait_idle(Duration::from_secs(120)));
     let json = support::pgp_json_path(&m);
     assert!(json.is_file(), "{:?}", m.export.notes);
-    std::fs::write(&json, "{ \"edited\": true }\n").unwrap();
+    std::fs::write(&json, EDITED_JSON).unwrap();
     m.expire_review_json();
     assert!(
-        m.header_export_text().starts_with("Review "),
+        m.header_export_text().ends_with(" now"),
         "{}",
         m.header_export_text()
     );
-    // With Review open the gate lets the JSON pass (spec C9: it asks nothing, `unanswered_overwrites` is empty), so
-    // only the rule's own JSON clause keeps the label on Review.
-    m.open_review();
-    assert!(
-        m.review_gate().is_ok(),
-        "guard: no question, so the gate is open"
-    );
-    assert!(
-        m.header_export_text().starts_with("Review "),
-        "{}",
-        m.header_export_text()
-    );
-    m.close_review();
     m.header_export_clicked();
-    assert!(m.review.is_some() && m.export.running.is_none());
+    assert!(m.review.is_none() && m.export.running.is_some());
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    kept_and_listed(&m, &json, EDITED_JSON.as_bytes());
 }
 
-/// Fix round 1, finding 3 (ruling 3c-18): write dispatch reads the JSON state fresh. The label may use the 1 s cache,
-/// the click may not: a JSON edited inside the cache's second still opens Review.
+/// FS-C41 (replaces fix round 1, finding 3's fresh JSON read): a JSON edited inside the label cache's second is no
+/// reason for Review either: the click exports, keeps the JSON and lists it.
 #[test]
-fn the_click_reads_an_edited_json_fresh_inside_the_cache_second() {
+fn the_click_exports_past_a_json_edited_inside_the_cache_second() {
     let d = tempfile::tempdir().unwrap();
     let t = d.path().join("textures/pbr/arm");
     support::colour(&t.join("steel.png"), 200);
@@ -1461,16 +1475,18 @@ fn the_click_reads_an_edited_json_fresh_inside_the_cache_second() {
         m.header_export_text()
     );
     // ...then the file is edited and the click comes inside the cache's second (no clock advance, no expiry).
-    std::fs::write(&json, "{ \"edited\": true }\n").unwrap();
+    std::fs::write(&json, EDITED_JSON).unwrap();
     assert!(
         m.header_export_text().ends_with(" now"),
         "guard: the label still reads the cache"
     );
     m.header_export_clicked();
     assert!(
-        m.review.is_some() && m.export.running.is_none(),
-        "the click wrote past an edited JSON"
+        m.review.is_none() && m.export.running.is_some(),
+        "the click opened Review for an edited JSON"
     );
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    kept_and_listed(&m, &json, EDITED_JSON.as_bytes());
 }
 
 #[test]
@@ -1781,12 +1797,14 @@ fn scoped_frames_keep_their_views_across_a_whole_disk_refresh() {
     use sdc_gui::model::{bottom::export_files_builds, review::whole_disk_reads, sets};
     let d = tempfile::tempdir().unwrap();
     let mut m = support::opened_chosen_decided(d.path());
-    // Vanilla's borrower-copy preparation asks which sets are in the whole run at each disk refresh.
-    m.set_target(engine::config::Target::Vanilla);
-    assert!(m.wait_idle(Duration::from_secs(60)));
     scoped_review_with_the_opt_out(&mut m, "g/u");
+    // FS-C41: the header's disk refresh is now only the `sdc.toml` read an Also tick needs.
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    assert!(m.also_on(), "guard: the tick took: {}", m.status_line);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert!(m.export_scope().is_some(), "guard: still scoped");
     let frame = || {
-        assert!(m.header_answer().now);
+        assert!(m.header_answer().accent);
         assert_eq!(m.export_files(), 2);
         sets::views(&m);
     };
@@ -2121,16 +2139,35 @@ fn a_queued_click_opens_review_when_the_landed_plan_needs_eyes_at_an_unchanged_c
     assert!(m.export.running.is_none() && nothing_written(d.path()));
 }
 
-/// Round 2, ruling 3c-23 (B3): the eligibility read comes AFTER the source walk. The JSON is edited while the walk
-/// runs (a hook between the walk and the read): Review opens, nothing is written.
+/// Round 2, ruling 3c-23 (B3): the eligibility read comes AFTER the source walk. While the walk runs (a hook between
+/// the walk and the read), the export folder's junction is retargeted into the target mod, which only the fresh
+/// blocker read sees (FS-C41 took out the JSON edit this test made before): Review opens, nothing is written.
 #[test]
 fn the_eligibility_read_comes_after_the_source_walk() {
     let d = tempfile::tempdir().unwrap();
-    let (mut m, json) = exported_row_free_pbr(d.path());
-    m.set_after_walk(move || std::fs::write(&json, "{ \"edited\": true }\n").unwrap());
+    let mut m = support::opened_chosen_decided(d.path());
+    m.set_export_without_review(true);
+    let (out, target) = (d.path().join("out"), d.path().join("target mod"));
+    let inside = target.join("textures out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::create_dir_all(&inside).unwrap();
+    let link = d.path().join("export link");
+    dir_link(&link, &out);
+    support::choose_export(&mut m, link.clone());
+    m.set_target_mod(Some(target.clone())).unwrap();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(m.header_export_text(), "Export 4 files now", "guard");
+    let into = inside.clone();
+    m.set_after_walk(move || {
+        std::fs::remove_dir(&link).unwrap();
+        dir_link(&link, &into);
+    });
     m.header_export_clicked();
+    assert!(m.wait_idle(Duration::from_secs(60)));
     assert!(
-        m.review.is_some() && m.export.running.is_none() && !steel_written(d.path()),
+        m.review.is_some()
+            && m.export.summary.is_none()
+            && !inside.join("textures/g/a.dds").exists(),
         "the click wrote on an answer read before the walk"
     );
 }
@@ -2478,15 +2515,17 @@ fn a_scoped_overlap_refusal_refreshes_the_whole_project_header() {
     );
 }
 
-/// Round 4, ruling 3c-36 (re-review B5): the header's whole-project disk read (the PGPatcher line and the
-/// `sdc.toml` writability, which prepares the whole project's JSON) comes only after the gate's cheap checks pass. A
-/// scoped Review on a project with no export folder chosen fails at that check and reads nothing; a clean one reads
-/// once.
+/// Round 4, ruling 3c-36 (re-review B5): the header's whole-project disk read (the `sdc.toml` writability an Also
+/// tick needs; FS-C41 took the PGPatcher line out of it) comes only after the gate's cheap checks pass. A scoped
+/// Review on a project with no export folder chosen fails at that check and reads nothing; a clean one reads once.
 #[test]
 fn the_header_reads_the_disk_only_after_the_cheap_gate_checks() {
     use sdc_gui::model::review::whole_disk_reads;
     let d = tempfile::tempdir().unwrap();
     let mut m = support::opened_unchosen(d.path());
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    assert!(m.also_on(), "guard: the tick took: {}", m.status_line);
+    assert!(m.wait_idle(Duration::from_secs(60)));
     let k = sdc_gui::model::sets::set_views(&m)[0].key.clone();
     m.export_sets([k].into(), "Export set".into());
     assert!(
@@ -2509,9 +2548,13 @@ fn the_header_reads_the_disk_only_after_the_cheap_gate_checks() {
     let d2 = tempfile::tempdir().unwrap();
     let mut m2 = support::opened_chosen_decided(d2.path());
     scoped_review_with_the_opt_out(&mut m2, "g/u");
+    m2.set_also_tick(AlsoTarget::Vanilla, true);
+    assert!(m2.also_on(), "guard: the tick took: {}", m2.status_line);
+    assert!(m2.wait_idle(Duration::from_secs(60)));
+    assert!(m2.export_scope().is_some(), "guard: still scoped");
     m2.expire_review_json();
     let before = whole_disk_reads(&m2);
-    assert!(m2.header_answer().now, "guard");
+    assert!(m2.header_answer().accent, "guard: the gate is open");
     assert_eq!(whole_disk_reads(&m2), before + 1);
 }
 
@@ -2823,8 +2866,10 @@ fn a_scoped_review_header_follows_the_also_tick() {
     assert!(m.header_accent());
 }
 
+/// Spec C9, FS-C41: with a scoped Review open, an edited PGPatcher JSON neither closes the whole project's gate nor,
+/// under the opt-out, moves the label off "now"; the header's Export then exports, keeps the JSON and lists it.
 #[test]
-fn a_scoped_review_header_follows_a_restored_json() {
+fn a_scoped_review_header_ignores_an_edited_json() {
     let d = tempfile::tempdir().unwrap();
     let (mut m, json) = exported_row_free_pbr(d.path());
     let original = std::fs::read(&json).unwrap();
@@ -2833,35 +2878,35 @@ fn a_scoped_review_header_follows_a_restored_json() {
     let k = key_of(&m, &id);
     m.export_sets([k].into(), format!("Export set {id}"));
     assert!(m.review.is_some() && m.export_scope().is_some(), "guard");
-    std::fs::write(&json, "{ \"edited\": true }\n").unwrap();
+    std::fs::write(&json, EDITED_JSON).unwrap();
     m.expire_review_json();
-    // Spec C9: an edited PGPatcher JSON asks nothing, so it never closes the whole project's gate.
     assert!(m.header_accent(), "the edited JSON leaves the gate open");
     std::fs::write(&json, &original).unwrap();
     m.expire_review_json();
     assert!(m.header_accent(), "the restored JSON keeps the gate open");
-    // Round 3 (evidence rule): with the opt-out the label follows the JSON; the accent stays on, as for a valid Also
-    // tick.
     m.set_export_without_review(true);
     assert!(m.export_scope().is_some(), "guard: still scoped");
     assert_eq!(m.header_export_text(), "Export 3 files now", "guard");
-    std::fs::write(&json, "{ \"edited\": true }\n").unwrap();
+    std::fs::write(&json, EDITED_JSON).unwrap();
     m.expire_review_json();
-    assert!(
-        m.header_export_text().starts_with("Review ") && m.header_accent(),
-        "the edited JSON: {}",
-        m.header_export_text()
+    assert_eq!(
+        m.header_export_text(),
+        "Export 3 files now",
+        "the edited JSON"
     );
-    std::fs::write(&json, &original).unwrap();
-    m.expire_review_json();
-    assert_eq!(m.header_export_text(), "Export 3 files now");
     assert!(m.header_accent());
+    m.header_export_clicked();
+    assert!(m.export.running.is_some(), "{}", m.status_line);
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(m.review.is_none(), "the header's export opened no Review");
+    kept_and_listed(&m, &json, EDITED_JSON.as_bytes());
 }
 
-// Ruling 3c-19: the whole-project answer under a scope keeps its volatile terms live (the JSON recheck, the NIF
-// rows, the pending plan), so none of them can leave a stale "now" or a stale Review behind.
+// Ruling 3c-19: the whole-project answer under a scope keeps its volatile terms live (the NIF rows, the pending plan),
+// so none of them can leave a stale "now" or a stale Review behind. FS-C41: the JSON is no such term, so a JSON going
+// edited leaves "now" in place.
 #[test]
-fn a_scoped_review_header_follows_the_json_going_edited() {
+fn a_scoped_review_header_stays_on_now_when_the_json_goes_edited() {
     let d = tempfile::tempdir().unwrap();
     let t = d.path().join("textures/pbr/arm");
     support::colour(&t.join("steel.png"), 200);
@@ -2882,10 +2927,10 @@ fn a_scoped_review_header_follows_the_json_going_edited() {
         "guard: {}",
         m.header_export_text()
     );
-    std::fs::write(&json, "{ \"edited\": true }\n").unwrap();
+    std::fs::write(&json, EDITED_JSON).unwrap();
     m.expire_review_json(); // the 1 s recheck passing
     assert!(
-        m.header_export_text().starts_with("Review "),
+        m.header_export_text().ends_with(" now"),
         "{}",
         m.header_export_text()
     );

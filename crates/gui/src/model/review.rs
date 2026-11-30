@@ -33,8 +33,6 @@ pub(super) struct WholeTerms {
 pub(super) struct WholeDisk {
     key: super::ViewKey,
     at: Instant,
-    /// The whole project's PGPatcher JSON line (one file read, a hash when edited).
-    pgp: Option<JsonLine>,
     /// Why `sdc.toml` cannot be saved (`None`: writable), read whatever the scope: a tick runs on a whole-project
     /// export.
     toml_unwritable: Option<String>,
@@ -1171,12 +1169,6 @@ impl AppModel {
         (lines, prep)
     }
 
-    /// The PGPatcher JSON this export would write and its state on disk (uncached: one file read).
-    fn pgp_json_line(&self) -> Option<JsonLine> {
-        let p = pbr_export::prepare(self).filter(|p| !p.entries.is_empty())?;
-        Some(self.pgp_line(&p))
-    }
-
     /// The line of the PGPatcher JSON `p` would write: its state on disk.
     fn pgp_line(&self, p: &pbr_export::PendingJson) -> JsonLine {
         JsonLine {
@@ -1481,8 +1473,8 @@ impl AppModel {
 
     /// E3, the one rule (under the current scope): the project opted out of Review and nothing needs the user's
     /// eyes, so Export writes at once. `unanswered_overwrites` is left out: it needs a written NIF row
-    /// (`nif_rows_written`), refused here. An edited PGPatcher JSON still sends this click to Review (Review Focus 1),
-    /// though Review asks nothing about it (spec C9).
+    /// (`nif_rows_written`), refused here. An edited PGPatcher JSON is no term (spec C9, FS-C41): the export keeps it
+    /// and lists it as not written.
     pub fn writes_without_review(&self) -> bool {
         self.whole_rule(None, || self.review_gate().is_ok())
     }
@@ -1495,7 +1487,6 @@ impl AppModel {
         files: impl FnOnce() -> usize,
         gate_ok: impl FnOnce() -> bool,
         undecided: impl FnOnce() -> usize,
-        json_edited: impl FnOnce() -> bool,
         also: bool,
         problem_rows: impl FnOnce() -> bool,
     ) -> bool {
@@ -1507,18 +1498,16 @@ impl AppModel {
             && gate_ok()
             && undecided() == 0
             && !self.nif_rows_written()
-            && !json_edited()
             && !also
             && !problem_rows()
     }
 
     /// E3 (rulings 3c-18, 3c-27): `writes_without_review` for a write about to start, reading no cache whose value
-    /// depends on the filesystem: the JSON state is read fresh (the 1 s cache is for the per-frame label), and so is
-    /// the export blocker list (its target-mod overlap check resolves both folders on disk; a retargeted junction moves
-    /// no key). Once per dispatch, never per frame.
+    /// depends on the filesystem: the export blocker list is read fresh (its target-mod overlap check resolves both
+    /// folders on disk; a retargeted junction moves no key). Once per dispatch, never per frame.
     pub(super) fn writes_without_review_fresh(&self) -> bool {
-        self.review_json_cache.take();
         // Not read by the decision; dropped so the next frame draws what the click saw.
+        self.review_json_cache.take();
         self.whole_disk.take();
         pbr_export::drop_blocks(self);
         self.writes_without_review()
@@ -1549,8 +1538,8 @@ impl AppModel {
     }
 
     /// E3 (ruling 3c-28): `f` over the whole project's filesystem-derived display terms (`WholeDisk`), re-read when
-    /// `REVIEW_JSON_TTL` has passed or the view key moved: one PGPatcher JSON read and one `sdc.toml` stat per second
-    /// at most while a scope is set. For drawing only; the write decision reads neither through it.
+    /// `REVIEW_JSON_TTL` has passed or the view key moved: one `sdc.toml` stat per second at most while a scope is set.
+    /// For drawing only; the write decision does not read it.
     fn with_whole_disk<T>(&self, view: &super::ViewKey, f: impl FnOnce(&WholeDisk) -> T) -> T {
         let fresh = self
             .whole_disk
@@ -1560,12 +1549,10 @@ impl AppModel {
         if !fresh {
             #[cfg(feature = "test-hooks")]
             self.whole_disk_reads.set(self.whole_disk_reads.get() + 1);
-            let pgp = self.with_whole_view(|| self.pgp_json_line());
             let toml_unwritable = self.toml_unwritable_now();
             *self.whole_disk.borrow_mut() = Some(WholeDisk {
                 key: view.clone(),
                 at: Instant::now(),
-                pgp,
                 toml_unwritable,
             });
         }
@@ -1596,24 +1583,18 @@ impl AppModel {
 
     /// E3 (ruling 3c-14): `writes_without_review` of the whole project, whatever scope an open Review was made for (a
     /// header click clears the scope first). With no scope it is the live rule. With one, the expensive terms are the
-    /// keyed `whole_terms` and the JSON term comes from the drawing cache; everything volatile (opt-out, pending plan
-    /// or read, NIF rows, Also tick) is read live by `writes_rule`. `gate_ok` is the caller's, so a frame reads the
-    /// gate once for the rule and the accent.
+    /// keyed `whole_terms`; everything volatile (opt-out, pending plan or read, NIF rows, Also tick) is read live by
+    /// `writes_rule`. `gate_ok` is the caller's, so a frame reads the gate once for the rule and the accent.
     fn whole_rule(
         &self,
         whole: Option<&(super::ViewKey, WholeTerms)>,
         gate_ok: impl FnOnce() -> bool,
     ) -> bool {
-        let Some((view, t)) = whole else {
+        let Some((_, t)) = whole else {
             return self.writes_rule(
                 || self.export_files(),
                 gate_ok,
                 || self.undecided(),
-                || {
-                    self.review_json()
-                        .iter()
-                        .any(|l| l.kind == JsonKind::PgPatcher && l.state == DiskState::Edited)
-                },
                 self.also_runs(),
                 || self.has_problem_rows(),
             );
@@ -1622,11 +1603,6 @@ impl AppModel {
             || t.files,
             gate_ok,
             || t.undecided,
-            || {
-                self.with_whole_disk(view, |w| {
-                    w.pgp.as_ref().is_some_and(|l| l.state == DiskState::Edited)
-                })
-            },
             self.also_on(),
             || t.problem_rows > 0,
         )
