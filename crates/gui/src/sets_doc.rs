@@ -734,19 +734,23 @@ impl SetsDoc {
         self.f.path.with_file_name("_sdc").join("generated.json")
     }
 
-    /// Note FC11: read the sidecar (missing or unreadable: nothing, as before it existed) and reconcile the document's
-    /// readable copy from it. A value that differs is an unsaved edit; an equal one changes nothing.
+    /// Note FC11: read the sidecar as the writer sees it (`see_sidecar`: the link check first, then one read).
     fn load_sidecar(&mut self) {
+        let seen = see_sidecar(&self.sidecar_path());
+        self.load_seen(seen);
+    }
+
+    /// Note FC11: take the records of the sidecar seen as `seen` (missing, unreadable or not a JSON object: nothing, as
+    /// before it existed) and reconcile the document's readable copy from them. A value that differs is an unsaved
+    /// edit; an equal one changes nothing. FS-C56: a link is never read, so its target's records are never imported;
+    /// the next record lists it (`SideWrite::Refused` with `Link`).
+    fn load_seen(&mut self, seen: Seen) {
         self.sidecar_pending_save = false;
         let was_dirty = self.f.dirty;
-        self.side = std::fs::read(self.sidecar_path())
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Json>(&b).ok())
-            .and_then(|v| match v {
-                Json::Object(o) => Some(o),
-                _ => None,
-            })
-            .unwrap_or_default();
+        self.side = match seen {
+            Seen::Bytes { map: Some(map), .. } => map,
+            _ => serde_json::Map::new(),
+        };
         if let Some(s) = self.side.get(LAST_SHA).and_then(Json::as_str) {
             let v = Value::from(s);
             self.set_project(LAST_SHA, Some(v));
@@ -3272,9 +3276,14 @@ mod tests {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         let target = d.path().join("elsewhere.json");
         std::fs::write(&target, br#"{"theirs":1}"#).unwrap();
-        if std::os::windows::fs::symlink_file(&target, &p).is_err() {
-            eprintln!("skipped: no right to make a symbolic link");
-            return;
+        // FS-C52: only the missing privilege (os error 1314) skips; any other error fails the fixture.
+        match std::os::windows::fs::symlink_file(&target, &p) {
+            Ok(()) => {}
+            Err(e) if e.raw_os_error() == Some(1314) => {
+                eprintln!("skipped: no right to make a symbolic link ({e})");
+                return;
+            }
+            Err(e) => panic!("symbolic link: {e}"),
         }
         let (reason, observation, _) =
             refusal(s.record_changes(&record(CS_SHA, "a.json", "1")).unwrap());
@@ -3282,6 +3291,61 @@ mod tests {
         assert!(matches!(observation, Observation::Unreadable(_)));
         assert_eq!(std::fs::read(&target).unwrap(), br#"{"theirs":1}"#);
         assert!(std::fs::symlink_metadata(&p).unwrap().is_symlink());
+    }
+
+    /// The records an open would take from a sidecar holding them.
+    const LINKED_RECORDS: &[u8] = br#"{"cs_pbr_sha256":{"a.json":"1"},"last_json_sha256":"L"}"#;
+
+    /// FS-C56 (fs-t13 I3), with the observation passed in (this account cannot make a symbolic link): a sidecar seen as
+    /// a link imports no record, though the path reads as JSON holding them. Open and reload both load through
+    /// `load_seen`. Catches a load that reads the path whatever `see_sidecar` saw there.
+    #[test]
+    fn a_sidecar_seen_as_a_link_imports_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = SetsDoc::open(d.path());
+        let p = s.sidecar_path();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, LINKED_RECORDS).unwrap();
+        s.f.reload();
+        s.load_seen(Seen::Link);
+        assert!(s.cs_pbr_shas().is_empty(), "{:?}", s.cs_pbr_shas());
+        assert_eq!(s.last_json_sha256(), None);
+        assert!(
+            s.doc_shas(CS_SHA).is_empty(),
+            "nothing reaches the document"
+        );
+        // Control: the same file seen as a plain file is imported.
+        s.load_seen(see_sidecar(&p));
+        assert_eq!(s.cs_pbr_shas(), shas(&[("a.json", "1")]));
+    }
+
+    /// FS-C56 with a real link, present before `SetsDoc::open` and before a reload: no record of its target is
+    /// imported. Catches a load that follows the link. Skips only without the right to make one (os error 1314).
+    #[test]
+    fn a_linked_sidecar_is_never_read_on_open_or_reload() {
+        let d = tempfile::tempdir().unwrap();
+        let target = d.path().join("elsewhere.json");
+        std::fs::write(&target, LINKED_RECORDS).unwrap();
+        let p = d.path().join("_sdc").join("generated.json");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&target, &p);
+        #[cfg(not(windows))]
+        let made = std::os::unix::fs::symlink(&target, &p);
+        match made {
+            Ok(()) => {}
+            Err(e) if cfg!(windows) && e.raw_os_error() == Some(1314) => {
+                eprintln!("skipped: no right to make a symbolic link ({e})");
+                return;
+            }
+            Err(e) => panic!("symbolic link: {e}"),
+        }
+        let mut s = SetsDoc::open(d.path());
+        assert!(s.cs_pbr_shas().is_empty(), "open: {:?}", s.cs_pbr_shas());
+        assert_eq!(s.last_json_sha256(), None);
+        s.reload();
+        assert!(s.cs_pbr_shas().is_empty(), "reload: {:?}", s.cs_pbr_shas());
+        assert_eq!(s.last_json_sha256(), None);
     }
 
     /// FS-C47/C49 (the part that needs no privilege): a link is refused with `Link` and no hash, so its row cannot be
