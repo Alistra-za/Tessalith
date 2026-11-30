@@ -1755,10 +1755,10 @@ const STONE: &str = "landscape/stone.png";
 const BC1_WEIGHTING_FIELD: &str = sdc_gui::model::fields::BC1_WEIGHTING;
 
 /// `copy_type_fixture` (no preset change) plus stone, its own opaque BC1 diffuse (the source's type) with no
-/// weighting pick. Plans run through; results are not held.
-fn copy_type_fixture_with_stone(dir: &Path) -> AppModel {
+/// weighting pick, and leaf's other type (returned). Plans run through; results are not held.
+fn copy_type_fixture_with_stone(dir: &Path) -> (AppModel, Subtype) {
     use engine::config::{ColorTag, Format, Target};
-    let (mut m, _) = copy_type_fixture(dir, Target::Vanilla, "", |root| {
+    let (mut m, other) = copy_type_fixture(dir, Target::Vanilla, "", |root| {
         image::RgbImage::from_fn(64, 64, |x, y| {
             image::Rgb([(x * 4) as u8, 60, (y * 4) as u8])
         })
@@ -1780,7 +1780,65 @@ fn copy_type_fixture_with_stone(dir: &Path) -> AppModel {
         (Subtype::Diffuse, Format::Bc1, false, None),
         "premise: stone"
     );
-    m
+    (m, other)
+}
+
+/// Note LY4 (round 5): stone's type change to leaf's other type is still planning (its results held, so stone's
+/// landed profile still says diffuse) when rock01's diffuse and Channel weighted are copied onto it. The copy changes
+/// stone's document type back, so the weighting is skipped; once the plans land stone is a diffuse with no own pick.
+#[test]
+fn a_copy_over_a_pending_type_edit_skips_by_the_document() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, other) = copy_type_fixture_with_stone(d.path());
+    m.hold_plan_results = true;
+    m.set_field(STONE, "subtype", json!(other));
+    let (partials, full) = collect(&mut m, 1, 1);
+    assert_eq!(
+        job_of(&m, STONE).profile.subtype,
+        Subtype::Diffuse,
+        "premise: stale"
+    );
+    m.apply_copy_settings(
+        ROCK,
+        &[STONE.to_string()],
+        &["subtype".to_string(), BC1_WEIGHTING_FIELD.to_string()],
+    );
+    assert_eq!(weighting_line(&m), type_copied_line(), "at the click");
+    finish(&mut m, partials.into_iter().chain(full).collect());
+    assert_eq!(job_of(&m, STONE).profile.subtype, Subtype::Diffuse);
+    assert_eq!(own_of(&m, STONE, BC1_WEIGHTING_FIELD), None, "no pick");
+}
+
+/// Note LY4 (round 5, the reverse): leaf (the other type) owns Channel weighted, and stone's change to that type is
+/// still planning when leaf's type and weighting are copied onto it. Stone's document already has the type, so the
+/// weighting is written; once the plans land stone encodes Channel weighted.
+#[test]
+fn a_copy_of_a_pending_type_edit_writes_the_weighting() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, other) = copy_type_fixture_with_stone(d.path());
+    m.set_field(LEAF, BC1_WEIGHTING_FIELD, json!("channel"));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.hold_plan_results = true;
+    m.set_field(STONE, "subtype", json!(other));
+    let (partials, full) = collect(&mut m, 1, 1);
+    assert_eq!(
+        job_of(&m, STONE).profile.subtype,
+        Subtype::Diffuse,
+        "premise: stale"
+    );
+    m.apply_copy_settings(
+        LEAF,
+        &[STONE.to_string()],
+        &["subtype".to_string(), BC1_WEIGHTING_FIELD.to_string()],
+    );
+    assert_eq!(
+        weighting_line(&m),
+        "BC1/BC3 weighting: written to 1 of 1",
+        "at the click"
+    );
+    finish(&mut m, partials.into_iter().chain(full).collect());
+    assert_eq!(job_of(&m, STONE).profile.subtype, other);
+    assert!(encodes_channel(&m, STONE));
 }
 
 /// Whether `k` encodes Channel weighted from its own pick.
@@ -1796,7 +1854,7 @@ fn encodes_channel(m: &AppModel, k: &str) -> bool {
 #[test]
 fn a_copy_skips_the_weighting_only_where_the_type_changes() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = copy_type_fixture_with_stone(d.path());
+    let (mut m, _) = copy_type_fixture_with_stone(d.path());
     m.apply_copy_settings(
         ROCK,
         &[LEAF.to_string(), STONE.to_string()],
@@ -1818,7 +1876,7 @@ fn a_copy_skips_the_weighting_only_where_the_type_changes() {
 #[test]
 fn a_copied_type_the_destination_already_has_writes_the_weighting() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = copy_type_fixture_with_stone(d.path());
+    let (mut m, _) = copy_type_fixture_with_stone(d.path());
     m.apply_copy_settings(
         ROCK,
         &[STONE.to_string()],
@@ -1864,7 +1922,8 @@ fn copying_only_the_weighting_still_writes_it() {
 }
 
 /// Note LY4 (fix round 4, a control for the skip): Copy of Channel weighted alone onto leaf with its own 1-bit alpha
-/// keeps the lock's reason, not the copied type's; the partial and the full plan both show no own pick.
+/// keeps the lock's reason, not the copied type's, in the report at the click, and writes no pick (the all-skipped
+/// Copy makes no edit, so no plan follows).
 #[test]
 fn copying_only_the_weighting_onto_one_bit_alpha_keeps_the_lock() {
     use engine::config::{Format, Target};

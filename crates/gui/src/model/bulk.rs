@@ -1325,19 +1325,22 @@ impl AppModel {
         }
         // Note LY4: a new Texture type brings that type's preset and rule values (1-bit alpha, Perceptual, the
         // format), which nothing knows at the click, so a destination whose type the copy changes gets no BC1/BC3
-        // weighting write; the user copies the weighting again once the new type is applied. A destination that
-        // already has the type changes no inheritance and keeps the checks above.
+        // weighting write; the user copies the weighting again once the new type is applied. Whether the type changes
+        // is read from the document, which an edit still planning has already written (the landed profile may be a
+        // type behind): a destination whose own `subtype` already is the copied one changes nothing and keeps the
+        // checks above; one without an own `subtype` gets one, which counts as a change.
         let typed: Vec<bool> = to
             .iter()
             .enumerate()
             .map(|(n, k)| {
                 writes.iter().any(|(f, v, plan)| {
+                    let parse = |v: Value| serde_json::from_value::<Subtype>(v).ok();
                     f == "subtype"
                         && plan[n].1 == Change::Write
-                        && self.item(k).and_then(|i| i.job.as_ref()).is_none_or(|j| {
-                            serde_json::from_value::<Subtype>(v.clone()).ok()
-                                != Some(j.profile.subtype)
-                        })
+                        && self
+                            .own_subtype(k)
+                            .and_then(parse)
+                            .is_none_or(|own| parse(v.clone()) != Some(own))
                 })
             })
             .collect();
