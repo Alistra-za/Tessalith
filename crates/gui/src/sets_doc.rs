@@ -579,6 +579,8 @@ pub struct SetsDoc {
     side: serde_json::Map<String, Json>,
     /// The clean baseline includes sidecar hashes that the TOML on disk does not yet hold.
     sidecar_pending_save: bool,
+    /// FS-C58: the last open or reload saw a link at `_sdc/generated.json`.
+    side_link: bool,
 }
 
 /// Note FC11: the `[project]` key of the current PGPatcher JSON's hash (also a sidecar key).
@@ -735,6 +737,7 @@ impl SetsDoc {
             intended_cache: RefCell::default(),
             side: Default::default(),
             sidecar_pending_save: false,
+            side_link: false,
         };
         d.load_sidecar();
         d
@@ -750,6 +753,12 @@ impl SetsDoc {
         self.f.path.with_file_name("_sdc").join("generated.json")
     }
 
+    /// FS-C58: the last open or reload saw a link at `_sdc/generated.json`, which Tessalith neither reads nor replaces
+    /// (the drawer's standing row); a reload that sees a plain file, or none, clears it.
+    pub fn sidecar_is_link(&self) -> bool {
+        self.side_link
+    }
+
     /// Note FC11: read the sidecar as the writer sees it (`see_sidecar`: the link check first, then one read).
     fn load_sidecar(&mut self) {
         let seen = see_sidecar(&self.sidecar_path());
@@ -759,9 +768,10 @@ impl SetsDoc {
     /// Note FC11: take the records of the sidecar seen as `seen` (missing, unreadable or not a JSON object: nothing, as
     /// before it existed) and reconcile the document's readable copy from them. A value that differs is an unsaved
     /// edit; an equal one changes nothing. FS-C56: a link is never read, so its target's records are never imported;
-    /// the next record lists it (`SideWrite::Refused` with `Link`).
+    /// the next record lists it (`SideWrite::Refused` with `Link`), and `sidecar_is_link` says so (FS-C58).
     fn load_seen(&mut self, seen: Seen) {
         self.sidecar_pending_save = false;
+        self.side_link = matches!(seen, Seen::Link);
         let was_dirty = self.f.dirty;
         self.side = match seen {
             Seen::Bytes { map: Some(map), .. } => map,
@@ -3354,6 +3364,26 @@ mod tests {
         assert_eq!(s.cs_pbr_shas(), shas(&[("a.json", "1")]));
     }
 
+    /// FS-C58 (fix round 2), with the observation passed in as above: a load that sees a link says so, and a later
+    /// load that sees a plain file or none clears it. Catches a flag that is never set, and one that sticks.
+    #[test]
+    fn the_link_flag_follows_the_last_load() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = SetsDoc::open(d.path());
+        assert!(!s.sidecar_is_link(), "no sidecar");
+        let p = s.sidecar_path();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, LINKED_RECORDS).unwrap();
+        s.load_seen(Seen::Link);
+        assert!(s.sidecar_is_link());
+        s.reload();
+        assert!(!s.sidecar_is_link(), "a plain file clears it");
+        s.load_seen(Seen::Link);
+        std::fs::remove_file(&p).unwrap();
+        s.reload();
+        assert!(!s.sidecar_is_link(), "no file clears it");
+    }
+
     /// FS-C56 with a real link, present before `SetsDoc::open` and before a reload: no record of its target is
     /// imported. Catches a load that follows the link. Skips only without the right to make one (os error 1314).
     #[test]
@@ -3378,9 +3408,11 @@ mod tests {
         let mut s = SetsDoc::open(d.path());
         assert!(s.cs_pbr_shas().is_empty(), "open: {:?}", s.cs_pbr_shas());
         assert_eq!(s.last_json_sha256(), None);
+        assert!(s.sidecar_is_link(), "FS-C58: open says so");
         s.reload();
         assert!(s.cs_pbr_shas().is_empty(), "reload: {:?}", s.cs_pbr_shas());
         assert_eq!(s.last_json_sha256(), None);
+        assert!(s.sidecar_is_link(), "FS-C58: reload says so");
     }
 
     /// FS-C47/C49 (the part that needs no privilege): a link is refused with `Link` and no hash, so its row cannot be
