@@ -903,8 +903,11 @@ mod tests {
             ("c", "foo", "png"),
         ];
         let (code, kept) = run_with_between(d.path(), &out, &files, move || {
-            std::fs::remove_file(&q).unwrap();
-            std::fs::write(&q, b"foreign").unwrap();
+            // Written beside it, then renamed over it, so the new file never reuses the old one's id (an inode a
+            // delete freed can come back at once on some file systems).
+            let tmp = q.with_file_name("foreign.tmp");
+            std::fs::write(&tmp, b"foreign").unwrap();
+            std::fs::rename(&tmp, &q).unwrap();
         });
         assert_eq!(code, 1);
         assert_eq!(std::fs::read(&dest).unwrap(), b"foreign");
