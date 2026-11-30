@@ -587,6 +587,25 @@ mod tests {
             guarded_plan(&path, Some("old"), &mut out, None, true),
             (None, false)
         );
+        // Adopted, not refused: the record is made. Catches an implementation that refuses every link.
+        let key = super::super::history::record_key(&path);
+        assert_eq!(out.get(&key), Some(&sha256_hex(b"old")), "{out:?}");
+    }
+
+    /// FS-C50: the state Review shows for a row. A link, live (even with the recorded hash) or dangling, is `Link`;
+    /// the control rows are the same entries as plain files. Catches a row that reads through the link.
+    #[test]
+    fn a_row_shows_a_link_as_a_link() {
+        use super::super::review::{row_state, DiskState};
+        let d = tempfile::tempdir().unwrap();
+        let live = d.path().join("live.json");
+        std::fs::write(&live, b"old").unwrap();
+        let gone = d.path().join("gone.json");
+        let want = sha256_hex(b"old");
+        assert_eq!(row_state(&live, Some(&want), false), DiskState::Ours);
+        assert_eq!(row_state(&live, Some(&want), true), DiskState::Link);
+        assert_eq!(row_state(&gone, None, false), DiskState::New);
+        assert_eq!(row_state(&gone, None, true), DiskState::Link);
     }
 
     /// FS-C29 (T11 review Critical): an old spelling that is a link to the file just published is never renamed over

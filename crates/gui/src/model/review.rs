@@ -82,6 +82,9 @@ pub enum DiskState {
     Ours,
     Edited,
     Unreadable,
+    /// FS-C50: the entry is a link (a symbolic link or junction, live or dangling), which `publish` never replaces:
+    /// nothing is written or replaced there, whatever its target holds.
+    Link,
 }
 
 /// One JSON file the export would write, and what is on disk there now.
@@ -101,6 +104,21 @@ pub fn disk_state(path: &Path, recorded: Option<&str>) -> DiskState {
         Ok(b) if recorded == Some(hex::encode(Sha256::digest(&b)).as_str()) => DiskState::Ours,
         Ok(_) => DiskState::Edited,
     }
+}
+
+/// The state Review shows for a JSON row (FS-C50): `Link` when `link` (the entry itself, `engine::publish::link_at`,
+/// asked by the caller), else `disk_state`. The link check comes first, so a dangling link is never `New`.
+pub fn row_state(path: &Path, recorded: Option<&str>, link: bool) -> DiskState {
+    if link {
+        DiskState::Link
+    } else {
+        disk_state(path, recorded)
+    }
+}
+
+/// `engine::publish::link_at`: whether the entry at `path` is a link; an entry that cannot be asked is not one here.
+pub(super) fn is_link(path: &Path) -> bool {
+    matches!(engine::publish::link_at(path), Ok(true))
 }
 
 /// E3 (ruling 3c-28): how many times the write-now rule has been evaluated (a frame of the header evaluates it once).
@@ -792,7 +810,7 @@ impl AppModel {
                     && match disk_state(&p.path, approved.or(last.as_deref())) {
                         DiskState::New | DiskState::Ours => true,
                         DiskState::Edited => renamed_twin(&p.path).is_some(),
-                        DiskState::Unreadable => false,
+                        DiskState::Unreadable | DiskState::Link => false,
                     };
                 if changes {
                     json.push((p.path.clone(), true));
@@ -1137,7 +1155,7 @@ impl AppModel {
             let shas = normalized_records(&shas);
             for rel in rels {
                 let path = root.join(rel);
-                let state = disk_state(&path, record_for(&shas, &path));
+                let state = row_state(&path, record_for(&shas, &path), is_link(&path));
                 lines.push(JsonLine { kind, path, state });
             }
         };
@@ -1174,7 +1192,11 @@ impl AppModel {
         JsonLine {
             kind: JsonKind::PgPatcher,
             path: p.path.clone(),
-            state: disk_state(&p.path, self.pgp_record(&p.path).as_deref()),
+            state: row_state(
+                &p.path,
+                self.pgp_record(&p.path).as_deref(),
+                is_link(&p.path),
+            ),
         }
     }
 
