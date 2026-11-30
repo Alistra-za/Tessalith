@@ -2,247 +2,379 @@
 // (CLAUDE.md, .claude/mistakes/). Each deny says what to do instead. It allows by default, and any error of its own
 // allows too, so a bug here never blocks work. Run: node .claude/hooks/command-guard.js < payload.json
 // .claude/settings.json runs it for sessions started in the repo. The owner's sessions start in the folder above, so
-// his user-scope hook requires this file from the main checkout; keep check(input) and setShell exported.
+// his user hook runs a reviewed copy of this file with a scope that keeps the rules to this repo's checkouts.
 'use strict';
 const { execFileSync } = require('child_process');
+const path = require('path');
 
-// The escape character inside double quotes: backslash in Bash, backtick in PowerShell ("F:\x\" is a whole string there).
-let ESC = '\\';
+// ---- Parsing --------------------------------------------------------------------------------------------------------
 
-// Fill the inside of quoted strings (PowerShell here-strings too) with `x`, so separators, spaces and flags inside a
-// message don't count and a quoted string stays one token. Lengths are kept: an index into the result is an index
-// into the original.
-function blankQuotes(s) {
+// Marks string literals: quotes, PowerShell here-strings and Bash heredoc bodies. Returns a copy of `s` with each
+// literal's inside filled with `x` (lengths kept) plus the body ranges, so separators inside text don't count and a
+// heredoc or here-string body is never an argument.
+function scan(s, tool) {
+  const esc = tool === 'PowerShell' ? '`' : '\\';
   const out = s.split('');
-  let i = 0;
-  while (i < s.length) {
+  const bodies = [];
+  for (let i = 0; i < s.length; ) {
+    let from = i + 1;
     let end = -1;
-    const here = ESC === '\\' && s[i] === '<' ? /^<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1[^\n]*\n/.exec(s.slice(i)) : null;
+    let body = false;
+    const here = esc === '\\' && s[i] === '<' ? /^<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1[^\n]*\n/.exec(s.slice(i)) : null;
     if (here) {
-      // A Bash heredoc: its body is data up to the line that holds only the marker.
-      const bodyStart = i + here[0].length - 1;
-      const close = new RegExp(`\\n[ \\t]*${here[2]}[ \\t]*\\r?(\\n|$)`).exec(s.slice(bodyStart));
-      end = close ? bodyStart + close.index + 1 : s.length;
-      for (let k = bodyStart; k < end; k++) out[k] = 'x';
-      i = end;
-      continue;
+      from = i + here[0].length - 1;
+      const c = new RegExp(`\\n[ \\t]*${here[2]}[ \\t]*\\r?(\\n|$)`).exec(s.slice(from));
+      end = c ? from + c.index + 1 : s.length;
+      body = true;
     } else if (s[i] === '@' && (s[i + 1] === "'" || s[i + 1] === '"') && /^\r?\n/.test(s.slice(i + 2))) {
-      const close = s.indexOf('\n' + s[i + 1] + '@', i + 2);
-      end = close < 0 ? s.length - 1 : close + 2;
+      const c = s.indexOf('\n' + s[i + 1] + '@', i + 2);
+      end = c < 0 ? s.length : c + 2;
+      body = true;
     } else if (s[i] === "'") {
       end = s.indexOf("'", i + 1);
-      if (end < 0) end = s.length - 1;
+      if (end < 0) end = s.length;
     } else if (s[i] === '"') {
       let j = i + 1;
-      while (j < s.length && s[j] !== '"') j += s[j] === ESC ? 2 : 1;
-      end = Math.min(j, s.length - 1);
+      while (j < s.length && s[j] !== '"') j += s[j] === esc ? 2 : 1;
+      end = Math.min(j, s.length);
     }
     if (end < 0) { i++; continue; }
-    for (let k = i + 1; k < end; k++) out[k] = 'x';
+    for (let k = from; k < end && k < s.length; k++) out[k] = 'x';
+    if (body) bodies.push([i, end + 1]);
     i = end + 1;
   }
-  return out.join('');
+  return { blank: out.join(''), bodies };
 }
 
-// Statements (split on newlines, ; && || and a lone &), each a list of pipeline stages; text comes from the original.
-function statements(cmd) {
-  const b = blankQuotes(cmd);
-  const result = [];
-  let start = 0;
-  const push = (end) => {
-    const stages = [];
-    let s0 = start;
-    for (let k = start; k <= end; k++) {
-      if (k === end || (b[k] === '|' && b[k + 1] !== '|' && b[k - 1] !== '|')) {
-        if (cmd.slice(s0, k).trim()) stages.push(cmd.slice(s0, k));
-        s0 = k + 1;
-      }
-    }
-    if (stages.length) result.push(stages);
-  };
-  for (let k = 0; k < b.length; k++) {
-    const two = b.slice(k, k + 2);
-    if (two === '&&' || two === '||') { push(k); start = k + 2; k++; continue; }
-    if (b[k] === '\n' || b[k] === ';' || (b[k] === '&' && b[k - 1] !== '>' && b[k + 1] !== '>' && b[k - 1] !== '2')) {
-      push(k); start = k + 1;
-    }
-  }
-  push(b.length);
-  return result;
-}
-
-// Tokens of one stage: quoted strings stay whole (with their quotes), the rest splits on white space.
-function tokens(stage) {
-  const b = blankQuotes(stage);
-  const out = [];
-  const re = /\S+/g;
-  let m;
-  while ((m = re.exec(b))) out.push(stage.slice(m.index, m.index + m[0].length));
-  // Drop the call operator and redirections (`2>&1`, `> file`, `*>$null`), which are no arguments.
-  const kept = [];
-  for (let k = 0; k < out.length; k++) {
-    const t = out[k];
-    if (t === '&') continue;
-    if (/^(\d|\*)?(>>?|<)(&\d)?$/.test(t)) { k++; continue; }
-    if (/^(\d|\*)?(>>?|<)/.test(t)) continue;
-    kept.push(t);
-  }
-  return kept;
-}
-
-const unquote = (t) => t.replace(/^@?(['"])([\s\S]*?)\1@?$/, '$2');
+const unquote = (t) => t.replace(/^(['"])([\s\S]*)\1$/, '$2');
 // Git Bash spells F:\x as /f/x; git.exe and path.resolve want the drive form.
-const winPath = (p) => p.replace(/^\/([a-z])(\/|$)/i, '$1:/');
-const exe = (t, name) => new RegExp(`(^|[\\\\/])${name}(\\.exe)?$`, 'i').test(unquote(t));
+const winPath = (p) => String(p).replace(/^\/([a-z])(\/|$)/i, '$1:/');
+const base = (t) => unquote(t).replace(/^.*[\\/]/, '').replace(/\.exe$/i, '').toLowerCase();
+const isRedirect = (t) => /^(\d|\*)?(>>?|<)/.test(t);
 
-// git's global options, then the subcommand and its arguments.
-function gitCall(toks) {
-  const g = toks.findIndex((t) => exe(t, 'git'));
-  if (g < 0) return null;
-  let dir = null;
-  let i = g + 1;
-  for (; i < toks.length; i++) {
-    const t = toks[i];
-    if (t === '-C') { dir = unquote(toks[++i] || ''); continue; }
-    if (t === '-c' || t === '--git-dir' || t === '--work-tree') { i++; continue; }
-    if (t.startsWith('-')) continue;
-    break;
+// Statements (split on newlines, ; && || and a lone &), each a list of pipeline stages. A stage is a list of tokens
+// { raw, v (unquoted value), body (a heredoc / here-string body: never an argument) }, redirections dropped.
+function parse(cmd, tool) {
+  const { blank, bodies } = scan(cmd, tool);
+  const inBody = (k) => bodies.some(([a, b]) => k > a && k < b);
+  const stmts = [];
+  let stages = [];
+  let s0 = 0;
+  const endStage = (k) => {
+    const toks = [];
+    const re = /\S+/g;
+    const seg = blank.slice(s0, k);
+    let m;
+    while ((m = re.exec(seg))) {
+      const at = s0 + m.index;
+      const raw = cmd.slice(at, at + m[0].length);
+      toks.push({ raw, v: unquote(raw), body: inBody(at + 1) || inBody(at + m[0].length - 1) });
+    }
+    const kept = [];
+    for (let k2 = 0; k2 < toks.length; k2++) {
+      const t = toks[k2];
+      if (t.raw === '&' && k2 === 0) continue;
+      if (/^(\d|\*)?(>>?|<)(&\d)?$/.test(t.raw)) { k2++; continue; }
+      if (isRedirect(t.raw) || /^<<-?/.test(t.raw)) continue;
+      if (t.body) continue;
+      kept.push(t);
+    }
+    if (kept.length) stages.push(kept);
+  };
+  const endStmt = (k) => {
+    endStage(k);
+    if (stages.length) stmts.push(stages);
+    stages = [];
+  };
+  for (let k = 0; k < blank.length; k++) {
+    if (inBody(k)) continue;
+    const c = blank[k];
+    const two = blank.slice(k, k + 2);
+    if (two === '&&' || two === '||') { endStmt(k); k++; s0 = k + 1; continue; }
+    if (c === '|') { endStage(k); s0 = k + 1; continue; }
+    if (c === '\n' || c === ';' || (c === '&' && blank[k - 1] !== '>' && blank[k + 1] !== '>')) { endStmt(k); s0 = k + 1; }
   }
-  if (i >= toks.length) return null;
-  return { dir, sub: toks[i], args: toks.slice(i + 1) };
+  endStmt(blank.length);
+  return stmts;
 }
 
-function cargoCall(toks) {
-  const c = toks.findIndex((t) => exe(t, 'cargo'));
-  if (c < 0) return null;
-  const rest = toks.slice(c + 1).filter((t) => !/^\+/.test(t));
-  return { sub: rest[0], args: rest.slice(1) };
+// The executable of a stage: skips `VAR=x` prefixes and PowerShell's call operator. Returns its index or -1.
+function exeIndex(toks) {
+  for (let i = 0; i < toks.length; i++) {
+    if (/^[A-Za-z_]\w*=/.test(toks[i].raw)) continue;
+    if (toks[i].raw === '&') continue;
+    return i;
+  }
+  return -1;
 }
+
+// ---- Rules ----------------------------------------------------------------------------------------------------------
 
 // Parked worktrees the owner keeps: a path or branch that ends in one of these names.
-const KEEP = /(plain-normal-pbr|review-e-problems)[\\/]?$/i;
+const KEEP = /(^|[\\/])(feat[\\/])?(plain-normal-pbr|review-e-problems)[\\/]?$/i;
+const PUSH_OK = /^(main|master|release\/.+|nif\/.+)$/;
+const TRIPLE = 'x86_64-pc-windows-msvc';
 
-const PUSH_OK =/^(main|master|release\/.+|nif\/.+)$/;
-
-function currentBranch(dir) {
+function gitOut(dir, args) {
   try {
-    return execFileSync('git', ['-C', dir, 'symbolic-ref', '--short', '-q', 'HEAD'], { encoding: 'utf8', timeout: 3000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 3000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   } catch {
     return null;
   }
 }
 
+// What a short ref name is in `dir`: 'tag', 'branch', or 'branch' when unknown (a new branch on the remote).
+function refKind(dir, name) {
+  if (/^refs\/tags\//.test(name)) return 'tag';
+  if (/^refs\/heads\//.test(name)) return 'branch';
+  const refs = gitOut(dir, ['for-each-ref', '--format=%(refname)', `refs/heads/${name}`, `refs/tags/${name}`]);
+  if (refs === null) return 'unknown';
+  const list = refs.split(/\r?\n/);
+  if (list.includes(`refs/heads/${name}`)) return 'branch';
+  if (list.includes(`refs/tags/${name}`)) return 'tag';
+  return 'branch';
+}
+
 function checkPush(args, dir) {
-  const flagsWithValue = new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec']);
+  const withValue = new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec']);
   const pos = [];
-  let tagsOnly = false;
+  let tagsFlag = false;
+  let afterDashes = false;
   for (let i = 0; i < args.length; i++) {
-    const t = unquote(args[i]);
-    if (flagsWithValue.has(t)) { i++; continue; }
-    if (t === '--all' || t === '--mirror' || t === '--branches') return 'it pushes every branch';
-    if (t === '--tags') tagsOnly = true;
-    if (t.startsWith('-')) continue;
+    const t = args[i].v;
+    if (!afterDashes && t === '--') { afterDashes = true; continue; }
+    if (!afterDashes && t.startsWith('-')) {
+      if (withValue.has(t)) { i++; continue; }
+      if (t === '--dry-run' || t === '-n' || (/^-[a-zA-Z]+$/.test(t) && t.includes('n'))) return null;
+      if (t === '--all' || t === '--mirror' || t === '--branches') return 'it pushes every branch';
+      if (t === '--tags') tagsFlag = true;
+      continue;
+    }
     pos.push(t);
   }
+  const remote = pos[0] || 'origin';
   let refs = pos.slice(1);
   if (refs.length === 0) {
-    if (tagsOnly) return null;
-    const b = currentBranch(dir);
-    if (!b) return null;
-    refs = [b];
+    if (tagsFlag) return null;
+    const configured = gitOut(dir, ['config', '--get-all', `remote.${remote}.push`]);
+    if (configured) refs = configured.split(/\r?\n/).filter(Boolean);
+    else {
+      const b = gitOut(dir, ['symbolic-ref', '--short', '-q', 'HEAD']);
+      if (!b) return null;
+      refs = [b];
+    }
   }
-  for (let r of refs) {
-    r = r.replace(/^\+/, '');
+  for (let i = 0; i < refs.length; i++) {
+    if (refs[i] === 'tag') { i++; continue; } // `git push origin tag <name>`
+    const r = refs[i].replace(/^\+/, '');
+    const src = r.includes(':') ? r.slice(0, r.indexOf(':')) : r;
     let dst = r.includes(':') ? r.slice(r.indexOf(':') + 1) : r;
-    if (dst === 'HEAD' || dst === '') {
-      const b = currentBranch(dir);
+    if (dst === '') continue; // `:name` deletes; handled below as name
+    if (dst === 'HEAD') {
+      const b = gitOut(dir, ['symbolic-ref', '--short', '-q', 'HEAD']);
       if (!b) continue;
       dst = b;
     }
-    if (/^refs\/tags\//.test(dst) || /^v\d/.test(dst)) continue;
-    dst = dst.replace(/^refs\/heads\//, '');
-    if (!PUSH_OK.test(dst)) return `\`${dst}\` is a feature branch`;
+    if (/^refs\/tags\//.test(dst) || (!r.includes(':') && /^refs\/tags\//.test(src))) continue;
+    const name = dst.replace(/^refs\/heads\//, '');
+    if (!/^refs\/heads\//.test(dst) && refKind(dir, name) === 'tag') continue;
+    if (!PUSH_OK.test(name)) return `\`${name}\` is a feature branch`;
   }
+  return null;
+}
+
+function checkGit(toks, ei, dir, tool) {
+  let i = ei + 1;
+  let gdir = dir;
+  for (; i < toks.length; i++) {
+    const t = toks[i].v;
+    if (t === '-C') { gdir = path.resolve(gdir, winPath(toks[++i]?.v || '.')); continue; }
+    if (t === '-c' || t === '--git-dir' || t === '--work-tree' || t === '--namespace') { i++; continue; }
+    if (t.startsWith('-')) continue;
+    break;
+  }
+  const sub = toks[i]?.v;
+  const args = toks.slice(i + 1);
+  const ctx = { dir: gdir };
+  if (sub === 'add') {
+    let ops = [];
+    let update = false;
+    let dashes = false;
+    for (const a of args) {
+      const t = a.v;
+      if (!dashes && t === '--') { dashes = true; continue; }
+      if (!dashes && t.startsWith('-')) {
+        if (t === '-N' || t === '--intent-to-add') return { ctx, why: null };
+        if (t === '--all' || t === '--no-ignore-removal' || /^-[a-zA-Z]*A[a-zA-Z]*$/.test(t)) return { ctx, why: STAGE };
+        if (t === '--update' || /^-[a-zA-Z]*u[a-zA-Z]*$/.test(t)) update = true;
+        continue;
+      }
+      ops.push(t);
+    }
+    if (ops.some((t) => t === '.' || t === './' || t === ':/' || t === ':' || t === '*')) return { ctx, why: STAGE };
+    if (update && ops.length === 0) return { ctx, why: STAGE };
+    return { ctx, why: null };
+  }
+  if (sub === 'commit') {
+    const valueLong = /^--(message|file|reuse-message|reedit-message|author|date|template|fixup|squash|trailer|cleanup|pathspec-from-file)$/;
+    for (let k = 0; k < args.length; k++) {
+      const t = args[k].v;
+      if (t === '--') break;
+      if (t === '--all') return { ctx, why: COMMIT_ALL };
+      if (valueLong.test(t)) { k++; continue; }
+      if (/^-[a-zA-Z]+$/.test(t)) {
+        for (let c = 1; c < t.length; c++) {
+          const ch = t[c];
+          if ('mFCct'.includes(ch)) { if (c === t.length - 1) k++; break; } // takes a value: the rest or the next token
+          if (ch === 'a') return { ctx, why: COMMIT_ALL };
+        }
+      }
+    }
+    return { ctx, why: null };
+  }
+  if (sub === 'push') {
+    const why = checkPush(args, gdir);
+    return { ctx, why: why && `Feature branches are never pushed (${why}). Push \`main\` after a merge, a \`release/*\` or \`nif/*\` branch, or a tag; \`--dry-run\` is fine. If the owner asked for this push, ask him to run it.` };
+  }
+  if (sub === 'worktree' && args[0]?.v === 'remove') {
+    if (args.slice(1).some((a) => !a.v.startsWith('-') && KEEP.test(a.v))) return { ctx, why: KEPT };
+  }
+  if (sub === 'branch' && args.some((a) => a.v === '--delete' || /^-[a-zA-Z]*[dD][a-zA-Z]*$/.test(a.v))) {
+    if (args.some((a) => !a.v.startsWith('-') && KEEP.test(a.v))) return { ctx, why: KEPT };
+  }
+  return { ctx, why: null };
+}
+
+const STAGE = 'Stage explicit paths: `git add <path> <path>`. `git add -A`, `--all`, `-u` and `.` pick up other sessions\' files and scratch output.';
+const COMMIT_ALL = 'Stage explicit paths with `git add <path>` and commit without `-a` / `--all`: it commits every modified tracked file, other sessions\' edits included.';
+const KEPT = 'The worktrees `.worktrees/plain-normal-pbr` and `.worktrees/review-e-problems` and their branches stay until the owner says to remove them.';
+
+function checkCargo(stmt, si, ei) {
+  const toks = stmt[si];
+  let i = ei + 1;
+  for (; i < toks.length; i++) {
+    const t = toks[i].v;
+    if (t.startsWith('+')) continue;
+    if (t === '-Z' || t === '--config' || t === '--color' || t === '-C') { i++; continue; }
+    if (t.startsWith('-')) continue;
+    break;
+  }
+  const sub = toks[i]?.v;
+  const args = toks.slice(i + 1).map((a) => a.v);
+  if (sub === 'test' || sub === 'nextest') {
+    for (const later of stmt.slice(si + 1)) {
+      const li = exeIndex(later);
+      if (li < 0) continue;
+      const exe = base(later[li].raw);
+      const first = later.slice(li + 1).some((a) => /^-f(i(r(s(t)?)?)?)?$/i.test(a.v));
+      if (exe === 'head' || ((exe === 'select-object' || exe === 'select') && first))
+        return 'Never pipe test output into head / Select-Object -First: truncated output has been mistaken for a pass. Capture it to a file and read the `test result:` lines.';
+    }
+    const dd = args.indexOf('--');
+    if (dd >= 0 && args.slice(dd + 1).includes('--no-fail-fast'))
+      return '`--no-fail-fast` is a cargo flag: put it before `--`. After `--` the test binary rejects it once the whole build has run.';
+  }
+  if (sub === 'clean') {
+    const k = args.findIndex((t) => t === '--target' || t.startsWith('--target='));
+    const triple = k < 0 ? null : args[k].startsWith('--target=') ? args[k].slice(9) : args[k + 1];
+    if (triple !== TRIPLE)
+      return `\`cargo clean\` misses the real build folder here: \`.cargo/config.toml\` sets the target triple, so pass \`--target ${TRIPLE}\` too.`;
+  }
+  return null;
+}
+
+// The script a Python interpreter runs, and whether `-X utf8` is among the interpreter's options.
+function pythonScript(toks, ei) {
+  let utf8 = false;
+  for (let i = ei + 1; i < toks.length; i++) {
+    const t = toks[i].v;
+    if (t === '-c' || t === '-m' || t === '-') return { script: null, utf8 };
+    if (t === '-X' || t === '-W') { if (t === '-X' && /^utf-?8$/i.test(toks[i + 1]?.v || '')) utf8 = true; i++; continue; }
+    if (/^-Xutf-?8$/i.test(t)) { utf8 = true; continue; }
+    if (t.startsWith('-')) continue;
+    return { script: t, utf8 };
+  }
+  return { script: null, utf8 };
+}
+
+function checkSed(toks, ei) {
+  let inPlace = false;
+  let binary = false;
+  for (let i = ei + 1; i < toks.length; i++) {
+    const t = toks[i].v;
+    if (t === '--') break;
+    if (t === '-e' || t === '-f' || t === '--expression' || t === '--file' || t === '-l' || t === '--line-length') { i++; continue; }
+    if (t === '--binary') { binary = true; continue; }
+    if (t === '--in-place' || t.startsWith('--in-place=')) { inPlace = true; continue; }
+    if (/^-[a-zA-Z]/.test(t) && !t.startsWith('--')) {
+      for (let c = 1; c < t.length; c++) {
+        const ch = t[c];
+        if (ch === 'b') binary = true;
+        if (ch === 'i') { inPlace = true; break; } // the rest is the backup suffix
+        if (ch === 'e' || ch === 'f' || ch === 'l') { if (c === t.length - 1) i++; break; }
+      }
+    }
+  }
+  if (inPlace && !binary)
+    return '`sed -i` rewrites CRLF files to LF here. Use the Edit tool, or `sed -b -i` (binary mode keeps CRLF), or a `py -3.13 -I` byte script that asserts each match count.';
   return null;
 }
 
 // The repo-generic command rules. `cwd` is where the command starts; `cd` / Set-Location in it moves that.
-function checkCommand(tool, cmd, cwd) {
-  ESC = tool === 'PowerShell' ? '`' : '\\';
-  const path = require('path');
-  let dir = winPath(cwd || process.cwd());
-  for (const stages of statements(cmd)) {
-    const first = tokens(stages[0]);
-    if (first.length >= 2 && /^(cd|set-location|sl|pushd|chdir)$/i.test(first[0])) {
-      const p = winPath(unquote(first.find((t, k) => k > 0 && !t.startsWith('-')) || ''));
-      if (p) dir = path.resolve(dir, p);
+// `inScope(dir)` says whether a command run in (or aimed at, with `git -C`) `dir` is this repo's business.
+function checkCommand(tool, cmd, cwd, inScope = () => true) {
+  let dir = path.resolve(winPath(cwd || process.cwd()));
+  for (const stmt of parse(cmd, tool)) {
+    const first = stmt[0];
+    const fi = exeIndex(first);
+    if (fi >= 0 && /^(cd|set-location|sl|pushd|chdir)$/i.test(first[fi].v)) {
+      const p = first.slice(fi + 1).find((t) => !t.v.startsWith('-'));
+      if (p) dir = path.resolve(dir, winPath(p.v));
+      continue;
     }
-    for (let si = 0; si < stages.length; si++) {
-      const toks = tokens(stages[si]);
-      const git = gitCall(toks);
-      if (git) {
-        const a = git.args.map(unquote);
-        if (git.sub === 'add' && !a.some((t) => t === '-N' || t === '--intent-to-add') && a.some((t) => t === '.' || t === './' || t === '--all' || /^-[a-zA-Z]*A[a-zA-Z]*$/.test(t)))
-          return 'Stage explicit paths: `git add <path> <path>`. `git add -A`, `--all` and `.` pick up other sessions\' files and scratch output.';
-        if (git.sub === 'commit' && a.some((t) => t === '--all' || /^-[b-zA-Z]*a[a-zA-Z]*$/.test(t)))
-          return 'Stage explicit paths with `git add <path>` and commit without `-a` / `--all`: it commits every modified tracked file, other sessions\' edits included.';
-        if (git.sub === 'push') {
-          const why = checkPush(git.args, git.dir ? path.resolve(dir, winPath(git.dir)) : dir);
-          if (why) return `Feature branches are never pushed (${why}). Push \`main\` after a merge, a \`release/*\` or \`nif/*\` branch, or a tag. If the owner asked for this push, ask him to run it.`;
-        }
+    for (let si = 0; si < stmt.length; si++) {
+      const toks = stmt[si];
+      const ei = exeIndex(toks);
+      if (ei < 0) continue;
+      const exe = base(toks[ei].raw);
+      let why = null;
+      if (exe === 'git') {
+        const r = checkGit(toks, ei, dir, tool);
+        if (r.why && inScope(r.ctx.dir)) return r.why;
+        continue;
       }
-      const plain = toks.map(unquote);
-      if (plain.some((t) => KEEP.test(t))) {
-        const sub = git ? [git.sub, ...git.args.map(unquote).filter((t) => !t.startsWith('-'))] : [];
-        const gitRemoves = git && ((sub[0] === 'worktree' && sub[1] === 'remove') || (sub[0] === 'branch' && git.args.some((t) => /^-[a-zA-Z]*[dD]/.test(t) || t === '--delete')));
-        if (gitRemoves || /^(remove-item|ri|rm|rmdir|rd|del)$/i.test(plain[0]))
-          return 'The worktrees `.worktrees/plain-normal-pbr` and `.worktrees/review-e-problems` and their branches stay until the owner says to remove them.';
+      if (!inScope(dir) && !(/^(py|python3?(\.\d+)?)$/.test(exe))) continue;
+      if (exe === 'cargo') why = checkCargo(stmt, si, ei);
+      else if (/^(py|python3?(\.\d+)?)$/.test(exe)) {
+        const { script, utf8 } = pythonScript(toks, ei);
+        if (script && base(script) === 'decisions-archive.py' && !utf8 && (inScope(dir) || inScope(path.resolve(dir, winPath(script)))))
+          why = 'Run it as `py -3.13 -I -B -X utf8 tools/decisions-archive.py ...`: without `-X utf8` it crashes on cp1252 printing a failure, and `-I` ignores PYTHONIOENCODING.';
+      } else if (exe === 'sed') why = checkSed(toks, ei);
+      else if (/^(remove-item|ri|rm|rmdir|rd|del|erase)$/.test(exe)) {
+        if (toks.slice(ei + 1).some((t) => !t.v.startsWith('-') && KEEP.test(t.v))) why = KEPT;
       }
-      const cargo = cargoCall(toks);
-      if (cargo && (cargo.sub === 'test' || cargo.sub === 'nextest')) {
-        const later = stages.slice(si + 1).map(tokens);
-        if (later.some((t) => t.length && (/^head$/i.test(t[0]) || (/^(select|select-object)$/i.test(t[0]) && t.some((x) => /^-f(i(r(s(t)?)?)?)?$/i.test(x))))))
-          return 'Never pipe test output into head / Select-Object -First: truncated output has been mistaken for a pass. Capture it to a file and read the `test result:` lines.';
-        const dd = cargo.args.indexOf('--');
-        if (dd >= 0 && cargo.args.slice(dd + 1).includes('--no-fail-fast'))
-          return '`--no-fail-fast` is a cargo flag: put it before `--`. After `--` the test binary rejects it once the whole build has run.';
-      }
-      if (cargo && cargo.sub === 'clean' && !cargo.args.some((t) => t === '--target' || t.startsWith('--target=')))
-        return '`cargo clean` misses the real build folder here: `.cargo/config.toml` sets the target triple, so pass `--target x86_64-pc-windows-msvc` too.';
-      if (toks.some((t) => /decisions-archive\.py$/i.test(unquote(t))) && /^(py|python3?)(\.exe)?$/i.test(unquote(toks[0]))) {
-        const xi = toks.findIndex((t, k) => t === '-X' && /^utf-?8$/i.test(toks[k + 1] || ''));
-        if (xi < 0 && !toks.some((t) => /^-Xutf-?8$/i.test(t)))
-          return 'Run it as `py -3.13 -I -B -X utf8 tools/decisions-archive.py ...`: without `-X utf8` it crashes on cp1252 printing a failure, and `-I` ignores PYTHONIOENCODING.';
-      }
-      if (exe(toks[0] || '', 'sed') && toks.some((t) => t === '--in-place' || /^-[a-zA-Z]*i/.test(t) || t.startsWith('--in-place=')))
-        return '`sed -i` rewrites CRLF files to LF here. Edit with the Edit tool, or a `py -3.13 -I` script that reads and writes bytes, keeps CRLF and asserts each match count.';
+      if (why) return why;
     }
   }
   return null;
 }
 
-function checkFile(input) {
+function checkFile(input, inScope = () => true) {
   const p = String(input.tool_input?.file_path || input.tool_input?.notebook_path || '');
-  if (/encoders-sys[\\/]vendor[\\/].*\.ispc$/i.test(p))
+  if (/encoders-sys[\\/]vendor[\\/].*\.ispc$/i.test(p) && inScope(path.dirname(winPath(p))))
     return 'Vendored `.ispc` sources take byte edits only: the Edit and Write tools strip trailing whitespace from untouched upstream lines. Use a `py -3.13 -I` byte script that asserts one match per hunk and keeps CRLF, then update vendor/SHA256SUMS.';
   return null;
 }
 
 // Returns a deny reason, or null to allow.
-function check(input) {
+function check(input, inScope) {
   const tool = input.tool_name;
-  if (tool === 'Bash' || tool === 'PowerShell') return checkCommand(tool, String(input.tool_input?.command || ''), input.cwd);
-  if (tool === 'Edit' || tool === 'Write' || tool === 'MultiEdit' || tool === 'NotebookEdit') return checkFile(input);
+  if (tool === 'Bash' || tool === 'PowerShell') return checkCommand(tool, String(input.tool_input?.command || ''), input.cwd, inScope);
+  if (tool === 'Edit' || tool === 'Write' || tool === 'MultiEdit' || tool === 'NotebookEdit') return checkFile(input, inScope);
   return null;
 }
 
-function deny(reason) {
-  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Blocked: ' + reason } }));
-}
-
-const setShell = (tool) => { ESC = tool === 'PowerShell' ? '`' : '\\'; };
-
-module.exports = { check, checkCommand, setShell, statements, tokens, unquote, winPath, deny };
+module.exports = { check, parse, exeIndex, base, winPath };
 
 if (require.main === module) {
   const chunks = [];
@@ -250,7 +382,8 @@ if (require.main === module) {
   process.stdin.on('end', () => {
     try {
       const why = check(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-      if (why) deny(why);
+      if (why)
+        process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Blocked: ' + why } }));
     } catch {
       // Fail open.
     }
