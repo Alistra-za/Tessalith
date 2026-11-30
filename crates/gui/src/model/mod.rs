@@ -3984,13 +3984,15 @@ impl AppModel {
 
     /// FS-C59: a record written to the sidecar resolves the carried `Sidecar` rows of this export path by path: each
     /// path it recorded or removed leaves every row, and a row left with nothing to record goes. An Overwrite of what
-    /// stays then never merges an older hash over this one.
+    /// stays then never merges an older hash over this one. FS-C62: so does one the sidecar already held under the
+    /// lock (`Unchanged`), which verified that the changes are on disk.
     fn settle_carried(
         &mut self,
         side: &std::io::Result<crate::sets_doc::SideWrite>,
         changes: &crate::sets_doc::SideChanges,
     ) {
-        if !matches!(side, Ok(crate::sets_doc::SideWrite::Written)) {
+        use crate::sets_doc::SideWrite;
+        if !matches!(side, Ok(SideWrite::Written | SideWrite::Unchanged)) {
             return;
         }
         self.export
@@ -7248,6 +7250,57 @@ mod tests {
             m.export.not_written.is_empty(),
             "{:?}",
             m.export.not_written
+        );
+    }
+
+    /// FS-C62: a record the sidecar already holds under the lock (`SideWrite::Unchanged`: another instance wrote the
+    /// same newer hash) resolves the carried row's path as a write does, so the row's Overwrite never puts the older
+    /// hash back. Catches a row resolved only on `Written`.
+    #[test]
+    fn a_record_the_sidecar_already_holds_resolves_a_carried_row() {
+        use crate::sets_doc::{HashTable, SetsDoc, SideWrite};
+        let d = tempfile::tempdir().unwrap();
+        let mut m = with_carried_row(d.path(), &[("a.json", "OLD"), ("b.json", "B")]);
+        let newer: BTreeMap<String, String> = [("a.json".to_string(), "NEW".to_string())].into();
+        let mut other = SetsDoc::open(d.path());
+        assert!(matches!(
+            other.set_cs_pbr_shas(&newer),
+            Ok(SideWrite::Written)
+        ));
+        let touched = ["a.json".to_string()].into();
+        let changes =
+            m.sets_doc
+                .as_ref()
+                .unwrap()
+                .table_changes(HashTable::CsPbr, &newer, &touched);
+        assert!(
+            matches!(
+                SetsDoc::open(d.path()).record_changes(&changes),
+                Ok(SideWrite::Unchanged)
+            ),
+            "guard: the sidecar already holds it"
+        );
+        m.record_run(HashTable::CsPbr, &newer, &touched, false);
+        m.finish_export_result();
+        let [row] = &m.export.not_written[..] else {
+            panic!("one row: {:?}", m.export.not_written);
+        };
+        let export::RowKind::Sidecar { pending } = &row.kind else {
+            panic!("a sidecar row: {:?}", row.kind);
+        };
+        let left: Vec<&String> = pending.tables["cs_pbr_sha256"].keys().collect();
+        assert_eq!(left, ["b.json"], "the verified record took a.json out");
+        for _ in 0..2 {
+            for r in &mut m.export.not_written {
+                r.selected = true;
+            }
+            m.overwrite_not_written().unwrap();
+        }
+        let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+        let now: serde_json::Value = serde_json::from_slice(&std::fs::read(side).unwrap()).unwrap();
+        assert_eq!(
+            now["cs_pbr_sha256"],
+            serde_json::json!({"a.json": "NEW", "b.json": "B"})
         );
     }
 
