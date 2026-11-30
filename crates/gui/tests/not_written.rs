@@ -186,6 +186,32 @@ fn overwrite_after_a_project_edit_is_refused() {
     assert!(read(&a) == FOREIGN, "the file is kept");
 }
 
+/// Note LY, FS-C31: a borrowed-slot copy edited after Tessalith wrote it is kept and listed as a `Copy` row, and its
+/// Overwrite restores the owner's bytes. Catches a copy writer that only notes the kept file (no row to approve).
+#[test]
+fn an_edited_copy_is_a_row_and_overwritable() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, src, copy) = crate::pbr_export::vanilla_borrow(d.path());
+    // The project writes JSON and copies, so the first Export may go through Review.
+    export_through(&mut m);
+    idle(&mut m);
+    assert_eq!(read(&copy), read(&src), "guard: the first export copies");
+    std::fs::write(&copy, b"edited by hand").unwrap();
+    export_through(&mut m);
+    idle(&mut m);
+    assert_eq!(read(&copy), b"edited by hand", "the edit is kept");
+    assert_eq!(listed(&m), [(copy.clone(), NotWrittenReason::Changed)]);
+    assert_eq!(m.export.not_written[0].kind, RowKind::Copy);
+    tick_all(&mut m);
+    m.overwrite_not_written().unwrap();
+    if m.review.is_some() {
+        m.export_from_review();
+    }
+    idle(&mut m);
+    assert_eq!(read(&copy), read(&src), "the approved copy is the owner's");
+    assert!(m.export.not_written.is_empty(), "{:?}", listed(&m));
+}
+
 #[test]
 fn keep_clears_the_list() {
     let d = tempfile::tempdir().unwrap();

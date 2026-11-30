@@ -3845,13 +3845,22 @@ impl AppModel {
                 p,
                 &self.export.rows,
                 &mut Default::default(),
+                &self.export.approvals,
                 &mut self.export.notes,
+                &mut self.export.pending_rows,
             );
             return;
         };
         let old = d.copy_shas();
         let mut shas = old.clone();
-        pbr_export::copy_files(p, &self.export.rows, &mut shas, &mut self.export.notes);
+        pbr_export::copy_files(
+            p,
+            &self.export.rows,
+            &mut shas,
+            &self.export.approvals,
+            &mut self.export.notes,
+            &mut self.export.pending_rows,
+        );
         if shas == old {
             return;
         }

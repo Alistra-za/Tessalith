@@ -740,7 +740,14 @@ fn finish_copies_borrowed_slots_and_skips_what_did_not_export() {
         row("o/stale.dds", RowState::Failed("boom".into())),
     ];
     let mut notes = vec![];
-    copy_files(&p, &rows, &mut Default::default(), &mut notes);
+    copy_files(
+        &p,
+        &rows,
+        &mut Default::default(),
+        &Default::default(),
+        &mut notes,
+        &mut vec![],
+    );
     assert_eq!(finish(&p, &rows, None, None, &mut notes), Finish::Nothing);
     assert_eq!(
         std::fs::read(dir.path().join("borrower_n.dds")).unwrap(),
@@ -769,7 +776,7 @@ fn finish_copies_borrowed_slots_and_skips_what_did_not_export() {
 }
 
 /// A vanilla project where a new set `leaf` borrows rock01's normal: (model, owner output, the copy's path).
-fn vanilla_borrow(
+pub(crate) fn vanilla_borrow(
     d: &std::path::Path,
 ) -> (
     sdc_gui::model::AppModel,
@@ -1379,7 +1386,14 @@ fn a_recorded_copy_follows_its_owner() {
         })
         .collect();
     let mut notes = vec![];
-    copy_files(&p, &rows, &mut shas, &mut notes);
+    copy_files(
+        &p,
+        &rows,
+        &mut shas,
+        &Default::default(),
+        &mut notes,
+        &mut vec![],
+    );
     assert_eq!(
         std::fs::read(&want).unwrap(),
         b"new owner bytes",
