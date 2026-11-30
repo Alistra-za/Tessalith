@@ -430,6 +430,7 @@ pub const FIX_FIELDS: &[(&str, &str)] = &[
     ("LOSS-ALPHA-DATA", "format"),
     ("FMT-BC1-ALPHA", "format"),
     ("FMT-RGB8-ALPHA", "format"),
+    ("FMT-BC6H-SOURCE", "format"),
     ("FMT-BC5-NORMAL", "format"),
     ("FMT-LANDSCAPE-BC1", "format"),
     ("FMT-CS-SKIN-LOADER", "format"),

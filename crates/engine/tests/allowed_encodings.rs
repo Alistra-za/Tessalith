@@ -78,9 +78,15 @@ fn owner_rules_hold() {
         allowed_encodings(ComplexGrass, Target::Cs),
         vec![(Format::Bc7, ColorTag::Unorm)]
     );
+    // PBR colour is sRGB but for BC6H, which has no tag (Note NC2).
     for st in [PbrAlbedo, PbrSubsurface, PbrFuzz] {
         let a = allowed_encodings(st, Target::Cs);
-        assert!(a.iter().all(|(_, t)| *t == ColorTag::Srgb), "{st:?}: {a:?}");
+        assert!(
+            a.iter()
+                .filter(|(f, _)| !f.is_hdr())
+                .all(|(_, t)| *t == ColorTag::Srgb),
+            "{st:?}: {a:?}"
+        );
     }
     for t in [Target::Cs, Target::Vanilla] {
         for st in Subtype::ALL {

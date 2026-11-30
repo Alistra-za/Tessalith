@@ -537,6 +537,9 @@ ARCHIVED (wording before the edit; superseded in part by Note LX, 2026-11-27)
 
 ## Digest
 
+ARCHIVED (wording before the edit; superseded in part by Note NC2, 2026-11-30: an explicit BC6H on a source that is not float and is 8-bit or has alpha is blocked)
+- `pbr_emissive` is BC6H only when the source is float and some finite RGB value exceeds 1.0; otherwise BC7 sRGB. `hdr_sky` is BC6H whatever the source. [O2, S3]
+
 ARCHIVED (wording before the edit; superseded in part by Note JW6, 2026-11-20)
 - Opening a folder closes every dialog and resets the Sets column's drop state and Slot commands. [AE2, BS5]
 

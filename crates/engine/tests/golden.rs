@@ -3871,7 +3871,8 @@ fn bc6h_subtypes_default_to_the_peak_mode() {
         assert_eq!(ldr["profile"]["encoder"]["effort"], "veryslow", "{preset}");
         assert_eq!(diffuse["profile"]["encoder"]["effort"], "veryslow");
     }
-    // A format forced to BC6H on another sub-type gets the same default (a rule cannot match a resolved format).
+    // A format forced to BC6H on another sub-type gets the same default (a rule cannot match a resolved format). The
+    // 8-bit `wall.png` is then blocked (FMT-BC6H-SOURCE, Note NC2), but its resolved profile is what this reads.
     let o = plan_preset(
         d.path(),
         Target::Cs,

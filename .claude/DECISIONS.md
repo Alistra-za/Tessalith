@@ -17,7 +17,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - Bake: E, M, R, W, Y, AL, BP, CL, CO, DP, FM, FN, FO, FV, HD, GV, GW, JS, LA, LE
 - Cubemaps: DL, DN, DS, DT, FA, FC, FM, FO, FQ, FT, FY, GU, HX, JY
 - Presets and config: G, N, S, T, X, AE, AL, AM, AP, AS, AV, AZ, BC, BJ, BO, BQ, BR, BV, CN, CV, FB, FL, FM, FQ, FX, FY, GU, HB, GV, GW, IA, IB, HY, JG, JT, JR, JS, JY, LA, LM, LI, LS, LR, LX, NB, LY
-- Manifest and outputs: F, M, N, S, Y, AE, AF, AL, BJ, BQ, BV, CN, CT, DM, DY, FC, FM, FZ, HB, HE, HQ, HF, HR, HS, HZ, JA, JB, JC, JQ, JR, JT, JS, JZ, JY, LA, LG, LI, LO, LS, LT, LR, LU, LV, NB
+- Manifest and outputs: F, M, N, S, Y, AE, AF, AL, BJ, BQ, BV, CN, CT, DM, DY, FC, FM, FZ, HB, HE, HQ, HF, HR, HS, HZ, JA, JB, JC, JQ, JR, JT, JS, JZ, JY, LA, LG, LI, LO, LS, LT, LR, LU, LV, NB, NC
 - Exports (PGPatcher, CS PBR, CM, XPMF, Also): P, V, AA, AB, AC, AD, AF, AG, AN, AT, BO, BR, BV, BY, CN, CO, CV, GE, GI, FM, FN, FO, FP, FT, FW, FV, HB, GV, GW, HL, HQ, HF, HJ, HT, HS, JH, JI, JN, JR, JS, JY, LB, LJ, NA
 - CLI: I, J, K, X, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK
 - GUI Files and Inspector: N, P, S, U, Z, AA, AE, AF, AG, AM, AN, AO, AV, AY, BH, BI, BN, BO, BR, BS, BV, BY, CA, CC, CD, CE, CF, CG, CV, DN, DO, DP, DU, DZ, FA, FB, FC, FD, FI, FK, FL, FM, FN, FO, FP, FT, FS, FW, FU, FY, HB, HC, HE, HG, GV, HM, HN, GW, GY, HP, IA, HL, HF, HH, IB, HJ, HR, HV, HS, JE, JD, JF, JG, JH, JI, JJ, JK, JL, JM, JN, JO, JP, JQ, JR, JT, JU, JS, JV, JW, JX, JY, LB, LC, LD, LM, LE, LF, LG, LI, LJ, LQ, NC
@@ -58,7 +58,7 @@ Rules still in force at 2.0, one or two lines each, with the 1.x IDs (in `.claud
 - Hair diffuse is cutout + blend by default; a `multilayer` diffuse's alpha is data. [AK1, S-shader-5]
 - Plain normals (`_n`, `_normal`, `_norm`) default to DirectX green; `IN-GREEN-UNSTATED` is Info; explicit settings win unchanged. [AW1, AW2, AW3, W13]
 - A packed map cannot use an HDR format (BC6H and packing are mutually exclusive). [S12]
-- `pbr_emissive` is BC6H only when the source is float and some finite RGB value exceeds 1.0; otherwise BC7 sRGB. `hdr_sky` is BC6H whatever the source. [O2, S3]
+- `pbr_emissive` is BC6H only when the source is float and some finite RGB value exceeds 1.0; otherwise BC7 sRGB. `hdr_sky` is BC6H whatever the source. An explicit `format` wins in both directions, but an explicit BC6H on a source that is not float and is 8-bit or has alpha is then blocked (FMT-BC6H-SOURCE). [O2, S3, NC2]
 - A float source (float TIFF, EXR, HDR, float DDS) is linear light; Preprocess never sRGB-decodes it. [S1]
 - OpenEXR alpha is un-premultiplied on load. [BQ15]
 - `IN-NONFINITE` is reported once at plan time; statistics skip non-finite samples. [S9, BC6]
@@ -2746,3 +2746,4 @@ An opt-in BC1 encode whose error weights follow each block's own channel ranges,
 ## Note NC — BC6H for colour maps (main team, 2026-11-30)
 
 - **NC1 Version 3.3.0.** The workspace is at 3.3.0 (a bug fix in 3.3, no MAJOR bump, owner) while `RELEASED_ENGINE_VERSION` stays 3.2.0. Per NB1, every `encode_version` arm that returned `ENGINE_VERSION` is written as the literal "3.2.0" in the same commit, so the bump moves no arm; later tasks of this note set an arm to `ENGINE_VERSION` only where they change that type's output.
+- **NC2 FMT-BC6H-SOURCE (owner, design Goal 2).** Under cs, BC6H on a `Category::Color` sub-type other than the cubemap (whose BC6H stays CFG-INVALID alone) needs a float source, or one of 16 bits or more without varying alpha (`AlphaContent::Constant255` is no alpha; a 16-bit greyscale PNG loads as 16-bit with 1 channel, so it passes); any other source gets the blocking FMT-BC6H-SOURCE, whose message names the depth, the alpha or both; LOSS-ALPHA-DATA is then not raised for the same job, and an explicit `alpha.policy = remove` does not lift the rule (`policy::bc6h_source_fault` is the one rule; `--allow` clears it). There is no fallback: a BC6H from any layer, a user preset included, blocks a failing file, and PBR albedo, subsurface and fuzz now take BC6H (not RGBA16F); `check_profile` never runs on the packed pass-one placeholder, and no packed sub-type is a colour one. The verdict change moves the eleven colour arms (`pbr_emissive` and the ten Kaiser colour types) to `ENGINE_VERSION`; `hdr_sky` and the cubemap keep theirs.

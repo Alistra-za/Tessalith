@@ -49,6 +49,7 @@ For anyone who saw a code in the Problems list or a conversion log: what it mean
 | `FMT-CS-SKIN-LOADER` | blocking | Community Shaders' loader reads only RGBA8, BGRA8, BC1, BC2, BC3 and BC7 on a skin map (BC5 on `skin_detail`); any other format loads as nothing. Acknowledging it doesn't lift it. | Pick a format the loader reads. |
 | `FMT-BC1-ALPHA` | blocking | BC1 with alpha kept, without `encoder.bc1_alpha` or with `data` alpha that isn't empty ([BC1 alpha](Texture-Types.md#alpha)). | Turn on `encoder.bc1_alpha`, use BC7 or BC3, or `remove`. |
 | `FMT-RGB8-ALPHA` | blocking | RGB8 with alpha kept. | Use BC7 or RGBA8, or `remove` the alpha. |
+| `FMT-BC6H-SOURCE` | blocking | BC6H on a colour map from an 8-bit source or one with alpha. | Use BC7, or a 16-bit source without alpha. |
 | `FMT-PERCEPTUAL-DATA` | error | Perceptual encoding on a data map. | Turn `encoder.perceptual` off. |
 | `FMT-HDR-SOURCE` | info | Why a `pbr_emissive` is BC6H (float source above 1.0) or BC7 sRGB. | Set `format` on the file to choose. |
 | `TAG-SRGB-VANILLA` | error | `_SRGB` under `vanilla`. | UNORM ([rule](Texture-Types.md#srgb-or-unorm)). |

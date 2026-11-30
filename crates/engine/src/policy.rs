@@ -632,7 +632,8 @@ pub fn layered_profile(
 }
 
 /// `layered_profile` for a packed output whose image does not exist yet (DECISIONS Note M6): `f.analysis` is a
-/// placeholder, so rules that match on `alpha` (whatever the value) are ignored.
+/// placeholder, so rules that match on `alpha` (whatever the value) are ignored. No `check_profile` runs on it, so
+/// FMT-BC6H-SOURCE never judges the placeholder's facts; pass two (`finish_recipe`) checks the packed image (Note NC2).
 pub fn layered_profile_placeholder(
     ctx: &ResolveCtx,
     f: &FileFacts,
@@ -1540,14 +1541,63 @@ fn grass_encoding_bad(f: Format, tag: ColorTag) -> bool {
     f != Format::Bc7 || tag == ColorTag::Srgb
 }
 
-/// Whether `st` may take an HDR format (owner, 2026-10-13): never a normal or a data map (linear UNORM only), and
-/// of the PBR colour maps only the emissive (PBR `_f` and `_g` are sRGB only, BC6H the option for an emissive `_g`).
-fn takes_hdr(st: Subtype) -> bool {
+/// Whether `st` may take the HDR format `format` (owner, 2026-10-13): never a normal or a data map (linear UNORM
+/// only). PBR colour takes BC6H (Note NC2; the source rule is `bc6h_source_fault`), and of the PBR colour maps only
+/// the emissive takes RGBA16F.
+fn takes_hdr(st: Subtype, format: Format) -> bool {
     match st.category() {
         Category::Normal | Category::Grayscale | Category::MixedPacked => false,
-        Category::Color => !st.is_pbr_color() || st == Subtype::PbrEmissive,
+        Category::Color => {
+            !st.is_pbr_color() || st == Subtype::PbrEmissive || format == Format::Bc6hUf16
+        }
         Category::Hdr => true,
     }
+}
+
+/// Why a source cannot take BC6H on a colour map (Note NC2): its bit depth when below 16, and whether it has
+/// varying alpha.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bc6hSourceFault {
+    pub depth: Option<u8>,
+    pub alpha: bool,
+}
+
+impl Bc6hSourceFault {
+    /// The FMT-BC6H-SOURCE message.
+    pub fn reason(&self) -> String {
+        let detail = match (self.depth, self.alpha) {
+            (Some(d), true) => format!("{d}-bit, with alpha"),
+            (Some(d), false) => format!("{d}-bit"),
+            (None, _) => "has alpha".to_string(),
+        };
+        format!("BC6H needs a 16-bit or deeper source without alpha (this source: {detail})")
+    }
+}
+
+/// Note NC2: BC6H on a `Category::Color` sub-type under cs needs a 16-bit or deeper source without varying alpha.
+/// One rule for validation and every GUI picker or write guard; a float source, a cubemap (CFG-INVALID refuses its
+/// BC6H) and every other format or target are outside it.
+pub fn bc6h_source_fault(
+    st: Subtype,
+    target: Target,
+    format: Format,
+    info: &SourceInfo,
+    alpha: AlphaContent,
+) -> Option<Bc6hSourceFault> {
+    if format != Format::Bc6hUf16
+        || st.category() != Category::Color
+        || st == Subtype::Cubemap
+        || target != Target::Cs
+        || info.is_float
+    {
+        return None;
+    }
+    // Constant255 (alpha at or near 255 everywhere) is no alpha.
+    let fault = Bc6hSourceFault {
+        depth: (info.bit_depth < 16).then_some(info.bit_depth),
+        alpha: info.has_alpha && alpha == AlphaContent::Varying,
+    };
+    (fault.depth.is_some() || fault.alpha).then_some(fault)
 }
 
 /// The checks of `check_profile` that read only the sub-type, its category, the target, the format and the tag: the
@@ -1600,7 +1650,8 @@ fn encoding_warnings(
         );
     }
     // Owner, 2026-10-11: a packed map and an HDR format are mutually exclusive (packed channels are 8-bit data,
-    // often with alpha). Owner, 2026-10-13: so are a normal, a grayscale map and non-emissive PBR colour.
+    // often with alpha). Owner, 2026-10-13: so are a normal and a grayscale map; RGBA16F and non-emissive PBR colour
+    // are too (Note NC2).
     if hdr && category == Category::MixedPacked {
         add(
             CfgInvalid,
@@ -1610,12 +1661,18 @@ fn encoding_warnings(
                 hdr_name(format)
             ),
         );
-    } else if hdr && !takes_hdr(st) && target == Target::Cs {
+    } else if hdr && !takes_hdr(st, format) && target == Target::Cs {
         // Outside cs the HDR error at the end of `check_profile` is the one root cause.
+        let why = if st.is_pbr_color() {
+            // Only RGBA16F reaches here: every PBR colour map takes BC6H.
+            "of the PBR colour maps only the emissive takes it"
+        } else {
+            "a normal or data map is linear UNORM"
+        };
         add(
             CfgInvalid,
             format!(
-                "{} is not for {}: a normal or data map is linear UNORM, PBR colour but emissive is sRGB; choose another format",
+                "{} is not for {}: {why}; choose another format",
                 hdr_name(format),
                 st.id()
             ),
@@ -1896,6 +1953,8 @@ pub fn check_profile(p: &Profile, f: &FileFacts, alpha_explicit: bool) -> Vec<Wa
     let mut add = |c: Code, m: String| w.push(Warning::new(c, m));
     // An HDR format (BC6H, RGBA16F) outside cs cannot be acknowledged: an error, added after the other checks.
     let hdr_outside_cs = hdr_outside_cs(p.format, p.target);
+    // Note NC2: BC6H on a colour map from an 8-bit source or one with alpha; None outside cs (`hdr_outside_cs`).
+    let bc6h_fault = bc6h_source_fault(st, p.target, p.format, f.info, a.alpha);
     if p.mips.normal_base == NormalBase::Keep && st.needs_unit_base(p.format) {
         add(
             CfgInvalid,
@@ -2145,9 +2204,11 @@ pub fn check_profile(p: &Profile, f: &FileFacts, alpha_explicit: bool) -> Vec<Wa
     // A grayscale map that picks A (`channels.grayscale_source = "a"`) packs the alpha as its data (Note FM36).
     let alpha_is_data =
         p.category == Category::Grayscale && p.channels.grayscale_source == GraySource::A;
+    // Note NC2 (P6): FMT-BC6H-SOURCE names the alpha too, so one cause raises one code.
     if a.alpha == AlphaContent::Varying
         && !explicit_remove
         && !alpha_is_data
+        && bc6h_fault.is_none()
         && (p.alpha.policy == AlphaPolicy::Remove || !stores_alpha(p))
     {
         // A PBR normal's vanilla specular alpha is dropped silently (no code); anything else blocks.
@@ -2359,6 +2420,9 @@ pub fn check_profile(p: &Profile, f: &FileFacts, alpha_explicit: bool) -> Vec<Wa
             )
             .with_data(json!({ "samples": samples })),
         );
+    }
+    if let Some(fault) = bc6h_fault {
+        w.push(Warning::new(FmtBc6hSource, fault.reason()));
     }
     if hdr_outside_cs {
         // Not a "—" cell with a fallback to accept: `--allow CFG-UNAVAILABLE` must not let it through [D#3].

@@ -23,6 +23,7 @@
 //! and ALPHA-BC1-ONE-BIT (BC1 1-bit alpha on a source with soft alpha, DECISIONS Note FM)
 //! and PACK-SOURCE-RESIZED (a smaller pack, derive or fill source enlarged to the largest, DECISIONS Note FM30).
 //! and FMT-RGB8-ALPHA (a 24-bit RGB output for a texture that keeps its alpha, DECISIONS Note FM38).
+//! and FMT-BC6H-SOURCE (BC6H on a colour map from an 8-bit source or one with alpha, DECISIONS Note NC2).
 //! and OUT-KEPT-OLDER-ENCODE / OUT-KEPT-LOWER-TARGET (outputs `if-changed` kept, counted per run, DECISIONS Note JA).
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -77,6 +78,8 @@ codes! {
     FmtBc1Alpha = "FMT-BC1-ALPHA" => Blocking,
     // Note FM38: rgb8 stores no alpha, so a texture whose alpha is kept cannot be written as one.
     FmtRgb8Alpha = "FMT-RGB8-ALPHA" => Blocking,
+    // Note NC2: BC6H on a colour map needs a 16-bit or deeper source without alpha.
+    FmtBc6hSource = "FMT-BC6H-SOURCE" => Blocking,
     FmtPerceptualData = "FMT-PERCEPTUAL-DATA" => Error,
     FmtHdrSource = "FMT-HDR-SOURCE" => Info,
     AlphaExactOffM = "ALPHA-EXACT-OFF-M" => Blocking,
@@ -269,7 +272,7 @@ mod tests {
 
     #[test]
     fn codes_count() {
-        assert_eq!(Code::ALL.len(), 97);
+        assert_eq!(Code::ALL.len(), 98);
         assert_eq!(Code::EncBc1WeightsIgnored.severity(), Severity::Warning);
         assert_eq!(
             Code::parse("ENC-BC1-WEIGHTS-IGNORED"),
@@ -284,6 +287,8 @@ mod tests {
         assert_eq!(Code::ResizeNoReference.severity(), Severity::Info);
         assert_eq!(Code::parse("FMT-RGB8-ALPHA"), Some(Code::FmtRgb8Alpha));
         assert_eq!(Code::FmtRgb8Alpha.severity(), Severity::Blocking);
+        assert_eq!(Code::parse("FMT-BC6H-SOURCE"), Some(Code::FmtBc6hSource));
+        assert_eq!(Code::FmtBc6hSource.severity(), Severity::Blocking);
         assert_eq!(Code::ALL.last(), Some(&Code::CubeNoMips));
         assert_eq!(Code::CubeFaces.severity(), Severity::Error);
         assert_eq!(Code::parse("CUBE-NO-MIPS"), Some(Code::CubeNoMips));

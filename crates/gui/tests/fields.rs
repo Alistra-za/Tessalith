@@ -613,8 +613,10 @@ fn format_pickers_offer_only_compatible_encodings() {
         encoding_options(Target::Cs, &grass),
         vec![((Format::Bc7, ColorTag::Unorm), "BC7 · linear".to_string())]
     );
+    // Every non-HDR pair is sRGB; BC6H has no tag (Note NC2).
     assert!(pairs(Subtype::PbrAlbedo)
         .iter()
+        .filter(|(f, _)| !f.is_hdr())
         .all(|(_, t)| *t == ColorTag::Srgb));
     let n = pairs(Subtype::Normal);
     assert!(n.contains(&(Format::Bc7, ColorTag::Unorm)));
