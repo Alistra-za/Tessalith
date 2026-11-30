@@ -870,6 +870,25 @@ fn a_child_branch_linear_pick_holds_over_the_parents_same_suffix_rule() {
     h.state_mut().presets_model().select("child");
     h.run();
     assert_eq!(branch(&mut h), want, "reloaded");
+    // With the branch's own keys set, Linear is written over the branch without them, the parent's rule kept
+    // (`Branch::weighting_inherited`), not over AP11's hint profile, which leaves the parent's rule out too.
+    open_combo(&mut h);
+    // The BC7 sub-type keeps its Perceptual tick beside the branch: the combo's entry is the other node.
+    h.query_all_by_label("Perceptual")
+        .find(|n| n.accesskit_node().role() != Role::CheckBox)
+        .expect("the combo's Perceptual entry")
+        .click();
+    h.run();
+    assert_eq!(
+        branch(&mut h).0,
+        Some(json!(true)),
+        "premise: an own Perceptual pick"
+    );
+    open_combo(&mut h);
+    h.get_by_label("Linear").click();
+    h.run();
+    assert_eq!(branch(&mut h), want, "Linear over an own Perceptual pick");
+    h.state_mut().presets_model().save().unwrap();
     let mut r = engine::presets::PresetRegistry::builtin().unwrap();
     r.add_dir(dir.path());
     assert!(
