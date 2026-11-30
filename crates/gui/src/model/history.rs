@@ -270,8 +270,13 @@ pub fn recorded_keys<P: AsRef<std::path::Path>>(
 pub fn normalized_records(
     shas: &std::collections::BTreeMap<String, String>,
 ) -> std::collections::BTreeMap<String, String> {
+    // FS-C64: when two spellings fold to one key, the entry already spelled that way wins (as `record_for` finds the
+    // exact key first); a legacy spelling never overrides it.
     shas.iter()
-        .map(|(k, v)| (normalized_key(k), v.clone()))
+        .filter_map(|(k, v)| {
+            let keyed = normalized_key(k);
+            (keyed == *k || !shas.contains_key(&keyed)).then(|| (keyed, v.clone()))
+        })
         .collect()
 }
 

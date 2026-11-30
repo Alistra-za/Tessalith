@@ -241,6 +241,51 @@ fn an_export_does_not_restore_a_legacy_copy_key_another_instance_removed() {
     );
 }
 
+/// FS-C64: a stale legacy spelling of a copy's key (`\`-separated, holding the hash of the bytes now on disk) never
+/// overrides the exact key's newer record, so the copy finisher keeps a copy edited outside Tessalith. Catches a
+/// normalization in which the later-sorting legacy spelling wins and grants the replacement.
+#[test]
+fn a_stale_legacy_copy_spelling_never_grants_replacing_the_copy() {
+    use engine::publish::sha256_hex;
+    use sdc_gui::model::history::{normalized_key, record_key, sha256_of};
+    use sdc_gui::sets_doc::HashTable;
+    use std::collections::{BTreeMap, BTreeSet};
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _src, copy) = crate::pbr_export::vanilla_borrow(d.path());
+    export_through(&mut m);
+    idle(&mut m);
+    let exact = record_key(&copy);
+    let new = sha256_of(&copy).expect("the copy is written");
+    assert_eq!(
+        m.sets_doc.as_ref().unwrap().copy_shas().get(&exact),
+        Some(&new),
+        "guard: the exact key holds the copy's hash"
+    );
+    let (dir, name) = exact.rsplit_once('/').unwrap();
+    let legacy = format!("{dir}\\{name}");
+    assert_eq!(
+        normalized_key(&legacy),
+        exact,
+        "guard: the spellings fold to one key"
+    );
+    let old = b"edited outside Tessalith".to_vec();
+    std::fs::write(&copy, &old).unwrap();
+    let both = BTreeMap::from([(exact.clone(), new), (legacy, sha256_hex(&old))]);
+    m.sets_doc
+        .as_mut()
+        .unwrap()
+        .record_table(HashTable::Copy, &both, &BTreeSet::new())
+        .unwrap();
+    export_through(&mut m);
+    idle(&mut m);
+    assert_eq!(
+        std::fs::read(&copy).unwrap(),
+        old,
+        "the copy is kept: {:?}",
+        m.export.notes
+    );
+}
+
 /// BD2/P21, superseded: the JSON hash is recorded at write time, so discarding the unsaved edits after an export
 /// does not make the next export ask about Tessalith's own JSON.
 #[test]
