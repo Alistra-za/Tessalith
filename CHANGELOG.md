@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Pack: packs exported textures into Skyrim SE BSAs (`sdc pack`, **Pack…** in the GUI). Large textures are stored so the Faster Archives mod can unpack them in parallel; the game reads them with or without it.
+
 ## 3.2.0
 
 ### Main
