@@ -253,7 +253,11 @@ fn block(
         if card && SHARED_FIELDS.contains(&f.name) {
             continue;
         }
-        if landscape && !pgp && LANDSCAPE_UNREAD.contains(&f.name) && !b.values.contains_key(f.name)
+        if landscape
+            && !pgp
+            && LANDSCAPE_UNREAD.contains(&f.name)
+            && !b.values.contains_key(f.name)
+            && !b.bad.iter().any(|k| k == f.name)
         {
             hidden += 1;
             continue;

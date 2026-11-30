@@ -999,6 +999,29 @@ fn the_entry_status_text_matches_what_export_writes() {
     h.get_by_label_contains(sdc_gui::ui::cs_pbr::NO_ENTRY_NO_MATCH);
 }
 
+/// Round 3 (NA2): an unlinked PBR Landscape set still draws the row of a texture-set value of the wrong type, ticked,
+/// though the landscape shader never reads that field.
+#[test]
+fn an_unlinked_set_shows_its_malformed_texture_set_rows() {
+    use sdc_gui::model::cs_pbr::Statics;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = model(d.path(), &[]);
+    m.add_cs_block(SET, Kind::Txst);
+    m.set_cs_statics(SET, Statics::Never);
+    m.set_cs_value(SET, Kind::Txst, "subsurfaceOpacity", Some(json!("half")));
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let mut h = harness(m, |ui, m| {
+        let views = sdc_gui::model::sets::views(m);
+        let v = views.iter().find(|v| v.id == SET).expect("the set");
+        sdc_gui::ui::cs_pbr::card(ui, m, v);
+    });
+    let row = h.get_by_role_and_label(Role::CheckBox, field_label("subsurfaceOpacity"));
+    assert_eq!(
+        row.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+}
+
 /// Round 2: the CS card's mirror answer is the plan's, however the plan arrives. A re-plan (`carry_views` keeps the
 /// views' storage) that stops the set being a PGPatcher JSON set takes the mirrored row texts away.
 #[test]
