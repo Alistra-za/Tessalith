@@ -129,7 +129,7 @@ The rules and thresholds are on [Validation and output](Validation-and-Output.md
 | Code | Severity | Meaning | Fix |
 |---|---|---|---|
 | `ENC-WEIGHTS-IGNORED` | warning | `encoder.bc7_weights` has no effect: the format isn't BC7, or `encoder.perceptual` is on. | Remove `encoder.bc7_weights`, or turn perceptual off. |
-| `ENC-BC1-WEIGHTS-IGNORED` | warning | `encoder.bc1_weights = "channel"` has no effect: the format isn't BC1 or BC3, `encoder.bc1_alpha` is on (BC1), or `encoder.perceptual` is on. The message names the first of these. The file is encoded without it. | Remove `encoder.bc1_weights`, or turn off what the message names. |
+| `ENC-BC1-WEIGHTS-IGNORED` | warning | `encoder.bc1_weights = "channel"` has no effect: the format isn't BC1 or BC3, `encoder.bc1_alpha` is on (BC1), or `encoder.perceptual` is on. The message names the first of these. Only `channel` raises it. The file is encoded without it. | Set `encoder.bc1_weights = "linear"` on the file, or turn off what the message names. |
 | `OUT-UNKNOWN-EXISTING` | warning | An existing output with no manifest record was kept ([re-runs](Validation-and-Output.md#re-runs-and-if-changed)). | Replace it from the command line: [CLI reference](CLI-Reference.md#re-runs-and-if-changed). |
 | `OUT-KEPT-OLDER-ENCODE` | info | Outputs written by an older encode version were kept. One line per run, with counts per format and texture type. | Add `--ev` to re-encode them, or `--ev --property <words>` for only some: [CLI reference](CLI-Reference.md#re-runs-and-if-changed). |
 | `OUT-KEPT-LOWER-TARGET` | info | Outputs encoded at a higher quality target than the settings now ask for were kept. One line per run. | Nothing to do. `--on-existing overwrite` encodes them again at the lower target. |

@@ -98,7 +98,7 @@ I'd spend that effort elsewhere. A user who wants a better `_rmaos` should keep 
 
 ## Channel weighted BC1 (2026-11-29)
 
-For anyone choosing BC1 for an `_rmaos` and asking whether the encoder can keep roughness and AO steps. Measured on `main` at 5ee62b3a with a spike (branch `spike/bc1-channel-weighted`, never merged), on the VM (i9-13900K, 6 vCPUs, wine 11.0, AVX2). The shipped formula and its ruling are DECISIONS LY1.
+For anyone choosing BC1 for an `_rmaos` and asking whether the encoder can keep roughness and AO steps. Measured on `main` at 5ee62b3a with a spike (branch `spike/bc1-channel-weighted`, never merged), on the VM (i9-13900K, 6 vCPUs, wine 11.0, AVX2). Every file is an `_rmaos` from `textures-10k` (see Sample above). The shipped formula and its ruling are DECISIONS LY1.
 
 ### What I tried
 - **The refit as extra trials.** dxt_cpt's per-channel refit, run after the main search as extra endpoint pairs, and the search run again when one won. Seeding it inside the search I did not measure.
@@ -134,11 +134,11 @@ Against `bcenc`, per file, better / tie / worse (mean change for R and B):
 
 4x on R is better on exactly half the files, the least rule 2 allows. The cost is metallic: its RMSE goes from 3.16 to 4.75 (2x: 4.04), and its flat blocks rise (table).
 
-Encode time is 1.0415x for 4x and 1.036x for 2x. I picked 4x on the owner's call, "stepping is much more visible on roughness and ao". The setting reaches output identity through the profile hash, so no `encode_version` arm moves. BC3's colour half takes the same weights (DECISIONS LY5), four-colour only as BC3 always is; I did not measure it there, and every number above is plain BC1 with three-colour blocks allowed.
+Encode time is 1.0415x for 4x and 1.036x for 2x. I picked 4x on the owner's call, "stepping is much more visible on roughness and ao". The setting reaches output identity through the profile hash, so no `encode_version` arm moves. BC3's colour half takes the same weights (DECISIONS LY5), four-colour only as BC3 always is; I did not measure it there, and every number of this weighted BC1 experiment is plain BC1 with three-colour blocks allowed.
 
-### Examples from the test set
+### Example crops
 
-Each sheet is one 128 x 128 crop of an `_rmaos` from the test set, zoomed 4x with nearest neighbour. Columns, left to right: source, today's BC1 (`bcenc`), `b2:p1F8`, `b4:p1F8` and the dxt_cpt port. Rows, top to bottom: R, G, B. Each row is stretched by the source crop's range, the same in every column; the caption under the row gives the mapping. Both weighted columns use the refit; the pictured `b4` differs from the shipped no-refit 4x on about 0.2 % of blocks. The crops come from installed-mod textures in the owner's test set, so they cannot be regenerated from the repo (the owner allowed them as an exception to the no-real-textures rule).
+Each sheet is one 128 x 128 crop of an `_rmaos`, zoomed 4x with nearest neighbour. Columns, left to right: source, today's BC1 (`bcenc`), `b2:p1F8`, `b4:p1F8` and the dxt_cpt port. Rows, top to bottom: R, G, B. Each row is stretched by the source crop's range, the same in every column; a channel constant in the crop is left unstretched. The caption under the row gives the mapping. Both weighted columns use the refit; the pictured `b4` differs from the shipped no-refit 4x on about 0.2 % of blocks. The crops are installed-mod textures, so they cannot be regenerated from the repo (the owner allowed them as an exception to the no-real-textures rule).
 
 Where it helps most, three files of the confirm set:
 
@@ -152,13 +152,13 @@ Where today's BC1 flattens most (the five worst files in the table above), and t
 
 ![Crop of forswornarmorf, same layout. In the R row b2 and b4 are as flat and blocky as today's BC1, while the dxt_cpt port keeps more texture; the G row is constant at 0.](../img/research/bc1-channel-weighted/forswornarmorf_rmaos_R_sheet.png)
 
-![Crop of apocryphabanner01, same layout (R is the channel flattened most).](../img/research/bc1-channel-weighted/apocryphabanner01_rmaos_R_sheet.png)
+![Crop of apocryphabanner01, same layout. In the R row the grey background is the same flat 4 x 4 squares in today's BC1, b2 and b4; only the dxt_cpt port keeps its speckle.](../img/research/bc1-channel-weighted/apocryphabanner01_rmaos_R_sheet.png)
 
-![Crop of castlewallstone03, same layout (B is the channel flattened most).](../img/research/bc1-channel-weighted/castlewallstone03_rmaos_B_sheet.png)
+![Crop of castlewallstone03, same layout. In the B row today's BC1, b2 and b4 all turn the bright speckle into large flat light-grey patches; the dxt_cpt port keeps most of it.](../img/research/bc1-channel-weighted/castlewallstone03_rmaos_B_sheet.png)
 
-![Crop of redoran01, same layout (B is the channel flattened most).](../img/research/bc1-channel-weighted/redoran01_rmaos_B_sheet.png)
+![Crop of redoran01, same layout. In the B row the dark band at the bottom steps into flat bands in today's BC1, b2 and b4 alike.](../img/research/bc1-channel-weighted/redoran01_rmaos_B_sheet.png)
 
-![Crop of dwestoneborders03, same layout (B is the channel flattened most).](../img/research/bc1-channel-weighted/dwestoneborders03_rmaos_B_sheet.png)
+![Crop of dwestoneborders03, same layout. In the B row most of the crop becomes one flat grey in today's BC1, with scattered dark blocks; b2 and b4 keep only a few more of them.](../img/research/bc1-channel-weighted/dwestoneborders03_rmaos_B_sheet.png)
 
 ## Reproduce
 
@@ -169,5 +169,6 @@ The harness is a throwaway example, `crates/bcenc/examples/packed_channels.rs`, 
 3. `packed_channels.exe sample.txt results.csv` runs in about 55 seconds on 6 threads.
 4. `py -3.13 -X utf8 -I analyze.py results.csv > summary.md` prints the tables on this page.
 
-The channel weighted harness is `crates/bcenc/examples/channel_weighted.rs` on the spike branch. 
+The channel weighted harness is `crates/bcenc/examples/channel_weighted.rs` on the spike branch.
+
 Next: to try the weights, turn on the "Channel weighted" BC1 setting and compare an `_rmaos` of yours. For the refit, nothing to do for `bcenc`. Revisit only if someone wants a smaller `_rmaos` than BC7 and can live with BC1's error, and then measure a per-channel-scored search, not dxt_cpt's refit.
