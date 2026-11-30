@@ -12,13 +12,15 @@ Fail rules:
   as-above     docs/wiki/*.md: "as above" and "as below" (a section never leans on the reader's memory).
   changelog    CHANGELOG.md: each released section's ### headings are an ordered subset of Main, Engine, GUI, CLI,
                Common, with Main first (section 6). 0.8.0-alpha.1 is allowlisted by name.
-  budget       docs/wiki/*.md: size limits of section 4. Every page not starting with "_" is linked from _Sidebar.md.
+  budget       docs/wiki/*.md: size limits of section 4 (a page over the limit is compacted, never split). Every page
+               not starting with "_" is linked from _Sidebar.md.
   callout      docs/wiki/*.md: at most two IMPORTANT lines per page. README.md, docs/gui.md and docs/wiki/*.md: no
                BOM, no image with empty alt text.
   release-notes
                RELEASE-NOTES.md: no BOM; one "## " heading, "Unreleased" or a version, as the first line; one to
                twelve top-level bullets; the last line is exactly RELEASE_LINK (section 6). Code fences are skipped.
-Warning rule: six or more top-level bullets in a row on a wiki page (_Sidebar.md excluded).
+Warning rules: six or more top-level bullets in a row on a wiki page (_Sidebar.md excluded); a general wiki page
+past the warning size of section 4.
 """
 # shortcut: the scans read text line by line, so a phrase split across two lines is missed and a phrase inside a
 # code fence is judged like prose; upgrade when a page needs either.
@@ -30,8 +32,10 @@ import sys
 # Section 4 numbers. "About" means 5 % over (and 5 % under for the lower bound).
 KB = 1024
 SLACK = 1.05
-GENERAL_BYTES = 15 * KB
-GENERAL_WORDS = 2500
+GENERAL_BYTES = 20 * KB
+GENERAL_WORDS = 3300
+WARN_BYTES = 15 * KB
+WARN_WORDS = 2500
 TABLE_PAGES = {"Texture-Types.md", "Project-Config.md", "Project-Config-Fields.md", "Diagnostic-Codes.md", "PBR-Reference.md"}
 TABLE_BYTES = 30 * KB
 NO_LIMIT_PAGES = {"CLI-Reference.md"}
@@ -122,12 +126,16 @@ def lint(root):
         elif p.name in TABLE_PAGES:
             if size > TABLE_BYTES * SLACK:
                 fails.append(f"{rel(p)}:1: budget: {size} bytes; a lookup-table page holds at most about 30 KB "
-                             f"({int(TABLE_BYTES * SLACK)} bytes). Split it by command or section group.")
+                             f"({int(TABLE_BYTES * SLACK)} bytes). Compact it.")
         else:
             if size > GENERAL_BYTES * SLACK or words > GENERAL_WORDS * SLACK:
-                fails.append(f"{rel(p)}:1: budget: {size} bytes and {words} words; a page holds at most about 15 KB "
-                             f"and 2,500 words ({int(GENERAL_BYTES * SLACK)} bytes, {int(GENERAL_WORDS * SLACK)} "
-                             f"words). Split it and update _Sidebar.md.")
+                fails.append(f"{rel(p)}:1: budget: {size} bytes and {words} words; a page holds at most about 20 KB "
+                             f"and 3,300 words ({int(GENERAL_BYTES * SLACK)} bytes, {int(GENERAL_WORDS * SLACK)} "
+                             f"words). Compact it.")
+            elif size > WARN_BYTES * SLACK or words > WARN_WORDS * SLACK:
+                warns.append(f"{rel(p)}:1: warning: {size} bytes and {words} words; past about 15 KB and 2,500 words "
+                             f"({int(WARN_BYTES * SLACK)} bytes, {int(WARN_WORDS * SLACK)} words) a page is near its "
+                             f"limit. Compact it.")
         if size < MIN_BYTES / SLACK:
             fails.append(f"{rel(p)}:1: budget: {size} bytes; a page under about 2 KB merges into its parent.")
 
