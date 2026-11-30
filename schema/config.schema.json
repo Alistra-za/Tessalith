@@ -390,7 +390,7 @@
               "type": "null"
             }
           ],
-          "description": "Plain BC1 only (Note LY2, LY3): `channel` weights each block's colour error by its own channel ranges, for\npacked maps. BC1 with 1-bit alpha, BC3's colour half and other formats ignore it, and `perceptual` wins over it.\nNot serialised when unset, so existing profile hashes hold."
+          "description": "Plain BC1 and BC3's colour half (Notes LY2, LY3, LY5): `channel` weights each block's colour error by its own\nchannel ranges, for packed maps. BC1 with 1-bit alpha and other formats ignore it, and `perceptual` wins over it.\nNot serialised when unset, so existing profile hashes hold."
         },
         "bc45_search_radius": {
           "$ref": "#/$defs/SearchRadius"
@@ -1241,7 +1241,7 @@
               "type": "null"
             }
           ],
-          "description": "Plain BC1 only (Note LY2, LY3): `channel` weights each block's colour error by its own channel ranges, for\npacked maps. BC1 with 1-bit alpha, BC3's colour half and other formats ignore it, and `perceptual` wins over it.\nNot serialised when unset, so existing profile hashes hold."
+          "description": "Plain BC1 and BC3's colour half (Notes LY2, LY3, LY5): `channel` weights each block's colour error by its own\nchannel ranges, for packed maps. BC1 with 1-bit alpha and other formats ignore it, and `perceptual` wins over it.\nNot serialised when unset, so existing profile hashes hold."
         },
         "bc45_search_radius": {
           "$ref": "#/$defs/SearchRadius"

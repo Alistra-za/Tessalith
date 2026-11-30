@@ -134,7 +134,7 @@ Against `bcenc`, per file, better / tie / worse (mean change for R and B):
 
 4x on R is better on exactly half the files, the least rule 2 allows. The cost is metallic: its RMSE goes from 3.16 to 4.75 (2x: 4.04), and its flat blocks rise (table).
 
-Encode time is 1.0415x for 4x and 1.036x for 2x. I picked 4x on the owner's call, "stepping is much more visible on roughness and ao". The setting reaches output identity through the profile hash, so no `encode_version` arm moves.
+Encode time is 1.0415x for 4x and 1.036x for 2x. I picked 4x on the owner's call, "stepping is much more visible on roughness and ao". The setting reaches output identity through the profile hash, so no `encode_version` arm moves. BC3's colour half takes the same weights (DECISIONS LY5), four-colour only as BC3 always is; I did not measure it there, and every number above is plain BC1 with three-colour blocks allowed.
 
 ### Examples from the test set
 

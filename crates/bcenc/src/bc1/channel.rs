@@ -112,4 +112,50 @@ mod tests {
             }
         }
     }
+
+    /// Note LY5: the BC3 channel entries keep the plain BC3 alpha half and encode the colour half four-colour only
+    /// with the channel weights, at the level `search` stands for, on the radius and the Max alpha search alike.
+    #[test]
+    fn bc3_channel_entries_are_plain_alpha_and_four_colour_channel_colour() {
+        use crate::{
+            bc3_encode_block_channel_on, bc3_encode_block_max_channel_on, bc3_encode_block_max_on,
+            bc3_encode_block_raw_cut_on,
+        };
+        let mut r = crate::gen::Rng(0xBC3C_C1C1_0000_0001);
+        let blocks: Vec<[[u8; 4]; 16]> = (0..4096)
+            .map(|_| {
+                let width = [r.byte() >> r.below(8), r.byte() >> r.below(8), r.byte()];
+                std::array::from_fn(|_| {
+                    std::array::from_fn(|c| {
+                        if c == 3 {
+                            r.byte()
+                        } else {
+                            r.byte() % (width[c].saturating_add(1))
+                        }
+                    })
+                })
+            })
+            .collect();
+        let cut = std::num::NonZeroU8::new(128).unwrap();
+        for path in crate::path::tested_paths() {
+            for px in &blocks {
+                let w = reference_weights(px);
+                for search in [Bc1Search::Default, Bc1Search::Fast] {
+                    let colour = match search {
+                        Bc1Search::Default => encode_on::<18>(path, px, false, w),
+                        Bc1Search::Fast => encode_on::<BC1_FAST_LEVEL>(path, px, false, w),
+                    };
+                    let what = format!("{search:?} on path {}: texels {px:?}", path.name());
+                    let got = bc3_encode_block_channel_on(path, px, 5, cut, search);
+                    let plain = bc3_encode_block_raw_cut_on(path, px, 5, 128, false, search);
+                    assert_eq!(got[..8], plain[..8], "radius alpha, {what}");
+                    assert_eq!(got[8..], colour, "radius colour, {what}");
+                    let got = bc3_encode_block_max_channel_on(path, px, cut, search);
+                    let plain = bc3_encode_block_max_on(path, px, cut, false, search);
+                    assert_eq!(got[..8], plain[..8], "max alpha, {what}");
+                    assert_eq!(got[8..], colour, "max colour, {what}");
+                }
+            }
+        }
+    }
 }

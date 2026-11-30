@@ -882,7 +882,10 @@ fn convert_raw(
     (profile, src, bytes, codes)
 }
 
-/// Note LY2: `encoder.bc1_weights = channel` on a plain BC1 `_rmaos` reaches every mip: each level's blocks are the
+/// One block's bytes for the profile the plan resolved.
+type BlockFn = dyn Fn(&Profile, &[[u8; 4]; 16]) -> Vec<u8>;
+
+/// Note LY2: `encoder.bc1_weights = channel` on plain BC1 `_rmaos` reaches every mip: each level's blocks are the
 /// channel entry's encode of that level's quantised input (built with the engine's own mip and quantise steps), and
 /// an intermediate level differs from `linear`'s. Unset and `linear` write the plain encode.
 #[test]
@@ -890,11 +893,70 @@ fn channel_weights_reach_every_mip() {
     let img = image::DynamicImage::ImageRgba8(
         image::ImageBuffer::from_raw(64, 64, packed64().concat()).unwrap(),
     );
-    let base = ["subtype=rmaos", "format=bc1", "alpha.policy=data"];
+    channel_reaches_every_mip(
+        &img,
+        &["subtype=rmaos", "format=bc1", "alpha.policy=data"],
+        8,
+        &|_, b| bcenc::bc1_encode_block_channel_with(b, bcenc::Bc1Search::Default).to_vec(),
+        &|_, b| bcenc::bc1_encode_block_with(b, true, false, bcenc::Bc1Search::Default).to_vec(),
+    );
+}
+
+/// Note LY5: on BC3 (`_rmaos` with a varying data alpha) `channel` reaches every mip of the colour half, on the
+/// radius search and on `max`: every block is the BC3 channel entry's, whose alpha half is the plain one.
+#[test]
+fn bc3_channel_weights_reach_every_mip() {
+    let px: Vec<[u8; 4]> = packed64()
+        .into_iter()
+        .enumerate()
+        .map(|(i, t)| [t[0], t[1], t[2], ((i % 64 + 2 * (i / 64)) * 3) as u8])
+        .collect();
+    let img =
+        image::DynamicImage::ImageRgba8(image::ImageBuffer::from_raw(64, 64, px.concat()).unwrap());
+    fn cut(p: &Profile) -> std::num::NonZeroU8 {
+        std::num::NonZeroU8::new(alpha_cut(&p.alpha)).unwrap()
+    }
+    let base = ["subtype=rmaos", "format=bc3", "alpha.policy=data"];
+    channel_reaches_every_mip(
+        &img,
+        &base,
+        16,
+        &|p, b| {
+            let r = radius(p.encoder.bc45_search_radius);
+            bcenc::bc3_encode_block_channel_with(b, r, cut(p), bcenc::Bc1Search::Default).to_vec()
+        },
+        &|p, b| {
+            let r = radius(p.encoder.bc45_search_radius);
+            bcenc::bc3_encode_block_with(b, r, cut(p), false, bcenc::Bc1Search::Default).to_vec()
+        },
+    );
+    let max = [base.as_slice(), &["encoder.bc45_search_radius=max"]].concat();
+    channel_reaches_every_mip(
+        &img,
+        &max,
+        16,
+        &|p, b| {
+            assert_eq!(p.encoder.bc45_search_radius, SearchRadius::Max);
+            bcenc::bc3_encode_block_max_channel_with(b, cut(p), bcenc::Bc1Search::Default).to_vec()
+        },
+        &|p, b| {
+            bcenc::bc3_encode_block_max_with(b, cut(p), false, bcenc::Bc1Search::Default).to_vec()
+        },
+    );
+}
+
+/// The body of the mip tests above: `img` converted with `base` plus each weighting; `bs` bytes a block.
+fn channel_reaches_every_mip(
+    img: &image::DynamicImage,
+    base: &[&str],
+    bs: usize,
+    channel_block: &BlockFn,
+    plain_block: &BlockFn,
+) {
     let run = |w: Option<&str>| {
         let mut sets = base.to_vec();
         sets.extend(w);
-        convert_raw(&img, &sets)
+        convert_raw(img, &sets)
     };
     // Per level: (the DDS bytes, the level's encoder input, its size).
     let levels = |(p, src, bytes, _): &(Profile, Rgba32F, Vec<u8>, _)| {
@@ -908,11 +970,14 @@ fn channel_weights_reach_every_mip() {
             .zip(&chain)
             .map(|((w, h, r), level)| {
                 let EncoderInput::Ldr(px) = to_encoder_input(level, &work, p) else {
-                    panic!("BC1 is LDR")
+                    panic!("BC1 and BC3 are LDR")
                 };
                 (f.data[r.clone()].to_vec(), px, *w, *h)
             })
             .collect::<Vec<_>>()
+    };
+    let expect = |p: &Profile, px: &[[u8; 4]], w: u32, h: u32, f: &BlockFn| {
+        per_block(px, w, h, &|b| f(p, b))
     };
     let channel = run(Some("encoder.bc1_weights=channel"));
     assert_eq!(channel.0.encoder.bc1_weights, Some(Bc1Weights::Channel));
@@ -926,13 +991,22 @@ fn channel_weights_reach_every_mip() {
         channel.3
     );
     let linear = run(Some("encoder.bc1_weights=linear"));
+    let unset = run(None);
     let (ch, lin) = (levels(&channel), levels(&linear));
     for (l, (bytes, px, w, h)) in ch.iter().enumerate() {
-        assert_eq!(*bytes, channel_bc1(px, *w, *h), "level {l} ({w}x{h})");
+        assert_eq!(
+            *bytes,
+            expect(&channel.0, px, *w, *h, channel_block),
+            "level {l} ({w}x{h})"
+        );
     }
-    for (what, got) in [("unset", levels(&run(None))), ("linear", lin.clone())] {
-        for (l, (bytes, px, w, h)) in got.iter().enumerate() {
-            assert_eq!(*bytes, plain_bc1(px, *w, *h, false), "{what} level {l}");
+    for (what, run) in [("unset", &unset), ("linear", &linear)] {
+        for (l, (bytes, px, w, h)) in levels(run).iter().enumerate() {
+            assert_eq!(
+                *bytes,
+                expect(&run.0, px, *w, *h, plain_block),
+                "{what} level {l}"
+            );
         }
     }
     // The inputs agree (the setting changes no mip), and a level between the first and the last has a block that
@@ -942,8 +1016,8 @@ fn channel_weights_reach_every_mip() {
     assert!(
         (1..last).any(|l| ch[l]
             .0
-            .chunks(8)
-            .zip(lin[l].0.chunks(8))
+            .chunks(bs)
+            .zip(lin[l].0.chunks(bs))
             .any(|(a, b)| a != b)),
         "no intermediate level differs from linear"
     );
@@ -951,7 +1025,8 @@ fn channel_weights_reach_every_mip() {
 
 /// Note LY2: `channel` changes nothing where it does not apply. Each fixture is one the channel entry would encode
 /// differently (asserted first), yet the output is the path's own: perceptual BC1 is the perceptual encode, BC1 with
-/// 1-bit alpha is the alpha entry, BC3 and BC7 are the unset profile's bytes.
+/// 1-bit alpha is the alpha entry, BC7 is the unset profile's bytes. Perceptual BC3 is the perceptual BC3 encode
+/// (Note LY5: BC3 takes the weights only without perceptual).
 #[test]
 fn channel_weights_are_ignored_where_they_do_not_apply() {
     let (w, h) = (64, 64);
@@ -1009,14 +1084,20 @@ fn channel_weights_are_ignored_where_they_do_not_apply() {
         want
     );
 
-    let mut bc3 = bc1.clone();
+    let mut bc3 = perceptual.clone();
     bc3.format = Format::Bc3;
-    let today = encode(&input, w, h, &with(&bc3, None));
-    let colour = |b: &[u8]| -> Vec<u8> { b.chunks(16).flat_map(|k| k[8..].to_vec()).collect() };
-    assert_ne!(colour(&today), channel, "BC3 colour fixture");
+    let cut = std::num::NonZeroU8::new(alpha_cut(&bc3.alpha)).unwrap();
+    let r = radius(bc3.encoder.bc45_search_radius);
+    let want = per_block(&px, w, h, &|b| {
+        bcenc::bc3_encode_block_with(b, r, cut, true, bcenc::Bc1Search::Default).to_vec()
+    });
+    let channel3 = per_block(&px, w, h, &|b| {
+        bcenc::bc3_encode_block_channel_with(b, r, cut, bcenc::Bc1Search::Default).to_vec()
+    });
+    assert_ne!(want, channel3, "perceptual BC3 fixture");
     assert_eq!(
         encode(&input, w, h, &with(&bc3, Some(Bc1Weights::Channel))),
-        today
+        want
     );
 
     let mut bc7 = bc1.clone();

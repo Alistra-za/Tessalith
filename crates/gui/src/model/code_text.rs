@@ -115,7 +115,7 @@ pub fn code_sentence(code: Code) -> &'static str {
         ValHeader => "The written DDS header isn't valid — export again",
         ValMipError => "A mip level strays from its source — check the filter or the source",
         EncWeightsIgnored => "The BC7 weighting has no effect with this format, so it is ignored. The file is fine.",
-        EncBc1WeightsIgnored => "The BC1 channel weighting has no effect here, so it is ignored. The file is fine.",
+        EncBc1WeightsIgnored => "The channel weighting has no effect here, so it is ignored. The file is fine.",
         InDuplicate => "Two files claim the same slot — remove or rename one",
         InPackingInput => "A packing input is missing or unusable — check the files of this set",
         InDecode => "This image could not be read — replace the file",
@@ -252,7 +252,7 @@ pub fn note_sentence(w: &engine::codes::Warning) -> String {
         Code::DimNpot | Code::EncWeightsIgnored => Some(code_sentence(w.code).to_string()),
         // `"... has no effect: {why}"` (`engine/src/policy.rs`, Note LY2): the row keeps the engine's reason.
         Code::EncBc1WeightsIgnored => w.message.split_once("has no effect: ").map(|(_, why)| {
-            format!("The BC1 channel weighting has no effect: {why}, so it is ignored. The file is fine.")
+            format!("The channel weighting has no effect: {why}, so it is ignored. The file is fine.")
         }),
         _ => None,
     };
@@ -499,11 +499,11 @@ mod tests {
             note_sentence(&w(
                 "`encoder.bc1_weights = channel` has no effect: encoder.bc1_alpha is on"
             )),
-            "The BC1 channel weighting has no effect: encoder.bc1_alpha is on, so it is ignored. The file is fine."
+            "The channel weighting has no effect: encoder.bc1_alpha is on, so it is ignored. The file is fine."
         );
         assert_eq!(note_sentence(&w("other text")), "other text");
         // The row shows that sentence, not the code's bare one.
-        let row = "The BC1 channel weighting has no effect: the format is not BC1, so it is ignored. The file is fine.";
+        let row = "The channel weighting has no effect: the format is not BC1 or BC3, so it is ignored. The file is fine.";
         assert_eq!(shown_for(Some(Code::EncBc1WeightsIgnored), row), row);
     }
 

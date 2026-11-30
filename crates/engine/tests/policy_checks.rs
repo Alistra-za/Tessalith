@@ -3549,9 +3549,9 @@ fn bc1_refuses_a_complex_material_with_empty_alpha_and_says_why() {
     );
 }
 
-/// Note LY2: `encoder.bc1_weights = channel` gives one ENC-BC1-WEIGHTS-IGNORED where it has no effect, naming the
-/// first reason in the order format, `bc1_alpha`, perceptual, read on the resolved profile (a preset's perceptual
-/// counts). Plain BC1 is silent, and so are unset and `linear` everywhere.
+/// Note LY2, LY5: `encoder.bc1_weights = channel` gives one ENC-BC1-WEIGHTS-IGNORED where it has no effect, naming
+/// the first reason in the order format (not BC1 or BC3), `bc1_alpha` (BC1 only), perceptual, read on the resolved
+/// profile (a preset's perceptual counts). Plain BC1 and BC3 are silent, and so are unset and `linear` everywhere.
 #[test]
 fn enc_bc1_weights_ignored_names_the_first_reason() {
     let ignored = |j: &ResolvedJob| -> Vec<String> {
@@ -3575,10 +3575,15 @@ fn enc_bc1_weights_ignored_names_the_first_reason() {
     let (alpha, perceptual) = ("encoder.bc1_alpha=true", "encoder.perceptual=true");
     for (sets, why) in [
         (
-            vec!["format=bc3", alpha, perceptual],
-            "the format is not BC1",
+            vec!["format=bc7", alpha, perceptual],
+            "the format is not BC1 or BC3",
         ),
-        (vec!["format=bc7"], "the format is not BC1"),
+        (vec!["format=bc7"], "the format is not BC1 or BC3"),
+        // Note LY5: BC3 takes the weights; `bc1_alpha` is no reason there, since BC3 ignores it.
+        (
+            vec!["format=bc3", alpha, perceptual],
+            "encoder.perceptual is on",
+        ),
         (
             vec!["format=bc1", alpha, perceptual],
             "encoder.bc1_alpha is on",
@@ -3593,9 +3598,9 @@ fn enc_bc1_weights_ignored_names_the_first_reason() {
     let j = diffuse(Target::Vanilla, &["format=bc1", channel]);
     assert!(j.profile.encoder.perceptual, "{:?}", j.profile.encoder);
     assert_eq!(ignored(&j), says("encoder.perceptual is on"));
-    // Plain BC1: the setting applies.
+    // Plain BC1 and BC3: the setting applies.
     let rmaos = |sets: &[&str]| {
-        let mut all = vec!["subtype=rmaos", "format=bc1", "alpha.policy=data"];
+        let mut all = vec!["subtype=rmaos", "alpha.policy=data"];
         all.extend_from_slice(sets);
         run(
             Target::Cs,
@@ -3607,11 +3612,14 @@ fn enc_bc1_weights_ignored_names_the_first_reason() {
             &[],
         )
     };
-    let j = rmaos(&[channel]);
-    assert_eq!(j.status, JobStatus::Ready, "{:?}", j.warnings);
-    assert!(ignored(&j).is_empty(), "{:?}", j.warnings);
+    for format in ["format=bc1", "format=bc3"] {
+        let j = rmaos(&[format, channel]);
+        assert_eq!(j.status, JobStatus::Ready, "{format}: {:?}", j.warnings);
+        assert!(ignored(&j).is_empty(), "{format}: {:?}", j.warnings);
+    }
     for unset_or_linear in [None, Some("encoder.bc1_weights=linear")] {
         for sets in [
+            vec!["format=bc7", alpha, perceptual],
             vec!["format=bc3", alpha, perceptual],
             vec!["format=bc1", alpha, perceptual],
             vec!["format=bc1", perceptual],
@@ -3620,6 +3628,8 @@ fn enc_bc1_weights_ignored_names_the_first_reason() {
             sets.extend(unset_or_linear);
             assert!(ignored(&diffuse(Target::Cs, &sets)).is_empty(), "{sets:?}");
         }
-        assert!(ignored(&rmaos(Vec::from_iter(unset_or_linear).as_slice())).is_empty());
+        let mut sets = vec!["format=bc1"];
+        sets.extend(unset_or_linear);
+        assert!(ignored(&rmaos(&sets)).is_empty());
     }
 }

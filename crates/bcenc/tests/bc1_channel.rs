@@ -4,6 +4,10 @@
 //! commit e7b5e13d), and the entry differing from the plain one where it should.
 use bcenc::bc1::channel::channel_weights;
 use bcenc::{bc1_encode_block_channel_on, bc1_encode_block_channel_with, bc1_encode_block_with};
+use bcenc::{
+    bc3_encode_block_channel_on, bc3_encode_block_channel_with, bc3_encode_block_max_channel_on,
+    bc3_encode_block_with,
+};
 use bcenc::{Bc1Search, Path};
 
 #[path = "support/gen.rs"]
@@ -144,6 +148,55 @@ fn channel_bytes_match_the_measured_encoder() {
         );
     }
     assert_eq!(hash, 0xd9e7_79b5_7d67_d29a, "got {hash:#018x}");
+}
+
+/// Note LY5: the BC3 channel entries give the same bytes on every code path, radius and Max, both searches.
+#[test]
+fn bc3_channel_paths_agree() {
+    let cut = std::num::NonZeroU8::new(128).unwrap();
+    for search in [Bc1Search::Default, Bc1Search::Fast] {
+        for px in &seeded_blocks(4096) {
+            let base = bc3_encode_block_channel_on(Path::Base, px, 5, cut, search);
+            let base_max = bc3_encode_block_max_channel_on(Path::Base, px, cut, search);
+            for path in paths::paths() {
+                let what = format!("{search:?} on path {}: texels {px:?}", path.name());
+                assert_eq!(
+                    bc3_encode_block_channel_on(path, px, 5, cut, search),
+                    base,
+                    "{what}"
+                );
+                assert_eq!(
+                    bc3_encode_block_max_channel_on(path, px, cut, search),
+                    base_max,
+                    "max, {what}"
+                );
+            }
+        }
+    }
+}
+
+/// Note LY5: the channel weights change BC3's colour half on some block, and never its alpha half.
+#[test]
+fn bc3_channel_colour_differs_from_plain_somewhere() {
+    let cut = std::num::NonZeroU8::new(128).unwrap();
+    let blocks = seeded_blocks(4096);
+    for search in [Bc1Search::Default, Bc1Search::Fast] {
+        let mut differs = 0;
+        for px in &blocks {
+            let got = bc3_encode_block_channel_with(px, 5, cut, search);
+            let plain = bc3_encode_block_with(px, 5, cut, false, search);
+            assert_eq!(
+                got[..8],
+                plain[..8],
+                "{search:?}: alpha half, texels {px:?}"
+            );
+            differs += usize::from(got[8..] != plain[8..]);
+        }
+        assert!(
+            differs > 0,
+            "{search:?}: channel weights never changed a colour half"
+        );
+    }
 }
 
 #[test]
