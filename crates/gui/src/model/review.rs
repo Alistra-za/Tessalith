@@ -1050,7 +1050,7 @@ impl AppModel {
     ) -> bool {
         let last = self.pgp_record(&p.path);
         let ours = super::history::recorded(approved.or(last.as_deref()));
-        engine::dds::may_replace(&p.path, text.as_bytes(), |b| !link && ours(b)).is_ok()
+        super::json_finish::preview_writes(&p.path, text.as_bytes(), link, ours)
     }
 
     /// Ruling 3c-55: `Produced` before the copies: the output of every job in the run, whatever its state, and the

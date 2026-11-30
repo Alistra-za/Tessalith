@@ -88,6 +88,21 @@ pub(super) fn guarded_write(
     }
 }
 
+/// Whether a preview says `publish` writes `text` at `path` (`engine::dds::may_replace`, with `ours` the ownership
+/// test). FS-C49: the link check comes first, before the NotFound shortcut and ownership: a link, dangling or not, is
+/// never written through, and only equal bytes behind it are adopted (FS-C45), so a dangling one is not written.
+pub(super) fn preview_writes(
+    path: &Path,
+    text: &[u8],
+    link: bool,
+    ours: impl FnOnce(&[u8]) -> bool,
+) -> bool {
+    if link {
+        return std::fs::read(path).is_ok_and(|b| b == text);
+    }
+    engine::dds::may_replace(path, text, ours).is_ok()
+}
+
 /// E7 (ruling 3c-50): what `guarded_write` does at `path`, asked of the disk now and written nowhere. `text`: the text it
 /// writes, known before the run; `out` then gets the hash it records. `None`: this run decides whether the file is
 /// written and with what, so nothing is recorded here. Returns whether the file is listed (`Some(marked)`) and whether
@@ -117,8 +132,7 @@ pub(super) fn guarded_plan(
     };
     // Spec C14: a kept file is left as it is, old spelling included. A link is kept too; equal bytes behind it are
     // adopted, as `publish` does (FS-C45).
-    let ours = recorded(claim);
-    if engine::dds::may_replace(path, text.as_bytes(), |b| !link && ours(b)).is_err() {
+    if !preview_writes(path, text.as_bytes(), link, recorded(claim)) {
         return (None, false);
     }
     put_record(out, path, hex::encode(Sha256::digest(text.as_bytes())));
@@ -550,6 +564,23 @@ mod tests {
             );
             assert_eq!(out, before, "a link gets no record");
         }
+        // FS-C49: a dangling link (its target absent) is not a new file: it is not written, and no record is made.
+        let dangling = d.path().join("gone.json");
+        let mut out = BTreeMap::new();
+        assert_eq!(
+            guarded_plan(&dangling, Some("new"), &mut out, None, true),
+            (None, false)
+        );
+        assert!(out.is_empty());
+        assert_eq!(
+            guarded_plan(&dangling, None, &mut out, None, true),
+            (None, true)
+        );
+        assert!(!preview_writes(&dangling, b"new", true, |_| true));
+        assert!(
+            preview_writes(&dangling, b"new", false, |_| true),
+            "control: absent is new"
+        );
         // Equal bytes behind a link are adopted, as in `publish`: no change to list, record kept.
         let mut out = BTreeMap::new();
         assert_eq!(
