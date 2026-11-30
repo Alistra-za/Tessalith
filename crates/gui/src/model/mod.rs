@@ -3330,8 +3330,14 @@ impl AppModel {
             let post = post.unwrap_or_else(|| shared_alpha::Tables::of(p));
             self.follow_shared(b, &post);
         }
-        let Some(files_edit) = self.record_step(label, merge, before, dirty, previous_type_alpha)
+        let Some(files_edit) =
+            self.record_step(label, merge.clone(), before, dirty, previous_type_alpha)
         else {
+            // Final re-review R3 (controller ruling): a batch that changes nothing starts no plan, so the follow-ups
+            // it queued (under its one key) must not wait for one.
+            if let Some(merge) = merge {
+                self.follow.retain(|(_, k)| *k != merge);
+            }
             return false;
         };
         self.replan_after_edit(files_edit);
@@ -5391,9 +5397,10 @@ impl AppModel {
                 self.follow.push((pick, merge.clone()));
             }
             self.write_weighting(item_key, (row, w), &profile, merge.clone(), true);
-            // Final re-review R3: an equal write hides nothing it did not hide already, and may start no plan at all
-            // (alone, or in a batch that changes nothing), so its follow-up must not wait for one.
-            if hides && own_pair(self) == was {
+            // Final re-review R3: a pick that leaves the document as it was starts no plan, so its follow-up must not
+            // wait for one. Alone the pick writes only these two fields; in a batch the batch's outcome decides
+            // (`batch_edit`), since another write there (an alpha policy) can change what the pick hides.
+            if hides && !self.batch && own_pair(self) == was {
                 let ours = |(f, k): &(history::Follow, String)| {
                     *k == merge
                         && matches!(f, history::Follow::Weighting { key, .. } if key == item_key)

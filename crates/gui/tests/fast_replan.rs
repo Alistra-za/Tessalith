@@ -2406,6 +2406,90 @@ fn an_equal_channel_copy_leaves_no_follow_up_behind() {
     }
 }
 
+/// Final re-review round 2 (controller ruling: the batch's outcome decides): leaf, a BC3 diffuse with Blend alpha,
+/// owns Channel weighted and the `perceptual = false` that hides the preset's Perceptual; moss, a BC3 diffuse with
+/// Data alpha (which bars Perceptual), owns Channel weighted alone. Copying Alpha and the weighting writes moss's
+/// weighting pair as it was, but the same Copy changes its alpha to Blend, which brings the preset's Perceptual back:
+/// the follow-up stays queued and the settled plan writes `perceptual = false`, in the Copy's step. Moss ends on Blend
+/// encoding Channel weighted, whether the fast re-plan lands first or the full plan alone, and one Undo restores its
+/// Data alpha and its Channel pick.
+#[test]
+fn a_copy_that_changes_alpha_keeps_the_equal_weightings_follow_up() {
+    use engine::config::{ColorTag, Format};
+    const MOSS: &str = "landscape/moss.png";
+    for window in ["fast re-plan", "full plan"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = open(d.path(), |root| {
+            image::RgbaImage::from_fn(64, 64, |x, y| {
+                image::Rgba([(x * 4) as u8, 90, (y * 4) as u8, (x * 4) as u8])
+            })
+            .save(root.join(MOSS))
+            .unwrap();
+            std::fs::write(
+                root.join("sdc.toml"),
+                "target = \"vanilla\"\npreset = \"vanilla-quality\"\n",
+            )
+            .unwrap();
+        });
+        m.hold_plan_results = false;
+        for (k, alpha) in [(LEAF, AlphaPolicy::Blend), (MOSS, AlphaPolicy::Data)] {
+            m.decide(k, Answer::Subtype(Subtype::Diffuse));
+            assert!(m.wait_idle(Duration::from_secs(60)));
+            m.set_field(k, "alpha.policy", json!(alpha));
+            assert!(m.wait_idle(Duration::from_secs(60)));
+            m.set_format(k, Format::Bc3, ColorTag::Unorm);
+            assert!(m.wait_idle(Duration::from_secs(60)));
+        }
+        assert!(
+            job_of(&m, LEAF).profile.encoder.perceptual,
+            "premise: Blend takes the preset's Perceptual"
+        );
+        for k in [LEAF, MOSS] {
+            m.set_field(k, BC1_WEIGHTING_FIELD, json!("channel"));
+            assert!(m.wait_idle(Duration::from_secs(60)));
+        }
+        let state = |m: &AppModel| {
+            (
+                own_of(m, MOSS, "alpha.policy"),
+                own_of(m, MOSS, "encoder.perceptual"),
+                encodes_channel(m, MOSS),
+            )
+        };
+        let before = (Some(json!("data")), None, true);
+        assert_eq!(state(&m), before, "premise: {window}: moss");
+        assert_eq!(
+            own_of(&m, LEAF, "encoder.perceptual"),
+            Some(json!(false)),
+            "premise: {window}: leaf"
+        );
+        assert!(encodes_channel(&m, LEAF), "premise: {window}: leaf");
+        let steps = m.history.undo.len();
+        m.hold_plan_results = true;
+        m.apply_copy_settings(
+            LEAF,
+            &[MOSS.to_string()],
+            &["alpha.policy".to_string(), BC1_WEIGHTING_FIELD.to_string()],
+        );
+        let (partials, full) = collect(&mut m, 1, 1);
+        if window == "fast re-plan" {
+            deliver(&mut m, partials);
+            finish(&mut m, full);
+        } else {
+            // The full plan always wins: the partial after it is dropped.
+            finish(&mut m, full.into_iter().chain(partials).collect());
+        }
+        assert_eq!(
+            state(&m),
+            (Some(json!("blend")), Some(json!(false)), true),
+            "{window}: moss settles on Blend, Channel weighted"
+        );
+        assert_eq!(m.history.undo.len(), steps + 1, "{window}: one step");
+        m.undo();
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert_eq!(state(&m), before, "{window}: one Undo");
+    }
+}
+
 /// Whether `k` encodes Channel weighted from its own pick.
 fn encodes_channel(m: &AppModel, k: &str) -> bool {
     let p = job_of(m, k).profile;
