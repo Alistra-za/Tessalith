@@ -490,9 +490,9 @@ impl AppModel {
 pub const NO_SETTINGS: &str = "has no settings of its own (packed, skipped or failed)";
 const INVALID: &str = "not a valid value for this setting";
 const NOT_ALLOWED: &str = "not valid for this map";
-/// Note LY4: why Copy settings writes no BC1/BC3 weighting to a texture it also gives a Texture type.
+/// Note LY4: why Copy settings writes no BC1/BC3 weighting to a texture whose Texture type it changes.
 const TYPE_COPIED: &str =
-    "skipped: Texture type is copied too; copy the weighting again once the new type is applied";
+    "Texture type is copied too; copy the weighting again once the new type is applied";
 
 /// What a bulk edit does to one field.
 #[derive(Debug, Clone, PartialEq)]
@@ -998,7 +998,7 @@ type CopyWrite = (String, Value, Vec<(String, Change)>);
 /// Note HS8: `job` as the copy's `landed` writes leave it. Each value is set at its field's path in the serialised
 /// profile (a format pair sets `format` and `color.tag`); one the profile cannot hold is left out.
 // shortcut: a copied sub-type projects only `subtype`, not the preset values it brings, so Copy skips the BC1/BC3
-// weighting on a texture it gives a type (`TYPE_COPIED`, Note LY4); upgrade if another lock that reads those values
+// weighting on a texture whose type it changes (`TYPE_COPIED`, Note LY4); upgrade if another lock that reads those values
 // skips a field copied with a sub-type.
 fn projected(job: &ResolvedJob, landed: &[(&str, &Value)]) -> ResolvedJob {
     let mut pj = job.clone();
@@ -1323,14 +1323,22 @@ impl AppModel {
                 }
             }
         }
-        // Note LY4: a copied Texture type brings that type's preset and rule values (1-bit alpha, Perceptual, the
-        // format), which nothing knows at the click, so a destination that gets the type gets no BC1/BC3 weighting
-        // write; the user copies the weighting again once the new type is applied.
-        let typed: Vec<bool> = (0..to.len())
-            .map(|n| {
-                writes
-                    .iter()
-                    .any(|w| w.0 == "subtype" && w.2[n].1 == Change::Write)
+        // Note LY4: a new Texture type brings that type's preset and rule values (1-bit alpha, Perceptual, the
+        // format), which nothing knows at the click, so a destination whose type the copy changes gets no BC1/BC3
+        // weighting write; the user copies the weighting again once the new type is applied. A destination that
+        // already has the type changes no inheritance and keeps the checks above.
+        let typed: Vec<bool> = to
+            .iter()
+            .enumerate()
+            .map(|(n, k)| {
+                writes.iter().any(|(f, v, plan)| {
+                    f == "subtype"
+                        && plan[n].1 == Change::Write
+                        && self.item(k).and_then(|i| i.job.as_ref()).is_none_or(|j| {
+                            serde_json::from_value::<Subtype>(v.clone()).ok()
+                                != Some(j.profile.subtype)
+                        })
+                })
             })
             .collect();
         for w in writes.iter_mut().filter(|w| w.0 == BC1_WEIGHTING) {

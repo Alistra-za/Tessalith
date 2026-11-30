@@ -1481,7 +1481,7 @@ fn own_of(m: &AppModel, k: &str, f: &str) -> Option<serde_json::Value> {
 
 /// Note LY4: Copy settings' reason for no BC1/BC3 weighting write beside a Texture type write.
 const TYPE_COPIED: &str =
-    "skipped: Texture type is copied too; copy the weighting again once the new type is applied";
+    "Texture type is copied too; copy the weighting again once the new type is applied";
 
 /// The BC1/BC3 weighting line of the Copy report.
 fn weighting_line(m: &AppModel) -> String {
@@ -1749,6 +1749,88 @@ fn a_copied_type_replaces_an_earlier_lock_reason() {
         (Format::Bc1, None, false),
         "the full plan"
     );
+}
+
+const STONE: &str = "landscape/stone.png";
+const BC1_WEIGHTING_FIELD: &str = sdc_gui::model::fields::BC1_WEIGHTING;
+
+/// `copy_type_fixture` (no preset change) plus stone, its own opaque BC1 diffuse (the source's type) with no
+/// weighting pick. Plans run through; results are not held.
+fn copy_type_fixture_with_stone(dir: &Path) -> AppModel {
+    use engine::config::{ColorTag, Format, Target};
+    let (mut m, _) = copy_type_fixture(dir, Target::Vanilla, "", |root| {
+        image::RgbImage::from_fn(64, 64, |x, y| {
+            image::Rgb([(x * 4) as u8, 60, (y * 4) as u8])
+        })
+        .save(root.join(STONE))
+        .unwrap();
+    });
+    decided(&mut m, STONE, Subtype::Diffuse);
+    m.hold_plan_results = false;
+    m.set_format(STONE, Format::Bc1, ColorTag::Unorm);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let p = job_of(&m, STONE).profile;
+    assert_eq!(
+        (
+            p.subtype,
+            p.format,
+            p.bc1_one_bit_alpha(),
+            own_of(&m, STONE, BC1_WEIGHTING_FIELD)
+        ),
+        (Subtype::Diffuse, Format::Bc1, false, None),
+        "premise: stone"
+    );
+    m
+}
+
+/// Whether `k` encodes Channel weighted from its own pick.
+fn encodes_channel(m: &AppModel, k: &str) -> bool {
+    let p = job_of(m, k).profile;
+    own_of(m, k, BC1_WEIGHTING_FIELD) == Some(json!("channel"))
+        && p.encoder.bc1_weights == Some(engine::config::Bc1Weights::Channel)
+        && !p.encoder.perceptual
+}
+
+/// Note LY4 (follow-up): one Copy of Texture type and Channel weighted onto leaf (another type) and stone (already a
+/// diffuse): only leaf's type changes, so only leaf skips the weighting; stone's is written as without a type.
+#[test]
+fn a_copy_skips_the_weighting_only_where_the_type_changes() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = copy_type_fixture_with_stone(d.path());
+    m.apply_copy_settings(
+        ROCK,
+        &[LEAF.to_string(), STONE.to_string()],
+        &["subtype".to_string(), BC1_WEIGHTING_FIELD.to_string()],
+    );
+    assert_eq!(
+        weighting_line(&m),
+        format!("BC1/BC3 weighting: written to 1 of 2; locked on 1 of 2: {TYPE_COPIED}"),
+        "at the click"
+    );
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(job_of(&m, LEAF).profile.subtype, Subtype::Diffuse);
+    assert_eq!(own_of(&m, LEAF, BC1_WEIGHTING_FIELD), None, "leaf skipped");
+    assert!(encodes_channel(&m, STONE), "stone written");
+}
+
+/// Note LY4 (follow-up): Copy of Texture type and Channel weighted onto stone, which already has the source's type:
+/// the type changes no inheritance, so the weighting is written.
+#[test]
+fn a_copied_type_the_destination_already_has_writes_the_weighting() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = copy_type_fixture_with_stone(d.path());
+    m.apply_copy_settings(
+        ROCK,
+        &[STONE.to_string()],
+        &["subtype".to_string(), BC1_WEIGHTING_FIELD.to_string()],
+    );
+    assert_eq!(
+        weighting_line(&m),
+        "BC1/BC3 weighting: written to 1 of 1",
+        "at the click"
+    );
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert!(encodes_channel(&m, STONE));
 }
 
 /// Note LY4 (fix round 4, a control for the skip): Copy of Channel weighted alone onto leaf (its own BC1, no 1-bit
