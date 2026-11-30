@@ -1,0 +1,1023 @@
+//! DECISIONS Note LY4: the "BC1/BC3 weighting" dropdown (Linear, Perceptual, Channel weighted) replaces the texture
+//! panel's Perceptual tick on BC1 and BC3. One row, two fields: `encoder.perceptual` and `encoder.bc1_weights`, as the
+//! BC7 row is over `encoder.bc7_weights` (Note CP, `bc7_weighting.rs`).
+mod support;
+use eframe::egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::Harness;
+use engine::codes::Code;
+use engine::config::{Bc1Weights, ColorTag, Format, Subtype, Target};
+use sdc_gui::model::bulk::{bulk_fields, BulkOp, MenuAction};
+use sdc_gui::model::fields::{
+    field_view, hidden_reason, weighting_option_lock, BC1_WEIGHTING, BC1_WEIGHTING_OPTIONS,
+    PERCEPTUAL_HOVER, WEIGHTING,
+};
+use sdc_gui::model::{AppModel, Dialog};
+use sdc_gui::settings::GuiSettings;
+use serde_json::{json, Value};
+use std::path::Path;
+use std::time::Duration;
+use support::*;
+
+const ROCK: &str = "landscape/rock01.png";
+const LEAF: &str = "landscape/leaf.png";
+const ODD: &str = "landscape/odd.png";
+const NAME: &str = "BC1/BC3 weighting";
+const ONE_BIT: &str = "1-bit alpha BC1 keeps the plain or perceptual weights";
+
+fn idle(m: &mut AppModel) {
+    assert!(m.wait_idle(Duration::from_secs(60)));
+}
+
+/// The fixture decided, with `sdc_toml` (if any) written into the project folder first as an inherited layer.
+fn ready_with(dir: &Path, sdc_toml: Option<&str>) -> AppModel {
+    let root = mod_folder(dir);
+    if let Some(t) = sdc_toml {
+        std::fs::write(root.join("sdc.toml"), t).unwrap();
+    }
+    let settings = GuiSettings {
+        export_folder: Some(dir.join("export")),
+        ..GuiSettings::default()
+    };
+    let mut m = AppModel::new(settings, None, session());
+    m.accept = engine::policy::AcceptSuggestions::None;
+    m.open_folder(root);
+    idle(&mut m);
+    decide_all(&mut m);
+    m
+}
+
+/// `key` as a plain diffuse (Note JG2: a landscape diffuse allows no BC1) in format `f`.
+fn as_format(m: &mut AppModel, key: &str, f: Format) {
+    m.set_field(key, "subtype", json!("diffuse"));
+    idle(m);
+    m.set_format(key, f, ColorTag::Unorm);
+    idle(m);
+    assert_eq!(profile(m, key).format, f, "premise: {key} is {f:?}");
+}
+
+/// The fixture with rock01 a BC1 or BC3 diffuse.
+fn rock_in(dir: &Path, f: Format) -> AppModel {
+    let mut m = ready_with(dir, None);
+    as_format(&mut m, ROCK, f);
+    m
+}
+
+fn profile(m: &AppModel, key: &str) -> engine::config::Profile {
+    m.item(key).unwrap().job.as_ref().unwrap().profile.clone()
+}
+
+/// The texture's own `encoder.perceptual` and `encoder.bc1_weights`.
+fn own(m: &AppModel, key: &str) -> (Option<Value>, Option<Value>) {
+    let p = m.project.as_ref().unwrap();
+    (
+        p.file_value(key, "encoder.perceptual"),
+        p.file_value(key, BC1_WEIGHTING),
+    )
+}
+
+fn row_value(m: &AppModel, key: &str) -> Value {
+    let job = m.item(key).unwrap().job.clone().unwrap();
+    field_view(m.target, &job, BC1_WEIGHTING)
+        .expect("the BC1/BC3 weighting row")
+        .value
+}
+
+/// What the encoder gets: perceptual, and the channel weights (`linear` is the plain call, as unset is).
+fn encode_params(m: &AppModel, key: &str) -> (bool, bool) {
+    let e = profile(m, key).encoder;
+    (e.perceptual, e.bc1_weights == Some(Bc1Weights::Channel))
+}
+
+/// The texture's ENC-BC1-WEIGHTS-IGNORED messages.
+fn ignored(m: &AppModel, key: &str) -> Vec<String> {
+    m.item(key)
+        .unwrap()
+        .job
+        .as_ref()
+        .unwrap()
+        .warnings
+        .iter()
+        .filter(|w| w.code == Code::EncBc1WeightsIgnored)
+        .map(|w| w.message.clone())
+        .collect()
+}
+
+fn harness(mut m: AppModel) -> Harness<'static, AppModel> {
+    open_texture_groups(&mut m); // groups default to closed; this test reads rows inside them
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1400.0, 1000.0))
+        .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
+    h.run();
+    h
+}
+
+/// The combos named `name` on screen.
+fn combos(h: &Harness<'static, AppModel>, name: &str) -> usize {
+    h.query_all_by_role(Role::ComboBox)
+        .filter(|n| n.accesskit_node().label().as_deref() == Some(name))
+        .count()
+}
+
+fn perceptual_ticks(h: &Harness<'static, AppModel>) -> usize {
+    h.query_all_by_role(Role::CheckBox)
+        .filter(|n| n.accesskit_node().label().as_deref() == Some("Perceptual"))
+        .count()
+}
+
+/// The shown value of the one combo named `NAME`.
+fn shown(h: &Harness<'static, AppModel>) -> Option<String> {
+    h.get_by_role_and_label(Role::ComboBox, NAME)
+        .accesskit_node()
+        .value()
+        .map(|v| v.to_string())
+}
+
+fn open_combo(h: &mut Harness<'static, AppModel>) {
+    assert_eq!(combos(h, NAME), 1, "one {NAME} combo");
+    h.get_by_role_and_label(Role::ComboBox, NAME).click();
+    h.run();
+}
+
+/// Opens the `NAME` combo and picks `label`; the texture panel's pick then plans.
+fn pick(h: &mut Harness<'static, AppModel>, label: &str) {
+    open_combo(h);
+    h.get_by_label(label).click();
+    h.run();
+    idle(h.state_mut());
+    h.run();
+}
+
+/// The row shows for BC1 and BC3, with no Perceptual tick and no BC7 weighting row there; BC7 keeps its own row.
+#[test]
+fn the_row_shows_for_bc1_and_bc3() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_with(d.path(), None);
+    m.set_field(ROCK, "subtype", json!("diffuse"));
+    idle(&mut m);
+    assert_eq!(profile(&m, ROCK).format, Format::Bc7);
+    assert_eq!(
+        hidden_reason(&profile(&m, ROCK), BC1_WEIGHTING),
+        Some("BC1 and BC3 only")
+    );
+    m.select_item(ROCK);
+    let mut h = harness(m);
+    assert_eq!(combos(&h, NAME), 0, "BC7 has its own row");
+    assert_eq!(combos(&h, "BC7 weighting"), 1);
+    assert_eq!(perceptual_ticks(&h), 0, "BC7 picks Perceptual in its row");
+    for fmt in [Format::Bc3, Format::Bc1] {
+        h.state_mut().set_format(ROCK, fmt, ColorTag::Unorm);
+        idle(h.state_mut());
+        h.run();
+        let p = profile(h.state(), ROCK);
+        assert_eq!(p.format, fmt);
+        assert_eq!(hidden_reason(&p, BC1_WEIGHTING), None, "{fmt:?}");
+        assert_eq!(combos(&h, NAME), 1, "{fmt:?}");
+        assert_eq!(shown(&h).as_deref(), Some("Linear"), "{fmt:?}");
+        assert_eq!(combos(&h, "BC7 weighting"), 0, "{fmt:?}");
+        assert_eq!(
+            perceptual_ticks(&h),
+            0,
+            "{fmt:?}: the dropdown, not the tick"
+        );
+    }
+}
+
+/// Linear, Perceptual, Channel weighted, in that order, with their hovers; the values are every `Bc1Weights` value
+/// plus Perceptual, so a new variant is offered.
+#[test]
+fn the_options_are_linear_perceptual_channel() {
+    let labels: Vec<&str> = BC1_WEIGHTING_OPTIONS.iter().map(|o| o.1).collect();
+    assert_eq!(labels, ["Linear", "Perceptual", "Channel weighted"]);
+    assert_eq!(BC1_WEIGHTING_OPTIONS[1].2, PERCEPTUAL_HOVER);
+    let mut values: Vec<Value> = BC1_WEIGHTING_OPTIONS.iter().map(|o| json!(o.0)).collect();
+    values.retain(|v| v != "perceptual");
+    let all: Vec<Value> = Bc1Weights::ALL.iter().map(|w| json!(w)).collect();
+    assert_eq!(values, all);
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock_in(d.path(), Format::Bc1);
+    m.select_item(ROCK);
+    let mut h = harness(m);
+    open_combo(&mut h);
+    for label in labels {
+        assert!(
+            !h.get_by_label(label).accesskit_node().is_disabled(),
+            "{label} can be picked on a BC1 diffuse"
+        );
+    }
+}
+
+/// CP10's writes on the BC1/BC3 row. Through the panel with nothing inherited: Perceptual sets `true` and clears the
+/// weights, Channel sets `"channel"`, Linear clears both. Over an inherited perceptual or channel pick (the row's own
+/// write, `set_field`): Channel adds `perceptual = false`, Linear writes `false` and `"linear"`.
+#[test]
+fn picking_each_option_sets_the_two_fields() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock_in(d.path(), Format::Bc1);
+    m.select_item(ROCK);
+    let mut h = harness(m);
+    for (label, value, want, params) in [
+        (
+            "Perceptual",
+            "perceptual",
+            (Some(json!(true)), None),
+            (true, false),
+        ),
+        (
+            "Channel weighted",
+            "channel",
+            (None, Some(json!("channel"))),
+            (false, true),
+        ),
+        ("Linear", "linear", (None, None), (false, false)),
+    ] {
+        pick(&mut h, label);
+        let m = h.state();
+        assert_eq!(own(m, ROCK), want, "{label}");
+        assert_eq!(row_value(m, ROCK), json!(value), "{label}");
+        assert_eq!(shown(&h).as_deref(), Some(label), "{label}");
+        assert_eq!(encode_params(m, ROCK), params, "{label}");
+        assert_eq!(ignored(m, ROCK), Vec::<String>::new(), "{label}");
+    }
+    for (toml, pick, want) in [
+        (
+            "[defaults.encoder]\nperceptual = true\n",
+            "channel",
+            (Some(json!(false)), Some(json!("channel"))),
+        ),
+        (
+            "[defaults.encoder]\nperceptual = true\n",
+            "linear",
+            (Some(json!(false)), Some(json!("linear"))),
+        ),
+        (
+            "[defaults.encoder]\nbc1_weights = \"channel\"\n",
+            "linear",
+            (Some(json!(false)), Some(json!("linear"))),
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = ready_with(d.path(), Some(toml));
+        as_format(&mut m, ROCK, Format::Bc1);
+        assert_ne!(row_value(&m, ROCK), json!(pick), "premise: {toml}");
+        m.set_field(ROCK, BC1_WEIGHTING, json!(pick));
+        idle(&mut m);
+        assert_eq!(own(&m, ROCK), want, "{toml} {pick}");
+        assert_eq!(row_value(&m, ROCK), json!(pick), "{toml} {pick}");
+        assert_eq!(
+            encode_params(&m, ROCK),
+            (false, pick == "channel"),
+            "{toml} {pick}"
+        );
+    }
+}
+
+/// An `_rmaos` on BC1 or BC3 can take Channel weighted; Perceptual keeps its lock (colour without data alpha).
+#[test]
+fn an_rmaos_can_pick_channel_but_not_perceptual() {
+    let fmt = [Format::Bc1, Format::Bc3]
+        .into_iter()
+        .find(|f| {
+            engine::policy::allowed_encodings_for(Subtype::Rmaos, Target::Cs, false)
+                .contains(&(*f, ColorTag::Unorm))
+        })
+        .expect("an _rmaos may be BC1 or BC3 under cs");
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_with(d.path(), None);
+    m.set_target(Target::Cs);
+    idle(&mut m);
+    m.set_field(ROCK, "subtype", json!("rmaos"));
+    idle(&mut m);
+    m.set_format(ROCK, fmt, ColorTag::Unorm);
+    idle(&mut m);
+    let p = profile(&m, ROCK);
+    assert_eq!((p.subtype, p.format), (Subtype::Rmaos, fmt));
+    assert!(weighting_option_lock(m.target, &p, "perceptual").is_some());
+    assert_eq!(weighting_option_lock(m.target, &p, "channel"), None);
+    let job = m.item(ROCK).unwrap().job.clone().unwrap();
+    assert_eq!(
+        field_view(m.target, &job, BC1_WEIGHTING).unwrap().lock,
+        None
+    );
+    // A bulk Perceptual skips it with the lock's reason; Channel weighted reaches it.
+    let keys = vec![ROCK.to_string()];
+    m.apply_bulk_edit(&keys, BC1_WEIGHTING, BulkOp::Set(json!("perceptual")));
+    idle(&mut m);
+    assert_eq!(own(&m, ROCK), (None, None));
+    m.apply_bulk_edit(&keys, BC1_WEIGHTING, BulkOp::Set(json!("channel")));
+    idle(&mut m);
+    assert_eq!(own(&m, ROCK), (None, Some(json!("channel"))));
+    assert_eq!(encode_params(&m, ROCK), (false, true));
+    assert_eq!(ignored(&m, ROCK), Vec::<String>::new());
+    // In the panel the Perceptual entry is off, its hover the option's sentence and then the reason.
+    m.select_item(ROCK);
+    let mut h = harness(m);
+    open_combo(&mut h);
+    let entry = h.get_by_label("Perceptual");
+    assert!(entry.accesskit_node().is_disabled());
+    entry.hover();
+    h.run();
+    let want = format!("{PERCEPTUAL_HOVER}. Not here: perceptual is only for colour");
+    assert!(
+        h.query_by_label_contains(&want).is_some(),
+        "the disabled hover reads {want:?}…"
+    );
+}
+
+/// On BC1 with 1-bit alpha the engine ignores channel weights, so the entry is off with the reason; BC3 has no such
+/// lock (it ignores `bc1_alpha`).
+#[test]
+fn channel_is_locked_under_one_bit_alpha() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock_in(d.path(), Format::Bc1);
+    m.set_field(ROCK, "encoder.bc1_alpha", json!(true));
+    idle(&mut m);
+    let p = profile(&m, ROCK);
+    assert!(p.bc1_one_bit_alpha());
+    assert_eq!(
+        weighting_option_lock(m.target, &p, "channel"),
+        Some(ONE_BIT)
+    );
+    assert_eq!(weighting_option_lock(m.target, &p, "perceptual"), None);
+    m.select_item(ROCK);
+    let mut h = harness(m);
+    open_combo(&mut h);
+    assert!(h
+        .get_by_label("Channel weighted")
+        .accesskit_node()
+        .is_disabled());
+    assert!(!h.get_by_label("Perceptual").accesskit_node().is_disabled());
+    // BC3 with the same `bc1_alpha`: no lock.
+    let mut q = p.clone();
+    q.format = Format::Bc3;
+    assert!(q.encoder.bc1_alpha && !q.bc1_one_bit_alpha());
+    assert_eq!(weighting_option_lock(Target::Cs, &q, "channel"), None);
+}
+
+/// A stored Channel pick that 1-bit alpha later makes inert is shown as it is, never rewritten; the engine's Note
+/// says why.
+#[test]
+fn channel_stays_shown_when_one_bit_alpha_arrives_later() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock_in(d.path(), Format::Bc1);
+    m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+    idle(&mut m);
+    m.set_field(ROCK, "encoder.bc1_alpha", json!(true));
+    idle(&mut m);
+    assert_eq!(own(&m, ROCK), (None, Some(json!("channel"))));
+    assert_eq!(row_value(&m, ROCK), json!("channel"));
+    let why = ignored(&m, ROCK);
+    assert_eq!(why.len(), 1, "{why:?}");
+    assert!(why[0].contains("encoder.bc1_alpha is on"), "{why:?}");
+    m.select_item(ROCK);
+    let h = harness(m);
+    assert_eq!(shown(&h).as_deref(), Some("Channel weighted"));
+}
+
+/// Review Focus 5: leaving BC1/BC3 drops the texture's own channel pick, so no hidden value keeps warning.
+#[test]
+fn a_format_change_to_bc7_drops_the_channel_pick() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock_in(d.path(), Format::Bc1);
+    m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+    idle(&mut m);
+    m.set_format(ROCK, Format::Bc7, ColorTag::Unorm);
+    idle(&mut m);
+    assert_eq!(profile(&m, ROCK).format, Format::Bc7);
+    assert_eq!(own(&m, ROCK).1, None);
+    assert_eq!(ignored(&m, ROCK), Vec::<String>::new());
+}
+
+/// BC1 and BC3 share the row, so moving between them keeps the pick.
+#[test]
+fn bc1_to_bc3_keeps_the_channel_pick() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock_in(d.path(), Format::Bc1);
+    m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+    idle(&mut m);
+    for fmt in [Format::Bc3, Format::Bc1] {
+        m.set_format(ROCK, fmt, ColorTag::Unorm);
+        idle(&mut m);
+        assert_eq!(own(&m, ROCK).1, Some(json!("channel")), "{fmt:?}");
+        assert_eq!(row_value(&m, ROCK), json!("channel"), "{fmt:?}");
+        assert_eq!(encode_params(&m, ROCK), (false, true), "{fmt:?}");
+    }
+}
+
+/// Review Focus 5: the Format row's reset back to the inherited BC7 drops the channel pick too, in the reset's one
+/// undo step; Undo brings both back.
+#[test]
+fn resetting_the_format_to_an_inherited_bc7_drops_the_channel_pick() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock_in(d.path(), Format::Bc1);
+    m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+    idle(&mut m);
+    let steps = m.history.undo.len();
+    m.clear_field(ROCK, "format");
+    idle(&mut m);
+    assert_eq!(
+        profile(&m, ROCK).format,
+        Format::Bc7,
+        "premise: inherited BC7"
+    );
+    assert_eq!(own(&m, ROCK).1, None);
+    assert_eq!(ignored(&m, ROCK), Vec::<String>::new());
+    assert_eq!(m.history.undo.len(), steps + 1, "one step");
+    m.undo();
+    idle(&mut m);
+    assert_eq!(profile(&m, ROCK).format, Format::Bc1);
+    assert_eq!(own(&m, ROCK).1, Some(json!("channel")));
+}
+
+/// FMT-PERCEPTUAL-DATA's Go to lands on the weighting row the format shows: this one on BC1 and BC3, BC7's on BC7.
+#[test]
+fn go_to_from_perceptual_data_focuses_the_weighting_combo() {
+    let field = sdc_gui::model::panel_groups::fix_field("FMT-PERCEPTUAL-DATA").unwrap();
+    for (fmt, combo) in [
+        (Format::Bc1, NAME),
+        (Format::Bc3, NAME),
+        (Format::Bc7, "BC7 weighting"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = rock_in(d.path(), fmt);
+        m.select_item(ROCK);
+        let mut h = harness(m);
+        let pass = h.ctx.cumulative_pass_nr();
+        h.state_mut().go_to_field(ROCK, field, pass);
+        h.run_steps(3);
+        assert!(
+            h.get_by_role_and_label(Role::ComboBox, combo).is_focused(),
+            "{fmt:?}: {combo} has the focus"
+        );
+        assert!(h.state().nav.reveal_field.is_none(), "{fmt:?}: taken once");
+    }
+}
+
+/// Copy settings lists one weighting entry for a source's own `perceptual = true`: "BC1/BC3 weighting" on BC1 and BC3,
+/// "BC7 weighting" on BC7, never also "Perceptual".
+#[test]
+fn copy_settings_lists_one_weighting_row_per_format() {
+    for (fmt, want) in [
+        (Format::Bc1, NAME),
+        (Format::Bc3, NAME),
+        (Format::Bc7, "BC7 weighting"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = rock_in(d.path(), fmt);
+        let row = if fmt == Format::Bc7 {
+            WEIGHTING
+        } else {
+            BC1_WEIGHTING
+        };
+        m.set_field(ROCK, row, json!("perceptual"));
+        idle(&mut m);
+        assert_eq!(own(&m, ROCK).0, Some(json!(true)), "premise: {fmt:?}");
+        // The last clicked texture is the active one, which the dialog copies from.
+        m.click_item(LEAF, false, false);
+        m.click_item(ROCK, true, false);
+        m.open_copy_settings();
+        assert!(matches!(&m.dialog, Some(Dialog::CopySettings { from, .. }) if from == ROCK));
+        let h = harness(m);
+        // The checklist's ticks read "{row}: {value}".
+        let entries: Vec<String> = h
+            .query_all_by_role(Role::CheckBox)
+            .filter_map(|n| n.accesskit_node().label().map(|l| l.to_string()))
+            .filter(|l| l.contains("weighting: ") || l.starts_with("Perceptual: "))
+            .collect();
+        assert_eq!(entries, [format!("{want}: perceptual")], "{fmt:?}");
+    }
+}
+
+/// Copying Format (BC1) and the weighting (Channel weighted) together onto a BC7 texture leaves it BC1 with Channel
+/// weighted: the weighting is planned again against the format the copy writes.
+#[test]
+fn copy_format_and_weighting_onto_a_bc7_texture() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock_in(d.path(), Format::Bc1);
+    m.set_field(ODD, "subtype", json!("diffuse"));
+    idle(&mut m);
+    assert_eq!(profile(&m, ODD).format, Format::Bc7, "premise");
+    m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+    idle(&mut m);
+    m.apply_copy_settings(
+        ROCK,
+        &[ODD.to_string()],
+        &["format".to_string(), BC1_WEIGHTING.to_string()],
+    );
+    idle(&mut m);
+    assert_eq!(profile(&m, ODD).format, Format::Bc1);
+    assert_eq!(own(&m, ODD), (None, Some(json!("channel"))));
+    assert_eq!(encode_params(&m, ODD), (false, true));
+    assert!(
+        m.bulk
+            .report
+            .as_deref()
+            .is_some_and(|r| r.lines().any(|l| l == format!("{NAME}: written to 1 of 1"))),
+        "{:?}",
+        m.bulk.report
+    );
+}
+
+/// The row's ↺ clears both fields and leaves the texture's own format; an own `perceptual = true` marks it edited.
+#[test]
+fn the_reset_clears_both_fields() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock_in(d.path(), Format::Bc1);
+    m.set_field(ROCK, BC1_WEIGHTING, json!("perceptual"));
+    idle(&mut m);
+    let job = m.item(ROCK).unwrap().job.clone().unwrap();
+    let v = field_view(m.target, &job, BC1_WEIGHTING).unwrap();
+    assert!(v.edited && v.provenance == "project_file", "{v:?}");
+    // Both of the texture's own fields set (perceptual wins); the reset clears both.
+    m.project
+        .as_mut()
+        .unwrap()
+        .set_file_value(ROCK, BC1_WEIGHTING, &json!("channel"));
+    m.select_item(ROCK);
+    let mut h = harness(m);
+    let combo = h.get_by_role_and_label(Role::ComboBox, NAME).rect();
+    h.query_all_by_label("↺")
+        .find(|n| (n.rect().center().y - combo.center().y).abs() < 4.0)
+        .expect("the row's ↺")
+        .click();
+    h.run();
+    idle(h.state_mut());
+    h.run();
+    let m = h.state();
+    assert_eq!(own(m, ROCK), (None, None));
+    assert_eq!(row_value(m, ROCK), json!("linear"));
+    assert!(
+        m.project
+            .as_ref()
+            .unwrap()
+            .file_value(ROCK, "format")
+            .is_some(),
+        "the format override stays"
+    );
+}
+
+/// Bulk: Perceptual skips a data-alpha BC3 with the lock's reason; Channel weighted reaches both. The bulk row lists
+/// the three options with their reach. Copy settings carries a perceptual pick, which lives in the other field.
+#[test]
+fn bulk_and_copy_handle_both_fields() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock_in(d.path(), Format::Bc1);
+    as_format(&mut m, LEAF, Format::Bc3);
+    m.set_field(LEAF, "alpha.policy", json!("data"));
+    idle(&mut m);
+    let keys = vec![ROCK.to_string(), LEAF.to_string()];
+    let row = bulk_fields(&m, &keys)
+        .into_iter()
+        .find(|r| r.field == BC1_WEIGHTING)
+        .expect("a bulk BC1/BC3 weighting row");
+    let reach: Vec<(&str, usize)> = row
+        .option_reach
+        .iter()
+        .map(|(l, _, k)| (l.as_str(), *k))
+        .collect();
+    assert_eq!(
+        reach,
+        [("Linear", 2), ("Perceptual", 1), ("Channel weighted", 2)]
+    );
+    m.apply_bulk_edit(&keys, BC1_WEIGHTING, BulkOp::Set(json!("perceptual")));
+    idle(&mut m);
+    assert_eq!(own(&m, ROCK), (Some(json!(true)), None));
+    assert_eq!(own(&m, LEAF), (None, None));
+    assert!(
+        m.bulk
+            .report
+            .as_deref()
+            .is_some_and(|r| r.contains("1 of 2")),
+        "{:?}",
+        m.bulk.report
+    );
+    m.apply_bulk_edit(&keys, BC1_WEIGHTING, BulkOp::Set(json!("channel")));
+    idle(&mut m);
+    for k in [ROCK, LEAF] {
+        assert_eq!(own(&m, k), (None, Some(json!("channel"))), "{k}");
+    }
+    m.set_field(ROCK, BC1_WEIGHTING, json!("perceptual"));
+    as_format(&mut m, ODD, Format::Bc1);
+    m.apply_copy_settings(ROCK, &[ODD.to_string()], &[BC1_WEIGHTING.into()]);
+    idle(&mut m);
+    assert_eq!(own(&m, ODD), (Some(json!(true)), None));
+}
+
+fn presets_harness(m: AppModel) -> Harness<'static, AppModel> {
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1400.0, 1000.0))
+        .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
+    h.run();
+    h.get_by_label("PBR / Community Shaders").click();
+    h.run();
+    let row = h
+        .query_all_by_role(Role::DisclosureTriangle)
+        .find(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.starts_with("Diffuse — "))
+        })
+        .expect("the Diffuse row");
+    row.click();
+    h.run();
+    h
+}
+
+/// The Diffuse row's own `encoder.perceptual` and `encoder.bc1_weights` in the draft.
+fn preset_own(h: &mut Harness<'static, AppModel>) -> (Option<Value>, Option<Value>) {
+    let pm = h.state_mut().presets_model();
+    (
+        pm.field(Subtype::Diffuse, "encoder.perceptual"),
+        pm.field(Subtype::Diffuse, BC1_WEIGHTING),
+    )
+}
+
+fn preset_format(h: &mut Harness<'static, AppModel>, f: &str) {
+    h.state_mut()
+        .presets_model()
+        .set_field(Subtype::Diffuse, "format", json!([f, "unorm"]));
+    h.run();
+}
+
+/// The preset editor's Compression section has the same dropdown for a BC1 or BC3 sub-type, writing the preset's
+/// own fields (CP10 over what the base gives), and no Perceptual tick there. BC7 keeps the tick.
+#[test]
+fn the_preset_weighting_writes_the_preset() {
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    m.open_presets();
+    m.presets_model().select("cs-quality");
+    m.presets_model().duplicate();
+    let mut h = presets_harness(m);
+    assert_eq!(perceptual_ticks(&h), 1, "premise: BC7 keeps the tick");
+    assert_eq!(combos(&h, NAME), 0);
+    for f in ["bc1", "bc3"] {
+        preset_format(&mut h, f);
+        assert_eq!(perceptual_ticks(&h), 0, "{f}: no Perceptual tick");
+        for (label, want) in [
+            ("Channel weighted", (None, Some(json!("channel")))),
+            ("Perceptual", (Some(json!(true)), None)),
+            ("Linear", (None, None)),
+        ] {
+            open_combo(&mut h);
+            h.get_by_label(label).click();
+            h.run();
+            assert_eq!(preset_own(&mut h), want, "{f}: {label}");
+            assert_eq!(shown(&h).as_deref(), Some(label), "{f}: {label}");
+        }
+    }
+    // A base that sets perceptual (vanilla-quality's diffuse, FM43): Channel and Linear override it in the preset, also
+    // after an own Perceptual pick that hides the base's value from the row's own profile.
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    m.open_presets();
+    m.presets_model().new_preset(Target::Vanilla);
+    m.presets_model().set_base("vanilla-quality");
+    let mut h = presets_harness(m);
+    preset_format(&mut h, "bc1");
+    assert_eq!(
+        shown(&h).as_deref(),
+        Some("Perceptual"),
+        "premise: inherited"
+    );
+    for (label, want) in [
+        (
+            "Channel weighted",
+            (Some(json!(false)), Some(json!("channel"))),
+        ),
+        ("Linear", (Some(json!(false)), Some(json!("linear")))),
+        ("Perceptual", (Some(json!(true)), None)),
+        ("Linear", (Some(json!(false)), Some(json!("linear")))),
+    ] {
+        open_combo(&mut h);
+        h.get_by_label(label).click();
+        h.run();
+        assert_eq!(preset_own(&mut h), want, "{label}");
+        assert_eq!(shown(&h).as_deref(), Some(label), "{label}");
+    }
+}
+
+/// Review A1: the draft's own `[defaults]` is part of what the sub-type inherits, so Linear over a draft default of
+/// Channel weighted writes the override instead of clearing the sub-type's keys, and the saved preset resolves to
+/// Linear.
+#[test]
+fn a_preset_linear_pick_holds_over_the_drafts_own_default() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("dflt.toml"),
+        "schema_version = 1\nid = \"dflt\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\n\
+         [defaults.encoder]\nbc1_weights = \"channel\"\n",
+    )
+    .unwrap();
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    m.user_presets = Some(dir.path().to_path_buf());
+    m.open_presets();
+    m.presets_model().select("dflt");
+    let mut h = presets_harness(m);
+    preset_format(&mut h, "bc1");
+    assert_eq!(
+        shown(&h).as_deref(),
+        Some("Channel weighted"),
+        "premise: the draft's default"
+    );
+    open_combo(&mut h);
+    h.get_by_label("Linear").click();
+    h.run();
+    assert_eq!(
+        preset_own(&mut h),
+        (Some(json!(false)), Some(json!("linear")))
+    );
+    assert_eq!(shown(&h).as_deref(), Some("Linear"));
+    h.state_mut().presets_model().save().unwrap();
+    let mut r = engine::presets::PresetRegistry::builtin().unwrap();
+    r.add_dir(dir.path());
+    let p = r.profile("dflt", Target::Cs, Subtype::Diffuse).unwrap();
+    assert_eq!(
+        (p.format, p.encoder.perceptual, p.encoder.bc1_weights),
+        (Format::Bc1, false, Some(Bc1Weights::Linear)),
+        "the saved preset"
+    );
+}
+
+/// Re-review item 4: the sub-type already owns a Perceptual pick over the draft's Channel weighted default, so Linear
+/// is written over the sub-type with its own two keys stripped (the default kept): the preset saves and reloads as
+/// Linear.
+#[test]
+fn a_preset_linear_pick_over_an_own_perceptual_holds_after_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("dflt.toml"),
+        "schema_version = 1\nid = \"dflt\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\n\
+         [defaults.encoder]\nbc1_weights = \"channel\"\n",
+    )
+    .unwrap();
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    m.user_presets = Some(dir.path().to_path_buf());
+    m.open_presets();
+    m.presets_model().select("dflt");
+    let mut h = presets_harness(m);
+    preset_format(&mut h, "bc1");
+    open_combo(&mut h);
+    h.get_by_label("Perceptual").click();
+    h.run();
+    assert_eq!(
+        preset_own(&mut h),
+        (Some(json!(true)), None),
+        "premise: an own Perceptual pick"
+    );
+    open_combo(&mut h);
+    h.get_by_label("Linear").click();
+    h.run();
+    assert_eq!(
+        preset_own(&mut h),
+        (Some(json!(false)), Some(json!("linear")))
+    );
+    assert_eq!(shown(&h).as_deref(), Some("Linear"));
+    h.state_mut().presets_model().save().unwrap();
+    h.state_mut().presets_model().select("dflt");
+    h.run();
+    assert_eq!(
+        preset_own(&mut h),
+        (Some(json!(false)), Some(json!("linear"))),
+        "reloaded"
+    );
+    assert_eq!(shown(&h).as_deref(), Some("Linear"), "reloaded");
+    let mut r = engine::presets::PresetRegistry::builtin().unwrap();
+    r.add_dir(dir.path());
+    let p = r.profile("dflt", Target::Cs, Subtype::Diffuse).unwrap();
+    assert_eq!(
+        (p.format, p.encoder.perceptual, p.encoder.bc1_weights),
+        (Format::Bc1, false, Some(Bc1Weights::Linear)),
+        "the saved preset"
+    );
+}
+
+/// Final review 2: a parent preset's `_d` branch rule makes the diffuse BC1 with Channel weighted, and its child picks
+/// Linear on its own `_d` branch. The pick is written over what the branch resolves to with only the child rule's two
+/// weighting keys left out (the parent's rule of the same shape kept), so the child saves an explicit Linear, which
+/// still holds after a reload and in the registry.
+#[test]
+fn a_child_branch_linear_pick_holds_over_the_parents_same_suffix_rule() {
+    let (f, t) = engine::policy::allowed_encodings(Subtype::Diffuse, Target::Cs)
+        .into_iter()
+        .find(|(f, _)| *f == Format::Bc1)
+        .expect("a BC1 diffuse under cs");
+    let id = |v: Value| v.as_str().unwrap().to_string();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("parent.toml"),
+        format!(
+            "schema_version = 1\nid = \"parent\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\n\
+             [[rules]]\nmatch = {{ subtypes = [\"diffuse\"], suffix = \"d\" }}\n\
+             overrides = {{ format = \"{}\", color = {{ tag = \"{}\" }}, encoder = {{ bc1_weights = \"channel\" }} }}\n",
+            id(json!(f)),
+            id(json!(t))
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("child.toml"),
+        "schema_version = 1\nid = \"child\"\nversion = \"1.0.0\"\nbase = \"parent\"\n",
+    )
+    .unwrap();
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    m.user_presets = Some(dir.path().to_path_buf());
+    m.open_presets();
+    m.presets_model().select("child");
+    let mut h = presets_harness(m);
+    h.query_all_by_role(Role::DisclosureTriangle)
+        .find(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.starts_with("_d — "))
+        })
+        .expect("the _d branch")
+        .click();
+    h.run();
+    assert_eq!(
+        shown(&h).as_deref(),
+        Some("Channel weighted"),
+        "premise: the parent's rule"
+    );
+    open_combo(&mut h);
+    h.get_by_label("Linear").click();
+    h.run();
+    let branch = |h: &mut Harness<'static, AppModel>| {
+        let pm = h.state_mut().presets_model();
+        let p = pm
+            .row(Subtype::Diffuse)
+            .and_then(|r| r.branches.iter().find(|b| b.suffix == "d"))
+            .and_then(|b| b.profile.as_ref().ok())
+            .map(|p| (p.format, p.encoder.perceptual, p.encoder.bc1_weights));
+        (
+            pm.branch_field(Subtype::Diffuse, "d", "encoder.perceptual"),
+            pm.branch_field(Subtype::Diffuse, "d", BC1_WEIGHTING),
+            p,
+        )
+    };
+    let want = (
+        Some(json!(false)),
+        Some(json!("linear")),
+        Some((Format::Bc1, false, Some(Bc1Weights::Linear))),
+    );
+    assert_eq!(branch(&mut h), want, "the pick");
+    assert_eq!(shown(&h).as_deref(), Some("Linear"));
+    h.state_mut().presets_model().save().unwrap();
+    h.state_mut().presets_model().select("child");
+    h.run();
+    assert_eq!(branch(&mut h), want, "reloaded");
+    // With the branch's own keys set, Linear is written over the branch without them, the parent's rule kept
+    // (`Branch::weighting_inherited`), not over AP11's hint profile, which leaves the parent's rule out too.
+    open_combo(&mut h);
+    // The BC7 sub-type keeps its Perceptual tick beside the branch: the combo's entry is the other node.
+    h.query_all_by_label("Perceptual")
+        .find(|n| n.accesskit_node().role() != Role::CheckBox)
+        .expect("the combo's Perceptual entry")
+        .click();
+    h.run();
+    assert_eq!(
+        branch(&mut h).0,
+        Some(json!(true)),
+        "premise: an own Perceptual pick"
+    );
+    open_combo(&mut h);
+    h.get_by_label("Linear").click();
+    h.run();
+    assert_eq!(branch(&mut h), want, "Linear over an own Perceptual pick");
+    h.state_mut().presets_model().save().unwrap();
+    let mut r = engine::presets::PresetRegistry::builtin().unwrap();
+    r.add_dir(dir.path());
+    assert!(
+        r.check_preset("child").is_ok(),
+        "the saved child loads: {:?}",
+        r.check_preset("child")
+    );
+}
+
+/// Review A2: a copied format can turn on a destination's own 1-bit alpha (BC3 ignored it), so a Channel weighted
+/// write the first plan let through is checked again against the format the copy leaves, and skipped with the lock.
+#[test]
+fn copy_checks_channel_against_the_copied_one_bit_alpha() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock_in(d.path(), Format::Bc1);
+    m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+    idle(&mut m);
+    as_format(&mut m, ODD, Format::Bc1);
+    m.set_field(ODD, "encoder.bc1_alpha", json!(true));
+    idle(&mut m);
+    m.set_format(ODD, Format::Bc3, ColorTag::Unorm);
+    idle(&mut m);
+    let p = profile(&m, ODD);
+    assert!(
+        p.format == Format::Bc3 && p.encoder.bc1_alpha,
+        "premise: a BC3 with its own 1-bit alpha"
+    );
+    m.apply_copy_settings(
+        ROCK,
+        &[ODD.to_string()],
+        &["format".to_string(), BC1_WEIGHTING.to_string()],
+    );
+    idle(&mut m);
+    assert!(profile(&m, ODD).bc1_one_bit_alpha(), "BC1 with 1-bit alpha");
+    assert_eq!(own(&m, ODD), (None, None));
+    assert_eq!(ignored(&m, ODD), Vec::<String>::new());
+    let report = m.bulk.report.clone().unwrap_or_default();
+    assert!(
+        report
+            .lines()
+            .any(|l| l.starts_with(&format!("{NAME}: ")) && l.contains(ONE_BIT)),
+        "{report}"
+    );
+}
+
+/// Review A3: a bulk Format reset and the channel picks its full plan drops are one undo step; one Undo brings back
+/// both formats and both picks.
+#[test]
+fn a_bulk_format_reset_and_its_dropped_picks_undo_together() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock_in(d.path(), Format::Bc1);
+    as_format(&mut m, LEAF, Format::Bc1);
+    let keys = vec![ROCK.to_string(), LEAF.to_string()];
+    for k in &keys {
+        m.set_field(k, BC1_WEIGHTING, json!("channel"));
+        idle(&mut m);
+    }
+    let steps = m.history.undo.len();
+    m.apply_bulk_edit(&keys, "format", BulkOp::Clear);
+    idle(&mut m);
+    for k in &keys {
+        assert_eq!(profile(&m, k).format, Format::Bc7, "{k}: inherited BC7");
+        assert_eq!(own(&m, k).1, None, "{k}: dropped");
+    }
+    assert_eq!(m.history.undo.len(), steps + 1, "one step");
+    m.undo();
+    idle(&mut m);
+    for k in &keys {
+        assert_eq!(profile(&m, k).format, Format::Bc1, "{k}");
+        assert_eq!(own(&m, k).1, Some(json!("channel")), "{k}");
+    }
+}
+
+/// Review A4: a texture saved by the old Perceptual tick owns only `perceptual = false` over an inherited `true`. Its
+/// row reads Linear, and Copy settings lists and writes Linear.
+#[test]
+fn copy_settings_carries_a_legacy_perceptual_off() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_with(d.path(), Some("[defaults.encoder]\nperceptual = true\n"));
+    as_format(&mut m, ROCK, Format::Bc1);
+    as_format(&mut m, ODD, Format::Bc1);
+    m.project
+        .as_mut()
+        .unwrap()
+        .set_file_value(ROCK, "encoder.perceptual", &json!(false));
+    m.replan();
+    idle(&mut m);
+    assert_eq!(row_value(&m, ROCK), json!("linear"), "premise");
+    assert_eq!(row_value(&m, ODD), json!("perceptual"), "premise");
+    m.click_item(ODD, false, false);
+    m.click_item(ROCK, true, false);
+    m.open_copy_settings();
+    let mut h = harness(m);
+    let entries: Vec<String> = h
+        .query_all_by_role(Role::CheckBox)
+        .filter_map(|n| n.accesskit_node().label().map(|l| l.to_string()))
+        .filter(|l| l.contains("weighting: "))
+        .collect();
+    assert_eq!(entries, [format!("{NAME}: linear")]);
+    let m = h.state_mut();
+    m.apply_copy_settings(ROCK, &[ODD.to_string()], &[BC1_WEIGHTING.to_string()]);
+    idle(m);
+    assert_eq!(own(m, ODD), (Some(json!(false)), Some(json!("linear"))));
+    assert_eq!(row_value(m, ODD), json!("linear"));
+    assert_eq!(encode_params(m, ODD), (false, false));
+}
+
+/// Review minor: the Copy menu and its checklist offer the same rows. A weighting row needs the source's resolved
+/// format, so a texture with no job whose only own value is `perceptual = true` offers nothing to copy.
+#[test]
+fn the_copy_menu_offers_what_the_checklist_lists() {
+    const AO: &str = "landscape/rock01_ao.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_with(
+        d.path(),
+        Some("[files.\"landscape/rock01_ao.png\"]\nencoder.perceptual = true\n"),
+    );
+    assert!(
+        m.item(AO).is_some_and(|i| i.job.is_none()),
+        "premise: no job"
+    );
+    m.click_item(ROCK, false, false);
+    m.click_item(AO, true, false);
+    let copy = m
+        .item_menu()
+        .into_iter()
+        .find(|e| e.action == MenuAction::CopyFromActive)
+        .unwrap();
+    assert!(copy.disabled.is_some(), "{copy:?}");
+    m.open_copy_settings();
+    assert!(m.dialog.is_none(), "no checklist opens");
+}

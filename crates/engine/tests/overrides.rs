@@ -223,6 +223,24 @@ fn the_bc7_settings_are_settable_fields() {
     assert!(parse_set("encoder.channel_guard.x=true").is_err());
 }
 
+/// Note LY2: `encoder.bc1_weights` is settable unscoped, per sub-type and per file; the profile read checks its value
+/// (`api::bc1_weights_resolve_and_a_files_entry_overrides_an_inherited_channel`).
+#[test]
+fn bc1_weights_is_a_settable_field() {
+    for (set, value) in [
+        ("encoder.bc1_weights=channel", "channel"),
+        ("subtype:rmaos.encoder.bc1_weights=channel", "channel"),
+        ("file:odd.png.encoder.bc1_weights=linear", "linear"),
+    ] {
+        let s = parse_set(set).unwrap_or_else(|e| panic!("{set}: {e}"));
+        assert_eq!(
+            (s.field.as_str(), &s.value),
+            ("encoder.bc1_weights", &json!(value)),
+            "{set}"
+        );
+    }
+}
+
 /// Audit 2026-10-15 item 5 (DECISIONS AV3): `FileScopes::index` works out each planned file's match forms once;
 /// `forms_of` matches exactly what `path_key_matches(key, project_rel(..))` does, for an indexed file, an aliased
 /// one, a packed output's virtual name over an indexed path, and a file that was never indexed.

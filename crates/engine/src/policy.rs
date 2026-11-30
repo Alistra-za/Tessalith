@@ -2118,6 +2118,26 @@ pub fn check_profile(p: &Profile, f: &FileFacts, alpha_explicit: bool) -> Vec<Wa
             );
         }
     }
+    // Notes LY2, LY5: channel weights reach plain BC1 and BC3's colour half, and perceptual wins over them; `p` is the
+    // resolved profile, so a preset's perceptual counts. The first reason is named. `bc1_alpha` is a reason on BC1
+    // only (BC3 ignores it). `linear` is the plain encode, so it is never "ignored".
+    if p.encoder.bc1_weights == Some(Bc1Weights::Channel) {
+        let why = if !matches!(p.format, Format::Bc1 | Format::Bc3) {
+            Some("the format is not BC1 or BC3")
+        } else if p.format == Format::Bc1 && p.encoder.bc1_alpha {
+            Some("encoder.bc1_alpha is on")
+        } else if p.encoder.perceptual {
+            Some("encoder.perceptual is on")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            add(
+                EncBc1WeightsIgnored,
+                format!("`encoder.bc1_weights = channel` has no effect: {why}"),
+            );
+        }
+    }
     // Owner 2026-10-11 (DECISIONS P25): an alpha the user explicitly removed is their decision, not a loss; a
     // PBR normal's alpha is vanilla specular that PBR does not use, so dropping it is silent. Any other
     // discarded varying alpha (an inferred remove, or a format that cannot store it) still blocks.

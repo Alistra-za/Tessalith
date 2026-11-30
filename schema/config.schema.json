@@ -79,6 +79,13 @@
       ],
       "type": "string"
     },
+    "Bc1Weights": {
+      "enum": [
+        "linear",
+        "channel"
+      ],
+      "type": "string"
+    },
     "Bc7FlatTolerance": {
       "enum": [
         "default",
@@ -373,6 +380,17 @@
         "bc1_search": {
           "$ref": "#/$defs/Bc1Search",
           "description": "BC1 search depth: `default` is rgbcx level 18, `fast` the fast level. It reaches BC1, BC3's colour half and the\nfully opaque blocks of one-bit-alpha BC1; every other format ignores it. Not serialised at `default`, so existing\nprofile hashes hold (Note HY17)."
+        },
+        "bc1_weights": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bc1Weights"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Plain BC1 and BC3's colour half (Notes LY2, LY3, LY5): `channel` weights each block's colour error by its own\nchannel ranges, for packed maps. BC1 with 1-bit alpha and other formats ignore it, and `perceptual` wins over it.\nNot serialised when unset, so existing profile hashes hold."
         },
         "bc45_search_radius": {
           "$ref": "#/$defs/SearchRadius"
@@ -1213,6 +1231,17 @@
         "bc1_search": {
           "$ref": "#/$defs/Bc1Search",
           "description": "BC1 search depth: `default` is rgbcx level 18, `fast` the fast level. It reaches BC1, BC3's colour half and the\nfully opaque blocks of one-bit-alpha BC1; every other format ignores it. Not serialised at `default`, so existing\nprofile hashes hold (Note HY17)."
+        },
+        "bc1_weights": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bc1Weights"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Plain BC1 and BC3's colour half (Notes LY2, LY3, LY5): `channel` weights each block's colour error by its own\nchannel ranges, for packed maps. BC1 with 1-bit alpha and other formats ignore it, and `perceptual` wins over it.\nNot serialised when unset, so existing profile hashes hold."
         },
         "bc45_search_radius": {
           "$ref": "#/$defs/SearchRadius"

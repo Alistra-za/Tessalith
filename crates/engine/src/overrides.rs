@@ -368,6 +368,7 @@ pub const FIELD_PATHS: &[&str] = &[
     "encoder.bc1_alpha",
     "encoder.bc45_search_radius",
     "encoder.bc1_search",
+    "encoder.bc1_weights",
     "validation.mips",
     "packing.enabled",
     "packing.roughness_default",

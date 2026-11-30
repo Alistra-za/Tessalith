@@ -12,6 +12,9 @@
 //! default; the `_with` functions take a [`Bc1Search`], whose `Fast` is a lower level (Note HY16). Each call runs on
 //! the widest code path the CPU has, picked per call; `Path` and the `_on` entries are hidden, for tests and the speed
 //! example.
+//! `bc1_encode_block_channel_with` runs the same search with weights chosen per block from its channel ranges (Note LY1);
+//! `bc3_encode_block_channel_with` and `bc3_encode_block_max_channel_with` give BC3's colour half those weights too,
+//! four-colour only (Note LY5).
 //! The `_max` functions run a search the C++ does not have (Note LI); their reference is
 //! `bc4::tests::search_max_reference`, a literal port of the bench measurement, and `tests/bc4.rs` pins bytes taken
 //! from the bench code itself.
@@ -177,6 +180,30 @@ pub fn bc1_encode_block_on(
 ) -> [u8; 8] {
     path.assert_available();
     let w = bc1::weights(perceptual);
+    match search {
+        Bc1Search::Default => bc1::frames::encode_on::<18>(path, px, allow_3color, w),
+        Bc1Search::Fast => bc1::frames::encode_on::<BC1_FAST_LEVEL>(path, px, allow_3color, w),
+    }
+}
+
+/// The three-colour-allowed BC1 encode with per-block channel weights ([`bc1::channel::channel_weights`], Note LY1) at
+/// the rgbcx level `search` stands for: rgbcx's search unchanged, only its error weights differ from
+/// [`bc1_encode_block_with`]`(px, true, false, search)`.
+pub fn bc1_encode_block_channel_with(px: &[[u8; 4]; 16], search: Bc1Search) -> [u8; 8] {
+    bc1_encode_block_channel_on(Path::best(), px, search)
+}
+
+/// [`bc1_encode_block_channel_with`] on `path`. Panics if this machine cannot run `path`.
+#[doc(hidden)]
+pub fn bc1_encode_block_channel_on(path: Path, px: &[[u8; 4]; 16], search: Bc1Search) -> [u8; 8] {
+    path.assert_available();
+    channel_on(path, px, true, search)
+}
+
+/// The channel-weighted BC1 encode with or without three-colour blocks: `true` for plain BC1 (Note LY1), `false` for
+/// BC3's colour half (Note LY5). The caller has checked `path`.
+fn channel_on(path: Path, px: &[[u8; 4]; 16], allow_3color: bool, search: Bc1Search) -> [u8; 8] {
+    let w = bc1::channel::channel_weights(px);
     match search {
         Bc1Search::Default => bc1::frames::encode_on::<18>(path, px, allow_3color, w),
         Bc1Search::Fast => bc1::frames::encode_on::<BC1_FAST_LEVEL>(path, px, allow_3color, w),
@@ -354,6 +381,59 @@ pub fn bc3_encode_block_max_on(
     let mut out = [0u8; 16];
     out[..8].copy_from_slice(&bc4_encode_alpha_max_on(path, &alpha, cut.get()));
     out[8..].copy_from_slice(&bc1_encode_block_on(path, px, false, perceptual, search));
+    out
+}
+
+/// [`bc3_encode_block_with`] with the colour half channel-weighted (Note LY5): bytes 0..8 are the same alpha half,
+/// bytes 8..16 the four-colour BC1 encode with [`bc1::channel::channel_weights`] at the level `search` stands for.
+pub fn bc3_encode_block_channel_with(
+    px: &[[u8; 4]; 16],
+    search_radius: u32,
+    cut: NonZeroU8,
+    search: Bc1Search,
+) -> [u8; 16] {
+    bc3_encode_block_channel_on(Path::best(), px, search_radius, cut, search)
+}
+
+/// [`bc3_encode_block_channel_with`] on `path`. Panics if this machine cannot run `path`.
+#[doc(hidden)]
+pub fn bc3_encode_block_channel_on(
+    path: Path,
+    px: &[[u8; 4]; 16],
+    search_radius: u32,
+    cut: NonZeroU8,
+    search: Bc1Search,
+) -> [u8; 16] {
+    path.assert_available();
+    let alpha = channel_of(px, 3);
+    let mut out = [0u8; 16];
+    out[..8].copy_from_slice(&bc4_encode_alpha_on(path, &alpha, search_radius, cut.get()));
+    out[8..].copy_from_slice(&channel_on(path, px, false, search));
+    out
+}
+
+/// [`bc3_encode_block_max_with`] with the colour half channel-weighted, as [`bc3_encode_block_channel_with`].
+pub fn bc3_encode_block_max_channel_with(
+    px: &[[u8; 4]; 16],
+    cut: NonZeroU8,
+    search: Bc1Search,
+) -> [u8; 16] {
+    bc3_encode_block_max_channel_on(Path::best(), px, cut, search)
+}
+
+/// [`bc3_encode_block_max_channel_with`] on `path`. Panics if this machine cannot run `path`.
+#[doc(hidden)]
+pub fn bc3_encode_block_max_channel_on(
+    path: Path,
+    px: &[[u8; 4]; 16],
+    cut: NonZeroU8,
+    search: Bc1Search,
+) -> [u8; 16] {
+    path.assert_available();
+    let alpha = channel_of(px, 3);
+    let mut out = [0u8; 16];
+    out[..8].copy_from_slice(&bc4_encode_alpha_max_on(path, &alpha, cut.get()));
+    out[8..].copy_from_slice(&channel_on(path, px, false, search));
     out
 }
 

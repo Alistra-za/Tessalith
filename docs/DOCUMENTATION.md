@@ -56,8 +56,8 @@ The docs grew too large, mostly from over-explaining and over-stating limits. Wr
 - **Tools:** after drafting, run the `humanizer` skill on the prose. It keeps the facts and cuts AI-style padding.
 
 ## 4. Page size and structure
-- **Size budget:** a wiki page holds at most about 15 KB of text, around 2,500 words. Over that, split it. A page under about 2 KB merges into its parent.
-- **Lookup tables:** reference pages that are mostly tables (Texture-Types, Project-Config, Project-Config-Fields, Diagnostic-Codes, PBR-Reference) may run to 30 KB. Past that, split by command or section group. PBR-Reference holds the F0 tables and the PBR effects on one page (owner, 2026-11-21).
+- **Size budget:** a wiki page holds at most about 20 KB of text, around 3,300 words; past about 15 KB (2,500 words) doc-lint warns. Over the limit, compact it; never split it or add a page (owner, 2026-11-29). A page under about 2 KB merges into its parent.
+- **Lookup tables:** reference pages that are mostly tables (Texture-Types, Project-Config, Project-Config-Fields, Diagnostic-Codes, PBR-Reference) may run to 30 KB. Past that, compact it. PBR-Reference holds the F0 tables and the PBR effects on one page (owner, 2026-11-21).
 - **The command line has one page:** CLI-Reference holds every `sdc` command, flag, example, exit code and CLI message, with no size cap (owner, 2026-11-08). Other pages carry no CLI material, at most a one-line link to it.
 - **The GUI guide is split by area of the window, not one page per screen.** A page is named after the area as the UI labels it, and a small area folds into its neighbour. The GUI pages are:
   - GUI-Guide: the annotated window, the bottom panel, shortcuts and dialogs;
@@ -66,10 +66,10 @@ The docs grew too large, mostly from over-explaining and over-stating limits. Wr
   - GUI-PGPatcher-JSON;
   - GUI-NIF-Edit and GUI-NIF-Animation.
   
-  GUI-Guide.md is the one-screen overview: an annotated main-window picture that links to each area page. Split further along the same lines when a page outgrows the budget.
+  GUI-Guide.md is the one-screen overview: an annotated main-window picture that links to each area page. A page that outgrows the budget is compacted, not split.
 - **Every page opens with one to three lines** saying what the page covers and who it is for.
-- **_Sidebar.md lists every page.** A split updates it in the same commit.
-- **Links between pages use the `Page.md#anchor` form,** as publish-wiki.ps1 expects. Check the links after every split with `tools\publish-wiki.ps1 -Out <dir>`.
+- **_Sidebar.md lists every page.** A new or removed page updates it in the same commit.
+- **Links between pages use the `Page.md#anchor` form,** as publish-wiki.ps1 expects. Check the links after moving a section or renaming a heading with `tools\publish-wiki.ps1 -Out <dir>`.
 
 ## 5. Screenshots
 Every menu, context menu, panel and tab the guide documents has a screenshot on its page, unless the screen explains itself (the buttons say what they do) or it cannot be rendered headlessly; those are listed as exempt in shots.toml.
@@ -164,7 +164,7 @@ DECISIONS.md is the ruling log: why the code behaves as it does. It keeps only r
 1. Find the fact's home. Edit it there, with the skills in §3a.
 2. Grep for other mentions. At most one short reference stays, two only if essential. Every reference links to the home.
 3. Delete what is no longer true, everywhere, and make sure the change is in CHANGELOG.md.
-4. Check page sizes and split any page over budget. Update _Sidebar.md.
+4. Check page sizes and compact any page over budget.
 5. If the GUI changed, run the screenshot refresh and compare (section 5).
 6. If a ruling was reverted, move it to the archive (section 7).
 7. Preview the wiki with `tools\publish-wiki.ps1 -Out <dir>`. Publish only when the owner asks.

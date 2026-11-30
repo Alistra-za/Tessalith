@@ -199,6 +199,17 @@ impl Bc1Search {
         *self == Bc1Search::Default
     }
 }
+// BC1 error weights (Note LY2). No `///` on a variant: it would turn the schema into `oneOf`.
+cfg_enum!(Bc1Weights, "lowercase" {
+    // rgbcx's own equal weights, the plain encode; it overrides an inherited `channel`.
+    Linear,
+    // Each block's weights from its own channel ranges (`bcenc::bc1::channel`, Note LY1).
+    Channel,
+});
+impl Bc1Weights {
+    /// Every value, in order; `all_lists_every_variant` ties it to the enum.
+    pub const ALL: [Bc1Weights; 2] = [Bc1Weights::Linear, Bc1Weights::Channel];
+}
 // BC7 linear error weights for bc7e (DECISIONS Note CP): alpha priority. `linear` is bc7e's own 1,1,1,1 (the plain
 // call): it overrides an inherited weighting.
 cfg_enum!(Bc7Weights, "lowercase" { Linear, Alpha2, Alpha4, Alpha8, Alpha16, Alpha32, Alpha64 });
@@ -746,6 +757,11 @@ pub struct EncoderSpec {
     /// profile hashes hold (Note HY17).
     #[serde(default, skip_serializing_if = "Bc1Search::is_default")]
     pub bc1_search: Bc1Search,
+    /// Plain BC1 and BC3's colour half (Notes LY2, LY3, LY5): `channel` weights each block's colour error by its own
+    /// channel ranges, for packed maps. BC1 with 1-bit alpha and other formats ignore it, and `perceptual` wins over it.
+    /// Not serialised when unset, so existing profile hashes hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bc1_weights: Option<Bc1Weights>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -958,6 +974,33 @@ mod tests {
             .map(|w| serde_json::to_value(w).unwrap())
             .collect();
         assert_eq!(schema["enum"], serde_json::Value::Array(names));
+        // Note LY2: the BC1 weights the same way.
+        let schema = serde_json::to_value(schemars::schema_for!(Bc1Weights)).unwrap();
+        assert_eq!(schema["enum"], serde_json::json!(["linear", "channel"]));
+        let names: Vec<_> = Bc1Weights::ALL
+            .iter()
+            .map(|w| serde_json::to_value(w).unwrap())
+            .collect();
+        assert_eq!(schema["enum"], serde_json::Value::Array(names));
+    }
+
+    /// Note LY2: an encoder table without `bc1_weights` reads as unset and writes no key; a set value round-trips.
+    #[test]
+    fn bc1_weights_is_unset_by_default_and_written_only_when_set() {
+        let toml_spec = "effort = \"fast\"\nperceptual = false\nbc45_search_radius = \"default\"\n";
+        let spec: EncoderSpec = toml::from_str(toml_spec).unwrap();
+        assert_eq!(spec.bc1_weights, None);
+        let v = serde_json::to_value(&spec).unwrap();
+        assert!(v.get("bc1_weights").is_none(), "{v}");
+        for (name, want) in [
+            ("linear", Bc1Weights::Linear),
+            ("channel", Bc1Weights::Channel),
+        ] {
+            let spec: EncoderSpec =
+                toml::from_str(&format!("{toml_spec}bc1_weights = \"{name}\"\n")).unwrap();
+            assert_eq!(spec.bc1_weights, Some(want), "{name}");
+            assert_eq!(serde_json::to_value(&spec).unwrap()["bc1_weights"], name);
+        }
     }
 
     /// Note LR: the per-type BC7 settings' serde names, the guard's mask bits (R 0, G 1, B 2), and neither field

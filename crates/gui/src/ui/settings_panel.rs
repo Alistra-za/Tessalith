@@ -10,11 +10,11 @@ use crate::model::code_text::{
 };
 use crate::model::fields::{
     auto_subtype_reason, bc3_pair, channel_text, encoding_options, field_help, filter_option_lock,
-    format_choices, guard_channel_lock, guard_on, mips_on, provenance_text, weighting_option_lock,
-    FieldView, BC1_ALPHA_HOVER, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD,
-    EXR_STRAIGHT_HOVER, FILTER_FIELD, FILTER_OPTIONS, GUARD_A_HOVER, GUARD_FIELDS, GUARD_LETTERS,
-    GUARD_RGB_HOVER, HELPER_HELP, LEVELS_FIELD, NOT_VALID, PARALLAX_HOVER, PERCEPTUAL_HOVER,
-    WEIGHTING, WEIGHTING_OPTIONS,
+    format_choices, guard_channel_lock, guard_on, is_weighting, mips_on, provenance_text,
+    weighting_option_lock, weighting_options, FieldView, BC1_ALPHA_HOVER, BC3_CHOICES, BC3_CUSTOM,
+    BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD, EXR_STRAIGHT_HOVER, FILTER_FIELD, FILTER_OPTIONS,
+    GUARD_A_HOVER, GUARD_FIELDS, GUARD_LETTERS, GUARD_RGB_HOVER, HELPER_HELP, LEVELS_FIELD,
+    NOT_VALID, PARALLAX_HOVER,
 };
 use crate::model::items::{Decision, ItemKind, ItemStatus};
 use crate::model::labels::{
@@ -707,21 +707,23 @@ pub(super) fn own_name_after_link(r: egui::Response, field: &str) -> egui::Respo
     }
 }
 
-/// The BC7 weighting dropdown (DECISIONS Note CP): every option with one line of hover text; Perceptual disabled with
-/// its reason where the old Perceptual row was locked.
-fn weighting_combo(
+/// A weighting dropdown, BC7's (DECISIONS Note CP) or BC1/BC3's (Note LY4), for the texture panel and the preset
+/// editor: every option of the row `f.field` with one line of hover text, each disabled with its reason where
+/// `weighting_option_lock` gives one for `p`. Named `f.label` for a screen reader.
+pub(super) fn weighting_combo(
     ui: &mut egui::Ui,
     id: egui::Id,
     target: Target,
-    job: &ResolvedJob,
+    p: &Profile,
     f: &FieldView,
     mixed: bool,
 ) -> (Option<Value>, egui::Response) {
+    let options = weighting_options(f.field);
     let current = f.value.as_str().unwrap_or("linear");
     let shown = if mixed {
         "— mixed"
     } else {
-        WEIGHTING_OPTIONS
+        options
             .iter()
             .find(|o| o.0 == current)
             .map_or(current, |o| o.1)
@@ -730,15 +732,17 @@ fn weighting_combo(
     let r = egui::ComboBox::from_id_salt(id)
         .selected_text(shown)
         .show_ui_036(ui, |ui| {
-            for (v, label, hover) in WEIGHTING_OPTIONS {
-                let lock = weighting_option_lock(target, &job.profile, v);
+            for &(v, label, hover) in options {
+                let lock = weighting_option_lock(target, p, v);
                 let r = ui.add_enabled(
                     lock.is_none(),
                     egui::Button::selectable(!mixed && v == current, label),
                 );
                 match lock {
                     Some(why) => {
-                        r.on_disabled_hover_text(format!("{hover} Not here: {why}."));
+                        // PERCEPTUAL_HOVER, a tick's hover too, ends without a full stop.
+                        let stop = if hover.ends_with('.') { "" } else { "." };
+                        r.on_disabled_hover_text(format!("{hover}{stop} Not here: {why}."));
                     }
                     None => {
                         if r.on_hover_text(hover).clicked() && (mixed || v != current) {
@@ -751,7 +755,7 @@ fn weighting_combo(
         .response;
     // M4: named for a screen reader, with the shown option as its value.
     r.widget_info(|| {
-        let mut i = egui::WidgetInfo::labeled(egui::Role::ComboBox, r.enabled(), "BC7 weighting");
+        let mut i = egui::WidgetInfo::labeled(egui::Role::ComboBox, r.enabled(), f.label);
         i.current_text_value = Some(shown.to_string());
         i
     });
@@ -791,8 +795,8 @@ pub(super) fn reach_combo(
                 let on = *k > 0 && !busy;
                 let text = format!("{label} ({k} of {total})");
                 let r = ui.add_enabled(on, egui::Button::selectable(!mixed && v == current, text));
-                let hover = if field == WEIGHTING {
-                    WEIGHTING_OPTIONS
+                let hover = if is_weighting(field) {
+                    weighting_options(field)
                         .iter()
                         .find(|o| v.as_str() == Some(o.0))
                         .map(|o| o.2)
@@ -822,7 +826,6 @@ fn checkbox_hover(field: &str) -> Option<Option<&'static str>> {
     Some(match field {
         "alpha.parallax" => Some(PARALLAX_HOVER),
         "encoder.bc1_alpha" => Some(BC1_ALPHA_HOVER),
-        "encoder.perceptual" => Some(PERCEPTUAL_HOVER),
         "alpha.exr_straight" => Some(EXR_STRAIGHT_HOVER),
         // Task 6g: the Channel guard row's fields, as the bulk panel's rows draw them.
         "alpha.exact_opaque" => Some(GUARD_A_HOVER),
@@ -850,7 +853,10 @@ pub(super) fn editor(
             ) as u8;
             threshold(ui, busy, key, cur, mixed)
         }
-        WEIGHTING => weighting_combo(ui, egui::Id::unique((key, f.field)), target, job, f, mixed),
+        field if is_weighting(field) => {
+            let id = egui::Id::unique((key, field));
+            weighting_combo(ui, id, target, &job.profile, f, mixed)
+        }
         field if checkbox_hover(field).is_some() => {
             let hover = checkbox_hover(field).flatten();
             let mut b = f.value.as_bool().unwrap_or(false);

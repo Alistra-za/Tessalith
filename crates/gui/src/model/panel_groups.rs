@@ -5,9 +5,9 @@ use super::bulk::BulkField;
 use super::code_text::{row_class, RowClass};
 use super::fields::{
     cube_views, edge_view, exr_straight_view, field_hidden, field_views, filter_view, levels_view,
-    mips_on, no_effect_reason, FieldView, BC3_SEARCH, CHANNEL_GUARD, CUBE_FIELDS, EDGE_FIELD,
-    EFFORT_FIELDS, EXR_STRAIGHT_FIELD, FIELDS, FILTER_FIELD, GUARD_FIELDS, LEVELS_FIELD,
-    MSN_SOURCE, SEARCH_FIELDS, WEIGHTING,
+    mips_on, no_effect_reason, FieldView, BC1_WEIGHTING, BC3_SEARCH, CHANNEL_GUARD, CUBE_FIELDS,
+    EDGE_FIELD, EFFORT_FIELDS, EXR_STRAIGHT_FIELD, FIELDS, FILTER_FIELD, GUARD_FIELDS,
+    LEVELS_FIELD, MSN_SOURCE, SEARCH_FIELDS, WEIGHTING,
 };
 use crate::settings::GuiSettings;
 use crate::ui::settings_panel::option_label;
@@ -108,8 +108,8 @@ pub fn panel_group(field: &str) -> Option<PanelGroup> {
         "alpha.policy" | "alpha.threshold" | "alpha.compare" | "mips.coverage"
         | "encoder.bc1_alpha" | "alpha.parallax" => Some(PanelGroup::Alpha),
         "resize" | "resize_relative_to" | "resize_floor" => Some(PanelGroup::Size),
-        "color.tag" | "color.content" | "encoder.effort" | WEIGHTING | CHANNEL_GUARD
-        | "encoder.perceptual" | "header" => Some(PanelGroup::Compression),
+        "color.tag" | "color.content" | "encoder.effort" | WEIGHTING | BC1_WEIGHTING
+        | CHANNEL_GUARD | "header" => Some(PanelGroup::Compression),
         _ => None,
     }
 }
@@ -443,7 +443,8 @@ pub const FIX_FIELDS: &[(&str, &str)] = &[
     ("TAG-UNORM-PBR", "color.tag"),
     ("TAG-SRGB-LOD", "color.tag"),
     ("TAG-CONTENT-MISMATCH", "color.content"),
-    ("FMT-PERCEPTUAL-DATA", "encoder.perceptual"),
+    // Note LY4: the BC7 row's id stands for both weighting rows; `go_to_field` lands on the one the format shows.
+    ("FMT-PERCEPTUAL-DATA", WEIGHTING),
     ("VAL-MIP-ERROR", "mips.filter"),
     ("DIM-TOO-LARGE", "resize"),
     ("CUBE-NO-MIPS", "mips.levels"),

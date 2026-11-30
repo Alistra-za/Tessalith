@@ -52,7 +52,7 @@ fn every_panel_field_has_one_place() {
 #[test]
 fn the_whole_field_to_group_table_is_pinned() {
     use PanelGroup::*;
-    let table: [(&str, Option<PanelGroup>); 35] = [
+    let table: [(&str, Option<PanelGroup>); 36] = [
         ("subtype", None),
         ("format", None),
         ("channels.green_convention", None),
@@ -76,13 +76,15 @@ fn the_whole_field_to_group_table_is_pinned() {
         ("color.content", Some(Compression)),
         ("encoder.effort", Some(Compression)),
         ("encoder.bc7_weights", Some(Compression)),
+        ("encoder.bc1_weights", Some(Compression)),
         // Note LR, LR8: the Channel guard row and its four fields; exact opaque is the guard's A, in Compression.
         ("encoder.channel_guard", Some(Compression)),
         ("encoder.channel_guard.r", Some(Compression)),
         ("encoder.channel_guard.g", Some(Compression)),
         ("encoder.channel_guard.b", Some(Compression)),
         ("alpha.exact_opaque", Some(Compression)),
-        ("encoder.perceptual", Some(Compression)),
+        // Note LY4: no row of its own; the two weighting rows above write it.
+        ("encoder.perceptual", None),
         ("header", Some(Compression)),
         ("encoder.bc3_search", Some(Compression)),
         ("encoder.bc45_search_radius", Some(Compression)),

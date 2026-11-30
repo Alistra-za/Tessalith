@@ -801,6 +801,338 @@ fn perceptual_bc1_raises_y_psnr_on_a_colour_gradient() {
     }
 }
 
+/// A 64x64 packed map with alpha 255: R and B are gradients along x and y with their own hashed wobble, so they vary
+/// independently; G is 40 or 210 in 8x8 cells (two-valued until the 4x4 level mixes the cells).
+fn packed64() -> Vec<[u8; 4]> {
+    (0..64u32 * 64)
+        .map(|i| {
+            let (x, y) = (i % 64, i / 64);
+            let h = (x.wrapping_mul(0x9E37) ^ y.wrapping_mul(0x85EB)).wrapping_mul(0x2C1B) >> 7;
+            let g = if (x / 8 + y / 8) % 2 == 0 { 40 } else { 210 };
+            [
+                (x * 3 + (h & 15)) as u8,
+                g,
+                (y * 3 + ((h >> 4) & 15)) as u8,
+                255,
+            ]
+        })
+        .collect()
+}
+
+/// `f` on every block of `px` (`w`x`h`, padded as the engine pads), concatenated.
+fn per_block(px: &[[u8; 4]], w: u32, h: u32, f: &dyn Fn(&[[u8; 4]; 16]) -> Vec<u8>) -> Vec<u8> {
+    encoders_sys::gather_blocks(px, w, h)
+        .chunks(16)
+        .flat_map(|b| f(b.try_into().unwrap()))
+        .collect()
+}
+
+/// The channel-weighted BC1 bytes of `px` at the default search (Note LY1).
+fn channel_bc1(px: &[[u8; 4]], w: u32, h: u32) -> Vec<u8> {
+    per_block(px, w, h, &|b| {
+        bcenc::bc1_encode_block_channel_with(b, bcenc::Bc1Search::Default).to_vec()
+    })
+}
+
+/// The plain BC1 bytes of `px` at the default search, as an unset `bc1_weights` writes them (FM42).
+fn plain_bc1(px: &[[u8; 4]], w: u32, h: u32, perceptual: bool) -> Vec<u8> {
+    per_block(px, w, h, &|b| {
+        bcenc::bc1_encode_block_with(b, true, perceptual, bcenc::Bc1Search::Default).to_vec()
+    })
+}
+
+/// Converts `img` (saved as `textures/a/x.png`) through the full plan and run with `sets`, returning the profile the
+/// plan resolved, the source as the engine loads it, the DDS bytes and the warning codes.
+fn convert_raw(
+    img: &image::DynamicImage,
+    sets: &[&str],
+) -> (Profile, Rgba32F, Vec<u8>, Vec<engine::codes::Code>) {
+    let (d, mut profiles, summary, events) = run_one(img, sets, false);
+    assert_eq!(profiles.len(), 1);
+    let codes = warning_codes(&events);
+    assert_eq!((summary.converted, summary.failed), (1, 0), "{codes:?}");
+    let src = engine::load::load_image(&d.path().join("in/textures/a/x.png"))
+        .unwrap()
+        .0;
+    let bytes = std::fs::read(d.path().join("out/textures/a/x.dds")).unwrap();
+    (profiles.remove(0), src, bytes, codes)
+}
+
+/// The setup `convert_raw` and `convert_one` share, so the two fixtures build the same request: `img` saved as
+/// `in/textures/a/x.png` in a new temp folder (returned, so the caller can read `in` and `out`), planned and run under
+/// Community Shaders with `sets`, suggestions accepted at High, outputs overwritten and validation as `validate`.
+/// Returns the folder, the planned jobs' profiles, the run's summary and its events.
+fn run_one(
+    img: &image::DynamicImage,
+    sets: &[&str],
+    validate: bool,
+) -> (
+    tempfile::TempDir,
+    Vec<Profile>,
+    engine::api::BatchSummary,
+    Vec<engine::events::EngineEvent>,
+) {
+    use engine::api::*;
+    use engine::events::*;
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("in/textures/a/x.png");
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    img.save(&p).unwrap();
+    let mut req = BatchRequest::new(vec![d.path().join("in")], d.path().join("out"), Target::Cs);
+    req.validate = validate;
+    req.recursive = true;
+    req.accept = engine::policy::AcceptSuggestions::High;
+    req.on_existing = OnExisting::Overwrite;
+    req.overrides = sets
+        .iter()
+        .map(|s| engine::overrides::parse_set(s).unwrap())
+        .collect();
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), "encode");
+    let e = Engine::new().unwrap();
+    let plan = e.plan(req, &rep, &CancelToken::default()).unwrap();
+    let profiles = plan.jobs.iter().map(|j| j.profile.clone()).collect();
+    let summary = e.run(plan, &rep, &CancelToken::default()).unwrap();
+    (d, profiles, summary, sink.take())
+}
+
+/// The warning codes among `events`, in order.
+fn warning_codes(events: &[engine::events::EngineEvent]) -> Vec<engine::codes::Code> {
+    events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            engine::events::EventKind::Warning(w) => Some(w.code),
+            _ => None,
+        })
+        .collect()
+}
+
+/// One block's bytes for the profile the plan resolved.
+type BlockFn = dyn Fn(&Profile, &[[u8; 4]; 16]) -> Vec<u8>;
+
+/// Note LY2: `encoder.bc1_weights = channel` on plain BC1 `_rmaos` reaches every mip: each level's blocks are the
+/// channel entry's encode of that level's quantised input (built with the engine's own mip and quantise steps), and
+/// an intermediate level differs from `linear`'s. Unset and `linear` write the plain encode.
+#[test]
+fn channel_weights_reach_every_mip() {
+    let img = image::DynamicImage::ImageRgba8(
+        image::ImageBuffer::from_raw(64, 64, packed64().concat()).unwrap(),
+    );
+    channel_reaches_every_mip(
+        &img,
+        &["subtype=rmaos", "format=bc1", "alpha.policy=data"],
+        8,
+        &|_, b| bcenc::bc1_encode_block_channel_with(b, bcenc::Bc1Search::Default).to_vec(),
+        &|_, b| bcenc::bc1_encode_block_with(b, true, false, bcenc::Bc1Search::Default).to_vec(),
+    );
+}
+
+/// Note LY5: on BC3 (`_rmaos` with a varying data alpha) `channel` reaches every mip of the colour half, on the
+/// radius search and on `max`: every block is the BC3 channel entry's, whose alpha half is the plain one.
+#[test]
+fn bc3_channel_weights_reach_every_mip() {
+    let px: Vec<[u8; 4]> = packed64()
+        .into_iter()
+        .enumerate()
+        .map(|(i, t)| [t[0], t[1], t[2], ((i % 64 + 2 * (i / 64)) * 3) as u8])
+        .collect();
+    let img =
+        image::DynamicImage::ImageRgba8(image::ImageBuffer::from_raw(64, 64, px.concat()).unwrap());
+    fn cut(p: &Profile) -> std::num::NonZeroU8 {
+        std::num::NonZeroU8::new(alpha_cut(&p.alpha)).unwrap()
+    }
+    let base = ["subtype=rmaos", "format=bc3", "alpha.policy=data"];
+    channel_reaches_every_mip(
+        &img,
+        &base,
+        16,
+        &|p, b| {
+            let r = radius(p.encoder.bc45_search_radius);
+            bcenc::bc3_encode_block_channel_with(b, r, cut(p), bcenc::Bc1Search::Default).to_vec()
+        },
+        &|p, b| {
+            let r = radius(p.encoder.bc45_search_radius);
+            bcenc::bc3_encode_block_with(b, r, cut(p), false, bcenc::Bc1Search::Default).to_vec()
+        },
+    );
+    let max = [base.as_slice(), &["encoder.bc45_search_radius=max"]].concat();
+    channel_reaches_every_mip(
+        &img,
+        &max,
+        16,
+        &|p, b| {
+            assert_eq!(p.encoder.bc45_search_radius, SearchRadius::Max);
+            bcenc::bc3_encode_block_max_channel_with(b, cut(p), bcenc::Bc1Search::Default).to_vec()
+        },
+        &|p, b| {
+            bcenc::bc3_encode_block_max_with(b, cut(p), false, bcenc::Bc1Search::Default).to_vec()
+        },
+    );
+}
+
+/// The body of the mip tests above: `img` converted with `base` plus each weighting; `bs` bytes a block.
+fn channel_reaches_every_mip(
+    img: &image::DynamicImage,
+    base: &[&str],
+    bs: usize,
+    channel_block: &BlockFn,
+    plain_block: &BlockFn,
+) {
+    let run = |w: Option<&str>| {
+        let mut sets = base.to_vec();
+        sets.extend(w);
+        convert_raw(img, &sets)
+    };
+    // Per level: (the DDS bytes, the level's encoder input, its size).
+    let levels = |(p, src, bytes, _): &(Profile, Rgba32F, Vec<u8>, _)| {
+        let work = preprocess(src.clone(), p);
+        let chain = build_chain(&work, p);
+        let f = engine::dds::read_dds(bytes).unwrap();
+        assert_eq!(f.levels.len(), chain.len());
+        assert!(chain.len() > 3, "a multi-level chain");
+        f.levels
+            .iter()
+            .zip(&chain)
+            .map(|((w, h, r), level)| {
+                let EncoderInput::Ldr(px) = to_encoder_input(level, &work, p) else {
+                    panic!("BC1 and BC3 are LDR")
+                };
+                (f.data[r.clone()].to_vec(), px, *w, *h)
+            })
+            .collect::<Vec<_>>()
+    };
+    let expect = |p: &Profile, px: &[[u8; 4]], w: u32, h: u32, f: &BlockFn| {
+        per_block(px, w, h, &|b| f(p, b))
+    };
+    let channel = run(Some("encoder.bc1_weights=channel"));
+    assert_eq!(channel.0.encoder.bc1_weights, Some(Bc1Weights::Channel));
+    assert_eq!(channel.0.encoder.bc1_search, Bc1Search::Default);
+    assert!(!channel.0.encoder.perceptual);
+    assert!(
+        !channel
+            .3
+            .contains(&engine::codes::Code::EncBc1WeightsIgnored),
+        "{:?}",
+        channel.3
+    );
+    let linear = run(Some("encoder.bc1_weights=linear"));
+    let unset = run(None);
+    let (ch, lin) = (levels(&channel), levels(&linear));
+    for (l, (bytes, px, w, h)) in ch.iter().enumerate() {
+        assert_eq!(
+            *bytes,
+            expect(&channel.0, px, *w, *h, channel_block),
+            "level {l} ({w}x{h})"
+        );
+    }
+    for (what, run) in [("unset", &unset), ("linear", &linear)] {
+        for (l, (bytes, px, w, h)) in levels(run).iter().enumerate() {
+            assert_eq!(
+                *bytes,
+                expect(&run.0, px, *w, *h, plain_block),
+                "{what} level {l}"
+            );
+        }
+    }
+    // The inputs agree (the setting changes no mip), and a level between the first and the last has a block that
+    // only the channel weights write.
+    let last = ch.len() - 1;
+    assert!(ch.iter().zip(&lin).all(|(a, b)| a.1 == b.1));
+    assert!(
+        (1..last).any(|l| ch[l]
+            .0
+            .chunks(bs)
+            .zip(lin[l].0.chunks(bs))
+            .any(|(a, b)| a != b)),
+        "no intermediate level differs from linear"
+    );
+}
+
+/// Note LY2: `channel` changes nothing where it does not apply. Each fixture is one the channel entry would encode
+/// differently (asserted first), yet the output is the path's own: perceptual BC1 is the perceptual encode, BC1 with
+/// 1-bit alpha is the alpha entry, BC7 is the unset profile's bytes. Perceptual BC3 is the perceptual BC3 encode
+/// (Note LY5: BC3 takes the weights only without perceptual).
+#[test]
+fn channel_weights_are_ignored_where_they_do_not_apply() {
+    let (w, h) = (64, 64);
+    let px = packed64();
+    let channel = channel_bc1(&px, w, h);
+    assert_ne!(channel, plain_bc1(&px, w, h, false), "the fixture");
+    let with = |p: &Profile, wt: Option<Bc1Weights>| {
+        let mut q = p.clone();
+        q.encoder.bc1_weights = wt;
+        q
+    };
+    let input = EncoderInput::Ldr(px.clone());
+    let mut bc1 = profile(Subtype::Diffuse);
+    bc1.format = Format::Bc1;
+    bc1.alpha.policy = AlphaPolicy::Remove;
+    bc1.encoder.perceptual = false;
+
+    let mut perceptual = bc1.clone();
+    perceptual.encoder.perceptual = true;
+    let want = plain_bc1(&px, w, h, true);
+    assert_ne!(want, channel, "perceptual fixture");
+    assert_eq!(
+        encode(&input, w, h, &with(&perceptual, Some(Bc1Weights::Channel))),
+        want
+    );
+
+    // 1-bit alpha: half the blocks opaque, half with transparent texels (alpha already cut to 0/255).
+    let cut: Vec<[u8; 4]> = px
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let (x, y) = (i as u32 % w, i as u32 / w);
+            let clear = (x / 4 + y / 4) % 2 == 0 && (x + y) % 3 == 0;
+            [t[0], t[1], t[2], if clear { 0 } else { 255 }]
+        })
+        .collect();
+    let mut alpha = bc1.clone();
+    alpha.encoder.bc1_alpha = true;
+    alpha.alpha.policy = AlphaPolicy::Cutout;
+    let want = per_block(&cut, w, h, &|b| {
+        let mask = b
+            .iter()
+            .enumerate()
+            .fold(0u16, |m, (i, t)| m | (u16::from(t[3] < 128) << i));
+        bcenc::bc1_encode_block_alpha_with(b, mask, false, bcenc::Bc1Search::Default).to_vec()
+    });
+    assert_ne!(want, channel_bc1(&cut, w, h), "1-bit alpha fixture");
+    assert_eq!(
+        encode(
+            &EncoderInput::Ldr(cut.clone()),
+            w,
+            h,
+            &with(&alpha, Some(Bc1Weights::Channel))
+        ),
+        want
+    );
+
+    let mut bc3 = perceptual.clone();
+    bc3.format = Format::Bc3;
+    let cut = std::num::NonZeroU8::new(alpha_cut(&bc3.alpha)).unwrap();
+    let r = radius(bc3.encoder.bc45_search_radius);
+    let want = per_block(&px, w, h, &|b| {
+        bcenc::bc3_encode_block_with(b, r, cut, true, bcenc::Bc1Search::Default).to_vec()
+    });
+    let channel3 = per_block(&px, w, h, &|b| {
+        bcenc::bc3_encode_block_channel_with(b, r, cut, bcenc::Bc1Search::Default).to_vec()
+    });
+    assert_ne!(want, channel3, "perceptual BC3 fixture");
+    assert_eq!(
+        encode(&input, w, h, &with(&bc3, Some(Bc1Weights::Channel))),
+        want
+    );
+
+    let mut bc7 = bc1.clone();
+    bc7.format = Format::Bc7;
+    assert_eq!(
+        encode(&input, w, h, &with(&bc7, Some(Bc1Weights::Channel))),
+        encode(&input, w, h, &with(&bc7, None))
+    );
+}
+
 /// Summed squared alpha error of a BC7 encode against `px` (bcdec decode), and the texel count it sums over.
 fn alpha_sse(bc7: &[u8], px: &[[u8; 4]], w: u32, h: u32) -> (f64, usize) {
     let blocks = encoders_sys::gather_blocks(px, w, h);
@@ -939,34 +1271,8 @@ fn convert_one(
     Vec<engine::codes::Code>,
     Vec<Level>,
 ) {
-    use engine::api::*;
-    use engine::events::*;
-    let d = tempfile::tempdir().unwrap();
-    let p = d.path().join("in/textures/a/x.png");
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    img.save(&p).unwrap();
-    let mut req = BatchRequest::new(vec![d.path().join("in")], d.path().join("out"), Target::Cs);
-    req.validate = true;
-    req.recursive = true;
-    req.accept = engine::policy::AcceptSuggestions::High;
-    req.on_existing = OnExisting::Overwrite;
-    req.overrides = sets
-        .iter()
-        .map(|s| engine::overrides::parse_set(s).unwrap())
-        .collect();
-    let sink = Arc::new(VecSink::default());
-    let rep = Reporter::new(sink.clone(), "encode");
-    let e = Engine::new().unwrap();
-    let plan = e.plan(req, &rep, &CancelToken::default()).unwrap();
-    let summary = e.run(plan, &rep, &CancelToken::default()).unwrap();
-    let events = sink.take();
-    let codes = events
-        .iter()
-        .filter_map(|e| match &e.kind {
-            EventKind::Warning(w) => Some(w.code),
-            _ => None,
-        })
-        .collect();
+    let (d, _, summary, events) = run_one(&img, sets, true);
+    let codes = warning_codes(&events);
     let bytes = std::fs::read(d.path().join("out/textures/a/x.dds"))
         .unwrap_or_else(|e| panic!("{e}: {summary:?} {events:#?}"));
     let f = engine::dds::read_dds(&bytes).unwrap();

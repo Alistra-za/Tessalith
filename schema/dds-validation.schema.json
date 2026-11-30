@@ -103,6 +103,7 @@
         "VAL-HEADER",
         "VAL-MIP-ERROR",
         "ENC-WEIGHTS-IGNORED",
+        "ENC-BC1-WEIGHTS-IGNORED",
         "IN-DUPLICATE",
         "IN-DDS-SKIPPED",
         "IN-PACKING-INPUT",

@@ -593,6 +593,95 @@ fn bc7_weights_set_resolves_and_warns_where_it_has_no_effect() {
     }
 }
 
+/// Note LY2: `encoder.bc1_weights` resolves through the layers. A `[files]` entry's `linear` overrides the project's
+/// `channel` for that file only, and a value in another case or spelling is refused, naming the key and the valid
+/// values.
+#[test]
+fn bc1_weights_resolve_and_a_files_entry_overrides_an_inherited_channel() {
+    use engine::config::Bc1Weights;
+    let d = tempfile::tempdir().unwrap();
+    fixtures(d.path());
+    let try_plan = |sets: &[&str], project: Option<&str>| {
+        let mut req = request(d.path());
+        req.overrides
+            .extend(sets.iter().map(|s| parse_set(s).unwrap()));
+        req.project_config_inline =
+            project.map(|t| engine::presets::ConfigFile::parse(t, "test").unwrap());
+        Engine::new().unwrap().plan(
+            req,
+            &Reporter::new(Arc::new(NullSink), "t"),
+            &CancelToken::default(),
+        )
+    };
+    let weights = |p: &Plan, name: &str| {
+        p.jobs
+            .iter()
+            .find(|j| j.input.ends_with(name))
+            .unwrap()
+            .profile
+            .encoder
+            .bc1_weights
+    };
+    let p = try_plan(&[], None).unwrap();
+    assert_eq!(weights(&p, "iron.png"), None);
+    let inherited = "[defaults.encoder]\nbc1_weights = \"channel\"\n";
+    let p = try_plan(&[], Some(inherited)).unwrap();
+    assert_eq!(weights(&p, "iron.png"), Some(Bc1Weights::Channel));
+    let scoped =
+        format!("{inherited}\n[files.\"armor/iron.png\"]\nencoder.bc1_weights = \"linear\"\n");
+    let p = try_plan(&[], Some(&scoped)).unwrap();
+    assert_eq!(weights(&p, "iron.png"), Some(Bc1Weights::Linear));
+    assert_eq!(weights(&p, "iron_n.png"), Some(Bc1Weights::Channel));
+    for bad in ["Channel", "chanel"] {
+        let text = match try_plan(&[&format!("encoder.bc1_weights={bad}")], None) {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("{bad} planned"),
+        };
+        for want in [bad, "encoder.bc1_weights", "expected `linear` or `channel`"] {
+            assert!(text.contains(want), "{want}: {text}");
+        }
+    }
+}
+
+/// Note LY2: `bc1_weights = "linear"` is the plain encode, so the DDS payload equals the unset one's; but the value is
+/// written into the profile, so the hash differs and `if-changed` encodes such an output again, once.
+#[test]
+fn bc1_weights_linear_writes_the_unset_bytes_under_another_profile_hash() {
+    let d = tempfile::tempdir().unwrap();
+    fixtures(d.path());
+    let req = |extra: &[&str]| {
+        let mut r = request(d.path());
+        r.overrides
+            .push(parse_set("file:**/iron.png.format=bc1").unwrap());
+        r.overrides
+            .extend(extra.iter().map(|s| parse_set(s).unwrap()));
+        r
+    };
+    let payload = || {
+        let b = std::fs::read(d.path().join("out/textures/armor/iron.dds")).unwrap();
+        engine::dds::read_dds(&b).unwrap().data
+    };
+    let hash = || {
+        Manifest::at(&d.path().join("out/textures")).load().unwrap()["armor/iron.dds"]
+            .profile_sha256
+            .clone()
+    };
+    let (s, ev) = run(req(&[]));
+    assert_eq!(s.converted, 2, "{ev:#?}");
+    let (unset, unset_hash) = (payload(), hash());
+    let linear = ["file:**/iron.png.encoder.bc1_weights=linear"];
+    let (s, _) = run(req(&linear));
+    assert_eq!(
+        (s.converted, s.up_to_date),
+        (1, 1),
+        "iron.png encodes again"
+    );
+    assert_eq!(payload(), unset);
+    assert_ne!(hash(), unset_hash);
+    let (s, _) = run(req(&linear));
+    assert_eq!((s.converted, s.up_to_date), (0, 2), "once only");
+}
+
 /// `--on-existing skip` keeps an existing output untouched and reports it as skipped, with its set (M9).
 #[test]
 fn on_existing_skip_keeps_existing_outputs() {

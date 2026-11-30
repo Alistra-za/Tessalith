@@ -115,6 +115,7 @@ pub fn code_sentence(code: Code) -> &'static str {
         ValHeader => "The written DDS header isn't valid — export again",
         ValMipError => "A mip level strays from its source — check the filter or the source",
         EncWeightsIgnored => "The BC7 weighting has no effect with this format, so it is ignored. The file is fine.",
+        EncBc1WeightsIgnored => "Channel weighted (the BC1/BC3 weighting) has no effect here, so it is ignored. The file is fine.",
         InDuplicate => "Two files claim the same slot — remove or rename one",
         InPackingInput => "A packing input is missing or unusable — check the files of this set",
         InDecode => "This image could not be read — replace the file",
@@ -176,7 +177,8 @@ pub fn row_class(code: Code) -> RowClass {
         | OutKeptOlderEncode | OutKeptLowerTarget | PackSourceResized | ShaderAuto
         | DeriveNotConverted | GenReplaced | GenAo => Note,
         // The Warning codes whose output is valid as it is.
-        DimNpot | EncWeightsIgnored | PackDefaulted | PackUnusedInput | ShaderExtraMap => Note,
+        DimNpot | EncWeightsIgnored | EncBc1WeightsIgnored | PackDefaulted | PackUnusedInput
+        | ShaderExtraMap => Note,
         ChkGreenGuess | DeriveNifSuggest => Problem,
         LossClampHdr
         | LossReencode
@@ -249,6 +251,11 @@ pub fn note_sentence(w: &engine::codes::Warning) -> String {
             format!("{member} isn't read by the {shader} shader. It is still converted, so nothing breaks.")
         }),
         Code::DimNpot | Code::EncWeightsIgnored => Some(code_sentence(w.code).to_string()),
+        // `"... has no effect: {why}"` (`engine/src/policy.rs`, Note LY2): the row keeps the engine's reason and names
+        // the texture panel's entry (Note LY4).
+        Code::EncBc1WeightsIgnored => w.message.split_once("has no effect: ").map(|(_, why)| {
+            format!("Channel weighted (the BC1/BC3 weighting) has no effect: {why}, so it is ignored. The file is fine.")
+        }),
         _ => None,
     };
     built.unwrap_or_else(|| w.message.clone())
@@ -407,11 +414,12 @@ pub fn without_codes(text: &str) -> String {
 }
 
 /// Note HC2 (amends FB8): the codes whose engine text names the map, channel or file at fault, which their sentence
-/// cannot.
+/// cannot. ENC-BC1-WEIGHTS-IGNORED's text names the reason (Note LY2), so its Note row keeps it too.
 fn names_its_map(code: Code) -> bool {
     matches!(
         code,
-        Code::PackDefaulted
+        Code::EncBc1WeightsIgnored
+            | Code::PackDefaulted
             | Code::PackConflict
             | Code::PackUnusedInput
             | Code::ShaderExtraMap
@@ -481,6 +489,24 @@ mod tests {
                 "{s} names a code"
             );
         }
+    }
+
+    /// Note LY2: the BC1 weighting's row is a Note and keeps the engine's reason; a message without one falls back to
+    /// the engine's text.
+    #[test]
+    fn the_bc1_weighting_note_keeps_the_engines_reason() {
+        let w = |m: &str| engine::codes::Warning::new(Code::EncBc1WeightsIgnored, m);
+        assert_eq!(row_class(Code::EncBc1WeightsIgnored), RowClass::Note);
+        assert_eq!(
+            note_sentence(&w(
+                "`encoder.bc1_weights = channel` has no effect: encoder.bc1_alpha is on"
+            )),
+            "Channel weighted (the BC1/BC3 weighting) has no effect: encoder.bc1_alpha is on, so it is ignored. The file is fine."
+        );
+        assert_eq!(note_sentence(&w("other text")), "other text");
+        // The row shows that sentence, not the code's bare one.
+        let row = "Channel weighted (the BC1/BC3 weighting) has no effect: the format is not BC1 or BC3, so it is ignored. The file is fine.";
+        assert_eq!(shown_for(Some(Code::EncBc1WeightsIgnored), row), row);
     }
 
     /// Note HC2: "add the missing map" never said which map.

@@ -6,7 +6,8 @@ Short answer:
 - **Yes, rgbcx-style BC1 flattens channels, a little.** Of the 4x4 blocks where a channel varies by 8 or more, `bcenc` turns 3.8 % (roughness), 1.3 % (metallic) and 5.5 % (AO) into a single flat value. At a range of 32 or more it is 0.75 %, 0.06 % and 0.5 %.
 - **dxt_cpt's refit stops the flattening and makes the map worse.** It flattens 0.4 %, 0.05 % and 0.8 % of those blocks, but its error is higher on 146 of 149 roughness files, 76 of 84 metallic files and every AO file, by SSIM and by RMSE. It is worse even on the blocks `bcenc` flattens (RMSE 6.53 against 5.87 on roughness).
 - **BC7, the `_rmaos` default, has about 2.7x less RMSE than `bcenc`** on every channel, and flattens 0.02 to 0.03 % of blocks.
-- **Verdict: not worth a plan.** A packed BC1 mode would trade a few flat blocks for more error everywhere, and would cost its own encode version. Leave `_rmaos` on BC7.
+- **Verdict on the refit: not worth a plan.** A packed BC1 mode built on it would trade a few flat blocks for more error everywhere. Leave `_rmaos` on BC7.
+- **Changing the weights does help, at a price.** The setting "Channel weighted" (measured below) cuts flat blocks on roughness and AO and improves both. Metallic gets worse.
 
 ## What you'd use this for
 
@@ -86,14 +87,78 @@ This is my reading of the numbers above; I did not measure the mechanism block b
 
 Also not measured: a packed BC1 mode that really helped would need a search that scores each channel's error against the indices it actually picks, the way rgbcx's search already does in RGB. With one line and 4 points per block, that search runs into the same limit rgbcx does: the packed channels are unrelated, and BC1 can follow only one direction per block. BC7 has partitions, more index bits and modes with a separate scalar channel, which is why it keeps both roughness and AO.
 
-## What a packed BC1 mode would cost
+## What a packed BC1 mode built on the refit would cost
 
+This is the cost as I saw it on 2026-11-22, before the weights below.
 - **It can never be `bcenc`'s default:** `bcenc` must equal rgbcx byte for byte (DECISIONS HY), so a packed mode would be a second encoder path beside it.
-- **Its own encode version:** every `_rmaos` written as BC1 with the mode on gets new bytes, so the `Rmaos` and `SkinRfaos` arms of `encode_version` move and those outputs re-encode once.
 - **A setting, its schema entry, GUI row and docs,** plus golden and encode-version pins.
 - **A worse result on this data:** by these numbers the setting would raise the error in 146 of 149 roughness files, 76 of 84 metallic files and all 148 AO files (SSIM).
 
 I'd spend that effort elsewhere. A user who wants a better `_rmaos` should keep BC7, which already has 36 to 38 % of BC1's RMSE on every channel.
+
+## Channel weighted BC1 (2026-11-29)
+
+For anyone choosing BC1 for an `_rmaos` and asking whether the encoder can keep roughness and AO steps. Measured on `main` at 5ee62b3a with a spike (branch `spike/bc1-channel-weighted`, never merged), on the VM (i9-13900K, 6 vCPUs, wine 11.0, AVX2). Every file is an `_rmaos` from `textures-10k` (see Sample above). The shipped formula and its ruling are DECISIONS LY1.
+
+### What I tried
+- **The refit as extra trials.** dxt_cpt's per-channel refit, run after the main search as extra endpoint pairs, and the search run again when one won. Seeding it inside the search I did not measure.
+- **Range weights.** Each block's channel weight is proportional to `1 / max(range, F)^p`, so a channel that barely moves in a block counts more. I tried p of 1 and 2, F of 4 to 32.
+- **R and B bias.** Those weights times 4 on R and B (or 2) against G, because roughness and AO are the channels where stepping shows.
+
+### Pass rules (fixed before the confirm files were read)
+A channel is active in a file when its source range across the file is 8 or more; only active files count.
+- **Round 1** split the 150 files above by line: the first 75 to tune, the last 75 to confirm. Rule 1: flat blocks (range 8 or more), pooled over the half, on R and B at most half of `bcenc`'s. Rule 2, scored by SSIM, on each of R, G and B: the mean per-file change at least -0.0005, and fewer than half the active files worse.
+- **Round 2** tuned on all 150 files above and confirmed on 150 other `_rmaos` files. Rule 1 as in round 1. Rule 2, scored by LPIPS, on R and B only: the mean per-file change no worse than `bcenc`, and better on at least half the active files (R 148, B 146 on confirm).
+
+LPIPS is AlexNet in fp16 only. That needed three fixes: features times 1/16 before the sum of squares (it overflowed past 65504 on 12 files), eps 2^-24 (1e-10 flushes to 0), and a power-of-two rescale at the 11 positions where the scaled sum still flushed to 0.
+
+### Results on the confirm 150
+- **The refit alone changed almost nothing:** LPIPS R 0.04529 against 0.04530, flat R 4.41 against 4.42 %, for 1.34x the encode time. I dropped it.
+- **Strong weights (p=2) failed.** In round 1 the pick `rw:c1:2:8` (p=2, F=8, with the refit) met rule 1 on the 75-file confirm half (flat R 1.71 %, B 1.99 %) and failed rule 2 by SSIM: R -0.0097, worse on 50 of 75 files; G -0.0078, worse on 33 of 43. In round 2 the tune pick `b4:p2F16` failed on confirm: B flat 3.21 % against a limit of 3.14 %, and R LPIPS 0.04673 against 0.04530.
+- **Mild weights (p=1, F=8) passed rule 2 but not rule 1:** flat blocks on R and B fall about 30 %, not half. That pass is post hoc on the confirm set. The owner took it knowing that.
+
+| Encoder | Flat R / G / B | LPIPS R / G / B / RGB | SSIM R / G / B |
+|---|---|---|---|
+| `bcenc` | 4.42 / 1.66 / 6.28 % | 0.04530 / 0.01306 / 0.04467 / 0.00732 | 0.9443 / 0.9821 / 0.9541 |
+| `b4w:p1F8` (shipped, 4x) | 3.01 / 2.71 / 4.31 % | 0.04351 / 0.03030 / 0.03960 / 0.00937 | 0.9477 / 0.9644 / 0.9590 |
+| `b2w:p1F8` (2x, not taken) | 3.14 / 2.07 / 4.41 % | 0.04388 / 0.02149 / 0.04075 / 0.00847 | 0.9469 / 0.9727 / 0.9581 |
+
+Against `bcenc`, per file, better / tie / worse (mean change for R and B):
+
+| Encoder | Metric | R (148 files) | G (73) | B (146) |
+|---|---|---|---|---|
+| `b4w:p1F8` | LPIPS | 74 / 22 / 52, -0.00179 | 2 / 13 / 58 | 92 / 21 / 33, -0.00507 |
+| | SSIM | 79 / 20 / 49, +0.0035 | 2 / 8 / 63 | 99 / 20 / 27, +0.0049 |
+| `b2w:p1F8` | LPIPS | 77 / 22 / 49, -0.00142 | 3 / 13 / 57 | 86 / 22 / 38, -0.00392 |
+| | SSIM | 83 / 20 / 45, +0.0027 | 3 / 8 / 62 | 95 / 19 / 32, +0.0041 |
+
+4x on R is better on exactly half the files, the least rule 2 allows. The cost is metallic: its RMSE goes from 3.16 to 4.75 (2x: 4.04), and its flat blocks rise (table).
+
+Encode time is 1.0415x for 4x and 1.036x for 2x. I picked 4x on the owner's call, "stepping is much more visible on roughness and ao". The setting reaches output identity through the profile hash, so no `encode_version` arm moves. BC3's colour half takes the same weights (DECISIONS LY5), four-colour only as BC3 always is; I did not measure it there, and every number of this weighted BC1 experiment is plain BC1 with three-colour blocks allowed.
+
+### Example crops
+
+Each sheet is one 128 x 128 crop of an `_rmaos`, zoomed 4x with nearest neighbour. Columns, left to right: source, today's BC1 (`bcenc`), `b2:p1F8`, `b4:p1F8` and the dxt_cpt port. Rows, top to bottom: R, G, B. Each row is stretched by the source crop's range, the same in every column; a channel constant in the crop is left unstretched. The caption under the row gives the mapping. Both weighted columns use the refit; the pictured `b4` differs from the shipped no-refit 4x on about 0.2 % of blocks. The crops are installed-mod textures, so they cannot be regenerated from the repo (the owner allowed them as an exception to the no-real-textures rule).
+
+Where it helps most, three files of the confirm set:
+
+![Crop of dwedoor01 in R, G and B. In the R row today's BC1 is flat 4 x 4 squares, and b2 and b4 keep the grain; in the G row b4 shows more blocks than today's BC1.](../img/research/bc1-channel-weighted/dwedoor01_rmaos_R_sheet.png)
+
+![Crop of dwemetaltiles02, same layout. The R row's flat squares in today's BC1 mostly disappear in b2 and b4; the G row is blockier in b2 and b4.](../img/research/bc1-channel-weighted/dwemetaltiles02_rmaos_R_sheet.png)
+
+![Crop of dwarvenspherecenturion, same layout. In the B row (AO) today's BC1 is blocky in the smooth areas and b2 and b4 are smoother.](../img/research/bc1-channel-weighted/dwarvenspherecenturion_rmaos_B_sheet.png)
+
+Where today's BC1 flattens most (the five worst files in the table above), and the change helps little:
+
+![Crop of forswornarmorf, same layout. In the R row b2 and b4 are as flat and blocky as today's BC1, while the dxt_cpt port keeps more texture; the G row is constant at 0.](../img/research/bc1-channel-weighted/forswornarmorf_rmaos_R_sheet.png)
+
+![Crop of apocryphabanner01, same layout. In the R row the grey background is the same flat 4 x 4 squares in today's BC1, b2 and b4; only the dxt_cpt port keeps its speckle.](../img/research/bc1-channel-weighted/apocryphabanner01_rmaos_R_sheet.png)
+
+![Crop of castlewallstone03, same layout. In the B row today's BC1, b2 and b4 all turn the bright speckle into large flat light-grey patches; the dxt_cpt port keeps most of it.](../img/research/bc1-channel-weighted/castlewallstone03_rmaos_B_sheet.png)
+
+![Crop of redoran01, same layout. In the B row the dark band at the bottom steps into flat bands in today's BC1, b2 and b4 alike.](../img/research/bc1-channel-weighted/redoran01_rmaos_B_sheet.png)
+
+![Crop of dwestoneborders03, same layout. In the B row most of the crop becomes one flat grey in today's BC1, with scattered dark blocks; b2 and b4 keep only a few more of them.](../img/research/bc1-channel-weighted/dwestoneborders03_rmaos_B_sheet.png)
 
 ## Reproduce
 
@@ -104,4 +169,6 @@ The harness is a throwaway example, `crates/bcenc/examples/packed_channels.rs`, 
 3. `packed_channels.exe sample.txt results.csv` runs in about 55 seconds on 6 threads.
 4. `py -3.13 -X utf8 -I analyze.py results.csv > summary.md` prints the tables on this page.
 
-Next: nothing to do for `bcenc`. Revisit only if someone wants a smaller `_rmaos` than BC7 and can live with BC1's error, and then measure a per-channel-scored search, not dxt_cpt's refit.
+The channel weighted harness is `crates/bcenc/examples/channel_weighted.rs` on the spike branch.
+
+Next: to try the weights, turn on the "Channel weighted" BC1 setting and compare an `_rmaos` of yours. For the refit, nothing to do for `bcenc`. Revisit only if someone wants a smaller `_rmaos` than BC7 and can live with BC1's error, and then measure a per-channel-scored search, not dxt_cpt's refit.

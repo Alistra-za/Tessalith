@@ -822,7 +822,8 @@ fn value_of_agrees_with_the_field_views() {
     let job = m.item("landscape/leaf.png").unwrap().job.clone().unwrap();
     let doc = serde_json::to_value(&job.profile).unwrap();
     let mut unserialised = 0;
-    for (key, _) in all_fields().into_iter().filter(|(f, _)| *f != WEIGHTING) {
+    // The weighting rows' values are not profile values (Notes CP, LY4).
+    for (key, _) in all_fields().into_iter().filter(|(f, _)| !is_weighting(f)) {
         let Some(view) = field_view(m.target, &job, key) else {
             continue;
         };

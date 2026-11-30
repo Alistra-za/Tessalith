@@ -6015,13 +6015,19 @@ mod tests {
         for (what, edit) in stale {
             row(what, same, same, edit, [Stale, Stale]);
         }
-        let changed: [(&str, Edit<Profile>); 4] = [
+        let changed: [(&str, Edit<Profile>); 5] = [
             ("format", &fmt(Format::Bc3)),
             ("perceptual", &|p| {
                 p.encoder.perceptual = !p.encoder.perceptual
             }),
             ("bc7_weights", &|p| {
                 p.encoder.bc7_weights = Some(Bc7Weights::Alpha8)
+            }),
+            ("bc1_weights", &|p| {
+                p.encoder.bc1_weights = match p.encoder.bc1_weights {
+                    None => Some(Bc1Weights::Channel),
+                    Some(_) => None,
+                }
             }),
             ("alpha.threshold", &|p| p.alpha.threshold = 100),
         ];
@@ -6160,6 +6166,32 @@ mod tests {
             as_is,
             [Stale, Stale],
         );
+        // Note LY2: the BC1 weights reach a BC1 output's identity through the profile hash only, `linear` included.
+        for (what, job, rec) in [
+            (
+                "bc1_weights unset to channel on BC1",
+                Some(Bc1Weights::Channel),
+                None,
+            ),
+            (
+                "bc1_weights channel to unset on BC1",
+                None,
+                Some(Bc1Weights::Channel),
+            ),
+            (
+                "bc1_weights unset to linear on BC1",
+                Some(Bc1Weights::Linear),
+                None,
+            ),
+        ] {
+            row(
+                what,
+                &|p| both(&fmt(Format::Bc1), &|p| p.encoder.bc1_weights = job, p),
+                &|p| p.encoder.bc1_weights = rec,
+                as_is,
+                [Stale, Stale],
+            );
+        }
         // The rows below would be a lower target if the record's profile were read as it claims.
         row(
             "raw profile a string",
