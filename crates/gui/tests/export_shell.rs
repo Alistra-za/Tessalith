@@ -4178,6 +4178,160 @@ fn a_foreign_copy_destination_is_not_listed_and_its_records_are_marked() {
     assert_eq!(std::fs::read(&want).unwrap(), b"hand made");
 }
 
+/// A PBR project whose rock01 also writes a CS PBR JSON (`LandscapeRock01.json`), saved; with that JSON's path.
+fn cs_pbr_project(dir: &std::path::Path) -> (AppModel, std::path::PathBuf) {
+    use sdc_gui::model::cs_pbr::Kind;
+    let mut m = support::pbr_opened_chosen_decided(dir);
+    m.set_shader("landscape/rock01", Some(engine::shader::Shader::Pbr));
+    m.add_cs_block("landscape/rock01", Kind::Txst);
+    m.set_cs_edids("landscape/rock01", Kind::Txst, &["LandscapeRock01".into()]);
+    m.save().unwrap();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let json = m
+        .export_root()
+        .join("PBRTextureSets")
+        .join("LandscapeRock01.json");
+    (m, json)
+}
+
+/// Removes `table` from `_sdc/generated.json` on disk and reloads, so the sidecar as last loaded lacks those records
+/// while `sdc-project.toml` keeps them.
+fn strip_sidecar_table(m: &mut AppModel, table: &str) {
+    let doc = m.sets_doc.as_ref().unwrap();
+    assert!(
+        std::fs::read_to_string(doc.path()).unwrap().contains(table),
+        "guard: sdc-project.toml holds {table}"
+    );
+    let side = doc.sidecar_path();
+    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&side).unwrap()).unwrap();
+    assert!(
+        v.as_object_mut().unwrap().remove(table).is_some(),
+        "guard: the sidecar held {table}"
+    );
+    std::fs::write(&side, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+}
+
+/// FS-C63: an exact guarded JSON whose record the sidecar as last loaded lacks (only `sdc-project.toml` holds it) is
+/// retried against the sidecar by the finisher (FS-C54), so Review lists `_sdc/generated.json`. Catches a preview that
+/// compares with the blended in-memory record, which already holds the hash. The first re-export is the control: with
+/// both files holding the record, the sidecar is not written.
+#[test]
+fn a_cs_pbr_record_the_sidecar_lacks_lists_the_sidecar() {
+    use sdc_gui::model::review::HOVER_GENERATED;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, json) = cs_pbr_project(d.path());
+    export_and_compare(&mut m, d.path());
+    assert!(json.is_file(), "guard: the CS PBR JSON is written");
+    let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+    let control = export_and_compare(&mut m, d.path());
+    assert!(
+        !control.changed.contains(&side),
+        "control: {:?}",
+        control.w.also_updated
+    );
+    strip_sidecar_table(&mut m, "cs_pbr_sha256");
+    let s = export_and_compare(&mut m, d.path());
+    assert!(
+        s.changed.contains(&side),
+        "guard: the record is retried into the sidecar"
+    );
+    assert_eq!(listed_with(&s, HOVER_GENERATED), [side]);
+}
+
+/// FS-C63: the same for a borrowed copy whose record the sidecar as last loaded lacks. The owner's set is excluded, so
+/// its DDS is not this run's and the copy is decided before the run (exact): adopted with the same bytes.
+#[test]
+fn a_copy_record_the_sidecar_lacks_lists_the_sidecar() {
+    use sdc_gui::model::review::{HOVER_COPY, HOVER_GENERATED};
+    use sdc_gui::model::set_groups::GroupTarget;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _, want) = vanilla_borrow(d.path());
+    export_and_compare(&mut m, d.path());
+    assert!(want.is_file(), "guard: the copy is written");
+    m.move_to_group(
+        &["landscape/rock01".to_string()],
+        GroupTarget::New("Owner".into()),
+    )
+    .unwrap();
+    m.set_group_excluded("Owner", true).unwrap();
+    m.save().unwrap();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    strip_sidecar_table(&mut m, "copy_sha256");
+    let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+    let s = export_and_compare(&mut m, d.path());
+    assert!(
+        listed_with(&s, HOVER_COPY).is_empty() && !s.changed.contains(&want),
+        "guard: the copy is adopted as it is: {:?}",
+        s.w.also_updated
+    );
+    assert!(
+        s.changed.contains(&side),
+        "guard: the record is retried into the sidecar"
+    );
+    assert_eq!(listed_with(&s, HOVER_GENERATED), [side]);
+}
+
+/// FS-C63: a record this instance holds only in its sidecar copy (another instance wrote it; a write of another kind
+/// took it into memory) reaches `sdc-project.toml` when the export adopts the file, so Review lists the document.
+/// Catches a preview that never applies a record the in-memory sidecar already holds.
+#[test]
+fn a_cs_pbr_record_the_document_lacks_lists_the_document() {
+    use sdc_gui::model::review::HOVER_PROJECT_TOML;
+    use sdc_gui::sets_doc::SetsDoc;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, json) = cs_pbr_project(d.path());
+    export_and_compare(&mut m, d.path());
+    let sha = sdc_gui::model::history::sha256_of(&json).expect("the CS PBR JSON is written");
+    let key = sdc_gui::model::history::record_key(&json);
+    // Forget the record in both files: the JSON is now unrecorded, with the bytes the export writes.
+    strip_sidecar_table(&mut m, "cs_pbr_sha256");
+    let toml = m.sets_doc.as_ref().unwrap().path().to_path_buf();
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let kept: String = text
+        .lines()
+        .filter(|l| !l.contains("cs_pbr_sha256"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_ne!(kept, text, "guard: the document held the record");
+    std::fs::write(&toml, kept).unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert!(
+        !m.sets_doc
+            .as_ref()
+            .unwrap()
+            .cs_pbr_shas()
+            .contains_key(&key),
+        "guard: forgotten"
+    );
+    let root = m.root.clone().unwrap();
+    let mut other = SetsDoc::open(&root);
+    other.set_cs_pbr_shas(&[(key.clone(), sha)].into()).unwrap();
+    let doc = m.sets_doc.as_mut().unwrap();
+    doc.set_cs_skin_shas(&[("c.json".to_string(), "3".to_string())].into())
+        .unwrap();
+    doc.save(false).unwrap();
+    let doc = m.sets_doc.as_ref().unwrap();
+    assert!(
+        doc.cs_pbr_shas().contains_key(&key),
+        "guard: the sidecar copy holds it"
+    );
+    assert!(
+        !std::fs::read_to_string(&toml)
+            .unwrap()
+            .contains("cs_pbr_sha256"),
+        "guard: the document lacks it"
+    );
+    let s = export_and_compare(&mut m, d.path());
+    assert!(
+        s.changed.contains(&toml),
+        "guard: the record reaches the document"
+    );
+    assert_eq!(listed_with(&s, HOVER_PROJECT_TOML), [toml]);
+}
+
 /// (6) A NIF whose export path holds a file Tessalith did not write, answered Keep: the NIF export skips it, so
 /// Review lists neither the NIF nor its record.
 #[test]

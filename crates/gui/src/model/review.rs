@@ -1,7 +1,7 @@
 //! Review (layout v2 B2, C2, C5; rulings R1–R4): the pre-export gate as a bottom-panel tab, not a modal. It holds
 //! only what the user answered; blockers and undecided textures are read live from the model.
 use super::code_text::counted;
-use super::history::{normalized_records, put_record, record_for};
+use super::history::{normalized_records, put_record, record_for, recorded_keys};
 use super::meshes::export::GuardChoice;
 use super::{
     bottom::BottomTab, cm_json, cs_pbr_export, cs_skin_json, pbr_export, xpmf_json, AppModel,
@@ -119,6 +119,20 @@ pub fn row_state(path: &Path, recorded: Option<&str>, link: bool) -> DiskState {
 /// `engine::publish::link_at`: whether the entry at `path` is a link; an entry that cannot be asked is not one here.
 pub(super) fn is_link(path: &Path) -> bool {
     matches!(engine::publish::link_at(path), Ok(true))
+}
+
+/// FS-C63: Review's copy of a finisher's `record_run`: `changes` (the delta `table_changes` gives the finisher) applied
+/// by `RecordPreview::record`, the same appliers `record_changes` uses. Returns whether a record save runs: the run
+/// changed a record (`changed`), or the delta changes the document's text.
+fn preview_record(
+    r: &mut crate::sets_doc::RecordPreview,
+    changes: &crate::sets_doc::SideChanges,
+    changed: bool,
+) -> bool {
+    if changes.is_empty() {
+        return changed;
+    }
+    r.record(changes) || changed
 }
 
 /// E3 (ruling 3c-28): how many times the write-now rule has been evaluated (a frame of the header evaluates it once).
@@ -732,11 +746,13 @@ impl AppModel {
         let mut copies = std::collections::BTreeMap::new();
         let mut run_copy_destination = false;
         if let Some(p) = &prep.pgp {
-            // `finish_json`: `copy_files` first, against the copy record.
+            // `finish_json`: `copy_files` first, against the copy record, normalized as there (FS-C60).
             let old = doc
-                .map(crate::sets_doc::SetsDoc::copy_shas)
+                .map(|d| normalized_records(&d.copy_shas()))
                 .unwrap_or_default();
             let mut shas = old.clone();
+            // FS-C63: the copies decided before the run that `copy_files` writes or adopts (its `done`).
+            let mut settled: Vec<PathBuf> = vec![];
             let mut sources = SourceReads::new();
             for (src, dst, owner_key) in &p.copies {
                 // The writer checks ownership after jobs and earlier copies have written this destination.
@@ -798,14 +814,16 @@ impl AppModel {
                     continue;
                 };
                 put_record(&mut shas, dst, sha);
+                settled.push(dst.clone());
                 if changes {
                     copies.insert(dst.clone(), false);
                 }
                 produced.add(dst);
             }
-            if let (Some(r), true) = (preview.as_mut(), shas != old) {
-                r.set_copy_shas(&shas);
-                saves = true;
+            if let (Some(r), Some(d)) = (preview.as_mut(), doc) {
+                let touched = recorded_keys(&shas, &settled);
+                let changes = d.table_changes(crate::sets_doc::HashTable::Copy, &shas, &touched);
+                saves |= preview_record(r, &changes, shas != old);
             }
             // Then `pbr_export::finish` and `record_json_sha`. Its text is built from this run's rows when an entry
             // depends on a job of the run, or on a file the run may produce (`dep_ok` reads it on disk).
@@ -846,13 +864,14 @@ impl AppModel {
                     if renamed || std::fs::read(&p.path).map_or(true, |b| b != text.as_bytes()) {
                         json.push((p.path.clone(), false));
                     }
+                    // `record_json_sha`'s delta, which always ends in a record save.
                     if let (Some(r), Some(d)) = (preview.as_mut(), doc) {
                         use sha2::{Digest, Sha256};
                         let sha = hex::encode(Sha256::digest(text.as_bytes()));
                         let mut shas = normalized_records(&d.pgp_json_shas());
                         put_record(&mut shas, &p.path, sha.clone());
-                        r.set_last_json_sha256(&sha);
-                        r.set_pgp_json_shas(&shas);
+                        let touched = recorded_keys(&shas, [&p.path]);
+                        r.record(&d.pgp_changes(&shas, &touched, &sha));
                         saves = true;
                     }
                 }
@@ -876,12 +895,13 @@ impl AppModel {
                 return;
             };
             let recorded = P::recorded(d);
-            let (out, run) = plan_guarded(p, &recorded, approvals, written, json);
+            let mut settled = vec![];
+            let (out, run) = plan_guarded(p, &recorded, approvals, written, json, &mut settled);
             *run_records |= run;
-            if out != recorded {
-                P::preview(r, &out);
-                *saves = true;
-            }
+            // `finish_guarded`'s delta: the files written or adopted name their records (FS-C54, FS-C63).
+            let touched = recorded_keys(&out, &settled);
+            let changes = d.table_changes(P::TABLE, &out, &touched);
+            *saves |= preview_record(r, &changes, out != recorded);
         }
         guarded(
             prep.cs.as_ref(),

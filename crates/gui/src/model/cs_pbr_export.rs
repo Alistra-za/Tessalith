@@ -285,7 +285,4 @@ impl super::json_finish::Guarded for PendingCs {
             .collect();
         vec![(self.root.clone(), files)]
     }
-    fn preview(r: &mut crate::sets_doc::RecordPreview, shas: &BTreeMap<String, String>) {
-        r.set_cs_pbr_shas(shas);
-    }
 }

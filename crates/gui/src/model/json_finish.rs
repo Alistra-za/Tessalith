@@ -111,14 +111,15 @@ pub(super) fn preview_writes(
 /// `history::renamed_twin`) changes the file's name on disk, so it is a change, and the old spelling counts under this
 /// entry; an old spelling that is a link or another file is never touched (FS-C29). Spec C14: the rename follows the
 /// write, so a file `may_replace` keeps keeps its old spelling too, and is not listed (this replaces 3c-51 (a)'s
-/// removal before the check).
+/// removal before the check). The third value: the publish step settles the file now (writes or adopts it), so the
+/// finisher names its record (FS-C61, FS-C63).
 pub(super) fn guarded_plan(
     path: &Path,
     text: Option<&str>,
     out: &mut BTreeMap<String, String>,
     approved: Option<&str>,
     link: bool,
-) -> (Option<bool>, bool) {
+) -> (Option<bool>, bool, bool) {
     use super::history::{put_record, record_for, recorded, renamed_twin};
     use sha2::{Digest, Sha256};
     let last = record_for(out, path).map(str::to_owned);
@@ -128,27 +129,29 @@ pub(super) fn guarded_plan(
     let Some(text) = text else {
         // FS-C47: `publish` never replaces a link, whatever its target holds.
         let changes = !link && (renamed || super::review::may_change(path, claim));
-        return (changes.then_some(true), true);
+        return (changes.then_some(true), true, false);
     };
     // Spec C14: a kept file is left as it is, old spelling included. A link is kept too; equal bytes behind it are
     // adopted, as `publish` does (FS-C45).
     if !preview_writes(path, text.as_bytes(), link, recorded(claim)) {
-        return (None, false);
+        return (None, false, false);
     }
     put_record(out, path, hex::encode(Sha256::digest(text.as_bytes())));
     let changes = renamed || std::fs::read(path).map_or(true, |b| b != text.as_bytes());
-    (changes.then_some(false), false)
+    (changes.then_some(false), false, true)
 }
 
 /// E7 (ruling 3c-50): `Guarded::write` asked instead of done, under the approvals the export would run with: the
 /// record it returns for the files decided before the run, whether the run decides some record, and in `list` each
-/// file it may change, marked when the run decides it.
+/// file it may change, marked when the run decides it. `done` gets each file decided before the run that the publish
+/// step writes or adopts, as `Guarded::write`'s (FS-C63).
 pub(super) fn plan_guarded<P: Guarded>(
     p: &P,
     recorded: &BTreeMap<String, String>,
     approvals: &Approvals,
     written: &dyn Fn(&Path) -> bool,
     list: &mut Vec<(PathBuf, bool)>,
+    done: &mut Vec<PathBuf>,
 ) -> (BTreeMap<String, String>, bool) {
     let mut out = super::history::normalized_records(recorded);
     let mut run = false;
@@ -157,8 +160,12 @@ pub(super) fn plan_guarded<P: Guarded>(
             let approved = approved_for(approvals, &path);
             // FS-C47: the entry itself, as `publish` asks it (once per planned file and build).
             let link = matches!(engine::publish::link_at(&path), Ok(true));
-            let (listed, by_run) = guarded_plan(&path, text.as_deref(), &mut out, approved, link);
+            let (listed, by_run, settled) =
+                guarded_plan(&path, text.as_deref(), &mut out, approved, link);
             run |= by_run;
+            if settled {
+                done.push(path.clone());
+            }
             if let Some(marked) = listed {
                 list.push((path, marked));
             }
@@ -199,8 +206,6 @@ pub(super) trait Guarded {
     /// whether it is written are decided before the run, else `None`. `written` says whether this run may write a file
     /// (a DDS output).
     fn planned(&self, written: &dyn Fn(&Path) -> bool) -> Vec<PlannedFolder>;
-    /// `record`, applied to Review's copy of the records.
-    fn preview(r: &mut crate::sets_doc::RecordPreview, shas: &BTreeMap<String, String>);
 }
 
 impl AppModel {
@@ -528,7 +533,7 @@ mod tests {
         let before = out.clone();
         assert_eq!(
             guarded_plan(&path, Some("new"), &mut out, None, false),
-            (None, false)
+            (None, false, false)
         );
         assert_eq!(out, before, "no record for a kept file");
     }
@@ -553,14 +558,14 @@ mod tests {
             let mut out = recorded();
             assert_eq!(
                 guarded_plan(&path, text, &mut out, approved, false),
-                (Some(by_run), by_run),
+                (Some(by_run), by_run, !by_run),
                 "control {text:?} {approved:?}"
             );
             let mut out = recorded();
             let before = out.clone();
             assert_eq!(
                 guarded_plan(&path, text, &mut out, approved, true),
-                (None, by_run),
+                (None, by_run, false),
                 "link {text:?} {approved:?}"
             );
             assert_eq!(out, before, "a link gets no record");
@@ -570,12 +575,12 @@ mod tests {
         let mut out = BTreeMap::new();
         assert_eq!(
             guarded_plan(&dangling, Some("new"), &mut out, None, true),
-            (None, false)
+            (None, false, false)
         );
         assert!(out.is_empty());
         assert_eq!(
             guarded_plan(&dangling, None, &mut out, None, true),
-            (None, true)
+            (None, true, false)
         );
         assert!(!preview_writes(&dangling, b"new", true, |_| true));
         assert!(
@@ -586,7 +591,7 @@ mod tests {
         let mut out = BTreeMap::new();
         assert_eq!(
             guarded_plan(&path, Some("old"), &mut out, None, true),
-            (None, false)
+            (None, false, true)
         );
         // Adopted, not refused: the record is made. Catches an implementation that refuses every link.
         let key = super::super::history::record_key(&path);
@@ -661,7 +666,7 @@ mod tests {
         let mut out = BTreeMap::new();
         assert_eq!(
             guarded_plan(&path, Some("text"), &mut out, None, false),
-            (Some(false), false)
+            (Some(false), false, true)
         );
         // Control: the export adopts the file and renames it.
         let (mut notes, mut refused, mut rec) = (vec![], vec![], BTreeMap::new());

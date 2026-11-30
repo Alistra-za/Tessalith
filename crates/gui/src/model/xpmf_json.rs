@@ -789,7 +789,4 @@ impl super::json_finish::Guarded for PendingXpmf {
             })
             .collect()
     }
-    fn preview(r: &mut crate::sets_doc::RecordPreview, shas: &BTreeMap<String, String>) {
-        r.set_xpmf_shas(shas);
-    }
 }

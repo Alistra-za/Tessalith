@@ -88,17 +88,31 @@ fn shas_value(shas: &BTreeMap<String, String>) -> Option<Value> {
     (!shas.is_empty()).then_some(Value::InlineTable(t))
 }
 
-/// A hash table as the sidecar stores it.
-fn shas_json(shas: &BTreeMap<String, String>) -> Json {
-    let m = shas
-        .iter()
-        .map(|(k, v)| (k.clone(), Json::from(v.as_str())));
-    Json::Object(m.collect())
+/// A hash table of the document's `[project]` (`SetsDoc::doc_shas`, and Review's copy of it).
+fn doc_table(doc: &toml_edit::DocumentMut, key: &str) -> BTreeMap<String, String> {
+    doc.get("project")
+        .and_then(|p| p.get(key))
+        .and_then(Item::as_table_like)
+        .map(|t| {
+            t.iter()
+                .filter_map(|(k, v)| Some((k.to_string(), v.as_str()?.to_string())))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
-/// `RecordPreview`'s test: the sidecar already holds `v` under `key`, so it would not be written.
-fn side_same(side: &serde_json::Map<String, Json>, key: &str, v: &Json) -> bool {
-    side.get(key) == Some(v)
+/// `table` with one kind's delta applied per path: a hash recorded, `None` forgotten (`record_changes`, FS-C55).
+fn with_delta(
+    mut table: BTreeMap<String, String>,
+    delta: &BTreeMap<String, Option<String>>,
+) -> BTreeMap<String, String> {
+    for (path, sha) in delta {
+        match sha {
+            Some(sha) => table.insert(path.clone(), sha.clone()),
+            None => table.remove(path),
+        };
+    }
+    table
 }
 
 /// What `_sdc/generated.json` waits for (Note LY, Task 13): per kind (its key in the file), per path, the hash to
@@ -332,7 +346,7 @@ const SIDE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// E7 (ruling 3c-46): the hash records an export would make, applied to a copy of the document and the sidecar with
 /// the tests `set_project` and `record_changes` use (the sidecar's by memory, as the file is not read), so Review can say
-/// which of `sdc-project.toml` and `_sdc/generated.json` they change. Each method is the setter of the same name on `SetsDoc`.
+/// which of `sdc-project.toml` and `_sdc/generated.json` they change (FS-C63: `record`).
 pub struct RecordPreview {
     doc: toml_edit::DocumentMut,
     side: serde_json::Map<String, Json>,
@@ -347,39 +361,26 @@ impl RecordPreview {
         }
     }
 
-    fn side(&mut self, key: &str, v: Json) {
-        if !side_same(&self.side, key, &v) {
-            self.side.insert(key.to_string(), v);
+    /// FS-C63: `SetsDoc::record_changes` applied to this copy with its appliers, so Review and the finisher share one
+    /// predicate: the sidecar as this instance last loaded it changes when `SideChanges::apply` changes it (a record
+    /// it lacks), the document when a path's delta changes its own table (`with_delta`). Returns whether the document's
+    /// text changed, which makes the finisher save it (`record_run`).
+    pub fn record(&mut self, changes: &SideChanges) -> bool {
+        let mut side = self.side.clone();
+        changes.apply(&mut side);
+        if side != self.side {
+            self.side = side;
             self.side_changed = true;
         }
-    }
-
-    fn record_shas(&mut self, key: &str, shas: &BTreeMap<String, String>) {
-        self.project(key, shas_value(shas));
-        self.side(key, shas_json(shas));
-    }
-
-    pub fn set_last_json_sha256(&mut self, sha: &str) {
-        self.project(LAST_SHA, Some(Value::from(sha)));
-        self.side(LAST_SHA, Json::from(sha));
-    }
-    pub fn set_pgp_json_shas(&mut self, shas: &BTreeMap<String, String>) {
-        self.record_shas(PGP_SHA, shas);
-    }
-    pub fn set_copy_shas(&mut self, shas: &BTreeMap<String, String>) {
-        self.record_shas(COPY_SHA, shas);
-    }
-    pub fn set_cs_pbr_shas(&mut self, shas: &BTreeMap<String, String>) {
-        self.record_shas(CS_SHA, shas);
-    }
-    pub fn set_cm_json_shas(&mut self, shas: &BTreeMap<String, String>) {
-        self.record_shas(CM_SHA, shas);
-    }
-    pub fn set_xpmf_shas(&mut self, shas: &BTreeMap<String, String>) {
-        self.record_shas(XPMF_SHA, shas);
-    }
-    pub fn set_cs_skin_shas(&mut self, shas: &BTreeMap<String, String>) {
-        self.record_shas(CS_SKIN_SHA, shas);
+        let before = self.text();
+        for (kind, delta) in changes.tables.iter().filter(|(_, d)| !d.is_empty()) {
+            let table = with_delta(doc_table(&self.doc, kind), delta);
+            self.project(kind, shas_value(&table));
+        }
+        if let Some(sha) = &changes.last_json_sha256 {
+            self.project(LAST_SHA, sha.as_deref().map(Value::from));
+        }
+        self.text() != before
     }
 
     /// The text a save of the document would write now.
@@ -828,13 +829,7 @@ impl SetsDoc {
             return written;
         }
         for (kind, delta) in changes.tables.iter().filter(|(_, d)| !d.is_empty()) {
-            let mut table = self.doc_shas(kind);
-            for (path, sha) in delta {
-                match sha {
-                    Some(sha) => table.insert(path.clone(), sha.clone()),
-                    None => table.remove(path),
-                };
-            }
+            let table = with_delta(self.doc_shas(kind), delta);
             self.record_project_hash(kind, shas_value(&table));
         }
         if let Some(sha) = &changes.last_json_sha256 {
@@ -1215,17 +1210,7 @@ impl SetsDoc {
     }
 
     fn doc_shas(&self, key: &str) -> BTreeMap<String, String> {
-        self.f
-            .doc
-            .get("project")
-            .and_then(|p| p.get(key))
-            .and_then(Item::as_table_like)
-            .map(|t| {
-                t.iter()
-                    .filter_map(|(k, v)| Some((k.to_string(), v.as_str()?.to_string())))
-                    .collect()
-            })
-            .unwrap_or_default()
+        doc_table(&self.f.doc, key)
     }
 
     fn set_shas(&mut self, key: &str, shas: &BTreeMap<String, String>) {

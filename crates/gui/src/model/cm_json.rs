@@ -497,9 +497,6 @@ impl super::json_finish::Guarded for PendingCm {
             .collect();
         vec![(self.root.clone(), files)]
     }
-    fn preview(r: &mut crate::sets_doc::RecordPreview, shas: &BTreeMap<String, String>) {
-        r.set_cm_json_shas(shas);
-    }
 }
 
 use engine::analyse::CS_COMPLEX_GATE_CODE;
