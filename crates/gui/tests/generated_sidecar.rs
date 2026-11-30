@@ -186,6 +186,61 @@ fn a_copy_record_the_sidecar_missed_is_retried_by_the_next_export() {
     );
 }
 
+/// FS-C60: the copy finisher diffs a normalized table. A legacy `\`-separated copy key this instance still holds, which
+/// another instance removed, is not put back by an export that records a different copy. Catches a delta taken from the
+/// raw table, where the untouched legacy key looks new.
+#[test]
+fn an_export_does_not_restore_a_legacy_copy_key_another_instance_removed() {
+    use sdc_gui::sets_doc::{HashTable, SetsDoc};
+    use std::collections::{BTreeMap, BTreeSet};
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _src, copy) = crate::pbr_export::vanilla_borrow(d.path());
+    // Absolute on every platform, with a `\` that `normalized_key` re-keys.
+    let legacy = format!("{}\\old.dds", d.path().join("elsewhere").display());
+    let stale = "a".repeat(64);
+    let seeded = BTreeMap::from([(legacy.clone(), stale)]);
+    m.sets_doc
+        .as_mut()
+        .unwrap()
+        .record_table(HashTable::Copy, &seeded, &BTreeSet::new())
+        .unwrap();
+    assert!(
+        m.sets_doc
+            .as_ref()
+            .unwrap()
+            .copy_shas()
+            .contains_key(&legacy),
+        "guard: this instance holds the raw legacy key"
+    );
+    let mut other = SetsDoc::open(m.root.as_deref().unwrap());
+    other
+        .record_table(HashTable::Copy, &BTreeMap::new(), &BTreeSet::new())
+        .unwrap();
+    let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+    let table = |side: &std::path::Path| -> serde_json::Value {
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(side).unwrap()).unwrap()
+            ["copy_sha256"]
+            .clone()
+    };
+    assert!(
+        table(&side).get(&legacy).is_none(),
+        "guard: the other instance removed it"
+    );
+    export_through(&mut m);
+    idle(&mut m);
+    assert!(
+        sidecar_record(&m, "copy_sha256", &copy).is_some(),
+        "guard: the copy is recorded: {:?}",
+        m.export.notes
+    );
+    let after = table(&side);
+    let normal = sdc_gui::model::history::normalized_key(&legacy);
+    assert!(
+        after.get(&legacy).is_none() && after.get(&normal).is_none(),
+        "the removed legacy record stays removed: {after}"
+    );
+}
+
 /// BD2/P21, superseded: the JSON hash is recorded at write time, so discarding the unsaved edits after an export
 /// does not make the next export ask about Tessalith's own JSON.
 #[test]

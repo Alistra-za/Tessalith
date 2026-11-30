@@ -3938,7 +3938,9 @@ impl AppModel {
             );
             return;
         };
-        let old = d.copy_shas();
+        // FS-C60: the table is normalized before the copies change it, as the guarded finishers' (`normalized_records`),
+        // so a legacy key the run left alone is no change and never puts back a hash another instance removed.
+        let old = history::normalized_records(&d.copy_shas());
         let mut shas = old.clone();
         let done = pbr_export::copy_files(
             p,
