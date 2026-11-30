@@ -199,13 +199,14 @@ pub fn prepare(m: &AppModel) -> Option<PendingCs> {
 /// After a clean export (design §5, ruling R4): write each file unless it was edited outside sdc, then report the
 /// files sdc wrote before that no block binds any more (never deleted). `shas` = the record (path → hash of what
 /// sdc last wrote there); returns the new record. A file kept adds its row to `refused`; `approvals` are the export's
-/// (Note LY).
+/// (Note LY). `done` gets each file the publish step wrote or adopted (FS-C61).
 pub fn finish(
     p: &PendingCs,
     shas: &BTreeMap<String, String>,
     approvals: &super::json_finish::Approvals,
     notes: &mut Vec<String>,
     refused: &mut Vec<super::export::NotWrittenRow>,
+    done: &mut Vec<PathBuf>,
 ) -> BTreeMap<String, String> {
     use super::json_finish::{approved_for, guarded_write};
     notes.extend(p.notes.iter().cloned());
@@ -218,6 +219,7 @@ pub fn finish(
         let kind = super::review::JsonKind::CsPbr;
         if guarded_write(&path, text, kind, approved, &mut out, notes, refused) {
             written += 1;
+            done.push(path);
         }
     }
     if written > 0 {
@@ -264,8 +266,9 @@ impl super::json_finish::Guarded for PendingCs {
         approvals: &super::json_finish::Approvals,
         notes: &mut Vec<String>,
         refused: &mut Vec<super::export::NotWrittenRow>,
+        done: &mut Vec<PathBuf>,
     ) -> BTreeMap<String, String> {
-        finish(self, recorded, approvals, notes, refused)
+        finish(self, recorded, approvals, notes, refused, done)
     }
     fn current(&self) -> Vec<PathBuf> {
         super::also::current_files(&self.root, &self.files)

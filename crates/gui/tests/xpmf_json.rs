@@ -191,6 +191,7 @@ fn foreign_file_kept() {
         &Default::default(),
         &mut notes,
         &mut vec![],
+        &mut vec![],
     );
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
@@ -218,6 +219,7 @@ fn vanilla_copy_has_the_same_guard() {
         &Default::default(),
         &mut notes,
         &mut vec![],
+        &mut vec![],
     );
     assert_eq!(
         std::fs::read_to_string(&foreign).unwrap(),
@@ -238,7 +240,14 @@ fn vanilla_copy_has_the_same_guard() {
     let rec: BTreeMap<String, String> =
         [(record_key(&foreign), sha256_of(&foreign).unwrap())].into();
     let mut notes = vec![];
-    let shas = finish(&p, &rec, &Default::default(), &mut notes, &mut vec![]);
+    let shas = finish(
+        &p,
+        &rec,
+        &Default::default(),
+        &mut notes,
+        &mut vec![],
+        &mut vec![],
+    );
     assert_eq!(
         std::fs::read_to_string(&foreign).unwrap(),
         "{\"pbr\": false}\n"
@@ -250,7 +259,14 @@ fn vanilla_copy_has_the_same_guard() {
         ..Default::default()
     }));
     let mut notes = vec![];
-    finish(&gone, &shas, &Default::default(), &mut notes, &mut vec![]);
+    finish(
+        &gone,
+        &shas,
+        &Default::default(),
+        &mut notes,
+        &mut vec![],
+        &mut vec![],
+    );
     assert!(foreign.is_file());
     assert!(
         notes
@@ -274,6 +290,7 @@ fn own_file_replaced() {
         &Default::default(),
         &mut notes,
         &mut vec![],
+        &mut vec![],
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
     assert_eq!(shas[&record_key(&path)], sha256_of(&path).unwrap());
@@ -295,6 +312,7 @@ fn identical_file_adopted() {
         &BTreeMap::new(),
         &Default::default(),
         &mut notes,
+        &mut vec![],
         &mut vec![],
     );
     assert_eq!(
@@ -416,6 +434,7 @@ fn unexported_texture_blocks_file() {
         &Default::default(),
         &mut notes,
         &mut vec![],
+        &mut vec![],
     );
     let path = d.path().join(FILE);
     assert!(!path.exists());
@@ -436,6 +455,7 @@ fn unexported_texture_blocks_file() {
         &BTreeMap::new(),
         &Default::default(),
         &mut notes,
+        &mut vec![],
         &mut vec![],
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}\n", "{notes:?}");

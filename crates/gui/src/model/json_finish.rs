@@ -181,16 +181,17 @@ pub(super) trait Guarded {
     fn has_files(&self) -> bool;
     fn recorded(d: &SetsDoc) -> BTreeMap<String, String>;
     /// Write what may be written, each file under its approval in `approvals`; returns the new hash record. A file not
-    /// written because it is not Tessalith's adds its row to `refused`.
+    /// written because it is not Tessalith's adds its row to `refused`. `done` gets each file whose publish step wrote
+    /// or adopted it (FS-C61), the files whose records are asked of the sidecar (FS-C54).
     fn write(
         &self,
         recorded: &BTreeMap<String, String>,
         approvals: &Approvals,
         notes: &mut Vec<String>,
         refused: &mut Vec<NotWrittenRow>,
+        done: &mut Vec<PathBuf>,
     ) -> BTreeMap<String, String>;
-    /// Files of this export that now hold their text (for the Also walk, and the files whose records are asked of the
-    /// sidecar, FS-C54).
+    /// Files of this export that now hold their text (for the Also walk).
     fn current(&self) -> Vec<PathBuf>;
     /// The table `write`'s record goes to.
     const TABLE: crate::sets_doc::HashTable;
@@ -267,17 +268,19 @@ impl AppModel {
             None => return,
         };
         let export = &mut self.export;
+        let mut done = vec![];
         let shas = p.write(
             &recorded,
             &export.approvals,
             &mut export.notes,
             &mut export.pending_rows,
+            &mut done,
         );
-        let current = p.current();
-        // FS-C54: the files that hold their text name their records even when the hashes are the same, so the sidecar
-        // is asked whether it holds them (one read under its lock); a record only the document holds is written there.
-        let touched = super::history::recorded_keys(&shas, &current);
-        self.also_json.extend(current);
+        // FS-C54: the files the run wrote or adopted name their records even when the hashes are the same, so the
+        // sidecar is asked whether it holds them (one read under its lock); a record only the document holds is written
+        // there. FS-C61: only a publish step's outcome counts, never a file that holds its text but was skipped.
+        let touched = super::history::recorded_keys(&shas, &done);
+        self.also_json.extend(p.current());
         let changed = shas != recorded;
         if !changed && touched.is_empty() {
             return;

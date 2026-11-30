@@ -634,13 +634,14 @@ fn missing_texture<'a>(
 /// After a clean export: write each profile whose own textures are on disk, unless it was edited outside Tessalith,
 /// then report the recorded profiles this run did not write (never deleted). `shas` is the record (path → hash of
 /// what was last written there); returns the new record. A file kept adds its row to `refused`; `approvals` are the
-/// export's (Note LY).
+/// export's (Note LY). `done` gets each file the publish step wrote or adopted (FS-C61).
 pub fn finish(
     p: &PendingXpmf,
     shas: &BTreeMap<String, String>,
     approvals: &super::json_finish::Approvals,
     notes: &mut Vec<String>,
     refused: &mut Vec<super::export::NotWrittenRow>,
+    done: &mut Vec<PathBuf>,
 ) -> BTreeMap<String, String> {
     use super::json_finish::{approved_for, guarded_write};
     notes.extend(p.notes.iter().cloned());
@@ -659,6 +660,7 @@ pub fn finish(
         let kind = super::review::JsonKind::Xpmf;
         if guarded_write(&path, text, kind, approved, &mut out, notes, refused) {
             written += 1;
+            done.push(path);
         }
     }
     if written > 0 {
@@ -680,7 +682,7 @@ pub fn finish(
     }
     // Note GI27: the Vanilla folder's copies, with the same guard and reports (their records are absolute already).
     match p.vanilla.as_deref() {
-        Some(v) => finish(v, &out, approvals, notes, refused),
+        Some(v) => finish(v, &out, approvals, notes, refused, done),
         None => out,
     }
 }
@@ -753,8 +755,9 @@ impl super::json_finish::Guarded for PendingXpmf {
         approvals: &super::json_finish::Approvals,
         notes: &mut Vec<String>,
         refused: &mut Vec<super::export::NotWrittenRow>,
+        done: &mut Vec<PathBuf>,
     ) -> BTreeMap<String, String> {
-        finish(self, recorded, approvals, notes, refused)
+        finish(self, recorded, approvals, notes, refused, done)
     }
     fn current(&self) -> Vec<PathBuf> {
         self.folders()

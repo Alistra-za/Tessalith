@@ -1360,6 +1360,7 @@ fn a_case_only_rename_with_unchanged_text_keeps_the_file() {
         &none,
         &mut notes,
         &mut refused,
+        &mut vec![],
     );
     std::fs::rename(m.join("Iron_M.dds"), m.join("iron_m.dds")).unwrap();
     let rec = finish(
@@ -1368,6 +1369,7 @@ fn a_case_only_rename_with_unchanged_text_keeps_the_file() {
         &none,
         &mut notes,
         &mut refused,
+        &mut vec![],
     );
     assert!(refused.is_empty(), "{notes:?}");
     let mut names: Vec<String> = std::fs::read_dir(&m)

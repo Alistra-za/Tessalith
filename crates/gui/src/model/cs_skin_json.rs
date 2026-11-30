@@ -402,13 +402,14 @@ fn text_now(f: &CsSkinFile) -> std::io::Result<(String, Vec<&'static str>)> {
 
 /// After a clean export: write each file whose diffuse is on disk, unless it was edited outside Tessalith, then report
 /// the recorded files this run did not write (never deleted). Returns the new record. A file kept adds its row to
-/// `refused`; `approvals` are the export's (Note LY).
+/// `refused`; `approvals` are the export's (Note LY). `done` gets each file the publish step wrote or adopted (FS-C61).
 pub(super) fn finish(
     p: &PendingCsSkin,
     shas: &BTreeMap<String, String>,
     approvals: &super::json_finish::Approvals,
     notes: &mut Vec<String>,
     refused: &mut Vec<super::export::NotWrittenRow>,
+    done: &mut Vec<PathBuf>,
 ) -> BTreeMap<String, String> {
     use super::json_finish::{approved_for, guarded_write};
     notes.extend(p.notes.iter().cloned());
@@ -443,6 +444,7 @@ pub(super) fn finish(
         let kind = super::review::JsonKind::CsSkin;
         if guarded_write(&path, &text, kind, approved, &mut out, notes, refused) {
             written += 1;
+            done.push(path);
         }
     }
     if written > 0 {
@@ -480,8 +482,9 @@ impl super::json_finish::Guarded for PendingCsSkin {
         approvals: &super::json_finish::Approvals,
         notes: &mut Vec<String>,
         refused: &mut Vec<super::export::NotWrittenRow>,
+        done: &mut Vec<PathBuf>,
     ) -> BTreeMap<String, String> {
-        finish(self, recorded, approvals, notes, refused)
+        finish(self, recorded, approvals, notes, refused, done)
     }
     fn current(&self) -> Vec<PathBuf> {
         let files: Vec<(String, String)> = self
@@ -561,6 +564,7 @@ mod tests {
             &BTreeMap::new(),
             &mut notes,
             &mut vec![],
+            &mut vec![],
         );
         let text = std::fs::read_to_string(t.join("h.csskin.json")).unwrap();
         assert!(!text.contains("textures/h_rfaos.dds"), "{text}");
@@ -590,6 +594,7 @@ mod tests {
                 &BTreeMap::new(),
                 &BTreeMap::new(),
                 &mut notes,
+                &mut vec![],
                 &mut vec![],
             );
             let all = notes.join("\n");
