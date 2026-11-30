@@ -302,6 +302,54 @@ mod tests {
         v
     }
 
+    /// A name in `dir` that is not valid Unicode, which `to_string_lossy` reads as `<U+FFFD>.json`: an unpaired
+    /// surrogate on Windows, a byte that is not UTF-8 elsewhere.
+    #[cfg(windows)]
+    fn lossy_name(dir: &Path) -> PathBuf {
+        use std::os::windows::ffi::OsStringExt;
+        let mut name = std::ffi::OsString::from_wide(&[0xD800]);
+        name.push(".json");
+        dir.join(name)
+    }
+
+    #[cfg(not(windows))]
+    fn lossy_name(dir: &Path) -> PathBuf {
+        use std::os::unix::ffi::OsStrExt;
+        dir.join(std::ffi::OsStr::from_bytes(b"\xff.json"))
+    }
+
+    /// FS-C39 (T11 r2 review): two native paths never share an exact key. A name holding an unpaired surrogate (or a
+    /// byte that is not UTF-8) and the name holding a literal U+FFFD read the same under `to_string_lossy`: the record
+    /// of the second never grants a foreign file under the first, and a write to the first stores no record. Catches
+    /// an exact key made with `to_string_lossy`.
+    #[test]
+    fn a_name_that_is_not_unicode_never_shares_a_record() {
+        let d = tempfile::tempdir().unwrap();
+        let foreign = lossy_name(d.path());
+        if let Err(e) = std::fs::write(&foreign, b"old") {
+            eprintln!("skipped: this file system refuses a name that is not Unicode ({e})");
+            return;
+        }
+        let ours = d.path().join("\u{fffd}.json");
+        let mut out = recorded_at(&ours, b"old");
+        assert_eq!(
+            foreign.to_string_lossy(),
+            ours.to_string_lossy(),
+            "guard: one lossy text"
+        );
+        let (written, refused) = write(&foreign, &mut out);
+        assert!(!written);
+        assert_eq!(std::fs::read(&foreign).unwrap(), b"old");
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].entry.reason, NotWrittenReason::Unrecorded);
+        // A new file under such a name is written, and no record is stored for it.
+        std::fs::remove_file(&foreign).unwrap();
+        assert!(write(&foreign, &mut out).0);
+        assert_eq!(out, recorded_at(&ours, b"old"));
+        // Control: the record still grants the file it was written for.
+        assert!(write(&ours, &mut out).0);
+    }
+
     /// `guarded_write` of `text` at `path` under the records `out`: whether it wrote, and the rows it refused.
     fn write(path: &Path, out: &mut BTreeMap<String, String>) -> (bool, Vec<NotWrittenRow>) {
         let (mut notes, mut refused) = (vec![], vec![]);

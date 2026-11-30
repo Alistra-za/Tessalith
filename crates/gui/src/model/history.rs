@@ -182,7 +182,8 @@ pub fn sha256_of(p: &std::path::Path) -> Option<String> {
 }
 
 /// The key a hash record for an exported file is stored under: its absolute path exactly as written, `/`-separated
-/// (FS-C31). A record from before FS-C31 has the lower-cased path instead.
+/// (FS-C31). A record from before FS-C31 has the lower-cased path instead. For a path that is not valid Unicode the
+/// text is lossy and names no record (FS-C39: `exact_key`); it serves lookups through the fold and notes only.
 pub fn record_key(p: &std::path::Path) -> String {
     std::path::absolute(p)
         .unwrap_or_else(|_| p.to_path_buf())
@@ -190,19 +191,28 @@ pub fn record_key(p: &std::path::Path) -> String {
         .replace('\\', "/")
 }
 
+/// FS-C39: `record_key` when the path is valid Unicode, so the key names this path alone; `None` otherwise, since two
+/// native paths can read the same once made lossy.
+fn exact_key(p: &std::path::Path) -> Option<String> {
+    std::path::absolute(p)
+        .unwrap_or_else(|_| p.to_path_buf())
+        .to_str()
+        .map(|s| s.replace('\\', "/"))
+}
+
 /// FS-C31: the hash in `shas` that may grant replacing the file at `path`. A record is found through the conservative
 /// fold (`publish::fold_key`, FS-C28), but it grants only when it was stored for this exact path, or for another
 /// spelling that is the same regular file on disk (`one_regular_file`, no link followed). A legacy record's key is a
-/// lower-cased path and is checked against the file it names the same way (FS-C32). `None` makes the file Unrecorded.
+/// lower-cased path and is checked against the file it names the same way (FS-C32). A path that is not valid Unicode
+/// has no exact key and grants through that identity check alone (FS-C39). `None` makes the file Unrecorded.
 pub fn record_for<'a>(
     shas: &'a std::collections::BTreeMap<String, String>,
     path: &std::path::Path,
 ) -> Option<&'a str> {
-    let exact = record_key(path);
-    if let Some(sha) = shas.get(&exact) {
+    if let Some(sha) = exact_key(path).and_then(|k| shas.get(&k)) {
         return Some(sha);
     }
-    let folded = engine::publish::fold_key(&exact);
+    let folded = engine::publish::fold_key(&record_key(path));
     shas.iter()
         .filter(|(k, _)| engine::publish::fold_key(k) == folded)
         .find(|(k, _)| one_regular_file(std::path::Path::new(k.as_str()), path).unwrap_or(false))
@@ -210,13 +220,16 @@ pub fn record_for<'a>(
 }
 
 /// FS-C31: record `sha` as written at `path`, under its exact key. A record of another spelling of the same file (a
-/// legacy key, a case rename) gives way to it; a record of another file, or of a file now gone, stays.
+/// legacy key, a case rename) gives way to it; a record of another file, or of a file now gone, stays. A path that is
+/// not valid Unicode gets no record (FS-C39), so its file counts as unrecorded at the next export.
 pub fn put_record(
     shas: &mut std::collections::BTreeMap<String, String>,
     path: &std::path::Path,
     sha: String,
 ) {
-    let exact = record_key(path);
+    let Some(exact) = exact_key(path) else {
+        return;
+    };
     let folded = engine::publish::fold_key(&exact);
     shas.retain(|k, _| {
         *k == exact
