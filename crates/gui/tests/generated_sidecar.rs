@@ -73,6 +73,119 @@ fn a_malformed_sidecar_is_listed_and_overwritten_from_its_row() {
     assert!(!m.not_written_stale(), "the write is not an edit");
 }
 
+/// `_sdc` made a file, so `_sdc/generated.json` cannot be written while `sdc-project.toml` stays writable; returns it.
+fn block_sidecar(m: &AppModel) -> std::path::PathBuf {
+    let doc = m.sets_doc.as_ref().unwrap();
+    assert!(!doc.read_only(), "guard: the document is writable");
+    let folder = doc.sidecar_path().parent().unwrap().to_path_buf();
+    assert!(!folder.exists(), "guard: no sidecar folder yet");
+    std::fs::write(&folder, b"not a folder").unwrap();
+    folder
+}
+
+/// The hash `_sdc/generated.json` records under `table` for `file`.
+fn sidecar_record(m: &AppModel, table: &str, file: &std::path::Path) -> Option<String> {
+    let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(side).ok()?).ok()?;
+    let key = sdc_gui::model::history::record_key(file);
+    v[table][&key].as_str().map(str::to_string)
+}
+
+/// FS-C54 (fs-t13 I1): a CS PBR record that reached only `sdc-project.toml` (the sidecar could not be written) is
+/// written to `_sdc/generated.json` by the next export of the same unchanged file. Catches the finisher's "nothing
+/// changed" shortcut, which compares with the document's copy and never asks the disk.
+#[test]
+fn a_cs_pbr_record_the_sidecar_missed_is_retried_by_the_next_export() {
+    use sdc_gui::model::cs_pbr::Kind;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    m.add_cs_block(ROCK_SET, Kind::Txst);
+    m.set_cs_edids(ROCK_SET, Kind::Txst, &["LandscapeRock01".into()]);
+    idle(&mut m);
+    let blocker = block_sidecar(&m);
+    export_through(&mut m);
+    idle(&mut m);
+    let json = m
+        .export_root()
+        .join("PBRTextureSets")
+        .join("LandscapeRock01.json");
+    let sha = sdc_gui::model::history::sha256_of(&json).expect("the CS PBR JSON is written");
+    let key = sdc_gui::model::history::record_key(&json);
+    assert_eq!(
+        m.sets_doc.as_ref().unwrap().cs_pbr_shas().get(&key),
+        Some(&sha),
+        "guard: the document holds the record"
+    );
+    std::fs::remove_file(&blocker).unwrap();
+    export_through(&mut m);
+    idle(&mut m);
+    assert_eq!(
+        sdc_gui::model::history::sha256_of(&json).as_ref(),
+        Some(&sha),
+        "guard: the same file"
+    );
+    assert_eq!(
+        sidecar_record(&m, "cs_pbr_sha256", &json),
+        Some(sha),
+        "{:?}",
+        m.export.notes
+    );
+}
+
+/// FS-C54: the same for the PGPatcher JSON's per-name record. Catches a record of only the hashes that changed, which
+/// leaves out the JSON written again with the same bytes.
+#[test]
+fn a_pgpatcher_record_the_sidecar_missed_is_retried_by_the_next_export() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    let blocker = block_sidecar(&m);
+    export_through(&mut m);
+    idle(&mut m);
+    let json = pgp_json_path(&m);
+    let sha = sdc_gui::model::history::sha256_of(&json).expect("the PGPatcher JSON is written");
+    let key = sdc_gui::model::history::record_key(&json);
+    assert_eq!(
+        m.sets_doc.as_ref().unwrap().pgp_json_shas().get(&key),
+        Some(&sha),
+        "guard: the document holds the record"
+    );
+    std::fs::remove_file(&blocker).unwrap();
+    export_through(&mut m);
+    idle(&mut m);
+    assert_eq!(
+        sidecar_record(&m, "pgp_json_sha256", &json),
+        Some(sha),
+        "{:?}",
+        m.export.notes
+    );
+}
+
+/// FS-C54: the same for a borrowed-slot copy (Note BV3). Catches the copy writer's "nothing changed" shortcut.
+#[test]
+fn a_copy_record_the_sidecar_missed_is_retried_by_the_next_export() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _src, copy) = crate::pbr_export::vanilla_borrow(d.path());
+    let blocker = block_sidecar(&m);
+    export_through(&mut m);
+    idle(&mut m);
+    let sha = sdc_gui::model::history::sha256_of(&copy).expect("the copy is written");
+    let key = sdc_gui::model::history::record_key(&copy);
+    assert_eq!(
+        m.sets_doc.as_ref().unwrap().copy_shas().get(&key),
+        Some(&sha),
+        "guard: the document holds the record"
+    );
+    std::fs::remove_file(&blocker).unwrap();
+    export_through(&mut m);
+    idle(&mut m);
+    assert_eq!(
+        sidecar_record(&m, "copy_sha256", &copy),
+        Some(sha),
+        "{:?}",
+        m.export.notes
+    );
+}
+
 /// BD2/P21, superseded: the JSON hash is recorded at write time, so discarding the unsaved edits after an export
 /// does not make the next export ask about Tessalith's own JSON.
 #[test]

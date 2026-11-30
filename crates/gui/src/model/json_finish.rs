@@ -189,12 +189,11 @@ pub(super) trait Guarded {
         notes: &mut Vec<String>,
         refused: &mut Vec<NotWrittenRow>,
     ) -> BTreeMap<String, String>;
-    /// Files of this export that now hold their text (for the Also walk).
+    /// Files of this export that now hold their text (for the Also walk, and the files whose records are asked of the
+    /// sidecar, FS-C54).
     fn current(&self) -> Vec<PathBuf>;
-    fn record(
-        d: &mut SetsDoc,
-        shas: &BTreeMap<String, String>,
-    ) -> std::io::Result<crate::sets_doc::SideWrite>;
+    /// The table `write`'s record goes to.
+    const TABLE: crate::sets_doc::HashTable;
     /// E7 (ruling 3c-50): the files `write` may go through, per folder in its order, each with its text when that and
     /// whether it is written are decided before the run, else `None`. `written` says whether this run may write a file
     /// (a DDS output).
@@ -274,19 +273,21 @@ impl AppModel {
             &mut export.notes,
             &mut export.pending_rows,
         );
-        self.also_json.extend(p.current());
-        if shas == recorded {
+        let current = p.current();
+        // FS-C54: the files that hold their text name their records even when the hashes are the same, so the sidecar
+        // is asked whether it holds them (one read under its lock); a record only the document holds is written there.
+        let touched = super::history::recorded_keys(&shas, &current);
+        self.also_json.extend(current);
+        let changed = shas != recorded;
+        if !changed && touched.is_empty() {
             return;
         }
         let Some(d) = self.sets_doc.as_mut() else {
             return;
         };
         let was_dirty = d.defer_record_save();
-        let side = P::record(d, &shas);
-        if self.note_side(side) {
-            return;
-        }
-        self.save_hash_record(was_dirty);
+        let side = d.record_table(P::TABLE, &shas, &touched);
+        self.after_record(side, changed, was_dirty);
     }
 }
 

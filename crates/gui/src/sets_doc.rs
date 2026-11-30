@@ -113,19 +113,21 @@ pub struct SideChanges {
 
 impl SideChanges {
     /// FS-C53: the changes one run made to the table `kind`, which held `now` and holds `new` after it: a path whose
-    /// hash is new, and a path `now` held that `new` lacks. A path the run left as it was is not named, so a stale
-    /// in-memory hash never restores an old record, or a path another instance removed. `new` is keyed as
-    /// `history::normalized_records` keys it: a legacy key whose re-keyed form keeps its hash is no change, and it goes
-    /// only when that form goes or is set.
+    /// hash is new, a path in `touched` (FS-C54: one the run wrote or adopted, named even when its hash is the same, so
+    /// the sidecar is asked whether it holds it), and a path `now` held that `new` lacks. A path the run left alone is
+    /// not named, so a stale in-memory hash never restores an old record, or a path another instance removed. `new` is
+    /// keyed as `history::normalized_records` keys it: a legacy key whose re-keyed form keeps its hash is no change, and
+    /// it goes only when that form goes or is set.
     fn of_table(
         kind: &str,
         now: &BTreeMap<String, String>,
         new: &BTreeMap<String, String>,
+        touched: &BTreeSet<String>,
     ) -> Self {
         let base = crate::model::history::normalized_records(now);
         let mut delta: BTreeMap<String, Option<String>> = new
             .iter()
-            .filter(|(p, sha)| base.get(*p) != Some(sha))
+            .filter(|(p, sha)| touched.contains(*p) || base.get(*p) != Some(sha))
             .map(|(p, sha)| (p.clone(), Some(sha.clone())))
             .collect();
         for p in now.keys().filter(|p| !new.contains_key(*p)) {
@@ -189,6 +191,31 @@ impl SideChanges {
                 side.remove(LAST_SHA);
             }
             None => {}
+        }
+    }
+}
+
+/// A table of hash records, as `SetsDoc::record_table` takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HashTable {
+    Pgp,
+    Copy,
+    CsPbr,
+    ComplexMaterial,
+    Xpmf,
+    CsSkin,
+}
+
+impl HashTable {
+    /// Its key in `sdc-project.toml`'s `[project]` and in the sidecar.
+    fn key(self) -> &'static str {
+        match self {
+            HashTable::Pgp => PGP_SHA,
+            HashTable::Copy => COPY_SHA,
+            HashTable::CsPbr => CS_SHA,
+            HashTable::ComplexMaterial => CM_SHA,
+            HashTable::Xpmf => XPMF_SHA,
+            HashTable::CsSkin => CS_SKIN_SHA,
         }
     }
 }
@@ -1122,13 +1149,15 @@ impl SetsDoc {
         })
     }
 
-    /// The PGPatcher JSON's per-name records and the legacy scalar, merged in one write.
+    /// The PGPatcher JSON's per-name records and the legacy scalar, merged in one write. `touched`: as in
+    /// `record_table`.
     pub fn record_pgp_json(
         &mut self,
         shas: &BTreeMap<String, String>,
+        touched: &BTreeSet<String>,
         last_sha: &str,
     ) -> std::io::Result<SideWrite> {
-        let mut changes = SideChanges::of_table(PGP_SHA, &self.shas(PGP_SHA), shas);
+        let mut changes = SideChanges::of_table(PGP_SHA, &self.shas(PGP_SHA), shas, touched);
         changes.last_json_sha256 = Some(Some(last_sha.to_string()));
         self.record_changes(&changes)
     }
@@ -1162,15 +1191,27 @@ impl SetsDoc {
         self.set_project(key, shas_value(shas));
     }
 
-    /// A hash table made now, recorded as the paths it changes (FS-C53) in the document's copy (if writable) and in the
-    /// sidecar (Note FC11). Err: the sidecar was not written (Note FC14).
+    /// A hash table made now, recorded as the paths it changes (FS-C53) and the paths in `touched` (FS-C54: the files
+    /// the run wrote or adopted, so a record only the document holds reaches the sidecar), in the document's copy (if
+    /// writable) and in the sidecar (Note FC11). Err: the sidecar was not written (Note FC14).
+    pub fn record_table(
+        &mut self,
+        table: HashTable,
+        shas: &BTreeMap<String, String>,
+        touched: &BTreeSet<String>,
+    ) -> std::io::Result<SideWrite> {
+        let key = table.key();
+        let changes = SideChanges::of_table(key, &self.shas(key), shas, touched);
+        self.record_changes(&changes)
+    }
+
+    /// `record_table` for a run that wrote nothing.
     fn record_shas(
         &mut self,
-        key: &str,
+        table: HashTable,
         shas: &BTreeMap<String, String>,
     ) -> std::io::Result<SideWrite> {
-        let changes = SideChanges::of_table(key, &self.shas(key), shas);
-        self.record_changes(&changes)
+        self.record_table(table, shas, &BTreeSet::new())
     }
 
     fn record_project_hash(&mut self, key: &str, value: Option<Value>) {
@@ -1208,7 +1249,7 @@ impl SetsDoc {
         &mut self,
         shas: &BTreeMap<String, String>,
     ) -> std::io::Result<SideWrite> {
-        self.record_shas(CS_SHA, shas)
+        self.record_shas(HashTable::CsPbr, shas)
     }
 
     pub fn pgp_json_shas(&self) -> BTreeMap<String, String> {
@@ -1219,7 +1260,7 @@ impl SetsDoc {
         &mut self,
         shas: &BTreeMap<String, String>,
     ) -> std::io::Result<SideWrite> {
-        self.record_shas(PGP_SHA, shas)
+        self.record_shas(HashTable::Pgp, shas)
     }
 
     pub fn cm_json_shas(&self) -> BTreeMap<String, String> {
@@ -1230,7 +1271,7 @@ impl SetsDoc {
         &mut self,
         shas: &BTreeMap<String, String>,
     ) -> std::io::Result<SideWrite> {
-        self.record_shas(CM_SHA, shas)
+        self.record_shas(HashTable::ComplexMaterial, shas)
     }
 
     pub fn xpmf_shas(&self) -> BTreeMap<String, String> {
@@ -1238,7 +1279,7 @@ impl SetsDoc {
     }
 
     pub fn set_xpmf_shas(&mut self, shas: &BTreeMap<String, String>) -> std::io::Result<SideWrite> {
-        self.record_shas(XPMF_SHA, shas)
+        self.record_shas(HashTable::Xpmf, shas)
     }
 
     pub fn cs_skin_shas(&self) -> BTreeMap<String, String> {
@@ -1249,15 +1290,11 @@ impl SetsDoc {
         &mut self,
         shas: &BTreeMap<String, String>,
     ) -> std::io::Result<SideWrite> {
-        self.record_shas(CS_SKIN_SHA, shas)
+        self.record_shas(HashTable::CsSkin, shas)
     }
 
     pub fn copy_shas(&self) -> BTreeMap<String, String> {
         self.shas(COPY_SHA)
-    }
-
-    pub fn set_copy_shas(&mut self, shas: &BTreeMap<String, String>) -> std::io::Result<SideWrite> {
-        self.record_shas(COPY_SHA, shas)
     }
 
     pub fn order(&self) -> Vec<String> {
@@ -3001,13 +3038,24 @@ mod tests {
         };
         let slash = legacy.replace('\\', "/");
         let now = shas(&[(legacy, "H1")]);
-        assert!(SideChanges::of_table(CS_SHA, &now, &shas(&[(&slash, "H1")])).is_empty());
-        let ch = SideChanges::of_table(CS_SHA, &now, &shas(&[(&slash, "H2")]));
+        let none = BTreeSet::new();
+        assert!(SideChanges::of_table(CS_SHA, &now, &shas(&[(&slash, "H1")]), &none).is_empty());
+        let ch = SideChanges::of_table(CS_SHA, &now, &shas(&[(&slash, "H2")]), &none);
         assert_eq!(
             ch.tables[CS_SHA],
             BTreeMap::from([
                 (legacy.to_string(), None),
                 (slash.clone(), Some("H2".to_string()))
+            ])
+        );
+        // FS-C54: a path the run wrote is named with its hash unchanged, and its legacy key goes with it.
+        let wrote = BTreeSet::from([slash.clone()]);
+        let ch = SideChanges::of_table(CS_SHA, &now, &shas(&[(&slash, "H1")]), &wrote);
+        assert_eq!(
+            ch.tables[CS_SHA],
+            BTreeMap::from([
+                (legacy.to_string(), None),
+                (slash.clone(), Some("H1".to_string()))
             ])
         );
     }
@@ -3219,15 +3267,17 @@ mod tests {
     fn a_failed_write_can_be_retried() {
         let d = tempfile::tempdir().unwrap();
         let mut s = SetsDoc::open(d.path());
-        let lock = s.sidecar_path().with_file_name("generated.lock");
-        // A folder where the lock file goes: the lock cannot be opened, so the write fails.
-        std::fs::create_dir_all(&lock).unwrap();
+        // A file where the `_sdc` folder goes: the lock (Windows) or the sidecar (elsewhere, where `FileLock` takes
+        // nothing) cannot be reached, so the first write fails on every host.
+        let folder = s.sidecar_path().parent().unwrap().to_path_buf();
+        std::fs::write(&folder, b"not a folder").unwrap();
         let ch = record(CS_SHA, "a.json", "1");
+        let first = s.record_changes(&ch);
         assert!(
-            s.record_changes(&ch).is_err(),
-            "guard: the first write fails"
+            !matches!(first, Ok(SideWrite::Written | SideWrite::Unchanged)),
+            "guard: the first write fails: {first:?}"
         );
-        std::fs::remove_dir(&lock).unwrap();
+        std::fs::remove_file(&folder).unwrap();
         assert_eq!(s.record_changes(&ch).unwrap(), SideWrite::Written);
         assert_eq!(side_file(&s), json!({"cs_pbr_sha256": {"a.json": "1"}}));
         assert_eq!(

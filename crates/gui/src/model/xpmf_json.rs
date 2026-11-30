@@ -761,12 +761,7 @@ impl super::json_finish::Guarded for PendingXpmf {
             .flat_map(|f| super::also::current_files(&f.root, &f.files))
             .collect()
     }
-    fn record(
-        d: &mut crate::sets_doc::SetsDoc,
-        shas: &BTreeMap<String, String>,
-    ) -> std::io::Result<crate::sets_doc::SideWrite> {
-        d.set_xpmf_shas(shas)
-    }
+    const TABLE: crate::sets_doc::HashTable = crate::sets_doc::HashTable::Xpmf;
     fn planned(&self, written: &dyn Fn(&Path) -> bool) -> Vec<super::json_finish::PlannedFolder> {
         self.folders()
             .map(|f| {

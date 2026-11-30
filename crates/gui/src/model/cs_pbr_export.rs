@@ -270,12 +270,7 @@ impl super::json_finish::Guarded for PendingCs {
     fn current(&self) -> Vec<PathBuf> {
         super::also::current_files(&self.root, &self.files)
     }
-    fn record(
-        d: &mut crate::sets_doc::SetsDoc,
-        shas: &BTreeMap<String, String>,
-    ) -> std::io::Result<crate::sets_doc::SideWrite> {
-        d.set_cs_pbr_shas(shas)
-    }
+    const TABLE: crate::sets_doc::HashTable = crate::sets_doc::HashTable::CsPbr;
     fn planned(
         &self,
         _: &dyn Fn(&std::path::Path) -> bool,

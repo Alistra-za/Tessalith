@@ -3931,7 +3931,7 @@ impl AppModel {
         };
         let old = d.copy_shas();
         let mut shas = old.clone();
-        pbr_export::copy_files(
+        let done = pbr_export::copy_files(
             p,
             &self.export.rows,
             &mut shas,
@@ -3939,14 +3939,35 @@ impl AppModel {
             &mut self.export.notes,
             &mut self.export.pending_rows,
         );
-        if shas == old {
+        // FS-C54: as `finish_guarded`, the copies written or adopted are asked of the sidecar.
+        let touched = history::recorded_keys(&shas, &done);
+        let changed = shas != old;
+        if !changed && touched.is_empty() {
             return;
         }
         let Some(d) = self.sets_doc.as_mut() else {
             return;
         };
         let was_dirty = d.defer_record_save();
-        let side = d.set_copy_shas(&shas);
+        let side = d.record_table(crate::sets_doc::HashTable::Copy, &shas, &touched);
+        self.after_record(side, changed, was_dirty);
+    }
+
+    /// After a hash record: its note, then the save of `sdc-project.toml` (`save_hash_record`). FS-C54: a run that
+    /// changed no record (`changed` false) only asked the sidecar for the ones it wrote or adopted; the document is not
+    /// saved then, and a sidecar that already held them adds no note.
+    fn after_record(
+        &mut self,
+        side: std::io::Result<crate::sets_doc::SideWrite>,
+        changed: bool,
+        was_dirty: bool,
+    ) {
+        if !changed {
+            if !matches!(side, Ok(crate::sets_doc::SideWrite::Unchanged)) {
+                self.note_side(side);
+            }
+            return;
+        }
         if self.note_side(side) {
             return;
         }
@@ -4037,7 +4058,9 @@ impl AppModel {
         // the exact path written.
         let mut shas = history::normalized_records(&d.pgp_json_shas());
         history::put_record(&mut shas, path, sha.to_string());
-        let side = d.record_pgp_json(&shas, sha);
+        // FS-C54: the file written (or adopted) names its record even when the hash is the same.
+        let touched = history::recorded_keys(&shas, [path]);
+        let side = d.record_pgp_json(&shas, &touched, sha);
         // Note FC11 (supersedes P21's next-export ask): a read-only document still gets the sidecar's record.
         if self.note_side(side) {
             return;

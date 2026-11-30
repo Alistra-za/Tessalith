@@ -251,6 +251,18 @@ pub fn put_record(
     shas.insert(exact, sha);
 }
 
+/// FS-C54: the keys `put_record` gives `files` (the files a run wrote or adopted) that `shas` holds.
+pub fn recorded_keys<P: AsRef<std::path::Path>>(
+    shas: &std::collections::BTreeMap<String, String>,
+    files: impl IntoIterator<Item = P>,
+) -> std::collections::BTreeSet<String> {
+    files
+        .into_iter()
+        .filter_map(|p| exact_key(p.as_ref()))
+        .filter(|k| shas.contains_key(k))
+        .collect()
+}
+
 /// Audit 08c-1: a hash record map with every absolute key `/`-separated. FS-C38: a key from before (a path relative
 /// to the export folder, written before 1.0) names no export folder, and the project keeps only the current one, so
 /// the folder it was written for cannot be known. It is kept as it is, which no lookup (`record_for`) matches, so its

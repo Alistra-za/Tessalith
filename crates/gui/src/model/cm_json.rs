@@ -475,12 +475,7 @@ impl super::json_finish::Guarded for PendingCm {
     fn current(&self) -> Vec<PathBuf> {
         super::also::current_files(&self.root, &self.files)
     }
-    fn record(
-        d: &mut crate::sets_doc::SetsDoc,
-        shas: &BTreeMap<String, String>,
-    ) -> std::io::Result<crate::sets_doc::SideWrite> {
-        d.set_cm_json_shas(shas)
-    }
+    const TABLE: crate::sets_doc::HashTable = crate::sets_doc::HashTable::ComplexMaterial;
     fn planned(&self, written: &dyn Fn(&Path) -> bool) -> Vec<super::json_finish::PlannedFolder> {
         // `finish` writes a file whose `_m` is on disk after the run (and its phase): decided by the run when this run
         // may write the `_m`, even when it is there now (ruling 3c-56); else decided now by its presence.

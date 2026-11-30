@@ -1032,7 +1032,8 @@ pub(super) fn copy_may_write(
 /// After a successful export, the vanilla borrowed-slot copies (P4, P22). A copy replaces only a file it wrote
 /// before (its hash is in `shas`, found by `history::record_for`, FS-C31), one the export's `approvals` name by hash, or
 /// one with the same bytes. Any other file is kept, with a note and a `Copy` row in `refused` (Note LY); a destination
-/// that appears late is kept the same way. `shas` gets the hash of each copy written.
+/// that appears late is kept the same way. `shas` gets the hash of each copy written; returns the copies written or
+/// adopted.
 pub fn copy_files(
     p: &PendingJson,
     rows: &[Row],
@@ -1040,9 +1041,10 @@ pub fn copy_files(
     approvals: &super::json_finish::Approvals,
     notes: &mut Vec<String>,
     refused: &mut Vec<super::export::NotWrittenRow>,
-) {
+) -> Vec<std::path::PathBuf> {
     use super::export::{NotWrittenRow, RowKind};
     use engine::publish::{publish, NotWrittenReason, Outcome};
+    let mut done = vec![];
     for (src, dst, owner_key) in &p.copies {
         if !owner_key.is_empty() {
             if let Err(why) = dep_ok(p, rows, owner_key, src, None) {
@@ -1076,6 +1078,7 @@ pub fn copy_files(
             Ok(Outcome::Done { sha256, .. }) => {
                 super::history::put_record(shas, dst, sha256);
                 notes.push(format!("copied {} → {}", src.display(), dst.display()));
+                done.push(dst.clone());
             }
             Ok(Outcome::NotWritten(entry)) => {
                 notes.push(match &entry.reason {
@@ -1097,6 +1100,7 @@ pub fn copy_files(
             )),
         }
     }
+    done
 }
 
 /// The PGPatcher JSON text `finish` writes after a run with these `rows`, and its entry count; `None` (with its note)

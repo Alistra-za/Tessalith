@@ -491,12 +491,7 @@ impl super::json_finish::Guarded for PendingCsSkin {
             .collect();
         super::also::current_files(&self.root, &files)
     }
-    fn record(
-        d: &mut crate::sets_doc::SetsDoc,
-        shas: &BTreeMap<String, String>,
-    ) -> std::io::Result<crate::sets_doc::SideWrite> {
-        d.set_cs_skin_shas(shas)
-    }
+    const TABLE: crate::sets_doc::HashTable = crate::sets_doc::HashTable::CsSkin;
     fn planned(&self, written: &dyn Fn(&Path) -> bool) -> Vec<super::json_finish::PlannedFolder> {
         let files = self
             .files
