@@ -605,6 +605,35 @@ fn a_dropped_second_review_press_cancels_the_queued_one() {
     assert!(read(&a) == FOREIGN, "the file is kept");
 }
 
+/// FS-C33 (T11 r1 review, controller answer): a Review press also drops the approval a queued plain export carries.
+/// Overwrite queues an approved export behind a scan-finished read; a Review press that a dialog drops still takes
+/// that approval, so once the dialog is dismissed and the read lands, the queued export runs without it and the
+/// foreign file is kept and listed. Catches a press that clears only the continuation and leaves `queued_intent`.
+#[test]
+fn a_dropped_review_press_drops_a_queued_plain_export_approval() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = changed_after_export(d.path(), &["a"], &["a"]);
+    let a = output(&m, "a");
+    let dbdir = tempfile::tempdir().unwrap();
+    let db = dbdir.path().join("scan.db");
+    drop(modscan::store::Store::open(&db).unwrap());
+    m.scan_db = Some(db);
+    m.refresh_mesh_votes(false);
+    assert!(m.votes_pending(), "guard: a scan-finished read is pending");
+    tick_all(&mut m);
+    m.overwrite_not_written().unwrap();
+    assert!(
+        m.export.running.is_none() && m.export_queued(),
+        "guard: the approved export waits for the read"
+    );
+    m.dialog = Some(Dialog::Error("a question".into()));
+    m.export_from_review();
+    m.dialog = None;
+    idle(&mut m);
+    assert!(read(&a) == FOREIGN, "the queued export kept the approval");
+    assert_eq!(listed(&m), [(a, NotWrittenReason::Changed)]);
+}
+
 /// Review r1 (Task 10): an overwrite queued behind a plan is cancelled by a newer Export set click, so it never runs
 /// under the newer scope before the user confirms that click's Review.
 #[test]
