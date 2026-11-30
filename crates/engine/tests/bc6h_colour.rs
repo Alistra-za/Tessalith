@@ -426,8 +426,8 @@ struct Converted {
     dds: DdsFile,
 }
 
-/// Converts everything under `dir/in` under cs, validating, at effort veryslow with the tent filter (Task 4 changes
-/// BC6H's default effort) unless `sets` says otherwise; every job must be Ready and one file is written, at `out`.
+/// Converts everything under `dir/in` under cs, validating, at effort veryslow with the tent filter unless `sets` says
+/// otherwise; every job must be Ready and one file is written, at `out`.
 fn convert_to(dir: &Path, sets: &[&str], out: &str) -> Converted {
     let all: Vec<&str> = ["encoder.effort=veryslow", "mips.filter=tent"]
         .into_iter()
@@ -619,6 +619,39 @@ fn a_float_glow_above_one_keeps_its_highlight() {
         (peak / 1.824_796_3 - 1.0).abs() <= 0.02,
         "decoded peak {peak}"
     );
+}
+
+/// NC4 (P3): a float glow at Slowest whose base holds one texel at 32 (stored about 4.42) over a dark ground keeps its
+/// highlight: the decoded peak is at least 0.8 of the source's (hand value). A pin of the outcome, not of the level:
+/// on this fixture plain Veryslow (0.986) and the value level keep the peak too, as encoded storage narrows the range.
+#[test]
+fn an_isolated_bright_texel_keeps_its_peak_at_slowest() {
+    let d = tempfile::tempdir().unwrap();
+    let glow = DynamicImage::ImageRgb32F(ImageBuffer::from_fn(16, 16, |x, y| {
+        if (x, y) == (6, 9) {
+            Rgb([32.0; 3])
+        } else {
+            let v = 0.001 + 0.002 * (x + y) as f32 / 30.0;
+            Rgb([v, v * 0.8, v * 0.6])
+        }
+    }));
+    put(d.path(), "textures/a/lamp.tif", &glow);
+    let sets = [
+        "subtype=glow",
+        "format=bc6h_uf16",
+        "color.tag=n/a",
+        "encoder.effort=slowest",
+    ];
+    let o = convert_to(d.path(), &sets, "textures/a/lamp.dds");
+    let ratio = o
+        .events
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::FileDone { validation, .. } => validation.bc6h_peak_ratio,
+            _ => None,
+        })
+        .expect("a BC6H output reports its peak ratio");
+    assert!(ratio >= 0.8, "ratio {ratio}");
 }
 
 /// NC3: the BC6H peak check compares stored values with stored values: a mid-tone diffuse keeps its peak, a ratio

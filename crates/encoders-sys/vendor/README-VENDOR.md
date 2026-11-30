@@ -3,10 +3,10 @@
 | Path | Upstream | Commit | Licence |
 |---|---|---|---|
 | bc7enc_rdo/ (rgbcx.* with the rgbcx BC4 round-to-nearest, BC4 search, BC1 dual, BC4 guard cut, BC1 alpha and BC1 perceptual patches, bc7e.ispc pristine) | https://github.com/richgel999/bc7enc_rdo | b9438627eef73a1157e84201b6fa6eb2ffd6d9f0 | rgbcx: MIT or Unlicense; bc7e.ispc: Apache-2.0 |
-| ispctc/ (kernel.ispc with patches/0001-bc6h-peak-mode.patch, patches/0003-bc6h-only.patch, patches/0004-bc6h-kernel-fixes.patch, patches/0006-bc6h-speed.patch and patches/0007-bc6h-quality.patch; ispc_texcomp.cpp with patch 0003) | https://github.com/GameTechDev/ISPCTextureCompressor | 79ddbc9 + patches 0001, 0003, 0004, 0006, 0007 | MIT (kernel.ispc and ispc_texcomp.cpp modified; change notices at the top) |
+| ispctc/ (kernel.ispc with patches/0001-bc6h-peak-mode.patch, patches/0003-bc6h-only.patch, patches/0004-bc6h-kernel-fixes.patch, patches/0006-bc6h-speed.patch, patches/0007-bc6h-quality.patch and patches/0008-bc6h-value-metric.patch; ispc_texcomp.cpp with patch 0003) | https://github.com/GameTechDev/ISPCTextureCompressor | 79ddbc9 + patches 0001, 0003, 0004, 0006, 0007, 0008 | MIT (kernel.ispc and ispc_texcomp.cpp modified; change notices at the top) |
 | bc7e/ (bc7e.ispc, patches/0001-exact-opaque-alpha.patch, patches/0002-sdc-max-level.patch, patches/0005-bc7e-fixes.patch) | bc7enc_rdo/bc7e.ispc + sdc patches 0001, 0002 and 0005 | b9438627eef73a1157e84201b6fa6eb2ffd6d9f0 + patches 0001, 0002, 0005 | Apache-2.0 (modified; change notices at the top of the file) |
 | ispc-objs/bc7e/ | built from bc7e/bc7e.ispc (pristine + patches 0001, 0002 and 0005, rebuilt on Windows 2026-10-18, fifth target added 2026-11-13, SSE4 and AVX dropped 2026-11-14, rebuilt 2026-11-23 to 2026-11-25 with patch 0005, rebuilt 2026-11-26 with ISPC 1.32.0): `-O2 --target=sse2,avx2,avx512skx-x16 --opt=fast-math --opt=disable-assertions`; every file ISPC 1.32.0 | — | Apache-2.0 |
-| ispc-objs/ispctc/ | built from ispctc/kernel.ispc (with patches 0001 and 0003, rebuilt on Windows 2026-10-31, fifth target added 2026-11-13, SSE4 and AVX dropped 2026-11-14, trimmed to BC6H 2026-11-14 (patch 0003), rebuilt 2026-11-22 with patch 0004, rebuilt 2026-11-24 with patch 0006, rebuilt 2026-11-25 with patch 0007, rebuilt 2026-11-26 with ISPC 1.32.0): `-O2 --target=sse2,avx2,avx512skx-x16 --opt=fast-math -DSDC_BC6H_ONLY`; every file ISPC 1.32.0 | — | MIT |
+| ispc-objs/ispctc/ | built from ispctc/kernel.ispc (with patches 0001 and 0003, rebuilt on Windows 2026-10-31, fifth target added 2026-11-13, SSE4 and AVX dropped 2026-11-14, trimmed to BC6H 2026-11-14 (patch 0003), rebuilt 2026-11-22 with patch 0004, rebuilt 2026-11-24 with patch 0006, rebuilt 2026-11-25 with patch 0007, rebuilt 2026-11-26 with ISPC 1.32.0, rebuilt 2026-11-30 with patch 0008): `-O2 --target=sse2,avx2,avx512skx-x16 --opt=fast-math -DSDC_BC6H_ONLY`; every file ISPC 1.32.0 | — | MIT |
 
 All objects are produced by `tools/regen-ispc.ps1` for the three ISPC targets, with one compiler: ISPC 1.32.0
 (`-Ispc`) builds every file (Note LU3); it also fixes an AVX-512 miscompile of 1.31.0 (ISPC issue 3891). The script
@@ -405,6 +405,30 @@ its witness search stay in the reverted commit 8fca6e78 only.
 astra #2 (skipped by the owner): giving a guarded block's peak texel a palette entry that decodes at 0.9 of its source
 luminance or more was not built; the bench holds 2 blocks whose peak texel decodes below that (both in satara_night),
 and no other index reaches 0.9 for either, so no byte and no test come from it.
+
+ISPC TC patch 0008 "BC6H value metric" (`ispctc/patches/0008-bc6h-value-metric.patch`, 2026-11-30) applies on top of
+patches 0001, 0003, 0004, 0006 and 0007. It is produced with
+`git diff --output=<patch> 8b9c4974 -- crates/encoders-sys/vendor/ispctc/kernel.ispc` (8b9c4974 is the commit before
+the kernel edit; the patch file is always regenerated whole, never edited by hand), and it is built with ISPC 1.32.0
+like every object. It ports the BC6H value-domain metric of the spike branch `spike/bc6h-metric` (commit 7ffe4d91;
+not 75952853, whose luma weights were rejected) for colour stored sRGB-encoded in BC6H (Note NC3), and is marked
+"sdc patch 0008". Two flag bits in `bc6h_enc_settings.fastSkipTreshold`, which no upstream profile sets and
+`bc6h_enc_copy_settings` masks off before the threshold is read, so `kernel_ispc.h` and every header keep their bytes:
+bit 16 (v1) ranks candidates by squared error in the stored half value (per texel channel weight
+`2^(2(e - emax))` from the source half's exponent, normalised to the block's largest) at every candidate-scoring site
+and in the S4 prune bound; bit 17 (v2) adds a weighted projection seed and a per-channel weighted least-squares refit.
+The shim's level 6 (`Bc6hLevel::VeryslowValue`) is the veryslow profile with bit 17; peak mode stays off there. No
+shim level sets bit 16 alone.
+BC6H bytes of every existing level do not change: the pins of `tests/bc6h.rs` (the five shipped levels and
+VeryslowPeak, on SSE2, AVX2 and AVX-512) and `identity.json` pass unchanged.
+Witness that the port is the spike's v2 kernel: with the spike's kernel diff applied verbatim, regen-ispc wrote the
+three `kernel_*.obj` byte-identical to the spike's at 7ffe4d91. The comment edits that followed (the "spike" comments
+renamed to "sdc patch 0008" and this patch's paragraph in the header, which shifts every later line by 10; the kernel is
+built with its asserts on) changed those objects but not their sizes, and not the encoded bytes: the spike, built on its
+own, encoded `tests/bc6h.rs`'s `srgb_image()` on AVX2 to `d3991427…` at its level 7 (bit 17) and `54d66971…` at its
+level 6 (bit 16), and the product's AVX2 VeryslowValue pin is `d3991427…`
+(`the_value_level_is_byte_identical_to_the_recorded_objects`). Measurements and the engine's use: `.claude/DECISIONS.md`
+Note NC (NC4).
 
 Patch "rgbcx BC4 round-to-nearest" (M6 Track D, 2026-10-12) edits `bc7enc_rdo/rgbcx.h` in place, marked
 `sdc patch (M6 Track D): round to nearest to match hardware/bcdec`. `bc4_block::get_block_values6/8`, the BC4 palette

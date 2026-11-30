@@ -673,6 +673,118 @@ fn effort_and_radius_mappings() {
     assert_eq!(radius(SearchRadius::Fast), 4);
 }
 
+/// `cs-quality`'s `st` profile in BC6H at effort `e`.
+fn bc6h_profile(st: Subtype, e: Effort) -> Profile {
+    let mut p = profile(st);
+    p.format = Format::Bc6hUf16;
+    p.encoder.effort = e;
+    p
+}
+
+const EFFORTS: [Effort; 7] = [
+    Effort::Ultrafast,
+    Effort::Veryfast,
+    Effort::Fast,
+    Effort::Basic,
+    Effort::Veryslow,
+    Effort::Slowest,
+    Effort::Max,
+];
+
+/// Note NC4 (P3): sRGB-encoded colour (`Domain::HdrSrgb`) at Veryslow, Slowest and Max takes the value level for a mip
+/// whose RGB halves are all at or below 1.0 (`0x3C00`); a half above it, a lower effort or a linear storage keeps
+/// `bc6h_level`. Alpha is not read.
+#[test]
+fn bc6h_level_for_picks_the_value_level_for_in_range_encoded_colour() {
+    use encoders_sys::Bc6hLevel as L;
+    use engine::ops::{domain_for, Domain};
+    // 0.25 to 0.48 in R, 0.5 to 0.73 in G, 0.31 in B, alpha 1.
+    let in_range: Vec<[u16; 4]> = (0..16u16)
+        .map(|i| [0x3400 + i * 0x40, 0x3800 + i * 0x20, 0x3500, 0x3C00])
+        .collect();
+    let mut at_one = in_range.clone();
+    at_one[5][1] = 0x3C00;
+    let mut above = in_range.clone();
+    above[9][2] = 0x3C01;
+    let mut alpha_high = in_range.clone();
+    alpha_high[3][3] = 0x4400;
+    for e in EFFORTS {
+        let want = if matches!(e, Effort::Veryslow | Effort::Slowest | Effort::Max) {
+            L::VeryslowValue
+        } else {
+            bc6h_level(e)
+        };
+        let p = bc6h_profile(Subtype::Diffuse, e);
+        assert_eq!(domain_for(&p), Domain::HdrSrgb);
+        assert_eq!(bc6h_level_for(&p, &in_range), want, "{e:?}: in range");
+        assert_eq!(bc6h_level_for(&p, &at_one), want, "{e:?}: a half at 1.0");
+        assert_eq!(bc6h_level_for(&p, &alpha_high), want, "{e:?}: alpha 4.0");
+        assert_eq!(
+            bc6h_level_for(&p, &above),
+            bc6h_level(e),
+            "{e:?}: a half above 1.0"
+        );
+        for st in [Subtype::PbrAlbedo, Subtype::HdrSky] {
+            let p = bc6h_profile(st, e);
+            assert_eq!(domain_for(&p), Domain::Hdr, "{st:?}");
+            assert_eq!(bc6h_level_for(&p, &in_range), bc6h_level(e), "{st:?} {e:?}");
+        }
+    }
+}
+
+/// Note NC4: the level is chosen per mip in `encode_level`. A 32 x 32 float glow at Slowest (tent, three levels) has
+/// one texel at linear 1.5 (stored about 1.19) over mid-tones, so its base holds a half above 1.0 and its two lower
+/// mips do not. Each level's payload equals an encode of that level's halves at the level it needs: `VeryslowPeak` for
+/// the base, `VeryslowValue` below. On every level the two give different bytes, so a whole-file choice either way
+/// fails.
+#[test]
+fn a_mixed_range_chain_uses_the_level_each_mip_needs() {
+    use encoders_sys::Bc6hLevel as L;
+    use engine::ops::{domain_for, preprocess_with, Domain, SourceTransfer};
+    let mut p = bc6h_profile(Subtype::Glow, Effort::Slowest);
+    p.alpha.policy = AlphaPolicy::Remove;
+    p.mips.filter = MipFilter::Tent;
+    p.mips.levels = MipLevels::Count(3);
+    assert_eq!(domain_for(&p), Domain::HdrSrgb);
+    let mut rng = gen::Rng(0x0BC6_4000_0000_0001);
+    let n = |r: &mut gen::Rng| (r.next() % 64) as f32 / 64.0 * 0.04;
+    let mut src = Rgba32F::new(32, 32, [0.0, 0.0, 0.0, 1.0]);
+    for y in 0..32 {
+        for x in 0..32 {
+            let t = (x + y) as f32 / 62.0;
+            let q = src.at_mut(x, y);
+            q[0] = 0.08 + 0.5 * t + n(&mut rng);
+            q[1] = 0.3 - 0.2 * t + n(&mut rng);
+            q[2] = 0.05 + 0.25 * (x as f32 / 31.0) + n(&mut rng);
+        }
+    }
+    src.at_mut(13, 7)[..3].copy_from_slice(&[1.5, 1.2, 0.9]);
+    let work = preprocess_with(src, &p, SourceTransfer::Linear);
+    let chain = build_chain(&work, &p);
+    assert_eq!(chain.len(), 3);
+    for (i, level) in chain.iter().enumerate() {
+        let (w, h) = (level.width, level.height);
+        let input = to_encoder_input(level, &work, &p);
+        let EncoderInput::Hdr(px) = &input else {
+            panic!("level {i}: not half-float input")
+        };
+        let above = px.iter().any(|q| q[..3].iter().any(|&c| c > 0x3C00));
+        assert_eq!(above, i == 0, "level {i}: a half above 1.0");
+        let at = |l: L| {
+            let mut out = vec![0u8; (w / 4 * (h / 4) * 16) as usize];
+            encoders_sys::bc6h_compress_rows(px, w, h, &mut out, l);
+            out
+        };
+        let (peak, value) = (at(L::VeryslowPeak), at(L::VeryslowValue));
+        assert_ne!(
+            peak, value,
+            "level {i}: the fixture does not tell the levels apart"
+        );
+        let want = if i == 0 { peak } else { value };
+        assert!(encode(&input, w, h, &p) == want, "level {i}");
+    }
+}
+
 /// Note CP: random RGB over a smooth alpha ramp, the case alpha weighting is for.
 fn colour_smooth_alpha(w: u32, h: u32) -> Vec<[u8; 4]> {
     let mut s = 0x2545_f491_u32;

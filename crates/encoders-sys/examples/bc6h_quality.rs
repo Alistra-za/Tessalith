@@ -44,13 +44,14 @@ use std::time::Instant;
 
 type Res<T> = Result<T, Box<dyn Error>>;
 
-const LEVELS: [Bc6hLevel; 6] = [
+const LEVELS: [Bc6hLevel; 7] = [
     Bc6hLevel::Veryfast,
     Bc6hLevel::Fast,
     Bc6hLevel::Basic,
     Bc6hLevel::Slow,
     Bc6hLevel::Veryslow,
     Bc6hLevel::VeryslowPeak,
+    Bc6hLevel::VeryslowValue,
 ];
 
 const HALF_MAX: f32 = 65504.0;
@@ -63,6 +64,7 @@ fn level_name(l: Bc6hLevel) -> &'static str {
         Bc6hLevel::Slow => "slow",
         Bc6hLevel::Veryslow => "veryslow",
         Bc6hLevel::VeryslowPeak => "veryslow_peak",
+        Bc6hLevel::VeryslowValue => "veryslow_value",
     }
 }
 
@@ -982,10 +984,10 @@ fn diag_image(
                 row.a5 += u64::from(any);
                 row.a5_deep += u64::from(deep);
             }
-            let outs: [&[u8; 16]; 6] =
+            let outs: [&[u8; 16]; LEVELS.len()] =
                 std::array::from_fn(|li| encs[li][bi * 16..bi * 16 + 16].try_into().unwrap());
-            let modes: [Option<usize>; 6] = outs.map(kernel_mode);
-            let decs: [[[u16; 3]; 16]; 6] = outs.map(decode_block);
+            let modes: [Option<usize>; LEVELS.len()] = outs.map(kernel_mode);
+            let decs: [[[u16; 3]; 16]; LEVELS.len()] = outs.map(decode_block);
             for (li, acc) in accs.iter_mut().enumerate() {
                 let dec = &decs[li];
                 // Q5 and the level's squared error.
@@ -1227,7 +1229,7 @@ fn diag_report(set: &str, accs: &[LevelAcc], rows: &[ImgRow], opts: DiagOpts) ->
         "level          family  fits_doubled_window_second_exceeds_single  within_10pct  written_by_the_level"
     )
     .unwrap();
-    for li in 3..6 {
+    for li in 3..LEVELS.len() {
         for (f, name) in ["2 (modes 2-4)", "6 (modes 6-8)"].into_iter().enumerate() {
             let fa = accs[li].fam[f];
             writeln!(

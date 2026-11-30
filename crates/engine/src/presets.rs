@@ -1048,7 +1048,8 @@ impl PresetRegistry {
 /// Note FM43: BC6H encodes in the peak-preserving mode (`slowest`, FF1) unless a layer above the hidden base chose the
 /// effort (`effort_from` is that layer, `None` or the base when none did). Returns whether the rule applies, even when
 /// the effort already reads `slowest`. The one place the rule lives: `layered_profile_with` and the preset surfaces
-/// call it.
+/// call it. The effort is still raised for sRGB-encoded colour, whose in-range mips then take the value level as at
+/// `veryslow` (`encode::bc6h_level_for`, Note NC4).
 pub fn bc6h_peak_default(p: &mut Profile, effort_from: Option<&Provenance>) -> bool {
     let applies =
         p.format == Format::Bc6hUf16 && matches!(effort_from, None | Some(Provenance::Builtin));

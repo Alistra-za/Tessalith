@@ -164,14 +164,19 @@ fn recorded(target: IspcTarget) -> [(Bc6hLevel, &'static str); 5] {
     }
 }
 
-/// Encodes `hdr_image()` on every target this CPU supports, up to `ispc_target()` (AVX2 in a test build unless
+/// [`check_pins_on`] over `hdr_image()`.
+fn check_pins(pins: impl Fn(IspcTarget) -> Vec<(Bc6hLevel, &'static str)>) {
+    check_pins_on(&hdr_image(), pins);
+}
+
+/// Encodes `px` (64 x 64) on every target this CPU supports, up to `ispc_target()` (AVX2 in a test build unless
 /// `SDC_TEST_AVX512=1`), at each level `pins` names for the target, and checks the SHA-256 against the pin.
 /// `SDC_RECORD_LEVEL_HASHES=1` prints the hashes instead.
-fn check_pins(pins: impl Fn(IspcTarget) -> Vec<(Bc6hLevel, &'static str)>) {
+fn check_pins_on(px: &[[u16; 4]], pins: impl Fn(IspcTarget) -> Vec<(Bc6hLevel, &'static str)>) {
     if encoders_sys::skip_byte_pins() {
         return;
     }
-    let px = hdr_image();
+    assert_eq!(px.len(), 64 * 64);
     let record = std::env::var_os("SDC_RECORD_LEVEL_HASHES").is_some();
     for target in IspcTarget::ALL
         .into_iter()
@@ -179,7 +184,7 @@ fn check_pins(pins: impl Fn(IspcTarget) -> Vec<(Bc6hLevel, &'static str)>) {
     {
         for (level, want) in pins(target) {
             let mut out = vec![0u8; 16 * 16 * 16];
-            bc6h_compress_rows_on(&px, 64, 64, &mut out, level, target);
+            bc6h_compress_rows_on(px, 64, 64, &mut out, level, target);
             let got = hex::encode(Sha256::digest(&out));
             if record {
                 println!("{target:?} {level:?} {got}");
@@ -232,6 +237,124 @@ fn the_peak_pin_is_not_the_veryslow_pin() {
             .unwrap()
             .1;
         assert_ne!(recorded_peak(t), veryslow, "{t:?}");
+    }
+}
+
+/// A triangle wave in [0, 1] with period 1 (no transcendental function, so the fixture's halves do not
+/// depend on the platform's `sin`).
+fn tri(u: f32) -> f32 {
+    (u - u.floor() - 0.5).abs() * 2.0
+}
+
+/// A deterministic 64x64 image of sRGB-encoded colour as `Domain::HdrSrgb` stores it: halves in [0.25, 1), three
+/// different smooth gradients plus mild noise. R and G cross 0.5 many times, so blocks straddle two half octaves and
+/// the value metric's weights are not uniform; B ramps along the diagonal.
+fn srgb_image() -> Vec<[u16; 4]> {
+    let mut s = 0x9e37_79b9u32;
+    let mut px = Vec::with_capacity(64 * 64);
+    for y in 0..64u32 {
+        for x in 0..64u32 {
+            let (fx, fy) = (x as f32, y as f32);
+            let mut c = [
+                0.26 + 0.7 * tri((fx * 3.0 + fy) / 40.0),
+                0.27 + 0.6 * tri((fy * 2.0 - fx + 64.0) / 52.0),
+                0.3 + 0.4 * (fx + fy) / 126.0,
+            ];
+            for v in &mut c {
+                s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *v = (*v + ((s >> 8) & 0xff) as f32 / 255.0 * 0.02 - 0.01).clamp(0.25, 0.999);
+            }
+            px.push([
+                f16::from_f32(c[0]).to_bits(),
+                f16::from_f32(c[1]).to_bits(),
+                f16::from_f32(c[2]).to_bits(),
+                f16::ONE.to_bits(),
+            ]);
+        }
+    }
+    px
+}
+
+/// The value level (`VeryslowValue`, patch 0008) on `srgb_image()` per path: SSE2, AVX2, AVX-512 (AVX-512 read only
+/// with the cap lifted). Recorded on Windows on an AMD Ryzen 7 9800X3D, 2026-11-30, from the ISPC TC patch 0008
+/// objects (Note NC4). On this fixture the SSE2 and AVX-512 paths write the same bytes.
+///
+/// The shim gives the level flag bit 17 (v2). The objects also carry the spike's bit 16 (v1), so object equality alone
+/// does not show which one the shim picks. The spike (branch `spike/bc6h-metric`, commit 7ffe4d91), built on its own,
+/// encoded `srgb_image()` on AVX2 to:
+/// - level 7, `VeryslowValueRefit` (bit 17, v2): d3991427400a7340947929df9ce64d2def4231c080298814c67de13a224bf5a0
+/// - level 6, `VeryslowValue` (bit 16, v1): 54d66971e67a1e52b8ca9e408e773b0045e516bc91dbfe36a436553872f73cf2
+///
+/// The AVX2 pin below equals the level-7 hash.
+const RECORDED_VALUE: [&str; 3] = [
+    "67b95ebd2a97cbc98dc2744f465b1b52cf18762389f43260c2d1e9c18bc6bd83",
+    "d3991427400a7340947929df9ce64d2def4231c080298814c67de13a224bf5a0",
+    "67b95ebd2a97cbc98dc2744f465b1b52cf18762389f43260c2d1e9c18bc6bd83",
+];
+
+fn recorded_value(target: IspcTarget) -> &'static str {
+    match target {
+        IspcTarget::Sse2 => RECORDED_VALUE[0],
+        IspcTarget::Avx2 => RECORDED_VALUE[1],
+        IspcTarget::Avx512 => RECORDED_VALUE[2],
+    }
+}
+
+/// The value level encodes `srgb_image()` byte-identically to the recorded objects on every supported path.
+#[test]
+fn the_value_level_is_byte_identical_to_the_recorded_objects() {
+    check_pins_on(&srgb_image(), |t| {
+        vec![(Bc6hLevel::VeryslowValue, recorded_value(t))]
+    });
+}
+
+/// `srgb_image()` encoded at `level` on `target`, and the summed squared error of its decoded R, G and B against the
+/// source halves' values.
+fn stored_value_error(px: &[[u16; 4]], level: Bc6hLevel, target: IspcTarget) -> (Vec<u8>, f64) {
+    let mut out = vec![0u8; 16 * 16 * 16];
+    bc6h_compress_rows_on(px, 64, 64, &mut out, level, target);
+    let mut err = 0f64;
+    for (i, b) in out.chunks(16).enumerate() {
+        let mut d = [0f32; 48];
+        bcdec_rs::bc6h_float(b, &mut d, 12, false);
+        let (bx, by) = (i % 16, i / 16);
+        for t in 0..16 {
+            let src = px[(by * 4 + t / 4) * 64 + bx * 4 + t % 4];
+            for c in 0..3 {
+                let e = f64::from(d[t * 3 + c]) - f64::from(f16::from_bits(src[c]).to_f32());
+                err += e * e;
+            }
+        }
+    }
+    (out, err)
+}
+
+/// The value level is a different encoder from Veryslow on in-range colour: equal bytes would mean the flag never
+/// reached the kernel (the shim's profile is plain veryslow).
+#[test]
+fn the_value_level_is_not_the_veryslow_level() {
+    let px = srgb_image();
+    for t in paths() {
+        let (value, _) = stored_value_error(&px, Bc6hLevel::VeryslowValue, t);
+        let (veryslow, _) = stored_value_error(&px, Bc6hLevel::Veryslow, t);
+        assert_ne!(value, veryslow, "{t:?}");
+    }
+}
+
+/// What the value level is for: on in-range colour its decoded values are nearer the stored source than Veryslow's,
+/// by summed squared error in the value. The bit-pattern metric (Veryslow, or a shim that drops the flag) gives an
+/// equal or larger error.
+#[test]
+fn the_value_level_lowers_stored_value_error() {
+    let px = srgb_image();
+    for t in paths() {
+        let (_, value) = stored_value_error(&px, Bc6hLevel::VeryslowValue, t);
+        let (_, veryslow) = stored_value_error(&px, Bc6hLevel::Veryslow, t);
+        eprintln!("{t:?}: value {value:e}, veryslow {veryslow:e}");
+        assert!(
+            value < veryslow,
+            "{t:?}: value {value:e}, veryslow {veryslow:e}"
+        );
     }
 }
 
@@ -557,13 +680,14 @@ fn random_blocks_encode_at_every_level_on_every_path() {
 }
 
 /// The levels the random strips are encoded at, in the order `random_strip_hashes` prints them.
-const RANDOM_STRIP_LEVELS: [Bc6hLevel; 6] = [
+const RANDOM_STRIP_LEVELS: [Bc6hLevel; 7] = [
     Bc6hLevel::Veryfast,
     Bc6hLevel::Fast,
     Bc6hLevel::Basic,
     Bc6hLevel::Slow,
     Bc6hLevel::Veryslow,
     Bc6hLevel::VeryslowPeak,
+    Bc6hLevel::VeryslowValue,
 ];
 
 /// Prints `<path> <strip> <level> <sha256 hex of the encoded strip>` for the random strips, one line per path in
