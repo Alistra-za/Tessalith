@@ -231,6 +231,8 @@ pub enum SideWrite {
         reason: NotWrittenReason,
         observation: Observation,
         pending: SideChanges,
+        /// `NotWritten::staged_left` of a refused publish: Tessalith's own temporary file, left in place.
+        staged_left: Option<PathBuf>,
     },
     /// Another Tessalith held `_sdc/generated.lock` for the whole wait.
     Locked,
@@ -291,6 +293,20 @@ fn cannot_merge(seen: Seen, pending: &SideChanges) -> SideWrite {
         reason,
         observation,
         pending: pending.clone(),
+        staged_left: None,
+    }
+}
+
+/// The refusal for a publish that did not write the merged file.
+fn refused_by(nw: engine::publish::NotWritten, pending: &SideChanges) -> SideWrite {
+    SideWrite::Refused {
+        observation: match nw.disk_sha256 {
+            Some(sha256) => Observation::Present { sha256 },
+            None => Observation::Unreadable(nw.reason.to_string()),
+        },
+        reason: nw.reason,
+        pending: pending.clone(),
+        staged_left: nw.staged_left,
     }
 }
 
@@ -888,6 +904,7 @@ impl SetsDoc {
                     reason: NotWrittenReason::ChangedSinceApproved,
                     observation,
                     pending: pending.clone(),
+                    staged_left: None,
                 });
             }
         };
@@ -926,14 +943,7 @@ impl SetsDoc {
                 self.f.rev = next_rev();
                 Ok(SideWrite::Written)
             }
-            Outcome::NotWritten(nw) => Ok(SideWrite::Refused {
-                observation: match nw.disk_sha256 {
-                    Some(sha256) => Observation::Present { sha256 },
-                    None => Observation::Unreadable(nw.reason.to_string()),
-                },
-                reason: nw.reason,
-                pending: pending.clone(),
-            }),
+            Outcome::NotWritten(nw) => Ok(refused_by(nw, pending)),
         }
     }
 
@@ -2973,9 +2983,34 @@ mod tests {
                 reason,
                 observation,
                 pending,
+                ..
             } => (reason, observation, pending),
             other => panic!("expected a refusal, got {other:?}"),
         }
+    }
+
+    /// Fix round 1 minor: a refused publish that left its staged file says where (`NotWritten::staged_left`), so the
+    /// row can name it. Catches a refusal that drops the field.
+    #[test]
+    fn a_refused_publish_carries_its_staged_file() {
+        let left = PathBuf::from("_sdc/.sdc-staged.tmp");
+        let nw = engine::publish::NotWritten {
+            path: PathBuf::from("_sdc/generated.json"),
+            reason: NotWrittenReason::ChangedDuringExport,
+            disk_sha256: Some("h".into()),
+            staged_left: Some(left.clone()),
+        };
+        let ch = record(CS_SHA, "a.json", "1");
+        let SideWrite::Refused {
+            staged_left,
+            observation,
+            ..
+        } = refused_by(nw, &ch)
+        else {
+            panic!("a refusal");
+        };
+        assert_eq!(staged_left, Some(left));
+        assert_eq!(observation, Observation::Present { sha256: "h".into() });
     }
 
     /// Task 13 (review C3): two instances record different paths of one kind; the file holds both. Catches a write of

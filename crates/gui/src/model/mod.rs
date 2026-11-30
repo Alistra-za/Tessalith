@@ -2861,7 +2861,7 @@ impl AppModel {
         if self.not_written_stale() {
             return Err("The project changed since this export; export again to choose".into());
         }
-        let refused = self.overwrite_sidecar_rows();
+        self.overwrite_sidecar_rows();
         if approvals.is_empty() {
             return Ok(());
         }
@@ -2870,23 +2870,19 @@ impl AppModel {
             scope: self.export.scope.clone(),
             revision: self.project_revision(),
         };
+        // A `Sidecar` row still on the list reaches the export's new list when it starts (`start_export_pass_with`).
         self.export_go_with(Some(intent));
-        // The export starts a new list; a sidecar row that is still refused belongs on it.
-        if self.export.running.is_some() {
-            self.export.pending_rows.extend(refused);
-        }
         Ok(())
     }
 
     /// Task 13: Overwrite on the selected `Sidecar` rows, each straight from its row (no export carries it). A row that
-    /// is written leaves the list; one that is refused again keeps its place with the new reason and hash and is
-    /// returned. The project's own revision moves with the write, so the list's is brought along: nothing the user
-    /// edited changed.
-    fn overwrite_sidecar_rows(&mut self) -> Vec<export::NotWrittenRow> {
+    /// is written leaves the list; one that is refused again keeps its place with the new reason, hash and staged file;
+    /// one that met the lock or an error keeps its place as it was (FS-C57). The project's own revision moves with the
+    /// write, so the list's is brought along: nothing the user edited changed.
+    fn overwrite_sidecar_rows(&mut self) {
         use crate::sets_doc::SideWrite;
         let rows = std::mem::take(&mut self.export.not_written);
         let mut list = Vec::with_capacity(rows.len());
-        let mut refused = vec![];
         for mut row in rows {
             let (export::RowKind::Sidecar { pending }, true, Some(sha)) =
                 (&row.kind, row.selected, row.entry.disk_sha256.clone())
@@ -2905,15 +2901,16 @@ impl AppModel {
                     reason,
                     observation,
                     pending,
+                    staged_left,
                 }) => {
                     row.entry.reason = reason;
                     row.entry.disk_sha256 = match observation {
                         engine::publish::Observation::Present { sha256 } => Some(sha256),
                         _ => None,
                     };
+                    row.entry.staged_left = staged_left;
                     row.kind = export::RowKind::Sidecar { pending };
                     row.selected = false;
-                    refused.push(row.clone());
                     list.push(row);
                 }
                 Ok(SideWrite::Locked) => {
@@ -2932,7 +2929,6 @@ impl AppModel {
         }
         self.export.replace_not_written(list);
         self.export.revision_at_end = Some(self.project_revision());
-        refused
     }
 
     /// Note LY: Keep on the not-written list: the files stay as they are and the list is cleared, with a note.
@@ -3805,6 +3801,18 @@ impl AppModel {
                 .collect(),
             None => Default::default(),
         };
+        // FS-C57: a `Sidecar` row stays until it is resolved (written, or Keep), however this export started (at once,
+        // through Review or after a plan): it goes onto the new list, where a later refusal adds to it.
+        let sidecar_rows = self
+            .export
+            .not_written
+            .iter()
+            .filter(|r| matches!(r.kind, export::RowKind::Sidecar { .. }))
+            .map(|r| export::NotWrittenRow {
+                selected: false,
+                ..r.clone()
+            })
+            .collect();
         self.export = export::ExportModel {
             primary_keys: self
                 .primary_items()
@@ -3815,6 +3823,7 @@ impl AppModel {
             outside_run,
             scope: self.export_scope.clone(),
             approvals,
+            pending_rows: sidecar_rows,
             ..Default::default()
         };
         self.show_tab(bottom::BottomTab::Files);
@@ -4001,6 +4010,7 @@ impl AppModel {
                 reason,
                 observation,
                 pending,
+                staged_left,
             }) => {
                 let text = if read_only {
                     SIDECAR_KEPT_READ_ONLY
@@ -4015,7 +4025,7 @@ impl AppModel {
                         engine::publish::Observation::Present { sha256 } => Some(sha256),
                         _ => None,
                     },
-                    staged_left: None,
+                    staged_left,
                 };
                 let rows = &mut self.export.pending_rows;
                 let mut pending = Some(pending);
@@ -7124,6 +7134,33 @@ mod tests {
         let now: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&side).unwrap()).unwrap();
         assert_eq!(now["cs_pbr_sha256"]["a.json"], "1");
+    }
+
+    /// Fix round 1 minor: a refused sidecar publish that left its staged file gives the `Sidecar` row that file, so the
+    /// drawer can name it. Catches a row made without `staged_left`.
+    #[test]
+    fn a_sidecar_row_names_the_staged_file_left() {
+        use crate::sets_doc::{SetsDoc, SideChanges, SideWrite};
+        let d = tempfile::tempdir().unwrap();
+        let mut m = bare_model();
+        m.sets_doc = Some(SetsDoc::open(d.path()));
+        let left = d.path().join("_sdc").join(".sdc-staged.tmp");
+        m.note_side(Ok(SideWrite::Refused {
+            reason: engine::publish::NotWrittenReason::ChangedDuringExport,
+            observation: engine::publish::Observation::Present { sha256: "h".into() },
+            pending: SideChanges::default(),
+            staged_left: Some(left.clone()),
+        }));
+        m.finish_export_result();
+        let [row] = &m.export.not_written[..] else {
+            panic!("one row: {:?}", m.export.not_written);
+        };
+        assert_eq!(row.entry.staged_left, Some(left));
+        assert!(
+            row.entry.to_string().contains(".sdc-staged.tmp"),
+            "{}",
+            row.entry
+        );
     }
 
     /// FS-C55: a lock timeout recorded nothing in a writable `sdc-project.toml`, so the finisher makes no saved copy

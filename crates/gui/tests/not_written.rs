@@ -1381,6 +1381,110 @@ fn a_case_only_rename_with_unchanged_text_keeps_the_file() {
     assert_eq!(rec.get(&key), Some(&sha256_hex(text.as_bytes())));
 }
 
+/// `m`'s `_sdc/generated.json` made to hold `now`, and a ticked `Sidecar` row listing it as holding `listed`, with one
+/// pending CS PBR record.
+fn sidecar_row(m: &mut AppModel, listed: &[u8], now: &[u8]) -> PathBuf {
+    use sdc_gui::sets_doc::SideChanges;
+    let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+    std::fs::create_dir_all(side.parent().unwrap()).unwrap();
+    std::fs::write(&side, now).unwrap();
+    let pending = SideChanges {
+        tables: [(
+            "cs_pbr_sha256".to_string(),
+            [("a.json".to_string(), Some("1".to_string()))].into(),
+        )]
+        .into(),
+        last_json_sha256: None,
+    };
+    m.export.not_written.push(NotWrittenRow {
+        kind: RowKind::Sidecar { pending },
+        entry: NotWritten {
+            path: side.clone(),
+            reason: NotWrittenReason::Unparsable,
+            disk_sha256: Some(sha256_hex(listed)),
+            staged_left: None,
+        },
+        selected: true,
+    });
+    side
+}
+
+/// The `Sidecar` rows of the list, with their reasons.
+fn sidecar_rows(m: &AppModel) -> Vec<NotWrittenReason> {
+    m.export
+        .not_written
+        .iter()
+        .filter(|r| matches!(r.kind, RowKind::Sidecar { .. }))
+        .map(|r| r.entry.reason.clone())
+        .collect()
+}
+
+/// FS-C57 (fs-t13 I4): a mixed Overwrite (a `Sidecar` row and a DDS row) while another process holds
+/// `_sdc/generated.lock`: the DDS retry starts, and the `Sidecar` row stays on the list. Catches a timed-out row kept
+/// only on the list the starting export replaces.
+#[cfg(windows)]
+#[test]
+fn a_locked_sidecar_row_stays_through_a_mixed_overwrite() {
+    use engine::publish::test_support::LockChild;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = changed_after_export(d.path(), &["a"], &["a"]);
+    let side = sidecar_row(&mut m, b"{not json", b"{not json");
+    tick_all(&mut m);
+    let child = LockChild::spawn(
+        "not_written::lock_child",
+        &side.with_file_name("generated.lock"),
+    );
+    m.overwrite_not_written().unwrap();
+    child.release();
+    assert!(m.export.running.is_some(), "guard: the DDS retry started");
+    idle(&mut m);
+    assert!(is_dds(&output(&m, "a")), "guard: the DDS row was written");
+    assert_eq!(sidecar_rows(&m), [NotWrittenReason::Unparsable]);
+    assert_eq!(read(&side), b"{not json");
+}
+
+/// FS-C57: a `Sidecar` row whose Overwrite is refused because the file changed since it was listed stays through the
+/// export that Overwrite sends through Review. Catches a refusal carried only by an export that starts at once.
+#[test]
+fn a_refused_sidecar_row_stays_through_review() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = changed_after_export(d.path(), &["a"], &["a"]);
+    let side = sidecar_row(&mut m, b"{not json", b"{still not json");
+    m.set_nif_review_rows(vec![nif_row(r"meshes\x.nif")]);
+    assert!(!m.not_written_stale(), "guard: the documents are unchanged");
+    tick_all(&mut m);
+    m.overwrite_not_written().unwrap();
+    assert!(m.review.is_some() && m.export.running.is_none(), "guard");
+    m.export_from_review();
+    assert!(m.export.running.is_some(), "guard: Review's Export runs");
+    idle(&mut m);
+    end_nif_tail(&mut m);
+    assert!(is_dds(&output(&m, "a")), "guard: the DDS row was written");
+    assert_eq!(sidecar_rows(&m), [NotWrittenReason::ChangedSinceApproved]);
+    assert_eq!(read(&side), b"{still not json");
+}
+
+/// FS-C57: the same refusal stays through an Overwrite that waits for a plan. Catches a refusal carried only by an
+/// export that starts at once.
+#[test]
+fn a_refused_sidecar_row_stays_through_a_queued_overwrite() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = changed_after_export(d.path(), &["a"], &["a"]);
+    let side = sidecar_row(&mut m, b"{not json", b"{still not json");
+    tick_all(&mut m);
+    m.replan();
+    assert!(m.full_plan_pending(), "guard: a plan is in flight");
+    m.overwrite_not_written().unwrap();
+    assert!(
+        m.export.running.is_none() && m.export_queued(),
+        "guard: the overwrite waits for the plan"
+    );
+    idle(&mut m);
+    assert!(is_dds(&output(&m, "a")), "guard: the queued retry ran");
+    assert_eq!(sidecar_rows(&m), [NotWrittenReason::ChangedSinceApproved]);
+    assert_eq!(read(&side), b"{still not json");
+}
+
 /// The second process of the lock tests (`engine::publish::test_support::LockChild`); a plain run only says so
 /// (Note LH3).
 #[test]
