@@ -5931,6 +5931,8 @@ impl AppModel {
         // Note LY: so does an overwrite waiting for a plan (Review's went with `close_review`).
         self.export_after_plan = false;
         self.queued_intent = None;
+        // FS-C44: and a running export's approvals, so its finishers grant by record only (CA17).
+        self.export.approvals.clear();
         self.disarm_write();
         self.continue_after_plan = None;
         self.reset_type_follow();

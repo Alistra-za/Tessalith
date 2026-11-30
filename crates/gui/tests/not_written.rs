@@ -867,15 +867,22 @@ fn a_pgpatcher_record_never_grants_the_json_of_a_fold_twin_folder() {
 
 /// FS-C35 (T11 r1 review; Task 11b): Review's preview and the export grant the PGPatcher JSON by one rule, the
 /// drawer's approval alone (spec C9: Review asks nothing). An approval of `A` neither previews nor writes once the
-/// file holds `B`; the next export's row shows `B`, and its approval previews the JSON as written and writes it.
-/// Catches a preview and a finisher that decide by different rules, either way round.
+/// file holds `B`, nor once it holds the recorded text `R` again; the next export's row shows `R`, and its approval
+/// previews the JSON as written and writes it. Catches a preview and a finisher that decide by different rules, either
+/// way round, and a preview that falls back to the record after a stale approval (the finisher keeps `R`).
 #[test]
 fn review_and_the_export_grant_the_pgpatcher_json_alike() {
+    use serde_json::json;
     const B: &str = "{ \"edited\": \"again\" }\n";
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened_plain(d.path());
     export_through_and_wait(&mut m);
     let p = pgp_json_path(&m);
+    let recorded = read(&p);
+    // Tessalith's next text differs from R, so R is never adopted as equal bytes. Before the export that makes the
+    // list, which a later edit would make stale (FS-C26).
+    m.set_json_value("landscape/rock01", "specular_level", Some(json!(0.06)));
+    idle(&mut m);
     std::fs::write(&p, FOREIGN_JSON).unwrap();
     export_through_and_wait(&mut m);
     assert_eq!(
@@ -885,41 +892,43 @@ fn review_and_the_export_grant_the_pgpatcher_json_alike() {
     );
     // NIF edits send the export to Review and leave the documents alone.
     m.set_nif_review_rows(vec![nif_row(r"meshes\x.nif")]);
+    // Stale: the file changed after the tick, to B, then (approved as B) back to the recorded text R.
+    for (now, what) in [(B.as_bytes(), "B"), (recorded.as_slice(), "R")] {
+        tick_all(&mut m);
+        m.overwrite_not_written().unwrap();
+        assert!(m.review.is_some() && m.export.running.is_none(), "guard");
+        std::fs::write(&p, now).unwrap();
+        let previewed = previewed_written(&mut m, &p);
+        m.export.summary = None;
+        m.export_from_review();
+        idle(&mut m);
+        assert!(m.export.summary.is_some(), "{:?}", m.review_gate());
+        end_nif_tail(&mut m);
+        let written = read(&p) != now;
+        assert_eq!(
+            (previewed, written),
+            (false, false),
+            "(previewed, written): the stale approval grants {what} in neither"
+        );
+        assert_eq!(
+            listed(&m),
+            [(p.clone(), NotWrittenReason::ChangedSinceApproved)]
+        );
+    }
+    // Fresh: the row now shows R.
     tick_all(&mut m);
     m.overwrite_not_written().unwrap();
     assert!(m.review.is_some() && m.export.running.is_none(), "guard");
-    // Stale: the file changed after the tick.
-    std::fs::write(&p, B).unwrap();
     let previewed = previewed_written(&mut m, &p);
     m.export.summary = None;
     m.export_from_review();
     idle(&mut m);
     assert!(m.export.summary.is_some(), "{:?}", m.review_gate());
-    end_nif_tail(&mut m);
-    let written = read(&p) != B.as_bytes();
-    assert_eq!(
-        (previewed, written),
-        (false, false),
-        "(previewed, written): the stale approval of A grants B in neither"
-    );
-    assert_eq!(
-        listed(&m),
-        [(p.clone(), NotWrittenReason::ChangedSinceApproved)]
-    );
-    // Fresh: the row now shows B.
-    tick_all(&mut m);
-    m.overwrite_not_written().unwrap();
-    assert!(m.review.is_some() && m.export.running.is_none(), "guard");
-    let previewed = previewed_written(&mut m, &p);
-    m.export.summary = None;
-    m.export_from_review();
-    idle(&mut m);
-    assert!(m.export.summary.is_some(), "{:?}", m.review_gate());
-    let written = read(&p) != B.as_bytes();
+    let written = read(&p) != recorded;
     assert_eq!(
         (previewed, written),
         (true, true),
-        "(previewed, written): the approval of B grants in both"
+        "(previewed, written): the approval of R grants in both"
     );
 }
 
@@ -991,11 +1000,17 @@ fn an_edited_pgpatcher_json_exports_without_review() {
 
 /// Spec C9: the drawer's Overwrite is the edited PGPatcher JSON's only overwrite. Ticked and overwritten, it is written
 /// with no Review, and its per-path record is the hash of what was written. Catches an Overwrite that still waits for
-/// Review's question, or a record that is not the written text's hash.
+/// Review's question, or an overwrite that keeps the first export's record or records another hash.
 #[test]
 fn an_edited_pgpatcher_json_is_a_row_and_overwritable() {
+    use serde_json::json;
     let d = tempfile::tempdir().unwrap();
-    let (mut m, p) = pbr_with_edited_json(d.path());
+    let (mut m, p) = pbr_clean_exported(d.path());
+    // Tessalith's next text differs from the first export's, so the overwrite must record a new hash. Before the export
+    // that makes the list, which a later edit would make stale (FS-C26).
+    m.set_json_value("landscape/rock01", "specular_level", Some(json!(0.06)));
+    idle(&mut m);
+    std::fs::write(&p, FOREIGN_JSON).unwrap();
     let edited = read(&p);
     m.export_clicked();
     assert!(m.review.is_none(), "an edited PGPatcher JSON opened Review");
@@ -1005,6 +1020,14 @@ fn an_edited_pgpatcher_json_is_a_row_and_overwritable() {
         [(p.clone(), NotWrittenReason::Changed)],
         "guard"
     );
+    let key = sdc_gui::model::history::record_key(&p);
+    let before = m
+        .sets_doc
+        .as_ref()
+        .unwrap()
+        .pgp_json_shas()
+        .get(&key)
+        .cloned();
     tick_all(&mut m);
     m.overwrite_not_written().unwrap();
     assert!(m.review.is_none(), "Overwrite opened Review");
@@ -1016,7 +1039,11 @@ fn an_edited_pgpatcher_json_is_a_row_and_overwritable() {
         "Tessalith's text: {}",
         String::from_utf8_lossy(&now)
     );
-    let key = sdc_gui::model::history::record_key(&p);
+    assert_ne!(
+        before.as_ref(),
+        Some(&sha256_hex(&now)),
+        "guard: the first export recorded other text"
+    );
     let shas = m.sets_doc.as_ref().unwrap().pgp_json_shas();
     assert_eq!(shas.get(&key), Some(&sha256_hex(&now)));
     assert!(m.export.not_written.is_empty(), "{:?}", listed(&m));
@@ -1076,6 +1103,79 @@ fn a_pgpatcher_json_edited_during_the_overwrite_is_kept() {
     idle(&mut m);
     assert_eq!(read(&p), DURING.as_bytes(), "the edit stays");
     assert_eq!(listed(&m), [(p, NotWrittenReason::ChangedDuringExport)]);
+}
+
+/// `pbr_with_edited_json` exported once (the JSON kept and listed `Changed`) and its row ticked; returns the model, the
+/// JSON's path and its edited bytes.
+fn edited_pgpatcher_json_ticked(dir: &Path) -> (AppModel, PathBuf, Vec<u8>) {
+    let (mut m, p) = pbr_with_edited_json(dir);
+    let edited = read(&p);
+    m.export_clicked();
+    assert!(m.review.is_none(), "guard: no Review");
+    idle(&mut m);
+    assert_eq!(
+        listed(&m),
+        [(p.clone(), NotWrittenReason::Changed)],
+        "guard"
+    );
+    tick_all(&mut m);
+    (m, p, edited)
+}
+
+/// FS-C44 (T11b review I1): a reload while the drawer's overwrite runs revokes that export's approvals, so its
+/// PGPatcher finisher grants by record only: the edited JSON keeps its bytes and is listed `Changed`. Catches a reload
+/// that clears only the queued intent, leaving the running export's approval to replace the file.
+#[test]
+fn a_reload_during_the_overwrite_revokes_its_approval() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, p, edited) = edited_pgpatcher_json_ticked(d.path());
+    m.overwrite_not_written().unwrap();
+    assert!(m.export.running.is_some(), "guard: the overwrite runs");
+    // The finishers run when the model takes the engine's result, so this reload comes before them.
+    m.reload_documents();
+    idle(&mut m);
+    let summary = m.export.summary.as_ref().expect("the export finished");
+    assert!(
+        summary.cancelled.is_empty(),
+        "guard: {:?}",
+        summary.cancelled
+    );
+    assert_eq!(read(&p), edited, "the edited JSON is kept");
+    assert_eq!(listed(&m), [(p, NotWrittenReason::Changed)]);
+}
+
+/// FS-C43 (Task 11b): a reload drops an overwrite that has not started yet, whether it waits for a plan or is held by
+/// Review, so the next export keeps the edited JSON and lists it. Catches a reload that leaves the queued intent, or
+/// Review's, for the next export.
+#[test]
+fn a_reload_drops_an_overwrite_that_has_not_started() {
+    for held_by_review in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, p, edited) = edited_pgpatcher_json_ticked(d.path());
+        if held_by_review {
+            // NIF edits send the export to Review and leave the documents alone.
+            m.set_nif_review_rows(vec![nif_row(r"meshes\x.nif")]);
+            m.overwrite_not_written().unwrap();
+            assert!(m.review.is_some() && m.export.running.is_none(), "guard");
+        } else {
+            m.replan();
+            assert!(m.full_plan_pending(), "guard: a plan is in flight");
+            m.overwrite_not_written().unwrap();
+            assert!(m.export.running.is_none() && m.export_queued(), "guard");
+        }
+        m.reload_documents();
+        idle(&mut m);
+        assert!(m.export.running.is_none() && m.review.is_none(), "guard");
+        m.export.summary = None;
+        export_through(&mut m);
+        idle(&mut m);
+        assert!(m.export.summary.is_some(), "{:?}", m.review_gate());
+        if held_by_review {
+            end_nif_tail(&mut m);
+        }
+        assert_eq!(read(&p), edited, "held by Review: {held_by_review}");
+        assert_eq!(listed(&m), [(p, NotWrittenReason::Changed)]);
+    }
 }
 
 /// FS-C17 (T11 review): Review's preview follows the overwrite: an edited CS PBR JSON chosen for Overwrite is listed
