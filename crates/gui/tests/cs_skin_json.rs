@@ -881,27 +881,20 @@ fn review_shows_a_linked_csskin_json_as_a_link() {
         .arg(&elsewhere)
         .output()
         .unwrap();
-    let mut seen = 0;
-    if junction.status.success() {
-        seen += 1;
-        m.expire_review_json();
-        let l = m
-            .review_json()
-            .into_iter()
-            .find(|l| l.kind == JsonKind::CsSkin)
-            .expect("the CS skin line");
-        assert_eq!(l.state, DiskState::Link, "a junction");
-        assert!(
-            !m.review_writes().outputs.iter().any(|o| o.path == shown),
-            "a junction is not written"
-        );
-        std::fs::remove_dir(&p).unwrap();
-    } else {
-        eprintln!("skipped: no junction ({:?})", junction.status);
-    }
+    // A junction needs no privilege, so a failure here is a failure of the test. (Its write-list entry is not asserted:
+    // a junction to a directory is unreadable, hence unlisted, with or without the link guard.)
+    assert!(junction.status.success(), "mklink /J: {junction:?}");
+    m.expire_review_json();
+    let l = m
+        .review_json()
+        .into_iter()
+        .find(|l| l.kind == JsonKind::CsSkin)
+        .expect("the CS skin line");
+    assert_eq!(l.state, DiskState::Link, "a junction");
+    std::fs::remove_dir(&p).unwrap();
+    // Only the missing privilege (os error 1314) skips the symbolic link.
     match std::os::windows::fs::symlink_file(d.path().join("nowhere.json"), &p) {
         Ok(()) => {
-            seen += 1;
             m.expire_review_json();
             let l = m
                 .review_json()
@@ -914,10 +907,10 @@ fn review_shows_a_linked_csskin_json_as_a_link() {
                 "a dangling link is not written"
             );
         }
-        Err(e) => eprintln!("skipped: this account cannot create a symbolic link ({e})"),
-    }
-    if seen == 0 {
-        eprintln!("skipped: no link could be made");
+        Err(e) if e.raw_os_error() == Some(1314) => {
+            eprintln!("skipped: this account cannot create a symbolic link ({e})")
+        }
+        Err(e) => panic!("symbolic link: {e}"),
     }
 }
 
