@@ -1078,9 +1078,12 @@ pub struct AppModel {
     /// Note FC8: clicks and keys that waited one frame for a focused text field to commit (`ui::after_commit`); run
     /// first thing next frame, by `ui::actions::keys`.
     pub after_commit: Vec<AfterCommit>,
-    /// Note FC8 (CP10): a BC7 weighting pick whose own value may have hidden an inherited one: (item key, pick, the
-    /// pick's history merge key). The settled plan checks it and completes the pick in the same step.
-    weighting_follow: Vec<(String, String, String)>,
+    /// Note FC8 (CP10): a weighting pick whose own value may have hidden an inherited one: (item key, the row, pick,
+    /// the pick's history merge key). The settled plan checks it and completes the pick in the same step.
+    weighting_follow: Vec<(String, &'static str, String, String)>,
+    /// Note LY4: a Format reset over an own BC1/BC3 weights pick: (item key, the reset's history merge key). The
+    /// settled plan knows the inherited format; off BC1 and BC3 it drops the pick in the reset's step.
+    format_reset_follow: Vec<(String, String)>,
     /// Note FI3: a re-encode step's history merge key; the FC1 recording its settled plan makes joins that step.
     reencode_follow: Option<String>,
     /// A Save report write is on a worker (AG130); the app keeps frames coming until it lands.
@@ -1497,6 +1500,7 @@ impl AppModel {
             stats: Default::default(),
             after_commit: Vec::new(),
             weighting_follow: Vec::new(),
+            format_reset_follow: Vec::new(),
             reencode_follow: None,
             report_saving: false,
             show_in_meshes: None,
@@ -1568,6 +1572,7 @@ impl AppModel {
         self.nif_export_queued = None;
         self.nif_export_due = None;
         self.weighting_follow.clear();
+        self.format_reset_follow.clear();
         self.reencode_follow = None;
         self.after_commit.clear();
         // Every dialog that can be open here belongs to the previous folder (`OpenUnsaved` and `ExportRunning`
@@ -4473,6 +4478,11 @@ impl AppModel {
     /// (`panel_forced` rule 3). The latch's `seen` is set whenever it is rewritten, or `observe_panel_selection` would
     /// take the write for a new selection and reset it.
     pub fn go_to_field(&mut self, key: &str, field: &'static str, pass: u64) {
+        // Note LY4: a weighting row stands for both; the texture's format says which one the panel shows.
+        let field = match self.item(key).and_then(|i| i.job.as_ref()) {
+            Some(j) if fields::is_weighting(field) => fields::weighting_row(&j.profile),
+            _ => field,
+        };
         self.nav.reveal_field = Some(nav::RevealField {
             item: key.to_string(),
             field,
@@ -4733,26 +4743,25 @@ impl AppModel {
         })
     }
 
-    /// The BC7 weighting row's two fields for pick `w` over `profile` (`fields::weighting_writes`), as one step.
+    /// The weighting row `row`'s two fields for pick `w` over `profile` (`fields::weighting_writes`), as one step.
     fn write_weighting(
         &mut self,
         item_key: &str,
-        w: &str,
+        (row, w): (&'static str, &str),
         profile: &engine::config::Profile,
         merge: String,
         replan: bool,
     ) {
         let (k, w, profile) = (item_key.to_string(), w.to_string(), profile.clone());
-        self.edit_docs("Change BC7 weighting", Some(merge), replan, move |p, _| {
+        let label = format!("Change {}", bulk::field_label(row));
+        self.edit_docs(&label, Some(merge), replan, move |p, _| {
             let (own_p, own_w) = (
                 p.file_value(&k, "encoder.perceptual"),
-                p.file_value(&k, fields::WEIGHTING),
+                p.file_value(&k, row),
             );
-            let writes = fields::weighting_writes(&w, &profile, own_p.as_ref(), own_w.as_ref());
-            for (f, v) in [
-                ("encoder.perceptual", writes.0),
-                (fields::WEIGHTING, writes.1),
-            ] {
+            let writes =
+                fields::weighting_writes(row, &w, &profile, own_p.as_ref(), own_w.as_ref());
+            for (f, v) in [("encoder.perceptual", writes.0), (row, writes.1)] {
                 match v {
                     Some(v) => p.set_file_value(&k, f, &v),
                     None => p.clear_file_value(&k, f),
@@ -4762,20 +4771,32 @@ impl AppModel {
     }
 
     /// Note FC8 (CP10): once the plan after a weighting pick settles, the profile shows what the cleared own value
-    /// hid; when the row is still not the pick, the pick is written again over it, joined to the pick's step. True
-    /// when that wrote (a re-plan follows).
+    /// hid; when the row is still not the pick, the pick is written again over it, joined to the pick's step. Note
+    /// LY4: a Format reset whose inherited format is not BC1 or BC3 drops the own `encoder.bc1_weights`, joined to the
+    /// reset's step. True when either wrote (a re-plan follows).
     fn follow_weighting(&mut self) -> bool {
         let pushes = self.history.pushes;
-        for (k, w, merge) in std::mem::take(&mut self.weighting_follow) {
-            let Some(profile) = self
-                .item(&k)
+        let profile_of = |m: &Self, k: &str| {
+            m.item(k)
                 .and_then(|i| i.job.as_ref())
                 .map(|j| j.profile.clone())
-            else {
+        };
+        for (k, row, w, merge) in std::mem::take(&mut self.weighting_follow) {
+            let Some(profile) = profile_of(self, &k) else {
                 continue;
             };
-            if fields::weighting_value(&profile) != json!(w) {
-                self.write_weighting(&k, &w, &profile, merge, false);
+            if fields::weighting_value(row, &profile) != json!(w) {
+                self.write_weighting(&k, (row, &w), &profile, merge, false);
+            }
+        }
+        for (k, merge) in std::mem::take(&mut self.format_reset_follow) {
+            let left = profile_of(self, &k)
+                .is_some_and(|p| fields::field_hidden(&p, fields::BC1_WEIGHTING));
+            if left {
+                let label = field_step_label("Reset", "format");
+                self.edit_docs(&label, Some(merge), false, move |p, _| {
+                    p.clear_file_value(&k, fields::BC1_WEIGHTING)
+                });
             }
         }
         // Note FO4: one plan for all the writes, not one per texture.
@@ -4818,6 +4839,7 @@ impl AppModel {
         self.reset_type_follow();
         // Note FC8 ledger minor: a weighting re-write queued for the plan of the step undone no longer applies.
         self.weighting_follow.clear();
+        self.format_reset_follow.clear();
         self.reencode_follow = None;
         // Fast re-plan: a step that leaves the sets document as it is may send a partial (`replan` checks the rest).
         // Compared as the edit path compares its snapshots (Minor 3: no sets document on both sides is unchanged).
@@ -5136,9 +5158,11 @@ impl AppModel {
         self.edit("Format", move |p| {
             p.set_file_value(&k, "format", &json!(f));
             p.set_file_value(&k, "color.tag", &json!(tag));
-            // Note CP: BC7 weights mean nothing on another format (the row hides there), so they go with it.
-            if f != engine::config::Format::Bc7 {
-                p.clear_file_value(&k, fields::WEIGHTING);
+            // Notes CP, LY4: a weighting row's weights mean nothing on a format it hides on, so they go with it.
+            for row in [fields::WEIGHTING, fields::BC1_WEIGHTING] {
+                if !fields::weighting_applies(row, f) {
+                    p.clear_file_value(&k, row);
+                }
             }
         });
     }
@@ -5183,12 +5207,11 @@ impl AppModel {
                 p.set_file_value(&k, "encoder.bc45_search_radius", &json!(radius));
             });
         }
-        // Note CP: the BC7 weighting row writes two fields (`fields::weighting_writes`, CP10).
-        if field == fields::WEIGHTING {
+        // Notes CP, LY4: a weighting row writes two fields (`fields::weighting_writes`, CP10).
+        if fields::is_weighting(field) {
+            let row = fields::weighting_row_id(field);
             let w = value.as_str().unwrap_or("");
-            if w != "perceptual"
-                && serde_json::from_value::<engine::config::Bc7Weights>(value.clone()).is_err()
-            {
+            if !fields::weighting_options(row).iter().any(|o| o.0 == w) {
                 return;
             }
             let Some(profile) = self
@@ -5205,16 +5228,16 @@ impl AppModel {
             // inherited value the profile cannot show; the settled plan completes the pick (`follow_weighting`).
             let hides = self.project.as_ref().is_some_and(|p| {
                 p.file_value(item_key, "encoder.perceptual") == Some(json!(true))
-                    || p.file_value(item_key, fields::WEIGHTING)
+                    || p.file_value(item_key, row)
                         .is_some_and(|v| v != json!("linear"))
             });
             // Unique per pick, so two picks stay two steps; the follow-up joins this one.
-            let merge = format!("bc7-weighting#{}", self.history.pushes);
-            self.write_weighting(item_key, w, &profile, merge.clone(), true);
+            let merge = format!("{row}#{}", self.history.pushes);
+            self.write_weighting(item_key, (row, w), &profile, merge.clone(), true);
             // Note FO4: one entry per texture, so a bulk or copy pick completes every one.
             if hides {
                 self.weighting_follow
-                    .push((item_key.to_string(), w.to_string(), merge));
+                    .push((item_key.to_string(), row, w.to_string(), merge));
             }
             return;
         }
@@ -5249,16 +5272,26 @@ impl AppModel {
                 p.clear_file_value(&k, "encoder.bc45_search_radius");
             });
         }
+        // As `edit`: a read-only `sdc.toml` ignores it.
+        let Some(project) = self.project.as_ref().filter(|p| !p.read_only()) else {
+            return;
+        };
+        // Note LY4: the inherited format is known once the reset's plan settles; off BC1 and BC3 the own channel pick
+        // then goes, in this step (`follow_weighting`).
+        let own = |f| project.file_value(item_key, f).is_some();
+        let merge = (field == "format" && own("format") && own(fields::BC1_WEIGHTING))
+            .then(|| format!("format-reset#{}", self.history.pushes));
         let k = item_key.to_string();
         let f = field.to_string();
-        self.edit(&field_step_label("Reset", field), move |p| {
+        let label = field_step_label("Reset", field);
+        self.edit_docs(&label, merge.clone(), true, move |p, _| {
             p.clear_file_value(&k, &f);
             // The Format row writes the tag with the format (`set_format`), so its reset clears both.
             if f == "format" {
                 p.clear_file_value(&k, "color.tag");
             }
-            // The BC7 weighting row stands for both of its fields (Note CP).
-            if f == fields::WEIGHTING {
+            // A weighting row stands for both of its fields (Notes CP, LY4).
+            if fields::is_weighting(&f) {
                 p.clear_file_value(&k, "encoder.perceptual");
             }
             // Task 6g: the Channel guard row stands for its four fields, and the guard's A for its alias too.
@@ -5271,6 +5304,9 @@ impl AppModel {
                 p.clear_file_value(&k, fields::GUARD_A_ALIAS);
             }
         });
+        if let Some(merge) = merge {
+            self.format_reset_follow.push((item_key.to_string(), merge));
+        }
     }
 
     /// A confirmation writes the value explicitly, or adds the code to the file's `allow` (M3a spec §5.2).

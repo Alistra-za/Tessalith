@@ -2,9 +2,10 @@
 //! commands. No egui types.
 use super::fields::{
     all_fields, bc3_pair, effort_field, encoding_options, field_view, filter_option_lock,
-    hidden_reason, no_effect_reason, views_of, weighting_option_lock, FieldView, BC3_CHOICES,
-    BC3_CUSTOM, BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD, EFFORT_FIELDS, FIELDS, FILTER_FIELD,
-    FILTER_OPTIONS, GUARD_FIELDS, LEVELS_FIELD, NOT_VALID, NO_SEARCH, WEIGHTING, WEIGHTING_OPTIONS,
+    hidden_reason, is_weighting, no_effect_reason, views_of, weighting_option_lock,
+    weighting_options, FieldView, BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH,
+    CHANNEL_GUARD, EDGE_FIELD, EFFORT_FIELDS, FIELDS, FILTER_FIELD, FILTER_OPTIONS, GUARD_FIELDS,
+    LEVELS_FIELD, NOT_VALID, NO_SEARCH, WEIGHTING,
 };
 use super::items::TextureItem;
 use super::labels::{green_name, UNORM_LABEL};
@@ -568,8 +569,8 @@ fn skip_of(
         let bad = v.is_null()
             || (field == "subtype" && serde_json::from_value::<Subtype>(v.clone()).is_err())
             || (field == FILTER_FIELD.0 && serde_json::from_value::<MipFilter>(v.clone()).is_err())
-            || (field == WEIGHTING
-                && !super::fields::WEIGHTING_OPTIONS
+            || (is_weighting(field)
+                && !weighting_options(field)
                     .iter()
                     .any(|o| v.as_str() == Some(o.0)))
             // Note JI4: Custom is shown, never written.
@@ -584,8 +585,9 @@ fn skip_of(
         if let Some(lock) = barred {
             return Some(lock.into());
         }
-        // Note CP: Perceptual keeps its old lock (colour without data alpha); the weightings fit any BC7 map.
-        let weighting = (field == WEIGHTING)
+        // Notes CP, LY4: Perceptual keeps its old lock (colour without data alpha); Channel weighted is off on 1-bit
+        // alpha BC1; the other weightings fit any map their row applies to.
+        let weighting = is_weighting(field)
             .then(|| v.as_str())
             .flatten()
             .and_then(|w| weighting_option_lock(target, &job.profile, w));
@@ -608,10 +610,10 @@ fn skip_of(
     None
 }
 
-/// Texture `k`'s own value of the row `f`, as the row writes it: the BC7 weighting row reads `"perceptual"` from its
-/// other field (Note CP).
-fn own_value(p: &crate::project::ProjectDoc, k: &str, f: &str) -> Option<Value> {
-    if f == WEIGHTING && p.file_value(k, "encoder.perceptual") == Some(Value::Bool(true)) {
+/// Texture `k`'s own value of the row `f`, as the row writes it: a weighting row reads `"perceptual"` from its other
+/// field (Notes CP, LY4).
+pub(crate) fn own_value(p: &crate::project::ProjectDoc, k: &str, f: &str) -> Option<Value> {
+    if is_weighting(f) && p.file_value(k, "encoder.perceptual") == Some(Value::Bool(true)) {
         return Some(Value::from("perceptual"));
     }
     p.file_value(k, f)
@@ -694,7 +696,7 @@ pub struct BulkField {
     /// Note JI4 (spec 4.6): the Effort row over textures whose formats read different search fields (BC1 and BC3
     /// count as different): nothing is offered, and the row says to edit one format at a time.
     pub formats_differ: bool,
-    /// E14: the fields whose locks depend on the value (mip filter, BC7 weighting, Format, DDS tag) list every option
+    /// E14: the fields whose locks depend on the value (mip filter, the weightings, Format, DDS tag) list every option
     /// they offer here: its label, its exact write value and the textures that write reaches (`Change::Write` of
     /// `plan_bulk_edit`). Empty for every other field.
     pub option_reach: Vec<(String, Value, usize)>,
@@ -891,7 +893,14 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
 
 /// E14: whether the field's locks depend on the value picked (so its row lists each option's reach).
 pub fn is_value_dependent(field: &str) -> bool {
-    [FILTER_FIELD.0, WEIGHTING, "format", "color.tag"].contains(&field)
+    [
+        FILTER_FIELD.0,
+        WEIGHTING,
+        BC1_WEIGHTING,
+        "format",
+        "color.tag",
+    ]
+    .contains(&field)
 }
 
 /// E14: the options of a value-dependent row (label, exact write value), in the order the picker lists them. The
@@ -903,7 +912,7 @@ fn option_candidates(m: &AppModel, keys: &[String], field: &str) -> Vec<(String,
             .iter()
             .map(|(f, l)| (l.to_string(), serde_json::json!(f)))
             .collect(),
-        WEIGHTING => WEIGHTING_OPTIONS
+        f if is_weighting(f) => weighting_options(f)
             .iter()
             .map(|o| (o.1.to_string(), Value::from(o.0)))
             .collect(),
@@ -1179,9 +1188,15 @@ impl AppModel {
         let Some(p) = self.project.as_ref() else {
             return;
         };
+        // Note LY4: both weighting rows read an own `perceptual = true`; only the one the source's format shows is
+        // listed.
+        let source = self.item(&from).and_then(|i| i.job.as_ref());
+        let shown = |f: &str| {
+            !is_weighting(f) || source.is_none_or(|j| hidden_reason(&j.profile, f).is_none())
+        };
         let fields: Vec<(String, bool)> = all_fields()
             .into_iter()
-            .filter(|(f, _)| own_value(p, &from, f).is_some())
+            .filter(|(f, _)| shown(f) && own_value(p, &from, f).is_some())
             .map(|(f, _)| (f.to_string(), true))
             .collect();
         if to.is_empty() || fields.is_empty() {
@@ -1235,7 +1250,9 @@ impl AppModel {
                 };
                 for i in 0..writes.len() {
                     // shortcut: BC7 weighting is not planned again (its row value is not a profile value); upgrade
-                    // if a copy that changes the format to BC7 should carry it.
+                    // if a copy that changes the format to BC7 should carry it. Note LY4: the BC1/BC3 row is, so a
+                    // copied BC1 or BC3 format carries its weighting. `projected` leaves a landed Perceptual pick out
+                    // (it lives in `encoder.perceptual`); no field's lock reads that value.
                     let (f, v, plan) = &writes[i];
                     let retry =
                         f != WEIGHTING && matches!(&plan[n].1, Change::Skip(r) if r != INVALID);

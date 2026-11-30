@@ -32,6 +32,8 @@ mod auto_flags;
 mod backlog_b4_input_name;
 #[path = "../backlog_b4_preview.rs"]
 mod backlog_b4_preview;
+#[path = "../bc1_weighting.rs"]
+mod bc1_weighting;
 #[path = "../bc7_weighting.rs"]
 mod bc7_weighting;
 #[path = "../bottom_panel.rs"]

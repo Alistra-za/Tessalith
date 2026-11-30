@@ -25,10 +25,10 @@ pub const FIELDS: [(&str, &str); 21] = [
     ("color.content", "Input content"),
     ("encoder.effort", "Effort"),
     (WEIGHTING, "BC7 weighting"),
+    // Note LY4: BC1 and BC3 pick Perceptual or Channel weighted here (`hidden_reason`), as BC7 does in its row.
+    (BC1_WEIGHTING, "BC1/BC3 weighting"),
     // Task 6g (Note LR, LR8): R, G, B and A in one row, over `GUARD_FIELDS`.
     (CHANNEL_GUARD, "Channel guard"),
-    // FM42: a tick for BC1 and BC3 only (`hidden_reason`); BC7 picks Perceptual in the weighting row.
-    ("encoder.perceptual", "Perceptual"),
     ("header", "DDS header"),
     // Note JI3: the Size group (`panel_groups::panel_group`).
     ("resize", "Resize"),
@@ -39,7 +39,8 @@ pub const FIELDS: [(&str, &str); 21] = [
 /// The model-space normal's baker row (Note IA2), in the Normal map group.
 pub const MSN_SOURCE: &str = "channels.msn_source";
 
-/// Hover text of the BC1/BC3 "Perceptual" check box (FM42).
+/// Hover text of the BC1/BC3 weighting row's Perceptual entry (FM42, Note LY4) and of the preset editor's BC7
+/// Perceptual tick.
 pub const PERCEPTUAL_HOVER: &str =
     "On: colour error is weighted by luma (Rec.709), so brightness keeps more detail and colour a little less. Colour maps without data alpha only";
 
@@ -130,19 +131,83 @@ pub const WEIGHTING_OPTIONS: [(&str, &str, &str); 8] = [
     ),
 ];
 
-/// Why the BC7 weighting option `v` cannot be picked for `p`: Perceptual keeps the old Perceptual row's lock.
-pub fn weighting_option_lock(target: Target, p: &Profile, v: &str) -> Option<&'static str> {
-    (v == "perceptual")
-        .then(|| field_lock(target, p, "encoder.perceptual"))
-        .flatten()
+/// The BC1/BC3 weighting row (Note LY4): one dropdown over `encoder.perceptual` and `encoder.bc1_weights`, as the BC7
+/// row is over `encoder.bc7_weights`.
+pub const BC1_WEIGHTING: &str = "encoder.bc1_weights";
+
+/// The BC1/BC3 weighting row's options: the row's value, its label, its hover text.
+pub const BC1_WEIGHTING_OPTIONS: [(&str, &str, &str); 3] = [
+    ("linear", "Linear", "Linear: every channel counts the same (the default)."),
+    ("perceptual", "Perceptual", PERCEPTUAL_HOVER),
+    (
+        "channel",
+        "Channel weighted",
+        "Channel weighted: for packed maps such as _rmaos. Usually keeps more roughness and AO detail, at the cost of metallic accuracy.",
+    ),
+];
+
+/// Why Channel weighted cannot be picked on BC1 with 1-bit alpha: the engine ignores the weights there (Note LY4).
+pub const BC1_CHANNEL_LOCK: &str = "1-bit alpha BC1 keeps the plain or perceptual weights";
+
+/// Whether `field` is one of the two weighting rows (BC7's, Note CP; BC1/BC3's, Note LY4): a dropdown over
+/// `encoder.perceptual` and the row's own weights field, which is also the row's id.
+pub fn is_weighting(field: &str) -> bool {
+    field == WEIGHTING || field == BC1_WEIGHTING
 }
 
-/// What picking `pick` on the BC7 weighting row writes into a texture's own entry, as (`encoder.perceptual`,
-/// `encoder.bc7_weights`); `None` clears that key. `p` is the texture's resolved profile, `own_*` its own values.
-/// Note CP10: an inherited perceptual or weighting is overridden explicitly (`perceptual = false`, `bc7_weights =
-/// "linear"`); with nothing inherited, Linear clears both. An own `false` / `"linear"` is such an override, so it
+/// The `'static` id of the weighting row `field` (`is_weighting`); BC7's for any other field.
+pub fn weighting_row_id(field: &str) -> &'static str {
+    if field == BC1_WEIGHTING {
+        BC1_WEIGHTING
+    } else {
+        WEIGHTING
+    }
+}
+
+/// The weighting row `field`'s options (`is_weighting`); BC7's for any other field.
+pub fn weighting_options(field: &str) -> &'static [(&'static str, &'static str, &'static str)] {
+    if field == BC1_WEIGHTING {
+        &BC1_WEIGHTING_OPTIONS
+    } else {
+        &WEIGHTING_OPTIONS
+    }
+}
+
+/// Whether the weighting row `row` applies to format `f`: BC1/BC3's to BC1 and BC3, BC7's to BC7. It hides elsewhere.
+pub fn weighting_applies(row: &str, f: Format) -> bool {
+    if row == BC1_WEIGHTING {
+        matches!(f, Format::Bc1 | Format::Bc3)
+    } else {
+        f == Format::Bc7
+    }
+}
+
+/// The weighting row `p`'s format shows: BC1/BC3's on BC1 and BC3, else BC7's (hidden off BC7).
+pub fn weighting_row(p: &Profile) -> &'static str {
+    if weighting_applies(BC1_WEIGHTING, p.format) {
+        BC1_WEIGHTING
+    } else {
+        WEIGHTING
+    }
+}
+
+/// Why the weighting option `v` cannot be picked for `p`: Perceptual keeps the old Perceptual row's lock; Channel
+/// weighted (only BC1/BC3's row has it) is off on BC1 with 1-bit alpha.
+pub fn weighting_option_lock(target: Target, p: &Profile, v: &str) -> Option<&'static str> {
+    match v {
+        "perceptual" => field_lock(target, p, "encoder.perceptual"),
+        "channel" => p.bc1_one_bit_alpha().then_some(BC1_CHANNEL_LOCK),
+        _ => None,
+    }
+}
+
+/// What picking `pick` on the weighting row `row` writes into a texture's own entry, as (`encoder.perceptual`, the
+/// row's weights field); `None` clears that key. `p` is the texture's resolved profile, `own_*` its own values.
+/// Note CP10: an inherited perceptual or weighting is overridden explicitly (`perceptual = false`, weights
+/// `"linear"`); with nothing inherited, Linear clears both. An own `false` / `"linear"` is such an override, so it
 /// stands for an inherited value. Perceptual sets `true` and clears the weights.
 pub fn weighting_writes(
+    row: &str,
     pick: &str,
     p: &Profile,
     own_p: Option<&Value>,
@@ -153,6 +218,10 @@ pub fn weighting_writes(
         Some(v) => *v == Value::Bool(false),
     };
     let inherited_w = match own_w {
+        None if row == BC1_WEIGHTING => p
+            .encoder
+            .bc1_weights
+            .is_some_and(|w| w != engine::config::Bc1Weights::Linear),
         None => p
             .encoder
             .bc7_weights
@@ -172,11 +241,20 @@ pub fn weighting_writes(
     }
 }
 
-/// The BC7 weighting row's value for `p`: perceptual wins (bc7e then uses its own weights), else the weights, else
-/// `"linear"`.
-pub fn weighting_value(p: &Profile) -> Value {
+/// The weighting row `row`'s value for `p`: perceptual wins (bc7e then uses its own weights; the engine ignores
+/// channel weights), else the row's weights, else `"linear"`. A Channel pick 1-bit alpha makes inert still shows as
+/// Channel (Note LY4: ENC-BC1-WEIGHTS-IGNORED says why).
+pub fn weighting_value(row: &str, p: &Profile) -> Value {
+    use engine::config::Bc1Weights;
     if p.encoder.perceptual {
         return Value::from("perceptual");
+    }
+    if row == BC1_WEIGHTING {
+        // The serde names, as `BC1_WEIGHTING_OPTIONS` lists them; a new variant fails to compile here.
+        return Value::from(match p.encoder.bc1_weights {
+            None | Some(Bc1Weights::Linear) => "linear",
+            Some(Bc1Weights::Channel) => "channel",
+        });
     }
     p.encoder
         .bc7_weights
@@ -426,7 +504,9 @@ pub fn hidden_reason(p: &Profile, field: &str) -> Option<&'static str> {
         "mips.coverage" if !is_cutout(p) => Some("used only by cutout and cutout + blend"),
         MSN_SOURCE if p.subtype != Subtype::Msn => Some("model-space normal (msn) only"),
         // Note CP: the weights reach bc7e only; the engine warns ENC-WEIGHTS-IGNORED anywhere else.
-        WEIGHTING if p.format != Format::Bc7 => Some("BC7 only"),
+        WEIGHTING if !weighting_applies(WEIGHTING, p.format) => Some("BC7 only"),
+        // Note LY4: channel weights reach plain BC1 and BC3's colour half; elsewhere ENC-BC1-WEIGHTS-IGNORED.
+        BC1_WEIGHTING if !weighting_applies(BC1_WEIGHTING, p.format) => Some("BC1 and BC3 only"),
         // Task 6g: the guard reaches bc7e only (the engine ignores it silently elsewhere, LR8); its four fields
         // are hidden and skipped by a bulk write alike.
         CHANNEL_GUARD
@@ -439,9 +519,6 @@ pub fn hidden_reason(p: &Profile, field: &str) -> Option<&'static str> {
             Some("BC7 only")
         }
         "encoder.bc1_alpha" if p.format != Format::Bc1 => Some("BC1 only"),
-        "encoder.perceptual" if !matches!(p.format, Format::Bc1 | Format::Bc3) => {
-            Some("BC1 and BC3 only (BC7: the BC7 weighting row)")
-        }
         "alpha.parallax" if p.subtype != Subtype::ComplexMaterial => {
             Some("complex material _m only")
         }
@@ -492,8 +569,8 @@ pub fn field_lock(target: Target, p: &Profile, field: &str) -> Option<&'static s
         "encoder.bc1_search" if !matches!(p.format, Format::Bc1 | Format::Bc3) => {
             Some("BC1 and BC3 only")
         }
-        // Note CP (fix round 1, I2): shown for a non-BC7 texture, the row is locked; it does nothing there.
-        WEIGHTING => hidden_reason(p, WEIGHTING),
+        // Note CP (fix round 1, I2), LY4: shown for a format it does not apply to, a weighting row is locked.
+        WEIGHTING | BC1_WEIGHTING => hidden_reason(p, field),
         CHANNEL_GUARD => hidden_reason(p, CHANNEL_GUARD),
         // The row's ticks lock one by one (`guard_channel_lock`): only A, only while on.
         "alpha.exact_opaque" => guard_channel_lock(p, 'A'),
@@ -604,6 +681,7 @@ pub fn field_help(field: &str) -> Option<&'static str> {
         "format" => "The block format of the DDS. The DDS tag row below sets its tag.",
         "encoder.effort" => "How long the encoder searches. Slower gives better quality at the same file size.",
         WEIGHTING => "How much the BC7 encoder weighs alpha against colour. Each entry in the list says what it does.",
+        BC1_WEIGHTING => "How the BC1 or BC3 encoder weighs the red, green and blue error against each other. Each entry in the list says what it does.",
         CHANNEL_GUARD => GUARD_HELP,
         "alpha.exact_opaque" => GUARD_A_HOVER,
         "encoder.channel_guard.r" | "encoder.channel_guard.g" | "encoder.channel_guard.b" => {
@@ -617,7 +695,6 @@ pub fn field_help(field: &str) -> Option<&'static str> {
         "resize_relative_to" => "What Resize is measured from: this texture's own size, or the size of the set's map in a texture-set slot.",
         "resize_floor" => "The longer side Resize never halves below.",
         "encoder.bc1_alpha" => BC1_ALPHA_HOVER,
-        "encoder.perceptual" => PERCEPTUAL_HOVER,
         "alpha.parallax" => PARALLAX_HOVER,
         "alpha.exr_straight" => EXR_STRAIGHT_HOVER,
         _ => return None,
@@ -710,8 +787,8 @@ pub(crate) fn views_of(
     fields
         .iter()
         .map(|&(field, label)| {
-            if field == WEIGHTING {
-                return weighting_view(target, job, label);
+            if is_weighting(field) {
+                return weighting_view(target, job, field, label);
             }
             if field == CHANNEL_GUARD {
                 return guard_view(target, job, label);
@@ -744,25 +821,35 @@ pub(crate) fn views_of(
         .collect()
 }
 
-/// The BC7 weighting row's view: its value and provenance come from whichever of its two fields decides it, and
-/// either one set in the texture's own entry marks it edited (Note CP).
-fn weighting_view(target: Target, job: &ResolvedJob, label: &'static str) -> FieldView {
+/// A weighting row's view (`row` is `WEIGHTING` or `BC1_WEIGHTING`): its value and provenance come from whichever of
+/// its two fields decides it, and either one set in the texture's own entry marks it edited (Notes CP, LY4).
+fn weighting_view(
+    target: Target,
+    job: &ResolvedJob,
+    row: &'static str,
+    label: &'static str,
+) -> FieldView {
     let prov = |f: &str| job.provenance.get(f).map(ToString::to_string);
     let e = &job.profile.encoder;
-    let decided_by = if !e.perceptual && e.bc7_weights.is_some() {
-        WEIGHTING
+    let weights = if row == BC1_WEIGHTING {
+        e.bc1_weights.is_some()
+    } else {
+        e.bc7_weights.is_some()
+    };
+    let decided_by = if !e.perceptual && weights {
+        row
     } else {
         "encoder.perceptual"
     };
     FieldView {
-        field: WEIGHTING,
+        field: row,
         label,
-        value: weighting_value(&job.profile),
+        value: weighting_value(row, &job.profile),
         provenance: prov(decided_by).unwrap_or_else(|| "builtin".into()),
-        edited: [WEIGHTING, "encoder.perceptual"]
+        edited: [row, "encoder.perceptual"]
             .iter()
             .any(|f| prov(f).as_deref() == Some("project_file")),
-        lock: field_lock(target, &job.profile, WEIGHTING),
+        lock: field_lock(target, &job.profile, row),
     }
 }
 

@@ -237,10 +237,11 @@ fn copy_settings(
             }
         });
         for (f, on) in fields.iter_mut() {
+            // A weighting row shows the pick it copies, `perceptual` included (Note LY4).
             let value = model
                 .project
                 .as_ref()
-                .and_then(|p| p.file_value(from, f))
+                .and_then(|p| crate::model::bulk::own_value(p, from, f))
                 .map_or(String::new(), |v| match v {
                     serde_json::Value::String(s) => s,
                     v => v.to_string(),

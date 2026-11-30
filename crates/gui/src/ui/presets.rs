@@ -1,11 +1,13 @@
 //! The preset creator (Note AM, owner design §2): a centre-column tab, or its own window when popped out (Note FB7).
 //! Drawing only: every edit is collected and applied to the `PresetsModel` after the view is drawn.
 use super::columns::RED;
-use super::settings_panel::{combo_for, options_of, subtype_label, Options};
+use super::settings_panel::{combo_for, options_of, subtype_label, weighting_combo, Options};
 use crate::look::Combo036 as _;
+use crate::model::bulk::field_label;
 use crate::model::fields::{
     encoding_options, field_hidden, field_lock, filter_option_lock, format_label, is_cutout,
-    BC1_ALPHA_HOVER, PERCEPTUAL_HOVER,
+    weighting_value, weighting_writes, FieldView, BC1_ALPHA_HOVER, BC1_WEIGHTING,
+    BC1_WEIGHTING_OPTIONS, PERCEPTUAL_HOVER,
 };
 use crate::model::presets::{
     is_data, layout, PresetsModel, Row, FAMILIES, FILL_ROLES, ORM_EXAMPLE, SWIZZLE_SOURCES,
@@ -492,7 +494,11 @@ fn tree(
                 field_row(ui, pm, row, p, scope, f, l, acts);
             }
             // Final review (GUI M2): vanilla-quality sets perceptual (FM42, FM43), so a copy can turn it off here.
-            if matches!(p.format, Format::Bc1 | Format::Bc3 | Format::Bc7) {
+            // Note LY4: BC1 and BC3 pick it in the texture panel's dropdown; BC7 keeps the tick (the editor has no
+            // BC7 weighting row).
+            if !field_hidden(p, BC1_WEIGHTING) {
+                weighting_row(ui, pm, row, p, scope, acts);
+            } else if p.format == Format::Bc7 {
                 let tick = Tick {
                     field: "encoder.perceptual",
                     label: "Perceptual",
@@ -577,12 +583,16 @@ fn hint_profile<'a>(row: &'a Row, scope: Scope) -> (Option<&'a Profile>, &'stati
     }
 }
 
-fn own_value(pm: &PresetsModel, st: Subtype, scope: Scope, field: &str) -> bool {
+/// The scope's own value of `field`, when it sets one.
+fn scoped(pm: &PresetsModel, st: Subtype, scope: Scope, field: &str) -> Option<Value> {
     match scope {
         None => pm.field(st, field),
         Some(s) => pm.branch_field(st, s, field),
     }
-    .is_some()
+}
+
+fn own_value(pm: &PresetsModel, st: Subtype, scope: Scope, field: &str) -> bool {
+    scoped(pm, st, scope, field).is_some()
 }
 
 fn set(st: Subtype, scope: Scope, field: &'static str, v: Value) -> Act {
@@ -729,6 +739,68 @@ fn threshold_row(
     hint(ui, name, h.map(|b| b.alpha.threshold.to_string()));
     reset(ui, own_value(pm, st, scope, "alpha.threshold"), || {
         acts.push(clear(st, scope, "alpha.threshold"))
+    });
+    ui.end_row();
+}
+
+/// Note LY4: the texture panel's BC1/BC3 weighting dropdown (`settings_panel::weighting_combo`, the same options,
+/// hovers and locks) over the scope's own `encoder.perceptual` and `encoder.bc1_weights`. A pick writes CP10's pair
+/// (`fields::weighting_writes`) over what the scope inherits (its hint profile), so an inherited perceptual or channel
+/// pick is overridden explicitly and Linear over nothing clears both; ↺ drops both.
+fn weighting_row(
+    ui: &mut egui::Ui,
+    pm: &PresetsModel,
+    row: &Row,
+    p: &Profile,
+    scope: Scope,
+    acts: &mut Vec<Act>,
+) {
+    let st = row.subtype;
+    let label = field_label(BC1_WEIGHTING);
+    let l = ui.label(label);
+    let view = FieldView {
+        field: BC1_WEIGHTING,
+        label,
+        value: weighting_value(BC1_WEIGHTING, p),
+        provenance: String::new(),
+        edited: false,
+        lock: None,
+    };
+    let id = egui::Id::unique(("preset-field", st, scope, BC1_WEIGHTING));
+    let (pick, c) = weighting_combo(ui, id, pm.target, p, &view, false);
+    c.labelled_by(l.id);
+    let (h, name) = hint_profile(row, scope);
+    if let Some(w) = pick.as_ref().and_then(Value::as_str) {
+        // Without a base, the scope's own values say what an override must cover (as the texture panel's do).
+        let (inherited, own_p, own_w) = match h {
+            Some(b) => (b, None, None),
+            None => (
+                p,
+                scoped(pm, st, scope, "encoder.perceptual"),
+                scoped(pm, st, scope, BC1_WEIGHTING),
+            ),
+        };
+        let writes = weighting_writes(BC1_WEIGHTING, w, inherited, own_p.as_ref(), own_w.as_ref());
+        for (f, v) in [("encoder.perceptual", writes.0), (BC1_WEIGHTING, writes.1)] {
+            acts.push(match v {
+                Some(v) => set(st, scope, f, v),
+                None => clear(st, scope, f),
+            });
+        }
+    }
+    let shown = |b: &Profile| {
+        let v = weighting_value(BC1_WEIGHTING, b);
+        BC1_WEIGHTING_OPTIONS
+            .iter()
+            .find(|o| v.as_str() == Some(o.0))
+            .map_or_else(String::new, |o| o.1.to_string())
+    };
+    hint(ui, name, h.map(shown));
+    let edited =
+        own_value(pm, st, scope, "encoder.perceptual") || own_value(pm, st, scope, BC1_WEIGHTING);
+    reset(ui, edited, || {
+        acts.push(clear(st, scope, "encoder.perceptual"));
+        acts.push(clear(st, scope, BC1_WEIGHTING));
     });
     ui.end_row();
 }

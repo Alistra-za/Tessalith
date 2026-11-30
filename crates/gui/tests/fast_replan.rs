@@ -1245,7 +1245,7 @@ fn an_ignored_bc1_weighting_note_clears_on_the_fast_replan() {
         notes(&m),
         [(
             Level::Info,
-            "The channel weighting has no effect: the format is not BC1 or BC3, so it is ignored. The file is fine."
+            "Channel weighted (the BC1/BC3 weighting) has no effect: the format is not BC1 or BC3, so it is ignored. The file is fine."
                 .to_string()
         )],
         "the full plan's one Note"
@@ -1266,6 +1266,56 @@ fn an_ignored_bc1_weighting_note_clears_on_the_fast_replan() {
     let again = fresh(d.path(), m.root.clone().unwrap());
     assert_eq!(weights(&again), (Format::Bc7, Some(Bc1Weights::Linear)));
     assert_eq!(notes(&again), vec![], "a fresh open agrees");
+}
+
+/// Note LY4 (CODING_STANDARDS B3b): a Format reset from rock01's own BC1 to the inherited BC7 drops its own channel
+/// pick once the full plan says what the format is. The fast re-plan alone writes nothing, so the pick is still there
+/// and the engine ignores it on BC7; the full plan's follow-up drops it, in the reset's undo step.
+#[test]
+fn a_format_reset_drops_the_channel_pick_after_the_full_plan() {
+    use engine::codes::Code;
+    use engine::config::{ColorTag, Format};
+    use sdc_gui::model::fields::BC1_WEIGHTING;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |_| {});
+    decided(&mut m, ROCK, Subtype::Diffuse);
+    m.hold_plan_results = false;
+    m.set_format(ROCK, Format::Bc1, ColorTag::Unorm);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.hold_plan_results = true;
+    let state = |m: &AppModel| {
+        let j = m.item(ROCK).unwrap().job.as_ref().unwrap();
+        let ignored = j
+            .warnings
+            .iter()
+            .any(|w| w.code == Code::EncBc1WeightsIgnored);
+        let own = m.project.as_ref().unwrap().file_value(ROCK, BC1_WEIGHTING);
+        (j.profile.format, own, ignored)
+    };
+    assert_eq!(state(&m), (Format::Bc1, Some(json!("channel")), false));
+    let steps = m.history.undo.len();
+    m.clear_field(ROCK, "format");
+    let (partials, full) = collect(&mut m, 1, 1);
+    assert!(
+        matches!(partials[0], WorkerMsg::Partial { result: Ok(_), .. }),
+        "the fast path ran"
+    );
+    deliver(&mut m, partials);
+    assert!(m.busy(), "the full plan is still out");
+    assert_eq!(
+        state(&m),
+        (Format::Bc7, Some(json!("channel")), true),
+        "the partial alone writes nothing"
+    );
+    finish(&mut m, full);
+    assert_eq!(
+        state(&m),
+        (Format::Bc7, None, false),
+        "the full plan drops it"
+    );
+    assert_eq!(m.history.undo.len(), steps + 1, "in the reset's step");
 }
 
 /// The bulk BC7 weighting row's reach of (Linear, Perceptual) over the diffuse and the normal, checked against what

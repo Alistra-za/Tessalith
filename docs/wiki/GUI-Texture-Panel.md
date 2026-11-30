@@ -28,7 +28,7 @@ Every row writes keys of the texture's `[files]` entry. The values each key take
 | Format | `format` |
 | Input content, DDS tag (under Compression) | `color.content`, `color.tag` |
 | Effort | The search setting of the texture's format: [below](#effort) |
-| BC7 weighting, Perceptual | `encoder.bc7_weights`, `encoder.perceptual` |
+| BC7 or BC1/BC3 weighting | `encoder.perceptual`, `encoder.bc7_weights`, `encoder.bc1_weights` |
 | Channel guard (BC7) | `encoder.channel_guard.r`, `.g`, `.b` and `alpha.exact_opaque`: [below](#channel-guard) |
 | DDS header | `header` |
 
@@ -40,7 +40,7 @@ Every row writes keys of the texture's `[files]` entry. The values each key take
 
 ### BC7 weighting against BC3
 
-*BC7 weighting* sets how much the built-in BC7 encoder weighs alpha against colour. It shows only for BC7.
+*BC7 weighting* (BC7) weighs alpha against colour; *BC1/BC3 weighting* has **Channel weighted** instead of alpha weights, for packed maps (`_rmaos`, [trade-off](Project-Config-Fields.md#encoder)). <!-- D:LY4 -->
 
 | Option | Use | Writes |
 |---|---|---|
