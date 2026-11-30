@@ -769,18 +769,22 @@ impl SetsDoc {
         }
     }
 
-    /// Note FC11, Task 13: record `changes` in the document's copy (if writable) and merge them into
-    /// `_sdc/generated.json` under `_sdc/generated.lock`, held from the read to the rename. The file is read once, the
-    /// changes are applied per path to what it holds (another instance's paths and kinds stay), and the result is
-    /// published bound to the hash it was merged from (absent: no-clobber), so a change by a program that is not
-    /// Tessalith in between refuses the write (rule 1). A refusal leaves the file as it was and returns what is still
-    /// to be recorded (`SideWrite::Refused`); no lock is held then. A failed write leaves the document's copy, which the
-    /// next Save writes, as before the sidecar; Note FC14: the error is returned, since a read-only document has no
-    /// such copy.
+    /// Note FC11, Task 13: merge `changes` into `_sdc/generated.json` under `_sdc/generated.lock`, held from the read
+    /// to the rename, then record them in the document's copy (if writable). The file is read once, the changes are
+    /// applied per path to what it holds (another instance's paths and kinds stay), and the result is published bound
+    /// to the hash it was merged from (absent: no-clobber), so a change by a program that is not Tessalith in between
+    /// refuses the write (rule 1). A refusal leaves the file as it was and returns what is still to be recorded
+    /// (`SideWrite::Refused`); no lock is held then. FS-C55: the document's own tables take the changes, so a record
+    /// only it holds (an earlier refusal) stays; a lock timeout (`SideWrite::Locked`) records nothing in either file. A
+    /// refused or failed write leaves the document's copy, which the next Save writes, as before the sidecar; Note
+    /// FC14: the error is returned, since a read-only document has no such copy.
     pub fn record_changes(&mut self, changes: &SideChanges) -> std::io::Result<SideWrite> {
-        // Each table becomes what the document held with the changes applied.
-        for (kind, delta) in &changes.tables {
-            let mut table = self.shas(kind);
+        let written = self.merge_into_sidecar(changes);
+        if matches!(written, Ok(SideWrite::Locked)) {
+            return written;
+        }
+        for (kind, delta) in changes.tables.iter().filter(|(_, d)| !d.is_empty()) {
+            let mut table = self.doc_shas(kind);
             for (path, sha) in delta {
                 match sha {
                     Some(sha) => table.insert(path.clone(), sha.clone()),
@@ -792,7 +796,6 @@ impl SetsDoc {
         if let Some(sha) = &changes.last_json_sha256 {
             self.record_project_hash(LAST_SHA, sha.as_deref().map(Value::from));
         }
-        let written = self.merge_into_sidecar(changes);
         if !matches!(written, Ok(SideWrite::Written | SideWrite::Unchanged)) {
             self.forget_in_side(changes);
         }
@@ -3060,6 +3063,35 @@ mod tests {
         );
     }
 
+    /// FS-C55 (fs-t13 I2): a CS PBR record refused by the sidecar is kept in the document; another kind's write then
+    /// loads the sidecar's older CS PBR table into memory, and a later CS PBR record must still leave the refused path
+    /// in the document. Catches a document table rebuilt from the sidecar's table.
+    #[test]
+    fn a_record_only_the_document_holds_survives_another_kinds_write() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("_sdc").join("generated.json");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, br#"{"cs_pbr_sha256":{"x.json":"0"}}"#).unwrap();
+        let mut s = SetsDoc::open(d.path());
+        assert!(!s.read_only(), "guard: the document is writable");
+        // The same records in other bytes before the swap: the merge is refused as changed meanwhile.
+        let q = p.clone();
+        let hook = engine::publish::on_before_swap(&p, move || {
+            std::fs::write(&q, br#"{ "cs_pbr_sha256": { "x.json": "0" } }"#).unwrap();
+        });
+        refusal(s.record_changes(&record(CS_SHA, "a.json", "1")).unwrap());
+        drop(hook);
+        assert!(s.doc_shas(CS_SHA).contains_key("a.json"), "guard");
+        let cm = s.record_changes(&record(CM_SHA, "c.json", "3")).unwrap();
+        assert_eq!(cm, SideWrite::Written, "guard: another kind's write");
+        let cs = s.record_changes(&record(CS_SHA, "b.json", "2")).unwrap();
+        assert_eq!(cs, SideWrite::Written);
+        assert_eq!(
+            s.doc_shas(CS_SHA),
+            shas(&[("a.json", "1"), ("b.json", "2"), ("x.json", "0")])
+        );
+    }
+
     /// Task 13: two instances record different kinds; the file holds both. Catches a write of the instance's own
     /// in-memory map, which has never seen the other's kind.
     #[test]
@@ -3169,13 +3201,16 @@ mod tests {
         let p = a.sidecar_path();
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, b"{not json").unwrap();
-        refusal(a.record_changes(&record(CS_SHA, "a.json", "1")).unwrap());
+        // The refusal stays alive across both probes, as a row holds it.
+        let held = a.record_changes(&record(CS_SHA, "a.json", "1")).unwrap();
+        assert!(matches!(held, SideWrite::Refused { .. }), "{held:?}");
         let lock = p.with_file_name("generated.lock");
         assert!(FileLock::take(&lock, std::time::Duration::ZERO)
             .unwrap()
             .is_some());
         let (reason, ..) = refusal(b.record_changes(&record(CS_SHA, "b.json", "2")).unwrap());
         assert_eq!(reason, NotWrittenReason::Unparsable, "not Locked");
+        assert!(matches!(held, SideWrite::Refused { .. }), "still held");
     }
 
     /// Review r3 I2: an approved retry merges into the bytes the user approved. Catches a retry that applies its delta

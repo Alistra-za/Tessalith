@@ -3976,13 +3976,15 @@ impl AppModel {
 
     /// What a write of `_sdc/generated.json` says to the user (Task 13): a note, and for a refusal one `Sidecar` row of
     /// the export's list, which carries what is still to be recorded (a second refusal of the same export adds its
-    /// changes to that row). Returns whether `sdc-project.toml` is read-only, which then has no saved copy to make.
+    /// changes to that row). Returns whether there is no saved copy to make: `sdc-project.toml` is read-only, or the lock
+    /// timed out, which recorded nothing in it (FS-C55).
     fn note_side(&mut self, side: std::io::Result<crate::sets_doc::SideWrite>) -> bool {
         use crate::sets_doc::SideWrite;
         let Some(d) = self.sets_doc.as_ref() else {
             return false;
         };
         let read_only = d.read_only();
+        let locked = matches!(side, Ok(SideWrite::Locked));
         let path = d.sidecar_path();
         let note = |notes: &mut Vec<String>, text: String| {
             if !notes.contains(&text) {
@@ -4034,7 +4036,7 @@ impl AppModel {
             Err(e) if read_only => note(&mut self.export.notes, format!("hash not recorded: {e}")),
             Err(_) => {}
         }
-        read_only
+        read_only || locked
     }
 
     /// The hash recorded for Tessalith's last PGPatcher JSON at `path` (#43: per name), which Review's preview reads.
@@ -7122,6 +7124,21 @@ mod tests {
         let now: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&side).unwrap()).unwrap();
         assert_eq!(now["cs_pbr_sha256"]["a.json"], "1");
+    }
+
+    /// FS-C55: a lock timeout recorded nothing in a writable `sdc-project.toml`, so the finisher makes no saved copy
+    /// (no save, no "written with the next Save" note); the note says the hash was not recorded. Catches a `note_side`
+    /// that stops the save only for a read-only document.
+    #[test]
+    fn a_lock_timeout_makes_no_saved_copy() {
+        use crate::sets_doc::{SetsDoc, SideWrite};
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(crate::sets_doc::FILE_NAME), "[project]\n").unwrap();
+        let mut m = bare_model();
+        m.sets_doc = Some(SetsDoc::open(d.path()));
+        assert!(!m.sets_doc.as_ref().unwrap().read_only(), "guard");
+        assert!(m.note_side(Ok(SideWrite::Locked)), "no saved copy");
+        assert_eq!(m.export.notes, [SIDECAR_LOCKED]);
     }
 
     /// Note FC5: a cancelled run makes no NIF export due; a run that ended otherwise (here a failure) does.

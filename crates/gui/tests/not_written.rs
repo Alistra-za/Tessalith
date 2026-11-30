@@ -1416,3 +1416,34 @@ fn a_writer_is_refused_while_another_process_holds_the_lock() {
     assert_eq!(doc.record_changes(&changes).unwrap(), SideWrite::Written);
     assert!(read(&side).starts_with(b"{"));
 }
+
+/// FS-C55 (fs-t13 I2): a lock timeout records nothing anywhere, as its note says: the writable `sdc-project.toml` is
+/// left as it was, so no save follows with a record the sidecar never took. Catches a record made in the document
+/// before the lock is taken.
+#[cfg(windows)]
+#[test]
+fn a_lock_timeout_leaves_the_document_as_it_was() {
+    use engine::publish::test_support::LockChild;
+    use sdc_gui::sets_doc::{SetsDoc, SideChanges, SideWrite};
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("sdc-project.toml"), "[project]\n").unwrap();
+    let mut doc = SetsDoc::open(d.path());
+    assert!(!doc.read_only(), "guard: the document is writable");
+    let (text, dirty) = (doc.text(), doc.is_dirty());
+    let changes = SideChanges {
+        tables: [(
+            "cs_pbr_sha256".to_string(),
+            [("a.json".to_string(), Some("1".to_string()))].into(),
+        )]
+        .into(),
+        last_json_sha256: Some(Some("L".to_string())),
+    };
+    let lock = doc.sidecar_path().with_file_name("generated.lock");
+    let child = LockChild::spawn("not_written::lock_child", &lock);
+    assert_eq!(doc.record_changes(&changes).unwrap(), SideWrite::Locked);
+    child.release();
+    assert_eq!(doc.text(), text, "the document takes nothing");
+    assert_eq!(doc.is_dirty(), dirty);
+    assert!(doc.cs_pbr_shas().is_empty());
+    assert_eq!(doc.last_json_sha256(), None);
+}
