@@ -216,6 +216,8 @@ fn pgp_rows(e: &SetEntry) -> Vec<JsonRow> {
         };
         let mapped = pgp_mapped(key);
         let value = match spec.kind {
+            // Note NA6: "use the mesh's value" copies as itself.
+            _ if crate::pgp::settings::mesh_fallback(key, v) => Some(v.clone()),
             KeyKind::OnlyTrue | KeyKind::Tri | KeyKind::Object => v.is_boolean().then(|| v.clone()),
             KeyKind::Number(range) => v.is_number().then(|| {
                 // A mapped key on a set with a texture-set block reaches the settings through the block and the CS

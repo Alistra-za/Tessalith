@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- TruePBR: while Emissive, Subsurface or Multilayer is on, an emissive, subsurface or coat value you haven't set is written as a PBR default (colours white, emissive scale, opacity, coat strength and roughness 1, coat specular level 0.04) instead of leaving PGPatcher to read mesh fields that hold something else or, for emissive, are often black. Sets with those features on export these values from now on, sets made emissive by a `_g` included. **Use the mesh's** beside the emissive colour or scale keeps the mesh's value. A CS PBR texture-set file writes the same values as the set's PGPatcher entry for anything its block leaves out. An unset number with no default reads "not set" and moves from a working value. Numbers added from the JSON editor's **+ key** start at a working value instead of 0, and the CS PBR texture set's subsurface and fuzz ticks start visible.
 - 3D preview: the bundled studio HDRI is gone. **View ▾ > Background > HDRI file…** loads your own Radiance `.hdr` (2:1, 64 to 4096 pixels wide) as the background and ambient light, remembered for both 3D panels; with a solid background, shiny surfaces reflect an environment made from the scene's ambient light. An old `hdri = true` in `gui.toml` loads as a solid background.
 - 3D preview: the sun and the point light cast shadows.
 - 3D preview: **View ▾ > Background > Gradient** is black from the middle of the view up and a warm grey at the bottom, with a floor of that grey under the model that catches the sun's and the point light's shadows.

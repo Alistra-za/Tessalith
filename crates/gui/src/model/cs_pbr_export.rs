@@ -55,6 +55,7 @@ use super::pbr_export::{file_name_problem, json_entries};
 use super::AppModel;
 use crate::sets_doc::SetEntry;
 use engine::config::Target;
+use engine::sets::same_id;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -142,16 +143,31 @@ pub fn prepare(m: &AppModel) -> Option<PendingCs> {
         ..Default::default()
     };
     let mut done = BTreeSet::new();
+    // Note NA7: each set's PGPatcher entry as the writer writes it, which a texture-set file mirrors. A set whose
+    // entry is written mirrors it, and so does one on statics Auto whose scan cannot be read (owner, 2026-11-29); the
+    // box off and statics Never mirror nothing.
+    let written: Vec<(String, Json)> = json_entries(m)
+        .iter()
+        .filter(|(v, _)| m.mirrors_entry(v))
+        .map(|(v, e)| (v.id.clone(), crate::pgp::writer::entry_node(e).to_value()))
+        .collect();
     // Note HF9: only the sets in the run write their files; the others' stay as they are.
     for e in entries.iter().filter(|e| m.in_run_id(&e.id)) {
         for (kind, b) in blocks(e) {
             let mut values = b.values.clone();
             values.retain(|k, v| writable(kind, k, v));
-            let left_out = b
+            let left_out: Vec<String> = b
                 .bad
                 .iter()
-                .chain(b.values.keys().filter(|k| !values.contains_key(*k)));
-            for k in left_out {
+                .chain(b.values.keys().filter(|k| !values.contains_key(*k)))
+                .cloned()
+                .collect();
+            if kind == Kind::Txst {
+                if let Some((_, entry)) = written.iter().find(|(id, _)| same_id(id, &e.id)) {
+                    mirror(&mut values, entry, &left_out);
+                }
+            }
+            for k in &left_out {
                 p.notes.push(format!(
                     "{}: {}.{k} has the wrong type and was left out",
                     e.id,
@@ -194,6 +210,48 @@ pub fn prepare(m: &AppModel) -> Option<PendingCs> {
         ));
     }
     Some(p)
+}
+
+/// Note NA7 (owner): "the texture set should always mirror values unless deliberately unlinked". A mapped key the
+/// block leaves out (design §5.1: the block is the source of the keys it maps) takes the value the set's PGPatcher
+/// entry writes for it, so the two files agree: the subsurface and coat defaults of a live feature (NA5) and the glint
+/// values (AG123) where CS's own defaults differ, glint's `enabled` included. A key the block holds is written as the
+/// block holds it; one it holds with the wrong type (`rejected`, reported as left out) stays out, never replaced. A
+/// value CS would not read is not written. A set that mirrors nothing (the PGPatcher box off, statics Never) writes its
+/// block as it is.
+fn mirror(values: &mut Map<String, Json>, entry: &Json, rejected: &[String]) {
+    for (cs, pgp) in super::cs_pbr::PGP_MAP {
+        let (top, inner) = match cs.split_once('.') {
+            Some((o, k)) => (o, Some(k)),
+            None => (cs, None),
+        };
+        if rejected.iter().any(|r| r == top) {
+            continue;
+        }
+        let got = match pgp.split_once('.') {
+            // The writer never writes `glint_on`: it writes the `glint` object, and only while glint is on.
+            None if pgp == "glint_on" => entry.get("glint").map(|_| json!(true)),
+            Some((o, k)) => entry.get(o).and_then(|g| g.get(k)).cloned(),
+            None => entry.get(pgp).cloned(),
+        };
+        let Some(v) = got else { continue };
+        match inner {
+            Some(k) if (k == "enabled" && v.is_boolean()) || (k != "enabled" && v.is_number()) => {
+                if let Some(g) = values
+                    .entry(top.to_string())
+                    .or_insert_with(|| json!({}))
+                    .as_object_mut()
+                {
+                    g.entry(k.to_string()).or_insert(v);
+                }
+            }
+            Some(_) => {}
+            None if writable(Kind::Txst, top, &v) => {
+                values.entry(top.to_string()).or_insert(v);
+            }
+            None => {}
+        }
+    }
 }
 
 /// After a clean export (design §5, ruling R4): write each file unless it was edited outside sdc, then report the
@@ -281,5 +339,54 @@ impl super::json_finish::Guarded for PendingCs {
     }
     fn preview(r: &mut crate::sets_doc::RecordPreview, shas: &BTreeMap<String, String>) {
         r.set_cs_pbr_shas(shas);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Note NA7: a key the block holds stays the block's even where the entry differs; a rejected key stays out; glint's
+    /// `enabled` follows the entry's `glint` object; a value CS would not read is not written.
+    #[test]
+    fn mirror_fills_only_what_the_block_leaves_out() {
+        let entry = json!({
+            "specular_level": 0.04,
+            "subsurface_opacity": 1.0,
+            "subsurface_color": [1.0, 1.0],
+            "coat_strength": 1.0,
+            "glint": {"log_microfacet_density": 10.0, "screen_space_scale": "big"},
+        });
+        let mut values = Map::new();
+        values.insert("specularLevel".into(), json!(0.06));
+        mirror(&mut values, &entry, &["coatStrength".to_string()]);
+        assert_eq!(
+            values["specularLevel"],
+            json!(0.06),
+            "the block's own value"
+        );
+        assert_eq!(values["subsurfaceOpacity"], json!(1.0));
+        assert_eq!(
+            values.get("subsurfaceColor"),
+            None,
+            "two channels: CS would not read it"
+        );
+        assert_eq!(values.get("coatStrength"), None, "rejected: stays out");
+        assert_eq!(
+            values["glintParameters"],
+            json!({"enabled": true, "logMicrofacetDensity": 10.0})
+        );
+
+        // A glint key the block holds stays the block's.
+        let mut values = Map::new();
+        values.insert(
+            "glintParameters".into(),
+            json!({"enabled": false, "logMicrofacetDensity": 20.0}),
+        );
+        mirror(&mut values, &entry, &[]);
+        assert_eq!(
+            values["glintParameters"],
+            json!({"enabled": false, "logMicrofacetDensity": 20.0})
+        );
     }
 }

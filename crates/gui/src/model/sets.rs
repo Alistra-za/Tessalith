@@ -5053,6 +5053,28 @@ impl AppModel {
         });
     }
 
+    /// Note NA2: the edits of a TruePBR control (the set editor's card, the JSON editor) as `set_json_values` makes
+    /// them, plus the companion values a switch turned on brings (`pgp::settings::enable_fills`): the same undo step.
+    /// Only a companion that is unset or zero in the set is filled. Paste, undo and Problems fixes call
+    /// `set_json_value(s)` and write only what they hold.
+    pub fn set_json_from_control(&mut self, set: &str, mut edits: Vec<(String, Option<Value>)>) {
+        // The card calls this every frame, mostly with no edit: look the set up only for a switch turned on.
+        let switched_on = edits.iter().any(|(_, v)| *v == Some(Value::Bool(true)));
+        if let Some(v) = switched_on.then(|| self.view_of(set)).flatten() {
+            // A texture-set value of the wrong type is left out of the settings, but it stays the user's.
+            let unreadable: Vec<&str> = v.cs_txst.as_deref().map_or(vec![], |b| {
+                super::cs_pbr::PGP_MAP
+                    .iter()
+                    .filter(|(cs, _)| b.bad.iter().any(|k| k == cs))
+                    .map(|&(_, pgp)| pgp)
+                    .collect()
+            });
+            let fills = crate::pgp::settings::enable_fills(&edits, &v.settings, &unreadable);
+            edits.extend(fills);
+        }
+        self.set_json_values(set, edits);
+    }
+
     /// Note FN5: turn feature `f` of set `set` off as a step of its own, so the click never joins a hand edit of the
     /// same key just before it (`set_json_value` merges per set and key) and one undo brings the feature back.
     pub fn turn_feature_off(&mut self, set: &str, f: crate::pgp::settings::Feature) {

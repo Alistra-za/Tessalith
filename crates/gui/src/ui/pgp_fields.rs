@@ -14,8 +14,9 @@ use crate::pgp::prefix::{
 };
 use crate::pgp::schema::{grass_ignores, spec, Group, KeyKind, KeySpec, NumRange, KEYS};
 use crate::pgp::settings::{
-    blocked_by, feature_key, feature_on, number_default, rgb_default, rgb_of, sub_edits, sub_mode,
-    subsurface_group_open, Feature, Settings, SubMode, FEATURE_KEYS, FOLIAGE_KEY, RGB_MAX,
+    blocked_by, feature_key, feature_on, mesh_fallback, number_default, rgb_default, rgb_of,
+    start_number, sub_edits, sub_mode, subsurface_group_open, Feature, Settings, SubMode,
+    FEATURE_KEYS, FOLIAGE_KEY, MESH_FALLBACK_KEYS, MESH_VALUE, RGB_MAX,
 };
 use crate::pgp::writer::FIXED_NUMBERS;
 use eframe::egui;
@@ -334,7 +335,7 @@ pub(super) fn panel_main(ui: &mut egui::Ui, model: &mut AppModel, c: &Ctx<'_>) {
     }
     alpha_section(ui, c, &mut edits);
     matching(ui, c, &mut edits);
-    model.set_json_values(c.set, edits);
+    model.set_json_from_control(c.set, edits);
 }
 
 /// Advanced TruePBR settings: the keys most sets never need, collapsed.
@@ -371,7 +372,7 @@ pub(super) fn panel_advanced(ui: &mut egui::Ui, model: &mut AppModel, c: &Ctx<'_
             }
         },
     );
-    model.set_json_values(c.set, edits);
+    model.set_json_from_control(c.set, edits);
 }
 
 /// Subsurface keys the selector owns instead of the generic rows.
@@ -705,6 +706,16 @@ pub(crate) fn control(
     edits: &mut Vec<(String, Option<Value>)>,
 ) -> Option<egui::Response> {
     let key = edit_key(k.key).to_string();
+    // Note NA6: a key stored as the mesh's own value says so; the row's reset brings the default back.
+    if value.as_ref().is_some_and(|v| mesh_fallback(k.key, v)) {
+        let what = match k.kind {
+            KeyKind::Rgb | KeyKind::Rgba => MESH_COLOUR,
+            _ => MESH_NUMBER,
+        };
+        ui.label(egui::RichText::new(what).weak())
+            .on_hover_text(MESH_HOVER);
+        return None;
+    }
     match k.kind {
         KeyKind::OnlyTrue | KeyKind::Object => {
             let mut on = value.and_then(|v| v.as_bool()).unwrap_or(false);
@@ -765,7 +776,11 @@ pub(crate) fn control(
             });
             let unset_unknown = value.is_none() && default.is_none();
             let stored = value.as_ref().and_then(Value::as_f64);
-            let mut x = stored.or(default).unwrap_or(0.0);
+            // Note NA4: an unset box drags from where the key does something (NA1), not from 0.
+            let mut x = stored
+                .or(default)
+                .or_else(|| start_number(k.key))
+                .unwrap_or(0.0);
             let (lo, hi) = range.bounds();
             // The parser is the only place a typed number is seen before DragValue clamps it.
             let typed_outside = std::cell::Cell::new(false);
@@ -792,6 +807,7 @@ pub(crate) fn control(
                     let r = super::name_input(ui.add(drag), k.label);
                     let r = match stored.and_then(|s| k.drag.stored_hover(s)) {
                         Some(t) => r.on_hover_text(t),
+                        None if unset_unknown => r.on_hover_text(UNSET_HOVER),
                         None => r,
                     };
                     let stored_outside = stored.is_some_and(|s| range.clamp(s) != s);
@@ -799,6 +815,7 @@ pub(crate) fn control(
                     if (typed_outside.get() || stored_outside) && !range.note().is_empty() {
                         ui.label(egui::RichText::new(range.note()).small().color(AMBER));
                     }
+                    mesh_button(ui, k, edits);
                     r
                 })
                 .inner;
@@ -871,6 +888,7 @@ pub(crate) fn control(
                     );
                     changed |= super::name_input(r, &format!("{} {channel}", k.label)).changed();
                 }
+                mesh_button(ui, k, edits);
             });
             if changed {
                 edits.push((key, Some(json!(rgb))));
@@ -880,6 +898,30 @@ pub(crate) fn control(
     }
     None
 }
+
+/// Note NA6: the "Use the mesh's" button of a `MESH_FALLBACK_KEYS` key: stores `MESH_VALUE`, so the writer leaves the
+/// key out and PGPatcher keeps the mesh's own value.
+fn mesh_button(ui: &mut egui::Ui, k: &KeySpec, edits: &mut Vec<Edit>) {
+    if !MESH_FALLBACK_KEYS.contains(&k.key) {
+        return;
+    }
+    let r = ui.small_button("Use the mesh's").on_hover_text(MESH_HOVER);
+    // Built only for a fallback key's row (two rows at most), so the name's allocation is not per row of the card.
+    if super::name_input(r, &format!("Use the mesh's {}", k.label.to_lowercase())).clicked() {
+        edits.push((edit_key(k.key).to_string(), Some(json!(MESH_VALUE))));
+    }
+}
+
+/// Note NA6: what a key stored as the mesh's own value reads, and its hover.
+pub const MESH_COLOUR: &str = "the mesh's own colour";
+pub const MESH_NUMBER: &str = "the mesh's own value";
+pub const MESH_HOVER: &str = "The JSON leaves this key out, so PGPatcher keeps the value the mesh already has. \
+     Many meshes store a black emissive colour because their vanilla shader could not use one. Reset writes the \
+     default again.";
+
+/// Note NA4: the hover of every unset number with no default.
+pub const UNSET_HOVER: &str =
+    "Not set: the JSON leaves this key out, so PGPatcher keeps the value the mesh already has.";
 
 /// egui's own number parsing (whitespace ignored, U+2212 read as a minus), so the box accepts what it always did.
 fn parse_number(s: &str) -> Option<f64> {

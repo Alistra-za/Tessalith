@@ -5,19 +5,28 @@
 use super::columns::{AMBER, RED};
 use crate::look::Combo036 as _;
 use crate::model::cs_pbr::{
-    check_edid, check_text, field_label, fields, pgp_box_text, set_key, single_pass_text,
-    statics_text, templates, CsBlock, EdidCheck, Field, FieldKind, Kind, ScanRecords, Statics,
+    check_edid, check_text, field_label, fields, pgp_box_text, single_pass_text, statics_text,
+    templates, CsBlock, EdidCheck, EntryState, Field, FieldKind, Kind, ScanRecords, Statics,
     StaticsStatus, GLINT_FIELDS, LANDSCAPE_UNREAD, NOT_CHECKED, NO_TXST_USES, PGP_BOX,
     PGP_BOX_UNAVAILABLE,
 };
-use crate::model::cs_pbr::{field_note, mato_synced, SHARED_FIELDS, SINGLE_PASS};
+use crate::model::cs_pbr::{
+    field_note, mato_synced, tick_value, PGP_MAP, SHARED_FIELDS, SINGLE_PASS,
+};
 use crate::model::cs_pbr_export::{refusals, MATO_SPECULAR};
 use crate::model::sets::{is_json_set, is_pbr_landscape, SetView};
 use crate::model::AppModel;
 use eframe::egui;
+use modscan::store::TexKey;
 use serde_json::{json, Value as Json};
 
 pub const SECTION: &str = "CS PBR records";
+/// Under the PGPatcher box of a set whose entry matches nothing, so the PGPatcher JSON leaves it out whatever the
+/// statics mode says.
+pub const NO_ENTRY_NO_MATCH: &str =
+    "No PGPatcher entry is written: no match applies (see Matching).";
+/// Note NA2: beside the row of a field whose stored value has the wrong type.
+pub const WRONG_TYPE_ROW: &str = "wrong type, not exported; untick to clear it";
 /// Note BM: the PBR Landscape card's title.
 pub const CARD: &str = "PBR Landscape";
 /// Note BM: after the count of texture-set rows the card hides.
@@ -61,6 +70,15 @@ pub const SHARED: &str = "Shared (texture set, material object and PGPatcher JSO
 fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, card: bool) {
     let mut acts = vec![];
     let m: &AppModel = model;
+    // Once per draw: on Auto the statics status builds the match key and reads the scan. Every row below takes it
+    // from here, so one frame asks once.
+    let (st, key) = m.statics_and_key(v);
+    let frame = Frame {
+        card,
+        state: m.entry_state_with(v, &st),
+        st: &st,
+        key: key.as_ref(),
+    };
     // Layout v2 A3 (A12): the records panel counts its blocks in the header; the card has no header value.
     let n = [Kind::Txst, Kind::Mato]
         .into_iter()
@@ -80,7 +98,8 @@ fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, card: bool) {
                 acts.push(Act::Refresh);
             }
             if card {
-                shared(ui, v, &mut acts);
+                // Note NA7: unset mapped texture-set fields take the PGPatcher entry's values while the file mirrors it.
+                shared(ui, v, Link::of(v, frame.state.mirrors), &mut acts);
             }
             for kind in [Kind::Txst, Kind::Mato] {
                 ui.separator();
@@ -95,9 +114,9 @@ fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, card: bool) {
                         ui,
                         m,
                         v,
+                        frame,
                         kind,
                         b.unwrap_or(&CsBlock::default()),
-                        card,
                         &mut acts,
                     ),
                 }
@@ -123,7 +142,7 @@ fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, card: bool) {
 }
 
 /// Note BM16: the shared fields, shown with the texture set's value and written to every block that follows it.
-fn shared(ui: &mut egui::Ui, v: &SetView, acts: &mut Vec<Act>) {
+fn shared(ui: &mut egui::Ui, v: &SetView, link: Link, acts: &mut Vec<Act>) {
     ui.separator();
     ui.strong(SHARED);
     let default = CsBlock::default();
@@ -133,7 +152,7 @@ fn shared(ui: &mut egui::Ui, v: &SetView, acts: &mut Vec<Act>) {
         .iter()
         .filter(|f| SHARED_FIELDS.contains(&f.name))
     {
-        field_row(ui, Kind::Txst, f, b.values.get(f.name), &mut own);
+        field_row(ui, Kind::Txst, f, b, link, &mut own);
     }
     acts.extend(own.into_iter().map(|a| match a {
         Act::Value(_, k, x) => Act::Shared(k, x),
@@ -160,7 +179,7 @@ fn mato_shared(ui: &mut egui::Ui, v: &SetView, b: &CsBlock, acts: &mut Vec<Act>)
                 }
             });
         } else {
-            field_row(ui, Kind::Mato, f, b.values.get(f.name), acts);
+            field_row(ui, Kind::Mato, f, b, Link::NONE, acts);
             if ui
                 .small_button(format!("Sync {}", field_label(f.name)))
                 .on_hover_text("Use the shared value again")
@@ -172,17 +191,28 @@ fn mato_shared(ui: &mut egui::Ui, v: &SetView, b: &CsBlock, acts: &mut Vec<Act>)
     }
 }
 
-/// `card`: drawn in the PBR Landscape card, where the texture set has no Remove and the PGPatcher box replaces the
-/// statics choice.
+/// What one draw of the CS card reads once: the card flag, the mirror answer, the statics status and the match key it
+/// was read with (`AppModel::statics_and_key`).
+#[derive(Clone, Copy)]
+struct Frame<'a> {
+    /// Drawn in the PBR Landscape card, where the texture set has no Remove and the PGPatcher box replaces the
+    /// statics choice.
+    card: bool,
+    state: EntryState,
+    st: &'a Option<StaticsStatus>,
+    key: Option<&'a TexKey>,
+}
+
 fn block(
     ui: &mut egui::Ui,
     m: &AppModel,
     v: &SetView,
+    frame: Frame,
     kind: Kind,
     b: &CsBlock,
-    card: bool,
     acts: &mut Vec<Act>,
 ) {
+    let Frame { card, state, .. } = frame;
     let removable = !(card && kind == Kind::Txst);
     ui.horizontal(|ui| {
         ui.strong(kind.label());
@@ -208,21 +238,31 @@ fn block(
     // Note BM: in the card the box comes first, since it decides which texture-set rows apply.
     let landscape = card && kind == Kind::Txst;
     if landscape {
-        pgp_box(ui, m, v, b, acts);
+        pgp_box(ui, m, v, frame, b, acts);
     }
-    let pgp = landscape && m.pgp_written(v);
+    // Note NA7: `link`: unset mapped fields take the entry's values (the file mirrors it); `pgp`: the entry is written.
+    let link = if kind == Kind::Txst {
+        Link::of(v, state.mirrors)
+    } else {
+        Link::NONE
+    };
+    let pgp = landscape && kind == Kind::Txst && state.written;
     let mut hidden = 0;
     for f in fields(kind) {
         // Note BM16: in the card the shared fields are edited in the Shared section (and below for an unsynced block).
         if card && SHARED_FIELDS.contains(&f.name) {
             continue;
         }
-        if landscape && !pgp && LANDSCAPE_UNREAD.contains(&f.name) && !b.values.contains_key(f.name)
+        if landscape
+            && !pgp
+            && LANDSCAPE_UNREAD.contains(&f.name)
+            && !b.values.contains_key(f.name)
+            && !b.bad.iter().any(|k| k == f.name)
         {
             hidden += 1;
             continue;
         }
-        field_row(ui, kind, f, b.values.get(f.name), acts);
+        field_row(ui, kind, f, b, link, acts);
     }
     if card && kind == Kind::Mato {
         mato_shared(ui, v, b, acts);
@@ -236,19 +276,14 @@ fn block(
             format!("{k}: wrong type in sdc-project.toml; not exported"),
         );
     }
-    edids(ui, m, v, kind, b, acts);
+    edids(ui, m, v, frame, kind, b, acts);
     if kind == Kind::Txst && !card {
-        statics(ui, m, v, b, acts);
+        statics(ui, v, frame, b, acts);
     }
 }
 
-fn default_of(f: &Field) -> Json {
-    match f.kind {
-        FieldKind::Num => json!(f.default),
-        FieldKind::Rgb => json!([f.default, f.default, f.default]),
-        FieldKind::Glint => json!({"enabled": true}),
-    }
-}
+/// Note NA7: the start of an unset mapped texture-set field's text while the file mirrors the PGPatcher entry.
+pub const ENTRY_VALUE: &str = "PGPatcher entry's value, else ";
 
 fn default_text(kind: Kind, f: &Field) -> String {
     match f.kind {
@@ -259,6 +294,14 @@ fn default_text(kind: Kind, f: &Field) -> String {
         FieldKind::Rgb => format!("CS default: {0}, {0}, {0}", f.default),
         FieldKind::Num => format!("CS default: {}", f.default),
     }
+}
+
+/// Note NA7: the number the PGPatcher entry writes for glint field `name` when nothing sets it (AG123).
+fn mirrored_glint(name: &str) -> Option<f64> {
+    let (_, pgp) = PGP_MAP
+        .iter()
+        .find(|(cs, _)| cs.strip_prefix("glintParameters.") == Some(name))?;
+    crate::pgp::settings::number_default(pgp)
 }
 
 /// A number box for `f`; the caller names it (E28).
@@ -273,9 +316,45 @@ fn drag(ui: &mut egui::Ui, x: &mut f64, f: &Field) -> egui::Response {
     )
 }
 
-fn field_row(ui: &mut egui::Ui, kind: Kind, f: &Field, cur: Option<&Json>, acts: &mut Vec<Act>) {
+/// What a texture-set field's block mirrors of the set's PGPatcher entry (Note NA7).
+#[derive(Clone, Copy)]
+struct Link {
+    /// The file mirrors the entry: an unset mapped field is exported as the entry writes it.
+    entry: bool,
+    /// An unset glint number starts from the entry's value: the entry carries a glint object, which it does only while
+    /// glint is live.
+    glint: bool,
+}
+
+impl Link {
+    const NONE: Link = Link {
+        entry: false,
+        glint: false,
+    };
+
+    fn of(v: &SetView, mirrors: bool) -> Link {
+        Link {
+            entry: mirrors,
+            glint: mirrors
+                && crate::pgp::writer::live(&v.settings, crate::pgp::settings::Feature::Glint),
+        }
+    }
+}
+
+/// A texture-set field row; `link` says what of the PGPatcher entry an unset field takes.
+fn field_row(
+    ui: &mut egui::Ui,
+    kind: Kind,
+    f: &Field,
+    b: &CsBlock,
+    link: Link,
+    acts: &mut Vec<Act>,
+) {
+    let cur = b.values.get(f.name);
+    // Note NA2: a value of the wrong type is the user's: its row reads as set, and a click only clears it.
+    let bad = b.bad.iter().any(|k| k == f.name);
     ui.horizontal_wrapped(|ui| {
-        let mut on = cur.is_some();
+        let mut on = cur.is_some() || bad;
         if ui
             .checkbox(&mut on, field_label(f.name))
             .on_hover_text(match field_note(kind, f.name) {
@@ -284,10 +363,21 @@ fn field_row(ui: &mut egui::Ui, kind: Kind, f: &Field, cur: Option<&Json>, acts:
             })
             .changed()
         {
-            acts.push(Act::Value(kind, f.name.into(), on.then(|| default_of(f))));
+            acts.push(Act::Value(kind, f.name.into(), on.then(|| tick_value(f))));
         }
         let Some(cur) = cur else {
-            ui.weak(default_text(kind, f));
+            if bad {
+                ui.colored_label(AMBER, WRONG_TYPE_ROW);
+                return;
+            }
+            let mapped = PGP_MAP
+                .iter()
+                .any(|(cs, _)| cs.split('.').next() == Some(f.name));
+            if link.entry && mapped {
+                ui.weak(format!("{ENTRY_VALUE}{}", default_text(kind, f)));
+            } else {
+                ui.weak(default_text(kind, f));
+            }
             return;
         };
         match f.kind {
@@ -324,7 +414,12 @@ fn field_row(ui: &mut egui::Ui, kind: Kind, f: &Field, cur: Option<&Json>, acts:
                     ));
                 }
                 for g in &GLINT_FIELDS {
-                    let mut x = cur.get(g.name).and_then(Json::as_f64).unwrap_or(g.default);
+                    let start = link
+                        .glint
+                        .then(|| mirrored_glint(g.name))
+                        .flatten()
+                        .unwrap_or(g.default);
+                    let mut x = cur.get(g.name).and_then(Json::as_f64).unwrap_or(start);
                     let l = ui
                         .label(field_label(g.name))
                         .on_hover_text(format!("JSON key: {}.{}", f.name, g.name));
@@ -345,6 +440,7 @@ fn edids(
     ui: &mut egui::Ui,
     m: &AppModel,
     v: &SetView,
+    frame: Frame,
     kind: Kind,
     b: &CsBlock,
     acts: &mut Vec<Act>,
@@ -401,7 +497,7 @@ fn edids(
         }
     });
     let suggestions: Vec<(String, String)> = match kind {
-        Kind::Txst => match set_key(v).map(|k| m.scan_facts(&k)) {
+        Kind::Txst => match frame.key.map(|k| m.scan_facts(k)) {
             Some(Ok(f)) => {
                 if f.txst_edids.is_empty() {
                     ui.weak(NO_TXST_USES);
@@ -457,10 +553,20 @@ pub(super) fn mato_picks(r: &ScanRecords, typed: &str, single_pass: bool) -> Vec
 /// Note BM6: ticked = the set's PGPatcher entry is written (`pgp_written`). A click stores always/never; "Back to
 /// auto" clears it. A set that is not a PGPatcher JSON set (its colour map is not `pbr_albedo`) gets the box off and
 /// disabled, with the reason (review I2).
-fn pgp_box(ui: &mut egui::Ui, m: &AppModel, v: &SetView, b: &CsBlock, acts: &mut Vec<Act>) {
+fn pgp_box(
+    ui: &mut egui::Ui,
+    m: &AppModel,
+    v: &SetView,
+    frame: Frame,
+    b: &CsBlock,
+    acts: &mut Vec<Act>,
+) {
     let json = is_json_set(v, m.target);
-    let st = m.statics_status(v);
-    let mut on = m.pgp_written(v);
+    let st = frame.st;
+    // Export leaves out an entry that matches nothing, whatever the statics mode says (the status line says so).
+    let matches = super::super::model::pbr_export::exports_json(m, v);
+    // The box shows and edits the stored preference; the status line below says what export writes.
+    let mut on = frame.state.written;
     ui.horizontal_wrapped(|ui| {
         if ui
             .add_enabled(json, egui::Checkbox::new(&mut on, PGP_BOX))
@@ -480,7 +586,11 @@ fn pgp_box(ui: &mut egui::Ui, m: &AppModel, v: &SetView, b: &CsBlock, acts: &mut
         ui.colored_label(AMBER, PGP_BOX_UNAVAILABLE);
         return;
     }
-    ui.weak(pgp_box_text(st.as_ref()));
+    if matches {
+        ui.weak(pgp_box_text(st.as_ref()));
+    } else {
+        ui.weak(NO_ENTRY_NO_MATCH);
+    }
     meshes(ui, v, st.as_ref());
 }
 
@@ -499,7 +609,7 @@ fn meshes(ui: &mut egui::Ui, v: &SetView, st: Option<&StaticsStatus>) {
 /// Why the statics choice is off on a shared set (Note HG4).
 pub const SHARED_NO_PGP: &str = "A shared set has no diffuse, so it writes no PGPatcher entry.";
 
-fn statics(ui: &mut egui::Ui, m: &AppModel, v: &SetView, b: &CsBlock, acts: &mut Vec<Act>) {
+fn statics(ui: &mut egui::Ui, v: &SetView, frame: Frame, b: &CsBlock, acts: &mut Vec<Act>) {
     ui.horizontal(|ui| {
         ui.label("PGPatcher entry for statics:");
         for (s, name) in [
@@ -519,8 +629,8 @@ fn statics(ui: &mut egui::Ui, m: &AppModel, v: &SetView, b: &CsBlock, acts: &mut
         ui.weak(SHARED_NO_PGP);
         return;
     }
-    let st = m.statics_status(v);
-    match &st {
+    let st = frame.st;
+    match st {
         Some(s @ StaticsStatus::Unused) => {
             ui.weak(statics_text(s));
         }

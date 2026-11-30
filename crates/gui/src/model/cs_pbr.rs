@@ -88,6 +88,25 @@ pub const MATO_FIELDS: [Field; 4] = [
     f("glintParameters", Glint, 0.0, 0.0, 0.0),
 ];
 
+/// Note NA3: the value a field's tick writes. CS's default, except four texture-set fields whose CS default (0) makes
+/// the effect do nothing: subsurface colour and opacity start at 1 (as `subsurface_color` / `subsurface_opacity` do in
+/// the TruePBR card, Note NA1), fuzz colour and weight at the TruePBR fuzz start (AG133). The glint tick writes
+/// `{"enabled": true}`, so CS's own glint defaults apply.
+pub fn tick_value(f: &Field) -> Json {
+    use serde_json::json;
+    match f.name {
+        "subsurfaceColor" => json!([1.0, 1.0, 1.0]),
+        "subsurfaceOpacity" => json!(1.0),
+        "fuzzWeight" => json!(crate::pgp::settings::FUZZ_WEIGHT_DEFAULT),
+        "fuzzColor" => json!(crate::pgp::settings::FUZZ_COLOR_DEFAULT),
+        _ => match f.kind {
+            FieldKind::Num => json!(f.default),
+            FieldKind::Rgb => json!([f.default, f.default, f.default]),
+            FieldKind::Glint => json!({"enabled": true}),
+        },
+    }
+}
+
 /// The numeric glint fields (`enabled`, a bool defaulting to false, is not listed).
 pub const GLINT_FIELDS: [Field; 4] = [
     f("screenSpaceScale", Num, 0.0, 3.0, 1.5),
@@ -597,6 +616,20 @@ pub struct CsPbrScan {
     store: RefCell<Option<std::rc::Rc<Store>>>,
 }
 
+/// Note NA7: whether a set's PGPatcher entry is written, and whether its texture-set file mirrors that entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntryState {
+    pub written: bool,
+    pub mirrors: bool,
+}
+
+impl EntryState {
+    pub const NONE: EntryState = EntryState {
+        written: false,
+        mirrors: false,
+    };
+}
+
 impl std::fmt::Debug for CsPbrScan {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CsPbrScan")
@@ -619,12 +652,30 @@ pub const LIMIT: usize = 200;
 /// Shown when no scan database exists yet.
 pub const NO_SCAN: &str = "No scan yet: scan the MO2 instance in the Meshes view.";
 
+/// The settings `set_preview::tex_key` reads (`match1`..`match8`, `texture`, `match_diffuse`, `match_normal`,
+/// `path_contains`, `nif_filter`).
+const KEY_FIELDS: [&str; 13] = [
+    "texture",
+    "match_diffuse",
+    "match_normal",
+    "path_contains",
+    "nif_filter",
+    "match1",
+    "match2",
+    "match3",
+    "match4",
+    "match5",
+    "match6",
+    "match7",
+    "match8",
+];
+
 /// The set's match key as PGPatcher reads it: the set's settings, `match_diffuse` defaulting to the derived match.
 pub fn set_key(v: &SetView) -> Option<TexKey> {
-    let mut entry: Map<String, Json> = v
-        .settings
+    // Only the keys `tex_key` reads, not a copy of every setting (this runs each frame on an open card).
+    let mut entry: Map<String, Json> = KEY_FIELDS
         .iter()
-        .map(|(k, x)| (k.clone(), x.clone()))
+        .filter_map(|k| v.settings.get(*k).map(|x| (k.to_string(), x.clone())))
         .collect();
     if let Some(d) = &v.derived_match {
         entry
@@ -764,6 +815,16 @@ impl AppModel {
     }
 }
 
+/// Whether the statics rule keeps the entry of `v` (`st` is its status).
+fn entry_wanted(v: &SetView, st: Option<&StaticsStatus>) -> bool {
+    match st {
+        // Note HL6: a diffuse no mesh uses yet is a missing link (an Info row), not a reason to drop the entry.
+        None | Some(StaticsStatus::Always | StaticsStatus::Used(_) | StaticsStatus::Unused) => true,
+        Some(StaticsStatus::NoScan(_)) => super::sets::is_pbr_landscape(v),
+        Some(StaticsStatus::Never) => false,
+    }
+}
+
 /// Whether and why a texture-set set gets its PGPatcher entry (design §5.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StaticsStatus {
@@ -817,39 +878,71 @@ pub const PGP_BOX_UNAVAILABLE: &str = "Not available: the set's colour map is no
 impl AppModel {
     /// `None` without a texture-set block (the set's entry is written as before).
     pub fn statics_status(&self, v: &SetView) -> Option<StaticsStatus> {
-        let b = v.cs_block(Kind::Txst)?;
-        Some(match b.statics {
+        self.statics_and_key(v).0
+    }
+
+    /// `statics_status` and the set's match key, so a card that needs both (the status, and the EDID picker's scan
+    /// suggestions, which the statics mode does not change) builds the key once. `None` key: the set has no match.
+    pub fn statics_and_key(&self, v: &SetView) -> (Option<StaticsStatus>, Option<TexKey>) {
+        let Some(b) = v.cs_block(Kind::Txst) else {
+            return (None, None);
+        };
+        let key = set_key(v);
+        let st = match b.statics {
             Statics::Never => StaticsStatus::Never,
             Statics::Always => StaticsStatus::Always,
-            Statics::Auto => match set_key(v) {
+            Statics::Auto => match &key {
                 None => StaticsStatus::Unused,
-                Some(k) => match self.scan_facts(&k) {
+                Some(k) => match self.scan_facts(k) {
                     Err(e) => StaticsStatus::NoScan(e),
                     Ok(f) if f.statics.is_empty() => StaticsStatus::Unused,
                     Ok(f) => StaticsStatus::Used(f.statics),
                 },
             },
-        })
+        };
+        (Some(st), key)
     }
-
     /// The statics rule keeps the set's PGPatcher entry. Note BM6 (owner): a PBR Landscape set on auto with no usable
     /// scan keeps it too, so the card's first edit (which creates the block) never turns the entry off.
     pub fn pgp_entry_wanted(&self, v: &SetView) -> bool {
-        match self.statics_status(v) {
-            // Note HL6: a diffuse no mesh uses yet is a missing link (an Info row), not a reason to drop the entry.
-            None | Some(StaticsStatus::Always | StaticsStatus::Used(_) | StaticsStatus::Unused) => {
-                true
-            }
-            Some(StaticsStatus::NoScan(_)) => super::sets::is_pbr_landscape(v),
-            Some(StaticsStatus::Never) => false,
-        }
+        entry_wanted(v, self.statics_status(v).as_ref())
     }
 
     /// Note BM (review I2): the set's PGPatcher entry is written: a PGPatcher JSON set the statics rule keeps.
     pub fn pgp_written(&self, v: &SetView) -> bool {
-        super::sets::is_json_set(v, self.target) && self.pgp_entry_wanted(v)
+        self.entry_state_of(v).written
     }
 
+    /// Note NA7 (owner, 2026-11-29): the set's texture-set file mirrors its PGPatcher entry: the entry is written, or
+    /// statics are on Auto and the scan cannot be read, which keeps the mirrored values. Statics Never and a set that
+    /// is no PGPatcher JSON set do not mirror.
+    pub fn mirrors_entry(&self, v: &SetView) -> bool {
+        self.entry_state_of(v).mirrors
+    }
+
+    /// `pgp_written` and `mirrors_entry` from one statics lookup, which on Auto builds the match key and reads the
+    /// scan.
+    fn entry_state_of(&self, v: &SetView) -> EntryState {
+        if !super::sets::is_json_set(v, self.target) {
+            return EntryState::NONE;
+        }
+        self.entry_state_with(v, &self.statics_status(v))
+    }
+
+    /// `entry_state_of` for a set whose statics status `st` the caller has read: the CS card reads it once a draw.
+    /// `mirrors` also needs the export's own test (`exports_json`: the match applies), as the export asks it before
+    /// it mirrors, so the card never shows a mirrored value for a set the PGPatcher JSON leaves out.
+    pub fn entry_state_with(&self, v: &SetView, st: &Option<StaticsStatus>) -> EntryState {
+        if !super::sets::is_json_set(v, self.target) {
+            return EntryState::NONE;
+        }
+        let written = entry_wanted(v, st.as_ref());
+        let kept = written || matches!(st, Some(StaticsStatus::NoScan(_)));
+        EntryState {
+            written,
+            mirrors: kept && super::pbr_export::exports_json(self, v),
+        }
+    }
     /// Note BM (review I2): the set writes CS records: a texture-set or material-object block with an EDID.
     pub fn cs_records_written(&self, v: &SetView) -> bool {
         [Kind::Txst, Kind::Mato]
