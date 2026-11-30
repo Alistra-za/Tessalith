@@ -4,7 +4,7 @@ One entry per built-in preset version. A preset's version moves at a release, an
 resolves to differently. The version alone re-encodes nothing: `--on-existing if-changed` compares an output's resolved
 profile and its encode version.
 
-## Unreleased - sdc 3.2.0 (presets stay 3.0.0)
+## 2026-11-29 — sdc 3.2.0 (presets stay 3.0.0)
 
 - `sdc-base` sets `encoder.bc7_flat_tolerance = "data"` for `rmaos`, `skin_rfaos`, `complex_material`, `normal`,
   `landscape_normal`, `pbr_normal`, `msn`, `coat_normal`, `detail_normal`, `skin_wet` and `skin_detail`, and
