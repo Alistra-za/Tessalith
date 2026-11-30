@@ -239,7 +239,6 @@ enum Act {
     GoTo(String),
     Row(RowPick),
     AcceptAll,
-    Json(bool),
     Nif(String, bool, [u8; 32]),
     NifDiff(String),
     Export,
@@ -274,8 +273,8 @@ fn json_line_text(l: &JsonLine, unchosen: Option<&Path>) -> String {
     }
 }
 
-/// Note FC5: one overwrite question in Blockers: the sentence (red until answered), then Review's two radios, neither
-/// preselected. Returns Some(overwrite) on a click.
+/// Note FC5: one NIF overwrite question in Blockers: the sentence (red until answered), then Review's two radios,
+/// neither preselected. Returns Some(overwrite) on a click.
 fn overwrite_row(ui: &mut egui::Ui, text: &str, answer: Option<bool>) -> Option<bool> {
     let mut pick = None;
     ui.horizontal_wrapped(|ui| {
@@ -923,7 +922,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                 });
             });
         });
-    // Note FB4: the missing export folder counts, because the gate enforces it; Note FC5: so does an unanswered
+    // Note FB4: the missing export folder counts, because the gate enforces it; Note FC5: so does an unanswered NIF
     // overwrite question.
     let also_row = also_err
         .as_deref()
@@ -934,13 +933,9 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         + usize::from(preset_row.is_some())
         + usize::from(toml_row.is_some())
         + m.unanswered_overwrites().len();
-    let json_answer = review.json_answer.as_ref();
-    let questions = json
+    let questions = nif_rows
         .iter()
-        .any(|l| l.kind == JsonKind::PgPatcher && l.state == DiskState::Edited)
-        || nif_rows
-            .iter()
-            .any(|r| r.blocked.is_none() && r.foreign.is_some());
+        .any(|r| r.blocked.is_none() && r.foreign.is_some());
     let n_cols = if also_on { 3 } else { 2 };
     let heading = |i: usize| match i {
         0 => ("Blockers", Some(format!("Blockers ({blockers})"))),
@@ -1003,18 +998,8 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                     }
                 });
             }
-            // Note FC5 (C4): Export waits for an answer to each overwrite question; none is picked until clicked.
-            for l in json
-                .iter()
-                .filter(|l| l.kind == JsonKind::PgPatcher && l.state == DiskState::Edited)
-            {
-                let answer = json_answer.filter(|a| a.answers(l)).map(|a| a.overwrite);
-                let name = l.path.file_name().unwrap_or_default().to_string_lossy();
-                let text = format!("{name} was edited outside Tessalith");
-                if let Some(o) = overwrite_row(ui, &text, answer) {
-                    act = Some(Act::Json(o));
-                }
-            }
+            // Note FC5 (C4): Export waits for an answer to each NIF overwrite question; none is picked until clicked.
+            // An edited PGPatcher JSON asks nothing here: the export lists it as not written (spec C9).
             for r in nif_rows.iter().filter(|r| r.blocked.is_none()) {
                 let Some(sha) = r.foreign else { continue };
                 let answer = r
@@ -1159,7 +1144,6 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         }
         Some(Act::Row(p)) => apply(model, p),
         Some(Act::AcceptAll) => model.accept_all_suggestions(),
-        Some(Act::Json(overwrite)) => model.answer_review_json(overwrite),
         Some(Act::Nif(path, overwrite, sha)) => model.answer_review_nif(&path, overwrite, sha),
         Some(Act::NifDiff(path)) => super::navigate(ui.ctx(), model, move |ctx, m| {
             m.nif_diff_request = Some(path);

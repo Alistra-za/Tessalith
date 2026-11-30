@@ -1075,7 +1075,7 @@ fn files_in(dir: &Path) -> Vec<String> {
 }
 
 /// Layout v2 C4: `a_hand_edited_file_is_kept_and_reported` with Review open. The edited complex-material file is
-/// listed with its state only; the PGPatcher pre-answer does not reach it.
+/// listed with its state only, and Review's Export keeps it.
 #[test]
 fn cs_pbr_and_complex_material_json_show_their_state_only() {
     use sdc_gui::model::review::{DiskState, JsonKind};
@@ -1095,7 +1095,6 @@ fn cs_pbr_and_complex_material_json_show_their_state_only() {
         .find(|l| l.kind == JsonKind::ComplexMaterial && l.path == f)
         .unwrap_or_else(|| panic!("{:?}", m.review_json()));
     assert_eq!(l.state, DiskState::Edited);
-    m.answer_review_json(true);
     m.export_from_review();
     idle(&mut m);
     assert!(m.export.summary.is_some());
@@ -1107,7 +1106,8 @@ fn cs_pbr_and_complex_material_json_show_their_state_only() {
     );
 }
 
-/// Layout v2 C4: only an edited PGPatcher JSON opens Review; an edited complex-material file is kept with a note.
+/// Layout v2 C4: an edited complex-material file opens no Review; it is kept with a note (and, since spec C9, so is an
+/// edited PGPatcher JSON).
 #[test]
 fn an_edited_complex_material_json_alone_does_not_open_review() {
     let d = tempfile::tempdir().unwrap();

@@ -398,8 +398,10 @@ fn an_emptied_export_folder_drops_others_with_notes() {
     assert!(notes(&m).contains("not exported yet"), "{}", notes(&m));
 }
 
+/// Spec C9 (supersedes Note FC5's question for the PGPatcher JSON): a scoped export keeps a hand-edited JSON and lists
+/// it as not written, as a whole-project export does.
 #[test]
-fn a_hand_edited_json_still_asks() {
+fn a_hand_edited_json_is_kept_and_listed() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr(d.path());
     whole(&mut m);
@@ -409,13 +411,16 @@ fn a_hand_edited_json_still_asks() {
     m.export_sets(k, "Export set pbr/arm/steel".into());
     assert!(m.review.is_some());
     m.export_from_review();
-    assert!(
-        m.status_line
-            .starts_with("Export not started: Answer Keep or Overwrite for "),
-        "{}",
-        m.status_line
-    );
+    idle(&mut m);
+    assert!(m.export.summary.is_some(), "{}", m.status_line);
     assert!(std::fs::read_to_string(&p).unwrap().contains("edited"));
+    let listed: Vec<_> = m
+        .export
+        .not_written
+        .iter()
+        .map(|r| r.entry.path.clone())
+        .collect();
+    assert_eq!(listed, [p]);
 }
 
 // ---- Per-set files ----

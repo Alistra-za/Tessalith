@@ -256,8 +256,8 @@ mod render;
 mod resize_field;
 #[path = "../review.rs"]
 mod review;
-#[path = "../review_json_answer.rs"]
-mod review_json_answer;
+#[path = "../review_nif_answer.rs"]
+mod review_nif_answer;
 #[path = "../review_tab.rs"]
 mod review_tab;
 #[path = "../scroll_bars.rs"]

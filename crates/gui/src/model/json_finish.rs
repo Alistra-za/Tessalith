@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 /// Note LY: an export's overwrite approvals, `publish::path_key` to the exact path approved and its disk hash.
 pub type Approvals = BTreeMap<String, (PathBuf, String)>;
 
-/// The hash approved for overwriting `path`, only when the approval was made for this exact path (FS-C18).
+/// The hash approved for overwriting `path`, only when the approval was made for this exact path (FS-C18). The only
+/// approval of a JSON write (spec C9): Review's preview and the finishers both ask this, and it alone decides (FS-C35).
 pub(super) fn approved_for<'a>(approvals: &'a Approvals, path: &Path) -> Option<&'a str> {
     if approvals.is_empty() {
         return None;
@@ -22,21 +23,6 @@ pub(super) fn approved_for<'a>(approvals: &'a Approvals, path: &Path) -> Option<
         .get(&engine::publish::path_key(path))
         .filter(|(exact, _)| exact == path)
         .map(|(_, sha)| sha.as_str())
-}
-
-/// FS-C35: the one answer precedence of Review's preview and the export. From the drawer's approval (`approved`) and
-/// Review's Overwrite answer (`answered`) for one path, the hash that grants: when both exist and differ, the one the
-/// file holds now (`current`, read only then); otherwise, or when neither matches, the approval, then the answer. Both
-/// alone decide, so a stale approval never grants the answered bytes, and never refuses them either.
-pub(super) fn granting_hash(
-    approved: Option<&str>,
-    answered: Option<&str>,
-    current: impl FnOnce() -> Option<String>,
-) -> Option<String> {
-    match (approved, answered) {
-        (Some(a), Some(b)) if a != b && current().as_deref() == Some(b) => Some(b.to_owned()),
-        (a, b) => a.or(b).map(str::to_owned),
-    }
 }
 
 /// One guarded JSON write, for every kind (Note LY): `publish` writes `text` when the file is absent, holds these

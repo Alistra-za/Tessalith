@@ -504,8 +504,10 @@ fn export_writes_a_valid_json_and_records_its_hash() {
     assert!(!m.is_dirty(), "the hash record was saved");
 }
 
+/// Spec C9 (supersedes Note FC5's question for the PGPatcher JSON): a hand-edited JSON is kept and listed; the drawer's
+/// Overwrite writes it, and both records (the per-name one and the legacy single hash) get the hash of what was written.
 #[test]
-fn a_hand_edited_json_asks_before_overwriting() {
+fn a_hand_edited_json_is_overwritten_from_the_list() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_ready(d.path());
     export_and_wait(&mut m);
@@ -513,27 +515,29 @@ fn a_hand_edited_json_asks_before_overwriting() {
     std::fs::write(&p, "{ \"edited\": true }\n").unwrap();
     m.set_json_value("landscape/rock01", "specular_level", Some(json!(0.06)));
     assert!(m.wait_idle(Duration::from_secs(60)));
-    // Note FC5: Review asks before the export, and its Export waits for the answer.
     export_and_wait(&mut m);
-    assert!(m.review.is_some());
-    assert!(
-        m.status_line
-            .starts_with("Export not started: Answer Keep or Overwrite for "),
-        "{}",
-        m.status_line
-    );
+    assert!(m.dialog.is_none() && m.export.summary.is_some());
     assert!(std::fs::read_to_string(&p).unwrap().contains("edited"));
-    m.answer_review_json(true);
-    m.export_from_review();
-    assert!(m.wait_idle(Duration::from_secs(120)));
+    let listed: Vec<_> = m
+        .export
+        .not_written
+        .iter()
+        .map(|r| r.entry.path.clone())
+        .collect();
+    assert_eq!(listed, std::slice::from_ref(&p));
+    m.export.not_written[0].selected = true;
+    m.overwrite_not_written().unwrap();
+    export_through_review(&mut m);
     assert_eq!(m.dialog, None);
     assert!(std::fs::read_to_string(&p).unwrap().contains("0.06"));
-    assert_eq!(
-        m.sets_doc.as_ref().unwrap().last_json_sha256(),
-        sdc_gui::model::history::sha256_of(&p)
-    );
+    let sha = sdc_gui::model::history::sha256_of(&p);
+    let doc = m.sets_doc.as_ref().unwrap();
+    assert_eq!(doc.last_json_sha256(), sha);
+    let key = sdc_gui::model::history::record_key(&p);
+    assert_eq!(doc.pgp_json_shas().get(&key).cloned(), sha);
 }
 
+/// Spec C9: a hand-edited JSON nobody approved is kept, and so is its record.
 #[test]
 fn keeping_a_hand_edited_json_leaves_it_and_the_record() {
     let d = tempfile::tempdir().unwrap();
@@ -545,12 +549,20 @@ fn keeping_a_hand_edited_json_leaves_it_and_the_record() {
     m.set_json_value("landscape/rock01", "specular_level", Some(json!(0.06)));
     assert!(m.wait_idle(Duration::from_secs(60)));
     export_and_wait(&mut m);
-    m.answer_review_json(false);
-    m.export_from_review();
-    assert!(m.wait_idle(Duration::from_secs(120)));
     assert!(m.dialog.is_none() && m.export.summary.is_some());
     assert!(std::fs::read_to_string(&p).unwrap().contains("edited"));
     assert_eq!(m.sets_doc.as_ref().unwrap().last_json_sha256(), before);
+}
+
+/// The export Overwrite started, through Review when it opened, then settled.
+fn export_through_review(m: &mut sdc_gui::model::AppModel) {
+    if m.review.is_some() {
+        m.export_from_review();
+    }
+    assert!(
+        m.wait_idle(Duration::from_secs(120)),
+        "export did not finish"
+    );
 }
 
 fn dep(key: &str) -> JsonDependency {

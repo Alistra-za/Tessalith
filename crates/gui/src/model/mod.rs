@@ -1178,8 +1178,6 @@ pub struct AppModel {
     pending_xpmf: Option<xpmf_json::PendingXpmf>,
     /// The `.csskin.json` files the running export writes afterwards.
     pending_cs_skin: Option<cs_skin_json::PendingCsSkin>,
-    /// C4: Review's answer for the edited PGPatcher JSON, for the running export only (K12).
-    pending_json_answer: Option<review::JsonAnswer>,
     /// Note FC5: the NIF edits Review lists, as `app.rs` hands them over each frame (`MeshesModel::nif_review_rows`).
     pub(crate) nif_rows: Vec<meshes::NifReviewRow>,
     /// Note FC5: Review's Keep/Overwrite for a foreign NIF, for `app.rs` to pass to `MeshesModel::set_nif_answer`.
@@ -1502,7 +1500,6 @@ impl AppModel {
             pending_cm: None,
             pending_xpmf: None,
             pending_cs_skin: None,
-            pending_json_answer: None,
             nif_rows: vec![],
             nif_answer_request: None,
             nif_clear_answers_request: false,
@@ -1597,7 +1594,6 @@ impl AppModel {
         self.pending_cm = None;
         self.pending_xpmf = None;
         self.pending_cs_skin = None;
-        self.pending_json_answer = None;
         self.nif_export_queued = None;
         // Note LY: an export whose NIF edits are dropped here ends now.
         if std::mem::take(&mut self.export.finish_after_nif) {
@@ -3269,13 +3265,12 @@ impl AppModel {
         if self.export_stopped() {
             return;
         }
-        // R6: an edited PGPatcher JSON is asked about in Review, before the export (C4).
         // Note CN (C1, owner answer 5): a tick opens Review; its Export is the only way to an Also export.
         // Note FB1: no chosen folder is a Review blocker, so the click lists it there instead of writing to `sdc-out`.
         // Note FC5: NIF edits are Review rows; its Export is the only way they are written.
+        // Spec C9: an edited PGPatcher JSON is not a trigger; the export keeps it and lists it as not written.
         if self.nif_rows_written()
             || self.undecided() > 0
-            || self.pgp_json_edited()
             || self.also_runs()
             || self.export_folder_chosen().is_none()
         {
@@ -3718,8 +3713,8 @@ impl AppModel {
         self.pending_cm = cm_json::prepare(self);
         self.pending_xpmf = xpmf_json::prepare(self);
         self.pending_cs_skin = cs_skin_json::prepare(self);
-        // R4: the ticks are for this export only. K12: the JSON answer goes with this export, or none does.
-        self.pending_json_answer = self.review.take().and_then(|r| r.json_answer);
+        // R4: the ticks are for this export only.
+        self.review.take();
         self.invalidate_currency();
         self.review_json_cache.take();
         // Note HF9: the textures a partial or excluding run leaves out get no Files row.
@@ -3764,8 +3759,6 @@ impl AppModel {
     /// The export ended: write the copies and the JSON of the sets that exported (spec §6.1). Nothing is written
     /// after a cancelled or failed export.
     fn finish_json(&mut self) {
-        // K12: Review's answer is for this export only, whatever happens below.
-        let answer = self.pending_json_answer.take();
         let Some(p) = self.pending_json.take() else {
             return;
         };
@@ -3792,18 +3785,9 @@ impl AppModel {
         // Spec C1, FS-C31: the claim is the record written for this very file; the legacy single hash names no path,
         // so it proves nothing here.
         let recorded = history::record_for(&shas, &p.path).map(str::to_owned);
-        // Note LY: the export's approval for this exact path; transitional (P2, until Review's question goes in Task
-        // 11b): Review's Overwrite answer for this path. A Keep answer never authorizes. FS-C35: when both exist the
-        // one the file holds now grants, as in Review's preview (`pgp_grant`).
-        let answered = answer.as_ref().and_then(|a| a.overwrite_sha(&p.path));
-        let approved = json_finish::granting_hash(
-            json_finish::approved_for(&self.export.approvals, &p.path),
-            answered,
-            || history::sha256_of(&p.path),
-        );
-        let kept_by_answer = answer
-            .as_ref()
-            .is_some_and(|a| a.path == p.path && !a.overwrite);
+        // Note LY, spec C9: the export's approval for this exact path is the only approval, and it alone decides, as in
+        // Review's preview (FS-C35).
+        let approved = json_finish::approved_for(&self.export.approvals, &p.path);
         let named: Vec<String> = vec![p
             .path
             .strip_prefix(&root)
@@ -3826,7 +3810,7 @@ impl AppModel {
             &p,
             &self.export.rows,
             recorded.as_deref(),
-            approved.as_deref(),
+            approved,
             &mut self.export.notes,
         ) {
             pbr_export::Finish::Written(sha) => {
@@ -3834,21 +3818,14 @@ impl AppModel {
                 self.also_json.push(p.path.clone());
                 self.record_json_sha(&p.path, &sha)
             }
-            // Note LY: a file kept is a not-written row, which the drawer's Overwrite approves; nothing asks after the
-            // export (Note FC5).
+            // Note LY: a file kept is a not-written row, which the drawer's Overwrite approves; nothing asks before or
+            // after the export (Note FC5, spec C9).
             pbr_export::Finish::Refused(entry) => {
-                if kept_by_answer {
-                    self.export.notes.push(format!(
-                        "PGPatcher JSON kept as edited: {}",
-                        p.path.display()
-                    ));
-                } else {
-                    let t = format!(
-                        "PGPatcher JSON not written: {}; see Not written in the Files tab",
-                        p.path.display()
-                    );
-                    self.messages.notify(messages::Severity::Warning, t);
-                }
+                let t = format!(
+                    "PGPatcher JSON not written: {}; see Not written in the Files tab",
+                    p.path.display()
+                );
+                self.messages.notify(messages::Severity::Warning, t);
                 self.export.pending_rows.push(export::NotWrittenRow {
                     kind: export::RowKind::Json {
                         kind: review::JsonKind::PgPatcher,
@@ -5951,8 +5928,6 @@ impl AppModel {
         self.dialog = None;
         // K4, K5: Review and an export queued behind a plan belong to the documents being dropped.
         self.close_review();
-        // Review Focus 2: so does a JSON answer; the running export asks instead (the safe side).
-        self.pending_json_answer = None;
         // Note LY: so does an overwrite waiting for a plan (Review's went with `close_review`).
         self.export_after_plan = false;
         self.queued_intent = None;
@@ -6817,8 +6792,9 @@ mod tests {
         assert!(m.plan_wait(), "a changed stamp must grey");
     }
 
-    /// A TruePBR rock set exported once, its PGPatcher JSON edited by hand, a setting changed and a second export
-    /// started: the returned model is mid-export; `run_export` drives it.
+    /// A TruePBR rock set exported once, its PGPatcher JSON edited by hand, a setting changed and a second export run,
+    /// which keeps the JSON and lists it; then its row is ticked and Overwrite starts the approved export. The returned
+    /// model is mid-export; `run_export` drives it.
     fn hand_edited_json_and_a_second_export(d: &std::path::Path) -> (AppModel, PathBuf) {
         let root = d.join("textures/landscape");
         std::fs::create_dir_all(&root).unwrap();
@@ -6867,10 +6843,16 @@ mod tests {
         std::fs::write(&p, "{ \"edited\": true }\n").unwrap();
         m.set_json_value("landscape/rock01", "specular_level", Some(json!(0.06)));
         assert!(m.wait_idle(Duration::from_secs(60)));
-        // Note FC5: Review waits for the answer; it is given for the file as it is now.
-        m.export_clicked();
-        m.answer_review_json(true);
-        m.export_from_review();
+        // Spec C9: no Review question; the export keeps the edited JSON and lists it, and the drawer's Overwrite
+        // approves it for the hash its row shows.
+        export(&mut m);
+        assert!(m.wait_idle(Duration::from_secs(120)));
+        assert_eq!(m.export.not_written.len(), 1, "{:?}", m.export.not_written);
+        m.export.not_written[0].selected = true;
+        m.overwrite_not_written().unwrap();
+        if m.review.is_some() {
+            m.export_from_review();
+        }
         assert!(m.export.running.is_some(), "{:?}", m.status_line);
         (m, p)
     }
@@ -6893,9 +6875,9 @@ mod tests {
         }
     }
 
-    /// Note FC5 (supersedes N1, #44 and #48's overwrite question), Note LY: a JSON edited again during the export has
-    /// no answer for its bytes at the end: it is kept, listed as not written with a message, and nothing asks after
-    /// the export.
+    /// Note FC5 (supersedes N1, #44 and #48's overwrite question), Note LY: a JSON edited again during the approved
+    /// export no longer holds the approved bytes at the end: it is kept, listed as not written with a message, and
+    /// nothing asks after the export.
     #[test]
     fn a_json_edited_during_the_export_is_kept_and_listed_with_no_dialog() {
         let d = tempfile::tempdir().unwrap();

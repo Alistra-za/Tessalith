@@ -815,13 +815,8 @@ fn a_legacy_single_hash_is_not_a_claim() {
     doc.set_last_json_sha256(&sha256_hex(FOREIGN_JSON.as_bytes()))
         .unwrap();
     assert!(doc.pgp_json_shas().is_empty(), "guard: no per-name record");
-    // FS-C27: Review does not take the file for Tessalith's either, so its PGPatcher question asks (until Task 11b).
-    // Keep never authorizes a write: a legacy claim alone would replace the file.
     idle(&mut m);
-    m.export_clicked();
-    assert!(m.review.is_some(), "guard: Review asks about the file");
-    m.answer_review_json(false);
-    m.export_from_review();
+    export_through(&mut m);
     idle(&mut m);
     assert!(m.export.summary.is_some(), "{:?}", m.review_gate());
     assert_eq!(listed(&m), [(p.clone(), NotWrittenReason::Unrecorded)]);
@@ -859,14 +854,7 @@ fn a_pgpatcher_record_never_grants_the_json_of_a_fold_twin_folder() {
     std::fs::write(&second, &bytes).unwrap();
     m.set_json_value("landscape/rock01", "specular_level", Some(json!(0.07)));
     idle(&mut m);
-    m.export_clicked();
-    if m.review.is_some() {
-        // Review's PGPatcher question (until Task 11b): Keep never authorizes a write.
-        if m.pgp_json_edited() {
-            m.answer_review_json(false);
-        }
-        m.export_from_review();
-    }
+    export_through(&mut m);
     idle(&mut m);
     assert!(m.export.summary.is_some(), "{:?}", m.review_gate());
     assert_eq!(read(&second), bytes, "the foreign file is kept");
@@ -877,39 +865,51 @@ fn a_pgpatcher_record_never_grants_the_json_of_a_fold_twin_folder() {
     );
 }
 
-/// FS-C35 (T11 r1 review): Review and export use one answer precedence. The drawer approves the PGPatcher JSON as `A`,
-/// the file changes to `B`, and Review answers Overwrite for `B`: the fresh answer grants, so the preview lists the
-/// JSON as written and the export writes it. Catches a preview that lets the answer grant while the finisher lets the
-/// stale approval alone decide (and refuse), and a fix that makes the approval refuse in both.
+/// FS-C35 (T11 r1 review; Task 11b): Review's preview and the export grant the PGPatcher JSON by one rule, the
+/// drawer's approval alone (spec C9: Review asks nothing). An approval of `A` neither previews nor writes once the
+/// file holds `B`; the next export's row shows `B`, and its approval previews the JSON as written and writes it.
+/// Catches a preview and a finisher that decide by different rules, either way round.
 #[test]
-fn a_fresh_overwrite_answer_wins_over_a_stale_approval_in_preview_and_export() {
+fn review_and_the_export_grant_the_pgpatcher_json_alike() {
     const B: &str = "{ \"edited\": \"again\" }\n";
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened_plain(d.path());
     export_through_and_wait(&mut m);
     let p = pgp_json_path(&m);
     std::fs::write(&p, FOREIGN_JSON).unwrap();
-    idle(&mut m);
-    m.export_clicked();
-    if m.review.is_some() {
-        m.answer_review_json(false);
-        m.export_from_review();
-    }
-    idle(&mut m);
+    export_through_and_wait(&mut m);
     assert_eq!(
         listed(&m),
         [(p.clone(), NotWrittenReason::Changed)],
         "guard"
     );
+    // NIF edits send the export to Review and leave the documents alone.
     m.set_nif_review_rows(vec![nif_row(r"meshes\x.nif")]);
     tick_all(&mut m);
     m.overwrite_not_written().unwrap();
     assert!(m.review.is_some() && m.export.running.is_none(), "guard");
+    // Stale: the file changed after the tick.
     std::fs::write(&p, B).unwrap();
-    m.expire_review_json();
+    let previewed = previewed_written(&mut m, &p);
+    m.export.summary = None;
+    m.export_from_review();
     idle(&mut m);
-    assert!(m.pgp_json_edited(), "guard: Review asks about B");
-    m.answer_review_json(true);
+    assert!(m.export.summary.is_some(), "{:?}", m.review_gate());
+    end_nif_tail(&mut m);
+    let written = read(&p) != B.as_bytes();
+    assert_eq!(
+        (previewed, written),
+        (false, false),
+        "(previewed, written): the stale approval of A grants B in neither"
+    );
+    assert_eq!(
+        listed(&m),
+        [(p.clone(), NotWrittenReason::ChangedSinceApproved)]
+    );
+    // Fresh: the row now shows B.
+    tick_all(&mut m);
+    m.overwrite_not_written().unwrap();
+    assert!(m.review.is_some() && m.export.running.is_none(), "guard");
     let previewed = previewed_written(&mut m, &p);
     m.export.summary = None;
     m.export_from_review();
@@ -919,7 +919,7 @@ fn a_fresh_overwrite_answer_wins_over_a_stale_approval_in_preview_and_export() {
     assert_eq!(
         (previewed, written),
         (true, true),
-        "(previewed, written): the fresh answer for B grants in both"
+        "(previewed, written): the approval of B grants in both"
     );
 }
 
@@ -950,6 +950,132 @@ fn review_does_not_read_the_legacy_single_hash_as_ownership() {
         .expect("the PGPatcher line");
     assert_eq!(line.state, DiskState::Edited, "not Tessalith's file");
     assert!(!previewed_written(&mut m, &p), "the export keeps the file");
+}
+
+/// Spec C9 (P2, Task 11b): an edited PGPatcher JSON is no Review blocker. The export writes the textures and lists the
+/// JSON like any JSON: kept, `Changed`, with the hash seen there. Catches an edited JSON still sending the export to
+/// Review.
+#[test]
+fn an_edited_pgpatcher_json_exports_without_review() {
+    use sdc_gui::model::review::JsonKind;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, p) = pbr_with_edited_json(d.path());
+    let edited = read(&p);
+    // A texture for this export to write: its output is gone.
+    let dds = m
+        .item("landscape/rock01.png")
+        .and_then(|i| i.job.as_ref())
+        .expect("rock01's job")
+        .output
+        .clone();
+    std::fs::remove_file(&dds).unwrap();
+    m.export_clicked();
+    assert!(m.review.is_none(), "an edited PGPatcher JSON opened Review");
+    assert!(m.export.running.is_some(), "{:?}", m.status_line);
+    idle(&mut m);
+    assert!(is_dds(&dds), "the texture is written");
+    assert_eq!(read(&p), edited, "the JSON is kept");
+    assert_eq!(listed(&m), [(p.clone(), NotWrittenReason::Changed)]);
+    let row = &m.export.not_written[0];
+    assert_eq!(
+        row.kind,
+        RowKind::Json {
+            kind: JsonKind::PgPatcher
+        }
+    );
+    assert_eq!(
+        row.entry.disk_sha256.as_deref(),
+        Some(sha256_hex(&edited).as_str())
+    );
+}
+
+/// Spec C9: the drawer's Overwrite is the edited PGPatcher JSON's only overwrite. Ticked and overwritten, it is written
+/// with no Review, and its per-path record is the hash of what was written. Catches an Overwrite that still waits for
+/// Review's question, or a record that is not the written text's hash.
+#[test]
+fn an_edited_pgpatcher_json_is_a_row_and_overwritable() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, p) = pbr_with_edited_json(d.path());
+    let edited = read(&p);
+    m.export_clicked();
+    assert!(m.review.is_none(), "an edited PGPatcher JSON opened Review");
+    idle(&mut m);
+    assert_eq!(
+        listed(&m),
+        [(p.clone(), NotWrittenReason::Changed)],
+        "guard"
+    );
+    tick_all(&mut m);
+    m.overwrite_not_written().unwrap();
+    assert!(m.review.is_none(), "Overwrite opened Review");
+    idle(&mut m);
+    let now = read(&p);
+    assert_ne!(now, edited, "the approved JSON is written");
+    assert!(
+        String::from_utf8_lossy(&now).contains("rock01"),
+        "Tessalith's text: {}",
+        String::from_utf8_lossy(&now)
+    );
+    let key = sdc_gui::model::history::record_key(&p);
+    let shas = m.sets_doc.as_ref().unwrap().pgp_json_shas();
+    assert_eq!(shas.get(&key), Some(&sha256_hex(&now)));
+    assert!(m.export.not_written.is_empty(), "{:?}", listed(&m));
+}
+
+/// Review r3 I3 (moved here with the question, Task 11b): an approval binds the hash its row showed. The row is ticked;
+/// before the overwrite starts, the file goes back to the text Tessalith recorded there (R). The approval alone decides,
+/// so the record cannot authorize the replace: the file keeps R and the row says `ChangedSinceApproved`. Catches a stale
+/// approval dropped before `publish`, leaving the record to authorize the replace.
+#[test]
+fn a_pgpatcher_json_changed_after_ticking_is_kept() {
+    use serde_json::json;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, p) = pbr_clean_exported(d.path());
+    let recorded = read(&p);
+    // Tessalith's next text differs from R, so R is never adopted as equal bytes (FS-C1). Before the export that makes
+    // the list, which a later edit would make stale (FS-C26).
+    m.set_json_value("landscape/rock01", "specular_level", Some(json!(0.06)));
+    idle(&mut m);
+    std::fs::write(&p, FOREIGN_JSON).unwrap();
+    m.export_clicked();
+    assert!(m.review.is_none(), "an edited PGPatcher JSON opened Review");
+    idle(&mut m);
+    assert_eq!(
+        listed(&m),
+        [(p.clone(), NotWrittenReason::Changed)],
+        "guard"
+    );
+    tick_all(&mut m);
+    std::fs::write(&p, &recorded).unwrap();
+    m.overwrite_not_written().unwrap();
+    idle(&mut m);
+    assert!(m.export.summary.is_some(), "{:?}", m.status_line);
+    assert_eq!(read(&p), recorded, "the file keeps R");
+    assert_eq!(listed(&m), [(p, NotWrittenReason::ChangedSinceApproved)]);
+}
+
+/// Review I4 (moved here with the question, Task 11b): the PGPatcher JSON edited during the approved overwrite, after
+/// staging and before the swap, is kept, and its row says `ChangedDuringExport`.
+#[test]
+fn a_pgpatcher_json_edited_during_the_overwrite_is_kept() {
+    const DURING: &str = "{ \"edited\": \"during\" }\n";
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, p) = pbr_with_edited_json(d.path());
+    m.export_clicked();
+    assert!(m.review.is_none(), "an edited PGPatcher JSON opened Review");
+    idle(&mut m);
+    assert_eq!(
+        listed(&m),
+        [(p.clone(), NotWrittenReason::Changed)],
+        "guard"
+    );
+    tick_all(&mut m);
+    let q = p.clone();
+    let _hook = engine::publish::on_before_swap(&p, move || std::fs::write(&q, DURING).unwrap());
+    m.overwrite_not_written().unwrap();
+    idle(&mut m);
+    assert_eq!(read(&p), DURING.as_bytes(), "the edit stays");
+    assert_eq!(listed(&m), [(p, NotWrittenReason::ChangedDuringExport)]);
 }
 
 /// FS-C17 (T11 review): Review's preview follows the overwrite: an edited CS PBR JSON chosen for Overwrite is listed

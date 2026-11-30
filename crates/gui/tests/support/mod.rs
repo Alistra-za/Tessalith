@@ -283,10 +283,17 @@ pub fn nif_row(path: &str, foreign: Option<[u8; 32]>) -> sdc_gui::model::meshes:
     }
 }
 
-/// A8: `pbr_ready` with leaf and odd decided (not `decide_all`, which would make rock01 a plain diffuse), exported once
-/// and settled; then the PGPatcher JSON is edited by hand. Returns the model and the JSON's path. (Was
+/// A8: `pbr_clean_exported`, then the PGPatcher JSON is edited by hand. Returns the model and the JSON's path. (Was
 /// `review.rs::clean_pbr_with_edited_json`.)
 pub fn pbr_with_edited_json(dir: &Path) -> (AppModel, PathBuf) {
+    let (m, p) = pbr_clean_exported(dir);
+    std::fs::write(&p, "{ \"edited\": true }\n").unwrap();
+    (m, p)
+}
+
+/// `pbr_ready` with leaf and odd decided (not `decide_all`, which would make rock01 a plain diffuse), exported once
+/// without Review and settled. Returns the model and the path of the PGPatcher JSON it wrote and recorded.
+pub fn pbr_clean_exported(dir: &Path) -> (AppModel, PathBuf) {
     let mut m = pbr_ready(dir);
     m.decide("landscape/leaf.png", Answer::Subtype(Subtype::Diffuse));
     m.decide("landscape/leaf.png", Answer::Alpha(AlphaPolicy::Cutout));
@@ -305,7 +312,6 @@ pub fn pbr_with_edited_json(dir: &Path) -> (AppModel, PathBuf) {
     );
     let p = pgp_json_path(&m);
     assert!(p.is_file(), "{:?}", m.export.notes);
-    std::fs::write(&p, "{ \"edited\": true }\n").unwrap();
     (m, p)
 }
 

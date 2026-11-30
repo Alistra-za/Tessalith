@@ -5,6 +5,7 @@ use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use sdc_gui::model::bottom::BottomTab;
+use sdc_gui::model::meshes::export::GuardChoice;
 use sdc_gui::model::{pbr_export, AppModel, Selection};
 use sdc_gui::settings::GuiSettings;
 use serde_json::json;
@@ -591,10 +592,10 @@ fn ctrl_k_opens_the_palette_while_review_is_open() {
     assert!(h.state().review.is_some());
 }
 
-/// C4, R6: an edited PGPatcher JSON is listed under What will be written; Note FC5: its Keep / Overwrite question is
-/// a Blockers row, none picked, and counts until answered.
+/// C4, R6: an edited PGPatcher JSON is listed under What will be written; spec C9 (supersedes Note FC5's question for
+/// it): it has no Keep / Overwrite question in Blockers and counts as no blocker.
 #[test]
-fn the_edited_json_offers_keep_and_overwrite() {
+fn the_edited_json_is_listed_without_a_question() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_ready(d.path());
     export_through(&mut m);
@@ -607,13 +608,14 @@ fn the_edited_json_offers_keep_and_overwrite() {
     assert!(h.state().review.is_some());
     h.get_by_label_contains(": edited outside Tessalith");
     let name = p.file_name().unwrap().to_string_lossy().into_owned();
-    h.get_by_label(&format!("{name} was edited outside Tessalith"));
-    h.get_by_label("Keep the edited file");
-    h.get_by_label("Overwrite it");
-    assert_eq!(h.state().review.as_ref().unwrap().json_answer, None);
-    press(&mut h, "Overwrite it");
-    let a = h.state().review.as_ref().unwrap().json_answer.clone();
-    assert!(a.is_some_and(|a| a.overwrite));
+    for label in [
+        format!("{name} was edited outside Tessalith"),
+        "Keep the edited file".into(),
+        "Overwrite it".into(),
+    ] {
+        assert!(h.query_by_label(&label).is_none(), "{label}");
+    }
+    assert!(h.state().unanswered_overwrites().is_empty());
 }
 
 /// The clipped (clickable) rect of the widget labelled `label`, from the last pass.
@@ -690,12 +692,29 @@ fn fill_at(h: &Harness<'static, AppModel>, rect: egui::Rect) -> egui::Color32 {
         .expect("the Export button's frame")
 }
 
-/// Review open on an edited PGPatcher JSON: the gate waits for Keep or Overwrite until `answer_once`.
+/// The NIF edit of `foreign_nif` with `answer`.
+fn answered_nif(answer: Option<GuardChoice>) -> sdc_gui::model::meshes::NifReviewRow {
+    sdc_gui::model::meshes::NifReviewRow {
+        answer,
+        ..foreign_nif()
+    }
+}
+
+/// A NIF edit whose export path holds a file Tessalith did not write: Review asks Keep or Overwrite for it.
+fn foreign_nif() -> sdc_gui::model::meshes::NifReviewRow {
+    sdc_gui::model::meshes::NifReviewRow {
+        foreign: Some([1; 32]),
+        ..nif_row(None)
+    }
+}
+
+/// Review open on a foreign NIF (spec C9: an edited PGPatcher JSON no longer gates): the gate waits for Keep or
+/// Overwrite until `answer_once`.
 fn awaiting_an_answer(dir: &std::path::Path, dt: f32) -> Harness<'static, AppModel> {
     let mut m = pbr_ready(dir);
     export_through(&mut m);
     assert!(m.wait_idle(Duration::from_secs(120)));
-    std::fs::write(pgp_json_path(&m), "{ \"edited\": true }\n").unwrap();
+    m.set_nif_review_rows(vec![foreign_nif()]);
     let mut h = harness_dt(m, dt);
     h.run();
     press_export(&mut h);
@@ -706,7 +725,8 @@ fn awaiting_an_answer(dir: &std::path::Path, dt: f32) -> Harness<'static, AppMod
 
 /// Answer Keep with one model call, then step to the first frame the gate passes on.
 fn answer_once(h: &mut Harness<'static, AppModel>) {
-    h.state_mut().answer_review_json(false);
+    h.state_mut()
+        .set_nif_review_rows(vec![answered_nif(Some(GuardChoice::KeepTheirs))]);
     // The next frame is the first the gate passes.
     for _ in 0..6 {
         h.step();
@@ -729,7 +749,7 @@ fn export_is_the_accent_once_ready_and_plain_when_not() {
     assert!(!disabled(&h, &text));
     assert_eq!(fill_at(&h, h.get_by_label(&text).rect()), accent);
     // The answer is taken away: the gate fails and the disabled look returns.
-    h.state_mut().review.as_mut().unwrap().json_answer = None;
+    h.state_mut().set_nif_review_rows(vec![answered_nif(None)]);
     h.step();
     h.step();
     assert!(disabled(&h, &text));

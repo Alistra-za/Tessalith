@@ -1420,13 +1420,12 @@ fn the_opt_out_never_skips_an_edited_json_on_a_row_free_project() {
         "{}",
         m.header_export_text()
     );
-    // With Review open and the question answered, the gate lets the JSON pass (`unanswered_overwrites` is empty), so
+    // With Review open the gate lets the JSON pass (spec C9: it asks nothing, `unanswered_overwrites` is empty), so
     // only the rule's own JSON clause keeps the label on Review.
     m.open_review();
-    m.answer_review_json(false);
     assert!(
         m.review_gate().is_ok(),
-        "guard: answered, so the gate is open"
+        "guard: no question, so the gate is open"
     );
     assert!(
         m.header_export_text().starts_with("Review "),
@@ -2836,21 +2835,20 @@ fn a_scoped_review_header_follows_a_restored_json() {
     assert!(m.review.is_some() && m.export_scope().is_some(), "guard");
     std::fs::write(&json, "{ \"edited\": true }\n").unwrap();
     m.expire_review_json();
-    assert!(
-        !m.header_accent(),
-        "guard: the edited JSON's unanswered overwrite closes the whole project's gate"
-    );
+    // Spec C9: an edited PGPatcher JSON asks nothing, so it never closes the whole project's gate.
+    assert!(m.header_accent(), "the edited JSON leaves the gate open");
     std::fs::write(&json, &original).unwrap();
     m.expire_review_json();
-    assert!(m.header_accent(), "the restored JSON opens the gate");
-    // Round 3 (evidence rule): with the opt-out the label follows the same flips as the accent.
+    assert!(m.header_accent(), "the restored JSON keeps the gate open");
+    // Round 3 (evidence rule): with the opt-out the label follows the JSON; the accent stays on, as for a valid Also
+    // tick.
     m.set_export_without_review(true);
     assert!(m.export_scope().is_some(), "guard: still scoped");
     assert_eq!(m.header_export_text(), "Export 3 files now", "guard");
     std::fs::write(&json, "{ \"edited\": true }\n").unwrap();
     m.expire_review_json();
     assert!(
-        m.header_export_text().starts_with("Review ") && !m.header_accent(),
+        m.header_export_text().starts_with("Review ") && m.header_accent(),
         "the edited JSON: {}",
         m.header_export_text()
     );
@@ -4088,8 +4086,6 @@ fn an_unrecorded_json_with_the_same_bytes_lists_only_the_record_files() {
     m.reload_documents();
     assert!(m.wait_idle(Duration::from_secs(60)));
     m.header_export_clicked();
-    // Unrecorded: Review asks; Keep is the answer that leaves the file as it is.
-    m.answer_review_json(false);
     let s = export_and_compare(&mut m, d.path());
     assert!(
         !s.listed.contains(&json) && !s.changed.contains(&json),

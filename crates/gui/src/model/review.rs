@@ -1,7 +1,7 @@
 //! Review (layout v2 B2, C2, C5; rulings R1–R4): the pre-export gate as a bottom-panel tab, not a modal. It holds
 //! only what the user answered; blockers and undecided textures are read live from the model.
 use super::code_text::counted;
-use super::history::{normalized_records, put_record, record_for, sha256_of};
+use super::history::{normalized_records, put_record, record_for};
 use super::meshes::export::GuardChoice;
 use super::{
     bottom::BottomTab, cm_json, cs_pbr_export, cs_skin_json, pbr_export, xpmf_json, AppModel,
@@ -59,8 +59,6 @@ pub struct Review {
     pub options_open: bool,
     /// Open Options when an Also blocker appears, while allowing the user to close it afterward.
     pub(crate) also_blocked: bool,
-    /// C4, R6: the answer, given in Review, for the edited PGPatcher JSON.
-    pub json_answer: Option<JsonAnswer>,
     /// Note CN (Review Focus 5, P9): with a tick on, why `sdc.toml` cannot be saved; taken when Review opens and
     /// again on its Export, never per frame. `None`: writable (or no tick).
     pub toml_unwritable: Option<String>,
@@ -94,32 +92,6 @@ pub struct JsonLine {
     pub kind: JsonKind,
     pub path: PathBuf,
     pub state: DiskState,
-    /// Note FC5: the file's hash now, for an edited PGPatcher JSON only (what an answer is tied to).
-    pub sha: Option<String>,
-}
-
-/// Keep or overwrite the edited PGPatcher JSON at `path`, for the file whose hash was `sha` when answered: a file
-/// changed since gets the question again (C4).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JsonAnswer {
-    pub path: PathBuf,
-    pub sha: Option<String>,
-    pub overwrite: bool,
-}
-
-impl JsonAnswer {
-    /// Note FC5: this answer is for `l` as it is on disk now; a file changed since the answer is asked again.
-    pub fn answers(&self, l: &JsonLine) -> bool {
-        self.path == l.path && self.sha == l.sha
-    }
-
-    /// Note LY: the hash this answer approves for `path`: an Overwrite answer for that path, tied to the bytes it was
-    /// given for. Keep approves nothing.
-    pub fn overwrite_sha(&self, path: &Path) -> Option<&str> {
-        (self.overwrite && self.path == path)
-            .then_some(self.sha.as_deref())
-            .flatten()
-    }
 }
 
 /// What is at `path` against the hash recorded for Tessalith's last write there.
@@ -269,7 +241,6 @@ pub(super) struct WritesKey {
     nif_rows: u64,
     /// Ruling 3c-51 (c): the Tree Anim evidence the PGPatcher JSON's auto flags read (as the JSON editor's key).
     evidence: u64,
-    answer: Option<JsonAnswer>,
 }
 
 pub(super) struct WritesCache {
@@ -661,7 +632,6 @@ impl AppModel {
             reencode_all: self.reencode_all,
             nif_rows: self.nif_rows_rev,
             evidence: self.evidence_rev,
-            answer: self.review.as_ref().and_then(|r| r.json_answer.clone()),
         }
     }
 
@@ -693,7 +663,6 @@ impl AppModel {
             && k.reencode_all == self.reencode_all
             && k.nif_rows == self.nif_rows_rev
             && k.evidence == self.evidence_rev
-            && k.answer.as_ref() == self.review.as_ref().and_then(|r| r.json_answer.as_ref())
     }
 
     /// Ruling 3c-50: a write decided only from what exists before the run (the documents, a destination and its recorded
@@ -815,11 +784,10 @@ impl AppModel {
             if run_dep {
                 run_records = true;
                 let last = self.pgp_record(&p.path);
-                // A file edited outside Tessalith changes only under the granting hash, an approval of its bytes or
-                // Review's Overwrite answer (FS-C35; otherwise only the same bytes are written over it, which can
+                // A file edited outside Tessalith changes only under the export's approval of its bytes, which alone
+                // decides, as in `finish_json` (FS-C35; otherwise only the same bytes are written over it, which can
                 // still rename its old spelling).
-                let grant = self.pgp_grant(p, approved);
-                let changes = match disk_state(&p.path, grant.as_deref().or(last.as_deref())) {
+                let changes = match disk_state(&p.path, approved.or(last.as_deref())) {
                     DiskState::New | DiskState::Ours => true,
                     DiskState::Edited => renamed_twin(&p.path).is_some(),
                     DiskState::Unreadable => false,
@@ -1068,15 +1036,14 @@ impl AppModel {
     }
 
     /// `finish_json`'s decision for the PGPatcher JSON `text` (ruling 3c-46): `pbr_export::finish` writes a file that is
-    /// absent, holds these bytes or hashes to the granting hash (`pgp_grant`: the export's approval for this path or
-    /// Review's Overwrite answer, which alone decides) or else to Tessalith's record (`may_replace`).
+    /// absent, holds these bytes or hashes to the export's approval for this exact path (`approved`, which alone
+    /// decides, FS-C35) or else to Tessalith's record (`may_replace`).
     fn pgp_writes(&self, p: &pbr_export::PendingJson, text: &str, approved: Option<&str>) -> bool {
-        let grant = self.pgp_grant(p, approved);
         let last = self.pgp_record(&p.path);
         engine::dds::may_replace(
             &p.path,
             text.as_bytes(),
-            super::history::recorded(grant.as_deref().or(last.as_deref())),
+            super::history::recorded(approved.or(last.as_deref())),
         )
         .is_ok()
     }
@@ -1098,17 +1065,6 @@ impl AppModel {
             .map(|f| produced.directory_key(f))
             .collect();
         produced
-    }
-
-    /// FS-C35: the hash that grants replacing the PGPatcher JSON, from the export's approval (`approved`) and Review's
-    /// Overwrite answer, by `finish_json`'s precedence (`json_finish::granting_hash`).
-    fn pgp_grant(&self, p: &pbr_export::PendingJson, approved: Option<&str>) -> Option<String> {
-        let answered = self
-            .review
-            .as_ref()
-            .and_then(|r| r.json_answer.as_ref())
-            .and_then(|a| a.overwrite_sha(&p.path));
-        super::json_finish::granting_hash(approved, answered, || sha256_of(&p.path))
     }
 
     /// Preview `copy_files` for an owner outside this run. Each borrower checks its destination against the owner's
@@ -1177,12 +1133,7 @@ impl AppModel {
             for rel in rels {
                 let path = root.join(rel);
                 let state = disk_state(&path, record_for(&shas, &path));
-                lines.push(JsonLine {
-                    kind,
-                    path,
-                    state,
-                    sha: None,
-                });
+                lines.push(JsonLine { kind, path, state });
             }
         };
         if let (Some(p), Some(d)) = (&prep.cs, doc) {
@@ -1219,42 +1170,17 @@ impl AppModel {
         Some(self.pgp_line(&p))
     }
 
-    /// The line of the PGPatcher JSON `p` would write: its state on disk, and its hash when edited.
+    /// The line of the PGPatcher JSON `p` would write: its state on disk.
     fn pgp_line(&self, p: &pbr_export::PendingJson) -> JsonLine {
-        let state = disk_state(&p.path, self.pgp_record(&p.path).as_deref());
-        let sha = (state == DiskState::Edited)
-            .then(|| sha256_of(&p.path))
-            .flatten();
         JsonLine {
             kind: JsonKind::PgPatcher,
             path: p.path.clone(),
-            state,
-            sha,
+            state: disk_state(&p.path, self.pgp_record(&p.path).as_deref()),
         }
     }
 
-    /// C4: Keep (false) or Overwrite (true) the edited PGPatcher JSON, for the file as it is now. No-op while Review
-    /// is closed.
-    pub fn answer_review_json(&mut self, overwrite: bool) {
-        if self.review.is_none() {
-            return;
-        }
-        let Some(p) = pbr_export::prepare(self).filter(|p| !p.entries.is_empty()) else {
-            return;
-        };
-        let sha = sha256_of(&p.path);
-        // The next frame's lines hash the file again, so the answer matches the line it was given for.
-        self.review_json_cache.take();
-        if let Some(r) = self.review.as_mut() {
-            r.json_answer = Some(JsonAnswer {
-                path: p.path,
-                sha,
-                overwrite,
-            });
-        }
-    }
-
-    /// R6: the PGPatcher JSON this export would write exists and is not Tessalith's (uncached: one read per click).
+    /// The PGPatcher JSON this export would write exists and is not Tessalith's (uncached: one read). A query only:
+    /// such a file is no Review trigger (spec C9); the export keeps it and lists it as not written.
     pub fn pgp_json_edited(&self) -> bool {
         pbr_export::prepare(self)
             .filter(|p| !p.entries.is_empty())
@@ -1360,7 +1286,6 @@ impl AppModel {
                     Ok(())
                 }
             },
-            || self.unanswered_overwrites(),
         )?;
         Ok(if self.root.is_none() {
             (0, 0)
@@ -1369,15 +1294,15 @@ impl AppModel {
         })
     }
 
-    /// The gate's checks in A9's order. The caller says where its keyed term (the export blockers) comes from, what the
-    /// Also check answers (`Ok` when no Also export runs), and where the unanswered overwrites come from: the
-    /// whole-project header reads the same checks with its own sources (`whole_gate`), everything else live.
+    /// The gate's checks in A9's order. The caller says where its keyed term (the export blockers) comes from and what
+    /// the Also check answers (`Ok` when no Also export runs): the whole-project header reads the same checks with its
+    /// own sources (`whole_gate`), everything else live.
     fn gate_check(
         &self,
         blocks: impl FnOnce() -> usize,
         also: impl FnOnce() -> Result<(), String>,
-        unanswered: impl Fn() -> Vec<String>,
     ) -> Result<(), String> {
+        let unanswered = || self.unanswered_overwrites();
         if self.root.is_none() {
             // Note GH8: with no project Review exports NIF edits only, to the gui.toml folder (never a `sdc-out` guess).
             // No NIF row at all is the fresh-start state, which keeps its old reason; a blocked row (no folder) says why.
@@ -1427,39 +1352,20 @@ impl AppModel {
         Ok(())
     }
 
-    /// Note FC5: the file names of the overwrite questions Review has no answer for: an edited PGPatcher JSON, then
-    /// each NIF whose export path holds a file Tessalith did not write (a blocked NIF row is skipped, never asked).
+    /// Note FC5: the file names of the overwrite questions Review has no answer for: each NIF whose export path holds
+    /// a file Tessalith did not write (a blocked NIF row is skipped, never asked). An edited PGPatcher JSON asks
+    /// nothing: the export keeps it and lists it as not written (spec C9).
     pub fn unanswered_overwrites(&self) -> Vec<String> {
-        // shortcut: the header gate asks this on each unscoped frame, so `review_json` rereads the JSON files once a
-        // second through its 1 s cache, even with no PGPatcher JSON edited (knowing that needs the same read); add a
-        // cheap "any PBR set" check or an mtime key if a large CS PBR or CM set list makes that read show in a profile.
-        let pgp = self
-            .review_json()
-            .into_iter()
-            .find(|l| l.kind == JsonKind::PgPatcher);
-        self.unanswered_with(pgp.as_ref())
-    }
-
-    /// `unanswered_overwrites` for a PGPatcher JSON line the caller read (the whole-project header reads its own).
-    fn unanswered_with(&self, pgp: Option<&JsonLine>) -> Vec<String> {
-        let answered = self.review.as_ref().and_then(|r| r.json_answer.as_ref());
         let name = |p: &Path| {
             p.file_name().map_or_else(
                 || p.display().to_string(),
                 |n| n.to_string_lossy().into_owned(),
             )
         };
-        let json = pgp.into_iter().filter(|l| {
-            l.kind == JsonKind::PgPatcher
-                && l.state == DiskState::Edited
-                && !answered.is_some_and(|a| a.answers(l))
-        });
-        let nifs = self
-            .nif_rows
+        self.nif_rows
             .iter()
-            .filter(|r| r.blocked.is_none() && r.foreign.is_some() && r.answer.is_none());
-        json.map(|l| name(&l.path))
-            .chain(nifs.map(|r| name(Path::new(&r.path))))
+            .filter(|r| r.blocked.is_none() && r.foreign.is_some() && r.answer.is_none())
+            .map(|r| name(Path::new(&r.path)))
             .collect()
     }
 
@@ -1567,8 +1473,9 @@ impl AppModel {
     }
 
     /// E3, the one rule (under the current scope): the project opted out of Review and nothing needs the user's
-    /// eyes, so Export writes at once. `unanswered_overwrites` is left out: its NIF half needs a written NIF row
-    /// (`nif_rows_written`) and its JSON half an edited PGPatcher JSON, both refused here.
+    /// eyes, so Export writes at once. `unanswered_overwrites` is left out: it needs a written NIF row
+    /// (`nif_rows_written`), refused here. An edited PGPatcher JSON still sends this click to Review (Review Focus 1),
+    /// though Review asks nothing about it (spec C9).
     pub fn writes_without_review(&self) -> bool {
         self.whole_rule(None, || self.review_gate().is_ok())
     }
@@ -1660,7 +1567,7 @@ impl AppModel {
 
     /// The whole project's gate as the header draws it (rulings 3c-21, 3c-28). With no scope it is `review_gate`.
     /// Under one: the same checks, with the keyed blocker count, and the whole project's Also check (a tick runs on a
-    /// whole-project export) and PGPatcher JSON line from the drawing cache; every other part live. The drawing cache
+    /// whole-project export) from the drawing cache; every other part live. The drawing cache
     /// is read only once the cheap checks before it pass (ruling 3c-36): a missing folder or a known blocker pays no
     /// whole-project preparation.
     fn whole_gate(&self, whole: Option<&(super::ViewKey, WholeTerms)>) -> Result<(), String> {
@@ -1677,7 +1584,6 @@ impl AppModel {
                     Ok(())
                 }
             },
-            || self.with_whole_disk(view, |w| self.unanswered_with(w.pgp.as_ref())),
         )
     }
 
@@ -1969,6 +1875,7 @@ impl AppModel {
 
 #[cfg(test)]
 mod tests {
+    use super::super::history::sha256_of;
     use super::*;
 
     #[test]
