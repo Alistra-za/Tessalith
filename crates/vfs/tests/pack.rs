@@ -36,6 +36,15 @@ fn sha(b: &[u8]) -> String {
     hex::encode(Sha256::digest(b))
 }
 
+/// `p` canonicalised, with the `\\?\` prefix dropped the way Pack prints paths.
+fn plain_canonical(p: &Path) -> PathBuf {
+    let c = std::fs::canonicalize(p).unwrap();
+    match c.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
+        _ => c,
+    }
+}
+
 struct Fx {
     _dir: tempfile::TempDir,
     root: PathBuf,
@@ -46,7 +55,9 @@ struct Fx {
 impl Fx {
     fn new() -> Fx {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().to_path_buf();
+        // Pack reports canonical paths (a TEMP given as an 8.3 short path comes back long), so the expected side starts
+        // from the canonical root too.
+        let root = plain_canonical(dir.path());
         let input = root.join("Mod");
         std::fs::create_dir_all(&input).unwrap();
         Fx {

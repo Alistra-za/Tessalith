@@ -839,25 +839,25 @@ mod tests {
             fs.index(&files);
             (fs, files)
         }
-        fn best(fs: &FileScopes, files: &[InputFile]) -> std::time::Duration {
-            // Best of 5: one slow run under a loaded test machine must not fail the ratio.
-            (0..5)
-                .map(|_| {
-                    let t = std::time::Instant::now();
-                    let hits: usize = files
-                        .iter()
-                        .map(|f| fs.path_overrides(&fs.forms_of(f).unwrap()).len())
-                        .sum();
-                    let took = t.elapsed();
-                    assert_eq!(hits, files.len());
-                    took
-                })
-                .min()
-                .unwrap()
+        fn once(fs: &FileScopes, files: &[InputFile]) -> std::time::Duration {
+            let t = std::time::Instant::now();
+            let hits: usize = files
+                .iter()
+                .map(|f| fs.path_overrides(&fs.forms_of(f).unwrap()).len())
+                .sum();
+            let took = t.elapsed();
+            assert_eq!(hits, files.len());
+            took
         }
         const N: usize = 1000;
         let (small, large) = (project(N), project(4 * N));
-        let (ts, tl) = (best(&small.0, &small.1), best(&large.0, &large.1));
+        // Best of 5 for each size, the two sizes alternating: a busy test machine slows a stretch of time, and a
+        // stretch that covers only one size's runs would fail the ratio.
+        let (mut ts, mut tl) = (std::time::Duration::MAX, std::time::Duration::MAX);
+        for _ in 0..5 {
+            ts = ts.min(once(&small.0, &small.1));
+            tl = tl.min(once(&large.0, &large.1));
+        }
         eprintln!("{N} files {ts:?}, {} files {tl:?}", 4 * N);
         assert!(
             tl < ts * 10,
