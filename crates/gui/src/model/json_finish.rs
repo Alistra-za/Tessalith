@@ -312,8 +312,9 @@ mod tests {
     }
 
     /// FS-C31 (T11 r1 Critical): a record found through the conservative fold grants only the file it was written
-    /// for. `σ` and `ς` are two folders on NTFS that share a fold; a foreign `ς/textures.json` holding the bytes
-    /// Tessalith recorded for `σ/textures.json` is refused as unrecorded and keeps its bytes.
+    /// for. Sigma (U+03C3) and final sigma (U+03C2) are two folders on NTFS that share a fold; a foreign
+    /// `<final sigma>/textures.json` holding the bytes Tessalith recorded for `<sigma>/textures.json` is refused as
+    /// unrecorded and keeps its bytes.
     #[test]
     fn a_record_for_one_folder_never_grants_a_file_in_its_fold_twin() {
         let d = tempfile::tempdir().unwrap();
@@ -339,8 +340,9 @@ mod tests {
     }
 
     /// FS-C32: a legacy record (a lower-cased key, no exact path) grants only the file its own key names. The old key
-    /// of `İ.json` lower-cases it to `i` + U+0307, which names another file: `İ.json` is refused, not replaced. A legacy
-    /// `σ` record never grants a separate `ς` file holding its bytes, and still grants its own file.
+    /// of `<U+0130>.json` lower-cases it to `i` + U+0307, which names another file: that file is refused, not replaced.
+    /// A legacy sigma (U+03C3) record never grants a separate final-sigma (U+03C2) file holding its bytes, and still
+    /// grants its own file.
     #[test]
     fn legacy_records_grant_only_their_own_file() {
         let d = tempfile::tempdir().unwrap();
