@@ -740,12 +740,18 @@ impl AppModel {
             let mut sources = SourceReads::new();
             for (src, dst, owner_key) in &p.copies {
                 // The writer checks ownership after jobs and earlier copies have written this destination.
-                if produced.has(dst) {
-                    run_copy_destination = true;
-                    run_records = true;
-                    copies.insert(dst.clone(), true);
-                    produced.add(dst);
-                    continue;
+                // FS-C52: a link at the destination is asked before the produced shortcut.
+                let link = is_link(dst);
+                match pbr_export::copy_route(produced.has(dst), link) {
+                    pbr_export::CopyRoute::Refused => continue,
+                    pbr_export::CopyRoute::Produced => {
+                        run_copy_destination = true;
+                        run_records = true;
+                        copies.insert(dst.clone(), true);
+                        produced.add(dst);
+                        continue;
+                    }
+                    pbr_export::CopyRoute::Asked => {}
                 }
                 let by_run =
                     (!owner_key.is_empty() && touched(owner_key)) || produced.may_read_output(src);
@@ -758,7 +764,7 @@ impl AppModel {
                         record_for(&shas, dst),
                     );
                     self.writes_fs_query();
-                    let state = if is_link(dst) {
+                    let state = if link {
                         DiskState::Edited
                     } else {
                         disk_state(dst, claim)

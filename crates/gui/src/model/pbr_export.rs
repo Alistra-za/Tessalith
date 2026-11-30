@@ -974,6 +974,44 @@ pub(super) fn copy_claim<'a>(
     approved.or(recorded)
 }
 
+/// The `Claim` `copy_files` publishes under: `copy_claim`'s answer, placed as the approval when there is one (it alone
+/// decides) and as the record otherwise, so export and preview share the one rule (FS-C52).
+pub(super) fn copy_publish_claim<'a>(
+    approved: Option<&'a str>,
+    recorded: Option<&'a str>,
+) -> engine::publish::Claim<'a> {
+    let one = copy_claim(approved, recorded);
+    if approved.is_some() {
+        engine::publish::Claim {
+            approved_sha256: one,
+            ..Default::default()
+        }
+    } else {
+        engine::publish::Claim {
+            recorded_sha256: one,
+            ..Default::default()
+        }
+    }
+}
+
+/// Where Review's copy preview sends a destination (FS-C52): the link check comes before every shortcut, the
+/// produced one included. `Refused`: a link there is kept, so no write is listed; `Produced`: this run produces the
+/// destination, so its write is the run's; `Asked`: the disk decides.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum CopyRoute {
+    Refused,
+    Produced,
+    Asked,
+}
+
+pub(super) fn copy_route(produced: bool, link: bool) -> CopyRoute {
+    match (produced, link) {
+        (true, true) => CopyRoute::Refused,
+        (true, false) => CopyRoute::Produced,
+        (false, _) => CopyRoute::Asked,
+    }
+}
+
 /// Whether `copy_files` writes (or adopts) a copy of `owner`'s bytes at a destination holding `current` (`None`:
 /// absent; a dangling link reads as absent), under `claim` (`copy_claim`). A new file is written; equal bytes are
 /// adopted; other bytes are replaced only when they hash to the claim. A link is never replaced: only equal bytes
@@ -1004,7 +1042,7 @@ pub fn copy_files(
     refused: &mut Vec<super::export::NotWrittenRow>,
 ) {
     use super::export::{NotWrittenRow, RowKind};
-    use engine::publish::{publish, Claim, NotWrittenReason, Outcome};
+    use engine::publish::{publish, NotWrittenReason, Outcome};
     for (src, dst, owner_key) in &p.copies {
         if !owner_key.is_empty() {
             if let Err(why) = dep_ok(p, rows, owner_key, src, None) {
@@ -1030,11 +1068,10 @@ pub fn copy_files(
         // FS-C31: only the record written for this very file grants; the export's approval for this exact path alone
         // decides (spec C9). `publish` observes the destination once and re-reads it before replacing (cost: one
         // observation and one pre-replace read per borrowed copy on every export).
-        let claim = Claim {
-            recorded_sha256: super::history::record_for(shas, dst),
-            approved_sha256: super::json_finish::approved_for(approvals, dst),
-            ..Claim::default()
-        };
+        let claim = copy_publish_claim(
+            super::json_finish::approved_for(approvals, dst),
+            super::history::record_for(shas, dst),
+        );
         match publish(dst, &bytes, &claim, None) {
             Ok(Outcome::Done { sha256, .. }) => {
                 super::history::put_record(shas, dst, sha256);
@@ -1393,6 +1430,23 @@ mod tests {
         );
         let want = format!("could not copy {} → {} (", src.display(), two.display());
         assert!(notes.iter().any(|n| n.starts_with(&want)), "{notes:?}");
+    }
+
+    /// FS-C52: a link at a copy destination the run also produces is refused before the produced shortcut lists it,
+    /// and the export publishes under the same claim `copy_claim` gives the preview. Catches a route that lists a
+    /// linked produced destination, and a claim that keeps the record beside an approval.
+    #[test]
+    fn a_link_is_asked_before_the_produced_shortcut_and_the_claims_agree() {
+        assert_eq!(copy_route(true, true), CopyRoute::Refused);
+        assert_eq!(copy_route(true, false), CopyRoute::Produced);
+        assert_eq!(copy_route(false, true), CopyRoute::Asked);
+        assert_eq!(copy_route(false, false), CopyRoute::Asked);
+        let a = copy_publish_claim(Some("a"), Some("r"));
+        assert_eq!((a.approved_sha256, a.recorded_sha256), (Some("a"), None));
+        let r = copy_publish_claim(None, Some("r"));
+        assert_eq!((r.approved_sha256, r.recorded_sha256), (None, Some("r")));
+        let n = copy_publish_claim(None, None);
+        assert_eq!((n.approved_sha256, n.recorded_sha256), (None, None));
     }
 
     /// FS-C51: the copy rule Review's preview shares with `copy_files`. A new file or equal bytes are written or
