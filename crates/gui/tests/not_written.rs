@@ -1178,6 +1178,54 @@ fn a_reload_drops_an_overwrite_that_has_not_started() {
     }
 }
 
+/// FS-C45 (T11b review I2): Review's PGPatcher preview asks the destination itself whether it is a link, as `publish`
+/// does. The approved edited bytes `A` are moved behind a symbolic link at the JSON's path, and Tessalith's text
+/// differs from `A`. Review previews the JSON as not written, and the export keeps the link and lists it as `Link`.
+/// Catches a preview that follows the link and grants on its target's approved hash.
+#[cfg(windows)]
+#[test]
+fn review_previews_a_linked_pgpatcher_json_as_not_written() {
+    use serde_json::json;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, p) = pbr_clean_exported(d.path());
+    // Tessalith's next text differs from A. Before the export that makes the list, which a later edit would make
+    // stale (FS-C26).
+    m.set_json_value("landscape/rock01", "specular_level", Some(json!(0.06)));
+    idle(&mut m);
+    std::fs::write(&p, FOREIGN_JSON).unwrap();
+    m.export_clicked();
+    idle(&mut m);
+    assert_eq!(
+        listed(&m),
+        [(p.clone(), NotWrittenReason::Changed)],
+        "guard"
+    );
+    let target = d.path().join("theirs.json");
+    std::fs::write(&target, FOREIGN_JSON).unwrap();
+    std::fs::remove_file(&p).unwrap();
+    if let Err(e) = std::os::windows::fs::symlink_file(&target, &p) {
+        eprintln!("skipped: this account cannot create a symbolic link ({e})");
+        return;
+    }
+    // NIF edits send the export to Review and leave the documents alone.
+    m.set_nif_review_rows(vec![nif_row(r"meshes\x.nif")]);
+    tick_all(&mut m);
+    m.overwrite_not_written().unwrap();
+    assert!(m.review.is_some() && m.export.running.is_none(), "guard");
+    assert!(!previewed_written(&mut m, &p), "the link is not written");
+    m.export.summary = None;
+    m.export_from_review();
+    idle(&mut m);
+    assert!(m.export.summary.is_some(), "{:?}", m.review_gate());
+    end_nif_tail(&mut m);
+    assert!(
+        std::fs::symlink_metadata(&p).unwrap().is_symlink(),
+        "the link stays"
+    );
+    assert_eq!(read(&target), FOREIGN_JSON.as_bytes());
+    assert_eq!(listed(&m), [(p, NotWrittenReason::Link)]);
+}
+
 /// FS-C17 (T11 review): Review's preview follows the overwrite: an edited CS PBR JSON chosen for Overwrite is listed
 /// as written.
 #[test]

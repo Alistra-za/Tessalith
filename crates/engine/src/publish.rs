@@ -785,6 +785,13 @@ fn open_entry(path: &Path) -> io::Result<File> {
     File::open(path)
 }
 
+/// FS-C45: whether the entry at `path` itself is a link (a symbolic link or junction), asked as [`publish`]'s re-check
+/// asks it, without following it, so a caller previewing a publish knows the link is kept whatever its target holds.
+/// A missing entry is an `Err` of kind `NotFound`.
+pub fn link_at(path: &Path) -> io::Result<bool> {
+    is_link(&open_entry(path)?, path)
+}
+
 /// FS-C34: the identity of a directory entry's own file, for a caller that must tell the file it wrote from a file put
 /// at that path since or a link to it. Two names of one file (a hard link, a case alias) are equal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2640,6 +2647,30 @@ mod tests {
         assert!(is_link(&open(&junction), &junction).unwrap());
         assert!(!is_link(&open(&target), &target).unwrap());
         assert!(!is_link(&open(&file), &file).unwrap());
+    }
+
+    // FS-C45: `link_at` asks the entry itself: a junction is a link, the folder it names and a file are not, and a
+    // missing entry is `NotFound`.
+    #[cfg(windows)]
+    #[test]
+    fn link_at_asks_the_entry_itself() {
+        let d = tempfile::tempdir().unwrap();
+        let (target, junction, file) = (
+            d.path().join("target"),
+            d.path().join("j"),
+            d.path().join("f.bin"),
+        );
+        fs::create_dir(&target).unwrap();
+        fs::write(&file, b"x").unwrap();
+        if let Err(e) = make_junction(&junction, &target) {
+            eprintln!("skipped: mklink could not make a junction ({e})");
+            return;
+        }
+        assert!(link_at(&junction).unwrap());
+        assert!(!link_at(&target).unwrap());
+        assert!(!link_at(&file).unwrap());
+        let missing = link_at(&d.path().join("none.bin")).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
     }
 
     /// A junction at `link` to the folder `target`; needs no privilege.

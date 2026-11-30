@@ -781,22 +781,26 @@ impl AppModel {
                 })
             });
             let approved = json_finish::approved_for(&approvals, &p.path);
+            // FS-C45: `publish` asks the entry itself and never replaces a link, whatever its target holds.
+            self.writes_fs_query();
+            let link = matches!(engine::publish::link_at(&p.path), Ok(true));
             if run_dep {
                 run_records = true;
                 let last = self.pgp_record(&p.path);
                 // A file edited outside Tessalith changes only under the export's approval of its bytes, which alone
                 // decides, as in `finish_json` (FS-C35; otherwise only the same bytes are written over it, which can
-                // still rename its old spelling).
-                let changes = match disk_state(&p.path, approved.or(last.as_deref())) {
-                    DiskState::New | DiskState::Ours => true,
-                    DiskState::Edited => renamed_twin(&p.path).is_some(),
-                    DiskState::Unreadable => false,
-                };
+                // still rename its old spelling). A link is not changed.
+                let changes = !link
+                    && match disk_state(&p.path, approved.or(last.as_deref())) {
+                        DiskState::New | DiskState::Ours => true,
+                        DiskState::Edited => renamed_twin(&p.path).is_some(),
+                        DiskState::Unreadable => false,
+                    };
                 if changes {
                     json.push((p.path.clone(), true));
                 }
             } else if let Some((text, _)) = pbr_export::json_text(p, &[], &mut vec![]) {
-                if self.pgp_writes(p, &text, approved) {
+                if self.pgp_writes(p, &text, approved, link) {
                     self.writes_fs_query();
                     // `finish` gives an old spelling that is the same file the new name (C14).
                     let renamed = renamed_twin(&p.path).is_some();
@@ -1037,15 +1041,18 @@ impl AppModel {
 
     /// `finish_json`'s decision for the PGPatcher JSON `text` (ruling 3c-46): `pbr_export::finish` writes a file that is
     /// absent, holds these bytes or hashes to the export's approval for this exact path (`approved`, which alone
-    /// decides, FS-C35) or else to Tessalith's record (`may_replace`).
-    fn pgp_writes(&self, p: &pbr_export::PendingJson, text: &str, approved: Option<&str>) -> bool {
+    /// decides, FS-C35) or else to Tessalith's record (`may_replace`). `link`: the entry is a link, which `publish`
+    /// never replaces (FS-C45); equal bytes behind it are adopted, as there.
+    fn pgp_writes(
+        &self,
+        p: &pbr_export::PendingJson,
+        text: &str,
+        approved: Option<&str>,
+        link: bool,
+    ) -> bool {
         let last = self.pgp_record(&p.path);
-        engine::dds::may_replace(
-            &p.path,
-            text.as_bytes(),
-            super::history::recorded(approved.or(last.as_deref())),
-        )
-        .is_ok()
+        let ours = super::history::recorded(approved.or(last.as_deref()));
+        engine::dds::may_replace(&p.path, text.as_bytes(), |b| !link && ours(b)).is_ok()
     }
 
     /// Ruling 3c-55: `Produced` before the copies: the output of every job in the run, whatever its state, and the
