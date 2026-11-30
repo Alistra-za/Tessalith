@@ -1462,31 +1462,71 @@ fn a_copied_legacy_perceptual_off_reads_linear_on_the_fast_replan() {
     assert!(!perceptual(&m, LEAF), "the full plan");
 }
 
-/// Note LY4 (re-review item 2, CODING_STANDARDS B3b): the project's user preset turns on `encoder.bc1_alpha` for
-/// diffuses only. Copying Texture type (diffuse, from a BC3 source) and Channel weighted onto a BC1 texture of another
-/// type makes it a 1-bit-alpha BC1, so the weighting is skipped with the lock's reason; the partial and the full plan
-/// both show the destination with no own pick and no ignored-setting Note.
-#[test]
-fn a_copied_type_that_turns_on_one_bit_alpha_skips_channel() {
-    use engine::config::{ColorTag, Format, Target};
+const ONE_BIT: &str = "1-bit alpha BC1 keeps the plain or perceptual weights";
+
+/// Colour types other than diffuse, one of which takes BC1 (the copy destinations' type).
+const OTHER_TYPES: [Subtype; 3] = [
+    Subtype::Glow,
+    Subtype::SubsurfaceTint,
+    Subtype::BacklightTint,
+];
+
+fn job_of(m: &AppModel, k: &str) -> engine::policy::ResolvedJob {
+    m.item(k).unwrap().job.clone().unwrap()
+}
+
+fn own_of(m: &AppModel, k: &str, f: &str) -> Option<serde_json::Value> {
+    m.project.as_ref().unwrap().file_value(k, f)
+}
+
+/// The BC1/BC3 weighting line of the Copy report says the 1-bit lock skipped it.
+fn reports_one_bit(m: &AppModel) -> bool {
+    m.bulk.report.as_deref().is_some_and(|r| {
+        r.lines()
+            .any(|l| l.starts_with("BC1/BC3 weighting: ") && l.contains(ONE_BIT))
+    })
+}
+
+/// Note LY4 (re-review item 2): a project on `target` whose user preset `mine` sets `diffuse_encoder` under
+/// `[subtypes.diffuse.encoder]`. rock01 is a BC3 diffuse with its own Channel weighted pick, leaf its own BC1 of
+/// another colour type that takes BC1 (returned). `extra` adds files first. Plans run through, then results are held.
+fn copy_type_fixture(
+    dir: &Path,
+    target: engine::config::Target,
+    diffuse_encoder: &str,
+    extra: impl FnOnce(&Path),
+) -> (AppModel, Subtype) {
+    use engine::config::{ColorTag, Format};
     use sdc_gui::model::fields::BC1_WEIGHTING;
-    const ONE_BIT: &str = "1-bit alpha BC1 keeps the plain or perceptual weights";
-    let d = tempfile::tempdir().unwrap();
-    let presets = d.path().join("presets");
+    let presets = dir.join("presets");
     std::fs::create_dir_all(&presets).unwrap();
-    let base = engine::presets::default_preset_for(Target::Vanilla);
+    let base = engine::presets::default_preset_for(target);
+    // The candidate destination types encode without Perceptual, whatever the base preset gives them.
+    let plain: String = OTHER_TYPES
+        .iter()
+        .map(|st| format!("\n[subtypes.{}.encoder]\nperceptual = false\n", st.id()))
+        .collect();
     std::fs::write(
         presets.join("mine.toml"),
         format!(
             "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"{base}\"\n\n\
-             [subtypes.diffuse.encoder]\nbc1_alpha = true\n"
+             [subtypes.diffuse.encoder]\n{diffuse_encoder}\n{plain}"
         ),
     )
     .unwrap();
-    let root = mod_folder(d.path());
-    std::fs::write(root.join("sdc.toml"), "preset = \"mine\"\n").unwrap();
+    let root = mod_folder(dir);
+    extra(&root);
+    let target_id = serde_json::to_value(target).unwrap();
+    std::fs::write(
+        root.join("sdc.toml"),
+        format!(
+            "target = \"{}\"\npreset = \"mine\"\n",
+            target_id.as_str().unwrap()
+        ),
+    )
+    .unwrap();
     let settings = GuiSettings {
-        export_folder: Some(d.path().join("export")),
+        export_folder: Some(dir.join("export")),
         ..GuiSettings::default()
     };
     let mut m = AppModel::new(settings, None, session());
@@ -1494,22 +1534,18 @@ fn a_copied_type_that_turns_on_one_bit_alpha_skips_channel() {
     m.accept = engine::policy::AcceptSuggestions::None;
     m.open_folder(root);
     assert!(m.wait_idle(Duration::from_secs(60)));
-    choose_export(&mut m, d.path().join("export"));
-    // The destination's type: a colour type other than diffuse that takes BC1, as diffuse does (with BC3).
+    choose_export(&mut m, dir.join("export"));
+    assert_eq!(m.target, target, "premise: the project's target");
     let allowed = |st: Subtype| sdc_gui::model::format_rule::allowed(st, m.target);
     assert!(
         allowed(Subtype::Diffuse).contains(&(Format::Bc1, ColorTag::Unorm))
             && allowed(Subtype::Diffuse).contains(&(Format::Bc3, ColorTag::Unorm)),
         "premise: diffuse takes BC1 and BC3"
     );
-    let other = [
-        Subtype::Glow,
-        Subtype::SubsurfaceTint,
-        Subtype::BacklightTint,
-    ]
-    .into_iter()
-    .find(|st| allowed(*st).contains(&(Format::Bc1, ColorTag::Unorm)))
-    .expect("a colour type that takes BC1");
+    let other = OTHER_TYPES
+        .into_iter()
+        .find(|st| allowed(*st).contains(&(Format::Bc1, ColorTag::Unorm)))
+        .expect("a colour type that takes BC1");
     decided(&mut m, ROCK, Subtype::Diffuse);
     decided(&mut m, LEAF, other);
     m.hold_plan_results = false;
@@ -1520,42 +1556,66 @@ fn a_copied_type_that_turns_on_one_bit_alpha_skips_channel() {
     m.set_format(LEAF, Format::Bc1, ColorTag::Unorm);
     assert!(m.wait_idle(Duration::from_secs(60)));
     m.hold_plan_results = true;
-    let job = |m: &AppModel, k: &str| m.item(k).unwrap().job.clone().unwrap();
-    let doc = |m: &AppModel, k: &str, f: &str| m.project.as_ref().unwrap().file_value(k, f);
-    let rock = job(&m, ROCK);
-    assert!(
-        rock.profile.format == Format::Bc3
-            && rock.profile.encoder.bc1_alpha
-            && doc(&m, ROCK, "encoder.bc1_alpha").is_none(),
-        "premise: the BC3 source inherits 1-bit alpha from the preset"
+    let rock = job_of(&m, ROCK);
+    assert_eq!(
+        (rock.profile.subtype, rock.profile.format),
+        (Subtype::Diffuse, Format::Bc3),
+        "premise: the source"
     );
-    assert_eq!(doc(&m, ROCK, BC1_WEIGHTING), Some(json!("channel")));
-    let leaf = job(&m, LEAF);
-    assert!(
-        leaf.profile.subtype == other
-            && leaf.profile.format == Format::Bc1
-            && !leaf.profile.bc1_one_bit_alpha()
-            && doc(&m, LEAF, "format").is_some(),
-        "premise: the destination is its own BC1, not 1-bit"
+    assert_eq!(
+        rock.profile.encoder.bc1_weights,
+        Some(engine::config::Bc1Weights::Channel)
     );
+    let leaf = job_of(&m, LEAF);
+    assert_eq!(
+        (
+            leaf.profile.subtype,
+            leaf.profile.format,
+            leaf.profile.bc1_one_bit_alpha(),
+            leaf.profile.encoder.perceptual,
+            own_of(&m, LEAF, "format").is_some(),
+            own_of(&m, LEAF, BC1_WEIGHTING),
+        ),
+        (other, Format::Bc1, false, false, true, None),
+        "premise: the destination is its own BC1, not 1-bit, not perceptual, with no pick"
+    );
+    (m, other)
+}
+
+fn copy_type_and_channel(m: &mut AppModel) {
     m.apply_copy_settings(
         ROCK,
         &[LEAF.to_string()],
-        &["subtype".to_string(), BC1_WEIGHTING.to_string()],
+        &[
+            "subtype".to_string(),
+            sdc_gui::model::fields::BC1_WEIGHTING.to_string(),
+        ],
     );
-    let report = m.bulk.report.clone().unwrap_or_default();
+}
+
+/// Note LY4 (re-review item 2, CODING_STANDARDS B3b): the project's user preset turns on `encoder.bc1_alpha` for
+/// diffuses only. Copying Texture type (diffuse, from a BC3 source) and Channel weighted onto a BC1 texture of another
+/// type makes it a 1-bit-alpha BC1. The weighting write waits for the worker's profile and is skipped there with the
+/// lock's reason, on the fast re-plan already; the partial and the full plan both show the destination with no own
+/// pick and no ignored-setting Note.
+#[test]
+fn a_copied_type_that_turns_on_one_bit_alpha_skips_channel() {
+    use engine::config::{Format, Target};
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _) = copy_type_fixture(d.path(), Target::Vanilla, "bc1_alpha = true", |_| {});
+    let job = job_of;
     assert!(
-        report
-            .lines()
-            .any(|l| l.starts_with("BC1/BC3 weighting: ") && l.contains(ONE_BIT)),
-        "{report}"
+        job(&m, ROCK).profile.encoder.bc1_alpha && own_of(&m, ROCK, "encoder.bc1_alpha").is_none(),
+        "premise: the BC3 source inherits 1-bit alpha from the preset"
     );
+    copy_type_and_channel(&mut m);
     let (partials, full) = collect(&mut m, 1, 1);
     assert!(
         matches!(partials[0], WorkerMsg::Partial { result: Ok(_), .. }),
         "the fast path ran"
     );
     deliver(&mut m, partials);
+    assert!(reports_one_bit(&m), "{:?}", m.bulk.report);
     let state = |m: &AppModel| (job(m, LEAF).profile.subtype, bc1_state(m, LEAF));
     assert_eq!(
         state(&m),
@@ -1576,6 +1636,93 @@ fn a_copied_type_that_turns_on_one_bit_alpha_skips_channel() {
         job(&m, LEAF).profile.bc1_one_bit_alpha(),
         "the full plan: 1-bit"
     );
+}
+
+/// Note LY4 (re-review r2 item 1, CODING_STANDARDS B3b): on Community Shaders, leaf sits in a set with a fuzz map,
+/// so its type change makes the fast re-plan ask for a full plan (Fuzz-19). The waiting weighting write is completed
+/// from the full plan instead: skipped with the 1-bit lock, no own pick, no ignored-setting Note.
+#[test]
+fn a_copied_type_skips_channel_when_only_the_full_plan_resolves_it() {
+    use engine::config::{Format, Target};
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _) = copy_type_fixture(d.path(), Target::Cs, "bc1_alpha = true", |root| {
+        image::GrayImage::from_fn(64, 64, |x, _| image::Luma([x as u8]))
+            .save(root.join("landscape/leaf_fuzz.png"))
+            .unwrap();
+    });
+    copy_type_and_channel(&mut m);
+    let (partials, full) = collect(&mut m, 1, 1);
+    assert!(
+        matches!(&partials[0], WorkerMsg::Partial { result: Err(e), .. } if e.contains("full")),
+        "premise: the fast path asks for a full plan"
+    );
+    deliver(&mut m, partials);
+    assert_eq!(
+        own_of(&m, LEAF, sdc_gui::model::fields::BC1_WEIGHTING),
+        None,
+        "nothing written before the settled profile"
+    );
+    finish(&mut m, full);
+    let leaf = job_of(&m, LEAF);
+    assert_eq!(leaf.profile.subtype, Subtype::Diffuse);
+    assert!(leaf.profile.bc1_one_bit_alpha(), "the full plan: 1-bit");
+    assert_eq!(
+        bc1_state(&m, LEAF),
+        (Format::Bc1, None, false),
+        "the full plan"
+    );
+    assert!(reports_one_bit(&m), "{:?}", m.bulk.report);
+}
+
+/// Note LY4 (re-review r2 item 1, the Perceptual case): the user preset turns on Perceptual for diffuses. Copying
+/// Texture type and Channel weighted onto leaf writes the pick from the profile its new type settles on, so it also
+/// writes `perceptual = false` (as the dropdown does): after the fast re-plan and the full plan leaf encodes Channel
+/// weighted without Perceptual. One Undo restores leaf's type and both weighting keys.
+#[test]
+fn a_copied_type_that_inherits_perceptual_writes_channel_with_perceptual_off() {
+    use engine::config::{Bc1Weights, Target};
+    use sdc_gui::model::fields::BC1_WEIGHTING;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, other) = copy_type_fixture(d.path(), Target::Vanilla, "perceptual = true", |_| {});
+    assert!(
+        own_of(&m, ROCK, "encoder.perceptual") == Some(json!(false)),
+        "premise: the source's pick overrides the inherited Perceptual"
+    );
+    let steps = m.history.undo.len();
+    copy_type_and_channel(&mut m);
+    let (partials, full) = collect(&mut m, 1, 1);
+    assert!(
+        matches!(partials[0], WorkerMsg::Partial { result: Ok(_), .. }),
+        "the fast path ran"
+    );
+    deliver(&mut m, partials);
+    let own = |m: &AppModel| {
+        (
+            own_of(m, LEAF, "encoder.perceptual"),
+            own_of(m, LEAF, BC1_WEIGHTING),
+        )
+    };
+    let encodes = |m: &AppModel| {
+        let p = job_of(m, LEAF).profile;
+        (p.subtype, p.encoder.perceptual, p.encoder.bc1_weights)
+    };
+    assert_eq!(
+        own(&m),
+        (Some(json!(false)), Some(json!("channel"))),
+        "written from the partial's profile"
+    );
+    finish(&mut m, full);
+    assert_eq!(own(&m), (Some(json!(false)), Some(json!("channel"))));
+    assert_eq!(
+        encodes(&m),
+        (Subtype::Diffuse, false, Some(Bc1Weights::Channel)),
+        "the full plan"
+    );
+    assert_eq!(m.history.undo.len(), steps + 1, "one step");
+    m.undo();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(own(&m), (None, None), "one Undo");
+    assert_eq!(job_of(&m, LEAF).profile.subtype, other, "one Undo");
 }
 
 /// Note LY4 (review A2, CODING_STANDARDS B3b): Copy settings of Format (BC1) and Channel weighted onto a BC3 with its

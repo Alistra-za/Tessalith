@@ -992,10 +992,28 @@ fn textures(n: usize) -> String {
 /// One ticked field of a copy: its id, the value, and the plan over the targets.
 type CopyWrite = (String, Value, Vec<(String, Change)>);
 
+/// One line of the Copy report: the row's label and what each destination got.
+pub(crate) type CopyLine = (String, Vec<(String, Change)>);
+
+/// Note LY4: a Copy settings BC1/BC3 weighting write waiting for its destination's settled profile, because a Texture
+/// type was copied with it (`AppModel::follow_copy_weighting`).
+pub(crate) struct CopyWeighting {
+    key: String,
+    /// The row value copied (`linear`, `perceptual` or `channel`).
+    pick: String,
+    /// The copy's history merge key, which its batch step carries.
+    merge: String,
+    /// The `edit_seq` of the copy's plans: an older partial does not hold the copy.
+    seq: u64,
+    /// The report line and the destination's place in it.
+    line: usize,
+    at: usize,
+}
+
 /// Note HS8: `job` as the copy's `landed` writes leave it. Each value is set at its field's path in the serialised
 /// profile (a format pair sets `format` and `color.tag`); one the profile cannot hold is left out.
-// shortcut: a copied sub-type projects only `subtype`, not the preset values it brings; the BC1/BC3 weighting is
-// checked against the engine's resolve instead (`resolve_now`, Note LY4). Upgrade if another lock that reads those
+// shortcut: a copied sub-type projects only `subtype`, not the preset values it brings; the BC1/BC3 weighting waits
+// for the settled profile instead (`follow_copy_weighting`, Note LY4). Upgrade if another lock that reads those
 // values skips a field copied with a sub-type.
 fn projected(job: &ResolvedJob, landed: &[(&str, &Value)]) -> ResolvedJob {
     let mut pj = job.clone();
@@ -1320,119 +1338,128 @@ impl AppModel {
                 }
             }
         }
-        // Note LY4: a copied Texture type brings that type's preset and rule values (1-bit alpha among them), which
-        // `projected` cannot know. Where it lands beside a BC1/BC3 weighting write, the weighting is written last and
-        // checked against the destination as the engine resolves it once the other writes are in the document.
+        // Note LY4: a copied Texture type brings that type's preset and rule values (1-bit alpha, Perceptual), which
+        // `projected` cannot know. Where it lands beside a BC1/BC3 weighting write, the weighting waits for the
+        // destination's settled profile (`follow_copy_weighting`), joined to this step.
         let landed =
             |f: &str, n: usize| writes.iter().any(|w| w.0 == f && w.2[n].1 == Change::Write);
-        let resolve: Vec<usize> = (0..to.len())
-            .filter(|&n| landed("subtype", n) && landed(BC1_WEIGHTING, n))
+        let waits: Vec<bool> = (0..to.len())
+            .map(|n| landed("subtype", n) && landed(BC1_WEIGHTING, n))
             .collect();
+        let merge = waits
+            .contains(&true)
+            .then(|| format!("copy-weighting#{}", self.history.pushes));
         let name = self.item(from).map_or(from.to_string(), |i| i.name.clone());
-        let write = |m: &mut AppModel, f: &str, v: &Value, k: &str| match encoding_of(f, v) {
-            Some((fmt, t)) => m.set_format(k, fmt, t),
-            None => m.set_field(k, f, v.clone()),
-        };
         self.batch_edit(&format!("Copy settings from {name}"), |m| {
+            // No push happens inside a batch, so the batch's step and the follow-ups share this key.
+            m.batch_merge.clone_from(&merge);
             for (f, v, plan) in &writes {
-                for (k, c) in plan {
-                    if *c == Change::Write && !(f == BC1_WEIGHTING && !resolve.is_empty()) {
-                        write(m, f, v, k);
-                    }
-                }
-            }
-            if resolve.is_empty() {
-                return;
-            }
-            let inputs: Vec<(usize, std::path::PathBuf)> = resolve
-                .iter()
-                .filter_map(|&n| Some((n, m.item(&to[n])?.job.as_ref()?.input.clone())))
-                .collect();
-            // shortcut: when the engine wants a full plan (no skeleton yet, a set's membership changes), the
-            // weighting keeps the check above against `projected`; upgrade with a write the settled plan confirms.
-            let resolved = m.resolve_now(inputs.iter().map(|(_, i)| i.as_path()));
-            for (f, v, plan) in writes.iter_mut().filter(|w| w.0 == BC1_WEIGHTING) {
-                for (n, (k, c)) in plan.iter_mut().enumerate() {
-                    if *c != Change::Write {
+                for (n, (k, c)) in plan.iter().enumerate() {
+                    if *c != Change::Write || (f == BC1_WEIGHTING && waits[n]) {
                         continue;
                     }
-                    let input = inputs.iter().find(|(i, _)| *i == n).map(|(_, p)| p);
-                    let job = resolved
-                        .as_ref()
-                        .zip(input)
-                        .and_then(|(jobs, p)| jobs.iter().find(|j| &j.input == p));
-                    if let Some(job) = job {
-                        let view = field_view(m.target, job, f);
-                        let op = BulkOp::Set(v.clone());
-                        if let Some(why) =
-                            skip_of(Some(job), view.as_ref(), f, Some(&op), None, m.target)
-                        {
-                            *c = Change::Skip(why);
-                            continue;
-                        }
+                    match encoding_of(f, v) {
+                        Some((fmt, t)) => m.set_format(k, fmt, t),
+                        None => m.set_field(k, f, v.clone()),
                     }
-                    write(m, f, v, k);
                 }
             }
         });
-        self.bulk.report = Some(
-            writes
-                .iter()
-                .map(|(f, _, plan)| report(field_label(f), plan))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
+        let line = writes.iter().position(|w| w.0 == BC1_WEIGHTING);
+        let pick = line.and_then(|i| writes[i].1.as_str().map(str::to_string));
+        let lines: Vec<CopyLine> = writes
+            .into_iter()
+            .map(|(f, _, plan)| (field_label(&f).to_string(), plan))
+            .collect();
+        let text = lines
+            .iter()
+            .map(|(label, plan)| report(label, plan))
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.bulk.report = Some(text.clone());
+        let (Some(merge), Some(line), Some(pick)) = (merge, line, pick) else {
+            return;
+        };
+        for (at, k) in to.iter().enumerate().filter(|(n, _)| waits[*n]) {
+            self.copy_weighting_follow.push(CopyWeighting {
+                key: k.clone(),
+                pick: pick.clone(),
+                merge: merge.clone(),
+                seq: self.edit_seq,
+                line,
+                at,
+            });
+        }
+        self.copy_report = Some((text, lines));
     }
 
-    /// Note LY4: the jobs of `inputs` as the engine resolves the documents as they are now: the fast re-plan
-    /// (`Session::replan_sets_on`) on the last full plan's skeleton, with every `[files]` entry changed since then (as
-    /// `send_partial` builds it), run here rather than on a worker. Only Copy settings calls it, for a copied Texture
-    /// type beside a BC1/BC3 weighting write. `None` when the engine wants a full plan instead.
-    fn resolve_now<'a>(
-        &self,
-        inputs: impl Iterator<Item = &'a std::path::Path>,
-    ) -> Option<Vec<ResolvedJob>> {
-        let session = self.session.clone()?;
-        let req = self.request_with_paths(None)?;
-        let files = req
-            .project_config_inline
-            .as_ref()
-            .map(|c| c.files.clone())
-            .unwrap_or_default();
-        let moved = self
-            .plan_files
-            .keys()
-            .chain(files.keys())
-            .filter(|k| self.plan_files.get(*k) != files.get(*k));
-        let keys: std::collections::BTreeSet<&String> =
-            self.dirty_keys.iter().chain(moved).collect();
-        let changed: Vec<(String, Option<toml::Table>)> = keys
-            .into_iter()
-            .map(|k| match files.get(k) {
-                None => Some((k.clone(), None)),
-                Some(v) => serde_json::from_value::<toml::Table>(v.clone())
-                    .ok()
-                    .map(|t| (k.clone(), Some(t))),
-            })
-            .collect::<Option<_>>()?;
-        let rep = engine::events::Reporter::new(
-            std::sync::Arc::new(engine::events::VecSink::default()),
-            engine::events::new_batch_id(),
-        );
-        let p = session
-            .replan_sets_on(
-                session.skeleton().as_deref(),
-                &req,
-                &changed,
-                &rep,
-                &engine::api::CancelToken::default(),
-            )
-            .ok()?;
-        Some(
-            inputs
-                .filter_map(|i| p.plan.jobs.iter().find(|j| j.input == i).cloned())
-                .collect(),
-        )
+    /// Note LY4: complete the Copy weighting writes that wait for their destination's settled profile. `partial` is a
+    /// landed fast re-plan's `edit_seq` and set keys: it settles a destination in its scope once it holds the copy;
+    /// `None` is a settled full plan, which settles all. A pick its lock skips there (1-bit alpha, a format off
+    /// BC1/BC3) is written nowhere and turns the report's count into a skip, while the report still shows that copy;
+    /// any other pick writes CP10's pair over the settled profile (so Channel over an inherited Perceptual writes
+    /// `perceptual = false` too), joined to the copy's step. The caller plans again when it wrote.
+    pub(super) fn follow_copy_weighting(
+        &mut self,
+        partial: Option<(u64, &std::collections::BTreeSet<String>)>,
+    ) {
+        if self.copy_weighting_follow.is_empty() {
+            return;
+        }
+        let mut skipped = vec![];
+        for w in std::mem::take(&mut self.copy_weighting_follow) {
+            let job = self.item(&w.key).and_then(|i| i.job.clone());
+            let settled = partial.is_none_or(|(seq, scope)| {
+                seq >= w.seq && job.as_ref().is_some_and(|j| scope.contains(&j.set_key))
+            });
+            if !settled {
+                self.copy_weighting_follow.push(w);
+                continue;
+            }
+            let view = job
+                .as_ref()
+                .and_then(|j| field_view(self.target, j, BC1_WEIGHTING));
+            let op = BulkOp::Set(Value::from(w.pick.as_str()));
+            let skip = skip_of(
+                job.as_ref(),
+                view.as_ref(),
+                BC1_WEIGHTING,
+                Some(&op),
+                None,
+                self.target,
+            );
+            match (skip, job) {
+                (Some(why), _) => skipped.push((w.line, w.at, why)),
+                (None, Some(j)) => self.write_weighting(
+                    &w.key,
+                    (BC1_WEIGHTING, &w.pick),
+                    &j.profile,
+                    w.merge,
+                    false,
+                ),
+                (None, None) => {}
+            }
+        }
+        if skipped.is_empty() {
+            return;
+        }
+        let Some((text, lines)) = self.copy_report.as_mut() else {
+            return;
+        };
+        for (line, at, why) in skipped {
+            if let Some(c) = lines.get_mut(line).and_then(|l| l.1.get_mut(at)) {
+                c.1 = Change::Skip(why);
+            }
+        }
+        let shown = self.bulk.report.as_deref() == Some(text.as_str());
+        *text = lines
+            .iter()
+            .map(|(label, plan)| report(label, plan))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if shown {
+            self.bulk.report = Some(text.clone());
+        }
     }
 
     /// What Reset all clears: the selected textures, or every member of the selected sets.
