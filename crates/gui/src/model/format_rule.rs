@@ -47,18 +47,18 @@ impl super::AppModel {
     /// The write guard (Note JG2): false when writing `field` = `value` on `item` would leave a (format, tag) pair its
     /// sub-type does not allow. A bare format pairs with the texture's current tag and a lone tag with its current
     /// format, as the bulk check does (DECISIONS AF5). The sub-type is the document's when it names one, so a sub-type
-    /// written earlier in the same batch (Copy settings) counts before its plan lands. Other fields, and a texture
-    /// with no plan yet, pass.
+    /// written earlier in the same batch (Copy settings) counts before its plan lands. Note NC5: a format the source
+    /// cannot take (`fields::format_option_lock`, FMT-BC6H-SOURCE) is refused too, judged on that sub-type. Other
+    /// fields, and a texture with no plan yet, pass.
     pub(super) fn format_write_ok(
         &self,
         item: &str,
         field: &str,
         value: &serde_json::Value,
     ) -> bool {
-        let Some(p) = self
+        let Some((i, p)) = self
             .item(item)
-            .and_then(|i| i.job.as_ref())
-            .map(|j| &j.profile)
+            .and_then(|i| Some((i, &i.job.as_ref()?.profile)))
         else {
             return true;
         };
@@ -81,7 +81,17 @@ impl super::AppModel {
                 .map(|t| (p.format, t)),
             _ => return true,
         };
-        pair.is_none_or(|e| allowed(st, self.target).contains(&e))
+        pair.is_none_or(|e| {
+            allowed(st, self.target).contains(&e)
+                && super::fields::format_option_lock(
+                    self.target,
+                    st,
+                    i.source.as_ref(),
+                    i.analysis.as_ref().map(|a| a.alpha),
+                    e.0,
+                )
+                .is_none()
+        })
     }
 }
 

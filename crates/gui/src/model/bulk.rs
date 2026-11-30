@@ -2,10 +2,10 @@
 //! commands. No egui types.
 use super::fields::{
     all_fields, bc3_pair, effort_field, encoding_options, field_view, filter_option_lock,
-    hidden_reason, is_weighting, no_effect_reason, views_of, weighting_option_lock,
-    weighting_options, weighting_value, FieldView, BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM,
-    BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD, EFFORT_FIELDS, FIELDS, FILTER_FIELD, FILTER_OPTIONS,
-    GUARD_FIELDS, LEVELS_FIELD, NOT_VALID, NO_SEARCH, WEIGHTING,
+    format_option_lock, hidden_reason, is_weighting, no_effect_reason, views_of,
+    weighting_option_lock, weighting_options, weighting_value, FieldView, BC1_WEIGHTING,
+    BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD, EFFORT_FIELDS, FIELDS,
+    FILTER_FIELD, FILTER_OPTIONS, GUARD_FIELDS, LEVELS_FIELD, NOT_VALID, NO_SEARCH, WEIGHTING,
 };
 use super::items::TextureItem;
 use super::labels::{green_name, UNORM_LABEL};
@@ -541,7 +541,8 @@ pub fn field_label(field: &str) -> &str {
 /// when it reaches it. `plan_bulk_edit` and `bulk_fields` both call it, so the panel and the apply cannot drift.
 /// `op` is `None` for the panel's value-independent counts (locks apply, no value is checked). A Clear is not
 /// blocked by a field lock (R6): dropping a stale `[files]` entry is harmless and the only way to remove it. A
-/// texture filling a locked slot (`slot_locked` is its reason, F3a Task 8) takes neither.
+/// texture filling a locked slot (`slot_locked` is its reason, F3a Task 8) takes neither. `facts` are the texture's
+/// source facts (`Facts`), which a format write is checked against (Note NC5).
 fn skip_of(
     job: Option<&ResolvedJob>,
     view: Option<&FieldView>,
@@ -549,6 +550,7 @@ fn skip_of(
     op: Option<&BulkOp>,
     slot_locked: Option<&str>,
     target: Target,
+    facts: Option<Facts>,
 ) -> Option<String> {
     if let Some(why) = slot_locked {
         return Some(why.into());
@@ -611,9 +613,28 @@ fn skip_of(
             if !super::format_rule::allowed(job.profile.subtype, target).contains(&e) {
                 return Some(NOT_ALLOWED.into());
             }
+            // Note NC5: a format the source cannot take (FMT-BC6H-SOURCE), or BC6H with no facts yet (P5).
+            if let Some(why) = format_option_lock(
+                target,
+                job.profile.subtype,
+                facts.as_ref().map(|f| &f.0),
+                facts.map(|f| f.1),
+                e.0,
+            ) {
+                return Some(why);
+            }
         }
     }
     None
+}
+
+/// A texture's source facts and alpha content, the inputs of `fields::format_option_lock`.
+type Facts = (engine::image::SourceInfo, engine::presets::AlphaContent);
+
+/// Texture `k`'s facts, `None` until a plan has read its source (or for a derived job).
+fn facts_of(m: &AppModel, k: &str) -> Option<Facts> {
+    let i = m.item(k)?;
+    Some((i.source?, i.analysis.as_ref()?.alpha))
 }
 
 /// Texture `k`'s own value of the row `f`, as the row writes it: a weighting row reads `"perceptual"` from its other
@@ -696,6 +717,7 @@ pub fn plan_bulk_edit(
                 Some(op),
                 locked.get(k).map(String::as_str),
                 m.target,
+                facts_of(m, k),
             )
             .map_or(Change::Write, Change::Skip);
             (k.clone(), change)
@@ -840,6 +862,7 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
     };
     for k in keys {
         let job = m.item(k).and_then(|i| i.job.as_ref());
+        let facts = facts_of(m, k);
         // One profile serialisation per texture, not one per row.
         let views = job.map_or_else(Vec::new, |j| views_of(&fields, m.target, j));
         for (n, row) in rows.iter_mut().enumerate() {
@@ -859,7 +882,7 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
                 let write = BulkOp::Set(v.clone());
                 let lock = locked.get(k).map(String::as_str);
                 *reach += usize::from(
-                    skip_of(job, view, row.field, Some(&write), lock, m.target).is_none(),
+                    skip_of(job, view, row.field, Some(&write), lock, m.target, facts).is_none(),
                 );
             }
             match skip_of(
@@ -869,6 +892,7 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
                 None,
                 locked.get(k).map(String::as_str),
                 m.target,
+                facts,
             ) {
                 Some(r) => match row.skipped.iter_mut().find(|e| e.0 == r) {
                     Some(e) => e.1 += 1,
@@ -1256,7 +1280,8 @@ impl AppModel {
             })
             .collect();
         // Note HS8: a skipped field is planned again against the target as the copy's written fields leave it.
-        // A pass only flips Skip to Write, never back, so the loop ends.
+        // A pass only flips Skip to Write, never back, so the loop ends. Note NC5: a field still skipped takes the
+        // reason of that projection, so a format the copied type would take but the source cannot names the source.
         let locked = locked_items(self);
         loop {
             let mut flipped = false;
@@ -1268,6 +1293,7 @@ impl AppModel {
                 else {
                     continue;
                 };
+                let facts = facts_of(self, k);
                 for i in 0..writes.len() {
                     // shortcut: BC7 weighting is not planned again (its row value is not a profile value); upgrade
                     // if a copy that changes the format to BC7 should carry it. Note LY4: the BC1/BC3 row is, so a
@@ -1287,10 +1313,20 @@ impl AppModel {
                     let pj = projected(job, &landed);
                     let view = field_view(self.target, &pj, f);
                     let op = BulkOp::Set(v.clone());
-                    if skip_of(Some(&pj), view.as_ref(), f, Some(&op), None, self.target).is_none()
-                    {
-                        writes[i].2[n].1 = Change::Write;
-                        flipped = true;
+                    match skip_of(
+                        Some(&pj),
+                        view.as_ref(),
+                        f,
+                        Some(&op),
+                        None,
+                        self.target,
+                        facts,
+                    ) {
+                        None => {
+                            writes[i].2[n].1 = Change::Write;
+                            flipped = true;
+                        }
+                        Some(why) => writes[i].2[n].1 = Change::Skip(why),
                     }
                 }
             }
@@ -1319,9 +1355,15 @@ impl AppModel {
                 let pj = projected(job, &landed);
                 let view = field_view(self.target, &pj, f);
                 let op = BulkOp::Set(v.clone());
-                if let Some(why) =
-                    skip_of(Some(&pj), view.as_ref(), f, Some(&op), None, self.target)
-                {
+                if let Some(why) = skip_of(
+                    Some(&pj),
+                    view.as_ref(),
+                    f,
+                    Some(&op),
+                    None,
+                    self.target,
+                    facts_of(self, k),
+                ) {
                     writes[i].2[n].1 = Change::Skip(why);
                 }
             }

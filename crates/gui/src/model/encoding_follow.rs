@@ -89,6 +89,8 @@ impl AppModel {
     /// cleanup of before no longer applies. Its plan still runs the rule (Note JG3).
     pub(super) fn reset_type_follow(&mut self) {
         self.encoding_note = None;
+        // Note NC5: so is a preset switch's note of the formats it kept.
+        self.pin_note = None;
         self.type_pending = None;
         self.type_base = None;
         self.type_cause = false;

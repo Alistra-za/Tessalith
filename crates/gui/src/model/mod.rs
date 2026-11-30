@@ -152,6 +152,10 @@ impl PlanCause {
     }
 }
 
+/// Note NC5 (P1): the undo step of a preset switch's pins when they land after another edit (else they fold into the
+/// switch's step).
+const PIN_STEP: &str = "Keep format";
+
 /// Note JI4: an undo step's label for a field write: every field the Effort row writes reads "Effort", as the bulk
 /// panel's step does (`bulk.rs`), not the raw config key.
 fn field_step_label(verb: &str, field: &str) -> String {
@@ -1051,6 +1055,9 @@ pub struct AppModel {
     /// while it still is.
     pub(crate) dropped_fills_step: u64,
     pub(crate) encoding_note_step: u64,
+    /// Note NC5 (P1): the textures a preset switch kept on their format, as (key, "{name} stays on {format}: {reason}")
+    /// lines, and `history.pushes` when they were written (their Problems rows offer Undo while it still is).
+    pub pin_note: Option<(Vec<(String, String)>, u64)>,
     pub dialog: Option<Dialog>,
     /// The Make marker cube dialog's colour and roughness.
     pub marker: marker::MarkerDraft,
@@ -1091,7 +1098,8 @@ pub struct AppModel {
     pub after_commit: Vec<AfterCommit>,
     /// Note FC8 (CP10, LY4): the follow-ups queued for the settled plan, each with the history merge key of the step
     /// that queued it (`history::Follow`): a weighting pick whose own value may have hidden an inherited one, a Format
-    /// reset over an own BC1/BC3 weights pick. The settled plan completes them in that step (`follow_weighting`).
+    /// reset over an own BC1/BC3 weights pick, a preset switch's pins (Note NC5). The settled plan completes them in
+    /// that step (`follow_weighting`).
     follow: Vec<(history::Follow, String)>,
     /// Note LY4 (final re-review R4): the follow-up merge keys handed out so far (`follow_id`), never reset.
     follow_ids: u64,
@@ -1453,6 +1461,7 @@ impl AppModel {
             dropped_fills: Default::default(),
             dropped_fills_step: 0,
             encoding_note_step: 0,
+            pin_note: None,
             kept_banner: None,
             banner: None,
             banner_logged: vec![],
@@ -2342,7 +2351,7 @@ impl AppModel {
         // `[files]` keys fold Unicode case (Note BF), as `ProjectDoc` finds an entry.
         let folded = key.to_lowercase();
         let same = |d: &str| d == key || d.to_lowercase() == folded;
-        if self.follow.iter().any(|(f, _)| same(f.key())) {
+        if self.follow.iter().any(|(f, _)| f.writes_to(same)) {
             return true;
         }
         if self.applied_seq >= self.edit_seq {
@@ -4843,7 +4852,8 @@ impl AppModel {
 
     /// Note FC8 (CP10): once the plan after a weighting pick settles, the profile shows what the cleared own value
     /// hid; when the row is still not the pick, the pick is written again over it. Note LY4: a Format reset whose
-    /// inherited format is not BC1 or BC3 drops the own `encoder.bc1_weights`. Each step's follow-ups are one snapshot
+    /// inherited format is not BC1 or BC3 drops the own `encoder.bc1_weights`. Note NC5: a preset switch's pins are
+    /// written where the new preset gave a source BC6H it cannot take (`preset_pin_line`). Each step's follow-ups are one snapshot
     /// folded into that step (`follow_step`), a bulk or Copy edit's and the automatic cleanup's included. True when any
     /// wrote (a re-plan follows).
     fn follow_weighting(&mut self) -> bool {
@@ -4887,6 +4897,7 @@ impl AppModel {
                 .map(|j| j.profile.clone())
         };
         let mut label = None;
+        let mut pins: Vec<(String, String)> = vec![];
         self.batch = true;
         for f in follow {
             match f {
@@ -4912,11 +4923,24 @@ impl AppModel {
                         });
                     }
                 }
+                history::Follow::PresetPin { pairs } => {
+                    for (k, f, t) in pairs {
+                        let Some(line) = self
+                            .preset_pin_line(k, *f)
+                            .filter(|_| self.format_write_ok(k, "format", &json!([f, t])))
+                        else {
+                            continue;
+                        };
+                        label.get_or_insert_with(|| PIN_STEP.to_string());
+                        self.set_format(k, *f, *t);
+                        pins.push((k.clone(), line));
+                    }
+                }
             }
         }
         self.batch = false;
         let after = Self::snapshot_of(self.project.as_ref(), self.sets_doc.as_ref());
-        match self.history.undo.last_mut() {
+        let wrote = match self.history.undo.last_mut() {
             _ if after == before => {
                 // `touch` marked the documents dirty for an equal write (as `record_step` undoes it).
                 if let Some(p) = self.project.as_mut() {
@@ -4936,7 +4960,38 @@ impl AppModel {
                 self.record_step(&label, Some(key.into()), before, dirty, previous_type_alpha)
                     .is_some()
             }
+        };
+        if wrote && !pins.is_empty() {
+            // Note FC3: the rows offer Undo while the step the pins landed in is the top one.
+            let line = match pins.as_slice() {
+                [(_, one)] => one.clone(),
+                _ => format!("{}: {} textures kept their format", PIN_STEP, pins.len()),
+            };
+            self.messages.log(messages::Severity::Info, line);
+            self.pin_note = Some((pins, self.history.pushes));
+            self.invalidate_views();
         }
+        wrote
+    }
+
+    /// Note NC5 (P1): the note line for texture `key` when its settled job needs the pin to `pinned`: the preset chose
+    /// its format (`format_from_preset`), its source cannot take it (a blocking FMT-BC6H-SOURCE) and `pinned` is
+    /// another format. `None` when it needs none.
+    fn preset_pin_line(&self, key: &str, pinned: engine::config::Format) -> Option<String> {
+        let i = self.item(key)?;
+        let j = i.job.as_ref()?;
+        let w = j.warnings.iter().find(|w| {
+            w.code == engine::codes::Code::FmtBc6hSource
+                && w.severity == engine::codes::Severity::Blocking
+        })?;
+        (j.format_from_preset && j.profile.format != pinned).then(|| {
+            format!(
+                "{} stays on {}: {}",
+                i.name,
+                fields::format_name(pinned),
+                w.message
+            )
+        })
     }
 
     /// An `sdc.toml` edit (a read-only `sdc.toml` ignores it), re-planned. The sets document is not touched, so
@@ -5638,9 +5693,38 @@ impl AppModel {
         })
     }
 
-    /// Pick the project's preset (`None`: the target's default), one undo step, re-planned.
+    /// Pick the project's preset (`None`: the target's default), one undo step, re-planned. Note NC5 (P1): the step
+    /// queues a `PresetPin` follow-up with each colour texture's landed (format, tag), read at the click even while a
+    /// plan is out; an earlier switch's unsettled one no longer applies and is dropped.
     pub fn set_preset(&mut self, id: Option<String>) {
-        self.edit("Preset", move |p| p.set_preset(id.as_deref()));
+        if self.project.as_ref().is_none_or(ProjectDoc::read_only) {
+            return;
+        }
+        let pairs: Vec<_> = self
+            .items
+            .iter()
+            .filter_map(|i| {
+                let p = &i.job.as_ref()?.profile;
+                (p.subtype.category() == engine::config::Category::Color)
+                    .then(|| (i.key.clone(), p.format, p.color.tag))
+            })
+            .collect();
+        self.follow
+            .retain(|(f, _)| !matches!(f, history::Follow::PresetPin { .. }));
+        self.pin_note = None;
+        let key = self.follow_id("preset");
+        if !pairs.is_empty() {
+            self.follow
+                .push((history::Follow::PresetPin { pairs }, key.clone()));
+        }
+        let pushes = self.history.pushes;
+        self.edit_docs("Preset", Some(key.clone()), true, move |p, _| {
+            p.set_preset(id.as_deref())
+        });
+        // No step (the same preset): no plan settles to write the pins.
+        if self.history.pushes == pushes {
+            self.follow.retain(|(_, k)| *k != key);
+        }
     }
 
     pub fn set_target(&mut self, t: Target) {

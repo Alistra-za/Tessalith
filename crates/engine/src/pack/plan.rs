@@ -610,6 +610,7 @@ pub(crate) fn recipe_error_job(
         cube: None,
         fill: None,
         unknown_suffix: false,
+        format_from_preset: false,
     }
 }
 
@@ -1668,6 +1669,7 @@ mod tests {
             cube: None,
             fill: None,
             unknown_suffix: false,
+            format_from_preset: false,
         }
     }
 

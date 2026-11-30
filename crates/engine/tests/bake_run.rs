@@ -77,6 +77,7 @@ fn plan(dir: &Path, rough: &Path, normal: &Path, bake: bool, flip_green: bool) -
         cube: None,
         fill: None,
         unknown_suffix: false,
+        format_from_preset: false,
     };
     Plan {
         request,

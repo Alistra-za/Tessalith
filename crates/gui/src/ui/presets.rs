@@ -681,7 +681,7 @@ fn field_row(
         r.response.on_disabled_hover_text(why);
     } else if default_effort {
         r.response
-            .on_hover_text("BC6H default: no preset sets the effort, so BC6H encodes at slowest (the peak-preserving mode). Pick Very slow for the plain mode.");
+            .on_hover_text("BC6H default: no preset sets the effort, so BC6H encodes at slowest (the peak-preserving mode). Pick Very slow for the plain mode, except on non-PBR colour with sRGB content, where a mip with no value above 1.0 gets the same search at both.");
     }
     if let Some(v) = r.inner.0 {
         acts.push(set(st, scope, field, v));

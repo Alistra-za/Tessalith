@@ -46,13 +46,20 @@ pub enum Follow {
     },
     /// A Format reset on texture `key`: its own `encoder.bc1_weights` goes when the inherited format is not BC1 or BC3.
     FormatReset { key: String },
+    /// Note NC5 (P1): a project preset switch's note of every colour texture's landed (key, format, tag) at the click.
+    /// The settled plan writes the pair into the `[files]` entry of a texture whose new format, chosen by the preset,
+    /// its source cannot take (FMT-BC6H-SOURCE).
+    PresetPin {
+        pairs: Vec<(String, engine::config::Format, engine::config::ColorTag)>,
+    },
 }
 
 impl Follow {
-    /// The texture the follow-up writes to.
-    pub fn key(&self) -> &str {
+    /// Whether the follow-up writes to a texture whose key `same` accepts.
+    pub fn writes_to(&self, same: impl Fn(&str) -> bool) -> bool {
         match self {
-            Follow::Weighting { key, .. } | Follow::FormatReset { key } => key,
+            Follow::Weighting { key, .. } | Follow::FormatReset { key } => same(key),
+            Follow::PresetPin { pairs } => pairs.iter().any(|(k, ..)| same(k)),
         }
     }
 }

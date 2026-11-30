@@ -47,6 +47,7 @@ fn job(f: &InputFile, subtype: Subtype, status: JobStatus, n: u64) -> ResolvedJo
         cube: None,
         fill: None,
         unknown_suffix: false,
+        format_from_preset: false,
     }
 }
 

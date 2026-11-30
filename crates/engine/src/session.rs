@@ -312,6 +312,25 @@ impl AnalysisCache {
                 .map(|e| e.analysis.clone()),
         }
     }
+    /// The job's source facts (bit depth, alpha channel, float), by the same three-way branch as
+    /// [`Self::analysis`]: `None` for a derived job, the filled image's for a filled job, the packed image's for a
+    /// packed job. The GUI's BC6H lock reads them (Note NC5).
+    pub fn source_info(&self, job: &ResolvedJob) -> Option<SourceInfo> {
+        if job.derive.is_some() {
+            return None;
+        }
+        if let Some(fill) = &job.fill {
+            let key = fill_cache_key(&job.input, job.source, fill, job.profile.alpha.exr_straight)?;
+            return lock(&self.packs).get(&key).map(|e| e.info);
+        }
+        match &job.pack {
+            Some(pk) => {
+                let key = pack_cache_key(pk)?;
+                lock(&self.packs).get(&key).map(|e| e.info)
+            }
+            None => lock(&self.files).get(&job.input).map(|e| e.info),
+        }
+    }
 }
 
 /// [`Session::replan_sets`]'s result: the jobs, skipped and failed files, helpers and events of the `scope` sets

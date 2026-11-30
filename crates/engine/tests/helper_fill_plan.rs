@@ -76,6 +76,7 @@ fn fx(target: Target, members: &[(&str, Kind)]) -> Fx {
             cube: None,
             fill: None,
             unknown_suffix: false,
+            format_from_preset: false,
         });
         out.facts.insert(
             f.path.clone(),

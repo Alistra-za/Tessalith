@@ -1,0 +1,748 @@
+//! Note NC5: the GUI side of FMT-BC6H-SOURCE (Note NC2). Both Format pickers grey BC6H for a colour map whose source
+//! cannot take it, with the engine's reason on hover; the write guard, Copy settings and bulk edits skip it with the same
+//! reason; a project preset switch keeps a failing file on the format it had (P1), and a texture with no source facts
+//! is not offered BC6H (P5).
+mod support;
+use eframe::egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::Harness;
+use engine::codes::{Code, Severity};
+use engine::config::{ColorTag, Format, Subtype};
+use sdc_gui::model::bottom::{problems, At, Fix, Level};
+use sdc_gui::model::bulk::{plan_bulk_edit, BulkOp, Change, NO_SETTINGS};
+use sdc_gui::model::fields::{format_label, format_option_lock, NO_SOURCE_FACTS};
+use sdc_gui::model::items::ItemStatus;
+use sdc_gui::model::panel_groups::fix_field;
+use sdc_gui::model::AppModel;
+use sdc_gui::settings::GuiSettings;
+use sdc_gui::worker::WorkerMsg;
+use serde_json::{json, Value};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use support::*;
+
+const LO: &str = "a/lo.png";
+const HI: &str = "a/hi.png";
+const HI_ALPHA: &str = "a/hia.png";
+const EIGHT_BIT: &str = "BC6H needs a 16-bit or deeper source without alpha (this source: 8-bit)";
+const HAS_ALPHA: &str =
+    "BC6H needs a 16-bit or deeper source without alpha (this source: has alpha)";
+
+/// A user preset `hdr` (base cs-quality) whose diffuse is BC6H.
+const HDR: &str = "schema_version = 1\nid = \"hdr\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\
+[subtypes.diffuse]\nformat = \"bc6h_uf16\"\ncolor = { tag = \"n/a\" }\n";
+
+fn idle(m: &mut AppModel) {
+    assert!(m.wait_idle(Duration::from_secs(60)));
+}
+
+/// `dir/textures` opened as a project, with `sdc_toml` (if any) written first, `presets` (id, text) in `dir/presets`
+/// (the user presets folder) and `files` writing the images into `dir/textures/a`.
+fn project_in(
+    dir: &Path,
+    sdc_toml: Option<&str>,
+    presets: &[(&str, &str)],
+    files: impl FnOnce(&Path),
+    session: Arc<engine::session::Session>,
+) -> AppModel {
+    let root = dir.join("textures");
+    std::fs::create_dir_all(root.join("a")).unwrap();
+    files(&root.join("a"));
+    if let Some(t) = sdc_toml {
+        std::fs::write(root.join("sdc.toml"), t).unwrap();
+    }
+    let p = dir.join("presets");
+    std::fs::create_dir_all(&p).unwrap();
+    for (id, text) in presets {
+        std::fs::write(p.join(format!("{id}.toml")), text).unwrap();
+    }
+    reopen(dir, session)
+}
+
+/// The project of `project_in` opened again in a new model (the same presets folder).
+fn reopen(dir: &Path, session: Arc<engine::session::Session>) -> AppModel {
+    let mut m = AppModel::new(
+        GuiSettings {
+            export_folder: Some(dir.join("export")),
+            ..GuiSettings::default()
+        },
+        None,
+        session,
+    );
+    m.user_presets = Some(dir.join("presets"));
+    m.open_folder(dir.join("textures"));
+    idle(&mut m);
+    m
+}
+
+/// The 8-bit `lo.png` and the 16-bit opaque `hi.png` diffuses.
+fn lo_hi(a: &Path) {
+    colour(&a.join("lo.png"), 90);
+    png16(a, "hi.png", [40000, 20000, 9000]);
+}
+
+fn project(dir: &Path, sdc_toml: Option<&str>, presets: &[(&str, &str)]) -> AppModel {
+    project_in(dir, sdc_toml, presets, lo_hi, session())
+}
+
+fn job<'a>(m: &'a AppModel, key: &str) -> &'a engine::policy::ResolvedJob {
+    m.item(key)
+        .and_then(|i| i.job.as_ref())
+        .unwrap_or_else(|| panic!("{key} planned"))
+}
+
+fn pair(m: &AppModel, key: &str) -> (Format, ColorTag) {
+    let p = &job(m, key).profile;
+    (p.format, p.color.tag)
+}
+
+fn own(m: &AppModel, key: &str, field: &str) -> Option<Value> {
+    m.project.as_ref().unwrap().file_value(key, field)
+}
+
+/// The lock the texture panel draws on `pick` for `key`, from the item's facts.
+fn lock_of(m: &AppModel, key: &str, pick: Format) -> Option<String> {
+    let i = m.item(key).unwrap();
+    format_option_lock(
+        m.target,
+        job(m, key).profile.subtype,
+        i.source.as_ref(),
+        i.analysis.as_ref().map(|a| a.alpha),
+        pick,
+    )
+}
+
+/// A blocking FMT-BC6H-SOURCE on `key`'s job.
+fn blocked_by_source(m: &AppModel, key: &str) -> bool {
+    job(m, key)
+        .warnings
+        .iter()
+        .any(|w| w.code == Code::FmtBc6hSource && w.severity == Severity::Blocking)
+}
+
+fn harness(mut m: AppModel) -> Harness<'static, AppModel> {
+    open_texture_groups(&mut m); // groups default to closed; the Format row is inside Compression
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1600.0, 1000.0))
+        .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
+    h.run();
+    h
+}
+
+fn format_combos(h: &Harness<'static, AppModel>) -> usize {
+    h.query_all_by_role(Role::ComboBox)
+        .filter(|n| n.accesskit_node().label().as_deref() == Some("Format"))
+        .count()
+}
+
+/// Opens the texture panel's Format combo of the selected texture.
+fn open_format(h: &mut Harness<'static, AppModel>) {
+    assert_eq!(format_combos(h), 1, "one Format combo");
+    h.get_by_role_and_label(Role::ComboBox, "Format").click();
+    h.run();
+}
+
+/// The entry `label` of the open combo: whether it is disabled, and its hover text when it contains `want`.
+fn entry(h: &mut Harness<'static, AppModel>, label: &str, want: &str) -> (bool, bool) {
+    let e = h.get_by_label(label);
+    let disabled = e.accesskit_node().is_disabled();
+    e.hover();
+    h.run();
+    (disabled, h.query_by_label_contains(want).is_some())
+}
+
+/// The texture panel greys BC6H for an 8-bit diffuse, with the engine's reason on hover.
+#[test]
+fn the_format_picker_greys_bc6h_for_an_8_bit_diffuse() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), None, &[]);
+    m.select_item(LO);
+    let mut h = harness(m);
+    open_format(&mut h);
+    assert_eq!(entry(&mut h, "BC6H", EIGHT_BIT), (true, true));
+}
+
+/// Control: a 16-bit opaque diffuse is offered BC6H.
+#[test]
+fn the_format_picker_offers_bc6h_for_a_16_bit_opaque_diffuse() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), None, &[]);
+    assert_eq!(lock_of(&m, HI, Format::Bc6hUf16), None);
+    m.select_item(HI);
+    let mut h = harness(m);
+    open_format(&mut h);
+    assert!(!h.get_by_label("BC6H").accesskit_node().is_disabled());
+}
+
+/// A 16-bit diffuse with varying alpha: BC6H is greyed and says "has alpha".
+#[test]
+fn the_picker_greys_bc6h_for_a_16_bit_diffuse_with_alpha() {
+    let d = tempfile::tempdir().unwrap();
+    let toml = format!("[files.\"{HI_ALPHA}\"]\nalpha.policy = \"blend\"\n");
+    let mut m = project_in(
+        d.path(),
+        Some(&toml),
+        &[],
+        |a| png16_alpha(a, "hia.png", [40000, 20000, 9000]),
+        session(),
+    );
+    m.select_item(HI_ALPHA);
+    let mut h = harness(m);
+    open_format(&mut h);
+    assert_eq!(entry(&mut h, "BC6H", HAS_ALPHA), (true, true));
+}
+
+/// The set editor's slot-card Format combo shows the same lock and hover.
+#[test]
+fn the_slot_card_picker_greys_bc6h_too() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), None, &[]);
+    let set = m
+        .sets
+        .iter()
+        .find(|s| s.key.ends_with("a/lo"))
+        .expect("lo's set")
+        .key
+        .clone();
+    m.select_set(&set);
+    let mut h = harness(m);
+    {
+        let combos: Vec<_> = h
+            .query_all_by_role(Role::ComboBox)
+            .filter(|n| {
+                n.accesskit_node()
+                    .label()
+                    .is_some_and(|l| l.ends_with(" format"))
+            })
+            .collect();
+        assert_eq!(combos.len(), 1, "one slot format combo");
+        combos[0].click();
+    }
+    h.run();
+    let label = format_label(Format::Bc6hUf16, ColorTag::NotApplicable);
+    assert_eq!(entry(&mut h, &label, EIGHT_BIT), (true, true));
+}
+
+/// P5: a texture with no source facts (a derived job's: the cache gives none) is not offered BC6H, with the P5 reason;
+/// an item with no job keeps `NO_SETTINGS` and draws no Format row.
+#[test]
+fn no_facts_means_no_bc6h() {
+    let d = tempfile::tempdir().unwrap();
+    let s = session();
+    let mut m = project_in(
+        d.path(),
+        None,
+        &[],
+        |a| {
+            lo_hi(a);
+            bc1_dds(&a.join("kept.dds"));
+        },
+        s.clone(),
+    );
+    // The cache has the 16-bit facts for the plain job, and none for the same job derived.
+    let plain = job(&m, HI).clone();
+    assert_eq!(s.cache().source_info(&plain).map(|i| i.bit_depth), Some(16));
+    let mut derived = plain.clone();
+    derived.derive = Some(derive_of(&plain.input));
+    assert_eq!(s.cache().source_info(&derived), None);
+    assert_eq!(
+        format_option_lock(m.target, Subtype::Diffuse, None, None, Format::Bc6hUf16).as_deref(),
+        Some(NO_SOURCE_FACTS)
+    );
+    // No BC6H rule outside it: the lock never names BC7, and a normal map takes no BC6H anyway.
+    assert_eq!(
+        format_option_lock(m.target, Subtype::Diffuse, None, None, Format::Bc7),
+        None
+    );
+    // The item without facts: its picker greys BC6H with the P5 reason (16-bit, so only the missing facts lock it).
+    let n = m.items.iter().position(|i| i.key == HI).unwrap();
+    m.items[n].source = None;
+    m.items[n].analysis = None;
+    let kept = m
+        .items
+        .iter()
+        .find(|i| i.job.is_none() && i.key.ends_with("kept.dds"))
+        .expect("the kept DDS has no job")
+        .key
+        .clone();
+    let bc6h = json!([Format::Bc6hUf16, ColorTag::NotApplicable]);
+    assert_eq!(
+        plan_bulk_edit(
+            &m,
+            std::slice::from_ref(&kept),
+            "format",
+            &BulkOp::Set(bc6h.clone())
+        ),
+        [(kept.clone(), Change::Skip(NO_SETTINGS.into()))]
+    );
+    assert_eq!(
+        plan_bulk_edit(&m, &[HI.to_string()], "format", &BulkOp::Set(bc6h)),
+        [(HI.to_string(), Change::Skip(NO_SOURCE_FACTS.into()))]
+    );
+    m.select_item(HI);
+    let mut h = harness(m);
+    open_format(&mut h);
+    assert_eq!(entry(&mut h, "BC6H", NO_SOURCE_FACTS), (true, true));
+    h.state_mut().select_item(&kept);
+    h.run();
+    assert_eq!(format_combos(&h), 0, "no Format row without a job");
+}
+
+/// A vanilla-diffuse derive of `input` (only `derive.is_some()` matters to the cache).
+fn derive_of(input: &Path) -> engine::derive::DeriveJob {
+    use engine::derive::{DeriveJob, DeriveKind, DeriveSource};
+    use engine::pack::ChannelSource;
+    let d = |value| ChannelSource::Default { value };
+    DeriveJob {
+        kind: DeriveKind::VanillaDiffuse,
+        landscape: false,
+        albedo: Some(input.to_path_buf()),
+        normal: None,
+        rough: d(0.5),
+        metal: d(0.0),
+        ao: d(1.0),
+        height: None,
+        curves: None,
+        cavity: None,
+        gray: engine::config::GraySource::R,
+        params: Default::default(),
+        sources: vec![DeriveSource {
+            path: input.to_path_buf(),
+            role: "albedo".into(),
+            stamp: None,
+        }],
+    }
+}
+
+fn is_partial(x: &WorkerMsg) -> bool {
+    matches!(x, WorkerMsg::Partial { .. })
+}
+
+/// Parks plan messages until a partial and a full plan are out; returns (partials, the rest).
+fn held(m: &mut AppModel) -> (Vec<WorkerMsg>, Vec<WorkerMsg>) {
+    let end = Instant::now() + Duration::from_secs(60);
+    let mut got = vec![];
+    loop {
+        m.poll();
+        let floor = m.applied_seq;
+        got.extend(m.take_held().into_iter().filter(|x| match x {
+            WorkerMsg::Partial { seq, .. } => *seq > floor,
+            _ => true,
+        }));
+        let p = got.iter().filter(|x| is_partial(x)).count();
+        if p >= 1 && got.len() > p {
+            return got.into_iter().partition(is_partial);
+        }
+        assert!(Instant::now() < end, "plan messages did not arrive");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// An 8-bit diffuse whose file is replaced by a 16-bit PNG is offered BC6H after the full plan; replaced by an 8-bit
+/// one again, the fast re-plan's partial alone already greys it.
+#[test]
+fn replacing_the_source_updates_the_facts() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), None, &[]);
+    assert_eq!(
+        lock_of(&m, LO, Format::Bc6hUf16).as_deref(),
+        Some(EIGHT_BIT)
+    );
+    let a = d.path().join("textures/a");
+    png16(&a, "lo.png", [30000, 20000, 10000]);
+    m.replan();
+    idle(&mut m);
+    assert_eq!(m.item(LO).unwrap().source.map(|s| s.bit_depth), Some(16));
+    assert_eq!(lock_of(&m, LO, Format::Bc6hUf16), None, "the full plan");
+    // The fast re-plan: an 8-bit file again, then a `[files]` edit of it; only the partial is delivered.
+    colour(&a.join("lo.png"), 40);
+    m.hold_plan_results = true;
+    m.set_field(LO, "mips.levels", json!(4));
+    let (partials, rest) = held(&mut m);
+    for x in partials {
+        m.handle_held(x);
+    }
+    m.poll();
+    assert_eq!(own(&m, LO, "mips.levels"), Some(json!(4)));
+    assert_eq!(
+        lock_of(&m, LO, Format::Bc6hUf16).as_deref(),
+        Some(EIGHT_BIT),
+        "the partial"
+    );
+    m.hold_plan_results = false;
+    for x in rest {
+        m.sender().send(x).unwrap();
+    }
+    idle(&mut m);
+}
+
+/// Copy settings of Format (BC6H) and Levels from a 16-bit diffuse onto an 8-bit one: Format is skipped with the
+/// reason, Levels is written, and the target keeps its format.
+#[test]
+fn copy_settings_skips_bc6h_onto_an_8_bit_diffuse() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), None, &[]);
+    let before = pair(&m, LO);
+    m.set_format(HI, Format::Bc6hUf16, ColorTag::NotApplicable);
+    m.set_field(HI, "mips.levels", json!(4));
+    idle(&mut m);
+    assert_eq!(pair(&m, HI).0, Format::Bc6hUf16, "premise");
+    m.apply_copy_settings(
+        HI,
+        &[LO.to_string()],
+        &["format".to_string(), "mips.levels".to_string()],
+    );
+    idle(&mut m);
+    let report = m.bulk.report.clone().unwrap_or_default();
+    let lines: Vec<&str> = report.lines().collect();
+    assert!(
+        lines.contains(
+            &format!("Format: written to 0 of 1; locked on 1 of 1: {EIGHT_BIT}").as_str()
+        ),
+        "{report}"
+    );
+    assert!(lines.contains(&"Levels: written to 1 of 1"), "{report}");
+    assert_eq!(own(&m, LO, "format"), None);
+    assert_eq!(own(&m, LO, "mips.levels"), Some(json!(4)));
+    assert_eq!(pair(&m, LO), before);
+}
+
+/// A Copy whose Texture type turns an 8-bit normal into a diffuse judges the copied BC6H by the diffuse rule: the
+/// type is written, the format skipped with the source's reason (not "not valid for this map").
+#[test]
+fn copy_that_changes_the_type_is_judged_on_the_new_type() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project_in(
+        d.path(),
+        None,
+        &[],
+        |a| {
+            lo_hi(a);
+            flat(&a.join("lo_n.png"));
+        },
+        session(),
+    );
+    let lo_n = "a/lo_n.png";
+    assert_eq!(job(&m, lo_n).profile.subtype, Subtype::Normal, "premise");
+    m.project
+        .as_mut()
+        .unwrap()
+        .set_file_value(HI, "subtype", &json!("diffuse"));
+    m.set_format(HI, Format::Bc6hUf16, ColorTag::NotApplicable);
+    idle(&mut m);
+    assert_eq!(pair(&m, HI).0, Format::Bc6hUf16, "premise");
+    m.apply_copy_settings(
+        HI,
+        &[lo_n.to_string()],
+        &["subtype".to_string(), "format".to_string()],
+    );
+    idle(&mut m);
+    let report = m.bulk.report.clone().unwrap_or_default();
+    let lines: Vec<&str> = report.lines().collect();
+    assert!(
+        lines.contains(
+            &format!("Format: written to 0 of 1; locked on 1 of 1: {EIGHT_BIT}").as_str()
+        ),
+        "{report}"
+    );
+    assert!(
+        lines.contains(&"Texture type: written to 1 of 1"),
+        "{report}"
+    );
+    assert_eq!(job(&m, lo_n).profile.subtype, Subtype::Diffuse);
+    assert_eq!(own(&m, lo_n, "format"), None);
+    assert_ne!(pair(&m, lo_n).0, Format::Bc6hUf16);
+}
+
+/// A bulk BC6H edit over a 16-bit and an 8-bit diffuse writes the 16-bit one and names the reason for the other.
+#[test]
+fn a_bulk_format_edit_skips_the_8_bit_file() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), None, &[]);
+    m.apply_bulk_edit(
+        &[HI.to_string(), LO.to_string()],
+        "format",
+        BulkOp::Set(json!([Format::Bc6hUf16, ColorTag::NotApplicable])),
+    );
+    idle(&mut m);
+    assert_eq!(
+        m.bulk.report.as_deref(),
+        Some(format!("Format: written to 1 of 2; locked on 1 of 2: {EIGHT_BIT}").as_str())
+    );
+    assert_eq!(pair(&m, HI).0, Format::Bc6hUf16);
+    assert_eq!(own(&m, LO, "format"), None);
+}
+
+/// The write guard: `set_format` writes no BC6H to an 8-bit diffuse.
+#[test]
+fn set_format_refuses_bc6h_on_an_8_bit_diffuse() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), None, &[]);
+    let before = pair(&m, LO);
+    m.set_format(LO, Format::Bc6hUf16, ColorTag::NotApplicable);
+    idle(&mut m);
+    assert_eq!(own(&m, LO, "format"), None);
+    assert_eq!(pair(&m, LO), before);
+}
+
+/// The project on cs-compact: both diffuses are BC1 from its opaque-colour rule, with no `[files]` format.
+fn on_compact(dir: &Path, presets: &[(&str, &str)]) -> AppModel {
+    let m = project(dir, Some("preset = \"cs-compact\"\n"), presets);
+    for k in [LO, HI] {
+        assert_eq!(pair(&m, k), (Format::Bc1, ColorTag::Unorm), "premise: {k}");
+        assert_eq!(own(&m, k, "format"), None, "premise: {k}");
+    }
+    m
+}
+
+/// `key` is pinned to BC1 UNORM in its own `[files]` entry and Ready on it.
+fn pinned_bc1(m: &AppModel, key: &str) {
+    assert_eq!(own(m, key, "format"), Some(json!("bc1")), "{key}");
+    assert_eq!(own(m, key, "color.tag"), Some(json!("unorm")), "{key}");
+    assert_eq!(pair(m, key), (Format::Bc1, ColorTag::Unorm), "{key}");
+    assert_eq!(m.item(key).unwrap().status, ItemStatus::Ready, "{key}");
+}
+
+/// The Problems note rows' (text, fix).
+fn notes(m: &AppModel) -> Vec<(String, Option<Fix>)> {
+    problems(m)
+        .iter()
+        .filter(|p| p.level == Level::Info && p.text.contains(" stays on "))
+        .map(|p| (p.text.clone(), p.fix.clone()))
+        .collect()
+}
+
+fn preset_of(m: &AppModel) -> Option<String> {
+    m.project
+        .as_ref()
+        .unwrap()
+        .text()
+        .lines()
+        .find_map(|l| l.strip_prefix("preset = "))
+        .map(|v| v.trim_matches('"').to_string())
+}
+
+/// P1: switching the project to a preset whose diffuse is BC6H moves the 16-bit diffuse to BC6H and keeps the 8-bit
+/// one on its BC1, pinned in `[files]`, with a note. The switched project saves and reopens with the pin; one Undo
+/// takes back the switch and the pin together.
+#[test]
+fn a_preset_switch_keeps_the_8_bit_file_on_its_format() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = on_compact(d.path(), &[("hdr", HDR)]);
+    let steps = m.history.undo.len();
+    m.set_preset(Some("hdr".into()));
+    idle(&mut m);
+    assert_eq!(pair(&m, HI), (Format::Bc6hUf16, ColorTag::NotApplicable));
+    assert_eq!(m.item(HI).unwrap().status, ItemStatus::Ready);
+    pinned_bc1(&m, LO);
+    assert_eq!(
+        notes(&m),
+        [(
+            format!("lo.png stays on BC1: {EIGHT_BIT}"),
+            Some(Fix::UndoLast)
+        )]
+    );
+    assert_eq!(
+        m.history.undo.len(),
+        steps + 1,
+        "the pin folds into the switch"
+    );
+    // Persistence: saved and opened again, the 8-bit file still resolves to BC1.
+    m.save().unwrap();
+    let again = reopen(d.path(), session());
+    assert_eq!(preset_of(&again).as_deref(), Some("hdr"));
+    pinned_bc1(&again, LO);
+    assert_eq!(pair(&again, HI).0, Format::Bc6hUf16);
+    // One Undo: the old preset, no pin.
+    m.undo();
+    idle(&mut m);
+    assert_eq!(preset_of(&m).as_deref(), Some("cs-compact"));
+    assert_eq!(own(&m, LO, "format"), None);
+    assert_eq!(own(&m, LO, "color.tag"), None);
+    assert_eq!(pair(&m, LO), (Format::Bc1, ColorTag::Unorm));
+    assert!(notes(&m).is_empty());
+}
+
+/// A preset's suffix branch (a rule of the preset) is the preset's choice too: the 8-bit `_d` file is pinned.
+#[test]
+fn a_preset_branch_rule_counts_as_the_preset() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project_in(
+        d.path(),
+        Some("preset = \"cs-compact\"\n"),
+        &[],
+        |a| {
+            colour(&a.join("lo_d.png"), 90);
+            png16(a, "hi_d.png", [40000, 20000, 9000]);
+        },
+        session(),
+    );
+    let (lo, hi) = ("a/lo_d.png", "a/hi_d.png");
+    assert_eq!(pair(&m, lo), (Format::Bc1, ColorTag::Unorm), "premise");
+    let pm = m.presets_model();
+    pm.select("cs-quality");
+    pm.duplicate();
+    pm.set_id("branchy");
+    pm.set_branch_field(
+        Subtype::Diffuse,
+        "d",
+        "format",
+        json!([Format::Bc6hUf16, ColorTag::NotApplicable]),
+    );
+    pm.save().unwrap();
+    m.presets_saved();
+    idle(&mut m);
+    m.set_preset(Some("branchy".into()));
+    idle(&mut m);
+    assert_eq!(pair(&m, hi).0, Format::Bc6hUf16, "the branch applies");
+    assert!(
+        matches!(
+            job(&m, hi).provenance.get("format"),
+            Some(engine::policy::Provenance::Rule(r)) if r.starts_with("branchy#")
+        ),
+        "premise: a preset rule chose the format: {:?}",
+        job(&m, hi).provenance.get("format")
+    );
+    pinned_bc1(&m, lo);
+}
+
+/// A project layer that sets BC6H is the user's own choice, never pinned over: after the switch the 8-bit file is
+/// Blocked with the code and no `[files]` entry is written. First the project's `[subtypes.diffuse]` table, which the
+/// old preset's own rule (BC1 UNORM) beats before the switch, so a pin that ignored the layer would show; then a
+/// project `[[rules]]` entry, which gives BC6H before the switch too, so there the engine's flag is what tells.
+#[test]
+fn a_project_rule_is_not_pinned_over() {
+    let d = tempfile::tempdir().unwrap();
+    let old = "schema_version = 1\nid = \"old\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\
+[[rules]]\nmatch = { subtypes = [\"diffuse\"] }\noverrides = { format = \"bc1\", color = { tag = \"unorm\" } }\n";
+    let toml =
+        "preset = \"old\"\n[subtypes.diffuse]\nformat = \"bc6h_uf16\"\ncolor = { tag = \"n/a\" }\n";
+    let mut m = project(d.path(), Some(toml), &[("old", old)]);
+    assert_eq!(pair(&m, LO), (Format::Bc1, ColorTag::Unorm), "premise");
+    m.set_preset(Some("cs-quality".into()));
+    idle(&mut m);
+    assert_eq!(
+        pair(&m, HI).0,
+        Format::Bc6hUf16,
+        "premise: the project layer"
+    );
+    assert!(!job(&m, LO).format_from_preset);
+    assert_eq!(pair(&m, LO).0, Format::Bc6hUf16);
+    assert!(blocked_by_source(&m, LO));
+    assert_eq!(m.item(LO).unwrap().status, ItemStatus::NeedsDecision);
+    assert_eq!(own(&m, LO, "format"), None, "no pin");
+    assert!(notes(&m).is_empty());
+    // A project `[[rules]]` entry: its BC6H is never the preset's choice, whatever preset the project switches to.
+    let d = tempfile::tempdir().unwrap();
+    let toml = "preset = \"cs-compact\"\n[[rules]]\nmatch = { glob = \"lo.png\" }\n\
+overrides = { format = \"bc6h_uf16\", color = { tag = \"n/a\" } }\n";
+    let mut m = project(d.path(), Some(toml), &[("hdr", HDR)]);
+    m.set_preset(Some("hdr".into()));
+    idle(&mut m);
+    assert_eq!(preset_of(&m).as_deref(), Some("hdr"));
+    assert_eq!(pair(&m, LO).0, Format::Bc6hUf16);
+    assert!(!job(&m, LO).format_from_preset, "a project rule");
+    assert!(
+        job(&m, HI).format_from_preset,
+        "control: the preset's table"
+    );
+    assert!(blocked_by_source(&m, LO));
+    assert_eq!(own(&m, LO, "format"), None, "no pin");
+}
+
+/// A switch made while another switch's plan is still out pins the last landed pair (BC1 from cs-compact), not the
+/// BC7 the pending plan would bring.
+#[test]
+fn a_switch_during_a_plan_uses_the_landed_formats() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = on_compact(d.path(), &[("hdr", HDR)]);
+    m.set_preset(Some("cs-quality".into()));
+    assert!(m.full_plan_pending(), "premise: cs-quality's plan is out");
+    m.set_preset(Some("hdr".into()));
+    idle(&mut m);
+    assert_eq!(preset_of(&m).as_deref(), Some("hdr"));
+    pinned_bc1(&m, LO);
+}
+
+/// Saving a preset in the Presets editor writes no project step, so nothing is pinned: the 8-bit file is Blocked, its
+/// Problems row shows the source's reason, and its Go to opens the Format row.
+#[test]
+fn saving_a_preset_blocks_without_a_pin() {
+    let d = tempfile::tempdir().unwrap();
+    let mine = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n";
+    let mut m = project(d.path(), Some("preset = \"mine\"\n"), &[("mine", mine)]);
+    assert_ne!(pair(&m, LO).0, Format::Bc6hUf16, "premise");
+    m.open_presets();
+    let pm = m.presets_model();
+    pm.select("mine");
+    pm.set_field(
+        Subtype::Diffuse,
+        "format",
+        json!([Format::Bc6hUf16, ColorTag::NotApplicable]),
+    );
+    pm.save().unwrap();
+    m.presets_saved();
+    idle(&mut m);
+    assert_eq!(pair(&m, LO).0, Format::Bc6hUf16);
+    assert!(blocked_by_source(&m, LO));
+    assert_eq!(own(&m, LO, "format"), None, "no pin");
+    let all = problems(&m);
+    let row = all
+        .iter()
+        .find(|p| p.at == At::Texture(LO.to_string()) && p.level == Level::Decide)
+        .unwrap_or_else(|| panic!("lo's row: {all:?}"));
+    assert!(
+        row.shown().contains("(this source: 8-bit)"),
+        "{}",
+        row.shown()
+    );
+    assert_eq!(
+        row.code.and_then(|c| fix_field(c.as_str())),
+        Some("format"),
+        "Go to opens the Format row"
+    );
+    assert!(notes(&m).is_empty());
+}
+
+/// A user preset named `project` is still a preset: its rule's BC6H on the 8-bit file is pinned over.
+#[test]
+fn a_preset_named_project_is_still_a_preset() {
+    let d = tempfile::tempdir().unwrap();
+    let named = "schema_version = 1\nid = \"project\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\
+[[rules]]\nmatch = { subtypes = [\"diffuse\"] }\noverrides = { format = \"bc6h_uf16\", color = { tag = \"n/a\" } }\n";
+    let mut m = on_compact(d.path(), &[("project", named)]);
+    m.set_preset(Some("project".into()));
+    idle(&mut m);
+    assert_eq!(pair(&m, HI).0, Format::Bc6hUf16, "the rule applies");
+    pinned_bc1(&m, LO);
+}
+
+/// An edit made before the switch's plan settles is on top when the pin is written, so the pin is its own step: the
+/// first Undo removes it (the file is Blocked with the reason, not pinned again), the second the edit.
+#[test]
+fn an_edit_before_the_switch_settles_keeps_undo_order() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = on_compact(d.path(), &[("hdr", HDR)]);
+    let steps = m.history.undo.len();
+    m.set_preset(Some("hdr".into()));
+    m.set_field(LO, "mips.levels", json!(4));
+    idle(&mut m);
+    pinned_bc1(&m, LO);
+    assert_eq!(own(&m, LO, "mips.levels"), Some(json!(4)));
+    assert_eq!(m.history.undo.len(), steps + 3, "switch, edit, pin");
+    m.undo();
+    idle(&mut m);
+    assert_eq!(own(&m, LO, "format"), None, "the pin went first");
+    assert_eq!(own(&m, LO, "mips.levels"), Some(json!(4)));
+    assert_eq!(pair(&m, LO).0, Format::Bc6hUf16);
+    assert!(blocked_by_source(&m, LO));
+    m.undo();
+    idle(&mut m);
+    assert_eq!(own(&m, LO, "mips.levels"), None, "then the edit");
+    assert_eq!(own(&m, LO, "format"), None);
+    assert_eq!(preset_of(&m).as_deref(), Some("hdr"));
+}

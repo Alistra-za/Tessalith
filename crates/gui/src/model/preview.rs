@@ -936,6 +936,7 @@ mod tests {
                 assigned: true,
             }),
             unknown_suffix: false,
+            format_from_preset: false,
         }
     }
 

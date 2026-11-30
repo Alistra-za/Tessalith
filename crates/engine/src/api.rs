@@ -5006,6 +5006,7 @@ mod tests {
             cube: None,
             fill: None,
             unknown_suffix: false,
+            format_from_preset: false,
         }
     }
 
@@ -5186,6 +5187,7 @@ mod tests {
             cube: None,
             fill: None,
             unknown_suffix: false,
+            format_from_preset: false,
         };
         let texels = 48 * 40;
         // `mips.levels = "none"` keeps the 48x40 size (Note FM29).
@@ -5764,6 +5766,7 @@ mod tests {
             cube: None,
             fill: None,
             unknown_suffix: false,
+            format_from_preset: false,
         };
         assert_eq!(job0.profile.format, Format::Bc7);
         std::fs::write(&job0.output, b"dds").unwrap();

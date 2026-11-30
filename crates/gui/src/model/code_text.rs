@@ -415,11 +415,13 @@ pub fn without_codes(text: &str) -> String {
 }
 
 /// Note HC2 (amends FB8): the codes whose engine text names the map, channel or file at fault, which their sentence
-/// cannot. ENC-BC1-WEIGHTS-IGNORED's text names the reason (Note LY2), so its Note row keeps it too.
+/// cannot. ENC-BC1-WEIGHTS-IGNORED's text names the reason (Note LY2), so its Note row keeps it too, and
+/// FMT-BC6H-SOURCE's names the source's depth or alpha (Note NC5).
 fn names_its_map(code: Code) -> bool {
     matches!(
         code,
         Code::EncBc1WeightsIgnored
+            | Code::FmtBc6hSource
             | Code::PackDefaulted
             | Code::PackConflict
             | Code::PackUnusedInput

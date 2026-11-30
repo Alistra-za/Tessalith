@@ -15,7 +15,7 @@ fn format_labels_state_bc_format_and_colour_space() {
     );
     assert_eq!(
         format_label(Format::Bc6hUf16, ColorTag::NotApplicable),
-        "BC6H · HDR linear"
+        "BC6H · half float"
     );
 }
 
@@ -320,7 +320,7 @@ fn uncompressed_format_labels_say_so() {
     );
     assert_eq!(
         format_label(Format::Rgba16f, ColorTag::NotApplicable),
-        "RGBA16F · HDR linear (uncompressed)"
+        "RGBA16F · half float (uncompressed)"
     );
 }
 

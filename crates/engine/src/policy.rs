@@ -574,6 +574,10 @@ const FILE: Reach = Reach { level: 2 };
 #[derive(Debug, Default)]
 struct FormatSources {
     filter: Option<Reach>,
+    /// Note NC5 (P1): the layer `apply` is given is the file's preset chain (a preset's table or rule).
+    preset_layer: bool,
+    /// Note NC5 (P1): the last layer that set `format` was the preset chain's (`ResolvedJob::format_from_preset`).
+    format_from_preset: bool,
 }
 
 fn apply(
@@ -590,6 +594,9 @@ fn apply(
     for p in paths {
         if p == "mips.filter" {
             sources.filter = Some(reach);
+        }
+        if p == "format" {
+            sources.format_from_preset = sources.preset_layer;
         }
         prov.insert(p, source.clone());
     }
@@ -642,13 +649,14 @@ pub fn layered_profile_placeholder(
     layered_profile_with(ctx, f, st, true).map(|(p, prov, ..)| (p, prov))
 }
 
-/// The profile, its provenance, the filter dropped by `unscoped_filter_falls_back` (with why), if any, and the peak
-/// for which `kaiser_range_falls_back` used tent, if it did.
+/// The profile, its provenance, the filter dropped by `unscoped_filter_falls_back` (with why), if any, the peak
+/// for which `kaiser_range_falls_back` used tent, if it did, and whether the preset chain chose the format (Note NC5).
 type Layered = (
     Profile,
     BTreeMap<String, Provenance>,
     Option<(MipFilter, &'static str)>,
     Option<Peak>,
+    bool,
 );
 
 fn layered_profile_with(
@@ -670,8 +678,11 @@ fn layered_profile_with(
         .enumerate()
     {
         let reach = if i < generic { GENERIC } else { SUBTYPE_TABLE };
+        // Note NC5: a preset's own table, not the hidden base (`Builtin`).
+        sources.preset_layer = matches!(source, Provenance::Preset(_));
         apply(&mut doc, &mut prov, &mut sources, &patch, source, reach);
     }
+    sources.preset_layer = false;
     for (cfg, source) in [
         (ctx.user_config, Provenance::UserConfig),
         (ctx.project_config, Provenance::ProjectConfig),
@@ -726,7 +737,10 @@ fn layered_profile_with(
             a
         }
     });
-    for (src, rules) in rule_sources(ctx, &chain) {
+    // Note NC5: `rule_sources` lists the chain's presets first, so their rules are known by position, never by the
+    // source's name (a preset may be called `project` or `user`).
+    for (n, (src, rules)) in rule_sources(ctx, &chain).into_iter().enumerate() {
+        sources.preset_layer = n < chain.len();
         for (i, r) in matching(rules, f, Some(st), rule_alpha) {
             apply(
                 &mut doc,
@@ -738,6 +752,7 @@ fn layered_profile_with(
             );
         }
     }
+    sources.preset_layer = false;
     if !alpha_policy_explicit(ctx, &prov) {
         if let Some((policy, Confidence::High, _)) =
             suggest_alpha(st, f.analysis.alpha, near_binary(f.analysis))
@@ -863,6 +878,10 @@ fn layered_profile_with(
     let mut profile = finish_profile(doc, ctx.target, st)?;
     profile.category = st.category();
     emissive_hdr_choice(ctx, &mut profile, &mut prov, f);
+    // Note NC5: the one later writer of `format` outside `apply`: an analysis fact is no preset's choice.
+    if matches!(prov.get("format"), Some(Provenance::AnalysisFact(_))) {
+        sources.format_from_preset = false;
+    }
     // Note FM43: BC6H encodes in the peak-preserving mode unless a layer above the hidden base chose the effort.
     // Runs on the final format, so an LDR emissive that fell back to BC7 keeps the base effort. An in-range mip of
     // sRGB-encoded colour then takes the value level instead (`encode::bc6h_level_for`, Note NC4).
@@ -923,7 +942,7 @@ fn layered_profile_with(
     } else {
         kaiser_range_falls_back(&mut profile, &mut prov, f.analysis)
     };
-    Ok((profile, prov, dropped, range))
+    Ok((profile, prov, dropped, range, sources.format_from_preset))
 }
 
 /// DECISIONS DS4: a cubemap's `cubemap.style` fills `face_size`, `format`, `blur` (and `saturation`) where no
@@ -1451,6 +1470,11 @@ pub struct ResolvedJob {
     /// Note GY1: `SubtypeDecision::waits` as `resolve_decided` saw it. Not serialised: the JSON stays as it was.
     #[serde(skip)]
     pub unknown_suffix: bool,
+    /// Note NC5 (P1): the winning `format` layer was the file's preset chain, its tables or one of its rules (not a
+    /// config, `[files]`, `--set` or an analysis fact). Recorded while layering, never read from a provenance string
+    /// (a preset may be named `project` or `user`). Not serialised: the JSON stays as it was.
+    #[serde(skip)]
+    pub format_from_preset: bool,
 }
 
 /// Note GY1: the reason of a file that waits for a type (`suggest::unknown_suffix`).
@@ -2522,6 +2546,7 @@ fn packing_input_job(
         cube: None,
         fill: None,
         unknown_suffix: false,
+        format_from_preset: false,
     }
 }
 
@@ -2707,7 +2732,7 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
             subtype_prov = Provenance::Fallback;
         }
     }
-    let (profile, mut provenance, dropped_filter, range_peak) =
+    let (profile, mut provenance, dropped_filter, range_peak, format_from_preset) =
         match layered_profile_with(ctx, f, subtype, false) {
             Ok(v) => v,
             Err(e) => {
@@ -2735,6 +2760,7 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
                     cube: None,
                     fill: None,
                     unknown_suffix,
+                    format_from_preset: false,
                 };
             }
         };
@@ -2846,6 +2872,7 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
         cube: None,
         fill: None,
         unknown_suffix,
+        format_from_preset,
     }
 }
 

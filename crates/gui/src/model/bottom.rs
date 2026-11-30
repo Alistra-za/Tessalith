@@ -912,6 +912,14 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
     {
         // Note FM35: the alpha question is one line on the type it opens on.
         let alpha = items::alpha_asked(i).map(code_text::alpha_confirm_text);
+        // Note NC5: FMT-BC6H-SOURCE's own message names the source's depth or alpha, which its sentence cannot; the row
+        // shows it and carries the code, so its Go to opens the Format row (`FIX_FIELDS`).
+        let own = |c: Code| {
+            (c == Code::FmtBc6hSource)
+                .then(|| i.warnings.iter().find(|w| w.code == c))
+                .flatten()
+                .map(|w| w.message.clone())
+        };
         let parts: Vec<String> = i
             .decisions
             .iter()
@@ -922,10 +930,16 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
                     format!("not a cube source ({})", engine::cube::plan::CUBE_SOURCES)
                 }
                 // Note FB8: the sentence names the action; the code is on the hover.
-                Decision::Acknowledge(c) => code_text::code_line(*c).into(),
-                Decision::Change(c) => code_text::change_line(*c).into(),
+                Decision::Acknowledge(c) => {
+                    own(*c).unwrap_or_else(|| code_text::code_line(*c).into())
+                }
+                Decision::Change(c) => own(*c).unwrap_or_else(|| code_text::change_line(*c).into()),
             })
             .collect();
+        let code = i.decisions.iter().find_map(|d| match d {
+            Decision::Acknowledge(c) | Decision::Change(c) if own(*c).is_some() => Some(*c),
+            _ => None,
+        });
         let mut also: Vec<Code> = i
             .decisions
             .iter()
@@ -933,6 +947,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
                 Decision::Acknowledge(c) | Decision::Change(c) => Some(*c),
                 _ => None,
             })
+            .filter(|c| Some(*c) != code)
             .collect();
         // The alpha line answers LOSS-ALPHA-DATA too; the hover still names it.
         if alpha.is_some() && i.warnings.iter().any(|w| w.code == Code::LossAlphaData) {
@@ -949,7 +964,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         out.push(Problem {
             also,
             suggested,
-            ..row(Level::Decide, At::Texture(i.key.clone()), text, None)
+            ..row(Level::Decide, At::Texture(i.key.clone()), text, code)
         });
     }
     for a in pbr_export::export_asks(m) {
@@ -1326,6 +1341,13 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         out.push(Problem {
             fix: undo(m.encoding_note_step),
             ..row(Level::Info, At::Project, line.to_string(), None)
+        });
+    }
+    // Note NC5 (P1): one row per texture a preset switch kept on its format, with Undo while that step is on top.
+    for (k, line) in m.pin_note.iter().flat_map(|(lines, _)| lines) {
+        out.push(Problem {
+            fix: m.pin_note.as_ref().and_then(|n| undo(n.1)),
+            ..row(Level::Info, At::Texture(k.clone()), line.clone(), None)
         });
     }
     // Note FC1: what the plan decided on its own and the project now records, one row with every texture on hover.

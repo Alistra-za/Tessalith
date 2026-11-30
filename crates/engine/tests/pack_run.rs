@@ -89,6 +89,7 @@ fn plan_with(
         cube: None,
         fill: None,
         unknown_suffix: false,
+        format_from_preset: false,
     };
     Plan {
         request,

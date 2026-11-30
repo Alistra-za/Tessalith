@@ -205,6 +205,7 @@ fn cube_section_alone(
         problem_groups: &problems,
         summaries: &[],
         reveal: None,
+        facts: None,
     };
     let head = sdc_gui::ui::group::GroupHead {
         title: "Cubemap",
