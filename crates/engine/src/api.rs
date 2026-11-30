@@ -887,7 +887,10 @@ fn rank_bytes(l0: (u32, u32), levels: u32, fit_level0: bool) -> u64 {
 /// The tap tables of the largest polyphase resample of a job filtered with `f` (MQ-C17, Note LX8): both axes'
 /// `filter::axis_taps` tables (`filter::tap_table_bytes`, Kaiser at `kaiser_width`) of each level below mip 0, each
 /// resampled from mip 0 at `to` (each axis halved, at least 1, per level), and of a down resize from the grown image.
-/// One resample's tables are live at a time, so the largest counts.
+/// One resample's tables are live at a time, so the largest counts. Each resample also carries, for Kaiser at an
+/// integer stretch, the raw-weight vector a table holds while it builds (`filter::kaiser_raw_bytes`): the larger of its
+/// two axes', as one is live at a time. A square resample with equal edges builds one table, so the charge is an upper
+/// bound there.
 fn polyphase_tap_bytes(
     f: MipFilter,
     kaiser_width: u8,
@@ -895,10 +898,16 @@ fn polyphase_tap_bytes(
     to: (u32, u32),
     levels: u32,
 ) -> u64 {
-    use crate::filter::tap_table_bytes;
+    use crate::filter::{kaiser_raw_bytes, tap_table_bytes};
     let pair = |src: (u32, u32), dst: (u32, u32)| {
         tap_table_bytes(src.0, dst.0, f, kaiser_width)
             + tap_table_bytes(src.1, dst.1, f, kaiser_width)
+            + kaiser_raw_bytes(src.0, dst.0, f, kaiser_width).max(kaiser_raw_bytes(
+                src.1,
+                dst.1,
+                f,
+                kaiser_width,
+            ))
     };
     let resize = if grown != to { pair(grown, to) } else { 0 };
     let (mut l, mut chain) = (to, 0u64);
@@ -2514,6 +2523,7 @@ impl Engine {
                         let mut a = analyse_with(&img, &info, hints);
                         a.dds_dxgi = meta.dds_dxgi;
                         a.dds_cube = meta.dds_cube;
+                        a.exr_stored = meta.exr_stored.map(Into::into);
                         if let Some(s) = source {
                             cache.put_file(
                                 &f.path,
@@ -5275,15 +5285,19 @@ mod tests {
             job_bytes(&j) - boxed - 8 * u64::from(dims.0) * u64::from(dims.1)
         };
         // (a) 64x64: level 1 (32x32, stretch 2) has the largest tables, 32 rows an axis. Kaiser width 3: reach 7, 16
-        // entries a row; width 6: reach 13, 28 entries.
+        // entries a row; width 6: reach 13, 28 entries. Kaiser at an integer stretch also holds one raw-weight vector
+        // of the row capacity (8 B a weight) while a table builds. Width 3: level 1's 2·32·(24 + 16·16) + 16·8 =
+        // 18,048 wins over 64 -> 1 (capacity 388): 2·(24 + 388·16) + 388·8 = 15,568. Width 6: the raw term moves the
+        // largest resample to the last level, 64 -> 1 (reach ceil(6·64) + 1 = 385, capacity 772): 2·(24 + 772·16) +
+        // 772·8 = 30,928 beats level 1 (capacity 28): 2·32·(24 + 28·16) + 28·8 = 30,432.
         let k = MipFilter::Kaiser;
         assert_eq!(
             taps("a.png", (64, 64), k, 3, false),
-            2 * 32 * (24 + 16 * 16)
+            2 * 32 * (24 + 16 * 16) + 16 * 8
         );
         assert_eq!(
             taps("a.png", (64, 64), k, 6, false),
-            2 * 32 * (24 + 28 * 16)
+            2 * (24 + 772 * 16) + 772 * 8
         );
         // Tent (reach 3, 8 entries) and Mitchell (reach 5, 12 entries) ignore the width.
         for width in [3, 6] {
@@ -5296,12 +5310,24 @@ mod tests {
         // stretch 2) beats level 1 of the chain (1024 + 4 rows at the same stretch).
         assert_eq!(
             taps("b.png", (4096, 16), k, 3, true),
-            (2048 + 8) * (24 + 16 * 16)
+            (2048 + 8) * (24 + 16 * 16) + 16 * 8
         );
         assert_eq!(
             taps("b.png", (4096, 16), k, 6, true),
-            (2048 + 8) * (24 + 28 * 16)
+            (2048 + 8) * (24 + 28 * 16) + 28 * 8
         );
+        // (c) One axis keeps its size of 1, so only the other holds raw weights, and the charge takes that axis's.
+        // 1x64, width 3: the chain's largest step is 64 -> 1 (stretch 64, reach 193, capacity 388): the kept axis's
+        // table 1·(24 + 16) plus the other's 24 + 388·16 and its raw vector 388·8 = 9,376 (level 1 gives 9,128).
+        // Charging only the x axis's raw weights (0 here) would give 9,000 at level 1. The transpose pins the y axis.
+        // hand value
+        for (name, dims) in [("c.png", (1, 64)), ("d.png", (64, 1))] {
+            assert_eq!(
+                taps(name, dims, k, 3, false),
+                (24 + 16) + (24 + 388 * 16) + 388 * 8,
+                "{dims:?}"
+            );
+        }
     }
 
     /// Note LX6: with `mips.coverage_rank = tent` on a coverage-preserving job, `job_bytes` adds the larger of the rank

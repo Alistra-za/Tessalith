@@ -1731,3 +1731,173 @@ fn a_fast_preview_output_from_3_0_0_is_kept() {
         .collect();
     assert_eq!(kept, ["iron.dds"]);
 }
+
+/// Plan and convert every file under `input` into `out` as `glow` BC6H with the unscoped `mips.filter=<filter>`
+/// (the form a project's `defaults` takes): the one job as planned, every event, and its DDS bytes.
+fn hdr_kaiser_convert(
+    input: &Path,
+    out: &Path,
+    filter: &str,
+) -> (engine::policy::ResolvedJob, Vec<EngineEvent>, Vec<u8>) {
+    let mut req = BatchRequest::new(vec![input.to_path_buf()], out.to_path_buf(), Target::Cs);
+    req.recursive = true;
+    req.overrides = [
+        "subtype=glow",
+        "format=bc6h_uf16",
+        "color.tag=n/a",
+        "alpha.policy=remove",
+        &format!("mips.filter={filter}"),
+    ]
+    .iter()
+    .map(|s| parse_set(s).unwrap())
+    .collect();
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), new_batch_id());
+    let e = Engine::new().unwrap();
+    let plan = e.plan(req, &rep, &CancelToken::default()).unwrap();
+    assert_eq!(plan.jobs.len(), 1);
+    let job = plan.jobs[0].clone();
+    let s = e.run(plan, &rep, &CancelToken::default()).unwrap();
+    let ev = sink.take();
+    assert_eq!(s.converted, 1, "{ev:#?}");
+    let bytes = std::fs::read(&job.output).unwrap();
+    (job, ev, bytes)
+}
+
+fn range_events(ev: &[EngineEvent]) -> usize {
+    ev.iter()
+        .filter(|e| matches!(&e.kind, EventKind::Warning(w) if w.code == Code::CfgFilterRange))
+        .count()
+}
+
+/// The bytes of mip `level` of a DDS file.
+fn dds_level(bytes: &[u8], level: usize) -> Vec<u8> {
+    let f = engine::dds::read_dds(bytes).unwrap();
+    f.data[f.levels[level].2.clone()].to_vec()
+}
+
+/// Note LZ2 (owner, 2026-11-28): a 16-bit source within [0, 1] (a hard step at the middle column) as `glow` BC6H with
+/// an unscoped Kaiser resolves Kaiser with no note, and level 1 differs from the tent conversion (the path is live).
+/// Catches Kaiser still barred on BC6H (the unscoped filter fell back to box with CFG-FILTER-IGNORED) and a range rule
+/// that rejects an integer source.
+#[test]
+fn hdr_kaiser_converts_an_in_range_16_bit_png_as_bc6h() {
+    let d = tempfile::tempdir().unwrap();
+    let t = d.path().join("textures/fx");
+    std::fs::create_dir_all(&t).unwrap();
+    ImageBuffer::from_fn(64, 64, |x, y| {
+        let v = if x < 32 { 2000u16 } else { 63000 };
+        Rgb([v, (y * 900) as u16, 65535 - v])
+    })
+    .save(t.join("lamp.png"))
+    .unwrap();
+    let input = d.path().join("textures");
+    let (kaiser, ev, kb) = hdr_kaiser_convert(&input, &d.path().join("k"), "kaiser");
+    assert_eq!(
+        kaiser.profile.mips.filter,
+        engine::config::MipFilter::Kaiser,
+        "{:?}",
+        kaiser.warnings
+    );
+    assert_eq!(range_events(&ev), 0, "{ev:#?}");
+    let (tent, _, tb) = hdr_kaiser_convert(&input, &d.path().join("t"), "tent");
+    assert_eq!(tent.profile.mips.filter, engine::config::MipFilter::Tent);
+    assert_ne!(
+        dds_level(&kb, 1),
+        dds_level(&tb, 1),
+        "Kaiser must change level 1"
+    );
+}
+
+/// Above 1 (an `.hdr` peaking at 4) the same conversion falls back to tent: one CFG-FILTER-RANGE event, and the DDS
+/// bytes equal the tent conversion's. Catches a range rule that keeps Kaiser on an above-one image, and a note
+/// reported twice (plan and run).
+#[test]
+fn hdr_kaiser_above_one_writes_the_tent_bytes() {
+    let d = tempfile::tempdir().unwrap();
+    let t = d.path().join("textures/fx");
+    std::fs::create_dir_all(&t).unwrap();
+    image::DynamicImage::ImageRgb32F(ImageBuffer::from_fn(64, 64, |x, y| {
+        Rgb([4.0 * x as f32 / 63.0, 2.0 * y as f32 / 63.0, 0.25])
+    }))
+    .save(t.join("lamp.hdr"))
+    .unwrap();
+    let input = d.path().join("textures");
+    let (kaiser, ev, kb) = hdr_kaiser_convert(&input, &d.path().join("k"), "kaiser");
+    assert_eq!(range_events(&ev), 1, "{ev:#?}");
+    assert_eq!(kaiser.profile.mips.filter, engine::config::MipFilter::Tent);
+    let (_, _, tb) = hdr_kaiser_convert(&input, &d.path().join("t"), "tent");
+    assert_eq!(kb, tb);
+}
+
+/// An EXR with alpha planned twice from cached facts: un-premultiplied it peaks at 1.5 (tent and CFG-FILTER-RANGE),
+/// straight at 0.9 (Kaiser, no note). The second session decodes nothing, so both settings read the entry the first
+/// session wrote. Catches a cache entry that loses the stored maxima and a straight-alpha job judged by the
+/// un-premultiplied image.
+#[test]
+fn hdr_kaiser_range_reads_both_exr_interpretations_from_the_cache() {
+    use engine::session::Session;
+    let d = tempfile::tempdir().unwrap();
+    let t = d.path().join("textures/fx");
+    std::fs::create_dir_all(&t).unwrap();
+    let px = [[0.75f32, 0.2, 0.1, 0.5], [0.9, 0.3, 0.05, 0.0]];
+    image::DynamicImage::ImageRgba32F(ImageBuffer::from_fn(2, 1, |x, _| Rgba(px[x as usize])))
+        .save(t.join("lamp.exr"))
+        .unwrap();
+    let cache = d.path().join("cache");
+    let session = || {
+        Session::new()
+            .unwrap()
+            .with_disk_cache(cache.clone(), u64::MAX)
+    };
+    let plan = |s: &Session, straight: bool| {
+        let mut req = BatchRequest::new(
+            vec![d.path().join("textures")],
+            d.path().join("out"),
+            Target::Cs,
+        );
+        req.recursive = true;
+        req.overrides = [
+            "subtype=glow",
+            "format=rgba16f",
+            "color.tag=n/a",
+            "alpha.policy=remove",
+            "file:**/lamp.exr.mips.filter=kaiser",
+            &format!("alpha.exr_straight={straight}"),
+        ]
+        .iter()
+        .map(|s| parse_set(s).unwrap())
+        .collect();
+        let rep = Reporter::new(Arc::new(NullSink), "t");
+        let p = s.plan(req, &rep, &CancelToken::default()).unwrap();
+        assert_eq!(p.jobs.len(), 1);
+        p.jobs[0].clone()
+    };
+    drop(plan(&session(), false));
+    let s = session();
+    let premul = plan(&s, false);
+    let straight = plan(&s, true);
+    assert_eq!(s.cache().loads(), 0, "both plans read the cached entry");
+    assert_eq!(
+        premul.profile.mips.filter,
+        engine::config::MipFilter::Tent,
+        "{:?}",
+        premul.warnings
+    );
+    let note = premul
+        .warnings
+        .iter()
+        .find(|w| w.code == Code::CfgFilterRange)
+        .expect("CFG-FILTER-RANGE");
+    assert_eq!(note.data["peak"], 1.5);
+    assert_eq!(
+        straight.profile.mips.filter,
+        engine::config::MipFilter::Kaiser,
+        "{:?}",
+        straight.warnings
+    );
+    assert!(straight
+        .warnings
+        .iter()
+        .all(|w| w.code != Code::CfgFilterRange));
+}

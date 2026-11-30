@@ -418,19 +418,22 @@ fn filter_options_lock_per_s_mips_2() {
             "cutout {f:?}"
         );
     }
+    // Note LZ2: an unweighted HDR colour output takes tent or Kaiser; Mitchell stays locked.
     let mut e = reg.base_profile(Target::Cs, Subtype::PbrEmissive);
     e.format = Format::Bc6hUf16;
     e.alpha.policy = AlphaPolicy::Remove;
     assert_eq!(filter_option_lock(&e, Tent), None);
+    assert_eq!(filter_option_lock(&e, Kaiser), None);
     assert!(filter_option_lock(&e, Mitchell).is_some());
-    assert!(filter_option_lock(&e, Kaiser).is_some());
-    // F2: rgba16f is HDR too; tent only without alpha weighting.
+    // F2: rgba16f is HDR too; tent or Kaiser only without alpha weighting.
     let mut r = p.clone();
     r.format = Format::Rgba16f;
     assert_eq!(filter_option_lock(&r, Tent), None);
-    assert!(filter_option_lock(&r, Kaiser).is_some());
+    assert_eq!(filter_option_lock(&r, Kaiser), None);
+    assert!(filter_option_lock(&r, Mitchell).is_some());
     r.alpha.policy = AlphaPolicy::Cutout;
     assert!(filter_option_lock(&r, Tent).is_some_and(|m| m.contains("alpha weighting")));
+    assert!(filter_option_lock(&r, Kaiser).is_some_and(|m| m.contains("alpha weighting")));
 }
 
 /// Note FM28: alpha-weighted colour (cutout, blend, cutout_blend) can pick tent; Mitchell and Kaiser stay barred
@@ -452,6 +455,27 @@ fn the_filter_menu_offers_tent_for_a_cutout_texture() {
             assert!(filter_option_lock(&p, f).is_some(), "{policy:?} {f:?}");
         }
     }
+}
+
+/// The Filter tooltip names what the picker leaves open under see-through alpha: Tent for sRGB colour, nothing but Box
+/// for RGBA16F (`filter_option_lock` bars Tent there). Catches a tooltip that offers Tent to a cutout RGBA16F job.
+#[test]
+fn the_filter_help_agrees_with_the_locks_under_see_through_alpha() {
+    use MipFilter::*;
+    let reg = PresetRegistry::builtin().unwrap();
+    let mut p = reg.base_profile(Target::Cs, Subtype::Diffuse);
+    p.alpha.policy = AlphaPolicy::Cutout;
+    assert_eq!(filter_option_lock(&p, Tent), None);
+    let mut r = p.clone();
+    r.format = Format::Rgba16f;
+    assert!(filter_option_lock(&r, Tent).is_some());
+    assert_eq!(filter_option_lock(&r, Box), None);
+    let help = field_help("mips.filter").unwrap();
+    assert!(
+        help.contains("sRGB colour takes Box or Tent") && help.contains("RGBA16F takes Box only"),
+        "{help}"
+    );
+    assert!(!help.contains("the only other choice is Tent"), "{help}");
 }
 
 #[test]
@@ -891,4 +915,168 @@ fn every_field_row_has_help() {
 fn input_content_and_dds_tag_name_each_other() {
     assert!(field_help("color.content").unwrap().contains("DDS tag"));
     assert!(field_help("color.tag").unwrap().contains("Input content"));
+}
+
+const LAMP: &str = "fx/lamp.hdr";
+
+/// Note LZ2: a project whose `lamp.hdr` (peaking at 4) is a BC6H glow with its own `mips.filter = "kaiser"`, so the
+/// plan resolves it to tent (a fallback) while the override stays in `sdc.toml`.
+fn bright_glow(dir: &std::path::Path) -> sdc_gui::model::AppModel {
+    let root = dir.join("textures");
+    std::fs::create_dir_all(root.join("fx")).unwrap();
+    image::DynamicImage::ImageRgb32F(image::ImageBuffer::from_fn(64, 64, |x, y| {
+        image::Rgb([4.0 * x as f32 / 63.0, 2.0 * y as f32 / 63.0, 0.25f32])
+    }))
+    .save(root.join(LAMP))
+    .unwrap();
+    std::fs::write(
+        root.join("sdc.toml"),
+        "[files.\"fx/lamp.hdr\"]\nsubtype = \"glow\"\nformat = \"bc6h_uf16\"\ncolor.tag = \"n/a\"\nalpha.policy = \"remove\"\nmips.filter = \"kaiser\"\n",
+    )
+    .unwrap();
+    let settings = sdc_gui::settings::GuiSettings {
+        export_folder: Some(dir.join("export")),
+        ..sdc_gui::settings::GuiSettings::default()
+    };
+    let mut m = sdc_gui::model::AppModel::new(settings, None, session());
+    m.accept = engine::policy::AcceptSuggestions::None;
+    m.open_folder(root);
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    m
+}
+
+/// The Filter row's view and the job's resolved filter for `LAMP`.
+fn lamp_filter(m: &sdc_gui::model::AppModel) -> (FieldView, MipFilter) {
+    let job = m.item(LAMP).unwrap().job.clone().expect("a job");
+    (filter_view(m.target, &job), job.profile.mips.filter)
+}
+
+/// The Filter row of a texture whose own Kaiser the range rule turned into tent still counts as edited, with the
+/// fallback's reason kept. Catches the row reading only the provenance of the effective value (`fallback`), which
+/// hides the reset and the pick of Tent. The full plan (`apply_plan`) alone.
+#[test]
+fn a_kaiser_override_that_falls_back_to_tent_keeps_its_reset() {
+    let d = tempfile::tempdir().unwrap();
+    let m = bright_glow(d.path());
+    let (view, filter) = lamp_filter(&m);
+    assert_eq!(filter, MipFilter::Tent, "premise: the range rule fell back");
+    assert_eq!(view.provenance, "fallback", "the reason stays visible");
+    assert!(view.edited, "the full plan: the override is authored here");
+    assert_eq!(
+        m.project.as_ref().unwrap().file_value(LAMP, "mips.filter"),
+        Some(serde_json::json!("kaiser")),
+        "premise: the override is in the project"
+    );
+}
+
+/// The same row after the fast re-plan (`apply_partial`) of an edit to another field, with the edit's full plan still
+/// parked: the partial's job (its Edge is Clamp) carries the same authored mark. Catches a fast re-plan that rebuilds
+/// the job without the replaced Kaiser's provenance.
+#[test]
+fn the_fast_re_plan_keeps_the_kaiser_overrides_reset_too() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = bright_glow(d.path());
+    let edge = |m: &sdc_gui::model::AppModel| {
+        m.item(LAMP)
+            .unwrap()
+            .job
+            .as_ref()
+            .unwrap()
+            .profile
+            .mips
+            .edge
+    };
+    assert_ne!(edge(&m), MipEdge::Clamp, "premise: Edge is not Clamp yet");
+    m.hold_plan_results = true;
+    m.select_item(LAMP);
+    m.set_field(LAMP, "mips.edge", serde_json::json!("clamp"));
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut partial = None;
+    while partial.is_none() {
+        assert!(
+            std::time::Instant::now() < end,
+            "the partial did not arrive"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        m.poll();
+        for x in m.take_held() {
+            if matches!(&x, sdc_gui::worker::WorkerMsg::Partial { seq, .. } if *seq == m.edit_seq) {
+                partial = Some(x);
+            }
+        }
+    }
+    m.handle_held(partial.unwrap());
+    assert_eq!(edge(&m), MipEdge::Clamp, "the partial replaced the job");
+    let (view, filter) = lamp_filter(&m);
+    assert_eq!(filter, MipFilter::Tent);
+    assert_eq!(view.provenance, "fallback");
+    assert!(view.edited, "the fast re-plan: the override is authored");
+}
+/// The expanded Filter row says why the shown Tent is not the Kaiser the file asked for, not "fallback value (type or
+/// box filter)". Catches the generic fallback text, which names neither the range rule nor Kaiser.
+#[test]
+fn the_filter_row_says_why_kaiser_became_tent() {
+    use egui_kittest::kittest::Queryable;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = bright_glow(d.path());
+    m.select_item(LAMP);
+    open_texture_groups(&mut m);
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1280.0, 1600.0))
+        .build_ui_state(
+            |ui, model: &mut sdc_gui::model::AppModel| {
+                model.poll();
+                sdc_gui::ui::draw(ui, model)
+            },
+            m,
+        );
+    h.run();
+    assert!(
+        h.query_by_label(FILTER_RANGE_TEXT).is_some(),
+        "the row's hint is {FILTER_RANGE_TEXT:?}"
+    );
+}
+
+/// Picking Tent on that row writes Tent into the texture's own entry, where the combo showing Tent used to ignore the
+/// click. Catches a pick filtered by "equals the effective filter".
+#[test]
+fn picking_tent_over_a_kaiser_fallback_writes_tent() {
+    use eframe::egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = bright_glow(d.path());
+    m.select_item(LAMP);
+    open_texture_groups(&mut m);
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1280.0, 1600.0))
+        .build_ui_state(
+            |ui, model: &mut sdc_gui::model::AppModel| {
+                model.poll();
+                sdc_gui::ui::draw(ui, model)
+            },
+            m,
+        );
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "Filter").click();
+    h.run();
+    let tent = h
+        .query_all_by_label("Tent")
+        .find(|n| n.accesskit_node().role() != Role::ComboBox)
+        .expect("the Tent option");
+    tent.click();
+    h.step();
+    assert_eq!(
+        h.state()
+            .project
+            .as_ref()
+            .unwrap()
+            .file_value(LAMP, "mips.filter"),
+        Some(serde_json::json!("tent"))
+    );
 }

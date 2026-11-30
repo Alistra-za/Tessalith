@@ -44,7 +44,9 @@ fn ref_kind(prep: &Prepared, p: &Profile) -> RefKind {
         }
         Domain::Normal | Domain::Msn => RefKind::Vector { normalise: true },
         Domain::SignedRg => RefKind::SignedRg,
-        Domain::Hdr => unreachable!("HDR is not scored"),
+        Domain::Hdr => {
+            unreachable!("HDR has no per-level score here (`score_prepared` returns first)")
+        }
     }
 }
 
@@ -586,9 +588,14 @@ fn score_prepared(
             return Ok(());
         }
     }
-    // HDR participates in the byte self-check above. The quality metrics use LDR codes.
+    // HDR participates in the byte self-check above. These quality metrics use LDR codes: an in-range HDR job is left
+    // to the compare scorer's hook (`score_record_with`), any other HDR job is not scored.
     if p.format.is_hdr() {
-        score.row["why"] = json!("hdr");
+        if hdr_in_range(prep) {
+            score.row["hdr_in_range"] = json!(true);
+        } else {
+            score.row["why"] = json!("hdr");
+        }
         return Ok(());
     }
     let baseline = coverage_baseline(prep, p);
@@ -598,13 +605,32 @@ fn score_prepared(
     Ok(())
 }
 
+/// An HDR job the compare scorer can score as colour (Task 6 of the faster-Kaiser plan): not alpha-weighted, no
+/// coverage step, and every RGB value of its own mip 0 within [0, 1], so its decoded levels clamped to [0, 1] are SDR
+/// colour in a half-float container. Cost: one read of mip 0, once per scored job.
+pub(crate) fn hdr_in_range(prep: &Prepared) -> bool {
+    prep.domain == Domain::Hdr
+        && !prep.weighted
+        && prep.base_coverage.is_none()
+        && prep.chain[0]
+            .px
+            .iter()
+            .all(|p| p[..3].iter().all(|v| (0.0..=1.0).contains(v)))
+}
+
 pub(crate) fn score_record(
     job: &ResolvedJob,
     output: &str,
     record: &Value,
     prepare_job: impl FnOnce(&ResolvedJob) -> Result<Prepared, FileError>,
 ) -> JobScore {
-    score_record_with(job, output, record, prepare_job, |_, _, _| Ok(()))
+    // This scorer has no HDR metric: an in-range HDR job stays skipped here, with its eligibility in the row.
+    score_record_with(job, output, record, prepare_job, |_, _, score| {
+        if score.row.get("hdr_in_range").is_some() {
+            score.row["why"] = json!("hdr");
+        }
+        Ok(())
+    })
 }
 
 // `score_record`, plus `then` run inside the same `catch_unwind` right after `score_prepared` returns with no
