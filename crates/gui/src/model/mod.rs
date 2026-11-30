@@ -2321,22 +2321,22 @@ impl AppModel {
             || self.votes_pending.is_some()
     }
 
-    /// Note LY4: texture `key`'s landed plan is behind its documents. An edit since the last plan that landed (partial
-    /// or full) is still planning, and its partial either is out with `key`'s own `[files]` entry among the changed
-    /// ones, or is not coming (a global edit, a `NeedsFull`), so every texture waits for the full plan. A landed partial
-    /// is current: it planned every `[files]` entry changed since the last full plan.
+    /// Note LY4: texture `key`'s landed plan is behind its documents. A follow-up is still queued for it (FC8: the
+    /// full plan's settle writes it), or an edit since the last plan that landed (partial or full) is still planning
+    /// and its partial either is out with `key`'s own `[files]` entry among the changed ones, or is not coming (a
+    /// global edit, a `NeedsFull`), so every texture waits for the full plan. Otherwise a landed partial is current: it
+    /// planned every `[files]` entry changed since the last full plan.
     pub(crate) fn plan_behind(&self, key: &str) -> bool {
+        // `[files]` keys fold Unicode case (Note BF), as `ProjectDoc` finds an entry.
+        let folded = key.to_lowercase();
+        let same = |d: &str| d == key || d.to_lowercase() == folded;
+        if self.follow.iter().any(|(f, _)| same(f.key())) {
+            return true;
+        }
         if self.applied_seq >= self.edit_seq {
             return false;
         }
-        if !self.partial_pending {
-            return true;
-        }
-        // `[files]` keys fold Unicode case (Note BF), as `ProjectDoc` finds an entry.
-        let folded = key.to_lowercase();
-        self.dirty_keys
-            .iter()
-            .any(|d| d == key || d.to_lowercase() == folded)
+        !self.partial_pending || self.dirty_keys.iter().any(|d| same(d))
     }
 
     /// Note FL: a full plan (or the scan-database votes) is still out; Review says "Planning…" and an Export click
@@ -4832,9 +4832,10 @@ impl AppModel {
             let group = queued.iter().filter(|(_, k)| k == key).map(|(f, _)| f);
             wrote |= self.follow_step(key, group);
         }
-        // Note FO4: one plan for all the writes, not one per texture.
+        // Note FO4: one plan for all the writes, not one per texture. Not `replan_after_edit`: the follow-ups finish
+        // the edit's plan chain rather than start one, so the encoding cleanup's note of that chain stays.
         if wrote {
-            self.replan_after_edit(false);
+            self.replan_changed(false, PlanCause::Edit);
         }
         wrote
     }

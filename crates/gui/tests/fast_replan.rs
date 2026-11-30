@@ -1545,6 +1545,81 @@ fn a_copied_or_bulk_channel_pick_and_its_follow_up_are_one_step() {
     }
 }
 
+/// Note LY4 (final review 1 and 4): leaf owns `perceptual = true` over the project's inherited `true` and picks
+/// Channel weighted. Its partial has landed, but the follow-up that writes `perceptual = false` waits for the full
+/// plan, so leaf's row still reads Perceptual: Copy of its weighting onto rock01 is skipped with the running plan's
+/// reason, not written as Perceptual. So is a Copy after the follow-up is written while its own plan runs. Once that
+/// plan has landed, a Copy writes Channel weighted.
+#[test]
+fn a_copy_from_a_texture_whose_follow_up_waits_is_skipped() {
+    use engine::config::{Bc1Weights, ColorTag, Format};
+    use sdc_gui::model::fields::BC1_WEIGHTING;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |root| {
+        std::fs::write(
+            root.join("sdc.toml"),
+            "[defaults.encoder]\nperceptual = true\n",
+        )
+        .unwrap();
+    });
+    decided(&mut m, ROCK, Subtype::Diffuse);
+    decided(&mut m, LEAF, Subtype::Diffuse);
+    m.hold_plan_results = false;
+    m.decide(LEAF, Answer::Alpha(AlphaPolicy::Cutout));
+    for k in [ROCK, LEAF] {
+        m.set_format(k, Format::Bc1, ColorTag::Unorm);
+        assert!(m.wait_idle(Duration::from_secs(60)));
+    }
+    m.project
+        .as_mut()
+        .unwrap()
+        .set_file_value(LEAF, "encoder.perceptual", &json!(true));
+    m.replan();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.hold_plan_results = true;
+    m.set_field(LEAF, BC1_WEIGHTING, json!("channel"));
+    let (partials, full) = collect(&mut m, 1, 1);
+    deliver(&mut m, partials);
+    assert!(
+        job_of(&m, LEAF).profile.encoder.perceptual,
+        "premise: on the partial leaf's row still reads Perceptual"
+    );
+    let copy = |m: &mut AppModel| {
+        m.apply_copy_settings(LEAF, &[ROCK.to_string()], &[BC1_WEIGHTING.to_string()])
+    };
+    copy(&mut m);
+    assert_eq!(weighting_line(&m), plan_running_line(), "at the click");
+    assert_eq!(own_of(&m, ROCK, "encoder.perceptual"), None, "no write");
+    // The full plan settles leaf and writes the follow-up; the follow-up's own plan is still out.
+    deliver(&mut m, full);
+    assert_eq!(
+        own_of(&m, LEAF, "encoder.perceptual"),
+        Some(json!(false)),
+        "premise: the follow-up is written"
+    );
+    copy(&mut m);
+    assert_eq!(
+        weighting_line(&m),
+        plan_running_line(),
+        "while the follow-up's plan runs"
+    );
+    assert_eq!(
+        own_of(&m, ROCK, "encoder.perceptual"),
+        None,
+        "still no write"
+    );
+    let (_, full) = collect(&mut m, 0, 1);
+    finish(&mut m, full);
+    copy(&mut m);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let p = job_of(&m, ROCK).profile;
+    assert_eq!(
+        (p.encoder.perceptual, p.encoder.bc1_weights),
+        (false, Some(Bc1Weights::Channel)),
+        "the second Copy"
+    );
+}
+
 /// Note LY4 (final review 4, CODING_STANDARDS B3b): leaf, its own BC1 or BC3 with its own channel pick, becomes a
 /// height map, a grey map that takes BC4 or R8 only. The fast re-plan writes nothing; the full plan's automatic
 /// cleanup (Note JG3) clears the format, and the next settled plan drops the pick the inherited format leaves inert,
@@ -1604,6 +1679,12 @@ fn an_automatic_format_clear_drops_the_channel_pick_in_the_type_edits_step() {
         "the cleanup and its follow-up"
     );
     assert!(!bc1_state(&m, LEAF).2, "no ignored-setting Note");
+    let note = m.encoding_note.as_ref().map(|(line, _)| line.clone());
+    assert!(
+        note.as_deref()
+            .is_some_and(|l| l.contains("format reset to the default")),
+        "the cleanup's note survives its follow-up: {note:?}"
+    );
     assert_eq!(m.history.undo.len(), steps + 1, "in the type edit's step");
     m.undo();
     assert!(m.wait_idle(Duration::from_secs(60)));

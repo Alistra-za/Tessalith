@@ -48,6 +48,15 @@ pub enum Follow {
     FormatReset { key: String },
 }
 
+impl Follow {
+    /// The texture the follow-up writes to.
+    pub fn key(&self) -> &str {
+        match self {
+            Follow::Weighting { key, .. } | Follow::FormatReset { key } => key,
+        }
+    }
+}
+
 impl Command {
     fn record_prune(&mut self, side: usize, key: String, word: String) {
         let opposite = &mut self.normal_prunes[1 - side];
