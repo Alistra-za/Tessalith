@@ -346,8 +346,27 @@ mod tests {
         std::fs::remove_file(&foreign).unwrap();
         assert!(write(&foreign, &mut out).0);
         assert_eq!(out, recorded_at(&ours, b"old"));
-        // Control: the record still grants the file it was written for.
-        assert!(write(&ours, &mut out).0);
+    }
+
+    /// FS-C40 (T11 r3 review): 3.2.0 and earlier made record keys with `to_string_lossy`, so a key saved for a name
+    /// holding an unpaired surrogate holds U+FFFD. Such a key never grants, by exact key or by identity: an
+    /// independent file at the literal-U+FFFD path holding the recorded bytes is refused as unrecorded and kept, under
+    /// the 3.2.0 lower-cased key and under the exact spelling alike. Catches a lookup that trusts a lossy key.
+    #[test]
+    fn a_lossy_legacy_record_key_never_grants() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("\u{fffd}.json");
+        // What 3.2.0's `record_key` saved for `<surrogate>.json` in this folder: the lossy text, lower-cased.
+        let lossy = super::super::history::record_key(&file);
+        for key in [lossy.to_lowercase(), lossy] {
+            std::fs::write(&file, b"old").unwrap();
+            let mut out: BTreeMap<String, String> = [(key.clone(), sha256_hex(b"old"))].into();
+            let (written, refused) = write(&file, &mut out);
+            assert!(!written, "{key}");
+            assert_eq!(std::fs::read(&file).unwrap(), b"old");
+            assert_eq!(refused.len(), 1);
+            assert_eq!(refused[0].entry.reason, NotWrittenReason::Unrecorded);
+        }
     }
 
     /// `guarded_write` of `text` at `path` under the records `out`: whether it wrote, and the rows it refused.
