@@ -490,6 +490,9 @@ impl AppModel {
 pub const NO_SETTINGS: &str = "has no settings of its own (packed, skipped or failed)";
 const INVALID: &str = "not a valid value for this setting";
 const NOT_ALLOWED: &str = "not valid for this map";
+/// Note LY4: why Copy settings writes no BC1/BC3 weighting to a texture it also gives a Texture type.
+const TYPE_COPIED: &str =
+    "skipped: Texture type is copied too; copy the weighting again once the new type is applied";
 
 /// What a bulk edit does to one field.
 #[derive(Debug, Clone, PartialEq)]
@@ -992,29 +995,11 @@ fn textures(n: usize) -> String {
 /// One ticked field of a copy: its id, the value, and the plan over the targets.
 type CopyWrite = (String, Value, Vec<(String, Change)>);
 
-/// One line of the Copy report: the row's label and what each destination got.
-pub(crate) type CopyLine = (String, Vec<(String, Change)>);
-
-/// Note LY4: a Copy settings BC1/BC3 weighting write waiting for its destination's settled profile, because a Texture
-/// type was copied with it (`AppModel::follow_copy_weighting`).
-pub(crate) struct CopyWeighting {
-    key: String,
-    /// The row value copied (`linear`, `perceptual` or `channel`).
-    pick: String,
-    /// The copy's history merge key, which its batch step carries.
-    merge: String,
-    /// The `edit_seq` of the copy's plans: an older partial does not hold the copy.
-    seq: u64,
-    /// The report line and the destination's place in it.
-    line: usize,
-    at: usize,
-}
-
 /// Note HS8: `job` as the copy's `landed` writes leave it. Each value is set at its field's path in the serialised
 /// profile (a format pair sets `format` and `color.tag`); one the profile cannot hold is left out.
-// shortcut: a copied sub-type projects only `subtype`, not the preset values it brings; the BC1/BC3 weighting waits
-// for the settled profile instead (`follow_copy_weighting`, Note LY4). Upgrade if another lock that reads those
-// values skips a field copied with a sub-type.
+// shortcut: a copied sub-type projects only `subtype`, not the preset values it brings, so Copy skips the BC1/BC3
+// weighting on a texture it gives a type (`TYPE_COPIED`, Note LY4); upgrade if another lock that reads those values
+// skips a field copied with a sub-type.
 fn projected(job: &ResolvedJob, landed: &[(&str, &Value)]) -> ResolvedJob {
     let mut pj = job.clone();
     for &(field, v) in landed {
@@ -1338,128 +1323,41 @@ impl AppModel {
                 }
             }
         }
-        // Note LY4: a copied Texture type brings that type's preset and rule values (1-bit alpha, Perceptual), which
-        // `projected` cannot know. Where it lands beside a BC1/BC3 weighting write, the weighting waits for the
-        // destination's settled profile (`follow_copy_weighting`), joined to this step.
-        let landed =
-            |f: &str, n: usize| writes.iter().any(|w| w.0 == f && w.2[n].1 == Change::Write);
-        let waits: Vec<bool> = (0..to.len())
-            .map(|n| landed("subtype", n) && landed(BC1_WEIGHTING, n))
+        // Note LY4: a copied Texture type brings that type's preset and rule values (1-bit alpha, Perceptual, the
+        // format), which nothing knows at the click, so a destination that gets the type gets no BC1/BC3 weighting
+        // write; the user copies the weighting again once the new type is applied.
+        let typed: Vec<bool> = (0..to.len())
+            .map(|n| {
+                writes
+                    .iter()
+                    .any(|w| w.0 == "subtype" && w.2[n].1 == Change::Write)
+            })
             .collect();
-        let merge = waits
-            .contains(&true)
-            .then(|| format!("copy-weighting#{}", self.history.pushes));
+        for w in writes.iter_mut().filter(|w| w.0 == BC1_WEIGHTING) {
+            for ((_, c), _) in w.2.iter_mut().zip(&typed).filter(|(_, t)| **t) {
+                *c = Change::Skip(TYPE_COPIED.to_string());
+            }
+        }
         let name = self.item(from).map_or(from.to_string(), |i| i.name.clone());
         self.batch_edit(&format!("Copy settings from {name}"), |m| {
-            // No push happens inside a batch, so the batch's step and the follow-ups share this key.
-            m.batch_merge.clone_from(&merge);
             for (f, v, plan) in &writes {
-                for (n, (k, c)) in plan.iter().enumerate() {
-                    if *c != Change::Write || (f == BC1_WEIGHTING && waits[n]) {
-                        continue;
-                    }
-                    match encoding_of(f, v) {
-                        Some((fmt, t)) => m.set_format(k, fmt, t),
-                        None => m.set_field(k, f, v.clone()),
+                for (k, c) in plan {
+                    if *c == Change::Write {
+                        match encoding_of(f, v) {
+                            Some((fmt, t)) => m.set_format(k, fmt, t),
+                            None => m.set_field(k, f, v.clone()),
+                        }
                     }
                 }
             }
         });
-        let line = writes.iter().position(|w| w.0 == BC1_WEIGHTING);
-        let pick = line.and_then(|i| writes[i].1.as_str().map(str::to_string));
-        let lines: Vec<CopyLine> = writes
-            .into_iter()
-            .map(|(f, _, plan)| (field_label(&f).to_string(), plan))
-            .collect();
-        let text = lines
-            .iter()
-            .map(|(label, plan)| report(label, plan))
-            .collect::<Vec<_>>()
-            .join("\n");
-        self.bulk.report = Some(text.clone());
-        let (Some(merge), Some(line), Some(pick)) = (merge, line, pick) else {
-            return;
-        };
-        for (at, k) in to.iter().enumerate().filter(|(n, _)| waits[*n]) {
-            self.copy_weighting_follow.push(CopyWeighting {
-                key: k.clone(),
-                pick: pick.clone(),
-                merge: merge.clone(),
-                seq: self.edit_seq,
-                line,
-                at,
-            });
-        }
-        self.copy_report = Some((text, lines));
-    }
-
-    /// Note LY4: complete the Copy weighting writes that wait for their destination's settled profile. `partial` is a
-    /// landed fast re-plan's `edit_seq` and set keys: it settles a destination in its scope once it holds the copy;
-    /// `None` is a settled full plan, which settles all. A pick its lock skips there (1-bit alpha, a format off
-    /// BC1/BC3) is written nowhere and turns the report's count into a skip, while the report still shows that copy;
-    /// any other pick writes CP10's pair over the settled profile (so Channel over an inherited Perceptual writes
-    /// `perceptual = false` too), joined to the copy's step. The caller plans again when it wrote.
-    pub(super) fn follow_copy_weighting(
-        &mut self,
-        partial: Option<(u64, &std::collections::BTreeSet<String>)>,
-    ) {
-        if self.copy_weighting_follow.is_empty() {
-            return;
-        }
-        let mut skipped = vec![];
-        for w in std::mem::take(&mut self.copy_weighting_follow) {
-            let job = self.item(&w.key).and_then(|i| i.job.clone());
-            let settled = partial.is_none_or(|(seq, scope)| {
-                seq >= w.seq && job.as_ref().is_some_and(|j| scope.contains(&j.set_key))
-            });
-            if !settled {
-                self.copy_weighting_follow.push(w);
-                continue;
-            }
-            let view = job
-                .as_ref()
-                .and_then(|j| field_view(self.target, j, BC1_WEIGHTING));
-            let op = BulkOp::Set(Value::from(w.pick.as_str()));
-            let skip = skip_of(
-                job.as_ref(),
-                view.as_ref(),
-                BC1_WEIGHTING,
-                Some(&op),
-                None,
-                self.target,
-            );
-            match (skip, job) {
-                (Some(why), _) => skipped.push((w.line, w.at, why)),
-                (None, Some(j)) => self.write_weighting(
-                    &w.key,
-                    (BC1_WEIGHTING, &w.pick),
-                    &j.profile,
-                    w.merge,
-                    false,
-                ),
-                (None, None) => {}
-            }
-        }
-        if skipped.is_empty() {
-            return;
-        }
-        let Some((text, lines)) = self.copy_report.as_mut() else {
-            return;
-        };
-        for (line, at, why) in skipped {
-            if let Some(c) = lines.get_mut(line).and_then(|l| l.1.get_mut(at)) {
-                c.1 = Change::Skip(why);
-            }
-        }
-        let shown = self.bulk.report.as_deref() == Some(text.as_str());
-        *text = lines
-            .iter()
-            .map(|(label, plan)| report(label, plan))
-            .collect::<Vec<_>>()
-            .join("\n");
-        if shown {
-            self.bulk.report = Some(text.clone());
-        }
+        self.bulk.report = Some(
+            writes
+                .iter()
+                .map(|(f, _, plan)| report(field_label(f), plan))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
     }
 
     /// What Reset all clears: the selected textures, or every member of the selected sets.

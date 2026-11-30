@@ -1087,11 +1087,6 @@ pub struct AppModel {
     /// Note LY4: a Format reset over an own BC1/BC3 weights pick: (item key, the reset's history merge key). The
     /// settled plan knows the inherited format; off BC1 and BC3 it drops the pick in the reset's step.
     format_reset_follow: Vec<(String, String)>,
-    /// Note LY4: Copy settings' BC1/BC3 weighting writes that wait for the destination's settled profile (a Texture
-    /// type was copied with them); `bulk::follow_copy_weighting` completes them from the next partial or full plan.
-    copy_weighting_follow: Vec<bulk::CopyWeighting>,
-    /// Note LY4: the Copy report those writes count in: the text it showed, and its lines' plans.
-    copy_report: Option<(String, Vec<bulk::CopyLine>)>,
     /// Note FI3: a re-encode step's history merge key; the FC1 recording its settled plan makes joins that step.
     reencode_follow: Option<String>,
     /// A Save report write is on a worker (AG130); the app keeps frames coming until it lands.
@@ -1510,8 +1505,6 @@ impl AppModel {
             after_commit: Vec::new(),
             weighting_follow: Vec::new(),
             format_reset_follow: Vec::new(),
-            copy_weighting_follow: Vec::new(),
-            copy_report: None,
             reencode_follow: None,
             report_saving: false,
             show_in_meshes: None,
@@ -1584,8 +1577,6 @@ impl AppModel {
         self.nif_export_due = None;
         self.weighting_follow.clear();
         self.format_reset_follow.clear();
-        self.copy_weighting_follow.clear();
-        self.copy_report = None;
         self.reencode_follow = None;
         self.after_commit.clear();
         // Every dialog that can be open here belongs to the previous folder (`OpenUnsaved` and `ExportRunning`
@@ -2191,13 +2182,6 @@ impl AppModel {
                 if scope.iter().all(|k| keys.contains(k)) && keys.iter().all(|k| landed(k)) {
                     self.applied_seq = seq;
                     self.apply_partial(view, &scope);
-                    // Note LY4: the partial settles the profile of a Copy destination in its scope; its waiting
-                    // weighting write completes now, and plans again once.
-                    let pushes = self.history.pushes;
-                    self.follow_copy_weighting(Some((seq, &scope)));
-                    if self.history.pushes != pushes {
-                        self.replan_after_edit(false);
-                    }
                 }
             }
             _ => {}
@@ -4821,8 +4805,6 @@ impl AppModel {
                 });
             }
         }
-        // Note LY4: Copy's waiting weighting writes not completed by a partial.
-        self.follow_copy_weighting(None);
         // Note FO4: one plan for all the writes, not one per texture.
         let wrote = self.history.pushes != pushes;
         if wrote {
@@ -4864,8 +4846,6 @@ impl AppModel {
         // Note FC8 ledger minor: a weighting re-write queued for the plan of the step undone no longer applies.
         self.weighting_follow.clear();
         self.format_reset_follow.clear();
-        self.copy_weighting_follow.clear();
-        self.copy_report = None;
         self.reencode_follow = None;
         // Fast re-plan: a step that leaves the sets document as it is may send a partial (`replan` checks the rest).
         // Compared as the edit path compares its snapshots (Minor 3: no sets document on both sides is unchanged).
