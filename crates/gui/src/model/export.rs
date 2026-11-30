@@ -258,15 +258,17 @@ pub struct ExportModel {
     /// Note HF9: job keys (lower case) of textures outside this run. The plan still discovers them, but they get no
     /// row: the engine's `write_only` never runs them, so a row would end as "not run".
     pub(crate) outside_run: std::collections::HashSet<String>,
-    /// Note LY: the files this export did not write because they were not Tessalith's, sorted by path. Set once, when
-    /// the last producer is done (`AppModel::finish_export_result`); empty before. A NIF export that ends no texture
-    /// export appends its refusals (`AppModel::nif_export_result`).
+    /// Note LY: the files this export did not write because they were not Tessalith's, sorted by path, and the `Sidecar`
+    /// rows carried from the list before it (FS-C57: they stay until resolved). Set once, when the last producer is
+    /// done (`AppModel::finish_export_result`); empty before. A NIF export that ends no texture export appends its
+    /// refusals (`AppModel::nif_export_result`).
     pub not_written: Vec<NotWrittenRow>,
     /// Note LY: the project revision when the list was made; a later edit makes the list stale (`not_written_stale`).
     pub revision_at_end: Option<u64>,
     /// Note LY: the Export set / group this export ran for, so an overwrite runs the same scope again.
     pub scope: Option<ExportScope>,
-    /// The rows the producers reported so far; they become `not_written` when the export is final.
+    /// The rows the producers reported so far, after the `Sidecar` rows carried in when the export started (FS-C57);
+    /// they become `not_written` when the export is final.
     pub(super) pending_rows: Vec<NotWrittenRow>,
     /// The export's result was made final (`finish_export_result` runs once per export).
     pub(super) finished: bool,

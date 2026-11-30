@@ -282,12 +282,7 @@ impl AppModel {
         if !changed && touched.is_empty() {
             return;
         }
-        let Some(d) = self.sets_doc.as_mut() else {
-            return;
-        };
-        let was_dirty = d.defer_record_save();
-        let side = d.record_table(P::TABLE, &shas, &touched);
-        self.after_record(side, changed, was_dirty);
+        self.record_run(P::TABLE, &shas, &touched, changed);
     }
 }
 

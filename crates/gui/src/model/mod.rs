@@ -3954,11 +3954,27 @@ impl AppModel {
         if !changed && touched.is_empty() {
             return;
         }
+        self.record_run(crate::sets_doc::HashTable::Copy, &shas, &touched, changed);
+    }
+
+    /// A finisher's record (FS-C53, FS-C54): `shas` in `table`, naming the files the run wrote or adopted (`touched`),
+    /// then its note and the save (`after_record`). `changed`: the run changed a record. A run that changed none can
+    /// still change the document: a re-asserted record it lacked (another instance's, which a sidecar write took into
+    /// memory) reaches it, and is saved as any record.
+    pub(super) fn record_run(
+        &mut self,
+        table: crate::sets_doc::HashTable,
+        shas: &BTreeMap<String, String>,
+        touched: &std::collections::BTreeSet<String>,
+        changed: bool,
+    ) {
         let Some(d) = self.sets_doc.as_mut() else {
             return;
         };
         let was_dirty = d.defer_record_save();
-        let side = d.record_table(crate::sets_doc::HashTable::Copy, &shas, &touched);
+        let before = (!changed).then(|| d.text());
+        let side = d.record_table(table, shas, touched);
+        let changed = changed || before.is_some_and(|t| t != d.text());
         self.after_record(side, changed, was_dirty);
     }
 
@@ -7134,6 +7150,38 @@ mod tests {
         let now: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&side).unwrap()).unwrap();
         assert_eq!(now["cs_pbr_sha256"]["a.json"], "1");
+    }
+
+    /// FS-C54: a run that changed no record still re-asserts the ones it wrote; one the document lacked (another
+    /// instance recorded it, and this instance's sidecar write took it into memory) reaches the document, which is then
+    /// saved like any record. Catches a save skipped because the run changed no record, which leaves the document dirty.
+    #[test]
+    fn a_reasserted_record_that_reaches_the_document_is_saved() {
+        use crate::sets_doc::{HashTable, SetsDoc};
+        let d = tempfile::tempdir().unwrap();
+        let toml = d.path().join(crate::sets_doc::FILE_NAME);
+        std::fs::write(&toml, "[project]\n").unwrap();
+        let mut m = bare_model();
+        m.sets_doc = Some(SetsDoc::open(d.path()));
+        let a: BTreeMap<String, String> = [("a.json".to_string(), "h".to_string())].into();
+        let mut other = SetsDoc::open(d.path());
+        other.set_cs_pbr_shas(&a).unwrap();
+        // Another kind's write takes the other instance's CS PBR record into memory, not into the document.
+        let doc = m.sets_doc.as_mut().unwrap();
+        doc.set_cm_json_shas(&[("c.json".to_string(), "3".to_string())].into())
+            .unwrap();
+        doc.save(false).unwrap();
+        assert_eq!(doc.cs_pbr_shas(), a, "guard: memory holds the record");
+        assert!(!doc.is_dirty(), "guard");
+        // The run adopted `a.json` with the same hash: no record changed, the file was asked again.
+        let recorded = doc.cs_pbr_shas();
+        let touched = ["a.json".to_string()].into();
+        m.record_run(HashTable::CsPbr, &recorded, &touched, false);
+        assert!(
+            !m.sets_doc.as_ref().unwrap().is_dirty(),
+            "the record is saved"
+        );
+        assert!(std::fs::read_to_string(&toml).unwrap().contains("a.json"));
     }
 
     /// Fix round 1 minor: a refused sidecar publish that left its staged file gives the `Sidecar` row that file, so the
