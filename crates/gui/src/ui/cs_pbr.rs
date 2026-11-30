@@ -24,7 +24,7 @@ pub const SECTION: &str = "CS PBR records";
 /// Under the PGPatcher box of a set whose entry matches nothing, so the PGPatcher JSON leaves it out whatever the
 /// statics mode says.
 pub const NO_ENTRY_NO_MATCH: &str =
-    "No PGPatcher entry is written: this entry matches nothing (see Matching).";
+    "No PGPatcher entry is written: no match applies (see Matching).";
 /// Note NA2: beside the row of a field whose stored value has the wrong type.
 pub const WRONG_TYPE_ROW: &str = "wrong type, not exported; untick to clear it";
 /// Note BM: the PBR Landscape card's title.

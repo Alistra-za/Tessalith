@@ -987,7 +987,7 @@ fn the_entry_status_text_matches_what_export_writes() {
             .all(|(v, _)| v.id != SET),
         "export writes no entry for it"
     );
-    let mut h = harness(m, |ui, m| {
+    let h = harness(m, |ui, m| {
         let views = sdc_gui::model::sets::views(m);
         let v = views.iter().find(|v| v.id == SET).expect("the set");
         sdc_gui::ui::cs_pbr::card(ui, m, v);
@@ -1010,7 +1010,7 @@ fn an_unlinked_set_shows_its_malformed_texture_set_rows() {
     m.set_cs_statics(SET, Statics::Never);
     m.set_cs_value(SET, Kind::Txst, "subsurfaceOpacity", Some(json!("half")));
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
-    let mut h = harness(m, |ui, m| {
+    let h = harness(m, |ui, m| {
         let views = sdc_gui::model::sets::views(m);
         let v = views.iter().find(|v| v.id == SET).expect("the set");
         sdc_gui::ui::cs_pbr::card(ui, m, v);
