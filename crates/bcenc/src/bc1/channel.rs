@@ -158,4 +158,59 @@ mod tests {
             }
         }
     }
+
+    /// Note LY5, through the public entries: each `_with` result is the public alpha encoder's block for its own
+    /// alpha search (radius or Max) followed by the four-colour channel-weighted colour block at the level
+    /// `search` stands for. Blocks from the integration tests' `seeded_blocks` generator, same seed.
+    #[test]
+    fn bc3_channel_with_entries_match_independent_halves() {
+        use crate::{
+            bc3_encode_block_channel_with, bc3_encode_block_max_channel_with, bc4_encode_alpha,
+            bc4_encode_alpha_max, Path,
+        };
+        let mut r = crate::gen::Rng(0xC1C1_5EED_0000_0001);
+        let blocks: Vec<[[u8; 4]; 16]> = (0..4096)
+            .map(|_| {
+                let base: [u32; 3] = std::array::from_fn(|_| u32::from(r.byte()));
+                let width: [u32; 3] = std::array::from_fn(|_| u32::from(r.byte() >> r.below(8)));
+                std::array::from_fn(|_| {
+                    let mut t = [0u8; 4];
+                    for c in 0..3 {
+                        t[c] = (base[c] + r.below(u64::from(width[c]) + 1) as u32).min(255) as u8;
+                    }
+                    t[3] = r.byte();
+                    t
+                })
+            })
+            .collect();
+        let path = Path::best();
+        for px in &blocks {
+            let alpha: [u8; 16] = std::array::from_fn(|i| px[i][3]);
+            let w = reference_weights(px);
+            for search in [Bc1Search::Default, Bc1Search::Fast] {
+                let colour = match search {
+                    Bc1Search::Default => encode_on::<18>(path, px, false, w),
+                    Bc1Search::Fast => encode_on::<BC1_FAST_LEVEL>(path, px, false, w),
+                };
+                for cut in [128u8, 201] {
+                    let nz = std::num::NonZeroU8::new(cut).unwrap();
+                    let what = format!("{search:?}, cut {cut}: texels {px:?}");
+                    let mut want = [0u8; 16];
+                    want[..8].copy_from_slice(&bc4_encode_alpha(&alpha, 5, cut));
+                    want[8..].copy_from_slice(&colour);
+                    assert_eq!(
+                        bc3_encode_block_channel_with(px, 5, nz, search),
+                        want,
+                        "radius, {what}"
+                    );
+                    want[..8].copy_from_slice(&bc4_encode_alpha_max(&alpha, cut));
+                    assert_eq!(
+                        bc3_encode_block_max_channel_with(px, nz, search),
+                        want,
+                        "max, {what}"
+                    );
+                }
+            }
+        }
+    }
 }
