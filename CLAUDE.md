@@ -24,7 +24,7 @@ During a plan: `cargo fmt --all --check`, `cargo clippy --workspace --all-target
 - **`cargo test -p engine -p sdc --test golden`** is a quick pre-check; the workspace run already includes it.
 - **`cargo test -p engine -p sdc --test encode_versions`** pins encoder inputs and built-in profile hashes; a change it accepts rewrites `crates/engine/tests/encode_versions/*.json`. Commit that diff with the change.
 - **Capture test output to a file** and read the `test result:` lines.
-- **On Windows, os error 1450** at link time comes from parallel builds, not the code. `.claude/settings.json` sets `CARGO_BUILD_JOBS=4`.
+- **On Windows, set `CARGO_BUILD_JOBS=4`** when several builds run at once. Otherwise linking fails with os error 1450 ("insufficient system resources"). That error is not a code failure.
 - **Release exes land in `target\x86_64-pc-windows-msvc\release\`**, because `.cargo/config.toml` sets the target triple, not in `target\release\`. An `sdc-gui.exe` there is stale; the GUI is `tessalith.exe`.
 
 ## Disk

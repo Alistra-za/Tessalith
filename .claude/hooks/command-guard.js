@@ -126,7 +126,7 @@ const PUSH_OK =/^(main|master|release\/.+|nif\/.+)$/;
 
 function currentBranch(dir) {
   try {
-    return execFileSync('git', ['-C', dir, 'symbolic-ref', '--short', '-q', 'HEAD'], { encoding: 'utf8', timeout: 3000, windowsHide: true }).trim();
+    return execFileSync('git', ['-C', dir, 'symbolic-ref', '--short', '-q', 'HEAD'], { encoding: 'utf8', timeout: 3000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   } catch {
     return null;
   }
@@ -189,15 +189,6 @@ function checkCommand(tool, cmd, cwd) {
         if (git.sub === 'push') {
           const why = checkPush(git.args, git.dir ? path.resolve(dir, winPath(git.dir)) : dir);
           if (why) return `Feature branches are never pushed (${why}). Push \`main\` after a merge, a \`release/*\` or \`nif/*\` branch, or a tag. If the owner asked for this push, ask him to run it.`;
-        }
-        if (tool === 'PowerShell' && (git.sub === 'commit' || git.sub === 'merge')) {
-          for (let k = 0; k < git.args.length; k++) {
-            const t = git.args[k];
-            const val = t === '-m' || t === '--message' ? git.args[k + 1] || '' : /^(-m|--message=)['"@]/.test(t) ? t.replace(/^(-m|--message=)/, '') : null;
-            // A here-string (@'...'@) passes intact; a quoted string spanning lines is what failed.
-            if (val !== null && !/^@['"]/.test(val) && /\n/.test(val))
-              return `A quoted multi-line \`git ${git.sub} -m\` fails in PowerShell. Use a here-string (\`-m @'\` ... \`'@\`) or write the message to a file and use \`git ${git.sub} -F <file>\`.`;
-          }
         }
       }
       const plain = toks.map(unquote);
