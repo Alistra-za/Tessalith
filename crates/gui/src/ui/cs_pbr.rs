@@ -563,9 +563,10 @@ fn pgp_box(
 ) {
     let json = is_json_set(v, m.target);
     let st = frame.st;
-    // Export leaves out an entry that matches nothing, whatever the statics mode says.
+    // Export leaves out an entry that matches nothing, whatever the statics mode says (the status line says so).
     let matches = super::super::model::pbr_export::exports_json(m, v);
-    let mut on = frame.state.written && matches;
+    // The box shows and edits the stored preference; the status line below says what export writes.
+    let mut on = frame.state.written;
     ui.horizontal_wrapped(|ui| {
         if ui
             .add_enabled(json, egui::Checkbox::new(&mut on, PGP_BOX))

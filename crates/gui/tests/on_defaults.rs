@@ -999,6 +999,45 @@ fn the_entry_status_text_matches_what_export_writes() {
     h.get_by_label_contains(sdc_gui::ui::cs_pbr::NO_ENTRY_NO_MATCH);
 }
 
+/// Round 4: the PGPatcher box shows and edits the stored preference only, even where the entry matches nothing (the
+/// status line alone says nothing is written): from Never one click saves Always, from Always one click saves Never.
+#[test]
+fn the_pgpatcher_box_shows_the_stored_preference_when_nothing_matches() {
+    use sdc_gui::model::cs_pbr::Statics;
+    for (from, to) in [
+        (Statics::Never, Statics::Always),
+        (Statics::Always, Statics::Never),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = model(d.path(), &[("match1", json!(""))]);
+        m.add_cs_block(SET, Kind::Txst);
+        m.set_cs_statics(SET, from);
+        assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+        let mut h = harness(m, |ui, m| {
+            let views = sdc_gui::model::sets::views(m);
+            let v = views.iter().find(|v| v.id == SET).expect("the set");
+            sdc_gui::ui::cs_pbr::card(ui, m, v);
+        });
+        let toggled = |h: &Harness<'static, AppModel>| {
+            h.get_by_role_and_label(Role::CheckBox, sdc_gui::model::cs_pbr::PGP_BOX)
+                .accesskit_node()
+                .toggled()
+        };
+        let on = |b: bool| {
+            Some(if b {
+                egui::accesskit::Toggled::True
+            } else {
+                egui::accesskit::Toggled::False
+            })
+        };
+        assert_eq!(toggled(&h), on(from == Statics::Always), "{from:?}");
+        tick(&mut h, sdc_gui::model::cs_pbr::PGP_BOX);
+        let b = h.state().cs_block(SET, Kind::Txst).unwrap();
+        assert_eq!(b.statics, to, "one click from {from:?}");
+        assert_eq!(toggled(&h), on(to == Statics::Always), "{to:?}");
+    }
+}
+
 /// Round 3 (NA2): an unlinked PBR Landscape set still draws the row of a texture-set value of the wrong type, ticked,
 /// though the landscape shader never reads that field.
 #[test]
