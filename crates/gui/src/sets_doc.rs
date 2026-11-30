@@ -351,6 +351,8 @@ pub struct RecordPreview {
     doc: toml_edit::DocumentMut,
     side: serde_json::Map<String, Json>,
     read_only: bool,
+    /// FS-C65: `SetsDoc::side_refused` when the copy was made.
+    side_refused: bool,
     side_changed: bool,
 }
 
@@ -364,11 +366,12 @@ impl RecordPreview {
     /// FS-C63: `SetsDoc::record_changes` applied to this copy with its appliers, so Review and the finisher share one
     /// predicate: the sidecar as this instance last loaded it changes when `SideChanges::apply` changes it (a record
     /// it lacks), the document when a path's delta changes its own table (`with_delta`). Returns whether the document's
-    /// text changed, which makes the finisher save it (`record_run`).
+    /// text changed, which makes the finisher save it (`record_run`). FS-C65: a sidecar the last load saw as one the
+    /// writer refuses never changes here; the document still takes the record, as `record_changes` gives it.
     pub fn record(&mut self, changes: &SideChanges) -> bool {
         let mut side = self.side.clone();
         changes.apply(&mut side);
-        if side != self.side {
+        if !self.side_refused && side != self.side {
             self.side = side;
             self.side_changed = true;
         }
@@ -596,6 +599,9 @@ pub struct SetsDoc {
     sidecar_pending_save: bool,
     /// FS-C58: the last open or reload saw a link at `_sdc/generated.json`.
     side_link: bool,
+    /// FS-C65: the last open or reload saw `_sdc/generated.json` as a file the writer refuses (a link, unreadable, or
+    /// not a JSON object), so Review's copy never counts it as changed.
+    side_refused: bool,
 }
 
 /// Note FC11: the `[project]` key of the current PGPatcher JSON's hash (also a sidecar key).
@@ -753,6 +759,7 @@ impl SetsDoc {
             side: Default::default(),
             sidecar_pending_save: false,
             side_link: false,
+            side_refused: false,
         };
         d.load_sidecar();
         d
@@ -787,6 +794,10 @@ impl SetsDoc {
     fn load_seen(&mut self, seen: Seen) {
         self.sidecar_pending_save = false;
         self.side_link = matches!(seen, Seen::Link);
+        self.side_refused = matches!(
+            seen,
+            Seen::Link | Seen::Unreadable(_) | Seen::Bytes { map: None, .. }
+        );
         let was_dirty = self.f.dirty;
         self.side = match seen {
             Seen::Bytes { map: Some(map), .. } => map,
@@ -1273,6 +1284,7 @@ impl SetsDoc {
             doc: self.f.doc.clone(),
             side: self.side.clone(),
             read_only: self.read_only(),
+            side_refused: self.side_refused,
             side_changed: false,
         }
     }
@@ -3391,6 +3403,47 @@ mod tests {
         std::fs::remove_file(&p).unwrap();
         s.reload();
         assert!(!s.sidecar_is_link(), "no file clears it");
+    }
+
+    /// FS-C65, with the observation passed in as above: a sidecar the last load saw as a link, unreadable or not JSON is
+    /// one the finisher refuses, so Review's copy of a record never counts it as changed, while the document still takes
+    /// the record. Catches a preview that applies the change to the empty map such a load leaves.
+    #[test]
+    fn a_preview_never_changes_a_sidecar_the_finisher_refuses() {
+        let refused = [
+            ("link", Seen::Link),
+            ("unreadable", Seen::Unreadable("denied".into())),
+            (
+                "not JSON",
+                Seen::Bytes {
+                    sha256: "00".into(),
+                    map: None,
+                },
+            ),
+        ];
+        for (what, seen) in refused {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::write(d.path().join(FILE_NAME), "[project]\n").unwrap();
+            let mut s = SetsDoc::open(d.path());
+            s.load_seen(seen);
+            let new = shas(&[("a.json", "1")]);
+            let touched: BTreeSet<String> = ["a.json".to_string()].into();
+            let mut r = s.record_preview();
+            assert!(
+                r.record(&s.table_changes(HashTable::CsPbr, &new, &touched)),
+                "{what}: the document takes it"
+            );
+            assert!(!r.side_changed(), "{what}");
+        }
+        // Control: a load that saw no file.
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(FILE_NAME), "[project]\n").unwrap();
+        let mut s = SetsDoc::open(d.path());
+        s.load_seen(Seen::Absent);
+        let mut r = s.record_preview();
+        let touched: BTreeSet<String> = ["a.json".to_string()].into();
+        r.record(&s.table_changes(HashTable::CsPbr, &shas(&[("a.json", "1")]), &touched));
+        assert!(r.side_changed(), "control");
     }
 
     /// FS-C56 with a real link, present before `SetsDoc::open` and before a reload: no record of its target is

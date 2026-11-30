@@ -4332,6 +4332,64 @@ fn a_cs_pbr_record_the_document_lacks_lists_the_document() {
     assert_eq!(listed_with(&s, HOVER_PROJECT_TOML), [toml]);
 }
 
+/// FS-C65: after a CS PBR export, `spoil` turns `_sdc/generated.json` into a file the finisher refuses, and the project
+/// is reloaded. The next export retries the record (FS-C54), which the finisher refuses, so Review never lists the
+/// sidecar as a definite change and the file stays as it was. `spoil` returns false to skip (no links on this account).
+fn check_refused_sidecar(spoil: impl FnOnce(&std::path::Path) -> bool) {
+    use sdc_gui::model::review::HOVER_GENERATED;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, json) = cs_pbr_project(d.path());
+    export_and_compare(&mut m, d.path());
+    assert!(json.is_file(), "guard: the CS PBR JSON is written");
+    let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+    if !spoil(&side) {
+        return;
+    }
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let s = export_and_compare(&mut m, d.path());
+    assert!(!s.changed.contains(&side), "guard: the finisher refused it");
+    assert!(
+        s.w.also_updated
+            .iter()
+            .filter(|e| e.hover == HOVER_GENERATED)
+            .all(|e| e.marked),
+        "{:?}",
+        s.w.also_updated
+    );
+}
+
+/// FS-C65: a sidecar that is not JSON at the last load. Catches a preview that applies the record to the empty map
+/// the load left, which lists the sidecar as a change the finisher then refuses.
+#[test]
+fn a_malformed_sidecar_is_not_listed_as_a_change() {
+    check_refused_sidecar(|side| {
+        std::fs::write(side, b"{not json").unwrap();
+        true
+    });
+}
+
+/// FS-C65: the same for a sidecar that is a link to a readable copy of itself.
+#[test]
+fn a_linked_sidecar_is_not_listed_as_a_change() {
+    check_refused_sidecar(|side| {
+        let target = side.with_file_name("elsewhere.json");
+        std::fs::rename(side, &target).unwrap();
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&target, side);
+        #[cfg(not(windows))]
+        let made = std::os::unix::fs::symlink(&target, side);
+        match made {
+            Ok(()) => true,
+            Err(e) if e.raw_os_error() == Some(1314) => {
+                eprintln!("skipped: this account cannot create symbolic links ({e})");
+                false
+            }
+            Err(e) => panic!("the link: {e}"),
+        }
+    });
+}
+
 /// (6) A NIF whose export path holds a file Tessalith did not write, answered Keep: the NIF export skips it, so
 /// Review lists neither the NIF nor its record.
 #[test]
