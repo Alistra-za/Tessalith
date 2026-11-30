@@ -340,8 +340,7 @@ impl Produced {
         match (p.parent(), p.file_name()) {
             (Some(parent), Some(name)) => {
                 let (dir, resolved) = self.directory_key(parent);
-                let name = engine::publish::fold_key(&name.to_string_lossy());
-                (dir.join(name), resolved)
+                (dir.join(name.to_string_lossy().to_lowercase()), resolved)
             }
             _ => self.directory_key(p),
         }
