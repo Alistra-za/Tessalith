@@ -3,11 +3,10 @@
 use super::columns::RED;
 use super::settings_panel::{combo_for, options_of, subtype_label, weighting_combo, Options};
 use crate::look::Combo036 as _;
-use crate::model::bulk::field_label;
 use crate::model::fields::{
     encoding_options, field_hidden, field_lock, filter_option_lock, format_label, is_cutout,
     weighting_value, weighting_writes, FieldView, BC1_ALPHA_HOVER, BC1_WEIGHTING,
-    BC1_WEIGHTING_OPTIONS, PERCEPTUAL_HOVER,
+    BC1_WEIGHTING_LABEL, BC1_WEIGHTING_OPTIONS, PERCEPTUAL_HOVER,
 };
 use crate::model::presets::{
     is_data, layout, PresetsModel, Row, FAMILIES, FILL_ROLES, ORM_EXAMPLE, SWIZZLE_SOURCES,
@@ -745,8 +744,9 @@ fn threshold_row(
 
 /// Note LY4: the texture panel's BC1/BC3 weighting dropdown (`settings_panel::weighting_combo`, the same options,
 /// hovers and locks) over the scope's own `encoder.perceptual` and `encoder.bc1_weights`. A pick writes CP10's pair
-/// (`fields::weighting_writes`) over what the scope inherits (its hint profile), so an inherited perceptual or channel
-/// pick is overridden explicitly and Linear over nothing clears both; ↺ drops both.
+/// (`fields::weighting_writes`) over what the scope resolves to without those two keys (the sub-type: the draft's
+/// `[defaults]` included, `Row::weighting_inherited`; a branch: `Branch::inherited`), so an inherited perceptual or
+/// channel pick is overridden explicitly and Linear over nothing clears both; ↺ drops both.
 fn weighting_row(
     ui: &mut egui::Ui,
     pm: &PresetsModel,
@@ -756,7 +756,7 @@ fn weighting_row(
     acts: &mut Vec<Act>,
 ) {
     let st = row.subtype;
-    let label = field_label(BC1_WEIGHTING);
+    let label = BC1_WEIGHTING_LABEL;
     let l = ui.label(label);
     let view = FieldView {
         field: BC1_WEIGHTING,
@@ -771,14 +771,17 @@ fn weighting_row(
     c.labelled_by(l.id);
     let (h, name) = hint_profile(row, scope);
     if let Some(w) = pick.as_ref().and_then(Value::as_str) {
-        // Without a base, the scope's own values say what an override must cover (as the texture panel's do).
-        let (inherited, own_p, own_w) = match h {
+        let own_p = scoped(pm, st, scope, "encoder.perceptual");
+        let own_w = scoped(pm, st, scope, BC1_WEIGHTING);
+        let inherited = match scope {
+            None if own_p.is_none() && own_w.is_none() => Some(p),
+            None => row.weighting_inherited.as_ref(),
+            Some(_) => h,
+        };
+        let (inherited, own_p, own_w) = match inherited {
             Some(b) => (b, None, None),
-            None => (
-                p,
-                scoped(pm, st, scope, "encoder.perceptual"),
-                scoped(pm, st, scope, BC1_WEIGHTING),
-            ),
+            // A profile that did not resolve: the scope's own values over `p` say what an override must cover.
+            None => (p, own_p, own_w),
         };
         let writes = weighting_writes(BC1_WEIGHTING, w, inherited, own_p.as_ref(), own_w.as_ref());
         for (f, v) in [("encoder.perceptual", writes.0), (BC1_WEIGHTING, writes.1)] {

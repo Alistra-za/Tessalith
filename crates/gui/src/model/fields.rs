@@ -26,7 +26,7 @@ pub const FIELDS: [(&str, &str); 21] = [
     ("encoder.effort", "Effort"),
     (WEIGHTING, "BC7 weighting"),
     // Note LY4: BC1 and BC3 pick Perceptual or Channel weighted here (`hidden_reason`), as BC7 does in its row.
-    (BC1_WEIGHTING, "BC1/BC3 weighting"),
+    (BC1_WEIGHTING, BC1_WEIGHTING_LABEL),
     // Task 6g (Note LR, LR8): R, G, B and A in one row, over `GUARD_FIELDS`.
     (CHANNEL_GUARD, "Channel guard"),
     ("header", "DDS header"),
@@ -134,6 +134,9 @@ pub const WEIGHTING_OPTIONS: [(&str, &str, &str); 8] = [
 /// The BC1/BC3 weighting row (Note LY4): one dropdown over `encoder.perceptual` and `encoder.bc1_weights`, as the BC7
 /// row is over `encoder.bc7_weights`.
 pub const BC1_WEIGHTING: &str = "encoder.bc1_weights";
+
+/// The BC1/BC3 weighting row's label, in `FIELDS` and the preset editor (a direct read there, every frame).
+pub const BC1_WEIGHTING_LABEL: &str = "BC1/BC3 weighting";
 
 /// The BC1/BC3 weighting row's options: the row's value, its label, its hover text.
 pub const BC1_WEIGHTING_OPTIONS: [(&str, &str, &str); 3] = [

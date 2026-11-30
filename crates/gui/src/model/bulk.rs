@@ -3,9 +3,9 @@
 use super::fields::{
     all_fields, bc3_pair, effort_field, encoding_options, field_view, filter_option_lock,
     hidden_reason, is_weighting, no_effect_reason, views_of, weighting_option_lock,
-    weighting_options, FieldView, BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH,
-    CHANNEL_GUARD, EDGE_FIELD, EFFORT_FIELDS, FIELDS, FILTER_FIELD, FILTER_OPTIONS, GUARD_FIELDS,
-    LEVELS_FIELD, NOT_VALID, NO_SEARCH, WEIGHTING,
+    weighting_options, weighting_value, FieldView, BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM,
+    BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD, EFFORT_FIELDS, FIELDS, FILTER_FIELD, FILTER_OPTIONS,
+    GUARD_FIELDS, LEVELS_FIELD, NOT_VALID, NO_SEARCH, WEIGHTING,
 };
 use super::items::TextureItem;
 use super::labels::{green_name, UNORM_LABEL};
@@ -612,11 +612,29 @@ fn skip_of(
 
 /// Texture `k`'s own value of the row `f`, as the row writes it: a weighting row reads `"perceptual"` from its other
 /// field (Notes CP, LY4).
-pub(crate) fn own_value(p: &crate::project::ProjectDoc, k: &str, f: &str) -> Option<Value> {
+fn own_value(p: &crate::project::ProjectDoc, k: &str, f: &str) -> Option<Value> {
     if is_weighting(f) && p.file_value(k, "encoder.perceptual") == Some(Value::Bool(true)) {
         return Some(Value::from("perceptual"));
     }
     p.file_value(k, f)
+}
+
+/// The value Copy settings copies of the row `f` from texture `k` (whose job is `job`), or `None` when the row is not
+/// offered; the Copy menu, its checklist and the copy all read it. Note LY4: a weighting row needs `k`'s resolved
+/// format to show it, and is offered when `k` owns either of its fields, valued as the row reads the resolved profile
+/// (so an own `perceptual = false` alone, over an inherited `true`, copies Linear).
+pub(crate) fn copy_value(
+    p: &crate::project::ProjectDoc,
+    job: Option<&ResolvedJob>,
+    k: &str,
+    f: &str,
+) -> Option<Value> {
+    if !is_weighting(f) {
+        return p.file_value(k, f);
+    }
+    let job = job.filter(|j| hidden_reason(&j.profile, f).is_none())?;
+    let owns = p.file_value(k, "encoder.perceptual").is_some() || p.file_value(k, f).is_some();
+    owns.then(|| weighting_value(f, &job.profile))
 }
 
 /// The pair a format edit `v` writes, when it is one (the Format row's value); a bare format keeps `set_field`.
@@ -1188,15 +1206,10 @@ impl AppModel {
         let Some(p) = self.project.as_ref() else {
             return;
         };
-        // Note LY4: both weighting rows read an own `perceptual = true`; only the one the source's format shows is
-        // listed.
         let source = self.item(&from).and_then(|i| i.job.as_ref());
-        let shown = |f: &str| {
-            !is_weighting(f) || source.is_none_or(|j| hidden_reason(&j.profile, f).is_none())
-        };
         let fields: Vec<(String, bool)> = all_fields()
             .into_iter()
-            .filter(|(f, _)| shown(f) && own_value(p, &from, f).is_some())
+            .filter(|(f, _)| copy_value(p, source, &from, f).is_some())
             .map(|(f, _)| (f.to_string(), true))
             .collect();
         if to.is_empty() || fields.is_empty() {
@@ -1224,7 +1237,7 @@ impl AppModel {
             .iter()
             .filter(|f| !(pair && *f == "color.tag"))
             .filter_map(|f| {
-                let mut v = own_value(p, from, f)?;
+                let mut v = copy_value(p, from_job, from, f)?;
                 if f == "format" {
                     let tag = p
                         .file_value(from, "color.tag")
@@ -1276,6 +1289,34 @@ impl AppModel {
             }
             if !flipped {
                 break;
+            }
+        }
+        // Note LY4: a copied format can bring 1-bit alpha into force (BC3 ignored it), so a BC1/BC3 weighting write is
+        // checked once more against everything else the copy writes, also when the first plan let it through. No
+        // other field's lock reads the weighting, so no other write changes with it.
+        for (n, k) in to.iter().enumerate() {
+            let Some(job) = self.item(k).and_then(|i| i.job.as_ref()) else {
+                continue;
+            };
+            for i in 0..writes.len() {
+                let (f, v, plan) = &writes[i];
+                if f != BC1_WEIGHTING || plan[n].1 != Change::Write {
+                    continue;
+                }
+                let landed: Vec<(&str, &Value)> = writes
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, w)| *j != i && w.2[n].1 == Change::Write)
+                    .map(|(_, w)| (w.0.as_str(), &w.1))
+                    .collect();
+                let pj = projected(job, &landed);
+                let view = field_view(self.target, &pj, f);
+                let op = BulkOp::Set(v.clone());
+                if let Some(why) =
+                    skip_of(Some(&pj), view.as_ref(), f, Some(&op), None, self.target)
+                {
+                    writes[i].2[n].1 = Change::Skip(why);
+                }
             }
         }
         let name = self.item(from).map_or(from.to_string(), |i| i.name.clone());
@@ -1719,10 +1760,11 @@ impl AppModel {
             .and_then(|k| self.item(k))
             .map_or(String::new(), |i| i.name.clone());
         let has_fields = active.is_some_and(|k| {
+            let job = self.item(k).and_then(|i| i.job.as_ref());
             self.project.as_ref().is_some_and(|p| {
                 all_fields()
                     .iter()
-                    .any(|(f, _)| own_value(p, k, f).is_some())
+                    .any(|(f, _)| copy_value(p, job, k, f).is_some())
             })
         });
         let copy_off = (n < 2)

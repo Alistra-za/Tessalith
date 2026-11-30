@@ -152,6 +152,10 @@ pub struct Row {
     /// the effort. The stored preset values are unchanged.
     pub peak: bool,
     pub base_peak: bool,
+    /// Note LY4: `profile` without the sub-type's own `encoder.perceptual` and `encoder.bc1_weights` (the draft's
+    /// `[defaults]` kept), which the BC1/BC3 weighting row writes over; `None` when the sub-type sets neither, or when
+    /// that profile does not resolve.
+    pub weighting_inherited: Option<Profile>,
     /// Note AP: one branch per suffix that names the sub-type, built-in suffixes first, then the draft's aliases.
     pub branches: Vec<Branch>,
 }
@@ -879,16 +883,44 @@ impl PresetsModel {
             .map(|st| {
                 // The layer that set the effort last, for the BC6H default (Note FM43).
                 let mut effort_from = None;
+                let mut weighting_doc = None;
                 let doc = match (&parsed, &chain) {
                     (Ok(p), Ok(c)) => {
                         let mut all = c.clone();
                         all.push(p);
+                        let layers = PresetRegistry::layers_of(&all, st);
                         let mut doc = Value::Object(Map::new());
-                        for (source, patch) in PresetRegistry::layers_of(&all, st) {
+                        for (source, patch) in &layers {
                             if patch.pointer("/encoder/effort").is_some() {
-                                effort_from = Some(source);
+                                effort_from = Some(source.clone());
                             }
-                            merge_json(&mut doc, &patch);
+                            merge_json(&mut doc, patch);
+                        }
+                        // Note LY4: the draft's own `[subtypes.<st>]` is the last layer; layered again without its two
+                        // weighting keys only when it sets one.
+                        let own = p.subtypes.contains_key(&st).then(|| layers.len() - 1);
+                        let own_encoder = own
+                            .and_then(|i| layers[i].1.get("encoder"))
+                            .and_then(Value::as_object);
+                        if own_encoder.is_some_and(|e| {
+                            e.contains_key("perceptual") || e.contains_key("bc1_weights")
+                        }) {
+                            let mut without = Value::Object(Map::new());
+                            for (i, (_, patch)) in layers.iter().enumerate() {
+                                if Some(i) == own {
+                                    let mut patch = patch.clone();
+                                    if let Some(e) =
+                                        patch.get_mut("encoder").and_then(Value::as_object_mut)
+                                    {
+                                        e.remove("perceptual");
+                                        e.remove("bc1_weights");
+                                    }
+                                    merge_json(&mut without, &patch);
+                                } else {
+                                    merge_json(&mut without, patch);
+                                }
+                            }
+                            weighting_doc = Some(without);
                         }
                         Ok(doc)
                     }
@@ -966,12 +998,14 @@ impl PresetsModel {
                     peak = peak_of(&mut p);
                     p
                 });
+                let weighting_inherited = weighting_doc.and_then(|d| finish(d).ok());
                 Row {
                     subtype: st,
                     profile,
                     base,
                     peak,
                     base_peak,
+                    weighting_inherited,
                     branches,
                 }
             })

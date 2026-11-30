@@ -236,12 +236,13 @@ fn copy_settings(
                 fields.iter_mut().for_each(|f| f.1 = false);
             }
         });
+        let job = model.item(from).and_then(|i| i.job.as_ref());
         for (f, on) in fields.iter_mut() {
             // A weighting row shows the pick it copies, `perceptual` included (Note LY4).
             let value = model
                 .project
                 .as_ref()
-                .and_then(|p| crate::model::bulk::own_value(p, from, f))
+                .and_then(|p| crate::model::bulk::copy_value(p, job, from, f))
                 .map_or(String::new(), |v| match v {
                     serde_json::Value::String(s) => s,
                     v => v.to_string(),

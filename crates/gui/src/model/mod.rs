@@ -953,6 +953,9 @@ pub struct AppModel {
     pub batch_preset: String,
     /// While set, `edit_docs` changes the documents but neither records a step nor re-plans.
     batch: bool,
+    /// Note LY4: the history merge key a write inside the batch asked for (a Format reset's, so the follow-up its plan
+    /// queues joins the batch's step); the batch's step takes it.
+    batch_merge: Option<String>,
     /// Note JS7 (N-33, N-37, N8-h): the fuzz switch and crash restore skip the shared-alpha follow-on
     /// and unlisting. History distinguishes the automatic subtype switch from a recovery of other fields.
     automatic_step: Option<AutomaticStep>,
@@ -1387,6 +1390,7 @@ impl AppModel {
             unmatched_keys: vec![],
             batch_preset: String::new(),
             batch: false,
+            batch_merge: None,
             automatic_step: None,
             selection: Selection::None,
             multi: Default::default(),
@@ -3281,8 +3285,10 @@ impl AppModel {
             })
             .unwrap_or_default();
         self.batch = true;
+        self.batch_merge = None;
         f(self);
         self.batch = false;
+        let merge = self.batch_merge.take();
         let mut post = None;
         if let (Some(h), Some(p), Some(s)) = (&held, self.project.as_mut(), self.sets_doc.as_mut())
         {
@@ -3297,7 +3303,7 @@ impl AppModel {
             let post = post.unwrap_or_else(|| shared_alpha::Tables::of(p));
             self.follow_shared(b, &post);
         }
-        let Some(files_edit) = self.record_step(label, None, before, dirty, previous_type_alpha)
+        let Some(files_edit) = self.record_step(label, merge, before, dirty, previous_type_alpha)
         else {
             return false;
         };
@@ -5305,6 +5311,10 @@ impl AppModel {
             }
         });
         if let Some(merge) = merge {
+            // In a bulk reset the batch records the step, under the same key (no push happens inside a batch).
+            if self.batch {
+                self.batch_merge = Some(merge.clone());
+            }
             self.format_reset_follow.push((item_key.to_string(), merge));
         }
     }

@@ -7,7 +7,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use engine::codes::Code;
 use engine::config::{Bc1Weights, ColorTag, Format, Subtype, Target};
-use sdc_gui::model::bulk::{bulk_fields, BulkOp};
+use sdc_gui::model::bulk::{bulk_fields, BulkOp, MenuAction};
 use sdc_gui::model::fields::{
     field_view, hidden_reason, weighting_option_lock, BC1_WEIGHTING, BC1_WEIGHTING_OPTIONS,
     PERCEPTUAL_HOVER, WEIGHTING,
@@ -699,4 +699,170 @@ fn the_preset_weighting_writes_the_preset() {
         assert_eq!(preset_own(&mut h), want, "{label}");
         assert_eq!(shown(&h).as_deref(), Some(label), "{label}");
     }
+}
+
+/// Review A1: the draft's own `[defaults]` is part of what the sub-type inherits, so Linear over a draft default of
+/// Channel weighted writes the override instead of clearing the sub-type's keys, and the saved preset resolves to
+/// Linear.
+#[test]
+fn a_preset_linear_pick_holds_over_the_drafts_own_default() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("dflt.toml"),
+        "schema_version = 1\nid = \"dflt\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\n\
+         [defaults.encoder]\nbc1_weights = \"channel\"\n",
+    )
+    .unwrap();
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    m.user_presets = Some(dir.path().to_path_buf());
+    m.open_presets();
+    m.presets_model().select("dflt");
+    let mut h = presets_harness(m);
+    preset_format(&mut h, "bc1");
+    assert_eq!(
+        shown(&h).as_deref(),
+        Some("Channel weighted"),
+        "premise: the draft's default"
+    );
+    open_combo(&mut h);
+    h.get_by_label("Linear").click();
+    h.run();
+    assert_eq!(
+        preset_own(&mut h),
+        (Some(json!(false)), Some(json!("linear")))
+    );
+    assert_eq!(shown(&h).as_deref(), Some("Linear"));
+    h.state_mut().presets_model().save().unwrap();
+    let mut r = engine::presets::PresetRegistry::builtin().unwrap();
+    r.add_dir(dir.path());
+    let p = r.profile("dflt", Target::Cs, Subtype::Diffuse).unwrap();
+    assert_eq!(
+        (p.format, p.encoder.perceptual, p.encoder.bc1_weights),
+        (Format::Bc1, false, Some(Bc1Weights::Linear)),
+        "the saved preset"
+    );
+}
+
+/// Review A2: a copied format can turn on a destination's own 1-bit alpha (BC3 ignored it), so a Channel weighted
+/// write the first plan let through is checked again against the format the copy leaves, and skipped with the lock.
+#[test]
+fn copy_checks_channel_against_the_copied_one_bit_alpha() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock_in(d.path(), Format::Bc1);
+    m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+    idle(&mut m);
+    as_format(&mut m, ODD, Format::Bc1);
+    m.set_field(ODD, "encoder.bc1_alpha", json!(true));
+    idle(&mut m);
+    m.set_format(ODD, Format::Bc3, ColorTag::Unorm);
+    idle(&mut m);
+    let p = profile(&m, ODD);
+    assert!(
+        p.format == Format::Bc3 && p.encoder.bc1_alpha,
+        "premise: a BC3 with its own 1-bit alpha"
+    );
+    m.apply_copy_settings(
+        ROCK,
+        &[ODD.to_string()],
+        &["format".to_string(), BC1_WEIGHTING.to_string()],
+    );
+    idle(&mut m);
+    assert!(profile(&m, ODD).bc1_one_bit_alpha(), "BC1 with 1-bit alpha");
+    assert_eq!(own(&m, ODD), (None, None));
+    assert_eq!(ignored(&m, ODD), Vec::<String>::new());
+    let report = m.bulk.report.clone().unwrap_or_default();
+    assert!(
+        report
+            .lines()
+            .any(|l| l.starts_with(&format!("{NAME}: ")) && l.contains(ONE_BIT)),
+        "{report}"
+    );
+}
+
+/// Review A3: a bulk Format reset and the channel picks its full plan drops are one undo step; one Undo brings back
+/// both formats and both picks.
+#[test]
+fn a_bulk_format_reset_and_its_dropped_picks_undo_together() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock_in(d.path(), Format::Bc1);
+    as_format(&mut m, LEAF, Format::Bc1);
+    let keys = vec![ROCK.to_string(), LEAF.to_string()];
+    for k in &keys {
+        m.set_field(k, BC1_WEIGHTING, json!("channel"));
+        idle(&mut m);
+    }
+    let steps = m.history.undo.len();
+    m.apply_bulk_edit(&keys, "format", BulkOp::Clear);
+    idle(&mut m);
+    for k in &keys {
+        assert_eq!(profile(&m, k).format, Format::Bc7, "{k}: inherited BC7");
+        assert_eq!(own(&m, k).1, None, "{k}: dropped");
+    }
+    assert_eq!(m.history.undo.len(), steps + 1, "one step");
+    m.undo();
+    idle(&mut m);
+    for k in &keys {
+        assert_eq!(profile(&m, k).format, Format::Bc1, "{k}");
+        assert_eq!(own(&m, k).1, Some(json!("channel")), "{k}");
+    }
+}
+
+/// Review A4: a texture saved by the old Perceptual tick owns only `perceptual = false` over an inherited `true`. Its
+/// row reads Linear, and Copy settings lists and writes Linear.
+#[test]
+fn copy_settings_carries_a_legacy_perceptual_off() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_with(d.path(), Some("[defaults.encoder]\nperceptual = true\n"));
+    as_format(&mut m, ROCK, Format::Bc1);
+    as_format(&mut m, ODD, Format::Bc1);
+    m.project
+        .as_mut()
+        .unwrap()
+        .set_file_value(ROCK, "encoder.perceptual", &json!(false));
+    m.replan();
+    idle(&mut m);
+    assert_eq!(row_value(&m, ROCK), json!("linear"), "premise");
+    assert_eq!(row_value(&m, ODD), json!("perceptual"), "premise");
+    m.click_item(ODD, false, false);
+    m.click_item(ROCK, true, false);
+    m.open_copy_settings();
+    let mut h = harness(m);
+    let entries: Vec<String> = h
+        .query_all_by_role(Role::CheckBox)
+        .filter_map(|n| n.accesskit_node().label().map(|l| l.to_string()))
+        .filter(|l| l.contains("weighting: "))
+        .collect();
+    assert_eq!(entries, [format!("{NAME}: linear")]);
+    let m = h.state_mut();
+    m.apply_copy_settings(ROCK, &[ODD.to_string()], &[BC1_WEIGHTING.to_string()]);
+    idle(m);
+    assert_eq!(own(m, ODD), (Some(json!(false)), Some(json!("linear"))));
+    assert_eq!(row_value(m, ODD), json!("linear"));
+    assert_eq!(encode_params(m, ODD), (false, false));
+}
+
+/// Review minor: the Copy menu and its checklist offer the same rows. A weighting row needs the source's resolved
+/// format, so a texture with no job whose only own value is `perceptual = true` offers nothing to copy.
+#[test]
+fn the_copy_menu_offers_what_the_checklist_lists() {
+    const AO: &str = "landscape/rock01_ao.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_with(
+        d.path(),
+        Some("[files.\"landscape/rock01_ao.png\"]\nencoder.perceptual = true\n"),
+    );
+    assert!(
+        m.item(AO).is_some_and(|i| i.job.is_none()),
+        "premise: no job"
+    );
+    m.click_item(ROCK, false, false);
+    m.click_item(AO, true, false);
+    let copy = m
+        .item_menu()
+        .into_iter()
+        .find(|e| e.action == MenuAction::CopyFromActive)
+        .unwrap();
+    assert!(copy.disabled.is_some(), "{copy:?}");
+    m.open_copy_settings();
+    assert!(m.dialog.is_none(), "no checklist opens");
 }
