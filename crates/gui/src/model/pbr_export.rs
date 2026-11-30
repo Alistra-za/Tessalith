@@ -965,6 +965,32 @@ pub(super) fn dep_ok(
         .ok_or_else(|| "not exported yet".into())
 }
 
+/// What `copy_files` hands `publish` as the file's claim: the export's approval for this exact path, which alone
+/// decides, else the record written for it (FS-C31). Review's copy preview asks the same (FS-C51).
+pub(super) fn copy_claim<'a>(
+    approved: Option<&'a str>,
+    recorded: Option<&'a str>,
+) -> Option<&'a str> {
+    approved.or(recorded)
+}
+
+/// Whether `copy_files` writes (or adopts) a copy of `owner`'s bytes at a destination holding `current` (`None`:
+/// absent; a dangling link reads as absent), under `claim` (`copy_claim`). A new file is written; equal bytes are
+/// adopted; other bytes are replaced only when they hash to the claim. A link is never replaced: only equal bytes
+/// behind it are adopted (FS-C51, as `publish`, FS-C49).
+pub(super) fn copy_may_write(
+    link: bool,
+    current: Option<&str>,
+    owner: &str,
+    claim: Option<&str>,
+) -> bool {
+    match current {
+        None => !link,
+        Some(c) if c == owner => true,
+        Some(c) => !link && claim == Some(c),
+    }
+}
+
 /// After a successful export, the vanilla borrowed-slot copies (P4, P22). A copy replaces only a file it wrote
 /// before (its hash is in `shas`, found by `history::record_for`, FS-C31), one the export's `approvals` name by hash, or
 /// one with the same bytes. Any other file is kept, with a note and a `Copy` row in `refused` (Note LY); a destination
@@ -982,7 +1008,11 @@ pub fn copy_files(
     for (src, dst, owner_key) in &p.copies {
         if !owner_key.is_empty() {
             if let Err(why) = dep_ok(p, rows, owner_key, src, None) {
-                notes.push(format!("could not copy {} ({why})", src.display()));
+                notes.push(format!(
+                    "could not copy {} → {} ({why})",
+                    src.display(),
+                    dst.display()
+                ));
                 continue;
             }
         }
@@ -990,8 +1020,9 @@ pub fn copy_files(
             Ok(b) => b,
             Err(e) => {
                 notes.push(format!(
-                    "could not copy {} ({e}; not exported?)",
-                    src.display()
+                    "could not copy {} → {} ({e}; not exported?)",
+                    src.display(),
+                    dst.display()
                 ));
                 continue;
             }
@@ -1307,6 +1338,92 @@ mod tests {
         let want = format!("could not copy {} → {} (", src.display(), dst.display());
         assert!(notes.iter().any(|n| n.starts_with(&want)), "{notes:?}");
         assert!(shas.is_empty() && refused.is_empty());
+    }
+
+    /// Fix round 1 (minor 1): the two early returns name the destination too, so two borrowers of one owner can be
+    /// told apart. Catches an early-return note that names only the source.
+    #[test]
+    fn an_owner_failure_note_names_each_destination() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("owner.dds");
+        let (one, two) = (d.path().join("one_n.dds"), d.path().join("two_n.dds"));
+        let mut p = copy_only(&src, &one);
+        p.copies
+            .push((src.clone(), two.clone(), "o/owner.dds".into()));
+        p.copies[0].2 = "o/owner.dds".into();
+        let row = |state| Row {
+            job_key: "o/owner.dds".into(),
+            path: String::new(),
+            state,
+            warnings: vec![],
+        };
+        for (rows, why) in [
+            (vec![row(RowState::Failed("boom".into()))], "failed"),
+            // Done, but the file is not there to read.
+            (vec![row(RowState::UpToDate)], "not exported yet"),
+        ] {
+            let (mut shas, mut notes, mut refused) = (Default::default(), vec![], vec![]);
+            copy_files(
+                &p,
+                &rows,
+                &mut shas,
+                &Default::default(),
+                &mut notes,
+                &mut refused,
+            );
+            for dst in [&one, &two] {
+                let want = format!("could not copy {} → {} (", src.display(), dst.display());
+                assert!(
+                    notes.iter().any(|n| n.starts_with(&want)),
+                    "{why}: {notes:?}"
+                );
+            }
+        }
+        // The owner exports, then cannot be read (a folder stands at its path).
+        std::fs::create_dir(&src).unwrap();
+        let rows = [row(RowState::Done { passed: true })];
+        let mut notes = vec![];
+        copy_files(
+            &p,
+            &rows,
+            &mut Default::default(),
+            &Default::default(),
+            &mut notes,
+            &mut vec![],
+        );
+        let want = format!("could not copy {} → {} (", src.display(), two.display());
+        assert!(notes.iter().any(|n| n.starts_with(&want)), "{notes:?}");
+    }
+
+    /// FS-C51: the copy rule Review's preview shares with `copy_files`. A new file or equal bytes are written or
+    /// adopted; other bytes only under the claim (the approval, else the record); a link is never replaced, and a
+    /// dangling one (reading as absent) is not a new file. Catches a rule that reads a dangling link as new.
+    #[test]
+    fn the_copy_rule_grants_by_claim_and_never_through_a_link() {
+        assert_eq!(
+            copy_claim(Some("a"), Some("r")),
+            Some("a"),
+            "approval alone decides"
+        );
+        assert_eq!(copy_claim(None, Some("r")), Some("r"));
+        // (link, current, claim) -> grants, owner "o".
+        let rows = [
+            (false, None, None, true),
+            (false, Some("o"), None, true),
+            (false, Some("x"), None, false),
+            (false, Some("x"), Some("x"), true),
+            (false, Some("x"), Some("y"), false),
+            (true, None, Some("x"), false),
+            (true, Some("o"), None, true),
+            (true, Some("x"), Some("x"), false),
+        ];
+        for (link, current, claim, grants) in rows {
+            assert_eq!(
+                copy_may_write(link, current, "o", claim),
+                grants,
+                "{link} {current:?} {claim:?}"
+            );
+        }
     }
 
     /// Final fix 5: a filled slot of a no-albedo JSON set that no path names (a kept DDS, no job) is locked, so

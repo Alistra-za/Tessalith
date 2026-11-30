@@ -752,12 +752,24 @@ impl AppModel {
                 if by_run {
                     // The owner's DDS comes from this run (its job, or an earlier copy): whether it is copied, and
                     // its bytes, are the run's.
-                    match disk_state(dst, record_for(&shas, dst)) {
+                    // FS-C51: the writer's claim (`copy_claim`); a link is never replaced, so it only may adopt.
+                    let claim = pbr_export::copy_claim(
+                        json_finish::approved_for(&approvals, dst),
+                        record_for(&shas, dst),
+                    );
+                    self.writes_fs_query();
+                    let state = if is_link(dst) {
+                        DiskState::Edited
+                    } else {
+                        disk_state(dst, claim)
+                    };
+                    match state {
                         DiskState::Unreadable => continue,
                         DiskState::New | DiskState::Ours => {
                             copies.insert(dst.clone(), true);
                         }
-                        DiskState::Edited => {} // The writer can adopt a readable copy with identical bytes.
+                        // The writer can adopt a readable copy with identical bytes.
+                        DiskState::Edited | DiskState::Link => {}
                     }
                     run_records = true;
                     produced.add(dst);
@@ -769,8 +781,13 @@ impl AppModel {
                 {
                     continue;
                 }
-                let last = record_for(&shas, dst).map(str::to_owned);
-                let Some((sha, changes)) = self.copy_exact(src, dst, last.as_deref(), &mut sources)
+                let claim = pbr_export::copy_claim(
+                    json_finish::approved_for(&approvals, dst),
+                    record_for(&shas, dst),
+                )
+                .map(str::to_owned);
+                let Some((sha, changes)) =
+                    self.copy_exact(src, dst, claim.as_deref(), &mut sources)
                 else {
                     continue;
                 };
@@ -1096,7 +1113,7 @@ impl AppModel {
         &self,
         src: &Path,
         dst: &Path,
-        last: Option<&str>,
+        claim: Option<&str>,
         sources: &mut SourceReads,
     ) -> Option<(String, bool)> {
         let owner = match sources.get(src) {
@@ -1111,13 +1128,20 @@ impl AppModel {
                 owner
             }
         };
-        let changes = match CopyFingerprint::read(dst) {
-            Ok(current) if current == owner => false,
-            Ok(current) if last.is_some_and(|sha| hex::encode(current.sha) == sha) => true,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        // FS-C51: `copy_files`' rule, asked of the destination's entry first (a dangling link reads as absent).
+        let link = is_link(dst);
+        let current = match CopyFingerprint::read(dst) {
+            Ok(current) => Some(current),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             _ => return None,
         };
-        Some((hex::encode(owner.sha), changes))
+        let same = current == Some(owner);
+        let current_sha = current.map(|c| hex::encode(c.sha));
+        let owner_sha = hex::encode(owner.sha);
+        if !pbr_export::copy_may_write(link, current_sha.as_deref(), &owner_sha, claim) {
+            return None;
+        }
+        Some((owner_sha, !link && !same))
     }
 
     /// C4: the JSON files the export would write and their state on disk. Cached (K3) per view key for

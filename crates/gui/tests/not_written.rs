@@ -212,6 +212,51 @@ fn an_edited_copy_is_a_row_and_overwritable() {
     assert!(m.export.not_written.is_empty(), "{:?}", listed(&m));
 }
 
+/// FS-C51 (fs-t12 I2): an edited borrowed copy chosen for Overwrite is listed by Review as written (under "Also
+/// updated"), as the export restores the owner's bytes. Catches a copy preview that consults only the record. With a
+/// dangling symbolic link in the copy's place it is not listed (skipped where the account cannot make one).
+#[test]
+fn review_lists_an_approved_copy_and_not_a_linked_one() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _src, copy) = crate::pbr_export::vanilla_borrow(d.path());
+    export_through(&mut m);
+    idle(&mut m);
+    std::fs::write(&copy, b"edited by hand").unwrap();
+    export_through(&mut m);
+    idle(&mut m);
+    assert_eq!(listed(&m), [(copy.clone(), NotWrittenReason::Changed)]);
+    let shown: PathBuf = copy.components().collect();
+    let in_review = |m: &mut AppModel| {
+        m.expire_review_json();
+        m.review_writes()
+            .also_updated
+            .iter()
+            .any(|w| w.path == shown)
+    };
+    // NIF edits send the export to Review and leave the documents alone.
+    m.set_nif_review_rows(vec![nif_row(r"meshes\x.nif")]);
+    assert!(!m.not_written_stale(), "guard: the documents are unchanged");
+    tick_all(&mut m);
+    m.overwrite_not_written().unwrap();
+    assert!(m.review.is_some() && m.export.running.is_none(), "guard");
+    idle(&mut m);
+    assert!(
+        in_review(&mut m),
+        "the approved copy is previewed as written"
+    );
+    // A dangling link where the copy was, under the same approval.
+    std::fs::remove_file(&copy).unwrap();
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(d.path().join("nowhere.dds"), &copy);
+    #[cfg(not(windows))]
+    let made = std::os::unix::fs::symlink(d.path().join("nowhere.dds"), &copy);
+    if let Err(e) = made {
+        eprintln!("skipped: this account cannot create a symbolic link ({e})");
+        return;
+    }
+    assert!(!in_review(&mut m), "a dangling link is not written");
+}
+
 #[test]
 fn keep_clears_the_list() {
     let d = tempfile::tempdir().unwrap();
