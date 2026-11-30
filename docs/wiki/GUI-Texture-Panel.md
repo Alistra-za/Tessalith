@@ -4,7 +4,7 @@ For anyone with one texture selected who wants to change how it encodes, or to a
 
 ## Reading the panel
 
-The top shows the name, type, output format and size, the meshes that use it, and the problems. The other settings sit in groups: **Alpha**, **Mipmaps**, **Normal map**, **Size**, **Compression**, then **Cubemap** or **Channels** where they apply. A closed group sums up its rows (**Mipmaps** reads "Box, full chain"), and shows **● changed** when you set a value in it. Selecting a texture with a problem opens the group that holds it; **Go to** in Problems opens it at the setting. Open groups are remembered for every texture and project. <!-- D:JI3,LQ -->
+The top shows the name, type, output format and size, the meshes that use it, and the problems. The other settings sit in groups: **Alpha**, **Mipmaps**, **Normal map**, **Size**, **Compression**, then **Cubemap** or **Channels** where they apply. A closed group sums up its rows (**Mipmaps** reads "Box, full chain"). A group shows **● changed** when you set a value in it, open or closed. Selecting a texture with a problem opens the group that holds it; **Go to** in Problems opens it at the setting. Open groups are remembered for every texture and project. <!-- D:JI3,LQ -->
 
 Each value says where it came from ("from sdc.toml", "suggested", "from the meshes that use this texture"). A line under Format gives the output format, size, mip count and VRAM; a greyed option gives its reason on hover.
 
@@ -34,12 +34,12 @@ Every row writes keys of the texture's `[files]` entry; their values are in [Pro
 
 - **Normal base level**: **Keep as authored** carries deliberately short normals into the smaller mips of an XYZ base or coat normal; other normal types: [Normal length by output](Project-Config-Fields.md#normal-length-by-output).
 - With the set's [roughness bake](Texture-Packing.md#variance-and-gloss-bake) on, the normal's **Normal handling** reads *decided by the texture set*, or where an explicit `renormalize_bake` came from.
-- The **Texture type** picker is also what Problems' **Set type…** opens. Each type shows its one-line description, and its hover the file ending that gives it. **Search types** matches name, description and id, ignoring case. Every type: [Texture types](Texture-Types.md#types-what-each-file-becomes). <!-- D:LM1 -->
+- The **Texture type** picker is also what Problems' **Set type…** opens. Each type shows its one-line description under its name, and its hover the file ending that gives it. **Search types** matches name, description and id, ignoring case. Every type, with the name the window shows: [Texture types](Texture-Types.md#types-what-each-file-becomes). <!-- D:LM1 -->
 - An emissive's reason for BC6H or BC7 sRGB shows under Compression (`FMT-HDR-SOURCE`).
 
 ### BC7 weighting against BC3
 
-*BC7 weighting* (BC7) weighs alpha against colour; *BC1/BC3 weighting* has **Channel weighted** instead of alpha weights, for packed maps (`_rmaos`, [trade-off](Project-Config-Fields.md#encoder)). Switching away from BC1/BC3 drops the texture's own pick; turning on 1-bit alpha keeps **Channel weighted** shown, with a Note that it is ignored. <!-- D:LY4 -->
+*BC7 weighting* (BC7) weighs alpha against colour; *BC1/BC3 weighting* has **Channel weighted** instead of alpha weights, for packed maps (`_rmaos`, [trade-off](Project-Config-Fields.md#encoder)). Switching away from BC1/BC3 drops the texture's own Channel weighted pick; turning on 1-bit alpha keeps **Channel weighted** shown, with a Note that it is ignored. <!-- D:LY4 -->
 
 | Option | Use | Writes |
 |---|---|---|
@@ -47,7 +47,7 @@ Every row writes keys of the texture's `[files]` entry; their values are in [Pro
 | **Perceptual** | bc7e's own weights. Greyed on anything but colour without data alpha. | `perceptual = true` |
 | **Alpha ×2**, **×4**, **×8**, **×16**, **×32**, **×64** | Alpha error counts 2, 4, 8, 16, 32 or 64 times. | `bc7_weights` |
 
-×8 is the alternative to BC3 on delicate alpha: it keeps more RGB than BC3. ×16 suits a `_n` with specular in its alpha. ×32 and ×64 gain +0.45 and +0.75 dB of alpha over ×16 on colour with smooth alpha, for 0.45 and 0.8 dB of RGB ([measurements](../research/bc7e-tuning.md#x16-on-colour-and-the-alpha-weights-again-2026-11-24-note-lr)).
+I'd reach for ×8 as the alternative to BC3 on delicate alpha, because it keeps more RGB than BC3 does. ×16 suits a `_n` with specular in its alpha. ×32 and ×64 trade more colour for a little more alpha: on colour with smooth alpha they gain +0.45 and +0.75 dB of alpha over ×16, for 0.45 and 0.8 dB of RGB ([measurements](../research/bc7e-tuning.md#x16-on-colour-and-the-alpha-weights-again-2026-11-24-note-lr)).
 
 ### Channel guard
 
@@ -70,7 +70,7 @@ Every row writes keys of the texture's `[files]` entry; their values are in [Pro
 
 - **Fast** on BC1 and BC3 is for a quick look: a fraction of the time, a little less exact. The `fast-preview` preset sets it. What each value does: [Project config](Project-Config-Fields.md#encoder).
 - **Max** takes longer than **Slowest** for a small gain ([how much](Project-Config-Fields.md#encoder)): for a mod's release build, not while you work. <!-- D:LI -->
-- A BC3 pair no choice names (from a preset or a hand edit) reads **Custom: search fast, radius max**, with its own values. Pick a choice to set both.
+- A BC3 pair no choice names (from a preset or by hand in `[files]`) reads **Custom: search fast, radius max**, with its own values. Pick a choice to set both.
 
 ### Resize and size floor
 
@@ -94,13 +94,13 @@ Each answer is a field value or an `allow` code on the file's `[files]` entry, a
 
 ### Picking the type
 
-The box asks **What kind of texture is this?** with up to three likely-type buttons, then the **Type for this texture** dropdown. The buttons come from, in order (the hover says which): <!-- D:LM9 -->
+The box asks **What kind of texture is this?** with up to three likely-type buttons, then the **Type for this texture** dropdown. The buttons come from, in order (a button's hover says why it is offered): <!-- D:LM9 -->
 
 1. Tessalith's own suggestion for the file.
 2. The type other files with the same name ending (the part after the last `_`) have in `sdc.toml`: "{file} has this type."
 3. The pixels: "The pixels look like a normal map." or "The pixels are grey."
 
-A button shows only a type the mode offers for this texture. A button, like the dropdown and **Confirm**, sets the type and opens the next undecided texture in the Textures column's order: hidden ones are skipped, it never wraps to the top, and with none left the selection stays. <!-- D:LM10 --> Several selected textures are asked once: [Bulk editing](GUI-Bulk-and-Rename.md#editing-them-together).
+A button shows only a type the mode offers for this texture. A button, like the dropdown and **Confirm**, sets the type and opens the next undecided texture after this one in the Textures column's order: a texture the filters hide is skipped, it never wraps to the top, and with none left the selection stays. <!-- D:LM10 --> Several selected textures are asked once: [Bulk editing](GUI-Bulk-and-Rename.md#editing-them-together).
 
 ### When a choice makes a new set
 
@@ -155,8 +155,8 @@ A DDS input is left as it is and not written. **Re-encode this file** writes `re
 
 Each edit becomes a `[files."<path>"]` entry in `sdc.toml`, keyed by the path relative to the folder (a packed output without its extension, like `landscape/rock01_rmaos`). The GUI writes only `target`, `preset`, `[export]`, `[files.*]` and `[inputs.*]`; comments, ordering, rules and other tables stay byte for byte ([Project config](Project-Config.md#files)).
 
-Unsaved edits put a dot in the window title until **Save** (**Ctrl+S**); Export saves first. If `sdc.toml` changed on disk meanwhile, saving asks for **Reload from disk** or **Overwrite with my changes**.
+Unsaved edits put a dot in the window title until **Save** (**Ctrl+S**); Export saves first. If `sdc.toml` changed on disk while you have unsaved edits, saving asks for **Reload from disk** or **Overwrite with my changes**.
 
-**Encoding follows type.** A format or tag the texture's type doesn't allow never stays: on a type change, an open, an undo, in a pinned slot too. Your format is reset to the type's default, or, when a preset or rule makes that default disallowed too, to the best format the type allows, usually BC7. An Info row in Problems says which, with **Undo this change** when your edit caused it. A project that needed it opens unsaved, so **Save** writes the fix.
+**Encoding follows type.** A format or tag the texture's type doesn't allow never stays: on a type change, an open, an undo, in a pinned slot too. Your format is reset so the type's default applies; if that default isn't allowed either (a preset or rule gives it), the best format the type allows is set, usually BC7. An Info row in Problems says which, with **Undo this change** when your edit caused it. A project that needed it opens unsaved, so **Save** writes the fix.
 
 **Grey maps are BC4 or R8.** Every Grayscale map (envmask, height, model-space specular, skin `_sk`, projected noise, gray) is offered and kept as BC4 or R8 only: in the Format row, the slot combo, bulk edits, Copy settings and the Presets tab. The CLI still writes what `sdc.toml` says.

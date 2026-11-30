@@ -1398,6 +1398,70 @@ fn a_bulk_format_reset_drops_the_channel_picks_in_its_step() {
     }
 }
 
+/// Note LY4 (review A4, CODING_STANDARDS B3b): rock01 keeps the old Perceptual tick's own `perceptual = false` over an
+/// inherited `true`. Copy settings copies its row as Linear, so the fast re-plan and the full plan both show leaf,
+/// which inherited Perceptual, encoding without it.
+#[test]
+fn a_copied_legacy_perceptual_off_reads_linear_on_the_fast_replan() {
+    use engine::config::{ColorTag, Format};
+    use sdc_gui::model::fields::BC1_WEIGHTING;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |root| {
+        std::fs::write(
+            root.join("sdc.toml"),
+            "[defaults.encoder]\nperceptual = true\n",
+        )
+        .unwrap();
+    });
+    decided(&mut m, ROCK, Subtype::Diffuse);
+    decided(&mut m, LEAF, Subtype::Diffuse);
+    m.hold_plan_results = false;
+    m.decide(LEAF, Answer::Alpha(AlphaPolicy::Cutout));
+    for k in [ROCK, LEAF] {
+        m.set_format(k, Format::Bc1, ColorTag::Unorm);
+        assert!(m.wait_idle(Duration::from_secs(60)));
+    }
+    m.project
+        .as_mut()
+        .unwrap()
+        .set_file_value(ROCK, "encoder.perceptual", &json!(false));
+    m.replan();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.hold_plan_results = true;
+    let perceptual = |m: &AppModel, k: &str| {
+        m.item(k)
+            .unwrap()
+            .job
+            .as_ref()
+            .unwrap()
+            .profile
+            .encoder
+            .perceptual
+    };
+    assert!(
+        !perceptual(&m, ROCK) && perceptual(&m, LEAF),
+        "premise: rock01 off, leaf inherits"
+    );
+    m.apply_copy_settings(ROCK, &[LEAF.to_string()], &[BC1_WEIGHTING.to_string()]);
+    let (partials, full) = collect(&mut m, 1, 1);
+    assert!(
+        matches!(partials[0], WorkerMsg::Partial { result: Ok(_), .. }),
+        "the fast path ran"
+    );
+    deliver(&mut m, partials);
+    let own = |m: &AppModel| {
+        let p = m.project.as_ref().unwrap();
+        (
+            p.file_value(LEAF, "encoder.perceptual"),
+            p.file_value(LEAF, BC1_WEIGHTING),
+        )
+    };
+    assert_eq!(own(&m), (Some(json!(false)), Some(json!("linear"))));
+    assert!(!perceptual(&m, LEAF), "the partial");
+    finish(&mut m, full);
+    assert!(!perceptual(&m, LEAF), "the full plan");
+}
+
 /// Note LY4 (review A2, CODING_STANDARDS B3b): Copy settings of Format (BC1) and Channel weighted onto a BC3 with its
 /// own 1-bit alpha skips the weighting, so the fast re-plan and the full plan both show BC1 with no own pick and no
 /// ignored-setting Note.
