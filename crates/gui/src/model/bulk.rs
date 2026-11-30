@@ -493,6 +493,9 @@ const NOT_ALLOWED: &str = "not valid for this map";
 /// Note LY4: why Copy settings writes no BC1/BC3 weighting to a texture whose Texture type it changes.
 const TYPE_COPIED: &str =
     "Texture type is copied too; copy the weighting again once the new type is applied";
+/// Note LY4: why Copy settings writes no BC1/BC3 weighting while the source's or the destination's plan is behind its
+/// documents (`AppModel::plan_behind`).
+const PLAN_RUNNING: &str = "a plan is still running; copy the weighting again once it finishes";
 
 /// What a bulk edit does to one field.
 #[derive(Debug, Clone, PartialEq)]
@@ -1323,12 +1326,22 @@ impl AppModel {
                 }
             }
         }
+        // Note LY4: the checks above and the copied value read landed plans, so a BC1/BC3 weighting is never decided
+        // from a plan behind its documents: while the source's plan is, no destination takes it, and while a
+        // destination's is, that one does not; the user copies the weighting again once the plan lands.
+        let source_behind = self.plan_behind(from);
+        for w in writes.iter_mut().filter(|w| w.0 == BC1_WEIGHTING) {
+            for (k, c) in w.2.iter_mut() {
+                if source_behind || self.plan_behind(k) {
+                    *c = Change::Skip(PLAN_RUNNING.to_string());
+                }
+            }
+        }
         // Note LY4: a new Texture type brings that type's preset and rule values (1-bit alpha, Perceptual, the
         // format), which nothing knows at the click, so a destination whose type the copy changes gets no BC1/BC3
-        // weighting write; the user copies the weighting again once the new type is applied. Whether the type changes
-        // is read from the document, which an edit still planning has already written (the landed profile may be a
-        // type behind): a destination whose own `subtype` already is the copied one changes nothing and keeps the
-        // checks above; one without an own `subtype` gets one, which counts as a change.
+        // weighting write, with this more specific reason; the user copies the weighting again once the new type is
+        // applied. Whether the type changes is read from the document: a destination whose own `subtype` already is the
+        // copied one changes nothing; one without an own `subtype` gets one, which counts as a change.
         let typed: Vec<bool> = to
             .iter()
             .enumerate()

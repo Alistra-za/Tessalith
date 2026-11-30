@@ -1809,11 +1809,21 @@ fn a_copy_over_a_pending_type_edit_skips_by_the_document() {
     assert_eq!(own_of(&m, STONE, BC1_WEIGHTING_FIELD), None, "no pick");
 }
 
-/// Note LY4 (round 5, the reverse): leaf (the other type) owns Channel weighted, and stone's change to that type is
-/// still planning when leaf's type and weighting are copied onto it. Stone's document already has the type, so the
-/// weighting is written; once the plans land stone encodes Channel weighted.
+/// Note LY4: Copy settings' reason for no BC1/BC3 weighting write while the source's or the destination's plan is
+/// behind its documents.
+const PLAN_RUNNING: &str = "a plan is still running; copy the weighting again once it finishes";
+
+/// The Copy report's weighting line when a running plan skipped the one destination's weighting.
+fn plan_running_line() -> String {
+    format!("BC1/BC3 weighting: written to 0 of 1; locked on 1 of 1: {PLAN_RUNNING}")
+}
+
+/// Note LY4 (round 5, the reverse; final review 1): leaf (the other type) owns Channel weighted, and stone's change to
+/// that type is still planning when leaf's type and weighting are copied onto it. Stone's document already has the
+/// type, but its landed plan is a type behind, so the weighting is skipped with the running plan's reason; once the
+/// plans land stone has the type and no pick, and a second Copy writes the weighting.
 #[test]
-fn a_copy_of_a_pending_type_edit_writes_the_weighting() {
+fn a_copy_of_a_pending_type_edit_skips_the_weighting_until_it_lands() {
     let d = tempfile::tempdir().unwrap();
     let (mut m, other) = copy_type_fixture_with_stone(d.path());
     m.set_field(LEAF, BC1_WEIGHTING_FIELD, json!("channel"));
@@ -1826,19 +1836,131 @@ fn a_copy_of_a_pending_type_edit_writes_the_weighting() {
         Subtype::Diffuse,
         "premise: stale"
     );
-    m.apply_copy_settings(
-        LEAF,
-        &[STONE.to_string()],
-        &["subtype".to_string(), BC1_WEIGHTING_FIELD.to_string()],
-    );
+    let copy = |m: &mut AppModel| {
+        m.apply_copy_settings(
+            LEAF,
+            &[STONE.to_string()],
+            &["subtype".to_string(), BC1_WEIGHTING_FIELD.to_string()],
+        )
+    };
+    copy(&mut m);
+    assert_eq!(weighting_line(&m), plan_running_line(), "at the click");
+    finish(&mut m, partials.into_iter().chain(full).collect());
+    assert_eq!(job_of(&m, STONE).profile.subtype, other);
+    assert_eq!(own_of(&m, STONE, BC1_WEIGHTING_FIELD), None, "no pick");
+    copy(&mut m);
     assert_eq!(
         weighting_line(&m),
         "BC1/BC3 weighting: written to 1 of 1",
-        "at the click"
+        "once the plans landed"
     );
-    finish(&mut m, partials.into_iter().chain(full).collect());
-    assert_eq!(job_of(&m, STONE).profile.subtype, other);
+    assert!(m.wait_idle(Duration::from_secs(60)));
     assert!(encodes_channel(&m, STONE));
+}
+
+/// Note LY4 (final review 1, the reviewer's case): leaf's change to diffuse, whose preset turns on 1-bit alpha, is
+/// still planning when rock01's diffuse and Channel weighted are copied onto it. The type is no change for leaf's
+/// document, so only the plan's state decides: with both results out, or with the fast re-plan asking for a full plan
+/// (Community Shaders, a fuzz map in leaf's set), leaf's landed plan is the old type's, and the weighting is skipped
+/// with the running plan's reason; once the partial has landed, leaf's plan is current and the 1-bit lock skips it.
+/// Every way, the settled plan shows leaf a 1-bit diffuse with no own pick and no ignored-setting Note.
+#[test]
+fn a_copy_onto_a_pending_type_edit_decides_from_a_current_plan_only() {
+    use engine::config::{Format, Target};
+    for (window, target) in [
+        ("both out", Target::Vanilla),
+        ("partial landed", Target::Vanilla),
+        ("full plan only", Target::Cs),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let fuzz = |root: &Path| {
+            image::GrayImage::from_fn(64, 64, |x, _| image::Luma([x as u8]))
+                .save(root.join("landscape/leaf_fuzz.png"))
+                .unwrap();
+        };
+        let (mut m, other) = if target == Target::Cs {
+            copy_type_fixture(d.path(), target, "bc1_alpha = true", fuzz)
+        } else {
+            copy_type_fixture(d.path(), target, "bc1_alpha = true", |_| {})
+        };
+        m.set_field(LEAF, "subtype", json!(Subtype::Diffuse));
+        let (partials, full) = collect(&mut m, 1, 1);
+        let rest = match window {
+            "both out" => partials.into_iter().chain(full).collect(),
+            _ => {
+                let fast = matches!(partials[0], WorkerMsg::Partial { result: Ok(_), .. });
+                assert_eq!(fast, window == "partial landed", "premise: {window}");
+                deliver(&mut m, partials);
+                full
+            }
+        };
+        let landed = job_of(&m, LEAF).profile;
+        assert_eq!(
+            landed.subtype,
+            if window == "partial landed" {
+                Subtype::Diffuse
+            } else {
+                other
+            },
+            "premise: {window}"
+        );
+        copy_type_and_channel(&mut m);
+        let want = if window == "partial landed" {
+            format!("BC1/BC3 weighting: written to 0 of 1; locked on 1 of 1: {ONE_BIT}")
+        } else {
+            plan_running_line()
+        };
+        assert_eq!(weighting_line(&m), want, "at the click: {window}");
+        finish(&mut m, rest);
+        let leaf = job_of(&m, LEAF);
+        assert_eq!(leaf.profile.subtype, Subtype::Diffuse, "{window}");
+        assert!(leaf.profile.bc1_one_bit_alpha(), "{window}: 1-bit");
+        assert_eq!(
+            bc1_state(&m, LEAF),
+            (Format::Bc1, None, false),
+            "{window}: the settled plan"
+        );
+    }
+}
+
+/// Note LY4 (final review 1, the source): leaf's Channel weighted pick is still planning when its weighting is copied
+/// onto stone. With both results out leaf's landed plan still reads Linear, so the copy is skipped with the running
+/// plan's reason (stone's own plan is current); once the partial has landed the copy writes Channel weighted. Either
+/// way stone ends up encoding Channel weighted, the skipped one after a second Copy.
+#[test]
+fn a_copy_from_a_pending_weighting_pick_waits_for_its_plan() {
+    for partial_first in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, _) = copy_type_fixture_with_stone(d.path());
+        m.hold_plan_results = true;
+        m.set_field(LEAF, BC1_WEIGHTING_FIELD, json!("channel"));
+        let (partials, full) = collect(&mut m, 1, 1);
+        let copy = |m: &mut AppModel| {
+            m.apply_copy_settings(
+                LEAF,
+                &[STONE.to_string()],
+                &[BC1_WEIGHTING_FIELD.to_string()],
+            )
+        };
+        if partial_first {
+            deliver(&mut m, partials);
+            copy(&mut m);
+            assert_eq!(
+                weighting_line(&m),
+                "BC1/BC3 weighting: written to 1 of 1",
+                "after the partial"
+            );
+            finish(&mut m, full);
+        } else {
+            copy(&mut m);
+            assert_eq!(weighting_line(&m), plan_running_line(), "both out");
+            assert_eq!(own_of(&m, STONE, BC1_WEIGHTING_FIELD), None, "no write");
+            finish(&mut m, partials.into_iter().chain(full).collect());
+            copy(&mut m);
+            assert!(m.wait_idle(Duration::from_secs(60)));
+        }
+        assert!(encodes_channel(&m, STONE), "partial first: {partial_first}");
+    }
 }
 
 /// Whether `k` encodes Channel weighted from its own pick.
