@@ -212,6 +212,8 @@ pub fn record_for<'a>(
     if let Some(sha) = exact_key(path).and_then(|k| shas.get(&k)) {
         return Some(sha);
     }
+    // shortcut: FS-C37 R7 - only the hash leaves here, not the identity proven below; a concurrent writer that swaps an
+    // independent file with the old bytes in before `publish` opens it is accepted (spec 3.7 R7; FS-T1 best effort).
     let folded = engine::publish::fold_key(&record_key(path));
     shas.iter()
         .filter(|(k, _)| engine::publish::fold_key(k) == folded)

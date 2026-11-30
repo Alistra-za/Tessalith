@@ -61,6 +61,8 @@ impl Claims {
     pub fn wrote(&mut self, dest: &Path, src: &Path) {
         // shortcut: the identity is read right after the write returns, not from the write's own handle; a file put
         // there in between is taken for the one written (upgrade if a writer here returns its handle).
+        // shortcut: FS-C37 R8 - the claim keeps a file id, not an open handle; if the file is deleted and the volume
+        // gives its id to a new file at an alias, that file passes as the one written (spec 3.7 R8; FS-T1 best effort).
         let id = entry_identity(dest).ok();
         self.written.insert(path_key(dest), (src.to_path_buf(), id));
     }
