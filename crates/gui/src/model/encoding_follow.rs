@@ -182,6 +182,18 @@ impl AppModel {
         };
         pending.round = round;
         let before = Self::snapshot_of(self.project.as_ref(), self.sets_doc.as_ref());
+        // The user step that started this chain, or the first round's step: the cleanup folds into it below.
+        let folds = |m: &Self| {
+            m.history
+                .undo
+                .last()
+                .is_some_and(|last| (cause || round == 2) && last.after == before)
+        };
+        // Note LY4: a follow-up a fix queues (a Format reset's dropped weighting) joins the step the cleanup lands in:
+        // under that step's merge key when it has one, else under a key that step then takes.
+        self.batch_merge = folds(self)
+            .then(|| self.history.undo.last().and_then(|last| last.merge.clone()))
+            .flatten();
         self.batch = true;
         for (k, v, head) in fixes {
             let pinned = match v {
@@ -206,24 +218,33 @@ impl AppModel {
             }
         }
         self.batch = false;
+        let merge = self.batch_merge.take();
+        let follow = self.follows_of(merge.as_deref());
         let after = Self::snapshot_of(self.project.as_ref(), self.sets_doc.as_ref());
         if after == before {
             self.set_type_note(pending);
             return false;
         }
+        let fold = folds(self);
         match self.history.undo.last_mut() {
-            // The user step that started this chain, or the first round's step: one undo restores the edit and
-            // the cleanup.
-            Some(last) if (cause || round == 2) && last.after == before => last.after = after,
+            // One undo restores the edit, the cleanup and its follow-ups.
+            Some(last) if fold => {
+                last.after = after;
+                if last.merge.is_none() {
+                    last.merge = merge;
+                }
+                last.follow.extend(follow);
+            }
             // A change no step caused (an open, a reload, a scan vote) is its own step.
             _ => self.history.push(history::Command {
                 label: "Encoding follows type".into(),
                 before,
                 after,
-                merge: None,
+                merge,
                 created_file: None,
                 type_alpha: false,
                 normal_prunes: Default::default(),
+                follow,
             }),
         }
         self.type_pending = Some(pending);

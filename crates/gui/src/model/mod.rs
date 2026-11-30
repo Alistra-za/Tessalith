@@ -953,8 +953,8 @@ pub struct AppModel {
     pub batch_preset: String,
     /// While set, `edit_docs` changes the documents but neither records a step nor re-plans.
     batch: bool,
-    /// Note LY4: the history merge key a write inside the batch asked for (a Format reset's, so the follow-up its plan
-    /// queues joins the batch's step); the batch's step takes it.
+    /// Note LY4: the history merge key of the step a batch records, when a write inside it queued a follow-up
+    /// (`follow_key`); every follow-up of the batch carries it, so each joins the batch's one step.
     batch_merge: Option<String>,
     /// Note JS7 (N-33, N-37, N8-h): the fuzz switch and crash restore skip the shared-alpha follow-on
     /// and unlisting. History distinguishes the automatic subtype switch from a recovery of other fields.
@@ -1081,12 +1081,10 @@ pub struct AppModel {
     /// Note FC8: clicks and keys that waited one frame for a focused text field to commit (`ui::after_commit`); run
     /// first thing next frame, by `ui::actions::keys`.
     pub after_commit: Vec<AfterCommit>,
-    /// Note FC8 (CP10): a weighting pick whose own value may have hidden an inherited one: (item key, the row, pick,
-    /// the pick's history merge key). The settled plan checks it and completes the pick in the same step.
-    weighting_follow: Vec<(String, &'static str, String, String)>,
-    /// Note LY4: a Format reset over an own BC1/BC3 weights pick: (item key, the reset's history merge key). The
-    /// settled plan knows the inherited format; off BC1 and BC3 it drops the pick in the reset's step.
-    format_reset_follow: Vec<(String, String)>,
+    /// Note FC8 (CP10, LY4): the follow-ups queued for the settled plan, each with the history merge key of the step
+    /// that queued it (`history::Follow`): a weighting pick whose own value may have hidden an inherited one, a Format
+    /// reset over an own BC1/BC3 weights pick. The settled plan completes them in that step (`follow_weighting`).
+    follow: Vec<(history::Follow, String)>,
     /// Note FI3: a re-encode step's history merge key; the FC1 recording its settled plan makes joins that step.
     reencode_follow: Option<String>,
     /// A Save report write is on a worker (AG130); the app keeps frames coming until it lands.
@@ -1503,8 +1501,7 @@ impl AppModel {
             shell: Vec::new(),
             stats: Default::default(),
             after_commit: Vec::new(),
-            weighting_follow: Vec::new(),
-            format_reset_follow: Vec::new(),
+            follow: Vec::new(),
             reencode_follow: None,
             report_saving: false,
             show_in_meshes: None,
@@ -1575,8 +1572,7 @@ impl AppModel {
         self.pending_json_answer = None;
         self.nif_export_queued = None;
         self.nif_export_due = None;
-        self.weighting_follow.clear();
-        self.format_reset_follow.clear();
+        self.follow.clear();
         self.reencode_follow = None;
         self.after_commit.clear();
         // Every dialog that can be open here belongs to the previous folder (`OpenUnsaved` and `ExportRunning`
@@ -4727,6 +4723,7 @@ impl AppModel {
                 && before.sdc_toml != after.sdc_toml);
         self.drop_undo_note();
         let files_edit = before.project == after.project;
+        let follow = self.follows_of(merge.as_deref());
         self.history.push(history::Command {
             label: label.into(),
             before,
@@ -4735,6 +4732,7 @@ impl AppModel {
             created_file: None,
             type_alpha,
             normal_prunes: Default::default(),
+            follow,
         });
         self.auto_replans = 0;
         Some(files_edit)
@@ -4794,41 +4792,123 @@ impl AppModel {
         });
     }
 
+    /// Note LY4: the history merge key a follow-up queued by this edit joins. Inside a batch that is the batch's one key
+    /// (its step takes it, `batch_edit`; the first follow-up of the batch picks it, from `own`), else `own`, the key the
+    /// edit records its own step with.
+    fn follow_key(&mut self, own: String) -> String {
+        if self.batch {
+            self.batch_merge.get_or_insert(own).clone()
+        } else {
+            own
+        }
+    }
+
+    /// The queued follow-ups of the step recorded under `merge` (`history::Command::follow`).
+    fn follows_of(&self, merge: Option<&str>) -> Vec<history::Follow> {
+        merge.map_or_else(Vec::new, |key| {
+            self.follow
+                .iter()
+                .filter(|(_, k)| k == key)
+                .map(|(f, _)| f.clone())
+                .collect()
+        })
+    }
+
     /// Note FC8 (CP10): once the plan after a weighting pick settles, the profile shows what the cleared own value
-    /// hid; when the row is still not the pick, the pick is written again over it, joined to the pick's step. Note
-    /// LY4: a Format reset whose inherited format is not BC1 or BC3 drops the own `encoder.bc1_weights`, joined to the
-    /// reset's step. True when either wrote (a re-plan follows).
+    /// hid; when the row is still not the pick, the pick is written again over it. Note LY4: a Format reset whose
+    /// inherited format is not BC1 or BC3 drops the own `encoder.bc1_weights`. Each step's follow-ups are one snapshot
+    /// folded into that step (`follow_step`), a bulk or Copy edit's and the automatic cleanup's included. True when any
+    /// wrote (a re-plan follows).
     fn follow_weighting(&mut self) -> bool {
-        let pushes = self.history.pushes;
+        let queued = std::mem::take(&mut self.follow);
+        let mut keys: Vec<&str> = vec![];
+        for (_, k) in &queued {
+            if !keys.contains(&k.as_str()) {
+                keys.push(k);
+            }
+        }
+        let mut wrote = false;
+        for key in keys {
+            let group = queued.iter().filter(|(_, k)| k == key).map(|(f, _)| f);
+            wrote |= self.follow_step(key, group);
+        }
+        // Note FO4: one plan for all the writes, not one per texture.
+        if wrote {
+            self.replan_after_edit(false);
+        }
+        wrote
+    }
+
+    /// One step's follow-ups (`follow`), written as one snapshot. While that step is still the top one (`key` is its
+    /// merge key) they fold into it, as the encoding cleanup folds (no push, so a Redo stack behind it stays); after
+    /// another edit they are a step of their own. True when anything changed.
+    fn follow_step<'a>(
+        &mut self,
+        key: &str,
+        follow: impl Iterator<Item = &'a history::Follow>,
+    ) -> bool {
+        let (Some(p), Some(s)) = (self.project.as_ref(), self.sets_doc.as_ref()) else {
+            return false;
+        };
+        let before = Self::snapshot_of(Some(p), Some(s));
+        let previous_type_alpha = p.type_alpha_edit;
+        let dirty = (p.is_dirty(), s.is_dirty());
         let profile_of = |m: &Self, k: &str| {
             m.item(k)
                 .and_then(|i| i.job.as_ref())
                 .map(|j| j.profile.clone())
         };
-        for (k, row, w, merge) in std::mem::take(&mut self.weighting_follow) {
-            let Some(profile) = profile_of(self, &k) else {
-                continue;
-            };
-            if fields::weighting_value(row, &profile) != json!(w) {
-                self.write_weighting(&k, (row, &w), &profile, merge, false);
+        let mut label = None;
+        self.batch = true;
+        for f in follow {
+            match f {
+                history::Follow::Weighting { key: k, row, pick } => {
+                    let Some(profile) = profile_of(self, k) else {
+                        continue;
+                    };
+                    if fields::weighting_value(row, &profile) != json!(pick) {
+                        label.get_or_insert_with(|| format!("Change {}", bulk::field_label(row)));
+                        self.write_weighting(k, (*row, pick), &profile, key.to_string(), false);
+                    }
+                }
+                history::Follow::FormatReset { key: k } => {
+                    let left = profile_of(self, k)
+                        .is_some_and(|p| fields::field_hidden(&p, fields::BC1_WEIGHTING));
+                    if left {
+                        let l = label
+                            .get_or_insert_with(|| field_step_label("Reset", "format"))
+                            .clone();
+                        let k = k.clone();
+                        self.edit_docs(&l, None, false, move |p, _| {
+                            p.clear_file_value(&k, fields::BC1_WEIGHTING)
+                        });
+                    }
+                }
             }
         }
-        for (k, merge) in std::mem::take(&mut self.format_reset_follow) {
-            let left = profile_of(self, &k)
-                .is_some_and(|p| fields::field_hidden(&p, fields::BC1_WEIGHTING));
-            if left {
-                let label = field_step_label("Reset", "format");
-                self.edit_docs(&label, Some(merge), false, move |p, _| {
-                    p.clear_file_value(&k, fields::BC1_WEIGHTING)
-                });
+        self.batch = false;
+        let after = Self::snapshot_of(self.project.as_ref(), self.sets_doc.as_ref());
+        match self.history.undo.last_mut() {
+            _ if after == before => {
+                // `touch` marked the documents dirty for an equal write (as `record_step` undoes it).
+                if let Some(p) = self.project.as_mut() {
+                    p.set_dirty(dirty.0);
+                }
+                if let Some(s) = self.sets_doc.as_mut() {
+                    s.set_dirty(dirty.1);
+                }
+                false
+            }
+            Some(last) if last.merge.as_deref() == Some(key) && last.after == before => {
+                last.after = after;
+                true
+            }
+            _ => {
+                let label = label.unwrap_or_else(|| field_step_label("Reset", "format"));
+                self.record_step(&label, Some(key.into()), before, dirty, previous_type_alpha)
+                    .is_some()
             }
         }
-        // Note FO4: one plan for all the writes, not one per texture.
-        let wrote = self.history.pushes != pushes;
-        if wrote {
-            self.replan_after_edit(false);
-        }
-        wrote
     }
 
     /// An `sdc.toml` edit (a read-only `sdc.toml` ignores it), re-planned. The sets document is not touched, so
@@ -4861,9 +4941,9 @@ impl AppModel {
         self.bulk.report = None;
         // Task 9 (Z11): restoring a state as it was is no sub-type change to clean up after.
         self.reset_type_follow();
-        // Note FC8 ledger minor: a weighting re-write queued for the plan of the step undone no longer applies.
-        self.weighting_follow.clear();
-        self.format_reset_follow.clear();
+        // Note FC8 ledger minor: a follow-up queued for the plan of the step undone no longer applies (a Redo queues the
+        // redone step's own again, `redo`).
+        self.follow.clear();
         self.reencode_follow = None;
         // Fast re-plan: a step that leaves the sets document as it is may send a partial (`replan` checks the rest).
         // Compared as the edit path compares its snapshots (Minor 3: no sets document on both sides is unchanged).
@@ -5157,6 +5237,20 @@ impl AppModel {
             }
         }
         self.apply_snapshot(&c, true);
+        // Note LY4: an Undo before the step's settled plan ran its follow-ups restored a state without them, so the
+        // redone step's plan runs them again, folded into the redone step under its key (a follow-up that already ran
+        // finds nothing left to do).
+        if !c.follow.is_empty() {
+            let key = c.merge.clone().unwrap_or_else(|| {
+                // Unique while no step is pushed: the depth tells two redone steps apart.
+                format!("redo#{}#{}", self.history.pushes, self.history.undo.len())
+            });
+            if let Some(top) = self.history.undo.last_mut() {
+                top.merge = Some(key.clone());
+            }
+            self.follow
+                .extend(c.follow.iter().map(|f| (f.clone(), key.clone())));
+        }
         self.undo_noted(
             if self.centre_over_meshes {
                 "Redone"
@@ -5255,14 +5349,20 @@ impl AppModel {
                     || p.file_value(item_key, row)
                         .is_some_and(|v| v != json!("linear"))
             });
-            // Unique per pick, so two picks stay two steps; the follow-up joins this one.
-            let merge = format!("{row}#{}", self.history.pushes);
-            self.write_weighting(item_key, (row, w), &profile, merge.clone(), true);
+            // Unique per pick, so two picks stay two steps; the follow-up joins this one, or a bulk or Copy batch's step
+            // (Note LY4). Queued before the write, so the step records it (`history::Command::follow`).
+            let own = format!("{row}#{}", self.history.pushes);
+            let merge = if hides { self.follow_key(own) } else { own };
             // Note FO4: one entry per texture, so a bulk or copy pick completes every one.
             if hides {
-                self.weighting_follow
-                    .push((item_key.to_string(), row, w.to_string(), merge));
+                let pick = history::Follow::Weighting {
+                    key: item_key.to_string(),
+                    row,
+                    pick: w.to_string(),
+                };
+                self.follow.push((pick, merge.clone()));
             }
+            self.write_weighting(item_key, (row, w), &profile, merge, true);
             return;
         }
         // Note JS7 (N-34): the user's Data on a key the share step listed is the user's own value now.
@@ -5301,14 +5401,21 @@ impl AppModel {
             return;
         };
         // Note LY4: the inherited format is known once the reset's plan settles; off BC1 and BC3 the own channel pick
-        // then goes, in this step (`follow_weighting`).
+        // then goes, in this step or the batch's (`follow_weighting`). Queued before the write, so the step records it.
         let own = |f| project.file_value(item_key, f).is_some();
-        let merge = (field == "format" && own("format") && own(fields::BC1_WEIGHTING))
-            .then(|| format!("format-reset#{}", self.history.pushes));
+        let resets = field == "format" && own("format") && own(fields::BC1_WEIGHTING);
+        let merge =
+            resets.then(|| self.follow_key(format!("format-reset#{}", self.history.pushes)));
+        if let Some(merge) = &merge {
+            let reset = history::Follow::FormatReset {
+                key: item_key.to_string(),
+            };
+            self.follow.push((reset, merge.clone()));
+        }
         let k = item_key.to_string();
         let f = field.to_string();
         let label = field_step_label("Reset", field);
-        self.edit_docs(&label, merge.clone(), true, move |p, _| {
+        self.edit_docs(&label, merge, true, move |p, _| {
             p.clear_file_value(&k, &f);
             // The Format row writes the tag with the format (`set_format`), so its reset clears both.
             if f == "format" {
@@ -5328,13 +5435,6 @@ impl AppModel {
                 p.clear_file_value(&k, fields::GUARD_A_ALIAS);
             }
         });
-        if let Some(merge) = merge {
-            // In a bulk reset the batch records the step, under the same key (no push happens inside a batch).
-            if self.batch {
-                self.batch_merge = Some(merge.clone());
-            }
-            self.format_reset_follow.push((item_key.to_string(), merge));
-        }
     }
 
     /// A confirmation writes the value explicitly, or adds the code to the file's `allow` (M3a spec §5.2).

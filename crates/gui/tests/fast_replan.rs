@@ -1364,6 +1364,7 @@ fn a_bulk_format_reset_drops_the_channel_picks_in_its_step() {
     let keys = two_channel_picks(&mut m);
     let steps = m.history.undo.len();
     m.apply_bulk_edit(&keys, "format", BulkOp::Clear);
+    let pushes = m.history.pushes;
     let (partials, full) = collect(&mut m, 1, 1);
     assert!(
         matches!(partials[0], WorkerMsg::Partial { result: Ok(_), .. }),
@@ -1387,6 +1388,8 @@ fn a_bulk_format_reset_drops_the_channel_picks_in_its_step() {
         );
     }
     assert_eq!(m.history.undo.len(), steps + 1, "in the bulk reset's step");
+    // Final review 4: both drops are one snapshot folded into the reset's step, not one step pushed per texture.
+    assert_eq!(m.history.pushes, pushes, "no push per texture");
     m.undo();
     assert!(m.wait_idle(Duration::from_secs(60)));
     for k in &keys {
@@ -1396,6 +1399,219 @@ fn a_bulk_format_reset_drops_the_channel_picks_in_its_step() {
             "{k}: one Undo"
         );
     }
+}
+
+/// Note LY4 (final review 3, CODING_STANDARDS B3b): a Format reset over rock01's own channel pick is undone before
+/// its full plan lands, so its follow-up never ran, then redone. The step keeps its follow-up, so the redone reset's
+/// fast re-plan writes nothing and its full plan drops the pick in the redone step: no hidden override, no Note, and
+/// one Undo still brings back BC1 and the pick.
+#[test]
+fn a_redo_after_an_early_undo_completes_the_format_reset() {
+    use engine::config::{ColorTag, Format};
+    use sdc_gui::model::fields::BC1_WEIGHTING;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |_| {});
+    decided(&mut m, ROCK, Subtype::Diffuse);
+    m.hold_plan_results = false;
+    m.set_format(ROCK, Format::Bc1, ColorTag::Unorm);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.hold_plan_results = true;
+    let steps = m.history.undo.len();
+    m.clear_field(ROCK, "format");
+    let (reset_p, reset_f) = collect(&mut m, 1, 1);
+    deliver(&mut m, reset_p);
+    assert_eq!(
+        bc1_state(&m, ROCK),
+        (Format::Bc7, Some(json!("channel")), true),
+        "premise: the reset's partial alone writes nothing"
+    );
+    m.undo();
+    let (undo_p, undo_f) = collect(&mut m, 1, 1);
+    m.redo();
+    let (redo_p, redo_f) = collect(&mut m, 1, 1);
+    deliver(&mut m, redo_p);
+    assert_eq!(
+        bc1_state(&m, ROCK),
+        (Format::Bc7, Some(json!("channel")), true),
+        "the redone reset's partial writes nothing"
+    );
+    // The older messages are stale by now and dropped; the redone reset's full plan lands last.
+    let rest = reset_f
+        .into_iter()
+        .chain(undo_p)
+        .chain(undo_f)
+        .chain(redo_f)
+        .collect();
+    finish(&mut m, rest);
+    assert_eq!(
+        bc1_state(&m, ROCK),
+        (Format::Bc7, None, false),
+        "the redone reset's full plan drops it"
+    );
+    assert_eq!(m.history.undo.len(), steps + 1, "in the redone step");
+    m.undo();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(
+        bc1_state(&m, ROCK),
+        (Format::Bc1, Some(json!("channel")), false),
+        "one Undo"
+    );
+}
+
+/// Note LY4 (final review 4, CODING_STANDARDS B3b): leaf owns `perceptual = true` over the project's inherited `true`.
+/// A Channel weighted pick by Copy settings or by a bulk edit clears the own flag (CP10), so the inherited Perceptual
+/// still wins on the fast re-plan, and the full plan's follow-up (FC8) writes `perceptual = false`. The follow-up
+/// joins the Copy's or the bulk edit's step: one Undo brings back leaf's own `perceptual = true` and no pick.
+#[test]
+fn a_copied_or_bulk_channel_pick_and_its_follow_up_are_one_step() {
+    use engine::config::{Bc1Weights, ColorTag, Format};
+    use sdc_gui::model::bulk::BulkOp;
+    use sdc_gui::model::fields::BC1_WEIGHTING;
+    for how in ["copy", "bulk"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = open(d.path(), |root| {
+            std::fs::write(
+                root.join("sdc.toml"),
+                "[defaults.encoder]\nperceptual = true\n",
+            )
+            .unwrap();
+        });
+        decided(&mut m, ROCK, Subtype::Diffuse);
+        decided(&mut m, LEAF, Subtype::Diffuse);
+        m.hold_plan_results = false;
+        m.decide(LEAF, Answer::Alpha(AlphaPolicy::Cutout));
+        for k in [ROCK, LEAF] {
+            m.set_format(k, Format::Bc1, ColorTag::Unorm);
+            assert!(m.wait_idle(Duration::from_secs(60)));
+        }
+        m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        m.project
+            .as_mut()
+            .unwrap()
+            .set_file_value(LEAF, "encoder.perceptual", &json!(true));
+        m.replan();
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        m.hold_plan_results = true;
+        let own = |m: &AppModel| {
+            (
+                own_of(m, LEAF, "encoder.perceptual"),
+                own_of(m, LEAF, BC1_WEIGHTING),
+            )
+        };
+        let encodes = |m: &AppModel| {
+            let p = job_of(m, LEAF).profile;
+            (p.encoder.perceptual, p.encoder.bc1_weights)
+        };
+        assert_eq!(own(&m), (Some(json!(true)), None), "premise: {how}");
+        let steps = m.history.undo.len();
+        if how == "copy" {
+            m.apply_copy_settings(ROCK, &[LEAF.to_string()], &[BC1_WEIGHTING.to_string()]);
+        } else {
+            m.apply_bulk_edit(
+                &[LEAF.to_string()],
+                BC1_WEIGHTING,
+                BulkOp::Set(json!("channel")),
+            );
+        }
+        let (partials, full) = collect(&mut m, 1, 1);
+        assert!(
+            matches!(partials[0], WorkerMsg::Partial { result: Ok(_), .. }),
+            "{how}: the fast path ran"
+        );
+        deliver(&mut m, partials);
+        assert_eq!(
+            own(&m),
+            (None, Some(json!("channel"))),
+            "{how}: the partial"
+        );
+        assert!(
+            encodes(&m).0,
+            "{how}: on the partial the inherited Perceptual still wins"
+        );
+        finish(&mut m, full);
+        assert_eq!(
+            own(&m),
+            (Some(json!(false)), Some(json!("channel"))),
+            "{how}: the full plan's follow-up"
+        );
+        assert_eq!(encodes(&m), (false, Some(Bc1Weights::Channel)), "{how}");
+        assert_eq!(m.history.undo.len(), steps + 1, "{how}: one step");
+        m.undo();
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert_eq!(own(&m), (Some(json!(true)), None), "{how}: one Undo");
+    }
+}
+
+/// Note LY4 (final review 4, CODING_STANDARDS B3b): leaf, its own BC1 or BC3 with its own channel pick, becomes a
+/// height map, a grey map that takes BC4 or R8 only. The fast re-plan writes nothing; the full plan's automatic
+/// cleanup (Note JG3) clears the format, and the next settled plan drops the pick the inherited format leaves inert,
+/// both in the type edit's step: one Undo brings back the type, the format and the pick.
+#[test]
+fn an_automatic_format_clear_drops_the_channel_pick_in_the_type_edits_step() {
+    use engine::config::Format;
+    use sdc_gui::model::fields::BC1_WEIGHTING;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |_| {});
+    decided(&mut m, LEAF, Subtype::Diffuse);
+    m.hold_plan_results = false;
+    m.decide(LEAF, Answer::Alpha(AlphaPolicy::Cutout));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let allowed = |st| sdc_gui::model::format_rule::allowed(st, m.target);
+    let height = allowed(Subtype::Height);
+    let pair = allowed(Subtype::Diffuse)
+        .into_iter()
+        .find(|p| matches!(p.0, Format::Bc1 | Format::Bc3) && !height.contains(p))
+        .expect("a BC1 or BC3 diffuse encoding a height map does not allow");
+    m.set_format(LEAF, pair.0, pair.1);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.set_field(LEAF, BC1_WEIGHTING, json!("channel"));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.hold_plan_results = true;
+    let state = |m: &AppModel| {
+        (
+            job_of(m, LEAF).profile.subtype,
+            own_of(m, LEAF, "format").is_some(),
+            own_of(m, LEAF, BC1_WEIGHTING),
+        )
+    };
+    assert_eq!(
+        state(&m),
+        (Subtype::Diffuse, true, Some(json!("channel"))),
+        "premise"
+    );
+    let steps = m.history.undo.len();
+    m.set_field(LEAF, "subtype", json!(Subtype::Height));
+    let (partials, full) = collect(&mut m, 1, 1);
+    deliver(&mut m, partials);
+    let (_, format, pick) = state(&m);
+    assert_eq!(
+        (format, pick),
+        (true, Some(json!("channel"))),
+        "the partial (or its request for a full plan) writes nothing"
+    );
+    finish(&mut m, full);
+    let f = job_of(&m, LEAF).profile.format;
+    assert!(
+        !matches!(f, Format::Bc1 | Format::Bc3),
+        "premise: the normal's own format is {f:?}"
+    );
+    assert_eq!(
+        state(&m),
+        (Subtype::Height, false, None),
+        "the cleanup and its follow-up"
+    );
+    assert!(!bc1_state(&m, LEAF).2, "no ignored-setting Note");
+    assert_eq!(m.history.undo.len(), steps + 1, "in the type edit's step");
+    m.undo();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(
+        state(&m),
+        (Subtype::Diffuse, true, Some(json!("channel"))),
+        "one Undo"
+    );
 }
 
 /// Note LY4 (review A4, CODING_STANDARDS B3b): rock01 keeps the old Perceptual tick's own `perceptual = false` over an

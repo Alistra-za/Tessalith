@@ -29,6 +29,23 @@ pub struct Command {
     pub type_alpha: bool,
     /// Automatic listing removals unique to the before or after snapshot, respectively.
     pub normal_prunes: [BTreeMap<String, String>; 2],
+    /// Note LY4: the follow-ups this step queued for its settled plan (Note FC8), kept so a Redo queues them again.
+    pub follow: Vec<Follow>,
+}
+
+/// Note FC8 (LY4): what a settled plan completes inside the step that queued it, once the profile shows what the
+/// step's write left inherited.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Follow {
+    /// A weighting row's (`row`) pick on texture `key`, written again when a cleared own value hid an inherited one
+    /// (CP10).
+    Weighting {
+        key: String,
+        row: &'static str,
+        pick: String,
+    },
+    /// A Format reset on texture `key`: its own `encoder.bc1_weights` goes when the inherited format is not BC1 or BC3.
+    FormatReset { key: String },
 }
 
 impl Command {
@@ -69,6 +86,11 @@ impl History {
             {
                 last.after = c.after;
                 last.type_alpha |= c.type_alpha;
+                for f in c.follow {
+                    if !last.follow.contains(&f) {
+                        last.follow.push(f);
+                    }
+                }
                 for (side, prunes) in c.normal_prunes.into_iter().enumerate() {
                     for (key, word) in prunes {
                         last.record_prune(side, key, word);
@@ -294,6 +316,7 @@ mod tests {
                 created_file: None,
                 type_alpha: true,
                 normal_prunes: Default::default(),
+                follow: Vec::new(),
             });
         }
         history.undo_step();
@@ -349,7 +372,7 @@ mod tests {
             let expected = crate::project::apply_auto(text, &writes);
             let snapshot = Snapshot { sdc_toml: text.to_owned(), project: "same".into() };
             let mut history = History::default();
-            history.push(Command { label: "edit".into(), before: snapshot.clone(), after: snapshot, merge: None, created_file: None, type_alpha: false, normal_prunes: Default::default() });
+            history.push(Command { label: "edit".into(), before: snapshot.clone(), after: snapshot, merge: None, created_file: None, type_alpha: false, normal_prunes: Default::default(), follow: Vec::new() });
             history.apply_auto(&writes);
             assert_eq!(history.undo[0].before.sdc_toml, expected, "before {text:?}");
             assert_eq!(history.undo[0].after.sdc_toml, expected, "after {text:?}");
@@ -397,6 +420,7 @@ mod tests {
                 created_file: None,
                 type_alpha: false,
                 normal_prunes: Default::default(),
+                follow: Vec::new(),
             });
             history.apply_auto(std::slice::from_ref(&write));
             for side in [&history.undo[0].before, &history.undo[0].after] {
@@ -438,6 +462,7 @@ mod tests {
                 created_file: None,
                 type_alpha: true,
                 normal_prunes: Default::default(),
+                follow: Vec::new(),
             });
         }
         let writes = [AutoWrite {

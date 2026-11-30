@@ -19,6 +19,7 @@ fn cmd(label: &str, before: Snapshot, after: Snapshot, merge: Option<&str>) -> C
         created_file: None,
         type_alpha: false,
         normal_prunes: Default::default(),
+        follow: Vec::new(),
     }
 }
 
