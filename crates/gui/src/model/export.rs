@@ -86,12 +86,17 @@ pub struct ExportSummary {
 }
 
 /// What a not-written row is (Note LY): which writer refused it, so the drawer and the overwrite route it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RowKind {
     Dds,
-    Json { kind: JsonKind },
+    Json {
+        kind: JsonKind,
+    },
     Copy,
-    Sidecar,
+    /// `_sdc/generated.json` could not be merged into; `pending` is what it still has to record (Task 13).
+    Sidecar {
+        pending: crate::sets_doc::SideChanges,
+    },
     Nif,
 }
 
@@ -302,6 +307,13 @@ impl ExportModel {
     /// The final list: every row reported, sorted by path. The Files list re-reads on the new revision.
     pub(super) fn set_not_written(&mut self) {
         let mut rows = std::mem::take(&mut self.pending_rows);
+        rows.sort_by(|a, b| a.entry.path.cmp(&b.entry.path));
+        self.not_written = rows;
+        self.revision = REV.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The list as it is now, after an overwrite settled some rows without an export.
+    pub(super) fn replace_not_written(&mut self, mut rows: Vec<NotWrittenRow>) {
         rows.sort_by(|a, b| a.entry.path.cmp(&b.entry.path));
         self.not_written = rows;
         self.revision = REV.fetch_add(1, Ordering::Relaxed);

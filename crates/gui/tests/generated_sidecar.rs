@@ -12,6 +12,67 @@ const ROCK_SET: &str = "landscape/rock01";
 fn idle(m: &mut AppModel) {
     assert!(m.wait_idle(WAIT), "the model did not settle");
 }
+/// Task 13: an export whose hash record meets a sidecar that is not JSON keeps the file and lists it as a `Sidecar`
+/// row with the hashes it still has to record; Overwrite from the row writes valid JSON holding them, and the list
+/// is not stale afterwards. Catches a write that replaces the unreadable file, and a row that drops its pending hashes.
+#[test]
+fn a_malformed_sidecar_is_listed_and_overwritten_from_its_row() {
+    use engine::publish::{sha256_hex, NotWrittenReason};
+    use sdc_gui::model::export::RowKind;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    idle(&mut m);
+    let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+    std::fs::create_dir_all(side.parent().unwrap()).unwrap();
+    std::fs::write(&side, b"{not json").unwrap();
+    export_through(&mut m);
+    idle(&mut m);
+    assert!(m.export.summary.is_some(), "{:?}", m.review_gate());
+    assert_eq!(std::fs::read(&side).unwrap(), b"{not json", "kept");
+    let rows: Vec<_> = m
+        .export
+        .not_written
+        .iter()
+        .filter(|r| matches!(r.kind, RowKind::Sidecar { .. }))
+        .collect();
+    assert_eq!(rows.len(), 1, "{:?}", m.export.not_written);
+    assert_eq!(rows[0].entry.path, side);
+    assert_eq!(rows[0].entry.reason, NotWrittenReason::Unparsable);
+    assert_eq!(
+        rows[0].entry.disk_sha256.as_deref(),
+        Some(sha256_hex(b"{not json").as_str())
+    );
+    assert!(
+        m.export
+            .notes
+            .iter()
+            .any(|n| n == sdc_gui::model::SIDECAR_KEPT),
+        "{:?}",
+        m.export.notes
+    );
+    for r in &mut m.export.not_written {
+        r.selected = matches!(r.kind, RowKind::Sidecar { .. });
+    }
+    m.overwrite_not_written().unwrap();
+    let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&side).unwrap())
+        .expect("the overwrite writes valid JSON");
+    let json = pgp_json_path(&m);
+    let key = sdc_gui::model::history::record_key(&json);
+    assert!(
+        written["pgp_json_sha256"].get(&key).is_some(),
+        "the pending hash is recorded: {written}"
+    );
+    assert!(written.get("last_json_sha256").is_some(), "{written}");
+    assert!(
+        !m.export
+            .not_written
+            .iter()
+            .any(|r| matches!(r.kind, RowKind::Sidecar { .. })),
+        "the row is settled"
+    );
+    assert!(!m.not_written_stale(), "the write is not an edit");
+}
+
 /// BD2/P21, superseded: the JSON hash is recorded at write time, so discarding the unsaved edits after an export
 /// does not make the next export ask about Tessalith's own JSON.
 #[test]

@@ -764,7 +764,7 @@ impl super::json_finish::Guarded for PendingXpmf {
     fn record(
         d: &mut crate::sets_doc::SetsDoc,
         shas: &BTreeMap<String, String>,
-    ) -> std::io::Result<()> {
+    ) -> std::io::Result<crate::sets_doc::SideWrite> {
         d.set_xpmf_shas(shas)
     }
     fn planned(&self, written: &dyn Fn(&Path) -> bool) -> Vec<super::json_finish::PlannedFolder> {

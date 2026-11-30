@@ -191,7 +191,10 @@ pub(super) trait Guarded {
     ) -> BTreeMap<String, String>;
     /// Files of this export that now hold their text (for the Also walk).
     fn current(&self) -> Vec<PathBuf>;
-    fn record(d: &mut SetsDoc, shas: &BTreeMap<String, String>) -> std::io::Result<()>;
+    fn record(
+        d: &mut SetsDoc,
+        shas: &BTreeMap<String, String>,
+    ) -> std::io::Result<crate::sets_doc::SideWrite>;
     /// E7 (ruling 3c-50): the files `write` may go through, per folder in its order, each with its text when that and
     /// whether it is written are decided before the run, else `None`. `written` says whether this run may write a file
     /// (a DDS output).
@@ -280,8 +283,7 @@ impl AppModel {
         };
         let was_dirty = d.defer_record_save();
         let side = P::record(d, &shas);
-        if d.read_only() {
-            self.export.notes.push(super::sidecar_only_note(&side));
+        if self.note_side(side) {
             return;
         }
         self.save_hash_record(was_dirty);

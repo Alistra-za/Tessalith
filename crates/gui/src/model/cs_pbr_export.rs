@@ -273,7 +273,7 @@ impl super::json_finish::Guarded for PendingCs {
     fn record(
         d: &mut crate::sets_doc::SetsDoc,
         shas: &BTreeMap<String, String>,
-    ) -> std::io::Result<()> {
+    ) -> std::io::Result<crate::sets_doc::SideWrite> {
         d.set_cs_pbr_shas(shas)
     }
     fn planned(

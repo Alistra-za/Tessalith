@@ -91,13 +91,16 @@ pub const EXPORT_WITHOUT_REVIEW_WAIT: &str =
 pub const SIDECAR_ONLY: &str =
     "hash recorded in _sdc/generated.json only: sdc-project.toml is read-only";
 
-/// Note FC14: the note for a hash recorded while `sdc-project.toml` is read-only, from the sidecar write's result.
-fn sidecar_only_note(written: &std::io::Result<()>) -> String {
-    match written {
-        Ok(()) => SIDECAR_ONLY.into(),
-        Err(e) => format!("hash not recorded: {e}"),
-    }
-}
+/// Task 13: another Tessalith held `_sdc/generated.lock` for the whole wait.
+pub const SIDECAR_LOCKED: &str =
+    "hash not recorded: another Tessalith is writing _sdc/generated.json";
+/// Task 13: `_sdc/generated.json` was kept (not readable as JSON, changed meanwhile, a link), and `sdc-project.toml`
+/// holds the hashes.
+pub const SIDECAR_KEPT: &str =
+    "_sdc/generated.json could not be read; hashes recorded in sdc-project.toml only";
+/// Task 13: the same while `sdc-project.toml` is read-only, so no hash is recorded anywhere.
+pub const SIDECAR_KEPT_READ_ONLY: &str =
+    "hash not recorded: _sdc/generated.json could not be read and sdc-project.toml is read-only";
 
 /// How long the "Undid/Redid" note stays in the status line (AG15).
 const UNDO_NOTE_FOR: Duration = Duration::from_secs(5);
@@ -2831,22 +2834,36 @@ impl AppModel {
         if self.export.running.is_some() {
             return Err("An export is running.".into());
         }
+        let selected = |r: &&export::NotWrittenRow| r.selected && r.approvable();
+        let sidecar = |r: &export::NotWrittenRow| matches!(r.kind, export::RowKind::Sidecar { .. });
         let approvals: BTreeMap<String, (PathBuf, String)> = self
             .export
             .not_written
             .iter()
-            .filter(|r| r.selected)
+            .filter(selected)
+            .filter(|r| !sidecar(r))
             .filter_map(|r| {
                 let sha = r.entry.disk_sha256.clone()?;
                 let key = engine::publish::path_key(&r.entry.path);
                 Some((key, (r.entry.path.clone(), sha)))
             })
             .collect();
-        if approvals.is_empty() {
+        let sidecar_rows = self
+            .export
+            .not_written
+            .iter()
+            .filter(selected)
+            .filter(|r| sidecar(r))
+            .count();
+        if approvals.is_empty() && sidecar_rows == 0 {
             return Err("Nothing that can be overwritten is selected.".into());
         }
         if self.not_written_stale() {
             return Err("The project changed since this export; export again to choose".into());
+        }
+        let refused = self.overwrite_sidecar_rows();
+        if approvals.is_empty() {
+            return Ok(());
         }
         let intent = ExportIntent {
             approvals,
@@ -2854,7 +2871,68 @@ impl AppModel {
             revision: self.project_revision(),
         };
         self.export_go_with(Some(intent));
+        // The export starts a new list; a sidecar row that is still refused belongs on it.
+        if self.export.running.is_some() {
+            self.export.pending_rows.extend(refused);
+        }
         Ok(())
+    }
+
+    /// Task 13: Overwrite on the selected `Sidecar` rows, each straight from its row (no export carries it). A row that
+    /// is written leaves the list; one that is refused again keeps its place with the new reason and hash and is
+    /// returned. The project's own revision moves with the write, so the list's is brought along: nothing the user
+    /// edited changed.
+    fn overwrite_sidecar_rows(&mut self) -> Vec<export::NotWrittenRow> {
+        use crate::sets_doc::SideWrite;
+        let rows = std::mem::take(&mut self.export.not_written);
+        let mut list = Vec::with_capacity(rows.len());
+        let mut refused = vec![];
+        for mut row in rows {
+            let (export::RowKind::Sidecar { pending }, true, Some(sha)) =
+                (&row.kind, row.selected, row.entry.disk_sha256.clone())
+            else {
+                list.push(row);
+                continue;
+            };
+            let pending = pending.clone();
+            let Some(d) = self.sets_doc.as_mut() else {
+                list.push(row);
+                continue;
+            };
+            match d.overwrite_sidecar(&sha, &pending) {
+                Ok(SideWrite::Written | SideWrite::Unchanged) => {}
+                Ok(SideWrite::Refused {
+                    reason,
+                    observation,
+                    pending,
+                }) => {
+                    row.entry.reason = reason;
+                    row.entry.disk_sha256 = match observation {
+                        engine::publish::Observation::Present { sha256 } => Some(sha256),
+                        _ => None,
+                    };
+                    row.kind = export::RowKind::Sidecar { pending };
+                    row.selected = false;
+                    refused.push(row.clone());
+                    list.push(row);
+                }
+                Ok(SideWrite::Locked) => {
+                    self.messages
+                        .notify(messages::Severity::Warning, SIDECAR_LOCKED);
+                    list.push(row);
+                }
+                Err(e) => {
+                    self.messages.notify(
+                        messages::Severity::Warning,
+                        format!("_sdc/generated.json not written: {e}"),
+                    );
+                    list.push(row);
+                }
+            }
+        }
+        self.export.replace_not_written(list);
+        self.export.revision_at_end = Some(self.project_revision());
+        refused
     }
 
     /// Note LY: Keep on the not-written list: the files stay as they are and the list is cleared, with a note.
@@ -3869,11 +3947,73 @@ impl AppModel {
         };
         let was_dirty = d.defer_record_save();
         let side = d.set_copy_shas(&shas);
-        if d.read_only() {
-            self.export.notes.push(sidecar_only_note(&side));
+        if self.note_side(side) {
             return;
         }
         self.save_hash_record(was_dirty);
+    }
+
+    /// What a write of `_sdc/generated.json` says to the user (Task 13): a note, and for a refusal one `Sidecar` row of
+    /// the export's list, which carries what is still to be recorded (a second refusal of the same export adds its
+    /// changes to that row). Returns whether `sdc-project.toml` is read-only, which then has no saved copy to make.
+    fn note_side(&mut self, side: std::io::Result<crate::sets_doc::SideWrite>) -> bool {
+        use crate::sets_doc::SideWrite;
+        let Some(d) = self.sets_doc.as_ref() else {
+            return false;
+        };
+        let read_only = d.read_only();
+        let path = d.sidecar_path();
+        let note = |notes: &mut Vec<String>, text: String| {
+            if !notes.contains(&text) {
+                notes.push(text);
+            }
+        };
+        match side {
+            Ok(SideWrite::Written | SideWrite::Unchanged) if read_only => {
+                note(&mut self.export.notes, SIDECAR_ONLY.into());
+            }
+            Ok(SideWrite::Written | SideWrite::Unchanged) => {}
+            Ok(SideWrite::Locked) => note(&mut self.export.notes, SIDECAR_LOCKED.into()),
+            Ok(SideWrite::Refused {
+                reason,
+                observation,
+                pending,
+            }) => {
+                let text = if read_only {
+                    SIDECAR_KEPT_READ_ONLY
+                } else {
+                    SIDECAR_KEPT
+                };
+                note(&mut self.export.notes, text.into());
+                let entry = engine::publish::NotWritten {
+                    path,
+                    reason,
+                    disk_sha256: match observation {
+                        engine::publish::Observation::Present { sha256 } => Some(sha256),
+                        _ => None,
+                    },
+                    staged_left: None,
+                };
+                let rows = &mut self.export.pending_rows;
+                let mut pending = Some(pending);
+                for row in rows.iter_mut() {
+                    if let export::RowKind::Sidecar { pending: held } = &mut row.kind {
+                        held.merge(&pending.take().unwrap_or_default());
+                        row.entry = entry.clone();
+                    }
+                }
+                if let Some(pending) = pending {
+                    rows.push(export::NotWrittenRow {
+                        kind: export::RowKind::Sidecar { pending },
+                        entry,
+                        selected: false,
+                    });
+                }
+            }
+            Err(e) if read_only => note(&mut self.export.notes, format!("hash not recorded: {e}")),
+            Err(_) => {}
+        }
+        read_only
     }
 
     /// The hash recorded for Tessalith's last PGPatcher JSON at `path` (#43: per name), which Review's preview reads.
@@ -3897,10 +4037,9 @@ impl AppModel {
         // the exact path written.
         let mut shas = history::normalized_records(&d.pgp_json_shas());
         history::put_record(&mut shas, path, sha.to_string());
-        let side = d.set_last_json_sha256(sha).and(d.set_pgp_json_shas(&shas));
+        let side = d.record_pgp_json(&shas, sha);
         // Note FC11 (supersedes P21's next-export ask): a read-only document still gets the sidecar's record.
-        if d.read_only() {
-            self.export.notes.push(sidecar_only_note(&side));
+        if self.note_side(side) {
             return;
         }
         self.save_hash_record(was_dirty);
@@ -6903,7 +7042,7 @@ mod tests {
             .export
             .not_written
             .iter()
-            .map(|r| (r.kind, r.entry.path.clone(), r.entry.reason.clone()))
+            .map(|r| (r.kind.clone(), r.entry.path.clone(), r.entry.reason.clone()))
             .collect();
         let pgp = export::RowKind::Json {
             kind: review::JsonKind::PgPatcher,
@@ -6915,6 +7054,51 @@ mod tests {
             p.display()
         );
         assert!(m.messages.entries().any(|e| e.text == toast));
+    }
+
+    /// Task 13: a read-only `sdc-project.toml` and a sidecar that is not JSON say the hash was not recorded (nothing
+    /// holds it), and Overwrite from the row still writes the pending hashes: it needs no document. Catches the
+    /// writable-document note on a read-only one, and an overwrite that waits for a document it cannot save.
+    #[test]
+    fn the_read_only_note_says_hash_not_recorded() {
+        use crate::sets_doc::SetsDoc;
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(crate::sets_doc::FILE_NAME), "[[sets]\nbroken").unwrap();
+        let mut m = bare_model();
+        m.sets_doc = Some(SetsDoc::open(d.path()));
+        let doc = m.sets_doc.as_mut().unwrap();
+        assert!(doc.read_only(), "guard: the document is read-only");
+        let side = doc.sidecar_path();
+        std::fs::create_dir_all(side.parent().unwrap()).unwrap();
+        std::fs::write(&side, b"{not json").unwrap();
+        let written = doc.set_cs_pbr_shas(&[("a.json".to_string(), "1".to_string())].into());
+        assert!(m.note_side(written), "the document is read-only");
+        assert_eq!(
+            m.export.notes,
+            [SIDECAR_KEPT_READ_ONLY],
+            "the exact read-only note"
+        );
+        assert_eq!(
+            SIDECAR_KEPT_READ_ONLY,
+            "hash not recorded: _sdc/generated.json could not be read and sdc-project.toml is read-only"
+        );
+        assert_eq!(std::fs::read(&side).unwrap(), b"{not json");
+        m.finish_export_result();
+        let [row] = &mut m.export.not_written[..] else {
+            panic!("one row: {:?}", m.export.not_written);
+        };
+        let export::RowKind::Sidecar { pending } = &row.kind else {
+            panic!("a sidecar row: {:?}", row.kind);
+        };
+        assert_eq!(
+            pending.tables["cs_pbr_sha256"]["a.json"].as_deref(),
+            Some("1")
+        );
+        row.selected = true;
+        m.overwrite_not_written().unwrap();
+        let now: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&side).unwrap()).unwrap();
+        assert_eq!(now["cs_pbr_sha256"]["a.json"], "1");
     }
 
     /// Note FC5: a cancelled run makes no NIF export due; a run that ended otherwise (here a failure) does.

@@ -107,6 +107,8 @@ pub enum NotWrittenReason {
     ChangedSinceApproved,
     // FS-C6: the path is a link (a symbolic link or junction), the user's setup; it is never replaced.
     Link,
+    // Task 13: a file Tessalith must merge into (`_sdc/generated.json`) holds bytes that are not JSON.
+    Unparsable,
 }
 
 impl fmt::Display for NotWrittenReason {
@@ -128,6 +130,7 @@ impl fmt::Display for NotWrittenReason {
             NotWrittenReason::Link => f.write_str(
                 "is a link (a symbolic link or junction), which Tessalith never replaces",
             ),
+            NotWrittenReason::Unparsable => f.write_str("could not be read as JSON"),
         }
     }
 }

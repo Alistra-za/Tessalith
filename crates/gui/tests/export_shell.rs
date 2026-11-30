@@ -3761,8 +3761,13 @@ fn assert_every_changed_file_is_listed(mut m: AppModel, dir: &std::path::Path) {
     let folders = w.also_folders();
     let manifest_of = |p: &std::path::Path| {
         let manifest = p.with_file_name("manifest.jsonl");
+        let sidecar = p.with_file_name("generated.json");
         (p.file_name() == Some("manifest.lock".as_ref()) && listed.contains(&manifest))
             .then_some(manifest)
+            .or_else(|| {
+                (p.file_name() == Some("generated.lock".as_ref()) && listed.contains(&sidecar))
+                    .then_some(sidecar)
+            })
     };
     let changed: std::collections::BTreeSet<std::path::PathBuf> = changed
         .into_iter()

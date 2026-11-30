@@ -1380,3 +1380,39 @@ fn a_case_only_rename_with_unchanged_text_keeps_the_file() {
     let key = sdc_gui::model::history::record_key(&m.join("iron_m.json"));
     assert_eq!(rec.get(&key), Some(&sha256_hex(text.as_bytes())));
 }
+
+/// The second process of the lock tests (`engine::publish::test_support::LockChild`); a plain run only says so
+/// (Note LH3).
+#[test]
+fn lock_child() {
+    engine::publish::test_support::run_lock_child()
+}
+
+/// Task 13: a writer meets another process holding `_sdc/generated.lock`: after the wait it reports `Locked` and writes
+/// nothing; once the other lets go it writes. Catches a read-merge-write without the lock, which writes at once.
+#[cfg(windows)]
+#[test]
+fn a_writer_is_refused_while_another_process_holds_the_lock() {
+    use engine::publish::test_support::LockChild;
+    use sdc_gui::sets_doc::{SetsDoc, SideChanges, SideWrite};
+    let d = tempfile::tempdir().unwrap();
+    let mut doc = SetsDoc::open(d.path());
+    let side = doc.sidecar_path();
+    let changes = SideChanges {
+        tables: [(
+            "cs_pbr_sha256".to_string(),
+            [("a.json".to_string(), Some("1".to_string()))].into(),
+        )]
+        .into(),
+        last_json_sha256: None,
+    };
+    let child = LockChild::spawn(
+        "not_written::lock_child",
+        &side.with_file_name("generated.lock"),
+    );
+    assert_eq!(doc.record_changes(&changes).unwrap(), SideWrite::Locked);
+    assert!(!side.exists(), "nothing is written under another's lock");
+    child.release();
+    assert_eq!(doc.record_changes(&changes).unwrap(), SideWrite::Written);
+    assert!(read(&side).starts_with(b"{"));
+}

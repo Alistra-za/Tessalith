@@ -814,7 +814,7 @@ fn replaced_spelling(
 
 /// E7, the listing rules (rulings 3c-48, 3c-51, 3c-52, 3c-57, 3c-62), between two `tree_hashes` snapshots taken around one
 /// export. Every file whose bytes or name changed is listed, lies under a listed Also folder, or is credited to the one
-/// listed entry that causes it, by one of five kinds, each bound to its entry, its folder and its direction:
+/// listed entry that causes it, by one of six kinds, each bound to its entry, its folder and its direction:
 /// (a) `<document>.recovery` REMOVED, beside a listed document the export saves (`sdc.toml`, `sdc-project.toml`: the
 ///     two `AppModel::save` writes and clears a recovery for);
 /// (b) the selected case twin of a listed guarded JSON REMOVED, with its pre-run hash and a passing finisher phase;
@@ -823,7 +823,8 @@ fn replaced_spelling(
 /// (d) the autosave `nif-edits\<hash>.toml` of a listed NIF record's data path REMOVED, under the session's own scan
 ///     store `store` only (Note GD5);
 /// (e) `manifest.lock` CREATED beside a listed engine manifest: the manifest's cross-process lock, Tessalith's own
-///     bookkeeping, which the first append creates and nothing deletes (Note LY).
+///     bookkeeping, which the first append creates and nothing deletes (Note LY);
+/// (f) `generated.lock` CREATED beside the listed `generated.json`: its cross-process lock, the same bookkeeping.
 ///
 /// An entry changed when its own path, a file credited to it or (a folder) a file under it changed; every entry that
 /// did not change must be marked run-dependent. Returns the changed paths and any violations.
@@ -876,7 +877,7 @@ pub fn compare_listing(
     }
 }
 
-/// The listed entry a changed file not on the list counts under, by the five kinds of `listing_violations`, each bound
+/// The listed entry a changed file not on the list counts under, by the six kinds of `listing_violations`, each bound
 /// to the entry kind that causes it. `moved`: the records whose move aside (c) is used up.
 fn credit(
     p: &Path,
@@ -888,7 +889,7 @@ fn credit(
     removals: &RemovalCredits,
 ) -> Option<usize> {
     use sdc_gui::model::review::{
-        HOVER_MANIFEST, HOVER_NIF_RECORD, HOVER_PROJECT_TOML, HOVER_SDC_TOML,
+        HOVER_GENERATED, HOVER_MANIFEST, HOVER_NIF_RECORD, HOVER_PROJECT_TOML, HOVER_SDC_TOML,
     };
     let name = p.file_name()?.to_string_lossy().into_owned();
     let removed = before.contains_key(p) && !after.contains_key(p);
@@ -933,6 +934,12 @@ fn credit(
     if created && name == "manifest.lock" {
         // (e) the manifest's cross-process lock file, created by its first append.
         if let Some(i) = find(&|e| e.hover == HOVER_MANIFEST && e.path.parent() == p.parent()) {
+            return Some(i);
+        }
+    }
+    if created && name == "generated.lock" {
+        // (f) the sidecar's cross-process lock file, created by the first record merged into `generated.json`.
+        if let Some(i) = find(&|e| e.hover == HOVER_GENERATED && e.path.parent() == p.parent()) {
             return Some(i);
         }
     }

@@ -995,7 +995,7 @@ impl AppModel {
                     true,
                 );
             }
-            // `put_side` writes the sidecar only for a value it does not hold.
+            // `record_changes` writes the sidecar only for a value it does not hold (here: as this instance holds it).
             if r.side_changed() || run_records {
                 put(
                     WriteKind::Other,
