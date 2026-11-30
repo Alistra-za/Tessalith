@@ -47,7 +47,7 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         // reported as an older encode too (ruling BC6H-Q1); `--ev --property bc6h_uf16` re-encodes only the BC6H outputs.
         // shortcut: a format = "bc6h_uf16" set by hand on any other sub-type is not marked. If that is reported, add a
         // BC6H-scoped `ispctc_patch` tag compared like `rgbcx_patch` (in api::currency) instead of moving more arms.
-        Subtype::PbrEmissive | Subtype::HdrSky => ENGINE_VERSION,
+        Subtype::PbrEmissive | Subtype::HdrSky => "3.2.0",
         // 3.2: Kaiser's taps are the kernel's mean over each source texel (Note LX8), so every sub-type that can reach
         // Kaiser (sRGB colour through the polyphase chain or a down-resize; `ui_sky` through a resize even with mips
         // off) follows the current version. The cubemap's faces use their own area resize, and complex grass falls
@@ -65,14 +65,14 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         | Subtype::SubsurfaceTint
         | Subtype::BacklightTint
         | Subtype::PbrSubsurface
-        | Subtype::PbrFuzz => ENGINE_VERSION,
+        | Subtype::PbrFuzz => "3.2.0",
         // 3.2: `sdc-base` gives these the per-type BC7 flat tolerance (Note LR, LR8), which changes their profile hash
         // and may change their BC7 bytes. Every other type it sets that for is on `ENGINE_VERSION` below already.
-        Subtype::Msn | Subtype::SkinWet => ENGINE_VERSION,
+        Subtype::Msn | Subtype::SkinWet => "3.2.0",
         // XY-only normal outputs need unit directions even with Keep (Note LA7).
-        Subtype::DetailNormal => ENGINE_VERSION,
+        Subtype::DetailNormal => "3.2.0",
         // Advanced Skin detail needs a unit base even with Keep (Note LA6).
-        Subtype::SkinDetail => ENGINE_VERSION,
+        Subtype::SkinDetail => "3.2.0",
         // Keep carries authored normal length and bakes angular spread (Note LA). 3.2 also gives these, and the two
         // above, the per-type BC7 settings (Note LR, LR8).
         Subtype::Normal
@@ -81,7 +81,7 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         | Subtype::CoatNormal
         | Subtype::Rmaos
         | Subtype::SkinRfaos
-        | Subtype::ComplexMaterial => ENGINE_VERSION,
+        | Subtype::ComplexMaterial => "3.2.0",
     }
 }
 
@@ -668,7 +668,7 @@ mod tests {
                     | Subtype::PbrSubsurface
                     | Subtype::PbrFuzz
             ) {
-                ENGINE_VERSION
+                "3.2.0"
             } else {
                 "2.0.0"
             };
