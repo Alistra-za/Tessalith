@@ -743,6 +743,59 @@ fn a_preset_linear_pick_holds_over_the_drafts_own_default() {
     );
 }
 
+/// Re-review item 4: the sub-type already owns a Perceptual pick over the draft's Channel weighted default, so Linear
+/// is written over the sub-type with its own two keys stripped (the default kept): the preset saves and reloads as
+/// Linear.
+#[test]
+fn a_preset_linear_pick_over_an_own_perceptual_holds_after_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("dflt.toml"),
+        "schema_version = 1\nid = \"dflt\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\n\
+         [defaults.encoder]\nbc1_weights = \"channel\"\n",
+    )
+    .unwrap();
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    m.user_presets = Some(dir.path().to_path_buf());
+    m.open_presets();
+    m.presets_model().select("dflt");
+    let mut h = presets_harness(m);
+    preset_format(&mut h, "bc1");
+    open_combo(&mut h);
+    h.get_by_label("Perceptual").click();
+    h.run();
+    assert_eq!(
+        preset_own(&mut h),
+        (Some(json!(true)), None),
+        "premise: an own Perceptual pick"
+    );
+    open_combo(&mut h);
+    h.get_by_label("Linear").click();
+    h.run();
+    assert_eq!(
+        preset_own(&mut h),
+        (Some(json!(false)), Some(json!("linear")))
+    );
+    assert_eq!(shown(&h).as_deref(), Some("Linear"));
+    h.state_mut().presets_model().save().unwrap();
+    h.state_mut().presets_model().select("dflt");
+    h.run();
+    assert_eq!(
+        preset_own(&mut h),
+        (Some(json!(false)), Some(json!("linear"))),
+        "reloaded"
+    );
+    assert_eq!(shown(&h).as_deref(), Some("Linear"), "reloaded");
+    let mut r = engine::presets::PresetRegistry::builtin().unwrap();
+    r.add_dir(dir.path());
+    let p = r.profile("dflt", Target::Cs, Subtype::Diffuse).unwrap();
+    assert_eq!(
+        (p.format, p.encoder.perceptual, p.encoder.bc1_weights),
+        (Format::Bc1, false, Some(Bc1Weights::Linear)),
+        "the saved preset"
+    );
+}
+
 /// Review A2: a copied format can turn on a destination's own 1-bit alpha (BC3 ignored it), so a Channel weighted
 /// write the first plan let through is checked again against the format the copy leaves, and skipped with the lock.
 #[test]

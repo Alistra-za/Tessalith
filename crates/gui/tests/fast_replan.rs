@@ -1462,6 +1462,122 @@ fn a_copied_legacy_perceptual_off_reads_linear_on_the_fast_replan() {
     assert!(!perceptual(&m, LEAF), "the full plan");
 }
 
+/// Note LY4 (re-review item 2, CODING_STANDARDS B3b): the project's user preset turns on `encoder.bc1_alpha` for
+/// diffuses only. Copying Texture type (diffuse, from a BC3 source) and Channel weighted onto a BC1 texture of another
+/// type makes it a 1-bit-alpha BC1, so the weighting is skipped with the lock's reason; the partial and the full plan
+/// both show the destination with no own pick and no ignored-setting Note.
+#[test]
+fn a_copied_type_that_turns_on_one_bit_alpha_skips_channel() {
+    use engine::config::{ColorTag, Format, Target};
+    use sdc_gui::model::fields::BC1_WEIGHTING;
+    const ONE_BIT: &str = "1-bit alpha BC1 keeps the plain or perceptual weights";
+    let d = tempfile::tempdir().unwrap();
+    let presets = d.path().join("presets");
+    std::fs::create_dir_all(&presets).unwrap();
+    let base = engine::presets::default_preset_for(Target::Vanilla);
+    std::fs::write(
+        presets.join("mine.toml"),
+        format!(
+            "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"{base}\"\n\n\
+             [subtypes.diffuse.encoder]\nbc1_alpha = true\n"
+        ),
+    )
+    .unwrap();
+    let root = mod_folder(d.path());
+    std::fs::write(root.join("sdc.toml"), "preset = \"mine\"\n").unwrap();
+    let settings = GuiSettings {
+        export_folder: Some(d.path().join("export")),
+        ..GuiSettings::default()
+    };
+    let mut m = AppModel::new(settings, None, session());
+    m.user_presets = Some(presets);
+    m.accept = engine::policy::AcceptSuggestions::None;
+    m.open_folder(root);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    choose_export(&mut m, d.path().join("export"));
+    // The destination's type: a colour type other than diffuse that takes BC1, as diffuse does (with BC3).
+    let allowed = |st: Subtype| sdc_gui::model::format_rule::allowed(st, m.target);
+    assert!(
+        allowed(Subtype::Diffuse).contains(&(Format::Bc1, ColorTag::Unorm))
+            && allowed(Subtype::Diffuse).contains(&(Format::Bc3, ColorTag::Unorm)),
+        "premise: diffuse takes BC1 and BC3"
+    );
+    let other = [
+        Subtype::Glow,
+        Subtype::SubsurfaceTint,
+        Subtype::BacklightTint,
+    ]
+    .into_iter()
+    .find(|st| allowed(*st).contains(&(Format::Bc1, ColorTag::Unorm)))
+    .expect("a colour type that takes BC1");
+    decided(&mut m, ROCK, Subtype::Diffuse);
+    decided(&mut m, LEAF, other);
+    m.hold_plan_results = false;
+    m.set_format(ROCK, Format::Bc3, ColorTag::Unorm);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.set_format(LEAF, Format::Bc1, ColorTag::Unorm);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.hold_plan_results = true;
+    let job = |m: &AppModel, k: &str| m.item(k).unwrap().job.clone().unwrap();
+    let doc = |m: &AppModel, k: &str, f: &str| m.project.as_ref().unwrap().file_value(k, f);
+    let rock = job(&m, ROCK);
+    assert!(
+        rock.profile.format == Format::Bc3
+            && rock.profile.encoder.bc1_alpha
+            && doc(&m, ROCK, "encoder.bc1_alpha").is_none(),
+        "premise: the BC3 source inherits 1-bit alpha from the preset"
+    );
+    assert_eq!(doc(&m, ROCK, BC1_WEIGHTING), Some(json!("channel")));
+    let leaf = job(&m, LEAF);
+    assert!(
+        leaf.profile.subtype == other
+            && leaf.profile.format == Format::Bc1
+            && !leaf.profile.bc1_one_bit_alpha()
+            && doc(&m, LEAF, "format").is_some(),
+        "premise: the destination is its own BC1, not 1-bit"
+    );
+    m.apply_copy_settings(
+        ROCK,
+        &[LEAF.to_string()],
+        &["subtype".to_string(), BC1_WEIGHTING.to_string()],
+    );
+    let report = m.bulk.report.clone().unwrap_or_default();
+    assert!(
+        report
+            .lines()
+            .any(|l| l.starts_with("BC1/BC3 weighting: ") && l.contains(ONE_BIT)),
+        "{report}"
+    );
+    let (partials, full) = collect(&mut m, 1, 1);
+    assert!(
+        matches!(partials[0], WorkerMsg::Partial { result: Ok(_), .. }),
+        "the fast path ran"
+    );
+    deliver(&mut m, partials);
+    let state = |m: &AppModel| (job(m, LEAF).profile.subtype, bc1_state(m, LEAF));
+    assert_eq!(
+        state(&m),
+        (Subtype::Diffuse, (Format::Bc1, None, false)),
+        "the partial"
+    );
+    assert!(
+        job(&m, LEAF).profile.bc1_one_bit_alpha(),
+        "the partial: 1-bit"
+    );
+    finish(&mut m, full);
+    assert_eq!(
+        state(&m),
+        (Subtype::Diffuse, (Format::Bc1, None, false)),
+        "the full plan"
+    );
+    assert!(
+        job(&m, LEAF).profile.bc1_one_bit_alpha(),
+        "the full plan: 1-bit"
+    );
+}
+
 /// Note LY4 (review A2, CODING_STANDARDS B3b): Copy settings of Format (BC1) and Channel weighted onto a BC3 with its
 /// own 1-bit alpha skips the weighting, so the fast re-plan and the full plan both show BC1 with no own pick and no
 /// ignored-setting Note.

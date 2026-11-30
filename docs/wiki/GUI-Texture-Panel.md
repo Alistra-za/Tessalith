@@ -4,7 +4,7 @@ For anyone with one texture selected who wants to change how it encodes, or to a
 
 ## Reading the panel
 
-The top shows the name, type, output format and size, the meshes that use it, and the problems. The other settings sit in groups: **Alpha**, **Mipmaps**, **Normal map**, **Size**, **Compression**, then **Cubemap** or **Channels** where they apply. A closed group sums up its rows (**Mipmaps** reads "Box, full chain"). A group shows **● changed** when you set a value in it, open or closed. Selecting a texture with a problem opens the group that holds it; **Go to** in Problems opens it at the setting. Open groups are remembered for every texture and project. <!-- D:JI3,LQ -->
+The top shows the name, type, output format and size, the meshes that use it, and the problems. The other settings sit in groups: **Alpha**, **Mipmaps**, **Normal map**, **Size**, **Compression**, then **Cubemap** or **Channels** where they apply. A closed group sums up its rows (**Mipmaps** reads "Box, full chain"); open, it shows their values. A group shows **● changed** when you set a value in it, open or closed. Selecting a texture with a problem opens the group that holds it; **Go to** in Problems opens it at the setting. Open groups are remembered for every texture and project. <!-- D:JI3,LQ -->
 
 Each value says where it came from ("from sdc.toml", "suggested", "from the meshes that use this texture"). A line under Format gives the output format, size, mip count and VRAM; a greyed option gives its reason on hover.
 
@@ -39,7 +39,7 @@ Every row writes keys of the texture's `[files]` entry; their values are in [Pro
 
 ### BC7 weighting against BC3
 
-*BC7 weighting* (BC7) weighs alpha against colour; *BC1/BC3 weighting* has **Channel weighted** instead of alpha weights, for packed maps (`_rmaos`, [trade-off](Project-Config-Fields.md#encoder)). Switching away from BC1/BC3 drops the texture's own Channel weighted pick; turning on 1-bit alpha keeps **Channel weighted** shown, with a Note that it is ignored. <!-- D:LY4 -->
+*BC7 weighting* (BC7) weighs alpha against colour; *BC1/BC3 weighting* has **Channel weighted** instead of alpha weights, for packed maps (`_rmaos`, [trade-off](Project-Config-Fields.md#encoder)). Switching away from BC1/BC3 clears the texture's own `encoder.bc1_weights` (Channel weighted or a Linear override), so an inherited Channel weighted comes back on a return to BC1/BC3; turning on 1-bit alpha keeps **Channel weighted** shown, with a Note that it is ignored. <!-- D:LY4 -->
 
 | Option | Use | Writes |
 |---|---|---|
@@ -85,7 +85,7 @@ An **amber border** means the texture still needs an answer (a Medium or Low typ
 | Question | Controls |
 |---|---|
 | What kind of texture is this? | Likely-type buttons, a type dropdown and **Confirm** ([below](#picking-the-type)). |
-| What does the alpha channel mean? | An **Alpha** row set to the proposal, which the rows below already follow, and **Confirm**. Pick another, or Confirm the proposal. <!-- D:FM35 --> |
+| What does the alpha channel mean? | An **Alpha** row with its dropdown set to the proposal, which the rows below already follow, and **Confirm**. Pick another, or Confirm the proposal. <!-- D:FM35 --> |
 | "IN-GREEN-UNSTATED" on a plain `_normal` | The map converts as DirectX. **Treat as OpenGL (flip green)** for an OpenGL map; **Treat as DirectX** undoes it. |
 | A blocking warning | **Acknowledge for this texture**, or **Drop the alpha anyway** when the format discards a varying alpha you confirmed: the export writes it without alpha. |
 | A type the mode doesn't have | A type dropdown and **Confirm**. No **Acknowledge**: it couldn't lift this one. <!-- D:JF3 --> |
@@ -104,7 +104,7 @@ A button shows only a type the mode offers for this texture. A button, like the 
 
 ### When a choice makes a new set
 
-When a type you choose (a button or **Confirm** on one texture, **Apply** on several) makes a set for a lone file, **Messages** gets one Info line once the plan settles, and the status line reads "New set {id}: see Messages." or "{k} new sets: see Messages." The line reads "{file} is now {type}. New set {id} (1 texture)." (or "({n} textures)."), or for several "2 new sets: {a} and {b}.", "3 new sets: {a}, {b} and {c}." or "{k} new sets: {a}, {b}, {c} and {m} more." Its **Show** selects the first set's card, clearing a Sets filter that hides it and unfolding its group; in another project or once the set is gone it is off with "That set is no longer listed". A partial plan says nothing; Undo, redo, an open, a cancelled open and a failed plan drop a waiting line. <!-- D:LM6 -->
+When a type you choose (a button or **Confirm** on one texture, **Apply** on several) makes its own set for a lone file, **Messages** gets one Info line once the plan settles, and the status line reads "New set {id}: see Messages." or "{k} new sets: see Messages." The line reads "{file} is now {type}. New set {id} (1 texture)." (or "({n} textures)."), or for several "2 new sets: {a} and {b}.", "3 new sets: {a}, {b} and {c}." or "{k} new sets: {a}, {b}, {c} and {m} more." Its **Show** selects the first set's card, clearing a Sets filter that hides it and unfolding its group; in another project or once the set is gone it is off with "That set is no longer listed". A partial plan says nothing; Undo, redo, an open, a cancelled open and a failed plan drop a waiting line. <!-- D:LM6 -->
 
 ### Alpha from the meshes
 

@@ -994,8 +994,9 @@ type CopyWrite = (String, Value, Vec<(String, Change)>);
 
 /// Note HS8: `job` as the copy's `landed` writes leave it. Each value is set at its field's path in the serialised
 /// profile (a format pair sets `format` and `color.tag`); one the profile cannot hold is left out.
-// shortcut: a copied sub-type projects only `subtype`, not the preset values it brings; upgrade if a lock that reads
-// those values skips a field copied with a sub-type.
+// shortcut: a copied sub-type projects only `subtype`, not the preset values it brings; the BC1/BC3 weighting is
+// checked against the engine's resolve instead (`resolve_now`, Note LY4). Upgrade if another lock that reads those
+// values skips a field copied with a sub-type.
 fn projected(job: &ResolvedJob, landed: &[(&str, &Value)]) -> ResolvedJob {
     let mut pj = job.clone();
     for &(field, v) in landed {
@@ -1319,16 +1320,58 @@ impl AppModel {
                 }
             }
         }
+        // Note LY4: a copied Texture type brings that type's preset and rule values (1-bit alpha among them), which
+        // `projected` cannot know. Where it lands beside a BC1/BC3 weighting write, the weighting is written last and
+        // checked against the destination as the engine resolves it once the other writes are in the document.
+        let landed =
+            |f: &str, n: usize| writes.iter().any(|w| w.0 == f && w.2[n].1 == Change::Write);
+        let resolve: Vec<usize> = (0..to.len())
+            .filter(|&n| landed("subtype", n) && landed(BC1_WEIGHTING, n))
+            .collect();
         let name = self.item(from).map_or(from.to_string(), |i| i.name.clone());
+        let write = |m: &mut AppModel, f: &str, v: &Value, k: &str| match encoding_of(f, v) {
+            Some((fmt, t)) => m.set_format(k, fmt, t),
+            None => m.set_field(k, f, v.clone()),
+        };
         self.batch_edit(&format!("Copy settings from {name}"), |m| {
             for (f, v, plan) in &writes {
                 for (k, c) in plan {
-                    if *c == Change::Write {
-                        match encoding_of(f, v) {
-                            Some((fmt, t)) => m.set_format(k, fmt, t),
-                            None => m.set_field(k, f, v.clone()),
+                    if *c == Change::Write && !(f == BC1_WEIGHTING && !resolve.is_empty()) {
+                        write(m, f, v, k);
+                    }
+                }
+            }
+            if resolve.is_empty() {
+                return;
+            }
+            let inputs: Vec<(usize, std::path::PathBuf)> = resolve
+                .iter()
+                .filter_map(|&n| Some((n, m.item(&to[n])?.job.as_ref()?.input.clone())))
+                .collect();
+            // shortcut: when the engine wants a full plan (no skeleton yet, a set's membership changes), the
+            // weighting keeps the check above against `projected`; upgrade with a write the settled plan confirms.
+            let resolved = m.resolve_now(inputs.iter().map(|(_, i)| i.as_path()));
+            for (f, v, plan) in writes.iter_mut().filter(|w| w.0 == BC1_WEIGHTING) {
+                for (n, (k, c)) in plan.iter_mut().enumerate() {
+                    if *c != Change::Write {
+                        continue;
+                    }
+                    let input = inputs.iter().find(|(i, _)| *i == n).map(|(_, p)| p);
+                    let job = resolved
+                        .as_ref()
+                        .zip(input)
+                        .and_then(|(jobs, p)| jobs.iter().find(|j| &j.input == p));
+                    if let Some(job) = job {
+                        let view = field_view(m.target, job, f);
+                        let op = BulkOp::Set(v.clone());
+                        if let Some(why) =
+                            skip_of(Some(job), view.as_ref(), f, Some(&op), None, m.target)
+                        {
+                            *c = Change::Skip(why);
+                            continue;
                         }
                     }
+                    write(m, f, v, k);
                 }
             }
         });
@@ -1339,6 +1382,57 @@ impl AppModel {
                 .collect::<Vec<_>>()
                 .join("\n"),
         );
+    }
+
+    /// Note LY4: the jobs of `inputs` as the engine resolves the documents as they are now: the fast re-plan
+    /// (`Session::replan_sets_on`) on the last full plan's skeleton, with every `[files]` entry changed since then (as
+    /// `send_partial` builds it), run here rather than on a worker. Only Copy settings calls it, for a copied Texture
+    /// type beside a BC1/BC3 weighting write. `None` when the engine wants a full plan instead.
+    fn resolve_now<'a>(
+        &self,
+        inputs: impl Iterator<Item = &'a std::path::Path>,
+    ) -> Option<Vec<ResolvedJob>> {
+        let session = self.session.clone()?;
+        let req = self.request_with_paths(None)?;
+        let files = req
+            .project_config_inline
+            .as_ref()
+            .map(|c| c.files.clone())
+            .unwrap_or_default();
+        let moved = self
+            .plan_files
+            .keys()
+            .chain(files.keys())
+            .filter(|k| self.plan_files.get(*k) != files.get(*k));
+        let keys: std::collections::BTreeSet<&String> =
+            self.dirty_keys.iter().chain(moved).collect();
+        let changed: Vec<(String, Option<toml::Table>)> = keys
+            .into_iter()
+            .map(|k| match files.get(k) {
+                None => Some((k.clone(), None)),
+                Some(v) => serde_json::from_value::<toml::Table>(v.clone())
+                    .ok()
+                    .map(|t| (k.clone(), Some(t))),
+            })
+            .collect::<Option<_>>()?;
+        let rep = engine::events::Reporter::new(
+            std::sync::Arc::new(engine::events::VecSink::default()),
+            engine::events::new_batch_id(),
+        );
+        let p = session
+            .replan_sets_on(
+                session.skeleton().as_deref(),
+                &req,
+                &changed,
+                &rep,
+                &engine::api::CancelToken::default(),
+            )
+            .ok()?;
+        Some(
+            inputs
+                .filter_map(|i| p.plan.jobs.iter().find(|j| j.input == i).cloned())
+                .collect(),
+        )
     }
 
     /// What Reset all clears: the selected textures, or every member of the selected sets.
