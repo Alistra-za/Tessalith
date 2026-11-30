@@ -21,6 +21,10 @@ use modscan::store::TexKey;
 use serde_json::{json, Value as Json};
 
 pub const SECTION: &str = "CS PBR records";
+/// Under the PGPatcher box of a set whose entry matches nothing, so the PGPatcher JSON leaves it out whatever the
+/// statics mode says.
+pub const NO_ENTRY_NO_MATCH: &str =
+    "No PGPatcher entry is written: this entry matches nothing (see Matching).";
 /// Note NA2: beside the row of a field whose stored value has the wrong type.
 pub const WRONG_TYPE_ROW: &str = "wrong type, not exported; untick to clear it";
 /// Note BM: the PBR Landscape card's title.
@@ -555,7 +559,9 @@ fn pgp_box(
 ) {
     let json = is_json_set(v, m.target);
     let st = frame.st;
-    let mut on = frame.state.written;
+    // Export leaves out an entry that matches nothing, whatever the statics mode says.
+    let matches = super::super::model::pbr_export::exports_json(m, v);
+    let mut on = frame.state.written && matches;
     ui.horizontal_wrapped(|ui| {
         if ui
             .add_enabled(json, egui::Checkbox::new(&mut on, PGP_BOX))
@@ -575,7 +581,11 @@ fn pgp_box(
         ui.colored_label(AMBER, PGP_BOX_UNAVAILABLE);
         return;
     }
-    ui.weak(pgp_box_text(st.as_ref()));
+    if matches {
+        ui.weak(pgp_box_text(st.as_ref()));
+    } else {
+        ui.weak(NO_ENTRY_NO_MATCH);
+    }
     meshes(ui, v, st.as_ref());
 }
 

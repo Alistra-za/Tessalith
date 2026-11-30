@@ -971,6 +971,34 @@ fn the_edid_picker_keeps_scan_suggestions_on_every_statics_mode() {
     }
 }
 
+/// Round 3: the card's line under the PGPatcher box says what export writes: a set whose entry matches nothing is left
+/// out of the PGPatcher JSON even with statics Always.
+#[test]
+fn the_entry_status_text_matches_what_export_writes() {
+    use sdc_gui::model::cs_pbr::Statics;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = model(d.path(), &[("match1", json!(""))]);
+    m.add_cs_block(SET, Kind::Txst);
+    m.set_cs_statics(SET, Statics::Always);
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    assert!(
+        sdc_gui::model::pbr_export::json_entries(&m)
+            .iter()
+            .all(|(v, _)| v.id != SET),
+        "export writes no entry for it"
+    );
+    let mut h = harness(m, |ui, m| {
+        let views = sdc_gui::model::sets::views(m);
+        let v = views.iter().find(|v| v.id == SET).expect("the set");
+        sdc_gui::ui::cs_pbr::card(ui, m, v);
+    });
+    assert!(h
+        .query_all_by_label_contains("Ticked by you: PGPatcher entry written")
+        .next()
+        .is_none());
+    h.get_by_label_contains(sdc_gui::ui::cs_pbr::NO_ENTRY_NO_MATCH);
+}
+
 /// Round 2: the CS card's mirror answer is the plan's, however the plan arrives. A re-plan (`carry_views` keeps the
 /// views' storage) that stops the set being a PGPatcher JSON set takes the mirrored row texts away.
 #[test]
