@@ -729,6 +729,43 @@ fn half_float_dds_inputs_on_colour_are_stored_values() {
     }
 }
 
+/// P2, P4: a stored half far above 1 round-trips. An RGBA16F DDS input holding stored 200.0 (about 293,057 in linear
+/// light) re-encoded as a non-PBR RGBA16F writes 200.0 again, within one half step (0.125, hand value 0.25), and the
+/// stored 0.5 beside it stays 0.5 within 0.001. Catches the half clamp put before the sRGB transfer, which caps every
+/// stored value at about 107.1.
+#[test]
+fn a_stored_half_far_above_one_round_trips() {
+    let d = tempfile::tempdir().unwrap();
+    let rgb = |x: u32, _| {
+        if x < 8 {
+            [200.0, 0.5, 0.25]
+        } else {
+            [0.5; 3]
+        }
+    };
+    put_bytes(d.path(), "textures/a/wall.dds", &dds_rgba16f(rgb));
+    let sets = [
+        "subtype=diffuse",
+        "format=rgba16f",
+        "color.tag=n/a",
+        "alpha.policy=remove",
+        "reencode=true",
+    ];
+    let o = convert_to(d.path(), &sets, "textures/a/wall.dds");
+    for (i, p) in hdr_level(&o.dds, 0).iter().enumerate() {
+        let want = rgb(i as u32 % 16, i as u32 / 16);
+        for c in 0..3 {
+            let tol = if want[c] > 1.0 { 0.25 } else { 0.001 };
+            assert!(
+                (p[c] - want[c]).abs() <= tol,
+                "texel {i} channel {c}: {} against {}",
+                p[c],
+                want[c]
+            );
+        }
+    }
+}
+
 /// P4 control: an RGBA32F DDS input is linear light, not stored halves, so its BC6H holds each value encoded once
 /// (within 0.01, hand value). Read as stored values, 0.5 would stay 0.5.
 #[test]

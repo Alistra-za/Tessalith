@@ -146,7 +146,10 @@ fn masked_mean(f: &[u8], mask: &[bool]) -> f64 {
 
 /// The `subtype` gradient in BC6H against BC7 tagged `bc7_tag`, both drawn with `m`: the masked means differ by at most
 /// 2 display levels (hand value). A white texture and a 25 % darker BC7 show that the texture decides the mean.
-fn same_brightness(subtype: &str, bc7_tag: &str, m: MaterialState) {
+fn same_brightness(subtype: &str, bc7_tag: &str, mut m: MaterialState) {
+    // CS scales the specular level by glossiness on PBR; the default 80 can make the diffuse black (render3d's
+    // `projected.rs`, `grey_pbr`). Set on every material, as the brief's render fixture says.
+    m.params.glossiness = 1.0;
     let st = format!("subtype={subtype}");
     let tag = format!("color.tag={bc7_tag}");
     let bc7 = encode(&gradient(1.0), &[&st, "format=bc7", &tag]);
@@ -165,8 +168,11 @@ fn same_brightness(subtype: &str, bc7_tag: &str, m: MaterialState) {
     let [m7, m6, mw, md] = [&f7, &f6, &fw, &fd].map(|f| masked_mean(f, &mask));
     println!("{subtype}: bc7 {m7:.2}, bc6h {m6:.2}, white {mw:.2}, 25 % darker {md:.2} over {texels} texels");
     assert!(mw > m7 + 10.0, "{subtype}: white {mw:.2}, bc7 {m7:.2}");
+    // Visible means well past the 2-level equality tolerance below. The weakest response measured is the diffuse's
+    // 9.2 levels at glossiness 1 (its broad specular adds light the texture does not scale; skin and PBR move 17 to
+    // 19), so 5 keeps about 3 levels of margin on each side.
     assert!(
-        m7 - md > 10.0,
+        m7 - md > 5.0,
         "{subtype}: a darker diffuse must show: {m7:.2} -> {md:.2}"
     );
     assert!(
@@ -189,12 +195,10 @@ fn render_bc6h_skin_matches_bc7_unorm_brightness() {
 }
 
 /// TruePBR (SLSF2 bit 23) samples the albedo as linear: BC7 `_SRGB` is decoded by the sampler, BC6H holds linear.
-/// Glossiness is CS's specular-level scale on PBR (`grey_pbr`): the vanilla default 80 can make the diffuse black.
 #[test]
 fn render_bc6h_pbr_albedo_matches_bc7_srgb_brightness() {
     let mut m = MaterialState::builtin_default();
     m.slsf2 |= 1 << 23;
-    m.params.glossiness = 1.0;
     m.set_slot_raw(5, r"textures\bc6h\grey_rmaos.dds");
     same_brightness("pbr_albedo", "srgb", m);
 }

@@ -16,11 +16,13 @@ pub enum EncoderInput {
 }
 
 /// A working-domain pixel's RGB as the file stores it (0..1 before rounding to 8 bits, or the half value):
-/// sRGB-encoded for linear light (clamped to [0, 1]) and for encoded HDR colour (the transfer extends above 1; the
-/// input is clamped to [0, 65504], P2), `v * 0.5 + 0.5` for vectors, as is for stored values and HDR.
+/// sRGB-encoded for linear light (clamped to [0, 1]) and for encoded HDR colour (the transfer extends above 1, and the
+/// stored value is clamped to [0, 65504] after it, P2), `v * 0.5 + 0.5` for vectors, as is for stored values and HDR.
 pub fn stored_rgb(q: &[f32; 4], domain: Domain) -> [f32; 3] {
     let enc = |v: f32| linear_to_srgb(v.clamp(0.0, 1.0));
-    let enc_half = |v: f32| linear_to_srgb(clamp_half(v));
+    // Clamped after the transfer: clamping the linear value at 65504 first would cap the stored value at about 107.1.
+    // A negative input encodes negative and NaN stays NaN, and `clamp_half` turns both into 0.
+    let enc_half = |v: f32| clamp_half(linear_to_srgb(v));
     let signed = |v: f32| v * 0.5 + 0.5;
     match domain {
         Domain::LinearLight => [enc(q[0]), enc(q[1]), enc(q[2])],
