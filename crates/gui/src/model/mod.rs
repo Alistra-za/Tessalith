@@ -1093,6 +1093,8 @@ pub struct AppModel {
     /// that queued it (`history::Follow`): a weighting pick whose own value may have hidden an inherited one, a Format
     /// reset over an own BC1/BC3 weights pick. The settled plan completes them in that step (`follow_weighting`).
     follow: Vec<(history::Follow, String)>,
+    /// Note LY4 (final re-review R4): the follow-up merge keys handed out so far (`follow_id`), never reset.
+    follow_ids: u64,
     /// Note FI3: a re-encode step's history merge key; the FC1 recording its settled plan makes joins that step.
     reencode_follow: Option<String>,
     /// A Save report write is on a worker (AG130); the app keeps frames coming until it lands.
@@ -1511,6 +1513,7 @@ impl AppModel {
             stats: Default::default(),
             after_commit: Vec::new(),
             follow: Vec::new(),
+            follow_ids: 0,
             reencode_follow: None,
             report_saving: false,
             show_in_meshes: None,
@@ -4813,6 +4816,14 @@ impl AppModel {
         }
     }
 
+    /// Note LY4 (final re-review R4): a merge key for an edit that may queue a follow-up, never handed out twice. Not
+    /// the push count: the automatic cleanup gives a step that had no key one without a push, and the next edit
+    /// keyed by the count would then merge into that step.
+    fn follow_id(&mut self, what: &str) -> String {
+        self.follow_ids += 1;
+        format!("{what}#{}", self.follow_ids)
+    }
+
     /// The queued follow-ups of the step recorded under `merge` (`history::Command::follow`).
     fn follows_of(&self, merge: Option<&str>) -> Vec<history::Follow> {
         merge.map_or_else(Vec::new, |key| {
@@ -5252,10 +5263,7 @@ impl AppModel {
         // redone step's plan runs them again, folded into the redone step under its key (a follow-up that already ran
         // finds nothing left to do).
         if !c.follow.is_empty() {
-            let key = c.merge.clone().unwrap_or_else(|| {
-                // Unique while no step is pushed: the depth tells two redone steps apart.
-                format!("redo#{}#{}", self.history.pushes, self.history.undo.len())
-            });
+            let key = c.merge.clone().unwrap_or_else(|| self.follow_id("redo"));
             if let Some(top) = self.history.undo.last_mut() {
                 top.merge = Some(key.clone());
             }
@@ -5362,7 +5370,7 @@ impl AppModel {
             });
             // Unique per pick, so two picks stay two steps; the follow-up joins this one, or a bulk or Copy batch's step
             // (Note LY4). Queued before the write, so the step records it (`history::Command::follow`).
-            let own = format!("{row}#{}", self.history.pushes);
+            let own = self.follow_id(row);
             let merge = if hides { self.follow_key(own) } else { own };
             // Note FO4: one entry per texture, so a bulk or copy pick completes every one.
             let own_pair = |m: &Self| {
@@ -5435,8 +5443,10 @@ impl AppModel {
         // then goes, in this step or the batch's (`follow_weighting`). Queued before the write, so the step records it.
         let own = |f| project.file_value(item_key, f).is_some();
         let resets = field == "format" && own("format") && own(fields::BC1_WEIGHTING);
-        let merge =
-            resets.then(|| self.follow_key(format!("format-reset#{}", self.history.pushes)));
+        let merge = resets.then(|| {
+            let own = self.follow_id("format-reset");
+            self.follow_key(own)
+        });
         if let Some(merge) = &merge {
             let reset = history::Follow::FormatReset {
                 key: item_key.to_string(),

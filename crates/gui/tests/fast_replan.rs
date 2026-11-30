@@ -1695,6 +1695,74 @@ fn an_automatic_format_clear_drops_the_channel_pick_in_the_type_edits_step() {
     );
 }
 
+/// Final re-review R4: the automatic cleanup gives leaf's type step (it had no merge key) a key for its follow-up
+/// without a push. rock01's Format reset after it, over its own Channel pick, is a step of its own: it never takes
+/// that key and merges into the type step. One Undo takes back rock01's reset only, a second leaf's type change.
+#[test]
+fn a_format_reset_after_an_automatic_cleanup_is_its_own_undo_step() {
+    use engine::config::Format;
+    use sdc_gui::model::fields::BC1_WEIGHTING;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |_| {});
+    decided(&mut m, LEAF, Subtype::Diffuse);
+    decided(&mut m, ROCK, Subtype::Diffuse);
+    m.hold_plan_results = false;
+    m.decide(LEAF, Answer::Alpha(AlphaPolicy::Cutout));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let allowed = |st| sdc_gui::model::format_rule::allowed(st, m.target);
+    let height = allowed(Subtype::Height);
+    let pair = allowed(Subtype::Diffuse)
+        .into_iter()
+        .find(|p| matches!(p.0, Format::Bc1 | Format::Bc3) && !height.contains(p))
+        .expect("a BC1 or BC3 diffuse encoding a height map does not allow");
+    for k in [LEAF, ROCK] {
+        m.set_format(k, pair.0, pair.1);
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        m.set_field(k, BC1_WEIGHTING, json!("channel"));
+        assert!(m.wait_idle(Duration::from_secs(60)));
+    }
+    let state = |m: &AppModel, k: &str| {
+        (
+            job_of(m, k).profile.subtype,
+            own_of(m, k, "format").is_some(),
+            own_of(m, k, BC1_WEIGHTING),
+        )
+    };
+    let picked = (Subtype::Diffuse, true, Some(json!("channel")));
+    assert_eq!(
+        (state(&m, LEAF), state(&m, ROCK)),
+        (picked.clone(), picked.clone()),
+        "premise"
+    );
+    let steps = m.history.undo.len();
+    m.set_field(LEAF, "subtype", json!(Subtype::Height));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(
+        state(&m, LEAF),
+        (Subtype::Height, false, None),
+        "premise: the cleanup and its follow-up"
+    );
+    assert_eq!(m.history.undo.len(), steps + 1, "premise: one type step");
+    m.clear_field(ROCK, "format");
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert!(own_of(&m, ROCK, "format").is_none(), "premise: the reset");
+    assert_eq!(m.history.undo.len(), steps + 2, "two steps");
+    m.undo();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(
+        (state(&m, LEAF), state(&m, ROCK)),
+        ((Subtype::Height, false, None), picked.clone()),
+        "the first Undo takes back rock01's reset only"
+    );
+    m.undo();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(
+        (state(&m, LEAF), state(&m, ROCK)),
+        (picked.clone(), picked),
+        "the second Undo takes back leaf's type change"
+    );
+}
+
 /// Note LY4 (review A4, CODING_STANDARDS B3b): rock01 keeps the old Perceptual tick's own `perceptual = false` over an
 /// inherited `true`. Copy settings copies its row as Linear, so the fast re-plan and the full plan both show leaf,
 /// which inherited Perceptual, encoding without it.
