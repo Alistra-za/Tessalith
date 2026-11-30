@@ -791,8 +791,16 @@ fn open_entry(path: &Path) -> io::Result<File> {
 /// FS-C45: whether the entry at `path` itself is a link (a symbolic link or junction), asked as [`publish`]'s re-check
 /// asks it, without following it, so a caller previewing a publish knows the link is kept whatever its target holds.
 /// A missing entry is an `Err` of kind `NotFound`.
+#[cfg(windows)]
 pub fn link_at(path: &Path) -> io::Result<bool> {
     is_link(&open_entry(path)?, path)
+}
+
+/// [`link_at`] off Windows (FS-C52): `open_entry` follows a symlink there (a dangling one reads as missing), so the
+/// entry itself is asked.
+#[cfg(not(windows))]
+pub fn link_at(path: &Path) -> io::Result<bool> {
+    Ok(stat_link(path)?.file_type().is_symlink())
 }
 
 /// FS-C34: the identity of a directory entry's own file, for a caller that must tell the file it wrote from a file put
@@ -2674,6 +2682,22 @@ mod tests {
         assert!(!link_at(&file).unwrap());
         let missing = link_at(&d.path().join("none.bin")).unwrap_err();
         assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+    }
+
+    // FS-C52: off Windows a symlink, dangling included, is a link without being followed.
+    #[cfg(unix)]
+    #[test]
+    fn link_at_sees_a_dangling_unix_symlink() {
+        let d = tempfile::tempdir().unwrap();
+        let (link, file) = (d.path().join("l"), d.path().join("f.bin"));
+        std::os::unix::fs::symlink(d.path().join("nowhere"), &link).unwrap();
+        fs::write(&file, b"x").unwrap();
+        assert!(link_at(&link).unwrap());
+        assert!(!link_at(&file).unwrap());
+        assert_eq!(
+            link_at(&d.path().join("none.bin")).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     /// A junction at `link` to the folder `target`; needs no privilege.
