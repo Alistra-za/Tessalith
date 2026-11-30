@@ -11,9 +11,25 @@ thiserror.workspace = true
 walkdir.workspace = true
 lz4f.workspace = true
 nif = { path = "../nif" }
+rayon.workspace = true
+sha2.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+# Pack deletes a moved-aside file through the handle it hashed it with (Note IK5); 0.61.2 is the version tempfile and
+# the GUI already use.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[features]
+# `pack_with_hooks` and its fault actions, for vfs's own tests (Note IK).
+fault-inject = []
 
 [dev-dependencies]
-tempfile.workspace = true
+esp = { path = "../esp" }
+vfs = { path = ".", features = ["fault-inject"] }
 
 [lints]
 workspace = true

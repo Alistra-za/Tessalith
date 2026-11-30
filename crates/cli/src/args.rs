@@ -55,6 +55,8 @@ pub enum Command {
     Uv(UvArgs),
     /// Fill the texels outside a _matid or _uvmask mask by push-pull, keeping the masked texels as they are.
     Dilate(DilateArgs),
+    /// Pack exported textures into Skyrim SE BSA archives.
+    Pack(PackArgs),
 }
 
 #[derive(Args)]
@@ -74,6 +76,27 @@ pub struct DilateArgs {
     /// Replace an existing image (never an input of this run or the --mask file).
     #[arg(long)]
     pub overwrite: bool,
+}
+
+#[derive(Args)]
+pub struct PackArgs {
+    /// The folder to pack (normally Tessalith's export folder).
+    pub folder: PathBuf,
+    /// Base name of the archives (default: the folder's name).
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Where the archives go.
+    #[arg(long)]
+    pub out: PathBuf,
+    /// Largest archive, in bytes or with K/M/G (default 2115271393, 1.97 GiB).
+    #[arg(long, value_parser = vfs::pack::parse_size)]
+    pub max_size: Option<u64>,
+    /// Never write <Name>.bsa (leave it for meshes and scripts).
+    #[arg(long)]
+    pub keep_main_bsa_free: bool,
+    /// Also write a blank <Name>.esp that loads the archives.
+    #[arg(long)]
+    pub loader_plugin: bool,
 }
 
 #[derive(Args)]

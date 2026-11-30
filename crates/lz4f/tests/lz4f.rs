@@ -1,4 +1,4 @@
-use lz4f::{compress_frame, decompress_frame, liblz4_version, Error};
+use lz4f::{compress_frame, compress_frame_independent, decompress_frame, liblz4_version, Error};
 
 /// xorshift64 bytes, fixed seed: incompressible enough to fill blocks.
 fn noise(n: usize, mut s: u64) -> Vec<u8> {
@@ -42,6 +42,35 @@ fn large_frame_descriptor_is_linked_64k_no_checksums() {
     assert_eq!(f[4], 0x40);
     assert_eq!(f[5], 0x40);
     assert_eq!(f[f.len() - 4..], [0, 0, 0, 0]);
+}
+
+fn independent_frame(src: &[u8]) -> Vec<u8> {
+    let mut f = Vec::new();
+    let n = compress_frame_independent(src, &mut f).unwrap();
+    assert_eq!(n, f.len());
+    f
+}
+
+#[test]
+fn independent_frame_descriptor() {
+    // Version 01, block-independent, no checksums (0x60); 64 KiB blocks (0x40).
+    let src = noise(200_000, 0x1234_5678_9ABC_DEF1);
+    let f = independent_frame(&src);
+    assert_eq!(f[0..4], [0x04, 0x22, 0x4D, 0x18]);
+    assert_eq!(f[4], 0x60);
+    assert_eq!(f[5], 0x40);
+    assert_eq!(f[f.len() - 4..], [0, 0, 0, 0]);
+    // The linked compressor is unchanged on the same input.
+    assert_eq!(frame(&src)[4], 0x40);
+}
+
+#[test]
+fn independent_round_trip_exact() {
+    for n in [0usize, 1, 65_536, 65_537, 1_000_000] {
+        let src = mixed(n);
+        let f = independent_frame(&src);
+        assert_eq!(decompress_frame(&f, n).unwrap(), src, "len {n}");
+    }
 }
 
 #[test]
@@ -123,12 +152,25 @@ fn many_windows() {
 
 #[test]
 fn compress_appends() {
-    let src = mixed(5000);
-    let mut dst = b"xyz".to_vec();
-    let n = compress_frame(&src, &mut dst).unwrap();
-    assert_eq!(&dst[..3], b"xyz");
-    assert_eq!(n, dst.len() - 3);
-    assert_eq!(decompress_frame(&dst[3..], src.len()).unwrap(), src);
+    // Both block modes append after what `dst` holds and return the bytes appended. 200 000 bytes: more than one
+    // block, so the two modes write different frames.
+    let src = mixed(200_000);
+    type Compress = fn(&[u8], &mut Vec<u8>) -> Result<usize, Error>;
+    for (what, f, flg) in [
+        ("linked", compress_frame as Compress, 0x40),
+        ("independent", compress_frame_independent as Compress, 0x60),
+    ] {
+        let mut dst = b"xyz".to_vec();
+        let n = f(&src, &mut dst).unwrap();
+        assert_eq!(&dst[..3], b"xyz", "{what}");
+        assert_eq!(n, dst.len() - 3, "{what}");
+        assert_eq!(dst[3 + 4], flg, "{what}");
+        assert_eq!(
+            decompress_frame(&dst[3..], src.len()).unwrap(),
+            src,
+            "{what}"
+        );
+    }
 }
 
 /// The HC9 frames equal the sizes ba2 stored for 12 Q1 textures (the CAO/ba2 writer uses the same settings).

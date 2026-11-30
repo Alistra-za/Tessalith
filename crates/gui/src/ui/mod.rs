@@ -22,6 +22,7 @@ pub mod meshes;
 pub mod messages;
 pub mod motion;
 mod number_input;
+pub mod pack_dialog;
 pub mod panel_ids;
 pub mod path_picker;
 pub mod pgp_fields;

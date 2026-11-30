@@ -738,3 +738,92 @@ fn hidden_messages_palette_click_keeps_the_entry_unread() {
     assert!(!m.messages.is_open() && !m.bottom.open);
     assert!(m.nav.palette.is_some());
 }
+
+/// Note IK9: a running Pack keeps frames coming (`SdcApp::ui` polls the job and schedules the repaint), so its result
+/// lands with no input; once it is done, Pack asks for none. Twelve 100 KiB payloads, not real DDS.
+#[test]
+fn running_pack_keeps_frames_coming() {
+    use sdc_gui::model::PackState;
+    use std::time::{Duration, Instant};
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let input = d.path().join("Mod");
+    for i in 0..12u64 {
+        let p = input.join(format!(r"textures\l\{i:02}.dds"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let mut x = i.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let bytes: Vec<u8> = (0..102_400)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect();
+        std::fs::write(p, bytes).unwrap();
+    }
+    let settings = sdc_gui::settings::GuiSettings {
+        export_folder: Some(input),
+        ..Default::default()
+    };
+    let mut h = app_harness::plain_harness(AppModel::new(settings, None, support::session()));
+    // Nothing else is pending before the pack starts.
+    app_harness::quiet(&mut h);
+    let poll = Duration::from_millis(50);
+    let delay =
+        |h: &app_harness::H| h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    // The idle app asks for no frame at all.
+    h.run_steps(1);
+    assert_eq!(delay(&h), Duration::MAX, "premise: idle before the pack");
+    let (release, hold) = std::sync::mpsc::channel::<()>();
+    {
+        let m = &mut h.state_mut().model;
+        m.open_pack_dialog();
+        m.pack.draft.dest = d.path().join("out");
+        m.pack.draft.name = "X".into();
+        m.pack.hold_after_first_file = Some(hold);
+        m.start_pack();
+    }
+    let end = Instant::now() + Duration::from_secs(30);
+    while !matches!(h.state().model.pack_state(), PackState::Running { progress, .. } if progress.files_done == 1)
+    {
+        assert!(Instant::now() < end, "no first progress within 30 s");
+        std::thread::sleep(Duration::from_millis(10));
+        h.run_steps(1);
+    }
+    // The dialog's fade and its new widgets settle; the held job is the only thing left running.
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(20));
+        h.run_steps(1);
+    }
+    assert!(h.state().model.pack.running());
+    assert!(
+        delay(&h) <= poll,
+        "a held Pack asks for no frame: {:?}",
+        delay(&h)
+    );
+    drop(release);
+    // From here on, only the frames the app asks for.
+    let end = Instant::now() + Duration::from_secs(30);
+    while !matches!(h.state().model.pack_state(), PackState::Done(_)) {
+        let wait = delay(&h);
+        assert!(wait <= poll, "a running Pack asks for no frame: {wait:?}");
+        assert!(Instant::now() < end, "the pack did not end within 30 s");
+        std::thread::sleep(wait);
+        h.run_steps(1);
+    }
+    assert!(
+        matches!(h.state().model.pack_state(), PackState::Done(Ok(_))),
+        "{:?}",
+        h.state().model.pack_state()
+    );
+    for _ in 0..10 {
+        h.run_steps(1);
+    }
+    // Idle again, as before the pack: no slower repaint left behind either.
+    assert_eq!(
+        delay(&h),
+        Duration::MAX,
+        "a finished Pack still asks for frames"
+    );
+}

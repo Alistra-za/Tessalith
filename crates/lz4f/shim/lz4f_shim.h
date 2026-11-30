@@ -10,10 +10,11 @@ extern "C" {
 
 /* LZ4_versionNumber() */
 unsigned lz4f_shim_version(void);
-/* LZ4F_compressFrameBound at the fixed prefs (level 9, 64 KB linked blocks, auto-flush, no checksums). */
-size_t lz4f_shim_bound(size_t n);
-/* 0 = ok and *written set; nonzero = error, *err = LZ4F_getErrorName text (static). */
-int lz4f_shim_compress(const void* src, size_t n, void* dst, size_t cap, size_t* written, const char** err);
+/* LZ4F_compressFrameBound at the fixed prefs (level 9, 64 KB blocks, auto-flush, no checksums); blocks linked, or
+   independent when `independent` is nonzero. */
+size_t lz4f_shim_bound(size_t n, int independent);
+/* One frame at those prefs. 0 = ok and *written set; nonzero = error, *err = LZ4F_getErrorName text (static). */
+int lz4f_shim_compress(const void* src, size_t n, int independent, void* dst, size_t cap, size_t* written, const char** err);
 /* NULL on allocation failure. */
 void* lz4f_shim_dctx_new(void);
 void lz4f_shim_dctx_free(void* dctx);

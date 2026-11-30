@@ -87,10 +87,11 @@ Point `sdc convert --recursive` at the folder. Expect unresolved files on the fi
 | [`cubemap-marker`](#sdc-cubemap-marker) | Write the 1×1 dynamic-cubemap marker DDS. |
 | [`uv`](#sdc-uv) | Write an image of the UV islands of the meshes that use a texture. |
 | [`dilate`](#sdc-dilate) | Fill the texels outside a `_matid` or `_uvmask` mask. |
+| [`pack`](#sdc-pack) | Pack exported textures into Skyrim SE BSA archives. |
 
 - `sdc --version` prints the Tessalith version and the version of each linked encoder. Paste it into bug reports.
 - `sdc --help` and `sdc <command> --help` print the built-in help.
-- `convert` writes its log to stderr; `inspect`, `validate` and `presets` print their results to stdout; `uv` and `dilate` print one stdout line per written file and their errors to stderr. With `--json`, stdout carries only JSON.
+- `convert` writes its log to stderr; `inspect`, `validate` and `presets` print their results to stdout; `uv` and `dilate` print one stdout line per written file and their errors to stderr; `pack` prints one per archive and plugin written, and its warnings and errors go to stderr. With `--json`, stdout carries only JSON.
 
 ## Flags shared by convert and inspect
 
@@ -478,6 +479,34 @@ sdc dilate textures\armor --recursive --mask uvmasks\armor_uvmask.png --out fill
 ```
 
 Exit codes: 0 every image written; 1 an input wrote nothing (no mask, a mask of another size, a float image, a second input for the same output, an output that would replace an input, the file exists and `--overwrite` is missing); 2 a usage error: no image matches; 3 a write failed.
+
+## sdc pack
+
+```text
+sdc pack <FOLDER> --out <dir> [--name <name>] [--max-size <size>] [--keep-main-bsa-free] [--loader-plugin]
+```
+
+Packs the `.dds` files under `textures\` of a folder (normally your export folder) into Skyrim SE BSA archives, so a mod uploads as a few files instead of thousands. Everything else stays loose: files outside `textures\`, files that are not `.dds`, and any texture Pack can't store (a name that isn't plain ASCII, a path over 255 bytes, a file over 512 MiB). `sdc pack` lists each of those it scans with its reason <!-- D:IK6 -->; it skips any `_sdc` folder and a destination nested inside the folder, so files there are not listed. It never changes a loose source file. Archives and Pack's `_sdc` folder go to `--out`; if that is the folder you pack, they land inside it.
+
+| Argument | Meaning |
+|---|---|
+| `<FOLDER>` | The folder to pack. |
+| `--out <dir>` | Where the archives go. Required. |
+| `--name <name>` | The base name of the archives. Default: the folder's name. |
+| `--max-size <size>` | The largest archive, in bytes or with `K`, `M` or `G` (a whole number: `1900M`, not `1.9G`). Default: 2115271393 (1.97 GiB). The limit counts the archive's own bytes. <!-- D:IK4 --> |
+| `--keep-main-bsa-free` | Never write `<Name>.bsa`, so you can keep it for meshes and scripts. |
+| `--loader-plugin` | Also write a blank `<Name>.esp` (a light plugin) that loads the archives. |
+
+Files go into the archives in the byte order of their lowercase path <!-- D:IK3 -->, and a new archive starts when the next file would push the current one past `--max-size`. <!-- D:IK4 --> The first archive is `<Name> - Textures.bsa`, then `<Name>.bsa`; more archives come in pairs, `<Name>1 - Textures.bsa` and `<Name>1.bsa` with `<Name>1.esp` to load them, then `<Name>2`, and so on. A small mod is one archive. The archives named after `<Name>` load only beside a plugin named `<Name>.esp`, `.esm` or `.esl`; if there is none in the folder or in `--out`, `sdc pack` warns you, and `--loader-plugin` writes one. <!-- D:IK2 --> A texture over 256 KiB is stored in independent blocks, so the [Faster Archives](https://github.com/1001Bits/Faster-Archives) mod can unpack large textures in parallel; the game reads them with or without it. The measured texture archives were about 3% larger. <!-- D:IK10 -->
+
+Pack records what it wrote in `<out>\_sdc`. It replaces and removes only files that record lists and that still match it. If a file at one of the names it is about to write or remove is there and Pack didn't write it, or you changed it since, `sdc pack` stops with exit 2 before publishing anything: move or delete that file, then pack again. An unrecorded `<Name>.esp` of your own is left alone unless `--loader-plugin` would write that name. A byte-identical copy at a recorded path counts as Pack's and can be removed on a later run. <!-- D:IK5 --> A pack run again on the same folder rewrites the archives and removes the ones an earlier, larger run left over. Because files fill the archives in path order, adding or changing one texture can change every archive after it. An `--out` inside the `textures` folder being packed is refused. Two runs into one `--out` at once are refused.
+
+```powershell
+sdc pack export\MyMod --out release --max-size 1900M
+sdc pack export\MyMod --out release --keep-main-bsa-free --loader-plugin
+```
+
+Exit codes: 0 written; 1 cancelled (no archive or plugin was published), or publishing stopped part way, either because a file at an output name changed or was in use, or because an I/O error hit during publishing (the message lists what was already replaced, installed or removed, which may be nothing; pack again to finish); 2 a usage error or a refusal before any output was published (nothing to pack, a size over the limit, a file Pack didn't write, another Pack running); 3 a read, write or compress error before publishing started, and a second Ctrl+C. Any run may leave `<out>\_sdc\pack.lock` behind; it is Pack's own file. <!-- D:IK8 -->
 
 ## Cubemaps from the command line
 
