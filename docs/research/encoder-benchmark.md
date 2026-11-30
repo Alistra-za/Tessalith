@@ -60,20 +60,18 @@ In the tables, Δ is A minus B, so a positive number means A is better. For angl
 
 ### Metrics and their limits
 
-- Metrics are PSNR in 8-bit code values, box-window SSIM, angular error, mPSNR and RMSLE. No perceptual metric such as SSIMULACRA2 was used.
+- Metrics are PSNR in 8-bit code values, angular error, mPSNR and RMSLE. Colour is also scored with SSIMULACRA2 ([below](#ssimulacra2-rescoring-2026-11-30)).
 - Only mip 0 was scored. Normal-map scores are pure angle, without shading.
-- <a id="perceptual-metrics-on-linear-data"></a>**Perceptual weighting fits colour only.** Luma metrics, SSIM and VIF on luma, and bc7e's perceptual mode all weight error the way the eye sees colour. Normals, masks, height and packed data are linear values where luma means nothing, so those sets are scored per channel or by angle, and a perceptual encoder row on them measures the damage the weighting does.
+- <a id="perceptual-metrics-on-linear-data"></a>**Perceptual weighting fits colour only.** Luma metrics, SSIMULACRA2 and bc7e's perceptual mode all weight error the way the eye sees colour. Normals, masks, height and packed data are linear values where luma means nothing, so those sets are scored per channel or by angle, and a perceptual encoder row on them measures the damage the weighting does.
 - The new images all come from ambientCG and Poly Haven: mostly procedural PBR textures, not hand-painted or UI art.
 - The smooth-alpha set covers only 15 material families (31 of its 100 images are road-line decals), so its family intervals are wide.
 - Timings come from single runs on one machine. Round 3 timings are not comparable with rounds 1 and 2.
 
-#### SSIM and VIF rescoring (2026-10-21)
+#### SSIMULACRA2 rescoring (2026-11-30)
 
-The round 3 encodes were rescored with Gaussian SSIM and multi-scale VIFp (commit dbf54808), on the same pairs as the round 3 confidence-interval study. Nothing was re-encoded. SSIM uses an 11×11 Gaussian window (σ 1.5); VIFp uses 4 scales (windows 17, 9, 5, 3). Colour sets are scored on Rec.709 luma (cutout on visible luma, smooth alpha on premultiplied luma). Masks use R, normals use the stored R and G, data uses R, G and B, and alpha is scored on its own. Both metrics are on the 0 to 255 scale. SSIM and VIF are not defined for HDR without a tonemapping choice, so BC6H is not scored.
+The colour encodes of rounds 1 and 3 (`rgb_real` as BC7 and BC1, 100 images; `alpha_real` as BC3, 100 images) were decoded with the bench decoder and scored with SSIMULACRA2 (`ssim2`, crate 0.5.1) against their sources. Nothing was re-encoded except Tessalith 3.2's own rows. BC3 is scored on premultiplied RGB (RGB × A / 255 on both sides), as its premultiplied PSNR is. SSIMULACRA2 reads colour only, so it scores no alpha, data, mask, normal or HDR set. The format sections carry it as a ΔSSIMULACRA2 column: the mean paired difference with its 95% t-interval and the images won and lost by A (W/L). The scores per image are `bench/speed-2026-11-30/ssim2.csv`.
 
-The format sections carry the results as extra columns: ΔSSIM ×10³ and ΔVIF ×10², each the study's mean difference with images won and lost by A (W/L), and a confidence interval only where the study printed one. **Bold** marks a value whose verdict (from the 95% t and family-cluster intervals) differs from the PSNR or angle verdict.
-
-Of 55 paired comparisons, SSIM gives the same verdict as PSNR on 46 and VIF on 47. Most disagreements come from channel weighting: on colour, SSIM and VIF see luma only, so they side with luma PSNR. Where there is no luma step (masks, normals, data) the three metrics agree almost perfectly.
+<a id="ssim-and-vif-rescoring-2026-10-21"></a>It replaced the 2026-10-21 Gaussian SSIM and VIFp rescoring on colour. That rescoring (commit dbf54808, round 3 pairs, SSIM ×10³ and VIF ×10² as mean difference with W/L, bold where its verdict differed from PSNR) still gives the SSIM and VIF columns on the alpha, data and mask sets.
 
 Not scored: Compressonator q1.0 on round 3 colour, cutout and alpha (never encoded; only 4 to 7 round 1 images exist), Compressonator on the round 2 sets, Compressonator and texconv CPU on the packed and stray sets, texconv CPU outside real colour (2 to 5 old images), the synthetic gradient sets and the round 1 variants round 3 dropped. texconv CPU on normal + height lacks 40 of 96 images, so its ranks use the 60 images where all variants exist.
 
@@ -161,28 +159,28 @@ What the review could not answer, and the benchmark below measured:
 
 ### BC7 on opaque colour
 
-Round 3, `rgb_real`, n = 99, against bc7e level 6 (`-u6`); the luma, SSIM and VIF columns are the [2026-10-21 rescoring](#ssim-and-vif-rescoring-2026-10-21):
+Round 3, `rgb_real`, n = 99, against bc7e level 6 (`-u6`); the luma column is from the 2026-10-21 rescoring, the SSIMULACRA2 column from the [2026-11-30 rescoring](#ssimulacra2-rescoring-2026-11-30) of rounds 1 and 3 (n = 100):
 
-| Encoder | Mean Δ RGB (dB) [95% CI] | Median | Images won | Round 1 (n = 7) | Luma Δ (dB) | ΔSSIM ×10³ (W/L) | ΔVIF ×10² (W/L) |
-|---|---|---|---|---|---|---|---|
-| bc7e u5 | +0.03 [+0.01, +0.05] | +0.02 | 70/99 | +0.01 | −0.06 | **−0.058** [−0.070, −0.047] (14/85) | **−0.10** [−0.13, −0.08] (14/85) |
-| bc7e u4 | −0.40 [−0.44, −0.36] | −0.38 | 0/99 | −0.39 | −0.45 | −0.27 (0/99) | −0.54 (0/99) |
-| NVTT Production | −0.27 [−0.51, −0.02] | −0.03 | 32/99 | −0.32 | −0.52 | −0.180 [−0.215, −0.144] (18/81) | −0.46 [−0.55, −0.37] (10/89) |
-| ISPC slow | −0.44 [−0.50, −0.38] | −0.36 | 0/99 | −0.59 | −0.58 | −0.28 (2/97) | −0.49 (7/92) |
-| ISPC basic | −0.59 [−0.70, −0.49] | −0.43 | 0/99 | −0.75 | −0.77 | −0.32 (2/97) | −0.62 (6/93) |
-| NVTT Normal (GPU) | −1.36 [−1.69, −1.02] | −0.92 | 0/99 | −1.42 | −1.83 | −0.80 (0/99) | −1.74 (0/99) |
-| texconv `-bc x` | −1.47 [−1.77, −1.17] | −0.96 | 0/99 | −1.58 | −1.95 | −0.98 (0/99) | −2.05 (0/99) |
-| texconv GPU | −1.76 [−1.99, −1.54] | −1.55 | 0/99 | −1.76 | −2.10 | −1.23 (0/99) | −2.40 (0/99) |
-| bc7e u6 perceptual, RGB PSNR | −1.05 [−1.18, −0.91] | −1.07 | 5/99 | −1.03 | next row | **+1.63** [+1.32, +1.93] (99/0) | **+3.10** [+2.63, +3.56] (99/0) |
-| bc7e u6 perceptual, luma PSNR | +3.69 [+3.31, +4.06] | +3.41 | 99/99 | +4.77 | | | |
-| Compressonator `-Quality 1.0` | not re-measured | | 4/7 | −0.16 | −0.24 (n = 7) | −0.12 (2/5) | −0.16 (2/5) |
+| Encoder | Mean Δ RGB (dB) [95% CI] | Median | Images won | Round 1 (n = 7) | Luma Δ (dB) | ΔSSIMULACRA2 [95% CI] (W/L) |
+|---|---|---|---|---|---|---|
+| bc7e u5 | +0.03 [+0.01, +0.05] | +0.02 | 70/99 | +0.01 | −0.06 | −0.046 [±0.015] (24/75) |
+| bc7e u4 | −0.40 [−0.44, −0.36] | −0.38 | 0/99 | −0.39 | −0.45 | −0.33 [±0.05] (3/96) |
+| NVTT Production | −0.27 [−0.51, −0.02] | −0.03 | 32/99 | −0.32 | −0.52 | −0.035 [±0.058] (50/48) |
+| ISPC slow | −0.44 [−0.50, −0.38] | −0.36 | 0/99 | −0.59 | −0.58 | −0.35 [±0.04] (3/96) |
+| ISPC basic | −0.59 [−0.70, −0.49] | −0.43 | 0/99 | −0.75 | −0.77 | −0.41 [±0.04] (1/98) |
+| NVTT Normal (GPU) | −1.36 [−1.69, −1.02] | −0.92 | 0/99 | −1.42 | −1.83 | −0.99 [±0.08] (0/99) |
+| texconv `-bc x` | −1.47 [−1.77, −1.17] | −0.96 | 0/99 | −1.58 | −1.95 | −1.07 [±0.10] (0/99) |
+| texconv GPU | −1.76 [−1.99, −1.54] | −1.55 | 0/99 | −1.76 | −2.10 | −2.28 [±0.28] (0/99) |
+| bc7e u6 perceptual, RGB PSNR | −1.05 [−1.18, −0.91] | −1.07 | 5/99 | −1.03 | next row | +0.85 [±0.16] (93/6) |
+| bc7e u6 perceptual, luma PSNR | +3.69 [+3.31, +4.06] | +3.41 | 99/99 | +4.77 | | |
+| Compressonator `-Quality 1.0` | not re-measured | | 4/7 | −0.16 | −0.24 (n = 7) | +0.02 [±0.12] (4/3, n = 7) |
 
-![Two bar charts of the SSIM and VIF difference against bc7e u6 on 99 real colour textures. bc7e perceptual is the only encoder above zero, at plus 1.63 SSIM and plus 3.10 VIF. The other encoders are at or below u6, and texconv GPU is furthest below at minus 2.40 VIF.](../img/encoder-ssim-vif.svg)
+![Bar chart of the SSIMULACRA2 difference against upstream bc7e u6 on 100 real colour textures. bc7e u6 perceptual leads at plus 0.85. Tessalith's max gains 0.17 and its veryslow default ties u6 at plus 0.005. NVTT Production and upstream u5 are within 0.05 below; ISPC and bc7e u4 lose 0.33 to 0.41, NVTT Normal and texconv -bc x about 1, and texconv GPU 2.28.](../img/encoder-ssimulacra2.svg)
 
-- **bc7e level 5 equals level 6 on RGB PSNR.** It is at least as good on average and 1.5× faster. SSIM and VIF prefer u6 on 85 of 99 images, as does luma PSNR: the u5 edge is in chroma.
-- **NVTT Production is a practical tie on typical textures** (median −0.03 dB). Its mean is lower because of a few near-flat images where both encoders are far below one code value. On luma the gap is twice the RGB gap, and SSIM and VIF favour bc7e on 81 and 89 of 99 images.
-- **Perceptual mode trades RGB for luma:** about −1 dB RGB PSNR for +3.7 dB luma PSNR. It wins every image on SSIM and VIF, which makes it the best BC7 encoder on opaque colour by those metrics; its RGB cost is chroma error they cannot see.
-- **texconv is the weakest BC7 encoder at every setting.** `-bc x` (modes 0 and 2 on) adds only +0.04 dB, and SSIM and VIF call it a tie (49/42 images).
+- **bc7e level 5 equals level 6 on RGB PSNR.** It is at least as good on average and 1.5× faster. SSIMULACRA2 prefers u6 on 75 of 100 images, as does luma PSNR: the u5 edge is in chroma.
+- **NVTT Production is a practical tie on typical textures** (median −0.03 dB). Its mean is lower because of a few near-flat images where both encoders are far below one code value. On luma the gap is twice the RGB gap; SSIMULACRA2 calls it a tie (50/48).
+- **Perceptual mode trades RGB for luma:** about −1 dB RGB PSNR for +3.7 dB luma PSNR. SSIMULACRA2 prefers it on 93 of 100 images, by more than any other BC7 setting.
+- **texconv is the weakest BC7 encoder at every setting.** `-bc x` (modes 0 and 2 on) adds only +0.04 dB.
 
 Speed, round 1, file-to-file time for a 1-Mpix texture (start-up cost subtracted):
 
@@ -308,16 +306,16 @@ Round 3, n = 100, against NVTT Production:
 
 ### BC7 on normal maps
 
-Mean angle with the stored Z in round 3 (100 images), sign flipped so + favours A. BC7 against BC5 is in [Normal maps: BC5 against BC7](#normal-maps-bc5-against-bc7).
+Mean angle with the stored Z in round 3 (100 images), sign flipped so + favours A. BC7 against BC5 is in [Normal maps: BC5 against BC7](#normal-maps-bc5-against-bc7). The last column is the 99th-percentile angle per image, from the stored files (2026-11-30), with images won and lost.
 
-| Comparison | Mean Δ [95% CI] | Median | Wins | ΔSSIM ×10³ (W/L) | ΔVIF ×10² (W/L) |
-|---|---|---|---|---|---|
-| bc7e u6 against NVTT Production | −0.051° [−0.058, −0.044] | −0.044° | 3/100 | −1.29 (2/95) | −0.71 (9/88) |
-| Perceptual against linear bc7e u6 | −0.363° [−0.441, −0.284] | −0.257° | 10/100 | −12.1 (13/87) | −4.40 (30/70) |
-| Normal + height: bc7e u6 against NVTT, angle | −0.061° [−0.071, −0.051] | −0.052° | 7/100 | −1.77 (11/89) | −0.78 (12/88) |
-| Normal + height: bc7e u6 against NVTT, height PSNR | −0.26 dB [−0.33, −0.18] | −0.17 dB | 15/100 | −4.16 (9/91) | −0.62 (23/77) |
+| Comparison | Mean Δ [95% CI] | Median | Wins | p99 angle Δ [95% CI] (W/L) |
+|---|---|---|---|---|
+| bc7e u6 against NVTT Production | −0.051° [−0.058, −0.044] | −0.044° | 3/100 | −0.19° [±0.03] (2/95) |
+| Perceptual against linear bc7e u6 | −0.363° [−0.441, −0.284] | −0.257° | 10/100 | −1.91° [±0.36] (5/95) |
+| Normal + height: bc7e u6 against NVTT, angle | −0.061° [−0.071, −0.051] | −0.052° | 7/100 | −0.11° [±0.04] (17/81) |
+| Normal + height: bc7e u6 against NVTT, height PSNR | −0.26 dB [−0.33, −0.18] | −0.17 dB | 15/100 | |
 
-NVTT Production is slightly better than bc7e on BC7 normals, on angle and on height.
+NVTT Production is slightly better than bc7e on BC7 normals, on angle and on height. On the height channel (alpha), SSIM ×10³ −4.16 (9/91) and VIF ×10² −0.62 (23/77) agree with PSNR.
 
 ### Perceptual mode
 
@@ -351,6 +349,22 @@ Round 3, mean Δ of `bc7e_max` against the other encoder [95% t-interval], wins 
 
 The full per-set tables for all three rounds (including bc7e u6 perceptual, and the seconds) are in the bench folder, `results/summary_maxpeak.md` (`scripts/analyze_maxpeak.py`) and `results/summary_engine_bytes.md` (`scripts/analyze_engine_bytes.py`).
 
+### Tessalith 3.2's BC7 against the bench (2026-11-30)
+
+Tessalith 3.2 encodes BC7 with bc7e plus patch 0005 ([kernel fixes](bc7e-tuning.md#kernel-fixes-patch-0005-2026-11-25-note-lr)), so its bytes differ from every bc7e row above. The engine's own encode (main at b5d02196, engine 3.2.0; the default preset's `diffuse` profile at `veryslow` and at `max`, as `encode-one` above) was run on `rgb_real` and `alpha_real` of rounds 1 and 3 and scored by the bench's own decoder and metrics. Re-scoring the stored round-1 bc7e u5 files first gave the recorded numbers exactly. Δ is against the stored upstream rows, [95% t-interval], images won:
+
+| Set (n) | Metric | `veryslow` vs bc7e u6 | `veryslow` vs bc7e u5 | `max` vs bc7e u6 | `max` vs the 2026-10-31 `max` |
+|---|---|---|---|---|---|
+| round 1 `rgb_real` (7) | RGB PSNR | +0.18 dB [±0.14], 6/7 | +0.16 [±0.13], 7/7 | +0.36 [±0.19], 7/7 | +0.21 [±0.21], 7/7 |
+| round 1 `alpha_real` (4) | premultiplied PSNR | +0.05 [±0.26], 1/4 | +0.08 [±0.24], 4/4 | +0.14 [±0.28], 4/4 | +0.10 [±0.31], 3/4 |
+| round 3 `rgb_real` (93) | RGB PSNR | +0.14 [±0.04], 72/93 | +0.11 [±0.03], 91/93 | +0.32 [±0.06], 92/93 | +0.14 [±0.04], 91/93 |
+| round 3 `alpha_real` (96) | premultiplied PSNR | +0.09 [±0.05], 55/96 | +0.11 [±0.04], 80/96 | +0.24 [±0.06], 90/96 | +0.12 [±0.05], 77/96 |
+
+- **The default now beats upstream bc7e u6** on opaque colour on both rounds, and `max` gains about twice as much. The round-1 rows feed the README chart, whose other rows are round 1 too.
+- On SSIMULACRA2 (`rgb_real`, rounds 1 and 3, n = 100) `veryslow` ties upstream u6 at +0.005 [±0.020] (55/44), where upstream u5 was −0.046; `max` gains +0.17 [±0.02] (97/2), against +0.12 for the 2026-10-31 `max`.
+- Round 3's `veryslow` is 0.04 dB below the 2026-10-31 `max` on `rgb_real` (29/93) and level with it on `alpha_real` (−0.02 [±0.04]).
+- Speed is in [encode speed](#encode-speed-against-the-other-encoders-2026-11-30).
+
 ## BC1 and BC3
 
 ### Published measurements
@@ -370,21 +384,22 @@ From Aras's 2020 DXTC data (same images and metric as his BC7 test):
 
 ### BC1 and BC3 benchmark
 
-Round 3, n = 100:
+Round 3, n = 100. BC1 colour here is decoded with the bench's IdealRound4 model, which neither GPU vendor uses ([decoder model](#bc1-decoder-model-2026-10-29)); the SSIMULACRA2 column is the [2026-11-30 rescoring](#ssimulacra2-rescoring-2026-11-30) under that decoder, and **bold** marks a verdict that differs from the RGB PSNR one:
 
-| Comparison | Mean Δ (dB) [95% CI] | Median | Wins | Luma Δ (dB) | ΔSSIM ×10³ (W/L) | ΔVIF ×10² (W/L) |
-|---|---|---|---|---|---|---|
-| BC1: NVTT `-highest` against rgbcx L18 `-r` (encoded for the rounding decoder) | −0.11 [−0.19, −0.03] | −0.02 | 4/100 | −0.10 | **−0.035** (58/42) | **+0.09** (68/32) |
-| BC1: NVTT `-highest` against rgbcx L18 (default rounding) | +0.19 [−0.01, +0.40] | +0.06 | 97/100 | +0.31 | **+0.49** (93/7) | **+0.72** (91/9) |
-| BC1: rgbcx L18 `-r` against default rgbcx L18 | +0.30 [+0.09, +0.52] | | 100/100 | +0.41 | +0.53 (95/5) | +0.63 (93/7) |
-| BC1: Compressonator against rgbcx L18 | −0.49 [−0.56, −0.42] | −0.47 | 4/100 | −0.49 | −2.43 (8/92) | −1.42 (9/91) |
-| BC1: texconv against rgbcx L18 | −2.13 [−2.49, −1.77] | −1.60 | 0/100 | −0.17 | **+0.68** [−0.71, +2.06] (55/45) | **+2.88** [+0.41, +5.34], cluster [+1.00, +5.63] (55/45) |
-| BC3 premultiplied: NVTT `-highest` against rgbcx L18 `-r` | +0.09 [−0.04, +0.21] | −0.14 | 38/100 | | −0.07 (36/64) | +0.08 (38/62) |
-| BC3 premultiplied: Compressonator against rgbcx L18 `-r` | −0.45 (a tie: the cluster interval spans 0) | | | | **−0.55**, cluster [−1.04, −0.21] (20/80) | −1.04, cluster [−2.12, +0.02] (24/76) |
-| BC3 premultiplied: ISPC against rgbcx L18 `-r` | −1.18 [−1.30, −1.07] | −1.02 | 0/100 | | −0.83 (0/100) | −1.84 (0/100) |
+| Comparison | Mean Δ (dB) [95% CI] | Median | Wins | Luma Δ (dB) | ΔSSIMULACRA2 [95% CI] (W/L) |
+|---|---|---|---|---|---|
+| BC1: NVTT `-highest` against rgbcx L18 `-r` (encoded for the rounding decoder) | −0.11 [−0.19, −0.03] | −0.02 | 4/100 | −0.10 | −0.24 [±0.11] (17/83) |
+| BC1: NVTT `-highest` against rgbcx L18 (default rounding) | +0.19 [−0.01, +0.40] | +0.06 | 97/100 | +0.31 | **+0.28** [±0.14] (89/11) |
+| BC1: rgbcx L18 `-r` against default rgbcx L18 | +0.30 [+0.09, +0.52] | | 100/100 | +0.41 | +0.52 [±0.18] (94/6) |
+| BC1: Compressonator against rgbcx L18 | −0.49 [−0.56, −0.42] | −0.47 | 4/100 | −0.49 | −2.36 [±0.28] (1/99) |
+| BC1: texconv against rgbcx L18 | −2.13 [−2.49, −1.77] | −1.60 | 0/100 | −0.17 | −4.80 [±0.57] (2/98) |
+| BC3 premultiplied: NVTT `-highest` against rgbcx L18 `-r` | +0.09 [−0.04, +0.21] | −0.14 | 38/100 | | +0.08 [±0.15] (35/65) |
+| BC3 premultiplied: Compressonator against rgbcx L18 `-r` | −0.45 (a tie: the cluster interval spans 0) | | | | **−1.31** [±0.37] (22/78) |
+| BC3 premultiplied: ISPC against rgbcx L18 `-r` | −1.18 [−1.30, −1.07] | −1.02 | 0/100 | | −2.40 [±0.68] (1/99) |
 
 - rgbcx at level 18 is the best BC1 and BC3 encoder when it is told which decoder rounding to expect. The decoder model matters more than the choice between the top encoders.
-- SSIM and VIF rank texconv's default BC1 first, although it is 2.13 dB behind on RGB: it is perceptually weighted (its `-bc u` uniform variant ranks last), and on luma PSNR it already ties.
+- SSIMULACRA2 agrees with RGB PSNR on texconv's perceptually weighted BC1, which ties on luma PSNR: it is 4.80 behind rgbcx L18, and its `-bc u` uniform variant 5.90. It puts ISPC furthest behind on BC1, at −6.33 (0/100).
+- Tessalith 3.2's BC1 (Dual endpoints) under this decoder: −0.14 [±0.11] (25/75) against NVTT `-highest` and −0.37 [±0.18] (5/95) against `-r`, which is encoded for this decoder; on the NVIDIA and AMD models it leads both ([Dual rescore](#bc1-dual-rescore-2026-11-04)). Its `fast` search is 0.72 [±0.08] below its default (1/99). Its BC3 is +0.10 [±0.04] (69/31) ahead of NVTT `-highest` on premultiplied colour.
 - On cutouts, BC1's 1-bit alpha keeps coverage exact but the visible RGB was **6.5 dB (NVTT) to 11.9 dB (Compressonator) worse than BC7** in round 1, and the anti-aliased edges are lost.
 - BC3 alpha is a BC4 block; its rows are in [BC3, BC4 and BC5](#bc3-bc4-and-bc5-tessaliths-encoder-against-the-others) and the [BC4-family study](bc4-family.md).
 
@@ -577,19 +592,19 @@ The first run found that a wider search could make results worse (BC5 at radius 
 
 ### Normal maps: BC5 against BC7
 
-Round 3, n = 100, angular error (+ means A has less error). The BC7-only rows are in [BC7 on normal maps](#bc7-on-normal-maps).
+Round 3, n = 100, angular error with Z rebuilt (+ means A has less error). The last column is the 99th-percentile angle per image from the round's stored scores, with images won and lost. The BC7-only rows are in [BC7 on normal maps](#bc7-on-normal-maps).
 
-| Comparison | Mean Δ [95% CI] | Median | Wins | ΔSSIM ×10³ (W/L) | ΔVIF ×10² (W/L) |
-|---|---|---|---|---|---|
-| BC7 (NVTT Production) against BC5 (rgbcx), both with Z rebuilt | −0.56° [−0.64, −0.49] | −0.52° | 3/100 | −17.8 (1/96) | −16.5 (2/95) |
-| BC5: Compressonator against rgbcx | −0.039° [−0.049, −0.029] | −0.041° | 12/100 | −0.63 (7/90) | −0.77 (9/88) |
-| BC5: NVTT `-highest` against rgbcx | −0.063° [−0.070, −0.056] | −0.070° | 3/100 | −0.78 (2/95) | −1.02 (4/93) |
-| BC5: ISPC against rgbcx | −0.141° [−0.163, −0.120] | −0.143° | 9/100 | −2.12 | −3.13 |
-| BC5: texconv against rgbcx | −0.144° [−0.160, −0.127] | −0.151° | 5/100 | −1.48 | −2.33 |
-| BC5: rgbcx `-hr10` against rgbcx | +0.007° | | | +0.064 (92/5) | +0.17 (97/0) |
+| Comparison | Mean Δ [95% CI] | Median | Wins | p99 angle Δ [95% CI] (W/L) |
+|---|---|---|---|---|
+| BC7 (NVTT Production) against BC5 (rgbcx), both with Z rebuilt | −0.56° [−0.64, −0.49] | −0.52° | 3/100 | −1.32° [±0.18] (4/93) |
+| BC5: Compressonator against rgbcx | −0.039° [−0.049, −0.029] | −0.041° | 12/100 | −0.04° [±0.03] (24/71) |
+| BC5: NVTT `-highest` against rgbcx | −0.063° [−0.070, −0.056] | −0.070° | 3/100 | −0.30° [±0.19] (6/89) |
+| BC5: ISPC against rgbcx | −0.141° [−0.163, −0.120] | −0.143° | 9/100 | −0.21° [±0.18] (45/50) |
+| BC5: texconv against rgbcx | −0.144° [−0.160, −0.127] | −0.151° | 5/100 | −0.19° [±0.12] (35/62) |
+| BC5: rgbcx `-hr10` against rgbcx | +0.007° | | | −0.004° [±0.029] (40/51) |
 
 - **When the shader rebuilds Z, BC5 is the better normal format** at the same 8 bits per texel. BC5 gives X and Y two independent channels; BC7 shares endpoints across X, Y and Z.
-- Round 2 had compared BC7's stored Z with BC5's rebuilt Z. That method is biased, because many ambientCG normal maps are not unit length: rebuilding Z from the source's own XY already differs by 0.43° on average for the round-2 maps and 1.47° for the new ones. The fair test rebuilds Z for both. Scored the round-2 way, the round 3 pair is a tie (+0.10°), while SSIM and VIF, which see only R and G, give the BC5 lead above.
+- Round 2 had compared BC7's stored Z with BC5's rebuilt Z. That method is biased, because many ambientCG normal maps are not unit length: rebuilding Z from the source's own XY already differs by 0.43° on average for the round-2 maps and 1.47° for the new ones. The fair test rebuilds Z for both. Scored the round-2 way, the round 3 pair is a tie (+0.10°); with Z rebuilt for both, BC5 leads on the mean angle and on the 99th percentile above.
 - **Skyrim's shaders do not rebuild Z.** They read the blue channel directly, so the BC5 result does not apply to a Skyrim `_n` ([Skyrim texture rules](design-overview.md#skyrim-texture-rules)).
 
 ### BC3, BC4 and BC5: Tessalith's encoder against the others
@@ -633,7 +648,8 @@ Round 3, mean Δ of `sdc rgbcx (rounded)` against the other encoder [95% t-inter
 - **BC3 cutouts:** the 2026-10-31 rows, before the block search, were about 2 dB behind NVTT and Compressonator on cutout alpha; the gap and its fix are in the [BC4-family study](bc4-family.md). Visible RGB is 0.075 dB behind NVTT `-highest` (3/92), from the colour half.
 - **BC3 colour is exactly upstream rgbcx L18's** (Δ 0 on every image). Encoded for `ideal`, it is 0.10 to 0.32 dB behind `-r` under the bench's IdealRound4 colour decoder; that gap is the BC1 model setting, not the encoder.
 - Rounds 1 and 2 (2 to 7 images per set) point the same way under the rounding decoder: against NVTT `-highest`, cutout alpha +1.06 dB (n = 4), BC4 `mask_real` −0.01 dB (a tie, n = 6), BC5 `normal_real` +0.002° (n = 7).
-- Speed: the old-against-new end-to-end times, measured alternately per image, are in the [BC4-family study](bc4-family.md#shipped-end-to-end-and-bench-re-run-2026-11-01). A ratio to bc7enc's CLI from the bench's separate runs is not given: they ran under different machine load.
+- Speed: the old-against-new end-to-end times, measured alternately per image, are in the [BC4-family study](bc4-family.md#shipped-end-to-end-and-bench-re-run-2026-11-01). A ratio to bc7enc's CLI from the bench's separate runs is not given: they ran under different machine load. Against the other encoders: [encode speed](#encode-speed-against-the-other-encoders-2026-11-30).
+- **Tessalith 3.2 (2026-11-30, main at b5d02196).** BC4 and BC5 write the bytes above (93 of 93 `mask_real` and 93 of 93 `normal_real` payloads equal). BC3's colour half encodes with Dual endpoints (Note FM17), so its BC3 differs from the `ideal` rows above; its alpha half does not. Scored the same way (round decoder): `alpha_real` premultiplied 49.56 dB, +0.055 dB [±0.015] over the rows above (83/96), and +0.27 dB [±0.05] over NVTT `-highest` (92/96); `cutout_real` alpha 50.30 dB, unchanged.
 
 Per-set tables for all three rounds, with the mean of each variant under both decoders and the seconds, are in `results/summary_engine_bytes.md`; the change against the 2026-10-31 rows is in `results/summary_bc4_rerun.md` (`tools/compare_prev_sdc.py`).
 
@@ -950,6 +966,19 @@ The ten totals (with Q5's and astra #4's) multiply to 1.119, against the 1.116 m
 
 **Proofs.** Each byte-changing item but S3 has a test that failed on the kernel before it and passes after it (on SSE2, AVX2 and AVX-512 for all of them but the PCA re-seed, whose test failed on AVX-512 only); the witness tests were found on the Ryzen's bytes and are skipped on an Intel CPU, like the pins. S3 moves only last bits, so I broke it on purpose instead: swapping the region select fails 8 `bc6h` tests and moves 45 of the 72 strip hashes. The witness counts are in Note LT. The S4 bound, which prunes by a window sum and must stay below every candidate's error, was re-checked with the scratch assert build on the objects of Q5, Q2, astra #6, the S4 guard and S3 (the other items touch no code the bound reads): it fired on none of 209,420 random-block lane encodes (314,130 with AVX-512) or of 15.9 million lane encodes of the 22 images at Q5 and Q2, nor on 212,686 (319,029) and 15,972,077 at astra #6, or 15,970,493 at the S4 guard and 15,970,490 at S3.
 
+### Tessalith 3.2's BC6H on the round-3 images (2026-11-30)
+
+The engine's own BC6H at its default effort (`slowest`, the peak-preserving VeryslowPeak level, with patches 0004, 0006 and 0007), encoded from main at b5d02196 (engine 3.2.0) on the 18 `hdr_real` images of round 3 and scored by round 3's own code (texconv decode, `.ref.npy` reference). Re-scoring a stored upstream `bc6h_veryslow` file first reproduced its recorded mPSNR exactly.
+
+| Against | mPSNR Δ (dB) [95% CI], wins | Peak ratio Δ |
+|---|---|---|
+| upstream ISPC `veryslow` (50.38 dB) | +0.039 [±0.085], 16/18 | +0.088 [±0.111] |
+| upstream ISPC + patch 0001 `veryslow_peak` | +0.099 [±0.015], 18/18 | +0.010 [±0.029] |
+| NVTT Production | +2.42 [±0.97], 17/18 | +0.017 [±0.026] |
+| texconv CPU | +0.80 [±0.30], 18/18 | +0.018 [±0.134] |
+
+Mean mPSNR is 50.42 dB. The lowest peak ratio of the 18 is 0.91, where upstream `veryslow` kept 0.22 of venice_sunset's sun. The +0.099 dB over `veryslow_peak` matches the sum of the paired gains of patches 0004 and 0007 at that level above (+0.069 and +0.031).
+
 ## Other findings
 
 ### Rate-distortion optimisation
@@ -1063,6 +1092,10 @@ Tried and not shipped (the two measured ones had to cut a targeted row's `rust/c
 - **BC1 ordering fits two at a time in 256-bit vectors**, on the 9800X3D (3 of 3 clean rounds), after over before: BC1 rows 0.983 to 0.991, `bc3-fast` 1.001. A steady 1 to 1.7% is under the 3% bar.
 - **An AVX-512 path** (a frame, plus BC4 scoring four pairs per vector): dropped on the owner's word with no quiet measurement. The one reading, from a busy machine, had BC4 slower.
 
+### Encode speed against the other encoders (2026-11-30)
+
+Tessalith 3.2's speeds for the README charts are being re-timed: the first timing run of 2026-11-30 overlapped other sessions' builds and was discarded. Until then the charts mark them not timed; the other encoders' BC7 speeds are round 1's.
+
 ### Encoder maintenance (October 2026)
 
 | Encoder | Status |
@@ -1080,7 +1113,7 @@ Open-source BC7 quality has not moved since 2021. No fixes are expected from the
 
 - **Correct format first.** The design ranks correct format and tag per map type first, then correct mips, then the best encoder at a practical speed ([Design overview](design-overview.md)).
 - **bc7e for BC7, rgbcx for BC1/BC3/BC4/BC5, ISPC TC for BC6H** (with patches 0001, 0003, 0004, 0006 and 0007; [0004's kernel fixes](#kernel-fixes-patch-0004-2026-11-22-note-lo), [0006's speed items](#audit-follow-up-speed-phase-patch-0006-2026-11-24-note-lt), [0007's quality fixes](#audit-follow-up-quality-phase-patch-0007-2026-11-25-note-lt)), vendored and pinned with SHA-256 hashes in [`crates/encoders-sys/vendor/`](../../crates/encoders-sys/vendor/README-VENDOR.md). The format alone picks the encoder (Note FM15). texconv and Compressonator are not used to encode; texconv is used only as a test oracle for headers.
-- **bc7e at `veryslow` (level 5) is the default BC7 level.** Level 5 matches level 6 at 1.5× the speed. Level 4 is not offered, because level 3 beats it on gradients. The levels are in [`crates/engine/src/encode.rs`](../../crates/engine/src/encode.rs) and the default in [`presets/sdc-base.toml`](../../presets/sdc-base.toml). The `fast-preview` preset uses `fast`.
+- **bc7e at `veryslow` (level 5) is the default BC7 level.** Upstream, level 5 matches level 6 at 1.5× the speed; Tessalith's patched level 5 scores 0.18 dB above upstream level 6 on round 1's colour textures ([3.2 against the bench](#tessalith-32s-bc7-against-the-bench-2026-11-30)). Level 4 is not offered, because level 3 beats it on gradients. The levels are in [`crates/engine/src/encode.rs`](../../crates/engine/src/encode.rs) and the default in [`presets/sdc-base.toml`](../../presets/sdc-base.toml). The `fast-preview` preset uses `fast`.
 - <a id="vendored-encoders-reproduce-the-bench"></a>**The vendored encoders reproduce the bench.** Spike S3 (2026-10-08) built the workspace without ISPC on the path and matched the bench's bc7e level 5 result on `rgb_real` (mean 50.9771 dB against 50.977, largest per-image Δ 0.000000 dB over all 10 BC7 sets, 39 of 39 block payloads byte-identical) and rgbcx BC4 on `mask_real` (7 of 7 bit-exact). The Phase 0 gates (2026-10-09) added rgbcx BC1, BC3, BC4 and BC5 bit-exact (14, 25, 12 and 11 images; transparent black off on 14 of 14), ISPC BC6H `veryslow` at 51.4995 dB with 8 of 8 payloads byte-identical, and ISPC objects that regenerate byte for byte.
 - **rgbcx runs at level 18, its highest.** BC1 and the colour half of BC3 encode with rgbcx Dual, which scores NVIDIA and AMD decoder error together; there is no decoder setting (Note FM17). BC3 is never picked to save space, because it is the same size as BC7.
 - **BC4/BC5 search radius 5 is the default; radius 4 is the `fast` setting** used by the compact and preview presets; radius 10 is `slowest` ([`crates/encoders-sys/src/rgbcx.rs`](../../crates/encoders-sys/src/rgbcx.rs)); `max` adds the pair search ([BC4-family block search](bc4-family.md#max-near-exhaustive)). rgbcx is patched to round its BC4 palette like the decoder, and to search each BC4 block further for BC4, both BC5 channels and BC3 alpha ([BC4-family block search](bc4-family.md)). The patches and their tests are in [`README-VENDOR.md`](../../crates/encoders-sys/vendor/README-VENDOR.md).
@@ -1105,11 +1138,12 @@ The data behind the README charts, drawn by `tools/readme-charts.py`. "—" mean
 | Encoder | Speed (s/Mpix) | Δ RGB (real) | Δ (real alpha) |
 |---|--:|--:|--:|
 | NVTT Normal (GPU) / texconv GPU | 0.03–0.09 | −1.4 / −1.8 | −0.75 / −2.8 |
+| Tessalith `veryslow` (default)‡ | — | +0.18 | +0.05 |
 | ISPC basic | 0.11 | −0.75 | −0.69 |
-| bc7e u4 | 0.12 | −0.39 | −0.36 |
-| bc7e u5 | 0.22 | +0.01 | −0.03 |
-| bc7e u6 | 0.28 | 0 | 0 |
-| bc7e max‡ | ~0.6 | +0.15 | +0.04 |
+| bc7e u4, upstream | 0.12 | −0.39 | −0.36 |
+| bc7e u5, upstream | 0.22 | +0.01 | −0.03 |
+| Tessalith `max`‡ | — | +0.36 | +0.14 |
+| bc7e u6, upstream | 0.28 | 0 | 0 |
 | ISPC slow | 0.30 | −0.59 | −0.67 |
 | NVTT Production/Highest | ~14 | −0.32 | −0.37 |
 | texconv CPU (-bc x) | ~16–20 | −1.6 | −2.4 |
@@ -1117,9 +1151,11 @@ The data behind the README charts, drawn by `tools/readme-charts.py`. "—" mean
 
 NVIDIA Texture Tools 3 is not part of Tessalith; its rows are a reference.
 
-‡ `max` is opt-in (`encoder.effort = "max"`). Its Δ comes from the same bench round as the other rows (7 colour textures, 4 with alpha). On the 92 colour textures of bench round 3 it gains +0.19 dB RGB and beats u6 on all 92; on the 96 with smooth alpha it gains +0.12 dB premultiplied. It takes 2.7 times the time of u5 (`veryslow`) in the [bc7e tuning](bc7e-tuning.md) runs, about 0.6 s/Mpix on this table's scale.
+‡ Tessalith's 3.2 bc7e (patch 0005) at its default level and at the opt-in `max` (`encoder.effort = "max"`), scored by the bench's own code on the same 7 colour and 4 alpha textures as the other rows; round 3 is in [3.2 against the bench](#tessalith-32s-bc7-against-the-bench-2026-11-30). Their speeds are being re-timed ([encode speed](#encode-speed-against-the-other-encoders-2026-11-30)). The chart leaves out the upstream u5 row.
 
-### BC7: bc7e u5 against the other CPU encoders at maximum settings
+### BC7: upstream bc7e u5 against the other CPU encoders at maximum settings
+
+These rows are upstream bc7e, as the bench rounds ran it; Tessalith 3.2's own bytes are in the table above.
 
 | Measure | bc7e -u5 | NVTT 3 Production | Compressonator q1.0 | Intel ISPC slow | texconv -bc x |
 |---|--:|--:|--:|--:|--:|
@@ -1137,19 +1173,19 @@ NVIDIA Texture Tools 3 is not part of Tessalith; its rows are a reference.
 
 ### Other formats: best encoders per format
 
-| Format and measure | rgbcx (Tessalith) | Intel ISPC | NVTT 3 -highest | Compressonator | texconv (CPU) |
+| Format and measure | Tessalith default | Intel ISPC | NVTT 3 -highest | Compressonator | texconv (CPU) |
 |---|--:|--:|--:|--:|--:|
 | BC1 colour, NVIDIA decoder (RGB PSNR, dB) | 39.51 | 37.99 | 39.38 | 38.83 | 37.30 |
 | BC1 colour, AMD decoder (RGB PSNR, dB) | 39.75 | 38.00 | 39.62 | 38.93 | 37.30 |
-| BC3 colour + smooth alpha (premultiplied PSNR, dB) | 49.50 | 48.03 | 49.29 | 48.74 | 48.08 |
+| BC3 colour + smooth alpha (premultiplied PSNR, dB) | 49.56 | 48.03 | 49.29 | 48.74 | 48.08 |
 | BC3 cutout alpha (alpha PSNR, dB) | 50.30 | 45.73 | 49.13 | 49.31 | 47.43 |
 | BC4 masks (PSNR, dB) | 49.10 | 47.13 | 49.02 | 48.65 | 46.83 |
 | BC5 normals (RG PSNR, dB) | 47.16 | 45.32 | 47.16 | 46.87 | 45.51 |
 | BC5 normals (mean angle error) | 1.89° | 1.99° | 1.90° | 1.90° | 1.98° |
-| BC6H HDR (multi-exposure PSNR, dB) | n/a | 50.38 | 48.00 | —† | 49.62 |
-| BC6H brightest highlight kept (worst image) | n/a | 22% | 94% | 29%† | 29% |
+| BC6H HDR (multi-exposure PSNR, dB) | 50.42 | 50.38 | 48.00 | —† | 49.62 |
+| BC6H brightest highlight kept (worst image) | 91% | 22% | 94% | 29%† | 29% |
 
-Each row has its own image set, so compare encoders within a row, not across rows; the README chart plots each row against Tessalith's encoder. BC1 to BC5 are bench round 3 (93 colour textures, 96 with smooth alpha, 95 cutouts, 93 masks, 93 normal maps), scored the way GPUs decode: BC1 on the NVIDIA and AMD models, BC3 alpha, BC4 and BC5 rounding to nearest. The rgbcx column is Tessalith's patched build: BC1 Dual endpoints ([BC1 Dual rescore](#bc1-dual-rescore-2026-11-04)) and the wider BC4 block search above. Its BC3 colour half in this table is the Ideal-model encode, not Dual. On BC6H the texconv GPU path is slower than ISPC (0.41 against 0.19 s/Mpix) and 2.2 dB lower in mPSNR (4 HDR images).
+Each row has its own image set, so compare encoders within a row, not across rows; the README chart plots each row against Tessalith's default. BC1 to BC5 are bench round 3 (93 colour textures, 96 with smooth alpha, 95 cutouts, 93 masks, 93 normal maps), scored the way GPUs decode: BC1 on the NVIDIA and AMD models, BC3 alpha, BC4 and BC5 rounding to nearest. The Tessalith column is its patched rgbcx: BC1 Dual endpoints ([BC1 Dual rescore](#bc1-dual-rescore-2026-11-04)) and the wider BC4 block search above; its BC3 row is the 3.2 default's own bytes ([3.2 on BC3, BC4 and BC5](#bc3-bc4-and-bc5-tessaliths-encoder-against-the-others)). Its BC6H column is its patched ISPC at `slowest` on the 18 HDR images ([3.2's BC6H](#tessalith-32s-bc6h-on-the-round-3-images-2026-11-30)); the Intel ISPC column there is upstream `veryslow`. The BC1 `fast` row of the chart is the paired difference from the [Fast BC1 search](#fast-bc1-search-2026-11-14): −0.097 dB NVIDIA, −0.099 dB AMD. Speeds are in [encode speed](#encode-speed-against-the-other-encoders-2026-11-30). On BC6H the texconv GPU path is slower than ISPC (0.41 against 0.19 s/Mpix) and 2.2 dB lower in mPSNR (4 HDR images).
 
 † Original 4 HDRIs only; Compressonator's mPSNR there was 1.2 dB below ISPC.
 

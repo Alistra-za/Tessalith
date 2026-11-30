@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 568" width="780" height="568" role="img" aria-labelledby="t d">
 <title id="t">BC7 encoders: speed against quality</title>
-<desc id="d">Back-to-back bar chart of BC7 encoders. Left bars show speed in seconds per megapixel on a log scale, shorter is faster. Right bars show quality in dB against bc7e u6. Tessalith's opt-in bc7e max is best at +0.15 dB RGB and +0.04 dB alpha, about 0.6 s per megapixel. The default, bc7e u5 (in bold), is level with u6 at 0.22 s. NVTT Production, Compressonator and texconv CPU take 14 to 33 s and do not beat it. GPU encoders take 0.03 to 0.09 s and lose 1.4 to 2.8 dB.</desc>
+<desc id="d">Back-to-back bar chart of BC7 encoders. Left bars show speed in seconds per megapixel on a log scale, shorter is faster. Right bars show quality in dB against bc7e u6. Tessalith's default, veryslow (in bold), scores +0.18 dB RGB and +0.05 dB alpha, and its opt-in max +0.36 and +0.14; their speeds are not timed yet. Upstream u6 takes 0.28 s. NVTT Production, Compressonator and texconv CPU take 14 to 33 s and score below u6. GPU encoders take 0.03 to 0.09 s and lose 1.4 to 2.8 dB.</desc>
 <style>
 svg{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;
 --ink:#1f2328;--mute:#59636e;--grid:#d1d9e0;--bg:#ffffff;--c0:#2a78d6;--c1:#eb6834;--c2:#1baf7a;--c3:#6250d6;--c4:#e87ba4;}
@@ -44,21 +44,19 @@ text{fill:var(--ink);font-size:12px;paint-order:stroke;stroke:var(--bg);stroke-w
 <text x="655.1" y="501.0" class="m" text-anchor="middle">−1</text>
 <path class="z" d="M715.6 112V486"/>
 <text x="715.6" y="501.0" class="m" text-anchor="middle">0</text>
-<text x="302.0" y="133.0" class="" text-anchor="start">bc7e max‡ (Tessalith opt-in)</text>
-<rect x="178.9" y="122.0" width="111.1" height="14" class="f0"/>
-<text x="173.9" y="133.0" class="s" text-anchor="end">~0.6</text>
-<rect x="715.6" y="118.0" width="9.1" height="10" class="f0"/>
-<text x="729.7" y="127.0" class="s" text-anchor="start">+0.15</text>
-<rect x="715.6" y="130.0" width="2.4" height="10" class="f0 lt"/>
-<text x="723.0" y="139.0" class="s" text-anchor="start">+0.04</text>
-<text x="302.0" y="167.0" class="b" text-anchor="start">bc7e u5 (Tessalith default)</text>
-<rect x="206.1" y="156.0" width="83.9" height="14" class="f0"/>
-<text x="201.1" y="167.0" class="s" text-anchor="end">0.22</text>
-<rect x="715.6" y="152.0" width="0.6" height="10" class="f0"/>
-<text x="721.2" y="161.0" class="s" text-anchor="start">+0.01</text>
-<rect x="713.8" y="164.0" width="1.8" height="10" class="f0 lt"/>
-<text x="708.8" y="173.0" class="s" text-anchor="end">−0.03</text>
-<text x="302.0" y="201.0" class="" text-anchor="start">bc7e u6 (reference)</text>
+<text x="302.0" y="133.0" class="" text-anchor="start">Tessalith max‡ (opt-in)</text>
+<text x="285.0" y="133.0" class="s" text-anchor="end">not timed</text>
+<rect x="715.6" y="118.0" width="21.8" height="10" class="f0"/>
+<text x="742.3" y="127.0" class="s" text-anchor="start">+0.36</text>
+<rect x="715.6" y="130.0" width="8.5" height="10" class="f0 lt"/>
+<text x="729.0" y="139.0" class="s" text-anchor="start">+0.14</text>
+<text x="302.0" y="167.0" class="b" text-anchor="start">Tessalith veryslow (default)</text>
+<text x="285.0" y="167.0" class="s" text-anchor="end">not timed</text>
+<rect x="715.6" y="152.0" width="10.9" height="10" class="f0"/>
+<text x="731.5" y="161.0" class="s" text-anchor="start">+0.18</text>
+<rect x="715.6" y="164.0" width="3.0" height="10" class="f0 lt"/>
+<text x="723.6" y="173.0" class="s" text-anchor="start">+0.05</text>
+<text x="302.0" y="201.0" class="" text-anchor="start">bc7e u6, upstream (reference)</text>
 <rect x="199.6" y="190.0" width="90.4" height="14" class="f0"/>
 <text x="194.6" y="201.0" class="s" text-anchor="end">0.28</text>
 <text x="720.6" y="195.0" class="s" text-anchor="start">0</text>
@@ -77,7 +75,7 @@ text{fill:var(--ink);font-size:12px;paint-order:stroke;stroke:var(--bg);stroke-w
 <text x="691.2" y="263.0" class="s" text-anchor="end">−0.32</text>
 <rect x="693.2" y="266.0" width="22.4" height="10" class="f2 lt"/>
 <text x="688.2" y="275.0" class="s" text-anchor="end">−0.37</text>
-<text x="302.0" y="303.0" class="" text-anchor="start">bc7e u4</text>
+<text x="302.0" y="303.0" class="" text-anchor="start">bc7e u4, upstream</text>
 <rect x="222.6" y="292.0" width="67.4" height="14" class="f0"/>
 <text x="217.6" y="303.0" class="s" text-anchor="end">0.12</text>
 <rect x="692.0" y="288.0" width="23.6" height="10" class="f0"/>
@@ -122,7 +120,7 @@ text{fill:var(--ink);font-size:12px;paint-order:stroke;stroke:var(--bg);stroke-w
 <text x="601.7" y="467.0" class="s" text-anchor="end">−1.8</text>
 <rect x="546.3" y="470.0" width="169.3" height="10" class="f4 lt"/>
 <text x="541.3" y="479.0" class="s" text-anchor="end">−2.8</text>
-<text x="10.0" y="526.0" class="s" text-anchor="start">‡ bc7e max is Tessalith's opt-in effort (encoder.effort = "max"), scored on the same images as the other rows.</text>
-<text x="10.0" y="542.0" class="s" text-anchor="start">Its speed is about 2.7× u5's (bc7e tuning runs). ~ means approximate. Speed bars start at 0.01 s.</text>
+<text x="10.0" y="526.0" class="s" text-anchor="start">‡ Tessalith's opt-in effort (encoder.effort = "max"). Tessalith's 3.2 speeds are being re-timed.</text>
+<text x="10.0" y="542.0" class="s" text-anchor="start">Tessalith's rows are its patched bc7e; u6 and u4 are upstream. ~ means approximate. Speed bars start at 0.01 s.</text>
 <text x="10.0" y="558.0" class="s" text-anchor="start">A pale tail marks a range. The 0.03–0.09 s range is shared by NVTT Normal (GPU) and texconv GPU.</text>
 </svg>

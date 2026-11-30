@@ -1,14 +1,20 @@
 """Writes the README and wiki bar charts to docs/img/*.svg. Stdlib only.
 
-Run from the repo root:  python -I tools/readme-charts.py
-Data below is copied from the README encoder tables and from the local study
-"BC7 alpha weighting vs BC3" (2026-10-21, DECISIONS Note CP). None = not measured.
+Run from the repo root:  python -I tools/readme-charts.py [--nexus <dir>]
+--nexus also writes dark-only SVGs of the BC7 chart and the two halves of the formats chart to <dir>
+(2-bc7.svg, 3-formats-top.svg, 4-formats-bottom.svg), each at most 0.75 times as tall as it is wide,
+so the Nexus mod page shows them uncropped; render them to PNG with any browser.
+Data below is copied from docs/research/encoder-benchmark.md ("Summary tables behind the README charts")
+and from the local study "BC7 alpha weighting vs BC3" (2026-10-21, DECISIONS Note CP). None = not measured.
 """
+import math
 import os
+import sys
 from xml.sax.saxutils import escape
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "img")
 M = "−"  # minus sign, as in the tables
+DARK = False  # set by --nexus: the style below then carries the dark colours only
 
 # Colour follows the encoder in every chart. Light / dark hex per slot.
 # Order passes the dataviz validator on adjacent pairs, light and dark.
@@ -16,10 +22,12 @@ SLOTS = [("#2a78d6", "#3987e5"), ("#eb6834", "#d95926"), ("#1baf7a", "#199e70"),
          ("#6250d6", "#9085e9"), ("#e87ba4", "#d55181")]
 BLUE, ORANGE, AQUA, VIOLET, MAGENTA = range(5)
 
-STYLE = """
-svg{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;
---ink:#1f2328;--mute:#59636e;--grid:#d1d9e0;--bg:#ffffff;%s}
-@media (prefers-color-scheme: dark){svg{--ink:#e6edf3;--mute:#9198a1;--grid:#30363d;--bg:#0d1117;%s}}
+FONT = 'svg{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;'
+LIGHT_VARS = "--ink:#1f2328;--mute:#59636e;--grid:#d1d9e0;--bg:#ffffff;" + "".join(
+    "--c%d:%s;" % (i, s[0]) for i, s in enumerate(SLOTS))
+DARK_VARS = "--ink:#e6edf3;--mute:#9198a1;--grid:#30363d;--bg:#0d1117;" + "".join(
+    "--c%d:%s;" % (i, s[1]) for i, s in enumerate(SLOTS))
+RULES = """
 .bg{fill:var(--bg)}
 text{fill:var(--ink);font-size:12px;paint-order:stroke;stroke:var(--bg);stroke-width:4px;stroke-linejoin:round}
 .m{fill:var(--mute)}
@@ -31,10 +39,13 @@ text{fill:var(--ink);font-size:12px;paint-order:stroke;stroke:var(--bg);stroke-w
 .lt{opacity:.5}
 .mu{fill:var(--mute)}
 .df{fill:none;stroke:var(--ink);stroke-width:2}
-""" % (
-    "".join("--c%d:%s;" % (i, s[0]) for i, s in enumerate(SLOTS)),
-    "".join("--c%d:%s;" % (i, s[1]) for i, s in enumerate(SLOTS)),
-) + "".join(".f%d{fill:var(--c%d)}" % (i, i) for i in range(len(SLOTS)))
+""" + "".join(".f%d{fill:var(--c%d)}" % (i, i) for i in range(len(SLOTS)))
+
+
+def style():
+    if DARK:
+        return "\n" + FONT + "\n" + DARK_VARS + "}" + RULES
+    return "\n" + FONT + "\n" + LIGHT_VARS + "}\n@media (prefers-color-scheme: dark){svg{" + DARK_VARS + "}}" + RULES
 
 
 def svg(w, h, title, desc, body):
@@ -42,7 +53,7 @@ def svg(w, h, title, desc, body):
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d" '
         'role="img" aria-labelledby="t d">\n<title id="t">%s</title>\n<desc id="d">%s</desc>\n'
         "<style>%s</style>\n<rect class=\"bg\" width=\"%d\" height=\"%d\"/>\n%s</svg>\n"
-        % (w, h, w, h, escape(title), escape(desc), STYLE, w, h, body)
+        % (w, h, w, h, escape(title), escape(desc), style(), w, h, body)
     )
 
 
@@ -106,17 +117,23 @@ def hbars(y0, rows, nbars, x0, x1, vmin, vmax, base, ticks, label_x=10,
 
 
 # ------------------------------------------------------- chart 1: BC7 encoders
+# s/Mpix of Tessalith 3.2's BC7 at `veryslow` and `max` (speed-2026-11-30, encoder-benchmark.md); None = not timed.
+BC7_SPEED = (None, None)
+
+
 def chart_bc7():
     """Back-to-back bars: speed (log, grows left) | encoder | quality (linear, grows right)."""
-    import math
-    # name, speed (lo, hi or None), speed label, dRGB, dAlpha, colour, labels; copied from the table
+    # name, speed (lo, hi or None), speed label, dRGB, dAlpha, colour, labels; copied from the table.
+    # The Tessalith rows are its 3.2 bc7e (patch 0005) at `veryslow` and `max`; bc7e u6 and u4 are upstream.
     T = [
-        ("bc7e max‡ (Tessalith opt-in)", (0.6, None), "~0.6", 0.15, 0.04, BLUE, "+0.15", "+0.04"),
-        ("bc7e u5 (Tessalith default)", (0.22, None), "0.22", 0.01, -0.03, BLUE, "+0.01", M + "0.03"),
-        ("bc7e u6 (reference)", (0.28, None), "0.28", 0.0, 0.0, BLUE, "0", "0"),
+        ("Tessalith max‡ (opt-in)", (BC7_SPEED[1], None), speed_label(BC7_SPEED[1]), 0.36, 0.14, BLUE,
+         "+0.36", "+0.14"),
+        ("Tessalith veryslow (default)", (BC7_SPEED[0], None), speed_label(BC7_SPEED[0]), 0.18, 0.05, BLUE,
+         "+0.18", "+0.05"),
+        ("bc7e u6, upstream (reference)", (0.28, None), "0.28", 0.0, 0.0, BLUE, "0", "0"),
         ("Compressonator q1.0", (33, None), "~33", -0.16, -1.50, VIOLET, M + "0.16", M + "1.50"),
         ("NVTT Production/Highest", (14, None), "~14", -0.32, -0.37, AQUA, M + "0.32", M + "0.37"),
-        ("bc7e u4", (0.12, None), "0.12", -0.39, -0.36, BLUE, M + "0.39", M + "0.36"),
+        ("bc7e u4, upstream", (0.12, None), "0.12", -0.39, -0.36, BLUE, M + "0.39", M + "0.36"),
         ("ISPC slow", (0.30, None), "0.30", -0.59, -0.67, ORANGE, M + "0.59", M + "0.67"),
         ("ISPC basic", (0.11, None), "0.11", -0.75, -0.69, ORANGE, M + "0.75", M + "0.69"),
         ("NVTT Normal (GPU)", (0.03, 0.09), "0.03–0.09", -1.4, -0.75, AQUA, M + "1.4", M + "0.75"),
@@ -154,14 +171,16 @@ def chart_bc7():
         cy = y + RH / 2
         b += text(302, cy + 4, name, "b" if "default" in name else "")
         # speed bar: solid to the faster end, pale from there to the slower end of a range
-        near = lo
-        far = hi if hi else lo
-        b += '<rect x="%.1f" y="%.1f" width="%.1f" height="14" class="f%d"/>\n' % (
-            spx(near), cy - 7, SX0 - spx(near), c)
-        if hi:
-            b += '<rect x="%.1f" y="%.1f" width="%.1f" height="14" class="f%d lt"/>\n' % (
-                spx(far), cy - 7, spx(near) - spx(far), c)
-        b += text(spx(far) - 5, cy + 4, slab, "s", "end")
+        if lo is None:
+            b += text(SX0 - 5, cy + 4, "not timed", "s", "end")
+        else:
+            far = hi if hi else lo
+            b += '<rect x="%.1f" y="%.1f" width="%.1f" height="14" class="f%d"/>\n' % (
+                spx(lo), cy - 7, SX0 - spx(lo), c)
+            if hi:
+                b += '<rect x="%.1f" y="%.1f" width="%.1f" height="14" class="f%d lt"/>\n' % (
+                    spx(far), cy - 7, spx(lo) - spx(far), c)
+            b += text(spx(far) - 5, cy + 4, slab, "s", "end")
         for k, (v, lab) in enumerate(((d, dl), (a, al))):
             by = cy - 11 + k * 12
             xa, xb = sorted((qx(0), qx(v)))
@@ -172,99 +191,176 @@ def chart_bc7():
                 b += text(xa - 5, by + 9, lab, "s", "end")
             else:
                 b += text(xb + 5, by + 9, lab, "s")
-    b += text(10, bot + 40, "‡ bc7e max is Tessalith's opt-in effort (encoder.effort = \"max\"), scored on "
-              "the same images as the other rows.", "s")
-    b += text(10, bot + 56, "Its speed is about 2.7× u5's (bc7e tuning runs). ~ means approximate. "
+    b += text(10, bot + 40, "‡ Tessalith's opt-in effort (encoder.effort = \"max\"). Tessalith's 3.2 speeds are "
+              "being re-timed.", "s")
+    b += text(10, bot + 56, "Tessalith's rows are its patched bc7e; u6 and u4 are upstream. ~ means approximate. "
               "Speed bars start at 0.01 s.", "s")
     b += text(10, bot + 72, "A pale tail marks a range. The 0.03–0.09 s range is shared by NVTT Normal (GPU) "
               "and texconv GPU.", "s")
     desc = ("Back-to-back bar chart of BC7 encoders. Left bars show speed in seconds per megapixel "
             "on a log scale, shorter is faster. Right bars show quality in dB against bc7e u6. "
-            "Tessalith's opt-in bc7e max is best at +0.15 dB RGB and +0.04 dB alpha, about 0.6 s per "
-            "megapixel. The default, bc7e u5 (in bold), is level with u6 at 0.22 s. NVTT Production, "
-            "Compressonator and texconv CPU take 14 to 33 s and do not beat it. GPU encoders take "
-            "0.03 to 0.09 s and lose 1.4 to 2.8 dB.")
+            "Tessalith's default, veryslow (in bold), scores +0.18 dB RGB and +0.05 dB alpha, and its "
+            "opt-in max +0.36 and +0.14; their speeds are not timed yet. Upstream u6 takes 0.28 s. NVTT Production, Compressonator and texconv CPU take 14 to 33 s and score below u6. "
+            "GPU encoders take 0.03 to 0.09 s and lose 1.4 to 2.8 dB.")
     return svg(780, bot + 82, "BC7 encoders: speed against quality", desc, b)
 
 
-# ------------------------------------------------- chart 2: other formats, dB
-def chart_formats():
-    """Groups = formats. One solid-colour bar per encoder; every bar carries its value label."""
-    # Bar order = colour-slot order, which passes the dataviz validator on adjacent pairs.
-    ENC = ["rgbcx (Tessalith)", "Intel ISPC", "NVTT 3", "Compressonator", "texconv (CPU)"]
-    COL = [BLUE, ORANGE, AQUA, VIOLET, MAGENTA]
-    NM = "not measured"
-    NA = "not applicable (rgbcx has no BC6H)"
-    G = [  # format, values in ENC order (copied from the Research table)
-        # BC1: rgb_real (93); Tessalith = rgbcx Dual, the others' round-3 files; decoded as each vendor's GPU does
-        ("BC1 colour, NVIDIA decode (RGB PSNR)", [39.51, 37.99, 39.38, 38.83, 37.30]),
-        ("BC1 colour, AMD decode (RGB PSNR)", [39.75, 38.00, 39.62, 38.93, 37.30]),
-        # BC3, BC4, BC5: bench round 3, BC4 blocks decoded rounding to nearest (as GPUs do)
-        ("BC3 colour + smooth alpha (premultiplied PSNR)", [49.50, 48.03, 49.29, 48.74, 48.08]),
-        ("BC3 cutout alpha (alpha PSNR)", [50.30, 45.73, 49.13, 49.31, 47.43]),
-        ("BC4 masks (PSNR)", [49.10, 47.13, 49.02, 48.65, 46.83]),
-        ("BC5 normals (RG PSNR)", [47.16, 45.32, 47.16, 46.87, 45.51]),
-        ("BC6H HDR (multi-exposure PSNR)", [None, 50.38, 48.00, None, 49.62]),
-    ]
-    BC6 = len(G) - 1
-    # Each format has its own image set, so bars show dB against Tessalith's encoder for that
-    # format (rgbcx for BC1-BC5, ISPC for BC6H) and are compared only within a group.
-    REF = [0] * BC6 + [1]
-    x0, x1, vmin, vmax = 30, 700, -5, 0.5
-    bh, step = 14, 18
+# ---------------------------------------- chart 2: other formats, speed and dB
+# s/Mpix per format, in the order Tessalith default, Tessalith fast (BC1 only), Intel ISPC, NVTT 3,
+# Compressonator, texconv (CPU); BC6H's ISPC is upstream veryslow. From speed-2026-11-30 (encoder-benchmark.md);
+# None = not timed.
+SPEED = {f: [None] * 6 for f in ("bc1", "bc3", "bc4", "bc5", "bc6h")}
+FORMATS_DESC = (
+    "Back-to-back bar charts for BC1, BC3, BC4, BC5 and BC6H. Left bars are for encode speed in seconds per "
+    "megapixel on a log scale, not timed yet. Right bars show each encoder's PSNR difference from "
+    "Tessalith's default on that format's own images. Tessalith's default scores highest or level on every "
+    "format; its BC1 fast setting scores 0.1 dB lower.")
+FORMATS_DESC_PART = ("Back-to-back bar charts for %s: encode speed in seconds per megapixel on a log scale on "
+                     "the left, PSNR difference from Tessalith's default on the right.")
+# Encoder colours, as in the BC7 chart: Tessalith blue, then the colour-slot order.
+FMT_ENC = [("Tessalith", BLUE), ("Intel ISPC", ORANGE), ("NVTT 3", AQUA), ("Compressonator", VIOLET),
+           ("texconv (CPU)", MAGENTA)]
+NM = "not measured"
+# One group per format: title, what the solid and pale quality bars score, and rows of
+# (name, colour, bold, s/Mpix or None, (solid value, pale value or None)). Quality values are absolute
+# means in dB; the first row is Tessalith's default, and every bar is drawn as its difference from it.
+# A value given as ("d", x) is already a paired difference (the BC1 fast row). Copied from the
+# "Other formats" summary table in docs/research/encoder-benchmark.md.
+FORMAT_GROUPS = [
+    ("BC1 colour", "RGB PSNR, 93 colour maps. Solid: NVIDIA decode; pale: AMD decode", [
+        ("Tessalith default", BLUE, True, SPEED["bc1"][0], (39.51, 39.75)),
+        ("Tessalith fast", BLUE, False, SPEED["bc1"][1], (("d", -0.097), ("d", -0.099))),
+        ("Intel ISPC", ORANGE, False, SPEED["bc1"][2], (37.99, 38.00)),
+        ("NVTT 3 -highest", AQUA, False, SPEED["bc1"][3], (39.38, 39.62)),
+        ("Compressonator q1.0", VIOLET, False, SPEED["bc1"][4], (38.83, 38.93)),
+        ("texconv (CPU)", MAGENTA, False, SPEED["bc1"][5], (37.30, 37.30)),
+    ]),
+    ("BC3 colour + alpha", "solid: smooth alpha, premultiplied PSNR (96); pale: cutout alpha PSNR (95)", [
+        ("Tessalith default", BLUE, True, SPEED["bc3"][0], (49.56, 50.30)),
+        ("Intel ISPC", ORANGE, False, SPEED["bc3"][2], (48.03, 45.73)),
+        ("NVTT 3 -highest", AQUA, False, SPEED["bc3"][3], (49.29, 49.13)),
+        ("Compressonator q1.0", VIOLET, False, SPEED["bc3"][4], (48.74, 49.31)),
+        ("texconv (CPU)", MAGENTA, False, SPEED["bc3"][5], (48.08, 47.43)),
+    ]),
+    ("BC4 masks", "PSNR, 93 single-channel masks", [
+        ("Tessalith default", BLUE, True, SPEED["bc4"][0], (49.10, None)),
+        ("Intel ISPC", ORANGE, False, SPEED["bc4"][2], (47.13, None)),
+        ("NVTT 3 -highest", AQUA, False, SPEED["bc4"][3], (49.02, None)),
+        ("Compressonator", VIOLET, False, SPEED["bc4"][4], (48.65, None)),
+        ("texconv (CPU)", MAGENTA, False, SPEED["bc4"][5], (46.83, None)),
+    ]),
+    ("BC5 normals", "RG PSNR, 93 normal maps", [
+        ("Tessalith default", BLUE, True, SPEED["bc5"][0], (47.16, None)),
+        ("Intel ISPC", ORANGE, False, SPEED["bc5"][2], (45.32, None)),
+        ("NVTT 3 -highest", AQUA, False, SPEED["bc5"][3], (47.16, None)),
+        ("Compressonator", VIOLET, False, SPEED["bc5"][4], (46.87, None)),
+        ("texconv (CPU)", MAGENTA, False, SPEED["bc5"][5], (45.51, None)),
+    ]),
+    ("BC6H HDR", "multi-exposure PSNR, 18 HDR images", [
+        ("Tessalith default", BLUE, True, SPEED["bc6h"][0], (50.42, None)),
+        ("Intel ISPC veryslow", ORANGE, False, SPEED["bc6h"][2], (50.38, None)),
+        ("NVTT 3 -production", AQUA, False, SPEED["bc6h"][3], (48.00, None)),
+        ("Compressonator", VIOLET, False, None, (None, None)),
+        ("texconv (CPU)", MAGENTA, False, SPEED["bc6h"][5], (49.62, None)),
+    ]),
+]
 
-    def sx(v):
-        return x0 + (v - vmin) / (vmax - vmin) * (x1 - x0)
 
-    b = text(10, 20, "Other formats: PSNR against Tessalith's encoder, in dB", "t")
-    b += text(10, 38, "Each format is scored on its own images, so compare bars within a format only. "
-              "0 = Tessalith default; left = worse.", "s")
+def speed_label(v):
+    """Two significant digits, never in exponent form; empty when not timed."""
+    if v is None:
+        return ""
+    dec = max(0, 1 - int(math.floor(math.log10(v))))
+    return "%.*f" % (dec, v)
+
+
+def chart_formats(groups=None, part=""):
+    """Back-to-back bars per format, as the BC7 chart: speed (log, grows left) | encoder | Δ dB (grows right).
+    `groups` picks a subset of FORMAT_GROUPS by title (the Nexus halves); `part` is appended to the title."""
+    sel = [g for g in FORMAT_GROUPS if groups is None or g[0] in groups]
+    full = groups is None or sel[-1] is FORMAT_GROUPS[-1]   # the footnotes go under the BC6H group
+    SX0, SMIN, SMAX = 290, 0.001, 30                        # speed panel: baseline x at SMIN, log scale
+    PX = (SX0 - 40) / (math.log10(SMAX) - math.log10(SMIN))
+    QX0, QX1, QMIN, QMAX = 510, 770, -5.8, 0.4
+    RH2, RH1, GH = 30, 20, 26                               # row with two bars, row with one, group header
+
+    def spx(v):
+        return SX0 - (math.log10(v) - math.log10(SMIN)) * PX
+
+    def qx(v):
+        return QX0 + (v - QMIN) / (QMAX - QMIN) * (QX1 - QX0)
+
+    title = "Other formats: speed and PSNR against Tessalith's default" + part
+    b = text(10, 20, title, "t")
+    b += text(10, 38, "Left: s per megapixel, log scale (shorter = faster). Right: Δ dB against Tessalith's "
+              "default (higher = better). Bold = default.", "s")
     lx = 10
-    for i, name in enumerate(ENC):
-        if i == 0:
-            continue  # rgbcx is only ever the 0 line, never a bar
-        b += '<rect x="%d" y="48" width="14" height="12" class="f%d"/>\n' % (lx, COL[i])
-        b += text(lx + 20, 58, name, "s")
-        lx += 20 + 6 * len(name) + 18
-    top = 78
-    gh = len(ENC) * step + 22
-    bot = top + gh * len(G)
-    for t in range(-5, 1):
-        b += '<path class="%s" d="M%.1f %dV%d"/>\n' % ("z" if t == 0 else "g", sx(t), top, bot - 4)
-        b += text(sx(t), bot + 8, num(t, dec=0), "m", "middle")
-    for gi, (title, vals) in enumerate(G):
-        gy = top + gi * gh
-        ref = vals[REF[gi]]
-        b += text(10, gy + 10, title, "b")
-        for k, v in enumerate(vals):
-            by = gy + 16 + k * step
-            if k == REF[gi]:
-                b += text(sx(0) - 6, by + bh - 2, ENC[k].split(" (")[0] + " = 0 (Tessalith default)", "b", "end")
-                continue
-            if v is None:
-                lab = NA if k == 0 else NM + "†" if ENC[k] == "Compressonator" else NM
-                b += text(sx(0) - 6, by + bh - 2, lab, "s", "end")
-                continue
-            d = round(v - ref, 2)
-            xa, xb = sorted((sx(d), sx(0)))
-            b += '<rect x="%.1f" y="%d" width="%.1f" height="%d" class="f%d"/>\n' % (
-                xa, by, xb - xa, bh, COL[k])
-            lab = "0.00 (tie)" if d == 0 else num(d, signed=True)
-            b += text(xa - 5, by + bh - 2, lab, "s", "end") if d < 0 else text(xb + 5, by + bh - 2, lab, "s")
-    b += text(10, bot + 32, "Tessalith's rgbcx is patched: BC1 endpoints scored on both the NVIDIA and AMD decoders, "
-              "and a wider BC4 block search.", "s")
-    b += text(10, bot + 48, "BC3 to BC5 are decoded rounding to nearest, as GPUs do. The full table is in docs/research/encoder-benchmark.md.",
-              "s")
-    b += text(10, bot + 64, "† Original 4 HDRIs only; Compressonator's mPSNR there was 1.2 dB below ISPC.", "s")
-    desc = ("Bar chart grouped by format (BC1 on the NVIDIA and AMD decoders, BC3 smooth and cutout "
-            "alpha, BC4, BC5 RG, BC6H multi-exposure). Each bar is an encoder's PSNR difference in dB "
-            "from Tessalith's default encoder for that format, which is 0; bars to the left are worse. "
-            "Each format uses its own images, so bars compare only within a format. Tessalith's patched "
-            "rgbcx is best on BC1, BC3 and BC4; NVTT 3 is closest, 0.08 to 1.17 dB behind, and ties it "
-            "on BC5. The largest gap is ISPC on BC3 cutout alpha, 4.57 dB behind. On BC6H, Tessalith's "
-            "Intel ISPC leads NVTT 3 by 2.38 dB and texconv by 0.76 dB. rgbcx has no BC6H encoder, "
-            "and Compressonator's BC6H was not measured on these images.")
-    return svg(780, bot + 74, "Encoders compared by format, PSNR against Tessalith", desc, b)
+    for name, c in FMT_ENC:
+        b += '<rect x="%d" y="48" width="14" height="10" class="f%d"/>\n' % (lx, c)
+        b += text(lx + 20, 57, name, "s")
+        lx += 20 + 5.6 * len(name) + 16
+    b += text(10, 74, "Each format is scored on its own images: compare bars within a format only.", "s")
+    b += text(SX0, 94, "Speed (s/Mpix, log scale)", "b", "end")
+    b += text(QX0, 94, "Δ dB against Tessalith default", "b")
+    top = 100
+    y = top
+    body = ""
+    for gtitle, sub, rows in sel:
+        body += text(10, y + 17, gtitle, "b") + text(10 + 7.0 * len(gtitle) + 8, y + 17, sub, "s")
+        y += GH
+        pair = any(r[4][1] is not None for r in rows)
+        rh = RH2 if pair else RH1
+        ref = rows[0][4]
+        for name, c, bold, sp, vals in rows:
+            cy = y + rh / 2
+            body += text(302, cy + 4, name, "b" if bold else "")
+            if sp is None:
+                body += text(SX0 - 5, cy + 4, "not timed", "s", "end")
+            else:
+                body += '<rect x="%.1f" y="%.1f" width="%.1f" height="12" class="f%d"/>\n' % (
+                    spx(sp), cy - 6, SX0 - spx(sp), c)
+                body += text(spx(sp) - 5, cy + 4, speed_label(sp), "s", "end")
+            bars = [(k, v) for k, v in enumerate(vals) if not (k == 1 and v is None and ref[1] is None)]
+            for k, v in bars:
+                bh = 10 if pair else 14
+                by = (cy - 11 + k * 12) if pair else (cy - 7)
+                if v is None:
+                    body += text(qx(0) - 5, by + bh - 1, NM + "†", "s", "end")
+                    continue
+                d = v[1] if isinstance(v, tuple) else round(v - ref[k], 2)
+                lab = "0" if name == rows[0][0] else ("0.00 (tie)" if d == 0 else num(d, signed=True))
+                xa, xb = sorted((qx(0), qx(d)))
+                if xb - xa > 0.5:
+                    body += '<rect x="%.1f" y="%.1f" width="%.1f" height="%d" class="f%d%s"/>\n' % (
+                        xa, by, xb - xa, bh, c, " lt" if k else "")
+                if d < 0 or lab.endswith("(tie)"):  # a tie's label sits left of 0, where there is room
+                    body += text(xa - 5, by + bh - 1, lab, "s", "end")
+                else:
+                    body += text(xb + 5, by + bh - 1, lab, "s")
+            y += rh
+    bot = y + 4
+    for v in (0.001, 0.01, 0.1, 1, 10):
+        b += '<path class="g" d="M%.1f %dV%d"/>\n' % (spx(v), top, bot)
+        b += text(spx(v), bot + 15, str(v), "m", "middle")
+    for v in (-5, -4, -3, -2, -1, 0):
+        b += '<path class="%s" d="M%.1f %dV%d"/>\n' % ("z" if v == 0 else "g", qx(v), top, bot)
+        b += text(qx(v), bot + 15, num(v, dec=0), "m", "middle")
+    b += body
+    notes = [
+        "Speed: one process per image, mip 0, each tool at its own default threading on a Ryzen 7 9800X3D (16 threads),",
+        "start-up subtracted, on the images scored here. NVTT ran as scored, with CUDA available.",
+        "Tessalith's rgbcx is patched: BC1 endpoints scored on both the NVIDIA and AMD decoders, and a wider BC4",
+        "block search. BC3 to BC5 are decoded rounding to nearest, as GPUs do. Tables: docs/research/encoder-benchmark.md.",
+    ]
+    if groups is not None:
+        notes = notes[:2]  # a Nexus half keeps the speed method; the README chart has the rest
+    if full:
+        notes.append("† Compressonator's BC6H was scored on the original 4 HDR images only, 1.2 dB below ISPC there.")
+    for k, line in enumerate(notes):
+        b += text(10, bot + 40 + 16 * k, line, "s")
+    h = bot + 40 + 16 * len(notes) - 6
+    desc = FORMATS_DESC if groups is None else FORMATS_DESC_PART % ", ".join(g[0] for g in sel)
+    return svg(780, int(h), title, desc, b)
 
 
 # ------------------------------------- chart 3: BC3 against BC7 alpha weights
@@ -344,48 +440,68 @@ def chart_alpha_weights():
     return svg(780, y + 6, "BC3 against BC7 alpha weights", desc, b)
 
 
-# ------------------------------------- chart 4: SSIM and VIF, BC7 opaque colour
-def chart_ssim_vif():
-    # name, colour, dSSIMx1000 label, dVIFx100 label: copied from the study's section 4.1
+# ------------------------------------- chart 4: SSIMULACRA2, BC7 opaque colour
+def chart_ssimulacra2():
+    # name, colour, ΔSSIMULACRA2 against upstream bc7e u6, label: copied from the BC7 opaque colour table and
+    # "Tessalith 3.2's BC7 against the bench" in encoder-benchmark.md (rgb_real, rounds 1 and 3, n = 100)
     T = [
-        ("bc7e u6 perceptual", BLUE, 1.63, 3.10, "+1.63", "+3.10"),
-        ("bc7e u5", BLUE, -0.058, -0.10, M + "0.058", M + "0.10"),
-        ("Compressonator q1.0 (n = 7)", VIOLET, -0.12, -0.16, M + "0.12", M + "0.16"),
-        ("NVTT Production", AQUA, -0.180, -0.46, M + "0.180", M + "0.46"),
-        ("ISPC slow", ORANGE, -0.28, -0.49, M + "0.28", M + "0.49"),
-        ("bc7e u4", BLUE, -0.27, -0.54, M + "0.27", M + "0.54"),
-        ("ISPC basic", ORANGE, -0.32, -0.62, M + "0.32", M + "0.62"),
-        ("NVTT Normal (GPU)", AQUA, -0.80, -1.74, M + "0.80", M + "1.74"),
-        ("texconv -bc x", MAGENTA, -0.98, -2.05, M + "0.98", M + "2.05"),
-        ("texconv GPU", MAGENTA, -1.23, -2.40, M + "1.23", M + "2.40"),
+        ("bc7e u6 perceptual", BLUE, 0.845, "+0.85"),
+        ("Tessalith max (opt-in)", BLUE, 0.170, "+0.17"),
+        ("Compressonator q1.0 (n = 7)", VIOLET, 0.017, "+0.02"),
+        ("Tessalith veryslow (default)", BLUE, 0.005, "+0.005"),
+        ("NVTT Production", AQUA, -0.035, M + "0.035"),
+        ("bc7e u5, upstream", BLUE, -0.046, M + "0.046"),
+        ("bc7e u4, upstream", BLUE, -0.332, M + "0.33"),
+        ("ISPC slow", ORANGE, -0.345, M + "0.35"),
+        ("ISPC basic", ORANGE, -0.411, M + "0.41"),
+        ("NVTT Normal (GPU)", AQUA, -0.990, M + "0.99"),
+        ("texconv -bc x", MAGENTA, -1.067, M + "1.07"),
+        ("texconv GPU", MAGENTA, -2.277, M + "2.28"),
     ]
-    assert [r[3] for r in T] == sorted((r[3] for r in T), reverse=True)  # sorted by VIF
-    b = text(10, 20, "BC7 opaque colour: SSIM and VIF against bc7e u6", "t")
-    b += text(10, 38, "Mean difference over 99 images, on luma. Higher is better; 0 is bc7e u6.", "s")
-    b += text(180, 66, "ΔSSIM × 10³", "b")
-    b += text(520, 66, "ΔVIF × 10²", "b")
-    r1 = [dict(name=n, bold=(n == "bc7e u5"), vals=[s], labels=[sl], colors=[c]) for n, c, s, v, sl, vl in T]
-    r2 = [dict(name="", vals=[v], labels=[vl], colors=[c]) for n, c, s, v, sl, vl in T]
-    kw = dict(bh=14, gap=8)
-    p1, bot = hbars(76, r1, 1, 180, 430, -1.9, 2.0, 0, [-1, 0, 1, 2], **kw)
-    p2, _ = hbars(76, r2, 1, 520, 770, -3.0, 4.2, 0, [-2, 0, 2, 4], **kw)
-    b += p1 + p2
-    b += text(10, bot + 40, "Bars below zero are worse than bc7e u6 (Compressonator, n = 7, is a tie). Bold = Tessalith default. "
+    assert [r[2] for r in T] == sorted((r[2] for r in T), reverse=True)  # sorted by score
+    b = text(10, 20, "BC7 opaque colour: SSIMULACRA2 against bc7e u6", "t")
+    b += text(10, 38, "Mean paired difference over 100 colour textures. Higher is better; 0 is upstream bc7e u6. "
+              "Bold = Tessalith default.", "s")
+    b += text(230, 66, "ΔSSIMULACRA2", "b")
+    rows = [dict(name=n, bold="default" in n, vals=[v], labels=[lab], colors=[c]) for n, c, v, lab in T]
+    p, bot = hbars(76, rows, 1, 230, 740, -2.6, 1.1, 0, [-2, -1, 0, 1], bh=14, gap=8)
+    b += p
+    b += text(10, bot + 40, "Tessalith's rows are its 3.2 bc7e. Compressonator was scored on the 7 round-1 images only. "
               "Tables: docs/research/encoder-benchmark.md.", "s")
-    desc = ("Two bar charts of the mean SSIM and VIF difference against bc7e u6 on 99 real colour "
-            "textures. bc7e perceptual is the only encoder above zero, at plus 1.63 SSIM and plus "
-            "3.10 VIF. bc7e u5, Compressonator, NVTT Production, ISPC and bc7e u4 are slightly "
-            "below u6, and the GPU encoders and texconv are furthest below, down to minus 2.40 "
-            "VIF for texconv GPU.")
-    return svg(780, bot + 50, "SSIM and VIF of BC7 encoders against bc7e u6", desc, b)
+    desc = ("Bar chart of the mean SSIMULACRA2 difference against upstream bc7e u6 on 100 real colour "
+            "textures. bc7e u6 perceptual leads at plus 0.85. Tessalith's max gains 0.17 and its veryslow "
+            "default ties u6 at plus 0.005. NVTT Production and upstream u5 are within 0.05 below; ISPC and "
+            "bc7e u4 lose 0.33 to 0.41, NVTT Normal and texconv -bc x about 1, and texconv GPU 2.28.")
+    return svg(780, bot + 50, "SSIMULACRA2 of BC7 encoders against bc7e u6", desc, b)
+
+def write(folder, name, content):
+    path = os.path.join(folder, name + ".svg")
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(content)
+    print("wrote", os.path.normpath(path))
+
+
+def size(content):
+    w, h = content.split('viewBox="0 0 ', 1)[1].split('"', 1)[0].split()
+    return int(w), int(h)
 
 
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
     for name, fn in [("encoder-bc7", chart_bc7), ("encoder-formats", chart_formats),
                      ("bc7-alpha-weights", chart_alpha_weights),
-                     ("encoder-ssim-vif", chart_ssim_vif)]:
-        path = os.path.join(OUT, name + ".svg")
-        with open(path, "w", encoding="utf-8", newline="\n") as f:
-            f.write(fn())
-        print("wrote", os.path.normpath(path))
+                     ("encoder-ssimulacra2", chart_ssimulacra2)]:
+        write(OUT, name, fn())
+    if "--nexus" in sys.argv:
+        nexus = sys.argv[sys.argv.index("--nexus") + 1]
+        os.makedirs(nexus, exist_ok=True)
+        DARK = True
+        for name, content in [
+            ("2-bc7", chart_bc7()),
+            ("3-formats-top", chart_formats(("BC1 colour", "BC3 colour + alpha"), " (1 of 2)")),
+            ("4-formats-bottom", chart_formats(("BC4 masks", "BC5 normals", "BC6H HDR"), " (2 of 2)")),
+        ]:
+            w, h = size(content)
+            # Nexus crops an image taller than about 0.75 of its width.
+            assert h <= 0.75 * w, "%s is %d x %d, taller than 0.75 of its width" % (name, w, h)
+            write(nexus, name, content)

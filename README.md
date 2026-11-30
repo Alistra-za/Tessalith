@@ -52,13 +52,13 @@ Each format uses the encoder that measured best. Why, with the numbers: [Researc
 
 ### BC7
 
-![Back-to-back bar chart of BC7 encoders. Left bars show speed in seconds per megapixel on a log scale, where shorter is faster. Right bars show quality in dB against bc7e u6. Tessalith's opt-in bc7e max is best at plus 0.15 dB RGB and plus 0.04 dB alpha, about 0.6 s per megapixel. The default bc7e u5 is level with u6 at 0.22 s. NVTT Production, Compressonator and texconv CPU take 14 to 33 s and do not beat it. GPU encoders take 0.03 to 0.09 s and lose 1.4 to 2.8 dB.](docs/img/encoder-bc7.svg)
+![Back-to-back bar chart of BC7 encoders. Left bars show speed in seconds per megapixel on a log scale, where shorter is faster. Right bars show quality in dB against bc7e u6. Tessalith's default, veryslow, scores plus 0.18 dB RGB and plus 0.05 dB alpha, and its opt-in max plus 0.36 and plus 0.14; their speeds are not timed yet. Upstream u6 takes 0.28 s. NVTT Production, Compressonator and texconv CPU take 14 to 33 s and score below u6. GPU encoders take 0.03 to 0.09 s and lose 1.4 to 2.8 dB.](docs/img/encoder-bc7.svg)
 
 `max` is opt-in. NVTT isn't part of Tessalith; it's charted as a reference.
 
 ### Other formats
 
-![Bar chart grouped by format (BC1 on the NVIDIA and AMD decoders, BC3 smooth and cutout alpha, BC4, BC5, BC6H). Each bar is an encoder's PSNR difference in dB from Tessalith's encoder for that format, which is 0; each format uses its own images, so bars compare only within a format. Tessalith's patched rgbcx is best on BC1, BC3 and BC4 and ties NVTT 3 on BC5; NVTT 3 is closest elsewhere, 0.08 to 1.17 dB behind. On BC6H Tessalith's Intel ISPC leads. Missing values are marked not measured.](docs/img/encoder-formats.svg)
+![Back-to-back bar charts for BC1, BC3, BC4, BC5 and BC6H. Left bars are for encode speed in seconds per megapixel on a log scale, not timed yet. Right bars show each encoder's PSNR difference from Tessalith's default on that format's own images. Tessalith's default scores highest or level on every format; its BC1 fast setting scores 0.1 dB lower.](docs/img/encoder-formats.svg)
 
 Each format has its own images, so compare bars within a format only.
 
