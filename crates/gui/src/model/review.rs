@@ -1,7 +1,7 @@
 //! Review (layout v2 B2, C2, C5; rulings R1–R4): the pre-export gate as a bottom-panel tab, not a modal. It holds
 //! only what the user answered; blockers and undecided textures are read live from the model.
 use super::code_text::counted;
-use super::history::{put_record, record_for, records_at, sha256_of};
+use super::history::{normalized_records, put_record, record_for, sha256_of};
 use super::meshes::export::GuardChoice;
 use super::{
     bottom::BottomTab, cm_json, cs_pbr_export, cs_skin_json, pbr_export, xpmf_json, AppModel,
@@ -814,7 +814,7 @@ impl AppModel {
             let approved = json_finish::approved_for(&approvals, &p.path);
             if run_dep {
                 run_records = true;
-                let last = self.pgp_record(&p.root, &p.path);
+                let last = self.pgp_record(&p.path);
                 // A file edited outside Tessalith changes only under the granting hash, an approval of its bytes or
                 // Review's Overwrite answer (FS-C35; otherwise only the same bytes are written over it, which can
                 // still rename its old spelling).
@@ -838,7 +838,7 @@ impl AppModel {
                     if let (Some(r), Some(d)) = (preview.as_mut(), doc) {
                         use sha2::{Digest, Sha256};
                         let sha = hex::encode(Sha256::digest(text.as_bytes()));
-                        let mut shas = records_at(&d.pgp_json_shas(), &p.root);
+                        let mut shas = normalized_records(&d.pgp_json_shas());
                         put_record(&mut shas, &p.path, sha.clone());
                         r.set_last_json_sha256(&sha);
                         r.set_pgp_json_shas(&shas);
@@ -1072,7 +1072,7 @@ impl AppModel {
     /// Review's Overwrite answer, which alone decides) or else to Tessalith's record (`may_replace`).
     fn pgp_writes(&self, p: &pbr_export::PendingJson, text: &str, approved: Option<&str>) -> bool {
         let grant = self.pgp_grant(p, approved);
-        let last = self.pgp_record(&p.root, &p.path);
+        let last = self.pgp_record(&p.path);
         engine::dds::may_replace(
             &p.path,
             text.as_bytes(),
@@ -1172,8 +1172,8 @@ impl AppModel {
         );
         let doc = self.sets_doc.as_ref();
         let mut files = |kind, root: &Path, rels: Vec<&String>, shas| {
-            // As the finishers read them: a relative record is under the export folder.
-            let shas = records_at(&shas, root);
+            // As the finishers read them: a relative record grants nothing (FS-C38).
+            let shas = normalized_records(&shas);
             for rel in rels {
                 let path = root.join(rel);
                 let state = disk_state(&path, record_for(&shas, &path));
@@ -1221,7 +1221,7 @@ impl AppModel {
 
     /// The line of the PGPatcher JSON `p` would write: its state on disk, and its hash when edited.
     fn pgp_line(&self, p: &pbr_export::PendingJson) -> JsonLine {
-        let state = disk_state(&p.path, self.pgp_record(&p.root, &p.path).as_deref());
+        let state = disk_state(&p.path, self.pgp_record(&p.path).as_deref());
         let sha = (state == DiskState::Edited)
             .then(|| sha256_of(&p.path))
             .flatten();
@@ -1259,8 +1259,7 @@ impl AppModel {
         pbr_export::prepare(self)
             .filter(|p| !p.entries.is_empty())
             .is_some_and(|p| {
-                disk_state(&p.path, self.pgp_record(&p.root, &p.path).as_deref())
-                    == DiskState::Edited
+                disk_state(&p.path, self.pgp_record(&p.path).as_deref()) == DiskState::Edited
             })
     }
 

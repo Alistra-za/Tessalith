@@ -146,10 +146,9 @@ pub(super) fn plan_guarded<P: Guarded>(
     written: &dyn Fn(&Path) -> bool,
     list: &mut Vec<(PathBuf, bool)>,
 ) -> (BTreeMap<String, String>, bool) {
-    let mut out = recorded.clone();
+    let mut out = super::history::normalized_records(recorded);
     let mut run = false;
-    for (root, files) in p.planned(written) {
-        out = super::history::records_at(&out, &root);
+    for (_, files) in p.planned(written) {
         for (path, text) in files {
             let approved = approved_for(approvals, &path);
             let (listed, by_run) = guarded_plan(&path, text.as_deref(), &mut out, approved);

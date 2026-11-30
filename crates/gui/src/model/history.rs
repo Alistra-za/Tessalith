@@ -226,19 +226,19 @@ pub fn put_record(
     shas.insert(exact, sha);
 }
 
-/// Audit 08c-1: a hash record map with every key absolute and `/`-separated. A key from before (a path relative to the
-/// export folder) is read as a file under `root`.
-pub fn records_at(
+/// Audit 08c-1: a hash record map with every absolute key `/`-separated. FS-C38: a key from before (a path relative
+/// to the export folder, written before 1.0) names no export folder, and the project keeps only the current one, so
+/// the folder it was written for cannot be known. It is kept as it is, which no lookup (`record_for`) matches, so its
+/// file counts as unrecorded; the export folder is no longer joined to it.
+pub fn normalized_records(
     shas: &std::collections::BTreeMap<String, String>,
-    root: &std::path::Path,
 ) -> std::collections::BTreeMap<String, String> {
     shas.iter()
         .map(|(k, v)| {
-            let p = std::path::Path::new(k);
-            let k = if p.is_absolute() {
+            let k = if std::path::Path::new(k).is_absolute() {
                 k.replace('\\', "/")
             } else {
-                record_key(&root.join(p))
+                k.clone()
             };
             (k, v.clone())
         })
@@ -530,10 +530,7 @@ mod tests {
             return;
         }
         let mut saved: std::collections::BTreeMap<String, String> = [(old, "sha".into())].into();
-        assert_eq!(
-            record_for(&records_at(&saved, d.path()), &file),
-            Some("sha")
-        );
+        assert_eq!(record_for(&normalized_records(&saved), &file), Some("sha"));
         assert_eq!(record_for(&saved, &dir.join("Other.json")), None);
         put_record(&mut saved, &file, "new".into());
         assert_eq!(saved, [(record_key(&file), "new".into())].into());

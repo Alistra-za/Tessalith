@@ -1,6 +1,6 @@
 //! XPMF profiles (Note GI, design X2-X9): `SKSE/Plugins/XPMF/tessalith_<set>.json`, one per set with a `[sets.xpmf]`
 //! block, written after a clean export with the CS PBR export's guard. No egui types.
-use super::history::{orphans, records_at};
+use super::history::{normalized_records, orphans};
 use super::pbr_export::file_name_problem;
 use super::sets::{is_pbr_landscape, views, SetView, SlotFill, SlotKind};
 use super::AppModel;
@@ -644,7 +644,7 @@ pub fn finish(
 ) -> BTreeMap<String, String> {
     use super::json_finish::{approved_for, guarded_write};
     notes.extend(p.notes.iter().cloned());
-    let mut out = records_at(shas, &p.root);
+    let mut out = normalized_records(shas);
     let mut written = 0;
     for (rel, text) in &p.files {
         let path = p.root.join(rel);

@@ -307,7 +307,7 @@ pub fn refuse_clashes(out: &mut [CmTarget], exporting: impl Fn(&str) -> bool) {
     }
 }
 
-use super::history::{orphans, records_at};
+use super::history::{normalized_records, orphans};
 
 use std::path::{Path, PathBuf};
 
@@ -405,7 +405,7 @@ pub fn finish(
     use super::json_finish::{approved_for, guarded_write};
     notes.extend(p.notes.iter().cloned());
     // Audit 08c-1: every record is kept, whatever folder it names and whether its file is there.
-    let mut out = records_at(shas, &p.root);
+    let mut out = normalized_records(shas);
     let mut written = 0;
     for (rel, text) in &p.files {
         let path = p.root.join(rel);

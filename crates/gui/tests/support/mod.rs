@@ -701,7 +701,7 @@ impl PendingRemovals {
     }
 
     pub fn before_export(m: &AppModel) -> Self {
-        use sdc_gui::model::history::{case_twin, record_key, records_at};
+        use sdc_gui::model::history::{case_twin, normalized_records, record_key};
         use sdc_gui::model::review::JsonKind;
         let mut credits = Self {
             drawer_epoch: m.drawer_epoch,
@@ -711,15 +711,14 @@ impl PendingRemovals {
         };
         if let Some(doc) = &m.sets_doc {
             let lines = m.review_json();
-            let root = m.output_root();
             for (kind, records) in [
                 (JsonKind::CsPbr, doc.cs_pbr_shas()),
                 (JsonKind::ComplexMaterial, doc.cm_json_shas()),
                 (JsonKind::Xpmf, doc.xpmf_shas()),
                 (JsonKind::CsSkin, doc.cs_skin_shas()),
             ] {
-                // Each finisher resolves legacy relative records at its first (primary) output root.
-                let records = records_at(&records, &root);
+                // As each finisher reads them: a legacy relative record names no file (FS-C38).
+                let records = normalized_records(&records);
                 for line in lines.iter().filter(|l| l.kind == kind) {
                     if let Some(sha) = records.get(&record_key(&line.path)) {
                         if let Some(old) = case_twin(&line.path) {

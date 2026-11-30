@@ -1,6 +1,6 @@
 //! Community Shaders Advanced Skin material files (design 2026-11-05): one `<diffuse>.csskin.json` beside the diffuse
 //! of each cs Advanced skin set, written after a clean export with the other JSON kinds' guard. No egui types.
-use super::history::{orphans, records_at};
+use super::history::{normalized_records, orphans};
 use super::sets::{views, Missing, SlotFill, SlotKind};
 use super::skin::skin_value_problem;
 use super::xpmf_json::data_rel;
@@ -412,7 +412,7 @@ pub(super) fn finish(
 ) -> BTreeMap<String, String> {
     use super::json_finish::{approved_for, guarded_write};
     notes.extend(p.notes.iter().cloned());
-    let mut out = records_at(shas, &p.root);
+    let mut out = normalized_records(shas);
     let mut written = 0;
     for f in &p.files {
         let path = p.root.join(&f.rel);

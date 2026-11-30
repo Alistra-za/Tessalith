@@ -50,7 +50,7 @@ pub fn to_text(kind: Kind, values: &Map<String, Json>) -> String {
 }
 
 use super::cs_pbr::{valid_value, CsBlock, StaticsStatus};
-use super::history::{orphans, records_at};
+use super::history::{normalized_records, orphans};
 use super::pbr_export::{file_name_problem, json_entries};
 use super::AppModel;
 use crate::sets_doc::SetEntry;
@@ -210,7 +210,7 @@ pub fn finish(
     use super::json_finish::{approved_for, guarded_write};
     notes.extend(p.notes.iter().cloned());
     // Audit 08c-1: every record is kept, whatever folder it names and whether its file is there.
-    let mut out = records_at(shas, &p.root);
+    let mut out = normalized_records(shas);
     let mut written = 0;
     for (rel, text) in &p.files {
         let path = p.root.join(rel);

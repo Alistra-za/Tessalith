@@ -3787,7 +3787,7 @@ impl AppModel {
         let shas = self
             .sets_doc
             .as_ref()
-            .map(|d| history::records_at(&d.pgp_json_shas(), &root))
+            .map(|d| history::normalized_records(&d.pgp_json_shas()))
             .unwrap_or_default();
         // Spec C1, FS-C31: the claim is the record written for this very file; the legacy single hash names no path,
         // so it proves nothing here.
@@ -3832,7 +3832,7 @@ impl AppModel {
             pbr_export::Finish::Written(sha) => {
                 self.export.notes.splice(at..at, orphans);
                 self.also_json.push(p.path.clone());
-                self.record_json_sha(&root, &p.path, &sha)
+                self.record_json_sha(&p.path, &sha)
             }
             // Note LY: a file kept is a not-written row, which the drawer's Overwrite approves; nothing asks after the
             // export (Note FC5).
@@ -3893,23 +3893,23 @@ impl AppModel {
     /// The hash recorded for Tessalith's last PGPatcher JSON at `path` (#43: per name), which Review's preview reads.
     /// Like `finish_json`'s claim it is the per-name record alone (spec C1, FS-C27): the legacy single hash of a
     /// project from before per-name records names no path, so it proves nothing.
-    fn pgp_record(&self, root: &std::path::Path, path: &std::path::Path) -> Option<String> {
+    fn pgp_record(&self, path: &std::path::Path) -> Option<String> {
         let d = self.sets_doc.as_ref()?;
-        history::record_for(&history::records_at(&d.pgp_json_shas(), root), path).map(str::to_owned)
+        history::record_for(&history::normalized_records(&d.pgp_json_shas()), path)
+            .map(str::to_owned)
     }
 
     /// Record the hash of the JSON just written and save `sdc-project.toml`, so the record matches the disk. While
     /// the project file is read-only (a bad `sdc-project.toml`, ruling P8) the JSON is still written but no hash is
     /// recorded: the next export then asks before overwriting it.
-    fn record_json_sha(&mut self, root: &std::path::Path, path: &std::path::Path, sha: &str) {
-        let root = root.to_path_buf();
+    fn record_json_sha(&mut self, path: &std::path::Path, sha: &str) {
         let Some(d) = self.sets_doc.as_mut() else {
             return;
         };
         let was_dirty = d.defer_record_save();
         // #43: one record per name; audit 08c-1: keyed by `record_key`, and kept when its file is gone; FS-C31: under
         // the exact path written.
-        let mut shas = history::records_at(&d.pgp_json_shas(), &root);
+        let mut shas = history::normalized_records(&d.pgp_json_shas());
         history::put_record(&mut shas, path, sha.to_string());
         let side = d.set_last_json_sha256(sha).and(d.set_pgp_json_shas(&shas));
         // Note FC11 (supersedes P21's next-export ask): a read-only document still gets the sidecar's record.
