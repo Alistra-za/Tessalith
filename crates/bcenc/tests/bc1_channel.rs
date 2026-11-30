@@ -86,9 +86,9 @@ fn weights_on_hand_blocks() {
 
 #[test]
 fn weights_match_the_reference() {
-    let mut blocks = gen::colour_classes(0xC1C1_0001, 40);
     let mut r = gen::Rng(0xC1C1_0002);
-    blocks.extend((0..1_000_000).map(|_| {
+    // Streamed, not collected: a million blocks would hold 64 MB.
+    let random = (0..1_000_000).map(move |_| -> [[u8; 4]; 16] {
         let flat = r.below(4) == 0;
         std::array::from_fn(|_| {
             if flat {
@@ -98,8 +98,12 @@ fn weights_match_the_reference() {
                 [r.byte(), r.byte(), r.byte(), r.byte()]
             }
         })
-    }));
-    for px in &blocks {
+    });
+    for px in gen::colour_classes(0xC1C1_0001, 40)
+        .into_iter()
+        .chain(random)
+    {
+        let px = &px;
         let got = channel_weights(px);
         assert_eq!(got, reference(px), "texels {px:?}");
         assert_eq!(got.iter().sum::<i32>(), 256, "texels {px:?}");
@@ -114,10 +118,11 @@ fn channel_paths_agree() {
     blocks.extend(
         (0..100_000).map(|_| std::array::from_fn(|_| [r.byte(), r.byte(), r.byte(), r.byte()])),
     );
+    let paths = paths::paths();
     for search in [Bc1Search::Default, Bc1Search::Fast] {
         for px in &blocks {
             let base = bc1_encode_block_channel_on(Path::Base, px, search);
-            for path in paths::paths() {
+            for &path in &paths {
                 assert_eq!(
                     bc1_encode_block_channel_on(path, px, search),
                     base,
@@ -154,11 +159,12 @@ fn channel_bytes_match_the_measured_encoder() {
 #[test]
 fn bc3_channel_paths_agree() {
     let cut = std::num::NonZeroU8::new(128).unwrap();
+    let (blocks, paths) = (seeded_blocks(4096), paths::paths());
     for search in [Bc1Search::Default, Bc1Search::Fast] {
-        for px in &seeded_blocks(4096) {
+        for px in &blocks {
             let base = bc3_encode_block_channel_on(Path::Base, px, 5, cut, search);
             let base_max = bc3_encode_block_max_channel_on(Path::Base, px, cut, search);
-            for path in paths::paths() {
+            for &path in &paths {
                 let what = format!("{search:?} on path {}: texels {px:?}", path.name());
                 assert_eq!(
                     bc3_encode_block_channel_on(path, px, 5, cut, search),

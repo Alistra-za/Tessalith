@@ -847,14 +847,39 @@ fn convert_raw(
     img: &image::DynamicImage,
     sets: &[&str],
 ) -> (Profile, Rgba32F, Vec<u8>, Vec<engine::codes::Code>) {
+    let (d, mut profiles, summary, events) = run_one(img, sets, false);
+    assert_eq!(profiles.len(), 1);
+    let codes = warning_codes(&events);
+    assert_eq!((summary.converted, summary.failed), (1, 0), "{codes:?}");
+    let src = engine::load::load_image(&d.path().join("in/textures/a/x.png"))
+        .unwrap()
+        .0;
+    let bytes = std::fs::read(d.path().join("out/textures/a/x.dds")).unwrap();
+    (profiles.remove(0), src, bytes, codes)
+}
+
+/// The setup `convert_raw` and `convert_one` share, so the two fixtures build the same request: `img` saved as
+/// `in/textures/a/x.png` in a new temp folder (returned, so the caller can read `in` and `out`), planned and run under
+/// Community Shaders with `sets`, suggestions accepted at High, outputs overwritten and validation as `validate`.
+/// Returns the folder, the planned jobs' profiles, the run's summary and its events.
+fn run_one(
+    img: &image::DynamicImage,
+    sets: &[&str],
+    validate: bool,
+) -> (
+    tempfile::TempDir,
+    Vec<Profile>,
+    engine::api::BatchSummary,
+    Vec<engine::events::EngineEvent>,
+) {
     use engine::api::*;
     use engine::events::*;
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("in/textures/a/x.png");
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     img.save(&p).unwrap();
-    let src = engine::load::load_image(&p).unwrap().0;
     let mut req = BatchRequest::new(vec![d.path().join("in")], d.path().join("out"), Target::Cs);
+    req.validate = validate;
     req.recursive = true;
     req.accept = engine::policy::AcceptSuggestions::High;
     req.on_existing = OnExisting::Overwrite;
@@ -866,20 +891,20 @@ fn convert_raw(
     let rep = Reporter::new(sink.clone(), "encode");
     let e = Engine::new().unwrap();
     let plan = e.plan(req, &rep, &CancelToken::default()).unwrap();
-    assert_eq!(plan.jobs.len(), 1);
-    let profile = plan.jobs[0].profile.clone();
+    let profiles = plan.jobs.iter().map(|j| j.profile.clone()).collect();
     let summary = e.run(plan, &rep, &CancelToken::default()).unwrap();
-    let codes = sink
-        .take()
+    (d, profiles, summary, sink.take())
+}
+
+/// The warning codes among `events`, in order.
+fn warning_codes(events: &[engine::events::EngineEvent]) -> Vec<engine::codes::Code> {
+    events
         .iter()
         .filter_map(|e| match &e.kind {
-            EventKind::Warning(w) => Some(w.code),
+            engine::events::EventKind::Warning(w) => Some(w.code),
             _ => None,
         })
-        .collect::<Vec<_>>();
-    assert_eq!((summary.converted, summary.failed), (1, 0), "{codes:?}");
-    let bytes = std::fs::read(d.path().join("out/textures/a/x.dds")).unwrap();
-    (profile, src, bytes, codes)
+        .collect()
 }
 
 /// One block's bytes for the profile the plan resolved.
@@ -1246,34 +1271,8 @@ fn convert_one(
     Vec<engine::codes::Code>,
     Vec<Level>,
 ) {
-    use engine::api::*;
-    use engine::events::*;
-    let d = tempfile::tempdir().unwrap();
-    let p = d.path().join("in/textures/a/x.png");
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    img.save(&p).unwrap();
-    let mut req = BatchRequest::new(vec![d.path().join("in")], d.path().join("out"), Target::Cs);
-    req.validate = true;
-    req.recursive = true;
-    req.accept = engine::policy::AcceptSuggestions::High;
-    req.on_existing = OnExisting::Overwrite;
-    req.overrides = sets
-        .iter()
-        .map(|s| engine::overrides::parse_set(s).unwrap())
-        .collect();
-    let sink = Arc::new(VecSink::default());
-    let rep = Reporter::new(sink.clone(), "encode");
-    let e = Engine::new().unwrap();
-    let plan = e.plan(req, &rep, &CancelToken::default()).unwrap();
-    let summary = e.run(plan, &rep, &CancelToken::default()).unwrap();
-    let events = sink.take();
-    let codes = events
-        .iter()
-        .filter_map(|e| match &e.kind {
-            EventKind::Warning(w) => Some(w.code),
-            _ => None,
-        })
-        .collect();
+    let (d, _, summary, events) = run_one(&img, sets, true);
+    let codes = warning_codes(&events);
     let bytes = std::fs::read(d.path().join("out/textures/a/x.dds"))
         .unwrap_or_else(|e| panic!("{e}: {summary:?} {events:#?}"));
     let f = engine::dds::read_dds(&bytes).unwrap();
