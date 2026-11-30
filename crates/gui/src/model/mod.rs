@@ -5365,6 +5365,15 @@ impl AppModel {
             let own = format!("{row}#{}", self.history.pushes);
             let merge = if hides { self.follow_key(own) } else { own };
             // Note FO4: one entry per texture, so a bulk or copy pick completes every one.
+            let own_pair = |m: &Self| {
+                m.project.as_ref().map(|p| {
+                    (
+                        p.file_value(item_key, "encoder.perceptual"),
+                        p.file_value(item_key, row),
+                    )
+                })
+            };
+            let was = own_pair(self);
             if hides {
                 let pick = history::Follow::Weighting {
                     key: item_key.to_string(),
@@ -5373,7 +5382,18 @@ impl AppModel {
                 };
                 self.follow.push((pick, merge.clone()));
             }
-            self.write_weighting(item_key, (row, w), &profile, merge, true);
+            self.write_weighting(item_key, (row, w), &profile, merge.clone(), true);
+            // Final re-review R3: an equal write hides nothing it did not hide already, and may start no plan at all
+            // (alone, or in a batch that changes nothing), so its follow-up must not wait for one.
+            if hides && own_pair(self) == was {
+                let ours = |(f, k): &(history::Follow, String)| {
+                    *k == merge
+                        && matches!(f, history::Follow::Weighting { key, .. } if key == item_key)
+                };
+                if let Some(i) = self.follow.iter().rposition(ours) {
+                    self.follow.remove(i);
+                }
+            }
             return;
         }
         // Note JS7 (N-34): the user's Data on a key the share step listed is the user's own value now.

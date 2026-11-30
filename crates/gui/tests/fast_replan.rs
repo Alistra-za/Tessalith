@@ -2260,6 +2260,84 @@ fn a_copy_from_a_pending_weighting_pick_waits_for_its_plan() {
     }
 }
 
+/// `copy_type_fixture` (rock01 a BC3 diffuse owning Channel weighted) plus stone and wall, opaque BC1 diffuses; stone
+/// owns Channel weighted too, wall has no pick. Plans run through, then results are held.
+fn channel_trio(dir: &Path) -> AppModel {
+    use engine::config::{ColorTag, Format, Target};
+    let (mut m, _) = copy_type_fixture(dir, Target::Vanilla, "", |root| {
+        for k in [STONE, WALL] {
+            image::RgbImage::from_fn(64, 64, |x, y| {
+                image::Rgb([(x * 4) as u8, 60, (y * 4) as u8])
+            })
+            .save(root.join(k))
+            .unwrap();
+        }
+    });
+    for k in [STONE, WALL] {
+        decided(&mut m, k, Subtype::Diffuse);
+        m.hold_plan_results = false;
+        m.set_format(k, Format::Bc1, ColorTag::Unorm);
+        assert!(m.wait_idle(Duration::from_secs(60)));
+    }
+    m.set_field(STONE, BC1_WEIGHTING_FIELD, json!("channel"));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.hold_plan_results = true;
+    let wall = job_of(&m, WALL).profile;
+    assert!(
+        encodes_channel(&m, ROCK) && encodes_channel(&m, STONE),
+        "premise: rock01 and stone"
+    );
+    assert_eq!(
+        (
+            wall.format,
+            wall.bc1_one_bit_alpha(),
+            own_of(&m, WALL, BC1_WEIGHTING_FIELD)
+        ),
+        (Format::Bc1, false, None),
+        "premise: wall"
+    );
+    m
+}
+
+/// Final re-review R3: rock01's Channel weighted copied onto stone, which owns Channel weighted already, changes
+/// nothing: no step, no plan. The follow-up the pick queues (stone's own value is not Linear) must not stay queued
+/// for a plan that never comes, or every later Copy from stone says a plan is still running. A Copy from stone to wall
+/// writes Channel weighted at once, and wall encodes it whether the fast re-plan lands first or the full plan alone
+/// (the partial behind it dropped).
+#[test]
+fn an_equal_channel_copy_leaves_no_follow_up_behind() {
+    for window in ["fast re-plan", "full plan"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = channel_trio(d.path());
+        let copy = |m: &mut AppModel, from: &str, to: &str| {
+            m.apply_copy_settings(from, &[to.to_string()], &[BC1_WEIGHTING_FIELD.to_string()])
+        };
+        let steps = (m.history.undo.len(), m.history.pushes, m.edit_seq);
+        copy(&mut m, ROCK, STONE);
+        assert_eq!(
+            (m.history.undo.len(), m.history.pushes, m.edit_seq),
+            steps,
+            "premise: {window}: the equal copy records no step and asks for no plan"
+        );
+        copy(&mut m, STONE, WALL);
+        assert_eq!(
+            weighting_line(&m),
+            "BC1/BC3 weighting: written to 1 of 1",
+            "{window}: the next Copy"
+        );
+        let (partials, full) = collect(&mut m, 1, 1);
+        if window == "fast re-plan" {
+            deliver(&mut m, partials);
+            assert!(encodes_channel(&m, WALL), "{window}: wall on the partial");
+            finish(&mut m, full);
+        } else {
+            // The full plan always wins: the partial after it is dropped.
+            finish(&mut m, full.into_iter().chain(partials).collect());
+        }
+        assert!(encodes_channel(&m, WALL), "{window}: wall");
+    }
+}
+
 /// Whether `k` encodes Channel weighted from its own pick.
 fn encodes_channel(m: &AppModel, k: &str) -> bool {
     let p = job_of(m, k).profile;
