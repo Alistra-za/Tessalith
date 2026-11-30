@@ -340,8 +340,10 @@ pub fn fix_case(old: &std::path::Path, new: &std::path::Path) -> std::io::Result
 }
 
 /// The recorded files under `root` this run did not write (`this_run`, relative to `root`) that are still on disk,
-/// spelled as on disk. Keys are compared folded (a legacy key is lower-cased), and a path whose spelling is not on
-/// disk is looked up by its case twin before it is dropped. They are reported, never deleted, and their records stay.
+/// spelled as on disk (`disk_spelling`). Keys are compared folded (a legacy key is lower-cased), but a recorded file
+/// whose fold this run wrote is this run's only when its disk entry is the written file itself (by name or identity):
+/// a distinct case twin in a case-sensitive folder is still reported. They are reported, never deleted, and their
+/// records stay.
 pub fn orphans<'a>(
     shas: &std::collections::BTreeMap<String, String>,
     root: &std::path::Path,
@@ -351,23 +353,45 @@ pub fn orphans<'a>(
     let prefix = fold_key(&format!("{}/", record_key(root)));
     // The fold maps one char to one char, so the prefix has as many chars in a key as folded.
     let skip = prefix.chars().count();
-    let mine: std::collections::BTreeSet<String> = this_run
-        .map(|r| fold_key(&record_key(&root.join(r))))
-        .collect();
+    let mine: Vec<std::path::PathBuf> = this_run.map(|r| root.join(r)).collect();
+    let folds: std::collections::BTreeSet<String> =
+        mine.iter().map(|p| fold_key(&record_key(p))).collect();
     shas.keys()
         .filter_map(|k| {
             let folded = fold_key(k);
-            (folded.starts_with(&prefix) && !mine.contains(&folded))
-                .then(|| root.join(k.chars().skip(skip).collect::<String>()))
-        })
-        .filter_map(|p| {
-            if p.is_file() {
-                Some(case_twin(&p).unwrap_or(p))
-            } else {
-                case_twin(&p).filter(|t| t.is_file())
+            if !folded.starts_with(&prefix) {
+                return None;
             }
+            let disk = disk_spelling(&root.join(k.chars().skip(skip).collect::<String>()))?;
+            let written = folds.contains(&folded)
+                && mine
+                    .iter()
+                    .any(|m| *m == disk || one_regular_file(m, &disk).unwrap_or(false));
+            (!written).then_some(disk)
         })
         .collect()
+}
+
+/// The file `p` names, spelled as on disk: `p` itself when its folder lists that exact name, else its case twin
+/// (`case_twin`'s test), when either is a file. A legacy key is lower-cased, and on a case-sensitive folder the key's
+/// own spelling may be gone while the twin remains.
+fn disk_spelling(p: &std::path::Path) -> Option<std::path::PathBuf> {
+    let name = p.file_name()?;
+    let folded = name.to_string_lossy().to_lowercase();
+    let mut twin = None;
+    for n in std::fs::read_dir(p.parent()?)
+        .ok()?
+        .flatten()
+        .map(|e| e.file_name())
+    {
+        if n == name {
+            return p.is_file().then(|| p.to_path_buf());
+        }
+        if twin.is_none() && n.to_string_lossy().to_lowercase() == folded {
+            twin = Some(p.with_file_name(n));
+        }
+    }
+    twin.filter(|t| t.is_file())
 }
 
 /// `ours` for `engine::dds::may_replace`: the bytes on disk are the ones whose hash is recorded (`last`).
@@ -577,6 +601,36 @@ mod tests {
         let key = format!("{}/ROCK.JSON", record_key(&root));
         let shas: std::collections::BTreeMap<String, String> = [(key, "sha".into())].into();
         assert_eq!(orphans(&shas, &root, std::iter::empty()), [disk]);
+    }
+
+    /// T11 r2 minor: in a case-sensitive folder this run writes `A.json` while a recorded, distinct `a.json` is still
+    /// there: the warning names `a.json`. Catches `orphans` dropping every recorded path whose fold this run wrote,
+    /// without asking whether its disk entry is the file written.
+    #[cfg(windows)]
+    #[test]
+    fn a_distinct_case_twin_of_a_written_file_is_still_an_orphan() {
+        use std::io::Write;
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("cs");
+        std::fs::create_dir(&root).unwrap();
+        let _ = std::process::Command::new("fsutil.exe")
+            .args(["file", "setCaseSensitiveInfo"])
+            .arg(&root)
+            .arg("enable")
+            .output();
+        let old = root.join("a.json");
+        std::fs::write(&old, b"old").unwrap();
+        // fsutil can refuse with exit code zero, so an exclusive create proves the folder keeps the two names apart.
+        let new =
+            std::fs::File::create_new(root.join("A.json")).and_then(|mut f| f.write_all(b"new"));
+        if let Err(e) = new {
+            eprintln!("skipped: case-sensitive folders unavailable ({e})");
+            return;
+        }
+        let shas: std::collections::BTreeMap<String, String> =
+            [(record_key(&old), "sha".into())].into();
+        let run = ["A.json".to_string()];
+        assert_eq!(orphans(&shas, &root, run.iter()), [old]);
     }
 
     /// Spec C14 (review r2 C6) and FS-C29: on a case-sensitive folder `A.json` and `a.json` are two files. `fix_case`
