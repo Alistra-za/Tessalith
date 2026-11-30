@@ -23,8 +23,8 @@ During a plan: `cargo fmt --all --check`, `cargo clippy --workspace --all-target
 - **GPU tests (`render_*` and `render::`) run alone.** They can hang for 30+ minutes when the GPU is busy.
 - **`cargo test -p engine -p sdc --test golden`** is a quick pre-check; the workspace run already includes it.
 - **`cargo test -p engine -p sdc --test encode_versions`** pins encoder inputs and built-in profile hashes; a change it accepts rewrites `crates/engine/tests/encode_versions/*.json`. Commit that diff with the change.
-- **Capture test output to a file** and read the `test result:` lines. Never pipe it through `head`: truncated output has been mistaken for a pass.
-- **On Windows, set `CARGO_BUILD_JOBS=4`** when several builds run at once. Otherwise linking fails with os error 1450 ("insufficient system resources"). That error is not a code failure.
+- **Capture test output to a file** and read the `test result:` lines.
+- **On Windows, os error 1450** at link time comes from parallel builds, not the code. `.claude/settings.json` sets `CARGO_BUILD_JOBS=4`.
 - **Release exes land in `target\x86_64-pc-windows-msvc\release\`**, because `.cargo/config.toml` sets the target triple, not in `target\release\`. An `sdc-gui.exe` there is stale; the GUI is `tessalith.exe`.
 
 ## Disk
@@ -56,9 +56,9 @@ Build folders fill the drive fast: one reaches 50–170 GB.
 
 ## Workflow
 - Do feature work on a branch in `.worktrees/<name>`, not on the base branch.
-- Commit explicit paths. Never `git add -A`.
+- Commit explicit paths.
 - Bug fixes start with a failing test. Make one commit per fix.
-- Merges into the base branch are local; after a merge into `main`, push `main` and check CI (Gates). Feature branches are never pushed.
+- Merges into the base branch are local; after a merge into `main`, push `main` and check CI (Gates).
 - When two branches both append a note to `.claude/DECISIONS.md`, keep both.
 - Temporary files go in the session scratchpad or in `.claude/scratch/` (gitignored; delete your own when done), never loose in the repo root or `crates/`.
 - **Every commit builds.** Don't split a shared-file registration from the code that uses it.
