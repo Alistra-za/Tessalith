@@ -3,10 +3,14 @@
 use engine::api::*;
 use engine::codes::{Code, Severity};
 use engine::config::*;
-use engine::dds::{read_dds, DdsPixelFormat, DDPF_ALPHAPIXELS};
+use engine::dds::{
+    dds_bytes, read_dds, resolve_header, DdsDesc, DdsFile, DdsPixelFormat, DDPF_ALPHAPIXELS,
+};
+use engine::decode::{decode_level, Decoded};
 use engine::events::*;
+use engine::ops::{linear_to_srgb, srgb_to_linear};
 use engine::overrides::parse_set;
-use engine::policy::{allowed_encodings, AcceptSuggestions, JobStatus, ResolvedJob};
+use engine::policy::{allowed_encodings, AcceptSuggestions, JobStatus, Provenance, ResolvedJob};
 use image::{DynamicImage, ImageBuffer, Luma, Rgb, Rgba};
 use std::path::Path;
 use std::sync::Arc;
@@ -388,4 +392,398 @@ fn allow_clears_it() {
         .map(|w| (w.code, w.severity, w.message.as_str()))
         .collect();
     assert_eq!(w, [(Code::FmtBc6hSource, Severity::Warning, EIGHT_BIT)]);
+}
+
+// ---- Note NC3: what non-PBR colour stores in BC6H and RGBA16F. ----
+
+/// The 16-bit codes of a 16 x 16 mid-tone gradient along the diagonal: R 0.3 to 0.6, G 0.35 to 0.6, B 0.45 to 0.35.
+/// One direction keeps each block's colours on a line, which BC6H's endpoints can hold.
+fn mid_code(x: u32, y: u32) -> [u16; 3] {
+    let q = |v: f32| (v * 65535.0).round() as u16;
+    let t = (x + y) as f32 / 30.0;
+    [q(0.3 + 0.3 * t), q(0.35 + 0.25 * t), q(0.45 - 0.1 * t)]
+}
+
+/// [`mid_code`] as the loader reads it: the stored (sRGB) values.
+fn mid(x: u32, y: u32) -> [f32; 3] {
+    mid_code(x, y).map(|c| f32::from(c) / 65535.0)
+}
+
+fn mid16() -> DynamicImage {
+    DynamicImage::ImageRgb16(ImageBuffer::from_fn(16, 16, |x, y| Rgb(mid_code(x, y))))
+}
+
+/// Linear values along the diagonal of a 16 x 16 float image (R 0.1 to 0.5, G 0.08 to 0.4, B 0.3 to 0.2): the float
+/// controls.
+fn linear(x: u32, y: u32) -> [f32; 3] {
+    let t = (x + y) as f32 / 30.0;
+    let v = 0.1 + 0.4 * t;
+    [v, v * 0.8, 0.3 - 0.1 * t]
+}
+
+struct Converted {
+    events: Vec<EngineEvent>,
+    dds: DdsFile,
+}
+
+/// Converts everything under `dir/in` under cs, validating, at effort veryslow with the tent filter (Task 4 changes
+/// BC6H's default effort) unless `sets` says otherwise; every job must be Ready and one file is written, at `out`.
+fn convert_to(dir: &Path, sets: &[&str], out: &str) -> Converted {
+    let all: Vec<&str> = ["encoder.effort=veryslow", "mips.filter=tent"]
+        .into_iter()
+        .chain(sets.iter().copied())
+        .collect();
+    let c = Case { sets: &all, ..CS };
+    let mut req = request(dir, &c);
+    req.validate = true;
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), "t");
+    let e = Engine::new().unwrap();
+    let plan = e.plan(req, &rep, &CancelToken::default()).unwrap();
+    for j in &plan.jobs {
+        assert_eq!(j.status, JobStatus::Ready, "{sets:?}: {:?}", j.warnings);
+    }
+    let summary = e.run(plan, &rep, &CancelToken::default()).unwrap();
+    assert_eq!(summary.converted, 1, "{sets:?}: {summary:?}");
+    Converted {
+        events: sink.take(),
+        dds: read_dds(&std::fs::read(dir.join("out").join(out)).unwrap()).unwrap(),
+    }
+}
+
+fn put(dir: &Path, rel: &str, img: &DynamicImage) {
+    let p = dir.join("in").join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    img.save(p).unwrap();
+}
+
+fn put_bytes(dir: &Path, rel: &str, bytes: &[u8]) {
+    let p = dir.join("in").join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, bytes).unwrap();
+}
+
+/// Mip `i` of a half-float output, decoded.
+fn hdr_level(f: &DdsFile, i: usize) -> Vec<[f32; 3]> {
+    let (w, h, r) = f.levels[i].clone();
+    match decode_level(f.format, w, h, &f.data[r]).unwrap() {
+        Decoded::Hdr(px) => px,
+        Decoded::Ldr(_) => panic!("{:?} decoded to codes", f.format),
+    }
+}
+
+/// Mip 0 of an 8-bit output, decoded.
+fn ldr_level0(f: &DdsFile) -> Vec<[u8; 4]> {
+    let (w, h, r) = f.levels[0].clone();
+    match decode_level(f.format, w, h, &f.data[r]).unwrap() {
+        Decoded::Ldr(px) => px,
+        Decoded::Hdr(_) => panic!("{:?} decoded to floats", f.format),
+    }
+}
+
+/// Every texel of `px` (`w` a row) is within `tol` of `want(x, y)` in R, G and B.
+fn near_each(px: &[[f32; 3]], w: u32, want: impl Fn(u32, u32) -> [f32; 3], tol: f32) {
+    for (i, p) in px.iter().enumerate() {
+        let (x, y) = (i as u32 % w, i as u32 / w);
+        let e = want(x, y);
+        for c in 0..3 {
+            assert!(
+                (p[c] - e[c]).abs() <= tol,
+                "({x}, {y}) channel {c}: {} against {}",
+                p[c],
+                e[c]
+            );
+        }
+    }
+}
+
+/// The source's stored value through decode and encode: what BC7 UNORM keeps of an sRGB colour.
+fn encoded_once(x: u32, y: u32) -> [f32; 3] {
+    mid(x, y).map(|v| linear_to_srgb(srgb_to_linear(v)))
+}
+
+/// A 16 x 16 RGBA16F DDS of `rgb(x, y)` with alpha 1.
+fn dds_rgba16f(rgb: impl Fn(u32, u32) -> [f32; 3]) -> Vec<u8> {
+    let d = DdsDesc {
+        width: 16,
+        height: 16,
+        format: Format::Rgba16f,
+        srgb: false,
+        header: resolve_header(Format::Rgba16f, false, HeaderForm::Auto),
+    };
+    let mut data = vec![];
+    for y in 0..16 {
+        for x in 0..16 {
+            let [r, g, b] = rgb(x, y);
+            for v in [r, g, b, 1.0] {
+                data.extend(half::f16::from_f32(v).to_bits().to_le_bytes());
+            }
+        }
+    }
+    dds_bytes(&d, &[data]).unwrap()
+}
+
+/// A 16 x 16 RGBA32F DDS of `rgb(x, y)` with alpha 1: the engine writes no RGBA32F, so the RGBA16F header (DX10) is
+/// given DXGI format 2 and a 16-byte texel.
+fn dds_rgba32f(rgb: impl Fn(u32, u32) -> [f32; 3]) -> Vec<u8> {
+    let mut b = dds_rgba16f(|_, _| [0.0; 3]);
+    assert_eq!(&b[84..88], b"DX10");
+    b.truncate(148);
+    b[20..24].copy_from_slice(&(16u32 * 16).to_le_bytes());
+    b[128..132].copy_from_slice(&2u32.to_le_bytes());
+    for y in 0..16 {
+        for x in 0..16 {
+            let [r, g, bl] = rgb(x, y);
+            for v in [r, g, bl, 1.0] {
+                b.extend(v.to_le_bytes());
+            }
+        }
+    }
+    assert_eq!(read_dds(&b).unwrap().format, DdsPixelFormat::Rgba32f);
+    b
+}
+
+/// NC3: a 16-bit diffuse in BC6H decodes to `linear_to_srgb(source_linear)` within 0.01 (hand value), as BC7 UNORM
+/// stores it. Linear storage, the old behaviour, gives 0.214 for a stored 0.5.
+#[test]
+fn non_pbr_bc6h_stores_srgb_encoded_values() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "textures/a/wall.png", &mid16());
+    let o = convert_to(d.path(), &DIFFUSE_BC6H, "textures/a/wall.dds");
+    assert_eq!(o.dds.format, DdsPixelFormat::Bc6hUf16);
+    near_each(&hdr_level(&o.dds, 0), 16, encoded_once, 0.01);
+}
+
+/// NC3: PBR albedo in BC6H stores linear values, within 0.01 of the decoded source (hand value). Catches the
+/// encoded storage leaking onto PBR colour (0.5 stored would read back as 0.5, not 0.214).
+#[test]
+fn pbr_bc6h_stores_linear_values() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "textures/pbr/wall.png", &mid16());
+    let sets = ["subtype=pbr_albedo", "format=bc6h_uf16", "color.tag=n/a"];
+    let o = convert_to(d.path(), &sets, "textures/pbr/wall.dds");
+    near_each(
+        &hdr_level(&o.dds, 0),
+        16,
+        |x, y| mid(x, y).map(srgb_to_linear),
+        0.01,
+    );
+}
+
+/// NC3: RGBA16F follows BC6H's rule: a 16-bit diffuse decodes to its encoded value within 0.001 (hand value; a half
+/// near 0.5 is exact to 0.00025).
+#[test]
+fn non_pbr_rgba16f_stores_encoded_values() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "textures/a/wall.png", &mid16());
+    let sets = ["subtype=diffuse", "format=rgba16f", "color.tag=n/a"];
+    let o = convert_to(d.path(), &sets, "textures/a/wall.dds");
+    assert_eq!(o.dds.format, DdsPixelFormat::Rgba16f);
+    near_each(&hdr_level(&o.dds, 0), 16, encoded_once, 0.001);
+}
+
+/// NC3: an explicit `color.content = "linear"` stores the raw sample, as its BC7 form does: 0.5 stays 0.5 within
+/// 0.01 (hand value). Catches the encoded storage keyed on the sub-type alone (0.5 would read back as 0.735).
+#[test]
+fn explicit_linear_content_stores_raw_values() {
+    let d = tempfile::tempdir().unwrap();
+    let flat = DynamicImage::ImageRgb16(ImageBuffer::from_pixel(16, 16, Rgb([32768u16; 3])));
+    put(d.path(), "textures/a/wall.png", &flat);
+    let sets = [
+        "subtype=diffuse",
+        "format=bc6h_uf16",
+        "color.tag=n/a",
+        "color.content=linear",
+    ];
+    let o = convert_to(d.path(), &sets, "textures/a/wall.dds");
+    near_each(&hdr_level(&o.dds, 0), 16, |_, _| [0.5; 3], 0.01);
+}
+
+/// P2: a float glow peaking at 4.0 keeps its highlight: the decoded peak is the extended sRGB of 4.0, 1.8247963, within
+/// 2 % (hand value). Catches a clamp at 1 on the encoded path (1.0) and linear storage (4.0).
+#[test]
+fn a_float_glow_above_one_keeps_its_highlight() {
+    let d = tempfile::tempdir().unwrap();
+    let glow = DynamicImage::ImageRgb32F(ImageBuffer::from_fn(16, 16, |x, _| {
+        let v = 0.25 + 3.75 * x as f32 / 15.0;
+        Rgb([v, v, v])
+    }));
+    put(d.path(), "textures/a/lamp.tif", &glow);
+    let sets = ["subtype=glow", "format=bc6h_uf16", "color.tag=n/a"];
+    let o = convert_to(d.path(), &sets, "textures/a/lamp.dds");
+    let peak = hdr_level(&o.dds, 0)
+        .iter()
+        .flatten()
+        .fold(0.0f32, |m, &v| m.max(v));
+    assert!(
+        (peak / 1.824_796_3 - 1.0).abs() <= 0.02,
+        "decoded peak {peak}"
+    );
+}
+
+/// NC3: the BC6H peak check compares stored values with stored values: a mid-tone diffuse keeps its peak, a ratio
+/// within 0.02 of 1 (hand value), with no VAL-BC6H-PEAK. Catches the source peak left on linear values (about 2.1).
+#[test]
+fn the_peak_ratio_compares_stored_values() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "textures/a/wall.png", &mid16());
+    let o = convert_to(d.path(), &DIFFUSE_BC6H, "textures/a/wall.dds");
+    let ratio = o
+        .events
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::FileDone { validation, .. } => validation.bc6h_peak_ratio,
+            _ => None,
+        })
+        .expect("a BC6H output reports its peak ratio");
+    assert!((ratio - 1.0).abs() <= 0.02, "ratio {ratio}");
+    let peak_warned = o
+        .events
+        .iter()
+        .any(|e| matches!(&e.kind, EventKind::Warning(w) if w.code == Code::ValBc6hPeak));
+    assert!(!peak_warned);
+}
+
+/// P4, Review Focus 4: a non-PBR BC6H output stores encoded values, and fed back in with `reencode` it is read as
+/// stored values, so the second output decodes as the first: a mean absolute difference of at most 2/255 (hand
+/// value). Read as linear light, it would be encoded a second time (0.735 becomes 0.876).
+#[test]
+fn a_bc6h_dds_input_is_not_encoded_twice() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "textures/a/wall.png", &mid16());
+    let first = convert_to(d.path(), &DIFFUSE_BC6H, "textures/a/wall.dds").dds;
+    let once = hdr_level(&first, 0);
+    near_each(&once, 16, encoded_once, 0.01);
+    let d2 = tempfile::tempdir().unwrap();
+    let bytes = std::fs::read(d.path().join("out/textures/a/wall.dds")).unwrap();
+    put_bytes(d2.path(), "textures/a/wall.dds", &bytes);
+    let sets = [&DIFFUSE_BC6H[..], &["reencode=true"]].concat();
+    let again = hdr_level(&convert_to(d2.path(), &sets, "textures/a/wall.dds").dds, 0);
+    let diff: f32 = once
+        .iter()
+        .flatten()
+        .zip(again.iter().flatten())
+        .map(|(a, b)| (a - b).abs())
+        .sum::<f32>()
+        / (once.len() * 3) as f32;
+    assert!(diff <= 2.0 / 255.0, "mean difference {diff}");
+}
+
+/// P4: an RGBA16F DDS input on a colour sub-type holds stored values, so its BC7 decodes to them (within 3 codes, hand
+/// value), not brighter. Read as linear light, a stored 0.5 would come out as 188, not 128.
+#[test]
+fn half_float_dds_inputs_on_colour_are_stored_values() {
+    let d = tempfile::tempdir().unwrap();
+    put_bytes(d.path(), "textures/a/wall.dds", &dds_rgba16f(mid));
+    let sets = [
+        "subtype=diffuse",
+        "format=bc7",
+        "color.tag=unorm",
+        "alpha.policy=remove",
+        "reencode=true",
+    ];
+    let o = convert_to(d.path(), &sets, "textures/a/wall.dds");
+    for (i, p) in ldr_level0(&o.dds).iter().enumerate() {
+        let want = mid(i as u32 % 16, i as u32 / 16).map(|v| (v * 255.0).round() as i32);
+        for c in 0..3 {
+            assert!(
+                (i32::from(p[c]) - want[c]).abs() <= 3,
+                "texel {i} channel {c}: {} against {}",
+                p[c],
+                want[c]
+            );
+        }
+    }
+}
+
+/// P4 control: an RGBA32F DDS input is linear light, not stored halves, so its BC6H holds each value encoded once
+/// (within 0.01, hand value). Read as stored values, 0.5 would stay 0.5.
+#[test]
+fn an_rgba32f_dds_input_stays_linear() {
+    let d = tempfile::tempdir().unwrap();
+    put_bytes(d.path(), "textures/a/wall.dds", &dds_rgba32f(linear));
+    let sets = [&DIFFUSE_BC6H[..], &["alpha.policy=remove", "reencode=true"]].concat();
+    let o = convert_to(d.path(), &sets, "textures/a/wall.dds");
+    near_each(
+        &hdr_level(&o.dds, 0),
+        16,
+        |x, y| linear(x, y).map(linear_to_srgb),
+        0.01,
+    );
+}
+
+/// P4 control: a float EXR is linear light: its BC6H holds each value encoded once (within 0.01, hand value).
+#[test]
+fn a_float_exr_input_stays_linear() {
+    let d = tempfile::tempdir().unwrap();
+    let exr = DynamicImage::ImageRgb32F(ImageBuffer::from_fn(16, 16, |x, y| Rgb(linear(x, y))));
+    put(d.path(), "textures/a/wall.exr", &exr);
+    let o = convert_to(d.path(), &DIFFUSE_BC6H, "textures/a/wall.dds");
+    near_each(
+        &hdr_level(&o.dds, 0),
+        16,
+        |x, y| linear(x, y).map(linear_to_srgb),
+        0.01,
+    );
+}
+
+/// NC3: mips filter in linear light: a checker of 0 and 1 with a period of 2 texels averages to linear 0.5, stored as
+/// 0.73535698 (hand value), within 0.02. Filtering the stored values, or storing linear, gives 0.5.
+#[test]
+fn mips_filter_in_linear_light() {
+    let d = tempfile::tempdir().unwrap();
+    let checker = DynamicImage::ImageRgb16(ImageBuffer::from_fn(16, 16, |x, y| {
+        Rgb([if (x + y) % 2 == 0 { 0 } else { 65535u16 }; 3])
+    }));
+    put(d.path(), "textures/a/wall.png", &checker);
+    let o = convert_to(d.path(), &DIFFUSE_BC6H, "textures/a/wall.dds");
+    assert!(o.dds.levels.len() > 1);
+    near_each(&hdr_level(&o.dds, 1), 8, |_, _| [0.735_357; 3], 0.02);
+}
+
+/// Note LZ2 on encoded colour: Kaiser on a float glow above 1 falls back to tent with CFG-FILTER-RANGE, as on HDR; in
+/// range, a Kaiser level is clamped at 1 like sRGB, so a hard 0-to-1 step's ring above 1 is cut: no RGBA16F value of
+/// a lower mip passes 1.0 (hand value; BC6H's error near 1 is as large as the ring, so the halves are read). Catches
+/// either rule keyed on `Domain::Hdr` alone (the unclamped ring stores about 1.004).
+#[test]
+fn kaiser_on_encoded_colour_follows_lz2() {
+    let d = tempfile::tempdir().unwrap();
+    let glow = DynamicImage::ImageRgb32F(ImageBuffer::from_fn(16, 16, |x, _| {
+        Rgb([0.25 + 3.75 * x as f32 / 15.0, 0.5, 0.5])
+    }));
+    let sets = [
+        "subtype=glow",
+        "format=bc6h_uf16",
+        "color.tag=n/a",
+        "mips.filter=kaiser",
+    ];
+    let c = Case { sets: &sets, ..CS };
+    let j = plan_one(d.path(), "textures/a/lamp.tif", glow, &c);
+    assert_eq!(j.profile.mips.filter, MipFilter::Tent, "{:?}", j.warnings);
+    assert_eq!(j.provenance["mips.filter"], Provenance::Fallback);
+    assert!(
+        j.warnings.iter().any(|w| w.code == Code::CfgFilterRange),
+        "{:?}",
+        j.warnings
+    );
+    let d = tempfile::tempdir().unwrap();
+    let step = DynamicImage::ImageRgb16(ImageBuffer::from_fn(32, 32, |x, _| {
+        Rgb([if x < 16 { 0 } else { 65535u16 }; 3])
+    }));
+    put(d.path(), "textures/a/wall.png", &step);
+    let sets = [
+        "subtype=diffuse",
+        "format=rgba16f",
+        "color.tag=n/a",
+        "mips.filter=kaiser",
+        "mips.anti_ringing=false",
+    ];
+    let o = convert_to(d.path(), &sets, "textures/a/wall.dds");
+    for i in 1..o.dds.levels.len() {
+        let top = hdr_level(&o.dds, i)
+            .iter()
+            .flatten()
+            .fold(0.0f32, |m, &v| m.max(v));
+        assert!(top <= 1.0, "mip {i}: {top}");
+    }
 }

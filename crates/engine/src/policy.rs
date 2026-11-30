@@ -1009,9 +1009,8 @@ fn kaiser_range_falls_back(
     prov: &mut BTreeMap<String, Provenance>,
     a: &Analysis,
 ) -> Option<Peak> {
-    use crate::ops::{domain_for, Domain};
     if p.mips.filter != MipFilter::Kaiser
-        || domain_for(p) != Domain::Hdr
+        || !crate::ops::domain_for(p).is_hdr()
         || crate::filter::filter_allowed(p).is_err()
     {
         return None;
@@ -1296,13 +1295,15 @@ fn hdr_source_notice(
 /// `color.content` resolves `linear` as an analysis fact (`analysis:float-source`): above presets, config
 /// and rules, below suffix facts and `--set`. It reads the resolved format, so it runs after the layers.
 /// A float source written to an LDR format keeps the sub-type's content, which then names only the output encoding:
-/// the source is linear light either way (DECISIONS S1).
+/// the source is linear light either way (DECISIONS S1). So does non-PBR colour in BC6H or RGBA16F (Note NC3): its
+/// `srgb` names the encoded storage, so a float source stays linear in and is encoded once on the way out.
 fn float_source_is_linear(p: &mut Profile, prov: &mut BTreeMap<String, Provenance>, f: &FileFacts) {
     const FIELD: &str = "color.content";
     let overruled = prov
         .get(FIELD)
         .is_some_and(|s| *s >= Provenance::Suffix(String::new()));
-    if f.info.is_float && p.format.is_hdr() && !overruled {
+    if f.info.is_float && p.format.is_hdr() && !crate::ops::encoded_colour(p.subtype) && !overruled
+    {
         p.color.content = ColorContent::Linear;
         prov.insert(
             FIELD.into(),

@@ -504,6 +504,8 @@ pub fn dds_thumbnail(path: &std::path::Path) -> Result<engine::session::Thumbnai
         channels: 4,
         has_alpha: true,
         is_float: is_hdr_dds(f.format),
+        // `make_thumbnail` does not read it.
+        stored_half: false,
     };
     Ok(engine::session::make_thumbnail(&img, &info))
 }

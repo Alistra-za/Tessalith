@@ -313,6 +313,7 @@ fn placeholder() -> (Analysis, SourceInfo) {
         channels: 4,
         has_alpha: true,
         is_float: false,
+        stored_half: false,
     };
     (analyse(&Rgba32F::new(4, 4, [0.5; 4]), &info), info)
 }

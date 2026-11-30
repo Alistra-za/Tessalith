@@ -107,15 +107,19 @@ fn apply_coverage(
     }
 }
 
-/// Peak Rec. 709 luminance of the HDR base level as the encoder sees it (channels clamped to `[0, 65504]`,
-/// matching the clamp in `quantize`), for the BC6H peak check. `None` for other formats.
-fn source_peak(level: &Rgba32F, p: &Profile) -> Option<f32> {
+/// Peak Rec. 709 luminance of the HDR base level as the encoder sees it: its stored values (`quantize::stored_rgb`,
+/// sRGB-encoded in `Domain::HdrSrgb`, Note NC3) clamped to `[0, 65504]` as `quantize` clamps them, for the BC6H peak
+/// check, which reads the decoded stored values. `None` for other formats.
+fn source_peak(level: &Rgba32F, p: &Profile, domain: Domain) -> Option<f32> {
     (p.format == Format::Bc6hUf16).then(|| {
         let c = crate::quantize::clamp_half;
         level
             .px
             .iter()
-            .map(|q| 0.2126 * c(q[0]) + 0.7152 * c(q[1]) + 0.0722 * c(q[2]))
+            .map(|q| {
+                let s = crate::quantize::stored_rgb(q, domain);
+                0.2126 * c(s[0]) + 0.7152 * c(s[1]) + 0.0722 * c(s[2])
+            })
             .fold(0.0f32, f32::max)
     })
 }
@@ -337,7 +341,7 @@ fn prepare_then<T>(
         let _span = profile::span(Timing::Fill);
         crate::helper::apply_fill(&mut img, &mut info, f).map_err(fail(Stage::Load))?;
     }
-    let transfer = SourceTransfer::of(&info);
+    let transfer = SourceTransfer::for_profile(&info, p);
     if crate::ops::complex_alpha_zero(p, info.has_alpha) {
         // Constant, so every mip stays 0.
         for px in &mut img.px {
@@ -415,7 +419,7 @@ fn prepare_then<T>(
     // The BC6H peak check compares the first decoded level with this peak, so it is measured on the first level kept
     // (mip 0 for an export). `base_coverage` stays the reference (mip 0's, or the source's after a resize, Note HR6):
     // coverage is compared with it on every level.
-    let source_peak = source_peak(&chain[first_level], p);
+    let source_peak = source_peak(&chain[first_level], p, work.domain);
     // Quantise clamps mip 0 (Task 31). These exact levels are encoded and handed to Validate (Task 35).
     let inputs: Vec<EncoderInput> = match keep {
         Keep::SourceOnly { .. } => vec![],

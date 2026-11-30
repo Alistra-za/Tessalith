@@ -44,7 +44,7 @@ fn ref_kind(prep: &Prepared, p: &Profile) -> RefKind {
         }
         Domain::Normal | Domain::Msn => RefKind::Vector { normalise: true },
         Domain::SignedRg => RefKind::SignedRg,
-        Domain::Hdr => {
+        Domain::Hdr | Domain::HdrSrgb => {
             unreachable!("HDR has no per-level score here (`score_prepared` returns first)")
         }
     }
@@ -607,9 +607,10 @@ fn score_prepared(
 
 /// An HDR job the compare scorer can score as colour (Task 6 of the faster-Kaiser plan): not alpha-weighted, no
 /// coverage step, and every RGB value of its own mip 0 within [0, 1], so its decoded levels clamped to [0, 1] are SDR
-/// colour in a half-float container. Cost: one read of mip 0, once per scored job.
+/// colour in a half-float container (linear in `Domain::Hdr`, sRGB-encoded in `Domain::HdrSrgb`, Note NC3). Cost: one
+/// read of mip 0, once per scored job.
 pub(crate) fn hdr_in_range(prep: &Prepared) -> bool {
-    prep.domain == Domain::Hdr
+    prep.domain.is_hdr()
         && !prep.weighted
         && prep.base_coverage.is_none()
         && prep.chain[0]

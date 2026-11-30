@@ -58,6 +58,7 @@ const RGB8: SourceInfo = SourceInfo {
     channels: 3,
     has_alpha: false,
     is_float: false,
+    stored_half: false,
 };
 
 const RGBA8: SourceInfo = SourceInfo {
@@ -65,6 +66,7 @@ const RGBA8: SourceInfo = SourceInfo {
     channels: 4,
     has_alpha: true,
     is_float: false,
+    stored_half: false,
 };
 
 fn registry() -> PresetRegistry {

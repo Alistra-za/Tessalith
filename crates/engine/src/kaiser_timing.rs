@@ -442,13 +442,12 @@ pub(crate) mod k3 {
             crate::mip_quality::prepare_job(j).map_err(|e| format!("{side} prepare error: {e}"))
         };
         let (ph, ps) = (prep("bc6h", h)?, prep("bc7", s)?);
-        for (side, got, want) in [
-            ("bc6h", ph.domain, Domain::Hdr),
-            ("bc7", ps.domain, Domain::LinearLight),
-        ] {
-            if got != want {
-                return Err(format!("the {side} chain is in {got:?}, not {want:?}"));
-            }
+        // Both HDR storages filter linear values (Note NC3): `HdrSrgb` for glow and the diffuses, `Hdr` for emissive.
+        if !ph.domain.is_hdr() || ps.domain != Domain::LinearLight {
+            return Err(format!(
+                "the chains are in {:?} and {:?}, not an HDR domain and LinearLight",
+                ph.domain, ps.domain
+            ));
         }
         compare(&ph.chain, &ps.chain)
     }
@@ -915,7 +914,8 @@ mod breakdown {
             let p = &job.profile;
             let (img, info) = crate::load::load_image_as(&job.input, p.alpha.exr_straight)
                 .unwrap_or_else(|e| panic!("{}: {e}", job.input.display()));
-            let work = crate::ops::preprocess_with(img, p, crate::ops::SourceTransfer::of(&info));
+            let transfer = crate::ops::SourceTransfer::for_profile(&info, p);
+            let work = crate::ops::preprocess_with(img, p, transfer);
             let (pk, configs) = job_profiles(p, only_kaiser);
             let kaiser = effective_filter(&work, &pk) == MipFilter::Kaiser;
             if kaiser {
@@ -1113,7 +1113,7 @@ mod breakdown {
             let work = crate::ops::preprocess_with(
                 img,
                 &job.profile,
-                crate::ops::SourceTransfer::of(&info),
+                crate::ops::SourceTransfer::for_profile(&info, &job.profile),
             );
             let chain = |f| {
                 let q = with(&job.profile, f, DEFAULT_KAISER_WIDTH, false);

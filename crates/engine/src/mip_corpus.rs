@@ -1582,6 +1582,7 @@ mod tests {
             channels: 4,
             has_alpha: true,
             is_float: false,
+            stored_half: false,
         };
         let cases: [Vec<u8>; 4] = [
             vec![0; 16],

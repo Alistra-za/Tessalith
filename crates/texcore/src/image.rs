@@ -34,6 +34,10 @@ pub struct SourceInfo {
     pub channels: u8,
     pub has_alpha: bool,
     pub is_float: bool,
+    /// A BC6H or RGBA16F DDS input (Note NC3, P4): half floats a texture stored, not linear light, so on a non-PBR
+    /// colour sub-type they are read as sRGB-encoded values. False for every other source, RGBA32F DDS included.
+    #[serde(default)]
+    pub stored_half: bool,
 }
 
 /// Rec. 709 luma of a texel (a packed channel's `LUMA_CHANNEL`, `helper.read = luma`, `channels.grayscale_source`).
