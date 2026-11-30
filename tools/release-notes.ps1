@@ -28,11 +28,19 @@ function ConvertTo-BBCodeInline([string]$Text) {
         $stash.Add($Value)
         "$([char]0)$($stash.Count - 1)$([char]0)"
     }
-    $Text = [regex]::Replace($Text, '`([^`]+)`', { param($m) & $keep "[font=Courier New]$($m.Groups[1].Value)[/font]" })
-    $Text = [regex]::Replace($Text, '\[([^\]]+)\]\(([^)\s]+)\)', { param($m) "[url=$(& $keep $m.Groups[2].Value)]$($m.Groups[1].Value)[/url]" })
-    $Text = [regex]::Replace($Text, '(?<![\w=\]])https?://[^\s\[\]<>]+', {
+    # A "[" in code gets a zero-width space after it: Nexus has no documented literal tag, and "[<ZWSP>b]" is not read as
+    # a tag but looks the same. A copied code span carries the invisible character.
+    $Text = [regex]::Replace($Text, '`([^`]+)`', { param($m) & $keep "[font=Courier New]$($m.Groups[1].Value.Replace('[', "[$([char]0x200B)"))[/font]" })
+    # A destination that is not absolute (no scheme) is a path in the repository; the notes are read away from it.
+    $Text = [regex]::Replace($Text, '\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)', {
             param($m)
-            $url = $m.Value.TrimEnd('.', ',', ';', ':', '!', '?', ')')
+            $dest = $m.Groups[2].Value
+            if ($dest -notmatch '^([a-z][a-z0-9+.-]*:|#)') { $dest = 'https://github.com/Alistra-za/Tessalith/blob/main/' + ($dest -replace '^(\./|/)+', '') }
+            "[url=$(& $keep $dest)]$($m.Groups[1].Value)[/url]"
+        })
+    $Text = [regex]::Replace($Text, '(?<![\w=\]])https?://(?:[^\s\[\]<>()*]|\([^\s\[\]<>()*]*\))+', {
+            param($m)
+            $url = $m.Value.TrimEnd('.', ',', ';', ':', '!', '?', '_')
             (& $keep "[url]$url[/url]") + $m.Value.Substring($url.Length)
         })
     $Text = $Text -replace '\*\*(.+?)\*\*', '[b]$1[/b]'
@@ -56,8 +64,18 @@ function ConvertTo-BBCode([string]$Markdown) {
             $open.RemoveAt($open.Count - 1)
         }
     }
-    foreach ($line in $Markdown -split "`n") {
-        $line = $line.TrimEnd("`r")
+    $all = @($Markdown -split "`n" | ForEach-Object { $_.TrimEnd("`r") })
+    for ($i = 0; $i -lt $all.Count; $i++) {
+        $line = $all[$i]
+        if ($open.Count -gt 0 -and $line -notmatch '\S') {
+            # A blank line between two items of one list (same indent, same kind) does not end it.
+            $next = $all[($i + 1)..($all.Count - 1)] | Where-Object { $_ -match '\S' } | Select-Object -First 1
+            if ($next -match '^(\s*)(-|\d+\.)\s') {
+                $nextIndent = $Matches[1].Length
+                $nextOpening = if ($Matches[2] -eq '-') { '[list]' } else { '[list=1]' }
+                if (@($open | Where-Object { $_.Indent -eq $nextIndent -and $_.Opening -eq $nextOpening }).Count -gt 0) { continue }
+            }
+        }
         if ($line -match '^(\s*)(-|\d+\.)\s+(.*)$') {
             $indent = $Matches[1].Length
             $opening = if ($Matches[2] -eq '-') { '[list]' } else { '[list=1]' }

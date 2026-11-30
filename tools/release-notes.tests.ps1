@@ -20,6 +20,7 @@ function Convert-Notes([string]$Md, [string]$Format) {
     [IO.File]::WriteAllText($in, "## 9.9.9`n$Md", [Text.UTF8Encoding]::new($false))
     $extra = if ($Format) { @{ Format = $Format } } else { @{} }
     & $script -Version 9.9.9 -Out $out -Path $in @extra
+    $script:lastBytes = [IO.File]::ReadAllBytes($out)
     $text = [IO.File]::ReadAllText($out)
     if (-not $text.EndsWith("`n")) { return "<no final newline> $text" }
     $text.Substring(0, $text.Length - 1)
@@ -27,7 +28,7 @@ function Convert-Notes([string]$Md, [string]$Format) {
 
 function Check([string]$Name, [string]$Md, [string]$Expected, [string]$Format = 'bbcode') {
     $got = Convert-Notes $Md $Format
-    if ($got -ceq $Expected) { "ok   $Name"; return }
+    if ([string]::Equals($got, $Expected, [StringComparison]::Ordinal)) { "ok   $Name"; return }
     $script:failures++
     "FAIL $Name`n--- expected`n$Expected`n--- got`n$got`n---"
 }
@@ -37,7 +38,20 @@ try {
     Check 'italic star and underscore' 'a *x* and _y_ b' 'a [i]x[/i] and [i]y[/i] b'
     Check 'underscore inside a word is not italic' 'snake_case_name and 2*3*4' 'snake_case_name and 2*3*4'
     Check 'code span' 'use `x` here' 'use [font=Courier New]x[/font] here'
-    Check 'no conversion inside code' 'a `**x** _y_ [t](u) https://e.com` b' 'a [font=Courier New]**x** _y_ [t](u) https://e.com[/font] b'
+    # A "[" inside a code span gets a zero-width space after it, so Nexus shows a literal tag instead of reading it.
+    $z = [string][char]0x200B
+    Check 'no conversion inside code' 'a `**x** _y_ [t](u) https://e.com` b' "a [font=Courier New]**x** _y_ [${z}t](u) https://e.com[/font] b"
+    Check 'brackets in code are shown, not read' 'use `[b]x[/b]` here' "use [font=Courier New][${z}b]x[${z}/b][/font] here"
+    $repo = 'https://github.com/Alistra-za/Tessalith/blob/main/'
+    Check 'relative link with fragment' '[set filter](docs/wiki/GUI-Problems.md#narrowing-the-list)' "[url=${repo}docs/wiki/GUI-Problems.md#narrowing-the-list]set filter[/url]"
+    Check 'relative link with ./' '[a](./README.md)' "[url=${repo}README.md]a[/url]"
+    Check 'absolute link stays' '[a](https://e.org/x#y)' '[url=https://e.org/x#y]a[/url]'
+    Check 'link with balanced parentheses' '[guide](https://example.org/Foo_(bar))' '[url=https://example.org/Foo_(bar)]guide[/url]'
+    Check 'bare url with balanced parentheses' 'See https://example.org/Foo_(bar).' 'See [url]https://example.org/Foo_(bar)[/url].'
+    Check 'bare url in parentheses' '(see https://e.org/x)' '(see [url]https://e.org/x[/url])'
+    Check 'bare url inside bold' '**See https://example.org/x**' '[b]See [url]https://example.org/x[/url][/b]'
+    Check 'bare url inside italic' '_see https://e.org/x_' '[i]see [url]https://e.org/x[/url][/i]'
+    Check 'numbered list across a blank line' "1. First`n`n2. Second" "[list=1]`n[*]First`n[*]Second`n[/list]"
     Check 'link' 'see [the page](https://e.com/a_b_c) now' 'see [url=https://e.com/a_b_c]the page[/url] now'
     Check 'bare url' 'Full changelog: https://e.com/x_y.md' 'Full changelog: [url]https://e.com/x_y.md[/url]'
     Check 'bare url keeps no trailing full stop' 'See https://e.com/x.' 'See [url]https://e.com/x[/url].'
@@ -86,6 +100,11 @@ Full changelog: [url]https://github.com/Alistra-za/Tessalith/blob/main/CHANGELOG
     Check '3.2.0 notes as BBCode' $notes320 $bb320.TrimEnd("`n")
     Check '3.2.0 notes as Markdown are unchanged' $notes320 $notes320.TrimEnd("`n") 'markdown'
     Check 'default format is Markdown' $notes320 $notes320.TrimEnd("`n") ''
+    # Byte level: ReadAllText hides a BOM, so compare the bytes of the default output.
+    Convert-Notes 'hello' '' | Out-Null
+    $want = [Text.Encoding]::UTF8.GetBytes("hello`n")
+    if (($script:lastBytes -join ',') -ceq ($want -join ',')) { 'ok   default output bytes (no BOM, one final LF)' }
+    else { $failures++; "FAIL default output bytes: got $($script:lastBytes -join ',')" }
 }
 finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction Ignore
