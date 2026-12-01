@@ -6,7 +6,9 @@ use nif::text::lossy;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+mod extract;
 pub use crate::pack::Progress;
+pub use extract::*;
 
 pub struct Archive {
     bsa: Bsa,

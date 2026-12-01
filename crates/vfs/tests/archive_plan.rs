@@ -1,0 +1,163 @@
+mod common;
+
+use common::{build, compressible, noise, Rec};
+use std::path::PathBuf;
+use vfs::archive::{plan_extract, safe_rel, Archive, Claim, NotWritten, Scope, UnsafeName, Why};
+
+fn rel(parts: &[&str]) -> PathBuf {
+    parts.iter().collect()
+}
+
+fn open(recs: &[(&str, &str)]) -> (tempfile::TempDir, Archive) {
+    // Payloads vary so that no two entries share bytes; the plan never reads them.
+    let data: Vec<Vec<u8>> = (0..recs.len() as u64)
+        .map(|i| {
+            if i % 2 == 0 {
+                noise(24, i)
+            } else {
+                compressible(24, i)
+            }
+        })
+        .collect();
+    let recs: Vec<Rec> = recs
+        .iter()
+        .zip(&data)
+        .map(|((folder, file), data)| Rec {
+            folder: folder.as_bytes(),
+            file: file.as_bytes(),
+            data,
+            lz4: false,
+        })
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("t.bsa");
+    std::fs::write(&p, build(&recs, false, false, 0)).unwrap();
+    (dir, Archive::open(&p).unwrap())
+}
+
+fn claimed(c: &[Claim]) -> Vec<usize> {
+    c.iter().map(|c| c.item).collect()
+}
+
+fn why(n: &[NotWritten], item: usize) -> &Why {
+    &n.iter().find(|n| n.item == item).unwrap().why
+}
+
+#[test]
+fn safe_rel_refuses_each_unsafe_form() {
+    let long = "a".repeat(256);
+    let dev = |s: &str| UnsafeName::Device(s.to_string());
+    let rows: Vec<(&str, &str, Result<PathBuf, UnsafeName>)> = vec![
+        ("..\\evil", "a.nif", Err(UnsafeName::Dots)),
+        ("a\\..\\b", "a.nif", Err(UnsafeName::Dots)),
+        ("a\\.\\b", "a.nif", Err(UnsafeName::Dots)),
+        ("C:\\x", "a.nif", Err(UnsafeName::Reserved)),
+        ("\\abs", "a.nif", Err(UnsafeName::Rooted)),
+        ("/abs", "a.nif", Err(UnsafeName::Rooted)),
+        ("a\\\\b", "a.nif", Err(UnsafeName::Empty)),
+        ("meshes", "", Err(UnsafeName::Empty)),
+        ("meshes", "..\\a.nif", Err(UnsafeName::Separator)),
+        ("meshes", "a/b.nif", Err(UnsafeName::Separator)),
+        ("meshes", "con.nif", Err(dev("con.nif"))),
+        ("aux", "a.nif", Err(dev("aux"))),
+        ("meshes", "COM\u{b9}.txt", Err(dev("COM\u{b9}.txt"))),
+        ("meshes", "com0.txt", Ok(rel(&["meshes", "com0.txt"]))),
+        ("meshes", "x:y.dds", Err(UnsafeName::Reserved)),
+        ("meshes", "a.", Err(UnsafeName::Trailing)),
+        ("meshes ", "a.nif", Err(UnsafeName::Trailing)),
+        ("meshes", "a\x01.nif", Err(UnsafeName::Control)),
+        ("meshes", &long, Err(UnsafeName::TooLong)),
+    ];
+    for (folder, name, want) in rows {
+        assert_eq!(safe_rel(folder, name), want, "{folder:?} {name:?}");
+    }
+}
+
+#[test]
+fn safe_rel_keeps_case_and_non_ascii() {
+    assert_eq!(
+        safe_rel("Sound\\Voice", "caf\u{e9}.fuz"),
+        Ok(rel(&["Sound", "Voice", "caf\u{e9}.fuz"]))
+    );
+    assert_eq!(
+        safe_rel("meshes/armor", "a.nif"),
+        Ok(rel(&["meshes", "armor", "a.nif"]))
+    );
+}
+
+#[test]
+fn claims_settle_in_record_order() {
+    let (_d, a) = open(&[("Textures", "A.dds"), ("textures", "a.dds")]);
+    let (c, n) = plan_extract(&a, &Scope::All).unwrap();
+    assert_eq!(claimed(&c), [0]);
+    assert_eq!(why(&n, 1), &Why::SamePath("Textures\\A.dds".into()));
+    assert_eq!(n[0].rel, Some(rel(&["textures", "a.dds"])));
+
+    let (_d, a) = open(&[("textures", "a.dds"), ("Textures", "A.dds")]);
+    let (c, n) = plan_extract(&a, &Scope::All).unwrap();
+    assert_eq!(claimed(&c), [0]);
+    assert_eq!(why(&n, 1), &Why::SamePath("textures\\a.dds".into()));
+
+    let (_d, a) = open(&[("a", "b"), ("a\\b", "c.nif")]);
+    let (c, n) = plan_extract(&a, &Scope::All).unwrap();
+    assert_eq!(claimed(&c), [0]);
+    match why(&n, 1) {
+        Why::Blocked(t) => assert!(t.contains("a\\b is a file"), "{t}"),
+        w => panic!("{w:?}"),
+    }
+
+    let (_d, a) = open(&[("a\\b", "c.nif"), ("a", "b")]);
+    let (c, n) = plan_extract(&a, &Scope::All).unwrap();
+    assert_eq!(claimed(&c), [0]);
+    match why(&n, 1) {
+        Why::Blocked(t) => assert_eq!(t, "a\\b\\c.nif needs a folder where this entry is a file"),
+        w => panic!("{w:?}"),
+    }
+}
+
+#[test]
+fn scope_takes_only_what_it_names() {
+    let (_d, a) = open(&[
+        ("meshes\\armor", "a.nif"),
+        ("meshes\\armory", "b.nif"),
+        ("Meshes\\Armor\\iron", "c.nif"),
+        ("meshes", "d.nif"),
+    ]);
+    let (c, n) = plan_extract(&a, &Scope::Folder("MESHES/armor".into())).unwrap();
+    assert_eq!(claimed(&c), [0, 2]);
+    assert!(n.is_empty());
+
+    let (c, _) = plan_extract(&a, &Scope::Items(vec![3, 1, 1])).unwrap();
+    assert_eq!(claimed(&c), [1, 3]);
+
+    assert!(plan_extract(&a, &Scope::Folder("nope".into())).is_err());
+    assert!(plan_extract(&a, &Scope::Items(vec![99])).is_err());
+    assert!(plan_extract(&a, &Scope::Items(vec![])).is_err());
+}
+
+#[test]
+fn an_unsafe_entry_does_not_claim_its_path() {
+    let (_d, a) = open(&[("meshes\\..\\x", "a.nif"), ("x", "a.nif")]);
+    let (c, n) = plan_extract(&a, &Scope::All).unwrap();
+    assert_eq!(claimed(&c), [1]);
+    assert_eq!(why(&n, 0), &Why::Unsafe(UnsafeName::Dots));
+    assert_eq!(n[0].rel, None);
+    assert_eq!(n[0].stored, "meshes\\..\\x\\a.nif");
+}
+
+#[test]
+fn why_reads_the_agreed_sentences() {
+    assert_eq!(
+        Why::Unsafe(UnsafeName::Dots).to_string(),
+        "the stored name is not safe to write (a `.` or `..` part)"
+    );
+    assert_eq!(
+        Why::SamePath("a\\b".into()).to_string(),
+        "a\\b extracts to the same path"
+    );
+    assert_eq!(
+        Why::Appeared.to_string(),
+        "a file appeared there during this run"
+    );
+    assert_eq!(Why::Io("boom".into()).to_string(), "boom");
+}
