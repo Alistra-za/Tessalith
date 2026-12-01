@@ -8,9 +8,6 @@ rust-version.workspace = true
 build = "build.rs"
 links = "sdc_encoders"
 
-[dependencies]
-thiserror.workspace = true
-
 [build-dependencies]
 cc.workspace = true
 
