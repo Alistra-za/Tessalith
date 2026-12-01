@@ -56,6 +56,26 @@ pub fn bc6h_level(e: Effort) -> Bc6hLevel {
     }
 }
 
+/// The BC6H level one mip of `p` encodes at (Note NC4). sRGB-encoded colour (`Domain::HdrSrgb`) at an effort that
+/// maps to `Veryslow` or `VeryslowPeak` takes `VeryslowValue` when no RGB half of `input` (the mip's halves) is above
+/// 1.0; a mip above 1.0 keeps the effort's level, so the peak mode still guards real HDR. Halves are non-negative and
+/// finite here (`quantize` clamps them to [0, 65504]), so a bit compare against `0x3C00` orders them; alpha is not read.
+/// The scan runs only for those profiles and stops at the first half above 1.0.
+pub fn bc6h_level_for(p: &Profile, input: &[[u16; 4]]) -> Bc6hLevel {
+    let level = bc6h_level(p.encoder.effort);
+    let value_ok = matches!(level, Bc6hLevel::Veryslow | Bc6hLevel::VeryslowPeak)
+        && crate::ops::domain_for(p) == crate::ops::Domain::HdrSrgb;
+    if value_ok
+        && !input
+            .iter()
+            .any(|q| q[0] > 0x3C00 || q[1] > 0x3C00 || q[2] > 0x3C00)
+    {
+        Bc6hLevel::VeryslowValue
+    } else {
+        level
+    }
+}
+
 /// The least alpha that passes the texture's alpha test, the cutoff the BC3 alpha guard keeps texels on the right side
 /// of (Note FM): `gt` t passes alpha >= t + 1, `ge` t passes alpha >= t. `threshold` is 1..=254 (policy refuses any other
 /// value with CFG-INVALID, and a mesh threshold is clamped), so the result is 1..=255. The default (127, `gt`) gives 128.
@@ -432,7 +452,7 @@ fn encode_level_with(
         }
         EncoderInput::Hdr(px) => {
             let (padded, pw, ph) = pad_hdr(px, w, h);
-            let level = bc6h_level(p.encoder.effort);
+            let level = bc6h_level_for(p, px);
             let mut out = vec![0u8; (pw / 4 * (ph / 4) * 16) as usize];
             let rows = out
                 .par_chunks_mut((pw / 4 * 16) as usize)

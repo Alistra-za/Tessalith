@@ -84,7 +84,7 @@
     "subtype": "pbr_albedo"
   },
   "textures/h/pbr_f.dds": {
-    "sha256": "04c28ca2c35c8c53188dbf15e217636bc22914ceed58c4552b707b0d5a46ad7b",
+    "sha256": "66fd51e2e4f94c92956b091a59c0f061897dee5ce06063a81855a92cdf37b2e4",
     "subtype": "pbr_fuzz"
   },
   "textures/h/pbr_g.dds": {
@@ -96,7 +96,7 @@
     "subtype": "pbr_normal"
   },
   "textures/h/pbr_subsurface.dds": {
-    "sha256": "8e98656bb593ce895b9ec61574c727eb5bbcf2192a79dcdf64adcfa009eb0d49",
+    "sha256": "b968a08d8eff12d4c31e3ed0df09e3a2a9a61df190c28d455fe59c2d0df35816",
     "subtype": "pbr_subsurface"
   },
   "textures/h/projected_noise.dds": {

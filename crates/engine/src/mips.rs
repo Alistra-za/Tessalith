@@ -302,11 +302,11 @@ pub(crate) fn auto_axis(n: u32, ratio: impl FnOnce() -> f64) -> MipEdge {
     }
 }
 
-/// The domain clamp of RGB for a level >= 1: HDR at 0 and above, linear light and stored data in [0, 1]; vectors and
-/// `SignedRg` are untouched.
+/// The domain clamp of RGB for a level >= 1: both HDR domains at 0 and above, linear light and stored data in [0, 1];
+/// vectors and `SignedRg` are untouched.
 pub(crate) fn clamp_rgb(px: &mut [f32; 4], domain: Domain) {
     match domain {
-        Domain::Hdr => {
+        Domain::Hdr | Domain::HdrSrgb => {
             for c in &mut px[..3] {
                 *c = c.max(0.0);
             }
@@ -320,11 +320,11 @@ pub(crate) fn clamp_rgb(px: &mut [f32; 4], domain: Domain) {
     }
 }
 
-/// [`clamp_rgb`] for a polyphase result of effective filter `filt`: an Hdr-domain Kaiser result is also clamped at 1
-/// like sRGB (KF-C18, owner decision 2026-11-29): the ceiling is 1, not the source's peak, so a source peaking below
-/// 1 can still ring above its peak; Hdr box and tent keep their values above 1.
+/// [`clamp_rgb`] for a polyphase result of effective filter `filt`: a Kaiser result in either HDR domain is also
+/// clamped at 1 like sRGB (KF-C18, owner decision 2026-11-29; Note NC3): the ceiling is 1, not the source's peak, so a
+/// source peaking below 1 can still ring above its peak; HDR box and tent keep their values above 1.
 pub(crate) fn clamp_rgb_filtered(px: &mut [f32; 4], domain: Domain, filt: MipFilter) {
-    if domain == Domain::Hdr && filt == MipFilter::Kaiser {
+    if domain.is_hdr() && filt == MipFilter::Kaiser {
         clamp_rgb(px, Domain::LinearLight);
     } else {
         clamp_rgb(px, domain);

@@ -160,6 +160,24 @@ pub fn colour(path: &Path, tint: u8) {
         .unwrap();
 }
 
+/// A flat 16-bit RGB PNG `dir/name` (the folder is created): 16 bits a channel, no alpha (Note NC2's BC6H source).
+pub fn png16(dir: &Path, name: &str, rgb: [u16; 3]) {
+    std::fs::create_dir_all(dir).unwrap();
+    ImageBuffer::from_fn(64, 64, |_, _| Rgb(rgb))
+        .save(dir.join(name))
+        .unwrap();
+}
+
+/// `png16` with an alpha channel ramping from 0 to 64512 across x: varying alpha, so BC6H refuses it (Note NC2).
+pub fn png16_alpha(dir: &Path, name: &str, rgb: [u16; 3]) {
+    std::fs::create_dir_all(dir).unwrap();
+    ImageBuffer::from_fn(64, 64, |x, _| {
+        Rgba([rgb[0], rgb[1], rgb[2], (x * 1024) as u16])
+    })
+    .save(dir.join(name))
+    .unwrap();
+}
+
 /// Add a High-confidence diffuse between history steps and check that it recorded without a command.
 pub fn record_another_colour(m: &mut AppModel) {
     let pushes = m.history.pushes;

@@ -109,9 +109,11 @@ fn preview_out(
                 first_level,
                 dims: vec![(8, 8), (4, 4), (2, 2)],
                 levels: vec![],
+                display: None,
             },
             format: engine::config::Format::Bc3,
             srgb: true,
+            display: None,
             faces: 1,
             levels: vec![],
             validation: engine::validate::ValidationSummary {

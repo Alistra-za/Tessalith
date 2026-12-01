@@ -82,6 +82,7 @@ pub fn code_sentence(code: Code) -> &'static str {
         FmtLandscapeBc1 => "Landscape textures can't use BC1 — choose another format",
         FmtBc1Alpha => "BC1 can't keep this texture's alpha — choose a format with alpha, remove the alpha, or for see-through alpha turn on 1-bit alpha",
         FmtRgb8Alpha => "RGB8 can't keep this texture's alpha — choose a format with alpha or remove the alpha",
+        FmtBc6hSource => "BC6H needs a 16-bit or deeper source without alpha — choose BC7, or use a 16-bit source without alpha",
         FmtPerceptualData => "Perceptual weighting is wrong for a data map — turn it off or change the format",
         AlphaExactOffM => "This map needs exact alpha but it is switched off — turn it on",
         AlphaBc1OneBit => "BC1 1-bit alpha turns this texture's soft alpha edges hard — choose BC7 or BC3 to keep them, or accept",
@@ -227,7 +228,7 @@ pub fn row_class(code: Code) -> RowClass {
         | CubeNoMips => Problem,
         // Blocking and Error: they stay Blocks, Decide or "Failed: …" rows.
         LossAlphaData | FmtBc5Normal | FmtLandscapeBc1 | FmtCsSkinLoader | FmtBc1Alpha
-        | FmtRgb8Alpha | FmtPerceptualData | AlphaExactOffM | TagSrgbVanilla | TagSrgbNonpbr
+        | FmtRgb8Alpha | FmtBc6hSource | FmtPerceptualData | AlphaExactOffM | TagSrgbVanilla | TagSrgbNonpbr
         | TagUnormPbr | TagSrgbLod | CfgUnavailable | CfgInvalid | DimSmall | DimTooLarge
         | SugLowConfidence | ValAlphaGuarantee | ValHeader | InDuplicate | InDecode
         | PackSizeMismatch | GrassShape | ValGrassDetect | DerivePathConflict | AlsoPhaseFailed
@@ -414,11 +415,13 @@ pub fn without_codes(text: &str) -> String {
 }
 
 /// Note HC2 (amends FB8): the codes whose engine text names the map, channel or file at fault, which their sentence
-/// cannot. ENC-BC1-WEIGHTS-IGNORED's text names the reason (Note LY2), so its Note row keeps it too.
+/// cannot. ENC-BC1-WEIGHTS-IGNORED's text names the reason (Note LY2), so its Note row keeps it too, and
+/// FMT-BC6H-SOURCE's names the source's depth or alpha (Note NC5).
 fn names_its_map(code: Code) -> bool {
     matches!(
         code,
         Code::EncBc1WeightsIgnored
+            | Code::FmtBc6hSource
             | Code::PackDefaulted
             | Code::PackConflict
             | Code::PackUnusedInput

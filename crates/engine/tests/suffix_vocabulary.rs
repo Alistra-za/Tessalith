@@ -16,12 +16,14 @@ const RGB8: SourceInfo = SourceInfo {
     channels: 3,
     has_alpha: false,
     is_float: false,
+    stored_half: false,
 };
 const RGBA8: SourceInfo = SourceInfo {
     bit_depth: 8,
     channels: 4,
     has_alpha: true,
     is_float: false,
+    stored_half: false,
 };
 
 fn grey() -> Rgba32F {

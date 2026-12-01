@@ -164,6 +164,7 @@ fn decode<R: std::io::BufRead + std::io::Seek>(
         channels,
         has_alpha: ct.has_alpha(),
         is_float: matches!(ct, image::ColorType::Rgb32F | image::ColorType::Rgba32F),
+        stored_half: false,
     };
     let (width, height) = (img.width(), img.height());
     // `into_rgba32f` drops the decoded image; the f32 buffer becomes the `[f32; 4]` Vec without a second copy (same
@@ -310,6 +311,8 @@ fn dds_source_info(f: crate::dds::DdsPixelFormat) -> SourceInfo {
         channels,
         has_alpha,
         is_float,
+        // P4 (Note NC3): half floats a texture stored. RGBA32F is taken as linear light, as a float image is.
+        stored_half: matches!(f, Bc6hUf16 | Bc6hSf16 | Rgba16f),
     }
 }
 

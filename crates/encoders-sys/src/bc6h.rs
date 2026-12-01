@@ -15,8 +15,14 @@ pub enum Bc6hLevel {
     // least 32x the block's geometric-mean luminance, candidates that decode that texel below 0.9 of its source
     // luminance rank last, and a second search on a lifted block competes. Other blocks encode as Veryslow.
     // The engine's Slowest and Max efforts map here; Slowest is the BC6H default unless a preset, config, rule or
-    // `--set` names an effort (Notes FF and FM43).
+    // `--set` names an effort (Notes FF and FM43). An in-range mip of sRGB-encoded colour takes `VeryslowValue`
+    // instead (Note NC4).
     VeryslowPeak = 5,
+    // Veryslow with the value-domain metric (kernel.ispc sdc patch 0008, flag bit 17): candidates rank by squared
+    // error in the stored half value, not in the half bit pattern, and the projection and the endpoint refit are
+    // weighted the same way. Peak mode stays off. The engine uses it for each mip of sRGB-encoded colour whose RGB
+    // halves are all at or below 1.0, at Veryslow, Slowest and Max (Note NC4).
+    VeryslowValue = 6,
 }
 
 /// BC6H UF16 compression of a strip of `rows` rows (a multiple of 4) of a `width`-wide RGBA16F image.
@@ -110,7 +116,7 @@ fn compress_rows(
     // row pitch in bytes, so the shim reads only within the slice; the byte offsets the kernel
     // forms in 32-bit `int` (`(yy * 4 + y) * stride`, `yy * width * data_size`) fit, by the
     // assert above; `out` holds `(width/4)*(rows/4)` 16-byte blocks, the number ISPC TC writes;
-    // `level` comes from the closed `Bc6hLevel` enum (0..=5), which the shim indexes without a
+    // `level` comes from the closed `Bc6hLevel` enum (0..=6), which the shim indexes without a
     // range check; a forced `target` was checked by `bc6h_compress_rows_on` or `shim_number`.
     unsafe {
         ffi::sdc_bc6h_compress(

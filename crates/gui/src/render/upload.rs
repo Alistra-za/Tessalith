@@ -42,8 +42,27 @@ pub fn to_rgba16f(px: &[[f32; 4]]) -> Vec<u8> {
     let mut out = Vec::with_capacity(px.len() * 8);
     for p in px {
         for &v in p {
-            out.extend_from_slice(&half::f16::from_f32(v.clamp(-F16_MAX, F16_MAX)).to_le_bytes());
+            push_f16(&mut out, v);
         }
+    }
+    out
+}
+
+fn push_f16(out: &mut Vec<u8>, v: f32) {
+    out.extend_from_slice(&half::f16::from_f32(v.clamp(-F16_MAX, F16_MAX)).to_le_bytes());
+}
+
+/// Note NC6: `px` (linear) as the sRGB codes its BC7 `_SRGB` form holds, texel by texel with alpha kept, in
+/// [`to_rgba16f`]'s layout: what an `AsSrgbCodes` texture holds, so its sampler blends codes as BC7's does. The
+/// preview worker makes these, so the UI thread only copies them into the texture.
+pub fn srgb_codes_rgba16f(px: &[[f32; 4]]) -> Vec<u8> {
+    use engine::ops::linear_to_srgb;
+    let mut out = Vec::with_capacity(px.len() * 8);
+    for p in px {
+        for &v in &p[..3] {
+            push_f16(&mut out, linear_to_srgb(v));
+        }
+        push_f16(&mut out, p[3]);
     }
     out
 }
@@ -131,7 +150,37 @@ pub(super) fn rgba16f_chain(
         .take_while(|(w, h, px)| px.len() == *w as usize * *h as usize)
         .map(|&(w, h, _)| (w, h))
         .collect();
-    let mips = chain_len(&dims);
+    rgba16f_texture(device, queue, label, &dims, |i| {
+        std::borrow::Cow::Owned(to_rgba16f(levels[i].2))
+    })
+}
+
+/// [`rgba16f_chain`] of levels already in its texel layout (`w * h * 8` bytes each): copied, not converted.
+pub(super) fn rgba16f_bytes_chain(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &'static str,
+    levels: &[(u32, u32, &[u8])],
+) -> Option<(wgpu::Texture, u32)> {
+    let dims: Vec<(u32, u32)> = levels
+        .iter()
+        .take_while(|(w, h, b)| b.len() == *w as usize * *h as usize * 8)
+        .map(|&(w, h, _)| (w, h))
+        .collect();
+    rgba16f_texture(device, queue, label, &dims, |i| {
+        std::borrow::Cow::Borrowed(levels[i].2)
+    })
+}
+
+/// An `Rgba16Float` texture of the standard chain in `dims`, mip `i`'s bytes from `bytes(i)`.
+fn rgba16f_texture<'a>(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &'static str,
+    dims: &[(u32, u32)],
+    bytes: impl Fn(usize) -> std::borrow::Cow<'a, [u8]>,
+) -> Option<(wgpu::Texture, u32)> {
+    let mips = chain_len(dims);
     if mips == 0 {
         return None;
     }
@@ -141,11 +190,11 @@ pub(super) fn rgba16f_chain(
         dims[0],
         mips,
     ));
-    for (i, &(w, h, px)) in levels.iter().take(mips as usize).enumerate() {
-        let bytes = to_rgba16f(px);
+    for (i, &(w, h)) in dims.iter().take(mips as usize).enumerate() {
+        let data = bytes(i);
         let m = MipWrite {
             level: i as u32,
-            data: &bytes,
+            data: &data,
             bytes_per_row: w * 8,
             rows: h,
             extent: (w, h),

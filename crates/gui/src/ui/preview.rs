@@ -4,15 +4,15 @@
 use crate::model::cube_cross::FACE_LABELS;
 use crate::model::items::ItemKind;
 use crate::model::preview::NO_GPU;
-use crate::model::preview::{EncodedState, PreviewOut, SourceState};
+use crate::model::preview::{EncodedState, PreviewOut, SourceState, ViewControls};
 use crate::model::view::{self, readouts, skipped_note, Channel, ViewState};
 use crate::model::AppModel;
 use crate::render::{self, Params, Slot, UploadPath};
 use crate::ui::columns::{strip_button, STRIP_WIDTH};
 use crate::ui::settings_panel;
 use eframe::egui::{self, Align, Color32, Layout as UiLayout, Rect, RichText, Sense, UiBuilder};
-use engine::config::Format;
 use engine::cube::layout::HCROSS;
+use engine::ops::HdrDisplay;
 use std::sync::Arc;
 
 /// The width of the preview strip's settings panel.
@@ -64,7 +64,6 @@ struct Info {
     /// First previewed mip, and one past the last.
     first: usize,
     end: usize,
-    format: Option<Format>,
     /// The result on show, and the source chain (None for a DDS input).
     shown: Option<Arc<PreviewOut>>,
     has_source: bool,
@@ -80,7 +79,6 @@ impl Info {
     fn new(model: &AppModel, key: &str) -> Info {
         let shown = model.preview.encoded.shown().cloned();
         let job = model.item(key).and_then(|i| i.job.as_ref());
-        let job_format = job.map(|j| j.profile.format);
         let has_source =
             matches!(&model.preview.source, SourceState::Ready(s) if !s.levels.is_empty());
         let (dims, first, end) = model.preview_mips();
@@ -88,7 +86,6 @@ impl Info {
             dims,
             first,
             end,
-            format: shown.as_ref().map(|o| o.result.format).or(job_format),
             cross: shown.as_ref().is_some_and(|o| o.result.faces == 6),
             cube_item: job.is_some_and(|j| j.cube.is_some()),
             six_files: job
@@ -194,8 +191,9 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, state: &mut PreviewUi, gpu:
         super::panel_ids::panel_rect(ui.ctx(), "preview-toolbar").map(|r| r.height())
     };
     let before = height(ui);
+    let controls = view_controls(model, &info, gpu);
     let requests = super::panel_ids::top(ui, "preview-toolbar")
-        .show(ui, |ui| toolbar(ui, model, &info))
+        .show(ui, |ui| toolbar(ui, model, &info, controls))
         .inner;
     // The panel clips to last frame's height: a row the toolbar just gained (first draw) shows next frame.
     if height(ui) != before {
@@ -225,7 +223,38 @@ fn channel_help(c: Channel) -> &'static str {
     }
 }
 
-fn toolbar(ui: &mut egui::Ui, model: &mut AppModel, info: &Info) -> Requests {
+/// Note NC6: the shared controls from the response each pane draws. Without a renderer (a test, or before the GPU is
+/// up) a pane counts as drawing the response it holds; with one, a pane whose texture did not upload draws none, and
+/// the Encoded pane draws none while the heatmap covers it.
+fn view_controls(model: &AppModel, info: &Info, gpu: &GpuStatus) -> ViewControls {
+    let up = |ok: bool| !gpu.renderer || ok;
+    let source = match &model.preview.source {
+        SourceState::Ready(s) if info.has_source && up(gpu.source) => Some(s.display),
+        _ => None,
+    };
+    let uploaded = matches!(
+        gpu.encoded,
+        Some(UploadPath::Bc | UploadPath::CpuDecoded(_))
+    );
+    let encoded = info
+        .shown
+        .as_ref()
+        .filter(|_| !heat_drawn(model, info, gpu) && up(uploaded))
+        .map(|o| o.result.display);
+    ViewControls::of(source, encoded)
+}
+
+/// The Encoded pane shows the heatmap, not the encode: it is on, its texture landed, and the item is not a cube.
+fn heat_drawn(model: &AppModel, info: &Info, gpu: &GpuStatus) -> bool {
+    model.view.heatmap && gpu.heatmap && !info.cube_item
+}
+
+fn toolbar(
+    ui: &mut egui::Ui,
+    model: &mut AppModel,
+    info: &Info,
+    controls: ViewControls,
+) -> Requests {
     let mut requests = Requests::default();
     ui.with_layout(UiLayout::right_to_left(Align::Min), |ui| {
         if ui
@@ -240,7 +269,7 @@ fn toolbar(ui: &mut egui::Ui, model: &mut AppModel, info: &Info) -> Requests {
         }
         // Top-aligned: centring the wrapped rows in last frame's height never settles once they wrap.
         ui.with_layout(UiLayout::left_to_right(Align::Min), |ui| {
-            ui.horizontal_wrapped(|ui| toolbar_row(ui, model, info, &mut requests));
+            ui.horizontal_wrapped(|ui| toolbar_row(ui, model, info, controls, &mut requests));
         });
     });
     requests
@@ -248,7 +277,13 @@ fn toolbar(ui: &mut egui::Ui, model: &mut AppModel, info: &Info) -> Requests {
 
 /// The wrapped flow: Channels, View and Encode, each after a small caption, then the sRGB / UNORM choice and the
 /// mip control (K9, K10: captions and separators in one flow, so a cluster can wrap like any other widgets).
-fn toolbar_row(ui: &mut egui::Ui, model: &mut AppModel, info: &Info, requests: &mut Requests) {
+fn toolbar_row(
+    ui: &mut egui::Ui,
+    model: &mut AppModel,
+    info: &Info,
+    controls: ViewControls,
+    requests: &mut Requests,
+) {
     // A caption or the mip label never breaks across rows: the flow wraps whole widgets.
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
     caption_label(ui, "Channels");
@@ -261,19 +296,22 @@ fn toolbar_row(ui: &mut egui::Ui, model: &mut AppModel, info: &Info, requests: &
             model.view.channel = channel;
         }
     }
+    // Note NC6: one pair of view buttons and one exposure for both panes, from the responses they draw.
     ui.separator();
-    view_cluster(ui, model, info, requests);
+    view_cluster(ui, model, info, requests, controls.exposure);
     ui.separator();
     encode_cluster(ui, model);
     ui.separator();
-    // HDR formats (BC6H, RGBA16F) are tone-mapped for display: the sRGB / UNORM choice does not apply to them.
-    let hdr = info.format.is_some_and(Format::is_hdr);
+    // Real HDR is tone-mapped for display: the sRGB / UNORM choice does not apply to it.
     // One widget per `add_enabled`, so each wraps on its own in the flow (a nested scope's first widget never wraps).
     let linear = model.view.view_linear;
     for (text, value) in [("sRGB", false), ("UNORM", true)] {
         if ui
-            .add_enabled(!hdr, egui::Button::selectable(linear == value, text))
-            .on_disabled_hover_text("HDR formats are tone-mapped for display")
+            .add_enabled(
+                controls.view_buttons,
+                egui::Button::selectable(linear == value, text),
+            )
+            .on_disabled_hover_text("HDR is tone-mapped for display")
             .clicked()
         {
             model.view.view_linear = value;
@@ -286,8 +324,14 @@ fn caption_label(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).small().weak());
 }
 
-/// Heatmap, Lens, Tile 3×3, the cube's face labels, Fit, 1:1 and, for HDR, the exposure.
-fn view_cluster(ui: &mut egui::Ui, model: &mut AppModel, info: &Info, requests: &mut Requests) {
+/// Heatmap, Lens, Tile 3×3, the cube's face labels, Fit, 1:1 and, while a pane is tone-mapped, the exposure.
+fn view_cluster(
+    ui: &mut egui::Ui,
+    model: &mut AppModel,
+    info: &Info,
+    requests: &mut Requests,
+    exposure: bool,
+) {
     caption_label(ui, "View");
     // `add_enabled`, not `add_enabled_ui`: a nested scope's first widget never wraps, so it ran under ✕ Close.
     let heatmap = egui::Button::selectable(model.view.heatmap, "Heatmap");
@@ -342,7 +386,7 @@ fn view_cluster(ui: &mut egui::Ui, model: &mut AppModel, info: &Info, requests: 
         .button("1:1")
         .on_hover_text("One image pixel per screen pixel")
         .clicked();
-    if info.format.is_some_and(Format::is_hdr) {
+    if exposure {
         // Scoped: the mip slider after it keeps egui's width.
         ui.scope(|ui| {
             ui.spacing_mut().slider_width = 90.0;
@@ -691,12 +735,13 @@ fn interact(
     }
 }
 
+/// The params of a pane showing a response whose display mode is `display` (Note NC6).
 fn params_for(
     view: &ViewState,
     size: [f32; 2],
     mip_size: (u32, u32),
     mip_in_texture: usize,
-    tonemap: bool,
+    display: Option<HdrDisplay>,
 ) -> Params {
     let (uv_offset, uv_scale) = view.uv_rect(size, mip_size);
     Params {
@@ -704,13 +749,13 @@ fn params_for(
         uv_scale,
         mip: mip_in_texture as f32,
         channel: view.channel.shader_id(),
-        // The tone map already ends in sRGB; the two are never applied together.
-        view_linear: (view.view_linear && !tonemap) as u32,
-        tonemap: tonemap as u32,
+        view_linear: 0,
+        display: render::DISPLAY_CODES,
         exposure: view::exposure_factor(view.exposure),
         tile: view.tile as u32,
         lens: 0,
     }
+    .with_display(display, view.view_linear)
 }
 
 /// Draws a slot into `viewport`, clipped to it.
@@ -763,7 +808,6 @@ fn draw_source_pane(
     let mut drawn = None;
     if let (None, SourceState::Ready(s)) = (&text, &model.preview.source) {
         let mip = model.view.mip;
-        let tonemap = info.format.is_some_and(Format::is_hdr);
         // Beside a cross the source side keeps its own size: the face, or for a single-image cube the input image,
         // whose chain has its own mips (counted from the encoded result's first one).
         let single = info.cube_item && !info.six_files;
@@ -772,7 +816,8 @@ fn draw_source_pane(
             _ if single => (info.face_of(mip), s.levels.len().saturating_sub(1)),
             _ => (info.face_of(mip), mip.saturating_sub(s.first_level)),
         };
-        let params = params_for(&masked(&model.view, info), size, own, in_texture, tonemap);
+        // The source read's own mode: it may be newer or older than the encoded result's (Note NC6).
+        let params = params_for(&masked(&model.view, info), size, own, in_texture, s.display);
         paint_clipped(ui, viewport, Slot::Source, params);
         drawn = Some((Slot::Source, params));
     }
@@ -859,7 +904,7 @@ fn draw_encoded_pane(
     encode: &mut bool,
 ) -> Option<(Slot, Params)> {
     ui.painter().rect_filled(viewport, 0.0, PANE_BG);
-    let heat = model.view.heatmap && gpu.heatmap && !info.cube_item;
+    let heat = heat_drawn(model, info, gpu);
     let (badge, text, offer_encode) = match &model.preview.encoded {
         // A blocked item has no encode to offer: its reason shows here too (an odd-sized cube face says so).
         EncodedState::NotEncoded => match &model.preview.source {
@@ -895,26 +940,21 @@ fn draw_encoded_pane(
     if gpu.renderer && info.shown.is_some() {
         let mip = model.view.mip;
         if heat {
-            let mut params = params_for(
-                &masked(&model.view, info),
-                size,
-                info.size_of(mip),
-                0,
-                false,
-            );
+            let mut params =
+                params_for(&masked(&model.view, info), size, info.size_of(mip), 0, None);
             params.channel = 0;
             params.view_linear = 0;
             paint_clipped(ui, viewport, Slot::Heatmap, params);
             drawn = Some((Slot::Heatmap, params));
         } else if let (true, Some(out)) = (uploaded, &info.shown) {
-            let tonemap = out.result.format.is_hdr();
             let first = out.result.source.first_level;
+            // The result's own mode, kept while it is stale (Note NC6).
             let params = params_for(
                 &masked(&model.view, info),
                 size,
                 info.size_of(mip),
                 mip.saturating_sub(first),
-                tonemap,
+                out.result.display,
             );
             paint_clipped(ui, viewport, Slot::Encoded, params);
             drawn = Some((Slot::Encoded, params));

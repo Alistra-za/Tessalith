@@ -707,6 +707,27 @@ fn unscoped_kaiser_prints_a_colour_only_line() {
     assert!(fx.dds("textures/a/wall_n.dds").exists());
 }
 
+/// Note NC2: BC6H on an 8-bit colour map is blocked, and the console names why.
+#[test]
+fn an_8_bit_bc6h_colour_prints_the_reason() {
+    let fx = Fx::new();
+    fx.rgb("wall.png");
+    let o = fx.convert(&[
+        "--set",
+        "subtype=diffuse",
+        "--set",
+        "format=bc6h_uf16",
+        "--set",
+        "color.tag=n/a",
+    ]);
+    let log = text(&o.stderr);
+    assert!(
+        log.contains("BC6H needs a 16-bit or deeper source without alpha (this source: 8-bit)"),
+        "{log}"
+    );
+    assert!(!fx.dds("textures/a/wall.dds").exists());
+}
+
 /// Note LZ2: Kaiser on BC6H for an image above 1 uses tent, and the console says so in one Info line with the input's
 /// path and the peak (hand value: the fixture peaks at 4). The CLI shows Info only for named codes, so a dropped code
 /// would pass every engine test.

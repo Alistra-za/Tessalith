@@ -4,6 +4,7 @@ use crate::model::preview::{PreviewOut, SourceState};
 use crate::model::view::{channel_error, Channel};
 use crate::model::AppModel;
 use engine::config::{Category, Format};
+use engine::ops::HdrDisplay;
 
 /// One side's image at the shown mip.
 #[derive(Clone, Copy)]
@@ -26,8 +27,8 @@ pub struct ReadoutOpts {
     pub channel: Channel,
     /// The UNORM view: the stored values are read as linear data.
     pub view_linear: bool,
-    /// An HDR format: the values are linear floats with no 0-255 form.
-    pub hdr: bool,
+    /// How the pane shows the response read (Note NC6); `None` for a format that is not half-float.
+    pub display: Option<HdrDisplay>,
     /// A normal sub-type: `Some(two_channel)`, where a two-channel encode (BC5, RG8) rebuilds z as the shader does.
     pub normal: Option<bool>,
 }
@@ -56,7 +57,8 @@ pub struct PixelReadout {
     /// What the numbers are.
     pub space: &'static str,
     channels: &'static [usize],
-    hdr: bool,
+    /// The values are the 0-255 codes of a BC7 form, so the readout gives the code beside each.
+    codes: bool,
 }
 
 /// The decoded image of absolute mip `mip` of `out`.
@@ -125,12 +127,19 @@ pub fn texel_readout(
     let error = s
         .zip(e)
         .map(|(s, e)| std::array::from_fn(|c| (s[c] - e[c]).abs()));
-    let space = if o.hdr {
-        "linear HDR values"
-    } else if o.view_linear {
-        "stored values, read as linear (UNORM)"
-    } else {
-        "stored values, sRGB-encoded"
+    // Note NC6: the stored value, named from the mode it is shown in; codes (0-255) only where it is the code its BC7
+    // form holds.
+    let (space, codes) = match o.display {
+        Some(HdrDisplay::ToneMap) => ("linear HDR values", false),
+        Some(HdrDisplay::ToneMapEncoded) => ("sRGB-encoded HDR values", false),
+        Some(HdrDisplay::AsSrgbCodes) => ("stored values, linear", false),
+        Some(HdrDisplay::AsRawLinear) => ("stored values, linear", true),
+        // Note NC13: in-range encoded colour holds sRGB codes, whichever view reads them.
+        Some(HdrDisplay::AsUnormCodes) if o.view_linear => {
+            ("stored sRGB codes, viewed as UNORM", true)
+        }
+        None if o.view_linear => ("stored values, read as linear (UNORM)", true),
+        None | Some(HdrDisplay::AsUnormCodes) => ("stored values, sRGB-encoded", true),
     };
     PixelReadout {
         texel,
@@ -142,7 +151,7 @@ pub fn texel_readout(
         normal: o.normal.map(|two| normal_readout(s, e, two)),
         space,
         channels: channels(o.channel),
-        hdr: o.hdr,
+        codes,
     }
 }
 
@@ -167,11 +176,11 @@ impl PixelReadout {
                     .channels
                     .iter()
                     .map(|&c| {
-                        if self.hdr {
-                            format!("{} {:.4}", NAMES[c], p[c])
-                        } else {
+                        if self.codes {
                             let code = (p[c].clamp(0.0, 1.0) * 255.0).round() as u8;
                             format!("{} {code} {:.4}", NAMES[c], p[c])
+                        } else {
+                            format!("{} {:.4}", NAMES[c], p[c])
                         }
                     })
                     .collect();
@@ -236,9 +245,12 @@ impl AppModel {
         let normal = job
             .filter(|j| j.profile.subtype.category() == Category::Normal)
             .map(|_| matches!(format, Some(Format::Bc5 | Format::Rg8)));
-        let hdr = format
-            .or(job.map(|j| j.profile.format))
-            .is_some_and(Format::is_hdr);
+        // The mode of the response read: the result on show (its source side included), else the source read.
+        let display = match (shown, &self.preview.source) {
+            (Some(o), _) => o.result.display,
+            (None, SourceState::Ready(s)) => s.display,
+            (None, _) => None,
+        };
         texel_readout(
             source,
             encoded,
@@ -247,7 +259,7 @@ impl AppModel {
             ReadoutOpts {
                 channel: self.view.channel,
                 view_linear: self.view.view_linear,
-                hdr,
+                display,
                 normal,
             },
         )

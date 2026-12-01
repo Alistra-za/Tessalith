@@ -297,6 +297,7 @@ fn hand_role_warning_points_to_none() {
         channels: 1,
         has_alpha: false,
         is_float: false,
+        stored_half: false,
     };
     let a = engine::analyse::analyse(&img, &info);
     let j = resolve_file(

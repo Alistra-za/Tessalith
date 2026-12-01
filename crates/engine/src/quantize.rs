@@ -15,13 +15,18 @@ pub enum EncoderInput {
     Hdr(Vec<[u16; 4]>),
 }
 
-/// A working-domain pixel's RGB as the file stores it (0..1, before rounding to 8 bits): sRGB-encoded for linear
-/// light, `v * 0.5 + 0.5` for vectors, as is for stored values and HDR.
+/// A working-domain pixel's RGB as the file stores it (0..1 before rounding to 8 bits, or the half value):
+/// sRGB-encoded for linear light (clamped to [0, 1]) and for encoded HDR colour (the transfer extends above 1, and the
+/// stored value is clamped to [0, 65504] after it, P2), `v * 0.5 + 0.5` for vectors, as is for stored values and HDR.
 pub fn stored_rgb(q: &[f32; 4], domain: Domain) -> [f32; 3] {
     let enc = |v: f32| linear_to_srgb(v.clamp(0.0, 1.0));
+    // Clamped after the transfer: clamping the linear value at 65504 first would cap the stored value at about 107.1.
+    // A negative input encodes negative and NaN stays NaN, and `clamp_half` turns both into 0.
+    let enc_half = |v: f32| clamp_half(linear_to_srgb(v));
     let signed = |v: f32| v * 0.5 + 0.5;
     match domain {
         Domain::LinearLight => [enc(q[0]), enc(q[1]), enc(q[2])],
+        Domain::HdrSrgb => [enc_half(q[0]), enc_half(q[1]), enc_half(q[2])],
         Domain::Normal | Domain::Msn => [signed(q[0]), signed(q[1]), signed(q[2])],
         Domain::SignedRg => [signed(q[0]), signed(q[1]), 0.0],
         Domain::Stored | Domain::Hdr => [q[0], q[1], q[2]],
@@ -71,10 +76,12 @@ pub fn to_encoder_input(level: &Rgba32F, work: &Work, p: &Profile) -> EncoderInp
                 .px
                 .iter()
                 .map(|q| {
+                    // Note NC3: encoded colour stores sRGB-encoded halves; `Hdr` stores the values as they are.
+                    let rgb = stored_rgb(q, work.domain);
                     [
-                        half_bits(q[0]),
-                        half_bits(q[1]),
-                        half_bits(q[2]),
+                        half_bits(rgb[0]),
+                        half_bits(rgb[1]),
+                        half_bits(rgb[2]),
                         if keep_alpha { half_bits(q[3]) } else { one },
                     ]
                 })

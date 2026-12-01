@@ -36,11 +36,13 @@ pub fn user_presets_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("sdc").join("presets"))
 }
 
-const BUILTIN: [&str; 6] = [
+const BUILTIN: [&str; 8] = [
     include_str!("../../../presets/sdc-base.toml"),
     include_str!("../../../presets/cs-quality.toml"),
     include_str!("../../../presets/vanilla-quality.toml"),
     include_str!("../../../presets/cs-compact.toml"),
+    include_str!("../../../presets/cs-standard.toml"),
+    include_str!("../../../presets/cs-max.toml"),
     include_str!("../../../presets/vanilla-compact.toml"),
     include_str!("../../../presets/fast-preview.toml"),
 ];
@@ -78,6 +80,40 @@ pub enum AlphaContent {
     Varying,
 }
 
+/// A rule's `match.source_alpha` (Note NC8): the source's own alpha, never mesh evidence or a resolved policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceAlpha {
+    // No alpha channel.
+    Absent,
+    // An alpha channel at exactly 255 on every texel, none of them non-finite.
+    Opaque,
+    // No alpha channel, or one analysis classes as constant 255 (near-opaque and stray specks included).
+    NotVarying,
+}
+
+impl SourceAlpha {
+    /// Whether a source with `info` and `analysis` has this alpha. A few field compares, no allocation: it runs per
+    /// file and rule on every plan.
+    pub fn matches(
+        self,
+        info: &crate::image::SourceInfo,
+        analysis: &crate::analyse::Analysis,
+    ) -> bool {
+        let a = &analysis.channels[3];
+        match self {
+            SourceAlpha::Absent => !info.has_alpha,
+            // Analysis skips a non-finite sample, and preprocessing writes a kept NaN as 0, so one is never opaque.
+            SourceAlpha::Opaque => {
+                info.has_alpha && analysis.nonfinite[3] == 0 && a.min == 1.0 && a.max == 1.0
+            }
+            SourceAlpha::NotVarying => {
+                !info.has_alpha || analysis.alpha == AlphaContent::Constant255
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RuleMatch {
@@ -94,6 +130,15 @@ pub struct RuleMatch {
     /// owner O1).
     #[serde(default)]
     pub alpha: Option<AlphaContent>,
+    /// The source's own alpha (Note NC8): unlike `alpha`, mesh evidence and a `remove` policy never change it.
+    /// Never matched on a packed map before its image is assembled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_alpha: Option<SourceAlpha>,
+    /// The source has at least this many bits per channel (Note NC9); a float source counts as its own (16 or 32).
+    /// A packed or derived output counts its deepest source. Never matched on a packed map before its image is
+    /// assembled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_bit_depth: Option<u8>,
     /// M6 Track D (DECISIONS Note T2): the sub-type being resolved is one of these; empty = any. Matched only when the
     /// profile is layered, so a rule that names sub-types here never decides a sub-type.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1048,7 +1093,8 @@ impl PresetRegistry {
 /// Note FM43: BC6H encodes in the peak-preserving mode (`slowest`, FF1) unless a layer above the hidden base chose the
 /// effort (`effort_from` is that layer, `None` or the base when none did). Returns whether the rule applies, even when
 /// the effort already reads `slowest`. The one place the rule lives: `layered_profile_with` and the preset surfaces
-/// call it.
+/// call it. The effort is still raised for sRGB-encoded colour, whose in-range mips then take the value level as at
+/// `veryslow` (`encode::bc6h_level_for`, Note NC4).
 pub fn bc6h_peak_default(p: &mut Profile, effort_from: Option<&Provenance>) -> bool {
     let applies =
         p.format == Format::Bc6hUf16 && matches!(effort_from, None | Some(Provenance::Builtin));

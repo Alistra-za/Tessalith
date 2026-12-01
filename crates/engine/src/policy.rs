@@ -183,7 +183,9 @@ fn glob_match(glob: &str, f: &FileFacts) -> bool {
 
 /// `st` is the sub-type being resolved, or `None` while it is being decided: a rule with `match.subtypes` then never
 /// matches (DECISIONS Note T2). `alpha` is the alpha content `match.alpha` is compared with (usually
-/// `f.analysis.alpha`); `None` = a rule that matches on `alpha` never matches.
+/// `f.analysis.alpha`); `None` = a rule that matches on `alpha`, `source_alpha` or `min_bit_depth` never matches (a
+/// packed map's placeholder). `source_alpha` reads `f.info` and `f.analysis`, never `alpha`'s value (Note NC8);
+/// `min_bit_depth` reads `f.info.bit_depth` (Note NC9).
 pub fn rule_matches(
     m: &RuleMatch,
     f: &FileFacts,
@@ -198,6 +200,10 @@ pub fn rule_matches(
             .as_deref()
             .is_none_or(|s| f.set.suffixes.contains(&s.to_ascii_lowercase()))
         && m.alpha.is_none_or(|a| Some(a) == alpha)
+        && m.source_alpha
+            .is_none_or(|s| alpha.is_some() && s.matches(f.info, f.analysis))
+        && m.min_bit_depth
+            .is_none_or(|d| alpha.is_some() && f.info.bit_depth >= d)
         && (m.subtypes.is_empty() || st.is_some_and(|s| m.subtypes.contains(&s)))
 }
 
@@ -574,6 +580,10 @@ const FILE: Reach = Reach { level: 2 };
 #[derive(Debug, Default)]
 struct FormatSources {
     filter: Option<Reach>,
+    /// Note NC5 (P1): the layer `apply` is given is the file's preset chain (a preset's table or rule).
+    preset_layer: bool,
+    /// Note NC5 (P1): the last layer that set `format` was the preset chain's (`ResolvedJob::format_from_preset`).
+    format_from_preset: bool,
 }
 
 fn apply(
@@ -590,6 +600,9 @@ fn apply(
     for p in paths {
         if p == "mips.filter" {
             sources.filter = Some(reach);
+        }
+        if p == "format" {
+            sources.format_from_preset = sources.preset_layer;
         }
         prov.insert(p, source.clone());
     }
@@ -632,7 +645,9 @@ pub fn layered_profile(
 }
 
 /// `layered_profile` for a packed output whose image does not exist yet (DECISIONS Note M6): `f.analysis` is a
-/// placeholder, so rules that match on `alpha` (whatever the value) are ignored.
+/// placeholder, so rules that match on `alpha`, `source_alpha` or `min_bit_depth` (whatever the value) are ignored. No
+/// `check_profile` runs on it, so FMT-BC6H-SOURCE never judges the placeholder's facts; pass two (`finish_recipe`)
+/// checks the packed image (Note NC2).
 pub fn layered_profile_placeholder(
     ctx: &ResolveCtx,
     f: &FileFacts,
@@ -641,13 +656,14 @@ pub fn layered_profile_placeholder(
     layered_profile_with(ctx, f, st, true).map(|(p, prov, ..)| (p, prov))
 }
 
-/// The profile, its provenance, the filter dropped by `unscoped_filter_falls_back` (with why), if any, and the peak
-/// for which `kaiser_range_falls_back` used tent, if it did.
+/// The profile, its provenance, the filter dropped by `unscoped_filter_falls_back` (with why), if any, the peak
+/// for which `kaiser_range_falls_back` used tent, if it did, and whether the preset chain chose the format (Note NC5).
 type Layered = (
     Profile,
     BTreeMap<String, Provenance>,
     Option<(MipFilter, &'static str)>,
     Option<Peak>,
+    bool,
 );
 
 fn layered_profile_with(
@@ -669,8 +685,11 @@ fn layered_profile_with(
         .enumerate()
     {
         let reach = if i < generic { GENERIC } else { SUBTYPE_TABLE };
+        // Note NC5: a preset's own table, not the hidden base (`Builtin`).
+        sources.preset_layer = matches!(source, Provenance::Preset(_));
         apply(&mut doc, &mut prov, &mut sources, &patch, source, reach);
     }
+    sources.preset_layer = false;
     for (cfg, source) in [
         (ctx.user_config, Provenance::UserConfig),
         (ctx.project_config, Provenance::ProjectConfig),
@@ -725,7 +744,10 @@ fn layered_profile_with(
             a
         }
     });
-    for (src, rules) in rule_sources(ctx, &chain) {
+    // Note NC5: `rule_sources` lists the chain's presets first, so their rules are known by position, never by the
+    // source's name (a preset may be called `project` or `user`).
+    for (n, (src, rules)) in rule_sources(ctx, &chain).into_iter().enumerate() {
+        sources.preset_layer = n < chain.len();
         for (i, r) in matching(rules, f, Some(st), rule_alpha) {
             apply(
                 &mut doc,
@@ -737,6 +759,7 @@ fn layered_profile_with(
             );
         }
     }
+    sources.preset_layer = false;
     if !alpha_policy_explicit(ctx, &prov) {
         if let Some((policy, Confidence::High, _)) =
             suggest_alpha(st, f.analysis.alpha, near_binary(f.analysis))
@@ -862,8 +885,13 @@ fn layered_profile_with(
     let mut profile = finish_profile(doc, ctx.target, st)?;
     profile.category = st.category();
     emissive_hdr_choice(ctx, &mut profile, &mut prov, f);
+    // Note NC5: the one later writer of `format` outside `apply`: an analysis fact is no preset's choice.
+    if matches!(prov.get("format"), Some(Provenance::AnalysisFact(_))) {
+        sources.format_from_preset = false;
+    }
     // Note FM43: BC6H encodes in the peak-preserving mode unless a layer above the hidden base chose the effort.
-    // Runs on the final format, so an LDR emissive that fell back to BC7 keeps the base effort.
+    // Runs on the final format, so an LDR emissive that fell back to BC7 keeps the base effort. An in-range mip of
+    // sRGB-encoded colour then takes the value level instead (`encode::bc6h_level_for`, Note NC4).
     crate::presets::bc6h_peak_default(&mut profile, prov.get("encoder.effort"));
     // Note FM43: a built-in preset's `perceptual` default (vanilla diffuse) yields to data alpha, which would refuse it
     // (FMT-PERCEPTUAL-DATA); an explicit `perceptual = true` is kept and reported.
@@ -876,7 +904,7 @@ fn layered_profile_with(
     {
         profile.encoder.perceptual = false;
     }
-    float_source_is_linear(&mut profile, &mut prov, f);
+    float_source_is_linear(ctx, &mut profile, &mut prov, f);
     // Spec §3.2, §5.4: a stated OpenGL convention is flipped to DirectX in Preprocess (Task 28 reads flip_green). An
     // explicit `flip_green` wins; `resolve_decided` reports a contradiction as CFG-GREEN-CONFLICT (carried fix 4).
     if takes_green(st)
@@ -921,7 +949,7 @@ fn layered_profile_with(
     } else {
         kaiser_range_falls_back(&mut profile, &mut prov, f.analysis)
     };
-    Ok((profile, prov, dropped, range))
+    Ok((profile, prov, dropped, range, sources.format_from_preset))
 }
 
 /// DECISIONS DS4: a cubemap's `cubemap.style` fills `face_size`, `format`, `blur` (and `saturation`) where no
@@ -976,14 +1004,22 @@ fn unscoped_filter_falls_back(
     prov: &mut BTreeMap<String, Provenance>,
     sources: &FormatSources,
 ) -> Option<(MipFilter, &'static str)> {
-    let why = crate::filter::filter_allowed(p).err()?;
+    let (to, why) = unscoped_filter_fallback(p)?;
     if sources.filter?.level != GENERIC.level {
         return None;
     }
     let dropped = p.mips.filter;
-    p.mips.filter = MipFilter::Box;
+    p.mips.filter = to;
     prov.insert("mips.filter".into(), Provenance::Fallback);
     Some((dropped, why))
+}
+
+/// The filter a profile uses in place of its `mips.filter` when an unscoped layer set it and the profile may not use
+/// it (S-mips-13), with why: box when [`crate::filter::filter_allowed`] refuses it, else `None`. It reads the
+/// profile alone (format, content, category, alpha policy), so the preset editor shows it without a file (Note NC9).
+pub fn unscoped_filter_fallback(p: &Profile) -> Option<(MipFilter, &'static str)> {
+    let why = crate::filter::filter_allowed(p).err()?;
+    Some((MipFilter::Box, why))
 }
 
 /// The provenance key beside `mips.filter` that holds where a Kaiser came from when the range rule replaced it with
@@ -1008,9 +1044,8 @@ fn kaiser_range_falls_back(
     prov: &mut BTreeMap<String, Provenance>,
     a: &Analysis,
 ) -> Option<Peak> {
-    use crate::ops::{domain_for, Domain};
     if p.mips.filter != MipFilter::Kaiser
-        || domain_for(p) != Domain::Hdr
+        || !crate::ops::domain_for(p).is_hdr()
         || crate::filter::filter_allowed(p).is_err()
     {
         return None;
@@ -1208,6 +1243,17 @@ pub fn is_hdr_source(f: &FileFacts) -> bool {
     f.info.is_float && f.analysis.channels[..3].iter().any(|c| c.max > 1.0)
 }
 
+/// Note NC11: [`is_hdr_source`] on the values `p`'s conversion reads. An EXR read straight (`alpha.exr_straight`) is
+/// judged by its stored maxima `Analysis::exr_stored`, the maxima [`rgb_peak`] reads for Kaiser, not the
+/// un-premultiplied ones. Only the preview's real-HDR fact (`ResolvedJob::hdr_source`) reads it; the emissive format
+/// choice and its notice keep [`is_hdr_source`].
+fn converts_above_one(p: &Profile, f: &FileFacts) -> bool {
+    match f.analysis.exr_stored {
+        Some(s) if p.alpha.exr_straight => f.info.is_float && s.max.iter().any(|&m| m > 1.0),
+        _ => is_hdr_source(f),
+    }
+}
+
 /// The name messages use for an HDR format: "BC6H" (not the id `bc6h_uf16`) or "RGBA16F".
 fn hdr_name(f: Format) -> String {
     if f == Format::Bc6hUf16 {
@@ -1295,18 +1341,44 @@ fn hdr_source_notice(
 /// `color.content` resolves `linear` as an analysis fact (`analysis:float-source`): above presets, config
 /// and rules, below suffix facts and `--set`. It reads the resolved format, so it runs after the layers.
 /// A float source written to an LDR format keeps the sub-type's content, which then names only the output encoding:
-/// the source is linear light either way (DECISIONS S1).
-fn float_source_is_linear(p: &mut Profile, prov: &mut BTreeMap<String, Provenance>, f: &FileFacts) {
-    const FIELD: &str = "color.content";
+/// the source is linear light either way (DECISIONS S1). So does non-PBR colour in BC6H or RGBA16F (Note NC3): its
+/// `srgb` names the encoded storage, so a float source stays linear in and is encoded once on the way out.
+/// Linear content a layer above the hidden base already chose keeps that layer's provenance (Note NC6), so the preview
+/// knows the content is explicit.
+fn float_source_is_linear(
+    ctx: &ResolveCtx,
+    p: &mut Profile,
+    prov: &mut BTreeMap<String, Provenance>,
+    f: &FileFacts,
+) {
     let overruled = prov
-        .get(FIELD)
+        .get(CONTENT)
         .is_some_and(|s| *s >= Provenance::Suffix(String::new()));
-    if f.info.is_float && p.format.is_hdr() && !overruled {
+    let chosen = p.color.content == ColorContent::Linear && field_explicit(ctx, prov, CONTENT);
+    if f.info.is_float
+        && p.format.is_hdr()
+        && !crate::ops::encoded_colour(p.subtype)
+        && !overruled
+        && !chosen
+    {
         p.color.content = ColorContent::Linear;
         prov.insert(
-            FIELD.into(),
-            Provenance::AnalysisFact("float-source".into()),
+            CONTENT.into(),
+            Provenance::AnalysisFact(FLOAT_SOURCE.into()),
         );
+    }
+}
+
+const CONTENT: &str = "color.content";
+const FLOAT_SOURCE: &str = "float-source";
+
+/// Note NC6: `color.content` came from a layer (a preset, a config, a rule, `[files]` or `--set`), not from
+/// [`float_source_is_linear`]'s analysis fact.
+pub fn content_from_layer(prov: &BTreeMap<String, Provenance>) -> bool {
+    match prov.get(CONTENT) {
+        None | Some(Provenance::Builtin) => false,
+        Some(Provenance::AnalysisFact(f)) => f != FLOAT_SOURCE,
+        Some(_) => true,
     }
 }
 
@@ -1448,6 +1520,16 @@ pub struct ResolvedJob {
     /// Note GY1: `SubtypeDecision::waits` as `resolve_decided` saw it. Not serialised: the JSON stays as it was.
     #[serde(skip)]
     pub unknown_suffix: bool,
+    /// Note NC5 (P1): the winning `format` layer was the file's preset chain, its tables or one of its rules (not a
+    /// config, `[files]`, `--set` or an analysis fact). Recorded while layering, never read from a provenance string
+    /// (a preset may be named `project` or `user`). Not serialised: the JSON stays as it was.
+    #[serde(skip)]
+    pub format_from_preset: bool,
+    /// Note NC6: the source planning read is a float above 1 as the conversion reads it (Note NC11: an EXR read
+    /// straight by its stored values), so the preview needs no cache to tell real HDR. Not serialised: the JSON stays
+    /// as it was.
+    #[serde(skip)]
+    pub hdr_source: bool,
 }
 
 /// Note GY1: the reason of a file that waits for a type (`suggest::unknown_suffix`).
@@ -1540,14 +1622,63 @@ fn grass_encoding_bad(f: Format, tag: ColorTag) -> bool {
     f != Format::Bc7 || tag == ColorTag::Srgb
 }
 
-/// Whether `st` may take an HDR format (owner, 2026-10-13): never a normal or a data map (linear UNORM only), and
-/// of the PBR colour maps only the emissive (PBR `_f` and `_g` are sRGB only, BC6H the option for an emissive `_g`).
-fn takes_hdr(st: Subtype) -> bool {
+/// Whether `st` may take the HDR format `format` (owner, 2026-10-13): never a normal or a data map (linear UNORM
+/// only). PBR colour takes BC6H (Note NC2; the source rule is `bc6h_source_fault`), and of the PBR colour maps only
+/// the emissive takes RGBA16F.
+fn takes_hdr(st: Subtype, format: Format) -> bool {
     match st.category() {
         Category::Normal | Category::Grayscale | Category::MixedPacked => false,
-        Category::Color => !st.is_pbr_color() || st == Subtype::PbrEmissive,
+        Category::Color => {
+            !st.is_pbr_color() || st == Subtype::PbrEmissive || format == Format::Bc6hUf16
+        }
         Category::Hdr => true,
     }
+}
+
+/// Why a source cannot take BC6H on a colour map (Note NC2): its bit depth when below 16, and whether it has
+/// varying alpha.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bc6hSourceFault {
+    pub depth: Option<u8>,
+    pub alpha: bool,
+}
+
+impl Bc6hSourceFault {
+    /// The FMT-BC6H-SOURCE message.
+    pub fn reason(&self) -> String {
+        let detail = match (self.depth, self.alpha) {
+            (Some(d), true) => format!("{d}-bit, with alpha"),
+            (Some(d), false) => format!("{d}-bit"),
+            (None, _) => "has alpha".to_string(),
+        };
+        format!("BC6H needs a 16-bit or deeper source without alpha (this source: {detail})")
+    }
+}
+
+/// Note NC2: BC6H on a `Category::Color` sub-type under cs needs a 16-bit or deeper source without varying alpha.
+/// One rule for validation and every GUI picker or write guard; a float source, a cubemap (CFG-INVALID refuses its
+/// BC6H) and every other format or target are outside it.
+pub fn bc6h_source_fault(
+    st: Subtype,
+    target: Target,
+    format: Format,
+    info: &SourceInfo,
+    alpha: AlphaContent,
+) -> Option<Bc6hSourceFault> {
+    if format != Format::Bc6hUf16
+        || st.category() != Category::Color
+        || st == Subtype::Cubemap
+        || target != Target::Cs
+        || info.is_float
+    {
+        return None;
+    }
+    // Constant255 (alpha at or near 255 everywhere) is no alpha.
+    let fault = Bc6hSourceFault {
+        depth: (info.bit_depth < 16).then_some(info.bit_depth),
+        alpha: info.has_alpha && alpha == AlphaContent::Varying,
+    };
+    (fault.depth.is_some() || fault.alpha).then_some(fault)
 }
 
 /// The checks of `check_profile` that read only the sub-type, its category, the target, the format and the tag: the
@@ -1600,7 +1731,8 @@ fn encoding_warnings(
         );
     }
     // Owner, 2026-10-11: a packed map and an HDR format are mutually exclusive (packed channels are 8-bit data,
-    // often with alpha). Owner, 2026-10-13: so are a normal, a grayscale map and non-emissive PBR colour.
+    // often with alpha). Owner, 2026-10-13: so are a normal and a grayscale map; RGBA16F and non-emissive PBR colour
+    // are too (Note NC2).
     if hdr && category == Category::MixedPacked {
         add(
             CfgInvalid,
@@ -1610,12 +1742,18 @@ fn encoding_warnings(
                 hdr_name(format)
             ),
         );
-    } else if hdr && !takes_hdr(st) && target == Target::Cs {
+    } else if hdr && !takes_hdr(st, format) && target == Target::Cs {
         // Outside cs the HDR error at the end of `check_profile` is the one root cause.
+        let why = if st.is_pbr_color() {
+            // Only RGBA16F reaches here: every PBR colour map takes BC6H.
+            "of the PBR colour maps only the emissive takes it"
+        } else {
+            "a normal or data map is linear UNORM"
+        };
         add(
             CfgInvalid,
             format!(
-                "{} is not for {}: a normal or data map is linear UNORM, PBR colour but emissive is sRGB; choose another format",
+                "{} is not for {}: {why}; choose another format",
                 hdr_name(format),
                 st.id()
             ),
@@ -1896,6 +2034,8 @@ pub fn check_profile(p: &Profile, f: &FileFacts, alpha_explicit: bool) -> Vec<Wa
     let mut add = |c: Code, m: String| w.push(Warning::new(c, m));
     // An HDR format (BC6H, RGBA16F) outside cs cannot be acknowledged: an error, added after the other checks.
     let hdr_outside_cs = hdr_outside_cs(p.format, p.target);
+    // Note NC2: BC6H on a colour map from an 8-bit source or one with alpha; None outside cs (`hdr_outside_cs`).
+    let bc6h_fault = bc6h_source_fault(st, p.target, p.format, f.info, a.alpha);
     if p.mips.normal_base == NormalBase::Keep && st.needs_unit_base(p.format) {
         add(
             CfgInvalid,
@@ -2145,9 +2285,11 @@ pub fn check_profile(p: &Profile, f: &FileFacts, alpha_explicit: bool) -> Vec<Wa
     // A grayscale map that picks A (`channels.grayscale_source = "a"`) packs the alpha as its data (Note FM36).
     let alpha_is_data =
         p.category == Category::Grayscale && p.channels.grayscale_source == GraySource::A;
+    // Note NC2 (P6): FMT-BC6H-SOURCE names the alpha too, so one cause raises one code.
     if a.alpha == AlphaContent::Varying
         && !explicit_remove
         && !alpha_is_data
+        && bc6h_fault.is_none()
         && (p.alpha.policy == AlphaPolicy::Remove || !stores_alpha(p))
     {
         // A PBR normal's vanilla specular alpha is dropped silently (no code); anything else blocks.
@@ -2360,6 +2502,9 @@ pub fn check_profile(p: &Profile, f: &FileFacts, alpha_explicit: bool) -> Vec<Wa
             .with_data(json!({ "samples": samples })),
         );
     }
+    if let Some(fault) = bc6h_fault {
+        w.push(Warning::new(FmtBc6hSource, fault.reason()));
+    }
     if hdr_outside_cs {
         // Not a "—" cell with a fallback to accept: `--allow CFG-UNAVAILABLE` must not let it through [D#3].
         w.push(Warning {
@@ -2456,6 +2601,8 @@ fn packing_input_job(
         cube: None,
         fill: None,
         unknown_suffix: false,
+        format_from_preset: false,
+        hdr_source: false,
     }
 }
 
@@ -2641,7 +2788,7 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
             subtype_prov = Provenance::Fallback;
         }
     }
-    let (profile, mut provenance, dropped_filter, range_peak) =
+    let (profile, mut provenance, dropped_filter, range_peak, format_from_preset) =
         match layered_profile_with(ctx, f, subtype, false) {
             Ok(v) => v,
             Err(e) => {
@@ -2669,6 +2816,8 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
                     cube: None,
                     fill: None,
                     unknown_suffix,
+                    format_from_preset: false,
+                    hdr_source: is_hdr_source(f),
                 };
             }
         };
@@ -2761,6 +2910,7 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
     } else {
         JobStatus::Ready
     };
+    let hdr_source = converts_above_one(&profile, f);
     ResolvedJob {
         input: f.input.path.clone(),
         output: f.input.output.clone(),
@@ -2780,6 +2930,8 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
         cube: None,
         fill: None,
         unknown_suffix,
+        format_from_preset,
+        hdr_source,
     }
 }
 

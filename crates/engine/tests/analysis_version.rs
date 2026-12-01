@@ -32,6 +32,7 @@ fn info(bit_depth: u8, has_alpha: bool, is_float: bool) -> SourceInfo {
         channels: 4,
         has_alpha,
         is_float,
+        stored_half: false,
     }
 }
 
@@ -171,8 +172,8 @@ fn noise(seed: u64, n: usize) -> Vec<u8> {
         .collect()
 }
 
-/// DDS sources written by the engine's own writer: 2D BC1, BC5 and BC7 (the last with a second mip, unread), and a
-/// single BC1 cube (loaded as a 6:1 strip, DECISIONS DS7).
+/// DDS sources written by the engine's own writer: 2D BC1, BC5, BC6H (a half-float input, Note NC3) and BC7 (the last
+/// with a second mip, unread), and a single BC1 cube (loaded as a 6:1 strip, DECISIONS DS7).
 fn hash_dds(h: &mut Sha256, hints: &[AnalyseHints], p: &dyn Fn(&str) -> std::path::PathBuf) {
     let desc = |format, w, hh| DdsDesc {
         width: w,
@@ -186,6 +187,7 @@ fn hash_dds(h: &mut Sha256, hints: &[AnalyseHints], p: &dyn Fn(&str) -> std::pat
     for (name, f, seed) in [
         ("bc1", Format::Bc1, 1u64),
         ("bc5", Format::Bc5, 2),
+        ("bc6h", Format::Bc6hUf16, 4),
         ("bc7", Format::Bc7, 3),
     ] {
         let d = desc(f, 20, 12);

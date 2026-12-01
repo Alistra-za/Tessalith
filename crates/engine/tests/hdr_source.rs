@@ -106,13 +106,20 @@ fn a_float_emissive_at_or_below_one_is_bc7_srgb() {
     }
 }
 
+/// The 16-bit twin of `eight_bit_g`, opaque: a source BC6H on a colour map accepts (Note NC2).
+fn sixteen_bit_g() -> DynamicImage {
+    DynamicImage::ImageRgb16(ImageBuffer::from_fn(16, 16, |x, _| {
+        Rgb([(x * 16 * 257) as u16, 40 * 257, 20 * 257])
+    }))
+}
+
 #[test]
 fn an_explicit_format_wins_in_both_directions_and_the_tag_follows() {
     let d = tempfile::tempdir().unwrap();
     let j = plan_one(
         d.path(),
         "lamp_g.png",
-        eight_bit_g(),
+        sixteen_bit_g(),
         &["file:**/lamp_g.png.format=bc6h_uf16"],
     );
     assert_eq!(
@@ -124,6 +131,26 @@ fn an_explicit_format_wins_in_both_directions_and_the_tag_follows() {
         reason(&j).contains("the HDR check is skipped"),
         "{}",
         reason(&j)
+    );
+    // The explicit format still wins on an 8-bit source, which BC6H on a colour map then blocks (Note NC2).
+    let d = tempfile::tempdir().unwrap();
+    let j = plan_one(
+        d.path(),
+        "lamp_g.png",
+        eight_bit_g(),
+        &["file:**/lamp_g.png.format=bc6h_uf16"],
+    );
+    assert_eq!(
+        shape(&j),
+        (Format::Bc6hUf16, ColorTag::NotApplicable, "user".into())
+    );
+    assert_eq!(
+        j.status,
+        JobStatus::Blocked {
+            codes: vec![Code::FmtBc6hSource]
+        },
+        "{:?}",
+        j.warnings
     );
     let d = tempfile::tempdir().unwrap();
     let j = plan_one(

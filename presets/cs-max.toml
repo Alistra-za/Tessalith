@@ -1,0 +1,30 @@
+schema_version = 1
+id = "cs-max"
+version = "3.3.0"
+base = "cs-quality"
+target = "cs"
+description = "CS – Max: BC6H for 16-bit colour without alpha, Kaiser mips where allowed, every encoder search at its maximum."
+
+# The three settings with a search order, at their top (owner, 2026-11-30; DECISIONS Note NC9): BC1's `default` is its
+# deepest search. The weights, `perceptual`, the flat tolerance and the channel guard stay as in cs-quality. Kaiser is
+# unscoped, so where a map cannot use it the resolver falls back to box (CFG-FILTER-IGNORED), and on an HDR format whose
+# image holds a value above 1.0 to tent (CFG-FILTER-RANGE). Cubemaps build their mips in direction space.
+[defaults]
+encoder = { effort = "max", bc45_search_radius = "max", bc1_search = "default" }
+mips = { filter = "kaiser" }
+
+# BC6H for colour from a 16-bit or deeper source whose alpha is absent or constant 255 (Note NC9). Every colour type but
+# the cubemap and the three data-alpha maps below.
+[[rules]]
+match = { min_bit_depth = 16, source_alpha = "not_varying", subtypes = ["diffuse", "pbr_albedo", "pbr_emissive", "glow", "subsurface_tint", "backlight_tint", "ui_sky", "skin_albedo"] }
+overrides = { format = "bc6h_uf16", color = { tag = "n/a" } }
+
+# `_s` and `_f` keep their alpha as a weight and a landscape diffuse as a mask, so a constant-255 alpha's isolated zeros
+# are data: only no alpha channel, or alpha exactly 255 everywhere, goes BC6H.
+[[rules]]
+match = { min_bit_depth = 16, source_alpha = "absent", subtypes = ["pbr_subsurface", "pbr_fuzz", "landscape_diffuse"] }
+overrides = { format = "bc6h_uf16", color = { tag = "n/a" } }
+
+[[rules]]
+match = { min_bit_depth = 16, source_alpha = "opaque", subtypes = ["pbr_subsurface", "pbr_fuzz", "landscape_diffuse"] }
+overrides = { format = "bc6h_uf16", color = { tag = "n/a" } }

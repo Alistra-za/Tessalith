@@ -131,6 +131,22 @@ fn the_per_type_bc7_settings_follow_the_table() {
     }
 }
 
+/// Note NC (NC7): `pbr_subsurface` and `pbr_fuzz` keep their alpha as a weight, so `sdc-base` guards it with the
+/// channel guard's A (`alpha.exact_opaque`) and guards no colour channel.
+#[test]
+fn subsurface_and_fuzz_guard_their_alpha() {
+    let r = PresetRegistry::builtin().unwrap();
+    for st in [Subtype::PbrSubsurface, Subtype::PbrFuzz] {
+        let p = r.profile("cs-quality", Target::Cs, st).unwrap();
+        let g = p.encoder.channel_guard;
+        assert_eq!(
+            (p.alpha.policy, p.alpha.exact_opaque, g.r, g.g, g.b),
+            (AlphaPolicy::Data, true, false, false, false),
+            "{st:?}"
+        );
+    }
+}
+
 #[test]
 fn preset_targets_and_default_preset_agree() {
     let r = PresetRegistry::builtin().unwrap();
@@ -138,13 +154,17 @@ fn preset_targets_and_default_preset_agree() {
         assert_eq!(r.get(default_preset_for(t)).unwrap().target, Some(t));
     }
     assert_eq!(default_preset_for(Target::Cs), DEFAULT_PRESET);
+    // Notes NC8, NC9: cs-standard and cs-max are opt-in; Quality stays the cs default.
+    assert_eq!(DEFAULT_PRESET, "cs-quality");
     assert!(r.get(BASE_ID).unwrap().hidden);
     let ids: Vec<_> = r.selectable().iter().map(|p| p.id.clone()).collect();
     assert_eq!(
         ids,
         [
             "cs-compact",
+            "cs-max",
             "cs-quality",
+            "cs-standard",
             "fast-preview",
             "vanilla-compact",
             "vanilla-quality"

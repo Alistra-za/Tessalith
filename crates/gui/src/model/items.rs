@@ -87,6 +87,9 @@ pub struct TextureItem {
     /// The cached analysis, check stats included (DECISIONS Note CL); `None` for skipped, failed and packed-source
     /// items.
     pub analysis: Option<std::sync::Arc<engine::analyse::Analysis>>,
+    /// Note NC5: the source facts the BC6H lock reads (`fields::format_option_lock`), from the same cache entry as
+    /// `analysis`; `None` wherever `analysis` is, and for a derived job.
+    pub source: Option<engine::image::SourceInfo>,
     pub changed_on_disk: bool,
     /// The file's stamp when it was listed. Only DDS inputs carry one: the engine plans no job for them, so
     /// nothing else records what they looked like; an item with a job is checked against the job's stamps.
@@ -407,6 +410,7 @@ impl PlanView {
                 warnings: job.warnings.clone(),
                 thumb: session.thumbnail(job),
                 analysis: session.cache().analysis(job).map(std::sync::Arc::new),
+                source: session.cache().source_info(job),
                 waiting: job.waits_for_type() && !plan.no_set.contains(&job.input),
                 job: Some(job.clone()),
                 status,
@@ -433,6 +437,7 @@ impl PlanView {
                         warnings: vec![],
                         thumb: session.cache().thumbnail_of(&s.path),
                         analysis: None,
+                        source: None,
                         changed_on_disk: false,
                         stamp: None,
                         helper: None,
@@ -465,6 +470,7 @@ impl PlanView {
                     warnings: helper_warnings.remove(h.path.as_path()).unwrap_or_default(),
                     thumb: session.cache().thumbnail_of(&h.path),
                     analysis: None,
+                    source: None,
                     changed_on_disk: false,
                     stamp: None,
                     helper: Some(std::sync::Arc::new(h.clone())),
@@ -496,6 +502,7 @@ impl PlanView {
                 },
                 thumb: None,
                 analysis: None,
+                source: None,
                 changed_on_disk: false,
                 stamp: if dds { SourceStamp::of(&s.path) } else { None },
                 helper: None,
@@ -516,6 +523,7 @@ impl PlanView {
                 warnings: vec![],
                 thumb: None,
                 analysis: None,
+                source: None,
                 changed_on_disk: false,
                 stamp: None,
                 helper: None,

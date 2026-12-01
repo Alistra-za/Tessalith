@@ -9,6 +9,7 @@ use engine::config::Format;
 use engine::dds::DdsPixelFormat;
 use engine::decode::decode_level_rgba;
 use engine::manifest::sha256_json;
+use engine::ops::HdrDisplay;
 use engine::policy::{ResolvedJob, SourceStamp};
 use engine::session::{first_level_within, pack_key, PreviewResult, SourcePreview};
 use std::sync::{Arc, OnceLock};
@@ -37,10 +38,42 @@ pub struct PreviewOut {
     pub note: Option<String>,
 }
 
+/// A source response as the preview worker hands it over: the engine's [`SourcePreview`] and, for an `AsSrgbCodes` one,
+/// its upload-ready codes (Note NC6).
+#[derive(Debug)]
+pub struct SourceOut {
+    pub preview: SourcePreview,
+    /// Each level's sRGB codes as `Rgba16Float` bytes ([`crate::render::srgb_codes_rgba16f`]) for an `AsSrgbCodes`
+    /// source, made off the UI thread so its upload only copies them; empty for every other source.
+    pub codes: Vec<Vec<u8>>,
+}
+
+impl SourceOut {
+    /// `preview` with the codes its upload needs, made here: call it off the UI thread.
+    pub fn new(preview: SourcePreview) -> Self {
+        let codes = match preview.display {
+            Some(HdrDisplay::AsSrgbCodes) => preview
+                .levels
+                .iter()
+                .map(|l| crate::render::srgb_codes_rgba16f(&l.px))
+                .collect(),
+            _ => vec![],
+        };
+        SourceOut { preview, codes }
+    }
+}
+
+impl std::ops::Deref for SourceOut {
+    type Target = SourcePreview;
+    fn deref(&self) -> &SourcePreview {
+        &self.preview
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum SourceState {
     Loading,
-    Ready(Arc<SourcePreview>),
+    Ready(Arc<SourceOut>),
     Failed(String),
 }
 
@@ -223,14 +256,16 @@ fn status_notice(m: &AppModel, item: &TextureItem) -> Option<String> {
 }
 
 /// Profile plus, for a packed output, its recipe and sources (with their stamps), plus the job's bake, derive,
-/// cube and fill inputs ([`extra_inputs_key`]).
+/// cube and fill inputs ([`extra_inputs_key`]), plus the display mode the panes draw it in (Note NC6: it also reads
+/// the provenance of `color.content`, which a profile-only key misses).
 fn signature(job: &ResolvedJob) -> String {
     let p = sha256_json(&job.profile).unwrap_or_default();
     let head = match &job.pack {
         Some(pk) => format!("{p}:{}", pack_key(pk).unwrap_or_default()),
         None => format!("{p}:{:?}", job.source),
     };
-    format!("{head}:{}", extra_inputs_key(job))
+    let display = engine::session::preview_display(job);
+    format!("{head}:{}:{display:?}", extra_inputs_key(job))
 }
 
 /// What a job reads besides its profile, `source`: the bake's `_n`, the derive's and cube's files
@@ -276,6 +311,9 @@ pub struct Decoded {
     /// The layout the encoded bytes are in (a DDS input's own, which `PreviewResult::format` only names for display).
     fmt: Option<DdsPixelFormat>,
     mips: Vec<OnceLock<Vec<[f32; 4]>>>,
+    /// An `AsSrgbCodes` result's upload-ready codes, one `Rgba16Float` buffer per mip
+    /// ([`PreviewOut::decode_if_cpu_path`]); empty for every other result.
+    codes: Vec<Vec<u8>>,
 }
 
 impl Decoded {
@@ -284,6 +322,7 @@ impl Decoded {
         Self {
             fmt: Some(fmt),
             mips: (0..n).map(|_| OnceLock::new()).collect(),
+            codes: vec![],
         }
     }
 
@@ -318,6 +357,7 @@ impl From<Vec<Vec<[f32; 4]>>> for Decoded {
         Self {
             fmt: None,
             mips: v.into_iter().map(OnceLock::from).collect(),
+            codes: vec![],
         }
     }
 }
@@ -333,22 +373,37 @@ impl PreviewOut {
         }))
     }
 
+    /// Mip `i`'s upload-ready codes (`Rgba16Float` bytes) for an `AsSrgbCodes` result, made before the hand-off.
+    pub fn upload_codes(&self, i: usize) -> Option<&[u8]> {
+        self.decoded.codes.get(i).map(Vec::as_slice)
+    }
+
     /// Decode every mip now when the upload will take the CPU path whatever the GPU says: a cube (a cross image),
-    /// an uncompressed layout, or a base mip that is not a multiple of 4. The worker calls this before the hand-off,
-    /// so the UI thread never decodes for such an upload (L12). A BC encode stays lazy: its upload is GPU-side where
-    /// the adapter supports BC, and a mip then decodes on its first readout or heatmap read.
+    /// an uncompressed layout, a base mip that is not a multiple of 4, or an `AsSrgbCodes` result, which also gets its
+    /// upload-ready codes ([`PreviewOut::upload_codes`], Note NC6) while the decode stays for the readout and the
+    /// heatmap. The worker calls this before the hand-off, so the UI thread never decodes or converts for such an
+    /// upload (L12). A BC encode stays lazy: its upload is GPU-side where the adapter supports BC, and a mip then
+    /// decodes on its first readout or heatmap read.
     /// shortcut: a worker that holds a mip's `OnceLock` (a heatmap job) makes a UI read of that mip wait for it;
     /// upgrade by decoding the heatmap's mip before it is queued if that ever shows.
-    pub fn decode_if_cpu_path(self) -> Self {
+    pub fn decode_if_cpu_path(mut self) -> Self {
         let r = &self.result;
         let base = r.source.dims.get(r.source.first_level);
+        let codes = r.display == Some(HdrDisplay::AsSrgbCodes);
         if r.faces == 6
             || !r.format.is_block()
             || base.is_none_or(|(w, h)| w % 4 != 0 || h % 4 != 0)
+            || codes
         {
             for i in 0..self.decoded.len() {
                 self.decoded_mip(i);
             }
+        }
+        if codes {
+            let made = (0..self.decoded.len())
+                .map(|i| crate::render::srgb_codes_rgba16f(self.decoded_mip(i).unwrap_or_default()))
+                .collect();
+            self.decoded.codes = made;
         }
         self
     }
@@ -447,9 +502,12 @@ pub fn dds_preview(path: &std::path::Path, max: u32) -> Result<PreviewOut, Strin
             first_level,
             dims,
             levels: vec![],
+            display: None,
         },
         format,
         srgb,
+        // Note NC6: a bare DDS has no sub-type, so its float values are tone-mapped (FM31).
+        display: is_hdr_dds(f.format).then_some(HdrDisplay::ToneMap),
         faces,
         levels,
         validation: Default::default(),
@@ -504,8 +562,32 @@ pub fn dds_thumbnail(path: &std::path::Path) -> Result<engine::session::Thumbnai
         channels: 4,
         has_alpha: true,
         is_float: is_hdr_dds(f.format),
+        // `make_thumbnail` does not read it.
+        stored_half: false,
     };
     Ok(engine::session::make_thumbnail(&img, &info))
+}
+
+/// The shared view controls of the two panes (Note NC6), from what each pane draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewControls {
+    /// The sRGB / UNORM buttons act: a drawn response is not tone-mapped (or none is drawn yet).
+    pub view_buttons: bool,
+    /// The exposure slider shows: a drawn response is tone-mapped.
+    pub exposure: bool,
+}
+
+impl ViewControls {
+    /// The controls while the Source pane draws a response in mode `source` and the Encoded pane one in mode
+    /// `encoded` (`None`: that pane draws no response: nothing yet, a failed upload, or the heatmap over the encode).
+    pub fn of(source: Option<Option<HdrDisplay>>, encoded: Option<Option<HdrDisplay>>) -> Self {
+        let tone_mapped = |d: Option<HdrDisplay>| d.is_some_and(HdrDisplay::tone_mapped);
+        let drawn = || [source, encoded].into_iter().flatten();
+        ViewControls {
+            view_buttons: drawn().next().is_none() || drawn().any(|d| !tone_mapped(d)),
+            exposure: drawn().any(tone_mapped),
+        }
+    }
 }
 
 impl AppModel {
@@ -558,11 +640,12 @@ impl AppModel {
             Previewable::Dds => {
                 let path = item.input.clone();
                 self.preview.dds_stamp = item.stamp;
-                self.preview.source = SourceState::Ready(Arc::new(SourcePreview {
+                self.preview.source = SourceState::Ready(Arc::new(SourceOut::new(SourcePreview {
                     first_level: 0,
                     dims: vec![],
                     levels: vec![],
-                }));
+                    display: None,
+                })));
                 self.set_base_notice(Some(DDS_NO_SOURCE.to_string()));
                 self.start_dds(path);
             }
@@ -780,7 +863,7 @@ impl AppModel {
         spawn_dds(self.tx.clone(), path, max, token);
     }
 
-    pub(super) fn on_source(&mut self, token: u64, result: Result<Arc<SourcePreview>, String>) {
+    pub(super) fn on_source(&mut self, token: u64, result: Result<Arc<SourceOut>, String>) {
         if self.preview.inflight_source.as_ref().map(|t| t.0) != Some(token) {
             self.note_stale_drop(super::StaleKind::Source);
             return;
@@ -934,6 +1017,8 @@ mod tests {
                 assigned: true,
             }),
             unknown_suffix: false,
+            format_from_preset: false,
+            hdr_source: false,
         }
     }
 

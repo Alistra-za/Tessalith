@@ -206,6 +206,10 @@ ARCHIVED (wording before the edit; superseded in part by Note LY4, 2026-11-29)
 - **FM45 Final review fixes (main team, 2026-11-03; rulings FR-a to FR-e).**
   - **GUI.** The preset editor has a Perceptual box for BC1, BC3 and BC7 with the texture panel's lock; the closed Relative to combo shows "Slot N", with the slot's name in the list and on hover (the name in the closed combo made it about 90 px too wide); the 1-bit alpha box is named for AccessKit; the alpha dropdowns of Problems and Review are named "Problems alpha type: …" and "Review alpha type: …" (the texture panel keeps "Alpha type: …"); the FMT-BC1-ALPHA sentence offers 1-bit alpha only for see-through alpha.
 
+ARCHIVED (wording before the edit; superseded in part by Note NC4, 2026-11-30)
+- **FM43 BC6H defaults to the peak mode; vanilla colour is perceptual (plan task 28C; owner 2026-11-03, amends FF1 and FM42's Presets bullet).**
+  - **BC6H effort.** `bc6h_level` is unchanged (FF1). `layered_profile_with` sets `encoder.effort = slowest` when the final format is `bc6h_uf16` and `encoder.effort` has no layer above the hidden base (provenance `Builtin` or none). A user or project preset, a config, a rule, `[files]` or `--set` that names the effort wins, `veryslow` included, and so does `fast-preview` (a built-in preset above the base). It is code, not a `[subtypes.pbr_emissive]` table, because a table cannot see the final format: an 8-bit emissive is BC7 (`emissive_hdr_choice`), and the table's `slowest` survived that, so `identity.json`'s `textures/h/pbr_g.dds` (BC7) changed; a table also loses to nothing but sub-type and file scope, so a user preset's `defaults.encoder.effort` could not reach BC6H. A rule cannot match a resolved format either. The step also covers a file whose format is forced to BC6H by hand. The step is the helper `presets::bc6h_peak_default`. `PresetRegistry::profile` (the pin) runs no resolve step and still says `veryslow` for the BC6H sub-types, but `sdc presets show` and the preset editor call the helper too (`PresetRegistry::effective_profile`, the editor's row model), so they show `slowest` with the reason (`builtin (BC6H default)` in `presets show`, "(BC6H default)" on the editor's base hint). The stored preset value is unchanged, and an explicit `veryslow` shows as itself.
+
 ## Note HA — README encoder charts: NVTT back as a reference, GPU-decoder scoring (main team, 2026-11-04)
 
 ARCHIVED (wording before the edit; superseded in part by Note HA3, 2026-11-04)
@@ -536,6 +540,12 @@ ARCHIVED (wording before the edit; superseded in part by Note LX, 2026-11-27)
 - Presets and config: G, N, S, T, X, AE, AL, AM, AP, AS, AV, AZ, BC, BJ, BO, BQ, BR, BV, CN, CV, FB, FL, FM, FQ, FX, FY, GU, HB, GV, GW, IA, IB, HY, JG, JT, JR, JS, JY, LA, LM, LI, LS, LR
 
 ## Digest
+
+ARCHIVED (wording before the edit; superseded in part by Note NC4, 2026-11-30: an in-range mip of sRGB-encoded colour takes the value level)
+- BC6H defaults to the peak-preserving mode (ISPC TC patch 0001); Slowest and Max use it. [FE3, FF1, FM43]
+
+ARCHIVED (wording before the edit; superseded in part by Note NC2, 2026-11-30: an explicit BC6H on a source that is not float and is 8-bit or has alpha is blocked)
+- `pbr_emissive` is BC6H only when the source is float and some finite RGB value exceeds 1.0; otherwise BC7 sRGB. `hdr_sky` is BC6H whatever the source. [O2, S3]
 
 ARCHIVED (wording before the edit; superseded in part by Note JW6, 2026-11-20)
 - Opening a folder closes every dialog and resets the Sets column's drop state and Slot commands. [AE2, BS5]

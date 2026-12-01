@@ -1,22 +1,24 @@
 //! The GPU preview (M3a spec §6.1): encoded mips are uploaded as real BC textures (or as a CPU decode when the
 //! device cannot take them), the source chain as `Rgba16Float`, and one WGSL pass shows a texture with channel
-//! isolation, an alpha mask, an sRGB / UNORM view and a BC6H tone map. The renderer lives in egui_wgpu's
+//! isolation, an alpha mask, an sRGB / UNORM view and an HDR tone map. The renderer lives in egui_wgpu's
 //! callback resources; [`paint`] adds a paint callback that draws one [`Slot`] into a rect.
 mod upload;
 
-pub use upload::{block_layout, can_upload_bc, to_rgba16f, wgpu_format};
+pub use upload::{block_layout, can_upload_bc, srgb_codes_rgba16f, to_rgba16f, wgpu_format};
 
-use crate::model::preview::PreviewOut;
+use crate::model::preview::{PreviewOut, SourceOut};
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 use engine::config::Format;
-use engine::session::SourcePreview;
+use engine::ops::HdrDisplay;
 use std::sync::Arc;
 
 const NO_BC: &str = "This GPU has no BC texture support: showing a CPU decode";
 const NOT_MULTIPLE_OF_4: &str = "Mip size not a multiple of 4: showing a CPU decode";
 /// No notice for a cube: its cross always comes from the CPU decode, which is nothing the user can act on (Note DT26).
 const CUBE: &str = "";
+/// No notice either for linear PBR colour in BC6H: its codes are made from the CPU decode (Note NC6).
+const SRGB_CODES: &str = "";
 const UNCOMPRESSED: &str = "uncompressed format: shown from the CPU decode";
 const TOO_LARGE: &str = "This mip is larger than the GPU texture limit: no preview";
 const NOT_DECODED: &str = "The decoded mips are missing: no preview";
@@ -36,9 +38,9 @@ impl Slot {
 }
 
 /// What the shader does for one draw. `channel`: 0 RGBA, 1 R, 2 G, 3 B, 4 A, 5 alpha as a mask over a
-/// checkerboard. `view_linear`: show the bytes as linear data (re-encoded to sRGB for display). `tonemap`:
-/// Reinhard, for BC6H. `uv_offset`/`uv_scale` map the rect to the part of the texture shown; `mip` is the level
-/// sampled.
+/// checkerboard. `view_linear`: show the bytes as linear data (re-encoded to sRGB for display). `display`: how the
+/// sampled values become the codes the view shows, one of the `DISPLAY_*` modes ([`Params::with_display`]).
+/// `uv_offset`/`uv_scale` map the rect to the part of the texture shown; `mip` is the level sampled.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Params {
@@ -47,7 +49,7 @@ pub struct Params {
     pub mip: f32,
     pub channel: u32,
     pub view_linear: u32,
-    pub tonemap: u32,
+    pub display: u32,
     /// What an HDR value is multiplied by before the tone map: `2^EV` (1 is no change).
     pub exposure: f32,
     /// 1: the picture repeats 3×3 (uv −1..2 wraps).
@@ -56,11 +58,40 @@ pub struct Params {
     pub lens: u32,
 }
 
-/// The uniform buffer: `uv_offset`, `uv_scale`, `mip`, `channel`, `view_linear`, `tonemap`, the slot's own `kind`
+/// The sampled values are the codes: every LDR format, `HdrDisplay::AsUnormCodes` and `AsRawLinear`, and
+/// `AsSrgbCodes`, whose texture already holds the codes ([`srgb_codes_rgba16f`], made by the worker so the sampler
+/// blends codes as it does for that BC7 `_SRGB`).
+pub const DISPLAY_CODES: u32 = 0;
+/// Reinhard with exposure on linear values (`HdrDisplay::ToneMap`).
+pub const DISPLAY_TONE_MAP: u32 = 1;
+/// sRGB-encoded values decoded to linear, then as [`DISPLAY_TONE_MAP`] (`HdrDisplay::ToneMapEncoded`).
+pub const DISPLAY_TONE_MAP_ENCODED: u32 = 2;
+
+/// The uniform buffer: `uv_offset`, `uv_scale`, `mip`, `channel`, `view_linear`, `display`, the slot's own `kind`
 /// (how its channels map to colour), then `exposure`, `tile` and `lens`: 48 bytes, the block's 16-byte alignment.
 const PARAMS_BYTES: usize = 48;
 
 impl Params {
+    /// These params for a pane whose response carries `display` (Note NC6), under the sRGB / UNORM choice
+    /// `view_linear`: the choice applies to the codes, and not at all to a tone-mapped mode (the tone map ends in sRGB).
+    /// The slot must hold that response's upload (an `AsSrgbCodes` one holds the codes the worker made).
+    pub fn with_display(self, display: Option<HdrDisplay>, view_linear: bool) -> Params {
+        let mode = match display {
+            None
+            | Some(HdrDisplay::AsUnormCodes | HdrDisplay::AsRawLinear | HdrDisplay::AsSrgbCodes) => {
+                DISPLAY_CODES
+            }
+            Some(HdrDisplay::ToneMap) => DISPLAY_TONE_MAP,
+            Some(HdrDisplay::ToneMapEncoded) => DISPLAY_TONE_MAP_ENCODED,
+        };
+        let tone_mapped = display.is_some_and(HdrDisplay::tone_mapped);
+        Params {
+            display: mode,
+            view_linear: (view_linear && !tone_mapped) as u32,
+            ..self
+        }
+    }
+
     fn to_bytes(self, kind: u32) -> [u8; PARAMS_BYTES] {
         let mut b = [0u8; PARAMS_BYTES];
         let floats = [
@@ -73,7 +104,7 @@ impl Params {
         for (i, f) in floats.iter().enumerate() {
             b[i * 4..i * 4 + 4].copy_from_slice(&f.to_le_bytes());
         }
-        let words = [self.channel, self.view_linear, self.tonemap, kind];
+        let words = [self.channel, self.view_linear, self.display, kind];
         for (i, w) in words.iter().enumerate() {
             b[20 + i * 4..24 + i * 4].copy_from_slice(&w.to_le_bytes());
         }
@@ -304,20 +335,34 @@ impl PreviewRenderer {
 
     /// The source chain (mips from `src.first_level` on) as `Rgba16Float`. Returns false, with the slot empty,
     /// when there is nothing to show (a DDS input has no source) or the base mip exceeds the device's limit.
-    pub fn set_source(&mut self, rs: &egui_wgpu::RenderState, src: &SourcePreview) -> bool {
+    /// An `AsSrgbCodes` source goes up as the codes the worker made (`SourceOut::codes`, Note NC6), copied as they are;
+    /// one handed over without them does not go up.
+    pub fn set_source(&mut self, rs: &egui_wgpu::RenderState, src: &SourceOut) -> bool {
         self.clear(Slot::Source);
-        let levels: Vec<(u32, u32, &[[f32; 4]])> = src
-            .levels
-            .iter()
-            .map(|l| (l.width, l.height, l.px.as_slice()))
-            .collect();
-        let Some(&(w, h, _)) = levels.first() else {
+        let Some(l) = src.levels.first() else {
             return false;
         };
+        let (w, h) = (l.width, l.height);
         if w.max(h) > self.max_dim {
             return false;
         }
-        match upload::rgba16f_chain(&rs.device, &rs.queue, "preview source", &levels) {
+        let made = if src.display == Some(HdrDisplay::AsSrgbCodes) {
+            let levels: Vec<(u32, u32, &[u8])> = src
+                .levels
+                .iter()
+                .zip(&src.codes)
+                .map(|(l, b)| (l.width, l.height, b.as_slice()))
+                .collect();
+            upload::rgba16f_bytes_chain(&rs.device, &rs.queue, "preview source", &levels)
+        } else {
+            let levels: Vec<(u32, u32, &[[f32; 4]])> = src
+                .levels
+                .iter()
+                .map(|l| (l.width, l.height, l.px.as_slice()))
+                .collect();
+            upload::rgba16f_chain(&rs.device, &rs.queue, "preview source", &levels)
+        };
+        match made {
             Some((texture, _)) => {
                 self.store(&rs.device, Slot::Source, texture, (w, h), KIND_PLAIN);
                 true
@@ -326,7 +371,10 @@ impl PreviewRenderer {
         }
     }
 
-    /// The encoded mips: as a BC texture when the device and the first mip's size allow, else the CPU decode.
+    /// The encoded mips: as a BC texture when the device and the first mip's size allow, else the CPU decode. An
+    /// `AsSrgbCodes` result always goes up as the codes the worker made from its CPU decode
+    /// ([`PreviewOut::upload_codes`], Note NC6), copied as they are, with no notice; one handed over without them
+    /// does not go up.
     pub fn set_encoded(&mut self, rs: &egui_wgpu::RenderState, out: &PreviewOut) -> UploadPath {
         let slot = Slot::Encoded;
         self.clear(slot);
@@ -352,8 +400,11 @@ impl PreviewRenderer {
             return UploadPath::Skipped(TOO_LARGE);
         }
         let kind = kind_of(r.format);
+        let codes = r.display == Some(HdrDisplay::AsSrgbCodes);
         let reason = if cube {
             CUBE
+        } else if codes {
+            SRGB_CODES
         } else if r.format.is_block() && can_upload_bc(self.supports_bc, self.max_dim, base) {
             if let Some((texture, _)) =
                 upload::bc_chain(&rs.device, &rs.queue, r.format, dims, &r.levels)
@@ -369,12 +420,22 @@ impl PreviewRenderer {
         } else {
             NOT_MULTIPLE_OF_4
         };
-        let levels: Vec<(u32, u32, &[[f32; 4]])> = dims
-            .iter()
-            .enumerate()
-            .map_while(|(i, &(w, h))| Some((w, h, out.decoded_mip(i)?)))
-            .collect();
-        match upload::rgba16f_chain(&rs.device, &rs.queue, "preview decoded", &levels) {
+        let made = if codes {
+            let levels: Vec<(u32, u32, &[u8])> = dims
+                .iter()
+                .enumerate()
+                .map_while(|(i, &(w, h))| Some((w, h, out.upload_codes(i)?)))
+                .collect();
+            upload::rgba16f_bytes_chain(&rs.device, &rs.queue, "preview decoded", &levels)
+        } else {
+            let levels: Vec<(u32, u32, &[[f32; 4]])> = dims
+                .iter()
+                .enumerate()
+                .map_while(|(i, &(w, h))| Some((w, h, out.decoded_mip(i)?)))
+                .collect();
+            upload::rgba16f_chain(&rs.device, &rs.queue, "preview decoded", &levels)
+        };
+        match made {
             Some((texture, _)) => {
                 self.store(&rs.device, slot, texture, base, kind);
                 UploadPath::CpuDecoded(reason)
@@ -526,7 +587,7 @@ mod tests {
             mip,
             channel: 0,
             view_linear: 0,
-            tonemap: 0,
+            display: DISPLAY_CODES,
             exposure: 1.0,
             tile: 0,
             lens: 0,
@@ -541,7 +602,7 @@ mod tests {
             mip: 3.0,
             channel: 4,
             view_linear: 1,
-            tonemap: 1,
+            display: DISPLAY_TONE_MAP,
             exposure: 2.0,
             tile: 1,
             lens: 1,

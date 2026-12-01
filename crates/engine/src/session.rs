@@ -12,10 +12,10 @@ use crate::events::{NullSink, Reporter, Stage};
 use crate::helper::FillJob;
 use crate::image::{Rgba32F, SourceInfo};
 use crate::manifest::sha256_json;
-use crate::ops::{linear_to_srgb, Domain};
+use crate::ops::{hdr_display, linear_to_srgb, Domain, HdrDisplay};
 use crate::pack::PackJob;
 use crate::pipeline::{encode_levels, prepare, FileError, FileTracker, Keep};
-use crate::policy::{ResolvedJob, SourceStamp};
+use crate::policy::{content_from_layer, ResolvedJob, SourceStamp};
 use crate::quantize::stored_rgb;
 use crate::skeleton::Skeleton;
 use crate::validate::{validate, ValidationInput, ValidationSummary};
@@ -295,21 +295,39 @@ impl AnalysisCache {
     /// albedo's, not its own (preflight P25). A filled job's is the filled image's (FM31's cache entry), `None` when
     /// that entry is missing: never the analysis of the unfilled source.
     pub fn analysis(&self, job: &ResolvedJob) -> Option<Analysis> {
+        self.read_facts(job, |a, _| a.clone())
+    }
+    /// The job's source facts (bit depth, alpha channel, float), by the same three-way branch as
+    /// [`Self::analysis`]: `None` for a derived job, the filled image's for a filled job, the packed image's for a
+    /// packed job. The GUI's BC6H lock reads them (Note NC5).
+    pub fn source_info(&self, job: &ResolvedJob) -> Option<SourceInfo> {
+        self.read_facts(job, |_, i| *i)
+    }
+    /// `read` on the job's cached analysis and source facts, found by the branch [`Self::analysis`] describes.
+    fn read_facts<R>(
+        &self,
+        job: &ResolvedJob,
+        read: impl FnOnce(&Analysis, &SourceInfo) -> R,
+    ) -> Option<R> {
         if job.derive.is_some() {
             return None;
         }
         if let Some(fill) = &job.fill {
             let key = fill_cache_key(&job.input, job.source, fill, job.profile.alpha.exr_straight)?;
-            return lock(&self.packs).get(&key).map(|e| e.analysis.clone());
+            return lock(&self.packs)
+                .get(&key)
+                .map(|e| read(&e.analysis, &e.info));
         }
         match &job.pack {
             Some(pk) => {
                 let key = pack_cache_key(pk)?;
-                lock(&self.packs).get(&key).map(|e| e.analysis.clone())
+                lock(&self.packs)
+                    .get(&key)
+                    .map(|e| read(&e.analysis, &e.info))
             }
             None => lock(&self.files)
                 .get(&job.input)
-                .map(|e| e.analysis.clone()),
+                .map(|e| read(&e.analysis, &e.info)),
         }
     }
 }
@@ -557,6 +575,7 @@ impl Session {
             first_level: prep.first_level,
             dims: prep.dims,
             levels: prep.chain,
+            display: None,
         })
     }
 
@@ -603,6 +622,7 @@ impl Session {
             prep.dims,
             prep.chain,
             prep.domain,
+            preview_display(job),
         ))
     }
 
@@ -655,10 +675,18 @@ impl Session {
         } else {
             vec![]
         };
+        let display = preview_display(job);
         Ok(PreviewResult {
-            source: stored_source(prep.first_level, prep.dims, prep.chain, prep.domain),
+            source: stored_source(
+                prep.first_level,
+                prep.dims,
+                prep.chain,
+                prep.domain,
+                display,
+            ),
             format: p.format,
             srgb,
+            display,
             levels,
             faces,
             validation: report.summary,
@@ -668,12 +696,22 @@ impl Session {
     }
 }
 
-/// The source side in stored values, mapped as the encoder input is (Note AQ).
+/// How the preview shows `job`'s stored samples (Note NC6), from the job alone: its profile, the HDR fact planning
+/// read from the values the conversion reads (`ResolvedJob::hdr_source`, Note NC11) and whether a layer chose its
+/// content. Decided once per response; the GUI also keys a preview's change signature on it.
+pub fn preview_display(job: &ResolvedJob) -> Option<HdrDisplay> {
+    let p = &job.profile;
+    let real_hdr = p.subtype.category() == Category::Hdr || job.hdr_source;
+    hdr_display(p, real_hdr, content_from_layer(&job.provenance))
+}
+
+/// The source side in stored values, mapped as the encoder input is (Note AQ), shown as `display` says.
 fn stored_source(
     first_level: usize,
     dims: Vec<(u32, u32)>,
     mut levels: Vec<Rgba32F>,
     domain: Domain,
+    display: Option<HdrDisplay>,
 ) -> SourcePreview {
     for p in levels.iter_mut().flat_map(|l| l.px.iter_mut()) {
         let rgb = stored_rgb(p, domain);
@@ -683,6 +721,7 @@ fn stored_source(
         first_level,
         dims,
         levels,
+        display,
     }
 }
 
@@ -701,6 +740,9 @@ pub struct SourcePreview {
     pub first_level: usize,
     pub dims: Vec<(u32, u32)>,
     pub levels: Vec<Rgba32F>,
+    /// How the pane shows these stored samples (Note NC6), `None` for a format that is not half-float and for
+    /// `preview_source`'s working-domain values.
+    pub display: Option<HdrDisplay>,
 }
 
 /// How far a decoded normal map's vectors are from unit length, for one mip. Both fields are NaN for a mip that
@@ -717,6 +759,8 @@ pub struct PreviewResult {
     pub source: SourcePreview,
     pub format: Format,
     pub srgb: bool,
+    /// How the encoded pane shows this result (Note NC6): the mode it was made with, kept while it is stale.
+    pub display: Option<HdrDisplay>,
     pub levels: Vec<Vec<u8>>,
     /// 1 for a 2D texture, 6 for a cube: levels is then face-major, each face's chain the same length.
     pub faces: u8,
@@ -908,7 +952,7 @@ mod tests {
             if subtype == Subtype::ComplexGrass {
                 assert_eq!(prep.domain, Domain::Stored);
             }
-            let src = stored_source(prep.first_level, prep.dims, prep.chain, prep.domain);
+            let src = stored_source(prep.first_level, prep.dims, prep.chain, prep.domain, None);
             for (level, input) in src.levels.iter().zip(&prep.inputs) {
                 let EncoderInput::Ldr(want) = input else {
                     panic!("{name}: not LDR")
