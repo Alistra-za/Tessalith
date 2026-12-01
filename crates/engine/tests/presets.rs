@@ -154,6 +154,8 @@ fn preset_targets_and_default_preset_agree() {
         assert_eq!(r.get(default_preset_for(t)).unwrap().target, Some(t));
     }
     assert_eq!(default_preset_for(Target::Cs), DEFAULT_PRESET);
+    // Note NC8: cs-standard is opt-in; Quality stays the cs default.
+    assert_eq!(DEFAULT_PRESET, "cs-quality");
     assert!(r.get(BASE_ID).unwrap().hidden);
     let ids: Vec<_> = r.selectable().iter().map(|p| p.id.clone()).collect();
     assert_eq!(
@@ -161,6 +163,7 @@ fn preset_targets_and_default_preset_agree() {
         [
             "cs-compact",
             "cs-quality",
+            "cs-standard",
             "fast-preview",
             "vanilla-compact",
             "vanilla-quality"

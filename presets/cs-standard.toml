@@ -1,0 +1,47 @@
+schema_version = 1
+id = "cs-standard"
+version = "3.3.0"
+base = "cs-quality"
+target = "cs"
+description = "CS – Standard: BC1 for opaque PBR albedo (perceptual) and RMAOS (Channel weighted), BC7 otherwise; RMAOS, subsurface, fuzz and coat normal at half the albedo's size (larger side above 512)."
+
+# BC1 for opaque PBR albedo (DECISIONS Note NC8, ruling P10). "No alpha" is cs-compact's reading: no alpha channel, or
+# varying alpha its meshes drop (owner O1, M6 Track E), and alpha constant 255. Other colour stays as in cs-quality.
+[[rules]]
+match = { alpha = "none", subtypes = ["pbr_albedo"] }
+overrides = { format = "bc1", color = { tag = "srgb" }, encoder = { perceptual = true } }
+
+[[rules]]
+match = { alpha = "constant255", subtypes = ["pbr_albedo"] }
+overrides = { format = "bc1", color = { tag = "srgb" }, encoder = { perceptual = true } }
+
+# RMAOS alpha is specular, which CS reads (ruling P11). The policy is set here so analysis never replaces the base's
+# `data` with `remove` for an alpha it classes constant 255: that would erase sparse specular zeros.
+[[rules]]
+match = { subtypes = ["rmaos"] }
+overrides = { alpha = { policy = "data" } }
+
+# BC1 only for an RMAOS whose source has no alpha channel or alpha exactly 255 everywhere (BC1 decodes alpha 1.0).
+# No resize here, so the slot-1 half size below holds.
+[[rules]]
+match = { source_alpha = "absent", subtypes = ["rmaos"] }
+overrides = { format = "bc1", encoder = { bc1_weights = "channel" } }
+
+[[rules]]
+match = { source_alpha = "opaque", subtypes = ["rmaos"] }
+overrides = { format = "bc1", encoder = { bc1_weights = "channel" } }
+
+# Half the slot-1 map's size: both sides halve when the larger is above 512, and a map already smaller is not halved
+# again (owner, 2026-11-03, Note FM44).
+[subtypes.rmaos]
+resize = "half"
+resize_relative_to = "slot1"
+[subtypes.pbr_subsurface]
+resize = "half"
+resize_relative_to = "slot1"
+[subtypes.pbr_fuzz]
+resize = "half"
+resize_relative_to = "slot1"
+[subtypes.coat_normal]
+resize = "half"
+resize_relative_to = "slot1"

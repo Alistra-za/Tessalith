@@ -271,6 +271,28 @@ fn an_alias_branch_shows_what_its_files_get_on_top_of_the_canonical_branch() {
     assert_eq!(b.profile.as_ref().unwrap().format, Format::Bc7);
 }
 
+/// Note NC8: cs-standard's BC1 rules for RMAOS match on the source's own alpha, so the suffix preview shows them as
+/// conditional on the source ("+ rules by alpha"), not as applied: the `_rmaos` branch stays BC7 without channel
+/// weights, at the preset's half size.
+#[test]
+fn a_standard_rmaos_branch_shows_its_bc1_rules_as_conditional() {
+    let d = tempfile::tempdir().unwrap();
+    let mut pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+    pm.select("cs-standard");
+    assert_eq!(pm.status(), &Ok(()));
+    let row = pm.row(Subtype::Rmaos).unwrap();
+    let b = row.branches.iter().find(|b| b.suffix == "rmaos").unwrap();
+    assert!(b.by_alpha);
+    let p = b.profile.as_ref().unwrap();
+    assert_eq!(
+        (p.format, p.encoder.bc1_weights, p.resize),
+        (Format::Bc7, None, ResizeMode::Half)
+    );
+    // An editable copy loads as the built-in does.
+    pm.duplicate();
+    assert_eq!(pm.status(), &Ok(()));
+}
+
 #[test]
 fn a_new_built_in_branch_goes_after_every_hand_written_rule() {
     let d = tempfile::tempdir().unwrap();

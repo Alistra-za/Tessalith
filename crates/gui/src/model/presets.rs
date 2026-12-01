@@ -174,7 +174,7 @@ pub struct Branch {
     /// `encoder.bc1_weights` (every other rule kept, a base's rule of the same shape included), which the BC1/BC3
     /// weighting row writes over; `None` when that rule sets neither, or when the profile does not resolve.
     pub weighting_inherited: Option<Profile>,
-    /// A rule on alpha content may also apply; it is left out of `profile`.
+    /// A rule on alpha content or the source's own alpha may also apply; it is left out of `profile`.
     pub by_alpha: bool,
     /// The fields the branch sets (a format and its tag count once).
     pub overrides: usize,
@@ -189,7 +189,8 @@ struct BranchFacts<'a> {
 
 impl BranchFacts<'_> {
     /// Whether `r` applies to such a file (`policy::rule_matches` on these facts): `None` when it turns on alpha
-    /// content. A rule on a path (other than the alias's glob) or a set's members cannot be known and is left out.
+    /// content or the source's own alpha (Note NC8). A rule on a path (other than the alias's glob) or a set's members
+    /// cannot be known and is left out.
     fn applies(&self, r: &engine::presets::Rule) -> Option<bool> {
         let m = &r.matcher;
         let known = r.subtype.is_none_or(|s| s == self.st)
@@ -201,8 +202,9 @@ impl BranchFacts<'_> {
                 .as_deref()
                 .is_none_or(|g| self.alias.is_some_and(|a| g == remap_glob(a)))
             && m.set_has.is_none();
-        match (known, m.alpha) {
-            (true, Some(_)) => None,
+        let on_source = m.alpha.is_some() || m.source_alpha.is_some();
+        match (known, on_source) {
+            (true, true) => None,
             (k, _) => Some(k),
         }
     }
@@ -213,7 +215,8 @@ impl BranchFacts<'_> {
         let shape = r.subtype.is_none()
             && m.subtypes == [self.st]
             && m.set_has.is_none()
-            && m.alpha.is_none();
+            && m.alpha.is_none()
+            && m.source_alpha.is_none();
         shape
             && match self.alias {
                 Some(a) => m.suffix.is_none() && m.glob.as_deref() == Some(remap_glob(a).as_str()),

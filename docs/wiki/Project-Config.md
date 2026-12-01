@@ -97,7 +97,7 @@ Both take a partial profile: any of the [fields](Project-Config-Fields.md#fields
 
 ```toml
 [[rules]]
-match = { glob = "...", suffix = "...", set_has = "...", alpha = "...", subtypes = ["..."] }
+match = { glob = "...", suffix = "...", set_has = "...", alpha = "...", source_alpha = "...", subtypes = ["..."] }
 subtype = "<type id>"         # optional
 overrides = { ... }           # optional partial profile
 ```
@@ -108,6 +108,7 @@ overrides = { ... }           # optional partial profile
 | `suffix` | The file's recognised suffix without the underscore, such as `"n"` or `"rmaos"`. `""` means no suffix (the colour map). |
 | `set_has` | The file's texture set contains a member with this suffix. |
 | `alpha` | The source's alpha content: `"none"` (no alpha channel, or varying alpha that scanned meshes decided to remove), `"constant255"`, `"varying"`. |
+| `source_alpha` | The source file's own alpha; meshes and `alpha.policy` never change it. `"absent"`: no alpha channel. `"opaque"`: alpha exactly 255 on every texel. `"not_varying"`: no alpha channel, or `"constant255"` above. A packed map matches only once its image is built. <!-- D:NC8 --> |
 | `subtypes` | The file's type is one of these. A rule with this key never decides a type; it only adds settings once the type is known. |
 
 - All given match keys must match. A rule with no match keys matches everything.

@@ -4,7 +4,15 @@ One entry per built-in preset version. A preset's version moves at a release, an
 resolves to differently. The version alone re-encodes nothing: `--on-existing if-changed` compares an output's resolved
 profile and its encode version.
 
-## 2026-11-30 - sdc 3.3.0 (presets stay 3.0.0)
+## 2026-11-30 - sdc 3.3.0 (presets stay 3.0.0; new `cs-standard` 3.3.0)
+
+- New built-in `cs-standard` 3.3.0, based on `cs-quality`, for `cs`. It is opt-in: `cs-quality` stays the default.
+  - An opaque `pbr_albedo` is BC1 sRGB with `encoder.perceptual = true`. Opaque is `cs-compact`'s reading: rules
+    matching `alpha = "none"` or `alpha = "constant255"`.
+  - An `rmaos` whose source has no alpha channel or alpha 255 on every texel (`source_alpha = "absent"` or `"opaque"`)
+    is BC1 with `encoder.bc1_weights = "channel"`. Every `rmaos` keeps `alpha.policy = "data"` through a rule, so
+    analysis never removes a constant-255 alpha's sparse zeros.
+  - `rmaos`, `pbr_subsurface`, `pbr_fuzz` and `coat_normal` have `resize = "half"` and `resize_relative_to = "slot1"`.
 
 - `sdc-base` sets `alpha.exact_opaque = true` (the channel guard's A) for `pbr_subsurface` and `pbr_fuzz`, whose alpha
   is a weight: in BC7, a 4x4 block whose alpha is 0 or 255 throughout now decodes it exactly. Other formats ignore it.

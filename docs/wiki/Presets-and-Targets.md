@@ -30,6 +30,7 @@ What a target changes lives with the thing it changes:
 |---|---|---|
 | `cs-quality` | `cs` | The default. Community Shaders including TruePBR; bc7e at `veryslow`; BC6H for HDR emissive. Adds nothing to the base defaults. |
 | `cs-compact` | `cs` | Smaller files: BC1 for opaque colour maps at full size, other maps at half size, BC4/BC5 search radius `fast`. |
+| `cs-standard` | `cs` | Between `cs-quality` and `cs-compact`. An opaque PBR albedo is perceptual BC1; opaque means what it means in `cs-compact` (no alpha, alpha at or near 255, or alpha its meshes drop). An `_rmaos` with no alpha channel, or alpha 255 on every texel, is channel-weighted BC1; any other `_rmaos` stays BC7 and keeps its alpha as specular. `_rmaos`, `_s`, `_f` and `_cnr` shrink to half the albedo's size, but not below 512 on the larger side, and a smaller map is never enlarged. Every other map is as in `cs-quality`. <!-- D:NC8 --> |
 | `vanilla-quality` | `vanilla` | Bethesda shaders. No `_SRGB`, no BC6H. `diffuse` and `glow` use perceptual encoding in BC1, BC3 and BC7. <!-- D:FM43 --> |
 | `vanilla-compact` | `vanilla` | The vanilla version of `cs-compact`, with perceptual BC1. |
 | `fast-preview` | none (uses the batch target) | bc7e `fast`, BC4/BC5 search radius `fast`, BC1 search `fast`, PSNR validation on the smallest mip only. <!-- D:HY17 --> |

@@ -827,7 +827,7 @@ fn builtin_profile_hashes_are_pinned() {
     ids.push("sdc-base".into());
     ids.sort();
     ids.dedup();
-    assert_eq!(ids.len(), 6, "a new built-in preset: check it is pinned");
+    assert_eq!(ids.len(), 7, "a new built-in preset: check it is pinned");
     let mut observed = BTreeMap::new();
     for id in &ids {
         for (target, tid) in [(Target::Cs, "cs"), (Target::Vanilla, "vanilla")] {

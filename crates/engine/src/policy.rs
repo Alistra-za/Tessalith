@@ -183,7 +183,8 @@ fn glob_match(glob: &str, f: &FileFacts) -> bool {
 
 /// `st` is the sub-type being resolved, or `None` while it is being decided: a rule with `match.subtypes` then never
 /// matches (DECISIONS Note T2). `alpha` is the alpha content `match.alpha` is compared with (usually
-/// `f.analysis.alpha`); `None` = a rule that matches on `alpha` never matches.
+/// `f.analysis.alpha`); `None` = a rule that matches on `alpha` or `source_alpha` never matches (a packed map's
+/// placeholder). `source_alpha` reads `f.info` and `f.analysis`, never `alpha`'s value (Note NC8).
 pub fn rule_matches(
     m: &RuleMatch,
     f: &FileFacts,
@@ -198,6 +199,8 @@ pub fn rule_matches(
             .as_deref()
             .is_none_or(|s| f.set.suffixes.contains(&s.to_ascii_lowercase()))
         && m.alpha.is_none_or(|a| Some(a) == alpha)
+        && m.source_alpha
+            .is_none_or(|s| alpha.is_some() && s.matches(f.info, f.analysis))
         && (m.subtypes.is_empty() || st.is_some_and(|s| m.subtypes.contains(&s)))
 }
 
@@ -639,8 +642,9 @@ pub fn layered_profile(
 }
 
 /// `layered_profile` for a packed output whose image does not exist yet (DECISIONS Note M6): `f.analysis` is a
-/// placeholder, so rules that match on `alpha` (whatever the value) are ignored. No `check_profile` runs on it, so
-/// FMT-BC6H-SOURCE never judges the placeholder's facts; pass two (`finish_recipe`) checks the packed image (Note NC2).
+/// placeholder, so rules that match on `alpha` or `source_alpha` (whatever the value) are ignored. No `check_profile`
+/// runs on it, so FMT-BC6H-SOURCE never judges the placeholder's facts; pass two (`finish_recipe`) checks the packed
+/// image (Note NC2).
 pub fn layered_profile_placeholder(
     ctx: &ResolveCtx,
     f: &FileFacts,
