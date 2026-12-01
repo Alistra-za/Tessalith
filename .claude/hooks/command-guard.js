@@ -2,13 +2,14 @@
 // (CLAUDE.md, .claude/mistakes/). Each deny says what to do instead. It allows by default, and any error of its own
 // allows too, so a bug here never blocks work. A push it can't classify because a git lookup failed asks instead.
 // Run: node .claude/hooks/command-guard.js < payload.json
-// The rules apply only to commands and files aimed at this repo (its main checkout or a worktree under it): the target
-// is resolved from `git -C`, `cargo --manifest-path` / `-C`, a path operand of Remove-Item, `cd` / Set-Location
+// The rules apply only to commands and files aimed at this repo: the target's nearest `.git` is the main checkout or a
+// direct .worktrees/<name> child (a clone nested inside is out). The target is resolved from `git -C`, `cargo --manifest-path` / `-C`, a path operand of Remove-Item, `cd` / Set-Location
 // prefixes, then the cwd. An explicit target wins over the cwd in both directions.
 // .claude/settings.json runs it for sessions started in the repo. The owner's sessions start in the folder above, so
 // his user hook runs a reviewed copy of this file and passes the repo root to `check`.
 'use strict';
 const { spawnSync } = require('child_process');
+const fs = require('fs');
 const path = require('path');
 
 // This repo's main checkout: the folder above .claude, or the checkout that holds .worktrees/<name>.
@@ -26,7 +27,8 @@ const active = () => sameDir(HOOK_ROOT, CONVERTER) || sameDir(path.dirname(HOOK_
 
 // Marks string literals: quotes, PowerShell here-strings and Bash heredoc bodies. Returns a copy of `s` with each
 // literal's inside filled with `x` (lengths kept) plus the body ranges, so separators inside text don't count and a
-// heredoc or here-string body is never an argument.
+// heredoc or here-string body is never an argument. A comment (an unquoted `#` that starts a word, to the end of the
+// line, in Bash and PowerShell) becomes spaces.
 function scan(s, tool) {
   const esc = tool === 'PowerShell' ? '`' : '\\';
   const out = s.split('');
@@ -35,6 +37,13 @@ function scan(s, tool) {
     let from = i + 1;
     let end = -1;
     let body = false;
+    if (s[i] === '#' && (i === 0 || /[\s;|&(]/.test(s[i - 1]))) {
+      let e = s.indexOf('\n', i);
+      if (e < 0) e = s.length;
+      for (let k = i; k < e; k++) out[k] = ' ';
+      i = e;
+      continue;
+    }
     const here = esc === '\\' && s[i] === '<' ? /^<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1[^\n]*\n/.exec(s.slice(i)) : null;
     if (here) {
       from = i + here[0].length - 1;
@@ -130,11 +139,21 @@ const KEEP = /(^|[\\/])(feat[\\/])?(plain-normal-pbr|review-e-problems)[\\/]?$/i
 const PUSH_OK = /^(main|master|release\/.+|nif\/.+)$/;
 const TRIPLE = 'x86_64-pc-windows-msvc';
 
-// Whether `dir` is `root` or a folder under it (a worktree, a crate). `converter-nif-p1` is not under `converter`.
+// The checkout `dir` belongs to: the nearest folder at or above it holding `.git` (a folder, or a worktree's file).
+function gitTop(dir) {
+  for (let d = path.resolve(winPath(dir)); ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, '.git'))) return d;
+    if (path.dirname(d) === d) return null;
+  }
+}
+
+// Whether `dir` is in the repo at `root`: its checkout is `root` or a direct `root/.worktrees/<name>` child. A folder
+// under the converter holding its own `.git` (a nested clone) is not; neither is `converter-nif-p1`.
 function inRepo(dir, root) {
-  const d = path.resolve(winPath(dir)).toLowerCase();
-  const r = path.resolve(winPath(root)).toLowerCase().replace(/[\\/]+$/, '');
-  return d === r || d.startsWith(r + path.sep);
+  const top = gitTop(dir);
+  if (!top) return false;
+  const r = path.resolve(winPath(root));
+  return sameDir(top, r) || sameDir(path.dirname(top), path.join(r, '.worktrees'));
 }
 
 class GitFail extends Error {}
@@ -259,21 +278,32 @@ function checkGit(toks, ei, dir, root) {
 
 function checkGitSub(sub, args, gdir) {
   if (sub === 'add') {
-    let ops = [];
+    const ops = [];
     let update = false;
+    let all = false;
     let dashes = false;
     for (const a of args) {
       const t = a.v;
       if (!dashes && t === '--') { dashes = true; continue; }
-      if (!dashes && t.startsWith('-')) {
-        if (t === '-N' || t === '--intent-to-add') return null;
-        if (t === '--all' || t === '--no-ignore-removal' || /^-[a-zA-Z]*A[a-zA-Z]*$/.test(t)) return STAGE;
-        if (t === '--update' || /^-[a-zA-Z]*u[a-zA-Z]*$/.test(t)) update = true;
+      if (!dashes && t.startsWith('--')) {
+        if (t === '--intent-to-add' || t === '--dry-run') return null; // stages nothing
+        if (t === '--all' || t === '--no-ignore-removal') all = true;
+        if (t === '--update') update = true;
+        continue;
+      }
+      if (!dashes && t.length > 1 && t.startsWith('-')) {
+        for (const ch of t.slice(1)) {
+          if (ch === 'N' || ch === 'n') return null; // -N intent-to-add, -n dry run
+          if (ch === 'A') all = true;
+          if (ch === 'u') update = true;
+        }
         continue;
       }
       ops.push(t);
     }
-    if (ops.some((t) => t === '.' || t === './' || t === ':/' || t === ':' || t === '*')) return STAGE;
+    if (all) return STAGE;
+    // The whole tree: `.`, `./`, `.\`, `:/`, `:`, `*`.
+    if (ops.some((t) => /^(\.|:|\*)$/.test(t.replace(/[\\/]+$/, '')))) return STAGE;
     if (update && ops.length === 0) return STAGE;
     return null;
   }
@@ -284,7 +314,8 @@ function checkGitSub(sub, args, gdir) {
       if (t === '--') break;
       if (t === '--all') return COMMIT_ALL;
       if (valueLong.test(t)) { k++; continue; }
-      if (/^-[a-zA-Z]+$/.test(t)) {
+      if (/^-[a-zA-Z]/.test(t)) {
+        // A cluster, letter by letter up to the first value-taking letter (`-am"msg"`, `-amFix`).
         for (let c = 1; c < t.length; c++) {
           const ch = t[c];
           if ('mFCct'.includes(ch)) { if (c === t.length - 1) k++; break; } // takes a value: the rest or the next token
