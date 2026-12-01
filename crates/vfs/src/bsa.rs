@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 const INCLUDE_DIR_NAMES: u32 = 0x1;
 const INCLUDE_FILE_NAMES: u32 = 0x2;
 const COMPRESSED_DEFAULT: u32 = 0x4;
-const EMBED_NAMES: u32 = 0x100;
+pub(crate) const EMBED_NAMES: u32 = 0x100;
 pub(crate) const MAX_ENTRY: usize = 512 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -60,8 +60,46 @@ fn u32le(f: &mut impl Read) -> Result<u32, VfsError> {
     Ok(u32::from_le_bytes(rd::<4>(f)?))
 }
 
+/// What `Bsa::open` parses but does not keep.
+pub(crate) struct Raw {
+    pub file_flags: u16,
+    /// Stored folder names, trailing NUL stripped, folder record order.
+    pub folders: Vec<Vec<u8>>,
+    /// Per entry, the index of its folder in `folders`.
+    pub folder_of: Vec<u32>,
+    /// Stored file names, record order.
+    pub names: Vec<Vec<u8>>,
+}
+
+/// `Bsa::open` plus what it drops: the file flags and the stored name bytes (Note IL1).
+pub(crate) fn open_with_raw(path: &Path) -> Result<(Bsa, Raw), VfsError> {
+    let mut raw = Raw {
+        file_flags: 0,
+        folders: Vec::new(),
+        folder_of: Vec::new(),
+        names: Vec::new(),
+    };
+    let bsa = Bsa::parse(path, Some(&mut raw))?;
+    Ok((bsa, raw))
+}
+
 impl Bsa {
     pub fn open(path: &Path) -> Result<Bsa, VfsError> {
+        Self::parse(path, None)
+    }
+
+    /// The file's length when it was opened.
+    pub(crate) fn file_len(&self) -> u64 {
+        self.len
+    }
+
+    /// A positional read through the handle `open` kept.
+    pub(crate) fn read_at(&self, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+        read_exact_at(&self.file, buf, offset)
+    }
+
+    /// The one parse behind `open` and `open_with_raw`; with `raw` as `None` it keeps nothing more than `Bsa`.
+    fn parse(path: &Path, mut raw: Option<&mut Raw>) -> Result<Bsa, VfsError> {
         let file = std::fs::File::open(path)?;
         let file_total = file.metadata()?.len();
         let mut f = std::io::BufReader::new(file);
@@ -79,7 +117,10 @@ impl Bsa {
         let nfiles = u32le(&mut f)? as usize;
         let _folder_len = u32le(&mut f)?;
         let file_len = u32le(&mut f)? as usize;
-        rd::<4>(&mut f)?; // file flags + padding
+        let file_flags = rd::<4>(&mut f)?; // file flags + padding
+        if let Some(r) = raw.as_deref_mut() {
+            r.file_flags = u16::from_le_bytes([file_flags[0], file_flags[1]]);
+        }
         if folder_off != 36
             || flags & (INCLUDE_DIR_NAMES | INCLUDE_FILE_NAMES)
                 != (INCLUDE_DIR_NAMES | INCLUDE_FILE_NAMES)
@@ -107,8 +148,13 @@ impl Bsa {
             f.read_exact(&mut name)?;
             // Raw name kept once per folder; entries hold an index (audit item 21). Names are joined and canonicalised
             // together so trimming matches the old per-entry join exactly.
-            folders.push(lossy(name.strip_suffix(&[0]).unwrap_or(&name)));
+            let stored = name.strip_suffix(&[0]).unwrap_or(&name);
+            folders.push(lossy(stored));
             let folder = (folders.len() - 1) as u32;
+            if let Some(r) = raw.as_deref_mut() {
+                r.folders.push(stored.to_vec());
+                r.folder_of.resize(r.folder_of.len() + count, folder);
+            }
             for _ in 0..count {
                 let r = rd::<16>(&mut f)?;
                 let size = u32::from_le_bytes(r[8..12].try_into().unwrap());
@@ -130,6 +176,9 @@ impl Bsa {
             .collect();
         if names.len() < nfiles {
             return Err(VfsError::Corrupt("fewer file names than records".into()));
+        }
+        if let Some(r) = raw {
+            r.names = names[..nfiles].iter().map(|n| n.to_vec()).collect();
         }
         let entries = recs
             .into_iter()
