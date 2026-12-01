@@ -118,7 +118,7 @@ def hbars(y0, rows, nbars, x0, x1, vmin, vmax, base, ticks, label_x=10,
 
 # ------------------------------------------------------- chart 1: BC7 encoders
 # s/Mpix of Tessalith 3.2's BC7 at `veryslow` and `max` (speed-2026-11-30, encoder-benchmark.md); None = not timed.
-BC7_SPEED = (None, None)
+BC7_SPEED = (0.11, 0.28)
 
 
 def chart_bc7():
@@ -191,16 +191,16 @@ def chart_bc7():
                 b += text(xa - 5, by + 9, lab, "s", "end")
             else:
                 b += text(xb + 5, by + 9, lab, "s")
-    b += text(10, bot + 40, "‡ Tessalith's opt-in effort (encoder.effort = \"max\"). Tessalith's 3.2 speeds are "
-              "being re-timed.", "s")
+    b += text(10, bot + 40, "‡ Tessalith's opt-in effort (encoder.effort = \"max\"). Tessalith's speeds: 2026-12-01, "
+              "beside upstream u5 at 0.22 s.", "s")
     b += text(10, bot + 56, "Tessalith's rows are its patched bc7e; u6 and u4 are upstream. ~ means approximate. "
               "Speed bars start at 0.01 s.", "s")
     b += text(10, bot + 72, "A pale tail marks a range. The 0.03–0.09 s range is shared by NVTT Normal (GPU) "
               "and texconv GPU.", "s")
     desc = ("Back-to-back bar chart of BC7 encoders. Left bars show speed in seconds per megapixel "
             "on a log scale, shorter is faster. Right bars show quality in dB against bc7e u6. "
-            "Tessalith's default, veryslow (in bold), scores +0.18 dB RGB and +0.05 dB alpha, and its "
-            "opt-in max +0.36 and +0.14; their speeds are not timed yet. Upstream u6 takes 0.28 s. NVTT Production, Compressonator and texconv CPU take 14 to 33 s and score below u6. "
+            "Tessalith's default, veryslow (in bold), scores +0.18 dB RGB and +0.05 dB alpha at 0.11 s per "
+            "megapixel, faster than u6 at 0.28 s. Its opt-in max scores +0.36 and +0.14 at 0.28 s. NVTT Production, Compressonator and texconv CPU take 14 to 33 s and score below u6. "
             "GPU encoders take 0.03 to 0.09 s and lose 1.4 to 2.8 dB.")
     return svg(780, bot + 82, "BC7 encoders: speed against quality", desc, b)
 
@@ -209,12 +209,20 @@ def chart_bc7():
 # s/Mpix per format, in the order Tessalith default, Tessalith fast (BC1 only), Intel ISPC, NVTT 3,
 # Compressonator, texconv (CPU); BC6H's ISPC is upstream veryslow. From speed-2026-11-30 (encoder-benchmark.md);
 # None = not timed.
-SPEED = {f: [None] * 6 for f in ("bc1", "bc3", "bc4", "bc5", "bc6h")}
+SPEED = {
+    "bc1": [0.0356, 0.0197, 0.0342, 0.0218, 0.0725, 0.0198],
+    "bc3": [0.0411, None, 0.0373, 0.0271, 0.0749, 0.0175],
+    "bc4": [0.0224, None, 0.0165, 0.3227, 0.0316, 0.0074],
+    "bc5": [0.0366, None, 0.045, 1.0642, 0.0895, 0.0163],
+    "bc6h": [0.0546, None, 0.1899, 2.7231, None, 10.6926],
+}
 FORMATS_DESC = (
-    "Back-to-back bar charts for BC1, BC3, BC4, BC5 and BC6H. Left bars are for encode speed in seconds per "
-    "megapixel on a log scale, not timed yet. Right bars show each encoder's PSNR difference from "
+    "Back-to-back bar charts for BC1, BC3, BC4, BC5 and BC6H. Left bars show encode speed in seconds per "
+    "megapixel on a log scale, shorter is faster. Right bars show each encoder's PSNR difference from "
     "Tessalith's default on that format's own images. Tessalith's default scores highest or level on every "
-    "format; its BC1 fast setting scores 0.1 dB lower.")
+    "format; its BC1 fast setting scores 0.1 dB lower in about 55% of the time. texconv is the fastest on "
+    "BC3, BC4 and BC5, NVTT the slowest on BC4 and BC5, texconv's CPU path the slowest on BC6H, and "
+    "Tessalith's BC6H the fastest timed.")
 FORMATS_DESC_PART = ("Back-to-back bar charts for %s: encode speed in seconds per megapixel on a log scale on "
                      "the left, PSNR difference from Tessalith's default on the right.")
 # Encoder colours, as in the BC7 chart: Tessalith blue, then the colour-slot order.

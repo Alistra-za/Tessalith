@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 978" width="780" height="978" role="img" aria-labelledby="t d">
 <title id="t">Other formats: speed and PSNR against Tessalith's default</title>
-<desc id="d">Back-to-back bar charts for BC1, BC3, BC4, BC5 and BC6H. Left bars are for encode speed in seconds per megapixel on a log scale, not timed yet. Right bars show each encoder's PSNR difference from Tessalith's default on that format's own images. Tessalith's default scores highest or level on every format; its BC1 fast setting scores 0.1 dB lower.</desc>
+<desc id="d">Back-to-back bar charts for BC1, BC3, BC4, BC5 and BC6H. Left bars show encode speed in seconds per megapixel on a log scale, shorter is faster. Right bars show each encoder's PSNR difference from Tessalith's default on that format's own images. Tessalith's default scores highest or level on every format; its BC1 fast setting scores 0.1 dB lower in about 55% of the time. texconv is the fastest on BC3, BC4 and BC5, NVTT the slowest on BC4 and BC5, texconv's CPU path the slowest on BC6H, and Tessalith's BC6H the fastest timed.</desc>
 <style>
 svg{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;
 --ink:#1f2328;--mute:#59636e;--grid:#d1d9e0;--bg:#ffffff;--c0:#2a78d6;--c1:#eb6834;--c2:#1baf7a;--c3:#6250d6;--c4:#e87ba4;}
@@ -58,35 +58,41 @@ text{fill:var(--ink);font-size:12px;paint-order:stroke;stroke:var(--bg);stroke-w
 <text x="10.0" y="117.0" class="b" text-anchor="start">BC1 colour</text>
 <text x="88.0" y="117.0" class="s" text-anchor="start">RGB PSNR, 93 colour maps. Solid: NVIDIA decode; pale: AMD decode</text>
 <text x="302.0" y="145.0" class="b" text-anchor="start">Tessalith default</text>
-<text x="285.0" y="145.0" class="s" text-anchor="end">not timed</text>
+<rect x="203.4" y="135.0" width="86.6" height="12" class="f0"/>
+<text x="198.4" y="145.0" class="s" text-anchor="end">0.036</text>
 <text x="758.2" y="139.0" class="s" text-anchor="start">0</text>
 <text x="758.2" y="151.0" class="s" text-anchor="start">0</text>
 <text x="302.0" y="175.0" class="" text-anchor="start">Tessalith fast</text>
-<text x="285.0" y="175.0" class="s" text-anchor="end">not timed</text>
+<rect x="217.7" y="165.0" width="72.3" height="12" class="f0"/>
+<text x="212.7" y="175.0" class="s" text-anchor="end">0.020</text>
 <rect x="749.2" y="160.0" width="4.1" height="10" class="f0"/>
 <text x="744.2" y="169.0" class="s" text-anchor="end">−0.10</text>
 <rect x="749.1" y="172.0" width="4.2" height="10" class="f0 lt"/>
 <text x="744.1" y="181.0" class="s" text-anchor="end">−0.10</text>
 <text x="302.0" y="205.0" class="" text-anchor="start">Intel ISPC</text>
-<text x="285.0" y="205.0" class="s" text-anchor="end">not timed</text>
+<rect x="204.3" y="195.0" width="85.7" height="12" class="f1"/>
+<text x="199.3" y="205.0" class="s" text-anchor="end">0.034</text>
 <rect x="689.5" y="190.0" width="63.7" height="10" class="f1"/>
 <text x="684.5" y="199.0" class="s" text-anchor="end">−1.52</text>
 <rect x="679.8" y="202.0" width="73.4" height="10" class="f1 lt"/>
 <text x="674.8" y="211.0" class="s" text-anchor="end">−1.75</text>
 <text x="302.0" y="235.0" class="" text-anchor="start">NVTT 3 -highest</text>
-<text x="285.0" y="235.0" class="s" text-anchor="end">not timed</text>
+<rect x="215.3" y="225.0" width="74.7" height="12" class="f2"/>
+<text x="210.3" y="235.0" class="s" text-anchor="end">0.022</text>
 <rect x="747.8" y="220.0" width="5.5" height="10" class="f2"/>
 <text x="742.8" y="229.0" class="s" text-anchor="end">−0.13</text>
 <rect x="747.8" y="232.0" width="5.5" height="10" class="f2 lt"/>
 <text x="742.8" y="241.0" class="s" text-anchor="end">−0.13</text>
 <text x="302.0" y="265.0" class="" text-anchor="start">Compressonator q1.0</text>
-<text x="285.0" y="265.0" class="s" text-anchor="end">not timed</text>
+<rect x="186.1" y="255.0" width="103.9" height="12" class="f3"/>
+<text x="181.1" y="265.0" class="s" text-anchor="end">0.072</text>
 <rect x="724.7" y="250.0" width="28.5" height="10" class="f3"/>
 <text x="719.7" y="259.0" class="s" text-anchor="end">−0.68</text>
 <rect x="718.8" y="262.0" width="34.4" height="10" class="f3 lt"/>
 <text x="713.8" y="271.0" class="s" text-anchor="end">−0.82</text>
 <text x="302.0" y="295.0" class="" text-anchor="start">texconv (CPU)</text>
-<text x="285.0" y="295.0" class="s" text-anchor="end">not timed</text>
+<rect x="217.6" y="285.0" width="72.4" height="12" class="f4"/>
+<text x="212.6" y="295.0" class="s" text-anchor="end">0.020</text>
 <rect x="660.5" y="280.0" width="92.7" height="10" class="f4"/>
 <text x="655.5" y="289.0" class="s" text-anchor="end">−2.21</text>
 <rect x="650.5" y="292.0" width="102.7" height="10" class="f4 lt"/>
@@ -94,29 +100,34 @@ text{fill:var(--ink);font-size:12px;paint-order:stroke;stroke:var(--bg);stroke-w
 <text x="10.0" y="323.0" class="b" text-anchor="start">BC3 colour + alpha</text>
 <text x="144.0" y="323.0" class="s" text-anchor="start">solid: smooth alpha, premultiplied PSNR (96); pale: cutout alpha PSNR (95)</text>
 <text x="302.0" y="351.0" class="b" text-anchor="start">Tessalith default</text>
-<text x="285.0" y="351.0" class="s" text-anchor="end">not timed</text>
+<rect x="199.9" y="341.0" width="90.1" height="12" class="f0"/>
+<text x="194.9" y="351.0" class="s" text-anchor="end">0.041</text>
 <text x="758.2" y="345.0" class="s" text-anchor="start">0</text>
 <text x="758.2" y="357.0" class="s" text-anchor="start">0</text>
 <text x="302.0" y="381.0" class="" text-anchor="start">Intel ISPC</text>
-<text x="285.0" y="381.0" class="s" text-anchor="end">not timed</text>
+<rect x="202.2" y="371.0" width="87.8" height="12" class="f1"/>
+<text x="197.2" y="381.0" class="s" text-anchor="end">0.037</text>
 <rect x="689.1" y="366.0" width="64.2" height="10" class="f1"/>
 <text x="684.1" y="375.0" class="s" text-anchor="end">−1.53</text>
 <rect x="561.6" y="378.0" width="191.6" height="10" class="f1 lt"/>
 <text x="556.6" y="387.0" class="s" text-anchor="end">−4.57</text>
 <text x="302.0" y="411.0" class="" text-anchor="start">NVTT 3 -highest</text>
-<text x="285.0" y="411.0" class="s" text-anchor="end">not timed</text>
+<rect x="210.0" y="401.0" width="80.0" height="12" class="f2"/>
+<text x="205.0" y="411.0" class="s" text-anchor="end">0.027</text>
 <rect x="741.9" y="396.0" width="11.3" height="10" class="f2"/>
 <text x="736.9" y="405.0" class="s" text-anchor="end">−0.27</text>
 <rect x="704.2" y="408.0" width="49.1" height="10" class="f2 lt"/>
 <text x="699.2" y="417.0" class="s" text-anchor="end">−1.17</text>
 <text x="302.0" y="441.0" class="" text-anchor="start">Compressonator q1.0</text>
-<text x="285.0" y="441.0" class="s" text-anchor="end">not timed</text>
+<rect x="185.3" y="431.0" width="104.7" height="12" class="f3"/>
+<text x="180.3" y="441.0" class="s" text-anchor="end">0.075</text>
 <rect x="718.8" y="426.0" width="34.4" height="10" class="f3"/>
 <text x="713.8" y="435.0" class="s" text-anchor="end">−0.82</text>
 <rect x="711.7" y="438.0" width="41.5" height="10" class="f3 lt"/>
 <text x="706.7" y="447.0" class="s" text-anchor="end">−0.99</text>
 <text x="302.0" y="471.0" class="" text-anchor="start">texconv (CPU)</text>
-<text x="285.0" y="471.0" class="s" text-anchor="end">not timed</text>
+<rect x="220.6" y="461.0" width="69.4" height="12" class="f4"/>
+<text x="215.6" y="471.0" class="s" text-anchor="end">0.018</text>
 <rect x="691.2" y="456.0" width="62.1" height="10" class="f4"/>
 <text x="686.2" y="465.0" class="s" text-anchor="end">−1.48</text>
 <rect x="632.9" y="468.0" width="120.4" height="10" class="f4 lt"/>
@@ -124,62 +135,76 @@ text{fill:var(--ink);font-size:12px;paint-order:stroke;stroke:var(--bg);stroke-w
 <text x="10.0" y="499.0" class="b" text-anchor="start">BC4 masks</text>
 <text x="81.0" y="499.0" class="s" text-anchor="start">PSNR, 93 single-channel masks</text>
 <text x="302.0" y="522.0" class="b" text-anchor="start">Tessalith default</text>
-<text x="285.0" y="522.0" class="s" text-anchor="end">not timed</text>
+<rect x="214.6" y="512.0" width="75.4" height="12" class="f0"/>
+<text x="209.6" y="522.0" class="s" text-anchor="end">0.022</text>
 <text x="758.2" y="524.0" class="s" text-anchor="start">0</text>
 <text x="302.0" y="542.0" class="" text-anchor="start">Intel ISPC</text>
-<text x="285.0" y="542.0" class="s" text-anchor="end">not timed</text>
+<rect x="222.0" y="532.0" width="68.0" height="12" class="f1"/>
+<text x="217.0" y="542.0" class="s" text-anchor="end">0.017</text>
 <rect x="670.6" y="531.0" width="82.6" height="14" class="f1"/>
 <text x="665.6" y="544.0" class="s" text-anchor="end">−1.97</text>
 <text x="302.0" y="562.0" class="" text-anchor="start">NVTT 3 -highest</text>
-<text x="285.0" y="562.0" class="s" text-anchor="end">not timed</text>
+<rect x="149.9" y="552.0" width="140.1" height="12" class="f2"/>
+<text x="144.9" y="562.0" class="s" text-anchor="end">0.32</text>
 <rect x="749.9" y="551.0" width="3.4" height="14" class="f2"/>
 <text x="744.9" y="564.0" class="s" text-anchor="end">−0.08</text>
 <text x="302.0" y="582.0" class="" text-anchor="start">Compressonator</text>
-<text x="285.0" y="582.0" class="s" text-anchor="end">not timed</text>
+<rect x="206.3" y="572.0" width="83.7" height="12" class="f3"/>
+<text x="201.3" y="582.0" class="s" text-anchor="end">0.032</text>
 <rect x="734.4" y="571.0" width="18.9" height="14" class="f3"/>
 <text x="729.4" y="584.0" class="s" text-anchor="end">−0.45</text>
 <text x="302.0" y="602.0" class="" text-anchor="start">texconv (CPU)</text>
-<text x="285.0" y="602.0" class="s" text-anchor="end">not timed</text>
+<rect x="241.5" y="592.0" width="48.5" height="12" class="f4"/>
+<text x="236.5" y="602.0" class="s" text-anchor="end">0.0074</text>
 <rect x="658.0" y="591.0" width="95.2" height="14" class="f4"/>
 <text x="653.0" y="604.0" class="s" text-anchor="end">−2.27</text>
 <text x="10.0" y="625.0" class="b" text-anchor="start">BC5 normals</text>
 <text x="95.0" y="625.0" class="s" text-anchor="start">RG PSNR, 93 normal maps</text>
 <text x="302.0" y="648.0" class="b" text-anchor="start">Tessalith default</text>
-<text x="285.0" y="648.0" class="s" text-anchor="end">not timed</text>
+<rect x="202.7" y="638.0" width="87.3" height="12" class="f0"/>
+<text x="197.7" y="648.0" class="s" text-anchor="end">0.037</text>
 <text x="758.2" y="650.0" class="s" text-anchor="start">0</text>
 <text x="302.0" y="668.0" class="" text-anchor="start">Intel ISPC</text>
-<text x="285.0" y="668.0" class="s" text-anchor="end">not timed</text>
+<rect x="197.7" y="658.0" width="92.3" height="12" class="f1"/>
+<text x="192.7" y="668.0" class="s" text-anchor="end">0.045</text>
 <rect x="676.1" y="657.0" width="77.2" height="14" class="f1"/>
 <text x="671.1" y="670.0" class="s" text-anchor="end">−1.84</text>
 <text x="302.0" y="688.0" class="" text-anchor="start">NVTT 3 -highest</text>
-<text x="285.0" y="688.0" class="s" text-anchor="end">not timed</text>
+<rect x="121.0" y="678.0" width="169.0" height="12" class="f2"/>
+<text x="116.0" y="688.0" class="s" text-anchor="end">1.1</text>
 <text x="748.2" y="690.0" class="s" text-anchor="end">0.00 (tie)</text>
 <text x="302.0" y="708.0" class="" text-anchor="start">Compressonator</text>
-<text x="285.0" y="708.0" class="s" text-anchor="end">not timed</text>
+<rect x="181.0" y="698.0" width="109.0" height="12" class="f3"/>
+<text x="176.0" y="708.0" class="s" text-anchor="end">0.089</text>
 <rect x="741.1" y="697.0" width="12.2" height="14" class="f3"/>
 <text x="736.1" y="710.0" class="s" text-anchor="end">−0.29</text>
 <text x="302.0" y="728.0" class="" text-anchor="start">texconv (CPU)</text>
-<text x="285.0" y="728.0" class="s" text-anchor="end">not timed</text>
+<rect x="222.3" y="718.0" width="67.7" height="12" class="f4"/>
+<text x="217.3" y="728.0" class="s" text-anchor="end">0.016</text>
 <rect x="684.0" y="717.0" width="69.2" height="14" class="f4"/>
 <text x="679.0" y="730.0" class="s" text-anchor="end">−1.65</text>
 <text x="10.0" y="751.0" class="b" text-anchor="start">BC6H HDR</text>
 <text x="74.0" y="751.0" class="s" text-anchor="start">multi-exposure PSNR, 18 HDR images</text>
 <text x="302.0" y="774.0" class="b" text-anchor="start">Tessalith default</text>
-<text x="285.0" y="774.0" class="s" text-anchor="end">not timed</text>
+<rect x="193.0" y="764.0" width="97.0" height="12" class="f0"/>
+<text x="188.0" y="774.0" class="s" text-anchor="end">0.055</text>
 <text x="758.2" y="776.0" class="s" text-anchor="start">0</text>
 <text x="302.0" y="794.0" class="" text-anchor="start">Intel ISPC veryslow</text>
-<text x="285.0" y="794.0" class="s" text-anchor="end">not timed</text>
+<rect x="162.8" y="784.0" width="127.2" height="12" class="f1"/>
+<text x="157.8" y="794.0" class="s" text-anchor="end">0.19</text>
 <rect x="751.5" y="783.0" width="1.7" height="14" class="f1"/>
 <text x="746.5" y="796.0" class="s" text-anchor="end">−0.04</text>
 <text x="302.0" y="814.0" class="" text-anchor="start">NVTT 3 -production</text>
-<text x="285.0" y="814.0" class="s" text-anchor="end">not timed</text>
+<rect x="98.2" y="804.0" width="191.8" height="12" class="f2"/>
+<text x="93.2" y="814.0" class="s" text-anchor="end">2.7</text>
 <rect x="651.7" y="803.0" width="101.5" height="14" class="f2"/>
 <text x="646.7" y="816.0" class="s" text-anchor="end">−2.42</text>
 <text x="302.0" y="834.0" class="" text-anchor="start">Compressonator</text>
 <text x="285.0" y="834.0" class="s" text-anchor="end">not timed</text>
 <text x="748.2" y="836.0" class="s" text-anchor="end">not measured†</text>
 <text x="302.0" y="854.0" class="" text-anchor="start">texconv (CPU)</text>
-<text x="285.0" y="854.0" class="s" text-anchor="end">not timed</text>
+<rect x="65.0" y="844.0" width="225.0" height="12" class="f4"/>
+<text x="60.0" y="854.0" class="s" text-anchor="end">11</text>
 <rect x="719.7" y="843.0" width="33.5" height="14" class="f4"/>
 <text x="714.7" y="856.0" class="s" text-anchor="end">−0.80</text>
 <text x="10.0" y="904.0" class="s" text-anchor="start">Speed: one process per image, mip 0, each tool at its own default threading on a Ryzen 7 9800X3D (16 threads),</text>

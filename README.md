@@ -52,13 +52,13 @@ Each format uses the encoder that measured best. Why, with the numbers: [Researc
 
 ### BC7
 
-![Back-to-back bar chart of BC7 encoders. Left bars show speed in seconds per megapixel on a log scale, where shorter is faster. Right bars show quality in dB against bc7e u6. Tessalith's default, veryslow, scores plus 0.18 dB RGB and plus 0.05 dB alpha, and its opt-in max plus 0.36 and plus 0.14; their speeds are not timed yet. Upstream u6 takes 0.28 s. NVTT Production, Compressonator and texconv CPU take 14 to 33 s and score below u6. GPU encoders take 0.03 to 0.09 s and lose 1.4 to 2.8 dB.](docs/img/encoder-bc7.svg)
+![Back-to-back bar chart of BC7 encoders. Left bars show speed in seconds per megapixel on a log scale, where shorter is faster. Right bars show quality in dB against bc7e u6. Tessalith's default, veryslow, scores plus 0.18 dB RGB and plus 0.05 dB alpha at 0.11 s per megapixel, faster than u6 at 0.28 s. Its opt-in max scores plus 0.36 and plus 0.14 at 0.28 s. NVTT Production, Compressonator and texconv CPU take 14 to 33 s and score below u6. GPU encoders take 0.03 to 0.09 s and lose 1.4 to 2.8 dB.](docs/img/encoder-bc7.svg)
 
 `max` is opt-in. NVTT isn't part of Tessalith; it's charted as a reference.
 
 ### Other formats
 
-![Back-to-back bar charts for BC1, BC3, BC4, BC5 and BC6H. Left bars are for encode speed in seconds per megapixel on a log scale, not timed yet. Right bars show each encoder's PSNR difference from Tessalith's default on that format's own images. Tessalith's default scores highest or level on every format; its BC1 fast setting scores 0.1 dB lower.](docs/img/encoder-formats.svg)
+![Back-to-back bar charts for BC1, BC3, BC4, BC5 and BC6H. Left bars show encode speed in seconds per megapixel on a log scale, shorter is faster. Right bars show each encoder's PSNR difference from Tessalith's default on that format's own images. Tessalith's default scores highest or level on every format; its BC1 fast setting scores 0.1 dB lower in about 55% of the time. texconv is the fastest on BC3, BC4 and BC5, NVTT the slowest on BC4 and BC5, texconv's CPU path the slowest on BC6H, and Tessalith's BC6H the fastest timed.](docs/img/encoder-formats.svg)
 
 Each format has its own images, so compare bars within a format only.
 

@@ -1094,7 +1094,21 @@ Tried and not shipped (the two measured ones had to cut a targeted row's `rust/c
 
 ### Encode speed against the other encoders (2026-11-30)
 
-Tessalith 3.2's speeds for the README charts are being re-timed: the first timing run of 2026-11-30 overlapped other sessions' builds and was discarded. Until then the charts mark them not timed; the other encoders' BC7 speeds are round 1's.
+Seconds per megapixel for the README charts, timed on the [benchmark machine](#benchmark-machine-and-tools) by `F:\ai\dds\bench\speed-2026-11-30\speed.py`. Each tool runs as one process per image, mip 0 only, at its own default threading, with the exact command its quality row was scored with: every timed output was checked byte for byte against the file the quality tables scored (Tessalith's against its current bytes). Each image's time is the median of 3 repeats with the tools in shuffled order. The tool's median start-up on a 4×4 image is subtracted per image, as the round-1 BC7 speeds did. Each format ran on 2026-12-01 under a machine claim, started only with no other claim, no cargo or rustc process and under 0.6 of a core busy; other processes' CPU was logged every 20 s, and a format a build overlapped was timed again. Images: the scored sets, `rgb_real` (93) for BC1, `alpha_real` (96) for BC3, `mask_real` (93) for BC4, `normal_real` (93) for BC5, the 18 `hdr_real` images for BC6H and the 7 round-1 `rgb_real` images for BC7. Tessalith is main at b5d02196 (engine 3.2.0) through a scratch `encode-one` that calls the engine's `encode_level` with the default preset's profile.
+
+| Format | Tessalith default | Tessalith `fast` | Intel ISPC | NVTT 3 | Compressonator | texconv (CPU) |
+|---|--:|--:|--:|--:|--:|--:|
+| BC1 | 0.036 | 0.020 | 0.034 | 0.022 | 0.072 | 0.020 |
+| BC3 | 0.041 | 0.027 | 0.037 | 0.027 | 0.075 | 0.018 |
+| BC4 | 0.022 | — | 0.017 | 0.32 | 0.032 | 0.0074 |
+| BC5 | 0.037 | — | 0.045 | 1.1 | 0.089 | 0.016 |
+| BC6H | 0.055 | — | 0.19 | 2.7 | — | 11 |
+
+NVTT runs as the quality rounds ran it, with CUDA available (BC1 to BC5 `-highest`, BC6H `-production`): its BC1 bytes differ from a `-nocuda` run. The BC6H ISPC column is upstream ISPC `veryslow`; Tessalith's BC6H is its patched ISPC at `slowest`. Compressonator's BC6H is not timed, because its quality was scored on other images. The BC3 `fast` figure has no quality row in the chart.
+
+- **Precision.** Start-up is up to 0.28 s per process (Compressonator), so the fast tools' figures are small differences of large numbers. texconv, timed in the same way on 2026-11-20 (`speed-2026-11-20`), read 0.019, 0.018, 0.0093 and 0.017 s/Mpix on BC1, BC3, BC4 and BC5, against 0.020, 0.018, 0.0074, 0.016 here: read figures under 0.05 s/Mpix to within about half, and ratios between tools in one row as the firmer result.
+- **BC7.** The same run timed upstream bc7enc's `-u5` and `-u6` beside Tessalith: Tessalith `veryslow` 0.11 and `max` 0.28 s/Mpix, upstream u5 0.22 and u6 0.34. Round 1 timed u5 at 0.22 and u6 at 0.28 s/Mpix; this run read u5 at 1.00 times that, so the BC7 chart puts Tessalith's figures unscaled beside round 1's other rows. u6 read 1.20 times round 1's.
+- **What it shows.** On BC1 to BC5 Tessalith's default takes 0.022 to 0.041 s/Mpix, using 4 to 7 cores where ISPC's command and NVTT's BC1 and BC3 use one. ISPC reads 0.034, 0.037, 0.017, 0.045 on BC1, BC3, BC4 and BC5 against Tessalith's 0.036, 0.041, 0.022, 0.037; texconv is faster on all four (up to 3.0 times on BC4), and Compressonator is 1.4 to 2.4 times slower. NVTT, with CUDA, reads 0.022 on BC1 and 0.027 on BC3, but takes 14 and 29 times Tessalith's time on BC4 and BC5. `fast` BC1 takes 55% of the default's time (BC3 65%). On BC6H Tessalith takes 0.055 s/Mpix: 3.5 times faster than upstream ISPC `veryslow`, 50 times faster than NVTT and 196 times faster than texconv's CPU path. On BC7, `veryslow` takes 51% of upstream u5's time and `max` 128%.
 
 ### Encoder maintenance (October 2026)
 
@@ -1138,11 +1152,11 @@ The data behind the README charts, drawn by `tools/readme-charts.py`. "—" mean
 | Encoder | Speed (s/Mpix) | Δ RGB (real) | Δ (real alpha) |
 |---|--:|--:|--:|
 | NVTT Normal (GPU) / texconv GPU | 0.03–0.09 | −1.4 / −1.8 | −0.75 / −2.8 |
-| Tessalith `veryslow` (default)‡ | — | +0.18 | +0.05 |
+| Tessalith `veryslow` (default)‡ | 0.11 | +0.18 | +0.05 |
 | ISPC basic | 0.11 | −0.75 | −0.69 |
 | bc7e u4, upstream | 0.12 | −0.39 | −0.36 |
 | bc7e u5, upstream | 0.22 | +0.01 | −0.03 |
-| Tessalith `max`‡ | — | +0.36 | +0.14 |
+| Tessalith `max`‡ | 0.28 | +0.36 | +0.14 |
 | bc7e u6, upstream | 0.28 | 0 | 0 |
 | ISPC slow | 0.30 | −0.59 | −0.67 |
 | NVTT Production/Highest | ~14 | −0.32 | −0.37 |
@@ -1151,7 +1165,7 @@ The data behind the README charts, drawn by `tools/readme-charts.py`. "—" mean
 
 NVIDIA Texture Tools 3 is not part of Tessalith; its rows are a reference.
 
-‡ Tessalith's 3.2 bc7e (patch 0005) at its default level and at the opt-in `max` (`encoder.effort = "max"`), scored by the bench's own code on the same 7 colour and 4 alpha textures as the other rows; round 3 is in [3.2 against the bench](#tessalith-32s-bc7-against-the-bench-2026-11-30). Their speeds are being re-timed ([encode speed](#encode-speed-against-the-other-encoders-2026-11-30)). The chart leaves out the upstream u5 row.
+‡ Tessalith's 3.2 bc7e (patch 0005) at its default level and at the opt-in `max` (`encoder.effort = "max"`), scored by the bench's own code on the same 7 colour and 4 alpha textures as the other rows; round 3 is in [3.2 against the bench](#tessalith-32s-bc7-against-the-bench-2026-11-30). Their speeds were timed on 2026-12-01 beside upstream u5, which read round 1's 0.22 s again ([encode speed](#encode-speed-against-the-other-encoders-2026-11-30)). The chart leaves out the upstream u5 row.
 
 ### BC7: upstream bc7e u5 against the other CPU encoders at maximum settings
 
