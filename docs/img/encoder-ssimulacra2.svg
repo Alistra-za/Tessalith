@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 390" width="780" height="390" role="img" aria-labelledby="t d">
+<title id="t">SSIMULACRA2 of BC7 encoders against bc7e u6</title>
+<desc id="d">Bar chart of the mean SSIMULACRA2 difference against upstream bc7e u6 on 100 real colour textures. bc7e u6 perceptual leads at plus 0.85. Tessalith's max gains 0.17 and its veryslow default ties u6 at plus 0.005. NVTT Production and upstream u5 are within 0.05 below; ISPC and bc7e u4 lose 0.33 to 0.41, NVTT Normal and texconv -bc x about 1, and texconv GPU 2.28.</desc>
+<style>
+svg{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;
+--ink:#1f2328;--mute:#59636e;--grid:#d1d9e0;--bg:#ffffff;--c0:#2a78d6;--c1:#eb6834;--c2:#1baf7a;--c3:#6250d6;--c4:#e87ba4;}
+@media (prefers-color-scheme: dark){svg{--ink:#e6edf3;--mute:#9198a1;--grid:#30363d;--bg:#0d1117;--c0:#3987e5;--c1:#d95926;--c2:#199e70;--c3:#9085e9;--c4:#d55181;}}
+.bg{fill:var(--bg)}
+text{fill:var(--ink);font-size:12px;paint-order:stroke;stroke:var(--bg);stroke-width:4px;stroke-linejoin:round}
+.m{fill:var(--mute)}
+.b{font-weight:600}
+.t{font-size:14px;font-weight:600}
+.s{font-size:11px;fill:var(--mute)}
+.g{stroke:var(--grid);stroke-width:1;fill:none}
+.z{stroke:var(--mute);stroke-width:1;fill:none}
+.lt{opacity:.5}
+.mu{fill:var(--mute)}
+.df{fill:none;stroke:var(--ink);stroke-width:2}
+.f0{fill:var(--c0)}.f1{fill:var(--c1)}.f2{fill:var(--c2)}.f3{fill:var(--c3)}.f4{fill:var(--c4)}</style>
+<rect class="bg" width="780" height="390"/>
+<text x="10.0" y="20.0" class="t" text-anchor="start">BC7 opaque colour: SSIMULACRA2 against bc7e u6</text>
+<text x="10.0" y="38.0" class="s" text-anchor="start">Mean paired difference over 100 colour textures. Higher is better; 0 is upstream bc7e u6. Bold = Tessalith default.</text>
+<text x="230.0" y="66.0" class="b" text-anchor="start">ΔSSIMULACRA2</text>
+<path class="g" d="M312.7 76.0V340.0"/>
+<text x="312.7" y="355.0" class="m" text-anchor="middle">−2</text>
+<path class="g" d="M450.5 76.0V340.0"/>
+<text x="450.5" y="355.0" class="m" text-anchor="middle">−1</text>
+<path class="g" d="M588.4 76.0V340.0"/>
+<text x="588.4" y="355.0" class="m" text-anchor="middle">0</text>
+<path class="g" d="M726.2 76.0V340.0"/>
+<text x="726.2" y="355.0" class="m" text-anchor="middle">1</text>
+<path class="z" d="M588.4 76.0V340.0"/>
+<text x="10.0" y="91.0" class="" text-anchor="start">bc7e u6 perceptual</text>
+<rect x="588.4" y="80.0" width="116.5" height="14" class="f0"/>
+<text x="709.9" y="93.0" class="" text-anchor="start">+0.85</text>
+<text x="10.0" y="113.0" class="" text-anchor="start">Tessalith max (opt-in)</text>
+<rect x="588.4" y="102.0" width="23.4" height="14" class="f0"/>
+<text x="616.8" y="115.0" class="" text-anchor="start">+0.17</text>
+<text x="10.0" y="135.0" class="" text-anchor="start">Compressonator q1.0 (n = 7)</text>
+<rect x="588.4" y="124.0" width="2.3" height="14" class="f3"/>
+<text x="595.7" y="137.0" class="" text-anchor="start">+0.02</text>
+<text x="10.0" y="157.0" class="b" text-anchor="start">Tessalith veryslow (default)</text>
+<rect x="588.4" y="146.0" width="0.7" height="14" class="f0"/>
+<text x="594.1" y="159.0" class="" text-anchor="start">+0.005</text>
+<text x="10.0" y="179.0" class="" text-anchor="start">NVTT Production</text>
+<rect x="583.6" y="168.0" width="4.8" height="14" class="f2"/>
+<text x="578.6" y="181.0" class="" text-anchor="end">−0.035</text>
+<text x="10.0" y="201.0" class="" text-anchor="start">bc7e u5, upstream</text>
+<rect x="582.0" y="190.0" width="6.3" height="14" class="f0"/>
+<text x="577.0" y="203.0" class="" text-anchor="end">−0.046</text>
+<text x="10.0" y="223.0" class="" text-anchor="start">bc7e u4, upstream</text>
+<rect x="542.6" y="212.0" width="45.8" height="14" class="f0"/>
+<text x="537.6" y="225.0" class="" text-anchor="end">−0.33</text>
+<text x="10.0" y="245.0" class="" text-anchor="start">ISPC slow</text>
+<rect x="540.8" y="234.0" width="47.6" height="14" class="f1"/>
+<text x="535.8" y="247.0" class="" text-anchor="end">−0.35</text>
+<text x="10.0" y="267.0" class="" text-anchor="start">ISPC basic</text>
+<rect x="531.7" y="256.0" width="56.7" height="14" class="f1"/>
+<text x="526.7" y="269.0" class="" text-anchor="end">−0.41</text>
+<text x="10.0" y="289.0" class="" text-anchor="start">NVTT Normal (GPU)</text>
+<rect x="451.9" y="278.0" width="136.5" height="14" class="f2"/>
+<text x="446.9" y="291.0" class="" text-anchor="end">−0.99</text>
+<text x="10.0" y="311.0" class="" text-anchor="start">texconv -bc x</text>
+<rect x="441.3" y="300.0" width="147.1" height="14" class="f4"/>
+<text x="436.3" y="313.0" class="" text-anchor="end">−1.07</text>
+<text x="10.0" y="333.0" class="" text-anchor="start">texconv GPU</text>
+<rect x="274.5" y="322.0" width="313.9" height="14" class="f4"/>
+<text x="269.5" y="335.0" class="" text-anchor="end">−2.28</text>
+<text x="10.0" y="380.0" class="s" text-anchor="start">Tessalith's rows are its 3.2 bc7e. Compressonator was scored on the 7 round-1 images only. Tables: docs/research/encoder-benchmark.md.</text>
+</svg>
