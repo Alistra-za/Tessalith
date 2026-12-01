@@ -56,18 +56,21 @@ fn parts<'a>(folder: &'a str, name: &'a str) -> Result<Vec<&'a str>, UnsafeName>
     if let Some(p) = parts.iter().find(|p| is_device(p)) {
         return Err(UnsafeName::Device((*p).to_string()));
     }
-    if first(|p| p.chars().count() > 255) {
+    if first(|p| p.encode_utf16().count() > 255) {
         return Err(UnsafeName::TooLong);
     }
     Ok(parts)
 }
 
-/// `CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9` (also with `¹ ² ³`) before the first dot, with or
+/// `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1`..`COM9`, `LPT1`..`LPT9` (also with `¹ ² ³`) before the first dot, with or
 /// without an extension and trailing spaces, in any ASCII case. Not Pack's `is_device_name`, which misses forms.
 fn is_device(part: &str) -> bool {
     let stem = part.split('.').next().unwrap_or("").trim_end_matches(' ');
     let up = stem.to_ascii_uppercase();
-    if matches!(up.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+    if matches!(
+        up.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
         return true;
     }
     match up.strip_prefix("COM").or_else(|| up.strip_prefix("LPT")) {
@@ -82,7 +85,8 @@ fn is_device(part: &str) -> bool {
     }
 }
 
-/// The path below the destination for a stored folder and file name, or why there is none.
+/// The path below the destination for a stored folder and file name, or why there is none. A part's length is
+/// counted in UTF-16 units, as Windows limits it.
 pub fn safe_rel(folder: &str, name: &str) -> Result<PathBuf, UnsafeName> {
     Ok(parts(folder, name)?.into_iter().collect())
 }
@@ -183,64 +187,116 @@ pub fn plan_extract(
             v
         }
     };
-    // Lower-cased path of a claimed file -> its stored name; lower-cased path of a folder a claim needs -> the stored
-    // name of the first claim that needs it.
-    let mut files: HashMap<String, String> = HashMap::new();
-    let mut dirs: HashMap<String, String> = HashMap::new();
+    let mut tree = Tree::default();
     let (mut claims, mut refused) = (vec![], vec![]);
     for i in in_scope {
         let it = &items[i];
-        let stored = archive.stored_name(i);
         let folder = &archive.folders()[it.folder as usize];
-        let ps = match parts(folder, &it.name) {
-            Ok(ps) => ps,
+        let rel = match safe_rel(folder, &it.name) {
+            Ok(rel) => rel,
             Err(e) => {
                 refused.push(NotWritten {
                     item: i,
-                    stored,
+                    stored: archive.stored_name(i),
                     rel: None,
                     why: Why::Unsafe(e),
                 });
                 continue;
             }
         };
-        let rel: PathBuf = ps.iter().collect();
-        // keys[k] is the key of the first k+1 parts
-        let mut keys: Vec<String> = Vec::with_capacity(ps.len());
-        for p in &ps {
-            let mut k = keys.last().cloned().unwrap_or_default();
-            if !k.is_empty() {
-                k.push('\\');
+        match tree.claim(&rel, i) {
+            Ok(()) => claims.push(Claim { item: i, rel }),
+            Err(block) => {
+                let first = archive.stored_name(block.first);
+                let why = match block.kind {
+                    Block::Same => Why::SamePath(first),
+                    Block::FileAsFolder => {
+                        Why::Blocked(format!("{first} is a file where this entry needs a folder"))
+                    }
+                    Block::FolderAsFile => {
+                        Why::Blocked(format!("{first} needs a folder where this entry is a file"))
+                    }
+                };
+                refused.push(NotWritten {
+                    item: i,
+                    stored: archive.stored_name(i),
+                    rel: Some(rel),
+                    why,
+                });
             }
-            k.push_str(&p.to_lowercase());
-            keys.push(k);
         }
-        let (file_key, folder_keys) = keys.split_last().unwrap();
-        let why = if let Some(first) = files.get(file_key) {
-            Some(Why::SamePath(first.clone()))
-        } else if let Some(first) = folder_keys.iter().find_map(|k| files.get(k)) {
-            Some(Why::Blocked(format!(
-                "{first} is a file where this entry needs a folder"
-            )))
-        } else {
-            dirs.get(file_key).map(|first| {
-                Why::Blocked(format!("{first} needs a folder where this entry is a file"))
-            })
-        };
-        if let Some(why) = why {
-            refused.push(NotWritten {
-                item: i,
-                stored,
-                rel: Some(rel),
-                why,
-            });
-            continue;
-        }
-        for k in folder_keys {
-            dirs.entry(k.clone()).or_insert_with(|| stored.clone());
-        }
-        files.insert(file_key.clone(), stored);
-        claims.push(Claim { item: i, rel });
     }
     Ok((claims, refused))
+}
+
+/// The claimed paths as a tree of lower-cased parts (`str::to_lowercase`, an approximation of how Windows compares
+/// names). Node 0 is the root.
+#[derive(Default)]
+struct Tree {
+    nodes: Vec<Node>,
+}
+
+struct Node {
+    /// The first entry that claimed this file, or that needs this folder.
+    first: usize,
+    file: bool,
+    children: HashMap<String, usize>,
+}
+
+enum Block {
+    Same,
+    FileAsFolder,
+    FolderAsFile,
+}
+
+struct Blocked {
+    kind: Block,
+    first: usize,
+}
+
+impl Tree {
+    /// Claims `rel` for entry `item`: one map operation per part. A path is only refused at a node that already
+    /// exists, and once a part creates a node nothing below it exists, so a refusal never leaves nodes behind.
+    fn claim(&mut self, rel: &std::path::Path, item: usize) -> Result<(), Blocked> {
+        if self.nodes.is_empty() {
+            self.nodes.push(Node {
+                first: item,
+                file: false,
+                children: HashMap::new(),
+            });
+        }
+        let mut cur = 0;
+        let mut parts = rel.components().peekable();
+        while let Some(part) = parts.next() {
+            let last = parts.peek().is_none();
+            let next = self.nodes.len();
+            let at = *self.nodes[cur]
+                .children
+                .entry(part.as_os_str().to_string_lossy().to_lowercase())
+                .or_insert(next);
+            if at == next {
+                self.nodes.push(Node {
+                    first: item,
+                    file: last,
+                    children: HashMap::new(),
+                });
+            } else {
+                let n = &self.nodes[at];
+                let kind = match (n.file, last) {
+                    (true, true) => Some(Block::Same),
+                    (true, false) => Some(Block::FileAsFolder),
+                    (false, true) => Some(Block::FolderAsFile),
+                    (false, false) => None,
+                };
+                if let Some(kind) = kind {
+                    return Err(Blocked {
+                        kind,
+                        first: n.first,
+                    });
+                }
+            }
+            cur = at;
+        }
+        Ok(())
+    }
 }

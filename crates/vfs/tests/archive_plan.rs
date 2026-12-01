@@ -46,6 +46,9 @@ fn why(n: &[NotWritten], item: usize) -> &Why {
 #[test]
 fn safe_rel_refuses_each_unsafe_form() {
     let long = "a".repeat(256);
+    // each U+1F600 is two UTF-16 units: 128 of them are 256 units, 127 are 254
+    let wide128 = "\u{1F600}".repeat(128);
+    let wide127 = "\u{1F600}".repeat(127);
     let dev = |s: &str| UnsafeName::Device(s.to_string());
     let rows: Vec<(&str, &str, Result<PathBuf, UnsafeName>)> = vec![
         ("..\\evil", "a.nif", Err(UnsafeName::Dots)),
@@ -67,6 +70,10 @@ fn safe_rel_refuses_each_unsafe_form() {
         ("meshes ", "a.nif", Err(UnsafeName::Trailing)),
         ("meshes", "a\x01.nif", Err(UnsafeName::Control)),
         ("meshes", &long, Err(UnsafeName::TooLong)),
+        ("meshes", "conin$.txt", Err(dev("conin$.txt"))),
+        ("meshes", "CONOUT$", Err(dev("CONOUT$"))),
+        ("meshes", &wide128, Err(UnsafeName::TooLong)),
+        ("meshes", &wide127, Ok(rel(&["meshes", &wide127]))),
     ];
     for (folder, name, want) in rows {
         assert_eq!(safe_rel(folder, name), want, "{folder:?} {name:?}");
@@ -90,6 +97,7 @@ fn claims_settle_in_record_order() {
     let (_d, a) = open(&[("Textures", "A.dds"), ("textures", "a.dds")]);
     let (c, n) = plan_extract(&a, &Scope::All).unwrap();
     assert_eq!(claimed(&c), [0]);
+    assert_eq!(c[0].rel, rel(&["Textures", "A.dds"]));
     assert_eq!(why(&n, 1), &Why::SamePath("Textures\\A.dds".into()));
     assert_eq!(n[0].rel, Some(rel(&["textures", "a.dds"])));
 
@@ -127,8 +135,21 @@ fn scope_takes_only_what_it_names() {
     assert_eq!(claimed(&c), [0, 2]);
     assert!(n.is_empty());
 
-    let (c, _) = plan_extract(&a, &Scope::Items(vec![3, 1, 1])).unwrap();
-    assert_eq!(claimed(&c), [1, 3]);
+    let (c, n) = plan_extract(&a, &Scope::Items(vec![3, 1, 1])).unwrap();
+    assert_eq!(
+        c,
+        [
+            Claim {
+                item: 1,
+                rel: rel(&["meshes", "armory", "b.nif"])
+            },
+            Claim {
+                item: 3,
+                rel: rel(&["meshes", "d.nif"])
+            }
+        ]
+    );
+    assert_eq!(n, []);
 
     assert!(plan_extract(&a, &Scope::Folder("nope".into())).is_err());
     assert!(plan_extract(&a, &Scope::Items(vec![99])).is_err());
