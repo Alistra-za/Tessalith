@@ -1,0 +1,4 @@
+{
+  "mask=00b1:perceptual=false:garbage=false": {"fnv": "be764aaa14c8e65d", "bytes": 8, "blocks": 1},
+  "mask=00b1:perceptual=true:garbage=false": {"fnv": "778b1417e090549c", "bytes": 8, "blocks": 1}
+}

@@ -1,6 +1,8 @@
 //! `bcenc`'s BC4 and BC5 equal the vendored rgbcx (through `encoders_sys`) on every block class; the `_max` functions,
 //! which rgbcx does not have, are pinned to bytes taken from the bench code (Note LI). Every comparison and pin runs
-//! on every code path the machine has (`support/paths.rs`), through the hidden `_on` entries.
+//! on every code path the machine has (`support/paths.rs`), through the hidden `_on` entries: each path equals the
+//! first, and the first equals rgbcx. The first path's bytes of every rgbcx comparison are pinned
+//! (`support/pins.rs`, `tests/pins/bc4/<test>.json`), keyed by format, channel, radius and cut.
 use bcenc::{
     bc3_encode_block_max_on, bc3_encode_block_raw_cut_on, bc4_encode_alpha_max_on,
     bc4_encode_alpha_on, bc4_encode_block, bc4_encode_block_max, bc4_encode_block_max_on,
@@ -12,8 +14,18 @@ use std::num::NonZeroU8;
 mod gen;
 #[path = "support/paths.rs"]
 mod paths;
+#[path = "support/pins.rs"]
+mod pins;
+
+use pins::{expect, Expect, Pins, Streams};
 
 const RADII: [u32; 3] = [4, 5, 10];
+/// `gen::bc4_classes` makes eleven classes.
+const BC4_CLASSES: u64 = 11;
+
+fn streams(test: &str) -> Streams {
+    Streams::open(&pins::test_dir("bc4"), test)
+}
 
 fn px(v: &[u8; 16], ch: usize) -> [[u8; 4]; 16] {
     let mut p = [[7u8; 4]; 16];
@@ -23,46 +35,64 @@ fn px(v: &[u8; 16], ch: usize) -> [[u8; 4]; 16] {
     p
 }
 
-/// `got` on every path against `want`; both outputs, the path and the replay data on a mismatch.
+/// `got` on every path against the first path, and the first path against `want` (rgbcx); returns the first path's
+/// bytes. Both outputs, the path and the replay data on a mismatch.
 fn same<const N: usize>(
     got: impl Fn(Path) -> [u8; N],
-    want: [u8; N],
+    want: impl FnOnce() -> [u8; N],
     what: &str,
     input: &dyn std::fmt::Debug,
 ) -> [u8; N] {
-    for path in paths::paths() {
-        let got = got(path);
+    let all = paths::paths();
+    let first = got(all[0]);
+    for &path in &all[1..] {
+        let g = got(path);
         assert_eq!(
-            got,
-            want,
-            "{what} on path {}: texels {input:?}\n  bcenc {got:?}\n  rgbcx {want:?}",
-            path.name()
+            g,
+            first,
+            "{what} on path {} differs from {}: texels {input:?}",
+            path.name(),
+            all[0].name()
         );
     }
-    want
+    let want = want();
+    assert_eq!(
+        first,
+        want,
+        "{what} on path {}: texels {input:?}\n  bcenc {first:?}\n  rgbcx {want:?}",
+        all[0].name()
+    );
+    first
 }
 
-fn check_bc4(v: &[u8; 16]) {
-    let p = px(v, 0);
-    for rad in RADII {
-        same(
-            |path| bc4_encode_block_on(path, &p, 0, rad),
-            encoders_sys::bc4_encode_block(&p, 0, rad),
-            &format!("bc4 radius {rad}"),
-            v,
-        );
-    }
+/// `blocks` blocks of `block_bytes` under `radius=<r>` for each radius.
+fn per_radius(blocks: u64, block_bytes: u64) -> Vec<Expect> {
+    RADII
+        .map(|r| expect(format!("radius={r:02}"), blocks, block_bytes))
+        .to_vec()
 }
 
 #[test]
 fn bc4_equals_rgbcx_on_block_classes() {
+    let mut s = streams("bc4_equals_rgbcx_on_block_classes");
     for v in gen::bc4_classes(0xB4B4_0001, 400) {
-        check_bc4(&v);
+        let p = px(&v, 0);
+        for rad in RADII {
+            let out = same(
+                |path| bc4_encode_block_on(path, &p, 0, rad),
+                || encoders_sys::bc4_encode_block(&p, 0, rad),
+                &format!("bc4 radius {rad}"),
+                &v,
+            );
+            s.feed(&format!("radius={rad:02}"), &out, 1);
+        }
     }
+    s.finish(&per_radius(400 * BC4_CLASSES, 8));
 }
 
 #[test]
 fn bc5_equals_rgbcx_on_block_classes() {
+    let mut s = streams("bc5_equals_rgbcx_on_block_classes");
     let classes = gen::bc4_classes(0xB4B4_0002, 400);
     for (i, v) in classes.iter().enumerate() {
         // Channel 1 gets a different class block, so the two halves are independent.
@@ -72,18 +102,22 @@ fn bc5_equals_rgbcx_on_block_classes() {
             p[t][1] = w[t];
         }
         for rad in RADII {
-            same(
+            let out = same(
                 |path| bc5_encode_block_on(path, &p, rad),
-                encoders_sys::bc5_encode_block(&p, rad),
+                || encoders_sys::bc5_encode_block(&p, rad),
                 &format!("bc5 radius {rad}"),
                 &(v, w),
             );
+            s.feed(&format!("radius={rad:02}"), &out, 1);
         }
     }
+    s.finish(&per_radius(400 * BC4_CLASSES, 16));
 }
 
 #[test]
 fn bc3_alpha_half_equals_rgbcx_for_each_cut() {
+    let mut s = streams("bc3_alpha_half_equals_rgbcx_for_each_cut");
+    let key = |rad: u32, cut: u8| format!("radius={rad:02}:cut={cut:03}");
     // bc3_encode_block's first 8 bytes are the alpha block; colour texels stay mid-grey. Cut 0 is rgbcx's "use 128"
     // (rgbcx.cpp 3488).
     for v in gen::bc4_classes(0xB4B4_0003, 300) {
@@ -93,22 +127,31 @@ fn bc3_alpha_half_equals_rgbcx_for_each_cut() {
         }
         for cut in gen::CUTS.into_iter().chain([0]) {
             for rad in RADII {
-                let want: [u8; 8] = encoders_sys::bc3_encode_block(&p, rad, cut, false)[..8]
-                    .try_into()
-                    .unwrap();
-                same(
+                let out = same(
                     |path| bc4_encode_alpha_on(path, &v, rad, cut),
-                    want,
+                    || {
+                        encoders_sys::bc3_encode_block(&p, rad, cut, false)[..8]
+                            .try_into()
+                            .unwrap()
+                    },
                     &format!("bc3 alpha radius {rad} cut {cut}"),
                     &v,
                 );
+                s.feed(&key(rad, cut), &out, 1);
             }
         }
     }
+    let want: Vec<Expect> = gen::CUTS
+        .into_iter()
+        .chain([0])
+        .flat_map(|cut| RADII.map(|rad| expect(key(rad, cut), 300 * BC4_CLASSES, 8)))
+        .collect();
+    s.finish(&want);
 }
 
 #[test]
 fn bc4_channel_picks_the_named_channel() {
+    let mut s = streams("bc4_channel_picks_the_named_channel");
     let classes = gen::bc4_classes(0xB4B4_0004, 50);
     for chunk in classes.as_chunks::<4>().0 {
         let p: [[u8; 4]; 16] =
@@ -116,10 +159,11 @@ fn bc4_channel_picks_the_named_channel() {
         for (ch, own) in chunk.iter().enumerate() {
             let got = same(
                 |path| bc4_encode_block_on(path, &p, ch, 5),
-                encoders_sys::bc4_encode_block(&p, ch, 5),
+                || encoders_sys::bc4_encode_block(&p, ch, 5),
                 &format!("bc4 channel {ch}"),
                 &p,
             );
+            s.feed(&format!("channel={ch}:radius=05"), &got, 1);
             // The channel is the only input: other channels do not matter.
             assert_eq!(
                 got,
@@ -128,6 +172,13 @@ fn bc4_channel_picks_the_named_channel() {
             );
         }
     }
+    // Whole chunks of four class blocks: 50 x 11 = 550 blocks make 137.
+    let chunks = 50 * BC4_CLASSES / 4;
+    s.finish(
+        &(0..4)
+            .map(|ch| expect(format!("channel={ch}:radius=05"), chunks, 8))
+            .collect::<Vec<_>>(),
+    );
 }
 
 #[test]
@@ -346,27 +397,44 @@ fn max_bytes_are_pinned() {
 fn bc4_equals_rgbcx_on_20_million_blocks() {
     const THREADS: u64 = 16;
     const PER_CLASS: usize = 113_750; // 11 classes x 113750 x 16 threads = 20.02 million blocks
+    let range_key = |t: u64| format!("range={t:02}:radius=05");
+    let mut pins = Pins::open(
+        &pins::test_dir("bc4"),
+        "bc4_equals_rgbcx_on_20_million_blocks",
+    );
     let start = std::time::Instant::now();
-    let total: usize = std::thread::scope(|s| {
+    let done: Vec<(usize, pins::RangeHash)> = std::thread::scope(|s| {
         let handles: Vec<_> = (0..THREADS)
             .map(|t| {
+                let mut h = pins.range(&range_key(t));
                 s.spawn(move || {
                     let blocks = gen::bc4_classes(0x20_0000_0000 + t * 0x9E37, PER_CLASS);
                     for v in &blocks {
                         let p = px(v, 0);
-                        same(
+                        let out = same(
                             |path| bc4_encode_block_on(path, &p, 0, 5),
-                            encoders_sys::bc4_encode_block(&p, 0, 5),
+                            || encoders_sys::bc4_encode_block(&p, 0, 5),
                             "bc4 radius 5",
                             v,
                         );
+                        h.update(&out, 1);
                     }
-                    blocks.len()
+                    (blocks.len(), h)
                 })
             })
             .collect();
-        handles.into_iter().map(|h| h.join().unwrap()).sum()
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
+    let mut total = 0;
+    for (t, (n, h)) in (0..THREADS).zip(done) {
+        pins.finish_range(&range_key(t), h);
+        total += n;
+    }
+    pins.finish(
+        &(0..THREADS)
+            .map(|t| expect(range_key(t), PER_CLASS as u64 * BC4_CLASSES, 8))
+            .collect::<Vec<_>>(),
+    );
     eprintln!(
         "{total} blocks, 0 mismatches, {:.1} s",
         start.elapsed().as_secs_f64()

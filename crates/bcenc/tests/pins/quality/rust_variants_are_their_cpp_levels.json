@@ -1,0 +1,4 @@
+{
+  "rust:default": {"fnv": "62711cf5f6099b88", "bytes": 512, "blocks": 64},
+  "rust:fast": {"fnv": "3317cf1e857748e9", "bytes": 512, "blocks": 64}
+}

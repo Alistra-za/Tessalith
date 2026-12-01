@@ -3,7 +3,9 @@
 //! `encode_bc1_solid_block`, so the solid tests also prove the single-colour tables (`equals_1` with three-colour off,
 //! `half` too with it on). `Bc1Search::Fast` equals rgbcx at `BC1_FAST_LEVEL` on the same classes and, in its
 //! `#[ignore]` twins, on the same long runs. Every comparison with rgbcx runs on every code path the machine has
-//! (`support/paths.rs`), through the hidden `bc1_encode_block_on`.
+//! (`support/paths.rs`), through the hidden `bc1_encode_block_on`: each path equals the first, and the first equals
+//! rgbcx. The first path's bytes are pinned (`support/pins.rs`, `tests/pins/bc1/<test>.json`), keyed by
+//! `allow_3color` and the weights.
 use bcenc::bc1::palette::{dual_err, dual_palette};
 use bcenc::bc1::{PERCEPTUAL, PLAIN};
 use bcenc::{
@@ -16,40 +18,78 @@ mod bc1_block;
 mod gen;
 #[path = "support/paths.rs"]
 mod paths;
+#[path = "support/pins.rs"]
+mod pins;
 
 use bc1_block::{colours, sel};
+use pins::{expect, Expect, Pins, Streams};
 
 /// The `(allow_3color, perceptual)` combinations.
 const MODES: [(bool, bool); 4] = [(false, false), (false, true), (true, false), (true, true)];
+
+/// The pin key of one `(allow_3color, perceptual)` combination.
+fn mode(allow_3color: bool, perceptual: bool) -> String {
+    format!("allow_3color={allow_3color}:perceptual={perceptual}")
+}
+
+/// `blocks` blocks under each of the four [`MODES`] keys.
+fn per_mode(blocks: u64) -> Vec<Expect> {
+    MODES
+        .iter()
+        .map(|&(a, p)| expect(mode(a, p), blocks, 8))
+        .collect()
+}
+
+fn streams(test: &str) -> Streams {
+    Streams::open(&pins::test_dir("bc1"), test)
+}
 
 /// Both outputs, the flags and the texels on a mismatch, so the block can be replayed.
 fn same(px: &[[u8; 4]; 16], allow_3color: bool, perceptual: bool) -> [u8; 8] {
     same_with(px, allow_3color, perceptual, Bc1Search::Default)
 }
 
-/// `bc1_encode_block_on(path, .., search)` on every path against rgbcx at the level `search` stands for (level 18 for
-/// `Default`).
+/// `bc1_encode_block_on(path, .., search)` on every path against the first path, and the first path against rgbcx at
+/// the level `search` stands for (level 18 for `Default`); returns the first path's bytes.
 fn same_with(
     px: &[[u8; 4]; 16],
     allow_3color: bool,
     perceptual: bool,
     search: Bc1Search,
 ) -> [u8; 8] {
+    let all = paths::paths();
+    let first = bc1_encode_block_on(all[0], px, allow_3color, perceptual, search);
+    for &path in &all[1..] {
+        let got = bc1_encode_block_on(path, px, allow_3color, perceptual, search);
+        assert_eq!(
+            got,
+            first,
+            "bc1 {search:?} on path {} differs from {}, allow_3color {allow_3color}, perceptual {perceptual}: texels {px:?}",
+            path.name(),
+            all[0].name()
+        );
+    }
     let want = match search {
         Bc1Search::Default => encoders_sys::bc1_encode_block(px, allow_3color, false, perceptual),
         Bc1Search::Fast => {
             encoders_sys::bc1_encode_block_level(px, BC1_FAST_LEVEL, allow_3color, perceptual)
         }
     };
-    for path in paths::paths() {
-        let got = bc1_encode_block_on(path, px, allow_3color, perceptual, search);
-        assert_eq!(
-            got, want,
-            "bc1 {search:?} on path {}, allow_3color {allow_3color}, perceptual {perceptual}: texels {px:?}\n  bcenc {got:?}\n  rgbcx {want:?}",
-            path.name()
-        );
-    }
-    want
+    assert_eq!(
+        first, want,
+        "bc1 {search:?} on path {}, allow_3color {allow_3color}, perceptual {perceptual}: texels {px:?}\n  bcenc {first:?}\n  rgbcx {want:?}",
+        all[0].name()
+    );
+    first
+}
+
+/// [`same`] in all four [`MODES`], each output fed to its mode's key; returns them in `MODES` order.
+fn every_mode(px: &[[u8; 4]; 16], s: &mut Streams) -> [[u8; 8]; 4] {
+    MODES.map(|(a, p)| {
+        let out = same(px, a, p);
+        s.feed(&mode(a, p), &out, 1);
+        out
+    })
 }
 
 /// The paths the tests run and the ones the paths line prints as skipped are every path, each once, in `Path::ALL`
@@ -69,31 +109,43 @@ fn solid(r: u8, g: u8, b: u8) -> [[u8; 4]; 16] {
     [[r, g, b, 255]; 16]
 }
 
-#[test]
-fn bc1_equals_rgbcx_on_block_classes() {
-    let blocks = gen::colour_classes(0xBC10_0001, 300);
+/// Every class in every mode, against rgbcx and the pins: 300 blocks per class per mode.
+fn classes_in_every_mode(test: &str, seed: u64, search: Bc1Search) {
+    let mut s = streams(test);
+    let blocks = gen::colour_classes(seed, 300);
     for (allow_3color, perceptual) in MODES {
         for px in &blocks {
-            same(px, allow_3color, perceptual);
+            let out = same_with(px, allow_3color, perceptual, search);
+            s.feed(&mode(allow_3color, perceptual), &out, 1);
         }
     }
+    s.finish(&per_mode(300 * gen::COLOUR_CLASSES as u64));
+}
+
+#[test]
+fn bc1_equals_rgbcx_on_block_classes() {
+    classes_in_every_mode(
+        "bc1_equals_rgbcx_on_block_classes",
+        0xBC10_0001,
+        Bc1Search::Default,
+    );
 }
 
 /// `Bc1Search::Fast` is rgbcx's `encode_bc1(BC1_FAST_LEVEL, ..)` on every class in every mode.
 #[test]
 fn fast_is_rgbcx_at_the_fast_level() {
-    let blocks = gen::colour_classes(0xBC10_0005, 300);
-    for (allow_3color, perceptual) in MODES {
-        for px in &blocks {
-            same_with(px, allow_3color, perceptual, Bc1Search::Fast);
-        }
-    }
+    classes_in_every_mode(
+        "fast_is_rgbcx_at_the_fast_level",
+        0xBC10_0005,
+        Bc1Search::Fast,
+    );
 }
 
 /// `Bc1Search::Default` (and `Bc1Search::default()`) is `bc1_encode_block`, rgbcx level 18. A pin of the wrapper: it
 /// passes as long as `Default` stays level 18.
 #[test]
 fn default_is_the_old_function() {
+    let mut s = streams("default_is_the_old_function");
     assert_eq!(Bc1Search::default(), Bc1Search::Default);
     let blocks = gen::colour_classes(0xBC10_0006, 30);
     for (allow_3color, perceptual) in MODES {
@@ -103,15 +155,18 @@ fn default_is_the_old_function() {
                 bc1_encode_block(px, allow_3color, perceptual),
                 "allow_3color {allow_3color}, perceptual {perceptual}: texels {px:?}"
             );
-            same_with(px, allow_3color, perceptual, Bc1Search::Default);
+            let out = same_with(px, allow_3color, perceptual, Bc1Search::Default);
+            s.feed(&mode(allow_3color, perceptual), &out, 1);
         }
     }
+    s.finish(&per_mode(30 * gen::COLOUR_CLASSES as u64));
 }
 
 /// rgbcx ignores alpha in both modes (its solid test and every error sum read RGB only): random alpha changes neither
 /// side.
 #[test]
 fn bc1_ignores_alpha() {
+    let mut s = streams("bc1_ignores_alpha");
     let mut rng = gen::Rng(0xBC10_0003);
     let mut blocks = gen::colour_classes(0xBC10_0004, 20);
     // Solid RGB with mixed alpha takes the solid path whatever the alpha.
@@ -124,6 +179,7 @@ fn bc1_ignores_alpha() {
             let mut mixed = *px;
             mixed.iter_mut().for_each(|t| t[3] = rng.byte());
             let got = same(&mixed, allow_3color, perceptual);
+            s.feed(&mode(allow_3color, perceptual), &got, 1);
             assert_eq!(
                 got,
                 bc1_encode_block(&opaque, allow_3color, perceptual),
@@ -131,6 +187,7 @@ fn bc1_ignores_alpha() {
             );
         }
     }
+    s.finish(&per_mode(20 * gen::COLOUR_CLASSES as u64 + 200));
 }
 
 /// The block the task 3 review built (Note HY3): the principal-axis round ends on equal endpoints, the bounding-box
@@ -146,9 +203,9 @@ fn bc1_four_colour_block_with_every_texel_on_the_low_endpoint() {
         [18, 90, 36, 255],
     );
     let px = [a, b, c, c, c, c, c, c, c, d, d, d, d, d, d, d];
-    for (allow_3color, perceptual) in MODES {
-        same(&px, allow_3color, perceptual);
-    }
+    let mut s = streams("bc1_four_colour_block_with_every_texel_on_the_low_endpoint");
+    every_mode(&px, &mut s);
+    s.finish(&per_mode(1));
 }
 
 /// A block that reaches `hist3::lookup_total_ordering_index`'s selector 1 arm (Note HY4), found by a search over the
@@ -168,9 +225,9 @@ fn bc1_three_colour_block_with_every_texel_on_the_high_endpoint() {
         [218, 73, 214, 255],
     );
     let px = [a, b, a, a, a, a, a, c, a, a, a, a, a, a, a, a];
-    for (allow_3color, perceptual) in MODES {
-        same(&px, allow_3color, perceptual);
-    }
+    let mut s = streams("bc1_three_colour_block_with_every_texel_on_the_high_endpoint");
+    every_mode(&px, &mut s);
+    s.finish(&per_mode(1));
 }
 
 /// An accepted three-colour endpoint-search step that reverses the packed colour order (task 4 Codex review, section
@@ -188,10 +245,10 @@ fn bc1_three_colour_block_with_every_texel_on_the_high_endpoint() {
 fn bc1_three_colour_search_step_crosses_the_packed_order() {
     let (p, q) = ([236, 3, 85, 255], [236, 3, 148, 255]);
     let px = [p, q, p, p, q, q, p, p, p, p, p, p, q, p, q, p];
-    for (allow_3color, perceptual) in MODES {
-        same(&px, allow_3color, perceptual);
-    }
-    let b = same(&px, true, false);
+    let mut s = streams("bc1_three_colour_search_step_crosses_the_packed_order");
+    // MODES[2] is (true, false).
+    let b = every_mode(&px, &mut s)[2];
+    s.finish(&per_mode(1));
     assert_eq!(colours(&b), (0xE032, 0xE823));
     for (i, t) in px.iter().enumerate() {
         assert_eq!(sel(&b, i), if *t == q { 0 } else { 2 }, "texel {i}");
@@ -212,10 +269,10 @@ fn bc1_three_colour_search_step_crosses_the_packed_order() {
 fn bc1_three_colour_midpoint_block_with_a_tying_single_colour_fit() {
     let mut px = [[111, 89, 122, 255]; 16];
     px[4] = [111, 90, 122, 255];
-    for (allow_3color, perceptual) in MODES {
-        same(&px, allow_3color, perceptual);
-    }
-    let b = same(&px, true, true);
+    let mut s = streams("bc1_three_colour_midpoint_block_with_a_tying_single_colour_fit");
+    // MODES[3] is (true, true).
+    let b = every_mode(&px, &mut s)[3];
+    s.finish(&per_mode(1));
     // (13, 22, 15) and (14, 22, 15), every texel on the midpoint.
     assert_eq!(colours(&b), (0x6ACF, 0x72CF));
     assert!(
@@ -238,11 +295,11 @@ fn bc1_three_colour_midpoint_block_with_a_tying_single_colour_fit() {
 fn bc1_three_colour_block_never_uses_black_for_a_black_texel() {
     let (a, b, k) = ([78, 65, 24, 255], [15, 73, 56, 255], [2, 1, 0, 255]);
     let px = [a, a, a, a, b, b, b, b, k, b, b, a, b, b, a, a];
-    for (allow_3color, perceptual) in MODES {
-        same(&px, allow_3color, perceptual);
-    }
-    for perceptual in [false, true] {
-        let out = same(&px, true, perceptual);
+    let mut s = streams("bc1_three_colour_block_never_uses_black_for_a_black_texel");
+    let outs = every_mode(&px, &mut s);
+    s.finish(&per_mode(1));
+    // MODES[2] and MODES[3] are three-colour on, plain and perceptual.
+    for (perceptual, out) in [(false, outs[2]), (true, outs[3])] {
         let (c0, c1) = colours(&out);
         assert!(c0 <= c1, "a three-colour block: {c0:#06x}, {c1:#06x}");
         assert!(
@@ -278,13 +335,12 @@ fn bc1_three_colour_block_never_uses_black_for_a_black_texel() {
 #[test]
 fn bc1_selector_search_cutoff_equality_at_every_texel() {
     let a = [165, 105, 247, 255];
+    let mut s = streams("bc1_selector_search_cutoff_equality_at_every_texel");
     for k in 0..16 {
         let mut px = [a; 16];
         px[k] = [177, 105, 247, 255];
-        for (allow_3color, perceptual) in MODES {
-            same(&px, allow_3color, perceptual);
-        }
-        let b = same(&px, true, true);
+        // MODES[3] is (true, true).
+        let b = every_mode(&px, &mut s)[3];
         assert_eq!(colours(&b), (0xA35E, 0xBB5E), "X at {k}");
         for i in 0..16 {
             assert_eq!(
@@ -294,6 +350,7 @@ fn bc1_selector_search_cutoff_equality_at_every_texel() {
             );
         }
     }
+    s.finish(&per_mode(16));
 }
 
 /// Every grey, every colour with channels in the edge set, then random colours up to 20 000; each in both modes and
@@ -316,47 +373,78 @@ fn bc1_solid_blocks_equal_rgbcx_on_a_sample() {
     while colours.len() < 20_000 {
         colours.push(solid(rng.byte(), rng.byte(), rng.byte()));
     }
+    let mut s = streams("bc1_solid_blocks_equal_rgbcx_on_a_sample");
     for px in &colours {
         for allow_3color in [false, true] {
             let plain = same(px, allow_3color, false);
-            assert_eq!(plain, same(px, allow_3color, true), "texels {px:?}");
+            let perceptual = same(px, allow_3color, true);
+            s.feed(&mode(allow_3color, false), &plain, 1);
+            s.feed(&mode(allow_3color, true), &perceptual, 1);
+            assert_eq!(plain, perceptual, "texels {px:?}");
         }
     }
+    s.finish(&per_mode(20_000));
 }
 
 /// All 2^24 solid colours in both modes over 16 threads (one per top nibble of red). Run with `-- --ignored`.
 #[test]
 #[ignore = "all 2^24 solid colours, both modes"]
 fn bc1_solid_blocks_equal_rgbcx_on_every_colour() {
-    every_solid_colour(Bc1Search::Default);
+    every_solid_colour(
+        "bc1_solid_blocks_equal_rgbcx_on_every_colour",
+        Bc1Search::Default,
+    );
 }
 
 /// [`bc1_solid_blocks_equal_rgbcx_on_every_colour`] at `Bc1Search::Fast`.
 #[test]
 #[ignore = "all 2^24 solid colours, both modes, fast search"]
 fn bc1_solid_blocks_equal_rgbcx_on_every_colour_fast() {
-    every_solid_colour(Bc1Search::Fast);
+    every_solid_colour(
+        "bc1_solid_blocks_equal_rgbcx_on_every_colour_fast",
+        Bc1Search::Fast,
+    );
 }
 
-fn every_solid_colour(search: Bc1Search) {
+/// The pin key of thread `t`'s solid colours (red's top nibble `t`) in one mode.
+fn solid_key(t: u32, allow_3color: bool) -> String {
+    format!("red_top_nibble={t:x}:allow_3color={allow_3color}")
+}
+
+fn every_solid_colour(test: &str, search: Bc1Search) {
+    let mut pins = Pins::open(&pins::test_dir("bc1"), test);
     let start = std::time::Instant::now();
-    let total: u32 = std::thread::scope(|s| {
-        let handles: Vec<_> = (0..16u32)
-            .map(|t| {
+    let ranges: Vec<_> = (0..16u32)
+        .map(|t| [true, false].map(|a| pins.range(&solid_key(t, a))))
+        .collect();
+    let done: Vec<(u32, [pins::RangeHash; 2])> = std::thread::scope(|s| {
+        let handles: Vec<_> = ranges
+            .into_iter()
+            .zip(0..16u32)
+            .map(|(mut h, t)| {
                 s.spawn(move || {
                     let mut n = 0;
                     for c in t << 20..(t + 1) << 20 {
                         let px = solid((c >> 16) as u8, (c >> 8) as u8, c as u8);
-                        same_with(&px, true, false, search);
-                        same_with(&px, false, false, search);
+                        h[0].update(&same_with(&px, true, false, search), 1);
+                        h[1].update(&same_with(&px, false, false, search), 1);
                         n += 1;
                     }
-                    n
+                    (n, h)
                 })
             })
             .collect();
-        handles.into_iter().map(|h| h.join().unwrap()).sum()
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
+    let mut total = 0;
+    let mut want = Vec::new();
+    for (t, (n, [three, four])) in (0..16u32).zip(done) {
+        total += n;
+        pins.finish_range(&solid_key(t, true), three);
+        pins.finish_range(&solid_key(t, false), four);
+        want.extend([true, false].map(|a| expect(solid_key(t, a), 1 << 20, 8)));
+    }
+    pins.finish(&want);
     assert_eq!(total, 1 << 24);
     eprintln!(
         "{total} solid colours in both modes ({search:?}), 0 mismatches, {:.1} s",
@@ -370,43 +458,64 @@ fn every_solid_colour(search: Bc1Search) {
 #[test]
 #[ignore = "100 million blocks, about 11 minutes on 16 threads"]
 fn bc1_equals_rgbcx_on_100_million_blocks() {
-    hundred_million_blocks(Bc1Search::Default);
+    hundred_million_blocks("bc1_equals_rgbcx_on_100_million_blocks", Bc1Search::Default);
 }
 
 /// [`bc1_equals_rgbcx_on_100_million_blocks`] at `Bc1Search::Fast`, on the same blocks.
 #[test]
 #[ignore = "100 million blocks, fast search"]
 fn bc1_equals_rgbcx_on_100_million_blocks_fast() {
-    hundred_million_blocks(Bc1Search::Fast);
+    hundred_million_blocks(
+        "bc1_equals_rgbcx_on_100_million_blocks_fast",
+        Bc1Search::Fast,
+    );
 }
 
-fn hundred_million_blocks(search: Bc1Search) {
+/// The pin key of thread `t`'s blocks (seeded by `t`, in mode `MODES[t % 4]`).
+fn range_key(t: u64) -> String {
+    let (a, p) = MODES[(t % 4) as usize];
+    format!("range={t:02}:{}", mode(a, p))
+}
+
+fn hundred_million_blocks(test: &str, search: Bc1Search) {
     const THREADS: u64 = 16;
     const PER_CLASS: usize = 1_000;
     const BATCH: usize = PER_CLASS * gen::COLOUR_CLASSES;
     // 6.25 million (100 million over 16 threads) rounded up to whole batches.
     const BATCHES: usize = 6_250_000usize.div_ceil(BATCH);
     const PER_THREAD: usize = BATCHES * BATCH;
+    let mut pins = Pins::open(&pins::test_dir("bc1"), test);
     let start = std::time::Instant::now();
-    let totals: Vec<usize> = std::thread::scope(|s| {
+    let done: Vec<(usize, pins::RangeHash)> = std::thread::scope(|s| {
         let handles: Vec<_> = (0..THREADS)
             .map(|t| {
                 let (allow_3color, perceptual) = MODES[(t % 4) as usize];
+                let mut h = pins.range(&range_key(t));
                 s.spawn(move || {
                     let mut n = 0;
                     for batch in 0..BATCHES as u64 {
                         let seed = 0x2_0000_0000 + (t * 10_000 + batch) * 0x9E37_79B9;
                         for px in gen::colour_classes(seed, PER_CLASS) {
-                            same_with(&px, allow_3color, perceptual, search);
+                            h.update(&same_with(&px, allow_3color, perceptual, search), 1);
                             n += 1;
                         }
                     }
-                    n
+                    (n, h)
                 })
             })
             .collect();
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
+    let mut totals = Vec::new();
+    for (t, (n, h)) in (0..THREADS).zip(done) {
+        pins.finish_range(&range_key(t), h);
+        totals.push(n);
+    }
+    pins.finish(
+        &(0..THREADS)
+            .map(|t| expect(range_key(t), PER_THREAD as u64, 8))
+            .collect::<Vec<_>>(),
+    );
     for (m, mode) in MODES.iter().enumerate() {
         let per_mode: usize = totals.iter().skip(m).step_by(4).sum();
         assert_eq!(per_mode, 4 * PER_THREAD, "blocks for {mode:?}");

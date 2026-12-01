@@ -1,0 +1,12 @@
+{
+  "level=10:mask=0000:perceptual=false": {"fnv": "992b51ccc6e53421", "bytes": 76088, "blocks": 9511},
+  "level=10:mask=0000:perceptual=true": {"fnv": "6bb0e1a71063dff0", "bytes": 76088, "blocks": 9511},
+  "level=12:mask=0000:perceptual=false": {"fnv": "389c841375f89fb6", "bytes": 76088, "blocks": 9511},
+  "level=12:mask=0000:perceptual=true": {"fnv": "8d9cc7997041d204", "bytes": 76088, "blocks": 9511},
+  "level=13:mask=0000:perceptual=false": {"fnv": "8225aad073f8e0f4", "bytes": 76088, "blocks": 9511},
+  "level=13:mask=0000:perceptual=true": {"fnv": "d54234412ff54958", "bytes": 76088, "blocks": 9511},
+  "level=15:mask=0000:perceptual=false": {"fnv": "1c77dd12f4b031ca", "bytes": 76088, "blocks": 9511},
+  "level=15:mask=0000:perceptual=true": {"fnv": "2a89413780570736", "bytes": 76088, "blocks": 9511},
+  "level=18:mask=0000:perceptual=false": {"fnv": "6a426ab3cda4e2c4", "bytes": 76088, "blocks": 9511},
+  "level=18:mask=0000:perceptual=true": {"fnv": "149dcac5810a14e3", "bytes": 76088, "blocks": 9511}
+}

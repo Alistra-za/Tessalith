@@ -1,0 +1,18 @@
+{
+  "range=00:perceptual=false": {"fnv": "1721615a21d94da0", "bytes": 25000000, "blocks": 3125000},
+  "range=01:perceptual=true": {"fnv": "b0d884d52b80c05b", "bytes": 25000000, "blocks": 3125000},
+  "range=02:perceptual=false": {"fnv": "eb3a8fb8a4b1de48", "bytes": 25000000, "blocks": 3125000},
+  "range=03:perceptual=true": {"fnv": "deb8e2704c731832", "bytes": 25000000, "blocks": 3125000},
+  "range=04:perceptual=false": {"fnv": "9a34f4a890f747dc", "bytes": 25000000, "blocks": 3125000},
+  "range=05:perceptual=true": {"fnv": "5b46fd8ec83c6d6a", "bytes": 25000000, "blocks": 3125000},
+  "range=06:perceptual=false": {"fnv": "fa6e9bccb96e02d1", "bytes": 25000000, "blocks": 3125000},
+  "range=07:perceptual=true": {"fnv": "c3a944929dc0d3ce", "bytes": 25000000, "blocks": 3125000},
+  "range=08:perceptual=false": {"fnv": "f74c1e68e2ff300e", "bytes": 25000000, "blocks": 3125000},
+  "range=09:perceptual=true": {"fnv": "9c7863d349afe803", "bytes": 25000000, "blocks": 3125000},
+  "range=10:perceptual=false": {"fnv": "7fcbdeb2870a2ddb", "bytes": 25000000, "blocks": 3125000},
+  "range=11:perceptual=true": {"fnv": "92075492f6ec3fbc", "bytes": 25000000, "blocks": 3125000},
+  "range=12:perceptual=false": {"fnv": "4f0b6ff6260899b1", "bytes": 25000000, "blocks": 3125000},
+  "range=13:perceptual=true": {"fnv": "514a7d8ed8dd2a5f", "bytes": 25000000, "blocks": 3125000},
+  "range=14:perceptual=false": {"fnv": "7828fdd4aff0f46e", "bytes": 25000000, "blocks": 3125000},
+  "range=15:perceptual=true": {"fnv": "85a220ba7b36df85", "bytes": 25000000, "blocks": 3125000}
+}

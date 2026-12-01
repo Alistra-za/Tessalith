@@ -1,0 +1,4 @@
+{
+  "mask=6666:perceptual=false:garbage=false": {"fnv": "86506e246ca21c01", "bytes": 32, "blocks": 4},
+  "mask=6666:perceptual=true:garbage=false": {"fnv": "86506e246ca21c01", "bytes": 32, "blocks": 4}
+}

@@ -1,0 +1,8 @@
+{
+  "bc3_alpha:cut=064:radius=05": {"fnv": "0c4e5ae515e99a97", "bytes": 32768, "blocks": 4096},
+  "bc3_alpha:cut=128:radius=05": {"fnv": "b956ebaedf64ecdd", "bytes": 32768, "blocks": 4096},
+  "bc3_alpha:cut=200:radius=05": {"fnv": "ff3d84607bf9e8a8", "bytes": 32768, "blocks": 4096},
+  "bc4_flags:cut=064:radius=05": {"fnv": "0c4e5ae515e99a97", "bytes": 32768, "blocks": 4096},
+  "bc4_flags:cut=128:radius=05": {"fnv": "b956ebaedf64ecdd", "bytes": 32768, "blocks": 4096},
+  "bc4_flags:cut=200:radius=05": {"fnv": "ff3d84607bf9e8a8", "bytes": 32768, "blocks": 4096}
+}
