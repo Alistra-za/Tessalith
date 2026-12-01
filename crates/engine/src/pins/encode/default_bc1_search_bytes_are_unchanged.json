@@ -1,0 +1,5 @@
+{
+  "fixture=holes:format=bc1_alpha:search=default:perceptual=true": {"fnv": "bd9bfcca2fd054f6", "bytes": 2048, "blocks": 256},
+  "fixture=opaque:format=bc1:search=default:perceptual=true": {"fnv": "852beb1daef889e5", "bytes": 2048, "blocks": 256},
+  "fixture=opaque:format=bc3:search=default:perceptual=true:radius=5:cut=128": {"fnv": "c114575773aecd02", "bytes": 4096, "blocks": 256}
+}

@@ -17,6 +17,11 @@ use std::sync::Arc;
 #[path = "../../bcenc/tests/support/gen.rs"]
 mod gen;
 
+#[path = "support/pins.rs"]
+mod pins;
+
+use pins::Pins;
+
 const WALL: &str = "textures/a/wall";
 const BLEND: MeshAlpha = MeshAlpha {
     blend: true,
@@ -407,12 +412,30 @@ fn a_mesh_threshold_reaches_the_bc3_guard() {
     .unwrap();
     let rad = engine::encode::radius(prof.encoder.bc45_search_radius);
     let gathered = encoders_sys::gather_blocks(&img, 64, 64);
+    let mut pins = Pins::open(
+        &pins::test_dir("mesh_alpha"),
+        "a_mesh_threshold_reaches_the_bc3_guard",
+    );
+    let key = format!("stream=alpha:radius={rad}:cut=201");
+    let mut written = pins.range(&key);
     let mut not_default = 0;
     for (b, src) in gathered.chunks(16).enumerate() {
         let src: &[[u8; 4]; 16] = src.try_into().unwrap();
         let guarded = |cut| encoders_sys::bc3_encode_block(src, rad, cut, false);
-        assert_eq!(out[b * 16..b * 16 + 8], guarded(201)[..8], "block {b}");
-        not_default += (guarded(201)[..8] != guarded(128)[..8]) as u32;
+        let got = &out[b * 16..b * 16 + 8];
+        assert_eq!(got, &guarded(201)[..8], "block {b}");
+        written.update(got, 1);
+        // The control: the default cutoff's alpha half, from bcenc.
+        let default_cut =
+            bcenc::bc3_encode_block(src, rad, std::num::NonZeroU8::new(128).unwrap(), false);
+        assert_eq!(
+            default_cut[..8],
+            guarded(128)[..8],
+            "block {b}: bcenc at cut 128"
+        );
+        not_default += (got != &default_cut[..8]) as u32;
     }
+    pins.finish_range(&key, written);
+    pins.finish(&[pins::expect(&key, 64 / 4 * (64 / 4), 8)]);
     assert!(not_default > 0, "no block tells 201 from 128");
 }

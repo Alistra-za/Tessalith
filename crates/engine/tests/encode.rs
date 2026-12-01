@@ -11,6 +11,11 @@ use std::sync::{atomic::AtomicBool, Arc};
 #[path = "../../bcenc/tests/support/gen.rs"]
 mod gen;
 
+#[path = "support/pins.rs"]
+mod pins;
+
+use pins::{expect, Pins};
+
 fn profile(st: Subtype) -> Profile {
     PresetRegistry::builtin()
         .unwrap()
@@ -451,7 +456,12 @@ fn blocks_are_in_raster_order() {
         bcdec_rs::bc7(&bc7[q * 16..q * 16 + 16], &mut d, 16);
         assert!(d.chunks(4).all(|t| close(t, want)), "BC7 block {q}");
         let blk: &[u8; 8] = bc1[q * 8..q * 8 + 8].try_into().unwrap();
-        let d = encoders_sys::bc1_decode_block(blk, encoders_sys::Bc1Model::Nvidia);
+        let d = engine::decode::bc1_block_nvidia(blk);
+        assert_eq!(
+            d,
+            encoders_sys::bc1_decode_block(blk, encoders_sys::Bc1Model::Nvidia),
+            "BC1 block {q}: texcore's NVIDIA decode"
+        );
         assert!(d.iter().all(|t| close(t, want)), "BC1 block {q}");
     }
 }
@@ -516,7 +526,28 @@ fn max_routes_to_the_pair_search_and_slowest_keeps_radius_10() {
     let px = noise(32, 32, 0x5EA7_C0DE_0000_0001);
     let input = EncoderInput::Ldr(px.clone());
     let blocks = encoders_sys::gather_blocks(&px, 32, 32);
-    for fmt in [Format::Bc4, Format::Bc5, Format::Bc3] {
+    // `slowest`'s output, pinned where it is compared with rgbcx's radius 10; `max` keeps its Rust reference.
+    let mut pins = Pins::open(
+        &pins::test_dir("encode"),
+        "max_routes_to_the_pair_search_and_slowest_keeps_radius_10",
+    );
+    let formats = [Format::Bc4, Format::Bc5, Format::Bc3];
+    let slowest_key = |fmt: Format, perceptual: bool| match fmt {
+        Format::Bc4 => "format=bc4:channel=0:radius=10".to_string(),
+        Format::Bc5 => "format=bc5:radius=10".to_string(),
+        _ => format!("format=bc3:radius=10:cut=128:perceptual={perceptual}"),
+    };
+    let want_pins: Vec<_> = formats
+        .iter()
+        .map(|&fmt| {
+            expect(
+                slowest_key(fmt, profile(Subtype::Diffuse).encoder.perceptual),
+                32 / 4 * (32 / 4),
+                fmt.block_bytes().unwrap() as u64,
+            )
+        })
+        .collect();
+    for fmt in formats {
         let mut p = profile(Subtype::Diffuse);
         p.format = fmt;
         let perceptual = p.encoder.perceptual;
@@ -557,11 +588,17 @@ fn max_routes_to_the_pair_search_and_slowest_keeps_radius_10() {
                 "{fmt:?} slowest block {i}"
             );
         }
+        pins.check(
+            &slowest_key(fmt, perceptual),
+            &slowest,
+            (blocks.len() / 16) as u64,
+        );
         assert_ne!(
             max, slowest,
             "{fmt:?}: the fixture must tell Max from Slowest"
         );
     }
+    pins.finish(&want_pins);
 }
 
 /// BC45-R13: Max's alpha guard reads the texture's cut (`gt 200` is 201), not 128.
@@ -1228,14 +1265,37 @@ fn engine_bc4_and_bc3_bytes_equal_rgbcx() {
         .map(|_| [r.byte(), r.byte(), r.byte(), r.byte()])
         .collect();
     let gathered = encoders_sys::gather_blocks(&img, 8, 8);
-    for (fmt, st, bs) in [
+    // The full output, pinned where every block is compared with rgbcx: one key per format.
+    let mut pins = Pins::open(
+        &pins::test_dir("encode"),
+        "engine_bc4_and_bc3_bytes_equal_rgbcx",
+    );
+    let cases = [
         (Format::Bc4, Subtype::Height, 8),
         (Format::Bc3, Subtype::Diffuse, 16),
-    ] {
-        let mut p = PresetRegistry::builtin()
+    ];
+    let preset = |st| {
+        PresetRegistry::builtin()
             .unwrap()
             .profile(engine::presets::DEFAULT_PRESET, Target::Cs, st)
-            .unwrap();
+            .unwrap()
+    };
+    let key = |fmt: Format, p: &Profile| {
+        let rad = radius(p.encoder.bc45_search_radius);
+        match fmt {
+            Format::Bc4 => format!("format=bc4:channel=0:radius={rad}"),
+            _ => format!(
+                "format=bc3:radius={rad}:cut=128:perceptual={}",
+                p.encoder.perceptual
+            ),
+        }
+    };
+    let want_pins: Vec<_> = cases
+        .iter()
+        .map(|&(fmt, st, bs)| expect(key(fmt, &preset(st)), 4, bs as u64))
+        .collect();
+    for (fmt, st, bs) in cases {
+        let mut p = preset(st);
         p.format = fmt;
         let rad = radius(p.encoder.bc45_search_radius);
         let out = encode_level(
@@ -1255,7 +1315,9 @@ fn engine_bc4_and_bc3_bytes_equal_rgbcx() {
             };
             assert_eq!(out[b * bs..(b + 1) * bs], want[..], "{fmt:?} block {b}");
         }
+        pins.check(&key(fmt, &p), &out, (gathered.len() / 16) as u64);
     }
+    pins.finish(&want_pins);
 }
 
 /// One decoded level: width, height, RGBA8 texels.
