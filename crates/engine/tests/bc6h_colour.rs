@@ -874,6 +874,16 @@ fn preview_display_with(
     sets: &[&str],
     preset: Option<&str>,
 ) -> [Option<HdrDisplay>; 3] {
+    preview_job(rel, img, sets, preset).1
+}
+
+/// [`preview_display_with`], and the job it previewed.
+fn preview_job(
+    rel: &str,
+    img: &DynamicImage,
+    sets: &[&str],
+    preset: Option<&str>,
+) -> (ResolvedJob, [Option<HdrDisplay>; 3]) {
     let d = tempfile::tempdir().unwrap();
     put(d.path(), rel, img);
     let c = Case { sets, ..CS };
@@ -891,13 +901,14 @@ fn preview_display_with(
     let plan = s.plan(req, &rep, &cancel).unwrap();
     let j = plan
         .jobs
-        .iter()
+        .into_iter()
         .find(|j| j.input.ends_with(rel))
         .expect("a job for the file");
     assert_eq!(j.status, JobStatus::Ready, "{sets:?}: {:?}", j.warnings);
-    let r = s.preview(j, 64, &cancel).unwrap();
-    let src = s.preview_source_stored(j, 64, &cancel).unwrap();
-    [r.display, r.source.display, src.display]
+    let r = s.preview(&j, 64, &cancel).unwrap();
+    let src = s.preview_source_stored(&j, 64, &cancel).unwrap();
+    let display = [r.display, r.source.display, src.display];
+    (j, display)
 }
 
 /// A 16 x 16 float ramp from 0.25 to `peak` along x.
@@ -1010,6 +1021,189 @@ fn a_straight_alpha_exr_previews_by_the_values_it_converts() {
             "exposure is offered only for a tone map: {red} {straight}"
         );
     }
+}
+
+/// Note NC16: the planned load of an EXR with alpha records the finite stored RGB minima, as planning copies them into
+/// `Analysis::exr_stored` (hand values [-0.25, 0.5, 0.1]). The second texel holds larger stored values and a -inf blue
+/// at alpha 0.5. Catches minima taken after the division (R would be -1.0, G 1.5), the maxima recorded as the minima
+/// ([0.0, 0.75, 0.1]) and a non-finite minimum (B would be -inf).
+#[test]
+fn an_exr_records_its_stored_minima() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("stored.exr");
+    DynamicImage::ImageRgba32F(ImageBuffer::from_fn(2, 1, |x, _| {
+        Rgba(if x == 0 {
+            [-0.25, 0.5, 0.1, 0.25]
+        } else {
+            [0.0, 0.75, f32::NEG_INFINITY, 0.5]
+        })
+    }))
+    .save(&p)
+    .unwrap();
+    let (_, _, meta) = engine::load::load_image_meta(&p).unwrap();
+    let stored: engine::analyse::ExrStoredStats =
+        meta.exr_stored.expect("the load un-premultiplied").into();
+    assert_eq!(stored.min, [-0.25, 0.5, 0.1]);
+}
+
+/// One case of [`straight_exr_emissive_is_judged_by_stored_values`]: the stored red and green peak, the
+/// `alpha.exr_straight` setting and an explicit format, then the job's format and tag, FMT-HDR-SOURCE's `hdr`, `peak`
+/// and message parts, the display mode of all three preview fields and a fragment of LOSS-CLAMP-HDR's message.
+struct Emissive {
+    case: char,
+    red: f32,
+    green: f32,
+    straight: bool,
+    format: Option<&'static str>,
+    want: (Format, ColorTag),
+    hdr: bool,
+    peak: f64,
+    display: Option<HdrDisplay>,
+    notice: &'static [&'static str],
+    clip: Option<&'static str>,
+}
+
+/// Note NC16: a straight-alpha EXR `pbr_emissive` is judged by the stored values its conversion reads: the automatic
+/// format, FMT-HDR-SOURCE's verdict and peak, the preview and LOSS-CLAMP-HDR's range. Stored green peaks at 0.5 or 1.5
+/// under alpha 0.25, so 2.0 or 6.0 un-premultiplied; red (0.2 stored, 0.8 un-premultiplied) and blue (0.1, 0.4) stay
+/// below every threshold, so only green decides (hand values). Catches the un-premultiplied maxima used for the format
+/// (A is BC6H, peak 2.00), the notice's verdict or peak (D would print 6.00), the clip range (F's low end would be -1,
+/// D's high end 6), a red-only peak, and the stored values read with `exr_straight` off (B). D and E keep their explicit
+/// format whatever the source.
+#[test]
+fn straight_exr_emissive_is_judged_by_stored_values() {
+    use HdrDisplay::*;
+    // Green rises along x to its peak at x = 15, exact as stored.
+    let exr = |red: f32, green: f32| {
+        DynamicImage::ImageRgba32F(ImageBuffer::from_fn(16, 16, |x, _| {
+            Rgba([red, green - 0.02 * (15 - x) as f32, 0.1, 0.25])
+        }))
+    };
+    let bc7 = (Format::Bc7, ColorTag::Srgb);
+    let bc6h = (Format::Bc6hUf16, ColorTag::NotApplicable);
+    let skipped: &[&str] = &["(the HDR check is skipped)"];
+    let cases = [
+        Emissive {
+            case: 'A',
+            red: 0.2,
+            green: 0.5,
+            straight: true,
+            format: None,
+            want: bc7,
+            hdr: false,
+            peak: 0.5,
+            display: None,
+            notice: &["peak 0.50 ≤ 1.0", "→ BC7 sRGB"],
+            clip: None,
+        },
+        Emissive {
+            case: 'B',
+            red: 0.2,
+            green: 0.5,
+            straight: false,
+            format: None,
+            want: bc6h,
+            hdr: true,
+            peak: 2.0,
+            display: Some(ToneMap),
+            notice: &["peak 2.00 > 1.0", "→ BC6H"],
+            clip: None,
+        },
+        Emissive {
+            case: 'C',
+            red: 0.2,
+            green: 1.5,
+            straight: true,
+            format: None,
+            want: bc6h,
+            hdr: true,
+            peak: 1.5,
+            display: Some(ToneMap),
+            notice: &["peak 1.50 > 1.0", "→ BC6H"],
+            clip: None,
+        },
+        Emissive {
+            case: 'D',
+            red: 0.2,
+            green: 1.5,
+            straight: true,
+            format: Some("bc7"),
+            want: bc7,
+            hdr: true,
+            peak: 1.5,
+            display: None,
+            notice: skipped,
+            clip: Some("range 0.1 to 1.5:"),
+        },
+        Emissive {
+            case: 'E',
+            red: 0.2,
+            green: 0.5,
+            straight: true,
+            format: Some("bc6h_uf16"),
+            want: bc6h,
+            hdr: false,
+            peak: 0.5,
+            display: Some(AsSrgbCodes),
+            notice: skipped,
+            clip: None,
+        },
+        Emissive {
+            case: 'F',
+            red: -0.25,
+            green: 0.5,
+            straight: true,
+            format: None,
+            want: bc7,
+            hdr: false,
+            peak: 0.5,
+            display: None,
+            notice: &["peak 0.50 ≤ 1.0", "→ BC7 sRGB"],
+            clip: Some("range -0.25 to 0.5:"),
+        },
+    ];
+    let mut failures = Vec::new();
+    for c in cases {
+        let straight = format!("alpha.exr_straight={}", c.straight);
+        let format = c.format.map(|f| format!("format={f}"));
+        let mut sets = vec![
+            "subtype=pbr_emissive",
+            "alpha.policy=remove",
+            straight.as_str(),
+        ];
+        sets.extend(format.as_deref());
+        let (j, display) = preview_job("textures/pbr/lamp.exr", &exr(c.red, c.green), &sets, None);
+        let notice = j
+            .warnings
+            .iter()
+            .find(|w| w.code == Code::FmtHdrSource)
+            .expect("FMT-HDR-SOURCE");
+        let clip: Vec<_> = j
+            .warnings
+            .iter()
+            .filter(|w| w.code == Code::LossClampHdr)
+            .map(|w| w.message.as_str())
+            .collect();
+        let clip_ok = match c.clip {
+            Some(range) => clip.len() == 1 && clip[0].contains(range),
+            None => clip.is_empty(),
+        };
+        // Every case runs, so one failure lists every case that went wrong.
+        let ok = (j.profile.format, j.profile.color.tag) == c.want
+            && notice.data["hdr"] == c.hdr
+            && notice.data["peak"] == c.peak
+            && notice.data["explicit"] == c.format.is_some()
+            && c.notice.iter().all(|part| notice.message.contains(part))
+            && display == [c.display; 3]
+            && clip_ok;
+        if !ok {
+            failures.push(format!(
+                "{}: {:?} {:?}, {} {}, display {display:?}, clip {clip:?}",
+                c.case, j.profile.format, j.profile.color.tag, notice.message, notice.data
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 /// A user preset whose PBR albedo is BC6H with linear content: a layer below the `float-source` fact.
