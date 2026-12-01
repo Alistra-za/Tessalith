@@ -286,6 +286,73 @@ fn a_stale_legacy_copy_spelling_never_grants_replacing_the_copy() {
     );
 }
 
+/// FS-C66: a malformed sidecar loaded, then repaired by Overwrite on its refusal row, with no reload. The next export
+/// records a new CS PBR JSON (its text known before the run) into the repaired sidecar, so Review lists
+/// `_sdc/generated.json` and the finisher writes it. Catches a refusal flag left from the load after the write that
+/// made the sidecar valid, which keeps Review from counting the sidecar while the finisher writes it.
+#[test]
+fn a_sidecar_repaired_by_overwrite_is_listed_by_the_next_review() {
+    use sdc_gui::model::cs_pbr::Kind;
+    use sdc_gui::model::export::RowKind;
+    use sdc_gui::model::review::HOVER_GENERATED;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_chosen_decided(d.path());
+    m.set_shader(ROCK_SET, Some(engine::shader::Shader::Pbr));
+    m.save().unwrap();
+    idle(&mut m);
+    let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+    std::fs::create_dir_all(side.parent().unwrap()).unwrap();
+    std::fs::write(&side, b"{not json").unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    export_through(&mut m);
+    idle(&mut m);
+    assert_eq!(std::fs::read(&side).unwrap(), b"{not json", "guard: kept");
+    for r in &mut m.export.not_written {
+        r.selected = matches!(r.kind, RowKind::Sidecar { .. });
+    }
+    assert!(
+        m.export.not_written.iter().any(|r| r.selected),
+        "guard: a Sidecar row: {:?}",
+        m.export.not_written
+    );
+    m.overwrite_not_written().unwrap();
+    let repaired = std::fs::read(&side).unwrap();
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(&repaired).is_ok_and(|v| v.is_object()),
+        "guard: the Overwrite wrote a JSON object"
+    );
+    m.add_cs_block(ROCK_SET, Kind::Txst);
+    m.set_cs_edids(ROCK_SET, Kind::Txst, &["LandscapeRock01".into()]);
+    m.save().unwrap();
+    idle(&mut m);
+    m.header_export_clicked();
+    assert!(m.review.is_some(), "guard: Review is open");
+    idle(&mut m);
+    let listed = m
+        .review_writes()
+        .also_updated
+        .iter()
+        .any(|e| e.hover == HOVER_GENERATED && e.path == side);
+    m.export_from_review();
+    idle(&mut m);
+    let json = m
+        .export_root()
+        .join("PBRTextureSets")
+        .join("LandscapeRock01.json");
+    assert!(
+        sidecar_record(&m, "cs_pbr_sha256", &json).is_some(),
+        "guard: the finisher wrote the record: {:?}",
+        m.export.notes
+    );
+    assert_ne!(
+        std::fs::read(&side).unwrap(),
+        repaired,
+        "guard: the sidecar changed"
+    );
+    assert!(listed, "Review lists the sidecar the finisher writes");
+}
+
 /// BD2/P21, superseded: the JSON hash is recorded at write time, so discarding the unsaved edits after an export
 /// does not make the next export ask about Tessalith's own JSON.
 #[test]

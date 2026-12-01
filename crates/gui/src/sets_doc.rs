@@ -279,6 +279,16 @@ enum Seen {
     },
 }
 
+impl Seen {
+    /// A file the writer refuses to merge into (`cannot_merge`): a link, unreadable, or not a JSON object.
+    fn refused(&self) -> bool {
+        matches!(
+            self,
+            Seen::Link | Seen::Unreadable(_) | Seen::Bytes { map: None, .. }
+        )
+    }
+}
+
 /// `path` as the writer sees it: one link check without following, then one read, hashed as `publish::observe` hashes.
 fn see_sidecar(path: &Path) -> Seen {
     match engine::publish::link_at(path) {
@@ -599,8 +609,9 @@ pub struct SetsDoc {
     sidecar_pending_save: bool,
     /// FS-C58: the last open or reload saw a link at `_sdc/generated.json`.
     side_link: bool,
-    /// FS-C65: the last open or reload saw `_sdc/generated.json` as a file the writer refuses (a link, unreadable, or
-    /// not a JSON object), so Review's copy never counts it as changed.
+    /// FS-C65: `_sdc/generated.json` was last seen as a file the writer refuses (a link, unreadable, or not a JSON
+    /// object), so Review's copy never counts it as changed. FS-C66: set on open and reload, and again by every read
+    /// under the lock; a write or an adopted valid object clears it.
     side_refused: bool,
 }
 
@@ -794,10 +805,7 @@ impl SetsDoc {
     fn load_seen(&mut self, seen: Seen) {
         self.sidecar_pending_save = false;
         self.side_link = matches!(seen, Seen::Link);
-        self.side_refused = matches!(
-            seen,
-            Seen::Link | Seen::Unreadable(_) | Seen::Bytes { map: None, .. }
-        );
+        self.side_refused = seen.refused();
         let was_dirty = self.f.dirty;
         self.side = match seen {
             Seen::Bytes { map: Some(map), .. } => map,
@@ -887,7 +895,11 @@ impl SetsDoc {
                 sha256,
                 map: Some(map),
             } => (map, Observation::Present { sha256 }),
-            refused => return Ok(cannot_merge(refused, changes)),
+            refused => {
+                // FS-C66: the flag follows what the lock's read saw.
+                self.side_refused = true;
+                return Ok(cannot_merge(refused, changes));
+            }
         };
         let mut merged = disk.clone();
         changes.apply(&mut merged);
@@ -900,6 +912,8 @@ impl SetsDoc {
     /// The file already holds what the merge makes (the equal shortcut compares with the file, not with memory): it is
     /// not written, and memory takes what the file holds.
     fn adopt(&mut self, disk: serde_json::Map<String, Json>) -> SideWrite {
+        // FS-C66: a valid object read under the lock.
+        self.side_refused = false;
         if self.side != disk {
             self.side = disk;
             self.f.rev = next_rev();
@@ -924,8 +938,13 @@ impl SetsDoc {
             Seen::Bytes { sha256, map } if sha256 == approved_sha256 => {
                 (map, Observation::Present { sha256 })
             }
-            seen @ (Seen::Link | Seen::Unreadable(_)) => return Ok(cannot_merge(seen, pending)),
+            seen @ (Seen::Link | Seen::Unreadable(_)) => {
+                // FS-C66: the flag follows what the lock's read saw.
+                self.side_refused = true;
+                return Ok(cannot_merge(seen, pending));
+            }
             seen => {
+                self.side_refused = seen.refused();
                 let observation = match seen {
                     Seen::Bytes { sha256, .. } => Observation::Present { sha256 },
                     _ => Observation::Absent,
@@ -968,6 +987,8 @@ impl SetsDoc {
         match engine::publish::publish(path, &bytes, &claim, Some(first.clone()))? {
             Outcome::Done { .. } => {
                 self.side = merged;
+                // FS-C66: the file now holds this object, whatever the last load saw.
+                self.side_refused = false;
                 // The getters read the sidecar first: a cache keyed on `rev` must see the change, even in a read-only
                 // document.
                 self.f.rev = next_rev();
