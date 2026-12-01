@@ -11,7 +11,7 @@ use engine::events::*;
 use engine::ops::{linear_to_srgb, srgb_to_linear, HdrDisplay};
 use engine::overrides::parse_set;
 use engine::policy::{allowed_encodings, AcceptSuggestions, JobStatus, Provenance, ResolvedJob};
-use engine::session::Session;
+use engine::session::{PreviewResult, Session, SourcePreview};
 use image::{DynamicImage, ImageBuffer, Luma, Rgb, Rgba};
 use std::path::Path;
 use std::sync::Arc;
@@ -877,13 +877,18 @@ fn preview_display_with(
     preview_job(rel, img, sets, preset).1
 }
 
-/// [`preview_display_with`], and the job it previewed.
+/// [`preview_display_with`], the job it previewed, the encoded preview and the source pane's own read.
 fn preview_job(
     rel: &str,
     img: &DynamicImage,
     sets: &[&str],
     preset: Option<&str>,
-) -> (ResolvedJob, [Option<HdrDisplay>; 3]) {
+) -> (
+    ResolvedJob,
+    [Option<HdrDisplay>; 3],
+    PreviewResult,
+    SourcePreview,
+) {
     let d = tempfile::tempdir().unwrap();
     put(d.path(), rel, img);
     let c = Case { sets, ..CS };
@@ -908,7 +913,7 @@ fn preview_job(
     let r = s.preview(&j, 64, &cancel).unwrap();
     let src = s.preview_source_stored(&j, 64, &cancel).unwrap();
     let display = [r.display, r.source.display, src.display];
-    (j, display)
+    (j, display, r, src)
 }
 
 /// A 16 x 16 float ramp from 0.25 to `peak` along x.
@@ -1049,7 +1054,7 @@ fn an_exr_records_its_stored_minima() {
 /// One case of [`straight_exr_emissive_is_judged_by_stored_values`]: the stored red, green peak and blue, the alpha,
 /// whether `alpha.policy` keeps it (`blend`) or removes it, the `alpha.exr_straight` setting and an explicit format,
 /// then the job's format and tag, FMT-HDR-SOURCE's `hdr`, `peak` and message parts, the display mode of all three
-/// preview fields and a fragment of LOSS-CLAMP-HDR's message.
+/// preview fields, a fragment of LOSS-CLAMP-HDR's message and the green the preview holds at the peak texel.
 struct Emissive {
     case: &'static str,
     rgb: [f32; 3],
@@ -1063,6 +1068,27 @@ struct Emissive {
     display: Option<HdrDisplay>,
     notice: &'static [&'static str],
     clip: Option<&'static str>,
+    green: Option<PeakGreen>,
+}
+
+/// The green at the peak texel (15, 0), in the values the file stores: the source side's (within 0.001) and the decoded
+/// output's (within `tol`).
+struct PeakGreen {
+    stored: f32,
+    tol: f32,
+}
+
+/// The green of the texel at (15, 0) of the first mip kept: the source side, the source pane's own read and the
+/// encoded output decoded (8-bit codes / 255, or the half values).
+fn peak_green(r: &PreviewResult, src: &SourcePreview) -> [f32; 3] {
+    let i = 15;
+    let (w, h) = r.source.dims[r.source.first_level];
+    let fmt = r.format.pixel_format(r.srgb);
+    let out = match decode_level(fmt, w, h, &r.levels[0]).unwrap() {
+        Decoded::Ldr(px) => f32::from(px[i][1]) / 255.0,
+        Decoded::Hdr(px) => px[i][1],
+    };
+    [r.source.levels[0].px[i][1], src.levels[0].px[i][1], out]
 }
 
 /// Note NC16: a straight-alpha EXR `pbr_emissive` is judged by the stored values its conversion reads: the automatic
@@ -1074,7 +1100,10 @@ struct Emissive {
 /// format whatever the source. Fix round 1: G's stored maxima are all below 0 (-0.75, -0.25, -0.5), so its notice peak
 /// is -0.25, not a floor of 0. Final review: the clip range counts alpha only when the conversion keeps it (Note NC17).
 /// G's and H1's alpha is removed, so G's range ends at its stored green -0.25 (not at alpha 0.25) and H1's alpha 2.0
-/// raises no warning, while H2 keeps the same alpha (`blend`), so its range ends at 2.
+/// raises no warning, while H2 keeps the same alpha (`blend`), so its range ends at 2. A, C and E also check the pixels:
+/// the green at the peak, 0.5, 1.5 and 0.5 stored, reaches the source side and the decoded output (A as sRGB codes of
+/// linear 0.5, 0.7354; C and E as halves). Catches a conversion that loads the EXR un-premultiplied while planning reads
+/// it straight (green 2.0 clamps to 1.0 in A, 6.0 in C, 2.0 in E).
 #[test]
 fn straight_exr_emissive_is_judged_by_stored_values() {
     use HdrDisplay::*;
@@ -1087,6 +1116,11 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
     let bc7 = (Format::Bc7, ColorTag::Srgb);
     let bc6h = (Format::Bc6hUf16, ColorTag::NotApplicable);
     let skipped: &[&str] = &["(the HDR check is skipped)"];
+    // Hand values: BC7 sRGB holds 8-bit codes of the sRGB-encoded linear 0.5; BC6H holds the half within 1 %.
+    let srgb_half = Some(PeakGreen {
+        stored: 0.7354,
+        tol: 2.0 / 255.0,
+    });
     let cases = [
         Emissive {
             case: "A",
@@ -1101,6 +1135,7 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
             display: None,
             notice: &["peak 0.50 ≤ 1.0", "→ BC7 sRGB"],
             clip: None,
+            green: srgb_half,
         },
         Emissive {
             case: "B",
@@ -1115,6 +1150,7 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
             display: Some(ToneMap),
             notice: &["peak 2.00 > 1.0", "→ BC6H"],
             clip: None,
+            green: None,
         },
         Emissive {
             case: "C",
@@ -1129,6 +1165,10 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
             display: Some(ToneMap),
             notice: &["peak 1.50 > 1.0", "→ BC6H"],
             clip: None,
+            green: Some(PeakGreen {
+                stored: 1.5,
+                tol: 0.015,
+            }),
         },
         Emissive {
             case: "D",
@@ -1143,6 +1183,7 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
             display: None,
             notice: skipped,
             clip: Some("range 0.1 to 1.5:"),
+            green: None,
         },
         Emissive {
             case: "E",
@@ -1157,6 +1198,10 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
             display: Some(AsSrgbCodes),
             notice: skipped,
             clip: None,
+            green: Some(PeakGreen {
+                stored: 0.5,
+                tol: 0.005,
+            }),
         },
         Emissive {
             case: "F",
@@ -1171,6 +1216,7 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
             display: None,
             notice: &["peak 0.50 ≤ 1.0", "→ BC7 sRGB"],
             clip: Some("range -0.25 to 0.5:"),
+            green: None,
         },
         Emissive {
             case: "G",
@@ -1185,6 +1231,7 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
             display: None,
             notice: &["peak -0.25 ≤ 1.0", "→ BC7 sRGB"],
             clip: Some("range -0.75 to -0.25:"),
+            green: None,
         },
         Emissive {
             case: "H1",
@@ -1199,6 +1246,7 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
             display: None,
             notice: &["peak 0.50 ≤ 1.0", "→ BC7 sRGB"],
             clip: None,
+            green: None,
         },
         Emissive {
             case: "H2",
@@ -1213,6 +1261,7 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
             display: None,
             notice: &["peak 0.50 ≤ 1.0", "→ BC7 sRGB"],
             clip: Some("range 0.1 to 2:"),
+            green: None,
         },
     ];
     let mut failures = Vec::new();
@@ -1226,7 +1275,14 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
         };
         let mut sets = vec!["subtype=pbr_emissive", policy, straight.as_str()];
         sets.extend(format.as_deref());
-        let (j, display) = preview_job("textures/pbr/lamp.exr", &exr(c.rgb, c.alpha), &sets, None);
+        let (j, display, r, src) =
+            preview_job("textures/pbr/lamp.exr", &exr(c.rgb, c.alpha), &sets, None);
+        let green = peak_green(&r, &src);
+        let green_ok = c.green.as_ref().is_none_or(|g| {
+            (green[0] - g.stored).abs() <= 0.001
+                && (green[1] - g.stored).abs() <= 0.001
+                && (green[2] - g.stored).abs() <= g.tol
+        });
         let notice = j
             .warnings
             .iter()
@@ -1249,10 +1305,11 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
             && notice.data["explicit"] == c.format.is_some()
             && c.notice.iter().all(|part| notice.message.contains(part))
             && display == [c.display; 3]
-            && clip_ok;
+            && clip_ok
+            && green_ok;
         if !ok {
             failures.push(format!(
-                "{}: {:?} {:?}, {} {}, display {display:?}, clip {clip:?}",
+                "{}: {:?} {:?}, {} {}, display {display:?}, clip {clip:?}, peak green {green:?}",
                 c.case, j.profile.format, j.profile.color.tag, notice.message, notice.data
             ));
         }
@@ -1304,6 +1361,56 @@ fn a_grey_map_from_alpha_counts_alpha_in_the_clip_range() {
             ),
             None => assert!(clip.is_empty(), "{source}: {clip:?}"),
         }
+    }
+}
+
+/// Note NC16 on a type other than the emissive: a straight-alpha EXR diffuse going to BC7 with stored R -0.25 under
+/// alpha 0.25 prints the stored range -0.25 to 0.5, both from a fresh analysis and from the disk cache reopened with no
+/// load (hand values; un-premultiplied it would be -1 to 2). Catches the stored range read only for `pbr_emissive`,
+/// and a cached entry that loses the stored minima (the reopened plan would see 0 and warn of nothing).
+#[test]
+fn a_straight_diffuse_prints_its_stored_range_from_the_cache_too() {
+    let d = tempfile::tempdir().unwrap();
+    put(
+        d.path(),
+        "textures/a/wall.exr",
+        &flat_exr([-0.25, 0.5, 0.1, 0.25]),
+    );
+    let cache = d.path().join("cache");
+    let sets = [
+        "subtype=diffuse",
+        "format=bc7",
+        "alpha.policy=remove",
+        "alpha.exr_straight=true",
+    ];
+    let c = Case { sets: &sets, ..CS };
+    let plan = |s: &Session| {
+        let rep = Reporter::new(Arc::new(NullSink), "t");
+        let p = s
+            .plan(request(d.path(), &c), &rep, &CancelToken::default())
+            .unwrap();
+        assert_eq!(p.jobs.len(), 1);
+        p.jobs[0].clone()
+    };
+    let session = || {
+        Session::new()
+            .unwrap()
+            .with_disk_cache(cache.clone(), u64::MAX)
+    };
+    let fresh = plan(&session());
+    let s = session();
+    let cached = plan(&s);
+    assert_eq!(
+        s.cache().loads(),
+        0,
+        "the second plan read the cached entry"
+    );
+    for (when, j) in [("fresh", &fresh), ("cached", &cached)] {
+        let clip = clip_messages(j);
+        assert!(
+            clip.len() == 1 && clip[0].contains("range -0.25 to 0.5:"),
+            "{when}: {clip:?}"
+        );
     }
 }
 

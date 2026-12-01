@@ -416,7 +416,7 @@ mod tests {
         assert_same_f16(&to_rgba16f(&px), &to_rgba16f_scalar(&px), &flat);
     }
 
-    /// Release timing for Note NC15: `cargo test --release -p sdc-gui --lib time_f16_conversion -- --ignored --nocapture`.
+    /// Release timing for Note NC15: `cargo test --release -p sdc-gui -p sdc --lib time_f16_conversion -- --ignored --nocapture`.
     #[test]
     #[ignore = "timing harness: run in release on a quiet machine"]
     fn time_f16_conversion() {
