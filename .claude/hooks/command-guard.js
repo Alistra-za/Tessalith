@@ -12,10 +12,15 @@ const { spawnSync } = require('child_process');
 const path = require('path');
 
 // This repo's main checkout: the folder above .claude, or the checkout that holds .worktrees/<name>.
-const ROOT = path.resolve(__dirname, '..', '..').replace(/[\\/]\.worktrees[\\/][^\\/]+$/, '');
-// The rules are the main team's. A copy run from any other checkout (the NIF team's converter-nif-* worktrees get
-// this file when main merges into nif/*) allows everything; the owner's user hook still checks converter targets.
+const HOOK_ROOT = path.resolve(__dirname, '..', '..');
+const ROOT = HOOK_ROOT.replace(/[\\/]\.worktrees[\\/][^\\/]+$/, '');
+// The rules are the main team's. Only a copy in the converter's main checkout or a direct .worktrees/<name> child of
+// it is active; a copy anywhere else (the NIF team's converter-nif-* worktrees get this file when main merges into
+// nif/*, or a clone nested under the converter) allows everything. The owner's user hook still checks converter
+// targets.
 const CONVERTER = 'F:\\ai\\dds\\converter';
+const sameDir = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+const active = () => sameDir(HOOK_ROOT, CONVERTER) || sameDir(path.dirname(HOOK_ROOT), path.join(CONVERTER, '.worktrees'));
 
 // ---- Parsing --------------------------------------------------------------------------------------------------------
 
@@ -200,6 +205,7 @@ function checkRefs(refs, dir) {
   for (let i = 0; i < refs.length; i++) {
     if (refs[i] === 'tag') { i++; continue; } // `git push origin tag <name>`
     const r = refs[i].replace(/^\+/, '');
+    if (r === ':') return '`:` pushes every branch that has a same-named remote branch';
     const src = r.includes(':') ? r.slice(0, r.indexOf(':')) : r;
     let dst = r.includes(':') ? r.slice(r.indexOf(':') + 1) : r;
     if (dst === '') continue; // `:name` deletes; handled below as name
@@ -220,19 +226,33 @@ const deny = (reason) => reason && { decision: 'deny', reason };
 
 // A git command's decision, or null. Its target is `git -C` resolved from `dir`; nothing (no git lookup either) runs
 // unless that target is in the repo.
+// shortcut: `--git-dir`, `--work-tree` (they move the target) and `-c` / `--config-env` (they change the config a
+// push lookup reads) are not followed. A command carrying one asks instead when a rule would fire on it, and a push
+// carrying one always asks. Follow them if these asks become frequent.
 function checkGit(toks, ei, dir, root) {
   let i = ei + 1;
   let gdir = dir;
+  const unfollowed = [];
   for (; i < toks.length; i++) {
     const t = toks[i].v;
     if (t === '-C') { gdir = path.resolve(gdir, winPath(toks[++i]?.v || '.')); continue; }
-    if (t === '-c' || t === '--git-dir' || t === '--work-tree' || t === '--namespace') { i++; continue; }
+    if (t === '-c' || t === '--git-dir' || t === '--work-tree' || t === '--config-env') { unfollowed.push(t); i++; continue; }
+    if (/^--(git-dir|work-tree|config-env)=/.test(t)) { unfollowed.push(t.slice(0, t.indexOf('='))); continue; }
+    if (t === '--namespace') { i++; continue; }
     if (t.startsWith('-')) continue;
     break;
   }
-  if (!inRepo(gdir, root)) return null;
   const sub = toks[i]?.v;
   const args = toks.slice(i + 1);
+  if (unfollowed.length) {
+    const moved = unfollowed.some((o) => o === '--git-dir' || o === '--work-tree');
+    if (!moved && !inRepo(gdir, root)) return null;
+    const r = sub === 'push' ? 'it may push a feature branch' : checkGitSub(sub, args, gdir);
+    if (!r) return null;
+    const why = typeof r === 'string' ? r : r.reason;
+    return { decision: 'ask', reason: `The guard doesn't follow \`${[...new Set(unfollowed)].join('`, `')}\`, so it can't tell which repo or config this git command uses. Without it the rule would say: ${why}` };
+  }
+  if (!inRepo(gdir, root)) return null;
   const r = checkGitSub(sub, args, gdir);
   return r && (typeof r === 'string' ? deny(r) : r);
 }
@@ -386,13 +406,20 @@ function cargoTarget(toks, ei, dir) {
 // a deny anywhere beats an ask.
 function checkCommand(tool, cmd, cwd, root) {
   let dir = path.resolve(winPath(cwd || process.cwd()));
+  const stack = [];
   let ask = null;
   for (const stmt of parse(cmd, tool)) {
     const first = stmt[0];
     const fi = exeIndex(first);
-    if (fi >= 0 && /^(cd|set-location|sl|pushd|push-location|chdir)$/i.test(first[fi].v)) {
+    const verb = fi >= 0 ? first[fi].v.toLowerCase() : '';
+    if (/^(cd|set-location|sl|chdir|pushd|push-location)$/.test(verb)) {
       const p = first.slice(fi + 1).find((t) => !t.v.startsWith('-'));
+      if (/^(pushd|push-location)$/.test(verb)) stack.push(dir);
       if (p) dir = path.resolve(dir, winPath(p.v));
+      continue;
+    }
+    if (/^(popd|pop-location)$/.test(verb)) {
+      if (stack.length) dir = stack.pop();
       continue;
     }
     for (let si = 0; si < stmt.length; si++) {
@@ -425,8 +452,10 @@ function checkCommand(tool, cmd, cwd, root) {
 }
 
 function checkFile(input, root) {
-  const p = String(input.tool_input?.file_path || input.tool_input?.notebook_path || '');
-  if (/encoders-sys[\\/]vendor[\\/].*\.ispc$/i.test(p) && inRepo(path.resolve(winPath(input.cwd || process.cwd()), winPath(p)), root))
+  const raw = String(input.tool_input?.file_path || input.tool_input?.notebook_path || '');
+  if (!raw) return null;
+  const p = path.resolve(winPath(input.cwd || process.cwd()), winPath(raw)); // a relative path is the payload cwd's
+  if (/encoders-sys[\\/]vendor[\\/].*\.ispc$/i.test(p) && inRepo(p, root))
     return deny('Vendored `.ispc` sources take byte edits only: the Edit and Write tools strip trailing whitespace from untouched upstream lines. Use a `py -3.13 -I` byte script that asserts one match per hunk and keeps CRLF, then update vendor/SHA256SUMS.');
   return null;
 }
@@ -447,7 +476,7 @@ if (require.main === module) {
   process.stdin.on('data', (d) => chunks.push(d));
   process.stdin.on('end', () => {
     try {
-      const r = inRepo(ROOT, CONVERTER) && check(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      const r = active() && check(JSON.parse(Buffer.concat(chunks).toString('utf8')));
       if (r)
         process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: r.decision, permissionDecisionReason: (r.decision === 'deny' ? 'Blocked: ' : '') + r.reason } }));
     } catch {
