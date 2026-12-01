@@ -1,11 +1,18 @@
 // PreToolUse guard (Bash, PowerShell, Edit, Write): denies command and file patterns that broke work in this repo
 // (CLAUDE.md, .claude/mistakes/). Each deny says what to do instead. It allows by default, and any error of its own
-// allows too, so a bug here never blocks work. Run: node .claude/hooks/command-guard.js < payload.json
+// allows too, so a bug here never blocks work. A push it can't classify because a git lookup failed asks instead.
+// Run: node .claude/hooks/command-guard.js < payload.json
+// The rules apply only to commands and files aimed at this repo (its main checkout or a worktree under it): the target
+// is resolved from `git -C`, `cargo --manifest-path` / `-C`, a path operand of Remove-Item, `cd` / Set-Location
+// prefixes, then the cwd. An explicit target wins over the cwd in both directions.
 // .claude/settings.json runs it for sessions started in the repo. The owner's sessions start in the folder above, so
-// his user hook runs a reviewed copy of this file with a scope that keeps the rules to this repo's checkouts.
+// his user hook runs a reviewed copy of this file and passes the repo root to `check`.
 'use strict';
-const { execFileSync } = require('child_process');
+const { spawnSync } = require('child_process');
 const path = require('path');
+
+// This repo's main checkout: the folder above .claude, or the checkout that holds .worktrees/<name>.
+const ROOT = path.resolve(__dirname, '..', '..').replace(/[\\/]\.worktrees[\\/][^\\/]+$/, '');
 
 // ---- Parsing --------------------------------------------------------------------------------------------------------
 
@@ -115,55 +122,78 @@ const KEEP = /(^|[\\/])(feat[\\/])?(plain-normal-pbr|review-e-problems)[\\/]?$/i
 const PUSH_OK = /^(main|master|release\/.+|nif\/.+)$/;
 const TRIPLE = 'x86_64-pc-windows-msvc';
 
-function gitOut(dir, args) {
-  try {
-    return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 3000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-  } catch {
-    return null;
-  }
+// Whether `dir` is `root` or a folder under it (a worktree, a crate). `converter-nif-p1` is not under `converter`.
+function inRepo(dir, root) {
+  const d = path.resolve(winPath(dir)).toLowerCase();
+  const r = path.resolve(winPath(root)).toLowerCase().replace(/[\\/]+$/, '');
+  return d === r || d.startsWith(r + path.sep);
 }
 
-// What a short ref name is in `dir`: 'tag', 'branch', or 'branch' when unknown (a new branch on the remote).
+class GitFail extends Error {}
+
+// Output of a read-only git lookup in `dir`, or null for git's quiet "not found" (exit 1 with no message: an unset
+// config key, a detached HEAD). Any other failure throws GitFail with git's own message.
+function gitOut(dir, args) {
+  const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 3000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  if (r.status === 0) return r.stdout.trim();
+  const err = String(r.stderr || '').trim();
+  if (r.status === 1 && !err) return null;
+  throw new GitFail(`\`git -C ${dir} ${args.join(' ')}\` failed: ${err || r.error?.message || `exit ${r.status}`}`);
+}
+
+// What a short ref name is in `dir`: 'tag' or 'branch' ('branch' when neither exists: a new branch on the remote).
 function refKind(dir, name) {
   if (/^refs\/tags\//.test(name)) return 'tag';
   if (/^refs\/heads\//.test(name)) return 'branch';
-  const refs = gitOut(dir, ['for-each-ref', '--format=%(refname)', `refs/heads/${name}`, `refs/tags/${name}`]);
-  if (refs === null) return 'unknown';
-  const list = refs.split(/\r?\n/);
+  const list = (gitOut(dir, ['for-each-ref', '--format=%(refname)', `refs/heads/${name}`, `refs/tags/${name}`]) || '').split(/\r?\n/);
   if (list.includes(`refs/heads/${name}`)) return 'branch';
   if (list.includes(`refs/tags/${name}`)) return 'tag';
   return 'branch';
 }
 
+// Why a push is denied, or null. Options are read first, so their order doesn't matter. A bare push resolves its
+// remote as git does (branch.<b>.pushRemote, remote.pushDefault, branch.<b>.remote, origin), then that remote's push
+// refspecs, else push.default. Throws GitFail when a lookup fails.
 function checkPush(args, dir) {
-  const withValue = new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec']);
+  const withValue = new Set(['-o', '--push-option', '--receive-pack', '--exec']);
   const pos = [];
-  let tagsFlag = false;
+  let tags = false;
+  let dry = false;
+  let every = null;
+  let repo = null;
   let afterDashes = false;
   for (let i = 0; i < args.length; i++) {
     const t = args[i].v;
     if (!afterDashes && t === '--') { afterDashes = true; continue; }
     if (!afterDashes && t.startsWith('-')) {
+      if (t === '--repo') { repo = args[++i]?.v || null; continue; }
+      if (t.startsWith('--repo=')) { repo = t.slice(7); continue; }
       if (withValue.has(t)) { i++; continue; }
-      if (t === '--dry-run' || t === '-n' || (/^-[a-zA-Z]+$/.test(t) && t.includes('n'))) return null;
-      if (t === '--all' || t === '--mirror' || t === '--branches') return 'it pushes every branch';
-      if (t === '--tags') tagsFlag = true;
+      if (t === '--dry-run' || (/^-[a-zA-Z]+$/.test(t) && t.includes('n'))) dry = true;
+      else if (t === '--all' || t === '--mirror' || t === '--branches') every = 'it pushes every branch';
+      else if (t === '--tags') tags = true;
       continue;
     }
     pos.push(t);
   }
-  const remote = pos[0] || 'origin';
-  let refs = pos.slice(1);
-  if (refs.length === 0) {
-    if (tagsFlag) return null;
-    const configured = gitOut(dir, ['config', '--get-all', `remote.${remote}.push`]);
-    if (configured) refs = configured.split(/\r?\n/).filter(Boolean);
-    else {
-      const b = gitOut(dir, ['symbolic-ref', '--short', '-q', 'HEAD']);
-      if (!b) return null;
-      refs = [b];
-    }
-  }
+  if (dry) return null;
+  if (every) return every;
+  if (pos.length > 1) return checkRefs(pos.slice(1), dir);
+  if (tags) return null;
+  const cur = gitOut(dir, ['symbolic-ref', '--short', '-q', 'HEAD']);
+  const cfg = (k) => gitOut(dir, ['config', '--get', k]);
+  const remote = pos[0] || repo || (cur && cfg(`branch.${cur}.pushRemote`)) || cfg('remote.pushDefault') || (cur && cfg(`branch.${cur}.remote`)) || 'origin';
+  const configured = gitOut(dir, ['config', '--get-all', `remote.${remote}.push`]);
+  if (configured) return checkRefs(configured.split(/\r?\n/).filter(Boolean), dir);
+  if (!cur) return null; // detached HEAD: git refuses a bare push
+  const mode = (cfg('push.default') || 'simple').toLowerCase();
+  if (mode === 'nothing') return null;
+  if (mode === 'matching') return 'with `push.default=matching` it pushes every branch that has a same-named remote branch';
+  if (mode === 'upstream' || mode === 'tracking') return checkRefs([`${cur}:${cfg(`branch.${cur}.merge`) || cur}`], dir);
+  return checkRefs([cur], dir); // current, simple (simple refuses an upstream of another name)
+}
+
+function checkRefs(refs, dir) {
   for (let i = 0; i < refs.length; i++) {
     if (refs[i] === 'tag') { i++; continue; } // `git push origin tag <name>`
     const r = refs[i].replace(/^\+/, '');
@@ -183,7 +213,11 @@ function checkPush(args, dir) {
   return null;
 }
 
-function checkGit(toks, ei, dir, tool) {
+const deny = (reason) => reason && { decision: 'deny', reason };
+
+// A git command's decision, or null. Its target is `git -C` resolved from `dir`; nothing (no git lookup either) runs
+// unless that target is in the repo.
+function checkGit(toks, ei, dir, root) {
   let i = ei + 1;
   let gdir = dir;
   for (; i < toks.length; i++) {
@@ -193,9 +227,14 @@ function checkGit(toks, ei, dir, tool) {
     if (t.startsWith('-')) continue;
     break;
   }
+  if (!inRepo(gdir, root)) return null;
   const sub = toks[i]?.v;
   const args = toks.slice(i + 1);
-  const ctx = { dir: gdir };
+  const r = checkGitSub(sub, args, gdir);
+  return r && (typeof r === 'string' ? deny(r) : r);
+}
+
+function checkGitSub(sub, args, gdir) {
   if (sub === 'add') {
     let ops = [];
     let update = false;
@@ -204,45 +243,51 @@ function checkGit(toks, ei, dir, tool) {
       const t = a.v;
       if (!dashes && t === '--') { dashes = true; continue; }
       if (!dashes && t.startsWith('-')) {
-        if (t === '-N' || t === '--intent-to-add') return { ctx, why: null };
-        if (t === '--all' || t === '--no-ignore-removal' || /^-[a-zA-Z]*A[a-zA-Z]*$/.test(t)) return { ctx, why: STAGE };
+        if (t === '-N' || t === '--intent-to-add') return null;
+        if (t === '--all' || t === '--no-ignore-removal' || /^-[a-zA-Z]*A[a-zA-Z]*$/.test(t)) return STAGE;
         if (t === '--update' || /^-[a-zA-Z]*u[a-zA-Z]*$/.test(t)) update = true;
         continue;
       }
       ops.push(t);
     }
-    if (ops.some((t) => t === '.' || t === './' || t === ':/' || t === ':' || t === '*')) return { ctx, why: STAGE };
-    if (update && ops.length === 0) return { ctx, why: STAGE };
-    return { ctx, why: null };
+    if (ops.some((t) => t === '.' || t === './' || t === ':/' || t === ':' || t === '*')) return STAGE;
+    if (update && ops.length === 0) return STAGE;
+    return null;
   }
   if (sub === 'commit') {
     const valueLong = /^--(message|file|reuse-message|reedit-message|author|date|template|fixup|squash|trailer|cleanup|pathspec-from-file)$/;
     for (let k = 0; k < args.length; k++) {
       const t = args[k].v;
       if (t === '--') break;
-      if (t === '--all') return { ctx, why: COMMIT_ALL };
+      if (t === '--all') return COMMIT_ALL;
       if (valueLong.test(t)) { k++; continue; }
       if (/^-[a-zA-Z]+$/.test(t)) {
         for (let c = 1; c < t.length; c++) {
           const ch = t[c];
           if ('mFCct'.includes(ch)) { if (c === t.length - 1) k++; break; } // takes a value: the rest or the next token
-          if (ch === 'a') return { ctx, why: COMMIT_ALL };
+          if (ch === 'a') return COMMIT_ALL;
         }
       }
     }
-    return { ctx, why: null };
+    return null;
   }
   if (sub === 'push') {
-    const why = checkPush(args, gdir);
-    return { ctx, why: why && `Feature branches are never pushed (${why}). Push \`main\` after a merge, a \`release/*\` or \`nif/*\` branch, or a tag; \`--dry-run\` is fine. If the owner asked for this push, ask him to run it.` };
+    let why;
+    try {
+      why = checkPush(args, gdir);
+    } catch (e) {
+      if (!(e instanceof GitFail)) throw e;
+      return { decision: 'ask', reason: `Could not tell whether this push sends a feature branch (feature branches are never pushed): ${e.message}` };
+    }
+    return why && `Feature branches are never pushed (${why}). Push \`main\` after a merge, a \`release/*\` or \`nif/*\` branch, or a tag; \`--dry-run\` is fine. If the owner asked for this push, ask him to run it.`;
   }
   if (sub === 'worktree' && args[0]?.v === 'remove') {
-    if (args.slice(1).some((a) => !a.v.startsWith('-') && KEEP.test(a.v))) return { ctx, why: KEPT };
+    if (args.slice(1).some((a) => !a.v.startsWith('-') && KEEP.test(a.v))) return KEPT;
   }
   if (sub === 'branch' && args.some((a) => a.v === '--delete' || /^-[a-zA-Z]*[dD][a-zA-Z]*$/.test(a.v))) {
-    if (args.some((a) => !a.v.startsWith('-') && KEEP.test(a.v))) return { ctx, why: KEPT };
+    if (args.some((a) => !a.v.startsWith('-') && KEEP.test(a.v))) return KEPT;
   }
-  return { ctx, why: null };
+  return null;
 }
 
 const STAGE = 'Stage explicit paths: `git add <path> <path>`. `git add -A`, `--all`, `-u` and `.` pick up other sessions\' files and scratch output.';
@@ -320,14 +365,29 @@ function checkSed(toks, ei) {
   return null;
 }
 
-// The repo-generic command rules. `cwd` is where the command starts; `cd` / Set-Location in it moves that.
-// `inScope(dir)` says whether a command run in (or aimed at, with `git -C`) `dir` is this repo's business.
-function checkCommand(tool, cmd, cwd, inScope = () => true) {
+// The folder a cargo command works on: `-C <dir>`, then the folder of `--manifest-path <file>`, else `dir`.
+function cargoTarget(toks, ei, dir) {
+  let d = dir;
+  for (let i = ei + 1; i < toks.length; i++) {
+    const t = toks[i].v;
+    if (t === '--') break;
+    if (t === '-C' && toks[i + 1]) { d = path.resolve(d, winPath(toks[++i].v)); continue; }
+    const m = t === '--manifest-path' ? toks[++i]?.v : t.startsWith('--manifest-path=') ? t.slice(16) : null;
+    if (m) return path.dirname(path.resolve(d, winPath(m)));
+  }
+  return d;
+}
+
+// The repo command rules. `cwd` is where the command starts; `cd` / Set-Location in it moves that. A rule applies
+// only when the command's target (see the header) is in the repo at `root`. Returns { decision, reason } or null;
+// a deny anywhere beats an ask.
+function checkCommand(tool, cmd, cwd, root) {
   let dir = path.resolve(winPath(cwd || process.cwd()));
+  let ask = null;
   for (const stmt of parse(cmd, tool)) {
     const first = stmt[0];
     const fi = exeIndex(first);
-    if (fi >= 0 && /^(cd|set-location|sl|pushd|chdir)$/i.test(first[fi].v)) {
+    if (fi >= 0 && /^(cd|set-location|sl|pushd|push-location|chdir)$/i.test(first[fi].v)) {
       const p = first.slice(fi + 1).find((t) => !t.v.startsWith('-'));
       if (p) dir = path.resolve(dir, winPath(p.v));
       continue;
@@ -339,51 +399,54 @@ function checkCommand(tool, cmd, cwd, inScope = () => true) {
       const exe = base(toks[ei].raw);
       let why = null;
       if (exe === 'git') {
-        const r = checkGit(toks, ei, dir, tool);
-        if (r.why && inScope(r.ctx.dir)) return r.why;
+        const r = checkGit(toks, ei, dir, root);
+        if (r?.decision === 'deny') return r;
+        if (r) ask = ask || r;
         continue;
       }
-      if (!inScope(dir) && !(/^(py|python3?(\.\d+)?)$/.test(exe))) continue;
-      if (exe === 'cargo') why = checkCargo(stmt, si, ei);
-      else if (/^(py|python3?(\.\d+)?)$/.test(exe)) {
+      if (exe === 'cargo') {
+        if (inRepo(cargoTarget(toks, ei, dir), root)) why = checkCargo(stmt, si, ei);
+      } else if (/^(py|python3?(\.\d+)?)$/.test(exe)) {
         const { script, utf8 } = pythonScript(toks, ei);
-        if (script && base(script) === 'decisions-archive.py' && !utf8 && (inScope(dir) || inScope(path.resolve(dir, winPath(script)))))
+        if (script && base(script) === 'decisions-archive.py' && !utf8 && (inRepo(dir, root) || inRepo(path.resolve(dir, winPath(script)), root)))
           why = 'Run it as `py -3.13 -I -B -X utf8 tools/decisions-archive.py ...`: without `-X utf8` it crashes on cp1252 printing a failure, and `-I` ignores PYTHONIOENCODING.';
-      } else if (exe === 'sed') why = checkSed(toks, ei);
-      else if (/^(remove-item|ri|rm|rmdir|rd|del|erase)$/.test(exe)) {
-        if (toks.slice(ei + 1).some((t) => !t.v.startsWith('-') && KEEP.test(t.v))) why = KEPT;
+      } else if (exe === 'sed') {
+        if (inRepo(dir, root)) why = checkSed(toks, ei);
+      } else if (/^(remove-item|ri|rm|rmdir|rd|del|erase)$/.test(exe)) {
+        if (toks.slice(ei + 1).some((t) => !t.v.startsWith('-') && KEEP.test(t.v) && inRepo(path.resolve(dir, winPath(t.v)), root))) why = KEPT;
       }
-      if (why) return why;
+      if (why) return deny(why);
     }
   }
-  return null;
+  return ask;
 }
 
-function checkFile(input, inScope = () => true) {
+function checkFile(input, root) {
   const p = String(input.tool_input?.file_path || input.tool_input?.notebook_path || '');
-  if (/encoders-sys[\\/]vendor[\\/].*\.ispc$/i.test(p) && inScope(path.dirname(winPath(p))))
-    return 'Vendored `.ispc` sources take byte edits only: the Edit and Write tools strip trailing whitespace from untouched upstream lines. Use a `py -3.13 -I` byte script that asserts one match per hunk and keeps CRLF, then update vendor/SHA256SUMS.';
+  if (/encoders-sys[\\/]vendor[\\/].*\.ispc$/i.test(p) && inRepo(path.resolve(winPath(input.cwd || process.cwd()), winPath(p)), root))
+    return deny('Vendored `.ispc` sources take byte edits only: the Edit and Write tools strip trailing whitespace from untouched upstream lines. Use a `py -3.13 -I` byte script that asserts one match per hunk and keeps CRLF, then update vendor/SHA256SUMS.');
   return null;
 }
 
-// Returns a deny reason, or null to allow.
-function check(input, inScope) {
+// Returns { decision: 'deny' | 'ask', reason } or null to allow. `root` is the repo the rules belong to: this
+// checkout's main folder by default; the owner's user hook passes it explicitly.
+function check(input, root = ROOT) {
   const tool = input.tool_name;
-  if (tool === 'Bash' || tool === 'PowerShell') return checkCommand(tool, String(input.tool_input?.command || ''), input.cwd, inScope);
-  if (tool === 'Edit' || tool === 'Write' || tool === 'MultiEdit' || tool === 'NotebookEdit') return checkFile(input, inScope);
+  if (tool === 'Bash' || tool === 'PowerShell') return checkCommand(tool, String(input.tool_input?.command || ''), input.cwd, root);
+  if (tool === 'Edit' || tool === 'Write' || tool === 'MultiEdit' || tool === 'NotebookEdit') return checkFile(input, root);
   return null;
 }
 
-module.exports = { check, parse, exeIndex, base, winPath };
+module.exports = { check, inRepo, parse, exeIndex, base, winPath };
 
 if (require.main === module) {
   const chunks = [];
   process.stdin.on('data', (d) => chunks.push(d));
   process.stdin.on('end', () => {
     try {
-      const why = check(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-      if (why)
-        process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Blocked: ' + why } }));
+      const r = check(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      if (r)
+        process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: r.decision, permissionDecisionReason: (r.decision === 'deny' ? 'Blocked: ' : '') + r.reason } }));
     } catch {
       // Fail open.
     }
