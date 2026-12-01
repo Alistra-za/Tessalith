@@ -70,7 +70,7 @@ In the tables, Δ is A minus B, so a positive number means A is better. For angl
 
 #### SSIMULACRA2 rescoring (2026-11-30)
 
-The colour encodes of rounds 1 and 3 (`rgb_real` as BC7 and BC1, 100 images; `alpha_real` as BC3, 100 images) were decoded with the bench decoder and scored with SSIMULACRA2 (`ssim2`, crate 0.5.1) against their sources. Nothing was re-encoded except Tessalith 3.2's own rows. BC3 is scored on premultiplied RGB (RGB × A / 255 on both sides), as its premultiplied PSNR is. SSIMULACRA2 reads colour only, so it scores no alpha, data, mask, normal or HDR set. The format sections carry it as a ΔSSIMULACRA2 column: the mean paired difference with its 95% t-interval and the images won and lost by A (W/L). The scores per image are `bench/speed-2026-11-30/ssim2.csv`.
+The colour encodes of rounds 1 and 3 (`rgb_real` as BC7 and BC1, 100 images; `alpha_real` as BC3, 100 images) were decoded with the bench decoder and scored with SSIMULACRA2 (`ssim2`, crate 0.5.1) against their sources. Nothing was re-encoded except Tessalith 3.2's own rows. BC3 is scored on the same premultiplied RGB its PSNR column uses. SSIMULACRA2 reads colour only, so it scores no alpha, data, mask, normal or HDR set. The format sections carry it as a ΔSSIMULACRA2 column: the mean paired difference with its 95% t-interval and the images won and lost by A (W/L). The scores per image are `bench/speed-2026-11-30/ssim2.csv`.
 
 <a id="ssim-and-vif-rescoring-2026-10-21"></a>It replaced the 2026-10-21 Gaussian SSIM and VIFp rescoring on colour. That rescoring (commit dbf54808, round 3 pairs, SSIM ×10³ and VIF ×10² as mean difference with W/L, bold where its verdict differed from PSNR) still gives the SSIM and VIF columns on the alpha, data and mask sets.
 
@@ -307,7 +307,7 @@ Round 3, n = 100, against NVTT Production:
 
 ### BC7 on normal maps
 
-Mean angle with the stored Z in round 3 (100 images), sign flipped so + favours A. BC7 against BC5 is in [Normal maps: BC5 against BC7](#normal-maps-bc5-against-bc7). The last column is the 99th-percentile angle per image, from the stored files (2026-11-30), with images won and lost.
+Mean angle with the stored Z in round 3 (100 images), sign flipped so + favours A. BC7 against BC5 is in [Normal maps: BC5 against BC7](#normal-maps-bc5-against-bc7). Last column: 99th-percentile angle, from the stored files (2026-11-30).
 
 | Comparison | Mean Δ [95% CI] | Median | Wins | p99 angle Δ [95% CI] (W/L) |
 |---|---|---|---|---|
@@ -593,7 +593,7 @@ The first run found that a wider search could make results worse (BC5 at radius 
 
 ### Normal maps: BC5 against BC7
 
-Round 3, n = 100, angular error with Z rebuilt (+ means A has less error). The last column is the 99th-percentile angle per image from the round's stored scores, with images won and lost. The BC7-only rows are in [BC7 on normal maps](#bc7-on-normal-maps).
+Round 3, n = 100, angular error with Z rebuilt (+ means A has less error). Last column: 99th-percentile angle, from the round's stored scores. The BC7-only rows are in [BC7 on normal maps](#bc7-on-normal-maps).
 
 | Comparison | Mean Δ [95% CI] | Median | Wins | p99 angle Δ [95% CI] (W/L) |
 |---|---|---|---|---|
@@ -1149,7 +1149,7 @@ The data behind the README charts, drawn by `tools/readme-charts.py`. "—" mean
 
 ### BC7: GPU and CPU encoders, speed and quality
 
-Δ is against bc7e u6, in dB: RGB PSNR on real colour textures, and premultiplied RGB PSNR on real textures with smooth alpha. Speeds are round 1's (2026-10), except the rows marked ‡ and the u6 row's second figure, which come from one paired run (2026-12-01).
+Δ is in dB against bc7e u6, with each set's metric from the table above (`rgb_real`, `alpha_real`). Speeds are round 1's (2026-10), except the rows marked ‡ and the u6 row's second figure, which come from one paired run (2026-12-01).
 
 | Encoder | Speed (s/Mpix) | Δ RGB | Δ premultiplied (smooth alpha) |
 |---|--:|--:|--:|
