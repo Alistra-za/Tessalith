@@ -1,9 +1,10 @@
 //! Pins the BC4 reference search (docs/research/bc4-family.md): `upstream` to the upstream rgbcx path, `search` to its
-//! never-worse rule and to the patched C++ (BC3/BC4/BC5 entry points). The engine's end-to-end check is in
+//! never-worse rule, and bcenc's BC3/BC4/BC5 entry points to the patched C++'s. The engine's end-to-end check is in
 //! `crates/engine/tests/encode.rs`. The differential tests pin the reference's bytes (`support/pins.rs`,
 //! `tests/pins/bc4_search/<test>.json`), keyed by entry point, channel, radius and cut. The run that wrote the pins
 //! also asserted them equal to the vendored C++'s entry points, which left the build after commit e2423519.
 use bcenc::bc4::{search_on, upstream};
+use bcenc::{Bc1Search, Path};
 use gen::blocks;
 use pins::{expect, Expect, Streams};
 use std::num::NonZeroU8;
@@ -38,6 +39,61 @@ fn search(v: &[u8; 16], radius: u32, guard: Option<u8>) -> [u8; 8] {
         );
     }
     want
+}
+
+/// `f` on every code path the machine has (`paths::paths()`): the paths must agree byte for byte; returns the one
+/// result.
+fn on_every_path<const N: usize>(what: &str, f: impl Fn(Path) -> [u8; N]) -> [u8; N] {
+    let mut all = paths::paths().into_iter();
+    let first = all.next().expect("no code path available");
+    let want = f(first);
+    for p in all {
+        assert_eq!(
+            f(p),
+            want,
+            "{what}: path {} differs from {}",
+            p.name(),
+            first.name()
+        );
+    }
+    want
+}
+
+/// bcenc's BC4 entry point (`bc4_encode_block`) on channel `ch` of `p`, on every path and through the public wrapper.
+fn bc4_entry(p: &[[u8; 4]; 16], ch: usize, r: u32) -> [u8; 8] {
+    let got = on_every_path("bc4", |path| bcenc::bc4_encode_block_on(path, p, ch, r));
+    assert_eq!(bcenc::bc4_encode_block(p, ch, r), got, "bc4 public wrapper");
+    got
+}
+
+/// bcenc's BC5 entry point (`bc5_encode_block`), on every path and through the public wrapper.
+fn bc5_entry(p: &[[u8; 4]; 16], r: u32) -> [u8; 16] {
+    let got = on_every_path("bc5", |path| bcenc::bc5_encode_block_on(path, p, r));
+    assert_eq!(bcenc::bc5_encode_block(p, r), got, "bc5 public wrapper");
+    got
+}
+
+/// The alpha half of bcenc's BC3 entry point (`bc3_encode_block`) at `cut` for alpha `v`, on every path and through
+/// the public wrapper.
+fn bc3_alpha_entry(v: &[u8; 16], r: u32, cut: NonZeroU8) -> [u8; 8] {
+    let p = px(v, 3);
+    let got = on_every_path("bc3", |path| {
+        bcenc::bc3_encode_block_raw_cut_on(path, &p, r, cut.get(), false, Bc1Search::Default)
+    });
+    assert_eq!(
+        bcenc::bc3_encode_block(&p, r, cut, false),
+        got,
+        "bc3 public wrapper"
+    );
+    got[..8].try_into().unwrap()
+}
+
+/// HELPER-ONLY coverage: the vendored C++'s raw-flags interface (`bc4_encode_block_flags`: `BC4_USE_ALL_MODES |
+/// BC4_SDC_SEARCH`, `BC4_SDC_GUARD128`, the cut in `mode_flag` bits 8..15) left the build after commit e2423519 and has
+/// no bcenc entry point. Its pinned streams (`flags=…`, `bc4_flags:…`) are now fed by the reference search with that
+/// guard, so they check [`search`] alone, not an entry point.
+fn flags_arm_helper_only(v: &[u8; 16], r: u32, guard: Option<u8>) -> [u8; 8] {
+    search(v, r, guard)
 }
 
 fn px(v: &[u8; 16], ch: usize) -> [[u8; 4]; 16] {
@@ -136,23 +192,28 @@ fn trimmed_range_beats_upstream_on_near_extremes() {
     assert!(sse(&search(&v, 5, None), &v) < sse(&upstream(&v, 5), &v));
 }
 
-// The vendored C++ (shim flags BC4_SDC_SEARCH, plus BC4_SDC_GUARD128 for BC3 alpha) equalled the reference byte for
-// byte; the pins hold those bytes. Radius 10 is `max`.
+// bcenc's BC4, BC3 and BC5 entry points against the pins of the vendored C++'s entry points (shim flags
+// BC4_SDC_SEARCH, plus BC4_SDC_GUARD128 for BC3 alpha), which the run that wrote them asserted equal to the
+// reference search. Radius 10 is `max`.
 #[test]
 fn ffi_equals_reference() {
     let mut s = streams("ffi_equals_reference");
     let bs = blocks(20_000);
+    let cut = NonZeroU8::new(128).unwrap();
     for (i, v) in bs.iter().enumerate() {
         let w = &bs[(i + 1) % bs.len()];
         for r in RADII {
             for ch in 0..4 {
-                let want = search(v, r, None);
-                s.feed(&format!("bc4:channel={ch}:radius={r:02}"), &want, 1);
+                let got = bc4_entry(&px(v, ch), ch, r);
+                s.feed(&format!("bc4:channel={ch}:radius={r:02}"), &got, 1);
             }
-            let want = search(v, r, Some(128));
-            s.feed(&format!("bc3_alpha:cut=128:radius={r:02}"), &want, 1);
-            let (red, green) = (search(v, r, None), search(w, r, None));
-            s.feed(&format!("bc5:radius={r:02}"), &[red, green].concat(), 1);
+            let got = bc3_alpha_entry(v, r, cut);
+            s.feed(&format!("bc3_alpha:cut=128:radius={r:02}"), &got, 1);
+            let mut p = px(v, 0);
+            for t in 0..16 {
+                p[t][1] = w[t];
+            }
+            s.feed(&format!("bc5:radius={r:02}"), &bc5_entry(&p, r), 1);
         }
     }
     let mut want = Vec::new();
@@ -170,17 +231,19 @@ fn ffi_equals_reference() {
     s.finish(&want);
 }
 
-/// The C++ flag arms (`BC4_USE_ALL_MODES | BC4_SDC_SEARCH`, then with `BC4_SDC_GUARD128`) equalled the reference's
-/// search without and with the guard; the pins hold those bytes.
+/// HELPER-ONLY (see [`flags_arm_helper_only`]): the C++ flag arms (`BC4_USE_ALL_MODES | BC4_SDC_SEARCH`, then with
+/// `BC4_SDC_GUARD128`) equalled the reference's search without and with the guard; the pins hold those bytes, and
+/// the reference search now feeds them.
 #[test]
 fn flag_constants_select_the_reference_arms() {
     let mut s = streams("flag_constants_select_the_reference_arms");
     let key = |flags: &str, r: u32| format!("flags={flags}:radius={r:02}");
     for v in blocks(400) {
         for r in RADII {
-            s.feed(&key("all_modes+search", r), &search(&v, r, None), 1);
-            let want = search(&v, r, Some(128));
-            s.feed(&key("all_modes+search+guard128", r), &want, 1);
+            let got = flags_arm_helper_only(&v, r, None);
+            s.feed(&key("all_modes+search", r), &got, 1);
+            let got = flags_arm_helper_only(&v, r, Some(128));
+            s.feed(&key("all_modes+search+guard128", r), &got, 1);
         }
     }
     let want: Vec<Expect> = RADII
@@ -216,9 +279,9 @@ fn guard_only_on_bc3() {
     ]);
 }
 
-/// The BC3 guard counts flips across the cutoff it is given (Note FM): the C++ equalled the reference for other
-/// cutoffs, through `bc3_encode_block` and through the `mode_flag` bits 8..15 directly (the pins hold those bytes),
-/// and the cutoff does change blocks.
+/// The BC3 guard counts flips across the cutoff it is given (Note FM): bcenc's BC3 entry point against the pins of
+/// the C++'s `bc3_encode_block` for other cutoffs; the C++'s `mode_flag` bits 8..15 stream is helper-only now
+/// ([`flags_arm_helper_only`]); and the cutoff does change blocks.
 #[test]
 fn guard_follows_the_cutoff() {
     const RADIUS: u32 = 5;
@@ -228,9 +291,10 @@ fn guard_follows_the_cutoff() {
     let mut differs = 0;
     for v in blocks(4096) {
         for cut in CUTS {
-            let want = search(&v, RADIUS, Some(cut));
-            s.feed(&key("bc3_alpha", cut), &want, 1);
-            s.feed(&key("bc4_flags", cut), &want, 1);
+            let got = bc3_alpha_entry(&v, RADIUS, NonZeroU8::new(cut).unwrap());
+            s.feed(&key("bc3_alpha", cut), &got, 1);
+            let got = flags_arm_helper_only(&v, RADIUS, Some(cut));
+            s.feed(&key("bc4_flags", cut), &got, 1);
         }
         differs += (search(&v, RADIUS, Some(200)) != search(&v, RADIUS, Some(128))) as u32;
     }
