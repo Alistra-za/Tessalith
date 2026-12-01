@@ -796,6 +796,28 @@ fn a_delete_whose_name_is_retaken_names_where_the_file_went() {
     assert_eq!(std::fs::read(&path).unwrap(), b"new");
 }
 
+/// FS-C96: an edit that lands between the folder scan and the read `select` makes is never approved and then reverted:
+/// the editable table and the hash come from one read, so Save of another field keeps the edit. Catches a table from
+/// the scan with the hash of a later read.
+#[test]
+fn an_edit_between_the_scan_and_the_read_survives_a_save() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("hand.toml");
+    std::fs::write(&path, HAND).unwrap();
+    let mut pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+    let theirs = HAND.replace("1.0.0", "2.0.0");
+    let (q, t) = (path.clone(), theirs.clone());
+    sdc_gui::model::presets::set_select_hook(Some(Box::new(move || {
+        std::fs::write(&q, &t).unwrap()
+    })));
+    pm.select("hand");
+    sdc_gui::model::presets::set_select_hook(None);
+    pm.set_field(Subtype::Normal, "resize", json!("half"));
+    let saved = pm.save();
+    let now = std::fs::read_to_string(&path).unwrap();
+    assert!(now.contains("\"2.0.0\""), "{saved:?}: {now}");
+}
+
 /// Spec C12: `Remove aliases from {id}` is bound to the hash of the text it read, so an edit made before its swap is
 /// kept. Catches a read, then `write_atomic`.
 #[test]

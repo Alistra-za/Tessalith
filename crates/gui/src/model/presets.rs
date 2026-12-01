@@ -360,19 +360,31 @@ impl PresetsModel {
         let Some(t) = self.registry.table(id).cloned() else {
             return;
         };
+        select_hook();
         let builtin = self.registry.is_builtin(id);
         let file = (!builtin).then(|| self.registry.source(id)).flatten();
         let stamp = file.and_then(|p| engine::policy::SourceStamp::of(p.as_ref()));
-        // One read gives the text Save edits and the hash its claim is bound to.
+        // FS-C96: one read gives the text Save edits, the table it edits and the hash its claim is bound to, so Save
+        // never approves bytes newer than the table it holds. The table goes through the loader the scan used; a file
+        // that no longer loads as this preset keeps the scan's table and gets no claim, so Save asks.
         let read = file.and_then(|p| std::fs::read(p).ok());
         let sha256 = read.as_deref().map(engine::publish::sha256_hex);
+        let source = read.and_then(|b| String::from_utf8(b).ok());
+        let loaded = source.as_deref().and_then(|text| {
+            let mut r = PresetRegistry::default();
+            (r.add_toml(text).ok()? == id)
+                .then(|| r.table(id).cloned())
+                .flatten()
+        });
+        let sha256 = sha256.filter(|_| loaded.is_some());
+        let t = loaded.unwrap_or(t);
         self.draft = Some(Draft {
             saved: t.clone(),
             table: t,
             orig: (!builtin).then(|| id.to_string()),
             read_only: builtin,
             stamp,
-            source: read.and_then(|b| String::from_utf8(b).ok()),
+            source,
             sha256,
             file: file.map(PathBuf::from),
         });
@@ -1172,6 +1184,31 @@ impl PresetsModel {
         self.rescan();
         Ok(())
     }
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static SELECT_HOOK: std::cell::RefCell<Option<SelectHook>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A test's stand-in for another program editing a preset file while it is being selected (FS-C96).
+#[cfg(feature = "test-hooks")]
+pub type SelectHook = Box<dyn FnMut()>;
+
+/// Runs `f` on this thread in each `PresetsModel::select`, after the presets folder was scanned and before the
+/// preset's file is stamped and read. None removes it.
+#[cfg(feature = "test-hooks")]
+pub fn set_select_hook(f: Option<SelectHook>) {
+    SELECT_HOOK.with(|h| *h.borrow_mut() = f);
+}
+
+fn select_hook() {
+    #[cfg(feature = "test-hooks")]
+    SELECT_HOOK.with(|h| {
+        if let Some(f) = h.borrow_mut().as_mut() {
+            f();
+        }
+    });
 }
 
 /// `e` naming `path` once: `publish_new` names it only in a staging error.
