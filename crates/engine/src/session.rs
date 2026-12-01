@@ -697,8 +697,8 @@ impl Session {
 }
 
 /// How the preview shows `job`'s stored samples (Note NC6), from the job alone: its profile, the HDR fact planning
-/// read (`ResolvedJob::hdr_source`) and whether a layer chose its content. Decided once per response; the GUI also
-/// keys a preview's change signature on it.
+/// read from the values the conversion reads (`ResolvedJob::hdr_source`, Note NC11) and whether a layer chose its
+/// content. Decided once per response; the GUI also keys a preview's change signature on it.
 pub fn preview_display(job: &ResolvedJob) -> Option<HdrDisplay> {
     let p = &job.profile;
     let real_hdr = p.subtype.category() == Category::Hdr || job.hdr_source;

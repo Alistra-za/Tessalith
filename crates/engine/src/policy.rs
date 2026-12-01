@@ -1243,6 +1243,17 @@ pub fn is_hdr_source(f: &FileFacts) -> bool {
     f.info.is_float && f.analysis.channels[..3].iter().any(|c| c.max > 1.0)
 }
 
+/// Note NC11: [`is_hdr_source`] on the values `p`'s conversion reads. An EXR read straight (`alpha.exr_straight`) is
+/// judged by its stored maxima `Analysis::exr_stored`, the maxima [`rgb_peak`] reads for Kaiser, not the
+/// un-premultiplied ones. Only the preview's real-HDR fact (`ResolvedJob::hdr_source`) reads it; the emissive format
+/// choice and its notice keep [`is_hdr_source`].
+fn converts_above_one(p: &Profile, f: &FileFacts) -> bool {
+    match f.analysis.exr_stored {
+        Some(s) if p.alpha.exr_straight => f.info.is_float && s.max.iter().any(|&m| m > 1.0),
+        _ => is_hdr_source(f),
+    }
+}
+
 /// The name messages use for an HDR format: "BC6H" (not the id `bc6h_uf16`) or "RGBA16F".
 fn hdr_name(f: Format) -> String {
     if f == Format::Bc6hUf16 {
@@ -1514,8 +1525,9 @@ pub struct ResolvedJob {
     /// (a preset may be named `project` or `user`). Not serialised: the JSON stays as it was.
     #[serde(skip)]
     pub format_from_preset: bool,
-    /// Note NC6: the source planning read is a float above 1 ([`is_hdr_source`]), so the preview needs no cache to
-    /// tell real HDR. Not serialised: the JSON stays as it was.
+    /// Note NC6: the source planning read is a float above 1 as the conversion reads it (Note NC11: an EXR read
+    /// straight by its stored values), so the preview needs no cache to tell real HDR. Not serialised: the JSON stays
+    /// as it was.
     #[serde(skip)]
     pub hdr_source: bool,
 }
@@ -2898,6 +2910,7 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
     } else {
         JobStatus::Ready
     };
+    let hdr_source = converts_above_one(&profile, f);
     ResolvedJob {
         input: f.input.path.clone(),
         output: f.input.output.clone(),
@@ -2918,7 +2931,7 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
         fill: None,
         unknown_suffix,
         format_from_preset,
-        hdr_source: is_hdr_source(f),
+        hdr_source,
     }
 }
 

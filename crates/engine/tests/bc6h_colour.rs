@@ -982,6 +982,36 @@ fn preview_display_by_type() {
     check(wall, mid16(), &["subtype=diffuse", "format=bc7"], None);
 }
 
+/// Final review finding 2 (Note NC11): an EXR with alpha is judged by the values its conversion reads. Stored RGB 0.5
+/// under alpha 0.25 is 2.0 un-premultiplied but 0.5 read straight (`alpha.exr_straight = true`), so its BC6H diffuse
+/// shows as codes, with no tone map and so no exposure. Controls: the same file read un-premultiplied, and stored RGB
+/// 1.5 read straight, stay tone-mapped. Catches the un-premultiplied maxima used for a straight-alpha preview, and
+/// the stored maxima used whatever the setting.
+#[test]
+fn a_straight_alpha_exr_previews_by_the_values_it_converts() {
+    use HdrDisplay::*;
+    let exr = |red: f32| {
+        DynamicImage::ImageRgba32F(ImageBuffer::from_fn(16, 16, |x, _| {
+            Rgba([red, 0.2 + 0.02 * x as f32, 0.1, 0.25])
+        }))
+    };
+    for (red, straight, want) in [
+        (0.5, true, AsUnormCodes),
+        (0.5, false, ToneMapEncoded),
+        (1.5, true, ToneMapEncoded),
+    ] {
+        let s = format!("alpha.exr_straight={straight}");
+        let sets = [&DIFFUSE_BC6H[..], &["alpha.policy=remove", &s]].concat();
+        let got = preview_display("textures/a/wall.exr", &exr(red), &sets);
+        assert_eq!(got, [Some(want); 3], "{red} {straight}");
+        assert_eq!(
+            got[0].is_some_and(HdrDisplay::tone_mapped),
+            want != AsUnormCodes,
+            "exposure is offered only for a tone map: {red} {straight}"
+        );
+    }
+}
+
 /// A user preset whose PBR albedo is BC6H with linear content: a layer below the `float-source` fact.
 const LINEAR_ALBEDO: &str =
     "schema_version = 1\nid = \"lin\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\

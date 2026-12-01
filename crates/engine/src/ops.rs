@@ -115,7 +115,7 @@ impl HdrDisplay {
 }
 
 /// [`HdrDisplay`] of `p`, `None` for a format that is not half-float. `real_hdr`: an HDR sub-type or a float source
-/// above 1 (`policy::is_hdr_source`); `content_explicit`: `color.content` came from a layer, not from the
+/// above 1 as the conversion reads it (`ResolvedJob::hdr_source`); `content_explicit`: `color.content` came from a layer, not from the
 /// `float-source` analysis fact.
 pub fn hdr_display(p: &Profile, real_hdr: bool, content_explicit: bool) -> Option<HdrDisplay> {
     if !p.format.is_hdr() {
