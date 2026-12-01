@@ -12,6 +12,8 @@ _sdc/
 
 # Machine-local agent notes
 CLAUDE.local.md
+/.claude/settings.local.json
+/.claude/hooks/local/
 
 # Working docs kept locally, not shipped (owner 2026-10-16)
 /docs/superpowers/
