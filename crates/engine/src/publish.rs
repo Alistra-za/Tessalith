@@ -179,8 +179,9 @@ pub enum Outcome {
 }
 
 /// Publish `bytes` at `path` (spec C4). `first` is the observation the caller made before encoding, or `None` to
-/// observe now. A destination observed absent is published no-clobber under every claim, and so is every destination
-/// under `claim.no_clobber`, which keeps any file found there (FS-C10). An existing one is replaced only when `claim`
+/// observe now. A destination observed absent is published no-clobber under every claim but an approval, which names
+/// a file that was there and so refuses it as `ChangedSinceApproved` (FS-C82); every destination under
+/// `claim.no_clobber` is published no-clobber too, which keeps any file found there (FS-C10). An existing one is replaced only when `claim`
 /// makes it ours and it is unchanged, and not a link (FS-C6), at a re-check right before the swap, which holds it
 /// against writers until just before the move; a legacy stamp that vouched for it must still match there. Equal bytes
 /// are adopted without a write, except under `no_clobber`; when a supplied observation saw equal bytes and the file is
@@ -226,6 +227,10 @@ fn publish_checked(
     let replacing = match seen {
         Observation::Unreadable(e) => {
             return Ok(refused(path, NotWrittenReason::Unreadable(e), None));
+        }
+        // FS-C82: an approval names a file that was shown; gone by the first look, nothing is created in its place.
+        Observation::Absent if claim.approved_sha256.is_some() => {
+            return Ok(refused(path, NotWrittenReason::ChangedSinceApproved, None));
         }
         Observation::Absent => None,
         // FS-C10: an unknown destination is never adopted or replaced, so nothing there is judged.
@@ -2119,6 +2124,40 @@ mod tests {
             Written::Adopted
         );
         assert_eq!(fs::metadata(&p).unwrap().modified().unwrap(), old);
+        assert!(temps(d.path()).is_empty());
+    }
+
+    /// FS-C82: an approval names a file that was there; absent at the first look, supplied or not, nothing is created.
+    /// Under a record only, or with no claim, the same absent path is created.
+    #[test]
+    fn an_approved_absent_file_is_not_created() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.bin");
+        let seen = sha(b"theirs");
+        let approved = Claim {
+            approved_sha256: Some(&seen),
+            ..Claim::default()
+        };
+        for first in [None, Some(Observation::Absent)] {
+            let nw = refused(publish(&p, b"ours", &approved, first.clone()).unwrap());
+            assert_eq!(
+                (nw.reason, nw.disk_sha256),
+                (NotWrittenReason::ChangedSinceApproved, None),
+                "{first:?}"
+            );
+            assert!(!p.exists());
+        }
+        let recorded = claim_recorded(&seen);
+        assert_eq!(
+            done(publish(&p, b"ours", &recorded, None).unwrap()).0,
+            Written::Created
+        );
+        fs::remove_file(&p).unwrap();
+        let absent = Some(Observation::Absent);
+        assert_eq!(
+            done(publish(&p, b"ours", &Claim::default(), absent).unwrap()).0,
+            Written::Created
+        );
         assert!(temps(d.path()).is_empty());
     }
 

@@ -6170,6 +6170,21 @@ mod tests {
         }
     }
 
+    /// FS-C82: an approval names the file the list showed; when it is deleted before the run, that output is refused,
+    /// not created, and an output without an approval is still created.
+    #[test]
+    fn an_approved_output_deleted_before_the_run_is_not_created() {
+        let (_dir, summary, _, out) = export_over(&["a", "b"], &[], OnExisting::IfChanged, |out| {
+            approved(&[(&out.join("a.dds"), b"a foreign")])
+        });
+        assert_eq!(summary.not_written.len(), 1, "{summary:?}");
+        let nw = &summary.not_written[0];
+        assert_eq!(nw.path.file_name(), Some("a.dds".as_ref()), "{nw:?}");
+        assert_eq!(nw.reason, NotWrittenReason::ChangedSinceApproved);
+        assert!(!out.join("a.dds").exists());
+        assert!(out.join("b.dds").is_file());
+    }
+
     /// Note LY: an approval writes its own file only, and a key that names no output of the run (here with `b.dds`'s
     /// hash) is ignored; `b.dds` is kept as unrecorded.
     #[test]

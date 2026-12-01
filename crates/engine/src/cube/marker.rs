@@ -192,6 +192,20 @@ mod tests {
         assert_eq!(std::fs::read(&p).unwrap(), want);
     }
 
+    /// FS-C82: an approval names the marker the dialog showed; when that file is deleted before the write, nothing is
+    /// created in its place.
+    #[test]
+    fn an_approved_marker_deleted_before_the_write_is_not_created() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("m_e.dds");
+        std::fs::write(&p, TEN).unwrap();
+        let ten = crate::publish::sha256_hex(TEN);
+        std::fs::remove_file(&p).unwrap();
+        let r = write_marker(&p, [1, 2, 3], 255, MarkerOverwrite::Approved(ten));
+        assert_eq!(reason(r), NotWrittenReason::ChangedSinceApproved);
+        assert!(!p.exists());
+    }
+
     /// Catches a marker that observes the destination after building its bytes (or passes `None`): `--overwrite`
     /// would take the edited bytes as its baseline and replace them.
     #[test]

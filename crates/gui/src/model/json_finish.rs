@@ -484,6 +484,37 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"late");
     }
 
+    /// FS-C82: an approval names the JSON the list showed; when it is deleted before the write, it is refused and
+    /// listed, not created, and nothing is recorded.
+    #[test]
+    fn an_approved_json_deleted_before_the_write_is_not_created() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("a.json");
+        std::fs::write(&path, b"edited").unwrap();
+        let seen = sha256_hex(b"edited");
+        std::fs::remove_file(&path).unwrap();
+        let mut out = BTreeMap::new();
+        let (mut notes, mut refused) = (vec![], vec![]);
+        let kind = JsonKind::CsPbr;
+        let written = guarded_write(
+            &path,
+            "new",
+            kind,
+            Some(&seen),
+            &mut out,
+            &mut notes,
+            &mut refused,
+        );
+        assert!(!written, "{notes:?}");
+        assert_eq!(refused.len(), 1, "{notes:?}");
+        assert_eq!(
+            refused[0].entry.reason,
+            NotWrittenReason::ChangedSinceApproved
+        );
+        assert!(!path.exists());
+        assert!(out.is_empty());
+    }
+
     /// Spec C3 (review minor): the record is the hash of the text written, never a re-read of the file.
     #[test]
     fn the_record_is_the_text_even_if_the_file_changes_after_publication() {
