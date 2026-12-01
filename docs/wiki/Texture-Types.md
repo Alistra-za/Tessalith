@@ -113,8 +113,8 @@ One row per type: the first column is the id `sdc.toml` and the command line use
 | `pbr_albedo` | PBR albedo | Color | BC7 | sRGB | remove | `diffuse` | `cs` only. |
 | `pbr_emissive` | PBR emissive | Color | BC6H for a float source above 1.0, else BC7 | n/a or sRGB | remove | `glow` | `cs` only. `FMT-HDR-SOURCE`. |
 | `glow` | Glow | Color | BC7 | UNORM | remove | yes | |
-| `pbr_subsurface` | PBR subsurface or coat colour | Color | BC7 | sRGB | data | no | `cs` only. Also the coat colour map. |
-| `pbr_fuzz` | PBR fuzz | Color | BC7 | sRGB | data | no | `cs` only. |
+| `pbr_subsurface` | PBR subsurface or coat colour | Color | BC7 | sRGB | data, guard A | no | `cs` only. Also the coat colour map. |
+| `pbr_fuzz` | PBR fuzz | Color | BC7 | sRGB | data, guard A | no | `cs` only. |
 | `subsurface_tint` | Subsurface tint | Color | BC7 | UNORM | remove | yes | |
 | `backlight_tint` | Backlight tint | Color | BC7 | UNORM | remove | yes | |
 | `ui_sky` | Interface or sky | Color | BC7 | UNORM | remove | yes | No mips. |
@@ -157,6 +157,8 @@ Packed data and normal maps hold flat values that BC7 should keep, so `sdc-base`
 - `rmaos`, `skin_rfaos` and `complex_material` guard G, their metal or mask channel, and take `encoder.bc7_flat_tolerance = "data"`.
 - Every [normal type](#normal-maps) takes `data` alone.
 - Every other type sets neither, and other formats ignore both.
+
+`pbr_subsurface` and `pbr_fuzz` turn on guard A instead: their alpha is a weight, so in BC7 a block whose alpha is 0 or 255 throughout keeps it exactly. <!-- D:NC7 -->
 
 ## Normal maps
 

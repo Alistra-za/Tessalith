@@ -1443,9 +1443,10 @@ fn srgb_matrix_under_cs() {
         ("dirt02.png", "landscape_diffuse"),
     ] {
         assert_eq!(planned(&o, src)["profile"]["subtype"], subtype, "{src}");
+        // `_f` and `_s` guard their weight alpha (Note NC, NC7).
         assert_eq!(
             planned(&o, src)["profile"]["alpha"]["exact_opaque"],
-            false,
+            matches!(subtype, "pbr_fuzz" | "pbr_subsurface"),
             "{src}"
         );
     }
@@ -3396,14 +3397,7 @@ fn shader_coat_alias_is_the_s_coat_colour() {
         ("pbr", "auto:pbr"),
         &[Code::ShaderAuto],
     );
-    assert_profile(
-        &o,
-        "rock_coat.png",
-        "pbr_subsurface",
-        "remove",
-        false,
-        "bc7",
-    );
+    assert_profile(&o, "rock_coat.png", "pbr_subsurface", "remove", true, "bc7");
     assert!(planned(&o, "rock_coat.png")
         .to_string()
         .contains("rock_s.dds"));
@@ -4038,7 +4032,7 @@ fn compact_coat_keeps_its_strength_alpha_as_bc7() {
     let mut req = request(d.path(), Target::Cs, &[], &[]);
     req.preset = Some("cs-compact".into());
     let o = run(req);
-    assert_profile(&o, "rock_coat.png", "pbr_subsurface", "data", false, "bc7");
+    assert_profile(&o, "rock_coat.png", "pbr_subsurface", "data", true, "bc7");
     assert_eq!(
         planned(&o, "rock_coat.png")["status"]["state"],
         "ready",

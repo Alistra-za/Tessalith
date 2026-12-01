@@ -769,7 +769,8 @@ fn bc7_blocks_file(dir: &Path, name: &str, side: usize, blocks: &[(u128, u128)])
     path
 }
 /// Codex-CLI 3: standalone `validate` does not hold a third-party file to `alpha.exact_opaque`, which only
-/// sdc's own encoder promises (the `envmask` and `complex_material` presets turn it on). A clean BC7 `_m` whose
+/// sdc's own encoder promises (the presets turn it on for `envmask`, `complex_material`, `pbr_subsurface` and
+/// `pbr_fuzz`). A clean BC7 `_m` whose
 /// alpha decodes to 254 passes; `--exact-opaque` asks for the 255 guarantee.
 #[test]
 fn validate_does_not_inherit_exact_opaque_unless_asked() {

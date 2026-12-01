@@ -26,12 +26,13 @@ color = { content = "srgb", tag = "n/a" }
 format = "bc6h_uf16"
 [subtypes.glow]
 color = { content = "srgb", tag = "unorm" }
+# _s and _f keep their alpha as a weight, so the channel guard's A (exact_opaque) keeps a flat 0 or 255 (Note NC7).
 [subtypes.pbr_subsurface]
 color = { content = "srgb", tag = "srgb" }
-alpha = { policy = "data" }
+alpha = { policy = "data", exact_opaque = true }
 [subtypes.pbr_fuzz]
 color = { content = "srgb", tag = "srgb" }
-alpha = { policy = "data" }
+alpha = { policy = "data", exact_opaque = true }
 [subtypes.subsurface_tint]
 color = { content = "srgb", tag = "unorm" }
 [subtypes.backlight_tint]

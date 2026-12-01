@@ -1667,6 +1667,95 @@ fn complex_material_keeps_alpha_and_flat_metal() {
     }
 }
 
+/// A 64x64 weight-alpha colour image, row-major, from encoders-sys's `flat_alpha_blocks` LCG (`s = s * 1664525 +
+/// 1013904223`, each draw `s >> 24`) seeded with `seed`: block k (row-major blocks) is a ramp between two random colours
+/// when k is even and random colour noise when it is odd, and its alpha is 0 throughout when k % 3 is 0, 255
+/// throughout when it is 1, and random per texel when it is 2.
+fn weight_alpha_fixture(seed: u32) -> Vec<[u8; 4]> {
+    let mut s = seed;
+    let mut next = move || {
+        s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (s >> 24) as i32
+    };
+    let mut px = vec![[0u8; 4]; 64 * 64];
+    for k in 0..256usize {
+        let ends = [[next(), next(), next()], [next(), next(), next()]];
+        for t in 0..16usize {
+            let mut c: [u8; 4] = if k % 2 == 0 {
+                let t = t as i32;
+                std::array::from_fn(|c| {
+                    if c == 3 {
+                        0
+                    } else {
+                        (ends[0][c] + (ends[1][c] - ends[0][c]) * t / 15) as u8
+                    }
+                })
+            } else {
+                [next() as u8, next() as u8, next() as u8, 0]
+            };
+            c[3] = match k % 3 {
+                0 => 0,
+                1 => 255,
+                _ => next() as u8,
+            };
+            px[(k / 16 * 4 + t / 4) * 64 + k % 16 * 4 + t % 4] = c;
+        }
+    }
+    px
+}
+
+/// The texels, and the blocks holding them, whose decoded alpha leaves the source's 0 or 255 in a source block whose
+/// alpha is 0 throughout or 255 throughout; and how many such blocks there are.
+fn flat_alpha_off(px: &[[u8; 4]], out: &[u8]) -> (usize, usize, usize) {
+    let src = encoders_sys::gather_blocks(px, 64, 64);
+    let (mut texels, mut blocks, mut flat) = (0, 0, 0);
+    for (blk, s) in out.chunks(16).zip(src.chunks(16)) {
+        let a = s[0][3];
+        if !matches!(a, 0 | 255) || s.iter().any(|t| t[3] != a) {
+            continue;
+        }
+        flat += 1;
+        let mut d = [0u8; 64];
+        bcdec_rs::bc7(blk, &mut d, 16);
+        let n = d.chunks(4).filter(|t| t[3] != a).count();
+        (texels, blocks) = (texels + n, blocks + usize::from(n > 0));
+    }
+    (texels, blocks, flat)
+}
+
+/// Note NC (NC7): `pbr_subsurface` and `pbr_fuzz` keep their alpha as a weight, so `sdc-base` turns their channel guard's
+/// A on: through the engine with the profile `cs-quality` resolves, every block of `weight_alpha_fixture` whose alpha
+/// is 0 or 255 throughout decodes it exactly. Without A, `pbr_fuzz` loses it in some of those blocks (the counts are
+/// printed).
+#[test]
+fn the_weight_guard_keeps_flat_alpha_exact() {
+    let px = weight_alpha_fixture(0xA17A_2026);
+    for st in [Subtype::PbrFuzz, Subtype::PbrSubsurface] {
+        let p = profile(st);
+        assert_eq!((p.format, p.alpha.policy), (Format::Bc7, AlphaPolicy::Data));
+        let out = encode(&EncoderInput::Ldr(px.clone()), 64, 64, &p);
+        let (texels, blocks, flat) = flat_alpha_off(&px, &out);
+        assert!(flat > 0, "the fixture holds no flat-alpha block");
+        assert_eq!(
+            (texels, blocks),
+            (0, 0),
+            "{st:?}: texels and blocks of {flat} flat-alpha blocks decoded off"
+        );
+    }
+    // The unguarded witness is AMD's bytes; an Intel CPU writes other bytes (Note JC), so there only the guarded half
+    // above is checked.
+    if encoders_sys::intel_cpu() {
+        eprintln!("skipped: the unguarded witness is AMD's bytes (Note JC)");
+        return;
+    }
+    let mut off = profile(Subtype::PbrFuzz);
+    off.alpha.exact_opaque = false;
+    let out = encode(&EncoderInput::Ldr(px.clone()), 64, 64, &off);
+    let (texels, blocks, flat) = flat_alpha_off(&px, &out);
+    println!("unguarded: {texels} texels off in {blocks} of {flat} flat-alpha blocks");
+    assert!(texels > 0, "unguarded keeps every flat alpha");
+}
+
 /// Note LR (LR8): a user's `encoder.channel_guard.b = true` on a type `sdc-base` guards nothing (`diffuse`) keeps a
 /// flat B of 0 or 255 exact.
 #[test]

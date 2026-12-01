@@ -4,6 +4,13 @@ One entry per built-in preset version. A preset's version moves at a release, an
 resolves to differently. The version alone re-encodes nothing: `--on-existing if-changed` compares an output's resolved
 profile and its encode version.
 
+## 2026-11-30 - sdc 3.3.0 (presets stay 3.0.0)
+
+- `sdc-base` sets `alpha.exact_opaque = true` (the channel guard's A) for `pbr_subsurface` and `pbr_fuzz`, whose alpha
+  is a weight: in BC7, a 4x4 block whose alpha is 0 or 255 throughout now decodes it exactly. Other formats ignore it.
+  The preset's version stays 3.0.0. These two sub-types' resolved profiles change, so their outputs encode again on the
+  next run under `if-changed`.
+
 ## 2026-11-29 — sdc 3.2.0 (presets stay 3.0.0)
 
 - `sdc-base` sets `encoder.bc7_flat_tolerance = "data"` for `rmaos`, `skin_rfaos`, `complex_material`, `normal`,

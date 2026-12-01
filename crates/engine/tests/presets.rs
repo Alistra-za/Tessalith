@@ -131,6 +131,22 @@ fn the_per_type_bc7_settings_follow_the_table() {
     }
 }
 
+/// Note NC (NC7): `pbr_subsurface` and `pbr_fuzz` keep their alpha as a weight, so `sdc-base` guards it with the
+/// channel guard's A (`alpha.exact_opaque`) and guards no colour channel.
+#[test]
+fn subsurface_and_fuzz_guard_their_alpha() {
+    let r = PresetRegistry::builtin().unwrap();
+    for st in [Subtype::PbrSubsurface, Subtype::PbrFuzz] {
+        let p = r.profile("cs-quality", Target::Cs, st).unwrap();
+        let g = p.encoder.channel_guard;
+        assert_eq!(
+            (p.alpha.policy, p.alpha.exact_opaque, g.r, g.g, g.b),
+            (AlphaPolicy::Data, true, false, false, false),
+            "{st:?}"
+        );
+    }
+}
+
 #[test]
 fn preset_targets_and_default_preset_agree() {
     let r = PresetRegistry::builtin().unwrap();
