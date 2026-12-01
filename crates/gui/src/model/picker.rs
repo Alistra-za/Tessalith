@@ -477,23 +477,19 @@ impl AppModel {
 /// Write the report `text` to `path`, bound to `observed`, what the Save dialog's thread saw there (spec C11). Seen
 /// absent, it is published no-clobber, so a file that appeared since is kept. Seen present, the dialog's replace
 /// prompt approved those bytes: it replaces them only while they are unchanged. Reports are not on the Not written
-/// list (P4): a refusal is an error naming the file, and the retry is Save report again.
+/// list (P4): a refusal is an error, and the retry is Save report again. The error leaves the path out, as
+/// `report_saved` names the file once (FS-C78).
 pub fn write_report_file(
     path: &std::path::Path,
     text: &str,
     observed: &engine::publish::Observation,
 ) -> Result<(), String> {
-    use engine::publish::{
-        publish, publish_new, Claim, NewFile, NotWrittenReason, Observation, Outcome,
-    };
+    use engine::publish::{publish, publish_new, Claim, NewFile, Observation, Outcome};
     match observed {
         Observation::Absent => match publish_new(path, text.as_bytes()) {
             Ok(NewFile::Created(_)) => Ok(()),
-            Ok(NewFile::Exists) => Err(format!(
-                "a file appeared at {}; save the report again",
-                path.display()
-            )),
-            Err(e) => Err(e.to_string()),
+            Ok(NewFile::Exists) => Err("a file appeared there; save the report again".into()),
+            Err(e) => Err(cause(path, &e)),
         },
         Observation::Present { sha256 } => {
             let claim = Claim {
@@ -502,19 +498,34 @@ pub fn write_report_file(
             };
             match publish(path, text.as_bytes(), &claim, Some(observed.clone())) {
                 Ok(Outcome::Done { .. }) => Ok(()),
-                Ok(Outcome::NotWritten(nw)) => match nw.reason {
-                    NotWrittenReason::ChangedDuringExport
-                    | NotWrittenReason::ChangedSinceApproved
-                    | NotWrittenReason::AppearedDuringExport => Err(format!(
-                        "{} changed after you chose it; save the report again",
-                        path.display()
-                    )),
-                    // A link, or a file that could not be read at the re-check: the refusal says which.
-                    _ => Err(nw.to_string()),
-                },
-                Err(e) => Err(e.to_string()),
+                Ok(Outcome::NotWritten(nw)) => Err(report_refusal(&nw)),
+                Err(e) => Err(cause(path, &e)),
             }
         }
         Observation::Unreadable(e) => Err(e.clone()),
+    }
+}
+
+/// The text of a report `publish` did not write, without its path (FS-C78): a change since the dialog's look is "it
+/// changed after you chose it" with the retry; another refusal (a link, a file that could not be read at the re-check)
+/// is the engine's reason.
+pub fn report_refusal(nw: &engine::publish::NotWritten) -> String {
+    use engine::publish::NotWrittenReason;
+    match &nw.reason {
+        NotWrittenReason::ChangedDuringExport
+        | NotWrittenReason::ChangedSinceApproved
+        | NotWrittenReason::AppearedDuringExport => {
+            "it changed after you chose it; save the report again".into()
+        }
+        reason => reason.to_string(),
+    }
+}
+
+/// `e`'s text without the "{path}: " the engine's writers put in front of it (FS-C78).
+fn cause(path: &std::path::Path, e: &std::io::Error) -> String {
+    let text = e.to_string();
+    match text.strip_prefix(&format!("{}: ", path.display())) {
+        Some(rest) => rest.to_owned(),
+        None => text,
     }
 }

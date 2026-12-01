@@ -213,14 +213,47 @@ fn a_report_never_truncates_a_file_that_appeared() {
     let path = d.path().join("report.jsonl");
     std::fs::write(&path, b"theirs").unwrap();
     let e = picker::write_report_file(&path, "report", &Observation::Absent).unwrap_err();
-    assert_eq!(
-        e,
-        format!(
-            "a file appeared at {}; save the report again",
-            path.display()
-        )
-    );
+    // FS-C78: the status line names the file; the error is the reason and the retry.
+    assert_eq!(e, "a file appeared there; save the report again");
     assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
+}
+
+/// FS-C78: a refused save names its file once, in the status line and in its toast, then the reason and the retry.
+#[test]
+fn a_refused_report_names_its_file_once() {
+    let d = tempfile::tempdir().unwrap();
+    let report = d.path().join("report.jsonl");
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    let (backend, _) = recording_picker(Some(report.clone()));
+    m.picker.set_backend(backend);
+    let generation = m.drawer_epoch;
+    assert!(m.pick(
+        &eframe::egui::Context::default(),
+        PickerPurpose::SaveReport { generation },
+        save_spec()
+    ));
+    let end = Instant::now() + Duration::from_secs(10);
+    while m.picker.busy() {
+        assert!(Instant::now() < end, "the dialog never closed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The dialog saw no file there; one appears before the answer is delivered.
+    std::fs::write(&report, b"theirs").unwrap();
+    assert!(m.poll());
+    settle_report(&mut m);
+    assert_eq!(std::fs::read(&report).unwrap(), b"theirs");
+    let name = report.display().to_string();
+    let line = m.status_line.clone();
+    assert_eq!(line.matches(name.as_str()).count(), 1, "{line}");
+    assert!(
+        line.starts_with("Could not write the report to ")
+            && line.ends_with("; save the report again"),
+        "{line}"
+    );
+    assert!(
+        m.messages.toasts().iter().any(|t| t.text == line),
+        "the toast says the same"
+    );
 }
 
 #[test]
@@ -232,13 +265,7 @@ fn a_report_never_replaces_a_file_that_changed_after_the_choice() {
         sha256: sha256_hex(b"old"),
     };
     let e = picker::write_report_file(&path, "report", &chosen).unwrap_err();
-    assert_eq!(
-        e,
-        format!(
-            "{} changed after you chose it; save the report again",
-            path.display()
-        )
-    );
+    assert_eq!(e, "it changed after you chose it; save the report again");
     assert_eq!(std::fs::read(&path).unwrap(), b"new");
 }
 
