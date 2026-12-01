@@ -1307,6 +1307,33 @@ fn a_grey_map_from_alpha_counts_alpha_in_the_clip_range() {
     }
 }
 
+/// Note NC17: IN-NONFINITE counts the samples the conversion reads. Stored R -f32::MAX under alpha 0.25 is finite read
+/// straight, but its un-premultiplied value -f32::MAX / 0.25 overflows to -inf: the straight read has no IN-NONFINITE,
+/// the un-premultiplied read of the same file keeps it. Catches the un-premultiplied count used for a straight read,
+/// and the stored count used whatever the setting.
+#[test]
+fn in_nonfinite_counts_the_values_the_conversion_reads() {
+    for straight in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let s = format!("alpha.exr_straight={straight}");
+        let sets = [
+            "subtype=diffuse",
+            "format=bc7",
+            "alpha.policy=remove",
+            s.as_str(),
+        ];
+        let c = Case { sets: &sets, ..CS };
+        let j = plan_one(
+            d.path(),
+            "textures/a/wall.exr",
+            flat_exr([-f32::MAX, 0.5, 0.1, 0.25]),
+            &c,
+        );
+        let nonfinite = j.warnings.iter().any(|w| w.code == Code::InNonfinite);
+        assert_eq!(nonfinite, !straight, "{straight}: {:?}", j.warnings);
+    }
+}
+
 /// A user preset whose PBR albedo is BC6H with linear content: a layer below the `float-source` fact.
 const LINEAR_ALBEDO: &str =
     "schema_version = 1\nid = \"lin\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\

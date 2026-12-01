@@ -2521,10 +2521,15 @@ pub fn check_profile(p: &Profile, f: &FileFacts, alpha_explicit: bool) -> Vec<Wa
         add(SugContradiction, c);
     }
     w.extend(resized);
-    // DECISIONS S9: the count Preprocess will replace: R, G, B always, A only when the alpha is kept.
+    // DECISIONS S9: the count Preprocess will replace: R, G, B always, A only when the alpha is kept. RGB as the
+    // conversion reads it (Note NC17): a straight-alpha EXR's stored counts, as `rgb_peak` reads them.
     let kept_alpha = p.alpha.policy != AlphaPolicy::Remove;
+    let rgb_nonfinite = match a.exr_stored {
+        Some(s) if p.alpha.exr_straight => s.nonfinite,
+        _ => [a.nonfinite[0], a.nonfinite[1], a.nonfinite[2]],
+    };
     let samples: u64 =
-        a.nonfinite[..3].iter().sum::<u64>() + if kept_alpha { a.nonfinite[3] } else { 0 };
+        rgb_nonfinite.iter().sum::<u64>() + if kept_alpha { a.nonfinite[3] } else { 0 };
     if samples > 0 {
         w.push(
             Warning::new(
