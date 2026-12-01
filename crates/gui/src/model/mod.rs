@@ -1303,10 +1303,24 @@ impl AppModel {
         settings_path: Option<PathBuf>,
         session: Arc<Session>,
     ) -> AppModel {
+        AppModel::with_loaded_settings(settings, settings_path, None, session)
+    }
+
+    /// [`AppModel::new`] with the hash of the gui.toml bytes `settings` were loaded from
+    /// ([`GuiSettings::load_hashed`]), which the first merging save starts from (FS-C97). `new` passes none, so its
+    /// first save merges.
+    pub fn with_loaded_settings(
+        settings: GuiSettings,
+        settings_path: Option<PathBuf>,
+        loaded_sha256: Option<String>,
+        session: Arc<Session>,
+    ) -> AppModel {
         let mut m = AppModel::placeholder(settings);
+        // FS-C97: the base is the read that supplied `settings`, never a later one. Without its hash (a file that was
+        // absent, locked at launch (#45) or not read here) the first save merges what the file holds then.
         m.settings_base = settings_path
-            .as_deref()
-            .map(|p| GuiSettings::merge_base(p, &m.settings));
+            .as_ref()
+            .map(|_| (m.settings.clone(), loaded_sha256));
         m.settings_path = settings_path;
         m.session = Some(session);
         m
@@ -1715,16 +1729,10 @@ impl AppModel {
             return;
         };
         match self.settings.save_merged(&p, &mut self.settings_base) {
-            Ok(kept) => {
+            Ok(saved) => {
                 self.settings_error = None;
-                if let Some(kept) = kept {
-                    self.messages.notify(
-                        messages::Severity::Warning,
-                        format!(
-                            "gui.toml: it could not be read, so it was kept as {} and a new one was written",
-                            kept.display()
-                        ),
-                    );
+                for note in saved.notes() {
+                    self.messages.notify(messages::Severity::Warning, note);
                 }
             }
             Err(e) => {

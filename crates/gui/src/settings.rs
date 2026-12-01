@@ -92,18 +92,31 @@ pub fn settings_path() -> Option<PathBuf> {
 impl GuiSettings {
     /// Defaults when the file is missing; defaults and the error text when it cannot be read or parsed.
     pub fn load(path: &Path) -> (GuiSettings, Option<String>) {
-        match std::fs::read_to_string(path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (GuiSettings::default(), None),
-            Err(e) => (
+        let (s, error, _) = GuiSettings::load_hashed(path);
+        (s, error)
+    }
+
+    /// [`Self::load`] with the hash of the bytes the settings were parsed from (`None` when none were), which the
+    /// merging save starts from (FS-C97).
+    pub fn load_hashed(path: &Path) -> (GuiSettings, Option<String>, Option<String>) {
+        let failed = |e: &dyn std::fmt::Display| {
+            (
                 GuiSettings::default(),
                 Some(format!("{}: {e}", path.display())),
-            ),
-            Ok(text) => match parse(&text) {
-                Ok(s) => (s, None),
-                Err(e) => (
-                    GuiSettings::default(),
-                    Some(format!("{}: {e}", path.display())),
-                ),
+                None,
+            )
+        };
+        match std::fs::read(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                (GuiSettings::default(), None, None)
+            }
+            Err(e) => failed(&e),
+            Ok(bytes) => match std::str::from_utf8(&bytes) {
+                Err(e) => failed(&e),
+                Ok(text) => match parse(text) {
+                    Ok(s) => (s, None, Some(engine::publish::sha256_hex(&bytes))),
+                    Err(e) => failed(&e),
+                },
             },
         }
     }
@@ -116,7 +129,7 @@ impl GuiSettings {
         let (kept, outcome) = self.write_over(path, &read_disk(path))?;
         match outcome {
             Outcome::Done { .. } => Ok(kept),
-            Outcome::NotWritten(nw) => Err(refused(&nw)),
+            Outcome::NotWritten(nw) => Err(refused(&nw, None)),
         }
     }
 
@@ -176,20 +189,33 @@ impl GuiSettings {
     /// hash is not `base`'s (or `base` has none), every field the app has not changed since `base` takes the file's
     /// value. A file that is gone or does not parse is not merged. The write is bound to that read (spec C12); when it
     /// is refused because the file changed meanwhile, the file is read and merged once more, and a second refusal
-    /// fails the save. `base` is updated after a write.
+    /// fails the save. These settings and `base` change only after a write (FS-C98); the result names what was left
+    /// beside the file.
     pub fn save_merged(
         &mut self,
         path: &Path,
         base: &mut Option<MergeBase>,
-    ) -> std::io::Result<Option<PathBuf>> {
+    ) -> std::io::Result<Saved> {
+        self.merge_and_publish(path, base, |s, disk| s.write_over(path, disk))
+    }
+
+    /// [`Self::save_merged`] with its publication step `publish` passed in (unit tests stand in a refusal there).
+    fn merge_and_publish(
+        &mut self,
+        path: &Path,
+        base: &mut Option<MergeBase>,
+        mut publish: impl FnMut(&GuiSettings, &Disk) -> std::io::Result<(Option<PathBuf>, Outcome)>,
+    ) -> std::io::Result<Saved> {
         // Each read merges into the app's own settings, never into an earlier merge, whose file values would then
-        // look like the app's edits.
-        let mine = self.clone();
+        // look like the app's edits. FS-C98: the candidate stays local; the app's settings and `base` change together,
+        // only once it is published, so a failed save changes nothing in memory.
         let mut kept = None;
+        // FS-C100: a refused first attempt's temporary file left in place is still reported after the retry.
+        let mut staged_left = None;
         let mut retried = false;
         loop {
             let disk = read_disk(path);
-            *self = match (base.as_ref(), &disk) {
+            let candidate = match (base.as_ref(), &disk) {
                 (
                     Some((b, seen)),
                     Disk::Text {
@@ -197,36 +223,29 @@ impl GuiSettings {
                         settings: Some(on_disk),
                     },
                 ) if seen.as_ref() != Some(sha256) => {
-                    merge(b, &mine, on_disk).unwrap_or_else(|| mine.clone())
+                    merge(b, self, on_disk).unwrap_or_else(|| self.clone())
                 }
-                _ => mine.clone(),
+                _ => self.clone(),
             };
-            let (moved, outcome) = self.write_over(path, &disk)?;
+            let (moved, outcome) = publish(&candidate, &disk)?;
             kept = kept.or(moved);
             match outcome {
                 Outcome::Done { sha256, .. } => {
-                    *base = Some((self.clone(), Some(sha256)));
-                    return Ok(kept);
+                    *self = candidate.clone();
+                    *base = Some((candidate, Some(sha256)));
+                    return Ok(Saved { kept, staged_left });
                 }
-                Outcome::NotWritten(nw) if retried => return Err(refused(&nw)),
-                Outcome::NotWritten(_) => retried = true,
+                Outcome::NotWritten(nw) if retried => {
+                    return Err(refused(&nw, staged_left.as_deref()))
+                }
+                Outcome::NotWritten(nw) => {
+                    staged_left = nw.staged_left;
+                    retried = true;
+                }
             }
         }
     }
 
-    /// What the merging save starts from at launch: `settings`, with the hash of `path` when it reads and parses.
-    /// #45: no hash when it could not be read (locked at launch), so the first save merges it.
-    pub fn merge_base(path: &Path, settings: &GuiSettings) -> MergeBase {
-        match read_disk(path) {
-            Disk::Text {
-                sha256,
-                settings: Some(_),
-            } => (settings.clone(), Some(sha256)),
-            Disk::Absent | Disk::Unreadable | Disk::Text { settings: None, .. } => {
-                (settings.clone(), None)
-            }
-        }
-    }
     /// The analysis disk cache's limit in bytes (Note HV2). A MB here is 1024 x 1024 bytes.
     pub fn analysis_cache_bytes(&self) -> u64 {
         u64::from(self.analysis_cache_mb.unwrap_or(ANALYSIS_CACHE_MB)) * 1024 * 1024
@@ -243,6 +262,32 @@ fn parse(text: &str) -> Result<GuiSettings, toml::de::Error> {
     let mut s = toml::from_str::<GuiSettings>(text)?;
     s.layout.sanitize();
     Ok(s)
+}
+
+/// What a merging save left beside gui.toml that the user should know of.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Saved {
+    /// The unreadable file kept as `gui.toml.bad` (BR8).
+    pub kept: Option<PathBuf>,
+    /// Tessalith's own temporary file that a refused first attempt left in place (FS-C100, FS-C77).
+    pub staged_left: Option<PathBuf>,
+}
+
+impl Saved {
+    /// The warnings to show for this save, if any.
+    pub fn notes(&self) -> Vec<String> {
+        let mut notes = vec![];
+        if let Some(kept) = &self.kept {
+            notes.push(format!(
+                "gui.toml: it could not be read, so it was kept as {} and a new one was written",
+                kept.display()
+            ));
+        }
+        if let Some(left) = &self.staged_left {
+            notes.push(format!("gui.toml: {}", left_note(left)));
+        }
+        notes
+    }
 }
 
 /// What [`GuiSettings::save_merged`] merges against: the settings last loaded or written and the hash of the file's
@@ -276,11 +321,21 @@ fn read_disk(path: &Path) -> Disk {
 }
 
 /// A save `publish` refused; gui.toml stays off the not-written list (P4), so the error says why.
-fn refused(nw: &engine::publish::NotWritten) -> std::io::Error {
-    std::io::Error::other(crate::project::refusal_text(
-        nw,
-        "changed on disk while it was being saved",
-    ))
+/// `earlier`: a temporary file an earlier refused attempt of the same save left in place (FS-C100).
+fn refused(nw: &engine::publish::NotWritten, earlier: Option<&Path>) -> std::io::Error {
+    let text = crate::project::refusal_text(nw, "changed on disk while it was being saved");
+    std::io::Error::other(match earlier {
+        Some(left) => format!("{text}; {}", left_note(left)),
+        None => text,
+    })
+}
+
+/// What a temporary file left in place says: never deleted by name, as the drive cannot show it is still Tessalith's.
+fn left_note(left: &Path) -> String {
+    format!(
+        "its temporary file {} was left there, as this drive cannot show it is still Tessalith's",
+        left.display()
+    )
 }
 
 /// Field by field (tables recursed): `mine` where it differs from `base`, else `disk`. `None` when a side does not
@@ -327,4 +382,51 @@ fn merge(base: &GuiSettings, mine: &GuiSettings, disk: &GuiSettings) -> Option<G
     }
     let v = |s: &GuiSettings| toml::Table::try_from(s).ok();
     table(&v(mine)?, &v(base)?, &v(disk)?).try_into().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine::publish::{NotWritten, NotWrittenReason};
+
+    /// FS-C100: a refused first attempt that left Tessalith's temporary file in place (a drive with only 64-bit file
+    /// ids) is still reported when the retry succeeds. The refusal is stood in here; the retry publishes for real.
+    /// Catches a retry that drops the first refusal.
+    #[test]
+    fn a_retry_reports_the_first_refusals_temporary_file() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("gui.toml");
+        GuiSettings::default().save(&p).unwrap();
+        let left = d.path().join(".sdc-left.tmp");
+        let mut s = GuiSettings {
+            live_encode: true,
+            ..GuiSettings::default()
+        };
+        let mut base = None;
+        let mut first = true;
+        let saved = s
+            .merge_and_publish(&p, &mut base, |s, disk| {
+                if std::mem::take(&mut first) {
+                    let refused = NotWritten {
+                        path: p.clone(),
+                        reason: NotWrittenReason::ChangedDuringExport,
+                        disk_sha256: None,
+                        staged_left: Some(left.clone()),
+                    };
+                    return Ok((None, Outcome::NotWritten(refused)));
+                }
+                s.write_over(&p, disk)
+            })
+            .unwrap();
+        assert!(!first, "the stand-in refusal ran");
+        assert_eq!(saved.staged_left.as_ref(), Some(&left));
+        let notes = saved.notes();
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains(&left.display().to_string())),
+            "{notes:?}"
+        );
+        assert!(GuiSettings::load(&p).0.live_encode, "the retry wrote");
+    }
 }

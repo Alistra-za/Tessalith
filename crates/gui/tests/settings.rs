@@ -531,8 +531,8 @@ fn gui_toml_merge_keeps_an_edit_made_during_the_save() {
     s.live_encode = true;
     assert_eq!(
         s.save_merged(&p, &mut base).unwrap(),
-        None,
-        "nothing kept as .bad"
+        Saved::default(),
+        "nothing kept as .bad, no temporary file left"
     );
     let (back, err) = GuiSettings::load(&p);
     assert_eq!(err, None);
@@ -573,7 +573,7 @@ fn gui_toml_retry_merges_from_the_apps_own_settings() {
         }
     });
     s.live_encode = true;
-    assert_eq!(s.save_merged(&p, &mut base).unwrap(), None);
+    assert_eq!(s.save_merged(&p, &mut base).unwrap(), Saved::default());
     let (back, err) = GuiSettings::load(&p);
     assert_eq!(err, None);
     assert_eq!(
@@ -583,6 +583,79 @@ fn gui_toml_retry_merges_from_the_apps_own_settings() {
     );
     assert!(back.live_encode, "the app's change is written");
     assert_eq!(s, back, "the app now holds what it wrote");
+}
+
+/// FS-C97: the merge base is the read that supplied the settings. An edit made between that load and the model's
+/// start is merged by the first save, not overwritten with the value loaded at startup. Catches a base hash taken by
+/// a second read when the model starts.
+#[test]
+fn a_gui_toml_edit_made_while_the_app_starts_survives_the_first_save() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("sdc/gui.toml");
+    GuiSettings {
+        analysis_cache_mb: Some(1000),
+        ..GuiSettings::default()
+    }
+    .save(&p)
+    .unwrap();
+    let (s, err, sha) = GuiSettings::load_hashed(&p);
+    assert_eq!(err, None);
+    // While the engine session starts, the user changes the file.
+    let mut hand = GuiSettings::load(&p).0;
+    hand.analysis_cache_mb = Some(2000);
+    hand.save(&p).unwrap();
+    let mut m =
+        sdc_gui::model::AppModel::with_loaded_settings(s, Some(p.clone()), sha, support::session());
+    m.settings.live_encode = true;
+    m.save_settings();
+    let back = GuiSettings::load(&p).0;
+    assert_eq!(back.analysis_cache_mb, Some(2000), "the edit is merged");
+    assert!(back.live_encode, "the app's change is written");
+}
+
+/// FS-C98: a save that merged a disk value and then failed changes nothing in memory. The next save merges again from
+/// the app's own settings, so a hand edit made after the failure survives with the user's new value. Catches a merge
+/// kept in the app's settings although its publish failed.
+#[cfg(windows)]
+#[test]
+fn a_failed_gui_toml_save_changes_nothing_in_memory() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("sdc/gui.toml");
+    GuiSettings::default().save(&p).unwrap();
+    let (mut s, _, sha) = GuiSettings::load_hashed(&p);
+    let mut base = Some((s.clone(), sha));
+    let set_read_only = |on: bool| {
+        let mut perms = std::fs::metadata(&p).unwrap().permissions();
+        perms.set_readonly(on);
+        std::fs::set_permissions(&p, perms).unwrap();
+    };
+    let mut hand = GuiSettings::load(&p).0;
+    hand.analysis_cache_mb = Some(1000);
+    hand.save(&p).unwrap();
+    set_read_only(true);
+    s.live_encode = true;
+    let failed = s.save_merged(&p, &mut base);
+    set_read_only(false);
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(
+        s.analysis_cache_mb, None,
+        "the failed save merged nothing in"
+    );
+    let mut hand = GuiSettings::load(&p).0;
+    hand.analysis_cache_mb = Some(2000);
+    hand.save(&p).unwrap();
+    s.set_view_3d = true;
+    s.save_merged(&p, &mut base).unwrap();
+    let back = GuiSettings::load(&p).0;
+    assert_eq!(
+        back.analysis_cache_mb,
+        Some(2000),
+        "the later hand edit is kept"
+    );
+    assert!(
+        back.live_encode && back.set_view_3d,
+        "the user's values are written"
+    );
 }
 
 /// Review Focus 2, spec 7.3 (Note JI7): a gui.toml from before the drawer went still loads, and its `advanced_open`

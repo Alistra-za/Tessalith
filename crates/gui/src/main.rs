@@ -7,9 +7,10 @@ use std::sync::Arc;
 
 fn build_model() -> AppModel {
     let path = settings::settings_path();
-    let (s, err) = path
+    // FS-C97: the hash of the bytes these settings came from is what the first merging save starts from.
+    let (s, err, loaded_sha256) = path
         .as_deref()
-        .map(settings::GuiSettings::load)
+        .map(settings::GuiSettings::load_hashed)
         .unwrap_or_default();
     let mut model = match Session::new() {
         Ok(mut session) => {
@@ -26,7 +27,7 @@ fn build_model() -> AppModel {
                     .map(std::path::Path::new),
                 &s,
             );
-            let mut m = AppModel::new(s, path, Arc::new(session));
+            let mut m = AppModel::with_loaded_settings(s, path, loaded_sha256, Arc::new(session));
             m.user_config = engine::presets::user_config_path();
             m.user_presets = engine::presets::user_presets_dir();
             m.scan_db = sdc_gui::model::meshes::default_store_path();
