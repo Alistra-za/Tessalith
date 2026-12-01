@@ -311,8 +311,8 @@ fn not_written_row(
     );
 }
 
-/// **Overwrite {k} selected file(s)** (disabled at 0 and when stale; a pointer click only, never Enter or Space on
-/// focus: rule 5.2, as `problems::click_only_button`) and **Keep these {n} file(s)**. Returns (overwrite, keep).
+/// **Overwrite {k} selected file(s)** (disabled at 0 and when stale) and **Keep these {n} file(s)** (disabled when
+/// stale), each a pointer click only (`pointer_click`). Returns (overwrite, keep).
 fn not_written_buttons(
     ui: &mut egui::Ui,
     rows: &[crate::model::export::NotWrittenRow],
@@ -328,30 +328,35 @@ fn not_written_buttons(
         );
         let b = egui::Button::new(text).stroke(egui::Stroke::new(1.5, super::status::RED));
         let r = ui.add_enabled(!stale && k > 0, b);
-        let by_key = r.has_focus()
-            && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
-        let r = if stale {
-            super::disabled_reason(r, STALE)
+        let off = if stale {
+            Some(STALE)
         } else if k == 0 {
-            super::disabled_reason(r, NO_TICK_HOVER)
+            Some(NO_TICK_HOVER)
         } else {
-            r
+            None
         };
-        out.0 = r.clicked() && !by_key;
+        out.0 = pointer_click(ui, r, off);
         let text = if n == 1 {
             "Keep this file".to_string()
         } else {
             format!("Keep these {n} files")
         };
         let r = ui.add_enabled(!stale, egui::Button::new(text));
-        let r = if stale {
-            super::disabled_reason(r, STALE)
-        } else {
-            r
-        };
-        out.1 = r.clicked();
+        out.1 = pointer_click(ui, r, stale.then_some(STALE));
     });
     out
+}
+
+/// FS-C69: a click on `r` by pointer or AccessKit, never egui's click for Enter or Space on a focused button (rule
+/// 5.2, as `problems::click_only_button`); `off` is the disabled reason, shown on hover.
+fn pointer_click(ui: &egui::Ui, r: egui::Response, off: Option<&str>) -> bool {
+    let by_key = r.has_focus()
+        && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
+    let r = match off {
+        Some(why) => super::disabled_reason(r, why),
+        None => r,
+    };
+    r.clicked() && !by_key
 }
 
 /// The report text for `path`: `.md` is the Markdown report, anything else the JSON Lines event stream.

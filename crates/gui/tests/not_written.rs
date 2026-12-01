@@ -1732,6 +1732,31 @@ fn enter_never_overwrites() {
     assert!(read(&a) == FOREIGN, "the file is kept");
 }
 
+/// FS-C69: Enter on a focused Keep keeps the list and its ticks, as on Overwrite. Catches a Keep button that takes
+/// egui's keyboard click.
+#[test]
+fn enter_on_a_focused_keep_keeps_the_list() {
+    let d = tempfile::tempdir().unwrap();
+    let m = changed_after_export(d.path(), &["a"], &["a"]);
+    let a = output(&m, "a");
+    let mut h = drawer(m);
+    h.run();
+    checkbox(&h, &a).click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Keep this file")
+        .focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    let m = &h.state().0;
+    assert_eq!(
+        listed(m),
+        [(a, NotWrittenReason::Changed)],
+        "the list stays"
+    );
+    assert!(m.export.not_written[0].selected, "and its tick");
+}
+
 /// C8, rule 7.2: once the project changed since the export, the section says so in one line, lists no box to tick and
 /// disables both buttons with that line on hover. Catches a stale list that still offers its rows and Overwrite.
 #[test]
