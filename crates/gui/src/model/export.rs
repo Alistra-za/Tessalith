@@ -154,6 +154,12 @@ pub struct NotWrittenTexts {
     standing: Option<NotWrittenText>,
     /// A `Sidecar` row of the list names that file (FS-C70: the standing row stands aside while that row is shown).
     link_listed: bool,
+    /// FS-C72: the rows that can be approved, and those of them ticked, counted when the list changed and kept by the
+    /// drawer's ticks (`tick`, `tick_all`), so no frame walks the list. Every other writer of the list or its ticks
+    /// gives it a new revision (`ExportModel::set_not_written`, `replace_not_written`, `keep_not_written`), which
+    /// counts again.
+    approvable: usize,
+    ticked: usize,
 }
 
 impl NotWrittenTexts {
@@ -177,6 +183,12 @@ impl NotWrittenTexts {
         self.key = Some(key);
         self.rows.clear();
         self.rows.resize_with(rows.len(), || None);
+        #[cfg(feature = "test-hooks")]
+        super::bottom::count_not_written_walk();
+        (self.approvable, self.ticked) = rows
+            .iter()
+            .filter(|r| r.approvable())
+            .fold((0, 0), |(a, t), r| (a + 1, t + usize::from(r.selected)));
         self.link_listed = false;
         self.standing = doc.filter(|_| link).map(|d| {
             let side = d.sidecar_path();
@@ -210,6 +222,25 @@ impl NotWrittenTexts {
         self.standing
             .as_ref()
             .filter(|_| !(rows_shown && self.link_listed))
+    }
+
+    /// FS-C72: (rows that can be approved, those of them ticked), as `refresh` counted them and the ticks since kept.
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        (self.approvable, self.ticked)
+    }
+
+    /// The drawer ticked (`on`) or cleared one approvable row's box.
+    pub(crate) fn tick(&mut self, on: bool) {
+        self.ticked = if on {
+            (self.ticked + 1).min(self.approvable)
+        } else {
+            self.ticked.saturating_sub(1)
+        };
+    }
+
+    /// Select all ticked every approvable row (`all`) or cleared every tick.
+    pub(crate) fn tick_all(&mut self, all: bool) {
+        self.ticked = if all { self.approvable } else { 0 };
     }
 }
 

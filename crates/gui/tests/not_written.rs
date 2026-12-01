@@ -1560,7 +1560,7 @@ use eframe::egui;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::Harness;
-use sdc_gui::model::bottom::{not_written_rows_built, BottomTab};
+use sdc_gui::model::bottom::{not_written_list_walks, not_written_rows_built, BottomTab};
 use sdc_gui::ui::drawer::DrawerState;
 
 type Drawer = Harness<'static, (AppModel, DrawerState)>;
@@ -1848,6 +1848,51 @@ fn ten_thousand_rows_build_only_the_visible_ones() {
     checkbox(&h, &path(9999));
     let built = not_written_rows_built() - mid;
     assert!(built < 60, "{built} rows built on the way to the end");
+}
+
+/// FS-C72, rule 9.2: the drawer keeps its approvable and ticked counts as the list and the ticks change, so a frame
+/// never walks the whole list, idle or after a tick or Select all, and the counts it shows stay right. Catches a count
+/// taken by a walk every frame (`not_written_list_walks` counts each walk).
+#[test]
+fn an_idle_drawer_never_walks_the_whole_list() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a"]);
+    let out = d.path().join("out");
+    let path = |i: usize| out.join(format!("t{i:05}.dds"));
+    for i in 0..10_000 {
+        m.export
+            .not_written
+            .push(listed_row(path(i), NotWrittenReason::Changed, Some("ab")));
+    }
+    let mut h = drawer(m);
+    h.run();
+    let walks = not_written_list_walks();
+    let label = |h: &Drawer| overwrite_button(h).accesskit_node().label();
+    assert_eq!(label(&h).as_deref(), Some("Overwrite 0 selected files"));
+    h.run_steps(3);
+    assert_eq!(not_written_list_walks(), walks, "idle frames walk the list");
+    checkbox(&h, &path(0)).click();
+    h.run();
+    assert_eq!(label(&h).as_deref(), Some("Overwrite 1 selected file"));
+    const ALL: &str = "Select all files not written";
+    h.get_by_role_and_label(Role::CheckBox, ALL).click();
+    h.run();
+    assert_eq!(label(&h).as_deref(), Some("Overwrite 10000 selected files"));
+    checkbox(&h, &path(0)).click();
+    h.run();
+    assert_eq!(label(&h).as_deref(), Some("Overwrite 9999 selected files"));
+    let sel = h.get_by_role_and_label(Role::CheckBox, ALL);
+    assert_ne!(
+        sel.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True),
+        "one row unticked, so not all are"
+    );
+    h.run_steps(3);
+    assert_eq!(
+        not_written_list_walks(),
+        walks,
+        "a tick or Select all walks the list to count"
+    );
 }
 
 /// C8: a row whose file could not be hashed cannot be approved: its box is disabled and says why, and Select all

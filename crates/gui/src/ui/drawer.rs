@@ -193,13 +193,14 @@ pub fn not_written_section(ui: &mut egui::Ui, model: &mut AppModel) {
             if stale {
                 ui.label(STALE);
             } else if listed > 0 {
-                select_all(ui, &mut model.export.not_written);
+                select_all(ui, &mut model.export);
             }
             // A stale list shows no rows to tick; the standing row is about the disk, not the export.
             let rows = if stale { 0 } else { listed };
             not_written_rows(ui, &mut model.export, rows, standing);
             if listed > 0 {
-                (overwrite, keep) = not_written_buttons(ui, &model.export.not_written, stale);
+                let (_, ticked) = model.export.not_written_texts.counts();
+                (overwrite, keep) = not_written_buttons(ui, ticked, listed, stale);
             }
         });
     if overwrite {
@@ -215,18 +216,19 @@ pub fn not_written_section(ui: &mut egui::Ui, model: &mut AppModel) {
 }
 
 /// "Select all": ticks every row that can be approved, or clears every tick once they all are; an unreadable row is
-/// never ticked. Counts two flags per row, with no allocation.
-fn select_all(ui: &mut egui::Ui, rows: &mut [crate::model::export::NotWrittenRow]) {
-    let approvable = rows.iter().filter(|r| r.approvable()).count();
-    let mut all = approvable > 0 && rows.iter().all(|r| r.selected || !r.approvable());
+/// never ticked. Reads the kept counts (FS-C72); only a click walks the rows, to set their ticks.
+fn select_all(ui: &mut egui::Ui, x: &mut crate::model::export::ExportModel) {
+    let (approvable, ticked) = x.not_written_texts.counts();
+    let mut all = approvable > 0 && ticked == approvable;
     let r = ui.add_enabled(approvable > 0, egui::Checkbox::new(&mut all, "Select all"));
     let r = super::name_input(r, "Select all files not written");
     if approvable == 0 {
         super::disabled_reason(r, UNREADABLE_HOVER);
     } else if r.changed() {
-        for row in rows.iter_mut() {
+        for row in x.not_written.iter_mut() {
             row.selected = all && row.approvable();
         }
+        x.not_written_texts.tick_all(all);
     }
 }
 
@@ -263,9 +265,14 @@ fn not_written_rows(
                             UNREADABLE_HOVER
                         };
                         let enabled = if row.approvable() { Ok(()) } else { Err(hover) };
-                        ui.allocate_ui_with_layout(size, layout, |ui| {
-                            not_written_row(ui, t, &mut row.selected, enabled);
-                        });
+                        let changed = ui
+                            .allocate_ui_with_layout(size, layout, |ui| {
+                                not_written_row(ui, t, &mut row.selected, enabled)
+                            })
+                            .inner;
+                        if changed {
+                            x.not_written_texts.tick(row.selected);
+                        }
                     } else if let Some(t) = x.not_written_texts.standing(false) {
                         // Past `listed` only when the section decided the standing row shows.
                         ui.allocate_ui_with_layout(size, layout, |ui| {
@@ -278,23 +285,26 @@ fn not_written_rows(
 }
 
 /// One row: the box (disabled with `enabled`'s reason), the path cut at the end, and the reason on the right in weak
-/// text, its hover the whole entry (rule 3.3: `Sides` lays the reason out first, the path takes what is left).
+/// text, its hover the whole entry (rule 3.3: `Sides` lays the reason out first, the path takes what is left). Returns
+/// whether the box changed.
 fn not_written_row(
     ui: &mut egui::Ui,
     t: &crate::model::export::NotWrittenText,
     selected: &mut bool,
     enabled: Result<(), &str>,
-) {
+) -> bool {
     let half = ui.available_width() / 2.0;
-    egui::Sides::new().shrink_left().truncate().show(
+    let (changed, ()) = egui::Sides::new().shrink_left().truncate().show(
         ui,
         |ui| {
             let r = ui.add_enabled(enabled.is_ok(), egui::Checkbox::without_text(selected));
             let r = super::name_input(r, &t.name);
+            let changed = r.changed();
             if let Err(why) = enabled {
                 super::disabled_reason(r, why);
             }
             ui.add(egui::Label::new(&t.shown).truncate());
+            changed
         },
         |ui| {
             // Clear of the scroll bar (mistakes/gui.md 2026-11-09).
@@ -311,17 +321,13 @@ fn not_written_row(
             });
         },
     );
+    changed
 }
 
 /// **Overwrite {k} selected file(s)** (disabled at 0 and when stale) and **Keep these {n} file(s)** (disabled when
-/// stale), each a pointer click only (`pointer_click`). Returns (overwrite, keep).
-fn not_written_buttons(
-    ui: &mut egui::Ui,
-    rows: &[crate::model::export::NotWrittenRow],
-    stale: bool,
-) -> (bool, bool) {
-    let k = rows.iter().filter(|r| r.selected && r.approvable()).count();
-    let n = rows.len();
+/// stale), each a pointer click only (`pointer_click`). `k` is the kept count of ticked rows (FS-C72), `n` the list's
+/// length. Returns (overwrite, keep).
+fn not_written_buttons(ui: &mut egui::Ui, k: usize, n: usize, stale: bool) -> (bool, bool) {
     let mut out = (false, false);
     ui.horizontal(|ui| {
         let text = format!(
