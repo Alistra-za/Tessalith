@@ -7,7 +7,7 @@ For anyone naming source files: this page says what each file becomes (set, type
 | Extension | How it is read |
 |---|---|
 | `.png`, `.tga`, `.tif`, `.tiff`, `.bmp`, `.jpg`, `.jpeg`, `.webp` | As stored. |
-| `.exr`, `.hdr` | Float. A TruePBR emissive becomes BC6H on its own only from one that peaks above 1.0 (an explicit format or `cs-max` can pick BC6H for other sources); `hdr_sky` is BC6H whatever the source. An `.exr` alpha is read as premultiplied. For straight alpha set `alpha.exr_straight = true` (GUI: the Problems row's **Straight alpha**, or the tick box in the texture's Alpha group). |
+| `.exr`, `.hdr` | Float. A TruePBR emissive becomes BC6H on its own only from a float source whose RGB peaks above 1.0 (an explicit format or `cs-max` can pick BC6H for other sources); `hdr_sky` is BC6H whatever the source. An `.exr` alpha is read as premultiplied. For straight alpha set `alpha.exr_straight = true` (GUI: the Problems row's **Straight alpha**, or the tick box in the texture's Alpha group). |
 | `.psd`, `.psb` | The merged image only, never layers. RGB or Grayscale, 8, 16 or 32 bits. Save with Maximize Compatibility on, or the file is refused. Colour Photoshop matted against white is un-matted. |
 | `.kra`, `.ora` | Refused with `IN-DECODE`: export the image as PNG. |
 | `.dds` | Skipped (`IN-DDS-SKIPPED`). Set `reencode = true` on the file to convert it anyway, at a quality cost (`LOSS-REENCODE`). |
@@ -159,7 +159,7 @@ A BC6H or RGBA16F colour map has no tag (`n/a`), so what it stores decides how b
 
 ### When to use BC6H for colour
 
-Set **Format** to BC6H (or `format = "bc6h_uf16"`) on a smooth 16-bit colour bake such as skin, cloth or clay: it lands closer to the source than BC7 at the same file size. The `cs-max` preset picks BC6H on its own for 16-bit colour, with stricter alpha rules for `_s`, `_f` and landscape diffuse maps: see its row in [Presets and targets](Presets-and-Targets.md#built-in-presets). <!-- D:NC4 -->
+Set **Format** to BC6H (or `format = "bc6h_uf16"`) on a smooth 16-bit colour bake such as skin, cloth or clay, stored sRGB-encoded (non-PBR colour with the default `color.content = "srgb"`) and in range (no value above 1.0): it lands closer to the source than BC7 at the same file size. The `cs-max` preset picks BC6H on its own for 16-bit colour, with stricter alpha rules for `_s`, `_f` and landscape diffuse maps: see its row in [Presets and targets](Presets-and-Targets.md#built-in-presets). <!-- D:NC4 -->
 
 **What it needs.** This is the one rule for the picker, `sdc.toml` and the command line. A colour type other than the cubemap takes BC6H when both of these hold:
 - The target is Community Shaders (`cs`). Under Vanilla BC6H is refused with `CFG-UNAVAILABLE`, which acknowledging doesn't lift.
@@ -167,7 +167,7 @@ Set **Format** to BC6H (or `format = "bc6h_uf16"`) on a smooth 16-bit colour bak
 
 A source that fails the second test greys BC6H in the picker and blocks it with `FMT-BC6H-SOURCE`; `--allow FMT-BC6H-SOURCE` lets that file through. The cubemap refuses BC6H outright.
 
-**When it helps.** Smooth bakes of non-PBR colour, which store sRGB-encoded values. On 15 16-bit skin bakes, BC6H at `veryslow` or higher scores 63.4 dB RGB and 66.5 dB luma, where BC7 at `veryslow` scores 56.9 and 59.1: 6.4 dB and 7.4 dB closer to the source. PBR colour stores linear values and was not measured.
+**When it helps.** Smooth bakes of non-PBR colour with encoded storage. On 15 16-bit skin bakes, BC6H at `veryslow` or higher scores 63.4 dB RGB and 66.5 dB luma, where BC7 at `veryslow` scores 56.9 and 59.1: 6.4 dB and 7.4 dB closer to the source. These figures cover encoded storage only; they say nothing about PBR colour or an explicit `color.content = "linear"`, which store other values.
 
 **When it doesn't.**
 - Detailed textures are close to a toss-up: on 100 blurred photos BC6H beat BC7 on 54, tied on 1 and lost on 45.
