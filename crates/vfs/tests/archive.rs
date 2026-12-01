@@ -170,10 +170,11 @@ fn sizes_cover_the_four_layouts() {
                 "{what}: the last entry ends at the end of the file"
             );
             let a = Archive::open(&p).unwrap();
-            // the kept handle answers after the file is renamed
-            if let Err(err) = std::fs::rename(&p, dir.path().join("moved.bsa")) {
-                eprintln!("{what}: rename refused ({err}); sizes read the file in place");
-            }
+            // the kept handle answers after the file is renamed: a reopen by path would find nothing. `File::open`
+            // shares delete access on Windows, so the rename of the open file is allowed there as on Unix.
+            std::fs::rename(&p, dir.path().join("moved.bsa"))
+                .unwrap_or_else(|err| panic!("{what}: rename of the open archive: {err}"));
+            assert!(!p.exists(), "{what}: the old path is gone");
             let want = Sizes {
                 stored: if lz4 { frame.len() as u64 } else { 1000 },
                 decoded: 1000,
@@ -213,6 +214,10 @@ fn the_per_file_bit_is_read_both_ways() {
         let a = Archive::open(&p).unwrap();
         let flags: Vec<bool> = a.items().iter().map(|i| i.compressed).collect();
         assert_eq!(flags, [!default, default], "default {default}");
+        // two entries in one folder record: the folder index is not the entry index
+        let folders: Vec<u32> = a.items().iter().map(|i| i.folder).collect();
+        assert_eq!(folders, [0, 0], "default {default}");
+        assert_eq!(a.folders(), ["meshes"], "default {default}");
         assert_eq!(a.read(0).unwrap(), x, "default {default}");
         assert_eq!(a.read(1).unwrap(), y, "default {default}");
         assert_eq!(a.sizes(0).unwrap().decoded, 300, "default {default}");
@@ -447,15 +452,11 @@ fn below(path: &Path, root: &Path) -> String {
 fn read_census(csv: &Path) -> HashMap<String, usize> {
     let text = std::fs::read_to_string(csv).unwrap();
     let mut lines = text.lines();
-    let head: Vec<&str> = lines.next().unwrap().split(',').collect();
-    let col = |name| head.iter().position(|h| *h == name).unwrap();
+    let head = csv_fields(lines.next().unwrap());
+    let col = |name| head.iter().position(|h| h == name).unwrap();
     let (path_col, n_col) = (col("path"), col("nfiles"));
-    let rows: Vec<Vec<&str>> = lines
-        .filter(|l| !l.is_empty())
-        .map(|l| l.split(',').collect())
-        .collect();
+    let rows: Vec<Vec<String>> = lines.filter(|l| !l.is_empty()).map(csv_fields).collect();
     for r in &rows {
-        // an unquoted split: a quoted field with a comma would change the count
         assert_eq!(r.len(), head.len(), "census row {r:?}");
     }
     let marker = "\\Stock Game\\Data\\";
@@ -469,4 +470,38 @@ fn read_census(csv: &Path) -> HashMap<String, usize> {
             (rel.to_string(), r[n_col].parse().unwrap())
         })
         .collect()
+}
+
+/// The fields of one CSV line as Python's `csv` writes them: a field holding a comma or a quote is quoted, and a
+/// quote inside it is doubled.
+fn csv_fields(line: &str) -> Vec<String> {
+    let (mut fields, mut cur, mut quoted) = (vec![], String::new(), false);
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, quoted) {
+            ('"', true) if chars.peek() == Some(&'"') => {
+                cur.push('"');
+                chars.next();
+            }
+            ('"', _) => quoted = !quoted,
+            (',', false) => fields.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    fields.push(cur);
+    fields
+}
+
+#[test]
+fn census_fields_keep_a_quoted_comma() {
+    assert_eq!(
+        csv_fields(r#"1,"G:\Acherus\mods\Armor, Revised\A ""B"".bsa",105,,0x3"#),
+        [
+            "1",
+            r#"G:\Acherus\mods\Armor, Revised\A "B".bsa"#,
+            "105",
+            "",
+            "0x3"
+        ]
+    );
 }
