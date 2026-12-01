@@ -1553,3 +1553,445 @@ fn a_lock_timeout_leaves_the_document_as_it_was() {
     assert!(doc.cs_pbr_shas().is_empty());
     assert_eq!(doc.last_json_sha256(), None);
 }
+
+// ---- Task 14: the Files drawer's Not written section (C8) ----
+
+use eframe::egui;
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use egui_kittest::Harness;
+use sdc_gui::model::bottom::{not_written_rows_built, BottomTab};
+use sdc_gui::ui::drawer::DrawerState;
+
+type Drawer = Harness<'static, (AppModel, DrawerState)>;
+
+const UNREADABLE_HOVER: &str = "This file could not be read, so it cannot be overwritten from here";
+
+/// The bottom panel on the Files tab at 1280x800, a size users have.
+fn drawer(mut m: AppModel) -> Drawer {
+    m.show_tab(BottomTab::Files);
+    Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1280.0, 800.0))
+        .build_ui_state(
+            |ui, (m, st): &mut (AppModel, DrawerState)| sdc_gui::ui::bottom::draw(ui, m, st, false),
+            (m, DrawerState::default()),
+        )
+}
+
+/// A row for `path` with `reason`; `sha` is the hash an overwrite is bound to (`None`: unreadable).
+fn listed_row(path: PathBuf, reason: NotWrittenReason, sha: Option<&str>) -> NotWrittenRow {
+    NotWrittenRow {
+        kind: RowKind::Dds,
+        entry: NotWritten {
+            path,
+            reason,
+            disk_sha256: sha.map(str::to_owned),
+            staged_left: None,
+        },
+        selected: false,
+    }
+}
+
+fn shown(p: &Path) -> String {
+    p.display().to_string()
+}
+
+/// The box named "Overwrite {path}".
+fn row_box<'a, S>(h: &'a Harness<'static, S>, path: &Path) -> egui_kittest::Node<'a> {
+    let name = format!("Overwrite {}", shown(path));
+    let mut found = h
+        .query_all_by_role(Role::CheckBox)
+        .filter(|n| n.accesskit_node().label().as_deref() == Some(name.as_str()));
+    let node = found.next().unwrap_or_else(|| panic!("no box {name}"));
+    assert!(found.next().is_none(), "two boxes {name}");
+    node
+}
+
+fn checkbox<'a>(h: &'a Drawer, path: &Path) -> egui_kittest::Node<'a> {
+    row_box(h, path)
+}
+
+/// The `Overwrite …` checkboxes on screen, by name.
+fn row_boxes(h: &Drawer) -> Vec<String> {
+    h.query_all_by_role(Role::CheckBox)
+        .filter_map(|n| n.accesskit_node().label())
+        .filter(|l| l.starts_with("Overwrite "))
+        .collect()
+}
+
+/// The `Overwrite …` button (its count changes with the ticks).
+fn overwrite_button(h: &Drawer) -> egui_kittest::Node<'_> {
+    h.query_all_by_role(Role::Button)
+        .find(|n| {
+            n.accesskit_node().label().is_some_and(|l| {
+                l.starts_with("Overwrite ")
+                    && (l.ends_with(" selected file") || l.ends_with(" selected files"))
+            })
+        })
+        .expect("the Overwrite button")
+}
+
+/// Note LY (C8): after an export with refusals the drawer heads a "Not written (n)" section, each row naming its file
+/// and why it was kept. Catches a section that is never drawn, and a row that names its file but not the reason.
+#[test]
+fn the_section_lists_each_file_with_its_reason() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a"]);
+    let out = d.path().join("out");
+    let rows = [
+        (out.join("a.dds"), NotWrittenReason::Changed),
+        (out.join("b.dds"), NotWrittenReason::Unproven),
+        (out.join("c.dds"), NotWrittenReason::AppearedDuringExport),
+    ];
+    for (p, why) in &rows {
+        m.export
+            .not_written
+            .push(listed_row(p.clone(), why.clone(), Some("ab")));
+    }
+    let mut h = drawer(m);
+    h.run();
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Not written (3)");
+    for (p, why) in &rows {
+        h.get_by_label(&shown(p));
+        checkbox(&h, p);
+        h.get_by_label(&why.to_string());
+    }
+}
+
+/// C8: Overwrite needs a ticked row; ticking one enables it, and its click runs the export again over that file.
+/// Catches an always-enabled button.
+#[test]
+fn overwrite_button_needs_a_tick() {
+    let d = tempfile::tempdir().unwrap();
+    let m = changed_after_export(d.path(), &["a"], &["a"]);
+    let a = output(&m, "a");
+    let mut h = drawer(m);
+    h.run();
+    let b = overwrite_button(&h);
+    assert_eq!(
+        b.accesskit_node().label().as_deref(),
+        Some("Overwrite 0 selected files")
+    );
+    assert!(b.accesskit_node().is_disabled(), "no tick, no Overwrite");
+    checkbox(&h, &a).click();
+    h.run();
+    assert!(
+        h.state().0.export.not_written[0].selected,
+        "the tick reaches the row"
+    );
+    let b = overwrite_button(&h);
+    assert_eq!(
+        b.accesskit_node().label().as_deref(),
+        Some("Overwrite 1 selected file")
+    );
+    assert!(!b.accesskit_node().is_disabled());
+    assert!(read(&a) == FOREIGN, "guard: nothing written yet");
+    b.click();
+    h.step();
+    let m = &mut h.state_mut().0;
+    assert!(
+        m.export.running.is_some() || m.export_queued(),
+        "the click runs the export again"
+    );
+    idle(m);
+    assert!(is_dds(&a), "the ticked file holds Tessalith's DDS");
+}
+
+/// Rule 5.2: Enter never overwrites, with nothing focused and with the Overwrite button focused. RED by mutation: an
+/// Enter that calls Overwrite, and a plain button, which egui clicks on Enter while it has focus.
+#[test]
+fn enter_never_overwrites() {
+    let d = tempfile::tempdir().unwrap();
+    let m = changed_after_export(d.path(), &["a"], &["a"]);
+    let a = output(&m, "a");
+    let mut h = drawer(m);
+    h.run();
+    checkbox(&h, &a).click();
+    h.run();
+    assert!(h.state().0.export.not_written[0].selected, "guard: ticked");
+    h.key_press(egui::Key::Enter);
+    h.run();
+    let m = &h.state().0;
+    assert!(
+        m.export.running.is_none() && !m.export_queued() && m.review.is_none(),
+        "Enter with nothing focused started an export"
+    );
+    overwrite_button(&h).focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    let m = &h.state().0;
+    assert!(
+        m.export.running.is_none() && !m.export_queued() && m.review.is_none(),
+        "Enter started an export"
+    );
+    assert_eq!(listed(m), [(a.clone(), NotWrittenReason::Changed)]);
+    assert!(read(&a) == FOREIGN, "the file is kept");
+}
+
+/// C8, rule 7.2: once the project changed since the export, the section says so in one line, lists no box to tick and
+/// disables both buttons with that line on hover. Catches a stale list that still offers its rows and Overwrite.
+#[test]
+fn a_stale_list_says_so_and_disables_both_buttons() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = changed_after_export(d.path(), &["a"], &["a"]);
+    tick_all(&mut m);
+    m.set_field("g/a.png", "header", serde_json::json!("dx10"));
+    idle(&mut m);
+    assert!(m.not_written_stale(), "guard: the project changed");
+    let mut h = drawer(m);
+    h.run();
+    h.get_by_label(STALE);
+    assert_eq!(row_boxes(&h), Vec::<String>::new(), "no box to tick");
+    let ow = overwrite_button(&h);
+    assert!(ow.accesskit_node().is_disabled());
+    assert_eq!(ow.accesskit_node().description().as_deref(), Some(STALE));
+    let keep = h.get_by_role_and_label(Role::Button, "Keep this file");
+    assert!(keep.accesskit_node().is_disabled());
+}
+
+/// C8: Keep clears the list (the files stay as they are), and the section goes with it. Catches a Keep button that is
+/// drawn but never wired.
+#[test]
+fn keep_in_the_drawer_clears_the_list() {
+    let d = tempfile::tempdir().unwrap();
+    let m = changed_after_export(d.path(), &["a"], &["a"]);
+    let a = output(&m, "a");
+    let mut h = drawer(m);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Keep this file")
+        .click();
+    h.run();
+    assert!(
+        h.state().0.export.not_written.is_empty(),
+        "the list is cleared"
+    );
+    assert!(h.query_by_label_contains("Not written (").is_none());
+    assert!(read(&a) == FOREIGN, "the file is kept");
+}
+
+/// Rules 9.1-9.2: 10 000 rows lay out only the ones on screen, each built once per list, not per frame; the wheel
+/// reaches the last. Catches a plain loop over every row, a list rebuilt every frame, and an empty drawer passing.
+#[test]
+fn ten_thousand_rows_build_only_the_visible_ones() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a"]);
+    let out = d.path().join("out");
+    let path = |i: usize| out.join(format!("t{i:05}.dds"));
+    for i in 0..10_000 {
+        m.export
+            .not_written
+            .push(listed_row(path(i), NotWrittenReason::Changed, Some("ab")));
+    }
+    let before = not_written_rows_built();
+    let mut h = drawer(m);
+    h.run();
+    let on_screen = row_boxes(&h).len();
+    assert!((3..50).contains(&on_screen), "{on_screen} rows on screen");
+    let built = not_written_rows_built() - before;
+    assert!(built < 60, "{built} rows built for the first screen");
+    h.run_steps(3);
+    assert_eq!(
+        not_written_rows_built() - before,
+        built,
+        "frames with nothing changed build no row"
+    );
+    // Scroll by input: hover the list, then one long wheel turn.
+    let first = h.get_by_label(&shown(&path(0))).rect().center();
+    h.hover_at(first);
+    h.run();
+    let mid = not_written_rows_built();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -1.0e7),
+        source: egui::MouseWheelSource::Wheel,
+        phase: egui::TouchPhase::Move,
+        modifiers: Default::default(),
+    });
+    let mut last = mid;
+    for _ in 0..20 {
+        h.run_steps(2);
+        let now = not_written_rows_built();
+        if now == last {
+            break;
+        }
+        last = now;
+    }
+    checkbox(&h, &path(9999));
+    let built = not_written_rows_built() - mid;
+    assert!(built < 60, "{built} rows built on the way to the end");
+}
+
+/// C8: a row whose file could not be hashed cannot be approved: its box is disabled and says why, and Select all
+/// skips it. Catches a box enabled for every row, and a Select all that ticks every row.
+#[test]
+fn an_unreadable_row_has_a_disabled_checkbox() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a"]);
+    let (ok, bad) = (d.path().join("out/a.dds"), d.path().join("out/b.dds"));
+    m.export.not_written.push(listed_row(
+        ok.clone(),
+        NotWrittenReason::Changed,
+        Some("ab"),
+    ));
+    m.export.not_written.push(listed_row(
+        bad.clone(),
+        NotWrittenReason::Unreadable("in use".into()),
+        None,
+    ));
+    let mut h = drawer(m);
+    h.run();
+    assert!(!checkbox(&h, &ok).accesskit_node().is_disabled());
+    let b = checkbox(&h, &bad);
+    assert!(b.accesskit_node().is_disabled(), "an unreadable row's box");
+    assert_eq!(
+        b.accesskit_node().description().as_deref(),
+        Some(UNREADABLE_HOVER)
+    );
+    h.get_by_role_and_label(Role::CheckBox, "Select all files not written")
+        .click();
+    h.run();
+    let ticks: Vec<bool> = h
+        .state()
+        .0
+        .export
+        .not_written
+        .iter()
+        .map(|r| r.selected)
+        .collect();
+    assert_eq!(ticks, [true, false], "Select all skips the unreadable row");
+    let b = overwrite_button(&h);
+    assert_eq!(
+        b.accesskit_node().label().as_deref(),
+        Some("Overwrite 1 selected file")
+    );
+}
+
+/// Rule 8.4: every row's box has its own name, the whole path, even when two files share a name in two folders.
+/// Catches a box named by the file name alone.
+#[test]
+fn each_checkbox_has_its_own_name() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a"]);
+    let rows = [
+        d.path().join("x/a.dds"),
+        d.path().join("y/a.dds"),
+        d.path().join("y/b.dds"),
+    ];
+    for p in &rows {
+        m.export
+            .not_written
+            .push(listed_row(p.clone(), NotWrittenReason::Changed, Some("ab")));
+    }
+    let mut h = drawer(m);
+    h.run();
+    let names = row_boxes(&h);
+    let want: Vec<String> = rows
+        .iter()
+        .map(|p| format!("Overwrite {}", shown(p)))
+        .collect();
+    assert_eq!(names, want);
+}
+
+/// `link` becomes a directory junction (Windows; a symlink elsewhere) to `target`. Neither needs admin rights.
+fn dir_link(link: &Path, target: &Path) {
+    #[cfg(windows)]
+    {
+        let ok = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(ok.status.success(), "mklink /J failed: {ok:?}");
+    }
+    #[cfg(not(windows))]
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+/// FS-C58, FS-C65: a `_sdc/generated.json` the last load saw as a link stands in the drawer's Not written section and
+/// under Review's "Not Tessalith's" until a reload sees a plain valid file. Catches a row only an export makes, and one
+/// that stays after the file is a plain one again.
+#[test]
+fn a_linked_sidecar_shows_in_review_and_the_drawer_until_a_reload_sees_a_file() {
+    use sdc_gui::model::review::LINK_TEXT;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a"]);
+    let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+    std::fs::create_dir_all(side.parent().unwrap()).unwrap();
+    let _ = std::fs::remove_file(&side);
+    let elsewhere = d.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    dir_link(&side, &elsewhere);
+    m.reload_documents();
+    idle(&mut m);
+    assert!(
+        m.sets_doc.as_ref().unwrap().sidecar_is_link(),
+        "guard: the load saw a link"
+    );
+    assert!(
+        m.export.not_written.is_empty(),
+        "guard: no export made a row"
+    );
+    let link_line = format!("{}: {LINK_TEXT}", shown(&side));
+    m.open_review();
+    idle(&mut m);
+    let w = m.review_writes();
+    assert_eq!(
+        w.links,
+        std::slice::from_ref(&side),
+        "Review lists the link"
+    );
+    assert!(
+        w.also_updated.iter().all(|e| e.path != side),
+        "never as a file it updates: {:?}",
+        w.also_updated
+    );
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        // Tall, so Review's capped footer list reaches its last group.
+        .with_size(egui::vec2(1500.0, 2000.0))
+        .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
+    h.run();
+    h.get_by_label("Not Tessalith's");
+    h.get_by_label(&link_line);
+    h.state_mut().close_review();
+    h.state_mut().show_tab(BottomTab::Files);
+    h.run();
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Not written (1)");
+    h.get_by_label(&shown(&side));
+    h.get_by_label(LINK_TEXT);
+    assert!(
+        row_box(&h, &side).accesskit_node().is_disabled(),
+        "a link is never overwritten"
+    );
+    // The file is a plain one again: the reload clears both.
+    // A junction is removed as a directory; a Unix symlink as a file.
+    #[cfg(windows)]
+    std::fs::remove_dir(&side).unwrap();
+    #[cfg(not(windows))]
+    std::fs::remove_file(&side).unwrap();
+    std::fs::write(&side, b"{}").unwrap();
+    let m = h.state_mut();
+    m.reload_documents();
+    idle(m);
+    assert!(!m.sets_doc.as_ref().unwrap().sidecar_is_link(), "guard");
+    m.show_tab(BottomTab::Files);
+    h.run();
+    assert!(
+        h.query_by_label_contains("Not written").is_none(),
+        "the section goes with the link"
+    );
+    assert!(h.query_by_label(LINK_TEXT).is_none());
+    let m = h.state_mut();
+    m.open_review();
+    idle(m);
+    assert!(m.review_writes().links.is_empty());
+    h.run();
+    assert!(h.query_by_label(&link_line).is_none());
+}

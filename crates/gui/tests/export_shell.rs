@@ -913,7 +913,7 @@ fn a_foreign_dds_is_protected_in_review_and_not_written_in_the_result() {
     idle(&mut m);
     assert_eq!(
         m.written_text(),
-        "Will be written (3) · Up to date (0) · Protected (1)"
+        "Will be written (3) · Up to date (0) · Not Tessalith's (1)"
     );
     export_and_compare(&mut m, d.path());
     assert_eq!(std::fs::read(path).unwrap(), b"foreign");

@@ -115,6 +115,97 @@ impl NotWrittenRow {
     }
 }
 
+/// One row of the drawer's Not written section as drawn (Note LY, rule 9.1).
+#[derive(Debug)]
+pub struct NotWrittenText {
+    /// The path as shown, cut at the end; the label shows it whole on hover and keeps it in its accessible value.
+    pub shown: String,
+    /// The checkbox's name, `Overwrite {path}`: unique per row, as each path is (rule 8.4).
+    pub name: String,
+    /// Why the file was not written.
+    pub reason: String,
+    /// The reason's hover: the path, the reason and, when a publish left one, Tessalith's temporary file (FS-C13).
+    pub whole: String,
+}
+
+impl NotWrittenText {
+    fn new(path: &Path, reason: String, whole: String) -> Self {
+        #[cfg(feature = "test-hooks")]
+        super::bottom::count_not_written_row();
+        let shown = path.display().to_string();
+        Self {
+            name: format!("Overwrite {shown}"),
+            shown,
+            reason,
+            whole,
+        }
+    }
+}
+
+/// The texts of the Not written rows (rule 9.1): a row's are built the first time it is on screen after the list, the
+/// documents or the sidecar's link flag changed, never per frame (`bottom::not_written_rows_built` counts them).
+#[derive(Debug, Default)]
+pub struct NotWrittenTexts {
+    /// The list's revision and length, the documents' revision and the link flag the texts were built for. The
+    /// length catches rows added without a new revision.
+    key: Option<(u64, usize, u64, bool)>,
+    rows: Vec<Option<NotWrittenText>>,
+    /// FS-C58: the linked `_sdc/generated.json`'s standing row, while no row of the list names that file.
+    standing: Option<NotWrittenText>,
+}
+
+impl NotWrittenTexts {
+    /// Start again when `rows`, the documents or the link flag changed since the last call (once per frame).
+    pub(crate) fn refresh(
+        &mut self,
+        rows: &[NotWrittenRow],
+        revision: u64,
+        doc: Option<&crate::sets_doc::SetsDoc>,
+    ) {
+        let link = doc.is_some_and(crate::sets_doc::SetsDoc::sidecar_is_link);
+        let key = (
+            revision,
+            rows.len(),
+            doc.map_or(0, crate::sets_doc::SetsDoc::rev),
+            link,
+        );
+        if self.key == Some(key) {
+            return;
+        }
+        self.key = Some(key);
+        self.rows.clear();
+        self.rows.resize_with(rows.len(), || None);
+        self.standing = doc.filter(|_| link).and_then(|d| {
+            let side = d.sidecar_path();
+            let listed = rows
+                .iter()
+                .any(|r| matches!(r.kind, RowKind::Sidecar { .. }) && r.entry.path == side);
+            let text = super::review::LINK_TEXT;
+            let whole = format!("{}: {text}", side.display());
+            (!listed).then(|| NotWrittenText::new(&side, text.to_string(), whole))
+        });
+    }
+
+    /// The texts of row `i` of `rows` (the list `refresh` last saw), built on first use.
+    pub(crate) fn row(&mut self, i: usize, rows: &[NotWrittenRow]) -> Option<&NotWrittenText> {
+        let entry = &rows.get(i)?.entry;
+        let slot = self.rows.get_mut(i)?;
+        Some(slot.get_or_insert_with(|| {
+            let whole = entry.to_string();
+            let reason = whole
+                .strip_prefix(&format!("{}: ", entry.path.display()))
+                .unwrap_or(&whole)
+                .to_string();
+            NotWrittenText::new(&entry.path, reason, whole)
+        }))
+    }
+
+    /// FS-C58: the standing row of a linked sidecar.
+    pub(crate) fn standing(&self) -> Option<&NotWrittenText> {
+        self.standing.as_ref()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Terminal {
     Written,
@@ -277,6 +368,8 @@ pub struct ExportModel {
     /// Note LY: the overwrite approvals this export runs with (`OverwriteScope::Approved`'s map, empty without one);
     /// the JSON finishers read them, so they expire with the export, or earlier at a reload (FS-C44).
     pub(super) approvals: BTreeMap<String, (std::path::PathBuf, String)>,
+    /// The drawer's Not written texts, built as rows come on screen (`ui::drawer::not_written_section`).
+    pub(crate) not_written_texts: NotWrittenTexts,
 }
 
 /// The source of `ExportModel::revision`: unique across models, so a cache never mistakes one for another.

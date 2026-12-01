@@ -750,3 +750,38 @@ fn review_has_no_half_size_or_stale_group() {
     ];
     assert_eq!(got, expected, "{got:#?}");
 }
+
+/// Spec C8: an output Tessalith did not write is listed in Review under "Not Tessalith's", and the count line uses the
+/// same words. Catches the old "Protected" heading.
+#[test]
+fn a_foreign_output_is_listed_under_not_tessaliths() {
+    use egui_kittest::kittest::Queryable as _;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_chosen_decided(d.path());
+    let path = m
+        .item("g/a.png")
+        .unwrap()
+        .job
+        .as_ref()
+        .unwrap()
+        .output
+        .clone();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"foreign").unwrap();
+    m.open_review();
+    idle(&mut m);
+    assert_eq!(
+        m.written_text(),
+        "Will be written (3) · Up to date (0) · Not Tessalith's (1)"
+    );
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        // Tall, so the footer's capped list reaches its last group.
+        .with_size(egui::vec2(1500.0, 2000.0))
+        .build_ui_state(|ui, model: &mut AppModel| sdc_gui::ui::draw(ui, model), m);
+    h.run();
+    h.get_by_label("Not Tessalith's");
+    assert!(h.query_by_label("Protected").is_none());
+}

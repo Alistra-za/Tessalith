@@ -9,7 +9,7 @@ use crate::model::code_text::{
 use crate::model::items::{alpha_asked, Decision};
 use crate::model::picker::{self, PickerPurpose, PickerSpec};
 use crate::model::review::{
-    DiskState, JsonKind, JsonLine, ReviewWrites, NOT_CHOSEN_ROOT, NO_EXPORT_FOLDER,
+    DiskState, JsonKind, JsonLine, ReviewWrites, LINK_TEXT, NOT_CHOSEN_ROOT, NO_EXPORT_FOLDER,
 };
 use crate::model::{also, pbr_export, sets, Answer, AppModel};
 use eframe::egui;
@@ -270,7 +270,7 @@ fn json_line_text(l: &JsonLine, unchosen: Option<&Path>) -> String {
         (DiskState::Edited, JsonKind::PgPatcher) => format!("{path}: edited outside Tessalith"),
         (DiskState::Edited, _) => format!("{path}: edited outside Tessalith — kept, with a note"),
         (DiskState::Unreadable, _) => format!("{path}: cannot be read; kept"),
-        (DiskState::Link, _) => format!("{path}: is a link; Tessalith never replaces it"),
+        (DiskState::Link, _) => format!("{path}: {LINK_TEXT}"),
     }
 }
 
@@ -329,6 +329,8 @@ enum Footer<'a> {
     NifSkipped(&'a crate::model::meshes::NifReviewRow),
     Written(String),
     File(&'a Path, bool),
+    /// FS-C58: a record file that is a link, which the export never replaces.
+    Link(&'a Path),
     Json(&'a JsonLine),
     /// E7: the files besides the outputs the export saves or records (`AppModel::review_writes`).
     Also(&'a Arc<ReviewWrites>),
@@ -357,11 +359,7 @@ fn output_row(w: &ReviewWrites, mut index: usize) -> Footer<'_> {
         }
         index -= w.outputs.len() + 1;
     }
-    for (name, paths) in [
-        ("Up to date", &w.current),
-        ("Kept", &w.kept),
-        ("Protected", &w.protected),
-    ] {
+    for (name, paths) in [("Up to date", &w.current), ("Kept", &w.kept)] {
         if paths.is_empty() {
             continue;
         }
@@ -373,7 +371,20 @@ fn output_row(w: &ReviewWrites, mut index: usize) -> Footer<'_> {
         }
         index -= paths.len() + 1;
     }
-    Footer::Heading(String::new())
+    // Spec C8: the outputs Tessalith did not write, then the record files that are links (FS-C58).
+    if w.protected.is_empty() && w.links.is_empty() {
+        return Footer::Heading(String::new());
+    }
+    if index == 0 {
+        return Footer::Heading("Not Tessalith's".into());
+    }
+    match w.protected.get(index - 1) {
+        Some(path) => Footer::File(path, false),
+        None => w
+            .links
+            .get(index - 1 - w.protected.len())
+            .map_or_else(|| Footer::Heading(String::new()), |p| Footer::Link(p)),
+    }
 }
 
 /// E7 (ruling 3c-49): the width of each entry's text and of the `…`, measured once per list and font (kept in the
@@ -803,7 +814,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
             if !writes.also_updated.is_empty() {
                 list.push(Footer::Also(&writes));
             }
-            let paths = [writes.outputs.len(), writes.current.len(), writes.kept.len(), writes.protected.len()]
+            let paths = [writes.outputs.len(), writes.current.len(), writes.kept.len(), writes.protected.len() + writes.links.len()]
                 .into_iter().filter(|&n| n > 0).map(|n| n + 1).sum::<usize>();
             let row_h = ui.spacing().interact_size.y;
             let stride = row_h + ui.spacing().item_spacing.y;
@@ -864,6 +875,9 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                                         .map_or_else(|| path.display().to_string(), |p| format!("{NOT_CHOSEN_ROOT}\\{}", p.display()));
                                     let text = if *marked { format!("{shown} (depends on this export)") } else { shown };
                                     ui.add(egui::Label::new(text).truncate());
+                                }
+                                Footer::Link(path) => {
+                                    ui.add(egui::Label::new(format!("{}: {LINK_TEXT}", path.display())).truncate());
                                 }
                                 Footer::Json(l) => {
                                     let fallback = (!folder_chosen).then(|| m.export_root());

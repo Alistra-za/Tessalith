@@ -607,7 +607,7 @@ pub struct SetsDoc {
     side: serde_json::Map<String, Json>,
     /// The clean baseline includes sidecar hashes that the TOML on disk does not yet hold.
     sidecar_pending_save: bool,
-    /// FS-C58: the last open or reload saw a link at `_sdc/generated.json`.
+    /// FS-C58: the last open, reload or read under the lock saw a link at `_sdc/generated.json`.
     side_link: bool,
     /// FS-C65: `_sdc/generated.json` was last seen as a file the writer refuses (a link, unreadable, or not a JSON
     /// object), so Review's copy never counts it as changed. FS-C66: set on open and reload, and again by every read
@@ -786,8 +786,8 @@ impl SetsDoc {
         self.f.path.with_file_name("_sdc").join("generated.json")
     }
 
-    /// FS-C58: the last open or reload saw a link at `_sdc/generated.json`, which Tessalith neither reads nor replaces
-    /// (the drawer's standing row); a reload that sees a plain file, or none, clears it.
+    /// FS-C58: the last open, reload or read under the lock saw a link at `_sdc/generated.json`, which Tessalith neither
+    /// reads nor replaces (the drawer's standing row); one that sees a plain file, or none, clears it.
     pub fn sidecar_is_link(&self) -> bool {
         self.side_link
     }
@@ -921,13 +921,15 @@ impl SetsDoc {
 
     /// FS-C67: what a read under the lock saw replaces the in-memory pair, whatever the write then does: a JSON object
     /// is taken (even when the write is then refused), and a link, unreadable file or malformed bytes leave an empty map
-    /// and set `side_refused`, as a load does. A successful publication replaces both again (`publish_merged`).
+    /// and set `side_refused`, as a load does. A successful publication replaces both again (`publish_merged`). The link
+    /// flag follows this read too (FS-C58), so the drawer's standing row shows what the last read saw.
     fn observe(&mut self, seen: &Seen) {
         let side = match seen {
             Seen::Bytes { map: Some(map), .. } => map.clone(),
             _ => serde_json::Map::new(),
         };
         self.side_refused = seen.refused();
+        self.side_link = matches!(seen, Seen::Link);
         if self.side != side {
             self.side = side;
             self.f.rev = next_rev();
@@ -3434,6 +3436,25 @@ mod tests {
         std::fs::remove_file(&p).unwrap();
         s.reload();
         assert!(!s.sidecar_is_link(), "no file clears it");
+    }
+
+    /// FS-C58 with FS-C66/C67: a read under the lock sets and clears the link flag as a load does, so the drawer's
+    /// standing row follows the last read. Catches a flag only open and reload set.
+    #[test]
+    fn the_link_flag_follows_a_read_under_the_lock() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = SetsDoc::open(d.path());
+        assert!(!s.sidecar_is_link(), "guard: no sidecar at open");
+        s.observe(&Seen::Link);
+        assert!(s.sidecar_is_link(), "a read that sees a link sets it");
+        s.observe(&Seen::Bytes {
+            sha256: "00".into(),
+            map: Some(serde_json::Map::new()),
+        });
+        assert!(
+            !s.sidecar_is_link(),
+            "a read that sees a plain file clears it"
+        );
     }
 
     /// FS-C65, with the observation passed in as above: a sidecar the last load saw as a link, unreadable or not JSON is

@@ -167,6 +167,9 @@ pub const HOVER_ALSO_FOLDER: &str = "Every file in this folder is written or che
 /// Ruling 3c-50: the sentence a run-dependent entry's hover adds after its own (proposed to the owner).
 pub const HOVER_MARKED: &str = "It changes only if this export's new files change it.";
 
+/// FS-C52, FS-C58: what Review and the drawer say after the path of a file that is a link.
+pub const LINK_TEXT: &str = "is a link; Tessalith never replaces it";
+
 /// Which writer can act on this path after Review. Display text is independent of this permission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteKind {
@@ -200,6 +203,9 @@ pub struct ReviewWrites {
     pub current: Vec<PathBuf>,
     pub kept: Vec<PathBuf>,
     pub protected: Vec<PathBuf>,
+    /// FS-C58, FS-C65: the record files the last read saw as links (`_sdc/generated.json`), listed after `protected`
+    /// with `LINK_TEXT`: Tessalith never replaces them, so they are never among the files it updates.
+    pub links: Vec<PathBuf>,
     pub known_writes: usize,
     pub also_updated: Vec<ReviewWrite>,
     /// Ruling 3c-49: the footer's text for each entry of `also_updated`, built with the list, so a frame formats none.
@@ -267,6 +273,8 @@ pub(super) struct WritesKey {
     settings_export: Option<PathBuf>,
     project_unsaved: bool,
     doc_dirty: bool,
+    /// FS-C58: a read under the lock can see a link without moving `doc` (the empty map it leaves may be unchanged).
+    side_link: bool,
     reencode_all: bool,
     nif_rows: u64,
     /// Ruling 3c-51 (c): the Tree Anim evidence the PGPatcher JSON's auto flags read (as the JSON editor's key).
@@ -659,6 +667,10 @@ impl AppModel {
             settings_export: self.settings.export_folder.clone(),
             project_unsaved: self.pending_files_save().is_some(),
             doc_dirty: self.sets_doc.as_ref().is_some_and(|s| s.is_dirty()),
+            side_link: self
+                .sets_doc
+                .as_ref()
+                .is_some_and(crate::sets_doc::SetsDoc::sidecar_is_link),
             reencode_all: self.reencode_all,
             nif_rows: self.nif_rows_rev,
             evidence: self.evidence_rev,
@@ -690,6 +702,11 @@ impl AppModel {
             && k.settings_export == self.settings.export_folder
             && k.project_unsaved == self.pending_files_save().is_some()
             && k.doc_dirty == self.sets_doc.as_ref().is_some_and(|s| s.is_dirty())
+            && k.side_link
+                == self
+                    .sets_doc
+                    .as_ref()
+                    .is_some_and(crate::sets_doc::SetsDoc::sidecar_is_link)
             && k.reencode_all == self.reencode_all
             && k.nif_rows == self.nif_rows_rev
             && k.evidence == self.evidence_rev
@@ -1022,7 +1039,10 @@ impl AppModel {
                 );
             }
             // `record_changes` writes the sidecar only for a value it does not hold (here: as this instance holds it).
-            if r.side_changed() || run_records {
+            // FS-C58, FS-C65: a sidecar the last read saw as a link is never written; it is listed as one instead.
+            if d.sidecar_is_link() {
+                writes.links.push(d.sidecar_path());
+            } else if r.side_changed() || run_records {
                 put(
                     WriteKind::Other,
                     d.sidecar_path(),
@@ -1806,7 +1826,10 @@ impl AppModel {
                 w.known_writes,
                 w.current.len()
             );
-            for (name, count) in [("Kept", w.kept.len()), ("Protected", w.protected.len())] {
+            for (name, count) in [
+                ("Kept", w.kept.len()),
+                ("Not Tessalith's", w.protected.len()),
+            ] {
                 if count > 0 {
                     let _ = write!(line, " · {name} ({count})");
                 }

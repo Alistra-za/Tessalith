@@ -35,6 +35,7 @@ pub const SCENARIOS: &[(&str, Scenario)] = &[
     ("texture_panel", texture_panel),
     ("set_card_menu", set_card_menu),
     ("review_tab", review_tab),
+    ("files_not_written", files_not_written),
     ("presets_tab", presets_tab),
     ("json_editor", json_editor),
     ("rename_inputs", rename_inputs),
@@ -329,6 +330,59 @@ fn review_tab(dir: &Path) -> Frame {
     let mut h = opened_with(dir, |_| {});
     let r = reveal(&mut h, |h| button_starting(h, "Review ").click());
     h.get_by_role_and_label(Role::DisclosureTriangle, "Options");
+    shot(&mut h, r)
+}
+
+/// GUI-Review-and-Export: the Files tab's Not written section after an export kept files Tessalith did not write
+/// (Note LY). The rows are made here under the fixed export folder; nothing is exported.
+fn files_not_written(dir: &Path) -> Frame {
+    use engine::publish::{NotWritten, NotWrittenReason};
+    use sdc_gui::model::export::{NotWrittenRow, RowKind};
+    let row = |rel: &str, reason, sha: Option<&str>, kind| NotWrittenRow {
+        kind,
+        entry: NotWritten {
+            path: Path::new(EXPORT).join(rel),
+            reason,
+            disk_sha256: sha.map(str::to_owned),
+            staged_left: None,
+        },
+        selected: false,
+    };
+    let rows = vec![
+        row(
+            "PBRNifPatcher\\StoneWork.json",
+            NotWrittenReason::Changed,
+            Some("1f"),
+            RowKind::Json {
+                kind: sdc_gui::model::review::JsonKind::PgPatcher,
+            },
+        ),
+        row(
+            "textures\\architecture\\stone\\cobble.dds",
+            NotWrittenReason::Changed,
+            Some("2e"),
+            RowKind::Dds,
+        ),
+        row(
+            "textures\\architecture\\stone\\stonewall.dds",
+            NotWrittenReason::Unreadable("it is open in another program".into()),
+            None,
+            RowKind::Dds,
+        ),
+        row(
+            "textures\\architecture\\stone\\stonewall_n.dds",
+            NotWrittenReason::Unrecorded,
+            Some("3d"),
+            RowKind::Dds,
+        ),
+    ];
+    let mut h = opened_with(dir, |_| {});
+    let r = reveal(&mut h, |h| {
+        let m = &mut h.state_mut().model;
+        m.export.not_written = rows;
+        m.export.not_written[1].selected = true;
+        m.show_tab(BottomTab::Files);
+    });
     shot(&mut h, r)
 }
 
