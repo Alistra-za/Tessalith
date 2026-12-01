@@ -127,11 +127,25 @@ impl PickerBackend for Native {
 /// link or junction, dangling or not) is never followed. It is carried as `Unreadable` with the engine's link reason,
 /// which the write refuses with; anything else is observed by its bytes.
 fn observe_entry(path: &std::path::Path) -> engine::publish::Observation {
-    use engine::publish::{link_at, observe, NotWrittenReason, Observation};
-    match link_at(path) {
-        Ok(true) => Observation::Unreadable(NotWrittenReason::Link.to_string()),
-        // Not a link, absent, or the entry could not be asked: `observe` says which.
-        _ => observe(path),
+    use engine::publish::{link_at, observe, Observation};
+    let probe = link_at(path);
+    match entry_refusal(&probe) {
+        Some(e) => Observation::Unreadable(e),
+        // Nothing there: absent, without a read through whatever appears next.
+        None if probe.is_err() => Observation::Absent,
+        None => observe(path),
+    }
+}
+
+/// What the probe of a chosen entry (`engine::publish::link_at`) decides for a Save report: a link is refused with the
+/// engine's link reason, and an entry whose type the probe could not tell with the probe's error (FS-C81), never read
+/// through. `None` (not a link, or nothing there) leaves the decision to the bytes there.
+pub fn entry_refusal(probe: &std::io::Result<bool>) -> Option<String> {
+    match probe {
+        Ok(true) => Some(engine::publish::NotWrittenReason::Link.to_string()),
+        Ok(false) => None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => Some(e.to_string()),
     }
 }
 
@@ -493,14 +507,12 @@ pub fn write_report_file(
     text: &str,
     observed: &engine::publish::Observation,
 ) -> Result<(), String> {
-    use engine::publish::{
-        link_at, publish, publish_new, Claim, NewFile, NotWrittenReason, Observation, Outcome,
-    };
+    use engine::publish::{link_at, publish, publish_new, Claim, NewFile, Observation, Outcome};
     // FS-C75: a link put at the path since the dialog's look is kept, whatever the look saw.
     // shortcut: FS-T1 rule 2 - a link put here between this check and `publish`'s own read is followed by its
     // equal-bytes adoption (no spec §3.7 line yet); upgrade by asking the entry inside that adoption if it is ever seen.
-    if link_at(path).unwrap_or(false) {
-        return Err(NotWrittenReason::Link.to_string());
+    if let Some(e) = entry_refusal(&link_at(path)) {
+        return Err(e);
     }
     match observed {
         Observation::Absent => match publish_new(path, text.as_bytes()) {

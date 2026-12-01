@@ -493,6 +493,26 @@ fn the_picker_thread_observes_the_chosen_path() {
     assert_eq!(opened.observed, None);
 }
 
+/// FS-C81: a probe of the chosen entry that fails, other than "not found", refuses with the probe's error (the picker
+/// observes it as `Unreadable`, the write returns it); nothing falls back to a read through the entry. A link refuses
+/// with the link reason; a plain or missing entry leaves the decision to its bytes.
+#[test]
+fn an_entry_whose_type_cannot_be_told_is_refused() {
+    use std::io::{Error, ErrorKind};
+    let denied = Err(Error::new(
+        ErrorKind::PermissionDenied,
+        "the probe was denied",
+    ));
+    assert_eq!(
+        picker::entry_refusal(&denied),
+        Some("the probe was denied".to_owned())
+    );
+    assert_eq!(picker::entry_refusal(&Ok(true)), Some(link_reason()));
+    assert_eq!(picker::entry_refusal(&Ok(false)), None);
+    let missing = Err(Error::from(ErrorKind::NotFound));
+    assert_eq!(picker::entry_refusal(&missing), None);
+}
+
 /// FS-C83: a confirmed file that is a folder by the write is refused with a reason that leaves the path to the status
 /// line, which names it once.
 #[test]
