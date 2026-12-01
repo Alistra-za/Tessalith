@@ -765,6 +765,8 @@ mod tests {
         let mut p1a = search_profile(Format::Bc1, Bc1Search::Default);
         p1a.encoder.bc1_alpha = true;
         let bc1a = encode_blocks(&bh, &p1a);
+        // The blocks each comparison loop checked, observed for the pins (RX-C4).
+        let (mut compared, mut compared_alpha) = (0u64, 0u64);
         for (i, blk) in b.chunks(BLOCK_TEXELS).enumerate() {
             let px = texels(blk);
             assert_eq!(
@@ -777,6 +779,7 @@ mod tests {
                 encoders_sys::bc3_encode_block(px, rad, cut.get(), true),
                 "bc3 {i}"
             );
+            compared += 1;
         }
         for (i, blk) in bh.chunks(BLOCK_TEXELS).enumerate() {
             let px = texels(blk);
@@ -786,6 +789,7 @@ mod tests {
                 encoders_sys::bc1_encode_block_alpha(px, mask, true),
                 "bc1 alpha {i} mask {mask:#06x}"
             );
+            compared_alpha += 1;
         }
         // Each output, pinned once every block of it equals rgbcx's.
         let mut pins = unit_pins("default_bc1_search_bytes_are_unchanged");
@@ -794,9 +798,9 @@ mod tests {
             "fixture=opaque:format=bc3:search=default:perceptual=true:radius={rad}:cut={cut}"
         );
         let k1a = "fixture=holes:format=bc1_alpha:search=default:perceptual=true";
-        pins.check(k1, &bc1, SEARCH_BLOCKS);
-        pins.check(&k3, &bc3, SEARCH_BLOCKS);
-        pins.check(k1a, &bc1a, SEARCH_BLOCKS);
+        pins.check(k1, &bc1, compared);
+        pins.check(&k3, &bc3, compared);
+        pins.check(k1a, &bc1a, compared_alpha);
         pins.finish(&[
             expect(k1, SEARCH_BLOCKS, 8),
             expect(k3, SEARCH_BLOCKS, 16),
@@ -815,6 +819,7 @@ mod tests {
         let bc3 = encode_blocks(&b, &p3);
         let dflt = encode_blocks(&b, &search_profile(Format::Bc1, Bc1Search::Default));
         assert_ne!(bc1, dflt, "the fixture must tell the levels apart");
+        let mut compared = 0u64;
         for (i, blk) in b.chunks(BLOCK_TEXELS).enumerate() {
             let px = texels(blk);
             assert_eq!(
@@ -827,14 +832,15 @@ mod tests {
                 encoders_sys::bc3_encode_block_level(px, rad, cut.get(), lvl, true),
                 "bc3 {i}"
             );
+            compared += 1;
         }
         let mut pins = unit_pins("fast_bc1_and_bc3_are_rgbcx_at_the_fast_level");
         let k1 = format!("fixture=opaque:format=bc1:search=fast:level={lvl}:perceptual=true");
         let k3 = format!(
             "fixture=opaque:format=bc3:search=fast:level={lvl}:perceptual=true:radius={rad}:cut={cut}"
         );
-        pins.check(&k1, &bc1, SEARCH_BLOCKS);
-        pins.check(&k3, &bc3, SEARCH_BLOCKS);
+        pins.check(&k1, &bc1, compared);
+        pins.check(&k3, &bc3, compared);
         pins.finish(&[expect(k1, SEARCH_BLOCKS, 8), expect(k3, SEARCH_BLOCKS, 16)]);
     }
 
@@ -849,6 +855,7 @@ mod tests {
         d.encoder.bc1_search = Bc1Search::Default;
         let dflt = encode_blocks(&b, &d);
         assert_ne!(out, dflt, "the fixture must tell the levels apart");
+        let mut compared = 0u64;
         for (i, blk) in b.chunks(BLOCK_TEXELS).enumerate() {
             let px = texels(blk);
             let mask = alpha_mask(px);
@@ -857,13 +864,14 @@ mod tests {
                 encoders_sys::bc1_encode_block_alpha_level(px, mask, bcenc::BC1_FAST_LEVEL, true),
                 "block {i} mask {mask:#06x}"
             );
+            compared += 1;
         }
         let mut pins = unit_pins("fast_one_bit_alpha_is_rgbcx_at_the_fast_level");
         let key = format!(
             "fixture=holes:format=bc1_alpha:search=fast:level={}:perceptual=true",
             bcenc::BC1_FAST_LEVEL
         );
-        pins.check(&key, &out, SEARCH_BLOCKS);
+        pins.check(&key, &out, compared);
         pins.finish(&[expect(key, SEARCH_BLOCKS, 8)]);
     }
 
