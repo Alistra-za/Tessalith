@@ -508,16 +508,25 @@ pub fn write_report_file(
 
 /// The text of a report `publish` did not write, without its path (FS-C78): a change since the dialog's look is "it
 /// changed after you chose it" with the retry; another refusal (a link, a file that could not be read at the re-check)
-/// is the engine's reason.
+/// is the engine's reason. A staged file the engine left in place is named after the reason, in the engine's words
+/// (FS-C77).
 pub fn report_refusal(nw: &engine::publish::NotWritten) -> String {
-    use engine::publish::NotWrittenReason;
+    use engine::publish::{NotWritten, NotWrittenReason};
+    // What the engine's text adds for `staged_left`: its whole text less the text without it.
+    let full = nw.to_string();
+    let bare = NotWritten {
+        staged_left: None,
+        ..nw.clone()
+    }
+    .to_string();
+    let left = full.strip_prefix(&bare).unwrap_or_default();
     match &nw.reason {
         NotWrittenReason::ChangedDuringExport
         | NotWrittenReason::ChangedSinceApproved
         | NotWrittenReason::AppearedDuringExport => {
-            "it changed after you chose it; save the report again".into()
+            format!("it changed after you chose it{left}; save the report again")
         }
-        reason => reason.to_string(),
+        reason => format!("{reason}{left}"),
     }
 }
 

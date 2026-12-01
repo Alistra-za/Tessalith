@@ -269,6 +269,35 @@ fn a_report_never_replaces_a_file_that_changed_after_the_choice() {
     assert_eq!(std::fs::read(&path).unwrap(), b"new");
 }
 
+/// FS-C77: a refusal that left the engine's staged file in place says where it is, whatever the reason, and keeps
+/// the retry of a change.
+#[test]
+fn a_refusal_names_the_staged_file_it_left() {
+    use engine::publish::{NotWritten, NotWrittenReason};
+    let d = tempfile::tempdir().unwrap();
+    let staged = d.path().join(".sdc-left.tmp");
+    for reason in [
+        NotWrittenReason::ChangedDuringExport,
+        NotWrittenReason::Unreadable("locked".into()),
+    ] {
+        let nw = NotWritten {
+            path: d.path().join("report.jsonl"),
+            reason: reason.clone(),
+            disk_sha256: None,
+            staged_left: Some(staged.clone()),
+        };
+        let text = picker::report_refusal(&nw);
+        assert!(
+            text.contains(&staged.display().to_string()),
+            "{reason:?}: {text}"
+        );
+        assert!(!text.contains("report.jsonl"), "{text}");
+        if reason == NotWrittenReason::ChangedDuringExport {
+            assert!(text.ends_with("; save the report again"), "{text}");
+        }
+    }
+}
+
 /// Guards against over-refusal: the file the dialog's replace prompt confirmed is replaced.
 #[test]
 fn a_report_replaces_the_file_the_dialog_confirmed() {
