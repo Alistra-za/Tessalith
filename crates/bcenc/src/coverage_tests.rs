@@ -623,8 +623,9 @@ fn never_at(p: Params) -> Vec<Hit> {
 
 /// At every level the encode equals rgbcx, with the shadow checks of every `Seen` skip running (HY8's argument holds
 /// for any `Params`, Note HY15), and takes the branches level 18 takes except those its search depth rules out; on
-/// every tested path, each path's counts compared with its own level 18. Each path's output streams equal the first
-/// path's, whose bytes are pinned (`src/pins/coverage/<test>.json`), keyed by level, `allow_3color` and weights.
+/// every tested path, each path's counts compared with its own level 18. Each path's blocks equal the first path's,
+/// block by block (a failure names the first differing block), and the first path's bytes are pinned
+/// (`src/pins/coverage/<test>.json`), keyed by level, `allow_3color` and weights.
 #[test]
 fn every_level_matches_rgbcx_with_its_skips_checked() {
     let mut pins = coverage_pins::Pins::open(
@@ -644,10 +645,15 @@ fn every_level_matches_rgbcx_with_its_skips_checked() {
     let blocks = gen::colour_classes(0xC0DE_0002, 1500);
     let solids = solids();
     let named = one_round_blocks();
-    let mut first: Option<BTreeMap<String, coverage_pins::RangeHash>> = None;
+    let inputs: Vec<&[[u8; 4]; 16]> = blocks.iter().chain(&solids).chain(&named).collect();
+    // The first path's streams, which are pinned, and its blocks, which every later path equals block by block.
+    let mut pinned: Option<BTreeMap<String, coverage_pins::RangeHash>> = None;
+    type Outputs = BTreeMap<String, Vec<[u8; 8]>>;
+    let mut first: Option<(&str, Outputs)> = None;
     for p in tested_paths() {
         let mut passes = Vec::new();
         let mut streams = BTreeMap::new();
+        let mut outs = BTreeMap::new();
         for level in LEVELS {
             let before = counts();
             for allow_3color in [false, true] {
@@ -655,7 +661,8 @@ fn every_level_matches_rgbcx_with_its_skips_checked() {
                     let weights = if perceptual { PERCEPTUAL } else { PLAIN };
                     let k = key(level, allow_3color, perceptual);
                     let mut h = pins.range(&k);
-                    for px in blocks.iter().chain(&solids).chain(&named) {
+                    let mut out = Vec::with_capacity(inputs.len());
+                    for &px in &inputs {
                         let got = encode_level_on(p, px, level, allow_3color, weights);
                         assert_eq!(
                             got,
@@ -664,19 +671,38 @@ fn every_level_matches_rgbcx_with_its_skips_checked() {
                             p.name()
                         );
                         h.update(&got, 1);
+                        out.push(got);
                     }
-                    streams.insert(k, h);
+                    streams.insert(k.clone(), h);
+                    outs.insert(k, out);
                 }
             }
             passes.push((level, since(&before)));
         }
         match &first {
-            None => first = Some(streams),
-            Some(f) => assert!(
-                *f == streams,
-                "path {}: the output streams differ from the first path's",
-                p.name()
-            ),
+            None => {
+                pinned = Some(streams);
+                first = Some((p.name(), outs));
+            }
+            Some((name, f)) => {
+                assert!(
+                    outs.keys().eq(f.keys()),
+                    "path {}: its keys differ from path {name}'s",
+                    p.name()
+                );
+                for (k, want) in f {
+                    let got = &outs[k];
+                    if let Some(i) = (0..inputs.len()).find(|&i| got[i] != want[i]) {
+                        panic!(
+                            "path {}, {k}: block {i} (the first differing one) is {:02x?}, path {name} gave {:02x?}; texels {:?}",
+                            p.name(),
+                            got[i],
+                            want[i],
+                            inputs[i]
+                        );
+                    }
+                }
+            }
         }
         let h18 = &passes.iter().find(|(l, _)| *l == 18).unwrap().1;
         let mut wrong = Vec::new();
@@ -700,7 +726,7 @@ fn every_level_matches_rgbcx_with_its_skips_checked() {
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
-    for (k, h) in first.expect("at least one tested path") {
+    for (k, h) in pinned.expect("at least one tested path") {
         pins.finish_range(&k, h);
     }
     // 1500 blocks per colour class, the 12 x 12 solids and the two named blocks.
