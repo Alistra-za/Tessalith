@@ -376,7 +376,8 @@ mod tests {
         let mut vals = edge.to_vec();
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
         vals.extend((0..10_000).map(|_| rng.range(-2.0, 70_000.0)));
-        // A length that is not a multiple of 4 values or of the chunk size exercises every tail.
+        // Padding the last pixel keeps the count a multiple of 4 (10 028 values), as the public interface needs. That is
+        // not a multiple of the 4096-value chunk, so the last chunk is partial (and ends in a four-value F16C tail).
         vals.chunks(4)
             .map(|c| std::array::from_fn(|i| c.get(i).copied().unwrap_or(0.5)))
             .collect()
@@ -422,18 +423,23 @@ mod tests {
             }
             side /= 2;
         }
-        let mut ms = Vec::new();
-        for _ in 0..5 {
-            let t = std::time::Instant::now();
-            let bytes: usize = levels.iter().map(|l| to_rgba16f(l).len()).sum();
-            ms.push(t.elapsed().as_secs_f64() * 1000.0);
-            std::hint::black_box(bytes);
+        for (name, convert) in [
+            ("scalar", to_rgba16f_scalar as fn(&[[f32; 4]]) -> Vec<u8>),
+            ("to_rgba16f", to_rgba16f),
+        ] {
+            let mut ms = Vec::new();
+            for _ in 0..5 {
+                let t = std::time::Instant::now();
+                for l in &levels {
+                    // The buffer itself goes to black_box, so its writes cannot be dropped.
+                    let out = convert(l);
+                    std::hint::black_box(out.as_slice());
+                }
+                ms.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            ms.sort_by(f64::total_cmp);
+            eprintln!("{name} 4096^2 chain: median {:.1} ms, runs {ms:.1?}", ms[2]);
         }
-        ms.sort_by(f64::total_cmp);
-        eprintln!(
-            "to_rgba16f 4096^2 chain: median {:.1} ms, runs {ms:.1?}",
-            ms[2]
-        );
     }
 
     #[test]
