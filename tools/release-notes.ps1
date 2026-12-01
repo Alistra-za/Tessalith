@@ -31,7 +31,7 @@ function ConvertTo-BBCodeInline([string]$Text) {
     # A "[" in code gets a zero-width space after it: Nexus has no documented literal tag, and "[<ZWSP>b]" is not read as
     # a tag but looks the same. A copied code span carries the invisible character.
     # Only a "[" that could start a tag ("[b]", "[/url") gets it, so "items[0]" copies unchanged.
-    $Text = [regex]::Replace($Text, '`([^`]+)`', { param($m) & $keep "[font=Courier New]$([regex]::Replace($m.Groups[1].Value, '\[(?=/?[A-Za-z])', "[$([char]0x200B)"))[/font]" })
+    $Text = [regex]::Replace($Text, '`([^`]+)`', { param($m) & $keep "[font=Courier New]$([regex]::Replace($m.Groups[1].Value, '\[(?=/?[A-Za-z][A-Za-z0-9]*(?:=[^\]]*)?\]|\*\])',"[$([char]0x200B)"))[/font]" })
     # A destination that is not absolute (no scheme) is a path in the repository; the notes are read away from it.
     # A "//host/path" destination keeps its host. Parentheses in a destination nest to any depth, if balanced.
     $Text = [regex]::Replace($Text, '\[([^\]]+)\]\(((?:[^()\s]|(?<o>\()|(?<-o>\)))+)(?(o)(?!))\)', {
@@ -44,13 +44,29 @@ function ConvertTo-BBCodeInline([string]$Text) {
     # "_" and "*" stay in the URL, except a trailing run that closes an emphasis opened earlier in the line.
     $Text = [regex]::Replace($Text, '(?<![\w=\]])https?://(?:[^\s\[\]<>()]|(?<o>\()|(?<-o>\)))+(?(o)(?!))', {
             param($m)
-            $before = $m.Result('$`')
-            $url = $m.Value.TrimEnd('.', ',', ';', ':', '!', '?')
-            if ($url -match '([*_]+)$') {
-                $c = $Matches[1][0]
-                $isOpen = if ($c -eq '*') { $before.Contains('*') } else { $before -match '(?<!\w)_(?!\s)' }
-                if ($isOpen) { $url = $url.TrimEnd('*', '_').TrimEnd('.', ',', ';', ':', '!', '?') }
+            # Emphasis markers still open before the URL, found left to right.
+            $open = @{}
+            foreach ($t in [regex]::Matches($m.Result('$`'), '\*\*|\*|_')) {
+                $v = $t.Value
+                if ($v -eq '_') {
+                    $p = $t.Index
+                    $s = $m.Result('$`')
+                    $closes = $open['_'] -and $p -gt 0 -and $s[$p - 1] -notmatch '\s' -and ($p + 1 -ge $s.Length -or $s[$p + 1] -notmatch '\w')
+                    $opens = ($p -eq 0 -or $s[$p - 1] -notmatch '\w') -and $p + 1 -lt $s.Length -and $s[$p + 1] -notmatch '\s'
+                    if ($closes) { $open['_'] = $false } elseif ($opens) { $open['_'] = $true }
+                } else { $open[$v] = -not $open[$v] }
             }
+            # The URL ends where a marker that is open here closes it.
+            $url = $m.Value
+            foreach ($c in [regex]::Matches($url, '\*\*|\*|_')) {
+                $v = $c.Value
+                $after = $c.Index + $v.Length
+                if ($open[$v] -and ($v -ne '_' -or $after -ge $url.Length -or $url[$after] -notmatch '\w')) {
+                    $url = $url.Substring(0, $c.Index)
+                    break
+                }
+            }
+            $url = $url.TrimEnd('.', ',', ';', ':', '!', '?')
             (& $keep "[url]$url[/url]") + $m.Value.Substring($url.Length)
         })
     $Text = $Text -replace '\*\*(.+?)\*\*', '[b]$1[/b]'

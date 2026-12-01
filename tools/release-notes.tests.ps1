@@ -54,6 +54,11 @@ try {
     Check 'bare url keeps an asterisk in the path' 'https://e.org/a*b' '[url]https://e.org/a*b[/url]'
     Check 'protocol-relative link keeps its host' '[guide](//example.org/manual)' '[url=https://example.org/manual]guide[/url]'
     Check 'index in code is unchanged' 'use `items[0]` here' 'use [font=Courier New]items[0][/font] here'
+    Check 'bare url after a closed italic keeps its underscore' '_done_ https://e.org/build_' '[i]done[/i] [url]https://e.org/build_[/url]'
+    Check 'bold closes right after a bare url' '**See https://e.org/x**—then continue' '[b]See [url]https://e.org/x[/url][/b]—then continue'
+    Check 'bold closes after a url ending in underscore' '**See https://e.org/build_**' '[b]See [url]https://e.org/build_[/url][/b]'
+    Check 'index expression in code is unchanged' 'use `items[index + 1]` here' 'use [font=Courier New]items[index + 1][/font] here'
+    Check 'list marker in code is escaped' "- use ``[*]`` here" "[list]`n[*]use [font=Courier New][${z}*][/font] here`n[/list]"
     Check 'bare url in parentheses' '(see https://e.org/x)' '(see [url]https://e.org/x[/url])'
     Check 'bare url inside bold' '**See https://example.org/x**' '[b]See [url]https://example.org/x[/url][/b]'
     Check 'bare url inside italic' '_see https://e.org/x_' '[i]see [url]https://e.org/x[/url][/i]'
