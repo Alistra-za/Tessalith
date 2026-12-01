@@ -1046,13 +1046,13 @@ fn an_exr_records_its_stored_minima() {
     assert_eq!(stored.min, [-0.25, 0.5, 0.1]);
 }
 
-/// One case of [`straight_exr_emissive_is_judged_by_stored_values`]: the stored red and green peak, the
-/// `alpha.exr_straight` setting and an explicit format, then the job's format and tag, FMT-HDR-SOURCE's `hdr`, `peak`
-/// and message parts, the display mode of all three preview fields and a fragment of LOSS-CLAMP-HDR's message.
+/// One case of [`straight_exr_emissive_is_judged_by_stored_values`]: the stored red, green peak and blue, the alpha,
+/// the `alpha.exr_straight` setting and an explicit format, then the job's format and tag, FMT-HDR-SOURCE's `hdr`,
+/// `peak` and message parts, the display mode of all three preview fields and a fragment of LOSS-CLAMP-HDR's message.
 struct Emissive {
     case: char,
-    red: f32,
-    green: f32,
+    rgb: [f32; 3],
+    alpha: f32,
     straight: bool,
     format: Option<&'static str>,
     want: (Format, ColorTag),
@@ -1069,14 +1069,16 @@ struct Emissive {
 /// below every threshold, so only green decides (hand values). Catches the un-premultiplied maxima used for the format
 /// (A is BC6H, peak 2.00), the notice's verdict or peak (D would print 6.00), the clip range (F's low end would be -1,
 /// D's high end 6), a red-only peak, and the stored values read with `exr_straight` off (B). D and E keep their explicit
-/// format whatever the source.
+/// format whatever the source. Fix round 1: G's stored maxima are all below 0 (-0.75, -0.25, -0.5), so its notice peak
+/// is -0.25, not a floor of 0; H's alpha 2.0 lies above its stored RGB (peak 0.5), so the clip range ends at 2 only if
+/// alpha keeps its own statistics in it.
 #[test]
 fn straight_exr_emissive_is_judged_by_stored_values() {
     use HdrDisplay::*;
     // Green rises along x to its peak at x = 15, exact as stored.
-    let exr = |red: f32, green: f32| {
+    let exr = |[red, green, blue]: [f32; 3], alpha: f32| {
         DynamicImage::ImageRgba32F(ImageBuffer::from_fn(16, 16, |x, _| {
-            Rgba([red, green - 0.02 * (15 - x) as f32, 0.1, 0.25])
+            Rgba([red, green - 0.02 * (15 - x) as f32, blue, alpha])
         }))
     };
     let bc7 = (Format::Bc7, ColorTag::Srgb);
@@ -1085,8 +1087,8 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
     let cases = [
         Emissive {
             case: 'A',
-            red: 0.2,
-            green: 0.5,
+            rgb: [0.2, 0.5, 0.1],
+            alpha: 0.25,
             straight: true,
             format: None,
             want: bc7,
@@ -1098,8 +1100,8 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
         },
         Emissive {
             case: 'B',
-            red: 0.2,
-            green: 0.5,
+            rgb: [0.2, 0.5, 0.1],
+            alpha: 0.25,
             straight: false,
             format: None,
             want: bc6h,
@@ -1111,8 +1113,8 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
         },
         Emissive {
             case: 'C',
-            red: 0.2,
-            green: 1.5,
+            rgb: [0.2, 1.5, 0.1],
+            alpha: 0.25,
             straight: true,
             format: None,
             want: bc6h,
@@ -1124,8 +1126,8 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
         },
         Emissive {
             case: 'D',
-            red: 0.2,
-            green: 1.5,
+            rgb: [0.2, 1.5, 0.1],
+            alpha: 0.25,
             straight: true,
             format: Some("bc7"),
             want: bc7,
@@ -1137,8 +1139,8 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
         },
         Emissive {
             case: 'E',
-            red: 0.2,
-            green: 0.5,
+            rgb: [0.2, 0.5, 0.1],
+            alpha: 0.25,
             straight: true,
             format: Some("bc6h_uf16"),
             want: bc6h,
@@ -1150,8 +1152,8 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
         },
         Emissive {
             case: 'F',
-            red: -0.25,
-            green: 0.5,
+            rgb: [-0.25, 0.5, 0.1],
+            alpha: 0.25,
             straight: true,
             format: None,
             want: bc7,
@@ -1160,6 +1162,32 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
             display: None,
             notice: &["peak 0.50 ≤ 1.0", "→ BC7 sRGB"],
             clip: Some("range -0.25 to 0.5:"),
+        },
+        Emissive {
+            case: 'G',
+            rgb: [-0.75, -0.25, -0.5],
+            alpha: 0.25,
+            straight: true,
+            format: None,
+            want: bc7,
+            hdr: false,
+            peak: -0.25,
+            display: None,
+            notice: &["peak -0.25 ≤ 1.0", "→ BC7 sRGB"],
+            clip: Some("range -0.75 to 0.25:"),
+        },
+        Emissive {
+            case: 'H',
+            rgb: [0.2, 0.5, 0.1],
+            alpha: 2.0,
+            straight: true,
+            format: None,
+            want: bc7,
+            hdr: false,
+            peak: 0.5,
+            display: None,
+            notice: &["peak 0.50 ≤ 1.0", "→ BC7 sRGB"],
+            clip: Some("range 0.1 to 2:"),
         },
     ];
     let mut failures = Vec::new();
@@ -1172,7 +1200,7 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
             straight.as_str(),
         ];
         sets.extend(format.as_deref());
-        let (j, display) = preview_job("textures/pbr/lamp.exr", &exr(c.red, c.green), &sets, None);
+        let (j, display) = preview_job("textures/pbr/lamp.exr", &exr(c.rgb, c.alpha), &sets, None);
         let notice = j
             .warnings
             .iter()

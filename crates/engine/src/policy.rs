@@ -1256,7 +1256,7 @@ fn converts_above_one(p: &Profile, f: &FileFacts) -> bool {
 
 /// Note NC16: the finite R, G and B minima and maxima `p`'s conversion reads: for an EXR read straight
 /// (`alpha.exr_straight`) its stored ones, `Analysis::exr_stored`, else the channel statistics. A channel with no
-/// finite value reads 0. Runs once per resolved job and reads no pixel.
+/// finite value reads 0. A fixed-size read of the cached statistics: no pixel, no allocation.
 fn converted_rgb_range(p: &Profile, a: &Analysis) -> ([f32; 3], [f32; 3]) {
     match a.exr_stored {
         Some(s) if p.alpha.exr_straight => (s.min, s.max),
@@ -1324,10 +1324,15 @@ fn hdr_source_notice(
 ) -> Warning {
     let (_, max) = converted_rgb_range(p, f.analysis);
     let hdr = f.info.is_float && max.iter().any(|&m| m > 1.0);
+    // A straight EXR's peak is its largest stored maximum, below 0 too; the channel statistics keep their floor at 0.
+    let floor = match f.analysis.exr_stored {
+        Some(_) if p.alpha.exr_straight => f32::NEG_INFINITY,
+        _ => 0.0,
+    };
     let peak = f
         .info
         .is_float
-        .then(|| max.iter().copied().fold(0.0f32, f32::max));
+        .then(|| max.iter().copied().fold(floor, f32::max));
     let source = match peak {
         Some(v) if hdr => format!("float source, peak {v:.2} > 1.0: HDR"),
         Some(v) => format!("float source, peak {v:.2} ≤ 1.0: no HDR"),
