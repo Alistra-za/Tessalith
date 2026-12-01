@@ -479,7 +479,11 @@ fn an_old_shaders_key_is_dropped_by_the_merging_save() {
     .unwrap();
     let (mut s, err) = GuiSettings::load(&p);
     assert_eq!(err, None);
-    let mut base = Some((s.clone(), engine::policy::SourceStamp::of(&p)));
+    let mut base = Some((
+        s.clone(),
+        engine::policy::SourceStamp::of(&p),
+        Some(engine::publish::sha256_hex(&std::fs::read(&p).unwrap())),
+    ));
     // A hand edit while the app runs: still carries the old key.
     std::fs::write(
         &p,
@@ -496,6 +500,51 @@ fn an_old_shaders_key_is_dropped_by_the_merging_save() {
     let back = GuiSettings::load(&p).0;
     assert!(back.set_view_3d, "the hand-edited field survives: {text}");
     assert!(!back.live_encode, "the app's change is written: {text}");
+}
+
+/// Spec C12: the merging save publishes bound to the hash of the text it merged; a hand edit made before its swap is
+/// refused, read again and merged once more, so it survives. Catches a merge, then `write_atomic`.
+#[test]
+fn gui_toml_merge_keeps_an_edit_made_during_the_save() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("sdc/gui.toml");
+    GuiSettings::default().save(&p).unwrap();
+    let (mut s, err) = GuiSettings::load(&p);
+    assert_eq!(err, None);
+    let mut base = Some((
+        s.clone(),
+        engine::policy::SourceStamp::of(&p),
+        Some(engine::publish::sha256_hex(&std::fs::read(&p).unwrap())),
+    ));
+    let text = std::fs::read_to_string(&p).unwrap();
+    assert!(
+        !text.contains("analysis_cache_mb"),
+        "the key is not in the file yet: {text}"
+    );
+    // Top-level keys go before the first table; the hook runs once, so the save's second publish is not disturbed.
+    let once = std::sync::atomic::AtomicBool::new(false);
+    let q = p.clone();
+    let _hook = engine::publish::on_before_swap(&p, move || {
+        if !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let text = std::fs::read_to_string(&q).unwrap();
+            std::fs::write(&q, format!("analysis_cache_mb = 1000\n{text}")).unwrap();
+        }
+    });
+    s.live_encode = true;
+    assert_eq!(
+        s.save_merged(&p, &mut base).unwrap(),
+        None,
+        "nothing kept as .bad"
+    );
+    let (back, err) = GuiSettings::load(&p);
+    assert_eq!(err, None);
+    assert_eq!(
+        back.analysis_cache_mb,
+        Some(1000),
+        "the edit made during the save is kept"
+    );
+    assert!(back.live_encode, "the app's change is written");
+    assert_eq!(s, back, "the app now holds what it wrote");
 }
 
 /// Review Focus 2, spec 7.3 (Note JI7): a gui.toml from before the drawer went still loads, and its `advanced_open`

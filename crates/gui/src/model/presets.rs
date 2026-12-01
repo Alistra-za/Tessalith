@@ -5,6 +5,9 @@
 //! the presets folder takes) before any file is written.
 use engine::config::{Category, Profile, Subtype, Target};
 use engine::presets::{finish_profile, merge_json, PresetFile, PresetRegistry};
+use engine::publish::{
+    publish, publish_new, remove_if, Claim, NewFile, NotWrittenReason, Outcome, Removed,
+};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -226,6 +229,8 @@ pub struct Draft {
     source: Option<String>,
     /// The stamp of that file when it was picked (audit item 4): Save refuses when it changed.
     stamp: Option<engine::policy::SourceStamp>,
+    /// The hash of the bytes `source` was read from (spec C12): Save replaces the file only while it still has them.
+    sha256: Option<String>,
     /// That file: Save writes it, even after a rescan no longer finds the preset there.
     file: Option<PathBuf>,
 }
@@ -357,13 +362,18 @@ impl PresetsModel {
         };
         let builtin = self.registry.is_builtin(id);
         let file = (!builtin).then(|| self.registry.source(id)).flatten();
+        let stamp = file.and_then(|p| engine::policy::SourceStamp::of(p.as_ref()));
+        // One read gives the text Save edits and the hash its claim is bound to.
+        let read = file.and_then(|p| std::fs::read(p).ok());
+        let sha256 = read.as_deref().map(engine::publish::sha256_hex);
         self.draft = Some(Draft {
             saved: t.clone(),
             table: t,
             orig: (!builtin).then(|| id.to_string()),
             read_only: builtin,
-            stamp: file.and_then(|p| engine::policy::SourceStamp::of(p.as_ref())),
-            source: file.and_then(|p| std::fs::read_to_string(p).ok()),
+            stamp,
+            source: read.and_then(|b| String::from_utf8(b).ok()),
+            sha256,
             file: file.map(PathBuf::from),
         });
         self.refresh();
@@ -407,6 +417,7 @@ impl PresetsModel {
             read_only: false,
             source: None,
             stamp: None,
+            sha256: None,
             file: None,
         });
         self.refresh();
@@ -431,6 +442,7 @@ impl PresetsModel {
             read_only: false,
             source: None,
             stamp: None,
+            sha256: None,
             file: None,
         });
         self.refresh();
@@ -1034,32 +1046,67 @@ impl PresetsModel {
         let id = self.id();
         let orig = self.draft.as_ref().and_then(|d| d.orig.clone());
         let file = self.draft.as_ref().and_then(|d| d.file.clone());
-        let path = match orig.as_ref().and(file) {
+        let exists = |path: &std::path::Path| {
+            format!(
+                "{} already exists (a preset that did not load?): choose another name",
+                path.display()
+            )
+        };
+        let existing = orig.as_ref().and(file);
+        let path = match &existing {
             Some(path) => {
                 let stamp = self.draft.as_ref().and_then(|d| d.stamp);
-                if !force && engine::policy::SourceStamp::of(&path) != stamp {
+                if !force && engine::policy::SourceStamp::of(path) != stamp {
                     self.changed_on_disk = true;
                     return Err(format!(
                         "{} changed on disk since it was loaded",
                         path.display()
                     ));
                 }
-                path
+                path.clone()
             }
             None => {
                 let p = dir.join(format!("{id}.toml"));
                 if p.exists() {
-                    return Err(format!(
-                        "{} already exists (a preset that did not load?): choose another name",
-                        p.display()
-                    ));
+                    return Err(exists(&p));
                 }
                 p
             }
         };
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        engine::dds::write_atomic(&path, text.as_bytes())
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if existing.is_some() {
+            // Spec C12: bound to the bytes the preset was loaded from; Overwrite replaces whatever is there.
+            let sha256 = self.draft.as_ref().and_then(|d| d.sha256.clone());
+            let claim = Claim {
+                approved_sha256: sha256.as_deref().filter(|_| !force),
+                any: force,
+                ..Claim::default()
+            };
+            // shortcut: FS-T1 R1 - a write to the preset after publish's re-check and before its move is replaced
+            // (spec §3.7 R1); Windows has no replace-if-unchanged.
+            match publish(&path, text.as_bytes(), &claim, None).map_err(|e| e.to_string())? {
+                Outcome::Done { .. } => {}
+                Outcome::NotWritten(nw) => {
+                    // A changed file gets the Overwrite / Reload question; Overwrite would only be refused again
+                    // for a link or an unreadable one.
+                    self.changed_on_disk = !matches!(
+                        nw.reason,
+                        NotWrittenReason::Link | NotWrittenReason::Unreadable(_)
+                    );
+                    return Err(crate::project::refusal_text(
+                        &nw,
+                        "changed on disk since it was loaded",
+                    ));
+                }
+            }
+        } else {
+            // Spec C12: a new preset never replaces a file that appeared at its name since the check above.
+            match publish_new(&path, text.as_bytes()) {
+                Ok(NewFile::Created(_)) => {}
+                Ok(NewFile::Exists) => return Err(exists(&path)),
+                Err(e) => return Err(named(&path, &e)),
+            }
+        }
         self.select(&id);
         Ok(path)
     }
@@ -1075,8 +1122,9 @@ impl PresetsModel {
         self.dir.as_deref()
     }
 
-    /// Delete the shown user preset's file, then rescan.
-    pub fn delete(&mut self) -> Result<(), String> {
+    /// What Delete's question holds when it opens (spec C12): the shown user preset's id and the hash of its file
+    /// now. Reads the file once, so it runs on the click that opens the question, never per frame.
+    pub fn delete_seen(&self) -> Result<(String, String), String> {
         let orig = self
             .draft
             .as_ref()
@@ -1085,13 +1133,54 @@ impl PresetsModel {
         let src = self
             .registry
             .source(&orig)
+            .ok_or("the preset is not loaded")?;
+        let bytes = std::fs::read(src).map_err(|e| format!("{src}: {e}"))?;
+        Ok((orig, engine::publish::sha256_hex(&bytes)))
+    }
+
+    /// Delete the shown user preset `orig`'s file while it still hashes to `seen_sha256`, the hash read when the
+    /// question opened ([`Self::delete_seen`]), then rescan. A file that changed since is kept (spec C12); the error
+    /// says where it is when its name was taken meanwhile.
+    pub fn delete(&mut self, orig: &str, seen_sha256: &str) -> Result<(), String> {
+        match self.draft.as_ref().and_then(|d| d.orig.as_deref()) {
+            None => return Err("only a user preset can be deleted".into()),
+            Some(shown) if shown != orig => {
+                return Err(format!("preset {orig} is no longer shown; not deleted"))
+            }
+            Some(_) => {}
+        }
+        let src = self
+            .registry
+            .source(orig)
             .ok_or("the preset is not loaded")?
             .to_string();
-        std::fs::remove_file(&src).map_err(|e| format!("{src}: {e}"))?;
+        let changed = format!("{src} changed on disk since you chose to delete it; not deleted");
+        match remove_if(std::path::Path::new(&src), seen_sha256).map_err(|e| e.to_string())? {
+            Removed::Removed => {}
+            Removed::Absent => return Err(format!("{src} was not found; nothing was deleted")),
+            Removed::Different => return Err(changed),
+            Removed::KeptAs(p) => return Err(format!("{changed}; it is now at {}", p.display())),
+            Removed::Unreadable { kept_at, error } => {
+                return Err(format!(
+                    "{src} could not be read ({error}); kept at {}",
+                    kept_at.display()
+                ))
+            }
+        }
         self.draft = None;
         self.note = None;
         self.rescan();
         Ok(())
+    }
+}
+
+/// `e` naming `path` once: `publish_new` names it only in a staging error.
+fn named(path: &std::path::Path, e: &std::io::Error) -> String {
+    let (p, m) = (path.display().to_string(), e.to_string());
+    if m.starts_with(&p) {
+        m
+    } else {
+        format!("{p}: {m}")
     }
 }
 

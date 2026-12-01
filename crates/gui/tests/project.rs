@@ -189,6 +189,55 @@ fn a_project_wide_fill_opens_read_only_with_the_hint() {
     );
 }
 
+/// Spec C12, review C5: Save is bound to the hash of the text it loaded, so an edit that keeps the file's size and
+/// mtime is refused; force still writes. Catches the stamp-only check.
+#[test]
+fn a_same_length_edit_with_restored_mtime_is_seen() {
+    let (_d, mut doc) = doc_with(HAND_WRITTEN);
+    doc.set_target(Target::Vanilla);
+    let path = doc.path().to_path_buf();
+    let stamp = engine::policy::SourceStamp::of(&path);
+    let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let theirs = HAND_WRITTEN.replace("cs-quality", "cs-compact");
+    assert_eq!(theirs.len(), HAND_WRITTEN.len());
+    std::fs::write(&path, &theirs).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    assert_eq!(
+        engine::policy::SourceStamp::of(&path),
+        stamp,
+        "the edit keeps size and mtime"
+    );
+    assert_eq!(doc.save(false), Err(SaveError::ChangedOnDisk));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), theirs);
+    doc.save(true).unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("target = \"vanilla\""), "{saved}");
+}
+
+/// Spec C12: a project file replaced between Save's check and its swap is kept. Catches the check, then
+/// `write_atomic`.
+#[test]
+fn a_project_file_replaced_during_save_is_kept() {
+    const DURING: &str = "preset = \"theirs\"\n";
+    let (d, mut doc) = doc_with(HAND_WRITTEN);
+    doc.set_target(Target::Vanilla);
+    let path = doc.path().to_path_buf();
+    let q = path.clone();
+    let _hook = engine::publish::on_before_swap(&path, move || std::fs::write(&q, DURING).unwrap());
+    assert_eq!(doc.save(false), Err(SaveError::ChangedOnDisk));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), DURING);
+    assert_eq!(
+        std::fs::read_dir(d.path()).unwrap().count(),
+        1,
+        "no temporary file is left"
+    );
+}
+
 #[test]
 fn a_missing_file_is_created_on_save() {
     let d = tempfile::tempdir().unwrap();

@@ -797,8 +797,9 @@ pub struct AppModel {
     pub picker: picker::Picker,
     pub settings: GuiSettings,
     pub settings_path: Option<PathBuf>,
-    /// gui.toml as last loaded or written, and its stamp then (audit item 15); `None`: no merge on the next save.
-    settings_base: Option<(GuiSettings, Option<SourceStamp>)>,
+    /// gui.toml as last loaded or written, its stamp and the hash of its bytes then (audit item 15, spec C12); `None`:
+    /// no merge on the next save.
+    settings_base: Option<crate::settings::MergeBase>,
     /// The last gui.toml write error shown (audit item 9: each distinct error is toasted once).
     settings_error: Option<String>,
     /// What the last recovery snapshot was taken at (audit item 11).
@@ -1305,11 +1306,7 @@ impl AppModel {
         let mut m = AppModel::placeholder(settings);
         m.settings_base = settings_path
             .as_deref()
-            // #45: no stamp when the file could not be read (locked at launch), so the first save merges it.
-            .map(|p| {
-                let read = GuiSettings::load(p).1.is_none();
-                (m.settings.clone(), SourceStamp::of(p).filter(|_| read))
-            });
+            .map(|p| GuiSettings::merge_base(p, &m.settings));
         m.settings_path = settings_path;
         m.session = Some(session);
         m
@@ -6078,10 +6075,32 @@ impl AppModel {
             return Err(also::EXPORT_RUNNING.into());
         }
         let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
-        let text = std::fs::read_to_string(file).map_err(|e| fail(&e))?;
+        // One read gives the text edited and the hash the write is bound to (spec C12).
+        let bytes = std::fs::read(file).map_err(|e| fail(&e))?;
+        let sha256 = engine::publish::sha256_hex(&bytes);
+        let text = String::from_utf8(bytes).map_err(|e| fail(&e))?;
         let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| fail(&e))?;
         doc.remove("suffix_aliases");
-        engine::dds::write_atomic(file, doc.to_string().as_bytes()).map_err(|e| fail(&e))?;
+        let claim = engine::publish::Claim {
+            approved_sha256: Some(&sha256),
+            ..Default::default()
+        };
+        let read = engine::publish::Observation::Present {
+            sha256: sha256.clone(),
+        };
+        // shortcut: FS-T1 R1 - a write to the preset after publish's re-check and before its move is replaced (spec
+        // §3.7 R1); Windows has no replace-if-unchanged.
+        match engine::publish::publish(file, doc.to_string().as_bytes(), &claim, Some(read)) {
+            Ok(engine::publish::Outcome::Done { .. }) => {}
+            Ok(engine::publish::Outcome::NotWritten(nw)) => {
+                return Err(crate::project::refusal_text(
+                    &nw,
+                    "changed on disk while its aliases were being removed; not written",
+                ))
+            }
+            // `publish` names the file.
+            Err(e) => return Err(e.to_string()),
+        }
         self.replan();
         Ok(())
     }

@@ -1,4 +1,5 @@
 //! GUI-only settings (M3a spec §5.5): `%APPDATA%\sdc\gui.toml`. Never part of `sdc.toml`.
+use engine::publish::{Claim, Observation, Outcome};
 use serde::{Deserialize, Serialize};
 mod layout;
 pub use layout::*;
@@ -97,12 +98,8 @@ impl GuiSettings {
                 GuiSettings::default(),
                 Some(format!("{}: {e}", path.display())),
             ),
-            Ok(text) => match toml::from_str::<GuiSettings>(&text) {
-                // Keys of removed settings (Note FM25) are ignored here and left out of the next save.
-                Ok(mut s) => {
-                    s.layout.sanitize();
-                    (s, None)
-                }
+            Ok(text) => match parse(&text) {
+                Ok(s) => (s, None),
                 Err(e) => (
                     GuiSettings::default(),
                     Some(format!("{}: {e}", path.display())),
@@ -110,20 +107,40 @@ impl GuiSettings {
             },
         }
     }
-    /// Write the file atomically (a temporary file, then rename). A file that exists but cannot be parsed (the user's
-    /// hand edit that `load` reported) is kept as `gui.toml.bad` first, so the first save does not destroy it.
-    /// Returns the `.bad` path when a broken file was kept.
+
+    /// Write the file: a temporary file, then a move bound to one read of it (spec C12), so a file changed since that
+    /// read is not replaced and the save fails. A file that exists but cannot be read or parsed (the user's hand edit
+    /// that `load` reported) is kept as `gui.toml.bad` first, so the first save does not destroy it. Returns the
+    /// `.bad` path when a broken file was kept.
     pub fn save(&self, path: &Path) -> std::io::Result<Option<PathBuf>> {
+        let (kept, outcome) = self.write_over(path, &read_disk(path))?;
+        match outcome {
+            Outcome::Done { .. } => Ok(kept),
+            Outcome::NotWritten(nw) => Err(refused(&nw)),
+        }
+    }
+
+    /// Publish these settings over what one read of `path` found (`disk`): an absent file no-clobber, a parsed one
+    /// bound to its hash. A file that could not be read or parsed is moved to `gui.toml.bad` first (BR8) and the
+    /// settings published no-clobber; its `.bad` path is returned with the outcome.
+    fn write_over(&self, path: &Path, disk: &Disk) -> std::io::Result<(Option<PathBuf>, Outcome)> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        // #45: anything `load` could not read (not UTF-8, unparsable) is kept, not only a parse error.
-        let unreadable = path.exists() && GuiSettings::load(path).1.is_some();
-        let kept = path.with_extension("toml.bad");
-        if unreadable {
-            // Review M3: `rename` replaces an earlier `.bad` only once the move succeeds; a locked file keeps it.
-            std::fs::rename(path, &kept)?;
-        }
+        let (kept, approved) = match disk {
+            Disk::Absent => (None, None),
+            Disk::Text {
+                sha256,
+                settings: Some(_),
+            } => (None, Some(sha256)),
+            // #45: anything `load` could not read (not UTF-8, unparsable) is kept, not only a parse error.
+            Disk::Unreadable | Disk::Text { settings: None, .. } => {
+                let kept = path.with_extension("toml.bad");
+                // Review M3: `rename` replaces an earlier `.bad` only once the move succeeds; a locked file keeps it.
+                std::fs::rename(path, &kept)?;
+                (Some(kept), None)
+            }
+        };
         // TOML holds Unicode only: a path that is not (a lone surrogate in a folder name) is left out of the file
         // rather than failing every save (trace #31).
         let mut s = self.clone();
@@ -138,30 +155,79 @@ impl GuiSettings {
             *p = p.take().filter(ok);
         }
         let text = toml::to_string_pretty(&s).map_err(std::io::Error::other)?;
-        engine::dds::write_atomic(path, text.as_bytes())?;
-        Ok(unreadable.then_some(kept))
+        let claim = Claim {
+            approved_sha256: approved.map(String::as_str),
+            ..Claim::default()
+        };
+        let first = match approved {
+            Some(sha256) => Observation::Present {
+                sha256: sha256.clone(),
+            },
+            None => Observation::Absent,
+        };
+        // shortcut: FS-T1 R1 - a write to gui.toml after publish's re-check and before its move is replaced (spec
+        // §3.7 R1); Windows has no replace-if-unchanged.
+        let outcome = engine::publish::publish(path, text.as_bytes(), &claim, Some(first))?;
+        Ok((kept, outcome))
     }
 
     /// [`Self::save`] that keeps hand edits made while the app runs (audit 2026-10-15 item 15). `base` is what was
-    /// last loaded or written and the file's stamp then; when the file changed since, it is read again and every
-    /// field the app has not changed since `base` takes the file's value. A file that is gone or does not parse is
-    /// not merged. `base` is updated after a write.
+    /// last loaded or written, with the file's stamp and the hash of its bytes then. The file is read once: when its
+    /// hash is not `base`'s (or `base` has none), every field the app has not changed since `base` takes the file's
+    /// value. A file that is gone or does not parse is not merged. The write is bound to that read (spec C12); when it
+    /// is refused because the file changed meanwhile, the file is read and merged once more, and a second refusal
+    /// fails the save. `base` is updated after a write.
     pub fn save_merged(
         &mut self,
         path: &Path,
-        base: &mut Option<(GuiSettings, Option<engine::policy::SourceStamp>)>,
+        base: &mut Option<MergeBase>,
     ) -> std::io::Result<Option<PathBuf>> {
-        let now = engine::policy::SourceStamp::of(path);
-        if let Some((b, _)) = base.as_ref().filter(|(_, s)| now.is_some() && *s != now) {
-            if let (disk, None) = GuiSettings::load(path) {
-                if let Some(merged) = merge(b, self, &disk) {
-                    *self = merged;
+        // Each read merges into the app's own settings, never into an earlier merge, whose file values would then
+        // look like the app's edits.
+        let mine = self.clone();
+        let mut kept = None;
+        let mut retried = false;
+        loop {
+            let disk = read_disk(path);
+            *self = match (base.as_ref(), &disk) {
+                (
+                    Some((b, _, seen)),
+                    Disk::Text {
+                        sha256,
+                        settings: Some(on_disk),
+                    },
+                ) if seen.as_ref() != Some(sha256) => {
+                    merge(b, &mine, on_disk).unwrap_or_else(|| mine.clone())
                 }
+                _ => mine.clone(),
+            };
+            let (moved, outcome) = self.write_over(path, &disk)?;
+            kept = kept.or(moved);
+            match outcome {
+                Outcome::Done { sha256, stamp, .. } => {
+                    let stamp = stamp.or_else(|| engine::policy::SourceStamp::of(path));
+                    *base = Some((self.clone(), stamp, Some(sha256)));
+                    return Ok(kept);
+                }
+                Outcome::NotWritten(nw) if retried => return Err(refused(&nw)),
+                Outcome::NotWritten(_) => retried = true,
             }
         }
-        let kept = self.save(path)?;
-        *base = Some((self.clone(), engine::policy::SourceStamp::of(path)));
-        Ok(kept)
+    }
+
+    /// What the merging save starts from at launch: `settings`, with the stamp and the hash of `path` when it reads
+    /// and parses. #45: neither when it could not be read (locked at launch), so the first save merges it.
+    pub fn merge_base(path: &Path, settings: &GuiSettings) -> MergeBase {
+        let stamp = engine::policy::SourceStamp::of(path);
+        match read_disk(path) {
+            Disk::Text {
+                sha256,
+                settings: Some(_),
+            } => (settings.clone(), stamp, Some(sha256)),
+            Disk::Absent | Disk::Unreadable | Disk::Text { settings: None, .. } => {
+                (settings.clone(), None, None)
+            }
+        }
     }
     /// The analysis disk cache's limit in bytes (Note HV2). A MB here is 1024 x 1024 bytes.
     pub fn analysis_cache_bytes(&self) -> u64 {
@@ -172,6 +238,55 @@ impl GuiSettings {
         self.recent.insert(0, p);
         self.recent.truncate(10);
     }
+}
+
+/// The settings in `text`; keys of removed settings (Note FM25) are ignored here and left out of the next save.
+fn parse(text: &str) -> Result<GuiSettings, toml::de::Error> {
+    let mut s = toml::from_str::<GuiSettings>(text)?;
+    s.layout.sanitize();
+    Ok(s)
+}
+
+/// What [`GuiSettings::save_merged`] merges against: the settings last loaded or written, the file's stamp and the
+/// hash of its bytes then (spec C12).
+pub type MergeBase = (
+    GuiSettings,
+    Option<engine::policy::SourceStamp>,
+    Option<String>,
+);
+
+/// What one read of gui.toml found.
+enum Disk {
+    Absent,
+    /// It is there but could not be read (a lock, a permission).
+    Unreadable,
+    /// Its bytes' hash, and its settings when they are UTF-8 and parse.
+    Text {
+        sha256: String,
+        settings: Option<Box<GuiSettings>>,
+    },
+}
+
+fn read_disk(path: &Path) -> Disk {
+    match std::fs::read(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Disk::Absent,
+        Err(_) => Disk::Unreadable,
+        Ok(bytes) => Disk::Text {
+            sha256: engine::publish::sha256_hex(&bytes),
+            settings: std::str::from_utf8(&bytes)
+                .ok()
+                .and_then(|t| parse(t).ok())
+                .map(Box::new),
+        },
+    }
+}
+
+/// A save `publish` refused; gui.toml stays off the not-written list (P4), so the error says why.
+fn refused(nw: &engine::publish::NotWritten) -> std::io::Error {
+    std::io::Error::other(crate::project::refusal_text(
+        nw,
+        "changed on disk while it was being saved",
+    ))
 }
 
 /// Field by field (tables recursed): `mine` where it differs from `base`, else `disk`. `None` when a side does not
