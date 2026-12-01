@@ -7,7 +7,7 @@ For anyone naming source files: this page says what each file becomes (set, type
 | Extension | How it is read |
 |---|---|
 | `.png`, `.tga`, `.tif`, `.tiff`, `.bmp`, `.jpg`, `.jpeg`, `.webp` | As stored. |
-| `.exr`, `.hdr` | Float. A TruePBR emissive needs one (peaking above 1.0) to become BC6H; `hdr_sky` is BC6H whatever the source. An `.exr` alpha is read as premultiplied. For straight alpha set `alpha.exr_straight = true` (GUI: the Problems row's **Straight alpha**, or the tick box in the texture's Alpha group). |
+| `.exr`, `.hdr` | Float. A TruePBR emissive becomes BC6H on its own only from one that peaks above 1.0 (an explicit format or `cs-max` can pick BC6H for other sources); `hdr_sky` is BC6H whatever the source. An `.exr` alpha is read as premultiplied. For straight alpha set `alpha.exr_straight = true` (GUI: the Problems row's **Straight alpha**, or the tick box in the texture's Alpha group). |
 | `.psd`, `.psb` | The merged image only, never layers. RGB or Grayscale, 8, 16 or 32 bits. Save with Maximize Compatibility on, or the file is refused. Colour Photoshop matted against white is un-matted. |
 | `.kra`, `.ora` | Refused with `IN-DECODE`: export the image as PNG. |
 | `.dds` | Skipped (`IN-DDS-SKIPPED`). Set `reencode = true` on the file to convert it anyway, at a quality cost (`LOSS-REENCODE`). |
@@ -145,7 +145,7 @@ One row per type: the first column is the id `sdc.toml` and the command line use
 
 - **Default alpha is a start.** Analysis decides: no alpha channel resolves to `remove`; alpha is opaque when its minimum is 251 or more, or when fewer than 0.1 % of texels are below 251 and no connected group of them is larger than 16 texels (stray noise from a re-encode). <!-- D:FM34 --> A colour map whose alpha really varies is undecided unless scanned meshes answer.
 - **Guard A** (`alpha.exact_opaque`, the **A** tick of [Channel guard](GUI-Texture-Panel.md#channel-guard)) keeps BC7 alpha at exactly 255 on fully opaque blocks and exactly 0 on blocks whose alpha is 0 throughout ([details](Project-Config-Fields.md#alpha)). PGPatcher and ENB read the alpha of `_m`, so it is on for those, and turning it off on a BC7 `_m` is blocked (`ALPHA-EXACT-OFF-M`). A complex `_m` whose alpha is 0 throughout is encoded with A whatever the setting. <!-- D:LR18 -->
-- **HDR formats** (BC6H, RGBA16F) exist only under `cs`. An emissive picks BC6H on its own only from a float source above 1.0; any other colour type takes BC6H by choice, from a 16-bit source without varying alpha ([When to use BC6H for colour](#when-to-use-bc6h-for-colour)).
+- **HDR formats** (BC6H, RGBA16F) exist only under `cs`. An emissive picks BC6H on its own only from a float source above 1.0; any other colour type except the cubemap can take BC6H by choice, from a source that passes the rule in [When to use BC6H for colour](#when-to-use-bc6h-for-colour).
 
 ### sRGB or UNORM
 
@@ -159,14 +159,15 @@ A BC6H or RGBA16F colour map has no tag (`n/a`), so what it stores decides how b
 
 ### When to use BC6H for colour
 
-Set **Format** to BC6H (or `format = "bc6h_uf16"`) on a smooth 16-bit colour bake such as skin, cloth or clay: it lands closer to the source than BC7 at the same file size. The `cs-max` preset does this for every file that qualifies ([Presets and targets](Presets-and-Targets.md#built-in-presets)). <!-- D:NC4 -->
+Set **Format** to BC6H (or `format = "bc6h_uf16"`) on a smooth 16-bit colour bake such as skin, cloth or clay: it lands closer to the source than BC7 at the same file size. The `cs-max` preset picks BC6H on its own for 16-bit colour, with stricter alpha rules for `_s`, `_f` and landscape diffuse maps: see its row in [Presets and targets](Presets-and-Targets.md#built-in-presets). <!-- D:NC4 -->
 
-**What it needs.** Tessalith greys BC6H in the picker when one is missing, and `FMT-BC6H-SOURCE` blocks it when you write it by hand (`--allow` lets it through).
-- Community Shaders (`cs`).
-- A source of 16 bits per channel or more; a float source counts.
-- No varying alpha. An alpha channel at or near 255 everywhere counts as none.
+**What it needs.** This is the one rule for the picker, `sdc.toml` and the command line. A colour type other than the cubemap takes BC6H when both of these hold:
+- The target is Community Shaders (`cs`). Under Vanilla BC6H is refused with `CFG-UNAVAILABLE`, which acknowledging doesn't lift.
+- The source is a float, or a non-float source of 16 bits per channel or more without varying alpha. An alpha channel at or near 255 everywhere counts as none.
 
-**When it helps.** Smooth bakes. On 15 skin bakes at 16 bits BC6H scores 63.4 dB RGB and 66.5 dB luma, where BC7 scores 56.9 and 59.1 (about 6.5 dB and 7.4 dB closer to the source).
+A source that fails the second test greys BC6H in the picker and blocks it with `FMT-BC6H-SOURCE`; `--allow FMT-BC6H-SOURCE` lets that file through. The cubemap refuses BC6H outright.
+
+**When it helps.** Smooth bakes of non-PBR colour, which store sRGB-encoded values. On 15 16-bit skin bakes, BC6H at `veryslow` or higher scores 63.4 dB RGB and 66.5 dB luma, where BC7 at `veryslow` scores 56.9 and 59.1: 6.4 dB and 7.4 dB closer to the source. PBR colour stores linear values and was not measured.
 
 **When it doesn't.**
 - Detailed textures are close to a toss-up: on 100 blurred photos BC6H beat BC7 on 54, tied on 1 and lost on 45.
@@ -175,7 +176,7 @@ Set **Format** to BC6H (or `format = "bc6h_uf16"`) on a smooth 16-bit colour bak
 
 **What it costs.** The same file size as BC7, and no alpha channel in the file.
 
-**How it was measured.** PSNR against the source on the sRGB 0 to 255 scale, per image, at `veryslow` or higher (Note NC4 has the method and the time cost). <!-- D:NC10 -->
+**How it was measured.** PSNR against the source on the sRGB 0 to 255 scale, per image, for BC6H's value search (`veryslow`, `slowest` or `max`) against BC7 at `veryslow`. Lower BC6H efforts were not measured (Note NC4 has the method and the time cost). <!-- D:NC10 -->
 
 ### BC7 per-type settings
 
