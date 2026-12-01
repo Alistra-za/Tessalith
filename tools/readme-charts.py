@@ -219,11 +219,16 @@ SPEED = {
     "bc5": [0.0366, None, 0.045, 1.0642, 0.0895, 0.0163],
     "bc6h": [0.0546, None, 0.1899, 2.7231, None, 10.6926],
 }
+# s/Mpix of Tessalith's `max` (encoder.bc45_search_radius = "max"), speed-2026-12-01-max, whose sdc-default control rows
+# read within 3% of SPEED. On BC1 and BC6H `max` writes the default's bytes, so they have no row.
+MAX_SPEED = {"bc3": 0.1152, "bc4": 0.0873, "bc5": 0.2156}
 FORMATS_DESC = (
     "Back-to-back bar charts for BC1, BC3, BC4, BC5 and BC6H. Left bars show encode speed in seconds per "
     "megapixel on a log scale, shorter is faster. Right bars show each encoder's PSNR difference from "
     "Tessalith's default on that format's own images. Tessalith's default scores highest or level on every "
-    "format; its BC1 fast setting scores 0.1 dB lower in about 55% of the time. texconv is the fastest on "
+    "format; its BC1 fast setting scores 0.1 dB lower in about 55% of the time, and its max setting gains 0.03 "
+    "to 0.30 dB on BC3, BC4 and BC5 in 2.8 to 5.9 times the time (on BC1 and BC6H max writes the default's "
+    "bytes). texconv is the fastest on "
     "BC3, BC4 and BC5, NVTT the slowest on BC4 and BC5, texconv's CPU path the slowest on BC6H, and "
     "Tessalith's BC6H the fastest timed.")
 FORMATS_DESC_PART = ("Back-to-back bar charts for %s: encode speed in seconds per megapixel on a log scale on "
@@ -235,11 +240,12 @@ NM = "not measured"
 # One group per format: title, what the solid and pale quality bars score, and rows of
 # (name, colour, bold, s/Mpix or None, (solid value, pale value or None)). Quality values are absolute
 # means in dB; the first row is Tessalith's default, and every bar is drawn as its difference from it.
-# A value given as ("d", x) is already a paired difference (the BC1 fast row). Copied from the
+# A value given as ("d", x) is already a paired difference (the BC1 fast row, and the max rows from
+# speed-2026-12-01-max/score_max.py). Copied from the
 # "Other formats" summary table in docs/research/encoder-benchmark.md; the BC1 default is unrounded
 # (bench nv-table-2026-11-20/plain.csv, rust:w11), so its differences are taken before rounding.
 FORMAT_GROUPS = [
-    ("BC1 colour", "RGB PSNR, 93 colour maps. Solid: NVIDIA decode; pale: AMD decode", [
+    ("BC1 colour", "RGB PSNR, 93 colour maps. Solid: NVIDIA decode; pale: AMD decode. max = default", [
         ("Tessalith default", BLUE, True, SPEED["bc1"][0], (39.50846, 39.74468)),
         ("Tessalith fast", BLUE, False, SPEED["bc1"][1], (("d", -0.097), ("d", -0.099))),
         ("Intel ISPC", ORANGE, False, SPEED["bc1"][2], (37.99, 38.00)),
@@ -249,6 +255,7 @@ FORMAT_GROUPS = [
     ]),
     ("BC3 colour + alpha", "solid: smooth alpha, premultiplied PSNR (96, also timed); pale: cutout alpha PSNR (95)", [
         ("Tessalith default", BLUE, True, SPEED["bc3"][0], (49.56, 50.30)),
+        ("Tessalith max", BLUE, False, MAX_SPEED["bc3"], (("d", 0.0275), ("d", 0.3018))),
         ("Intel ISPC", ORANGE, False, SPEED["bc3"][2], (48.03, 45.73)),
         ("NVTT 3 -highest", AQUA, False, SPEED["bc3"][3], (49.29, 49.13)),
         ("Compressonator q1.0", VIOLET, False, SPEED["bc3"][4], (48.74, 49.31)),
@@ -256,6 +263,7 @@ FORMAT_GROUPS = [
     ]),
     ("BC4 masks", "PSNR, 93 single-channel masks", [
         ("Tessalith default", BLUE, True, SPEED["bc4"][0], (49.10, None)),
+        ("Tessalith max", BLUE, False, MAX_SPEED["bc4"], (("d", 0.0756), None)),
         ("Intel ISPC", ORANGE, False, SPEED["bc4"][2], (47.13, None)),
         ("NVTT 3 -highest", AQUA, False, SPEED["bc4"][3], (49.02, None)),
         ("Compressonator", VIOLET, False, SPEED["bc4"][4], (48.65, None)),
@@ -263,12 +271,13 @@ FORMAT_GROUPS = [
     ]),
     ("BC5 normals", "RG PSNR, 93 normal maps", [
         ("Tessalith default", BLUE, True, SPEED["bc5"][0], (47.16, None)),
+        ("Tessalith max", BLUE, False, MAX_SPEED["bc5"], (("d", 0.0738), None)),
         ("Intel ISPC", ORANGE, False, SPEED["bc5"][2], (45.32, None)),
         ("NVTT 3 -highest", AQUA, False, SPEED["bc5"][3], (47.16, None)),
         ("Compressonator", VIOLET, False, SPEED["bc5"][4], (46.87, None)),
         ("texconv (CPU)", MAGENTA, False, SPEED["bc5"][5], (45.51, None)),
     ]),
-    ("BC6H HDR", "multi-exposure PSNR, 18 HDR images", [
+    ("BC6H HDR", "multi-exposure PSNR, 18 HDR images. max = default", [
         ("Tessalith default", BLUE, True, SPEED["bc6h"][0], (50.42, None)),
         ("Intel ISPC veryslow", ORANGE, False, SPEED["bc6h"][2], (50.38, None)),
         ("NVTT 3 -production", AQUA, False, SPEED["bc6h"][3], (48.00, None)),
@@ -294,7 +303,7 @@ def chart_formats(groups=None, part=""):
     SX0, SMIN, SMAX = 290, 0.001, 30                        # speed panel: baseline x at SMIN, log scale
     PX = (SX0 - 40) / (math.log10(SMAX) - math.log10(SMIN))
     QX0, QX1, QMIN, QMAX = 510, 770, -5.8, 0.4
-    RH2, RH1, GH = 30, 20, 26                               # row with two bars, row with one, group header
+    RH2, RH1, GH = 30, 19, 26                              # row with two bars, row with one, group header
 
     def spx(v):
         return SX0 - (math.log10(v) - math.log10(SMIN)) * PX
@@ -345,7 +354,7 @@ def chart_formats(groups=None, part=""):
                 if xb - xa > 0.5:
                     body += '<rect x="%.1f" y="%.1f" width="%.1f" height="%d" class="f%d%s"/>\n' % (
                         xa, by, xb - xa, bh, c, " lt" if k else "")
-                if d < 0 or lab.endswith("(tie)"):  # a tie's label sits left of 0, where there is room
+                if d < 0 or lab.endswith("(tie)") or d > 0:  # ties and gains label left of 0, where there is room
                     body += text(xa - 5, by + bh - 1, lab, "s", "end")
                 else:
                     body += text(xb + 5, by + bh - 1, lab, "s")
