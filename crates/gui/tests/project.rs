@@ -238,6 +238,32 @@ fn a_project_file_replaced_during_save_is_kept() {
     );
 }
 
+/// FS-C90: a project file another program holds unreadable is an I/O error that names the reason, not
+/// `ChangedOnDisk`, so the External-change dialog never offers an Overwrite that would be refused again.
+#[cfg(windows)]
+#[test]
+fn an_unreadable_project_file_is_an_io_error_not_a_change() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (_d, mut doc) = doc_with(HAND_WRITTEN);
+    doc.set_target(Target::Vanilla);
+    let path = doc.path().to_path_buf();
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&path)
+        .unwrap();
+    let saved = doc.save(false);
+    let forced = doc.save(true);
+    drop(lock);
+    for result in [saved, forced] {
+        match result {
+            Err(SaveError::Io(text)) => assert!(text.contains("could not be read"), "{text}"),
+            other => panic!("expected an I/O error, got {other:?}"),
+        }
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), HAND_WRITTEN);
+}
+
 #[test]
 fn a_missing_file_is_created_on_save() {
     let d = tempfile::tempdir().unwrap();

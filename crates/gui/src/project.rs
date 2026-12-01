@@ -154,8 +154,9 @@ impl TomlFile {
     }
 
     /// The changed-on-disk check (the stamp, a fast pre-check), then `text` published over the file bound to the hash
-    /// of the bytes last loaded or saved (spec C12); `force` replaces whatever is there. A refusal is `ChangedOnDisk`.
-    /// `text` becomes the saved text.
+    /// of the bytes last loaded or saved (spec C12); `force` replaces whatever is there. A file that changed is
+    /// `ChangedOnDisk`; a link or an unreadable file is an I/O error naming the reason (FS-C90), as Overwrite would be
+    /// refused again. `text` becomes the saved text.
     fn write_text(&mut self, text: String, force: bool) -> Result<(), SaveError> {
         if !force && self.changed_on_disk() {
             return Err(SaveError::ChangedOnDisk);
@@ -169,6 +170,15 @@ impl TomlFile {
         // §3.7 R1); Windows has no replace-if-unchanged.
         let (sha256, stamp) = match publish(&self.path, text.as_bytes(), &claim, None) {
             Ok(Outcome::Done { sha256, stamp, .. }) => (sha256, stamp),
+            Ok(Outcome::NotWritten(nw))
+                if matches!(
+                    nw.reason,
+                    NotWrittenReason::Link | NotWrittenReason::Unreadable(_)
+                ) =>
+            {
+                return Err(SaveError::Io(refusal_text(&nw, "")));
+            }
+            // shortcut: FS-C91 - staged_left is not shown for a project refusal; name it when ChangedOnDisk carries text
             Ok(Outcome::NotWritten(_)) => return Err(SaveError::ChangedOnDisk),
             Err(e) => return Err(write_error(&self.path, e)),
         };
