@@ -432,7 +432,9 @@ fn exact_opaque_leaves_transparent_blocks_alone() {
 }
 
 /// Four flat quadrant colours on an 8x8 image: block 0 is top-left, 1 top-right, 2 bottom-left,
-/// 3 bottom-right (raster order across a multi-row, multi-column level).
+/// 3 bottom-right (raster order across a multi-row, multi-column level). The BC1 blocks' NVIDIA decode is pinned
+/// exactly: all 256 RGBA bytes, as rgbcx's `unpack_bc1(.., set_alpha = true, cBC1NVidia)` decoded the engine's four
+/// blocks at commit e2423519 (each quadrant's colour, alpha 255, on all 16 texels).
 #[test]
 fn blocks_are_in_raster_order() {
     let quads = [
@@ -451,6 +453,7 @@ fn blocks_are_in_raster_order() {
     let bc7 = encode(&input, 8, 8, &p);
     p.format = Format::Bc1;
     let bc1 = encode(&input, 8, 8, &p);
+    let mut rgba = Vec::with_capacity(256);
     for (q, want) in quads.iter().enumerate() {
         let mut d = [0u8; 64];
         bcdec_rs::bc7(&bc7[q * 16..q * 16 + 16], &mut d, 16);
@@ -458,7 +461,15 @@ fn blocks_are_in_raster_order() {
         let blk: &[u8; 8] = bc1[q * 8..q * 8 + 8].try_into().unwrap();
         let d = engine::decode::bc1_block_nvidia(blk);
         assert!(d.iter().all(|t| close(t, want)), "BC1 block {q}");
+        rgba.extend_from_slice(d.as_flattened());
     }
+    // rgbcx's decode at e2423519: each quadrant's exact colour on all 16 texels (see the doc comment).
+    let rgbcx: Vec<u8> = quads
+        .iter()
+        .flat_map(|c| std::iter::repeat_n(*c, 16).flatten())
+        .collect();
+    assert_eq!(rgba.len(), 256);
+    assert_eq!(rgba, rgbcx, "BC1 NVIDIA decode, RGBA of blocks 0..4");
 }
 
 #[test]
