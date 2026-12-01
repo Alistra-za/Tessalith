@@ -4,6 +4,7 @@
 
 - Pack: packs exported textures into Skyrim SE BSAs (`sdc pack`, **Pack…** in the GUI). Large textures are stored so the Faster Archives mod can unpack them in parallel; the game reads them with or without it.
 - New setting `encoder.bc1_weights = "channel"` for packed maps such as `_rmaos` on BC1 or BC3: each block weighs its red, green and blue error by its own channel ranges, which usually keeps more roughness and AO detail at the cost of metallic accuracy. Off by default, so no output changes; plain BC1 and BC3's colour block only (BC3's alpha block is unchanged, and BC3 was not measured), and `encoder.perceptual` wins over it. Numbers: docs/research/bc1-packed-channels.md#channel-weighted-bc1-2026-11-29. In the GUI a BC1 or BC3 texture, and a BC1 or BC3 type in the preset editor, sets it with the **BC1/BC3 weighting** dropdown (**Linear**, **Perceptual**, **Channel weighted**), which takes the place of the **Perceptual** tick there.
+- The C++ rgbcx encoder left the build; `bcenc`'s tests check stored hashes of its output instead. Output is unchanged.
 - A bulk or **Copy settings** pick on the **BC7 weighting** row is one undo step: the change the settled plan adds for a texture whose own value hid an inherited one used to be a second step.
 
 ## 3.2.0
