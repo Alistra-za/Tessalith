@@ -152,10 +152,9 @@ pub struct Row {
     /// the effort. The stored preset values are unchanged.
     pub peak: bool,
     pub base_peak: bool,
-    /// Note NC9: `profile`'s `mips.filter` came from an unscoped layer (a `[defaults]` table) and this sub-type may not
-    /// use it, so every job of the type uses this filter instead (`policy::unscoped_filter_fallback`), with why.
-    /// The stored value is unchanged.
-    pub filter_fallback: Option<(MipFilter, &'static str)>,
+    /// Note NC9: `profile`'s `mips.filter` came from an unscoped layer (a `[defaults]` table) and `profile` may not use
+    /// it, so its jobs use another filter (`policy::unscoped_filter_fallback`). The stored value is unchanged.
+    pub filter_fallback: Option<FilterFallback>,
     /// Note LY4: `profile` without the sub-type's own `encoder.perceptual` and `encoder.bc1_weights` (the draft's
     /// `[defaults]` kept), which the BC1/BC3 weighting row writes over; `None` when the sub-type sets neither, or when
     /// that profile does not resolve.
@@ -182,9 +181,30 @@ pub struct Branch {
     pub by_alpha: bool,
     /// [`Row::filter_fallback`] for `profile`: `None` when a rule this branch applies sets `mips.filter` (a rule is
     /// scoped, so its filter is kept).
-    pub filter_fallback: Option<(MipFilter, &'static str)>,
+    pub filter_fallback: Option<FilterFallback>,
     /// The fields the branch sets (a format and its tag count once).
     pub overrides: usize,
+}
+
+/// The filter a row's or branch's jobs use in place of an unscoped `mips.filter` they may not use (Note NC9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FilterFallback {
+    pub to: MipFilter,
+    /// Why the shown profile may not use its filter (`filter::filter_allowed`).
+    pub why: &'static str,
+    /// A rule the shown profile leaves out (one on a path, alpha or bit depth) may apply to some files and set their
+    /// format, colour, alpha or filter, so those files may keep the filter: the fallback holds only where none does.
+    pub unless_rule: bool,
+}
+
+/// Whether `r` sets the filter or a field `filter::filter_allowed` reads (format, colour, alpha), so it can decide
+/// whether a profile keeps an unscoped filter (Note NC9).
+fn touches_filter(r: &engine::presets::Rule) -> bool {
+    let o = &r.overrides;
+    ["format", "color", "alpha"]
+        .iter()
+        .any(|k| o.get(k).is_some())
+        || o.pointer("/mips/filter").is_some()
 }
 
 /// What is known of a file a branch addresses: its sub-type, its canonical suffix, and the alias it is named with.
@@ -1039,12 +1059,21 @@ impl PresetsModel {
                             facts.applies(r) == Some(true)
                                 && r.overrides.pointer("/mips/filter").is_some()
                         });
+                        // A rule the preview leaves out (on alpha or bit depth) may change the outcome for some files.
+                        let unless_rule = rules
+                            .iter()
+                            .any(|r| facts.applies(r).is_none() && touches_filter(r));
                         let profile = with_own.and_then(|(d, _)| finish_branch(d));
                         let filter_fallback = profile
                             .as_ref()
                             .ok()
                             .filter(|_| filter_unscoped && !rule_filter)
-                            .and_then(engine::policy::unscoped_filter_fallback);
+                            .and_then(engine::policy::unscoped_filter_fallback)
+                            .map(|(to, why)| FilterFallback {
+                                to,
+                                why,
+                                unless_rule,
+                            });
                         Branch {
                             overrides: own.map_or(0, |(_, _, _, t)| count_fields(t)),
                             profile,
@@ -1067,11 +1096,22 @@ impl PresetsModel {
                     p
                 });
                 let weighting_inherited = weighting_doc.and_then(|d| finish(d).ok());
+                // The row's profile applies no rule, so any rule that may reach this sub-type may change the outcome.
+                let unless_rule = rules.iter().any(|r| {
+                    r.subtype.is_none_or(|s| s == st)
+                        && (r.matcher.subtypes.is_empty() || r.matcher.subtypes.contains(&st))
+                        && touches_filter(r)
+                });
                 let filter_fallback = profile
                     .as_ref()
                     .ok()
                     .filter(|_| filter_unscoped)
-                    .and_then(engine::policy::unscoped_filter_fallback);
+                    .and_then(engine::policy::unscoped_filter_fallback)
+                    .map(|(to, why)| FilterFallback {
+                        to,
+                        why,
+                        unless_rule,
+                    });
                 Row {
                     subtype: st,
                     profile,

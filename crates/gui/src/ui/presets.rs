@@ -661,8 +661,9 @@ fn field_row(
     let opts = field_options(field, t, p);
     let cur = value_of(p, field);
     let lock = field_lock(t, p, field);
-    // Note NC9: a filter an unscoped layer set that this type may not use shows what its jobs use instead; the stored
-    // value and the options' own labels are unchanged (the hint column reads `opts`).
+    // Note NC9: a filter an unscoped layer set that this type may not use shows what its jobs use instead, qualified
+    // when a rule the shown profile leaves out may change that for some files; the stored value and the options' own
+    // labels are unchanged (the hint column reads `opts`).
     let fallback = if field == "mips.filter" {
         match scope {
             None => row.filter_fallback,
@@ -676,12 +677,16 @@ fn field_row(
         None
     };
     let shown_opts: std::borrow::Cow<'_, Options> = match fallback {
-        Some((to, _)) => {
+        Some(f) => {
             let mut o = opts.clone();
-            let to_label = label_of(&opts, &json!(to));
+            let to_label = label_of(&opts, &json!(f.to));
             for (v, l) in &mut o {
                 if *v == cur {
-                    *l = format!("{l} (uses {to_label})");
+                    *l = if f.unless_rule {
+                        format!("{l} ({to_label} unless a rule applies)")
+                    } else {
+                        format!("{l} (uses {to_label})")
+                    };
                 }
             }
             std::borrow::Cow::Owned(o)
@@ -709,13 +714,20 @@ fn field_row(
     } else if default_effort {
         r.response
             .on_hover_text("BC6H default: no preset sets the effort, so BC6H encodes at slowest (the peak-preserving mode). Pick Very slow for the plain mode, except on non-PBR colour with sRGB content, where a mip with no value above 1.0 gets the same search at both.");
-    } else if let Some((to, why)) = fallback {
+    } else if let Some(f) = fallback {
         r.response.on_hover_ui(|ui| {
-            ui.label(format!(
-                "Set for every type, so {} can't keep it: {why}. Its files use {} (CFG-FILTER-IGNORED).",
+            let to = label_of(&opts, &json!(f.to));
+            let mut text = format!(
+                "Set for every type, so {} can't keep it as shown: {}. Its files use {to} (CFG-FILTER-IGNORED)",
                 subtype_label(st),
-                label_of(&opts, &json!(to)),
-            ));
+                f.why,
+            );
+            if f.unless_rule {
+                text.push_str(", except files a rule of this preset gives another format, colour or alpha (by path, alpha or bit depth), which may keep it.");
+            } else {
+                text.push('.');
+            }
+            ui.label(text);
         });
     }
     if let Some(v) = r.inner.0 {

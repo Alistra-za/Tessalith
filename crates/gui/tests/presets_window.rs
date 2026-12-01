@@ -430,9 +430,7 @@ fn the_editor_shows_the_bc6h_default_effort_and_says_why() {
 /// The editor's Normal row says so on its Mip filter combo ("Kaiser (uses Box)"); the stored preset is unchanged.
 #[test]
 fn an_unscoped_filter_a_row_cannot_use_shows_its_fallback() {
-    use eframe::egui::accesskit::Role;
     use engine::config::{MipFilter, Subtype};
-    use sdc_gui::ui::settings_panel::subtype_label;
     let mut m = AppModel::placeholder(GuiSettings::default());
     m.open_presets();
     m.presets_model().select("cs-max");
@@ -443,10 +441,47 @@ fn an_unscoped_filter_a_row_cannot_use_shows_its_fallback() {
         MipFilter::Kaiser,
         "the stored value is shown as stored"
     );
+    let (shown, mut h) = kaiser_combos(m, Subtype::Normal);
+    assert_eq!(shown, ["Kaiser (uses Box)"], "{shown:?}");
+    assert_eq!(h.state_mut().presets_model().toml_text(), before);
+}
+
+/// Note NC9: a copy of `cs-max` whose diffuse is `color.content = "linear"` shows the Diffuse row as linear BC7, which
+/// refuses Kaiser; but the inherited BC6H rule (`min_bit_depth`, `source_alpha`) gives an opaque 16-bit diffuse an
+/// HDR format that keeps Kaiser. The combo says Box only for files no such rule changes.
+#[test]
+fn an_unscoped_filter_fallback_a_source_rule_can_change_is_qualified() {
+    use engine::config::{MipFilter, Subtype};
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    m.open_presets();
+    let pm = m.presets_model();
+    pm.select("cs-max");
+    pm.duplicate();
+    pm.set_field(
+        Subtype::Diffuse,
+        "color.content",
+        serde_json::json!("linear"),
+    );
+    let p = pm.row(Subtype::Diffuse).unwrap().profile.as_ref().unwrap();
+    assert_eq!(
+        (p.color.content, p.mips.filter),
+        (engine::config::ColorContent::Linear, MipFilter::Kaiser)
+    );
+    let (shown, _) = kaiser_combos(m, Subtype::Diffuse);
+    assert_eq!(shown, ["Kaiser (Box unless a rule applies)"], "{shown:?}");
+}
+
+/// Opens the Vanilla row of `st` and returns the closed combos whose value starts with "Kaiser".
+fn kaiser_combos(
+    m: AppModel,
+    st: engine::config::Subtype,
+) -> (Vec<String>, Harness<'static, AppModel>) {
+    use eframe::egui::accesskit::Role;
+    use sdc_gui::ui::settings_panel::subtype_label;
     let mut h = harness(m);
     h.run();
     collapse_pbr(&mut h);
-    let header = format!("{} — ", subtype_label(Subtype::Normal));
+    let header = format!("{} — ", subtype_label(st));
     h.query_all_by_role(Role::Button)
         .chain(h.query_all_by_role(Role::DisclosureTriangle))
         .find(|n| {
@@ -454,16 +489,15 @@ fn an_unscoped_filter_a_row_cannot_use_shows_its_fallback() {
                 .label()
                 .is_some_and(|l| l.starts_with(&header))
         })
-        .expect("the Normal row")
+        .expect("the row")
         .click();
     h.run();
-    let shown: Vec<String> = h
+    let shown = h
         .query_all_by_role(Role::ComboBox)
         .filter_map(|n| n.accesskit_node().value().map(|v| v.to_string()))
         .filter(|v| v.starts_with("Kaiser"))
         .collect();
-    assert_eq!(shown, ["Kaiser (uses Box)"], "{shown:?}");
-    assert_eq!(h.state_mut().presets_model().toml_text(), before);
+    (shown, h)
 }
 
 /// The PBR / CS family comes first and is long: fold it so the Vanilla rows are on screen.
