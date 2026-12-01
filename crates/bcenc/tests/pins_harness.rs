@@ -148,6 +148,26 @@ fn pins_accept_writes_sorted_keys() {
     assert_eq!(text, want);
 }
 
+/// The shared mode reader (`Pins::open`, the every-cut schedule and the corpus baselines all use it) refuses accept
+/// mode when `CI` is set to anything non-empty, and otherwise reads `SDC_ACCEPT_PINS` as before (RX-C1).
+#[test]
+fn accept_mode_is_refused_under_ci() {
+    for ci in ["true", "1", "false"] {
+        let text = panic_text(|| {
+            Mode::from_vars(Some("1"), Some(ci));
+        });
+        assert!(text.contains("CI"), "CI={ci}: {text}");
+    }
+    assert_eq!(Mode::from_vars(Some("1"), None), Mode::Accept);
+    assert_eq!(Mode::from_vars(Some("1"), Some("")), Mode::Accept);
+    assert_eq!(Mode::from_vars(None, Some("true")), Mode::Check);
+    assert_eq!(Mode::from_vars(None, None), Mode::Check);
+    let text = panic_text(|| {
+        Mode::from_vars(Some("yes"), None);
+    });
+    assert!(text.contains("must be 1 or unset"), "{text}");
+}
+
 /// An accept run that observed no block fails and writes nothing (RX-C2).
 #[test]
 fn pins_reject_an_empty_accept_run() {

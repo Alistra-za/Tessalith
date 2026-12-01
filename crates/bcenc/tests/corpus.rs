@@ -10,10 +10,11 @@
 //!
 //! A corpus run keeps its per-file hashes (`CODING_STANDARDS.md`, the long-run results rule): with `SDC_BCENC_CORPUS`
 //! set, `SDC_BCENC_CORPUS_HASHES=<dir>` is required. If `<dir>\<test>.txt` is missing, the run is a baseline when
-//! `SDC_ACCEPT_PINS=1` is set and a failure naming the file otherwise: every path is compared with rgbcx, and after a
-//! run with no mismatch, at least one readable file, at least one block and, per block, exactly the suite's comparisons
-//! and bytes (its `per_block`), the file is published atomically and never over an existing one (a file that appeared
-//! during the run stays, and the run says so) (first line `# commit <text>
+//! `SDC_ACCEPT_PINS=1` is set (refused under CI, `support/pins.rs`) and a failure naming the file otherwise: every
+//! path is compared with rgbcx, and after a run with no mismatch, at least one readable file, at least one block
+//! and, per block, exactly the suite's comparisons and bytes (its `per_block`), the file is published atomically and
+//! never over an existing one (a file that appeared during the run stays, and the run says so) (first line
+//! `# commit <text>
 //! input <folder> every <n>`, needs `SDC_BCENC_CORPUS_COMMIT=<text>`; then `<relative path> <blocks> <fnv1a64 of the
 //! first path's output bytes>` per image). If the file exists, the run is a check: no rgbcx encode, every path is
 //! compared with the first one, and each image's block count and digest must equal its line; it passes on the same
@@ -29,6 +30,8 @@ use std::time::Instant;
 
 #[path = "support/paths.rs"]
 mod paths;
+#[path = "support/pins.rs"]
+mod pins;
 
 type Block = [[u8; 4]; 16];
 
@@ -476,21 +479,14 @@ fn run_with(
     }
 }
 
-/// `SDC_ACCEPT_PINS`: `1` lets a run write what it pins, unset checks; any other value panics.
-fn accept_from_env() -> bool {
-    match std::env::var("SDC_ACCEPT_PINS") {
-        Err(_) => false,
-        Ok(v) if v == "1" => true,
-        Ok(v) => panic!("SDC_ACCEPT_PINS must be 1 or unset, got {v:?}"),
-    }
-}
-
 fn run(
     name: &str,
     per_block: (u64, u64),
     wanted: fn(&[[u8; 4]]) -> bool,
     check: impl Fn(&Block, &mut Sink) + Sync,
 ) {
+    // The shared mode reader, first: accept under CI panics before any variable or file is read.
+    let accept = pins::Mode::from_env() == pins::Mode::Accept;
     let Some(dir) = std::env::var_os("SDC_BCENC_CORPUS") else {
         eprintln!("skipped: SDC_BCENC_CORPUS is not set");
         return;
@@ -503,7 +499,7 @@ fn run(
     let hashes = HashMode {
         dir: PathBuf::from(hash_dir),
         commit: std::env::var("SDC_BCENC_CORPUS_COMMIT").unwrap_or_default(),
-        accept: accept_from_env(),
+        accept,
     };
     run_with(
         name,

@@ -4,8 +4,9 @@
 //! output bytes in order, their count, and the blocks they came from. A key names every input that distinguishes its
 //! case (stream, channel, mode, level, weights, radius, cut, mask), never a code path.
 //!
-//! The mode is `SDC_ACCEPT_PINS`: `1` accepts, unset checks, any other value panics. Both modes panic at once on a key
-//! observed twice, and `finish` checks the observations against the test's expected list (every key with its blocks
+//! The mode is `SDC_ACCEPT_PINS`: `1` accepts, unset checks, any other value panics, and accept panics when `CI` is
+//! set (`Mode::from_env`, also the mode of the bc3 every-cut schedule and the corpus baselines). Both modes panic at
+//! once on a key observed twice, and `finish` checks the observations against the test's expected list (every key with its blocks
 //! and bytes, built from the generator parameters) and fails a run that observed no block. Accept then writes the
 //! file, and writes nothing on any difference;
 //! check compares every key with the file and fails on a changed hash or count, a key the file lacks ("missing") and a
@@ -45,12 +46,26 @@ pub enum Mode {
 }
 
 impl Mode {
-    /// `SDC_ACCEPT_PINS`: `1` is `Accept`, unset is `Check`; any other value panics.
+    /// [`Mode::from_vars`] of `SDC_ACCEPT_PINS` and `CI`.
     pub fn from_env() -> Mode {
-        match std::env::var("SDC_ACCEPT_PINS") {
-            Err(_) => Mode::Check,
-            Ok(v) if v == "1" => Mode::Accept,
-            Ok(v) => panic!("SDC_ACCEPT_PINS must be 1 or unset, got {v:?}"),
+        let accept = std::env::var("SDC_ACCEPT_PINS").ok();
+        let ci = std::env::var("CI").ok();
+        Mode::from_vars(accept.as_deref(), ci.as_deref())
+    }
+
+    /// The mode of `SDC_ACCEPT_PINS` = `accept` and `CI` = `ci`: `1` is `Accept`, unset is `Check`; any other value
+    /// panics, and so does `Accept` under a non-empty `CI` (any value, `false` too): CI only checks pins, it never
+    /// writes them. Every caller reads the mode before it opens a file, so a refused run touches none.
+    pub fn from_vars(accept: Option<&str>, ci: Option<&str>) -> Mode {
+        match accept {
+            None => Mode::Check,
+            Some("1") => match ci {
+                Some(c) if !c.is_empty() => panic!(
+                    "SDC_ACCEPT_PINS=1 is refused when CI is set (CI={c:?}): CI checks pins, it never accepts them"
+                ),
+                _ => Mode::Accept,
+            },
+            Some(v) => panic!("SDC_ACCEPT_PINS must be 1 or unset, got {v:?}"),
         }
     }
 }
@@ -121,7 +136,7 @@ pub struct Pins {
 }
 
 impl Pins {
-    /// `<dir>/<test>.json` in the mode `SDC_ACCEPT_PINS` gives.
+    /// `<dir>/<test>.json` in the mode [`Mode::from_env`] gives, read before the file is opened.
     pub fn open(dir: &Path, test: &str) -> Pins {
         Self::open_with(dir, test, Mode::from_env())
     }
