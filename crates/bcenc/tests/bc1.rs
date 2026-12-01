@@ -1,16 +1,14 @@
-//! `bcenc`'s BC1 encode equals the vendored rgbcx (`encode_bc1(18, .., allow_3color, false)` through `encoders_sys`,
-//! plain or perceptual weights) on every block class and on solid colours. Solid blocks take rgbcx's
+//! `bcenc`'s BC1 encode equals rgbcx (`encode_bc1(18, .., allow_3color, false)`, plain or perceptual weights) on
+//! every block class and on solid colours, through the pins (`support/pins.rs`, `tests/pins/bc1/<test>.json`, keyed by
+//! `allow_3color` and the weights). The pins are rgbcx's bytes: the run that wrote them also asserted each block equal
+//! to the vendored C++, which left the build after commit e2423519. Solid blocks take rgbcx's
 //! `encode_bc1_solid_block`, so the solid tests also prove the single-colour tables (`equals_1` with three-colour off,
-//! `half` too with it on). `Bc1Search::Fast` equals rgbcx at `BC1_FAST_LEVEL` on the same classes and, in its
-//! `#[ignore]` twins, on the same long runs. Every comparison with rgbcx runs on every code path the machine has
-//! (`support/paths.rs`), through the hidden `bc1_encode_block_on`: each path equals the first, and the first equals
-//! rgbcx. The first path's bytes are pinned (`support/pins.rs`, `tests/pins/bc1/<test>.json`), keyed by
-//! `allow_3color` and the weights.
+//! `half` too with it on). `Bc1Search::Fast` is rgbcx at `BC1_FAST_LEVEL` on the same classes and, in its
+//! `#[ignore]` twins, on the same long runs. Every test runs on every code path the machine has (`support/paths.rs`),
+//! through the hidden `bc1_encode_block_on`: each path equals the first, and the first path's bytes are pinned.
 use bcenc::bc1::palette::{dual_err, dual_palette};
 use bcenc::bc1::{PERCEPTUAL, PLAIN};
-use bcenc::{
-    bc1_encode_block, bc1_encode_block_on, bc1_encode_block_with, Bc1Search, Path, BC1_FAST_LEVEL,
-};
+use bcenc::{bc1_encode_block, bc1_encode_block_on, bc1_encode_block_with, Bc1Search, Path};
 
 #[path = "support/bc1_block.rs"]
 mod bc1_block;
@@ -49,8 +47,7 @@ fn same(px: &[[u8; 4]; 16], allow_3color: bool, perceptual: bool) -> [u8; 8] {
     same_with(px, allow_3color, perceptual, Bc1Search::Default)
 }
 
-/// `bc1_encode_block_on(path, .., search)` on every path against the first path, and the first path against rgbcx at
-/// the level `search` stands for (level 18 for `Default`); returns the first path's bytes.
+/// `bc1_encode_block_on(path, .., search)` on every path against the first path; returns the first path's bytes.
 fn same_with(
     px: &[[u8; 4]; 16],
     allow_3color: bool,
@@ -69,17 +66,6 @@ fn same_with(
             all[0].name()
         );
     }
-    let want = match search {
-        Bc1Search::Default => encoders_sys::bc1_encode_block(px, allow_3color, false, perceptual),
-        Bc1Search::Fast => {
-            encoders_sys::bc1_encode_block_level(px, BC1_FAST_LEVEL, allow_3color, perceptual)
-        }
-    };
-    assert_eq!(
-        first, want,
-        "bc1 {search:?} on path {}, allow_3color {allow_3color}, perceptual {perceptual}: texels {px:?}\n  bcenc {first:?}\n  rgbcx {want:?}",
-        all[0].name()
-    );
     first
 }
 
@@ -109,7 +95,7 @@ fn solid(r: u8, g: u8, b: u8) -> [[u8; 4]; 16] {
     [[r, g, b, 255]; 16]
 }
 
-/// Every class in every mode, against rgbcx and the pins: 300 blocks per class per mode.
+/// Every class in every mode, against the pins: 300 blocks per class per mode.
 fn classes_in_every_mode(test: &str, seed: u64, search: Bc1Search) {
     let mut s = streams(test);
     let blocks = gen::colour_classes(seed, 300);

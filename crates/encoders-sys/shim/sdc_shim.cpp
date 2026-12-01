@@ -1,9 +1,8 @@
-// C ABI over rgbcx, bc7e (ISPC) and ISPC Texture Compressor for the sdc encoders-sys crate.
+// C ABI over bc7e (ISPC) and ISPC Texture Compressor for the sdc encoders-sys crate.
 // Parameter structs stay on the C++ side, so Rust never mirrors ISPC struct layouts.
 #include <cstdint>
 #include <cstring>
 #include <mutex>
-#include "rgbcx.h"
 #include "bc7e_ispc.h"
 #include "ispc_texcomp.h"
 
@@ -41,9 +40,8 @@ SDC_BC7E_TARGET(avx2)
 SDC_BC6H_TARGET(sse2)
 SDC_BC6H_TARGET(avx2)
 
-// Must run exactly once (Rust guards it with Once): rgbcx::init writes global state.
-void sdc_init(int bc1_mode) {
-    rgbcx::init(static_cast<rgbcx::bc1_approx_mode>(bc1_mode));
+// Must run exactly once (Rust guards it with Once): it writes the global parameter tables.
+void sdc_init() {
     ispc::bc7e_compress_block_init();
     for (int l = 0; l < 8; l++)
         for (int s = 0; s < 2; s++)
@@ -122,49 +120,6 @@ void sdc_bc7e_compress_tuned(uint32_t n, uint64_t* blocks, const uint32_t* px, i
 // The level's flat tolerance (patch 0005 Q2t), so a test can pin the Rust constants against the kernel's default.
 float sdc_bc7e_level_flat_tolerance(int level, int perceptual, int exact) {
     return g_bc7[level][perceptual ? 1 : 0][exact ? 1 : 0].m_flat_tolerance;
-}
-
-// `perceptual` != 0 weights the BC1 colour error by Rec.709 luma for this one call (rgbcx's per-thread weights).
-struct Bc1Weights {
-    explicit Bc1Weights(int perceptual) { rgbcx::set_bc1_perceptual(perceptual != 0); }
-    ~Bc1Weights() { rgbcx::set_bc1_perceptual(false); }
-};
-
-void sdc_bc1_encode(uint8_t* dst, const uint8_t* px, uint32_t level, int allow3, int black, int perceptual) {
-    Bc1Weights w(perceptual);
-    rgbcx::encode_bc1(level, dst, px, allow3 != 0, black != 0);
-}
-
-void sdc_bc1_encode_alpha(uint8_t* dst, const uint8_t* px, uint32_t level, uint32_t transparent, int perceptual) {
-    Bc1Weights w(perceptual);
-    rgbcx::encode_bc1_alpha(level, dst, px, transparent);
-}
-
-void sdc_bc3_encode(uint8_t* dst, const uint8_t* px, uint32_t level, uint32_t rad, uint32_t cut, int perceptual) {
-    Bc1Weights w(perceptual);
-    rgbcx::encode_bc3_hq(level, dst, px, rad, rgbcx::BC4_USE_ALL_MODES | rgbcx::BC4_SDC_SEARCH | rgbcx::BC4_SDC_GUARD128 | (cut << 8));
-}
-
-void sdc_bc4_encode(uint8_t* dst, const uint8_t* px, uint32_t stride, uint32_t rad) {
-    rgbcx::encode_bc4_hq(dst, px, stride, rad, rgbcx::BC4_USE_ALL_MODES | rgbcx::BC4_SDC_SEARCH);
-}
-
-// `flags` goes to encode_bc4_hq verbatim (research probes and tests reach the upstream path with explicit modes).
-void sdc_bc4_encode_flags(uint8_t* dst, const uint8_t* px, uint32_t stride, uint32_t rad, uint32_t flags) {
-    rgbcx::encode_bc4_hq(dst, px, stride, rad, flags);
-}
-
-void sdc_bc5_encode(uint8_t* dst, const uint8_t* px, uint32_t rad) {
-    rgbcx::encode_bc5_hq(dst, px, 0, 1, 4, rad, rgbcx::BC4_USE_ALL_MODES | rgbcx::BC4_SDC_SEARCH);
-}
-
-int sdc_bc1_decode(const uint8_t* src, uint8_t* px, int mode) {
-    return rgbcx::unpack_bc1(src, px, true, static_cast<rgbcx::bc1_approx_mode>(mode)) ? 1 : 0;
-}
-
-// rgbcx's BC4 decode model, the one encode_bc4_hq searches with (tests and the bench probe compare it with bcdec).
-void sdc_bc4_block_values(uint32_t l, uint32_t h, uint8_t* out8) {
-    rgbcx::bc4_block::get_block_values(out8, l, h);
 }
 
 void sdc_bc6h_compress(const uint16_t* rgba16f, int32_t width, int32_t rows, int32_t stride_bytes, uint8_t* dst, int level,

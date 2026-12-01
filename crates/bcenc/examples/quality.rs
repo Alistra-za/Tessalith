@@ -10,7 +10,7 @@
 //!
 //! - Blocks: `encoders_sys::gather_blocks` of `image::open(..).to_rgba8()`. Each block is encoded by the variant and
 //!   decoded for the NVIDIA and the AMD decoder by [`decode`], from `bcenc`'s dual palette (the palettes the encoder
-//!   scores with; `tests/bc1_tables.rs` checks them against both decoders).
+//!   scores with; `tests/bc1_tables.rs` checks them against pins of both decoders' palettes).
 //! - Error: the squared R, G, B error over the image's own `w x h` texels (the padding texels of an edge block are not
 //!   counted); `mse = sse / (w * h * 3)`; PSNR `10 log10(65025 / mse)`, 99 dB when `mse <= 1e-12` (the definition of
 //!   `engine::validate::psnr_from_mse`; the example cannot depend on `engine`).
@@ -22,9 +22,8 @@
 //!   variant under the name `<name>`. `beats <name>` is `yes` when the variant's unrounded mean is strictly above the
 //!   reference's on both decoders.
 //!
-//! Variants: `cpp:<level>`, rgbcx's BC1 encoder at that level as the engine calls it (`allow_3color`, not perceptual);
-//! `rust:default` and `rust:fast`, `bcenc::bc1_encode_block_with` with that `Bc1Search`, called the same way (the bytes
-//! of `cpp:18` and `cpp:<BC1_FAST_LEVEL>`).
+//! Variants: `rust:default` and `rust:fast`, `bcenc::bc1_encode_block_with` with that `Bc1Search` as the engine calls
+//! it (`allow_3color`, not perceptual): the bytes of rgbcx's BC1 encoder at level 18 and at `BC1_FAST_LEVEL`.
 //! Images are encoded on `available_parallelism()` threads; `seconds` is the wall time of one image's encode on its
 //! thread, so it is rough when other jobs run.
 
@@ -36,7 +35,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use bcenc::bc1::palette::dual_palette;
-use encoders_sys::{bc1_encode_block_level, gather_blocks, RGBCX_MAX_LEVEL};
+use encoders_sys::gather_blocks;
 
 // The pin harness of the crate's tests, for `rust_variants_are_their_cpp_levels`.
 #[cfg(test)]
@@ -52,12 +51,6 @@ type Encoder = Box<dyn Fn(&Block) -> [u8; 8] + Sync>;
 
 /// The encoder a variant name stands for, or `None` for an unknown name.
 fn encoder(name: &str) -> Option<Encoder> {
-    if let Some(level) = name.strip_prefix("cpp:") {
-        let level: u32 = level.parse().ok().filter(|l| *l <= RGBCX_MAX_LEVEL)?;
-        return Some(Box::new(move |px| {
-            bc1_encode_block_level(px, level, true, false)
-        }));
-    }
     let search = match name {
         "rust:default" => bcenc::Bc1Search::Default,
         "rust:fast" => bcenc::Bc1Search::Fast,
@@ -68,7 +61,7 @@ fn encoder(name: &str) -> Option<Encoder> {
     }))
 }
 
-const KNOWN: &str = "cpp:<level 0..=18>, rust:default, rust:fast";
+const KNOWN: &str = "rust:default, rust:fast";
 
 /// PSNR in dB for a mean squared error over 8-bit values (99 dB when it is zero), as `engine::validate::psnr_from_mse`.
 fn psnr_from_mse(mse: f64) -> f64 {
@@ -460,7 +453,6 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use encoders_sys::{bc1_decode_block, Bc1Model};
 
     /// The test inputs: 64 deterministic opaque blocks.
     fn fixture_blocks() -> Vec<Block> {
@@ -508,81 +500,37 @@ mod tests {
         let out: Vec<[u8; 8]> = img
             .blocks
             .iter()
-            .map(|b| bc1_encode_block_level(b, 18, true, false))
+            .map(encoder("rust:default").expect("variant"))
             .collect();
-        let dec = bc1_decode_block(&out[0], Bc1Model::Nvidia)[0];
+        let dec = decode(&out[0], NVIDIA)[0];
         let want: f64 = (0..3)
             .map(|c| (f64::from(img.px[0][c]) - f64::from(dec[c])).powi(2))
             .sum();
         assert_eq!(sse(&img, &out, NVIDIA), want);
     }
 
-    /// The Rust scorer equals the C++ decoders: on the fixture blocks laid out as a 32 x 32 image and cropped to
-    /// 30 x 29 (edge padding), encoded by every variant, plus blocks with equal endpoints and with every selector in
-    /// both colour modes, [`decode`] gives each decoder's texels and [`sse`] each decoder's score.
-    #[test]
-    fn rust_scores_equal_the_cpp_decoders() {
-        let blocks = fixture_blocks();
-        let texel = |x: usize, y: usize| blocks[(y / 4) * 8 + x / 4][(y % 4) * 4 + x % 4];
-        let mut variants: Vec<String> = (0..=RGBCX_MAX_LEVEL).map(|l| format!("cpp:{l}")).collect();
-        variants.extend(["rust:default".to_string(), "rust:fast".to_string()]);
-        // Four-colour, three-colour and equal endpoints, each with selectors 0, 1, 2, 3 in every row.
-        let hand: [[u8; 8]; 4] = [
-            [0x1F, 0xF8, 0xE0, 0x07, 0xE4, 0xE4, 0xE4, 0xE4],
-            [0xE0, 0x07, 0x1F, 0xF8, 0xE4, 0xE4, 0xE4, 0xE4],
-            [0x4D, 0x9A, 0x4D, 0x9A, 0xE4, 0xE4, 0xE4, 0xE4],
-            [0xFF, 0xFF, 0x00, 0x00, 0x1B, 0x1B, 0x1B, 0x1B],
-        ];
-        for (w, h) in [(32, 32), (30, 29)] {
-            let px: Vec<[u8; 4]> = (0..h)
-                .flat_map(|y| (0..w).map(move |x| (x, y)))
-                .map(|(x, y)| texel(x, y))
-                .collect();
-            let img = image(w, h, px);
-            for v in &variants {
-                let enc = encoder(v).expect("variant");
-                let out: Vec<[u8; 8]> = img.blocks.iter().map(&enc).chain(hand).collect();
-                for (k, model) in [(NVIDIA, Bc1Model::Nvidia), (AMD, Bc1Model::Amd)] {
-                    for blk in &out {
-                        let cpp = bc1_decode_block(blk, model).map(|t| [t[0], t[1], t[2]]);
-                        assert_eq!(decode(blk, k), cpp, "{v}, {model:?}, block {blk:02x?}");
-                    }
-                    let cpp = sse_with(&img, &out, |blk| {
-                        bc1_decode_block(blk, model).map(|t| [t[0], t[1], t[2]])
-                    });
-                    assert_eq!(sse(&img, &out, k), cpp, "{v}, {model:?}, {w} x {h}");
-                }
-            }
-        }
-    }
-
     #[test]
     fn variants_resolve_and_unknown_names_do_not() {
-        assert!(encoder("cpp:18").is_some());
-        assert!(encoder("cpp:19").is_none());
-        assert!(encoder("cpp:x").is_none());
+        assert!(encoder("rust:default").is_some());
+        assert!(encoder("rust:fast").is_some());
+        assert!(encoder("cpp:18").is_none());
         assert!(encoder("rust:slow").is_none());
     }
 
-    /// `rust:default` is `cpp:18` and `rust:fast` is `cpp:<BC1_FAST_LEVEL>`, block for block; the Rust bytes are pinned
-    /// (`tests/pins/quality/rust_variants_are_their_cpp_levels.json`), one key per Rust variant.
+    /// `rust:default` is rgbcx level 18 and `rust:fast` rgbcx at `BC1_FAST_LEVEL`, block for block, through the pins
+    /// (`tests/pins/quality/rust_variants_are_their_cpp_levels.json`, one key per Rust variant), which the run that
+    /// wrote them also asserted equal to the C++ (it left the build after commit e2423519).
     #[test]
     fn rust_variants_are_their_cpp_levels() {
         let mut s = pins::Streams::open(
             &pins::test_dir("quality"),
             "rust_variants_are_their_cpp_levels",
         );
-        let pairs = [
-            ("rust:default", "cpp:18".to_string()),
-            ("rust:fast", format!("cpp:{}", bcenc::BC1_FAST_LEVEL)),
-        ];
         let blocks = fixture_blocks();
-        for (rust, cpp) in pairs {
-            let (r, c) = (encoder(rust).expect(rust), encoder(&cpp).expect("cpp"));
+        for rust in ["rust:default", "rust:fast"] {
+            let r = encoder(rust).expect(rust);
             for b in &blocks {
-                let got = r(b);
-                assert_eq!(got, c(b), "{rust} against {cpp}: texels {b:?}");
-                s.feed(rust, &got, 1);
+                s.feed(rust, &r(b), 1);
             }
         }
         s.finish(&[

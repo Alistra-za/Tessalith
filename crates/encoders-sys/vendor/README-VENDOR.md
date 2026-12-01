@@ -2,7 +2,7 @@
 
 | Path | Upstream | Commit | Licence |
 |---|---|---|---|
-| bc7enc_rdo/ (rgbcx.* with the rgbcx BC4 round-to-nearest, BC4 search, BC1 dual, BC4 guard cut, BC1 alpha and BC1 perceptual patches, bc7e.ispc pristine) | https://github.com/richgel999/bc7enc_rdo | b9438627eef73a1157e84201b6fa6eb2ffd6d9f0 | rgbcx: MIT or Unlicense; bc7e.ispc: Apache-2.0 |
+| bc7enc_rdo/ (bc7e.ispc pristine; LICENSE, which also covers rgbcx, the C++ `bcenc` ports) | https://github.com/richgel999/bc7enc_rdo | b9438627eef73a1157e84201b6fa6eb2ffd6d9f0 | rgbcx: MIT or Unlicense; bc7e.ispc: Apache-2.0 |
 | ispctc/ (kernel.ispc with patches/0001-bc6h-peak-mode.patch, patches/0003-bc6h-only.patch, patches/0004-bc6h-kernel-fixes.patch, patches/0006-bc6h-speed.patch and patches/0007-bc6h-quality.patch; ispc_texcomp.cpp with patch 0003) | https://github.com/GameTechDev/ISPCTextureCompressor | 79ddbc9 + patches 0001, 0003, 0004, 0006, 0007 | MIT (kernel.ispc and ispc_texcomp.cpp modified; change notices at the top) |
 | bc7e/ (bc7e.ispc, patches/0001-exact-opaque-alpha.patch, patches/0002-sdc-max-level.patch, patches/0005-bc7e-fixes.patch) | bc7enc_rdo/bc7e.ispc + sdc patches 0001, 0002 and 0005 | b9438627eef73a1157e84201b6fa6eb2ffd6d9f0 + patches 0001, 0002, 0005 | Apache-2.0 (modified; change notices at the top of the file) |
 | ispc-objs/bc7e/ | built from bc7e/bc7e.ispc (pristine + patches 0001, 0002 and 0005, rebuilt on Windows 2026-10-18, fifth target added 2026-11-13, SSE4 and AVX dropped 2026-11-14, rebuilt 2026-11-23 to 2026-11-25 with patch 0005, rebuilt 2026-11-26 with ISPC 1.32.0): `-O2 --target=sse2,avx2,avx512skx-x16 --opt=fast-math --opt=disable-assertions`; every file ISPC 1.32.0 | — | Apache-2.0 |
@@ -21,8 +21,9 @@ Provenance of the first objects: the bc7e objects are byte-identical to the ones
 because the bench's copies embed the bench's absolute source path; same source and flags,
 but the files differ from the bench's.
 
-Three vendored encoders carry sdc patches: bc7e (patches 0001 and 0002 below), ISPC TC (patches 0001 and 0003 below) and rgbcx (the BC4 round-to-nearest, BC4 search, BC1 dual, BC4 guard cut, BC1 alpha and BC1 perceptual patches at
-the end of this file).
+Two vendored encoders carry sdc patches: bc7e (patches 0001 and 0002 below) and ISPC TC (patches 0001 and 0003 below).
+rgbcx carried the BC4 round-to-nearest, BC4 search, BC1 dual, BC4 guard cut, BC1 alpha and BC1 perceptual patches at
+the end of this file until it left the build after commit e2423519.
 
 Patch 0001 "exact opaque alpha" (`bc7e/patches/0001-exact-opaque-alpha.patch`) changes bc7e. `bc7e/bc7e.ispc` is the pristine `bc7enc_rdo/bc7e.ispc` with that patch applied:
 it renames the unused `bc7e_compress_block_params::m_unused0` to `m_exact_opaque_alpha` (same struct
@@ -405,6 +406,13 @@ its witness search stay in the reverted commit 8fca6e78 only.
 astra #2 (skipped by the owner): giving a guarded block's peak texel a palette entry that decodes at 0.9 of its source
 luminance or more was not built; the bench holds 2 blocks whose peak texel decodes below that (both in satara_night),
 and no other index reaches 0.9 for either, so no byte and no test come from it.
+
+The rgbcx patches below are a record. The patched C++ (`bc7enc_rdo/rgbcx.h`, `rgbcx.cpp`, `rgbcx_table4.h`) and the
+shim and Rust wrappers over it left the build after commit e2423519; the `bench` branch keeps a copy. `bcenc` ports
+the patched code, and its tests compare with pinned hashes of the C++'s bytes, written while each test also compared
+with the C++. The manifest's `rgbcx_patch` tag keeps the patch names and the frozen SHA-256 of the patched `rgbcx.h`
+followed by `rgbcx.cpp` (`engine::manifest::RGBCX_DIGEST`). The files, tests and functions named below are those of
+that commit.
 
 Patch "rgbcx BC4 round-to-nearest" (M6 Track D, 2026-10-12) edits `bc7enc_rdo/rgbcx.h` in place, marked
 `sdc patch (M6 Track D): round to nearest to match hardware/bcdec`. `bc4_block::get_block_values6/8`, the BC4 palette

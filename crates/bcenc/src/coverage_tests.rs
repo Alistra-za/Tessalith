@@ -23,7 +23,7 @@ use crate::{
 use std::collections::BTreeMap;
 use std::num::NonZeroU8;
 
-// The pin harness of the integration tests (`tests/support/pins.rs`), for the rgbcx comparison below.
+// The pin harness of the integration tests (`tests/support/pins.rs`), for the pinned rgbcx bytes below.
 #[path = "../tests/support/pins.rs"]
 mod coverage_pins;
 
@@ -625,7 +625,8 @@ fn never_at(p: Params) -> Vec<Hit> {
 /// for any `Params`, Note HY15), and takes the branches level 18 takes except those its search depth rules out; on
 /// every tested path, each path's counts compared with its own level 18. Each path's blocks equal the first path's,
 /// block by block (a failure names the first differing block), and the first path's bytes are pinned
-/// (`src/pins/coverage/<test>.json`), keyed by level, `allow_3color` and weights.
+/// (`src/pins/coverage/<test>.json`), keyed by level, `allow_3color` and weights. The pins are rgbcx's bytes: the run
+/// that wrote them also asserted each block equal to the vendored C++, which left the build after commit e2423519.
 #[test]
 fn every_level_matches_rgbcx_with_its_skips_checked() {
     let mut pins = coverage_pins::Pins::open(
@@ -664,12 +665,6 @@ fn every_level_matches_rgbcx_with_its_skips_checked() {
                     let mut out = Vec::with_capacity(inputs.len());
                     for &px in &inputs {
                         let got = encode_level_on(p, px, level, allow_3color, weights);
-                        assert_eq!(
-                            got,
-                            encoders_sys::bc1_encode_block_level(px, level, allow_3color, perceptual),
-                            "path {}, level {level}, allow_3color {allow_3color}, perceptual {perceptual}: texels {px:?}",
-                            p.name()
-                        );
                         h.update(&got, 1);
                         out.push(got);
                     }

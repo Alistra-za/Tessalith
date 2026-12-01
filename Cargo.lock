@@ -459,6 +459,7 @@ checksum = "f09c37bc0e9f0924b7dae9988265ef3c76c88538f41a3b06caf4bed07cee5226"
 name = "bcenc"
 version = "3.2.0"
 dependencies = [
+ "bcdec_rs",
  "encoders-sys",
  "image",
  "rayon",
@@ -1074,13 +1075,11 @@ name = "encoders-sys"
 version = "3.2.0"
 dependencies = [
  "bcdec_rs",
- "bcenc",
  "cc",
  "encoders-sys",
  "half",
  "hex",
  "image",
- "serde_json",
  "sha2",
  "thiserror 2.0.21",
 ]

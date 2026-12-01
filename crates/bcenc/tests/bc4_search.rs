@@ -1,21 +1,22 @@
 //! Pins the BC4 reference search (docs/research/bc4-family.md): `upstream` to the upstream rgbcx path, `search` to its
 //! never-worse rule and to the patched C++ (BC3/BC4/BC5 entry points). The engine's end-to-end check is in
-//! `crates/engine/tests/encode.rs`. The differential tests pin the bytes they compare (`bcenc/tests/support/pins.rs`,
-//! `tests/pins/bc4ref/<test>.json`), keyed by entry point, channel, radius and cut.
+//! `crates/engine/tests/encode.rs`. The differential tests pin the reference's bytes (`support/pins.rs`,
+//! `tests/pins/bc4_search/<test>.json`), keyed by entry point, channel, radius and cut. The run that wrote the pins
+//! also asserted them equal to the vendored C++'s entry points, which left the build after commit e2423519.
 use bcenc::bc4::{search_on, upstream};
-use encoders_sys::{bc3_encode_block, bc4_encode_block, bc5_encode_block};
 use gen::blocks;
 use pins::{expect, Expect, Streams};
+use std::num::NonZeroU8;
 
-#[path = "../../bcenc/tests/support/gen.rs"]
+#[path = "support/gen.rs"]
 mod gen;
-#[path = "../../bcenc/tests/support/paths.rs"]
+#[path = "support/paths.rs"]
 mod paths;
-#[path = "../../bcenc/tests/support/pins.rs"]
+#[path = "support/pins.rs"]
 mod pins;
 
 fn streams(test: &str) -> Streams {
-    Streams::open(&pins::test_dir("bc4ref"), test)
+    Streams::open(&pins::test_dir("bc4_search"), test)
 }
 
 const RADII: [u32; 3] = [4, 5, 10];
@@ -47,13 +48,6 @@ fn px(v: &[u8; 16], ch: usize) -> [[u8; 4]; 16] {
     p
 }
 
-/// The alpha half of `bc3_encode_block` for texels `v` (the colour half is not under test).
-fn bc3_alpha(v: &[u8; 16], r: u32, cut: u8) -> [u8; 8] {
-    bc3_encode_block(&px(v, 3), r, cut, false)[..8]
-        .try_into()
-        .unwrap()
-}
-
 fn sse(b: &[u8; 8], v: &[u8; 16]) -> u64 {
     let mut d = [0u8; 16];
     bcdec_rs::bc4(b, &mut d, 4, false);
@@ -78,20 +72,8 @@ fn upstream_port_equals_ffi() {
     let key = |ch: usize, r: u32| format!("channel={ch}:radius={r:02}");
     for v in blocks(20_000) {
         for ch in 0..4 {
-            let p = px(&v, ch);
             for r in RADII {
-                let got = upstream(&v, r);
-                assert_eq!(
-                    got,
-                    encoders_sys::bc4_encode_block_flags(
-                        &p,
-                        ch,
-                        r,
-                        encoders_sys::BC4_USE_ALL_MODES
-                    ),
-                    "{v:?} ch {ch} r {r}"
-                );
-                s.feed(&key(ch, r), &got, 1);
+                s.feed(&key(ch, r), &upstream(&v, r), 1);
             }
         }
     }
@@ -99,6 +81,25 @@ fn upstream_port_equals_ffi() {
         .flat_map(|ch| RADII.map(|r| expect(key(ch, r), 20_000, 8)))
         .collect();
     s.finish(&want);
+}
+
+/// M6 Track D: the palette the search scores with (`bc4::pal`) is what bcdec (and D3D hardware) decodes, for every
+/// endpoint pair in both the 8-value and the 6-value mode; otherwise the search optimises for a palette nobody
+/// decodes.
+#[test]
+fn pal_equals_bcdec_for_every_endpoint_pair() {
+    // Texel i uses selector i % 8 (3 bits per texel after the two endpoint bytes).
+    let sels: u64 = (0..16u64).fold(0, |acc, i| acc | ((i % 8) << (3 * i)));
+    for e0 in 0..=255u8 {
+        for e1 in 0..=255u8 {
+            let mut blk = [0u8; 8];
+            blk[..2].copy_from_slice(&[e0, e1]);
+            blk[2..].copy_from_slice(&sels.to_le_bytes()[..6]);
+            let mut dec = [0u8; 16];
+            bcdec_rs::bc4(&blk, &mut dec, 4, false);
+            assert_eq!(bcenc::bc4::pal(e0, e1), dec[..8], "endpoints ({e0}, {e1})");
+        }
+    }
 }
 
 #[test]
@@ -135,8 +136,8 @@ fn trimmed_range_beats_upstream_on_near_extremes() {
     assert!(sse(&search(&v, 5, None), &v) < sse(&upstream(&v, 5), &v));
 }
 
-// The vendored C++ (shim flags BC4_SDC_SEARCH, plus BC4_SDC_GUARD128 for BC3 alpha) equals the reference byte for
-// byte; radius 10 is `max`.
+// The vendored C++ (shim flags BC4_SDC_SEARCH, plus BC4_SDC_GUARD128 for BC3 alpha) equalled the reference byte for
+// byte; the pins hold those bytes. Radius 10 is `max`.
 #[test]
 fn ffi_equals_reference() {
     let mut s = streams("ffi_equals_reference");
@@ -145,22 +146,12 @@ fn ffi_equals_reference() {
         let w = &bs[(i + 1) % bs.len()];
         for r in RADII {
             for ch in 0..4 {
-                let p = px(v, ch);
                 let want = search(v, r, None);
-                assert_eq!(bc4_encode_block(&p, ch, r), want, "{v:?} ch {ch} r {r}");
                 s.feed(&format!("bc4:channel={ch}:radius={r:02}"), &want, 1);
             }
             let want = search(v, r, Some(128));
-            assert_eq!(bc3_alpha(v, r, 128), want, "{v:?} bc3 r {r}");
             s.feed(&format!("bc3_alpha:cut=128:radius={r:02}"), &want, 1);
-            let mut p = px(v, 0);
-            for t in 0..16 {
-                p[t][1] = w[t];
-            }
-            let e = bc5_encode_block(&p, r);
             let (red, green) = (search(v, r, None), search(w, r, None));
-            assert_eq!(e[..8], red, "{v:?} bc5 r half r {r}");
-            assert_eq!(e[8..], green, "{w:?} bc5 g half r {r}");
             s.feed(&format!("bc5:radius={r:02}"), &[red, green].concat(), 1);
         }
     }
@@ -179,28 +170,16 @@ fn ffi_equals_reference() {
     s.finish(&want);
 }
 
-/// The flag constants in `encoders-sys` reach the C++ as the reference expects (they are only mirrored by hand).
+/// The C++ flag arms (`BC4_USE_ALL_MODES | BC4_SDC_SEARCH`, then with `BC4_SDC_GUARD128`) equalled the reference's
+/// search without and with the guard; the pins hold those bytes.
 #[test]
 fn flag_constants_select_the_reference_arms() {
-    use encoders_sys::{
-        bc4_encode_block_flags, BC4_SDC_GUARD128, BC4_SDC_SEARCH, BC4_USE_ALL_MODES,
-    };
     let mut s = streams("flag_constants_select_the_reference_arms");
     let key = |flags: &str, r: u32| format!("flags={flags}:radius={r:02}");
     for v in blocks(400) {
-        let p = px(&v, 0);
         for r in RADII {
-            let f = BC4_USE_ALL_MODES | BC4_SDC_SEARCH;
-            let want = search(&v, r, None);
-            assert_eq!(bc4_encode_block_flags(&p, 0, r, f), want, "{v:?} r {r}");
-            s.feed(&key("all_modes+search", r), &want, 1);
-            let g = f | BC4_SDC_GUARD128;
+            s.feed(&key("all_modes+search", r), &search(&v, r, None), 1);
             let want = search(&v, r, Some(128));
-            assert_eq!(
-                bc4_encode_block_flags(&p, 0, r, g),
-                want,
-                "{v:?} r {r} guard"
-            );
             s.feed(&key("all_modes+search+guard128", r), &want, 1);
         }
     }
@@ -213,21 +192,7 @@ fn flag_constants_select_the_reference_arms() {
     s.finish(&want);
 }
 
-#[test]
-fn bc5_halves_equal_bc4_per_channel() {
-    let bs = blocks(4_000);
-    for (i, v) in bs.iter().enumerate() {
-        let w = &bs[(i + 1) % bs.len()];
-        let mut p = px(v, 0);
-        for t in 0..16 {
-            p[t][1] = w[t];
-        }
-        let e = bc5_encode_block(&p, 5);
-        assert_eq!(e[..8], bc4_encode_block(&p, 0, 5), "{v:?}");
-        assert_eq!(e[8..], bc4_encode_block(&p, 1, 5), "{w:?}");
-    }
-}
-
+/// The guard reaches bcenc's BC3 alpha half only: its BC4 and BC5 entry points give the unguarded search.
 #[test]
 fn guard_only_on_bc3() {
     // First block of `blocks(20_000)` where the guard changes the reference result.
@@ -237,11 +202,12 @@ fn guard_only_on_bc3() {
     let (v4, v5) = (search(&v, 5, None), search(&v, 5, Some(128)));
     assert_ne!(v4, v5);
     let mut s = streams("guard_only_on_bc3");
-    assert_eq!(bc4_encode_block(&px(&v, 0), 0, 5), v4);
+    assert_eq!(bcenc::bc4_encode_block(&px(&v, 0), 0, 5), v4);
     s.feed("bc4:channel=0:radius=05", &v4, 1);
-    assert_eq!(bc5_encode_block(&px(&v, 0), 5)[..8], v4);
+    assert_eq!(bcenc::bc5_encode_block(&px(&v, 0), 5)[..8], v4);
     s.feed("bc5:radius=05:half=0", &v4, 1);
-    assert_eq!(bc3_alpha(&v, 5, 128), v5);
+    let cut = NonZeroU8::new(128).unwrap();
+    assert_eq!(bcenc::bc3_encode_block(&px(&v, 3), 5, cut, false)[..8], v5);
     s.feed("bc3_alpha:cut=128:radius=05", &v5, 1);
     s.finish(&[
         expect("bc4:channel=0:radius=05", 1, 8),
@@ -250,13 +216,11 @@ fn guard_only_on_bc3() {
     ]);
 }
 
-/// The BC3 guard counts flips across the cutoff it is given (Note FM): the C++ equals the reference for other cutoffs,
-/// through `bc3_encode_block` and through the `mode_flag` bits 8..15 directly, and the cutoff does change blocks.
+/// The BC3 guard counts flips across the cutoff it is given (Note FM): the C++ equalled the reference for other
+/// cutoffs, through `bc3_encode_block` and through the `mode_flag` bits 8..15 directly (the pins hold those bytes),
+/// and the cutoff does change blocks.
 #[test]
 fn guard_follows_the_cutoff() {
-    use encoders_sys::{
-        bc4_encode_block_flags, BC4_SDC_GUARD128, BC4_SDC_SEARCH, BC4_USE_ALL_MODES,
-    };
     const RADIUS: u32 = 5;
     const CUTS: [u8; 3] = [64, 128, 200];
     let mut s = streams("guard_follows_the_cutoff");
@@ -265,14 +229,7 @@ fn guard_follows_the_cutoff() {
     for v in blocks(4096) {
         for cut in CUTS {
             let want = search(&v, RADIUS, Some(cut));
-            assert_eq!(bc3_alpha(&v, RADIUS, cut), want, "{v:?} cut {cut}");
             s.feed(&key("bc3_alpha", cut), &want, 1);
-            let f = BC4_USE_ALL_MODES | BC4_SDC_SEARCH | BC4_SDC_GUARD128 | (cut as u32) << 8;
-            assert_eq!(
-                bc4_encode_block_flags(&px(&v, 0), 0, RADIUS, f),
-                want,
-                "{v:?} flags cut {cut}"
-            );
             s.feed(&key("bc4_flags", cut), &want, 1);
         }
         differs += (search(&v, RADIUS, Some(200)) != search(&v, RADIUS, Some(128))) as u32;

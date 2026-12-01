@@ -1,8 +1,9 @@
-//! `bcenc`'s BC4 and BC5 equal the vendored rgbcx (through `encoders_sys`) on every block class; the `_max` functions,
-//! which rgbcx does not have, are pinned to bytes taken from the bench code (Note LI). Every comparison and pin runs
+//! `bcenc`'s BC4 and BC5 equal rgbcx on every block class, through the pins (`support/pins.rs`,
+//! `tests/pins/bc4/<test>.json`, keyed by format, channel, radius and cut). The pins are rgbcx's bytes: the run that
+//! wrote them also asserted each block equal to the vendored C++, which left the build after commit e2423519. The
+//! `_max` functions, which rgbcx does not have, are pinned to bytes taken from the bench code (Note LI). Every pin runs
 //! on every code path the machine has (`support/paths.rs`), through the hidden `_on` entries: each path equals the
-//! first, and the first equals rgbcx. The first path's bytes of every rgbcx comparison are pinned
-//! (`support/pins.rs`, `tests/pins/bc4/<test>.json`), keyed by format, channel, radius and cut.
+//! first, and the first path's bytes are pinned.
 use bcenc::{
     bc3_encode_block_max_on, bc3_encode_block_raw_cut_on, bc4_encode_alpha_max_on,
     bc4_encode_alpha_on, bc4_encode_block, bc4_encode_block_max, bc4_encode_block_max_on,
@@ -35,11 +36,10 @@ fn px(v: &[u8; 16], ch: usize) -> [[u8; 4]; 16] {
     p
 }
 
-/// `got` on every path against the first path, and the first path against `want` (rgbcx); returns the first path's
-/// bytes. Both outputs, the path and the replay data on a mismatch.
+/// `got` on every path against the first path; returns the first path's bytes. Both outputs, the path and the replay
+/// data on a mismatch.
 fn same<const N: usize>(
     got: impl Fn(Path) -> [u8; N],
-    want: impl FnOnce() -> [u8; N],
     what: &str,
     input: &dyn std::fmt::Debug,
 ) -> [u8; N] {
@@ -55,13 +55,6 @@ fn same<const N: usize>(
             all[0].name()
         );
     }
-    let want = want();
-    assert_eq!(
-        first,
-        want,
-        "{what} on path {}: texels {input:?}\n  bcenc {first:?}\n  rgbcx {want:?}",
-        all[0].name()
-    );
     first
 }
 
@@ -80,7 +73,6 @@ fn bc4_equals_rgbcx_on_block_classes() {
         for rad in RADII {
             let out = same(
                 |path| bc4_encode_block_on(path, &p, 0, rad),
-                || encoders_sys::bc4_encode_block(&p, 0, rad),
                 &format!("bc4 radius {rad}"),
                 &v,
             );
@@ -104,7 +96,6 @@ fn bc5_equals_rgbcx_on_block_classes() {
         for rad in RADII {
             let out = same(
                 |path| bc5_encode_block_on(path, &p, rad),
-                || encoders_sys::bc5_encode_block(&p, rad),
                 &format!("bc5 radius {rad}"),
                 &(v, w),
             );
@@ -118,22 +109,13 @@ fn bc5_equals_rgbcx_on_block_classes() {
 fn bc3_alpha_half_equals_rgbcx_for_each_cut() {
     let mut s = streams("bc3_alpha_half_equals_rgbcx_for_each_cut");
     let key = |rad: u32, cut: u8| format!("radius={rad:02}:cut={cut:03}");
-    // bc3_encode_block's first 8 bytes are the alpha block; colour texels stay mid-grey. Cut 0 is rgbcx's "use 128"
-    // (rgbcx.cpp 3488).
+    // The pins are the first 8 bytes (the alpha block) of rgbcx's BC3 encode with mid-grey colour texels. Cut 0 is
+    // rgbcx's "use 128" (rgbcx.cpp 3488).
     for v in gen::bc4_classes(0xB4B4_0003, 300) {
-        let mut p = [[128u8; 4]; 16];
-        for i in 0..16 {
-            p[i][3] = v[i];
-        }
         for cut in gen::CUTS.into_iter().chain([0]) {
             for rad in RADII {
                 let out = same(
                     |path| bc4_encode_alpha_on(path, &v, rad, cut),
-                    || {
-                        encoders_sys::bc3_encode_block(&p, rad, cut, false)[..8]
-                            .try_into()
-                            .unwrap()
-                    },
                     &format!("bc3 alpha radius {rad} cut {cut}"),
                     &v,
                 );
@@ -159,7 +141,6 @@ fn bc4_channel_picks_the_named_channel() {
         for (ch, own) in chunk.iter().enumerate() {
             let got = same(
                 |path| bc4_encode_block_on(path, &p, ch, 5),
-                || encoders_sys::bc4_encode_block(&p, ch, 5),
                 &format!("bc4 channel {ch}"),
                 &p,
             );
@@ -413,7 +394,6 @@ fn bc4_equals_rgbcx_on_20_million_blocks() {
                         let p = px(v, 0);
                         let out = same(
                             |path| bc4_encode_block_on(path, &p, 0, 5),
-                            || encoders_sys::bc4_encode_block(&p, 0, 5),
                             "bc4 radius 5",
                             v,
                         );

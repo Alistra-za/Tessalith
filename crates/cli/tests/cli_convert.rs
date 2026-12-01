@@ -1111,7 +1111,8 @@ fn bc45_search_radius_spellings_reach_the_encoder() {
         ("slowest", Some(10)),
         ("max", None),
     ];
-    // Each spelling compared with rgbcx pins its payload (64 BC4 blocks) where it is compared.
+    // Each spelling with an rgbcx radius checks its payload (64 BC4 blocks) against the pin of rgbcx's bytes, written
+    // while the payload was also compared with the vendored C++ (it left the build after commit e2423519).
     let mut pins = pins::Pins::open(
         &pins::test_dir("cli_convert"),
         "bc45_search_radius_spellings_reach_the_encoder",
@@ -1157,13 +1158,8 @@ fn bc45_search_radius_spellings_reach_the_encoder() {
         let (w, h, range) = f.surfaces()[0].clone();
         assert_eq!((w, h), (32, 32));
         let payload = f.data[range].to_vec();
-        // `max` has no rgbcx counterpart to compare with.
+        // `max` has no rgbcx counterpart to pin.
         if let Some(r) = r {
-            let want: Vec<u8> = src
-                .chunks(16)
-                .flat_map(|b| encoders_sys::bc4_encode_block(b.try_into().unwrap(), 0, r))
-                .collect();
-            assert_eq!(payload, want, "{spelling}: radius {r}");
             pins.check(&key(spelling, r), &payload, (src.len() / 16) as u64);
         }
         payloads.insert(spelling, payload);

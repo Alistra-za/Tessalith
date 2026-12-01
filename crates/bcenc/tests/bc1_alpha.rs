@@ -1,13 +1,14 @@
-//! `bcenc`'s BC1 one-bit-alpha encode equals the vendored rgbcx (`encode_bc1_alpha(18, ..)` through `encoders_sys`,
-//! plain or perceptual weights) on every mask class over the colour classes, and on one hand-built block per early
-//! path of the C++. `Bc1Search::Fast` equals rgbcx's `encode_bc1_alpha(BC1_FAST_LEVEL, ..)` on the mask classes and,
-//! in the `#[ignore]` twin, on the same long run. Every comparison with rgbcx runs on every code path the machine has
-//! (`support/paths.rs`), through the hidden `bc1_encode_block_alpha_on`: each path equals the first, and the first
-//! equals rgbcx. The first path's bytes are pinned (`support/pins.rs`, `tests/pins/bc1_alpha/<test>.json`), keyed by
-//! mask (with its index in the mask list where a test walks one), weights and garbage under the mask.
+//! `bcenc`'s BC1 one-bit-alpha encode equals rgbcx (`encode_bc1_alpha(18, ..)`, plain or perceptual weights) on every
+//! mask class over the colour classes, and on one hand-built block per early path of the C++, through the pins
+//! (`support/pins.rs`, `tests/pins/bc1_alpha/<test>.json`, keyed by mask (with its index in the mask list where a test
+//! walks one), weights and garbage under the mask). The pins are rgbcx's bytes: the run that wrote them also asserted
+//! each block equal to the vendored C++, which left the build after commit e2423519. `Bc1Search::Fast` is rgbcx's
+//! `encode_bc1_alpha(BC1_FAST_LEVEL, ..)` on the mask classes and, in the `#[ignore]` twin, on the same long run.
+//! Every test runs on every code path the machine has (`support/paths.rs`), through the hidden
+//! `bc1_encode_block_alpha_on`: each path equals the first, and the first path's bytes are pinned.
 use bcenc::{
     bc1_encode_block, bc1_encode_block_alpha, bc1_encode_block_alpha_on,
-    bc1_encode_block_alpha_with, Bc1Search, BC1_FAST_LEVEL,
+    bc1_encode_block_alpha_with, Bc1Search,
 };
 
 #[path = "support/bc1_block.rs"]
@@ -61,8 +62,7 @@ fn same(px: &[[u8; 4]; 16], mask: u16, perceptual: bool) -> [u8; 8] {
     same_with(px, mask, perceptual, Bc1Search::Default)
 }
 
-/// `bc1_encode_block_alpha_on(path, .., search)` on every path against the first path, and the first path against
-/// rgbcx at the level `search` stands for (level 18 for `Default`); returns the first path's bytes.
+/// `bc1_encode_block_alpha_on(path, .., search)` on every path against the first path; returns the first path's bytes.
 fn same_with(px: &[[u8; 4]; 16], mask: u16, perceptual: bool, search: Bc1Search) -> [u8; 8] {
     let all = paths::paths();
     let first = bc1_encode_block_alpha_on(all[0], px, mask, perceptual, search);
@@ -76,17 +76,6 @@ fn same_with(px: &[[u8; 4]; 16], mask: u16, perceptual: bool, search: Bc1Search)
             all[0].name()
         );
     }
-    let want = match search {
-        Bc1Search::Default => encoders_sys::bc1_encode_block_alpha(px, mask, perceptual),
-        Bc1Search::Fast => {
-            encoders_sys::bc1_encode_block_alpha_level(px, mask, BC1_FAST_LEVEL, perceptual)
-        }
-    };
-    assert_eq!(
-        first, want,
-        "bc1 alpha {search:?} on path {}, mask {mask:#06x}, perceptual {perceptual}: texels {px:?}\n  bcenc {first:?}\n  rgbcx {want:?}",
-        all[0].name()
-    );
     first
 }
 

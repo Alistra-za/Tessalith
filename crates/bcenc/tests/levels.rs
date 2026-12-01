@@ -1,10 +1,11 @@
-//! `bcenc`'s BC1 encode at every level it ports (`bcenc::bc1::LEVELS`) equals the vendored rgbcx at that level
-//! (`encode_bc1(level, .., allow_3color, false)` through `encoders_sys`, plain or perceptual weights), and so do the
-//! two callers rgbcx passes the level to: one-bit alpha with no bit set and BC3's colour half (Note HY15). The inputs
-//! are the colour classes in the four modes and every grey, solid and as a two-value block. Every comparison runs on
-//! every code path the machine has (`support/paths.rs`), through the hidden `_on` entries: each path equals the first,
-//! and the first equals rgbcx. The first path's bytes are pinned (`support/pins.rs`, `tests/pins/levels/<test>.json`),
-//! keyed by stream (BC3's colour and alpha halves apart), level, mode, radius and cut.
+//! `bcenc`'s BC1 encode at every level it ports (`bcenc::bc1::LEVELS`) equals rgbcx at that level
+//! (`encode_bc1(level, .., allow_3color, false)`, plain or perceptual weights), and so do the two callers rgbcx passes
+//! the level to: one-bit alpha with no bit set and BC3's colour half (Note HY15). The proof is the pins
+//! (`support/pins.rs`, `tests/pins/levels/<test>.json`, keyed by stream (BC3's colour and alpha halves apart), level,
+//! mode, radius and cut): the run that wrote them also asserted each block equal to the vendored C++, which left the
+//! build after commit e2423519. The inputs are the colour classes in the four modes and every grey, solid and as a
+//! two-value block. Every encode runs on every code path the machine has (`support/paths.rs`), through the hidden `_on`
+//! entries: each path equals the first, and the first path's bytes are pinned.
 use bcenc::bc1::LEVELS;
 use bcenc::{bc1_encode_block_level_on, bc4_encode_alpha_on, Path};
 
@@ -75,9 +76,6 @@ fn every_level_is_rgbcx() {
                     |path| bc1_encode_block_level_on(path, px, level, allow_3color, perceptual),
                     &what,
                 );
-                let want =
-                    encoders_sys::bc1_encode_block_level(px, level, allow_3color, perceptual);
-                assert_eq!(got, want, "{what}\n  bcenc {got:?}\n  rgbcx {want:?}");
                 s.feed(&key(level, allow_3color, perceptual), &got, 1);
             }
         }
@@ -104,8 +102,6 @@ fn opaque_alpha_at_every_level_is_rgbcx() {
                     |path| bc1_encode_block_level_on(path, px, level, true, perceptual),
                     &what,
                 );
-                let want = encoders_sys::bc1_encode_block_alpha_level(px, 0, level, perceptual);
-                assert_eq!(got, want, "{what}\n  bcenc {got:?}\n  rgbcx {want:?}");
                 s.feed(&key(level, perceptual), &got, 1);
             }
         }
@@ -148,8 +144,6 @@ fn bc3_at_every_level_is_rgbcx() {
                     |path| bc1_encode_block_level_on(path, px, level, false, perceptual),
                     &what,
                 );
-                let want = encoders_sys::bc3_encode_block_level(px, 5, 128, level, perceptual);
-                assert_eq!(want[8..], got, "{what}");
                 s.feed(&colour_key(level, perceptual), &got, 1);
             }
             for px in &with_alpha {
@@ -161,9 +155,6 @@ fn bc3_at_every_level_is_rgbcx() {
                         );
                         let got =
                             on_every_path(|path| bc4_encode_alpha_on(path, &a, rad, cut), &what);
-                        let want =
-                            encoders_sys::bc3_encode_block_level(px, rad, cut, level, perceptual);
-                        assert_eq!(want[..8], got, "{what}");
                         s.feed(&alpha_key(level, perceptual, rad, cut), &got, 1);
                     }
                 }

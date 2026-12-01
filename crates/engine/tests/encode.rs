@@ -457,11 +457,6 @@ fn blocks_are_in_raster_order() {
         assert!(d.chunks(4).all(|t| close(t, want)), "BC7 block {q}");
         let blk: &[u8; 8] = bc1[q * 8..q * 8 + 8].try_into().unwrap();
         let d = engine::decode::bc1_block_nvidia(blk);
-        assert_eq!(
-            d,
-            encoders_sys::bc1_decode_block(blk, encoders_sys::Bc1Model::Nvidia),
-            "BC1 block {q}: texcore's NVIDIA decode"
-        );
         assert!(d.iter().all(|t| close(t, want)), "BC1 block {q}");
     }
 }
@@ -526,7 +521,8 @@ fn max_routes_to_the_pair_search_and_slowest_keeps_radius_10() {
     let px = noise(32, 32, 0x5EA7_C0DE_0000_0001);
     let input = EncoderInput::Ldr(px.clone());
     let blocks = encoders_sys::gather_blocks(&px, 32, 32);
-    // `slowest`'s output, pinned where it is compared with rgbcx's radius 10; `max` keeps its Rust reference.
+    // `slowest`'s output against the pin of rgbcx's radius 10 (written while it was also compared with the vendored
+    // C++); `max` keeps its Rust reference.
     let mut pins = Pins::open(
         &pins::test_dir("encode"),
         "max_routes_to_the_pair_search_and_slowest_keeps_radius_10",
@@ -557,35 +553,21 @@ fn max_routes_to_the_pair_search_and_slowest_keeps_radius_10() {
         assert_eq!(max.len(), blocks.len() / 16 * bs);
         for (i, src) in blocks.chunks(16).enumerate() {
             let src: &[[u8; 4]; 16] = src.try_into().unwrap();
-            let (want_max, want_slowest): (Vec<u8>, Vec<u8>) = match fmt {
-                Format::Bc4 => (
-                    bcenc::bc4_encode_block_max(src, 0).to_vec(),
-                    encoders_sys::bc4_encode_block(src, 0, 10).to_vec(),
-                ),
-                Format::Bc5 => (
-                    bcenc::bc5_encode_block_max(src).to_vec(),
-                    encoders_sys::bc5_encode_block(src, 10).to_vec(),
-                ),
-                _ => (
-                    bcenc::bc3_encode_block_max_with(
-                        src,
-                        std::num::NonZeroU8::new(128).unwrap(),
-                        perceptual,
-                        bcenc::Bc1Search::Default,
-                    )
-                    .to_vec(),
-                    encoders_sys::bc3_encode_block(src, 10, 128, perceptual).to_vec(),
-                ),
+            let want_max: Vec<u8> = match fmt {
+                Format::Bc4 => bcenc::bc4_encode_block_max(src, 0).to_vec(),
+                Format::Bc5 => bcenc::bc5_encode_block_max(src).to_vec(),
+                _ => bcenc::bc3_encode_block_max_with(
+                    src,
+                    std::num::NonZeroU8::new(128).unwrap(),
+                    perceptual,
+                    bcenc::Bc1Search::Default,
+                )
+                .to_vec(),
             };
             assert_eq!(
                 &max[i * bs..(i + 1) * bs],
                 &want_max[..],
                 "{fmt:?} max block {i}"
-            );
-            assert_eq!(
-                &slowest[i * bs..(i + 1) * bs],
-                &want_slowest[..],
-                "{fmt:?} slowest block {i}"
             );
         }
         pins.check(
@@ -1257,7 +1239,8 @@ fn bc7_weights_change_the_profile_hash_only_when_set() {
 }
 
 /// The engine's BC4 and BC3 paths (default preset, its radius) end to end against rgbcx, the C++ that the engine's
-/// encoder `bcenc` ports (Note HY7): every block, alpha and colour.
+/// encoder `bcenc` ports (Note HY7): every block, alpha and colour, through the pins, which the run that wrote them
+/// also compared with the vendored C++ block by block (it left the build after commit e2423519).
 #[test]
 fn engine_bc4_and_bc3_bytes_equal_rgbcx() {
     let mut r = gen::Rng(0x1234_5678_9ABC_DEF1);
@@ -1265,7 +1248,7 @@ fn engine_bc4_and_bc3_bytes_equal_rgbcx() {
         .map(|_| [r.byte(), r.byte(), r.byte(), r.byte()])
         .collect();
     let gathered = encoders_sys::gather_blocks(&img, 8, 8);
-    // The full output, pinned where every block is compared with rgbcx: one key per format.
+    // The full output: one key per format.
     let mut pins = Pins::open(
         &pins::test_dir("encode"),
         "engine_bc4_and_bc3_bytes_equal_rgbcx",
@@ -1294,10 +1277,9 @@ fn engine_bc4_and_bc3_bytes_equal_rgbcx() {
         .iter()
         .map(|&(fmt, st, bs)| expect(key(fmt, &preset(st)), 4, bs as u64))
         .collect();
-    for (fmt, st, bs) in cases {
+    for (fmt, st, _) in cases {
         let mut p = preset(st);
         p.format = fmt;
-        let rad = radius(p.encoder.bc45_search_radius);
         let out = encode_level(
             &EncoderInput::Ldr(img.clone()),
             8,
@@ -1306,15 +1288,6 @@ fn engine_bc4_and_bc3_bytes_equal_rgbcx() {
             &EncodeCtx::default(),
         )
         .unwrap();
-        for (b, src) in gathered.chunks(16).enumerate() {
-            let src: &[[u8; 4]; 16] = src.try_into().unwrap();
-            let want = if fmt == Format::Bc4 {
-                encoders_sys::bc4_encode_block(src, 0, rad).to_vec()
-            } else {
-                encoders_sys::bc3_encode_block(src, rad, 128, p.encoder.perceptual).to_vec()
-            };
-            assert_eq!(out[b * bs..(b + 1) * bs], want[..], "{fmt:?} block {b}");
-        }
         pins.check(&key(fmt, &p), &out, (gathered.len() / 16) as u64);
     }
     pins.finish(&want_pins);

@@ -1,26 +1,26 @@
-//! `bcenc` equals the vendored rgbcx on real images. Each test walks level 0 of every PNG under the folder named by
-//! `SDC_BCENC_CORPUS` (read recursively, sorted by path) in 4x4 blocks and compares the bytes of both encoders per
-//! block. `SDC_BCENC_CORPUS_EVERY=n` takes every n-th file (default 1). Each format is its own test, so a run that
-//! needs only some formats names them as cargo test filters, for example
+//! `bcenc` equals rgbcx on real images, through per-file hashes. Each test walks level 0 of every PNG under the
+//! folder named by `SDC_BCENC_CORPUS` (read recursively, sorted by path) in 4x4 blocks and encodes each block on every
+//! code path the machine has (`support/paths.rs`), through the hidden `_on` entries: every path is compared with the
+//! first, and a mismatch names its path. `SDC_BCENC_CORPUS_EVERY=n` takes every n-th file (default 1). Each format is
+//! its own test, so a run that needs only some formats names them as cargo test filters, for example
 //! `cargo test --offline --release -p bcenc --test corpus -- --ignored corpus_bc3 corpus_bc4 corpus_bc5` (with
 //! `SDC_BCENC_CORPUS` and `SDC_BCENC_CORPUS_HASHES` set, as below, or every test prints "skipped"; a filter matches every test whose name contains it, so `corpus_bc3` also runs `corpus_bc3_equals_rgbcx_fast`).
-//! With `SDC_BCENC_CORPUS` unset a test prints "skipped" and passes. The `*_fast` tests compare `Bc1Search::Fast`
-//! with rgbcx at `BC1_FAST_LEVEL`. Every block is compared on every code path the machine has (`support/paths.rs`),
-//! through the hidden `_on` entries; a mismatch names its path.
+//! With `SDC_BCENC_CORPUS` unset a test prints "skipped" and passes. The `*_fast` tests encode at `Bc1Search::Fast`,
+//! which is rgbcx at `BC1_FAST_LEVEL`.
 //!
 //! A corpus run keeps its per-file hashes (`CODING_STANDARDS.md`, the long-run results rule): with `SDC_BCENC_CORPUS`
 //! set, `SDC_BCENC_CORPUS_HASHES=<dir>` is required. If `<dir>\<test>.txt` is missing, the run is a baseline when
-//! `SDC_ACCEPT_PINS=1` is set (refused under CI, `support/pins.rs`) and a failure naming the file otherwise: every
-//! path is compared with rgbcx, and after a run with no mismatch, at least one readable file, at least one block
-//! and, per block, exactly the suite's comparisons and bytes (its `per_block`), the file is published atomically and
-//! never over an existing one (a file that appeared during the run stays, and the run says so) (first line
-//! `# commit <text>
+//! `SDC_ACCEPT_PINS=1` is set (refused under CI, `support/pins.rs`) and a failure naming the file otherwise: after a
+//! run with no mismatch, at least one readable file, at least one block and, per block, exactly the suite's
+//! comparisons and bytes (its `per_block`), the file is published atomically and never over an existing one (a file
+//! that appeared during the run stays, and the run says so) (first line `# commit <text>
 //! input <folder> every <n>`, needs `SDC_BCENC_CORPUS_COMMIT=<text>`; then `<relative path> <blocks> <fnv1a64 of the
-//! first path's output bytes>` per image). If the file exists, the run is a check: no rgbcx encode, every path is
-//! compared with the first one, and each image's block count and digest must equal its line; it passes on the same
-//! conditions. The file is never rewritten by a check, and its header's `input` and `every` must equal the run's (a
-//! panic otherwise). The summary line gives the blocks, the comparisons and the bytes compared.
-use bcenc::{Bc1Search, BC1_FAST_LEVEL};
+//! first path's output bytes>` per image). If the file exists, the run is a check: each image's block count and
+//! digest must equal its line, and it passes on the same conditions. The file is never rewritten by a check, and its
+//! header's `input` and `every` must equal the run's (a panic otherwise). The summary line gives the blocks, the
+//! comparisons and the bytes compared. The owner's baselines were written while every block was also compared with
+//! the vendored C++ rgbcx, which left the build after commit e2423519; they are the reference.
+use bcenc::Bc1Search;
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -55,8 +55,6 @@ struct Diff {
 struct Sink {
     diffs: Vec<Diff>,
     hash: u64,
-    /// Compare with rgbcx (a baseline run); otherwise every path is compared with the first one.
-    vs_rgbcx: bool,
     /// One per `cmp` call, and the bytes of the outputs it compared.
     compared: u64,
     bytes: u64,
@@ -69,34 +67,25 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
     }
 }
 
-/// `got` on every path against the reference; each path that differs is one `Diff`, its mode naming the path. The
-/// first path's output feeds the digest once. `want` (the rgbcx encode) is called only in a baseline run.
+/// `got` on every later path against the first path; each path that differs is one `Diff`, its mode naming the path.
+/// The first path's output feeds the digest once.
 fn cmp<const N: usize>(
     sink: &mut Sink,
     mode: impl Fn() -> String,
     got: impl Fn(bcenc::Path) -> [u8; N],
-    want: impl FnOnce() -> [u8; N],
 ) {
     let all = paths::paths();
     let first = got(all[0]);
     fnv(&mut sink.hash, &first);
     sink.compared += 1;
     sink.bytes += N as u64;
-    let (reference, against) = if sink.vs_rgbcx {
-        (want(), "")
-    } else {
-        (first, " vs base")
-    };
-    for (i, &path) in all.iter().enumerate() {
-        if i == 0 && !sink.vs_rgbcx {
-            continue;
-        }
-        let g = if i == 0 { first } else { got(path) };
-        if g != reference {
+    for &path in &all[1..] {
+        let g = got(path);
+        if g != first {
             sink.diffs.push(Diff {
-                mode: format!("path {}{against}, {}", path.name(), mode()),
+                mode: format!("path {} vs {}, {}", path.name(), all[0].name(), mode()),
                 got: g.to_vec(),
-                want: reference.to_vec(),
+                want: first.to_vec(),
             });
         }
     }
@@ -148,7 +137,6 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 fn compare_image(
     path: &Path,
     wanted: fn(&[[u8; 4]]) -> bool,
-    vs_rgbcx: bool,
     per_block: (u64, u64),
     check: &(impl Fn(&Block, &mut Sink) + Sync),
 ) -> Outcome {
@@ -170,7 +158,6 @@ fn compare_image(
     let mut sink = Sink {
         diffs: Vec::new(),
         hash: FNV_OFFSET,
-        vs_rgbcx,
         compared: 0,
         bytes: 0,
     };
@@ -362,7 +349,6 @@ fn run_in(
         );
     }
     let mut expected = saved.map(|f| read_saved(f, dir, every));
-    let vs_rgbcx = expected.is_none();
     // The paths line, and any `SDC_BCENC_PATHS` panic, before the walk.
     let names: Vec<&str> = paths::paths().iter().map(|p| p.name()).collect();
     let started = Instant::now();
@@ -373,7 +359,7 @@ fn run_in(
     let files: Vec<PathBuf> = all.into_iter().step_by(every).collect();
     let outcomes: Vec<Outcome> = files
         .par_iter()
-        .map(|p| compare_image(p, wanted, vs_rgbcx, per_block, &check))
+        .map(|p| compare_image(p, wanted, per_block, &check))
         .collect();
     let (mut compared, mut skipped, mut unreadable) = (0u64, 0u64, 0u64);
     let (mut blocks, mut mismatches) = (0u64, 0u64);
@@ -537,7 +523,6 @@ fn bc4_check(px: &Block, s: &mut Sink) {
             s,
             || format!("channel {channel}, radius {RADIUS}"),
             |p| bcenc::bc4_encode_block_on(p, px, channel, RADIUS),
-            || encoders_sys::bc4_encode_block(px, channel, RADIUS),
         );
     }
 }
@@ -551,7 +536,6 @@ fn corpus_bc1_equals_rgbcx() {
                 d,
                 || format!("allow_3color true, perceptual {perceptual}"),
                 |p| bcenc::bc1_encode_block_on(p, px, true, perceptual, Bc1Search::Default),
-                || encoders_sys::bc1_encode_block(px, true, false, perceptual),
             );
         }
     });
@@ -567,7 +551,6 @@ fn corpus_bc1_alpha_equals_rgbcx() {
                 d,
                 || format!("mask {mask:#06x}, perceptual {perceptual}"),
                 |p| bcenc::bc1_encode_block_alpha_on(p, px, mask, perceptual, Bc1Search::Default),
-                || encoders_sys::bc1_encode_block_alpha(px, mask, perceptual),
             );
         }
     });
@@ -591,7 +574,6 @@ fn corpus_bc3_equals_rgbcx() {
                         Bc1Search::Default,
                     )
                 },
-                || encoders_sys::bc3_encode_block(px, RADIUS, CUT, perceptual),
             );
         }
     });
@@ -606,7 +588,6 @@ fn corpus_bc1_equals_rgbcx_fast() {
                 d,
                 || format!("fast, allow_3color true, perceptual {perceptual}"),
                 |p| bcenc::bc1_encode_block_on(p, px, true, perceptual, Bc1Search::Fast),
-                || encoders_sys::bc1_encode_block_level(px, BC1_FAST_LEVEL, true, perceptual),
             );
         }
     });
@@ -622,7 +603,6 @@ fn corpus_bc1_alpha_equals_rgbcx_fast() {
                 d,
                 || format!("fast, mask {mask:#06x}, perceptual {perceptual}"),
                 |p| bcenc::bc1_encode_block_alpha_on(p, px, mask, perceptual, Bc1Search::Fast),
-                || encoders_sys::bc1_encode_block_alpha_level(px, mask, BC1_FAST_LEVEL, perceptual),
             );
         }
     });
@@ -646,15 +626,6 @@ fn corpus_bc3_equals_rgbcx_fast() {
                         Bc1Search::Fast,
                     )
                 },
-                || {
-                    encoders_sys::bc3_encode_block_level(
-                        px,
-                        RADIUS,
-                        CUT,
-                        BC1_FAST_LEVEL,
-                        perceptual,
-                    )
-                },
             );
         }
     });
@@ -674,7 +645,6 @@ fn corpus_bc5_equals_rgbcx() {
             d,
             || format!("radius {RADIUS}"),
             |p| bcenc::bc5_encode_block_on(p, px, RADIUS),
-            || encoders_sys::bc5_encode_block(px, RADIUS),
         );
     });
 }
@@ -829,11 +799,12 @@ fn an_image_without_a_saved_line_is_a_mismatch() {
     assert_eq!(bc4_run(&dir, &hashes).mismatches, 1);
 }
 
+/// A baseline run whose paths disagree has a mismatch in each of the 4 + 2 blocks and writes nothing. With one path
+/// nothing can differ, so the run is clean and writes its file.
 #[test]
-fn a_baseline_with_an_rgbcx_disagreement_writes_nothing() {
+fn a_baseline_with_a_path_disagreement_writes_nothing() {
     let dir = two_images("disagree");
     let (_hd, hashes) = mode("disagree-hashes");
-    // The rgbcx side differs from every path's output, so each of the 4 + 2 blocks is a mismatch.
     let s = run_in(
         "bc4",
         &dir,
@@ -841,14 +812,15 @@ fn a_baseline_with_an_rgbcx_disagreement_writes_nothing() {
         Some(&hashes),
         ONE_OF_4,
         every_image,
-        |_, d| {
-            cmp(d, || "disagree".to_string(), |_| [1u8; 4], || [2u8; 4]);
-        },
+        split_check,
     );
-    assert_eq!(s.mismatches, 6, "{}", s.line);
-    assert!(
-        !hashes.dir.join("bc4.txt").exists(),
-        "a baseline with a mismatch must not be saved"
+    let several = paths::paths().len() >= 2;
+    assert_eq!(s.mismatches, if several { 6 } else { 0 }, "{}", s.line);
+    assert_eq!(
+        hashes.dir.join("bc4.txt").exists(),
+        !several,
+        "a baseline with a mismatch must not be saved: {}",
+        s.line
     );
 }
 
@@ -925,7 +897,6 @@ fn an_all_skipped_corpus_publishes_nothing_and_fails_its_check() {
             d,
             || "alpha".to_string(),
             |p| bcenc::bc1_encode_block_alpha_on(p, px, mask, false, Bc1Search::Default),
-            || encoders_sys::bc1_encode_block_alpha(px, mask, false),
         );
     };
     let run = |hashes: &HashMode| {
@@ -1066,18 +1037,17 @@ fn split_check(px: &Block, s: &mut Sink) {
                 [2u8; 4]
             }
         },
-        || panic!("the rgbcx encode ran in a check run"),
     );
 }
 
-/// All paths agree, so a baseline of it has no mismatch (its rgbcx side is the same constant).
+/// All paths agree, so a baseline of it has no mismatch.
 fn flat_check(px: &Block, s: &mut Sink) {
     let _ = px;
-    cmp(s, || "flat".to_string(), |_| [1u8; 4], || [1u8; 4]);
+    cmp(s, || "flat".to_string(), |_| [1u8; 4]);
 }
 
 #[test]
-fn a_check_run_never_encodes_with_rgbcx_and_flags_a_path_that_differs() {
+fn a_check_run_flags_a_path_that_differs() {
     let dir = two_images("lazy");
     let (_hd, hashes) = mode("lazy-hashes");
     let flat = |check: fn(&Block, &mut Sink)| {
@@ -1085,8 +1055,8 @@ fn a_check_run_never_encodes_with_rgbcx_and_flags_a_path_that_differs() {
     };
     let base = flat(flat_check);
     assert_eq!(base.mismatches, 0, "{}", base.line);
-    // With one path there is nothing to differ and `split_check`'s rgbcx side must still not run; with several,
-    // 4 + 2 blocks each differ between paths (the digests, of the first path only, still match).
+    // With one path there is nothing to differ; with several, 4 + 2 blocks each differ between paths (the digests,
+    // of the first path only, still match).
     let want = if paths::paths().len() < 2 { 0 } else { 6 };
     let checked = flat(split_check);
     assert_eq!(checked.mismatches, want, "{}", checked.line);

@@ -1,4 +1,3 @@
-use encoders_sys::{bc1_decode_block, Bc1Model};
 use engine::config::*;
 use engine::dds::*;
 use engine::decode::*;
@@ -19,6 +18,8 @@ fn bc1_block(c0: u16, c1: u16, sel: [u8; 4]) -> [u8; 8] {
     [a[0], a[1], b[0], b[1], sel[0], sel[1], sel[2], sel[3]]
 }
 
+/// The texcore NVIDIA decode equals rgbcx's (`unpack_bc1` in `bc1_approx_mode` NVIDIA), through the pins: the run
+/// that wrote them also asserted each block equal to the vendored C++, which left the build after commit e2423519.
 #[test]
 fn rust_bc1_nvidia_equals_rgbcx_on_structured_blocks() {
     let mut pins = Streams::open(
@@ -27,11 +28,6 @@ fn rust_bc1_nvidia_equals_rgbcx_on_structured_blocks() {
     );
     let mut same = |key: &str, blk: [u8; 8]| {
         let d = engine::decode::bc1_block_nvidia(&blk);
-        assert_eq!(
-            d,
-            bc1_decode_block(&blk, Bc1Model::Nvidia),
-            "block {blk:02x?}"
-        );
         pins.feed(key, d.as_flattened(), 1);
     };
     // Equal endpoints: the mode test is a strict c0 > c1.
@@ -122,11 +118,6 @@ fn rust_bc1_nvidia_equals_rgbcx_on_all_endpoint_pairs() {
                 for c1 in 0..=u16::MAX {
                     let blk = bc1_block(c0 as u16, c1, [0xE4; 4]);
                     let d = engine::decode::bc1_block_nvidia(&blk);
-                    assert_eq!(
-                        d,
-                        bc1_decode_block(&blk, Bc1Model::Nvidia),
-                        "block {blk:02x?}"
-                    );
                     h.update(d.as_flattened(), 1);
                 }
             }
@@ -149,7 +140,7 @@ fn rust_bc1_nvidia_equals_rgbcx_on_all_endpoint_pairs() {
     pins.finish(&want);
 }
 
-/// Prints ns per block for both decoders over 4,000,000 random blocks (same xorshift64 stream as above).
+/// Prints ns per block for the NVIDIA decode over 4,000,000 random blocks (same xorshift64 stream as above).
 #[test]
 #[ignore = "timing; run by hand with --release and --nocapture"]
 fn bc1_nvidia_decode_timing() {
@@ -172,14 +163,7 @@ fn bc1_nvidia_decode_timing() {
     }
     let rust = t.elapsed().as_nanos() as f64 / N as f64;
     black_box(sum);
-    let t = Instant::now();
-    let mut sum = 0u64;
-    for b in &blocks {
-        sum += u64::from(bc1_decode_block(black_box(b), Bc1Model::Nvidia)[5][1]);
-    }
-    let c = t.elapsed().as_nanos() as f64 / N as f64;
-    black_box(sum);
-    println!("rust {rust:.2} ns/block, rgbcx {c:.2} ns/block");
+    println!("rust {rust:.2} ns/block");
 }
 
 fn put(b: &mut [u8], off: usize, v: u32) {
@@ -331,8 +315,9 @@ fn reference_decode(fmt: DdsPixelFormat, w: u32, h: u32, data: &[u8]) -> Vec<[f3
             let blk = &data[(by * bw + bx) * bs..][..bs];
             let mut px = [[0f32; 4]; 16];
             match fmt {
+                // The block decoder alone, which `rust_bc1_nvidia_equals_rgbcx_*` pin to rgbcx's NVIDIA decode.
                 DdsPixelFormat::Bc1 { .. } => {
-                    let d = bc1_decode_block(blk.try_into().unwrap(), Bc1Model::Nvidia);
+                    let d = engine::decode::bc1_block_nvidia(blk.try_into().unwrap());
                     for (o, p) in px.iter_mut().zip(d) {
                         *o = p.map(f32::from);
                     }
@@ -490,8 +475,8 @@ fn encode_write_read_decode_round_trip_every_format_and_header_form() {
         ),
     ];
     let (w, h) = (24u32, 12u32);
-    // The BC1 levels' decoded pixels, pinned where `reference_decode` compares them with rgbcx: one key per header
-    // form, sRGB setting and mip.
+    // The BC1 levels' decoded pixels, pinned (written while `reference_decode` compared them with rgbcx): one key per
+    // header form, sRGB setting and mip.
     let mut pins = Pins::open(
         &pins::test_dir("dds_read"),
         "encode_write_read_decode_round_trip_every_format_and_header_form",
@@ -833,6 +818,8 @@ fn bc4_and_bc5_decode_layouts() {
     assert_eq!(p[0], [200, 100, 0, 255]);
 }
 
+/// `decode_level` decodes BC1 as rgbcx's NVIDIA model does, through the pin (written while the test also compared it
+/// with the vendored C++, which left the build after commit e2423519).
 #[test]
 fn bc1_decodes_through_rgbcx_as_nvidia() {
     let block = [0x1f, 0xf8, 0xe0, 0x07, 0x1b, 0x1b, 0x1b, 0x1b];
@@ -840,7 +827,6 @@ fn bc1_decodes_through_rgbcx_as_nvidia() {
     else {
         panic!()
     };
-    assert_eq!(px, bc1_decode_block(&block, Bc1Model::Nvidia).to_vec());
     let mut pins = Pins::open(
         &pins::test_dir("dds_read"),
         "bc1_decodes_through_rgbcx_as_nvidia",

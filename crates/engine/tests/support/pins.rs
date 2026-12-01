@@ -15,10 +15,10 @@
 //! Two identical copies (line endings aside): `bcenc/tests/support/pins.rs` and `engine/tests/support/pins.rs`;
 //! `engine/tests/pins_harness.rs` fails when they differ, so change both. Each is shared through `#[path]` by its
 //! crate's test binaries and unit tests (bcenc's `coverage_pins`, the engine's `encode::test_pins`); bcenc's copy also
-//! by its quality example and `encoders-sys/tests/bc4ref.rs`, the engine's by `cli/tests/cli_convert.rs`.
+//! by its quality example, the engine's by `cli/tests/cli_convert.rs`.
 #![allow(
     dead_code,
-    reason = "shared by test binaries, unit tests and an example of bcenc, encoders-sys, the engine and the CLI; each uses a subset and no item is dead in all"
+    reason = "shared by test binaries, unit tests and an example of bcenc, the engine and the CLI; each uses a subset and no item is dead in all"
 )]
 
 use std::collections::BTreeMap;

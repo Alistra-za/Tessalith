@@ -144,9 +144,10 @@ fn identity_entries(
         .collect()
 }
 
-/// The `cutout_bc3_t200` pin only means something if the cutoff changes bytes: its mip 0 alpha blocks equal the BC3
-/// encode with cutoff 201 (`gt` 200), and at least one of them differs from the default-cutoff (128) encode. The
-/// written alpha halves are pinned under the caller's name (`pins/encode_versions/<caller>.json`).
+/// The `cutout_bc3_t200` pin only means something if the cutoff changes bytes: its mip 0 alpha blocks equal `bcenc`'s
+/// BC3 encode with cutoff 201 (`gt` 200), and at least one of them differs from the default-cutoff (128) encode. The
+/// written alpha halves are pinned under the caller's name (`pins/encode_versions/<caller>.json`); the run that wrote
+/// the pin also compared them with the vendored C++ rgbcx at cutoff 201 (it left the build after commit e2423519).
 fn t200_pins_the_cutoff(d: &Path) {
     let bytes = std::fs::read(out_dir(d, "cov/").join("textures/c/cutout_bc3_t200.dds")).unwrap();
     let dds = engine::dds::read_dds(&bytes).unwrap();
@@ -163,14 +164,12 @@ fn t200_pins_the_cutoff(d: &Path) {
         .enumerate()
     {
         let blk: &[[u8; 4]; 16] = blk.try_into().unwrap();
-        let alpha = |cut| encoders_sys::bc3_encode_block(blk, 5, cut, false)[..8].to_vec();
+        let alpha = |cut| bcenc::bc3_encode_block(blk, 5, NonZeroU8::new(cut).unwrap(), false);
         let got = &dds.data[b * 16..b * 16 + 8];
-        assert_eq!(got, alpha(201), "block {b}");
+        assert_eq!(got, &alpha(201)[..8], "block {b}");
         written.update(got, 1);
-        // The control: the default cutoff's alpha half, from bcenc.
-        let default_cut = bcenc::bc3_encode_block(blk, 5, NonZeroU8::new(128).unwrap(), false);
-        assert_eq!(default_cut[..8], alpha(128), "block {b}: bcenc at cut 128");
-        differs += (got != &default_cut[..8]) as u32;
+        // The control: the default cutoff's alpha half.
+        differs += (got != &alpha(128)[..8]) as u32;
     }
     pins.finish_range(key, written);
     pins.finish(&[expect(key, 64 / 4 * (64 / 4), 8)]);

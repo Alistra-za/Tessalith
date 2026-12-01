@@ -1,13 +1,13 @@
-//! `bcenc`'s BC3 encode equals the vendored rgbcx (`encode_bc3_hq(18, .., rad, BC4_USE_ALL_MODES | BC4_SDC_SEARCH |
-//! BC4_SDC_GUARD128 | cut << 8)` through `encoders_sys`, plain or perceptual weights) on the alpha classes paired with
-//! the colour classes. The comparisons go through the hidden `bc3_encode_block_raw_cut_on` on every code path the
+//! `bcenc`'s BC3 encode equals rgbcx (`encode_bc3_hq(18, .., rad, BC4_USE_ALL_MODES | BC4_SDC_SEARCH |
+//! BC4_SDC_GUARD128 | cut << 8)`, plain or perceptual weights) on the alpha classes paired with the colour classes,
+//! through the pins (`support/pins.rs`, `tests/pins/bc3/<test>.json`, keyed by radius, cut and weights). The pins are
+//! rgbcx's bytes: the run that wrote them also asserted each block equal to the vendored C++, which left the build
+//! after commit e2423519. The encodes go through the hidden `bc3_encode_block_raw_cut_on` on every code path the
 //! machine has (`support/paths.rs`); it takes the cut as rgbcx's flags do (0 is 128). `bc3_encode_block`, the engine's
-//! entry, takes it as a `NonZeroU8` and is checked against that. `Bc1Search::Fast` equals rgbcx's
-//! `encode_bc3_hq(BC1_FAST_LEVEL, ..)`. Each path equals the first, and the first equals rgbcx; the first path's
-//! bytes are pinned (`support/pins.rs`, `tests/pins/bc3/<test>.json`), keyed by radius, cut and weights.
+//! entry, takes it as a `NonZeroU8` and is checked against that. `Bc1Search::Fast` is rgbcx's
+//! `encode_bc3_hq(BC1_FAST_LEVEL, ..)`. Each path equals the first, and the first path's bytes are pinned.
 use bcenc::{
     bc1_encode_block, bc3_encode_block, bc3_encode_block_raw_cut_on, bc4_encode_alpha, Bc1Search,
-    BC1_FAST_LEVEL,
 };
 use std::fmt::Write as _;
 use std::num::NonZeroU8;
@@ -41,8 +41,7 @@ fn same(px: &[[u8; 4]; 16], rad: u32, cut: u8, perceptual: bool) -> [u8; 16] {
     same_with(px, rad, cut, perceptual, Bc1Search::Default)
 }
 
-/// [`same`] at `search`: every path against the first, the first against rgbcx at the level `search` stands for (level
-/// 18 for `Default`); returns the first path's bytes.
+/// [`same`] at `search`: every path against the first; returns the first path's bytes.
 fn same_with(
     px: &[[u8; 4]; 16],
     rad: u32,
@@ -62,17 +61,6 @@ fn same_with(
             all[0].name()
         );
     }
-    let want = match search {
-        Bc1Search::Default => encoders_sys::bc3_encode_block(px, rad, cut, perceptual),
-        Bc1Search::Fast => {
-            encoders_sys::bc3_encode_block_level(px, rad, cut, BC1_FAST_LEVEL, perceptual)
-        }
-    };
-    assert_eq!(
-        first, want,
-        "bc3 {search:?} on path {}, radius {rad}, cut {cut}, perceptual {perceptual}: texels {px:?}\n  bcenc {first:?}\n  rgbcx {want:?}",
-        all[0].name()
-    );
     first
 }
 
@@ -183,9 +171,10 @@ fn schedule_file() -> PathBuf {
     pins::test_dir("bc3").join("bc3_equals_rgbcx_for_every_cut.schedule.json")
 }
 
-/// The original draw loop, which decides from the encoder output how many draws each cut takes: every drawn block
-/// against rgbcx at both cuts, the distinguishing ones at every radius and at cut 0 too, until [`WANTED`] draws tell
-/// the cuts apart. Writes what it found to `file`, as `[{"cut": c, "draws": n, "found": [i, j, k]}, ..]`.
+/// The original draw loop, which decides from the encoder output how many draws each cut takes: every drawn block on
+/// every path at both cuts, the distinguishing ones at every radius and at cut 0 too, until [`WANTED`] draws tell the
+/// cuts apart. Writes what it found to `file`, as `[{"cut": c, "draws": n, "found": [i, j, k]}, ..]`. The committed
+/// schedule was written while each of those blocks was also asserted equal to the C++ rgbcx.
 fn write_schedule(file: &std::path::Path) {
     let (colour, mut r) = every_cut_inputs();
     let mut n = 0usize;
@@ -281,13 +270,13 @@ fn cut_key(cut: u8, rad: Option<u32>, at: &str) -> String {
 /// (the guard only acts when the search would move more texels across the cut than the mode-loop block does), so a
 /// wrong cut by one would pass a test on arbitrary blocks. For each c this draws blocks with 1 to 6 texels exactly on c
 /// and the rest within a random range of it until three give different alpha bytes at c and c + 1 (radius 5), and
-/// compares every drawn block with rgbcx at both cuts, the three at every radius and at cut 0 too.
+/// pins every drawn block at both cuts, the three at every radius and at cut 0 too.
 ///
 /// How many draws a cut takes depends on the encoder's output, so the draw counts and the three distinguishing draws
 /// per cut are a schedule (`bc3_equals_rgbcx_for_every_cut.schedule.json` beside the pin file), written once by
 /// [`write_schedule`] in an accept run that finds it missing. Every run replays exactly that schedule, asserts that the
-/// alpha bytes at cut and cut + 1 differ at exactly its distinguishing draws, and pins every block (each stream's
-/// weights alternate draw by draw, as drawn).
+/// alpha bytes at cut and cut + 1 differ at exactly its distinguishing draws, and checks every block against the pins
+/// (each stream's weights alternate draw by draw, as drawn).
 #[test]
 fn bc3_equals_rgbcx_for_every_cut() {
     let file = schedule_file();

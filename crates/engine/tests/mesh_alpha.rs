@@ -388,7 +388,9 @@ fn the_mesh_beats_the_shader_default_and_its_threshold_is_clamped() {
 }
 
 /// Note FM: the threshold a mesh gives a BC3 cutout reaches the encoder's alpha guard as its cutoff (`gt` 200 passes
-/// from 201), so the written alpha block equals rgbcx's guarded at 201, which differs from the default guard.
+/// from 201), so the written alpha block equals rgbcx's guarded at 201, which differs from the default guard. The
+/// written blocks equal `bcenc`'s at 201 and the pin, which the run that wrote it also compared with the vendored C++
+/// rgbcx (it left the build after commit e2423519).
 #[test]
 fn a_mesh_threshold_reaches_the_bc3_guard() {
     let d = tempfile::tempdir().unwrap();
@@ -421,19 +423,13 @@ fn a_mesh_threshold_reaches_the_bc3_guard() {
     let mut not_default = 0;
     for (b, src) in gathered.chunks(16).enumerate() {
         let src: &[[u8; 4]; 16] = src.try_into().unwrap();
-        let guarded = |cut| encoders_sys::bc3_encode_block(src, rad, cut, false);
+        let guarded =
+            |cut| bcenc::bc3_encode_block(src, rad, std::num::NonZeroU8::new(cut).unwrap(), false);
         let got = &out[b * 16..b * 16 + 8];
         assert_eq!(got, &guarded(201)[..8], "block {b}");
         written.update(got, 1);
-        // The control: the default cutoff's alpha half, from bcenc.
-        let default_cut =
-            bcenc::bc3_encode_block(src, rad, std::num::NonZeroU8::new(128).unwrap(), false);
-        assert_eq!(
-            default_cut[..8],
-            guarded(128)[..8],
-            "block {b}: bcenc at cut 128"
-        );
-        not_default += (got != &default_cut[..8]) as u32;
+        // The control: the default cutoff's alpha half.
+        not_default += (got != &guarded(128)[..8]) as u32;
     }
     pins.finish_range(&key, written);
     pins.finish(&[pins::expect(&key, 64 / 4 * (64 / 4), 8)]);

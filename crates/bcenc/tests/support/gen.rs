@@ -1,17 +1,17 @@
 //! Test inputs for the BC4-family and BC1 tests: a deterministic xorshift `Rng`, the mixed `blocks` set, the BC4 and
 //! BC3-alpha classes and the BC1 transparency masks; the BC1 colour classes live in `bc1_classes.rs` and are
 //! re-exported here. Shared by `crates/bcenc/tests`, the crate's unit tests (the crate-level `gen` module, through
-//! `#[path]`) and the encoders-sys and engine BC4 reference tests. No crate dependencies.
+//! `#[path]`) and the engine BC4 reference tests. No crate dependencies.
 #![allow(
     dead_code,
-    reason = "shared by the unit tests, examples/speed, the bc1, bc1_alpha, bc3, bc4 and levels tests, the engine encode and mesh_alpha tests and encoders-sys/tests/bc4ref.rs; each uses a subset and no item is dead in all"
+    reason = "shared by the unit tests, examples/speed, the bc1, bc1_alpha, bc3, bc4, bc4_search and levels tests and the engine encode and mesh_alpha tests; each uses a subset and no item is dead in all"
 )]
 
 #[path = "bc1_classes.rs"]
 mod bc1_classes;
 #[allow(
     unused_imports,
-    reason = "the bc4, engine encode, engine mesh_alpha and encoders-sys bc4ref includers use none of the four re-exports; the bc3 test and examples/speed use only colour_classes, the bc1, bc1_alpha and levels tests also COLOUR_CLASSES, and the unit tests all four"
+    reason = "the bc4, bc4_search, engine encode and engine mesh_alpha includers use none of the four re-exports; the bc3 test and examples/speed use only colour_classes, the bc1, bc1_alpha and levels tests also COLOUR_CLASSES, and the unit tests all four"
 )]
 pub use bc1_classes::{colour_classes, round_code, round_code_midpoint, COLOUR_CLASSES};
 
