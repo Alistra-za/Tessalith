@@ -471,27 +471,70 @@ fn an_unscoped_filter_fallback_a_source_rule_can_change_is_qualified() {
     assert_eq!(shown, ["Kaiser (Box unless a rule applies)"], "{shown:?}");
 }
 
+/// Note NC9: a suffix branch's preview cannot know a file's path, so a rule scoped by a glob may still reach its files.
+/// A `cs-quality`-based preset with Kaiser in `[defaults]`, linear BC7 on Diffuse, and BC6H for diffuse maps under
+/// `**/armor/**` shows the Diffuse row and its `_d` branch qualified: an armour `_d` file in BC6H keeps Kaiser.
+#[test]
+fn a_branch_qualifies_the_fallback_for_a_rule_on_a_path() {
+    use engine::config::Subtype;
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(
+        d.path().join("armor.toml"),
+        "schema_version = 1\nid = \"armor\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\ntarget = \"cs\"\n\n\
+[defaults]\nmips = { filter = \"kaiser\" }\n\n[subtypes.diffuse]\ncolor = { content = \"linear\" }\n\n\
+[[rules]]\nmatch = { glob = \"**/armor/**\", subtypes = [\"diffuse\"] }\n\
+overrides = { format = \"bc6h_uf16\", color = { tag = \"n/a\" } }\n",
+    )
+    .unwrap();
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    m.user_presets = Some(d.path().to_path_buf());
+    m.open_presets();
+    m.presets_model().select("armor");
+    assert_eq!(m.presets_model().status(), &Ok(()));
+    let (shown, _) = kaiser_combos_in(m, Subtype::Diffuse, Some("d"));
+    assert_eq!(
+        shown,
+        [
+            "Kaiser (Box unless a rule applies)",
+            "Kaiser (Box unless a rule applies)"
+        ],
+        "the row's combo, then the branch's: {shown:?}"
+    );
+}
+
 /// Opens the Vanilla row of `st` and returns the closed combos whose value starts with "Kaiser".
 fn kaiser_combos(
     m: AppModel,
     st: engine::config::Subtype,
+) -> (Vec<String>, Harness<'static, AppModel>) {
+    kaiser_combos_in(m, st, None)
+}
+
+/// [`kaiser_combos`] with the row's `branch` suffix branch open too.
+fn kaiser_combos_in(
+    m: AppModel,
+    st: engine::config::Subtype,
+    branch: Option<&str>,
 ) -> (Vec<String>, Harness<'static, AppModel>) {
     use eframe::egui::accesskit::Role;
     use sdc_gui::ui::settings_panel::subtype_label;
     let mut h = harness(m);
     h.run();
     collapse_pbr(&mut h);
-    let header = format!("{} — ", subtype_label(st));
-    h.query_all_by_role(Role::Button)
-        .chain(h.query_all_by_role(Role::DisclosureTriangle))
-        .find(|n| {
-            n.accesskit_node()
-                .label()
-                .is_some_and(|l| l.starts_with(&header))
-        })
-        .expect("the row")
-        .click();
-    h.run();
+    let headers = std::iter::once(format!("{} — ", subtype_label(st)))
+        .chain(branch.map(|b| format!("_{b} — ")));
+    for header in headers {
+        h.query_all_by_role(Role::Button)
+            .chain(h.query_all_by_role(Role::DisclosureTriangle))
+            .find(|n| {
+                n.accesskit_node()
+                    .label()
+                    .is_some_and(|l| l.starts_with(&header))
+            })
+            .unwrap_or_else(|| panic!("no header {header}"))
+            .click();
+        h.run();
+    }
     let shown = h
         .query_all_by_role(Role::ComboBox)
         .filter_map(|n| n.accesskit_node().value().map(|v| v.to_string()))

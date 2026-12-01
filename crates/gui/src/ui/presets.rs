@@ -723,7 +723,7 @@ fn field_row(
                 f.why,
             );
             if f.unless_rule {
-                text.push_str(", except files a rule of this preset gives another format, colour or alpha (by path, alpha or bit depth), which may keep it.");
+                text.push_str(", except files a rule of this preset applies to (by path, set, alpha or bit depth) that sets the mip filter itself, or another format, colour or alpha: those may keep it or use the rule's filter.");
             } else {
                 text.push('.');
             }

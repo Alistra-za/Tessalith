@@ -192,19 +192,29 @@ pub struct FilterFallback {
     pub to: MipFilter,
     /// Why the shown profile may not use its filter (`filter::filter_allowed`).
     pub why: &'static str,
-    /// A rule the shown profile leaves out (one on a path, alpha or bit depth) may apply to some files and set their
-    /// format, colour, alpha or filter, so those files may keep the filter: the fallback holds only where none does.
+    /// A rule the shown profile leaves out may apply to some files and set their filter, format, colour or alpha, so
+    /// those files may keep the filter or use another: the fallback holds only where no such rule applies.
     pub unless_rule: bool,
 }
 
-/// Whether `r` sets the filter or a field `filter::filter_allowed` reads (format, colour, alpha), so it can decide
-/// whether a profile keeps an unscoped filter (Note NC9).
-fn touches_filter(r: &engine::presets::Rule) -> bool {
+/// Whether `r` may reach files of sub-type `st` (named with canonical suffix `canon`, for a branch) and set the filter
+/// or a field `filter::filter_allowed` reads (format, colour, alpha), so some of them may not take the fallback (Note
+/// NC9). Only the rule's sub-type lists and suffix rule it out; a condition the preview cannot judge (a path glob,
+/// `set_has`, alpha or bit depth) never does, so the qualifier errs towards showing.
+fn may_change_filter(r: &engine::presets::Rule, st: Subtype, canon: Option<&str>) -> bool {
+    let m = &r.matcher;
     let o = &r.overrides;
-    ["format", "color", "alpha"]
-        .iter()
-        .any(|k| o.get(k).is_some())
-        || o.pointer("/mips/filter").is_some()
+    r.subtype.is_none_or(|s| s == st)
+        && (m.subtypes.is_empty() || m.subtypes.contains(&st))
+        && canon.is_none_or(|c| {
+            m.suffix
+                .as_deref()
+                .is_none_or(|s| s.eq_ignore_ascii_case(c))
+        })
+        && (["format", "color", "alpha"]
+            .iter()
+            .any(|k| o.get(k).is_some())
+            || o.pointer("/mips/filter").is_some())
 }
 
 /// What is known of a file a branch addresses: its sub-type, its canonical suffix, and the alias it is named with.
@@ -1059,10 +1069,10 @@ impl PresetsModel {
                             facts.applies(r) == Some(true)
                                 && r.overrides.pointer("/mips/filter").is_some()
                         });
-                        // A rule the preview leaves out (on alpha or bit depth) may change the outcome for some files.
-                        let unless_rule = rules
-                            .iter()
-                            .any(|r| facts.applies(r).is_none() && touches_filter(r));
+                        // A rule this profile does not already hold may change the outcome for some files.
+                        let unless_rule = rules.iter().any(|r| {
+                            facts.applies(r) != Some(true) && may_change_filter(r, st, Some(&canon))
+                        });
                         let profile = with_own.and_then(|(d, _)| finish_branch(d));
                         let filter_fallback = profile
                             .as_ref()
@@ -1097,11 +1107,7 @@ impl PresetsModel {
                 });
                 let weighting_inherited = weighting_doc.and_then(|d| finish(d).ok());
                 // The row's profile applies no rule, so any rule that may reach this sub-type may change the outcome.
-                let unless_rule = rules.iter().any(|r| {
-                    r.subtype.is_none_or(|s| s == st)
-                        && (r.matcher.subtypes.is_empty() || r.matcher.subtypes.contains(&st))
-                        && touches_filter(r)
-                });
+                let unless_rule = rules.iter().any(|r| may_change_filter(r, st, None));
                 let filter_fallback = profile
                     .as_ref()
                     .ok()
