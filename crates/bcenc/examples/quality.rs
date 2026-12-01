@@ -37,7 +37,8 @@ use std::time::Instant;
 use bcenc::bc1::palette::dual_palette;
 use encoders_sys::gather_blocks;
 
-// The pin harness of the crate's tests, for `rust_variants_are_their_cpp_levels`.
+// The pin harness of the crate's tests, for `rust_variants_are_their_cpp_levels` and
+// `decoders_and_scores_equal_rgbcx`.
 #[cfg(test)]
 #[path = "../tests/support/pins.rs"]
 mod pins;
@@ -507,6 +508,83 @@ mod tests {
             .map(|c| (f64::from(img.px[0][c]) - f64::from(dec[c])).powi(2))
             .sum();
         assert_eq!(sse(&img, &out, NVIDIA), want);
+    }
+
+    /// The scorer's decoders against rgbcx's: [`decode`]'s R, G, B for both decoder models, block by block, and
+    /// [`sse`]'s score per image, on the fixture blocks laid out as a 32 x 32 image and cropped to 30 x 29 (edge
+    /// padding), for the 21 variants the C++ era compared, each followed by four hand-built blocks (four-colour,
+    /// three-colour and equal endpoints with selectors 0, 1, 2, 3 in every row). The pins
+    /// (`tests/pins/quality/decoders_and_scores_equal_rgbcx.json`, one decoded and one score key per size, variant
+    /// and model) were written at commit e2423519 from rgbcx's `unpack_bc1`. The `cpp:0` to `cpp:18` variants' blocks
+    /// (rgbcx's encoder at each level, which left the build with it) are stored beside the pins
+    /// (`decoders_and_scores_equal_rgbcx.blocks.txt`); `rust:default` and `rust:fast` are encoded here.
+    #[test]
+    fn decoders_and_scores_equal_rgbcx() {
+        let dir = pins::test_dir("quality");
+        let text = std::fs::read_to_string(dir.join("decoders_and_scores_equal_rgbcx.blocks.txt"))
+            .expect("the stored cpp variants' blocks");
+        // "<variant> <w>x<h> <hex of the image's blocks>" per line.
+        let stored: std::collections::HashMap<(String, String), Vec<[u8; 8]>> = text
+            .lines()
+            .map(|l| {
+                let f: Vec<&str> = l.split(' ').collect();
+                assert_eq!(f.len(), 3, "line {l:.40}");
+                let bytes: Vec<u8> = (0..f[2].len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&f[2][i..i + 2], 16).expect("hex"))
+                    .collect();
+                let blocks = bytes.as_chunks::<8>().0.to_vec();
+                ((f[0].to_string(), f[1].to_string()), blocks)
+            })
+            .collect();
+        assert_eq!(stored.len(), 2 * 19, "19 cpp variants at 2 sizes");
+        let blocks = fixture_blocks();
+        let texel = |x: usize, y: usize| blocks[(y / 4) * 8 + x / 4][(y % 4) * 4 + x % 4];
+        let mut variants: Vec<String> = (0..=18).map(|l| format!("cpp:{l}")).collect();
+        variants.extend(["rust:default".to_string(), "rust:fast".to_string()]);
+        let hand: [[u8; 8]; 4] = [
+            [0x1F, 0xF8, 0xE0, 0x07, 0xE4, 0xE4, 0xE4, 0xE4],
+            [0xE0, 0x07, 0x1F, 0xF8, 0xE4, 0xE4, 0xE4, 0xE4],
+            [0x4D, 0x9A, 0x4D, 0x9A, 0xE4, 0xE4, 0xE4, 0xE4],
+            [0xFF, 0xFF, 0x00, 0x00, 0x1B, 0x1B, 0x1B, 0x1B],
+        ];
+        let mut s = pins::Streams::open(&dir, "decoders_and_scores_equal_rgbcx");
+        let mut want = Vec::new();
+        for (w, h) in [(32, 32), (30, 29)] {
+            let px: Vec<[u8; 4]> = (0..h)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .map(|(x, y)| texel(x, y))
+                .collect();
+            let img = image(w, h, px);
+            let size = format!("{w}x{h}");
+            for v in &variants {
+                let coded: Vec<[u8; 8]> = match encoder(v) {
+                    Some(enc) => img.blocks.iter().map(enc).collect(),
+                    None => stored[&(v.clone(), size.clone())].clone(),
+                };
+                assert_eq!(coded.len(), img.blocks.len(), "{v} {size}");
+                // The stored blocks of the levels bcenc ports are its bytes at that level.
+                if let Some(level) = v.strip_prefix("cpp:").map(|l| l.parse::<u32>().unwrap()) {
+                    if bcenc::bc1::LEVELS.contains(&level) {
+                        for (b, c) in img.blocks.iter().zip(&coded) {
+                            let r = bcenc::bc1_encode_block_level(b, level, true, false);
+                            assert_eq!(&r, c, "{v} {size}: stored block");
+                        }
+                    }
+                }
+                let out: Vec<[u8; 8]> = coded.into_iter().chain(hand).collect();
+                for (name, k) in [("nvidia", NVIDIA), ("amd", AMD)] {
+                    let key = format!("{size}:{v}:{name}");
+                    for blk in &out {
+                        s.feed(&format!("{key}:decoded"), decode(blk, k).as_flattened(), 1);
+                    }
+                    s.feed(&format!("{key}:sse"), &sse(&img, &out, k).to_le_bytes(), 1);
+                    want.push(pins::expect(format!("{key}:decoded"), out.len() as u64, 48));
+                    want.push(pins::expect(format!("{key}:sse"), 1, 8));
+                }
+            }
+        }
+        s.finish(&want);
     }
 
     #[test]
