@@ -67,6 +67,14 @@ impl Follow {
 }
 
 impl Command {
+    /// Note NC5: the step id of the preset switch this step is (`Follow::PresetPin::step`), if it is one.
+    pub fn switch_step(&self) -> Option<&str> {
+        self.follow.iter().find_map(|f| match f {
+            Follow::PresetPin { step, .. } => Some(step.as_str()),
+            _ => None,
+        })
+    }
+
     fn record_prune(&mut self, side: usize, key: String, word: String) {
         let opposite = &mut self.normal_prunes[1 - side];
         if opposite.get(&key) == Some(&word) {
@@ -89,6 +97,9 @@ pub struct History {
     pub retype_untouched: Vec<(String, serde_json::Value)>,
     /// A deliberate Undo of a shader follow survives the replan it starts.
     pub(super) normal_followed: std::collections::HashSet<String>,
+    /// Note NC12: the step id of the last preset switch the `LIMIT` pushed off the undo stack. With no switch left on
+    /// the stack it is the switch in force, so its unsettled pins still apply (`AppModel::requeue_pins`).
+    pub evicted_switch: Option<String>,
 }
 
 impl History {
@@ -119,7 +130,10 @@ impl History {
         }
         self.undo.push(c);
         if self.undo.len() > Self::LIMIT {
-            self.undo.remove(0);
+            let gone = self.undo.remove(0);
+            if let Some(step) = gone.switch_step() {
+                self.evicted_switch = Some(step.to_string());
+            }
         }
     }
 
@@ -207,6 +221,7 @@ impl History {
         self.redo.clear();
         self.retype_untouched.clear();
         self.normal_followed.clear();
+        self.evicted_switch = None;
     }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()

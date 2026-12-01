@@ -668,6 +668,38 @@ fn a_switch_during_a_plan_uses_the_landed_formats() {
     pinned_bc1(&m, LO);
 }
 
+/// Final review finding 1 (Note NC12): two switches before either plan settles, then more distinct edits than history
+/// keeps, so both switch steps leave Undo. The active switch's pin is still written, as a step of its own: history
+/// eviction never drops it. Catches the settle that checks the active pin against the undo stack once an older pin is
+/// held, and drops both.
+#[test]
+fn history_eviction_keeps_the_active_switchs_pin() {
+    use sdc_gui::model::history::{Follow, History};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = on_compact(d.path(), &[("hdr", HDR)]);
+    m.set_preset(Some("cs-quality".into()));
+    m.set_preset(Some("hdr".into()));
+    // Distinct steps that start no plan, so the switches' plan is still the one out: 201 re-planning edits take minutes.
+    for i in 0..=History::LIMIT {
+        m.edit_docs("Change Mips", None, false, move |p, _| {
+            p.set_file_value(HI, "mips.levels", &json!(1 + i % 3));
+        });
+    }
+    assert!(m.full_plan_pending(), "premise: no plan settled yet");
+    assert_eq!(m.history.undo.len(), History::LIMIT, "premise: no merge");
+    assert!(
+        m.history.undo.iter().all(|c| !c
+            .follow
+            .iter()
+            .any(|f| matches!(f, Follow::PresetPin { .. }))),
+        "premise: both switch steps left Undo"
+    );
+    idle(&mut m);
+    assert_eq!(preset_of(&m).as_deref(), Some("hdr"));
+    pinned_bc1(&m, LO);
+    assert_eq!(m.history.undo.last().unwrap().label, "Keep format");
+}
+
 /// Saving a preset in the Presets editor writes no project step, so nothing is pinned: the 8-bit file is Blocked, its
 /// Problems row shows the source's reason, and its Go to opens the Format row.
 #[test]

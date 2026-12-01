@@ -5039,37 +5039,34 @@ impl AppModel {
     /// `pins` (taken from `follow`) and `held_pins` sorted again by the switch step each names
     /// (`Follow::PresetPin::step`), as the undo stack now stands. The pins of the latest switch on the stack are queued
     /// for the settled plan; an earlier switch's are held until an Undo returns to it; a switch no longer on the stack
-    /// (undone) drops its pins. A pin that already ran is in neither list, so an undone pin step is never written
-    /// again. A queued pin is written only with the Redo stack empty: into its switch's step when that step is on top
-    /// and still takes merges, else as a step of its own (`follow_step`).
+    /// (undone) drops its pins. Note NC12: with no switch on the stack, the last switch history evicted
+    /// (`History::evicted_switch`) is the latest, so eviction never drops the active switch's pins; an older evicted
+    /// switch's held pins are dropped. A pin that already ran is in neither list, so an undone pin step is never
+    /// written again. A queued pin is written only with the Redo stack empty: into its switch's step when that step is
+    /// on top and still takes merges, else as a step of its own (`follow_step`).
     fn requeue_pins(&mut self, mut pins: Vec<(history::Follow, String)>) {
         pins.append(&mut self.held_pins);
-        let switch_of = |c: &history::Command| {
-            c.follow.iter().find_map(|f| match f {
-                history::Follow::PresetPin { step, .. } => Some(step.clone()),
-                _ => None,
-            })
-        };
-        let switches: Vec<(usize, String)> = self
+        let switches: Vec<String> = self
             .history
             .undo
             .iter()
-            .enumerate()
-            .filter_map(|(i, c)| Some((i, switch_of(c)?)))
+            .filter_map(history::Command::switch_step)
+            .map(str::to_string)
             .collect();
-        let latest = switches.last().map(|(i, _)| *i);
+        let latest = switches
+            .last()
+            .cloned()
+            .or_else(|| self.history.evicted_switch.clone());
         for (f, key) in pins {
             let history::Follow::PresetPin { step, .. } = &f else {
                 continue;
             };
-            match switches.iter().find(|(_, s)| s == step).map(|(i, _)| *i) {
-                Some(i) if Some(i) == latest => {
-                    if !self.follow.iter().any(|(g, _)| *g == f) {
-                        self.follow.push((f, key));
-                    }
+            if latest.as_ref() == Some(step) {
+                if !self.follow.iter().any(|(g, _)| *g == f) {
+                    self.follow.push((f, key));
                 }
-                Some(_) => self.held_pins.push((f, key)),
-                None => {}
+            } else if switches.contains(step) {
+                self.held_pins.push((f, key));
             }
         }
     }
