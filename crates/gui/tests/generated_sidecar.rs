@@ -353,6 +353,145 @@ fn a_sidecar_repaired_by_overwrite_is_listed_by_the_next_review() {
     assert!(listed, "Review lists the sidecar the finisher writes");
 }
 
+/// A PBR project whose rock01 also writes a CS PBR JSON, saved: every record its export makes is known before the run.
+fn cs_project(dir: &std::path::Path) -> AppModel {
+    use sdc_gui::model::cs_pbr::Kind;
+    let mut m = pbr_opened_chosen_decided(dir);
+    m.set_shader(ROCK_SET, Some(engine::shader::Shader::Pbr));
+    m.add_cs_block(ROCK_SET, Kind::Txst);
+    m.set_cs_edids(ROCK_SET, Kind::Txst, &["LandscapeRock01".into()]);
+    m.save().unwrap();
+    idle(&mut m);
+    m
+}
+
+/// Selects the export's `Sidecar` rows; returns the first one's approved hash and pending changes.
+fn select_sidecar_rows(m: &mut AppModel) -> (String, sdc_gui::sets_doc::SideChanges) {
+    use sdc_gui::model::export::RowKind;
+    let mut first = None;
+    for r in &mut m.export.not_written {
+        r.selected = matches!(r.kind, RowKind::Sidecar { .. });
+        if let (RowKind::Sidecar { pending }, None) = (&r.kind, &first) {
+            first = Some((r.entry.disk_sha256.clone().unwrap(), pending.clone()));
+        }
+    }
+    first.unwrap_or_else(|| panic!("guard: a Sidecar row: {:?}", m.export.not_written))
+}
+
+/// Review, then the export from it, with no reload: whether Review listed `_sdc/generated.json` as a definite
+/// (unmarked) change, and whether the export changed its bytes.
+fn review_and_export(m: &mut AppModel) -> (bool, bool) {
+    use sdc_gui::model::review::HOVER_GENERATED;
+    let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+    m.header_export_clicked();
+    assert!(m.review.is_some(), "guard: Review is open");
+    idle(m);
+    let definite = m
+        .review_writes()
+        .also_updated
+        .iter()
+        .any(|e| e.hover == HOVER_GENERATED && e.path == side && !e.marked);
+    let before = std::fs::read(&side).ok();
+    m.export_from_review();
+    idle(m);
+    (definite, std::fs::read(&side).ok() != before)
+}
+
+/// FS-C67 (1): an Overwrite approving malformed bytes whose publication fails leaves the sidecar refused, though the
+/// flag was clear before (an export of this instance had since written a valid file). The next export's Review then
+/// does not list a write the finisher refuses. Catches the approved-malformed branch that never sets the flag.
+#[test]
+fn a_failed_repair_of_approved_malformed_bytes_keeps_the_refusal() {
+    use sdc_gui::model::cs_pbr::Kind;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cs_project(d.path());
+    export_through(&mut m);
+    idle(&mut m);
+    let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+    let bad = b"{not json".to_vec();
+    std::fs::write(&side, &bad).unwrap();
+    // The CS PBR and PGPatcher records are refused: one row approving the malformed bytes.
+    export_through(&mut m);
+    idle(&mut m);
+    select_sidecar_rows(&mut m);
+    // A valid file again, and an export without the CS PBR JSON: its write clears the flag and settles only the
+    // PGPatcher path, so the carried row keeps the CS PBR record and its approval of the malformed bytes.
+    std::fs::write(&side, b"{}").unwrap();
+    m.remove_cs_block(ROCK_SET, Kind::Txst);
+    m.save().unwrap();
+    idle(&mut m);
+    export_through(&mut m);
+    idle(&mut m);
+    assert!(
+        sidecar_record(&m, "pgp_json_sha256", &pgp_json_path(&m)).is_some(),
+        "guard: the export wrote the sidecar: {:?}",
+        m.export.notes
+    );
+    select_sidecar_rows(&mut m);
+    // The approved bytes back, read-only, so the repair cannot be published.
+    std::fs::write(&side, &bad).unwrap();
+    let writable = std::fs::metadata(&side).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&side, read_only).unwrap();
+    let ran = m.overwrite_not_written();
+    let kept = std::fs::read(&side).unwrap();
+    m.add_cs_block(ROCK_SET, Kind::Txst);
+    m.set_cs_edids(ROCK_SET, Kind::Txst, &["LandscapeRock01".into()]);
+    m.save().unwrap();
+    idle(&mut m);
+    let (definite, changed) = review_and_export(&mut m);
+    std::fs::set_permissions(&side, writable).unwrap();
+    assert_eq!(ran, Ok(()), "guard: the Overwrite ran");
+    assert_eq!(kept, bad, "guard: the repair was not published");
+    assert!(!changed, "guard: the finisher refused the sidecar");
+    assert!(!definite, "Review lists no write the finisher refuses");
+}
+
+/// FS-C67 (2): an Overwrite whose read under the lock finds a valid object (another instance repaired the file with the
+/// pending records) is refused as changed since approval, but this instance takes the map it read. The next export
+/// re-asserts the same records, which the finisher finds there (`Unchanged`), so Review lists no sidecar write.
+/// Catches a refusal that clears the flag and keeps the stale empty map.
+#[test]
+fn an_overwrite_refused_as_changed_adopts_the_valid_sidecar_it_read() {
+    use sdc_gui::sets_doc::{SetsDoc, SideWrite};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cs_project(d.path());
+    let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+    std::fs::create_dir_all(side.parent().unwrap()).unwrap();
+    std::fs::write(&side, b"{not json").unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    export_through(&mut m);
+    idle(&mut m);
+    let (approved, pending) = select_sidecar_rows(&mut m);
+    let mut other = SetsDoc::open(side.parent().unwrap().parent().unwrap());
+    assert!(
+        matches!(
+            other.overwrite_sidecar(&approved, &pending),
+            Ok(SideWrite::Written)
+        ),
+        "guard: the other instance repaired it"
+    );
+    let repaired = std::fs::read(&side).unwrap();
+    assert_eq!(
+        m.overwrite_not_written(),
+        Ok(()),
+        "guard: the Overwrite ran"
+    );
+    assert_eq!(
+        std::fs::read(&side).unwrap(),
+        repaired,
+        "guard: refused as changed"
+    );
+    let (definite, changed) = review_and_export(&mut m);
+    assert!(!changed, "guard: the finisher found the records there");
+    assert!(
+        !definite,
+        "Review lists no write the finisher does not make"
+    );
+}
+
 /// BD2/P21, superseded: the JSON hash is recorded at write time, so discarding the unsaved edits after an export
 /// does not make the next export ask about Tessalith's own JSON.
 #[test]

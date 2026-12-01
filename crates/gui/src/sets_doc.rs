@@ -889,17 +889,15 @@ impl SetsDoc {
             return Ok(SideWrite::Locked);
         };
         let path = self.sidecar_path();
-        let (disk, first) = match see_sidecar(&path) {
+        let seen = see_sidecar(&path);
+        self.observe(&seen);
+        let (disk, first) = match seen {
             Seen::Absent => (serde_json::Map::new(), Observation::Absent),
             Seen::Bytes {
                 sha256,
                 map: Some(map),
             } => (map, Observation::Present { sha256 }),
-            refused => {
-                // FS-C66: the flag follows what the lock's read saw.
-                self.side_refused = true;
-                return Ok(cannot_merge(refused, changes));
-            }
+            refused => return Ok(cannot_merge(refused, changes)),
         };
         let mut merged = disk.clone();
         changes.apply(&mut merged);
@@ -921,6 +919,21 @@ impl SetsDoc {
         SideWrite::Unchanged
     }
 
+    /// FS-C67: what a read under the lock saw replaces the in-memory pair, whatever the write then does: a JSON object
+    /// is taken (even when the write is then refused), and a link, unreadable file or malformed bytes leave an empty map
+    /// and set `side_refused`, as a load does. A successful publication replaces both again (`publish_merged`).
+    fn observe(&mut self, seen: &Seen) {
+        let side = match seen {
+            Seen::Bytes { map: Some(map), .. } => map.clone(),
+            _ => serde_json::Map::new(),
+        };
+        self.side_refused = seen.refused();
+        if self.side != side {
+            self.side = side;
+            self.f.rev = next_rev();
+        }
+    }
+
     /// Task 13: Overwrite on a `Sidecar` row. Under the lock the file is read again and must still hold the bytes the
     /// row showed (`approved_sha256`), else `ChangedSinceApproved`. `pending` is merged into those bytes when they are
     /// JSON (another writer's entries stay), else into an empty map, and published bound to the approved hash. Needs no
@@ -934,17 +947,14 @@ impl SetsDoc {
             return Ok(SideWrite::Locked);
         };
         let path = self.sidecar_path();
-        let (disk, first) = match see_sidecar(&path) {
+        let seen = see_sidecar(&path);
+        self.observe(&seen);
+        let (disk, first) = match seen {
             Seen::Bytes { sha256, map } if sha256 == approved_sha256 => {
                 (map, Observation::Present { sha256 })
             }
-            seen @ (Seen::Link | Seen::Unreadable(_)) => {
-                // FS-C66: the flag follows what the lock's read saw.
-                self.side_refused = true;
-                return Ok(cannot_merge(seen, pending));
-            }
+            seen @ (Seen::Link | Seen::Unreadable(_)) => return Ok(cannot_merge(seen, pending)),
             seen => {
-                self.side_refused = seen.refused();
                 let observation = match seen {
                     Seen::Bytes { sha256, .. } => Observation::Present { sha256 },
                     _ => Observation::Absent,
