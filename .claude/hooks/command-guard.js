@@ -319,6 +319,7 @@ function checkGitSub(sub, args, gdir) {
         for (let c = 1; c < t.length; c++) {
           const ch = t[c];
           if ('mFCct'.includes(ch)) { if (c === t.length - 1) k++; break; } // takes a value: the rest or the next token
+          if ('Su'.includes(ch)) break; // an optional value, attached only (-S<keyid>, -u<mode>)
           if (ch === 'a') return COMMIT_ALL;
         }
       }
