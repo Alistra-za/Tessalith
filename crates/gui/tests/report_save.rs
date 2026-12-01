@@ -492,3 +492,19 @@ fn the_picker_thread_observes_the_chosen_path() {
     let opened = ask(PickerPurpose::OpenFolder, PickerSpec::folder());
     assert_eq!(opened.observed, None);
 }
+
+/// FS-C83: a confirmed file that is a folder by the write is refused with a reason that leaves the path to the status
+/// line, which names it once.
+#[test]
+fn a_report_refused_as_a_folder_leaves_the_path_to_the_status_line() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("report.jsonl");
+    let chosen = Observation::Present {
+        sha256: sha256_hex(b"old"),
+    };
+    std::fs::create_dir(&path).unwrap();
+    let e = picker::write_report_file(&path, "report", &chosen).unwrap_err();
+    assert!(!e.contains(&path.display().to_string()), "{e}");
+    assert!(e.contains("folder"), "{e}");
+    assert!(path.is_dir());
+}

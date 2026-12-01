@@ -547,11 +547,15 @@ pub fn report_refusal(nw: &engine::publish::NotWritten) -> String {
     }
 }
 
-/// `e`'s text without the "{path}: " the engine's writers put in front of it (FS-C78).
+/// `e`'s text without `path`, which the status line names once (FS-C78, FS-C83): the "{path}: " the engine's writers
+/// put in front is dropped, "{path} is a folder" becomes "it is a folder", and any other mention becomes "the file".
 fn cause(path: &std::path::Path, e: &std::io::Error) -> String {
-    let text = e.to_string();
-    match text.strip_prefix(&format!("{}: ", path.display())) {
-        Some(rest) => rest.to_owned(),
-        None => text,
+    let (text, shown) = (e.to_string(), path.display().to_string());
+    if let Some(rest) = text.strip_prefix(&format!("{shown}: ")) {
+        rest.to_owned()
+    } else if let Some(rest) = text.strip_prefix(&format!("{shown} ")) {
+        format!("it {rest}")
+    } else {
+        text.replace(&shown, "the file")
     }
 }
