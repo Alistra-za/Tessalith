@@ -148,6 +148,29 @@ fn pins_accept_writes_sorted_keys() {
     assert_eq!(text, want);
 }
 
+/// An accept run that observed no block fails and writes nothing (RX-C2).
+#[test]
+fn pins_reject_an_empty_accept_run() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let p = Pins::open_with(dir.path(), "t", Mode::Accept);
+    let text = panic_text(|| p.finish(&[]));
+    assert!(text.contains("no block observed"), "{text}");
+    assert!(
+        !dir.path().join("t.json").exists(),
+        "an empty accept run writes nothing"
+    );
+}
+
+/// A check run against a pin file holding no key fails, though nothing differs from it (RX-C2).
+#[test]
+fn pins_reject_a_check_against_an_empty_file() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("t.json"), "{}\n").expect("empty pin file");
+    let p = Pins::open_with(dir.path(), "t", Mode::Check);
+    let text = panic_text(|| p.finish(&[]));
+    assert!(text.contains("no block observed"), "{text}");
+}
+
 #[test]
 fn range_hash_equals_check_of_the_concatenation() {
     let dir = tempfile::tempdir().expect("temp dir");

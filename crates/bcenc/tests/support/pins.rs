@@ -6,7 +6,8 @@
 //!
 //! The mode is `SDC_ACCEPT_PINS`: `1` accepts, unset checks, any other value panics. Both modes panic at once on a key
 //! observed twice, and `finish` checks the observations against the test's expected list (every key with its blocks
-//! and bytes, built from the generator parameters). Accept then writes the file, and writes nothing on any difference;
+//! and bytes, built from the generator parameters) and fails a run that observed no block. Accept then writes the
+//! file, and writes nothing on any difference;
 //! check compares every key with the file and fails on a changed hash or count, a key the file lacks ("missing") and a
 //! pinned key the run did not observe ("unused"), naming each with both values.
 //!
@@ -206,6 +207,12 @@ impl Pins {
             if !want.contains_key(key.as_str()) {
                 problems.push(format!("{key}: observed but not expected"));
             }
+        }
+        // A run that compared nothing proves nothing, in either mode.
+        if self.seen.values().map(|e| e.blocks).sum::<u64>() == 0 {
+            problems.push(
+                "no block observed: a pinned run must observe at least one block".to_string(),
+            );
         }
         match self.mode {
             Mode::Accept => {
