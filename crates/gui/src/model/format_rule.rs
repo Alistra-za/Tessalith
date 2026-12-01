@@ -48,47 +48,47 @@ impl super::AppModel {
     /// sub-type does not allow. A bare format pairs with the texture's current tag and a lone tag with its current
     /// format, as the bulk check does (DECISIONS AF5). The sub-type is the document's when it names one, so a sub-type
     /// written earlier in the same batch (Copy settings) counts before its plan lands. Note NC5: a format the source
-    /// cannot take (`fields::format_option_lock`, FMT-BC6H-SOURCE) is refused too, judged on that sub-type. Other
-    /// fields, and a texture with no plan yet, pass.
+    /// cannot take (`fields::format_option_lock`, FMT-BC6H-SOURCE) is refused too, judged on that sub-type; a texture
+    /// with no plan yet has no facts, so where its document names a type the rule covers, BC6H is refused (P5). Other
+    /// fields pass, and so does a texture with no plan whose document names no type (nothing is known to judge by).
+    /// Without a plan there is no current tag or format to pair with, so only a full pair is checked against the list.
     pub(super) fn format_write_ok(
         &self,
         item: &str,
         field: &str,
         value: &serde_json::Value,
     ) -> bool {
-        let Some((i, p)) = self
-            .item(item)
-            .and_then(|i| Some((i, &i.job.as_ref()?.profile)))
-        else {
-            return true;
+        let i = self.item(item);
+        let p = i.and_then(|i| i.job.as_ref()).map(|j| &j.profile);
+        // The pair the write leaves, its tag `None` where no plan says the current one.
+        let pair = match field {
+            "format" => match serde_json::from_value::<(Format, ColorTag)>(value.clone()) {
+                Ok((f, t)) => Some((f, Some(t))),
+                Err(_) => serde_json::from_value::<Format>(value.clone())
+                    .ok()
+                    .map(|f| (f, p.map(|p| p.color.tag))),
+            },
+            "color.tag" => serde_json::from_value::<ColorTag>(value.clone())
+                .ok()
+                .and_then(|t| Some((p?.format, Some(t)))),
+            _ => return true,
         };
-        let st = self
+        let own = self
             .project
             .as_ref()
             .and_then(|d| d.file_value(item, "subtype"))
-            .and_then(|v| serde_json::from_value::<Subtype>(v).ok())
-            .unwrap_or(p.subtype);
-        let pair = match field {
-            "format" => serde_json::from_value::<(Format, ColorTag)>(value.clone())
-                .ok()
-                .or_else(|| {
-                    serde_json::from_value::<Format>(value.clone())
-                        .ok()
-                        .map(|f| (f, p.color.tag))
-                }),
-            "color.tag" => serde_json::from_value::<ColorTag>(value.clone())
-                .ok()
-                .map(|t| (p.format, t)),
-            _ => return true,
+            .and_then(|v| serde_json::from_value::<Subtype>(v).ok());
+        let Some(st) = own.or(p.map(|p| p.subtype)) else {
+            return true;
         };
-        pair.is_none_or(|e| {
-            allowed(st, self.target).contains(&e)
+        pair.is_none_or(|(f, t)| {
+            t.is_none_or(|t| allowed(st, self.target).contains(&(f, t)))
                 && super::fields::format_option_lock(
                     self.target,
                     st,
-                    i.source.as_ref(),
-                    i.analysis.as_ref().map(|a| a.alpha),
-                    e.0,
+                    i.and_then(|i| i.source.as_ref()),
+                    i.and_then(|i| i.analysis.as_ref()).map(|a| a.alpha),
+                    f,
                 )
                 .is_none()
         })

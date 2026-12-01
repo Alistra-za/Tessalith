@@ -603,12 +603,17 @@ fn skip_of(
             return Some(lock.into());
         }
         // The Format row writes a (format, tag) pair: one this texture's sub-type does not allow is skipped.
-        // A lone tag pairs with the texture's own (explicit or effective) format (DECISIONS AF5).
+        // A lone tag pairs with the texture's own (explicit or effective) format (DECISIONS AF5), and a bare format
+        // with its own tag, as the write guard pairs them (`format_write_ok`).
         let tag = (field == "color.tag")
             .then(|| serde_json::from_value::<ColorTag>(v.clone()).ok())
             .flatten()
             .map(|t| (job.profile.format, t));
-        if let Some(e) = encoding_of(field, v).or(tag) {
+        let bare = (field == "format")
+            .then(|| serde_json::from_value::<Format>(v.clone()).ok())
+            .flatten()
+            .map(|f| (f, job.profile.color.tag));
+        if let Some(e) = encoding_of(field, v).or(bare).or(tag) {
             // Note JG: the GUI's list (BC4 and R8 only on a grey map).
             if !super::format_rule::allowed(job.profile.subtype, target).contains(&e) {
                 return Some(NOT_ALLOWED.into());
@@ -664,7 +669,8 @@ pub(crate) fn copy_value(
     owns.then(|| weighting_value(f, &job.profile))
 }
 
-/// The pair a format edit `v` writes, when it is one (the Format row's value); a bare format keeps `set_field`.
+/// The pair a format edit `v` writes, when it is one (the Format row's value); a bare format keeps `set_field`, and
+/// `skip_of` checks it paired with each texture's own tag.
 fn encoding_of(field: &str, v: &Value) -> Option<(Format, ColorTag)> {
     (field == "format")
         .then(|| serde_json::from_value(v.clone()).ok())
@@ -1022,6 +1028,29 @@ fn textures(n: usize) -> String {
 /// One ticked field of a copy: its id, the value, and the plan over the targets.
 type CopyWrite = (String, Value, Vec<(String, Change)>);
 
+/// Why `writes[i]` is skipped on destination `n` (whose job is `job` and facts `facts`) as every other write the copy
+/// makes there leaves the job (`projected`), or `None` when it is written.
+fn verdict_beside(
+    target: Target,
+    writes: &[CopyWrite],
+    i: usize,
+    n: usize,
+    job: &ResolvedJob,
+    facts: Option<Facts>,
+) -> Option<String> {
+    let (f, v, _) = &writes[i];
+    let landed: Vec<(&str, &Value)> = writes
+        .iter()
+        .enumerate()
+        .filter(|(j, w)| *j != i && w.2[n].1 == Change::Write)
+        .map(|(_, w)| (w.0.as_str(), &w.1))
+        .collect();
+    let pj = projected(job, &landed);
+    let view = field_view(target, &pj, f);
+    let op = BulkOp::Set(v.clone());
+    skip_of(Some(&pj), view.as_ref(), f, Some(&op), None, target, facts)
+}
+
 /// Note HS8: `job` as the copy's `landed` writes leave it. Each value is set at its field's path in the serialised
 /// profile (a format pair sets `format` and `color.tag`); one the profile cannot hold is left out.
 // shortcut: a copied sub-type projects only `subtype`, not the preset values it brings, so Copy skips the BC1/BC3
@@ -1279,10 +1308,33 @@ impl AppModel {
                 Some((f.clone(), v, plan))
             })
             .collect();
+        let locked = locked_items(self);
+        // Note NC5: a format the destination's own type allows is judged once more as the copy's other writes leave it
+        // (the copied Texture type above all), before the retries below read it as written: one the copied type
+        // refuses (BC6H onto an 8-bit sky made a diffuse) is skipped with that reason, not reported as written and then
+        // refused by `set_format`.
+        for (n, k) in to.iter().enumerate() {
+            let Some(job) = self
+                .item(k)
+                .and_then(|i| i.job.as_ref())
+                .filter(|_| !locked.contains_key(k))
+            else {
+                continue;
+            };
+            for i in 0..writes.len() {
+                if writes[i].0 != "format" || writes[i].2[n].1 != Change::Write {
+                    continue;
+                }
+                if let Some(why) =
+                    verdict_beside(self.target, &writes, i, n, job, facts_of(self, k))
+                {
+                    writes[i].2[n].1 = Change::Skip(why);
+                }
+            }
+        }
         // Note HS8: a skipped field is planned again against the target as the copy's written fields leave it.
         // A pass only flips Skip to Write, never back, so the loop ends. Note NC5: a field still skipped takes the
         // reason of that projection, so a format the copied type would take but the source cannot names the source.
-        let locked = locked_items(self);
         loop {
             let mut flipped = false;
             for (n, k) in to.iter().enumerate() {
@@ -1342,28 +1394,12 @@ impl AppModel {
                 continue;
             };
             for i in 0..writes.len() {
-                let (f, v, plan) = &writes[i];
-                if f != BC1_WEIGHTING || plan[n].1 != Change::Write {
+                if writes[i].0 != BC1_WEIGHTING || writes[i].2[n].1 != Change::Write {
                     continue;
                 }
-                let landed: Vec<(&str, &Value)> = writes
-                    .iter()
-                    .enumerate()
-                    .filter(|(j, w)| *j != i && w.2[n].1 == Change::Write)
-                    .map(|(_, w)| (w.0.as_str(), &w.1))
-                    .collect();
-                let pj = projected(job, &landed);
-                let view = field_view(self.target, &pj, f);
-                let op = BulkOp::Set(v.clone());
-                if let Some(why) = skip_of(
-                    Some(&pj),
-                    view.as_ref(),
-                    f,
-                    Some(&op),
-                    None,
-                    self.target,
-                    facts_of(self, k),
-                ) {
+                if let Some(why) =
+                    verdict_beside(self.target, &writes, i, n, job, facts_of(self, k))
+                {
                     writes[i].2[n].1 = Change::Skip(why);
                 }
             }

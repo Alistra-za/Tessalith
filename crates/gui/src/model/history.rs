@@ -48,8 +48,10 @@ pub enum Follow {
     FormatReset { key: String },
     /// Note NC5 (P1): a project preset switch's note of every colour texture's landed (key, format, tag) at the click.
     /// The settled plan writes the pair into the `[files]` entry of a texture whose new format, chosen by the preset,
-    /// its source cannot take (FMT-BC6H-SOURCE).
+    /// its source cannot take (FMT-BC6H-SOURCE). `step` names the switch's step (its id from `follow_id`), so an Undo,
+    /// which clears the merge keys, still finds the switch a queued pin belongs to (every switch step carries one).
     PresetPin {
+        step: String,
         pairs: Vec<(String, engine::config::Format, engine::config::ColorTag)>,
     },
 }
@@ -59,7 +61,7 @@ impl Follow {
     pub fn writes_to(&self, same: impl Fn(&str) -> bool) -> bool {
         match self {
             Follow::Weighting { key, .. } | Follow::FormatReset { key } => same(key),
-            Follow::PresetPin { pairs } => pairs.iter().any(|(k, ..)| same(k)),
+            Follow::PresetPin { pairs, .. } => pairs.iter().any(|(k, ..)| same(k)),
         }
     }
 }

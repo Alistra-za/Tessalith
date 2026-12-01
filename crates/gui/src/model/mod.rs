@@ -1101,6 +1101,9 @@ pub struct AppModel {
     /// reset over an own BC1/BC3 weights pick, a preset switch's pins (Note NC5). The settled plan completes them in
     /// that step (`follow_weighting`).
     follow: Vec<(history::Follow, String)>,
+    /// Note NC5: an earlier switch's unsettled pins, set aside by a later switch (`set_preset`) as `follow` holds them;
+    /// an Undo back to that switch queues them again (`requeue_pins`).
+    held_pins: Vec<(history::Follow, String)>,
     /// Note LY4 (final re-review R4): the follow-up merge keys handed out so far (`follow_id`), never reset.
     follow_ids: u64,
     /// Note FI3: a re-encode step's history merge key; the FC1 recording its settled plan makes joins that step.
@@ -1522,6 +1525,7 @@ impl AppModel {
             stats: Default::default(),
             after_commit: Vec::new(),
             follow: Vec::new(),
+            held_pins: Vec::new(),
             follow_ids: 0,
             reencode_follow: None,
             report_saving: false,
@@ -1594,6 +1598,7 @@ impl AppModel {
         self.nif_export_queued = None;
         self.nif_export_due = None;
         self.follow.clear();
+        self.held_pins.clear();
         self.reencode_follow = None;
         self.after_commit.clear();
         // Every dialog that can be open here belongs to the previous folder (`OpenUnsaved` and `ExportRunning`
@@ -4923,7 +4928,7 @@ impl AppModel {
                         });
                     }
                 }
-                history::Follow::PresetPin { pairs } => {
+                history::Follow::PresetPin { pairs, .. } => {
                     for (k, f, t) in pairs {
                         let Some(line) = self
                             .preset_pin_line(k, *f)
@@ -4932,7 +4937,13 @@ impl AppModel {
                             continue;
                         };
                         label.get_or_insert_with(|| PIN_STEP.to_string());
-                        self.set_format(k, *f, *t);
+                        // P1 pins the format and tag only: not `set_format`, whose weighting cleanup would drop
+                        // other own fields of the entry.
+                        let (key, f, t) = (k.clone(), *f, *t);
+                        self.edit_docs(PIN_STEP, None, false, move |p, _| {
+                            p.set_file_value(&key, "format", &json!(f));
+                            p.set_file_value(&key, "color.tag", &json!(t));
+                        });
                         pins.push((k.clone(), line));
                     }
                 }
@@ -5003,6 +5014,52 @@ impl AppModel {
         self.edit_docs(label, None, true, |p, _| f(p));
     }
 
+    /// The preset switches' pins queued in `follow`, taken out of it.
+    fn take_pins(&mut self) -> Vec<(history::Follow, String)> {
+        let (pins, rest) = std::mem::take(&mut self.follow)
+            .into_iter()
+            .partition(|(f, _)| matches!(f, history::Follow::PresetPin { .. }));
+        self.follow = rest;
+        pins
+    }
+
+    /// Note NC5 (P1): after an Undo or Redo, `pins` (taken from `follow`) and `held_pins` sorted again by the switch
+    /// step each names (`Follow::PresetPin::step`), as the undo stack now stands. The pins of the latest switch on the
+    /// stack are queued for the settled plan; an earlier switch's are held until an Undo returns to it; a switch no
+    /// longer on the stack (undone) drops its pins. A pin that already ran is in neither list, so an undone pin step
+    /// is never written again. The step keeps no merge key after an Undo, so a pin written then is its own step.
+    fn requeue_pins(&mut self, mut pins: Vec<(history::Follow, String)>) {
+        pins.append(&mut self.held_pins);
+        let switch_of = |c: &history::Command| {
+            c.follow.iter().find_map(|f| match f {
+                history::Follow::PresetPin { step, .. } => Some(step.clone()),
+                _ => None,
+            })
+        };
+        let switches: Vec<(usize, String)> = self
+            .history
+            .undo
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| Some((i, switch_of(c)?)))
+            .collect();
+        let latest = switches.last().map(|(i, _)| *i);
+        for (f, key) in pins {
+            let history::Follow::PresetPin { step, .. } = &f else {
+                continue;
+            };
+            match switches.iter().find(|(_, s)| s == step).map(|(i, _)| *i) {
+                Some(i) if Some(i) == latest => {
+                    if !self.follow.iter().any(|(g, _)| *g == f) {
+                        self.follow.push((f, key));
+                    }
+                }
+                Some(_) => self.held_pins.push((f, key)),
+                None => {}
+            }
+        }
+    }
+
     fn apply_snapshot(&mut self, command: &history::Command, redo: bool) {
         let s = if redo {
             &command.after
@@ -5025,8 +5082,10 @@ impl AppModel {
         // Task 9 (Z11): restoring a state as it was is no sub-type change to clean up after.
         self.reset_type_follow();
         // Note FC8 ledger minor: a follow-up queued for the plan of the step undone no longer applies (a Redo queues the
-        // redone step's own again, `redo`).
+        // redone step's own again, `redo`). Note NC5: a switch's unsettled pins stay while its step does (`requeue_pins`).
+        let pins = self.take_pins();
         self.follow.clear();
+        self.requeue_pins(pins);
         self.reencode_follow = None;
         // Fast re-plan: a step that leaves the sets document as it is may send a partial (`replan` checks the rest).
         // Compared as the edit path compares its snapshots (Minor 3: no sets document on both sides is unchanged).
@@ -5330,6 +5389,9 @@ impl AppModel {
             }
             self.follow
                 .extend(c.follow.iter().map(|f| (f.clone(), key.clone())));
+            // Note NC5: a redone switch's pins are the queued ones; an earlier switch's wait again.
+            let pins = self.take_pins();
+            self.requeue_pins(pins);
         }
         self.undo_noted(
             if self.centre_over_meshes {
@@ -5695,7 +5757,8 @@ impl AppModel {
 
     /// Pick the project's preset (`None`: the target's default), one undo step, re-planned. Note NC5 (P1): the step
     /// queues a `PresetPin` follow-up with each colour texture's landed (format, tag), read at the click even while a
-    /// plan is out; an earlier switch's unsettled one no longer applies and is dropped.
+    /// plan is out (one with no pairs too: it marks the step as a switch, `requeue_pins`); an earlier switch's unsettled
+    /// pins no longer apply and are held, for an Undo back to that switch.
     pub fn set_preset(&mut self, id: Option<String>) {
         if self.project.as_ref().is_none_or(ProjectDoc::read_only) {
             return;
@@ -5709,21 +5772,24 @@ impl AppModel {
                     .then(|| (i.key.clone(), p.format, p.color.tag))
             })
             .collect();
-        self.follow
-            .retain(|(f, _)| !matches!(f, history::Follow::PresetPin { .. }));
+        let earlier = self.take_pins();
         self.pin_note = None;
         let key = self.follow_id("preset");
-        if !pairs.is_empty() {
-            self.follow
-                .push((history::Follow::PresetPin { pairs }, key.clone()));
-        }
+        let pin = history::Follow::PresetPin {
+            step: key.clone(),
+            pairs,
+        };
+        self.follow.push((pin, key.clone()));
         let pushes = self.history.pushes;
         self.edit_docs("Preset", Some(key.clone()), true, move |p, _| {
             p.set_preset(id.as_deref())
         });
-        // No step (the same preset): no plan settles to write the pins.
         if self.history.pushes == pushes {
+            // No step (the same preset): no plan settles to write these pins, and the earlier switch still stands.
             self.follow.retain(|(_, k)| *k != key);
+            self.follow.extend(earlier);
+        } else {
+            self.held_pins.extend(earlier);
         }
     }
 

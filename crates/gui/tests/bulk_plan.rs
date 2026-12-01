@@ -75,18 +75,36 @@ fn a_locked_field_applies_to_the_rest_and_says_why() {
 #[test]
 fn a_texture_without_a_job_or_gone_from_the_plan_is_skipped() {
     let d = tempfile::tempdir().unwrap();
-    let m = opened(d.path());
+    let mut m = opened(d.path());
     assert!(
         m.item(RAW).is_some_and(|i| i.job.is_none()),
         "fixture: {RAW} is a raw source packed into rock01_rmaos"
     );
+    // Note NC5 (Task 5 fix round 1): a bare format pairs with each texture's own tag, as the write guard pairs it, so
+    // BC1 is skipped on rock01, whose tag BC1 does not take here, and the single write refuses it too. rock01's own
+    // format is the write below.
+    assert_eq!(
+        plan_bulk_edit(&m, &strings(&[ROCK]), "format", &BulkOp::Set(json!("bc1"))),
+        [(
+            ROCK.to_string(),
+            Change::Skip("not valid for this map".into())
+        )]
+    );
+    m.set_field(ROCK, "format", json!("bc1"));
+    assert_eq!(m.project.as_ref().unwrap().file_value(ROCK, "format"), None);
+    let rock = m
+        .item(ROCK)
+        .and_then(|i| i.job.as_ref())
+        .unwrap()
+        .profile
+        .format;
     // Review Focus 5: a key that left the plan between drawing and applying.
     let gone = "landscape/gone.png";
     let plan = plan_bulk_edit(
         &m,
         &strings(&[RAW, gone, ROCK]),
         "format",
-        &BulkOp::Set(json!("bc1")),
+        &BulkOp::Set(json!(rock)),
     );
     assert_eq!(
         plan,

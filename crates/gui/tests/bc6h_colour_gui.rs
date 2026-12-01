@@ -746,3 +746,158 @@ fn an_edit_before_the_switch_settles_keeps_undo_order() {
     assert_eq!(own(&m, LO, "format"), None);
     assert_eq!(preset_of(&m).as_deref(), Some("hdr"));
 }
+
+/// Fix round 1 (review finding 1): an edit made and undone before the switch's plan settles leaves the switch in place,
+/// so its pin is still written once the plan settles: as a step of its own (the switch is no longer the step a merge
+/// continues).
+#[test]
+fn undoing_an_edit_before_the_switch_settles_keeps_the_pin() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = on_compact(d.path(), &[("hdr", HDR)]);
+    let steps = m.history.undo.len();
+    m.set_preset(Some("hdr".into()));
+    m.set_field(LO, "mips.levels", json!(4));
+    m.undo();
+    idle(&mut m);
+    assert_eq!(preset_of(&m).as_deref(), Some("hdr"));
+    assert_eq!(own(&m, LO, "mips.levels"), None, "the edit is undone");
+    pinned_bc1(&m, LO);
+    assert_eq!(m.history.undo.len(), steps + 2, "switch, pin");
+}
+
+/// Fix round 1 (review finding 1): a second switch made before the first settles sets the first's pin aside; an Undo
+/// of the second returns to the first, whose pin is then written.
+#[test]
+fn undoing_a_second_switch_brings_back_the_first_switchs_pin() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = on_compact(d.path(), &[("hdr", HDR)]);
+    let steps = m.history.undo.len();
+    m.set_preset(Some("hdr".into()));
+    m.set_preset(Some("cs-quality".into()));
+    idle(&mut m);
+    assert_eq!(preset_of(&m).as_deref(), Some("cs-quality"));
+    assert_ne!(pair(&m, LO).0, Format::Bc6hUf16, "premise");
+    assert_eq!(own(&m, LO, "format"), None, "premise: nothing to pin");
+    m.undo();
+    idle(&mut m);
+    assert_eq!(preset_of(&m).as_deref(), Some("hdr"));
+    pinned_bc1(&m, LO);
+    assert_eq!(m.history.undo.len(), steps + 2, "switch to hdr, pin");
+}
+
+/// Fix round 1 (review finding 2): a Copy whose Texture type makes an 8-bit sky a diffuse judges the copied BC6H by the
+/// diffuse rule although the sky allowed it: the format is skipped with the source's reason, not counted as written.
+#[test]
+fn copy_onto_a_sky_judges_bc6h_on_the_copied_type() {
+    let d = tempfile::tempdir().unwrap();
+    let toml = "[files.\"a/lo.png\"]\nsubtype = \"hdr_sky\"\n";
+    let mut m = project(d.path(), Some(toml), &[]);
+    assert_eq!(job(&m, LO).profile.subtype, Subtype::HdrSky, "premise");
+    m.project
+        .as_mut()
+        .unwrap()
+        .set_file_value(HI, "subtype", &json!("diffuse"));
+    m.set_format(HI, Format::Bc6hUf16, ColorTag::NotApplicable);
+    idle(&mut m);
+    assert_eq!(pair(&m, HI).0, Format::Bc6hUf16, "premise");
+    let bc6h = json!([Format::Bc6hUf16, ColorTag::NotApplicable]);
+    assert_eq!(
+        plan_bulk_edit(&m, &[LO.to_string()], "format", &BulkOp::Set(bc6h)),
+        [(LO.to_string(), Change::Write)],
+        "premise: the sky takes BC6H"
+    );
+    m.apply_copy_settings(
+        HI,
+        &[LO.to_string()],
+        &["subtype".to_string(), "format".to_string()],
+    );
+    idle(&mut m);
+    let report = m.bulk.report.clone().unwrap_or_default();
+    let lines: Vec<&str> = report.lines().collect();
+    assert!(
+        lines.contains(
+            &format!("Format: written to 0 of 1; locked on 1 of 1: {EIGHT_BIT}").as_str()
+        ),
+        "{report}"
+    );
+    assert!(
+        lines.contains(&"Texture type: written to 1 of 1"),
+        "{report}"
+    );
+    assert_eq!(job(&m, LO).profile.subtype, Subtype::Diffuse);
+    assert_eq!(own(&m, LO, "format"), None);
+}
+
+/// Fix round 1 (review finding 3): the pin writes the format and tag only; the rest of the texture's `[files]` entry (an
+/// inactive BC7 weighting here) stays.
+#[test]
+fn a_pin_keeps_the_rest_of_the_entry() {
+    let d = tempfile::tempdir().unwrap();
+    let toml = "preset = \"cs-compact\"\n[files.\"a/lo.png\"]\nencoder.bc7_weights = \"alpha2\"\n";
+    let mut m = project(d.path(), Some(toml), &[("hdr", HDR)]);
+    assert_eq!(pair(&m, LO), (Format::Bc1, ColorTag::Unorm), "premise");
+    assert_eq!(
+        own(&m, LO, "encoder.bc7_weights"),
+        Some(json!("alpha2")),
+        "premise"
+    );
+    m.set_preset(Some("hdr".into()));
+    idle(&mut m);
+    pinned_bc1(&m, LO);
+    assert_eq!(own(&m, LO, "encoder.bc7_weights"), Some(json!("alpha2")));
+}
+
+/// Fix round 1 (review finding 4): a texture whose document names a colour type but has no plan yet (so no facts) is
+/// refused BC6H by the write guard (P5); BC7 and other fields still write.
+#[test]
+fn the_write_guard_refuses_bc6h_on_a_known_diffuse_before_its_plan() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), None, &[]);
+    m.project
+        .as_mut()
+        .unwrap()
+        .set_file_value(HI, "subtype", &json!("diffuse"));
+    let (f, t) = pair(&m, HI);
+    assert_ne!(f, Format::Bc6hUf16, "premise");
+    let n = m.items.iter().position(|i| i.key == HI).unwrap();
+    m.items[n].job = None;
+    m.items[n].source = None;
+    m.items[n].analysis = None;
+    m.set_format(HI, Format::Bc6hUf16, ColorTag::NotApplicable);
+    assert_eq!(own(&m, HI, "format"), None, "P5: no facts yet");
+    m.set_field(HI, "mips.levels", json!(4));
+    assert_eq!(own(&m, HI, "mips.levels"), Some(json!(4)), "control");
+    m.set_format(HI, f, t);
+    assert_eq!(
+        own(&m, HI, "format"),
+        Some(json!(f)),
+        "control: an allowed pair"
+    );
+    idle(&mut m);
+}
+
+/// Fix round 1 (review finding 4): a bare BC6H bulk edit pairs with each texture's own tag before the check, so the
+/// 8-bit diffuse on RGBA16F (tag n/a) is skipped with the source's reason, not counted as written and then refused.
+#[test]
+fn a_bare_bulk_bc6h_is_judged_with_the_current_tag() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), None, &[]);
+    m.set_format(LO, Format::Rgba16f, ColorTag::NotApplicable);
+    idle(&mut m);
+    assert_eq!(
+        pair(&m, LO),
+        (Format::Rgba16f, ColorTag::NotApplicable),
+        "premise"
+    );
+    m.apply_bulk_edit(
+        &[LO.to_string()],
+        "format",
+        BulkOp::Set(json!(Format::Bc6hUf16)),
+    );
+    idle(&mut m);
+    assert_eq!(
+        m.bulk.report.as_deref(),
+        Some(format!("Format: written to 0 of 1; locked on 1 of 1: {EIGHT_BIT}").as_str())
+    );
+    assert_eq!(own(&m, LO, "format"), Some(json!(Format::Rgba16f)));
+}
