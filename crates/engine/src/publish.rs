@@ -183,7 +183,9 @@ pub enum Outcome {
 /// under `claim.no_clobber`, which keeps any file found there (FS-C10). An existing one is replaced only when `claim`
 /// makes it ours and it is unchanged, and not a link (FS-C6), at a re-check right before the swap, which holds it
 /// against writers until just before the move; a legacy stamp that vouched for it must still match there. Equal bytes
-/// are adopted without a write, except under `no_clobber`. A folder at `path` is an error; any other I/O error names
+/// are adopted without a write, except under `no_clobber`; when a supplied observation saw equal bytes and the file is
+/// gone when they are proved again, it is published no-clobber, except under an approval, which refuses it as changed
+/// and never creates a file in its place (FS-C76). A folder at `path` is an error; any other I/O error names
 /// `path` as given. A staged file that was not moved is deleted only while its full file id is the one written
 /// (`remove_staged`); without one (no id, or the 64-bit fallback) it is left in place, and the refusal or error names
 /// it.
@@ -245,6 +247,11 @@ fn publish_checked(
                         sha256,
                         stamp: proof.as_ref().and_then(stamp_of),
                     });
+                }
+                // FS-C76: an approval was to replace the file seen, never to create one in its place; gone is a
+                // change, as the replacing path's re-check finds it.
+                Observation::Absent if claim.approved_sha256.is_some() => {
+                    return Ok(refused(path, NotWrittenReason::ChangedDuringExport, None));
                 }
                 Observation::Absent => None,
                 // A lock taken since the first look is a read failure, not a change (review T3).
@@ -2113,6 +2120,32 @@ mod tests {
         );
         assert_eq!(fs::metadata(&p).unwrap().modified().unwrap(), old);
         assert!(temps(d.path()).is_empty());
+    }
+
+    /// FS-C76: an approval to replace a file never creates one in its place. Equal bytes approved from a supplied
+    /// observation, with the file gone since, are refused and the path stays absent; under a record the same gone file
+    /// is still published as new (spec C4's adoption rule).
+    #[test]
+    fn an_approved_file_that_disappeared_is_never_recreated() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.bin");
+        fs::write(&p, b"ours").unwrap();
+        let first = observe(&p);
+        fs::remove_file(&p).unwrap();
+        let seen = sha(b"ours");
+        let approved = Claim {
+            approved_sha256: Some(&seen),
+            ..Claim::default()
+        };
+        let nw = refused(publish(&p, b"ours", &approved, Some(first.clone())).unwrap());
+        assert_eq!(
+            (nw.reason, nw.disk_sha256),
+            (NotWrittenReason::ChangedDuringExport, None)
+        );
+        assert!(!p.exists());
+        assert!(temps(d.path()).is_empty());
+        let (kind, _) = done(publish(&p, b"ours", &claim_recorded(&seen), Some(first)).unwrap());
+        assert_eq!(kind, Written::Created);
     }
 
     /// Task 2 review, left over: an adopted file's stamp is read through the handle that proved its bytes equal, so a

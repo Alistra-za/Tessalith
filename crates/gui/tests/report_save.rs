@@ -412,6 +412,22 @@ fn a_report_write_refuses_a_link_put_there_after_the_look() {
     assert_eq!(std::fs::read(folder.join("theirs.txt")).unwrap(), b"theirs");
 }
 
+/// FS-C76: a confirmed replacement whose file was deleted afterwards is refused and not recreated, also when the report
+/// is byte for byte the file the dialog saw.
+#[test]
+fn a_confirmed_report_whose_file_was_deleted_is_not_recreated() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("report.jsonl");
+    std::fs::write(&path, b"report").unwrap();
+    let chosen = Observation::Present {
+        sha256: sha256_hex(b"report"),
+    };
+    std::fs::remove_file(&path).unwrap();
+    let e = picker::write_report_file(&path, "report", &chosen).unwrap_err();
+    assert_eq!(e, "it changed after you chose it; save the report again");
+    assert!(!path.exists());
+}
+
 /// Guards against over-refusal: the file the dialog's replace prompt confirmed is replaced.
 #[test]
 fn a_report_replaces_the_file_the_dialog_confirmed() {
