@@ -405,19 +405,24 @@ fn max_keeps_bc7_where_alpha_varies_or_the_source_is_8_bit() {
 }
 
 /// A 16-bit landscape diffuse whose alpha mask has a few isolated zeros (`constant255`) is no `absent` or `opaque`
-/// source, so it stays BC7, and the zeros decode as 0.
+/// source, so it stays BC7, and at the preset's own effort (Max) the zeros decode as 0 while an opaque texel away from
+/// them decodes as 255, so an alpha plane decoded all 0 fails too.
 #[test]
 fn max_keeps_a_landscape_mask_with_zero_specks_in_bc7() {
+    const OPAQUE: (u32, u32) = (20, 40);
     let d = tempfile::tempdir().unwrap();
     put(
         d.path(),
         "landscape/mud.png",
         rgba16(64, |x, y| if SPECKS.contains(&(x, y)) { 0 } else { 65535 }),
     );
-    let p = plan(d.path(), Some("cs-max"), &["encoder.effort=ultrafast"]);
+    let p = plan(d.path(), Some("cs-max"), &[]);
     let j = job(&p, "mud.png");
     assert_eq!(j.profile.subtype, Subtype::LandscapeDiffuse);
-    assert_eq!(j.profile.format, Format::Bc7);
+    assert_eq!(
+        (j.profile.format, j.profile.encoder.effort),
+        (Format::Bc7, Effort::Max)
+    );
     assert_eq!(j.status, JobStatus::Ready, "{:?}", j.warnings);
     run(p);
     let f = dds(d.path(), "landscape/mud.dds");
@@ -430,6 +435,8 @@ fn max_keeps_a_landscape_mask_with_zero_specks_in_bc7() {
     for (x, y) in SPECKS {
         assert_eq!(px[(y * w + x) as usize][3], 0, "speck at {x},{y}");
     }
+    let (x, y) = OPAQUE;
+    assert_eq!(px[(y * w + x) as usize][3], 255, "opaque texel at {x},{y}");
 }
 
 /// The unscoped Kaiser: an opaque albedo (BC7 or BC6H) keeps it; a blended albedo and a normal map fall back to box,

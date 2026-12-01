@@ -426,6 +426,46 @@ fn the_editor_shows_the_bc6h_default_effort_and_says_why() {
     h.get_by_label_contains("base: Slowest (BC6H default)");
 }
 
+/// Note NC9: `cs-max` sets Kaiser in `[defaults]`; a normal map cannot use it, so every Normal job falls back to box.
+/// The editor's Normal row says so on its Mip filter combo ("Kaiser (uses Box)"); the stored preset is unchanged.
+#[test]
+fn an_unscoped_filter_a_row_cannot_use_shows_its_fallback() {
+    use eframe::egui::accesskit::Role;
+    use engine::config::{MipFilter, Subtype};
+    use sdc_gui::ui::settings_panel::subtype_label;
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    m.open_presets();
+    m.presets_model().select("cs-max");
+    let before = m.presets_model().toml_text();
+    let normal = m.presets_model().row(Subtype::Normal).unwrap();
+    assert_eq!(
+        normal.profile.as_ref().unwrap().mips.filter,
+        MipFilter::Kaiser,
+        "the stored value is shown as stored"
+    );
+    let mut h = harness(m);
+    h.run();
+    collapse_pbr(&mut h);
+    let header = format!("{} — ", subtype_label(Subtype::Normal));
+    h.query_all_by_role(Role::Button)
+        .chain(h.query_all_by_role(Role::DisclosureTriangle))
+        .find(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.starts_with(&header))
+        })
+        .expect("the Normal row")
+        .click();
+    h.run();
+    let shown: Vec<String> = h
+        .query_all_by_role(Role::ComboBox)
+        .filter_map(|n| n.accesskit_node().value().map(|v| v.to_string()))
+        .filter(|v| v.starts_with("Kaiser"))
+        .collect();
+    assert_eq!(shown, ["Kaiser (uses Box)"], "{shown:?}");
+    assert_eq!(h.state_mut().presets_model().toml_text(), before);
+}
+
 /// The PBR / CS family comes first and is long: fold it so the Vanilla rows are on screen.
 fn collapse_pbr(h: &mut Harness<'static, AppModel>) {
     h.get_by_label("PBR / Community Shaders").click();

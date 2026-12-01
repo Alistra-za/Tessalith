@@ -1004,14 +1004,22 @@ fn unscoped_filter_falls_back(
     prov: &mut BTreeMap<String, Provenance>,
     sources: &FormatSources,
 ) -> Option<(MipFilter, &'static str)> {
-    let why = crate::filter::filter_allowed(p).err()?;
+    let (to, why) = unscoped_filter_fallback(p)?;
     if sources.filter?.level != GENERIC.level {
         return None;
     }
     let dropped = p.mips.filter;
-    p.mips.filter = MipFilter::Box;
+    p.mips.filter = to;
     prov.insert("mips.filter".into(), Provenance::Fallback);
     Some((dropped, why))
+}
+
+/// The filter a profile uses in place of its `mips.filter` when an unscoped layer set it and the profile may not use
+/// it (S-mips-13), with why: box when [`crate::filter::filter_allowed`] refuses it, else `None`. It reads the
+/// profile alone (format, content, category, alpha policy), so the preset editor shows it without a file (Note NC9).
+pub fn unscoped_filter_fallback(p: &Profile) -> Option<(MipFilter, &'static str)> {
+    let why = crate::filter::filter_allowed(p).err()?;
+    Some((MipFilter::Box, why))
 }
 
 /// The provenance key beside `mips.filter` that holds where a Kaiser came from when the range rule replaced it with

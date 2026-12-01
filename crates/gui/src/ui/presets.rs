@@ -661,13 +661,40 @@ fn field_row(
     let opts = field_options(field, t, p);
     let cur = value_of(p, field);
     let lock = field_lock(t, p, field);
+    // Note NC9: a filter an unscoped layer set that this type may not use shows what its jobs use instead; the stored
+    // value and the options' own labels are unchanged (the hint column reads `opts`).
+    let fallback = if field == "mips.filter" {
+        match scope {
+            None => row.filter_fallback,
+            Some(s) => row
+                .branches
+                .iter()
+                .find(|b| b.suffix == s)
+                .and_then(|b| b.filter_fallback),
+        }
+    } else {
+        None
+    };
+    let shown_opts: std::borrow::Cow<'_, Options> = match fallback {
+        Some((to, _)) => {
+            let mut o = opts.clone();
+            let to_label = label_of(&opts, &json!(to));
+            for (v, l) in &mut o {
+                if *v == cur {
+                    *l = format!("{l} (uses {to_label})");
+                }
+            }
+            std::borrow::Cow::Owned(o)
+        }
+        None => std::borrow::Cow::Borrowed(&opts),
+    };
     let r = ui.add_enabled_ui(lock.is_none(), |ui| {
         let (v, c) = combo_for(
             field,
             ui,
             egui::Id::unique(("preset-field", st, scope, field)),
             &cur,
-            &opts,
+            &shown_opts,
             false,
         );
         (v, c.labelled_by(l.id))
@@ -682,6 +709,14 @@ fn field_row(
     } else if default_effort {
         r.response
             .on_hover_text("BC6H default: no preset sets the effort, so BC6H encodes at slowest (the peak-preserving mode). Pick Very slow for the plain mode, except on non-PBR colour with sRGB content, where a mip with no value above 1.0 gets the same search at both.");
+    } else if let Some((to, why)) = fallback {
+        r.response.on_hover_ui(|ui| {
+            ui.label(format!(
+                "Set for every type, so {} can't keep it: {why}. Its files use {} (CFG-FILTER-IGNORED).",
+                subtype_label(st),
+                label_of(&opts, &json!(to)),
+            ));
+        });
     }
     if let Some(v) = r.inner.0 {
         acts.push(set(st, scope, field, v));
