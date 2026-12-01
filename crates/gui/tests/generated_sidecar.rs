@@ -400,6 +400,8 @@ fn review_and_export(m: &mut AppModel) -> (bool, bool) {
 /// FS-C67 (1): an Overwrite approving malformed bytes whose publication fails leaves the sidecar refused, though the
 /// flag was clear before (an export of this instance had since written a valid file). The next export's Review then
 /// does not list a write the finisher refuses. Catches the approved-malformed branch that never sets the flag.
+/// Windows only: a read-only file blocks the atomic replace there; on Unix the writable folder still allows it.
+#[cfg(windows)]
 #[test]
 fn a_failed_repair_of_approved_malformed_bytes_keeps_the_refusal() {
     use sdc_gui::model::cs_pbr::Kind;
