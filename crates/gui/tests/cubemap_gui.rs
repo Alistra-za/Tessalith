@@ -1129,6 +1129,45 @@ mod marker {
         assert_eq!(m.dialog, Some(Dialog::MakeMarker));
     }
 
+    /// FS-C73: every close drops the kept file at once, and a later overwrite writes nothing.
+    /// Catches a `kept` that survives Cancel, Escape, a Save that writes another file, or a close made elsewhere.
+    #[test]
+    fn every_close_drops_the_kept_file() {
+        for how in ["cancel", "escape", "other file", "closed elsewhere"] {
+            let d = tempfile::tempdir().unwrap();
+            let a = d.path().join("a_e.dds");
+            let mut m = kept_model(&a, b"not ours");
+            let b = d.path().join("b_e.dds");
+            if how == "other file" {
+                m.picker.set_backend(fake(Some(b.clone())));
+                assert!(m.pick_marker_file(&egui::Context::default()));
+                wait_picker(&m);
+                m.poll();
+                assert!(b.exists());
+            }
+            let mut h = dialog_harness(m);
+            match how {
+                "cancel" => {
+                    h.get_by_label("Cancel").click();
+                    h.run();
+                }
+                "escape" => {
+                    h.key_press(egui::Key::Escape);
+                    h.run();
+                }
+                "closed elsewhere" => h.state_mut().dialog = None,
+                _ => {}
+            }
+            assert_eq!(h.state().dialog, None, "{how}");
+            let m = h.state_mut();
+            if how != "closed elsewhere" {
+                assert!(m.marker.kept.is_none(), "{how}: kept after close");
+            }
+            assert!(m.overwrite_marker().is_err(), "{how}");
+            assert_eq!(std::fs::read(&a).unwrap(), b"not ours", "{how}");
+        }
+    }
+
     #[test]
     fn the_export_menu_offers_the_tool() {
         let d = tempfile::tempdir().unwrap();

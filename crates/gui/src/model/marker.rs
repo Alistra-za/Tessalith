@@ -55,6 +55,11 @@ impl AppModel {
     /// during this write, is kept. An `Err` also becomes the dialog's note and the dialog stays open; a refusal
     /// replaces the kept file with what was seen then, so the next Overwrite is bound to the new note.
     pub fn overwrite_marker(&mut self) -> Result<(), String> {
+        // FS-C73: the approval belongs to the open dialog that shows the note.
+        if self.dialog != Some(Dialog::MakeMarker) {
+            self.marker.kept = None;
+            return Err("The marker dialog is not open.".into());
+        }
         let Some((path, Some(sha))) = self
             .marker
             .kept
@@ -134,6 +139,7 @@ impl AppModel {
         let (sev, text) = match make_marker(path, &self.marker) {
             MarkerOutcome::Written => {
                 self.dialog = None;
+                self.marker.kept = None;
                 (
                     Severity::Info,
                     format!("Wrote marker cube: {}", path.display()),

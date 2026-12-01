@@ -94,7 +94,9 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
     );
     model.marker = d;
     if clicked == Some(0) || k.cancel {
+        // A closed dialog keeps no approval for the file it showed.
         model.dialog = None;
+        model.marker.kept = None;
     } else if clicked == Some(2) {
         // A refusal is already in the dialog's note (`overwrite_marker` sets it); nothing more to do here.
         let _ = model.overwrite_marker();
