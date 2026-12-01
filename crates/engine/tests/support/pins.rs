@@ -12,13 +12,13 @@
 //! check compares every key with the file and fails on a changed hash or count, a key the file lacks ("missing") and a
 //! pinned key the run did not observe ("unused"), naming each with both values.
 //!
-//! The engine's copy of `bcenc/tests/support/pins.rs` (the same code; only this paragraph and the `allow` reason
-//! differ), tested by `tests/pins_harness.rs`. Shared through `#[path]` by the engine test binaries, the engine's
-//! unit tests (`encode::test_pins`, pin files under `src/pins/encode`) and `cli/tests/cli_convert.rs` (pin files
-//! under `cli/tests/pins`).
+//! Two identical copies (line endings aside): `bcenc/tests/support/pins.rs` and `engine/tests/support/pins.rs`;
+//! `engine/tests/pins_harness.rs` fails when they differ, so change both. Each is shared through `#[path]` by its
+//! crate's test binaries and unit tests (bcenc's `coverage_pins`, the engine's `encode::test_pins`); bcenc's copy also
+//! by its quality example and `encoders-sys/tests/bc4ref.rs`, the engine's by `cli/tests/cli_convert.rs`.
 #![allow(
     dead_code,
-    reason = "shared by the engine test binaries, the engine's unit tests and cli/tests/cli_convert.rs; each uses a subset and no item is dead in all"
+    reason = "shared by test binaries, unit tests and an example of bcenc, encoders-sys, the engine and the CLI; each uses a subset and no item is dead in all"
 )]
 
 use std::collections::BTreeMap;

@@ -1,5 +1,5 @@
-//! The pin harness's own tests (`support/pins.rs`, the engine's copy of bcenc's; these tests are bcenc's
-//! `tests/pins_harness.rs`, copied). Each writes its fixtures to its own temp folder and passes its
+//! The pin harness's own tests (`support/pins.rs`, a copy of bcenc's that `the_harness_is_bcenc_s_copy` keeps
+//! identical; the other tests are bcenc's `tests/pins_harness.rs`, copied). Each writes its fixtures to its own temp folder and passes its
 //! mode to `Pins::open_with`, so none reads `SDC_ACCEPT_PINS`. The FNV-1a 64 values are the published test vectors,
 //! not values the harness computed.
 #[path = "support/pins.rs"]
@@ -214,6 +214,17 @@ fn pins_reject_a_check_against_an_empty_file() {
     let p = Pins::open_with(dir.path(), "t", Mode::Check);
     let text = panic_text(|| p.finish(&[]));
     assert!(text.contains("no block observed"), "{text}");
+}
+
+/// The engine's harness is bcenc's, byte for byte apart from line endings, so a fix to one reaches both (RX-C5).
+#[test]
+fn the_harness_is_bcenc_s_copy() {
+    let lf = |s: &str| s.replace("\r\n", "\n");
+    assert_eq!(
+        lf(include_str!("support/pins.rs")),
+        lf(include_str!("../../bcenc/tests/support/pins.rs")),
+        "crates/engine/tests/support/pins.rs and crates/bcenc/tests/support/pins.rs differ: change both"
+    );
 }
 
 #[test]
