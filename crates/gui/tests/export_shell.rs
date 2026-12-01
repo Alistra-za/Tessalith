@@ -3818,9 +3818,53 @@ fn export_and_get_project_list(m: &mut AppModel) -> Vec<std::path::PathBuf> {
 /// (`a_recovery_file_removed_by_a_listed_save_counts_under_the_document`).
 #[test]
 fn review_omits_an_unchanged_sdc_toml_after_undoing_a_saved_type_edit() {
-    use std::time::SystemTime;
     let d = tempfile::tempdir().unwrap();
-    let mut m = support::opened_chosen_decided(d.path());
+    let (mut m, file, saved, old) = undone_to_saved_text(d.path());
+    let list = export_and_get_project_list(&mut m);
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().modified().unwrap(),
+        old,
+        "equal bytes are adopted, not rewritten"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+    idle(&mut m);
+    assert!(
+        !list.contains(&file),
+        "Review listed an sdc.toml that Save leaves unchanged"
+    );
+}
+
+/// FS-C101 (FS-C95): Review asks for the `.recovery` entry itself, so a dangling link there keeps the equal-bytes
+/// `sdc.toml` listed, as Save removes that entry. A junction needs no privilege, so this never skips (FS-C87).
+/// Catches a check that follows the link and finds nothing.
+#[cfg(windows)]
+#[test]
+fn review_lists_an_unchanged_sdc_toml_whose_recovery_entry_is_a_dangling_link() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, file, _, _) = undone_to_saved_text(d.path());
+    let target = d.path().join("gone");
+    std::fs::create_dir(&target).unwrap();
+    try_dir_link(&sdc_gui::crash_log::recovery_path(&file), &target).expect("mklink /J");
+    std::fs::remove_dir(&target).unwrap();
+    m.open_review();
+    idle(&mut m);
+    let writes = m.review_writes();
+    assert!(
+        writes
+            .also_updated
+            .iter()
+            .any(|w| w.path == file && !w.marked),
+        "Review omitted sdc.toml although Save removes its recovery entry"
+    );
+}
+
+/// A model whose `sdc.toml` was saved, stamped long ago (`old`), then edited and undone back to the saved bytes
+/// (`saved`): unsaved for the user, equal to the file.
+fn undone_to_saved_text(
+    dir: &std::path::Path,
+) -> (AppModel, std::path::PathBuf, Vec<u8>, std::time::SystemTime) {
+    use std::time::SystemTime;
+    let mut m = support::opened_chosen_decided(dir);
     m.save().unwrap();
     let file = m.project.as_ref().unwrap().path().to_owned();
     let saved = std::fs::read(&file).unwrap();
@@ -3849,18 +3893,7 @@ fn review_omits_an_unchanged_sdc_toml_after_undoing_a_saved_type_edit() {
     let doc = m.project.as_ref().unwrap();
     assert_eq!(doc.text().as_bytes(), saved);
     assert!(!doc.is_dirty() && doc.user_dirty());
-    let list = export_and_get_project_list(&mut m);
-    assert_eq!(
-        std::fs::metadata(&file).unwrap().modified().unwrap(),
-        old,
-        "equal bytes are adopted, not rewritten"
-    );
-    assert_eq!(std::fs::read(&file).unwrap(), saved);
-    idle(&mut m);
-    assert!(
-        !list.contains(&file),
-        "Review listed an sdc.toml that Save leaves unchanged"
-    );
+    (m, file, saved, old)
 }
 
 #[test]

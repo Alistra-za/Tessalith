@@ -1023,7 +1023,8 @@ impl AppModel {
                 .is_some_and(|t| std::fs::read(p.path()).ok().as_deref() == Some(t.as_bytes()))
                 && {
                     self.writes_fs_query();
-                    !crate::crash_log::recovery_path(p.path()).exists()
+                    // FS-C101: the entry itself, as Save removes a link there too.
+                    std::fs::symlink_metadata(crate::crash_log::recovery_path(p.path())).is_err()
                 };
             if !unchanged {
                 put(
