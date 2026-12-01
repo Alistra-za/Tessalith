@@ -123,6 +123,18 @@ impl PickerBackend for Native {
     }
 }
 
+/// A Save dialog's look at the chosen `path` (spec C11, FS-C75): the entry itself first, so a link there (a symbolic
+/// link or junction, dangling or not) is never followed. It is carried as `Unreadable` with the engine's link reason,
+/// which the write refuses with; anything else is observed by its bytes.
+fn observe_entry(path: &std::path::Path) -> engine::publish::Observation {
+    use engine::publish::{link_at, observe, NotWrittenReason, Observation};
+    match link_at(path) {
+        Ok(true) => Observation::Unreadable(NotWrittenReason::Link.to_string()),
+        // Not a link, absent, or the entry could not be asked: `observe` says which.
+        _ => observe(path),
+    }
+}
+
 /// A finished picker. `path` is `None` when the user cancelled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picked {
@@ -224,10 +236,7 @@ impl Picker {
                 let path = backend.pick(&spec);
                 // shortcut: FS-T1 R4 - a file arriving between the dialog's OK and this observation is taken as the one
                 // the dialog confirmed; the OS dialog reports nothing earlier to bind to.
-                let observed = path
-                    .as_deref()
-                    .filter(|_| save)
-                    .map(engine::publish::observe);
+                let observed = path.as_deref().filter(|_| save).map(observe_entry);
                 (path, observed)
             }))
             .unwrap_or((None, None));
@@ -484,7 +493,15 @@ pub fn write_report_file(
     text: &str,
     observed: &engine::publish::Observation,
 ) -> Result<(), String> {
-    use engine::publish::{publish, publish_new, Claim, NewFile, Observation, Outcome};
+    use engine::publish::{
+        link_at, publish, publish_new, Claim, NewFile, NotWrittenReason, Observation, Outcome,
+    };
+    // FS-C75: a link put at the path since the dialog's look is kept, whatever the look saw.
+    // shortcut: FS-T1 rule 2 - a link put here between this check and `publish`'s own read is followed by its
+    // equal-bytes adoption (no spec §3.7 line yet); upgrade by asking the entry inside that adoption if it is ever seen.
+    if link_at(path).unwrap_or(false) {
+        return Err(NotWrittenReason::Link.to_string());
+    }
     match observed {
         Observation::Absent => match publish_new(path, text.as_bytes()) {
             Ok(NewFile::Created(_)) => Ok(()),

@@ -298,6 +298,120 @@ fn a_refusal_names_the_staged_file_it_left() {
     }
 }
 
+/// A junction at `link` to `target`; needs no privilege.
+#[cfg(windows)]
+fn make_junction(link: &Path, target: &Path) -> Result<(), String> {
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output();
+    match made {
+        Ok(o) if o.status.success() => Ok(()),
+        other => Err(format!("{other:?}")),
+    }
+}
+
+/// The engine's text for a link, which a Save report at a link is refused with.
+fn link_reason() -> String {
+    engine::publish::NotWrittenReason::Link.to_string()
+}
+
+/// FS-C75: a report saved through a symbolic link is refused with the engine's link reason, even when the link's
+/// target already holds the exact report bytes; the link and its target are kept.
+#[cfg(windows)]
+#[test]
+fn a_report_through_a_link_is_refused_even_with_identical_bytes() {
+    let d = tempfile::tempdir().unwrap();
+    let (target, link) = (d.path().join("theirs.jsonl"), d.path().join("report.jsonl"));
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    let text = sdc_gui::ui::drawer::report_text(&m, &link);
+    std::fs::write(&target, &text).unwrap();
+    if let Err(e) = std::os::windows::fs::symlink_file(&target, &link) {
+        assert_eq!(e.raw_os_error(), Some(1314), "{e}");
+        eprintln!("skipped: this account cannot create a symbolic link ({e})");
+        return;
+    }
+    let (backend, _) = recording_picker(Some(link.clone()));
+    m.picker.set_backend(backend);
+    let generation = m.drawer_epoch;
+    assert!(m.pick(
+        &eframe::egui::Context::default(),
+        PickerPurpose::SaveReport { generation },
+        save_spec()
+    ));
+    wait_picker(&mut m);
+    settle_report(&mut m);
+    assert!(m.status_line.ends_with(&link_reason()), "{}", m.status_line);
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), text);
+}
+
+/// FS-C75: the picker thread looks at the chosen entry itself: a junction, live or dangling, is observed as a link,
+/// never through it (a live one would read as an unreadable folder, a dangling one as absent).
+#[cfg(windows)]
+#[test]
+fn the_picker_thread_observes_a_link_as_a_link() {
+    let d = tempfile::tempdir().unwrap();
+    let folder = d.path().join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    let (live, dangling) = (d.path().join("live.jsonl"), d.path().join("dangling.jsonl"));
+    for (link, target) in [(&live, folder.clone()), (&dangling, d.path().join("gone"))] {
+        if let Err(e) = make_junction(link, &target) {
+            eprintln!("skipped: mklink could not make a junction ({e})");
+            return;
+        }
+    }
+    let p = Picker::new();
+    for link in [&live, &dangling] {
+        let (backend, _) = recording_picker(Some(link.clone()));
+        p.set_backend(backend);
+        assert!(p.request(
+            &eframe::egui::Context::default(),
+            PickerPurpose::SaveReport { generation: 0 },
+            None,
+            save_spec()
+        ));
+        let end = Instant::now() + Duration::from_secs(10);
+        while p.busy() {
+            assert!(Instant::now() < end, "the picker never finished");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let got = p.take();
+        assert_eq!(
+            got[0].observed,
+            Some(Observation::Unreadable(link_reason())),
+            "{}",
+            link.display()
+        );
+    }
+}
+
+/// FS-C75: the write checks the entry too, so a junction put at the path after the dialog's look is refused as a
+/// link, whatever the look saw, and kept.
+#[cfg(windows)]
+#[test]
+fn a_report_write_refuses_a_link_put_there_after_the_look() {
+    let d = tempfile::tempdir().unwrap();
+    let folder = d.path().join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("theirs.txt"), b"theirs").unwrap();
+    let link = d.path().join("report.jsonl");
+    if let Err(e) = make_junction(&link, &folder) {
+        eprintln!("skipped: mklink could not make a junction ({e})");
+        return;
+    }
+    let seen = Observation::Present {
+        sha256: sha256_hex(b"x"),
+    };
+    for observed in [Observation::Absent, seen] {
+        let e = picker::write_report_file(&link, "report", &observed).unwrap_err();
+        assert_eq!(e, link_reason(), "{observed:?}");
+    }
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert_eq!(std::fs::read(folder.join("theirs.txt")).unwrap(), b"theirs");
+}
+
 /// Guards against over-refusal: the file the dialog's replace prompt confirmed is replaced.
 #[test]
 fn a_report_replaces_the_file_the_dialog_confirmed() {
