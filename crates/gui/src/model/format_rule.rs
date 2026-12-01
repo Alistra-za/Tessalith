@@ -51,7 +51,8 @@ impl super::AppModel {
     /// cannot take (`fields::format_option_lock`, FMT-BC6H-SOURCE) is refused too, judged on that sub-type; a texture
     /// with no plan yet has no facts, so where its document names a type the rule covers, BC6H is refused (P5). Other
     /// fields pass, and so does a texture with no plan whose document names no type (nothing is known to judge by).
-    /// Without a plan there is no current tag or format to pair with, so only a full pair is checked against the list.
+    /// Without a plan there is no current tag or format to pair with, so only a full pair is checked against the list,
+    /// under the document's own target (below).
     pub(super) fn format_write_ok(
         &self,
         item: &str,
@@ -81,16 +82,32 @@ impl super::AppModel {
         let Some(st) = own.or(p.map(|p| p.subtype)) else {
             return true;
         };
-        pair.is_none_or(|(f, t)| {
-            t.is_none_or(|t| allowed(st, self.target).contains(&(f, t)))
-                && super::fields::format_option_lock(
-                    self.target,
-                    st,
-                    i.and_then(|i| i.source.as_ref()),
-                    i.and_then(|i| i.analysis.as_ref()).map(|a| a.alpha),
-                    f,
-                )
-                .is_none()
+        // The target: the landed plan's for a texture with one. Without a plan, the document's own `target`, since
+        // before a newly opened folder's first plan lands `self.target` is still the previous folder's; with none named
+        // then, it is unknown (`None`).
+        let target = match (p, self.project.as_ref().and_then(|d| d.target())) {
+            (Some(_), _) => Some(self.target),
+            (None, Some(t)) => Some(t),
+            (None, None) => self.opening.is_none().then_some(self.target),
+        };
+        let locked = |target, f| {
+            super::fields::format_option_lock(
+                target,
+                st,
+                i.and_then(|i| i.source.as_ref()),
+                i.and_then(|i| i.analysis.as_ref()).map(|a| a.alpha),
+                f,
+            )
+            .is_some()
+        };
+        pair.is_none_or(|(f, t)| match target {
+            Some(target) => {
+                t.is_none_or(|t| allowed(st, target).contains(&(f, t))) && !locked(target, f)
+            }
+            // An unknown target checks no list, and refuses what the rule refuses under either target (P5).
+            None => ![Target::Cs, Target::Vanilla]
+                .into_iter()
+                .any(|target| locked(target, f)),
         })
     }
 }

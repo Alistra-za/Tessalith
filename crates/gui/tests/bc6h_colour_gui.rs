@@ -747,9 +747,9 @@ fn an_edit_before_the_switch_settles_keeps_undo_order() {
     assert_eq!(preset_of(&m).as_deref(), Some("hdr"));
 }
 
-/// Fix round 1 (review finding 1): an edit made and undone before the switch's plan settles leaves the switch in place,
-/// so its pin is still written once the plan settles: as a step of its own (the switch is no longer the step a merge
-/// continues).
+/// Fix rounds 1 and 2 (review findings): an edit made and undone before the switch's plan settles leaves the switch on
+/// top, so its pin is still written once the plan settles, folded into the switch (P1), and the edit's Redo stays. The
+/// redone edit carries the pin, and Undo walks back through the same states.
 #[test]
 fn undoing_an_edit_before_the_switch_settles_keeps_the_pin() {
     let d = tempfile::tempdir().unwrap();
@@ -762,11 +762,33 @@ fn undoing_an_edit_before_the_switch_settles_keeps_the_pin() {
     assert_eq!(preset_of(&m).as_deref(), Some("hdr"));
     assert_eq!(own(&m, LO, "mips.levels"), None, "the edit is undone");
     pinned_bc1(&m, LO);
-    assert_eq!(m.history.undo.len(), steps + 2, "switch, pin");
+    assert_eq!(
+        m.history.undo.len(),
+        steps + 1,
+        "the pin folds into the switch"
+    );
+    assert!(m.can_redo(), "the edit's Redo stays");
+    m.redo();
+    idle(&mut m);
+    assert_eq!(own(&m, LO, "mips.levels"), Some(json!(4)));
+    pinned_bc1(&m, LO);
+    m.undo();
+    idle(&mut m);
+    assert_eq!(own(&m, LO, "mips.levels"), None);
+    pinned_bc1(&m, LO);
+    m.undo();
+    idle(&mut m);
+    assert_eq!(preset_of(&m).as_deref(), Some("cs-compact"));
+    assert_eq!(
+        own(&m, LO, "format"),
+        None,
+        "one Undo takes the switch and its pin"
+    );
 }
 
-/// Fix round 1 (review finding 1): a second switch made before the first settles sets the first's pin aside; an Undo
-/// of the second returns to the first, whose pin is then written.
+/// Fix rounds 1 and 2 (review findings): a second switch made before the first settles sets the first's pin aside;
+/// an Undo of the second returns to the first, whose pin is then written, folded into it, and the second switch's
+/// Redo stays. Redo and Undo of the second switch come back to the first with its pin.
 #[test]
 fn undoing_a_second_switch_brings_back_the_first_switchs_pin() {
     let d = tempfile::tempdir().unwrap();
@@ -782,7 +804,71 @@ fn undoing_a_second_switch_brings_back_the_first_switchs_pin() {
     idle(&mut m);
     assert_eq!(preset_of(&m).as_deref(), Some("hdr"));
     pinned_bc1(&m, LO);
-    assert_eq!(m.history.undo.len(), steps + 2, "switch to hdr, pin");
+    assert_eq!(
+        m.history.undo.len(),
+        steps + 1,
+        "the pin folds into the first switch"
+    );
+    assert!(m.can_redo(), "the second switch's Redo stays");
+    m.redo();
+    idle(&mut m);
+    assert_eq!(preset_of(&m).as_deref(), Some("cs-quality"));
+    m.undo();
+    idle(&mut m);
+    assert_eq!(preset_of(&m).as_deref(), Some("hdr"));
+    pinned_bc1(&m, LO);
+}
+
+/// Fix round 2 (review finding 2): before a newly opened folder's first plan lands, the write guard judges by that
+/// folder's own `target`, not the previous folder's: a CS project opened after a vanilla one takes RGBA16F on a
+/// document-typed diffuse, and refuses a bare BC6H (no facts yet, P5).
+#[test]
+fn the_write_guard_uses_the_new_folders_target_before_its_first_plan() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(
+        d.path().join("old").as_path(),
+        Some("target = \"vanilla\"\n"),
+        &[],
+    );
+    assert_eq!(m.target, engine::config::Target::Vanilla, "premise");
+    let root = d.path().join("new").join("textures");
+    std::fs::create_dir_all(root.join("a")).unwrap();
+    lo_hi(&root.join("a"));
+    let toml = "target = \"cs\"\n[files.\"a/hi.png\"]\nsubtype = \"diffuse\"\n\
+[files.\"a/lo.png\"]\nsubtype = \"diffuse\"\n";
+    std::fs::write(root.join("sdc.toml"), toml).unwrap();
+    m.open_folder(root);
+    assert!(m.items.is_empty(), "premise: the first plan has not landed");
+    assert_eq!(
+        m.target,
+        engine::config::Target::Vanilla,
+        "premise: still the old target"
+    );
+    m.set_format(HI, Format::Rgba16f, ColorTag::NotApplicable);
+    assert_eq!(own(&m, HI, "format"), Some(json!(Format::Rgba16f)));
+    m.set_field(LO, "format", json!(Format::Bc6hUf16));
+    assert_eq!(own(&m, LO, "format"), None, "P5: no facts yet");
+    idle(&mut m);
+    // A folder that names no target, opened after the vanilla one: the target is unknown until the plan lands, so BC6H,
+    // which the rule refuses under CS without facts, is refused.
+    let mut m = project(
+        d.path().join("old2").as_path(),
+        Some("target = \"vanilla\"\n"),
+        &[],
+    );
+    let root = d.path().join("untargeted").join("textures");
+    std::fs::create_dir_all(root.join("a")).unwrap();
+    lo_hi(&root.join("a"));
+    std::fs::write(
+        root.join("sdc.toml"),
+        "[files.\"a/lo.png\"]\nsubtype = \"diffuse\"\n",
+    )
+    .unwrap();
+    m.open_folder(root);
+    assert!(m.items.is_empty(), "premise: the first plan has not landed");
+    m.set_field(LO, "format", json!(Format::Bc6hUf16));
+    assert_eq!(own(&m, LO, "format"), None, "unknown target: P5");
+    idle(&mut m);
 }
 
 /// Fix round 1 (review finding 2): a Copy whose Texture type makes an 8-bit sky a diffuse judges the copied BC6H by the

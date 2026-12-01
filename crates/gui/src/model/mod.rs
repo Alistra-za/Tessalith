@@ -4903,6 +4903,9 @@ impl AppModel {
         };
         let mut label = None;
         let mut pins: Vec<(String, String)> = vec![];
+        // The pins written (for the Redo snapshots, below) and the switch step they belong to.
+        let mut pinned: Vec<crate::project::AutoWrite> = vec![];
+        let mut switch = None;
         self.batch = true;
         for f in follow {
             match f {
@@ -4928,7 +4931,8 @@ impl AppModel {
                         });
                     }
                 }
-                history::Follow::PresetPin { pairs, .. } => {
+                history::Follow::PresetPin { step, pairs } => {
+                    switch = Some(step.clone());
                     for (k, f, t) in pairs {
                         let Some(line) = self
                             .preset_pin_line(k, *f)
@@ -4944,6 +4948,14 @@ impl AppModel {
                             p.set_file_value(&key, "format", &json!(f));
                             p.set_file_value(&key, "color.tag", &json!(t));
                         });
+                        for (field, value) in [("format", json!(f)), ("color.tag", json!(t))] {
+                            pinned.push(crate::project::AutoWrite {
+                                key: k.clone(),
+                                field,
+                                value,
+                                only_if: None,
+                            });
+                        }
                         pins.push((k.clone(), line));
                     }
                 }
@@ -4951,6 +4963,15 @@ impl AppModel {
         }
         self.batch = false;
         let after = Self::snapshot_of(self.project.as_ref(), self.sets_doc.as_ref());
+        // Note NC5 (P1): pins fold into their switch while it is the top step, also when an Undo (which clears the
+        // merge key) brought it back to the top.
+        let switch_on_top = switch.is_some_and(|s| {
+            self.history.undo.last().is_some_and(|c| {
+                c.follow
+                    .iter()
+                    .any(|f| matches!(f, history::Follow::PresetPin { step, .. } if *step == s))
+            })
+        });
         let wrote = match self.history.undo.last_mut() {
             _ if after == before => {
                 // `touch` marked the documents dirty for an equal write (as `record_step` undoes it).
@@ -4962,8 +4983,21 @@ impl AppModel {
                 }
                 false
             }
-            Some(last) if last.merge.as_deref() == Some(key) && last.after == before => {
+            Some(last)
+                if (last.merge.as_deref() == Some(key) || switch_on_top)
+                    && last.after == before =>
+            {
                 last.after = after;
+                // Note NC5: a fold pushes nothing, so the Redo stack stays; every step on it was made over the switch's
+                // state without the pins, so its snapshots get them too (where the entry has no format or tag of its
+                // own), and a Redo, or an Undo after it, never comes back to the blocked state.
+                if !pinned.is_empty() {
+                    for c in &mut self.history.redo {
+                        for s in [&mut c.before, &mut c.after] {
+                            s.sdc_toml = crate::project::apply_auto(&s.sdc_toml, &pinned);
+                        }
+                    }
+                }
                 true
             }
             _ => {
@@ -5027,7 +5061,8 @@ impl AppModel {
     /// step each names (`Follow::PresetPin::step`), as the undo stack now stands. The pins of the latest switch on the
     /// stack are queued for the settled plan; an earlier switch's are held until an Undo returns to it; a switch no
     /// longer on the stack (undone) drops its pins. A pin that already ran is in neither list, so an undone pin step
-    /// is never written again. The step keeps no merge key after an Undo, so a pin written then is its own step.
+    /// is never written again. A pin written while its switch is the top step folds into it (`follow_step`), else it
+    /// is its own step.
     fn requeue_pins(&mut self, mut pins: Vec<(history::Follow, String)>) {
         pins.append(&mut self.held_pins);
         let switch_of = |c: &history::Command| {
