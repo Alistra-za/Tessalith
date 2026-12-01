@@ -314,6 +314,17 @@ mod tests {
         half::f16::from_f32(v.clamp(-F16_MAX, F16_MAX)).to_le_bytes()
     }
 
+    /// `to_rgba16f` as base 61dd649f had it (`push_f16` is unchanged since), the "before" of the timing harness.
+    fn to_rgba16f_base_61dd649f(px: &[[f32; 4]]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(px.len() * 8);
+        for p in px {
+            for &v in p {
+                push_f16(&mut out, v);
+            }
+        }
+        out
+    }
+
     fn to_rgba16f_scalar(px: &[[f32; 4]]) -> Vec<u8> {
         px.iter().flatten().flat_map(|&v| f16_scalar(v)).collect()
     }
@@ -424,7 +435,10 @@ mod tests {
             side /= 2;
         }
         for (name, convert) in [
-            ("scalar", to_rgba16f_scalar as fn(&[[f32; 4]]) -> Vec<u8>),
+            (
+                "base 61dd649f",
+                to_rgba16f_base_61dd649f as fn(&[[f32; 4]]) -> Vec<u8>,
+            ),
             ("to_rgba16f", to_rgba16f),
         ] {
             let mut ms = Vec::new();
