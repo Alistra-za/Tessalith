@@ -1,7 +1,7 @@
 //! BC6H quality measurement of the vendored ISPC TC kernel on the bench's HDR images, and the comparison of two runs.
 //!
 //!   cargo run --offline --release -p encoders-sys --example bc6h_quality -- run --root <bench root> --out <csv>
-//!       [--target sse2|avx2|avx512] [--threads N]
+//!       [--target sse2|avx2|avx512] [--threads N] [--level <name|0-6>] [--reps N]
 //!   cargo run --offline --release -p encoders-sys --example bc6h_quality -- compare <before.csv> <after.csv>
 //!       [--pair <levelA>:<levelB>]
 //!   cargo run --offline --release -p encoders-sys --example bc6h_quality -- diag --root <bench root> --out <txt>
@@ -13,6 +13,13 @@
 //! Every level is encoded one 4-row strip per call (`bc6h_compress_rows_on`) with the strips spread over `--threads`
 //! threads (default: every available thread; later runs of a measurement chain pass the same N), decoded with
 //! `bcdec_rs::bc6h_float`, and scored against the clamped input as f32: mPSNR, RMSLE and peak ratio.
+//! `--level` encodes one level instead of all seven. After LT23's ten columns come three more:
+//! - `peak_texel_fails`: the texels whose luminance is at least 32x their block's geometric-mean luminance (with
+//!   `guard_of`'s floor) and that decode below 0.9 of it;
+//! - `encode_s`: the median of `--reps` encodes (default 1); `seconds` stays the first encode's time;
+//! - `payload_sha256`: the same hash as `sha256`, under the name the in-range tool's CSV uses.
+//!
+//! `compare` reads both widths and skips lines starting with `#`.
 //! The metrics are ported from branch `bench` 87c5539f (`crates/bench/src/metrics.rs`, `s7b.rs` `peak`,
 //! `bc6peak.rs` `mean_ci`, `corpus.rs` `load_f16`).
 //!
@@ -218,6 +225,77 @@ struct Row {
     peak_ratio: f64,
     seconds: f64,
     sha256: String,
+    /// `None` in a 10-column CSV (written before the column existed).
+    peak_texel_fails: Option<u64>,
+    /// `None` in a 10-column CSV.
+    encode_s: Option<f64>,
+}
+
+const CSV_HEAD: &str = "set,image,level,target,clamped,mpsnr,rmsle,peak_ratio,seconds,sha256,peak_texel_fails,encode_s,payload_sha256\n";
+
+/// One CSV line: LT23's ten fields as before, then `peak_texel_fails`, `encode_s` and `payload_sha256` (= `sha256`).
+fn row_line(r: &Row) -> String {
+    format!(
+        "{},{},{},{},{},{:.4},{:.6},{:.6},{:.3},{},{},{:.4},{}",
+        r.set,
+        r.image,
+        r.level,
+        r.target,
+        r.clamped,
+        r.mpsnr,
+        r.rmsle,
+        r.peak_ratio,
+        r.seconds,
+        r.sha256,
+        r.peak_texel_fails.unwrap_or(0),
+        r.encode_s.unwrap_or(r.seconds),
+        r.sha256
+    )
+}
+
+/// A level by its `level_name` or its number (0-6).
+fn parse_level(s: &str) -> Res<Bc6hLevel> {
+    LEVELS
+        .iter()
+        .enumerate()
+        .find(|(i, l)| level_name(**l) == s || i.to_string() == s)
+        .map(|(_, l)| *l)
+        .ok_or_else(|| format!("unknown level {s}").into())
+}
+
+/// The middle value; with an even count, the mean of the two middle values.
+fn median(v: &[f64]) -> f64 {
+    let mut s = v.to_vec();
+    s.sort_by(f64::total_cmp);
+    let n = s.len();
+    if n % 2 == 1 {
+        s[n / 2]
+    } else {
+        (s[n / 2 - 1] + s[n / 2]) / 2.0
+    }
+}
+
+/// The HDR guard's count over the image's blocks: a texel qualifies when its luminance is at least 32x its block's
+/// geometric-mean luminance, taken with `guard_of`'s floor (each texel raised to `max(peak * 2^-12, 1e-6)`), the same
+/// f32 test `guard_of(.., true)` applies to the block's peak texel; it fails when it decodes below 0.9 of that
+/// luminance. Image sides are multiples of 4 (`load_f16` checks).
+fn peak_texel_fails(src: &HalfImage, dec: &[[f32; 3]]) -> u64 {
+    let w = src.width as usize;
+    let mut fails = 0;
+    for by in 0..src.height as usize / 4 {
+        for bx in 0..w / 4 {
+            let s = src_block(&src.px, w, bx, by);
+            let l: [f32; 16] = std::array::from_fn(|k| lum(s[k]));
+            let log_mean = floored_log_mean(&l);
+            for (k, &lk) in l.iter().enumerate() {
+                if lk.max(1e-6).ln() - log_mean >= 32.0f32.ln() {
+                    let d = dec[(by * 4 + k / 4) * w + bx * 4 + k % 4];
+                    fails += u64::from(lum(halves_of(d)) / lk < 0.9);
+                }
+            }
+        }
+    }
+    fails
 }
 
 /// Encodes one image at one level, one 4-row strip per call, the strips spread over the threads.
@@ -293,12 +371,22 @@ fn run(args: &[String]) -> Res<()> {
     let mut root = None;
     let mut out = None;
     let mut target = IspcTarget::Avx2;
+    let mut levels: Vec<Bc6hLevel> = LEVELS.to_vec();
+    let mut reps = 1usize;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().ok_or_else(|| format!("{a} needs a value"));
         match a.as_str() {
             "--root" => root = Some(PathBuf::from(val()?)),
             "--out" => out = Some(PathBuf::from(val()?)),
+            "--level" => levels = vec![parse_level(val()?)?],
+            "--reps" => {
+                reps = val()?
+                    .parse()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or("--reps needs a number of 1 or more")?;
+            }
             "--threads" => {
                 let n: usize = val()?
                     .parse()
@@ -324,8 +412,7 @@ fn run(args: &[String]) -> Res<()> {
         return Err(format!("this CPU cannot run {target:?}").into());
     }
     let target_name = format!("{target:?}").to_lowercase();
-    let mut csv =
-        String::from("set,image,level,target,clamped,mpsnr,rmsle,peak_ratio,seconds,sha256\n");
+    let mut csv = String::from(CSV_HEAD);
     for (set, files) in sets(&root)? {
         for path in files {
             let src = load_f16(&path)?;
@@ -337,10 +424,23 @@ fn run(args: &[String]) -> Res<()> {
                 .map(|p| [0, 1, 2].map(|c| half::f16::from_bits(p[c]).to_f32()))
                 .collect();
             let ref_peak = peak(&reference).max(1e-9);
-            for level in LEVELS {
+            for &level in &levels {
                 let t0 = Instant::now();
                 let enc = encode_image(&img, level, target);
                 let seconds = t0.elapsed().as_secs_f64();
+                let mut times = vec![seconds];
+                for _ in 1..reps {
+                    let t = Instant::now();
+                    let again = encode_image(&img, level, target);
+                    times.push(t.elapsed().as_secs_f64());
+                    if again != enc {
+                        return Err(format!(
+                            "{image} {}: a repeat encode differs",
+                            level_name(level)
+                        )
+                        .into());
+                    }
+                }
                 let dec = decode_image(&enc, img.width, img.height);
                 let r = Row {
                     set: set.into(),
@@ -353,21 +453,10 @@ fn run(args: &[String]) -> Res<()> {
                     peak_ratio: (peak(&dec) / ref_peak) as f64,
                     seconds,
                     sha256: hex::encode(Sha256::digest(&enc)),
+                    peak_texel_fails: Some(peak_texel_fails(&img, &dec)),
+                    encode_s: Some(median(&times)),
                 };
-                writeln!(
-                    csv,
-                    "{},{},{},{},{},{:.4},{:.6},{:.6},{:.3},{}",
-                    r.set,
-                    r.image,
-                    r.level,
-                    r.target,
-                    r.clamped,
-                    r.mpsnr,
-                    r.rmsle,
-                    r.peak_ratio,
-                    r.seconds,
-                    r.sha256
-                )?;
+                writeln!(csv, "{}", row_line(&r))?;
                 eprintln!(
                     "{set} {image} {} mpsnr {:.2} peak {:.3} {:.2}s",
                     r.level, r.mpsnr, r.peak_ratio, r.seconds
@@ -406,15 +495,21 @@ fn read_csv(path: &str) -> Res<Vec<Row>> {
     parse_csv(&text, path)
 }
 
-/// The rows of a CSV; a second row with the same (set, image, level) is an error.
+/// The rows of a CSV of 10 (LT23's) or 13 columns, skipping `#` lines and the column line; a second row with the same
+/// (set, image, level) is an error.
 fn parse_csv(text: &str, path: &str) -> Res<Vec<Row>> {
     let mut rows: Vec<Row> = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for (n, line) in text.lines().enumerate().skip(1) {
+    let lines = text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.starts_with('#'));
+    for (n, line) in lines.skip(1) {
         let f: Vec<&str> = line.split(',').collect();
-        if f.len() != 10 {
-            return Err(format!("{path}:{}: expected 10 fields", n + 1).into());
+        if f.len() != 10 && f.len() != 13 {
+            return Err(format!("{path}:{}: expected 10 or 13 fields", n + 1).into());
         }
+        let extra = f.len() == 13;
         if !seen.insert((f[0], f[1], f[2])) {
             return Err(
                 format!("{path}:{}: duplicate row {} {} {}", n + 1, f[0], f[1], f[2]).into(),
@@ -431,6 +526,8 @@ fn parse_csv(text: &str, path: &str) -> Res<Vec<Row>> {
             peak_ratio: f[7].parse()?,
             seconds: f[8].parse()?,
             sha256: f[9].into(),
+            peak_texel_fails: if extra { Some(f[10].parse()?) } else { None },
+            encode_s: if extra { Some(f[11].parse()?) } else { None },
         });
     }
     Ok(rows)
@@ -802,17 +899,28 @@ fn guard_of(src: &[[u16; 3]; 16], floor: bool) -> (bool, usize, f32) {
             pl = v;
         }
     }
-    let lo = if floor {
-        (pl * 2f32.powi(-12)).max(1e-6)
+    let log_mean = if floor {
+        floored_log_mean(&l)
     } else {
-        0.0
+        log_mean_above(&l, 0.0)
     };
+    let guarded = pl.max(1e-6).ln() - log_mean >= 32.0f32.ln();
+    (guarded, pk, pl)
+}
+
+/// The log of the block's geometric-mean luminance, each texel raised to at least `lo` and to 1e-6.
+fn log_mean_above(l: &[f32; 16], lo: f32) -> f32 {
     let mut log_sum = 0.0f32;
-    for &v in &l {
+    for &v in l {
         log_sum += v.max(lo).max(1e-6).ln();
     }
-    let guarded = pl.max(1e-6).ln() - log_sum / 16.0 >= 32.0f32.ln();
-    (guarded, pk, pl)
+    log_sum / 16.0
+}
+
+/// `log_mean_above` with the planned luminance floor `max(peak * 2^-12, 1e-6)`.
+fn floored_log_mean(l: &[f32; 16]) -> f32 {
+    let peak = l.iter().fold(-1.0f32, |a, &v| a.max(v));
+    log_mean_above(l, (peak * 2f32.powi(-12)).max(1e-6))
 }
 
 /// The peak retry's lift (`max(x, m - 12 * 1024 * 64 / 31)` per channel, in the kernel's UF16) changes no channel.
@@ -1390,7 +1498,7 @@ fn main() {
         Some("run") => run(&args[1..]),
         Some("compare") => compare(&args[1..]),
         Some("diag") => diag(&args[1..]),
-        _ => Err("usage: bc6h_quality run --root <dir> --out <csv> [--target t] [--threads N] | compare <a.csv> <b.csv> [--pair a:b] | diag --root <dir> --out <txt> [--target t] [--threads N] [--gate today|d16] [--centre]".into()),
+        _ => Err("usage: bc6h_quality run --root <dir> --out <csv> [--target t] [--threads N] [--level l] [--reps N] | compare <a.csv> <b.csv> [--pair a:b] | diag --root <dir> --out <txt> [--target t] [--threads N] [--gate today|d16] [--centre]".into()),
     };
     if let Err(e) = res {
         eprintln!("error: {e}");
@@ -1626,5 +1734,109 @@ mod tests {
         let a = csv(&[("hdr_real", "a", "veryslow"), ("hdr_grad", "g", "veryslow")]);
         let s = compare_pair(&a, &a, "veryslow", "veryslow").unwrap();
         assert!(s.contains("hdr_real: n = 1"), "{s}");
+    }
+
+    fn grey(v: f32) -> [u16; 4] {
+        let h = half::f16::from_f32(v).to_bits();
+        [h, h, h, 0x3C00]
+    }
+
+    /// An 8x4 image (two blocks side by side) from per-texel grey values, row-major.
+    fn image_8x4(v: impl Fn(usize, usize) -> f32) -> HalfImage {
+        HalfImage {
+            width: 8,
+            height: 4,
+            px: (0..32).map(|i| grey(v(i % 8, i / 8))).collect(),
+        }
+    }
+
+    fn as_f32(img: &HalfImage) -> Vec<[f32; 3]> {
+        img.px
+            .iter()
+            .map(|p| [0, 1, 2].map(|c| h2f(p[c])))
+            .collect()
+    }
+
+    /// Left block: 13 texels at 0.01 and three at 1.0 (block texels 3, 9 and 12), each 42x the geometric mean, so all
+    /// three qualify; two decode at 0.5 and one at 0.95. Right block: flat 0.01, decoded at 0.005, so no texel
+    /// qualifies. Two failures: counting only the block's peak texel gives 1, counting every texel that loses 10 % gives
+    /// 18.
+    #[test]
+    fn every_qualifying_texel_that_decodes_dark_counts_once() {
+        let bright = |x: usize, y: usize| x < 4 && [3, 9, 12].contains(&(y * 4 + x));
+        let src = image_8x4(|x, y| if bright(x, y) { 1.0 } else { 0.01 });
+        let dec = as_f32(&image_8x4(|x, y| match (x, y) {
+            (3, 0) | (1, 2) => 0.5,
+            (0, 3) => 0.95,
+            _ if x >= 4 => 0.005,
+            _ => 0.01,
+        }));
+        assert_eq!(peak_texel_fails(&src, &dec), 2);
+    }
+
+    /// `guard_of`'s floor: 11 texels at 1.0 and 5 black is guarded without the floor and not with it. Decoded at 0.5
+    /// everywhere, no texel qualifies under the floor, so the count is 0 (without the floor it would be 11).
+    #[test]
+    fn the_floor_keeps_black_texels_from_making_peaks() {
+        let src = image_8x4(|x, y| if x < 4 && y * 4 + x < 11 { 1.0 } else { 0.0 });
+        let dec = as_f32(&image_8x4(|_, _| 0.5));
+        assert_eq!(peak_texel_fails(&src, &dec), 0);
+    }
+
+    #[test]
+    fn a_levels_name_or_number_selects_it() {
+        assert_eq!(
+            parse_level("veryslow_peak").unwrap(),
+            Bc6hLevel::VeryslowPeak
+        );
+        assert_eq!(parse_level("6").unwrap(), Bc6hLevel::VeryslowValue);
+        assert_eq!(parse_level("0").unwrap(), Bc6hLevel::Veryfast);
+        let e = parse_level("7").unwrap_err();
+        assert!(e.to_string().contains("unknown level 7"), "{e}");
+    }
+
+    #[test]
+    fn the_median_of_odd_and_even_counts() {
+        assert_eq!(median(&[3.0, 1.0, 2.0]), 2.0);
+        assert_eq!(median(&[4.0, 1.0, 3.0, 2.0]), 2.5);
+        assert_eq!(median(&[0.25]), 0.25);
+    }
+
+    /// The kept 10-column CSVs and the 13-column ones both parse; `#` lines are skipped; another width is an error.
+    #[test]
+    fn both_csv_widths_parse_and_comment_lines_are_skipped() {
+        let wide = "# isa avx2\nset,image,level,target,clamped,mpsnr,rmsle,peak_ratio,seconds,sha256,peak_texel_fails,encode_s,payload_sha256\n# flags 0x0\nhdr_real,a,veryslow,avx2,0,50.0,0.003,0.9,1.0,aa,7,0.5,aa\n";
+        let r = parse_csv(wide, "w.csv").unwrap();
+        assert_eq!((r.len(), r[0].peak_texel_fails), (1, Some(7)));
+        assert_eq!(r[0].encode_s, Some(0.5));
+        let narrow = format!("{HEAD}hdr_real,a,veryslow,avx2,0,50.0,0.003,0.9,1.0,aa\n");
+        let r = parse_csv(&narrow, "n.csv").unwrap();
+        assert_eq!((r[0].peak_texel_fails, r[0].encode_s), (None, None));
+        let bad = format!("{HEAD}hdr_real,a,veryslow,avx2,0,50.0,0.003,0.9,1.0,aa,7\n");
+        let e = parse_csv(&bad, "b.csv").unwrap_err();
+        assert!(e.to_string().contains("expected 10 or 13 fields"), "{e}");
+    }
+
+    /// A 13-column line keeps LT23's ten fields as they were written before the three were added.
+    #[test]
+    fn the_first_ten_fields_keep_lt23s_format() {
+        let r = Row {
+            set: "hdr_real".into(),
+            image: "a".into(),
+            level: "veryslow_peak".into(),
+            target: "avx2".into(),
+            clamped: 3,
+            mpsnr: 41.98071,
+            rmsle: 0.0020261,
+            peak_ratio: 1.0904409,
+            seconds: 0.0914,
+            sha256: "ab".into(),
+            peak_texel_fails: Some(5),
+            encode_s: Some(0.0876),
+        };
+        assert_eq!(
+            row_line(&r),
+            "hdr_real,a,veryslow_peak,avx2,3,41.9807,0.002026,1.090441,0.091,ab,5,0.0876,ab"
+        );
     }
 }
