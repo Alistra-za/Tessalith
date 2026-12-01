@@ -146,9 +146,11 @@ fn toolbar(ui: &mut egui::Ui, model: &mut AppModel, stats: &mut StatCache) {
             filters: &[("JSON Lines", &["jsonl"]), ("Markdown", &["md"])],
             dir: None,
         };
+        // Spec C11: the export this report is for; a newer one by the time the dialog answers refuses the save.
+        let generation = model.drawer_epoch;
         model.pick(
             ui.ctx(),
-            PickerPurpose::SaveReport,
+            PickerPurpose::SaveReport { generation },
             PickerSpec {
                 kind,
                 ..PickerSpec::folder()
@@ -380,9 +382,12 @@ pub fn report_text(model: &AppModel, path: &Path) -> String {
     }
 }
 
-/// Write the report on the calling thread (tests; the app writes it on a worker, `AppModel::save_report`).
+/// Write the report on the calling thread (tests; the app writes it on a worker, `AppModel::save_report`), bound to
+/// what is at `path` now, through `picker::write_report_file`.
 pub fn write_report(model: &AppModel, path: &Path) -> std::io::Result<()> {
-    std::fs::write(path, report_text(model, path))
+    let observed = engine::publish::observe(path);
+    picker::write_report_file(path, &report_text(model, path), &observed)
+        .map_err(std::io::Error::other)
 }
 
 /// The hover of a Files row's "n warnings": one `warning_line` per warning, the marked ones last under `MARKED_LINE`

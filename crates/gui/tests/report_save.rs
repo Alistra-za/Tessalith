@@ -1,0 +1,288 @@
+//! Task 16 (Note LY, spec C11): Save report writes the export it was asked for, to the file the Save dialog chose.
+//! The picker thread observes the chosen path as the dialog returns; a file that appears or changes after that is
+//! never truncated, and a report for an export that was replaced while the dialog was open is refused.
+mod support;
+use egui_kittest::kittest::Queryable;
+use egui_kittest::Harness;
+use engine::publish::{sha256_hex, Observation};
+use sdc_gui::model::bottom::BottomTab;
+use sdc_gui::model::picker::{self, Picker, PickerBackend, PickerKind, PickerPurpose, PickerSpec};
+use sdc_gui::model::AppModel;
+use sdc_gui::settings::GuiSettings;
+use sdc_gui::ui::drawer::DrawerState;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use support::*;
+
+const REFUSED: &str = "The export changed while the Save dialog was open; save the report again";
+
+/// The drawer's Save dialog spec.
+fn save_spec() -> PickerSpec {
+    PickerSpec {
+        kind: PickerKind::Save {
+            file_name: "sdc-report.jsonl",
+            filters: &[("JSON Lines", &["jsonl"])],
+            dir: None,
+        },
+        ..PickerSpec::folder()
+    }
+}
+
+/// A Save dialog that stays open until the test answers it.
+struct Held(Mutex<Receiver<Option<PathBuf>>>);
+
+impl PickerBackend for Held {
+    fn pick(&self, _: &PickerSpec) -> Option<PathBuf> {
+        self.0
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(30))
+            .ok()
+            .flatten()
+    }
+}
+
+fn held() -> (Arc<Held>, Sender<Option<PathBuf>>) {
+    let (tx, rx) = channel();
+    (Arc::new(Held(Mutex::new(rx))), tx)
+}
+
+fn drawer(m: AppModel) -> Harness<'static, (AppModel, DrawerState)> {
+    Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1100.0, 500.0))
+        .build_ui_state(
+            |ui, (m, st): &mut (AppModel, DrawerState)| sdc_gui::ui::bottom::draw(ui, m, st, false),
+            (m, DrawerState::default()),
+        )
+}
+
+/// A ready project exported once and idle, with its Files tab shown.
+fn exported(dir: &Path) -> AppModel {
+    let mut m = ready_project(dir, &["a"]);
+    export_through(&mut m);
+    assert!(m.wait_idle(Duration::from_secs(120)), "the export settled");
+    assert!(m.export.result.is_some(), "the export ended");
+    m.show_tab(BottomTab::Files);
+    m
+}
+
+/// Start another export of `m`, and check it replaced the drawer's export.
+fn export_again(m: &mut AppModel) {
+    let before = m.drawer_epoch;
+    export_through(m);
+    assert_ne!(m.drawer_epoch, before, "a second export started");
+}
+
+/// Polls until the Save report worker, if one runs, has answered.
+fn settle_report(m: &mut AppModel) {
+    let end = Instant::now() + Duration::from_secs(30);
+    while m.report_saving {
+        assert!(Instant::now() < end, "the report write landed");
+        m.poll();
+        std::thread::yield_now();
+    }
+}
+
+fn click_save_report(h: &mut Harness<'_, (AppModel, DrawerState)>) {
+    h.run();
+    h.get_by_label("Save report…").click();
+    h.run();
+}
+
+#[track_caller]
+fn assert_refused(m: &AppModel, report: &Path) {
+    assert!(!report.exists(), "nothing is written");
+    assert_eq!(m.status_line, REFUSED);
+    assert!(
+        m.messages.entries().any(|e| e.text == REFUSED),
+        "it is logged"
+    );
+}
+
+/// The export the dialog was opened for is replaced (and still running) when the answer lands: refused. Once the
+/// second export ended, a new Save report from the drawer writes (no over-refusal).
+#[test]
+fn a_report_for_an_old_run_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let report = d.path().join("report.jsonl");
+    let m = exported(d.path());
+    let (backend, _) = recording_picker(Some(report.clone()));
+    m.picker.set_backend(backend);
+    let mut h = drawer(m);
+    click_save_report(&mut h);
+    let m = &mut h.state_mut().0;
+    export_again(m);
+    wait_picker(m);
+    settle_report(m);
+    assert_refused(m, &report);
+
+    assert!(
+        m.wait_idle(Duration::from_secs(120)),
+        "the second export settled"
+    );
+    click_save_report(&mut h);
+    let m = &mut h.state_mut().0;
+    wait_picker(m);
+    settle_report(m);
+    assert!(report.is_file(), "{}", m.status_line);
+    assert!(
+        m.status_line.starts_with("Saved report: "),
+        "{}",
+        m.status_line
+    );
+}
+
+/// The second export started and ended while the dialog was open: no export runs at delivery, and the changed
+/// generation alone refuses.
+#[test]
+fn a_report_is_refused_after_another_export_ran_while_the_dialog_was_open() {
+    let d = tempfile::tempdir().unwrap();
+    let report = d.path().join("report.jsonl");
+    let m = exported(d.path());
+    let (backend, answer) = held();
+    m.picker.set_backend(backend);
+    let mut h = drawer(m);
+    click_save_report(&mut h);
+    let m = &mut h.state_mut().0;
+    assert!(m.picker.busy(), "the dialog is open");
+    export_again(m);
+    assert!(
+        m.wait_idle(Duration::from_secs(120)),
+        "the second export settled"
+    );
+    assert!(m.export.running.is_none());
+    answer.send(Some(report.clone())).unwrap();
+    wait_picker(m);
+    settle_report(m);
+    assert_refused(m, &report);
+}
+
+/// A Save report result that carries no observation of its path (it did not come from a Save dialog) writes nothing:
+/// a look taken later would move the binding past the dialog's answer.
+#[test]
+fn a_report_without_the_pickers_observation_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let report = d.path().join("report.jsonl");
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    let (backend, _) = recording_picker(Some(report.clone()));
+    m.picker.set_backend(backend);
+    let generation = m.drawer_epoch;
+    assert!(m.pick(
+        &eframe::egui::Context::default(),
+        PickerPurpose::SaveReport { generation },
+        PickerSpec::folder()
+    ));
+    wait_picker(&mut m);
+    settle_report(&mut m);
+    assert!(!report.exists(), "nothing is written");
+    assert!(
+        m.status_line.starts_with("Could not write the report"),
+        "{}",
+        m.status_line
+    );
+}
+
+/// A dialog that lands while an export runs is refused even when no new export started since its click.
+#[test]
+fn a_report_is_refused_while_an_export_runs() {
+    let d = tempfile::tempdir().unwrap();
+    let report = d.path().join("report.jsonl");
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    let (backend, _) = recording_picker(Some(report.clone()));
+    m.picker.set_backend(backend);
+    m.export.running = Some(Default::default());
+    let generation = m.drawer_epoch;
+    assert!(m.pick(
+        &eframe::egui::Context::default(),
+        PickerPurpose::SaveReport { generation },
+        save_spec()
+    ));
+    wait_picker(&mut m);
+    settle_report(&mut m);
+    assert_refused(&m, &report);
+}
+
+#[test]
+fn a_report_never_truncates_a_file_that_appeared() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("report.jsonl");
+    std::fs::write(&path, b"theirs").unwrap();
+    let e = picker::write_report_file(&path, "report", &Observation::Absent).unwrap_err();
+    assert_eq!(
+        e,
+        format!(
+            "a file appeared at {}; save the report again",
+            path.display()
+        )
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
+}
+
+#[test]
+fn a_report_never_replaces_a_file_that_changed_after_the_choice() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("report.jsonl");
+    std::fs::write(&path, b"new").unwrap();
+    let chosen = Observation::Present {
+        sha256: sha256_hex(b"old"),
+    };
+    let e = picker::write_report_file(&path, "report", &chosen).unwrap_err();
+    assert_eq!(
+        e,
+        format!(
+            "{} changed after you chose it; save the report again",
+            path.display()
+        )
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"new");
+}
+
+/// Guards against over-refusal: the file the dialog's replace prompt confirmed is replaced.
+#[test]
+fn a_report_replaces_the_file_the_dialog_confirmed() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("report.jsonl");
+    std::fs::write(&path, b"old").unwrap();
+    let chosen = Observation::Present {
+        sha256: sha256_hex(b"old"),
+    };
+    picker::write_report_file(&path, "report", &chosen).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"report");
+}
+
+#[test]
+fn the_picker_thread_observes_the_chosen_path() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("report.jsonl");
+    std::fs::write(&path, b"x").unwrap();
+    let p = Picker::new();
+    let ask = |purpose, spec| {
+        let (backend, _) = recording_picker(Some(path.clone()));
+        p.set_backend(backend);
+        assert!(p.request(&eframe::egui::Context::default(), purpose, None, spec));
+        let end = Instant::now() + Duration::from_secs(10);
+        while p.busy() {
+            assert!(Instant::now() < end, "the picker never finished");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut got = p.take();
+        assert_eq!(got.len(), 1);
+        got.remove(0)
+    };
+    let saved = ask(PickerPurpose::SaveReport { generation: 0 }, save_spec());
+    assert_eq!(saved.path.as_deref(), Some(path.as_path()));
+    assert_eq!(
+        saved.observed,
+        Some(Observation::Present {
+            sha256: sha256_hex(b"x")
+        })
+    );
+    // Only a Save dialog's result carries an observation.
+    let opened = ask(PickerPurpose::OpenFolder, PickerSpec::folder());
+    assert_eq!(opened.observed, None);
+}
