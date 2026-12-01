@@ -1415,9 +1415,10 @@ struct ClaimInput<'a> {
 /// whose metadata could not be read without a record), which the run calls at the start of the job, on the pool
 /// (FS-C14). The record vouches by its hash, or by its stamp only when it has no hash (P1). `overwrite` makes any file
 /// present at the verdict ours. `approved` is carried whatever the verdict was, and at publication it alone decides
-/// (Note LY). FS-C10: an output whose metadata or bytes could not be read is in an unknown state and gets none of
-/// these; its claim is `no_clobber`, so it never selects the replacing writer, and a file found there, equal bytes
-/// included, is kept.
+/// (Note LY). FS-C10: an output whose metadata or bytes could not be read is in an unknown state and gets neither the
+/// record nor `any`; its claim is `no_clobber`, so it never selects the replacing writer, and a file found there, equal
+/// bytes included, is kept. FS-C86: it keeps its approval, which can then only refuse: an approved path the worker
+/// observes absent is refused (FS-C82), not created.
 pub(crate) fn claim_spec(
     entry: Option<&ManifestEntry>,
     presence: Presence,
@@ -1438,7 +1439,7 @@ pub(crate) fn claim_spec(
         legacy_stamp: entry
             .filter(|e| e.output_sha256.is_none())
             .and_then(|e| e.output_stamp),
-        approved_sha256: approved.filter(|_| known).map(str::to_owned),
+        approved_sha256: approved.map(str::to_owned),
         any: known && overwrite && presence == Presence::Present,
         no_clobber: !known,
         first: Some(first),
@@ -6648,6 +6649,50 @@ mod tests {
         assert!(a.is_file());
     }
 
+    /// FS-C86 through a DDS run: the verdict's metadata query fails and the approved file is gone; the run refuses it
+    /// (FS-C82) instead of creating it. A pin: the run reads an unrecorded unknown output again and goes on from
+    /// `Absent`, which keeps the approval.
+    #[test]
+    fn an_approved_output_gone_after_an_unknown_verdict_is_not_created() {
+        let (_dir, engine, mut req) = preview_fixture();
+        req.on_existing = OnExisting::IfChanged;
+        req.write_only = Some([crate::sets::set_key(&req.output_root, "a")].into());
+        let a = req.output_root.join("a.dds");
+        req.overwrite = approved(&[(&a, b"a foreign")]);
+        let cancel = CancelToken::default();
+        let rep = Reporter::new(Arc::new(crate::events::VecSink::default()), "gone");
+        let plan = engine.plan(req, &rep, &cancel).unwrap();
+        let summary = with_ready_stat_denied(&a, || engine.run(plan, &rep, &cancel).unwrap());
+        assert_eq!(summary.converted, 0, "{summary:?}");
+        assert_eq!(summary.not_written.len(), 1, "{summary:?}");
+        let nw = &summary.not_written[0];
+        assert_eq!(
+            (&nw.path, &nw.reason),
+            (&a, &NotWrittenReason::ChangedSinceApproved)
+        );
+        assert!(!a.exists());
+    }
+
+    /// FS-C86: the claim a worker builds (DDS `run_one`, Also's copies) keeps the path's approval when the metadata
+    /// query failed (`Presence::Unknown`, which Also's copies carry to the worker), so publishing it to a path the
+    /// worker observes absent refuses (FS-C82) instead of creating.
+    #[test]
+    fn an_unknown_presence_keeps_the_approval_so_a_gone_file_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.dds");
+        let spec = claim_spec(None, Presence::Unknown, None, false, Some("seen"), || {
+            observe(&p)
+        });
+        assert_eq!(spec.approved_sha256.as_deref(), Some("seen"));
+        match crate::publish::publish(&p, b"ours", &spec.claim(), spec.first.clone()).unwrap() {
+            crate::publish::Outcome::NotWritten(nw) => {
+                assert_eq!(nw.reason, NotWrittenReason::ChangedSinceApproved);
+            }
+            other => panic!("created: {other:?}"),
+        }
+        assert!(!p.exists());
+    }
+
     /// FS-C3 with an empty manifest: a folder at an unrecorded output is never judged, under `if-changed` and
     /// `reencode` too. The preview says it is written, and the run's write fails, as for a recorded one; nothing is
     /// listed.
@@ -6803,8 +6848,8 @@ mod tests {
 
     /// Spec §3.2 and FS-C10: a recorded output vouches by its hash (by its stamp only without one, P1), `overwrite`
     /// makes a present file ours, an approval is carried (Note LY), and the first observation is classification's when
-    /// it made one. An output whose metadata or bytes could not be read gets none of the record, `any` or the approval,
-    /// even under `overwrite`.
+    /// it made one. An output whose metadata or bytes could not be read gets neither the record nor `any`, even under
+    /// `overwrite`; it keeps its approval (FS-C86), which under `no_clobber` can only refuse.
     #[test]
     fn the_claim_follows_the_record_the_mode_and_what_was_seen() {
         let stamp = Some(SourceStamp {
@@ -6860,8 +6905,10 @@ mod tests {
             "absent"
         );
         let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        // FS-C86: the approval stays; under `no_clobber` it can only refuse.
         let unknown = ClaimSpec {
             no_clobber: true,
+            approved_sha256: Some("seen".into()),
             first: Some(Observation::Unreadable(denied.to_string())),
             ..ClaimSpec::default()
         };
@@ -6875,7 +6922,7 @@ mod tests {
         );
         assert_eq!(
             got, unknown,
-            "a recorded output whose metadata failed; no approval either"
+            "a recorded output whose metadata failed: no record or `any`, the approval kept"
         );
         let got = claim_spec(None, Presence::Unknown, None, true, None, seen);
         assert_eq!(
