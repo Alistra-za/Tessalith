@@ -279,6 +279,28 @@ fn the_delete_question_is_per_preset() {
     h.get_by_label("Delete…");
 }
 
+/// FS-C92 (spec C12): the Delete question holds the hash the file had when "Delete…" opened it. An edit made on disk
+/// before "Delete the file" is kept, and the window says why. Catches a hash read at the second click.
+#[test]
+fn delete_keeps_a_preset_edited_after_the_question_opened() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("mine.toml");
+    let text = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n";
+    std::fs::write(&path, text).unwrap();
+    let mut m = with_folder(d.path());
+    m.presets_model().select("mine");
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label("Delete…").click();
+    h.run();
+    let theirs = text.replace("1.0.0", "2.0.0");
+    std::fs::write(&path, &theirs).unwrap();
+    h.get_by_label("Delete the file").click();
+    h.run();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), theirs);
+    h.get_by_label_contains("changed on disk since you chose to delete it; not deleted");
+}
+
 #[test]
 fn the_orm_example_is_a_read_only_branch_under_rmaos() {
     let mut m = AppModel::placeholder(GuiSettings::default());
