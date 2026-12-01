@@ -49,14 +49,14 @@ impl Mode {
     /// [`Mode::from_vars`] of `SDC_ACCEPT_PINS` and `CI`.
     pub fn from_env() -> Mode {
         let accept = std::env::var("SDC_ACCEPT_PINS").ok();
-        let ci = std::env::var("CI").ok();
+        let ci = std::env::var_os("CI");
         Mode::from_vars(accept.as_deref(), ci.as_deref())
     }
 
     /// The mode of `SDC_ACCEPT_PINS` = `accept` and `CI` = `ci`: `1` is `Accept`, unset is `Check`; any other value
-    /// panics, and so does `Accept` under a non-empty `CI` (any value, `false` too): CI only checks pins, it never
-    /// writes them. Every caller reads the mode before it opens a file, so a refused run touches none.
-    pub fn from_vars(accept: Option<&str>, ci: Option<&str>) -> Mode {
+    /// panics, and so does `Accept` under a non-empty `CI` (any value, `false` and one that is not valid Unicode too):
+    /// CI only checks pins, it never writes them. Every caller reads the mode before it opens a file, so a refused run touches none.
+    pub fn from_vars(accept: Option<&str>, ci: Option<&std::ffi::OsStr>) -> Mode {
         match accept {
             None => Mode::Check,
             Some("1") => match ci {

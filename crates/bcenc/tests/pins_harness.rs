@@ -5,6 +5,7 @@
 mod pins;
 
 use pins::{expect, Mode, Pins};
+use std::ffi::OsStr;
 use std::path::Path;
 
 /// FNV-1a 64 of "", "a" and "foobar" (the reference vectors of the FNV specification).
@@ -154,18 +155,41 @@ fn pins_accept_writes_sorted_keys() {
 fn accept_mode_is_refused_under_ci() {
     for ci in ["true", "1", "false"] {
         let text = panic_text(|| {
-            Mode::from_vars(Some("1"), Some(ci));
+            Mode::from_vars(Some("1"), Some(OsStr::new(ci)));
         });
         assert!(text.contains("CI"), "CI={ci}: {text}");
     }
     assert_eq!(Mode::from_vars(Some("1"), None), Mode::Accept);
-    assert_eq!(Mode::from_vars(Some("1"), Some("")), Mode::Accept);
-    assert_eq!(Mode::from_vars(None, Some("true")), Mode::Check);
+    assert_eq!(
+        Mode::from_vars(Some("1"), Some(OsStr::new(""))),
+        Mode::Accept
+    );
+    assert_eq!(Mode::from_vars(None, Some(OsStr::new("true"))), Mode::Check);
     assert_eq!(Mode::from_vars(None, None), Mode::Check);
     let text = panic_text(|| {
         Mode::from_vars(Some("yes"), None);
     });
     assert!(text.contains("must be 1 or unset"), "{text}");
+}
+
+/// A non-empty `CI` that is not valid Unicode is still set: accept mode is refused (RX-C1, fix round 2).
+#[test]
+fn accept_mode_is_refused_under_a_non_unicode_ci() {
+    #[cfg(windows)]
+    let ci = {
+        use std::os::windows::ffi::OsStringExt as _;
+        std::ffi::OsString::from_wide(&[0xD800]) // a lone surrogate
+    };
+    #[cfg(unix)]
+    let ci = {
+        use std::os::unix::ffi::OsStrExt as _;
+        OsStr::from_bytes(&[0xFF]).to_os_string()
+    };
+    assert!(ci.to_str().is_none(), "the fixture is not valid Unicode");
+    let text = panic_text(|| {
+        Mode::from_vars(Some("1"), Some(&ci));
+    });
+    assert!(text.contains("refused when CI is set"), "{text}");
 }
 
 /// An accept run that observed no block fails and writes nothing (RX-C2).
