@@ -181,7 +181,8 @@ pub fn not_written_section(ui: &mut egui::Ui, model: &mut AppModel) {
     let stale = listed > 0 && model.not_written_stale();
     // FS-C70: a stale list shows none of its rows, so its own row for a linked sidecar cannot stand in for this one.
     let standing = model.export.not_written_texts.standing(!stale).is_some();
-    let n = listed + usize::from(standing);
+    // The linked sidecar counts once, whether the list's row or the standing row stands for it.
+    let n = model.export.not_written_texts.files(listed);
     if n == 0 {
         return;
     }

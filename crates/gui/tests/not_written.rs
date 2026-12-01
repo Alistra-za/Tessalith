@@ -2018,6 +2018,12 @@ fn a_stale_list_still_shows_a_linked_sidecar() {
     idle(&mut m);
     assert!(m.not_written_stale(), "guard: the project changed");
     assert!(linked(&m), "guard: the stale list still holds the row");
+    assert_eq!(
+        m.export.not_written.len(),
+        1,
+        "guard: the link is the only refusal: {:?}",
+        listed(&m)
+    );
     let mut h = drawer(m);
     h.run();
     h.get_by_label(STALE);
@@ -2026,6 +2032,8 @@ fn a_stale_list_still_shows_a_linked_sidecar() {
         [format!("Overwrite {}", shown(&side))],
         "only the standing row is shown"
     );
+    // Fix round 2: the header counts the sidecar once, whichever row stands for it.
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Not written (1)");
 }
 
 /// FS-C58, FS-C65: a `_sdc/generated.json` the last load saw as a link stands in the drawer's Not written section and

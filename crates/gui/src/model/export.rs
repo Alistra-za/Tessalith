@@ -224,6 +224,12 @@ impl NotWrittenTexts {
             .filter(|_| !(rows_shown && self.link_listed))
     }
 
+    /// The files the section counts: the list's rows and the standing row, the linked sidecar once whichever row
+    /// stands for it (Task 14 fix round 2).
+    pub(crate) fn files(&self, listed: usize) -> usize {
+        listed + usize::from(self.standing(true).is_some())
+    }
+
     /// FS-C72: (rows that can be approved, those of them ticked), as `refresh` counted them and the ticks since kept.
     pub(crate) fn counts(&self) -> (usize, usize) {
         (self.approvable, self.ticked)
