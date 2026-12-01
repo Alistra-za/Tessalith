@@ -481,7 +481,6 @@ fn an_old_shaders_key_is_dropped_by_the_merging_save() {
     assert_eq!(err, None);
     let mut base = Some((
         s.clone(),
-        engine::policy::SourceStamp::of(&p),
         Some(engine::publish::sha256_hex(&std::fs::read(&p).unwrap())),
     ));
     // A hand edit while the app runs: still carries the old key.
@@ -513,7 +512,6 @@ fn gui_toml_merge_keeps_an_edit_made_during_the_save() {
     assert_eq!(err, None);
     let mut base = Some((
         s.clone(),
-        engine::policy::SourceStamp::of(&p),
         Some(engine::publish::sha256_hex(&std::fs::read(&p).unwrap())),
     ));
     let text = std::fs::read_to_string(&p).unwrap();
@@ -542,6 +540,46 @@ fn gui_toml_merge_keeps_an_edit_made_during_the_save() {
         back.analysis_cache_mb,
         Some(1000),
         "the edit made during the save is kept"
+    );
+    assert!(back.live_encode, "the app's change is written");
+    assert_eq!(s, back, "the app now holds what it wrote");
+}
+
+/// FS-C93: the retry merges the second read into the app's own settings, never into the first merge. A hand edit
+/// before the save makes the first attempt merge it (1000); an edit during that publish (2000) is what the file then
+/// holds, and the first merge's 1000 must not come back as if the app had set it.
+#[test]
+fn gui_toml_retry_merges_from_the_apps_own_settings() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("sdc/gui.toml");
+    GuiSettings::default().save(&p).unwrap();
+    let (mut s, err) = GuiSettings::load(&p);
+    assert_eq!(err, None);
+    let mut base = Some((
+        s.clone(),
+        Some(engine::publish::sha256_hex(&std::fs::read(&p).unwrap())),
+    ));
+    let mut hand = GuiSettings::load(&p).0;
+    hand.analysis_cache_mb = Some(1000);
+    hand.save(&p).unwrap();
+    let once = std::sync::atomic::AtomicBool::new(false);
+    let q = p.clone();
+    let _hook = engine::publish::on_before_swap(&p, move || {
+        if !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let text = std::fs::read_to_string(&q).unwrap();
+            assert!(text.contains("analysis_cache_mb = 1000"), "{text}");
+            let edited = text.replace("analysis_cache_mb = 1000", "analysis_cache_mb = 2000");
+            std::fs::write(&q, edited).unwrap();
+        }
+    });
+    s.live_encode = true;
+    assert_eq!(s.save_merged(&p, &mut base).unwrap(), None);
+    let (back, err) = GuiSettings::load(&p);
+    assert_eq!(err, None);
+    assert_eq!(
+        back.analysis_cache_mb,
+        Some(2000),
+        "the edit made during the save wins over the first merge's value"
     );
     assert!(back.live_encode, "the app's change is written");
     assert_eq!(s, back, "the app now holds what it wrote");

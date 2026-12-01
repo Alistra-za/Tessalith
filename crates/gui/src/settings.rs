@@ -172,7 +172,7 @@ impl GuiSettings {
     }
 
     /// [`Self::save`] that keeps hand edits made while the app runs (audit 2026-10-15 item 15). `base` is what was
-    /// last loaded or written, with the file's stamp and the hash of its bytes then. The file is read once: when its
+    /// last loaded or written, with the hash of the file's bytes then. The file is read once: when its
     /// hash is not `base`'s (or `base` has none), every field the app has not changed since `base` takes the file's
     /// value. A file that is gone or does not parse is not merged. The write is bound to that read (spec C12); when it
     /// is refused because the file changed meanwhile, the file is read and merged once more, and a second refusal
@@ -191,7 +191,7 @@ impl GuiSettings {
             let disk = read_disk(path);
             *self = match (base.as_ref(), &disk) {
                 (
-                    Some((b, _, seen)),
+                    Some((b, seen)),
                     Disk::Text {
                         sha256,
                         settings: Some(on_disk),
@@ -204,9 +204,8 @@ impl GuiSettings {
             let (moved, outcome) = self.write_over(path, &disk)?;
             kept = kept.or(moved);
             match outcome {
-                Outcome::Done { sha256, stamp, .. } => {
-                    let stamp = stamp.or_else(|| engine::policy::SourceStamp::of(path));
-                    *base = Some((self.clone(), stamp, Some(sha256)));
+                Outcome::Done { sha256, .. } => {
+                    *base = Some((self.clone(), Some(sha256)));
                     return Ok(kept);
                 }
                 Outcome::NotWritten(nw) if retried => return Err(refused(&nw)),
@@ -215,17 +214,16 @@ impl GuiSettings {
         }
     }
 
-    /// What the merging save starts from at launch: `settings`, with the stamp and the hash of `path` when it reads
-    /// and parses. #45: neither when it could not be read (locked at launch), so the first save merges it.
+    /// What the merging save starts from at launch: `settings`, with the hash of `path` when it reads and parses.
+    /// #45: no hash when it could not be read (locked at launch), so the first save merges it.
     pub fn merge_base(path: &Path, settings: &GuiSettings) -> MergeBase {
-        let stamp = engine::policy::SourceStamp::of(path);
         match read_disk(path) {
             Disk::Text {
                 sha256,
                 settings: Some(_),
-            } => (settings.clone(), stamp, Some(sha256)),
+            } => (settings.clone(), Some(sha256)),
             Disk::Absent | Disk::Unreadable | Disk::Text { settings: None, .. } => {
-                (settings.clone(), None, None)
+                (settings.clone(), None)
             }
         }
     }
@@ -247,13 +245,9 @@ fn parse(text: &str) -> Result<GuiSettings, toml::de::Error> {
     Ok(s)
 }
 
-/// What [`GuiSettings::save_merged`] merges against: the settings last loaded or written, the file's stamp and the
-/// hash of its bytes then (spec C12).
-pub type MergeBase = (
-    GuiSettings,
-    Option<engine::policy::SourceStamp>,
-    Option<String>,
-);
+/// What [`GuiSettings::save_merged`] merges against: the settings last loaded or written and the hash of the file's
+/// bytes then (spec C12; `None`: no hash, so the next save merges).
+pub type MergeBase = (GuiSettings, Option<String>);
 
 /// What one read of gui.toml found.
 enum Disk {

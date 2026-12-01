@@ -427,7 +427,7 @@ impl AppModel {
             }
             PickerPurpose::ExportFolder => {
                 // A fresh pick is an edit even when it repeats the loaded value (three-way settings merge).
-                if let Some((base, _, _)) = &mut self.settings_base {
+                if let Some((base, _)) = &mut self.settings_base {
                     base.last_export_folder = None;
                 }
                 self.settings.last_export_folder = Some(path.clone());

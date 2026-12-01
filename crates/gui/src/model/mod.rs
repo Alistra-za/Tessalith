@@ -797,7 +797,7 @@ pub struct AppModel {
     pub picker: picker::Picker,
     pub settings: GuiSettings,
     pub settings_path: Option<PathBuf>,
-    /// gui.toml as last loaded or written, its stamp and the hash of its bytes then (audit item 15, spec C12); `None`:
+    /// gui.toml as last loaded or written, and the hash of its bytes then (audit item 15, spec C12); `None`:
     /// no merge on the next save.
     settings_base: Option<crate::settings::MergeBase>,
     /// The last gui.toml write error shown (audit item 9: each distinct error is toasted once).
