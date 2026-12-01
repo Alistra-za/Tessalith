@@ -1047,12 +1047,14 @@ fn an_exr_records_its_stored_minima() {
 }
 
 /// One case of [`straight_exr_emissive_is_judged_by_stored_values`]: the stored red, green peak and blue, the alpha,
-/// the `alpha.exr_straight` setting and an explicit format, then the job's format and tag, FMT-HDR-SOURCE's `hdr`,
-/// `peak` and message parts, the display mode of all three preview fields and a fragment of LOSS-CLAMP-HDR's message.
+/// whether `alpha.policy` keeps it (`blend`) or removes it, the `alpha.exr_straight` setting and an explicit format,
+/// then the job's format and tag, FMT-HDR-SOURCE's `hdr`, `peak` and message parts, the display mode of all three
+/// preview fields and a fragment of LOSS-CLAMP-HDR's message.
 struct Emissive {
-    case: char,
+    case: &'static str,
     rgb: [f32; 3],
     alpha: f32,
+    keep_alpha: bool,
     straight: bool,
     format: Option<&'static str>,
     want: (Format, ColorTag),
@@ -1070,8 +1072,9 @@ struct Emissive {
 /// (A is BC6H, peak 2.00), the notice's verdict or peak (D would print 6.00), the clip range (F's low end would be -1,
 /// D's high end 6), a red-only peak, and the stored values read with `exr_straight` off (B). D and E keep their explicit
 /// format whatever the source. Fix round 1: G's stored maxima are all below 0 (-0.75, -0.25, -0.5), so its notice peak
-/// is -0.25, not a floor of 0; H's alpha 2.0 lies above its stored RGB (peak 0.5), so the clip range ends at 2 only if
-/// alpha keeps its own statistics in it.
+/// is -0.25, not a floor of 0. Final review: the clip range counts alpha only when the conversion keeps it (Note NC17).
+/// G's and H1's alpha is removed, so G's range ends at its stored green -0.25 (not at alpha 0.25) and H1's alpha 2.0
+/// raises no warning, while H2 keeps the same alpha (`blend`), so its range ends at 2.
 #[test]
 fn straight_exr_emissive_is_judged_by_stored_values() {
     use HdrDisplay::*;
@@ -1086,9 +1089,10 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
     let skipped: &[&str] = &["(the HDR check is skipped)"];
     let cases = [
         Emissive {
-            case: 'A',
+            case: "A",
             rgb: [0.2, 0.5, 0.1],
             alpha: 0.25,
+            keep_alpha: false,
             straight: true,
             format: None,
             want: bc7,
@@ -1099,9 +1103,10 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
             clip: None,
         },
         Emissive {
-            case: 'B',
+            case: "B",
             rgb: [0.2, 0.5, 0.1],
             alpha: 0.25,
+            keep_alpha: false,
             straight: false,
             format: None,
             want: bc6h,
@@ -1112,9 +1117,10 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
             clip: None,
         },
         Emissive {
-            case: 'C',
+            case: "C",
             rgb: [0.2, 1.5, 0.1],
             alpha: 0.25,
+            keep_alpha: false,
             straight: true,
             format: None,
             want: bc6h,
@@ -1125,9 +1131,10 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
             clip: None,
         },
         Emissive {
-            case: 'D',
+            case: "D",
             rgb: [0.2, 1.5, 0.1],
             alpha: 0.25,
+            keep_alpha: false,
             straight: true,
             format: Some("bc7"),
             want: bc7,
@@ -1138,9 +1145,10 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
             clip: Some("range 0.1 to 1.5:"),
         },
         Emissive {
-            case: 'E',
+            case: "E",
             rgb: [0.2, 0.5, 0.1],
             alpha: 0.25,
+            keep_alpha: false,
             straight: true,
             format: Some("bc6h_uf16"),
             want: bc6h,
@@ -1151,9 +1159,10 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
             clip: None,
         },
         Emissive {
-            case: 'F',
+            case: "F",
             rgb: [-0.25, 0.5, 0.1],
             alpha: 0.25,
+            keep_alpha: false,
             straight: true,
             format: None,
             want: bc7,
@@ -1164,9 +1173,10 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
             clip: Some("range -0.25 to 0.5:"),
         },
         Emissive {
-            case: 'G',
+            case: "G",
             rgb: [-0.75, -0.25, -0.5],
             alpha: 0.25,
+            keep_alpha: false,
             straight: true,
             format: None,
             want: bc7,
@@ -1174,12 +1184,27 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
             peak: -0.25,
             display: None,
             notice: &["peak -0.25 ≤ 1.0", "→ BC7 sRGB"],
-            clip: Some("range -0.75 to 0.25:"),
+            clip: Some("range -0.75 to -0.25:"),
         },
         Emissive {
-            case: 'H',
+            case: "H1",
             rgb: [0.2, 0.5, 0.1],
             alpha: 2.0,
+            keep_alpha: false,
+            straight: true,
+            format: None,
+            want: bc7,
+            hdr: false,
+            peak: 0.5,
+            display: None,
+            notice: &["peak 0.50 ≤ 1.0", "→ BC7 sRGB"],
+            clip: None,
+        },
+        Emissive {
+            case: "H2",
+            rgb: [0.2, 0.5, 0.1],
+            alpha: 2.0,
+            keep_alpha: true,
             straight: true,
             format: None,
             want: bc7,
@@ -1194,11 +1219,12 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
     for c in cases {
         let straight = format!("alpha.exr_straight={}", c.straight);
         let format = c.format.map(|f| format!("format={f}"));
-        let mut sets = vec![
-            "subtype=pbr_emissive",
-            "alpha.policy=remove",
-            straight.as_str(),
-        ];
+        let policy = if c.keep_alpha {
+            "alpha.policy=blend"
+        } else {
+            "alpha.policy=remove"
+        };
+        let mut sets = vec!["subtype=pbr_emissive", policy, straight.as_str()];
         sets.extend(format.as_deref());
         let (j, display) = preview_job("textures/pbr/lamp.exr", &exr(c.rgb, c.alpha), &sets, None);
         let notice = j
@@ -1232,6 +1258,53 @@ fn straight_exr_emissive_is_judged_by_stored_values() {
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A 16 x 16 EXR whose every texel stores `px`.
+fn flat_exr(px: [f32; 4]) -> DynamicImage {
+    DynamicImage::ImageRgba32F(ImageBuffer::from_pixel(16, 16, Rgba(px)))
+}
+
+/// The LOSS-CLAMP-HDR messages of `j`.
+fn clip_messages(j: &ResolvedJob) -> Vec<&str> {
+    j.warnings
+        .iter()
+        .filter(|w| w.code == Code::LossClampHdr)
+        .map(|w| w.message.as_str())
+        .collect()
+}
+
+/// Note NC17: a grey map that reads its value from alpha (`channels.grayscale_source = "a"`) consumes the alpha even
+/// though `alpha.policy = "remove"` drops the channel, so its alpha 2.0 is in LOSS-CLAMP-HDR's range; read from R,
+/// the same file's alpha is dropped and its stored RGB (0.2, 0.5, 0.1) clips nothing. Catches a rule that counts alpha
+/// only by the policy (no warning from A).
+#[test]
+fn a_grey_map_from_alpha_counts_alpha_in_the_clip_range() {
+    for (source, want) in [("a", Some("range 0.1 to 2:")), ("r", None)] {
+        let d = tempfile::tempdir().unwrap();
+        let pick = format!("channels.grayscale_source={source}");
+        let sets = [
+            "subtype=gray",
+            "alpha.policy=remove",
+            "alpha.exr_straight=true",
+            pick.as_str(),
+        ];
+        let c = Case { sets: &sets, ..CS };
+        let j = plan_one(
+            d.path(),
+            "textures/a/mask.exr",
+            flat_exr([0.2, 0.5, 0.1, 2.0]),
+            &c,
+        );
+        let clip = clip_messages(&j);
+        match want {
+            Some(range) => assert!(
+                clip.len() == 1 && clip[0].contains(range),
+                "{source}: {clip:?}"
+            ),
+            None => assert!(clip.is_empty(), "{source}: {clip:?}"),
+        }
+    }
 }
 
 /// A user preset whose PBR albedo is BC6H with linear content: a layer below the `float-source` fact.
