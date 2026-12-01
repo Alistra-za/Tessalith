@@ -111,7 +111,7 @@ One row per type: the first column is the id `sdc.toml` and the command line use
 | `diffuse` | Diffuse | Color | BC7 | UNORM | remove | yes | The mesh decides the alpha. |
 | `landscape_diffuse` | Landscape diffuse | Color | BC7 | UNORM | data | yes | Alpha is the snow/height mask. BC1 refused (`FMT-LANDSCAPE-BC1`). |
 | `pbr_albedo` | PBR albedo | Color | BC7 | sRGB | remove | `diffuse` | `cs` only. |
-| `pbr_emissive` | PBR emissive | Color | BC6H for a float source above 1.0, else BC7 | n/a or sRGB | remove | `glow` | `cs` only. `FMT-HDR-SOURCE`. |
+| `pbr_emissive` | PBR emissive | Color | BC6H for a float source above 1.0, else BC7 | n/a or sRGB | remove | `glow` | `cs` only. `FMT-HDR-SOURCE`. A 16-bit source can take BC6H by choice: [When to use BC6H for colour](#when-to-use-bc6h-for-colour). |
 | `glow` | Glow | Color | BC7 | UNORM | remove | yes | |
 | `pbr_subsurface` | PBR subsurface or coat colour | Color | BC7 | sRGB | data, guard A | no | `cs` only. Also the coat colour map. |
 | `pbr_fuzz` | PBR fuzz | Color | BC7 | sRGB | data, guard A | no | `cs` only. |
@@ -145,11 +145,37 @@ One row per type: the first column is the id `sdc.toml` and the command line use
 
 - **Default alpha is a start.** Analysis decides: no alpha channel resolves to `remove`; alpha is opaque when its minimum is 251 or more, or when fewer than 0.1 % of texels are below 251 and no connected group of them is larger than 16 texels (stray noise from a re-encode). <!-- D:FM34 --> A colour map whose alpha really varies is undecided unless scanned meshes answer.
 - **Guard A** (`alpha.exact_opaque`, the **A** tick of [Channel guard](GUI-Texture-Panel.md#channel-guard)) keeps BC7 alpha at exactly 255 on fully opaque blocks and exactly 0 on blocks whose alpha is 0 throughout ([details](Project-Config-Fields.md#alpha)). PGPatcher and ENB read the alpha of `_m`, so it is on for those, and turning it off on a BC7 `_m` is blocked (`ALPHA-EXACT-OFF-M`). A complex `_m` whose alpha is 0 throughout is encoded with A whatever the setting. <!-- D:LR18 -->
-- **HDR formats** (BC6H, RGBA16F) exist only under `cs`; an emissive becomes BC6H only from a float source above 1.0.
+- **HDR formats** (BC6H, RGBA16F) exist only under `cs`. An emissive picks BC6H on its own only from a float source above 1.0; any other colour type takes BC6H by choice, from a 16-bit source without varying alpha ([When to use BC6H for colour](#when-to-use-bc6h-for-colour)).
 
 ### sRGB or UNORM
 
 Under `cs`, PBR colour maps (`pbr_albedo`, `pbr_emissive` as BC7, `pbr_subsurface`, `pbr_fuzz`) are tagged `_SRGB` (`TAG-UNORM-PBR` if not) and everything else is UNORM, `diffuse` and `skin_albedo` included (`TAG-SRGB-NONPBR`). Vanilla tags nothing `_SRGB` (`TAG-SRGB-VANILLA`), and neither does anything under a `lod` folder, because LOD shaders reject it (`TAG-SRGB-LOD`). A wrong tag makes the texture look too dark or washed out.
+
+A BC6H or RGBA16F colour map has no tag (`n/a`), so what it stores decides how bright CS shows it. <!-- D:NC3 -->
+- PBR colour stores linear values.
+- Every other colour type, with the default `color.content = "srgb"`, stores sRGB-encoded values, as BC7 UNORM does.
+- An explicit `color.content = "linear"` stores the raw values, as its BC7 form does.
+- Mips are filtered in linear light in every case.
+
+### When to use BC6H for colour
+
+Set **Format** to BC6H (or `format = "bc6h_uf16"`) on a smooth 16-bit colour bake such as skin, cloth or clay: it lands closer to the source than BC7 at the same file size. The `cs-max` preset does this for every file that qualifies ([Presets and targets](Presets-and-Targets.md#built-in-presets)). <!-- D:NC4 -->
+
+**What it needs.** Tessalith greys BC6H in the picker when one is missing, and `FMT-BC6H-SOURCE` blocks it when you write it by hand (`--allow` lets it through).
+- Community Shaders (`cs`).
+- A source of 16 bits per channel or more; a float source counts.
+- No varying alpha. An alpha channel at or near 255 everywhere counts as none.
+
+**When it helps.** Smooth bakes. On 15 skin bakes at 16 bits BC6H scores 63.4 dB RGB and 66.5 dB luma, where BC7 scores 56.9 and 59.1 (about 6.5 dB and 7.4 dB closer to the source).
+
+**When it doesn't.**
+- Detailed textures are close to a toss-up: on 100 blurred photos BC6H beat BC7 on 54, tied on 1 and lost on 45.
+- An 8-bit source is not offered BC6H.
+- Normals and packed maps are not offered BC6H either: it is for colour types only.
+
+**What it costs.** The same file size as BC7, and no alpha channel in the file.
+
+**How it was measured.** PSNR against the source on the sRGB 0 to 255 scale, per image, at `veryslow` or higher (Note NC4 has the method and the time cost). <!-- D:NC10 -->
 
 ### BC7 per-type settings
 

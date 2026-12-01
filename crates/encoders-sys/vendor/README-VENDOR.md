@@ -427,7 +427,7 @@ renamed to "sdc patch 0008" and this patch's paragraph in the header, which shif
 built with its asserts on) changed those objects but not their sizes, and not the encoded bytes: the spike, built on its
 own, encoded `tests/bc6h.rs`'s `srgb_image()` on AVX2 to `d3991427…` at its level 7 (bit 17) and `54d66971…` at its
 level 6 (bit 16), and the product's AVX2 VeryslowValue pin is `d3991427…`
-(`the_value_level_is_byte_identical_to_the_recorded_objects`). Measurements and the engine's use: `.claude/DECISIONS.md`
+(`the_value_level_is_byte_identical_to_the_recorded_objects`). Measurements and the engine's use: [`.claude/DECISIONS.md`](../../../.claude/DECISIONS.md)
 Note NC (NC4).
 
 Patch "rgbcx BC4 round-to-nearest" (M6 Track D, 2026-10-12) edits `bc7enc_rdo/rgbcx.h` in place, marked
