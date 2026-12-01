@@ -150,8 +150,10 @@ pub struct NotWrittenTexts {
     /// length catches rows added without a new revision.
     key: Option<(u64, usize, u64, bool)>,
     rows: Vec<Option<NotWrittenText>>,
-    /// FS-C58: the linked `_sdc/generated.json`'s standing row, while no row of the list names that file.
+    /// FS-C58: the linked `_sdc/generated.json`'s standing row.
     standing: Option<NotWrittenText>,
+    /// A `Sidecar` row of the list names that file (FS-C70: the standing row stands aside while that row is shown).
+    link_listed: bool,
 }
 
 impl NotWrittenTexts {
@@ -175,14 +177,15 @@ impl NotWrittenTexts {
         self.key = Some(key);
         self.rows.clear();
         self.rows.resize_with(rows.len(), || None);
-        self.standing = doc.filter(|_| link).and_then(|d| {
+        self.link_listed = false;
+        self.standing = doc.filter(|_| link).map(|d| {
             let side = d.sidecar_path();
-            let listed = rows
+            self.link_listed = rows
                 .iter()
                 .any(|r| matches!(r.kind, RowKind::Sidecar { .. }) && r.entry.path == side);
             let text = super::review::LINK_TEXT;
             let whole = format!("{}: {text}", side.display());
-            (!listed).then(|| NotWrittenText::new(&side, text.to_string(), whole))
+            NotWrittenText::new(&side, text.to_string(), whole)
         });
     }
 
@@ -200,9 +203,13 @@ impl NotWrittenTexts {
         }))
     }
 
-    /// FS-C58: the standing row of a linked sidecar.
-    pub(crate) fn standing(&self) -> Option<&NotWrittenText> {
-        self.standing.as_ref()
+    /// FS-C58: the standing row of a linked sidecar. FS-C70: it stands aside only while the list's own row for that
+    /// file is shown (`rows_shown`: the list is not stale), so two boxes never share a name and a stale list never
+    /// hides the link.
+    pub(crate) fn standing(&self, rows_shown: bool) -> Option<&NotWrittenText> {
+        self.standing
+            .as_ref()
+            .filter(|_| !(rows_shown && self.link_listed))
     }
 }
 

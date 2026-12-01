@@ -1937,6 +1937,52 @@ fn dir_link(link: &Path, target: &Path) {
     std::os::unix::fs::symlink(target, link).unwrap();
 }
 
+/// FS-C70: the finisher lists the linked sidecar as a `Sidecar` row (so the standing row stands aside), then a project
+/// edit makes the list stale and hides its rows: the standing row shows again while the sidecar is still a link.
+/// Catches a standing row deduplicated against rows the stale list no longer shows.
+#[test]
+fn a_stale_list_still_shows_a_linked_sidecar() {
+    use sdc_gui::model::cs_pbr::Kind;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    m.add_cs_block("landscape/rock01", Kind::Txst);
+    m.set_cs_edids("landscape/rock01", Kind::Txst, &["LandscapeRock01".into()]);
+    export_through_and_wait(&mut m);
+    let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+    assert!(side.is_file(), "guard: the export wrote the sidecar");
+    let elsewhere = d.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::remove_file(&side).unwrap();
+    dir_link(&side, &elsewhere);
+    m.reload_documents();
+    idle(&mut m);
+    // The record the document holds and the link does not is retried (FS-C54), and the finisher refuses the link.
+    export_through_and_wait(&mut m);
+    let linked = |m: &AppModel| {
+        m.export
+            .not_written
+            .iter()
+            .any(|r| matches!(r.kind, RowKind::Sidecar { .. }) && r.entry.path == side)
+    };
+    assert!(
+        linked(&m),
+        "guard: the finisher listed the link: {:?}",
+        listed(&m)
+    );
+    m.set_field("landscape/rock01.png", "header", serde_json::json!("dx10"));
+    idle(&mut m);
+    assert!(m.not_written_stale(), "guard: the project changed");
+    assert!(linked(&m), "guard: the stale list still holds the row");
+    let mut h = drawer(m);
+    h.run();
+    h.get_by_label(STALE);
+    assert_eq!(
+        row_boxes(&h),
+        [format!("Overwrite {}", shown(&side))],
+        "only the standing row is shown"
+    );
+}
+
 /// FS-C58, FS-C65: a `_sdc/generated.json` the last load saw as a link stands in the drawer's Not written section and
 /// under Review's "Not Tessalith's" until a reload sees a plain valid file. Catches a row only an export makes, and one
 /// that stays after the file is a plain one again.

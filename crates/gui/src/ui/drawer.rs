@@ -178,12 +178,13 @@ pub fn not_written_section(ui: &mut egui::Ui, model: &mut AppModel) {
     x.not_written_texts
         .refresh(&x.not_written, x.revision, model.sets_doc.as_ref());
     let listed = model.export.not_written.len();
-    let standing = model.export.not_written_texts.standing().is_some();
+    let stale = listed > 0 && model.not_written_stale();
+    // FS-C70: a stale list shows none of its rows, so its own row for a linked sidecar cannot stand in for this one.
+    let standing = model.export.not_written_texts.standing(!stale).is_some();
     let n = listed + usize::from(standing);
     if n == 0 {
         return;
     }
-    let stale = listed > 0 && model.not_written_stale();
     let (mut overwrite, mut keep) = (false, false);
     egui::CollapsingHeader::new(format!("Not written ({n})"))
         .id_salt("export_not_written")
@@ -265,7 +266,8 @@ fn not_written_rows(
                         ui.allocate_ui_with_layout(size, layout, |ui| {
                             not_written_row(ui, t, &mut row.selected, enabled);
                         });
-                    } else if let Some(t) = x.not_written_texts.standing() {
+                    } else if let Some(t) = x.not_written_texts.standing(false) {
+                        // Past `listed` only when the section decided the standing row shows.
                         ui.allocate_ui_with_layout(size, layout, |ui| {
                             not_written_row(ui, t, &mut false, Err(LINK_HOVER));
                         });
