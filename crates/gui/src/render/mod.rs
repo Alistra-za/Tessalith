@@ -18,6 +18,8 @@ const NO_BC: &str = "This GPU has no BC texture support: showing a CPU decode";
 const NOT_MULTIPLE_OF_4: &str = "Mip size not a multiple of 4: showing a CPU decode";
 /// No notice for a cube: its cross always comes from the CPU decode, which is nothing the user can act on (Note DT26).
 const CUBE: &str = "";
+/// No notice either for linear PBR colour in BC6H: its codes are made from the CPU decode (Note NC6).
+const SRGB_CODES: &str = "";
 const UNCOMPRESSED: &str = "uncompressed format: shown from the CPU decode";
 const TOO_LARGE: &str = "This mip is larger than the GPU texture limit: no preview";
 const NOT_DECODED: &str = "The decoded mips are missing: no preview";
@@ -57,14 +59,30 @@ pub struct Params {
     pub lens: u32,
 }
 
-/// The sampled values are the codes (every LDR format; `HdrDisplay::AsUnormCodes` and `AsRawLinear`).
+/// The sampled values are the codes: every LDR format, `HdrDisplay::AsUnormCodes` and `AsRawLinear`, and
+/// `AsSrgbCodes`, whose texture already holds the codes ([`srgb_codes`], uploaded so the sampler blends codes as it does
+/// for that BC7 `_SRGB`).
 pub const DISPLAY_CODES: u32 = 0;
 /// Reinhard with exposure on linear values (`HdrDisplay::ToneMap`).
 pub const DISPLAY_TONE_MAP: u32 = 1;
 /// sRGB-encoded values decoded to linear, then as [`DISPLAY_TONE_MAP`] (`HdrDisplay::ToneMapEncoded`).
 pub const DISPLAY_TONE_MAP_ENCODED: u32 = 2;
-/// Linear values encoded to sRGB codes, as a BC7 `_SRGB` holds them (`HdrDisplay::AsSrgbCodes`).
-pub const DISPLAY_SRGB_CODES: u32 = 3;
+
+/// Note NC6: `AsSrgbCodes` halves (linear) as the sRGB codes their BC7 `_SRGB` form holds, texel by texel, before any
+/// upload: a BC7 texture's sampler then blends codes, and this one blends the same codes. Alpha is kept.
+fn srgb_codes(px: &[[f32; 4]]) -> Vec<[f32; 4]> {
+    use engine::ops::linear_to_srgb;
+    px.iter()
+        .map(|p| {
+            [
+                linear_to_srgb(p[0]),
+                linear_to_srgb(p[1]),
+                linear_to_srgb(p[2]),
+                p[3],
+            ]
+        })
+        .collect()
+}
 
 /// The uniform buffer: `uv_offset`, `uv_scale`, `mip`, `channel`, `view_linear`, `display`, the slot's own `kind`
 /// (how its channels map to colour), then `exposure`, `tile` and `lens`: 48 bytes, the block's 16-byte alignment.
@@ -73,12 +91,15 @@ const PARAMS_BYTES: usize = 48;
 impl Params {
     /// These params for a pane whose response carries `display` (Note NC6), under the sRGB / UNORM choice
     /// `view_linear`: the choice applies to the codes, and not at all to a tone-mapped mode (the tone map ends in sRGB).
+    /// The slot must hold that response's upload (`set_source` / `set_encoded` turn `AsSrgbCodes` into codes).
     pub fn with_display(self, display: Option<HdrDisplay>, view_linear: bool) -> Params {
         let mode = match display {
-            None | Some(HdrDisplay::AsUnormCodes | HdrDisplay::AsRawLinear) => DISPLAY_CODES,
+            None
+            | Some(HdrDisplay::AsUnormCodes | HdrDisplay::AsRawLinear | HdrDisplay::AsSrgbCodes) => {
+                DISPLAY_CODES
+            }
             Some(HdrDisplay::ToneMap) => DISPLAY_TONE_MAP,
             Some(HdrDisplay::ToneMapEncoded) => DISPLAY_TONE_MAP_ENCODED,
-            Some(HdrDisplay::AsSrgbCodes) => DISPLAY_SRGB_CODES,
         };
         let tone_mapped = display.is_some_and(HdrDisplay::tone_mapped);
         Params {
@@ -331,12 +352,21 @@ impl PreviewRenderer {
 
     /// The source chain (mips from `src.first_level` on) as `Rgba16Float`. Returns false, with the slot empty,
     /// when there is nothing to show (a DDS input has no source) or the base mip exceeds the device's limit.
+    /// An `AsSrgbCodes` source goes up as its sRGB codes (Note NC6).
     pub fn set_source(&mut self, rs: &egui_wgpu::RenderState, src: &SourcePreview) -> bool {
         self.clear(Slot::Source);
+        let codes: Vec<Vec<[f32; 4]>> = match src.display {
+            Some(HdrDisplay::AsSrgbCodes) => src.levels.iter().map(|l| srgb_codes(&l.px)).collect(),
+            _ => vec![],
+        };
         let levels: Vec<(u32, u32, &[[f32; 4]])> = src
             .levels
             .iter()
-            .map(|l| (l.width, l.height, l.px.as_slice()))
+            .enumerate()
+            .map(|(i, l)| {
+                let px = codes.get(i).map_or(l.px.as_slice(), Vec::as_slice);
+                (l.width, l.height, px)
+            })
             .collect();
         let Some(&(w, h, _)) = levels.first() else {
             return false;
@@ -353,7 +383,10 @@ impl PreviewRenderer {
         }
     }
 
-    /// The encoded mips: as a BC texture when the device and the first mip's size allow, else the CPU decode.
+    /// The encoded mips: as a BC texture when the device and the first mip's size allow, else the CPU decode. An
+    /// `AsSrgbCodes` result always goes up as the sRGB codes of its CPU decode (Note NC6), with no notice.
+    /// shortcut: those codes are made here, on the UI thread, once per result; move them to the encode worker if a
+    /// 4K PBR BC6H preview stalls a frame.
     pub fn set_encoded(&mut self, rs: &egui_wgpu::RenderState, out: &PreviewOut) -> UploadPath {
         let slot = Slot::Encoded;
         self.clear(slot);
@@ -379,8 +412,11 @@ impl PreviewRenderer {
             return UploadPath::Skipped(TOO_LARGE);
         }
         let kind = kind_of(r.format);
+        let codes = r.display == Some(HdrDisplay::AsSrgbCodes);
         let reason = if cube {
             CUBE
+        } else if codes {
+            SRGB_CODES
         } else if r.format.is_block() && can_upload_bc(self.supports_bc, self.max_dim, base) {
             if let Some((texture, _)) =
                 upload::bc_chain(&rs.device, &rs.queue, r.format, dims, &r.levels)
@@ -396,10 +432,20 @@ impl PreviewRenderer {
         } else {
             NOT_MULTIPLE_OF_4
         };
-        let levels: Vec<(u32, u32, &[[f32; 4]])> = dims
+        let decoded: Vec<(u32, u32, &[[f32; 4]])> = dims
             .iter()
             .enumerate()
             .map_while(|(i, &(w, h))| Some((w, h, out.decoded_mip(i)?)))
+            .collect();
+        let converted: Vec<Vec<[f32; 4]>> = if codes {
+            decoded.iter().map(|&(_, _, px)| srgb_codes(px)).collect()
+        } else {
+            vec![]
+        };
+        let levels: Vec<(u32, u32, &[[f32; 4]])> = decoded
+            .iter()
+            .enumerate()
+            .map(|(i, &(w, h, px))| (w, h, converted.get(i).map_or(px, Vec::as_slice)))
             .collect();
         match upload::rgba16f_chain(&rs.device, &rs.queue, "preview decoded", &levels) {
             Some((texture, _)) => {

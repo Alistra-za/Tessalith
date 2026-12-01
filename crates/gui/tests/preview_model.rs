@@ -569,6 +569,164 @@ fn controls_follow_both_panes() {
     assert_eq!(in_bar(Role::Button, "UNORM"), [true], "UNORM is enabled");
 }
 
+/// `dir/textures/a/lamp.hdr`, a float glow peaking at 4, opened with `files` as its `[files]` entry (after the subtype
+/// and alpha lines), Live encode off.
+fn lamp(dir: &std::path::Path, files: &str) -> AppModel {
+    let root = dir.join("textures");
+    std::fs::create_dir_all(root.join("a")).unwrap();
+    image::DynamicImage::ImageRgb32F(image::ImageBuffer::from_fn(64, 64, |x, y| {
+        image::Rgb([4.0 * x as f32 / 63.0, 2.0 * y as f32 / 63.0, 0.25f32])
+    }))
+    .save(root.join(LAMP))
+    .unwrap();
+    let toml =
+        format!("[files.\"a/lamp.hdr\"]\nsubtype = \"glow\"\nalpha.policy = \"remove\"\n{files}");
+    opened_with(dir, &toml)
+}
+
+/// The toolbar as `ui::preview::draw` shows it with `gpu`: (the Exposure slider shows, sRGB is enabled).
+fn controls_with(m: AppModel, gpu: sdc_gui::ui::preview::GpuStatus) -> (bool, bool) {
+    use eframe::egui::{self, accesskit::Role};
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut ui_state = sdc_gui::ui::preview::PreviewUi::default();
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1400.0, 900.0))
+        .build_ui_state(
+            move |ui, m: &mut AppModel| sdc_gui::ui::preview::draw(ui, m, &mut ui_state, &gpu),
+            m,
+        );
+    h.run();
+    let bar = support::panel(&h.ctx, "preview-toolbar");
+    let in_bar = |role: Role, label: &str| {
+        h.query_all_by_role(role)
+            .filter(|n| bar.contains_rect(n.rect()))
+            .filter(|n| n.accesskit_node().label().as_deref() == Some(label))
+            .map(|n| !n.accesskit_node().is_disabled())
+            .collect::<Vec<bool>>()
+    };
+    let srgb = in_bar(Role::Button, "sRGB");
+    assert_eq!(srgb.len(), 1, "one sRGB button");
+    (!in_bar(Role::Slider, "Exposure").is_empty(), srgb[0])
+}
+
+/// A renderer with both panes' textures up, and the heatmap's when `heatmap`.
+fn all_drawn(heatmap: bool) -> sdc_gui::ui::preview::GpuStatus {
+    sdc_gui::ui::preview::GpuStatus {
+        renderer: true,
+        source: true,
+        encoded: Some(sdc_gui::render::UploadPath::Bc),
+        heatmap,
+    }
+}
+
+/// Note NC6 fix round 1: the controls follow what the panes draw. A tone-mapped glow source beside its stale BC7
+/// encode offers both controls; with the heatmap drawn over the Encoded pane, only the tone-mapped source is left, so
+/// the sRGB / UNORM buttons grey. Counting the hidden BC7 encode left them enabled.
+#[test]
+fn a_heatmap_hides_its_encode_from_the_controls() {
+    use engine::config::{ColorTag, Format};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = lamp(d.path(), "");
+    m.expand(LAMP);
+    m.encode_now();
+    settle(&mut m);
+    m.set_format(LAMP, Format::Bc6hUf16, ColorTag::NotApplicable);
+    settle(&mut m);
+    refresh_source(&mut m);
+    assert_eq!(encoded_display(&m), Some(None), "premise: stale BC7");
+    assert_eq!(source_display(&m), Some(Some(HdrDisplay::ToneMapEncoded)));
+    m.view.heatmap = true;
+    assert_eq!(controls_with(m, all_drawn(true)), (true, false));
+}
+
+/// Note NC6 fix round 1, the reverse: an SDR source beside the glow's stale BC6H encode (tone-mapped). With the
+/// heatmap drawn, or with the encode's texture not uploaded, nothing tone-mapped is on screen, so the exposure goes;
+/// with both drawn it shows. Counting the hidden encode kept the exposure.
+#[test]
+fn a_hidden_or_failed_encode_drops_the_exposure() {
+    use engine::config::{ColorTag, Format};
+    let stale_hdr_beside_sdr = |dir: &std::path::Path| {
+        let mut m = lamp(dir, "format = \"bc6h_uf16\"\ncolor.tag = \"n/a\"\n");
+        m.expand(LAMP);
+        m.encode_now();
+        settle(&mut m);
+        m.set_format(LAMP, Format::Bc7, ColorTag::Unorm);
+        settle(&mut m);
+        refresh_source(&mut m);
+        assert_eq!(
+            encoded_display(&m),
+            Some(Some(HdrDisplay::ToneMapEncoded)),
+            "premise: stale BC6H"
+        );
+        assert_eq!(source_display(&m), Some(None));
+        m
+    };
+    let d = tempfile::tempdir().unwrap();
+    let mut m = stale_hdr_beside_sdr(&d.path().join("heat"));
+    m.view.heatmap = true;
+    assert_eq!(controls_with(m, all_drawn(true)), (false, true), "heatmap");
+    let m = stale_hdr_beside_sdr(&d.path().join("both"));
+    assert_eq!(
+        controls_with(m, all_drawn(false)),
+        (true, true),
+        "both drawn"
+    );
+    let failed = sdc_gui::ui::preview::GpuStatus {
+        encoded: Some(sdc_gui::render::UploadPath::Skipped("too large")),
+        ..all_drawn(false)
+    };
+    let m = stale_hdr_beside_sdr(&d.path().join("failed"));
+    assert_eq!(controls_with(m, failed), (false, true), "failed upload");
+}
+
+/// Note NC6 fix round 1: removing a float albedo's `[files]` linear content changes only provenance: the profile
+/// stays linear through the `float-source` fact, but the mode goes from `AsRawLinear` to `AsSrgbCodes`. With Live
+/// encode off the encode turns stale and the source is read again with the new mode. A signature of the profile and
+/// inputs alone left the old preview current.
+#[test]
+fn removing_an_explicit_linear_refreshes_the_preview() {
+    const ALB: &str = "a/alb.tif";
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    std::fs::create_dir_all(root.join("a")).unwrap();
+    image::DynamicImage::ImageRgb32F(image::ImageBuffer::from_fn(64, 64, |x, y| {
+        image::Rgb([0.1 + 0.4 * x as f32 / 63.0, 0.3 * y as f32 / 63.0, 0.2f32])
+    }))
+    .save(root.join(ALB))
+    .unwrap();
+    let mut m = opened_with(
+        d.path(),
+        "[files.\"a/alb.tif\"]\nsubtype = \"pbr_albedo\"\nformat = \"bc6h_uf16\"\ncolor.tag = \"n/a\"\n\
+         color.content = \"linear\"\n",
+    );
+    m.expand(ALB);
+    m.encode_now();
+    settle(&mut m);
+    assert_eq!(encoded_display(&m), Some(Some(HdrDisplay::AsRawLinear)));
+    assert_eq!(source_display(&m), Some(Some(HdrDisplay::AsRawLinear)));
+    let profile = m.item(ALB).unwrap().job.as_ref().unwrap().profile.clone();
+    m.clear_field(ALB, "color.content");
+    settle(&mut m);
+    assert_eq!(
+        m.item(ALB).unwrap().job.as_ref().unwrap().profile,
+        profile,
+        "premise: the profile is unchanged"
+    );
+    refresh_source(&mut m);
+    assert!(
+        matches!(m.preview.encoded, EncodedState::Stale(_)),
+        "the encode is stale, not {}",
+        match m.preview.encoded {
+            EncodedState::Done(_) => "Done",
+            _ => "another state",
+        }
+    );
+    assert_eq!(source_display(&m), Some(Some(HdrDisplay::AsSrgbCodes)));
+}
+
 /// Trace #32: Encode now during an export says it waits, so it encodes once the export is done (Live encode off).
 #[test]
 fn encode_now_during_an_export_runs_when_the_export_ends() {

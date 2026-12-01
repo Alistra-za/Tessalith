@@ -4,7 +4,7 @@
 use crate::model::cube_cross::FACE_LABELS;
 use crate::model::items::ItemKind;
 use crate::model::preview::NO_GPU;
-use crate::model::preview::{EncodedState, PreviewOut, SourceState};
+use crate::model::preview::{EncodedState, PreviewOut, SourceState, ViewControls};
 use crate::model::view::{self, readouts, skipped_note, Channel, ViewState};
 use crate::model::AppModel;
 use crate::render::{self, Params, Slot, UploadPath};
@@ -191,8 +191,9 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, state: &mut PreviewUi, gpu:
         super::panel_ids::panel_rect(ui.ctx(), "preview-toolbar").map(|r| r.height())
     };
     let before = height(ui);
+    let controls = view_controls(model, &info, gpu);
     let requests = super::panel_ids::top(ui, "preview-toolbar")
-        .show(ui, |ui| toolbar(ui, model, &info))
+        .show(ui, |ui| toolbar(ui, model, &info, controls))
         .inner;
     // The panel clips to last frame's height: a row the toolbar just gained (first draw) shows next frame.
     if height(ui) != before {
@@ -222,7 +223,38 @@ fn channel_help(c: Channel) -> &'static str {
     }
 }
 
-fn toolbar(ui: &mut egui::Ui, model: &mut AppModel, info: &Info) -> Requests {
+/// Note NC6: the shared controls from the response each pane draws. Without a renderer (a test, or before the GPU is
+/// up) a pane counts as drawing the response it holds; with one, a pane whose texture did not upload draws none, and
+/// the Encoded pane draws none while the heatmap covers it.
+fn view_controls(model: &AppModel, info: &Info, gpu: &GpuStatus) -> ViewControls {
+    let up = |ok: bool| !gpu.renderer || ok;
+    let source = match &model.preview.source {
+        SourceState::Ready(s) if info.has_source && up(gpu.source) => Some(s.display),
+        _ => None,
+    };
+    let uploaded = matches!(
+        gpu.encoded,
+        Some(UploadPath::Bc | UploadPath::CpuDecoded(_))
+    );
+    let encoded = info
+        .shown
+        .as_ref()
+        .filter(|_| !heat_drawn(model, info, gpu) && up(uploaded))
+        .map(|o| o.result.display);
+    ViewControls::of(source, encoded)
+}
+
+/// The Encoded pane shows the heatmap, not the encode: it is on, its texture landed, and the item is not a cube.
+fn heat_drawn(model: &AppModel, info: &Info, gpu: &GpuStatus) -> bool {
+    model.view.heatmap && gpu.heatmap && !info.cube_item
+}
+
+fn toolbar(
+    ui: &mut egui::Ui,
+    model: &mut AppModel,
+    info: &Info,
+    controls: ViewControls,
+) -> Requests {
     let mut requests = Requests::default();
     ui.with_layout(UiLayout::right_to_left(Align::Min), |ui| {
         if ui
@@ -237,7 +269,7 @@ fn toolbar(ui: &mut egui::Ui, model: &mut AppModel, info: &Info) -> Requests {
         }
         // Top-aligned: centring the wrapped rows in last frame's height never settles once they wrap.
         ui.with_layout(UiLayout::left_to_right(Align::Min), |ui| {
-            ui.horizontal_wrapped(|ui| toolbar_row(ui, model, info, &mut requests));
+            ui.horizontal_wrapped(|ui| toolbar_row(ui, model, info, controls, &mut requests));
         });
     });
     requests
@@ -245,7 +277,13 @@ fn toolbar(ui: &mut egui::Ui, model: &mut AppModel, info: &Info) -> Requests {
 
 /// The wrapped flow: Channels, View and Encode, each after a small caption, then the sRGB / UNORM choice and the
 /// mip control (K9, K10: captions and separators in one flow, so a cluster can wrap like any other widgets).
-fn toolbar_row(ui: &mut egui::Ui, model: &mut AppModel, info: &Info, requests: &mut Requests) {
+fn toolbar_row(
+    ui: &mut egui::Ui,
+    model: &mut AppModel,
+    info: &Info,
+    controls: ViewControls,
+    requests: &mut Requests,
+) {
     // A caption or the mip label never breaks across rows: the flow wraps whole widgets.
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
     caption_label(ui, "Channels");
@@ -258,8 +296,7 @@ fn toolbar_row(ui: &mut egui::Ui, model: &mut AppModel, info: &Info, requests: &
             model.view.channel = channel;
         }
     }
-    // Note NC6: one pair of view buttons and one exposure for both panes, each from the responses on show.
-    let controls = model.view_controls();
+    // Note NC6: one pair of view buttons and one exposure for both panes, from the responses they draw.
     ui.separator();
     view_cluster(ui, model, info, requests, controls.exposure);
     ui.separator();
@@ -867,7 +904,7 @@ fn draw_encoded_pane(
     encode: &mut bool,
 ) -> Option<(Slot, Params)> {
     ui.painter().rect_filled(viewport, 0.0, PANE_BG);
-    let heat = model.view.heatmap && gpu.heatmap && !info.cube_item;
+    let heat = heat_drawn(model, info, gpu);
     let (badge, text, offer_encode) = match &model.preview.encoded {
         // A blocked item has no encode to offer: its reason shows here too (an odd-sized cube face says so).
         EncodedState::NotEncoded => match &model.preview.source {

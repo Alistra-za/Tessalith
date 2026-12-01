@@ -611,6 +611,7 @@ pub(crate) fn recipe_error_job(
         fill: None,
         unknown_suffix: false,
         format_from_preset: false,
+        hdr_source: false,
     }
 }
 
@@ -1670,6 +1671,7 @@ mod tests {
             fill: None,
             unknown_suffix: false,
             format_from_preset: false,
+            hdr_source: false,
         }
     }
 

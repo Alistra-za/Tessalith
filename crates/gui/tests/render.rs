@@ -502,14 +502,25 @@ const MID16: [u16; 3] = [32768, 19661, 45875];
 /// A flat 64 x 64 16-bit `MID16` source at `rel` under `in/textures`, planned under cs with `sets` and previewed by the
 /// engine as the GUI's encode worker does: the result the Encoded pane draws.
 fn previewed(rel: &str, sets: &[&str]) -> PreviewOut {
+    previewed_from(
+        rel,
+        sets,
+        image::ImageBuffer::from_pixel(64, 64, image::Rgb(MID16)),
+    )
+}
+
+/// `previewed` of the 16-bit source `img`.
+fn previewed_from(
+    rel: &str,
+    sets: &[&str],
+    img: image::ImageBuffer<image::Rgb<u16>, Vec<u16>>,
+) -> PreviewOut {
     use engine::api::{BatchRequest, CancelToken};
     use engine::events::{NullSink, Reporter};
     let d = tempfile::tempdir().unwrap();
     let src = d.path().join("in/textures").join(rel);
     std::fs::create_dir_all(src.parent().unwrap()).unwrap();
-    image::ImageBuffer::from_pixel(64, 64, image::Rgb(MID16))
-        .save(&src)
-        .unwrap();
+    img.save(&src).unwrap();
     let mut req = BatchRequest::new(
         vec![d.path().join("in")],
         d.path().join("out"),
@@ -601,6 +612,75 @@ fn render_preview_bc6h_pbr_albedo_matches_bc7_srgb() {
     let want = encoded_views(rs, &mut r, &bc7);
     assert!((want[0][0] as i32 - 128).abs() <= 2, "{want:?}");
     same_pixels("pbr_albedo", want, encoded_views(rs, &mut r, &bc6h));
+}
+
+/// Note NC6 fix round 1: shrunk, linear PBR halves blend as the codes their BC7 `_SRGB` form holds. Columns alternate
+/// linear 0 and 1 across 64 texels drawn into 8 px, so the linear sampler takes half of each at every pixel: codes 0
+/// and 255 blend to 128 in the sRGB view (188 in the UNORM view). Blending the linear values first gives 188 (and 222),
+/// on the Source pane and on the Encoded pane alike.
+#[test]
+fn render_preview_srgb_codes_blend_as_codes_when_shrunk() {
+    let Some(rs) = render_state() else { return };
+    let mut r = PreviewRenderer::new(rs);
+    let (w, h) = (64u32, 4u32);
+    let stripes: Vec<[f32; 4]> = (0..w * h)
+        .map(|i| {
+            let v = (i % w % 2) as f32;
+            [v, v, v, 1.0]
+        })
+        .collect();
+    let display = Some(HdrDisplay::AsSrgbCodes);
+    let src = SourcePreview {
+        first_level: 0,
+        dims: vec![(w, h)],
+        levels: vec![Rgba32F {
+            width: w,
+            height: h,
+            px: stripes.clone(),
+        }],
+        display,
+    };
+    assert!(r.set_source(rs, &src));
+    let mut out = encoded(Format::Rgba16f, w, h, &[0; 8], [0.0; 4]);
+    out.decoded = vec![stripes].into();
+    out.result.display = display;
+    r.set_encoded(rs, &out);
+    for (view_linear, want) in [(false, 128), (true, 188)] {
+        let p = params().with_display(display, view_linear);
+        for slot in [Slot::Source, Slot::Encoded] {
+            let px = draw(rs, &r, slot, p)[MIDDLE];
+            assert!(
+                (px[0] as i32 - want).abs() <= 3,
+                "{slot:?}, view_linear {view_linear}: {px:?}, want {want}"
+            );
+        }
+    }
+}
+
+/// Note NC6 fix round 1: the same for a real BC6H albedo, the result a BC-capable device could upload as BC6H and
+/// sample as linear halves. Stored columns alternate 0 and 1 (codes 0 and 255), so shrunk to 8 px the sRGB view shows
+/// near 128, as the BC7 `_SRGB` form's blend does, not the 188 of blended linear values.
+#[test]
+fn render_preview_bc6h_albedo_blends_as_codes_when_shrunk() {
+    let Some(rs) = render_state() else { return };
+    let mut r = PreviewRenderer::new(rs);
+    let stripes =
+        image::ImageBuffer::from_fn(64, 64, |x, _| image::Rgb([(x % 2) as u16 * 65535; 3]));
+    let bc6h = previewed_from(
+        "pbr/wall.png",
+        &["subtype=pbr_albedo", "format=bc6h_uf16", "color.tag=n/a"],
+        stripes,
+    );
+    assert_eq!(bc6h.result.display, Some(HdrDisplay::AsSrgbCodes));
+    let [srgb, unorm] = encoded_views(rs, &mut r, &bc6h);
+    assert!(
+        (srgb[0] as i32 - 128).abs() <= 3,
+        "sRGB view: {srgb:?}, want 128"
+    );
+    assert!(
+        (unorm[0] as i32 - 188).abs() <= 3,
+        "UNORM view: {unorm:?}, want 188"
+    );
 }
 
 /// Item 1: the lens draws only the circle inscribed in its rect.

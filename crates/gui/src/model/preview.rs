@@ -224,14 +224,16 @@ fn status_notice(m: &AppModel, item: &TextureItem) -> Option<String> {
 }
 
 /// Profile plus, for a packed output, its recipe and sources (with their stamps), plus the job's bake, derive,
-/// cube and fill inputs ([`extra_inputs_key`]).
+/// cube and fill inputs ([`extra_inputs_key`]), plus the display mode the panes draw it in (Note NC6: it also reads
+/// the provenance of `color.content`, which a profile-only key misses).
 fn signature(job: &ResolvedJob) -> String {
     let p = sha256_json(&job.profile).unwrap_or_default();
     let head = match &job.pack {
         Some(pk) => format!("{p}:{}", pack_key(pk).unwrap_or_default()),
         None => format!("{p}:{:?}", job.source),
     };
-    format!("{head}:{}", extra_inputs_key(job))
+    let display = engine::session::preview_display(job);
+    format!("{head}:{}:{display:?}", extra_inputs_key(job))
 }
 
 /// What a job reads besides its profile, `source`: the bake's `_n`, the derive's and cube's files
@@ -335,7 +337,8 @@ impl PreviewOut {
     }
 
     /// Decode every mip now when the upload will take the CPU path whatever the GPU says: a cube (a cross image),
-    /// an uncompressed layout, or a base mip that is not a multiple of 4. The worker calls this before the hand-off,
+    /// an uncompressed layout, a base mip that is not a multiple of 4, or an `AsSrgbCodes` result (uploaded as codes,
+    /// Note NC6). The worker calls this before the hand-off,
     /// so the UI thread never decodes for such an upload (L12). A BC encode stays lazy: its upload is GPU-side where
     /// the adapter supports BC, and a mip then decodes on its first readout or heatmap read.
     /// shortcut: a worker that holds a mip's `OnceLock` (a heatmap job) makes a UI read of that mip wait for it;
@@ -346,6 +349,7 @@ impl PreviewOut {
         if r.faces == 6
             || !r.format.is_block()
             || base.is_none_or(|(w, h)| w % 4 != 0 || h % 4 != 0)
+            || r.display == Some(HdrDisplay::AsSrgbCodes)
         {
             for i in 0..self.decoded.len() {
                 self.decoded_mip(i);
@@ -514,32 +518,29 @@ pub fn dds_thumbnail(path: &std::path::Path) -> Result<engine::session::Thumbnai
     Ok(engine::session::make_thumbnail(&img, &info))
 }
 
-/// The shared view controls of the two panes (Note NC6).
+/// The shared view controls of the two panes (Note NC6), from what each pane draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ViewControls {
-    /// The sRGB / UNORM buttons act: a shown pane is not tone-mapped (or none is shown yet).
+    /// The sRGB / UNORM buttons act: a drawn response is not tone-mapped (or none is drawn yet).
     pub view_buttons: bool,
-    /// The exposure slider shows: a shown pane is tone-mapped.
+    /// The exposure slider shows: a drawn response is tone-mapped.
     pub exposure: bool,
 }
 
-impl AppModel {
-    /// [`ViewControls`] from the display mode of the response each pane shows: the source read the Source pane draws
-    /// (not a DDS input's empty one) and the result the Encoded pane draws, stale or not.
-    pub fn view_controls(&self) -> ViewControls {
-        let source = match &self.preview.source {
-            SourceState::Ready(s) if !s.levels.is_empty() => Some(s.display),
-            _ => None,
-        };
-        let encoded = self.preview.encoded.shown().map(|o| o.result.display);
+impl ViewControls {
+    /// The controls while the Source pane draws a response in mode `source` and the Encoded pane one in mode
+    /// `encoded` (`None`: that pane draws no response: nothing yet, a failed upload, or the heatmap over the encode).
+    pub fn of(source: Option<Option<HdrDisplay>>, encoded: Option<Option<HdrDisplay>>) -> Self {
         let tone_mapped = |d: Option<HdrDisplay>| d.is_some_and(HdrDisplay::tone_mapped);
-        let shown = || [source, encoded].into_iter().flatten();
+        let drawn = || [source, encoded].into_iter().flatten();
         ViewControls {
-            view_buttons: shown().next().is_none() || shown().any(|d| !tone_mapped(d)),
-            exposure: shown().any(tone_mapped),
+            view_buttons: drawn().next().is_none() || drawn().any(|d| !tone_mapped(d)),
+            exposure: drawn().any(tone_mapped),
         }
     }
+}
 
+impl AppModel {
     /// The size limit in effect: [`PREVIEW_MAX`], lowered to what the GPU can hold (Note FM25).
     pub fn preview_limit(&self) -> u32 {
         PREVIEW_MAX.min(self.gpu_max_dim)
@@ -967,6 +968,7 @@ mod tests {
             }),
             unknown_suffix: false,
             format_from_preset: false,
+            hdr_source: false,
         }
     }
 

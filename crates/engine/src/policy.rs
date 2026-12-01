@@ -897,7 +897,7 @@ fn layered_profile_with(
     {
         profile.encoder.perceptual = false;
     }
-    float_source_is_linear(&mut profile, &mut prov, f);
+    float_source_is_linear(ctx, &mut profile, &mut prov, f);
     // Spec §3.2, §5.4: a stated OpenGL convention is flipped to DirectX in Preprocess (Task 28 reads flip_green). An
     // explicit `flip_green` wins; `resolve_decided` reports a contradiction as CFG-GREEN-CONFLICT (carried fix 4).
     if takes_green(st)
@@ -1225,12 +1225,7 @@ fn skin_detail_form(
 
 /// DECISIONS O2/S3: a float source with a finite R, G or B above 1.0.
 pub fn is_hdr_source(f: &FileFacts) -> bool {
-    hdr_source_facts(f.info, f.analysis)
-}
-
-/// [`is_hdr_source`] on a source's facts alone, for a caller without the planning context (the preview, Note NC6).
-pub fn hdr_source_facts(info: &SourceInfo, a: &Analysis) -> bool {
-    info.is_float && a.channels[..3].iter().any(|c| c.max > 1.0)
+    f.info.is_float && f.analysis.channels[..3].iter().any(|c| c.max > 1.0)
 }
 
 /// The name messages use for an HDR format: "BC6H" (not the id `bc6h_uf16`) or "RGBA16F".
@@ -1322,11 +1317,23 @@ fn hdr_source_notice(
 /// A float source written to an LDR format keeps the sub-type's content, which then names only the output encoding:
 /// the source is linear light either way (DECISIONS S1). So does non-PBR colour in BC6H or RGBA16F (Note NC3): its
 /// `srgb` names the encoded storage, so a float source stays linear in and is encoded once on the way out.
-fn float_source_is_linear(p: &mut Profile, prov: &mut BTreeMap<String, Provenance>, f: &FileFacts) {
+/// Linear content a layer above the hidden base already chose keeps that layer's provenance (Note NC6), so the preview
+/// knows the content is explicit.
+fn float_source_is_linear(
+    ctx: &ResolveCtx,
+    p: &mut Profile,
+    prov: &mut BTreeMap<String, Provenance>,
+    f: &FileFacts,
+) {
     let overruled = prov
         .get(CONTENT)
         .is_some_and(|s| *s >= Provenance::Suffix(String::new()));
-    if f.info.is_float && p.format.is_hdr() && !crate::ops::encoded_colour(p.subtype) && !overruled
+    let chosen = p.color.content == ColorContent::Linear && field_explicit(ctx, prov, CONTENT);
+    if f.info.is_float
+        && p.format.is_hdr()
+        && !crate::ops::encoded_colour(p.subtype)
+        && !overruled
+        && !chosen
     {
         p.color.content = ColorContent::Linear;
         prov.insert(
@@ -1492,6 +1499,10 @@ pub struct ResolvedJob {
     /// (a preset may be named `project` or `user`). Not serialised: the JSON stays as it was.
     #[serde(skip)]
     pub format_from_preset: bool,
+    /// Note NC6: the source planning read is a float above 1 ([`is_hdr_source`]), so the preview needs no cache to
+    /// tell real HDR. Not serialised: the JSON stays as it was.
+    #[serde(skip)]
+    pub hdr_source: bool,
 }
 
 /// Note GY1: the reason of a file that waits for a type (`suggest::unknown_suffix`).
@@ -2564,6 +2575,7 @@ fn packing_input_job(
         fill: None,
         unknown_suffix: false,
         format_from_preset: false,
+        hdr_source: false,
     }
 }
 
@@ -2778,6 +2790,7 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
                     fill: None,
                     unknown_suffix,
                     format_from_preset: false,
+                    hdr_source: is_hdr_source(f),
                 };
             }
         };
@@ -2890,6 +2903,7 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
         fill: None,
         unknown_suffix,
         format_from_preset,
+        hdr_source: is_hdr_source(f),
     }
 }
 

@@ -864,13 +864,31 @@ fn kaiser_on_encoded_colour_follows_lz2() {
 /// `img` at `in/<rel>` planned under cs with `sets` through a session, as the GUI plans: the display mode of the encoded
 /// preview, of its source side, and of the source pane's own read.
 fn preview_display(rel: &str, img: &DynamicImage, sets: &[&str]) -> [Option<HdrDisplay>; 3] {
+    preview_display_with(rel, img, sets, None)
+}
+
+/// [`preview_display`] with `preset` (the text of a user preset `lin`) as the project's preset.
+fn preview_display_with(
+    rel: &str,
+    img: &DynamicImage,
+    sets: &[&str],
+    preset: Option<&str>,
+) -> [Option<HdrDisplay>; 3] {
     let d = tempfile::tempdir().unwrap();
     put(d.path(), rel, img);
     let c = Case { sets, ..CS };
+    let mut req = request(d.path(), &c);
+    if let Some(text) = preset {
+        let presets = d.path().join("presets");
+        std::fs::create_dir_all(&presets).unwrap();
+        std::fs::write(presets.join("lin.toml"), text).unwrap();
+        req.user_presets = Some(presets);
+        req.preset = Some("lin".into());
+    }
     let s = Session::new().unwrap();
     let cancel = CancelToken::default();
     let rep = Reporter::new(Arc::new(NullSink), "t");
-    let plan = s.plan(request(d.path(), &c), &rep, &cancel).unwrap();
+    let plan = s.plan(req, &rep, &cancel).unwrap();
     let j = plan
         .jobs
         .iter()
@@ -962,4 +980,47 @@ fn preview_display_by_type() {
         Some(ToneMap),
     );
     check(wall, mid16(), &["subtype=diffuse", "format=bc7"], None);
+}
+
+/// A user preset whose PBR albedo is BC6H with linear content: a layer below the `float-source` fact.
+const LINEAR_ALBEDO: &str =
+    "schema_version = 1\nid = \"lin\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\
+[subtypes.pbr_albedo]\nformat = \"bc6h_uf16\"\ncolor = { content = \"linear\", tag = \"n/a\" }\n";
+
+/// NC6 fix round 1: linear content a preset chose stays the preset's on a float albedo, so it previews as raw values
+/// (`AsRawLinear`), as its explicitly linear BC7 form stores them. The `float-source` fact used to take the provenance
+/// over, which gave `AsSrgbCodes`.
+#[test]
+fn a_preset_linear_on_a_float_albedo_keeps_its_layer() {
+    let got = preview_display_with(
+        "textures/pbr/wall.tif",
+        &float_in_range(),
+        &["subtype=pbr_albedo"],
+        Some(LINEAR_ALBEDO),
+    );
+    assert_eq!(got, [Some(HdrDisplay::AsRawLinear); 3]);
+}
+
+/// NC6 fix round 1: the HDR fact travels with the job. A glow peaking at 4, planned by an engine and previewed by a
+/// session whose cache never read it, is still `ToneMapEncoded`; the cache lookup gave `AsUnormCodes`.
+#[test]
+fn the_hdr_fact_travels_with_the_job() {
+    let d = tempfile::tempdir().unwrap();
+    let rel = "textures/a/lamp.tif";
+    put(d.path(), rel, &float_ramp(4.0));
+    let sets = ["subtype=glow", "format=bc6h_uf16", "color.tag=n/a"];
+    let c = Case { sets: &sets, ..CS };
+    let cancel = CancelToken::default();
+    let rep = Reporter::new(Arc::new(NullSink), "t");
+    let plan = Engine::new()
+        .unwrap()
+        .plan(request(d.path(), &c), &rep, &cancel)
+        .unwrap();
+    let j = &plan.jobs[0];
+    assert_eq!(j.status, JobStatus::Ready, "{:?}", j.warnings);
+    let s = Session::new().unwrap();
+    let r = s.preview(j, 64, &cancel).unwrap();
+    let src = s.preview_source_stored(j, 64, &cancel).unwrap();
+    let want = Some(HdrDisplay::ToneMapEncoded);
+    assert_eq!([r.display, r.source.display, src.display], [want; 3]);
 }

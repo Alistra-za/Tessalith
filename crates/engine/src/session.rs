@@ -303,11 +303,6 @@ impl AnalysisCache {
     pub fn source_info(&self, job: &ResolvedJob) -> Option<SourceInfo> {
         self.read_facts(job, |_, i| *i)
     }
-    /// Whether the job's cached facts are a float source above 1 (`policy::hdr_source_facts`); false without facts.
-    fn hdr_source(&self, job: &ResolvedJob) -> bool {
-        self.read_facts(job, |a, i| crate::policy::hdr_source_facts(i, a))
-            .unwrap_or(false)
-    }
     /// `read` on the job's cached analysis and source facts, found by the branch [`Self::analysis`] describes.
     fn read_facts<R>(
         &self,
@@ -627,19 +622,8 @@ impl Session {
             prep.dims,
             prep.chain,
             prep.domain,
-            self.display_of(job),
+            preview_display(job),
         ))
-    }
-
-    /// How the preview shows `job`'s stored samples (Note NC6), decided once per response. A job whose source facts
-    /// are not cached (a derived job) counts as in range unless its sub-type is HDR.
-    fn display_of(&self, job: &ResolvedJob) -> Option<HdrDisplay> {
-        let p = &job.profile;
-        if !p.format.is_hdr() {
-            return None;
-        }
-        let real_hdr = p.subtype.category() == Category::Hdr || self.cache.hdr_source(job);
-        hdr_display(p, real_hdr, content_from_layer(&job.provenance))
     }
 
     /// Source and encoded sides (M3a spec §4.5): every mip within `max_size`, byte-identical to the same mips of
@@ -691,7 +675,7 @@ impl Session {
         } else {
             vec![]
         };
-        let display = self.display_of(job);
+        let display = preview_display(job);
         Ok(PreviewResult {
             source: stored_source(
                 prep.first_level,
@@ -710,6 +694,15 @@ impl Session {
             normal_len,
         })
     }
+}
+
+/// How the preview shows `job`'s stored samples (Note NC6), from the job alone: its profile, the HDR fact planning
+/// read (`ResolvedJob::hdr_source`) and whether a layer chose its content. Decided once per response; the GUI also
+/// keys a preview's change signature on it.
+pub fn preview_display(job: &ResolvedJob) -> Option<HdrDisplay> {
+    let p = &job.profile;
+    let real_hdr = p.subtype.category() == Category::Hdr || job.hdr_source;
+    hdr_display(p, real_hdr, content_from_layer(&job.provenance))
 }
 
 /// The source side in stored values, mapped as the encoder input is (Note AQ), shown as `display` says.

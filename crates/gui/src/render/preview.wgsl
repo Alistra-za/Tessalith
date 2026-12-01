@@ -7,9 +7,9 @@ struct Params {
     channel: u32,
     // 1: the stored values are linear data; re-encode to sRGB for display.
     view_linear: u32,
-    // How the sampled values become the codes the view shows (`render::DISPLAY_*`, Note NC6). 0: they are the codes.
-    // 1: Reinhard tone map of linear values. 2: sRGB-encoded values decoded to linear, then that tone map. 3: linear
-    // values encoded to sRGB codes, as a BC7 _SRGB holds them.
+    // How the sampled values become the codes the view shows (`render::DISPLAY_*`, Note NC6). 0: they are the codes
+    // (linear PBR halves are uploaded as their sRGB codes, so the sampler blends codes as for BC7 _SRGB). 1: Reinhard
+    // tone map of linear values. 2: sRGB-encoded values decoded to linear, then that tone map.
     display: u32,
     // How the texture's channels map to colour. 0: as sampled. 1: BC4 (the R channel is grey, as the CPU decode
     // makes it). 2: BC5 (a normal map: blue is rebuilt from red and green).
@@ -81,9 +81,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let z = sqrt(max(0.0, 1.0 - dot(xy, xy)));
         c = vec4<f32>(c.rg, z * 0.5 + 0.5, 1.0);
     }
-    if (params.display == 3u) {
-        c = vec4<f32>(linear_to_srgb(c.rgb), c.a);
-    } else if (params.display == 1u || params.display == 2u) {
+    if (params.display == 1u || params.display == 2u) {
         var v = c.rgb;
         if (params.display == 2u) {
             v = srgb_to_linear(v);
