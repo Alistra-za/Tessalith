@@ -264,6 +264,61 @@ fn an_unreadable_project_file_is_an_io_error_not_a_change() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), HAND_WRITTEN);
 }
 
+/// The I/O error a project save must give for a link at its file (FS-C90, FS-C99).
+fn assert_link_error(result: Result<(), SaveError>) {
+    let reason = engine::publish::NotWrittenReason::Link.to_string();
+    match result {
+        Err(SaveError::Io(text)) => assert!(text.contains(&reason), "{text}"),
+        other => panic!("expected an I/O error with the link reason, got {other:?}"),
+    }
+}
+
+/// FS-C99, FS-C90: a loaded `sdc.toml` replaced by a dangling junction is the user's link. Save says the file changed
+/// (its stamp is gone), and Overwrite gives an I/O error with the link reason, so the External-change dialog cannot
+/// loop. A junction needs no privilege, so this never skips (FS-C87). Catches Overwrite judging the link's missing
+/// target instead of the entry.
+#[cfg(windows)]
+#[test]
+fn a_project_file_replaced_by_a_dangling_junction_is_an_io_error_on_overwrite() {
+    let (d, mut doc) = doc_with(HAND_WRITTEN);
+    doc.set_target(Target::Vanilla);
+    let (link, target) = (doc.path().to_path_buf(), d.path().join("gone"));
+    std::fs::create_dir(&target).unwrap();
+    std::fs::remove_file(&link).unwrap();
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "mklink /J failed: {made:?}");
+    std::fs::remove_dir(&target).unwrap();
+    assert_eq!(doc.save(false), Err(SaveError::ChangedOnDisk));
+    assert_link_error(doc.save(true));
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+}
+
+/// FS-C99, FS-C90: a dangling file symlink at `sdc.toml` reads as no file, so the document opens empty. Save and
+/// Overwrite both give an I/O error with the link reason, never `ChangedOnDisk`. Catches the dangling link observed as
+/// absent, then refused as appeared during the export. Skips only on os error 1314 (FS-C52).
+#[cfg(windows)]
+#[test]
+fn a_dangling_file_symlink_at_the_project_file_is_an_io_error() {
+    let d = tempfile::tempdir().unwrap();
+    let link = d.path().join("sdc.toml");
+    if let Err(e) = std::os::windows::fs::symlink_file(d.path().join("gone.toml"), &link) {
+        assert_eq!(e.raw_os_error(), Some(1314), "{e}");
+        eprintln!("skipped: this account cannot create a symbolic link ({e})");
+        return;
+    }
+    let mut doc = ProjectDoc::open(d.path());
+    assert!(!doc.read_only(), "{:?}", doc.error());
+    doc.set_target(Target::Vanilla);
+    assert_link_error(doc.save(false));
+    assert_link_error(doc.save(true));
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+}
+
 #[test]
 fn a_missing_file_is_created_on_save() {
     let d = tempfile::tempdir().unwrap();

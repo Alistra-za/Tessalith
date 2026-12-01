@@ -186,7 +186,8 @@ pub enum Outcome {
 /// against writers until just before the move; a legacy stamp that vouched for it must still match there. Equal bytes
 /// are adopted without a write, except under `no_clobber`; when a supplied observation saw equal bytes and the file is
 /// gone when they are proved again, it is published no-clobber, except under an approval, which refuses it as changed
-/// and never creates a file in its place (FS-C76). A folder at `path` is an error; any other I/O error names
+/// and never creates a file in its place (FS-C76). A link at `path` itself (a symbolic link or junction, dangling or
+/// not) is refused as `Link` before anything else (FS-C99). A folder at `path` is an error; any other I/O error names
 /// `path` as given. A staged file that was not moved is deleted only while its full file id is the one written
 /// (`remove_staged`); without one (no id, or the 64-bit fallback) it is left in place, and the refusal or error names
 /// it.
@@ -196,11 +197,19 @@ pub fn publish(
     claim: &Claim,
     first: Option<Observation>,
 ) -> io::Result<Outcome> {
-    if folder_at(path) {
-        return Err(io::Error::new(
-            io::ErrorKind::IsADirectory,
-            format!("{} is a folder", path.display()),
-        ));
+    // FS-C99: the entry at `path` itself, asked without following it, so a link there (dangling or not) is refused as
+    // the user's link before any look at what it names; never taken as absent, never reported as appeared.
+    match stat_link(path) {
+        Ok(m) if m.file_type().is_symlink() => {
+            return Ok(refused(path, NotWrittenReason::Link, None));
+        }
+        Ok(m) if m.is_dir() => {
+            return Err(io::Error::new(
+                io::ErrorKind::IsADirectory,
+                format!("{} is a folder", path.display()),
+            ));
+        }
+        _ => {}
     }
     publish_checked(path, bytes, claim, first)
         .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))
@@ -495,12 +504,6 @@ fn present(o: Observation) -> Option<String> {
     }
 }
 
-/// Whether a folder is at `path`: `publish`'s one metadata query of its destination. With the caller's check before
-/// encoding and the no-clobber move, it is a new file's whole budget (spec C5).
-fn folder_at(path: &Path) -> bool {
-    stat(path).is_ok_and(|m| m.is_dir())
-}
-
 /// `std::fs::metadata`, counted for the C5 budget test. Every path stat in this file goes through it or [`stat_link`]
 /// (`no_path_stat_bypasses_the_counted_wrappers`).
 fn stat(path: &Path) -> io::Result<std::fs::Metadata> {
@@ -508,9 +511,9 @@ fn stat(path: &Path) -> io::Result<std::fs::Metadata> {
     std::fs::metadata(path)
 }
 
-/// `std::fs::symlink_metadata`, counted like [`stat`]; only the non-Windows shortcuts stat a name without following
-/// it.
-#[cfg(not(windows))]
+/// `std::fs::symlink_metadata`, counted like [`stat`]: the name itself, a link there not followed. `publish`'s one
+/// metadata query of its destination (FS-C99: a link, then a folder); with the caller's check before encoding and the
+/// no-clobber move, it is a new file's whole budget (spec C5).
 fn stat_link(path: &Path) -> io::Result<std::fs::Metadata> {
     count_stat();
     std::fs::symlink_metadata(path)
@@ -2812,6 +2815,34 @@ mod tests {
         assert_eq!((nw.reason, nw.disk_sha256), (NotWrittenReason::Link, None));
         assert!(fs::symlink_metadata(&p).unwrap().is_symlink());
         assert_eq!(fs::read(p.join("theirs.bin")).unwrap(), b"theirs");
+        assert!(temps(d.path()).is_empty());
+    }
+
+    /// FS-C99: a dangling junction at the destination is the user's link. It is refused as `Link` whatever the claim
+    /// or the caller's observation, never taken as absent and never reported as `AppearedDuringExport`. A junction
+    /// needs no privilege, so this never skips (FS-C87).
+    #[cfg(windows)]
+    #[test]
+    fn a_dangling_junction_at_the_destination_is_a_link() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, target) = (d.path().join("a.bin"), d.path().join("target"));
+        fs::create_dir(&target).unwrap();
+        make_junction(&p, &target).expect("mklink /J");
+        fs::remove_dir(&target).unwrap();
+        let any = Claim {
+            any: true,
+            ..Claim::default()
+        };
+        let none = Claim::default();
+        for (claim, first) in [
+            (&none, None),
+            (&none, Some(Observation::Absent)),
+            (&any, None),
+        ] {
+            let nw = refused(publish(&p, b"ours", claim, first).unwrap());
+            assert_eq!((nw.reason, nw.disk_sha256), (NotWrittenReason::Link, None));
+        }
+        assert!(fs::symlink_metadata(&p).unwrap().is_symlink());
         assert!(temps(d.path()).is_empty());
     }
 
