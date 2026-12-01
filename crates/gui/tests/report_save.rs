@@ -298,18 +298,38 @@ fn a_refusal_names_the_staged_file_it_left() {
     }
 }
 
-/// A junction at `link` to `target`; needs no privilege.
+/// A junction at `link` to `target`; needs no privilege. `false` only on FS-C52's privilege error, which the caller
+/// skips on; any other failure fails the test (FS-C84).
 #[cfg(windows)]
-fn make_junction(link: &Path, target: &Path) -> Result<(), String> {
+fn make_junction(link: &Path, target: &Path) -> bool {
     let made = std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J"])
         .arg(link)
         .arg(target)
-        .output();
-    match made {
-        Ok(o) if o.status.success() => Ok(()),
-        other => Err(format!("{other:?}")),
+        .output()
+        .expect("cmd runs");
+    if made.status.success() {
+        return true;
     }
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&made.stdout),
+        String::from_utf8_lossy(&made.stderr)
+    );
+    assert!(
+        said.to_lowercase().contains("privilege"),
+        "mklink /J failed: {said}"
+    );
+    false
+}
+
+/// FS-C84: a junction fixture that cannot be made (here its folder is missing) fails the test instead of skipping it.
+#[cfg(windows)]
+#[test]
+#[should_panic(expected = "mklink /J failed")]
+fn a_junction_fixture_that_fails_fails_its_test() {
+    let d = tempfile::tempdir().unwrap();
+    make_junction(&d.path().join("missing").join("link"), d.path());
 }
 
 /// The engine's text for a link, which a Save report at a link is refused with.
@@ -357,8 +377,8 @@ fn the_picker_thread_observes_a_link_as_a_link() {
     std::fs::create_dir(&folder).unwrap();
     let (live, dangling) = (d.path().join("live.jsonl"), d.path().join("dangling.jsonl"));
     for (link, target) in [(&live, folder.clone()), (&dangling, d.path().join("gone"))] {
-        if let Err(e) = make_junction(link, &target) {
-            eprintln!("skipped: mklink could not make a junction ({e})");
+        if !make_junction(link, &target) {
+            eprintln!("skipped: this account may not make a junction (FS-C52)");
             return;
         }
     }
@@ -397,8 +417,8 @@ fn a_report_write_refuses_a_link_put_there_after_the_look() {
     std::fs::create_dir(&folder).unwrap();
     std::fs::write(folder.join("theirs.txt"), b"theirs").unwrap();
     let link = d.path().join("report.jsonl");
-    if let Err(e) = make_junction(&link, &folder) {
-        eprintln!("skipped: mklink could not make a junction ({e})");
+    if !make_junction(&link, &folder) {
+        eprintln!("skipped: this account may not make a junction (FS-C52)");
         return;
     }
     let seen = Observation::Present {
