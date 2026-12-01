@@ -13,6 +13,9 @@ const path = require('path');
 
 // This repo's main checkout: the folder above .claude, or the checkout that holds .worktrees/<name>.
 const ROOT = path.resolve(__dirname, '..', '..').replace(/[\\/]\.worktrees[\\/][^\\/]+$/, '');
+// The rules are the main team's. A copy run from any other checkout (the NIF team's converter-nif-* worktrees get
+// this file when main merges into nif/*) allows everything; the owner's user hook still checks converter targets.
+const CONVERTER = 'F:\\ai\\dds\\converter';
 
 // ---- Parsing --------------------------------------------------------------------------------------------------------
 
@@ -444,7 +447,7 @@ if (require.main === module) {
   process.stdin.on('data', (d) => chunks.push(d));
   process.stdin.on('end', () => {
     try {
-      const r = check(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      const r = inRepo(ROOT, CONVERTER) && check(JSON.parse(Buffer.concat(chunks).toString('utf8')));
       if (r)
         process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: r.decision, permissionDecisionReason: (r.decision === 'deny' ? 'Blocked: ' : '') + r.reason } }));
     } catch {
