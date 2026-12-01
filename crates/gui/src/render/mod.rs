@@ -1,6 +1,6 @@
 //! The GPU preview (M3a spec §6.1): encoded mips are uploaded as real BC textures (or as a CPU decode when the
 //! device cannot take them), the source chain as `Rgba16Float`, and one WGSL pass shows a texture with channel
-//! isolation, an alpha mask, an sRGB / UNORM view and a BC6H tone map. The renderer lives in egui_wgpu's
+//! isolation, an alpha mask, an sRGB / UNORM view and an HDR tone map. The renderer lives in egui_wgpu's
 //! callback resources; [`paint`] adds a paint callback that draws one [`Slot`] into a rect.
 mod upload;
 
@@ -10,6 +10,7 @@ use crate::model::preview::PreviewOut;
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 use engine::config::Format;
+use engine::ops::HdrDisplay;
 use engine::session::SourcePreview;
 use std::sync::Arc;
 
@@ -36,9 +37,9 @@ impl Slot {
 }
 
 /// What the shader does for one draw. `channel`: 0 RGBA, 1 R, 2 G, 3 B, 4 A, 5 alpha as a mask over a
-/// checkerboard. `view_linear`: show the bytes as linear data (re-encoded to sRGB for display). `tonemap`:
-/// Reinhard, for BC6H. `uv_offset`/`uv_scale` map the rect to the part of the texture shown; `mip` is the level
-/// sampled.
+/// checkerboard. `view_linear`: show the bytes as linear data (re-encoded to sRGB for display). `display`: how the
+/// sampled values become the codes the view shows, one of the `DISPLAY_*` modes ([`Params::with_display`]).
+/// `uv_offset`/`uv_scale` map the rect to the part of the texture shown; `mip` is the level sampled.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Params {
@@ -47,7 +48,7 @@ pub struct Params {
     pub mip: f32,
     pub channel: u32,
     pub view_linear: u32,
-    pub tonemap: u32,
+    pub display: u32,
     /// What an HDR value is multiplied by before the tone map: `2^EV` (1 is no change).
     pub exposure: f32,
     /// 1: the picture repeats 3×3 (uv −1..2 wraps).
@@ -56,11 +57,37 @@ pub struct Params {
     pub lens: u32,
 }
 
-/// The uniform buffer: `uv_offset`, `uv_scale`, `mip`, `channel`, `view_linear`, `tonemap`, the slot's own `kind`
+/// The sampled values are the codes (every LDR format; `HdrDisplay::AsUnormCodes` and `AsRawLinear`).
+pub const DISPLAY_CODES: u32 = 0;
+/// Reinhard with exposure on linear values (`HdrDisplay::ToneMap`).
+pub const DISPLAY_TONE_MAP: u32 = 1;
+/// sRGB-encoded values decoded to linear, then as [`DISPLAY_TONE_MAP`] (`HdrDisplay::ToneMapEncoded`).
+pub const DISPLAY_TONE_MAP_ENCODED: u32 = 2;
+/// Linear values encoded to sRGB codes, as a BC7 `_SRGB` holds them (`HdrDisplay::AsSrgbCodes`).
+pub const DISPLAY_SRGB_CODES: u32 = 3;
+
+/// The uniform buffer: `uv_offset`, `uv_scale`, `mip`, `channel`, `view_linear`, `display`, the slot's own `kind`
 /// (how its channels map to colour), then `exposure`, `tile` and `lens`: 48 bytes, the block's 16-byte alignment.
 const PARAMS_BYTES: usize = 48;
 
 impl Params {
+    /// These params for a pane whose response carries `display` (Note NC6), under the sRGB / UNORM choice
+    /// `view_linear`: the choice applies to the codes, and not at all to a tone-mapped mode (the tone map ends in sRGB).
+    pub fn with_display(self, display: Option<HdrDisplay>, view_linear: bool) -> Params {
+        let mode = match display {
+            None | Some(HdrDisplay::AsUnormCodes | HdrDisplay::AsRawLinear) => DISPLAY_CODES,
+            Some(HdrDisplay::ToneMap) => DISPLAY_TONE_MAP,
+            Some(HdrDisplay::ToneMapEncoded) => DISPLAY_TONE_MAP_ENCODED,
+            Some(HdrDisplay::AsSrgbCodes) => DISPLAY_SRGB_CODES,
+        };
+        let tone_mapped = display.is_some_and(HdrDisplay::tone_mapped);
+        Params {
+            display: mode,
+            view_linear: (view_linear && !tone_mapped) as u32,
+            ..self
+        }
+    }
+
     fn to_bytes(self, kind: u32) -> [u8; PARAMS_BYTES] {
         let mut b = [0u8; PARAMS_BYTES];
         let floats = [
@@ -73,7 +100,7 @@ impl Params {
         for (i, f) in floats.iter().enumerate() {
             b[i * 4..i * 4 + 4].copy_from_slice(&f.to_le_bytes());
         }
-        let words = [self.channel, self.view_linear, self.tonemap, kind];
+        let words = [self.channel, self.view_linear, self.display, kind];
         for (i, w) in words.iter().enumerate() {
             b[20 + i * 4..24 + i * 4].copy_from_slice(&w.to_le_bytes());
         }
@@ -526,7 +553,7 @@ mod tests {
             mip,
             channel: 0,
             view_linear: 0,
-            tonemap: 0,
+            display: DISPLAY_CODES,
             exposure: 1.0,
             tile: 0,
             lens: 0,
@@ -541,7 +568,7 @@ mod tests {
             mip: 3.0,
             channel: 4,
             view_linear: 1,
-            tonemap: 1,
+            display: DISPLAY_TONE_MAP,
             exposure: 2.0,
             tile: 1,
             lens: 1,

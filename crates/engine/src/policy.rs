@@ -1225,7 +1225,12 @@ fn skin_detail_form(
 
 /// DECISIONS O2/S3: a float source with a finite R, G or B above 1.0.
 pub fn is_hdr_source(f: &FileFacts) -> bool {
-    f.info.is_float && f.analysis.channels[..3].iter().any(|c| c.max > 1.0)
+    hdr_source_facts(f.info, f.analysis)
+}
+
+/// [`is_hdr_source`] on a source's facts alone, for a caller without the planning context (the preview, Note NC6).
+pub fn hdr_source_facts(info: &SourceInfo, a: &Analysis) -> bool {
+    info.is_float && a.channels[..3].iter().any(|c| c.max > 1.0)
 }
 
 /// The name messages use for an HDR format: "BC6H" (not the id `bc6h_uf16`) or "RGBA16F".
@@ -1318,17 +1323,29 @@ fn hdr_source_notice(
 /// the source is linear light either way (DECISIONS S1). So does non-PBR colour in BC6H or RGBA16F (Note NC3): its
 /// `srgb` names the encoded storage, so a float source stays linear in and is encoded once on the way out.
 fn float_source_is_linear(p: &mut Profile, prov: &mut BTreeMap<String, Provenance>, f: &FileFacts) {
-    const FIELD: &str = "color.content";
     let overruled = prov
-        .get(FIELD)
+        .get(CONTENT)
         .is_some_and(|s| *s >= Provenance::Suffix(String::new()));
     if f.info.is_float && p.format.is_hdr() && !crate::ops::encoded_colour(p.subtype) && !overruled
     {
         p.color.content = ColorContent::Linear;
         prov.insert(
-            FIELD.into(),
-            Provenance::AnalysisFact("float-source".into()),
+            CONTENT.into(),
+            Provenance::AnalysisFact(FLOAT_SOURCE.into()),
         );
+    }
+}
+
+const CONTENT: &str = "color.content";
+const FLOAT_SOURCE: &str = "float-source";
+
+/// Note NC6: `color.content` came from a layer (a preset, a config, a rule, `[files]` or `--set`), not from
+/// [`float_source_is_linear`]'s analysis fact.
+pub fn content_from_layer(prov: &BTreeMap<String, Provenance>) -> bool {
+    match prov.get(CONTENT) {
+        None | Some(Provenance::Builtin) => false,
+        Some(Provenance::AnalysisFact(f)) => f != FLOAT_SOURCE,
+        Some(_) => true,
     }
 }
 

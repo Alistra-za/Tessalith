@@ -3,6 +3,7 @@
 mod support;
 use engine::config::Format;
 use engine::image::Rgba32F;
+use engine::ops::HdrDisplay;
 use engine::session::{PreviewResult, SourcePreview};
 use sdc_gui::model::preview::{EncodedState, PreviewOut};
 use sdc_gui::model::readout::*;
@@ -33,9 +34,11 @@ fn out(
                 first_level: first,
                 dims,
                 levels: src,
+                display: None,
             },
             format,
             srgb: true,
+            display: None,
             faces: 1,
             levels: vec![],
             validation: Default::default(),
@@ -50,7 +53,7 @@ fn opts() -> ReadoutOpts {
     ReadoutOpts {
         channel: Channel::Rgba,
         view_linear: false,
-        hdr: false,
+        display: None,
         normal: None,
     }
 }
@@ -118,12 +121,55 @@ fn the_readout_names_its_colour_space_from_the_view() {
         0,
         (1, 0),
         ReadoutOpts {
-            hdr: true,
+            display: Some(HdrDisplay::ToneMap),
             ..opts()
         },
     );
     assert!(hdr.space.contains("HDR"), "{}", hdr.space);
     assert!(!hdr.lines().join("\n").contains("128"), "no 0-255 for HDR");
+}
+
+/// Note NC6: the readout keeps the stored value and names it from the display mode of the response it reads. Codes
+/// (0-255) show only where the stored value is the code its BC7 form holds. Catches a readout that calls every
+/// half-float value "linear HDR" (the old rule): an sRGB-encoded diffuse in BC6H then lost its codes.
+#[test]
+fn the_readout_names_each_display_mode() {
+    let read = |display: Option<HdrDisplay>, view_linear: bool| {
+        let (s, e) = sides();
+        let o = ReadoutOpts {
+            display,
+            view_linear,
+            ..opts()
+        };
+        let r = texel_readout(Some(s), Some(e), 0, (1, 0), o);
+        let text = r.lines().join("\n");
+        (r.space, text.contains("128"))
+    };
+    // Encoded colour in range reads as its BC7 UNORM form: the same label and codes under either view.
+    for view_linear in [false, true] {
+        assert_eq!(
+            read(Some(HdrDisplay::AsUnormCodes), view_linear),
+            read(None, view_linear)
+        );
+    }
+    let (space, codes) = read(Some(HdrDisplay::AsRawLinear), false);
+    assert!(
+        space.contains("linear") && !space.contains("HDR"),
+        "{space}"
+    );
+    assert!(codes, "raw values are the codes their BC7 form holds");
+    let (space, codes) = read(Some(HdrDisplay::AsSrgbCodes), false);
+    assert!(
+        space.contains("linear") && !space.contains("HDR"),
+        "{space}"
+    );
+    assert!(!codes, "a linear value is not its BC7 _SRGB code");
+    let (space, codes) = read(Some(HdrDisplay::ToneMapEncoded), false);
+    assert!(space.contains("sRGB-encoded HDR"), "{space}");
+    assert!(!codes);
+    let (space, codes) = read(Some(HdrDisplay::ToneMap), true);
+    assert!(space.contains("linear HDR"), "{space}");
+    assert!(!codes);
 }
 
 #[test]

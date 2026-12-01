@@ -9,6 +9,7 @@ use engine::config::Format;
 use engine::dds::DdsPixelFormat;
 use engine::decode::decode_level_rgba;
 use engine::manifest::sha256_json;
+use engine::ops::HdrDisplay;
 use engine::policy::{ResolvedJob, SourceStamp};
 use engine::session::{first_level_within, pack_key, PreviewResult, SourcePreview};
 use std::sync::{Arc, OnceLock};
@@ -447,9 +448,12 @@ pub fn dds_preview(path: &std::path::Path, max: u32) -> Result<PreviewOut, Strin
             first_level,
             dims,
             levels: vec![],
+            display: None,
         },
         format,
         srgb,
+        // Note NC6: a bare DDS has no sub-type, so its float values are tone-mapped (FM31).
+        display: is_hdr_dds(f.format).then_some(HdrDisplay::ToneMap),
         faces,
         levels,
         validation: Default::default(),
@@ -510,7 +514,32 @@ pub fn dds_thumbnail(path: &std::path::Path) -> Result<engine::session::Thumbnai
     Ok(engine::session::make_thumbnail(&img, &info))
 }
 
+/// The shared view controls of the two panes (Note NC6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewControls {
+    /// The sRGB / UNORM buttons act: a shown pane is not tone-mapped (or none is shown yet).
+    pub view_buttons: bool,
+    /// The exposure slider shows: a shown pane is tone-mapped.
+    pub exposure: bool,
+}
+
 impl AppModel {
+    /// [`ViewControls`] from the display mode of the response each pane shows: the source read the Source pane draws
+    /// (not a DDS input's empty one) and the result the Encoded pane draws, stale or not.
+    pub fn view_controls(&self) -> ViewControls {
+        let source = match &self.preview.source {
+            SourceState::Ready(s) if !s.levels.is_empty() => Some(s.display),
+            _ => None,
+        };
+        let encoded = self.preview.encoded.shown().map(|o| o.result.display);
+        let tone_mapped = |d: Option<HdrDisplay>| d.is_some_and(HdrDisplay::tone_mapped);
+        let shown = || [source, encoded].into_iter().flatten();
+        ViewControls {
+            view_buttons: shown().next().is_none() || shown().any(|d| !tone_mapped(d)),
+            exposure: shown().any(tone_mapped),
+        }
+    }
+
     /// The size limit in effect: [`PREVIEW_MAX`], lowered to what the GPU can hold (Note FM25).
     pub fn preview_limit(&self) -> u32 {
         PREVIEW_MAX.min(self.gpu_max_dim)
@@ -564,6 +593,7 @@ impl AppModel {
                     first_level: 0,
                     dims: vec![],
                     levels: vec![],
+                    display: None,
                 }));
                 self.set_base_notice(Some(DDS_NO_SOURCE.to_string()));
                 self.start_dds(path);

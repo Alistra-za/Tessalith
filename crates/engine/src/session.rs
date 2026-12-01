@@ -12,10 +12,10 @@ use crate::events::{NullSink, Reporter, Stage};
 use crate::helper::FillJob;
 use crate::image::{Rgba32F, SourceInfo};
 use crate::manifest::sha256_json;
-use crate::ops::{linear_to_srgb, Domain};
+use crate::ops::{hdr_display, linear_to_srgb, Domain, HdrDisplay};
 use crate::pack::PackJob;
 use crate::pipeline::{encode_levels, prepare, FileError, FileTracker, Keep};
-use crate::policy::{ResolvedJob, SourceStamp};
+use crate::policy::{content_from_layer, ResolvedJob, SourceStamp};
 use crate::quantize::stored_rgb;
 use crate::skeleton::Skeleton;
 use crate::validate::{validate, ValidationInput, ValidationSummary};
@@ -295,40 +295,44 @@ impl AnalysisCache {
     /// albedo's, not its own (preflight P25). A filled job's is the filled image's (FM31's cache entry), `None` when
     /// that entry is missing: never the analysis of the unfilled source.
     pub fn analysis(&self, job: &ResolvedJob) -> Option<Analysis> {
-        if job.derive.is_some() {
-            return None;
-        }
-        if let Some(fill) = &job.fill {
-            let key = fill_cache_key(&job.input, job.source, fill, job.profile.alpha.exr_straight)?;
-            return lock(&self.packs).get(&key).map(|e| e.analysis.clone());
-        }
-        match &job.pack {
-            Some(pk) => {
-                let key = pack_cache_key(pk)?;
-                lock(&self.packs).get(&key).map(|e| e.analysis.clone())
-            }
-            None => lock(&self.files)
-                .get(&job.input)
-                .map(|e| e.analysis.clone()),
-        }
+        self.read_facts(job, |a, _| a.clone())
     }
     /// The job's source facts (bit depth, alpha channel, float), by the same three-way branch as
     /// [`Self::analysis`]: `None` for a derived job, the filled image's for a filled job, the packed image's for a
     /// packed job. The GUI's BC6H lock reads them (Note NC5).
     pub fn source_info(&self, job: &ResolvedJob) -> Option<SourceInfo> {
+        self.read_facts(job, |_, i| *i)
+    }
+    /// Whether the job's cached facts are a float source above 1 (`policy::hdr_source_facts`); false without facts.
+    fn hdr_source(&self, job: &ResolvedJob) -> bool {
+        self.read_facts(job, |a, i| crate::policy::hdr_source_facts(i, a))
+            .unwrap_or(false)
+    }
+    /// `read` on the job's cached analysis and source facts, found by the branch [`Self::analysis`] describes.
+    fn read_facts<R>(
+        &self,
+        job: &ResolvedJob,
+        read: impl FnOnce(&Analysis, &SourceInfo) -> R,
+    ) -> Option<R> {
         if job.derive.is_some() {
             return None;
         }
         if let Some(fill) = &job.fill {
             let key = fill_cache_key(&job.input, job.source, fill, job.profile.alpha.exr_straight)?;
-            return lock(&self.packs).get(&key).map(|e| e.info);
+            return lock(&self.packs)
+                .get(&key)
+                .map(|e| read(&e.analysis, &e.info));
         }
         match &job.pack {
             Some(pk) => {
                 let key = pack_cache_key(pk)?;
-                lock(&self.packs).get(&key).map(|e| e.info)
+                lock(&self.packs)
+                    .get(&key)
+                    .map(|e| read(&e.analysis, &e.info))
             }
-            None => lock(&self.files).get(&job.input).map(|e| e.info),
+            None => lock(&self.files)
+                .get(&job.input)
+                .map(|e| read(&e.analysis, &e.info)),
         }
     }
 }
@@ -576,6 +580,7 @@ impl Session {
             first_level: prep.first_level,
             dims: prep.dims,
             levels: prep.chain,
+            display: None,
         })
     }
 
@@ -622,7 +627,19 @@ impl Session {
             prep.dims,
             prep.chain,
             prep.domain,
+            self.display_of(job),
         ))
+    }
+
+    /// How the preview shows `job`'s stored samples (Note NC6), decided once per response. A job whose source facts
+    /// are not cached (a derived job) counts as in range unless its sub-type is HDR.
+    fn display_of(&self, job: &ResolvedJob) -> Option<HdrDisplay> {
+        let p = &job.profile;
+        if !p.format.is_hdr() {
+            return None;
+        }
+        let real_hdr = p.subtype.category() == Category::Hdr || self.cache.hdr_source(job);
+        hdr_display(p, real_hdr, content_from_layer(&job.provenance))
     }
 
     /// Source and encoded sides (M3a spec §4.5): every mip within `max_size`, byte-identical to the same mips of
@@ -674,10 +691,18 @@ impl Session {
         } else {
             vec![]
         };
+        let display = self.display_of(job);
         Ok(PreviewResult {
-            source: stored_source(prep.first_level, prep.dims, prep.chain, prep.domain),
+            source: stored_source(
+                prep.first_level,
+                prep.dims,
+                prep.chain,
+                prep.domain,
+                display,
+            ),
             format: p.format,
             srgb,
+            display,
             levels,
             faces,
             validation: report.summary,
@@ -687,12 +712,13 @@ impl Session {
     }
 }
 
-/// The source side in stored values, mapped as the encoder input is (Note AQ).
+/// The source side in stored values, mapped as the encoder input is (Note AQ), shown as `display` says.
 fn stored_source(
     first_level: usize,
     dims: Vec<(u32, u32)>,
     mut levels: Vec<Rgba32F>,
     domain: Domain,
+    display: Option<HdrDisplay>,
 ) -> SourcePreview {
     for p in levels.iter_mut().flat_map(|l| l.px.iter_mut()) {
         let rgb = stored_rgb(p, domain);
@@ -702,6 +728,7 @@ fn stored_source(
         first_level,
         dims,
         levels,
+        display,
     }
 }
 
@@ -720,6 +747,9 @@ pub struct SourcePreview {
     pub first_level: usize,
     pub dims: Vec<(u32, u32)>,
     pub levels: Vec<Rgba32F>,
+    /// How the pane shows these stored samples (Note NC6), `None` for a format that is not half-float and for
+    /// `preview_source`'s working-domain values.
+    pub display: Option<HdrDisplay>,
 }
 
 /// How far a decoded normal map's vectors are from unit length, for one mip. Both fields are NaN for a mip that
@@ -736,6 +766,8 @@ pub struct PreviewResult {
     pub source: SourcePreview,
     pub format: Format,
     pub srgb: bool,
+    /// How the encoded pane shows this result (Note NC6): the mode it was made with, kept while it is stale.
+    pub display: Option<HdrDisplay>,
     pub levels: Vec<Vec<u8>>,
     /// 1 for a 2D texture, 6 for a cube: levels is then face-major, each face's chain the same length.
     pub faces: u8,
@@ -927,7 +959,7 @@ mod tests {
             if subtype == Subtype::ComplexGrass {
                 assert_eq!(prep.domain, Domain::Stored);
             }
-            let src = stored_source(prep.first_level, prep.dims, prep.chain, prep.domain);
+            let src = stored_source(prep.first_level, prep.dims, prep.chain, prep.domain, None);
             for (level, input) in src.levels.iter().zip(&prep.inputs) {
                 let EncoderInput::Ldr(want) = input else {
                     panic!("{name}: not LDR")

@@ -7,8 +7,10 @@ struct Params {
     channel: u32,
     // 1: the stored values are linear data; re-encode to sRGB for display.
     view_linear: u32,
-    // 1: Reinhard tone map (BC6H).
-    tonemap: u32,
+    // How the sampled values become the codes the view shows (`render::DISPLAY_*`, Note NC6). 0: they are the codes.
+    // 1: Reinhard tone map of linear values. 2: sRGB-encoded values decoded to linear, then that tone map. 3: linear
+    // values encoded to sRGB codes, as a BC7 _SRGB holds them.
+    display: u32,
     // How the texture's channels map to colour. 0: as sampled. 1: BC4 (the R channel is grey, as the CPU decode
     // makes it). 2: BC5 (a normal map: blue is rebuilt from red and green).
     kind: u32,
@@ -45,6 +47,13 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(hi, lo, c <= vec3<f32>(0.0031308));
 }
 
+// The inverse of `linear_to_srgb`, extended above 1 as texcore's transfer is.
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let lo = c / 12.92;
+    let hi = pow((max(c, vec3<f32>(0.0)) + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(hi, lo, c <= vec3<f32>(0.04045));
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (params.lens == 1u) {
@@ -72,9 +81,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let z = sqrt(max(0.0, 1.0 - dot(xy, xy)));
         c = vec4<f32>(c.rg, z * 0.5 + 0.5, 1.0);
     }
-    if (params.tonemap == 1u) {
+    if (params.display == 3u) {
+        c = vec4<f32>(linear_to_srgb(c.rgb), c.a);
+    } else if (params.display == 1u || params.display == 2u) {
+        var v = c.rgb;
+        if (params.display == 2u) {
+            v = srgb_to_linear(v);
+        }
         // A negative value (signed or float data) is 0: x / (1 + x) would turn -2 into +2.
-        let e = max(c.rgb * params.exposure, vec3<f32>(0.0));
+        let e = max(v * params.exposure, vec3<f32>(0.0));
         c = vec4<f32>(linear_to_srgb(e / (vec3<f32>(1.0) + e)), 1.0);
     }
     var rgb = c.rgb;

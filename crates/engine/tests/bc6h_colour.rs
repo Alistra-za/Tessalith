@@ -8,9 +8,10 @@ use engine::dds::{
 };
 use engine::decode::{decode_level, Decoded};
 use engine::events::*;
-use engine::ops::{linear_to_srgb, srgb_to_linear};
+use engine::ops::{linear_to_srgb, srgb_to_linear, HdrDisplay};
 use engine::overrides::parse_set;
 use engine::policy::{allowed_encodings, AcceptSuggestions, JobStatus, Provenance, ResolvedJob};
+use engine::session::Session;
 use image::{DynamicImage, ImageBuffer, Luma, Rgb, Rgba};
 use std::path::Path;
 use std::sync::Arc;
@@ -856,4 +857,109 @@ fn kaiser_on_encoded_colour_follows_lz2() {
             .fold(0.0f32, |m, &v| m.max(v));
         assert!(top <= 1.0, "mip {i}: {top}");
     }
+}
+
+// ---- Note NC6: how the preview shows each kind of half-float output. ----
+
+/// `img` at `in/<rel>` planned under cs with `sets` through a session, as the GUI plans: the display mode of the encoded
+/// preview, of its source side, and of the source pane's own read.
+fn preview_display(rel: &str, img: &DynamicImage, sets: &[&str]) -> [Option<HdrDisplay>; 3] {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), rel, img);
+    let c = Case { sets, ..CS };
+    let s = Session::new().unwrap();
+    let cancel = CancelToken::default();
+    let rep = Reporter::new(Arc::new(NullSink), "t");
+    let plan = s.plan(request(d.path(), &c), &rep, &cancel).unwrap();
+    let j = plan
+        .jobs
+        .iter()
+        .find(|j| j.input.ends_with(rel))
+        .expect("a job for the file");
+    assert_eq!(j.status, JobStatus::Ready, "{sets:?}: {:?}", j.warnings);
+    let r = s.preview(j, 64, &cancel).unwrap();
+    let src = s.preview_source_stored(j, 64, &cancel).unwrap();
+    [r.display, r.source.display, src.display]
+}
+
+/// A 16 x 16 float ramp from 0.25 to `peak` along x.
+fn float_ramp(peak: f32) -> DynamicImage {
+    DynamicImage::ImageRgb32F(ImageBuffer::from_fn(16, 16, |x, _| {
+        let v = 0.25 + (peak - 0.25) * x as f32 / 15.0;
+        Rgb([v, v * 0.8, 0.3])
+    }))
+}
+
+/// [`linear`] as a float image: in range.
+fn float_in_range() -> DynamicImage {
+    DynamicImage::ImageRgb32F(ImageBuffer::from_fn(16, 16, |x, y| Rgb(linear(x, y))))
+}
+
+/// NC6: each kind of half-float output's display mode, the same on the encoded result, its source side and the source
+/// pane's own read. Catches the old rule (tone map every half float), and each mode decided from the wrong input:
+/// in-range colour tone-mapped, encoded storage ignored for a bright glow, the float-source fact taken for an explicit
+/// linear, PBR colour checked before an explicit linear, a float emissive above 1 shown as codes, and the sky's sub-type
+/// ignored (the sky fixture is in range, so only `Category::Hdr` makes it real HDR).
+#[test]
+fn preview_display_by_type() {
+    use HdrDisplay::*;
+    let bc6h = |st: &'static str| [st, "format=bc6h_uf16", "color.tag=n/a"];
+    let linear = |st: &'static str| {
+        [
+            st,
+            "format=bc6h_uf16",
+            "color.tag=n/a",
+            "color.content=linear",
+        ]
+    };
+    let check = |rel: &str, img: DynamicImage, sets: &[&str], want: Option<HdrDisplay>| {
+        assert_eq!(
+            preview_display(rel, &img, sets),
+            [want; 3],
+            "{rel} {sets:?}"
+        );
+    };
+    let (wall, pbr_wall) = ("textures/a/wall.png", "textures/pbr/wall.png");
+    check(wall, mid16(), &bc6h("subtype=diffuse"), Some(AsUnormCodes));
+    let glow = float_ramp(4.0);
+    check(
+        "textures/a/lamp.tif",
+        glow,
+        &bc6h("subtype=glow"),
+        Some(ToneMapEncoded),
+    );
+    check(
+        pbr_wall,
+        mid16(),
+        &bc6h("subtype=pbr_albedo"),
+        Some(AsSrgbCodes),
+    );
+    let albedo = float_in_range();
+    check(
+        "textures/pbr/wall.tif",
+        albedo,
+        &bc6h("subtype=pbr_albedo"),
+        Some(AsSrgbCodes),
+    );
+    check(wall, mid16(), &linear("subtype=diffuse"), Some(AsRawLinear));
+    check(
+        pbr_wall,
+        mid16(),
+        &linear("subtype=pbr_albedo"),
+        Some(AsRawLinear),
+    );
+    let emissive = float_ramp(4.0);
+    check(
+        "textures/pbr/lamp.tif",
+        emissive,
+        &["subtype=pbr_emissive"],
+        Some(ToneMap),
+    );
+    check(
+        "textures/sky/sky.tif",
+        float_in_range(),
+        &["subtype=hdr_sky"],
+        Some(ToneMap),
+    );
+    check(wall, mid16(), &["subtype=diffuse", "format=bc7"], None);
 }

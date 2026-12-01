@@ -13,7 +13,7 @@ Double-click a tile (or a set member), or select it and press **Enter** or **Spa
 - **What you see is what you get.** Each previewed mip is byte-identical to the same mip of the DDS Export writes.
 - **Seams:** **Tile 3×3** (**T**) repeats the picture to check seams.
 - **Size limit:** the preview encodes only mips up to 4096 px on the larger side, and lower if your GPU can't hold that; it says so.
-- **A DDS input** previews as stored, with no source side. BC2 and signed BC6H show "cannot be previewed".
+- **BC6H, RGBA16F and DDS inputs:** a colour map in BC6H or RGBA16F looks as its BC7 form would, and **sRGB** / **UNORM** work on it as on BC7. Only real HDR is tone-mapped, with an exposure slider: a sky, or a float source with values above 1, such as a glow or an emissive. A DDS input previews as stored, with no source side, and a BC6H or float one is tone-mapped. BC2 and signed BC6H show "cannot be previewed".
 - **No usable GPU:** the preview is off and says so. Deciding, editing and Export still work.
 
 ## See the set on a mesh (3D)

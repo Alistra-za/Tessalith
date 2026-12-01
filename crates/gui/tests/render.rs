@@ -3,6 +3,7 @@ use eframe::egui_wgpu::wgpu;
 use eframe::egui_wgpu::{RenderState, RendererOptions};
 use engine::config::Format;
 use engine::image::Rgba32F;
+use engine::ops::HdrDisplay;
 use engine::session::{PreviewResult, SourcePreview};
 use sdc_gui::model::preview::PreviewOut;
 use sdc_gui::render::*;
@@ -192,7 +193,7 @@ fn params() -> Params {
         mip: 0.0,
         channel: 0,
         view_linear: 0,
-        tonemap: 0,
+        display: DISPLAY_CODES,
         exposure: 1.0,
         tile: 0,
         lens: 0,
@@ -218,9 +219,11 @@ fn encoded(format: Format, w: u32, h: u32, block: &[u8], decoded: [f32; 4]) -> P
                 first_level: 0,
                 dims: vec![(w, h)],
                 levels: vec![],
+                display: None,
             },
             format,
             srgb: false,
+            display: None,
             faces: 1,
             levels: vec![block.repeat(blocks)],
             validation: Default::default(),
@@ -314,6 +317,7 @@ fn the_source_chain_draws_and_a_linear_view_re_encodes_to_srgb() {
         first_level: 0,
         dims: vec![(2, 2), (1, 1)],
         levels: vec![level(2, 2, 0.5), level(1, 1, 0.25)],
+        display: None,
     };
     assert!(r.set_source(rs, &src));
     near(
@@ -419,11 +423,12 @@ fn exposure_scales_hdr_values_before_the_tone_map() {
         first_level: 0,
         dims: vec![(2, 2), (1, 1)],
         levels: vec![level(2, 2, 1.0), level(1, 1, 0.5)],
+        display: None,
     };
     assert!(r.set_source(rs, &src));
     let hdr = |mip: f32, exposure: f32| Params {
         mip,
-        tonemap: 1,
+        display: DISPLAY_TONE_MAP,
         exposure,
         ..params()
     };
@@ -439,6 +444,7 @@ fn exposure_scales_hdr_values_before_the_tone_map() {
         first_level: 0,
         dims: vec![(1, 1)],
         levels: vec![level(1, 1, -2.0)],
+        display: None,
     };
     assert!(r.set_source(rs, &neg));
     for exposure in [1.0, 0.25] {
@@ -447,6 +453,154 @@ fn exposure_scales_hdr_values_before_the_tone_map() {
             [0, 0, 0, 255],
         );
     }
+}
+
+/// Note NC6: an sRGB-encoded HDR sample (`ToneMapEncoded`) is decoded to linear before the tone map, with exposure.
+/// The stored 1.8247963 is the extended sRGB of 4.0, so it shows as a linear 4.0 does (231), in either view position;
+/// one stop down it shows as 2.0. Tone-mapping the stored value as linear gives 212, and a decode after the tone map
+/// another value again.
+#[test]
+fn render_preview_tone_map_encoded_decodes_before_the_tone_map() {
+    let Some(rs) = render_state() else { return };
+    let mut r = PreviewRenderer::new(rs);
+    let flat = |v: f32| SourcePreview {
+        first_level: 0,
+        dims: vec![(1, 1)],
+        levels: vec![Rgba32F {
+            width: 1,
+            height: 1,
+            px: vec![[v, v, v, 1.0]],
+        }],
+        display: None,
+    };
+    let tone_map = |exposure: f32| Params {
+        exposure,
+        ..params().with_display(Some(HdrDisplay::ToneMap), false)
+    };
+    let encoded = |exposure: f32, view_linear: bool| Params {
+        exposure,
+        ..params().with_display(Some(HdrDisplay::ToneMapEncoded), view_linear)
+    };
+    assert!(r.set_source(rs, &flat(4.0)));
+    let four = draw(rs, &r, Slot::Source, tone_map(1.0))[MIDDLE];
+    near(four, [231, 231, 231, 255]);
+    assert!(r.set_source(rs, &flat(2.0)));
+    let two = draw(rs, &r, Slot::Source, tone_map(1.0))[MIDDLE];
+    assert!(r.set_source(rs, &flat(1.824_796_3)));
+    for view_linear in [false, true] {
+        near(
+            draw(rs, &r, Slot::Source, encoded(1.0, view_linear))[MIDDLE],
+            four,
+        );
+    }
+    near(draw(rs, &r, Slot::Source, encoded(0.5, false))[MIDDLE], two);
+}
+
+/// The stored (sRGB) 16-bit codes of the flat source the BC6H previews use: 0.5, 0.3 and 0.7.
+const MID16: [u16; 3] = [32768, 19661, 45875];
+
+/// A flat 64 x 64 16-bit `MID16` source at `rel` under `in/textures`, planned under cs with `sets` and previewed by the
+/// engine as the GUI's encode worker does: the result the Encoded pane draws.
+fn previewed(rel: &str, sets: &[&str]) -> PreviewOut {
+    use engine::api::{BatchRequest, CancelToken};
+    use engine::events::{NullSink, Reporter};
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("in/textures").join(rel);
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    image::ImageBuffer::from_pixel(64, 64, image::Rgb(MID16))
+        .save(&src)
+        .unwrap();
+    let mut req = BatchRequest::new(
+        vec![d.path().join("in")],
+        d.path().join("out"),
+        engine::config::Target::Cs,
+    );
+    req.recursive = true;
+    req.accept = engine::policy::AcceptSuggestions::High;
+    req.overrides = sets
+        .iter()
+        .map(|s| engine::overrides::parse_set(s).unwrap())
+        .collect();
+    let s = support::session();
+    let rep = Reporter::new(std::sync::Arc::new(NullSink), "t");
+    let plan = s.plan(req, &rep, &CancelToken::default()).unwrap();
+    let job = plan.jobs.into_iter().next().expect("one job");
+    assert_eq!(
+        job.status,
+        engine::policy::JobStatus::Ready,
+        "{sets:?}: {:?}",
+        job.warnings
+    );
+    let r = s.preview(&job, 64, &CancelToken::default()).unwrap();
+    PreviewOut {
+        note: None,
+        decoded: sdc_gui::model::preview::Decoded::of(&r),
+        result: r,
+    }
+    .decode_if_cpu_path()
+}
+
+/// The Encoded pane's centre pixel of `out` with the sRGB view and with the UNORM view, drawn with the params the pane
+/// builds from the result's own display mode.
+fn encoded_views(rs: &RenderState, r: &mut PreviewRenderer, out: &PreviewOut) -> [[u8; 4]; 2] {
+    let path = r.set_encoded(rs, out);
+    assert!(!matches!(path, UploadPath::Skipped(_)), "{path:?}");
+    [false, true].map(|view_linear| {
+        let p = params().with_display(out.result.display, view_linear);
+        draw(rs, r, Slot::Encoded, p)[MIDDLE]
+    })
+}
+
+/// `bc6h` within 2 display levels (hand value) of `bc7` in R, G and B, in each view.
+fn same_pixels(what: &str, bc7: [[u8; 4]; 2], bc6h: [[u8; 4]; 2]) {
+    for (view, (a, b)) in ["sRGB", "UNORM"].iter().zip(bc7.iter().zip(&bc6h)) {
+        for c in 0..3 {
+            assert!(
+                (a[c] as i32 - b[c] as i32).abs() <= 2,
+                "{what}, {view} view: BC7 {a:?}, BC6H {b:?}"
+            );
+        }
+    }
+}
+
+/// Note NC6: a diffuse in BC6H (sRGB-encoded halves) previews as its BC7 UNORM form in both view positions. A stored
+/// 0.5 shows near 128 in the sRGB view and 188 in the UNORM view; the old tone map showed it near 156 in both.
+#[test]
+fn render_preview_bc6h_diffuse_matches_bc7() {
+    let Some(rs) = render_state() else { return };
+    let mut r = PreviewRenderer::new(rs);
+    let bc7 = previewed(
+        "a/wall.png",
+        &["subtype=diffuse", "format=bc7", "color.tag=unorm"],
+    );
+    let bc6h = previewed(
+        "a/wall.png",
+        &["subtype=diffuse", "format=bc6h_uf16", "color.tag=n/a"],
+    );
+    let want = encoded_views(rs, &mut r, &bc7);
+    // Premise, the mid-tone references: red is a stored 0.5.
+    assert!((want[0][0] as i32 - 128).abs() <= 2, "{want:?}");
+    assert!((want[1][0] as i32 - 188).abs() <= 2, "{want:?}");
+    same_pixels("diffuse", want, encoded_views(rs, &mut r, &bc6h));
+}
+
+/// Note NC6: a PBR albedo in BC6H (linear halves) previews as its BC7 `_SRGB` form in both view positions: the stored
+/// 0.214 shows near code 128 in the sRGB view, not 55.
+#[test]
+fn render_preview_bc6h_pbr_albedo_matches_bc7_srgb() {
+    let Some(rs) = render_state() else { return };
+    let mut r = PreviewRenderer::new(rs);
+    let bc7 = previewed(
+        "pbr/wall.png",
+        &["subtype=pbr_albedo", "format=bc7", "color.tag=srgb"],
+    );
+    let bc6h = previewed(
+        "pbr/wall.png",
+        &["subtype=pbr_albedo", "format=bc6h_uf16", "color.tag=n/a"],
+    );
+    let want = encoded_views(rs, &mut r, &bc7);
+    assert!((want[0][0] as i32 - 128).abs() <= 2, "{want:?}");
+    same_pixels("pbr_albedo", want, encoded_views(rs, &mut r, &bc6h));
 }
 
 /// Item 1: the lens draws only the circle inscribed in its rect.

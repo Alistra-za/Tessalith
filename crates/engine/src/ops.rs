@@ -91,6 +91,48 @@ pub fn domain_for(p: &Profile) -> Domain {
     }
 }
 
+/// How the preview shows a half-float output's stored samples (Note NC6). Each mode first turns the halves into the
+/// codes the file's BC7 form would hold; the sRGB / UNORM view then applies to those codes as it does to that BC7.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HdrDisplay {
+    /// Real HDR stored linear: Reinhard with exposure.
+    ToneMap,
+    /// Real HDR stored sRGB-encoded (`Domain::HdrSrgb`): decoded to linear, then as [`HdrDisplay::ToneMap`].
+    ToneMapEncoded,
+    /// Linear colour whose BC7 form is `_SRGB`: `linear_to_srgb` gives its codes.
+    AsSrgbCodes,
+    /// sRGB-encoded halves in range: they are the codes, as BC7 UNORM.
+    AsUnormCodes,
+    /// Raw values from an explicit `color.content = "linear"`: drawn as [`HdrDisplay::AsUnormCodes`], read out as linear.
+    AsRawLinear,
+}
+
+impl HdrDisplay {
+    /// The two tone-mapped modes: exposure applies and the sRGB / UNORM view does not.
+    pub fn tone_mapped(self) -> bool {
+        matches!(self, HdrDisplay::ToneMap | HdrDisplay::ToneMapEncoded)
+    }
+}
+
+/// [`HdrDisplay`] of `p`, `None` for a format that is not half-float. `real_hdr`: an HDR sub-type or a float source
+/// above 1 (`policy::hdr_source_facts`); `content_explicit`: `color.content` came from a layer, not from the
+/// `float-source` analysis fact.
+pub fn hdr_display(p: &Profile, real_hdr: bool, content_explicit: bool) -> Option<HdrDisplay> {
+    if !p.format.is_hdr() {
+        return None;
+    }
+    Some(match domain_for(p) {
+        Domain::HdrSrgb if real_hdr => HdrDisplay::ToneMapEncoded,
+        Domain::HdrSrgb => HdrDisplay::AsUnormCodes,
+        _ if real_hdr => HdrDisplay::ToneMap,
+        _ if content_explicit && p.color.content == ColorContent::Linear => HdrDisplay::AsRawLinear,
+        _ if p.subtype.is_pbr_color() => HdrDisplay::AsSrgbCodes,
+        // Nothing the built-in presets give reaches here (in-range non-PBR colour stored linear without an explicit
+        // content); it keeps the tone map it always had.
+        _ => HdrDisplay::ToneMap,
+    })
+}
+
 pub use texcore::transfer::{
     game_gamma_to_linear, linear_to_game_gamma, linear_to_srgb, srgb_to_linear, GAME_GAMMA,
 };
