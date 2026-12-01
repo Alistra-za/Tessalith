@@ -61,9 +61,8 @@ function ConvertTo-BBCodeInline([string]$Text) {
             foreach ($c in [regex]::Matches($url, '\*\*|\*|_')) {
                 $v = $c.Value
                 $after = $c.Index + $v.Length
-                # A "_" closes only before the end, whitespace, another marker, or punctuation that ends the sentence.
-                $ends = $v -ne '_' -or $after -ge $url.Length -or $url[$after] -match '[*_]' -or
-                    ($url.Substring($after) -match '^[.,;:!?]+$')
+                # A "_" closes unless a letter, digit or "(" follows it, so "Normal_(geometry)" and "build_x" stay whole.
+                $ends = $v -ne '_' -or $after -ge $url.Length -or $url[$after] -notmatch '[\p{L}\p{N}(]'
                 if ($open[$v] -and $ends) {
                     $url = $url.Substring(0, $c.Index)
                     break
