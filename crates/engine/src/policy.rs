@@ -2338,7 +2338,7 @@ pub fn check_profile(p: &Profile, f: &FileFacts, alpha_explicit: bool) -> Vec<Wa
         }
     } else if f.info.is_float && !hdr {
         // Note NC16: RGB as the conversion reads it (a straight-alpha EXR's stored values); alpha is the same either way,
-        // and counts only when Preprocess reads it (Note NC17: a removed alpha is never clamped).
+        // and counts only when Preprocess reads it (Note NC17: an alpha `remove` drops unread is never clamped).
         let (rgb_lo, rgb_hi) = converted_rgb_range(p, a);
         let alpha =
             (f.info.has_alpha && crate::ops::reads_source_alpha(p)).then_some(&a.channels[3]);
