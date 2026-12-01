@@ -727,6 +727,62 @@ fn removing_an_explicit_linear_refreshes_the_preview() {
     assert_eq!(source_display(&m), Some(Some(HdrDisplay::AsSrgbCodes)));
 }
 
+/// Note NC6 fix round 2: the worker hands over an `AsSrgbCodes` response with its upload-ready codes, every level of
+/// both sides, so the UI thread converts nothing; the stored samples stay for the readout and the heatmap. A
+/// tone-mapped glow carries none (no second buffer where no codes are drawn).
+#[test]
+fn srgb_codes_arrive_ready_for_upload() {
+    use sdc_gui::render::srgb_codes_rgba16f;
+    const ALB: &str = "a/alb.tif";
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    std::fs::create_dir_all(root.join("a")).unwrap();
+    image::DynamicImage::ImageRgb32F(image::ImageBuffer::from_fn(64, 64, |x, y| {
+        image::Rgb([0.1 + 0.4 * x as f32 / 63.0, 0.3 * y as f32 / 63.0, 0.2f32])
+    }))
+    .save(root.join(ALB))
+    .unwrap();
+    let mut m = opened_with(
+        d.path(),
+        "[files.\"a/alb.tif\"]\nsubtype = \"pbr_albedo\"\nformat = \"bc6h_uf16\"\ncolor.tag = \"n/a\"\n",
+    );
+    m.expand(ALB);
+    m.encode_now();
+    settle(&mut m);
+    assert_eq!(source_display(&m), Some(Some(HdrDisplay::AsSrgbCodes)));
+    assert_eq!(encoded_display(&m), Some(Some(HdrDisplay::AsSrgbCodes)));
+    let SourceState::Ready(src) = &m.preview.source else {
+        panic!("no source")
+    };
+    let source: Vec<Vec<u8>> = src
+        .levels
+        .iter()
+        .map(|l| srgb_codes_rgba16f(&l.px))
+        .collect();
+    assert!(src.levels.len() > 1, "premise: a chain");
+    assert!(
+        src.codes == source,
+        "the source's codes are its levels' codes"
+    );
+    let out = m.preview.encoded.shown().expect("an encode");
+    for i in 0..out.decoded.len() {
+        let want = srgb_codes_rgba16f(out.decoded_mip(i).unwrap());
+        assert!(out.upload_codes(i) == Some(&want[..]), "encoded mip {i}");
+    }
+
+    let d = tempfile::tempdir().unwrap();
+    let mut m = lamp(d.path(), "format = \"bc6h_uf16\"\ncolor.tag = \"n/a\"\n");
+    m.expand(LAMP);
+    m.encode_now();
+    settle(&mut m);
+    assert_eq!(source_display(&m), Some(Some(HdrDisplay::ToneMapEncoded)));
+    let SourceState::Ready(src) = &m.preview.source else {
+        panic!("no source")
+    };
+    assert!(src.codes.is_empty(), "a tone-mapped source has no codes");
+    assert_eq!(m.preview.encoded.shown().unwrap().upload_codes(0), None);
+}
+
 /// Trace #32: Encode now during an export says it waits, so it encodes once the export is done (Live encode off).
 #[test]
 fn encode_now_during_an_export_runs_when_the_export_ends() {

@@ -1,17 +1,16 @@
 //! The eframe application: owns the model, draws it each frame.
 use crate::model::heatmap::HeatImage;
-use crate::model::preview::{PreviewOut, SourceState};
+use crate::model::preview::{PreviewOut, SourceOut, SourceState};
 use crate::model::viewport3d::Look;
 use crate::model::{AppModel, CentreTab};
 use crate::render::{PreviewRenderer, Slot};
 use eframe::{egui, egui_wgpu};
-use engine::session::SourcePreview;
 use std::sync::Arc;
 
 /// The model values currently on the GPU. A texture is uploaded again only when its `Arc` changes.
 #[derive(Default)]
 struct Uploaded {
-    source: Option<Arc<SourcePreview>>,
+    source: Option<Arc<SourceOut>>,
     encoded: Option<Arc<PreviewOut>>,
     heatmap: Option<Arc<HeatImage>>,
 }

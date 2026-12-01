@@ -5,7 +5,7 @@ use engine::config::Format;
 use engine::image::Rgba32F;
 use engine::ops::HdrDisplay;
 use engine::session::{PreviewResult, SourcePreview};
-use sdc_gui::model::preview::PreviewOut;
+use sdc_gui::model::preview::{PreviewOut, SourceOut};
 use sdc_gui::render::*;
 
 #[test]
@@ -319,7 +319,7 @@ fn the_source_chain_draws_and_a_linear_view_re_encodes_to_srgb() {
         levels: vec![level(2, 2, 0.5), level(1, 1, 0.25)],
         display: None,
     };
-    assert!(r.set_source(rs, &src));
+    assert!(r.set_source(rs, &SourceOut::new(src)));
     near(
         draw(rs, &r, Slot::Source, params())[MIDDLE],
         [128, 128, 128, 255],
@@ -425,7 +425,7 @@ fn exposure_scales_hdr_values_before_the_tone_map() {
         levels: vec![level(2, 2, 1.0), level(1, 1, 0.5)],
         display: None,
     };
-    assert!(r.set_source(rs, &src));
+    assert!(r.set_source(rs, &SourceOut::new(src)));
     let hdr = |mip: f32, exposure: f32| Params {
         mip,
         display: DISPLAY_TONE_MAP,
@@ -446,7 +446,7 @@ fn exposure_scales_hdr_values_before_the_tone_map() {
         levels: vec![level(1, 1, -2.0)],
         display: None,
     };
-    assert!(r.set_source(rs, &neg));
+    assert!(r.set_source(rs, &SourceOut::new(neg)));
     for exposure in [1.0, 0.25] {
         near(
             draw(rs, &r, Slot::Source, hdr(0.0, exposure))[MIDDLE],
@@ -481,12 +481,12 @@ fn render_preview_tone_map_encoded_decodes_before_the_tone_map() {
         exposure,
         ..params().with_display(Some(HdrDisplay::ToneMapEncoded), view_linear)
     };
-    assert!(r.set_source(rs, &flat(4.0)));
+    assert!(r.set_source(rs, &SourceOut::new(flat(4.0))));
     let four = draw(rs, &r, Slot::Source, tone_map(1.0))[MIDDLE];
     near(four, [231, 231, 231, 255]);
-    assert!(r.set_source(rs, &flat(2.0)));
+    assert!(r.set_source(rs, &SourceOut::new(flat(2.0))));
     let two = draw(rs, &r, Slot::Source, tone_map(1.0))[MIDDLE];
-    assert!(r.set_source(rs, &flat(1.824_796_3)));
+    assert!(r.set_source(rs, &SourceOut::new(flat(1.824_796_3))));
     for view_linear in [false, true] {
         near(
             draw(rs, &r, Slot::Source, encoded(1.0, view_linear))[MIDDLE],
@@ -640,10 +640,12 @@ fn render_preview_srgb_codes_blend_as_codes_when_shrunk() {
         }],
         display,
     };
-    assert!(r.set_source(rs, &src));
+    assert!(r.set_source(rs, &SourceOut::new(src)));
     let mut out = encoded(Format::Rgba16f, w, h, &[0; 8], [0.0; 4]);
     out.decoded = vec![stripes].into();
     out.result.display = display;
+    // As the worker hands it over.
+    let out = out.decode_if_cpu_path();
     r.set_encoded(rs, &out);
     for (view_linear, want) in [(false, 128), (true, 188)] {
         let p = params().with_display(display, view_linear);
@@ -681,6 +683,49 @@ fn render_preview_bc6h_albedo_blends_as_codes_when_shrunk() {
         (unorm[0] as i32 - 188).abs() <= 3,
         "UNORM view: {unorm:?}, want 188"
     );
+}
+
+/// Note NC6 fix round 2: the UI thread uploads the codes the worker made and converts nothing. A source whose
+/// prepared codes say 0.25 shows 0.25 (64), not the code of its stored 0.214 (128); a response handed over without
+/// its codes does not go up at all, where converting it here would stall the frame.
+#[test]
+fn render_preview_uploads_the_codes_it_is_handed() {
+    let Some(rs) = render_state() else { return };
+    let mut r = PreviewRenderer::new(rs);
+    let display = Some(HdrDisplay::AsSrgbCodes);
+    let stored = [0.214, 0.214, 0.214, 1.0];
+    let preview = || SourcePreview {
+        first_level: 0,
+        dims: vec![(4, 4)],
+        levels: vec![Rgba32F {
+            width: 4,
+            height: 4,
+            px: vec![stored; 16],
+        }],
+        display,
+    };
+    let src = SourceOut {
+        preview: preview(),
+        codes: vec![to_rgba16f(&[[0.25, 0.25, 0.25, 1.0]; 16])],
+    };
+    assert!(r.set_source(rs, &src));
+    let p = params().with_display(display, false);
+    near(draw(rs, &r, Slot::Source, p)[MIDDLE], [64, 64, 64, 255]);
+    let bare = SourceOut {
+        preview: preview(),
+        codes: vec![],
+    };
+    assert!(!r.set_source(rs, &bare), "a source without its codes");
+
+    let mut out = encoded(Format::Rgba16f, 4, 4, &[0; 8], stored);
+    out.result.display = display;
+    assert!(
+        matches!(r.set_encoded(rs, &out), UploadPath::Skipped(_)),
+        "an encode without its codes"
+    );
+    let out = out.decode_if_cpu_path();
+    assert!(matches!(r.set_encoded(rs, &out), UploadPath::CpuDecoded(_)));
+    near(draw(rs, &r, Slot::Encoded, p)[MIDDLE], [128, 128, 128, 255]);
 }
 
 /// Item 1: the lens draws only the circle inscribed in its rect.
