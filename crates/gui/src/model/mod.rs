@@ -4862,6 +4862,18 @@ impl AppModel {
     /// folded into that step (`follow_step`), a bulk or Copy edit's and the automatic cleanup's included. True when any
     /// wrote (a re-plan follows).
     fn follow_weighting(&mut self) -> bool {
+        // Ruling R-T5b: a pin is written only while the Redo stack is empty, so no step's snapshot ever needs it. With
+        // Redo entries the pins wait in `held_pins` (the file stays Blocked with its reason); once the stack is empty
+        // again (a Redo emptied it, or a new edit cleared it) the latest switch's are queued again by step id.
+        if self.history.redo.is_empty() {
+            if !self.held_pins.is_empty() {
+                let pins = self.take_pins();
+                self.requeue_pins(pins);
+            }
+        } else {
+            let pins = self.take_pins();
+            self.held_pins.extend(pins);
+        }
         let queued = std::mem::take(&mut self.follow);
         let mut keys: Vec<&str> = vec![];
         for (_, k) in &queued {
@@ -4903,9 +4915,6 @@ impl AppModel {
         };
         let mut label = None;
         let mut pins: Vec<(String, String)> = vec![];
-        // The pins written (for the Redo snapshots, below) and the switch step they belong to.
-        let mut pinned: Vec<crate::project::AutoWrite> = vec![];
-        let mut switch = None;
         self.batch = true;
         for f in follow {
             match f {
@@ -4931,8 +4940,7 @@ impl AppModel {
                         });
                     }
                 }
-                history::Follow::PresetPin { step, pairs } => {
-                    switch = Some(step.clone());
+                history::Follow::PresetPin { pairs, .. } => {
                     for (k, f, t) in pairs {
                         let Some(line) = self
                             .preset_pin_line(k, *f)
@@ -4948,14 +4956,6 @@ impl AppModel {
                             p.set_file_value(&key, "format", &json!(f));
                             p.set_file_value(&key, "color.tag", &json!(t));
                         });
-                        for (field, value) in [("format", json!(f)), ("color.tag", json!(t))] {
-                            pinned.push(crate::project::AutoWrite {
-                                key: k.clone(),
-                                field,
-                                value,
-                                only_if: None,
-                            });
-                        }
                         pins.push((k.clone(), line));
                     }
                 }
@@ -4963,15 +4963,6 @@ impl AppModel {
         }
         self.batch = false;
         let after = Self::snapshot_of(self.project.as_ref(), self.sets_doc.as_ref());
-        // Note NC5 (P1): pins fold into their switch while it is the top step, also when an Undo (which clears the
-        // merge key) brought it back to the top.
-        let switch_on_top = switch.is_some_and(|s| {
-            self.history.undo.last().is_some_and(|c| {
-                c.follow
-                    .iter()
-                    .any(|f| matches!(f, history::Follow::PresetPin { step, .. } if *step == s))
-            })
-        });
         let wrote = match self.history.undo.last_mut() {
             _ if after == before => {
                 // `touch` marked the documents dirty for an equal write (as `record_step` undoes it).
@@ -4983,21 +4974,8 @@ impl AppModel {
                 }
                 false
             }
-            Some(last)
-                if (last.merge.as_deref() == Some(key) || switch_on_top)
-                    && last.after == before =>
-            {
+            Some(last) if last.merge.as_deref() == Some(key) && last.after == before => {
                 last.after = after;
-                // Note NC5: a fold pushes nothing, so the Redo stack stays; every step on it was made over the switch's
-                // state without the pins, so its snapshots get them too (where the entry has no format or tag of its
-                // own), and a Redo, or an Undo after it, never comes back to the blocked state.
-                if !pinned.is_empty() {
-                    for c in &mut self.history.redo {
-                        for s in [&mut c.before, &mut c.after] {
-                            s.sdc_toml = crate::project::apply_auto(&s.sdc_toml, &pinned);
-                        }
-                    }
-                }
                 true
             }
             _ => {
@@ -5057,12 +5035,13 @@ impl AppModel {
         pins
     }
 
-    /// Note NC5 (P1): after an Undo or Redo, `pins` (taken from `follow`) and `held_pins` sorted again by the switch
-    /// step each names (`Follow::PresetPin::step`), as the undo stack now stands. The pins of the latest switch on the
-    /// stack are queued for the settled plan; an earlier switch's are held until an Undo returns to it; a switch no
-    /// longer on the stack (undone) drops its pins. A pin that already ran is in neither list, so an undone pin step
-    /// is never written again. A pin written while its switch is the top step folds into it (`follow_step`), else it
-    /// is its own step.
+    /// Note NC5 (P1): after an Undo or Redo, or at a settled plan with the Redo stack empty again (`follow_weighting`),
+    /// `pins` (taken from `follow`) and `held_pins` sorted again by the switch step each names
+    /// (`Follow::PresetPin::step`), as the undo stack now stands. The pins of the latest switch on the stack are queued
+    /// for the settled plan; an earlier switch's are held until an Undo returns to it; a switch no longer on the stack
+    /// (undone) drops its pins. A pin that already ran is in neither list, so an undone pin step is never written
+    /// again. A queued pin is written only with the Redo stack empty: into its switch's step when that step is on top
+    /// and still takes merges, else as a step of its own (`follow_step`).
     fn requeue_pins(&mut self, mut pins: Vec<(history::Follow, String)>) {
         pins.append(&mut self.held_pins);
         let switch_of = |c: &history::Command| {
