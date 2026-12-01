@@ -117,8 +117,10 @@ def hbars(y0, rows, nbars, x0, x1, vmin, vmax, base, ticks, label_x=10,
 
 
 # ------------------------------------------------------- chart 1: BC7 encoders
-# s/Mpix of Tessalith 3.2's BC7 at `veryslow` and `max` (speed-2026-11-30, encoder-benchmark.md); None = not timed.
+# s/Mpix of Tessalith 3.2's BC7 at `veryslow` and `max`, and upstream bc7e u6, from one paired run
+# (speed-2026-11-30, 2026-12-01; encoder-benchmark.md). The other rows' speeds are round 1's. None = not timed.
 BC7_SPEED = (0.11, 0.28)
+U6_SPEED = 0.34
 
 
 def chart_bc7():
@@ -130,7 +132,7 @@ def chart_bc7():
          "+0.36", "+0.14"),
         ("Tessalith veryslow (default)", (BC7_SPEED[0], None), speed_label(BC7_SPEED[0]), 0.18, 0.05, BLUE,
          "+0.18", "+0.05"),
-        ("bc7e u6, upstream (reference)", (0.28, None), "0.28", 0.0, 0.0, BLUE, "0", "0"),
+        ("bc7e u6, upstream (reference)", (U6_SPEED, None), speed_label(U6_SPEED), 0.0, 0.0, BLUE, "0", "0"),
         ("Compressonator q1.0", (33, None), "~33", -0.16, -1.50, VIOLET, M + "0.16", M + "1.50"),
         ("NVTT Production/Highest", (14, None), "~14", -0.32, -0.37, AQUA, M + "0.32", M + "0.37"),
         ("bc7e u4, upstream", (0.12, None), "0.12", -0.39, -0.36, BLUE, M + "0.39", M + "0.36"),
@@ -155,9 +157,9 @@ def chart_bc7():
     b = text(10, 20, "BC7 encoders: speed against quality", "t")
     b += text(10, 38, "Left: s per megapixel, log scale (shorter = faster). Right: Δ dB against bc7e u6 "
               "(higher = better). Sorted by RGB. Bold = Tessalith default.", "s")
-    b += '<rect x="10" y="48" width="14" height="10" class="mu"/>\n' + text(30, 57, "Speed, or RGB", "s")
-    b += '<rect x="130" y="48" width="14" height="10" class="mu lt"/>\n'
-    b += text(150, 57, "Range of speed, or real alpha", "s")
+    b += '<rect x="10" y="48" width="14" height="10" class="mu"/>\n' + text(30, 57, "Speed, or RGB PSNR", "s")
+    b += '<rect x="160" y="48" width="14" height="10" class="mu lt"/>\n'
+    b += text(180, 57, "Range of speed, or premultiplied RGB PSNR on smooth-alpha textures", "s")
     b += text(SX0, 92, "Speed (s/Mpix, log scale)", "b", "end")
     b += text(QX0, 92, "Δ dB against bc7e u6", "b")
     for v in (0.01, 0.1, 1, 10, 100):
@@ -191,17 +193,18 @@ def chart_bc7():
                 b += text(xa - 5, by + 9, lab, "s", "end")
             else:
                 b += text(xb + 5, by + 9, lab, "s")
-    b += text(10, bot + 40, "‡ Tessalith's opt-in effort (encoder.effort = \"max\"). Tessalith's speeds: 2026-12-01, "
-              "beside upstream u5 at 0.22 s.", "s")
+    b += text(10, bot + 40, "‡ Tessalith's opt-in effort (encoder.effort = \"max\"). Speeds of the Tessalith rows and u6: one "
+              "run (2026-12-01); the rest: round 1.", "s")
     b += text(10, bot + 56, "Tessalith's rows are its patched bc7e; u6 and u4 are upstream. ~ means approximate. "
               "Speed bars start at 0.01 s.", "s")
     b += text(10, bot + 72, "A pale tail marks a range. The 0.03–0.09 s range is shared by NVTT Normal (GPU) "
               "and texconv GPU.", "s")
     desc = ("Back-to-back bar chart of BC7 encoders. Left bars show speed in seconds per megapixel "
             "on a log scale, shorter is faster. Right bars show quality in dB against bc7e u6. "
-            "Tessalith's default, veryslow (in bold), scores +0.18 dB RGB and +0.05 dB alpha at 0.11 s per "
-            "megapixel, faster than u6 at 0.28 s. Its opt-in max scores +0.36 and +0.14 at 0.28 s. NVTT Production, Compressonator and texconv CPU take 14 to 33 s and score below u6. "
-            "GPU encoders take 0.03 to 0.09 s and lose 1.4 to 2.8 dB.")
+            "Tessalith's default, veryslow (in bold), scores +0.18 dB RGB and +0.05 dB premultiplied RGB on "
+            "smooth-alpha textures at 0.11 s per megapixel, a third of u6's 0.34 s in the same run. Its opt-in max "
+            "scores +0.36 and +0.14 at 0.28 s. NVTT Production, Compressonator and texconv CPU take 14 to 33 s and "
+            "score below u6. GPU encoders take 0.03 to 0.09 s and lose 0.75 to 2.8 dB.")
     return svg(780, bot + 82, "BC7 encoders: speed against quality", desc, b)
 
 
@@ -233,17 +236,18 @@ NM = "not measured"
 # (name, colour, bold, s/Mpix or None, (solid value, pale value or None)). Quality values are absolute
 # means in dB; the first row is Tessalith's default, and every bar is drawn as its difference from it.
 # A value given as ("d", x) is already a paired difference (the BC1 fast row). Copied from the
-# "Other formats" summary table in docs/research/encoder-benchmark.md.
+# "Other formats" summary table in docs/research/encoder-benchmark.md; the BC1 default is unrounded
+# (bench nv-table-2026-11-20/plain.csv, rust:w11), so its differences are taken before rounding.
 FORMAT_GROUPS = [
     ("BC1 colour", "RGB PSNR, 93 colour maps. Solid: NVIDIA decode; pale: AMD decode", [
-        ("Tessalith default", BLUE, True, SPEED["bc1"][0], (39.51, 39.75)),
+        ("Tessalith default", BLUE, True, SPEED["bc1"][0], (39.50846, 39.74468)),
         ("Tessalith fast", BLUE, False, SPEED["bc1"][1], (("d", -0.097), ("d", -0.099))),
         ("Intel ISPC", ORANGE, False, SPEED["bc1"][2], (37.99, 38.00)),
         ("NVTT 3 -highest", AQUA, False, SPEED["bc1"][3], (39.38, 39.62)),
         ("Compressonator q1.0", VIOLET, False, SPEED["bc1"][4], (38.83, 38.93)),
         ("texconv (CPU)", MAGENTA, False, SPEED["bc1"][5], (37.30, 37.30)),
     ]),
-    ("BC3 colour + alpha", "solid: smooth alpha, premultiplied PSNR (96); pale: cutout alpha PSNR (95)", [
+    ("BC3 colour + alpha", "solid: smooth alpha, premultiplied PSNR (96, also timed); pale: cutout alpha PSNR (95)", [
         ("Tessalith default", BLUE, True, SPEED["bc3"][0], (49.56, 50.30)),
         ("Intel ISPC", ORANGE, False, SPEED["bc3"][2], (48.03, 45.73)),
         ("NVTT 3 -highest", AQUA, False, SPEED["bc3"][3], (49.29, 49.13)),
@@ -354,14 +358,7 @@ def chart_formats(groups=None, part=""):
         b += '<path class="%s" d="M%.1f %dV%d"/>\n' % ("z" if v == 0 else "g", qx(v), top, bot)
         b += text(qx(v), bot + 15, num(v, dec=0), "m", "middle")
     b += body
-    notes = [
-        "Speed: one process per image, mip 0, each tool at its own default threading on a Ryzen 7 9800X3D (16 threads),",
-        "start-up subtracted, on the images scored here. NVTT ran as scored, with CUDA available.",
-        "Tessalith's rgbcx is patched: BC1 endpoints scored on both the NVIDIA and AMD decoders, and a wider BC4",
-        "block search. BC3 to BC5 are decoded rounding to nearest, as GPUs do. Tables: docs/research/encoder-benchmark.md.",
-    ]
-    if groups is not None:
-        notes = notes[:2]  # a Nexus half keeps the speed method; the README chart has the rest
+    notes = ["Speed: one process per image, start-up subtracted. Method and tables: docs/research/encoder-benchmark.md."]
     if full:
         notes.append("† Compressonator's BC6H was scored on the original 4 HDR images only, 1.2 dB below ISPC there.")
     for k, line in enumerate(notes):

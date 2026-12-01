@@ -1107,7 +1107,7 @@ Seconds per megapixel for the README charts, timed on the [benchmark machine](#b
 NVTT runs as the quality rounds ran it, with CUDA available (BC1 to BC5 `-highest`, BC6H `-production`): its BC1 bytes differ from a `-nocuda` run. The BC6H ISPC column is upstream ISPC `veryslow`; Tessalith's BC6H is its patched ISPC at `slowest`. Compressonator's BC6H is not timed, because its quality was scored on other images. The BC3 `fast` figure has no quality row in the chart.
 
 - **Precision.** Start-up is up to 0.28 s per process (Compressonator), so the fast tools' figures are small differences of large numbers. texconv, timed in the same way on 2026-11-20 (`speed-2026-11-20`), read 0.019, 0.018, 0.0093 and 0.017 s/Mpix on BC1, BC3, BC4 and BC5, against 0.020, 0.018, 0.0074, 0.016 here: read figures under 0.05 s/Mpix to within about half, and ratios between tools in one row as the firmer result.
-- **BC7.** The same run timed upstream bc7enc's `-u5` and `-u6` beside Tessalith: Tessalith `veryslow` 0.11 and `max` 0.28 s/Mpix, upstream u5 0.22 and u6 0.34. Round 1 timed u5 at 0.22 and u6 at 0.28 s/Mpix; this run read u5 at 1.00 times that, so the BC7 chart puts Tessalith's figures unscaled beside round 1's other rows. u6 read 1.20 times round 1's.
+- **BC7.** The same run timed upstream bc7enc's `-u5` and `-u6` beside Tessalith: Tessalith `veryslow` 0.11 and `max` 0.28 s/Mpix, upstream u5 0.22 and u6 0.34. Round 1 timed u5 at 0.22 and u6 at 0.28 s/Mpix; this run read u5 at 1.00 times that, so the BC7 chart puts Tessalith's figures unscaled beside round 1's other rows. u6 read 1.20 times round 1's; the chart draws u6 at this run's 0.34, so the Tessalith rows and u6 come from one run.
 - **What it shows.** On BC1 to BC5 Tessalith's default takes 0.022 to 0.041 s/Mpix, using 4 to 7 cores where ISPC's command and NVTT's BC1 and BC3 use one. ISPC reads 0.034, 0.037, 0.017, 0.045 on BC1, BC3, BC4 and BC5 against Tessalith's 0.036, 0.041, 0.022, 0.037; texconv is faster on all four (up to 3.0 times on BC4), and Compressonator is 1.4 to 2.4 times slower. NVTT, with CUDA, reads 0.022 on BC1 and 0.027 on BC3, but takes 14 and 29 times Tessalith's time on BC4 and BC5. `fast` BC1 takes 55% of the default's time (BC3 65%). On BC6H Tessalith takes 0.055 s/Mpix: 3.5 times faster than upstream ISPC `veryslow`, 50 times faster than NVTT and 196 times faster than texconv's CPU path. On BC7, `veryslow` takes 51% of upstream u5's time and `max` 128%.
 
 ### Encoder maintenance (October 2026)
@@ -1147,9 +1147,9 @@ The data behind the README charts, drawn by `tools/readme-charts.py`. "—" mean
 
 ### BC7: GPU and CPU encoders, speed and quality
 
-Δ is against bc7e u6, in dB. "Real" means real textures.
+Δ is against bc7e u6, in dB: RGB PSNR on real colour textures, and premultiplied RGB PSNR on real textures with smooth alpha. Speeds are round 1's (2026-10), except the rows marked ‡ and the u6 row's second figure, which come from one paired run (2026-12-01).
 
-| Encoder | Speed (s/Mpix) | Δ RGB (real) | Δ (real alpha) |
+| Encoder | Speed (s/Mpix) | Δ RGB | Δ premultiplied (smooth alpha) |
 |---|--:|--:|--:|
 | NVTT Normal (GPU) / texconv GPU | 0.03–0.09 | −1.4 / −1.8 | −0.75 / −2.8 |
 | Tessalith `veryslow` (default)‡ | 0.11 | +0.18 | +0.05 |
@@ -1157,7 +1157,7 @@ The data behind the README charts, drawn by `tools/readme-charts.py`. "—" mean
 | bc7e u4, upstream | 0.12 | −0.39 | −0.36 |
 | bc7e u5, upstream | 0.22 | +0.01 | −0.03 |
 | Tessalith `max`‡ | 0.28 | +0.36 | +0.14 |
-| bc7e u6, upstream | 0.28 | 0 | 0 |
+| bc7e u6, upstream | 0.28 (0.34‡) | 0 | 0 |
 | ISPC slow | 0.30 | −0.59 | −0.67 |
 | NVTT Production/Highest | ~14 | −0.32 | −0.37 |
 | texconv CPU (-bc x) | ~16–20 | −1.6 | −2.4 |
@@ -1165,7 +1165,7 @@ The data behind the README charts, drawn by `tools/readme-charts.py`. "—" mean
 
 NVIDIA Texture Tools 3 is not part of Tessalith; its rows are a reference.
 
-‡ Tessalith's 3.2 bc7e (patch 0005) at its default level and at the opt-in `max` (`encoder.effort = "max"`), scored by the bench's own code on the same 7 colour and 4 alpha textures as the other rows; round 3 is in [3.2 against the bench](#tessalith-32s-bc7-against-the-bench-2026-11-30). Their speeds were timed on 2026-12-01 beside upstream u5, which read round 1's 0.22 s again ([encode speed](#encode-speed-against-the-other-encoders-2026-11-30)). The chart leaves out the upstream u5 row.
+‡ Tessalith's 3.2 bc7e (patch 0005) at its default level and at the opt-in `max` (`encoder.effort = "max"`), scored by the bench's own code on the same 7 colour and 4 alpha textures as the other rows; round 3 is in [3.2 against the bench](#tessalith-32s-bc7-against-the-bench-2026-11-30). Their speeds and u6's 0.34 are one paired run on 2026-12-01, in which `veryslow` took 33% of u6's time and upstream u5 read round 1's 0.22 s again ([encode speed](#encode-speed-against-the-other-encoders-2026-11-30)); the chart draws u6 at that 0.34. The chart leaves out the upstream u5 row.
 
 ### BC7: upstream bc7e u5 against the other CPU encoders at maximum settings
 
@@ -1187,10 +1187,10 @@ These rows are upstream bc7e, as the bench rounds ran it; Tessalith 3.2's own by
 
 ### Other formats: best encoders per format
 
-| Format and measure | Tessalith default | Intel ISPC | NVTT 3 -highest | Compressonator | texconv (CPU) |
+| Format and measure | Tessalith default | Intel ISPC | NVTT 3 (`-highest`; BC6H `-production`) | Compressonator | texconv (CPU) |
 |---|--:|--:|--:|--:|--:|
 | BC1 colour, NVIDIA decoder (RGB PSNR, dB) | 39.51 | 37.99 | 39.38 | 38.83 | 37.30 |
-| BC1 colour, AMD decoder (RGB PSNR, dB) | 39.75 | 38.00 | 39.62 | 38.93 | 37.30 |
+| BC1 colour, AMD decoder (RGB PSNR, dB) | 39.74 | 38.00 | 39.62 | 38.93 | 37.30 |
 | BC3 colour + smooth alpha (premultiplied PSNR, dB) | 49.56 | 48.03 | 49.29 | 48.74 | 48.08 |
 | BC3 cutout alpha (alpha PSNR, dB) | 50.30 | 45.73 | 49.13 | 49.31 | 47.43 |
 | BC4 masks (PSNR, dB) | 49.10 | 47.13 | 49.02 | 48.65 | 46.83 |
@@ -1199,7 +1199,7 @@ These rows are upstream bc7e, as the bench rounds ran it; Tessalith 3.2's own by
 | BC6H HDR (multi-exposure PSNR, dB) | 50.42 | 50.38 | 48.00 | —† | 49.62 |
 | BC6H brightest highlight kept (worst image) | 91% | 22% | 94% | 29%† | 29% |
 
-Each row has its own image set, so compare encoders within a row, not across rows; the README chart plots each row against Tessalith's default. BC1 to BC5 are bench round 3 (93 colour textures, 96 with smooth alpha, 95 cutouts, 93 masks, 93 normal maps), scored the way GPUs decode: BC1 on the NVIDIA and AMD models, BC3 alpha, BC4 and BC5 rounding to nearest. The Tessalith column is its patched rgbcx: BC1 Dual endpoints ([BC1 Dual rescore](#bc1-dual-rescore-2026-11-04)) and the wider BC4 block search above; its BC3 row is the 3.2 default's own bytes ([3.2 on BC3, BC4 and BC5](#bc3-bc4-and-bc5-tessaliths-encoder-against-the-others)). Its BC6H column is its patched ISPC at `slowest` on the 18 HDR images ([3.2's BC6H](#tessalith-32s-bc6h-on-the-round-3-images-2026-11-30)); the Intel ISPC column there is upstream `veryslow`. The BC1 `fast` row of the chart is the paired difference from the [Fast BC1 search](#fast-bc1-search-2026-11-14): −0.097 dB NVIDIA, −0.099 dB AMD. Speeds are in [encode speed](#encode-speed-against-the-other-encoders-2026-11-30). On BC6H the texconv GPU path is slower than ISPC (0.41 against 0.19 s/Mpix) and 2.2 dB lower in mPSNR (4 HDR images).
+Each row has its own image set, so compare encoders within a row, not across rows; the README chart plots each row against Tessalith's default. BC1 to BC5 are bench round 3 (93 colour textures, 96 with smooth alpha, 95 cutouts, 93 masks, 93 normal maps), scored the way GPUs decode: BC1 on the NVIDIA and AMD models, BC3 alpha, BC4 and BC5 rounding to nearest. The Tessalith column is its patched rgbcx: BC1 Dual endpoints ([BC1 Dual rescore](#bc1-dual-rescore-2026-11-04)) and the wider BC4 block search above; its BC3 row is the 3.2 default's own bytes ([3.2 on BC3, BC4 and BC5](#bc3-bc4-and-bc5-tessaliths-encoder-against-the-others)). Its BC6H column is its patched ISPC at `slowest` on the 18 HDR images ([3.2's BC6H](#tessalith-32s-bc6h-on-the-round-3-images-2026-11-30)); the Intel ISPC column there is upstream `veryslow`. Its BC1 figures are the current encoder's in the [Fast BC1 search](#fast-bc1-search-2026-11-14) run (39.508 and 39.745 dB), and the chart takes each difference before rounding. The BC1 `fast` row of the chart is the paired difference from the [Fast BC1 search](#fast-bc1-search-2026-11-14): −0.097 dB NVIDIA, −0.099 dB AMD. Speeds are in [encode speed](#encode-speed-against-the-other-encoders-2026-11-30). On BC6H the texconv GPU path is slower than ISPC (0.41 against 0.19 s/Mpix) and 2.2 dB lower in mPSNR (4 HDR images).
 
 † Original 4 HDRIs only; Compressonator's mPSNR there was 1.2 dB below ISPC.
 

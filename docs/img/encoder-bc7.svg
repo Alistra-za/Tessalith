@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 568" width="780" height="568" role="img" aria-labelledby="t d">
 <title id="t">BC7 encoders: speed against quality</title>
-<desc id="d">Back-to-back bar chart of BC7 encoders. Left bars show speed in seconds per megapixel on a log scale, shorter is faster. Right bars show quality in dB against bc7e u6. Tessalith's default, veryslow (in bold), scores +0.18 dB RGB and +0.05 dB alpha at 0.11 s per megapixel, faster than u6 at 0.28 s. Its opt-in max scores +0.36 and +0.14 at 0.28 s. NVTT Production, Compressonator and texconv CPU take 14 to 33 s and score below u6. GPU encoders take 0.03 to 0.09 s and lose 1.4 to 2.8 dB.</desc>
+<desc id="d">Back-to-back bar chart of BC7 encoders. Left bars show speed in seconds per megapixel on a log scale, shorter is faster. Right bars show quality in dB against bc7e u6. Tessalith's default, veryslow (in bold), scores +0.18 dB RGB and +0.05 dB premultiplied RGB on smooth-alpha textures at 0.11 s per megapixel, a third of u6's 0.34 s in the same run. Its opt-in max scores +0.36 and +0.14 at 0.28 s. NVTT Production, Compressonator and texconv CPU take 14 to 33 s and score below u6. GPU encoders take 0.03 to 0.09 s and lose 0.75 to 2.8 dB.</desc>
 <style>
 svg{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;
 --ink:#1f2328;--mute:#59636e;--grid:#d1d9e0;--bg:#ffffff;--c0:#2a78d6;--c1:#eb6834;--c2:#1baf7a;--c3:#6250d6;--c4:#e87ba4;}
@@ -21,9 +21,9 @@ text{fill:var(--ink);font-size:12px;paint-order:stroke;stroke:var(--bg);stroke-w
 <text x="10.0" y="20.0" class="t" text-anchor="start">BC7 encoders: speed against quality</text>
 <text x="10.0" y="38.0" class="s" text-anchor="start">Left: s per megapixel, log scale (shorter = faster). Right: Δ dB against bc7e u6 (higher = better). Sorted by RGB. Bold = Tessalith default.</text>
 <rect x="10" y="48" width="14" height="10" class="mu"/>
-<text x="30.0" y="57.0" class="s" text-anchor="start">Speed, or RGB</text>
-<rect x="130" y="48" width="14" height="10" class="mu lt"/>
-<text x="150.0" y="57.0" class="s" text-anchor="start">Range of speed, or real alpha</text>
+<text x="30.0" y="57.0" class="s" text-anchor="start">Speed, or RGB PSNR</text>
+<rect x="160" y="48" width="14" height="10" class="mu lt"/>
+<text x="180.0" y="57.0" class="s" text-anchor="start">Range of speed, or premultiplied RGB PSNR on smooth-alpha textures</text>
 <text x="290.0" y="92.0" class="b" text-anchor="end">Speed (s/Mpix, log scale)</text>
 <text x="510.0" y="92.0" class="b" text-anchor="start">Δ dB against bc7e u6</text>
 <path class="g" d="M290.0 112V486"/>
@@ -59,8 +59,8 @@ text{fill:var(--ink);font-size:12px;paint-order:stroke;stroke:var(--bg);stroke-w
 <rect x="715.6" y="164.0" width="3.0" height="10" class="f0 lt"/>
 <text x="723.6" y="173.0" class="s" text-anchor="start">+0.05</text>
 <text x="302.0" y="201.0" class="" text-anchor="start">bc7e u6, upstream (reference)</text>
-<rect x="199.6" y="190.0" width="90.4" height="14" class="f0"/>
-<text x="194.6" y="201.0" class="s" text-anchor="end">0.28</text>
+<rect x="194.3" y="190.0" width="95.7" height="14" class="f0"/>
+<text x="189.3" y="201.0" class="s" text-anchor="end">0.34</text>
 <text x="720.6" y="195.0" class="s" text-anchor="start">0</text>
 <text x="720.6" y="207.0" class="s" text-anchor="start">0</text>
 <text x="302.0" y="235.0" class="" text-anchor="start">Compressonator q1.0</text>
@@ -122,7 +122,7 @@ text{fill:var(--ink);font-size:12px;paint-order:stroke;stroke:var(--bg);stroke-w
 <text x="601.7" y="467.0" class="s" text-anchor="end">−1.8</text>
 <rect x="546.3" y="470.0" width="169.3" height="10" class="f4 lt"/>
 <text x="541.3" y="479.0" class="s" text-anchor="end">−2.8</text>
-<text x="10.0" y="526.0" class="s" text-anchor="start">‡ Tessalith's opt-in effort (encoder.effort = "max"). Tessalith's speeds: 2026-12-01, beside upstream u5 at 0.22 s.</text>
+<text x="10.0" y="526.0" class="s" text-anchor="start">‡ Tessalith's opt-in effort (encoder.effort = "max"). Speeds of the Tessalith rows and u6: one run (2026-12-01); the rest: round 1.</text>
 <text x="10.0" y="542.0" class="s" text-anchor="start">Tessalith's rows are its patched bc7e; u6 and u4 are upstream. ~ means approximate. Speed bars start at 0.01 s.</text>
 <text x="10.0" y="558.0" class="s" text-anchor="start">A pale tail marks a range. The 0.03–0.09 s range is shared by NVTT Normal (GPU) and texconv GPU.</text>
 </svg>
