@@ -145,13 +145,16 @@ fn the_readout_names_each_display_mode() {
         let text = r.lines().join("\n");
         (r.space, text.contains("128"))
     };
-    // Encoded colour in range reads as its BC7 UNORM form: the same label and codes under either view.
-    for view_linear in [false, true] {
-        assert_eq!(
-            read(Some(HdrDisplay::AsUnormCodes), view_linear),
-            read(None, view_linear)
-        );
-    }
+    // Encoded colour in range reads as its BC7 UNORM form: the same label and codes in the sRGB view. In the UNORM view
+    // the label says the stored values are sRGB codes (final review finding 4, Note NC13).
+    assert_eq!(
+        read(Some(HdrDisplay::AsUnormCodes), false),
+        read(None, false)
+    );
+    assert_eq!(
+        read(Some(HdrDisplay::AsUnormCodes), true),
+        ("stored sRGB codes, viewed as UNORM", true)
+    );
     let (space, codes) = read(Some(HdrDisplay::AsRawLinear), false);
     assert!(
         space.contains("linear") && !space.contains("HDR"),

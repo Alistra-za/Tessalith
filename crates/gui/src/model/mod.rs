@@ -156,6 +156,14 @@ impl PlanCause {
 /// switch's step).
 const PIN_STEP: &str = "Keep format";
 
+/// Note NC5: one texture a preset switch kept on its format (`AppModel::pin_note`): its key, its Problems line and
+/// the (format, tag) written into its `[files]` entry.
+pub type PinLine = (
+    String,
+    String,
+    (engine::config::Format, engine::config::ColorTag),
+);
+
 /// Note JI4: an undo step's label for a field write: every field the Effort row writes reads "Effort", as the bulk
 /// panel's step does (`bulk.rs`), not the raw config key.
 fn field_step_label(verb: &str, field: &str) -> String {
@@ -1055,9 +1063,10 @@ pub struct AppModel {
     /// while it still is.
     pub(crate) dropped_fills_step: u64,
     pub(crate) encoding_note_step: u64,
-    /// Note NC5 (P1): the textures a preset switch kept on their format, as (key, "{name} stays on {format}: {reason}")
-    /// lines, and `history.pushes` when they were written (their Problems rows offer Undo while it still is).
-    pub pin_note: Option<(Vec<(String, String)>, u64)>,
+    /// Note NC5 (P1): the textures a preset switch kept on their format, as (key, "{name} stays on {format}: {reason}",
+    /// pinned (format, tag)) lines, and `history.pushes` when they were written (their Problems rows offer Undo while it
+    /// still is). Note NC13: a row shows only while the file's own pair is still the pinned one.
+    pub pin_note: Option<(Vec<PinLine>, u64)>,
     pub dialog: Option<Dialog>,
     /// The Make marker cube dialog's colour and roughness.
     pub marker: marker::MarkerDraft,
@@ -4914,7 +4923,7 @@ impl AppModel {
                 .map(|j| j.profile.clone())
         };
         let mut label = None;
-        let mut pins: Vec<(String, String)> = vec![];
+        let mut pins: Vec<PinLine> = vec![];
         self.batch = true;
         for f in follow {
             match f {
@@ -4956,7 +4965,7 @@ impl AppModel {
                             p.set_file_value(&key, "format", &json!(f));
                             p.set_file_value(&key, "color.tag", &json!(t));
                         });
-                        pins.push((k.clone(), line));
+                        pins.push((k.clone(), line, (f, t)));
                     }
                 }
             }
@@ -4987,7 +4996,7 @@ impl AppModel {
         if wrote && !pins.is_empty() {
             // Note FC3: the rows offer Undo while the step the pins landed in is the top one.
             let line = match pins.as_slice() {
-                [(_, one)] => one.clone(),
+                [(_, one, _)] => one.clone(),
                 _ => format!("{}: {} textures kept their format", PIN_STEP, pins.len()),
             };
             self.messages.log(messages::Severity::Info, line);

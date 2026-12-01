@@ -700,6 +700,32 @@ fn history_eviction_keeps_the_active_switchs_pin() {
     assert_eq!(m.history.undo.last().unwrap().label, "Keep format");
 }
 
+/// Final review finding 4 (Note NC13): a switch's "stays on BC1" row lasts while the file's own pair is the pinned one.
+/// Another edit of the file keeps it; setting BC7 by hand drops it at once and after the plans land. Catches a row
+/// built from the switch's note alone, which kept saying BC1 over a BC7 file, and a note cleared by any edit.
+#[test]
+fn a_hand_format_change_drops_the_pin_row() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = on_compact(d.path(), &[("hdr", HDR)]);
+    m.set_preset(Some("hdr".into()));
+    idle(&mut m);
+    pinned_bc1(&m, LO);
+    assert_eq!(notes(&m).len(), 1, "premise");
+    m.set_field(LO, "mips.levels", json!(4));
+    idle(&mut m);
+    assert_eq!(notes(&m).len(), 1, "another field keeps the row");
+    m.set_format(LO, Format::Bc7, ColorTag::Unorm);
+    assert_eq!(
+        own(&m, LO, "format"),
+        Some(json!("bc7")),
+        "premise: written"
+    );
+    assert!(notes(&m).is_empty(), "at once: {:?}", notes(&m));
+    idle(&mut m);
+    assert_eq!(pair(&m, LO), (Format::Bc7, ColorTag::Unorm));
+    assert!(notes(&m).is_empty(), "after the plans: {:?}", notes(&m));
+}
+
 /// Saving a preset in the Presets editor writes no project step, so nothing is pinned: the 8-bit file is Blocked, its
 /// Problems row shows the source's reason, and its Go to opens the Format row.
 #[test]

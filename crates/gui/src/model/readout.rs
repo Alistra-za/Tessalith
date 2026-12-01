@@ -134,9 +134,11 @@ pub fn texel_readout(
         Some(HdrDisplay::ToneMapEncoded) => ("sRGB-encoded HDR values", false),
         Some(HdrDisplay::AsSrgbCodes) => ("stored values, linear", false),
         Some(HdrDisplay::AsRawLinear) => ("stored values, linear", true),
-        None | Some(HdrDisplay::AsUnormCodes) if o.view_linear => {
-            ("stored values, read as linear (UNORM)", true)
+        // Note NC13: in-range encoded colour holds sRGB codes, whichever view reads them.
+        Some(HdrDisplay::AsUnormCodes) if o.view_linear => {
+            ("stored sRGB codes, viewed as UNORM", true)
         }
+        None if o.view_linear => ("stored values, read as linear (UNORM)", true),
         None | Some(HdrDisplay::AsUnormCodes) => ("stored values, sRGB-encoded", true),
     };
     PixelReadout {

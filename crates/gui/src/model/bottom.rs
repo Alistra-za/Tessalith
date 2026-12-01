@@ -1343,8 +1343,17 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             ..row(Level::Info, At::Project, line.to_string(), None)
         });
     }
-    // Note NC5 (P1): one row per texture a preset switch kept on its format, with Undo while that step is on top.
-    for (k, line) in m.pin_note.iter().flat_map(|(lines, _)| lines) {
+    // Note NC5 (P1): one row per texture a preset switch kept on its format, with Undo while that step is on top. Note
+    // NC13: only while the file's own format and tag are still the pinned pair, so a hand change drops its row (the
+    // cache keys on the project document's revision).
+    for (k, line, pinned) in m.pin_note.iter().flat_map(|(lines, _)| lines) {
+        if !m
+            .project
+            .as_ref()
+            .is_some_and(|p| still_pinned(p, k, *pinned))
+        {
+            continue;
+        }
         out.push(Problem {
             fix: m.pin_note.as_ref().and_then(|n| undo(n.1)),
             ..row(Level::Info, At::Texture(k.clone()), line.clone(), None)
@@ -1540,6 +1549,17 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             .is_some_and(|(d, k)| d.is_intended(k));
     }
     out
+}
+
+/// Note NC13: `key`'s own `[files]` format and tag are still `pinned`, the pair a preset switch wrote there.
+fn still_pinned(
+    p: &crate::project::ProjectDoc,
+    key: &str,
+    (format, tag): (engine::config::Format, engine::config::ColorTag),
+) -> bool {
+    let own = |field| p.file_value(key, field);
+    own("format").and_then(|v| serde_json::from_value(v).ok()) == Some(format)
+        && own("color.tag").and_then(|v| serde_json::from_value(v).ok()) == Some(tag)
 }
 
 /// Review E10: the key of `v`'s member that a SHADER-EXTRA-MAP's `data.member` names.
