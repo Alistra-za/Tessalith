@@ -163,7 +163,7 @@ Set **Format** to BC6H (or `format = "bc6h_uf16"`) on a smooth 16-bit colour bak
 
 **What it needs.** This is the one rule for the picker, `sdc.toml` and the command line. A colour type other than the cubemap takes BC6H when both of these hold:
 - The target is Community Shaders (`cs`). Under Vanilla BC6H is refused with `CFG-UNAVAILABLE`, which acknowledging doesn't lift.
-- The source is a float, or a non-float source of 16 bits per channel or more without varying alpha. An alpha channel at or near 255 everywhere counts as none.
+- The source is a float, or a non-float source of 16 bits per channel or more without varying alpha. Alpha counts as none when it is at or near 255 everywhere, or 255 apart from isolated specks ([the stray-noise rule](#types-what-each-file-becomes)). BC6H stores no alpha, so picking it by hand drops those specks; `cs-max` keeps `_s`, `_f` and landscape diffuse maps on BC7 then ([its row](Presets-and-Targets.md#built-in-presets)). <!-- D:NC2,NC14 -->
 
 A source that fails the second test greys BC6H in the picker and blocks it with `FMT-BC6H-SOURCE`; `--allow FMT-BC6H-SOURCE` lets that file through. The cubemap refuses BC6H outright.
 
