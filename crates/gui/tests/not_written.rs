@@ -1985,10 +1985,11 @@ fn a_stale_list_still_shows_a_linked_sidecar() {
 
 /// FS-C58, FS-C65: a `_sdc/generated.json` the last load saw as a link stands in the drawer's Not written section and
 /// under Review's "Not Tessalith's" until a reload sees a plain valid file. Catches a row only an export makes, and one
-/// that stays after the file is a plain one again.
+/// that stays after the file is a plain one again. FS-C71: the text is FS-C58's, pinned here, and Review's count of
+/// "Not Tessalith's" includes the link.
 #[test]
 fn a_linked_sidecar_shows_in_review_and_the_drawer_until_a_reload_sees_a_file() {
-    use sdc_gui::model::review::LINK_TEXT;
+    const LINK_TEXT: &str = "is a link; Tessalith neither reads nor replaces it";
     let d = tempfile::tempdir().unwrap();
     let mut m = ready_project(d.path(), &["a"]);
     let side = m.sets_doc.as_ref().unwrap().sidecar_path();
@@ -2021,6 +2022,8 @@ fn a_linked_sidecar_shows_in_review_and_the_drawer_until_a_reload_sees_a_file() 
         "never as a file it updates: {:?}",
         w.also_updated
     );
+    let count = m.written_text();
+    assert!(count.ends_with(" · Not Tessalith's (1)"), "{count}");
     let mut h = Harness::builder()
         .with_context_setup(|ctx| {
             sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");

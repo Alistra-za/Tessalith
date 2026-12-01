@@ -10,6 +10,7 @@ use crate::model::items::{alpha_asked, Decision};
 use crate::model::picker::{self, PickerPurpose, PickerSpec};
 use crate::model::review::{
     DiskState, JsonKind, JsonLine, ReviewWrites, LINK_TEXT, NOT_CHOSEN_ROOT, NO_EXPORT_FOLDER,
+    SIDECAR_LINK_TEXT,
 };
 use crate::model::{also, pbr_export, sets, Answer, AppModel};
 use eframe::egui;
@@ -877,7 +878,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                                     ui.add(egui::Label::new(text).truncate());
                                 }
                                 Footer::Link(path) => {
-                                    ui.add(egui::Label::new(format!("{}: {LINK_TEXT}", path.display())).truncate());
+                                    ui.add(egui::Label::new(format!("{}: {SIDECAR_LINK_TEXT}", path.display())).truncate());
                                 }
                                 Footer::Json(l) => {
                                     let fallback = (!folder_chosen).then(|| m.export_root());

@@ -183,7 +183,7 @@ impl NotWrittenTexts {
             self.link_listed = rows
                 .iter()
                 .any(|r| matches!(r.kind, RowKind::Sidecar { .. }) && r.entry.path == side);
-            let text = super::review::LINK_TEXT;
+            let text = super::review::SIDECAR_LINK_TEXT;
             let whole = format!("{}: {text}", side.display());
             NotWrittenText::new(&side, text.to_string(), whole)
         });

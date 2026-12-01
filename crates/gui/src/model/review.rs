@@ -167,8 +167,11 @@ pub const HOVER_ALSO_FOLDER: &str = "Every file in this folder is written or che
 /// Ruling 3c-50: the sentence a run-dependent entry's hover adds after its own (proposed to the owner).
 pub const HOVER_MARKED: &str = "It changes only if this export's new files change it.";
 
-/// FS-C52, FS-C58: what Review and the drawer say after the path of a file that is a link.
+/// FS-C52: what Review says after the path of a JSON file that is a link.
 pub const LINK_TEXT: &str = "is a link; Tessalith never replaces it";
+/// FS-C58, FS-C71: what Review and the drawer say after the path of a linked `_sdc/generated.json`, which is never read
+/// either (FS-C56).
+pub const SIDECAR_LINK_TEXT: &str = "is a link; Tessalith neither reads nor replaces it";
 
 /// Which writer can act on this path after Review. Display text is independent of this permission.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,7 +207,7 @@ pub struct ReviewWrites {
     pub kept: Vec<PathBuf>,
     pub protected: Vec<PathBuf>,
     /// FS-C58, FS-C65: the record files the last read saw as links (`_sdc/generated.json`), listed after `protected`
-    /// with `LINK_TEXT`: Tessalith never replaces them, so they are never among the files it updates.
+    /// with `SIDECAR_LINK_TEXT`: Tessalith never replaces them, so they are never among the files it updates.
     pub links: Vec<PathBuf>,
     pub known_writes: usize,
     pub also_updated: Vec<ReviewWrite>,
@@ -1826,9 +1829,10 @@ impl AppModel {
                 w.known_writes,
                 w.current.len()
             );
+            // FS-C71: the group counts every row it lists, a linked sidecar included.
             for (name, count) in [
                 ("Kept", w.kept.len()),
-                ("Not Tessalith's", w.protected.len()),
+                ("Not Tessalith's", w.protected.len() + w.links.len()),
             ] {
                 if count > 0 {
                     let _ = write!(line, " · {name} ({count})");
