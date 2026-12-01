@@ -2873,6 +2873,7 @@ fn kaiser_range_follows_the_swizzle_lanes() {
 fn kaiser_range_reads_the_exr_straight_maxima_when_set() {
     let mut a = peaks([1.5, 0.4, 0.2], 1.0);
     a.exr_stored = Some(engine::analyse::ExrStoredStats {
+        min: [0.0; 3],
         max: [0.75, 0.2, 0.1],
         nonfinite: [0; 3],
     });

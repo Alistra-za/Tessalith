@@ -38,14 +38,34 @@ pub fn can_upload_bc(supports_bc: bool, max_dim: u32, first: (u32, u32)) -> bool
 const F16_MAX: f32 = 65504.0;
 
 /// RGBA `f16`, little-endian, for an `Rgba16Float` texture. Values past the f16 range clamp to it (they would be inf).
+/// Note NC15: converted in chunks of [`F16_CHUNK`] values through half's slice conversion (F16C when the CPU has it),
+/// with the same clamp and rounding as one `f16::from_f32` per value.
 pub fn to_rgba16f(px: &[[f32; 4]]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(px.len() * 8);
-    for p in px {
-        for &v in p {
-            push_f16(&mut out, v);
+    let src = px.as_flattened();
+    let mut out = vec![0u8; src.len() * 2];
+    f32_to_f16_le(src, &mut out);
+    out
+}
+
+/// Values per conversion chunk: scratch is 16 KiB of `f32` plus 8 KiB of `f16`.
+const F16_CHUNK: usize = 4096;
+
+/// `src` as little-endian `f16` into `out` (`2 * src.len()` bytes), clamped to the f16 range.
+fn f32_to_f16_le(src: &[f32], out: &mut [u8]) {
+    use half::slice::HalfFloatSliceExt;
+    let mut clamped = [0f32; F16_CHUNK];
+    let mut halves = [half::f16::ZERO; F16_CHUNK];
+    for (s, o) in src.chunks(F16_CHUNK).zip(out.chunks_mut(F16_CHUNK * 2)) {
+        let c = &mut clamped[..s.len()];
+        for (d, &v) in c.iter_mut().zip(s) {
+            *d = v.clamp(-F16_MAX, F16_MAX);
+        }
+        let h = &mut halves[..s.len()];
+        h.convert_from_f32_slice(c);
+        for (b, x) in o.as_chunks_mut::<2>().0.iter_mut().zip(h.iter()) {
+            b.copy_from_slice(&x.to_le_bytes());
         }
     }
-    out
 }
 
 fn push_f16(out: &mut Vec<u8>, v: f32) {
@@ -287,5 +307,174 @@ mod tests {
         assert_eq!(h(1).to_f32(), -65504.0);
         assert_eq!(h(2).to_f32(), 65504.0);
         assert!(h(3).is_nan());
+    }
+
+    /// Today's per-value conversion, kept as the reference the fast path must match byte for byte.
+    fn f16_scalar(v: f32) -> [u8; 2] {
+        half::f16::from_f32(v.clamp(-F16_MAX, F16_MAX)).to_le_bytes()
+    }
+
+    /// `to_rgba16f` as base 61dd649f had it (`push_f16` is unchanged since), the "before" of the timing harness.
+    fn to_rgba16f_base_61dd649f(px: &[[f32; 4]]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(px.len() * 8);
+        for p in px {
+            for &v in p {
+                push_f16(&mut out, v);
+            }
+        }
+        out
+    }
+
+    fn to_rgba16f_scalar(px: &[[f32; 4]]) -> Vec<u8> {
+        px.iter().flatten().flat_map(|&v| f16_scalar(v)).collect()
+    }
+
+    fn srgb_codes_rgba16f_scalar(px: &[[f32; 4]]) -> Vec<u8> {
+        use engine::ops::linear_to_srgb;
+        let mut out = Vec::with_capacity(px.len() * 8);
+        for p in px {
+            for &v in &p[..3] {
+                out.extend_from_slice(&f16_scalar(linear_to_srgb(v)));
+            }
+            out.extend_from_slice(&f16_scalar(p[3]));
+        }
+        out
+    }
+
+    /// xorshift64: seeded, so a failure reproduces.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        /// Uniform in `lo..hi`.
+        fn range(&mut self, lo: f32, hi: f32) -> f32 {
+            lo + (self.next() >> 40) as f32 / (1u64 << 24) as f32 * (hi - lo)
+        }
+    }
+
+    fn fixture() -> Vec<[f32; 4]> {
+        let edge = [
+            0.0,
+            -0.0,
+            5.96e-8,
+            -5.96e-8,
+            2.98e-8,
+            3.0e-8,
+            6.1e-5,
+            -6.1e-5,
+            6.0e-5,
+            1.0,
+            -1.0,
+            65504.0,
+            -65504.0,
+            65519.0,
+            65520.0,
+            -65520.0,
+            1.0e6,
+            -1.0e6,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            -f32::NAN,
+            f32::MIN_POSITIVE,
+            f32::MAX,
+            f32::MIN,
+        ];
+        let mut vals = edge.to_vec();
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        vals.extend((0..10_000).map(|_| rng.range(-2.0, 70_000.0)));
+        // Padding the last pixel keeps the count a multiple of 4 (10 028 values), as the public interface needs. That is
+        // not a multiple of the 4096-value chunk, so the last chunk is partial (and ends in a four-value F16C tail).
+        vals.chunks(4)
+            .map(|c| std::array::from_fn(|i| c.get(i).copied().unwrap_or(0.5)))
+            .collect()
+    }
+
+    /// Bytes equal, except a NaN only has to stay a NaN (its payload is the CPU's choice).
+    fn assert_same_f16(fast: &[u8], scalar: &[u8], src: &[f32]) {
+        assert_eq!(fast.len(), scalar.len(), "length");
+        for (i, (a, b)) in fast.chunks(2).zip(scalar.chunks(2)).enumerate() {
+            if src[i].is_nan() {
+                assert!(
+                    half::f16::from_le_bytes([a[0], a[1]]).is_nan(),
+                    "value {i} is NaN"
+                );
+            } else {
+                assert_eq!(a, b, "value {i} = {:e}", src[i]);
+            }
+        }
+    }
+
+    #[test]
+    fn fast_conversion_matches_scalar() {
+        let px = fixture();
+        let flat: Vec<f32> = px.iter().flatten().copied().collect();
+        assert_same_f16(&to_rgba16f(&px), &to_rgba16f_scalar(&px), &flat);
+    }
+
+    /// Release timing for Note NC15: `cargo test --release -p sdc-gui -p sdc --lib time_f16_conversion -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing harness: run in release on a quiet machine"]
+    fn time_f16_conversion() {
+        let mut rng = Rng(0x1234_5678_9ABC_DEF1);
+        let mut levels = Vec::new();
+        let mut side = 4096usize;
+        loop {
+            levels.push(
+                (0..side * side)
+                    .map(|_| std::array::from_fn(|_| rng.range(-2.0, 70_000.0)))
+                    .collect::<Vec<[f32; 4]>>(),
+            );
+            if side == 1 {
+                break;
+            }
+            side /= 2;
+        }
+        for (name, convert) in [
+            (
+                "base 61dd649f",
+                to_rgba16f_base_61dd649f as fn(&[[f32; 4]]) -> Vec<u8>,
+            ),
+            ("to_rgba16f", to_rgba16f),
+        ] {
+            let mut ms = Vec::new();
+            for _ in 0..5 {
+                let t = std::time::Instant::now();
+                for l in &levels {
+                    // The buffer itself goes to black_box, so its writes cannot be dropped.
+                    let out = convert(l);
+                    std::hint::black_box(out.as_slice());
+                }
+                ms.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            ms.sort_by(f64::total_cmp);
+            eprintln!("{name} 4096^2 chain: median {:.1} ms, runs {ms:.1?}", ms[2]);
+        }
+    }
+
+    #[test]
+    fn srgb_codes_match_scalar() {
+        let px = fixture();
+        let flat: Vec<f32> = px
+            .iter()
+            .flat_map(|p| {
+                use engine::ops::linear_to_srgb;
+                [
+                    linear_to_srgb(p[0]),
+                    linear_to_srgb(p[1]),
+                    linear_to_srgb(p[2]),
+                    p[3],
+                ]
+            })
+            .collect();
+        assert_same_f16(
+            &srgb_codes_rgba16f(&px),
+            &srgb_codes_rgba16f_scalar(&px),
+            &flat,
+        );
     }
 }
