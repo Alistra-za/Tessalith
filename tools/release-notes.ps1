@@ -30,17 +30,27 @@ function ConvertTo-BBCodeInline([string]$Text) {
     }
     # A "[" in code gets a zero-width space after it: Nexus has no documented literal tag, and "[<ZWSP>b]" is not read as
     # a tag but looks the same. A copied code span carries the invisible character.
-    $Text = [regex]::Replace($Text, '`([^`]+)`', { param($m) & $keep "[font=Courier New]$($m.Groups[1].Value.Replace('[', "[$([char]0x200B)"))[/font]" })
+    # Only a "[" that could start a tag ("[b]", "[/url") gets it, so "items[0]" copies unchanged.
+    $Text = [regex]::Replace($Text, '`([^`]+)`', { param($m) & $keep "[font=Courier New]$([regex]::Replace($m.Groups[1].Value, '\[(?=/?[A-Za-z])', "[$([char]0x200B)"))[/font]" })
     # A destination that is not absolute (no scheme) is a path in the repository; the notes are read away from it.
-    $Text = [regex]::Replace($Text, '\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)', {
+    # A "//host/path" destination keeps its host. Parentheses in a destination nest to any depth, if balanced.
+    $Text = [regex]::Replace($Text, '\[([^\]]+)\]\(((?:[^()\s]|(?<o>\()|(?<-o>\)))+)(?(o)(?!))\)', {
             param($m)
             $dest = $m.Groups[2].Value
+            if ($dest.StartsWith('//')) { $dest = "https:$dest" }
             if ($dest -notmatch '^([a-z][a-z0-9+.-]*:|#)') { $dest = 'https://github.com/Alistra-za/Tessalith/blob/main/' + ($dest -replace '^(\./|/)+', '') }
             "[url=$(& $keep $dest)]$($m.Groups[1].Value)[/url]"
         })
-    $Text = [regex]::Replace($Text, '(?<![\w=\]])https?://(?:[^\s\[\]<>()*]|\([^\s\[\]<>()*]*\))+', {
+    # "_" and "*" stay in the URL, except a trailing run that closes an emphasis opened earlier in the line.
+    $Text = [regex]::Replace($Text, '(?<![\w=\]])https?://(?:[^\s\[\]<>()]|(?<o>\()|(?<-o>\)))+(?(o)(?!))', {
             param($m)
-            $url = $m.Value.TrimEnd('.', ',', ';', ':', '!', '?', '_')
+            $before = $m.Result('$`')
+            $url = $m.Value.TrimEnd('.', ',', ';', ':', '!', '?')
+            if ($url -match '([*_]+)$') {
+                $c = $Matches[1][0]
+                $isOpen = if ($c -eq '*') { $before.Contains('*') } else { $before -match '(?<!\w)_(?!\s)' }
+                if ($isOpen) { $url = $url.TrimEnd('*', '_').TrimEnd('.', ',', ';', ':', '!', '?') }
+            }
             (& $keep "[url]$url[/url]") + $m.Value.Substring($url.Length)
         })
     $Text = $Text -replace '\*\*(.+?)\*\*', '[b]$1[/b]'
