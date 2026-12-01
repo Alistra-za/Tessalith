@@ -306,7 +306,8 @@ pub fn end_lost_sources(
     }
 }
 /// The analysis pass 1 resolves a packed profile with: the packed image does not exist yet (DECISIONS Note M6).
-/// Pass 1 ignores rules that match on `alpha` (`layered_profile_placeholder`), so its alpha never decides anything.
+/// Pass 1 ignores rules that match on `alpha`, `source_alpha` or `min_bit_depth` (`layered_profile_placeholder`), so its
+/// alpha and depth never decide anything.
 fn placeholder() -> (Analysis, SourceInfo) {
     let info = SourceInfo {
         bit_depth: 8,

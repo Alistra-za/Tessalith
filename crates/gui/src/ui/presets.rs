@@ -964,7 +964,7 @@ fn suffixes(ui: &mut egui::Ui, pm: &PresetsModel, row: &Row, acts: &mut Vec<Act>
                 n => format!(" (overrides {n})"),
             };
             let alpha = if b.by_alpha {
-                " (+ rules by alpha)"
+                " (+ rules by alpha or bit depth)"
             } else {
                 ""
             };

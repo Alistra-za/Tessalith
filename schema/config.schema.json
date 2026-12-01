@@ -1664,6 +1664,16 @@
             "null"
           ]
         },
+        "min_bit_depth": {
+          "description": "The source has at least this many bits per channel (Note NC9); a float source counts as its own (16 or 32).\nA packed or derived output counts its deepest source. Never matched on a packed map before its image is\nassembled.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "set_has": {
           "default": null,
           "description": "The file's texture set contains a member with this suffix.",

@@ -1,0 +1,608 @@
+//! Note NC9: the `min_bit_depth` rule key and the opt-in `cs-max` preset (owner, 2026-11-30). Every test resolves
+//! files through `Engine::plan`, which applies rules; `PresetRegistry::profile` skips them.
+use engine::api::*;
+use engine::codes::Code;
+use engine::config::{
+    AlphaPolicy, Bc1Search, Effort, Format, MipFilter, SearchRadius, Subtype, Target,
+};
+use engine::events::*;
+use engine::overrides::parse_set;
+use engine::policy::{AcceptSuggestions, JobStatus, Provenance, ResolvedJob};
+use engine::shader::MeshAlpha;
+use image::{DynamicImage, ImageBuffer, Luma, Rgb, Rgba};
+use std::path::Path;
+use std::sync::Arc;
+
+const BLEND: MeshAlpha = MeshAlpha {
+    blend: true,
+    test: false,
+    threshold: 0,
+};
+
+const NO_ALPHA: MeshAlpha = MeshAlpha {
+    blend: false,
+    test: false,
+    threshold: 0,
+};
+
+fn put(dir: &Path, rel: &str, img: DynamicImage) {
+    let p = dir.join("in/textures").join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    img.save(p).unwrap();
+}
+
+/// A few bits of noise per texel, so no 4x4 block is a plane BC6H's modes fit alike.
+fn noise(x: u32, y: u32) -> u32 {
+    (x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663)).wrapping_mul(2_654_435_761) >> 21
+}
+
+/// 16-bit RGB in [0.05, 0.95] of the code range, ramps in R and G plus noise.
+fn rgb16_px(x: u32, y: u32, size: u32) -> [u16; 3] {
+    let ramp = |v: u32| 3000 + v * 56000 / size;
+    [
+        (ramp(x) + noise(x, y)) as u16,
+        (ramp(y) + noise(y, x)) as u16,
+        (20000 + noise(x + 7, y)) as u16,
+    ]
+}
+
+fn rgb16(size: u32) -> DynamicImage {
+    DynamicImage::ImageRgb16(ImageBuffer::from_fn(size, size, |x, y| {
+        Rgb(rgb16_px(x, y, size))
+    }))
+}
+
+fn rgba16(size: u32, alpha: impl Fn(u32, u32) -> u16) -> DynamicImage {
+    DynamicImage::ImageRgba16(ImageBuffer::from_fn(size, size, |x, y| {
+        let [r, g, b] = rgb16_px(x, y, size);
+        Rgba([r, g, b, alpha(x, y)])
+    }))
+}
+
+fn rgb8(size: u32) -> DynamicImage {
+    DynamicImage::ImageRgb8(ImageBuffer::from_fn(size, size, |x, y| {
+        Rgb([(x * 7 % 256) as u8, (y * 5 % 256) as u8, 90])
+    }))
+}
+
+fn rgba8(size: u32, alpha: u8) -> DynamicImage {
+    DynamicImage::ImageRgba8(ImageBuffer::from_fn(size, size, |x, y| {
+        Rgba([(x * 7 % 256) as u8, (y * 5 % 256) as u8, 90, alpha])
+    }))
+}
+
+/// A linear float RGB at or below `peak`.
+fn rgb32f(size: u32, peak: f32) -> DynamicImage {
+    DynamicImage::ImageRgb32F(ImageBuffer::from_fn(size, size, |x, y| {
+        let t = (x + y) as f32 / (2 * size - 2) as f32;
+        Rgb([0.05 + (peak - 0.05) * t, 0.3, 0.2])
+    }))
+}
+
+/// A 16-bit alpha ramp: alpha varies.
+fn ramp16(size: u32) -> impl Fn(u32, u32) -> u16 {
+    move |x, _| (x * 65535 / (size - 1)) as u16
+}
+
+/// The three isolated alpha-0 texels of a 64 x 64 mask: under Note FM34's 0.1 % share, so analysis classes the alpha
+/// `constant255`, and each in its own 4x4 block.
+const SPECKS: [(u32, u32); 3] = [(5, 6), (33, 17), (50, 58)];
+
+fn request(dir: &Path, preset: Option<&str>, sets: &[&str]) -> BatchRequest {
+    let mut req = BatchRequest::new(vec![dir.join("in")], dir.join("out"), Target::Cs);
+    req.recursive = true;
+    req.validate = true;
+    req.accept = AcceptSuggestions::High;
+    req.preset = preset.map(str::to_string);
+    req.overrides = sets.iter().map(|s| parse_set(s).unwrap()).collect();
+    req
+}
+
+fn plan_req(req: BatchRequest) -> Plan {
+    let rep = Reporter::new(Arc::new(NullSink), "cs-max");
+    Engine::new()
+        .unwrap()
+        .plan(req, &rep, &CancelToken::default())
+        .unwrap()
+}
+
+fn plan(dir: &Path, preset: Option<&str>, sets: &[&str]) -> Plan {
+    plan_req(request(dir, preset, sets))
+}
+
+fn plan_mesh(dir: &Path, preset: &str, mesh: &[(&str, MeshAlpha)]) -> Plan {
+    let mut req = request(dir, Some(preset), &[]);
+    req.mesh_alpha = mesh
+        .iter()
+        .map(|(k, v)| (k.to_string(), vec![*v]))
+        .collect();
+    plan_req(req)
+}
+
+/// A plan of `in/` with the project `sdc.toml` text `config`.
+fn plan_config(dir: &Path, config: &str) -> Plan {
+    let mut req = request(dir, None, &[]);
+    req.project_config_inline =
+        Some(engine::presets::ConfigFile::parse(config, "sdc.toml").unwrap());
+    plan_req(req)
+}
+
+/// Encodes every Ready job of `p`; none may fail.
+fn run(p: Plan) {
+    let rep = Reporter::new(Arc::new(NullSink), "cs-max");
+    let s = Engine::new()
+        .unwrap()
+        .run(p, &rep, &CancelToken::default())
+        .unwrap();
+    assert_eq!((s.failed, s.validation_failed), (0, 0));
+}
+
+fn job<'a>(p: &'a Plan, name: &str) -> &'a ResolvedJob {
+    p.jobs
+        .iter()
+        .find(|j| j.input.file_name().unwrap() == name)
+        .unwrap_or_else(|| panic!("no job for {name}: {:#?}", p.jobs))
+}
+
+fn from_rule(j: &ResolvedJob, field: &str) -> bool {
+    matches!(j.provenance.get(field), Some(Provenance::Rule(_)))
+}
+
+fn codes(j: &ResolvedJob) -> Vec<Code> {
+    j.warnings.iter().map(|w| w.code).collect()
+}
+
+fn dds(dir: &Path, rel: &str) -> engine::dds::DdsFile {
+    let b = std::fs::read(dir.join("out/textures").join(rel)).unwrap();
+    engine::dds::read_dds(&b).unwrap()
+}
+
+/// `min_bit_depth = 16` matches a 16-bit and a 32-bit float source, not an 8-bit one; `min_bit_depth = 32` matches the
+/// float source alone, so a float counts as its own depth (32), not as "deep enough".
+#[test]
+fn min_bit_depth_matches_by_source_depth() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "a/deep.png", rgb16(16));
+    put(d.path(), "a/float.tif", rgb32f(16, 0.9));
+    put(d.path(), "a/plain.png", rgb8(16));
+    let p = plan_config(
+        d.path(),
+        r#"
+[[rules]]
+match = { min_bit_depth = 16 }
+overrides = { encoder = { bc1_search = "fast" } }
+
+[[rules]]
+match = { min_bit_depth = 32 }
+overrides = { resize_floor = 64 }
+"#,
+    );
+    // (file, min 16, min 32)
+    for (name, sixteen, thirty_two) in [
+        ("deep.png", true, false),
+        ("float.tif", true, true),
+        ("plain.png", false, false),
+    ] {
+        let j = job(&p, name);
+        assert_eq!(
+            (
+                from_rule(j, "encoder.bc1_search"),
+                from_rule(j, "resize_floor")
+            ),
+            (sixteen, thirty_two),
+            "{name}: {:?}",
+            j.provenance
+        );
+    }
+}
+
+/// Like `alpha` and `source_alpha`, the key never matches a packed map's pass-one placeholder (8-bit facts, which a
+/// `min_bit_depth = 8` rule would match); pass two resolves the assembled image, whose deepest source is 8-bit, and
+/// applies it.
+#[test]
+fn min_bit_depth_ignores_the_pack_placeholder() {
+    use engine::discover::{InputFile, InputKind};
+    use engine::group::TextureSet;
+    use engine::image::{Rgba32F, SourceInfo};
+    use engine::policy::{layered_profile, layered_profile_placeholder, FileFacts, ResolveCtx};
+    const RULE: &str = r#"
+[[rules]]
+match = { min_bit_depth = 8 }
+overrides = { encoder = { bc1_search = "fast" } }
+"#;
+    let reg = engine::presets::PresetRegistry::builtin().unwrap();
+    let project = engine::presets::ConfigFile::parse(RULE, "sdc.toml").unwrap();
+    let allow = std::collections::BTreeSet::new();
+    let ctx = ResolveCtx {
+        target: Target::Cs,
+        registry: &reg,
+        preset: "cs-quality",
+        user_config: None,
+        project_config: Some(&project),
+        overrides: &[],
+        accept: AcceptSuggestions::High,
+        allow: &allow,
+        files: &engine::overrides::NO_FILE_SCOPES,
+        shaders: &engine::policy::NO_SHADERS,
+        mesh_alpha: &engine::policy::NO_MESH_ALPHA,
+    };
+    // The placeholder's own facts (`pack::plan::placeholder`).
+    let info = SourceInfo {
+        bit_depth: 8,
+        channels: 4,
+        has_alpha: true,
+        is_float: false,
+        stored_half: false,
+    };
+    let analysis = engine::analyse::analyse(&Rgba32F::new(4, 4, [0.5; 4]), &info);
+    let input = InputFile {
+        path: "x_rmaos.png".into(),
+        rel: "x_rmaos.png".into(),
+        game_path: "textures/a/x_rmaos.png".into(),
+        output: "x_rmaos.dds".into(),
+        kind: InputKind::Image,
+        real_rel: None,
+    };
+    let set = TextureSet {
+        key: "k".into(),
+        members: vec![0],
+        suffixes: ["rmaos".to_string()].into_iter().collect(),
+        shared_skin: false,
+        shares: vec![],
+    };
+    let facts = FileFacts {
+        input: &input,
+        suffix: Some("rmaos"),
+        alias: None,
+        set: &set,
+        analysis: &analysis,
+        info: &info,
+    };
+    let fired = |prov: &std::collections::BTreeMap<String, Provenance>| {
+        matches!(prov.get("encoder.bc1_search"), Some(Provenance::Rule(_)))
+    };
+    let (_, real) = layered_profile(&ctx, &facts, Subtype::Rmaos).unwrap();
+    assert!(fired(&real), "the same facts resolved for real match");
+    let (_, placeholder) = layered_profile_placeholder(&ctx, &facts, Subtype::Rmaos).unwrap();
+    assert!(!fired(&placeholder), "{placeholder:?}");
+    // Pass two: a lone 8-bit roughness map packs into an RMAOS, and the rule applies to the assembled image.
+    let d = tempfile::tempdir().unwrap();
+    put(
+        d.path(),
+        "a/iron_roughness.png",
+        DynamicImage::ImageLuma8(ImageBuffer::from_fn(64, 64, |x, _| Luma([(x * 4) as u8]))),
+    );
+    let p = plan_config(d.path(), RULE);
+    let packed = p
+        .jobs
+        .iter()
+        .find(|j| j.output.ends_with("textures/a/iron_rmaos.dds"))
+        .unwrap_or_else(|| panic!("no packed job: {:#?}", p.jobs));
+    assert_eq!(packed.profile.subtype, Subtype::Rmaos);
+    assert_eq!(packed.profile.encoder.bc1_search, Bc1Search::Fast);
+    assert!(fired(&packed.provenance), "{:?}", packed.provenance);
+}
+
+/// 16-bit colour without alpha is BC6H, Ready: an opaque diffuse (no channel, and alpha 65535 throughout), a PBR
+/// albedo and a PBR emissive (which `cs-quality` keeps on BC7), and the data-alpha maps (`_s`, `_f`, a landscape
+/// diffuse) with no alpha channel or alpha exactly 65535. An 8-bit diffuse stays BC7, unblocked. Every job searches
+/// at the top: effort Max, BC4/BC5 radius Max, BC1 search Default.
+#[test]
+fn max_gives_16_bit_colour_without_alpha_bc6h() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "a/wall.png", rgb16(16));
+    put(d.path(), "a/glass.png", rgba16(16, |_, _| 65535));
+    put(d.path(), "a/plain.png", rgb8(16));
+    put(d.path(), "pbr/rock.png", rgb16(16));
+    put(d.path(), "pbr/rock_rmaos.png", rgb8(16));
+    put(d.path(), "pbr/rock_g.png", rgb16(16));
+    put(d.path(), "pbr/rock_s.png", rgb16(16));
+    put(d.path(), "pbr/rock_f.png", rgba16(16, |_, _| 65535));
+    put(d.path(), "landscape/dirt.png", rgb16(16));
+    let max = plan(d.path(), Some("cs-max"), &[]);
+    for (name, st) in [
+        ("wall.png", Subtype::Diffuse),
+        ("glass.png", Subtype::Diffuse),
+        ("rock.png", Subtype::PbrAlbedo),
+        ("rock_g.png", Subtype::PbrEmissive),
+        ("rock_s.png", Subtype::PbrSubsurface),
+        ("rock_f.png", Subtype::PbrFuzz),
+        ("dirt.png", Subtype::LandscapeDiffuse),
+    ] {
+        let j = job(&max, name);
+        assert_eq!(j.profile.subtype, st, "{name}");
+        assert_eq!(
+            (j.profile.format, from_rule(j, "format")),
+            (Format::Bc6hUf16, true),
+            "{name}: {:?}",
+            j.provenance
+        );
+        assert_eq!(j.status, JobStatus::Ready, "{name}: {:?}", j.warnings);
+    }
+    let plain = job(&max, "plain.png");
+    assert_eq!(plain.profile.format, Format::Bc7);
+    assert_eq!(plain.status, JobStatus::Ready, "{:?}", plain.warnings);
+    assert!(!codes(plain).contains(&Code::FmtBc6hSource));
+    for j in &max.jobs {
+        let e = &j.profile.encoder;
+        assert_eq!(
+            (e.effort, e.bc45_search_radius, e.bc1_search),
+            (Effort::Max, SearchRadius::Max, Bc1Search::Default),
+            "{}",
+            j.input.display()
+        );
+    }
+    let quality = plan(d.path(), Some("cs-quality"), &[]);
+    assert_eq!(job(&quality, "rock_g.png").profile.format, Format::Bc7);
+}
+
+/// Every sub-type's preset profile under `cs` searches at the top; `perceptual` and the weights stay as in Quality.
+#[test]
+fn max_sets_every_search_to_its_top() {
+    let r = engine::presets::PresetRegistry::builtin().unwrap();
+    for st in Subtype::ALL {
+        let max = r.profile("cs-max", Target::Cs, st).unwrap();
+        let quality = r.profile("cs-quality", Target::Cs, st).unwrap();
+        let e = &max.encoder;
+        assert_eq!(
+            (e.effort, e.bc45_search_radius, e.bc1_search),
+            (Effort::Max, SearchRadius::Max, Bc1Search::Default),
+            "{st:?}"
+        );
+        assert_eq!(
+            (e.perceptual, e.bc1_weights, e.bc7_flat_tolerance),
+            (
+                quality.encoder.perceptual,
+                quality.encoder.bc1_weights,
+                quality.encoder.bc7_flat_tolerance
+            ),
+            "{st:?}"
+        );
+    }
+}
+
+/// Where BC6H would lose alpha, the map stays BC7 and Ready: a 16-bit albedo with varying alpha, whether the meshes
+/// or a file-level `remove` drop it; a 16-bit fuzz map with a varying weight (alpha kept as data); an opaque 8-bit
+/// fuzz map.
+#[test]
+fn max_keeps_bc7_where_alpha_varies_or_the_source_is_8_bit() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "pbr/wall.png", rgba16(64, ramp16(64)));
+    put(d.path(), "pbr/wall_rmaos.png", rgb8(64));
+    put(d.path(), "pbr/wall_f.png", rgba16(64, ramp16(64)));
+    put(d.path(), "pbr/iron.png", rgb8(64));
+    put(d.path(), "pbr/iron_rmaos.png", rgb8(64));
+    put(d.path(), "pbr/iron_f.png", rgba8(64, 255));
+    let by_mesh = plan_mesh(d.path(), "cs-max", &[("textures/pbr/wall", NO_ALPHA)]);
+    let by_file = plan(
+        d.path(),
+        Some("cs-max"),
+        &["file:**/wall.png.alpha.policy=remove"],
+    );
+    for (how, p) in [("mesh", &by_mesh), ("file", &by_file)] {
+        let j = job(p, "wall.png");
+        assert_eq!(j.profile.subtype, Subtype::PbrAlbedo, "{how}");
+        assert_eq!(
+            (j.profile.format, j.profile.alpha.policy),
+            (Format::Bc7, AlphaPolicy::Remove),
+            "{how}"
+        );
+        assert_eq!(j.status, JobStatus::Ready, "{how}: {:?}", j.warnings);
+    }
+    for (name, policy) in [
+        ("wall_f.png", AlphaPolicy::Data),
+        ("iron_f.png", AlphaPolicy::Data),
+    ] {
+        let j = job(&by_file, name);
+        assert_eq!(j.profile.subtype, Subtype::PbrFuzz, "{name}");
+        assert_eq!(
+            (j.profile.format, j.profile.alpha.policy),
+            (Format::Bc7, policy),
+            "{name}"
+        );
+        assert_eq!(j.status, JobStatus::Ready, "{name}: {:?}", j.warnings);
+    }
+}
+
+/// A 16-bit landscape diffuse whose alpha mask has a few isolated zeros (`constant255`) is no `absent` or `opaque`
+/// source, so it stays BC7, and the zeros decode as 0.
+#[test]
+fn max_keeps_a_landscape_mask_with_zero_specks_in_bc7() {
+    let d = tempfile::tempdir().unwrap();
+    put(
+        d.path(),
+        "landscape/mud.png",
+        rgba16(64, |x, y| if SPECKS.contains(&(x, y)) { 0 } else { 65535 }),
+    );
+    let p = plan(d.path(), Some("cs-max"), &["encoder.effort=ultrafast"]);
+    let j = job(&p, "mud.png");
+    assert_eq!(j.profile.subtype, Subtype::LandscapeDiffuse);
+    assert_eq!(j.profile.format, Format::Bc7);
+    assert_eq!(j.status, JobStatus::Ready, "{:?}", j.warnings);
+    run(p);
+    let f = dds(d.path(), "landscape/mud.dds");
+    let (w, h, r) = f.levels[0].clone();
+    let engine::decode::Decoded::Ldr(px) =
+        engine::decode::decode_level(f.format, w, h, &f.data[r]).unwrap()
+    else {
+        panic!("BC7 decodes to 8-bit")
+    };
+    for (x, y) in SPECKS {
+        assert_eq!(px[(y * w + x) as usize][3], 0, "speck at {x},{y}");
+    }
+}
+
+/// The unscoped Kaiser: an opaque albedo (BC7 or BC6H) keeps it; a blended albedo and a normal map fall back to box,
+/// Ready, with CFG-FILTER-IGNORED and no CFG-INVALID; a float glow above 1 takes tent with CFG-FILTER-RANGE (LZ2).
+#[test]
+fn max_uses_kaiser_where_it_is_allowed() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "pbr/rock.png", rgb8(64));
+    put(d.path(), "pbr/rock_rmaos.png", rgb8(64));
+    put(d.path(), "pbr/deep.png", rgb16(64));
+    put(d.path(), "pbr/deep_rmaos.png", rgb8(64));
+    put(d.path(), "pbr/veil.png", rgba8(64, 128));
+    put(d.path(), "pbr/veil_rmaos.png", rgb8(64));
+    put(d.path(), "a/wall_n.png", rgb8(64));
+    put(d.path(), "a/lamp_g.tif", rgb32f(64, 4.0));
+    let p = plan_mesh(d.path(), "cs-max", &[("textures/pbr/veil", BLEND)]);
+    for (name, format) in [("rock.png", Format::Bc7), ("deep.png", Format::Bc6hUf16)] {
+        let j = job(&p, name);
+        assert_eq!(j.profile.subtype, Subtype::PbrAlbedo, "{name}");
+        assert_eq!(
+            (j.profile.format, j.profile.mips.filter),
+            (format, MipFilter::Kaiser),
+            "{name}"
+        );
+        assert_eq!(
+            j.provenance["mips.filter"],
+            Provenance::Preset("cs-max".into()),
+            "{name}"
+        );
+        assert_eq!(j.status, JobStatus::Ready, "{name}: {:?}", j.warnings);
+    }
+    let veil = job(&p, "veil.png");
+    assert_eq!(veil.profile.alpha.policy, AlphaPolicy::Blend);
+    for (name, st) in [
+        ("veil.png", Subtype::PbrAlbedo),
+        ("wall_n.png", Subtype::Normal),
+    ] {
+        let j = job(&p, name);
+        assert_eq!(j.profile.subtype, st, "{name}");
+        assert_eq!(
+            (j.profile.mips.filter, &j.provenance["mips.filter"]),
+            (MipFilter::Box, &Provenance::Fallback),
+            "{name}"
+        );
+        assert!(
+            codes(j).contains(&Code::CfgFilterIgnored),
+            "{name}: {:?}",
+            j.warnings
+        );
+        assert!(
+            !codes(j).contains(&Code::CfgInvalid),
+            "{name}: {:?}",
+            j.warnings
+        );
+        assert_eq!(j.status, JobStatus::Ready, "{name}: {:?}", j.warnings);
+    }
+    let lamp = job(&p, "lamp_g.tif");
+    assert_eq!(lamp.profile.subtype, Subtype::Glow);
+    assert_eq!(
+        (lamp.profile.format, lamp.profile.mips.filter),
+        (Format::Bc6hUf16, MipFilter::Tent)
+    );
+    assert!(
+        codes(lamp).contains(&Code::CfgFilterRange),
+        "{:?}",
+        lamp.warnings
+    );
+    assert_eq!(lamp.status, JobStatus::Ready, "{:?}", lamp.warnings);
+}
+
+/// P3: an in-range 16-bit diffuse in BC6H (sRGB-encoded storage) at effort Max encodes its base at the value level,
+/// `VeryslowValue`, not at Max's own `VeryslowPeak`: the written payload equals an encode of the same halves at the
+/// value level, and the fixture tells the two levels apart.
+#[test]
+fn an_in_range_encoded_colour_bc6h_takes_the_value_level() {
+    use encoders_sys::Bc6hLevel as L;
+    use engine::ops::{domain_for, preprocess_with, Domain, SourceTransfer};
+    use engine::quantize::{to_encoder_input, EncoderInput};
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "a/wall.png", rgb16(16));
+    let p = plan(d.path(), Some("cs-max"), &[]);
+    let j = job(&p, "wall.png").clone();
+    assert_eq!(
+        (j.profile.format, j.profile.encoder.effort),
+        (Format::Bc6hUf16, Effort::Max)
+    );
+    assert_eq!(domain_for(&j.profile), Domain::HdrSrgb);
+    run(p);
+    let (img, info) = engine::load::load_image(&j.input).unwrap();
+    let work = preprocess_with(
+        img,
+        &j.profile,
+        SourceTransfer::for_profile(&info, &j.profile),
+    );
+    let chain = engine::mips::build_chain(&work, &j.profile);
+    let EncoderInput::Hdr(px) = to_encoder_input(&chain[0], &work, &j.profile) else {
+        panic!("not half-float input")
+    };
+    assert!(px.iter().all(|q| q[..3].iter().all(|&c| c <= 0x3C00)));
+    let at = |l: L| {
+        let mut out = vec![0u8; 16 / 4 * (16 / 4) * 16];
+        encoders_sys::bc6h_compress_rows(&px, 16, 16, &mut out, l);
+        out
+    };
+    let (peak, value) = (at(L::VeryslowPeak), at(L::VeryslowValue));
+    assert_ne!(peak, value, "the fixture does not tell the levels apart");
+    let f = dds(d.path(), "a/wall.dds");
+    let (w, h, r) = f.levels[0].clone();
+    assert_eq!((w, h), (16, 16));
+    assert!(f.data[r] == value, "the base is not at the value level");
+}
+
+/// The BC6H rules cover every colour type but the cubemap, the data-alpha three (`_s`, `_f`, landscape diffuse) only
+/// under `absent` and `opaque` and the rest only under `not_varying`, and each type they name allows BC6H under `cs`,
+/// so the rules never write a format the type refuses.
+#[test]
+fn max_bc6h_rules_cover_the_colour_types_that_allow_it() {
+    use engine::config::{Category, ColorTag};
+    use engine::presets::SourceAlpha;
+    use std::collections::BTreeSet;
+    let r = engine::presets::PresetRegistry::builtin().unwrap();
+    let data: BTreeSet<Subtype> = [
+        Subtype::PbrSubsurface,
+        Subtype::PbrFuzz,
+        Subtype::LandscapeDiffuse,
+    ]
+    .into();
+    let rules = &r.get("cs-max").unwrap().rules;
+    for rule in rules {
+        assert_eq!(rule.matcher.min_bit_depth, Some(16), "{rule:?}");
+        assert_eq!(rule.overrides["format"], "bc6h_uf16", "{rule:?}");
+        assert_eq!(rule.overrides["color"]["tag"], "n/a", "{rule:?}");
+    }
+    let under = |a: SourceAlpha| -> BTreeSet<Subtype> {
+        rules
+            .iter()
+            .filter(|r| r.matcher.source_alpha == Some(a))
+            .flat_map(|r| r.matcher.subtypes.iter().copied())
+            .collect()
+    };
+    let colour: BTreeSet<Subtype> = Subtype::ALL
+        .into_iter()
+        .filter(|s| s.category() == Category::Color && *s != Subtype::Cubemap)
+        .collect();
+    let plain: BTreeSet<Subtype> = colour.difference(&data).copied().collect();
+    assert_eq!(under(SourceAlpha::NotVarying), plain);
+    assert_eq!(under(SourceAlpha::Absent), data);
+    assert_eq!(under(SourceAlpha::Opaque), data);
+    for st in colour {
+        assert!(
+            engine::policy::allowed_encodings(st, Target::Cs)
+                .contains(&(Format::Bc6hUf16, ColorTag::NotApplicable)),
+            "{st:?}"
+        );
+    }
+}
+
+/// The preset loads and passes its own check, opt-in for `cs`: `cs-quality` stays the target default.
+#[test]
+fn max_is_an_opt_in_cs_preset() {
+    let r = engine::presets::PresetRegistry::builtin().unwrap();
+    let p = r.get("cs-max").unwrap();
+    assert_eq!(
+        (p.version.as_str(), p.base.as_deref(), p.target, p.hidden),
+        ("3.3.0", Some("cs-quality"), Some(Target::Cs), false)
+    );
+    assert_eq!(
+        p.description,
+        "CS – Max: BC6H for 16-bit colour without alpha, Kaiser mips where allowed, every encoder search at its maximum."
+    );
+    r.check_preset("cs-max").unwrap();
+    assert_eq!(
+        engine::presets::default_preset_for(Target::Cs),
+        "cs-quality"
+    );
+}

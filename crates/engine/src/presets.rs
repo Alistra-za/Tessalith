@@ -36,12 +36,13 @@ pub fn user_presets_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("sdc").join("presets"))
 }
 
-const BUILTIN: [&str; 7] = [
+const BUILTIN: [&str; 8] = [
     include_str!("../../../presets/sdc-base.toml"),
     include_str!("../../../presets/cs-quality.toml"),
     include_str!("../../../presets/vanilla-quality.toml"),
     include_str!("../../../presets/cs-compact.toml"),
     include_str!("../../../presets/cs-standard.toml"),
+    include_str!("../../../presets/cs-max.toml"),
     include_str!("../../../presets/vanilla-compact.toml"),
     include_str!("../../../presets/fast-preview.toml"),
 ];
@@ -133,6 +134,11 @@ pub struct RuleMatch {
     /// Never matched on a packed map before its image is assembled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_alpha: Option<SourceAlpha>,
+    /// The source has at least this many bits per channel (Note NC9); a float source counts as its own (16 or 32).
+    /// A packed or derived output counts its deepest source. Never matched on a packed map before its image is
+    /// assembled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_bit_depth: Option<u8>,
     /// M6 Track D (DECISIONS Note T2): the sub-type being resolved is one of these; empty = any. Matched only when the
     /// profile is layered, so a rule that names sub-types here never decides a sub-type.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
