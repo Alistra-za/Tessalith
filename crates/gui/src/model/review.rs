@@ -1010,14 +1010,29 @@ impl AppModel {
                 marked,
             })
         };
-        // `save()` first: `sdc.toml` when it holds unsaved edits.
-        if let (Some(p), Some(_)) = (&self.project, self.pending_files_save()) {
-            put(
-                WriteKind::Other,
-                p.path().to_path_buf(),
-                HOVER_SDC_TOML,
-                false,
-            );
+        // `save()` first: `sdc.toml` when it holds unsaved edits whose text differs from the file's. FS-C88, FS-C89:
+        // Save adopts equal bytes without a write, so an unchanged file is not listed, unless Save still removes its
+        // crash `.recovery` sibling, which counts under it (3c-48).
+        if let (Some(p), Some(source)) = (&self.project, self.pending_files_save()) {
+            let text = match source {
+                super::FilesSave::Live => Some(p.text()),
+                super::FilesSave::Stashed => p.stashed_edits(),
+            };
+            self.writes_fs_query();
+            let unchanged = text
+                .is_some_and(|t| std::fs::read(p.path()).ok().as_deref() == Some(t.as_bytes()))
+                && {
+                    self.writes_fs_query();
+                    !crate::crash_log::recovery_path(p.path()).exists()
+                };
+            if !unchanged {
+                put(
+                    WriteKind::Other,
+                    p.path().to_path_buf(),
+                    HOVER_SDC_TOML,
+                    false,
+                );
+            }
         }
         if let (Some(d), Some(r)) = (doc, &preview) {
             // `save()` writes unsaved edits; `save_record` writes the document's text after a record, which changes the

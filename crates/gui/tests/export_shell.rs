@@ -296,7 +296,8 @@ fn review_splits_will_be_written_from_up_to_date() {
     let files = m.project.as_ref().unwrap();
     assert!(files.user_dirty());
     let files_path = files.path().to_owned();
-    // A save that rewrites identical bytes also removes this document's recovery file.
+    // A save of identical bytes adopts them (FS-C88) but still removes this document's recovery file, so Review lists
+    // the document (FS-C89, 3c-48).
     std::fs::write(sdc_gui::crash_log::recovery_path(&files_path), "restore").unwrap();
     m.open_review();
     idle(&mut m);
@@ -3812,8 +3813,11 @@ fn export_and_get_project_list(m: &mut AppModel) -> Vec<std::path::PathBuf> {
     list.also_updated.iter().map(|e| e.path.clone()).collect()
 }
 
+/// FS-C88, FS-C89: undoing back to the saved text leaves Save nothing to change. `sdc.toml`'s equal bytes are adopted,
+/// so the file is not rewritten, and Review does not list it. A real edit is still listed
+/// (`a_recovery_file_removed_by_a_listed_save_counts_under_the_document`).
 #[test]
-fn review_lists_save_first_rewrite_after_undoing_a_saved_type_edit() {
+fn review_omits_an_unchanged_sdc_toml_after_undoing_a_saved_type_edit() {
     use std::time::SystemTime;
     let d = tempfile::tempdir().unwrap();
     let mut m = support::opened_chosen_decided(d.path());
@@ -3846,12 +3850,16 @@ fn review_lists_save_first_rewrite_after_undoing_a_saved_type_edit() {
     assert_eq!(doc.text().as_bytes(), saved);
     assert!(!doc.is_dirty() && doc.user_dirty());
     let list = export_and_get_project_list(&mut m);
-    assert_ne!(std::fs::metadata(&file).unwrap().modified().unwrap(), old);
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().modified().unwrap(),
+        old,
+        "equal bytes are adopted, not rewritten"
+    );
     assert_eq!(std::fs::read(&file).unwrap(), saved);
     idle(&mut m);
     assert!(
-        list.contains(&file),
-        "Review omitted the rewritten sdc.toml"
+        !list.contains(&file),
+        "Review listed an sdc.toml that Save leaves unchanged"
     );
 }
 
