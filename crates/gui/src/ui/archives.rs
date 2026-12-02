@@ -68,8 +68,7 @@ pub const NOT_COUNTED: &str =
                                (excluded).";
 /// A refused Create's first and last lines.
 pub const IN_THE_WAY: &str = "No archives or plugins were written. These files are in the way:";
-pub const MOVE_THEM: &str =
-    "Tessalith did not write them, so it does not replace them. Move them and create again.";
+pub const MOVE_THEM: &str = "Move the listed files and create again.";
 /// The running Create's Cancel, once pressed.
 pub const CREATE_STOPPING_HOVER: &str = "The create is already stopping";
 

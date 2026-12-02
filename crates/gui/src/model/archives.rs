@@ -1200,8 +1200,8 @@ impl ArchivesModel {
     }
 
     /// Chooses the folder to pack: an empty name becomes `default_name(folder)` and an empty destination
-    /// `<folder> packed` beside it, as in the Pack dialog. The picked files belong to the old folder and go. Nothing
-    /// changes while a job runs or a result shows.
+    /// `<folder> packed` beside it, as in the Pack dialog. Choosing a different folder clears its picked files.
+    /// Nothing changes while a job runs or a result shows.
     pub fn set_create_input(&mut self, folder: PathBuf) {
         if !matches!(self.job, Job::Idle) {
             return;
@@ -1212,6 +1212,11 @@ impl ArchivesModel {
         }
         if d.dest.is_none() {
             d.dest = packed_beside(&folder);
+        }
+        if d.input.as_deref().is_some_and(|input| {
+            input == folder.as_path() || same_folder(input, &folder) == Some(true)
+        }) {
+            return;
         }
         d.input = Some(folder);
         d.exclude_files.clear();

@@ -1752,8 +1752,8 @@ use sdc_gui::model::archives::{
 };
 use sdc_gui::settings::{ArchivesSettings, GuiSettings};
 use sdc_gui::ui::archives::{
-    CREATE_STOPPING_HOVER, EXCEPT_NAME, EXCLUDE_FILE, EXCLUDE_NAME, IN_THE_WAY, MOVE_THEM,
-    NOT_CHOSEN, STORED_LINE,
+    CREATE_STOPPING_HOVER, EXCEPT_NAME, EXCLUDE_FILE, EXCLUDE_NAME, IN_THE_WAY, NOT_CHOSEN,
+    STORED_LINE,
 };
 use std::path::Path;
 use vfs::archive::{CreateReport, ForeignWhy, Mode};
@@ -2113,7 +2113,11 @@ fn a_foreign_archive_is_refused_and_listed() {
         e => panic!("want Foreign, got {e:?}"),
     }
     h.get_by_label(IN_THE_WAY);
-    h.get_by_label(MOVE_THEM);
+    assert!(
+        h.query_by_label("Move the listed files and create again.")
+            .is_some(),
+        "the Foreign result should tell the user to move the listed files"
+    );
     let row = h
         .get_by_label_contains("not written by Tessalith")
         .value()
@@ -2431,6 +2435,64 @@ fn picks_last_one_run() {
 }
 
 #[test]
+fn create_packs_an_exception_and_lists_the_excluded_file() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("MyMod");
+    for rel in ["interface/menu.swf", "interface/keep.swf", "meshes/a.nif"] {
+        let p = input.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b"fixture").unwrap();
+    }
+    let dest = fx.dir.path().join("out");
+    let path = fx.dir.path().join("gui.toml");
+    let mut h = app_create(&path, &input, &dest);
+    retype(&mut h, Role::MultilineTextInput, EXCLUDE_NAME, &["*.swf"]);
+    retype(
+        &mut h,
+        Role::MultilineTextInput,
+        EXCEPT_NAME,
+        &["interface\\keep.swf"],
+    );
+    run_create(&mut h);
+    let archive = vfs::archive::Archive::open(&dest.join("MyMod.bsa")).unwrap();
+    let names: BTreeSet<_> = (0..archive.items().len())
+        .map(|i| archive.stored_name(i))
+        .collect();
+    assert_eq!(
+        names,
+        BTreeSet::from(["interface\\keep.swf".into(), "meshes\\a.nif".into()])
+    );
+    h.get_by_label("interface\\menu.swf (excluded)");
+}
+
+#[test]
+fn choosing_the_same_folder_keeps_the_picked_file() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    let key = "meshes\\a\\one.nif";
+    dialogs(h.state(), vec![Some(input.join(key)), Some(input.clone())]);
+    h.get_by_role_and_label(Role::Button, EXCLUDE_FILE).click();
+    answered(&mut h);
+    h.get_by_label(key);
+    h.get_by_role_and_label(Role::Button, "Choose the folder to pack")
+        .click();
+    answered(&mut h);
+    let row_remains = h.query_by_label(key).is_some();
+    let release = held_create(&mut h, hold_page);
+    let Job::Creating { options, .. } = &h.state().job else {
+        panic!("the create is not running");
+    };
+    assert_eq!(options.exclude_files, [key]);
+    assert!(
+        row_remains,
+        "the picked file should still be shown after reselecting the folder"
+    );
+    release.send(()).unwrap();
+    wait(&mut h, "the create", created);
+}
+
+#[test]
 fn a_bad_rule_turns_create_off() {
     let fx = Fx::new();
     let input = my_mod(&fx);
@@ -2658,6 +2720,39 @@ fn two_windows_keep_each_others_other_fields() {
     let s = saved(&path);
     assert_eq!(s.recent, [PathBuf::from("D:\\Mods\\FromB")]);
     assert_eq!(s.archives, rules(&["*.psd"], &["keep.json"]));
+}
+
+#[test]
+fn a_create_keeps_another_windows_rules_when_its_boxes_are_untouched() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let path = fx.dir.path().join("gui.toml");
+    GuiSettings::default().save(&path).unwrap();
+    let mut a = app_create(&path, &input, &fx.dir.path().join("out-a"));
+    let mut b = app_create(&path, &input, &fx.dir.path().join("out-b"));
+    retype(&mut a, Role::MultilineTextInput, EXCLUDE_NAME, &["*.psd"]);
+    retype(&mut a, Role::MultilineTextInput, EXCEPT_NAME, &["keep.psd"]);
+    run_create(&mut a);
+    let expected = rules(&["*.psd"], &["keep.psd"]);
+    assert_eq!(saved(&path).archives, expected);
+
+    let b_model = &mut b.state_mut().model;
+    b_model
+        .settings
+        .push_recent(PathBuf::from("D:\\Mods\\FromB"));
+    b_model.save_settings();
+    assert_eq!(b_model.settings.archives, expected);
+    let release = held_create(&mut b, |app: &mut SdcApp, hold| {
+        hold_page(&mut app.archives, hold)
+    });
+    assert_eq!(saved(&path).archives, expected, "B never edited the boxes");
+    let Job::Creating { options, .. } = &b.state().archives.job else {
+        panic!("the create is not running");
+    };
+    assert_eq!(options.exclude, ["*.psd"]);
+    assert_eq!(options.exclude_except, ["keep.psd"]);
+    release.send(()).unwrap();
+    wait(&mut b, "the create", created);
 }
 
 #[test]
