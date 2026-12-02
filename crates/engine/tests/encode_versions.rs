@@ -171,12 +171,13 @@ fn t200_pins_the_cutoff(d: &Path) {
         // The control: the default cutoff's alpha half.
         differs += (got != &alpha(128)[..8]) as u32;
     }
-    pins.finish_range(key, written);
-    pins.finish(&[expect(key, 64 / 4 * (64 / 4), 8)]);
+    // The control is asserted before the pin is finished, so an accept run that lost the cutoff writes nothing.
     assert!(
         differs > 0,
         "cutout_bc3_t200 is the same under the default cutoff"
     );
+    pins.finish_range(key, written);
+    pins.finish(&[expect(key, 64 / 4 * (64 / 4), 8)]);
 }
 
 fn out_dir(d: &Path, prefix: &str) -> std::path::PathBuf {

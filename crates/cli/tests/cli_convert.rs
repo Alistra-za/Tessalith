@@ -1185,8 +1185,8 @@ fn bc45_search_radius_spellings_reach_the_encoder() {
         }
         payloads.insert(spelling, payload);
     }
-    pins.finish(&want_pins);
     assert_ne!(payloads["max"], payloads["slowest"]);
+    pins.finish(&want_pins);
 }
 
 /// A layered value is not only reported: the engine acts on it. A noisy source misses the fixed 30 dB mip

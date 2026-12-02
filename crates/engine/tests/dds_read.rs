@@ -833,8 +833,8 @@ fn bc1_decodes_through_rgbcx_as_nvidia() {
     );
     let key = "format=bc1:srgb=false:size=4x4";
     pins.check(key, px.as_flattened(), 1);
-    pins.finish(&[expect(key, 1, DECODED_BLOCK_BYTES)]);
     assert_eq!(px[0][3], 255);
+    pins.finish(&[expect(key, 1, DECODED_BLOCK_BYTES)]);
 }
 
 #[test]

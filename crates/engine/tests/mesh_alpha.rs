@@ -431,7 +431,7 @@ fn a_mesh_threshold_reaches_the_bc3_guard() {
         // The control: the default cutoff's alpha half.
         not_default += (got != &guarded(128)[..8]) as u32;
     }
+    assert!(not_default > 0, "no block tells 201 from 128");
     pins.finish_range(&key, written);
     pins.finish(&[pins::expect(&key, 64 / 4 * (64 / 4), 8)]);
-    assert!(not_default > 0, "no block tells 201 from 128");
 }

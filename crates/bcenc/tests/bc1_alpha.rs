@@ -417,12 +417,12 @@ fn bc1_alpha_least_squares_pass_returns_the_endpoints_swapped() {
     px[15] = [48, 20, 21, 255];
     let mut s = streams("bc1_alpha_least_squares_pass_returns_the_endpoints_swapped");
     let [b, _] = both_weights(&px, 0x7FFE, &mut s);
-    s.finish(&one_block(0x7FFE));
     assert_eq!(colours(&b), (0x30A2, 0x30A3));
     for i in 0..16 {
         let want = if i == 0 || i == 15 { 2 } else { 3 };
         assert_eq!(sel(&b, i), want, "texel {i}");
     }
+    s.finish(&one_block(0x7FFE));
 }
 
 /// An improving +-1 endpoint step after which the packed colours change order (task 5 reviews), traced and explained
@@ -441,7 +441,6 @@ fn bc1_alpha_improving_step_reverses_the_packed_order() {
     px[8] = [226, 21, 162, 255];
     let mut s = streams("bc1_alpha_improving_step_reverses_the_packed_order");
     let [b, _] = both_weights(&px, 0xFECF, &mut s);
-    s.finish(&one_block(0xFECF));
     assert_eq!(colours(&b), (0xD8B4, 0xE0B3));
     for i in 0..16 {
         let want = match i {
@@ -451,6 +450,7 @@ fn bc1_alpha_improving_step_reverses_the_packed_order() {
         };
         assert_eq!(sel(&b, i), want, "texel {i}");
     }
+    s.finish(&one_block(0xFECF));
 }
 
 /// A full-noise block with four texels masked: with perceptual weights every refit finds a strictly lower error up to

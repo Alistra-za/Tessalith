@@ -234,11 +234,11 @@ fn bc1_three_colour_search_step_crosses_the_packed_order() {
     let mut s = streams("bc1_three_colour_search_step_crosses_the_packed_order");
     // MODES[2] is (true, false).
     let b = every_mode(&px, &mut s)[2];
-    s.finish(&per_mode(1));
     assert_eq!(colours(&b), (0xE032, 0xE823));
     for (i, t) in px.iter().enumerate() {
         assert_eq!(sel(&b, i), if *t == q { 0 } else { 2 }, "texel {i}");
     }
+    s.finish(&per_mode(1));
 }
 
 /// A non-solid block whose first three-colour selectors are all the midpoint, then a singular fit whose single-colour
@@ -258,7 +258,6 @@ fn bc1_three_colour_midpoint_block_with_a_tying_single_colour_fit() {
     let mut s = streams("bc1_three_colour_midpoint_block_with_a_tying_single_colour_fit");
     // MODES[3] is (true, true).
     let b = every_mode(&px, &mut s)[3];
-    s.finish(&per_mode(1));
     // (13, 22, 15) and (14, 22, 15), every texel on the midpoint.
     assert_eq!(colours(&b), (0x6ACF, 0x72CF));
     assert!(
@@ -266,6 +265,7 @@ fn bc1_three_colour_midpoint_block_with_a_tying_single_colour_fit() {
         "selectors {:02x?}",
         &b[4..]
     );
+    s.finish(&per_mode(1));
 }
 
 /// A dark three-colour block where black (palette entry 3) is the uniquely nearest entry for a texel, and the encode
@@ -283,7 +283,7 @@ fn bc1_three_colour_block_never_uses_black_for_a_black_texel() {
     let px = [a, a, a, a, b, b, b, b, k, b, b, a, b, b, a, a];
     let mut s = streams("bc1_three_colour_block_never_uses_black_for_a_black_texel");
     let outs = every_mode(&px, &mut s);
-    s.finish(&per_mode(1));
+    // The behaviour is asserted before the pins are finished, so an accept run of a regressed encoder writes nothing.
     // MODES[2] and MODES[3] are three-colour on, plain and perceptual.
     for (perceptual, out) in [(false, outs[2]), (true, outs[3])] {
         let (c0, c1) = colours(&out);
@@ -298,13 +298,14 @@ fn bc1_three_colour_block_never_uses_black_for_a_black_texel() {
         let p = dual_palette(true, l[0], l[1], l[2], h[0], h[1], h[2]);
         let w = if perceptual { PERCEPTUAL } else { PLAIN };
         let black = dual_err(&p, w, 3, k);
-        for s in 0..3 {
+        for e in 0..3 {
             assert!(
-                black < dual_err(&p, w, s, k),
-                "entry {s} is as near as black"
+                black < dual_err(&p, w, e, k),
+                "entry {e} is as near as black"
             );
         }
     }
+    s.finish(&per_mode(1));
 }
 
 /// One block in sixteen positions: fifteen texels on the exact 5:6:5 colour A = (165, 105, 247) = codes (20, 26, 30),
