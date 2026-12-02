@@ -280,6 +280,139 @@ fn a_leftover_wal_is_reported_not_moved() {
     assert_eq!(names(d.path(), "scan.db"), ["scan.db-wal"]);
 }
 
+/// FS-C124 F1: SQLite deletes the WAL of a database with no pages on its first read, so a zero-byte `scan.db` beside
+/// a nonempty `-wal` is reported without being opened, and the WAL keeps its bytes.
+#[test]
+fn a_zero_byte_database_beside_a_wal_is_reported_without_opening_it() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("scan.db");
+    let wal = d.path().join("scan.db-wal");
+    std::fs::write(&p, b"").unwrap();
+    let frames = b"committed frames".repeat(100);
+    std::fs::write(&wal, &frames).unwrap();
+    test_hooks::take_open_trace();
+    let e = Store::open(&p).err();
+    let now = std::fs::read(&wal).ok();
+    assert!(
+        now.as_deref() == Some(frames.as_slice()),
+        "the WAL kept its bytes: {:?} bytes now",
+        now.map(|b| b.len())
+    );
+    assert!(
+        matches!(&e, Some(ScanError::Interrupted(v)) if v.as_slice() == std::slice::from_ref(&wal)),
+        "{e:?}"
+    );
+    assert!(
+        !test_hooks::take_open_trace().contains(&"read-only probe"),
+        "never opened through SQLite"
+    );
+    assert_eq!(std::fs::read(&p).unwrap(), b"");
+    assert_eq!(names(d.path(), "scan.db"), ["scan.db", "scan.db-wal"]);
+}
+
+/// FS-C124 F1: a zero-byte `scan.db` beside sidecars with no committed frames is still never opened through SQLite; it
+/// is `Foreign` (the probe's verdict on an empty file), and the sidecars are left as they are.
+#[test]
+fn a_zero_byte_database_beside_an_empty_wal_is_foreign_without_opening_it() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("scan.db");
+    let (wal, shm) = (d.path().join("scan.db-wal"), d.path().join("scan.db-shm"));
+    std::fs::write(&p, b"").unwrap();
+    std::fs::write(&wal, b"").unwrap();
+    std::fs::write(&shm, b"index bytes".repeat(50)).unwrap();
+    test_hooks::take_open_trace();
+    let e = open_err(&p);
+    assert!(matches!(&e, ScanError::Foreign(f) if f == &p), "{e}");
+    assert!(
+        !test_hooks::take_open_trace().contains(&"read-only probe"),
+        "never opened through SQLite"
+    );
+    assert_eq!(std::fs::read(&wal).unwrap(), b"");
+    assert_eq!(std::fs::read(&shm).unwrap(), b"index bytes".repeat(50));
+    assert_eq!(
+        names(d.path(), "scan.db"),
+        ["scan.db", "scan.db-shm", "scan.db-wal"]
+    );
+}
+
+/// FS-C124 F6: `sdc uv`'s read-only open leaves an empty `-wal` and a `-shm` on close. After the user deletes only
+/// `scan.db` (the reset Installation.md describes), the next open keeps those two under a new backup set and builds
+/// a fresh store.
+#[test]
+fn the_reset_after_a_read_only_open_keeps_the_leftovers_and_builds_a_store() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("scan.db");
+    {
+        let s = Store::open(&p).unwrap();
+        s.conn()
+            .execute(
+                "INSERT INTO origin(kind, name, root, priority, enabled) VALUES (1, 'A', 'C:/mods/A', 1, 1)",
+                [],
+            )
+            .unwrap();
+    }
+    // As `sdc uv` does (crates/cli/src/uv.rs): a read-only open, then its close.
+    drop(Store::open_read_only(&p).unwrap());
+    let (wal, shm) = (d.path().join("scan.db-wal"), d.path().join("scan.db-shm"));
+    assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0, "an empty WAL");
+    let shm_bytes = std::fs::read(&shm).unwrap();
+    assert!(!shm_bytes.is_empty());
+    std::fs::remove_file(&p).unwrap();
+    test_hooks::set_bad_stamp("20261202T120000");
+    let set = |n: u32, ext: &str| {
+        d.path()
+            .join(format!("scan.db.bad-20261202T120000-{n}{ext}"))
+    };
+    std::fs::write(set(1, ""), b"an earlier set").unwrap();
+    let s = Store::open(&p).unwrap();
+    assert_eq!(pragma(s.conn(), "application_id"), i64::from(SCAN_APP_ID));
+    let origins: i64 = s
+        .conn()
+        .query_row("SELECT count(*) FROM origin", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(origins, 0, "a fresh store");
+    assert_eq!(std::fs::read(set(1, "")).unwrap(), b"an earlier set");
+    assert_eq!(std::fs::read(set(2, "-wal")).unwrap(), b"");
+    assert_eq!(std::fs::read(set(2, "-shm")).unwrap(), shm_bytes);
+    assert_eq!(
+        names(d.path(), "scan.db.bad-"),
+        [
+            "scan.db.bad-20261202T120000-1",
+            "scan.db.bad-20261202T120000-2-shm",
+            "scan.db.bad-20261202T120000-2-wal"
+        ]
+    );
+}
+
+/// FS-C124 F2: another process moved the unreadable file away and built a store between this open's diagnosis and
+/// its lock. Decided again under the lock, that store is Tessalith's and readable, so it is opened, not moved aside.
+#[test]
+fn a_store_rebuilt_by_another_process_meanwhile_is_not_moved_aside() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("scan.db");
+    std::fs::write(&p, b"unreadable now".repeat(300)).unwrap();
+    let away = d.path().join("moved-by-the-other.db");
+    let away2 = away.clone();
+    test_hooks::set_before_recovery_lock(move |db: &Path| {
+        std::fs::rename(db, &away2).unwrap();
+        let s = Store::open(db).unwrap();
+        s.conn()
+            .execute(
+                "INSERT INTO origin(kind, name, root, priority, enabled) VALUES (1, 'A', 'C:/mods/A', 1, 1)",
+                [],
+            )
+            .unwrap();
+    });
+    let s = Store::open(&p).unwrap();
+    assert_eq!(names(d.path(), "scan.db.bad-"), Vec::<String>::new());
+    let origins: i64 = s
+        .conn()
+        .query_row("SELECT count(*) FROM origin", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(origins, 1, "the other process's store is the one opened");
+    assert_eq!(std::fs::read(&away).unwrap(), b"unreadable now".repeat(300));
+}
+
 #[test]
 fn an_absent_database_is_created_with_its_id() {
     let d = tempfile::tempdir().unwrap();
