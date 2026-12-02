@@ -1210,7 +1210,7 @@ fn subtype_edit_on_the_fast_path_clears_an_invalid_format() {
         .is_some());
 }
 
-/// Note LY2 (CODING_STANDARDS B3b): rock01 is BC7 under an inherited `encoder.bc1_weights = "channel"`, so the full
+/// Note NF2 (CODING_STANDARDS B3b): rock01 is BC7 under an inherited `encoder.bc1_weights = "channel"`, so the full
 /// plan gives it one ENC-BC1-WEIGHTS-IGNORED Note naming the format. A file-level `linear` removes the Note on the
 /// fast re-plan alone, and the full plan behind it and a fresh open agree.
 #[test]
@@ -1268,7 +1268,7 @@ fn an_ignored_bc1_weighting_note_clears_on_the_fast_replan() {
     assert_eq!(notes(&again), vec![], "a fresh open agrees");
 }
 
-/// Note LY4 (CODING_STANDARDS B3b): a Format reset from rock01's own BC1 to the inherited BC7 drops its own channel
+/// Note NF4 (CODING_STANDARDS B3b): a Format reset from rock01's own BC1 to the inherited BC7 drops its own channel
 /// pick once the full plan says what the format is. The fast re-plan alone writes nothing, so the pick is still there
 /// and the engine ignores it on BC7; the full plan's follow-up drops it, in the reset's undo step.
 #[test]
@@ -1352,7 +1352,7 @@ fn bc1_state(m: &AppModel, k: &str) -> (engine::config::Format, Option<serde_jso
     (j.profile.format, own, ignored)
 }
 
-/// Note LY4 (review A3, CODING_STANDARDS B3b): a bulk Format reset over two own channel picks. The fast re-plan alone
+/// Note NF4 (review A3, CODING_STANDARDS B3b): a bulk Format reset over two own channel picks. The fast re-plan alone
 /// writes nothing; the full plan drops both picks in the bulk reset's one step, and one Undo brings back both formats
 /// and both picks.
 #[test]
@@ -1401,7 +1401,7 @@ fn a_bulk_format_reset_drops_the_channel_picks_in_its_step() {
     }
 }
 
-/// Note LY4 (final review 3, CODING_STANDARDS B3b): a Format reset over rock01's own channel pick is undone before
+/// Note NF4 (final review 3, CODING_STANDARDS B3b): a Format reset over rock01's own channel pick is undone before
 /// its full plan lands, so its follow-up never ran, then redone. The step keeps its follow-up, so the redone reset's
 /// fast re-plan writes nothing and its full plan drops the pick in the redone step: no hidden override, no Note, and
 /// one Undo still brings back BC1 and the pick.
@@ -1460,7 +1460,7 @@ fn a_redo_after_an_early_undo_completes_the_format_reset() {
     );
 }
 
-/// Note LY4 (final review 4, CODING_STANDARDS B3b): leaf owns `perceptual = true` over the project's inherited `true`.
+/// Note NF4 (final review 4, CODING_STANDARDS B3b): leaf owns `perceptual = true` over the project's inherited `true`.
 /// A Channel weighted pick by Copy settings or by a bulk edit clears the own flag (CP10), so the inherited Perceptual
 /// still wins on the fast re-plan, and the full plan's follow-up (FC8) writes `perceptual = false`. The follow-up
 /// joins the Copy's or the bulk edit's step: one Undo brings back leaf's own `perceptual = true` and no pick.
@@ -1545,7 +1545,7 @@ fn a_copied_or_bulk_channel_pick_and_its_follow_up_are_one_step() {
     }
 }
 
-/// Note LY4 (final review 1 and 4): leaf owns `perceptual = true` over the project's inherited `true` and picks
+/// Note NF4 (final review 1 and 4): leaf owns `perceptual = true` over the project's inherited `true` and picks
 /// Channel weighted. Its partial has landed, but the follow-up that writes `perceptual = false` waits for the full
 /// plan, so leaf's row still reads Perceptual: Copy of its weighting onto rock01 is skipped with the running plan's
 /// reason, not written as Perceptual. So is a Copy after the follow-up is written while its own plan runs. Once that
@@ -1620,7 +1620,7 @@ fn a_copy_from_a_texture_whose_follow_up_waits_is_skipped() {
     );
 }
 
-/// Note LY4 (final review 4, CODING_STANDARDS B3b): leaf, its own BC1 or BC3 with its own channel pick, becomes a
+/// Note NF4 (final review 4, CODING_STANDARDS B3b): leaf, its own BC1 or BC3 with its own channel pick, becomes a
 /// height map, a grey map that takes BC4 or R8 only. The fast re-plan writes nothing; the full plan's automatic
 /// cleanup (Note JG3) clears the format, and the next settled plan drops the pick the inherited format leaves inert,
 /// both in the type edit's step: one Undo brings back the type, the format and the pick.
@@ -1763,7 +1763,7 @@ fn a_format_reset_after_an_automatic_cleanup_is_its_own_undo_step() {
     );
 }
 
-/// Note LY4 (review A4, CODING_STANDARDS B3b): rock01 keeps the old Perceptual tick's own `perceptual = false` over an
+/// Note NF4 (review A4, CODING_STANDARDS B3b): rock01 keeps the old Perceptual tick's own `perceptual = false` over an
 /// inherited `true`. Copy settings copies its row as Linear, so the fast re-plan and the full plan both show leaf,
 /// which inherited Perceptual, encoding without it.
 #[test]
@@ -1844,7 +1844,7 @@ fn own_of(m: &AppModel, k: &str, f: &str) -> Option<serde_json::Value> {
     m.project.as_ref().unwrap().file_value(k, f)
 }
 
-/// Note LY4: Copy settings' reason for no BC1/BC3 weighting write beside a Texture type write.
+/// Note NF4: Copy settings' reason for no BC1/BC3 weighting write beside a Texture type write.
 const TYPE_COPIED: &str =
     "Texture type is copied too; copy the weighting again once the new type is applied";
 
@@ -1857,7 +1857,7 @@ fn weighting_line(m: &AppModel) -> String {
         .to_string()
 }
 
-/// Note LY4 (re-review item 2): a project on `target` whose user preset `mine` sets `diffuse_encoder` under
+/// Note NF4 (re-review item 2): a project on `target` whose user preset `mine` sets `diffuse_encoder` under
 /// `[subtypes.diffuse.encoder]`. rock01 is a BC3 diffuse with its own Channel weighted pick, leaf its own BC1 of
 /// another colour type that takes BC1 (returned). `extra` adds files first. Plans run through, then results are held.
 fn copy_type_fixture(
@@ -1968,7 +1968,7 @@ fn type_copied_line() -> String {
     format!("BC1/BC3 weighting: written to 0 of 1; locked on 1 of 1: {TYPE_COPIED}")
 }
 
-/// Note LY4 (fix round 4, CODING_STANDARDS B3b): Copying Texture type (diffuse, from a BC3 source) and Channel
+/// Note NF4 (fix round 4, CODING_STANDARDS B3b): Copying Texture type (diffuse, from a BC3 source) and Channel
 /// weighted onto a BC1 texture of another type writes the type and skips the weighting at the click, with the reason
 /// in the report, whether the new type's preset would accept Channel weighted (no preset change) or turn on 1-bit
 /// alpha (`bc1_alpha = true` for diffuses). The partial and the full plan both show the destination as a diffuse with
@@ -2008,7 +2008,7 @@ fn a_copied_type_skips_the_weighting_at_the_click() {
     }
 }
 
-/// Note LY4 (fix round 4, CODING_STANDARDS B3b): on Community Shaders, leaf sits in a set with a fuzz map, so its
+/// Note NF4 (fix round 4, CODING_STANDARDS B3b): on Community Shaders, leaf sits in a set with a fuzz map, so its
 /// type change makes the fast re-plan ask for a full plan (Fuzz-19). The skip at the click does not depend on that:
 /// the full plan alone shows leaf a 1-bit-alpha diffuse with no own pick and no ignored-setting Note.
 #[test]
@@ -2040,7 +2040,7 @@ fn a_copied_type_skips_the_weighting_when_only_the_full_plan_lands() {
     assert_eq!(weighting_line(&m), type_copied_line(), "the full plan");
 }
 
-/// Note LY4 (fix round 4, the Perceptual case): the user preset turns on Perceptual for diffuses, and rock01's
+/// Note NF4 (fix round 4, the Perceptual case): the user preset turns on Perceptual for diffuses, and rock01's
 /// Channel weighted pick carries its own `perceptual = false`. Copying Texture type, Format (BC3) and Channel weighted
 /// onto leaf writes the type and the format and skips the weighting, so leaf gets neither weighting key (no
 /// `perceptual = false` either) on the fast re-plan or the full plan. The copy is one step: one Undo restores leaf's
@@ -2093,7 +2093,7 @@ fn one_undo_takes_back_a_copy_whose_weighting_was_skipped() {
     );
 }
 
-/// Note LY4 (fix round 4, re-review r3 finding 2): leaf's own 1-bit alpha locks Channel weighted before the copy, but
+/// Note NF4 (fix round 4, re-review r3 finding 2): leaf's own 1-bit alpha locks Channel weighted before the copy, but
 /// that lock reads the old type's profile, so Copy of Texture type and Channel weighted reports the type's reason, not
 /// the 1-bit lock's; the full plan shows no own pick.
 #[test]
@@ -2148,7 +2148,7 @@ fn copy_type_fixture_with_stone(dir: &Path) -> (AppModel, Subtype) {
     (m, other)
 }
 
-/// Note LY4 (round 5): stone's type change to leaf's other type is still planning (its results held, so stone's
+/// Note NF4 (round 5): stone's type change to leaf's other type is still planning (its results held, so stone's
 /// landed profile still says diffuse) when rock01's diffuse and Channel weighted are copied onto it. The copy changes
 /// stone's document type back, so the weighting is skipped; once the plans land stone is a diffuse with no own pick.
 #[test]
@@ -2174,7 +2174,7 @@ fn a_copy_over_a_pending_type_edit_skips_by_the_document() {
     assert_eq!(own_of(&m, STONE, BC1_WEIGHTING_FIELD), None, "no pick");
 }
 
-/// Note LY4: Copy settings' reason for no BC1/BC3 weighting write while the source's or the destination's plan is
+/// Note NF4: Copy settings' reason for no BC1/BC3 weighting write while the source's or the destination's plan is
 /// behind its documents.
 const PLAN_RUNNING: &str = "a plan is still running; copy the weighting again once it finishes";
 
@@ -2183,7 +2183,7 @@ fn plan_running_line() -> String {
     format!("BC1/BC3 weighting: written to 0 of 1; locked on 1 of 1: {PLAN_RUNNING}")
 }
 
-/// Note LY4 (round 5, the reverse; final review 1): leaf (the other type) owns Channel weighted, and stone's change to
+/// Note NF4 (round 5, the reverse; final review 1): leaf (the other type) owns Channel weighted, and stone's change to
 /// that type is still planning when leaf's type and weighting are copied onto it. Stone's document already has the
 /// type, but its landed plan is a type behind, so the weighting is skipped with the running plan's reason; once the
 /// plans land stone has the type and no pick, and a second Copy writes the weighting.
@@ -2223,7 +2223,7 @@ fn a_copy_of_a_pending_type_edit_skips_the_weighting_until_it_lands() {
     assert!(encodes_channel(&m, STONE));
 }
 
-/// Note LY4 (final review 1, the reviewer's case): leaf's change to diffuse, whose preset turns on 1-bit alpha, is
+/// Note NF4 (final review 1, the reviewer's case): leaf's change to diffuse, whose preset turns on 1-bit alpha, is
 /// still planning when rock01's diffuse and Channel weighted are copied onto it. The type is no change for leaf's
 /// document, so only the plan's state decides: with both results out, or with the fast re-plan asking for a full plan
 /// (Community Shaders, a fuzz map in leaf's set), leaf's landed plan is the old type's, and the weighting is skipped
@@ -2288,7 +2288,7 @@ fn a_copy_onto_a_pending_type_edit_decides_from_a_current_plan_only() {
     }
 }
 
-/// Note LY4 (final review 1, the source): leaf's Channel weighted pick is still planning when its weighting is copied
+/// Note NF4 (final review 1, the source): leaf's Channel weighted pick is still planning when its weighting is copied
 /// onto stone. With both results out leaf's landed plan still reads Linear, so the copy is skipped with the running
 /// plan's reason (stone's own plan is current); once the partial has landed the copy writes Channel weighted. Either
 /// way stone ends up encoding Channel weighted, the skipped one after a second Copy.
@@ -2498,7 +2498,7 @@ fn encodes_channel(m: &AppModel, k: &str) -> bool {
         && !p.encoder.perceptual
 }
 
-/// Note LY4 (follow-up): one Copy of Texture type and Channel weighted onto leaf (another type) and stone (already a
+/// Note NF4 (follow-up): one Copy of Texture type and Channel weighted onto leaf (another type) and stone (already a
 /// diffuse): only leaf's type changes, so only leaf skips the weighting; stone's is written as without a type.
 #[test]
 fn a_copy_skips_the_weighting_only_where_the_type_changes() {
@@ -2520,7 +2520,7 @@ fn a_copy_skips_the_weighting_only_where_the_type_changes() {
     assert!(encodes_channel(&m, STONE), "stone written");
 }
 
-/// Note LY4 (follow-up): Copy of Texture type and Channel weighted onto stone, which already has the source's type:
+/// Note NF4 (follow-up): Copy of Texture type and Channel weighted onto stone, which already has the source's type:
 /// the type changes no inheritance, so the weighting is written.
 #[test]
 fn a_copied_type_the_destination_already_has_writes_the_weighting() {
@@ -2540,7 +2540,7 @@ fn a_copied_type_the_destination_already_has_writes_the_weighting() {
     assert!(encodes_channel(&m, STONE));
 }
 
-/// Note LY4 (fix round 4, a control for the skip): Copy of Channel weighted alone onto leaf (its own BC1, no 1-bit
+/// Note NF4 (fix round 4, a control for the skip): Copy of Channel weighted alone onto leaf (its own BC1, no 1-bit
 /// alpha) still writes it at the click; the partial and the full plan both encode leaf Channel weighted.
 #[test]
 fn copying_only_the_weighting_still_writes_it() {
@@ -2570,7 +2570,7 @@ fn copying_only_the_weighting_still_writes_it() {
     assert_eq!(state(&m), want, "the full plan");
 }
 
-/// Note LY4 (fix round 4, a control for the skip): Copy of Channel weighted alone onto leaf with its own 1-bit alpha
+/// Note NF4 (fix round 4, a control for the skip): Copy of Channel weighted alone onto leaf with its own 1-bit alpha
 /// keeps the lock's reason, not the copied type's, in the report at the click, and writes no pick (the all-skipped
 /// Copy makes no edit, so no plan follows).
 #[test]
@@ -2593,7 +2593,7 @@ fn copying_only_the_weighting_onto_one_bit_alpha_keeps_the_lock() {
     assert_eq!(bc1_state(&m, LEAF), (Format::Bc1, None, false), "no pick");
 }
 
-/// Note LY4 (review A2, CODING_STANDARDS B3b): Copy settings of Format (BC1) and Channel weighted onto a BC3 with its
+/// Note NF4 (review A2, CODING_STANDARDS B3b): Copy settings of Format (BC1) and Channel weighted onto a BC3 with its
 /// own 1-bit alpha skips the weighting, so the fast re-plan and the full plan both show BC1 with no own pick and no
 /// ignored-setting Note.
 #[test]

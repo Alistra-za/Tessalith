@@ -223,7 +223,7 @@ fn the_bc7_settings_are_settable_fields() {
     assert!(parse_set("encoder.channel_guard.x=true").is_err());
 }
 
-/// Note LY2: `encoder.bc1_weights` is settable unscoped, per sub-type and per file; the profile read checks its value
+/// Note NF2: `encoder.bc1_weights` is settable unscoped, per sub-type and per file; the profile read checks its value
 /// (`api::bc1_weights_resolve_and_a_files_entry_overrides_an_inherited_channel`).
 #[test]
 fn bc1_weights_is_a_settable_field() {

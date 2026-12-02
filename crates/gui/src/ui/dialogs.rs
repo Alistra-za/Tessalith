@@ -290,7 +290,7 @@ fn copy_settings(
         });
         let job = model.item(from).and_then(|i| i.job.as_ref());
         for (f, on) in fields.iter_mut() {
-            // A weighting row shows the pick it copies, `perceptual` included (Note LY4).
+            // A weighting row shows the pick it copies, `perceptual` included (Note NF4).
             let value = model
                 .project
                 .as_ref()

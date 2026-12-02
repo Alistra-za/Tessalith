@@ -1,4 +1,4 @@
-//! `bcenc`'s channel-weighted BC1 entry (Note LY1): the per-block weights `channel_weights` against a test-local
+//! `bcenc`'s channel-weighted BC1 entry (Note NF1): the per-block weights `channel_weights` against a test-local
 //! reference written from the formula, the Base and AVX2 paths giving the same bytes, the bytes of the measured spike
 //! encoder (rgbcx level 18 with these weights; `bc1_encode_block_extra` of branch `spike/bc1-channel-weighted`,
 //! commit e7b5e13d), and the entry differing from the plain one where it should.
@@ -155,7 +155,7 @@ fn channel_bytes_match_the_measured_encoder() {
     assert_eq!(hash, 0xd9e7_79b5_7d67_d29a, "got {hash:#018x}");
 }
 
-/// Note LY5: the BC3 channel entries give the same bytes on every code path, radius and Max, both searches.
+/// Note NF5: the BC3 channel entries give the same bytes on every code path, radius and Max, both searches.
 #[test]
 fn bc3_channel_paths_agree() {
     let cut = std::num::NonZeroU8::new(128).unwrap();
@@ -181,7 +181,7 @@ fn bc3_channel_paths_agree() {
     }
 }
 
-/// Note LY5: the channel weights change BC3's colour half on some block, and never its alpha half.
+/// Note NF5: the channel weights change BC3's colour half on some block, and never its alpha half.
 #[test]
 fn bc3_channel_colour_differs_from_plain_somewhere() {
     let cut = std::num::NonZeroU8::new(128).unwrap();

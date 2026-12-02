@@ -1,4 +1,4 @@
-//! The "Channel weighted" BC1 encode (Note LY1): rgbcx's search unchanged, with the error weights chosen per block from
+//! The "Channel weighted" BC1 encode (Note NF1): rgbcx's search unchanged, with the error weights chosen per block from
 //! the block's own range in each channel. A channel that varies little in a block gets a large weight (its steps show
 //! as banding), and R and B count four times as much as G.
 
@@ -113,7 +113,7 @@ mod tests {
         }
     }
 
-    /// Note LY5: the BC3 channel entries keep the plain BC3 alpha half and encode the colour half four-colour only
+    /// Note NF5: the BC3 channel entries keep the plain BC3 alpha half and encode the colour half four-colour only
     /// with the channel weights, at the level `search` stands for, on the radius and the Max alpha search alike.
     #[test]
     fn bc3_channel_entries_are_plain_alpha_and_four_colour_channel_colour() {
@@ -159,7 +159,7 @@ mod tests {
         }
     }
 
-    /// Note LY5, through the public entries: each `_with` result is the public alpha encoder's block for its own
+    /// Note NF5, through the public entries: each `_with` result is the public alpha encoder's block for its own
     /// alpha search (radius or Max) followed by the four-colour channel-weighted colour block at the level
     /// `search` stands for. Blocks from the integration tests' `seeded_blocks` generator, same seed.
     #[test]

@@ -836,7 +836,7 @@ fn perceptual_mips_are_scored_on_luma() {
     assert!(w.message.contains("luma"), "{}", w.message);
 }
 
-/// Note LY3: a channel-weighted BC1 is scored by RGB PSNR, as any BC1 without perceptual. The equal-luma file of
+/// Note NF3: a channel-weighted BC1 is scored by RGB PSNR, as any BC1 without perceptual. The equal-luma file of
 /// `perceptual_mips_are_scored_on_luma` warns with the RGB score, not the luma one; and a packed map encoded with
 /// the weights raises no Error-severity code.
 #[test]

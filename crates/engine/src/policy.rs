@@ -2283,7 +2283,7 @@ pub fn check_profile(p: &Profile, f: &FileFacts, alpha_explicit: bool) -> Vec<Wa
             );
         }
     }
-    // Notes LY2, LY5: channel weights reach plain BC1 and BC3's colour half, and perceptual wins over them; `p` is the
+    // Notes NF2, NF5: channel weights reach plain BC1 and BC3's colour half, and perceptual wins over them; `p` is the
     // resolved profile, so a preset's perceptual counts. The first reason is named. `bc1_alpha` is a reason on BC1
     // only (BC3 ignores it). `linear` is the plain encode, so it is never "ignored".
     if p.encoder.bc1_weights == Some(Bc1Weights::Channel) {

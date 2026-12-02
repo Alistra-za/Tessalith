@@ -83,7 +83,7 @@ fn the_whole_field_to_group_table_is_pinned() {
         ("encoder.channel_guard.g", Some(Compression)),
         ("encoder.channel_guard.b", Some(Compression)),
         ("alpha.exact_opaque", Some(Compression)),
-        // Note LY4: no row of its own; the two weighting rows above write it.
+        // Note NF4: no row of its own; the two weighting rows above write it.
         ("encoder.perceptual", None),
         ("header", Some(Compression)),
         ("encoder.bc3_search", Some(Compression)),

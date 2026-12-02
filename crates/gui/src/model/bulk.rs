@@ -490,10 +490,10 @@ impl AppModel {
 pub const NO_SETTINGS: &str = "has no settings of its own (packed, skipped or failed)";
 const INVALID: &str = "not a valid value for this setting";
 const NOT_ALLOWED: &str = "not valid for this map";
-/// Note LY4: why Copy settings writes no BC1/BC3 weighting to a texture whose Texture type it changes.
+/// Note NF4: why Copy settings writes no BC1/BC3 weighting to a texture whose Texture type it changes.
 const TYPE_COPIED: &str =
     "Texture type is copied too; copy the weighting again once the new type is applied";
-/// Note LY4: why Copy settings writes no BC1/BC3 weighting while the source's or the destination's plan is behind its
+/// Note NF4: why Copy settings writes no BC1/BC3 weighting while the source's or the destination's plan is behind its
 /// documents (`AppModel::plan_behind`).
 const PLAN_RUNNING: &str = "a plan is still running; copy the weighting again once it finishes";
 
@@ -593,7 +593,7 @@ fn skip_of(
         if let Some(lock) = barred {
             return Some(lock.into());
         }
-        // Notes CP, LY4: Perceptual keeps its old lock (colour without data alpha); Channel weighted is off on 1-bit
+        // Notes CP, NF4: Perceptual keeps its old lock (colour without data alpha); Channel weighted is off on 1-bit
         // alpha BC1; the other weightings fit any map their row applies to.
         let weighting = is_weighting(field)
             .then(|| v.as_str())
@@ -643,7 +643,7 @@ fn facts_of(m: &AppModel, k: &str) -> Option<Facts> {
 }
 
 /// Texture `k`'s own value of the row `f`, as the row writes it: a weighting row reads `"perceptual"` from its other
-/// field (Notes CP, LY4).
+/// field (Notes CP, NF4).
 fn own_value(p: &crate::project::ProjectDoc, k: &str, f: &str) -> Option<Value> {
     if is_weighting(f) && p.file_value(k, "encoder.perceptual") == Some(Value::Bool(true)) {
         return Some(Value::from("perceptual"));
@@ -652,7 +652,7 @@ fn own_value(p: &crate::project::ProjectDoc, k: &str, f: &str) -> Option<Value> 
 }
 
 /// The value Copy settings copies of the row `f` from texture `k` (whose job is `job`), or `None` when the row is not
-/// offered; the Copy menu, its checklist and the copy all read it. Note LY4: a weighting row needs `k`'s resolved
+/// offered; the Copy menu, its checklist and the copy all read it. Note NF4: a weighting row needs `k`'s resolved
 /// format to show it, and is offered when `k` owns either of its fields, valued as the row reads the resolved profile
 /// (so an own `perceptual = false` alone, over an inherited `true`, copies Linear).
 pub(crate) fn copy_value(
@@ -1054,7 +1054,7 @@ fn verdict_beside(
 /// Note HS8: `job` as the copy's `landed` writes leave it. Each value is set at its field's path in the serialised
 /// profile (a format pair sets `format` and `color.tag`); one the profile cannot hold is left out.
 // shortcut: a copied sub-type projects only `subtype`, not the preset values it brings, so Copy skips the BC1/BC3
-// weighting on a texture whose type it changes (`TYPE_COPIED`, Note LY4); upgrade if another lock that reads those values
+// weighting on a texture whose type it changes (`TYPE_COPIED`, Note NF4); upgrade if another lock that reads those values
 // skips a field copied with a sub-type.
 fn projected(job: &ResolvedJob, landed: &[(&str, &Value)]) -> ResolvedJob {
     let mut pj = job.clone();
@@ -1348,7 +1348,7 @@ impl AppModel {
                 let facts = facts_of(self, k);
                 for i in 0..writes.len() {
                     // shortcut: BC7 weighting is not planned again (its row value is not a profile value); upgrade
-                    // if a copy that changes the format to BC7 should carry it. Note LY4: the BC1/BC3 row is, so a
+                    // if a copy that changes the format to BC7 should carry it. Note NF4: the BC1/BC3 row is, so a
                     // copied BC1 or BC3 format carries its weighting. `projected` leaves a landed Perceptual pick out
                     // (it lives in `encoder.perceptual`); no field's lock reads that value.
                     let (f, v, plan) = &writes[i];
@@ -1386,7 +1386,7 @@ impl AppModel {
                 break;
             }
         }
-        // Note LY4: a copied format can bring 1-bit alpha into force (BC3 ignored it), so a BC1/BC3 weighting write is
+        // Note NF4: a copied format can bring 1-bit alpha into force (BC3 ignored it), so a BC1/BC3 weighting write is
         // checked once more against everything else the copy writes, also when the first plan let it through. No
         // other field's lock reads the weighting, so no other write changes with it.
         for (n, k) in to.iter().enumerate() {
@@ -1404,7 +1404,7 @@ impl AppModel {
                 }
             }
         }
-        // Note LY4: the checks above and the copied value read landed plans, so a BC1/BC3 weighting is never decided
+        // Note NF4: the checks above and the copied value read landed plans, so a BC1/BC3 weighting is never decided
         // from a plan behind its documents: while the source's plan is, no destination takes it, and while a
         // destination's is, that one does not; the user copies the weighting again once the plan lands.
         let source_behind = self.plan_behind(from);
@@ -1415,7 +1415,7 @@ impl AppModel {
                 }
             }
         }
-        // Note LY4: a new Texture type brings that type's preset and rule values (1-bit alpha, Perceptual, the
+        // Note NF4: a new Texture type brings that type's preset and rule values (1-bit alpha, Perceptual, the
         // format), which nothing knows at the click, so a destination whose type the copy changes gets no BC1/BC3
         // weighting write, with this more specific reason; the user copies the weighting again once the new type is
         // applied. Whether the type changes is read from the document: a destination whose own `subtype` already is the

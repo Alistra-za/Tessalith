@@ -3846,7 +3846,7 @@ fn bc1_refuses_a_complex_material_with_empty_alpha_and_says_why() {
     );
 }
 
-/// Note LY2, LY5: `encoder.bc1_weights = channel` gives one ENC-BC1-WEIGHTS-IGNORED where it has no effect, naming
+/// Note NF2, NF5: `encoder.bc1_weights = channel` gives one ENC-BC1-WEIGHTS-IGNORED where it has no effect, naming
 /// the first reason in the order format (not BC1 or BC3), `bc1_alpha` (BC1 only), perceptual, read on the resolved
 /// profile (a preset's perceptual counts). Plain BC1 and BC3 are silent, and so are unset and `linear` everywhere.
 #[test]
@@ -3876,7 +3876,7 @@ fn enc_bc1_weights_ignored_names_the_first_reason() {
             "the format is not BC1 or BC3",
         ),
         (vec!["format=bc7"], "the format is not BC1 or BC3"),
-        // Note LY5: BC3 takes the weights; `bc1_alpha` is no reason there, since BC3 ignores it.
+        // Note NF5: BC3 takes the weights; `bc1_alpha` is no reason there, since BC3 ignores it.
         (
             vec!["format=bc3", alpha, perceptual],
             "encoder.perceptual is on",

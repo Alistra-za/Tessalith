@@ -40,7 +40,7 @@ Every row writes keys of the texture's `[files]` entry; their values are in [Pro
 
 ### BC7 weighting against BC3
 
-*BC7 weighting* (BC7) weighs alpha against colour; *BC1/BC3 weighting* has **Channel weighted** instead of alpha weights, for packed maps (`_rmaos`, [trade-off](Project-Config-Fields.md#encoder)). Switching away from BC1/BC3 clears the texture's own `encoder.bc1_weights` (Channel weighted or a Linear override), so an inherited Channel weighted comes back on a return to BC1/BC3; turning on 1-bit alpha keeps **Channel weighted** shown, with a Note that it is ignored. <!-- D:LY4 -->
+*BC7 weighting* (BC7) weighs alpha against colour; *BC1/BC3 weighting* has **Channel weighted** instead of alpha weights, for packed maps (`_rmaos`, [trade-off](Project-Config-Fields.md#encoder)). Switching away from BC1/BC3 clears the texture's own `encoder.bc1_weights` (Channel weighted or a Linear override), so an inherited Channel weighted comes back on a return to BC1/BC3; turning on 1-bit alpha keeps **Channel weighted** shown, with a Note that it is ignored. <!-- D:NF4 -->
 
 | Option | Use | Writes |
 |---|---|---|

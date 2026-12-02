@@ -493,7 +493,7 @@ fn tree(
                 field_row(ui, pm, row, p, scope, f, l, acts);
             }
             // Final review (GUI M2): vanilla-quality sets perceptual (FM42, FM43), so a copy can turn it off here.
-            // Note LY4: BC1 and BC3 pick it in the texture panel's dropdown; BC7 keeps the tick (the editor has no
+            // Note NF4: BC1 and BC3 pick it in the texture panel's dropdown; BC7 keeps the tick (the editor has no
             // BC7 weighting row).
             if !field_hidden(p, BC1_WEIGHTING) {
                 weighting_row(ui, pm, row, p, scope, acts);
@@ -789,7 +789,7 @@ fn threshold_row(
     ui.end_row();
 }
 
-/// Note LY4: the texture panel's BC1/BC3 weighting dropdown (`settings_panel::weighting_combo`, the same options,
+/// Note NF4: the texture panel's BC1/BC3 weighting dropdown (`settings_panel::weighting_combo`, the same options,
 /// hovers and locks) over the scope's own `encoder.perceptual` and `encoder.bc1_weights`. A pick writes CP10's pair
 /// (`fields::weighting_writes`) over what the scope resolves to without its own two keys (the sub-type: the draft's
 /// `[defaults]` included, `Row::weighting_inherited`; a branch: every other rule, a base's of the same shape included,
