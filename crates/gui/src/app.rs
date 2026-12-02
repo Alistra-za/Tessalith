@@ -44,6 +44,8 @@ pub struct SdcApp {
     pub meshes: crate::model::meshes::MeshesModel,
     /// The Archives view (Note IL4).
     pub archives: crate::model::archives::ArchivesModel,
+    /// The last loaded or saved text of the Exclude and Except boxes.
+    last_archive_rule_text: (String, String),
     pub state: crate::ui::State,
     /// The GPU state, `None` when eframe found no usable adapter (the preview is then off).
     pub render_state: Option<egui_wgpu::RenderState>,
@@ -93,11 +95,18 @@ impl SdcApp {
             meshes.v3.set_saved_hdri(p.clone());
             set3d.v3.set_saved_hdri(p);
         }
+        // The Create tab's Exclude and Except boxes start with the saved rules.
+        let archives =
+            crate::model::archives::ArchivesModel::from_settings(&model.settings.archives);
         SdcApp {
             seen_folder_epoch: model.folder_epoch,
             model,
             meshes,
-            archives: Default::default(),
+            last_archive_rule_text: (
+                archives.create.exclude_text.clone(),
+                archives.create.except_text.clone(),
+            ),
+            archives,
             state: crate::ui::State {
                 set3d,
                 ..crate::ui::State::default()
@@ -113,6 +122,30 @@ impl SdcApp {
             #[cfg(feature = "test-hooks")]
             shell_log: None,
         }
+    }
+
+    fn start_archive_create(&mut self, exclude: Vec<String>, except: Vec<String>) {
+        let draft = &mut self.archives.create;
+        let (last_exclude, last_except) = &mut self.last_archive_rule_text;
+        let saved = &mut self.model.settings.archives;
+        if draft.exclude_text != *last_exclude {
+            saved.exclude.clone_from(&exclude);
+        }
+        if draft.except_text != *last_except {
+            saved.exclude_except.clone_from(&except);
+        }
+        self.model.save_settings();
+        // The save can also bring in rules from another window.
+        let saved = &self.model.settings.archives;
+        if saved.exclude != exclude {
+            draft.exclude_text = saved.exclude.join("\n");
+        }
+        if saved.exclude_except != except {
+            draft.except_text = saved.exclude_except.join("\n");
+        }
+        last_exclude.clone_from(&draft.exclude_text);
+        last_except.clone_from(&draft.except_text);
+        self.archives.start_create();
     }
 
     /// Puts the saved panel widths and the Textures | Meshes view into egui, and the OS's reduced-motion setting
@@ -455,6 +488,8 @@ impl eframe::App for SdcApp {
         if !dropped.is_empty() {
             if crate::ui::header::archives_view_active(&ctx) {
                 if let Some(p) = crate::model::archives::dropped_archive(&dropped) {
+                    self.archives
+                        .set_tab(crate::model::archives::PageTab::Browse);
                     self.archives.open(p.clone());
                 }
             } else if crate::ui::header::meshes_view_active(&ctx) {
@@ -577,6 +612,10 @@ impl eframe::App for SdcApp {
             );
             crate::ui::scan_feedback(ui, &mut self.meshes);
             crate::ui::archives::show(ui, &mut self.archives);
+            // A Create the tab accepts: its rules go to `gui.toml` first, then the run starts.
+            if let Some((exclude, exclude_except)) = self.archives.take_create_request() {
+                self.start_archive_create(exclude, exclude_except);
+            }
             crate::ui::dialogs::draw(&ctx, &mut self.model);
             crate::ui::centre_tabs::popped(&ctx, &mut self.model);
             // A tool opened for the centre (Settings, Presets, the JSON editor, a Show) needs Textures or Meshes: the

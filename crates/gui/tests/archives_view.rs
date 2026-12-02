@@ -32,7 +32,8 @@ impl Page for (sdc_gui::model::AppModel, ArchivesModel) {
     }
 }
 
-/// A harness over `m`, with the system fonts as the app has them; each frame polls, then draws.
+/// A harness over `m`, with the system fonts as the app has them; each frame polls, then draws, then starts a Create
+/// the page asked for (as `SdcApp::ui` does, without its settings save).
 fn harness(m: ArchivesModel) -> H {
     harness_at(m, 1400.0)
 }
@@ -47,7 +48,10 @@ fn harness_at(m: ArchivesModel, width: f32) -> H {
         .build_ui_state(
             |ui, m: &mut ArchivesModel| {
                 m.poll();
-                sdc_gui::ui::archives::show(ui, m)
+                sdc_gui::ui::archives::show(ui, m);
+                if m.take_create_request().is_some() {
+                    m.start_create();
+                }
             },
             m,
         )
@@ -1736,4 +1740,1167 @@ fn a_folder_stored_with_a_slash_is_labelled_by_its_last_part() {
         .map(|r| (r.path.as_str(), r.label.as_str(), r.depth))
         .collect();
     assert_eq!(tree, [("meshes", "meshes", 0), ("meshes/a", "a", 1)]);
+}
+
+// ---- The Create tab (Task C6) ----
+
+use bsa_fixture::mod_folder;
+use sdc_gui::app::SdcApp;
+use sdc_gui::model::archives::{
+    max_size_from_gb, CreateFailure, BEING_CREATED, CREATE_STOPPED, EXCEPTED, NO_DEST, NO_INPUT,
+    OUTSIDE_INPUT, RESULT_SHOWING, SIZE_FORMAT, SIZE_OVER,
+};
+use sdc_gui::settings::{ArchivesSettings, GuiSettings};
+use sdc_gui::ui::archives::{
+    CREATE_STOPPING_HOVER, EXCEPT_NAME, EXCLUDE_FILE, EXCLUDE_NAME, IN_THE_WAY, NOT_CHOSEN,
+    STORED_LINE,
+};
+use std::path::Path;
+use vfs::archive::{CreateReport, ForeignWhy, Mode};
+use vfs::pack::LooseReason;
+
+/// `<fx>\MyMod`, written by `mod_folder`: seven files in sub-folders (three LZ4, four stored by rule) and `readme.txt`
+/// at the root.
+fn my_mod(fx: &Fx) -> PathBuf {
+    let p = fx.dir.path().join("MyMod");
+    mod_folder(&p);
+    p
+}
+
+/// The Create tab with `input` chosen and `<fx>\out` (made, so it can be resolved) as the destination.
+fn create_tab(fx: &Fx, input: &Path) -> (H, PathBuf) {
+    let dest = fx.dir.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let mut h = harness(ArchivesModel::default());
+    let m = h.state_mut();
+    m.set_tab(PageTab::Create);
+    m.set_create_input(input.to_path_buf());
+    m.create.dest = Some(dest.clone());
+    h.run();
+    (h, dest)
+}
+
+fn created(m: &ArchivesModel) -> bool {
+    matches!(m.job, Job::Created { .. })
+}
+
+fn create_ok(m: &ArchivesModel) -> &CreateReport {
+    match &m.job {
+        Job::Created { result: Ok(r), .. } => r,
+        Job::Created { result: Err(e), .. } => panic!("the create failed: {e:?}"),
+        _ => panic!("no create result"),
+    }
+}
+
+fn create_err(m: &ArchivesModel) -> &CreateFailure {
+    match &m.job {
+        Job::Created { result: Err(e), .. } => e,
+        _ => panic!("no create failure"),
+    }
+}
+
+/// Each archive: its file name, files, LZ4 files and stored files.
+fn summary(r: &CreateReport) -> Vec<(String, usize, usize, usize)> {
+    r.pack
+        .archives
+        .iter()
+        .map(|a| (a.file_name.clone(), a.files, a.lz4, a.stored))
+        .collect()
+}
+
+fn mymod_only(files: usize, lz4: usize, stored: usize) -> Vec<(String, usize, usize, usize)> {
+    vec![("MyMod.bsa".to_string(), files, lz4, stored)]
+}
+
+/// The loose files a report lists as excluded, by path below the input.
+fn excluded_rows(r: &CreateReport) -> Vec<String> {
+    r.pack
+        .loose
+        .iter()
+        .filter(|l| l.reason == LooseReason::Excluded)
+        .map(|l| l.rel.display().to_string())
+        .collect()
+}
+
+/// Clicks Create, then steps until the run's result is on the page.
+fn run_create<S: Page>(h: &mut Harness<'static, S>) {
+    h.get_by_role_and_label(Role::Button, "Create").click();
+    wait(h, "the create", created);
+}
+
+/// Clicks Create with the worker held after its first file; the returned sender lets it go on.
+fn held_create<S: Page>(
+    h: &mut Harness<'static, S>,
+    hold_on: impl FnOnce(&mut S, std::sync::mpsc::Receiver<()>),
+) -> Sender<()> {
+    let (release, hold) = channel();
+    hold_on(h.state_mut(), hold);
+    h.get_by_role_and_label(Role::Button, "Create").click();
+    wait(
+        h,
+        "the first file",
+        |m| matches!(&m.job, Job::Creating { progress, .. } if progress.files_done > 0),
+    );
+    release
+}
+
+fn hold_page(m: &mut ArchivesModel, hold: std::sync::mpsc::Receiver<()>) {
+    m.hold_after_first_file = Some(hold);
+}
+
+/// Replaces the text of the field named `name` with `lines`, an Enter between two lines.
+fn retype<S>(h: &mut Harness<'static, S>, role: Role, name: &str, lines: &[&str]) {
+    h.get_by_role_and_label(role, name).focus();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.key_press(Key::Backspace);
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            h.key_press(Key::Enter);
+        }
+        if !line.is_empty() {
+            h.get_by_role_and_label(role, name).type_text(line);
+        }
+    }
+    h.run_steps(3);
+}
+
+/// A path row's label, named `<field>: <whole path>` over its shortened text (kittest's label queries read a Label's
+/// text, so this compares the AccessKit names itself).
+fn path_label<S>(h: &Harness<'static, S>, name: &str) {
+    let found = h
+        .query_all_by_role(Role::Label)
+        .any(|n| n.accesskit_node().label().as_deref() == Some(name));
+    assert!(found, "no label named {name:?}");
+}
+
+fn disabled<S>(h: &Harness<'static, S>, role: Role, name: &str) -> bool {
+    h.get_by_role_and_label(role, name)
+        .accesskit_node()
+        .is_disabled()
+}
+
+#[test]
+fn create_writes_the_archive_and_shows_the_summary() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let dest = fx.dir.path().join("Packed here");
+    let mut h = harness(ArchivesModel::default());
+    h.state_mut().set_tab(PageTab::Create);
+    h.run();
+    let d = dialogs(h.state(), vec![Some(input.clone()), Some(dest.clone())]);
+    h.get_by_role_and_label(Role::Button, "Choose the folder to pack")
+        .click();
+    answered(&mut h);
+    h.get_by_role_and_label(Role::Button, "Choose where the archives go")
+        .click();
+    answered(&mut h);
+    assert_eq!(asked(&d), ["Folder to pack", "Put the archives in"]);
+    let start = Instant::now();
+    run_create(&mut h);
+    assert!(start.elapsed() < Duration::from_secs(30), "within 30 s");
+    assert_eq!(summary(create_ok(h.state())), mymod_only(7, 3, 4));
+    let line = h.get_by_label_contains("MyMod.bsa  ").value().unwrap();
+    assert!(
+        line.contains("  7 files (3 LZ4, 4 stored) · flags "),
+        "{line}"
+    );
+    h.get_by_label("readme.txt (not in a folder)");
+    h.get_by_role_and_label(Role::Button, "Open MyMod.bsa")
+        .click();
+    wait(&mut h, "the created archive", done);
+    assert_eq!(h.state().tab, PageTab::Browse);
+    assert_eq!(open_of(&h).archive.path(), dest.join("MyMod.bsa"));
+    let facts = h.get_by_label_contains(" files in ").value().unwrap();
+    assert!(facts.starts_with("7 files in "), "{facts}");
+}
+
+#[test]
+fn choosing_the_folder_fills_name_and_destination() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let second = fx.dir.path().join("Second");
+    std::fs::create_dir_all(&second).unwrap();
+    let mut h = harness(ArchivesModel::default());
+    h.state_mut().set_tab(PageTab::Create);
+    h.run();
+    path_label(&h, &format!("Folder: {NOT_CHOSEN}"));
+    path_label(&h, &format!("Destination: {NOT_CHOSEN}"));
+    dialogs(h.state(), vec![Some(input.clone()), Some(second.clone())]);
+    h.get_by_role_and_label(Role::Button, "Choose the folder to pack")
+        .click();
+    answered(&mut h);
+    h.run();
+    let packed = fx.dir.path().join("MyMod packed");
+    let c = &h.state().create;
+    assert_eq!(
+        (c.input.as_deref(), c.name.as_str(), c.dest.as_deref()),
+        (Some(input.as_path()), "MyMod", Some(packed.as_path()))
+    );
+    path_label(&h, &format!("Folder: {}", input.display()));
+    path_label(&h, &format!("Destination: {}", packed.display()));
+    // A name typed by hand and a destination already set stay when another folder is chosen.
+    retype(&mut h, Role::TextInput, "Name", &["Renamed"]);
+    h.get_by_role_and_label(Role::Button, "Choose the folder to pack")
+        .click();
+    answered(&mut h);
+    h.run();
+    let c = &h.state().create;
+    assert_eq!(
+        (c.input.as_deref(), c.name.as_str(), c.dest.as_deref()),
+        (Some(second.as_path()), "Renamed", Some(packed.as_path()))
+    );
+}
+
+#[test]
+fn not_compressed_stores_everything() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    h.get_by_label(STORED_LINE);
+    h.get_by_role_and_label(Role::RadioButton, "Not compressed")
+        .click();
+    h.run();
+    assert_eq!(h.state().create.mode, Mode::Stored);
+    assert!(
+        h.query_by_label(STORED_LINE).is_none(),
+        "the LZ4 line goes with LZ4"
+    );
+    run_create(&mut h);
+    assert_eq!(summary(create_ok(h.state())), mymod_only(7, 0, 7));
+    h.get_by_label_contains("7 files (0 LZ4, 7 stored)");
+}
+
+#[test]
+fn create_says_why_it_is_off() {
+    let mut h = harness(ArchivesModel::default());
+    h.state_mut().set_tab(PageTab::Create);
+    h.run();
+    assert_eq!(off(&h, "Create").as_deref(), Some(NO_INPUT));
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    h.state_mut().set_create_input(input);
+    h.state_mut().create.dest = None;
+    h.run();
+    assert_eq!(off(&h, "Create").as_deref(), Some(NO_DEST));
+    h.state_mut().create.dest = Some(fx.dir.path().join("out"));
+    h.run();
+    assert_eq!(off(&h, "Create"), None);
+    for (text, why) in [
+        ("abc", Some(SIZE_FORMAT)),
+        ("2.5", Some(SIZE_OVER)),
+        ("1.5", None),
+    ] {
+        retype(&mut h, Role::TextInput, "Largest archive", &[text]);
+        assert_eq!(off(&h, "Create").as_deref(), why, "{text}");
+        if let Some(why) = why {
+            h.get_by_label(why);
+        }
+    }
+    retype(&mut h, Role::TextInput, "Name", &[""]);
+    assert_eq!(off(&h, "Create").as_deref(), Some("the name is empty"));
+    retype(&mut h, Role::TextInput, "Name", &["MyMod"]);
+    // A file dialog is open.
+    let (_d, gate) = gated_dialogs(h.state(), vec![]);
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().pick_create_dest(&ctx));
+    h.run();
+    assert_eq!(off(&h, "Create").as_deref(), Some(BUSY_HOVER));
+    drop(gate);
+    answered(&mut h);
+    assert_eq!(off(&h, "Create"), None);
+}
+
+#[test]
+fn the_size_field_is_in_gb() {
+    const CAP: u64 = 2_115_271_393;
+    for (text, bytes) in [
+        ("2", CAP),
+        ("2.0", CAP),
+        (" 2 ", CAP),
+        ("1.99", CAP),
+        ("1.98", CAP),
+        ("1", 1_073_741_824),
+        ("0.5", 536_870_912),
+        // 1,288,490,188.8 bytes: rounded, not cut.
+        ("1.2", 1_288_490_189),
+    ] {
+        assert_eq!(max_size_from_gb(text), Ok(bytes), "{text:?}");
+    }
+    for text in ["2.0000001", "2.01", "2.5", "3", "1e9"] {
+        assert_eq!(max_size_from_gb(text), Err(SIZE_OVER.into()), "{text:?}");
+    }
+    // 0.0000000001 GB is 0.107 bytes, which rounds to 0.
+    for text in ["0", "-1", "NaN", "inf", "", "abc", "2,5", "0.0000000001"] {
+        assert_eq!(max_size_from_gb(text), Err(SIZE_FORMAT.into()), "{text:?}");
+    }
+}
+
+#[test]
+fn the_size_reaches_the_create_options() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, dest) = create_tab(&fx, &input);
+    retype(&mut h, Role::TextInput, "Largest archive", &["1.2"]);
+    let release = held_create(&mut h, hold_page);
+    match &h.state().job {
+        Job::Creating { options, .. } => {
+            assert_eq!(options.max_size, 1_288_490_189);
+            assert_eq!(
+                (options.input.as_path(), options.dest.as_path()),
+                (input.as_path(), dest.as_path())
+            );
+            assert_eq!((options.name.as_str(), options.mode), ("MyMod", Mode::Lz4));
+        }
+        _ => panic!("the create is not running"),
+    }
+    drop(release);
+    wait(&mut h, "the create", created);
+}
+
+/// Note FC5 on Create: Enter or Space on the focused button starts nothing; an AccessKit click starts it, and so does
+/// a click in a frame that also holds Space or Enter.
+#[test]
+fn create_ignores_enter_and_space() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    for key in [Key::Enter, Key::Space] {
+        h.get_by_role_and_label(Role::Button, "Create").focus();
+        h.run();
+        assert!(h.get_by_role_and_label(Role::Button, "Create").is_focused());
+        h.key_press(key);
+        h.run();
+        assert!(
+            matches!(h.state().job, Job::Idle),
+            "{key:?} started a create"
+        );
+    }
+    h.get_by_role_and_label(Role::Button, "Create")
+        .click_accesskit();
+    wait(&mut h, "the AccessKit create", created);
+    for (key, accesskit) in [(Key::Space, false), (Key::Enter, false), (Key::Space, true)] {
+        h.get_by_role_and_label(Role::Button, "Close").click();
+        h.run();
+        assert!(matches!(h.state().job, Job::Idle));
+        h.get_by_role_and_label(Role::Button, "Create").focus();
+        h.run();
+        click_with_key(&mut h, "Create", key, accesskit);
+        assert!(
+            h.state().job_running() || created(h.state()),
+            "a click with {key:?} (AccessKit {accesskit}) starts"
+        );
+        wait(&mut h, "the create", created);
+    }
+}
+
+#[test]
+fn a_foreign_archive_is_refused_and_listed() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, dest) = create_tab(&fx, &input);
+    let foreign = dest.join("MyMod.bsa");
+    std::fs::write(&foreign, b"not Tessalith's").unwrap();
+    run_create(&mut h);
+    match create_err(h.state()) {
+        CreateFailure::Foreign(files) => {
+            let f: Vec<(&str, ForeignWhy, Option<u64>)> = files
+                .iter()
+                .map(|f| (f.name.as_str(), f.why, f.seen.as_ref().map(|s| s.len)))
+                .collect();
+            assert_eq!(f, [("MyMod.bsa", ForeignWhy::NotOurs, Some(15))]);
+        }
+        e => panic!("want Foreign, got {e:?}"),
+    }
+    h.get_by_label(IN_THE_WAY);
+    assert!(
+        h.query_by_label("Move the listed files and create again.")
+            .is_some(),
+        "the Foreign result should tell the user to move the listed files"
+    );
+    let row = h
+        .get_by_label_contains("not written by Tessalith")
+        .value()
+        .unwrap();
+    let parts: Vec<&str> = row.split(" · ").collect();
+    assert_eq!(parts.len(), 3, "{row}");
+    assert!(
+        parts[0].contains("MyMod.bsa - not written by Tessalith"),
+        "{row}"
+    );
+    assert_eq!(parts[1], "15 B", "{row}");
+    // `YYYY-MM-DD HH:MM` in the machine's zone.
+    let shape: String = parts[2]
+        .chars()
+        .map(|c| if c.is_ascii_digit() { 'd' } else { c })
+        .collect();
+    assert_eq!(shape, "dddd-dd-dd dd:dd", "{row}");
+    assert_eq!(std::fs::read(&foreign).unwrap(), b"not Tessalith's");
+}
+
+#[test]
+fn cancel_while_creating_says_cancelled() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, dest) = create_tab(&fx, &input);
+    let release = held_create(&mut h, hold_page);
+    h.get_by_label_contains("Creating 1/");
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run();
+    assert!(h.state().job_stopping());
+    assert_eq!(off(&h, "Cancel").as_deref(), Some(CREATE_STOPPING_HOVER));
+    release.send(()).unwrap();
+    wait(&mut h, "the create", created);
+    assert!(matches!(create_err(h.state()), CreateFailure::Cancelled));
+    h.get_by_label("Cancelled");
+    assert!(!dest.join("MyMod.bsa").exists(), "nothing published");
+    assert!(!h.state().busy());
+}
+
+/// The job belongs to the page: a tab switch and an open in Browse lose none of its messages. An archive in the run's
+/// destination is not opened meanwhile.
+#[test]
+fn switching_tabs_and_opening_an_archive_keep_the_running_create() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, dest) = create_tab(&fx, &input);
+    let elsewhere = five(&fx);
+    let inside = dest.join("inside.bsa");
+    std::fs::copy(&elsewhere, &inside).unwrap();
+    let release = held_create(&mut h, hold_page);
+    h.get_by_role_and_label(Role::Button, "Browse and extract tab")
+        .click();
+    h.run();
+    assert_eq!(h.state().tab, PageTab::Browse);
+    h.get_by_label_contains("Creating 1/");
+    h.state_mut().open(elsewhere.clone());
+    wait(&mut h, "the other archive", done);
+    h.state_mut().open(inside.clone());
+    h.run();
+    match &h.state().browse {
+        Browse::Failed { path, message } => {
+            assert_eq!((path, message.as_str()), (&inside, BEING_CREATED))
+        }
+        _ => panic!("an archive in the destination was opened"),
+    }
+    h.get_by_label(BEING_CREATED);
+    h.get_by_role_and_label(Role::Button, "Create tab").click();
+    h.run();
+    assert!(h.state().job_running());
+    release.send(()).unwrap();
+    wait(&mut h, "the create", created);
+    assert_eq!(summary(create_ok(h.state())), mymod_only(7, 3, 4));
+}
+
+#[test]
+fn a_create_worker_that_ends_without_its_result() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    h.state_mut().drop_result = true;
+    run_create(&mut h);
+    match create_err(h.state()) {
+        CreateFailure::Other { message, loose } => {
+            assert_eq!((message.as_str(), loose.len()), (CREATE_STOPPED, 0))
+        }
+        e => panic!("want the stopped worker's failure, got {e:?}"),
+    }
+    h.get_by_label(CREATE_STOPPED);
+    assert!(!h.state().busy());
+    assert!(!h.state().drop_result, "the hook is for one job");
+}
+
+#[test]
+fn the_fields_are_off_until_the_result_is_closed() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    let buttons = [
+        "Choose the folder to pack",
+        "Choose where the archives go",
+        EXCLUDE_FILE,
+    ];
+    run_create(&mut h);
+    for b in buttons {
+        assert!(disabled(&h, Role::Button, b), "{b} with a result showing");
+    }
+    assert!(disabled(&h, Role::TextInput, "Name"));
+    assert!(disabled(&h, Role::MultilineTextInput, EXCLUDE_NAME));
+    assert_eq!(off(&h, "Create").as_deref(), Some(RESULT_SHOWING));
+    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.run();
+    for b in buttons {
+        assert!(!disabled(&h, Role::Button, b), "{b} after Close");
+    }
+    assert!(!disabled(&h, Role::TextInput, "Name"));
+    assert!(!disabled(&h, Role::MultilineTextInput, EXCLUDE_NAME));
+    assert_eq!(off(&h, "Create"), None);
+}
+
+/// The result's Open folder and Open read the destination the run was started with, not the draft's.
+#[test]
+fn open_and_open_folder_use_the_runs_destination() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, dest) = create_tab(&fx, &input);
+    run_create(&mut h);
+    h.state_mut().create.dest = Some(fx.dir.path().join("elsewhere"));
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Open folder").click();
+    h.run();
+    assert_eq!(
+        h.state().open_folder_request.as_deref(),
+        Some(dest.as_path())
+    );
+    h.get_by_role_and_label(Role::Button, "Open MyMod.bsa")
+        .click();
+    wait(&mut h, "the created archive", done);
+    assert_eq!(open_of(&h).archive.path(), dest.join("MyMod.bsa"));
+}
+
+/// A folder answer that outlived a tab switch or an open, a cancelled one, and one that lands while a job runs change
+/// nothing.
+#[test]
+fn a_late_picker_answer_changes_nothing() {
+    for cause in ["tab", "open", "cancel"] {
+        let fx = Fx::new();
+        let input = my_mod(&fx);
+        let mut h = harness(ArchivesModel::default());
+        h.state_mut().set_tab(PageTab::Create);
+        h.run();
+        let answer = (cause != "cancel").then(|| input.clone());
+        let (_d, gate) = gated_dialogs(h.state(), vec![answer]);
+        h.get_by_role_and_label(Role::Button, "Choose the folder to pack")
+            .click();
+        h.run();
+        assert!(h.state().picker.busy(), "{cause}: premise");
+        if cause == "tab" {
+            h.state_mut().set_tab(PageTab::Browse);
+            h.state_mut().set_tab(PageTab::Create);
+        } else if cause == "open" {
+            h.state_mut().open(five(&fx));
+            wait(&mut h, "the archive", done);
+        }
+        gate.send(()).unwrap();
+        answered(&mut h);
+        h.run_steps(3);
+        let c = &h.state().create;
+        assert_eq!((c.input.as_deref(), c.name.as_str()), (None, ""), "{cause}");
+    }
+    // A destination asked for while a job runs.
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, dest) = create_tab(&fx, &input);
+    let release = held_create(&mut h, hold_page);
+    dialogs(h.state(), vec![Some(fx.dir.path().join("late"))]);
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().pick_create_dest(&ctx));
+    answered(&mut h);
+    h.run_steps(3);
+    assert_eq!(h.state().create.dest.as_deref(), Some(dest.as_path()));
+    drop(release);
+    wait(&mut h, "the create", created);
+}
+
+#[test]
+fn nothing_to_pack_shows_the_reasons() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("Bare");
+    std::fs::create_dir_all(input.join("meshes")).unwrap();
+    std::fs::write(input.join("readme.txt"), b"r").unwrap();
+    std::fs::write(input.join("meshes").join("é.nif"), b"n").unwrap();
+    let (mut h, _dest) = create_tab(&fx, &input);
+    run_create(&mut h);
+    let message = match create_err(h.state()) {
+        CreateFailure::Other { message, loose } => {
+            assert_eq!(loose.len(), 2, "{loose:?}");
+            message.clone()
+        }
+        e => panic!("want nothing to pack, got {e:?}"),
+    };
+    assert!(message.starts_with("nothing to pack: "), "{message}");
+    h.get_by_label(&message);
+    h.get_by_label("Loose: 2 files");
+    h.get_by_label("readme.txt (not in a folder)");
+}
+
+/// Create, Open, change the folder, Create again: the archive Browse holds is let go first, so the run replaces its
+/// own `MyMod.bsa`. An archive from another folder stays open.
+#[test]
+fn create_again_over_an_archive_open_in_browse() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, dest) = create_tab(&fx, &input);
+    run_create(&mut h);
+    h.get_by_role_and_label(Role::Button, "Open MyMod.bsa")
+        .click();
+    wait(&mut h, "the created archive", done);
+    h.get_by_role_and_label(Role::Button, "Show the result")
+        .click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.run();
+    let new = input.join("meshes").join("b").join("new.nif");
+    std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+    std::fs::write(&new, noise(500, 77)).unwrap();
+    run_create(&mut h);
+    assert_eq!(summary(create_ok(h.state())), mymod_only(8, 4, 4));
+    assert!(matches!(h.state().browse, Browse::Empty));
+    let back = vfs::archive::Archive::open(&dest.join("MyMod.bsa")).unwrap();
+    assert_eq!(back.items().len(), 8);
+    // Another folder's archive stays.
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    let elsewhere = five(&fx);
+    h.state_mut().open(elsewhere.clone());
+    wait(&mut h, "the other archive", done);
+    run_create(&mut h);
+    create_ok(h.state());
+    assert_eq!(open_of(&h).archive.path(), elsewhere);
+}
+
+// ---- Exclude from pack (owner, 2026-12-01) ----
+
+/// The input `Textures` (Create adds no `textures\` prefix, unlike Pack): a pick answered with `/` and mixed case keys
+/// as the walk does, and the run leaves that file loose; a name `exclude_key` refuses adds nothing and leaves Create on.
+#[test]
+fn a_picked_file_keys_like_the_walk() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("Textures");
+    for (rel, data) in [("Meshes/A.NIF", b"a" as &[u8]), ("scripts/x.pex", b"x")] {
+        let p = input.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, data).unwrap();
+    }
+    let (mut h, _dest) = create_tab(&fx, &input);
+    let picked = PathBuf::from(format!("{}/Meshes/A.NIF", input.display()));
+    let bad = input.join("Meshes").join("é.nif");
+    std::fs::write(&bad, b"non-ASCII name").unwrap();
+    let d = dialogs(h.state(), vec![Some(picked), Some(bad)]);
+    h.get_by_role_and_label(Role::Button, EXCLUDE_FILE).click();
+    answered(&mut h);
+    h.run();
+    assert_eq!(asked(&d), ["Exclude a file"]);
+    assert_eq!(h.state().create.exclude_files, ["meshes\\a.nif"]);
+    h.get_by_label("meshes\\a.nif");
+    h.get_by_role_and_label(Role::Button, "Remove meshes\\a.nif");
+    h.get_by_role_and_label(Role::Button, EXCLUDE_FILE).click();
+    answered(&mut h);
+    h.run();
+    assert_eq!(h.state().create.exclude_files, ["meshes\\a.nif"]);
+    let note = h.state().exclude_note.clone().expect("the key's error");
+    assert_eq!(
+        note,
+        vfs::archive::exclude_key("Meshes\\é.nif").unwrap_err()
+    );
+    h.get_by_label(&note);
+    assert_eq!(off(&h, "Create"), None, "the draft stays usable");
+    run_create(&mut h);
+    let r = create_ok(h.state());
+    assert_eq!(
+        excluded_rows(r),
+        [Path::new("Meshes").join("A.NIF").display().to_string()]
+    );
+    assert_eq!(summary(r), [("Textures.bsa".to_string(), 1, 0, 1)]);
+}
+
+#[test]
+fn picks_last_one_run() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    dialogs(
+        h.state(),
+        vec![Some(input.join("meshes").join("a").join("one.nif"))],
+    );
+    h.get_by_role_and_label(Role::Button, EXCLUDE_FILE).click();
+    answered(&mut h);
+    h.run();
+    assert_eq!(h.state().create.exclude_files, ["meshes\\a\\one.nif"]);
+    run_create(&mut h);
+    assert!(
+        h.state().create.exclude_files.is_empty(),
+        "the run took the list"
+    );
+    let r = create_ok(h.state());
+    assert_eq!(excluded_rows(r), ["meshes\\a\\one.nif"]);
+    assert_eq!(summary(r), mymod_only(6, 2, 4));
+    h.get_by_label("meshes\\a\\one.nif (excluded)");
+    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.run();
+    run_create(&mut h);
+    let r = create_ok(h.state());
+    assert!(excluded_rows(r).is_empty());
+    assert_eq!(summary(r), mymod_only(7, 3, 4));
+}
+
+#[test]
+fn create_packs_an_exception_and_lists_the_excluded_file() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("MyMod");
+    for rel in ["interface/menu.swf", "interface/keep.swf", "meshes/a.nif"] {
+        let p = input.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b"fixture").unwrap();
+    }
+    let dest = fx.dir.path().join("out");
+    let path = fx.dir.path().join("gui.toml");
+    let mut h = app_create(&path, &input, &dest);
+    retype(&mut h, Role::MultilineTextInput, EXCLUDE_NAME, &["*.swf"]);
+    retype(
+        &mut h,
+        Role::MultilineTextInput,
+        EXCEPT_NAME,
+        &["interface\\keep.swf"],
+    );
+    run_create(&mut h);
+    let archive = vfs::archive::Archive::open(&dest.join("MyMod.bsa")).unwrap();
+    let names: BTreeSet<_> = (0..archive.items().len())
+        .map(|i| archive.stored_name(i))
+        .collect();
+    assert_eq!(
+        names,
+        BTreeSet::from(["interface\\keep.swf".into(), "meshes\\a.nif".into()])
+    );
+    h.get_by_label("interface\\menu.swf (excluded)");
+}
+
+#[test]
+fn choosing_the_same_folder_keeps_the_picked_file() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    let key = "meshes\\a\\one.nif";
+    dialogs(h.state(), vec![Some(input.join(key)), Some(input.clone())]);
+    h.get_by_role_and_label(Role::Button, EXCLUDE_FILE).click();
+    answered(&mut h);
+    h.get_by_label(key);
+    h.get_by_role_and_label(Role::Button, "Choose the folder to pack")
+        .click();
+    answered(&mut h);
+    let row_remains = h.query_by_label(key).is_some();
+    let release = held_create(&mut h, hold_page);
+    let Job::Creating { options, .. } = &h.state().job else {
+        panic!("the create is not running");
+    };
+    assert_eq!(options.exclude_files, [key]);
+    assert!(
+        row_remains,
+        "the picked file should still be shown after reselecting the folder"
+    );
+    release.send(()).unwrap();
+    wait(&mut h, "the create", created);
+}
+
+#[test]
+#[cfg(windows)]
+fn replacing_a_junction_spelling_keeps_picks_and_accepts_real_paths() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let alias = fx.dir.path().join("Alias");
+    let output = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&alias)
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let (mut h, _dest) = create_tab(&fx, &alias);
+    let first = r"meshes\a\one.nif";
+    let second = r"meshes\a\two.nif";
+    dialogs(
+        h.state(),
+        vec![
+            Some(alias.join(first)),
+            Some(input.clone()),
+            Some(input.join(second)),
+        ],
+    );
+    h.get_by_role_and_label(Role::Button, EXCLUDE_FILE).click();
+    answered(&mut h);
+    assert_eq!(h.state().create.exclude_files, [first]);
+    h.get_by_role_and_label(Role::Button, "Choose the folder to pack")
+        .click();
+    answered(&mut h);
+    assert_eq!(
+        h.state().create.input.as_deref(),
+        Some(input.as_path()),
+        "choosing the real folder must store its path"
+    );
+    h.get_by_role_and_label(Role::Button, EXCLUDE_FILE).click();
+    answered(&mut h);
+    assert_eq!(h.state().create.exclude_files, [first, second]);
+}
+
+#[test]
+fn a_bad_rule_turns_create_off() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    assert_eq!(off(&h, "Create"), None);
+    let why = vfs::archive::check_exclude("\\").unwrap_err();
+    for name in [EXCLUDE_NAME, EXCEPT_NAME] {
+        retype(&mut h, Role::MultilineTextInput, name, &["*.psd", "\\"]);
+        assert_eq!(off(&h, "Create").as_deref(), Some(why.as_str()), "{name}");
+        h.get_by_label(&why);
+        retype(&mut h, Role::MultilineTextInput, name, &[""]);
+        assert_eq!(off(&h, "Create"), None, "{name}");
+        assert!(h.query_by_label(&why).is_none(), "{name}");
+    }
+}
+
+#[test]
+fn a_picked_file_row_says_when_an_exception_matches_it() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    dialogs(
+        h.state(),
+        vec![Some(input.join("interface").join("menu.swf"))],
+    );
+    h.get_by_role_and_label(Role::Button, EXCLUDE_FILE).click();
+    answered(&mut h);
+    h.run();
+    assert!(h.query_by_label(EXCEPTED).is_none());
+    retype(&mut h, Role::MultilineTextInput, EXCEPT_NAME, &["*.SWF"]);
+    h.get_by_label(EXCEPTED);
+    run_create(&mut h);
+    let r = create_ok(h.state());
+    assert_eq!(excluded_rows(r), ["interface\\menu.swf"]);
+}
+
+/// The picked files belong to the folder they were picked in; an answer for the old draft adds nothing, even for a
+/// file below the new folder.
+#[test]
+fn choosing_another_folder_clears_the_picked_files() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    let one = input.join("meshes").join("a").join("one.nif");
+    let two = input.join("meshes").join("a").join("two.nif");
+    dialogs(h.state(), vec![Some(one.clone()), Some(two)]);
+    for _ in 0..2 {
+        h.get_by_role_and_label(Role::Button, EXCLUDE_FILE).click();
+        answered(&mut h);
+        h.run();
+    }
+    assert_eq!(h.state().create.exclude_files.len(), 2);
+    let (_d, gate) = gated_dialogs(h.state(), vec![Some(one)]);
+    h.get_by_role_and_label(Role::Button, EXCLUDE_FILE).click();
+    h.run();
+    assert!(h.state().picker.busy(), "premise: the third pick is open");
+    // The fixture's folder holds `MyMod`, so the late answer is below the new folder too.
+    h.state_mut().set_create_input(fx.dir.path().to_path_buf());
+    h.run();
+    assert!(h.state().create.exclude_files.is_empty());
+    assert!(h.query_by_label_contains("Remove ").is_none());
+    gate.send(()).unwrap();
+    answered(&mut h);
+    h.run_steps(3);
+    assert!(
+        h.state().create.exclude_files.is_empty(),
+        "the old draft's answer"
+    );
+}
+
+// ---- The rules in gui.toml, through the app (`save_settings` is `AppModel`'s) ----
+
+type Ha = Harness<'static, SdcApp>;
+
+impl Page for SdcApp {
+    fn page(&self) -> &ArchivesModel {
+        &self.archives
+    }
+}
+
+/// The app on the `gui.toml` at `path` (read as `main` reads it), in Archives' Create tab.
+fn app_on(path: &Path) -> Ha {
+    let (settings, _) = GuiSettings::load(path);
+    let m = sdc_gui::model::AppModel::new(
+        settings,
+        Some(path.to_path_buf()),
+        Arc::new(engine::session::Session::new().unwrap()),
+    );
+    let mut app = SdcApp::new(m);
+    app.meshes.procs = sdc_gui::model::meshes::no_procs;
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1400.0, 900.0))
+        .build_ui_state(
+            move |ui, app: &mut SdcApp| eframe::App::ui(app, ui, &mut frame),
+            app,
+        );
+    sdc_gui::ui::header::set_archives_view(&h.ctx, true);
+    h.state_mut().archives.set_tab(PageTab::Create);
+    h.run_steps(3);
+    h
+}
+
+/// `app_on` with `input` and `dest` chosen.
+fn app_create(path: &Path, input: &Path, dest: &Path) -> Ha {
+    let mut h = app_on(path);
+    let a = &mut h.state_mut().archives;
+    a.set_create_input(input.to_path_buf());
+    a.create.dest = Some(dest.to_path_buf());
+    h.run_steps(3);
+    h
+}
+
+fn saved(path: &Path) -> GuiSettings {
+    let (s, error) = GuiSettings::load(path);
+    assert_eq!(error, None);
+    s
+}
+
+fn rules(exclude: &[&str], except: &[&str]) -> ArchivesSettings {
+    ArchivesSettings {
+        exclude: exclude.iter().map(|s| s.to_string()).collect(),
+        exclude_except: except.iter().map(|s| s.to_string()).collect(),
+    }
+}
+
+#[test]
+fn exclude_rules_are_remembered() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let dest = fx.dir.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("MyMod.bsa"), b"foreign").unwrap();
+    let path = fx.dir.path().join("gui.toml");
+    let mut h = app_create(&path, &input, &dest);
+    retype(
+        &mut h,
+        Role::MultilineTextInput,
+        EXCLUDE_NAME,
+        &["*.psd", "", "  source\\**  "],
+    );
+    retype(
+        &mut h,
+        Role::MultilineTextInput,
+        EXCEPT_NAME,
+        &["keep.json"],
+    );
+    run_create(&mut h);
+    assert!(matches!(
+        create_err(&h.state().archives),
+        CreateFailure::Foreign(_)
+    ));
+    assert_eq!(
+        saved(&path).archives,
+        rules(&["*.psd", "source\\**"], &["keep.json"])
+    );
+    drop(h);
+    let h = app_on(&path);
+    let c = &h.state().archives.create;
+    assert_eq!(
+        (c.exclude_text.as_str(), c.except_text.as_str()),
+        ("*.psd\nsource\\**", "keep.json")
+    );
+    let shown = |name| {
+        h.get_by_role_and_label(Role::MultilineTextInput, name)
+            .value()
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        (shown(EXCLUDE_NAME), shown(EXCEPT_NAME)),
+        ("*.psd\nsource\\**".into(), "keep.json".into())
+    );
+}
+
+#[test]
+fn an_older_settings_file_loads_empty_lists() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let dest = fx.dir.path().join("out");
+    let path = fx.dir.path().join("gui.toml");
+    std::fs::write(&path, "recent = ['D:\\Mods\\Old']\n").unwrap();
+    let mut h = app_create(&path, &input, &dest);
+    for name in [EXCLUDE_NAME, EXCEPT_NAME] {
+        let v = h
+            .get_by_role_and_label(Role::MultilineTextInput, name)
+            .value()
+            .unwrap_or_default();
+        assert_eq!(v, "", "{name}");
+    }
+    retype(&mut h, Role::MultilineTextInput, EXCLUDE_NAME, &["*.psd"]);
+    run_create(&mut h);
+    create_ok(&h.state().archives);
+    let s = saved(&path);
+    assert_eq!(s.recent, [PathBuf::from("D:\\Mods\\Old")]);
+    assert_eq!(s.archives, rules(&["*.psd"], &[]));
+}
+
+/// Models A and B on one `gui.toml`: B saves a recent folder, then A's Create saves its rules; the file keeps both.
+#[test]
+fn two_windows_keep_each_others_other_fields() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let dest = fx.dir.path().join("out");
+    let path = fx.dir.path().join("gui.toml");
+    GuiSettings::default().save(&path).unwrap();
+    let mut a = app_create(&path, &input, &dest);
+    let mut b = sdc_gui::model::AppModel::new(
+        GuiSettings::load(&path).0,
+        Some(path.clone()),
+        Arc::new(engine::session::Session::new().unwrap()),
+    );
+    b.settings.push_recent(PathBuf::from("D:\\Mods\\FromB"));
+    b.save_settings();
+    retype(&mut a, Role::MultilineTextInput, EXCLUDE_NAME, &["*.psd"]);
+    retype(
+        &mut a,
+        Role::MultilineTextInput,
+        EXCEPT_NAME,
+        &["keep.json"],
+    );
+    run_create(&mut a);
+    let s = saved(&path);
+    assert_eq!(s.recent, [PathBuf::from("D:\\Mods\\FromB")]);
+    assert_eq!(s.archives, rules(&["*.psd"], &["keep.json"]));
+}
+
+#[test]
+fn a_create_keeps_another_windows_rules_when_its_boxes_are_untouched() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let path = fx.dir.path().join("gui.toml");
+    GuiSettings::default().save(&path).unwrap();
+    let mut a = app_create(&path, &input, &fx.dir.path().join("out-a"));
+    let mut b = app_create(&path, &input, &fx.dir.path().join("out-b"));
+    retype(&mut a, Role::MultilineTextInput, EXCLUDE_NAME, &["*.psd"]);
+    retype(&mut a, Role::MultilineTextInput, EXCEPT_NAME, &["keep.psd"]);
+    run_create(&mut a);
+    let expected = rules(&["*.psd"], &["keep.psd"]);
+    assert_eq!(saved(&path).archives, expected);
+
+    let b_model = &mut b.state_mut().model;
+    b_model
+        .settings
+        .push_recent(PathBuf::from("D:\\Mods\\FromB"));
+    b_model.save_settings();
+    assert_eq!(b_model.settings.archives, expected);
+    let release = held_create(&mut b, |app: &mut SdcApp, hold| {
+        hold_page(&mut app.archives, hold)
+    });
+    assert_eq!(saved(&path).archives, expected, "B never edited the boxes");
+    let Job::Creating { options, .. } = &b.state().archives.job else {
+        panic!("the create is not running");
+    };
+    assert_eq!(options.exclude, ["*.psd"]);
+    assert_eq!(options.exclude_except, ["keep.psd"]);
+    release.send(()).unwrap();
+    wait(&mut b, "the create", created);
+}
+
+#[test]
+fn an_unreadable_settings_file_is_kept_when_create_saves() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let dest = fx.dir.path().join("out");
+    let path = fx.dir.path().join("gui.toml");
+    let broken = b"this is = = not toml\n";
+    std::fs::write(&path, broken).unwrap();
+    let mut h = app_create(&path, &input, &dest);
+    retype(&mut h, Role::MultilineTextInput, EXCLUDE_NAME, &["*.psd"]);
+    run_create(&mut h);
+    assert_eq!(
+        std::fs::read(path.with_extension("toml.bad")).unwrap(),
+        broken
+    );
+    assert_eq!(saved(&path).archives, rules(&["*.psd"], &[]));
+    assert!(h.state().model.messages.entries().any(|e| e
+        .text
+        .starts_with("gui.toml: it could not be read, so it was kept as ")));
+}
+
+/// A start the tab refuses (here a bad size) writes nothing, even when the request reaches the app.
+#[test]
+fn a_refused_start_writes_no_settings() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let dest = fx.dir.path().join("out");
+    let path = fx.dir.path().join("gui.toml");
+    GuiSettings::default().save(&path).unwrap();
+    let mut h = app_create(&path, &input, &dest);
+    retype(&mut h, Role::MultilineTextInput, EXCLUDE_NAME, &["*.psd"]);
+    retype(&mut h, Role::TextInput, "Largest archive", &["abc"]);
+    assert_eq!(off(&h, "Create").as_deref(), Some(SIZE_FORMAT));
+    let stamp = |p: &Path| {
+        (
+            std::fs::read(p).unwrap(),
+            std::fs::metadata(p).unwrap().modified().unwrap(),
+        )
+    };
+    let before = stamp(&path);
+    h.state_mut().archives.create_request = true;
+    h.run_steps(3);
+    assert!(!h.state().archives.create_request, "the request was taken");
+    assert!(matches!(h.state().archives.job, Job::Idle));
+    assert!(stamp(&path) == before, "gui.toml was written");
+}
+
+#[test]
+fn picked_files_are_excluded_and_not_remembered() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let dest = fx.dir.path().join("out");
+    let outside = fx.dir.path().join("notes.txt");
+    std::fs::write(&outside, b"n").unwrap();
+    let one = input.join("meshes").join("a").join("one.nif");
+    let path = fx.dir.path().join("gui.toml");
+    let mut h = app_create(&path, &input, &dest);
+    dialogs(
+        &h.state().archives,
+        vec![Some(one.clone()), Some(outside), None],
+    );
+    let pick = |h: &mut Ha| {
+        h.get_by_role_and_label(Role::Button, EXCLUDE_FILE).click();
+        answered(h);
+        h.run_steps(3);
+    };
+    pick(&mut h);
+    pick(&mut h);
+    assert_eq!(
+        h.state().archives.create.exclude_files,
+        ["meshes\\a\\one.nif"]
+    );
+    h.get_by_label(OUTSIDE_INPUT);
+    // A cancelled pick.
+    pick(&mut h);
+    assert_eq!(
+        h.state().archives.create.exclude_files,
+        ["meshes\\a\\one.nif"]
+    );
+    h.get_by_label(OUTSIDE_INPUT);
+    let release = held_create(&mut h, |a: &mut SdcApp, hold| {
+        a.archives.hold_after_first_file = Some(hold)
+    });
+    match &h.state().archives.job {
+        Job::Creating { options, .. } => assert_eq!(options.exclude_files, ["meshes\\a\\one.nif"]),
+        _ => panic!("the create is not running"),
+    }
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("[archives]") && !text.contains("one.nif"),
+        "{text}"
+    );
+    release.send(()).unwrap();
+    wait(&mut h, "the create", created);
+    assert_eq!(
+        excluded_rows(create_ok(&h.state().archives)),
+        ["meshes\\a\\one.nif"]
+    );
+    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.run_steps(3);
+    // On the next draft: picked again, then removed.
+    dialogs(&h.state().archives, vec![Some(one)]);
+    pick(&mut h);
+    h.get_by_role_and_label(Role::Button, "Remove meshes\\a\\one.nif")
+        .click();
+    h.run_steps(3);
+    assert!(h.state().archives.create.exclude_files.is_empty());
 }

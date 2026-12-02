@@ -88,7 +88,7 @@ Point `sdc convert --recursive` at the folder. Expect unresolved files on the fi
 | [`uv`](#sdc-uv) | Write an image of the UV islands of the meshes that use a texture. |
 | [`dilate`](#sdc-dilate) | Fill the texels outside a `_matid` or `_uvmask` mask. |
 | [`pack`](#sdc-pack) | Pack exported textures into Skyrim SE BSA archives. |
-| [`bsa`](#sdc-bsa) | List the files of a Skyrim SE BSA, or extract them. |
+| [`bsa`](#sdc-bsa) | List the files of a Skyrim SE BSA, extract them, or create archives from a folder. |
 
 - `sdc --version` prints the Tessalith version and the version of each linked encoder. Paste it into bug reports.
 - `sdc --help` and `sdc <command> --help` print the built-in help.
@@ -514,9 +514,10 @@ Exit codes: 0 written; 1 cancelled (no archive or plugin was published), or publ
 ```text
 sdc bsa list <ARCHIVE> [--sha256]
 sdc bsa extract <ARCHIVE> --out <dir> [--folder <folder> | --file <name>...] [--overwrite]
+sdc bsa create <FOLDER> --out <dir> [--name <name>] [--max-size <size>] [--uncompressed] [--loader-plugin] [--exclude <rule>...] [--except <rule>...]
 ```
 
-Looks into a Skyrim SE BSA (version 105) and takes files out of it, so you can check what a mod ships or pull one texture or mesh without opening a GUI. Neither command changes the archive.
+Looks into a Skyrim SE BSA (version 105) and takes files out of it, so you can check what a mod ships or pull one texture or mesh without opening a GUI. `list` and `extract` never change the archive. `create` packs a folder into new archives.
 
 ### sdc bsa list
 
@@ -568,6 +569,45 @@ sdc bsa extract "Data\Mod - Textures.bsa" --out unpacked --file textures\a_n.dds
 
 Exit codes: 0 everything written or unchanged, and a `list` with no unreadable file; 1 cancelled, anything not written, or a `list` file that couldn't be read; 2 a usage error (the file is not a version-105 BSA, `--out` is a file, a `--folder` or `--file` that matches nothing); 3 an I/O error (an archive that can't be opened, a listing that can't be written), and a second Ctrl+C. A first Ctrl+C stops `list` and `extract` with exit 1. Extract checks for it before each batch of up to 64 files or 256 MiB, so the batch it is writing finishes first; if that was the last batch, the run ends as if not cancelled (exit 0 when everything was written). After an earlier stop, `Not written` lists only the files refused before the stop, not the ones it never reached. A Ctrl+C before the archive is open and the `--file` names are matched ends sdc at once without exit 1; nothing has been written by then.
 
+### sdc bsa create
+
+Packs a folder of any files (meshes, textures, sounds, scripts, interface) into Skyrim SE archives, so a mod uploads as a few files. Prints one line per archive, `<file name>  <MiB> MiB  <n> files (<a> LZ4, <b> stored)  flags 0x<archive flags>  file flags 0x<file flags>`, then `wrote <plugin>` for each plugin, `removed <name>` for each stale archive or loader plugin it removed, and `loose: <n> files` with one `  <path> (<reason>)` line for each file left out. On a terminal it also prints `packing <done>/<total>` on stderr every 2 seconds.
+
+| Argument | Meaning |
+|---|---|
+| `<FOLDER>` | The folder to pack. Its sub-folders become the archives' folders, so put `meshes`, `textures` and the rest directly in it. |
+| `--out <dir>` | Where the archives go. Required. |
+| `--name <name>` | The base name of the archives. Default: the folder's name. |
+| `--max-size <size>` | The largest archive, in bytes or with `K`, `M` or `G` (a whole number: `1900M`). Default: 2115271393 (1.97 GiB). |
+| `--uncompressed` | Store every file as it is instead of LZ4. |
+| `--loader-plugin` | Also write a blank `<Name>.esp` (a light plugin) that loads the archives. |
+| `--exclude <rule>` | Leave matching files out. Give it more than once. A rule is `*.psd` (a name, `*` and `?` as wildcards, matched on the file's name at any depth), `source\**` (a path below the folder; `**` stands for any number of folders) or one exact path. Upper and lower case are the same. |
+| `--except <rule>` | Pack matching files although an `--exclude` rule matches them. Give it more than once. |
+
+Files fill the archives in this order: everything that is not a texture first, then the textures, each in the byte order of its lowercase path. The first archive is `<Name>.bsa`. A texture that doesn't fit the open `<Name>.bsa` goes into `<Name> - Textures.bsa`, and a file that doesn't fit what is open starts `<Name>1.bsa`, then `<Name>1 - Textures.bsa`, `<Name>2.bsa` and so on. The numbered archives need a plugin of their own name to load, so Create writes `<Name>1.esp`, `<Name>2.esp` and so on; `--loader-plugin` adds `<Name>.esp` for the first ones.
+
+LZ4 archives store seven folders as they are: `interface`, `music`, `scripts`, `seq`, `shadersfx`, `sound` and `strings`. The 17 stock game archives keep every file in those folders uncompressed, so Create does the same. Everything else is LZ4. A texture over 256 KiB is stored in independent blocks, as in `sdc pack`.
+
+What stays loose: a file directly in the folder (it has no folder to go in), a file `--exclude` leaves out (listed as `(excluded)`), and any file Create can't store (a name that isn't plain ASCII, a path over 255 bytes, a file over 512 MiB). Create never changes a loose file. An `--out` inside the input is refused unless it is the input folder itself. For a same-folder upload, remove only the loose copies of files that were packed, since they override the archives in game. Ship picked, excluded and unpackable files loose.
+
+Create keeps the same record as `sdc pack` (above), in `<out>\_sdc`. A file at one of the archive names that Create didn't write, or that you changed since, stops the run with exit 2 before anything is published, and nothing is replaced:
+
+```text
+Not written: these files are in the way:
+  C:\work\release\MyMod.bsa: not written by Tessalith
+move them out of the way and run again
+```
+
+If an existing entry at a planned loader `.esp` name fails the record check, Create keeps it and prints a warning. Create replaces a matching recorded loader it still needs and may remove it when it becomes stale. Changed stale loaders stay with a warning. Other unrecorded plugins stay as they are. Give the `--exclude` and `--except` rules on each run.
+
+`sdc bsa create` and `sdc pack` differ in two ways. Create packs any files and starts with `<Name>.bsa`; Pack packs only `.dds` files under `textures\` and starts with `<Name> - Textures.bsa`. Both keep one record in `<out>\_sdc`, so the last run with a name in a folder owns that name's archives.
+
+```powershell
+sdc bsa create export\MyMod --out release --loader-plugin
+sdc bsa create export\MyMod --out release --exclude *.psd --exclude source\** --except source\keep.txt
+```
+
+Exit codes: 0 written; 1 cancelled, or publishing stopped part way (the message lists what was already written and what was kept aside; run the same create again); 2 nothing to pack (the message lists every loose file and why), a file in an archive's way, or another refusal before anything was published; 3 a read, write or compress error, and a second Ctrl+C.
 ## Cubemaps from the command line
 
 Cube sources, layouts and `cubemap.*` keys are on [Cubemaps](Cubemaps.md). On the command line:

@@ -1,15 +1,15 @@
-//! Skyrim SE BSA (version 105) writer for texture archives: archive flags 0x107 (folder names, file names, compressed,
-//! embedded names), file flags 0x2, every file an LZ4 frame behind its original length. `Tally` collects the names and
-//! sizes and knows the archive's exact length before any byte is written; `write_archive` then lays the file out with
-//! folders and files in name-hash order, which is how the game looks them up. Hashes: `bsa_hash`.
+//! Skyrim SE BSA (version 105) writer. A `Layout` sets the archive flags (folder and file names always; compressed by
+//! default and embedded names as chosen) and the file flags; each file is an LZ4 frame behind its original length or
+//! stored as it is, and one stored the other way from the default gets bit 30 of its size field. Pack writes
+//! `Layout::TEXTURES` (0x107, file flags 0x2, every file LZ4). `Tally` collects the names and sizes and knows the
+//! archive's exact length before any byte is written; `write_archive` then lays the file out with folders and files
+//! in name-hash order, which is how the game looks them up. Hashes: `bsa_hash`.
 use crate::bsa::MAX_ENTRY;
 use crate::bsa_hash::{file_hash, folder_hash};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 pub const HEADER_LEN: u64 = 36;
-pub const ARCHIVE_FLAGS: u32 = 0x107;
-pub const FILE_FLAGS_TEXTURES: u16 = 0x2;
 /// The reader refuses more files (`bsa.rs`); pack rolls over to the next archive at this count.
 pub const MAX_FILES: usize = 4_000_000;
 
@@ -17,15 +17,53 @@ pub const MAX_FILES: usize = 4_000_000;
 const MAX_ARCHIVE_LEN: u64 = 2_147_483_647;
 const FOLDER_RECORD: u64 = 24;
 const FILE_RECORD: u64 = 16;
-/// A file record's size field keeps bit 30 for the compression toggle, which this writer never sets.
+/// A file record's size field keeps bit 30 for the compression toggle (`TOGGLE`), so a file's data stays below it.
 const MAX_ENTRY_SIZE: u64 = 1 << 30;
 
-/// One file: its stored name, the length of its LZ4 frame and its decoded length.
+/// How an archive stores its files: the default for each file (an LZ4 frame or the file itself), whether each file's
+/// data starts with its full path, and the header's file flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layout {
+    pub compressed_default: bool,
+    pub embed_names: bool,
+    pub file_flags: u16,
+}
+
+impl Layout {
+    /// Pack's layout: archive flags 0x107, file flags 0x2.
+    pub const TEXTURES: Layout = Layout {
+        compressed_default: true,
+        embed_names: true,
+        file_flags: 0x2,
+    };
+
+    /// 0x3, plus 0x4 when `compressed_default`, plus 0x100 when `embed_names`.
+    pub fn archive_flags(&self) -> u32 {
+        let mut flags = 0x3;
+        if self.compressed_default {
+            flags |= 0x4;
+        }
+        if self.embed_names {
+            flags |= 0x100;
+        }
+        flags
+    }
+}
+
+/// A file's body as the write callback produces it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Body {
+    /// The callback writes `frame_len` bytes: one LZ4 frame that decodes to `orig_len` bytes.
+    Lz4 { frame_len: u32, orig_len: u32 },
+    /// The callback writes `len` bytes: the file itself.
+    Stored { len: u32 },
+}
+
+/// One file: its stored name and its body.
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub name: String,
-    pub frame_len: u32,
-    pub orig_len: u32,
+    pub body: Body,
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -74,8 +112,8 @@ pub fn check_name(name: &str) -> Result<(), NameError> {
 
 /// Entries grouped as the archive stores them. Folders and files sit in maps keyed by hash, so record order is hash
 /// order whatever order entries arrive in.
-#[derive(Default)]
 pub struct Tally {
+    layout: Layout,
     /// folder hash -> (folder name, file hash -> index into `entries`)
     folders: BTreeMap<u64, (String, BTreeMap<u64, usize>)>,
     entries: Vec<Entry>,
@@ -83,11 +121,38 @@ pub struct Tally {
     folder_names: u64,
     /// Sum of file name length + 1 (the header's file-names field).
     file_names: u64,
-    /// Sum of embedded name (1 + path) + original length (4) + frame length.
+    /// Sum of each file's data length (`data_len`).
     data: u64,
 }
 
+impl Default for Tally {
+    /// `Tally::new(Layout::TEXTURES)`.
+    fn default() -> Tally {
+        Tally::new(Layout::TEXTURES)
+    }
+}
+
 impl Tally {
+    pub fn new(layout: Layout) -> Tally {
+        Tally {
+            layout,
+            folders: BTreeMap::new(),
+            entries: Vec::new(),
+            folder_names: 0,
+            file_names: 0,
+            data: 0,
+        }
+    }
+
+    pub fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    /// Sets the header's file flags. They do not change the archive's length, so a slot sets them when it closes.
+    pub fn set_file_flags(&mut self, flags: u16) {
+        self.layout.file_flags = flags;
+    }
+
     /// The archive length if `e` were added. Checks the name, then refuses a duplicate or a hash collision.
     pub fn len_with(&self, e: &Entry) -> Result<u64, NameError> {
         check_name(&e.name)?;
@@ -107,7 +172,7 @@ impl Tally {
                 });
             }
         }
-        let mut add = FILE_RECORD + file.len() as u64 + 1 + data_len(e);
+        let mut add = FILE_RECORD + file.len() as u64 + 1 + data_len(self.layout, e);
         if new_folder {
             add += FOLDER_RECORD + folder.len() as u64 + 2;
         }
@@ -134,7 +199,7 @@ impl Tally {
             }
         }
         self.file_names += file.len() as u64 + 1;
-        self.data += data_len(&e);
+        self.data += data_len(self.layout, &e);
         self.entries.push(e);
         Ok(())
     }
@@ -160,30 +225,63 @@ impl Tally {
         self.entries.len()
     }
 
-    /// The entries in the order they were added; `write_archive` passes indices into this slice to its frame callback.
+    /// The entries in the order they were added; `write_archive` passes indices into this slice to its body callback.
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }
 }
 
-/// Bytes one file adds to the data section: embedded name (length byte + path), original length, frame.
-fn data_len(e: &Entry) -> u64 {
-    1 + e.name.len() as u64 + 4 + u64::from(e.frame_len)
+/// Bytes one file adds to the data section: the embedded name (length byte + path) when the layout embeds names, then
+/// for an LZ4 body its original length (4 bytes) and the frame, for a stored body the file.
+fn data_len(layout: Layout, e: &Entry) -> u64 {
+    let name = if layout.embed_names {
+        1 + e.name.len() as u64
+    } else {
+        0
+    };
+    name + match e.body {
+        Body::Lz4 { frame_len, .. } => 4 + u64::from(frame_len),
+        Body::Stored { len } => u64::from(len),
+    }
+}
+
+/// Bit 30 of a size field: this file is stored the other way from the archive's default.
+const TOGGLE: u64 = 1 << 30;
+
+/// The size field of `e`'s record: its data length, with `TOGGLE` when its body differs from the layout's default.
+fn size_field(layout: Layout, e: &Entry) -> u64 {
+    let lz4 = matches!(e.body, Body::Lz4 { .. });
+    data_len(layout, e)
+        | if lz4 != layout.compressed_default {
+            TOGGLE
+        } else {
+            0
+        }
+}
+
+/// The decoded length `e` declares.
+fn decoded_len(e: &Entry) -> u32 {
+    match e.body {
+        Body::Lz4 { orig_len, .. } => orig_len,
+        Body::Stored { len } => len,
+    }
 }
 
 fn bad(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg.to_owned())
 }
 
-/// Header, folder records, folder blocks, file names, then per entry in record order: embedded name (bstring), u32
-/// original length, and the frame bytes `frame(i, out)` writes (`i` indexes `tally.entries()`; it must write exactly
-/// `frame_len` bytes). Returns the bytes written, which equals `tally.len()`.
+/// Header (flags from the tally's layout), folder records, folder blocks, file names, then per entry in record order:
+/// the embedded name (bstring) when the layout embeds names, the u32 original length for an LZ4 body, and the bytes
+/// `body(i, out)` writes (`i` indexes `tally.entries()`; it must write exactly `frame_len` bytes of LZ4 frame, or
+/// `len` bytes of the stored file). Refused before any byte is written: a stored file in a layout that embeds names,
+/// and anything past the reader's limits. Returns the bytes written, which equals `tally.len()`.
 pub fn write_archive<W: Write>(
     out: &mut W,
     tally: &Tally,
-    frame: impl FnMut(usize, &mut W) -> io::Result<()>,
+    body: impl FnMut(usize, &mut W) -> io::Result<()>,
 ) -> io::Result<u64> {
-    write_archive_limited(out, tally, MAX_FILES, frame)
+    write_archive_limited(out, tally, MAX_FILES, body)
 }
 
 /// `write_archive` with the file-count limit as a parameter, so a test can reach the refusal with a few entries.
@@ -191,7 +289,7 @@ fn write_archive_limited<W: Write>(
     out: &mut W,
     tally: &Tally,
     max_files: usize,
-    mut frame: impl FnMut(usize, &mut W) -> io::Result<()>,
+    mut body: impl FnMut(usize, &mut W) -> io::Result<()>,
 ) -> io::Result<u64> {
     let total = tally.len();
     if total > MAX_ARCHIVE_LEN {
@@ -207,11 +305,27 @@ fn write_archive_limited<W: Write>(
     if tally
         .entries
         .iter()
-        .any(|e| e.orig_len as usize > MAX_ENTRY)
+        .any(|e| decoded_len(e) as usize > MAX_ENTRY)
     {
-        return Err(bad("decoded length over 512 MiB (the reader refuses it)"));
+        return Err(bad(
+            "decoded length over 512 MiB (the writer's decoded-length limit for one file)",
+        ));
     }
-    if tally.entries.iter().any(|e| data_len(e) >= MAX_ENTRY_SIZE) {
+    let layout = tally.layout;
+    // No installed archive has one, and NifSkope and BodySlide both misread it (spec D5).
+    if layout.embed_names
+        && tally
+            .entries
+            .iter()
+            .any(|e| matches!(e.body, Body::Stored { .. }))
+    {
+        return Err(bad("an embedded name in front of a stored file"));
+    }
+    if tally
+        .entries
+        .iter()
+        .any(|e| data_len(layout, e) >= MAX_ENTRY_SIZE)
+    {
         return Err(bad("file of 1 GiB or more"));
     }
     let nf = tally.folders.len() as u64;
@@ -221,12 +335,12 @@ fn write_archive_limited<W: Write>(
     out.write_all(b"BSA\0")?;
     out.write_all(&105u32.to_le_bytes())?;
     out.write_all(&le32(HEADER_LEN))?;
-    out.write_all(&ARCHIVE_FLAGS.to_le_bytes())?;
+    out.write_all(&layout.archive_flags().to_le_bytes())?;
     out.write_all(&le32(nf))?;
     out.write_all(&le32(nfiles))?;
     out.write_all(&le32(tally.folder_names))?;
     out.write_all(&le32(tally.file_names))?;
-    out.write_all(&FILE_FLAGS_TEXTURES.to_le_bytes())?;
+    out.write_all(&layout.file_flags.to_le_bytes())?;
     out.write_all(&0u16.to_le_bytes())?;
 
     // A folder record's offset is its block's position plus the total file-name length (Bethesda's quirk).
@@ -245,11 +359,11 @@ fn write_archive_limited<W: Write>(
         out.write_all(name.as_bytes())?;
         out.write_all(&[0])?;
         for (hash, &i) in files {
-            let size = data_len(&tally.entries[i]);
+            let e = &tally.entries[i];
             out.write_all(&hash.to_le_bytes())?;
-            out.write_all(&le32(size))?;
+            out.write_all(&le32(size_field(layout, e)))?;
             out.write_all(&le32(data_off))?;
-            data_off += size;
+            data_off += data_len(layout, e);
         }
     }
 
@@ -265,10 +379,14 @@ fn write_archive_limited<W: Write>(
     for (_, files) in tally.folders.values() {
         for &i in files.values() {
             let e = &tally.entries[i];
-            out.write_all(&[e.name.len() as u8])?;
-            out.write_all(e.name.as_bytes())?;
-            out.write_all(&e.orig_len.to_le_bytes())?;
-            frame(i, out)?;
+            if layout.embed_names {
+                out.write_all(&[e.name.len() as u8])?;
+                out.write_all(e.name.as_bytes())?;
+            }
+            if let Body::Lz4 { orig_len, .. } = e.body {
+                out.write_all(&orig_len.to_le_bytes())?;
+            }
+            body(i, out)?;
         }
     }
     Ok(total)
@@ -283,8 +401,10 @@ mod tests {
         for i in 0..n {
             t.add(Entry {
                 name: format!("textures\\many\\file{i}.dds"),
-                frame_len: 1,
-                orig_len: 1,
+                body: Body::Lz4 {
+                    frame_len: 1,
+                    orig_len: 1,
+                },
             })
             .unwrap();
         }

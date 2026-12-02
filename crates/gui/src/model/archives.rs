@@ -1,19 +1,24 @@
-//! The Archives view's state (Note IL4): one Skyrim SE archive opened for browsing. The "archive-open" worker opens
-//! it, builds the folder tree and the sorted order, then reads every file's sizes in blocks; the "archive-extract"
-//! worker runs one extract (`vfs::archive::extract`). `poll` only drains their channels and the picker.
+//! The Archives view's state (Note IL4): one Skyrim SE archive opened for browsing, and the Create tab's draft. The
+//! "archive-open" worker opens it, builds the folder tree and the sorted order, then reads every file's sizes in
+//! blocks; the "archive-extract" worker runs one extract (`vfs::archive::extract`) and the "archive-create" worker one
+//! create (`vfs::archive::create`). `poll` only drains their channels and the picker.
 use super::export::Pace;
 use super::picker::{PickerKind, PickerPurpose, PickerSpec, BUSY_HOVER};
 use eframe::egui;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
 use vfs::archive::{
-    extract, Archive, ExtractError, ExtractOptions, ExtractReport, NotWritten, Overwrite, Progress,
-    Scope, Sizes, Why,
+    check_exclude, create, exclude_key, excluded, extract, Archive, CreateError, CreateOptions,
+    CreateReport, ExtractError, ExtractOptions, ExtractReport, ForeignFile, Mode, NotWritten,
+    Overwrite, Progress, Scope, Sizes, Why,
+};
+use vfs::pack::{
+    check_pack_name, default_name, ArchiveSummary, Loose, PackError, DEFAULT_MAX_SIZE,
 };
 
 /// Files whose sizes go to the page in one message.
@@ -32,6 +37,298 @@ pub const NO_FOLDER: &str = "Select a folder first";
 pub const NO_FILES: &str = "Select files first";
 pub const JOB_RUNNING: &str = "An archive job is running";
 pub const RESULT_SHOWING: &str = "Close the last result first";
+/// What a create worker that ended without its result leaves.
+pub const CREATE_STOPPED: &str = "the create stopped";
+/// Why Create is off (with the name's, the size's and a rule's own errors, and the reasons above).
+pub const NO_INPUT: &str = "Choose a folder to pack";
+pub const NO_DEST: &str = "Choose where the archives go";
+/// The Largest archive field's two errors.
+pub const SIZE_FORMAT: &str = "Enter a size in GB, for example 2";
+pub const SIZE_OVER: &str = "An archive cannot be larger than 2 GB";
+/// What Browse says for an archive opened in a running Create's destination.
+pub const BEING_CREATED: &str =
+    "Archives are being created in this folder. Open it when the run is done.";
+/// The Exclude file… answers that add nothing.
+pub const OUTSIDE_INPUT: &str = "Only files in the folder being packed can be excluded";
+/// A picked file's row when an Except rule matches it.
+pub const EXCEPTED: &str = "an exception rule matches this file; it is still left out";
+
+/// The Largest archive field (owner, 2026-12-01: "written as gb with a failure over 2", and 2 means the real maximum
+/// less a margin). 1 GB is 1,073,741,824 bytes. In order: the text is trimmed and read with `str::parse::<f64>` (so
+/// `.` is the decimal point and an exponent is allowed; `2,5` fails); a parse failure, a value that is not finite, or
+/// one not above 0 is `SIZE_FORMAT`. Then, on the GB value before any conversion, above 2 is `SIZE_OVER`. Then the
+/// bytes are `gb × 2^30` rounded to the nearest whole byte, halves up; 0 bytes is `SIZE_FORMAT`. Then the smaller of
+/// that and `DEFAULT_MAX_SIZE` (Pack's default cap, the format's 2,147,483,647 less a safety margin). So "2", "2.0",
+/// " 2 ", "1.99" and "1.98" all give 2,115,271,393, and "1.2" gives 1,288,490,189.
+///
+/// shortcut: a text that `f64` reads as exactly 2 (such as "2.0000000000000001") counts as 2 and gives the default
+/// cap, which is still under the format's limit; parse the decimal exactly if anyone ever cares.
+pub fn max_size_from_gb(text: &str) -> Result<u64, String> {
+    const GB: f64 = (1u64 << 30) as f64;
+    let gb = text
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|g| g.is_finite() && *g > 0.0)
+        .ok_or_else(|| SIZE_FORMAT.to_owned())?;
+    if gb > 2.0 {
+        return Err(SIZE_OVER.into());
+    }
+    match (gb * GB).round() as u64 {
+        0 => Err(SIZE_FORMAT.into()),
+        bytes => Ok(bytes.min(DEFAULT_MAX_SIZE)),
+    }
+}
+
+/// The Create tab's fields. `max_size_text` is a number of GB (`max_size_from_gb`); `exclude_text` and `except_text`
+/// hold one rule per line; `exclude_files` holds the picked files' `exclude_key`s, for one run only.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CreateDraft {
+    pub input: Option<PathBuf>,
+    pub name: String,
+    pub dest: Option<PathBuf>,
+    pub max_size_text: String,
+    pub mode: Mode,
+    pub loader_plugin: bool,
+    pub exclude_text: String,
+    pub except_text: String,
+    pub exclude_files: Vec<String>,
+}
+
+impl Default for CreateDraft {
+    fn default() -> Self {
+        CreateDraft {
+            input: None,
+            name: String::new(),
+            dest: None,
+            max_size_text: "2".into(),
+            mode: Mode::Lz4,
+            loader_plugin: false,
+            exclude_text: String::new(),
+            except_text: String::new(),
+            exclude_files: Vec::new(),
+        }
+    }
+}
+
+/// A box's rules: each line trimmed, blank lines left out.
+pub fn rule_lines(text: &str) -> Vec<String> {
+    rule_iter(text).map(String::from).collect()
+}
+
+fn rule_iter(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().map(str::trim).filter(|l| !l.is_empty())
+}
+
+/// What the draft's text fields say, kept with the texts it was made from, so a frame reads it without checking again.
+#[derive(Default)]
+struct DraftCheck {
+    name: String,
+    size_text: String,
+    exclude_text: String,
+    except_text: String,
+    files: Vec<String>,
+    name_error: Option<String>,
+    size_error: Option<String>,
+    exclude_error: Option<String>,
+    except_error: Option<String>,
+    /// Per picked file: an Except rule matches it.
+    excepted: Vec<bool>,
+}
+
+impl DraftCheck {
+    fn new(d: &CreateDraft) -> DraftCheck {
+        let first_bad = |text: &str| rule_iter(text).find_map(|l| check_exclude(l).err());
+        // As `create` keys them: checked, then keyed.
+        let except: Vec<String> = rule_iter(&d.except_text)
+            .filter(|l| check_exclude(l).is_ok())
+            .filter_map(|l| exclude_key(l).ok())
+            .collect();
+        DraftCheck {
+            name: d.name.clone(),
+            size_text: d.max_size_text.clone(),
+            exclude_text: d.exclude_text.clone(),
+            except_text: d.except_text.clone(),
+            files: d.exclude_files.clone(),
+            name_error: check_pack_name(&d.name).err(),
+            size_error: max_size_from_gb(&d.max_size_text).err(),
+            exclude_error: first_bad(&d.exclude_text),
+            except_error: first_bad(&d.except_text),
+            // `excluded` with the Except rules as its rules: true when one of them matches.
+            excepted: d
+                .exclude_files
+                .iter()
+                .map(|k| excluded(&except, &[], &[], k))
+                .collect(),
+        }
+    }
+
+    /// Made from exactly these texts.
+    fn is_for(&self, d: &CreateDraft) -> bool {
+        self.name == d.name
+            && self.size_text == d.max_size_text
+            && self.exclude_text == d.exclude_text
+            && self.except_text == d.except_text
+            && self.files == d.exclude_files
+    }
+}
+
+/// A Create that did not publish.
+#[derive(Debug, Clone)]
+pub enum CreateFailure {
+    /// Files in the way; nothing was written.
+    Foreign(Vec<ForeignFile>),
+    Cancelled,
+    /// Everything else, with the loose files of a run that had nothing to pack. A stopped publish keeps its full text.
+    Other {
+        message: String,
+        loose: Vec<Loose>,
+    },
+}
+
+impl From<CreateError> for CreateFailure {
+    fn from(e: CreateError) -> Self {
+        let message = e.to_string();
+        match e {
+            CreateError::Foreign(files) => CreateFailure::Foreign(files),
+            // `create`'s own word, never the flag: a cancel that came once publishing had started is no cancel.
+            CreateError::Pack(PackError::Cancelled) => CreateFailure::Cancelled,
+            CreateError::NothingToPack { loose, .. } => CreateFailure::Other { message, loose },
+            CreateError::Pack(_) => CreateFailure::Other {
+                message,
+                loose: Vec::new(),
+            },
+        }
+    }
+}
+
+/// `CreateOptions` has no `Clone`: the job keeps one copy, the worker another.
+fn copy_options(o: &CreateOptions) -> CreateOptions {
+    CreateOptions {
+        input: o.input.clone(),
+        name: o.name.clone(),
+        dest: o.dest.clone(),
+        max_size: o.max_size,
+        mode: o.mode,
+        loader_plugin: o.loader_plugin,
+        exclude: o.exclude.clone(),
+        exclude_except: o.exclude_except.clone(),
+        exclude_files: o.exclude_files.clone(),
+    }
+}
+
+/// `<folder> packed`, beside the folder (as the Pack dialog's destination); `None` for a folder with no name.
+fn packed_beside(folder: &Path) -> Option<PathBuf> {
+    folder.file_name().map(|n| {
+        let mut s = n.to_os_string();
+        s.push(" packed");
+        folder.with_file_name(s)
+    })
+}
+
+/// A file's relative path in the resolved folder, using the filesystem's spelling.
+fn below(folder: &Path, file: &Path) -> Option<PathBuf> {
+    let rest = file.strip_prefix(folder).ok()?;
+    (!rest.as_os_str().is_empty()).then(|| rest.to_path_buf())
+}
+
+#[cfg(test)]
+#[test]
+fn a_resolved_case_sensitive_sibling_is_outside_the_input() {
+    // Resolved paths from a case-sensitive filesystem can differ only in spelling.
+    let root = Path::new("mods");
+    let input = root.join("Mod");
+    let picked = Path::new("meshes").join("a.nif");
+    assert_eq!(below(&input, &input.join(&picked)), Some(picked.clone()));
+    assert_eq!(
+        below(&input, &root.join("mod").join(picked)),
+        None,
+        "the sibling's path must not become a game key under Mod"
+    );
+}
+
+/// Whether `a` and `b` are one folder after `canonicalize`; `None` when either cannot be resolved.
+fn same_folder(a: &Path, b: &Path) -> Option<bool> {
+    Some(std::fs::canonicalize(a).ok()? == std::fs::canonicalize(b).ok()?)
+}
+
+/// One archive of a Create result: `<file name>  <size>  <n> files (<a> LZ4, <b> stored) · flags … · file flags …`.
+pub fn created_text(a: &ArchiveSummary) -> String {
+    format!(
+        "{}  {}  {} ({} LZ4, {} stored) · flags {} · file flags {}",
+        a.file_name,
+        super::out_size::human(a.bytes),
+        plural(a.files, "file", "files"),
+        super::thousands(a.lz4),
+        super::thousands(a.stored),
+        vfs::archive::archive_flags_text(a.archive_flags),
+        vfs::archive::file_flags_text(a.file_flags),
+    )
+}
+
+/// One file in a Create's way: `<path> - <why>`, then its size and local date and time when it is a file.
+pub fn foreign_text(f: &ForeignFile) -> String {
+    let mut s = format!("{} - {}", f.path.display(), f.why);
+    if let Some(seen) = &f.seen {
+        s.push_str(" · ");
+        s.push_str(&super::out_size::human(seen.len));
+        if let Some(t) = seen.modified.and_then(local_date_time) {
+            s.push_str(" · ");
+            s.push_str(&t);
+        }
+    }
+    s
+}
+
+/// `YYYY-MM-DD HH:MM` in the local time zone, with that date's daylight saving; `None` before 1970 or when Windows
+/// cannot convert it.
+#[cfg(windows)]
+pub fn local_date_time(t: std::time::SystemTime) -> Option<String> {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    /// Seconds from 1601-01-01 (where a FILETIME's 100 ns ticks start) to 1970-01-01.
+    const FROM_1601: u64 = 11_644_473_600;
+    let d = t.duration_since(std::time::UNIX_EPOCH).ok()?;
+    let ticks = (d.as_secs() + FROM_1601) * 10_000_000 + u64::from(d.subsec_nanos() / 100);
+    let ft = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    // SAFETY: both calls only read the structs passed by pointer and write the ones passed for output; a null time
+    // zone means the system's current one.
+    let local = unsafe {
+        let mut utc: SYSTEMTIME = std::mem::zeroed();
+        let mut local: SYSTEMTIME = std::mem::zeroed();
+        (FileTimeToSystemTime(&ft, &mut utc) != 0
+            && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) != 0)
+            .then_some(local)
+    }?;
+    Some(format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute
+    ))
+}
+
+/// shortcut: UTC off Windows (the GUI ships for Windows only); use the platform's local time when it ships elsewhere.
+#[cfg(not(windows))]
+pub fn local_date_time(t: std::time::SystemTime) -> Option<String> {
+    let s = t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    // Days to a civil date (Howard Hinnant's algorithm).
+    let z = (s / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    Some(format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}",
+        s / 3600 % 24,
+        s / 60 % 60
+    ))
+}
 
 /// One extract as it was asked for; a retry replays this, never the page's current state.
 #[derive(Clone)]
@@ -58,7 +355,16 @@ pub enum Job {
         cancelled: bool,
         result: Result<ExtractReport, String>,
     },
-    // Task C6 adds Creating and Created
+    /// Both keep the options the run was started with: the result's Open and Open folder use their `dest`.
+    Creating {
+        options: CreateOptions,
+        progress: Progress,
+        pace: Pace,
+    },
+    Created {
+        options: CreateOptions,
+        result: Result<CreateReport, CreateFailure>,
+    },
 }
 
 enum JobMsg {
@@ -67,6 +373,7 @@ enum JobMsg {
         cancelled: bool,
         result: Result<ExtractReport, String>,
     },
+    Created(Result<CreateReport, CreateFailure>),
 }
 
 /// The page's inner tabs.
@@ -74,7 +381,6 @@ enum JobMsg {
 pub enum PageTab {
     #[default]
     Browse,
-    // Drawn from Task C6 on.
     Create,
 }
 
@@ -457,6 +763,26 @@ pub struct ArchivesModel {
     close_ready: bool,
     /// The rows the result's Overwrite offers (`report.approvals()`), counted once when the result lands.
     offered: usize,
+    /// A refused Create's rows (`foreign_text`), made once when the result lands: each holds a local time conversion.
+    foreign_rows: Vec<String>,
+    /// The Create tab's fields.
+    pub create: CreateDraft,
+    /// The Create button's click, taken by `SdcApp::ui` (`take_create_request`), which saves the rules first.
+    pub create_request: bool,
+    /// What the last Exclude file… answer could not add, shown under the picked files.
+    pub exclude_note: Option<String>,
+    /// The draft's text fields checked, for the frames (`refresh_check`).
+    check: DraftCheck,
+    /// Moves when another folder is chosen and when a start is accepted: an Exclude file… answer for an older draft
+    /// adds nothing.
+    draft_id: u64,
+    /// The pick generation an Exclude file… dialog was opened in.
+    exclude_pending: Option<u64>,
+    /// The open worker of the archive on the page, and its stop flag (checked between its blocks of sizes).
+    open_worker: Option<JoinHandle<()>>,
+    open_stop: Arc<AtomicBool>,
+    /// Older open workers, each told to stop; joined before a Create starts.
+    stale_open: Vec<JoinHandle<()>>,
     /// Tests: each open takes the next receiver, and its worker waits for one unit before each message it sends;
     /// a dropped sender ends the worker there.
     #[cfg(feature = "test-hooks")]
@@ -464,7 +790,7 @@ pub struct ArchivesModel {
     /// Tests: the next worker ends without sending anything.
     #[cfg(feature = "test-hooks")]
     pub drop_open_worker: bool,
-    /// Tests: the extract worker sends its first progress, then waits on this (or its dropped sender).
+    /// Tests: the extract or create worker sends its first progress, then waits on this (or its dropped sender).
     #[cfg(feature = "test-hooks")]
     pub hold_after_first_file: Option<Receiver<()>>,
     /// Tests: the next job's worker ends without sending its result.
@@ -473,14 +799,44 @@ pub struct ArchivesModel {
 }
 
 impl ArchivesModel {
+    /// The view as the app first builds it: the Create tab's Exclude and Except boxes hold the saved rules.
+    pub fn from_settings(s: &crate::settings::ArchivesSettings) -> ArchivesModel {
+        ArchivesModel {
+            create: CreateDraft {
+                exclude_text: s.exclude.join("\n"),
+                except_text: s.exclude_except.join("\n"),
+                ..CreateDraft::default()
+            },
+            ..ArchivesModel::default()
+        }
+    }
+
     /// Opens `path` on the "archive-open" thread; a newer open wins. The worker sends the archive (or why it could not
-    /// be opened), then every file's sizes in blocks, then "done".
+    /// be opened), then every file's sizes in blocks, then "done". While a Create runs, an archive in its destination
+    /// is refused (`BEING_CREATED`).
     pub fn open(&mut self, path: PathBuf) {
         self.generation += 1;
         self.pick_generation += 1;
         let generation = self.generation;
         // The older worker's receiver goes, so its next send fails and it stops.
         self.rx = None;
+        self.open_stop.store(true, Ordering::Relaxed);
+        self.stale_open.retain(|h| !h.is_finished());
+        self.stale_open.extend(self.open_worker.take());
+        if let Job::Creating { options, .. } = &self.job {
+            if path
+                .parent()
+                .is_some_and(|p| same_folder(p, &options.dest) == Some(true))
+            {
+                self.browse = Browse::Failed {
+                    path,
+                    message: BEING_CREATED.into(),
+                };
+                return;
+            }
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        self.open_stop = stop.clone();
         #[cfg(feature = "test-hooks")]
         let hold = self.hold_messages.pop_front();
         #[cfg(not(feature = "test-hooks"))]
@@ -506,11 +862,15 @@ impl ArchivesModel {
                     return;
                 }
             };
-            if !send(Msg::Opened(Box::new(Opened::build(archive.clone())))) {
+            let stopped = || stop.load(Ordering::Relaxed);
+            if stopped() || !send(Msg::Opened(Box::new(Opened::build(archive.clone())))) {
                 return;
             }
             let n = archive.items().len();
             for start in (0..n).step_by(SIZES_BLOCK) {
+                if stopped() {
+                    return;
+                }
                 let cells = (start..(start + SIZES_BLOCK).min(n))
                     .map(|i| match archive.sizes(i) {
                         Ok(s) => SizeCell::Ready(s),
@@ -527,7 +887,8 @@ impl ArchivesModel {
             .name("archive-open".into())
             .spawn(work)
         {
-            Ok(_) => {
+            Ok(h) => {
+                self.open_worker = Some(h);
                 self.rx = Some(rx);
                 self.browse = Browse::Opening(path);
             }
@@ -617,6 +978,13 @@ impl ArchivesModel {
                 (PickerPurpose::ArchiveOpen, Some(p)) => self.open(p),
                 (PickerPurpose::ArchiveExtractFolder, Some(p)) => self.extract_dest = Some(p),
                 (PickerPurpose::ArchiveExtractDest(g), p) => self.dest_picked(g, p),
+                (PickerPurpose::ArchiveCreateInput(g), Some(p)) if self.create_pick_ok(g) => {
+                    self.set_create_input(p)
+                }
+                (PickerPurpose::ArchiveCreateDest(g), Some(p)) if self.create_pick_ok(g) => {
+                    self.create.dest = Some(p)
+                }
+                (PickerPurpose::ArchiveCreateExclude(id), p) => self.exclude_picked(id, p),
                 _ => {}
             }
         }
@@ -699,11 +1067,348 @@ impl ArchivesModel {
         if !matches!(self.browse, Browse::Open(_)) {
             return Some(NO_ARCHIVE);
         }
+        self.job_problem()
+    }
+
+    /// Why no job can start now: one runs, a result is not closed, or a file dialog is open.
+    fn job_problem(&self) -> Option<&'static str> {
         match self.job {
-            Job::Extracting { .. } => Some(JOB_RUNNING),
-            Job::Extracted { .. } => Some(RESULT_SHOWING),
+            Job::Extracting { .. } | Job::Creating { .. } => Some(JOB_RUNNING),
+            Job::Extracted { .. } | Job::Created { .. } => Some(RESULT_SHOWING),
             Job::Idle => self.picker.busy().then_some(BUSY_HOVER),
         }
+    }
+
+    /// Why Create is off (the first reason), or `None`. Text only: no file is read.
+    pub fn create_problem(&self) -> Option<String> {
+        let fresh;
+        let check = if self.check.is_for(&self.create) {
+            &self.check
+        } else {
+            fresh = DraftCheck::new(&self.create);
+            &fresh
+        };
+        self.problem_with(check).map(str::to_owned)
+    }
+
+    /// `create_problem` from the check `refresh_check` last made: what the Create button reads each frame.
+    pub fn create_off(&self) -> Option<&str> {
+        self.problem_with(&self.check)
+    }
+
+    fn problem_with<'a>(&'a self, c: &'a DraftCheck) -> Option<&'a str> {
+        if self.create.input.is_none() {
+            return Some(NO_INPUT);
+        }
+        if self.create.dest.is_none() {
+            return Some(NO_DEST);
+        }
+        c.name_error
+            .as_deref()
+            .or(c.size_error.as_deref())
+            .or(c.exclude_error.as_deref())
+            .or(c.except_error.as_deref())
+            .or_else(|| self.job_problem())
+    }
+
+    /// Checks the draft's text fields again when they changed since the last check; the Create tab calls it before it
+    /// draws.
+    pub fn refresh_check(&mut self) {
+        if !self.check.is_for(&self.create) {
+            self.check = DraftCheck::new(&self.create);
+        }
+    }
+
+    /// The errors under the Name, Largest archive, Exclude and Except fields, from the last `refresh_check`.
+    pub fn name_error(&self) -> Option<&str> {
+        self.check.name_error.as_deref()
+    }
+
+    pub fn size_error(&self) -> Option<&str> {
+        self.check.size_error.as_deref()
+    }
+
+    pub fn exclude_error(&self) -> Option<&str> {
+        self.check.exclude_error.as_deref()
+    }
+
+    pub fn except_error(&self) -> Option<&str> {
+        self.check.except_error.as_deref()
+    }
+
+    /// Whether an Except rule matches the picked file at `i` (it is still left out), from the last `refresh_check`.
+    pub fn excepted(&self, i: usize) -> bool {
+        self.check.excepted.get(i).copied().unwrap_or(false)
+    }
+
+    /// A Create-tab folder answer of generation `g` applies only while `g` is current and no job runs or shows.
+    fn create_pick_ok(&self, g: u64) -> bool {
+        g == self.pick_generation && matches!(self.job, Job::Idle)
+    }
+
+    /// The Create tab's Folder Choose…. False when a dialog is open already.
+    pub fn pick_create_input(&mut self, ctx: &egui::Context) -> bool {
+        let spec = PickerSpec {
+            title: Some("Folder to pack"),
+            start_candidates: self.create.input.iter().cloned().collect(),
+            ..PickerSpec::folder()
+        };
+        let g = self.pick_generation;
+        self.picker
+            .request(ctx, PickerPurpose::ArchiveCreateInput(g), None, spec)
+    }
+
+    /// The Create tab's Destination Choose…. False when a dialog is open already.
+    pub fn pick_create_dest(&mut self, ctx: &egui::Context) -> bool {
+        let dest = self.create.dest.as_deref();
+        let spec = PickerSpec {
+            title: Some("Put the archives in"),
+            start_candidates: [dest, dest.and_then(Path::parent)]
+                .into_iter()
+                .flatten()
+                .map(Path::to_owned)
+                .collect(),
+            ..PickerSpec::folder()
+        };
+        let g = self.pick_generation;
+        self.picker
+            .request(ctx, PickerPurpose::ArchiveCreateDest(g), None, spec)
+    }
+
+    /// Exclude file…: one file, opened at the folder to pack. False with no folder chosen, while a job runs or shows,
+    /// or when a dialog is open already.
+    pub fn pick_create_exclude(&mut self, ctx: &egui::Context) -> bool {
+        let Some(input) = self.create.input.clone() else {
+            return false;
+        };
+        if !matches!(self.job, Job::Idle) {
+            return false;
+        }
+        let spec = PickerSpec {
+            title: Some("Exclude a file"),
+            kind: PickerKind::File {
+                filter: ("All files", &["*"]),
+            },
+            start: None,
+            start_candidates: vec![input],
+        };
+        let asked = self.picker.request(
+            ctx,
+            PickerPurpose::ArchiveCreateExclude(self.draft_id),
+            None,
+            spec,
+        );
+        if asked {
+            self.exclude_pending = Some(self.pick_generation);
+        }
+        asked
+    }
+
+    /// Chooses the folder to pack: an empty name becomes `default_name(folder)` and an empty destination
+    /// `<folder> packed` beside it, as in the Pack dialog. Choosing a different folder clears its picked files.
+    /// Nothing changes while a job runs or a result shows.
+    pub fn set_create_input(&mut self, folder: PathBuf) {
+        if !matches!(self.job, Job::Idle) {
+            return;
+        }
+        let d = &mut self.create;
+        if d.name.is_empty() {
+            d.name = default_name(&folder);
+        }
+        if d.dest.is_none() {
+            d.dest = packed_beside(&folder);
+        }
+        let same = d.input.as_deref().is_some_and(|input| {
+            input == folder.as_path() || same_folder(input, &folder) == Some(true)
+        });
+        d.input = Some(folder);
+        if same {
+            return;
+        }
+        d.exclude_files.clear();
+        self.exclude_note = None;
+        self.draft_id += 1;
+    }
+
+    /// An Exclude file… answer: for the current draft and generation, while no job runs or shows, a file below the
+    /// folder is added once as its `exclude_key`; another file, or a name `exclude_key` refuses, only leaves a note.
+    fn exclude_picked(&mut self, id: u64, path: Option<PathBuf>) {
+        let asked = self.exclude_pending.take();
+        let Some(path) = path else {
+            return;
+        };
+        if id != self.draft_id
+            || asked != Some(self.pick_generation)
+            || !matches!(self.job, Job::Idle)
+        {
+            return;
+        }
+        let Some(input) = &self.create.input else {
+            return;
+        };
+        // Resolve the containing folder before folding the key. Keep the file name as picked.
+        let rel = std::fs::canonicalize(input).ok().and_then(|input| {
+            let parent = std::fs::canonicalize(path.parent()?).ok()?;
+            below(&input, &parent.join(path.file_name()?))
+        });
+        let Some(rel) = rel else {
+            self.exclude_note = Some(OUTSIDE_INPUT.into());
+            return;
+        };
+        match exclude_key(&rel.to_string_lossy()) {
+            Ok(key) => {
+                if !self.create.exclude_files.contains(&key) {
+                    self.create.exclude_files.push(key);
+                }
+                self.exclude_note = None;
+            }
+            Err(e) => self.exclude_note = Some(e),
+        }
+    }
+
+    /// A picked file's Remove.
+    pub fn remove_picked(&mut self, i: usize) {
+        if i < self.create.exclude_files.len() && matches!(self.job, Job::Idle) {
+            self.create.exclude_files.remove(i);
+        }
+    }
+
+    /// The Create button's request, for `SdcApp::ui`: the Exclude and Except boxes' rules when the draft passes the
+    /// tab's checks (the app saves them, then calls `start_create`), else `None` and nothing to save.
+    pub fn take_create_request(&mut self) -> Option<(Vec<String>, Vec<String>)> {
+        if !std::mem::take(&mut self.create_request) || self.create_problem().is_some() {
+            return None;
+        }
+        Some((
+            rule_lines(&self.create.exclude_text),
+            rule_lines(&self.create.except_text),
+        ))
+    }
+
+    /// Runs the draft on the "archive-create" thread. Nothing starts while `create_problem` has a reason. Browse is
+    /// closed first when its archive lies in the destination (or either folder cannot be resolved): a publish cannot
+    /// replace an archive another handle holds open. The picked files go with this run.
+    pub fn start_create(&mut self) {
+        if self.create_problem().is_some() {
+            return;
+        }
+        let d = &self.create;
+        let (Some(input), Some(dest), Ok(max_size)) = (
+            d.input.clone(),
+            d.dest.clone(),
+            max_size_from_gb(&d.max_size_text),
+        ) else {
+            return;
+        };
+        let options = CreateOptions {
+            input,
+            name: d.name.clone(),
+            dest,
+            max_size,
+            mode: d.mode,
+            loader_plugin: d.loader_plugin,
+            exclude: rule_lines(&d.exclude_text),
+            exclude_except: rule_lines(&d.except_text),
+            exclude_files: d.exclude_files.clone(),
+        };
+        let shown = match &self.browse {
+            Browse::Open(o) => Some(o.archive.path()),
+            Browse::Opening(p) => Some(p.as_path()),
+            _ => None,
+        };
+        if shown.is_some_and(|p| {
+            p.parent()
+                .and_then(|f| same_folder(f, &options.dest))
+                .unwrap_or(true)
+        }) {
+            self.close_browse();
+        }
+        // Each was told to stop when a newer open replaced it; none may still hold its archive open.
+        for h in self.stale_open.drain(..) {
+            let _ = h.join();
+        }
+        self.create.exclude_files.clear();
+        self.exclude_note = None;
+        self.draft_id += 1;
+        self.pick_generation += 1;
+        self.pending = None;
+        self.exclude_pending = None;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = cancel.clone();
+        #[cfg(feature = "test-hooks")]
+        let hold = self.hold_after_first_file.take();
+        #[cfg(not(feature = "test-hooks"))]
+        let hold: Option<Receiver<()>> = None;
+        #[cfg(feature = "test-hooks")]
+        let drop_result = std::mem::take(&mut self.drop_result);
+        #[cfg(not(feature = "test-hooks"))]
+        let drop_result = false;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let opts = copy_options(&options);
+        let work = move || {
+            let mut hold = hold;
+            let r = create(&opts, &|| cancel.load(Ordering::Relaxed), &mut |p| {
+                // Never blocks (unbounded channel); an error only means the page's model is gone.
+                let _ = tx.send(JobMsg::Progress(p));
+                if let Some(h) = hold.take() {
+                    let _ = h.recv();
+                }
+            });
+            if drop_result {
+                return;
+            }
+            let _ = tx.send(JobMsg::Created(r.map_err(CreateFailure::from)));
+        };
+        match std::thread::Builder::new()
+            .name("archive-create".into())
+            .spawn(work)
+        {
+            Ok(h) => {
+                self.worker = Some(h);
+                self.job_rx = Some(rx);
+                self.job = Job::Creating {
+                    options,
+                    progress: Progress::default(),
+                    pace: Pace::new(Instant::now()),
+                };
+            }
+            // As a worker that ends without its result.
+            Err(_) => {
+                self.job = Job::Created {
+                    options,
+                    result: Err(CreateFailure::Other {
+                        message: CREATE_STOPPED.into(),
+                        loose: Vec::new(),
+                    }),
+                }
+            }
+        }
+    }
+
+    /// Browse shows nothing: the open worker's channel goes (with any archive it sent and `poll` has not taken) and the
+    /// worker is told to stop and joined, so no handle on its archive is left.
+    fn close_browse(&mut self) {
+        self.browse = Browse::Empty;
+        self.generation += 1;
+        self.rx = None;
+        self.open_stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.open_worker.take() {
+            let _ = h.join();
+        }
+    }
+
+    /// A Create result's Open: `<dest>\<file_name>` of that run, in the Browse tab.
+    pub fn open_created(&mut self, file_name: &str) {
+        let Job::Created {
+            options,
+            result: Ok(_),
+        } = &self.job
+        else {
+            return;
+        };
+        let path = options.dest.join(file_name);
+        self.set_tab(PageTab::Browse);
+        self.open(path);
     }
 
     /// An Extract button's click: with `extract_dest` set the job starts there at once, else the "Extract to" folder
@@ -884,11 +1589,22 @@ impl ArchivesModel {
         }
     }
 
-    /// The result's Close.
+    /// The result's Close, for an extract's or a create's (whatever it says).
     pub fn close_result(&mut self) {
-        if matches!(self.job, Job::Extracted { .. }) {
+        if matches!(self.job, Job::Extracted { .. } | Job::Created { .. }) {
             self.job = Job::Idle;
             self.pick_generation += 1;
+        }
+    }
+
+    /// The rows of a Create result that lists files in the way (`foreign_text` of each), made when it landed.
+    pub fn foreign_rows(&self) -> &[String] {
+        match &self.job {
+            Job::Created {
+                result: Err(CreateFailure::Foreign(_)),
+                ..
+            } => &self.foreign_rows,
+            _ => &[],
         }
     }
 
@@ -901,7 +1617,7 @@ impl ArchivesModel {
     }
 
     pub fn job_running(&self) -> bool {
-        matches!(self.job, Job::Extracting { .. })
+        matches!(self.job, Job::Extracting { .. } | Job::Creating { .. })
     }
 
     /// Running with its cancel set: nothing undoes that.
@@ -944,7 +1660,7 @@ impl ArchivesModel {
     }
 
     /// Drains the job's channel; true when something changed. A worker that ends without its result is
-    /// `JOB_STOPPED`.
+    /// `JOB_STOPPED` or `CREATE_STOPPED`. It runs on both inner tabs, so a tab switch or an open loses no message.
     fn poll_job(&mut self) -> bool {
         let Some(rx) = self.job_rx.take() else {
             return false;
@@ -954,7 +1670,9 @@ impl ArchivesModel {
             match rx.try_recv() {
                 Ok(JobMsg::Progress(new)) => {
                     changed = true;
-                    if let Job::Extracting { progress, pace, .. } = &mut self.job {
+                    if let Job::Extracting { progress, pace, .. }
+                    | Job::Creating { progress, pace, .. } = &mut self.job
+                    {
                         let now = Instant::now();
                         for _ in progress.files_done..new.files_done {
                             pace.finished(now);
@@ -966,9 +1684,20 @@ impl ArchivesModel {
                     self.job_ended(cancelled, result);
                     return true;
                 }
+                Ok(JobMsg::Created(result)) => {
+                    self.create_ended(result);
+                    return true;
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
-                    self.job_ended(false, Err(JOB_STOPPED.into()));
+                    if matches!(self.job, Job::Creating { .. }) {
+                        self.create_ended(Err(CreateFailure::Other {
+                            message: CREATE_STOPPED.into(),
+                            loose: Vec::new(),
+                        }));
+                    } else {
+                        self.job_ended(false, Err(JOB_STOPPED.into()));
+                    }
                     return true;
                 }
             }
@@ -978,10 +1707,7 @@ impl ArchivesModel {
     }
 
     fn job_ended(&mut self, cancelled: bool, result: Result<ExtractReport, String>) {
-        // The result is its last statement, and a disconnect means it has returned or unwound: the join is short.
-        if let Some(h) = self.worker.take() {
-            let _ = h.join();
-        }
+        self.join_worker();
         self.offered = result.as_ref().map_or(0, |r| r.approvals().0.len());
         if let Job::Extracting { request, .. } = std::mem::take(&mut self.job) {
             self.job = Job::Extracted {
@@ -990,7 +1716,31 @@ impl ArchivesModel {
                 result,
             };
         }
-        // A question still up when the job ends by itself is dropped; a Stop given earlier closes the window now.
+        self.after_job();
+    }
+
+    fn create_ended(&mut self, result: Result<CreateReport, CreateFailure>) {
+        self.join_worker();
+        self.foreign_rows = match &result {
+            Err(CreateFailure::Foreign(files)) => files.iter().map(foreign_text).collect(),
+            _ => Vec::new(),
+        };
+        if let Job::Creating { options, .. } = std::mem::take(&mut self.job) {
+            self.job = Job::Created { options, result };
+        }
+        self.after_job();
+    }
+
+    /// The result is the worker's last statement, and a disconnect means it has returned or unwound: the join is
+    /// short.
+    fn join_worker(&mut self) {
+        if let Some(h) = self.worker.take() {
+            let _ = h.join();
+        }
+    }
+
+    /// A question still up when the job ends by itself is dropped; a Stop given earlier closes the window now.
+    fn after_job(&mut self) {
         self.close_question = false;
         if std::mem::take(&mut self.close_after) {
             self.close_ready = true;

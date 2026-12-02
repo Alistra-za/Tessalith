@@ -1,15 +1,16 @@
 //! `sdc bsa`: lists or extracts the files of a Skyrim SE BSA (Note IL3). A thin caller of `vfs::archive`.
 use crate::args::{BsaArgs, BsaCmd};
-use crate::pack::{install_ctrlc, report_every, Counts, PROGRESS_EVERY};
+use crate::pack::{install_ctrlc, map_error, report_every, Counts, PROGRESS_EVERY};
 use engine::api::{CancelToken, EngineError};
 use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::sync::mpsc;
 use vfs::archive::{
-    archive_flags_text, extract, file_flags_text, Archive, ExtractError, ExtractOptions,
-    ExtractReport, Overwrite, Scope, Why,
+    archive_flags_text, create, extract, file_flags_text, Archive, CreateError, CreateOptions,
+    ExtractError, ExtractOptions, ExtractReport, Mode, Overwrite, Scope, Why,
 };
+use vfs::pack::{default_name, DEFAULT_MAX_SIZE};
 use vfs::VfsError;
 
 macro_rules! out {
@@ -53,6 +54,30 @@ pub fn run(a: BsaArgs) -> Result<i32, EngineError> {
             file,
             overwrite,
         } => extract_cmd(&archive, &out, folder, &file, overwrite),
+        BsaCmd::Create {
+            folder,
+            name,
+            out,
+            max_size,
+            uncompressed,
+            loader_plugin,
+            exclude,
+            except,
+        } => create_cmd(CreateOptions {
+            name: name.unwrap_or_else(|| default_name(&folder)),
+            input: folder,
+            dest: out,
+            max_size: max_size.unwrap_or(DEFAULT_MAX_SIZE),
+            mode: if uncompressed {
+                Mode::Stored
+            } else {
+                Mode::Lz4
+            },
+            loader_plugin,
+            exclude,
+            exclude_except: except,
+            exclude_files: vec![],
+        }),
     }
 }
 
@@ -260,6 +285,104 @@ fn extract_cmd(
     }
 }
 
+/// `sdc bsa create`: the summary goes to stdout, warnings to stderr. Exit 0 written; 1 cancelled or a publish that
+/// stopped part way; 2 nothing to pack, a file in an archive's way, or a refusal before anything was published; 3 an
+/// I/O or compress error.
+fn create_cmd(opts: CreateOptions) -> Result<i32, EngineError> {
+    let cancel = CancelToken::default();
+    if let Err(e) = install_ctrlc(cancel.clone()) {
+        err!(
+            "sdc: warning: could not install the Ctrl-C handler ({e}); Ctrl-C will end sdc immediately"
+        );
+    }
+    let tty = std::io::stderr().is_terminal();
+    let counts = Counts::default();
+    let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    let result = std::thread::scope(|s| {
+        if tty {
+            let counts = &counts;
+            s.spawn(move || {
+                report_every(&stop_rx, PROGRESS_EVERY, "packing", counts, |l| err!("{l}"))
+            });
+        }
+        let r = create(&opts, &|| cancel.is_cancelled(), &mut |p| {
+            counts.set(p.files_done, p.files_total);
+        });
+        drop(stop_tx);
+        r
+    });
+    let rep = match result {
+        Ok(r) => r,
+        Err(e) => return create_failure(e),
+    };
+    let pack = &rep.pack;
+    for ar in &pack.archives {
+        out!(
+            "{}  {:.1} MiB  {} files ({} LZ4, {} stored)  flags 0x{:X}  file flags 0x{:X}",
+            ar.file_name,
+            ar.bytes as f64 / MIB,
+            ar.files,
+            ar.lz4,
+            ar.stored,
+            ar.archive_flags,
+            ar.file_flags
+        );
+    }
+    for p in &pack.plugins {
+        out!("wrote {p}");
+    }
+    for r in &pack.removed {
+        out!("removed {r}");
+    }
+    out!("loose: {} files", pack.loose.len());
+    for l in &pack.loose {
+        out!(
+            "{}",
+            shown(&format!("  {} ({})", l.rel.display(), l.reason))
+        );
+    }
+    if let Some(line) = rep.saving_line() {
+        out!("{line}");
+    }
+    for w in &pack.warnings {
+        err!("sdc: warning: {}", shown(w));
+    }
+    Ok(0)
+}
+/// The exit code and stderr text of a failed Create. The exit code of a `Pack` error is Pack's (`map_error`); its
+/// text is Create's, which says to run the same create again.
+fn create_failure(e: CreateError) -> Result<i32, EngineError> {
+    let text = e.to_string();
+    match e {
+        // One stderr line each, as `not_written` prints extract's list: `shown` never sees a line break.
+        CreateError::Foreign(files) => {
+            err!("Not written: these files are in the way:");
+            for f in &files {
+                err!("{}", shown(&format!("  {}: {}", f.path.display(), f.why)));
+            }
+            err!("move them out of the way and run again");
+            Ok(2)
+        }
+        CreateError::NothingToPack { loose, .. } => {
+            err!("sdc: {}", shown(&text));
+            for l in &loose {
+                err!(
+                    "{}",
+                    shown(&format!("  {} ({})", l.rel.display(), l.reason))
+                );
+            }
+            Ok(2)
+        }
+        CreateError::Pack(inner) => match map_error(&inner).0 {
+            1 => {
+                err!("sdc: {text}");
+                Ok(1)
+            }
+            2 => Err(EngineError::Usage(text)),
+            _ => Err(EngineError::Fatal(text)),
+        },
+    }
+}
 fn summary(rep: &ExtractReport, dest: &Path) {
     out!(
         "extracted {} files ({:.1} MiB) to {}",
