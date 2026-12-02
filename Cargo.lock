@@ -465,6 +465,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bcrdo"
+version = "3.2.0"
+dependencies = [
+ "bcdec_rs",
+ "bcenc",
+ "hex",
+ "rayon",
+ "sha2",
+]
+
+[[package]]
 name = "bit-set"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

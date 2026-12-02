@@ -12,7 +12,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - Engine policy (formats, alpha gate, versions, writes): Answers, A, B, D, E, F, I, K, L, M, O, R, S, T, W, Y, AC, AG, AK, AV, AW, AX, AZ, BB, BC, BF, BJ, BL, BQ, BV, DB, DC, DM, DS, DY, FA, FF, FL, GJ, FM, FQ, FV, FZ, HB, HE, GU, GV, GW, GY, HF, IB, HR, HS, HW, HX, HY, HZ, JA, JB, JL, JP, JQ, JT, JU, JS, JZ, JY, LA, LB, LM, LE, LF, LG, LH, LI, LK, LS, LV, LW, LZ, LY
 - Analysis and alpha: A, E, L, M, S, T, U, X, Y, AH, AK, BC, CL, CN, DQ, DS, DU, DV, DW, DZ, FC, FM, GY, HR, HV, JE, JO, JQ, JS, JY, LM, LZ
 - Mips and resize: E, R, S, W, X, Y, CL, FM, HR, JS, LA, LX, LZ
-- Encoders: F, O, S, T, BZ, CB, CP, FE, FF, FJ, FM, FQ, FZ, HW, HX, HY, HZ, JB, JC, JT, JZ, LI, LN, LO, LT, LR, LU, LY
+- Encoders: F, O, S, T, BZ, CB, CP, FE, FF, FJ, FM, FQ, FZ, HW, HX, HY, HZ, JB, JC, JT, JZ, LI, LN, LO, LP, LT, LR, LU, LY
 - Packing and helpers: B, H, I, M, R, W, AL, BB, BP, BQ, BV, CN, DR, DY, FB, FM, FQ, FV, HC, HE, HG, GV, GW, HL, HF, HH, HR, HS, JE, JQ, JR, JS, JW, LM
 - Bake: E, M, R, W, Y, AL, BP, CL, CO, DP, FM, FN, FO, FV, HD, GV, GW, JS, LA, LE
 - Cubemaps: DL, DN, DS, DT, FA, FC, FM, FO, FQ, FT, FY, GU, HX, JY
@@ -2753,3 +2753,27 @@ RDO prices encoded texture bytes using Pack's LZ4 entry rule.
   A single entry point gives Pack and the RDO guard the same compression rule for pricing.
   Pack stores the same frame bytes as at Task 0 base `aeda5c50939db282f72ec2e7ba8a08ba63977ae5` and
   implementation base `b5d02196ed553e4f619f730b8172811f405dbdb4`.
+
+- **LP2 The RDO core.** `bcrdo` ports the LZ4-native search the owner chose ("Lz4 native", 2026-11-24): each
+  call accepts one stream unit of one mip so the driver can match Pack's 64 KiB independent grid (a BC block
+  belongs to the cell holding its first byte) or pass a linked mip as one unit, with 65,535 bytes of reach within
+  the unit for LZ4's offset limit, and cancellation every 64 symbols to bound response time without changing a
+  completed call's bytes.
+  A depth-32 four-byte hash chain and forward/backward parse price matches the input already has, avoiding an
+  all-literal price for an already compressible symbol, using 8 bits per literal, 24 per new match and 8/255 per
+  continuation byte, while deduped spans of at least four bytes draw from distinct same-slot recent symbols,
+  the three positions around the block one row above and the previous match's continuation, with BC7's 8 KiB source list
+  requiring a matching header byte for nonzero span offsets and BC1/BC3's 2 KiB list supplemented by whole-symbol
+  sources out to the 16 KiB distinct-symbol list because these settings improved rate-distortion in Task 0b.
+  Fixed-order scalar `f32` keeps the prototype's bytes across CPUs, with ERT's strict
+  `mse < 100 * max(original_mse, 1)` cap and smooth weights (std dev up to 18, colour lerp 15 to 50 at lambda 4
+  for BC7 or 8 for BC1/BC3, alpha lerp 10 to 30 at lambda 4 and ultrasmooth colour weighted by
+  `max(colour_limit, 120 * min(lambda, 3))`),
+  format and cut guards, exact BC7 channel baselines, and RDO-C-R20's data-alpha lock (BC3 alpha-half bytes or
+  BC7 decoded alpha on all 16 texels), plus the RDO-C-R23 RGB bilateral for the BC1 Strong caller
+  at lambda bits `0x404787ed` (radius 2, spatial sigma 1.5, range sigma 4, reflected borders and half-up
+  rounding, alpha copied).
+  Task 0's LZ4-native prototype beat both ERT arms on Bc1Colour, Bc3ColourAlpha, Bc7Colour, Bc7ColourAlpha,
+  Bc7Data and Bc5Data (BC5 was later excluded under RDO-C-R16), Task 0b improved each shipping class, and the
+  port is pinned by `core_matches_the_prototypes_core_vectors`, the hand-scored BC1 choice, guard and error-cap
+  invariants and branch coverage (2.80 s for the unit suite in the dev profile at `opt-level = 3` for this crate).
