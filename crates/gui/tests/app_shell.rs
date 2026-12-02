@@ -892,6 +892,51 @@ fn project_keys_do_nothing_in_archives() {
     assert_ne!(moved, first, "Right in Textures moves on");
 }
 
+/// The header's MO2… is in Archives too: a Choose… that picks no MO2 instance shows its error there, under the header
+/// as in Textures, and Dismiss clears it.
+#[test]
+fn an_invalid_mo2_pick_shows_its_error_in_archives() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness_no_mo2(model());
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    let invalid = d.path().join("missing-instance");
+    let (backend, requests) = support::recording_picker(Some(invalid.clone()));
+    h.state().meshes.picker.set_backend(backend);
+    h.get_by_label("MO2…").click();
+    h.run_steps(3);
+    h.get_by_label("Choose…").click();
+    h.run_steps(2);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while h.state().meshes.error.is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the MO2 pick did not return an error"
+        );
+        app_harness::settle(&mut h, 1);
+    }
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(archives_on(&h), "the pick stays in Archives");
+    let error = h.state().meshes.error.clone().unwrap();
+    assert!(error.contains(invalid.to_str().unwrap()));
+    let message = h
+        .query_by_label(&error)
+        .expect("the MO2 error must be visible in Archives");
+    let heading = h.get_by_label(sdc_gui::ui::archives::HEADING).rect();
+    assert!(
+        message.rect().bottom() <= heading.top(),
+        "the error {:?} is under the header, above the page {heading:?}",
+        message.rect()
+    );
+    h.get_by_label("Dismiss").click();
+    h.run_steps(3);
+    assert!(h.state().meshes.error.is_none());
+    assert!(archives_on(&h));
+}
+
 #[test]
 fn undo_and_redo_are_off_in_archives() {
     // A NIF edit in the Meshes history, with Meshes under Archives.

@@ -566,7 +566,8 @@ impl eframe::App for SdcApp {
             crate::ui::header::set_archives_view(&ctx, false);
         }
         if crate::ui::header::archives_view_active(&ctx) {
-            // Note IL4: the shared header and the view; no bottom panel, no project line and no "no project" banner.
+            // Note IL4: the shared header, the mod scan's row and MO2 question as in Textures (the header's MO2… is
+            // here too), then the view; no bottom panel, no project line and no "no project" banner.
             crate::ui::actions::keys(&ctx, &mut self.model, self.state.drops.pending.is_some());
             crate::ui::header::draw(
                 ui,
@@ -574,6 +575,7 @@ impl eframe::App for SdcApp {
                 Some(&mut self.meshes),
                 Some(&mut self.archives),
             );
+            crate::ui::scan_feedback(ui, &mut self.meshes);
             crate::ui::archives::show(ui, &mut self.archives);
             crate::ui::dialogs::draw(&ctx, &mut self.model);
             crate::ui::centre_tabs::popped(&ctx, &mut self.model);
