@@ -122,11 +122,11 @@ impl GuiSettings {
     }
 
     /// Write the file: a temporary file, then a move bound to one read of it (spec C12), so a file changed since that
-    /// read is not replaced and the save fails. A file that exists but cannot be read or parsed (the user's hand edit
+    /// read is not replaced and the save fails. A regular file that cannot be read or parsed (the user's hand edit
     /// that `load` reported) is kept as `gui.toml.bad` first, so the first save does not destroy it. Returns the
     /// `.bad` path when a broken file was kept.
     pub fn save(&self, path: &Path) -> std::io::Result<Option<PathBuf>> {
-        let (kept, outcome) = self.write_over(path, &read_disk(path))?;
+        let (kept, outcome) = self.write_over(path, &read_disk(path)?)?;
         match outcome {
             Outcome::Done { .. } => Ok(kept),
             Outcome::NotWritten(nw) => Err(refused(&nw, None)),
@@ -134,7 +134,7 @@ impl GuiSettings {
     }
 
     /// Publish these settings over what one read of `path` found (`disk`): an absent file no-clobber, a parsed one
-    /// bound to its hash. A file that could not be read or parsed is moved to `gui.toml.bad` first (BR8) and the
+    /// bound to its hash. A regular file that could not be read or parsed is moved to `gui.toml.bad` first (BR8) and the
     /// settings published no-clobber; its `.bad` path is returned with the outcome.
     fn write_over(&self, path: &Path, disk: &Disk) -> std::io::Result<(Option<PathBuf>, Outcome)> {
         if let Some(dir) = path.parent() {
@@ -146,9 +146,10 @@ impl GuiSettings {
                 sha256,
                 settings: Some(_),
             } => (None, Some(sha256)),
-            // #45: anything `load` could not read (not UTF-8, unparsable) is kept, not only a parse error.
+            // #45: BR8 also keeps regular files with unreadable bytes or invalid UTF-8.
             Disk::Unreadable | Disk::Text { settings: None, .. } => {
                 let kept = path.with_extension("toml.bad");
+                check_settings_entry(path)?;
                 // Review M3: `rename` replaces an earlier `.bad` only once the move succeeds; a locked file keeps it.
                 std::fs::rename(path, &kept)?;
                 (Some(kept), None)
@@ -214,7 +215,7 @@ impl GuiSettings {
         let mut staged_left = None;
         let mut retried = false;
         loop {
-            let disk = read_disk(path);
+            let disk = read_disk(path)?;
             let candidate = match (base.as_ref(), &disk) {
                 (
                     Some((b, seen)),
@@ -306,8 +307,22 @@ enum Disk {
     },
 }
 
-fn read_disk(path: &Path) -> Disk {
-    match std::fs::read(path) {
+fn check_settings_entry(path: &Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() && !engine::publish::is_reparse_point(&m) => Ok(()),
+        Ok(_) => Err(Error::new(
+            ErrorKind::InvalidInput,
+            format!("{} must be a regular file", path.display()),
+        )),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+fn read_disk(path: &Path) -> std::io::Result<Disk> {
+    check_settings_entry(path)?;
+    Ok(match std::fs::read(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Disk::Absent,
         Err(_) => Disk::Unreadable,
         Ok(bytes) => Disk::Text {
@@ -317,7 +332,7 @@ fn read_disk(path: &Path) -> Disk {
                 .and_then(|t| parse(t).ok())
                 .map(Box::new),
         },
-    }
+    })
 }
 
 /// A save `publish` refused; gui.toml stays off the not-written list (P4), so the error says why.

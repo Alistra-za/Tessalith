@@ -519,6 +519,20 @@ fn stat_link(path: &Path) -> io::Result<std::fs::Metadata> {
     std::fs::symlink_metadata(path)
 }
 
+/// Whether metadata of an entry itself describes a link or any other Windows reparse point.
+pub fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.is_symlink()
+    }
+}
+
 /// The final re-check of a destination judged ours with hash `disk`, and with `stamp` when a legacy stamp alone
 /// vouched for it (P1). It holds the entry at `path` itself, never a file a link there names, through a handle that
 /// denies writes and deletes; refuses a link (FS-C6); compares the hash, and the stamp of that same held file, while
@@ -1035,7 +1049,15 @@ pub(crate) fn replace_if_unchanged(
     let moved = swap.and_then(|swap| {
         run_hook(Kind::BeforeSwap, path);
         // shortcut: FS-T1 R1 - a non-Tessalith write after this check is replaced.
-        if stat(path).ok().and_then(|m| SourceStamp::of_metadata(&m)) != Some(stamp) {
+        let dir_is_plain =
+            stat_link(folder_of(path)).is_ok_and(|m| m.is_dir() && !is_reparse_point(&m));
+        let current = || {
+            stat_link(path)
+                .ok()
+                .filter(|m| m.is_file() && !is_reparse_point(m))
+                .and_then(|m| SourceStamp::of_metadata(&m))
+        };
+        if !dir_is_plain || current() != Some(stamp) {
             return Ok(false);
         }
         swap.replace().map(|()| true)

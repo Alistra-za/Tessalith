@@ -460,35 +460,33 @@ fn output_key_is_root_relative_slashed_and_case_folded() {
 }
 
 #[test]
-fn records_written_under_any_spelling_of_the_key_collide_on_load() {
+fn manifest_records_preserve_case_and_normalize_separators() {
     let d = tempfile::tempdir().unwrap();
     let m = Manifest::at(d.path());
     let (profile, preset) = cs_quality();
-    let root = std::path::Path::new("out");
-    let key = |o: &str| output_key(root, std::path::Path::new(o));
     m.append(&record(
-        &key("out\\Armor\\Iron_n.dds"),
+        "Armor\\Iron_n.dds",
         "old",
         profile.clone(),
         preset.clone(),
     ))
     .unwrap();
     m.append(&record(
-        &key("./out/armor/iron_n.dds"),
+        "./Armor/Iron_n.dds",
         "new",
         profile.clone(),
         preset.clone(),
     ))
     .unwrap();
-    // A record from before the key rule: raw spelling, re-folded on load.
-    m.append(&record("Armor\\Old_n.DDS", "x", profile, preset))
+    m.append(&record("armor/iron_n.dds", "other", profile, preset))
         .unwrap();
     let all = m.load().unwrap();
     assert_eq!(
         all.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["armor/iron_n.dds", "armor/old_n.dds"]
+        ["Armor/Iron_n.dds", "armor/iron_n.dds"]
     );
-    assert_eq!(all["armor/iron_n.dds"].source_sha256, "new");
+    assert_eq!(all["Armor/Iron_n.dds"].source_sha256, "new");
+    assert_eq!(all["armor/iron_n.dds"].source_sha256, "other");
 }
 
 #[test]
@@ -533,7 +531,7 @@ fn newer_schema_records_are_kept_and_flagged() {
     std::fs::write(m.path(), format!("{line}\n{{\"unrelated\":1}}\n")).unwrap();
     let all = m.load().unwrap();
     assert_eq!(all.len(), 1);
-    let e = &all["tex/new.dds"];
+    let e = &all["Tex/New.dds"];
     assert!(e.is_newer_schema());
     assert_eq!(e.raw["something_new"], serde_json::json!([1, 2, 3]));
 }

@@ -748,7 +748,7 @@ pub fn process_file(
             source: job.input.to_string_lossy().replace('\\', "/"),
             source_sha256,
             sources,
-            output: output_key(&req.output_root, &job.output),
+            output: crate::manifest::record_path(&req.output_root, &job.output),
             validation: report.summary.clone(),
             bc1_model: Some(BC1_ENCODE_ID.into()),
             shader: job.shader.clone(),

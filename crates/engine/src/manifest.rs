@@ -3,7 +3,7 @@ use crate::config::{NormalMips, Profile, RawMap, Subtype};
 use crate::policy::SourceStamp;
 use crate::presets::{PresetFile, PresetRegistry, Provenance};
 use crate::profile::{self, Stage as Timing};
-use crate::publish::FileLock;
+use crate::publish::{is_reparse_point, FileLock};
 use crate::validate::ValidationSummary;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -352,7 +352,7 @@ pub struct ManifestRecord {
     /// single-source output that does not bake (`source` is then the only one).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<SourceRef>,
-    /// The canonical key from [`output_key`].
+    /// The root-relative output path with slash separators, preserving its spelling.
     pub output: String,
     pub validation: ValidationSummary,
     /// The BC1 target ([`BC1_ENCODE_ID`]) that rgbcx encoded the BC1 colour blocks for (BC1 and BC3). 1.x records hold
@@ -384,7 +384,7 @@ pub const BC1_ENCODE_ID: &str = "dual";
 #[derive(Debug, Clone, PartialEq)]
 pub struct ManifestEntry {
     pub schema: u32,
-    /// The canonical key (re-normalised on load).
+    /// The root-relative output path with slash separators, preserving its spelling.
     pub output: String,
     pub source_sha256: String,
     pub sources: Vec<SourceRef>,
@@ -423,7 +423,7 @@ impl ManifestEntry {
             serde_json::from_value(raw.get(k)?.clone()).ok()
         }
         let schema = get("schema")?.as_u64()?.try_into().unwrap_or(u32::MAX);
-        let output = normalize_key(get("output")?.as_str()?);
+        let output = normalize_spelling(get("output")?.as_str()?);
         Some(ManifestEntry {
             schema,
             output,
@@ -445,24 +445,18 @@ impl ManifestEntry {
     }
 }
 
-/// Folds a root-relative path into the manifest key form: `/` separators, no empty or `.` segments (so no leading
-/// `./`), and Unicode lower case, because Windows paths are case-insensitive.
-fn normalize_key(rel: &str) -> String {
-    rel.replace('\\', "/")
-        .split('/')
+fn normalize_spelling(rel: &str) -> String {
+    rel.split(['\\', '/'])
         .filter(|seg| !seg.is_empty() && *seg != ".")
         .collect::<Vec<_>>()
         .join("/")
-        .to_lowercase()
 }
 
-/// The canonical manifest key for `output` under `output_root`: root-relative, `/` separators, no leading `./`,
-/// case-folded. `ManifestRecord::output` stores it and `Manifest::load` is keyed by it, so the up-to-date check
-/// (Task 37) must look records up with this function and nothing else. An `output` that is not under
-/// `output_root` keeps its whole (normalised) path.
+/// The folded job key for `output` under `output_root`: root-relative, `/` separators, no leading `./`, and
+/// Unicode lower case. An output outside the root keeps its whole normalised path.
 pub fn output_key(output_root: &Path, output: &Path) -> String {
-    let root = normalize_key(&output_root.to_string_lossy());
-    let out = normalize_key(&output.to_string_lossy());
+    let root = normalize_spelling(&output_root.to_string_lossy()).to_lowercase();
+    let out = normalize_spelling(&output.to_string_lossy()).to_lowercase();
     if root.is_empty() {
         return out;
     }
@@ -470,6 +464,24 @@ pub fn output_key(output_root: &Path, output: &Path) -> String {
         Some(rest) if rest.starts_with('/') => rest[1..].to_string(),
         _ => out,
     }
+}
+
+pub(crate) fn record_path(output_root: &Path, output: &Path) -> String {
+    let relative = output.strip_prefix(output_root).unwrap_or(output);
+    normalize_spelling(&relative.to_string_lossy())
+}
+
+/// FS-C126: only a record at this exact spelling can vouch for the output.
+pub(crate) fn output_record<'a>(
+    entries: &'a BTreeMap<String, ManifestEntry>,
+    output_root: &Path,
+    output: &Path,
+) -> Option<&'a ManifestEntry> {
+    let relative = output.strip_prefix(output_root).ok()?.to_str()?;
+    if relative.contains('\u{fffd}') {
+        return None;
+    }
+    entries.get(&normalize_spelling(relative))
 }
 
 /// Audit EC-5 (Note BJ): `load` compacts a manifest bigger than this whose record lines number over 3x its entries;
@@ -506,14 +518,23 @@ impl Manifest {
         self.path.parent().unwrap_or(Path::new(""))
     }
 
+    fn checked_metadata(&self) -> io::Result<Option<std::fs::Metadata>> {
+        if checked_entry(self.dir(), true)?.is_none() {
+            return Ok(None);
+        }
+        checked_entry(&self.path, false)
+    }
+
     /// Appends one line. Safe to call from several worker threads and processes: the whole line goes out in one write
     /// under `with_locks`, which waits up to `APPEND_WAIT` for another process's hold and then fails with "manifest
     /// is locked by another Tessalith". If an earlier crashed writer left the file without a final newline, a newline
     /// is written first so the torn line cannot swallow this record.
     pub fn append(&self, r: &ManifestRecord) -> io::Result<()> {
+        self.checked_metadata()?;
         let mut line = serde_json::to_vec(r).map_err(io::Error::other)?;
         line.push(b'\n');
         with_locks(self.dir(), APPEND_WAIT, || {
+            self.checked_metadata()?;
             // On Windows the lock created the folder; elsewhere the lock is a no-op.
             #[cfg(not(windows))]
             std::fs::create_dir_all(self.dir())?;
@@ -540,7 +561,7 @@ impl Manifest {
         })
     }
 
-    /// The latest entry per canonical output key. Lines that are not a manifest record (torn, foreign, not UTF-8)
+    /// The latest entry per exact output path. Lines that are not a manifest record (torn, foreign, not UTF-8)
     /// are skipped; records of a newer schema are kept (see [`ManifestEntry::is_newer_schema`]). A file past
     /// [`COMPACT_MIN_BYTES`] may be compacted first (`Manifest::compact`).
     pub fn load(&self) -> io::Result<BTreeMap<String, ManifestEntry>> {
@@ -554,13 +575,11 @@ impl Manifest {
     }
 
     fn scan(&self, compact: bool) -> io::Result<BTreeMap<String, ManifestEntry>> {
-        let big = match std::fs::metadata(&self.path) {
-            Ok(m) => compact && m.len() > COMPACT_MIN_BYTES,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-            Err(e) => return Err(e),
+        let Some(metadata) = self.checked_metadata()? else {
+            return Ok(BTreeMap::new());
         };
         // A lock that is not free at once, or cannot be taken at all, skips compaction this time: a plain read follows.
-        if big {
+        if compact && metadata.len() > COMPACT_MIN_BYTES {
             if let Ok(Some(map)) = with_locks(self.dir(), Duration::ZERO, || self.compact()) {
                 return map;
             }
@@ -573,6 +592,9 @@ impl Manifest {
 
     /// The manifest opened for reading; `None` when it is gone.
     fn open(&self) -> io::Result<Option<std::fs::File>> {
+        if self.checked_metadata()?.is_none() {
+            return Ok(None);
+        }
         match std::fs::File::open(&self.path) {
             Ok(f) => Ok(Some(f)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -601,9 +623,27 @@ impl Manifest {
             bytes.push(b'\n');
         }
         bytes.extend_from_slice(&foreign);
+        self.checked_metadata()?;
         // A failed rewrite leaves the old file whole; the next load tries again.
         let _ = crate::publish::replace_if_unchanged(&self.path, &bytes, stamp);
         Ok(map)
+    }
+}
+
+fn checked_entry(path: &Path, directory: bool) -> io::Result<Option<std::fs::Metadata>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if !is_reparse_point(&m) && if directory { m.is_dir() } else { m.is_file() } => {
+            Ok(Some(m))
+        }
+        Ok(_) => {
+            let kind = if directory { "directory" } else { "file" };
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} must be a regular {kind}", path.display()),
+            ))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
 }
 
@@ -644,6 +684,7 @@ fn with_locks<T>(dir: &Path, wait: Duration, f: impl FnOnce() -> T) -> io::Resul
     let locks = {
         let _span = profile::span(Timing::ManifestWait);
         let process = APPEND_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        checked_entry(dir, true)?;
         // Fields drop in order: the file lock is released before the mutex, so a thread woken by the mutex never meets
         // this process's own handle on the lock file and waits out a retry while holding the mutex.
         FileLock::take(&dir.join("manifest.lock"), wait)?.map(|file| (file, process))
@@ -871,6 +912,84 @@ mod tests {
 
     fn mtime(m: &Manifest) -> std::time::SystemTime {
         std::fs::metadata(m.path()).unwrap().modified().unwrap()
+    }
+
+    #[cfg(windows)]
+    fn link_manifest(manifest: &Manifest, target: &Manifest) -> Result<PathBuf, String> {
+        std::fs::create_dir_all(manifest.dir()).unwrap();
+        let file_error = match std::os::windows::fs::symlink_file(target.path(), manifest.path()) {
+            Ok(()) => return Ok(manifest.path().to_owned()),
+            Err(e) => e,
+        };
+        std::fs::remove_dir(manifest.dir()).unwrap();
+        let junction = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(manifest.dir())
+            .arg(target.dir())
+            .output();
+        if junction.as_ref().is_ok_and(|o| o.status.success()) {
+            Ok(manifest.dir().to_owned())
+        } else {
+            Err(format!(
+                "file symlink unavailable ({file_error}); junction failed ({junction:?})"
+            ))
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn manifest_append_refuses_a_link() {
+        let d = tempfile::tempdir().unwrap();
+        let manifest = Manifest::at(&d.path().join("out"));
+        let target = Manifest::at(&d.path().join("other"));
+        let bytes = b"{\"user\":\"keep\"}\n";
+        write_manifest(&target, bytes);
+        let link = match link_manifest(&manifest, &target) {
+            Ok(link) => link,
+            Err(e) => {
+                eprintln!("skipped: {e}");
+                return;
+            }
+        };
+        let linked_to = std::fs::read_link(&link).unwrap();
+
+        let result = manifest.append(&record("wall.dds"));
+        assert!(
+            result.is_err(),
+            "append through {link:?} returned {result:?}"
+        );
+        assert_eq!(std::fs::read(target.path()).unwrap(), bytes);
+        assert_eq!(std::fs::read_link(&link).unwrap(), linked_to);
+        assert!(!target.dir().join("manifest.lock").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn manifest_compaction_refuses_a_link() {
+        let d = tempfile::tempdir().unwrap();
+        let manifest = Manifest::at(&d.path().join("out"));
+        let target = Manifest::at(&d.path().join("other"));
+        let bytes = compactable(b"");
+        write_manifest(&target, &bytes);
+        let link = match link_manifest(&manifest, &target) {
+            Ok(link) => link,
+            Err(e) => {
+                eprintln!("skipped: {e}");
+                return;
+            }
+        };
+        let linked_to = std::fs::read_link(&link).unwrap();
+
+        assert!(
+            manifest.load().is_err(),
+            "loaded a compactable manifest through {link:?}"
+        );
+        assert_eq!(std::fs::read_link(&link).unwrap(), linked_to);
+        assert!(
+            std::fs::read(target.path()).unwrap() == bytes,
+            "target changed"
+        );
+        assert!(!target.dir().join("manifest.lock").exists());
     }
 
     /// A big file with no record is never compacted: compaction would leave nothing of it, and rewriting the same

@@ -11,7 +11,10 @@ use crate::derive::{vanilla_rel, DeriveKind, DeriveMode, DeriveRequest, DeriveSe
 use crate::events::{
     new_batch_id, EngineEvent, EventKind, EventSink, PrefixSink, Reporter, SkipKind, Stage,
 };
-use crate::manifest::{output_key, EncoderVersions, Manifest, ManifestEntry, ManifestRecord};
+use crate::manifest::{
+    output_key, output_record, record_path, EncoderVersions, Manifest, ManifestEntry,
+    ManifestRecord,
+};
 use crate::pack::{rmaos_channel, ChannelSource, RecipeKind, Slot};
 use crate::policy::{JobStatus, Provenance, ResolvedJob, SourceStamp};
 use crate::presets::{AlsoTarget, ExportConfig};
@@ -654,7 +657,7 @@ fn do_copies(
             sum.cancelled.push(job.input.clone());
             continue;
         }
-        let mine = existing.get(&key);
+        let mine = output_record(&existing, root, &job.output);
         // The destination's one metadata call: what is there, and its stamp. Only `NotFound` is absent; a failed query
         // is unknown (FS-C10).
         let (presence, dest_stamp) = match std::fs::metadata(&job.output) {
@@ -767,7 +770,7 @@ fn do_copies(
                     continue;
                 }
             };
-        rec.output.clone_from(&key);
+        rec.output = record_path(root, &job.output);
         rec.ts = crate::manifest::now_rfc3339();
         rec.output_sha256 = Some(sha256.clone());
         rec.output_stamp = stamp;
@@ -1057,7 +1060,7 @@ fn run_phases(
                     .find(|t| same_identity(t, pbr_root, &j, &folders[1]))
             })
             .and_then(|t| {
-                let e = pbr_records.get(&output_key(pbr_root, &t.output))?;
+                let e = output_record(&pbr_records, pbr_root, &t.output)?;
                 // TA25: only a current twin is copied, so a failed or stale PBR output is encoded instead. A twin
                 // `if-changed` kept (older encode version, lower target; Note JA) is not copied either: this job
                 // then goes through the run's verdict on its own record.

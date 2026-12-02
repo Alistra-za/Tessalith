@@ -7,7 +7,7 @@ use crate::decode::{decode_level, Decoded};
 use crate::encode::encode_level;
 use crate::events::{NullSink, Reporter};
 use crate::image::Rgba32F;
-use crate::manifest::{dispatched_isa, output_key, Manifest};
+use crate::manifest::{dispatched_isa, output_key, output_record, Manifest};
 use crate::ops::Domain;
 use crate::pipeline::{prepare, FileError, FileTracker, Keep, Prepared};
 use crate::policy::{AcceptSuggestions, ResolvedJob};
@@ -648,7 +648,8 @@ fn score_record(
 fn score_job(job: &ResolvedJob, out_root: &Path) -> JobScore {
     let key = output_key(out_root, &job.output);
     let records = Manifest::at(out_root).read().unwrap();
-    score_record(job, &key, &records[&key].raw, prepare_job)
+    let record = output_record(&records, out_root, &job.output).unwrap();
+    score_record(job, &key, &record.raw, prepare_job)
 }
 
 // Seeded ordering within each sub-type, then one from each nonempty stratum per round.
@@ -662,7 +663,7 @@ fn sample<'a>(
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     for j in jobs {
         let key = output_key(out, &j.output);
-        if !records.contains_key(&key) {
+        if output_record(records, out, &j.output).is_none() {
             continue;
         }
         use sha2::{Digest, Sha256};
@@ -717,7 +718,8 @@ fn mip_quality_on_a_corpus() {
     let mut skipped = vec![];
     let mut isa_skips = 0;
     for (job, key) in sample(&plan.jobs, &plan.request.output_root, &records, limit, seed) {
-        let score = score_record(job, &key, &records[&key].raw, prepare_job);
+        let record = output_record(&records, &plan.request.output_root, &job.output).unwrap();
+        let score = score_record(job, &key, &record.raw, prepare_job);
         isa_skips += usize::from(score.isa_skipped);
         if score.row.get("why").is_some() {
             skipped.push(score.row);

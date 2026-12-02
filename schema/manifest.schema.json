@@ -1216,7 +1216,7 @@
       "type": "string"
     },
     "output": {
-      "description": "The canonical key from [`output_key`].",
+      "description": "The root-relative output path with slash separators, preserving its spelling.",
       "type": "string"
     },
     "output_sha256": {

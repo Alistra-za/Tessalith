@@ -44,6 +44,11 @@ if ($Accept) {
 }
 
 if (-not $Out) { $Out = Join-Path $env:TEMP ("doc-shots-" + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
+$outEntry = Get-Item -LiteralPath $Out -Force -ErrorAction Ignore
+if ($outEntry -and (-not $outEntry.PSIsContainer -or
+        (Get-ChildItem -LiteralPath $Out -Force | Select-Object -First 1))) {
+    throw "Output directory must be empty: $Out"
+}
 New-Item -ItemType Directory -Force $Out | Out-Null
 $env:CARGO_BUILD_JOBS = '4'
 $env:DOC_SHOTS_OUT = $Out

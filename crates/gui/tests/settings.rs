@@ -681,3 +681,50 @@ fn old_advanced_keys_load_and_are_dropped_on_save() {
     assert!(!text.contains("advanced"), "{text}");
     assert!(text.contains("textures = 300"), "{text}");
 }
+
+#[test]
+fn settings_save_refuses_a_directory() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("gui.toml");
+    std::fs::create_dir(&p).unwrap();
+    let sentinel = p.join("keep.txt");
+    std::fs::write(&sentinel, b"keep").unwrap();
+
+    let result = GuiSettings::default().save(&p);
+    assert!(
+        result.is_err(),
+        "saving over a directory returned {result:?}"
+    );
+    assert_eq!(std::fs::read(sentinel).unwrap(), b"keep");
+    assert!(!p.with_extension("toml.bad").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn settings_save_refuses_a_link() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("gui.toml");
+    let target_dir = d.path().join("target");
+    std::fs::create_dir(&target_dir).unwrap();
+    let sentinel = target_dir.join("broken.toml");
+    let bytes = b"broken = [";
+    std::fs::write(&sentinel, bytes).unwrap();
+    if let Err(e) = std::os::windows::fs::symlink_file(&sentinel, &p) {
+        let junction = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&p)
+            .arg(&target_dir)
+            .output();
+        if !junction.as_ref().is_ok_and(|o| o.status.success()) {
+            eprintln!("skipped: file symlink unavailable ({e}); junction failed ({junction:?})");
+            return;
+        }
+    }
+    let linked_to = std::fs::read_link(&p).unwrap();
+
+    let result = GuiSettings::default().save_merged(&p, &mut None);
+    assert!(result.is_err(), "saving over a link returned {result:?}");
+    assert_eq!(std::fs::read_link(&p).unwrap(), linked_to);
+    assert_eq!(std::fs::read(sentinel).unwrap(), bytes);
+    assert!(!p.with_extension("toml.bad").exists());
+}

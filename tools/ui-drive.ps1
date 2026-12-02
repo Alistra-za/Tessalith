@@ -39,6 +39,14 @@ $PSNativeCommandArgumentPassing = 'Standard'
 $repo = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $repo '.claude\scratch\ui_drive.exe'
 
+function Assert-EmptyOut([string]$Dir) {
+    $entry = Get-Item -LiteralPath $Dir -Force -ErrorAction Ignore
+    if ($entry -and (-not $entry.PSIsContainer -or
+            (Get-ChildItem -LiteralPath $Dir -Force | Select-Object -First 1))) {
+        throw "Output directory must be empty: $Dir"
+    }
+}
+
 function Invoke-Build {
     if (-not $env:CARGO_TARGET_DIR) { throw 'set CARGO_TARGET_DIR (and CARGO_BUILD_JOBS=4, CARGO_INCREMENTAL=0) before -Build' }
     if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = '4' }
@@ -146,6 +154,7 @@ if ($List) { exit (Invoke-Driver @('--list') $null) }
 if ($Collect) { [void](Invoke-Collect $Collect); exit 0 }
 if ($Replay) {
     if (-not $Out) { throw '-Out is required with -Replay' }
+    Assert-EmptyOut $Out
     $r = Get-Content -Raw -LiteralPath (Join-Path $Replay 'run.json') | ConvertFrom-Json
     $lines = @(Get-Content -LiteralPath (Join-Path $Replay 'steps.jsonl') | Where-Object { $_.Trim() })
     if ($Upto -ge 0) { $lines = @($lines | Select-Object -First $Upto) }
@@ -155,6 +164,7 @@ if ($Replay) {
     exit (Invoke-Run $r.fixture $src $Out ('{0}x{1}' -f [int]$r.size[0], [int]$r.size[1]) $r.theme '')
 }
 if ($Fixture) {
+    if ($Out) { Assert-EmptyOut $Out }
     $g = $Goal
     if ($GoalFile) { $g = (Get-Content -Raw -LiteralPath $GoalFile).Trim() }
     exit (Invoke-Run $Fixture $Steps $Out $Size $Theme $g)

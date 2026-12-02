@@ -16,8 +16,8 @@ use crate::group::{
 use crate::image::SourceInfo;
 use crate::load::{load_image_meta, LoadError};
 use crate::manifest::{
-    encode_version, output_key, profile_sha256, recorded_sources, sha256_file, EncoderVersions,
-    Manifest, ManifestEntry, PresetRef, BC1_ENCODE_ID,
+    encode_version, output_key, output_record, profile_sha256, recorded_sources, sha256_file,
+    EncoderVersions, Manifest, ManifestEntry, PresetRef, BC1_ENCODE_ID,
 };
 use crate::overrides::{project_rel, to_patch, FileScopes, KeyForms, Scope, SetOverride};
 use crate::pack;
@@ -1201,7 +1201,13 @@ pub(crate) enum Look {
 
 /// One ready job as classification leaves it: its output key, the `if-changed` verdict of its record, and what was
 /// found at a recorded output (`None` without a record, or once cancelled).
-type Classified<'a> = (&'a ResolvedJob, String, Option<Currency>, Option<Look>);
+type Classified<'a> = (
+    &'a ResolvedJob,
+    String,
+    Option<&'a ManifestEntry>,
+    Option<Currency>,
+    Option<Look>,
+);
 
 /// Look at recorded outputs in parallel, preserving plan order for the final existence check and reporting. Each
 /// recorded output gets one metadata call (`look_at`). One whose stamp differs from its record's (or whose record has
@@ -1210,7 +1216,7 @@ type Classified<'a> = (&'a ResolvedJob, String, Option<Currency>, Option<Look>);
 fn classify_ready_jobs<'a>(
     run_call: Option<u32>,
     plan: &'a Plan,
-    existing: &BTreeMap<String, ManifestEntry>,
+    existing: &'a BTreeMap<String, ManifestEntry>,
     pool: &rayon::ThreadPool,
     cancel: &CancelToken,
 ) -> Vec<Classified<'a>> {
@@ -1230,7 +1236,8 @@ fn classify_ready_jobs<'a>(
                     .map(|(r, call)| r.enter_job(call, &key));
                 let _span = profile::span(Timing::Currency);
                 let mut look = None;
-                let recorded = existing.get(&key).map(|e| {
+                let entry = output_record(existing, &req.output_root, &job.output);
+                let recorded = entry.map(|e| {
                     if cancel.is_cancelled() {
                         return Currency::Stale;
                     }
@@ -1238,7 +1245,7 @@ fn classify_ready_jobs<'a>(
                     look = Some(seen);
                     currency
                 });
-                (job, key, recorded, look)
+                (job, key, entry, recorded, look)
             })
             .collect()
     })
@@ -1326,13 +1333,12 @@ type AtVerdict = (Presence, Option<Currency>, Option<Ownership>);
 /// ours, and an unrecorded one is `Unknown`. A folder is never judged (FS-C3), whatever classification found or
 /// whether it has a record: it is stale, so it is written and the write fails. A file
 /// classification found absent is judged now from that metadata, by classification's rules, as having appeared
-/// (review C1). Otherwise classification's judgement and `recorded` (its currency) stand. `existing` and `key` find the
-/// record for that judgement.
+/// (review C1). Otherwise classification's judgement and `recorded` (its currency) stand.
 fn at_verdict(
     job: &ResolvedJob,
     req: &BatchRequest,
     encoders: &EncoderVersions,
-    (existing, key): (&BTreeMap<String, ManifestEntry>, &str),
+    entry: Option<&ManifestEntry>,
     recorded: Option<Currency>,
     look: Option<Look>,
 ) -> AtVerdict {
@@ -1344,7 +1350,7 @@ fn at_verdict(
         (Err(_), _) => (Presence::Unknown, recorded, None),
         // Written, recorded or not, so the write fails (spec C4, FS-C3).
         (Ok(Some(m)), _) if m.is_dir() => (Presence::Present, Some(Currency::Stale), None),
-        (Ok(Some(m)), Some(Look::Absent)) => match existing.get(key) {
+        (Ok(Some(m)), Some(Look::Absent)) => match entry {
             Some(e) => appeared(&m, e, job, req, encoders),
             None => (Presence::Present, recorded, None),
         },
@@ -4012,8 +4018,7 @@ impl Engine {
         let verdicts = classify_ready_jobs(None, plan, &existing, &pool, cancel)
             .into_iter()
             .take_while(|_| !cancel.is_cancelled())
-            .map(|(job, key, recorded, look)| {
-                let record = (&existing, key.as_str());
+            .map(|(job, key, record, recorded, look)| {
                 let (presence, recorded, ownership) =
                     at_verdict(job, &plan.request, &encoders, record, recorded, look);
                 let verdict = ready_verdict(
@@ -4098,7 +4103,7 @@ impl Engine {
         let mut earlier = 0usize;
         for s in &plan.skipped {
             if s.code == Some(Code::InDdsSkipped)
-                && recorded.get(&key(&s.path)).is_some_and(|e| {
+                && output_record(&recorded, &req.output_root, &s.path).is_some_and(|e| {
                     e.output_stamp.is_some() && e.output_stamp == SourceStamp::of(&s.path)
                 })
             {
@@ -4316,7 +4321,7 @@ impl Engine {
         }
         let mut todo = vec![];
         let encoders = EncoderVersions::current();
-        for (job, job_key, recorded, look) in {
+        for (job, job_key, record, recorded, look) in {
             let _span = profile::span(Timing::RunClassify);
             classify_ready_jobs(run_call, &plan, &existing, &pool, cancel)
         } {
@@ -4324,7 +4329,6 @@ impl Engine {
                 summary.cancelled.push(job.input.clone());
                 continue;
             }
-            let record = (&existing, job_key.as_str());
             let (mut presence, recorded, ownership) =
                 at_verdict(job, req, &encoders, record, recorded, look);
             let exists = presence != Presence::Absent;
@@ -4388,7 +4392,7 @@ impl Engine {
                 }
                 PreviewVerdict::Current => {
                     if req.validate && req.on_existing == OnExisting::IfChanged {
-                        if let Some(entry) = existing.get(&job_key).filter(|entry| {
+                        if let Some(entry) = record.filter(|entry| {
                             entry.raw["validation"]["skipped"] == true
                                 && entry.raw["copied_from"].is_null()
                                 && pack_identity_matches(entry, job)
@@ -4450,7 +4454,7 @@ impl Engine {
                     // Review r2 I2, FS-C14: a present output classification did not read is read once, at the start
                     // of its job on the pool (`run_one`), before its encode.
                     let input = ClaimInput {
-                        entry: existing.get(&job_key),
+                        entry: record,
                         presence,
                         ownership,
                         overwrite: req.on_existing == OnExisting::Overwrite || scope.foreign,
@@ -5707,6 +5711,65 @@ mod tests {
             file: "unassigned.png".into(),
         });
         (dir, Engine::new().unwrap(), req)
+    }
+
+    #[test]
+    fn a_fold_only_manifest_match_cannot_grant_an_overwrite() {
+        use crate::events::VecSink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let input_for = |root: &str, folder: &str, blue: u8| {
+            let root = dir.path().join(root);
+            let subdir = root.join(folder);
+            std::fs::create_dir_all(&subdir).unwrap();
+            image::RgbImage::from_fn(32, 32, |x, y| {
+                image::Rgb([(x * 7) as u8, (y * 5) as u8, blue])
+            })
+            .save(subdir.join("wall.png"))
+            .unwrap();
+            root
+        };
+        let first_input = input_for("first", "\u{130}", 50);
+        let second_input = input_for("second", "i\u{307}", 210);
+        let first = out.join("\u{130}/wall.dds");
+        let second = out.join("i\u{307}/wall.dds");
+        let engine = Engine::new().unwrap();
+        let rep = Reporter::new(Arc::new(VecSink::default()), "fold twins");
+        let cancel = Default::default();
+        let run = |input: PathBuf, overwrite| {
+            let mut req = BatchRequest::new(vec![input], out.clone(), Target::Cs);
+            req.recursive = true;
+            req.on_existing = OnExisting::IfChanged;
+            req.overwrite = overwrite;
+            req.overrides
+                .push(crate::overrides::parse_set("file:**/wall.png.subtype=diffuse").unwrap());
+            let plan = engine.plan(req, &rep, &cancel).unwrap();
+            engine.run(plan, &rep, &cancel).unwrap()
+        };
+
+        let first_run = run(first_input, OverwriteScope::default());
+        assert_eq!(first_run.converted, 1, "{first_run:?}");
+        let bytes = std::fs::read(&first).unwrap();
+        std::fs::create_dir(second.parent().unwrap()).unwrap();
+        std::fs::write(&second, &bytes).unwrap();
+        let summary = run(second_input.clone(), OverwriteScope::default());
+        assert!(
+            std::fs::read(&second).unwrap() == bytes,
+            "fold-only record granted an overwrite: {summary:?}"
+        );
+        assert_eq!(summary.not_written.len(), 1, "{summary:?}");
+        assert_eq!(summary.not_written[0].path, second);
+        assert_eq!(summary.not_written[0].reason, NotWrittenReason::Unrecorded);
+
+        let approved = run(second_input, approved(&[(&second, &bytes)]));
+        assert_eq!(approved.converted, 1, "{approved:?}");
+        assert_ne!(
+            std::fs::read(&second).unwrap(),
+            bytes,
+            "the new encode differs"
+        );
+        assert_eq!(std::fs::read(&first).unwrap(), bytes);
     }
 
     /// Note LY: a recorded output that is not ours is kept under `if-changed` and re-encode, while `skip` keeps and
@@ -7279,7 +7342,7 @@ mod tests {
         ]
         .into_iter()
         .map(|(look, currency)| {
-            let record = (&existing, "b.dds");
+            let record = existing.get("b.dds");
             let (presence, recorded, ownership) = at_verdict(
                 job,
                 &plan.request,
