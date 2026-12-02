@@ -790,6 +790,10 @@ fn a_click_anywhere_on_a_row_selects_it() {
         [items[0]],
         "an AccessKit Click on a name button"
     );
+    // On the cell's text itself (`textures\deep`), not beside it: a label that takes the click keeps it from the row.
+    let p = row_labels(&h, &rows[1])[0].0.center();
+    click_at(&mut h, p, Modifiers::NONE);
+    assert_eq!(selected(&h), [items[1]], "the Folder text of row 2");
 }
 
 /// Archive flags without LZ4 and with embedded names; one file in one folder.
