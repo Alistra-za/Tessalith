@@ -34,11 +34,16 @@ impl Page for (sdc_gui::model::AppModel, ArchivesModel) {
 
 /// A harness over `m`, with the system fonts as the app has them; each frame polls, then draws.
 fn harness(m: ArchivesModel) -> H {
+    harness_at(m, 1400.0)
+}
+
+/// [`harness`] in a window `width` wide.
+fn harness_at(m: ArchivesModel, width: f32) -> H {
     Harness::builder()
         .with_context_setup(|ctx| {
             sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
         })
-        .with_size(egui::vec2(1400.0, 800.0))
+        .with_size(egui::vec2(width, 800.0))
         .build_ui_state(
             |ui, m: &mut ArchivesModel| {
                 m.poll();
@@ -581,6 +586,210 @@ fn click_ctrl_and_shift_select() {
     h.run();
     assert_eq!(open_of(&h).selected.len(), 1);
     h.get_by_label("5 files · 1 selected (100 B)");
+}
+
+// ---- The file table's columns (Part B fix wave) ----
+
+const HEADINGS: [&str; 5] = ["Name", "Folder", "Size", "Packed", "Stored as"];
+
+/// Three rows whose names, folders and sizes differ in length, so a cell as wide as its text moves every cell after it.
+/// In row order: `meshes\m.nif` (500 B), `textures\deep\stonewall_normal_long.dds` (2,000 B, LZ4) and `x\a.dds`
+/// (100 B).
+fn uneven(fx: &Fx) -> PathBuf {
+    let (short, long, mid) = (noise(100, 11), compressible(2000, 12), noise(500, 13));
+    fx.put(
+        "uneven.bsa",
+        &build(
+            &[
+                rec(b"x", b"a.dds", &short, false),
+                rec(b"textures\\deep", b"stonewall_normal_long.dds", &long, true),
+                rec(b"meshes", b"m.nif", &mid, false),
+            ],
+            false,
+            false,
+            0x3,
+        ),
+    )
+}
+
+/// The table's headings, left to right.
+fn heading_rects<S>(h: &Harness<'static, S>) -> [egui::Rect; 5] {
+    HEADINGS.map(|t| h.get_by_label(t).rect())
+}
+
+/// The labels on the row whose name button is `stored`, left to right after the button: their rects and texts.
+fn row_labels(h: &H, stored: &str) -> Vec<(egui::Rect, String)> {
+    let b = h.get_by_role_and_label(Role::Button, stored).rect();
+    let y = b.center().y;
+    let mut cells: Vec<(egui::Rect, String)> = h
+        .query_all_by_role(Role::Label)
+        .filter(|n| {
+            let r = n.rect();
+            r.min.y <= y && y <= r.max.y && r.min.x >= b.max.x
+        })
+        .map(|n| (n.rect(), n.value().unwrap_or_default()))
+        .collect();
+    cells.sort_by(|a, b| a.0.min.x.total_cmp(&b.0.min.x));
+    cells
+}
+
+fn gap<S>(h: &Harness<'static, S>) -> f32 {
+    h.ctx.global_style().spacing.item_spacing.x
+}
+
+/// A primary click at `at`, holding `modifiers`, then the page settles.
+fn click_at(h: &mut H, at: egui::Pos2, modifiers: Modifiers) {
+    h.hover_at(at);
+    h.event(egui::Event::ModifiersChanged(modifiers));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers,
+        });
+    }
+    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    h.run();
+}
+
+/// Drags the tree's divider to `to_x`, then lets the page settle.
+fn drag_tree(h: &mut H, to_x: f32) {
+    use sdc_gui::ui::panel_ids;
+    let panel = panel_ids::panel_id(&h.ctx, "archives-tree").expect("the tree is built");
+    let handle = h
+        .ctx
+        .read_response(panel_ids::resize_id(panel))
+        .unwrap()
+        .rect;
+    let from = handle.center();
+    h.hover_at(from);
+    h.step();
+    h.drag_at(from);
+    h.step();
+    for i in 1..=8 {
+        h.hover_at(egui::pos2(
+            from.x + (to_x - from.x) * i as f32 / 8.0,
+            from.y,
+        ));
+        h.step();
+    }
+    h.event(egui::Event::PointerButton {
+        pos: egui::pos2(to_x, from.y),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
+    h.run();
+}
+
+/// Every row's Folder, Size, Packed and Stored as cells start under their heading, and the Name button spans its column.
+/// With the tree dragged as wide as it goes in a narrow window, the last heading stays inside the page.
+#[test]
+fn table_columns_line_up_under_their_headings() {
+    let fx = Fx::new();
+    let path = uneven(&fx);
+    let h = open_done(path.clone());
+    let heads = heading_rects(&h);
+    let gap = gap(&h);
+    let rows = row_names(&h);
+    assert_eq!(rows.len(), 3);
+    for stored in &rows {
+        let b = h.get_by_role_and_label(Role::Button, stored).rect();
+        assert!(
+            (b.left() - heads[0].left()).abs() <= 1.0,
+            "{stored}: the name button starts at {}, the Name heading at {}",
+            b.left(),
+            heads[0].left()
+        );
+        assert!(
+            (b.right() - (heads[1].left() - gap)).abs() <= 1.0,
+            "{stored}: the name button ends at {}, the Folder column starts at {}",
+            b.right(),
+            heads[1].left()
+        );
+        let cells = row_labels(&h, stored);
+        assert_eq!(cells.len(), 4, "{stored}: {cells:?}");
+        for ((r, text), (head, title)) in cells.iter().zip(heads[1..].iter().zip(&HEADINGS[1..])) {
+            assert!(
+                (r.left() - head.left()).abs() <= 1.0,
+                "{stored}: {text:?} starts at {}, the {title} heading at {}",
+                r.left(),
+                head.left()
+            );
+        }
+    }
+    // A narrow window, the tree dragged to the window's right edge: its maximum leaves the table its columns.
+    let width = 900.0;
+    let mut h = harness_at(ArchivesModel::default(), width);
+    h.state_mut().open(path);
+    wait(&mut h, "the sizes", done);
+    drag_tree(&mut h, width);
+    let tree = sdc_gui::ui::panel_ids::panel_rect(&h.ctx, "archives-tree").unwrap();
+    assert!(
+        tree.width() > 300.0,
+        "premise: the drag widened the tree, {tree:?}"
+    );
+    let page = h.get_by_role_and_label(Role::TextInput, FILTER_NAME).rect();
+    let stored_as = heading_rects(&h)[4];
+    assert!(
+        stored_as.right() <= page.right() + 0.5,
+        "Stored as ends at {}, the page at {} (tree {tree:?})",
+        stored_as.right(),
+        page.right()
+    );
+}
+
+/// A click on a row's Folder, Size, Packed or Stored as cell selects the row as its name button does, Ctrl included;
+/// the name button's AccessKit Click still selects.
+#[test]
+fn a_click_anywhere_on_a_row_selects_it() {
+    let fx = Fx::new();
+    let mut h = open_done(uneven(&fx));
+    let heads = heading_rects(&h);
+    let gap = gap(&h);
+    let rows = row_names(&h);
+    let items: Vec<usize> = open_of(&h).rows().to_vec();
+    // The centre of column `k`'s cell on row `row`: empty space right of a short text, not the text itself.
+    let at = |h: &H, row: usize, k: usize| {
+        let y = h
+            .get_by_role_and_label(Role::Button, &rows[row])
+            .rect()
+            .center()
+            .y;
+        let right = match heads.get(k + 1) {
+            Some(next) => next.left() - gap,
+            None => heads[k].left() + 64.0,
+        };
+        egui::pos2((heads[k].left() + right) / 2.0, y)
+    };
+    let selected = |h: &H| open_of(h).selected.iter().copied().collect::<Vec<_>>();
+    let p = at(&h, 1, 1);
+    click_at(&mut h, p, Modifiers::NONE);
+    assert_eq!(selected(&h), [items[1]], "the Folder cell of row 2");
+    h.get_by_label_contains("3 files · 1 selected");
+    let p = at(&h, 0, 2);
+    click_at(&mut h, p, Modifiers::NONE);
+    assert_eq!(selected(&h), [items[0]], "the Size cell of row 1");
+    let p = at(&h, 2, 2);
+    click_at(&mut h, p, Modifiers::COMMAND);
+    let mut want = vec![items[0], items[2]];
+    want.sort();
+    assert_eq!(selected(&h), want, "Ctrl and the Size cell of row 3");
+    let p = at(&h, 1, 3);
+    click_at(&mut h, p, Modifiers::NONE);
+    assert_eq!(selected(&h), [items[1]], "the Packed cell of row 2");
+    let p = at(&h, 2, 4);
+    click_at(&mut h, p, Modifiers::NONE);
+    assert_eq!(selected(&h), [items[2]], "the Stored as cell of row 3");
+    h.get_by_role_and_label(Role::Button, &rows[0])
+        .click_accesskit();
+    h.run();
+    assert_eq!(
+        selected(&h),
+        [items[0]],
+        "an AccessKit Click on a name button"
+    );
 }
 
 /// Archive flags without LZ4 and with embedded names; one file in one folder.

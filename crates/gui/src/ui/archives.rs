@@ -34,8 +34,6 @@ pub const EXTRACT_BUTTONS: [(&str, &str); 3] = [
 
 const TREE_MIN: f32 = 160.0;
 const TREE_DEFAULT: f32 = 260.0;
-/// The file table keeps at least this much beside the tree.
-const TABLE_MIN: f32 = 360.0;
 /// Each tree level's indent.
 const INDENT: f32 = 12.0;
 /// The Size, Packed and Stored as columns.
@@ -45,6 +43,21 @@ const STORED_W: f32 = 64.0;
 const NAMES_MIN: f32 = 200.0;
 /// Rule 3.7: room left at the right of a row, so a row never fills its column exactly.
 const ROW_MARGIN: f32 = 8.0;
+
+/// The width of the Size, Packed and Stored as columns, the four gaps between the five columns, the table's scroll bar
+/// (`look::thin_scroll`, which `files` sets) and the row margin.
+fn fixed_width(ui: &egui::Ui) -> f32 {
+    let gap = ui.spacing().item_spacing.x;
+    let bar = crate::look::thin_scroll().allocated_width();
+    2.0 * SIZE_W + STORED_W + 4.0 * gap + bar + ROW_MARGIN
+}
+
+/// Rule 2.3: what the file table keeps beside the tree, so every column keeps its minimum: the columns, and the central
+/// panel's frame around them.
+fn table_min(ui: &egui::Ui) -> f32 {
+    let frame = egui::Frame::central_panel(ui.style()).total_margin();
+    fixed_width(ui) + NAMES_MIN + frame.sum().x
+}
 
 /// What a pointer click asks of the model, applied once the page is drawn.
 enum Act {
@@ -80,7 +93,7 @@ pub fn show(ui: &mut egui::Ui, m: &mut ArchivesModel) {
             super::panel_ids::bottom(ui, "archives-footer")
                 .resizable(false)
                 .show(ui, |ui| ui.label(o.footer()));
-            let max = (ui.available_width() - TABLE_MIN).max(TREE_MIN);
+            let max = (ui.available_width() - table_min(ui)).max(TREE_MIN);
             super::panel_ids::left(ui, "archives-tree")
                 .default_size(TREE_DEFAULT)
                 .size_range(TREE_MIN..=max)
@@ -302,14 +315,16 @@ fn report(ui: &mut egui::Ui, request: &ExtractRequest, cancelled: bool, r: &Extr
         });
 }
 
-/// A fixed-width cell of a row, clipped to its width.
+/// A cell of a row exactly `width` wide, whatever its text, clipped to that width.
 fn cell<R>(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let h = ui.spacing().interact_size.y;
     ui.allocate_ui_with_layout(
         egui::vec2(width, h),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
-            ui.set_max_width(width);
+            // The parent moves on by the child's `min_rect`: a minimum as wide as the column keeps the next cell under
+            // its heading.
+            ui.set_width(width);
             ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
             add(ui)
         },
@@ -377,10 +392,7 @@ fn files(ui: &mut egui::Ui, o: &mut Opened, act: &mut Option<Act>, filter: &mut 
     } else {
         o.filter = text;
     }
-    let gap = ui.spacing().item_spacing.x;
-    let bar = ui.spacing().scroll.allocated_width();
-    let fixed = 2.0 * SIZE_W + STORED_W + 4.0 * gap + bar + ROW_MARGIN;
-    let flexible = (ui.available_width() - fixed).max(NAMES_MIN);
+    let flexible = (ui.available_width() - fixed_width(ui)).max(NAMES_MIN);
     let (name_w, folder_w) = (flexible * 0.55, flexible * 0.45);
     let widths = [name_w, folder_w, SIZE_W, SIZE_W, STORED_W];
     ui.horizontal(|ui| {
@@ -394,52 +406,73 @@ fn files(ui: &mut egui::Ui, o: &mut Opened, act: &mut Option<Act>, filter: &mut 
     let row_h = ui.spacing().interact_size.y;
     let items = o.archive.items();
     let folders = o.archive.folders();
+    // A click on a cell's text reaches the row (selectable labels would take it).
+    ui.style_mut().interaction.selectable_labels = false;
     egui::ScrollArea::vertical()
         .id_salt("archives-files-scroll")
         .auto_shrink([false, false])
         .show_rows(ui, row_h, o.rows().len(), |ui, range| {
             for &i in &o.rows()[range] {
                 let item = &items[i];
-                ui.horizontal(|ui| {
-                    let on = o.selected.contains(&i);
-                    let b = cell(ui, name_w, |ui| {
-                        ui.add(egui::Button::selectable(on, item.name.as_str()))
-                    });
-                    // Rule 8.4: the stored name, which no other row has, names the row.
-                    b.widget_info(|| {
-                        egui::WidgetInfo::selected(
-                            egui::Role::Button,
-                            true,
-                            on,
-                            o.archive.stored_name(i),
-                        )
-                    });
-                    if b.clicked() {
-                        let mods = ui.input(|input| input.modifiers);
-                        *act = Some(Act::Click(i, mods.command, mods.shift));
-                    }
-                    cell(ui, folder_w, |ui| {
-                        ui.add(egui::Label::new(folders[item.folder as usize].as_str()).truncate())
-                    });
-                    let human = crate::model::out_size::human;
-                    let picks: [fn(vfs::archive::Sizes) -> u64; 2] = [|s| s.decoded, |s| s.stored];
-                    for pick in picks {
-                        cell(ui, SIZE_W, |ui| match o.sizes[i] {
-                            SizeCell::Ready(s) => {
-                                ui.label(human(pick(s)));
-                            }
-                            SizeCell::Pending => {
-                                ui.label("…");
-                            }
-                            SizeCell::Failed => {
-                                ui.label("?").on_hover_text(UNKNOWN_HOVER);
-                            }
+                // The whole row takes a click, registered before its cells so the name button keeps its own; not
+                // focusable, so Tab still stops once per row, on the name button.
+                let row = egui::UiBuilder::new()
+                    .id_salt(("archives-row", i))
+                    .sense(egui::Sense::CLICK);
+                let row = ui.scope_builder(row, |ui| {
+                    ui.horizontal(|ui| {
+                        let on = o.selected.contains(&i);
+                        let b = cell(ui, name_w, |ui| {
+                            ui.add(
+                                egui::Button::selectable(
+                                    on,
+                                    (item.name.as_str(), egui::Atom::grow()),
+                                )
+                                .truncate()
+                                .min_size(egui::vec2(ui.available_width(), 0.0)),
+                            )
                         });
-                    }
-                    cell(ui, STORED_W, |ui| {
-                        ui.label(if item.compressed { "LZ4" } else { "as is" })
-                    });
+                        // Rule 8.4: the stored name, which no other row has, names the row.
+                        b.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::Role::Button,
+                                true,
+                                on,
+                                o.archive.stored_name(i),
+                            )
+                        });
+                        let clicked = b.clicked();
+                        cell(ui, folder_w, |ui| {
+                            ui.add(
+                                egui::Label::new(folders[item.folder as usize].as_str()).truncate(),
+                            )
+                        });
+                        let human = crate::model::out_size::human;
+                        let picks: [fn(vfs::archive::Sizes) -> u64; 2] =
+                            [|s| s.decoded, |s| s.stored];
+                        for pick in picks {
+                            cell(ui, SIZE_W, |ui| match o.sizes[i] {
+                                SizeCell::Ready(s) => {
+                                    ui.label(human(pick(s)));
+                                }
+                                SizeCell::Pending => {
+                                    ui.label("…");
+                                }
+                                SizeCell::Failed => {
+                                    ui.label("?").on_hover_text(UNKNOWN_HOVER);
+                                }
+                            });
+                        }
+                        cell(ui, STORED_W, |ui| {
+                            ui.label(if item.compressed { "LZ4" } else { "as is" })
+                        });
+                        clicked
+                    })
                 });
+                if row.inner.inner || row.response.clicked() {
+                    let mods = ui.input(|input| input.modifiers);
+                    *act = Some(Act::Click(i, mods.command, mods.shift));
+                }
             }
         });
 }
