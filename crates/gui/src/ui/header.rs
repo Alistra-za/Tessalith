@@ -1,5 +1,6 @@
 //! The header (layout v2 A4): one row, Open ▾ · Undo · Redo | MO2… · Preset · Tools | the view tabs · Settings…, then
-//! Export to ▾ · Save · Export at the right edge; then the status line and banner. Drawn in both views (C7).
+//! Export to ▾ · Save · Export at the right edge; then the status line and banner. Drawn in every view (C7); Archives
+//! leaves out Open ▾ and every export control (Note IL4).
 use super::meshes::UndoTarget;
 use crate::look::Combo036 as _;
 use crate::model::code_text::counted;
@@ -147,7 +148,11 @@ fn row(
     if model.root.is_some() && ui.available_width() < 1280.0 {
         ui.spacing_mut().item_spacing.x = crate::look::COMPACT_HEADER_GAP;
     }
-    open_menu(ui, model);
+    // Note IL4: in Archives the header has no Open menu and no export destination; nothing there acts on them.
+    let archives = archives_view_active(ui.ctx());
+    if !archives {
+        open_menu(ui, model);
+    }
     let edits = super::edit_controls_visible(ui.ctx(), model);
     if edits {
         undo_redo(ui, model);
@@ -165,7 +170,11 @@ fn row(
             + view_tabs_width(ui)
             + button_width(ui, "Settings…")
             + gap
-            + end.give_way_width,
+            + if archives {
+                end.buttons_width
+            } else {
+                end.give_way_width
+            },
         tools: if model.root.is_some() {
             button_width(ui, "Tools ▾") + gap
         } else {
@@ -199,7 +208,7 @@ fn row(
     ui.separator();
     view_toggle(ui, model);
     settings_button(ui, model);
-    right_end(ui, model, edits, end);
+    right_end(ui, model, edits, end, archives);
 }
 
 fn overflow_menu(
@@ -290,11 +299,21 @@ fn measure_export_end(ui: &egui::Ui, model: &AppModel, edits: bool) -> ExportEnd
     }
 }
 
-/// Export to ▾, Save and Export against the row's right edge; Save and Export two rows tall (A4).
-fn right_end(ui: &mut egui::Ui, model: &mut AppModel, edits: bool, end: ExportEnd) {
+/// Export to ▾, Save and Export against the row's right edge; Save and Export two rows tall (A4). In Archives Save
+/// alone, while a project is open (Note IL4).
+fn right_end(ui: &mut egui::Ui, model: &mut AppModel, edits: bool, end: ExportEnd, archives: bool) {
     let gap = ui.spacing().item_spacing.x;
     let h = 2.0 * ui.spacing().interact_size.y;
     let save_w = button_width(ui, "Save");
+    if archives {
+        if model.root.is_some() {
+            fit(ui, save_w);
+            ui.set_row_height(h);
+            push_right(ui, save_w);
+            save_button(ui, model, egui::vec2(save_w, h));
+        }
+        return;
+    }
     fit(ui, end.min_width);
     // end_row resets the height. Centre the chip on Save and Export on the new row too.
     ui.set_row_height(h);
@@ -901,11 +920,12 @@ fn preset_menu(ui: &mut egui::Ui, model: &mut AppModel) {
     }
 }
 
-/// Top-level view toggle (plan A Task 12), kept in egui memory for the session. Note BH8: two tabs, taller than the
+/// Top-level view toggle (plan A Task 12), kept in egui memory for the session. Note BH8: the tabs are taller than the
 /// row, rounded on top only; the selected one is filled and bold. R21: they show "Textures" / "Meshes" and keep the
-/// accessible names "Textures view" / "Meshes view".
+/// accessible names "Textures view" / "Meshes view"; Note IL4 adds "Archives" / "Archives view".
 fn view_toggle(ui: &mut egui::Ui, model: &mut AppModel) {
     let meshes = meshes_view_active(ui.ctx());
+    let archives = archives_view_active(ui.ctx());
     let tab = |ui: &mut egui::Ui, on: bool, text: &str, name: &str| {
         let rich = egui::RichText::new(text);
         let w = button_width(ui, "Textures") + 12.0;
@@ -928,30 +948,54 @@ fn view_toggle(ui: &mut egui::Ui, model: &mut AppModel) {
     fit(ui, view_tabs_width(ui));
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
+        // Note IL4: `None` is Archives, shown over whichever of the two is under it.
         for (target, text, name) in [
-            (false, "Textures", "Textures view"),
-            (true, "Meshes", "Meshes view"),
+            (Some(false), "Textures", "Textures view"),
+            (Some(true), "Meshes", "Meshes view"),
+            (None, "Archives", "Archives view"),
         ] {
-            let r = tab(ui, meshes == target, text, name);
+            let on = target.map_or(archives, |t| !archives && meshes == t);
+            let r = tab(ui, on, text, name);
             super::blur_on_press(ui, r.rect);
             if r.clicked() {
-                super::navigate(ui.ctx(), model, move |ctx, m| {
-                    m.centre_over_meshes = false;
-                    set_meshes_view(ctx, target);
+                super::navigate(ui.ctx(), model, move |ctx, m| match target {
+                    Some(t) => {
+                        m.centre_over_meshes = false;
+                        set_meshes_view(ctx, t);
+                    }
+                    None => set_archives_view(ctx, true),
                 });
             }
         }
     });
 }
 
-/// The width `view_toggle` takes: two tabs and the spacing after them.
+/// The width `view_toggle` takes: three tabs and the spacing after them.
 fn view_tabs_width(ui: &egui::Ui) -> f32 {
-    2.0 * (button_width(ui, "Textures") + 12.0) + 2.0 + ui.spacing().item_spacing.x
+    3.0 * (button_width(ui, "Textures") + 12.0) + 2.0 * 2.0 + ui.spacing().item_spacing.x
 }
 
-/// Switch the view (also the saved one coming back at start, AG17).
+/// Switch the view (also the saved one coming back at start, AG17). Either view leaves Archives (Note IL4).
 pub fn set_meshes_view(ctx: &egui::Context, meshes: bool) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("sdc-meshes-view"), meshes));
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::unique("sdc-meshes-view"), meshes);
+        d.insert_temp(archives_id(), false);
+    });
+}
+
+fn archives_id() -> egui::Id {
+    egui::Id::unique("sdc-archives-view")
+}
+
+/// True while the Archives view is shown. The Textures-or-Meshes flag under it is left as it was.
+pub fn archives_view_active(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(archives_id()))
+        .unwrap_or(false)
+}
+
+/// Show or leave the Archives view (Note IL4). Kept for the session only, never in `gui.toml`.
+pub fn set_archives_view(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(archives_id(), on));
 }
 
 /// True when the Meshes view is shown instead of the Textures view.

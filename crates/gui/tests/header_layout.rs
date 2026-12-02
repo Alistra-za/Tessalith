@@ -1095,14 +1095,14 @@ fn the_settings_button_sits_after_the_view_tabs() {
     let d = tempfile::tempdir().unwrap();
     let mut h = harness(pbr_opened(d.path()), 1440.0, false);
     let header = outer(&h, "header");
-    let (meshes, settings) = (
-        h.get_by_label("Meshes view").rect(),
+    let (last_tab, settings) = (
+        h.get_by_label("Archives view").rect(),
         h.get_by_role_and_label(Role::Button, "Settings…").rect(),
     );
     assert!(header.contains_rect(settings), "{settings:?}");
     assert!(
-        settings.left() >= meshes.right() && settings.left() - meshes.right() < 24.0,
-        "{meshes:?} {settings:?}"
+        settings.left() >= last_tab.right() && settings.left() - last_tab.right() < 24.0,
+        "{last_tab:?} {settings:?}"
     );
     for gone in ["Textures column", "Sets column"] {
         assert!(

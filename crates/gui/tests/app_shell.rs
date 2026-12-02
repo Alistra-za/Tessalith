@@ -739,6 +739,587 @@ fn hidden_messages_palette_click_keeps_the_entry_unread() {
     assert!(m.nav.palette.is_some());
 }
 
+// ---- Note IL4: the Archives view ----
+
+const ARCHIVES_VIEW: &str = "Archives view";
+const VIEW_TABS: [&str; 3] = ["Textures view", "Meshes view", ARCHIVES_VIEW];
+
+fn archives_on(h: &app_harness::H) -> bool {
+    header::archives_view_active(&h.ctx)
+}
+
+/// Into Archives without a click, so no tab keeps the keyboard focus (a focused widget holds back the action keys).
+fn enter_archives(h: &mut app_harness::H) {
+    header::set_archives_view(&h.ctx, true);
+    h.run_steps(2);
+    assert!(archives_on(h), "premise: the Archives view is shown");
+}
+
+/// The view tab named `name`.
+fn view_tab<'h>(h: &'h app_harness::H, name: &'h str) -> egui_kittest::Node<'h> {
+    support::widget(h, egui::accesskit::Role::Button, name)
+}
+
+/// The view tabs drawn as selected (egui gives a selected button AccessKit's toggled state).
+fn selected_tabs(h: &app_harness::H) -> Vec<&'static str> {
+    VIEW_TABS
+        .into_iter()
+        .filter(|n| {
+            view_tab(h, n).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+        })
+        .collect()
+}
+
+/// The palette's rows that start with `prefix` and are enabled (a row reads `{label}   {keys}`).
+fn palette_rows(h: &app_harness::H, prefix: &str) -> usize {
+    h.query_all_by_label_contains(prefix)
+        .filter(|n| {
+            let a = n.accesskit_node();
+            !a.is_disabled() && a.label().is_some_and(|l| l.starts_with(prefix))
+        })
+        .count()
+}
+
+/// Opens the palette and types `query`.
+fn palette_search(h: &mut app_harness::H, query: &str) {
+    h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    h.run_steps(2);
+    h.state_mut()
+        .model
+        .nav
+        .palette
+        .as_mut()
+        .expect("Ctrl+K opens the palette")
+        .query = query.into();
+    h.run_steps(2);
+}
+
+/// The project's edited document, as a test reads it.
+fn project_text(m: &AppModel) -> String {
+    std::fs::read_to_string(m.root.as_ref().unwrap().join("sdc.toml")).unwrap_or_default()
+}
+
+#[test]
+fn the_archives_tab_opens_the_archives_view() {
+    let mut h = app_harness::plain_harness(model());
+    app_harness::settle(&mut h, 3);
+    assert_eq!(selected_tabs(&h), ["Textures view"]);
+    h.get_by_label(ARCHIVES_VIEW).click();
+    app_harness::settle(&mut h, 3);
+    assert!(archives_on(&h));
+    h.get_by_label(sdc_gui::ui::archives::HEADING);
+    h.get_by_label(sdc_gui::ui::archives::EMPTY_TEXT);
+    assert_eq!(selected_tabs(&h), [ARCHIVES_VIEW]);
+}
+
+#[test]
+fn textures_and_meshes_leave_archives() {
+    let mut h = app_harness::plain_harness(model());
+    app_harness::settle(&mut h, 3);
+    h.get_by_label(ARCHIVES_VIEW).click();
+    app_harness::settle(&mut h, 3);
+    assert!(archives_on(&h));
+    h.get_by_label("Meshes view").click();
+    app_harness::settle(&mut h, 3);
+    assert!(!archives_on(&h));
+    assert!(header::meshes_view_active(&h.ctx));
+    assert_eq!(selected_tabs(&h), ["Meshes view"]);
+    h.get_by_label(ARCHIVES_VIEW).click();
+    app_harness::settle(&mut h, 3);
+    assert!(archives_on(&h));
+    assert!(
+        header::meshes_view_active(&h.ctx),
+        "Meshes stays under Archives"
+    );
+    assert_eq!(selected_tabs(&h), [ARCHIVES_VIEW]);
+    header::set_meshes_view(&h.ctx, false);
+    app_harness::settle(&mut h, 3);
+    assert!(!archives_on(&h));
+    assert!(!header::meshes_view_active(&h.ctx));
+    assert_eq!(selected_tabs(&h), ["Textures view"]);
+}
+
+#[test]
+fn a_reveal_leaves_archives_for_its_target() {
+    use sdc_gui::model::CentreTab;
+    app_data();
+    for meshes in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = app_harness::plain_harness(support::opened(d.path()));
+        header::set_meshes_view(&h.ctx, meshes);
+        app_harness::settle(&mut h, 3);
+        enter_archives(&mut h);
+        {
+            let m = &mut h.state_mut().model;
+            m.open_settings_tab();
+            m.reveal_centre = true;
+        }
+        h.run_steps(2);
+        assert!(!archives_on(&h), "meshes {meshes}");
+        assert_eq!(header::meshes_view_active(&h.ctx), meshes);
+        app_harness::settle(&mut h, 3);
+        assert_eq!(h.state().model.centre_front(), CentreTab::Settings);
+        assert_eq!(h.state().model.centre_over_meshes, meshes);
+        h.get_by_label("Close Settings");
+        assert!(h.query_by_label(sdc_gui::ui::archives::HEADING).is_none());
+    }
+}
+
+#[test]
+fn project_keys_do_nothing_in_archives() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened(d.path());
+    // Nothing selected: one step selects the first texture.
+    m.grid_move(1, false);
+    let first = m.selected_items();
+    assert_eq!(first.len(), 1);
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    h.key_press(Key::ArrowRight);
+    h.run_steps(3);
+    assert_eq!(h.state().model.selected_items(), first, "Right in Archives");
+    header::set_meshes_view(&h.ctx, false);
+    app_harness::settle(&mut h, 3);
+    assert!(!archives_on(&h));
+    h.key_press(Key::ArrowRight);
+    h.run_steps(3);
+    let moved = h.state().model.selected_items();
+    assert_eq!(moved.len(), 1);
+    assert_ne!(moved, first, "Right in Textures moves on");
+}
+
+#[test]
+fn undo_and_redo_are_off_in_archives() {
+    // A NIF edit in the Meshes history, with Meshes under Archives.
+    let (_t, _d, mut h) = nif_edit_in_meshes();
+    assert_eq!(nif_ops(&h), (1, false));
+    enter_archives(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    header::set_meshes_view(&h.ctx, true);
+    h.run_steps(2);
+    assert!(!archives_on(&h));
+    assert_eq!(nif_ops(&h), (1, false), "the NIF edit is still applied");
+    // Control: in Meshes the same key undoes it, so the fixture's edit is a live NIF history step.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    assert_eq!(nif_ops(&h), (0, true), "Ctrl+Z in Meshes");
+
+    // A real edit in the Textures history.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened(d.path());
+    m.set_field(
+        "landscape/rock01.png",
+        "subtype",
+        serde_json::json!("diffuse"),
+    );
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    assert!(m.can_undo());
+    let steps = m.history.undo.len();
+    let label = m.undo_label().map(String::from);
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    app_harness::settle(&mut h, 3);
+    let m = &h.state().model;
+    assert_eq!(m.history.undo.len(), steps, "Ctrl+Z in Archives");
+    assert!(!m.can_redo());
+    assert_eq!(m.undo_label().map(String::from), label);
+    palette_search(&mut h, "Undo");
+    assert_eq!(palette_rows(&h, "Undo   "), 0, "the palette offers Undo");
+}
+
+/// (NIF ops, NIF can redo).
+fn nif_ops(h: &app_harness::H) -> (usize, bool) {
+    let e = h.state().meshes.edit.as_ref().unwrap();
+    (e.doc.ops.len(), e.history.can_redo())
+}
+
+/// The app in the Meshes view with an open NIF edit of one step, as `nif_edit.rs` builds it: an MO2 instance whose
+/// mod A has one NIF, scanned, the NIF selected and edited (its glossiness).
+fn nif_edit_in_meshes() -> (TempDir, TempDir, app_harness::H) {
+    use nif::edit::{Op, Role};
+    use nif::fields::{Field, Value};
+    app_data();
+    let t = tempfile::tempdir().unwrap();
+    let model = support::opened(&t.path().join("mod"));
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path();
+    let game = r.join("Game");
+    std::fs::create_dir_all(game.join("Data")).unwrap();
+    std::fs::write(
+        r.join("ModOrganizer.ini"),
+        format!(
+            "[General]\ngamePath=@ByteArray({})\nselected_profile=@ByteArray(Default)\n",
+            game.display().to_string().replace('\\', "\\\\")
+        ),
+    )
+    .unwrap();
+    let nif = std::fs::read(format!(
+        "{}/../nif/tests/fixtures/TestNifFile_Skinned_SE.nif",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    for (rel, bytes) in [
+        ("mods/A/meshes/x.nif", &nif[..]),
+        ("profiles/Default/modlist.txt", b"+A\n"),
+        (
+            "profiles/Default/settings.ini",
+            b"[General]\nLocalSettings=true\n",
+        ),
+    ] {
+        let p = r.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    }
+    std::fs::create_dir_all(r.join("overwrite")).unwrap();
+    let mut app = sdc_gui::app::SdcApp::new(model);
+    let m = &mut app.meshes;
+    m.procs = sdc_gui::model::meshes::no_procs;
+    m.store_path = Some(r.join("scan.db"));
+    m.activate_with(None);
+    m.use_instance(r.to_path_buf(), "Default".into());
+    m.request_scan();
+    assert!(m.take_request());
+    m.start();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    m.poll();
+    while m.scanning() {
+        assert!(std::time::Instant::now() < end, "scan did not end");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        m.poll();
+    }
+    assert_eq!(m.error, None);
+    let a = m.mods.iter().find(|row| row.name == "A").unwrap().id;
+    m.select_mod(a);
+    let c = m.nifs[0].copy_id;
+    m.select_nif(c);
+    let root = app.model.nif_export_root();
+    let m = &mut app.meshes;
+    m.set_nif_export_root(root);
+    m.open_edit();
+    assert_eq!(m.error, None);
+    let e = m.edit.as_ref().unwrap();
+    let (shape, shader) = e
+        .model
+        .shapes
+        .iter()
+        .find_map(|s| {
+            s.shader
+                .filter(|b| e.model.lighting.contains_key(b))
+                .map(|b| (s.block, b))
+        })
+        .expect("a lit shape");
+    let cur = e.model.lighting[&shader].lighting.params.glossiness;
+    let op = Op::SetField {
+        at: nif::edit::anchor_role(&e.model, Some(shape), Role::Shader).unwrap(),
+        field: Field::Glossiness,
+        value: Value::F32(40.5f32.to_bits()),
+        base: Value::F32(cur.to_bits()),
+    };
+    let key = nif::edit::merge_key(&op);
+    m.edit_push(vec![op], Some(key));
+    m.edit.as_mut().unwrap().flush();
+    let mut h = app_harness::plain_app_harness(app);
+    header::set_meshes_view(&h.ctx, true);
+    h.run_steps(4);
+    (t, d, h)
+}
+
+#[test]
+fn off_actions_do_nothing_in_archives() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(support::opened(d.path()));
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    let fields = |m: &AppModel| {
+        (
+            m.bottom.open,
+            m.messages.is_open(),
+            m.export.running.is_some(),
+            m.review.is_some(),
+            m.settings.set_view_3d,
+            m.preview.live,
+        )
+    };
+    let before = fields(&h.state().model);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::M);
+    h.run_steps(2);
+    for id in ["export", "set-3d", "live"] {
+        let ctx = h.ctx.clone();
+        sdc_gui::ui::actions::run(id, &mut h.state_mut().model, &ctx);
+        h.run_steps(2);
+    }
+    assert_eq!(fields(&h.state().model), before);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    h.run_steps(2);
+    assert!(h.state().model.nav.palette.is_some(), "Ctrl+K in Archives");
+}
+
+#[test]
+fn save_works_in_archives() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened(d.path());
+    m.set_field(
+        "landscape/rock01.png",
+        "subtype",
+        serde_json::json!("diffuse"),
+    );
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    assert!(m.unsaved());
+    let on_disk = project_text(&m);
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    app_harness::settle(&mut h, 3);
+    assert!(!h.state().model.unsaved());
+    assert_ne!(project_text(&h.state().model), on_disk);
+}
+
+#[test]
+fn opening_a_project_leaves_archives() {
+    let wait = |h: &mut app_harness::H| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while h.state().model.picker.busy() {
+            assert!(std::time::Instant::now() < end, "the picker never closed");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app_harness::settle(h, 3);
+    };
+    let pick_from_palette = |h: &mut app_harness::H| {
+        palette_search(h, "Open folder");
+        let row = "Open folder…   ";
+        let mut rows: Vec<_> = h
+            .query_all_by_label_contains(row)
+            .filter(|n| {
+                n.accesskit_node()
+                    .label()
+                    .is_some_and(|l| l.starts_with(row))
+            })
+            .collect();
+        assert_eq!(rows.len(), 1, "the palette's Open folder… row");
+        rows.pop().unwrap().click();
+        h.run_steps(2);
+    };
+    let mut h = app_harness::plain_harness(model());
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    // A dismissed picker starts no open.
+    let (backend, asked) = support::recording_picker(None);
+    h.state().model.picker.set_backend(backend);
+    pick_from_palette(&mut h);
+    wait(&mut h);
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    assert!(archives_on(&h), "a dismissed picker stays in Archives");
+    assert_eq!(h.state().model.root, None);
+    // A folder never opened before.
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, asked) = support::recording_picker(Some(dir.path().to_owned()));
+    h.state().model.picker.set_backend(backend);
+    pick_from_palette(&mut h);
+    wait(&mut h);
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    assert!(!archives_on(&h));
+    assert_eq!(h.state().model.root.as_deref(), Some(dir.path()));
+    assert!(h.query_by_label(sdc_gui::ui::archives::HEADING).is_none());
+    h.get_by_label("Save");
+    // An open held while it loads, then cancelled: back to the folder before.
+    enter_archives(&mut h);
+    let other = tempfile::tempdir().unwrap();
+    h.state_mut().model.hold_plan_results = true;
+    assert!(h.state_mut().model.request_open(other.path().to_owned()));
+    h.run_steps(3);
+    assert!(!archives_on(&h), "an open leaves Archives when it starts");
+    assert!(h.state().model.can_cancel_open());
+    h.state_mut().model.cancel_open();
+    h.run_steps(3);
+    assert!(!archives_on(&h));
+    assert_eq!(h.state().model.root.as_deref(), Some(dir.path()));
+}
+
+#[test]
+fn the_archives_view_is_not_saved() {
+    app_data();
+    for meshes in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let m = support::opened(d.path());
+        let root = m.root.clone().unwrap();
+        let mut h = app_harness::plain_harness(m);
+        header::set_meshes_view(&h.ctx, meshes);
+        app_harness::settle(&mut h, 3);
+        enter_archives(&mut h);
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .sync_layout_at(&ctx, std::time::Instant::now());
+        let layout = h.state().model.settings.layout.clone();
+        assert_eq!(layout.meshes_view, meshes);
+        let settings = sdc_gui::settings::GuiSettings {
+            layout,
+            ..Default::default()
+        };
+        let mut m = AppModel::new(settings, None, support::session());
+        m.open_folder(root);
+        assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+        let h = app_harness::restored_harness(m);
+        assert!(!archives_on(&h), "a restored app is not in Archives");
+        assert_eq!(header::meshes_view_active(&h.ctx), meshes);
+    }
+}
+
+#[test]
+fn the_header_fits_three_tabs() {
+    use egui::accesskit::Role;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(support::opened(d.path()));
+    h.set_size(egui::vec2(640.0, 800.0));
+    app_harness::settle(&mut h, 3);
+    for archives in [false, true] {
+        header::set_archives_view(&h.ctx, archives);
+        app_harness::settle(&mut h, 3);
+        let panel = support::panel(&h.ctx, "header");
+        let tabs: Vec<_> = VIEW_TABS.map(|n| view_tab(&h, n).rect()).into();
+        for (name, r) in VIEW_TABS.iter().zip(&tabs) {
+            assert!(
+                panel.contains_rect(*r) && r.right() <= 640.0,
+                "{name} in Archives {archives}: {r:?}"
+            );
+        }
+        for n in h
+            .query_all_by_role(Role::Button)
+            .chain(h.query_all_by_role(Role::ComboBox))
+        {
+            let (label, r) = (n.accesskit_node().label().unwrap_or_default(), n.rect());
+            if !panel.contains_rect(r) || VIEW_TABS.contains(&label.as_str()) {
+                continue;
+            }
+            for (name, tab) in VIEW_TABS.iter().zip(&tabs) {
+                assert!(
+                    !tab.shrink(0.5).intersects(r.shrink(0.5)),
+                    "in Archives {archives}: {name} {tab:?} overlaps {label} {r:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_header_hides_export_and_open_in_archives() {
+    use egui::accesskit::Role;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(support::opened(d.path()));
+    app_harness::settle(&mut h, 3);
+    let in_header = |h: &app_harness::H, name: &str| {
+        let panel = support::panel(&h.ctx, "header");
+        h.query_all_by_label(name)
+            .any(|n| panel.contains_rect(n.rect()))
+    };
+    let export = support::header_export_label(&h);
+    let dest = h
+        .get_by_label_contains("Export to: ")
+        .accesskit_node()
+        .label()
+        .unwrap();
+    let shown = |h: &app_harness::H| {
+        [
+            support::header_export_action(h) == Some(export.clone()),
+            in_header(h, &dest),
+            h.query_by_role_and_label(Role::Button, "Open").is_some(),
+        ]
+    };
+    assert_eq!(shown(&h), [true; 3]);
+    for back in ["Textures view", "Meshes view"] {
+        h.get_by_label(ARCHIVES_VIEW).click();
+        app_harness::settle(&mut h, 3);
+        assert!(archives_on(&h));
+        assert_eq!(shown(&h), [false; 3], "in Archives");
+        assert!(in_header(&h, "Save"));
+        h.get_by_label(back).click();
+        app_harness::settle(&mut h, 3);
+        assert_eq!(shown(&h), [true; 3], "back in {back}");
+    }
+}
+
+#[test]
+fn the_header_hides_more_export_options_in_archives() {
+    let mut h = app_harness::plain_harness(model());
+    app_harness::settle(&mut h, 3);
+    let more = |h: &app_harness::H| h.query_by_label("More export options").is_some();
+    assert!(more(&h));
+    enter_archives(&mut h);
+    app_harness::settle(&mut h, 3);
+    assert!(!more(&h), "in Archives");
+    header::set_archives_view(&h.ctx, false);
+    app_harness::settle(&mut h, 3);
+    assert!(more(&h), "back in Textures");
+}
+
+#[test]
+fn the_palette_offers_no_export_in_archives() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(support::opened(d.path()));
+    app_harness::settle(&mut h, 3);
+    assert!(h.state().model.can_export(), "premise: the project exports");
+    palette_search(&mut h, "Export");
+    assert_eq!(
+        palette_rows(&h, "Export   "),
+        1,
+        "the palette offers Export"
+    );
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().model.nav.palette.is_none());
+    enter_archives(&mut h);
+    palette_search(&mut h, "Export");
+    assert_eq!(palette_rows(&h, "Export   "), 0, "in Archives");
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    let review = h.state().model.review.is_some();
+    let ctx = h.ctx.clone();
+    sdc_gui::ui::actions::run("export", &mut h.state_mut().model, &ctx);
+    app_harness::settle(&mut h, 3);
+    assert!(h.state().model.export.running.is_none());
+    assert_eq!(h.state().model.review.is_some(), review);
+}
+
+/// Note IL4: Archives opens nothing on a drop in B1, even with Meshes (which opens a dropped folder) under it.
+#[test]
+fn a_drop_opens_nothing_in_archives() {
+    let mut h = app_harness::plain_harness(model());
+    header::set_meshes_view(&h.ctx, true);
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    let dir = tempfile::tempdir().unwrap();
+    let bsa = dir.path().join("Mod.BSA");
+    std::fs::write(&bsa, b"not an archive").unwrap();
+    #[derive(Debug)]
+    struct Dropped(std::path::PathBuf);
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            std::fs::read(&self.0).map_err(|e| e.to_string())
+        }
+    }
+    for p in [dir.path().to_owned(), bsa] {
+        h.input_mut()
+            .dropped_files
+            .push(std::sync::Arc::new(Dropped(p)));
+        app_harness::settle(&mut h, 3);
+        assert_eq!(h.state().model.root, None);
+        assert!(archives_on(&h));
+    }
+}
+
 /// Note IK9: a running Pack keeps frames coming (`SdcApp::ui` polls the job and schedules the repaint), so its result
 /// lands with no input; once it is done, Pack asks for none. Twelve 100 KiB payloads, not real DDS.
 #[test]

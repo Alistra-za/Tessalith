@@ -1,5 +1,6 @@
 //! The view-model (M3a spec §3): all GUI state and logic, no egui types, testable without a window.
 pub mod also;
+pub mod archives;
 pub mod auto_flags;
 mod auto_record;
 mod borrowed_unused;

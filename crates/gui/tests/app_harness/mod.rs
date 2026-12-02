@@ -229,6 +229,11 @@ pub fn plain_harness(m: AppModel) -> H {
     build(SdcApp::new(m), None, false)
 }
 
+/// `plain_harness` for an app the test set up first (a Meshes edit opened before the first frame).
+pub fn plain_app_harness(app: SdcApp) -> H {
+    build(app, None, false)
+}
+
 pub fn restored_harness(m: AppModel) -> H {
     build(SdcApp::new(m), None, true)
 }
