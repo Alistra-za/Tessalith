@@ -62,6 +62,23 @@ impl Scratch {
         }
     }
 
+    /// The run's own saves (`set_export_folder` writes `sdc-project.toml`, and a project without one gets it created)
+    /// rewrite a project document in the scratch folder: list the file with the hash it has now, so `drop` removes it.
+    /// Only these two names, so a file somebody else added is still left.
+    fn account_for_project_saves(&mut self) {
+        for name in ["sdc-project.toml", "sdc.toml"] {
+            let path = self.root.join(name);
+            if let engine::publish::Observation::Present { sha256 } =
+                engine::publish::observe(&path)
+            {
+                match self.files.iter_mut().find(|(p, _)| *p == path) {
+                    Some(entry) => entry.1 = sha256,
+                    None => self.files.push((path, sha256)),
+                }
+            }
+        }
+    }
+
     fn copy(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
         std::fs::copy(from, to)?;
         self.record(to)
@@ -474,6 +491,7 @@ fn one_edit_settles() {
 
     // 4. Remove the links and copies; the project is as it was.
     drop(m);
+    guard.account_for_project_saves();
     drop(guard);
     assert!(!scratch.exists(), "the scratch folder was removed");
     assert_eq!(count_files(&project), before, "the project is unchanged");
@@ -541,6 +559,67 @@ fn a_prospective_path_under_a_protected_root_is_refused() {
     assert!(roots.check(&t.path().join("other/../sdc/x")).is_err());
     assert!(roots.check(&t.path().join("sdc/new/../../ok.txt")).is_ok());
     assert!(roots.check(&t.path().join("local/sdc/new/x")).is_err());
+}
+
+/// FS-C117: the run's own `set_export_folder` saves the project document into the scratch copy, so the copy no longer
+/// hashes to what `Scratch` recorded. After the run the scratch folder must hold only files `Scratch` accounts for
+/// (the save re-recorded), so `drop` empties it and the timing run's last assert holds. Runs on a generated project
+/// with a sets document, and on one without (the save then creates the file).
+#[test]
+fn the_scratch_copy_is_empty_after_the_run_saves_the_project_document() {
+    let _l = env_lock();
+    let _r = EnvRestore::new();
+    for with_doc in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        fake_app_data(tmp.path());
+        let (project, scratch) = (tmp.path().join("project"), tmp.path().join("scratch"));
+        std::fs::create_dir_all(project.join("textures")).unwrap();
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 40, 10, 255]))
+            .save(project.join("textures/stone_d.png"))
+            .unwrap();
+        if with_doc {
+            std::fs::write(project.join("sdc-project.toml"), "# the owner's project\n").unwrap();
+        }
+        let mut guard = Scratch::new(scratch.clone());
+        guard.make_dir(&scratch.join("textures")).unwrap();
+        guard
+            .link(
+                &project.join("textures/stone_d.png"),
+                &scratch.join("textures/stone_d.png"),
+            )
+            .unwrap();
+        if with_doc {
+            guard
+                .copy(
+                    &project.join("sdc-project.toml"),
+                    &scratch.join("sdc-project.toml"),
+                )
+                .unwrap();
+        }
+        let session = engine::session::Session::new().unwrap();
+        let export = tmp.path().join("export");
+        let settings = GuiSettings {
+            export_folder: Some(export.clone()),
+            ..GuiSettings::default()
+        };
+        let mut m = AppModel::new(settings, None, Arc::new(session));
+        m.open_folder(scratch.clone());
+        assert!(m.wait_idle(Duration::from_secs(120)));
+        m.set_export_folder(export);
+        assert!(m.wait_idle(Duration::from_secs(120)));
+        guard.account_for_project_saves();
+        drop(m);
+        drop(guard);
+        assert!(
+            !scratch.exists(),
+            "with_doc {with_doc}: left in the scratch folder: {:?}",
+            walkdir::WalkDir::new(&scratch)
+                .into_iter()
+                .filter_map(Result::ok)
+                .map(|e| e.path().to_path_buf())
+                .collect::<Vec<_>>()
+        );
+    }
 }
 
 /// Catches a drop that removes the folder's whole content: a foreign file, and an own file that was edited, stay.
