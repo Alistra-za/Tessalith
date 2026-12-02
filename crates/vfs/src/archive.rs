@@ -7,8 +7,10 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 mod extract;
+mod rules;
 pub use crate::pack::Progress;
 pub use extract::*;
+pub use rules::*;
 
 pub struct Archive {
     bsa: Bsa,

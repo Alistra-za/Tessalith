@@ -1,4 +1,5 @@
 //! Archive fixtures shared by the vfs, CLI and GUI archive tests (Note IL1).
+use std::path::Path;
 
 /// One file of a fixture archive. Names are raw bytes, so a test can store `..`, mixed case or 0xE9.
 pub struct Rec<'a> {
@@ -114,6 +115,140 @@ pub fn compressible(len: usize, seed: u64) -> Vec<u8> {
 pub fn frame_is_independent(frame: &[u8]) -> bool {
     assert_eq!(frame[0..4], [0x04, 0x22, 0x4D, 0x18], "LZ4 frame magic");
     frame[4] & 0x20 != 0
+}
+
+/// Writes `meshes\a\one.nif`, `meshes\a\two.nif`, `textures\a\one.dds`, `sound\fx\hit.wav`,
+/// `sound\voice\x\line.fuz`, `scripts\thing.pex`, `interface\menu.swf` and `readme.txt` (at the root) below `dir`,
+/// each with seeded bytes, and returns the seven packable stored names with their bytes.
+pub fn mod_folder(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let names = [
+        r"meshes\a\one.nif",
+        r"meshes\a\two.nif",
+        r"textures\a\one.dds",
+        r"sound\fx\hit.wav",
+        r"sound\voice\x\line.fuz",
+        r"scripts\thing.pex",
+        r"interface\menu.swf",
+    ];
+    let files: Vec<(String, Vec<u8>)> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.to_string(), compressible(2000 + 300 * i, 40 + i as u64)))
+        .collect();
+    for (name, data) in &files {
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, data).unwrap();
+    }
+    std::fs::write(dir.join("readme.txt"), noise(100, 39)).unwrap();
+    files
+}
+
+/// The bytes the writer's callback wrote for each file of an archive, by stored name: it skips an embedded name
+/// only when archive flag 0x100 is set, and the 4-byte length only for an LZ4 file.
+pub fn raw_bodies(archive: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let u32at = |o: usize| u32::from_le_bytes(archive[o..o + 4].try_into().unwrap());
+    let flags = u32at(12);
+    let (embed, compressed_default) = (flags & 0x100 != 0, flags & 0x4 != 0);
+    let nfolders = u32at(16) as usize;
+    // Folder blocks (name, then the file records), in record order; then the file names.
+    let mut p = 36 + 24 * nfolders;
+    let mut recs = Vec::new();
+    for i in 0..nfolders {
+        let count = u32at(36 + 24 * i + 8) as usize;
+        let l = archive[p] as usize;
+        let folder = &archive[p + 1..p + l];
+        p += 1 + l;
+        for _ in 0..count {
+            recs.push((folder, u32at(p + 8), u32at(p + 12) as usize));
+            p += 16;
+        }
+    }
+    let mut out = Vec::new();
+    for (folder, size, off) in recs {
+        let end = archive[p..].iter().position(|&c| c == 0).unwrap();
+        let name = [folder, b"\\", &archive[p..p + end]].concat();
+        p += end + 1;
+        let lz4 = compressed_default != (size & 0x4000_0000 != 0);
+        let mut data = &archive[off..off + (size & 0x3FFF_FFFF) as usize];
+        if embed {
+            data = &data[1 + data[0] as usize..];
+        }
+        if lz4 {
+            data = &data[4..];
+        }
+        out.push((name, data.to_vec()));
+    }
+    out
+}
+
+// Also keeps `mod_folder` and `raw_bodies` in use in every test binary that includes this file.
+#[test]
+fn mod_folder_and_raw_bodies_agree_with_the_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = mod_folder(dir.path());
+    let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            r"meshes\a\one.nif",
+            r"meshes\a\two.nif",
+            r"textures\a\one.dds",
+            r"sound\fx\hit.wav",
+            r"sound\voice\x\line.fuz",
+            r"scripts\thing.pex",
+            r"interface\menu.swf",
+        ]
+    );
+    for (name, data) in &files {
+        assert!(
+            std::fs::read(dir.path().join(name)).unwrap() == *data,
+            "{name}"
+        );
+    }
+    assert!(dir.path().join("readme.txt").is_file());
+    let mut lens: Vec<usize> = files.iter().map(|(_, d)| d.len()).collect();
+    lens.sort_unstable();
+    lens.dedup();
+    assert_eq!(lens.len(), 7, "each file has its own length");
+
+    // One LZ4 file and one stored file in each layout: the bodies are the frame and the file, nothing in front.
+    let (a, b) = (compressible(3000, 7), noise(500, 8));
+    let mut frame = Vec::new();
+    lz4f::compress_frame(&a, &mut frame).unwrap();
+    for (default, embed, stored_too) in [
+        (true, true, false),
+        (true, false, true),
+        (false, false, true),
+    ] {
+        let recs = [
+            Rec {
+                folder: b"meshes\\a",
+                file: b"one.nif",
+                data: &a,
+                lz4: true,
+            },
+            Rec {
+                folder: b"sound\\fx",
+                file: b"hit.wav",
+                data: &b,
+                lz4: !stored_too,
+            },
+        ];
+        let got = raw_bodies(&build(&recs, default, embed, 0));
+        let second = if stored_too {
+            b.clone()
+        } else {
+            let mut f = Vec::new();
+            lz4f::compress_frame(&b, &mut f).unwrap();
+            f
+        };
+        let want = vec![
+            (b"meshes\\a\\one.nif".to_vec(), frame.clone()),
+            (b"sound\\fx\\hit.wav".to_vec(), second),
+        ];
+        assert!(got == want, "default {default}, embedded names {embed}");
+    }
 }
 
 // Also keeps `frame_is_independent` in use in every test binary that includes this file.

@@ -726,6 +726,48 @@ fn an_embedded_name_before_a_stored_file_is_refused() {
     );
 }
 
+#[test]
+fn set_file_flags_reaches_the_header() {
+    let items = mixed_items();
+    let kinds = [true, false, true];
+    let (entries, b) = bodies(&items, &kinds);
+    let layout = Layout {
+        compressed_default: true,
+        embed_names: false,
+        file_flags: 0x1,
+    };
+    let write = |t: &Tally| {
+        let mut out = Vec::new();
+        let n = write_archive(&mut out, t, |i, w: &mut Vec<u8>| {
+            w.write_all(&b[&t.entries()[i].name])
+        })
+        .unwrap();
+        assert_eq!(n, out.len() as u64);
+        out
+    };
+    let mut plain = Tally::new(layout);
+    let mut flagged = Tally::new(layout);
+    for e in &entries {
+        plain.add(e.clone()).unwrap();
+        flagged.add(e.clone()).unwrap();
+    }
+    flagged.set_file_flags(0x18);
+    flagged.set_file_flags(0x19);
+    assert_eq!(flagged.layout().file_flags, 0x19);
+    assert_eq!(flagged.len(), plain.len(), "the flags change no length");
+    let (a, f) = (write(&plain), write(&flagged));
+    assert_eq!(u16::from_le_bytes([a[32], a[33]]), 0x1);
+    assert_eq!(
+        u16::from_le_bytes([f[32], f[33]]),
+        0x19,
+        "the value set last"
+    );
+    assert_eq!(f.len(), a.len());
+    // Everything else, the archive flags included, is the same.
+    assert_eq!(u32at(&f, 12), 0x7);
+    assert!(f[..32] == a[..32] && f[34..] == a[34..]);
+}
+
 /// The directory area of the archive at `path` (header to the end of the file-name table), which `parse` reads.
 fn directory_area(path: &Path) -> Vec<u8> {
     let mut f = std::fs::File::open(path).unwrap();

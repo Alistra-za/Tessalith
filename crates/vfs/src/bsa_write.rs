@@ -148,6 +148,11 @@ impl Tally {
         self.layout
     }
 
+    /// Sets the header's file flags. They do not change the archive's length, so a slot sets them when it closes.
+    pub fn set_file_flags(&mut self, flags: u16) {
+        self.layout.file_flags = flags;
+    }
+
     /// The archive length if `e` were added. Checks the name, then refuses a duplicate or a hash collision.
     pub fn len_with(&self, e: &Entry) -> Result<u64, NameError> {
         check_name(&e.name)?;
