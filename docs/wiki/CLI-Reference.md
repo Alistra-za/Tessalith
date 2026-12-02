@@ -320,7 +320,7 @@ The last line follows `--on-existing`: <!-- D:LY7 -->
 | `overwrite` | `run again; --on-existing overwrite replaces a file that exists when the run starts` |
 
 - `--overwrite-foreign` writes every output the new run finds isn't Tessalith's, not only the ones listed, and checks each one again right before writing it. With `skip` or `overwrite` it exits 2: `--overwrite-foreign applies only with --on-existing if-changed`. <!-- D:LY7 -->
-- The section goes to stderr, so `--json` keeps stdout to JSON Lines; `batch_done` lists the same files in `not_written` ([event stream](#json-event-stream)).
+- The section goes to stderr, so `--json` keeps stdout to JSON Lines; `batch_done` carries them in `not_written` ([event stream](#json-event-stream)). With Also phases, each phase's `batch_done` lists its own files and stderr prints them combined.
 - `sdc uv`, `sdc dilate`, `sdc cubemap-marker` and `sdc presets schema` print the same section, ending `run again with --overwrite`.
 - The run never asks: `sdc` never reads stdin, so a script can't hang on it.
 

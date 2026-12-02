@@ -94,12 +94,12 @@ When an export leaves files alone because they aren't Tessalith's ([the rule](Va
 ![The Files tab's Not written (4) section: Select all, four files with a box, the path and the reason (one ticked, one unreadable with its box off), then Overwrite 1 selected file and Keep these 4 files.](../img/gui/GUI-Review-and-Export/files-not-written.png)
 
 1. Tick the files to replace, or **Select all**.
-2. Click **Overwrite n selected files**. The same export runs again, for the same sets, and opens Review if it would anyway. Each ticked file is written only while it still holds the bytes its row showed.
+2. Click **Overwrite n selected files**. The same export runs again, for the same sets, and opens Review if it would anyway. (If you ticked only a `_sdc\generated.json` that couldn't be read as JSON, that file is rewritten at once and no export runs.) Each ticked file is written only while it still holds the bytes its row showed.
 
 Or click **Keep these n files**: the list clears and the files stay as they are. <!-- D:LY8 -->
 
 - A ticked file that changes before the write is kept and listed again, "changed since you chose to overwrite it". One you delete is refused once; the next export writes it as a new file. <!-- D:LY4 -->
-- A file Tessalith can't read, or a link, can't be ticked; hover its box for why.
+- A file Tessalith can't read, or a row that says link, can't be ticked; hover its box for why. A link to a readable file that no record covers can still show a box you can tick, but Tessalith never writes through a link: the retry lists it again as a link.
 - After you edit the project the section says "The project changed since this export; export again to choose", and both buttons are off.
 - Enter presses neither button.
 - When `_sdc\generated.json` is a link, a row says so from the moment the project opens, until a reload finds a plain file: Tessalith neither reads nor replaces it. <!-- D:LY13 -->

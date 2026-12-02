@@ -86,11 +86,11 @@ In the GUI, **Re-encode every output** encodes every recorded output again: [Rev
 **IMPORTANT** Tessalith never overwrites or deletes a file it didn't write. An export writes everything else, then lists the files it left alone, each with the reason. <!-- D:LY1,LY6 -->
 
 To overwrite some of them anyway:
-- In the GUI, tick them in the **Not written** list of the **Files** tab and click **Overwrite**: [Review and Export](GUI-Review-and-Export.md#not-written).
-- On the command line, run again with `--overwrite-foreign`: [CLI reference](CLI-Reference.md#not-written).
+- In the GUI, tick them in the **Not written** list of the **Files** tab and click **Overwrite**: [Review and Export](GUI-Review-and-Export.md#not-written). A kept cube marker has its own **Overwrite** button in the marker dialog.
+- On the command line, `sdc convert` runs again with `--overwrite-foreign`. `sdc cubemap-marker`, `sdc presets schema`, `sdc uv` and `sdc dilate` take `--overwrite`: [CLI reference](CLI-Reference.md#not-written).
 
 A file is Tessalith's only when its bytes are the ones Tessalith recorded writing there: the SHA-256 in the output's manifest record, or in `_sdc\generated.json` for a JSON file. <!-- D:LY1,LY3 -->
-- The same bytes already there are kept and recorded; nothing is written.
+- The same bytes already there are kept and recorded; nothing is written. With `--on-existing if-changed` (the default), a DDS with no record is listed even when its bytes match, and the next run lists it again until you overwrite it.
 - A record from Tessalith 3.2.0 or earlier has no hash. It counts while the file's size and modified time still match it, so an older project exports as before. <!-- D:LY2 -->
 - A link (symbolic link or junction) at an output path is your setup, and Tessalith never replaces it. <!-- D:LY1 -->
 
