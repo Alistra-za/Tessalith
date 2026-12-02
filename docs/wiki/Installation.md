@@ -56,8 +56,8 @@ On Mesa's software Vulkan driver, the GUI opened a two-set project and drew its 
 | `%LOCALAPPDATA%\sdc\logs\` | GUI crash logs, `crash-<date>-<time>.log`. The CLI writes none. | Yes. |
 | `<project>\sdc.toml` | The project config. You or the GUI write it. | It's your project: keep it. |
 | `<project>\sdc-project.toml` | The GUI's set edits ([what's in it](GUI-Sets-Column.md#where-set-edits-are-saved)). | It's your project: keep it. |
-| `sdc.toml.recovery`, `sdc-project.toml.recovery` | Unsaved edits after a crash ([how they come back](Troubleshooting.md#after-a-crash)). | Not until you've opened the folder again. |
-| `<output>\_sdc\manifest.jsonl` | The record of every file written. | Keep it with its output: without it a re-run treats the DDS files as unknown and leaves them alone ([why](Validation-and-Output.md#re-runs-and-if-changed)). |
+| `sdc.toml.recovery`, `sdc-project.toml.recovery`, and their dated copies and `.recovery.index.json` | Unsaved edits after a crash, and Tessalith's record of them ([how they come back](Troubleshooting.md#after-a-crash)). | Not until you've opened the folder again. |
+| `<output>\_sdc\manifest.jsonl` | The record of every file written. | Keep it with its output: without it a re-run treats the DDS files as unknown and leaves them alone ([why](Validation-and-Output.md#files-tessalith-didnt-write)). |
 
 Tessalith never changes your source files. It writes the output folder, the files above, and its own settings. An input rename writes an `[inputs]` alias to `sdc.toml`; an output rename writes PGPatcher **Rename** or `sdc-project.toml`. Files on disk keep their names.
 

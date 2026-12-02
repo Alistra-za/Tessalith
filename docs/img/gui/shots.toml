@@ -68,12 +68,11 @@ page = "GUI-Review-and-Export"
 scenario = "review_tab"
 used_by = ["GUI-Review-and-Export.md", "Getting-Started.md"]
 
-# used_by is filled when GUI-Review-and-Export.md shows the section (the file-safety plan's docs task).
 [[shot]]
 id = "files-not-written"
 page = "GUI-Review-and-Export"
 scenario = "files_not_written"
-used_by = []
+used_by = ["GUI-Review-and-Export.md"]
 
 [[shot]]
 id = "presets-tab"

@@ -1,0 +1,31 @@
+id	note	line	marker	superseder	superseder_quote	class	date	code_cites	remark
+Index¶- Engine policy	Index		back	NG		partial	2026-12-01		goes: the letter list without NG; stays: the rest
+Index¶- Cubemaps	Index		back	NG		partial	2026-12-01		goes: the letter list without NG; stays: the rest
+Index¶- Presets and config	Index		back	NG		partial	2026-12-01		goes: the letter list without NG; stays: the rest
+Index¶- Manifest and outputs	Index		back	NG		partial	2026-12-01		goes: the letter list without NG; stays: the rest
+Index¶- Exports (PGPatcher	Index		back	NG		partial	2026-12-01		goes: the letter list without NG; stays: the rest
+Index¶- CLI:	Index		back	NG		partial	2026-12-01		goes: the letter list without NG; stays: the rest
+Index¶- GUI Files and Inspector	Index		back	NG		partial	2026-12-01		goes: the letter list without NG; stays: the rest
+Index¶- GUI Settings panel	Index		back	NG		partial	2026-12-01		goes: the letter list without NG; stays: the rest
+Index¶- GUI Dialogs and Export	Index		back	NG		partial	2026-12-01		goes: the letter list without NG; stays: the rest
+Index¶- Process and docs	Index		back	NG		partial	2026-12-01		goes: the letter list without NG; stays: the rest
+Digest¶- Files the user edits and replaced DDS outputs	Digest		back	NG		partial	2026-12-01		goes: write_atomic and write_new_dds as the writers; stays: the flush before the rename (BC10)
+Digest¶- One rule for replacing an existing file	Digest		back	NG		partial	2026-12-01		goes: nothing; adds: ownership is the recorded hash and nothing foreign is deleted
+Digest¶- Engine 2.0.0 has one encode version	Digest		back	NG		partial	2026-12-01		goes: "re-encodes once" for a 1.x record without a stamp (P1)
+Digest¶- A copied Vanilla output (Also export)	Digest		back	NG		partial	2026-12-01		goes: may_replace with the stamp as ours and OUT-UNKNOWN-EXISTING for a kept copy
+Digest¶- JSON hashes are recorded at write time	Digest		back	NG		partial	2026-12-01		goes: nothing; adds: the hash is the written text's, per exact path
+Digest¶- A case-only rename removes the old-case JSON twin	Digest		back	NG		partial	2026-12-01		goes: the removal of a hashed twin (remove_own_case_twin); C14: rename after a successful publish, nothing unlinked
+Digest¶- An Export clicked during a scan-finished database read	Digest		back	NG		partial	2026-12-01		goes: "only a user edit cancels it" (a newer export click does, FS-C30); "no end-of-export JSON question" becomes the Not written list
+Digest¶- A second Ctrl-C exits 3 at once	Digest		back	NG		partial	2026-12-01		goes: nothing; adds: --overwrite-foreign and the Not written section
+Digest¶- Files skipped on purpose do not make the batch exit 1	Digest		back	NG		partial	2026-12-01		goes: nothing; adds: OUT-CHANGED-EXISTING
+Digest¶- Button sets (! destructive, * Enter)	Digest		back	NG		partial	2026-12-01		goes: the PGPatcher JSON edited dialog (no such dialog at the base either)
+Digest¶- The header opens the Review tab by default	Digest		back	NG		partial	2026-12-01		goes: "every overwrite answer" for the PGPatcher JSON; stays: NIF answers
+Digest¶- An edited PGPatcher JSON is a reason to open Review	Digest		back	NG		partial	2026-12-01		goes: CA7, BR7, BR11 (the Review answer, its hash, the race and error rules); stays: BR12
+Digest¶- A queued Review export is re-gated	Digest		back	NG		partial	2026-12-01		goes: "the pre-answer" (the PGPatcher one); stays: NIF pre-answers; adds: overwrite approvals
+FM¶- **The gate.**	FM		back	NG		partial	2026-12-01		goes: the PGPatcher JSON question and CA7; stays: the NIF question
+FO12	FO		back	NG		partial	2026-12-01		goes: "any 152-byte 1x1 cube DDS"; stays: the marker shape (FS-C22)
+HF12	HF		back	NG		partial	2026-12-01		goes: "An edited PGPatcher JSON still asks."
+JY2	JY		back	NG		partial	2026-12-01		goes: the "no edited PGPatcher JSON" term (FS-C41)
+LV1	LV		back	NG		partial	2026-12-01		goes: the names write_new_dds, pipeline::needs_long_form and pipeline::long_form (moved into engine::publish); archived by hand from the pre-edit text
+LV2	LV		back	NG		partial	2026-12-01		goes: the write_atomic users that publish now
+LD11	LD		back	NG		partial	2026-12-01		goes: the file name review_json_answer.rs (renamed review_nif_answer.rs)

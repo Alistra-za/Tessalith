@@ -34,7 +34,7 @@ Export encodes only what changed ([what counts as changed](Validation-and-Output
 2. Start a whole-project or scoped export and confirm it if Review opens.
 
 - Tessalith re-encodes the outputs included in this export that the destination's manifest already records.
-- A file there that Tessalith has no record of is still kept and reported as `OUT-UNKNOWN-EXISTING` ([why](Validation-and-Output.md#re-runs-and-if-changed)).
+- A file there that isn't Tessalith's is still kept and listed under [Not written](#not-written).
 - The tick is for one export: it clears itself when that export starts, so the next **Export** encodes only what changed again. It is off each time Tessalith opens and isn't saved. <!-- D:JA11,JA12 -->
 
 When an export keeps outputs instead, its **Export details** in the Files tab say how many of each kind, for example `1 kept at a higher quality target`, and point you to this item.
@@ -53,7 +53,7 @@ These entries are greyed while an export runs, and **Export set** is greyed on a
 
 ## Review
 
-Review opens in the bottom panel. Even with **Export without review** on, blockers, undecided textures, counted problems, writable NIF edits, an edited PGPatcher JSON or an applicable **Also export** tick bring you here. Checks, Notes, queued fixes and marked warnings don't prevent a clean export. <!-- D:JY2 -->
+Review opens in the bottom panel. Even with **Export without review** on, blockers, undecided textures, counted problems, writable NIF edits or an applicable **Also export** tick bring you here. Checks, Notes, queued fixes and marked warnings don't prevent a clean export. <!-- D:JY2 -->
 
 You can edit the project with Review open and its lists update. Deciding the last texture doesn't start the export. Enter does nothing here. Click **Export** to write, or **Close** to leave. <!-- D:CA19 -->
 
@@ -61,7 +61,7 @@ You can edit the project with Review open and its lists update. Deciding the las
 
 - **Blockers** (red) carry the buttons of [Rows and their fixes](GUI-Problems.md#rows-and-their-fixes). A missing export folder, a missing preset (**Choose preset…**) and a read-only `sdc.toml` count as blockers. <!-- D:FP8 --> Export stays greyed with the reason ("Fix 2 blockers first").
 - **Undecided** rows carry the same buttons as Problems, and **Accept all suggestions**: [Deciding from the list](GUI-Problems.md#deciding-from-the-list). Warnings aren't listed here: they never hold back Export ([Problems](GUI-Problems.md#rows-and-their-fixes)).
-- **What will be written** groups the primary outputs by path under **Will be written**, **Up to date**, **Kept** and **Protected**. While it says *checking which changed…*, you can still export. A path labelled *depends on this export* shows where the file goes. Review hasn't confirmed yet whether this export will write it. **Will be written** counts only definite writes. The list also shows the state of each JSON. <!-- D:JY7,JY8 -->
+- **What will be written** groups the primary outputs by path under **Will be written**, **Up to date**, **Kept** and **Not Tessalith's** (files the export will leave alone: [why](Validation-and-Output.md#files-tessalith-didnt-write)). While it says *checking which changed…*, you can still export. A path labelled *depends on this export* shows where the file goes. Review hasn't confirmed yet whether this export will write it. **Will be written** counts only definite writes. The list also shows the state of each JSON. <!-- D:JY7,JY8 -->
 - **Also updated:** lists other paths the export can change, including project settings, ownership records, the output manifest and borrowed-slot copies. Hover an entry for its full path and purpose. An extra output folder has one entry for its contents. <!-- D:JY4 --> For each NIF that will be written, the list includes the NIF and its export record. It includes the draft when Export needs to save edits or identify an older draft for its first export, plus any recovery files it will back up or remove. <!-- D:LD1,LD3 -->
 - **NIF edits** lists each edited NIF. An edit that can't be written appears in amber with its reason. You can still export the textures. Cancelling the texture export leaves the NIFs alone.
 
@@ -73,14 +73,33 @@ You can edit the project with Review open and its lists update. Deciding the las
 
 ### Overwrite questions
 
-A PGPatcher JSON edited outside Tessalith, or a NIF whose export path holds a file Tessalith didn't write, asks **Keep the edited file** or **Overwrite it**. Neither is preselected, and Review's **Export** stays off until each is answered. The answer is tied to the file as it is now and applies to the next export only. The Community Shaders PBR and complex-material JSON are never overwritten when edited outside; they are kept, with a note.
+A NIF whose export path holds a file Tessalith didn't write asks **Keep the edited file** or **Overwrite it**. Neither is preselected, and Review's **Export** stays off until each is answered. The answer is tied to the file as it is now and applies to the next export only ([NIF exports](GUI-NIF-Edit.md#a-file-tessalith-did-not-write)).
+
+A JSON edited outside Tessalith asks nothing here: the export keeps it and lists it under [Not written](#not-written), where you can overwrite it. <!-- D:NG9 -->
 
 ## The Files tab
 
 The **Files** tab opens when Export starts, with one row per file and its state. **Failed only** and **Has warnings** narrow it, and **Show in Explorer** on a row selects the written output.
 
-- **Save report…** writes the report as JSON Lines or Markdown.
+- **Save report…** writes the report as JSON Lines or Markdown, to the file the Save dialog confirmed. If that file changes or another export runs while the dialog is open, nothing is written and the status line says to save again. <!-- D:NG11 -->
 - **Copy CLI command** copies the matching command line: [CLI reference](CLI-Reference.md#does-the-cli-use-my-gui-edits).
 - **Export details** lists what the export did besides converting, including JSON files written or kept, borrowed-slot copies and files left in place. The Markdown report has the same lines under **Export details**. <!-- D:FN4,JY19 -->
 
-Read the result in **Files** or **Messages**. Written, up-to-date, failed, kept, protected and cancelled outputs account for the progress total. Skipped source files have a separate count. With Also folders, each phase reports its own results. <!-- D:JY8 --> An Info line counts the artist-check warnings.
+Read the result in **Files** or **Messages**. Written, up-to-date, failed, kept, not written and cancelled outputs account for the progress total. Skipped source files have a separate count. With Also folders, each phase reports its own results. <!-- D:JY8 --> An Info line counts the artist-check warnings.
+
+### Not written
+
+When an export leaves files alone because they aren't Tessalith's ([the rule](Validation-and-Output.md#files-tessalith-didnt-write)), the **Files** tab shows a **Not written (n)** section above **Export details**, and the export's toast counts "n not written". Each row is a file and its reason; hover the reason for the whole line. <!-- D:NG8 -->
+
+![The Files tab's Not written (4) section: Select all, four files with a box, the path and the reason (one ticked, one unreadable with its box off), then Overwrite 1 selected file and Keep these 4 files.](../img/gui/GUI-Review-and-Export/files-not-written.png)
+
+1. Tick the files to replace, or **Select all**.
+2. Click **Overwrite n selected files**. The same export runs again, for the same sets, and opens Review if it would anyway. Each ticked file is written only while it still holds the bytes its row showed.
+
+Or click **Keep these n files**: the list clears and the files stay as they are. <!-- D:NG8 -->
+
+- A ticked file that changes before the write is kept and listed again, "changed since you chose to overwrite it". One you delete is refused once; the next export writes it as a new file. <!-- D:NG4 -->
+- A file Tessalith can't read, or a link, can't be ticked; hover its box for why.
+- After you edit the project the section says "The project changed since this export; export again to choose", and both buttons are off.
+- Enter presses neither button.
+- When `_sdc\generated.json` is a link, a row says so from the moment the project opens, until a reload finds a plain file: Tessalith neither reads nor replaces it. <!-- D:NG13 -->

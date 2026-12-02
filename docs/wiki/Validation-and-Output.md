@@ -57,18 +57,18 @@ The thresholds are fixed; only `validation.mips` is a setting.
 
 ## The manifest
 
-Every output root has `<output root>\_sdc\manifest.jsonl`: one JSON line per file written. When a file is converted again a new line is appended, and the last line for each output wins. A record holds the resolved settings and where each came from, the source hashes, the encoder versions, the CPU path that encoded it (`isa`: `avx512`, `avx2` or `sse2`; `avx` and `sse4` appear only in records an older version wrote), the validation summary (or `skipped` when that output was not checked) and the output's size and time. The JSON Schema for it is `manifest`: [CLI reference](CLI-Reference.md#sdc-presets).
+Every output root has `<output root>\_sdc\manifest.jsonl`: one JSON line per file written. When a file is converted again a new line is appended, and the last line for each output wins. A record holds the resolved settings and where each came from, the source hashes, the encoder versions, the CPU path that encoded it (`isa`: `avx512`, `avx2` or `sse2`; `avx` and `sse4` appear only in records an older version wrote), the validation summary (or `skipped` when that output was not checked), and the output's size, time and SHA-256 (`output_sha256`, what makes the file Tessalith's: [Files Tessalith didn't write](#files-tessalith-didnt-write)). The JSON Schema for it is `manifest`: [CLI reference](CLI-Reference.md#sdc-presets).
 
 ## Re-runs and if-changed
 
 Re-runs default to `if-changed`. For each output that already exists, Tessalith reads its manifest record and encodes the output again when any of these changed:
 
 - a source file's content (by SHA-256), including packing sources and the baked normal map;
-- the output file's size or modified time, so touching or replacing an output by hand counts;
+- the output file's size or modified time, so touching an output counts (an output you replaced by hand is kept: [Files Tessalith didn't write](#files-tessalith-didnt-write));
 - a resolved setting, other than a quality target set lower;
 - the record failed validation. <!-- D:LG4 -->
 
-So editing a source, or changing a setting in `sdc.toml` or a preset, re-encodes exactly the files affected. <!-- D:JA1 --> A record written by Tessalith 1.x is always encoded again. <!-- D:JA4 --> A current output stays as it is, except that a checking run checks it in place if an earlier run left it unchecked ([what is checked](#what-is-checked)).
+So editing a source, or changing a setting in `sdc.toml` or a preset, re-encodes exactly the files affected. <!-- D:JA1 --> A record written by Tessalith 1.x is encoded again while the file's size and modified time still match it. <!-- D:JA4,NG2 --> A current output stays as it is, except that a checking run checks it in place if an earlier run left it unchecked ([what is checked](#what-is-checked)).
 
 Two kinds of output are kept and counted instead. Every run says how many: the CLI on its `done` line and, with `--json`, by format ([the log](CLI-Reference.md#reading-the-log)); the GUI in the bottom panel's **Files** tab, under its **Export details (n)** heading.
 
@@ -79,9 +79,36 @@ With `[export] also`, a run without `--ev` after such a release encodes the Vani
 
 The CPU is not on either list. BC7 and BC6H bytes differ between a CPU with AVX-512, one with AVX2 and an older one (which runs the SSE2 path). AVX-512 against AVX2, the one pair measured, is at equal quality (PSNR within 0.002 dB). They can also differ between an Intel and an AMD CPU on the same path, as they did on the AVX2 path of the one Intel CPU tested. A file is not re-encoded because the CPU changed: move a project to another PC and only files that are stale for another reason are encoded again, so one output folder can hold files from several CPUs. Each record's `isa` says which ISPC path BC7 and BC6H encode on (BC1, BC3, BC4 and BC5 are encoded in Rust, with the same bytes on every CPU). <!-- D:HZ2,JC1 -->
 
-An existing output with no manifest record is never overwritten by `if-changed`: it is kept and reported as `OUT-UNKNOWN-EXISTING`. Tessalith never overwrites a file it can't show it wrote. The command line can replace it: [CLI reference](CLI-Reference.md#re-runs-and-if-changed).
-
 In the GUI, **Re-encode every output** encodes every recorded output again: [Review and Export](GUI-Review-and-Export.md#encoding-every-output-again).
+
+## Files Tessalith didn't write
+
+**IMPORTANT** Tessalith never overwrites or deletes a file it didn't write. An export writes everything else, then lists the files it left alone, each with the reason. <!-- D:NG1,NG6 -->
+
+To overwrite some of them anyway:
+- In the GUI, tick them in the **Not written** list of the **Files** tab and click **Overwrite**: [Review and Export](GUI-Review-and-Export.md#not-written).
+- On the command line, run again with `--overwrite-foreign`: [CLI reference](CLI-Reference.md#not-written).
+
+A file is Tessalith's only when its bytes are the ones Tessalith recorded writing there: the SHA-256 in the output's manifest record, or in `_sdc\generated.json` for a JSON file. <!-- D:NG1,NG3 -->
+- The same bytes already there are kept and recorded; nothing is written.
+- A record from Tessalith 3.2.0 or earlier has no hash. It counts while the file's size and modified time still match it, so an older project exports as before. <!-- D:NG2 -->
+- A link (symbolic link or junction) at an output path is your setup, and Tessalith never replaces it. <!-- D:NG1 -->
+
+The rule covers every file an export writes: DDS outputs, Also copies, the cube marker, every JSON Tessalith exports (PGPatcher, Community Shaders PBR, complex material, skin, XPMF), borrowed-slot copies, `_sdc\generated.json`, schema files, and the images of `sdc uv` and `sdc dilate`. Files you choose stay off the list: `sdc.toml`, `sdc-project.toml`, presets and `gui.toml` keep their own "changed on disk" question, and **Save report…** writes where its Save dialog confirmed. <!-- D:NG11,NG12 -->
+
+A DDS left alone is also reported as `OUT-UNKNOWN-EXISTING` (no record) or `OUT-CHANGED-EXISTING` (a record, other bytes) ([codes](Diagnostic-Codes.md)). The reasons: <!-- D:NG6 -->
+
+| Reason | What it means |
+|---|---|
+| exists, and Tessalith has no record of writing it | The file was there and no record names it. |
+| changed since Tessalith wrote it | Its bytes, or its size and date for an older record, aren't the ones recorded. |
+| Tessalith has no record of this file's contents | A Tessalith 1.x record with no size, date or hash. |
+| could not be read | Another program holds it open, or it can't be read; it can't be ticked. |
+| appeared during the export | The path was free when the export started. |
+| changed during the export | It changed between the first look and the write. |
+| changed since you chose to overwrite it | You ticked it, then it changed or was deleted. |
+| is a link (a symbolic link or junction), which Tessalith never replaces | Change the link yourself. |
+| could not be read as JSON | `_sdc\generated.json` holds something that isn't JSON. |
 
 ## Installing the output
 

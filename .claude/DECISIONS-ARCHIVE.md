@@ -520,6 +520,36 @@ ARCHIVED (wording before the edit; superseded in part by Note LU, 2026-11-25)
 ARCHIVED (wording before the edit; superseded in part by Note LU, 2026-11-25)
 - Encoders: F, O, S, T, BZ, CB, CP, FE, FF, FJ, FM, FQ, FZ, HW, HX, HY, HZ, JB, JC, JT, JZ, LI, LN, LO, LT, LR
 
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- Engine policy (formats, alpha gate, versions, writes): Answers, A, B, D, E, F, I, K, L, M, O, R, S, T, W, Y, AC, AG, AK, AV, AW, AX, AZ, BB, BC, BF, BJ, BL, BQ, BV, DB, DC, DM, DS, DY, FA, FF, FL, GJ, FM, FQ, FV, FZ, HB, HE, GU, GV, GW, GY, HF, IB, HR, HS, HW, HX, HY, HZ, JA, JB, JL, JP, JQ, JT, JU, JS, JZ, JY, LA, LB, LM, LE, LF, LG, LH, LI, LK, LS, LV, LW
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- Cubemaps: DL, DN, DS, DT, FA, FC, FM, FO, FQ, FT, FY, GU, HX, JY
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- Presets and config: G, N, S, T, X, AE, AL, AM, AP, AS, AV, AZ, BC, BJ, BO, BQ, BR, BV, CN, CV, FB, FL, FM, FQ, FX, FY, GU, HB, GV, GW, IA, IB, HY, JG, JT, JR, JS, JY, LA, LM, LI, LS, LR
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- Manifest and outputs: F, M, N, S, Y, AE, AF, AL, BJ, BQ, BV, CN, CT, DM, DY, FC, FM, FZ, HB, HE, HQ, HF, HR, HS, HZ, JA, JB, JC, JQ, JR, JT, JS, JZ, JY, LA, LG, LI, LO, LS, LT, LR, LU, LV
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- Exports (PGPatcher, CS PBR, CM, XPMF, Also): P, V, AA, AB, AC, AD, AF, AG, AN, AT, BO, BR, BV, BY, CN, CO, CV, GE, GI, FM, FN, FO, FP, FT, FW, FV, HB, GV, GW, HL, HQ, HF, HJ, HT, HS, JH, JI, JN, JR, JS, JY, LB, LJ
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- CLI: I, J, K, X, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- GUI Files and Inspector: N, P, S, U, Z, AA, AE, AF, AG, AM, AN, AO, AV, AY, BH, BI, BN, BO, BR, BS, BV, BY, CA, CC, CD, CE, CF, CG, CV, DN, DO, DP, DU, DZ, FA, FB, FC, FD, FI, FK, FL, FM, FN, FO, FP, FT, FS, FW, FU, FY, HB, HC, HE, HG, GV, HM, HN, GW, GY, HP, IA, HL, HF, HH, IB, HJ, HR, HV, HS, JE, JD, JF, JG, JH, JI, JJ, JK, JL, JM, JN, JO, JP, JQ, JR, JT, JU, JS, JV, JW, JX, JY, LB, LC, LD, LM, LE, LF, LG, LI, LJ, LQ
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- GUI Settings panel: S, V, X, Z, AF, AG, AJ, AN, AS, AW, BM, BS, CC, CL, CV, FB, FC, FM, FS, FT, FY, GU, GV, GW, HP, IA, IB, HI, HJ, HV, HY, JF, JG, JI, JL, JO, JR, JT, JU, JS, JY, LA, LM, LG, LI, LN, LQ, LR
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- GUI Dialogs and Export: AG, BH, BO, BR, BV, BY, CA, CD, CE, CF, CN, CV, DT, FB, FC, FI, FM, FN, FO, FP, FS, FW, FU, GU, HB, HC, HE, GV, GY, HL, HF, HQ, HH, HI, HJ, HR, HS, JA, JF, JI, JK, JL, JN, JO, JQ, JR, JT, JU, JS, JW, JY, LB, LC, LD, LG, LJ, LW
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW
+
 ## Digest
 
 ARCHIVED (wording before the edit; superseded in part by Note JW6, 2026-11-20)
@@ -970,6 +1000,45 @@ ARCHIVED (wording before the edit; superseded in part by Note LR8 and Note LR15,
 ARCHIVED (wording before the edit; superseded in part by Note LU5, 2026-11-26)
 - An engine change that alters a type's bytes or verdict moves that type's arm in `encode_version` (Note DM), except the AVX-512 path (HZ2), the `max` search (LI5) and bc7e patch 0005, which the BC7-only tag `bc7e_fixes` records (LR4); the byte-identity pins in `encode_versions/identity.json` are strict, with the AVX-512 path the one exception there. [DM1, DM4, FM1, HZ2, LI5, LR4]
 
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- Files the user edits and replaced DDS outputs are written with `engine::dds::write_atomic`, which flushes before the rename; a new DDS output is written by `write_new_dds` (no-clobber: a temp in the output folder, flush, `persist_noclobber`). [BC10, AV item 13, LV1]
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- One rule for replacing an existing file; never overwrite a file Tessalith did not write. [BV3, BC2]
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- Engine 2.0.0 has one encode version for every type; a 1.x record is a stale baseline and re-encodes once. [FM9, DM1]
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- A copied Vanilla output (Also export) is the PBR twin's record with `output` = the Vanilla key, its own `output_stamp`, and `copied_from` = the twin's `output_stamp` (skipped when `None`). It is current when `sources` and `source_sha256` equal the twin's, `copied_from` equals the twin file's stamp now and `output_stamp` matches the file. An existing file under `if-changed` goes through `may_replace` with the Vanilla record's stamp as "ours"; `Kept` is `OUT-UNKNOWN-EXISTING`. [CN33]
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- JSON hashes are recorded at write time. [FC11]
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- A case-only rename removes the old-case JSON twin only when a hash record exists and the twin still hashes to it (`history::remove_own_case_twin`; CS PBR and complex-material exports both use it) and the `.dds` exists; a hand-edited or unrecorded twin is kept with a note and its record stays under the old key. [BO4, BY10]
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- An Export clicked during a scan-finished database read starts when the read lands; only a user edit (undo and redo included) cancels it, with a message. A queued export never starts over an open dialog, there is no end-of-export JSON question, and the end-of-export error never replaces an open dialog. [AF4, AF9, AF10, AF11, BV10]
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- A second Ctrl-C exits 3 at once. Outputs are written atomically, so an abort leaves no partial `.dds`; it can leave `.sdc-*.tmp` files and a just-renamed output without a record (`OUT-UNKNOWN-EXISTING` next run; `--on-existing overwrite` replaces it). With `--json`, an aborted run's stream ends without `batch_done`. [K]
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- Files skipped on purpose do not make the batch exit 1: existing `.dds` inputs (`IN-DDS-SKIPPED`), outputs skipped by an explicit `--on-existing skip`, and raw packing inputs. Unresolved and blocked files, `OUT-UNKNOWN-EXISTING` and failures still exit 1; intentional skips are still reported as `file_skipped` events and counted in the summary. [I]
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- Button sets (! destructive, * Enter): unsaved Close / Open = Cancel, Discard!, Save; Reload with unsaved edits = Discard and reload!, Cancel*; export running = Stop the export…!, Keep exporting*; changed on disk = Reload from disk, Overwrite with my changes!, Cancel* (keeps edits); PGPatcher JSON edited = Overwrite {name}!, Keep the edited {name}*; set-drop Replace = Replace {name}!, Cancel, no default; Fill from names = Cancel, Fill*; Copy settings and Set rename are plain. [CE3, CE4, CE5, CE6]
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- The header opens the Review tab by default. Review waits for every overwrite answer and writes only on its Export button. A counted Problem sends even an opted-out project to Review. [CA1, CA2, CA5, FC5, JY2]
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- An edited PGPatcher JSON is a reason to open Review: **Keep the edited file** / **Overwrite it**, neither preselected; the answer stores the on-disk hash and applies only if the file still has it, else Review asks again. A cancel-and-leave racing a finished export answers "keep". An error never replaces the overwrite question. A refused CS EDID is not an orphan. [CA7, BR7, BR11, BR12]
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- A queued Review export is re-gated and can be dropped; a reload clears the pre-answer. [CA13, CA17]
+
 ## Note GQ — NIF trace-debug fixes (NIF team, 2026-11-04)
 
 ARCHIVED (superseded by Note GT, 2026-11-06)
@@ -1138,6 +1207,9 @@ ARCHIVED (wording before the edit; superseded in part by Note JN5, 2026-11-17)
 ARCHIVED (wording before the edit; superseded in part by Note JY, 2026-11-20)
 - **HF10 Export set, Export n sets and Export group set a scope (owner's spec; agent rulings for the code).** `AppModel::export_sets(keys, label)` adds every set a slot of theirs borrows from, transitively, as a whole set (`with_hosts`: the borrowed file is then fresh), then runs `export_clicked`'s path: at once when clean, else through Review. `export_group` takes the group's shown sets, excluded or not (asking by name is explicit), and leaves the flag. `in_run` answers the scope, so every reader of it (Problems rows, Review's columns, the undecided count, blocks, asks, the file count, the per-set JSON) covers the scope only; project-wide blocks (path collisions, JSON validation, the JSON name, the target mod, a missing export folder) still block. The scope is in `ViewKey` (`scope_rev`), which keys every view cache, so no cache serves a scoped answer outside it. Review's heading and button carry the label (`Export group Armor`, `Export set <id>`, `Export 3 sets`). The scope ends when Review closes, when the export ends, when a plain Export is clicked, and whenever no Review is open, no export runs, none is queued and no dialog is open (`end_idle_scope`, called after `export_sets` and every frame from `poll`; a dialog may park a scoped export, so its answer comes first), so a queued scoped export that is dropped or cancelled takes its scope with it. A queued export resumes through `export_go` at both plan-landing sites, so the scope stays. Every cache whose builder reads `item_in_run` keys on `scope_rev` and the sets-document revision: the view key, the Textures column's pill counts and lists, and the folder size. A scoped Review has no **Also export as** column. **Export set** is off with "This set has no files to export" on a set with no key (all its files gone). While an export runs, Export set, Export group and Export n sets are off with "Wait for the export to finish", and `export_sets` does nothing: a scope set then would recount the running export's lists. Also export runs only unscoped (`also_runs`; owner: "Also export can be left to a whole project export"): a scope writes the PBR folder only, and a tick neither opens Review for it nor gates it. The *Not in a set* pill keeps its meaning (HF3): a set outside a scope is not "not in a set". Export set and Export group sit outside the editing lock, as Show in Explorer does: they edit nothing. Tests `crates/gui/tests/partial_export.rs`.
 
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- **HF12 Files of sets outside the run (agent rulings).** Per-set files (CS PBR, complex material, XPMF, `.csskin.json`, the Vanilla borrowed-slot copies) are prepared for sets in the run only, and Review's JSON lines list only those. The PGPatcher JSON is one file, so it keeps every entry: on a run that leaves sets out (`untouched_root`), a dep that the run did not touch passes while its file is under the plan's output root, else the entry is left out with `not exported yet` (`pbr_export::dep_ok`, used by `finish` and `copy_files`); a dep the run touched needs its row done or up to date, as before. An edited PGPatcher JSON still asks. Orphan notes ("no set binds this EDID any more" and the per-set kinds) are not made on a scoped run or while a group is excluded (`reports_orphans`), because a set left out would read as gone; a no-set texture alone does not suppress them, and the PGPatcher JSON path-move note is unchanged.
+
 ## Note IA — Model-space normal baker conversion (NIF team for the owner, 2026-11-08)
 
 ARCHIVED (wording before the edit; superseded in part by Note JS6, 2026-11-19)
@@ -1219,6 +1291,9 @@ ARCHIVED (wording before the edit; superseded in part by Note LU3, 2026-11-26)
 
 ARCHIVED (wording before the edit; superseded in part by Note JI7, 2026-11-15)
 - **FO3 Number boxes show a stored value as it is (finding 3).** Ruling V6: `clamp_existing_to_range(false)` on the CS PBR `drag` (every Num and Glint row), the skin card, the complex-material card and the PGPatcher RGB boxes, so drawing never rewrites an out-of-range stored value (a template's `densityRandomization` 300 stays 300). A drag or a typed value is still clamped. shortcut: an AccessKit SetValue skips the range; clamp what is written if that matters. `advanced.rs`, `presets.rs`, `marker_dialog.rs` and `viewport3d.rs` edit values that are not stored project values and keep the default. Test `cs_pbr_ui::a_draw_keeps_an_out_of_range_template_value`.
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- **FO12 The cube marker writer replaces any 152-byte 1x1 cube DDS (won't fix, owner, 2026-11-04).** Trace-debug minor 12: the user must target that exact path, and the file is easy to recreate.
 
 ## Note FS — backlog batch B3: GUI input and keys (main team, 2026-11-04)
 
@@ -1918,6 +1993,12 @@ ARCHIVED (wording before the edit; superseded in part by Note LM, 2026-11-22)
 ARCHIVED (wording before the edit; superseded in part by Note LC, 2026-11-20)
 - **JY13 One header row down to 1055 px (3c-3, 145, 147).** Move Tools, then MO2…, then Preset into `⋯`, measuring the destination at its normal display width before eliding it. Settings… stays outside. Wrap the destination, Save and Export together only when the fixed controls cannot fit. Size each Undo/Redo slot to the view's longest label, caching on view, labels, font, scale and padding. In Meshes the short label is **Undo NIF edit** or **Redo NIF edit**. Both directions keep the full step in the hover and accessible name. Tools and Preset are keyboard-accessible submenus through `look::menu_button_036`. Preset shares `preset_entries` with the regular picker. The submenu and Review's Choose preset popup scroll in short windows. Any enabled choice closes either picker, including the current value. Test `header_layout::the_1055_header_fits_long_fields_pending_nif_edits_and_launch`.
 
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- **JY2 The header opens Review by default.** `Review {n} files…` opens the whole project, including from the Ctrl+K palette's Export action. There is no Ctrl+E binding (3c-15). Review's Export writes. By controller ruling, Export set, Export group and Export n sets open Review for the selected sets and follow slot borrows and resolved slot links transitively. A lender in an excluded group is refreshed only if explicitly selected. Otherwise the borrower uses its existing file (HF11). In either scope the preference permits an immediate write only on a settled plan with files to write, an open gate, no undecided textures, no writable NIF edit, no edited PGPatcher JSON, no applicable Also tick and no counted Problems row. Checks, Notes, queued and intended rows do not count. Tests `export_shell::the_header_click_opens_review_on_a_clean_project`, `partial_export::export_set_opens_a_scoped_review`.
+  - **Header hold (3c-14, 17, 18, 21, 22, 24, 28, 34, 36).** Label, count and accent always describe the whole project, even over a scoped Review. Review counts every pending NIF edit. Only `Export {n} files now` holds `settled_export_files` during `full_plan_pending()`. The Review count stays live. Accent requires a write-now answer or an open whole-project gate and a positive combined file and NIF count. The header calculates one answer per frame. File, undecided, counted Problems and blocker counts use revisions. After the cheap checks pass, the full PGPatcher JSON state and scope-blind Also writability share a one-second display cache. Dispatch refreshes the filesystem blockers, derived Problems and edited JSON.
+  - **Before a write (3c-23, 25 to 27, 29 to 33, 35, 37 to 41).** Every export entry, deferred callback and queued delivery checks for a dialog first. A dialog drops the click with a warning before arming a write or clearing scope. A deferred press or queued Review confirmation drops on a changed scope revision. A scoped click during a pending plan or with changed sources opens its scoped Review immediately. Only a whole-project click can arm a write. An immediate or landed write walks the sources, then reads eligibility fresh once. A click can request one source replan. A second change opens Review, and a reload of a hand-edited `sdc.toml` may start its own plan.
+  - A waiting click carries the original scope revision, destination, resolved destination, target-mod revision and **Re-encode every output** setting through its replan. Only the replanned bit changes. A changed destination, target or Re-encode setting, another scope or an open Review sends the click to Review, even if the file count still matches. A plain directory created meanwhile at the same resolved path counts as the same destination. Resolution compares the canonical nearest existing ancestor plus missing components, and an indeterminate result never matches. Edits, Undo and Redo during the wait take effect on the landed plan. It writes only if it still qualifies at the displayed count, otherwise Review opens. Known limits (3c-42): a plan, picker or dialog can change in the frame before a deferred callback checks it, so the count or destination can differ from the press. Replacing a dangling destination link with a directory while the plan runs can compare equal. A share can change during an immediate source walk.
+
 ## Note JT — Checks for rules that were prose only (main team, 2026-11-18)
 
 ARCHIVED (superseded by Note LH, 2026-11-22)
@@ -2017,3 +2098,16 @@ ARCHIVED (wording before the edit; superseded in part by BC6H-C35's wording of t
 
 ARCHIVED (wording before the edit; superseded in part by Note LU3, 2026-11-26)
 - **LO1 Patch 0004 is `ispctc/patches/0004-bc6h-kernel-fixes.patch`.** It is `git diff <base> -- crates/encoders-sys/vendor/ispctc/kernel.ispc` against the post-0003 kernel at `fca6cb41a6703aaad61461700e083670cbcc3bd6`, regenerated whole after each fix (`git diff --output=`, never `>`), and applies on top of patches 0001 and 0003. Every change is marked `sdc patch 0004` and the notice at the top of `kernel.ispc` lists the fixes. The objects are built by `tools/regen-ispc.ps1` with both compilers (ISPC 1.31.0, and 1.32.0 for `kernel_avx512skx.obj`), as for patch 0003; the objects are built with the kernel's asserts live (no `--opt=disable-assertions`), so a violated assert aborts a test run.
+
+## Note LD — Meshes and NIF edit, review E (main team, 2026-11-21)
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- **LD11 File ownership.** On the owner's authority the main team changed these NIF-team files under `crates/gui/`: `src/model/meshes.rs`, `src/model/meshes/{edit_doc,export,nif_edit}.rs`, `src/ui/meshes.rs`, `src/ui/meshes/{edit_fields,edit_panel,txst_preview}.rs`, `tests/meshes_view.rs` and `tests/nif_edit.rs`. The other changes are GUI integration and tests under `src/{app,crash_log}.rs`, `src/model/{also,mod,review}.rs`, `src/ui/{header,review}.rs` and `tests/{also_export,export_folder,export_shell,header_layout,meshes_txst_preview,mo2_button,review,review_json_answer,review_tab,support/mod,ui_proof}.rs`. No NIF crate changed.
+
+## Note LV - Outputs past MAX_PATH (main team, 2026-11-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- **LV1 `write_new_dds` hands tempfile verbatim paths only when it needs them.** After `create_dir_all`, `pipeline::needs_long_form` applies std's own thresholds (Win32 MAX_PATH, 260 counting the NUL, for the file calls tempfile makes; 248 for folders, std's own legacy limit) to the folder, the output, and the longest temp name in the folder (`.sdc-` + 6 characters + `.tmp`, and a separator). When one reaches its limit, the folder and the output go through `pipeline::long_form`: `std::path::absolute` (which normalises separators, `.` and `..`, as std does before its own prefix), then `\\?\` for a drive path or `\\?\UNC\server\share` for a UNC path; a verbatim path stays as it is, a device path (`\\.\`) too and is still capped at MAX_PATH, and other platforms keep the path. Below the limits the paths are passed as given, so an error tempfile reports while creating or writing the temp names the path the user knows, not the `\\?\` form. The temp is still created in the output folder and published with `persist_noclobber`, so a destination that appeared during encoding is still a skip; the job's output path and its manifest key keep the path as given. No long-path manifest was added: it would change every raw Win32 call in both exes, and the write side has no other. Tests `pipeline::tests::a_new_dds_past_max_path_is_written_and_never_replaced`, `a_new_dds_whose_temp_path_reaches_max_path_is_written`, `a_convert_writes_and_replaces_an_output_past_max_path`, `the_long_form_keeps_each_kind_of_path`, `the_long_form_is_only_for_paths_near_the_limit`, `a_failed_write_on_a_short_path_names_no_verbatim_path`.
+
+ARCHIVED (wording before the edit; superseded in part by Note NG, 2026-12-01)
+- **LV2 The other output-side writes already took the long form.** `write_atomic` (replaced outputs, Also outputs, the cube marker, the analysis store, manifest compaction, `sdc.toml`, presets, `gui.toml` and the JSON exports), the manifest append, `create_dir_all` and the removal of a failed output are `std::fs` calls, and stay unchanged, with `write_atomic`'s flush before the rename (BC10) and the checks that keep a file Tessalith did not write. `dds_write::atomic_write_works_past_max_path` passed before the fix and stays as a pin; the convert test covers the manifest append, its compaction and a replaced output under the long folder.
