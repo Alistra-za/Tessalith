@@ -39,7 +39,7 @@ pub enum ScanError {
     )]
     Foreign(std::path::PathBuf),
     /// `Store::open` found no database, or an empty file, beside a `-wal` that may hold committed frames (Note LY18):
-    /// nothing was moved, opened or created.
+    /// nothing was moved, opened or created. `Store::open_read_only` reports the empty-file case the same way.
     #[error(
         "the scan database is missing or empty but {} remain, so nothing was changed: put the database back or move these away, then scan again",
         join_paths(.0)

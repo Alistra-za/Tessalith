@@ -1068,8 +1068,24 @@ fn leftovers(path: &Path) -> (Vec<PathBuf>, bool) {
         .filter(|p| present(p))
         .collect();
     let wal = suffixed(path, "-wal");
-    let empty = matches!(wal.symlink_metadata(), Ok(m) if m.is_file() && m.len() == 0);
-    (left, present(&wal) && !empty)
+    (left, present(&wal) && !empty_file(&wal))
+}
+
+/// `p` is a regular file of 0 bytes (not a folder or a link, and its size could be read).
+fn empty_file(p: &Path) -> bool {
+    matches!(p.symlink_metadata(), Ok(m) if m.is_file() && m.len() == 0)
+}
+
+/// A zero-byte database beside a `-wal` that may hold committed frames is [`ScanError::Interrupted`], decided before
+/// any SQLite open: SQLite deletes the WAL of a database with no pages on its first read, read-only included (FS-C124).
+fn empty_beside_frames(path: &Path) -> Result<(), ScanError> {
+    if empty_file(path) {
+        let (left, frames) = leftovers(path);
+        if frames {
+            return Err(ScanError::Interrupted(left));
+        }
+    }
+    Ok(())
 }
 
 /// Moving the leftover `-wal`/`-shm` of an absent database aside failed: tell the user which files and how to get past it.
@@ -1263,16 +1279,11 @@ impl Store {
     /// on the writable connection before any pragma; an absent database is built beside `path` and published there.
     /// `locked`: the caller holds the scan lock, so creating and rebuilding do not take it again.
     fn open_owned(path: &Path, locked: bool) -> Result<Store, ScanError> {
-        if matches!(path.symlink_metadata(), Ok(m) if m.is_file() && m.len() == 0) {
-            // SQLite deletes the WAL of a database with no pages on its first read, read-only included, so a zero-byte
-            // file beside its sidecars is never opened (FS-C124): the probe would find it foreign anyway.
-            let (left, frames) = leftovers(path);
-            if frames {
-                return Err(ScanError::Interrupted(left));
-            }
-            if !left.is_empty() {
-                return Err(ScanError::Foreign(path.to_path_buf()));
-            }
+        empty_beside_frames(path)?;
+        if empty_file(path) && !leftovers(path).0.is_empty() {
+            // Beside sidecars without frames a zero-byte file is not opened either (FS-C124): the probe would find
+            // it foreign anyway.
+            return Err(ScanError::Foreign(path.to_path_buf()));
         }
         if !present(path) {
             let _lock = if locked {
@@ -1418,8 +1429,10 @@ impl Store {
 
     /// A connection that never writes database content: no folder or file is created, no WAL switch, and another schema version is
     /// [`ScanError::SchemaVersion`] instead of a rebuild (a scan may be writing the database right now). SQLite may still create `-wal`/`-shm` sidecar files next to a
-    /// WAL-mode database on a read-only open; the database content is never written.
+    /// WAL-mode database on a read-only open; the database content is never written. A zero-byte database beside a
+    /// `-wal` that may hold committed frames is [`ScanError::Interrupted`] without an open (FS-C124).
     pub fn open_read_only(path: &Path) -> Result<Store, ScanError> {
+        empty_beside_frames(path)?;
         let conn = Connection::open_with_flags(
             path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,

@@ -310,6 +310,68 @@ fn a_zero_byte_database_beside_a_wal_is_reported_without_opening_it() {
     assert_eq!(names(d.path(), "scan.db"), ["scan.db", "scan.db-wal"]);
 }
 
+/// FS-C124 F1 for `sdc uv`'s opener: a zero-byte `scan.db` beside a nonempty `-wal` is reported without being
+/// opened, and the WAL keeps its bytes.
+#[test]
+fn open_read_only_reports_a_zero_byte_database_beside_a_wal_without_opening_it() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("scan.db");
+    let wal = d.path().join("scan.db-wal");
+    std::fs::write(&p, b"").unwrap();
+    let frames = b"committed frames".repeat(100);
+    std::fs::write(&wal, &frames).unwrap();
+    let e = Store::open_read_only(&p).err();
+    let now = std::fs::read(&wal).ok();
+    assert!(
+        now.as_deref() == Some(frames.as_slice()),
+        "the WAL kept its bytes: {:?} bytes now",
+        now.map(|b| b.len())
+    );
+    assert!(
+        matches!(&e, Some(ScanError::Interrupted(v)) if v.as_slice() == std::slice::from_ref(&wal)),
+        "{e:?}"
+    );
+    assert_eq!(std::fs::read(&p).unwrap(), b"");
+    assert_eq!(names(d.path(), "scan.db"), ["scan.db", "scan.db-wal"]);
+}
+
+/// FS-C124 F6, the "`-wal` absent" half: a lone `-shm` beside an absent `scan.db` is kept under a new bad set and a
+/// store is built.
+#[test]
+fn a_lone_shm_beside_an_absent_database_is_kept_and_a_store_built() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("scan.db");
+    std::fs::write(d.path().join("scan.db-shm"), b"index bytes".repeat(50)).unwrap();
+    test_hooks::set_bad_stamp("20261202T130000");
+    let s = Store::open(&p).unwrap();
+    assert_eq!(pragma(s.conn(), "application_id"), i64::from(SCAN_APP_ID));
+    assert_eq!(
+        std::fs::read(d.path().join("scan.db.bad-20261202T130000-1-shm")).unwrap(),
+        b"index bytes".repeat(50)
+    );
+    assert_eq!(
+        names(d.path(), "scan.db.bad-"),
+        ["scan.db.bad-20261202T130000-1-shm"]
+    );
+}
+
+/// FS-C124 F6: a `-wal` that is not provably an empty file (here a folder) may hold frames, so an absent `scan.db`
+/// beside it stays `Interrupted` and the folder stays where it is.
+#[test]
+fn a_wal_that_is_a_folder_is_reported_not_moved() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("scan.db");
+    let wal = d.path().join("scan.db-wal");
+    std::fs::create_dir(&wal).unwrap();
+    let e = open_err(&p);
+    assert!(
+        matches!(&e, ScanError::Interrupted(v) if v.as_slice() == std::slice::from_ref(&wal)),
+        "{e}"
+    );
+    assert!(wal.is_dir());
+    assert_eq!(names(d.path(), "scan.db"), ["scan.db-wal"]);
+}
+
 /// FS-C124 F1: a zero-byte `scan.db` beside sidecars with no committed frames is still never opened through SQLite; it
 /// is `Foreign` (the probe's verdict on an empty file), and the sidecars are left as they are.
 #[test]
