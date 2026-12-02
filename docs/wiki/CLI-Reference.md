@@ -88,10 +88,11 @@ Point `sdc convert --recursive` at the folder. Expect unresolved files on the fi
 | [`uv`](#sdc-uv) | Write an image of the UV islands of the meshes that use a texture. |
 | [`dilate`](#sdc-dilate) | Fill the texels outside a `_matid` or `_uvmask` mask. |
 | [`pack`](#sdc-pack) | Pack exported textures into Skyrim SE BSA archives. |
+| [`bsa`](#sdc-bsa) | List the files of a Skyrim SE BSA, or extract them. |
 
 - `sdc --version` prints the Tessalith version and the version of each linked encoder. Paste it into bug reports.
 - `sdc --help` and `sdc <command> --help` print the built-in help.
-- `convert` writes its log to stderr; `inspect`, `validate` and `presets` print their results to stdout; `uv` and `dilate` print one stdout line per written file and their errors to stderr; `pack` prints one per archive and plugin written, and its warnings and errors go to stderr. With `--json`, stdout carries only JSON.
+- `convert` writes its log to stderr; `inspect`, `validate` and `presets` print their results to stdout; `uv` and `dilate` print one stdout line per written file and their errors to stderr; `pack` prints one per archive and plugin written, and its warnings and errors go to stderr; `bsa list` prints one line per file and `bsa extract` prints a summary, with what it didn't write on stderr. With `--json`, stdout carries only JSON.
 
 ## Flags shared by convert and inspect
 
@@ -507,6 +508,65 @@ sdc pack export\MyMod --out release --keep-main-bsa-free --loader-plugin
 ```
 
 Exit codes: 0 written; 1 cancelled (no archive or plugin was published), or publishing stopped part way, either because a file at an output name changed or was in use, or because an I/O error hit during publishing (the message lists what was already replaced, installed or removed, which may be nothing; pack again to finish); 2 a usage error or a refusal before any output was published (nothing to pack, a size over the limit, a file Pack didn't write, another Pack running); 3 a read, write or compress error before publishing started, and a second Ctrl+C. Any run may leave `<out>\_sdc\pack.lock` behind; it is Pack's own file. <!-- D:IK8 -->
+
+## sdc bsa
+
+```text
+sdc bsa list <ARCHIVE> [--sha256]
+sdc bsa extract <ARCHIVE> --out <dir> [--folder <folder> | --file <name>...] [--overwrite]
+```
+
+Looks into a Skyrim SE BSA (version 105) and takes files out of it, so you can check what a mod ships or pull one texture or mesh without opening a GUI. Neither command changes the archive.
+
+### sdc bsa list
+
+Prints one header line, then one line per file. The header holds the archive's file name, version, archive flags and file flags in hex, the file and folder counts, and the archive's size, for example `Mod - Textures.bsa  v105  flags 0x7 (folder names, file names, compressed)  file flags 0x2 (textures)  412 files  38 folders  96.4 MiB`. Each file line has tab-separated columns: the size after decoding, the size in the archive, `lz4` or `stored`, and the stored `folder\name`. Lines are sorted by the lowercase stored name. A byte below 0x20 or 0x7F in a name prints as `\x09` and so on, so a name never breaks a line.
+
+| Argument | Meaning |
+|---|---|
+| `<ARCHIVE>` | The `.bsa` to read. |
+| `--sha256` | Put each file's SHA-256 in a first column. This reads and decodes every file, so a big archive takes a while. Without it, `list` reads only each file's sizes, so exit 0 does not prove the data decodes. |
+
+A file whose data can't be read prints `-` in the columns it lacks, `sdc: warning: <name>: <reason>` goes to stderr, and the exit code is 1. The other files still print.
+
+### sdc bsa extract
+
+Writes the files below `--out`, in the same folders the archive stores them in, with the names as stored (case kept). Prints `extracted <n> files (<size> MiB) to <dir>`, then `replaced: <n>` and `unchanged: <n>` when they aren't 0. On a terminal it also prints `extracting <done>/<total>` on stderr every 2 seconds.
+
+| Argument | Meaning |
+|---|---|
+| `<ARCHIVE>` | The `.bsa` to read. |
+| `--out <dir>` | The folder the files go into. Created when missing. Required. |
+| `--folder <folder>` | Extract only this folder of the archive and everything below it. Can't be combined with `--file`. |
+| `--file <name>` | Extract only this file, by its stored name (`meshes\a.nif`; `/` and `\` are the same, and so are upper and lower case ASCII letters, but `CAFÉ` and `café` are different names). Give it more than once for more files. A name that several entries share takes all of them. |
+| `--overwrite` | Replace files that are already there and differ. |
+
+What it will not write, and why <!-- D:IL3 -->:
+
+- **A name that isn't safe:** a `..` part, a drive or leading `\`, a Windows device name such as `NUL`, a control character, a name ending in a dot or a space. Writing it could land outside `--out` or on a device.
+- **A path that clashes:** two entries that extract to the same path (the first one wins), or a name that needs a file where an earlier entry's folder is, or the reverse. An entry refused when Extract first looks at `--out` blocks no later entry.
+- **A link or a folder at the target,** or a link among the folders below `--out`. Extract never follows a link below `--out`; the `--out` folder itself may be a link.
+- **A file that isn't yours to replace:** one that appeared during the run (it wasn't there when Extract looked), and the archive you are reading. Neither is replaced, not even with `--overwrite`, with one gap: Extract recognises the archive by its open file when it first looks at `--out`, so if another program moves that archive onto a file in `--out` during the run, `--overwrite` can replace it.
+- **A different file that is already there.** It stays as it is, unless you run again with `--overwrite`.
+
+A file with the same bytes already there counts as `unchanged` and is left alone. Everything Extract refused is listed on stderr:
+
+```text
+Not written (2):
+  ..\x: the stored name is not safe to write (a `.` or `..` part)
+  C:\work\out\meshes\a.nif: a different file is there
+run again with --overwrite
+```
+
+The last line shows only when a row is a different file, because `--overwrite` can't help the others. A name that matches nothing (`--folder` or `--file`) is a usage error that names it, raised before `--out` is created.
+
+```powershell
+sdc bsa list "Data\Mod - Textures.bsa" --sha256
+sdc bsa extract "Data\Mod - Meshes.bsa" --out unpacked --folder meshes\armor
+sdc bsa extract "Data\Mod - Textures.bsa" --out unpacked --file textures\a_n.dds --file textures\a_d.dds --overwrite
+```
+
+Exit codes: 0 everything written or unchanged, and a `list` with no unreadable file; 1 cancelled, anything not written, or a `list` file that couldn't be read; 2 a usage error (the file is not a version-105 BSA, `--out` is a file, a `--folder` or `--file` that matches nothing); 3 an I/O error (an archive that can't be opened, a listing that can't be written), and a second Ctrl+C. A first Ctrl+C stops `list` and `extract` with exit 1. Extract checks for it before each batch of up to 64 files or 256 MiB, so the batch it is writing finishes first; if that was the last batch, the run ends as if not cancelled (exit 0 when everything was written). After an earlier stop, `Not written` lists only the files refused before the stop, not the ones it never reached. A Ctrl+C before the archive is open and the `--file` names are matched ends sdc at once without exit 1; nothing has been written by then.
 
 ## Cubemaps from the command line
 
