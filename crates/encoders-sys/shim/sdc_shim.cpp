@@ -8,7 +8,8 @@
 
 namespace {
 ispc::bc7e_compress_block_params g_bc7[8][2][2];  // [level u0..u6, 7 = sdc_max][perceptual][exact_opaque]
-bc6h_enc_settings g_bc6[7];                       // veryfast, fast, basic, slow, veryslow, veryslow_peak, veryslow_value
+// veryfast, fast, basic, slow, veryslow, veryslow_peak, veryslow_value, max_value, max_peak
+bc6h_enc_settings g_bc6[9];
 
 void init_bc7_level(ispc::bc7e_compress_block_params* p, int level, bool perceptual) {
     switch (level) {
@@ -65,6 +66,13 @@ void sdc_init() {
     // masks off before it reads the threshold.
     GetProfile_bc6h_veryslow(&g_bc6[6]);
     g_bc6[6].fastSkipTreshold |= 0x20000;
+    // The max levels (kernel.ispc sdc patch 0009): veryslow_value and veryslow_peak with bit 23 of fastSkipTreshold,
+    // the max discriminator, which the kernel also masks off. It adds the neighbour search to the value level, and the
+    // wider partition, refine and widened-channel searches to the peak level.
+    g_bc6[7] = g_bc6[6];
+    g_bc6[7].fastSkipTreshold |= 0x800000;
+    g_bc6[8] = g_bc6[5];
+    g_bc6[8].fastSkipTreshold |= 0x800000;
 }
 
 // `target` < 0 lets ISPC dispatch on the CPU; 0 forces the sse2 and 3 the avx2 code path (BC7 and BC6H alike). The

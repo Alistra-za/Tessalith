@@ -1479,6 +1479,8 @@ fn effort_rank(f: Format, effort: Effort) -> Option<u8> {
             // `bc6h_level` never returns it; the rank stays effort-derived (Note JA5), and the per-mip value level
             // (Note NC4) ranks with Veryslow.
             L::VeryslowValue => 4,
+            // `bc6h_level` does not return the max levels; they rank with VeryslowPeak.
+            L::MaxValue | L::MaxPeak => 5,
         }),
         _ => None,
     }

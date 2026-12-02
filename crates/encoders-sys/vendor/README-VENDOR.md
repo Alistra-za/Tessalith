@@ -3,10 +3,10 @@
 | Path | Upstream | Commit | Licence |
 |---|---|---|---|
 | bc7enc_rdo/ (bc7e.ispc pristine; LICENSE, which also covers rgbcx, the C++ `bcenc` ports) | https://github.com/richgel999/bc7enc_rdo | b9438627eef73a1157e84201b6fa6eb2ffd6d9f0 | rgbcx: MIT or Unlicense; bc7e.ispc: Apache-2.0 |
-| ispctc/ (kernel.ispc with patches/0001-bc6h-peak-mode.patch, patches/0003-bc6h-only.patch, patches/0004-bc6h-kernel-fixes.patch, patches/0006-bc6h-speed.patch, patches/0007-bc6h-quality.patch and patches/0008-bc6h-value-metric.patch; ispc_texcomp.cpp with patch 0003) | https://github.com/GameTechDev/ISPCTextureCompressor | 79ddbc9 + patches 0001, 0003, 0004, 0006, 0007, 0008 | MIT (kernel.ispc and ispc_texcomp.cpp modified; change notices at the top) |
+| ispctc/ (kernel.ispc with patches/0001-bc6h-peak-mode.patch, patches/0003-bc6h-only.patch, patches/0004-bc6h-kernel-fixes.patch, patches/0006-bc6h-speed.patch, patches/0007-bc6h-quality.patch, patches/0008-bc6h-value-metric.patch and patches/0009-bc6h-max.patch; ispc_texcomp.cpp with patch 0003) | https://github.com/GameTechDev/ISPCTextureCompressor | 79ddbc9 + patches 0001, 0003, 0004, 0006, 0007, 0008, 0009 | MIT (kernel.ispc and ispc_texcomp.cpp modified; change notices at the top) |
 | bc7e/ (bc7e.ispc, patches/0001-exact-opaque-alpha.patch, patches/0002-sdc-max-level.patch, patches/0005-bc7e-fixes.patch) | bc7enc_rdo/bc7e.ispc + sdc patches 0001, 0002 and 0005 | b9438627eef73a1157e84201b6fa6eb2ffd6d9f0 + patches 0001, 0002, 0005 | Apache-2.0 (modified; change notices at the top of the file) |
 | ispc-objs/bc7e/ | built from bc7e/bc7e.ispc (pristine + patches 0001, 0002 and 0005, rebuilt on Windows 2026-10-18, fifth target added 2026-11-13, SSE4 and AVX dropped 2026-11-14, rebuilt 2026-11-23 to 2026-11-25 with patch 0005, rebuilt 2026-11-26 with ISPC 1.32.0): `-O2 --target=sse2,avx2,avx512skx-x16 --opt=fast-math --opt=disable-assertions`; every file ISPC 1.32.0 | — | Apache-2.0 |
-| ispc-objs/ispctc/ | built from ispctc/kernel.ispc (with patches 0001 and 0003, rebuilt on Windows 2026-10-31, fifth target added 2026-11-13, SSE4 and AVX dropped 2026-11-14, trimmed to BC6H 2026-11-14 (patch 0003), rebuilt 2026-11-22 with patch 0004, rebuilt 2026-11-24 with patch 0006, rebuilt 2026-11-25 with patch 0007, rebuilt 2026-11-26 with ISPC 1.32.0, rebuilt 2026-11-30 with patch 0008): `-O2 --target=sse2,avx2,avx512skx-x16 --opt=fast-math -DSDC_BC6H_ONLY`; every file ISPC 1.32.0 | — | MIT |
+| ispc-objs/ispctc/ | built from ispctc/kernel.ispc (with patches 0001 and 0003, rebuilt on Windows 2026-10-31, fifth target added 2026-11-13, SSE4 and AVX dropped 2026-11-14, trimmed to BC6H 2026-11-14 (patch 0003), rebuilt 2026-11-22 with patch 0004, rebuilt 2026-11-24 with patch 0006, rebuilt 2026-11-25 with patch 0007, rebuilt 2026-11-26 with ISPC 1.32.0, rebuilt 2026-11-30 with patch 0008, rebuilt 2026-12-01 with patch 0009): `-O2 --target=sse2,avx2,avx512skx-x16 --opt=fast-math -DSDC_BC6H_ONLY`; every file ISPC 1.32.0 | — | MIT |
 
 All objects are produced by `tools/regen-ispc.ps1` for the three ISPC targets, with one compiler: ISPC 1.32.0
 (`-Ispc`) builds every file (Note LU3); it also fixes an AVX-512 miscompile of 1.31.0 (ISPC issue 3891). The script
@@ -430,6 +430,33 @@ own, encoded `tests/bc6h.rs`'s `srgb_image()` on AVX2 to `d3991427…` at its le
 level 6 (bit 16), and the product's AVX2 VeryslowValue pin is `d3991427…`
 (`the_value_level_is_byte_identical_to_the_recorded_objects`). Measurements and the engine's use: [`.claude/DECISIONS.md`](../../../.claude/DECISIONS.md)
 Note NC (NC4).
+
+ISPC TC patch 0009 "BC6H max" (`ispctc/patches/0009-bc6h-max.patch`, 2026-12-01) applies on top of patches 0001, 0003,
+0004, 0006, 0007 and 0008. It is produced with
+`git diff --output=<patch> d9d2a070 -- crates/encoders-sys/vendor/ispctc/kernel.ispc` (d9d2a070 is the commit before
+the kernel edit; the patch file is always regenerated whole, never edited by hand), and it is built with ISPC 1.32.0
+like every object. It ports the search items the BC6H max spike (branch `spike/bc6h-max`, commit 5c1bf218) kept for
+each level, and is marked "sdc patch 0009". Bit 23 of `bc6h_enc_settings.fastSkipTreshold`, which no upstream profile
+sets and `bc6h_enc_copy_settings` masks off, is the max discriminator; the kernel reads no other new bit, and
+`kernel_ispc.h` keeps its bytes.
+- **With the value metric** (the shim's level 7, `Bc6hLevel::MaxValue`: veryslow_value plus bit 23) it turns on NEIGH.
+  After the final pick, `bc6h_neigh` steps each quantised endpoint channel of the winner by -1, +1, -2 and +2 and
+  re-indexes through `bc6h_quant`. It keeps a step only on a strictly lower error that the mode can still store after
+  the anchor swaps (`bc6h_qep_fits`), for up to 4 sweeps.
+- **With the peak mode** (level 8, `Bc6hLevel::MaxPeak`: veryslow_peak plus bit 23) it turns on three items. Q3N:
+  `bc6h_enc_2p_list` refines `Q3_MAX` = 4 ranked partitions, not `Q3_N` = 2. REFINE: 4 refine passes in `bc6h_enc_1p`
+  and `bc6h_refine_2p`. WIDE3: `bc6h_test_mode` runs every widened channel of mode families 2-4 and 6-8, each with its
+  own bounds and S4 prune test.
+- **Not ported:** the spike's item bits 18-22, its IDXERR item, and NEIGH's peak-mode code (no profile runs NEIGH
+  with the peak mode).
+
+BC6H bytes of levels 0 to 6 do not change: the pins of `tests/bc6h.rs` pass unchanged, and on the bench's A1k, B512 and
+`hdr_real` sets the payload hashes of levels 0-6 match on SSE2, AVX2 and AVX-512 (2793 of 2793). Witness that the
+port is the spike's kept configuration: level 7 equals the spike's level 7 with NEIGH (item flags 0x200000) on A1k and
+B512 (115 images), and level 8 the spike's level 8 with Q3N, REFINE and WIDE3 (0x1C0000) on `hdr_real` and `hdr_grad`
+(22 images), payload hash for payload hash on SSE2, AVX2 and AVX-512. Pins: `RECORDED_MAX_VALUE`,
+`RECORDED_MAX_PEAK`, and one witness block per level (`the_max_value_level_changes_its_witness_block`,
+`the_max_peak_level_changes_its_witness_block`).
 
 The rgbcx patches below are a record. The patched C++ (`bc7enc_rdo/rgbcx.h`, `rgbcx.cpp`, `rgbcx_table4.h`) and the
 shim and Rust wrappers over it left the build after commit e2423519; the `bench` branch keeps a copy. `bcenc` ports

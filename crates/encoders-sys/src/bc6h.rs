@@ -23,6 +23,16 @@ pub enum Bc6hLevel {
     // weighted the same way. Peak mode stays off. The engine uses it for each mip of sRGB-encoded colour whose RGB
     // halves are all at or below 1.0, at Veryslow, Slowest and Max (Note NC4).
     VeryslowValue = 6,
+    // `VeryslowValue` plus the max discriminator (kernel.ispc sdc patch 0009, flag bit 23): after the final pick, a
+    // neighbour search steps each quantised endpoint channel of the winner by -1, +1, -2 and +2, re-indexes, and keeps
+    // a step only when the value-domain error strictly drops and the mode can still store the endpoints, for up to
+    // four sweeps. Peak mode stays off. The engine does not use it yet.
+    MaxValue = 7,
+    // `VeryslowPeak` plus the max discriminator (kernel.ispc sdc patch 0009, flag bit 23): the two-region search
+    // refines the four lowest-error partitions instead of two, one- and two-region refines run four passes instead of
+    // two, and modes 2-4 and 6-8 try every widened channel. The peak guard and retry are `VeryslowPeak`'s. The engine
+    // does not use it yet.
+    MaxPeak = 8,
 }
 
 /// BC6H UF16 compression of a strip of `rows` rows (a multiple of 4) of a `width`-wide RGBA16F image.
@@ -116,8 +126,8 @@ fn compress_rows(
     // row pitch in bytes, so the shim reads only within the slice; the byte offsets the kernel
     // forms in 32-bit `int` (`(yy * 4 + y) * stride`, `yy * width * data_size`) fit, by the
     // assert above; `out` holds `(width/4)*(rows/4)` 16-byte blocks, the number ISPC TC writes;
-    // `level` comes from the closed `Bc6hLevel` enum (0..=6), which the shim indexes without a
-    // range check; a forced `target` was checked by `bc6h_compress_rows_on` or `shim_number`.
+    // `level` comes from the closed `Bc6hLevel` enum (0..=8, `g_bc6[9]`), which the shim indexes
+    // without a range check; a forced `target` was checked by `bc6h_compress_rows_on` or `shim_number`.
     unsafe {
         ffi::sdc_bc6h_compress(
             rgba_f16.as_ptr() as *const u16,
