@@ -579,7 +579,10 @@ mod tests {
                         s.feed(&format!("{key}:decoded"), decode(blk, k).as_flattened(), 1);
                     }
                     s.feed(&format!("{key}:sse"), &sse(&img, &out, k).to_le_bytes(), 1);
-                    want.push(pins::expect(format!("{key}:decoded"), out.len() as u64, 48));
+                    // From the image's size and the hand-built blocks, never from `out`, so a shortened fixture
+                    // fails an accept run too.
+                    let blocks = w.div_ceil(4) * h.div_ceil(4) + hand.len();
+                    want.push(pins::expect(format!("{key}:decoded"), blocks as u64, 48));
                     want.push(pins::expect(format!("{key}:sse"), 1, 8));
                 }
             }
