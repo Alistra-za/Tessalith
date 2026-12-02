@@ -19275,7 +19275,8 @@ fn a_run_whose_only_refusal_is_a_nif_ends_with_it_listed() {
 }
 
 /// FS audit Important 8: the export's record saves (the pre-record before the NIF, the final record after it) replace
-/// only the record the session knows: one replaced right before the swap is kept, and the export says it failed.
+/// only the record the session knows: one replaced after the export's own check of it ("record checked"), before
+/// `publish` looks, is kept (an owner-blind `Claim::any` would replace it), and the export says it failed.
 #[test]
 fn a_record_saved_over_a_replacement_is_refused() {
     for nth in [1, 2] {
@@ -19284,17 +19285,18 @@ fn a_record_saved_over_a_replacement_is_refused() {
         gloss(&mut m, 12.5);
         let e = m.edit.as_ref().unwrap();
         let (record, nif) = (e.record_path.clone().unwrap(), e.export_path.clone());
-        let (p, calls) = (
-            record.clone(),
-            std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-        );
-        let hook = engine::publish::on_before_swap(&record, move || {
-            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 == nth {
-                std::fs::write(&p, b"their record").unwrap();
+        let (p, mut calls) = (record.clone(), 0);
+        set_write_hook(Some(Box::new(move |stage| {
+            if stage == "record checked" {
+                calls += 1;
+                if calls == nth {
+                    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                    std::fs::write(&p, b"their record").unwrap();
+                }
             }
-        });
+        })));
         let r = export(&mut m);
-        drop(hook);
+        set_write_hook(None);
         assert!(r.is_err(), "save {nth}: {r:?}");
         assert!(
             holds(&record, b"their record"),
@@ -19371,36 +19373,49 @@ fn keep_aside_never_writes_into_a_name_retaken_after_reservation() {
 }
 
 /// A backup copy whose source cannot be read removes its own empty reservation (`remove_if` of the empty file's
-/// hash), and nothing at the next name.
+/// hash), and nothing at the next name. A reservation another program took meanwhile (FS-C122 F5: its bytes at the
+/// reserved name itself) is not removed.
 #[cfg(windows)]
 #[test]
 fn a_failed_backup_copy_removes_only_its_empty_reservation() {
     use std::os::windows::fs::OpenOptionsExt as _;
-    let (_d, mut m, record, edited, backup) = record_to_keep_aside();
-    let next = backup.with_file_name(format!(
-        "{}-2.toml",
-        backup.file_stem().unwrap().to_string_lossy()
-    ));
-    std::fs::write(&next, b"another program's").unwrap();
-    let (source, mut held) = (record.clone(), vec![]);
-    after_reserve(Some(Box::new(move |_: &Path| {
-        held.push(
-            std::fs::File::options()
-                .read(true)
-                .share_mode(0)
-                .open(&source)
-                .unwrap(),
+    for retaken in [false, true] {
+        let (_d, mut m, record, edited, backup) = record_to_keep_aside();
+        let next = backup.with_file_name(format!(
+            "{}-2.toml",
+            backup.file_stem().unwrap().to_string_lossy()
+        ));
+        std::fs::write(&next, b"another program's").unwrap();
+        let (source, mut held) = (record.clone(), vec![]);
+        after_reserve(Some(Box::new(move |to: &Path| {
+            if retaken {
+                std::fs::remove_file(to).unwrap();
+                std::fs::write(to, b"their backup").unwrap();
+            }
+            held.push(
+                std::fs::File::options()
+                    .read(true)
+                    .share_mode(0)
+                    .open(&source)
+                    .unwrap(),
+            );
+        })));
+        let r = export(&mut m);
+        after_reserve(None); // drops the hold
+        assert!(r.is_err(), "retaken {retaken}: {r:?}");
+        match retaken {
+            true => assert!(
+                holds(&backup, b"their backup"),
+                "a retaken reservation is kept"
+            ),
+            false => assert!(!backup.exists(), "the empty reservation is removed"),
+        }
+        assert!(
+            holds(&next, b"another program's"),
+            "retaken {retaken}: the next name is untouched"
         );
-    })));
-    let r = export(&mut m);
-    after_reserve(None); // drops the hold
-    assert!(r.is_err(), "{r:?}");
-    assert!(!backup.exists(), "the empty reservation is removed");
-    assert!(
-        holds(&next, b"another program's"),
-        "the next name is untouched"
-    );
-    assert_eq!(load(&record).unwrap().unwrap(), edited);
+        assert_eq!(load(&record).unwrap().unwrap(), edited);
+    }
 }
 
 /// Review r3 minor: the kept autosave (the save a failed project switch falls back to) is staged and published
@@ -19463,4 +19478,286 @@ fn a_draft_delete_keeps_a_replaced_draft() {
         holds(&plain, b"another program's"),
         "the replaced autosave is kept"
     );
+}
+
+// ---- Task 22 fix round 1 (FS-C122) ----
+
+/// FS-C122 F1 (C8, FS-C30): another Export click discards the drawer's approval that Review holds as its NIF row's
+/// answer: the row asks again, and Review's Export leaves the file as it is.
+#[test]
+fn a_header_export_discards_a_drawer_approval_in_review() {
+    let (_t, _d, mut h) = review_app();
+    let (_path, out_path, _out) = nif_out(&h);
+    let hook = replaced_at_swap(&out_path, b"other");
+    export_from_review(&mut h);
+    drop(hook);
+    overwrite_listed_nifs(&mut h);
+    frames_until(&mut h, |h| h.state().model.review.is_some());
+    assert_eq!(
+        h.state().model.nif_review_rows()[0].answer,
+        Some(GuardChoice::Overwrite),
+        "premise: the approval is the row's answer"
+    );
+    h.state_mut().model.header_export_clicked();
+    h.run_steps(4);
+    assert!(h.state().model.review.is_some(), "premise: Review stays");
+    assert_eq!(
+        h.state().model.nif_review_rows()[0].answer,
+        None,
+        "the approval is discarded"
+    );
+    assert!(!h.state().model.unanswered_overwrites().is_empty());
+    h.state_mut().model.export_from_review();
+    h.run_steps(10);
+    assert!(holds(&out_path, b"other"), "the file is not replaced");
+}
+
+/// FS-C122 F1, rule 7.4: an Export click while Review's export runs, before the NIF edits it owes, leaves that run's
+/// approval in place: the run writes the NIF it was approved for.
+#[test]
+fn a_header_export_during_a_run_keeps_that_runs_nif_approval() {
+    let (_t, _d, mut h) = review_app();
+    let (_path, out_path, out) = nif_out(&h);
+    let hook = replaced_at_swap(&out_path, b"other");
+    export_from_review(&mut h);
+    drop(hook);
+    overwrite_listed_nifs(&mut h);
+    frames_until(&mut h, |h| h.state().model.review.is_some());
+    h.state_mut().model.export_from_review();
+    assert!(
+        h.state().model.export.running.is_some(),
+        "premise: the run started at the press"
+    );
+    h.state_mut().model.header_export_clicked();
+    // the click may open Review again; the run and its NIF edits end all the same
+    frames_until(&mut h, |h| h.state().model.export.running.is_none());
+    h.run_steps(6);
+    assert!(holds(&out_path, &out), "the run wrote its approved NIF");
+}
+
+/// FS-C122 F2 at the swap: an approved NIF deleted between the export's read and its swap is not created either
+/// (`publish`'s re-check), and it is listed with no hash.
+#[test]
+fn a_drawer_approved_nif_deleted_right_before_its_swap_is_listed() {
+    let (_t, _d, mut h) = review_app();
+    let (_path, out_path, _out) = nif_out(&h);
+    let hook = replaced_at_swap(&out_path, b"other");
+    export_from_review(&mut h);
+    drop(hook);
+    overwrite_listed_nifs(&mut h);
+    frames_until(&mut h, |h| h.state().model.review.is_some());
+    let p = out_path.clone();
+    let hook = engine::publish::on_before_swap(&out_path, move || {
+        let _ = std::fs::remove_file(&p);
+    });
+    h.state_mut().model.export_from_review();
+    frames_until(&mut h, |h| {
+        let m = &h.state().model;
+        m.review.is_none() && m.export.running.is_none() && !m.export_queued()
+    });
+    drop(hook);
+    assert!(!out_path.exists(), "nothing is created in its place");
+    assert_eq!(nif_rows_listed(&h), [(out_path, None)]);
+}
+
+/// FS-C122 F1 control: an answer given in Review itself is the user's own, and another Export click keeps it.
+#[test]
+fn a_review_answer_survives_a_header_export() {
+    let (_t, _d, mut h) = review_app();
+    let (path, out_path, _out) = nif_out(&h);
+    std::fs::create_dir_all(out_path.parent().unwrap()).unwrap();
+    std::fs::write(&out_path, b"theirs").unwrap();
+    h.state_mut().model.export_clicked();
+    h.run_steps(4);
+    assert!(h.state().model.review.is_some(), "premise: Review is open");
+    h.state_mut()
+        .model
+        .answer_review_nif(&path, true, sha(b"theirs"));
+    h.run_steps(4);
+    assert_eq!(
+        h.state().model.nif_review_rows()[0].answer,
+        Some(GuardChoice::Overwrite),
+        "premise: Review's own answer"
+    );
+    h.state_mut().model.header_export_clicked();
+    h.run_steps(4);
+    assert_eq!(
+        h.state().model.nif_review_rows()[0].answer,
+        Some(GuardChoice::Overwrite),
+        "Review's own answer stays"
+    );
+}
+
+/// FS-C122 F2 (FS-C79, FS-C82): an Overwrite answer is for the file that was shown. One gone by the write creates
+/// nothing in its place; the next export, which has no answer, writes the NIF as new.
+#[test]
+fn an_overwrite_answer_for_a_deleted_nif_creates_nothing() {
+    let (d, mut m) = export_session();
+    m.open_edit();
+    gloss(&mut m, 12.5);
+    let p = exported(&d);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, b"junk").unwrap();
+    answer(&mut m, GuardChoice::Overwrite);
+    std::fs::remove_file(&p).unwrap();
+    let r = export(&mut m);
+    assert!(r.is_err() && !p.exists(), "nothing is created: {r:?}");
+    assert_eq!(export(&mut m), Ok(1), "the next export writes it as new");
+    assert!(holds(&p, &m.edit.as_ref().unwrap().out));
+}
+
+/// With no project: an open NIF edit whose export was refused once (another program wrote `b"other"` right before
+/// the swap), so the list holds its row with that hash. Returns the temp dirs, the app, the data path, the export
+/// path and the bytes the export writes.
+fn no_project_refusal() -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    AppH,
+    String,
+    std::path::PathBuf,
+    Vec<u8>,
+) {
+    let out = tempfile::tempdir().unwrap();
+    let (d, mut h) = no_project_app(Some(out.path()), 1);
+    let (path, out_path, bytes) = nif_out(&h);
+    let hook = replaced_at_swap(&out_path, b"other");
+    review_export_nifs(&mut h);
+    drop(hook);
+    assert_eq!(
+        nif_rows_listed(&h),
+        [(out_path.clone(), Some(sha256_hex(b"other")))],
+        "premise: the refusal is listed"
+    );
+    (out, d, h, path, out_path, bytes)
+}
+
+/// With no project: Review's `Export 1 NIF edit`, pressed as the user does, then frames for the NIF export.
+fn review_export_nifs(h: &mut AppH) {
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.get_by_role_and_label(AkRole::Button, "Export 1 NIF edit")
+        .click();
+    h.run_steps(6);
+}
+
+/// FS-C122 F2 with no project: the drawer's Overwrite of a NIF moved away since it was listed creates nothing; the
+/// row stays listed, now with no hash to approve (the file is gone), and the next export writes the NIF as new.
+#[test]
+fn with_no_project_a_drawer_approval_of_a_gone_nif_creates_nothing() {
+    let (_o, _d, mut h, _path, out_path, bytes) = no_project_refusal();
+    std::fs::remove_file(&out_path).unwrap();
+    overwrite_listed_nifs(&mut h);
+    h.run_steps(6);
+    assert!(!out_path.exists(), "nothing is created in its place");
+    assert_eq!(nif_rows_listed(&h), [(out_path.clone(), None)]);
+    review_export_nifs(&mut h);
+    assert!(holds(&out_path, &bytes), "the next export writes it as new");
+    assert!(
+        nif_rows_listed(&h).is_empty(),
+        "and its row leaves the list"
+    );
+}
+
+/// FS-C122 F2 with a project: the drawer's approval answers Review's NIF row; a file moved away before Review's
+/// Export is not created again, and the export lists it.
+#[test]
+fn a_drawer_approved_nif_gone_before_reviews_export_is_listed_not_created() {
+    let (_t, _d, mut h) = review_app();
+    let (_path, out_path, _out) = nif_out(&h);
+    let hook = replaced_at_swap(&out_path, b"other");
+    export_from_review(&mut h);
+    drop(hook);
+    overwrite_listed_nifs(&mut h);
+    frames_until(&mut h, |h| h.state().model.review.is_some());
+    std::fs::remove_file(&out_path).unwrap();
+    h.state_mut().model.export_from_review();
+    frames_until(&mut h, |h| {
+        let m = &h.state().model;
+        m.review.is_none() && m.export.running.is_none() && !m.export_queued()
+    });
+    assert!(!out_path.exists(), "nothing is created in its place");
+    assert_eq!(nif_rows_listed(&h), [(out_path, None)]);
+}
+
+/// FS-C122 F4: with no project the list is not rebuilt by a texture run, so a NIF Review's Export writes leaves it.
+#[test]
+fn with_no_project_a_review_export_clears_the_written_nifs_row() {
+    let (_o, _d, mut h, path, out_path, bytes) = no_project_refusal();
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.state_mut()
+        .model
+        .answer_review_nif(&path, true, sha(b"other"));
+    h.run_steps(4);
+    h.get_by_role_and_label(AkRole::Button, "Export 1 NIF edit")
+        .click();
+    h.run_steps(6);
+    assert!(
+        holds(&out_path, &bytes),
+        "premise: Review's Export wrote it"
+    );
+    assert!(nif_rows_listed(&h).is_empty(), "{:?}", nif_rows_listed(&h));
+}
+
+/// FS-C122 F4: with no project a NIF refused again replaces its own row (the hash seen now), never a second row.
+#[test]
+fn with_no_project_a_second_refusal_replaces_the_row() {
+    let (_o, _d, mut h, path, out_path, _bytes) = no_project_refusal();
+    let hook = replaced_at_swap(&out_path, b"third");
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.state_mut()
+        .model
+        .answer_review_nif(&path, true, sha(b"other"));
+    h.run_steps(4);
+    h.get_by_role_and_label(AkRole::Button, "Export 1 NIF edit")
+        .click();
+    h.run_steps(6);
+    drop(hook);
+    assert!(holds(&out_path, b"third"), "premise: refused again");
+    assert_eq!(
+        nif_rows_listed(&h),
+        [(out_path, Some(sha256_hex(b"third")))]
+    );
+}
+
+/// FS-C122 F4: the written NIF's row leaves the list by its exact path; a row of the same name in another case
+/// (another file on a case-sensitive folder), not ticked, stays.
+#[test]
+fn a_drawer_overwrite_keeps_an_unticked_case_twin_row() {
+    let out = tempfile::tempdir().unwrap();
+    let (_d, mut h) = no_project_app(Some(out.path()), 1);
+    let (_path, out_path, bytes) = nif_out(&h);
+    std::fs::create_dir_all(out_path.parent().unwrap()).unwrap();
+    std::fs::write(&out_path, b"theirs").unwrap();
+    let upper = out_path.with_file_name(
+        out_path
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_uppercase(),
+    );
+    assert_ne!(upper, out_path);
+    let mut ticked =
+        sdc_gui::model::export::NotWrittenRow::nif(out_path.clone(), Some(sha256_hex(b"theirs")));
+    ticked.selected = true;
+    let twin = sdc_gui::model::export::NotWrittenRow::nif(upper.clone(), Some(sha256_hex(b"twin")));
+    h.state_mut().model.export.not_written = vec![ticked, twin];
+    h.state_mut().model.overwrite_not_written().unwrap();
+    h.run_steps(6);
+    assert!(holds(&out_path, &bytes), "premise: the approval wrote it");
+    assert_eq!(nif_rows_listed(&h), [(upper, Some(sha256_hex(b"twin")))]);
+}
+
+/// FS-C122 F3: with no project, a NIF changed after the list showed it (hash `other`, now `B`) is not written by the
+/// list's Overwrite, and its row comes back with the hash seen now, so it can be approved.
+#[test]
+fn with_no_project_a_nif_changed_since_listing_is_listed_with_its_new_hash() {
+    let (_o, _d, mut h, _path, out_path, _bytes) = no_project_refusal();
+    std::fs::write(&out_path, b"B").unwrap();
+    overwrite_listed_nifs(&mut h);
+    h.run_steps(6);
+    assert!(holds(&out_path, b"B"), "the changed file is kept");
+    assert_eq!(nif_rows_listed(&h), [(out_path, Some(sha256_hex(b"B")))]);
 }

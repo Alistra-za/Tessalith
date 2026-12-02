@@ -389,15 +389,16 @@ thread_local! {
 #[cfg(feature = "test-hooks")]
 pub type WriteHook = Box<dyn FnMut(&'static str)>;
 
-/// Runs `f` on this thread at each named point of a draft or kept autosave write: "root checked" (`save_in`, after
-/// the project folder was found) and "kept written" (`save_new`, its bytes staged, before the file takes its name).
-/// None removes it.
+/// Runs `f` on this thread at each named point of a draft, kept autosave or record write: "root checked" (`save_in`,
+/// after the project folder was found), "kept written" (`save_new`, its bytes staged, before the file takes its name)
+/// and "record checked" (an export's pre-record and final record saves, after the export checked the record and
+/// before `publish` looks at it). None removes it.
 #[cfg(feature = "test-hooks")]
 pub fn set_write_hook(f: Option<WriteHook>) {
     WRITE_HOOK.with(|h| *h.borrow_mut() = f);
 }
 
-fn write_hook(stage: &'static str) {
+pub(crate) fn write_hook(stage: &'static str) {
     #[cfg(feature = "test-hooks")]
     WRITE_HOOK.with(|h| {
         if let Some(f) = h.borrow_mut().as_mut() {

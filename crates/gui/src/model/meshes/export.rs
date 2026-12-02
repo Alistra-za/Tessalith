@@ -87,11 +87,13 @@ pub enum ExportOutcome {
     },
     Blocked(String),
     /// The file on disk at `path` (the export path) is not one Tessalith wrote, and no Overwrite answer is for its
-    /// bytes now, or it changed before the write: nothing written. `disk_sha256` is the hash seen there; the app lists
-    /// it as a `Nif` row of the not-written list, whose Overwrite approves that hash (Note LY).
+    /// bytes now, or it changed before the write, or the file an Overwrite answer was given for is gone (FS-C79):
+    /// nothing written. `disk_sha256` is the hash seen there (None: gone); the app lists it as a `Nif` row of the
+    /// not-written list with `reason`, whose Overwrite approves that hash (Note LY).
     Foreign {
         path: PathBuf,
         disk_sha256: Option<String>,
+        reason: engine::publish::NotWrittenReason,
     },
 }
 

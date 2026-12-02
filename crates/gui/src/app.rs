@@ -472,6 +472,10 @@ impl eframe::App for SdcApp {
         if std::mem::take(&mut self.model.nif_clear_answers_request) {
             self.meshes.clear_nif_answers();
         }
+        // FS-C122 F1: before any newer approvals below, so those stand.
+        if self.model.take_nif_drop_approvals() {
+            self.meshes.drop_nif_approvals();
+        }
         if let Some((path, choice, sha)) = self.model.nif_answer_request.take() {
             self.meshes.set_nif_answer(&path, choice, sha);
         }
@@ -495,39 +499,49 @@ impl eframe::App for SdcApp {
         // Note LY: an overwrite's approvals become the NIF rows' Overwrite answers; with no project the NIF export runs
         // now, and only when an approval names the open edit's export path (`AppModel::nif_overwrite_started`).
         if let Some((approvals, now)) = self.model.take_nif_approvals() {
-            let answered = self.meshes.approve_nif_overwrites(&approvals);
+            let answered = self.meshes.approve_nif_overwrites(&approvals).is_some();
             if now {
-                self.model.nif_overwrite_started(answered.as_deref());
-                if answered.is_some() {
+                self.model.nif_overwrite_started(answered);
+                if answered {
                     written.push(self.meshes.export_reviewed_nif_edits(None));
                 }
             }
         }
         written.extend(self.meshes.quick_export_result.take());
-        // Note LY: the NIF files the writes above refused, listed with the first result (the export Review queued,
-        // when there is one), so they reach that export's not-written list.
-        let mut refused: Vec<_> = match written.is_empty() {
-            true => vec![],
-            false => self
-                .meshes
-                .take_nif_refused()
-                .into_iter()
-                .filter_map(|r| match r {
-                    crate::model::meshes::export::ExportOutcome::Foreign { path, disk_sha256 } => {
-                        Some(crate::model::export::NotWrittenRow::nif(path, disk_sha256))
-                    }
-                    _ => None,
-                })
-                .collect(),
+        // Note LY: the NIF files the writes above refused, and (FS-C122 F4) those they wrote, with the first result (the
+        // export Review queued, when there is one), so they reach that export's not-written list.
+        let (mut refused, mut written_paths): (Vec<_>, Vec<_>) = match written.is_empty() {
+            true => (vec![], vec![]),
+            false => (
+                self.meshes
+                    .take_nif_refused()
+                    .into_iter()
+                    .filter_map(|r| match r {
+                        crate::model::meshes::export::ExportOutcome::Foreign {
+                            path,
+                            disk_sha256,
+                            reason,
+                        } => Some(crate::model::export::NotWrittenRow::nif_because(
+                            path,
+                            disk_sha256,
+                            reason,
+                        )),
+                        _ => None,
+                    })
+                    .collect(),
+                self.meshes.take_nif_written(),
+            ),
         };
         // Note LY: Review's NIF edits come first. Their export's result is made final in `nif_export_result` in this
         // frame (`poll` above queued them), so a quick export's result after them never ends a texture export.
         for r in written {
             let refused = std::mem::take(&mut refused);
+            let written_paths = std::mem::take(&mut written_paths);
             let result = match r {
                 Ok(written) => crate::model::NifExportResult {
                     written,
                     refused,
+                    written_paths,
                     ..Default::default()
                 },
                 // FC5 adds its own "NIF edits skipped: " prefix.
@@ -537,6 +551,7 @@ impl eframe::App for SdcApp {
                             .map_or(e.clone(), str::to_string),
                     ),
                     refused,
+                    written_paths,
                     ..Default::default()
                 },
             };

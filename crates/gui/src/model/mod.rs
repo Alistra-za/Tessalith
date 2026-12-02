@@ -463,11 +463,13 @@ pub struct ExportIntent {
     pub revision: u64,
 }
 
-/// Note LY: what the NIF edits written after an export report. `refused` holds the NIF files they did not write.
+/// Note LY: what the NIF edits written after an export report. `refused` holds the NIF files they did not write,
+/// `written_paths` the export paths of those they wrote (FS-C122 F4).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NifExportResult {
     pub written: usize,
     pub refused: Vec<export::NotWrittenRow>,
+    pub written_paths: Vec<PathBuf>,
     pub error: Option<String>,
 }
 
@@ -1208,6 +1210,9 @@ pub struct AppModel {
     /// Note LY: an overwrite's approvals (`ExportIntent::approvals`) for `app.rs` to give the NIF edits as Overwrite
     /// answers (`MeshesModel::approve_nif_overwrites`), and whether the NIF export runs at once (the NIF-only route).
     nif_approvals: Option<(Approvals, bool)>,
+    /// FS-C122 F1: another Export click discarded the overwrites waiting; `app.rs` calls
+    /// `MeshesModel::drop_nif_approvals`, before it hands over any newer approvals.
+    nif_drop_approvals_request: bool,
     /// Note CN: the last Also export's phase error (CN56), so its end is logged as an error, not a success.
     also_error: Option<String>,
     /// Note FW1: the phases the last Also export ran, each with whether it had failed files or an error. Empty for a
@@ -1534,6 +1539,7 @@ impl AppModel {
             nif_export_queued: None,
             nif_export_due: None,
             nif_approvals: None,
+            nif_drop_approvals_request: false,
             also_error: None,
             also_phases: Vec::new(),
             also_written: None,
@@ -2974,10 +2980,13 @@ impl AppModel {
 
     /// Note LY, FS-C30: another Export click supersedes every export still waiting for a plan: the queued click and
     /// Review's queued Export are cancelled with their overwrites, so neither runs under the newer click's scope (an
-    /// unchanged scope included), and the overwrite held by Review is dropped.
+    /// unchanged scope included), and the overwrite held by Review is dropped. FS-C122 F1: so are the approvals the
+    /// NIF rows hold as answers, unless a running export still owes its NIF edits (its own answers, rule 7.4).
     fn drop_intents(&mut self) {
         self.export_after_plan = false;
         self.queued_intent = None;
+        self.nif_approvals = None;
+        self.nif_drop_approvals_request |= self.nif_export_queued.is_none();
         let held = self
             .review
             .as_mut()
@@ -3337,28 +3346,25 @@ impl AppModel {
         self.nif_approvals = Some((approvals, true));
     }
 
-    /// Note LY: `app.rs` gave the NIF-only route's approvals to the open NIF edit; `answered` is its export path when
-    /// one named it, and the NIF export runs now. Then that `Nif` row leaves the list (a NIF refused at the write comes
-    /// back with the hash seen then; rows of other NIFs stay); otherwise nothing is written, the rows stay, and
-    /// Messages say why.
-    pub(crate) fn nif_overwrite_started(&mut self, answered: Option<&Path>) {
-        let Some(answered) = answered.map(engine::publish::path_key) else {
+    /// Note LY: `app.rs` gave the NIF-only route's approvals to the open NIF edit; `answered` when one named its export
+    /// path, and the NIF export runs now (its result settles the rows, `nif_export_result`); otherwise nothing is
+    /// written, the rows stay, and Messages say why.
+    pub(crate) fn nif_overwrite_started(&mut self, answered: bool) {
+        if !answered {
             self.messages
                 .notify(messages::Severity::Warning, NIF_NOT_OPEN);
-            return;
-        };
-        let approved = |r: &export::NotWrittenRow| {
-            r.kind == export::RowKind::Nif && engine::publish::path_key(&r.entry.path) == answered
-        };
-        let rows = std::mem::take(&mut self.export.not_written);
-        let kept = rows.into_iter().filter(|r| !approved(r)).collect();
-        self.export.replace_not_written(kept);
+        }
     }
 
     /// Note LY: an overwrite's approvals for the NIF edits and whether to export them at once (see `nif_approvals`),
     /// handed to `app.rs` once.
     pub(crate) fn take_nif_approvals(&mut self) -> Option<(Approvals, bool)> {
         self.nif_approvals.take()
+    }
+
+    /// FS-C122 F1: whether an Export click discarded the NIF rows' approvals since the last call (`drop_intents`).
+    pub(crate) fn take_nif_drop_approvals(&mut self) -> bool {
+        std::mem::take(&mut self.nif_drop_approvals_request)
     }
 
     /// The guards that stop an export outright, in order: the plan on screen is not the one for these sets, the

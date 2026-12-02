@@ -450,6 +450,7 @@ fn the_list_waits_for_the_nif_tail() {
     m.nif_export_result(NifExportResult {
         written: 0,
         refused: vec![],
+        written_paths: vec![],
         error: None,
     });
     assert_eq!(finished_toasts(&m).len(), toasts + 1);

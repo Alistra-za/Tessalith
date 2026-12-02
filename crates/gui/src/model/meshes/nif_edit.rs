@@ -1725,7 +1725,8 @@ impl NifEdit {
     /// Export steps 1-6 (spec §8.3) for Review's Export (Note GD2). Nothing is written when a check fails; a file
     /// Tessalith did not write is replaced only when `overwrite`, the SHA-256 its Overwrite answer was given for, is
     /// the hash of the bytes on disk now. The NIF and its records are published through `engine::publish` (Note LY):
-    /// a NIF that is not as read, or changed before its swap, is kept and returned as `Foreign` with the hash seen.
+    /// a NIF that is not as read, or changed before its swap, is kept and returned as `Foreign` with the hash seen,
+    /// and one gone while an Overwrite answer was given for it is not created (FS-C79), returned as `Foreign` with none.
     fn write_out(
         &mut self,
         overwrite: Option<[u8; 32]>,
@@ -1823,6 +1824,16 @@ impl NifEdit {
             return ExportOutcome::Foreign {
                 path,
                 disk_sha256: installed.foreign.map(hex::encode),
+                reason: engine::publish::NotWrittenReason::ChangedDuringExport,
+            };
+        }
+        // FS-C79, FS-C82: an Overwrite answer is for the file that was shown; gone now, nothing is created in its place
+        // (the next export, with no answer, writes it as new).
+        if disk.is_none() && overwrite.is_some() {
+            return ExportOutcome::Foreign {
+                path,
+                disk_sha256: None,
+                reason: engine::publish::NotWrittenReason::ChangedSinceApproved,
             };
         }
         let disk = disk.map(hex::encode);
@@ -1871,6 +1882,7 @@ impl NifEdit {
             return abort_before_record(format!("{} changed during export", record_path.display()));
         }
         let known = previous_fp.as_deref().filter(|_| !removes_record);
+        edit_doc::write_hook("record checked");
         let pre_fp = match edit_doc::save_known(&record_path, &pre, known) {
             Ok(fp) => fp,
             Err(e) => return abort_before_record(e),
@@ -1903,12 +1915,27 @@ impl NifEdit {
                 if kept.staged_left.is_some() {
                     self.open_lines.push(kept.to_string());
                 }
+                use engine::publish::NotWrittenReason as R;
                 return match kept.disk_sha256 {
                     Some(seen) => ExportOutcome::Foreign {
                         path,
                         disk_sha256: Some(seen),
+                        reason: kept.reason,
                     },
-                    // unreadable, a link, or gone: nothing to approve
+                    // FS-C79: the approved file went away before the swap; listed, with no hash to approve
+                    None if foreign
+                        && matches!(
+                            kept.reason,
+                            R::ChangedDuringExport | R::ChangedSinceApproved
+                        ) =>
+                    {
+                        ExportOutcome::Foreign {
+                            path,
+                            disk_sha256: None,
+                            reason: R::ChangedSinceApproved,
+                        }
+                    }
+                    // unreadable, a link, or a file of ours gone: nothing to approve
                     None => ExportOutcome::Blocked(format!("Cannot write {kept}")),
                 };
             }
@@ -1939,6 +1966,7 @@ impl NifEdit {
         let result = if fail {
             Err("simulated final record write failure".into())
         } else if edit_doc::is_known(&record_path, Some(&pre_fp)) {
+            edit_doc::write_hook("record checked");
             edit_doc::save_known(&record_path, &record, Some(&pre_fp))
         } else {
             Err(format!("{} changed during export", record_path.display()))
@@ -4162,8 +4190,17 @@ impl MeshesModel {
     /// Note GD2: Review's answer for the file at `path`'s export path, given for the file with hash `sha256`. It
     /// counts only while the file still has that hash, and for one export.
     pub fn set_nif_answer(&mut self, path: &str, choice: GuardChoice, sha256: [u8; 32]) {
-        self.nif_answers
-            .insert(path.to_ascii_lowercase(), (choice, sha256));
+        let key = path.to_ascii_lowercase();
+        self.nif_approved.remove(&key);
+        self.nif_answers.insert(key, (choice, sha256));
+    }
+
+    /// FS-C122 F1 (C8, FS-C30): another Export click discards the not-written list's approvals that became NIF rows'
+    /// answers (`approve_nif_overwrites`); answers given in Review itself stay.
+    pub fn drop_nif_approvals(&mut self) {
+        for key in self.nif_approved.drain() {
+            self.nif_answers.remove(&key);
+        }
     }
 
     /// Note LY: the not-written list's Overwrite for NIF rows. An approval of the open edit's export path (its
@@ -4185,13 +4222,19 @@ impl MeshesModel {
         }
         let (path, answered) = (e.data_path.clone(), e.export_path.clone());
         self.set_nif_answer(&path, GuardChoice::Overwrite, hash);
+        self.nif_approved.insert(path.to_ascii_lowercase());
         Some(answered)
     }
 
-    /// Note LY: the NIF exports refused since the last call, each an `ExportOutcome::Foreign` (its export path and the
-    /// hash seen there), for the app's not-written list.
+    /// Note LY: the NIF exports refused since the last call, each an `ExportOutcome::Foreign` (its export path, the
+    /// hash seen there and why), for the app's not-written list.
     pub fn take_nif_refused(&mut self) -> Vec<ExportOutcome> {
         std::mem::take(&mut self.nif_refused)
+    }
+
+    /// FS-C122 F4: the export paths of the NIFs written since the last call, whose rows leave the not-written list.
+    pub fn take_nif_written(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.nif_written)
     }
 
     /// Note GH9 (Q2, Q4): why the 3D view's `Export this NIF` is off, which is its hover; None = on. The row is the
@@ -4264,6 +4307,7 @@ impl MeshesModel {
     /// the project changes (FC5); the edit's close and a folder change call it too.
     pub fn clear_nif_answers(&mut self) {
         self.nif_answers.clear();
+        self.nif_approved.clear();
         self.move_aside_shown.clear();
         self.move_asides_frozen = false;
     }
@@ -4370,7 +4414,8 @@ impl MeshesModel {
             };
         }
         let rows = self.nif_review_rows();
-        self.nif_answers.clear();
+        let answers = std::mem::take(&mut self.nif_answers);
+        self.nif_approved.clear();
         let (mut written, mut skipped) = (0, vec![]);
         if let Some((path, why)) = &refused {
             skipped.push(format!("{path}: {why}"));
@@ -4378,6 +4423,24 @@ impl MeshesModel {
         for r in rows {
             if refused.as_ref().is_some_and(|(p, _)| *p == r.path) {
                 continue; // said above
+            }
+            // The hash an Overwrite answer was given for, also when its file is gone now (FS-C79).
+            let overwrite = answers
+                .get(&r.path.to_ascii_lowercase())
+                .filter(|(c, _)| *c == GuardChoice::Overwrite)
+                .map(|(_, h)| *h);
+            // FS-C122 F3: a file changed since its Overwrite answer is listed again with the hash seen now, as a
+            // refusal at the write is, so the list can approve what is there.
+            if let (Some(f), Some(h)) = (r.foreign, overwrite) {
+                if f != h {
+                    if let Some(e) = self.edit.as_ref().filter(|e| e.data_path == r.path) {
+                        self.nif_refused.push(ExportOutcome::Foreign {
+                            path: e.export_path.clone(),
+                            disk_sha256: Some(hex::encode(f)),
+                            reason: engine::publish::NotWrittenReason::ChangedSinceApproved,
+                        });
+                    }
+                }
             }
             let why = match (&r.blocked, r.foreign, r.answer) {
                 (Some(b), _, _) => Some(b.clone()),
@@ -4393,12 +4456,13 @@ impl MeshesModel {
                 continue;
             };
             let before = e.materials();
-            let out = e.write_out(r.foreign, approved, &mut self.move_aside_shown);
-            let placement = e.placement.clone();
+            let out = e.write_out(overwrite, approved, &mut self.move_aside_shown);
+            let (placement, export_path) = (e.placement.clone(), e.export_path.clone());
             self.after_export(before, &out);
             match out {
                 ExportOutcome::Written { .. } => {
                     written += 1;
+                    self.nif_written.push(export_path);
                     self.messages
                         .push(format!("Exported {} to {}.", r.path, r.mod_name));
                     if let Some(p) = placement.filter(|p| *p != Placement::Ok) {

@@ -1003,6 +1003,9 @@ pub fn publish_stream(path: &Path, mut input: impl Read) -> io::Result<Option<St
     }
     temp.as_file().sync_all()?;
     run_hook(Kind::BeforeSwap, path);
+    // shortcut: FS-T1 R6 - unlike `publish_new`, the staged file's identity is not checked before this move, so a file
+    // another program swaps in at the temp name while it streams is published, and the hash returned is the stream's;
+    // nothing at `path` is replaced (no-clobber). Upgrade to `publish_new`'s id re-check if that is ever seen.
     match temp.persist_noclobber(&target) {
         Ok(_) => {
             run_hook(Kind::AfterPublish, path);

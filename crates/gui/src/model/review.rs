@@ -1540,7 +1540,9 @@ impl AppModel {
 
     /// Note FC5: the NIF export's result, in Messages and in the export's notes (Review is closed by then; the notes
     /// are the Files tab's lines). Note LY: when they were the last producer of the texture export Review started,
-    /// that export's result is made final here, their refusals included.
+    /// that export's result is made final here, their refusals included. Otherwise (no project, or a NIF export of
+    /// its own) the list as it stands is settled by exact path (FS-C122 F4): a written NIF's row leaves it, and a
+    /// refused one's row is replaced by the refusal.
     pub fn nif_export_result(&mut self, result: super::NifExportResult) {
         let text = match (result.error, result.written) {
             (None, 0) => None,
@@ -1560,8 +1562,16 @@ impl AppModel {
         if std::mem::take(&mut self.export.finish_after_nif) {
             self.export.pending_rows.extend(result.refused);
             self.finish_export_result();
-        } else {
-            self.export.not_written.extend(result.refused);
+        } else if !result.refused.is_empty() || !result.written_paths.is_empty() {
+            let settled = |r: &super::export::NotWrittenRow| {
+                r.kind == super::export::RowKind::Nif
+                    && (result.written_paths.contains(&r.entry.path)
+                        || result.refused.iter().any(|n| n.entry.path == r.entry.path))
+            };
+            let mut rows = std::mem::take(&mut self.export.not_written);
+            rows.retain(|r| !settled(r));
+            rows.extend(result.refused);
+            self.export.replace_not_written(rows);
         }
     }
 
