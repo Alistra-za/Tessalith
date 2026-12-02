@@ -1549,7 +1549,7 @@ fn running_pack_keeps_frames_coming() {
 
 // ---- Note IL4: extract from the Archives view (Task B3) ----
 
-const LONG_FOLDER: &str = r"C:\Users\runneradmin\AppData\Local\Temp\a rather long folder name number 0\a rather long folder name number 1\mods\Landscape textures at full resolution";
+const LONG_FOLDER: &str = r"D:\Modding\Staging\runneradmin\AppData\Local\Temp\a rather long folder name number 0\a rather long folder name number 1\mods\Landscape textures at full resolution";
 
 /// Five small files under `meshes`, in `dir\small.bsa`.
 fn small_archive(dir: &std::path::Path) -> std::path::PathBuf {
