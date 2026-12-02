@@ -51,6 +51,10 @@ fn ready_with(dir: &Path, sdc_toml: Option<&str>) -> AppModel {
 fn as_format(m: &mut AppModel, key: &str, f: Format) {
     m.set_field(key, "subtype", json!("diffuse"));
     idle(m);
+    if f == Format::Bc3 && key == ROCK {
+        m.set_field(key, "alpha.policy", json!("blend"));
+        idle(m);
+    }
     m.set_format(key, f, ColorTag::Unorm);
     idle(m);
     assert_eq!(profile(m, key).format, f, "premise: {key} is {f:?}");
@@ -168,7 +172,9 @@ fn the_row_shows_for_bc1_and_bc3() {
     assert_eq!(combos(&h, NAME), 0, "BC7 has its own row");
     assert_eq!(combos(&h, "BC7 weighting"), 1);
     assert_eq!(perceptual_ticks(&h), 0, "BC7 picks Perceptual in its row");
-    for fmt in [Format::Bc3, Format::Bc1] {
+    for (fmt, alpha) in [(Format::Bc3, "blend"), (Format::Bc1, "remove")] {
+        h.state_mut().set_field(ROCK, "alpha.policy", json!(alpha));
+        idle(h.state_mut());
         h.state_mut().set_format(ROCK, fmt, ColorTag::Unorm);
         idle(h.state_mut());
         h.run();
@@ -908,6 +914,8 @@ fn copy_checks_channel_against_the_copied_one_bit_alpha() {
     idle(&mut m);
     as_format(&mut m, ODD, Format::Bc1);
     m.set_field(ODD, "encoder.bc1_alpha", json!(true));
+    idle(&mut m);
+    m.set_field(ODD, "alpha.policy", json!("blend"));
     idle(&mut m);
     m.set_format(ODD, Format::Bc3, ColorTag::Unorm);
     idle(&mut m);

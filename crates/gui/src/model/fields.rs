@@ -5,6 +5,16 @@ use engine::presets::AlphaContent;
 use engine::suggest::Confidence;
 use serde_json::Value;
 
+/// The format and tag checked against the author's allowed choices (Note NH).
+pub(super) fn requested_pair(profile: &Profile) -> (Format, ColorTag) {
+    let format = if profile.stores_bc3_colour_as_bc1() {
+        Format::Bc3
+    } else {
+        profile.format
+    };
+    (format, profile.color.tag)
+}
+
 /// The editable fields, with the label each row shows (Note JI3: the drawer's DDS header and Size rows included). The
 /// panel draws them by group (`panel_groups::panel_group`, in `PanelGroup::ALL` order), in this order within a group.
 pub const FIELDS: [(&str, &str); 21] = [

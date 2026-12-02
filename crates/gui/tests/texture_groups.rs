@@ -961,6 +961,7 @@ fn a_format_write_alone_does_not_mark_compression_changed() {
     // write is not what flips Compression, so that case proves `effort_view` feeds `changed`.
     let d = tempfile::tempdir().unwrap();
     let mut m = rock(d.path());
+    set(&mut m, &[("alpha.policy", json!("blend"))]);
     set(&mut m, &[("format", json!("bc3"))]);
     assert!(!sum(&m, PanelGroup::Compression).changed);
     set(&mut m, &[("encoder.bc1_search", json!("fast"))]);
@@ -995,6 +996,7 @@ fn changed_covers_every_row_source() {
         // "bc3" (lowercase serde name); Bc1Search is only default or fast (engine config.rs:172).
         (
             vec![
+                ("alpha.policy", json!("blend")),
                 ("format", json!("bc3")),
                 ("encoder.bc1_search", json!("fast")),
             ],

@@ -104,15 +104,14 @@ fn sidecar_only_note(written: &std::io::Result<()>) -> String {
 /// How long the "Undid/Redid" note stays in the status line (AG15).
 const UNDO_NOTE_FOR: Duration = Duration::from_secs(5);
 
-/// Whether a warning makes a Problems row (a problem or a note): Warning, Error or Blocking severity. Info lines
-/// stay in the texture's own warnings list only, except the few that `build_problems` names (CHK-GREEN-GUESS,
-/// DERIVE-NIF-SUGGEST).
+/// Whether a warning has a Problems row. The BC3 storage notice is visible as a Note because it explains the
+/// difference between the saved request and the written DDS (Note NH).
 pub fn makes_a_row(w: &engine::codes::Warning) -> bool {
     use engine::codes::Severity;
     matches!(
         w.severity,
         Severity::Warning | Severity::Error | Severity::Blocking
-    )
+    ) || w.code == Code::FmtBc3AsBc1
 }
 
 /// Whether a warning counts toward the amber ⚠ badge and the "Has warnings" filter: a row that is a problem, not a

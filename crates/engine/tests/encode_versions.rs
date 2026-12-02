@@ -381,9 +381,26 @@ fn coverage_fixture(dir: &Path) -> Vec<String> {
         &["subtype=diffuse", "format=bc1", "mips.filter=box"],
     );
     add(
-        "wide_bc3",
+        "wide_bc3_noalpha",
         wide,
         &["subtype=diffuse", "format=bc3", "mips.filter=box"],
+    );
+    add(
+        "wide_bc3",
+        DynamicImage::ImageRgba8(ImageBuffer::from_fn(32, 16, |x, y| {
+            Rgba([
+                (y * 15) as u8,
+                (x * 7) as u8,
+                ((x * y) % 256) as u8,
+                (x * 8) as u8,
+            ])
+        })),
+        &[
+            "subtype=diffuse",
+            "format=bc3",
+            "mips.filter=box",
+            "alpha.policy=blend",
+        ],
     );
     add("gray_bc4", rgb(64), &["subtype=height", "format=bc4"]);
     // Note FM38: 24-bit RGB (legacy header, B, G, R bytes), square and with a 2:1 mip chain.
@@ -655,6 +672,38 @@ fn encode_inputs_are_pinned_or_their_type_was_bumped() {
         "{events:#?}"
     );
     identity.extend(identity_entries(c.path(), "cov/", &cov));
+    let out = out_dir(c.path(), "cov/");
+    let records = engine::manifest::Manifest::at(&out).load().unwrap();
+    for (key, format, bytes, requested) in [
+        (
+            "cov/textures/c/wide_bc3_noalpha.dds",
+            engine::dds::DdsPixelFormat::Bc1 { srgb: false },
+            360,
+            json!("bc3"),
+        ),
+        (
+            "cov/textures/c/wide_bc3.dds",
+            engine::dds::DdsPixelFormat::Bc3 { srgb: false },
+            720,
+            Value::Null,
+        ),
+    ] {
+        assert_eq!(cov.keys().filter(|p| p.as_str() == key).count(), 1, "{key}");
+        let rel = key.strip_prefix("cov/").unwrap();
+        let dds = engine::dds::read_dds(&std::fs::read(out.join(rel)).unwrap()).unwrap();
+        assert_eq!((dds.format, dds.data.len()), (format, bytes), "{key}");
+        assert_eq!(
+            records[rel].raw["profile"]["format_requested"], requested,
+            "{key}"
+        );
+        if requested.is_string() {
+            // Base ac178675: SHA-256 of bytes 8..16 of every BC3 block, across all mips.
+            assert_eq!(
+                hex::encode(Sha256::digest(&dds.data)),
+                "510d45bc8c2a9a62b97e4157341b103357ed0673471b557ed4ffdc53609cbcaa"
+            );
+        }
+    }
     let dims = |name: &str| {
         let p = &identity[&format!("cov/textures/c/{name}.dds")];
         (p["width"].as_u64(), p["height"].as_u64())
@@ -700,7 +749,6 @@ fn encode_inputs_are_pinned_or_their_type_was_bumped() {
         "srgb_bc1",
         "srgb_bc3",
         "wide_bc1",
-        "wide_bc3",
         "npot_1000_bc1",
         "height_half",
         "relhalf_n",

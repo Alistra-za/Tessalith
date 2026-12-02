@@ -65,6 +65,7 @@
         "FMT-BC6H-SOURCE",
         "FMT-PERCEPTUAL-DATA",
         "FMT-HDR-SOURCE",
+        "FMT-BC3-AS-BC1",
         "ALPHA-EXACT-OFF-M",
         "ALPHA-PARALLAX-NO-ALPHA",
         "ALPHA-BC1-ONE-BIT",

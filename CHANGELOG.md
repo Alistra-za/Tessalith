@@ -23,6 +23,8 @@
     - `--on-existing overwrite` encodes every output again, and replaces files Tessalith has no record of.
   - BC6H colour files written before 3.3.0 hold linear values. Convert them again from their original source, not from the DDS. `if-changed` keeps them. To encode the kept outputs again, run `sdc convert <project> --recursive --on-existing if-changed --ev --property bc6h_uf16` for BC6H (a file the new source rule refuses is blocked with `FMT-BC6H-SOURCE`) and `sdc convert <project> --recursive --on-existing if-changed --ev --property rgba16f` for RGBA16F.
 
+- BC3 requests with removed alpha store four-colour BC1, including on landscape diffuse. The DDS payload is half the size and the project keeps its BC3 request. Running `sdc convert <project> --recursive --on-existing if-changed` picks up the change from the original source.
+
 ## 3.2.0
 
 ### Main

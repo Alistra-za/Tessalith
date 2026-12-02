@@ -209,11 +209,20 @@ fn encode_band(b: &[[u8; 4]], o: &mut [u8], p: &Profile) {
             // Notes NF2, NF5: channel weights reach plain BC1 (the `bc1_alpha` arm comes first) and BC3's colour half;
             // perceptual wins.
             let channel = e.bc1_weights == Some(Bc1Weights::Channel) && !e.perceptual;
+            let stores_bc3_colour_as_bc1 = p.stores_bc3_colour_as_bc1();
             // A closure: `alpha_cut` asserts a cut of 1 or more, which only BC3 needs.
             let cut = || bc3_cut(alpha_cut(&p.alpha));
             for (blk, src) in o.chunks_mut(bs).zip(b.chunks(BLOCK_TEXELS)) {
                 let src: &[[u8; 4]; 16] = src.try_into().unwrap();
                 match f {
+                    Format::Bc1 if stores_bc3_colour_as_bc1 => {
+                        let colour = if channel {
+                            bcenc::bc1_encode_block_channel_four_with(src, bc1s)
+                        } else {
+                            bcenc::bc1_encode_block_with(src, false, e.perceptual, bc1s)
+                        };
+                        blk.copy_from_slice(&colour);
+                    }
                     // Note FM: with `bc1_alpha` quantise cut the alpha to 0/255; texels below 128 go transparent.
                     // Without it rgbcx ignores alpha.
                     Format::Bc1 if e.bc1_alpha => {
@@ -737,6 +746,102 @@ mod tests {
 
     fn texels(blk: &[[u8; 4]]) -> &[[u8; 4]; 16] {
         blk.try_into().unwrap()
+    }
+
+    #[test]
+    fn marked_bc1_writes_the_bc3_colour_half_in_every_search_mode() {
+        use crate::config::AlphaPolicy;
+        use crate::decode::bc1_block_nvidia;
+
+        let blocks = search_blocks(false);
+        let mut three_colour_witness = false;
+        let mut channel_witness = false;
+        for search in [Bc1Search::Default, Bc1Search::Fast] {
+            for effort in [
+                Effort::Ultrafast,
+                Effort::Veryfast,
+                Effort::Fast,
+                Effort::Basic,
+                Effort::Veryslow,
+                Effort::Slowest,
+                Effort::Max,
+            ] {
+                for radius in [
+                    SearchRadius::Default,
+                    SearchRadius::Max,
+                    SearchRadius::Fast,
+                    SearchRadius::Slowest,
+                ] {
+                    for perceptual in [false, true] {
+                        let mut direct = search_profile(Format::Bc1, search);
+                        direct.alpha.policy = AlphaPolicy::Remove;
+                        direct.encoder.bc1_alpha = false;
+                        direct.encoder.perceptual = perceptual;
+                        direct.encoder.effort = effort;
+                        direct.encoder.bc45_search_radius = radius;
+                        let mut marked = direct.clone();
+                        marked.format_requested = Some(Format::Bc3);
+                        let mut bc3 = direct.clone();
+                        bc3.format = Format::Bc3;
+
+                        let outputs = [Bc1Weights::Linear, Bc1Weights::Channel].map(|weights| {
+                            marked.encoder.bc1_weights = Some(weights);
+                            bc3.encoder.bc1_weights = Some(weights);
+                            direct.encoder.bc1_weights = Some(weights);
+                            let stored = encode_blocks(&blocks, &marked);
+                            let original = encode_blocks(&blocks, &bc3);
+                            three_colour_witness |= stored != encode_blocks(&blocks, &direct);
+                            assert_eq!(stored.len() * 2, original.len());
+                            let (stored_blocks, stored_tail) = stored.as_chunks::<8>();
+                            let (original_blocks, original_tail) = original.as_chunks::<16>();
+                            assert!(stored_tail.is_empty() && original_tail.is_empty());
+                            for (i, (one, three)) in stored_blocks.iter().zip(original_blocks).enumerate() {
+                                let colour: &[u8; 8] = three[8..].try_into().unwrap();
+                                assert_eq!(one, colour, "{search:?}/{effort:?}/{radius:?}/{perceptual}/{weights:?} block {i}");
+                                assert!(u16::from_le_bytes([one[0], one[1]]) > u16::from_le_bytes([one[2], one[3]]));
+                                let decoded = bc1_block_nvidia(one);
+                                assert_eq!(decoded, bc1_block_nvidia(colour));
+                                assert!(decoded.iter().all(|p| p[3] == 255));
+                                if weights == Bc1Weights::Channel && !perceptual {
+                                    let src = texels(&blocks[i * BLOCK_TEXELS..(i + 1) * BLOCK_TEXELS]);
+                                    assert_eq!(*colour, bcenc::bc1_encode_block_channel_four_with(src, bc1_search(search)));
+                                }
+                            }
+                            stored
+                        });
+                        if perceptual {
+                            assert_eq!(outputs[0], outputs[1], "perceptual takes precedence");
+                        } else {
+                            channel_witness |= outputs[0] != outputs[1];
+                        }
+                    }
+                }
+            }
+        }
+        assert!(three_colour_witness, "fixture must distinguish direct BC1");
+        assert!(
+            channel_witness,
+            "fixture must distinguish Channel from Linear"
+        );
+    }
+
+    #[test]
+    fn production_bc1_and_bc3_decoders_can_interpolate_the_same_colour_differently() {
+        use crate::dds::DdsPixelFormat;
+        use crate::decode::{decode_level, Decoded};
+
+        let colour = [0x00, 0x08, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff];
+        let mut bc3 = [255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        bc3[8..].copy_from_slice(&colour);
+        for (format, block, red) in [
+            (DdsPixelFormat::Bc1 { srgb: false }, colour.as_slice(), 2),
+            (DdsPixelFormat::Bc3 { srgb: false }, bc3.as_slice(), 3),
+        ] {
+            let Decoded::Ldr(px) = decode_level(format, 4, 4, block).unwrap() else {
+                panic!("expected LDR texels");
+            };
+            assert_eq!(px, [[red, 0, 0, 255]; 16]);
+        }
     }
 
     /// The transparent-texel mask of a one-bit-alpha block, bit `j` for texel `j`.

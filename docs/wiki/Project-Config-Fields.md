@@ -69,6 +69,8 @@ BC5, RG8, BC4 and R8 discard Z. Tangent normal outputs using these formats start
 
 ### Format and size
 
+With `format = "bc3"` and `alpha.policy = "remove"`, Tessalith stores the four-colour blocks as BC1, including on landscape diffuse. Complex grass and grey maps keep their format restrictions. The manifest records `format = "bc1"` and `format_requested = "bc3"`. Use `format` in project and preset settings. <!-- D:NH1,NH2 -->
+
 | Field | Values | Default | Notes |
 |---|---|---|---|
 | `format` | `bc1`, `bc3`, `bc4`, `bc5`, `bc6h_uf16`, `bc7`, `rgba8`, `rgb8`, `r8`, `rg8`, `rgba16f` | `bc7` (per type: [Texture types](Texture-Types.md#types-what-each-file-becomes)) | `bc6h_uf16` and `rgba16f` only under `cs`. On a colour type, `bc6h_uf16` also needs an eligible source (`FMT-BC6H-SOURCE`): [the rule](Texture-Types.md#when-to-use-bc6h-for-colour). BC1 keeps alpha only with `encoder.bc1_alpha`. `rgb8` is 24-bit: no alpha (`FMT-RGB8-ALPHA`), linear tag only, legacy header only. <!-- D:FM38 --> Which encoder each format uses: [Research](Research.md). |

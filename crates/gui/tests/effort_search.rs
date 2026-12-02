@@ -48,6 +48,10 @@ fn format_of(m: &AppModel, k: &str) -> Format {
 fn pin(m: &mut AppModel, key: &str, f: Format) {
     m.decide(key, Answer::Subtype(Subtype::Diffuse));
     idle(m);
+    if f == Format::Bc3 {
+        m.set_field(key, "alpha.policy", json!("blend"));
+        idle(m);
+    }
     m.set_format(key, f, ColorTag::Unorm);
     idle(m);
     assert_eq!(format_of(m, key), f, "fixture: {key} pinned to {f:?}");

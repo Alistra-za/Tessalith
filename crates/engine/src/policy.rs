@@ -889,6 +889,15 @@ fn layered_profile_with(
     if matches!(prov.get("format"), Some(Provenance::AnalysisFact(_))) {
         sources.format_from_preset = false;
     }
+    // Note NH: the colour blocks fit in BC1 once the resolved policy discards alpha.
+    if profile.format == Format::Bc3
+        && profile.alpha.policy == AlphaPolicy::Remove
+        && !matches!(st, Subtype::ComplexGrass | Subtype::Gray)
+    {
+        profile.format = Format::Bc1;
+        profile.format_requested = Some(Format::Bc3);
+        profile.encoder.bc1_alpha = false;
+    }
     // Note FM43: BC6H encodes in the peak-preserving mode unless a layer above the hidden base chose the effort.
     // Runs on the final format, so an LDR emissive that fell back to BC7 keeps the base effort. An in-range mip of
     // sRGB-encoded colour then takes the value level instead (`encode::bc6h_level_for`, Note NC4).
@@ -1346,20 +1355,29 @@ fn hdr_source_notice(
         (fmt, ColorTag::Srgb) => format!("{} sRGB", fmt.id().to_uppercase()),
         (fmt, _) => format!("{} UNORM", fmt.id().to_uppercase()),
     };
+    let requested = p.stores_bc3_colour_as_bc1().then_some(Format::Bc3);
     let message = if explicit {
         let src = prov
             .get("format")
             .map_or("builtin".into(), |s| s.to_string());
-        format!(
-            "{source}; format {} from {src} (the HDR check is skipped)",
-            p.format.id()
-        )
+        let format = requested.unwrap_or(p.format).id();
+        let mut message =
+            format!("{source}; format {format} from {src} (the HDR check is skipped)");
+        if requested.is_some() {
+            use std::fmt::Write as _;
+            let _ = write!(message, "; stored as {chosen}");
+        }
+        message
     } else {
         format!("{source} → {chosen}")
     };
-    Warning::new(Code::FmtHdrSource, message).with_data(json!({
+    let mut data = json!({
         "hdr": hdr, "float": f.info.is_float, "peak": peak, "format": p.format, "explicit": explicit
-    }))
+    });
+    if let Some(requested) = requested {
+        data["format_requested"] = json!(requested);
+    }
+    Warning::new(Code::FmtHdrSource, message).with_data(data)
 }
 
 /// Spec §4.1 (`pbr_emissive`, `hdr_sky`): a float source that goes to BC6H is linear radiance, so
@@ -1714,6 +1732,7 @@ fn encoding_warnings(
     target: Target,
     format: Format,
     tag: ColorTag,
+    stores_bc3_colour_as_bc1: bool,
 ) -> Vec<Warning> {
     use Code::*;
     let mut w = vec![];
@@ -1810,7 +1829,7 @@ fn encoding_warnings(
             "BC4/BC5/R8/RG8 on a normal: Skyrim reads Z directly, so Z decodes -1 and alpha is lost".into(),
         );
     }
-    if st == Subtype::LandscapeDiffuse && format == Format::Bc1 {
+    if st == Subtype::LandscapeDiffuse && format == Format::Bc1 && !stores_bc3_colour_as_bc1 {
         add(
             FmtLandscapeBc1,
             "BC1 destroys the landscape snow mask / height alpha".into(),
@@ -2027,7 +2046,7 @@ pub fn allowed_encodings_for(
         .flat_map(|f| tags.map(|t| (f, t)))
         .filter(|&(f, t)| {
             !hdr_outside_cs(f, target)
-                && encoding_warnings(st, st.category(), target, f, t)
+                && encoding_warnings(st, st.category(), target, f, t, false)
                     .iter()
                     .all(|w| w.severity < Severity::Blocking)
         })
@@ -2153,7 +2172,14 @@ pub fn check_profile(p: &Profile, f: &FileFacts, alpha_explicit: bool) -> Vec<Wa
         }
     }
     let hdr = p.format.is_hdr();
-    let encoding = encoding_warnings(st, p.category, p.target, p.format, p.color.tag);
+    let encoding = encoding_warnings(
+        st,
+        p.category,
+        p.target,
+        p.format,
+        p.color.tag,
+        p.stores_bc3_colour_as_bc1(),
+    );
     w.extend(encoding);
     let mut add = |c: Code, m: String| w.push(Warning::new(c, m));
     if st == Subtype::SkinWet && a.grayscale {
@@ -2905,6 +2931,12 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
     }
     let mut warnings: Vec<Warning> = fallback_note.into_iter().collect();
     warnings.extend(dropped_filter.map(|d| filter_ignored_notice(&profile, f, d)));
+    if profile.stores_bc3_colour_as_bc1() {
+        warnings.push(Warning::new(
+            Code::FmtBc3AsBc1,
+            "BC3 with alpha removed is stored as BC1. The colour blocks take half the space.",
+        ));
+    }
     warnings.extend(range_peak.map(filter_range_notice));
     warnings.extend(check_profile(
         &profile,

@@ -186,12 +186,12 @@ pub fn partial_profile_schema(gen: &mut schemars::SchemaGenerator) -> schemars::
     gen.subschema_for::<Profile>();
     let mut defs = gen.definitions().clone();
     let name = partial_def(&mut defs, &prefix, "Profile");
-    // Note FM44: the planner writes `resize_reference`; a config or preset may not set it. The full `Profile`
-    // definition is only a by-product in these (config and preset) schemas, so it loses the key too.
+    // Notes FM44 and NH: planner-written fields are excluded from both definitions in the authoring schemas.
     for def in [name.as_str(), "Profile"] {
         if let Some(Value::Object(props)) = defs.get_mut(def).and_then(|d| d.get_mut("properties"))
         {
             props.remove("resize_reference");
+            props.remove("format_requested");
         }
     }
     // Note LR: a settings table may write the channel guard's A as `encoder.channel_guard.a`; the loader moves it to

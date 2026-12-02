@@ -1919,6 +1919,8 @@ fn copy_type_fixture(
     decided(&mut m, ROCK, Subtype::Diffuse);
     decided(&mut m, LEAF, other);
     m.hold_plan_results = false;
+    m.set_field(ROCK, "alpha.policy", json!("blend"));
+    assert!(m.wait_idle(Duration::from_secs(60)));
     m.set_format(ROCK, Format::Bc3, ColorTag::Unorm);
     assert!(m.wait_idle(Duration::from_secs(60)));
     m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
@@ -2051,6 +2053,10 @@ fn one_undo_takes_back_a_copy_whose_weighting_was_skipped() {
     use sdc_gui::model::fields::BC1_WEIGHTING;
     let d = tempfile::tempdir().unwrap();
     let (mut m, other) = copy_type_fixture(d.path(), Target::Vanilla, "perceptual = true", |_| {});
+    m.hold_plan_results = false;
+    m.set_field(LEAF, "alpha.policy", json!("blend"));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.hold_plan_results = true;
     assert!(
         own_of(&m, ROCK, "encoder.perceptual") == Some(json!(false)),
         "premise: the source's pick overrides the inherited Perceptual"
@@ -2700,4 +2706,34 @@ fn the_bulk_reach_follows_the_partial_plan_and_the_full_plan_each_alone() {
         }
         assert_eq!(weighting_reach(&m), (2, 0), "settled");
     }
+}
+
+#[test]
+fn a_partial_plan_keeps_marked_storage_and_the_authored_landscape_pin() {
+    use super::bc3_as_bc1::{opened as open_landscape, ROCK as LANDSCAPE};
+    use engine::config::Format;
+
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _) = open_landscape(d.path(), "bc3", "blend");
+    m.hold_plan_results = true;
+    m.set_field(LANDSCAPE, "alpha.policy", json!("remove"));
+    let (partials, full) = collect(&mut m, 1, 1);
+    deliver(&mut m, partials);
+    assert!(
+        !m.partial_pending,
+        "the partial landed while the full plan is held"
+    );
+    let assert_marked = |m: &AppModel| {
+        let j = m.item(LANDSCAPE).unwrap().job.as_ref().unwrap();
+        assert!(j.profile.stores_bc3_colour_as_bc1());
+        assert_eq!(j.profile.format, Format::Bc1);
+        assert_eq!(
+            m.project.as_ref().unwrap().file_value(LANDSCAPE, "format"),
+            Some(json!("bc3"))
+        );
+        assert!(m.encoding_note.is_none());
+    };
+    assert_marked(&m);
+    finish(&mut m, full);
+    assert_marked(&m);
 }

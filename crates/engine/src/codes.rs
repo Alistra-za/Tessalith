@@ -82,6 +82,7 @@ codes! {
     FmtBc6hSource = "FMT-BC6H-SOURCE" => Blocking,
     FmtPerceptualData = "FMT-PERCEPTUAL-DATA" => Error,
     FmtHdrSource = "FMT-HDR-SOURCE" => Info,
+    FmtBc3AsBc1 = "FMT-BC3-AS-BC1" => Info,
     AlphaExactOffM = "ALPHA-EXACT-OFF-M" => Blocking,
     AlphaParallaxNoAlpha = "ALPHA-PARALLAX-NO-ALPHA" => Warning,
     // Note FM: BC1 1-bit alpha on a source with more than 1 % soft alpha (1..=254).
@@ -272,7 +273,7 @@ mod tests {
 
     #[test]
     fn codes_count() {
-        assert_eq!(Code::ALL.len(), 98);
+        assert_eq!(Code::ALL.len(), 99);
         assert_eq!(Code::EncBc1WeightsIgnored.severity(), Severity::Warning);
         assert_eq!(
             Code::parse("ENC-BC1-WEIGHTS-IGNORED"),

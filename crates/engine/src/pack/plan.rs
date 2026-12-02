@@ -1649,6 +1649,65 @@ mod tests {
     use super::*;
     use crate::config::Subtype;
 
+    #[test]
+    fn rmaos_placeholder_resolves_remove_without_matching_assembled_alpha() {
+        use crate::config::{AlphaPolicy, Format, Target};
+        use crate::overrides::NO_FILE_SCOPES;
+        use crate::policy::{AcceptSuggestions, NO_MESH_ALPHA, NO_SHADERS};
+        use crate::presets::{ConfigFile, PresetRegistry};
+
+        let config: ConfigFile = toml::from_str(
+            r#"
+[subtypes.rmaos]
+format = "bc3"
+alpha = { policy = "remove" }
+
+[[rules]]
+match = { suffix = "rmaos", alpha = "varying" }
+overrides = { alpha = { policy = "data" } }
+"#,
+        )
+        .unwrap();
+        let registry = PresetRegistry::builtin().unwrap();
+        let ctx = ResolveCtx {
+            target: Target::Cs,
+            registry: &registry,
+            preset: "cs-quality",
+            user_config: None,
+            project_config: Some(&config),
+            overrides: &[],
+            accept: AcceptSuggestions::None,
+            allow: &BTreeSet::new(),
+            files: &NO_FILE_SCOPES,
+            shaders: &NO_SHADERS,
+            mesh_alpha: &NO_MESH_ALPHA,
+        };
+        let first = InputFile {
+            path: "textures/a/varying_roughness.png".into(),
+            rel: "textures/a/varying_roughness.png".into(),
+            game_path: "textures/a/varying_roughness.png".into(),
+            output: "textures/a/varying_roughness.dds".into(),
+            kind: crate::discover::InputKind::Image,
+            real_rel: None,
+        };
+        let kind = RecipeKind::Rmaos;
+        let vin = virtual_input(&first, kind);
+        let set = TextureSet {
+            key: "textures/a/varying".into(),
+            members: vec![0],
+            suffixes: BTreeSet::new(),
+            shared_skin: false,
+            shares: vec![],
+        };
+        let (a, info) = placeholder();
+        let p = pass1_profile(&ctx, &set, &vin, kind, &a, &info);
+        assert_eq!(p.alpha.policy, AlphaPolicy::Remove);
+        assert_eq!(
+            (p.format, p.format_requested),
+            (Format::Bc1, Some(Format::Bc3))
+        );
+    }
+
     fn job(input: &str, game_path: &str) -> ResolvedJob {
         ResolvedJob {
             input: input.into(),

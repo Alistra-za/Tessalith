@@ -2512,3 +2512,52 @@ fn a_report_that_cannot_be_written_keeps_the_exit_code_and_outputs() {
     assert!(read_all(&fx.p("out_a")) == read_all(&fx.p("out_b")));
     assert_eq!(std::fs::read_dir(&prof).unwrap().count(), 0);
 }
+
+#[test]
+fn forced_bc3_with_remove_prints_one_storage_info() {
+    let fx = Fx::new();
+    fx.rgb_sized("wall.png", 64, 90);
+    let settings = [
+        "--set",
+        "subtype=diffuse",
+        "--set",
+        "format=bc3",
+        "--set",
+        "alpha.policy=remove",
+    ];
+    let human = fx
+        .sdc()
+        .args(["convert", "--recursive"])
+        .args(settings)
+        .arg("-o")
+        .arg(fx.p("human"))
+        .arg(fx.p("in"))
+        .output()
+        .unwrap();
+    let log = text(&human.stderr);
+    assert_eq!(code(&human), 0, "{log}");
+    let lines: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("FMT-BC3-AS-BC1"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{log}");
+    assert!(lines[0].starts_with("info "), "{log}");
+    assert!(lines[0].contains("wall.png: FMT-BC3-AS-BC1 BC3 with alpha removed is stored as BC1. The colour blocks take half the space."), "{log}");
+
+    let json = fx.convert(&settings);
+    assert_eq!(code(&json), 0, "{}", text(&json.stderr));
+    let events = events(&json);
+    let notices: Vec<_> = events
+        .iter()
+        .filter(|e| e["kind"] == "warning" && e["code"] == "FMT-BC3-AS-BC1")
+        .collect();
+    assert_eq!(notices.len(), 1, "{events:#?}");
+    assert_eq!(notices[0]["severity"], "info");
+    let jobs = planned(&json);
+    assert_eq!(jobs["wall.png"]["profile"]["format"], "bc1");
+    assert_eq!(jobs["wall.png"]["profile"]["format_requested"], "bc3");
+    assert_eq!(
+        fx.format("textures/a/wall.dds"),
+        DdsPixelFormat::Bc1 { srgb: false }
+    );
+}

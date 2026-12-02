@@ -1,7 +1,7 @@
 //! Task 9 (owner, 2026-10-13; DECISIONS Z11), Note JG (owner, 2026-11-15): encoding follows type. A texture whose
 //! resolved format and tag its sub-type does not allow (`format_rule::allowed`) is fixed on the settled plan: an
 //! explicit pair is cleared, so the type's default applies; else the best allowed pair is pinned.
-use super::fields::format_label;
+use super::fields::{format_label, requested_pair};
 use super::format_rule::{allowed, best};
 use super::{history, AppModel};
 use crate::project::ProjectDoc;
@@ -120,7 +120,7 @@ impl AppModel {
         for i in &self.items {
             let Some(j) = &i.job else { continue };
             let st = j.profile.subtype;
-            let e = (j.profile.format, j.profile.color.tag);
+            let e = requested_pair(&j.profile);
             let list = lists.entry(st).or_insert_with(|| allowed(st, self.target));
             if list.is_empty() || list.contains(&e) {
                 continue;

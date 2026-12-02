@@ -881,6 +881,9 @@ pub struct Profile {
     pub channels: ChannelSpec,
     pub mips: MipSpec,
     pub format: Format,
+    /// The authored format when the planner stores its colour blocks in another format (Note NH).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format_requested: Option<Format>,
     pub header: HeaderForm,
     /// Preprocess step 6 (spec §5.4): `half`, `quarter` and `eighth` halve both sides up to 1, 2 or 3 times, each time
     /// only while the longer side stays at or above `resize_floor`. The power-of-two step before it is automatic.
@@ -913,6 +916,13 @@ pub struct Profile {
 }
 
 impl Profile {
+    /// The planned BC1 output uses BC3's four-colour blocks (Note NH).
+    pub fn stores_bc3_colour_as_bc1(&self) -> bool {
+        self.format == Format::Bc1
+            && self.format_requested == Some(Format::Bc3)
+            && self.alpha.policy == AlphaPolicy::Remove
+    }
+
     /// Coverage preservation: on for `cutout` and `cutout_blend` unless `mips.coverage = off` (DECISIONS Note E).
     /// Never on for other policies, even with `mips.coverage = on` (spec §5.5: blended alpha keeps box-averaged
     /// opacity), except `blend` on a BC1 with `encoder.bc1_alpha`: its 1-bit alpha is a cutout (Note FM).
