@@ -22,6 +22,8 @@ mod ack_offer;
 mod alpha_prop;
 #[path = "../also_export.rs"]
 mod also_export;
+#[path = "../archives_view.rs"]
+mod archives_view;
 #[path = "../audit_gui_data.rs"]
 mod audit_gui_data;
 #[path = "../auto_accept.rs"]

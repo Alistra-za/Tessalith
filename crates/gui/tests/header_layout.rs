@@ -105,7 +105,7 @@ fn harness_sized(m: AppModel, size: egui::Vec2, meshes_view: bool) -> H {
                 sdc_gui::ui::header::set_meshes_view(ui.ctx(), meshes_view);
                 if meshes_view {
                     // K6: the app's Meshes branch (K3): the header, the bottom panel, then the view.
-                    sdc_gui::ui::header::draw(ui, m, Some(&mut *me));
+                    sdc_gui::ui::header::draw(ui, m, Some(&mut *me), None);
                     sdc_gui::ui::bottom::draw(ui, m, &mut s.drawer, false);
                     sdc_gui::ui::meshes::show(ui, me);
                 } else {
@@ -1095,14 +1095,14 @@ fn the_settings_button_sits_after_the_view_tabs() {
     let d = tempfile::tempdir().unwrap();
     let mut h = harness(pbr_opened(d.path()), 1440.0, false);
     let header = outer(&h, "header");
-    let (meshes, settings) = (
-        h.get_by_label("Meshes view").rect(),
+    let (last_tab, settings) = (
+        h.get_by_label("Archives view").rect(),
         h.get_by_role_and_label(Role::Button, "Settings…").rect(),
     );
     assert!(header.contains_rect(settings), "{settings:?}");
     assert!(
-        settings.left() >= meshes.right() && settings.left() - meshes.right() < 24.0,
-        "{meshes:?} {settings:?}"
+        settings.left() >= last_tab.right() && settings.left() - last_tab.right() < 24.0,
+        "{last_tab:?} {settings:?}"
     );
     for gone in ["Textures column", "Sets column"] {
         assert!(

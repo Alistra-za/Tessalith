@@ -52,6 +52,7 @@ pub const SCENARIOS: &[(&str, Scenario)] = &[
     ("skin_card", skin_card),
     ("landscape_card", landscape_card),
     ("pack_dialog", pack_dialog),
+    ("archives_view", archives_view),
 ];
 
 /// The topmost widget of `role` whose label starts with `start`.
@@ -384,6 +385,98 @@ fn pack_dialog(dir: &Path) -> Frame {
             m.pack.draft.name = "StoneWork".into();
             m.pack.draft.dest = "D:\\Mods\\StoneWork\\release".into();
         },
+    )
+}
+
+#[path = "../../../vfs/tests/common/mod.rs"]
+mod bsa_fixture;
+
+/// GUI-Main-Window: the Archives view (Note IL4) with a small made-up archive open, a folder selected and an extract's
+/// result. The result is set, not run, so its folder reads the same on every machine; the crop starts at the facts
+/// line, below the line that shows the archive's temp path.
+fn archives_view(dir: &Path) -> Frame {
+    use bsa_fixture::{build, compressible, noise, Rec};
+    use sdc_gui::model::archives::{Browse, ExtractRequest, Job};
+    use vfs::archive::{ExtractReport, NotWritten, Scope, Why};
+    let (stone, plants) = ("textures\\architecture\\stone", "textures\\plants");
+    // (folder, name, size): the mesh is stored as is, the textures as LZ4.
+    let files = [
+        ("meshes\\architecture\\stone", "wall01.nif", 3100),
+        (stone, "cobble.dds", 44_000),
+        (stone, "cobble_n.dds", 44_000),
+        (stone, "stonewall.dds", 88_000),
+        (stone, "stonewall_n.dds", 88_000),
+        (plants, "Fern.dds", 22_000),
+        (plants, "fern.dds", 22_000),
+    ];
+    let data: Vec<Vec<u8>> = (0..files.len())
+        .map(|i| match i {
+            0 => noise(files[0].2, 1),
+            _ => compressible(files[i].2, i as u64 + 1),
+        })
+        .collect();
+    let recs: Vec<Rec> = files
+        .iter()
+        .zip(&data)
+        .map(|((folder, file, _), data)| Rec {
+            folder: folder.as_bytes(),
+            file: file.as_bytes(),
+            data,
+            lz4: !file.ends_with(".nif"),
+        })
+        .collect();
+    let bsa = dir.join("StoneWork.bsa");
+    std::fs::write(&bsa, build(&recs, true, false, 0x3)).unwrap();
+    let mut h = harness(AppModel::new(settings(), None, support::session()));
+    settle(&mut h, 3);
+    sdc_gui::ui::header::set_archives_view(&h.ctx, true);
+    h.state_mut().archives.open(bsa);
+    for _ in 0..600 {
+        if matches!(&h.state().archives.browse, Browse::Open(o) if o.sizes_done) {
+            break;
+        }
+        settle(&mut h, 1);
+    }
+    let Browse::Open(o) = &h.state().archives.browse else {
+        panic!("the archive did not open");
+    };
+    let archive = o.archive.clone();
+    let row = o
+        .tree
+        .iter()
+        .position(|r| r.path == "textures\\architecture\\stone")
+        .expect("the stone folder");
+    let dest = PathBuf::from("D:\\Mods\\StoneWork\\extracted");
+    let a = &mut h.state_mut().archives;
+    a.select_folder(Some(row));
+    a.extract_dest = Some(dest.clone());
+    a.job = Job::Extracted {
+        request: ExtractRequest {
+            archive,
+            dest,
+            scope: Scope::All,
+        },
+        cancelled: false,
+        result: Ok(ExtractReport {
+            written: 6,
+            replaced: 0,
+            unchanged: 0,
+            bytes: 3100 + 2 * 44_000 + 2 * 88_000 + 22_000,
+            not_written: vec![NotWritten {
+                item: 6,
+                stored: "textures\\plants\\fern.dds".into(),
+                rel: Some("textures\\plants\\fern.dds".into()),
+                why: Why::SamePath("textures\\plants\\Fern.dds".into()),
+            }],
+        }),
+    };
+    settle(&mut h, 6);
+    // Below the row of Open archive… and the archive's path (`crop` adds 16 px around the rect).
+    let open = rect_of(&h, sdc_gui::ui::archives::OPEN_BUTTON);
+    let window = Rect::from_min_size(Pos2::ZERO, h.ctx.content_rect().size());
+    shot(
+        &mut h,
+        Rect::from_min_max(Pos2::new(window.left(), open.bottom() + 17.0), window.max),
     )
 }
 

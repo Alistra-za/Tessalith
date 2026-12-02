@@ -30,6 +30,12 @@ pub enum PickerPurpose {
     PackInput(u64),
     /// The Pack dialog's destination, for the dialog opened as this generation.
     PackDest(u64),
+    /// The Archives view: an archive to browse (Note IL4).
+    ArchiveOpen,
+    /// The Archives view: where an Extract button's job writes, for the pick made as this generation.
+    ArchiveExtractDest(u64),
+    /// The Archives view: the header's extract folder.
+    ArchiveExtractFolder,
 }
 
 /// The file picker of the HDRI background: the title and the filter it opens with.
@@ -415,8 +421,13 @@ impl AppModel {
             PickerPurpose::PackInput(_) | PickerPurpose::PackDest(_) => {
                 self.pack_picked(d.purpose, path)
             }
-            // The meshes model and each 3D viewport handle their own.
-            PickerPurpose::ChooseMo2 | PickerPurpose::ScanFolder | PickerPurpose::HdriFile => {}
+            // The meshes model, the archives model and each 3D viewport handle their own.
+            PickerPurpose::ChooseMo2
+            | PickerPurpose::ScanFolder
+            | PickerPurpose::HdriFile
+            | PickerPurpose::ArchiveOpen
+            | PickerPurpose::ArchiveExtractDest(_)
+            | PickerPurpose::ArchiveExtractFolder => {}
         }
     }
 }

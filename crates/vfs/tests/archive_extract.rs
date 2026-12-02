@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use vfs::archive::{
     extract, extract_with_hooks, Archive, ExtractError, ExtractHooks, ExtractOptions,
-    ExtractReport, NotWritten, Overwrite, Scope, Seen, UnsafeName, Why,
+    ExtractReport, NotWritten, Overwrite, Progress, Scope, Seen, UnsafeName, Why,
 };
 
 /// One fixture file: raw stored names, its bytes and whether it is stored as LZ4.
@@ -1062,6 +1062,68 @@ fn a_corrupt_entry_is_listed_and_the_rest_extract() {
         assert_eq!(std::fs::read(f.target(i)).unwrap(), f.es[i].data);
     }
     assert_eq!(temps(&f.dest), Vec::<PathBuf>::new());
+}
+
+/// Every `progress` call of one run, in order.
+fn progress_log(f: &Fx, batch_files: usize) -> (ExtractReport, Vec<Progress>) {
+    let mut seen = vec![];
+    let r = extract_with_hooks(
+        &f.archive,
+        &f.opts(Scope::All, Overwrite::No),
+        &|| false,
+        &mut |p| seen.push(p),
+        ExtractHooks {
+            batch_files: Some(batch_files),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    (r, seen)
+}
+
+/// The `progress` contract the GUI's Extracting line reads (pA-m2; a pin of `extract`'s behaviour): one call per file
+/// that passed the first look, a Corrupt one included, in record order after its batch; the counts only grow; the
+/// totals are known from the first call; the last call has every file and every decoded byte. Its `bytes_done` is the
+/// run's `bytes` only when every file was written: a Corrupt file's decoded size is counted though nothing is written.
+#[test]
+fn progress_counts_each_file_once() {
+    let f = Fx::new(five());
+    let (r, seen) = progress_log(&f, 2);
+    let sizes: Vec<u64> = f.es.iter().map(|e| e.data.len() as u64).collect();
+    let total: u64 = sizes.iter().sum();
+    let got: Vec<(usize, usize, u64, u64)> = seen
+        .iter()
+        .map(|p| (p.files_done, p.files_total, p.bytes_done, p.bytes_total))
+        .collect();
+    let want: Vec<(usize, usize, u64, u64)> = (0..5)
+        .map(|k| (k + 1, 5, sizes[..=k].iter().sum(), total))
+        .collect();
+    assert_eq!(got, want);
+    assert_eq!((r.written, r.bytes), (5, total));
+
+    let es = vec![
+        e("m", "a.nif", noise(300, 1), false),
+        e("m", "b.nif", compressible(2000, 2), true),
+        e("m", "c.nif", noise(300, 3), false),
+    ];
+    let mut bytes = archive_bytes(&es);
+    let magic = [0x04, 0x22, 0x4D, 0x18];
+    let at = (0..bytes.len() - 3)
+        .find(|&i| bytes[i..i + 4] == magic)
+        .unwrap();
+    bytes[at..at + 4].copy_from_slice(b"XXXX");
+    let f = Fx::with_bytes(es, bytes);
+    let (r, seen) = progress_log(&f, 64);
+    assert!(matches!(row(&r, 1).why, Why::Corrupt(_)), "{r:?}");
+    let got: Vec<(usize, usize, u64, u64)> = seen
+        .iter()
+        .map(|p| (p.files_done, p.files_total, p.bytes_done, p.bytes_total))
+        .collect();
+    assert_eq!(
+        got,
+        [(1, 3, 300, 2600), (2, 3, 2300, 2600), (3, 3, 2600, 2600)]
+    );
+    assert_eq!((r.written, r.bytes), (2, 600));
 }
 
 #[test]

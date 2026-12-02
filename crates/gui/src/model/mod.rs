@@ -1,5 +1,6 @@
 //! The view-model (M3a spec §3): all GUI state and logic, no egui types, testable without a window.
 pub mod also;
+pub mod archives;
 pub mod auto_flags;
 mod auto_record;
 mod borrowed_unused;
@@ -3810,6 +3811,11 @@ impl AppModel {
     /// `request_close` again (unsaved edits still ask).
     pub fn take_close_ready(&mut self) -> bool {
         std::mem::take(&mut self.close_ready)
+    }
+
+    /// Shows `path` in Explorer, as Pack's Open folder does (the Archives view's Open folder, Note IL4).
+    pub fn open_in_explorer(&mut self, path: PathBuf) {
+        self.shell.push(shell::ShellRequest::Open(path));
     }
 
     /// The answer to `Dialog::ExportRunning`: cancel the export and do `action` when it has ended, or keep it running.

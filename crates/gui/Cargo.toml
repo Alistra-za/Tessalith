@@ -136,6 +136,7 @@ egui_kittest = { version = "=0.37.0", features = ["wgpu"] }
 tempfile.workspace = true
 walkdir.workspace = true
 crc32fast.workspace = true
+lz4f.workspace = true
 
 [lints]
 workspace = true
