@@ -68,7 +68,7 @@ Re-runs default to `if-changed`. For each output that already exists, Tessalith 
 - a resolved setting, other than a quality target set lower;
 - the record failed validation. <!-- D:LG4 -->
 
-So editing a source, or changing a setting in `sdc.toml` or a preset, re-encodes exactly the files affected. <!-- D:JA1 --> A record written by Tessalith 1.x is encoded again while the file's size and modified time still match it. <!-- D:JA4,NG2 --> A current output stays as it is, except that a checking run checks it in place if an earlier run left it unchecked ([what is checked](#what-is-checked)).
+So editing a source, or changing a setting in `sdc.toml` or a preset, re-encodes exactly the files affected. <!-- D:JA1 --> A record written by Tessalith 1.x is encoded again while the file's size and modified time still match it. <!-- D:JA4,LY2 --> A current output stays as it is, except that a checking run checks it in place if an earlier run left it unchecked ([what is checked](#what-is-checked)).
 
 Two kinds of output are kept and counted instead. Every run says how many: the CLI on its `done` line and, with `--json`, by format ([the log](CLI-Reference.md#reading-the-log)); the GUI in the bottom panel's **Files** tab, under its **Export details (n)** heading.
 
@@ -83,20 +83,20 @@ In the GUI, **Re-encode every output** encodes every recorded output again: [Rev
 
 ## Files Tessalith didn't write
 
-**IMPORTANT** Tessalith never overwrites or deletes a file it didn't write. An export writes everything else, then lists the files it left alone, each with the reason. <!-- D:NG1,NG6 -->
+**IMPORTANT** Tessalith never overwrites or deletes a file it didn't write. An export writes everything else, then lists the files it left alone, each with the reason. <!-- D:LY1,LY6 -->
 
 To overwrite some of them anyway:
 - In the GUI, tick them in the **Not written** list of the **Files** tab and click **Overwrite**: [Review and Export](GUI-Review-and-Export.md#not-written).
 - On the command line, run again with `--overwrite-foreign`: [CLI reference](CLI-Reference.md#not-written).
 
-A file is Tessalith's only when its bytes are the ones Tessalith recorded writing there: the SHA-256 in the output's manifest record, or in `_sdc\generated.json` for a JSON file. <!-- D:NG1,NG3 -->
+A file is Tessalith's only when its bytes are the ones Tessalith recorded writing there: the SHA-256 in the output's manifest record, or in `_sdc\generated.json` for a JSON file. <!-- D:LY1,LY3 -->
 - The same bytes already there are kept and recorded; nothing is written.
-- A record from Tessalith 3.2.0 or earlier has no hash. It counts while the file's size and modified time still match it, so an older project exports as before. <!-- D:NG2 -->
-- A link (symbolic link or junction) at an output path is your setup, and Tessalith never replaces it. <!-- D:NG1 -->
+- A record from Tessalith 3.2.0 or earlier has no hash. It counts while the file's size and modified time still match it, so an older project exports as before. <!-- D:LY2 -->
+- A link (symbolic link or junction) at an output path is your setup, and Tessalith never replaces it. <!-- D:LY1 -->
 
-The rule covers every file an export writes: DDS outputs, Also copies, the cube marker, every JSON Tessalith exports (PGPatcher, Community Shaders PBR, complex material, skin, XPMF), borrowed-slot copies, `_sdc\generated.json`, schema files, and the images of `sdc uv` and `sdc dilate`. The files you edit or pick stay off the list: `sdc.toml` and `sdc-project.toml` keep their own "changed on disk" question, a preset's **Save** asks in the Presets window, `gui.toml` takes in another program's edits before it saves, and **Save report…** writes where its Save dialog confirmed. <!-- D:NG11,NG12 -->
+The rule covers every file an export writes: DDS outputs, Also copies, the cube marker, every JSON Tessalith exports (PGPatcher, Community Shaders PBR, complex material, skin, XPMF), borrowed-slot copies, `_sdc\generated.json`, schema files, and the images of `sdc uv` and `sdc dilate`. The files you edit or pick stay off the list: `sdc.toml` and `sdc-project.toml` keep their own "changed on disk" question, a preset's **Save** asks in the Presets window, `gui.toml` takes in another program's edits before it saves, and **Save report…** writes where its Save dialog confirmed. <!-- D:LY11,LY12 -->
 
-A DDS left alone is also reported as `OUT-UNKNOWN-EXISTING` (no record) or `OUT-CHANGED-EXISTING` (a record, other bytes) ([codes](Diagnostic-Codes.md)). The reasons: <!-- D:NG6 -->
+A DDS left alone is also reported as `OUT-UNKNOWN-EXISTING` (no record) or `OUT-CHANGED-EXISTING` (a record, other bytes) ([codes](Diagnostic-Codes.md)). The reasons: <!-- D:LY6 -->
 
 | Reason | What it means |
 |---|---|

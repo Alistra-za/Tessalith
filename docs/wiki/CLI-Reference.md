@@ -264,8 +264,8 @@ done: ..., N cancelled, N kept at a higher target
 | `overwrite` | re-encoded | re-encoded | re-encoded | re-encoded | re-encoded | re-encoded |
 
 - `--validate` also reaches current outputs under `if-changed`: [which ones](Validation-and-Output.md#what-is-checked). Press Ctrl-C and the checks still waiting count as cancelled, so the run exits 1.
-- "Not Tessalith's bytes" is a recorded output whose file isn't the one Tessalith wrote ([the rule](Validation-and-Output.md#files-tessalith-didnt-write)). A listed file makes the run exit 1; `--overwrite-foreign` writes it on the next run ([Not written](#not-written)). <!-- D:NG7 -->
-- `overwrite` replaces a file that exists when the run starts. It still keeps and lists a link, a file it can't read, and a file that appears during the run. <!-- D:NG4,NG7 -->
+- "Not Tessalith's bytes" is a recorded output whose file isn't the one Tessalith wrote ([the rule](Validation-and-Output.md#files-tessalith-didnt-write)). A listed file makes the run exit 1; `--overwrite-foreign` writes it on the next run ([Not written](#not-written)). <!-- D:LY7 -->
+- `overwrite` replaces a file that exists when the run starts. It still keeps and lists a link, a file it can't read, and a file that appears during the run. <!-- D:LY4,LY7 -->
 - What "older encode version" and "lower target" mean, and why those outputs are kept: [Validation and output](Validation-and-Output.md#re-runs-and-if-changed). `overwrite` encodes a lower-target output at the lower target.
 - `--ev` with `--on-existing skip` or `overwrite` exits 2: `--ev applies only with --on-existing if-changed`. <!-- D:JA7 -->
 
@@ -311,7 +311,7 @@ run again with --overwrite-foreign
 1. Look at each file. One you want to keep can stay: every run leaves it alone, lists it again and exits 1.
 2. To replace them with Tessalith's output, run the same command again with `--overwrite-foreign`.
 
-The last line follows `--on-existing`: <!-- D:NG7 -->
+The last line follows `--on-existing`: <!-- D:LY7 -->
 
 | Run with | Last line |
 |---|---|
@@ -319,7 +319,7 @@ The last line follows `--on-existing`: <!-- D:NG7 -->
 | `skip` | `run again with --on-existing if-changed --overwrite-foreign` |
 | `overwrite` | `run again; --on-existing overwrite replaces a file that exists when the run starts` |
 
-- `--overwrite-foreign` writes every output the new run finds isn't Tessalith's, not only the ones listed, and checks each one again right before writing it. With `skip` or `overwrite` it exits 2: `--overwrite-foreign applies only with --on-existing if-changed`. <!-- D:NG7 -->
+- `--overwrite-foreign` writes every output the new run finds isn't Tessalith's, not only the ones listed, and checks each one again right before writing it. With `skip` or `overwrite` it exits 2: `--overwrite-foreign applies only with --on-existing if-changed`. <!-- D:LY7 -->
 - The section goes to stderr, so `--json` keeps stdout to JSON Lines; `batch_done` lists the same files in `not_written` ([event stream](#json-event-stream)).
 - `sdc uv`, `sdc dilate`, `sdc cubemap-marker` and `sdc presets schema` print the same section, ending `run again with --overwrite`.
 - The run never asks: `sdc` never reads stdin, so a script can't hang on it.
@@ -427,7 +427,7 @@ sdc presets [--preset-file <file>]... <COMMAND>
 |---|---|
 | `list [--json]` | Lists selectable presets: id, version, target, description, suffix aliases, and the source file for user presets. |
 | `show <id> [--subtype <id>] [--target <t>]` | Prints the preset's resolved profile for each type (or one) as JSON, with the provenance of each field. |
-| `schema <which> [--out <dir>] [--overwrite]` | Prints a JSON Schema: `profile`, `preset`, `config`, `event`, `manifest`, `dds-info`, `dds-validation`. `all` writes every schema into `--out`, which it requires. A file there that differs is kept and listed under [Not written](#not-written) (exit 1); `--overwrite` replaces it. An identical file is left as it is. After a write error the list still prints, then the error (exit 3). <!-- D:NG10 --> |
+| `schema <which> [--out <dir>] [--overwrite]` | Prints a JSON Schema: `profile`, `preset`, `config`, `event`, `manifest`, `dds-info`, `dds-validation`. `all` writes every schema into `--out`, which it requires. A file there that differs is kept and listed under [Not written](#not-written) (exit 1); `--overwrite` replaces it. An identical file is left as it is. After a write error the list still prints, then the error (exit 3). <!-- D:LY10 --> |
 
 ```powershell
 sdc presets list
@@ -659,7 +659,7 @@ An error that stops a run prints `sdc: <message>` to stderr and exits 2 (3 for a
 | `file_done` | `output`, `validation` (`passed`, `levels`, `min_mip_psnr_db`, `alpha`, `coverage`, `bc6h_peak_ratio`, `skipped`: present, as `true`, only when the output was not checked). |
 | `file_skipped` | `skip`, `code`, `reason`. |
 | `file_failed` | `stage`, `error`. |
-| `batch_done` | `converted`, `up_to_date`, `skipped`, `skipped_intentional`, `failed`, `validation_failed`, `checked`, `checked_failed`, `cancelled` (list of inputs), `not_written` (list of `path` and `reason`, sorted by path; absent when empty). <!-- D:NG6 --> |
+| `batch_done` | `converted`, `up_to_date`, `skipped`, `skipped_intentional`, `failed`, `validation_failed`, `checked`, `checked_failed`, `cancelled` (list of inputs), `not_written` (list of `path` and `reason`, sorted by path; absent when empty). <!-- D:LY6 --> |
 
 - `skip` values: `up_to_date`, `on_existing_skip`, `unresolved`, `blocked`, `duplicate`, `dds_input`, `packing_input`, `unknown_existing`, `pack_conflict`, `packed_source`, `generated_replaced`.
 - `stage` values: `discover`, `group`, `load`, `analyse`, `resolve`, `preprocess`, `mipmaps`, `compress`, `write`, `validate`.

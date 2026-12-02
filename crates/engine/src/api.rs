@@ -49,14 +49,17 @@ pub enum OnExisting {
     /// Re-encode when the source, a settings field other than a quality target, or the validation verdict changed, or
     /// a quality target rose; keep an output only its encode version or a lower target separates (`--ev` re-encodes
     /// the first, Note JA), an output that has no manifest record (`OUT-UNKNOWN-EXISTING`), and a recorded output
-    /// that is no longer Tessalith's: changed, unproven or unreadable (`OUT-CHANGED-EXISTING`, Note LY).
+    /// that is no longer Tessalith's: changed, unproven or unreadable (`OUT-CHANGED-EXISTING`, Note LY). The request's
+    /// `OverwriteScope` writes the last two anyway when it covers them (`--overwrite-foreign`, or an approval of the
+    /// hash the user saw), except a file whose state is unknown (FS-C10).
     #[default]
     IfChanged,
     Skip,
     Overwrite,
     // Note JA: encode every recorded output that is still Tessalith's again; keep one without a record
     // (`OUT-UNKNOWN-EXISTING`) and one that is no longer Tessalith's (`OUT-CHANGED-EXISTING`, Note LY), as `if-changed`
-    // does. The GUI's re-encode box; the CLI has no value for it.
+    // does, and write them under the request's `OverwriteScope` as `if-changed` does. The GUI's re-encode box; the CLI
+    // has no value for it.
     Reencode,
 }
 

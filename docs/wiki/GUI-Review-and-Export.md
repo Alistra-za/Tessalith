@@ -75,13 +75,13 @@ You can edit the project with Review open and its lists update. Deciding the las
 
 A NIF whose export path holds a file Tessalith didn't write asks **Keep the edited file** or **Overwrite it**. Neither is preselected, and Review's **Export** stays off until each is answered. The answer is tied to the file as it is now and applies to the next export only ([NIF exports](GUI-NIF-Edit.md#a-file-tessalith-did-not-write)).
 
-A JSON edited outside Tessalith asks nothing here: the export keeps it and lists it under [Not written](#not-written), where you can overwrite it. <!-- D:NG9 -->
+A JSON edited outside Tessalith asks nothing here: the export keeps it and lists it under [Not written](#not-written), where you can overwrite it. <!-- D:LY9 -->
 
 ## The Files tab
 
 The **Files** tab opens when Export starts, with one row per file and its state. **Failed only** and **Has warnings** narrow it, and **Show in Explorer** on a row selects the written output.
 
-- **Save report…** writes the report as JSON Lines or Markdown, to the file the Save dialog confirmed. If another export runs while the dialog is open, or the chosen file changes before the write, nothing is written and the status line says to save again. <!-- D:NG11 -->
+- **Save report…** writes the report as JSON Lines or Markdown, to the file the Save dialog confirmed. If another export runs while the dialog is open, or the chosen file changes before the write, nothing is written and the status line says to save again. <!-- D:LY11 -->
 - **Copy CLI command** copies the matching command line: [CLI reference](CLI-Reference.md#does-the-cli-use-my-gui-edits).
 - **Export details** lists what the export did besides converting, including JSON files written or kept, borrowed-slot copies and files left in place. The Markdown report has the same lines under **Export details**. <!-- D:FN4,JY19 -->
 
@@ -89,17 +89,17 @@ Read the result in **Files** or **Messages**. Written, up-to-date, failed, kept,
 
 ### Not written
 
-When an export leaves files alone because they aren't Tessalith's ([the rule](Validation-and-Output.md#files-tessalith-didnt-write)), the **Files** tab shows a **Not written (n)** section above **Export details**, and the export's toast counts "n not written". Each row is a file and its reason; hover the reason for the whole line. <!-- D:NG8 -->
+When an export leaves files alone because they aren't Tessalith's ([the rule](Validation-and-Output.md#files-tessalith-didnt-write)), the **Files** tab shows a **Not written (n)** section above **Export details**, and the export's toast counts "n not written". Each row is a file and its reason; hover the reason for the whole line. <!-- D:LY8 -->
 
 ![The Files tab's Not written (4) section: Select all, four files with a box, the path and the reason (one ticked, one unreadable with its box off), then Overwrite 1 selected file and Keep these 4 files.](../img/gui/GUI-Review-and-Export/files-not-written.png)
 
 1. Tick the files to replace, or **Select all**.
 2. Click **Overwrite n selected files**. The same export runs again, for the same sets, and opens Review if it would anyway. Each ticked file is written only while it still holds the bytes its row showed.
 
-Or click **Keep these n files**: the list clears and the files stay as they are. <!-- D:NG8 -->
+Or click **Keep these n files**: the list clears and the files stay as they are. <!-- D:LY8 -->
 
-- A ticked file that changes before the write is kept and listed again, "changed since you chose to overwrite it". One you delete is refused once; the next export writes it as a new file. <!-- D:NG4 -->
+- A ticked file that changes before the write is kept and listed again, "changed since you chose to overwrite it". One you delete is refused once; the next export writes it as a new file. <!-- D:LY4 -->
 - A file Tessalith can't read, or a link, can't be ticked; hover its box for why.
 - After you edit the project the section says "The project changed since this export; export again to choose", and both buttons are off.
 - Enter presses neither button.
-- When `_sdc\generated.json` is a link, a row says so from the moment the project opens, until a reload finds a plain file: Tessalith neither reads nor replaces it. <!-- D:NG13 -->
+- When `_sdc\generated.json` is a link, a row says so from the moment the project opens, until a reload finds a plain file: Tessalith neither reads nor replaces it. <!-- D:LY13 -->
