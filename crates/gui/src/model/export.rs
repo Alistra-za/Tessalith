@@ -109,6 +109,21 @@ pub struct NotWrittenRow {
 }
 
 impl NotWrittenRow {
+    /// A NIF edit's export the mesh layer refused (`ExportOutcome::Foreign`): the file at `path` changed before the
+    /// write, and `disk_sha256` is the hash seen there, which the row's Overwrite approves.
+    pub fn nif(path: std::path::PathBuf, disk_sha256: Option<String>) -> Self {
+        Self {
+            kind: RowKind::Nif,
+            entry: NotWritten {
+                path,
+                reason: engine::publish::NotWrittenReason::ChangedDuringExport,
+                disk_sha256,
+                staged_left: None,
+            },
+            selected: false,
+        }
+    }
+
     /// An overwrite is bound to the hash the row showed, so a row whose file could not be hashed cannot be approved.
     pub fn approvable(&self) -> bool {
         self.entry.disk_sha256.is_some()

@@ -3,7 +3,7 @@
 //! `MeshesModel::export_nif_edits`.
 use super::edit_doc::{self, EditDoc};
 use modscan::store::{ModRow, PathCopy, KIND_BSA, KIND_MOD};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Where the edit mod sits in MO2's priority order, relative to the NIF's other copies (spec §8.2).
 #[derive(Debug, Clone, PartialEq)]
@@ -86,8 +86,13 @@ pub enum ExportOutcome {
         rerun_pgpatcher: bool,
     },
     Blocked(String),
-    /// The file on disk is not one Tessalith wrote, and no Overwrite answer is for its bytes now: nothing written.
-    Foreign,
+    /// The file on disk at `path` (the export path) is not one Tessalith wrote, and no Overwrite answer is for its
+    /// bytes now, or it changed before the write: nothing written. `disk_sha256` is the hash seen there; the app lists
+    /// it as a `Nif` row of the not-written list, whose Overwrite approves that hash (Note LY).
+    Foreign {
+        path: PathBuf,
+        disk_sha256: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

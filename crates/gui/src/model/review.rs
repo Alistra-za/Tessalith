@@ -541,11 +541,15 @@ impl AppModel {
     }
 
     /// `open_review` for an overwrite (Note LY): Review holds `intent` (an open Review's earlier one is replaced) and
-    /// previews what its approvals do.
+    /// previews what its approvals do. An approval of a NIF row becomes that row's Overwrite answer for the hash it
+    /// showed (`app.rs` passes it to `MeshesModel::approve_nif_overwrites`), so Review's gate does not ask it again.
     pub(crate) fn open_review_with(&mut self, intent: Option<super::ExportIntent>) {
         let unwritable = self.also_toml_unwritable();
         if self.review.is_none() {
             self.currency.reconciled = false;
+        }
+        if let Some(i) = &intent {
+            self.nif_approvals = Some((i.approvals.clone(), false));
         }
         let review = self.review.get_or_insert_with(Review::default);
         review.toml_unwritable = unwritable;
@@ -1310,6 +1314,7 @@ impl AppModel {
         // still owes the NIF export (a Reload mid-export): those answers are its own (rule 7.4).
         self.nif_clear_answers_request |= self.nif_export_queued.is_none();
         self.nif_answer_request = None;
+        self.nif_approvals = None;
         self.review_json_cache.take();
         // Its queued export goes with it (Task 1.4's Close).
         self.continue_after_plan = None;

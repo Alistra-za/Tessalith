@@ -444,12 +444,21 @@ pub enum Dialog {
     Error(String),
 }
 
+/// Note LY: an overwrite's approvals: `publish::path_key` of each file to the exact path its row named and the hash
+/// the row showed (FS-C18).
+pub type Approvals = BTreeMap<String, (PathBuf, String)>;
+
+/// Note LY: the NIF-only Overwrite (no project) found no ticked NIF at the open NIF edit's export path.
+pub const NIF_NOT_OPEN: &str =
+    "Nothing was overwritten: the NIF edit open now does not write the ticked NIF. \
+     Open that NIF's edit and press Overwrite again.";
+
 /// Note LY: Overwrite on the not-written list. It is passed as a value through the one export it starts and is never
 /// read by a later one. `approvals` is `OverwriteScope::Approved`'s map: `publish::path_key` of each output to the
 /// exact path the row named and the hash the row showed (FS-C18). `revision` is `project_revision()` at the click.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportIntent {
-    pub approvals: BTreeMap<String, (PathBuf, String)>,
+    pub approvals: Approvals,
     pub scope: Option<export_scope::ExportScope>,
     pub revision: u64,
 }
@@ -1196,6 +1205,9 @@ pub struct AppModel {
     nif_export_queued: Option<Vec<PathBuf>>,
     /// The finished run's approved NIF paths, handed to the app once. An empty list authorizes no files.
     nif_export_due: Option<Vec<PathBuf>>,
+    /// Note LY: an overwrite's approvals (`ExportIntent::approvals`) for `app.rs` to give the NIF edits as Overwrite
+    /// answers (`MeshesModel::approve_nif_overwrites`), and whether the NIF export runs at once (the NIF-only route).
+    nif_approvals: Option<(Approvals, bool)>,
     /// Note CN: the last Also export's phase error (CN56), so its end is logged as an error, not a success.
     also_error: Option<String>,
     /// Note FW1: the phases the last Also export ran, each with whether it had failed files or an error. Empty for a
@@ -1521,6 +1533,7 @@ impl AppModel {
             nif_diff_request: None,
             nif_export_queued: None,
             nif_export_due: None,
+            nif_approvals: None,
             also_error: None,
             also_phases: Vec::new(),
             also_written: None,
@@ -1614,6 +1627,7 @@ impl AppModel {
             self.finish_export_result();
         }
         self.nif_export_due = None;
+        self.nif_approvals = None;
         self.weighting_follow.clear();
         self.reencode_follow = None;
         self.after_commit.clear();
@@ -3277,7 +3291,8 @@ impl AppModel {
     }
 
     /// `export_go` carrying an overwrite intent (Note LY): its scope is applied first, then the intent goes as a value
-    /// into the continuation that runs: the queued delivery, Review, or the export's start. Every other return drops it.
+    /// into the continuation that runs: the queued delivery, Review, the export's start, or with no project the NIF
+    /// edits alone (`overwrite_nifs_only`). Every other return drops it.
     fn export_go_with(&mut self, intent: Option<ExportIntent>) {
         // Ruling 3c-37: before the scope changes.
         if self.dialog_drops_click() {
@@ -3287,7 +3302,14 @@ impl AppModel {
             self.set_scope(i.scope.clone());
         }
         self.status_note = None;
-        if self.root.is_none() || self.refuse_failed_export_plan() {
+        // Review r2 I4: no project, no export but the NIF edits', which an overwrite reaches here.
+        if self.root.is_none() {
+            if let Some(i) = intent {
+                self.overwrite_nifs_only(i.approvals);
+            }
+            return;
+        }
+        if self.refuse_failed_export_plan() {
             return;
         }
         // A plan is in flight (just opened, or an edit): the items on screen are the previous plan's, so the checks
@@ -3305,6 +3327,38 @@ impl AppModel {
         }
         self.expand_scope_hosts();
         self.export_checks_with(intent);
+    }
+
+    /// Note LY, Note GH8: an overwrite with no project open. There is no texture run (`start_export_pass` needs a
+    /// project), so it goes to the NIF edits alone, as Review's Export does there (`run_continue`): `app.rs` gives the
+    /// approvals to the open NIF edit as Overwrite answers for the hashes the rows showed and, only when one is its
+    /// own export path, exports it at once (`nif_overwrite_started`).
+    fn overwrite_nifs_only(&mut self, approvals: Approvals) {
+        self.nif_approvals = Some((approvals, true));
+    }
+
+    /// Note LY: `app.rs` gave the NIF-only route's approvals to the open NIF edit; `answered` is its export path when
+    /// one named it, and the NIF export runs now. Then that `Nif` row leaves the list (a NIF refused at the write comes
+    /// back with the hash seen then; rows of other NIFs stay); otherwise nothing is written, the rows stay, and
+    /// Messages say why.
+    pub(crate) fn nif_overwrite_started(&mut self, answered: Option<&Path>) {
+        let Some(answered) = answered.map(engine::publish::path_key) else {
+            self.messages
+                .notify(messages::Severity::Warning, NIF_NOT_OPEN);
+            return;
+        };
+        let approved = |r: &export::NotWrittenRow| {
+            r.kind == export::RowKind::Nif && engine::publish::path_key(&r.entry.path) == answered
+        };
+        let rows = std::mem::take(&mut self.export.not_written);
+        let kept = rows.into_iter().filter(|r| !approved(r)).collect();
+        self.export.replace_not_written(kept);
+    }
+
+    /// Note LY: an overwrite's approvals for the NIF edits and whether to export them at once (see `nif_approvals`),
+    /// handed to `app.rs` once.
+    pub(crate) fn take_nif_approvals(&mut self) -> Option<(Approvals, bool)> {
+        self.nif_approvals.take()
     }
 
     /// The guards that stop an export outright, in order: the plan on screen is not the one for these sets, the

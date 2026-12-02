@@ -678,6 +678,9 @@ pub struct MeshesModel {
     pub nif_diff_view: Option<(String, Vec<String>)>,
     /// Note GD2: Review's Keep / Overwrite answers by lowercase data path, with the hash each was given for.
     nif_answers: HashMap<String, (export::GuardChoice, [u8; 32])>,
+    /// Note LY: the NIF exports refused since the app last took them (`take_nif_refused`), each an
+    /// `ExportOutcome::Foreign`, for the not-written list.
+    nif_refused: Vec<export::ExportOutcome>,
     /// Record backups named when Review opened, consumed when their pre-record succeeds.
     move_aside_shown: HashMap<String, PathBuf>,
     /// A Review or immediate export has captured its names. Closing Review clears them.
@@ -802,6 +805,7 @@ impl MeshesModel {
             export_running: false,
             nif_diff_view: None,
             nif_answers: HashMap::new(),
+            nif_refused: vec![],
             move_aside_shown: HashMap::new(),
             move_asides_frozen: false,
             foreign_cache: Default::default(),
