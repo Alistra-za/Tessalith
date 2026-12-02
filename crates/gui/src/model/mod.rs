@@ -6412,30 +6412,12 @@ impl AppModel {
 }
 
 /// Write and hash the image created by Duplicate.
-fn write_copy(mut input: impl std::io::Read, path: &Path) -> std::io::Result<String> {
-    use sha2::{Digest, Sha256};
-    use std::io::{ErrorKind, Write};
-
-    let mut out = std::fs::File::create_new(path)?;
-    let mut hash = Sha256::new();
-    let mut buf = [0; 8192];
-    let copied = loop {
-        let n = match input.read(&mut buf) {
-            Ok(0) => break Ok(hex::encode(hash.finalize())),
-            Ok(n) => n,
-            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) => break Err(e),
-        };
-        if let Err(e) = out.write_all(&buf[..n]) {
-            break Err(e);
-        }
-        hash.update(&buf[..n]);
-    };
-    drop(out);
-    copied.inspect_err(|_| {
-        // shortcut: the path may have been replaced, use handle-owned cleanup once persist_noclobber lands (SC-45).
-        let _ = std::fs::remove_file(path);
-    })
+///
+/// The copy is staged beside `path` and published whole, so a failed read leaves nothing at `path`; a name taken
+/// meanwhile is `AlreadyExists` and the file there is untouched.
+fn write_copy(input: impl std::io::Read, path: &Path) -> std::io::Result<String> {
+    engine::publish::publish_stream(path, input)?
+        .ok_or_else(|| std::io::ErrorKind::AlreadyExists.into())
 }
 
 /// Redo Duplicate only while the original destination is free.
@@ -6495,19 +6477,14 @@ mod tests {
 
     #[test]
     fn undo_keeps_a_replacement_swapped_in_at_the_end_of_duplicate() {
-        use std::io::{self, Read};
-        struct SwapAtEof<'a>(&'a Path);
-        impl Read for SwapAtEof<'_> {
-            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                std::fs::rename(self.0, self.0.with_extension("moved"))?;
-                std::fs::write(self.0, b"foreign")?;
-                Ok(0)
-            }
-        }
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("copy.png");
-        let input = b"image".as_slice().chain(SwapAtEof(&path));
-        let sha256 = write_copy(input, &path).unwrap();
+        let (from, to) = (path.clone(), path.with_extension("moved"));
+        let _hook = engine::publish::on_after_publish(&path, move || {
+            std::fs::rename(&from, &to).unwrap();
+            std::fs::write(&from, b"foreign").unwrap();
+        });
+        let sha256 = write_copy(&b"image"[..], &path).unwrap();
         assert_eq!(
             Some(&sha256),
             history::sha256_of(&path.with_extension("moved")).as_ref()
@@ -6519,6 +6496,30 @@ mod tests {
         };
         assert!(remove_created(&copy).unwrap_err().contains("undo keeps it"));
         assert_eq!(std::fs::read(path).unwrap(), b"foreign");
+    }
+
+    /// The copy is staged beside its name and published whole: while it is read, and after a read fails, nothing is at
+    /// the final name, and no staged file stays.
+    #[test]
+    fn a_failed_copy_leaves_nothing_at_the_final_name() {
+        use std::io::{self, Read};
+        struct SecondCallFails<'a>(&'a Path, u8);
+        impl Read for SecondCallFails<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.1 += 1;
+                if self.1 == 1 {
+                    buf[..5].copy_from_slice(b"first");
+                    return Ok(5);
+                }
+                assert!(!self.0.exists(), "a partial file is at the final name");
+                Err(io::Error::other("read failed halfway"))
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("partial.png");
+        assert!(super::write_copy(SecondCallFails(&path, 0), &path).is_err());
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]
