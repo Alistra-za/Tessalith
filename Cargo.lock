@@ -3158,6 +3158,7 @@ dependencies = [
  "encoders-sys",
  "engine",
  "image",
+ "lz4f",
  "modscan",
  "nif",
  "sdc-gui",

@@ -57,6 +57,8 @@ pub enum Command {
     Dilate(DilateArgs),
     /// Pack exported textures into Skyrim SE BSA archives.
     Pack(PackArgs),
+    /// List or extract Skyrim SE BSA archives.
+    Bsa(BsaArgs),
 }
 
 #[derive(Args)]
@@ -97,6 +99,39 @@ pub struct PackArgs {
     /// Also write a blank <Name>.esp that loads the archives.
     #[arg(long)]
     pub loader_plugin: bool,
+}
+
+#[derive(Args)]
+pub struct BsaArgs {
+    #[command(subcommand)]
+    pub cmd: BsaCmd,
+}
+
+#[derive(Subcommand)]
+pub enum BsaCmd {
+    /// List the files in an archive.
+    List {
+        archive: PathBuf,
+        /// Also print each file's SHA-256 (reads and decodes every file).
+        #[arg(long)]
+        sha256: bool,
+    },
+    /// Extract files from an archive.
+    Extract {
+        archive: PathBuf,
+        /// The folder the files go into.
+        #[arg(long)]
+        out: PathBuf,
+        /// Extract only this folder of the archive and everything below it.
+        #[arg(long, conflicts_with = "file")]
+        folder: Option<String>,
+        /// Extract only this file, by its stored name; may be given more than once.
+        #[arg(long)]
+        file: Vec<String>,
+        /// Replace files that are already there and differ.
+        #[arg(long)]
+        overwrite: bool,
+    },
 }
 
 #[derive(Args)]

@@ -10,6 +10,7 @@ macro_rules! err {
 }
 
 mod args;
+mod bsa;
 mod cancel;
 mod dilate;
 mod human;
@@ -147,6 +148,7 @@ fn run(cli: Cli) -> Result<i32, EngineError> {
         Command::Uv(a) => uv::run(a),
         Command::Dilate(a) => dilate::run(a),
         Command::Pack(a) => pack::run(a),
+        Command::Bsa(a) => bsa::run(a),
     }
 }
 
