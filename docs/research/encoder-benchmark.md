@@ -980,6 +980,40 @@ The engine's own BC6H at its default effort (`slowest`, the peak-preserving Very
 
 Mean mPSNR is 50.42 dB. The lowest peak ratio of the 18 is 0.91, where upstream `veryslow` kept 0.22 of venice_sunset's sun. The +0.099 dB over `veryslow_peak` matches the sum of the paired gains of patches 0004 and 0007 at that level above (+0.069 and +0.031).
 
+### BC6H max levels (2026-12-01, Note NG)
+
+`max` used to encode BC6H like `slowest`. It now has a level per type (ISPC TC patch 0009), each the type's default level plus search items that were tried one at a time on a spike branch:
+- **In-range sRGB-encoded colour:** `MaxValue` = `VeryslowValue` + NEIGH. The sets are the 15 skin bakes of the value-level work, each reduced to 1024 px on the long side (A1k), and the 100 blurred photos reduced to 512 px (B512). Scored as the value level's measurement was (Note NC4 in `.claude/DECISIONS.md`): the decoded value against the stored half, RGB PSNR on the 0 to 255 scale, SSIMULACRA2 on 16-bit PNGs.
+- **Real HDR:** `MaxPeak` = `VeryslowPeak` + Q3N + REFINE + WIDE3, on the 18 `hdr_real` images, scored with this section's own metrics (mPSNR, RMSLE, peak ratio and the peak-texel count of the guard).
+- **Items:** NEIGH moves the winner's quantised endpoints by 1 or 2 steps (up to 4 sweeps) and keeps a step only when the error drops and the mode's delta range still holds. Q3N refines four three-subset partition candidates, REFINE runs four refine passes for one and two partitions, WIDE3 tries every widened channel, IDXERR scores every index by the level's own error.
+- **Keep rule:** per image against the type's default level, 95 % Student-t interval on the mean difference. In range: SSIMULACRA2 above 0 on A1k or B512, with no mean below 0 and no PSNR interval below 0. HDR: mPSNR above 0, the set's worst peak ratio (capped at 1) not lower and the peak-texel failures not higher. AVX2 decides; the AVX-512 numbers are listed beside them, not gated.
+- **Time:** encode only, one thread, median of 3, on the Linux VM (i9-13900K) under Wine; only ratios are used. Defaults take 32.75 s (in range, A1k + B512) and 6.71 s (HDR).
+
+Each item alone, against the default level:
+
+| Item | In-range ΔSSIMULACRA2, A1k / B512 | In-range | Time | HDR ΔmPSNR (dB) | HDR | Time |
+|---|---|---|---|---|---|---|
+| Q3N | +0.007 / +0.015 | drop | 1.21 | +0.0085 [+0.0074, +0.0097] | keep | 1.21 |
+| REFINE | −0.004 / +0.035 | drop | 1.18 | +0.0101 [+0.0054, +0.0147] | keep | 1.16 |
+| WIDE3 | −0.005 / −0.002 | drop | 1.59 | +0.0023 [+0.0014, +0.0031] | keep | 1.60 |
+| NEIGH | **+0.071 / +0.441** | **keep** | 1.35 | +0.1587 [+0.1147, +0.2027] | drop | 1.42 |
+| IDXERR | −0.007 / −0.005 | drop | 2.05 | +0.0009 [−0.0009, +0.0028] | drop | 2.14 |
+
+**What ships**
+
+| Level | Type | Items | Gain over the default (AVX2) | Time |
+|---|---|---|---|---|
+| `MaxValue` | in-range colour | NEIGH | SSIMULACRA2 +0.0707 [+0.0501, +0.0913] (A1k), +0.4409 [+0.3597, +0.5220] (B512); RGB PSNR +0.24 and +0.22 dB | 1.35 |
+| `MaxPeak` | real HDR | Q3N + REFINE + WIDE3 | mPSNR +0.0210 dB [+0.0166, +0.0253]; worst peak ratio stays 0.909892, 22 peak-texel failures before and after | 2.32 |
+
+- **Neither is a large gain.** The bar was +0.8 SSIMULACRA2 on a set, or +0.3 dB mPSNR on HDR. The owner shipped both anyway. Each is a consistent paired win: SSIMULACRA2 up on 15 of 15 A1k and 93 of 100 B512 images, mPSNR up on 18 of 18 HDR images, at 2.4 times the default's time or less.
+- **AVX-512** (not gated): in range +0.1007 [+0.0799, +0.1216] (A1k) and +0.4472 [+0.3660, +0.5285] (B512) SSIMULACRA2; HDR +0.0210 dB [+0.0167, +0.0254].
+- **NEIGH on HDR** gains more (+0.1587 dB, +0.1680 with the other three) but the worst peak ratio of the set falls from 0.909892 to 0.900096 (dreifaltigkeitsberg; the capped ratio falls on 3 images), so HDR does not take it. The owner agreed: "drop for hdr".
+- **REFINE on in-range:** its A1k SSIMULACRA2 mean is −0.004 (interval across 0) and B512's is +0.035, so it is a drop; its worst image by PSNR, ScatteredLeaves008 (−0.62 dB), has a blue channel spanning codes 0000 to 2411 with zeros. The value metric weights a zero-exponent texel at about 2^-26, so a decode landing that channel many octaves too high costs almost nothing in the kernel. That is a limit of the metric REFINE exposes, not a REFINE fault.
+- **Q3N on in-range** gained on the full-size sets (A +0.0077, B +0.0104) and does not on A1k and B512 (both intervals cross 0). The owner asked for smaller sets to keep the trial runs short, so the full-size runs were stopped and are not used.
+- **Bytes:** levels 0 to 6 on SSE2, AVX2 and AVX-512 write the same bytes as before (2793 of 2793 corpus hashes).
+- **A Rust refinement of the same blocks is still being measured.** It may change which level a type uses; this section is amended then.
+
 ## Other findings
 
 ### Rate-distortion optimisation

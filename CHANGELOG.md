@@ -20,6 +20,7 @@
     - `--set reencode=true` opts in every DDS input of the project. Leave it out when `sdc.toml` already opts in the files you want (the GUI's **Re-encode this file** writes that).
     - `--on-existing overwrite` encodes every output again, and replaces files Tessalith has no record of.
   - BC6H colour files written before 3.3.0 hold linear values. Convert them again from their original source, not from the DDS. `if-changed` keeps them. To encode the kept outputs again, run `sdc convert <project> --recursive --on-existing if-changed --ev --property bc6h_uf16` for BC6H (a file the new source rule refuses is blocked with `FMT-BC6H-SOURCE`) and `sdc convert <project> --recursive --on-existing if-changed --ev --property rgba16f` for RGBA16F.
+- BC6H at **Max** effort now has a deeper search than **Slowest**, one for each kind of map. A sRGB-encoded colour map with no value above 1.0 gains +0.07 and +0.44 SSIMULACRA2 on two test sets (about +0.2 dB RGB PSNR) for about 1.35 times the encode time; real HDR, such as a sky or a glow above 1.0, gains +0.02 dB mPSNR for about 2.3 times the time. Slowest and lower efforts write the same bytes as before. Under `if-changed`, a BC6H output made at Slowest or lower is encoded again when you ask for Max, and `hdr_sky` outputs from earlier versions are otherwise kept: to encode them again, run `sdc convert <project> --recursive --on-existing if-changed --ev --property hdr_sky`. Numbers: docs/research/encoder-benchmark.md#bc6h-max-levels-2026-12-01-note-ng.
 
 ## 3.2.0
 

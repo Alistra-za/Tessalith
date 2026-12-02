@@ -187,7 +187,7 @@ excludes 0.
 - **A new `max` effort level** (`encoder.effort = "max"`, DECISIONS Note BZ) maps to bc7e's
   `bc7e_compress_block_params_init_sdc_max`: `veryslow`'s search with 4 partitions tried and fully refined,
   uber 4, two least-squares passes and the quantised endpoint search. It is off by default and about 2.7× the
-  time of `veryslow`. BC6H under `max` uses the peak-preserving ISPC `veryslow`, as `slowest` does.
+  time of `veryslow`. BC6H under `max` has its own levels since 3.3 ([BC6H max levels](encoder-benchmark.md#bc6h-max-levels-2026-12-01-note-ng)).
 - **The default is unchanged.** `crates/encoders-sys/tests/level_identity.rs` pins the output of every shipped
   level for both perceptual and both exact-opaque settings; the patch leaves all of them byte-identical, and
   `cargo test -p engine --test golden` passes.

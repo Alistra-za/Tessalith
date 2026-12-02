@@ -176,7 +176,7 @@ A source that fails the second test greys BC6H in the picker and blocks it with 
 
 **What it costs.** The same file size as BC7, and no alpha channel in the file.
 
-**How it was measured.** PSNR against the source on the sRGB 0 to 255 scale, per image, for BC6H's value search (`veryslow`, `slowest` or `max`) against BC7 at `veryslow`. Lower BC6H efforts were not measured (Note NC4 has the method and the time cost). <!-- D:NC10 -->
+**How it was measured.** PSNR against the source on the sRGB 0 to 255 scale, per image, for BC6H's value search at `veryslow` (`slowest` writes the same bytes; `max` adds a search, see [its row](Project-Config-Fields.md#encoder)) against BC7 at `veryslow`. Lower BC6H efforts were not measured (Note NC4 has the method and the time cost). <!-- D:NC10 -->
 
 ### BC7 per-type settings
 
