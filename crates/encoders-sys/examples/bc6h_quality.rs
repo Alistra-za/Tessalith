@@ -575,7 +575,11 @@ fn joined<'a>(a: &Index<'a>, b: &Index<'a>, set: &str) -> Res<Vec<(&'a str, &'a 
 }
 
 fn known_level(l: &str) -> Res<()> {
-    if LEVELS.iter().any(|k| level_name(*k) == l) {
+    if LEVELS
+        .iter()
+        .chain(&MAX_LEVELS)
+        .any(|k| level_name(*k) == l)
+    {
         Ok(())
     } else {
         Err(format!("unknown level {l}").into())
@@ -678,8 +682,10 @@ fn compare(args: &[String]) -> Res<()> {
 fn compare_levels(before: &[Row], after: &[Row]) -> Res<String> {
     let has = |rows: &[Row], l: &str| rows.iter().any(|r| r.level == l);
     let mut s = String::new();
-    for l in LEVELS.map(level_name) {
+    for l in LEVELS.iter().chain(&MAX_LEVELS).map(|k| level_name(*k)) {
         match (has(before, l), has(after, l)) {
+            // A max level only `run --level 7|8` writes: in neither file, nothing to say.
+            (false, false) if MAX_LEVELS.iter().any(|k| level_name(*k) == l) => {}
             (true, false) => writeln!(s, "== {l}: in the before file only, no comparison")?,
             (false, true) => writeln!(s, "== {l}: in the after file only, no baseline")?,
             _ => s += &compare_pair(before, after, l, l)?,
@@ -1735,6 +1741,34 @@ mod tests {
         let after = levels_csv(&LEVELS, &[("hdr_real", "b", "veryslow")]);
         let e = compare_levels(&before, &after).unwrap_err();
         assert!(e.to_string().contains("only one file: b"), "{e}");
+    }
+
+    /// The max levels are in a CSV only when `run --level 7|8` wrote them; `compare --pair max_peak:max_peak` and the
+    /// default comparison cover them, and the default one says nothing of a max level neither file holds.
+    #[test]
+    fn compare_covers_the_max_levels() {
+        let rows = [
+            ("hdr_real", "a", "max_peak"),
+            ("hdr_grad", "g", "max_peak"),
+            ("hdr_real", "a", "max_value"),
+            ("hdr_grad", "g", "max_value"),
+        ];
+        let a = csv(&rows);
+        let s = compare_pair(&a, &a, "max_peak", "max_peak").unwrap();
+        assert!(
+            s.contains("== max_peak (before) vs max_peak (after)"),
+            "{s}"
+        );
+        let s = compare_levels(&a, &a).unwrap();
+        for l in ["max_value", "max_peak"] {
+            assert!(
+                s.contains(&format!("== {l} (before) vs {l} (after)")),
+                "{s}"
+            );
+        }
+        let seven = levels_csv(&LEVELS, &[]);
+        let s = compare_levels(&seven, &seven).unwrap();
+        assert!(!s.contains("max_"), "{s}");
     }
 
     #[test]

@@ -2730,6 +2730,20 @@ fn search_max_peak_wide_witnesses() {
     record_witness_search("narrow_spans", narrow_spans, 1 << 12, &levels);
 }
 
+/// Records VeryslowValue's bytes on `narrow_spans` (`i in 0..1 << 12`) for `VALUE_WIDE_GUARD`: run it on the patch 0009
+/// objects and on objects with WIDE3 forced on at every level, and keep an index whose bytes differ between the two on
+/// all three paths. Run it with `SDC_TEST_AVX512=1` so AVX-512 is included.
+#[test]
+#[ignore = "record the WIDE3 leak guard: run on the patch 0009 objects and on objects with WIDE3 forced on"]
+fn search_value_wide_guard() {
+    record_witness_search(
+        "narrow_spans",
+        narrow_spans,
+        1 << 12,
+        &[Bc6hLevel::VeryslowValue],
+    );
+}
+
 /// Records the MaxPeak witness search (`two_cluster`, `i in 0..1 << 12`, VeryslowPeak and MaxPeak) for
 /// `MAX_PEAK_WITNESS`. Run it with `SDC_TEST_AVX512=1` so AVX-512 is included.
 #[test]
@@ -2776,19 +2790,49 @@ const MAX_PEAK_WIDE_WITNESS: (u32, [[u8; 16]; 3]) = (1, [
     [0x1a, 0xb4, 0x3e, 0x60, 0x66, 0xab, 0xb3, 0x39, 0x56, 0xf1, 0x77, 0x04, 0xa3, 0xc3, 0xfe, 0x4e],
 ]);
 
+/// From `search_value_wide_guard`: the `narrow_spans` index and the bytes VeryslowValue (level 6) writes on SSE2, AVX2
+/// and AVX-512 (in `IspcTarget::ALL` order), the first index whose bytes change when WIDE3 is forced on at every level
+/// (329 of the 4096 searched change on at least one path; index 0 on all three). Recorded on Windows on an AMD Ryzen 7
+/// 9800X3D, 2026-12-01, from the ISPC TC patch 0009 objects. The three paths write the same bytes.
+#[rustfmt::skip]
+const VALUE_WIDE_GUARD: (u32, [[u8; 16]; 3]) = (0, [
+    [0x56, 0x10, 0xbf, 0x23, 0x9a, 0x11, 0xcf, 0x0f, 0x6b, 0xc1, 0x71, 0xc4, 0x02, 0x49, 0x0e, 0xf5],
+    [0x56, 0x10, 0xbf, 0x23, 0x9a, 0x11, 0xcf, 0x0f, 0x6b, 0xc1, 0x71, 0xc4, 0x02, 0x49, 0x0e, 0xf5],
+    [0x56, 0x10, 0xbf, 0x23, 0x9a, 0x11, 0xcf, 0x0f, 0x6b, 0xc1, 0x71, 0xc4, 0x02, 0x49, 0x0e, 0xf5],
+]);
+
+/// WIDE3 is MaxPeak's alone (patch 0009): a block it changes is written as before at level 6 (VeryslowValue), which
+/// has no max bit. A WIDE3 that leaks into the other levels changes these bytes. Skipped on an Intel CPU, like the
+/// pins (Note JC).
+#[test]
+fn wide3_does_not_reach_the_value_level() {
+    if encoders_sys::skip_byte_pins() {
+        eprintln!("skipped: byte pins are the Ryzen's (Note JC)");
+        return;
+    }
+    let (i, want) = VALUE_WIDE_GUARD;
+    let px = narrow_spans(i);
+    for target in paths() {
+        let slot = IspcTarget::ALL.iter().position(|t| *t == target).unwrap();
+        assert_eq!(
+            encode_block(&px, Bc6hLevel::VeryslowValue, target),
+            want[slot],
+            "{target:?} narrow_spans {i}: VeryslowValue"
+        );
+    }
+}
+
 /// The witness check: on every path in `paths()`, `blocks(i)` at `level` writes other bytes than at `base`, the level
 /// it extends, those bytes are the recorded ones, and they are certainly better than `base`'s (`err_bounds`: E_hi at
 /// `level` < E_lo at `base`). Before patch 0009 the max levels encode as their base levels, so the first check fails
-/// there. Skipped on an Intel CPU, like the pins: the bytes are the Ryzen's (Note JC).
+/// there. On an Intel CPU only that first check runs, like the pins: the bytes are the Ryzen's (Note JC).
 fn check_max_witness(
     witness: (u32, [[u8; 16]; 3]),
     blocks: fn(u32) -> [[u16; 4]; 16],
     level: Bc6hLevel,
     base: Bc6hLevel,
 ) {
-    if encoders_sys::skip_byte_pins() {
-        return;
-    }
+    let skip_bytes = encoders_sys::skip_byte_pins();
     let (i, want) = witness;
     let px = blocks(i);
     for target in paths() {
@@ -2799,6 +2843,9 @@ fn check_max_witness(
             now, before,
             "{target:?} witness {i}: {level:?} equals {base:?}"
         );
+        if skip_bytes {
+            continue;
+        }
         assert_eq!(now, want[slot], "{target:?} witness {i}: {level:?}");
         let (lo, hi) = err_bounds(&px, &decode_halves(&now));
         let (base_lo, base_hi) = err_bounds(&px, &decode_halves(&before));
