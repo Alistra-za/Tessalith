@@ -11,11 +11,11 @@ For mod authors tuning a mesh, the Meshes view lets you edit its shader, alpha a
 
 Click the **Edit** button beside the selected NIF's name. Click it again to close the panel. If a rescan drops the row, **Edit** stays beside the name so you can retry the save and close. <!-- D:LD8 --> The panel shows the NIF's data path and source. In the mesh list, **Edit pending** marks edits to export, **Edited** marks an unchanged export and **Edit conflict** marks a conflict. Tessalith skips copies from an `sdc NIF Edits` folder or a folder that holds the export record for that NIF, so you edit the source mesh. <!-- D:GQ3 -->
 
-**Cards.** In edit mode the shape cards get a **Root** card first, then one card per shape. Click a card's header to select it; the tabs below edit it, and a line under the tab strip names it (“Editing: BodyMesh”). Hover the name for its NIF block type. <!-- D:LD10 --> **Show only this shape** hides the other shapes in the 3D view. A change to the shader type, a flag, the alpha or a texture path shows on its card at once.
+**Cards.** In edit mode the shape cards get a **Root** card first, then one card per shape. Click a card's header to select it; the tabs below edit it, and a line under them names it (“Editing: BodyMesh”). Hover the name for its NIF block type. <!-- D:LD10 --> **Show only this shape** hides the other shapes in the 3D view. A shader type, flag, alpha or texture path change shows on its card at once.
 
 ## Tabs
 
-- **Shader** edits the selected shape's texture slots, shader type, **Texture wrap**, per-type fields and **Shader flags 1** and **Shader flags 2**. Hover the flag headers for their NifSkope names. Slots count from 1. True PBR uses the set editor's names for slots 3 and 7. A flag list with a warning starts open.
+- **Shader** edits the selected shape's texture slots, shader type, **Texture wrap**, per-type fields and **Shader flags 1** and **Shader flags 2**. Hover a flag header for its NifSkope name. Slots count from 1; True PBR uses the set editor's names for slots 3 and 7. A flag list with a warning starts open.
 - **Alpha** edits the shape's alpha settings. A blend pair the engine mapping does not cover is drawn as stored and marked **Not verified in game**.
 - **Controllers** lists the shape's controllers and edits their keys: [NIF animation](GUI-NIF-Animation.md#the-controllers-tab).
 - **Extra data** lists the extra data of the root or the selected shape: BSXFlags bits, string, integer, boolean and float values, BSInvMarker. **Add to root**, **Add to shape** and **Remove** change the list. Each row shows its own warnings under it, for example "BSXFlags must be named BSX". A **Known** list above the type and name fills in an entry the game or a plugin reads, with its type, name and a starting value. On a shape: **AnisotropicAlphaMaterial** (Community Shaders see-through look; starts at 3, woven fabric). On the root: **BSX**, **INV**, **HDT Skinned Mesh Physics Object** (type the physics xml path in **Value**; Add stays off until you do) and **Prn (unconfirmed)** (the skeleton node the item attaches to; not checked against a source yet). An entry that goes on the other owner is greyed ("Goes on the root", "Goes on a shape"), and so is one this owner already has ("Already on this root"). **Custom…** keeps free typing for anything else. BODYTRI is not offered: BodySlide and Outfit Studio write it. **Heel height (RaceMenu)** (shapes only; on the root: "The game ignores heel height here. Put it on a shape.") raises the actor so heels stand on the ground. It starts at the shape's stored value, **Calculate** fills it from the lowest point of the shape in bind pose (rounded to 0.1, still editable), and **Set heel height** writes it: the shape's HH_OFFSET is changed in place or added, and an SDTA the shape already has gets the same height in its NPC entry (a new SDTA only when **Also write SDTA** is ticked). It says when an earlier shape's heel height wins, and for `_0`/`_1` files it reminds you to apply the same value to the other weight file. Heel data anywhere but on a shape, and on a shape after the first shape in the scene that has some, warns under its row. A negative height says it lowers the actor. When the shape's HH_OFFSET is not a number the editor can set (another type), Set heel height stays off until that row is removed.
@@ -40,7 +40,7 @@ Values are never clamped. A value outside the range the game expects, or a flag 
 
 **Pending edits (N).** Every edit is a row in this list under the file name, named in words ("BodyMesh: Shader flags 1"). A slider drag is one row. **Revert** removes that edit. A row in red did not apply, with the reason.
 
-**Undo.** With the NIF editor visible, **Undo NIF edit** and **Redo NIF edit** act on that NIF. Hover either for the step's full name. With no NIF edit open, or when a docked tool covers Meshes, the header, command palette and **Ctrl+Z** / **Ctrl+Y** use the shared project history. If your last project edit changed a texture, **Undo** in Settings reverses that texture edit. The status line names the step while the tool covers Meshes. <!-- D:JY13,JY15,JY20 -->
+**Undo.** With the NIF editor visible, **Undo NIF edit** and **Redo NIF edit** act on that NIF. Hover either for the step's full name. With no NIF edit open, or when a docked tool covers Meshes, the header, command palette and **Ctrl+Z** / **Ctrl+Y** use the shared project history, and the status line names the step. If your last project edit changed a texture, **Undo** in Settings reverses it. <!-- D:JY13,JY15,JY20 -->
 
 **Source changed.** If the source NIF changes on disk (a mod update), the edits are re-applied by name and role, not by position. The panel says "Source changed: N applied, M conflicts". A conflicting edit has **Take source** (drop your edit) and **Keep mine** (keep it on top of the new source).
 
@@ -62,7 +62,7 @@ Look for **Draft saved in** at the bottom of the edit panel. **Show in Explorer*
 
 When you switch or close projects, Tessalith saves any outstanding edits with their project and ends that edit session. The selected NIF can reopen with the edits for the project you switched to. If the project save fails, Tessalith tries to keep an autosave and lists its path in **Messages**. If the edits can't be recovered, the session stays open and the panel tells you why. Edits made without a project carry into the next project you open. If it has edits for the same mesh, the newer edits win. <!-- D:LD4,LD12 -->
 
-If Tessalith finds an unexported draft in the export folder, your next change moves it to the current draft location. An exported record stays where it is. <!-- D:LD3 --> Choosing a different export folder leaves your draft in place. If that folder holds the source mesh itself, the row is blocked and tells you why. <!-- D:HS12 -->
+An unexported draft found in the export folder moves to the current draft location on your next change; an exported record stays. <!-- D:LD3 --> Choosing a different export folder leaves your draft in place. If that folder holds the source mesh itself, the row is blocked and says why. <!-- D:HS12 -->
 
 ### After an export
 
@@ -70,7 +70,7 @@ If the NIF was written but its record wasn’t saved, export again. If you undid
 
 ### A file Tessalith did not write
 
-If Tessalith has no record of the installed NIF, another project owns it, or its bytes differ from the recorded export, Review asks whether to keep the file or overwrite it. Until you answer, Export skips that NIF. With no edits, it refuses an unrecorded file and explains why. An answer counts for one export, and only while the file on disk is the one you answered for: a file that changed since says "changed on disk since you answered" and asks again. The row's **Diff…** switches to the Meshes view and opens the edit panel's list of the blocks that differ.
+If Tessalith has no record of the installed NIF, another project owns it, or its bytes differ from the recorded export, Review asks whether to keep the file or overwrite it. Until you answer, Export skips that NIF. With no edits, it refuses an unrecorded file and explains why. An answer counts for one export, and only while the file on disk is the one you answered for: a file that changed since says "changed on disk since you answered" and asks again. If that file is gone when the export writes, nothing is created and the row stays listed; export again to write it as new. The row's **Diff…** switches to the Meshes view and opens the edit panel's list of the blocks that differ.
 
 ## PGPatcher and the game
 
@@ -78,7 +78,7 @@ The toggle reads **In game** and **Source** with or without an edit open; while 
 
 ### In game and Source while editing
 
-In game runs Tessalith's PGPatcher simulation on your edited NIF and shows still materials. It follows PGPatcher 2.3.1: loose JSON only, no modrules priority, read at the last scan. The JSON is read in the background when the edit opens, and a folder scan has no MO2 instance, so In game says no JSON was read. PGPatcher's real output, made from the unedited NIF, is not shown while you edit. For the selected shape a line says what happened:
+In game runs Tessalith's PGPatcher simulation on your edited NIF and shows still materials. It follows PGPatcher 2.3.1: loose JSON only, no modrules priority, read at the last scan. The JSON is read in the background when the edit opens; a folder scan has no MO2 instance, so In game says no JSON was read. PGPatcher's real output, from the unedited NIF, is not shown while you edit. For the selected shape a line says what happened:
 
 - No JSON matches it, it is already PBR, or a file is not applied (amber, with the reason; the next file can still match).
 - PGPatcher skips it (`PG_IGNORE`, amber).

@@ -269,7 +269,9 @@ fn json_line_text(l: &JsonLine, unchosen: Option<&Path>) -> String {
         (DiskState::New, _) => format!("{path}: will be written"),
         (DiskState::Ours, _) => format!("{path}: will be replaced (written by Tessalith)"),
         (DiskState::Edited, JsonKind::PgPatcher) => format!("{path}: edited outside Tessalith"),
-        (DiskState::Edited, _) => format!("{path}: edited outside Tessalith — kept, with a note"),
+        (DiskState::Edited, _) => {
+            format!("{path}: edited outside Tessalith; kept and listed under Not written")
+        }
         (DiskState::Unreadable, _) => format!("{path}: cannot be read; kept"),
         (DiskState::Link, _) => format!("{path}: {LINK_TEXT}"),
     }
