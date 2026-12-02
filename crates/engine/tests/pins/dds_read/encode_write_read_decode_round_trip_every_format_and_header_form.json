@@ -1,0 +1,17 @@
+{
+  "format=bc1:header=Auto:srgb=false:level=0": {"fnv": "47adfa8fc241f53e", "bytes": 1152, "blocks": 18},
+  "format=bc1:header=Auto:srgb=false:level=1": {"fnv": "c5d506d1f96f5d56", "bytes": 288, "blocks": 6},
+  "format=bc1:header=Auto:srgb=false:level=2": {"fnv": "dc446ef5a2b15958", "bytes": 72, "blocks": 2},
+  "format=bc1:header=Auto:srgb=false:level=3": {"fnv": "38c8bb39fdc8b370", "bytes": 12, "blocks": 1},
+  "format=bc1:header=Auto:srgb=false:level=4": {"fnv": "090c8bbab4cc90ea", "bytes": 4, "blocks": 1},
+  "format=bc1:header=Auto:srgb=true:level=0": {"fnv": "47adfa8fc241f53e", "bytes": 1152, "blocks": 18},
+  "format=bc1:header=Auto:srgb=true:level=1": {"fnv": "c5d506d1f96f5d56", "bytes": 288, "blocks": 6},
+  "format=bc1:header=Auto:srgb=true:level=2": {"fnv": "dc446ef5a2b15958", "bytes": 72, "blocks": 2},
+  "format=bc1:header=Auto:srgb=true:level=3": {"fnv": "38c8bb39fdc8b370", "bytes": 12, "blocks": 1},
+  "format=bc1:header=Auto:srgb=true:level=4": {"fnv": "090c8bbab4cc90ea", "bytes": 4, "blocks": 1},
+  "format=bc1:header=Dx10:srgb=false:level=0": {"fnv": "47adfa8fc241f53e", "bytes": 1152, "blocks": 18},
+  "format=bc1:header=Dx10:srgb=false:level=1": {"fnv": "c5d506d1f96f5d56", "bytes": 288, "blocks": 6},
+  "format=bc1:header=Dx10:srgb=false:level=2": {"fnv": "dc446ef5a2b15958", "bytes": 72, "blocks": 2},
+  "format=bc1:header=Dx10:srgb=false:level=3": {"fnv": "38c8bb39fdc8b370", "bytes": 12, "blocks": 1},
+  "format=bc1:header=Dx10:srgb=false:level=4": {"fnv": "090c8bbab4cc90ea", "bytes": 4, "blocks": 1}
+}

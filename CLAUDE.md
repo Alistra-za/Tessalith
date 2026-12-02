@@ -9,8 +9,8 @@ Tessalith converts source images into DDS textures for Skyrim SE/AE. It has a GU
 | `texcore` | crates/texcore | DDS reader/writer, pixel decoders, sRGB and game-gamma curves, cube maths, image loading (feature `load`). No C or C++; never depends on `engine` (Note HX) |
 | `sdc-gui` | crates/gui | egui + wgpu GUI (`tessalith.exe`); kittest tests |
 | `sdc` | crates/cli | CLI (`sdc.exe`) |
-| `bcenc` | crates/bcenc | rgbcx's block encoders in Rust (BC1, BC3, BC4, BC5), which the engine encodes those formats with; no dependencies; `encoders-sys` is its test reference (Note HY) |
-| `encoders-sys` | crates/encoders-sys | FFI to vendored encoders (bc7e, ISPC TC, rgbcx); objects are vendored, no ISPC compiler needed. rgbcx is the reference for `bcenc`'s tests; the engine does not call rgbcx's block encoders |
+| `bcenc` | crates/bcenc | rgbcx's block encoders in Rust (BC1, BC3, BC4, BC5), which the engine encodes those formats with; no dependencies; pinned hashes of rgbcx's output are its test reference (Note NE) |
+| `encoders-sys` | crates/encoders-sys | FFI to vendored encoders (bc7e, ISPC TC); objects are vendored, no ISPC compiler needed |
 | `modscan`, `vfs`, `esp`, `nif`, `render3d`, `pgpsim` | crates/… | MO2 scan store, BSA reading, plugin/NIF parsing, 3D preview, PGPatcher simulation |
 
 A sibling "NIF team" owns `modscan`, `vfs`, `esp`, `nif`, `render3d` and `pgpsim`. It works on `nif/*` branches; the owner merges `nif/main` into `main`. Change those crates only when the task says so. Record what you changed in a DECISIONS note and in a line for the NIF team's handoff file (see CLAUDE.local.md).
@@ -36,7 +36,7 @@ Build folders fill the drive fast: one reaches 50–170 GB.
 
 ## Hard rules
 - **Goldens are byte-identical.** Encoded output must not change unless a DECISIONS note says why. If a golden would change, stop and say so.
-- **A measured speed change may alter bytes in an unreleased version** (owner, 2026-11-27). Its DECISIONS note names the affected paths, records the timing and decoded-quality results, specifies CPU-independent arithmetic, and names the `encode_version` arms (or approved format tag) it sets, once for that release. Re-pin only the fixture keys the note explains. Output still matches across Intel and AMD and across the base and AVX2 paths (AVX2 does not imply FMA; HZ and JC are the only allowed splits). A `bcenc` change also amends Note HY or keeps the rgbcx-compatible path beside the new one.
+- **A measured speed change may alter bytes in an unreleased version** (owner, 2026-11-27). Its DECISIONS note names the affected paths, records the timing and decoded-quality results, specifies CPU-independent arithmetic, and names the `encode_version` arms (or approved format tag) it sets, once for that release. Re-pin only the fixture keys the note explains. Output still matches across Intel and AMD and across the base and AVX2 paths (AVX2 does not imply FMA; HZ and JC are the only allowed splits). A `bcenc` change that alters bytes amends Note HY, bumps the `encode_version` arms per Note DM, and re-pins with `SDC_ACCEPT_PINS=1`, naming the pins it changed (Note NE4).
 - **Tests never touch the real user data folders**: `%LOCALAPPDATA%\sdc` (scan.db, logs) and `%APPDATA%\sdc` (gui.toml, presets). Use temp dirs.
 - **Tests that need the owner's game or mod data** stay `#[ignore = "<what it needs>"]` or gated on an `SDC_*` environment variable, and a gated test prints its reason (`eprintln!("skipped: ...")`) before it returns (`it::return_scan::every_early_return_in_a_test_says_why`, Note LH3).
 - **No game or mod assets in the repo**: no `.dds`, `.bsa`, `.esp` or real textures. Fixtures are generated in tests. The exceptions are the pinned CS shader source in `crates/render3d/shaders/cs/` (Note GT) and the eight crop sheets in `docs/img/research/bc1-channel-weighted/` (owner, 2026-11-29, LY1). The pre-commit hook fails a staged `.dds`, `.bsa`, `.ba2`, `.esp`, `.esm` or `.esl`.

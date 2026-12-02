@@ -1,0 +1,20 @@
+{
+  "radius=04:cut=001:perceptual=false": {"fnv": "60c1ddc08dca5dca", "bytes": 7200, "blocks": 450},
+  "radius=04:cut=001:perceptual=true": {"fnv": "c39259355dd56485", "bytes": 7200, "blocks": 450},
+  "radius=04:cut=128:perceptual=false": {"fnv": "d0ae740aab1cd6db", "bytes": 7200, "blocks": 450},
+  "radius=04:cut=128:perceptual=true": {"fnv": "9f7c51b8260b96e8", "bytes": 7200, "blocks": 450},
+  "radius=04:cut=255:perceptual=false": {"fnv": "12b7fe658d38644a", "bytes": 7200, "blocks": 450},
+  "radius=04:cut=255:perceptual=true": {"fnv": "b83e313f9270aec1", "bytes": 7200, "blocks": 450},
+  "radius=05:cut=001:perceptual=false": {"fnv": "b1e35ff623294000", "bytes": 7200, "blocks": 450},
+  "radius=05:cut=001:perceptual=true": {"fnv": "00d2204ecf0bac2b", "bytes": 7200, "blocks": 450},
+  "radius=05:cut=128:perceptual=false": {"fnv": "6331a7ea65fc15b1", "bytes": 7200, "blocks": 450},
+  "radius=05:cut=128:perceptual=true": {"fnv": "feeedad8754770b2", "bytes": 7200, "blocks": 450},
+  "radius=05:cut=255:perceptual=false": {"fnv": "6c8a33dfa027516c", "bytes": 7200, "blocks": 450},
+  "radius=05:cut=255:perceptual=true": {"fnv": "bebea24d573a9b2f", "bytes": 7200, "blocks": 450},
+  "radius=10:cut=001:perceptual=false": {"fnv": "d59bcecd93780ac8", "bytes": 7200, "blocks": 450},
+  "radius=10:cut=001:perceptual=true": {"fnv": "cb1d525243afb45f", "bytes": 7200, "blocks": 450},
+  "radius=10:cut=128:perceptual=false": {"fnv": "720f303f8337c388", "bytes": 7200, "blocks": 450},
+  "radius=10:cut=128:perceptual=true": {"fnv": "2e145d423789aff7", "bytes": 7200, "blocks": 450},
+  "radius=10:cut=255:perceptual=false": {"fnv": "b414efad74df3490", "bytes": 7200, "blocks": 450},
+  "radius=10:cut=255:perceptual=true": {"fnv": "c42c1b97e6f8d137", "bytes": 7200, "blocks": 450}
+}

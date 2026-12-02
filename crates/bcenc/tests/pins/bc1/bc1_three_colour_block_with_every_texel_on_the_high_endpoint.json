@@ -1,0 +1,6 @@
+{
+  "allow_3color=false:perceptual=false": {"fnv": "3a59842017a0ee2d", "bytes": 8, "blocks": 1},
+  "allow_3color=false:perceptual=true": {"fnv": "3a59842017a0ee2d", "bytes": 8, "blocks": 1},
+  "allow_3color=true:perceptual=false": {"fnv": "3a59842017a0ee2d", "bytes": 8, "blocks": 1},
+  "allow_3color=true:perceptual=true": {"fnv": "e47cdddab686d029", "bytes": 8, "blocks": 1}
+}

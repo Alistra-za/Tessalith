@@ -1,6 +1,7 @@
 //! `bcenc`: rgbcx's block encoders in Rust. A port of rgbcx from bc7enc_rdo commit b943862 with Tessalith's patches
-//! (MIT or public domain, `crates/encoders-sys/vendor/bc7enc_rdo/LICENSE`). The vendored C++ in `encoders-sys` is the
-//! specification and the reference every test compares with. No dependencies, no mutable global state (two sets of
+//! (MIT or public domain, `crates/encoders-sys/vendor/bc7enc_rdo/LICENSE`). The C++ rgbcx is the specification; the
+//! tests compare with pinned hashes of its bytes, written while it was vendored in `encoders-sys` (it left the build
+//! after commit e2423519). No dependencies, no mutable global state (two sets of
 //! tables are built once in a `OnceLock`). `unsafe` has two uses, each call with a `// SAFETY:` comment: calling a
 //! `#[target_feature(enable = "sse2")]` function of a module compiled only where the target has SSE2
 //! (`bc1/sels/sse2.rs`, `bc1/order_keys/sse2.rs` and `mod sse2` in `bc4.rs`), where Rust asks for the block even though
@@ -211,7 +212,7 @@ fn channel_on(path: Path, px: &[[u8; 4]; 16], allow_3color: bool, search: Bc1Sea
 }
 
 /// [`bc1_encode_block`] at rgbcx level `level`, one of [`bc1::LEVELS`] (`rgbcx::encode_bc1(level, .., allow_3color,
-/// false)`, Note HY15); the argument order of `encoders_sys::bc1_encode_block_level`. Panics on any other level. For
+/// false)`, Note HY15). Panics on any other level. For
 /// the tests of every level: rgbcx's one-bit alpha with no bit set is this with `allow_3color`, and rgbcx's BC3 colour
 /// half this without.
 #[doc(hidden)]
@@ -438,7 +439,7 @@ pub fn bc3_encode_block_max_channel_on(
 }
 
 /// [`bc3_encode_block`] with the cut as rgbcx's flags carry it, where 0 is 128 ([`bc4_encode_alpha`]). For the tests,
-/// which compare every value of the cut with rgbcx.
+/// which pin every value of the cut.
 #[doc(hidden)]
 pub fn bc3_encode_block_raw_cut(
     px: &[[u8; 4]; 16],

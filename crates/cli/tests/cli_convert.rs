@@ -11,6 +11,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+// The engine's pin harness; `test_dir` resolves against this crate, so the pins are under `tests/pins`.
+#[path = "../../engine/tests/support/pins.rs"]
+mod pins;
+
 /// One test's sandbox: `in/textures/a/` (inputs), `out/` (outputs) and `appdata/` (the user config home).
 struct Fx {
     root: tempfile::TempDir,
@@ -1122,12 +1126,26 @@ fn bc45_search_radius_spellings_reach_the_encoder() {
     let texels: Vec<[u8; 4]> = grey.iter().map(|&g| [g, g, g, 255]).collect();
     let src = encoders_sys::gather_blocks(&texels, 32, 32);
     let mut payloads: BTreeMap<&str, Vec<u8>> = BTreeMap::new();
-    for (spelling, r) in [
+    let spellings = [
         ("fast", Some(4)),
         ("default", Some(5)),
         ("slowest", Some(10)),
         ("max", None),
-    ] {
+    ];
+    // Each spelling with an rgbcx radius checks its payload (64 BC4 blocks) against the pin of rgbcx's bytes, written
+    // while the payload was also compared with the vendored C++ (it left the build after commit e2423519).
+    let mut pins = pins::Pins::open(
+        &pins::test_dir("cli_convert"),
+        "bc45_search_radius_spellings_reach_the_encoder",
+    );
+    let key = |spelling: &str, r: u32| format!("format=bc4:spelling={spelling}:radius={r}");
+    let want_pins: Vec<_> = spellings
+        .iter()
+        .filter_map(|&(spelling, r)| {
+            r.map(|r| pins::expect(key(spelling, r), 32 / 4 * (32 / 4), 8))
+        })
+        .collect();
+    for (spelling, r) in spellings {
         let out = format!("out_{spelling}");
         let setting = format!("encoder.bc45_search_radius={spelling}");
         let o = fx.convert_to(
@@ -1161,17 +1179,14 @@ fn bc45_search_radius_spellings_reach_the_encoder() {
         let (w, h, range) = f.surfaces()[0].clone();
         assert_eq!((w, h), (32, 32));
         let payload = f.data[range].to_vec();
-        // `max` has no rgbcx counterpart to compare with.
+        // `max` has no rgbcx counterpart to pin.
         if let Some(r) = r {
-            let want: Vec<u8> = src
-                .chunks(16)
-                .flat_map(|b| encoders_sys::bc4_encode_block(b.try_into().unwrap(), 0, r))
-                .collect();
-            assert_eq!(payload, want, "{spelling}: radius {r}");
+            pins.check(&key(spelling, r), &payload, (src.len() / 16) as u64);
         }
         payloads.insert(spelling, payload);
     }
     assert_ne!(payloads["max"], payloads["slowest"]);
+    pins.finish(&want_pins);
 }
 
 /// A layered value is not only reported: the engine acts on it. A noisy source misses the fixed 30 dB mip

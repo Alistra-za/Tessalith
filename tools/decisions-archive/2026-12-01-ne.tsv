@@ -1,0 +1,5 @@
+id	note	line	marker	superseder	superseder_quote	class	date	code_cites	remark
+HY1	HY		back	NE		partial	2026-12-01		goes: the C++ is the reference, and "proven byte-equal to encoders_sys" (pinned hashes are, NE2); stays: the rest; archived by hand from the pre-edit text
+HY2	HY		back	NE		partial	2026-12-01		goes: the tables are tested against the vendored text and the palettes against the C++ decoders (pinned, NE2); stays: the rest; archived by hand from the pre-edit text
+HY6	HY		back	NE		partial	2026-12-01		goes: the generators and corpus tests compare with the C++ (hashes, NE2, NE3); stays: the rest; archived by hand from the pre-edit text
+HY7	HY		back	NE		partial	2026-12-01		goes: rgbcx stays in encoders-sys as the reference; stays: the rest (a byte change re-pins, NE4); archived by hand from the pre-edit text

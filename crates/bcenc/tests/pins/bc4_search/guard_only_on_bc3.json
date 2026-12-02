@@ -1,0 +1,5 @@
+{
+  "bc3_alpha:cut=128:radius=05": {"fnv": "ae9ebc74be3ea48d", "bytes": 8, "blocks": 1},
+  "bc4:channel=0:radius=05": {"fnv": "cb4585aadade5f68", "bytes": 8, "blocks": 1},
+  "bc5:radius=05:half=0": {"fnv": "cb4585aadade5f68", "bytes": 8, "blocks": 1}
+}

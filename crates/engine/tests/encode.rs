@@ -11,6 +11,11 @@ use std::sync::{atomic::AtomicBool, Arc};
 #[path = "../../bcenc/tests/support/gen.rs"]
 mod gen;
 
+#[path = "support/pins.rs"]
+mod pins;
+
+use pins::{expect, Pins};
+
 fn profile(st: Subtype) -> Profile {
     PresetRegistry::builtin()
         .unwrap()
@@ -427,7 +432,9 @@ fn exact_opaque_leaves_transparent_blocks_alone() {
 }
 
 /// Four flat quadrant colours on an 8x8 image: block 0 is top-left, 1 top-right, 2 bottom-left,
-/// 3 bottom-right (raster order across a multi-row, multi-column level).
+/// 3 bottom-right (raster order across a multi-row, multi-column level). The BC1 blocks' NVIDIA decode is pinned
+/// exactly: all 256 RGBA bytes, as rgbcx's `unpack_bc1(.., set_alpha = true, cBC1NVidia)` decoded the engine's four
+/// blocks at commit e2423519 (each quadrant's colour, alpha 255, on all 16 texels).
 #[test]
 fn blocks_are_in_raster_order() {
     let quads = [
@@ -446,14 +453,23 @@ fn blocks_are_in_raster_order() {
     let bc7 = encode(&input, 8, 8, &p);
     p.format = Format::Bc1;
     let bc1 = encode(&input, 8, 8, &p);
+    let mut rgba = Vec::with_capacity(256);
     for (q, want) in quads.iter().enumerate() {
         let mut d = [0u8; 64];
         bcdec_rs::bc7(&bc7[q * 16..q * 16 + 16], &mut d, 16);
         assert!(d.chunks(4).all(|t| close(t, want)), "BC7 block {q}");
         let blk: &[u8; 8] = bc1[q * 8..q * 8 + 8].try_into().unwrap();
-        let d = encoders_sys::bc1_decode_block(blk, encoders_sys::Bc1Model::Nvidia);
+        let d = engine::decode::bc1_block_nvidia(blk);
         assert!(d.iter().all(|t| close(t, want)), "BC1 block {q}");
+        rgba.extend_from_slice(d.as_flattened());
     }
+    // rgbcx's decode at e2423519: each quadrant's exact colour on all 16 texels (see the doc comment).
+    let rgbcx: Vec<u8> = quads
+        .iter()
+        .flat_map(|c| std::iter::repeat_n(*c, 16).flatten())
+        .collect();
+    assert_eq!(rgba.len(), 256);
+    assert_eq!(rgba, rgbcx, "BC1 NVIDIA decode, RGBA of blocks 0..4");
 }
 
 #[test]
@@ -516,7 +532,29 @@ fn max_routes_to_the_pair_search_and_slowest_keeps_radius_10() {
     let px = noise(32, 32, 0x5EA7_C0DE_0000_0001);
     let input = EncoderInput::Ldr(px.clone());
     let blocks = encoders_sys::gather_blocks(&px, 32, 32);
-    for fmt in [Format::Bc4, Format::Bc5, Format::Bc3] {
+    // `slowest`'s output against the pin of rgbcx's radius 10 (written while it was also compared with the vendored
+    // C++); `max` keeps its Rust reference.
+    let mut pins = Pins::open(
+        &pins::test_dir("encode"),
+        "max_routes_to_the_pair_search_and_slowest_keeps_radius_10",
+    );
+    let formats = [Format::Bc4, Format::Bc5, Format::Bc3];
+    let slowest_key = |fmt: Format, perceptual: bool| match fmt {
+        Format::Bc4 => "format=bc4:channel=0:radius=10".to_string(),
+        Format::Bc5 => "format=bc5:radius=10".to_string(),
+        _ => format!("format=bc3:radius=10:cut=128:perceptual={perceptual}"),
+    };
+    let want_pins: Vec<_> = formats
+        .iter()
+        .map(|&fmt| {
+            expect(
+                slowest_key(fmt, profile(Subtype::Diffuse).encoder.perceptual),
+                32 / 4 * (32 / 4),
+                fmt.block_bytes().unwrap() as u64,
+            )
+        })
+        .collect();
+    for fmt in formats {
         let mut p = profile(Subtype::Diffuse);
         p.format = fmt;
         let perceptual = p.encoder.perceptual;
@@ -526,42 +564,34 @@ fn max_routes_to_the_pair_search_and_slowest_keeps_radius_10() {
         assert_eq!(max.len(), blocks.len() / 16 * bs);
         for (i, src) in blocks.chunks(16).enumerate() {
             let src: &[[u8; 4]; 16] = src.try_into().unwrap();
-            let (want_max, want_slowest): (Vec<u8>, Vec<u8>) = match fmt {
-                Format::Bc4 => (
-                    bcenc::bc4_encode_block_max(src, 0).to_vec(),
-                    encoders_sys::bc4_encode_block(src, 0, 10).to_vec(),
-                ),
-                Format::Bc5 => (
-                    bcenc::bc5_encode_block_max(src).to_vec(),
-                    encoders_sys::bc5_encode_block(src, 10).to_vec(),
-                ),
-                _ => (
-                    bcenc::bc3_encode_block_max_with(
-                        src,
-                        std::num::NonZeroU8::new(128).unwrap(),
-                        perceptual,
-                        bcenc::Bc1Search::Default,
-                    )
-                    .to_vec(),
-                    encoders_sys::bc3_encode_block(src, 10, 128, perceptual).to_vec(),
-                ),
+            let want_max: Vec<u8> = match fmt {
+                Format::Bc4 => bcenc::bc4_encode_block_max(src, 0).to_vec(),
+                Format::Bc5 => bcenc::bc5_encode_block_max(src).to_vec(),
+                _ => bcenc::bc3_encode_block_max_with(
+                    src,
+                    std::num::NonZeroU8::new(128).unwrap(),
+                    perceptual,
+                    bcenc::Bc1Search::Default,
+                )
+                .to_vec(),
             };
             assert_eq!(
                 &max[i * bs..(i + 1) * bs],
                 &want_max[..],
                 "{fmt:?} max block {i}"
             );
-            assert_eq!(
-                &slowest[i * bs..(i + 1) * bs],
-                &want_slowest[..],
-                "{fmt:?} slowest block {i}"
-            );
         }
+        pins.check(
+            &slowest_key(fmt, perceptual),
+            &slowest,
+            (blocks.len() / 16) as u64,
+        );
         assert_ne!(
             max, slowest,
             "{fmt:?}: the fixture must tell Max from Slowest"
         );
     }
+    pins.finish(&want_pins);
 }
 
 /// BC45-R13: Max's alpha guard reads the texture's cut (`gt 200` is 201), not 128.
@@ -1332,7 +1362,8 @@ fn bc7_weights_change_the_profile_hash_only_when_set() {
 }
 
 /// The engine's BC4 and BC3 paths (default preset, its radius) end to end against rgbcx, the C++ that the engine's
-/// encoder `bcenc` ports (Note HY7): every block, alpha and colour.
+/// encoder `bcenc` ports (Note HY7): every block, alpha and colour, through the pins, which the run that wrote them
+/// also compared with the vendored C++ block by block (it left the build after commit e2423519).
 #[test]
 fn engine_bc4_and_bc3_bytes_equal_rgbcx() {
     let mut r = gen::Rng(0x1234_5678_9ABC_DEF1);
@@ -1340,16 +1371,38 @@ fn engine_bc4_and_bc3_bytes_equal_rgbcx() {
         .map(|_| [r.byte(), r.byte(), r.byte(), r.byte()])
         .collect();
     let gathered = encoders_sys::gather_blocks(&img, 8, 8);
-    for (fmt, st, bs) in [
+    // The full output: one key per format.
+    let mut pins = Pins::open(
+        &pins::test_dir("encode"),
+        "engine_bc4_and_bc3_bytes_equal_rgbcx",
+    );
+    let cases = [
         (Format::Bc4, Subtype::Height, 8),
         (Format::Bc3, Subtype::Diffuse, 16),
-    ] {
-        let mut p = PresetRegistry::builtin()
+    ];
+    let preset = |st| {
+        PresetRegistry::builtin()
             .unwrap()
             .profile(engine::presets::DEFAULT_PRESET, Target::Cs, st)
-            .unwrap();
-        p.format = fmt;
+            .unwrap()
+    };
+    let key = |fmt: Format, p: &Profile| {
         let rad = radius(p.encoder.bc45_search_radius);
+        match fmt {
+            Format::Bc4 => format!("format=bc4:channel=0:radius={rad}"),
+            _ => format!(
+                "format=bc3:radius={rad}:cut=128:perceptual={}",
+                p.encoder.perceptual
+            ),
+        }
+    };
+    let want_pins: Vec<_> = cases
+        .iter()
+        .map(|&(fmt, st, bs)| expect(key(fmt, &preset(st)), 4, bs as u64))
+        .collect();
+    for (fmt, st, _) in cases {
+        let mut p = preset(st);
+        p.format = fmt;
         let out = encode_level(
             &EncoderInput::Ldr(img.clone()),
             8,
@@ -1358,16 +1411,9 @@ fn engine_bc4_and_bc3_bytes_equal_rgbcx() {
             &EncodeCtx::default(),
         )
         .unwrap();
-        for (b, src) in gathered.chunks(16).enumerate() {
-            let src: &[[u8; 4]; 16] = src.try_into().unwrap();
-            let want = if fmt == Format::Bc4 {
-                encoders_sys::bc4_encode_block(src, 0, rad).to_vec()
-            } else {
-                encoders_sys::bc3_encode_block(src, rad, 128, p.encoder.perceptual).to_vec()
-            };
-            assert_eq!(out[b * bs..(b + 1) * bs], want[..], "{fmt:?} block {b}");
-        }
+        pins.check(&key(fmt, &p), &out, (gathered.len() / 16) as u64);
     }
+    pins.finish(&want_pins);
 }
 
 /// One decoded level: width, height, RGBA8 texels.

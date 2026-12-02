@@ -18,5 +18,5 @@ fn every_vendored_file_matches_sha256sums() {
         );
         n += 1;
     }
-    assert!(n >= 22, "expected at least 22 vendored files, found {n}");
+    assert!(n >= 26, "expected at least 26 vendored files, found {n}");
 }

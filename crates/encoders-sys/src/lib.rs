@@ -1,9 +1,8 @@
-//! Safe wrappers over the vendored BC encoders (bc7e, rgbcx, ISPC TC).
+//! Safe wrappers over the vendored BC encoders (bc7e, ISPC TC).
 mod bc6h;
 mod bc7;
 pub mod bc7_fixup;
 mod ffi;
-mod rgbcx;
 mod target;
 
 pub use bc6h::*;
@@ -14,31 +13,18 @@ pub use bc7::{
 };
 #[cfg(feature = "test-hooks")]
 pub use bc7::{bc7e_compress_blocks_routed, bc7e_level_flat_tolerance};
-pub use rgbcx::*;
 #[cfg(feature = "test-hooks")]
 pub use target::{intel_cpu, skip_byte_pins, ShimRoute};
 pub use target::{ispc_target, IspcTarget};
 
 use std::sync::Once;
 
-/// The BC1 decoder an error is measured against; values equal `rgbcx::bc1_approx_mode`. Encoding always targets both
-/// (`cBC1Dual = 4`, set by [`init`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(i32)]
-pub enum Bc1Model {
-    Nvidia = 1,
-    Amd = 2,
-}
-
-/// rgbcx's BC1 mode: score NVIDIA and AMD decoder error together (README-VENDOR.md, patch "rgbcx BC1 dual").
-const BC1_DUAL: i32 = 4;
-
 static INIT: Once = Once::new();
 
-/// Initialise rgbcx and bc7e once per process. Safe to call from any thread, any number of times.
+/// Initialise bc7e and the BC6H profiles once per process. Safe to call from any thread, any number of times.
 pub fn init() {
-    // SAFETY: `Once` runs `sdc_init` once, as it requires (rgbcx::init writes global state).
-    INIT.call_once(|| unsafe { ffi::sdc_init(BC1_DUAL) });
+    // SAFETY: `Once` runs `sdc_init` once, as it requires (it writes the shim's global parameter tables).
+    INIT.call_once(|| unsafe { ffi::sdc_init() });
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +35,7 @@ pub struct Versions {
     pub bc7e_patch: Option<&'static str>,
     /// bc7e patch 0005 (`0005-bc7e-fixes`), which changes BC7 bytes; the engine tags BC7 records with it (Note LR).
     pub bc7e_fixes: Option<&'static str>,
-    /// The sdc patches in the vendored `rgbcx.h`/`rgbcx.cpp` (BC4 palette rounded to nearest, M6 Track D; BC4 block search; BC1 dual; BC3 alpha guard cutoff in `mode_flag` bits 8..15; BC1 1-bit alpha; BC1 perceptual weights); README-VENDOR.md.
+    /// The sdc patches of rgbcx (BC4 palette rounded to nearest, M6 Track D; BC4 block search; BC1 dual; BC3 alpha guard cutoff in `mode_flag` bits 8..15; BC1 1-bit alpha; BC1 perceptual weights), which `bcenc` ports; README-VENDOR.md. The C++ left the build after commit e2423519; the name stays, as the manifest tag's.
     pub rgbcx_patch: Option<&'static str>,
 }
 

@@ -27,7 +27,7 @@ Most people should use the [release zip](docs/wiki/Installation.md). Build from 
 | Operating system | Windows, x86-64. The build target is fixed to `x86_64-pc-windows-msvc`. Other platforms are not supported. |
 | Rust | Installed through `rustup`. The repository's `rust-toolchain.toml` selects the stable channel, the MSVC target, and the `clippy` and `rustfmt` components. |
 | Minimum Rust version | 1.88 for the workspace. The GUI crate needs 1.95 or later because of its `eframe` 0.37.0 dependency. A current stable toolchain covers both. |
-| C++ compiler | Microsoft Visual C++ Build Tools (MSVC) with C++17 support. The `encoders-sys` crate compiles the rgbcx encoder, the ISPC Texture Compressor host code and a small C++ shim. |
+| C++ compiler | Microsoft Visual C++ Build Tools (MSVC) with C++17 support. The `encoders-sys` crate compiles the ISPC Texture Compressor host code and a small C++ shim. |
 | ISPC | Not needed for a normal build. See [ISPC objects](#ispc-objects). |
 
 ### Build steps
@@ -59,12 +59,21 @@ To build only one of them, use `cargo build --release -p sdc` or `cargo build --
 |---|---|
 | `crates/engine` | The conversion engine: discovery, grouping, config, packing, mips, encoding, validation. |
 | `crates/texcore` | The encoder-free base: DDS reader and writer, pixel decoders, colour curves, cube maths, image loading. `engine` and `render3d` build on it. |
-| `crates/bcenc` | rgbcx's block encoders in Rust (BC1, BC3, BC4 and BC5); the engine encodes those formats with it. No dependencies; tests compare it with `encoders-sys`. |
-| `crates/encoders-sys` | Native encoders: bc7e, ISPC Texture Compressor (BC6H), and bc7enc_rdo's rgbcx, kept as the reference `bcenc` is tested against. |
+| `crates/bcenc` | rgbcx's block encoders in Rust (BC1, BC3, BC4 and BC5); the engine encodes those formats with it. No dependencies; its tests check pinned hashes of rgbcx's output ([Encoder pins](#encoder-pins)). |
+| `crates/encoders-sys` | Native encoders: bc7e and the ISPC Texture Compressor (BC6H). |
 | `crates/cli` | The `sdc` program. |
 | `crates/gui` | The GUI, `tessalith.exe` (Cargo package `sdc-gui`). |
 | `crates/render3d` | Direct3D 11 renderer for the GUI's 3D set preview and mesh view. |
 | `crates/modscan`, `crates/nif`, `crates/esp`, `crates/vfs`, `crates/pgpsim` | Mod scanning: MO2 resolution, BSA archives, NIF meshes, ESP plugins, PGPatcher simulation. |
+
+### Encoder pins
+
+`bcenc` once compared its output with the C++ rgbcx; that C++ left the build after commit e2423519 (the `bench` branch keeps a copy). Its tests now check FNV-1a hashes of the output, kept as one JSON file per test function under `crates/bcenc/tests/pins/<test file>/` (`crates/bcenc/src/pins/` and `crates/engine/src/pins/` for unit tests, `crates/engine/tests/pins/` and `crates/cli/tests/pins/` for those crates' tests).
+
+- A plain `cargo test -p bcenc -p sdc` (or `-p engine -p sdc`) checks the pins and fails on a changed hash, block count or byte count, a missing key or an unused one, naming the key.
+- After a change that alters bytes on purpose, re-pin the tests it changed: set `SDC_ACCEPT_PINS=1` and `SDC_BCENC_PATHS=base,avx2`, leave `SDC_TEST_AVX512` unset, run those tests, and commit the changed files. CI refuses accept mode. The commit message and DECISIONS name the pins that changed ([Note NE](.claude/DECISIONS.md)).
+- The long runs are `#[ignore]` (`cargo test --release -p bcenc -p sdc --test bc1 -- --ignored`, likewise `bc1_alpha`, `bc3`, `bc4` and, in the engine, `dds_read`); they check the same pins.
+- The corpus suites of `crates/bcenc/tests/corpus.rs` need your own PNGs: set `SDC_BCENC_CORPUS` and, per suite, `SDC_BCENC_CORPUS_HASHES` to a folder of its own, then run each test by `--exact` name (`-- --ignored --exact corpus_bc1_equals_rgbcx --show-output`). A baseline is written with `SDC_ACCEPT_PINS=1` and `SDC_BCENC_CORPUS_COMMIT=<text>`.
 
 ### ISPC objects
 

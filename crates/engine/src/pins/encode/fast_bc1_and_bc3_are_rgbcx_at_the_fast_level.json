@@ -1,0 +1,4 @@
+{
+  "fixture=opaque:format=bc1:search=fast:level=12:perceptual=true": {"fnv": "06fae61955a3455e", "bytes": 2048, "blocks": 256},
+  "fixture=opaque:format=bc3:search=fast:level=12:perceptual=true:radius=5:cut=128": {"fnv": "5969d1612b18b86b", "bytes": 4096, "blocks": 256}
+}

@@ -1,0 +1,22 @@
+{
+  "level=10:allow_3color=false:perceptual=false": {"fnv": "f98fd1715039dca8", "bytes": 361168, "blocks": 45146},
+  "level=10:allow_3color=false:perceptual=true": {"fnv": "5f29ca6c17fa6a36", "bytes": 361168, "blocks": 45146},
+  "level=10:allow_3color=true:perceptual=false": {"fnv": "9def7a5fec542437", "bytes": 361168, "blocks": 45146},
+  "level=10:allow_3color=true:perceptual=true": {"fnv": "16b0e502c9035ab5", "bytes": 361168, "blocks": 45146},
+  "level=12:allow_3color=false:perceptual=false": {"fnv": "18d5e9009ceae4e0", "bytes": 361168, "blocks": 45146},
+  "level=12:allow_3color=false:perceptual=true": {"fnv": "d2412bc3ca345b16", "bytes": 361168, "blocks": 45146},
+  "level=12:allow_3color=true:perceptual=false": {"fnv": "d920cfec0ea9cf48", "bytes": 361168, "blocks": 45146},
+  "level=12:allow_3color=true:perceptual=true": {"fnv": "f44c56e1c98c266e", "bytes": 361168, "blocks": 45146},
+  "level=13:allow_3color=false:perceptual=false": {"fnv": "4fd8d4425f963044", "bytes": 361168, "blocks": 45146},
+  "level=13:allow_3color=false:perceptual=true": {"fnv": "61ad6fc665d5673c", "bytes": 361168, "blocks": 45146},
+  "level=13:allow_3color=true:perceptual=false": {"fnv": "935d412f45239f6d", "bytes": 361168, "blocks": 45146},
+  "level=13:allow_3color=true:perceptual=true": {"fnv": "dc004568d85141ab", "bytes": 361168, "blocks": 45146},
+  "level=15:allow_3color=false:perceptual=false": {"fnv": "557c9577ed6a5a90", "bytes": 361168, "blocks": 45146},
+  "level=15:allow_3color=false:perceptual=true": {"fnv": "d154b212845c8b07", "bytes": 361168, "blocks": 45146},
+  "level=15:allow_3color=true:perceptual=false": {"fnv": "e8cbf77355c9e206", "bytes": 361168, "blocks": 45146},
+  "level=15:allow_3color=true:perceptual=true": {"fnv": "4df55c3f9173d465", "bytes": 361168, "blocks": 45146},
+  "level=18:allow_3color=false:perceptual=false": {"fnv": "a10ed0bbde6de26e", "bytes": 361168, "blocks": 45146},
+  "level=18:allow_3color=false:perceptual=true": {"fnv": "19f67274efc8f5d5", "bytes": 361168, "blocks": 45146},
+  "level=18:allow_3color=true:perceptual=false": {"fnv": "3e72cf2dd0a80b66", "bytes": 361168, "blocks": 45146},
+  "level=18:allow_3color=true:perceptual=true": {"fnv": "b08c31ebb99a1e61", "bytes": 361168, "blocks": 45146}
+}

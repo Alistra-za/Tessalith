@@ -1,22 +1,26 @@
-//! `bcenc` equals the vendored rgbcx on real images. Each test walks level 0 of every PNG under the folder named by
-//! `SDC_BCENC_CORPUS` (read recursively, sorted by path) in 4x4 blocks and compares the bytes of both encoders per
-//! block. `SDC_BCENC_CORPUS_EVERY=n` takes every n-th file (default 1). Each format is its own test, so a run that
-//! needs only some formats names them as cargo test filters, for example
+//! `bcenc` equals rgbcx on real images, through per-file hashes. Each test walks level 0 of every PNG under the
+//! folder named by `SDC_BCENC_CORPUS` (read recursively, sorted by path) in 4x4 blocks and encodes each block on every
+//! code path the machine has (`support/paths.rs`), through the hidden `_on` entries: every path is compared with the
+//! first, and a mismatch names its path. `SDC_BCENC_CORPUS_EVERY=n` takes every n-th file (default 1). Each format is
+//! its own test, so a run that needs only some formats names them as cargo test filters, for example
 //! `cargo test --offline --release -p bcenc --test corpus -- --ignored corpus_bc3 corpus_bc4 corpus_bc5` (with
 //! `SDC_BCENC_CORPUS` and `SDC_BCENC_CORPUS_HASHES` set, as below, or every test prints "skipped"; a filter matches every test whose name contains it, so `corpus_bc3` also runs `corpus_bc3_equals_rgbcx_fast`).
-//! With `SDC_BCENC_CORPUS` unset a test prints "skipped" and passes. The `*_fast` tests compare `Bc1Search::Fast`
-//! with rgbcx at `BC1_FAST_LEVEL`. Every block is compared on every code path the machine has (`support/paths.rs`),
-//! through the hidden `_on` entries; a mismatch names its path.
+//! With `SDC_BCENC_CORPUS` unset a test prints "skipped" and passes. The `*_fast` tests encode at `Bc1Search::Fast`,
+//! which is rgbcx at `BC1_FAST_LEVEL`.
 //!
 //! A corpus run keeps its per-file hashes (`CODING_STANDARDS.md`, the long-run results rule): with `SDC_BCENC_CORPUS`
-//! set, `SDC_BCENC_CORPUS_HASHES=<dir>` is required. If `<dir>\<test>.txt` is missing, the run is a baseline: every
-//! path is compared with rgbcx, and after a run with no mismatch and at least one readable file the file is published
-//! atomically and never over an existing one (a file that appeared during the run stays, and the run says so) (first line `# commit <text>
+//! set, `SDC_BCENC_CORPUS_HASHES=<dir>` is required. If `<dir>\<test>.txt` is missing, the run is a baseline when
+//! `SDC_ACCEPT_PINS=1` is set (refused under CI, `support/pins.rs`) and a failure naming the file otherwise: after a
+//! run with no mismatch, at least one readable file, at least one block and, per block, exactly the suite's
+//! comparisons and bytes (its `per_block`), the file is published atomically and never over an existing one (a file
+//! that appeared during the run stays, and the run says so) (first line `# commit <text>
 //! input <folder> every <n>`, needs `SDC_BCENC_CORPUS_COMMIT=<text>`; then `<relative path> <blocks> <fnv1a64 of the
-//! first path's output bytes>` per image). If the file exists, the run is a check: no rgbcx encode, every path is
-//! compared with the first one, and each image's block count and digest must equal its line. The file is never
-//! rewritten by a check, and its header's `input` and `every` must equal the run's (a panic otherwise).
-use bcenc::{Bc1Search, BC1_FAST_LEVEL};
+//! first path's output bytes>` per image). If the file exists, the run is a check: each image's block count and
+//! digest must equal its line, and it passes on the same conditions. The file is never rewritten by a check, and its
+//! header's `input` and `every` must equal the run's (a panic otherwise). The summary line gives the blocks, the
+//! comparisons and the bytes compared. The owner's baselines were written while every block was also compared with
+//! the vendored C++ rgbcx, which left the build after commit e2423519; they are the reference.
+use bcenc::Bc1Search;
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -26,6 +30,8 @@ use std::time::Instant;
 
 #[path = "support/paths.rs"]
 mod paths;
+#[path = "support/pins.rs"]
+mod pins;
 
 type Block = [[u8; 4]; 16];
 
@@ -45,12 +51,13 @@ struct Diff {
     want: Vec<u8>,
 }
 
-/// What the checks of one block fill: the differing modes, and the image's running digest.
+/// What the checks of one block fill: the differing modes, the image's running digest, and the comparisons made.
 struct Sink {
     diffs: Vec<Diff>,
     hash: u64,
-    /// Compare with rgbcx (a baseline run); otherwise every path is compared with the first one.
-    vs_rgbcx: bool,
+    /// One per `cmp` call, and the bytes of the outputs it compared.
+    compared: u64,
+    bytes: u64,
 }
 
 fn fnv(h: &mut u64, bytes: &[u8]) {
@@ -60,32 +67,25 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
     }
 }
 
-/// `got` on every path against the reference; each path that differs is one `Diff`, its mode naming the path. The
-/// first path's output feeds the digest once. `want` (the rgbcx encode) is called only in a baseline run.
+/// `got` on every later path against the first path; each path that differs is one `Diff`, its mode naming the path.
+/// The first path's output feeds the digest once.
 fn cmp<const N: usize>(
     sink: &mut Sink,
     mode: impl Fn() -> String,
     got: impl Fn(bcenc::Path) -> [u8; N],
-    want: impl FnOnce() -> [u8; N],
 ) {
     let all = paths::paths();
     let first = got(all[0]);
     fnv(&mut sink.hash, &first);
-    let (reference, against) = if sink.vs_rgbcx {
-        (want(), "")
-    } else {
-        (first, " vs base")
-    };
-    for (i, &path) in all.iter().enumerate() {
-        if i == 0 && !sink.vs_rgbcx {
-            continue;
-        }
-        let g = if i == 0 { first } else { got(path) };
-        if g != reference {
+    sink.compared += 1;
+    sink.bytes += N as u64;
+    for &path in &all[1..] {
+        let g = got(path);
+        if g != first {
             sink.diffs.push(Diff {
-                mode: format!("path {}{against}, {}", path.name(), mode()),
+                mode: format!("path {} vs {}, {}", path.name(), all[0].name(), mode()),
                 got: g.to_vec(),
-                want: reference.to_vec(),
+                want: first.to_vec(),
             });
         }
     }
@@ -99,6 +99,8 @@ enum Outcome {
         blocks: u64,
         mismatches: u64,
         hash: u64,
+        compared: u64,
+        bytes: u64,
     },
 }
 
@@ -130,11 +132,12 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// Compare one image and print its mismatches as soon as it is done, so a long run shows them early. `wanted`
 /// decides from the whole image whether it takes part. The blocks are cut by `encoders_sys::gather_blocks` (edge
-/// texels replicated, row by row), the same cut the engine uses.
+/// texels replicated, row by row), the same cut the engine uses. A block whose `cmp` calls and bytes differ from
+/// `per_block` is a mismatch.
 fn compare_image(
     path: &Path,
     wanted: fn(&[[u8; 4]]) -> bool,
-    vs_rgbcx: bool,
+    per_block: (u64, u64),
     check: &(impl Fn(&Block, &mut Sink) + Sync),
 ) -> Outcome {
     let img = match image::open(path) {
@@ -155,11 +158,24 @@ fn compare_image(
     let mut sink = Sink {
         diffs: Vec::new(),
         hash: FNV_OFFSET,
-        vs_rgbcx,
+        compared: 0,
+        bytes: 0,
     };
     for (i, block) in blocks.as_chunks::<16>().0.iter().enumerate() {
         sink.diffs.clear();
+        let before = (sink.compared, sink.bytes);
         check(block, &mut sink);
+        let made = (sink.compared - before.0, sink.bytes - before.1);
+        if made != per_block {
+            sink.diffs.push(Diff {
+                mode: format!(
+                    "{} comparisons over {} bytes, the suite makes {} over {}",
+                    made.0, made.1, per_block.0, per_block.1
+                ),
+                got: Vec::new(),
+                want: Vec::new(),
+            });
+        }
         count += 1;
         if sink.diffs.is_empty() {
             continue;
@@ -186,13 +202,17 @@ fn compare_image(
         blocks: count,
         mismatches,
         hash: sink.hash,
+        compared: sink.compared,
+        bytes: sink.bytes,
     }
 }
 
-/// Where a run keeps its per-file hashes and the commit text its baseline file names.
+/// Where a run keeps its per-file hashes and the commit text its baseline file names. `accept` (`SDC_ACCEPT_PINS=1`)
+/// lets a run without a saved file write a baseline; without it a missing file is a failure.
 struct HashMode {
     dir: PathBuf,
     commit: String,
+    accept: bool,
 }
 
 /// What a run found.
@@ -200,7 +220,38 @@ struct Summary {
     files: usize,
     unreadable: u64,
     mismatches: u64,
+    blocks: u64,
+    compared: u64,
+    bytes: u64,
+    per_block: (u64, u64),
     line: String,
+}
+
+impl Summary {
+    /// Why the run failed: an unreadable input set, a mismatch, or no work (no block, or comparisons and bytes other
+    /// than blocks times `per_block`). A baseline is published only when this is `Ok`.
+    fn verdict(&self) -> Result<(), String> {
+        if self.unreadable >= self.files as u64 {
+            return Err(format!(
+                "every one of the {} files was unreadable",
+                self.files
+            ));
+        }
+        if self.mismatches != 0 {
+            return Err(format!(
+                "{} mismatch(es) against the reference",
+                self.mismatches
+            ));
+        }
+        let (c, b) = self.per_block;
+        if self.blocks == 0 || self.compared != self.blocks * c || self.bytes != self.blocks * b {
+            return Err(format!(
+                "{} blocks, {} comparisons and {} bytes: a run compares at least one block, {c} times over {b} bytes each",
+                self.blocks, self.compared, self.bytes
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// The saved lines, by path, as (block count, digest as 16 hex). The first line is the header, whose `input` and
@@ -273,12 +324,13 @@ fn publish(dest: &Path, text: &str) -> String {
 }
 
 /// One corpus run over `dir`; the settings are arguments so a test touches no process-wide state. See the module doc
-/// for the two hash modes.
+/// for the two hash modes. `per_block` is the suite's `cmp` calls and bytes per block.
 fn run_in(
     name: &str,
     dir: &Path,
     every: usize,
     hashes: Option<&HashMode>,
+    per_block: (u64, u64),
     wanted: fn(&[[u8; 4]]) -> bool,
     check: impl Fn(&Block, &mut Sink) + Sync,
 ) -> Summary {
@@ -286,13 +338,17 @@ fn run_in(
     let saved = file.as_ref().filter(|f| f.exists());
     if let (Some(h), None) = (hashes, saved) {
         assert!(
+            h.accept,
+            "no baseline at {}: a check run needs one; a run with SDC_ACCEPT_PINS=1 writes it",
+            file.as_ref().expect("file with hashes").display()
+        );
+        assert!(
             !h.commit.trim().is_empty(),
             "a baseline run writes {}: set SDC_BCENC_CORPUS_COMMIT=<commit text> (its first line names the commit)",
             file.as_ref().expect("file with hashes").display()
         );
     }
     let mut expected = saved.map(|f| read_saved(f, dir, every));
-    let vs_rgbcx = expected.is_none();
     // The paths line, and any `SDC_BCENC_PATHS` panic, before the walk.
     let names: Vec<&str> = paths::paths().iter().map(|p| p.name()).collect();
     let started = Instant::now();
@@ -303,10 +359,11 @@ fn run_in(
     let files: Vec<PathBuf> = all.into_iter().step_by(every).collect();
     let outcomes: Vec<Outcome> = files
         .par_iter()
-        .map(|p| compare_image(p, wanted, vs_rgbcx, &check))
+        .map(|p| compare_image(p, wanted, per_block, &check))
         .collect();
     let (mut compared, mut skipped, mut unreadable) = (0u64, 0u64, 0u64);
     let (mut blocks, mut mismatches) = (0u64, 0u64);
+    let (mut comparisons, mut bytes) = (0u64, 0u64);
     let mut lines = String::new();
     for (f, o) in files.iter().zip(&outcomes) {
         match o {
@@ -319,10 +376,14 @@ fn run_in(
                 blocks: b,
                 mismatches: m,
                 hash,
+                compared: c,
+                bytes: n,
             } => {
                 compared += 1;
                 blocks += b;
                 mismatches += m;
+                comparisons += c;
+                bytes += n;
                 let rel = f.strip_prefix(dir).unwrap_or(f).display().to_string();
                 let digest = format!("{hash:016x}");
                 let _ = writeln!(lines, "{rel} {b} {digest}");
@@ -358,9 +419,18 @@ fn run_in(
         ),
         None => format!("paths {}", names.join(", ")),
     };
-    let clean = mismatches == 0 && unreadable < files.len() as u64;
+    let mut s = Summary {
+        files: files.len(),
+        unreadable,
+        mismatches,
+        blocks,
+        compared: comparisons,
+        bytes,
+        per_block,
+        line: String::new(),
+    };
     let mut note = String::new();
-    if let (None, Some(file), Some(h), true) = (saved, &file, hashes, clean) {
+    if let (None, Some(file), Some(h), Ok(())) = (saved, &file, hashes, s.verdict()) {
         std::fs::create_dir_all(&h.dir).expect("hash dir");
         let head = format!(
             "# commit {} input {} every {every}\n",
@@ -371,19 +441,38 @@ fn run_in(
         println!("{said}");
         note = format!(", {said}");
     }
-    let line = format!(
-        "{name}: {how}, files compared {compared}, skipped {skipped}, unreadable {unreadable}, blocks compared {blocks}, mismatches {mismatches}, {:.1} s{note}",
+    s.line = format!(
+        "{name}: {how}, files compared {compared}, skipped {skipped}, unreadable {unreadable}, blocks compared {blocks}, comparisons {comparisons}, bytes {bytes}, mismatches {mismatches}, {:.1} s{note}",
         started.elapsed().as_secs_f64()
     );
-    Summary {
-        files: files.len(),
-        unreadable,
-        mismatches,
-        line,
+    s
+}
+
+/// [`run_in`], printing its summary line, then panicking unless the run passed ([`Summary::verdict`]).
+fn run_with(
+    name: &str,
+    dir: &Path,
+    every: usize,
+    hashes: Option<&HashMode>,
+    per_block: (u64, u64),
+    wanted: fn(&[[u8; 4]]) -> bool,
+    check: impl Fn(&Block, &mut Sink) + Sync,
+) {
+    let s = run_in(name, dir, every, hashes, per_block, wanted, check);
+    println!("{}", s.line);
+    if let Err(why) = s.verdict() {
+        panic!("{name}: {why}");
     }
 }
 
-fn run(name: &str, wanted: fn(&[[u8; 4]]) -> bool, check: impl Fn(&Block, &mut Sink) + Sync) {
+fn run(
+    name: &str,
+    per_block: (u64, u64),
+    wanted: fn(&[[u8; 4]]) -> bool,
+    check: impl Fn(&Block, &mut Sink) + Sync,
+) {
+    // The shared mode reader, first: accept under CI panics before any variable or file is read.
+    let accept = pins::Mode::from_env() == pins::Mode::Accept;
     let Some(dir) = std::env::var_os("SDC_BCENC_CORPUS") else {
         eprintln!("skipped: SDC_BCENC_CORPUS is not set");
         return;
@@ -396,18 +485,16 @@ fn run(name: &str, wanted: fn(&[[u8; 4]]) -> bool, check: impl Fn(&Block, &mut S
     let hashes = HashMode {
         dir: PathBuf::from(hash_dir),
         commit: std::env::var("SDC_BCENC_CORPUS_COMMIT").unwrap_or_default(),
+        accept,
     };
-    let s = run_in(name, Path::new(&dir), every(), Some(&hashes), wanted, check);
-    println!("{}", s.line);
-    assert!(
-        s.unreadable < s.files as u64,
-        "every one of the {} files was unreadable",
-        s.files
-    );
-    assert_eq!(
-        s.mismatches, 0,
-        "{name}: {} mismatch(es) against the reference",
-        s.mismatches
+    run_with(
+        name,
+        Path::new(&dir),
+        every(),
+        Some(&hashes),
+        per_block,
+        wanted,
+        check,
     );
 }
 
@@ -425,13 +512,17 @@ fn mask_of(px: &Block) -> u16 {
         .fold(0u16, |m, (i, t)| m | (u16::from(t[3] < 128) << i))
 }
 
+/// [`bc4_check`]'s `cmp` calls and bytes per block: two channels, 8 bytes each.
+const BC4_PER_BLOCK: (u64, u64) = (2, 16);
+/// One `cmp` of 4 bytes per block, as the test checks below make.
+const ONE_OF_4: (u64, u64) = (1, 4);
+
 fn bc4_check(px: &Block, s: &mut Sink) {
     for channel in [0, 3] {
         cmp(
             s,
             || format!("channel {channel}, radius {RADIUS}"),
             |p| bcenc::bc4_encode_block_on(p, px, channel, RADIUS),
-            || encoders_sys::bc4_encode_block(px, channel, RADIUS),
         );
     }
 }
@@ -439,13 +530,12 @@ fn bc4_check(px: &Block, s: &mut Sink) {
 #[test]
 #[ignore = "needs SDC_BCENC_CORPUS (a folder of PNGs) and SDC_BCENC_CORPUS_HASHES; SDC_BCENC_CORPUS_EVERY=n takes every n-th file"]
 fn corpus_bc1_equals_rgbcx() {
-    run("bc1", every_image, |px, d| {
+    run("bc1", (2, 16), every_image, |px, d| {
         for perceptual in [false, true] {
             cmp(
                 d,
                 || format!("allow_3color true, perceptual {perceptual}"),
                 |p| bcenc::bc1_encode_block_on(p, px, true, perceptual, Bc1Search::Default),
-                || encoders_sys::bc1_encode_block(px, true, false, perceptual),
             );
         }
     });
@@ -454,14 +544,13 @@ fn corpus_bc1_equals_rgbcx() {
 #[test]
 #[ignore = "needs SDC_BCENC_CORPUS (a folder of PNGs) and SDC_BCENC_CORPUS_HASHES; SDC_BCENC_CORPUS_EVERY=n takes every n-th file"]
 fn corpus_bc1_alpha_equals_rgbcx() {
-    run("bc1_alpha", any_transparent, |px, d| {
+    run("bc1_alpha", (2, 16), any_transparent, |px, d| {
         let mask = mask_of(px);
         for perceptual in [false, true] {
             cmp(
                 d,
                 || format!("mask {mask:#06x}, perceptual {perceptual}"),
                 |p| bcenc::bc1_encode_block_alpha_on(p, px, mask, perceptual, Bc1Search::Default),
-                || encoders_sys::bc1_encode_block_alpha(px, mask, perceptual),
             );
         }
     });
@@ -470,7 +559,7 @@ fn corpus_bc1_alpha_equals_rgbcx() {
 #[test]
 #[ignore = "needs SDC_BCENC_CORPUS (a folder of PNGs) and SDC_BCENC_CORPUS_HASHES; SDC_BCENC_CORPUS_EVERY=n takes every n-th file"]
 fn corpus_bc3_equals_rgbcx() {
-    run("bc3", every_image, |px, d| {
+    run("bc3", (2, 32), every_image, |px, d| {
         for perceptual in [false, true] {
             cmp(
                 d,
@@ -485,7 +574,6 @@ fn corpus_bc3_equals_rgbcx() {
                         Bc1Search::Default,
                     )
                 },
-                || encoders_sys::bc3_encode_block(px, RADIUS, CUT, perceptual),
             );
         }
     });
@@ -494,13 +582,12 @@ fn corpus_bc3_equals_rgbcx() {
 #[test]
 #[ignore = "needs SDC_BCENC_CORPUS (a folder of PNGs) and SDC_BCENC_CORPUS_HASHES; SDC_BCENC_CORPUS_EVERY=n takes every n-th file"]
 fn corpus_bc1_equals_rgbcx_fast() {
-    run("bc1_fast", every_image, |px, d| {
+    run("bc1_fast", (2, 16), every_image, |px, d| {
         for perceptual in [false, true] {
             cmp(
                 d,
                 || format!("fast, allow_3color true, perceptual {perceptual}"),
                 |p| bcenc::bc1_encode_block_on(p, px, true, perceptual, Bc1Search::Fast),
-                || encoders_sys::bc1_encode_block_level(px, BC1_FAST_LEVEL, true, perceptual),
             );
         }
     });
@@ -509,14 +596,13 @@ fn corpus_bc1_equals_rgbcx_fast() {
 #[test]
 #[ignore = "needs SDC_BCENC_CORPUS (a folder of PNGs) and SDC_BCENC_CORPUS_HASHES; SDC_BCENC_CORPUS_EVERY=n takes every n-th file"]
 fn corpus_bc1_alpha_equals_rgbcx_fast() {
-    run("bc1_alpha_fast", any_transparent, |px, d| {
+    run("bc1_alpha_fast", (2, 16), any_transparent, |px, d| {
         let mask = mask_of(px);
         for perceptual in [false, true] {
             cmp(
                 d,
                 || format!("fast, mask {mask:#06x}, perceptual {perceptual}"),
                 |p| bcenc::bc1_encode_block_alpha_on(p, px, mask, perceptual, Bc1Search::Fast),
-                || encoders_sys::bc1_encode_block_alpha_level(px, mask, BC1_FAST_LEVEL, perceptual),
             );
         }
     });
@@ -525,7 +611,7 @@ fn corpus_bc1_alpha_equals_rgbcx_fast() {
 #[test]
 #[ignore = "needs SDC_BCENC_CORPUS (a folder of PNGs) and SDC_BCENC_CORPUS_HASHES; SDC_BCENC_CORPUS_EVERY=n takes every n-th file"]
 fn corpus_bc3_equals_rgbcx_fast() {
-    run("bc3_fast", every_image, |px, d| {
+    run("bc3_fast", (2, 32), every_image, |px, d| {
         for perceptual in [false, true] {
             cmp(
                 d,
@@ -540,15 +626,6 @@ fn corpus_bc3_equals_rgbcx_fast() {
                         Bc1Search::Fast,
                     )
                 },
-                || {
-                    encoders_sys::bc3_encode_block_level(
-                        px,
-                        RADIUS,
-                        CUT,
-                        BC1_FAST_LEVEL,
-                        perceptual,
-                    )
-                },
             );
         }
     });
@@ -557,18 +634,17 @@ fn corpus_bc3_equals_rgbcx_fast() {
 #[test]
 #[ignore = "needs SDC_BCENC_CORPUS (a folder of PNGs) and SDC_BCENC_CORPUS_HASHES; SDC_BCENC_CORPUS_EVERY=n takes every n-th file"]
 fn corpus_bc4_equals_rgbcx() {
-    run("bc4", every_image, bc4_check);
+    run("bc4", BC4_PER_BLOCK, every_image, bc4_check);
 }
 
 #[test]
 #[ignore = "needs SDC_BCENC_CORPUS (a folder of PNGs) and SDC_BCENC_CORPUS_HASHES; SDC_BCENC_CORPUS_EVERY=n takes every n-th file"]
 fn corpus_bc5_equals_rgbcx() {
-    run("bc5", every_image, |px, d| {
+    run("bc5", (1, 16), every_image, |px, d| {
         cmp(
             d,
             || format!("radius {RADIUS}"),
             |p| bcenc::bc5_encode_block_on(p, px, RADIUS),
-            || encoders_sys::bc5_encode_block(px, RADIUS),
         );
     });
 }
@@ -597,7 +673,8 @@ fn scratch(tag: &str) -> Scratch {
     Scratch(d)
 }
 
-/// A fresh hash folder and the `HashMode` over it (commit text `test`); keep the `Scratch` alive for the test.
+/// A fresh hash folder and the `HashMode` over it (commit text `test`, `accept` on, so the first run writes a
+/// baseline and later runs check it); keep the `Scratch` alive for the test.
 fn mode(tag: &str) -> (Scratch, HashMode) {
     mode_with(tag, "test")
 }
@@ -607,6 +684,7 @@ fn mode_with(tag: &str, commit: &str) -> (Scratch, HashMode) {
     let hashes = HashMode {
         dir: dir.to_path_buf(),
         commit: commit.to_string(),
+        accept: true,
     };
     (dir, hashes)
 }
@@ -635,7 +713,15 @@ fn two_images(tag: &str) -> Scratch {
 }
 
 fn bc4_run(dir: &Path, hashes: &HashMode) -> Summary {
-    run_in("bc4", dir, 1, Some(hashes), every_image, bc4_check)
+    run_in(
+        "bc4",
+        dir,
+        1,
+        Some(hashes),
+        BC4_PER_BLOCK,
+        every_image,
+        bc4_check,
+    )
 }
 
 /// The baseline's lines, replaced by `edit`, written back with LF.
@@ -713,19 +799,129 @@ fn an_image_without_a_saved_line_is_a_mismatch() {
     assert_eq!(bc4_run(&dir, &hashes).mismatches, 1);
 }
 
+/// A baseline run whose paths disagree has a mismatch in each of the 4 + 2 blocks and writes nothing. With one path
+/// nothing can differ, so the run is clean and writes its file.
 #[test]
-fn a_baseline_with_an_rgbcx_disagreement_writes_nothing() {
+fn a_baseline_with_a_path_disagreement_writes_nothing() {
     let dir = two_images("disagree");
     let (_hd, hashes) = mode("disagree-hashes");
-    // The rgbcx side differs from every path's output, so each of the 4 + 2 blocks is a mismatch.
-    let s = run_in("bc4", &dir, 1, Some(&hashes), every_image, |_, d| {
-        cmp(d, || "disagree".to_string(), |_| [1u8; 4], || [2u8; 4]);
-    });
-    assert_eq!(s.mismatches, 6, "{}", s.line);
+    let s = run_in(
+        "bc4",
+        &dir,
+        1,
+        Some(&hashes),
+        ONE_OF_4,
+        every_image,
+        split_check,
+    );
+    let several = paths::paths().len() >= 2;
+    assert_eq!(s.mismatches, if several { 6 } else { 0 }, "{}", s.line);
+    assert_eq!(
+        hashes.dir.join("bc4.txt").exists(),
+        !several,
+        "a baseline with a mismatch must not be saved: {}",
+        s.line
+    );
+}
+
+/// The text of `f`'s panic; panics itself when `f` returns.
+fn panic_text(f: impl FnOnce()) -> String {
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).expect_err("no panic");
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_default()
+}
+
+/// A check that compares nothing counts every block as a mismatch against the suite's `(1, 4)`, so its baseline is
+/// never written: 4 + 2 blocks, each with no `cmp` call.
+#[test]
+fn a_baseline_whose_check_compares_nothing_writes_nothing() {
+    let dir = two_images("nothing");
+    let (_hd, hashes) = mode("nothing-hashes");
+    let s = run_in(
+        "bc4",
+        &dir,
+        1,
+        Some(&hashes),
+        ONE_OF_4,
+        every_image,
+        |_, _| {},
+    );
+    assert_eq!(
+        (s.blocks, s.compared, s.mismatches),
+        (6, 0, 6),
+        "{}",
+        s.line
+    );
+    assert!(s.verdict().is_err(), "{}", s.line);
     assert!(
         !hashes.dir.join("bc4.txt").exists(),
-        "a baseline with a mismatch must not be saved"
+        "a baseline that compared nothing must not be saved"
     );
+}
+
+/// With `accept` off a missing baseline is a failure that names the file, even with a commit text set; nothing is
+/// written.
+#[test]
+fn a_check_without_a_baseline_fails_and_names_it() {
+    let dir = two_images("nobaseline");
+    let (_hd, mut hashes) = mode("nobaseline-hashes");
+    hashes.accept = false;
+    let file = hashes.dir.join("bc4.txt");
+    let text = panic_text(|| {
+        bc4_run(&dir, &hashes);
+    });
+    assert!(
+        text.contains(&file.display().to_string()),
+        "the failure names {}: {text}",
+        file.display()
+    );
+    assert!(!file.exists(), "a check run never writes a baseline");
+}
+
+/// A readable, fully opaque image through the `bc1_alpha` filter: every image is skipped, so no block is compared.
+/// With `accept` on the run fails and writes nothing; with `accept` off a header-only `bc1_alpha.txt` fails too.
+#[test]
+fn an_all_skipped_corpus_publishes_nothing_and_fails_its_check() {
+    let dir = scratch("allskipped");
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([10, 20, 30, 255]))
+        .save(dir.join("opaque.png"))
+        .expect("png");
+    let (_hd, mut hashes) = mode("allskipped-hashes");
+    let file = hashes.dir.join("bc1_alpha.txt");
+    let alpha = |px: &Block, d: &mut Sink| {
+        let mask = mask_of(px);
+        cmp(
+            d,
+            || "alpha".to_string(),
+            |p| bcenc::bc1_encode_block_alpha_on(p, px, mask, false, Bc1Search::Default),
+        );
+    };
+    let run = |hashes: &HashMode| {
+        run_with(
+            "bc1_alpha",
+            &dir,
+            1,
+            Some(hashes),
+            (1, 8),
+            any_transparent,
+            alpha,
+        )
+    };
+    let text = panic_text(|| run(&hashes));
+    assert!(text.contains("0 blocks"), "accept: {text}");
+    assert!(!file.exists(), "an all-skipped run must not publish");
+
+    hashes.accept = false;
+    std::fs::write(
+        &file,
+        format!("# commit test input {} every 1\n", dir.display()),
+    )
+    .expect("header-only baseline");
+    let text = panic_text(|| run(&hashes));
+    assert!(text.contains("0 blocks"), "check: {text}");
 }
 
 #[test]
@@ -756,10 +952,18 @@ fn a_baseline_never_replaces_a_file_that_appeared_during_the_run() {
     let file = hashes.dir.join("flat.txt");
     let once = std::sync::Once::new();
     // Another run publishes its baseline after this one found none and before this one publishes.
-    let s = run_in("flat", &dir, 1, Some(&hashes), every_image, |px, d| {
-        once.call_once(|| std::fs::write(&file, COMPETING).expect("competing baseline"));
-        flat_check(px, d);
-    });
+    let s = run_in(
+        "flat",
+        &dir,
+        1,
+        Some(&hashes),
+        ONE_OF_4,
+        every_image,
+        |px, d| {
+            once.call_once(|| std::fs::write(&file, COMPETING).expect("competing baseline"));
+            flat_check(px, d);
+        },
+    );
     assert_eq!(s.mismatches, 0, "{}", s.line);
     assert_eq!(
         std::fs::read_to_string(&file).expect("file"),
@@ -833,26 +1037,28 @@ fn split_check(px: &Block, s: &mut Sink) {
                 [2u8; 4]
             }
         },
-        || panic!("the rgbcx encode ran in a check run"),
     );
 }
 
-/// All paths agree, so a baseline of it has no mismatch (its rgbcx side is the same constant).
+/// All paths agree, so a baseline of it has no mismatch.
 fn flat_check(px: &Block, s: &mut Sink) {
     let _ = px;
-    cmp(s, || "flat".to_string(), |_| [1u8; 4], || [1u8; 4]);
+    cmp(s, || "flat".to_string(), |_| [1u8; 4]);
 }
 
 #[test]
-fn a_check_run_never_encodes_with_rgbcx_and_flags_a_path_that_differs() {
+fn a_check_run_flags_a_path_that_differs() {
     let dir = two_images("lazy");
     let (_hd, hashes) = mode("lazy-hashes");
-    let base = run_in("flat", &dir, 1, Some(&hashes), every_image, flat_check);
+    let flat = |check: fn(&Block, &mut Sink)| {
+        run_in("flat", &dir, 1, Some(&hashes), ONE_OF_4, every_image, check)
+    };
+    let base = flat(flat_check);
     assert_eq!(base.mismatches, 0, "{}", base.line);
-    // With one path there is nothing to differ and `split_check`'s rgbcx side must still not run; with several,
-    // 4 + 2 blocks each differ between paths (the digests, of the first path only, still match).
+    // With one path there is nothing to differ; with several, 4 + 2 blocks each differ between paths (the digests,
+    // of the first path only, still match).
     let want = if paths::paths().len() < 2 { 0 } else { 6 };
-    let checked = run_in("flat", &dir, 1, Some(&hashes), every_image, split_check);
+    let checked = flat(split_check);
     assert_eq!(checked.mismatches, want, "{}", checked.line);
 }
 
@@ -862,7 +1068,15 @@ fn a_check_run_with_another_every_panics() {
     let dir = two_images("every");
     let (_hd, hashes) = mode("every-hashes");
     assert_eq!(bc4_run(&dir, &hashes).mismatches, 0);
-    run_in("bc4", &dir, 2, Some(&hashes), every_image, bc4_check);
+    run_in(
+        "bc4",
+        &dir,
+        2,
+        Some(&hashes),
+        BC4_PER_BLOCK,
+        every_image,
+        bc4_check,
+    );
 }
 
 #[test]

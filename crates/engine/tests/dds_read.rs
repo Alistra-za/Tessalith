@@ -1,4 +1,3 @@
-use encoders_sys::{bc1_decode_block, Bc1Model};
 use engine::config::*;
 use engine::dds::*;
 use engine::decode::*;
@@ -6,47 +5,55 @@ use engine::encode::{encode_level, EncodeCtx};
 use engine::presets::PresetRegistry;
 use engine::quantize::EncoderInput;
 
+#[path = "support/pins.rs"]
+mod pins;
+
+use pins::{expect, Pins, Streams};
+
+/// Bytes of one decoded BC1 block: 16 RGBA8 texels.
+const DECODED_BLOCK_BYTES: u64 = 64;
+
 fn bc1_block(c0: u16, c1: u16, sel: [u8; 4]) -> [u8; 8] {
     let (a, b) = (c0.to_le_bytes(), c1.to_le_bytes());
     [a[0], a[1], b[0], b[1], sel[0], sel[1], sel[2], sel[3]]
 }
 
+/// The texcore NVIDIA decode equals rgbcx's (`unpack_bc1` in `bc1_approx_mode` NVIDIA), through the pins: the run
+/// that wrote them also asserted each block equal to the vendored C++, which left the build after commit e2423519.
 #[test]
 fn rust_bc1_nvidia_equals_rgbcx_on_structured_blocks() {
-    let same = |blk: [u8; 8]| {
-        assert_eq!(
-            engine::decode::bc1_block_nvidia(&blk),
-            bc1_decode_block(&blk, Bc1Model::Nvidia),
-            "block {blk:02x?}"
-        )
+    let mut pins = Streams::open(
+        &pins::test_dir("dds_read"),
+        "rust_bc1_nvidia_equals_rgbcx_on_structured_blocks",
+    );
+    let mut same = |key: &str, blk: [u8; 8]| {
+        let d = engine::decode::bc1_block_nvidia(&blk);
+        pins.feed(key, d.as_flattened(), 1);
     };
     // Equal endpoints: the mode test is a strict c0 > c1.
     for c in 0..=u16::MAX {
-        same(bc1_block(c, c, [0xE4; 4]));
+        same("case=equal_endpoints", bc1_block(c, c, [0xE4; 4]));
     }
     // Every endpoint pair of one channel, the other two at each corner, so both modes occur.
     let others = [(0u16, 0u16), (31, 0), (0, 31), (31, 31), (13, 13)];
     for (r0, r1) in (0..32u16).flat_map(|a| (0..32u16).map(move |b| (a, b))) {
         for (o0, o1) in others {
-            same(bc1_block(
-                r0 << 11 | o0 << 6 | o0,
-                r1 << 11 | o1 << 6 | o1,
-                [0xE4; 4],
-            ));
-            same(bc1_block(
-                o0 << 11 | o0 << 6 | r0,
-                o1 << 11 | o1 << 6 | r1,
-                [0xE4; 4],
-            ));
+            same(
+                "case=pairs:channel=r",
+                bc1_block(r0 << 11 | o0 << 6 | o0, r1 << 11 | o1 << 6 | o1, [0xE4; 4]),
+            );
+            same(
+                "case=pairs:channel=b",
+                bc1_block(o0 << 11 | o0 << 6 | r0, o1 << 11 | o1 << 6 | r1, [0xE4; 4]),
+            );
         }
     }
     for (g0, g1) in (0..64u16).flat_map(|a| (0..64u16).map(move |b| (a, b))) {
         for (o0, o1) in others {
-            same(bc1_block(
-                o0 << 11 | g0 << 5 | o0,
-                o1 << 11 | g1 << 5 | o1,
-                [0xE4; 4],
-            ));
+            same(
+                "case=pairs:channel=g",
+                bc1_block(o0 << 11 | g0 << 5 | o0, o1 << 11 | g1 << 5 | o1, [0xE4; 4]),
+            );
         }
     }
     // One million blocks of eight random bytes (xorshift64, seed 0x9E3779B97F4A7C15).
@@ -55,29 +62,85 @@ fn rust_bc1_nvidia_equals_rgbcx_on_structured_blocks() {
         s ^= s << 13;
         s ^= s >> 7;
         s ^= s << 17;
-        same(s.to_le_bytes());
+        same("case=random", s.to_le_bytes());
     }
+    let n_others = others.len() as u64;
+    pins.finish(&[
+        expect("case=equal_endpoints", 1 << 16, DECODED_BLOCK_BYTES),
+        expect(
+            "case=pairs:channel=r",
+            32 * 32 * n_others,
+            DECODED_BLOCK_BYTES,
+        ),
+        expect(
+            "case=pairs:channel=b",
+            32 * 32 * n_others,
+            DECODED_BLOCK_BYTES,
+        ),
+        expect(
+            "case=pairs:channel=g",
+            64 * 64 * n_others,
+            DECODED_BLOCK_BYTES,
+        ),
+        expect("case=random", 1_000_000, DECODED_BLOCK_BYTES),
+    ]);
+}
+
+/// Endpoint `c0` values per pinned range of [`rust_bc1_nvidia_equals_rgbcx_on_all_endpoint_pairs`]: 256 ranges of
+/// 256 `c0` rows, each row every `c1`.
+const C0_ROWS_PER_RANGE: u32 = 256;
+
+/// The pin key of the range holding `c0` rows `first..first + C0_ROWS_PER_RANGE`.
+fn c0_range_key(first: u32) -> String {
+    format!("c0={first:04x}..{:04x}", first + C0_ROWS_PER_RANGE - 1)
 }
 
 /// Every endpoint pair (2^32 blocks). Run once per change to the decoder:
-/// `cargo test --offline -p engine -p sdc --test dds_read -- --ignored rust_bc1_nvidia_equals_rgbcx_on_all_endpoint_pairs`
+/// `cargo test --offline --release -p engine -p sdc --test dds_read -- --ignored --exact rust_bc1_nvidia_equals_rgbcx_on_all_endpoint_pairs`
+/// Each worker owns one fixed range of `c0` rows and hashes it in `c0`, then `c1`, order (D2).
 #[test]
 #[ignore = "2^32 blocks; run by hand"]
 fn rust_bc1_nvidia_equals_rgbcx_on_all_endpoint_pairs() {
     use rayon::prelude::*;
-    (0..=u16::MAX).into_par_iter().for_each(|c0| {
-        for c1 in 0..=u16::MAX {
-            let blk = bc1_block(c0, c1, [0xE4; 4]);
-            assert_eq!(
-                engine::decode::bc1_block_nvidia(&blk),
-                bc1_decode_block(&blk, Bc1Model::Nvidia),
-                "block {blk:02x?}"
-            );
-        }
-    });
+    let mut pins = Pins::open(
+        &pins::test_dir("dds_read"),
+        "rust_bc1_nvidia_equals_rgbcx_on_all_endpoint_pairs",
+    );
+    let firsts: Vec<u32> = (0..1u32 << 16)
+        .step_by(C0_ROWS_PER_RANGE as usize)
+        .collect();
+    let ranges: Vec<_> = firsts
+        .par_iter()
+        .map(|&first| {
+            let key = c0_range_key(first);
+            let mut h = pins.range(&key);
+            for c0 in first..first + C0_ROWS_PER_RANGE {
+                for c1 in 0..=u16::MAX {
+                    let blk = bc1_block(c0 as u16, c1, [0xE4; 4]);
+                    let d = engine::decode::bc1_block_nvidia(&blk);
+                    h.update(d.as_flattened(), 1);
+                }
+            }
+            (key, h)
+        })
+        .collect();
+    for (key, h) in ranges {
+        pins.finish_range(&key, h);
+    }
+    let want: Vec<_> = firsts
+        .iter()
+        .map(|&first| {
+            expect(
+                c0_range_key(first),
+                u64::from(C0_ROWS_PER_RANGE) << 16,
+                DECODED_BLOCK_BYTES,
+            )
+        })
+        .collect();
+    pins.finish(&want);
 }
 
-/// Prints ns per block for both decoders over 4,000,000 random blocks (same xorshift64 stream as above).
+/// Prints ns per block for the NVIDIA decode over 4,000,000 random blocks (same xorshift64 stream as above).
 #[test]
 #[ignore = "timing; run by hand with --release and --nocapture"]
 fn bc1_nvidia_decode_timing() {
@@ -100,14 +163,7 @@ fn bc1_nvidia_decode_timing() {
     }
     let rust = t.elapsed().as_nanos() as f64 / N as f64;
     black_box(sum);
-    let t = Instant::now();
-    let mut sum = 0u64;
-    for b in &blocks {
-        sum += u64::from(bc1_decode_block(black_box(b), Bc1Model::Nvidia)[5][1]);
-    }
-    let c = t.elapsed().as_nanos() as f64 / N as f64;
-    black_box(sum);
-    println!("rust {rust:.2} ns/block, rgbcx {c:.2} ns/block");
+    println!("rust {rust:.2} ns/block");
 }
 
 fn put(b: &mut [u8], off: usize, v: u32) {
@@ -259,8 +315,9 @@ fn reference_decode(fmt: DdsPixelFormat, w: u32, h: u32, data: &[u8]) -> Vec<[f3
             let blk = &data[(by * bw + bx) * bs..][..bs];
             let mut px = [[0f32; 4]; 16];
             match fmt {
+                // The block decoder alone, which `rust_bc1_nvidia_equals_rgbcx_*` pin to rgbcx's NVIDIA decode.
                 DdsPixelFormat::Bc1 { .. } => {
-                    let d = bc1_decode_block(blk.try_into().unwrap(), Bc1Model::Nvidia);
+                    let d = engine::decode::bc1_block_nvidia(blk.try_into().unwrap());
                     for (o, p) in px.iter_mut().zip(d) {
                         *o = p.map(f32::from);
                     }
@@ -418,6 +475,27 @@ fn encode_write_read_decode_round_trip_every_format_and_header_form() {
         ),
     ];
     let (w, h) = (24u32, 12u32);
+    // The BC1 levels' decoded pixels, pinned (written while `reference_decode` compared them with rgbcx): one key per
+    // header form, sRGB setting and mip.
+    let mut pins = Pins::open(
+        &pins::test_dir("dds_read"),
+        "encode_write_read_decode_round_trip_every_format_and_header_form",
+    );
+    let bc1_key = |srgb: bool, form: HeaderForm, level: usize| {
+        format!("format=bc1:header={form:?}:srgb={srgb}:level={level}")
+    };
+    let mut want_pins = vec![];
+    for (format, srgb, form, ..) in cases {
+        if format == Format::Bc1 {
+            for (level, &(lw, lh)) in chain_dims(w, h).iter().enumerate() {
+                want_pins.push(pins::Expect {
+                    key: bc1_key(srgb, form, level),
+                    blocks: u64::from(lw.div_ceil(4) * lh.div_ceil(4)),
+                    bytes: u64::from(lw * lh * 4),
+                });
+            }
+        }
+    }
     for (format, srgb, form, st, want_fmt, tol) in cases {
         let p = profile(st, format);
         let dims = chain_dims(w, h);
@@ -487,6 +565,10 @@ fn encode_write_read_decode_round_trip_every_format_and_header_form() {
                     worst = worst.max((f32::from(d[c]) - f32::from(src[c])).abs());
                 }
             }
+            if format == Format::Bc1 {
+                let blocks = u64::from(lw.div_ceil(4) * lh.div_ceil(4));
+                pins.check(&bc1_key(srgb, form, i), px.as_flattened(), blocks);
+            }
             // Sub-block levels are padded by replication, so the error stays small there too.
             assert!(
                 worst <= tol,
@@ -494,6 +576,7 @@ fn encode_write_read_decode_round_trip_every_format_and_header_form() {
             );
         }
     }
+    pins.finish(&want_pins);
 }
 
 #[test]
@@ -735,6 +818,8 @@ fn bc4_and_bc5_decode_layouts() {
     assert_eq!(p[0], [200, 100, 0, 255]);
 }
 
+/// `decode_level` decodes BC1 as rgbcx's NVIDIA model does, through the pin (written while the test also compared it
+/// with the vendored C++, which left the build after commit e2423519).
 #[test]
 fn bc1_decodes_through_rgbcx_as_nvidia() {
     let block = [0x1f, 0xf8, 0xe0, 0x07, 0x1b, 0x1b, 0x1b, 0x1b];
@@ -742,8 +827,14 @@ fn bc1_decodes_through_rgbcx_as_nvidia() {
     else {
         panic!()
     };
-    assert_eq!(px, bc1_decode_block(&block, Bc1Model::Nvidia).to_vec());
+    let mut pins = Pins::open(
+        &pins::test_dir("dds_read"),
+        "bc1_decodes_through_rgbcx_as_nvidia",
+    );
+    let key = "format=bc1:srgb=false:size=4x4";
+    pins.check(key, px.as_flattened(), 1);
     assert_eq!(px[0][3], 255);
+    pins.finish(&[expect(key, 1, DECODED_BLOCK_BYTES)]);
 }
 
 #[test]

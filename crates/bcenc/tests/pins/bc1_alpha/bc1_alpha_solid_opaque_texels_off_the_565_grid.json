@@ -1,0 +1,12 @@
+{
+  "mask=0001:perceptual=false:garbage=true": {"fnv": "bd98016f749e651a", "bytes": 32, "blocks": 4},
+  "mask=0001:perceptual=true:garbage=true": {"fnv": "bd98016f749e651a", "bytes": 32, "blocks": 4},
+  "mask=0f0f:perceptual=false:garbage=true": {"fnv": "90bda82567708cda", "bytes": 32, "blocks": 4},
+  "mask=0f0f:perceptual=true:garbage=true": {"fnv": "90bda82567708cda", "bytes": 32, "blocks": 4},
+  "mask=7ffe:perceptual=false:garbage=true": {"fnv": "e7cc067e6b72c4b2", "bytes": 32, "blocks": 4},
+  "mask=7ffe:perceptual=true:garbage=true": {"fnv": "e7cc067e6b72c4b2", "bytes": 32, "blocks": 4},
+  "mask=8000:perceptual=false:garbage=true": {"fnv": "8f06bdeae5add3b2", "bytes": 32, "blocks": 4},
+  "mask=8000:perceptual=true:garbage=true": {"fnv": "8f06bdeae5add3b2", "bytes": 32, "blocks": 4},
+  "mask=fffe:perceptual=false:garbage=true": {"fnv": "0009de515715ceb2", "bytes": 32, "blocks": 4},
+  "mask=fffe:perceptual=true:garbage=true": {"fnv": "0009de515715ceb2", "bytes": 32, "blocks": 4}
+}

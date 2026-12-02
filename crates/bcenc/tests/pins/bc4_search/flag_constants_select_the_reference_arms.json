@@ -1,0 +1,8 @@
+{
+  "flags=all_modes+search+guard128:radius=04": {"fnv": "67f077d6e7e9b199", "bytes": 3200, "blocks": 400},
+  "flags=all_modes+search+guard128:radius=05": {"fnv": "71695c8a5c126015", "bytes": 3200, "blocks": 400},
+  "flags=all_modes+search+guard128:radius=10": {"fnv": "66425bb3d2e72420", "bytes": 3200, "blocks": 400},
+  "flags=all_modes+search:radius=04": {"fnv": "2903b3b924f96cf9", "bytes": 3200, "blocks": 400},
+  "flags=all_modes+search:radius=05": {"fnv": "f66382f83602ec66", "bytes": 3200, "blocks": 400},
+  "flags=all_modes+search:radius=10": {"fnv": "61544f9a43aa3d38", "bytes": 3200, "blocks": 400}
+}

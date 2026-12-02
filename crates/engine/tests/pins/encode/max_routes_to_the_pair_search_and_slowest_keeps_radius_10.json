@@ -1,0 +1,5 @@
+{
+  "format=bc3:radius=10:cut=128:perceptual=false": {"fnv": "43fc6baff399357f", "bytes": 1024, "blocks": 64},
+  "format=bc4:channel=0:radius=10": {"fnv": "d2668587871cde99", "bytes": 512, "blocks": 64},
+  "format=bc5:radius=10": {"fnv": "fa32264d234df463", "bytes": 1024, "blocks": 64}
+}

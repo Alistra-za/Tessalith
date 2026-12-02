@@ -1,0 +1,6 @@
+{
+  "radius=05:cut=000:perceptual=false": {"fnv": "e4336c26ee6f31e1", "bytes": 960, "blocks": 60},
+  "radius=05:cut=000:perceptual=true": {"fnv": "0e367f4d8e7e0d74", "bytes": 960, "blocks": 60},
+  "radius=05:cut=128:perceptual=false": {"fnv": "e4336c26ee6f31e1", "bytes": 960, "blocks": 60},
+  "radius=05:cut=128:perceptual=true": {"fnv": "0e367f4d8e7e0d74", "bytes": 960, "blocks": 60}
+}

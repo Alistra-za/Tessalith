@@ -11,7 +11,7 @@ Where a crate offers a choice of licences, `about.toml` records the choice: MIT 
 - **bc7e.ispc** (bc7enc_rdo commit b943862), Copyright (C) 2018-2021 Binomial LLC, Apache License 2.0 (`LICENSES/Apache-2.0-bc7e.txt`).
   Tessalith ships a modified copy: patches `crates/encoders-sys/vendor/bc7e/patches/0001-exact-opaque-alpha.patch`, `0002-sdc-max-level.patch` and `0005-bc7e-fixes.patch` (change notices at the top of `bc7e.ispc`).
 - **rgbcx** (bc7enc_rdo commit b943862), Richard Geldreich, Jr., MIT or Public Domain (Unlicense); Tessalith uses MIT (`LICENSES/bc7enc_rdo-LICENSE.txt`).
-  Tessalith ships a modified `rgbcx.h`: patch "rgbcx BC4 round-to-nearest" (see `crates/encoders-sys/vendor/README-VENDOR.md`).
+  The `bcenc` crate (BC1, BC3, BC4 and BC5 encoders) and `texcore` (the BC1 decoder) are Rust ports of it, with the patches recorded in `crates/encoders-sys/vendor/README-VENDOR.md`. The C++ source is no longer built or shipped.
 - **Intel ISPC Texture Compressor** (commit 79ddbc9), Copyright (c) 2016-2019 Intel Corporation, MIT (`LICENSES/ISPCTextureCompressor-license.txt`).
 - The ISPC objects of the above were compiled with Intel ISPC 1.32.0 (a BSD-3-Clause compiler; the objects carry the source files' licences).
 - **liblz4** 1.11.1 (vendored in `crates/lz4f`, compiled into `vfs` to read and write BSA archives), Copyright (c) 2011-2020 Yann Collet, BSD-2-Clause (`LICENSES/BSD-2-Clause-lz4.txt`). Only the library is compiled; upstream's programs directory (GPLv2) is not.

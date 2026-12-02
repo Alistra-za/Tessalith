@@ -380,7 +380,7 @@ pub fn inspect(a: InspectArgs) -> Result<i32, EngineError> {
     });
     let engine = Engine::new()?;
     let preset_skips = engine.preflight(&req)?;
-    // rgbcx's mode is global state; set it before any decode.
+    // The encoders' tables (bc7e, the BC6H profiles) are global state; set them once, up front.
     encoders_sys::init();
     let found = discover(&a.batch.inputs, root.path(), a.batch.recursive)
         .map_err(|e| EngineError::Usage(format!("discover: {e}")))?;
@@ -639,7 +639,7 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
     }
     let target = a.target.map_or(Target::Cs, Target::from);
     let json = a.json;
-    // rgbcx's mode is global state; set it before any decode.
+    // The encoders' tables (bc7e, the BC6H profiles) are global state; set them once, up front.
     encoders_sys::init();
     let reg = Engine::new()?.registry().clone();
     let explicit: Option<Subtype> = a

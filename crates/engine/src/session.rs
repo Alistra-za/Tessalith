@@ -377,7 +377,7 @@ impl std::error::Error for Partial {
     }
 }
 
-/// An engine for one GUI window: encoders initialised once (rgbcx's mode is process-global, spec §4.6).
+/// An engine for one GUI window: encoders initialised once (their tables are process-global, spec §4.6).
 pub struct Session {
     engine: Engine,
     cache: AnalysisCache,
