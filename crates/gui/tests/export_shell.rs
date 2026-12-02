@@ -4500,6 +4500,42 @@ fn a_recovery_file_removed_by_a_listed_save_counts_under_the_document() {
     assert!(!s.listed.contains(&recovery), "not an entry of its own");
 }
 
+/// FS-C113 (FS-C104): one removable recovery, and an indexed name that is a link now. The save removes the one and
+/// rewrites the index, which still records the other; the listing counts that rewrite under the document. Catches a
+/// credit for removed files only. A junction needs no privilege, so this never skips (FS-C87).
+#[cfg(windows)]
+#[test]
+fn a_rewritten_recovery_index_counts_under_the_saved_document() {
+    use engine::config::AlphaPolicy;
+    use sdc_gui::model::review::HOVER_SDC_TOML;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_exported_once(d.path());
+    m.decide(
+        "landscape/leaf.png",
+        sdc_gui::model::Answer::Alpha(AlphaPolicy::Blend),
+    );
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let toml = m.project.as_ref().unwrap().path().to_path_buf();
+    sdc_gui::crash_log::write_recovery_one(&toml, "# first crash\n").unwrap();
+    let (second, _) = sdc_gui::crash_log::write_recovery_one(&toml, "# second crash\n").unwrap();
+    let folder = toml.parent().unwrap();
+    let backup = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| std::fs::read(p).is_ok_and(|b| b == b"# first crash\n"))
+        .expect("the first crash, moved aside");
+    std::fs::remove_file(&backup).unwrap();
+    let target = d.path().join("elsewhere");
+    std::fs::create_dir(&target).unwrap();
+    try_dir_link(&backup, &target).expect("mklink /J");
+    let index = folder.join("sdc.toml.recovery.index.json");
+    let s = export_and_compare(&mut m, d.path());
+    assert_eq!(listed_with(&s, HOVER_SDC_TOML), [toml]);
+    assert!(!second.exists(), "the save removed it");
+    assert!(index.is_file(), "rewritten, not removed");
+    assert!(engine::publish::link_at(&backup).unwrap(), "the link stays");
+}
+
 /// The complex-material fixture of `cm_json.rs`: `iron` (diffuse + `_m`) under `<dir>/src/m`, its JSON export on,
 /// exported once. Returns the model and the JSON's path.
 fn cm_exported_once(dir: &std::path::Path) -> (AppModel, std::path::PathBuf) {

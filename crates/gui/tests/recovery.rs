@@ -369,6 +369,9 @@ fn an_empty_newest_recovery_leaves_an_older_backup() {
     assert!(!restore_toast(&m));
     assert!(!rec.exists(), "the empty one is discarded");
     assert_eq!(holding(CRASHED), backup, "the older backup stays");
+    // FS-C114: still recorded, so the next discovery offers it.
+    let next = sdc_gui::crash_log::recovery_text_held(&file, false).expect("offered next time");
+    assert_eq!((next.text.as_str(), &next.chosen), (CRASHED, &backup[0]));
 }
 
 /// Review Focus 3: a document that does not parse cannot take the edits; the file is not touched, and the banner

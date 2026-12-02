@@ -817,7 +817,7 @@ fn replaced_spelling(
 /// listed entry that causes it, by one of six kinds, each bound to its entry, its folder and its direction:
 /// (a) `<document>.recovery` REMOVED, beside a listed document the export saves (`sdc.toml`, `sdc-project.toml`: the
 ///     two `AppModel::save` writes and clears a recovery for), and so are its other recovery names and their index
-///     (`<document>.recovery*`, Note LY);
+///     (`<document>.recovery*`, Note LY); the index CHANGED there counts too, when some record stays (FS-C113);
 /// (b) the selected case twin of a listed guarded JSON REMOVED, with its pre-run hash and a passing finisher phase;
 /// (c) ONE `<stem>.<digits>.toml` CREATED beside a listed NIF record, holding that record's bytes from before (the record
 ///     moved aside, Note GD25); the credit is used up, so a second such file fails;
@@ -939,6 +939,21 @@ fn credit(
             {
                 return Some(i);
             }
+        }
+    }
+    // (a) FS-C113: the recovery index rewritten by that save, when some record stays.
+    if before.contains_key(p) && after.contains_key(p) {
+        let saved = |e: &Listed| {
+            matches!(e.hover, HOVER_SDC_TOML | HOVER_PROJECT_TOML)
+                && removals.initial_saves.contains(&e.path)
+        };
+        let index_of = |doc: &Path| {
+            let mut index = doc.as_os_str().to_owned();
+            index.push(".recovery.index.json");
+            index.as_os_str() == p.as_os_str()
+        };
+        if let Some(i) = find(&|e| saved(e) && index_of(&e.path)) {
+            return Some(i);
         }
     }
     if created && name == "manifest.lock" {
