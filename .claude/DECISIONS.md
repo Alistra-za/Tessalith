@@ -2748,7 +2748,8 @@ An opt-in BC1 encode whose error weights follow each block's own channel ranges,
 RDO prices encoded texture bytes using Pack's LZ4 entry rule.
 
 - **LP1 Pack's entry rule in `lz4f`.** `vfs::pack::compress_one` passes the bytes read for the whole BSA entry to
-  `lz4f::compress_entry`, which selects independent 64 KiB blocks only above `lz4f::INDEPENDENT_ABOVE` (IK10).
+  `lz4f::compress_entry`, which calls `lz4f::compress_frame_independent` above `lz4f::INDEPENDENT_ABOVE` and
+  `lz4f::compress_frame` at or below it (IK10); a small frame can still be one independent block.
   A single entry point gives Pack and the RDO guard the same compression rule for pricing.
   Pack stores the same frame bytes as at Task 0 base `aeda5c50939db282f72ec2e7ba8a08ba63977ae5` and
   implementation base `b5d02196ed553e4f619f730b8172811f405dbdb4`.
