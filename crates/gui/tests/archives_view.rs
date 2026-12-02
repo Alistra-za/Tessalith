@@ -1174,6 +1174,17 @@ fn overwrite_acts_on_the_archive_it_listed() {
     let fx = Fx::new();
     let dest = fx.dir.path().join("out");
     let (mut h, t1) = one_listed(&fx, &dest);
+    let from_a = format!("From {}", fx.dir.path().join("five.bsa").display());
+    let from_lines = |h: &H| {
+        h.query_all_by_role(Role::Label)
+            .filter_map(|n| n.value())
+            .filter(|v| v.starts_with("From "))
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        from_lines(&h).is_empty(),
+        "the result's archive is the one shown"
+    );
     let b = fx.put(
         "b.bsa",
         &build(
@@ -1192,6 +1203,8 @@ fn overwrite_acts_on_the_archive_it_listed() {
         "archive b",
         |m| matches!(&m.browse, Browse::Open(o) if o.sizes_done && o.archive.path() == b.as_path()),
     );
+    // partB-I1: with b shown, the result names a, the archive Overwrite reads.
+    assert_eq!(from_lines(&h), [from_a]);
     let one = dest.join("meshes").join("a").join("one.nif");
     std::fs::remove_file(&one).unwrap();
     h.get_by_role_and_label(Role::Button, "Overwrite 1 file")
@@ -1663,4 +1676,60 @@ fn the_close_question_is_drawn_on_the_page() {
     assert!(h.state().job_running() && !h.state().job_stopping());
     drop(release);
     wait(&mut h, "the extract", extracted);
+}
+
+/// tB3-m1: a close asked again once the job is stopping takes the question down, so no Keep going is left to drop the
+/// held close; the window closes when the job has ended.
+#[test]
+fn a_close_while_stopping_takes_the_question_down() {
+    let fx = Fx::new();
+    let mut h = open_done(five(&fx));
+    let (release, hold) = channel();
+    h.state_mut().hold_after_first_file = Some(hold);
+    h.state_mut().extract_dest = Some(fx.dir.path().join("out"));
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    wait(&mut h, "the first file", |m| m.job_running());
+    assert!(h.state_mut().blocks_close());
+    assert!(h.state().close_question, "premise: the first close asks");
+    h.state_mut().cancel_job();
+    assert!(h.state().job_stopping());
+    assert!(
+        h.state_mut().blocks_close(),
+        "a stopping job still holds the close"
+    );
+    assert!(
+        !h.state().close_question,
+        "once the job is stopping, a close asks nothing"
+    );
+    h.run();
+    assert!(h.query_by_label(CLOSE_QUESTION).is_none());
+    drop(release);
+    wait(&mut h, "the extract", extracted);
+    assert!(
+        h.state_mut().take_close_ready(),
+        "the held close goes ahead"
+    );
+}
+
+/// tB2-I2: a folder stored with `/` is labelled by its last part, as one stored with `\` is; its path stays as stored.
+#[test]
+fn a_folder_stored_with_a_slash_is_labelled_by_its_last_part() {
+    let fx = Fx::new();
+    let p = fx.put(
+        "slash.bsa",
+        &build(
+            &[rec(b"meshes/a", b"x.nif", b"x", false)],
+            false,
+            false,
+            0x1,
+        ),
+    );
+    let h = open_done(p);
+    let tree: Vec<(&str, &str, usize)> = open_of(&h)
+        .tree
+        .iter()
+        .map(|r| (r.path.as_str(), r.label.as_str(), r.depth))
+        .collect();
+    assert_eq!(tree, [("meshes", "meshes", 0), ("meshes/a", "a", 1)]);
 }

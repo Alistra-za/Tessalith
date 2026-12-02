@@ -253,7 +253,8 @@ impl Opened {
             .zip(files)
             .map(|((key, path), files)| FolderRow {
                 depth: key.matches('\\').count(),
-                label: path[path.rfind('\\').map_or(0, |at| at + 1)..].to_string(),
+                // `game_path` reads `/` as `\`, so a stored `/` is a separator for the label too.
+                label: path[path.rfind(['\\', '/']).map_or(0, |at| at + 1)..].to_string(),
                 path,
                 files,
             })
@@ -916,6 +917,8 @@ impl ArchivesModel {
         }
         if self.job_stopping() {
             self.close_after = true;
+            // A question still up would let Keep going drop the close this request holds.
+            self.close_question = false;
         } else {
             self.close_question = true;
         }

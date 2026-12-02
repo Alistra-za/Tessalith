@@ -6,6 +6,7 @@ use crate::model::archives::{
 };
 use crate::model::export::fmt_duration;
 use eframe::egui;
+use std::sync::Arc;
 use std::time::Instant;
 use vfs::archive::{ExtractReport, Scope};
 
@@ -250,6 +251,13 @@ fn job(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
             cancelled,
             result,
         } => {
+            // Overwrite reads the result's own archive: name it when the page shows no archive or another one.
+            let shown =
+                matches!(&m.browse, Browse::Open(o) if Arc::ptr_eq(&o.archive, &request.archive));
+            if !shown {
+                let from = format!("From {}", request.archive.path().display());
+                ui.add(egui::Label::new(from).truncate());
+            }
             match result {
                 Ok(r) => report(ui, request, *cancelled, r),
                 Err(e) => {
