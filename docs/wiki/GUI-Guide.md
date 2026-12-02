@@ -50,7 +50,7 @@ While a text field has the keyboard, only **Ctrl+K**, **Ctrl+S** and **Esc** act
 
 ### All shortcuts
 
-For Ctrl+A in Textures and Sets, see [Selecting several](GUI-Bulk-and-Rename.md#selecting-several).
+For Ctrl+A in Textures and Sets, see [Selecting several](GUI-Bulk-and-Rename.md#selecting-several). In Archives, Ctrl+M, Ctrl+Z and the Redo keys do nothing.
 
 | Area | Keys | Action |
 |---|---|---|

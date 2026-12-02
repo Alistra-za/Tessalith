@@ -48,7 +48,7 @@ Read `57 files → 68 textures (11 packed or generated) · 7 sets` as files foun
 
 ## Settings tab
 
-**Settings…** opens in the current view, even with no folder open. In **Meshes**, docked Settings, Presets and the JSON editor cover the mesh list. **Back to meshes**, **Close** or **Pop out** reveals it again. <!-- D:JY15 --> See [which edit Undo reverses over Meshes](GUI-NIF-Edit.md#pending-edits-undo-and-source-changes). The top section belongs to the open folder. The lower one applies to every project. <!-- D:JI1 -->
+**Settings…** opens in the current view (from Archives, in the Textures or Meshes view under it), even with no folder open. In **Meshes**, docked Settings, Presets and the JSON editor cover the mesh list. **Back to meshes**, **Close** or **Pop out** reveals it again. <!-- D:JY15 --> See [which edit Undo reverses over Meshes](GUI-NIF-Edit.md#pending-edits-undo-and-source-changes). The top section belongs to the open folder. The lower one applies to every project. <!-- D:JI1 -->
 
 ![The Settings tab: the project's Mode, Preset and export folder, then the Preview, Checks, Export, Cache and Columns groups.](../img/gui/GUI-Main-Window/settings-tab.png)
 
@@ -102,10 +102,10 @@ Tessalith remembers that folder until you quit. The header shows it as **Extract
 
 ### Reading the result
 
-The page says how many files went where. **Replaced** and **Unchanged** appear when they aren't 0. **Unchanged** counts files that were already there byte for byte; Tessalith doesn't touch them. **Cancel** stops before the next batch of 64 files. The files already written stay, and the result says **Cancelled** when files were left out.
+The page says how many files went where. **Replaced** and **Unchanged** appear when they aren't 0. **Unchanged** counts files that were already there byte for byte; Tessalith doesn't touch them. **Cancel** stops before the next batch of files ([batch size](CLI-Reference.md#sdc-bsa-extract)). The files already written stay, and the result says **Cancelled** when files were left out.
 
 **Not written** lists each file Tessalith kept off your disk, with its reason, for example an unsafe name, two entries for one path, a link or folder in the way, or a different file already there. These are the rules of `sdc bsa extract`: [what it will not write](CLI-Reference.md#sdc-bsa-extract).
 
-A different file that is already there is never replaced on its own. **Overwrite** (**Overwrite 3 files**, with the count of such rows) replaces exactly the listed ones, from the archive the result came from, and only while each still has the size and time Tessalith saw. A file whose time can't be read isn't offered; `sdc bsa extract --overwrite` replaces it.
+A different file that is already there is never replaced on its own. **Overwrite** (**Overwrite 3 files**, with the count of such rows) replaces exactly the listed ones, from the archive the result came from, and only while each still has the size and time Tessalith saw. While the page shows another archive, or none, a **From** line above the result names that archive. A file whose time can't be read isn't offered; `sdc bsa extract --overwrite` replaces it.
 
 **Open folder** shows the folder in Explorer. **Close** clears the result, so the next extract can start. If you close the window while an extract runs, Tessalith asks first: **Stop and close** or **Keep going**.
