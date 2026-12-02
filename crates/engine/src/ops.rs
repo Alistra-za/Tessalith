@@ -220,13 +220,19 @@ pub fn preprocess(img: Rgba32F, p: &Profile) -> Work {
     preprocess_with(img, p, SourceTransfer::Stored)
 }
 
+/// Whether Preprocess reads the source alpha: the alpha is kept (any policy but `remove`), or a grayscale map picks A,
+/// which reads the alpha even when it is then dropped (Note FM36). LOSS-CLAMP-HDR counts alpha by the same rule
+/// (Note NC17).
+pub(crate) fn reads_source_alpha(p: &Profile) -> bool {
+    p.alpha.policy != AlphaPolicy::Remove
+        || (p.category == Category::Grayscale && p.channels.grayscale_source == GraySource::A)
+}
+
 pub fn preprocess_with(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer) -> Work {
     let domain = domain_for(p);
     let alpha_present = p.alpha.policy != AlphaPolicy::Remove;
     let grayscale = p.category == Category::Grayscale;
-    // A grayscale map that picks A reads the source alpha even when the alpha is then dropped (Note FM36).
-    let read_a = grayscale && p.channels.grayscale_source == GraySource::A;
-    let keep_a = alpha_present || read_a;
+    let keep_a = reads_source_alpha(p);
     let nonfinite_samples = sanitize_non_finite(&mut img, domain.is_hdr(), keep_a);
     for px in &mut img.px {
         if !keep_a {

@@ -25,7 +25,8 @@ const TOUCH_AFTER: Duration = Duration::from_secs(24 * 3600);
 /// and single-cube DDS, two packs, and the `Analysis` schema. PSD and Krita/ORA decoding are not run by it: bump by
 /// hand (Note DZ4). 4: `Analysis::exr_stored`, so a cached entry serves both `alpha.exr_straight` settings.
 /// 5: `SourceInfo::stored_half` (Note NC3), so a cached half-float DDS entry is read again.
-pub const ANALYSIS_VERSION: u32 = 5;
+/// 6: `ExrStoredStats::min` (Note NC16), the stored minima LOSS-CLAMP-HDR reads for a straight-alpha EXR.
+pub const ANALYSIS_VERSION: u32 = 6;
 
 const EXT: &str = "ent";
 

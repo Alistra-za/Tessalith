@@ -2,7 +2,7 @@
 //! tests (`path::tested_paths`, through `#[path]`).
 #![allow(
     dead_code,
-    reason = "shared by the bcenc test binaries, the unit tests and encoders-sys/tests/bc4ref.rs; only the bc1 test calls `skipped`"
+    reason = "shared by the bcenc test binaries and the unit tests; only the bc1 test calls `skipped`"
 )]
 
 use bcenc::Path;

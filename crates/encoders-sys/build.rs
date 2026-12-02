@@ -24,19 +24,18 @@ fn main() {
     b.cpp(true)
         .std("c++17")
         .flag("/EHsc")
-        // rgbcx's BC4 search (BC4_SDC_SEARCH) must round like the Rust reference: no FP contraction or reassociation.
+        // No FP contraction or reassociation. Set for rgbcx's BC4 search, which left the build after commit e2423519;
+        // kept so the code generated for the units below (and so the BC6H bytes) does not change.
         .flag("/fp:precise")
         .define("NOMINMAX", None)
         // sdc patch 0003: the ISPC TC kernel objects hold BC6H only; ispc_texcomp.cpp must not compile the other
         // wrappers. No other file in this build reads the symbol.
         .define("SDC_BC6H_ONLY", None)
         .define("NDEBUG", None)
-        .include(v.join("bc7enc_rdo"))
         .include(v.join("ispctc"))
         .include(&bc7e)
         .include(&tc)
         .file(root.join("shim/sdc_shim.cpp"))
-        .file(v.join("bc7enc_rdo/rgbcx.cpp"))
         .file(v.join("ispctc/ispc_texcomp.cpp"));
     for s in ["", "_sse2", "_avx2", "_avx512skx"] {
         b.object(bc7e.join(format!("bc7e{s}.obj")));

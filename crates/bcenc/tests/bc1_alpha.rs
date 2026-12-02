@@ -1,11 +1,14 @@
-//! `bcenc`'s BC1 one-bit-alpha encode equals the vendored rgbcx (`encode_bc1_alpha(18, ..)` through `encoders_sys`,
-//! plain or perceptual weights) on every mask class over the colour classes, and on one hand-built block per early
-//! path of the C++. `Bc1Search::Fast` equals rgbcx's `encode_bc1_alpha(BC1_FAST_LEVEL, ..)` on the mask classes and,
-//! in the `#[ignore]` twin, on the same long run. Every comparison with rgbcx runs on every code path the machine has
-//! (`support/paths.rs`), through the hidden `bc1_encode_block_alpha_on`.
+//! `bcenc`'s BC1 one-bit-alpha encode equals rgbcx (`encode_bc1_alpha(18, ..)`, plain or perceptual weights) on every
+//! mask class over the colour classes, and on one hand-built block per early path of the C++, through the pins
+//! (`support/pins.rs`, `tests/pins/bc1_alpha/<test>.json`, keyed by mask (with its index in the mask list where a test
+//! walks one), weights and garbage under the mask). The pins are rgbcx's bytes: the run that wrote them also asserted
+//! each block equal to the vendored C++, which left the build after commit e2423519. `Bc1Search::Fast` is rgbcx's
+//! `encode_bc1_alpha(BC1_FAST_LEVEL, ..)` on the mask classes and, in the `#[ignore]` twin, on the same long run.
+//! Every test runs on every code path the machine has (`support/paths.rs`), through the hidden
+//! `bc1_encode_block_alpha_on`: each path equals the first, and the first path's bytes are pinned.
 use bcenc::{
     bc1_encode_block, bc1_encode_block_alpha, bc1_encode_block_alpha_on,
-    bc1_encode_block_alpha_with, Bc1Search, BC1_FAST_LEVEL,
+    bc1_encode_block_alpha_with, Bc1Search,
 };
 
 #[path = "support/bc1_block.rs"]
@@ -14,32 +17,75 @@ mod bc1_block;
 mod gen;
 #[path = "support/paths.rs"]
 mod paths;
+#[path = "support/pins.rs"]
+mod pins;
 
 use bc1_block::{colours, sel};
+use pins::{expect, Expect, Pins, Streams};
+
+fn streams(test: &str) -> Streams {
+    Streams::open(&pins::test_dir("bc1_alpha"), test)
+}
+
+/// The pin key of mask `i` of a test's mask list.
+fn mask_key(i: usize, mask: u16, perceptual: bool, garbage: bool) -> String {
+    format!("mask{i:03}={mask:04x}:perceptual={perceptual}:garbage={garbage}")
+}
+
+/// The pin key of a fixed mask.
+fn key(mask: u16, perceptual: bool, garbage: bool) -> String {
+    format!("mask={mask:04x}:perceptual={perceptual}:garbage={garbage}")
+}
+
+/// `blocks` blocks under [`mask_key`] for every mask of `masks`, both weight sets and each of `garbage`.
+fn per_mask(masks: &[u16], garbage: &[(bool, u64)]) -> Vec<Expect> {
+    let mut out = Vec::new();
+    for (i, &m) in masks.iter().enumerate() {
+        for p in [false, true] {
+            for &(g, blocks) in garbage {
+                out.push(expect(mask_key(i, m, p, g), blocks, 8));
+            }
+        }
+    }
+    out
+}
+
+/// One block under [`key`] for `mask`, both weight sets, no garbage.
+fn one_block(mask: u16) -> Vec<Expect> {
+    [false, true]
+        .map(|p| expect(key(mask, p, false), 1, 8))
+        .to_vec()
+}
 
 /// Both outputs, the mask, the flag and the texels on a mismatch, so the block can be replayed.
 fn same(px: &[[u8; 4]; 16], mask: u16, perceptual: bool) -> [u8; 8] {
     same_with(px, mask, perceptual, Bc1Search::Default)
 }
 
-/// `bc1_encode_block_alpha_on(path, .., search)` on every path against rgbcx at the level `search` stands for (level
-/// 18 for `Default`).
+/// `bc1_encode_block_alpha_on(path, .., search)` on every path against the first path; returns the first path's bytes.
 fn same_with(px: &[[u8; 4]; 16], mask: u16, perceptual: bool, search: Bc1Search) -> [u8; 8] {
-    let want = match search {
-        Bc1Search::Default => encoders_sys::bc1_encode_block_alpha(px, mask, perceptual),
-        Bc1Search::Fast => {
-            encoders_sys::bc1_encode_block_alpha_level(px, mask, BC1_FAST_LEVEL, perceptual)
-        }
-    };
-    for path in paths::paths() {
+    let all = paths::paths();
+    let first = bc1_encode_block_alpha_on(all[0], px, mask, perceptual, search);
+    for &path in &all[1..] {
         let got = bc1_encode_block_alpha_on(path, px, mask, perceptual, search);
         assert_eq!(
-            got, want,
-            "bc1 alpha {search:?} on path {}, mask {mask:#06x}, perceptual {perceptual}: texels {px:?}\n  bcenc {got:?}\n  rgbcx {want:?}",
-            path.name()
+            got,
+            first,
+            "bc1 alpha {search:?} on path {} differs from {}, mask {mask:#06x}, perceptual {perceptual}: texels {px:?}",
+            path.name(),
+            all[0].name()
         );
     }
-    want
+    first
+}
+
+/// [`same`] for `mask` with both weight sets, each output fed to its [`key`] (no garbage); returns plain, perceptual.
+fn both_weights(px: &[[u8; 4]; 16], mask: u16, s: &mut Streams) -> [[u8; 8]; 2] {
+    [false, true].map(|p| {
+        let out = same(px, mask, p);
+        s.feed(&key(mask, p, false), &out, 1);
+        out
+    })
 }
 
 /// `px` with every masked texel replaced by random RGB and alpha 0, as a real cut-out texture holds them: nothing
@@ -54,61 +100,74 @@ fn garbage_under(px: &[[u8; 4]; 16], mask: u16, r: &mut gen::Rng) -> [[u8; 4]; 1
     out
 }
 
-#[test]
-fn bc1_alpha_equals_rgbcx_on_masks_and_classes() {
-    let mut r = gen::Rng(0xA1FA_0003);
-    let masks = gen::alpha_masks(0xA1FA_0001, 48);
-    let blocks = gen::colour_classes(0xA1FA_0002, 3);
+/// The masks of `alpha_masks(.., 48)` over three blocks per colour class, each block with and without garbage under the
+/// mask, at `search`.
+fn masks_and_classes(test: &str, seeds: [u64; 3], search: Bc1Search) {
+    let mut s = streams(test);
+    let mut r = gen::Rng(seeds[2]);
+    let masks = gen::alpha_masks(seeds[0], 48);
+    let blocks = gen::colour_classes(seeds[1], 3);
     for perceptual in [false, true] {
-        for &mask in &masks {
+        for (i, &mask) in masks.iter().enumerate() {
             for px in &blocks {
-                same(px, mask, perceptual);
+                let out = same_with(px, mask, perceptual, search);
+                s.feed(&mask_key(i, mask, perceptual, false), &out, 1);
                 let g = garbage_under(px, mask, &mut r);
-                same(&g, mask, perceptual);
+                let out = same_with(&g, mask, perceptual, search);
+                s.feed(&mask_key(i, mask, perceptual, true), &out, 1);
             }
         }
     }
+    let n = 3 * gen::COLOUR_CLASSES as u64;
+    s.finish(&per_mask(&masks, &[(false, n), (true, n)]));
+}
+
+#[test]
+fn bc1_alpha_equals_rgbcx_on_masks_and_classes() {
+    masks_and_classes(
+        "bc1_alpha_equals_rgbcx_on_masks_and_classes",
+        [0xA1FA_0001, 0xA1FA_0002, 0xA1FA_0003],
+        Bc1Search::Default,
+    );
 }
 
 /// `Bc1Search::Fast` on every mask class (mask 0, the only one the level reaches, among them) over the colour classes,
 /// with and without garbage under the mask.
 #[test]
 fn fast_alpha_is_rgbcx_at_the_fast_level() {
-    let mut r = gen::Rng(0xA1FA_0013);
-    let masks = gen::alpha_masks(0xA1FA_0011, 48);
-    let blocks = gen::colour_classes(0xA1FA_0012, 3);
-    for perceptual in [false, true] {
-        for &mask in &masks {
-            for px in &blocks {
-                same_with(px, mask, perceptual, Bc1Search::Fast);
-                let g = garbage_under(px, mask, &mut r);
-                same_with(&g, mask, perceptual, Bc1Search::Fast);
-            }
-        }
-    }
+    masks_and_classes(
+        "fast_alpha_is_rgbcx_at_the_fast_level",
+        [0xA1FA_0011, 0xA1FA_0012, 0xA1FA_0013],
+        Bc1Search::Fast,
+    );
 }
 
 /// Garbage under the mask (any RGB, any alpha) changes no byte: rgbcx reads a masked texel nowhere.
 #[test]
 fn bc1_alpha_ignores_the_masked_texels() {
+    let mut s = streams("bc1_alpha_ignores_the_masked_texels");
     let masks = gen::alpha_masks(0xA1FA_0004, 8);
     let blocks = gen::colour_classes(0xA1FA_0005, 2);
     let mut r = gen::Rng(0xA1FA_0006);
     for perceptual in [false, true] {
-        for &mask in &masks {
+        for (i, &mask) in masks.iter().enumerate() {
             for px in &blocks {
                 let base = same(px, mask, perceptual);
+                s.feed(&mask_key(i, mask, perceptual, false), &base, 1);
                 for _ in 0..3 {
                     let g = garbage_under(px, mask, &mut r);
+                    let out = same(&g, mask, perceptual);
+                    s.feed(&mask_key(i, mask, perceptual, true), &out, 1);
                     assert_eq!(
-                        same(&g, mask, perceptual),
-                        base,
+                        out, base,
                         "masked texels changed the block: mask {mask:#06x}, texels {g:?}"
                     );
                 }
             }
         }
     }
+    let n = 2 * gen::COLOUR_CLASSES as u64;
+    s.finish(&per_mask(&masks, &[(false, n), (true, 3 * n)]));
 }
 
 /// The mask alone says which texels are transparent; the alpha channel is read nowhere (rgbcx.cpp 2056-2065 test the
@@ -117,56 +176,72 @@ fn bc1_alpha_ignores_the_masked_texels() {
 /// 3. Then random alpha on every texel of the class blocks changes no byte.
 #[test]
 fn bc1_alpha_reads_the_mask_not_the_alpha_channel() {
-    for perceptual in [false, true] {
-        assert_eq!(
-            same(&[[99, 150, 206, 0]; 16], 0xFFFE, perceptual),
-            [0xB9, 0x64, 0xB9, 0x64, 0xFC, 0xFF, 0xFF, 0xFF]
-        );
+    let mut s = streams("bc1_alpha_reads_the_mask_not_the_alpha_channel");
+    let [plain, perceptual] = both_weights(&[[99, 150, 206, 0]; 16], 0xFFFE, &mut s);
+    for out in [plain, perceptual] {
+        assert_eq!(out, [0xB9, 0x64, 0xB9, 0x64, 0xFC, 0xFF, 0xFF, 0xFF]);
     }
     let mut r = gen::Rng(0xA1FA_000D);
     let masks = gen::alpha_masks(0xA1FA_000E, 4);
     let blocks = gen::colour_classes(0xA1FA_000F, 2);
+    // The mask moves with the block (`masks[i % len]`), so these streams are keyed by the alpha channel and weights.
+    let class_key = |alpha: &str, p: bool| format!("classes:alpha={alpha}:perceptual={p}");
     for perceptual in [false, true] {
         for (i, px) in blocks.iter().enumerate() {
             let mask = masks[i % masks.len()];
             let mut any = *px;
             any.iter_mut().for_each(|t| t[3] = r.byte());
+            let (got, want) = (same(&any, mask, perceptual), same(px, mask, perceptual));
+            s.feed(&class_key("random", perceptual), &got, 1);
+            s.feed(&class_key("source", perceptual), &want, 1);
             assert_eq!(
-                same(&any, mask, perceptual),
-                same(px, mask, perceptual),
+                got, want,
                 "alpha changed the block: mask {mask:#06x}, texels {any:?}"
             );
         }
     }
+    let n = 2 * gen::COLOUR_CLASSES as u64;
+    let mut want = one_block(0xFFFE);
+    for p in [false, true] {
+        want.extend(["random", "source"].map(|a| expect(class_key(a, p), n, 8)));
+    }
+    s.finish(&want);
 }
 
 /// Mask 0 is `encode_bc1(level, .., true, false)` (rgbcx.cpp 2040-2044): the plain encode with three-colour blocks.
 #[test]
 fn bc1_alpha_with_no_bit_equals_the_plain_encode() {
+    let mut s = streams("bc1_alpha_with_no_bit_equals_the_plain_encode");
     for perceptual in [false, true] {
         for px in gen::colour_classes(0xA1FA_0007, 20) {
+            let out = same(&px, 0, perceptual);
+            s.feed(&key(0, perceptual, false), &out, 1);
             assert_eq!(
-                same(&px, 0, perceptual),
+                out,
                 bc1_encode_block(&px, true, perceptual),
                 "texels {px:?}"
             );
         }
     }
+    s.finish(&[false, true].map(|p| expect(key(0, p, false), 20 * gen::COLOUR_CLASSES as u64, 8)));
 }
 
 /// Mask 0xFFFF (rgbcx.cpp 2047-2053): both colours 0 and every selector 3, whatever the texels.
 #[test]
 fn bc1_alpha_with_every_bit_is_all_transparent() {
+    let mut s = streams("bc1_alpha_with_every_bit_is_all_transparent");
     let mut r = gen::Rng(0xA1FA_0008);
     for perceptual in [false, true] {
         for px in gen::colour_classes(0xA1FA_0009, 2) {
             let g = garbage_under(&px, 0xFFFF, &mut r);
-            assert_eq!(
-                same(&g, 0xFFFF, perceptual),
-                [0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF]
-            );
+            let out = same(&g, 0xFFFF, perceptual);
+            s.feed(&key(0xFFFF, perceptual, true), &out, 1);
+            assert_eq!(out, [0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF]);
         }
     }
+    s.finish(
+        &[false, true].map(|p| expect(key(0xFFFF, p, true), 2 * gen::COLOUR_CLASSES as u64, 8)),
+    );
 }
 
 /// The opaque texels all one colour that 5:6:5 cannot hold. The C++ has no solid path here: the extents are 0, so the
@@ -177,8 +252,10 @@ fn bc1_alpha_with_every_bit_is_all_transparent() {
 /// pass falls back to the `half` single-colour match of the opaque average (2147-2153).
 #[test]
 fn bc1_alpha_solid_opaque_texels_off_the_565_grid() {
+    let mut s = streams("bc1_alpha_solid_opaque_texels_off_the_565_grid");
     let mut r = gen::Rng(0xA1FA_000A);
-    for mask in [0x0001u16, 0x8000, 0x0F0F, 0x7FFE, 0xFFFE] {
+    const MASKS: [u16; 5] = [0x0001, 0x8000, 0x0F0F, 0x7FFE, 0xFFFE];
+    for mask in MASKS {
         for colour in [
             [100u8, 150, 201],
             [1, 2, 3],
@@ -187,10 +264,19 @@ fn bc1_alpha_solid_opaque_texels_off_the_565_grid() {
         ] {
             let px = garbage_under(&[[colour[0], colour[1], colour[2], 255]; 16], mask, &mut r);
             for perceptual in [false, true] {
-                same(&px, mask, perceptual);
+                s.feed(
+                    &key(mask, perceptual, true),
+                    &same(&px, mask, perceptual),
+                    1,
+                );
             }
         }
     }
+    let want: Vec<Expect> = MASKS
+        .iter()
+        .flat_map(|&m| [false, true].map(|p| expect(key(m, p, true), 4, 8)))
+        .collect();
+    s.finish(&want);
 }
 
 /// The opaque texels all one exact 5:6:5 colour, (99, 150, 206) = codes (12, 37, 25): as above the endpoints are equal
@@ -199,11 +285,13 @@ fn bc1_alpha_solid_opaque_texels_off_the_565_grid() {
 /// 3-colour block with colour 0 == colour 1, opaque texels on selector 0 and masked ones on 3.
 #[test]
 fn bc1_alpha_solid_opaque_texels_on_the_565_grid_pack_equal_colours() {
+    let mut s = streams("bc1_alpha_solid_opaque_texels_on_the_565_grid_pack_equal_colours");
     let mut r = gen::Rng(0xA1FA_000B);
     let mask = 0b0110_0000_0000_0110u16;
     let px = garbage_under(&[[99, 150, 206, 255]; 16], mask, &mut r);
     for perceptual in [false, true] {
         let b = same(&px, mask, perceptual);
+        s.feed(&key(mask, perceptual, true), &b, 1);
         let c = (12u16 << 11) | (37 << 5) | 25;
         assert_eq!(colours(&b), (c, c));
         for i in 0..16 {
@@ -211,6 +299,7 @@ fn bc1_alpha_solid_opaque_texels_on_the_565_grid_pack_equal_colours() {
             assert_eq!(sel(&b, i), want, "texel {i}");
         }
     }
+    s.finish(&[false, true].map(|p| expect(key(mask, p, true), 1, 8)));
 }
 
 /// Red against blue: the R-B covariance is negative, so red's extent is negated and the axis runs from red to blue
@@ -221,6 +310,7 @@ fn bc1_alpha_solid_opaque_texels_on_the_565_grid_pack_equal_colours() {
 /// order: black texels on selector 0, white on 1.
 #[test]
 fn bc1_alpha_orders_endpoints_for_three_colour_mode() {
+    let mut s = streams("bc1_alpha_orders_endpoints_for_three_colour_mode");
     let mask = 0b0110_0110_0110_0110u16;
     const RED: [u8; 3] = [255, 0, 0];
     const BLUE: [u8; 3] = [0, 0, 255];
@@ -238,9 +328,16 @@ fn bc1_alpha_orders_endpoints_for_three_colour_mode() {
             let c = if i < 8 { a } else { b };
             [c[0], c[1], c[2], if mask & (1 << i) != 0 { 0 } else { 255 }]
         });
-        for perceptual in [false, true] {
-            let out = same(&px, mask, perceptual);
-            assert_eq!(colours(&out), (c0, c1), "{a:?} then {b:?}");
+        // The four cases are one stream per weight set, in the order above.
+        for (perceptual, out) in [false, true]
+            .into_iter()
+            .zip(both_weights(&px, mask, &mut s))
+        {
+            assert_eq!(
+                colours(&out),
+                (c0, c1),
+                "{a:?} then {b:?}, perceptual {perceptual}"
+            );
             for i in 0..16 {
                 let want = if mask & (1 << i) != 0 {
                     3
@@ -253,16 +350,17 @@ fn bc1_alpha_orders_endpoints_for_three_colour_mode() {
             }
         }
     }
+    s.finish(&[false, true].map(|p| expect(key(mask, p, false), 4, 8)));
 }
 
 /// [`gen::LONG_WALK`]: the endpoint search is still improving when its 64-round bound stops it (rgbcx.cpp 2174), so
 /// the bound decides the bytes.
 #[test]
 fn bc1_alpha_endpoint_search_runs_all_64_rounds() {
+    let mut s = streams("bc1_alpha_endpoint_search_runs_all_64_rounds");
     let (px, mask) = gen::LONG_WALK;
-    for perceptual in [false, true] {
-        same(&px, mask, perceptual);
-    }
+    both_weights(&px, mask, &mut s);
+    s.finish(&one_block(mask));
 }
 
 /// [`gen::DEFAULT_AXIS_TIE`] (task 5 reviews): two distinct opaque colours tie on the default axis, so the texel order
@@ -273,19 +371,34 @@ fn bc1_alpha_endpoint_search_runs_all_64_rounds() {
 /// perceptual weights both orders end on the same colours.
 #[test]
 fn bc1_alpha_texel_order_breaks_a_tie_on_the_default_axis() {
+    let mut s = streams("bc1_alpha_texel_order_breaks_a_tie_on_the_default_axis");
     let (px, mask) = gen::DEFAULT_AXIS_TIE;
     let mut exchanged = px;
     exchanged.swap(0, 1);
+    let order_key = |order: &str, p: bool| format!("order={order}:{}", key(mask, p, false));
+    let mut run = |order: &str, px: &[[u8; 4]; 16], p: bool| {
+        let out = same(px, mask, p);
+        s.feed(&order_key(order, p), &out, 1);
+        out
+    };
 
-    let as_given = same(&px, mask, false);
+    let as_given = run("given", &px, false);
     assert_eq!(colours(&as_given), (0x5B6C, 0x632C));
     assert_eq!([0, 1, 2].map(|i| sel(&as_given, i)), [1, 0, 0]);
-    let other = same(&exchanged, mask, false);
+    let other = run("exchanged", &exchanged, false);
     assert_eq!(colours(&other), (0x4B8B, 0x634C));
     assert_eq!([0, 1, 2].map(|i| sel(&other, i)), [2, 1, 1]);
 
-    assert_eq!(colours(&same(&px, mask, true)), (0x5B6C, 0x632C));
-    assert_eq!(colours(&same(&exchanged, mask, true)), (0x5B6C, 0x632C));
+    assert_eq!(colours(&run("given", &px, true)), (0x5B6C, 0x632C));
+    assert_eq!(
+        colours(&run("exchanged", &exchanged, true)),
+        (0x5B6C, 0x632C)
+    );
+    let want: Vec<Expect> = ["given", "exchanged"]
+        .iter()
+        .flat_map(|o| [false, true].map(|p| expect(order_key(o, p), 1, 8)))
+        .collect();
+    s.finish(&want);
 }
 
 /// A least-squares pass whose result is the current endpoints swapped (task 5 reviews), traced and explained from the
@@ -302,15 +415,14 @@ fn bc1_alpha_least_squares_pass_returns_the_endpoints_swapped() {
     let mut px = [[0, 0, 0, 0]; 16];
     px[0] = [47, 20, 19, 255];
     px[15] = [48, 20, 21, 255];
-    for perceptual in [false, true] {
-        same(&px, 0x7FFE, perceptual);
-    }
-    let b = same(&px, 0x7FFE, false);
+    let mut s = streams("bc1_alpha_least_squares_pass_returns_the_endpoints_swapped");
+    let [b, _] = both_weights(&px, 0x7FFE, &mut s);
     assert_eq!(colours(&b), (0x30A2, 0x30A3));
     for i in 0..16 {
         let want = if i == 0 || i == 15 { 2 } else { 3 };
         assert_eq!(sel(&b, i), want, "texel {i}");
     }
+    s.finish(&one_block(0x7FFE));
 }
 
 /// An improving +-1 endpoint step after which the packed colours change order (task 5 reviews), traced and explained
@@ -327,10 +439,8 @@ fn bc1_alpha_improving_step_reverses_the_packed_order() {
     px[4] = [226, 21, 162, 255];
     px[5] = [226, 21, 155, 255];
     px[8] = [226, 21, 162, 255];
-    for perceptual in [false, true] {
-        same(&px, 0xFECF, perceptual);
-    }
-    let b = same(&px, 0xFECF, false);
+    let mut s = streams("bc1_alpha_improving_step_reverses_the_packed_order");
+    let [b, _] = both_weights(&px, 0xFECF, &mut s);
     assert_eq!(colours(&b), (0xD8B4, 0xE0B3));
     for i in 0..16 {
         let want = match i {
@@ -340,6 +450,7 @@ fn bc1_alpha_improving_step_reverses_the_packed_order() {
         };
         assert_eq!(sel(&b, i), want, "texel {i}");
     }
+    s.finish(&one_block(0xFECF));
 }
 
 /// A full-noise block with four texels masked: with perceptual weights every refit finds a strictly lower error up to
@@ -366,9 +477,9 @@ fn bc1_alpha_least_squares_runs_all_8_passes() {
         [128, 32, 124, 255],
         [199, 110, 217, 255],
     ];
-    for perceptual in [false, true] {
-        same(&px, 0x00B1, perceptual);
-    }
+    let mut s = streams("bc1_alpha_least_squares_runs_all_8_passes");
+    both_weights(&px, 0x00B1, &mut s);
+    s.finish(&one_block(0x00B1));
 }
 
 /// The other side of the same bound: a full-noise block with three texels masked where, with perceptual weights, a
@@ -394,24 +505,33 @@ fn bc1_alpha_least_squares_stops_after_8_passes() {
         [84, 26, 4, 255],
         [114, 84, 53, 255],
     ];
-    for perceptual in [false, true] {
-        same(&px, 0x5200, perceptual);
-    }
+    let mut s = streams("bc1_alpha_least_squares_stops_after_8_passes");
+    both_weights(&px, 0x5200, &mut s);
+    s.finish(&one_block(0x5200));
 }
 
 /// One opaque texel: low and high texel are the same, and the rest is as in the solid tests above.
 #[test]
 fn bc1_alpha_single_opaque_texel() {
+    let mut s = streams("bc1_alpha_single_opaque_texel");
     let mut r = gen::Rng(0xA1FA_000C);
     for i in 0..16 {
         let mask = !(1u16 << i);
         for _ in 0..8 {
             let px = garbage_under(&[[r.byte(), r.byte(), r.byte(), 255]; 16], mask, &mut r);
             for perceptual in [false, true] {
-                same(&px, mask, perceptual);
+                s.feed(
+                    &key(mask, perceptual, true),
+                    &same(&px, mask, perceptual),
+                    1,
+                );
             }
         }
     }
+    let want: Vec<Expect> = (0..16)
+        .flat_map(|i| [false, true].map(|p| expect(key(!(1u16 << i), p, true), 8, 8)))
+        .collect();
+    s.finish(&want);
 }
 
 /// 50 million blocks over 16 threads, each block with a mask drawn from [`gen::alpha_masks`], garbage under it on odd
@@ -419,24 +539,37 @@ fn bc1_alpha_single_opaque_texel() {
 #[test]
 #[ignore = "50 million blocks, about 20 seconds on 16 threads"]
 fn bc1_alpha_equals_rgbcx_on_50_million_blocks() {
-    fifty_million_blocks(Bc1Search::Default);
+    fifty_million_blocks(
+        "bc1_alpha_equals_rgbcx_on_50_million_blocks",
+        Bc1Search::Default,
+    );
 }
 
 /// [`bc1_alpha_equals_rgbcx_on_50_million_blocks`] at `Bc1Search::Fast`, on the same blocks and masks.
 #[test]
 #[ignore = "50 million blocks, fast search"]
 fn bc1_alpha_equals_rgbcx_on_50_million_blocks_fast() {
-    fifty_million_blocks(Bc1Search::Fast);
+    fifty_million_blocks(
+        "bc1_alpha_equals_rgbcx_on_50_million_blocks_fast",
+        Bc1Search::Fast,
+    );
 }
 
-fn fifty_million_blocks(search: Bc1Search) {
+/// The pin key of thread `t`'s blocks (seeded by `t`; the mask and garbage change from block to block).
+fn range_key(t: u64) -> String {
+    format!("range={t:02}:perceptual={}", t % 2 == 1)
+}
+
+fn fifty_million_blocks(test: &str, search: Bc1Search) {
     const THREADS: u64 = 16;
     const PER_THREAD: usize = 3_125_000; // 16 x 3.125 million = 50 million
     const PER_CLASS: usize = 1_000;
+    let mut pins = Pins::open(&pins::test_dir("bc1_alpha"), test);
     let start = std::time::Instant::now();
-    let totals: Vec<usize> = std::thread::scope(|s| {
+    let done: Vec<(usize, pins::RangeHash)> = std::thread::scope(|s| {
         let handles: Vec<_> = (0..THREADS)
             .map(|t| {
+                let mut h = pins.range(&range_key(t));
                 s.spawn(move || {
                     let perceptual = t % 2 == 1;
                     let mut r = gen::Rng(0x5_0000_0000 + t * 0x9E37_79B9);
@@ -450,22 +583,33 @@ fn fifty_million_blocks(search: Bc1Search) {
                                 break;
                             }
                             let mask = masks[r.below(masks.len() as u64) as usize];
-                            if n % 2 == 1 {
+                            let out = if n % 2 == 1 {
                                 let g = garbage_under(&px, mask, &mut r);
-                                same_with(&g, mask, perceptual, search);
+                                same_with(&g, mask, perceptual, search)
                             } else {
-                                same_with(&px, mask, perceptual, search);
-                            }
+                                same_with(&px, mask, perceptual, search)
+                            };
+                            h.update(&out, 1);
                             n += 1;
                         }
                         batch += 1;
                     }
-                    n
+                    (n, h)
                 })
             })
             .collect();
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
+    let mut totals = Vec::new();
+    for (t, (n, h)) in (0..THREADS).zip(done) {
+        pins.finish_range(&range_key(t), h);
+        totals.push(n);
+    }
+    pins.finish(
+        &(0..THREADS)
+            .map(|t| expect(range_key(t), PER_THREAD as u64, 8))
+            .collect::<Vec<_>>(),
+    );
     let total: usize = totals.iter().sum();
     assert_eq!(total, 50_000_000);
     eprintln!(
@@ -478,17 +622,26 @@ fn fifty_million_blocks(search: Bc1Search) {
 /// the wrapper: it passes as long as `Default` stays level 18.
 #[test]
 fn default_alpha_is_the_old_function() {
+    let mut s = streams("default_alpha_is_the_old_function");
+    const MASKS: [u16; 6] = [0x0000, 0x0001, 0x8000, 0x00FF, 0xA5A5, 0xFFFE];
     let blocks = gen::colour_classes(0xBC10_00A6, 10);
     for perceptual in [false, true] {
         for px in &blocks {
-            for mask in [0x0000, 0x0001, 0x8000, 0x00FF, 0xA5A5, 0xFFFE] {
+            for mask in MASKS {
                 assert_eq!(
                     bc1_encode_block_alpha_with(px, mask, perceptual, Bc1Search::Default),
                     bc1_encode_block_alpha(px, mask, perceptual),
                     "mask {mask:#06x}, perceptual {perceptual}: texels {px:?}"
                 );
-                same_with(px, mask, perceptual, Bc1Search::Default);
+                let out = same_with(px, mask, perceptual, Bc1Search::Default);
+                s.feed(&key(mask, perceptual, false), &out, 1);
             }
         }
     }
+    let n = 10 * gen::COLOUR_CLASSES as u64;
+    let want: Vec<Expect> = MASKS
+        .iter()
+        .flat_map(|&m| [false, true].map(|p| expect(key(m, p, false), n, 8)))
+        .collect();
+    s.finish(&want);
 }

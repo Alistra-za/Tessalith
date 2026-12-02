@@ -1,7 +1,6 @@
-//! Speed of `bcenc` against the vendored rgbcx (C++), per format, on one thread.
+//! Speed of `bcenc`, per format, on one thread.
 //!
-//! Run (release build, quiet machine; timings on a busy machine are noise, and the `rust/cpp` ratio is the figure
-//! to compare between runs, because both encoders run in alternating passes under the same load):
+//! Run (release build, quiet machine; timings on a busy machine are noise):
 //!
 //! ```text
 //! cargo run --offline --release -p bcenc --example speed -- [--path=<base|avx2|best>] [--rows=<name>,...] [--no-ref] <runs> [<png>...]
@@ -12,34 +11,31 @@
 //! The path goes to stderr.
 //!
 //! `--rows=` runs and prints only the named rows of the nine below (`bc1 bc1p bc1-4 bc1a bc3 bc4 bc5 bc1-fast
-//! bc3-fast`); they always print in that order, and an unknown or empty name exits with status 2. `--no-ref` does not
-//! run rgbcx at all: each line is `format  -  rust_med_us  -  <hash>`, the hash being the FNV-1a of the first pass's
-//! `bcenc` output (16 hex digits), and `reference off` goes to stderr. Options come before `<runs>`, each at most
-//! once, in any order. With `--no-ref` there is no `rust/cpp` ratio, so a before and after comparison of two builds
-//! needs interleaved runs on a quiet machine; equal hashes then mean, barring a 64-bit collision, equal output bytes over all blocks.
+//! bc3-fast`); they always print in that order, and an unknown or empty name exits with status 2. `--no-ref` changes
+//! nothing: it is accepted so the command lines of the time the vendored rgbcx (C++) ran beside `bcenc` as a reference
+//! still run. Options come before `<runs>`, each at most once, in any order.
 //!
 //! Every 4x4 block of level 0 of the PNGs (`image::open(..).to_rgba8()`, cut by `encoders_sys::gather_blocks` as
-//! `tests/corpus.rs` does) is encoded `runs` times by each encoder in alternating passes (by `bcenc` alone with
-//! `--no-ref`); rgbcx goes first in even runs and `bcenc` in odd ones, so neither always meets the colder caches. With
-//! no PNG the blocks are `gen::colour_classes(1, 200)`, so the example runs without owner data.
+//! `tests/corpus.rs` does) is encoded `runs` times. With no PNG the blocks are `gen::colour_classes(1, 200)`, so the
+//! example runs without owner data. `reference off` goes to stderr, as does the block count.
 //!
-//! Without `--no-ref`, one line per row run on stdout: `format  cpp_med_us  rust_med_us  rust/cpp  same_bytes`.
-//! The two times are the median (of an even count, the upper middle one) over the runs of one whole pass over all
-//! blocks, in microseconds. `same_bytes` compares a 64-bit FNV-1a hash over every output block of the first pass of each encoder (`yes` or `NO`). The process exits with status 1
-//! when any format printed `NO`; the index of the first differing block then goes to stderr, as the block count
-//! does.
+//! One line per row run on stdout: `format  -  rust_med_us  -  <hash>`. The time is the median (of an even count, the
+//! upper middle one) over the runs of one whole pass over all blocks, in microseconds; the hash is the FNV-1a of the
+//! first pass's output (16 hex digits). There is no ratio to a reference, so a before and after comparison of two
+//! builds needs interleaved runs on a quiet machine; equal hashes then mean, barring a 64-bit collision, equal output
+//! bytes over all blocks.
 //!
 //! Formats and the arguments the engine passes, each through the `_on` entry of the public function named:
 //! `bc1` = `bc1_encode_block(b, true, false)`; `bc1p` = the same perceptual; `bc1-4` = `allow_3color` false (BC3's
 //! colour half); `bc1a` = `bc1_encode_block_alpha(b, mask, false)` with bit i of `mask` set when texel i's green is
 //! below 64; `bc3` = radius 5, cut 128; `bc4` = channel 0, radius 5; `bc5` = radius 5. Then the fast search
-//! (`Bc1Search::Fast`) against rgbcx at `BC1_FAST_LEVEL`: `bc1-fast` = `bc1` and `bc3-fast` = `bc3` at that search.
+//! (`Bc1Search::Fast`, rgbcx at `BC1_FAST_LEVEL`): `bc1-fast` = `bc1` and `bc3-fast` = `bc3` at that search.
 
 use std::hint::black_box;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use bcenc::{Bc1Search, Path, BC1_FAST_LEVEL};
+use bcenc::{Bc1Search, Path};
 
 #[path = "../tests/support/gen.rs"]
 mod gen;
@@ -85,59 +81,27 @@ fn median(v: &mut [f64]) -> f64 {
     v[v.len() / 2]
 }
 
-/// Time one format and print its line; true when both encoders produced the same bytes (always true without the
-/// reference, which then does not run).
+/// Time one format and print its line.
 fn measure<const N: usize>(
     name: &str,
     blocks: &[Block],
     runs: usize,
-    reference: bool,
-    cpp: impl Fn(&Block) -> [u8; N],
     rust: impl Fn(&Block) -> [u8; N],
-) -> bool {
-    let (mut cpp_t, mut rust_t) = (Vec::new(), Vec::new());
+) {
+    let mut rust_t = Vec::new();
     let mut rust_out = Vec::with_capacity(blocks.len() * N);
-    let (mut cpp_hash, mut rust_hash) = (0, 0);
-    if !reference {
-        for run in 0..runs {
-            rust_t.push(pass(blocks, &rust, &mut rust_out));
-            if run == 0 {
-                rust_hash = fnv1a(&rust_out);
-            }
-        }
-        let r = median(&mut rust_t);
-        println!(
-            "{name:<8} {:>12} {r:>12.0} {:>8}  {rust_hash:016x}",
-            "-", "-"
-        );
-        return true;
-    }
-    let mut cpp_out = Vec::with_capacity(blocks.len() * N);
+    let mut rust_hash = 0;
     for run in 0..runs {
-        if run % 2 == 0 {
-            cpp_t.push(pass(blocks, &cpp, &mut cpp_out));
-            rust_t.push(pass(blocks, &rust, &mut rust_out));
-        } else {
-            rust_t.push(pass(blocks, &rust, &mut rust_out));
-            cpp_t.push(pass(blocks, &cpp, &mut cpp_out));
-        }
+        rust_t.push(pass(blocks, &rust, &mut rust_out));
         if run == 0 {
-            cpp_hash = fnv1a(&cpp_out);
             rust_hash = fnv1a(&rust_out);
-            let (a, b) = (cpp_out.as_chunks::<N>().0, rust_out.as_chunks::<N>().0);
-            if let Some(i) = a.iter().zip(b).position(|(a, b)| a != b) {
-                eprintln!("{name}: the first differing block is block {i}");
-            }
         }
     }
-    let (c, r) = (median(&mut cpp_t), median(&mut rust_t));
-    let same = cpp_hash == rust_hash;
+    let r = median(&mut rust_t);
     println!(
-        "{name:<8} {c:>12.0} {r:>12.0} {:>8.3}  {}",
-        r / c,
-        if same { "yes" } else { "NO" }
+        "{name:<8} {:>12} {r:>12.0} {:>8}  {rust_hash:016x}",
+        "-", "-"
     );
-    same
 }
 
 fn load(paths: &[String]) -> Vec<Block> {
@@ -178,48 +142,31 @@ fn named_path(name: &str) -> Result<Path, String> {
 /// The rows, in the order they run and print. One list gives `ROWS` and `run_rows`, so the names that `--rows=`
 /// accepts, the rows that run and the labels they print are the same strings.
 macro_rules! rows {
-    ($path:ident; $($name:literal => $cpp:expr, $rust:expr;)*) => {
+    ($path:ident; $($name:literal => $rust:expr;)*) => {
         const ROWS: [&str; [$($name),*].len()] = [$($name),*];
 
-        /// Run the wanted rows (one flag per row of `ROWS`); true when no row printed `NO`.
-        fn run_rows(
-            wanted: &[bool; ROWS.len()],
-            blocks: &[Block],
-            runs: usize,
-            reference: bool,
-            $path: Path,
-        ) -> bool {
-            let mut ok = true;
+        /// Run the wanted rows (one flag per row of `ROWS`).
+        fn run_rows(wanted: &[bool; ROWS.len()], blocks: &[Block], runs: usize, $path: Path) {
             $(
                 if wanted[ROWS.iter().position(|r| *r == $name).unwrap()] {
-                    ok &= measure($name, blocks, runs, reference, $cpp, $rust);
+                    measure($name, blocks, runs, $rust);
                 }
             )*
-            ok
         }
     };
 }
 
 rows! {
     path;
-    "bc1" => |b| encoders_sys::bc1_encode_block(b, true, false, false),
-        |b| bcenc::bc1_encode_block_on(path, b, true, false, Bc1Search::Default);
-    "bc1p" => |b| encoders_sys::bc1_encode_block(b, true, false, true),
-        |b| bcenc::bc1_encode_block_on(path, b, true, true, Bc1Search::Default);
-    "bc1-4" => |b| encoders_sys::bc1_encode_block(b, false, false, false),
-        |b| bcenc::bc1_encode_block_on(path, b, false, false, Bc1Search::Default);
-    "bc1a" => |b| encoders_sys::bc1_encode_block_alpha(b, mask(b), false),
-        |b| bcenc::bc1_encode_block_alpha_on(path, b, mask(b), false, Bc1Search::Default);
-    "bc3" => |b| encoders_sys::bc3_encode_block(b, RADIUS, CUT, false),
-        |b| bcenc::bc3_encode_block_raw_cut_on(path, b, RADIUS, CUT, false, Bc1Search::Default);
-    "bc4" => |b| encoders_sys::bc4_encode_block(b, 0, RADIUS),
-        |b| bcenc::bc4_encode_block_on(path, b, 0, RADIUS);
-    "bc5" => |b| encoders_sys::bc5_encode_block(b, RADIUS),
-        |b| bcenc::bc5_encode_block_on(path, b, RADIUS);
-    "bc1-fast" => |b| encoders_sys::bc1_encode_block_level(b, BC1_FAST_LEVEL, true, false),
-        |b| bcenc::bc1_encode_block_on(path, b, true, false, Bc1Search::Fast);
-    "bc3-fast" => |b| encoders_sys::bc3_encode_block_level(b, RADIUS, CUT, BC1_FAST_LEVEL, false),
-        |b| bcenc::bc3_encode_block_raw_cut_on(path, b, RADIUS, CUT, false, Bc1Search::Fast);
+    "bc1" => |b| bcenc::bc1_encode_block_on(path, b, true, false, Bc1Search::Default);
+    "bc1p" => |b| bcenc::bc1_encode_block_on(path, b, true, true, Bc1Search::Default);
+    "bc1-4" => |b| bcenc::bc1_encode_block_on(path, b, false, false, Bc1Search::Default);
+    "bc1a" => |b| bcenc::bc1_encode_block_alpha_on(path, b, mask(b), false, Bc1Search::Default);
+    "bc3" => |b| bcenc::bc3_encode_block_raw_cut_on(path, b, RADIUS, CUT, false, Bc1Search::Default);
+    "bc4" => |b| bcenc::bc4_encode_block_on(path, b, 0, RADIUS);
+    "bc5" => |b| bcenc::bc5_encode_block_on(path, b, RADIUS);
+    "bc1-fast" => |b| bcenc::bc1_encode_block_on(path, b, true, false, Bc1Search::Fast);
+    "bc3-fast" => |b| bcenc::bc3_encode_block_raw_cut_on(path, b, RADIUS, CUT, false, Bc1Search::Fast);
 }
 
 const USAGE: &str = "usage: speed [--path=<base|avx2|best>] [--rows=<name>,...] [--no-ref] <runs (1 or more)> [<png>...]";
@@ -245,7 +192,6 @@ fn named_rows(list: &str) -> Result<[bool; ROWS.len()], String> {
 struct Config {
     path: Path,
     rows: [bool; ROWS.len()],
-    no_ref: bool,
     runs: usize,
     pngs: Vec<String>,
 }
@@ -284,7 +230,6 @@ fn parse(args: &[String]) -> Result<Config, String> {
     Ok(Config {
         path: path.unwrap_or_else(Path::best),
         rows: rows.unwrap_or([true; ROWS.len()]),
-        no_ref,
         runs,
         pngs: pngs.to_vec(),
     })
@@ -301,20 +246,15 @@ fn main() -> ExitCode {
     };
     let (path, runs) = (cfg.path, cfg.runs);
     eprintln!("path {}", path.name());
-    if cfg.no_ref {
-        eprintln!("reference off");
-    }
+    eprintln!("reference off");
     let blocks = load(&cfg.pngs);
     if blocks.is_empty() {
         eprintln!("no 4x4 block in the given PNGs");
         return ExitCode::from(2);
     }
     eprintln!("{} blocks, {runs} runs", blocks.len());
-    if run_rows(&cfg.rows, &blocks, runs, !cfg.no_ref, path) {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(1)
-    }
+    run_rows(&cfg.rows, &blocks, runs, path);
+    ExitCode::SUCCESS
 }
 
 #[cfg(test)]
@@ -382,7 +322,6 @@ mod tests {
             "a.png",
         ]))
         .unwrap();
-        assert!(c.no_ref);
         assert_eq!((c.runs, c.pngs), (3, vec!["a.png".to_string()]));
         assert_eq!(c.path.name(), "base");
         assert_eq!(names(&c.rows), ["bc4", "bc5"]);

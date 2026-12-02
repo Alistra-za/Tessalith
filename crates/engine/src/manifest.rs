@@ -104,10 +104,11 @@ const BC7E_PATCH: &[u8] =
 const BC7E_FIXES: &[u8] =
     include_bytes!("../../encoders-sys/vendor/bc7e/patches/0005-bc7e-fixes.patch");
 
-/// The patched vendored `rgbcx.h` and `rgbcx.cpp` (the patches are applied in place, so both files are hashed,
-/// header first; DECISIONS T13).
-const RGBCX_H: &[u8] = include_bytes!("../../encoders-sys/vendor/bc7enc_rdo/rgbcx.h");
-const RGBCX_CPP: &[u8] = include_bytes!("../../encoders-sys/vendor/bc7enc_rdo/rgbcx.cpp");
+/// The SHA-256 of the patched vendored `rgbcx.h` followed by `rgbcx.cpp` (the patches were applied in place, so both
+/// files were hashed, header first; DECISIONS T13), frozen: the `rgbcx_patch` tag's hash. The C++ left the build
+/// after commit e2423519, whose `rgbcx_digest_matches_the_vendored_files` checked this value against the files;
+/// `api::tests::a_record_with_todays_tag_is_current` keeps a record carrying the tag current.
+pub const RGBCX_DIGEST: &str = "14b2900111525b03f1fec6c3d1ae2df6e0024ab34818e3da6dd9dc035f963135";
 
 /// Git commit of the source tree at build time (12 hex digits, plus `-dirty` when tracked files had uncommitted
 /// changes when the build script last ran), or `unknown` (no git, or not a checkout; see `build.rs`).
@@ -144,17 +145,9 @@ impl EncoderVersions {
             bc7enc_rdo: v.bc7enc_rdo.into(),
             ispctc: v.ispctc.into(),
             ispc: v.ispc.into(),
-            rgbcx_patch: v.rgbcx_patch.map(|name| {
-                format!(
-                    "{name}@sha256:{}",
-                    hex::encode(
-                        Sha256::new()
-                            .chain_update(RGBCX_H)
-                            .chain_update(RGBCX_CPP)
-                            .finalize()
-                    )
-                )
-            }),
+            rgbcx_patch: v
+                .rgbcx_patch
+                .map(|name| format!("{name}@sha256:{RGBCX_DIGEST}")),
             bc7e_patch: v
                 .bc7e_patch
                 .map(|name| format!("{name}@sha256:{}", hex::encode(Sha256::digest(BC7E_PATCH)))),

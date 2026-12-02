@@ -7,12 +7,18 @@ publish.workspace = true
 rust-version.workspace = true
 description = "rgbcx's block encoders in Rust (port of bc7enc_rdo commit b943862 with Tessalith's patches)"
 
-# No dependencies: the C++ in encoders-sys is the reference, used by the tests only.
+# No dependencies. The tests' reference is the pins (`tests/support/pins.rs`); encoders-sys cuts the corpus images into
+# blocks (`gather_blocks`) as the engine does.
 [dev-dependencies]
+# `tests/bc4_search.rs` scores BC4 blocks with bcdec's decode.
+bcdec_rs.workspace = true
 encoders-sys.workspace = true
 # The corpus tests (tests/corpus.rs) read PNGs and compare images in parallel.
 image.workspace = true
 rayon.workspace = true
+# The pin files of `tests/support/pins.rs` are JSON; `tests/pins_harness.rs` writes its fixtures to temp folders.
+serde_json.workspace = true
+tempfile.workspace = true
 
 # The quality tool's unit tests run with `cargo test -p bcenc` (plan D adds its verdict tests there).
 [[example]]

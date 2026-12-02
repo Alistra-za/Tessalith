@@ -40,7 +40,8 @@ use crate::path::Avx2;
 use crate::path::{Base, Isa, Path};
 use bound::{Bound, EMPTY};
 
-/// The bcdec / patched-rgbcx BC4 palette (`get_block_values`); checked against the FFI for all 65536 pairs.
+/// The bcdec / patched-rgbcx BC4 palette (`get_block_values`); checked against bcdec for all 65536 pairs
+/// (`tests/bc4_search.rs`).
 #[inline(always)]
 pub fn pal(e0: u8, e1: u8) -> [u8; 8] {
     let (l, h) = (e0 as u32, e1 as u32);

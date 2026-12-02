@@ -1,0 +1,6 @@
+{
+  "channel=0:radius=05": {"fnv": "2c5e0bcb4225fc99", "bytes": 1096, "blocks": 137},
+  "channel=1:radius=05": {"fnv": "082a371eb0e7f8b1", "bytes": 1096, "blocks": 137},
+  "channel=2:radius=05": {"fnv": "122587075ca11aa4", "bytes": 1096, "blocks": 137},
+  "channel=3:radius=05": {"fnv": "78a83cfca1dd162f", "bytes": 1096, "blocks": 137}
+}

@@ -8,9 +8,6 @@ rust-version.workspace = true
 build = "build.rs"
 links = "sdc_encoders"
 
-[dependencies]
-thiserror.workspace = true
-
 [build-dependencies]
 cc.workspace = true
 
@@ -27,7 +24,6 @@ hex.workspace = true
 bcdec_rs.workspace = true
 half.workspace = true
 image.workspace = true
-bcenc.workspace = true
 
 # The example's unit tests (metrics, CSV, compare) run with `cargo test`, so the gate covers them.
 [[example]]

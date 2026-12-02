@@ -12,8 +12,14 @@ use image::{DynamicImage, ImageBuffer, Rgb, Rgba};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU8;
 use std::path::Path;
 use std::sync::Arc;
+
+#[path = "support/pins.rs"]
+mod pins;
+
+use pins::{expect, Pins};
 
 /// Sub-types no forced fixture can encode, with the reason. Each one is also listed in Note DM.
 const UNGUARDED: &[(Subtype, &str)] = &[];
@@ -138,26 +144,40 @@ fn identity_entries(
         .collect()
 }
 
-/// The `cutout_bc3_t200` pin only means something if the cutoff changes bytes: its mip 0 alpha blocks equal the BC3
-/// encode with cutoff 201 (`gt` 200), and at least one of them differs from the default-cutoff (128) encode.
+/// The `cutout_bc3_t200` pin only means something if the cutoff changes bytes: its mip 0 alpha blocks equal `bcenc`'s
+/// BC3 encode with cutoff 201 (`gt` 200), and at least one of them differs from the default-cutoff (128) encode. The
+/// written alpha halves are pinned under the caller's name (`pins/encode_versions/<caller>.json`); the run that wrote
+/// the pin also compared them with the vendored C++ rgbcx at cutoff 201 (it left the build after commit e2423519).
 fn t200_pins_the_cutoff(d: &Path) {
     let bytes = std::fs::read(out_dir(d, "cov/").join("textures/c/cutout_bc3_t200.dds")).unwrap();
     let dds = engine::dds::read_dds(&bytes).unwrap();
     let px: Vec<[u8; 4]> = rgba_near_cut().to_rgba8().pixels().map(|p| p.0).collect();
+    let mut pins = Pins::open(
+        &pins::test_dir("encode_versions"),
+        "encode_inputs_are_pinned_or_their_type_was_bumped",
+    );
+    let key = "cutout_bc3_t200:stream=alpha:level=0:radius=5:cut=201";
+    let mut written = pins.range(key);
     let mut differs = 0;
     for (b, blk) in encoders_sys::gather_blocks(&px, 64, 64)
         .chunks(16)
         .enumerate()
     {
         let blk: &[[u8; 4]; 16] = blk.try_into().unwrap();
-        let alpha = |cut| encoders_sys::bc3_encode_block(blk, 5, cut, false)[..8].to_vec();
-        assert_eq!(dds.data[b * 16..b * 16 + 8], alpha(201), "block {b}");
-        differs += (alpha(201) != alpha(128)) as u32;
+        let alpha = |cut| bcenc::bc3_encode_block(blk, 5, NonZeroU8::new(cut).unwrap(), false);
+        let got = &dds.data[b * 16..b * 16 + 8];
+        assert_eq!(got, &alpha(201)[..8], "block {b}");
+        written.update(got, 1);
+        // The control: the default cutoff's alpha half.
+        differs += (got != &alpha(128)[..8]) as u32;
     }
+    // The control is asserted before the pin is finished, so an accept run that lost the cutoff writes nothing.
     assert!(
         differs > 0,
         "cutout_bc3_t200 is the same under the default cutoff"
     );
+    pins.finish_range(key, written);
+    pins.finish(&[expect(key, 64 / 4 * (64 / 4), 8)]);
 }
 
 fn out_dir(d: &Path, prefix: &str) -> std::path::PathBuf {

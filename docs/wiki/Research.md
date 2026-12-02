@@ -49,7 +49,7 @@ For modders who ask why Tessalith picked a format, encoder or filter. One bullet
 
 ## Why the BC4/BC5 search?
 
-- Upstream rgbcx modelled BC4 decoding with floored interpolants while GPUs round to nearest, so a wider search could make results worse. Tessalith's rgbcx rounds like the decoder.
-- rgbcx anchored BC4's 6-value mode on the block's minimum and maximum. A wider block search in the vendored rgbcx gains 3.2 dB on cutout alpha at about twice the BC4 search time ([BC4-family encoding](../research/bc4-family.md)). <!-- D:FJ1,FJ2 -->
+- Upstream rgbcx modelled BC4 decoding with floored interpolants while GPUs round to nearest, so a wider search could make results worse. Tessalith's port of rgbcx rounds like the decoder.
+- rgbcx anchored BC4's 6-value mode on the block's minimum and maximum. A wider block search in Tessalith's port of rgbcx gains 3.2 dB on cutout alpha at about twice the BC4 search time ([BC4-family encoding](../research/bc4-family.md)). <!-- D:FJ1,FJ2 -->
 
 The encoder tables behind the README charts are in [encoder-benchmark](../research/encoder-benchmark.md).

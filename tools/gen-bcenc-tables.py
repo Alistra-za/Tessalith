@@ -2,6 +2,9 @@
 
   py -3.13 -I tools/gen-bcenc-tables.py <rgbcx.cpp> <rgbcx_table4.h> <tables.rs>
 
+The rgbcx files left the repository after commit e2423519, the last commit that has them (the `bench` branch keeps
+a copy): take `crates/encoders-sys/vendor/bc7enc_rdo/rgbcx.cpp` and `rgbcx_table4.h` from there. Note NE (DECISIONS.md).
+
 Reads the initialiser lists of g_unique_total_orders4, g_unique_total_orders3 and g_best_total_orderings3 from
 rgbcx.cpp and of g_best_total_orderings4 from rgbcx_table4.h (the large table: RGBCX_USE_SMALLER_TABLES is 0), and
 writes them as Rust statics. Deterministic: running it twice writes the same bytes (LF line ends). The tests in

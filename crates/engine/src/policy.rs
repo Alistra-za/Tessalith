@@ -1243,14 +1243,30 @@ pub fn is_hdr_source(f: &FileFacts) -> bool {
     f.info.is_float && f.analysis.channels[..3].iter().any(|c| c.max > 1.0)
 }
 
-/// Note NC11: [`is_hdr_source`] on the values `p`'s conversion reads. An EXR read straight (`alpha.exr_straight`) is
-/// judged by its stored maxima `Analysis::exr_stored`, the maxima [`rgb_peak`] reads for Kaiser, not the
-/// un-premultiplied ones. Only the preview's real-HDR fact (`ResolvedJob::hdr_source`) reads it; the emissive format
-/// choice and its notice keep [`is_hdr_source`].
+/// Notes NC11, NC16: [`is_hdr_source`] on the values `p`'s conversion reads. An EXR read straight
+/// (`alpha.exr_straight`) is judged by its stored maxima `Analysis::exr_stored`, the maxima [`rgb_peak`] reads for
+/// Kaiser, not the un-premultiplied ones. The preview's real-HDR fact (`ResolvedJob::hdr_source`) and the emissive
+/// format choice ([`emissive_hdr_choice`]) read it; FMT-HDR-SOURCE reads the same maxima ([`converted_rgb_range`]).
 fn converts_above_one(p: &Profile, f: &FileFacts) -> bool {
     match f.analysis.exr_stored {
         Some(s) if p.alpha.exr_straight => f.info.is_float && s.max.iter().any(|&m| m > 1.0),
         _ => is_hdr_source(f),
+    }
+}
+
+/// Note NC16: the finite R, G and B minima and maxima `p`'s conversion reads: for an EXR read straight
+/// (`alpha.exr_straight`) its stored ones, `Analysis::exr_stored`, else the channel statistics. A channel with no
+/// finite value reads 0. A fixed-size read of the cached statistics: no pixel, no allocation.
+fn converted_rgb_range(p: &Profile, a: &Analysis) -> ([f32; 3], [f32; 3]) {
+    match a.exr_stored {
+        Some(s) if p.alpha.exr_straight => (s.min, s.max),
+        _ => {
+            let c = &a.channels;
+            (
+                [c[0].min, c[1].min, c[2].min],
+                [c[0].max, c[1].max, c[2].max],
+            )
+        }
     }
 }
 
@@ -1264,7 +1280,8 @@ fn hdr_name(f: Format) -> String {
 }
 
 /// DECISIONS O2/S3, the fact `analysis:hdr-source`: a `pbr_emissive` whose BC6H format no layer chose explicitly
-/// becomes BC7 unless the source is HDR; then, on every `pbr_emissive`, `color.tag` follows the final format
+/// becomes BC7 unless the values its conversion reads go above 1 ([`converts_above_one`], so a straight-alpha EXR by its
+/// stored values, Note NC16); then, on every `pbr_emissive`, `color.tag` follows the final format
 /// (`n/a` for BC6H, else `srgb`) unless a layer set it. Runs after every layer, so an explicit `format` or tag from
 /// a user/project preset, config, rule, `[files]` or `--set` is kept.
 fn emissive_hdr_choice(
@@ -1277,7 +1294,10 @@ fn emissive_hdr_choice(
         return;
     }
     let fact = || Provenance::AnalysisFact("hdr-source".into());
-    if p.format == Format::Bc6hUf16 && !field_explicit(ctx, prov, "format") && !is_hdr_source(f) {
+    if p.format == Format::Bc6hUf16
+        && !field_explicit(ctx, prov, "format")
+        && !converts_above_one(p, f)
+    {
         p.format = Format::Bc7;
         prov.insert("format".into(), fact());
     }
@@ -1294,20 +1314,25 @@ fn emissive_hdr_choice(
     }
 }
 
-/// The `FMT-HDR-SOURCE` notice: why a `pbr_emissive` is or is not BC6H (DECISIONS S3).
+/// The `FMT-HDR-SOURCE` notice: why a `pbr_emissive` is or is not BC6H (DECISIONS S3). Its verdict and peak read one
+/// set of maxima, the ones the conversion reads ([`converted_rgb_range`], Note NC16).
 fn hdr_source_notice(
     ctx: &ResolveCtx,
     p: &Profile,
     f: &FileFacts,
     prov: &BTreeMap<String, Provenance>,
 ) -> Warning {
-    let hdr = is_hdr_source(f);
-    let peak = f.info.is_float.then(|| {
-        f.analysis.channels[..3]
-            .iter()
-            .map(|c| c.max)
-            .fold(0.0f32, f32::max)
-    });
+    let (_, max) = converted_rgb_range(p, f.analysis);
+    let hdr = f.info.is_float && max.iter().any(|&m| m > 1.0);
+    // A straight EXR's peak is its largest stored maximum, below 0 too; the channel statistics keep their floor at 0.
+    let floor = match f.analysis.exr_stored {
+        Some(_) if p.alpha.exr_straight => f32::NEG_INFINITY,
+        _ => 0.0,
+    };
+    let peak = f
+        .info
+        .is_float
+        .then(|| max.iter().copied().fold(floor, f32::max));
     let source = match peak {
         Some(v) if hdr => format!("float source, peak {v:.2} > 1.0: HDR"),
         Some(v) => format!("float source, peak {v:.2} ≤ 1.0: no HDR"),
@@ -2312,12 +2337,19 @@ pub fn check_profile(p: &Profile, f: &FileFacts, alpha_explicit: bool) -> Vec<Wa
             );
         }
     } else if f.info.is_float && !hdr {
-        let channels = if f.info.has_alpha { 4 } else { 3 };
-        let (lo, hi) = a.channels[..channels]
-            .iter()
-            .fold((f32::MAX, f32::MIN), |(lo, hi), c| {
-                (lo.min(c.min), hi.max(c.max))
-            });
+        // Note NC16: RGB as the conversion reads it (a straight-alpha EXR's stored values); alpha is the same either way,
+        // and counts only when Preprocess reads it (Note NC17: an alpha `remove` drops unread is never clamped).
+        let (rgb_lo, rgb_hi) = converted_rgb_range(p, a);
+        let alpha =
+            (f.info.has_alpha && crate::ops::reads_source_alpha(p)).then_some(&a.channels[3]);
+        let lo = rgb_lo
+            .into_iter()
+            .chain(alpha.map(|c| c.min))
+            .fold(f32::MAX, f32::min);
+        let hi = rgb_hi
+            .into_iter()
+            .chain(alpha.map(|c| c.max))
+            .fold(f32::MIN, f32::max);
         if lo < 0.0 || hi > 1.0 {
             add(
                 LossClampHdr,
@@ -2489,10 +2521,15 @@ pub fn check_profile(p: &Profile, f: &FileFacts, alpha_explicit: bool) -> Vec<Wa
         add(SugContradiction, c);
     }
     w.extend(resized);
-    // DECISIONS S9: the count Preprocess will replace: R, G, B always, A only when the alpha is kept.
+    // DECISIONS S9: the count Preprocess will replace: R, G, B always, A only when the alpha is kept. RGB as the
+    // conversion reads it (Note NC17): a straight-alpha EXR's stored counts, as `rgb_peak` reads them.
     let kept_alpha = p.alpha.policy != AlphaPolicy::Remove;
+    let rgb_nonfinite = match a.exr_stored {
+        Some(s) if p.alpha.exr_straight => s.nonfinite,
+        _ => [a.nonfinite[0], a.nonfinite[1], a.nonfinite[2]],
+    };
     let samples: u64 =
-        a.nonfinite[..3].iter().sum::<u64>() + if kept_alpha { a.nonfinite[3] } else { 0 };
+        rgb_nonfinite.iter().sum::<u64>() + if kept_alpha { a.nonfinite[3] } else { 0 };
     if samples > 0 {
         w.push(
             Warning::new(

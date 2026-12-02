@@ -1,0 +1,8 @@
+{
+  "classes:alpha=random:perceptual=false": {"fnv": "76c2dc6da7c379b1", "bytes": 480, "blocks": 60},
+  "classes:alpha=random:perceptual=true": {"fnv": "b3d5087b051024bc", "bytes": 480, "blocks": 60},
+  "classes:alpha=source:perceptual=false": {"fnv": "76c2dc6da7c379b1", "bytes": 480, "blocks": 60},
+  "classes:alpha=source:perceptual=true": {"fnv": "b3d5087b051024bc", "bytes": 480, "blocks": 60},
+  "mask=fffe:perceptual=false:garbage=false": {"fnv": "4b83f40ffe3f403a", "bytes": 8, "blocks": 1},
+  "mask=fffe:perceptual=true:garbage=false": {"fnv": "4b83f40ffe3f403a", "bytes": 8, "blocks": 1}
+}

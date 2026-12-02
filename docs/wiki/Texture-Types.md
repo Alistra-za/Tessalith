@@ -7,7 +7,7 @@ For anyone naming source files: this page says what each file becomes (set, type
 | Extension | How it is read |
 |---|---|
 | `.png`, `.tga`, `.tif`, `.tiff`, `.bmp`, `.jpg`, `.jpeg`, `.webp` | As stored. |
-| `.exr`, `.hdr` | Float. A TruePBR emissive becomes BC6H on its own only from a float source whose RGB peaks above 1.0 (an explicit format or `cs-max` can pick BC6H for other sources); `hdr_sky` is BC6H whatever the source. An `.exr` alpha is read as premultiplied. For straight alpha set `alpha.exr_straight = true` (GUI: the Problems row's **Straight alpha**, or the tick box in the texture's Alpha group). |
+| `.exr`, `.hdr` | Float. A TruePBR emissive becomes BC6H on its own only from a float source whose RGB peaks above 1.0 (an explicit format or `cs-max` can pick BC6H for other sources); `hdr_sky` is BC6H whatever the source. An `.exr` alpha is read as premultiplied. For straight alpha set `alpha.exr_straight = true` (GUI: the Problems row's **Straight alpha**, or the tick box in the texture's Alpha group). With straight alpha an emissive becomes BC6H on its own only when its stored colour goes above 1.0, and `LOSS-CLAMP-HDR` reports the stored range when any type but a cubemap goes to a non-HDR format. <!-- D:NC16 --> |
 | `.psd`, `.psb` | The merged image only, never layers. RGB or Grayscale, 8, 16 or 32 bits. Save with Maximize Compatibility on, or the file is refused. Colour Photoshop matted against white is un-matted. |
 | `.kra`, `.ora` | Refused with `IN-DECODE`: export the image as PNG. |
 | `.dds` | Skipped (`IN-DDS-SKIPPED`). Set `reencode = true` on the file to convert it anyway, at a quality cost (`LOSS-REENCODE`). |
