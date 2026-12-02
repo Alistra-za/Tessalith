@@ -590,7 +590,7 @@ LZ4 archives store seven folders as they are: `interface`, `music`, `scripts`, `
 
 What stays loose: a file directly in the folder (it has no folder to go in), a file `--exclude` leaves out (listed as `(excluded)`), and any file Create can't store (a name that isn't plain ASCII, a path over 255 bytes, a file over 512 MiB). Create never changes a loose file. An `--out` inside the input is refused unless it is the input folder itself. For a same-folder upload, remove only the loose copies of files that were packed, since they override the archives in game. Ship picked, excluded and unpackable files loose.
 
-Create records what it wrote in `<out>\_sdc`, as `sdc pack` does, and replaces or removes only files that record lists and that still match it. A file at one of the archive names that Create didn't write, or that you changed since, stops the run with exit 2 before anything is published, and nothing is replaced:
+Create keeps the same record as `sdc pack` (above), in `<out>\_sdc`. A file at one of the archive names that Create didn't write, or that you changed since, stops the run with exit 2 before anything is published, and nothing is replaced:
 
 ```text
 Not written: these files are in the way:

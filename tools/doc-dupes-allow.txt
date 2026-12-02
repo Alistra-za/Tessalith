@@ -36,3 +36,11 @@ cc09ee024f9c	Diagnostic-Codes row for RESIZE-NO-REFERENCE and the key row that s
 # Intended parallels: the two research headings "Audit follow-up, speed phase" and "Audit follow-up, quality phase" (Note LT).
 d31b94196c37	research: speed-phase heading of the BC6H audit follow-up, the intended parallel of the quality-phase heading
 9fe7c3b00837	research: quality-phase heading of the BC6H audit follow-up, the intended parallel of the speed-phase heading
+cc674d7d9c32	CLI-Reference: the --max-size row of each command's own option table (sdc pack, sdc bsa create)
+8e64463da4ee	CLI-Reference: the --loader-plugin row of each command's own option table (sdc pack, sdc bsa create)
+9f58ac7b97e3	CLI-Reference: what sdc pack leaves loose; sdc bsa create's list differs
+95620197a050	CLI-Reference: what sdc bsa create leaves loose; sdc pack's list differs
+d15752092ab1	CLI-Reference: exit code 3 in sdc pack's own exit-code list
+7babb84c2ae0	CLI-Reference: exit code 3 in sdc bsa create's own exit-code list
+544731309858	CLI-Reference: sdc bsa extract's own progress line
+08dcb63f4970	CLI-Reference: sdc bsa create's own progress line
