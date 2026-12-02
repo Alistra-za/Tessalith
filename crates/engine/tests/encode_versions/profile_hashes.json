@@ -88,7 +88,7 @@
     "subtype": "pbr_emissive"
   },
   "cs-compact/cs/pbr_fuzz": {
-    "sha256": "6374d5eefbb04c1f11cd5fe063b9118415a41d994a489b4685640b3ef96a8585",
+    "sha256": "259f8a5b3c6e1510c5ac5966d02bc6af55bd8671d1af12d7acb63a89876d7e1d",
     "subtype": "pbr_fuzz"
   },
   "cs-compact/cs/pbr_normal": {
@@ -96,7 +96,7 @@
     "subtype": "pbr_normal"
   },
   "cs-compact/cs/pbr_subsurface": {
-    "sha256": "63c942af6b76236781ad6074a892b058242ec9da3808d8a7174b0266919b0845",
+    "sha256": "ec02d02e2be520e91e4a259c10317d39ad33af6d64452fc51bf109ebbde3fa0e",
     "subtype": "pbr_subsurface"
   },
   "cs-compact/cs/projected_noise": {
@@ -224,7 +224,7 @@
     "subtype": "pbr_emissive"
   },
   "cs-compact/vanilla/pbr_fuzz": {
-    "sha256": "cc36cdd5ae32ab835ccb98dfed76624ad9ea1061d70a2967aeab5894425f42db",
+    "sha256": "ed36ee96cd1a15b6aee6d67f5fcba352af8d6719153ae9a86602728ca2985940",
     "subtype": "pbr_fuzz"
   },
   "cs-compact/vanilla/pbr_normal": {
@@ -232,7 +232,7 @@
     "subtype": "pbr_normal"
   },
   "cs-compact/vanilla/pbr_subsurface": {
-    "sha256": "f2d9d4f8e26b5d130e8b0d9b01bcbe5088601637fda6f58a4d97efd8218ab892",
+    "sha256": "a06e0987c48fd89f8bba625c48ceac8b2f67e2f821b89107160abeda949e16c1",
     "subtype": "pbr_subsurface"
   },
   "cs-compact/vanilla/projected_noise": {
@@ -269,6 +269,278 @@
   },
   "cs-compact/vanilla/ui_sky": {
     "sha256": "ddad854c494e56b018088e012196db242951d86d65ed8e96f714779f5ff4a3fd",
+    "subtype": "ui_sky"
+  },
+  "cs-max/cs/backlight_tint": {
+    "sha256": "1422fdbe45969893e3c75dcee441e52aa5c8de1ee54fd6d9d984b42274db933f",
+    "subtype": "backlight_tint"
+  },
+  "cs-max/cs/coat_normal": {
+    "sha256": "f24284a9590db7d65432e6bf16fa074eff54e95d0bde0a469cb90d07de636d8e",
+    "subtype": "coat_normal"
+  },
+  "cs-max/cs/complex_grass": {
+    "sha256": "6cb09426fccc8c5bc0ad65250f3a713619e70691a1216c8bbd65a51cd832630d",
+    "subtype": "complex_grass"
+  },
+  "cs-max/cs/complex_material": {
+    "sha256": "0cec31f12e79128042df06dba3b4c7a3123c977c0c417efa6ea26088b556ded7",
+    "subtype": "complex_material"
+  },
+  "cs-max/cs/cubemap": {
+    "sha256": "ac7551e5180586f84ce21ce4792f05e1609f0d3270a1ed7395ed05721cc6d6c4",
+    "subtype": "cubemap"
+  },
+  "cs-max/cs/detail_normal": {
+    "sha256": "5395123167c12704e7ca507cb25081bfcaf0e54ff624b2a83165a4926bae2c27",
+    "subtype": "detail_normal"
+  },
+  "cs-max/cs/diffuse": {
+    "sha256": "1198a605047947e8a7632076e0660a575589f46a91e2beaaa1593c718ca75373",
+    "subtype": "diffuse"
+  },
+  "cs-max/cs/envmask": {
+    "sha256": "043404e04431fde59235900bf45b91b16c4f3d0e121ec6d0a914bc5a6d353984",
+    "subtype": "envmask"
+  },
+  "cs-max/cs/flow": {
+    "sha256": "c3fb1e8624a838df8fbdb6afb8d23b27a36ac097b861920c509fe55f9b6bdcc7",
+    "subtype": "flow"
+  },
+  "cs-max/cs/generic_data": {
+    "sha256": "187058158b7b47b0abe3dcf38081bcbf429a03676fd71c0a99f68423e910800d",
+    "subtype": "generic_data"
+  },
+  "cs-max/cs/generic_two_channel": {
+    "sha256": "80d7c470f8cd6cadee758ca6ca1d4b08ea6315f9918cb0db2e1b3c048c1787f6",
+    "subtype": "generic_two_channel"
+  },
+  "cs-max/cs/glow": {
+    "sha256": "43c0b9376a28014fdfe8362a1b0141059e5027ee17a92c1a3897cab188027d93",
+    "subtype": "glow"
+  },
+  "cs-max/cs/gray": {
+    "sha256": "2a4bb75453e9757791e48e7c9a858299cd374a96beaa0c5645abd45baac4697d",
+    "subtype": "gray"
+  },
+  "cs-max/cs/hdr_sky": {
+    "sha256": "8fbb5fa13b4d2809ebae7e93a8e2f268105dc7b4675df4bd300c5858a3dc80fa",
+    "subtype": "hdr_sky"
+  },
+  "cs-max/cs/height": {
+    "sha256": "9e30600aff00b74f4f9300223f26731ab04d869580141e4b2d0f6cf68b244c35",
+    "subtype": "height"
+  },
+  "cs-max/cs/landscape_diffuse": {
+    "sha256": "7cb4b07ebd4c15b8567ea06bb6963f55b4a2d9eb9489cfa904e359ec90ff3206",
+    "subtype": "landscape_diffuse"
+  },
+  "cs-max/cs/landscape_normal": {
+    "sha256": "429dbd3c3d599072c1b04e0cfb4cdd548e49e926def6da08156fcd26eeee3168",
+    "subtype": "landscape_normal"
+  },
+  "cs-max/cs/msn": {
+    "sha256": "705b34c22dbae560511dff0044c1b92d8a59167f6468e2d8677c731afd7c5173",
+    "subtype": "msn"
+  },
+  "cs-max/cs/msn_specular": {
+    "sha256": "26bbe92fdb2d18ade03c28993aaeec357e8035be793b3dcd5c8e77816b45a54d",
+    "subtype": "msn_specular"
+  },
+  "cs-max/cs/normal": {
+    "sha256": "d41d3389564d573a7f8da004c92a5a0cb96b26578ebbd11c5ec00c5067af08ea",
+    "subtype": "normal"
+  },
+  "cs-max/cs/pbr_albedo": {
+    "sha256": "45209afcbc4d56cfbed64e8fa94a864f98ba87782ae7f157e452d4408b204512",
+    "subtype": "pbr_albedo"
+  },
+  "cs-max/cs/pbr_emissive": {
+    "sha256": "286f2c835c30524a1cac55cb422c93fe4455645826ea065da3b87660b596b2cd",
+    "subtype": "pbr_emissive"
+  },
+  "cs-max/cs/pbr_fuzz": {
+    "sha256": "882faeeb1800378e7f1c7b88d484c7fbe6e0519efd8a2258ce9e1e1697164282",
+    "subtype": "pbr_fuzz"
+  },
+  "cs-max/cs/pbr_normal": {
+    "sha256": "95e0e3c80b2e1d72e5e16cff1130966ba47d09ce27732058cafa6f951fd56bb3",
+    "subtype": "pbr_normal"
+  },
+  "cs-max/cs/pbr_subsurface": {
+    "sha256": "074e01f55ffa9018dfa6d1dfd8c80aab807e7b2ca20e830bd301fcbe98ddda83",
+    "subtype": "pbr_subsurface"
+  },
+  "cs-max/cs/projected_noise": {
+    "sha256": "99d2d2c6dd3d5fb6ddc2271b571f78d1207053110dae9c5154d7f33ca2caa1e4",
+    "subtype": "projected_noise"
+  },
+  "cs-max/cs/rmaos": {
+    "sha256": "f5149146cb38448cbfca92c1c740b88812c64352a0aa8eb98ad3f502361e01cb",
+    "subtype": "rmaos"
+  },
+  "cs-max/cs/skin_albedo": {
+    "sha256": "b37a2bd9b219e831e047539a83ff2bdd64ccc10b6975befc21e70cfd0e9a56d1",
+    "subtype": "skin_albedo"
+  },
+  "cs-max/cs/skin_detail": {
+    "sha256": "2b62aedf1577ea6423a47abecb7e799e22eb2cda2c429c7b562eb195bc5cb5aa",
+    "subtype": "skin_detail"
+  },
+  "cs-max/cs/skin_rfaos": {
+    "sha256": "976c6cd185cf9f2bb41eaab794cc877544f10e5bc718291af9170792c6b1993c",
+    "subtype": "skin_rfaos"
+  },
+  "cs-max/cs/skin_sk": {
+    "sha256": "9ec74b200c0c26ed0e1a69e152262bffcb567e219fecc83b1cdd7680d1d150e1",
+    "subtype": "skin_sk"
+  },
+  "cs-max/cs/skin_wet": {
+    "sha256": "23a07e5a99562b22904ae274d190cbee9c08d17a548369095fbb8c03182dcc66",
+    "subtype": "skin_wet"
+  },
+  "cs-max/cs/subsurface_tint": {
+    "sha256": "3d42b51d17c2227422a2457afda39cff5eb2e3a70905cc7f42ace4a9cba7601d",
+    "subtype": "subsurface_tint"
+  },
+  "cs-max/cs/ui_sky": {
+    "sha256": "91e53d164cb70aa3b9b6ddaf134029cbf52a4ead93cf1a38e0218c023f58a035",
+    "subtype": "ui_sky"
+  },
+  "cs-max/vanilla/backlight_tint": {
+    "sha256": "ef33ec38cb129dfd713f9ceb6a017a1028bebfed8a3a2b91c798c3a0961be2d2",
+    "subtype": "backlight_tint"
+  },
+  "cs-max/vanilla/coat_normal": {
+    "sha256": "ee00f7e5af599648b6b546f5f130efc52aed04f1c380d844397c5a9f06e2acd6",
+    "subtype": "coat_normal"
+  },
+  "cs-max/vanilla/complex_grass": {
+    "sha256": "696ac5416b36eb9087a06d1471804dd8af3a365901a211aa3923e6a41ed0dffa",
+    "subtype": "complex_grass"
+  },
+  "cs-max/vanilla/complex_material": {
+    "sha256": "8126af8951d510bca92ce322fb4f5af6631fd5be59ba30e861cdd1ad383bcc6b",
+    "subtype": "complex_material"
+  },
+  "cs-max/vanilla/cubemap": {
+    "sha256": "d7b69b1726b58ff2f94aff33d49e72a6439552df68563b70acf81400c63d3f29",
+    "subtype": "cubemap"
+  },
+  "cs-max/vanilla/detail_normal": {
+    "sha256": "31cc72cb00fb75d9b77c7b28ad6941aacbb7070eb02d44840ba88ccc18161d32",
+    "subtype": "detail_normal"
+  },
+  "cs-max/vanilla/diffuse": {
+    "sha256": "4c1105fa9b4e93e5b2cbf2cceac5cc2f64585c7635d7a0e9adbadf455e934843",
+    "subtype": "diffuse"
+  },
+  "cs-max/vanilla/envmask": {
+    "sha256": "e5bb6c6794ca3ff1bccc79d4c2762cb767339da7081db5c537fcd9fa03054aa1",
+    "subtype": "envmask"
+  },
+  "cs-max/vanilla/flow": {
+    "sha256": "42e183b61d703e9e1af75c737d75d6c3d6e53c9c5a19d87d59a84ca0afc3a724",
+    "subtype": "flow"
+  },
+  "cs-max/vanilla/generic_data": {
+    "sha256": "506ddd571dbeac28b600d017163de08012e9de7cf4546875cfefa5a5606ccd32",
+    "subtype": "generic_data"
+  },
+  "cs-max/vanilla/generic_two_channel": {
+    "sha256": "9c7b3ec1b9ea8c2de27e2bf4faeac4f73fb1b4ade064fdc34d6ad17644ead0f4",
+    "subtype": "generic_two_channel"
+  },
+  "cs-max/vanilla/glow": {
+    "sha256": "c5c8695d9717172eb7d012f657b0cd7c4d48fe972931d37fd501204d9357dd03",
+    "subtype": "glow"
+  },
+  "cs-max/vanilla/gray": {
+    "sha256": "aca9714443f70fd5de1201ad6988207d8345da7e2a258ee53cbe05b7f1691537",
+    "subtype": "gray"
+  },
+  "cs-max/vanilla/hdr_sky": {
+    "sha256": "ccabbc6f128d855ee33bf8c94e1ed71a1f265829fdbcf4ad67a433ad245baed2",
+    "subtype": "hdr_sky"
+  },
+  "cs-max/vanilla/height": {
+    "sha256": "0abe58f1edb72b230cdda5c0493968e2b76a9e17bb5f240267d5d2a4cebb13fa",
+    "subtype": "height"
+  },
+  "cs-max/vanilla/landscape_diffuse": {
+    "sha256": "4804060b75c1f03aba5648dc196001332da7b30dd1abf54d17e87a348df98587",
+    "subtype": "landscape_diffuse"
+  },
+  "cs-max/vanilla/landscape_normal": {
+    "sha256": "d40e0fe8181fc2b98b3a213c69f133cb41ca38065719bd656a4f2251816dac12",
+    "subtype": "landscape_normal"
+  },
+  "cs-max/vanilla/msn": {
+    "sha256": "a97cd6ab220081c309464f03d034f782ad641efd025b72f7b539826691425897",
+    "subtype": "msn"
+  },
+  "cs-max/vanilla/msn_specular": {
+    "sha256": "4968c438ef7f78f78fca5c2c234e15362ce28fc931a3a158c03545d3bda225f7",
+    "subtype": "msn_specular"
+  },
+  "cs-max/vanilla/normal": {
+    "sha256": "b640eaf3cc41e245e28a37e0aaca012c513ded1fdb0deaa1212464eddc7651da",
+    "subtype": "normal"
+  },
+  "cs-max/vanilla/pbr_albedo": {
+    "sha256": "315a3ad96d128fbadc08b980f740164e62da95cd919a8b9f989de12b13c7ff11",
+    "subtype": "pbr_albedo"
+  },
+  "cs-max/vanilla/pbr_emissive": {
+    "sha256": "6556c0c646d8255a012ff8399bdc8c818f48cc025ab75adf8c1491de0f3cb0fe",
+    "subtype": "pbr_emissive"
+  },
+  "cs-max/vanilla/pbr_fuzz": {
+    "sha256": "ef69e99e741ab0ef03d03f6e24436045ab329c09c0a13cac62ad5998e59397b0",
+    "subtype": "pbr_fuzz"
+  },
+  "cs-max/vanilla/pbr_normal": {
+    "sha256": "c0806981a3d35f5c4e7379535f76064d76aebe4ff285e0465fb0e3337282c247",
+    "subtype": "pbr_normal"
+  },
+  "cs-max/vanilla/pbr_subsurface": {
+    "sha256": "897180bad82a7ba1fc1a5134d0bd537025c242bf7b140940204459e3e0794b3a",
+    "subtype": "pbr_subsurface"
+  },
+  "cs-max/vanilla/projected_noise": {
+    "sha256": "edd30c0a6b87e3a32d49770cdc9cabd71df7152653006b74f080730f7757d40b",
+    "subtype": "projected_noise"
+  },
+  "cs-max/vanilla/rmaos": {
+    "sha256": "5c924e83dbb282409440ba8c87dae743bca103d6c54c4bc75b45299d416d91ba",
+    "subtype": "rmaos"
+  },
+  "cs-max/vanilla/skin_albedo": {
+    "sha256": "33cf0cdc6ba90e385b209540f67c6fbc1ecdb781db96c77c208021a12f086352",
+    "subtype": "skin_albedo"
+  },
+  "cs-max/vanilla/skin_detail": {
+    "sha256": "487bfa271f47558e25c66c910e4855cee2a7e3ef13885411b5bda99913938b8f",
+    "subtype": "skin_detail"
+  },
+  "cs-max/vanilla/skin_rfaos": {
+    "sha256": "4ff5a1fdc4d097ee06f45f2e8db4f9d8656b2daea4d09801d068d9829a19ef4b",
+    "subtype": "skin_rfaos"
+  },
+  "cs-max/vanilla/skin_sk": {
+    "sha256": "a093d769a1a4bf777437451865cda5c26ee967299a1d2295f67164ef6a91c939",
+    "subtype": "skin_sk"
+  },
+  "cs-max/vanilla/skin_wet": {
+    "sha256": "33fadfc14f6e78d4220dd5fc6b931b736bc4db68cd60cd14bac36d8bcc478be3",
+    "subtype": "skin_wet"
+  },
+  "cs-max/vanilla/subsurface_tint": {
+    "sha256": "2526ab4b3630401d3190252771070887e0dee47f40fc850f3de5506ffcf6fa69",
+    "subtype": "subsurface_tint"
+  },
+  "cs-max/vanilla/ui_sky": {
+    "sha256": "fe24121794071438e9a39d00eaec7574d2995e01e1f561f604de8e4492cdc27a",
     "subtype": "ui_sky"
   },
   "cs-quality/cs/backlight_tint": {
@@ -360,7 +632,7 @@
     "subtype": "pbr_emissive"
   },
   "cs-quality/cs/pbr_fuzz": {
-    "sha256": "4ba59c3aee3532013a306ced0574981bd261ef805f55d44f8d22efdba68fa65c",
+    "sha256": "364cf76ce2b6981bd2b8173d97371c161dea50a9db54b51ef72b734632ada230",
     "subtype": "pbr_fuzz"
   },
   "cs-quality/cs/pbr_normal": {
@@ -368,7 +640,7 @@
     "subtype": "pbr_normal"
   },
   "cs-quality/cs/pbr_subsurface": {
-    "sha256": "e6eb4b0ce85f575ba742b5c95cc3d9c19dbab23faf04c47fb96d9b2980a4f969",
+    "sha256": "255ecf60dcdd6b2d8ebd565d56b3cc626b122d51567acae9238ff67982648fe8",
     "subtype": "pbr_subsurface"
   },
   "cs-quality/cs/projected_noise": {
@@ -496,7 +768,7 @@
     "subtype": "pbr_emissive"
   },
   "cs-quality/vanilla/pbr_fuzz": {
-    "sha256": "68bfa8c67f29fa6f874613df1f63ba2ce7217d80ed453f6a3d6b5282aa974851",
+    "sha256": "c98f6c79d642a986b8937a415a552e59e8907ab1e2d866b4ac766b8afc08748b",
     "subtype": "pbr_fuzz"
   },
   "cs-quality/vanilla/pbr_normal": {
@@ -504,7 +776,7 @@
     "subtype": "pbr_normal"
   },
   "cs-quality/vanilla/pbr_subsurface": {
-    "sha256": "b88840b6fea172f975b56745378ba0ae0d788e3b9a533b1f6ce34fe1af78a8d3",
+    "sha256": "5470b3c17feb1b5d1e4f2317c5e54b6dcb8722a3e7b11be0720f0ed91a95608c",
     "subtype": "pbr_subsurface"
   },
   "cs-quality/vanilla/projected_noise": {
@@ -540,6 +812,278 @@
     "subtype": "subsurface_tint"
   },
   "cs-quality/vanilla/ui_sky": {
+    "sha256": "6c601fb1b8663e82212db5e7bf10fac62100ed5a2737a35550e5635647457927",
+    "subtype": "ui_sky"
+  },
+  "cs-standard/cs/backlight_tint": {
+    "sha256": "6c6c5788a728d49aee2610a2ed72f41ff291a61b26a324419739be706cb4bf4d",
+    "subtype": "backlight_tint"
+  },
+  "cs-standard/cs/coat_normal": {
+    "sha256": "d55283b2d4ca578d5dbf077224c2c9488afec53110fd0ecbdec098528084ae89",
+    "subtype": "coat_normal"
+  },
+  "cs-standard/cs/complex_grass": {
+    "sha256": "2991f2e006cd0335fc795ed50d78de2f110cca2246768c66e46fda305d54b648",
+    "subtype": "complex_grass"
+  },
+  "cs-standard/cs/complex_material": {
+    "sha256": "1600bcdc328ac04007ceeec6195c1644a9dd2240b2724baa62699051d9309758",
+    "subtype": "complex_material"
+  },
+  "cs-standard/cs/cubemap": {
+    "sha256": "bd1da89ea8b5bf4e545dbd1e03bf37e319ddf59fdd3d6df4b1856f978d1ac1e7",
+    "subtype": "cubemap"
+  },
+  "cs-standard/cs/detail_normal": {
+    "sha256": "5eaeb4642d4b84edf691cd2c751190b4c1eea466f5d5cbfe60c3ca8a126caac8",
+    "subtype": "detail_normal"
+  },
+  "cs-standard/cs/diffuse": {
+    "sha256": "cac56bc36e2d3a154f23afa0bc62ae24c58917a43bc4e81894d233510b69e53c",
+    "subtype": "diffuse"
+  },
+  "cs-standard/cs/envmask": {
+    "sha256": "cbbc189a5d9bf242664769e79cbe3a2f679e8532eb880153e72626f7b36e513f",
+    "subtype": "envmask"
+  },
+  "cs-standard/cs/flow": {
+    "sha256": "0b2e1490d14f1715e22d86126a5b5eeb3a451afa6e0ae4dfaca140d8c09cd7ec",
+    "subtype": "flow"
+  },
+  "cs-standard/cs/generic_data": {
+    "sha256": "8febbd9e88544fe9522669f2b61d317ea8ad08f1028290fa3b36490c5b5baa8a",
+    "subtype": "generic_data"
+  },
+  "cs-standard/cs/generic_two_channel": {
+    "sha256": "6bbf7be8c2d5780e4d03837da7b966b0f39ff0fd8d7a6fd69d4578ecbffba8e9",
+    "subtype": "generic_two_channel"
+  },
+  "cs-standard/cs/glow": {
+    "sha256": "49415b08f489d5ea0c9fc3528e58915db1e6606c37f3e33235a6c5f81ec86e70",
+    "subtype": "glow"
+  },
+  "cs-standard/cs/gray": {
+    "sha256": "3d9a6e4ae9678f2b28be2b1d05f3067d85afe0d48d51db0f3a6c86170ad0bd72",
+    "subtype": "gray"
+  },
+  "cs-standard/cs/hdr_sky": {
+    "sha256": "117a2ca19ce2a5a7c9ed348cf64647cacd13cccf55fd067b3518bd9b569de865",
+    "subtype": "hdr_sky"
+  },
+  "cs-standard/cs/height": {
+    "sha256": "cdd83f101c7cfb6b0a32dc731abbd05fdf063cb525be4127e0dac041a0b0a4a2",
+    "subtype": "height"
+  },
+  "cs-standard/cs/landscape_diffuse": {
+    "sha256": "2f28fefb329f72db6baa968cb3890b989f24bec2d3a1a7bfe148e6239936b53f",
+    "subtype": "landscape_diffuse"
+  },
+  "cs-standard/cs/landscape_normal": {
+    "sha256": "fa04d6b09d4748999c7448e8dfdfcea9bc32075c7c01303cfe8a6d9af7aac7e6",
+    "subtype": "landscape_normal"
+  },
+  "cs-standard/cs/msn": {
+    "sha256": "51adae539dfa252f108753fd048efb37a50d8eaf758dd3cec4dd29fd3f24c9b9",
+    "subtype": "msn"
+  },
+  "cs-standard/cs/msn_specular": {
+    "sha256": "244b5d45594b999680a73e36b15d5cbe0f89221b97cbdf9ff2ce5cca7b9d2afb",
+    "subtype": "msn_specular"
+  },
+  "cs-standard/cs/normal": {
+    "sha256": "6aafa0c51d9b363a4ec337868a03413790d46ff3a5b847a5c56221e1a80ecc35",
+    "subtype": "normal"
+  },
+  "cs-standard/cs/pbr_albedo": {
+    "sha256": "bf910fe4678cacec2097e5642183dd1b65f4f0e8bf6531d67d66e8bb8b691c6b",
+    "subtype": "pbr_albedo"
+  },
+  "cs-standard/cs/pbr_emissive": {
+    "sha256": "8ab1cf424c6d9182b58aa40110e26e56a372e0eb9861a9aeec1c39f423601d26",
+    "subtype": "pbr_emissive"
+  },
+  "cs-standard/cs/pbr_fuzz": {
+    "sha256": "9548bc4859fb517997a572c59342eab6f08b1fe400b6414bca568212223e49cb",
+    "subtype": "pbr_fuzz"
+  },
+  "cs-standard/cs/pbr_normal": {
+    "sha256": "ebc0f736a0fa204705dc19daf1a323ca57249da30e2a716ac862b03913d4360f",
+    "subtype": "pbr_normal"
+  },
+  "cs-standard/cs/pbr_subsurface": {
+    "sha256": "7568a4d61b1e52bbfd0435de9ba613b2df2a04fb28d36e2b1751dfa9f007f0ec",
+    "subtype": "pbr_subsurface"
+  },
+  "cs-standard/cs/projected_noise": {
+    "sha256": "af1f08aca3b5bbd586fb238d41b3a7c63640663c00ffae6a7e57b553005d9fb1",
+    "subtype": "projected_noise"
+  },
+  "cs-standard/cs/rmaos": {
+    "sha256": "f4693d080b4c89e358451193044a309b7e59d7e2789787c25d577c862b492131",
+    "subtype": "rmaos"
+  },
+  "cs-standard/cs/skin_albedo": {
+    "sha256": "09df4a4af487977e668947e17bab413d520c9368216f7adad1f6fc1b352b6ca6",
+    "subtype": "skin_albedo"
+  },
+  "cs-standard/cs/skin_detail": {
+    "sha256": "c8ac3de7d9ad6d0a07377ee51cf9beb2ce6bec5104b7093b68e7aa73d22460cf",
+    "subtype": "skin_detail"
+  },
+  "cs-standard/cs/skin_rfaos": {
+    "sha256": "6b17036ca79ed20129520a410ac772989049421f059c88bc5900e28d7e8db7a8",
+    "subtype": "skin_rfaos"
+  },
+  "cs-standard/cs/skin_sk": {
+    "sha256": "82c6605c9df6521ee3bed0ff8bbc6a34e69c202b21d1b4d53fc7ea119be51dc0",
+    "subtype": "skin_sk"
+  },
+  "cs-standard/cs/skin_wet": {
+    "sha256": "02154ecbed118e426a115d0fe0f00f9c9a08579fa73398a48be721c3f2b94a49",
+    "subtype": "skin_wet"
+  },
+  "cs-standard/cs/subsurface_tint": {
+    "sha256": "4df9d54a99d7ea52a6de9706702387e9b06c483d125ca25e1201c1affcad9bbc",
+    "subtype": "subsurface_tint"
+  },
+  "cs-standard/cs/ui_sky": {
+    "sha256": "349ac3a8df54181cb4aa4782e33c9fccb086bd14b9c3d19a4e8fd4314e768baa",
+    "subtype": "ui_sky"
+  },
+  "cs-standard/vanilla/backlight_tint": {
+    "sha256": "ad1e02c62ffe38e1a22a0121ed802f4fee112aa1537df441b351f8676e7196b2",
+    "subtype": "backlight_tint"
+  },
+  "cs-standard/vanilla/coat_normal": {
+    "sha256": "d4f0bb45fdb22578bdb674bc517e7f01be7eb69b05a8f7618fa30e46fdcd3aac",
+    "subtype": "coat_normal"
+  },
+  "cs-standard/vanilla/complex_grass": {
+    "sha256": "b6d710402d30b870cc06d6b2ca3a7bd0a585ee5644f56f7ca51e270024bc5945",
+    "subtype": "complex_grass"
+  },
+  "cs-standard/vanilla/complex_material": {
+    "sha256": "cfbfbebde1ffda4fa2f8231846384d3f9b2a04e899906ef2972aaf5368bc022f",
+    "subtype": "complex_material"
+  },
+  "cs-standard/vanilla/cubemap": {
+    "sha256": "e12a81f982ce4c7372afda6ac7d44ff8d94de62b21eed9a4e9fd50c5f0209ab8",
+    "subtype": "cubemap"
+  },
+  "cs-standard/vanilla/detail_normal": {
+    "sha256": "c37d3bf2cebacf231890db2e93803cfb614a6a3512ec127f1959904a56b33ee4",
+    "subtype": "detail_normal"
+  },
+  "cs-standard/vanilla/diffuse": {
+    "sha256": "8d251cba03fe4b98050f21053060a4bc751aa65a6388b43d02003fe253a3e221",
+    "subtype": "diffuse"
+  },
+  "cs-standard/vanilla/envmask": {
+    "sha256": "df513c1550529a191f741fc920f8f37a3519330221a90643e016ae50344e8828",
+    "subtype": "envmask"
+  },
+  "cs-standard/vanilla/flow": {
+    "sha256": "146e9fa1368a192c1bbd04f9467befa8fdeb224e83d08df69962d5caab5e480d",
+    "subtype": "flow"
+  },
+  "cs-standard/vanilla/generic_data": {
+    "sha256": "104473c9a0d6a06cb988b3caa40f0518606c39e40266fe0d2a679772aad2e4b8",
+    "subtype": "generic_data"
+  },
+  "cs-standard/vanilla/generic_two_channel": {
+    "sha256": "1c758fdac5b5c9cff33a96d6ad1218af36ef996f9a8280c6c22e241aa686129c",
+    "subtype": "generic_two_channel"
+  },
+  "cs-standard/vanilla/glow": {
+    "sha256": "43734bc50a109f342c353d72dfc4eaa621149f7053cae316341f451424766d2f",
+    "subtype": "glow"
+  },
+  "cs-standard/vanilla/gray": {
+    "sha256": "d332cb799854af3bb6cc7f356f68240a9f50d8cbcdcab05c24b088d4dc1787f5",
+    "subtype": "gray"
+  },
+  "cs-standard/vanilla/hdr_sky": {
+    "sha256": "38e601e240a050ded7f949927b67cd2def1de8c00decea6a86981609bfbe6352",
+    "subtype": "hdr_sky"
+  },
+  "cs-standard/vanilla/height": {
+    "sha256": "ae0ddf9eba87162858af4f3691da8533692d7fa06d383662ec67bfc02e05af26",
+    "subtype": "height"
+  },
+  "cs-standard/vanilla/landscape_diffuse": {
+    "sha256": "70845ff3e9d4a7e96d0e39c07beac87b76666eae0f3fae8fb3e3c03fffd250f5",
+    "subtype": "landscape_diffuse"
+  },
+  "cs-standard/vanilla/landscape_normal": {
+    "sha256": "e610565e9c8c8d346c609803213eb400a1826a4b175b358a11254048cfd9dabb",
+    "subtype": "landscape_normal"
+  },
+  "cs-standard/vanilla/msn": {
+    "sha256": "cf8ddbcf769c1729b3f140d628e8521cc55b5f31d8310861973b1600c6a0f09e",
+    "subtype": "msn"
+  },
+  "cs-standard/vanilla/msn_specular": {
+    "sha256": "f13797b759b9d11c4d2829a8983d584c51830a4ee054c281dff9b859b787b1cd",
+    "subtype": "msn_specular"
+  },
+  "cs-standard/vanilla/normal": {
+    "sha256": "3f96ceb5bd85826d5d24a9babfa4a5e363d6d027c5a30b42f846c03e1e390065",
+    "subtype": "normal"
+  },
+  "cs-standard/vanilla/pbr_albedo": {
+    "sha256": "517d9f21acf73da2f293ce93c4856c52a2a26f432772bde7b45665ee1089a028",
+    "subtype": "pbr_albedo"
+  },
+  "cs-standard/vanilla/pbr_emissive": {
+    "sha256": "c105bb277dfa9b664ae77401cd0d52465caff4a9056e60919af69b356e0ae23d",
+    "subtype": "pbr_emissive"
+  },
+  "cs-standard/vanilla/pbr_fuzz": {
+    "sha256": "8b818abc74c3de2ae1b3cb5c9fe685f8569201a06d01f553a79d10349bda5716",
+    "subtype": "pbr_fuzz"
+  },
+  "cs-standard/vanilla/pbr_normal": {
+    "sha256": "a87caff15906e1043e75baadd8c3cda9165c0a3d2b065652a3fd6a7d4d3f279c",
+    "subtype": "pbr_normal"
+  },
+  "cs-standard/vanilla/pbr_subsurface": {
+    "sha256": "cfa0b03ffbfb7cd0ba152d291cf08926e7afc1f67fa080f968c218a1b5e91253",
+    "subtype": "pbr_subsurface"
+  },
+  "cs-standard/vanilla/projected_noise": {
+    "sha256": "4c69be79c20b7b2e4556a771f8dc22a583336f0ffb282e4f20c50b391f47236a",
+    "subtype": "projected_noise"
+  },
+  "cs-standard/vanilla/rmaos": {
+    "sha256": "54eae972101d56c97e1613966dc8dca07c8cd9be357d711413c0bbacccf84e20",
+    "subtype": "rmaos"
+  },
+  "cs-standard/vanilla/skin_albedo": {
+    "sha256": "dd1f09351643408f7aaae2d5a17fd686f2080747f9cffbace1883c9278cf68c3",
+    "subtype": "skin_albedo"
+  },
+  "cs-standard/vanilla/skin_detail": {
+    "sha256": "e7c0b461a6d8599afb3d4aaad8e85366d889c66d2483e0ed4e3a80bf9129aa07",
+    "subtype": "skin_detail"
+  },
+  "cs-standard/vanilla/skin_rfaos": {
+    "sha256": "352ba6cb617bf58f8677453f4b8d013fd5d0f84468e6105ed84ec07c567e236c",
+    "subtype": "skin_rfaos"
+  },
+  "cs-standard/vanilla/skin_sk": {
+    "sha256": "9baf7189f3c77fab15db8ff5be8063858f5ad6fe845064879b8d1d919a629ade",
+    "subtype": "skin_sk"
+  },
+  "cs-standard/vanilla/skin_wet": {
+    "sha256": "6128b408e001aa572d15047f06c7dba9a13fc506aafb854586481ee8307a8e53",
+    "subtype": "skin_wet"
+  },
+  "cs-standard/vanilla/subsurface_tint": {
+    "sha256": "7d40eb60589d6f8198c8c27970728699b9a1be73b2cc7bec5617023c599ae909",
+    "subtype": "subsurface_tint"
+  },
+  "cs-standard/vanilla/ui_sky": {
     "sha256": "6c601fb1b8663e82212db5e7bf10fac62100ed5a2737a35550e5635647457927",
     "subtype": "ui_sky"
   },
@@ -632,7 +1176,7 @@
     "subtype": "pbr_emissive"
   },
   "fast-preview/cs/pbr_fuzz": {
-    "sha256": "41b1a9a7224bc04557d79f532040538ff8dd32ea93ee943e8a8e7d1e29b7179c",
+    "sha256": "7d639faa6d6f0a02fd9a02c0c7a1286d5c85bd4430587c85e33f01c5efa7b385",
     "subtype": "pbr_fuzz"
   },
   "fast-preview/cs/pbr_normal": {
@@ -640,7 +1184,7 @@
     "subtype": "pbr_normal"
   },
   "fast-preview/cs/pbr_subsurface": {
-    "sha256": "b4c827d8b764494a88b319f58001b8d0aecf4bdbf93490f361eb148b21b3711b",
+    "sha256": "8b69eef22740df30920b5cabee521480ee55f64fad374ad6b18633122ae10b96",
     "subtype": "pbr_subsurface"
   },
   "fast-preview/cs/projected_noise": {
@@ -768,7 +1312,7 @@
     "subtype": "pbr_emissive"
   },
   "fast-preview/vanilla/pbr_fuzz": {
-    "sha256": "6d5f81c34a1bf23eb6d983b2c24f58f9fb48ff95baadc95e4f43b1da3480cc50",
+    "sha256": "d622103da394c644dc7f16b04aab3ae379644cac145caef395827278e12b25cc",
     "subtype": "pbr_fuzz"
   },
   "fast-preview/vanilla/pbr_normal": {
@@ -776,7 +1320,7 @@
     "subtype": "pbr_normal"
   },
   "fast-preview/vanilla/pbr_subsurface": {
-    "sha256": "33d21b29947d0e4e61db8097c2cf0a6e092f488f7e9a2eede3010c1197c3f848",
+    "sha256": "c7c8a252dff6b5ad6daff64b70de21c0ca52580b793e75dc9edba8a87800d7b1",
     "subtype": "pbr_subsurface"
   },
   "fast-preview/vanilla/projected_noise": {
@@ -904,7 +1448,7 @@
     "subtype": "pbr_emissive"
   },
   "sdc-base/cs/pbr_fuzz": {
-    "sha256": "4ba59c3aee3532013a306ced0574981bd261ef805f55d44f8d22efdba68fa65c",
+    "sha256": "364cf76ce2b6981bd2b8173d97371c161dea50a9db54b51ef72b734632ada230",
     "subtype": "pbr_fuzz"
   },
   "sdc-base/cs/pbr_normal": {
@@ -912,7 +1456,7 @@
     "subtype": "pbr_normal"
   },
   "sdc-base/cs/pbr_subsurface": {
-    "sha256": "e6eb4b0ce85f575ba742b5c95cc3d9c19dbab23faf04c47fb96d9b2980a4f969",
+    "sha256": "255ecf60dcdd6b2d8ebd565d56b3cc626b122d51567acae9238ff67982648fe8",
     "subtype": "pbr_subsurface"
   },
   "sdc-base/cs/projected_noise": {
@@ -1040,7 +1584,7 @@
     "subtype": "pbr_emissive"
   },
   "sdc-base/vanilla/pbr_fuzz": {
-    "sha256": "68bfa8c67f29fa6f874613df1f63ba2ce7217d80ed453f6a3d6b5282aa974851",
+    "sha256": "c98f6c79d642a986b8937a415a552e59e8907ab1e2d866b4ac766b8afc08748b",
     "subtype": "pbr_fuzz"
   },
   "sdc-base/vanilla/pbr_normal": {
@@ -1048,7 +1592,7 @@
     "subtype": "pbr_normal"
   },
   "sdc-base/vanilla/pbr_subsurface": {
-    "sha256": "b88840b6fea172f975b56745378ba0ae0d788e3b9a533b1f6ce34fe1af78a8d3",
+    "sha256": "5470b3c17feb1b5d1e4f2317c5e54b6dcb8722a3e7b11be0720f0ed91a95608c",
     "subtype": "pbr_subsurface"
   },
   "sdc-base/vanilla/projected_noise": {
@@ -1176,7 +1720,7 @@
     "subtype": "pbr_emissive"
   },
   "vanilla-compact/cs/pbr_fuzz": {
-    "sha256": "6374d5eefbb04c1f11cd5fe063b9118415a41d994a489b4685640b3ef96a8585",
+    "sha256": "259f8a5b3c6e1510c5ac5966d02bc6af55bd8671d1af12d7acb63a89876d7e1d",
     "subtype": "pbr_fuzz"
   },
   "vanilla-compact/cs/pbr_normal": {
@@ -1184,7 +1728,7 @@
     "subtype": "pbr_normal"
   },
   "vanilla-compact/cs/pbr_subsurface": {
-    "sha256": "63c942af6b76236781ad6074a892b058242ec9da3808d8a7174b0266919b0845",
+    "sha256": "ec02d02e2be520e91e4a259c10317d39ad33af6d64452fc51bf109ebbde3fa0e",
     "subtype": "pbr_subsurface"
   },
   "vanilla-compact/cs/projected_noise": {
@@ -1312,7 +1856,7 @@
     "subtype": "pbr_emissive"
   },
   "vanilla-compact/vanilla/pbr_fuzz": {
-    "sha256": "cc36cdd5ae32ab835ccb98dfed76624ad9ea1061d70a2967aeab5894425f42db",
+    "sha256": "ed36ee96cd1a15b6aee6d67f5fcba352af8d6719153ae9a86602728ca2985940",
     "subtype": "pbr_fuzz"
   },
   "vanilla-compact/vanilla/pbr_normal": {
@@ -1320,7 +1864,7 @@
     "subtype": "pbr_normal"
   },
   "vanilla-compact/vanilla/pbr_subsurface": {
-    "sha256": "f2d9d4f8e26b5d130e8b0d9b01bcbe5088601637fda6f58a4d97efd8218ab892",
+    "sha256": "a06e0987c48fd89f8bba625c48ceac8b2f67e2f821b89107160abeda949e16c1",
     "subtype": "pbr_subsurface"
   },
   "vanilla-compact/vanilla/projected_noise": {
@@ -1448,7 +1992,7 @@
     "subtype": "pbr_emissive"
   },
   "vanilla-quality/cs/pbr_fuzz": {
-    "sha256": "4ba59c3aee3532013a306ced0574981bd261ef805f55d44f8d22efdba68fa65c",
+    "sha256": "364cf76ce2b6981bd2b8173d97371c161dea50a9db54b51ef72b734632ada230",
     "subtype": "pbr_fuzz"
   },
   "vanilla-quality/cs/pbr_normal": {
@@ -1456,7 +2000,7 @@
     "subtype": "pbr_normal"
   },
   "vanilla-quality/cs/pbr_subsurface": {
-    "sha256": "e6eb4b0ce85f575ba742b5c95cc3d9c19dbab23faf04c47fb96d9b2980a4f969",
+    "sha256": "255ecf60dcdd6b2d8ebd565d56b3cc626b122d51567acae9238ff67982648fe8",
     "subtype": "pbr_subsurface"
   },
   "vanilla-quality/cs/projected_noise": {
@@ -1584,7 +2128,7 @@
     "subtype": "pbr_emissive"
   },
   "vanilla-quality/vanilla/pbr_fuzz": {
-    "sha256": "68bfa8c67f29fa6f874613df1f63ba2ce7217d80ed453f6a3d6b5282aa974851",
+    "sha256": "c98f6c79d642a986b8937a415a552e59e8907ab1e2d866b4ac766b8afc08748b",
     "subtype": "pbr_fuzz"
   },
   "vanilla-quality/vanilla/pbr_normal": {
@@ -1592,7 +2136,7 @@
     "subtype": "pbr_normal"
   },
   "vanilla-quality/vanilla/pbr_subsurface": {
-    "sha256": "b88840b6fea172f975b56745378ba0ae0d788e3b9a533b1f6ce34fe1af78a8d3",
+    "sha256": "5470b3c17feb1b5d1e4f2317c5e54b6dcb8722a3e7b11be0720f0ed91a95608c",
     "subtype": "pbr_subsurface"
   },
   "vanilla-quality/vanilla/projected_noise": {

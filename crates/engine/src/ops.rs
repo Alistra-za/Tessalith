@@ -1,8 +1,8 @@
 //! Preprocess (spec §5.4): channel and colour operations before mips.
 //!
 //! Non-finite samples are sanitised first (see [`sanitize_non_finite`]). Steps then run in spec order: (1) alpha `remove`, (2) swizzle then grayscale, (3) vector decode,
-//! (4) dilation, (5) sRGB decode (integer sources only, DECISIONS S1), (6) resize ([`crate::resize`]: the
-//! automatic power of two, then `resize`), last, in the content's domain.
+//! (4) dilation, (5) sRGB decode (integer sources and half-float DDS colour only, DECISIONS S1, Note NC3),
+//! (6) resize ([`crate::resize`]: the automatic power of two, then `resize`), last, in the content's domain.
 //! Renormalising normals is a mips concern (Task 29), not done here.
 use crate::config::*;
 use crate::dilate::dilate_under_zero_alpha;
@@ -37,8 +37,24 @@ pub enum Domain {
     Msn,
     /// `_flow`: signed RG vector, never normalised.
     SignedRg,
-    /// Linear float for BC6H.
+    /// Linear float for BC6H and RGBA16F, stored as is.
     Hdr,
+    /// Linear float for BC6H and RGBA16F, stored sRGB-encoded as halves (Note NC3): non-PBR colour with `srgb`
+    /// content, which CS samples as BC7 UNORM's stored values. Filtered and clamped as [`Domain::Hdr`].
+    HdrSrgb,
+}
+
+impl Domain {
+    /// A half-float output's working domain, either storage.
+    pub fn is_hdr(self) -> bool {
+        matches!(self, Domain::Hdr | Domain::HdrSrgb)
+    }
+}
+
+/// A colour sub-type CS samples as stored (sRGB-coded) values: `Category::Color` but not PBR colour (Note NC3). The
+/// cubemap is left out: its content is the game's 1.6 gamma, which `cube::run` decodes and encodes (Note DS11).
+pub fn encoded_colour(st: Subtype) -> bool {
+    st.category() == Category::Color && !st.is_pbr_color() && st != Subtype::Cubemap
 }
 
 /// Output of [`preprocess`]: the image in its working domain plus what later stages need to know.
@@ -58,7 +74,9 @@ pub struct Work {
 }
 
 pub fn domain_for(p: &Profile) -> Domain {
-    if p.format.is_hdr() {
+    if p.format.is_hdr() && encoded_colour(p.subtype) && p.color.content == ColorContent::Srgb {
+        Domain::HdrSrgb
+    } else if p.format.is_hdr() {
         Domain::Hdr
     } else if p.subtype == Subtype::Msn {
         Domain::Msn
@@ -71,6 +89,48 @@ pub fn domain_for(p: &Profile) -> Domain {
     } else {
         Domain::Stored
     }
+}
+
+/// How the preview shows a half-float output's stored samples (Note NC6). Each mode first turns the halves into the
+/// codes the file's BC7 form would hold; the sRGB / UNORM view then applies to those codes as it does to that BC7.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HdrDisplay {
+    /// Real HDR stored linear: Reinhard with exposure.
+    ToneMap,
+    /// Real HDR stored sRGB-encoded (`Domain::HdrSrgb`): decoded to linear, then as [`HdrDisplay::ToneMap`].
+    ToneMapEncoded,
+    /// Linear colour whose BC7 form is `_SRGB`: `linear_to_srgb` gives its codes.
+    AsSrgbCodes,
+    /// sRGB-encoded halves in range: they are the codes, as BC7 UNORM.
+    AsUnormCodes,
+    /// Raw values from an explicit `color.content = "linear"`: drawn as [`HdrDisplay::AsUnormCodes`], read out as linear.
+    AsRawLinear,
+}
+
+impl HdrDisplay {
+    /// The two tone-mapped modes: exposure applies and the sRGB / UNORM view does not.
+    pub fn tone_mapped(self) -> bool {
+        matches!(self, HdrDisplay::ToneMap | HdrDisplay::ToneMapEncoded)
+    }
+}
+
+/// [`HdrDisplay`] of `p`, `None` for a format that is not half-float. `real_hdr`: an HDR sub-type or a float source
+/// above 1 as the conversion reads it (`ResolvedJob::hdr_source`); `content_explicit`: `color.content` came from a layer, not from the
+/// `float-source` analysis fact.
+pub fn hdr_display(p: &Profile, real_hdr: bool, content_explicit: bool) -> Option<HdrDisplay> {
+    if !p.format.is_hdr() {
+        return None;
+    }
+    Some(match domain_for(p) {
+        Domain::HdrSrgb if real_hdr => HdrDisplay::ToneMapEncoded,
+        Domain::HdrSrgb => HdrDisplay::AsUnormCodes,
+        _ if real_hdr => HdrDisplay::ToneMap,
+        _ if content_explicit && p.color.content == ColorContent::Linear => HdrDisplay::AsRawLinear,
+        _ if p.subtype.is_pbr_color() => HdrDisplay::AsSrgbCodes,
+        // Nothing the built-in presets give reaches here (in-range non-PBR colour stored linear without an explicit
+        // content); it keeps the tone map it always had.
+        _ => HdrDisplay::ToneMap,
+    })
 }
 
 pub use texcore::transfer::{
@@ -96,7 +156,7 @@ fn swizzle(px: [f32; 4], s: &str) -> [f32; 4] {
 
 /// Replace NaN and infinite samples so they cannot poison the mip accumulation; returns how many were
 /// replaced. NaN and -inf become 0 (for vector channels that decodes to -1, the most negative
-/// component), +inf becomes 65504 in the Hdr domain and 1 otherwise. Alpha: NaN and -inf become 0,
+/// component), +inf becomes 65504 in the two half-float domains and 1 otherwise. Alpha: NaN and -inf become 0,
 /// +inf becomes 1. A dropped alpha channel (`remove`) is not touched or counted.
 fn sanitize_non_finite(img: &mut Rgba32F, hdr: bool, alpha_present: bool) -> u64 {
     let mut replaced = 0;
@@ -119,7 +179,8 @@ fn sanitize_non_finite(img: &mut Rgba32F, hdr: bool, alpha_present: bool) -> u64
 }
 
 /// How a source's stored values relate to light (DECISIONS S1). An integer source holds stored values whose meaning
-/// `color.content` gives (`srgb` → decoded in step 5). A float source is linear light already and is never decoded.
+/// `color.content` gives (`srgb` → decoded in step 5). A float source is linear light already and is never decoded,
+/// except a half-float DDS on an encoded-colour sub-type ([`SourceTransfer::for_profile`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceTransfer {
     Stored,
@@ -132,6 +193,16 @@ impl SourceTransfer {
             SourceTransfer::Linear
         } else {
             SourceTransfer::Stored
+        }
+    }
+
+    /// [`SourceTransfer::of`] for a job's profile: a BC6H or RGBA16F DDS input (`stored_half`) on an encoded-colour
+    /// sub-type ([`encoded_colour`]) holds what a texture stored, so it is read as stored values (Note NC3, P4).
+    pub fn for_profile(info: &SourceInfo, p: &Profile) -> Self {
+        if info.stored_half && encoded_colour(p.subtype) {
+            SourceTransfer::Stored
+        } else {
+            SourceTransfer::of(info)
         }
     }
 }
@@ -149,14 +220,20 @@ pub fn preprocess(img: Rgba32F, p: &Profile) -> Work {
     preprocess_with(img, p, SourceTransfer::Stored)
 }
 
+/// Whether Preprocess reads the source alpha: the alpha is kept (any policy but `remove`), or a grayscale map picks A,
+/// which reads the alpha even when it is then dropped (Note FM36). LOSS-CLAMP-HDR counts alpha by the same rule
+/// (Note NC17).
+pub(crate) fn reads_source_alpha(p: &Profile) -> bool {
+    p.alpha.policy != AlphaPolicy::Remove
+        || (p.category == Category::Grayscale && p.channels.grayscale_source == GraySource::A)
+}
+
 pub fn preprocess_with(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer) -> Work {
     let domain = domain_for(p);
     let alpha_present = p.alpha.policy != AlphaPolicy::Remove;
     let grayscale = p.category == Category::Grayscale;
-    // A grayscale map that picks A reads the source alpha even when the alpha is then dropped (Note FM36).
-    let read_a = grayscale && p.channels.grayscale_source == GraySource::A;
-    let keep_a = alpha_present || read_a;
-    let nonfinite_samples = sanitize_non_finite(&mut img, domain == Domain::Hdr, keep_a);
+    let keep_a = reads_source_alpha(p);
+    let nonfinite_samples = sanitize_non_finite(&mut img, domain.is_hdr(), keep_a);
     for px in &mut img.px {
         if !keep_a {
             px[3] = 1.0; // (1) the channel is dropped; A = 255 is synthesised when the block input is built
@@ -217,7 +294,7 @@ pub fn preprocess_with(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer) 
     }
     if p.color.content == ColorContent::Srgb
         && transfer == SourceTransfer::Stored
-        && matches!(domain, Domain::LinearLight | Domain::Hdr)
+        && matches!(domain, Domain::LinearLight | Domain::Hdr | Domain::HdrSrgb)
     {
         let _span = profile::span(Timing::SrgbDecode);
         for px in &mut img.px {
@@ -226,7 +303,7 @@ pub fn preprocess_with(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer) 
             }
         }
     }
-    if domain == Domain::Hdr {
+    if domain.is_hdr() {
         // BC6H UF16 has no negatives: clamp the base so mip 0 and the accumulated levels agree.
         for px in &mut img.px {
             for c in &mut px[..3] {
@@ -297,6 +374,7 @@ pub(crate) mod tests {
             channels: 3,
             has_alpha: false,
             is_float: true,
+            stored_half: false,
         };
         assert_eq!(SourceTransfer::of(&info), SourceTransfer::Linear);
     }

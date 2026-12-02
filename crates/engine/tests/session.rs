@@ -121,6 +121,7 @@ fn thumbnails_of_float_and_16_bit_sources_are_visible() {
         channels: 4,
         has_alpha: false,
         is_float: true,
+        stored_half: false,
     };
     let t = make_thumbnail(&img, &info);
     assert_eq!((t.width, t.height), (128, 64));

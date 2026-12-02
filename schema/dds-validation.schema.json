@@ -62,6 +62,7 @@
         "SKIN-WET-GREY",
         "FMT-BC1-ALPHA",
         "FMT-RGB8-ALPHA",
+        "FMT-BC6H-SOURCE",
         "FMT-PERCEPTUAL-DATA",
         "FMT-HDR-SOURCE",
         "ALPHA-EXACT-OFF-M",

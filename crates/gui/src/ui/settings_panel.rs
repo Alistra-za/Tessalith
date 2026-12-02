@@ -10,11 +10,11 @@ use crate::model::code_text::{
 };
 use crate::model::fields::{
     auto_subtype_reason, bc3_pair, channel_text, encoding_options, field_help, filter_option_lock,
-    format_choices, guard_channel_lock, guard_on, is_weighting, mips_on, provenance_text,
-    weighting_option_lock, weighting_options, FieldView, BC1_ALPHA_HOVER, BC3_CHOICES, BC3_CUSTOM,
-    BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD, EXR_STRAIGHT_HOVER, FILTER_FIELD, FILTER_OPTIONS,
-    GUARD_A_HOVER, GUARD_FIELDS, GUARD_LETTERS, GUARD_RGB_HOVER, HELPER_HELP, LEVELS_FIELD,
-    NOT_VALID, PARALLAX_HOVER,
+    format_choices, format_option_lock, guard_channel_lock, guard_on, is_weighting, mips_on,
+    provenance_text, weighting_option_lock, weighting_options, FieldView, BC1_ALPHA_HOVER,
+    BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD, EXR_STRAIGHT_HOVER,
+    FILTER_FIELD, FILTER_OPTIONS, GUARD_A_HOVER, GUARD_FIELDS, GUARD_LETTERS, GUARD_RGB_HOVER,
+    HELPER_HELP, LEVELS_FIELD, NOT_VALID, PARALLAX_HOVER,
 };
 use crate::model::items::{Decision, ItemKind, ItemStatus};
 use crate::model::labels::{
@@ -542,6 +542,20 @@ pub(super) fn combo_for(
     options: &Options,
     mixed: bool,
 ) -> (Option<Value>, egui::Response) {
+    combo_locked(field, ui, id, current, options, mixed, |_| None)
+}
+
+/// [`combo_for`] with a per-option lock: an option `lock` gives a reason for is drawn disabled with that reason on
+/// hover (Note NC5: the texture panel's Format row). `lock` runs only while the list is open, once per option.
+fn combo_locked(
+    field: &str,
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    current: &Value,
+    options: &Options,
+    mixed: bool,
+    lock: impl Fn(&Value) -> Option<String>,
+) -> (Option<Value>, egui::Response) {
     // Note FB4: "— mixed" and "— not set" (no value, nothing to mix) are drawn weak, never the word `null`.
     let shown = if mixed {
         egui::RichText::new("— mixed").weak()
@@ -577,6 +591,9 @@ pub(super) fn combo_for(
                     // Note JI4: the mixed pair is shown, never picked.
                     ui.add_enabled(false, egui::Button::selectable(v == current, label))
                         .on_disabled_hover_text(CUSTOM_HOVER);
+                } else if let Some(why) = lock(v) {
+                    ui.add_enabled(false, egui::Button::selectable(v == current, label))
+                        .on_disabled_hover_text(why);
                 } else {
                     let mut r = ui.selectable_label(v == current, label);
                     if field == "alpha.policy" {
@@ -889,6 +906,23 @@ pub(super) fn editor(
     }
 }
 
+/// Note NC5: the texture panel's Format combo, `editor`'s with each format the source cannot take
+/// (`format_option_lock`, FMT-BC6H-SOURCE) disabled and its reason on hover. The Presets editor's Format row stays
+/// file-independent: it draws `combo_for`.
+fn format_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, egui::Response) {
+    use serde::Deserialize as _;
+    let p = &cx.job.profile;
+    let options = options_of(f.field, cx.target, p).unwrap_or_default();
+    let current = json!((p.format, p.color.tag));
+    let (source, alpha) = (cx.facts.as_ref().map(|x| &x.0), cx.facts.map(|x| x.1));
+    let lock = |v: &Value| {
+        let pick = Format::deserialize(&v[0]).ok()?;
+        format_option_lock(cx.target, p.subtype, source, alpha, pick)
+    };
+    let id = egui::Id::unique((cx.key, f.field));
+    combo_locked(f.field, ui, id, &current, &options, false, lock)
+}
+
 /// Everything a group's rows need besides the group name.
 pub struct Ctx<'a> {
     pub key: &'a str,
@@ -919,6 +953,9 @@ pub struct Ctx<'a> {
     /// A Go to waiting for a row of this texture: only the centre holds one, so the window and the strip never take
     /// the focus (`model.nav.reveal_field`).
     pub reveal: Option<&'a RevealField>,
+    /// Note NC5: the item's source facts and alpha content, which the Format row's BC6H lock reads; `None` until a
+    /// plan has read the source.
+    pub facts: Option<(engine::image::SourceInfo, engine::presets::AlphaContent)>,
 }
 
 /// What a field row asks of the model.
@@ -1163,6 +1200,9 @@ pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<A
             }
             if f.field == "subtype" {
                 return subtype_field(ui, cx, f);
+            }
+            if f.field == "format" {
+                return format_editor(ui, cx, f);
             }
             editor(ui, cx.key, cx.target, cx.job, cx.busy, f, false)
         })
@@ -2585,6 +2625,9 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                     .then_some(model.nav.reveal_field.as_ref())
                     .flatten()
                     .filter(|q| q.item == key),
+                facts: model
+                    .item(key)
+                    .and_then(|i| Some((i.source?, i.analysis.as_ref()?.alpha))),
             };
             match &status {
                 ItemStatus::Skipped(r) => {

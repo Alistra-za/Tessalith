@@ -30,15 +30,22 @@ pub struct SourceMeta {
     pub exr_stored: Option<ExrStored>,
 }
 
-/// Per channel R, G, B of an un-premultiplied OpenEXR's stored values: the largest finite value (as `f32::to_bits`, so
-/// [`SourceMeta`] keeps `Eq`; 0 when a channel has no finite value) and the count of NaN and infinite values.
+/// Per channel R, G, B of an un-premultiplied OpenEXR's stored values: the smallest and the largest finite value (as
+/// `f32::to_bits`, so [`SourceMeta`] keeps `Eq`; 0 when a channel has no finite value) and the count of NaN and
+/// infinite values.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ExrStored {
+    pub min_bits: [u32; 3],
     pub max_bits: [u32; 3],
     pub nonfinite: [u64; 3],
 }
 
 impl ExrStored {
+    /// The smallest finite stored value of R, G and B.
+    pub fn min(&self) -> [f32; 3] {
+        self.min_bits.map(f32::from_bits)
+    }
+
     /// The largest finite stored value of R, G and B.
     pub fn max(&self) -> [f32; 3] {
         self.max_bits.map(f32::from_bits)
@@ -134,7 +141,7 @@ pub fn decoded_header(path: &Path) -> Option<(u32, u32, u8)> {
 /// Decode with the `image` decoder `reader` picked, MAX_DIM-checked from its header first.
 /// An OpenEXR with alpha is un-premultiplied (OpenEXR stores premultiplied colour; trace-debug #30, Note BQ15):
 /// RGB / A where A > 0, unclamped; A = 0 texels stay as stored. `exr_straight` skips it. While it un-premultiplies, the
-/// stored RGB maxima and non-finite counts go into [`SourceMeta::exr_stored`].
+/// stored RGB minima, maxima and non-finite counts go into [`SourceMeta::exr_stored`].
 fn decode<R: std::io::BufRead + std::io::Seek>(
     mut reader: image::ImageReader<R>,
     path: &Path,
@@ -164,6 +171,7 @@ fn decode<R: std::io::BufRead + std::io::Seek>(
         channels,
         has_alpha: ct.has_alpha(),
         is_float: matches!(ct, image::ColorType::Rgb32F | image::ColorType::Rgba32F),
+        stored_half: false,
     };
     let (width, height) = (img.width(), img.height());
     // `into_rgba32f` drops the decoded image; the f32 buffer becomes the `[f32; 4]` Vec without a second copy (same
@@ -177,11 +185,13 @@ fn decode<R: std::io::BufRead + std::io::Seek>(
     let exr_stored = if !unpremultiply {
         None
     } else if want_meta {
+        let mut min = [f32::INFINITY; 3];
         let mut max = [f32::NEG_INFINITY; 3];
         let mut nonfinite = [0u64; 3];
         for p in &mut px {
             for c in 0..3 {
                 if p[c].is_finite() {
+                    min[c] = min[c].min(p[c]);
                     max[c] = max[c].max(p[c]);
                 } else {
                     nonfinite[c] += 1;
@@ -194,8 +204,11 @@ fn decode<R: std::io::BufRead + std::io::Seek>(
                 }
             }
         }
+        // A channel with no finite value keeps its fold identity (±inf): it reads 0.
+        let bits = |v: [f32; 3]| v.map(|m| if m.is_finite() { m } else { 0.0 }.to_bits());
         Some(ExrStored {
-            max_bits: max.map(|m| if m.is_finite() { m } else { 0.0 }.to_bits()),
+            min_bits: bits(min),
+            max_bits: bits(max),
             nonfinite,
         })
     } else {
@@ -310,6 +323,8 @@ fn dds_source_info(f: crate::dds::DdsPixelFormat) -> SourceInfo {
         channels,
         has_alpha,
         is_float,
+        // P4 (Note NC3): half floats a texture stored. RGBA32F is taken as linear light, as a float image is.
+        stored_half: matches!(f, Bc6hUf16 | Bc6hSf16 | Rgba16f),
     }
 }
 
@@ -397,8 +412,8 @@ mod tests {
 
     /// Stored texels (0.75, 0.2, 0.1, A 0.5) and (0.9, 0.3, 0.05, A 0): the planned load un-premultiplies the first to
     /// (1.5, 0.4, 0.2) and leaves the A = 0 one alone, and records the stored maxima over both, (0.9, 0.3, 0.1) (hand
-    /// values). Catches maxima recorded after the division (R would be 1.5) and maxima of the divided texels only (B
-    /// would be 0.2, G 0.4).
+    /// values), and the stored minima (0.75, 0.2, 0.05). Catches maxima recorded after the division (R would be 1.5) and
+    /// maxima of the divided texels only (B would be 0.2, G 0.4).
     #[test]
     fn an_unpremultiplied_exr_records_its_stored_maxima() {
         let f = temp("stored.exr");
@@ -407,6 +422,8 @@ mod tests {
         assert_eq!(img.px, [[1.5, 0.4, 0.2, 0.5], [0.9, 0.3, 0.05, 0.0]]);
         let stored = meta.exr_stored.expect("the load un-premultiplied");
         assert_eq!(stored.max(), [0.9, 0.3, 0.1]);
+        // Minima after the division would be (0.9, 0.3, 0.05).
+        assert_eq!(stored.min(), [0.75, 0.2, 0.05]);
         assert_eq!(stored.nonfinite, [0; 3]);
         // The straight load keeps both texels as stored and records nothing.
         let (img, _, meta) = load_meta(&f.0, true, true).unwrap();
@@ -426,8 +443,8 @@ mod tests {
         assert_eq!(load_image_as(&f.0, false).unwrap().0.px, img.px);
     }
 
-    /// Non-finite stored values are counted per channel and left out of the maxima (hand values: R holds +inf and 0.5,
-    /// B NaN and 0.25). Catches an infinite maximum and a missed count.
+    /// Non-finite stored values are counted per channel and left out of the minima and maxima (hand values: R holds
+    /// +inf and 0.5, B NaN and 0.25). Catches an infinite maximum and a missed count.
     #[test]
     fn an_unpremultiplied_exr_counts_non_finite_stored_values() {
         let f = temp("nonfinite.exr");
@@ -439,6 +456,7 @@ mod tests {
         let stored = meta.exr_stored.expect("the load un-premultiplied");
         assert_eq!(stored.nonfinite, [1, 0, 1]);
         assert_eq!(stored.max(), [0.5, 0.5, 0.25]);
+        assert_eq!(stored.min(), [0.5, 0.25, 0.25]);
     }
 
     /// Pin (passes at RED for the trait check): a PNG and an EXR without alpha are not un-premultiplied, so they record

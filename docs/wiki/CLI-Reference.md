@@ -140,7 +140,7 @@ The GUI accepts High suggestions and writes each into `sdc.toml` as a `[files]` 
 - Values are TOML literals (`true`, `127`, `0.5`); anything else is a string, so `format=bc1` needs no quotes.
 - A misspelt field or type is an error, never ignored.
 - A `--set` ranks above everything in `sdc.toml`, presets and suggestions ([layer order](Project-Config.md#how-settings-layer)).
-- `reencode` takes the `file:` form only.
+- `reencode` takes `true` or `false` as `reencode=true` for every DDS input, or as `file:<glob>.reencode=true` for some. A `subtype:` scope is refused.
 
 ```powershell
 # Every texture at fast effort

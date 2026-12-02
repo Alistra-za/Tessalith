@@ -14,7 +14,7 @@ use crate::model::bottom::{
 use crate::model::bulk::MenuAction;
 use crate::model::fields::{
     channel_text, encoding_options, field_hidden, field_lock, field_view, format_label,
-    PARALLAX_HOVER,
+    format_option_lock, PARALLAX_HOVER,
 };
 use crate::model::items::{self, ItemKind, ItemStatus, TextureItem};
 use crate::model::nav::SlotTarget;
@@ -1253,8 +1253,25 @@ fn row(
                             .width(w)
                             .truncate()
                             .show_ui_036(ui, |ui| {
+                                // Note NC5: a format the source cannot take is shown off, with its reason.
+                                let alpha = i.analysis.as_ref().map(|a| a.alpha);
                                 for (e, label) in encoding_options(model.target, &job.profile) {
-                                    ui.selectable_value(&mut choice, e, label);
+                                    let st = job.profile.subtype;
+                                    match format_option_lock(
+                                        model.target,
+                                        st,
+                                        i.source.as_ref(),
+                                        alpha,
+                                        e.0,
+                                    ) {
+                                        Some(why) => {
+                                            let b = egui::Button::selectable(choice == e, label);
+                                            ui.add_enabled(false, b).on_disabled_hover_text(why);
+                                        }
+                                        None => {
+                                            ui.selectable_value(&mut choice, e, label);
+                                        }
+                                    }
                                 }
                             })
                             .response

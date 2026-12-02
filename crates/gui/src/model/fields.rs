@@ -1,6 +1,7 @@
 //! Pure field logic for the settings panel (M3a spec §2.4): labels, options, locks, provenance.
 use engine::config::*;
 use engine::policy::{JobStatus, Need, Provenance, ResolvedJob};
+use engine::presets::AlphaContent;
 use engine::suggest::Confidence;
 use serde_json::Value;
 
@@ -203,6 +204,39 @@ pub fn weighting_option_lock(target: Target, p: &Profile, v: &str) -> Option<&'s
         _ => None,
     }
 }
+
+/// Note NC5 (P5): why BC6H is not offered on a colour map whose source Tessalith has no facts for yet (no plan has
+/// landed, or a derived job).
+pub const NO_SOURCE_FACTS: &str = "Tessalith hasn't read this source yet";
+
+/// Note NC5: why the format `pick` cannot be picked for a texture of sub-type `st` under `target` whose source facts
+/// are `source` and `alpha`: FMT-BC6H-SOURCE's message (`engine::policy::bc6h_source_fault`, the one rule), or
+/// `NO_SOURCE_FACTS` where the rule applies and a fact is missing. `st` is the sub-type as the document stands.
+pub fn format_option_lock(
+    target: Target,
+    st: Subtype,
+    source: Option<&engine::image::SourceInfo>,
+    alpha: Option<AlphaContent>,
+    pick: Format,
+) -> Option<String> {
+    use engine::policy::bc6h_source_fault;
+    match (source, alpha) {
+        (Some(info), Some(a)) => bc6h_source_fault(st, target, pick, info, a).map(|f| f.reason()),
+        // P5: the rule's own scope, asked with the source it refuses most (8-bit, varying alpha): no second copy of
+        // which types, targets and formats it covers.
+        _ => bc6h_source_fault(st, target, pick, &UNREAD_SOURCE, AlphaContent::Varying)
+            .map(|_| NO_SOURCE_FACTS.to_string()),
+    }
+}
+
+/// The source `format_option_lock` asks the rule about when a texture has no facts yet.
+const UNREAD_SOURCE: engine::image::SourceInfo = engine::image::SourceInfo {
+    bit_depth: 8,
+    channels: 4,
+    has_alpha: true,
+    is_float: false,
+    stored_half: false,
+};
 
 /// What picking `pick` on the weighting row `row` writes into a texture's own entry, as (`encoder.perceptual`, the
 /// row's weights field); `None` clears that key. `p` is the texture's resolved profile, `own_*` its own values.
@@ -431,13 +465,15 @@ pub fn format_label(format: Format, tag: ColorTag) -> String {
         Format::Bc1 | Format::Bc3 | Format::Bc7 => space.to_string(),
         Format::Bc4 => "linear (one channel)".into(),
         Format::Bc5 => "linear (two channels)".into(),
-        Format::Bc6hUf16 => "HDR linear".into(),
+        // Note NC5: what BC6H and RGBA16F hold (linear or sRGB-encoded values) follows the sub-type and content, not
+        // the format and tag this label knows, so it names the storage alone.
+        Format::Bc6hUf16 => "half float".into(),
         Format::Rgba8 => format!("{space} (uncompressed)"),
         // Note FM38: written with a legacy header, which cannot carry the _SRGB tag, so always linear.
         Format::Rgb8 => "linear (24-bit, uncompressed)".into(),
         Format::R8 => "linear (one channel, uncompressed)".into(),
         Format::Rg8 => "linear (two channels, uncompressed)".into(),
-        Format::Rgba16f => "HDR linear (uncompressed)".into(),
+        Format::Rgba16f => "half float (uncompressed)".into(),
     };
     format!("{} · {what}", format_name(format))
 }

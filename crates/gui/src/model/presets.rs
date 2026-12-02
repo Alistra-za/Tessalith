@@ -3,7 +3,7 @@
 //! edited as its own TOML table, so whatever the creator does not show (defaults, other rules, a description) is
 //! kept, and it is loaded through the engine's preset loader (`PresetRegistry::add_toml` + `check_preset`, the path
 //! the presets folder takes) before any file is written.
-use engine::config::{Category, Profile, Subtype, Target};
+use engine::config::{Category, MipFilter, Profile, Subtype, Target};
 use engine::presets::{finish_profile, merge_json, PresetFile, PresetRegistry};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
@@ -152,6 +152,9 @@ pub struct Row {
     /// the effort. The stored preset values are unchanged.
     pub peak: bool,
     pub base_peak: bool,
+    /// Note NC9: `profile`'s `mips.filter` came from an unscoped layer (a `[defaults]` table) and `profile` may not use
+    /// it, so its jobs use another filter (`policy::unscoped_filter_fallback`). The stored value is unchanged.
+    pub filter_fallback: Option<FilterFallback>,
     /// Note LY4: `profile` without the sub-type's own `encoder.perceptual` and `encoder.bc1_weights` (the draft's
     /// `[defaults]` kept), which the BC1/BC3 weighting row writes over; `None` when the sub-type sets neither, or when
     /// that profile does not resolve.
@@ -174,10 +177,44 @@ pub struct Branch {
     /// `encoder.bc1_weights` (every other rule kept, a base's rule of the same shape included), which the BC1/BC3
     /// weighting row writes over; `None` when that rule sets neither, or when the profile does not resolve.
     pub weighting_inherited: Option<Profile>,
-    /// A rule on alpha content may also apply; it is left out of `profile`.
+    /// A rule on alpha content, the source's own alpha or its bit depth may also apply; it is left out of `profile`.
     pub by_alpha: bool,
+    /// [`Row::filter_fallback`] for `profile`: `None` when a rule this branch applies sets `mips.filter` (a rule is
+    /// scoped, so its filter is kept).
+    pub filter_fallback: Option<FilterFallback>,
     /// The fields the branch sets (a format and its tag count once).
     pub overrides: usize,
+}
+
+/// The filter a row's or branch's jobs use in place of an unscoped `mips.filter` they may not use (Note NC9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FilterFallback {
+    pub to: MipFilter,
+    /// Why the shown profile may not use its filter (`filter::filter_allowed`).
+    pub why: &'static str,
+    /// A rule the shown profile leaves out may apply to some files and set their filter, format, colour or alpha, so
+    /// those files may keep the filter or use another: the fallback holds only where no such rule applies.
+    pub unless_rule: bool,
+}
+
+/// Whether `r` may reach files of sub-type `st` (named with canonical suffix `canon`, for a branch) and set the filter
+/// or a field `filter::filter_allowed` reads (format, colour, alpha), so some of them may not take the fallback (Note
+/// NC9). Only the rule's sub-type lists and suffix rule it out; a condition the preview cannot judge (a path glob,
+/// `set_has`, alpha or bit depth) never does, so the qualifier errs towards showing.
+fn may_change_filter(r: &engine::presets::Rule, st: Subtype, canon: Option<&str>) -> bool {
+    let m = &r.matcher;
+    let o = &r.overrides;
+    r.subtype.is_none_or(|s| s == st)
+        && (m.subtypes.is_empty() || m.subtypes.contains(&st))
+        && canon.is_none_or(|c| {
+            m.suffix
+                .as_deref()
+                .is_none_or(|s| s.eq_ignore_ascii_case(c))
+        })
+        && (["format", "color", "alpha"]
+            .iter()
+            .any(|k| o.get(k).is_some())
+            || o.pointer("/mips/filter").is_some())
 }
 
 /// What is known of a file a branch addresses: its sub-type, its canonical suffix, and the alias it is named with.
@@ -189,7 +226,8 @@ struct BranchFacts<'a> {
 
 impl BranchFacts<'_> {
     /// Whether `r` applies to such a file (`policy::rule_matches` on these facts): `None` when it turns on alpha
-    /// content. A rule on a path (other than the alias's glob) or a set's members cannot be known and is left out.
+    /// content, the source's own alpha (Note NC8) or its bit depth (Note NC9). A rule on a path (other than the alias's
+    /// glob) or a set's members cannot be known and is left out.
     fn applies(&self, r: &engine::presets::Rule) -> Option<bool> {
         let m = &r.matcher;
         let known = r.subtype.is_none_or(|s| s == self.st)
@@ -201,8 +239,9 @@ impl BranchFacts<'_> {
                 .as_deref()
                 .is_none_or(|g| self.alias.is_some_and(|a| g == remap_glob(a)))
             && m.set_has.is_none();
-        match (known, m.alpha) {
-            (true, Some(_)) => None,
+        let on_source = m.alpha.is_some() || m.source_alpha.is_some() || m.min_bit_depth.is_some();
+        match (known, on_source) {
+            (true, true) => None,
             (k, _) => Some(k),
         }
     }
@@ -213,7 +252,9 @@ impl BranchFacts<'_> {
         let shape = r.subtype.is_none()
             && m.subtypes == [self.st]
             && m.set_has.is_none()
-            && m.alpha.is_none();
+            && m.alpha.is_none()
+            && m.source_alpha.is_none()
+            && m.min_bit_depth.is_none();
         shape
             && match self.alias {
                 Some(a) => m.suffix.is_none() && m.glob.as_deref() == Some(remap_glob(a).as_str()),
@@ -894,16 +935,23 @@ impl PresetsModel {
             .map(|st| {
                 // The layer that set the effort last, for the BC6H default (Note FM43).
                 let mut effort_from = None;
+                // Whether the layer that set `mips.filter` last is a `[defaults]` table (Note NC9).
+                let mut filter_unscoped = false;
                 let mut weighting_doc = None;
                 let doc = match (&parsed, &chain) {
                     (Ok(p), Ok(c)) => {
                         let mut all = c.clone();
                         all.push(p);
                         let layers = PresetRegistry::layers_of(&all, st);
+                        // `layers_of` gives every non-null `defaults` table first, then the sub-type tables.
+                        let generic = all.iter().filter(|x| !x.defaults.is_null()).count();
                         let mut doc = Value::Object(Map::new());
-                        for (source, patch) in &layers {
+                        for (i, (source, patch)) in layers.iter().enumerate() {
                             if patch.pointer("/encoder/effort").is_some() {
                                 effort_from = Some(source.clone());
+                            }
+                            if patch.pointer("/mips/filter").is_some() {
+                                filter_unscoped = i < generic;
                             }
                             merge_json(&mut doc, patch);
                         }
@@ -1016,12 +1064,33 @@ impl PresetsModel {
                                     .and_then(|(d, _)| finish_branch(d))
                                     .ok()
                             });
+                        // A rule that sets the filter is scoped: its filter is kept, never replaced (S-mips-13).
+                        let rule_filter = rules.iter().any(|r| {
+                            facts.applies(r) == Some(true)
+                                && r.overrides.pointer("/mips/filter").is_some()
+                        });
+                        // A rule this profile does not already hold may change the outcome for some files.
+                        let unless_rule = rules.iter().any(|r| {
+                            facts.applies(r) != Some(true) && may_change_filter(r, st, Some(&canon))
+                        });
+                        let profile = with_own.and_then(|(d, _)| finish_branch(d));
+                        let filter_fallback = profile
+                            .as_ref()
+                            .ok()
+                            .filter(|_| filter_unscoped && !rule_filter)
+                            .and_then(engine::policy::unscoped_filter_fallback)
+                            .map(|(to, why)| FilterFallback {
+                                to,
+                                why,
+                                unless_rule,
+                            });
                         Branch {
                             overrides: own.map_or(0, |(_, _, _, t)| count_fields(t)),
-                            profile: with_own.and_then(|(d, _)| finish_branch(d)),
+                            profile,
                             inherited: layered(false, None).and_then(|(d, _)| finish_branch(d)),
                             weighting_inherited,
                             by_alpha,
+                            filter_fallback,
                             suffix,
                             alias,
                         }
@@ -1037,12 +1106,25 @@ impl PresetsModel {
                     p
                 });
                 let weighting_inherited = weighting_doc.and_then(|d| finish(d).ok());
+                // The row's profile applies no rule, so any rule that may reach this sub-type may change the outcome.
+                let unless_rule = rules.iter().any(|r| may_change_filter(r, st, None));
+                let filter_fallback = profile
+                    .as_ref()
+                    .ok()
+                    .filter(|_| filter_unscoped)
+                    .and_then(engine::policy::unscoped_filter_fallback)
+                    .map(|(to, why)| FilterFallback {
+                        to,
+                        why,
+                        unless_rule,
+                    });
                 Row {
                     subtype: st,
                     profile,
                     base,
                     peak,
                     base_peak,
+                    filter_fallback,
                     weighting_inherited,
                     branches,
                 }

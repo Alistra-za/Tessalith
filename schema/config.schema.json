@@ -1664,6 +1664,16 @@
             "null"
           ]
         },
+        "min_bit_depth": {
+          "description": "The source has at least this many bits per channel (Note NC9); a float source counts as its own (16 or 32).\nA packed or derived output counts its deepest source. Never matched on a packed map before its image is\nassembled.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "set_has": {
           "default": null,
           "description": "The file's texture set contains a member with this suffix.",
@@ -1671,6 +1681,17 @@
             "string",
             "null"
           ]
+        },
+        "source_alpha": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceAlpha"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The source's own alpha (Note NC8): unlike `alpha`, mesh evidence and a `remove` policy never change it.\nNever matched on a packed map before its image is assembled."
         },
         "subtypes": {
           "description": "M6 Track D (DECISIONS Note T2): the sub-type being resolved is one of these; empty = any. Matched only when the\nprofile is layered, so a rule that names sub-types here never decides a sub-type.",
@@ -1696,6 +1717,15 @@
         "max",
         "fast",
         "slowest"
+      ],
+      "type": "string"
+    },
+    "SourceAlpha": {
+      "description": "A rule's `match.source_alpha` (Note NC8): the source's own alpha, never mesh evidence or a resolved policy.",
+      "enum": [
+        "absent",
+        "opaque",
+        "not_varying"
       ],
       "type": "string"
     },

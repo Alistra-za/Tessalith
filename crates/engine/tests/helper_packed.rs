@@ -318,6 +318,7 @@ fn assemble_red(channel: Option<u8>) -> engine::pack::assemble::Assembled {
         channels: 3,
         has_alpha: false,
         is_float: false,
+        stored_half: false,
     };
     assemble_channels_with(
         &channels,

@@ -844,6 +844,14 @@ fn a_pbr_colour_reads_its_srgb_tag() {
 fn a_locked_part_is_left_out() {
     let d = tempfile::tempdir().unwrap();
     let mut m = rock(d.path());
+    // Note NC5: BC6H on a colour map needs a 16-bit source without alpha, so rock01 is a 16-bit PNG here.
+    support::png16(
+        &d.path().join("textures/landscape"),
+        "rock01.png",
+        [30000, 20000, 9000],
+    );
+    m.replan();
+    assert!(m.wait_idle(Duration::from_secs(60)));
     // The brief's `set_field("format", "bc6h_uf16")` pairs BC6H with the diffuse's UNORM tag, which `format_write_ok`
     // refuses (Note JG2), so the pair goes in through `set_format`: color.tag locked, "BC6H has no _SRGB form".
     m.set_format(KEY, Format::Bc6hUf16, ColorTag::NotApplicable);
@@ -1938,6 +1946,7 @@ fn the_mipmaps_group_draws_the_rows_that_are_present() {
                         problem_groups: &std::collections::BTreeMap::new(),
                         summaries: &[],
                         reveal: None,
+                        facts: None,
                     };
                     let mut acts = vec![];
                     group_section(ui, &cx, PanelGroup::Mipmaps, views, &mut acts);

@@ -1,11 +1,11 @@
 //! Engine work off the UI thread (M3a spec §3): every call runs on its own thread with a fresh `CancelToken`,
 //! catches panics at the thread boundary (spec §7.6) and reports through one channel the UI drains each frame.
 use crate::model::items::PlanView;
-use crate::model::preview::{dds_preview, dds_thumbnail, Decoded, PreviewOut};
+use crate::model::preview::{dds_preview, dds_thumbnail, Decoded, PreviewOut, SourceOut};
 use engine::api::{BatchRequest, BatchSummary, CancelToken, EngineError, PlanProgress};
 use engine::events::{EngineEvent, EventSink, Reporter, VecSink};
 use engine::policy::{ResolvedJob, SourceStamp};
-use engine::session::{Session, SourcePreview, Thumbnail};
+use engine::session::{Session, Thumbnail};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -85,7 +85,7 @@ pub enum WorkerMsg {
     AlsoWalked(Box<engine::also::AlsoSummary>),
     Source {
         token: u64,
-        result: Result<Arc<SourcePreview>, String>,
+        result: Result<Arc<SourceOut>, String>,
     },
     /// The error heatmap of job `id` (`AppModel::heatmap_frame`); `None` when that mip has no source side.
     Heatmap {
@@ -467,7 +467,7 @@ pub fn spawn_source(
             || {
                 session
                     .preview_source_face(&job, face, max, &cancel)
-                    .map(Arc::new)
+                    .map(|p| Arc::new(SourceOut::new(p)))
                     .map_err(|e| e.to_string())
             },
             |e| WorkerMsg::Source {

@@ -44,7 +44,8 @@ fn low_detail_ratios_on_textures_10k() {
             if !low_detail_eligible(p, engine::resize::target_dims(dims, p)) {
                 return None;
             }
-            let work = engine::ops::preprocess_with(img, p, engine::ops::SourceTransfer::of(&info));
+            let transfer = engine::ops::SourceTransfer::for_profile(&info, p);
+            let work = engine::ops::preprocess_with(img, p, transfer);
             let chain = engine::mips::build_chain_with(&work, p, None);
             let r = detail_ratio(&chain)?;
             Some((r, job.input.display().to_string(), dims))

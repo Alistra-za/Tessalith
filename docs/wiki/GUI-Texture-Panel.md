@@ -36,6 +36,7 @@ Every row writes keys of the texture's `[files]` entry; their values are in [Pro
 - With the set's [roughness bake](Texture-Packing.md#variance-and-gloss-bake) on, the normal's **Normal handling** reads *decided by the texture set*, or where an explicit `renormalize_bake` came from.
 - The **Texture type** picker is also what Problems' **Set type…** opens. Each type shows its one-line description under its name, and its hover the file ending that gives it. **Search types** matches name, description and id, ignoring case. Every type, with the name the window shows: [Texture types](Texture-Types.md#types-what-each-file-becomes). <!-- D:LM1 -->
 - An emissive's reason for BC6H or BC7 sRGB shows under Compression (`FMT-HDR-SOURCE`).
+- On a colour map, **Format** greys BC6H when the source can't take it ([the rule](Texture-Types.md#when-to-use-bc6h-for-colour)); the hover gives the source's depth or alpha, or says Tessalith hasn't read the file yet (`FMT-BC6H-SOURCE`). <!-- D:NC5 -->
 
 ### BC7 weighting against BC3
 

@@ -15,6 +15,7 @@ const RGBA8: SourceInfo = SourceInfo {
     channels: 4,
     has_alpha: true,
     is_float: false,
+    stored_half: false,
 };
 
 fn run(
@@ -2674,6 +2675,7 @@ const FLOAT_RGBA: SourceInfo = SourceInfo {
     channels: 4,
     has_alpha: true,
     is_float: true,
+    stored_half: false,
 };
 
 /// A float source's facts with R, G, B maxima `rgb` and alpha maximum `a` (every minimum 0); no image exists, so the
@@ -2871,6 +2873,7 @@ fn kaiser_range_follows_the_swizzle_lanes() {
 fn kaiser_range_reads_the_exr_straight_maxima_when_set() {
     let mut a = peaks([1.5, 0.4, 0.2], 1.0);
     a.exr_stored = Some(engine::analyse::ExrStoredStats {
+        min: [0.0; 3],
         max: [0.75, 0.2, 0.1],
         nonfinite: [0; 3],
     });
@@ -3454,6 +3457,7 @@ fn hdr_cube_source_without_clamp_warns() {
         channels: 4,
         has_alpha: true,
         is_float: true,
+        stored_half: false,
     };
     let hot = |a: &mut engine::analyse::Analysis| a.peak_luminance = 40.0;
     let j = cube_src((1024, 768), float, hot, &[]);

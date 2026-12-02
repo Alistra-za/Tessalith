@@ -326,6 +326,8 @@ mod tests {
                 cube: None,
                 fill: None,
                 unknown_suffix: false,
+                format_from_preset: false,
+                hdr_source: false,
             }
         };
         let mut jobs = vec![

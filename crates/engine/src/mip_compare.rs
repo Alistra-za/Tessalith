@@ -161,7 +161,9 @@ fn rgb_of(px: &[[u8; 4]]) -> Vec<[u8; 3]> {
     px.iter().map(|p| [p[0], p[1], p[2]]).collect()
 }
 
-// One decoded level of an in-range HDR job (Task 6 of the faster-Kaiser plan) in the three forms the metrics read.
+// One decoded level of an in-range HDR job (Task 6 of the faster-Kaiser plan) in the three forms the metrics read. An
+// `HdrSrgb` job's samples are sRGB-encoded (Note NC3): its codes are the samples themselves, and its linear forms
+// decode them first.
 struct HdrLevel {
     // The decoded linear floats, for metric C's halo (BC6H keeps overshoot above 1).
     raw: Vec<[f64; 3]>,
@@ -196,7 +198,8 @@ fn level_halo(
     halo(linear, bounds, w, h, EDGE_RANGE, HALO_REACH)
 }
 
-fn hdr_level(px: &[[f32; 3]]) -> HdrLevel {
+// `encoded`: the samples are sRGB-encoded (`Domain::HdrSrgb`).
+fn hdr_level(px: &[[f32; 3]], encoded: bool) -> HdrLevel {
     let mut l = HdrLevel {
         raw: Vec::with_capacity(px.len()),
         clamped: Vec::with_capacity(px.len()),
@@ -204,13 +207,24 @@ fn hdr_level(px: &[[f32; 3]]) -> HdrLevel {
         clamped_count: 0,
     };
     for p in px {
-        let raw = p.map(f64::from);
+        let sample = p.map(f64::from);
+        let raw = if encoded {
+            sample.map(srgb_to_linear)
+        } else {
+            sample
+        };
         let c = raw.map(|v| v.clamp(0.0, 1.0));
         l.clamped_count += raw.iter().zip(&c).filter(|(r, c)| r != c).count() as u64;
-        let code = |v: f64| (crate::mip_quality::linear_to_srgb_f64(v) * 255.0).round() as u8;
+        let code = |v: f64| (v * 255.0).round() as u8;
+        let stored = if encoded {
+            sample.map(|v| v.clamp(0.0, 1.0))
+        } else {
+            c.map(crate::mip_quality::linear_to_srgb_f64)
+        };
         l.raw.push(raw);
         l.clamped.push([c[0], c[1], c[2], 1.0]);
-        l.codes.push([code(c[0]), code(c[1]), code(c[2]), 255]);
+        l.codes
+            .push([code(stored[0]), code(stored[1]), code(stored[2]), 255]);
     }
     l
 }
@@ -320,8 +334,9 @@ fn candidate_metrics(
     }
     let p = &job.profile;
     // An in-range HDR job (the only HDR job classed as colour) decodes to floats: metrics A and B read them clamped to
-    // [0, 1] (as sRGB codes and as linear values), metric C's halo reads them raw.
+    // [0, 1] (as sRGB codes and as linear values), metric C's halo reads them unclamped, in linear light.
     let mut hdr = vec![];
+    let encoded = prep.domain == Domain::HdrSrgb;
     if p.format.is_hdr() {
         for (w, h, range) in &dds.levels {
             let Decoded::Hdr(px) = decode_level(dds.format, *w, *h, &dds.data[range.clone()])
@@ -329,7 +344,7 @@ fn candidate_metrics(
             else {
                 return Err(("decode failed", "an HDR DDS decoded to codes".into()));
             };
-            hdr.push(hdr_level(&px));
+            hdr.push(hdr_level(&px, encoded));
         }
     }
     // The clamp count covers every decoded mip, mip 0 of a one-level chain included.
@@ -1888,7 +1903,7 @@ fn a_single_mip_hdr_job_still_records_mip_zeros_clamp_count() {
 /// clamped values.
 #[test]
 fn the_halo_of_an_hdr_level_reads_raw_values() {
-    let l = hdr_level(&[[1.02, 0.5, 0.5]]);
+    let l = hdr_level(&[[1.02, 0.5, 0.5]], false);
     let b = Bounds {
         min: vec![[0.0; 3]],
         max: vec![[1.0; 3]],
@@ -1898,7 +1913,7 @@ fn the_halo_of_an_hdr_level_reads_raw_values() {
     let want = (f64::from(1.02f32) - 1.0) / 3.0;
     assert!((halo - want).abs() < 1e-12, "{halo} against {want}");
     // The same texel as clamped values gives 0: the fixture tells the two reads apart.
-    let c = hdr_level(&[[1.0, 0.5, 0.5]]);
+    let c = hdr_level(&[[1.0, 0.5, 0.5]], false);
     assert_eq!(level_halo(Some(&c), &c.codes, &b, 1, 1).0, 0.0);
 }
 
@@ -1995,9 +2010,23 @@ fn an_hdr_chain_renders_linear_values() {
 /// read as 1) and an unclamped code conversion.
 #[test]
 fn an_hdr_level_keeps_raw_clamped_and_code_forms() {
-    let l = hdr_level(&[[-0.01, 1.02, 0.5]]);
+    let l = hdr_level(&[[-0.01, 1.02, 0.5]], false);
     assert_eq!(l.codes, [[0, 255, 188, 255]]);
     assert_eq!(l.clamped_count, 2);
     assert_eq!(l.clamped, [[0.0, 1.0, 0.5, 1.0]]);
     assert_eq!(l.raw, [[f64::from(-0.01f32), f64::from(1.02f32), 0.5]]);
+}
+
+/// Note NC3: an `HdrSrgb` level's samples are sRGB-encoded. Metric A's code is the sample itself (0.73535698 is code
+/// 188, hand value), and metrics B and C read its linear value, 0.5 within f32 error; a sample above 1 decodes above
+/// 1 for the halo. Catches a second curve on the codes (223) and encoded samples taken as linear (0.735 for B).
+#[test]
+fn an_encoded_hdr_level_decodes_its_samples_to_linear() {
+    let l = hdr_level(&[[0.735_357, 1.02, 0.0]], true);
+    assert_eq!(l.codes, [[188, 255, 0, 255]]);
+    assert!((l.clamped[0][0] - 0.5).abs() < 1e-6, "{:?}", l.clamped);
+    assert_eq!(l.clamped[0][1], 1.0);
+    assert_eq!(l.clamped_count, 1);
+    let want = srgb_to_linear(f64::from(1.02f32));
+    assert!(l.raw[0][1] > 1.0 && l.raw[0][1] == want, "{:?}", l.raw);
 }

@@ -190,6 +190,7 @@ pub(crate) fn assemble_into(
         channels: 4,
         has_alpha: !matches!(channels[3], ChannelSource::Opaque),
         is_float: false,
+        stored_half: false,
     };
     for (c, ch) in channels.iter().enumerate() {
         if let Some(v) = constant(ch) {

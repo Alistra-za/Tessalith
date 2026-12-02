@@ -26,7 +26,8 @@ pub const RELEASED_ENGINE_VERSION: &str = "3.2.0";
 /// `diffuse`, `pbr_albedo`, `ui_sky` and `skin_albedo`; `pbr_emissive` and `hdr_sky` moved to the current version
 /// with the BC6H kernel fixes (Note LO) and moved again with ISPC TC patch 0007 (Note LT); `msn` and `skin_wet` moved
 /// to the current version with the per-type BC7 settings (Note LR); the colour types that can reach Kaiser moved to
-/// the current version with its texel-mean taps (Note LX8). No `_` arm: a new `Subtype` fails to compile
+/// the current version with its texel-mean taps (Note LX8). Those moves shipped in 3.2.0. In 3.3 every colour type but
+/// the cubemap moves to the current version with FMT-BC6H-SOURCE (Note NC2). No `_` arm: a new `Subtype` fails to compile
 /// until it gets one.
 /// An output whose record names an older arm is kept by `if-changed` unless the run's `--ev` covers it (Note JA).
 pub const fn encode_version(st: Subtype) -> &'static str {
@@ -43,20 +44,24 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         | Subtype::Cubemap
         | Subtype::Gray => "2.0.0",
         // The built-in BC6H types: ISPC TC patch 0004 changed BC6H bytes (Note LO) and patch 0007 changes them again
-        // (Note LT), so they follow the current version until the release names it. A pbr_emissive written as BC7 is
-        // reported as an older encode too (ruling BC6H-Q1); `--ev --property bc6h_uf16` re-encodes only the BC6H outputs.
+        // (Note LT), so they followed the version until 3.2.0 named it. A pbr_emissive written as BC7 is reported as an
+        // older encode too (ruling BC6H-Q1); `--ev --property bc6h_uf16` re-encodes only the BC6H outputs.
         // shortcut: a format = "bc6h_uf16" set by hand on any other sub-type is not marked. If that is reported, add a
         // BC6H-scoped `ispctc_patch` tag compared like `rgbcx_patch` (in api::currency) instead of moving more arms.
-        Subtype::PbrEmissive | Subtype::HdrSky => ENGINE_VERSION,
-        // 3.2: Kaiser's taps are the kernel's mean over each source texel (Note LX8), so every sub-type that can reach
-        // Kaiser (sRGB colour through the polyphase chain or a down-resize; `ui_sky` through a resize even with mips
-        // off) follows the current version. The cubemap's faces use their own area resize, and complex grass falls
-        // back or is rejected before Kaiser. The first four were on 3.0.0, where a resized cutout began to be fitted
-        // to its source's coverage (Note HR6): the sub-types a built-in layer can make a cutout (the mesh layer and
-        // alpha suggestion, `alpha_from_mesh`; the hair shader).
+        Subtype::HdrSky => "3.2.0",
+        // 3.3: BC6H on a colour map needs a 16-bit or deeper source without alpha (FMT-BC6H-SOURCE, Note NC2), which
+        // changes the validation verdict of every colour sub-type but the cubemap, whose BC6H stays refused.
+        // Before that, `pbr_emissive` was on 3.2.0 with `hdr_sky` (above), and the other ten were on 3.2.0 because
+        // Kaiser's taps became the kernel's mean over each source texel (Note LX8): each can reach Kaiser (sRGB colour
+        // through the polyphase chain or a down-resize; `ui_sky` through a resize even with mips off). The cubemap's
+        // faces use their own area resize, and complex grass falls back or is rejected before Kaiser. `diffuse`,
+        // `pbr_albedo`, `ui_sky` and `skin_albedo` were on 3.0.0 before that, where a resized cutout began to be
+        // fitted to its source's coverage (Note HR6): the sub-types a built-in layer can make a cutout (the mesh
+        // layer and alpha suggestion, `alpha_from_mesh`; the hair shader).
         // shortcut: a hand-written cutout on any other sub-type that is also resized keeps its old bytes under
         // if-changed; move that arm if it is ever reported (Note HR6).
-        Subtype::Diffuse
+        Subtype::PbrEmissive
+        | Subtype::Diffuse
         | Subtype::PbrAlbedo
         | Subtype::UiSky
         | Subtype::SkinAlbedo
@@ -68,11 +73,11 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         | Subtype::PbrFuzz => ENGINE_VERSION,
         // 3.2: `sdc-base` gives these the per-type BC7 flat tolerance (Note LR, LR8), which changes their profile hash
         // and may change their BC7 bytes. Every other type it sets that for is on `ENGINE_VERSION` below already.
-        Subtype::Msn | Subtype::SkinWet => ENGINE_VERSION,
+        Subtype::Msn | Subtype::SkinWet => "3.2.0",
         // XY-only normal outputs need unit directions even with Keep (Note LA7).
-        Subtype::DetailNormal => ENGINE_VERSION,
+        Subtype::DetailNormal => "3.2.0",
         // Advanced Skin detail needs a unit base even with Keep (Note LA6).
-        Subtype::SkinDetail => ENGINE_VERSION,
+        Subtype::SkinDetail => "3.2.0",
         // Keep carries authored normal length and bakes angular spread (Note LA). 3.2 also gives these, and the two
         // above, the per-type BC7 settings (Note LR, LR8).
         Subtype::Normal
@@ -81,7 +86,7 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         | Subtype::CoatNormal
         | Subtype::Rmaos
         | Subtype::SkinRfaos
-        | Subtype::ComplexMaterial => ENGINE_VERSION,
+        | Subtype::ComplexMaterial => "3.2.0",
     }
 }
 
@@ -635,21 +640,10 @@ mod tests {
             // current version too (Note LR). Kaiser's taps became the mean over each source texel (Note LX8), which
             // moves every sub-type that can reach Kaiser (sRGB colour through the chain or a down-resize; not the
             // cubemap, whose faces use their own area resize) to the current version.
+            // 3.3 changes the verdict of every colour sub-type but the cubemap (FMT-BC6H-SOURCE, Note NC2).
             let want = if matches!(
                 st,
-                Subtype::Normal
-                    | Subtype::LandscapeNormal
-                    | Subtype::PbrNormal
-                    | Subtype::Rmaos
-                    | Subtype::SkinDetail
-                    | Subtype::DetailNormal
-                    | Subtype::SkinRfaos
-                    | Subtype::ComplexMaterial
-                    | Subtype::CoatNormal
-                    | Subtype::Msn
-                    | Subtype::SkinWet
-                    | Subtype::PbrEmissive
-                    | Subtype::HdrSky
+                Subtype::PbrEmissive
                     | Subtype::Diffuse
                     | Subtype::PbrAlbedo
                     | Subtype::UiSky
@@ -662,6 +656,22 @@ mod tests {
                     | Subtype::PbrFuzz
             ) {
                 ENGINE_VERSION
+            } else if matches!(
+                st,
+                Subtype::Normal
+                    | Subtype::LandscapeNormal
+                    | Subtype::PbrNormal
+                    | Subtype::Rmaos
+                    | Subtype::SkinDetail
+                    | Subtype::DetailNormal
+                    | Subtype::SkinRfaos
+                    | Subtype::ComplexMaterial
+                    | Subtype::CoatNormal
+                    | Subtype::Msn
+                    | Subtype::SkinWet
+                    | Subtype::HdrSky
+            ) {
+                "3.2.0"
             } else {
                 "2.0.0"
             };

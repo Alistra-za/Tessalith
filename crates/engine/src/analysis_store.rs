@@ -21,10 +21,12 @@ const TOUCH_AFTER: Duration = Duration::from_secs(24 * 3600);
 
 /// Bump whenever decoding (`load_image_meta`), `analyse_with`, `make_thumbnail`, pack assembly or any `Analysis` field
 /// changes what it produces: entries written under another value are ignored. The pin test (analysis_version.rs)
-/// fails when those change for what it runs: PNG (8-bit, 16-bit, gray), an OpenEXR with alpha, 2D BC1/BC5/BC7 and
-/// single-cube DDS, two packs, and the `Analysis` schema. PSD and Krita/ORA decoding are not run by it: bump by hand
-/// (Note DZ4). 4: `Analysis::exr_stored`, so a cached entry serves both `alpha.exr_straight` settings.
-pub const ANALYSIS_VERSION: u32 = 4;
+/// fails when those change for what it runs: PNG (8-bit, 16-bit, gray), an OpenEXR with alpha, 2D BC1/BC5/BC6H/BC7
+/// and single-cube DDS, two packs, and the `Analysis` schema. PSD and Krita/ORA decoding are not run by it: bump by
+/// hand (Note DZ4). 4: `Analysis::exr_stored`, so a cached entry serves both `alpha.exr_straight` settings.
+/// 5: `SourceInfo::stored_half` (Note NC3), so a cached half-float DDS entry is read again.
+/// 6: `ExrStoredStats::min` (Note NC16), the stored minima LOSS-CLAMP-HDR reads for a straight-alpha EXR.
+pub const ANALYSIS_VERSION: u32 = 6;
 
 const EXT: &str = "ent";
 
@@ -254,6 +256,7 @@ mod tests {
             channels: 4,
             has_alpha: true,
             is_float: false,
+            stored_half: false,
         };
         (
             analyse(&Rgba32F::new(2, 2, [0.5, 0.25, 1.0, 1.0]), &info),
@@ -583,6 +586,38 @@ mod tests {
             s.put_file(p, STAMP, h, &a, info, Some(&thumb));
             assert_eq!(s.get_file(p, STAMP, h).is_some(), hit, "{width} wide");
         }
+    }
+
+    /// Note NC3, P4: a BC6H DDS input's facts say `stored_half`, and a fresh store instance reads it back, so a cached
+    /// entry keeps the input read as stored values. Catches the field left out of the entry (it would read as false).
+    #[test]
+    fn stored_half_survives_the_store() {
+        use crate::config::{Format, HeaderForm};
+        use crate::dds::{dds_bytes, resolve_header, DdsDesc};
+        let dir = tempfile::tempdir().unwrap();
+        let d = DdsDesc {
+            width: 4,
+            height: 4,
+            format: Format::Bc6hUf16,
+            srgb: false,
+            header: resolve_header(Format::Bc6hUf16, false, HeaderForm::Auto),
+        };
+        let src = dir.path().join("glow.dds");
+        write_atomic(&src, &dds_bytes(&d, &[vec![0; 16]]).unwrap()).unwrap();
+        let (img, info, _) = crate::load::load_image_meta(&src).unwrap();
+        assert!(info.stored_half, "{info:?}");
+        let store = dir.path().join("store");
+        let h = AnalyseHints::default();
+        AnalysisStore::new(store.clone()).put_file(
+            &src,
+            STAMP,
+            h,
+            &analyse(&img, &info),
+            info,
+            None,
+        );
+        let (_, back, _) = AnalysisStore::new(store).get_file(&src, STAMP, h).unwrap();
+        assert_eq!(back, info);
     }
 
     #[test]

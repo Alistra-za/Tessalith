@@ -64,16 +64,17 @@ pub struct Analysis {
     /// Artist check stats (DECISIONS Note CL); `None` unless [`AnalyseHints::bands`] asked for them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<CheckStats>,
-    /// An OpenEXR with alpha read straight (`alpha.exr_straight`): its stored RGB maxima and non-finite counts, beside
+    /// An OpenEXR with alpha read straight (`alpha.exr_straight`): its stored RGB range and non-finite counts, beside
     /// the un-premultiplied statistics above. Set by the caller from `SourceMeta`; `None` for every other input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exr_stored: Option<ExrStoredStats>,
 }
 
-/// [`Analysis::exr_stored`]: per channel R, G, B, the largest finite stored value (0 when there is none) and the count
-/// of NaN and infinite stored values.
+/// [`Analysis::exr_stored`]: per channel R, G, B, the smallest and the largest finite stored value (0 when there is
+/// none) and the count of NaN and infinite stored values.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ExrStoredStats {
+    pub min: [f32; 3],
     pub max: [f32; 3],
     pub nonfinite: [u64; 3],
 }
@@ -81,6 +82,7 @@ pub struct ExrStoredStats {
 impl From<crate::load::ExrStored> for ExrStoredStats {
     fn from(s: crate::load::ExrStored) -> Self {
         ExrStoredStats {
+            min: s.min(),
             max: s.max(),
             nonfinite: s.nonfinite,
         }
@@ -319,6 +321,7 @@ mod tests {
         channels: 4,
         has_alpha: true,
         is_float: false,
+        stored_half: false,
     };
 
     /// PBR grass design R1: `corner_err` reads texel `(0, h - 1)` of any shape, ignores alpha, and is infinite for an

@@ -1476,6 +1476,9 @@ fn effort_rank(f: Format, effort: Effort) -> Option<u8> {
             L::Slow => 3,
             L::Veryslow => 4,
             L::VeryslowPeak => 5,
+            // `bc6h_level` never returns it; the rank stays effort-derived (Note JA5), and the per-mip value level
+            // (Note NC4) ranks with Veryslow.
+            L::VeryslowValue => 4,
         }),
         _ => None,
     }
@@ -5003,6 +5006,8 @@ mod tests {
             cube: None,
             fill: None,
             unknown_suffix: false,
+            format_from_preset: false,
+            hdr_source: false,
         }
     }
 
@@ -5183,6 +5188,8 @@ mod tests {
             cube: None,
             fill: None,
             unknown_suffix: false,
+            format_from_preset: false,
+            hdr_source: false,
         };
         let texels = 48 * 40;
         // `mips.levels = "none"` keeps the 48x40 size (Note FM29).
@@ -5761,6 +5768,8 @@ mod tests {
             cube: None,
             fill: None,
             unknown_suffix: false,
+            format_from_preset: false,
+            hdr_source: false,
         };
         assert_eq!(job0.profile.format, Format::Bc7);
         std::fs::write(&job0.output, b"dds").unwrap();
@@ -6420,6 +6429,8 @@ mod tests {
                 cube: None,
                 fill: None,
                 unknown_suffix: false,
+                format_from_preset: false,
+                hdr_source: false,
             });
         }
         std::fs::create_dir_all(root.join("_sdc")).unwrap();

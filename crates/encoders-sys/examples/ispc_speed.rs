@@ -15,7 +15,7 @@
 //! over the first target's) for every target after the first. Example: `--targets sse2,avx2`.
 //!
 //! `--hdr` reads linear float files (anything `image::open` reads as float), keeps values above 1.0, clamps as the
-//! engine's `half_bits` does (R, G, B to [0, 65504] as half bits, alpha 1) and runs the six BC6H levels (no BC7);
+//! engine's `half_bits` does (R, G, B to [0, 65504] as half bits, alpha 1) and runs the seven BC6H levels (no BC7);
 //! it does not combine with `--all`.
 use encoders_sys::bc7_fixup::force_opaque_rotated;
 use encoders_sys::{
@@ -249,6 +249,7 @@ fn hdr_configs() -> Vec<(&'static str, Kind)> {
         ("bc6h_slow", Kind::Bc6h(Bc6hLevel::Slow)),
         ("bc6h_veryslow", Kind::Bc6h(Bc6hLevel::Veryslow)),
         ("bc6h_veryslowpeak", Kind::Bc6h(Bc6hLevel::VeryslowPeak)),
+        ("bc6h_veryslowvalue", Kind::Bc6h(Bc6hLevel::VeryslowValue)),
     ]
 }
 
@@ -436,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn hdr_mode_runs_the_six_bc6h_levels() {
+    fn hdr_mode_runs_the_seven_bc6h_levels() {
         let names: Vec<&str> = hdr_configs().iter().map(|(n, _)| *n).collect();
         assert_eq!(
             names,
@@ -446,7 +447,8 @@ mod tests {
                 "bc6h_basic",
                 "bc6h_slow",
                 "bc6h_veryslow",
-                "bc6h_veryslowpeak"
+                "bc6h_veryslowpeak",
+                "bc6h_veryslowvalue"
             ]
         );
         assert!(hdr_configs()

@@ -4,6 +4,29 @@ One entry per built-in preset version. A preset's version moves at a release, an
 resolves to differently. The version alone re-encodes nothing: `--on-existing if-changed` compares an output's resolved
 profile and its encode version.
 
+## 2026-11-30 - sdc 3.3.0 (presets stay 3.0.0; new `cs-standard` and `cs-max` 3.3.0)
+
+- New built-in `cs-standard` 3.3.0, based on `cs-quality`, for `cs`. It is opt-in: `cs-quality` stays the default.
+  - An opaque `pbr_albedo` is BC1 sRGB with `encoder.perceptual = true`. Opaque is `cs-compact`'s reading: rules
+    matching `alpha = "none"` or `alpha = "constant255"`.
+  - An `rmaos` whose source has no alpha channel or alpha 255 on every texel (`source_alpha = "absent"` or `"opaque"`)
+    is BC1 with `encoder.bc1_weights = "channel"`. Every `rmaos` keeps `alpha.policy = "data"` through a rule, so
+    analysis never removes a constant-255 alpha's sparse zeros.
+  - `rmaos`, `pbr_subsurface`, `pbr_fuzz` and `coat_normal` have `resize = "half"` and `resize_relative_to = "slot1"`.
+
+- New built-in `cs-max` 3.3.0, based on `cs-quality`, for `cs`. It is opt-in: `cs-quality` stays the default.
+  - `[defaults]` sets `encoder.effort = "max"`, `encoder.bc45_search_radius = "max"`, `encoder.bc1_search = "default"`
+    and `mips.filter = "kaiser"`. Where a sub-type cannot use Kaiser, that unscoped filter falls back to box
+    (CFG-FILTER-IGNORED), and on an HDR format whose image holds a value above 1.0 to tent (CFG-FILTER-RANGE).
+  - `format = "bc6h_uf16"` with `color.tag = "n/a"` through rules on `min_bit_depth = 16`: with
+    `source_alpha = "not_varying"` for every colour sub-type but `cubemap`, `pbr_subsurface`, `pbr_fuzz` and
+    `landscape_diffuse`, and with `source_alpha = "absent"` or `"opaque"` for those last three, whose alpha is data.
+
+- `sdc-base` sets `alpha.exact_opaque = true` (the channel guard's A) for `pbr_subsurface` and `pbr_fuzz`, whose alpha
+  is a weight: in BC7, a 4x4 block whose alpha is 0 or 255 throughout now decodes it exactly. Other formats ignore it.
+  The preset's version stays 3.0.0. These two sub-types' resolved profiles change, so their outputs encode again on the
+  next run under `if-changed`.
+
 ## 2026-11-29 — sdc 3.2.0 (presets stay 3.0.0)
 
 - `sdc-base` sets `encoder.bc7_flat_tolerance = "data"` for `rmaos`, `skin_rfaos`, `complex_material`, `normal`,

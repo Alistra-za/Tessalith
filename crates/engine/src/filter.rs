@@ -23,7 +23,7 @@ pub fn filter_allowed(p: &Profile) -> Result<(), &'static str> {
         return Ok(());
     }
     let domain = domain_for(p);
-    if domain == Domain::Hdr {
+    if domain.is_hdr() {
         if !matches!(f, MipFilter::Tent | MipFilter::Kaiser) {
             return Err("HDR mips use box, tent or Kaiser");
         }
@@ -38,7 +38,7 @@ pub fn filter_allowed(p: &Profile) -> Result<(), &'static str> {
         return Err(NOT_SRGB_COLOUR);
     }
     if p.alpha_weighted_mips() {
-        if domain == Domain::Hdr {
+        if domain.is_hdr() {
             return Err(HDR_NOT_COLOUR);
         }
         if f != MipFilter::Tent {

@@ -46,18 +46,35 @@ pub enum Follow {
     },
     /// A Format reset on texture `key`: its own `encoder.bc1_weights` goes when the inherited format is not BC1 or BC3.
     FormatReset { key: String },
+    /// Note NC5 (P1): a project preset switch's note of every colour texture's landed (key, format, tag) at the click.
+    /// The settled plan writes the pair into the `[files]` entry of a texture whose new format, chosen by the preset,
+    /// its source cannot take (FMT-BC6H-SOURCE). `step` names the switch's step (its id from `follow_id`), so an Undo,
+    /// which clears the merge keys, still finds the switch a queued pin belongs to (every switch step carries one).
+    PresetPin {
+        step: String,
+        pairs: Vec<(String, engine::config::Format, engine::config::ColorTag)>,
+    },
 }
 
 impl Follow {
-    /// The texture the follow-up writes to.
-    pub fn key(&self) -> &str {
+    /// Whether the follow-up writes to a texture whose key `same` accepts.
+    pub fn writes_to(&self, same: impl Fn(&str) -> bool) -> bool {
         match self {
-            Follow::Weighting { key, .. } | Follow::FormatReset { key } => key,
+            Follow::Weighting { key, .. } | Follow::FormatReset { key } => same(key),
+            Follow::PresetPin { pairs, .. } => pairs.iter().any(|(k, ..)| same(k)),
         }
     }
 }
 
 impl Command {
+    /// Note NC5: the step id of the preset switch this step is (`Follow::PresetPin::step`), if it is one.
+    pub fn switch_step(&self) -> Option<&str> {
+        self.follow.iter().find_map(|f| match f {
+            Follow::PresetPin { step, .. } => Some(step.as_str()),
+            _ => None,
+        })
+    }
+
     fn record_prune(&mut self, side: usize, key: String, word: String) {
         let opposite = &mut self.normal_prunes[1 - side];
         if opposite.get(&key) == Some(&word) {
@@ -80,6 +97,9 @@ pub struct History {
     pub retype_untouched: Vec<(String, serde_json::Value)>,
     /// A deliberate Undo of a shader follow survives the replan it starts.
     pub(super) normal_followed: std::collections::HashSet<String>,
+    /// Note NC12: the step id of the last preset switch the `LIMIT` pushed off the undo stack. With no switch left on
+    /// the stack it is the switch in force, so its unsettled pins still apply (`AppModel::requeue_pins`).
+    pub evicted_switch: Option<String>,
 }
 
 impl History {
@@ -110,7 +130,10 @@ impl History {
         }
         self.undo.push(c);
         if self.undo.len() > Self::LIMIT {
-            self.undo.remove(0);
+            let gone = self.undo.remove(0);
+            if let Some(step) = gone.switch_step() {
+                self.evicted_switch = Some(step.to_string());
+            }
         }
     }
 
@@ -198,6 +221,7 @@ impl History {
         self.redo.clear();
         self.retype_untouched.clear();
         self.normal_followed.clear();
+        self.evicted_switch = None;
     }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()

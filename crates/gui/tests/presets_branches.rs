@@ -271,6 +271,91 @@ fn an_alias_branch_shows_what_its_files_get_on_top_of_the_canonical_branch() {
     assert_eq!(b.profile.as_ref().unwrap().format, Format::Bc7);
 }
 
+/// Note NC8: cs-standard's BC1 rules for RMAOS match on the source's own alpha, so the suffix preview shows them as
+/// conditional on the source ("+ rules by alpha or bit depth"), not as applied: the `_rmaos` branch stays BC7 without
+/// channel weights, at the preset's half size.
+#[test]
+fn a_standard_rmaos_branch_shows_its_bc1_rules_as_conditional() {
+    let d = tempfile::tempdir().unwrap();
+    let mut pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+    pm.select("cs-standard");
+    assert_eq!(pm.status(), &Ok(()));
+    let row = pm.row(Subtype::Rmaos).unwrap();
+    let b = row.branches.iter().find(|b| b.suffix == "rmaos").unwrap();
+    assert!(b.by_alpha);
+    let p = b.profile.as_ref().unwrap();
+    assert_eq!(
+        (p.format, p.encoder.bc1_weights, p.resize),
+        (Format::Bc7, None, ResizeMode::Half)
+    );
+    // An editable copy loads as the built-in does.
+    pm.duplicate();
+    assert_eq!(pm.status(), &Ok(()));
+}
+
+/// Note NC9: a rule on the source's bit depth alone cannot be known for a suffix, so the preview shows it as
+/// conditional, not as applied: the `_d` branch stays BC7, and the rule stays a hand-written one (AP4).
+#[test]
+fn a_depth_only_rule_shows_as_conditional() {
+    let d = tempfile::tempdir().unwrap();
+    let text = "schema_version = 1\nid = \"deep\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\n[[rules]]\nmatch = { min_bit_depth = 16, subtypes = [\"diffuse\"] }\noverrides = { format = \"bc6h_uf16\", color = { tag = \"n/a\" } }\n";
+    std::fs::write(d.path().join("deep.toml"), text).unwrap();
+    let mut pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+    pm.select("deep");
+    assert_eq!(pm.status(), &Ok(()));
+    let row = pm.row(Subtype::Diffuse).unwrap();
+    let b = row.branches.iter().find(|b| b.suffix == "d").unwrap();
+    assert!(b.by_alpha);
+    assert_eq!(b.profile.as_ref().unwrap().format, Format::Bc7);
+    assert_eq!(pm.hand_rules().len(), 1);
+}
+
+/// Note NC9: `cs-max` opens in the Presets editor, every row and branch resolves, its BC6H rules show as conditional on
+/// the `_d` branch (BC7 there), and an editable copy loads as the built-in does.
+#[test]
+fn max_opens_in_the_presets_editor() {
+    let d = tempfile::tempdir().unwrap();
+    let mut pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+    pm.select("cs-max");
+    assert_eq!(pm.status(), &Ok(()));
+    for st in Subtype::ALL {
+        let Some(row) = pm.row(st) else { continue };
+        assert!(
+            row.profile.is_ok(),
+            "{st:?}: {:?}",
+            row.profile.as_ref().err()
+        );
+        for b in &row.branches {
+            assert!(
+                b.profile.is_ok(),
+                "{st:?} _{}: {:?}",
+                b.suffix,
+                b.profile.as_ref().err()
+            );
+        }
+    }
+    let row = pm.row(Subtype::Diffuse).unwrap();
+    let b = row.branches.iter().find(|b| b.suffix == "d").unwrap();
+    assert!(b.by_alpha);
+    let p = b.profile.as_ref().unwrap();
+    assert_eq!(
+        (p.format, p.encoder.effort),
+        (Format::Bc7, engine::config::Effort::Max)
+    );
+    pm.duplicate();
+    assert_eq!(pm.status(), &Ok(()));
+}
+
+/// The header's Preset menu offers both opt-in `cs` presets beside the default.
+#[test]
+fn the_preset_menu_offers_standard_and_max() {
+    let mut m = sdc_gui::model::AppModel::placeholder(sdc_gui::settings::GuiSettings::default());
+    let choices = m.preset_choices();
+    for id in ["cs-quality", "cs-standard", "cs-max"] {
+        assert!(choices.contains(&id.to_string()), "{id}: {choices:?}");
+    }
+}
+
 #[test]
 fn a_new_built_in_branch_goes_after_every_hand_written_rule() {
     let d = tempfile::tempdir().unwrap();
