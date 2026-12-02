@@ -816,7 +816,8 @@ fn replaced_spelling(
 /// export. Every file whose bytes or name changed is listed, lies under a listed Also folder, or is credited to the one
 /// listed entry that causes it, by one of six kinds, each bound to its entry, its folder and its direction:
 /// (a) `<document>.recovery` REMOVED, beside a listed document the export saves (`sdc.toml`, `sdc-project.toml`: the
-///     two `AppModel::save` writes and clears a recovery for);
+///     two `AppModel::save` writes and clears a recovery for), and so are its other recovery names and their index
+///     (`<document>.recovery*`, Note LY);
 /// (b) the selected case twin of a listed guarded JSON REMOVED, with its pre-run hash and a passing finisher phase;
 /// (c) ONE `<stem>.<digits>.toml` CREATED beside a listed NIF record, holding that record's bytes from before (the record
 ///     moved aside, Note GD25); the credit is used up, so a second such file fails;
@@ -901,7 +902,16 @@ fn credit(
             matches!(e.hover, HOVER_SDC_TOML | HOVER_PROJECT_TOML)
                 && removals.initial_saves.contains(&e.path)
         };
-        if let Some(i) = find(&|e| saved(e) && sdc_gui::crash_log::recovery_path(&e.path) == p) {
+        // Note LY: its recovery files go wherever they landed (`.recovery`, `.new-<n>`, stamped), and their index
+        // with them; `crash_log`'s own tests pin which names Save removes.
+        let recovery_of = |doc: &Path| {
+            let rec = sdc_gui::crash_log::recovery_path(doc);
+            p.parent() == rec.parent()
+                && rec
+                    .file_name()
+                    .is_some_and(|r| name.starts_with(&*r.to_string_lossy()))
+        };
+        if let Some(i) = find(&|e| saved(e) && recovery_of(&e.path)) {
             return Some(i);
         }
         // (b) the guarded writer's own pre-run spelling and hash.

@@ -805,8 +805,8 @@ pub struct AppModel {
     /// What the last recovery snapshot was taken at (audit item 11).
     recovery_key: Option<RecoveryKey>,
     /// Note FB5: the restore step on the undo stack (its depth and the `history.pushes` it left, which identify it)
-    /// and the files it restored, for the toast's Undo.
-    crash_restore: Option<(usize, u64, Vec<PathBuf>)>,
+    /// and the recoveries it restored, for the toast's Undo.
+    crash_restore: Option<(usize, u64, Vec<crate::crash_log::RecoveryFound>)>,
     /// Documents that were read-only while a recovery file waited: once fixed and reloaded, the file's age no longer
     /// counts (fixing the document made it newer than the file).
     // shortcut: kept in memory only. Quit, fix the file by hand and relaunch, and the older `.recovery` file is
@@ -5439,11 +5439,12 @@ impl AppModel {
         );
     }
 
-    /// Note FB5: after the documents load, each one's crash `.recovery` file is loaded into it as one Undo step
-    /// (`Restore crash edits`) and a toast says so. An empty or equal file is deleted; a read-only document is left
-    /// alone (the banner names its file). The file itself goes only when the user saves.
+    /// Note FB5: after the documents load, each one's newest crash recovery (Note LY: found through its index, at
+    /// `.recovery` or a fallback name) is loaded into it as one Undo step (`Restore crash edits`) and a toast says so.
+    /// An empty or equal one is discarded by itself (FS-C105); a read-only document is left alone (the banner names its file). The files
+    /// themselves go only when the user saves or takes the restore back.
     pub fn apply_recovery(&mut self) {
-        use crate::crash_log::{discard_recovery, recovery_text, recovery_text_held, Recovery};
+        use crate::crash_log::{discard_chosen, recovery_text, recovery_text_held, Recovery};
         const LABEL: &str = "Restore crash edits";
         self.crash_restore = None;
         let docs = [
@@ -5454,7 +5455,7 @@ impl AppModel {
                 .as_ref()
                 .map(|s| (s.path().to_path_buf(), s.text(), s.read_only())),
         ];
-        let mut found: [Option<(std::path::PathBuf, String)>; 2] = [None, None];
+        let mut found: [Option<(String, crate::crash_log::RecoveryFound)>; 2] = [None, None];
         for (slot, doc) in found.iter_mut().zip(docs) {
             let Some((path, doc_text, read_only)) = doc else {
                 continue;
@@ -5466,9 +5467,13 @@ impl AppModel {
                 continue;
             }
             let held = self.held_recovery.remove(&path);
-            match recovery_text_held(&path, Some(&doc_text), held) {
-                Recovery::Pending(t) => *slot = Some((path, t)),
-                Recovery::Empty => discard_recovery(&path),
+            let Some(rec) = recovery_text_held(&path, held) else {
+                continue;
+            };
+            match rec.kind(&path, Some(&doc_text)) {
+                Recovery::Pending(t) => *slot = Some((t, rec)),
+                // FS-C105: only the empty one goes; older backups the user never saw stay.
+                Recovery::Empty => discard_chosen(&rec),
                 Recovery::None => {}
             }
         }
@@ -5482,16 +5487,16 @@ impl AppModel {
         // Note JS7 (N8-h): the restore reinstates the list as the snapshot recorded it: no unlisting, no follow-on.
         self.automatic_step = Some(AutomaticStep::Recovery);
         self.edit_docs(LABEL, None, false, |p, s| {
-            if let Some((path, t)) = project {
+            if let Some((t, rec)) = project {
                 if p.restore_recovery(&t) {
-                    restored.push(path);
+                    restored.push(rec);
                 }
             }
-            if let Some((path, t)) = sets {
+            if let Some((t, rec)) = sets {
                 let old = s.text();
                 s.restore(&t);
                 if s.text() != old {
-                    restored.push(path);
+                    restored.push(rec);
                 }
             }
         });
@@ -5519,8 +5524,8 @@ impl AppModel {
             })
     }
 
-    /// The restore toast's Undo (Note FB5): takes back the restore step and deletes the `.recovery` files, since the
-    /// user rejected them. Once another edit sits on top of the step it only says so and changes nothing. (A plain
+    /// The restore toast's Undo (Note FB5): takes back the restore step and discards the recoveries it restored (Note
+    /// LY: each file only while it holds the text written), since the user rejected them. Once another edit sits on top of the step it only says so and changes nothing. (A plain
     /// Ctrl+Z keeps the files.)
     pub fn undo_crash_restore(&mut self) {
         let Some((_, _, files)) = self.crash_restore.as_ref() else {
@@ -5536,8 +5541,8 @@ impl AppModel {
         }
         self.crash_restore = None;
         self.undo();
-        for f in files {
-            crate::crash_log::discard_recovery(&f);
+        for rec in &files {
+            crate::crash_log::discard_recovery(rec);
         }
     }
 
@@ -6233,8 +6238,8 @@ impl AppModel {
                 self.save_failed(DocKind::SdcToml, &e);
                 return Err(e);
             }
-            // Wave 2 #3: only a user's save holds the recovered edits, so only it drops the `.recovery` file.
-            crate::crash_log::discard_recovery(p.path());
+            // Wave 2 #3: only a user's save holds the recovered edits, so only it drops the recovery files.
+            crate::crash_log::discard_on_save(p.path());
             wrote = true;
         }
         if let Some(s) = self.sets_doc.as_mut().filter(|s| s.needs_save()) {
@@ -6245,7 +6250,7 @@ impl AppModel {
                 self.save_failed(DocKind::Project, &e);
                 return Err(e);
             }
-            crate::crash_log::discard_recovery(s.path());
+            crate::crash_log::discard_on_save(s.path());
             wrote = true;
         }
         if wrote {
@@ -6277,7 +6282,7 @@ impl AppModel {
                         Ok(()) => {
                             // This confirmation writes only sdc.toml. Its ownership listing may still need Save.
                             p.type_alpha_edit = pending_claim;
-                            crate::crash_log::discard_recovery(p.path());
+                            crate::crash_log::discard_on_save(p.path());
                         }
                         Err(e) => self.save_failed(which, &e),
                     }
@@ -6299,7 +6304,7 @@ impl AppModel {
                 if overwrite {
                     match s.save(true) {
                         Ok(()) => {
-                            crate::crash_log::discard_recovery(s.path());
+                            crate::crash_log::discard_on_save(s.path());
                         }
                         Err(e) => self.save_failed(which, &e),
                     }

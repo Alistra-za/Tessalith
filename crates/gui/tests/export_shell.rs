@@ -298,7 +298,7 @@ fn review_splits_will_be_written_from_up_to_date() {
     let files_path = files.path().to_owned();
     // A save of identical bytes adopts them (FS-C88) but still removes this document's recovery file, so Review lists
     // the document (FS-C89, 3c-48).
-    std::fs::write(sdc_gui::crash_log::recovery_path(&files_path), "restore").unwrap();
+    sdc_gui::crash_log::write_recovery_one(&files_path, "restore").unwrap();
     m.open_review();
     idle(&mut m);
     let writes = m.review_writes();
@@ -3834,28 +3834,42 @@ fn review_omits_an_unchanged_sdc_toml_after_undoing_a_saved_type_edit() {
     );
 }
 
-/// FS-C101 (FS-C95): Review asks for the `.recovery` entry itself, so a dangling link there keeps the equal-bytes
-/// `sdc.toml` listed, as Save removes that entry. A junction needs no privilege, so this never skips (FS-C87).
-/// Catches a check that follows the link and finds nothing.
+/// Note LY (amends FS-C101): a link at `.recovery`, dangling or not, is the user's, and Save never removes it, so it
+/// does not keep the equal-bytes `sdc.toml` listed; the export leaves the link in place. A junction needs no
+/// privilege, so this never skips (FS-C87). Catches a check that asks whether anything is at the name.
 #[cfg(windows)]
 #[test]
-fn review_lists_an_unchanged_sdc_toml_whose_recovery_entry_is_a_dangling_link() {
+fn review_omits_an_unchanged_sdc_toml_whose_recovery_entry_is_a_dangling_link() {
     let d = tempfile::tempdir().unwrap();
     let (mut m, file, _, _) = undone_to_saved_text(d.path());
     let target = d.path().join("gone");
     std::fs::create_dir(&target).unwrap();
-    try_dir_link(&sdc_gui::crash_log::recovery_path(&file), &target).expect("mklink /J");
+    let link = sdc_gui::crash_log::recovery_path(&file);
+    try_dir_link(&link, &target).expect("mklink /J");
     std::fs::remove_dir(&target).unwrap();
-    m.open_review();
+    let list = export_and_get_project_list(&mut m);
     idle(&mut m);
-    let writes = m.review_writes();
     assert!(
-        writes
-            .also_updated
-            .iter()
-            .any(|w| w.path == file && !w.marked),
-        "Review omitted sdc.toml although Save removes its recovery entry"
+        !list.contains(&file),
+        "Review listed sdc.toml for a link Save does not remove"
     );
+    assert!(
+        engine::publish::link_at(&link).unwrap(),
+        "the link stays after the save"
+    );
+}
+
+/// Note LY, FS-C95: an indexed recovery beside an equal-bytes `sdc.toml` keeps it listed, and the export's save
+/// removes the recovery. Pairs with the link test above: the same name, Tessalith's file this time.
+#[test]
+fn review_lists_an_unchanged_sdc_toml_whose_indexed_recovery_save_removes() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, file, _, _) = undone_to_saved_text(d.path());
+    let (rec, _) = sdc_gui::crash_log::write_recovery_one(&file, "# from a crash\n").unwrap();
+    let list = export_and_get_project_list(&mut m);
+    idle(&mut m);
+    assert!(list.contains(&file), "{list:?}");
+    assert!(!rec.exists(), "the save removed it");
 }
 
 /// A model whose `sdc.toml` was saved, stamped long ago (`old`), then edited and undone back to the saved bytes
@@ -4470,8 +4484,8 @@ fn a_recovery_file_removed_by_a_listed_save_counts_under_the_document() {
     );
     assert!(m.wait_idle(Duration::from_secs(60)));
     let toml = m.project.as_ref().unwrap().path().to_path_buf();
-    let recovery = sdc_gui::crash_log::recovery_path(&toml);
-    std::fs::write(&recovery, "# edits from a crash\n").unwrap();
+    let (recovery, _) =
+        sdc_gui::crash_log::write_recovery_one(&toml, "# edits from a crash\n").unwrap();
     let s = export_and_compare(&mut m, d.path());
     assert_eq!(listed_with(&s, HOVER_SDC_TOML), [toml]);
     // Decided before the run: not marked, and its hover is the file's alone.
@@ -4624,8 +4638,8 @@ fn a_failed_second_save_credits_only_the_completed_settings_save() {
     m.set_field("m/iron.png", "mips.filter", serde_json::json!("tent"));
     idle(&mut m);
     let settings = m.project.as_ref().unwrap().path().to_owned();
-    let recovery = sdc_gui::crash_log::recovery_path(&settings);
-    std::fs::write(&recovery, "recover settings").unwrap();
+    let (recovery, _) =
+        sdc_gui::crash_log::write_recovery_one(&settings, "recover settings").unwrap();
     let doc = m.sets_doc.as_mut().unwrap();
     doc.set_json_name(Some("iron-project"));
     assert!(doc.is_dirty());
@@ -4778,8 +4792,7 @@ fn the_listing_rules_reject_recovery_removal_by_a_record_only_save() {
     m.save().unwrap();
     idle(&mut m);
     let doc = m.sets_doc.as_ref().unwrap().path().to_path_buf();
-    let recovery = sdc_gui::crash_log::recovery_path(&doc);
-    std::fs::write(&recovery, "crash").unwrap();
+    let (recovery, _) = sdc_gui::crash_log::write_recovery_one(&doc, "crash").unwrap();
     let s = export_and_compare(&mut m, d.path());
     assert!(s.changed.contains(&doc) && recovery.is_file());
     assert_eq!(

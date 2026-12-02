@@ -45,6 +45,11 @@ pub fn stamp(secs: u64) -> String {
     )
 }
 
+/// `yyyymmddThhmmss` (UTC), the stamp in a rotated recovery's name.
+fn backup_stamp(secs: u64) -> String {
+    stamp(secs).replace('-', "T")
+}
+
 fn now_stamp() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -194,12 +199,13 @@ pub fn should_relaunch(started_with_flag: bool, uptime: std::time::Duration) -> 
 /// `on_exit` (the layout save, DN3), starts itself again on the same folder, and exits.
 pub fn close_after_device_loss(folder: Option<&Path>, on_exit: impl FnOnce()) -> ! {
     let files = RECOVERY.lock().map(|r| r.clone()).unwrap_or_default();
-    write_recovery(&files);
-    on_exit();
+    // Each text is named where it was kept, which is a fallback name when `.recovery` could not take it.
     let kept: Vec<String> = files
         .iter()
-        .map(|(p, _)| recovery_path(p).display().to_string())
+        .filter_map(|(p, text)| write_recovery_one(p, text))
+        .map(|(at, _)| at.display().to_string())
         .collect();
+    on_exit();
     if let Some(path) = RUN_LOG.get() {
         append(
             path,
@@ -273,40 +279,360 @@ pub fn set_recovery(files: Vec<(PathBuf, String)>) {
 
 /// `sdc.toml` → `sdc.toml.recovery`, beside it.
 pub fn recovery_path(file: &Path) -> PathBuf {
-    let mut name = file.as_os_str().to_owned();
-    name.push(".recovery");
+    suffixed(file, ".recovery")
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// `<path><suffix>`, beside it.
+fn suffixed(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
     PathBuf::from(name)
 }
+
+/// The last component of `path` as text, the form the index records.
+fn name_of(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
+/// How many numbered names a write tries before it gives up (the panic hook runs it, so every loop is bounded).
+const MAX_NAMES: u32 = 1000;
 
 /// Writes each unsaved document to its recovery file; the original is left alone.
 pub fn write_recovery(files: &[(PathBuf, String)]) {
     for (path, text) in files {
-        let rec = recovery_path(path);
-        // #47: an earlier crash's unrestored file is kept under a stamped name.
-        // shortcut: the stamped copies are never cleaned up and get no banner line; add both if they pile up.
-        if rec.exists() {
-            let mut kept = rec.clone().into_os_string();
-            kept.push(format!(".{}", now_stamp()));
-            let _ = std::fs::rename(&rec, kept);
-        }
-        let _ = std::fs::write(rec, text);
+        write_recovery_one(path, text);
     }
 }
 
-/// A saved document's recovery file is stale: remove it.
-pub fn discard_recovery(file: &Path) {
-    let _ = std::fs::remove_file(recovery_path(file));
+/// Note LY: writes `text` as `file`'s recovery and returns the path the text is kept at and its hash, or `None` when
+/// it could not be written at all. Nothing is written over or moved onto an existing name, and nothing is removed:
+/// 1. the text is published no-clobber at the first free `<file>.recovery.new-<n>` and indexed;
+/// 2. a plain file at `<file>.recovery` moves to the first free `<file>.recovery.<yyyymmddThhmmss>-<n>`;
+/// 3. the new file moves to `<file>.recovery`.
+///
+/// A failed step stops the rest, so the text stays where it is. A link or folder at `<file>.recovery` is left alone,
+/// so the text stays at its `.new-<n>` name; discovery finds it there.
+pub fn write_recovery_one(file: &Path, text: &str) -> Option<(PathBuf, String)> {
+    write_recovery_at(file, text, now_secs())
 }
 
-/// What `file`'s recovery file holds (Note FB5).
+/// [`write_recovery_one`] with the clock at `secs`, which stamps a moved recovery's name.
+fn write_recovery_at(file: &Path, text: &str, secs: u64) -> Option<(PathBuf, String)> {
+    use engine::publish::{publish_new, rename_noclobber, NewFile};
+    let sha = engine::publish::sha256_hex(text.as_bytes());
+    let rec = recovery_path(file);
+    let new = (1..=MAX_NAMES)
+        .map(|n| suffixed(&rec, &format!(".new-{n}")))
+        .find_map(|p| match publish_new(&p, text.as_bytes()) {
+            Ok(NewFile::Created(_)) => Some(Ok(p)),
+            Ok(NewFile::Exists) => None,
+            Err(e) => Some(Err(e)),
+        })?
+        .ok()?;
+    let kept = Some((new.clone(), sha.clone()));
+    let Some(mut index) = Indexed::load(file) else {
+        return kept;
+    };
+    index.set(name_of(&new), sha.clone());
+    if !index.save(file) {
+        return kept;
+    }
+    match std::fs::symlink_metadata(&rec) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(m) if m.is_file() => {
+            let stamp = backup_stamp(secs);
+            let moved = (1..=MAX_NAMES)
+                .map(|n| suffixed(&rec, &format!(".{stamp}-{n}")))
+                .find_map(|to| match rename_noclobber(&rec, &to) {
+                    Ok(true) => Some(Some(to)),
+                    Ok(false) => None,
+                    Err(_) => Some(None),
+                })
+                .flatten();
+            let Some(to) = moved else {
+                return kept;
+            };
+            index.rename(&name_of(&rec), name_of(&to));
+        }
+        // A link or folder is the user's, and an entry that cannot be read is not moved blind.
+        _ => return kept,
+    }
+    let at = match rename_noclobber(&new, &rec) {
+        Ok(true) => {
+            index.rename(&name_of(&new), name_of(&rec));
+            rec
+        }
+        Ok(false) | Err(_) => new,
+    };
+    index.save(file);
+    Some((at, sha))
+}
+
+/// `sdc.toml` → `sdc.toml.recovery.index.json`, beside it.
+fn index_path(file: &Path) -> PathBuf {
+    suffixed(file, ".recovery.index.json")
+}
+
+/// Note LY: `<file>.recovery.index.json`, Tessalith's record of the recovery files it wrote for `file` (FS-T2): each
+/// one's file name with the SHA-256 of the text written, in the order written. It is the only authority for removing
+/// a recovery file; a file it does not name is the user's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RecoveryIndex {
+    pub entries: Vec<(String, String)>,
+}
+
+/// The index as read, with the hash of the bytes read, which binds its next write (`publish` replaces only those
+/// bytes, and creates it only where nothing is).
+struct Indexed {
+    index: RecoveryIndex,
+    sha256: Option<String>,
+    changed: bool,
+}
+
+impl Indexed {
+    /// `None` when the index cannot be used: a link or folder at its name (never read, never replaced), or a file
+    /// that cannot be read or is not an index.
+    fn load(file: &Path) -> Option<Indexed> {
+        let path = index_path(file);
+        match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Some(Indexed {
+                    index: RecoveryIndex::default(),
+                    sha256: None,
+                    changed: false,
+                });
+            }
+            Ok(m) if m.is_file() => {}
+            _ => return None,
+        }
+        let bytes = std::fs::read(&path).ok()?;
+        Some(Indexed {
+            index: serde_json::from_slice(&bytes).ok()?,
+            sha256: Some(engine::publish::sha256_hex(&bytes)),
+            changed: false,
+        })
+    }
+
+    fn set(&mut self, name: String, sha256: String) {
+        self.index.entries.retain(|(n, _)| *n != name);
+        self.index.entries.push((name, sha256));
+        self.changed = true;
+    }
+
+    /// The entry named `from` is now named `to`; an older entry named `to` named a file that is no longer there.
+    fn rename(&mut self, from: &str, to: String) {
+        self.index.entries.retain(|(n, _)| *n != to);
+        if let Some(entry) = self.index.entries.iter_mut().find(|(n, _)| n == from) {
+            entry.0 = to;
+        }
+        self.changed = true;
+    }
+
+    /// Writes the changes through `publish`, bound to the bytes read; an index left empty is removed with
+    /// `remove_if` on those bytes. True when the disk holds this index now.
+    fn save(&mut self, file: &Path) -> bool {
+        use engine::publish::{publish, remove_if, Claim, Outcome, Removed};
+        if !self.changed {
+            return true;
+        }
+        let path = index_path(file);
+        let saved = if self.index.entries.is_empty() {
+            self.sha256.as_deref().is_none_or(|sha| {
+                matches!(
+                    remove_if(&path, sha),
+                    Ok(Removed::Removed | Removed::Absent)
+                )
+            })
+        } else {
+            let Ok(bytes) = serde_json::to_vec_pretty(&self.index) else {
+                return false;
+            };
+            let claim = Claim {
+                recorded_sha256: self.sha256.as_deref(),
+                ..Claim::default()
+            };
+            match publish(&path, &bytes, &claim, None) {
+                Ok(Outcome::Done { sha256, .. }) => {
+                    self.sha256 = Some(sha256);
+                    true
+                }
+                _ => false,
+            }
+        };
+        if saved {
+            self.changed = false;
+            if self.index.entries.is_empty() {
+                self.sha256 = None;
+            }
+        }
+        saved
+    }
+}
+
+/// Whether `name` is one of Tessalith's recovery names for the document whose recovery is named `rec`: `rec` itself,
+/// `rec.new-<digits>`, or `rec.<8 digits>T<6 digits>-<digits>`.
+fn is_recovery_name(rec: &str, name: &str) -> bool {
+    let digits = |b: &[u8]| !b.is_empty() && b.iter().all(u8::is_ascii_digit);
+    let Some(rest) = name.strip_prefix(rec) else {
+        return false;
+    };
+    if rest.is_empty() {
+        return true;
+    }
+    let Some(rest) = rest.strip_prefix('.') else {
+        return false;
+    };
+    if let Some(n) = rest.strip_prefix("new-") {
+        return digits(n.as_bytes());
+    }
+    let b = rest.as_bytes();
+    b.len() > 16
+        && digits(&b[..8])
+        && b[8] == b'T'
+        && digits(&b[9..15])
+        && b[15] == b'-'
+        && digits(&b[16..])
+}
+
+/// A recovery file in the index, at one of Tessalith's names, and a plain file now (a link is never one): its path,
+/// recorded hash, modification time and place in the index.
+struct Candidate {
+    path: PathBuf,
+    sha256: String,
+    modified: Option<std::time::SystemTime>,
+    order: usize,
+}
+
+fn candidates(file: &Path, index: &RecoveryIndex) -> Vec<Candidate> {
+    let rec = name_of(&recovery_path(file));
+    let folder = file.parent().unwrap_or(Path::new(""));
+    index
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, (name, _))| is_recovery_name(&rec, name))
+        .filter_map(|(order, (name, sha256))| {
+            let path = folder.join(name);
+            let m = std::fs::symlink_metadata(&path)
+                .ok()
+                .filter(|m| m.is_file())?;
+            Some(Candidate {
+                modified: m.modified().ok(),
+                path,
+                sha256: sha256.clone(),
+                order,
+            })
+        })
+        .collect()
+}
+
+/// The recovery files [`recovery_text_held`] found for a document: `text` is read from `chosen`, the newest, and
+/// `candidates` are all of them, newest first, each with the hash recorded when it was written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryFound {
+    pub text: String,
+    pub chosen: PathBuf,
+    pub candidates: Vec<(PathBuf, String)>,
+    file: PathBuf,
+}
+
+/// Removes `found`'s candidates with `remove_if` on each one's recorded hash: one whose bytes differ (edited before or
+/// after discovery) is kept. Each one handled leaves the index, so a kept file is the user's from then on.
+pub fn discard_recovery(found: &RecoveryFound) {
+    discard(&found.file, &found.candidates);
+}
+
+/// FS-C105: [`discard_recovery`] of `found.chosen` alone, for a newest recovery with nothing to restore. Older
+/// backups the user never saw stay, indexed, and may be offered on a later launch.
+pub fn discard_chosen(found: &RecoveryFound) {
+    let chosen: Vec<(PathBuf, String)> = found
+        .candidates
+        .iter()
+        .filter(|(p, _)| *p == found.chosen)
+        .cloned()
+        .collect();
+    discard(&found.file, &chosen);
+}
+
+/// What [`discard_on_save`] removes: every candidate of `file`, whatever its age.
+fn saved_candidates(file: &Path) -> Vec<(PathBuf, String)> {
+    Indexed::load(file).map_or_else(Vec::new, |i| {
+        candidates(file, &i.index)
+            .into_iter()
+            .map(|c| (c.path, c.sha256))
+            .collect()
+    })
+}
+
+/// A saved document's recovery files are stale: [`discard_recovery`] every candidate, whatever its age.
+pub fn discard_on_save(file: &Path) {
+    let found = saved_candidates(file);
+    if !found.is_empty() {
+        discard(file, &found);
+    }
+}
+
+/// Whether [`discard_on_save`] has anything to remove for `file` (Review lists the document then, FS-C95).
+pub fn removed_on_save(file: &Path) -> bool {
+    !saved_candidates(file).is_empty()
+}
+
+fn discard(file: &Path, found: &[(PathBuf, String)]) {
+    let Some(mut index) = Indexed::load(file) else {
+        return;
+    };
+    for (path, sha256) in found {
+        // Removed, absent, or kept as the user's (other bytes, or a link): none is offered again. After an error the
+        // entry stays, so a later discard tries again.
+        if engine::publish::remove_if(path, sha256).is_ok() {
+            let name = name_of(path);
+            let before = index.index.entries.len();
+            // Only the entry discovery saw: a newer write at the same name keeps its own.
+            index
+                .index
+                .entries
+                .retain(|(n, s)| !(*n == name && s == sha256));
+            index.changed |= index.index.entries.len() != before;
+        }
+    }
+    index.save(file);
+}
+
+/// What `file`'s recovery holds (Note FB5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Recovery {
-    /// No file, or an older one than the document: leave it alone.
+    /// None found: no file, or only older ones than the document: leave them alone.
     None,
-    /// Nothing to restore (empty, whitespace only, or the same text as the file or the document): delete it.
+    /// Nothing to restore (empty, whitespace only, or the same text as the file or the document): discard it alone
+    /// ([`discard_chosen`], FS-C105).
     Empty,
     /// Newer than the document (or the document is gone) and different: restore this text.
     Pending(String),
+}
+
+impl RecoveryFound {
+    /// `Empty` or `Pending` for the chosen text against `file` on disk and `doc_text`, the document as loaded.
+    pub fn kind(&self, file: &Path, doc_text: Option<&str>) -> Recovery {
+        let on_disk = std::fs::read_to_string(file).ok();
+        let norm = lf(&self.text);
+        if norm.trim().is_empty()
+            || [on_disk.as_deref(), doc_text]
+                .into_iter()
+                .flatten()
+                .any(|t| lf(t) == norm)
+        {
+            Recovery::Empty
+        } else {
+            Recovery::Pending(self.text.clone())
+        }
+    }
 }
 
 /// Line endings as `\n`, so a CRLF copy of the same text compares equal.
@@ -314,54 +640,49 @@ fn lf(s: &str) -> String {
     s.replace("\r\n", "\n")
 }
 
-/// Reads `file`'s recovery file. `doc_text` is the document as loaded, if any.
+/// What `file`'s recovery holds. `doc_text` is the document as loaded, if any.
 pub fn recovery_text(file: &Path, doc_text: Option<&str>) -> Recovery {
-    recovery_text_held(file, doc_text, false)
+    recovery_text_held(file, false).map_or(Recovery::None, |f| f.kind(file, doc_text))
 }
 
-/// [`recovery_text`]; `held` skips the age test: the document was read-only while the file waited, and fixing it by
-/// hand made it newer than the file.
-pub fn recovery_text_held(file: &Path, doc_text: Option<&str>, held: bool) -> Recovery {
-    let rec = recovery_path(file);
-    let Ok(text) = std::fs::read_to_string(&rec) else {
-        return Recovery::None;
-    };
-    let on_disk = std::fs::read_to_string(file).ok();
-    let norm = lf(&text);
-    if norm.trim().is_empty()
-        || [on_disk.as_deref(), doc_text]
-            .into_iter()
-            .flatten()
-            .any(|t| lf(t) == norm)
-    {
-        return Recovery::Empty;
-    }
-    let rec_time = std::fs::metadata(&rec).and_then(|m| m.modified()).ok();
-    let newer = held
-        || std::fs::metadata(file)
-            .and_then(|m| m.modified())
-            .map_or(true, |t| rec_time.is_some_and(|r| r > t));
-    if newer {
-        Recovery::Pending(text)
-    } else {
-        Recovery::None
-    }
+/// Note LY: discovery. `file`'s recovery files that are in its index, at Tessalith's names and newer than the
+/// document (or the document is gone), newest first by modification time (the later write first on a tie); `None`
+/// when there are none, or none can be read. An unindexed file is the user's and is never offered. `held` skips the
+/// age test: the document was read-only while the file waited, and fixing it by hand made it newer than the file.
+pub fn recovery_text_held(file: &Path, held: bool) -> Option<RecoveryFound> {
+    // shortcut: FS-C106 - a `.recovery` written by a build before the index is unindexed, so it is never offered or
+    // removed (the next crash moves it to a stamped name, where it is kept); upgrade by offering an unindexed
+    // exact-name `.recovery` read-only, never deleting it.
+    let index = Indexed::load(file)?;
+    let doc_time = std::fs::metadata(file).and_then(|m| m.modified()).ok();
+    let mut found: Vec<Candidate> = candidates(file, &index.index)
+        .into_iter()
+        .filter(|c| held || doc_time.is_none_or(|d| c.modified.is_some_and(|t| t > d)))
+        .collect();
+    found.sort_by_key(|c| std::cmp::Reverse((c.modified, c.order)));
+    let (chosen, text) = found
+        .iter()
+        .find_map(|c| Some((c.path.clone(), std::fs::read_to_string(&c.path).ok()?)))?;
+    Some(RecoveryFound {
+        text,
+        chosen,
+        candidates: found.into_iter().map(|c| (c.path, c.sha256)).collect(),
+        file: file.to_path_buf(),
+    })
 }
 
 /// The banner line for a read-only document that has crash edits waiting: they are not applied, and come back once
-/// the file is fixed and reloaded (Note FB5). A document that can be edited gets no banner; its edits are restored.
+/// the file is fixed and reloaded (Note FB5). It names the file the text was found in. A document that can be edited
+/// gets no banner; its edits are restored.
 pub fn recovery_note(file: &Path, doc_text: &str, held: bool) -> Option<String> {
-    let Recovery::Pending(_) = recovery_text_held(file, Some(doc_text), held) else {
+    let found = recovery_text_held(file, held)?;
+    let Recovery::Pending(_) = found.kind(file, Some(doc_text)) else {
         return None;
-    };
-    let name = |p: &Path| {
-        p.file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
     };
     Some(format!(
         "Unsaved edits from a crash are in {}; they come back when {} is fixed and reloaded.",
-        name(&recovery_path(file)),
-        name(file)
+        name_of(&found.chosen),
+        name_of(file)
     ))
 }
 
@@ -526,36 +847,41 @@ mod tests {
     }
 
     /// Note FB5: only a newer, non-empty, different recovery file is restored; an empty or equal one is deleted
-    /// (Review Focus 2); an older one is left alone.
+    /// (Review Focus 2); an older one is left alone. Each case has its own folder, so earlier texts are not found.
     #[test]
     fn recovery_text_sorts_files_into_pending_empty_and_none() {
+        let case = |rec: &str| {
+            let d = tempfile::tempdir().unwrap();
+            let doc = d.path().join("sdc.toml");
+            std::fs::write(&doc, "a = 1\n").unwrap();
+            age(&doc, 1_000);
+            write_recovery_one(&doc, rec).unwrap();
+            (d, doc)
+        };
         let d = tempfile::tempdir().unwrap();
-        let doc = d.path().join("sdc.toml");
-        let rec = recovery_path(&doc);
-        assert_eq!(recovery_text(&doc, None), Recovery::None, "no file");
-        std::fs::write(&doc, "a = 1\n").unwrap();
-        age(&doc, 1_000);
-        std::fs::write(&rec, "a = 2\n").unwrap();
+        let none = d.path().join("sdc.toml");
+        assert_eq!(recovery_text(&none, None), Recovery::None, "no file");
+        let (_d, doc) = case("a = 2\n");
         assert_eq!(
             recovery_text(&doc, Some("a = 1\n")),
             Recovery::Pending("a = 2\n".into())
         );
-        std::fs::write(&rec, " \r\n\t").unwrap();
+        let (_d, doc) = case(" \r\n\t");
         assert_eq!(recovery_text(&doc, None), Recovery::Empty, "whitespace");
-        std::fs::write(&rec, "a = 1\r\n").unwrap();
+        let (_d, doc) = case("a = 1\r\n");
         assert_eq!(
             recovery_text(&doc, None),
             Recovery::Empty,
             "CRLF copy of the file"
         );
-        std::fs::write(&rec, "b = 1\r\n").unwrap();
+        let (_d, doc) = case("b = 1\r\n");
         assert_eq!(
             recovery_text(&doc, Some("b = 1\n")),
             Recovery::Empty,
             "equal to the document"
         );
-        std::fs::write(&rec, "a = 2\n").unwrap();
-        age(&rec, 10);
+        let (_d, doc) = case("a = 2\n");
+        age(&recovery_path(&doc), 10);
         assert_eq!(
             recovery_text(&doc, None),
             Recovery::None,
@@ -573,7 +899,7 @@ mod tests {
     fn the_read_only_note_names_both_files() {
         let d = tempfile::tempdir().unwrap();
         let doc = d.path().join("sdc.toml");
-        std::fs::write(recovery_path(&doc), "a = 2\n").unwrap();
+        write_recovery_one(&doc, "a = 2\n").unwrap();
         assert_eq!(
             recovery_note(&doc, "", false).as_deref(),
             Some("Unsaved edits from a crash are in sdc.toml.recovery; they come back when sdc.toml is fixed and reloaded.")
@@ -591,10 +917,327 @@ mod tests {
         let kept: Vec<String> = std::fs::read_dir(d.path())
             .unwrap()
             .map(|e| e.unwrap().path())
-            .filter(|p| p != &recovery_path(&doc))
+            .filter(|p| p != &recovery_path(&doc) && p != &index_path(&doc))
             .map(|p| std::fs::read_to_string(p).unwrap())
             .collect();
         assert_eq!(kept, vec!["A".to_string()]);
+    }
+
+    // ---- Note LY (Task 18): recoveries are published no-clobber, indexed, and found wherever they landed ----
+
+    /// A fixed clock for the stamped names.
+    const T: u64 = 1_764_000_000;
+
+    /// `sdc.toml` in `d`, older than any recovery written after it.
+    fn old_doc(d: &Path) -> PathBuf {
+        let doc = d.join("sdc.toml");
+        std::fs::write(&doc, "a = 1\n").unwrap();
+        age(&doc, 1_000);
+        doc
+    }
+
+    use super::suffixed as sibling;
+
+    /// The rotated recovery's name for the clock `secs` and number `n`.
+    fn rotated(doc: &Path, secs: u64, n: u32) -> PathBuf {
+        sibling(doc, &format!(".recovery.{}-{n}", backup_stamp(secs)))
+    }
+
+    /// The files in `d` that hold exactly `text`.
+    fn holding(d: &Path, text: &str) -> Vec<PathBuf> {
+        std::fs::read_dir(d)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.is_file() && std::fs::read(p).unwrap() == text.as_bytes())
+            .collect()
+    }
+
+    fn found(doc: &Path) -> Option<RecoveryFound> {
+        recovery_text_held(doc, false)
+    }
+
+    /// Catches an ignored rename followed by a truncating write: the names the old recovery would move to are taken
+    /// by folders, today's stamped name and the new `-1` names alike, for this second and the next.
+    #[test]
+    fn a_backup_name_that_is_taken_does_not_cost_the_old_recovery() {
+        let d = tempfile::tempdir().unwrap();
+        let doc = old_doc(d.path());
+        write_recovery_one(&doc, "old\n").unwrap();
+        let now = now_secs();
+        for secs in [now, now + 1] {
+            std::fs::create_dir(sibling(&doc, &format!(".recovery.{}", stamp(secs)))).unwrap();
+            std::fs::create_dir(rotated(&doc, secs, 1)).unwrap();
+        }
+        let (at, sha) = write_recovery_one(&doc, "new\n").expect("the new text is kept");
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), "new\n");
+        assert_eq!(sha, engine::publish::sha256_hex(b"new\n"));
+        assert_eq!(
+            holding(d.path(), "old\n").len(),
+            1,
+            "the old recovery survives"
+        );
+    }
+
+    /// Catches an unconditional write onto `.recovery`: a file that appears there after the old one moved away stays,
+    /// and the new text stays at its `.recovery.new-1` name.
+    #[test]
+    fn a_recovery_that_appears_after_rotation_is_not_overwritten() {
+        let d = tempfile::tempdir().unwrap();
+        let doc = old_doc(d.path());
+        let rec = recovery_path(&doc);
+        write_recovery_one(&doc, "first\n").unwrap();
+        let q = rec.clone();
+        let hook = engine::publish::on_before_swap(&rec, move || {
+            std::fs::write(&q, b"other").unwrap();
+        });
+        let (at, _) = write_recovery_one(&doc, "new\n").expect("the new text is kept");
+        drop(hook);
+        assert_eq!(std::fs::read(&rec).unwrap(), b"other");
+        assert_eq!(at, sibling(&doc, ".recovery.new-1"));
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), "new\n");
+        assert_eq!(holding(d.path(), "first\n").len(), 1, "the first survives");
+    }
+
+    /// Catches a stamped name per second: the second rotation in one second would replace the first.
+    #[test]
+    fn three_rotations_in_one_second_keep_all_texts() {
+        let d = tempfile::tempdir().unwrap();
+        let doc = old_doc(d.path());
+        for text in ["a\n", "b\n", "c\n"] {
+            write_recovery_at(&doc, text, T).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(recovery_path(&doc)).unwrap(), "c\n");
+        assert_eq!(std::fs::read_to_string(rotated(&doc, T, 1)).unwrap(), "a\n");
+        assert_eq!(std::fs::read_to_string(rotated(&doc, T, 2)).unwrap(), "b\n");
+    }
+
+    /// Catches a fallback nobody reads back: step 2 fails (the old `.recovery` is held open without delete sharing
+    /// when it is moved), so the newer text stays at `.recovery.new-1`, indexed, and discovery chooses it.
+    #[cfg(windows)]
+    #[test]
+    fn discovery_finds_a_recovery_left_at_a_fallback_name() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let doc = old_doc(d.path());
+        let rec = recovery_path(&doc);
+        write_recovery_at(&doc, "first\n", T).unwrap();
+        age(&rec, 2_000);
+        let held = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let (h, q) = (held.clone(), rec.clone());
+        let hook = engine::publish::on_before_swap(&rotated(&doc, T, 1), move || {
+            let f = std::fs::File::options()
+                .read(true)
+                .share_mode(0)
+                .open(&q)
+                .unwrap();
+            *h.lock().unwrap() = Some(f);
+        });
+        let (at, _) = write_recovery_at(&doc, "second\n", T).expect("the new text is kept");
+        drop(hook);
+        drop(held.lock().unwrap().take());
+        assert_eq!(at, sibling(&doc, ".recovery.new-1"));
+        assert_eq!(std::fs::read_to_string(&rec).unwrap(), "first\n");
+        let f = found(&doc).expect("found");
+        assert_eq!((f.text.as_str(), &f.chosen), ("second\n", &at));
+    }
+
+    /// The file changes between discovery and discard: it is kept, and leaves the index, so it is not offered again.
+    #[test]
+    fn discard_keeps_a_recovery_changed_since_discovery() {
+        let d = tempfile::tempdir().unwrap();
+        let doc = old_doc(d.path());
+        let rec = recovery_path(&doc);
+        write_recovery_one(&doc, "crash\n").unwrap();
+        let f = found(&doc).expect("found");
+        std::fs::write(&rec, "edited\n").unwrap();
+        discard_recovery(&f);
+        assert_eq!(std::fs::read_to_string(&rec).unwrap(), "edited\n");
+        assert_eq!(found(&doc), None, "not offered again");
+    }
+
+    /// Review r3 C5. Catches a hash taken at discovery used as authority to delete: the user edits the file at
+    /// `.recovery.new-1` while Tessalith is closed (a file of theirs took `.recovery` as it was written), then
+    /// discovery offers it with its recorded hash, and discard keeps it.
+    #[test]
+    fn discard_keeps_a_recovery_edited_before_discovery() {
+        let d = tempfile::tempdir().unwrap();
+        let doc = old_doc(d.path());
+        let rec = recovery_path(&doc);
+        let q = rec.clone();
+        let hook = engine::publish::on_before_swap(&rec, move || {
+            std::fs::write(&q, b"theirs\n").unwrap();
+        });
+        let (at, _) = write_recovery_one(&doc, "crash\n").unwrap();
+        drop(hook);
+        assert_eq!(at, sibling(&doc, ".recovery.new-1"));
+        std::fs::write(&at, "edited\n").unwrap();
+        let f = found(&doc).expect("offered once");
+        assert_eq!(f.chosen, at);
+        assert_eq!(
+            f.candidates,
+            [(at.clone(), engine::publish::sha256_hex(b"crash\n"))],
+            "the recorded hash, not the file's"
+        );
+        discard_recovery(&f);
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), "edited\n");
+        assert_eq!(std::fs::read_to_string(&rec).unwrap(), "theirs\n");
+        assert_eq!(found(&doc), None, "not offered again");
+    }
+
+    /// Review r2 I4. Catches the wildcard, and an exact-format name treated as Tessalith's without a record: newer
+    /// user files with the prefix are neither chosen nor removed.
+    #[test]
+    fn discovery_ignores_a_user_file_with_a_recovery_prefix() {
+        let d = tempfile::tempdir().unwrap();
+        let doc = old_doc(d.path());
+        let rec = recovery_path(&doc);
+        write_recovery_one(&doc, "crash\n").unwrap();
+        age(&rec, 2_000);
+        let theirs = [
+            (".recovery.notes.txt", "notes\n"),
+            (".recovery.old", "old\n"),
+            (".recovery.new-7", "seven\n"),
+        ];
+        for (suffix, text) in theirs {
+            std::fs::write(sibling(&doc, suffix), text).unwrap();
+        }
+        let f = found(&doc).expect("found");
+        assert_eq!(f.chosen, rec);
+        assert_eq!(
+            f.candidates,
+            [(rec.clone(), engine::publish::sha256_hex(b"crash\n"))]
+        );
+        discard_recovery(&f);
+        assert!(!rec.exists());
+        for (suffix, text) in theirs {
+            assert_eq!(
+                std::fs::read_to_string(sibling(&doc, suffix)).unwrap(),
+                text
+            );
+        }
+    }
+
+    /// Catches an older backup offered on the next launch: discard removes every candidate it showed.
+    #[test]
+    fn discard_removes_every_candidate_it_showed() {
+        let d = tempfile::tempdir().unwrap();
+        let doc = old_doc(d.path());
+        let rec = recovery_path(&doc);
+        write_recovery_at(&doc, "first\n", T).unwrap();
+        write_recovery_at(&doc, "second\n", T).unwrap();
+        let backup = rotated(&doc, T, 1);
+        age(&backup, 2_000);
+        let f = found(&doc).expect("found");
+        assert_eq!(f.chosen, rec);
+        assert_eq!(
+            f.candidates.iter().map(|(p, _)| p).collect::<Vec<_>>(),
+            [&rec, &backup],
+            "newest first"
+        );
+        discard_recovery(&f);
+        assert!(!rec.exists() && !backup.exists());
+        assert_eq!(found(&doc), None);
+    }
+
+    /// `mklink /J link target`; a junction needs no privilege, so a failure fails the test (FS-C87).
+    #[cfg(windows)]
+    fn junction(link: &Path, target: &Path) {
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "mklink /J: {out:?}");
+    }
+
+    /// A link at `.recovery` (FS-C80, FS-C99) is never followed, moved or written through: the text stays at its
+    /// `.new-1` name, and a Save removes that file and leaves the link.
+    #[cfg(windows)]
+    #[test]
+    fn a_link_at_the_recovery_name_is_never_rotated_or_written_through() {
+        let d = tempfile::tempdir().unwrap();
+        let doc = old_doc(d.path());
+        let rec = recovery_path(&doc);
+        let target = d.path().join("elsewhere");
+        std::fs::create_dir(&target).unwrap();
+        junction(&rec, &target);
+        let (at, _) = write_recovery_one(&doc, "crash\n").expect("kept");
+        assert_eq!(at, sibling(&doc, ".recovery.new-1"));
+        assert!(engine::publish::link_at(&rec).unwrap(), "the link stays");
+        assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+        assert_eq!(found(&doc).map(|f| f.chosen), Some(at.clone()));
+        assert!(removed_on_save(&doc));
+        discard_on_save(&doc);
+        assert!(!at.exists());
+        assert!(engine::publish::link_at(&rec).unwrap(), "the link stays");
+        assert!(!removed_on_save(&doc), "nothing left to remove");
+    }
+
+    /// Catches a look through the link: a file symlink at an indexed `.recovery` whose target holds the recorded text
+    /// is neither offered nor removed, and Save leaves both the link and its target. Creating a file symlink needs a
+    /// privilege, so this skips on os error 1314 only (FS-C52, FS-C87) and runs where links can be made.
+    #[test]
+    fn a_file_symlink_at_an_indexed_name_is_never_followed() {
+        let d = tempfile::tempdir().unwrap();
+        let doc = old_doc(d.path());
+        let rec = recovery_path(&doc);
+        write_recovery_one(&doc, "crash\n").unwrap();
+        let target = d.path().join("target.txt");
+        std::fs::rename(&rec, &target).unwrap();
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&target, &rec);
+        #[cfg(not(windows))]
+        let made = std::os::unix::fs::symlink(&target, &rec);
+        if let Err(e) = &made {
+            if e.raw_os_error() == Some(1314) {
+                eprintln!("skipped: creating a file symlink needs a privilege here ({e})");
+                return;
+            }
+        }
+        made.unwrap();
+        assert_eq!(found(&doc), None);
+        assert!(!removed_on_save(&doc));
+        discard_on_save(&doc);
+        assert!(std::fs::symlink_metadata(&rec)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "crash\n");
+    }
+
+    /// Catches a tie broken by name or by the older write: two recoveries with one modification time, and the later
+    /// write is chosen.
+    #[test]
+    fn the_later_write_wins_a_tie_in_modification_time() {
+        let d = tempfile::tempdir().unwrap();
+        let doc = old_doc(d.path());
+        let rec = recovery_path(&doc);
+        write_recovery_at(&doc, "first\n", T).unwrap();
+        write_recovery_at(&doc, "second\n", T).unwrap();
+        let backup = rotated(&doc, T, 1);
+        age(&rec, 2_000);
+        age(&backup, 2_000);
+        let f = found(&doc).expect("found");
+        assert_eq!((f.text.as_str(), &f.chosen), ("second\n", &rec));
+    }
+
+    /// A link put at an indexed name is not a candidate: Save neither offers nor removes it.
+    #[cfg(windows)]
+    #[test]
+    fn a_link_at_an_indexed_name_is_not_a_candidate() {
+        let d = tempfile::tempdir().unwrap();
+        let doc = old_doc(d.path());
+        let rec = recovery_path(&doc);
+        write_recovery_one(&doc, "crash\n").unwrap();
+        std::fs::remove_file(&rec).unwrap();
+        let target = d.path().join("elsewhere");
+        std::fs::create_dir(&target).unwrap();
+        junction(&rec, &target);
+        assert_eq!(found(&doc), None);
+        assert!(!removed_on_save(&doc));
+        discard_on_save(&doc);
+        assert!(engine::publish::link_at(&rec).unwrap(), "the link stays");
     }
 
     /// Note FC4 (DN3): the restarted process reopens the folder that was open.

@@ -16040,8 +16040,9 @@ fn reviews_export_of_a_recovered_autosave_lists_what_it_changes() {
     assert!(m.wait_idle(Duration::from_secs(60)));
     let settings = m.project.as_ref().unwrap();
     assert!(settings.is_dirty());
-    let recovery = sdc_gui::crash_log::recovery_path(settings.path());
-    std::fs::write(&recovery, "pending texture settings").unwrap();
+    let (recovery, _) =
+        sdc_gui::crash_log::write_recovery_one(settings.path(), "pending texture settings")
+            .unwrap();
     let (store, mods) = (d.path().join("nif-edits"), d.path().join("mods"));
     let roots = [t.path(), store.as_path(), mods.as_path()];
     let before = support::tree_hashes(&roots);
