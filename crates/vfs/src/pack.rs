@@ -983,22 +983,12 @@ fn compress_one(c: &Candidate, data: Option<Vec<u8>>) -> Result<Option<(Vec<u8>,
     };
     let mut frame = Vec::new();
     // The length read, which is the length the entry declares, not the size the walk saw.
-    let compress = if data.len() > INDEPENDENT_ABOVE {
-        lz4f::compress_frame_independent
-    } else {
-        lz4f::compress_frame
-    };
-    compress(&data, &mut frame).map_err(|e| PackError::Compress {
+    lz4f::compress_entry(&data, &mut frame).map_err(|e| PackError::Compress {
         name: c.name.clone(),
         msg: e.to_string(),
     })?;
     Ok(Some((frame, data.len() as u32)))
 }
-
-/// An entry decoding to more than this many bytes is stored as an LZ4 frame of independent 64 KiB blocks, which the
-/// Faster Archives mod decodes in parallel; up to it the entry keeps `lz4f::compress_frame` (owner, "Default on cheaper
-/// form, 3.3"; Note IK10).
-const INDEPENDENT_ABOVE: usize = 256 * 1024;
 
 /// A finished archive in `_sdc\tmp\`.
 struct Archive {

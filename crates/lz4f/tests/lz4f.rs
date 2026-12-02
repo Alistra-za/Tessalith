@@ -1,4 +1,7 @@
-use lz4f::{compress_frame, compress_frame_independent, decompress_frame, liblz4_version, Error};
+use lz4f::{
+    compress_entry, compress_frame, compress_frame_independent, decompress_frame, liblz4_version,
+    Error,
+};
 
 /// xorshift64 bytes, fixed seed: incompressible enough to fill blocks.
 fn noise(n: usize, mut s: u64) -> Vec<u8> {
@@ -62,6 +65,25 @@ fn independent_frame_descriptor() {
     assert_eq!(f[f.len() - 4..], [0, 0, 0, 0]);
     // The linked compressor is unchanged on the same input.
     assert_eq!(frame(&src)[4], 0x40);
+}
+
+#[test]
+fn compress_entry_follows_packs_rule() {
+    let src = mixed(262_145);
+    let at_limit = &src[..262_144];
+    let mut entry = Vec::new();
+
+    assert_eq!(compress_entry(at_limit, &mut entry).unwrap(), entry.len());
+    assert_eq!(entry[4..6], [0x40, 0x40], "at 256 KiB");
+    assert!(entry == frame(at_limit), "linked frame bytes at 256 KiB");
+
+    entry.clear();
+    assert_eq!(compress_entry(&src, &mut entry).unwrap(), entry.len());
+    assert_eq!(entry[4..6], [0x60, 0x40], "one byte over 256 KiB");
+    assert!(
+        entry == independent_frame(&src),
+        "independent frame bytes above 256 KiB"
+    );
 }
 
 #[test]
