@@ -1,12 +1,20 @@
 //! The Archives view's state (Note IL4): one Skyrim SE archive opened for browsing. The "archive-open" worker opens
-//! it, builds the folder tree and the sorted order, then reads every file's sizes in blocks; `poll` only drains.
-use super::picker::{PickerKind, PickerPurpose, PickerSpec};
+//! it, builds the folder tree and the sorted order, then reads every file's sizes in blocks; the "archive-extract"
+//! worker runs one extract (`vfs::archive::extract`). `poll` only drains their channels and the picker.
+use super::export::Pace;
+use super::picker::{PickerKind, PickerPurpose, PickerSpec, BUSY_HOVER};
 use eframe::egui;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
-use vfs::archive::{Archive, Sizes};
+use std::thread::JoinHandle;
+use std::time::Instant;
+use vfs::archive::{
+    extract, Archive, ExtractError, ExtractOptions, ExtractReport, NotWritten, Overwrite, Progress,
+    Scope, Sizes, Why,
+};
 
 /// Files whose sizes go to the page in one message.
 const SIZES_BLOCK: usize = 4096;
@@ -14,6 +22,52 @@ const SIZES_BLOCK: usize = 4096;
 pub const STOPPED: &str = "the archive could not be opened (the reader stopped)";
 /// The title of the Open archive… file dialog.
 pub const PICK_TITLE: &str = "Open a BSA archive";
+/// The title of the folder dialog of the Extract buttons and of the header's extract folder button.
+pub const EXTRACT_TITLE: &str = "Extract to";
+/// What an extract worker that ended without its result leaves.
+pub const JOB_STOPPED: &str = "the extract stopped";
+/// Why the Extract buttons are off.
+pub const NO_ARCHIVE: &str = "Open an archive first";
+pub const NO_FOLDER: &str = "Select a folder first";
+pub const NO_FILES: &str = "Select files first";
+pub const JOB_RUNNING: &str = "An archive job is running";
+pub const RESULT_SHOWING: &str = "Close the last result first";
+
+/// One extract as it was asked for; a retry replays this, never the page's current state.
+#[derive(Clone)]
+pub struct ExtractRequest {
+    pub archive: Arc<Archive>,
+    pub dest: PathBuf,
+    pub scope: Scope,
+}
+
+/// The page's archive job.
+#[derive(Default)]
+pub enum Job {
+    #[default]
+    Idle,
+    /// `progress` is the last count the worker sent (`files_done` 0 until the first batch is written).
+    Extracting {
+        request: ExtractRequest,
+        progress: Progress,
+        pace: Pace,
+    },
+    /// `result` holds the report of a cancelled run too.
+    Extracted {
+        request: ExtractRequest,
+        cancelled: bool,
+        result: Result<ExtractReport, String>,
+    },
+    // Task C6 adds Creating and Created
+}
+
+enum JobMsg {
+    Progress(Progress),
+    Done {
+        cancelled: bool,
+        result: Result<ExtractReport, String>,
+    },
+}
 
 /// The page's inner tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -103,6 +157,44 @@ fn plural(n: usize, one: &str, many: &str) -> String {
         "{} {}",
         super::thousands(n),
         if n == 1 { one } else { many }
+    )
+}
+
+/// `<label> <n>`, `n` with thousands separators.
+pub fn count_text(label: &str, n: usize) -> String {
+    format!("{label} {}", super::thousands(n))
+}
+
+/// `Extracted <n> files (<size>) to <dest>`: `n` counts the written and the replaced files, the size their bytes.
+pub fn extracted_text(r: &ExtractReport, dest: &std::path::Path) -> String {
+    format!(
+        "Extracted {} ({}) to {}",
+        plural(r.written + r.replaced, "file", "files"),
+        super::out_size::human(r.bytes),
+        dest.display()
+    )
+}
+
+/// The result's Overwrite button.
+pub fn overwrite_text(k: usize) -> String {
+    format!("Overwrite {}", plural(k, "file", "files"))
+}
+
+/// What an `Exists` row whose modified time cannot be read adds: Overwrite cannot check it is still that file.
+pub const NOT_OFFERED: &str =
+    " (its time cannot be read, so it is not offered here; sdc bsa extract --overwrite replaces it)";
+
+/// One "Not written" row: `<path or stored name> - <reason>`.
+pub fn not_written_text(n: &NotWritten, dest: &std::path::Path) -> String {
+    let label = match &n.rel {
+        Some(rel) => dest.join(rel).display().to_string(),
+        None => n.stored.clone(),
+    };
+    let not_offered = matches!(&n.why, Why::Exists(s) if s.modified.is_none());
+    format!(
+        "{label} - {}{}",
+        n.why,
+        if not_offered { NOT_OFFERED } else { "" }
     )
 }
 
@@ -343,6 +435,27 @@ pub struct ArchivesModel {
     /// worker's next send fails and it stops.
     rx: Option<Receiver<(u64, Msg)>>,
     generation: u64,
+    pub job: Job,
+    /// The window's close request waits on a running job: the page asks Stop and close or Keep going.
+    pub close_question: bool,
+    /// Open folder: taken by `SdcApp::ui`, which hands it to the shell.
+    pub open_folder_request: Option<PathBuf>,
+    /// Where the Extract buttons write once chosen: kept while the app runs, never saved.
+    pub extract_dest: Option<PathBuf>,
+    /// Moves on an open, a job start, `close_result` and a tab switch, so a destination picked before any of them
+    /// starts nothing.
+    pick_generation: u64,
+    /// The Extract button's folder dialog waiting for its answer: its generation and its scope.
+    pending: Option<(u64, Scope)>,
+    job_rx: Option<Receiver<JobMsg>>,
+    /// Joined when the result arrives (its last statement sends it), so a close never cuts the worker short.
+    worker: Option<JoinHandle<()>>,
+    cancel: Arc<AtomicBool>,
+    /// Stop and close (or a close while stopping): the window closes once the job has ended.
+    close_after: bool,
+    close_ready: bool,
+    /// The rows the result's Overwrite offers (`report.approvals()`), counted once when the result lands.
+    offered: usize,
     /// Tests: each open takes the next receiver, and its worker waits for one unit before each message it sends;
     /// a dropped sender ends the worker there.
     #[cfg(feature = "test-hooks")]
@@ -350,6 +463,12 @@ pub struct ArchivesModel {
     /// Tests: the next worker ends without sending anything.
     #[cfg(feature = "test-hooks")]
     pub drop_open_worker: bool,
+    /// Tests: the extract worker sends its first progress, then waits on this (or its dropped sender).
+    #[cfg(feature = "test-hooks")]
+    pub hold_after_first_file: Option<Receiver<()>>,
+    /// Tests: the next job's worker ends without sending its result.
+    #[cfg(feature = "test-hooks")]
+    pub drop_result: bool,
 }
 
 impl ArchivesModel {
@@ -357,6 +476,7 @@ impl ArchivesModel {
     /// be opened), then every file's sizes in blocks, then "done".
     pub fn open(&mut self, path: PathBuf) {
         self.generation += 1;
+        self.pick_generation += 1;
         let generation = self.generation;
         // The older worker's receiver goes, so its next send fails and it stops.
         self.rx = None;
@@ -489,11 +609,14 @@ impl ArchivesModel {
 
     /// Takes this frame's picker answers and worker messages; true when something changed. Runs every frame.
     pub fn poll(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.poll_job();
         for d in self.picker.take() {
             changed = true;
-            if let (PickerPurpose::ArchiveOpen, Some(p)) = (d.purpose, d.path) {
-                self.open(p);
+            match (d.purpose, d.path) {
+                (PickerPurpose::ArchiveOpen, Some(p)) => self.open(p),
+                (PickerPurpose::ArchiveExtractFolder, Some(p)) => self.extract_dest = Some(p),
+                (PickerPurpose::ArchiveExtractDest(g), p) => self.dest_picked(g, p),
+                _ => {}
             }
         }
         let Some(rx) = self.rx.take() else {
@@ -551,12 +674,323 @@ impl ArchivesModel {
         }
     }
 
-    /// Work is in flight, so the app keeps frames coming: from `open` until it failed or every size is in.
+    /// Work is in flight, so the app keeps frames coming: from `open` until it failed or every size is in, and while
+    /// a job runs.
     pub fn busy(&self) -> bool {
-        match &self.browse {
-            Browse::Opening(_) => true,
-            Browse::Open(o) => !o.sizes_done,
-            _ => false,
+        self.job_running()
+            || match &self.browse {
+                Browse::Opening(_) => true,
+                Browse::Open(o) => !o.sizes_done,
+                _ => false,
+            }
+    }
+
+    /// Shows the page's inner tab `tab`; a switch drops a destination still being picked.
+    pub fn set_tab(&mut self, tab: PageTab) {
+        if self.tab != tab {
+            self.tab = tab;
+            self.pick_generation += 1;
+        }
+    }
+
+    /// Why the three Extract buttons are off, or `None`. Each button also needs its own scope.
+    pub fn extract_problem(&self) -> Option<&'static str> {
+        if !matches!(self.browse, Browse::Open(_)) {
+            return Some(NO_ARCHIVE);
+        }
+        match self.job {
+            Job::Extracting { .. } => Some(JOB_RUNNING),
+            Job::Extracted { .. } => Some(RESULT_SHOWING),
+            Job::Idle => self.picker.busy().then_some(BUSY_HOVER),
+        }
+    }
+
+    /// An Extract button's click: with `extract_dest` set the job starts there at once, else the "Extract to" folder
+    /// dialog asks first.
+    pub fn request_extract(&mut self, ctx: &egui::Context, scope: Scope) {
+        if self.extract_problem().is_some() {
+            return;
+        }
+        let Browse::Open(o) = &self.browse else {
+            return;
+        };
+        match self.extract_dest.clone() {
+            Some(dest) => {
+                let request = ExtractRequest {
+                    archive: o.archive.clone(),
+                    dest,
+                    scope,
+                };
+                self.start_extract(request, Overwrite::No);
+            }
+            None => {
+                self.pick_extract_dest(ctx, scope);
+            }
+        }
+    }
+
+    /// The "Extract to" folder dialog for an extract of `scope`. False when a dialog is open already.
+    pub fn pick_extract_dest(&mut self, ctx: &egui::Context, scope: Scope) -> bool {
+        let g = self.pick_generation;
+        let spec = PickerSpec {
+            title: Some(EXTRACT_TITLE),
+            ..PickerSpec::folder()
+        };
+        let asked = self
+            .picker
+            .request(ctx, PickerPurpose::ArchiveExtractDest(g), None, spec);
+        if asked {
+            self.pending = Some((g, scope));
+        }
+        asked
+    }
+
+    /// The header's extract folder button: the "Extract to" folder dialog, started at `extract_dest` when it is a
+    /// folder (checked on the picker's thread). False when a dialog is open already.
+    pub fn pick_extract_folder(&self, ctx: &egui::Context) -> bool {
+        let spec = PickerSpec {
+            title: Some(EXTRACT_TITLE),
+            start_candidates: self.extract_dest.iter().cloned().collect(),
+            ..PickerSpec::folder()
+        };
+        self.picker
+            .request(ctx, PickerPurpose::ArchiveExtractFolder, None, spec)
+    }
+
+    /// The Extract buttons' folder answer: it starts the job it was asked for, and becomes `extract_dest`, only while
+    /// its generation is current; a cancel or a stale answer changes nothing.
+    fn dest_picked(&mut self, g: u64, path: Option<PathBuf>) {
+        let Some((asked, scope)) = self.pending.take() else {
+            return;
+        };
+        let (Some(dest), Browse::Open(o), Job::Idle) = (path, &self.browse, &self.job) else {
+            return;
+        };
+        if g != asked || asked != self.pick_generation {
+            return;
+        }
+        let request = ExtractRequest {
+            archive: o.archive.clone(),
+            dest: dest.clone(),
+            scope,
+        };
+        self.extract_dest = Some(dest);
+        self.start_extract(request, Overwrite::No);
+    }
+
+    /// Runs `request` on the "archive-extract" thread. Nothing starts while a job runs.
+    pub fn start_extract(&mut self, request: ExtractRequest, overwrite: Overwrite) {
+        if self.job_running() {
+            return;
+        }
+        self.pick_generation += 1;
+        self.pending = None;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = cancel.clone();
+        #[cfg(feature = "test-hooks")]
+        let hold = self.hold_after_first_file.take();
+        #[cfg(not(feature = "test-hooks"))]
+        let hold: Option<Receiver<()>> = None;
+        #[cfg(feature = "test-hooks")]
+        let drop_result = std::mem::take(&mut self.drop_result);
+        #[cfg(not(feature = "test-hooks"))]
+        let drop_result = false;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let archive = request.archive.clone();
+        let opts = ExtractOptions {
+            dest: request.dest.clone(),
+            scope: request.scope.clone(),
+            overwrite,
+        };
+        let work = move || {
+            let mut hold = hold;
+            let r = extract(
+                &archive,
+                &opts,
+                &|| cancel.load(Ordering::Relaxed),
+                &mut |p| {
+                    // Never blocks (unbounded channel); an error only means the page's model is gone.
+                    let _ = tx.send(JobMsg::Progress(p));
+                    if let Some(h) = hold.take() {
+                        let _ = h.recv();
+                    }
+                },
+            );
+            if drop_result {
+                return;
+            }
+            // A cancel seen before a batch returns the report so far; one that came during the last batch is not one.
+            let (cancelled, result) = match r {
+                Ok(report) => (false, Ok(report)),
+                Err(ExtractError::Cancelled(report)) => (true, Ok(report)),
+                Err(e) => (false, Err(e.to_string())),
+            };
+            let _ = tx.send(JobMsg::Done { cancelled, result });
+        };
+        match std::thread::Builder::new()
+            .name("archive-extract".into())
+            .spawn(work)
+        {
+            Ok(h) => {
+                self.worker = Some(h);
+                self.job_rx = Some(rx);
+                self.job = Job::Extracting {
+                    request,
+                    progress: Progress::default(),
+                    pace: Pace::new(Instant::now()),
+                };
+            }
+            // As a worker that ends without its result.
+            Err(_) => {
+                self.offered = 0;
+                self.job = Job::Extracted {
+                    request,
+                    cancelled: false,
+                    result: Err(JOB_STOPPED.into()),
+                };
+            }
+        }
+    }
+
+    /// The result's Overwrite: the same archive and destination again, for exactly the rows `approvals` offers, each
+    /// replaced only while it is still the file the result listed.
+    pub fn overwrite_listed(&mut self) {
+        let Job::Extracted {
+            request,
+            result: Ok(report),
+            ..
+        } = &self.job
+        else {
+            return;
+        };
+        let (items, approvals) = report.approvals();
+        if items.is_empty() {
+            return;
+        }
+        let request = ExtractRequest {
+            archive: request.archive.clone(),
+            dest: request.dest.clone(),
+            scope: Scope::Items(items),
+        };
+        self.job = Job::Idle;
+        self.start_extract(request, Overwrite::Listed(approvals));
+    }
+
+    /// Cancel: the job stops before its next batch; the page shows what it wrote.
+    pub fn cancel_job(&mut self) {
+        if self.job_running() {
+            self.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// The result's Close.
+    pub fn close_result(&mut self) {
+        if matches!(self.job, Job::Extracted { .. }) {
+            self.job = Job::Idle;
+            self.pick_generation += 1;
+        }
+    }
+
+    /// How many files the result's Overwrite replaces; 0 hides it.
+    pub fn offered(&self) -> usize {
+        match self.job {
+            Job::Extracted { .. } => self.offered,
+            _ => 0,
+        }
+    }
+
+    pub fn job_running(&self) -> bool {
+        matches!(self.job, Job::Extracting { .. })
+    }
+
+    /// Running with its cancel set: nothing undoes that.
+    pub fn job_stopping(&self) -> bool {
+        self.job_running() && self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// The window's close request: true while a job runs, and then the close waits. The page asks Stop and close or
+    /// Keep going; once the job is stopping it asks nothing and the window closes when the job has ended.
+    pub fn blocks_close(&mut self) -> bool {
+        if !self.job_running() {
+            return false;
+        }
+        if self.job_stopping() {
+            self.close_after = true;
+        } else {
+            self.close_question = true;
+        }
+        true
+    }
+
+    /// The close question's answer. Stop: cancel, and close once the job has ended. Keep going: the window stays.
+    pub fn resolve_close(&mut self, stop: bool) {
+        self.close_question = false;
+        if !stop {
+            self.close_after = false;
+        } else if self.job_running() {
+            self.cancel_job();
+            self.close_after = true;
+        } else {
+            self.close_ready = true;
+        }
+    }
+
+    /// True once after a job that held a close has ended and its thread is joined.
+    pub fn take_close_ready(&mut self) -> bool {
+        std::mem::take(&mut self.close_ready)
+    }
+
+    /// Drains the job's channel; true when something changed. A worker that ends without its result is
+    /// `JOB_STOPPED`.
+    fn poll_job(&mut self) -> bool {
+        let Some(rx) = self.job_rx.take() else {
+            return false;
+        };
+        let mut changed = false;
+        loop {
+            match rx.try_recv() {
+                Ok(JobMsg::Progress(new)) => {
+                    changed = true;
+                    if let Job::Extracting { progress, pace, .. } = &mut self.job {
+                        let now = Instant::now();
+                        for _ in progress.files_done..new.files_done {
+                            pace.finished(now);
+                        }
+                        *progress = new;
+                    }
+                }
+                Ok(JobMsg::Done { cancelled, result }) => {
+                    self.job_ended(cancelled, result);
+                    return true;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.job_ended(false, Err(JOB_STOPPED.into()));
+                    return true;
+                }
+            }
+        }
+        self.job_rx = Some(rx);
+        changed
+    }
+
+    fn job_ended(&mut self, cancelled: bool, result: Result<ExtractReport, String>) {
+        // The result is its last statement, and a disconnect means it has returned or unwound: the join is short.
+        if let Some(h) = self.worker.take() {
+            let _ = h.join();
+        }
+        self.offered = result.as_ref().map_or(0, |r| r.approvals().0.len());
+        if let Job::Extracting { request, .. } = std::mem::take(&mut self.job) {
+            self.job = Job::Extracted {
+                request,
+                cancelled,
+                result,
+            };
+        }
+        // A question still up when the job ends by itself is dropped; a Stop given earlier closes the window now.
+        self.close_question = false;
+        if std::mem::take(&mut self.close_after) {
+            self.close_ready = true;
         }
     }
 }

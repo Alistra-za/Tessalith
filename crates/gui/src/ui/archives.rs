@@ -1,7 +1,13 @@
-//! The Archives view (Note IL4): a Skyrim SE archive's contents. Runs every frame: it reads the model's cached rows,
-//! tree and totals, and draws only the rows on screen.
-use crate::model::archives::{counted, ArchivesModel, Browse, Opened, SizeCell};
+//! The Archives view (Note IL4): a Skyrim SE archive's contents, and the extract job. Runs every frame: it reads the
+//! model's cached rows, tree, totals and job state, does no file I/O, and draws only the rows on screen.
+use crate::model::archives::{
+    count_text, counted, extracted_text, not_written_text, overwrite_text, ArchivesModel, Browse,
+    ExtractRequest, Job, Opened, SizeCell, NO_FILES, NO_FOLDER,
+};
+use crate::model::export::fmt_duration;
 use eframe::egui;
+use std::time::Instant;
+use vfs::archive::{ExtractReport, Scope};
 
 /// The view's heading.
 pub const HEADING: &str = "Archives";
@@ -15,6 +21,16 @@ pub const OPENING_TEXT: &str = "Reading the archive…";
 pub const FILTER_NAME: &str = "Filter files";
 /// The hover of a size the reader could not read.
 pub const UNKNOWN_HOVER: &str = "This file's size could not be read";
+/// The running job's Cancel, once pressed.
+pub const STOPPING_HOVER: &str = "The extract is already stopping";
+/// The close question, drawn on the page while the window's close waits for a job.
+pub const CLOSE_QUESTION: &str = "An archive job is still running.";
+/// The three Extract buttons: without an extract folder, then with one (no dialog, so no "…").
+pub const EXTRACT_BUTTONS: [(&str, &str); 3] = [
+    ("Extract all…", "Extract all"),
+    ("Extract folder…", "Extract folder"),
+    ("Extract selected…", "Extract selected"),
+];
 
 const TREE_MIN: f32 = 160.0;
 const TREE_DEFAULT: f32 = 260.0;
@@ -35,6 +51,21 @@ enum Act {
     Pick,
     Folder(Option<usize>),
     Click(usize, bool, bool),
+    Extract(Scope),
+    Cancel,
+    Overwrite,
+    OpenFolder(std::path::PathBuf),
+    CloseResult,
+    /// The close question's answer: Stop and close (true) or Keep going.
+    Resolve(bool),
+}
+
+/// Note FC5: a pointer click, or an AccessKit Click on this button. egui also turns Enter or Space on a focused button
+/// into a click; a button that leads to a write ignores that one (`dialogs::Keys::key_click`'s rule).
+pub(super) fn write_click(ui: &egui::Ui, r: &egui::Response) -> bool {
+    r.clicked()
+        && (r.clicked_by(egui::PointerButton::Primary)
+            || ui.input(|i| i.has_accesskit_action_request(r.id, egui::accesskit::Action::Click)))
 }
 
 /// The centre of the Archives view, under the shared header.
@@ -82,11 +113,17 @@ pub fn show(ui: &mut egui::Ui, m: &mut ArchivesModel) {
         }
         Some(Act::Folder(row)) => m.select_folder(row),
         Some(Act::Click(item, ctrl, shift)) => m.click_row(item, ctrl, shift),
+        Some(Act::Extract(scope)) => m.request_extract(ui.ctx(), scope),
+        Some(Act::Cancel) => m.cancel_job(),
+        Some(Act::Overwrite) => m.overwrite_listed(),
+        Some(Act::OpenFolder(dest)) => m.open_folder_request = Some(dest),
+        Some(Act::CloseResult) => m.close_result(),
+        Some(Act::Resolve(stop)) => m.resolve_close(stop),
         None => {}
     }
 }
 
-/// The heading, Open archive… and the archive's path, then its facts line.
+/// The heading, Open archive… and the archive's path, its facts line, the Extract buttons, then the job.
 fn bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
     ui.heading(HEADING);
     ui.horizontal(|ui| {
@@ -105,6 +142,164 @@ fn bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
     if let Browse::Open(o) = &m.browse {
         ui.label(o.facts());
     }
+    extract_buttons(ui, m, act);
+    job(ui, m, act);
+    if m.close_question {
+        ui.horizontal(|ui| {
+            ui.colored_label(ui.visuals().warn_fg_color, CLOSE_QUESTION);
+            let stop = ui.add(
+                egui::Button::new("Stop and close")
+                    .stroke(egui::Stroke::new(1.5, super::status::RED)),
+            );
+            if stop.clicked() {
+                *act = Some(Act::Resolve(true));
+            }
+            if ui.button("Keep going").clicked() {
+                *act = Some(Act::Resolve(false));
+            }
+        });
+    }
+}
+
+/// Extract all…, Extract folder… and Extract selected…: each on only when its picker answer (or, with an extract
+/// folder set, its click) would start a job; the reason on hover and as the AccessKit description.
+fn extract_buttons(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
+    let problem = m.extract_problem();
+    let open = match &m.browse {
+        Browse::Open(o) => Some(o),
+        _ => None,
+    };
+    let dest = m.extract_dest.is_some();
+    ui.horizontal(|ui| {
+        for (k, (asks, starts)) in EXTRACT_BUTTONS.into_iter().enumerate() {
+            let own = match (k, open) {
+                (1, Some(o)) if o.folder.is_none() => Some(NO_FOLDER),
+                (2, Some(o)) if o.selected.is_empty() => Some(NO_FILES),
+                _ => None,
+            };
+            let off = problem.or(own);
+            let r = ui.add_enabled(
+                off.is_none(),
+                egui::Button::new(if dest { starts } else { asks }),
+            );
+            let r = match off {
+                Some(why) => super::disabled_reason(r, why),
+                None => r,
+            };
+            if !write_click(ui, &r) {
+                continue;
+            }
+            // Built on the click only: the scope is the page's state at that moment.
+            let scope = match (k, open) {
+                (0, _) => Some(Scope::All),
+                (1, Some(o)) => o.folder.map(|f| Scope::Folder(o.tree[f].path.clone())),
+                (2, Some(o)) => Some(Scope::Items(o.selected.iter().copied().collect())),
+                _ => None,
+            };
+            *act = scope.map(Act::Extract);
+        }
+    });
+}
+
+/// The running job's progress and Cancel, or the last result.
+fn job(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
+    match &m.job {
+        Job::Idle => {}
+        Job::Extracting { progress, pace, .. } => {
+            let stopping = m.job_stopping();
+            let line = if stopping {
+                "Stopping: the extract ends before its next batch of files.".to_owned()
+            } else if progress.files_done == 0 {
+                // A count arrives only after a whole batch is written: none yet is not a stuck job.
+                "Extracting: starting…".to_owned()
+            } else {
+                let (done, total) = (progress.files_done, progress.files_total);
+                match pace.eta(done, total, Instant::now()) {
+                    Some(eta) => format!("Extracting {done}/{total} · ETA {}", fmt_duration(eta)),
+                    None => format!("Extracting {done}/{total}"),
+                }
+            };
+            ui.horizontal(|ui| {
+                ui.label(line);
+                let r = ui.add_enabled(!stopping, egui::Button::new("Cancel"));
+                let r = if stopping {
+                    super::disabled_reason(r, STOPPING_HOVER)
+                } else {
+                    r
+                };
+                if r.clicked() {
+                    *act = Some(Act::Cancel);
+                }
+            });
+        }
+        Job::Extracted {
+            request,
+            cancelled,
+            result,
+        } => {
+            match result {
+                Ok(r) => report(ui, request, *cancelled, r),
+                Err(e) => {
+                    ui.colored_label(ui.visuals().error_fg_color, e.as_str());
+                }
+            }
+            ui.horizontal(|ui| {
+                let k = m.offered();
+                if k > 0 {
+                    let r = ui.button(overwrite_text(k));
+                    if write_click(ui, &r) {
+                        *act = Some(Act::Overwrite);
+                    }
+                }
+                if ui.button("Open folder").clicked() {
+                    *act = Some(Act::OpenFolder(request.dest.clone()));
+                }
+                if ui.button("Close").clicked() {
+                    *act = Some(Act::CloseResult);
+                }
+            });
+        }
+    }
+}
+
+/// What a finished extract did, then every file it did not write, in a list at most `DIALOG_LIST_SHARE` of the
+/// window tall, drawn only where it is on screen.
+fn report(ui: &mut egui::Ui, request: &ExtractRequest, cancelled: bool, r: &ExtractReport) {
+    ui.label(extracted_text(r, &request.dest));
+    if r.replaced != 0 || r.unchanged != 0 || cancelled {
+        ui.horizontal(|ui| {
+            if r.replaced != 0 {
+                ui.label(count_text("Replaced", r.replaced));
+            }
+            if r.unchanged != 0 {
+                ui.label(count_text("Unchanged", r.unchanged));
+            }
+            if cancelled {
+                // Not colour alone: the word says it too.
+                ui.colored_label(ui.visuals().warn_fg_color, "Cancelled");
+            }
+        });
+    }
+    let n = r.not_written.len();
+    if n == 0 {
+        return;
+    }
+    ui.label(counted("Not written", n));
+    let height = ui.ctx().content_rect().height() * super::dialogs::DIALOG_LIST_SHARE;
+    let row_h = ui.text_style_height(&egui::TextStyle::Body);
+    ui.spacing_mut().scroll = crate::look::thin_scroll();
+    egui::ScrollArea::vertical()
+        .id_salt("archives-not-written")
+        .max_height(height)
+        // As Pack's result: a list that needs the bar takes the whole height at once, so the buttons under it do not
+        // move from frame to frame.
+        .min_scrolled_height(height)
+        .auto_shrink([false, true])
+        .show_rows(ui, row_h, n, |ui, range| {
+            for nw in &r.not_written[range] {
+                ui.add(egui::Label::new(not_written_text(nw, &request.dest)).truncate());
+            }
+        });
 }
 
 /// A fixed-width cell of a row, clipped to its width.

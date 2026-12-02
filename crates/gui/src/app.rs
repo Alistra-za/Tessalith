@@ -428,8 +428,14 @@ impl eframe::App for SdcApp {
             ctx.request_repaint_after(left);
         }
 
-        if ctx.input(|i| i.viewport().close_requested()) && !self.model.request_close() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        if ctx.input(|i| i.viewport().close_requested()) {
+            // Note IL4: a running archive job holds the close first; its question is on the Archives page.
+            if self.archives.blocks_close() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                crate::ui::header::set_archives_view(&ctx, true);
+            } else if !self.model.request_close() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
         }
         // The export that was in the way of a close has ended; close again (unsaved edits still ask).
         if self.model.take_close_ready() {
@@ -524,6 +530,11 @@ impl eframe::App for SdcApp {
         let scanning = self.meshes.scanning();
         self.meshes.poll();
         self.archives.poll();
+        // The archive job that held a close has ended: the ordinary close runs again, so an unsaved edit, an export
+        // or a Pack still asks.
+        if self.archives.take_close_ready() && self.model.request_close() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         // S-shader-10: a finished scan may change what the meshes report (re-plans when the evidence changed).
         // Trace-debug #41: after a cancel or failure the store reads empty; keep the evidence on screen.
         if scanning && !self.meshes.scanning() {
@@ -557,7 +568,12 @@ impl eframe::App for SdcApp {
         if crate::ui::header::archives_view_active(&ctx) {
             // Note IL4: the shared header and the view; no bottom panel, no project line and no "no project" banner.
             crate::ui::actions::keys(&ctx, &mut self.model, self.state.drops.pending.is_some());
-            crate::ui::header::draw(ui, &mut self.model, Some(&mut self.meshes));
+            crate::ui::header::draw(
+                ui,
+                &mut self.model,
+                Some(&mut self.meshes),
+                Some(&mut self.archives),
+            );
             crate::ui::archives::show(ui, &mut self.archives);
             crate::ui::dialogs::draw(&ctx, &mut self.model);
             crate::ui::centre_tabs::popped(&ctx, &mut self.model);
@@ -571,7 +587,7 @@ impl eframe::App for SdcApp {
             // The Textures view reads its keys in `ui::draw_with_scan`.
             crate::ui::actions::keys(&ctx, &mut self.model, self.state.drops.pending.is_some());
             // C7: the one header in both views (MO2… framed with Mode), then the bottom panel (R7), then the view.
-            crate::ui::header::draw(ui, &mut self.model, Some(&mut self.meshes));
+            crate::ui::header::draw(ui, &mut self.model, Some(&mut self.meshes), None);
             crate::ui::new_project_line(ui, &mut self.model);
             if self.model.root.is_none() {
                 crate::ui::no_project_banner(ui, &mut self.model);
@@ -619,6 +635,9 @@ impl eframe::App for SdcApp {
             }
         }
         crate::ui::messages::draw(&ctx, &mut self.model);
+        if let Some(p) = self.archives.open_folder_request.take() {
+            self.model.open_in_explorer(p);
+        }
         // Explorer requests the drawer and the menus queued this frame (Task 5).
         for req in self.model.take_shell() {
             #[cfg(feature = "test-hooks")]

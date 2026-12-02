@@ -1501,3 +1501,369 @@ fn running_pack_keeps_frames_coming() {
         "a finished Pack still asks for frames"
     );
 }
+
+// ---- Note IL4: extract from the Archives view (Task B3) ----
+
+const LONG_FOLDER: &str = r"C:\Users\runneradmin\AppData\Local\Temp\a rather long folder name number 0\a rather long folder name number 1\mods\Landscape textures at full resolution";
+
+/// Five small files under `meshes`, in `dir\small.bsa`.
+fn small_archive(dir: &std::path::Path) -> std::path::PathBuf {
+    use bsa_fixture::{build, noise, Rec};
+    let data: Vec<Vec<u8>> = (0..5).map(|i| noise(100 + i, i as u64)).collect();
+    let names: Vec<String> = (0..5).map(|i| format!("f{i}.nif")).collect();
+    let recs: Vec<Rec> = names
+        .iter()
+        .zip(&data)
+        .map(|(n, d)| Rec {
+            folder: b"meshes",
+            file: n.as_bytes(),
+            data: d,
+            lz4: false,
+        })
+        .collect();
+    let p = dir.join("small.bsa");
+    std::fs::write(&p, build(&recs, false, false, 0x1)).unwrap();
+    p
+}
+
+/// Steps frames (with real time between them) until `done` holds, at most 30 s.
+fn step_until(h: &mut app_harness::H, what: &str, done: impl Fn(&sdc_gui::app::SdcApp) -> bool) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !done(h.state()) {
+        assert!(std::time::Instant::now() < end, "{what} within 30 s");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        h.run_steps(1);
+    }
+}
+
+/// Archives shown with `path` open and every size in.
+fn archive_open(h: &mut app_harness::H, path: std::path::PathBuf) {
+    use sdc_gui::model::archives::Browse;
+    enter_archives(h);
+    h.state_mut().archives.open(path);
+    step_until(
+        h,
+        "the archive",
+        |a| matches!(&a.archives.browse, Browse::Open(o) if o.sizes_done),
+    );
+}
+
+/// Extract all into `dest`, held after its first count (its only batch is written by then); the returned sender lets
+/// it finish.
+fn held_extract(h: &mut app_harness::H, dest: std::path::PathBuf) -> std::sync::mpsc::Sender<()> {
+    use sdc_gui::model::archives::Job;
+    let (release, hold) = std::sync::mpsc::channel();
+    let ctx = h.ctx.clone();
+    let a = &mut h.state_mut().archives;
+    a.hold_after_first_file = Some(hold);
+    a.extract_dest = Some(dest);
+    a.request_extract(&ctx, vfs::archive::Scope::All);
+    step_until(
+        h,
+        "the first count",
+        |a| matches!(&a.archives.job, Job::Extracting { progress, .. } if progress.files_done > 0),
+    );
+    release
+}
+
+fn close_event(h: &mut app_harness::H) {
+    h.input_mut()
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .events
+        .push(egui::ViewportEvent::Close);
+}
+
+fn sent(h: &app_harness::H, what: fn(&ViewportCommand) -> bool) -> bool {
+    viewport_commands(h).iter().any(what)
+}
+
+fn is_close(c: &ViewportCommand) -> bool {
+    matches!(c, ViewportCommand::Close)
+}
+
+fn is_cancel_close(c: &ViewportCommand) -> bool {
+    matches!(c, ViewportCommand::CancelClose)
+}
+
+/// The close request while an extract runs: it is cancelled, Archives shows with the question. Stop and close closes
+/// once the job has ended; Keep going leaves the window; with an unsaved project edit the ordinary close asks then.
+/// kittest cannot see the OS window close, so the viewport commands and the model's state are what is checked.
+#[test]
+fn closing_the_window_waits_for_an_archive_job() {
+    use egui::accesskit::Role;
+    use sdc_gui::model::archives::Job;
+    use sdc_gui::ui::archives::CLOSE_QUESTION;
+    app_data();
+    for case in ["stop", "keep", "unsaved"] {
+        let d = tempfile::tempdir().unwrap();
+        let m = if case == "unsaved" {
+            let mut m = support::opened(&d.path().join("project"));
+            m.set_field(
+                "landscape/rock01.png",
+                "subtype",
+                serde_json::json!("diffuse"),
+            );
+            assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+            assert!(m.unsaved());
+            m
+        } else {
+            model()
+        };
+        let mut h = app_harness::plain_harness(m);
+        app_harness::settle(&mut h, 3);
+        archive_open(&mut h, small_archive(d.path()));
+        let release = held_extract(&mut h, d.path().join("out"));
+        // Asked from Textures, the question still shows in Archives.
+        header::set_archives_view(&h.ctx, false);
+        h.run_steps(1);
+        close_event(&mut h);
+        h.run_steps(1);
+        assert!(sent(&h, is_cancel_close), "{case}: the close is cancelled");
+        assert!(!sent(&h, is_close), "{case}");
+        assert!(archives_on(&h), "{case}: Archives shows");
+        h.run_steps(1);
+        h.get_by_label(CLOSE_QUESTION);
+        if case == "keep" {
+            support::widget(&h, Role::Button, "Keep going").click();
+            // The click acts after its frame is drawn; the next frame has no question.
+            h.run_steps(2);
+            assert!(h.query_by_label(CLOSE_QUESTION).is_none());
+            let a = &h.state().archives;
+            assert!(a.job_running() && !a.job_stopping(), "the job still runs");
+            release.send(()).unwrap();
+            step_until(&mut h, "the job's end", |a| {
+                matches!(a.archives.job, Job::Extracted { .. })
+            });
+            let mut closed = sent(&h, is_close);
+            for _ in 0..5 {
+                h.run_steps(1);
+                closed |= sent(&h, is_close);
+            }
+            assert!(!closed, "Keep going leaves the window open");
+            continue;
+        }
+        support::widget(&h, Role::Button, "Stop and close").click();
+        h.run_steps(1);
+        assert!(h.state().archives.job_stopping());
+        assert!(!sent(&h, is_close), "{case}: not while the job is held");
+        // Once it is stopping, a close asks nothing and the window waits.
+        close_event(&mut h);
+        h.run_steps(1);
+        assert!(sent(&h, is_cancel_close) && !sent(&h, is_close), "{case}");
+        h.run_steps(1);
+        assert!(
+            h.query_by_label(CLOSE_QUESTION).is_none(),
+            "{case}: no question once stopping"
+        );
+        release.send(()).unwrap();
+        // The frame whose poll takes the result is the one that closes.
+        step_until(&mut h, "the job's end", |a| {
+            matches!(a.archives.job, Job::Extracted { .. })
+        });
+        let mut closed = sent(&h, is_close);
+        if case == "unsaved" {
+            for _ in 0..3 {
+                h.run_steps(1);
+                closed |= sent(&h, is_close);
+            }
+            assert!(!closed, "an unsaved edit still asks");
+            assert_eq!(
+                h.state().model.dialog,
+                Some(sdc_gui::model::Dialog::CloseUnsaved)
+            );
+        } else {
+            assert!(closed, "the window closes once the job has ended");
+        }
+    }
+}
+
+/// While an extract runs `SdcApp::ui` keeps frames coming, so its result lands with no input; once it is done the app
+/// asks for none.
+#[test]
+fn a_running_archive_job_keeps_frames_coming() {
+    use sdc_gui::model::archives::Job;
+    use std::time::{Duration, Instant};
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(model());
+    archive_open(&mut h, small_archive(d.path()));
+    app_harness::quiet(&mut h);
+    let poll = Duration::from_millis(50);
+    let delay =
+        |h: &app_harness::H| h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    h.run_steps(1);
+    assert_eq!(delay(&h), Duration::MAX, "premise: idle before the extract");
+    let release = held_extract(&mut h, d.path().join("out"));
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(20));
+        h.run_steps(1);
+    }
+    assert!(h.state().archives.job_running());
+    assert!(
+        delay(&h) <= poll,
+        "a held extract asks for no frame: {:?}",
+        delay(&h)
+    );
+    drop(release);
+    let end = Instant::now() + Duration::from_secs(30);
+    while !matches!(h.state().archives.job, Job::Extracted { .. }) {
+        let wait = delay(&h);
+        assert!(
+            wait <= poll,
+            "a running extract asks for no frame: {wait:?}"
+        );
+        assert!(Instant::now() < end, "the extract did not end within 30 s");
+        std::thread::sleep(wait);
+        h.run_steps(1);
+    }
+    for _ in 0..10 {
+        h.run_steps(1);
+    }
+    assert_eq!(
+        delay(&h),
+        Duration::MAX,
+        "a finished extract still asks for frames"
+    );
+}
+
+#[test]
+fn the_archives_open_folder_reaches_the_shell() {
+    use sdc_gui::model::archives::Job;
+    use sdc_gui::model::shell::ShellRequest;
+    let d = tempfile::tempdir().unwrap();
+    let dest = d.path().join("out");
+    let mut h = app_harness::plain_harness(model());
+    h.state_mut().shell_log = Some(vec![]);
+    archive_open(&mut h, small_archive(d.path()));
+    drop(held_extract(&mut h, dest.clone()));
+    step_until(&mut h, "the extract", |a| {
+        matches!(a.archives.job, Job::Extracted { .. })
+    });
+    h.run_steps(2);
+    support::widget(&h, egui::accesskit::Role::Button, "Open folder").click();
+    h.run_steps(2);
+    assert_eq!(h.state().shell_log, Some(vec![ShellRequest::Open(dest)]));
+    assert_eq!(h.state().archives.open_folder_request, None, "taken");
+}
+
+#[test]
+fn the_header_offers_the_extract_folder_in_archives() {
+    use egui::accesskit::Role;
+    use sdc_gui::ui::header::EXTRACT_FOLDER_NAME;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(support::opened(d.path()));
+    app_harness::settle(&mut h, 3);
+    let shown = |h: &app_harness::H| {
+        h.query_by_role_and_label(Role::Button, EXTRACT_FOLDER_NAME)
+            .is_some()
+    };
+    let exports = |h: &app_harness::H| {
+        let panel = support::panel(&h.ctx, "header");
+        h.query_all_by_label_contains("Export")
+            .filter(|n| panel.contains_rect(n.rect()))
+            .count()
+    };
+    assert!(!shown(&h), "in Textures");
+    assert!(exports(&h) > 0, "premise: Textures has its export controls");
+    enter_archives(&mut h);
+    app_harness::settle(&mut h, 2);
+    assert!(shown(&h), "in Archives");
+    assert_eq!(exports(&h), 0, "no Export control in Archives");
+    header::set_meshes_view(&h.ctx, true);
+    app_harness::settle(&mut h, 2);
+    assert!(!shown(&h), "in Meshes");
+}
+
+/// The extract button with a long folder: at 640 px nothing overlaps or runs off the window; at 1,055 px the header
+/// is one row. Its readable width is reserved as Export to ▾'s is: at 800 px the optional controls move to ⋯ before
+/// the folder is cut below its drive and last folder.
+#[test]
+fn the_header_fits_the_extract_button() {
+    use egui::accesskit::Role;
+    use sdc_gui::ui::header::EXTRACT_FOLDER_NAME;
+    app_data();
+    for w in [640.0, 800.0, 1055.0] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = app_harness::plain_harness(support::opened(d.path()));
+        h.set_size(egui::vec2(w, 800.0));
+        app_harness::settle(&mut h, 3);
+        enter_archives(&mut h);
+        h.state_mut().archives.extract_dest = Some(LONG_FOLDER.into());
+        app_harness::settle(&mut h, 3);
+        let panel = support::panel(&h.ctx, "header");
+        let ws: Vec<(String, egui::Rect)> = h
+            .query_all_by_role(Role::Button)
+            .chain(h.query_all_by_role(Role::ComboBox))
+            .filter(|n| panel.contains_rect(n.rect()))
+            .map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect()))
+            .collect();
+        let button = support::widget(&h, Role::Button, EXTRACT_FOLDER_NAME);
+        let value = button.accesskit_node().value().unwrap_or_default();
+        // As Export to ▾: at least the drive and the whole last folder when they fit, else the last folder's tail.
+        let tail = if w >= 800.0 {
+            r"\Landscape textures at full resolution…"
+        } else {
+            "resolution…"
+        };
+        assert!(
+            value.starts_with("Extract to: ") && value.ends_with(tail),
+            "at {w}: {value}"
+        );
+        assert!(
+            value.contains('…') && value.len() < LONG_FOLDER.len(),
+            "at {w}: cut, {value}"
+        );
+        assert!(
+            ws.iter().any(|(l, _)| l == EXTRACT_FOLDER_NAME) && ws.iter().any(|(l, _)| l == "Save")
+        );
+        for (i, (a, ra)) in ws.iter().enumerate() {
+            assert!(
+                ra.right() <= w + 0.5,
+                "at {w}: {a} {ra:?} runs off the window"
+            );
+            for (b, rb) in &ws[i + 1..] {
+                assert!(
+                    !ra.shrink(0.5).intersects(rb.shrink(0.5)),
+                    "at {w}: {a} {ra:?} overlaps {b} {rb:?}"
+                );
+            }
+        }
+        if w == 1055.0 {
+            let rows: std::collections::BTreeSet<i32> = ws
+                .iter()
+                .map(|(_, r)| r.center().y.round() as i32)
+                .collect();
+            assert_eq!(rows.len(), 1, "at {w}: {ws:?}");
+        }
+    }
+}
+
+/// The extract folder lives in the app for the session: neither the settings nor the layout hold it, so a restart
+/// starts with none.
+#[test]
+fn the_extract_folder_is_not_saved() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let m = support::opened(d.path());
+    let root = m.root.clone().unwrap();
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    let folder = d.path().join("Extract here");
+    h.state_mut().archives.extract_dest = Some(folder.clone());
+    app_harness::settle(&mut h, 2);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .sync_layout_at(&ctx, std::time::Instant::now());
+    h.state_mut().model.save_settings();
+    let settings = h.state().model.settings.clone();
+    let text = toml::to_string(&settings).unwrap();
+    assert!(!text.contains("Extract here"), "{text}");
+    let mut m = AppModel::new(settings, None, support::session());
+    m.open_folder(root);
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let h = app_harness::restored_harness(m);
+    assert_eq!(h.state().archives.extract_dest, None);
+}

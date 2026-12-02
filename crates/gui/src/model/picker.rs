@@ -32,6 +32,10 @@ pub enum PickerPurpose {
     PackDest(u64),
     /// The Archives view: an archive to browse (Note IL4).
     ArchiveOpen,
+    /// The Archives view: where an Extract button's job writes, for the pick made as this generation.
+    ArchiveExtractDest(u64),
+    /// The Archives view: the header's extract folder.
+    ArchiveExtractFolder,
 }
 
 /// The file picker of the HDRI background: the title and the filter it opens with.
@@ -421,7 +425,9 @@ impl AppModel {
             PickerPurpose::ChooseMo2
             | PickerPurpose::ScanFolder
             | PickerPurpose::HdriFile
-            | PickerPurpose::ArchiveOpen => {}
+            | PickerPurpose::ArchiveOpen
+            | PickerPurpose::ArchiveExtractDest(_)
+            | PickerPurpose::ArchiveExtractFolder => {}
         }
     }
 }

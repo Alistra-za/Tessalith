@@ -3813,6 +3813,11 @@ impl AppModel {
         std::mem::take(&mut self.close_ready)
     }
 
+    /// Shows `path` in Explorer, as Pack's Open folder does (the Archives view's Open folder, Note IL4).
+    pub fn open_in_explorer(&mut self, path: PathBuf) {
+        self.shell.push(shell::ShellRequest::Open(path));
+    }
+
     /// The answer to `Dialog::ExportRunning`: cancel the export and do `action` when it has ended, or keep it running.
     pub fn resolve_export_running(&mut self, action: AfterExport, cancel_and_continue: bool) {
         self.dialog = None;
