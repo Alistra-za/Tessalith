@@ -525,7 +525,7 @@ Prints one header line, then one line per file. The header holds the archive's f
 | Argument | Meaning |
 |---|---|
 | `<ARCHIVE>` | The `.bsa` to read. |
-| `--sha256` | Put each file's SHA-256 in a first column. This reads and decodes every file, so a big archive takes a while. |
+| `--sha256` | Put each file's SHA-256 in a first column. This reads and decodes every file, so a big archive takes a while. Without it, `list` reads only each file's sizes, so exit 0 does not prove the data decodes. |
 
 A file whose data can't be read prints `-` in the columns it lacks, `sdc: warning: <name>: <reason>` goes to stderr, and the exit code is 1. The other files still print.
 
@@ -538,18 +538,18 @@ Writes the files below `--out`, in the same folders the archive stores them in, 
 | `<ARCHIVE>` | The `.bsa` to read. |
 | `--out <dir>` | The folder the files go into. Created when missing. Required. |
 | `--folder <folder>` | Extract only this folder of the archive and everything below it. Can't be combined with `--file`. |
-| `--file <name>` | Extract only this file, by its stored name (`meshes\a.nif`; case and `/` or `\` don't matter). Give it more than once for more files. A name that several entries share takes all of them. |
+| `--file <name>` | Extract only this file, by its stored name (`meshes\a.nif`; `/` and `\` are the same, and so are upper and lower case ASCII letters, but `CAFÉ` and `café` are different names). Give it more than once for more files. A name that several entries share takes all of them. |
 | `--overwrite` | Replace files that are already there and differ. |
 
 What it will not write, and why <!-- D:IL3 -->:
 
 - **A name that isn't safe:** a `..` part, a drive or leading `\`, a Windows device name such as `NUL`, a control character, a name ending in a dot or a space. Writing it could land outside `--out` or on a device.
-- **A path that clashes:** two entries that extract to the same path (the first one wins), or a name that needs a file where a folder is, or the reverse.
+- **A path that clashes:** two entries that extract to the same path (the first one wins), or a name that needs a file where an earlier entry's folder is, or the reverse. An entry refused when Extract first looks at `--out` blocks no later entry.
 - **A link or a folder at the target,** or a link among the folders below `--out`. Extract never follows a link below `--out`; the `--out` folder itself may be a link.
-- **A file that isn't yours to replace:** one that appeared during the run (it wasn't there when Extract looked), and the archive you are reading. Neither is replaced, not even with `--overwrite`.
+- **A file that isn't yours to replace:** one that appeared during the run (it wasn't there when Extract looked), and the archive you are reading. Neither is replaced, not even with `--overwrite`, with one gap: Extract recognises the archive by its open file when it first looks at `--out`, so if another program moves that archive onto a file in `--out` during the run, `--overwrite` can replace it.
 - **A different file that is already there.** It stays as it is, unless you run again with `--overwrite`.
 
-A file with the same bytes already there counts as `unchanged` and is left alone. Everything not written is listed on stderr:
+A file with the same bytes already there counts as `unchanged` and is left alone. Everything Extract refused is listed on stderr:
 
 ```text
 Not written (2):
@@ -566,7 +566,7 @@ sdc bsa extract "Data\Mod - Meshes.bsa" --out unpacked --folder meshes\armor
 sdc bsa extract "Data\Mod - Textures.bsa" --out unpacked --file textures\a_n.dds --file textures\a_d.dds --overwrite
 ```
 
-Exit codes: 0 everything written or unchanged, and a `list` that read every file; 1 cancelled, anything not written, or a `list` file that couldn't be read; 2 a usage error (the file is not a version-105 BSA, `--out` is a file, a `--folder` or `--file` that matches nothing); 3 an I/O error (an archive that can't be opened, a listing that can't be written), and a second Ctrl+C. A first Ctrl+C stops `list` and `extract` with exit 1.
+Exit codes: 0 everything written or unchanged, and a `list` with no unreadable file; 1 cancelled, anything not written, or a `list` file that couldn't be read; 2 a usage error (the file is not a version-105 BSA, `--out` is a file, a `--folder` or `--file` that matches nothing); 3 an I/O error (an archive that can't be opened, a listing that can't be written), and a second Ctrl+C. A first Ctrl+C stops `list` and `extract` with exit 1. Extract checks for it before each batch of up to 64 files or 256 MiB, so the batch it is writing finishes first; if that was the last batch, the run ends as if not cancelled (exit 0 when everything was written). After an earlier stop, `Not written` lists only the files refused before the stop, not the ones it never reached. A Ctrl+C before the archive is open and the `--file` names are matched ends sdc at once without exit 1; nothing has been written by then.
 
 ## Cubemaps from the command line
 

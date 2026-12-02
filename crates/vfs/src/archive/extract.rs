@@ -162,7 +162,7 @@ fn game_path(s: &str) -> String {
 
 /// The entries in scope, settled by name without touching the destination: what to write, in record order, and what
 /// not to. A preview: `extract` settles every safe entry again on its place on disk, so an entry refused here for a
-/// clash with an earlier one is written when that earlier one loses its place at the first look.
+/// clash with an earlier one can be written when that earlier one loses its place at the first look.
 pub fn plan_extract(
     archive: &Archive,
     scope: &Scope,
@@ -317,7 +317,7 @@ const BATCH_BYTES: u64 = 256 << 20;
 
 /// Every temp file extract makes is `<target's folder>\.sdc-extract-<random>.tmp`.
 ///
-/// shortcut (accepted limit 1): a killed run leaves its temp file there, and no later run deletes it, because a run
+/// shortcut: (accepted limit 1) a killed run leaves its temp file there, and no later run deletes it, because a run
 /// cannot prove the file is its own; upgrade if users report leftovers.
 const TEMP_PREFIX: &str = ".sdc-extract-";
 
@@ -359,7 +359,7 @@ impl Default for Hooks {
 impl Hooks {
     /// Writes claim `k`'s bytes to a new temp file in `dir`.
     ///
-    /// shortcut (accepted limit 2, the owner's ruling of 2026-12-01): the temp file is not flushed (`sync_all`) before
+    /// shortcut: (accepted limit 2, the owner's ruling of 2026-12-01) the temp file is not flushed (`sync_all`) before
     /// it is published, so a power loss can leave an empty or short file at a final name; a crash cannot. Upgrade if a
     /// user reports a damaged file after a power cut.
     fn stage(&self, dir: &Path, bytes: &[u8], k: usize, dest: &Path) -> io::Result<NamedTempFile> {
@@ -693,7 +693,7 @@ impl<'a> FirstLook<'a> {
     /// deepest folder that exists and the parts below it. Nothing is created and no link is followed below the
     /// destination.
     ///
-    /// shortcut (accepted limit 8): a folder swapped for a link after this look is out of scope (accidental change,
+    /// shortcut: (accepted limit 8) a folder swapped for a link after this look is out of scope (accidental change,
     /// not tampering); upgrade if a user reports a write through a link made during a run.
     fn first(&mut self, rel: &Path) -> Result<(At, usize, PathBuf), Why> {
         let folders = rel.parent().unwrap_or(Path::new(""));
@@ -931,7 +931,7 @@ fn over_file(
         Compared::Same => return Ok(Outcome::Unchanged),
         Compared::Differs(now) => now,
     };
-    // shortcut (accepted limit 4): "still the file the list showed" is its size and modified time, not a hash, and a
+    // shortcut: (accepted limit 4) "still the file the list showed" is its size and modified time, not a hash, and a
     // file whose time cannot be read never counts as seen; upgrade if a user reports a replaced edit.
     let approved = match cx.overwrite {
         Overwrite::No => false,
@@ -953,7 +953,7 @@ fn over_file(
             if matches!(cx.overwrite, Overwrite::Listed(_)) && last != *first {
                 return Err(Why::Exists(last));
             }
-            // shortcut (accepted limit 3): this last look and the replacing rename are two steps, so a program that
+            // shortcut: (accepted limit 3) this last look and the replacing rename are two steps, so a program that
             // rewrites the file in between loses that write, as with every `write_atomic` export; upgrade to a
             // handle-held check if a user reports a lost edit.
             let to = file_form(target).map_err(|e| io_why(target, e))?;
