@@ -345,28 +345,33 @@ fn create_cmd(opts: CreateOptions) -> Result<i32, EngineError> {
         out!("{line}");
     }
     for w in &pack.warnings {
-        err!("sdc: warning: {w}");
+        err!("sdc: warning: {}", shown(w));
     }
     Ok(0)
 }
 /// The exit code and stderr text of a failed Create. The exit code of a `Pack` error is Pack's (`map_error`); its
 /// text is Create's, which says to run the same create again.
 fn create_failure(e: CreateError) -> Result<i32, EngineError> {
-    let mut text = e.to_string();
+    let text = e.to_string();
     match e {
+        // One stderr line each, as `not_written` prints extract's list: `shown` never sees a line break.
         CreateError::Foreign(files) => {
-            text = String::from("Not written: these files are in the way:");
+            err!("Not written: these files are in the way:");
             for f in &files {
-                text.push_str(&shown(&format!("\n  {}: {}", f.path.display(), f.why)));
+                err!("{}", shown(&format!("  {}: {}", f.path.display(), f.why)));
             }
-            text.push_str("\nmove them out of the way and run again");
-            Err(EngineError::Usage(text))
+            err!("move them out of the way and run again");
+            Ok(2)
         }
         CreateError::NothingToPack { loose, .. } => {
+            err!("sdc: {}", shown(&text));
             for l in &loose {
-                text.push_str(&shown(&format!("\n  {} ({})", l.rel.display(), l.reason)));
+                err!(
+                    "{}",
+                    shown(&format!("  {} ({})", l.rel.display(), l.reason))
+                );
             }
-            Err(EngineError::Usage(text))
+            Ok(2)
         }
         CreateError::Pack(inner) => match map_error(&inner).0 {
             1 => {

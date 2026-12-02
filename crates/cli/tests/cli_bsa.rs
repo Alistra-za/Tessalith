@@ -613,6 +613,62 @@ fn a_foreign_archive_is_exit_2_and_untouched() {
 }
 
 #[test]
+fn foreign_refusal_prints_one_line_per_file() {
+    let fx = Fx::new();
+    let (input, _) = mod_input(&fx);
+    for (i, n) in ["two", "three", "four"].iter().enumerate() {
+        std::fs::write(
+            input.join(format!(r"textures\a\{n}.dds")),
+            noise(9000, 7 + i as u64),
+        )
+        .unwrap();
+    }
+    std::fs::create_dir(fx.out()).unwrap();
+    let a = fx.out().join("X.bsa");
+    let b = fx.out().join("X - Textures.bsa");
+    std::fs::write(&a, b"theirs").unwrap();
+    std::fs::write(&b, b"theirs too").unwrap();
+    let (code, so, err) = run(&[
+        "create",
+        &s(&input),
+        "--name",
+        "X",
+        "--out",
+        &s(&fx.out()),
+        "--max-size",
+        "20000",
+    ]);
+    assert_eq!(code, 2, "{so}\n{err}");
+    let want = vec![
+        "Not written: these files are in the way:".to_string(),
+        format!("  {}: not written by Tessalith", a.display()),
+        format!("  {}: not written by Tessalith", b.display()),
+        "move them out of the way and run again".to_string(),
+    ];
+    assert_eq!(err.lines().map(str::to_string).collect::<Vec<_>>(), want);
+}
+
+#[test]
+fn nothing_to_pack_prints_one_line_per_reason() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("MyMod");
+    std::fs::create_dir(&input).unwrap();
+    std::fs::write(input.join("readme.txt"), b"hi").unwrap();
+    std::fs::write(input.join("notes.txt"), b"hi").unwrap();
+    let (code, so, err) = run(&["create", &s(&input), "--out", &s(&fx.out())]);
+    assert_eq!(code, 2, "{so}\n{err}");
+    let want = vec![
+        format!(
+            "sdc: nothing to pack: no file in a sub-folder of {}",
+            input.display()
+        ),
+        "  notes.txt (not in a folder)".to_string(),
+        "  readme.txt (not in a folder)".to_string(),
+    ];
+    assert_eq!(err.lines().map(str::to_string).collect::<Vec<_>>(), want);
+}
+
+#[test]
 fn nothing_to_pack_is_exit_2_and_lists_reasons() {
     let fx = Fx::new();
     let input = fx.dir.path().join("MyMod");
