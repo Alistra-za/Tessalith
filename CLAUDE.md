@@ -53,6 +53,10 @@ Build folders fill the drive fast: one reaches 50–170 GB.
 - **Documentation follows `docs/DOCUMENTATION.md`.** Read it before editing README.md, docs/wiki, docs/gui.md or DECISIONS.md: current state only (history goes in CHANGELOG.md), one home per fact, page size budgets, generated screenshots.
 - **Behaviour recorded as a ruling is intended.** Don't "fix" it without a new ruling.
 - **A comment starting `shortcut:`** marks a known limit, and says when to upgrade it.
+- **A comment says why or states a constraint, never what the code does or what it used to do** (owner, 2026-12-02).
+  - Keep: why it is done this way (with a Note pointer), invariants and preconditions (`// SAFETY:`, "caller holds the lock", "must run before publish"), units, ranges and format facts, doc comments on public items (the contract), and warnings about a trap ("looks redundant; removing it breaks X").
+  - Remove: a comment that says what the next line does, history ("changed from X", "fixed bug Y"; git holds that), and descriptions of code that lives elsewhere ("the GUI calls this after ...").
+  - Implementers delete comments of the remove kinds in the functions their task already edits, in the same commit; not a sweep of the file or the repo. When unsure whether a comment carries a why, keep it. Reviewers grade comments as `CODING_STANDARDS.md` says.
 
 ## Workflow
 - Do feature work on a branch in `.worktrees/<name>`, not on the base branch.
