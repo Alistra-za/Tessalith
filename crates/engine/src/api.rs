@@ -1479,8 +1479,10 @@ fn effort_rank(f: Format, effort: Effort) -> Option<u8> {
             // `bc6h_level` never returns it; the rank stays effort-derived (Note JA5), and the per-mip value level
             // (Note NC4) ranks with Veryslow.
             L::VeryslowValue => 4,
-            // `bc6h_level` does not return the max levels; they rank with VeryslowPeak.
-            L::MaxValue | L::MaxPeak => 5,
+            // `bc6h_level` returns `MaxPeak` at Max; `MaxValue` is the per-mip value level (Note NC4) and ranks with
+            // it. `effort_rank` sees no pixels, so Max ranks above Slowest for every BC6H mip: an in-range one
+            // changes bytes under `MaxValue`, a real HDR one under `MaxPeak`.
+            L::MaxValue | L::MaxPeak => 6,
         }),
         _ => None,
     }
@@ -5732,6 +5734,15 @@ mod tests {
     /// Note JA (carry 13, review M2/I2, ruling O2 kept): the owner's if-changed rule, one good BC7 diffuse record and
     /// its variants. Each row gives the verdict without and with `--ev` covering the output.
     #[test]
+    fn bc6h_max_ranks_above_slowest_format_wide() {
+        // `effort_rank` sees no pixels, so Max ranks above Slowest for every BC6H mip, in range or not.
+        let r = |e| effort_rank(Format::Bc6hUf16, e).unwrap();
+        assert!(r(Effort::Max) > r(Effort::Slowest));
+        assert!(r(Effort::Slowest) > r(Effort::Veryslow));
+        assert_eq!(effort_rank(Format::Bc1, Effort::Max), None);
+    }
+
+    #[test]
     fn currency_follows_the_owners_rule() {
         use crate::manifest::MANIFEST_SCHEMA;
         use Currency::{Current, Kept, Stale};
@@ -6066,12 +6077,20 @@ mod tests {
             as_is,
             [Current, Current],
         );
+        // The max levels (MaxPeak, MaxValue) rank above Slowest's for the whole format, whatever the mip holds.
         row(
             "BC6H slowest to max",
             &|p| both(&fmt(Format::Bc6hUf16), &effort(Effort::Max), p),
             &effort(Effort::Slowest),
             as_is,
-            [Current, Current],
+            [Stale, Stale],
+        );
+        row(
+            "BC6H max to slowest",
+            &|p| both(&fmt(Format::Bc6hUf16), &effort(Effort::Slowest), p),
+            &effort(Effort::Max),
+            as_is,
+            [TGT, TGT],
         );
         row(
             "BC6H fast to veryslow",

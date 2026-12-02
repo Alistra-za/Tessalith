@@ -118,6 +118,68 @@ fn sub_block_levels_pad_by_edge_replication() {
     );
 }
 
+/// 1x1 and 6x5 BC6H mips at Max go through the engine's padding and equal the kernel's encode of the explicitly padded
+/// halves at the level the mip takes: `MaxValue` for in-range encoded colour, `MaxPeak` for a mip with a half above 1.0
+/// and for linear storage (even in range). The texels differ, so a wrong replication or a wrong level changes the bytes.
+#[test]
+fn small_and_odd_bc6h_mips_at_max_equal_an_explicitly_padded_encode() {
+    use encoders_sys::Bc6hLevel as L;
+    let mut s = 0x6C60_0000_0000_0007_u64;
+    let mut half = |lo: u16, hi: u16| {
+        s = s
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        lo + ((s >> 33) as u16) % (hi - lo)
+    };
+    let mut mip = |n: usize, above: bool| -> Vec<[u16; 4]> {
+        let mut v: Vec<[u16; 4]> = (0..n)
+            .map(|_| {
+                [
+                    half(0x2800, 0x3C00),
+                    half(0x3000, 0x3C00),
+                    half(0x2C00, 0x3800),
+                    0x3C00,
+                ]
+            })
+            .collect();
+        if above {
+            v[n / 2][1] = 0x4200;
+        }
+        v
+    };
+    for (w, h) in [(1u32, 1u32), (6, 5)] {
+        let n = (w * h) as usize;
+        let (pw, ph) = (w.div_ceil(4) * 4, h.div_ceil(4) * 4);
+        for (st, above, want) in [
+            (Subtype::Diffuse, false, L::MaxValue),
+            (Subtype::Diffuse, true, L::MaxPeak),
+            (Subtype::PbrEmissive, false, L::MaxPeak),
+        ] {
+            let px = mip(n, above && n > 1);
+            // A 1x1 mip has one texel, so "above" there is that texel.
+            let px = if above && n == 1 {
+                vec![[0x3800, 0x4200, 0x3400, 0x3C00]]
+            } else {
+                px
+            };
+            let p = bc6h_profile(st, Effort::Max);
+            assert_eq!(
+                bc6h_level_for(&p, &px),
+                want,
+                "{st:?} {w}x{h} above={above}"
+            );
+            let padded: Vec<[u16; 4]> = (0..ph)
+                .flat_map(|y| (0..pw).map(move |x| (x, y)))
+                .map(|(x, y)| px[(y.min(h - 1) * w + x.min(w - 1)) as usize])
+                .collect();
+            let mut direct = vec![0u8; (pw / 4 * (ph / 4) * 16) as usize];
+            encoders_sys::bc6h_compress_rows(&padded, pw, ph, &mut direct, want);
+            let got = encode(&EncoderInput::Hdr(px), w, h, &p);
+            assert!(got == direct, "{st:?} {w}x{h} above={above}");
+        }
+    }
+}
+
 /// A dark opaque ramp that upstream bc7e u5 encodes as mode 6 with a p-bit-0 endpoint, so alpha
 /// decodes to 254 (the block `encoders-sys/tests/bc7.rs` uses), tiled over a 64x64 image.
 fn dark_ramp_image() -> Vec<[u8; 4]> {
@@ -693,10 +755,12 @@ fn effort_and_radius_mappings() {
         bc6h_level(Effort::Veryslow),
         encoders_sys::Bc6hLevel::Veryslow
     );
-    // Note FF: slowest and max use the peak-preserving mode.
-    for e in [Effort::Slowest, Effort::Max] {
-        assert_eq!(bc6h_level(e), encoders_sys::Bc6hLevel::VeryslowPeak);
-    }
+    // Note FF: slowest uses the peak-preserving mode; max uses the max peak level above it.
+    assert_eq!(
+        bc6h_level(Effort::Slowest),
+        encoders_sys::Bc6hLevel::VeryslowPeak
+    );
+    assert_eq!(bc6h_level(Effort::Max), encoders_sys::Bc6hLevel::MaxPeak);
     assert_eq!(radius(SearchRadius::Default), 5);
     assert_eq!(radius(SearchRadius::Max), 10);
     assert_eq!(radius(SearchRadius::Slowest), 10);
@@ -739,7 +803,9 @@ fn bc6h_level_for_picks_the_value_level_for_in_range_encoded_colour() {
     let mut alpha_high = in_range.clone();
     alpha_high[3][3] = 0x4400;
     for e in EFFORTS {
-        let want = if matches!(e, Effort::Veryslow | Effort::Slowest | Effort::Max) {
+        let want = if e == Effort::Max {
+            L::MaxValue
+        } else if matches!(e, Effort::Veryslow | Effort::Slowest) {
             L::VeryslowValue
         } else {
             bc6h_level(e)
@@ -766,12 +832,30 @@ fn bc6h_level_for_picks_the_value_level_for_in_range_encoded_colour() {
 /// one texel at linear 1.5 (stored about 1.19) over mid-tones, so its base holds a half above 1.0 and its two lower
 /// mips do not. Each level's payload equals an encode of that level's halves at the level it needs: `VeryslowPeak` for
 /// the base, `VeryslowValue` below. On every level the two give different bytes, so a whole-file choice either way
-/// fails.
+/// fails. At Max the same chain takes `MaxPeak` and `MaxValue`, and Slowest's payloads are the ones above.
 #[test]
 fn a_mixed_range_chain_uses_the_level_each_mip_needs() {
     use encoders_sys::Bc6hLevel as L;
+    let slowest = mixed_chain_payloads(Effort::Slowest, L::VeryslowPeak, L::VeryslowValue);
+    let max = mixed_chain_payloads(Effort::Max, L::MaxPeak, L::MaxValue);
+    // Max's levels are new bytes: no mip of Max's chain may be the Slowest payload on every mip.
+    assert!(
+        slowest.iter().zip(&max).any(|(a, b)| a != b),
+        "Max writes Slowest's chain"
+    );
+}
+
+/// The mixed-range chain of [`a_mixed_range_chain_uses_the_level_each_mip_needs`] at effort `e`: base at `peak`,
+/// the two lower mips at `value`. Returns each mip's payload.
+fn mixed_chain_payloads(
+    e: Effort,
+    peak_level: encoders_sys::Bc6hLevel,
+    value_level: encoders_sys::Bc6hLevel,
+) -> Vec<Vec<u8>> {
+    use encoders_sys::Bc6hLevel as L;
     use engine::ops::{domain_for, preprocess_with, Domain, SourceTransfer};
-    let mut p = bc6h_profile(Subtype::Glow, Effort::Slowest);
+    let mut payloads = Vec::new();
+    let mut p = bc6h_profile(Subtype::Glow, e);
     p.alpha.policy = AlphaPolicy::Remove;
     p.mips.filter = MipFilter::Tent;
     p.mips.levels = MipLevels::Count(3);
@@ -805,14 +889,17 @@ fn a_mixed_range_chain_uses_the_level_each_mip_needs() {
             encoders_sys::bc6h_compress_rows(px, w, h, &mut out, l);
             out
         };
-        let (peak, value) = (at(L::VeryslowPeak), at(L::VeryslowValue));
+        let (peak, value) = (at(peak_level), at(value_level));
         assert_ne!(
             peak, value,
-            "level {i}: the fixture does not tell the levels apart"
+            "{e:?} level {i}: the fixture does not tell the levels apart"
         );
         let want = if i == 0 { peak } else { value };
-        assert!(encode(&input, w, h, &p) == want, "level {i}");
+        let got = encode(&input, w, h, &p);
+        assert!(got == want, "{e:?} level {i}");
+        payloads.push(got);
     }
+    payloads
 }
 
 /// Note CP: random RGB over a smooth alpha ramp, the case alpha weighting is for.

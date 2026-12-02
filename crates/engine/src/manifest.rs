@@ -27,7 +27,7 @@ pub const RELEASED_ENGINE_VERSION: &str = "3.2.0";
 /// with the BC6H kernel fixes (Note LO) and moved again with ISPC TC patch 0007 (Note LT); `msn` and `skin_wet` moved
 /// to the current version with the per-type BC7 settings (Note LR); the colour types that can reach Kaiser moved to
 /// the current version with its texel-mean taps (Note LX8). Those moves shipped in 3.2.0. In 3.3 every colour type but
-/// the cubemap moves to the current version with FMT-BC6H-SOURCE (Note NC2). No `_` arm: a new `Subtype` fails to compile
+/// the cubemap moves to the current version with FMT-BC6H-SOURCE (Note NC2), and `hdr_sky` with the BC6H max levels. No `_` arm: a new `Subtype` fails to compile
 /// until it gets one.
 /// An output whose record names an older arm is kept by `if-changed` unless the run's `--ev` covers it (Note JA).
 pub const fn encode_version(st: Subtype) -> &'static str {
@@ -48,7 +48,8 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         // older encode too (ruling BC6H-Q1); `--ev --property bc6h_uf16` re-encodes only the BC6H outputs.
         // shortcut: a format = "bc6h_uf16" set by hand on any other sub-type is not marked. If that is reported, add a
         // BC6H-scoped `ispctc_patch` tag compared like `rgbcx_patch` (in api::currency) instead of moving more arms.
-        Subtype::HdrSky => "3.2.0",
+        // 3.3: `max` encodes BC6H at the max levels (ISPC TC patch 0009), so `hdr_sky` moves with the colour types below.
+        Subtype::HdrSky => ENGINE_VERSION,
         // 3.3: BC6H on a colour map needs a 16-bit or deeper source without alpha (FMT-BC6H-SOURCE, Note NC2), which
         // changes the validation verdict of every colour sub-type but the cubemap, whose BC6H stays refused.
         // Before that, `pbr_emissive` was on 3.2.0 with `hdr_sky` (above), and the other ten were on 3.2.0 because
@@ -640,7 +641,8 @@ mod tests {
             // current version too (Note LR). Kaiser's taps became the mean over each source texel (Note LX8), which
             // moves every sub-type that can reach Kaiser (sRGB colour through the chain or a down-resize; not the
             // cubemap, whose faces use their own area resize) to the current version.
-            // 3.3 changes the verdict of every colour sub-type but the cubemap (FMT-BC6H-SOURCE, Note NC2).
+            // 3.3 changes the verdict of every colour sub-type but the cubemap (FMT-BC6H-SOURCE, Note NC2), and
+            // `max` changes `hdr_sky`'s BC6H bytes (the BC6H max levels).
             let want = if matches!(
                 st,
                 Subtype::PbrEmissive
@@ -654,6 +656,7 @@ mod tests {
                     | Subtype::BacklightTint
                     | Subtype::PbrSubsurface
                     | Subtype::PbrFuzz
+                    | Subtype::HdrSky
             ) {
                 ENGINE_VERSION
             } else if matches!(
@@ -669,7 +672,6 @@ mod tests {
                     | Subtype::CoatNormal
                     | Subtype::Msn
                     | Subtype::SkinWet
-                    | Subtype::HdrSky
             ) {
                 "3.2.0"
             } else {

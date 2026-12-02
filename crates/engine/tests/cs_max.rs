@@ -508,8 +508,8 @@ fn max_uses_kaiser_where_it_is_allowed() {
 }
 
 /// P3: an in-range 16-bit diffuse in BC6H (sRGB-encoded storage) at effort Max encodes its base at the value level,
-/// `VeryslowValue`, not at Max's own `VeryslowPeak`: the written payload equals an encode of the same halves at the
-/// value level, and the fixture tells the two levels apart.
+/// `MaxValue`, not at Max's own `MaxPeak` or at `VeryslowValue`: the written payload equals an encode of the same
+/// halves at the max value level, and the fixture tells the three levels apart.
 #[test]
 fn an_in_range_encoded_colour_bc6h_takes_the_value_level() {
     use encoders_sys::Bc6hLevel as L;
@@ -541,8 +541,9 @@ fn an_in_range_encoded_colour_bc6h_takes_the_value_level() {
         encoders_sys::bc6h_compress_rows(&px, 16, 16, &mut out, l);
         out
     };
-    let (peak, value) = (at(L::VeryslowPeak), at(L::VeryslowValue));
+    let (peak, value, old) = (at(L::MaxPeak), at(L::MaxValue), at(L::VeryslowValue));
     assert_ne!(peak, value, "the fixture does not tell the levels apart");
+    assert_ne!(old, value, "the fixture does not tell the levels apart");
     let f = dds(d.path(), "a/wall.dds");
     let (w, h, r) = f.levels[0].clone();
     assert_eq!((w, h), (16, 16));
