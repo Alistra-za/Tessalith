@@ -148,8 +148,10 @@ fn force_validation_failure_for_test(job: &ResolvedJob, report: &mut ValidationR
 
 /// Test hook (file-safety Task 20): the encode-input hook writes into a folder the caller chose, so it refuses one
 /// that is, or lies inside, the user's `%APPDATA%\sdc` or `%LOCALAPPDATA%\sdc` (the engine's copy of the test tools'
-/// `ProtectedRoots`). The two folders are read when the hook first runs, before any test redirects them. The longest
-/// existing ancestor is canonicalised and the compare folds ASCII case. Returns the refusal text.
+/// `ProtectedRoots`). The two folders are read when the hook first runs, before any test redirects them; a caller that
+/// redirects them before that first run is protecting the redirected folders, not the real ones (known limit, triage
+/// fs-t20 C3). The longest existing ancestor is canonicalised and the compare folds ASCII case. Returns the refusal
+/// text.
 #[cfg(feature = "test-hooks")]
 fn hook_dir_refusal(dir: &Path) -> Option<String> {
     static ROOTS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();

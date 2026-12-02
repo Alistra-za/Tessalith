@@ -3,6 +3,12 @@
 //! the same volume) are set; `SDC_REPLAN_SCAN_DB` (a copy of scan.db, opened read-only) is optional. The sources are
 //! hard-linked into the scratch folder and the `.toml` files copied, so nothing is written to the project. Run with
 //! `cargo test -p sdc-gui --release --test replan_timing -- --ignored --nocapture`.
+//!
+//! Known limits (triage fs-t20 C7, FS-C117):
+//! - A case-sensitive project folder holding two names that differ only in case (`A.TOML` and `a.toml`) is not
+//!   supported: the scratch copy can write through a hard link into the original.
+//! - At the end of a run, `sdc-project.toml` and `sdc.toml` in `SDC_REPLAN_SCRATCH` are removed whatever they hold;
+//!   put nothing into the scratch folder while the test runs.
 use engine::config::AlphaPolicy;
 use sdc_gui::model::bottom::problems;
 use sdc_gui::model::pbr_export::{export_asks, export_blocks};

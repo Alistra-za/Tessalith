@@ -4,7 +4,8 @@
 //! writes every file through `engine::publish::publish`: a name that is not listed is never replaced, and a listed
 //! one only while it still holds the bytes the driver wrote. `run.json` is the driver's own record like the manifest
 //! (a hand edit that claims another file is outside the threat model, spec FS-T1), and it is replaced through the
-//! same rule, using the hash of the copy `clear` read.
+//! same rule, using the hash of the copy `clear` read. Known limit (triage fs-t20 C2): a `run.json` another tool wrote
+//! with an `owned` list of [name, sha256] pairs is taken as this driver's record.
 use engine::publish::{link_at, publish, remove_if, sha256_hex, Claim, Outcome, Removed, Written};
 use std::path::Path;
 
