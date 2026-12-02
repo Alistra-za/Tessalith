@@ -317,6 +317,17 @@ pub const NIF_INSTALLED_UNRECORDED: &str =
 /// Note GP10: the write found a file Tessalith did not write that the row had not (it changed in between).
 pub const NIF_FOREIGN_AT_WRITE: &str =
     "the file on disk changed before the write: answer Keep or Overwrite on its row";
+/// FS-C79 (FS-C122 F2): the file an Overwrite answer was given for is gone by the write; nothing is created there.
+pub const NIF_GONE_SINCE_ANSWER: &str =
+    "the file you chose to overwrite is gone, so nothing was written; export again to write it as new";
+
+/// Why an `ExportOutcome::Foreign` was not written: a file is there (`seen`, its hash read), or the answered one is gone.
+fn foreign_text(seen: bool) -> &'static str {
+    match seen {
+        true => NIF_FOREIGN_AT_WRITE,
+        false => NIF_GONE_SINCE_ANSWER,
+    }
+}
 /// Note GD2 (was CQ5's under-button line): the export will write the patch without dropping orphan blocks.
 pub const NO_CLEANUP: &str =
     "Exports without cleanup: the file has a block Tessalith does not understand";
@@ -4083,9 +4094,10 @@ impl MeshesModel {
                 false,
             )),
             ExportOutcome::Blocked(s) => Some((s.clone(), true)),
-            ExportOutcome::Foreign { .. } => {
-                Some((format!("Not exported: {NIF_FOREIGN_AT_WRITE}."), true))
-            }
+            ExportOutcome::Foreign { disk_sha256, .. } => Some((
+                format!("Not exported: {}.", foreign_text(disk_sha256.is_some())),
+                true,
+            )),
         };
         // the re-run row follows `export_note`, which has no `rev` of its own (Note GP8)
         e.refresh_blocked();
@@ -4472,7 +4484,14 @@ impl MeshesModel {
                 ExportOutcome::Blocked(why) => skipped.push(format!("{}: {why}", r.path)),
                 // Note LY: the file is listed as not written too, and the list's Overwrite approves its hash
                 refused @ ExportOutcome::Foreign { .. } => {
-                    skipped.push(format!("{}: {NIF_FOREIGN_AT_WRITE}", r.path));
+                    let seen = matches!(
+                        &refused,
+                        ExportOutcome::Foreign {
+                            disk_sha256: Some(_),
+                            ..
+                        }
+                    );
+                    skipped.push(format!("{}: {}", r.path, foreign_text(seen)));
                     self.nif_refused.push(refused);
                 }
             }

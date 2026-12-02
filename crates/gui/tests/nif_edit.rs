@@ -19606,6 +19606,30 @@ fn an_overwrite_answer_for_a_deleted_nif_creates_nothing() {
     assert!(holds(&p, &m.edit.as_ref().unwrap().out));
 }
 
+/// FS-C122 F2: the skip says the file is gone, not that a file there changed and wants an answer (there is none to
+/// give: the next export writes it as new), in the export's error and in the edit's result line.
+#[test]
+fn a_gone_approved_nif_says_it_is_gone() {
+    let (d, mut m) = export_session();
+    m.open_edit();
+    gloss(&mut m, 12.5);
+    let p = exported(&d);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, b"junk").unwrap();
+    answer(&mut m, GuardChoice::Overwrite);
+    std::fs::remove_file(&p).unwrap();
+    let e = export(&mut m).unwrap_err();
+    assert!(
+        e.contains("is gone") && !e.contains("Keep or Overwrite"),
+        "{e}"
+    );
+    let note = m.edit.as_ref().unwrap().export_note.clone().unwrap().0;
+    assert!(
+        note.contains("is gone") && !note.contains("Keep or Overwrite"),
+        "{note}"
+    );
+}
+
 /// With no project: an open NIF edit whose export was refused once (another program wrote `b"other"` right before
 /// the swap), so the list holds its row with that hash. Returns the temp dirs, the app, the data path, the export
 /// path and the bytes the export writes.
