@@ -1,0 +1,5 @@
+{
+  "radius=04": {"fnv": "fdf63be22504edb2", "bytes": 35200, "blocks": 4400},
+  "radius=05": {"fnv": "c0aa40cd72d8568b", "bytes": 35200, "blocks": 4400},
+  "radius=10": {"fnv": "ba0b48628d4f219f", "bytes": 35200, "blocks": 4400}
+}

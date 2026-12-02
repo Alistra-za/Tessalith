@@ -1,0 +1,6 @@
+{
+  "order=exchanged:mask=fff8:perceptual=false:garbage=false": {"fnv": "fc6219b5e637992f", "bytes": 8, "blocks": 1},
+  "order=exchanged:mask=fff8:perceptual=true:garbage=false": {"fnv": "2435e59547bc650a", "bytes": 8, "blocks": 1},
+  "order=given:mask=fff8:perceptual=false:garbage=false": {"fnv": "4f83e5ad520dd157", "bytes": 8, "blocks": 1},
+  "order=given:mask=fff8:perceptual=true:garbage=false": {"fnv": "4f83e5ad520dd157", "bytes": 8, "blocks": 1}
+}

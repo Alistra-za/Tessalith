@@ -1,0 +1,7 @@
+{
+  "case=equal_endpoints": {"fnv": "54a19d9fd51a9425", "bytes": 4194304, "blocks": 65536},
+  "case=pairs:channel=b": {"fnv": "d4e04ffe1292a885", "bytes": 327680, "blocks": 5120},
+  "case=pairs:channel=g": {"fnv": "3ca746d833afd825", "bytes": 1310720, "blocks": 20480},
+  "case=pairs:channel=r": {"fnv": "c9c2a81aa3c8a4e5", "bytes": 327680, "blocks": 5120},
+  "case=random": {"fnv": "4d496fc407ef6064", "bytes": 64000000, "blocks": 1000000}
+}

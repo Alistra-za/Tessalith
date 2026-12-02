@@ -1,0 +1,6 @@
+{
+  "palette:model=amd:colours=3": {"fnv": "1255266b614d3305", "bytes": 154944, "blocks": 12912},
+  "palette:model=amd:colours=4": {"fnv": "a9b09413b435ab13", "bytes": 213696, "blocks": 17808},
+  "palette:model=nvidia:colours=3": {"fnv": "aadfbf0f0f2f4225", "bytes": 154944, "blocks": 12912},
+  "palette:model=nvidia:colours=4": {"fnv": "ebc91918010026e5", "bytes": 213696, "blocks": 17808}
+}

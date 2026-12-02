@@ -1,0 +1,18 @@
+{
+  "range=00:radius=05": {"fnv": "2dec42a8a4b2cf6b", "bytes": 50000000, "blocks": 3125000},
+  "range=01:radius=05": {"fnv": "d1882d1ed8a2ceeb", "bytes": 50000000, "blocks": 3125000},
+  "range=02:radius=05": {"fnv": "84ca81bd291a750d", "bytes": 50000000, "blocks": 3125000},
+  "range=03:radius=05": {"fnv": "c28c661b1c4cd2ca", "bytes": 50000000, "blocks": 3125000},
+  "range=04:radius=05": {"fnv": "ee00e31b12638906", "bytes": 50000000, "blocks": 3125000},
+  "range=05:radius=05": {"fnv": "8b009ff8020d3495", "bytes": 50000000, "blocks": 3125000},
+  "range=06:radius=05": {"fnv": "a81e0455eb07b912", "bytes": 50000000, "blocks": 3125000},
+  "range=07:radius=05": {"fnv": "92f1d6a7272a72b4", "bytes": 50000000, "blocks": 3125000},
+  "range=08:radius=05": {"fnv": "64c43d44dc33eb30", "bytes": 50000000, "blocks": 3125000},
+  "range=09:radius=05": {"fnv": "b3fa456905aac636", "bytes": 50000000, "blocks": 3125000},
+  "range=10:radius=05": {"fnv": "51a08c824fcdddf0", "bytes": 50000000, "blocks": 3125000},
+  "range=11:radius=05": {"fnv": "887e230673322542", "bytes": 50000000, "blocks": 3125000},
+  "range=12:radius=05": {"fnv": "e111e4265fb03055", "bytes": 50000000, "blocks": 3125000},
+  "range=13:radius=05": {"fnv": "9c15b03844c52aa4", "bytes": 50000000, "blocks": 3125000},
+  "range=14:radius=05": {"fnv": "aef8eb058790f72a", "bytes": 50000000, "blocks": 3125000},
+  "range=15:radius=05": {"fnv": "2daf45b92f0299bb", "bytes": 50000000, "blocks": 3125000}
+}

@@ -6,8 +6,8 @@ use crate::config::*;
 use crate::grass::{unit_err, CS_GRASS_THRESHOLD, GRASS_GUARD_MARGIN};
 use crate::profile::{self, Stage as Timing};
 use crate::quantize::EncoderInput;
-// BC1, BC3, BC4 and BC5 blocks come from `bcenc`, the Rust port of rgbcx, byte-equal to it (Note HY7). Its calls
-// below are written `bcenc::..`: the `encoders_sys` glob still holds rgbcx's functions of the same names.
+// BC1, BC3, BC4 and BC5 blocks come from `bcenc`, the Rust port of rgbcx, byte-equal to it (Note HY7); its calls are
+// written `bcenc::..`. The `BC45_RADIUS_*` constants are the engine's own, defined below.
 use encoders_sys::bc7_fixup::{force_opaque_rotated, force_zero_alpha};
 use encoders_sys::*;
 use rayon::prelude::*;
@@ -103,10 +103,22 @@ fn bc1_search(s: Bc1Search) -> bcenc::Bc1Search {
     }
 }
 
+/// Search radius of `encoder.bc45_search_radius = "fast"` (M6 Track D, DECISIONS Note T11): the smallest radius within
+/// 0.1 dB of `default` on the bench corpus (docs/research/encoder-benchmark.md, "BC4/BC5 search radius").
+pub const BC45_RADIUS_FAST: u32 = 4;
+/// Search radius of `default`: the radius the bench used for `-3/-4/-5` (rdo_bc_params::m_bc345_search_rad = 5).
+pub const BC45_RADIUS_DEFAULT: u32 = 5;
+/// Search radius of `slowest`, and the radius `max` starts from (bench `-hr10`; Note LI).
+pub const BC45_RADIUS_MAX: u32 = 10;
+
 const _: () = assert!(
     bcenc::MAX_SEARCH_RADIUS == BC45_RADIUS_MAX,
     "bcenc's Max starts at the engine's radius 10"
 );
+
+#[cfg(test)]
+#[path = "../tests/support/pins.rs"]
+mod test_pins;
 
 /// The radius of the radius search. `Max` starts with that radius-10 search and then runs the pair search
 /// (`bcenc::*_max`), so it reads 10 too; not a rank (`api::radius_rank` orders the four values).
@@ -513,6 +525,24 @@ mod tests {
     use super::*;
     use crate::presets::PresetRegistry;
 
+    use super::test_pins::{expect, Pins};
+
+    /// The pin file `src/pins/encode/<test>.json` of one of these tests.
+    fn unit_pins(test: &str) -> Pins {
+        Pins::open(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pins/encode"),
+            test,
+        )
+    }
+
+    /// Blocks of the 64 x 64 `search_px` fixture.
+    const SEARCH_BLOCKS: u64 = 64 / 4 * (64 / 4);
+
+    #[test]
+    fn radius_max_is_bcenc_max_search_radius() {
+        assert_eq!(BC45_RADIUS_MAX, bcenc::MAX_SEARCH_RADIUS);
+    }
+
     #[test]
     fn bc3_cut_keeps_every_cut_and_reads_0_as_128() {
         for cut in 1..=255u8 {
@@ -742,28 +772,22 @@ mod tests {
         let mut p1a = search_profile(Format::Bc1, Bc1Search::Default);
         p1a.encoder.bc1_alpha = true;
         let bc1a = encode_blocks(&bh, &p1a);
-        for (i, blk) in b.chunks(BLOCK_TEXELS).enumerate() {
-            let px = texels(blk);
-            assert_eq!(
-                bc1[i * 8..][..8],
-                encoders_sys::bc1_encode_block(px, true, false, true),
-                "bc1 {i}"
-            );
-            assert_eq!(
-                bc3[i * 16..][..16],
-                encoders_sys::bc3_encode_block(px, rad, cut.get(), true),
-                "bc3 {i}"
-            );
-        }
-        for (i, blk) in bh.chunks(BLOCK_TEXELS).enumerate() {
-            let px = texels(blk);
-            let mask = alpha_mask(px);
-            assert_eq!(
-                bc1a[i * 8..][..8],
-                encoders_sys::bc1_encode_block_alpha(px, mask, true),
-                "bc1 alpha {i} mask {mask:#06x}"
-            );
-        }
+        // Each output against the pin of rgbcx's bytes, written while every block was also compared with the vendored
+        // C++ (it left the build after commit e2423519); the block counts are the outputs' own (RX-C4).
+        let mut pins = unit_pins("default_bc1_search_bytes_are_unchanged");
+        let k1 = "fixture=opaque:format=bc1:search=default:perceptual=true";
+        let k3 = format!(
+            "fixture=opaque:format=bc3:search=default:perceptual=true:radius={rad}:cut={cut}"
+        );
+        let k1a = "fixture=holes:format=bc1_alpha:search=default:perceptual=true";
+        pins.check(k1, &bc1, bc1.chunks(8).count() as u64);
+        pins.check(&k3, &bc3, bc3.chunks(16).count() as u64);
+        pins.check(k1a, &bc1a, bc1a.chunks(8).count() as u64);
+        pins.finish(&[
+            expect(k1, SEARCH_BLOCKS, 8),
+            expect(k3, SEARCH_BLOCKS, 16),
+            expect(k1a, SEARCH_BLOCKS, 8),
+        ]);
     }
 
     #[test]
@@ -777,19 +801,15 @@ mod tests {
         let bc3 = encode_blocks(&b, &p3);
         let dflt = encode_blocks(&b, &search_profile(Format::Bc1, Bc1Search::Default));
         assert_ne!(bc1, dflt, "the fixture must tell the levels apart");
-        for (i, blk) in b.chunks(BLOCK_TEXELS).enumerate() {
-            let px = texels(blk);
-            assert_eq!(
-                bc1[i * 8..][..8],
-                encoders_sys::bc1_encode_block_level(px, lvl, true, true),
-                "bc1 {i}"
-            );
-            assert_eq!(
-                bc3[i * 16..][..16],
-                encoders_sys::bc3_encode_block_level(px, rad, cut.get(), lvl, true),
-                "bc3 {i}"
-            );
-        }
+        // Against the pins of rgbcx at the fast level, as in `default_bc1_search_bytes_are_unchanged`.
+        let mut pins = unit_pins("fast_bc1_and_bc3_are_rgbcx_at_the_fast_level");
+        let k1 = format!("fixture=opaque:format=bc1:search=fast:level={lvl}:perceptual=true");
+        let k3 = format!(
+            "fixture=opaque:format=bc3:search=fast:level={lvl}:perceptual=true:radius={rad}:cut={cut}"
+        );
+        pins.check(&k1, &bc1, bc1.chunks(8).count() as u64);
+        pins.check(&k3, &bc3, bc3.chunks(16).count() as u64);
+        pins.finish(&[expect(k1, SEARCH_BLOCKS, 8), expect(k3, SEARCH_BLOCKS, 16)]);
     }
 
     #[test]
@@ -803,15 +823,14 @@ mod tests {
         d.encoder.bc1_search = Bc1Search::Default;
         let dflt = encode_blocks(&b, &d);
         assert_ne!(out, dflt, "the fixture must tell the levels apart");
-        for (i, blk) in b.chunks(BLOCK_TEXELS).enumerate() {
-            let px = texels(blk);
-            let mask = alpha_mask(px);
-            assert_eq!(
-                out[i * 8..][..8],
-                encoders_sys::bc1_encode_block_alpha_level(px, mask, bcenc::BC1_FAST_LEVEL, true),
-                "block {i} mask {mask:#06x}"
-            );
-        }
+        // Against the pin of rgbcx at the fast level, as in `default_bc1_search_bytes_are_unchanged`.
+        let mut pins = unit_pins("fast_one_bit_alpha_is_rgbcx_at_the_fast_level");
+        let key = format!(
+            "fixture=holes:format=bc1_alpha:search=fast:level={}:perceptual=true",
+            bcenc::BC1_FAST_LEVEL
+        );
+        pins.check(&key, &out, out.chunks(8).count() as u64);
+        pins.finish(&[expect(key, SEARCH_BLOCKS, 8)]);
     }
 
     #[test]

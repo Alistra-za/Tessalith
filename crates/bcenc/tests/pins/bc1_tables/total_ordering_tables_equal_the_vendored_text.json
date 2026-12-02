@@ -1,0 +1,6 @@
+{
+  "BEST_TOTAL_ORDERINGS3": {"fnv": "c993380b81dcb244", "bytes": 4896, "blocks": 153},
+  "BEST_TOTAL_ORDERINGS4": {"fnv": "d32d5216d71d2e92", "bytes": 248064, "blocks": 969},
+  "UNIQUE_TOTAL_ORDERS3": {"fnv": "bb87443262276d53", "bytes": 459, "blocks": 153},
+  "UNIQUE_TOTAL_ORDERS4": {"fnv": "399d2bb578ad77c9", "bytes": 3876, "blocks": 969}
+}

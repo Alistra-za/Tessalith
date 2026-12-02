@@ -1,0 +1,20 @@
+{
+  "bc3_alpha:cut=128:radius=04": {"fnv": "5abb2308eb768805", "bytes": 160000, "blocks": 20000},
+  "bc3_alpha:cut=128:radius=05": {"fnv": "0f4550acb28a636f", "bytes": 160000, "blocks": 20000},
+  "bc3_alpha:cut=128:radius=10": {"fnv": "df2b69e82b30acc3", "bytes": 160000, "blocks": 20000},
+  "bc4:channel=0:radius=04": {"fnv": "a1d74b9a7552cec8", "bytes": 160000, "blocks": 20000},
+  "bc4:channel=0:radius=05": {"fnv": "ba6246d67f754f54", "bytes": 160000, "blocks": 20000},
+  "bc4:channel=0:radius=10": {"fnv": "82ba1cac50f60c12", "bytes": 160000, "blocks": 20000},
+  "bc4:channel=1:radius=04": {"fnv": "a1d74b9a7552cec8", "bytes": 160000, "blocks": 20000},
+  "bc4:channel=1:radius=05": {"fnv": "ba6246d67f754f54", "bytes": 160000, "blocks": 20000},
+  "bc4:channel=1:radius=10": {"fnv": "82ba1cac50f60c12", "bytes": 160000, "blocks": 20000},
+  "bc4:channel=2:radius=04": {"fnv": "a1d74b9a7552cec8", "bytes": 160000, "blocks": 20000},
+  "bc4:channel=2:radius=05": {"fnv": "ba6246d67f754f54", "bytes": 160000, "blocks": 20000},
+  "bc4:channel=2:radius=10": {"fnv": "82ba1cac50f60c12", "bytes": 160000, "blocks": 20000},
+  "bc4:channel=3:radius=04": {"fnv": "a1d74b9a7552cec8", "bytes": 160000, "blocks": 20000},
+  "bc4:channel=3:radius=05": {"fnv": "ba6246d67f754f54", "bytes": 160000, "blocks": 20000},
+  "bc4:channel=3:radius=10": {"fnv": "82ba1cac50f60c12", "bytes": 160000, "blocks": 20000},
+  "bc5:radius=04": {"fnv": "4d160e7cf28a394d", "bytes": 320000, "blocks": 20000},
+  "bc5:radius=05": {"fnv": "32fc76f7ad61db61", "bytes": 320000, "blocks": 20000},
+  "bc5:radius=10": {"fnv": "fb6825c301d67a01", "bytes": 320000, "blocks": 20000}
+}

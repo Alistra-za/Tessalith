@@ -25,7 +25,8 @@ fn interp_half_6_nv(c0: i32, c1: i32) -> i32 {
 /// Decode one BC1 block to 16 RGBA texels (row-major) at the NVIDIA decoder model: a port of
 /// `rgbcx::unpack_bc1(.., set_alpha = true, cBC1NVidia)` (`rgbcx.cpp`: `unpack_bc1_block_colors` and
 /// `unpack_bc1`, the `cBC1NVidia` cases, plus the four `interp_*_nv` helpers). rgbcx is MIT or public domain.
-/// Equal to `encoders_sys::bc1_decode_block(block, Bc1Model::Nvidia)` for every block (Note HX1).
+/// Equal to rgbcx's for every block (Note HX1): `engine/tests/dds_read.rs` pins its output, written while it was
+/// compared with the vendored C++ (which left the build after commit e2423519).
 #[inline]
 pub fn bc1_block_nvidia(block: &[u8; 8]) -> [[u8; 4]; 16] {
     let l = u32::from(block[0]) | (u32::from(block[1]) << 8);
@@ -335,7 +336,7 @@ mod tests {
     use super::bc1_block_nvidia;
 
     // Pinned palettes, worked out by hand from the rgbcx formulas. The proof against rgbcx itself is in the
-    // engine's tests (`dds_read.rs`, Note HX1), because this crate cannot link the encoders.
+    // engine's tests (`dds_read.rs`, Note HX1): hash pins written while they compared with the C++.
     const WHITE: [u8; 4] = [255, 255, 255, 255];
     const BLACK: [u8; 4] = [0, 0, 0, 255];
     const CLEAR: [u8; 4] = [0, 0, 0, 0];

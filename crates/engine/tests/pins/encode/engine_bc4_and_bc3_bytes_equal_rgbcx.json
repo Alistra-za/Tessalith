@@ -1,0 +1,4 @@
+{
+  "format=bc3:radius=5:cut=128:perceptual=false": {"fnv": "64113f05179c8b1a", "bytes": 64, "blocks": 4},
+  "format=bc4:channel=0:radius=5": {"fnv": "f94f4d26ad879472", "bytes": 32, "blocks": 4}
+}

@@ -5,7 +5,6 @@ use engine::manifest::*;
 use engine::policy::{JobStatus, ResolvedJob};
 use engine::presets::PresetRegistry;
 use engine::shader::{Shader, ShaderOrigin, ShaderPick};
-use sha2::Digest;
 use std::sync::Arc;
 
 fn record(
@@ -336,20 +335,8 @@ fn encoder_versions_come_from_the_encoders_crate() {
     .unwrap();
     assert_eq!(fixes, format!("{}@sha256:{hash}", v.bc7e_fixes.unwrap()));
     // A manifest from before the rgbcx BC4 round-to-nearest patch must not match, so its BC3/BC4/BC5 re-encode.
-    // The tag hashes the patched rgbcx.h, so an in-place change to the rounding code also re-encodes (T13).
-    let mut both = std::fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../encoders-sys/vendor/bc7enc_rdo/rgbcx.h"
-    ))
-    .unwrap();
-    both.extend(
-        std::fs::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../encoders-sys/vendor/bc7enc_rdo/rgbcx.cpp"
-        ))
-        .unwrap(),
-    );
-    let rgbcx = hex::encode(sha2::Sha256::digest(&both));
+    // The tag's hash is the SHA-256 of the patched rgbcx.h and rgbcx.cpp (T13), frozen when the C++ left the build
+    // after commit e2423519 (`manifest::RGBCX_DIGEST`), so it stays this literal.
     assert_eq!(
         v.rgbcx_patch,
         Some("bc4-round-to-nearest+bc4-search+bc1-dual+bc4-guard-cut+bc1-alpha+bc1-perceptual")
@@ -357,10 +344,7 @@ fn encoder_versions_come_from_the_encoders_crate() {
     assert_eq!(
         e.rgbcx_patch.as_deref(),
         Some(
-            format!(
-                "bc4-round-to-nearest+bc4-search+bc1-dual+bc4-guard-cut+bc1-alpha+bc1-perceptual@sha256:{rgbcx}"
-            )
-            .as_str()
+            "bc4-round-to-nearest+bc4-search+bc1-dual+bc4-guard-cut+bc1-alpha+bc1-perceptual@sha256:14b2900111525b03f1fec6c3d1ae2df6e0024ab34818e3da6dd9dc035f963135"
         )
     );
 }

@@ -3981,7 +3981,7 @@ impl Engine {
             return Ok(summary);
         }
 
-        // Carry 8: rgbcx's mode is global state; set it once before any encode, decode or validate.
+        // Carry 8: the encoders' tables (bc7e, the BC6H profiles) are global state; set them once before any encode.
         encoders_sys::init();
         std::fs::create_dir_all(&req.output_root).map_err(|e| {
             EngineError::Fatal(format!("output root {}: {e}", req.output_root.display()))
@@ -6367,6 +6367,89 @@ mod tests {
                 Current,
                 "undated max against slowest, ev {ev}"
             );
+        }
+    }
+
+    /// The frozen `rgbcx_patch` tag (`manifest::RGBCX_DIGEST`): a record written while the C++ rgbcx was in the build
+    /// carries this exact tag, and stays current on every format the tag reaches, with `--ev` off and on. The tag is
+    /// the literal on disk, never built from `EncoderVersions::current()`.
+    #[test]
+    fn a_record_with_todays_tag_is_current() {
+        use crate::manifest::{output_key, MANIFEST_SCHEMA};
+        const TAG: &str = "bc4-round-to-nearest+bc4-search+bc1-dual+bc4-guard-cut+bc1-alpha+bc1-perceptual@sha256:14b2900111525b03f1fec6c3d1ae2df6e0024ab34818e3da6dd9dc035f963135";
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let src = root.join("rock.png");
+        std::fs::write(&src, b"source bytes").unwrap();
+        let reg = PresetRegistry::builtin().unwrap();
+        let enc = EncoderVersions::current();
+        let mut encoders = serde_json::to_value(&enc).unwrap();
+        encoders["rgbcx_patch"] = TAG.into();
+        let formats = [Format::Bc1, Format::Bc3, Format::Bc4, Format::Bc5];
+        let mut jobs = vec![];
+        let mut lines = String::new();
+        for f in formats {
+            let mut profile = reg.base_profile(Target::Cs, Subtype::Diffuse);
+            profile.format = f;
+            let output = root.join(format!("rock_{f:?}.dds"));
+            std::fs::write(&output, b"dds").unwrap();
+            let line = serde_json::json!({
+                "schema": MANIFEST_SCHEMA,
+                "output": format!("rock_{f:?}.dds"),
+                "source_sha256": sha256_file(&src).unwrap(),
+                "sources": [],
+                "profile_sha256": profile_sha256(&profile).unwrap(),
+                "engine_version": ENGINE_VERSION,
+                "encode_version": crate::manifest::encode_version(profile.subtype),
+                "encoders": encoders,
+                "preset": PresetRef::for_preset(&reg, "cs-quality", None),
+                "bc1_model": BC1_ENCODE_ID,
+                "output_stamp": SourceStamp::of(&output),
+                "validation": { "passed": true, "levels": 7 },
+                "profile": profile,
+            });
+            lines.push_str(&line.to_string());
+            lines.push('\n');
+            jobs.push(ResolvedJob {
+                input: src.clone(),
+                output,
+                game_path: "rock".into(),
+                set_key: "x/rock".into(),
+                profile,
+                provenance: Default::default(),
+                suggestions: vec![],
+                warnings: vec![],
+                status: JobStatus::Ready,
+                suffix_alias: None,
+                source: None,
+                pack: None,
+                bake: None,
+                derive: None,
+                shader: None,
+                cube: None,
+                fill: None,
+                unknown_suffix: false,
+                format_from_preset: false,
+                hdr_source: false,
+            });
+        }
+        std::fs::create_dir_all(root.join("_sdc")).unwrap();
+        std::fs::write(root.join("_sdc").join("manifest.jsonl"), lines).unwrap();
+        let read = Manifest::at(root).read().unwrap();
+        for job in &jobs {
+            let f = job.profile.format;
+            let rec = read
+                .get(&output_key(root, &job.output))
+                .expect("the record is read back");
+            let tag = rec.encoders.as_ref().unwrap().rgbcx_patch.as_deref();
+            assert_eq!(tag, Some(TAG), "{f:?}: the fixture carries the literal");
+            for ev in [false, true] {
+                assert_eq!(
+                    currency(rec, job, &enc, ev),
+                    Currency::Current,
+                    "{f:?}, ev {ev}"
+                );
+            }
         }
     }
 
