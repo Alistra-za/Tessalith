@@ -556,6 +556,55 @@ fn a_later_entry_never_replaces_an_earlier_one() {
     }
 }
 
+/// An entry that loses its place at the first look claims nothing, so a later entry that needs that place as a
+/// folder is written when the folder is already there.
+#[test]
+fn a_losing_first_claim_does_not_block_a_later_entry_that_fits() {
+    let f = Fx::new(vec![
+        e("m", "a", noise(40, 1), false),
+        e("m\\a", "x.nif", noise(60, 2), false),
+    ]);
+    std::fs::create_dir_all(f.dest.join("m").join("a")).unwrap();
+    let r = f.run(Scope::All, Overwrite::No).unwrap();
+    assert!(r.not_written.iter().all(|n| n.item != 1), "{r:?}");
+    assert_eq!(
+        row(&r, 0).why,
+        Why::Blocked(format!(
+            "{} is a link or a folder",
+            f.dest.join("m").join("a").display()
+        ))
+    );
+    assert_eq!(std::fs::read(f.target(1)).unwrap(), f.es[1].data);
+    assert_eq!(r.written, 1, "{r:?}");
+}
+
+/// The same through a short name: `LONGFO~1\b` loses to `longfoldername\b\one.nif` on disk, so it does not stop
+/// `LONGFO~1\b\two.nif`, which lands in the same folder as `one.nif`.
+#[test]
+#[cfg(windows)]
+fn a_short_name_that_loses_on_disk_does_not_block_a_later_entry() {
+    let f = Fx::new(vec![
+        e("longfoldername\\b", "one.nif", noise(64, 1), false),
+        e("LONGFO~1", "b", noise(64, 2), false),
+        e("LONGFO~1\\b", "two.nif", noise(64, 3), false),
+    ]);
+    std::fs::create_dir_all(f.dest.join("longfoldername")).unwrap();
+    if !f.dest.join("LONGFO~1").is_dir() {
+        eprintln!("skipped: no short names on this volume");
+        return;
+    }
+    let r = f.run(Scope::All, Overwrite::No).unwrap();
+    assert_eq!(r.not_written.len(), 1, "{r:?}");
+    assert_eq!(
+        row(&r, 1).why,
+        Why::Blocked("longfoldername\\b\\one.nif needs a folder where this entry is a file".into())
+    );
+    let b = f.dest.join("longfoldername").join("b");
+    assert_eq!(std::fs::read(b.join("one.nif")).unwrap(), f.es[0].data);
+    assert_eq!(std::fs::read(b.join("two.nif")).unwrap(), f.es[2].data);
+    assert_eq!(r.written, 2, "{r:?}");
+}
+
 #[test]
 #[cfg(windows)]
 fn two_names_for_one_file_write_the_first() {

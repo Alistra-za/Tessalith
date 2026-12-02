@@ -160,8 +160,32 @@ fn game_path(s: &str) -> String {
     s.to_ascii_lowercase().replace('/', "\\")
 }
 
-/// The entries in scope, settled without touching the destination: what to write, in record order, and what not to.
+/// The entries in scope, settled by name without touching the destination: what to write, in record order, and what
+/// not to. A preview: `extract` settles every safe entry again on its place on disk, so an entry refused here for a
+/// clash with an earlier one is written when that earlier one loses its place at the first look.
 pub fn plan_extract(
+    archive: &Archive,
+    scope: &Scope,
+) -> Result<(Vec<Claim>, Vec<NotWritten>), String> {
+    let (safe, mut refused) = safe_in_scope(archive, scope)?;
+    let mut tree = Tree::default();
+    let mut claims = vec![];
+    for c in safe {
+        match tree.claim(&c.rel, c.item) {
+            Ok(()) => claims.push(c),
+            Err(block) => refused.push(NotWritten {
+                item: c.item,
+                stored: archive.stored_name(c.item),
+                rel: Some(c.rel),
+                why: block.why(archive),
+            }),
+        }
+    }
+    Ok((claims, in_record_order(refused)))
+}
+
+/// The entries in scope with a safe stored name, in record order, and the unsafe ones as rows.
+fn safe_in_scope(
     archive: &Archive,
     scope: &Scope,
 ) -> Result<(Vec<Claim>, Vec<NotWritten>), String> {
@@ -195,36 +219,21 @@ pub fn plan_extract(
             v
         }
     };
-    let mut tree = Tree::default();
-    let (mut claims, mut refused) = (vec![], vec![]);
+    let (mut safe, mut refused) = (vec![], vec![]);
     for i in in_scope {
         let it = &items[i];
         let folder = &archive.folders()[it.folder as usize];
-        let rel = match safe_rel(folder, &it.name) {
-            Ok(rel) => rel,
-            Err(e) => {
-                refused.push(NotWritten {
-                    item: i,
-                    stored: archive.stored_name(i),
-                    rel: None,
-                    why: Why::Unsafe(e),
-                });
-                continue;
-            }
-        };
-        match tree.claim(&rel, i) {
-            Ok(()) => claims.push(Claim { item: i, rel }),
-            Err(block) => {
-                refused.push(NotWritten {
-                    item: i,
-                    stored: archive.stored_name(i),
-                    rel: Some(rel),
-                    why: block.why(archive),
-                });
-            }
+        match safe_rel(folder, &it.name) {
+            Ok(rel) => safe.push(Claim { item: i, rel }),
+            Err(e) => refused.push(NotWritten {
+                item: i,
+                stored: archive.stored_name(i),
+                rel: None,
+                why: Why::Unsafe(e),
+            }),
         }
     }
-    Ok((claims, refused))
+    Ok((safe, refused))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -290,7 +299,8 @@ pub enum ExtractError {
 pub struct ExtractHooks {
     pub batch_files: Option<usize>,
     pub batch_bytes: Option<u64>,
-    /// Called with the claim's index in the plan after its temp file is written and before it is published.
+    /// Called with the claim's index among the safe entries in scope after its temp file is written and before it is
+    /// published.
     pub after_staging: Option<Box<dyn FnMut(usize) + Send>>,
     /// Abort the process right after this claim's temp file is written (writes `<dest>\reached` first).
     pub abort_after_staging: Option<usize>,
@@ -435,7 +445,7 @@ enum At {
 
 /// A claim that passed the first look and the physical pass.
 struct Job {
-    /// The claim's index in the plan.
+    /// The claim's index among the safe entries in scope.
     k: usize,
     item: usize,
     rel: PathBuf,
@@ -465,7 +475,9 @@ fn run(
     progress: &mut dyn FnMut(Progress),
     hooks: &Hooks,
 ) -> Result<ExtractReport, ExtractError> {
-    let (claims, mut rows) = plan_extract(archive, &opts.scope).map_err(ExtractError::Usage)?;
+    // Every safe entry goes to the first look: record order is settled there, against the entries that actually won
+    // their place on disk, not by `plan_extract`'s name-only preview.
+    let (claims, mut rows) = safe_in_scope(archive, &opts.scope).map_err(ExtractError::Usage)?;
     // One absolute root for every look, staging, publish and replace below, taken before the first filesystem call,
     // so a change of the working directory during the run cannot move them. `absolute` resolves no link, so a
     // destination link stays the user's choice.
