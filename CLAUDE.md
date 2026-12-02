@@ -73,6 +73,7 @@ Build folders fill the drive fast: one reaches 50–170 GB.
 
 ## Where things are
 - `CODING_STANDARDS.md`: judgement rules a reviewer enforces; name it in every review dispatch.
+- `.claude/review-rubric.md`: the tier, reach and "proven" scale for review findings. `sdd-adversary` (after each task review) and `sdd-triage` (before a long plan's final review) grade against it; a task gets at most 2 review rounds.
 - `docs/wiki/`: user-facing behaviour; the GUI pages are `docs/wiki/GUI-*.md` (`docs/gui.md` is a link to them). Update them when the UI changes, following `docs/DOCUMENTATION.md`. `docs/wiki` is the source of the GitHub wiki: after editing it, run `tools\publish-wiki.ps1` (`-Out <dir>` previews the converted pages).
 - `docs/research/`: the measurements behind encoder, mip-filter and coverage choices.
 - `.claude/workflows/*.js`: the saved workflows. Each file's `meta` block and header comment say what it does and which arguments it takes: `trace-debug` (whole-repo bug hunt) and `quality-audit` (whole-repo quality pass) share one section table; `pre-merge-review` and `merge-main`; `ui-proof` (headless proof of one GUI feature); `in-game-capture`; `golden-capture` (NIF team).
