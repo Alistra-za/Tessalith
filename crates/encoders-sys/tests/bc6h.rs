@@ -2703,6 +2703,33 @@ fn search_max_value_witnesses() {
     record_witness_search("in_range_block", in_range_block, 1 << 12, &levels);
 }
 
+/// Narrow-span HDR blocks, `random_strips`' strip (c) as an indexed generator: per channel a random base in
+/// 0x0400..=0x7000, each texel up to 2048 half codes above it. Close spans in two or three channels make more than
+/// one widened variant of modes 2-4 and 6-8 fit. Integer arithmetic only, so the blocks are the same on every machine.
+/// `search_max_peak_wide_witnesses` searches these.
+fn narrow_spans(i: u32) -> [[u16; 4]; 16] {
+    let mut r = Lcg(i.wrapping_mul(0x7FEB_352D) ^ 0x3456_789A);
+    r.next();
+    let mut planes = [[0u16; 16]; 3];
+    for plane in &mut planes {
+        let base = r.range(0x0400, 0x7000) as u32;
+        for v in plane.iter_mut() {
+            *v = (base + r.range(0, 2048) as u32) as u16;
+        }
+    }
+    texels_of(&planes)
+}
+
+/// Records the WIDE3 witness search (`narrow_spans`, `i in 0..1 << 12`, VeryslowPeak and MaxPeak) for
+/// `MAX_PEAK_WIDE_WITNESS`: run it on the patch 0009 objects and on objects built with WIDE3 turned off, and keep an
+/// index whose MaxPeak bytes differ between the two. Run it with `SDC_TEST_AVX512=1` so AVX-512 is included.
+#[test]
+#[ignore = "record the max peak WIDE3 witness: run on the patch 0009 objects and on objects without WIDE3"]
+fn search_max_peak_wide_witnesses() {
+    let levels = [Bc6hLevel::VeryslowPeak, Bc6hLevel::MaxPeak];
+    record_witness_search("narrow_spans", narrow_spans, 1 << 12, &levels);
+}
+
 /// Records the MaxPeak witness search (`two_cluster`, `i in 0..1 << 12`, VeryslowPeak and MaxPeak) for
 /// `MAX_PEAK_WITNESS`. Run it with `SDC_TEST_AVX512=1` so AVX-512 is included.
 #[test]
@@ -2734,6 +2761,19 @@ const MAX_PEAK_WITNESS: (u32, [[u8; 16]; 3]) = (17, [
     [0xbe, 0xb2, 0x2e, 0xe4, 0x61, 0xcc, 0x84, 0x78, 0xd3, 0x58, 0x07, 0x29, 0xb1, 0x5b, 0xcd, 0xfe],
     [0xbe, 0xb2, 0x2e, 0xe4, 0x61, 0xcc, 0x84, 0x78, 0xd3, 0x58, 0x07, 0x29, 0xb1, 0x5b, 0xcd, 0xfe],
     [0xbe, 0xb2, 0x2e, 0xe4, 0x61, 0xcc, 0x84, 0x78, 0xd3, 0x58, 0x07, 0x29, 0xb1, 0x5b, 0xcd, 0xfe],
+]);
+
+/// From `search_max_peak_wide_witnesses`: the `narrow_spans` index and the bytes MaxPeak writes on SSE2, AVX2 and
+/// AVX-512 (in `IspcTarget::ALL` order), the first index whose MaxPeak bytes differ between the patch 0009 objects and
+/// objects built with WIDE3 turned off on all three paths, and are certainly better than VeryslowPeak's (`err_bounds`;
+/// WIDE3 changes 1086 of the 4096 searched on all three, 575 of them certainly better). Without WIDE3, MaxPeak writes
+/// VeryslowPeak's bytes here, so Q3N and REFINE alone do not change this block. Recorded on Windows on an AMD
+/// Ryzen 7 9800X3D, 2026-12-01. The three paths write the same bytes.
+#[rustfmt::skip]
+const MAX_PEAK_WIDE_WITNESS: (u32, [[u8; 16]; 3]) = (1, [
+    [0x1a, 0xb4, 0x3e, 0x60, 0x66, 0xab, 0xb3, 0x39, 0x56, 0xf1, 0x77, 0x04, 0xa3, 0xc3, 0xfe, 0x4e],
+    [0x1a, 0xb4, 0x3e, 0x60, 0x66, 0xab, 0xb3, 0x39, 0x56, 0xf1, 0x77, 0x04, 0xa3, 0xc3, 0xfe, 0x4e],
+    [0x1a, 0xb4, 0x3e, 0x60, 0x66, 0xab, 0xb3, 0x39, 0x56, 0xf1, 0x77, 0x04, 0xa3, 0xc3, 0xfe, 0x4e],
 ]);
 
 /// The witness check: on every path in `paths()`, `blocks(i)` at `level` writes other bytes than at `base`, the level
@@ -2788,6 +2828,18 @@ fn the_max_peak_level_changes_its_witness_block() {
     check_max_witness(
         MAX_PEAK_WITNESS,
         two_cluster,
+        Bc6hLevel::MaxPeak,
+        Bc6hLevel::VeryslowPeak,
+    );
+}
+
+/// WIDE3 (patch 0009, MaxPeak): modes 2-4 and 6-8 try every widened channel, not only the widest and at most one other
+/// (astra #6). Its witness changes only through WIDE3, to a certainly better block, on every path.
+#[test]
+fn the_max_peak_level_tries_every_widened_channel() {
+    check_max_witness(
+        MAX_PEAK_WIDE_WITNESS,
+        narrow_spans,
         Bc6hLevel::MaxPeak,
         Bc6hLevel::VeryslowPeak,
     );

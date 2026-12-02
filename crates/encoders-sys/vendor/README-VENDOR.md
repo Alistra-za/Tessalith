@@ -455,8 +455,9 @@ BC6H bytes of levels 0 to 6 do not change: the pins of `tests/bc6h.rs` pass unch
 port is the spike's kept configuration: level 7 equals the spike's level 7 with NEIGH (item flags 0x200000) on A1k and
 B512 (115 images), and level 8 the spike's level 8 with Q3N, REFINE and WIDE3 (0x1C0000) on `hdr_real` and `hdr_grad`
 (22 images), payload hash for payload hash on SSE2, AVX2 and AVX-512. Pins: `RECORDED_MAX_VALUE`,
-`RECORDED_MAX_PEAK`, and one witness block per level (`the_max_value_level_changes_its_witness_block`,
-`the_max_peak_level_changes_its_witness_block`).
+`RECORDED_MAX_PEAK`, and witness blocks (`the_max_value_level_changes_its_witness_block`,
+`the_max_peak_level_changes_its_witness_block`, and `the_max_peak_level_tries_every_widened_channel`, which only WIDE3
+changes). Turning off any one of Q3N, REFINE or WIDE3 fails a MaxPeak pin or witness.
 
 The rgbcx patches below are a record. The patched C++ (`bc7enc_rdo/rgbcx.h`, `rgbcx.cpp`, `rgbcx_table4.h`) and the
 shim and Rust wrappers over it left the build after commit e2423519; the `bench` branch keeps a copy. `bcenc` ports
