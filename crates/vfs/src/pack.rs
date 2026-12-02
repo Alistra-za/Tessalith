@@ -5,6 +5,7 @@ mod record;
 
 use crate::bsa::MAX_ENTRY;
 use crate::bsa_write::{check_name, write_archive, Entry, NameError, Tally, MAX_FILES};
+pub(crate) use publish::{file_form, new_temp};
 use publish::{Dirs, RecordFile, Run, Stale, Target};
 use rayon::prelude::*;
 use record::{hash_file, tuple_of, Record, Tuple};
@@ -1304,13 +1305,13 @@ const LINKED_RECORD: &str =
 
 /// Whether `m` (from `symlink_metadata`) is a link: on Windows any reparse point, a junction included.
 #[cfg(windows)]
-fn is_link(m: &std::fs::Metadata) -> bool {
+pub(crate) fn is_link(m: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     m.file_attributes() & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
 #[cfg(not(windows))]
-fn is_link(m: &std::fs::Metadata) -> bool {
+pub(crate) fn is_link(m: &std::fs::Metadata) -> bool {
     m.file_type().is_symlink()
 }
 

@@ -653,8 +653,8 @@ fn is_sharing_violation(_: &io::Error) -> bool {
     false
 }
 
-/// A new temp file in `tmp` (Pack's staging folder), named with this run's prefix.
-pub(super) fn new_temp(tmp: &Path, prefix: &str) -> io::Result<tempfile::NamedTempFile> {
+/// A new temp file in `tmp` (Pack's staging folder, or an extract target's folder), named with this run's prefix.
+pub(crate) fn new_temp(tmp: &Path, prefix: &str) -> io::Result<tempfile::NamedTempFile> {
     let dir = temp_dir_form(tmp, prefix)?;
     let mut builder = tempfile::Builder::new();
     builder.prefix(prefix).suffix(".tmp").rand_bytes(RAND_LEN);
@@ -736,7 +736,7 @@ fn temp_dir_form(dir: &Path, prefix: &str) -> io::Result<PathBuf> {
 }
 
 /// The form of a final path for a persist: long at MAX_PATH (260, counting the NUL) or more.
-fn file_form(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn file_form(path: &Path) -> io::Result<PathBuf> {
     if os_len(path)? >= FILE_LIMIT {
         long_form(path)
     } else {

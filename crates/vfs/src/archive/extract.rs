@@ -1,8 +1,16 @@
-//! Which stored names an extract may write and which entries it would write (Note IL2). Nothing here touches the
-//! destination.
-use super::Archive;
+//! Extract (Note IL2): which stored names it may write and which entries it would write (`safe_rel`, `plan_extract`,
+//! which touch nothing on disk), then the run that looks at the destination and writes them (`extract`).
+use super::{Archive, Progress};
+use crate::pack::{file_form, is_link, new_temp};
+use crate::VfsError;
+use rayon::prelude::*;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+#[cfg(feature = "fault-inject")]
+use std::sync::Mutex;
+use tempfile::NamedTempFile;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum UnsafeName {
@@ -207,26 +215,682 @@ pub fn plan_extract(
         match tree.claim(&rel, i) {
             Ok(()) => claims.push(Claim { item: i, rel }),
             Err(block) => {
-                let first = archive.stored_name(block.first);
-                let why = match block.kind {
-                    Block::Same => Why::SamePath(first),
-                    Block::FileAsFolder => {
-                        Why::Blocked(format!("{first} is a file where this entry needs a folder"))
-                    }
-                    Block::FolderAsFile => {
-                        Why::Blocked(format!("{first} needs a folder where this entry is a file"))
-                    }
-                };
                 refused.push(NotWritten {
                     item: i,
                     stored: archive.stored_name(i),
                     rel: Some(rel),
-                    why,
+                    why: block.why(archive),
                 });
             }
         }
     }
     Ok((claims, refused))
+}
+
+#[derive(Debug, Clone, Default)]
+pub enum Overwrite {
+    #[default]
+    No,
+    Listed(std::collections::BTreeMap<PathBuf, Seen>),
+    Any,
+}
+
+pub struct ExtractOptions {
+    pub dest: PathBuf,
+    pub scope: Scope,
+    pub overwrite: Overwrite,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExtractReport {
+    pub written: usize,
+    pub replaced: usize,
+    pub unchanged: usize,
+    /// Of the written and the replaced files.
+    pub bytes: u64,
+    /// Record order.
+    pub not_written: Vec<NotWritten>,
+}
+
+impl ExtractReport {
+    /// The item indices and approvals that replace exactly this report's `Exists` rows. A row whose modified time
+    /// could not be read is left out: such a file can only be replaced with `Overwrite::Any`.
+    pub fn approvals(&self) -> (Vec<usize>, std::collections::BTreeMap<PathBuf, Seen>) {
+        let mut items = vec![];
+        let mut map = std::collections::BTreeMap::new();
+        for n in &self.not_written {
+            if let (Why::Exists(seen), Some(rel)) = (&n.why, &n.rel) {
+                if seen.modified.is_none() {
+                    continue;
+                }
+                items.push(n.item);
+                map.insert(rel.clone(), seen.clone());
+            }
+        }
+        (items, map)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ExtractError {
+    #[error("{0}")]
+    Usage(String),
+    #[error("{}: {source}", path.display())]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("cancelled")]
+    Cancelled(ExtractReport),
+}
+
+/// Test parameters for `extract_with_hooks`.
+#[cfg(feature = "fault-inject")]
+#[derive(Default)]
+pub struct ExtractHooks {
+    pub batch_files: Option<usize>,
+    pub batch_bytes: Option<u64>,
+    /// Called with the claim's index in the plan after its temp file is written and before it is published.
+    pub after_staging: Option<Box<dyn FnMut(usize) + Send>>,
+    /// Abort the process right after this claim's temp file is written (writes `<dest>\reached` first).
+    pub abort_after_staging: Option<usize>,
+    /// Abort the process when half of this claim's bytes are in its temp file (writes `<dest>\reached` first).
+    pub abort_mid_staging: Option<usize>,
+}
+
+/// A batch holds at most this many files or this many bytes (each file's record in the archive plus its decoded size);
+/// a larger file is a batch of its own. Pack's limits (Note IK7).
+const BATCH_FILES: usize = 64;
+const BATCH_BYTES: u64 = 256 << 20;
+
+/// Every temp file extract makes is `<target's folder>\.sdc-extract-<random>.tmp`.
+///
+/// shortcut (accepted limit 1): a killed run leaves its temp file there, and no later run deletes it, because a run
+/// cannot prove the file is its own; upgrade if users report leftovers.
+const TEMP_PREFIX: &str = ".sdc-extract-";
+
+/// `ExtractHooks::after_staging`, called from the batch's workers one at a time.
+#[cfg(feature = "fault-inject")]
+type AfterStaging = Mutex<Box<dyn FnMut(usize) + Send>>;
+
+/// Test parameters an extract runs with: Pack's batch limits and no fault.
+struct Hooks {
+    batch_files: usize,
+    batch_bytes: u64,
+    #[cfg(feature = "fault-inject")]
+    after_staging: Option<AfterStaging>,
+    #[cfg(feature = "fault-inject")]
+    abort_after: Option<usize>,
+    #[cfg(feature = "fault-inject")]
+    abort_mid: Option<usize>,
+}
+
+impl Default for Hooks {
+    fn default() -> Self {
+        Self {
+            batch_files: BATCH_FILES,
+            batch_bytes: BATCH_BYTES,
+            #[cfg(feature = "fault-inject")]
+            after_staging: None,
+            #[cfg(feature = "fault-inject")]
+            abort_after: None,
+            #[cfg(feature = "fault-inject")]
+            abort_mid: None,
+        }
+    }
+}
+
+impl Hooks {
+    /// Writes claim `k`'s bytes to a new temp file in `dir`.
+    ///
+    /// shortcut (accepted limit 2, the owner's ruling of 2026-12-01): the temp file is not flushed (`sync_all`) before
+    /// it is published, so a power loss can leave an empty or short file at a final name; a crash cannot. Upgrade if a
+    /// user reports a damaged file after a power cut.
+    fn stage(&self, dir: &Path, bytes: &[u8], k: usize, dest: &Path) -> io::Result<NamedTempFile> {
+        let mut t = new_temp(dir, TEMP_PREFIX)?;
+        #[cfg(feature = "fault-inject")]
+        if self.abort_mid == Some(k) {
+            t.write_all(&bytes[..bytes.len() / 2])?;
+            reach(dest);
+        }
+        t.write_all(bytes)?;
+        #[cfg(feature = "fault-inject")]
+        {
+            if self.abort_after == Some(k) {
+                reach(dest);
+            }
+            if let Some(f) = &self.after_staging {
+                (f.lock().unwrap_or_else(std::sync::PoisonError::into_inner))(k);
+            }
+        }
+        #[cfg(not(feature = "fault-inject"))]
+        let _ = (k, dest);
+        Ok(t)
+    }
+}
+
+/// Writes `<dest>\reached`, then `std::process::abort()` (no unwinding, no destructors).
+#[cfg(feature = "fault-inject")]
+fn reach(dest: &Path) -> ! {
+    let _ = std::fs::write(dest.join("reached"), b"");
+    std::process::abort();
+}
+
+/// Writes the entries of `opts.scope` below `opts.dest`, never replacing a file `opts.overwrite` does not approve
+/// (Note IL2). `cancelled` is polled before each batch; `progress` is called once per file a batch holds, counting
+/// decoded bytes.
+pub fn extract(
+    archive: &Archive,
+    opts: &ExtractOptions,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    progress: &mut dyn FnMut(Progress),
+) -> Result<ExtractReport, ExtractError> {
+    run(archive, opts, cancelled, progress, &Hooks::default())
+}
+
+/// `extract` with smaller batches and stop points, for tests.
+#[cfg(feature = "fault-inject")]
+#[doc(hidden)]
+pub fn extract_with_hooks(
+    archive: &Archive,
+    opts: &ExtractOptions,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    progress: &mut dyn FnMut(Progress),
+    hooks: ExtractHooks,
+) -> Result<ExtractReport, ExtractError> {
+    let h = Hooks {
+        batch_files: hooks.batch_files.unwrap_or(BATCH_FILES),
+        batch_bytes: hooks.batch_bytes.unwrap_or(BATCH_BYTES),
+        after_staging: hooks.after_staging.map(Mutex::new),
+        abort_after: hooks.abort_after_staging,
+        abort_mid: hooks.abort_mid_staging,
+    };
+    run(archive, opts, cancelled, progress, &h)
+}
+
+/// What the first look found at a target that may be written.
+enum At {
+    Nothing,
+    File(Seen),
+}
+
+/// A claim that passed the first look and the physical pass.
+struct Job {
+    /// The claim's index in the plan.
+    k: usize,
+    item: usize,
+    rel: PathBuf,
+    at: At,
+    /// How many of the folders above the target were real folders at the first look; the rest were missing.
+    depth: usize,
+}
+
+enum Outcome {
+    Written(u64),
+    Replaced(u64),
+    Unchanged,
+}
+
+/// What a run shares with its workers.
+struct Cx<'a> {
+    archive: &'a Archive,
+    dest: &'a Path,
+    overwrite: &'a Overwrite,
+    hooks: &'a Hooks,
+}
+
+fn run(
+    archive: &Archive,
+    opts: &ExtractOptions,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    progress: &mut dyn FnMut(Progress),
+    hooks: &Hooks,
+) -> Result<ExtractReport, ExtractError> {
+    let (claims, mut rows) = plan_extract(archive, &opts.scope).map_err(ExtractError::Usage)?;
+    let dest = opts.dest.as_path();
+    // The destination is the user's choice and may be a link, so it is followed.
+    match std::fs::metadata(dest) {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => {
+            return Err(ExtractError::Usage(format!(
+                "{} is a file, not a folder",
+                dest.display()
+            )))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(dest).map_err(|source| ExtractError::Io {
+                path: dest.to_path_buf(),
+                source,
+            })?;
+        }
+        Err(source) => {
+            return Err(ExtractError::Io {
+                path: dest.to_path_buf(),
+                source,
+            })
+        }
+    }
+
+    // The first look and the physical claims, one entry after another, before any file is written.
+    //
+    // shortcut: a short name that only comes into being during the run (Windows makes one when a folder is created) is
+    // not seen here; a later entry that spells it is caught by the no-replace rule, not by record order. Upgrade if a
+    // user reports a file kept as `Appeared` that an earlier entry of the same run wrote.
+    let mut look = FirstLook::new(dest);
+    let mut tree = Tree::default();
+    let mut jobs = Vec::with_capacity(claims.len());
+    for (k, c) in claims.into_iter().enumerate() {
+        let found =
+            look.first(&c.rel)
+                .and_then(|(at, depth, key)| match tree.claim(&key, c.item) {
+                    Ok(()) => Ok((at, depth)),
+                    Err(b) => Err(b.why(archive)),
+                });
+        match found {
+            Ok((at, depth)) => jobs.push(Job {
+                k,
+                item: c.item,
+                rel: c.rel,
+                at,
+                depth,
+            }),
+            Err(why) => rows.push(NotWritten {
+                item: c.item,
+                stored: archive.stored_name(c.item),
+                rel: Some(c.rel),
+                why,
+            }),
+        }
+    }
+
+    let sized: Vec<Result<super::Sizes, VfsError>> =
+        jobs.iter().map(|j| archive.sizes(j.item)).collect();
+    let mut done = Progress {
+        files_total: jobs.len(),
+        bytes_total: sized.iter().flatten().map(|s| s.decoded).sum(),
+        ..Progress::default()
+    };
+    let cx = Cx {
+        archive,
+        dest,
+        overwrite: &opts.overwrite,
+        hooks,
+    };
+    let mut report = ExtractReport::default();
+    let mut start = 0;
+    while start < jobs.len() {
+        if cancelled() {
+            report.not_written = in_record_order(rows);
+            return Err(ExtractError::Cancelled(report));
+        }
+        let mut end = start;
+        let mut bytes = 0u64;
+        while end < jobs.len() && end - start < hooks.batch_files.max(1) {
+            // A file whose sizes fail is not read, so it weighs nothing.
+            let w = sized[end].as_ref().map_or(0, |s| {
+                archive.bsa.entries[jobs[end].item].size as u64 + s.decoded
+            });
+            if end > start && bytes + w > hooks.batch_bytes {
+                break;
+            }
+            bytes += w;
+            end += 1;
+        }
+        let outs: Vec<Result<Outcome, Why>> = (start..end)
+            .into_par_iter()
+            .map(|j| one(&cx, &jobs[j], &sized[j]))
+            .collect();
+        for (j, out) in (start..end).zip(outs) {
+            match out {
+                Ok(Outcome::Written(n)) => {
+                    report.written += 1;
+                    report.bytes += n;
+                }
+                Ok(Outcome::Replaced(n)) => {
+                    report.replaced += 1;
+                    report.bytes += n;
+                }
+                Ok(Outcome::Unchanged) => report.unchanged += 1,
+                Err(why) => rows.push(NotWritten {
+                    item: jobs[j].item,
+                    stored: archive.stored_name(jobs[j].item),
+                    rel: Some(jobs[j].rel.clone()),
+                    why,
+                }),
+            }
+            done.files_done += 1;
+            done.bytes_done += sized[j].as_ref().map_or(0, |s| s.decoded);
+            progress(done);
+        }
+        start = end;
+    }
+    report.not_written = in_record_order(rows);
+    Ok(report)
+}
+
+fn in_record_order(mut rows: Vec<NotWritten>) -> Vec<NotWritten> {
+    rows.sort_by_key(|r| r.item);
+    rows
+}
+
+fn io_why(path: &Path, e: io::Error) -> Why {
+    Why::Io(format!("{}: {e}", path.display()))
+}
+
+fn link_or_folder(path: &Path) -> Why {
+    Why::Blocked(format!("{} is a link or a folder", path.display()))
+}
+
+fn not_a_folder(path: &Path) -> Why {
+    Why::Blocked(format!("{} is not a folder", path.display()))
+}
+
+/// What is at a path, read without following a link.
+enum Found {
+    Nothing,
+    File(Seen),
+    LinkOrFolder,
+}
+
+fn seen_of(m: &std::fs::Metadata) -> Seen {
+    Seen {
+        len: m.len(),
+        modified: m.modified().ok(),
+    }
+}
+
+fn look(p: &Path) -> io::Result<Found> {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if is_link(&m) || !m.is_file() => Ok(Found::LinkOrFolder),
+        Ok(m) => Ok(Found::File(seen_of(&m))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Found::Nothing),
+        Err(e) => Err(e),
+    }
+}
+
+/// A folder level below the destination, as the first look found it.
+#[derive(Clone)]
+enum Level {
+    Dir,
+    Missing,
+    Bad(Why),
+}
+
+/// The first look, with each folder looked at and canonicalised once.
+struct FirstLook<'a> {
+    dest: &'a Path,
+    levels: HashMap<PathBuf, Level>,
+    canon: HashMap<PathBuf, PathBuf>,
+}
+
+impl<'a> FirstLook<'a> {
+    fn new(dest: &'a Path) -> Self {
+        Self {
+            dest,
+            levels: HashMap::new(),
+            canon: HashMap::new(),
+        }
+    }
+
+    /// What is at `rel`'s target, how many folders above it exist, and its physical key: the canonical path of the
+    /// deepest part that exists (the target itself when it is a file, since a file has a short name too) and the
+    /// parts below it. Nothing is created and no link is followed below the destination.
+    ///
+    /// shortcut (accepted limit 8): a folder swapped for a link after this look is out of scope (accidental change,
+    /// not tampering); upgrade if a user reports a write through a link made during a run.
+    fn first(&mut self, rel: &Path) -> Result<(At, usize, PathBuf), Why> {
+        let folders = rel.parent().unwrap_or(Path::new(""));
+        let count = folders.components().count();
+        let mut dir = self.dest.to_path_buf();
+        let mut depth = 0;
+        for part in folders.components() {
+            dir.push(part);
+            let level = match self.levels.get(&dir) {
+                Some(l) => l.clone(),
+                None => {
+                    let l = match std::fs::symlink_metadata(&dir) {
+                        Ok(m) if m.is_dir() && !is_link(&m) => Level::Dir,
+                        Ok(_) => Level::Bad(not_a_folder(&dir)),
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => Level::Missing,
+                        Err(e) => Level::Bad(io_why(&dir, e)),
+                    };
+                    self.levels.insert(dir.clone(), l.clone());
+                    l
+                }
+            };
+            match level {
+                Level::Dir => depth += 1,
+                Level::Missing => break,
+                Level::Bad(why) => return Err(why),
+            }
+        }
+        let target = self.dest.join(rel);
+        let at = if depth < count {
+            At::Nothing
+        } else {
+            match look(&target) {
+                Ok(Found::Nothing) => At::Nothing,
+                Ok(Found::File(s)) => At::File(s),
+                Ok(Found::LinkOrFolder) => return Err(link_or_folder(&target)),
+                Err(e) => return Err(io_why(&target, e)),
+            }
+        };
+        let key = match at {
+            // Every level above it is a real folder and it is a regular file, so this follows no link.
+            At::File(_) => std::fs::canonicalize(&target).map_err(|e| io_why(&target, e))?,
+            At::Nothing => {
+                let mut existing = self.dest.to_path_buf();
+                existing.extend(rel.components().take(depth));
+                let mut key = match self.canon.get(&existing) {
+                    Some(c) => c.clone(),
+                    None => {
+                        let c =
+                            std::fs::canonicalize(&existing).map_err(|e| io_why(&existing, e))?;
+                        self.canon.insert(existing, c.clone());
+                        c
+                    }
+                };
+                key.extend(rel.components().skip(depth));
+                key
+            }
+        };
+        Ok((at, depth, key))
+    }
+}
+
+/// Reads, decodes and writes one file of a batch.
+fn one(cx: &Cx, job: &Job, sizes: &Result<super::Sizes, VfsError>) -> Result<Outcome, Why> {
+    if let Err(e) = sizes {
+        return Err(Why::Corrupt(e.to_string()));
+    }
+    let bytes = match cx.archive.read(job.item) {
+        Ok(b) => b,
+        Err(VfsError::Io(e)) => return Err(io_why(cx.archive.path(), e)),
+        Err(e) => return Err(Why::Corrupt(e.to_string())),
+    };
+    let target = cx.dest.join(&job.rel);
+    match &job.at {
+        At::Nothing => write_new(cx, job, &target, &bytes),
+        At::File(first) => over_file(cx, job, &target, &bytes, first),
+    }
+}
+
+/// A target that was empty at the first look: the missing folders are made, and the file is published without
+/// replacing anything.
+fn write_new(cx: &Cx, job: &Job, target: &Path, bytes: &[u8]) -> Result<Outcome, Why> {
+    let folders = job.rel.parent().unwrap_or(Path::new("")).components();
+    let mut dir = cx.dest.to_path_buf();
+    dir.extend(folders.clone().take(job.depth));
+    for part in folders.skip(job.depth) {
+        dir.push(part);
+        match std::fs::create_dir(&dir) {
+            Ok(()) => {}
+            // Another worker made it meanwhile, or something else did.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                match std::fs::symlink_metadata(&dir) {
+                    Ok(m) if m.is_dir() && !is_link(&m) => {}
+                    Ok(_) => return Err(not_a_folder(&dir)),
+                    Err(e) => return Err(io_why(&dir, e)),
+                }
+            }
+            Err(e) => return Err(io_why(&dir, e)),
+        }
+    }
+    let parent = target.parent().unwrap_or(cx.dest);
+    let t = cx
+        .hooks
+        .stage(parent, bytes, job.k, cx.dest)
+        .map_err(|e| io_why(target, e))?;
+    publish_new(t, target, bytes.len() as u64)
+}
+
+/// Publishes `t` at `target` without replacing anything. A name taken meanwhile is never replaced: a file there is
+/// `Appeared`, a link or folder `Blocked`; an occupant that left again gets one more try.
+fn publish_new(t: NamedTempFile, target: &Path, len: u64) -> Result<Outcome, Why> {
+    let to = file_form(target).map_err(|e| io_why(target, e))?;
+    let e = match t.persist_noclobber(&to) {
+        Ok(_) => return Ok(Outcome::Written(len)),
+        Err(e) => e,
+    };
+    let t = taken(target, e)?;
+    match t.persist_noclobber(&to) {
+        Ok(_) => Ok(Outcome::Written(len)),
+        // Taken again, even if it left once more.
+        Err(e) => taken(target, e).and(Err(Why::Appeared)),
+    }
+}
+
+/// Why a no-clobber publish at `target` failed; the temp file back when the name was taken and is free again.
+fn taken(target: &Path, e: tempfile::PersistError) -> Result<NamedTempFile, Why> {
+    let was_taken = e.error.kind() == io::ErrorKind::AlreadyExists;
+    match look(target) {
+        Ok(Found::LinkOrFolder) => Err(link_or_folder(target)),
+        Ok(Found::File(_)) if was_taken => Err(Why::Appeared),
+        Ok(Found::Nothing) if was_taken => Ok(e.file),
+        Ok(_) => Err(io_why(target, e.error)),
+        Err(le) => Err(io_why(target, le)),
+    }
+}
+
+/// A target that held a regular file at the first look: kept when it holds these bytes, listed when it differs, and
+/// replaced only when the mode approves it and it is still the file approved.
+fn over_file(
+    cx: &Cx,
+    job: &Job,
+    target: &Path,
+    bytes: &[u8],
+    first: &Seen,
+) -> Result<Outcome, Why> {
+    let now = match compare(target, bytes).map_err(|e| io_why(target, e))? {
+        Compared::Gone => return write_new(cx, job, target, bytes),
+        Compared::LinkOrFolder => return Err(link_or_folder(target)),
+        Compared::Same => return Ok(Outcome::Unchanged),
+        Compared::Differs(now) => now,
+    };
+    // shortcut (accepted limit 4): "still the file the list showed" is its size and modified time, not a hash, and a
+    // file whose time cannot be read never counts as seen; upgrade if a user reports a replaced edit.
+    let approved = match cx.overwrite {
+        Overwrite::No => false,
+        Overwrite::Any => true,
+        Overwrite::Listed(map) => first.modified.is_some() && map.get(&job.rel) == Some(first),
+    };
+    if !approved {
+        return Err(Why::Exists(now));
+    }
+    let parent = target.parent().unwrap_or(cx.dest);
+    let t = cx
+        .hooks
+        .stage(parent, bytes, job.k, cx.dest)
+        .map_err(|e| io_why(target, e))?;
+    match look(target).map_err(|e| io_why(target, e))? {
+        Found::Nothing => publish_new(t, target, bytes.len() as u64),
+        Found::LinkOrFolder => Err(link_or_folder(target)),
+        Found::File(last) => {
+            if matches!(cx.overwrite, Overwrite::Listed(_)) && last != *first {
+                return Err(Why::Exists(last));
+            }
+            // shortcut (accepted limit 3): this last look and the replacing rename are two steps, so a program that
+            // rewrites the file in between loses that write, as with every `write_atomic` export; upgrade to a
+            // handle-held check if a user reports a lost edit.
+            let to = file_form(target).map_err(|e| io_why(target, e))?;
+            t.persist(&to).map_err(|e| io_why(target, e.error))?;
+            Ok(Outcome::Replaced(bytes.len() as u64))
+        }
+    }
+}
+
+enum Compared {
+    Gone,
+    LinkOrFolder,
+    Same,
+    Differs(Seen),
+}
+
+/// Opens the entry at `target` itself and compares it with `bytes`; the kind and `Seen` come from that handle, so the
+/// file compared is the file looked at.
+fn compare(target: &Path, bytes: &[u8]) -> io::Result<Compared> {
+    #[cfg(not(windows))]
+    match std::fs::symlink_metadata(target) {
+        Ok(m) if is_link(&m) || !m.is_file() => return Ok(Compared::LinkOrFolder),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Compared::Gone),
+        Err(e) => return Err(e),
+    }
+    let f = match open_no_follow(target) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Compared::Gone),
+        Err(e) => return Err(e),
+    };
+    let m = f.metadata()?;
+    if is_link(&m) || !m.is_file() {
+        return Ok(Compared::LinkOrFolder);
+    }
+    if m.len() == bytes.len() as u64 && holds(&f, bytes)? {
+        Ok(Compared::Same)
+    } else {
+        Ok(Compared::Differs(seen_of(&m)))
+    }
+}
+
+/// Whether reading `f` to its end gives exactly `want`.
+fn holds(mut f: &File, want: &[u8]) -> io::Result<bool> {
+    let mut buf = vec![0u8; want.len().clamp(1, 64 * 1024)];
+    let mut at = 0;
+    loop {
+        let n = match f.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if n == 0 {
+            return Ok(at == want.len());
+        }
+        if want.get(at..at + n) != Some(&buf[..n]) {
+            return Ok(false);
+        }
+        at += n;
+    }
+}
+
+/// Read access to the entry itself: `FILE_FLAG_OPEN_REPARSE_POINT` opens a link, not its target, and
+/// `FILE_FLAG_BACKUP_SEMANTICS` lets a folder or junction open so it can be told apart.
+#[cfg(windows)]
+fn open_no_follow(p: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(p)
+}
+
+/// shortcut: elsewhere the entry is looked at first and then opened by name, which follows a link swapped in
+/// between; upgrade to `O_NOFOLLOW` if extract is used outside Windows.
+#[cfg(not(windows))]
+fn open_no_follow(p: &Path) -> io::Result<File> {
+    File::open(p)
 }
 
 /// The claimed paths as a tree of lower-cased parts (`str::to_lowercase`, an approximation of how Windows compares
@@ -252,6 +916,22 @@ enum Block {
 struct Blocked {
     kind: Block,
     first: usize,
+}
+
+impl Blocked {
+    /// The reason, naming the earlier entry's stored name.
+    fn why(&self, archive: &Archive) -> Why {
+        let first = archive.stored_name(self.first);
+        match self.kind {
+            Block::Same => Why::SamePath(first),
+            Block::FileAsFolder => {
+                Why::Blocked(format!("{first} is a file where this entry needs a folder"))
+            }
+            Block::FolderAsFile => {
+                Why::Blocked(format!("{first} needs a folder where this entry is a file"))
+            }
+        }
+    }
 }
 
 impl Tree {
