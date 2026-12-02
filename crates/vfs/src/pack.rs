@@ -4,7 +4,7 @@ mod publish;
 mod record;
 
 use crate::bsa::MAX_ENTRY;
-use crate::bsa_write::{check_name, write_archive, Entry, NameError, Tally, MAX_FILES};
+use crate::bsa_write::{check_name, write_archive, Body, Entry, NameError, Tally, MAX_FILES};
 pub(crate) use publish::{file_form, new_temp};
 use publish::{Dirs, RecordFile, Run, Stale, Target};
 use rayon::prelude::*;
@@ -982,14 +982,8 @@ fn compress_one(c: &Candidate, data: Option<Vec<u8>>) -> Result<Option<(Vec<u8>,
     let Some(data) = data else {
         return Ok(None);
     };
-    let mut frame = Vec::new();
     // The length read, which is the length the entry declares, not the size the walk saw.
-    let compress = if data.len() > INDEPENDENT_ABOVE {
-        lz4f::compress_frame_independent
-    } else {
-        lz4f::compress_frame
-    };
-    compress(&data, &mut frame).map_err(|e| PackError::Compress {
+    let frame = lz4_frame(&data).map_err(|e| PackError::Compress {
         name: c.name.clone(),
         msg: e.to_string(),
     })?;
@@ -999,7 +993,19 @@ fn compress_one(c: &Candidate, data: Option<Vec<u8>>) -> Result<Option<(Vec<u8>,
 /// An entry decoding to more than this many bytes is stored as an LZ4 frame of independent 64 KiB blocks, which the
 /// Faster Archives mod decodes in parallel; up to it the entry keeps `lz4f::compress_frame` (owner, "Default on cheaper
 /// form, 3.3"; Note IK10).
-const INDEPENDENT_ABOVE: usize = 256 * 1024;
+pub(crate) const INDEPENDENT_ABOVE: usize = 256 * 1024;
+
+/// One LZ4 frame of `data` by the IK10 rule: independent blocks above `INDEPENDENT_ABOVE` bytes.
+pub(crate) fn lz4_frame(data: &[u8]) -> Result<Vec<u8>, lz4f::Error> {
+    let mut frame = Vec::new();
+    let compress = if data.len() > INDEPENDENT_ABOVE {
+        lz4f::compress_frame_independent
+    } else {
+        lz4f::compress_frame
+    };
+    compress(data, &mut frame)?;
+    Ok(frame)
+}
 
 /// A finished archive in `_sdc\tmp\`.
 struct Archive {
@@ -1045,8 +1051,10 @@ impl Fill<'_> {
         })?;
         let entry = Entry {
             name: c.name.clone(),
-            frame_len,
-            orig_len,
+            body: Body::Lz4 {
+                frame_len,
+                orig_len,
+            },
         };
         loop {
             let len = match self.tally.len_with(&entry) {
@@ -1554,6 +1562,43 @@ mod tests {
         let data = read_capped(&c[0], MAX_ENTRY).unwrap().unwrap();
         assert_eq!(data.len(), 100);
         assert!(data.capacity() < 1000, "capacity {}", data.capacity());
+    }
+
+    #[test]
+    fn lz4_frame_switches_at_the_limit() {
+        // A 1000-byte pseudo-random run repeated: it compresses, so a frame of either kind holds several blocks.
+        let mut s = 0x9E37_79B9_7F4A_7C15u64;
+        let run: Vec<u8> = (0..1000)
+            .map(|_| {
+                s ^= s << 13;
+                s ^= s >> 7;
+                s ^= s << 17;
+                s as u8
+            })
+            .collect();
+        // The descriptor's FLG byte (after the 4-byte magic) carries block independence as bit 0x20.
+        // (`common::frame_is_independent` is the same check; a unit test cannot reach `tests/common`.)
+        let independent = |f: &[u8]| {
+            assert_eq!(f[0..4], [0x04, 0x22, 0x4D, 0x18], "LZ4 frame magic");
+            f[4] & 0x20 != 0
+        };
+        for (len, want) in [(INDEPENDENT_ABOVE, false), (INDEPENDENT_ABOVE + 1, true)] {
+            assert_eq!(len, if want { 262_145 } else { 262_144 });
+            let data: Vec<u8> = run.iter().copied().cycle().take(len).collect();
+            let frame = lz4_frame(&data).unwrap();
+            assert_eq!(
+                independent(&frame),
+                want,
+                "{len} bytes: FLG {:#04x}",
+                frame[4]
+            );
+            assert!(
+                frame.len() < len / 4,
+                "{len} bytes stored in {}",
+                frame.len()
+            );
+            assert_eq!(lz4f::decompress_frame(&frame, len).unwrap(), data, "{len}");
+        }
     }
 
     #[test]

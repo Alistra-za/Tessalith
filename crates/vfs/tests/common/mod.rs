@@ -109,3 +109,21 @@ pub fn noise(len: usize, seed: u64) -> Vec<u8> {
 pub fn compressible(len: usize, seed: u64) -> Vec<u8> {
     noise(64, seed).into_iter().cycle().take(len).collect()
 }
+
+/// Whether the LZ4 frame's descriptor (the FLG byte after the magic) has the block-independence bit (0x20).
+pub fn frame_is_independent(frame: &[u8]) -> bool {
+    assert_eq!(frame[0..4], [0x04, 0x22, 0x4D, 0x18], "LZ4 frame magic");
+    frame[4] & 0x20 != 0
+}
+
+// Also keeps `frame_is_independent` in use in every test binary that includes this file.
+#[test]
+fn frame_is_independent_reads_the_descriptor() {
+    // Over one 64 KiB block: liblz4 marks a frame of a single block independent whichever call made it.
+    let data = compressible(100_000, 1);
+    let (mut linked, mut independent) = (Vec::new(), Vec::new());
+    lz4f::compress_frame(&data, &mut linked).unwrap();
+    lz4f::compress_frame_independent(&data, &mut independent).unwrap();
+    assert!(!frame_is_independent(&linked));
+    assert!(frame_is_independent(&independent));
+}
