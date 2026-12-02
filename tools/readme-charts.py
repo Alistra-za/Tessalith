@@ -220,15 +220,15 @@ SPEED = {
     "bc6h": [0.0546, None, 0.1899, 2.7231, None, 10.6926],
 }
 # s/Mpix of Tessalith's `max` (encoder.bc45_search_radius = "max"), speed-2026-12-01-max, whose sdc-default control rows
-# read within 3% of SPEED. On BC1 and BC6H `max` writes the default's bytes, so they have no row.
+# read within 3% of SPEED. On BC1 `max` writes the default's bytes, and BC6H `max` (a deeper search, Note NG) postdates these measurements, so neither has a row.
 MAX_SPEED = {"bc3": 0.1152, "bc4": 0.0873, "bc5": 0.2156}
 FORMATS_DESC = (
     "Back-to-back bar charts for BC1, BC3, BC4, BC5 and BC6H. Left bars show encode speed in seconds per "
     "megapixel on a log scale, shorter is faster. Right bars show each encoder's PSNR difference from "
     "Tessalith's default on that format's own images. Against the other encoders, Tessalith's default "
     "scores highest or level on every format; its BC1 fast setting scores 0.1 dB lower in about 55% of the time, "
-    "and its max setting gains 0.03 to 0.30 dB on BC3, BC4 and BC5 in 2.8 to 5.7 times the time (on BC1 and BC6H max writes the default's "
-    "bytes). texconv is the fastest on "
+    "and its max setting gains 0.03 to 0.30 dB on BC3, BC4 and BC5 in 2.8 to 5.7 times the time (on BC1 max writes the default's "
+    "bytes; BC6H max, added after these measurements, is not charted). texconv is the fastest on "
     "BC3, BC4 and BC5, NVTT the slowest on BC4 and BC5, texconv's CPU path the slowest on BC6H, and "
     "Tessalith's BC6H the fastest timed.")
 FORMATS_DESC_PART = ("Back-to-back bar charts for %s: encode speed in seconds per megapixel on a log scale on "
@@ -277,7 +277,7 @@ FORMAT_GROUPS = [
         ("Compressonator", VIOLET, False, SPEED["bc5"][4], (46.87, None)),
         ("texconv (CPU)", MAGENTA, False, SPEED["bc5"][5], (45.51, None)),
     ]),
-    ("BC6H HDR", "multi-exposure PSNR, 18 HDR images. max = default", [
+    ("BC6H HDR", "multi-exposure PSNR, 18 HDR images. 3.2 build, no max row", [
         ("Tessalith default", BLUE, True, SPEED["bc6h"][0], (50.42, None)),
         ("Intel ISPC veryslow", ORANGE, False, SPEED["bc6h"][2], (50.38, None)),
         ("NVTT 3 -production", AQUA, False, SPEED["bc6h"][3], (48.00, None)),

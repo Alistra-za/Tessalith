@@ -58,7 +58,7 @@ Each format uses the encoder that measured best. Why, with the numbers: [Researc
 
 ### Other formats
 
-![Back-to-back bar charts for BC1, BC3, BC4, BC5 and BC6H. Left bars show encode speed in seconds per megapixel on a log scale, shorter is faster. Right bars show each encoder's PSNR difference from Tessalith's default on that format's own images. Against the other encoders, Tessalith's default scores highest or level on every format; its BC1 fast setting scores 0.1 dB lower in about 55% of the time, and its max setting gains 0.03 to 0.30 dB on BC3, BC4 and BC5 in 2.8 to 5.7 times the time (on BC1 and BC6H max writes the default's bytes). texconv is the fastest on BC3, BC4 and BC5, NVTT the slowest on BC4 and BC5, texconv's CPU path the slowest on BC6H, and Tessalith's BC6H the fastest timed.](docs/img/encoder-formats.svg)
+![Back-to-back bar charts for BC1, BC3, BC4, BC5 and BC6H. Left bars show encode speed in seconds per megapixel on a log scale, shorter is faster. Right bars show each encoder's PSNR difference from Tessalith's default on that format's own images. Against the other encoders, Tessalith's default scores highest or level on every format; its BC1 fast setting scores 0.1 dB lower in about 55% of the time, and its max setting gains 0.03 to 0.30 dB on BC3, BC4 and BC5 in 2.8 to 5.7 times the time (on BC1 max writes the default's bytes; BC6H max, added after these measurements, is not charted). texconv is the fastest on BC3, BC4 and BC5, NVTT the slowest on BC4 and BC5, texconv's CPU path the slowest on BC6H, and Tessalith's BC6H the fastest timed.](docs/img/encoder-formats.svg)
 
 Each format has its own images, so compare bars within a format only.
 

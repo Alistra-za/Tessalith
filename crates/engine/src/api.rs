@@ -1462,8 +1462,8 @@ fn old_max(e: &ManifestEntry) -> bool {
     record_age(&e.engine_version, MAX_WAS_SLOWEST_THROUGH) != RecordAge::New
 }
 
-/// How hard format `f` searches at `effort`: BC7 by its bc7e level, BC6H by its ISPC level (`slowest` and `max`
-/// share one); `None` for the formats that do not read it.
+/// How hard format `f` searches at `effort`: BC7 by its bc7e level, BC6H by its ISPC level (`slowest` ranks 5 and both
+/// `max` levels, `MaxValue` and `MaxPeak`, rank 6); `None` for the formats that do not read it.
 fn effort_rank(f: Format, effort: Effort) -> Option<u8> {
     use encoders_sys::Bc6hLevel as L;
     match f {
