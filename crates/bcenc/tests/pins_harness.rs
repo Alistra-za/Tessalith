@@ -66,6 +66,19 @@ fn pins_reject_a_duplicate_key() {
     }
 }
 
+/// A saved pin file that holds a key twice is refused when it is read, never collapsed to one of its entries (RX-C16).
+#[test]
+fn pins_reject_a_duplicate_key_in_the_file() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let e = format!("{{\"fnv\": \"{FNV_A}\", \"bytes\": 1, \"blocks\": 1}}");
+    let text = format!("{{\n  \"k\": {e},\n  \"k\": {e}\n}}\n");
+    std::fs::write(dir.path().join("t.json"), text).expect("pin file");
+    let text = panic_text(|| {
+        Pins::open_with(dir.path(), "t", Mode::Check);
+    });
+    assert!(text.contains("\"k\" twice"), "{text}");
+}
+
 #[test]
 fn pins_reject_a_duplicate_range_completion() {
     for mode in [Mode::Check, Mode::Accept] {
@@ -155,19 +168,19 @@ fn pins_accept_writes_sorted_keys() {
 fn accept_mode_is_refused_under_ci() {
     for ci in ["true", "1", "false"] {
         let text = panic_text(|| {
-            Mode::from_vars(Some("1"), Some(OsStr::new(ci)));
+            Mode::from_vars(Some(OsStr::new("1")), Some(OsStr::new(ci)));
         });
         assert!(text.contains("CI"), "CI={ci}: {text}");
     }
-    assert_eq!(Mode::from_vars(Some("1"), None), Mode::Accept);
+    assert_eq!(Mode::from_vars(Some(OsStr::new("1")), None), Mode::Accept);
     assert_eq!(
-        Mode::from_vars(Some("1"), Some(OsStr::new(""))),
+        Mode::from_vars(Some(OsStr::new("1")), Some(OsStr::new(""))),
         Mode::Accept
     );
     assert_eq!(Mode::from_vars(None, Some(OsStr::new("true"))), Mode::Check);
     assert_eq!(Mode::from_vars(None, None), Mode::Check);
     let text = panic_text(|| {
-        Mode::from_vars(Some("yes"), None);
+        Mode::from_vars(Some(OsStr::new("yes")), None);
     });
     assert!(text.contains("must be 1 or unset"), "{text}");
 }
@@ -187,7 +200,7 @@ fn accept_mode_is_refused_under_a_non_unicode_ci() {
     };
     assert!(ci.to_str().is_none(), "the fixture is not valid Unicode");
     let text = panic_text(|| {
-        Mode::from_vars(Some("1"), Some(&ci));
+        Mode::from_vars(Some(OsStr::new("1")), Some(&ci));
     });
     assert!(text.contains("refused when CI is set"), "{text}");
 }

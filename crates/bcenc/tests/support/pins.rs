@@ -4,13 +4,14 @@
 //! output bytes in order, their count, and the blocks they came from. A key names every input that distinguishes its
 //! case (stream, channel, mode, level, weights, radius, cut, mask), never a code path.
 //!
-//! The mode is `SDC_ACCEPT_PINS`: `1` accepts, unset checks, any other value panics, and accept panics when `CI` is
+//! The mode is `SDC_ACCEPT_PINS`: `1` accepts, unset checks, any other value panics (one that is not valid Unicode
+//! too), and accept panics when `CI` is
 //! set (`Mode::from_env`, also the mode of the bc3 every-cut schedule and the corpus baselines). Both modes panic at
 //! once on a key observed twice, and `finish` checks the observations against the test's expected list (every key with its blocks
 //! and bytes, built from the generator parameters) and fails a run that observed no block. Accept then writes the
 //! file, and writes nothing on any difference;
-//! check compares every key with the file and fails on a changed hash or count, a key the file lacks ("missing") and a
-//! pinned key the run did not observe ("unused"), naming each with both values.
+//! check refuses a file that holds a key twice, compares every key with the file and fails on a changed hash or count,
+//! a key the file lacks ("missing") and a pinned key the run did not observe ("unused"), naming each with both values.
 //!
 //! Two identical copies (line endings aside): `bcenc/tests/support/pins.rs` and `engine/tests/support/pins.rs`;
 //! `engine/tests/pins_harness.rs` fails when they differ, so change both. Each is shared through `#[path]` by its
@@ -50,18 +51,19 @@ pub enum Mode {
 impl Mode {
     /// [`Mode::from_vars`] of `SDC_ACCEPT_PINS` and `CI`.
     pub fn from_env() -> Mode {
-        let accept = std::env::var("SDC_ACCEPT_PINS").ok();
+        let accept = std::env::var_os("SDC_ACCEPT_PINS");
         let ci = std::env::var_os("CI");
         Mode::from_vars(accept.as_deref(), ci.as_deref())
     }
 
     /// The mode of `SDC_ACCEPT_PINS` = `accept` and `CI` = `ci`: `1` is `Accept`, unset is `Check`; any other value
-    /// panics, and so does `Accept` under a non-empty `CI` (any value, `false` and one that is not valid Unicode too):
-    /// CI only checks pins, it never writes them. Every caller reads the mode before it opens a file, so a refused run touches none.
-    pub fn from_vars(accept: Option<&str>, ci: Option<&std::ffi::OsStr>) -> Mode {
+    /// panics (one that is not valid Unicode too), and so does `Accept` under a non-empty `CI` (any value, `false` and
+    /// one that is not valid Unicode too): CI only checks pins, it never writes them. Every caller reads the mode before
+    /// it opens a file, so a refused run touches none.
+    pub fn from_vars(accept: Option<&std::ffi::OsStr>, ci: Option<&std::ffi::OsStr>) -> Mode {
         match accept {
             None => Mode::Check,
-            Some("1") => match ci {
+            Some(v) if v == std::ffi::OsStr::new("1") => match ci {
                 Some(c) if !c.is_empty() => panic!(
                     "SDC_ACCEPT_PINS=1 is refused when CI is set (CI={c:?}): CI checks pins, it never accepts them"
                 ),
@@ -316,6 +318,13 @@ fn read(file: &Path) -> BTreeMap<String, Entry> {
     let Some(map) = value.as_object() else {
         panic!("{}: not a JSON object", file.display());
     };
+    // `serde_json::Value` keeps one entry of a repeated key, so the keys are counted on the text.
+    let mut seen = std::collections::BTreeSet::new();
+    for key in top_level_keys(&text) {
+        if !seen.insert(key.clone()) {
+            panic!("{}: holds the key {key:?} twice", file.display());
+        }
+    }
     let bad = |key: &str| -> ! { panic!("{}: malformed entry {key:?}", file.display()) };
     map.iter()
         .map(|(key, v)| {
@@ -334,6 +343,36 @@ fn read(file: &Path) -> BTreeMap<String, Entry> {
             (key.clone(), entry)
         })
         .collect()
+}
+
+/// The keys of the top-level object of `text`, in order, a repeated one each time. `text` is valid JSON (the caller
+/// parsed it first): a string at depth 1 followed by `:` is a key.
+fn top_level_keys(text: &str) -> Vec<String> {
+    let b = text.as_bytes();
+    let (mut depth, mut i, mut keys) = (0usize, 0usize, Vec::new());
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                let start = i;
+                i += 1;
+                while b[i] != b'"' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                let mut j = i + 1;
+                while j < b.len() && b[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if depth == 1 && j < b.len() && b[j] == b':' {
+                    keys.push(serde_json::from_str(&text[start..=i]).expect("a JSON string"));
+                }
+            }
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    keys
 }
 
 /// The pin file, keys sorted, one entry per line, LF line ends.
