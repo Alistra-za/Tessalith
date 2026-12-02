@@ -520,7 +520,7 @@ Looks into a Skyrim SE BSA (version 105) and takes files out of it, so you can c
 
 ### sdc bsa list
 
-Prints one header line, then one line per file. The header holds the archive's file name, version, archive flags and file flags in hex, the file and folder counts, and the archive's size, for example `Mod - Textures.bsa  v105  flags 0x7  file flags 0x2  412 files  38 folders  96.4 MiB`. Each file line has tab-separated columns: the size after decoding, the size in the archive, `lz4` or `stored`, and the stored `folder\name`. Lines are sorted by the lowercase stored name. A byte below 0x20 or 0x7F in a name prints as `\x09` and so on, so a name never breaks a line.
+Prints one header line, then one line per file. The header holds the archive's file name, version, archive flags and file flags in hex, the file and folder counts, and the archive's size, for example `Mod - Textures.bsa  v105  flags 0x7 (folder names, file names, compressed)  file flags 0x2 (textures)  412 files  38 folders  96.4 MiB`. Each file line has tab-separated columns: the size after decoding, the size in the archive, `lz4` or `stored`, and the stored `folder\name`. Lines are sorted by the lowercase stored name. A byte below 0x20 or 0x7F in a name prints as `\x09` and so on, so a name never breaks a line.
 
 | Argument | Meaning |
 |---|---|
@@ -545,16 +545,16 @@ What it will not write, and why <!-- D:IL3 -->:
 
 - **A name that isn't safe:** a `..` part, a drive or leading `\`, a Windows device name such as `NUL`, a control character, a name ending in a dot or a space. Writing it could land outside `--out` or on a device.
 - **A path that clashes:** two entries that extract to the same path (the first one wins), or a name that needs a file where a folder is, or the reverse.
-- **A link or a folder at the target,** or a link among the folders on the way. Extract never follows a link.
-- **A file that appeared during the run.** Extract never replaces it, not even with `--overwrite`: that file was not there when it looked.
+- **A link or a folder at the target,** or a link among the folders below `--out`. Extract never follows a link below `--out`; the `--out` folder itself may be a link.
+- **A file that isn't yours to replace:** one that appeared during the run (it wasn't there when Extract looked), and the archive you are reading. Neither is replaced, not even with `--overwrite`.
 - **A different file that is already there.** It stays as it is, unless you run again with `--overwrite`.
 
 A file with the same bytes already there counts as `unchanged` and is left alone. Everything not written is listed on stderr:
 
 ```text
 Not written (2):
-  out\meshes\a.nif: a different file is there
   ..\x: the stored name is not safe to write (a `.` or `..` part)
+  out\meshes\a.nif: a different file is there
 run again with --overwrite
 ```
 
@@ -566,7 +566,7 @@ sdc bsa extract "Data\Mod - Meshes.bsa" --out unpacked --folder meshes\armor
 sdc bsa extract "Data\Mod - Textures.bsa" --out unpacked --file textures\a_n.dds --file textures\a_d.dds --overwrite
 ```
 
-Exit codes: 0 everything written or unchanged, and a `list` that read every file; 1 cancelled, anything not written, or a `list` file that couldn't be read; 2 a usage error (the file is not a version-105 BSA, `--out` is a file, a `--folder` or `--file` that matches nothing); 3 an I/O error, and a second Ctrl+C.
+Exit codes: 0 everything written or unchanged, and a `list` that read every file; 1 cancelled, anything not written, or a `list` file that couldn't be read; 2 a usage error (the file is not a version-105 BSA, `--out` is a file, a `--folder` or `--file` that matches nothing); 3 an I/O error (an archive that can't be opened, a listing that can't be written), and a second Ctrl+C. A first Ctrl+C stops `list` and `extract` with exit 1.
 
 ## Cubemaps from the command line
 

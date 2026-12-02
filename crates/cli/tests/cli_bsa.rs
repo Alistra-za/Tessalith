@@ -79,7 +79,9 @@ fn list_prints_the_header_and_every_file() {
     assert_eq!(code, 0, "{err}");
     let first = out.lines().next().unwrap();
     assert!(
-        first.starts_with("t.bsa  v105  flags 0x7  file flags 0x1  3 files  2 folders  "),
+        first.starts_with(
+            "t.bsa  v105  flags 0x7 (folder names, file names, compressed)  file flags 0x1 (meshes)  3 files  2 folders  "
+        ),
         "{first}"
     );
     assert!(first.ends_with(" MiB"), "{first}");
@@ -123,8 +125,8 @@ fn list_goes_on_past_a_bad_entry() {
     let fx = Fx::new();
     let mut bytes = build(
         &[
-            rec(b"meshes", b"a.nif", b"good bytes", false),
-            rec(b"meshes", b"bad.nif", b"never read", false),
+            rec(b"meshes", b"z.nif", b"good bytes", false),
+            rec(b"meshes", b"bad\n\t.nif", b"never read", false),
         ],
         false,
         false,
@@ -139,9 +141,13 @@ fn list_goes_on_past_a_bad_entry() {
     assert_eq!(code, 1, "{out}\n{err}");
     let r = rows(&out);
     assert_eq!(r.len(), 2, "{out}");
-    assert_eq!(r[0], ["10", "10", "stored", r"meshes\a.nif"]);
-    assert_eq!(r[1], ["-", "-", "stored", r"meshes\bad.nif"]);
-    assert!(err.contains(r"sdc: warning: meshes\bad.nif: "), "{err}");
+    // The bad row sorts first; the good one after it proves the listing went on.
+    assert_eq!(r[0], ["-", "-", "stored", r"meshes\bad\x0A\x09.nif"]);
+    assert_eq!(r[1], ["10", "10", "stored", r"meshes\z.nif"]);
+    assert_eq!(
+        err.trim_end(),
+        r"sdc: warning: meshes\bad\x0A\x09.nif: corrupt archive: meshes/bad\x0A\x09.nif: data past end of file"
+    );
 }
 
 #[test]
@@ -350,6 +356,133 @@ fn not_an_archive_is_exit_2() {
     assert!(err.contains("not a BSA archive"), "{err}");
     let (code, _, err) = run(&["extract", &s(&f), "--out", &s(&fx.out())]);
     assert_eq!(code, 2, "{err}");
+}
+
+#[test]
+fn a_missing_archive_is_exit_3() {
+    let fx = Fx::new();
+    let gone = fx.dir.path().join("gone.bsa");
+    let (code, _, err) = run(&["list", &s(&gone)]);
+    assert_eq!(code, 3, "{err}");
+    let (code, _, err) = run(&["extract", &s(&gone), "--out", &s(&fx.out())]);
+    assert_eq!(code, 3, "{err}");
+    assert!(!fx.out().exists());
+}
+
+#[test]
+fn a_failed_write_of_the_listing_is_exit_3() {
+    let fx = Fx::new();
+    let a = three(&fx);
+    // A read-only handle as stdout: every write to it fails.
+    let ro = std::fs::File::open(fx.put("ro.txt", b"x")).unwrap();
+    let o = common::sdc()
+        .args(["bsa", "list", &s(&a)])
+        .stdout(ro)
+        .output()
+        .unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
+#[test]
+fn a_closed_pipe_ends_the_listing_quietly() {
+    let fx = Fx::new();
+    let a = three(&fx);
+    let mut c = common::sdc()
+        .args(["bsa", "list", &s(&a)])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(c.stdout.take());
+    let o = c.wait_with_output().unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(
+        o.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
+#[test]
+fn not_written_rows_sort_by_path_before_the_reason() {
+    let fx = Fx::new();
+    let a = fx.archive(&[
+        rec(b"m", b"a.dds", b"two", false),
+        rec(b"m", b"a", b"one", false),
+    ]);
+    let out = fx.out();
+    std::fs::create_dir_all(out.join("m")).unwrap();
+    std::fs::write(out.join("m").join("a"), b"mine").unwrap();
+    std::fs::write(out.join("m").join("a.dds"), b"mine").unwrap();
+    let (code, _, err) = run(&["extract", &s(&a), "--out", &s(&out)]);
+    assert_eq!(code, 1, "{err}");
+    let rows: Vec<&str> = err.lines().filter(|l| l.starts_with("  ")).collect();
+    let (first, second) = (out.join("m").join("a"), out.join("m").join("a.dds"));
+    assert_eq!(
+        rows,
+        [
+            format!("  {}: a different file is there", first.display()),
+            format!("  {}: a different file is there", second.display())
+        ]
+    );
+}
+
+#[test]
+fn a_relative_out_is_shown_as_an_absolute_path_everywhere() {
+    let fx = Fx::new();
+    let a = fx.archive(&[rec(b"m", b"a", b"one", false)]);
+    // A folder where the file belongs: its reason names the path too.
+    std::fs::create_dir_all(fx.out().join("m").join("a")).unwrap();
+    let o = common::sdc()
+        .current_dir(fx.dir.path())
+        .args(["bsa", "extract", &s(&a), "--out", "out"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(1), "{err}");
+    let abs = s(&fx.out().join("m").join("a"));
+    assert!(
+        err.contains(&format!("  {abs}: {abs} is a link or a folder")),
+        "{err}"
+    );
+    let so = String::from_utf8_lossy(&o.stdout);
+    assert!(so.contains(&format!("to {}", s(&fx.out()))), "{so}");
+}
+
+#[test]
+fn extract_never_writes_over_the_archive_it_reads() {
+    let fx = Fx::new();
+    std::fs::create_dir(fx.dir.path().join("arc")).unwrap();
+    let bytes = build(
+        &[
+            rec(b"arc", b"t.bsa", b"would replace the archive", false),
+            rec(b"arc", b"other.nif", b"fine", false),
+        ],
+        false,
+        false,
+        0x1,
+    );
+    let a = fx.dir.path().join("arc").join("t.bsa");
+    std::fs::write(&a, &bytes).unwrap();
+    let (code, so, err) = run(&["extract", &s(&a), "--out", &s(fx.dir.path()), "--overwrite"]);
+    assert_eq!(code, 1, "{so}\n{err}");
+    assert_eq!(std::fs::read(&a).unwrap(), bytes);
+    assert!(err.contains("is the archive being read"), "{err}");
+    assert!(!err.contains("run again with --overwrite"), "{err}");
+    assert_eq!(
+        std::fs::read(a.with_file_name("other.nif")).unwrap(),
+        b"fine"
+    );
 }
 
 #[test]

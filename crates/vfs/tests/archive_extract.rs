@@ -314,6 +314,39 @@ fn overwrite_any_replaces() {
     assert_eq!(temps(&f.dest), Vec::<PathBuf>::new());
 }
 
+/// A target that is the archive being read is never written, in any overwrite mode.
+#[test]
+fn a_target_that_is_the_archive_itself_is_blocked() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir(d.path().join("arc")).unwrap();
+    let p = d.path().join("arc").join("t.bsa");
+    let es = vec![
+        e("arc", "other.nif", noise(50, 7), false),
+        e("arc", "t.bsa", noise(60, 8), false),
+    ];
+    let bytes = archive_bytes(&es);
+    std::fs::write(&p, &bytes).unwrap();
+    let archive = Archive::open(&p).unwrap();
+    for mode in [Overwrite::No, Overwrite::Any] {
+        let opts = ExtractOptions {
+            dest: d.path().to_path_buf(),
+            scope: Scope::All,
+            overwrite: mode,
+        };
+        let r = extract(&archive, &opts, &|| false, &mut |_| {}).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), bytes, "the archive was changed");
+        match &row(&r, 1).why {
+            Why::Blocked(t) => assert!(t.ends_with("is the archive being read"), "{t}"),
+            w => panic!("{w:?}"),
+        }
+        assert_eq!(
+            std::fs::read(d.path().join("arc").join("other.nif")).unwrap(),
+            es[0].data
+        );
+        assert_eq!(temps(&d.path().join("arc")), Vec::<PathBuf>::new());
+    }
+}
+
 #[test]
 fn a_target_changed_after_staging_is_kept() {
     // Listed: rewritten (same length, later time) after the temp file was written.
@@ -1180,6 +1213,54 @@ fn a_relative_destination_is_resolved_once() {
     // the file looked at is the file replaced; the other folder's file stays
     assert_eq!(std::fs::read(file("a")).unwrap(), entry, "{out}");
     assert_eq!(std::fs::read(file("b")).unwrap(), noise(300, 51), "{out}");
+}
+
+/// Run by `a_relative_destination_is_resolved_before_the_first_filesystem_call` in a child process: from
+/// `EXTRACT_CWD_DIR\a`, extracts `EXTRACT_CWD_DIR\t.bsa` into the relative `out`, which does not exist yet, and moves
+/// to `EXTRACT_CWD_DIR\b` right after the plan, before the destination is looked at.
+#[test]
+#[ignore = "child process of a_relative_destination_is_resolved_before_the_first_filesystem_call; needs EXTRACT_CWD_DIR"]
+fn extract_cwd_plan_child() {
+    let Ok(dir) = std::env::var("EXTRACT_CWD_DIR") else {
+        eprintln!(
+            "skipped: EXTRACT_CWD_DIR is set only by a_relative_destination_is_resolved_before_the_first_filesystem_call"
+        );
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::env::set_current_dir(dir.join("a")).unwrap();
+    let archive = Archive::open(&dir.join("t.bsa")).unwrap();
+    let b = dir.join("b");
+    let hooks = ExtractHooks {
+        after_plan: Some(Box::new(move || std::env::set_current_dir(&b).unwrap())),
+        ..Default::default()
+    };
+    let opts = ExtractOptions {
+        dest: PathBuf::from("out"),
+        scope: Scope::All,
+        overwrite: Overwrite::No,
+    };
+    let r = extract_with_hooks(&archive, &opts, &|| false, &mut |_| {}, hooks).unwrap();
+    println!("report: {r:?}");
+}
+
+#[test]
+fn a_relative_destination_is_resolved_before_the_first_filesystem_call() {
+    let src = tempfile::tempdir().unwrap();
+    let dir = src.path().to_path_buf();
+    let entry = noise(300, 1);
+    let es = vec![e("t", "f.bin", entry.clone(), false)];
+    std::fs::write(dir.join("t.bsa"), archive_bytes(&es)).unwrap();
+    std::fs::create_dir_all(dir.join("a")).unwrap();
+    std::fs::create_dir_all(dir.join("b")).unwrap();
+    let (status, out) = run_child("extract_cwd_plan_child", &[("EXTRACT_CWD_DIR", &dir)], &dir);
+    assert!(status.success(), "{out}");
+    assert_eq!(
+        std::fs::read(dir.join("a").join("out").join("t").join("f.bin")).unwrap(),
+        entry,
+        "{out}"
+    );
+    assert!(!dir.join("b").join("out").exists(), "{out}");
 }
 
 #[test]

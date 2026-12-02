@@ -7,7 +7,8 @@ use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::sync::mpsc;
 use vfs::archive::{
-    extract, Archive, ExtractError, ExtractOptions, ExtractReport, Overwrite, Scope, Why,
+    archive_flags_text, extract, file_flags_text, Archive, ExtractError, ExtractOptions,
+    ExtractReport, Overwrite, Scope, Why,
 };
 use vfs::VfsError;
 
@@ -57,34 +58,61 @@ pub fn run(a: BsaArgs) -> Result<i32, EngineError> {
 
 fn open(path: &Path) -> Result<Archive, EngineError> {
     Archive::open(path).map_err(|e| match e {
-        VfsError::Io(io) if io.kind() != std::io::ErrorKind::NotFound => {
-            EngineError::Fatal(format!("{}: {io}", path.display()))
-        }
+        VfsError::Io(io) => EngineError::Fatal(format!("{}: {io}", path.display())),
         e => EngineError::Usage(format!("{}: {e}", path.display())),
     })
 }
 
+/// Exit 3 for a listing that cannot be written. A closed pipe is not an error: the reader went away, so the listing
+/// stops quietly, as every other command here ignores a closed stdout.
 fn list(path: &Path, sha: bool) -> Result<i32, EngineError> {
     let ar = open(path)?;
-    let f = ar.facts();
+    let cancel = CancelToken::default();
+    if let Err(e) = install_ctrlc(cancel.clone()) {
+        err!(
+            "sdc: warning: could not install the Ctrl-C handler ({e}); Ctrl-C will end sdc immediately"
+        );
+    }
     let mut o = std::io::BufWriter::new(std::io::stdout().lock());
-    let _ = writeln!(
+    let mut code = 0;
+    match list_lines(&ar, path, sha, &cancel, &mut o, &mut code) {
+        Ok(()) => Ok(code),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(code),
+        Err(e) => Err(EngineError::Fatal(format!("cannot write the listing: {e}"))),
+    }
+}
+
+fn list_lines(
+    ar: &Archive,
+    path: &Path,
+    sha: bool,
+    cancel: &CancelToken,
+    o: &mut impl Write,
+    code: &mut i32,
+) -> std::io::Result<()> {
+    let f = ar.facts();
+    writeln!(
         o,
-        "{}  v{}  flags 0x{:X}  file flags 0x{:X}  {} files  {} folders  {:.1} MiB",
+        "{}  v{}  flags {}  file flags {}  {} files  {} folders  {:.1} MiB",
         path.file_name().unwrap_or_default().to_string_lossy(),
         f.version,
-        f.archive_flags,
-        f.file_flags,
+        archive_flags_text(f.archive_flags),
+        file_flags_text(f.file_flags),
         f.files,
         f.folders,
         f.len as f64 / MIB
-    );
+    )?;
     let mut order: Vec<(String, usize)> = (0..f.files)
         .map(|i| (ar.stored_name(i).to_ascii_lowercase(), i))
         .collect();
     order.sort_unstable();
-    let mut failed = false;
     for (_, i) in order {
+        if cancel.is_cancelled() {
+            o.flush()?;
+            err!("sdc: cancelled");
+            *code = 1;
+            return Ok(());
+        }
         let name = shown(&ar.stored_name(i));
         let kind = if ar.items()[i].compressed {
             "lz4"
@@ -93,39 +121,42 @@ fn list(path: &Path, sha: bool) -> Result<i32, EngineError> {
         };
         let (decoded, stored, hash) = match ar.sizes(i) {
             Err(e) => {
-                warn(&mut o, &name, &e);
-                failed = true;
+                warn(o, &name, &e)?;
+                *code = 1;
                 ("-".to_string(), "-".to_string(), "-".to_string())
             }
             Ok(s) => {
                 let hash = if sha {
-                    ar.sha256(i).unwrap_or_else(|e| {
-                        warn(&mut o, &name, &e);
-                        failed = true;
-                        "-".to_string()
-                    })
+                    match ar.sha256(i) {
+                        Ok(h) => h,
+                        Err(e) => {
+                            warn(o, &name, &e)?;
+                            *code = 1;
+                            "-".to_string()
+                        }
+                    }
                 } else {
                     String::new()
                 };
                 (s.decoded.to_string(), s.stored.to_string(), hash)
             }
         };
-        let _ = if sha {
-            writeln!(o, "{hash}\t{decoded}\t{stored}\t{kind}\t{name}")
+        if sha {
+            writeln!(o, "{hash}\t{decoded}\t{stored}\t{kind}\t{name}")?;
         } else {
-            writeln!(o, "{decoded}\t{stored}\t{kind}\t{name}")
-        };
+            writeln!(o, "{decoded}\t{stored}\t{kind}\t{name}")?;
+        }
     }
-    let _ = o.flush();
-    Ok(i32::from(failed))
+    o.flush()
 }
 
-/// A warning on stderr, after the lines already written to stdout.
-fn warn(o: &mut impl Write, name: &str, e: &VfsError) {
-    let _ = o.flush();
-    err!("sdc: warning: {name}: {e}");
+/// A warning on stderr, after the lines already written to stdout. The error text holds the entry's name, so it is
+/// escaped like the name.
+fn warn(o: &mut impl Write, name: &str, e: &VfsError) -> std::io::Result<()> {
+    o.flush()?;
+    err!("sdc: warning: {}", shown(&format!("{name}: {e}")));
+    Ok(())
 }
-
 /// The items `--file` names, or a usage error naming the first name that matches nothing.
 fn items_named(ar: &Archive, names: &[String]) -> Result<Vec<usize>, EngineError> {
     let wanted: HashSet<String> = names.iter().map(|n| game_path(n)).collect();
@@ -158,6 +189,10 @@ fn extract_cmd(
     overwrite: bool,
 ) -> Result<i32, EngineError> {
     let ar = open(path)?;
+    // One absolute destination, so the paths in "Not written" and the reasons name the same files.
+    let dest = std::path::absolute(dest)
+        .map_err(|e| EngineError::Fatal(format!("{}: {e}", dest.display())))?;
+    let dest = dest.as_path();
     let scope = match folder {
         Some(f) => Scope::Folder(f),
         None if files.is_empty() => Scope::All,
@@ -232,7 +267,8 @@ fn not_written(rep: &ExtractReport, dest: &Path) -> bool {
     if rep.not_written.is_empty() {
         return false;
     }
-    let mut rows: Vec<String> = rep
+    // Sorted by the path or stored name first, then the reason: `a` before `a.dds`, whatever follows the label.
+    let mut rows: Vec<(String, String)> = rep
         .not_written
         .iter()
         .map(|n| {
@@ -240,13 +276,13 @@ fn not_written(rep: &ExtractReport, dest: &Path) -> bool {
                 Some(rel) => dest.join(rel).display().to_string(),
                 None => n.stored.clone(),
             };
-            shown(&format!("  {label}: {}", n.why))
+            (label, n.why.to_string())
         })
         .collect();
     rows.sort();
     err!("Not written ({}):", rows.len());
-    for r in rows {
-        err!("{r}");
+    for (label, why) in &rows {
+        err!("{}", shown(&format!("  {label}: {why}")));
     }
     if rep
         .not_written

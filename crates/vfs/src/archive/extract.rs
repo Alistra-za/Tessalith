@@ -296,6 +296,8 @@ pub struct ExtractHooks {
     pub abort_after_staging: Option<usize>,
     /// Abort the process when half of this claim's bytes are in its temp file (writes `<dest>\reached` first).
     pub abort_mid_staging: Option<usize>,
+    /// Called once, right after the plan and before the first look at the destination.
+    pub after_plan: Option<Box<dyn FnOnce() + Send>>,
 }
 
 /// A batch holds at most this many files or this many bytes (each file's record in the archive plus its decoded size);
@@ -323,6 +325,8 @@ struct Hooks {
     abort_after: Option<usize>,
     #[cfg(feature = "fault-inject")]
     abort_mid: Option<usize>,
+    #[cfg(feature = "fault-inject")]
+    after_plan: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Default for Hooks {
@@ -336,6 +340,8 @@ impl Default for Hooks {
             abort_after: None,
             #[cfg(feature = "fault-inject")]
             abort_mid: None,
+            #[cfg(feature = "fault-inject")]
+            after_plan: Mutex::new(None),
         }
     }
 }
@@ -416,6 +422,7 @@ pub fn extract_with_hooks(
         after_staging: hooks.after_staging.map(Mutex::new),
         abort_after: hooks.abort_after_staging,
         abort_mid: hooks.abort_mid_staging,
+        after_plan: Mutex::new(hooks.after_plan),
     };
     run(archive, opts, cancelled, progress, &h)
 }
@@ -459,7 +466,23 @@ fn run(
     hooks: &Hooks,
 ) -> Result<ExtractReport, ExtractError> {
     let (claims, mut rows) = plan_extract(archive, &opts.scope).map_err(ExtractError::Usage)?;
-    let dest = opts.dest.as_path();
+    // One absolute root for every look, staging, publish and replace below, taken before the first filesystem call,
+    // so a change of the working directory during the run cannot move them. `absolute` resolves no link, so a
+    // destination link stays the user's choice.
+    let root = std::path::absolute(&opts.dest).map_err(|source| ExtractError::Io {
+        path: opts.dest.clone(),
+        source,
+    })?;
+    #[cfg(feature = "fault-inject")]
+    if let Some(f) = hooks
+        .after_plan
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+    {
+        f();
+    }
+    let dest = root.as_path();
     // The destination is the user's choice and may be a link, so it is followed.
     match std::fs::metadata(dest) {
         Ok(m) if m.is_dir() => {}
@@ -482,13 +505,6 @@ fn run(
             })
         }
     }
-    // One absolute root for every look, staging, publish and replace below, so a change of the working directory
-    // during the run cannot move them. `absolute` resolves no link, so a destination link stays the user's choice.
-    let root = std::path::absolute(dest).map_err(|source| ExtractError::Io {
-        path: dest.to_path_buf(),
-        source,
-    })?;
-    let dest = root.as_path();
 
     // The first look and the physical claims, one entry after another, before any file is written.
     //
@@ -498,13 +514,22 @@ fn run(
     let mut look = FirstLook::new(dest);
     let mut tree = Tree::default();
     let mut jobs = Vec::with_capacity(claims.len());
+    // The open archive's own physical key, in the form the first look gives a file (Windows: the resolved name of a
+    // handle on it). When it cannot be had, no target is compared against it.
+    let own = archive_key(archive.path());
     for (k, c) in claims.into_iter().enumerate() {
-        let found =
-            look.first(&c.rel)
-                .and_then(|(at, depth, key)| match tree.claim(&key, c.item) {
-                    Ok(()) => Ok((at, depth)),
-                    Err(b) => Err(b.why(archive)),
-                });
+        let found = look.first(&c.rel).and_then(|(at, depth, key)| {
+            if matches!(at, At::File(_)) && own.as_ref() == Some(&key) {
+                return Err(Why::Blocked(format!(
+                    "{} is the archive being read",
+                    dest.join(&c.rel).display()
+                )));
+            }
+            match tree.claim(&key, c.item) {
+                Ok(()) => Ok((at, depth)),
+                Err(b) => Err(b.why(archive)),
+            }
+        });
         match found {
             Ok((at, depth)) => jobs.push(Job {
                 k,
@@ -710,6 +735,14 @@ impl<'a> FirstLook<'a> {
             }
         };
         Ok((at, depth, key))
+    }
+}
+
+/// The archive file's physical key, as `leaf` gives it for a file; `None` when it cannot be read.
+fn archive_key(path: &Path) -> Option<PathBuf> {
+    match leaf(path) {
+        Ok(Leaf::File(_, key)) => Some(key),
+        _ => None,
     }
 }
 
