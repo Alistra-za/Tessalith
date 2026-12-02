@@ -93,11 +93,14 @@ impl SdcApp {
             meshes.v3.set_saved_hdri(p.clone());
             set3d.v3.set_saved_hdri(p);
         }
+        // The Create tab's Exclude and Except boxes start with the saved rules.
+        let archives =
+            crate::model::archives::ArchivesModel::from_settings(&model.settings.archives);
         SdcApp {
             seen_folder_epoch: model.folder_epoch,
             model,
             meshes,
-            archives: Default::default(),
+            archives,
             state: crate::ui::State {
                 set3d,
                 ..crate::ui::State::default()
@@ -577,6 +580,15 @@ impl eframe::App for SdcApp {
             );
             crate::ui::scan_feedback(ui, &mut self.meshes);
             crate::ui::archives::show(ui, &mut self.archives);
+            // A Create the tab accepts: its rules go to `gui.toml` first, then the run starts.
+            if let Some((exclude, exclude_except)) = self.archives.take_create_request() {
+                self.model.settings.archives = crate::settings::ArchivesSettings {
+                    exclude,
+                    exclude_except,
+                };
+                self.model.save_settings();
+                self.archives.start_create();
+            }
             crate::ui::dialogs::draw(&ctx, &mut self.model);
             crate::ui::centre_tabs::popped(&ctx, &mut self.model);
             // A tool opened for the centre (Settings, Presets, the JSON editor, a Show) needs Textures or Meshes: the

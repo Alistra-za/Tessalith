@@ -182,6 +182,12 @@ page = "GUI-Main-Window"
 scenario = "archives_view"
 used_by = ["GUI-Main-Window.md"]
 
+[[shot]]
+id = "archives-create"
+page = "GUI-Main-Window"
+scenario = "archives_create"
+used_by = ["GUI-Main-Window.md"]
+
 [[exempt]]
 what = "3D set preview content"
 page = "Previews"

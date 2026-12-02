@@ -1724,6 +1724,79 @@ fn closing_the_window_waits_for_an_archive_job() {
     }
 }
 
+/// Task C6: a close request while a Create runs. Keep going leaves it running and the window open; Stop and close
+/// cancels it (nothing is published) and closes once it has ended.
+#[test]
+fn closing_the_window_while_creating() {
+    use egui::accesskit::Role;
+    use sdc_gui::model::archives::{CreateFailure, Job, PageTab};
+    use sdc_gui::ui::archives::CLOSE_QUESTION;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let input = d.path().join("MyMod");
+    bsa_fixture::mod_folder(&input);
+    let dest = d.path().join("out");
+    let mut h = app_harness::plain_harness(model());
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    let (release, hold) = std::sync::mpsc::channel();
+    let a = &mut h.state_mut().archives;
+    a.set_tab(PageTab::Create);
+    a.set_create_input(input);
+    a.create.dest = Some(dest.clone());
+    a.hold_after_first_file = Some(hold);
+    a.create_request = true;
+    step_until(
+        &mut h,
+        "the first file",
+        |a| matches!(&a.archives.job, Job::Creating { progress, .. } if progress.files_done > 0),
+    );
+    close_event(&mut h);
+    h.run_steps(1);
+    assert!(sent(&h, is_cancel_close) && !sent(&h, is_close));
+    h.run_steps(1);
+    h.get_by_label(CLOSE_QUESTION);
+    support::widget(&h, Role::Button, "Keep going").click();
+    h.run_steps(2);
+    assert!(h.query_by_label(CLOSE_QUESTION).is_none());
+    let a = &h.state().archives;
+    assert!(
+        a.job_running() && !a.job_stopping(),
+        "the create still runs"
+    );
+    let mut closed = false;
+    for _ in 0..3 {
+        h.run_steps(1);
+        closed |= sent(&h, is_close);
+    }
+    assert!(!closed, "Keep going leaves the window open");
+    close_event(&mut h);
+    h.run_steps(1);
+    assert!(sent(&h, is_cancel_close) && !sent(&h, is_close));
+    h.run_steps(1);
+    support::widget(&h, Role::Button, "Stop and close").click();
+    h.run_steps(1);
+    assert!(h.state().archives.job_stopping());
+    assert!(!sent(&h, is_close), "not while the create is held");
+    release.send(()).unwrap();
+    // The frame whose poll takes the result is the one that closes.
+    step_until(&mut h, "the create's end", |a| {
+        matches!(a.archives.job, Job::Created { .. })
+    });
+    assert!(
+        sent(&h, is_close),
+        "the window closes once the create has ended"
+    );
+    assert!(matches!(
+        &h.state().archives.job,
+        Job::Created {
+            result: Err(CreateFailure::Cancelled),
+            ..
+        }
+    ));
+    assert!(!dest.join("MyMod.bsa").exists(), "nothing was published");
+}
+
 /// While an extract runs `SdcApp::ui` keeps frames coming, so its result lands with no input; once it is done the app
 /// asks for none.
 #[test]

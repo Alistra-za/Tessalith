@@ -53,6 +53,7 @@ pub const SCENARIOS: &[(&str, Scenario)] = &[
     ("landscape_card", landscape_card),
     ("pack_dialog", pack_dialog),
     ("archives_view", archives_view),
+    ("archives_create", archives_create),
 ];
 
 /// The topmost widget of `role` whose label starts with `start`.
@@ -477,6 +478,39 @@ fn archives_view(dir: &Path) -> Frame {
     shot(
         &mut h,
         Rect::from_min_max(Pos2::new(window.left(), open.bottom() + 17.0), window.max),
+    )
+}
+
+/// GUI-Main-Window: the Archives view's Create tab (Note IL4) with a folder chosen, two Exclude rules, one Except rule
+/// and one picked file. The draft is set, not picked, so its paths read the same on every machine; no run starts.
+fn archives_create(_dir: &Path) -> Frame {
+    use sdc_gui::model::archives::{CreateDraft, PageTab};
+    let mut h = harness(AppModel::new(settings(), None, support::session()));
+    settle(&mut h, 3);
+    sdc_gui::ui::header::set_archives_view(&h.ctx, true);
+    let a = &mut h.state_mut().archives;
+    a.set_tab(PageTab::Create);
+    a.create = CreateDraft {
+        input: Some(PathBuf::from("D:\\Mods\\StoneWork")),
+        name: "StoneWork".into(),
+        dest: Some(PathBuf::from("D:\\Mods\\StoneWork packed")),
+        exclude_text: "*.psd\nsource\\**".into(),
+        except_text: "source\\keep.txt".into(),
+        exclude_files: vec!["textures\\architecture\\stone\\wall_test.dds".into()],
+        ..CreateDraft::default()
+    };
+    settle(&mut h, 6);
+    // The inner tabs to the Create button, as wide as the fields (`crop` adds 16 px around the rect).
+    let tabs = rect_of(&h, "Browse and extract tab");
+    let choose = rect_of(&h, "Choose the folder to pack");
+    let create = rect_of(&h, sdc_gui::ui::archives::CREATE_BUTTON);
+    shot(
+        &mut h,
+        Rect::from_min_max(
+            // 4 px above the tabs, below the page heading.
+            Pos2::new(tabs.left(), tabs.top() + 12.0),
+            Pos2::new(choose.right(), create.bottom()),
+        ),
     )
 }
 

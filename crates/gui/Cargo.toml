@@ -121,7 +121,7 @@ image.workspace = true
 # The monitor rectangles at start (layout.rs, AG18) and the cursor at a file drop (ui::drop_pos, AG98). 0.61.2 is the
 # version eframe's winit already uses.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_System_SystemInformation"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_System_SystemInformation", "Win32_System_Time"] }
 
 [features]
 # Test seams and the counters they read (DECISIONS Notes FM27, GJ2 and HZ). Off by default and never enabled by a release

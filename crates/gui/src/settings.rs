@@ -32,6 +32,8 @@ pub struct GuiSettings {
     pub analysis_cache_mb: Option<u32>,
     /// The Meshes view's source (plan A Task 12), `[meshes]` in the file.
     pub meshes: MeshesSettings,
+    /// The Archives view's Create tab (Note IL4), `[archives]` in the file.
+    pub archives: ArchivesSettings,
     /// The window and arrangement the app comes back to, `[layout]` in the file (DECISIONS AG3).
     #[serde(deserialize_with = "layout::lenient")]
     pub layout: LayoutSettings,
@@ -81,6 +83,15 @@ pub struct MeshesSettings {
     pub instance: Option<PathBuf>,
     pub profile: Option<String>,
     pub folder: Option<PathBuf>,
+}
+
+/// `[archives]`: the Create tab's Exclude and Except boxes (owner, 2026-12-01), one entry per non-blank line. Files
+/// picked by hand are never kept here.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArchivesSettings {
+    pub exclude: Vec<String>,
+    pub exclude_except: Vec<String>,
 }
 
 /// `%APPDATA%\sdc\gui.toml`.

@@ -36,6 +36,12 @@ pub enum PickerPurpose {
     ArchiveExtractDest(u64),
     /// The Archives view: the header's extract folder.
     ArchiveExtractFolder,
+    /// The Create tab: the folder to pack, for the pick made as this generation.
+    ArchiveCreateInput(u64),
+    /// The Create tab: where the archives go, for the pick made as this generation.
+    ArchiveCreateDest(u64),
+    /// The Create tab: a file to leave out, for the draft with this id.
+    ArchiveCreateExclude(u64),
 }
 
 /// The file picker of the HDRI background: the title and the filter it opens with.
@@ -427,7 +433,10 @@ impl AppModel {
             | PickerPurpose::HdriFile
             | PickerPurpose::ArchiveOpen
             | PickerPurpose::ArchiveExtractDest(_)
-            | PickerPurpose::ArchiveExtractFolder => {}
+            | PickerPurpose::ArchiveExtractFolder
+            | PickerPurpose::ArchiveCreateInput(_)
+            | PickerPurpose::ArchiveCreateDest(_)
+            | PickerPurpose::ArchiveCreateExclude(_) => {}
         }
     }
 }

@@ -89,7 +89,7 @@ The pills *Undecided*, *Warnings*, *Failed* and *Not in a set* show how many tex
 
 ## The Archives view
 
-**Archives**, the third header tab, opens a Skyrim SE archive (`.bsa`, version 105) so you can see what a mod ships and take files out of it. It never changes the archive, and your project stays open under it. <!-- D:IL4 -->
+**Archives**, the third header tab, opens a Skyrim SE archive (`.bsa`, version 105) so you can see what a mod ships and take files out of it (**Browse and extract**), and packs a folder of your mod into archives (**Create**). Browsing never changes the archive, and your project stays open under it. <!-- D:IL4 -->
 
 1. Click **Open archive…**, or drop a `.bsa` on the window.
 2. Read the facts line: files and folders, the archive's size, **LZ4** or **not compressed**, then its archive flags and file flags.
@@ -108,4 +108,21 @@ The page says how many files went where. **Replaced** and **Unchanged** appear w
 
 A different file that is already there is never replaced on its own. **Overwrite** (**Overwrite 3 files**, with the count of such rows) replaces exactly the listed ones, from the archive the result came from, and only while each still has the size and time Tessalith saw. While the page shows another archive, or none, a **From** line above the result names that archive. A file whose time can't be read isn't offered; `sdc bsa extract --overwrite` replaces it.
 
-**Open folder** shows the folder in Explorer. **Close** clears the result, so the next extract can start. If you close the window while an extract runs, Tessalith asks first: **Stop and close** or **Keep going**.
+**Open folder** shows the folder in Explorer. **Close** clears the result, so the next extract can start. If you close the window while an extract or a create runs, Tessalith asks first: **Stop and close** or **Keep going**.
+
+### Creating archives
+
+**Create** turns your mod's folder into Skyrim SE archives, whatever files it holds, ready to upload. <!-- D:IL4 -->
+
+1. Click **Choose…** beside **Folder** and pick the folder that holds `meshes`, `textures` and the rest. An empty **Name** becomes its name and an empty **Destination** `<folder> packed` beside it; change either if you like.
+2. Set **Largest archive** in GB. The game can't load an archive over 2 GB, so more than 2 is refused, and 2 keeps a small margin.
+3. Pick **LZ4** (smaller; the folders the game's own archives keep uncompressed stay as they are, [which ones](CLI-Reference.md#sdc-bsa-create)) or **Not compressed** (every file as it is).
+4. Click **Create**. While it runs, its progress and **Cancel** show on both tabs.
+
+![The Create tab with a folder chosen, two Exclude rules, one Except rule and one file picked to leave out.](../img/gui/GUI-Main-Window/archives-create.png)
+
+Files fill `<Name>.bsa` first; textures that don't fit go to `<Name> - Textures.bsa`, then `<Name>1.bsa` and so on, each numbered archive with a plugin to load it. **Add a loader plugin** also writes `<Name>.esp`. A file directly in the folder stays loose, and so does a file Create can't store ([the rules](CLI-Reference.md#sdc-bsa-create)).
+
+To leave files out, type rules in **Exclude**, one per line: `*.psd` matches a file name in any folder, `source\**` everything below `source`. **Except** packs files a rule matched anyway, for example `thismodsupports.json` when `*.json` is excluded. Tessalith keeps both lists in `gui.toml` each time you click **Create**. **Exclude file…** leaves out one file you pick, for the next run only, even when an **Except** rule matches it. Nothing is counted before the run: the result lists each file left out as `<path> (excluded)`.
+
+The result shows each archive with its size, files and flags; **Open** shows it in **Browse and extract**. If a file at one of the archive names wasn't written by Tessalith, or you changed it, nothing is written: the result lists those files, and you move them and create again. To pack only the textures of your export, use [Pack](GUI-Review-and-Export.md#packing-the-export-into-bsas) instead.
