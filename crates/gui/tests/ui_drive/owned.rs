@@ -125,8 +125,12 @@ pub fn write_frame(out: &Path, name: &str, bytes: &[u8], m: &mut Manifest) -> Re
 /// is that file already.
 pub fn copy_script(out: &Path, script: &Path, text: &str, m: &mut Manifest) -> Result<(), String> {
     let copy = out.join(STEPS);
-    if std::fs::canonicalize(script).ok() == std::fs::canonicalize(&copy).ok() {
-        return Ok(());
+    // The same file only when both resolve and agree: after `clear` removed a script that was read from `out` itself,
+    // neither resolves, and the text read before is written again (FS-C116).
+    if let (Ok(a), Ok(b)) = (std::fs::canonicalize(script), std::fs::canonicalize(&copy)) {
+        if a == b {
+            return Ok(());
+        }
     }
     write_frame(out, STEPS, text.as_bytes(), m)
 }

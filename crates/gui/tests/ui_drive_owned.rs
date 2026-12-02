@@ -101,6 +101,25 @@ fn the_script_copy_never_truncates_an_edited_steps_file() {
     assert_eq!(read(&script), before);
 }
 
+/// FS-C116: `--script out/steps.jsonl --out out`. The copy is listed and unchanged, so `clear` removes it, and the
+/// copy step must write it again from the text read before: the run ends with the script present and equal.
+/// Catches a copy step that treats "both paths gone" as "the same file".
+#[test]
+fn a_script_read_from_the_out_folder_is_still_there_after_the_run() {
+    let t = tempfile::tempdir().unwrap();
+    let out = t.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let script = out.join("steps.jsonl");
+    let text = "{\"op\":\"settle\",\"frames\":2}\n";
+    std::fs::write(&script, text).unwrap();
+    let listed = serde_json::json!({ "owned": [["steps.jsonl", sha256_hex(text.as_bytes())]] });
+    std::fs::write(out.join("run.json"), listed.to_string()).unwrap();
+    let mut m = owned::clear(&out);
+    assert!(!script.exists(), "clear removed the listed, unchanged copy");
+    owned::copy_script(&out, &script, text, &mut m).unwrap();
+    assert_eq!(read(&script), text.as_bytes());
+}
+
 /// `run.json` is replaced only when it is the record `clear` read; a foreign or unreadable one is kept.
 #[test]
 fn run_json_is_replaced_only_when_it_is_the_record_that_was_read() {
