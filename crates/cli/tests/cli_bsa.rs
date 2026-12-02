@@ -470,3 +470,212 @@ fn an_old_version_is_exit_2() {
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("105"), "{err}");
 }
+
+/// `Fx`'s `MyMod` folder filled with the shared seven-file mod plus an unpackable `readme.txt` at its root.
+fn mod_input(fx: &Fx) -> (PathBuf, Vec<(String, Vec<u8>)>) {
+    let input = fx.dir.path().join("MyMod");
+    std::fs::create_dir(&input).unwrap();
+    let files = bsa_fixture::mod_folder(&input);
+    (input, files)
+}
+
+fn names_listed(archive: &Path) -> Vec<String> {
+    let (code, so, err) = run(&["list", &s(archive)]);
+    assert_eq!(code, 0, "{err}");
+    so.lines()
+        .skip(1)
+        .map(|l| l.rsplit('\t').next().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn create_writes_one_archive_and_prints_the_summary() {
+    let fx = Fx::new();
+    let (input, _) = mod_input(&fx);
+    let (code, so, err) = run(&["create", &s(&input), "--out", &s(&fx.out())]);
+    assert_eq!(code, 0, "{so}\n{err}");
+    let line = so.lines().find(|l| l.starts_with("MyMod.bsa")).expect(&so);
+    assert!(line.contains("7 files (3 LZ4, 4 stored)"), "{line}");
+    assert!(line.contains("flags 0x7"), "{line}");
+    assert!(line.contains("file flags 0x1B"), "{line}");
+    assert!(so.contains("loose: 1 files"), "{so}");
+    assert!(so.contains("  readme.txt (not in a folder)"), "{so}");
+    let archive = fx.out().join("MyMod.bsa");
+    assert_eq!(names_listed(&archive).len(), 7);
+}
+
+#[test]
+fn create_uncompressed() {
+    let fx = Fx::new();
+    let (input, _) = mod_input(&fx);
+    let (code, so, err) = run(&[
+        "create",
+        &s(&input),
+        "--out",
+        &s(&fx.out()),
+        "--uncompressed",
+    ]);
+    assert_eq!(code, 0, "{so}\n{err}");
+    let line = so.lines().find(|l| l.starts_with("MyMod.bsa")).expect(&so);
+    assert!(line.contains("(0 LZ4, 7 stored)"), "{line}");
+    assert!(line.contains("flags 0x3"), "{line}");
+}
+
+#[test]
+fn create_splits_and_writes_plugins() {
+    let fx = Fx::new();
+    let (input, _) = mod_input(&fx);
+    // Stored files fill X.bsa; a texture then misses it and opens the textures archive; the last one misses that too.
+    for (i, n) in ["two", "three", "four"].iter().enumerate() {
+        std::fs::write(
+            input.join(format!(r"textures\a\{n}.dds")),
+            noise(9000, 7 + i as u64),
+        )
+        .unwrap();
+    }
+    let (code, so, err) = run(&[
+        "create",
+        &s(&input),
+        "--name",
+        "X",
+        "--out",
+        &s(&fx.out()),
+        "--max-size",
+        "20000",
+    ]);
+    assert_eq!(code, 0, "{so}\n{err}");
+    for want in ["X.bsa", "X - Textures.bsa", "X1.bsa", "wrote X1.esp"] {
+        assert!(
+            so.lines().any(|l| l.starts_with(want)),
+            "no line starting {want}:\n{so}"
+        );
+    }
+    assert!(fx.out().join("X1.esp").is_file());
+}
+
+#[test]
+fn create_then_extract_gives_the_files_back() {
+    let fx = Fx::new();
+    let (input, files) = mod_input(&fx);
+    let (code, so, err) = run(&["create", &s(&input), "--out", &s(&fx.out())]);
+    assert_eq!(code, 0, "{so}\n{err}");
+    let back = fx.dir.path().join("back");
+    let (code, so, err) = run(&[
+        "extract",
+        &s(&fx.out().join("MyMod.bsa")),
+        "--out",
+        &s(&back),
+    ]);
+    assert_eq!(code, 0, "{so}\n{err}");
+    for (name, data) in &files {
+        assert_eq!(&std::fs::read(back.join(name)).unwrap(), data, "{name}");
+    }
+    assert!(!back.join("readme.txt").exists());
+}
+
+#[test]
+fn a_foreign_archive_is_exit_2_and_untouched() {
+    let fx = Fx::new();
+    let (input, _) = mod_input(&fx);
+    std::fs::create_dir(fx.out()).unwrap();
+    let theirs = fx.out().join("MyMod.bsa");
+    let bytes = b"someone else's archive".to_vec();
+    std::fs::write(&theirs, &bytes).unwrap();
+    let (code, so, err) = run(&["create", &s(&input), "--out", &s(&fx.out())]);
+    assert_eq!(code, 2, "{so}\n{err}");
+    assert!(
+        err.contains("Not written: these files are in the way:"),
+        "{err}"
+    );
+    assert!(
+        err.contains(&format!("  {}: not written by Tessalith", theirs.display())),
+        "{err}"
+    );
+    assert!(
+        err.contains("move them out of the way and run again"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read(&theirs).unwrap(), bytes);
+
+    // A folder at the archive's name is in the way the same way.
+    std::fs::remove_file(&theirs).unwrap();
+    std::fs::create_dir(&theirs).unwrap();
+    let (code, so, err) = run(&["create", &s(&input), "--out", &s(&fx.out())]);
+    assert_eq!(code, 2, "{so}\n{err}");
+    assert!(
+        err.contains(&format!(
+            "  {}: a link or a folder, not a file",
+            theirs.display()
+        )),
+        "{err}"
+    );
+    assert!(theirs.is_dir());
+}
+
+#[test]
+fn nothing_to_pack_is_exit_2_and_lists_reasons() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("MyMod");
+    std::fs::create_dir(&input).unwrap();
+    std::fs::write(input.join("readme.txt"), b"hi").unwrap();
+    let (code, so, err) = run(&["create", &s(&input), "--out", &s(&fx.out())]);
+    assert_eq!(code, 2, "{so}\n{err}");
+    assert!(err.contains("nothing to pack"), "{err}");
+    assert!(err.contains("  readme.txt (not in a folder)"), "{err}");
+}
+
+#[test]
+fn create_exclude_leaves_files_loose() {
+    let fx = Fx::new();
+    let (input, _) = mod_input(&fx);
+    let (code, so, err) = run(&[
+        "create",
+        &s(&input),
+        "--out",
+        &s(&fx.out()),
+        "--exclude",
+        "*.pex",
+        "--exclude",
+        r"sound\voice\**",
+    ]);
+    assert_eq!(code, 0, "{so}\n{err}");
+    let line = so.lines().find(|l| l.starts_with("MyMod.bsa")).expect(&so);
+    assert!(line.contains("5 files (3 LZ4, 2 stored)"), "{line}");
+    assert!(so.contains("loose: 3 files"), "{so}");
+    assert!(so.contains(r"  scripts\thing.pex (excluded)"), "{so}");
+    assert!(so.contains(r"  sound\voice\x\line.fuz (excluded)"), "{so}");
+    let listed = names_listed(&fx.out().join("MyMod.bsa"));
+    assert_eq!(listed.len(), 5, "{listed:?}");
+    assert!(listed
+        .iter()
+        .all(|n| !n.ends_with(".pex") && !n.ends_with(".fuz")));
+}
+
+#[test]
+fn create_except_packs_the_named_file() {
+    let fx = Fx::new();
+    let (input, _) = mod_input(&fx);
+    std::fs::write(input.join(r"interface\keep.swf"), noise(300, 9)).unwrap();
+    let (code, so, err) = run(&[
+        "create",
+        &s(&input),
+        "--out",
+        &s(&fx.out()),
+        "--exclude",
+        "*.swf",
+        "--except",
+        r"interface\keep.swf",
+    ]);
+    assert_eq!(code, 0, "{so}\n{err}");
+    assert!(so.contains(r"  interface\menu.swf (excluded)"), "{so}");
+    assert!(!so.contains("keep.swf"), "{so}");
+    let listed = names_listed(&fx.out().join("MyMod.bsa"));
+    assert!(
+        listed.iter().any(|n| n == r"interface\keep.swf"),
+        "{listed:?}"
+    );
+    assert!(
+        !listed.iter().any(|n| n.ends_with("menu.swf")),
+        "{listed:?}"
+    );
+}

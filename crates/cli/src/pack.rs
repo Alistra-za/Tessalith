@@ -86,7 +86,7 @@ pub(crate) fn install_ctrlc(cancel: CancelToken) -> Result<(), ctrlc::Error> {
 /// The exit code and the stderr text of a failed Pack. 1: nothing published (cancelled), or publishing stopped part
 /// way (the text lists what was already replaced, installed or removed); 2: refused before anything was published; 3:
 /// an I/O or compress error.
-fn map_error(e: &PackError) -> (i32, String) {
+pub(crate) fn map_error(e: &PackError) -> (i32, String) {
     match e {
         PackError::Cancelled
         | PackError::PublishStopped { .. }

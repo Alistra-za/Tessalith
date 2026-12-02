@@ -57,7 +57,7 @@ pub enum Command {
     Dilate(DilateArgs),
     /// Pack exported textures into Skyrim SE BSA archives.
     Pack(PackArgs),
-    /// List or extract Skyrim SE BSA archives.
+    /// List, extract or create Skyrim SE BSA archives.
     Bsa(BsaArgs),
 }
 
@@ -131,6 +131,32 @@ pub enum BsaCmd {
         /// Replace files that are already there and differ.
         #[arg(long)]
         overwrite: bool,
+    },
+    /// Pack a folder of any files into archives: <Name>.bsa first, then <Name> - Textures.bsa, then numbered ones.
+    Create {
+        /// The folder to pack; its sub-folders become the archives' folders.
+        folder: PathBuf,
+        /// Base name of the archives (default: the folder's name).
+        #[arg(long)]
+        name: Option<String>,
+        /// Where the archives go.
+        #[arg(long)]
+        out: PathBuf,
+        /// Largest archive, in bytes or with K/M/G (default 2115271393, 1.97 GiB).
+        #[arg(long, value_parser = vfs::pack::parse_size)]
+        max_size: Option<u64>,
+        /// Store every file as it is instead of LZ4.
+        #[arg(long)]
+        uncompressed: bool,
+        /// Also write a blank <Name>.esp that loads the archives.
+        #[arg(long)]
+        loader_plugin: bool,
+        /// Leave matching files out (repeatable): *.psd, source\**, or one path below the folder.
+        #[arg(long)]
+        exclude: Vec<String>,
+        /// Pack matching files although an --exclude rule matches them (repeatable).
+        #[arg(long = "except")]
+        except: Vec<String>,
     },
 }
 
