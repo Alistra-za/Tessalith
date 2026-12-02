@@ -444,12 +444,16 @@ impl eframe::App for SdcApp {
                 .map(|f| f.path().to_path_buf())
                 .collect()
         });
-        // Note IL4: nothing opens on a drop while Archives shows, whichever view is under it.
-        if !dropped.is_empty()
-            && !crate::ui::header::archives_view_active(&ctx)
-            && crate::ui::header::meshes_view_active(&ctx)
-        {
-            self.model.dropped(&dropped);
+        // Note IL4: while Archives shows, the first dropped `.bsa` file opens there and nothing else opens, whichever
+        // view is under it.
+        if !dropped.is_empty() {
+            if crate::ui::header::archives_view_active(&ctx) {
+                if let Some(p) = crate::model::archives::dropped_archive(&dropped) {
+                    self.archives.open(p.clone());
+                }
+            } else if crate::ui::header::meshes_view_active(&ctx) {
+                self.model.dropped(&dropped);
+            }
         }
         let focused = ctx.input(|i| i.focused);
         if focused && !self.was_focused {

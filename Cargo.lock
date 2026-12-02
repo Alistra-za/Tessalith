@@ -3185,6 +3185,7 @@ dependencies = [
  "half",
  "hex",
  "image",
+ "lz4f",
  "modscan",
  "nif",
  "pgpsim",

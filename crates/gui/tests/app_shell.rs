@@ -1,4 +1,6 @@
 mod app_harness;
+#[path = "../../vfs/tests/common/mod.rs"]
+mod bsa_fixture;
 #[allow(
     dead_code,
     reason = "this test never reads the doc-shot manifest's shot and exempt lists, the render adapter and fonts, or `Manifest::png`; the doc_shots test does"
@@ -1290,9 +1292,11 @@ fn the_palette_offers_no_export_in_archives() {
     assert_eq!(h.state().model.review.is_some(), review);
 }
 
-/// Note IL4: Archives opens nothing on a drop in B1, even with Meshes (which opens a dropped folder) under it.
+/// Note IL4: in Archives a drop opens only a `.bsa` file (any case), there, even with Meshes (which opens a dropped
+/// folder) under it.
 #[test]
-fn a_drop_opens_nothing_in_archives() {
+fn a_drop_in_archives_opens_only_a_bsa_file() {
+    use sdc_gui::model::archives::Browse;
     let mut h = app_harness::plain_harness(model());
     header::set_meshes_view(&h.ctx, true);
     app_harness::settle(&mut h, 3);
@@ -1300,6 +1304,8 @@ fn a_drop_opens_nothing_in_archives() {
     let dir = tempfile::tempdir().unwrap();
     let bsa = dir.path().join("Mod.BSA");
     std::fs::write(&bsa, b"not an archive").unwrap();
+    let text = dir.path().join("notes.txt");
+    std::fs::write(&text, b"notes").unwrap();
     #[derive(Debug)]
     struct Dropped(std::path::PathBuf);
     impl egui::DroppedFile for Dropped {
@@ -1310,14 +1316,101 @@ fn a_drop_opens_nothing_in_archives() {
             std::fs::read(&self.0).map_err(|e| e.to_string())
         }
     }
-    for p in [dir.path().to_owned(), bsa] {
-        h.input_mut()
-            .dropped_files
-            .push(std::sync::Arc::new(Dropped(p)));
+    // One drop of several paths: a folder and a text file open nothing; with a `.bsa` among them, the `.bsa` opens.
+    for paths in [
+        vec![dir.path().to_owned(), text.clone()],
+        vec![text, bsa.clone()],
+    ] {
+        for p in paths {
+            h.input_mut()
+                .dropped_files
+                .push(std::sync::Arc::new(Dropped(p)));
+        }
         app_harness::settle(&mut h, 3);
         assert_eq!(h.state().model.root, None);
         assert!(archives_on(&h));
+        if !matches!(h.state().archives.browse, Browse::Empty) {
+            break;
+        }
     }
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while h.state().archives.busy() {
+        assert!(std::time::Instant::now() < end, "the archive never opened");
+        app_harness::settle(&mut h, 1);
+    }
+    match &h.state().archives.browse {
+        Browse::Failed { path, message } => {
+            assert_eq!(path, &bsa, "only the .bsa file opens");
+            assert_eq!(message, "not a BSA archive");
+        }
+        _ => panic!("the dropped .bsa was not opened"),
+    }
+}
+
+/// Note FC8 in Archives: Ctrl+S with the file filter focused saves the project, and the filter keeps its text.
+#[test]
+fn ctrl_s_in_the_filter_saves_the_project() {
+    use bsa_fixture::{build, compressible, noise, Rec};
+    use sdc_gui::model::archives::Browse;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened(d.path());
+    m.set_field(
+        "landscape/rock01.png",
+        "subtype",
+        serde_json::json!("diffuse"),
+    );
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    assert!(m.unsaved());
+    let on_disk = project_text(&m);
+    let a = tempfile::tempdir().unwrap();
+    let bsa = a.path().join("t.bsa");
+    let (big, small) = (compressible(300, 1), noise(50, 2));
+    let recs = [
+        Rec {
+            folder: b"textures",
+            file: b"a.dds",
+            data: &big,
+            lz4: true,
+        },
+        Rec {
+            folder: b"textures",
+            file: b"b.dds",
+            data: &small,
+            lz4: false,
+        },
+    ];
+    std::fs::write(&bsa, build(&recs, true, false, 0x2)).unwrap();
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    h.state_mut().archives.open(bsa);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !matches!(&h.state().archives.browse, Browse::Open(o) if o.sizes_done) {
+        assert!(std::time::Instant::now() < end, "the archive never opened");
+        app_harness::settle(&mut h, 1);
+    }
+    let name = sdc_gui::ui::archives::FILTER_NAME;
+    support::widget(&h, egui::accesskit::Role::TextInput, name).focus();
+    app_harness::settle(&mut h, 2);
+    support::widget(&h, egui::accesskit::Role::TextInput, name).type_text("a.d");
+    app_harness::settle(&mut h, 2);
+    assert!(support::widget(&h, egui::accesskit::Role::TextInput, name).is_focused());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    app_harness::settle(&mut h, 3);
+    assert!(!h.state().model.unsaved());
+    assert_ne!(project_text(&h.state().model), on_disk);
+    assert!(archives_on(&h));
+    match &h.state().archives.browse {
+        Browse::Open(o) => assert_eq!(o.filter, "a.d"),
+        _ => panic!("the archive is no longer open"),
+    }
+    assert_eq!(
+        support::widget(&h, egui::accesskit::Role::TextInput, name)
+            .value()
+            .as_deref(),
+        Some("a.d")
+    );
 }
 
 /// Note IK9: a running Pack keeps frames coming (`SdcApp::ui` polls the job and schedules the repaint), so its result
