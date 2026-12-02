@@ -28,6 +28,16 @@ fn rec<'a>(folder: &'a [u8], file: &'a [u8], data: &'a [u8], lz4: bool) -> Rec<'
     }
 }
 
+/// The temp folder with its long names: `sdc` prints resolved paths, and a CI runner's `TEMP` can be an 8.3 short
+/// path (a `RUNNER~1` folder), which expected strings built from it would not match.
+fn long_temp() -> PathBuf {
+    let p = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+    match p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
+        _ => p,
+    }
+}
+
 struct Fx {
     dir: tempfile::TempDir,
 }
@@ -35,7 +45,7 @@ struct Fx {
 impl Fx {
     fn new() -> Fx {
         Fx {
-            dir: tempfile::tempdir().unwrap(),
+            dir: tempfile::tempdir_in(long_temp()).unwrap(),
         }
     }
 
