@@ -5473,7 +5473,12 @@ impl AppModel {
             match rec.kind(&path, Some(&doc_text)) {
                 Recovery::Pending(t) => *slot = Some((t, rec)),
                 // FS-C105: only the empty one goes; older backups the user never saw stay.
-                Recovery::Empty => discard_chosen(&rec),
+                Recovery::Empty => {
+                    // FS-C111: a file kept under another name, or an index left as it was, is named in the log.
+                    for note in discard_chosen(&rec) {
+                        self.messages.log(messages::Severity::Warning, note);
+                    }
+                }
                 Recovery::None => {}
             }
         }
@@ -5542,7 +5547,9 @@ impl AppModel {
         self.crash_restore = None;
         self.undo();
         for rec in &files {
-            crate::crash_log::discard_recovery(rec);
+            for note in crate::crash_log::discard_recovery(rec) {
+                self.messages.log(messages::Severity::Warning, note);
+            }
         }
     }
 
@@ -6239,7 +6246,9 @@ impl AppModel {
                 return Err(e);
             }
             // Wave 2 #3: only a user's save holds the recovered edits, so only it drops the recovery files.
-            crate::crash_log::discard_on_save(p.path());
+            for note in crate::crash_log::discard_on_save(p.path()) {
+                self.messages.log(messages::Severity::Warning, note);
+            }
             wrote = true;
         }
         if let Some(s) = self.sets_doc.as_mut().filter(|s| s.needs_save()) {
@@ -6250,7 +6259,9 @@ impl AppModel {
                 self.save_failed(DocKind::Project, &e);
                 return Err(e);
             }
-            crate::crash_log::discard_on_save(s.path());
+            for note in crate::crash_log::discard_on_save(s.path()) {
+                self.messages.log(messages::Severity::Warning, note);
+            }
             wrote = true;
         }
         if wrote {
@@ -6282,7 +6293,9 @@ impl AppModel {
                         Ok(()) => {
                             // This confirmation writes only sdc.toml. Its ownership listing may still need Save.
                             p.type_alpha_edit = pending_claim;
-                            crate::crash_log::discard_on_save(p.path());
+                            for note in crate::crash_log::discard_on_save(p.path()) {
+                                self.messages.log(messages::Severity::Warning, note);
+                            }
                         }
                         Err(e) => self.save_failed(which, &e),
                     }
@@ -6304,7 +6317,9 @@ impl AppModel {
                 if overwrite {
                     match s.save(true) {
                         Ok(()) => {
-                            crate::crash_log::discard_on_save(s.path());
+                            for note in crate::crash_log::discard_on_save(s.path()) {
+                                self.messages.log(messages::Severity::Warning, note);
+                            }
                         }
                         Err(e) => self.save_failed(which, &e),
                     }
