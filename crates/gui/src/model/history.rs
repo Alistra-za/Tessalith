@@ -29,11 +29,11 @@ pub struct Command {
     pub type_alpha: bool,
     /// Automatic listing removals unique to the before or after snapshot, respectively.
     pub normal_prunes: [BTreeMap<String, String>; 2],
-    /// Note LY4: the follow-ups this step queued for its settled plan (Note FC8), kept so a Redo queues them again.
+    /// Note NF4: the follow-ups this step queued for its settled plan (Note FC8), kept so a Redo queues them again.
     pub follow: Vec<Follow>,
 }
 
-/// Note FC8 (LY4): what a settled plan completes inside the step that queued it, once the profile shows what the
+/// Note FC8 (NF4): what a settled plan completes inside the step that queued it, once the profile shows what the
 /// step's write left inherited.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Follow {

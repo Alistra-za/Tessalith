@@ -593,7 +593,7 @@ fn bc7_weights_set_resolves_and_warns_where_it_has_no_effect() {
     }
 }
 
-/// Note LY2: `encoder.bc1_weights` resolves through the layers. A `[files]` entry's `linear` overrides the project's
+/// Note NF2: `encoder.bc1_weights` resolves through the layers. A `[files]` entry's `linear` overrides the project's
 /// `channel` for that file only, and a value in another case or spelling is refused, naming the key and the valid
 /// values.
 #[test]
@@ -643,7 +643,7 @@ fn bc1_weights_resolve_and_a_files_entry_overrides_an_inherited_channel() {
     }
 }
 
-/// Note LY2: `bc1_weights = "linear"` is the plain encode, so the DDS payload equals the unset one's; but the value is
+/// Note NF2: `bc1_weights = "linear"` is the plain encode, so the DDS payload equals the unset one's; but the value is
 /// written into the profile, so the hash differs and `if-changed` encodes such an output again, once.
 #[test]
 fn bc1_weights_linear_writes_the_unset_bytes_under_another_profile_hash() {

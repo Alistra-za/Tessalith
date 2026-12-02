@@ -444,7 +444,7 @@ pub const FIX_FIELDS: &[(&str, &str)] = &[
     ("TAG-UNORM-PBR", "color.tag"),
     ("TAG-SRGB-LOD", "color.tag"),
     ("TAG-CONTENT-MISMATCH", "color.content"),
-    // Note LY4: the BC7 row's id stands for both weighting rows; `go_to_field` lands on the one the format shows.
+    // Note NF4: the BC7 row's id stands for both weighting rows; `go_to_field` lands on the one the format shows.
     ("FMT-PERCEPTUAL-DATA", WEIGHTING),
     ("VAL-MIP-ERROR", "mips.filter"),
     ("DIM-TOO-LARGE", "resize"),

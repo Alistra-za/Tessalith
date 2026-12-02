@@ -1,4 +1,4 @@
-//! DECISIONS Note LY4: the "BC1/BC3 weighting" dropdown (Linear, Perceptual, Channel weighted) replaces the texture
+//! DECISIONS Note NF4: the "BC1/BC3 weighting" dropdown (Linear, Perceptual, Channel weighted) replaces the texture
 //! panel's Perceptual tick on BC1 and BC3. One row, two fields: `encoder.perceptual` and `encoder.bc1_weights`, as the
 //! BC7 row is over `encoder.bc7_weights` (Note CP, `bc7_weighting.rs`).
 mod support;

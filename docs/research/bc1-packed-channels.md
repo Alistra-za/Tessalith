@@ -98,7 +98,7 @@ I'd spend that effort elsewhere. A user who wants a better `_rmaos` should keep 
 
 ## Channel weighted BC1 (2026-11-29)
 
-For anyone choosing BC1 for an `_rmaos` and asking whether the encoder can keep roughness and AO steps. Measured on `main` at 5ee62b3a with a spike (branch `spike/bc1-channel-weighted`, never merged), on the VM (i9-13900K, 6 vCPUs, wine 11.0, AVX2). Every file is an `_rmaos` from `textures-10k` (see Sample above). The shipped formula and its ruling are DECISIONS LY1.
+For anyone choosing BC1 for an `_rmaos` and asking whether the encoder can keep roughness and AO steps. Measured on `main` at 5ee62b3a with a spike (branch `spike/bc1-channel-weighted`, never merged), on the VM (i9-13900K, 6 vCPUs, wine 11.0, AVX2). Every file is an `_rmaos` from `textures-10k` (see Sample above). The shipped formula and its ruling are DECISIONS NF1.
 
 ### What I tried
 - **The refit as extra trials.** dxt_cpt's per-channel refit, run after the main search as extra endpoint pairs, and the search run again when one won. Seeding it inside the search I did not measure.
@@ -134,7 +134,7 @@ Against `bcenc`, per file, better / tie / worse (mean change for R and B):
 
 4x on R is better on exactly half the files, the least rule 2 allows. The cost is metallic: its RMSE goes from 3.16 to 4.75 (2x: 4.04), and its flat blocks rise (table).
 
-Encode time is 1.0415x for 4x and 1.036x for 2x. I picked 4x on the owner's call, "stepping is much more visible on roughness and ao". The setting reaches output identity through the profile hash, so no `encode_version` arm moves. BC3's colour half takes the same weights (DECISIONS LY5), four-colour only as BC3 always is; I did not measure it there, and every number of this weighted BC1 experiment is plain BC1 with three-colour blocks allowed.
+Encode time is 1.0415x for 4x and 1.036x for 2x. I picked 4x on the owner's call, "stepping is much more visible on roughness and ao". The setting reaches output identity through the profile hash, so no `encode_version` arm moves. BC3's colour half takes the same weights (DECISIONS NF5), four-colour only as BC3 always is; I did not measure it there, and every number of this weighted BC1 experiment is plain BC1 with three-colour blocks allowed.
 
 ### Example crops
 

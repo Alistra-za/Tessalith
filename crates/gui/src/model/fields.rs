@@ -26,7 +26,7 @@ pub const FIELDS: [(&str, &str); 21] = [
     ("color.content", "Input content"),
     ("encoder.effort", "Effort"),
     (WEIGHTING, "BC7 weighting"),
-    // Note LY4: BC1 and BC3 pick Perceptual or Channel weighted here (`hidden_reason`), as BC7 does in its row.
+    // Note NF4: BC1 and BC3 pick Perceptual or Channel weighted here (`hidden_reason`), as BC7 does in its row.
     (BC1_WEIGHTING, BC1_WEIGHTING_LABEL),
     // Task 6g (Note LR, LR8): R, G, B and A in one row, over `GUARD_FIELDS`.
     (CHANNEL_GUARD, "Channel guard"),
@@ -40,7 +40,7 @@ pub const FIELDS: [(&str, &str); 21] = [
 /// The model-space normal's baker row (Note IA2), in the Normal map group.
 pub const MSN_SOURCE: &str = "channels.msn_source";
 
-/// Hover text of the BC1/BC3 weighting row's Perceptual entry (FM42, Note LY4) and of the preset editor's BC7
+/// Hover text of the BC1/BC3 weighting row's Perceptual entry (FM42, Note NF4) and of the preset editor's BC7
 /// Perceptual tick.
 pub const PERCEPTUAL_HOVER: &str =
     "On: colour error is weighted by luma (Rec.709), so brightness keeps more detail and colour a little less. Colour maps without data alpha only";
@@ -132,7 +132,7 @@ pub const WEIGHTING_OPTIONS: [(&str, &str, &str); 8] = [
     ),
 ];
 
-/// The BC1/BC3 weighting row (Note LY4): one dropdown over `encoder.perceptual` and `encoder.bc1_weights`, as the BC7
+/// The BC1/BC3 weighting row (Note NF4): one dropdown over `encoder.perceptual` and `encoder.bc1_weights`, as the BC7
 /// row is over `encoder.bc7_weights`.
 pub const BC1_WEIGHTING: &str = "encoder.bc1_weights";
 
@@ -150,10 +150,10 @@ pub const BC1_WEIGHTING_OPTIONS: [(&str, &str, &str); 3] = [
     ),
 ];
 
-/// Why Channel weighted cannot be picked on BC1 with 1-bit alpha: the engine ignores the weights there (Note LY4).
+/// Why Channel weighted cannot be picked on BC1 with 1-bit alpha: the engine ignores the weights there (Note NF4).
 pub const BC1_CHANNEL_LOCK: &str = "1-bit alpha BC1 keeps the plain or perceptual weights";
 
-/// Whether `field` is one of the two weighting rows (BC7's, Note CP; BC1/BC3's, Note LY4): a dropdown over
+/// Whether `field` is one of the two weighting rows (BC7's, Note CP; BC1/BC3's, Note NF4): a dropdown over
 /// `encoder.perceptual` and the row's own weights field, which is also the row's id.
 pub fn is_weighting(field: &str) -> bool {
     field == WEIGHTING || field == BC1_WEIGHTING
@@ -280,7 +280,7 @@ pub fn weighting_writes(
 
 /// The weighting row `row`'s value for `p`: perceptual wins (bc7e then uses its own weights; the engine ignores
 /// channel weights), else the row's weights, else `"linear"`. A Channel pick 1-bit alpha makes inert still shows as
-/// Channel (Note LY4: ENC-BC1-WEIGHTS-IGNORED says why).
+/// Channel (Note NF4: ENC-BC1-WEIGHTS-IGNORED says why).
 pub fn weighting_value(row: &str, p: &Profile) -> Value {
     use engine::config::Bc1Weights;
     if p.encoder.perceptual {
@@ -544,7 +544,7 @@ pub fn hidden_reason(p: &Profile, field: &str) -> Option<&'static str> {
         MSN_SOURCE if p.subtype != Subtype::Msn => Some("model-space normal (msn) only"),
         // Note CP: the weights reach bc7e only; the engine warns ENC-WEIGHTS-IGNORED anywhere else.
         WEIGHTING if !weighting_applies(WEIGHTING, p.format) => Some("BC7 only"),
-        // Note LY4: channel weights reach plain BC1 and BC3's colour half; elsewhere ENC-BC1-WEIGHTS-IGNORED.
+        // Note NF4: channel weights reach plain BC1 and BC3's colour half; elsewhere ENC-BC1-WEIGHTS-IGNORED.
         BC1_WEIGHTING if !weighting_applies(BC1_WEIGHTING, p.format) => Some("BC1 and BC3 only"),
         // Task 6g: the guard reaches bc7e only (the engine ignores it silently elsewhere, LR8); its four fields
         // are hidden and skipped by a bulk write alike.
@@ -608,7 +608,7 @@ pub fn field_lock(target: Target, p: &Profile, field: &str) -> Option<&'static s
         "encoder.bc1_search" if !matches!(p.format, Format::Bc1 | Format::Bc3) => {
             Some("BC1 and BC3 only")
         }
-        // Note CP (fix round 1, I2), LY4: shown for a format it does not apply to, a weighting row is locked.
+        // Note CP (fix round 1, I2), NF4: shown for a format it does not apply to, a weighting row is locked.
         WEIGHTING | BC1_WEIGHTING => hidden_reason(p, field),
         CHANNEL_GUARD => hidden_reason(p, CHANNEL_GUARD),
         // The row's ticks lock one by one (`guard_channel_lock`): only A, only while on.
@@ -865,7 +865,7 @@ pub(crate) fn views_of(
 }
 
 /// A weighting row's view (`row` is `WEIGHTING` or `BC1_WEIGHTING`): its value and provenance come from whichever of
-/// its two fields decides it, and either one set in the texture's own entry marks it edited (Notes CP, LY4).
+/// its two fields decides it, and either one set in the texture's own entry marks it edited (Notes CP, NF4).
 fn weighting_view(
     target: Target,
     job: &ResolvedJob,

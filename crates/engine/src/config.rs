@@ -199,11 +199,11 @@ impl Bc1Search {
         *self == Bc1Search::Default
     }
 }
-// BC1 error weights (Note LY2). No `///` on a variant: it would turn the schema into `oneOf`.
+// BC1 error weights (Note NF2). No `///` on a variant: it would turn the schema into `oneOf`.
 cfg_enum!(Bc1Weights, "lowercase" {
     // rgbcx's own equal weights, the plain encode; it overrides an inherited `channel`.
     Linear,
-    // Each block's weights from its own channel ranges (`bcenc::bc1::channel`, Note LY1).
+    // Each block's weights from its own channel ranges (`bcenc::bc1::channel`, Note NF1).
     Channel,
 });
 impl Bc1Weights {
@@ -757,7 +757,7 @@ pub struct EncoderSpec {
     /// profile hashes hold (Note HY17).
     #[serde(default, skip_serializing_if = "Bc1Search::is_default")]
     pub bc1_search: Bc1Search,
-    /// Plain BC1 and BC3's colour half (Notes LY2, LY3, LY5): `channel` weights each block's colour error by its own
+    /// Plain BC1 and BC3's colour half (Notes NF2, NF3, NF5): `channel` weights each block's colour error by its own
     /// channel ranges, for packed maps. BC1 with 1-bit alpha and other formats ignore it, and `perceptual` wins over it.
     /// Not serialised when unset, so existing profile hashes hold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -974,7 +974,7 @@ mod tests {
             .map(|w| serde_json::to_value(w).unwrap())
             .collect();
         assert_eq!(schema["enum"], serde_json::Value::Array(names));
-        // Note LY2: the BC1 weights the same way.
+        // Note NF2: the BC1 weights the same way.
         let schema = serde_json::to_value(schemars::schema_for!(Bc1Weights)).unwrap();
         assert_eq!(schema["enum"], serde_json::json!(["linear", "channel"]));
         let names: Vec<_> = Bc1Weights::ALL
@@ -984,7 +984,7 @@ mod tests {
         assert_eq!(schema["enum"], serde_json::Value::Array(names));
     }
 
-    /// Note LY2: an encoder table without `bc1_weights` reads as unset and writes no key; a set value round-trips.
+    /// Note NF2: an encoder table without `bc1_weights` reads as unset and writes no key; a set value round-trips.
     #[test]
     fn bc1_weights_is_unset_by_default_and_written_only_when_set() {
         let toml_spec = "effort = \"fast\"\nperceptual = false\nbc45_search_radius = \"default\"\n";
