@@ -1,7 +1,7 @@
 //! Extract (Note IL2): which stored names it may write and which entries it would write (`safe_rel`, `plan_extract`,
 //! which touch nothing on disk), then the run that looks at the destination and writes them (`extract`).
 use super::{Archive, Progress};
-use crate::pack::{file_form, is_link, new_temp};
+use crate::pack::{file_form, is_link, new_temp, open_no_follow};
 use crate::VfsError;
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -1014,27 +1014,6 @@ fn holds(mut f: &File, want: &[u8]) -> io::Result<bool> {
         }
         at += n;
     }
-}
-
-/// Read access to the entry itself: `FILE_FLAG_OPEN_REPARSE_POINT` opens a link, not its target, and
-/// `FILE_FLAG_BACKUP_SEMANTICS` lets a folder or junction open so it can be told apart.
-#[cfg(windows)]
-fn open_no_follow(p: &Path) -> io::Result<File> {
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    };
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-        .open(p)
-}
-
-/// shortcut: elsewhere the entry is looked at first and then opened by name, which follows a link swapped in
-/// between; upgrade to `O_NOFOLLOW` if extract is used outside Windows.
-#[cfg(not(windows))]
-fn open_no_follow(p: &Path) -> io::Result<File> {
-    File::open(p)
 }
 
 /// The claimed paths as a tree of lower-cased parts (`str::to_lowercase`, an approximation of how Windows compares

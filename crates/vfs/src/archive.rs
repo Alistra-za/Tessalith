@@ -9,6 +9,7 @@ use std::path::Path;
 mod extract;
 mod rules;
 pub use crate::pack::Progress;
+pub use crate::pack::{create, CreateError, CreateOptions, CreateReport, ForeignFile, ForeignWhy};
 pub use extract::*;
 pub use rules::*;
 

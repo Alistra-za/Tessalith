@@ -307,7 +307,9 @@ fn write_archive_limited<W: Write>(
         .iter()
         .any(|e| decoded_len(e) as usize > MAX_ENTRY)
     {
-        return Err(bad("decoded length over 512 MiB (the reader refuses it)"));
+        return Err(bad(
+            "decoded length over 512 MiB (the writer's decoded-length limit for one file)",
+        ));
     }
     let layout = tally.layout;
     // No installed archive has one, and NifSkope and BodySlide both misread it (spec D5).

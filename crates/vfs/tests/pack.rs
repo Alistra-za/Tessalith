@@ -2567,9 +2567,18 @@ fn the_independent_line_uses_the_length_read() {
     assert_eq!(contents(&fx.dest.join(T0))["textures/a/grown.dds"], want);
 }
 
-/// Each archive of a run with `o`, in slot order: (file name, length, SHA-256), checked against the report.
+/// Each archive of a run with `o`, in slot order: (file name, length, SHA-256), checked against the report; the
+/// destination's top-level `.bsa` files are exactly the reported ones, so an archive the report leaves out is caught.
 fn archive_pins(o: &PackOptions) -> Vec<(String, u64, String)> {
     let r = run(o).unwrap();
+    let mut on_disk: Vec<String> = root_names(&o.dest)
+        .into_iter()
+        .filter(|n| n.to_ascii_lowercase().ends_with(".bsa"))
+        .collect();
+    on_disk.sort();
+    let mut reported: Vec<String> = r.archives.iter().map(|a| a.file_name.clone()).collect();
+    reported.sort();
+    assert_eq!(on_disk, reported, "the .bsa files in the destination");
     r.archives
         .iter()
         .map(|a| {

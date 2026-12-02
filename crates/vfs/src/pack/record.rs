@@ -1,4 +1,5 @@
-//! The pack record `<dest>\_sdc\pack-<name>.json`: which files Pack wrote, by hash (Note IK5).
+//! The pack record `<dest>\_sdc\pack-<name>.json`: which files Pack or Create wrote, by hash (Note IK5, IL6).
+use crate::archive::Seen;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io;
@@ -116,6 +117,80 @@ pub(crate) fn hash_file(path: &Path) -> io::Result<Option<Tuple>> {
         Err(e) => return Err(e),
     };
     hash_read(&f).map(Some)
+}
+
+/// What is at a path, looked at without following a link.
+pub(crate) enum Opened {
+    Nothing,
+    /// A regular file, opened for reading, with the metadata of that handle.
+    File(std::fs::File, std::fs::Metadata),
+    LinkOrFolder,
+}
+
+/// Opens the entry at `path` itself for reading (a link is opened, not its target) and takes its kind from that
+/// handle. Errors other than "not found" are returned, never read as nothing there.
+pub(crate) fn open_entry(path: &Path) -> io::Result<Opened> {
+    #[cfg(not(windows))]
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if super::is_link(&m) || !m.is_file() => return Ok(Opened::LinkOrFolder),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Opened::Nothing),
+        Err(e) => return Err(e),
+    }
+    let f = match open_no_follow(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Opened::Nothing),
+        Err(e) => return Err(e),
+    };
+    let m = f.metadata()?;
+    if super::is_link(&m) || !m.is_file() {
+        return Ok(Opened::LinkOrFolder);
+    }
+    Ok(Opened::File(f, m))
+}
+
+/// What is at one of Create's output names (Note IL6), from one handle: its kind, and for a regular file what it is
+/// and its hash, read through that same handle.
+pub(crate) enum Look {
+    Nothing,
+    File(Seen, Tuple),
+    LinkOrFolder,
+}
+
+/// `hash_file` without following a link: the kind, `Seen` and hash all come from one handle opened on the entry.
+pub(crate) fn look_and_hash(path: &Path) -> io::Result<Look> {
+    Ok(match open_entry(path)? {
+        Opened::Nothing => Look::Nothing,
+        Opened::LinkOrFolder => Look::LinkOrFolder,
+        Opened::File(f, m) => {
+            let seen = Seen {
+                len: m.len(),
+                modified: m.modified().ok(),
+            };
+            Look::File(seen, hash_read(&f)?)
+        }
+    })
+}
+
+/// Read access to the entry itself: `FILE_FLAG_OPEN_REPARSE_POINT` opens a link, not its target, and
+/// `FILE_FLAG_BACKUP_SEMANTICS` lets a folder or junction open so it can be told apart.
+#[cfg(windows)]
+pub(crate) fn open_no_follow(p: &Path) -> io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(p)
+}
+
+/// shortcut: elsewhere the entry is looked at first and then opened by name, which follows a link swapped in
+/// between; upgrade to `O_NOFOLLOW` if extract or Create is used outside Windows.
+#[cfg(not(windows))]
+pub(crate) fn open_no_follow(p: &Path) -> io::Result<std::fs::File> {
+    std::fs::File::open(p)
 }
 
 /// The streamed SHA-256 and size of what `r` reads.
