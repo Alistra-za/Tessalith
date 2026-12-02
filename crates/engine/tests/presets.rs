@@ -433,9 +433,8 @@ version = \"1\"
     assert!(e.to_string().starts_with("CFG-INVALID"), "{e}");
     assert_eq!(r.get(BASE_ID), Some(&before));
     assert!(r.is_builtin(BASE_ID));
-    let dir = std::env::temp_dir().join(format!("sdc-reserved-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let f = dir.join("base.toml");
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("base.toml");
     std::fs::write(
         &f,
         "schema_version = 1
@@ -449,7 +448,6 @@ version = \"1\"
         .unwrap_err()
         .to_string()
         .starts_with("CFG-INVALID"));
-    std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(r.get(BASE_ID), Some(&before));
 }
 

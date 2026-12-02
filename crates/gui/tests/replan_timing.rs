@@ -14,11 +14,76 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Removes the scratch folder (links and copies only) however the test ends.
-struct Scratch(PathBuf);
+#[path = "support/app_data_guard.rs"]
+mod app_data_guard;
+use app_data_guard::ProtectedRoots;
+
+/// The scratch folder's own files: it records each file and folder it creates (links and copies) and removes only
+/// those, however the test ends. A file it did not make, or one whose bytes changed, stays, and so does the folder.
+struct Scratch {
+    root: PathBuf,
+    files: Vec<(PathBuf, String)>,
+    dirs: Vec<PathBuf>,
+}
+
+impl Scratch {
+    fn new(root: PathBuf) -> Self {
+        Scratch {
+            root,
+            files: vec![],
+            dirs: vec![],
+        }
+    }
+
+    /// Creates `dir` and the folders above it that are missing, and remembers the ones it made.
+    fn make_dir(&mut self, dir: &Path) -> std::io::Result<()> {
+        let mut missing: Vec<PathBuf> = dir
+            .ancestors()
+            .take_while(|a| !a.exists())
+            .map(Path::to_path_buf)
+            .collect();
+        std::fs::create_dir_all(dir)?;
+        missing.reverse();
+        self.dirs.extend(missing);
+        Ok(())
+    }
+
+    /// Lists the file at `to`, which this run just made, with the hash it has now.
+    fn record(&mut self, to: &Path) -> std::io::Result<()> {
+        match engine::publish::observe(to) {
+            engine::publish::Observation::Present { sha256 } => {
+                self.files.push((to.to_path_buf(), sha256));
+                Ok(())
+            }
+            other => Err(std::io::Error::other(format!(
+                "{}: {other:?}",
+                to.display()
+            ))),
+        }
+    }
+
+    fn copy(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::copy(from, to)?;
+        self.record(to)
+    }
+
+    fn link(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::hard_link(from, to)?;
+        self.record(to)
+    }
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        // Each file goes only when it still hashes to what was recorded; a link or a changed file is put back.
+        for (file, sha256) in self.files.iter().rev() {
+            let _ = engine::publish::remove_if(file, sha256);
+        }
+        // `remove_dir` fails on a folder that holds anything else, and that is left.
+        for dir in self.dirs.iter().rev() {
+            let _ = std::fs::remove_dir(dir);
+        }
+        let _ = std::fs::remove_dir(&self.root);
     }
 }
 
@@ -50,6 +115,9 @@ fn count_files(dir: &Path) -> usize {
 #[test]
 #[ignore = "owner data: set SDC_REPLAN_PROJECT and SDC_REPLAN_SCRATCH"]
 fn one_edit_settles() {
+    let _env = env_lock();
+    // First, before any redirection below: the folders no tool may touch (FS audit Important 10).
+    let roots = ProtectedRoots::capture();
     let (Some(project), Some(scratch)) = (
         std::env::var_os("SDC_REPLAN_PROJECT").map(PathBuf::from),
         std::env::var_os("SDC_REPLAN_SCRATCH").map(PathBuf::from),
@@ -57,6 +125,20 @@ fn one_edit_settles() {
         eprintln!("SDC_REPLAN_PROJECT / SDC_REPLAN_SCRATCH unset: skipped");
         return;
     };
+    let owner = std::env::var_os("SDC_REPLAN_GUI_TOML").map(PathBuf::from);
+    let scan_db = std::env::var_os("SDC_REPLAN_SCAN_DB").map(PathBuf::from);
+    for (var, p) in [
+        ("SDC_REPLAN_PROJECT", Some(&project)),
+        ("SDC_REPLAN_SCRATCH", Some(&scratch)),
+        ("SDC_REPLAN_GUI_TOML", owner.as_ref()),
+        ("SDC_REPLAN_SCAN_DB", scan_db.as_ref()),
+    ] {
+        if let Some(p) = p {
+            if let Err(e) = roots.check(p) {
+                panic!("{var}: {e}");
+            }
+        }
+    }
     assert!(project.is_dir(), "{} is not a folder", project.display());
     assert!(
         !scratch.starts_with(&project) && !project.starts_with(&scratch),
@@ -74,16 +156,17 @@ fn one_edit_settles() {
     std::env::set_var("LOCALAPPDATA", tmp.path().join("local"));
 
     // 1. Hard-link the sources, copy the `.toml` files.
-    let guard = Scratch(scratch.clone());
+    let mut guard = Scratch::new(scratch.clone());
+    guard.make_dir(&scratch).unwrap();
     let t = Instant::now();
     for e in walkdir::WalkDir::new(&project) {
         let e = e.unwrap();
         let to = scratch.join(e.path().strip_prefix(&project).unwrap());
         if e.file_type().is_dir() {
-            std::fs::create_dir_all(&to).unwrap();
+            guard.make_dir(&to).unwrap();
         } else if e.path().extension().is_some_and(|x| x == "toml") {
-            std::fs::copy(e.path(), &to).unwrap();
-        } else if let Err(err) = std::fs::hard_link(e.path(), &to) {
+            guard.copy(e.path(), &to).unwrap();
+        } else if let Err(err) = guard.link(e.path(), &to) {
             panic!("hard link {} failed: {err}", e.path().display());
         }
     }
@@ -101,7 +184,6 @@ fn one_edit_settles() {
     // `SDC_REPLAN_GUI_TOML`: a copy of the owner's `gui.toml` (read only, never saved: no settings path). Its export
     // folder and Meshes source are replaced, so nothing outside the tempdir is written or scanned; the accept mode
     // is the app's own default, as the owner runs it. Unset: defaults, and one edit is one plan (accept None).
-    let owner = std::env::var_os("SDC_REPLAN_GUI_TOML").map(PathBuf::from);
     let base = match &owner {
         Some(p) => {
             let (s, err) = GuiSettings::load(p);
@@ -126,7 +208,7 @@ fn one_edit_settles() {
             .map_or("defaults".into(), |p| p.display().to_string()),
         m.accept
     );
-    m.scan_db = std::env::var_os("SDC_REPLAN_SCAN_DB").map(PathBuf::from);
+    m.scan_db = scan_db;
     let t = Instant::now();
     m.open_folder(scratch.clone());
     assert!(
@@ -395,4 +477,107 @@ fn one_edit_settles() {
     drop(guard);
     assert!(!scratch.exists(), "the scratch folder was removed");
     assert_eq!(count_files(&project), before, "the project is unchanged");
+}
+
+/// The tests here set `APPDATA` and `LOCALAPPDATA`, so they run one at a time.
+fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Puts `APPDATA` and `LOCALAPPDATA` back as they were when it was made.
+struct EnvRestore([(&'static str, Option<std::ffi::OsString>); 2]);
+impl EnvRestore {
+    fn new() -> Self {
+        Self(["APPDATA", "LOCALAPPDATA"].map(|v| (v, std::env::var_os(v))))
+    }
+}
+impl Drop for EnvRestore {
+    fn drop(&mut self) {
+        for (v, old) in &self.0 {
+            match old {
+                Some(o) => std::env::set_var(v, o),
+                None => std::env::remove_var(v),
+            }
+        }
+    }
+}
+
+/// Points both variables at fake roaming and local folders under `base`, and makes `<base>/sdc` (the roaming one).
+fn fake_app_data(base: &Path) {
+    std::fs::create_dir_all(base.join("sdc")).unwrap();
+    std::env::set_var("APPDATA", base);
+    std::env::set_var("LOCALAPPDATA", base.join("local"));
+}
+
+/// Catches a guard that reads the redirected environment when it is asked, not when the tool started.
+#[test]
+fn protected_roots_are_captured_before_redirection() {
+    let _l = env_lock();
+    let _r = EnvRestore::new();
+    let (t, u) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fake_app_data(t.path());
+    let roots = ProtectedRoots::capture();
+    fake_app_data(u.path());
+    let e = roots.check(&t.path().join("sdc/gui.toml")).unwrap_err();
+    assert!(e.contains("gui.toml"), "{e}");
+    assert!(roots.check(&t.path().join("SDC").join("gui.toml")).is_err());
+    assert!(roots.check(&t.path().join("sdc")).is_err());
+    assert!(roots.check(&u.path().join("sdc/gui.toml")).is_ok());
+    assert!(roots.check(&t.path().join("sdcx/gui.toml")).is_ok());
+    assert!(roots.check(&t.path().join("scratch")).is_ok());
+}
+
+/// Catches a guard that canonicalises only a path that exists: `T/sdc/new/dir/x` is under the root before anything
+/// there is made. `..` in the part that does not exist counts too.
+#[test]
+fn a_prospective_path_under_a_protected_root_is_refused() {
+    let _l = env_lock();
+    let _r = EnvRestore::new();
+    let t = tempfile::tempdir().unwrap();
+    fake_app_data(t.path());
+    let roots = ProtectedRoots::capture();
+    assert!(roots.check(&t.path().join("sdc/new/dir/x")).is_err());
+    assert!(roots.check(&t.path().join("other/../sdc/x")).is_err());
+    assert!(roots.check(&t.path().join("sdc/new/../../ok.txt")).is_ok());
+    assert!(roots.check(&t.path().join("local/sdc/new/x")).is_err());
+}
+
+/// Catches a drop that removes the folder's whole content: a foreign file, and an own file that was edited, stay.
+#[test]
+fn scratch_drop_leaves_a_file_it_did_not_make() {
+    let t = tempfile::tempdir().unwrap();
+    let (src, root) = (t.path().join("src.txt"), t.path().join("scratch"));
+    std::fs::write(&src, b"source").unwrap();
+    let mut s = Scratch::new(root.clone());
+    s.make_dir(&root.join("sub")).unwrap();
+    s.copy(&src, &root.join("mine.txt")).unwrap();
+    s.link(&src, &root.join("sub/linked.txt")).unwrap();
+    s.copy(&src, &root.join("edited.txt")).unwrap();
+    std::fs::write(root.join("foreign.txt"), b"not ours").unwrap();
+    std::fs::write(root.join("edited.txt"), b"changed since").unwrap();
+    drop(s);
+    assert_eq!(
+        std::fs::read(root.join("foreign.txt")).unwrap(),
+        b"not ours"
+    );
+    assert_eq!(
+        std::fs::read(root.join("edited.txt")).unwrap(),
+        b"changed since"
+    );
+    assert!(!root.join("mine.txt").exists());
+    assert!(!root.join("sub").exists(), "its own empty folder goes");
+    assert_eq!(
+        std::fs::read(&src).unwrap(),
+        b"source",
+        "a hard link's other name is untouched"
+    );
+
+    // Everything of its own: the folder goes too.
+    std::fs::remove_dir_all(&root).unwrap();
+    let mut s = Scratch::new(root.clone());
+    s.make_dir(&root).unwrap();
+    s.copy(&src, &root.join("mine.txt")).unwrap();
+    drop(s);
+    assert!(!root.exists());
 }

@@ -40,9 +40,14 @@
 //! focused/disabled/hovered/clipped/offscreen marks), `NN.state.json`, `NN.checks.json` (the mechanical checks of
 //! checks.rs plus a `filter` finding for a check step's note) and `NN.png`; run.json `findings` counts them per check. `steps.jsonl` is the script;
 //! `run.json` holds {fixture, size (at the start, after --size), final_size, theme, adapter, comparable, ms_fixture, ms_total, steps: [{n, line, ok, ms,
-//! error, note}], dialogs, shell: [{step, request}], goal}. `ms_fixture` is the fixture build, app start and first settle. Screenshots are comparable with the doc shots only when the adapter is the
+//! error, note}], dialogs, shell: [{step, request}], goal, owned}. `ms_fixture` is the fixture build, app start and first settle. Screenshots are comparable with the doc shots only when the adapter is the
 //! one in shots.toml; the driver says so when it is not.
+//! `owned` lists each file the run wrote with its hash. A later run deletes only listed files that are unchanged and
+//! never replaces another file in --out: one already there is kept and stops the run (exit 2) with its name. --out and
+//! --script must lie outside %APPDATA%\sdc and %LOCALAPPDATA%\sdc (the real ones, read before the run redirects them).
 
+#[path = "../support/app_data_guard.rs"]
+mod app_data_guard;
 #[path = "../app_harness/mod.rs"]
 mod app_harness;
 mod checks;
@@ -55,11 +60,13 @@ mod frame;
 #[path = "../doc_shots/manifest.rs"]
 mod manifest;
 mod oracles;
+mod owned;
 mod state;
 mod steps;
 #[path = "../support/mod.rs"]
 mod support;
 
+use app_data_guard::ProtectedRoots;
 use app_harness::{adapter_name, redirect_app_data, settle, H};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -171,6 +178,7 @@ fn write_frame(
     n: usize,
     extra: Option<checks::Finding>,
     counts: &mut Counts,
+    own: &mut owned::Manifest,
 ) -> Result<(), String> {
     let snap = frame::snapshot(h);
     let mut found = checks::run_checks(&snap);
@@ -179,33 +187,24 @@ fn write_frame(
         *counts.entry(f.check).or_default() += 1;
     }
     let json = serde_json::to_string_pretty(&found).unwrap();
-    std::fs::write(out.join(format!("{n:02}.checks.json")), json).map_err(|e| e.to_string())?;
+    owned::write_frame(out, &format!("{n:02}.checks.json"), json.as_bytes(), own)?;
     let text = frame::tree_text(&snap);
-    std::fs::write(out.join(format!("{n:02}.tree.txt")), text).map_err(|e| e.to_string())?;
+    owned::write_frame(out, &format!("{n:02}.tree.txt"), text.as_bytes(), own)?;
     let state = serde_json::to_string_pretty(&state::state_json(&h.state().model)).unwrap();
-    std::fs::write(out.join(format!("{n:02}.state.json")), state).map_err(|e| e.to_string())?;
+    owned::write_frame(out, &format!("{n:02}.state.json"), state.as_bytes(), own)?;
+    let mut png = std::io::Cursor::new(Vec::new());
     h.render()?
-        .save(out.join(format!("{n:02}.png")))
-        .map_err(|e| e.to_string())
+        .write_to(&mut png, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    owned::write_frame(out, &format!("{n:02}.png"), png.get_ref(), own)
 }
 
-/// Stale frames and the last run.json go; anything else in `out` is the caller's.
-fn clear_out(out: &Path) {
-    let Ok(rd) = std::fs::read_dir(out) else {
-        return;
-    };
-    for e in rd.flatten() {
-        let name = e.file_name().to_string_lossy().to_string();
-        let b = name.as_bytes();
-        if name == "run.json"
-            || (b.len() > 2 && b[0].is_ascii_digit() && b[1].is_ascii_digit() && b[2] == b'.')
-        {
-            let _ = std::fs::remove_file(e.path());
-        }
-    }
-}
-
-fn run(a: Args) -> Result<i32, String> {
+fn run(a: Args, roots: &ProtectedRoots) -> Result<i32, String> {
+    // Every path the caller chose, before its first access (FS audit Important 10).
+    roots.check(&a.out).map_err(|e| format!("--out: {e}"))?;
+    roots
+        .check(&a.script)
+        .map_err(|e| format!("--script: {e}"))?;
     let text = std::fs::read_to_string(&a.script)
         .map_err(|e| format!("cannot read {}: {e}", a.script.display()))?;
     let script = steps::parse_script(&text)?;
@@ -221,14 +220,16 @@ fn run(a: Args) -> Result<i32, String> {
     };
     let mut reached: Option<usize> = None;
     std::fs::create_dir_all(&a.out).map_err(|e| e.to_string())?;
-    clear_out(&a.out);
-    let copy = a.out.join("steps.jsonl");
-    if std::fs::canonicalize(&a.script).ok() != std::fs::canonicalize(&copy).ok() {
-        std::fs::write(&copy, &text).map_err(|e| e.to_string())?;
-    }
+    // Only what the last run wrote goes; anything else in `out` is the caller's and stops the run if it is in the way.
+    let mut own = owned::clear(&a.out);
+    owned::copy_script(&a.out, &a.script, &text, &mut own)?;
 
     let t0 = Instant::now();
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    // The fixture folder (the project) is the temp dir; refuse it before anything is built there.
+    roots
+        .check(tmp.path())
+        .map_err(|e| format!("project: {e}"))?;
     redirect_app_data(tmp.path());
     let dir = tmp.path().join("fixture");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -256,7 +257,7 @@ fn run(a: Args) -> Result<i32, String> {
     }
     let (mut rows, mut shell, mut code) = (vec![], vec![], 0);
     let mut counts = Counts::new();
-    let mut start_error = write_frame(&mut h, &a.out, 0, None, &mut counts).err();
+    let mut start_error = write_frame(&mut h, &a.out, 0, None, &mut counts, &mut own).err();
     if start_error.is_some() {
         code = 2;
     }
@@ -286,7 +287,7 @@ fn run(a: Args) -> Result<i32, String> {
             Ok(Some(note)) => oracle_finding(step, note),
             _ => None,
         };
-        let written = write_frame(&mut h, &a.out, n, extra, &mut counts);
+        let written = write_frame(&mut h, &a.out, n, extra, &mut counts, &mut own);
         see_goal(&h, n);
         let (mut ok, mut error, note) = match res {
             Ok(note) => (true, None, note),
@@ -332,16 +333,20 @@ fn run(a: Args) -> Result<i32, String> {
         "findings": counts,
         "goal": goal.as_ref().map(|(line, _)| json!({"line": line, "reached_at": reached})),
         "error": start_error.take(),
+        "owned": owned::record(&own),
     });
-    std::fs::write(
-        a.out.join("run.json"),
-        serde_json::to_string_pretty(&summary).unwrap(),
-    )
-    .map_err(|e| e.to_string())?;
+    owned::write_frame(
+        &a.out,
+        "run.json",
+        serde_json::to_string_pretty(&summary).unwrap().as_bytes(),
+        &mut own,
+    )?;
     Ok(code)
 }
 
 fn main() {
+    // First, before `run` redirects the app-data variables.
+    let roots = ProtectedRoots::capture();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match parse_args(&args) {
         Ok(Parsed::Passthrough) => {
@@ -357,7 +362,7 @@ fn main() {
             }
             0
         }
-        Ok(Parsed::Run(a)) => run(a).unwrap_or_else(|e| {
+        Ok(Parsed::Run(a)) => run(a, &roots).unwrap_or_else(|e| {
             eprintln!("ui_drive: {e}");
             2
         }),

@@ -146,6 +146,69 @@ fn force_validation_failure_for_test(job: &ResolvedJob, report: &mut ValidationR
     }
 }
 
+/// Test hook (file-safety Task 20): the encode-input hook writes into a folder the caller chose, so it refuses one
+/// that is, or lies inside, the user's `%APPDATA%\sdc` or `%LOCALAPPDATA%\sdc` (the engine's copy of the test tools'
+/// `ProtectedRoots`). The two folders are read when the hook first runs, before any test redirects them. The longest
+/// existing ancestor is canonicalised and the compare folds ASCII case. Returns the refusal text.
+#[cfg(feature = "test-hooks")]
+fn hook_dir_refusal(dir: &Path) -> Option<String> {
+    static ROOTS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+    let roots = ROOTS.get_or_init(|| {
+        ["APPDATA", "LOCALAPPDATA"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .filter(|v| !v.is_empty())
+            .map(|v| hook_resolve(&PathBuf::from(v).join("sdc")))
+            .collect()
+    });
+    hook_dir_refusal_in(dir, roots)
+}
+
+#[cfg(feature = "test-hooks")]
+fn hook_dir_refusal_in(dir: &Path, roots: &[PathBuf]) -> Option<String> {
+    let fold = |p: &Path| -> Vec<String> {
+        p.components()
+            .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+            .collect()
+    };
+    let at = fold(&hook_resolve(dir));
+    roots.iter().find(|r| at.starts_with(&fold(r))).map(|r| {
+        format!(
+            "{} is inside {}, which test tools never touch",
+            dir.display(),
+            r.display()
+        )
+    })
+}
+
+/// `p` made absolute, its longest existing prefix canonicalised and the rest applied lexically.
+#[cfg(feature = "test-hooks")]
+fn hook_resolve(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir().map_or_else(|_| p.to_path_buf(), |c| c.join(p))
+    };
+    let parts: Vec<Component> = abs.components().collect();
+    for n in (1..=parts.len()).rev() {
+        let Ok(mut out) = parts[..n].iter().collect::<PathBuf>().canonicalize() else {
+            continue;
+        };
+        for c in &parts[n..] {
+            match c {
+                Component::ParentDir => {
+                    out.pop();
+                }
+                Component::CurDir => {}
+                other => out.push(other),
+            }
+        }
+        return out;
+    }
+    abs
+}
+
 /// Test hook (Note DM): SHA-256 of everything that decides a file's encoded bytes and validation verdict, so the
 /// encode-version guard pins it per sub-type without depending on ISA-specific encoder output. Covers the header,
 /// each level's quantised encoder input (length-prefixed), the resolved profile and the verdict.
@@ -633,6 +696,9 @@ pub fn process_file(
     // Test hook (Note DM, `test-hooks` only): record this output's encode-input hash for the encode-version guard.
     #[cfg(feature = "test-hooks")]
     if let Some(dir) = std::env::var_os("SDC_TEST_ENCODE_INPUT_DIR") {
+        if let Some(e) = hook_dir_refusal(Path::new(&dir)) {
+            panic!("SDC_TEST_ENCODE_INPUT_DIR: {e}");
+        }
         let header = crate::dds::header_bytes_with(&desc, total, prep.faces == 6).expect("header");
         let sha256 = encode_input_sha256(&header, &prep.inputs, p, report.summary.passed);
         let json = serde_json::json!({ "subtype": p.subtype.id(), "sha256": sha256 });
@@ -1130,5 +1196,19 @@ mod tests {
         assert_eq!(run(), output);
         assert_ne!(std::fs::read(&output).unwrap(), first);
         assert_eq!(Manifest::at(&out).load().unwrap().len(), 1);
+    }
+
+    /// The encode-input hook refuses a folder inside a protected root, one that does not exist yet and a `..` path
+    /// included, and accepts its own temp folder. Catches a check that canonicalises only what exists.
+    #[test]
+    fn the_encode_input_hook_refuses_a_protected_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("sdc");
+        std::fs::create_dir(&root).unwrap();
+        let roots = [hook_resolve(&root)];
+        assert!(hook_dir_refusal_in(&root.join("new").join("dir"), &roots).is_some());
+        assert!(hook_dir_refusal_in(&tmp.path().join("other/../SDC/x"), &roots).is_some());
+        assert!(hook_dir_refusal_in(&tmp.path().join("sdc2"), &roots).is_none());
+        assert!(hook_dir_refusal_in(&tmp.path().join("sdc/../hooks"), &roots).is_none());
     }
 }

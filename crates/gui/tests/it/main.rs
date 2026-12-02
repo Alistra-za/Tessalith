@@ -344,6 +344,8 @@ mod txst_map;
 mod type_picker;
 #[path = "../type_words.rs"]
 mod type_words;
+#[path = "../ui_drive_owned.rs"]
+mod ui_drive_owned;
 #[path = "../ui_smoke.rs"]
 mod ui_smoke;
 #[path = "../unknown_suffix.rs"]
