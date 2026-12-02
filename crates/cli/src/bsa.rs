@@ -75,26 +75,39 @@ fn list(path: &Path, sha: bool) -> Result<i32, EngineError> {
     }
     let mut o = std::io::BufWriter::new(std::io::stdout().lock());
     let mut code = 0;
-    match list_lines(&ar, path, sha, &cancel, &mut o, &mut code) {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let r = list_lines(
+        &ar,
+        &name,
+        sha,
+        &|| cancel.is_cancelled(),
+        &mut o,
+        &mut code,
+        &mut |l| err!("{l}"),
+    );
+    match r {
         Ok(()) => Ok(code),
         Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(code),
         Err(e) => Err(EngineError::Fatal(format!("cannot write the listing: {e}"))),
     }
 }
 
+/// Writes the listing to `o`; every diagnostic line goes to `diag`. A failure to read a file sets `code` to 1 and
+/// reaches `diag` before any write or flush that can fail, so a closed stdout never hides it. `cancelled` is polled
+/// before each entry and once more after the last.
 fn list_lines(
     ar: &Archive,
-    path: &Path,
+    file_name: &str,
     sha: bool,
-    cancel: &CancelToken,
+    cancelled: &dyn Fn() -> bool,
     o: &mut impl Write,
     code: &mut i32,
+    diag: &mut dyn FnMut(&str),
 ) -> std::io::Result<()> {
     let f = ar.facts();
     writeln!(
         o,
-        "{}  v{}  flags {}  file flags {}  {} files  {} folders  {:.1} MiB",
-        path.file_name().unwrap_or_default().to_string_lossy(),
+        "{file_name}  v{}  flags {}  file flags {}  {} files  {} folders  {:.1} MiB",
         f.version,
         archive_flags_text(f.archive_flags),
         file_flags_text(f.file_flags),
@@ -106,12 +119,18 @@ fn list_lines(
         .map(|i| (ar.stored_name(i).to_ascii_lowercase(), i))
         .collect();
     order.sort_unstable();
+    // A read failure: record it, then flush what was listed, then say so on stderr, in that order.
+    let mut say = |o: &mut dyn Write, code: &mut i32, line: String| {
+        *code = 1;
+        let flushed = o.flush();
+        diag(&line);
+        flushed
+    };
+    let warning =
+        |name: &str, e: &VfsError| format!("sdc: warning: {}", shown(&format!("{name}: {e}")));
     for (_, i) in order {
-        if cancel.is_cancelled() {
-            o.flush()?;
-            err!("sdc: cancelled");
-            *code = 1;
-            return Ok(());
+        if cancelled() {
+            return say(o, code, "sdc: cancelled".into());
         }
         let name = shown(&ar.stored_name(i));
         let kind = if ar.items()[i].compressed {
@@ -121,8 +140,7 @@ fn list_lines(
         };
         let (decoded, stored, hash) = match ar.sizes(i) {
             Err(e) => {
-                warn(o, &name, &e)?;
-                *code = 1;
+                say(o, code, warning(&name, &e))?;
                 ("-".to_string(), "-".to_string(), "-".to_string())
             }
             Ok(s) => {
@@ -130,8 +148,7 @@ fn list_lines(
                     match ar.sha256(i) {
                         Ok(h) => h,
                         Err(e) => {
-                            warn(o, &name, &e)?;
-                            *code = 1;
+                            say(o, code, warning(&name, &e))?;
                             "-".to_string()
                         }
                     }
@@ -147,15 +164,11 @@ fn list_lines(
             writeln!(o, "{decoded}\t{stored}\t{kind}\t{name}")?;
         }
     }
+    // A Ctrl-C that came while the last entry was read counts too.
+    if cancelled() {
+        return say(o, code, "sdc: cancelled".into());
+    }
     o.flush()
-}
-
-/// A warning on stderr, after the lines already written to stdout. The error text holds the entry's name, so it is
-/// escaped like the name.
-fn warn(o: &mut impl Write, name: &str, e: &VfsError) -> std::io::Result<()> {
-    o.flush()?;
-    err!("sdc: warning: {}", shown(&format!("{name}: {e}")));
-    Ok(())
 }
 /// The items `--file` names, or a usage error naming the first name that matches nothing.
 fn items_named(ar: &Archive, names: &[String]) -> Result<Vec<usize>, EngineError> {
@@ -292,4 +305,109 @@ fn not_written(rep: &ExtractReport, dest: &Path) -> bool {
         err!("run again with --overwrite");
     }
     true
+}
+
+#[cfg(test)]
+#[path = "../../vfs/tests/common/mod.rs"]
+mod fixture;
+
+#[cfg(test)]
+mod tests {
+    use super::fixture::{build, compressible, noise, Rec};
+    use super::*;
+    use std::cell::Cell;
+
+    fn rec<'a>(file: &'a [u8], data: &'a [u8], lz4: bool) -> Rec<'a> {
+        Rec {
+            folder: b"meshes",
+            file,
+            data,
+            lz4,
+        }
+    }
+
+    /// An archive in a temp folder: `z.nif` is fine, `bad.nif` has an offset past the end of the file.
+    fn archive_with_a_bad_entry() -> (tempfile::TempDir, Archive) {
+        let (a, b) = (compressible(300, 1), noise(40, 2));
+        let mut bytes = build(
+            &[rec(b"z.nif", &a, true), rec(b"bad.nif", &b, false)],
+            false,
+            false,
+            1,
+        );
+        // One folder: header 36, folder record 24, folder name 8; the second file record's offset is its last 4 bytes.
+        let at = 68 + 16 + 12;
+        bytes[at..at + 4].copy_from_slice(&0x7FFF_FFF0u32.to_le_bytes());
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("t.bsa");
+        std::fs::write(&p, bytes).unwrap();
+        let ar = Archive::open(&p).unwrap();
+        (d, ar)
+    }
+
+    /// Takes every write and refuses every flush, as a pipe whose reader has gone does.
+    struct ClosedPipe(Vec<u8>);
+
+    impl Write for ClosedPipe {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.extend_from_slice(b);
+            Ok(b.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[test]
+    fn a_read_failure_survives_a_closed_stdout() {
+        let (_d, ar) = archive_with_a_bad_entry();
+        let (mut code, mut said) = (0, vec![]);
+        let r = list_lines(
+            &ar,
+            "t.bsa",
+            false,
+            &|| false,
+            &mut ClosedPipe(vec![]),
+            &mut code,
+            &mut |l| said.push(l.to_string()),
+        );
+        assert_eq!(r.unwrap_err().kind(), std::io::ErrorKind::BrokenPipe);
+        assert_eq!(code, 1);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with(r"sdc: warning: meshes\bad.nif: "),
+            "{said:?}"
+        );
+    }
+
+    /// The token trips while the last entry is hashed: the polls before each entry all saw false.
+    #[test]
+    fn a_cancel_during_the_last_entry_is_still_a_cancel() {
+        let (_d, ar) = archive_with_a_bad_entry();
+        let polls = Cell::new(0);
+        let (mut code, mut said, mut out) = (0, vec![], vec![]);
+        let r = list_lines(
+            &ar,
+            "t.bsa",
+            true,
+            // two entries: polls 1 and 2 come before them, poll 3 after the last
+            &|| {
+                polls.set(polls.get() + 1);
+                polls.get() > 2
+            },
+            &mut out,
+            &mut code,
+            &mut |l| said.push(l.to_string()),
+        );
+        r.unwrap();
+        assert_eq!(polls.get(), 3);
+        assert_eq!(code, 1);
+        assert_eq!(
+            said.last().map(String::as_str),
+            Some("sdc: cancelled"),
+            "{said:?}"
+        );
+        assert_eq!(String::from_utf8(out).unwrap().lines().count(), 3);
+    }
 }

@@ -516,7 +516,7 @@ fn run(
     let mut jobs = Vec::with_capacity(claims.len());
     // The open archive's own physical key, in the form the first look gives a file (Windows: the resolved name of a
     // handle on it). When it cannot be had, no target is compared against it.
-    let own = archive_key(archive.path());
+    let own = archive_key(archive);
     for (k, c) in claims.into_iter().enumerate() {
         let found = look.first(&c.rel).and_then(|(at, depth, key)| {
             if matches!(at, At::File(_)) && own.as_ref() == Some(&key) {
@@ -738,12 +738,19 @@ impl<'a> FirstLook<'a> {
     }
 }
 
-/// The archive file's physical key, as `leaf` gives it for a file; `None` when it cannot be read.
-fn archive_key(path: &Path) -> Option<PathBuf> {
-    match leaf(path) {
-        Ok(Leaf::File(_, key)) => Some(key),
-        _ => None,
-    }
+/// The archive file's physical key, as `leaf` gives it for a file, taken from the handle the archive was opened with
+/// (so a link or a relative path does not change it); `None` when it cannot be read.
+#[cfg(windows)]
+fn archive_key(archive: &Archive) -> Option<PathBuf> {
+    final_path(archive.bsa.file()).ok()
+}
+
+/// shortcut: elsewhere the archive is identified by canonicalising the path it was opened with, which a changed
+/// working directory or a replaced link can defeat; upgrade to the device and inode of the kept handle if extract is
+/// used outside Windows.
+#[cfg(not(windows))]
+fn archive_key(archive: &Archive) -> Option<PathBuf> {
+    std::fs::canonicalize(archive.path()).ok()
 }
 
 /// What is at a target at the first look.

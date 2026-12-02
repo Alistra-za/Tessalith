@@ -389,31 +389,6 @@ fn a_failed_write_of_the_listing_is_exit_3() {
 }
 
 #[test]
-fn a_closed_pipe_ends_the_listing_quietly() {
-    let fx = Fx::new();
-    let a = three(&fx);
-    let mut c = common::sdc()
-        .args(["bsa", "list", &s(&a)])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    drop(c.stdout.take());
-    let o = c.wait_with_output().unwrap();
-    assert_eq!(
-        o.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&o.stderr)
-    );
-    assert!(
-        o.stderr.is_empty(),
-        "{}",
-        String::from_utf8_lossy(&o.stderr)
-    );
-}
-
-#[test]
 fn not_written_rows_sort_by_path_before_the_reason() {
     let fx = Fx::new();
     let a = fx.archive(&[

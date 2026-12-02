@@ -347,6 +347,103 @@ fn a_target_that_is_the_archive_itself_is_blocked() {
     }
 }
 
+/// Two entries: `arc\other.nif` and `arc\t.bsa`, the second of which lands on the archive when `arc` holds it.
+fn self_archive() -> (Vec<E>, Vec<u8>) {
+    let es = vec![
+        e("arc", "other.nif", noise(50, 7), false),
+        e("arc", "t.bsa", noise(60, 8), false),
+    ];
+    let bytes = archive_bytes(&es);
+    (es, bytes)
+}
+
+fn assert_blocked_as_the_archive(r: &ExtractReport) {
+    match &row(r, 1).why {
+        Why::Blocked(t) => assert!(t.ends_with("is the archive being read"), "{t}"),
+        w => panic!("{w:?}"),
+    }
+}
+
+/// The archive is known by the handle it was opened with, so a link to it does not hide it from the guard.
+#[cfg(windows)]
+#[test]
+fn a_target_that_is_the_archive_reached_through_a_link_is_blocked() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir(d.path().join("arc")).unwrap();
+    let real = d.path().join("arc").join("t.bsa");
+    let (_, bytes) = self_archive();
+    std::fs::write(&real, &bytes).unwrap();
+    let link = d.path().join("link.bsa");
+    match std::os::windows::fs::symlink_file(&real, &link) {
+        Ok(()) => {}
+        // ERROR_PRIVILEGE_NOT_HELD: neither developer mode nor elevation
+        Err(e) if e.raw_os_error() == Some(1314) => {
+            eprintln!("skipped: no privilege to make a file symlink");
+            return;
+        }
+        Err(e) => panic!("making the file symlink: {e}"),
+    }
+    let archive = Archive::open(&link).unwrap();
+    let opts = ExtractOptions {
+        dest: d.path().to_path_buf(),
+        scope: Scope::All,
+        overwrite: Overwrite::Any,
+    };
+    let r = extract(&archive, &opts, &|| false, &mut |_| {}).unwrap();
+    assert_eq!(
+        std::fs::read(&real).unwrap(),
+        bytes,
+        "the archive was changed"
+    );
+    assert_blocked_as_the_archive(&r);
+}
+
+/// Run by `an_archive_opened_by_a_relative_path_is_still_guarded` in a child process (it changes the working
+/// directory): opens `arc\t.bsa` relative to `EXTRACT_CWD_DIR`, moves away, then extracts into the absolute
+/// `EXTRACT_CWD_DIR` with `Overwrite::Any`.
+#[test]
+#[ignore = "child process of an_archive_opened_by_a_relative_path_is_still_guarded; needs EXTRACT_CWD_DIR"]
+fn extract_relative_archive_child() {
+    let Ok(dir) = std::env::var("EXTRACT_CWD_DIR") else {
+        eprintln!(
+            "skipped: EXTRACT_CWD_DIR is set only by an_archive_opened_by_a_relative_path_is_still_guarded"
+        );
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::env::set_current_dir(&dir).unwrap();
+    let archive = Archive::open(Path::new("arc/t.bsa")).unwrap();
+    std::env::set_current_dir(dir.join("elsewhere")).unwrap();
+    let opts = ExtractOptions {
+        dest: dir.clone(),
+        scope: Scope::All,
+        overwrite: Overwrite::Any,
+    };
+    let r = extract(&archive, &opts, &|| false, &mut |_| {}).unwrap();
+    assert_blocked_as_the_archive(&r);
+}
+
+#[test]
+fn an_archive_opened_by_a_relative_path_is_still_guarded() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().to_path_buf();
+    std::fs::create_dir(dir.join("arc")).unwrap();
+    std::fs::create_dir(dir.join("elsewhere")).unwrap();
+    let (_, bytes) = self_archive();
+    std::fs::write(dir.join("arc").join("t.bsa"), &bytes).unwrap();
+    let (status, out) = run_child(
+        "extract_relative_archive_child",
+        &[("EXTRACT_CWD_DIR", &dir)],
+        &dir,
+    );
+    assert!(status.success(), "{out}");
+    assert_eq!(
+        std::fs::read(dir.join("arc").join("t.bsa")).unwrap(),
+        bytes,
+        "the archive was changed\n{out}"
+    );
+}
+
 #[test]
 fn a_target_changed_after_staging_is_kept() {
     // Listed: rewritten (same length, later time) after the temp file was written.

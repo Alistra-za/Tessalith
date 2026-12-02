@@ -94,6 +94,11 @@ impl Bsa {
     }
 
     /// A positional read through the handle `open` kept.
+    /// The handle `open` kept: it names the archive however it was reached (a link, a relative path).
+    pub(crate) fn file(&self) -> &std::fs::File {
+        &self.file
+    }
+
     pub(crate) fn read_at(&self, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
         read_exact_at(&self.file, buf, offset)
     }

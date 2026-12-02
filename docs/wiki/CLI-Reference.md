@@ -554,7 +554,7 @@ A file with the same bytes already there counts as `unchanged` and is left alone
 ```text
 Not written (2):
   ..\x: the stored name is not safe to write (a `.` or `..` part)
-  out\meshes\a.nif: a different file is there
+  C:\work\out\meshes\a.nif: a different file is there
 run again with --overwrite
 ```
 
