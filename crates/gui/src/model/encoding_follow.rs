@@ -191,7 +191,7 @@ impl AppModel {
                 .last()
                 .is_some_and(|last| (cause || round == 2) && last.after == before)
         };
-        // Note LY4: a follow-up a fix queues (a Format reset's dropped weighting) joins the step the cleanup lands in:
+        // Note NF4: a follow-up a fix queues (a Format reset's dropped weighting) joins the step the cleanup lands in:
         // under that step's merge key when it has one, else under a key that step then takes.
         self.batch_merge = folds(self)
             .then(|| self.history.undo.last().and_then(|last| last.merge.clone()))

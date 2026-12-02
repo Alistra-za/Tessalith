@@ -252,8 +252,8 @@ pub fn note_sentence(w: &engine::codes::Warning) -> String {
             format!("{member} isn't read by the {shader} shader. It is still converted, so nothing breaks.")
         }),
         Code::DimNpot | Code::EncWeightsIgnored => Some(code_sentence(w.code).to_string()),
-        // `"... has no effect: {why}"` (`engine/src/policy.rs`, Note LY2): the row keeps the engine's reason and names
-        // the texture panel's entry (Note LY4).
+        // `"... has no effect: {why}"` (`engine/src/policy.rs`, Note NF2): the row keeps the engine's reason and names
+        // the texture panel's entry (Note NF4).
         Code::EncBc1WeightsIgnored => w.message.split_once("has no effect: ").map(|(_, why)| {
             format!("Channel weighted (the BC1/BC3 weighting) has no effect: {why}, so it is ignored. The file is fine.")
         }),
@@ -415,7 +415,7 @@ pub fn without_codes(text: &str) -> String {
 }
 
 /// Note HC2 (amends FB8): the codes whose engine text names the map, channel or file at fault, which their sentence
-/// cannot. ENC-BC1-WEIGHTS-IGNORED's text names the reason (Note LY2), so its Note row keeps it too, and
+/// cannot. ENC-BC1-WEIGHTS-IGNORED's text names the reason (Note NF2), so its Note row keeps it too, and
 /// FMT-BC6H-SOURCE's names the source's depth or alpha (Note NC5).
 fn names_its_map(code: Code) -> bool {
     matches!(
@@ -494,7 +494,7 @@ mod tests {
         }
     }
 
-    /// Note LY2: the BC1 weighting's row is a Note and keeps the engine's reason; a message without one falls back to
+    /// Note NF2: the BC1 weighting's row is a Note and keeps the engine's reason; a message without one falls back to
     /// the engine's text.
     #[test]
     fn the_bc1_weighting_note_keeps_the_engines_reason() {

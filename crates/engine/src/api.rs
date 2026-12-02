@@ -6175,7 +6175,7 @@ mod tests {
             as_is,
             [Stale, Stale],
         );
-        // Note LY2: the BC1 weights reach a BC1 output's identity through the profile hash only, `linear` included.
+        // Note NF2: the BC1 weights reach a BC1 output's identity through the profile hash only, `linear` included.
         for (what, job, rec) in [
             (
                 "bc1_weights unset to channel on BC1",

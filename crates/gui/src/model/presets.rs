@@ -155,7 +155,7 @@ pub struct Row {
     /// Note NC9: `profile`'s `mips.filter` came from an unscoped layer (a `[defaults]` table) and `profile` may not use
     /// it, so its jobs use another filter (`policy::unscoped_filter_fallback`). The stored value is unchanged.
     pub filter_fallback: Option<FilterFallback>,
-    /// Note LY4: `profile` without the sub-type's own `encoder.perceptual` and `encoder.bc1_weights` (the draft's
+    /// Note NF4: `profile` without the sub-type's own `encoder.perceptual` and `encoder.bc1_weights` (the draft's
     /// `[defaults]` kept), which the BC1/BC3 weighting row writes over; `None` when the sub-type sets neither, or when
     /// that profile does not resolve.
     pub weighting_inherited: Option<Profile>,
@@ -173,7 +173,7 @@ pub struct Branch {
     pub profile: Result<Profile, String>,
     /// The same without this branch's own rule: what its fields' hints show.
     pub inherited: Result<Profile, String>,
-    /// Note LY4: `profile` with only the draft's own branch rule stripped of `encoder.perceptual` and
+    /// Note NF4: `profile` with only the draft's own branch rule stripped of `encoder.perceptual` and
     /// `encoder.bc1_weights` (every other rule kept, a base's rule of the same shape included), which the BC1/BC3
     /// weighting row writes over; `None` when that rule sets neither, or when the profile does not resolve.
     pub weighting_inherited: Option<Profile>,
@@ -955,7 +955,7 @@ impl PresetsModel {
                             }
                             merge_json(&mut doc, patch);
                         }
-                        // Note LY4: the draft's own `[subtypes.<st>]` is the last layer; layered again without its two
+                        // Note NF4: the draft's own `[subtypes.<st>]` is the last layer; layered again without its two
                         // weighting keys only when it sets one.
                         let own = p.subtypes.contains_key(&st).then(|| layers.len() - 1);
                         let own_encoder = own
@@ -1021,7 +1021,7 @@ impl PresetsModel {
                             alias: alias.then_some(suffix.as_str()),
                         };
                         // `with_own`: the own-shaped rules apply (AP11's hint leaves them all out); `strip`: the rule
-                        // at that index in `rules` applies without its two weighting keys (Note LY4).
+                        // at that index in `rules` applies without its two weighting keys (Note NF4).
                         let layered = |with_own: bool, strip: Option<usize>| {
                             doc.clone().map(|mut d| {
                                 let mut by_alpha = false;

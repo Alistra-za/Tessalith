@@ -404,7 +404,7 @@ fn coverage_fixture(dir: &Path) -> Vec<String> {
         })),
         &["subtype=rmaos", "format=bc1", "alpha.policy=data"],
     );
-    // Note LY2: the same `_rmaos` with channel-weighted BC1.
+    // Note NF2: the same `_rmaos` with channel-weighted BC1.
     add(
         "channel_bc1",
         DynamicImage::ImageRgba8(ImageBuffer::from_fn(64, 64, |x, y| {

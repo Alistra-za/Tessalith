@@ -971,7 +971,7 @@ pub struct AppModel {
     pub batch_preset: String,
     /// While set, `edit_docs` changes the documents but neither records a step nor re-plans.
     batch: bool,
-    /// Note LY4: the history merge key of the step a batch records, when a write inside it queued a follow-up
+    /// Note NF4: the history merge key of the step a batch records, when a write inside it queued a follow-up
     /// (`follow_key`); every follow-up of the batch carries it, so each joins the batch's one step.
     batch_merge: Option<String>,
     /// Note JS7 (N-33, N-37, N8-h): the fuzz switch and crash restore skip the shared-alpha follow-on
@@ -1105,7 +1105,7 @@ pub struct AppModel {
     /// Note FC8: clicks and keys that waited one frame for a focused text field to commit (`ui::after_commit`); run
     /// first thing next frame, by `ui::actions::keys`.
     pub after_commit: Vec<AfterCommit>,
-    /// Note FC8 (CP10, LY4): the follow-ups queued for the settled plan, each with the history merge key of the step
+    /// Note FC8 (CP10, NF4): the follow-ups queued for the settled plan, each with the history merge key of the step
     /// that queued it (`history::Follow`): a weighting pick whose own value may have hidden an inherited one, a Format
     /// reset over an own BC1/BC3 weights pick, a preset switch's pins (Note NC5). The settled plan completes them in
     /// that step (`follow_weighting`).
@@ -1113,7 +1113,7 @@ pub struct AppModel {
     /// Note NC5: an earlier switch's unsettled pins, set aside by a later switch (`set_preset`) as `follow` holds them;
     /// an Undo back to that switch queues them again (`requeue_pins`).
     held_pins: Vec<(history::Follow, String)>,
-    /// Note LY4 (final re-review R4): the follow-up merge keys handed out so far (`follow_id`), never reset.
+    /// Note NF4 (final re-review R4): the follow-up merge keys handed out so far (`follow_id`), never reset.
     follow_ids: u64,
     /// Note FI3: a re-encode step's history merge key; the FC1 recording its settled plan makes joins that step.
     reencode_follow: Option<String>,
@@ -2356,7 +2356,7 @@ impl AppModel {
             || self.votes_pending.is_some()
     }
 
-    /// Note LY4: texture `key`'s landed plan is behind its documents. A follow-up is still queued for it (FC8: the
+    /// Note NF4: texture `key`'s landed plan is behind its documents. A follow-up is still queued for it (FC8: the
     /// full plan's settle writes it), or an edit since the last plan that landed (partial or full) is still planning
     /// and its partial either is out with `key`'s own `[files]` entry among the changed ones, or is not coming (a
     /// global edit, a `NeedsFull`), so every texture waits for the full plan. Otherwise a landed partial is current: it
@@ -4540,7 +4540,7 @@ impl AppModel {
     /// (`panel_forced` rule 3). The latch's `seen` is set whenever it is rewritten, or `observe_panel_selection` would
     /// take the write for a new selection and reset it.
     pub fn go_to_field(&mut self, key: &str, field: &'static str, pass: u64) {
-        // Note LY4: a weighting row stands for both; the texture's format says which one the panel shows.
+        // Note NF4: a weighting row stands for both; the texture's format says which one the panel shows.
         let field = match self.item(key).and_then(|i| i.job.as_ref()) {
             Some(j) if fields::is_weighting(field) => fields::weighting_row(&j.profile),
             _ => field,
@@ -4834,7 +4834,7 @@ impl AppModel {
         });
     }
 
-    /// Note LY4: the history merge key a follow-up queued by this edit joins. Inside a batch that is the batch's one key
+    /// Note NF4: the history merge key a follow-up queued by this edit joins. Inside a batch that is the batch's one key
     /// (its step takes it, `batch_edit`; the first follow-up of the batch picks it, from `own`), else `own`, the key the
     /// edit records its own step with.
     fn follow_key(&mut self, own: String) -> String {
@@ -4845,7 +4845,7 @@ impl AppModel {
         }
     }
 
-    /// Note LY4 (final re-review R4): a merge key for an edit that may queue a follow-up, never handed out twice. Not
+    /// Note NF4 (final re-review R4): a merge key for an edit that may queue a follow-up, never handed out twice. Not
     /// the push count: the automatic cleanup gives a step that had no key one without a push, and the next edit
     /// keyed by the count would then merge into that step.
     fn follow_id(&mut self, what: &str) -> String {
@@ -4865,7 +4865,7 @@ impl AppModel {
     }
 
     /// Note FC8 (CP10): once the plan after a weighting pick settles, the profile shows what the cleared own value
-    /// hid; when the row is still not the pick, the pick is written again over it. Note LY4: a Format reset whose
+    /// hid; when the row is still not the pick, the pick is written again over it. Note NF4: a Format reset whose
     /// inherited format is not BC1 or BC3 drops the own `encoder.bc1_weights`. Note NC5: a preset switch's pins are
     /// written where the new preset gave a source BC6H it cannot take (`preset_pin_line`). Each step's follow-ups are one snapshot
     /// folded into that step (`follow_step`), a bulk or Copy edit's and the automatic cleanup's included. True when any
@@ -5399,7 +5399,7 @@ impl AppModel {
             }
         }
         self.apply_snapshot(&c, true);
-        // Note LY4: an Undo before the step's settled plan ran its follow-ups restored a state without them, so the
+        // Note NF4: an Undo before the step's settled plan ran its follow-ups restored a state without them, so the
         // redone step's plan runs them again, folded into the redone step under its key (a follow-up that already ran
         // finds nothing left to do).
         if !c.follow.is_empty() {
@@ -5438,7 +5438,7 @@ impl AppModel {
         self.edit("Format", move |p| {
             p.set_file_value(&k, "format", &json!(f));
             p.set_file_value(&k, "color.tag", &json!(tag));
-            // Notes CP, LY4: a weighting row's weights mean nothing on a format it hides on, so they go with it.
+            // Notes CP, NF4: a weighting row's weights mean nothing on a format it hides on, so they go with it.
             for row in [fields::WEIGHTING, fields::BC1_WEIGHTING] {
                 if !fields::weighting_applies(row, f) {
                     p.clear_file_value(&k, row);
@@ -5487,7 +5487,7 @@ impl AppModel {
                 p.set_file_value(&k, "encoder.bc45_search_radius", &json!(radius));
             });
         }
-        // Notes CP, LY4: a weighting row writes two fields (`fields::weighting_writes`, CP10).
+        // Notes CP, NF4: a weighting row writes two fields (`fields::weighting_writes`, CP10).
         if fields::is_weighting(field) {
             let row = fields::weighting_row_id(field);
             let w = value.as_str().unwrap_or("");
@@ -5512,7 +5512,7 @@ impl AppModel {
                         .is_some_and(|v| v != json!("linear"))
             });
             // Unique per pick, so two picks stay two steps; the follow-up joins this one, or a bulk or Copy batch's step
-            // (Note LY4). Queued before the write, so the step records it (`history::Command::follow`).
+            // (Note NF4). Queued before the write, so the step records it (`history::Command::follow`).
             let own = self.follow_id(row);
             let merge = if hides { self.follow_key(own) } else { own };
             // Note FO4: one entry per texture, so a bulk or copy pick completes every one.
@@ -5583,7 +5583,7 @@ impl AppModel {
         let Some(project) = self.project.as_ref().filter(|p| !p.read_only()) else {
             return;
         };
-        // Note LY4: the inherited format is known once the reset's plan settles; off BC1 and BC3 the own channel pick
+        // Note NF4: the inherited format is known once the reset's plan settles; off BC1 and BC3 the own channel pick
         // then goes, in this step or the batch's (`follow_weighting`). Queued before the write, so the step records it.
         let own = |f| project.file_value(item_key, f).is_some();
         let resets = field == "format" && own("format") && own(fields::BC1_WEIGHTING);
@@ -5606,7 +5606,7 @@ impl AppModel {
             if f == "format" {
                 p.clear_file_value(&k, "color.tag");
             }
-            // A weighting row stands for both of its fields (Notes CP, LY4).
+            // A weighting row stands for both of its fields (Notes CP, NF4).
             if fields::is_weighting(&f) {
                 p.clear_file_value(&k, "encoder.perceptual");
             }

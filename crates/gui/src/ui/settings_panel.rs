@@ -724,7 +724,7 @@ pub(super) fn own_name_after_link(r: egui::Response, field: &str) -> egui::Respo
     }
 }
 
-/// A weighting dropdown, BC7's (DECISIONS Note CP) or BC1/BC3's (Note LY4), for the texture panel and the preset
+/// A weighting dropdown, BC7's (DECISIONS Note CP) or BC1/BC3's (Note NF4), for the texture panel and the preset
 /// editor: every option of the row `f.field` with one line of hover text, each disabled with its reason where
 /// `weighting_option_lock` gives one for `p`. Named `f.label` for a screen reader.
 pub(super) fn weighting_combo(
