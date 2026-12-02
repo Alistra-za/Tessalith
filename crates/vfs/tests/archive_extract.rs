@@ -471,12 +471,24 @@ fn two_names_for_one_file_write_the_first() {
         assert_eq!(*log.lock().unwrap(), [0], "pre {pre}");
     }
     // A file under one spelling, a folder of the same name under the other, both orders.
+    // The losing claim is refused before it is staged.
+    let logged = |f: &Fx| {
+        let (log, cb) = staged_log();
+        let hooks = ExtractHooks {
+            after_staging: Some(cb),
+            ..Default::default()
+        };
+        let r = f.hooked(Scope::All, Overwrite::Any, hooks).unwrap();
+        let staged = log.lock().unwrap().clone();
+        (r, staged)
+    };
     let f = with_folder(vec![
         e("longfoldername", "b", noise(64, 4), false),
         e("LONGFO~1\\b", "c.nif", noise(64, 5), false),
     ]);
-    let r = f.run(Scope::All, Overwrite::Any).unwrap();
+    let (r, staged) = logged(&f);
     assert_eq!(r.written, 1);
+    assert_eq!(staged, [0]);
     assert_eq!(
         std::fs::read(f.dest.join("longfoldername").join("b")).unwrap(),
         f.es[0].data
@@ -489,8 +501,9 @@ fn two_names_for_one_file_write_the_first() {
         e("LONGFO~1\\b", "c.nif", noise(64, 5), false),
         e("longfoldername", "b", noise(64, 4), false),
     ]);
-    let r = f.run(Scope::All, Overwrite::Any).unwrap();
+    let (r, staged) = logged(&f);
     assert_eq!(r.written, 1, "{r:?}");
+    assert_eq!(staged, [0]);
     assert_eq!(
         std::fs::read(f.dest.join("longfoldername").join("b").join("c.nif")).unwrap(),
         f.es[0].data
@@ -499,6 +512,23 @@ fn two_names_for_one_file_write_the_first() {
         row(&r, 1).why,
         Why::Blocked("LONGFO~1\\b\\c.nif needs a folder where this entry is a file".into())
     );
+
+    // An existing file addressed through its own short name: the leaf's alias, not a folder's.
+    let f = Fx::new(vec![
+        e("d", "longfilename.nif", noise(64, 6), false),
+        e("d", "LONGFI~1.NIF", noise(64, 7), false),
+    ]);
+    std::fs::create_dir_all(f.dest.join("d")).unwrap();
+    std::fs::write(f.target(0), noise(64, 8)).unwrap();
+    if !f.dest.join("d").join("LONGFI~1.NIF").is_file() {
+        eprintln!("skipped: no short name for the file");
+        return;
+    }
+    let (r, staged) = logged(&f);
+    assert_eq!((r.written, r.replaced), (0, 1), "{r:?}");
+    assert_eq!(staged, [0]);
+    assert_eq!(std::fs::read(f.target(0)).unwrap(), f.es[0].data);
+    assert_eq!(row(&r, 1).why, Why::SamePath("d\\longfilename.nif".into()));
 }
 
 #[test]
@@ -634,9 +664,14 @@ fn a_link_below_the_destination_is_not_followed() {
     let real = f.root.join("real.txt");
     std::fs::write(&real, b"real").unwrap();
     std::fs::create_dir_all(f.target(0).parent().unwrap()).unwrap();
-    if std::os::windows::fs::symlink_file(&real, f.target(0)).is_err() {
-        eprintln!("skipped: no privilege to make a file symlink");
-        return;
+    match std::os::windows::fs::symlink_file(&real, f.target(0)) {
+        Ok(()) => {}
+        // ERROR_PRIVILEGE_NOT_HELD: neither developer mode nor elevation
+        Err(e) if e.raw_os_error() == Some(1314) => {
+            eprintln!("skipped: no privilege to make a file symlink");
+            return;
+        }
+        Err(e) => panic!("making the file symlink: {e}"),
     }
     let r = f.run(Scope::All, Overwrite::Any).unwrap();
     assert_eq!(
@@ -968,6 +1003,44 @@ fn extract_crash_child() {
     panic!("extract returned instead of aborting: {r:?}");
 }
 
+/// Runs the ignored test `name` of this binary in a child process with `envs`, its output kept in `dir`; fails when
+/// the filter ran no test or the child does not end within 120 s.
+fn run_child(name: &str, envs: &[(&str, &Path)], dir: &Path) -> (std::process::ExitStatus, String) {
+    let log = dir.join("child.log");
+    let err = dir.join("child.err");
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", name, "--ignored", "--nocapture"])
+        .args(["--test-threads", "1"])
+        .stdout(std::fs::File::create(&log).unwrap())
+        .stderr(std::fs::File::create(&err).unwrap());
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().unwrap();
+    // a hung child fails the test instead of hanging it
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("{name}: the child did not end within 120 s");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let out = format!(
+        "{name}: {status:?}\n{}\n{}",
+        std::fs::read_to_string(&log).unwrap_or_default(),
+        std::fs::read_to_string(&err).unwrap_or_default()
+    );
+    assert!(
+        out.contains("running 1 test"),
+        "the filter ran no test: {out}"
+    );
+    (status, out)
+}
+
 /// Whether a process ended by `std::process::abort()`: on Windows its fast-fail status 0xC0000409, elsewhere
 /// SIGABRT. A panic ends a test binary with exit code 101 instead.
 fn aborted(status: &std::process::ExitStatus) -> bool {
@@ -985,38 +1058,15 @@ fn killed_extract_then_rerun() {
         let src = tempfile::tempdir().unwrap();
         let dir = src.path().to_path_buf();
         std::fs::write(dir.join("t.bsa"), &bytes).unwrap();
-        let log = dir.join("child.log");
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "extract_crash_child", "--ignored", "--nocapture"])
-            .args(["--test-threads", "1"])
-            .env("EXTRACT_CRASH_DIR", &dir)
-            .env("EXTRACT_CRASH_MODE", mode)
-            .stdout(std::fs::File::create(&log).unwrap())
-            .stderr(std::fs::File::create(dir.join("child.err")).unwrap())
-            .spawn()
-            .unwrap();
-        // a hung child fails the test instead of hanging it
-        let deadline = std::time::Instant::now() + Duration::from_secs(120);
-        let status = loop {
-            if let Some(s) = child.try_wait().unwrap() {
-                break s;
-            }
-            if std::time::Instant::now() > deadline {
-                let _ = child.kill();
-                panic!("{mode}: the child did not end within 120 s");
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        };
-        let out = format!(
-            "{mode}: {status:?}\n{}\n{}",
-            std::fs::read_to_string(&log).unwrap_or_default(),
-            std::fs::read_to_string(dir.join("child.err")).unwrap_or_default()
+        let (status, out) = run_child(
+            "extract_crash_child",
+            &[
+                ("EXTRACT_CRASH_DIR", &dir),
+                ("EXTRACT_CRASH_MODE", Path::new(mode)),
+            ],
+            &dir,
         );
         assert!(aborted(&status), "the child did not abort: {out}");
-        assert!(
-            out.contains("running 1 test"),
-            "the filter ran no test: {out}"
-        );
         let dest = dir.join("out");
         assert!(dest.join("reached").is_file(), "no reached marker: {out}");
 
@@ -1057,4 +1107,123 @@ fn killed_extract_then_rerun() {
         // accepted limit: a killed run's staging file stays
         assert_eq!(temps(&dest), staged, "{mode}");
     }
+}
+
+#[test]
+fn an_existing_reached_marker_is_never_overwritten() {
+    let src = tempfile::tempdir().unwrap();
+    let dir = src.path().to_path_buf();
+    std::fs::write(dir.join("t.bsa"), archive_bytes(&six())).unwrap();
+    std::fs::create_dir(dir.join("out")).unwrap();
+    std::fs::write(dir.join("out").join("reached"), b"keep").unwrap();
+    let (status, out) = run_child(
+        "extract_crash_child",
+        &[
+            ("EXTRACT_CRASH_DIR", &dir),
+            ("EXTRACT_CRASH_MODE", Path::new("after")),
+        ],
+        &dir,
+    );
+    // a marker that cannot be made new is a setup failure: a panic (exit code 101), not the abort the test waits for
+    assert!(!aborted(&status), "{out}");
+    assert_eq!(status.code(), Some(101), "{out}");
+    assert!(out.contains("could not be made new"), "{out}");
+    assert_eq!(
+        std::fs::read(dir.join("out").join("reached")).unwrap(),
+        b"keep"
+    );
+}
+
+/// Run by `a_relative_destination_is_resolved_once` in a child process (it changes the working directory): from
+/// `EXTRACT_CWD_DIR\a`, extracts `EXTRACT_CWD_DIR\t.bsa` into the relative `out` with `Overwrite::Any`, and moves to
+/// `EXTRACT_CWD_DIR\b` once the new bytes are staged.
+#[test]
+#[ignore = "child process of a_relative_destination_is_resolved_once; needs EXTRACT_CWD_DIR"]
+fn extract_cwd_child() {
+    let Ok(dir) = std::env::var("EXTRACT_CWD_DIR") else {
+        eprintln!(
+            "skipped: EXTRACT_CWD_DIR is set only by a_relative_destination_is_resolved_once"
+        );
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::env::set_current_dir(dir.join("a")).unwrap();
+    let archive = Archive::open(&dir.join("t.bsa")).unwrap();
+    let b = dir.join("b");
+    let hooks = ExtractHooks {
+        after_staging: Some(Box::new(move |_| std::env::set_current_dir(&b).unwrap())),
+        ..Default::default()
+    };
+    let opts = ExtractOptions {
+        dest: PathBuf::from("out"),
+        scope: Scope::All,
+        overwrite: Overwrite::Any,
+    };
+    let r = extract_with_hooks(&archive, &opts, &|| false, &mut |_| {}, hooks).unwrap();
+    println!("report: {r:?}");
+}
+
+#[test]
+fn a_relative_destination_is_resolved_once() {
+    let src = tempfile::tempdir().unwrap();
+    let dir = src.path().to_path_buf();
+    let entry = noise(300, 1);
+    let es = vec![e("t", "f.bin", entry.clone(), false)];
+    std::fs::write(dir.join("t.bsa"), archive_bytes(&es)).unwrap();
+    let file = |side: &str| dir.join(side).join("out").join("t").join("f.bin");
+    for (side, seed) in [("a", 50), ("b", 51)] {
+        std::fs::create_dir_all(file(side).parent().unwrap()).unwrap();
+        std::fs::write(file(side), noise(300, seed)).unwrap();
+    }
+    let (status, out) = run_child("extract_cwd_child", &[("EXTRACT_CWD_DIR", &dir)], &dir);
+    assert!(status.success(), "{out}");
+    // the file looked at is the file replaced; the other folder's file stays
+    assert_eq!(std::fs::read(file("a")).unwrap(), entry, "{out}");
+    assert_eq!(std::fs::read(file("b")).unwrap(), noise(300, 51), "{out}");
+}
+
+#[test]
+fn an_entry_that_grows_after_sizing_is_corrupt() {
+    // File 1 is rewritten in place inside the open archive after file 0's batch: the same record length, now
+    // declaring and decoding 5,000 bytes instead of the 200 it was sized (and charged) at.
+    let es = vec![
+        e("m", "a.bin", noise(100, 1), false),
+        e("m", "b.bin", noise(200, 2), true),
+    ];
+    let f = Fx::new(es);
+    let bytes = std::fs::read(f.archive.path()).unwrap();
+    let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    // record 1: header, one folder record, the folder's name, record 0, then its hash
+    let rec = 36 + 24 + 3 + 16 + 8;
+    let len = (u32_at(rec) & 0x3FFF_FFFF) as usize;
+    let off = u32_at(rec + 4) as u64;
+    let grown = compressible(5000, 3);
+    let mut blob = (grown.len() as u32).to_le_bytes().to_vec();
+    lz4f::compress_frame(&grown, &mut blob).unwrap();
+    // pad to the record's length with a skippable frame (magic 0x184D2A50, its length, then that many bytes)
+    let pad = len - blob.len() - 8;
+    blob.extend(0x184D_2A50_u32.to_le_bytes());
+    blob.extend((pad as u32).to_le_bytes());
+    blob.resize(len, 0);
+    assert_eq!(
+        lz4f::decompress_frame(&blob[4..], grown.len()).unwrap(),
+        grown
+    );
+    let path = f.archive.path().to_path_buf();
+    let hooks = ExtractHooks {
+        batch_files: Some(1),
+        after_staging: Some(Box::new(move |k| {
+            if k == 0 {
+                use std::io::{Seek, SeekFrom, Write};
+                let mut w = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+                w.seek(SeekFrom::Start(off)).unwrap();
+                w.write_all(&blob).unwrap();
+            }
+        })),
+        ..Default::default()
+    };
+    let r = f.hooked(Scope::All, Overwrite::No, hooks).unwrap();
+    assert_eq!(r.written, 1, "{r:?}");
+    assert!(matches!(row(&r, 1).why, Why::Corrupt(_)), "{r:?}");
+    assert!(!f.target(1).exists());
 }

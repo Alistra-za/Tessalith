@@ -369,10 +369,22 @@ impl Hooks {
     }
 }
 
-/// Writes `<dest>\reached`, then `std::process::abort()` (no unwinding, no destructors).
+/// Creates `<dest>\reached` as a new file, then `std::process::abort()` (no unwinding, no destructors). Anything
+/// already at that name is a test-setup failure: it is left as it is (never truncated, no link followed) and the run
+/// panics instead of aborting.
 #[cfg(feature = "fault-inject")]
 fn reach(dest: &Path) -> ! {
-    let _ = std::fs::write(dest.join("reached"), b"");
+    let marker = dest.join("reached");
+    if let Err(e) = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&marker)
+    {
+        panic!(
+            "test setup: {} could not be made new: {e}",
+            marker.display()
+        );
+    }
     std::process::abort();
 }
 
@@ -470,6 +482,13 @@ fn run(
             })
         }
     }
+    // One absolute root for every look, staging, publish and replace below, so a change of the working directory
+    // during the run cannot move them. `absolute` resolves no link, so a destination link stays the user's choice.
+    let root = std::path::absolute(dest).map_err(|source| ExtractError::Io {
+        path: dest.to_path_buf(),
+        source,
+    })?;
+    let dest = root.as_path();
 
     // The first look and the physical claims, one entry after another, before any file is written.
     //
@@ -632,9 +651,10 @@ impl<'a> FirstLook<'a> {
         }
     }
 
-    /// What is at `rel`'s target, how many folders above it exist, and its physical key: the canonical path of the
-    /// deepest part that exists (the target itself when it is a file, since a file has a short name too) and the
-    /// parts below it. Nothing is created and no link is followed below the destination.
+    /// What is at `rel`'s target, how many folders above it exist, and its physical key: for a file there, its
+    /// resolved name from its own no-follow handle (a file has a short name too); otherwise the canonical path of the
+    /// deepest folder that exists and the parts below it. Nothing is created and no link is followed below the
+    /// destination.
     ///
     /// shortcut (accepted limit 8): a folder swapped for a link after this look is out of scope (accidental change,
     /// not tampering); upgrade if a user reports a write through a link made during a run.
@@ -665,20 +685,15 @@ impl<'a> FirstLook<'a> {
             }
         }
         let target = self.dest.join(rel);
-        let at = if depth < count {
-            At::Nothing
+        let leaf = if depth < count {
+            Leaf::Nothing
         } else {
-            match look(&target) {
-                Ok(Found::Nothing) => At::Nothing,
-                Ok(Found::File(s)) => At::File(s),
-                Ok(Found::LinkOrFolder) => return Err(link_or_folder(&target)),
-                Err(e) => return Err(io_why(&target, e)),
-            }
+            leaf(&target).map_err(|e| io_why(&target, e))?
         };
-        let key = match at {
-            // Every level above it is a real folder and it is a regular file, so this follows no link.
-            At::File(_) => std::fs::canonicalize(&target).map_err(|e| io_why(&target, e))?,
-            At::Nothing => {
+        let (at, key) = match leaf {
+            Leaf::LinkOrFolder => return Err(link_or_folder(&target)),
+            Leaf::File(seen, key) => (At::File(seen), key),
+            Leaf::Nothing => {
                 let mut existing = self.dest.to_path_buf();
                 existing.extend(rel.components().take(depth));
                 let mut key = match self.canon.get(&existing) {
@@ -691,19 +706,94 @@ impl<'a> FirstLook<'a> {
                     }
                 };
                 key.extend(rel.components().skip(depth));
-                key
+                (At::Nothing, key)
             }
         };
         Ok((at, depth, key))
     }
 }
 
+/// What is at a target at the first look.
+enum Leaf {
+    Nothing,
+    /// A regular file: what it is and its resolved name (a short name resolves to the long one).
+    File(Seen, PathBuf),
+    LinkOrFolder,
+}
+
+/// The target's kind, `Seen` and resolved name, all from one handle opened on the entry itself, so no link is
+/// followed between the look and the name (no second `canonicalize` by name).
+#[cfg(windows)]
+fn leaf(target: &Path) -> io::Result<Leaf> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    };
+    // Attribute access only: another program's sharing mode does not refuse it.
+    let f = match std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(target)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Leaf::Nothing),
+        Err(e) => return Err(e),
+    };
+    let m = f.metadata()?;
+    if is_link(&m) || !m.is_file() {
+        return Ok(Leaf::LinkOrFolder);
+    }
+    Ok(Leaf::File(seen_of(&m), final_path(&f)?))
+}
+
+/// The handle's path as `GetFinalPathNameByHandleW` gives it (normalised, `\\?\` form), the form
+/// `std::fs::canonicalize` returns for the folders, so the two kinds of key compare.
+#[cfg(windows)]
+fn final_path(f: &File) -> io::Result<PathBuf> {
+    use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    let mut buf = vec![0u16; 512];
+    loop {
+        // SAFETY: the handle is open for the whole call (owned by `f`); `buf` is writable for `buf.len()` UTF-16
+        // units, the length passed; flags 0 asks for the normalised name with a drive letter.
+        let n = unsafe {
+            GetFinalPathNameByHandleW(f.as_raw_handle(), buf.as_mut_ptr(), buf.len() as u32, 0)
+        } as usize;
+        if n == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if n < buf.len() {
+            buf.truncate(n);
+            return Ok(std::ffi::OsString::from_wide(&buf).into());
+        }
+        // Too small: `n` is the length needed, the NUL included.
+        buf.resize(n, 0);
+    }
+}
+
+/// shortcut: elsewhere the target is looked at, then canonicalised by name, which follows a link swapped in between;
+/// upgrade to an `O_PATH | O_NOFOLLOW` handle if extract is used outside Windows.
+#[cfg(not(windows))]
+fn leaf(target: &Path) -> io::Result<Leaf> {
+    Ok(match look(target)? {
+        Found::Nothing => Leaf::Nothing,
+        Found::LinkOrFolder => Leaf::LinkOrFolder,
+        Found::File(seen) => Leaf::File(seen, std::fs::canonicalize(target)?),
+    })
+}
+
 /// Reads, decodes and writes one file of a batch.
 fn one(cx: &Cx, job: &Job, sizes: &Result<super::Sizes, VfsError>) -> Result<Outcome, Why> {
-    if let Err(e) = sizes {
-        return Err(Why::Corrupt(e.to_string()));
-    }
-    let bytes = match cx.archive.read(job.item) {
+    let decoded = match sizes {
+        Ok(s) => s.decoded,
+        Err(e) => return Err(Why::Corrupt(e.to_string())),
+    };
+    // The length the batch was charged for: an entry that changed since is refused before it is decoded.
+    let read = cx
+        .archive
+        .entry(job.item)
+        .and_then(|e| cx.archive.bsa.read_sized(e, decoded));
+    let bytes = match read {
         Ok(b) => b,
         Err(VfsError::Io(e)) => return Err(io_why(cx.archive.path(), e)),
         Err(e) => return Err(Why::Corrupt(e.to_string())),
@@ -755,8 +845,10 @@ fn publish_new(t: NamedTempFile, target: &Path, len: u64) -> Result<Outcome, Why
     let t = taken(target, e)?;
     match t.persist_noclobber(&to) {
         Ok(_) => Ok(Outcome::Written(len)),
-        // Taken again, even if it left once more.
-        Err(e) => taken(target, e).and(Err(Why::Appeared)),
+        // Taken again: that is the answer, whatever is there now.
+        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => Err(Why::Appeared),
+        // Any other failure is told as the first one is.
+        Err(e) => Err(taken(target, e).err().unwrap_or(Why::Appeared)),
     }
 }
 

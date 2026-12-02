@@ -206,6 +206,23 @@ impl Bsa {
     }
 
     pub fn read(&self, e: &BsaEntry) -> Result<Vec<u8>, VfsError> {
+        self.read_inner(e, None)
+    }
+
+    /// `read`, refusing (`Corrupt`, before any decoding) an entry whose decoded length is no longer `decoded`, the
+    /// length it was sized at: an archive rewritten in place since then (Note IL2).
+    pub(crate) fn read_sized(&self, e: &BsaEntry, decoded: u64) -> Result<Vec<u8>, VfsError> {
+        self.read_inner(e, Some(decoded))
+    }
+
+    fn read_inner(&self, e: &BsaEntry, sized: Option<u64>) -> Result<Vec<u8>, VfsError> {
+        let changed = |now: usize| match sized {
+            Some(want) if now as u64 != want => Err(VfsError::Corrupt(format!(
+                "{}: {now} bytes now, {want} when it was sized",
+                e.norm
+            ))),
+            _ => Ok(()),
+        };
         if e.offset as u64 + e.size as u64 > self.len {
             return Err(VfsError::Corrupt(format!(
                 "{}: data past end of file",
@@ -225,6 +242,7 @@ impl Bsa {
             if p > data.len() {
                 return Err(VfsError::Corrupt("entry too short".into()));
             }
+            changed(data.len() - p)?;
             data.drain(..p); // in place: no second copy of the payload
             return Ok(data);
         }
@@ -232,6 +250,7 @@ impl Bsa {
             .get(p..p + 4)
             .ok_or_else(|| VfsError::Corrupt("entry too short".into()))?;
         let orig = u32::from_le_bytes(orig.try_into().unwrap()) as usize;
+        changed(orig)?;
         if orig > MAX_ENTRY {
             return Err(VfsError::Corrupt(format!(
                 "{}: implausible size {orig}",
