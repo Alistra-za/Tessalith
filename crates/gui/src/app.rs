@@ -488,6 +488,8 @@ impl eframe::App for SdcApp {
         if !dropped.is_empty() {
             if crate::ui::header::archives_view_active(&ctx) {
                 if let Some(p) = crate::model::archives::dropped_archive(&dropped) {
+                    self.archives
+                        .set_tab(crate::model::archives::PageTab::Browse);
                     self.archives.open(p.clone());
                 }
             } else if crate::ui::header::meshes_view_active(&ctx) {

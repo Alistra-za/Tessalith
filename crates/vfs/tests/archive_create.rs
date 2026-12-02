@@ -1161,7 +1161,7 @@ fn destination_rules() {
     assert_eq!(r.archives[0].bytes, first.archives[0].bytes);
     assert_eq!(rows(&r.loose), [("readme.txt".into(), LooseReason::AtRoot)]);
     let warn = format!(
-        "the loose files in {} still win over the archives in game; remove them from the upload",
+        "the loose copies of packed files in {} override the archives in game. Remove only those copies from the upload. Ship files you picked to exclude, files excluded by rules, and unpackable files loose.",
         fx.input.display()
     );
     assert!(r.warnings.contains(&warn), "{:?}", r.warnings);
@@ -1394,6 +1394,70 @@ fn create_crash(fx: &Fx, step: Step) {
     let ack = fx.dest.join("_sdc").join(format!("reached-{label}"));
     assert!(ack.is_file(), "no {}: {log}", ack.display());
     std::fs::remove_file(ack).unwrap();
+}
+
+#[test]
+fn interrupted_create_keeps_a_loader_claimed_by_another_pack() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\a.nif", &noise(6000, 1));
+    fx.add(r"meshes\a\b.nif", &noise(6000, 3));
+    create_crash(&fx, Step::A);
+    assert_eq!(fx.record_files(), ["X.bsa", "X1.bsa", "X1.esp"]);
+    assert!(listing(&fx.dest).is_empty(), "nothing has been installed");
+
+    let pack_input = fx.root.join("PackMod");
+    let texture = pack_input.join(r"textures\a\t.dds");
+    std::fs::create_dir_all(texture.parent().unwrap()).unwrap();
+    std::fs::write(texture, noise(4000, 2)).unwrap();
+    pack(
+        &PackOptions {
+            input: pack_input,
+            name: "X1".into(),
+            dest: fx.dest.clone(),
+            max_size: DEFAULT_MAX_SIZE,
+            keep_main_free: true,
+            loader_plugin: true,
+        },
+        &|| false,
+        &mut |_| {},
+    )
+    .unwrap();
+    let loader = fx.read("X1.esp");
+    assert_eq!(loader, BLANK_PLUGIN);
+
+    fx.remove(r"meshes\a\b.nif");
+    let mut o = fx.opts();
+    o.max_size = kill_cap();
+    let result = run(&o).unwrap();
+    assert_eq!(
+        std::fs::read(fx.dest.join("X1.esp")).ok().as_deref(),
+        Some(loader.as_slice()),
+        "Create must keep Pack X1's loader"
+    );
+    assert!(result.pack.removed.is_empty());
+    assert_eq!(fx.record_files(), ["X.bsa"]);
+}
+
+#[test]
+fn a_corrupt_other_record_keeps_stale_outputs() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\a.nif", &noise(6000, 1));
+    fx.add(r"meshes\a\b.nif", &noise(6000, 3));
+    let mut o = fx.opts();
+    o.max_size = kill_cap();
+    run(&o).unwrap();
+    let old = sha(&fx.read("X1.bsa"));
+    std::fs::write(fx.dest.join("_sdc/pack-other.json"), b"not a record").unwrap();
+
+    fx.remove(r"meshes\a\b.nif");
+    let result = run(&o).unwrap();
+    assert_eq!(
+        std::fs::read(fx.dest.join("X1.bsa")).ok().map(|b| sha(&b)),
+        Some(old),
+        "Create must keep stale files when another record is corrupt"
+    );
+    assert!(result.pack.removed.is_empty());
+    assert_eq!(fx.record_files(), ["X.bsa"]);
 }
 
 #[test]

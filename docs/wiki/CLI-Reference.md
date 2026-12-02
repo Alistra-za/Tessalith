@@ -571,7 +571,7 @@ Exit codes: 0 everything written or unchanged, and a `list` with no unreadable f
 
 ### sdc bsa create
 
-Packs a folder of any files (meshes, textures, sounds, scripts, interface) into Skyrim SE archives, so a mod uploads as a few files. Prints one line per archive, `<file name>  <MiB> MiB  <n> files (<a> LZ4, <b> stored)  flags 0x<archive flags>  file flags 0x<file flags>`, then `wrote <plugin>` for each plugin, `removed <name>` for each old archive it took away, and `loose: <n> files` with one `  <path> (<reason>)` line for each file left out. On a terminal it also prints `packing <done>/<total>` on stderr every 2 seconds.
+Packs a folder of any files (meshes, textures, sounds, scripts, interface) into Skyrim SE archives, so a mod uploads as a few files. Prints one line per archive, `<file name>  <MiB> MiB  <n> files (<a> LZ4, <b> stored)  flags 0x<archive flags>  file flags 0x<file flags>`, then `wrote <plugin>` for each plugin, `removed <name>` for each stale archive or loader plugin it removed, and `loose: <n> files` with one `  <path> (<reason>)` line for each file left out. On a terminal it also prints `packing <done>/<total>` on stderr every 2 seconds.
 
 | Argument | Meaning |
 |---|---|
@@ -588,7 +588,7 @@ Files fill the archives in this order: everything that is not a texture first, t
 
 LZ4 archives store seven folders as they are: `interface`, `music`, `scripts`, `seq`, `shadersfx`, `sound` and `strings`. The 17 stock game archives keep every file in those folders uncompressed, so Create does the same. Everything else is LZ4. A texture over 256 KiB is stored in independent blocks, as in `sdc pack`.
 
-What stays loose: a file directly in the folder (it has no folder to go in), a file `--exclude` leaves out (listed as `(excluded)`), and any file Create can't store (a name that isn't plain ASCII, a path over 255 bytes, a file over 512 MiB). Create never changes a loose file. An `--out` inside the folder is refused, unless it is the folder itself; then the loose files still win over the archives in the game, so take them out of the upload.
+What stays loose: a file directly in the folder (it has no folder to go in), a file `--exclude` leaves out (listed as `(excluded)`), and any file Create can't store (a name that isn't plain ASCII, a path over 255 bytes, a file over 512 MiB). Create never changes a loose file. An `--out` inside the input is refused unless it is the input folder itself. For a same-folder upload, remove only the loose copies of files that were packed, since they override the archives in game. Ship picked, excluded and unpackable files loose.
 
 Create records what it wrote in `<out>\_sdc`, as `sdc pack` does, and replaces or removes only files that record lists and that still match it. A file at one of the archive names that Create didn't write, or that you changed since, stops the run with exit 2 before anything is published, and nothing is replaced:
 
@@ -598,7 +598,7 @@ Not written: these files are in the way:
 move them out of the way and run again
 ```
 
-A plugin that is already there is kept, with a warning. The command remembers no rules between runs: give the `--exclude` and `--except` rules every time.
+If an existing entry at a planned loader `.esp` name fails the record check, Create keeps it and prints a warning. Create replaces a matching recorded loader it still needs and may remove it when it becomes stale. Changed stale loaders stay with a warning. Other unrecorded plugins stay as they are. Give the `--exclude` and `--except` rules on each run.
 
 `sdc bsa create` and `sdc pack` differ in two ways. Create packs any files and starts with `<Name>.bsa`; Pack packs only `.dds` files under `textures\` and starts with `<Name> - Textures.bsa`. Both keep one record in `<out>\_sdc`, so the last run with a name in a folder owns that name's archives.
 

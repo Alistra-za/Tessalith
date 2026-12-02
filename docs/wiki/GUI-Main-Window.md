@@ -112,7 +112,7 @@ A different file that is already there is never replaced on its own. **Overwrite
 
 ### Creating archives
 
-**Create** turns your mod's folder into Skyrim SE archives, whatever files it holds, ready to upload. <!-- D:IL4 -->
+**Create** packs your mod's files into Skyrim SE archives. <!-- D:IL4 -->
 
 1. Click **Choose…** beside **Folder** and pick the folder that holds `meshes`, `textures` and the rest. An empty **Name** becomes its name and an empty **Destination** `<folder> packed` beside it; change either if you like.
 2. Set **Largest archive** in GB. The game can't load an archive over 2 GB, so more than 2 is refused, and 2 keeps a small margin.
@@ -121,7 +121,7 @@ A different file that is already there is never replaced on its own. **Overwrite
 
 ![The Create tab with a folder chosen, two Exclude rules, one Except rule and one file picked to leave out.](../img/gui/GUI-Main-Window/archives-create.png)
 
-Files fill `<Name>.bsa` first; textures that don't fit go to `<Name> - Textures.bsa`, then `<Name>1.bsa` and so on, each numbered archive with a plugin to load it. **Add a loader plugin** also writes `<Name>.esp`. A file directly in the folder stays loose, and so does a file Create can't store ([the rules](CLI-Reference.md#sdc-bsa-create)).
+Files fill `<Name>.bsa` first; textures that don't fit go to `<Name> - Textures.bsa`, then `<Name>1.bsa` and so on, each numbered archive with a plugin to load it. **Add a loader plugin** also writes `<Name>.esp`. With a separate **Destination** and that option off, ship your own matching plugin (for example, `MyMod.esp`) beside `MyMod.bsa`. A file directly in the folder stays loose, and so does a file Create can't store ([the rules](CLI-Reference.md#sdc-bsa-create)).
 
 To leave files out, type rules in **Exclude**, one per line: `*.psd` matches a file name in any folder, `source\**` everything below `source`. **Except** packs files a rule matched anyway, for example `thismodsupports.json` when `*.json` is excluded. Tessalith keeps both lists in `gui.toml` each time you click **Create**. **Exclude file…** leaves out one file you pick, for the next run only, even when an **Except** rule matches it. Nothing is counted before the run: the result lists each file left out as `<path> (excluded)`.
 

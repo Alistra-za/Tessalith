@@ -226,20 +226,25 @@ fn packed_beside(folder: &Path) -> Option<PathBuf> {
     })
 }
 
-/// `file`'s path below `folder`, compared part by part with ASCII case ignored (as Windows names compare); `None` for a
-/// file that is not below it.
+/// A file's relative path in the resolved folder, using the filesystem's spelling.
 fn below(folder: &Path, file: &Path) -> Option<PathBuf> {
-    let mut parts = file.components();
-    for c in folder.components() {
-        if !parts
-            .next()
-            .is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(c.as_os_str()))
-        {
-            return None;
-        }
-    }
-    let rest: PathBuf = parts.collect();
-    (!rest.as_os_str().is_empty()).then_some(rest)
+    let rest = file.strip_prefix(folder).ok()?;
+    (!rest.as_os_str().is_empty()).then(|| rest.to_path_buf())
+}
+
+#[cfg(test)]
+#[test]
+fn a_resolved_case_sensitive_sibling_is_outside_the_input() {
+    // Resolved paths from a case-sensitive filesystem can differ only in spelling.
+    let root = Path::new("mods");
+    let input = root.join("Mod");
+    let picked = Path::new("meshes").join("a.nif");
+    assert_eq!(below(&input, &input.join(&picked)), Some(picked.clone()));
+    assert_eq!(
+        below(&input, &root.join("mod").join(picked)),
+        None,
+        "the sibling's path must not become a game key under Mod"
+    );
 }
 
 /// Whether `a` and `b` are one folder after `canonicalize`; `None` when either cannot be resolved.
@@ -1213,12 +1218,13 @@ impl ArchivesModel {
         if d.dest.is_none() {
             d.dest = packed_beside(&folder);
         }
-        if d.input.as_deref().is_some_and(|input| {
+        let same = d.input.as_deref().is_some_and(|input| {
             input == folder.as_path() || same_folder(input, &folder) == Some(true)
-        }) {
+        });
+        d.input = Some(folder);
+        if same {
             return;
         }
-        d.input = Some(folder);
         d.exclude_files.clear();
         self.exclude_note = None;
         self.draft_id += 1;
@@ -1240,7 +1246,12 @@ impl ArchivesModel {
         let Some(input) = &self.create.input else {
             return;
         };
-        let Some(rel) = below(input, &path) else {
+        // Resolve the containing folder before folding the key. Keep the file name as picked.
+        let rel = std::fs::canonicalize(input).ok().and_then(|input| {
+            let parent = std::fs::canonicalize(path.parent()?).ok()?;
+            below(&input, &parent.join(path.file_name()?))
+        });
+        let Some(rel) = rel else {
             self.exclude_note = Some(OUTSIDE_INPUT.into());
             return;
         };

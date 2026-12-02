@@ -15,7 +15,7 @@ pub(crate) use publish::{file_form, new_temp};
 use publish::{Dirs, RecordFile, Run, Stale, Target};
 use rayon::prelude::*;
 pub(crate) use record::open_no_follow;
-use record::{hash_file, look_and_hash, open_entry, tuple_of, Look, Opened, Record, Tuple};
+use record::{hash_file, look_and_hash, open_input, tuple_of, Look, Opened, Record, Tuple};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
@@ -1231,6 +1231,15 @@ fn pack_impl(
         .filter(|f| !targets.iter().any(|t| t.name.eq_ignore_ascii_case(&f.file)))
         .filter(|f| !kept.iter().any(|k| k.eq_ignore_ascii_case(&f.file)))
         .collect();
+    if !stale_files.is_empty() {
+        // Drop overlapping claims before even looking at those paths, so publication cannot move or claim them.
+        match record::other_claims(&dirs.sdc, &record_path) {
+            Some(claimed) => {
+                stale_files.retain(|f| !claimed.contains(&f.file.to_ascii_lowercase()))
+            }
+            None => stale_files.clear(),
+        }
+    }
     stale_files.sort_by_key(|f| !f.file.to_ascii_lowercase().ends_with(".esp"));
     let mut stale = Vec::with_capacity(stale_files.len());
     for f in stale_files {
@@ -1299,16 +1308,14 @@ fn pack_impl(
         ));
     }
     if same {
-        warnings.push(match job.recipe {
-            Recipe::Pack => format!(
-                "the loose copies in {} override the archives in game; remove them from the upload",
-                root.display()
-            ),
-            Recipe::Create(_) => format!(
-                "the loose files in {} still win over the archives in game; remove them from the upload",
-                root.display()
-            ),
-        });
+        let mut warning = format!(
+            "the loose copies of packed files in {} override the archives in game. Remove only those copies from the upload.",
+            root.display()
+        );
+        if matches!(job.recipe, Recipe::Create(_)) {
+            warning.push_str(" Ship files you picked to exclude, files excluded by rules, and unpackable files loose.");
+        }
+        warnings.push(warning);
     }
     warnings.extend(notes);
     drop(run);
@@ -1479,7 +1486,7 @@ fn classify(
 }
 
 /// Reads one file, at most `max_entry + 1` bytes; `None` when it is longer than the reader takes (it grew after the
-/// walk). Create opens the entry itself without following a link and refuses one that is no longer a regular file.
+/// walk). Create checks the entry itself and refuses one that is no longer a regular file.
 fn read_capped(
     recipe: Recipe,
     c: &Candidate,
@@ -1487,7 +1494,7 @@ fn read_capped(
 ) -> Result<Option<Vec<u8>>, PackError> {
     let f = match recipe {
         Recipe::Pack => File::open(&c.path).map_err(io_at(&c.path))?,
-        Recipe::Create(_) => match open_entry(&c.path).map_err(io_at(&c.path))? {
+        Recipe::Create(_) => match open_input(&c.path).map_err(io_at(&c.path))? {
             Opened::File(f, _) => f,
             Opened::Nothing => {
                 return Err(io_at(&c.path)(io::Error::new(
@@ -1901,12 +1908,10 @@ fn leftovers(
     Ok((kept, unknown))
 }
 
+// shortcut: re-linking `_sdc` between checks is out of scope (accepted limit 5),
+// upgrade if a user reports another tool doing this during a pack.
 /// Refuses `_sdc`, `_sdc\tmp` and `_sdc\displaced` when one is a link: a link would send Pack's writes and deletes
 /// elsewhere. Checked at the start, before cleanup and before the first staged file.
-///
-/// shortcut (accepted limit 5): `_sdc` is Pack's private folder while `pack.lock` is held, so a link made there by
-/// another program between these checks is out of scope; one present at the start is refused. Upgrade if a user
-/// reports another tool re-linking `_sdc` during a pack.
 fn refuse_links(sdc: &Path) -> Result<(), PackError> {
     for p in [sdc.to_path_buf(), sdc.join("tmp"), sdc.join("displaced")] {
         match std::fs::symlink_metadata(&p) {

@@ -1341,7 +1341,7 @@ fn the_palette_offers_no_export_in_archives() {
 /// folder) under it.
 #[test]
 fn a_drop_in_archives_opens_only_a_bsa_file() {
-    use sdc_gui::model::archives::Browse;
+    use sdc_gui::model::archives::{Browse, PageTab};
     let mut h = app_harness::plain_harness(model());
     header::set_meshes_view(&h.ctx, true);
     app_harness::settle(&mut h, 3);
@@ -1390,6 +1390,23 @@ fn a_drop_in_archives_opens_only_a_bsa_file() {
         }
         _ => panic!("the dropped .bsa was not opened"),
     }
+
+    h.state_mut().archives.set_tab(PageTab::Create);
+    app_harness::settle(&mut h, 1);
+    let bsa = small_archive(dir.path());
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(bsa.clone())));
+    app_harness::settle(&mut h, 1);
+    step_until(
+        &mut h,
+        "the archive dropped on Create",
+        |a| matches!(&a.archives.browse, Browse::Open(o) if o.archive.path() == bsa),
+    );
+    assert!(
+        matches!(h.state().archives.tab, PageTab::Browse),
+        "the dropped archive must be visible in Browse"
+    );
 }
 
 /// Note FC8 in Archives: Ctrl+S with the file filter focused saves the project, and the filter keeps its text.

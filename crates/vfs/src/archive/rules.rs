@@ -102,37 +102,47 @@ pub fn excluded(rules: &[String], except: &[String], files: &[String], key: &str
 
 fn rule_matches(rule: &str, key: &str) -> bool {
     if rule.contains('\\') {
-        parts_match(rule, Some(key))
+        parts_match(rule, key)
     } else {
         let last = key.rsplit('\\').next().unwrap_or(key);
         glob(rule.as_bytes(), last.as_bytes())
     }
 }
 
-/// The first part of a `\`-joined path, and the rest (`None` when it was the last part).
-fn first_part(path: &str) -> (&str, Option<&str>) {
-    match path.split_once('\\') {
-        Some((head, rest)) => (head, Some(rest)),
-        None => (path, None),
-    }
-}
-
-/// Whether the rule's parts match `key`'s parts one for one (`None`: no parts left), a `**` part taking zero or more.
-fn parts_match(rule: &str, key: Option<&str>) -> bool {
-    let (head, rest) = first_part(rule);
-    if head == "**" {
-        let zero = rest.is_none_or(|r| parts_match(r, key));
-        return zero || key.is_some_and(|k| parts_match(rule, first_part(k).1));
-    }
-    let Some(k) = key else {
-        return false;
-    };
-    let (part, after) = first_part(k);
-    glob(head.as_bytes(), part.as_bytes())
-        && match rest {
-            None => after.is_none(),
-            Some(r) => parts_match(r, after),
+/// Matches the whole key, with a DP row of reachable path prefixes after each rule component.
+fn parts_match(rule: &str, key: &str) -> bool {
+    let mut patterns = rule.split('\\');
+    let mut parts = key.split('\\');
+    // Scan the anchored prefix without allocating. A trailing double star matches any remainder.
+    loop {
+        match patterns.next() {
+            Some("**") if patterns.clone().next().is_none() => return true,
+            Some("**") => break,
+            Some(pattern)
+                if parts
+                    .next()
+                    .is_some_and(|p| glob(pattern.as_bytes(), p.as_bytes())) => {}
+            Some(_) => return false,
+            None => return parts.next().is_none(),
         }
+    }
+    // The first double star makes every remaining prefix reachable.
+    let mut reachable = vec![true; parts.clone().count() + 1];
+    for pattern in patterns {
+        if pattern == "**" {
+            for index in 1..reachable.len() {
+                reachable[index] |= reachable[index - 1];
+            }
+        } else {
+            // A regular component consumes exactly one part, using the previous row's shorter prefix.
+            for (index, part) in (1..reachable.len()).rev().zip(parts.clone().rev()) {
+                reachable[index] =
+                    reachable[index - 1] && glob(pattern.as_bytes(), part.as_bytes());
+            }
+            reachable[0] = false;
+        }
+    }
+    reachable[reachable.len() - 1]
 }
 
 /// One part against a pattern of literal bytes, `?` (one byte) and `*` (any run); both are ASCII.

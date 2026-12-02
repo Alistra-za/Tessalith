@@ -2375,7 +2375,8 @@ fn a_picked_file_keys_like_the_walk() {
     }
     let (mut h, _dest) = create_tab(&fx, &input);
     let picked = PathBuf::from(format!("{}/Meshes/A.NIF", input.display()));
-    let bad = input.join("meshes").join("é.nif");
+    let bad = input.join("Meshes").join("é.nif");
+    std::fs::write(&bad, b"non-ASCII name").unwrap();
     let d = dialogs(h.state(), vec![Some(picked), Some(bad)]);
     h.get_by_role_and_label(Role::Button, EXCLUDE_FILE).click();
     answered(&mut h);
@@ -2391,7 +2392,7 @@ fn a_picked_file_keys_like_the_walk() {
     let note = h.state().exclude_note.clone().expect("the key's error");
     assert_eq!(
         note,
-        vfs::archive::exclude_key("meshes\\é.nif").unwrap_err()
+        vfs::archive::exclude_key("Meshes\\é.nif").unwrap_err()
     );
     h.get_by_label(&note);
     assert_eq!(off(&h, "Create"), None, "the draft stays usable");
@@ -2490,6 +2491,46 @@ fn choosing_the_same_folder_keeps_the_picked_file() {
     );
     release.send(()).unwrap();
     wait(&mut h, "the create", created);
+}
+
+#[test]
+#[cfg(windows)]
+fn replacing_a_junction_spelling_keeps_picks_and_accepts_real_paths() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let alias = fx.dir.path().join("Alias");
+    let output = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&alias)
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let (mut h, _dest) = create_tab(&fx, &alias);
+    let first = r"meshes\a\one.nif";
+    let second = r"meshes\a\two.nif";
+    dialogs(
+        h.state(),
+        vec![
+            Some(alias.join(first)),
+            Some(input.clone()),
+            Some(input.join(second)),
+        ],
+    );
+    h.get_by_role_and_label(Role::Button, EXCLUDE_FILE).click();
+    answered(&mut h);
+    assert_eq!(h.state().create.exclude_files, [first]);
+    h.get_by_role_and_label(Role::Button, "Choose the folder to pack")
+        .click();
+    answered(&mut h);
+    assert_eq!(
+        h.state().create.input.as_deref(),
+        Some(input.as_path()),
+        "choosing the real folder must store its path"
+    );
+    h.get_by_role_and_label(Role::Button, EXCLUDE_FILE).click();
+    answered(&mut h);
+    assert_eq!(h.state().create.exclude_files, [first, second]);
 }
 
 #[test]

@@ -7,15 +7,13 @@
 //! power loss (not a process crash) can lose the last rename or record write; upgrade if a user reports a damaged
 //! record after a power cut.
 //!
-//! shortcut (accepted limit 1, narrowed): Pack opens the moved-aside copy with no sharing, then hashes and deletes it
-//! through that one handle. A handle another program still holds then makes Pack keep the copy, and a write closed
-//! before that open is in the hash, so on Windows an edit is not lost this way; outside Windows the delete goes by
-//! name after the check. Upgrade if a user reports a lost edit.
+// shortcut: outside Windows the delete goes by name after the check (accepted limit 1, narrowed),
+// upgrade if a user reports a lost edit. On Windows, Pack hashes and deletes through one exclusive handle
+// and keeps the copy if another program holds it open.
 //!
-//! shortcut (accepted limit 5): `_sdc` is Pack's private folder while `pack.lock` is held. Another program creating,
-//! replacing or re-linking entries inside it during a run (in `tmp\`, this run's `displaced\<id>\`, the record) is out
-//! of scope; what is there at the start, and every path outside `_sdc`, keeps the full rule. Upgrade if a user reports
-//! another tool writing into `_sdc`.
+// shortcut: another program's changes inside _sdc while pack.lock is held are out of scope (accepted limit 5),
+// upgrade if a user reports another tool writing there. The full rule covers what is there at the start
+// and every path outside _sdc.
 use super::record::{hash_read, FileEntry, Record, Tuple};
 use super::{Hooks, Op, PackError, Step};
 use std::fs::File;
