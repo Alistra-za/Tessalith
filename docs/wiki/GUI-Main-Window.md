@@ -1,6 +1,6 @@
 # Main window
 
-For anyone opening a first folder: how it opens, what the header and the Settings tab do, and how to find a texture in the Textures column. The GUI saves your decisions in the folder's `sdc.toml`.
+For anyone opening a first folder: how it opens, what the header and the Settings tab do, how to find a texture in the Textures column, and how to look into a BSA in the Archives view. The GUI saves your decisions in the folder's `sdc.toml`.
 
 ## Opening a folder
 
@@ -24,6 +24,7 @@ When the rejected value came from a GUI edit, that edit is the top **Undo** step
 
 - **Undo** and **Redo** go up to 200 steps (**Ctrl+Z**, **Ctrl+Y**). Hover either button for the step it will apply.
 - **MO2…** picks the scan source: [Mod scanning](Mod-Scanning.md). **Preset** picks the preset the folder converts with and saves it as `preset` in `sdc.toml`; its last entry, **Presets…**, opens the **Presets** tab: [Presets and targets](Presets-and-Targets.md).
+- **Textures**, **Meshes** and **Archives** switch the view. The header is the same in each, except that [Archives](#the-archives-view) has no **Open**, **Undo**, **Redo** or export controls and shows its extract folder where **Export to ▾** is. <!-- D:IL4 -->
 - **Settings…** opens the [Settings tab](#settings-tab), where the Mode is set.
 - **Save** (**Ctrl+S**) writes your project edits, including the value in the field you're typing in. A dot in the title means the project has edits to save. Type and alpha choices you make or undo need a save even if the value matches disk. For a new project with settings to write, **Write project files now** saves them before the first export. <!-- D:JY6 --> See [Review and Export](GUI-Review-and-Export.md#the-export-button) for the button beside **Save**.
 
@@ -85,3 +86,26 @@ Helper files (raw AO, metallic, roughness and other masks) are rows under the ti
 ### Filters
 
 The pills *Undecided*, *Warnings*, *Failed* and *Not in a set* show how many textures each would list. *Not in a set* also counts a lone texture in a one-file set, which does export; only the **No set** label on a row means the texture isn't written ([Textures in no set](GUI-Sets-Column.md#textures-in-no-set)). *Undecided* and *Warnings* leave out textures in no set. <!-- D:HF1 --> **Filter ▾** adds *Filter by type*, *Output format*, *Set membership* and *Sort*, and the search box and the tile size buttons sit beside them. A texture shows only if it passes every filter, and a filter only hides: a selection keeps its hidden textures. **Clear filters** keeps the sort and the tile size. The type, format and set filters, the sort and the tile size are remembered in `gui.toml` ([Installation](Installation.md)). The four pills start off each time Tessalith starts, [as the Sets pills do](GUI-Sets-Column.md#finding-a-set). <!-- D:LM12 -->
+
+## The Archives view
+
+**Archives**, the third header tab, opens a Skyrim SE archive (`.bsa`, version 105) so you can see what a mod ships and take files out of it. It never changes the archive, and your project stays open under it. <!-- D:IL4 -->
+
+1. Click **Open archive…**, or drop a `.bsa` on the window.
+2. Read the facts line: files and folders, the archive's size, **LZ4** or **not compressed**, then its archive flags and file flags.
+3. Click a folder in the tree to list it and everything below it, or type part of a path in the filter box. Click a row to select it; **Ctrl** adds a row, **Shift** selects a range. The footer counts the files shown and the size of the selection.
+4. Click **Extract all…**, **Extract folder…** (the selected folder and below) or **Extract selected…**, then choose a folder.
+
+![The Archives view after an extract: the facts line, the three Extract buttons and a result with one file not written.](../img/gui/GUI-Main-Window/archives-view.png)
+
+Tessalith remembers that folder until you quit. The header shows it as **Extract to: …**, and the three buttons then write there at once, without the **…**. To choose another folder, click **Extract to: …** (before the first extract it reads **Choose extract folder…**). A grey button says why on hover. <!-- D:IL4 -->
+
+### Reading the result
+
+The page says how many files went where. **Replaced** and **Unchanged** appear when they aren't 0. **Unchanged** counts files that were already there byte for byte; Tessalith doesn't touch them. **Cancel** stops before the next batch of 64 files. The files already written stay, and the result says **Cancelled** when files were left out.
+
+**Not written** lists each file Tessalith kept off your disk, with its reason, for example an unsafe name, two entries for one path, a link or folder in the way, or a different file already there. These are the rules of `sdc bsa extract`: [what it will not write](CLI-Reference.md#sdc-bsa-extract).
+
+A different file that is already there is never replaced on its own. **Overwrite** (**Overwrite 3 files**, with the count of such rows) replaces exactly the listed ones, from the archive the result came from, and only while each still has the size and time Tessalith saw. A file whose time can't be read isn't offered; `sdc bsa extract --overwrite` replaces it.
+
+**Open folder** shows the folder in Explorer. **Close** clears the result, so the next extract can start. If you close the window while an extract runs, Tessalith asks first: **Stop and close** or **Keep going**.
