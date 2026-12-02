@@ -94,7 +94,7 @@ A file is Tessalith's only when its bytes are the ones Tessalith recorded writin
 - A record from Tessalith 3.2.0 or earlier has no hash. It counts while the file's size and modified time still match it, so an older project exports as before. <!-- D:NG2 -->
 - A link (symbolic link or junction) at an output path is your setup, and Tessalith never replaces it. <!-- D:NG1 -->
 
-The rule covers every file an export writes: DDS outputs, Also copies, the cube marker, every JSON Tessalith exports (PGPatcher, Community Shaders PBR, complex material, skin, XPMF), borrowed-slot copies, `_sdc\generated.json`, schema files, and the images of `sdc uv` and `sdc dilate`. Files you choose stay off the list: `sdc.toml`, `sdc-project.toml`, presets and `gui.toml` keep their own "changed on disk" question, and **Save report…** writes where its Save dialog confirmed. <!-- D:NG11,NG12 -->
+The rule covers every file an export writes: DDS outputs, Also copies, the cube marker, every JSON Tessalith exports (PGPatcher, Community Shaders PBR, complex material, skin, XPMF), borrowed-slot copies, `_sdc\generated.json`, schema files, and the images of `sdc uv` and `sdc dilate`. The files you edit or pick stay off the list: `sdc.toml` and `sdc-project.toml` keep their own "changed on disk" question, a preset's **Save** asks in the Presets window, `gui.toml` takes in another program's edits before it saves, and **Save report…** writes where its Save dialog confirmed. <!-- D:NG11,NG12 -->
 
 A DDS left alone is also reported as `OUT-UNKNOWN-EXISTING` (no record) or `OUT-CHANGED-EXISTING` (a record, other bytes) ([codes](Diagnostic-Codes.md)). The reasons: <!-- D:NG6 -->
 
