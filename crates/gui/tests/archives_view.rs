@@ -1752,11 +1752,10 @@ use sdc_gui::model::archives::{
 };
 use sdc_gui::settings::{ArchivesSettings, GuiSettings};
 use sdc_gui::ui::archives::{
-    CREATE_STOPPING_HOVER, EXCEPT_NAME, EXCLUDE_FILE, EXCLUDE_NAME, IN_THE_WAY, NOT_CHOSEN,
-    STORED_LINE,
+    CREATE_STOPPING_HOVER, EXCEPT_NAME, EXCLUDE_FILE, EXCLUDE_NAME, NOT_CHOSEN, STORED_LINE,
 };
 use std::path::Path;
-use vfs::archive::{CreateReport, ForeignWhy, Mode};
+use vfs::archive::{CreateReport, Mode};
 use vfs::pack::LooseReason;
 
 /// `<fx>\MyMod`, written by `mod_folder`: seven files in sub-folders (three LZ4, four stored by rule) and `readme.txt`
@@ -2103,38 +2102,20 @@ fn a_foreign_archive_is_refused_and_listed() {
     std::fs::write(&foreign, b"not Tessalith's").unwrap();
     run_create(&mut h);
     match create_err(h.state()) {
-        CreateFailure::Foreign(files) => {
-            let f: Vec<(&str, ForeignWhy, Option<u64>)> = files
-                .iter()
-                .map(|f| (f.name.as_str(), f.why, f.seen.as_ref().map(|s| s.len)))
-                .collect();
-            assert_eq!(f, [("MyMod.bsa", ForeignWhy::NotOurs, Some(15))]);
+        CreateFailure::Other { message, loose } => {
+            assert!(
+                message.starts_with("Not written: these archives are already there:"),
+                "{message}"
+            );
+            assert!(
+                message.contains("MyMod.bsa: not written by Tessalith"),
+                "{message}"
+            );
+            assert!(loose.is_empty());
+            h.get_by_label_contains("Not written: these archives are already there:");
         }
-        e => panic!("want Foreign, got {e:?}"),
+        e => panic!("want declined, got {e:?}"),
     }
-    h.get_by_label(IN_THE_WAY);
-    assert!(
-        h.query_by_label("Move the listed files and create again.")
-            .is_some(),
-        "the Foreign result should tell the user to move the listed files"
-    );
-    let row = h
-        .get_by_label_contains("not written by Tessalith")
-        .value()
-        .unwrap();
-    let parts: Vec<&str> = row.split(" · ").collect();
-    assert_eq!(parts.len(), 3, "{row}");
-    assert!(
-        parts[0].contains("MyMod.bsa - not written by Tessalith"),
-        "{row}"
-    );
-    assert_eq!(parts[1], "15 B", "{row}");
-    // `YYYY-MM-DD HH:MM` in the machine's zone.
-    let shape: String = parts[2]
-        .chars()
-        .map(|c| if c.is_ascii_digit() { 'd' } else { c })
-        .collect();
-    assert_eq!(shape, "dddd-dd-dd dd:dd", "{row}");
     assert_eq!(std::fs::read(&foreign).unwrap(), b"not Tessalith's");
 }
 
@@ -2324,8 +2305,7 @@ fn nothing_to_pack_shows_the_reasons() {
     h.get_by_label("readme.txt (not in a folder)");
 }
 
-/// Create, Open, change the folder, Create again: the archive Browse holds is let go first, so the run replaces its
-/// own `MyMod.bsa`. An archive from another folder stays open.
+/// Starting Create releases the archive Browse holds in the destination. An archive from another folder stays open.
 #[test]
 fn create_again_over_an_archive_open_in_browse() {
     let fx = Fx::new();
@@ -2344,10 +2324,13 @@ fn create_again_over_an_archive_open_in_browse() {
     std::fs::create_dir_all(new.parent().unwrap()).unwrap();
     std::fs::write(&new, noise(500, 77)).unwrap();
     run_create(&mut h);
-    assert_eq!(summary(create_ok(h.state())), mymod_only(8, 4, 4));
+    assert!(
+        matches!(create_err(h.state()), CreateFailure::Other { message, .. }
+        if message.starts_with("Not written: these archives are already there:"))
+    );
     assert!(matches!(h.state().browse, Browse::Empty));
     let back = vfs::archive::Archive::open(&dest.join("MyMod.bsa")).unwrap();
-    assert_eq!(back.items().len(), 8);
+    assert_eq!(back.items().len(), 7);
     // Another folder's archive stays.
     let fx = Fx::new();
     let input = my_mod(&fx);
@@ -2429,6 +2412,7 @@ fn picks_last_one_run() {
     h.get_by_label("meshes\\a\\one.nif (excluded)");
     h.get_by_role_and_label(Role::Button, "Close").click();
     h.run();
+    h.state_mut().create.dest = Some(fx.dir.path().join("second-out"));
     run_create(&mut h);
     let r = create_ok(h.state());
     assert!(excluded_rows(r).is_empty());
@@ -2687,7 +2671,8 @@ fn exclude_rules_are_remembered() {
     run_create(&mut h);
     assert!(matches!(
         create_err(&h.state().archives),
-        CreateFailure::Foreign(_)
+        CreateFailure::Other { message, .. }
+            if message.starts_with("Not written: these archives are already there:")
     ));
     assert_eq!(
         saved(&path).archives,

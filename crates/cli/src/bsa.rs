@@ -305,9 +305,14 @@ fn create_cmd(opts: CreateOptions) -> Result<i32, EngineError> {
                 report_every(&stop_rx, PROGRESS_EVERY, "packing", counts, |l| err!("{l}"))
             });
         }
-        let r = create(&opts, &|| cancel.is_cancelled(), &mut |p| {
-            counts.set(p.files_done, p.files_total);
-        });
+        let r = create(
+            &opts,
+            &|| cancel.is_cancelled(),
+            &mut |p| {
+                counts.set(p.files_done, p.files_total);
+            },
+            &mut |_| false,
+        );
         drop(stop_tx);
         r
     });
@@ -363,6 +368,12 @@ fn create_failure(e: CreateError) -> Result<i32, EngineError> {
             err!("move them out of the way and run again");
             Ok(2)
         }
+        CreateError::Declined(_) => {
+            for line in text.lines() {
+                err!("{}", shown(line));
+            }
+            Ok(2)
+        }
         CreateError::NothingToPack { loose, .. } => {
             err!("sdc: {}", shown(&text));
             for l in &loose {
@@ -372,6 +383,22 @@ fn create_failure(e: CreateError) -> Result<i32, EngineError> {
                 );
             }
             Ok(2)
+        }
+        CreateError::Moved { cause, .. } => {
+            let mut cause = cause.as_ref();
+            let code = loop {
+                match cause {
+                    CreateError::Pack(inner) => break map_error(inner).0,
+                    CreateError::NothingToPack { .. }
+                    | CreateError::Foreign(_)
+                    | CreateError::Declined(_) => break 2,
+                    CreateError::Moved { cause: source, .. } => cause = source,
+                }
+            };
+            for line in text.lines() {
+                err!("{}", shown(line));
+            }
+            Ok(code)
         }
         CreateError::Pack(inner) => match map_error(&inner).0 {
             1 => {

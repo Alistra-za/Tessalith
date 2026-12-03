@@ -17,6 +17,7 @@ use rayon::prelude::*;
 pub(crate) use record::open_no_follow;
 use record::{hash_file, look_and_hash, open_input, tuple_of, Look, Opened, Record, Tuple};
 use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
@@ -265,6 +266,8 @@ pub enum ForeignWhy {
     Changed,
     /// A link or a folder.
     NotAFile,
+    /// The record accepts its bytes.
+    Recorded,
 }
 
 impl std::fmt::Display for ForeignWhy {
@@ -272,12 +275,13 @@ impl std::fmt::Display for ForeignWhy {
         f.write_str(match self {
             ForeignWhy::NotOurs => "not written by Tessalith",
             ForeignWhy::Changed => "changed since Tessalith wrote it",
+            ForeignWhy::Recorded => "Tessalith wrote it",
             ForeignWhy::NotAFile => "a link or a folder, not a file",
         })
     }
 }
 
-/// A file at one of this run's archive names whose bytes the record does not accept.
+/// An archive name shown in a consent request or refusal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForeignFile {
     pub name: String,
@@ -285,11 +289,29 @@ pub struct ForeignFile {
     /// `None` for a link or a folder.
     pub seen: Option<Seen>,
     pub why: ForeignWhy,
+    /// Validated peer record filenames that claim this archive name.
+    pub also_listed_by: Vec<String>,
 }
 
 #[derive(Debug)]
 pub struct CreateReport {
     pub pack: PackReport,
+    pub replaced: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OldState {
+    Replaced { kept_at: PathBuf },
+    PutBack { kept_at: PathBuf },
+    KeptAside { kept_at: PathBuf, name_taken: bool },
+    InPlace,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OldFile {
+    pub name: String,
+    pub live: PathBuf,
+    pub state: OldState,
 }
 
 impl CreateReport {
@@ -312,8 +334,16 @@ pub enum CreateError {
     NothingToPack { input: PathBuf, loose: Vec<Loose> },
     #[error("{}", foreign_text(.0))]
     Foreign(Vec<ForeignFile>),
-    /// Everything else, `Cancelled` and `TooBig` included; after a stopped or failed publish the text says to run
-    /// the same create again.
+    #[error("{}", declined_text(.0))]
+    Declined(Vec<ForeignFile>),
+    #[error("{}", moved_text(cause, old, unrepaired))]
+    Moved {
+        #[source]
+        cause: Box<CreateError>,
+        old: Vec<OldFile>,
+        unrepaired: Vec<String>,
+    },
+    /// Shared pipeline errors before Create releases its claims, including cancellation.
     #[error("{}", create_text(.0))]
     Pack(#[from] PackError),
 }
@@ -350,10 +380,40 @@ fn foreign_text(files: &[ForeignFile]) -> String {
     s
 }
 
-/// Pack's text for `e`, except after a stopped or failed publish, which says what was written and kept aside as Pack
-/// does and ends "Run the same create again to finish.".
+fn declined_text(files: &[ForeignFile]) -> String {
+    let mut text = String::from("Not written: these archives are already there:");
+    for file in files {
+        use std::fmt::Write as _;
+        let _ = write!(text, "\n  {}: {}", file.path.display(), file.why);
+        if !file.also_listed_by.is_empty() {
+            let _ = write!(text, " (also listed by {})", file.also_listed_by.join(", "));
+        }
+    }
+    text
+}
+
+const CREATE_AGAIN: &str = "Run the same create again to finish.";
+
 fn create_text(e: &PackError) -> String {
-    const AGAIN: &str = "Run the same create again to finish.";
+    let text = create_pack_text(e, true);
+    if matches!(
+        e,
+        PackError::PublishStopped { .. } | PackError::PublishFailed { .. }
+    ) {
+        format!("{text} {CREATE_AGAIN}")
+    } else {
+        text
+    }
+}
+
+fn create_pack_text(e: &PackError, show_empty: bool) -> String {
+    let done = |written: &[_]| {
+        if show_empty || !written.is_empty() {
+            format!(" {}", done_text(written))
+        } else {
+            String::new()
+        }
+    };
     match e {
         PackError::PublishStopped {
             path,
@@ -361,10 +421,10 @@ fn create_text(e: &PackError) -> String {
             restored,
             written,
         } => format!(
-            "{} changed while Create was publishing, so Create did not replace it.{} {} {AGAIN}",
+            "{} changed while Create was publishing, so Create did not replace it.{}{}",
             path.display(),
             kept_text(kept_at.as_deref(), *restored, path, "Create"),
-            done_text(written)
+            done(written),
         ),
         PackError::PublishFailed {
             path,
@@ -372,19 +432,80 @@ fn create_text(e: &PackError) -> String {
             written,
             source,
         } => format!(
-            "{}: {source}. {}{} {AGAIN}",
+            "{}: {source}.{}{}",
             path.display(),
-            done_text(written),
+            done(written),
             kept_at
                 .as_ref()
                 .map(|k| format!(
                     " The file Create had moved from there is kept at {}.",
                     k.display()
                 ))
-                .unwrap_or_default()
+                .unwrap_or_default(),
         ),
         e => e.to_string(),
     }
+}
+
+fn moved_text(cause: &CreateError, old: &[OldFile], unrepaired: &[String]) -> String {
+    use std::fmt::Write as _;
+    let show_empty = old.iter().all(|f| f.state == OldState::InPlace);
+    let mut text = match cause {
+        CreateError::Pack(e) => create_pack_text(e, show_empty),
+        e => e.to_string(),
+    };
+    let mut live_again = false;
+    for file in old {
+        let live = file.live.display();
+        match &file.state {
+            OldState::Replaced { kept_at } => {
+                let _ = write!(
+                    text,
+                    "\nThe new archive was installed at {live}, and the old archive is kept at {}.",
+                    kept_at.display()
+                );
+            }
+            OldState::PutBack { kept_at } => {
+                live_again = true;
+                let _ = write!(
+                    text,
+                    "\nThe old archive was put back at {live} and is also kept at {}.",
+                    kept_at.display()
+                );
+            }
+            OldState::KeptAside {
+                kept_at,
+                name_taken,
+            } => {
+                let reason = if *name_taken {
+                    " because the name is already taken"
+                } else {
+                    ""
+                };
+                let _ = write!(
+                    text,
+                    "\nThe old archive is kept at {} and could not be put back at {live}{reason}.",
+                    kept_at.display()
+                );
+            }
+            OldState::InPlace => {
+                live_again = true;
+                let _ = write!(text, "\nThe old archive was left in place at {live}.");
+            }
+        }
+    }
+    if !unrepaired.is_empty() {
+        let _ = write!(
+            text,
+            "\nArchives possibly still recorded although not installed: {}.",
+            unrepaired.join(", ")
+        );
+    }
+    if live_again {
+        text.push_str("\nThese archives are no longer recorded as Tessalith's: the next create asks about them again.");
+    }
+    let _ = write!(text, "\n{CREATE_AGAIN}");
+    text
 }
 
 fn io_at(path: &Path) -> impl FnOnce(io::Error) -> PackError + '_ {
@@ -697,6 +818,13 @@ pub struct TestHooks {
     pub max_files: Option<usize>,
     /// The first run id tried (its folder in `_sdc\displaced\` may already exist).
     pub run_id: Option<String>,
+    pub hide_modified: bool,
+    pub before_let_go: Option<Box<dyn FnMut() + Send>>,
+    pub after_let_go: Option<Box<dyn FnMut() + Send>>,
+    pub before_move: Option<Box<BeforeArchiveMove>>,
+    pub after_move: Option<Box<AfterArchiveMove>>,
+    pub after_publish: Option<Box<dyn FnMut() + Send>>,
+    pub fail_delete: bool,
 }
 
 #[cfg(feature = "fault-inject")]
@@ -707,17 +835,44 @@ impl Default for TestHooks {
             max_entry: None,
             max_files: None,
             run_id: None,
+            hide_modified: false,
+            before_let_go: None,
+            after_let_go: None,
+            before_move: None,
+            after_move: None,
+            after_publish: None,
+            fail_delete: false,
         }
     }
+}
+
+#[cfg(feature = "fault-inject")]
+type BeforeArchiveMove = dyn FnMut(&str) -> bool + Send;
+#[cfg(feature = "fault-inject")]
+type AfterArchiveMove = dyn FnMut(&str) + Send;
+
+#[cfg(feature = "fault-inject")]
+#[derive(Default)]
+struct CreateHooks {
+    hide_modified: bool,
+    before_let_go: Option<Box<dyn FnMut() + Send>>,
+    after_let_go: Option<Box<dyn FnMut() + Send>>,
+    before_move: Option<Box<BeforeArchiveMove>>,
+    after_move: Option<Box<AfterArchiveMove>>,
+    after_publish: Option<Box<dyn FnMut() + Send>>,
+    fail_delete: bool,
 }
 
 /// Test parameters `pack` runs with: no fault, the reader's limits, a run id from the clock.
 struct Hooks {
     #[cfg(feature = "fault-inject")]
     fault: Fault,
+    #[cfg(feature = "fault-inject")]
+    create: CreateHooks,
     max_entry: usize,
     max_files: usize,
     run_id: Option<String>,
+    provisional_written: bool,
 }
 
 impl Default for Hooks {
@@ -725,16 +880,74 @@ impl Default for Hooks {
         Self {
             #[cfg(feature = "fault-inject")]
             fault: Fault::None,
+            #[cfg(feature = "fault-inject")]
+            create: CreateHooks::default(),
             max_entry: MAX_ENTRY,
             max_files: MAX_FILES,
             run_id: None,
+            provisional_written: false,
         }
     }
 }
 
 impl Hooks {
+    fn adjust_seen(&self, _seen: &mut Seen) {
+        #[cfg(feature = "fault-inject")]
+        if self.create.hide_modified {
+            _seen.modified = None;
+        }
+    }
+
+    fn before_let_go(&mut self) {
+        #[cfg(feature = "fault-inject")]
+        if let Some(hook) = &mut self.create.before_let_go {
+            hook();
+        }
+    }
+
+    fn after_let_go(&mut self) {
+        #[cfg(feature = "fault-inject")]
+        if let Some(hook) = &mut self.create.after_let_go {
+            hook();
+        }
+    }
+
+    fn before_move(&mut self, _name: &str) -> bool {
+        #[cfg(feature = "fault-inject")]
+        if let Some(hook) = &mut self.create.before_move {
+            return hook(_name);
+        }
+        true
+    }
+
+    fn after_move(&mut self, _name: &str) {
+        #[cfg(feature = "fault-inject")]
+        if let Some(hook) = &mut self.create.after_move {
+            hook(_name);
+        }
+    }
+
+    fn after_publish(&mut self) {
+        #[cfg(feature = "fault-inject")]
+        if let Some(hook) = &mut self.create.after_publish {
+            hook();
+        }
+    }
+
+    fn delete_old(&self, held: publish::Held) -> io::Result<()> {
+        #[cfg(feature = "fault-inject")]
+        if self.create.fail_delete {
+            return Err(io::Error::other("injected archive delete failure"));
+        }
+        held.delete()
+    }
+
     /// The run reached `step`; `sdc` is `<dest>\_sdc`.
     fn at(&mut self, step: Step, sdc: &Path) {
+        // The bytes alone cannot identify who installed a record that appeared during this run.
+        if step == Step::A {
+            self.provisional_written = true;
+        }
         #[cfg(feature = "fault-inject")]
         match &mut self.fault {
             Fault::Abort(s) if *s == step => {
@@ -754,6 +967,15 @@ impl From<TestHooks> for Hooks {
     fn from(hooks: TestHooks) -> Hooks {
         let mut h = Hooks {
             fault: hooks.fault,
+            create: CreateHooks {
+                hide_modified: hooks.hide_modified,
+                before_let_go: hooks.before_let_go,
+                after_let_go: hooks.after_let_go,
+                before_move: hooks.before_move,
+                after_move: hooks.after_move,
+                after_publish: hooks.after_publish,
+                fail_delete: hooks.fail_delete,
+            },
             ..Hooks::default()
         };
         if let Some(n) = hooks.max_entry {
@@ -767,12 +989,17 @@ impl From<TestHooks> for Hooks {
     }
 }
 
-/// How `pack_impl` stops: Pack's error, or Create's list of files in the way of its archives (Pack refuses those with
-/// `PackError::Foreign`).
+/// Errors from the shared pipeline and from Create's consent and recovery steps.
 #[derive(Debug)]
 enum Stop {
     Pack(PackError),
-    Foreign(Vec<ForeignFile>),
+    Create(CreateError),
+}
+
+impl From<CreateError> for Stop {
+    fn from(e: CreateError) -> Self {
+        Self::Create(e)
+    }
 }
 
 impl From<PackError> for Stop {
@@ -781,19 +1008,17 @@ impl From<PackError> for Stop {
     }
 }
 
-/// Pack's result from `pack_impl`'s.
-fn pack_result(r: Result<PackReport, Stop>) -> Result<PackReport, PackError> {
-    r.map_err(|s| match s {
+fn pack_result(r: Result<CreateReport, Stop>) -> Result<PackReport, PackError> {
+    r.map(|r| r.pack).map_err(|s| match s {
         Stop::Pack(e) => e,
-        Stop::Foreign(_) => unreachable!("only Create collects the files in the way"),
+        Stop::Create(_) => unreachable!("only Create asks about archives"),
     })
 }
 
-/// Create's result from `pack_impl`'s: its own refusals, and Pack's text never shown for an empty walk.
-fn create_result(r: Result<PackReport, Stop>) -> Result<CreateReport, CreateError> {
+fn create_result(r: Result<CreateReport, Stop>) -> Result<CreateReport, CreateError> {
     match r {
-        Ok(pack) => Ok(CreateReport { pack }),
-        Err(Stop::Foreign(files)) => Err(CreateError::Foreign(files)),
+        Ok(report) => Ok(report),
+        Err(Stop::Create(e)) => Err(e),
         Err(Stop::Pack(PackError::NothingToPack { input, loose })) => {
             Err(CreateError::NothingToPack { input, loose })
         }
@@ -812,6 +1037,7 @@ pub fn pack(
         &Job::pack(opts),
         cancelled,
         progress,
+        None,
         &mut Hooks::default(),
     ))
 }
@@ -829,19 +1055,28 @@ pub fn pack_with_hooks(
         &Job::pack(opts),
         cancelled,
         progress,
+        None,
         &mut hooks.into(),
     ))
 }
 
 /// Packs every file in a sub-folder of `opts.input` into `opts.dest`, `<name>.bsa` first (Note IL6). `cancelled` is
 /// polled between files until publishing starts; `progress` is called once per file read.
+/// `ask` gets up to two batches of existing archives. An empty batch never calls it.
 pub fn create(
     opts: &CreateOptions,
     cancelled: &(dyn Fn() -> bool + Sync),
     progress: &mut dyn FnMut(Progress),
+    ask: &mut dyn FnMut(&[ForeignFile]) -> bool,
 ) -> Result<CreateReport, CreateError> {
     let job = Job::create(opts)?;
-    create_result(pack_impl(&job, cancelled, progress, &mut Hooks::default()))
+    create_result(pack_impl(
+        &job,
+        cancelled,
+        progress,
+        Some(ask),
+        &mut Hooks::default(),
+    ))
 }
 
 /// `create` with a fault and smaller reader limits, for tests.
@@ -851,19 +1086,26 @@ pub fn create_with_hooks(
     opts: &CreateOptions,
     cancelled: &(dyn Fn() -> bool + Sync),
     progress: &mut dyn FnMut(Progress),
+    ask: &mut dyn FnMut(&[ForeignFile]) -> bool,
     hooks: TestHooks,
 ) -> Result<CreateReport, CreateError> {
     let job = Job::create(opts)?;
-    create_result(pack_impl(&job, cancelled, progress, &mut hooks.into()))
+    create_result(pack_impl(
+        &job,
+        cancelled,
+        progress,
+        Some(ask),
+        &mut hooks.into(),
+    ))
 }
 
 fn pack_impl(
     job: &Job,
     cancelled: &(dyn Fn() -> bool + Sync),
     progress: &mut dyn FnMut(Progress),
+    mut ask: Option<&mut Ask<'_>>,
     hooks: &mut Hooks,
-) -> Result<PackReport, Stop> {
-    // 1. Everything that can be refused is refused before a file is touched.
+) -> Result<CreateReport, Stop> {
     check_pack_name(&job.name).map_err(PackError::Usage)?;
     if !(1..=MAX_MAX_SIZE).contains(&job.max_size) {
         return Err(PackError::Usage(format!(
@@ -923,7 +1165,7 @@ fn pack_impl(
     std::fs::create_dir_all(&sdc).map_err(io_at(&sdc))?;
     let dirs = Dirs::new(canon(&dest).map_err(io_at(&dest))?);
 
-    // 2. The lock lives until this function returns; the OS drops it when a killed process ends.
+    // The lock lives until this function returns; the OS drops it when a killed process ends.
     let lock_path = dirs.sdc.join("pack.lock");
     let lock = std::fs::OpenOptions::new()
         .create(true)
@@ -939,7 +1181,7 @@ fn pack_impl(
         Err(std::fs::TryLockError::Error(e)) => return Err(io_at(&lock_path)(e).into()),
     }
 
-    // 3. The record, before any cleanup; its spelling of the name names every output.
+    // The record's spelling of the base determines the output names.
     let record_path = dirs
         .sdc
         .join(format!("pack-{}.json", job.name.to_ascii_lowercase()));
@@ -965,7 +1207,18 @@ fn pack_impl(
         .map_or(job.name.as_str(), |r| r.name.as_str())
         .to_owned();
 
-    // 5. The walk, before any cleanup.
+    let mut archive_check = if ask.is_some() {
+        Some(ArchiveCheck::start(
+            &dirs,
+            &base,
+            record.as_ref(),
+            &record_path,
+        )?)
+    } else {
+        None
+    };
+
+    // The walk can rule out an empty Create without requesting consent.
     let same = same_path(&dirs.dest, &input);
     let mut walk = walk(
         job,
@@ -975,6 +1228,13 @@ fn pack_impl(
         record.as_ref().filter(|_| same),
         hooks.max_entry,
     )?;
+    if let (Some(check), Some(ask), false) = (
+        &mut archive_check,
+        ask.as_deref_mut(),
+        walk.files.is_empty(),
+    ) {
+        check.ask_first(&base, ask, cancelled, hooks)?;
+    }
     hooks.at(Step::AfterWalk, &dirs.sdc);
     if walk.files.is_empty() {
         return Err(PackError::NothingToPack {
@@ -984,7 +1244,7 @@ fn pack_impl(
         .into());
     }
 
-    // 4. A killed run's staging goes; what it moved aside stays and is reported. Then this run claims its own id.
+    // Only earlier runs' markers can authorize cleanup before this run claims its staging names.
     for d in [&dirs.tmp, &dirs.displaced] {
         std::fs::create_dir_all(d).map_err(io_at(d))?;
     }
@@ -994,8 +1254,7 @@ fn pack_impl(
     // Declared before every staged file, so it drops after them (it removes its marker and empty folder).
     let run = Run::start(&dirs, hooks.run_id.as_deref()).map_err(io_at(&dirs.displaced))?;
 
-    // 6. Pack fails fast on a recorded file someone changed. Create sorts each output name after the fill instead
-    // (below), because it keeps some of those files.
+    // Pack can preflight every recorded file because it needs no consent for an accepted file.
     if let (Recipe::Pack, Some(r)) = (job.recipe, &record) {
         for f in &r.files {
             let path = dirs.dest.join(&f.file);
@@ -1007,7 +1266,6 @@ fn pack_impl(
         }
     }
 
-    // 7-9. Compress in fill order and fill the slots (the first staged file is written below).
     refuse_links(&dirs.sdc)?;
     let first = job.first_slot();
     let mut fill = Fill {
@@ -1071,7 +1329,6 @@ fn pack_impl(
         fill.close()?;
     }
 
-    // 10. The final check.
     if fill.packed == 0 {
         return Err(PackError::NothingToPack {
             input,
@@ -1116,44 +1373,13 @@ fn pack_impl(
             PackError::Usage(format!("{n} is a name Windows reserves for a device")).into(),
         );
     }
-    // Create looks at each output name once, without following a link, before a blank plugin is staged: a file in the
-    // way of an archive stops the run (all of them listed), and a file at a plugin name is kept and that plugin is
-    // not written. `looked` holds what each output that stays matched, archives then plugins; `kept` and `notes` the
-    // names kept and the warnings about them.
+    // A user's plugin may already load these archives, so preserve it without asking.
     let mut looked: Vec<Option<Tuple>> = Vec::new();
     let mut kept: Vec<String> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     if let Recipe::Create(_) = job.recipe {
         let accepts =
             |name: &str, t: &Tuple| recorded(name).is_some_and(|f| f.accepted.contains(t));
-        let mut foreign = Vec::new();
-        for a in &archives {
-            let path = dirs.dest.join(&a.name);
-            let (seen, why) = match look_and_hash(&path).map_err(io_at(&path))? {
-                Look::Nothing => {
-                    looked.push(None);
-                    continue;
-                }
-                Look::File(_, t) if accepts(&a.name, &t) => {
-                    looked.push(Some(t));
-                    continue;
-                }
-                Look::File(seen, _) if recorded(&a.name).is_some() => {
-                    (Some(seen), ForeignWhy::Changed)
-                }
-                Look::File(seen, _) => (Some(seen), ForeignWhy::NotOurs),
-                Look::LinkOrFolder => (None, ForeignWhy::NotAFile),
-            };
-            foreign.push(ForeignFile {
-                name: a.name.clone(),
-                path,
-                seen,
-                why,
-            });
-        }
-        if !foreign.is_empty() {
-            return Err(Stop::Foreign(foreign));
-        }
         // The plugin that loads a slot's archives: `<base>.esp` for `k == 0`, `<base><k>.esp` above.
         let loader = |slot: SlotId| slot_names(&base, slot).1.unwrap_or(format!("{base}.esp"));
         let mut written = Vec::with_capacity(plugins.len());
@@ -1213,7 +1439,7 @@ fn pack_impl(
                 Some(t) if recorded(&name).is_some_and(|f| f.accepted.contains(&t)) => Some(t),
                 Some(_) => return Err(PackError::Foreign(path).into()),
             },
-            // Looked at above, in this order. `None` installs without replacing whatever is there.
+            Recipe::Create(_) if is_archive(&name) => None,
             Recipe::Create(_) => looked.next().flatten(),
         };
         targets.push(Target {
@@ -1223,22 +1449,24 @@ fn pack_impl(
             matched,
         });
     }
-    // Stale: recorded files this run does not write (Create's kept plugins aside); plugins go first, so an
-    // interrupted run never leaves a plugin whose archives are gone.
+    // Publish removes stale plugins first. Create needs consent before moving stale archives itself.
     let mut stale_files: Vec<&record::FileEntry> = record
         .iter()
         .flat_map(|r| &r.files)
         .filter(|f| !targets.iter().any(|t| t.name.eq_ignore_ascii_case(&f.file)))
         .filter(|f| !kept.iter().any(|k| k.eq_ignore_ascii_case(&f.file)))
+        .filter(|f| archive_check.is_none() || !is_archive(&f.file))
         .collect();
     if !stale_files.is_empty() {
         // Drop overlapping claims before even looking at those paths, so publication cannot move or claim them.
-        match record::other_claims(&dirs.sdc, &record_path) {
-            Some(claimed) => {
-                stale_files.retain(|f| !claimed.contains(&f.file.to_ascii_lowercase()))
-            }
-            None => stale_files.clear(),
-        }
+        let pack_claims;
+        let claims = if let Some(check) = &archive_check {
+            &check.claims
+        } else {
+            pack_claims = record::other_claims(&dirs.sdc, &record_path);
+            &pack_claims
+        };
+        stale_files.retain(|f| !claims.protect(&f.file));
     }
     stale_files.sort_by_key(|f| !f.file.to_ascii_lowercase().ends_with(".esp"));
     let mut stale = Vec::with_capacity(stale_files.len());
@@ -1269,18 +1497,34 @@ fn pack_impl(
             present,
         });
     }
-    if cancelled() {
-        return Err(PackError::Cancelled.into());
-    }
-
-    // 11. Publish; cancel is ignored from here on.
     let record_file = RecordFile {
         path: record_path,
         found,
     };
-    let removed = publish::publish(&dirs, &run, &base, targets, stale, &record_file, hooks)?;
+    let published = if let (Some(check), Some(ask)) = (&archive_check, ask) {
+        let names: Vec<_> = summary.iter().map(|a| a.file_name.clone()).collect();
+        let held = check.check(&names, ask, cancelled, hooks, &mut notes)?;
+        let published = CreatePublish {
+            dirs: &dirs,
+            run: &run,
+            base: &base,
+            record: record_file,
+        }
+        .replace(record.as_ref(), held, targets, stale, hooks, &mut notes)?;
+        check.warn_after_success(&base, &names, &mut notes);
+        published
+    } else {
+        if cancelled() {
+            return Err(PackError::Cancelled.into());
+        }
+        // shortcut: Pack can omit unrecorded names without scanning for warnings. Upgrade its report
+        // if Pack needs to tell users about unrecorded archives it left live.
+        Published {
+            removed: publish::publish(&dirs, &run, &base, targets, stale, &record_file, hooks)?,
+            ..Published::default()
+        }
+    };
 
-    // 12. Warnings.
     let mut warnings = Vec::new();
     for (folder, names) in &leftovers {
         warnings.push(format!(
@@ -1320,15 +1564,641 @@ fn pack_impl(
     warnings.extend(notes);
     drop(run);
     drop(lock);
-    Ok(PackReport {
-        packed_archive_bytes: summary.iter().map(|a| a.bytes).sum(),
-        archives: summary,
-        plugins,
-        removed,
-        loose: walk.loose,
-        packed_loose_bytes: packed_bytes,
-        warnings,
+    Ok(CreateReport {
+        pack: PackReport {
+            packed_archive_bytes: summary.iter().map(|a| a.bytes).sum(),
+            archives: summary,
+            plugins,
+            removed: published.removed,
+            loose: walk.loose,
+            packed_loose_bytes: packed_bytes,
+            warnings,
+        },
+        replaced: published.replaced,
     })
+}
+
+type Ask<'a> = dyn FnMut(&[ForeignFile]) -> bool + 'a;
+
+fn is_archive(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("bsa"))
+}
+
+fn archive_inventory(dest: &Path, base: &str) -> Result<Vec<(String, bool)>, PackError> {
+    let mut inventory = Vec::new();
+    for entry in std::fs::read_dir(dest).map_err(io_at(dest))? {
+        let entry = entry.map_err(io_at(dest))?;
+        let file = entry.file_name();
+        let Some(name) = file
+            .to_str()
+            .filter(|n| is_archive(n) && record::owned(base, n))
+        else {
+            continue;
+        };
+        let path = entry.path();
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(io_at(&path)(e)),
+        };
+        inventory.push((name.to_owned(), meta.is_file() && !is_link(&meta)));
+    }
+    Ok(inventory)
+}
+
+struct ArchiveCheck<'a> {
+    dirs: &'a Dirs,
+    record: Option<&'a Record>,
+    claims: record::OtherClaims,
+    inventory: HashMap<String, (String, bool)>,
+    first: HashMap<String, ForeignFile>,
+}
+
+impl<'a> ArchiveCheck<'a> {
+    fn start(
+        dirs: &'a Dirs,
+        base: &str,
+        record: Option<&'a Record>,
+        path: &Path,
+    ) -> Result<Self, PackError> {
+        Ok(Self {
+            dirs,
+            record,
+            inventory: archive_inventory(&dirs.dest, base)?
+                .into_iter()
+                .map(|(name, regular)| (name.to_ascii_lowercase(), (name, regular)))
+                .collect(),
+            claims: record::other_claims(&dirs.sdc, path),
+            first: HashMap::new(),
+        })
+    }
+
+    fn was_regular(&self, name: &str) -> bool {
+        self.inventory
+            .get(&name.to_ascii_lowercase())
+            .is_some_and(|(_, regular)| *regular)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        let spelling = self
+            .inventory
+            .get(&name.to_ascii_lowercase())
+            .map_or(name, |(name, _)| name);
+        self.dirs.dest.join(spelling)
+    }
+
+    fn row(&self, name: &str, seen: Option<Seen>, why: ForeignWhy) -> ForeignFile {
+        ForeignFile {
+            name: name.to_owned(),
+            path: self.path(name),
+            seen,
+            why,
+            also_listed_by: self.claims.records(name).to_vec(),
+        }
+    }
+
+    fn reason(&self, name: &str, tuple: &Tuple) -> ForeignWhy {
+        match self.record.and_then(|r| r.get(name)) {
+            None => ForeignWhy::NotOurs,
+            Some(f) if f.accepted.contains(tuple) => ForeignWhy::Recorded,
+            Some(_) => ForeignWhy::Changed,
+        }
+    }
+
+    fn ask_first(
+        &mut self,
+        base: &str,
+        ask: &mut Ask<'_>,
+        cancelled: &(dyn Fn() -> bool + Sync),
+        hooks: &Hooks,
+    ) -> Result<(), CreateError> {
+        let main = format!("{base}.bsa");
+        let recorded = self
+            .record
+            .iter()
+            .flat_map(|r| &r.files)
+            .filter(|f| is_archive(&f.file));
+        let mut names: Vec<&str> = recorded.map(|f| f.file.as_str()).collect();
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(&main)) {
+            names.push(&main);
+        }
+        let mut rows = Vec::new();
+        for name in names {
+            // A peer-protected slot can be stale. Only the main slot is certain before the fill.
+            if !self.was_regular(name)
+                || (!name.eq_ignore_ascii_case(&main) && self.claims.protect(name))
+            {
+                continue;
+            }
+            let path = self.path(name);
+            if let Look::File(mut seen, tuple) = look_and_hash(&path).map_err(io_at(&path))? {
+                hooks.adjust_seen(&mut seen);
+                let key = name.to_ascii_lowercase();
+                let comparable = seen.modified.is_some();
+                let row = self.row(name, Some(seen), self.reason(name, &tuple));
+                if comparable {
+                    rows.push(row.clone());
+                }
+                self.first.insert(key, row);
+            }
+        }
+        ask_archives(ask, cancelled, &rows)
+    }
+
+    fn check(
+        &self,
+        names: &[String],
+        ask: &mut Ask<'_>,
+        cancelled: &(dyn Fn() -> bool + Sync),
+        hooks: &Hooks,
+        warnings: &mut Vec<String>,
+    ) -> Result<Vec<HeldArchive>, CreateError> {
+        let wrote: HashSet<_> = names.iter().map(|s| s.to_ascii_lowercase()).collect();
+        let stale = self
+            .record
+            .iter()
+            .flat_map(|r| &r.files)
+            .map(|f| &f.file)
+            .filter(|name| is_archive(name) && !wrote.contains(&name.to_ascii_lowercase()));
+        let mut approved = Vec::new();
+        let mut late = Vec::new();
+        let mut refusals = Vec::new();
+        for (name, written) in names
+            .iter()
+            .map(|name| (name, true))
+            .chain(stale.map(|name| (name, false)))
+        {
+            if !written && self.claims.protect(name) {
+                let records = self.claims.records(name);
+                let reason = if records.is_empty() {
+                    "its ownership could not be checked".into()
+                } else {
+                    format!("also listed by {}", records.join(", "))
+                };
+                warnings.push(format!(
+                    "{name} is no longer written and was kept ({reason})"
+                ));
+                continue;
+            }
+            let path = self.path(name);
+            let (file, meta) = match record::open_entry(&path).map_err(io_at(&path))? {
+                Opened::Nothing => continue,
+                Opened::LinkOrFolder if written => {
+                    refusals.push(self.row(name, None, ForeignWhy::NotAFile));
+                    continue;
+                }
+                Opened::LinkOrFolder => {
+                    warn_kept_stale(warnings, name);
+                    continue;
+                }
+                Opened::File(file, meta) => (file, meta),
+            };
+            let mut seen = Seen {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            };
+            hooks.adjust_seen(&mut seen);
+            let first = self.first.get(&name.to_ascii_lowercase());
+            if !self.was_regular(name) {
+                if written {
+                    refusals.push(self.row(name, Some(seen), ForeignWhy::NotOurs));
+                } else {
+                    warn_kept_stale(warnings, name);
+                }
+            } else if seen.modified.is_none()
+                || first.is_some_and(|row| row.seen.as_ref() != Some(&seen))
+            {
+                refusals.push(self.row(name, Some(seen), ForeignWhy::Changed));
+            } else if let Some(row) = first {
+                approved.push((row.clone(), written));
+            } else if written {
+                let tuple = record::hash_read(&file).map_err(io_at(&path))?;
+                let row = self.row(name, Some(seen), self.reason(name, &tuple));
+                late.push(row.clone());
+                approved.push((row, true));
+            } else {
+                warn_kept_stale(warnings, name);
+            }
+        }
+        if !refusals.is_empty() {
+            return Err(CreateError::Foreign(refusals));
+        }
+        ask_archives(ask, cancelled, &late)?;
+        let first_written = names
+            .iter()
+            .filter_map(|name| self.first.get(&name.to_ascii_lowercase()));
+        for row in first_written.chain(&late) {
+            if !row.also_listed_by.is_empty()
+                && row
+                    .seen
+                    .as_ref()
+                    .is_some_and(|seen| seen.modified.is_some())
+            {
+                warnings.push(format!(
+                    "{} also listed by {}",
+                    row.name,
+                    row.also_listed_by.join(", ")
+                ));
+            }
+        }
+        let mut held = Vec::new();
+        for (row, written) in approved {
+            match publish::hold(&row.path).map_err(io_at(&row.path))? {
+                publish::Hold::Missing => {}
+                publish::Hold::NotAFile => {
+                    return Err(CreateError::Foreign(vec![self.row(
+                        &row.name,
+                        None,
+                        ForeignWhy::NotAFile,
+                    )]));
+                }
+                publish::Hold::InUse => {
+                    let error = io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "the archive is open in another program",
+                    );
+                    return Err(io_at(&row.path)(error).into());
+                }
+                publish::Hold::File {
+                    held: handle,
+                    mut seen,
+                    tuple,
+                } => {
+                    hooks.adjust_seen(&mut seen);
+                    // shortcut: consent tracks size and time, so an edit that preserves both is covered.
+                    // Upgrade the question to a content identity if users need to distinguish those edits.
+                    if seen.modified.is_none()
+                        || row.seen.as_ref() != Some(&seen)
+                        || seen.len != tuple.size
+                    {
+                        return Err(CreateError::Foreign(vec![self.row(
+                            &row.name,
+                            Some(seen),
+                            ForeignWhy::Changed,
+                        )]));
+                    }
+                    held.push(HeldArchive {
+                        row,
+                        handle,
+                        written,
+                    });
+                }
+            }
+        }
+        if cancelled() {
+            return Err(PackError::Cancelled.into());
+        }
+        Ok(held)
+    }
+
+    fn warn_after_success(&self, base: &str, names: &[String], warnings: &mut Vec<String>) {
+        for record in &self.claims.unreadable {
+            warnings.push(format!("could not check ownership in {record}"));
+        }
+        if !self.claims.complete {
+            warnings.push("could not check all other pack records".into());
+            return;
+        }
+        let mut entries = match archive_inventory(&self.dirs.dest, base) {
+            Ok(entries) => entries,
+            Err(e) => {
+                warnings.push(format!("could not list unrecorded archives: {e}"));
+                return;
+            }
+        };
+        entries.sort_unstable();
+        for (name, regular) in entries {
+            if regular
+                && !names.iter().any(|n| n.eq_ignore_ascii_case(&name))
+                && self.claims.records(&name).is_empty()
+            {
+                warnings.push(format!("{name} is here and is not recorded as Tessalith's"));
+            }
+        }
+    }
+}
+
+fn warn_kept_stale(warnings: &mut Vec<String>, name: &str) {
+    warnings.push(format!(
+        "{name} is no longer written and was changed by something else; it was kept"
+    ));
+}
+
+fn ask_archives(
+    ask: &mut Ask<'_>,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    rows: &[ForeignFile],
+) -> Result<(), CreateError> {
+    if !rows.is_empty() {
+        let yes = ask(rows);
+        if cancelled() {
+            return Err(PackError::Cancelled.into());
+        }
+        if !yes {
+            return Err(CreateError::Declined(rows.to_vec()));
+        }
+    }
+    Ok(())
+}
+
+struct HeldArchive {
+    row: ForeignFile,
+    handle: publish::Held,
+    written: bool,
+}
+
+#[derive(Default)]
+struct Published {
+    removed: Vec<String>,
+    replaced: Vec<String>,
+}
+
+struct DisplacedArchive {
+    archive: HeldArchive,
+    kept_at: PathBuf,
+}
+
+struct CreatePublish<'a> {
+    dirs: &'a Dirs,
+    run: &'a Run,
+    base: &'a str,
+    record: RecordFile,
+}
+
+impl CreatePublish<'_> {
+    fn replace(
+        mut self,
+        record: Option<&Record>,
+        held: Vec<HeldArchive>,
+        targets: Vec<Target>,
+        stale: Vec<Stale>,
+        hooks: &mut Hooks,
+        warnings: &mut Vec<String>,
+    ) -> Result<Published, CreateError> {
+        hooks.before_let_go();
+        if let Some(record) = record {
+            let plugins = record
+                .files
+                .iter()
+                .filter(|f| !is_archive(&f.file))
+                .cloned()
+                .collect();
+            let trimmed = Record::new(&record.name, plugins).to_bytes();
+            // An absent archive must lose its claim too: someone can put its old bytes back at any time.
+            publish::write_record(
+                self.dirs,
+                self.run,
+                &self.record.path,
+                &trimmed,
+                self.record.found.as_deref(),
+                &[],
+            )?;
+            self.record.found = Some(trimmed);
+        }
+        hooks.after_let_go();
+
+        let names: Vec<String> = targets
+            .iter()
+            .filter(|t| is_archive(&t.name))
+            .map(|t| t.name.clone())
+            .collect();
+        let mut moved = Vec::with_capacity(held.len());
+        let mut remaining = held.into_iter();
+        while let Some(HeldArchive {
+            row,
+            handle,
+            written,
+        }) = remaining.next()
+        {
+            let kept_at = self.run.dir.join(&row.name);
+            let moved_handle = if hooks.before_move(&row.name) {
+                handle.move_to(&kept_at)
+            } else {
+                Err((handle, io::Error::other("injected archive move failure")))
+            };
+            match moved_handle {
+                Ok(handle) => {
+                    moved.push(DisplacedArchive {
+                        archive: HeldArchive {
+                            row,
+                            handle,
+                            written,
+                        },
+                        kept_at,
+                    });
+                    hooks.after_move(&moved.last().expect("just moved").archive.row.name);
+                }
+                Err((handle, e)) => {
+                    let cause = io_at(&row.path)(e);
+                    let in_place = std::iter::once(HeldArchive {
+                        row,
+                        handle,
+                        written,
+                    })
+                    .chain(remaining);
+                    return Err(self.recover(cause, moved, in_place, &names, None));
+                }
+            }
+        }
+
+        // shortcut: if a kill or failed repair leaves the provisional record, it may accept a planted
+        // copy of a new archive. Upgrade if the publisher can record claims only after installing files.
+        // shortcut: stale loaders can be live while their old archives are aside. Upgrade if publishing
+        // can coordinate their removal with the held archive moves without weakening recovery.
+        let provisional = create_provisional(self.base, &targets, &stale);
+        let removed = match publish::publish(
+            self.dirs,
+            self.run,
+            self.base,
+            targets,
+            stale,
+            &self.record,
+            hooks,
+        ) {
+            Ok(removed) => removed,
+            Err(cause) => {
+                return Err(self.recover(
+                    cause,
+                    moved,
+                    std::iter::empty(),
+                    &names,
+                    hooks.provisional_written.then_some(&provisional),
+                ))
+            }
+        };
+        hooks.after_publish();
+        let mut result = Published {
+            removed,
+            ..Published::default()
+        };
+        for DisplacedArchive { archive, kept_at } in moved {
+            if archive.written {
+                result.replaced.push(archive.row.name);
+            } else {
+                result.removed.push(archive.row.name);
+            }
+            if let Err(e) = hooks.delete_old(archive.handle) {
+                warnings.push(format!(
+                    "could not delete the old archive at {}: {e}",
+                    kept_at.display()
+                ));
+            }
+        }
+        Ok(result)
+    }
+
+    fn recover(
+        &self,
+        cause: PackError,
+        moved: Vec<DisplacedArchive>,
+        in_place: impl Iterator<Item = HeldArchive>,
+        names: &[String],
+        provisional: Option<&Record>,
+    ) -> CreateError {
+        let installed = |name: &str| {
+            publish_written(&cause)
+                .iter()
+                .any(|(n, op)| *op != Op::Removed && n.eq_ignore_ascii_case(name))
+        };
+        let mut unrepaired: Vec<_> = names.iter().filter(|n| !installed(n)).cloned().collect();
+
+        let paths: Vec<_> = moved
+            .into_iter()
+            .map(|DisplacedArchive { archive, kept_at }| (archive.row, kept_at))
+            .collect();
+        let in_place: Vec<_> = in_place.map(|archive| archive.row).collect();
+        let mut old = Vec::with_capacity(paths.len() + in_place.len());
+        for (row, kept_at) in paths {
+            let state = if installed(&row.name) {
+                OldState::Replaced { kept_at }
+            } else {
+                match publish::restore(&kept_at, &row.path) {
+                    Ok(()) => OldState::PutBack { kept_at },
+                    Err(e) => OldState::KeptAside {
+                        kept_at,
+                        name_taken: e.kind() == io::ErrorKind::AlreadyExists,
+                    },
+                }
+            };
+            old.push(OldFile {
+                name: row.name,
+                live: row.path,
+                state,
+            });
+        }
+        old.extend(in_place.into_iter().map(|row| OldFile {
+            name: row.name,
+            live: row.path,
+            state: OldState::InPlace,
+        }));
+
+        if !unrepaired.is_empty() && self.repair_record(&cause, provisional, &unrepaired) {
+            unrepaired.clear();
+        }
+        CreateError::Moved {
+            cause: Box::new(cause.into()),
+            old,
+            unrepaired,
+        }
+    }
+
+    fn repair_record(
+        &self,
+        cause: &PackError,
+        provisional: Option<&Record>,
+        names: &[String],
+    ) -> bool {
+        let mut bytes = Vec::new();
+        match record::open_entry(&self.record.path) {
+            Ok(Opened::Nothing) => return self.record.found.is_none() && provisional.is_none(),
+            Ok(Opened::File(mut file, _)) => {
+                if file.read_to_end(&mut bytes).is_err() {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        if self.record.found.as_deref() == Some(bytes.as_slice()) {
+            return true;
+        }
+        let Some(provisional) = provisional else {
+            return false;
+        };
+        let Ok(mut found) = record::validate(&bytes, self.base) else {
+            return false;
+        };
+        if bytes != found.to_bytes() {
+            return false;
+        }
+        if found != *provisional {
+            // Publish can withdraw only the entry that blocked its progress.
+            let stopped_at = match cause {
+                PackError::PublishStopped { path, .. }
+                | PackError::PublishFailed {
+                    path,
+                    kept_at: Some(_),
+                    ..
+                } => path,
+                _ => return false,
+            };
+            let Some(name) = stopped_at.file_name().and_then(|n| n.to_str()) else {
+                return false;
+            };
+            let mut withdrawn = provisional.clone();
+            withdrawn.files.retain(|f| f.file != name);
+            if found != withdrawn {
+                return false;
+            }
+        }
+        let count = found.files.len();
+        found
+            .files
+            .retain(|f| !names.iter().any(|n| n.eq_ignore_ascii_case(&f.file)));
+        found.files.len() == count
+            || publish::write_record(
+                self.dirs,
+                self.run,
+                &self.record.path,
+                &found.to_bytes(),
+                Some(&bytes),
+                publish_written(cause),
+            )
+            .is_ok()
+    }
+}
+
+fn publish_written(error: &PackError) -> &[(String, Op)] {
+    match error {
+        PackError::PublishStopped { written, .. } | PackError::PublishFailed { written, .. } => {
+            written
+        }
+        _ => &[],
+    }
+}
+
+// Rule 10 permits repair only from bytes that this run could have written through publish.
+fn create_provisional(base: &str, targets: &[Target], stale: &[Stale]) -> Record {
+    let entries = targets
+        .iter()
+        .map(|t| {
+            let mut accepted: Vec<_> = t.matched.iter().cloned().collect();
+            if !accepted.contains(&t.new) {
+                accepted.push(t.new.clone());
+            }
+            record::FileEntry {
+                file: t.name.clone(),
+                accepted,
+                pending_removal: false,
+            }
+        })
+        .chain(stale.iter().map(|s| record::FileEntry {
+            file: s.name.clone(),
+            accepted: s.keep.clone(),
+            pending_removal: true,
+        }));
+    Record::new(base, entries.collect())
 }
 
 /// A file to pack: where it is, its path relative to the input, its stored name and its size at the walk.
@@ -2103,7 +2973,7 @@ mod tests {
         };
         let job = Job::pack(&opts);
         assert_eq!(job.recipe, Recipe::Pack);
-        let r = pack_impl(&job, &|| false, &mut |_| {}, &mut hooks).unwrap();
+        let r = pack_result(pack_impl(&job, &|| false, &mut |_| {}, None, &mut hooks)).unwrap();
         let files: Vec<usize> = r.archives.iter().map(|a| a.files).collect();
         assert_eq!(files, [3, 3, 1]);
         let names: Vec<&str> = r.archives.iter().map(|a| a.file_name.as_str()).collect();

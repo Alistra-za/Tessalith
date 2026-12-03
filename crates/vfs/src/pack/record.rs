@@ -2,7 +2,7 @@
 use crate::archive::Seen;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::io::{self, Read};
 use std::path::Path;
 
@@ -86,17 +86,46 @@ pub(crate) fn validate(bytes: &[u8], name: &str) -> Result<Record, String> {
     Ok(r)
 }
 
-/// Other packs' claimed output names in this destination. If a record or the listing cannot be read or
-/// validated, the caller has no safe list of files to remove.
-pub(super) fn other_claims(dir: &Path, own: &Path) -> Option<HashSet<String>> {
-    let mut claimed = HashSet::new();
-    for entry in std::fs::read_dir(dir).ok()? {
-        let entry = entry.ok()?;
+/// Claims from validated peers, including the information needed to keep stale outputs on uncertainty.
+pub(super) struct OtherClaims {
+    pub by_output: HashMap<String, Vec<String>>,
+    pub unreadable: Vec<String>,
+    pub complete: bool,
+}
+
+impl OtherClaims {
+    pub fn records(&self, name: &str) -> &[String] {
+        self.by_output
+            .get(&name.to_ascii_lowercase())
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn protect(&self, name: &str) -> bool {
+        !self.complete || !self.records(name).is_empty()
+    }
+}
+
+pub(super) fn other_claims(dir: &Path, own: &Path) -> OtherClaims {
+    let mut claims = OtherClaims {
+        by_output: HashMap::new(),
+        unreadable: Vec::new(),
+        complete: true,
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        claims.complete = false;
+        return claims;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            claims.complete = false;
+            continue;
+        };
         let file = entry.file_name();
         if Some(file.as_os_str()) == own.file_name() {
             continue;
         }
-        let folded = file.to_string_lossy().to_ascii_lowercase();
+        let file = file.to_string_lossy();
+        let folded = file.to_ascii_lowercase();
         let Some(name) = folded
             .strip_prefix("pack-")
             .and_then(|n| n.strip_suffix(".json"))
@@ -104,20 +133,32 @@ pub(super) fn other_claims(dir: &Path, own: &Path) -> Option<HashSet<String>> {
             continue;
         };
         let mut bytes = Vec::new();
-        match open_entry(&entry.path()).ok()? {
-            Opened::Nothing => continue,
-            Opened::LinkOrFolder => return None,
-            Opened::File(mut f, _) => f.read_to_end(&mut bytes).ok()?,
+        let record = match open_entry(&entry.path()) {
+            Ok(Opened::Nothing) => continue,
+            Ok(Opened::File(mut f, _)) => f
+                .read_to_end(&mut bytes)
+                .ok()
+                .and_then(|_| validate(&bytes, name).ok()),
+            _ => None,
         };
-        let record = validate(&bytes, name).ok()?;
-        claimed.extend(
-            record
-                .files
-                .into_iter()
-                .map(|f| f.file.to_ascii_lowercase()),
-        );
+        if let Some(record) = record {
+            for f in record.files {
+                claims
+                    .by_output
+                    .entry(f.file.to_ascii_lowercase())
+                    .or_default()
+                    .push(file.to_string());
+            }
+        } else {
+            claims.complete = false;
+            claims.unreadable.push(file.into_owned());
+        }
     }
-    Some(claimed)
+    claims.unreadable.sort();
+    for records in claims.by_output.values_mut() {
+        records.sort();
+    }
+    claims
 }
 
 fn is_sha256(s: &str) -> bool {

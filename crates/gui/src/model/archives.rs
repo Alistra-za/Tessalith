@@ -194,10 +194,12 @@ impl From<CreateError> for CreateFailure {
             // `create`'s own word, never the flag: a cancel that came once publishing had started is no cancel.
             CreateError::Pack(PackError::Cancelled) => CreateFailure::Cancelled,
             CreateError::NothingToPack { loose, .. } => CreateFailure::Other { message, loose },
-            CreateError::Pack(_) => CreateFailure::Other {
-                message,
-                loose: Vec::new(),
-            },
+            CreateError::Pack(_) | CreateError::Declined(_) | CreateError::Moved { .. } => {
+                CreateFailure::Other {
+                    message,
+                    loose: Vec::new(),
+                }
+            }
         }
     }
 }
@@ -1347,13 +1349,18 @@ impl ArchivesModel {
         let opts = copy_options(&options);
         let work = move || {
             let mut hold = hold;
-            let r = create(&opts, &|| cancel.load(Ordering::Relaxed), &mut |p| {
-                // Never blocks (unbounded channel); an error only means the page's model is gone.
-                let _ = tx.send(JobMsg::Progress(p));
-                if let Some(h) = hold.take() {
-                    let _ = h.recv();
-                }
-            });
+            let r = create(
+                &opts,
+                &|| cancel.load(Ordering::Relaxed),
+                &mut |p| {
+                    // Never blocks (unbounded channel); an error only means the page's model is gone.
+                    let _ = tx.send(JobMsg::Progress(p));
+                    if let Some(h) = hold.take() {
+                        let _ = h.recv();
+                    }
+                },
+                &mut |_| false,
+            );
             if drop_result {
                 return;
             }

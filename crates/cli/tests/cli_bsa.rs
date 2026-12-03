@@ -594,15 +594,11 @@ fn a_foreign_archive_is_exit_2_and_untouched() {
     let (code, so, err) = run(&["create", &s(&input), "--out", &s(&fx.out())]);
     assert_eq!(code, 2, "{so}\n{err}");
     assert!(
-        err.contains("Not written: these files are in the way:"),
+        err.contains("Not written: these archives are already there:"),
         "{err}"
     );
     assert!(
         err.contains(&format!("  {}: not written by Tessalith", theirs.display())),
-        "{err}"
-    );
-    assert!(
-        err.contains("move them out of the way and run again"),
         "{err}"
     );
     assert_eq!(std::fs::read(&theirs).unwrap(), bytes);
@@ -617,6 +613,10 @@ fn a_foreign_archive_is_exit_2_and_untouched() {
             "  {}: a link or a folder, not a file",
             theirs.display()
         )),
+        "{err}"
+    );
+    assert!(
+        err.contains("move them out of the way and run again"),
         "{err}"
     );
     assert!(theirs.is_dir());
@@ -636,8 +636,8 @@ fn foreign_refusal_prints_one_line_per_file() {
     std::fs::create_dir(fx.out()).unwrap();
     let a = fx.out().join("X.bsa");
     let b = fx.out().join("X - Textures.bsa");
-    std::fs::write(&a, b"theirs").unwrap();
-    std::fs::write(&b, b"theirs too").unwrap();
+    std::fs::create_dir(&a).unwrap();
+    std::fs::create_dir(&b).unwrap();
     let (code, so, err) = run(&[
         "create",
         &s(&input),
@@ -651,8 +651,8 @@ fn foreign_refusal_prints_one_line_per_file() {
     assert_eq!(code, 2, "{so}\n{err}");
     let want = vec![
         "Not written: these files are in the way:".to_string(),
-        format!("  {}: not written by Tessalith", a.display()),
-        format!("  {}: not written by Tessalith", b.display()),
+        format!("  {}: a link or a folder, not a file", a.display()),
+        format!("  {}: a link or a folder, not a file", b.display()),
         "move them out of the way and run again".to_string(),
     ];
     assert_eq!(err.lines().map(str::to_string).collect::<Vec<_>>(), want);
