@@ -9,7 +9,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 
 ## Index
 
-- Engine policy (formats, alpha gate, versions, writes): Answers, A, B, D, E, F, I, K, L, M, O, R, S, T, W, Y, AC, AG, AK, AV, AW, AX, AZ, BB, BC, BF, BJ, BL, BQ, BV, DB, DC, DM, DS, DY, FA, FF, FL, GJ, FM, FQ, FV, FZ, HB, HE, GU, GV, GW, GY, HF, IB, HR, HS, HW, HX, HY, HZ, JA, JB, JL, JP, JQ, JT, JU, JS, JZ, JY, LA, LB, LM, LE, LF, LG, LH, LI, LK, LS, LV, LW, LZ, LY
+- Engine policy (formats, alpha gate, versions, writes): Answers, A, B, D, E, F, I, K, L, M, O, R, S, T, W, Y, AC, AG, AK, AV, AW, AX, AZ, BB, BC, BF, BJ, BL, BQ, BV, DB, DC, DM, DS, DY, FA, FF, FL, GJ, FM, FQ, FV, FZ, HB, HE, GU, GV, GW, GY, HF, IB, HR, HS, HW, HX, HY, HZ, JA, JB, JL, JP, JQ, JT, JU, JS, JZ, JY, LA, LB, LM, LE, LF, LG, LH, LI, LK, LS, LV, LW, LZ, LY, LP
 - Analysis and alpha: A, E, L, M, S, T, U, X, Y, AH, AK, BC, CL, CN, DQ, DS, DU, DV, DW, DZ, FC, FM, GY, HR, HV, JE, JO, JQ, JS, JY, LM, LZ
 - Mips and resize: E, R, S, W, X, Y, CL, FM, HR, JS, LA, LX, LZ
 - Encoders: F, O, S, T, BZ, CB, CP, FE, FF, FJ, FM, FQ, FZ, HW, HX, HY, HZ, JB, JC, JT, JZ, LI, LN, LO, LP, LT, LR, LU, LY
@@ -2799,3 +2799,22 @@ RDO prices encoded texture bytes using Pack's LZ4 entry rule.
   cancels an inherited level and is omitted from the resolved profile to preserve its pre-RDO hash. RDO is outside
   the quality targets (JA5), so a level change in either direction makes an otherwise current output stale under
   `if-changed`.
+
+- **LP5 Engine RDO.** BC7 separates opaque colour, colour with alpha and data, BC1 covers opaque colour, and BC3
+  covers colour with alpha, with one pooled normal-angle budget shared by all BC7 data sub-types and exclusions
+  for unmeasured format and alpha-policy pairs, formats outside BC1/3/7 (BC5 missed the saving rule, and BC6H and
+  RGBA16F are excluded up front), complex material's exact-zero alpha and margin check, complex grass's corner
+  guard, cubemap faces, grayscale and HDR sub-types, BC1's one-bit mask, perceptual encodes provisionally, and
+  non-linear BC7 weights where bc7e reads them. `tools/rdo-table.py` records the three confirmed inputs (base
+  knees SHA-256 `740c2a282dd88a13f05dee3e1e6d98cc08c316647b8c0086ab15033495b540e6`) and the knee rule
+  (0.01 dB grid, 3 dB cap, 0.10 prominence), with confirmed loss and typical saving in `predicted`, level
+  intervals and texconv in the research CSVs, and `set_below_project` following planning's preset selection
+  and the layers below the project. The shared encode loop and `Keep::Preview` use the full export's layout,
+  BC7 guards the selected RGB extremes and exact opaque A (zeroing the mask fails `channel_guard_holds_end_to_end`),
+  cutout and cutout-blend policies guard the cut even with coverage off, data alpha keeps decoded BC7 alpha or
+  the BC3 alpha half, and a changed mip keeps the candidate only if `compress_entry` gives it a strictly smaller
+  frame on that mip alone (owner Q-R2, whole-entry gap measured separately), with BC1 Strong filtering once per
+  mip for encode and scoring and using that filtered encode as the baseline or as the output of a tiny mip that
+  skips the search. `preview_without_rdo` bypasses the filter and pass and flags the skip when a
+  lambda applies, cancellation maps to `FileError::Cancelled`, LZ4 failures map to Compress, and test hooks
+  provide a replacement table and capture each pre-guard candidate and decision.

@@ -1121,6 +1121,7 @@ version = "3.2.0"
 dependencies = [
  "bcdec_rs",
  "bcenc",
+ "bcrdo",
  "encoders-sys",
  "engine",
  "flate2",
@@ -1129,6 +1130,7 @@ dependencies = [
  "hex",
  "humantime",
  "image",
+ "lz4f",
  "nif",
  "rayon",
  "schemars",

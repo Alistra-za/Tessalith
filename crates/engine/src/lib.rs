@@ -51,6 +51,7 @@ pub mod profile;
 #[cfg(test)]
 mod profile_fixture;
 pub mod quantize;
+pub mod rdo;
 pub mod reports;
 pub mod resize;
 pub mod schemas;

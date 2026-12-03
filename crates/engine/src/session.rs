@@ -6,7 +6,7 @@ use crate::analysis_store::AnalysisStore;
 use crate::api::{lock, BatchRequest, BatchSummary, CancelToken, Engine, EngineError, Plan};
 use crate::codes::Warning;
 use crate::config::{Category, Format};
-use crate::dds::{dds_bytes, read_dds, resolve_header, DdsDesc};
+use crate::dds::{dds_bytes, read_dds};
 use crate::decode::{decode_level, Decoded};
 use crate::events::{NullSink, Reporter, Stage};
 use crate::helper::FillJob;
@@ -14,7 +14,7 @@ use crate::image::{Rgba32F, SourceInfo};
 use crate::manifest::sha256_json;
 use crate::ops::{linear_to_srgb, Domain};
 use crate::pack::PackJob;
-use crate::pipeline::{encode_levels, prepare, FileError, FileTracker, Keep};
+use crate::pipeline::{dds_desc, encode_levels, prepare, FileError, FileTracker, Keep};
 use crate::policy::{ResolvedJob, SourceStamp};
 use crate::quantize::stored_rgb;
 use crate::skeleton::Skeleton;
@@ -616,6 +616,26 @@ impl Session {
         max_size: u32,
         cancel: &CancelToken,
     ) -> Result<PreviewResult, FileError> {
+        self.preview_impl(job, max_size, cancel, true)
+    }
+
+    /// Preview the encoder's output for live edits, skipping any applicable RDO (Note LP).
+    pub fn preview_without_rdo(
+        &self,
+        job: &ResolvedJob,
+        max_size: u32,
+        cancel: &CancelToken,
+    ) -> Result<PreviewResult, FileError> {
+        self.preview_impl(job, max_size, cancel, false)
+    }
+
+    fn preview_impl(
+        &self,
+        job: &ResolvedJob,
+        max_size: u32,
+        cancel: &CancelToken,
+        rdo: bool,
+    ) -> Result<PreviewResult, FileError> {
         let rep = Reporter::new(Arc::new(NullSink), "preview");
         let p = &job.profile;
         let prep = prepare(
@@ -624,16 +644,9 @@ impl Session {
             &FileTracker::default(),
             Keep::Preview { max_size },
         )?;
-        let levels = encode_levels(&prep, p, cancel, &rep, "", None, None)?;
-        let srgb = p.srgb_tag();
+        let levels = encode_levels(&prep, p, rdo, cancel, &rep, "", None, None)?;
         let (width, height) = prep.dims[prep.first_level];
-        let desc = DdsDesc {
-            width,
-            height,
-            format: p.format,
-            srgb,
-            header: resolve_header(p.format, srgb, p.header),
-        };
+        let desc = dds_desc(p, width, height);
         let faces = prep.faces as u8;
         let bytes = if faces == 6 {
             crate::dds::dds_bytes_cube(&desc, &levels)
@@ -658,7 +671,8 @@ impl Session {
         Ok(PreviewResult {
             source: stored_source(prep.first_level, prep.dims, prep.chain, prep.domain),
             format: p.format,
-            srgb,
+            srgb: desc.srgb,
+            rdo_skipped: !rdo && crate::rdo::lambda(p).is_some(),
             levels,
             faces,
             validation: report.summary,
@@ -717,6 +731,9 @@ pub struct PreviewResult {
     pub source: SourcePreview,
     pub format: Format,
     pub srgb: bool,
+    /// When true the mip bytes and validation come from the encode with RDO bypassed.
+    /// The mip bytes match the export's when this is false.
+    pub rdo_skipped: bool,
     pub levels: Vec<Vec<u8>>,
     /// 1 for a 2D texture, 6 for a cube: levels is then face-major, each face's chain the same length.
     pub faces: u8,

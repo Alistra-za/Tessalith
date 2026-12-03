@@ -19,6 +19,7 @@ fn model_with_result() -> AppModel {
     let out = PreviewOut {
         note: None,
         result: PreviewResult {
+            rdo_skipped: false,
             source: SourcePreview {
                 first_level: 0,
                 dims: vec![(2, 1), (1, 1)],

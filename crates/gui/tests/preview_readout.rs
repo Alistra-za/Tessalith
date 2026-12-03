@@ -29,6 +29,7 @@ fn out(
     PreviewOut {
         note: None,
         result: PreviewResult {
+            rdo_skipped: false,
             source: SourcePreview {
                 first_level: first,
                 dims,

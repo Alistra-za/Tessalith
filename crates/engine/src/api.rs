@@ -1098,6 +1098,18 @@ fn slash(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
 
+/// The preset named by the request, then the project, then the user config.
+pub fn chosen_preset(
+    req_preset: Option<&str>,
+    project: Option<&ConfigFile>,
+    user: Option<&ConfigFile>,
+) -> Option<String> {
+    req_preset
+        .or_else(|| project.and_then(|config| config.preset.as_deref()))
+        .or_else(|| user.and_then(|config| config.preset.as_deref()))
+        .map(str::to_owned)
+}
+
 /// The batch target and where it came from: `--target`, the project config, the user config, the selected
 /// preset's chain (nearest preset first), else the built-in `cs`.
 fn resolve_target(
@@ -1954,11 +1966,11 @@ impl Engine {
 
         // Target and preset. An explicitly chosen preset may state the target; otherwise the target picks the
         // default preset.
-        let chosen = req
-            .preset
-            .clone()
-            .or_else(|| project_config.as_ref().and_then(|c| c.preset.clone()))
-            .or_else(|| user_config.as_ref().and_then(|c| c.preset.clone()));
+        let chosen = chosen_preset(
+            req.preset.as_deref(),
+            project_config.as_ref(),
+            user_config.as_ref(),
+        );
         let (target, target_src, preset_id) = {
             let chosen_chain = match &chosen {
                 Some(id) => registry.chain(id).map_err(preset_err)?,

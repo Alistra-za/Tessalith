@@ -443,6 +443,7 @@ pub fn dds_preview(path: &std::path::Path, max: u32) -> Result<PreviewOut, Strin
     // Decoded as the file's own layout: for a format sdc never writes, `format` above is only the display kind.
     let (n, own_layout) = (levels.len() / usize::from(faces), f.format);
     let result = PreviewResult {
+        rdo_skipped: false,
         source: SourcePreview {
             first_level,
             dims,
