@@ -78,8 +78,7 @@ fn level_name(l: Bc6hLevel) -> &'static str {
     }
 }
 
-/// The L7 max value base (patch 0009), which `--level` accepts as 7 (or by name); not in `LEVELS`, so a run without
-/// `--level`, `compare` and `diag` keep the seven earlier levels.
+/// Keep the opt-in L7 encode separate so the default run and diagnostics use the standard levels.
 const MAX_LEVELS: [Bc6hLevel; 1] = [Bc6hLevel::MaxValue];
 
 /// The engine's `clamp_half` (`crates/engine/src/quantize.rs`): not `clamp`, which would keep -0.0 and NaN.
@@ -573,11 +572,15 @@ fn joined<'a>(a: &Index<'a>, b: &Index<'a>, set: &str) -> Res<Vec<(&'a str, &'a 
         .collect())
 }
 
-fn known_level(l: &str) -> Res<()> {
-    if LEVELS
-        .iter()
-        .chain(&MAX_LEVELS)
-        .any(|k| level_name(*k) == l)
+// Accept this label when comparing CSVs that contain scores from the retired encoder profile.
+const HISTORICAL_MAX_PEAK: &str = "max_peak";
+
+fn known_comparison_level(l: &str) -> Res<()> {
+    if l == HISTORICAL_MAX_PEAK
+        || LEVELS
+            .iter()
+            .chain(&MAX_LEVELS)
+            .any(|k| level_name(*k) == l)
     {
         Ok(())
     } else {
@@ -586,8 +589,8 @@ fn known_level(l: &str) -> Res<()> {
 }
 
 fn compare_pair(before: &[Row], after: &[Row], la: &str, lb: &str) -> Res<String> {
-    known_level(la)?;
-    known_level(lb)?;
+    known_comparison_level(la)?;
+    known_comparison_level(lb)?;
     let (ia, ib) = (index(before, la), index(after, lb));
     let mut s = String::new();
     writeln!(s, "== {la} (before) vs {lb} (after)")?;
@@ -681,10 +684,16 @@ fn compare(args: &[String]) -> Res<()> {
 fn compare_levels(before: &[Row], after: &[Row]) -> Res<String> {
     let has = |rows: &[Row], l: &str| rows.iter().any(|r| r.level == l);
     let mut s = String::new();
-    for l in LEVELS.iter().chain(&MAX_LEVELS).map(|k| level_name(*k)) {
+    for l in LEVELS
+        .iter()
+        .chain(&MAX_LEVELS)
+        .map(|k| level_name(*k))
+        .chain([HISTORICAL_MAX_PEAK])
+    {
         match (has(before, l), has(after, l)) {
-            // L7 appears in a run when requested explicitly.
-            (false, false) if MAX_LEVELS.iter().any(|k| level_name(*k) == l) => {}
+            // Omit optional rows when neither CSV contains them.
+            (false, false)
+                if l == HISTORICAL_MAX_PEAK || MAX_LEVELS.iter().any(|k| level_name(*k) == l) => {}
             (true, false) => writeln!(s, "== {l}: in the before file only, no comparison")?,
             (false, true) => writeln!(s, "== {l}: in the after file only, no baseline")?,
             _ => s += &compare_pair(before, after, l, l)?,
@@ -1767,6 +1776,11 @@ mod tests {
         let seven = levels_csv(&LEVELS, &[]);
         let s = compare_levels(&seven, &seven).unwrap();
         assert!(!s.contains("max_"), "{s}");
+        let s = compare_levels(&a, &seven).unwrap();
+        assert!(
+            s.contains("== max_peak: in the before file only, no comparison"),
+            "{s}"
+        );
     }
 
     #[test]
@@ -1833,8 +1847,13 @@ mod tests {
         assert_eq!(parse_level("0").unwrap(), Bc6hLevel::Veryfast);
         // the max levels follow the seven earlier ones
         assert_eq!(parse_level("7").unwrap(), Bc6hLevel::MaxValue);
-        let e = parse_level("9").unwrap_err();
-        assert!(e.to_string().contains("unknown level 9"), "{e}");
+        for level in ["8", "9", "max_peak"] {
+            let e = parse_level(level).unwrap_err();
+            assert!(
+                e.to_string().contains(&format!("unknown level {level}")),
+                "{e}"
+            );
+        }
     }
 
     #[test]

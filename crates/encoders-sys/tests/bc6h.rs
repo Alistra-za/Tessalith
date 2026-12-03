@@ -2665,7 +2665,6 @@ fn search_max_value_witnesses() {
 /// Narrow-span HDR blocks, `random_strips`' strip (c) as an indexed generator: per channel a random base in
 /// 0x0400..=0x7000, each texel up to 2048 half codes above it. Close spans in two or three channels make more than
 /// one widened variant of modes 2-4 and 6-8 fit. Integer arithmetic only, so the blocks are the same on every machine.
-/// `search_max_peak_wide_witnesses` searches these.
 fn narrow_spans(i: u32) -> [[u16; 4]; 16] {
     let mut r = Lcg(i.wrapping_mul(0x7FEB_352D) ^ 0x3456_789A);
     r.next();

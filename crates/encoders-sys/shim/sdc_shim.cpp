@@ -8,7 +8,7 @@
 
 namespace {
 ispc::bc7e_compress_block_params g_bc7[8][2][2];  // [level u0..u6, 7 = sdc_max][perceptual][exact_opaque]
-// veryfast, fast, basic, slow, veryslow, veryslow_peak, veryslow_value, max_value, max_peak
+// Cache the settings by physical BC6H level so encodes can reuse them.
 bc6h_enc_settings g_bc6[8];
 
 void init_bc7_level(ispc::bc7e_compress_block_params* p, int level, bool perceptual) {

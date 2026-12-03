@@ -2283,6 +2283,14 @@ fn raw_max_bc6h_matches_explicitly_canonical_rgb() {
     let mut p = profile(Subtype::Diffuse);
     p.format = Format::Bc6hUf16;
     p.encoder.effort = Effort::Max;
+
+    let mixed = [[0x7e00, 0x0001, 0x7bff, 0xffff]];
+    assert_eq!(
+        canonical_bc6h_halves_for_test(&mixed).as_ref(),
+        &[[0x0000, 0x0001, 0x7bff, 0xffff]],
+        "repair must preserve the valid neighbors and alpha"
+    );
+
     for (raw, canonical) in [
         (0x8000, 0),
         (0xbc00, 0),

@@ -112,6 +112,13 @@ fn canonical_bc6h_halves(px: &[[u16; 4]]) -> Cow<'_, [[u16; 4]]> {
     Cow::Owned(halves)
 }
 
+/// Lets integration tests inspect the half codes before lossy BC6H encoding.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn canonical_bc6h_halves_for_test(px: &[[u16; 4]]) -> Cow<'_, [[u16; 4]]> {
+    canonical_bc6h_halves(px)
+}
+
 pub(crate) fn bc6h_route_for_canonical(
     effort: Effort,
     domain: Domain,
