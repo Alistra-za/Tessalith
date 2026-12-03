@@ -1,6 +1,6 @@
 # Research behind the defaults
 
-For modders who ask why Tessalith picked a format, encoder or filter. One bullet per choice: what was measured, what it decided, and a link to the numbers in [docs/research](../research/README.md). The newest bench is round 3, with the BC1 Dual rescore of 2026-11-04; each research page gives the date and build it measured.
+For modders who ask why Tessalith picked a format, encoder or filter. Each choice links to the numbers in [docs/research](../research/README.md), where each page gives the date and build it measured.
 
 ## What matters most
 
@@ -21,7 +21,7 @@ For modders who ask why Tessalith picked a format, encoder or filter. One bullet
 - **The format picks the encoder:** rgbcx for BC1, BC3, BC4 and BC5 (Tessalith runs its own Rust port of it, which writes the same bytes in a fifth of the time or less: [numbers](../research/encoder-benchmark.md#encode-time-of-the-rust-port-of-rgbcx-2026-11-13-note-hy)), ISPC for BC6H, bc7e for BC7. Uncompressed formats run none. <!-- D:FM15 -->
 - **AVX-512 for BC7 and BC6H:** on a CPU with AVX-512, bc7e and the ISPC Texture Compressor run ISPC's AVX-512 path. On the one CPU measured (a Ryzen 7 9800X3D) it took 0.61 to 0.81 of the AVX2 time at equal quality ([numbers](../research/avx512-ispc.md); [what it means for re-runs](Validation-and-Output.md#re-runs-and-if-changed)). <!-- D:HZ1 --> A CPU without AVX2 runs ISPC's SSE2 path. On the CPU measured it took 1.76 times the time of the AVX path for BC7 and 1.50 times for BC6H, and 1.29 and 1.09 times the time of the SSE4 path, which Tessalith no longer ships either ([numbers](../research/avx512-ispc.md#without-avx2-the-sse2-path)). <!-- D:JB1 -->
 - **Perceptual weighting is off,** and locked off except for colour maps whose alpha isn't data. It raised normal-map angular error by 37% and cost 1.6 dB on packed data.
-- **No RDO.** It only shrinks archives (42.25 dB fell to 39.51 dB at λ = 1 in one published run) and never reduces GPU memory.
+- The [Archive size (RDO) study](../research/rdo.md) measures archive savings, texture loss and encode cost.
 
 ## Why this format and tag?
 

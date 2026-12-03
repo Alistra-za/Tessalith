@@ -2776,7 +2776,7 @@ RDO prices encoded texture bytes using Pack's LZ4 entry rule.
   Task 0's LZ4-native prototype beat both ERT arms on Bc1Colour, Bc3ColourAlpha, Bc7Colour, Bc7ColourAlpha,
   Bc7Data and Bc5Data (BC5 was later excluded under RDO-C-R16), Task 0b improved each shipping class, and the
   port is pinned by `core_matches_the_prototypes_core_vectors`, the hand-scored BC1 choice, guard and error-cap
-  invariants and branch coverage (2.80 s for the unit suite in the dev profile at `opt-level = 3` for this crate).
+  invariants and branch coverage.
 
 - **LP3 Decoders, guards and the level driver.** BC7 uses `bcdec_rs::bc7` and refuses mode byte zero, BC1 scores
   the NVIDIA and AMD palettes from `bcenc::bc1::palette::dual_palette` (HY2) and refuses selector 3 in three-colour
@@ -2796,7 +2796,7 @@ RDO prices encoded texture bytes using Pack's LZ4 entry rule.
 - **LP4 The setting.** `encoder.rdo` takes `off` (the default), `light`, `balanced` or `strong`, and no
   built-in preset sets it. It follows the profile layers for presets, user and project config, sub-types, rules and
   per-file overrides, with `--set encoder.rdo=<level>` as the CLI form and no dedicated flag. An explicit `off`
-  cancels an inherited level and is omitted from the resolved profile to preserve its pre-RDO hash. RDO is outside
+  cancels an inherited level and is omitted when serializing the resolved profile to preserve its pre-RDO hash. RDO is outside
   the quality targets (JA5), so a level change in either direction makes an otherwise current output stale under
   `if-changed`.
 
@@ -2805,11 +2805,11 @@ RDO prices encoded texture bytes using Pack's LZ4 entry rule.
   for unmeasured format and alpha-policy pairs, formats outside BC1/3/7 (BC5 missed the saving rule, and BC6H and
   RGBA16F are excluded up front), complex material's exact-zero alpha and margin check, complex grass's corner
   guard, cubemap faces, grayscale and HDR sub-types, BC1's one-bit mask, perceptual encodes provisionally, and
-  non-linear BC7 weights where bc7e reads them. `tools/rdo-table.py` records the Task 1 base `b5d02196`,
+  non-linear BC7 weights. `tools/rdo-table.py` records the Task 1 base `b5d02196`,
   the five input CSV hashes and their combined SHA-256, and the knee rule
   (0.01 dB grid, 3 dB cap, 0.10 prominence). `predicted` uses Task 1e's guarded BC7 data measurements and
   Task 10's measured record saving S (23.26%) for BC1 Strong, with its Task 1d loss prediction (1.915 dB)
-  (RDO-C-R30). Level intervals and texconv are in the research CSVs. `set_below_project` follows planning's
+  (RDO-C-R30). See LP9 for measurement evidence. `set_below_project` follows planning's
   preset selection and the layers below the project. The shared encode loop and `Keep::Preview` use the full export's layout.
   BC7 guards the selected RGB extremes and exact opaque A (zeroing the mask fails `channel_guard_holds_end_to_end`).
   Cutout and cutout-blend policies guard the cut even with coverage off. With `alpha.policy = data`,
@@ -2843,8 +2843,8 @@ RDO prices encoded texture bytes using Pack's LZ4 entry rule.
   | Bc1Colour, Strong (filter, encode, RDO) | 10.37 | 3.77 | 23.20 |
   | Bc3ColourAlpha, Balanced | 6.62 | 2.61 | 14.52 |
 
-  Wine's own start-up is 4.29 s per `sdc` run, which is most of the 16-job `off` run of the BC1 and BC3 groups (4.31 and 4.29 s), so the start-up-removed figure is given for one job only. With start-up removed, BC1 passes 20 (Balanced 24.98, Strong 23.20); the figures as the user waits for them do not.
-  The compiled BC1 Strong filter (RGB only, sigma_r 4, radius 2, every mip of the chain, `rdo_speed --strong`) takes 64.0 ms per 1024 x 1024 texture (45.7 ms per Mpix, chain of 1.40 Mpix) on one thread and 63.8 ms (45.6 ms per Mpix) with 16 threads asked for. It is a small part of Strong's end-to-end time: `apply_level` alone at Strong's lambda takes 8.5 s per texture on one thread and 2.5 s with 16.
+  Wine start-up accounts for nearly the entire 16-job `off` run of the BC1 and BC3 groups, so the start-up-removed ratio is given for one job only.
+  The compiled BC1 Strong filter takes about 0.75 % of the one-thread `apply_level` time on a 1024 x 1024 texture's mip chain (`rdo_speed --strong`).
   `rdo_speed` sets the data-alpha guard only for the two colour-alpha classes, so its `Bc7Data` line does not run the Task 1e guard; the end-to-end `Bc7Data` ratio does (2 of its 8 files have `data` alpha). No speed-up kept.
 - **LP8 GUI.** In Settings, Archive size writes `[defaults] encoder.rdo` in one undoable re-plan, saves with Save, and is greyed while `sdc.toml` is read-only.
   With no project default, the row shows the inherited value and its source in the selected preset chain or user config, or says it varies by texture type when those defaults resolve to different levels.
@@ -2852,3 +2852,19 @@ RDO prices encoded texture bytes using Pack's LZ4 entry rule.
   The Off tooltip describes the unmodified encode. Missing-measurement lines apply to enabled levels, and a read-only row builds its error message on hover.
   In Compression, editing Archive size writes a per-file override, and an excluded type or format, Perceptual, non-linear BC7 weighting, or a class with no measured level shows its reason in place of provenance while keeping the value visible and editable for Copy settings and bulk edits.
   Live encode and 3D set member previews skip RDO, while Encode now runs it even when deferred until export ends with a Live edit pending, and shown results that skipped it say "Live encode leaves out Archive size. Encode now shows the exported bytes."
+
+- **LP9 Measured.** Kneedle maximises normalised record saving minus normalised loss over a 0.01 dB grid with
+  a 3 dB endpoint (or the measured span) and minimum prominence 0.10, with 1,000 bootstrap draws for 95 % CIs.
+  Light takes half the knee saving, Balanced the knee, and Strong the first centred 0.5 dB slope at most a
+  quarter of the mean slope to the knee, or the endpoint. BC7 data uses pooled normal-angle budgets of +2.5,
+  +5 and +10 %. In class order Bc7Colour, Bc7ColourAlpha, Bc7Data, Bc1Colour, Bc3ColourAlpha, the counts are
+  46, 42, 48, 42, 34 and the shipped knees are 0.71 [0.48, 0.84], 0.95 [0.61, 1.20], 0.70 [0.53, 0.88]
+  (angle-dB), 0.55 [0.48, 0.70], 0.31 [0.21, 0.38].
+  The Light/Balanced/Strong lambdas in the same order are 0.07343/0.17713/0.52401,
+  0.07907/0.29534/0.78023, 0.07150/0.13053/0.29197, 0.65689/1.69353/3.11767,
+  and 0.24501/1.42821/2.21269. All production loss and saving checks pass within the predicted intervals
+  or tolerances (0.15 dB and 1.0 percentage point), except BC1 Strong saving, which the owner accepted
+  at the measured S of 23.26 % (RDO-C-R30). The archive-size target is a readout. At Balanced the
+  per-mip price leaves measured gaps of 301 B across 244 independent-block entries and 40 B across 60 linked
+  entries against the best tried whole-file choices, and 12 B on 20 entries with exact enumeration.
+  See [the RDO research page](../docs/research/rdo.md) for the methods, measurements, and limits.

@@ -59,10 +59,11 @@ These rows are saved in the open folder's files. With no folder open, the sectio
 |---|---|
 | **Mode** | `target` in `sdc.toml`: **Community Shaders (cs)** or **Base game (vanilla)**. It beats a preset's Target ([which target wins](Presets-and-Targets.md#which-target)). The header's **Preset** list shows this mode's presets ([Presets and targets](Presets-and-Targets.md)). |
 | **Preset** | `preset` in `sdc.toml`, the same value as the header's **Preset**. |
+| **Archive size** | [`encoder.rdo`](Project-Config-Fields.md#encoder) under `[defaults]` in `sdc.toml`. An inherited level shows where it came from, or says it varies by texture type. <!-- D:LP8 --> |
 | **Export folder** (**Choose…**, **Open**) | The export folder in `sdc-project.toml`, the same value as [Export to ▾](#export-to). |
 | **Export without review** | Sets `[project] export_without_review` in `sdc-project.toml`. [When Tessalith still opens Review](GUI-Review-and-Export.md#the-export-button). |
 
-Mode and Preset save with **Save**, and are greyed while `sdc.toml` is read-only. The export folder saves at once, or with **Save** while `sdc-project.toml` has unsaved edits.
+**Mode**, **Preset** and **Archive size** save with **Save**, and are greyed while `sdc.toml` is read-only. The export folder saves at once, or with **Save** while `sdc-project.toml` has unsaved edits.
 
 ### App settings
 
@@ -75,6 +76,8 @@ These apply to every project and save to `gui.toml` at once.
 | Export | **Validate exported DDS**: each export decodes every DDS again and checks it. Off by default. What gets checked, and when: [Validation and output](Validation-and-Output.md#what-is-checked). <!-- D:LG6 --> |
 | Cache | **Analysis cache limit**: [Where Tessalith keeps its files](Installation.md#where-tessalith-keeps-its-files). |
 | Columns | **Textures**, **Sets**: ticked shows the column. |
+
+**Live encode** and the 3D set preview leave out **Archive size** and say so when it would apply. **Encode now** shows the exported bytes. <!-- D:LP8 -->
 
 ## Finding a texture
 
