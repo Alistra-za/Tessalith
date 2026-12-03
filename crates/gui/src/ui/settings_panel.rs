@@ -11,10 +11,10 @@ use crate::model::code_text::{
 use crate::model::fields::{
     auto_subtype_reason, bc3_pair, channel_text, encoding_options, field_help, filter_option_lock,
     format_choices, format_option_lock, guard_channel_lock, guard_on, is_weighting, mips_on,
-    provenance_text, weighting_option_lock, weighting_options, FieldView, BC1_ALPHA_HOVER,
-    BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD, EXR_STRAIGHT_HOVER,
-    FILTER_FIELD, FILTER_OPTIONS, GUARD_A_HOVER, GUARD_FIELDS, GUARD_LETTERS, GUARD_RGB_HOVER,
-    HELPER_HELP, LEVELS_FIELD, NOT_VALID, PARALLAX_HOVER,
+    provenance_text, requested_pair, weighting_option_lock, weighting_options, FieldView,
+    BC1_ALPHA_HOVER, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, BC3_STORAGE_LABEL, CHANNEL_GUARD,
+    EDGE_FIELD, EXR_STRAIGHT_HOVER, FILTER_FIELD, FILTER_OPTIONS, GUARD_A_HOVER, GUARD_FIELDS,
+    GUARD_LETTERS, GUARD_RGB_HOVER, HELPER_HELP, LEVELS_FIELD, NOT_VALID, PARALLAX_HOVER,
 };
 use crate::model::items::{Decision, ItemKind, ItemStatus};
 use crate::model::labels::{
@@ -326,23 +326,26 @@ pub(crate) fn options_of(field: &str, target: Target, p: &Profile) -> Option<Opt
             opt(json!("linear"), "Linear data"),
         ],
         // The tags the engine allows with the current format, and the current one marked when it is not allowed.
-        "color.tag" => encoding_options(target, p)
-            .into_iter()
-            .filter(|((f, _), _)| *f == p.format)
-            .filter_map(|((_, t), label)| {
-                let name = match t {
-                    ColorTag::Srgb => "_SRGB",
-                    ColorTag::Unorm => UNORM_LABEL,
-                    ColorTag::NotApplicable => return None,
-                };
-                let mark = if label.ends_with(NOT_VALID) {
-                    NOT_VALID
-                } else {
-                    ""
-                };
-                Some((json!(t), format!("{name}{mark}")))
-            })
-            .collect(),
+        "color.tag" => {
+            let (requested, _) = requested_pair(p);
+            encoding_options(target, p)
+                .into_iter()
+                .filter(|((f, _), _)| *f == requested)
+                .filter_map(|((_, t), label)| {
+                    let name = match t {
+                        ColorTag::Srgb => "_SRGB",
+                        ColorTag::Unorm => UNORM_LABEL,
+                        ColorTag::NotApplicable => return None,
+                    };
+                    let mark = if label.ends_with(NOT_VALID) {
+                        NOT_VALID
+                    } else {
+                        ""
+                    };
+                    Some((json!(t), format!("{name}{mark}")))
+                })
+                .collect()
+        }
         "alpha.policy" => alpha_options(),
         "alpha.compare" => vec![
             opt(json!("gt"), "Greater than"),
@@ -542,7 +545,8 @@ pub(super) fn combo_for(
     options: &Options,
     mixed: bool,
 ) -> (Option<Value>, egui::Response) {
-    combo_locked(field, ui, id, current, options, mixed, |_| None)
+    let shown = mixed.then(|| egui::RichText::new("— mixed").weak());
+    combo_locked(field, ui, id, current, options, shown, |_| None)
 }
 
 /// [`combo_for`] with a per-option lock: an option `lock` gives a reason for is drawn disabled with that reason on
@@ -553,26 +557,26 @@ fn combo_locked(
     id: egui::Id,
     current: &Value,
     options: &Options,
-    mixed: bool,
+    shown: Option<egui::RichText>,
     lock: impl Fn(&Value) -> Option<String>,
 ) -> (Option<Value>, egui::Response) {
     // Note FB4: "— mixed" and "— not set" (no value, nothing to mix) are drawn weak, never the word `null`.
-    let shown = if mixed {
-        egui::RichText::new("— mixed").weak()
-    } else if current.is_null() {
-        // A null option is a group heading, so a null value never matches one.
-        egui::RichText::new("— not set").weak()
-    } else {
-        match options.iter().find(|(v, _)| v == current) {
-            // Rule 3.5: "Slot 8 · Back-light / specular" held its panel ~90 px past its edge, so the closed combo
-            // shows "Slot 8"; the list and the hover keep the slot's name.
-            Some((_, l)) if field == "resize_relative_to" => {
-                egui::RichText::new(l.split(" · ").next().unwrap_or(l))
+    let shown = shown.unwrap_or_else(|| {
+        if current.is_null() {
+            // A null option is a group heading, so a null value never matches one.
+            egui::RichText::new("— not set").weak()
+        } else {
+            match options.iter().find(|(v, _)| v == current) {
+                // Rule 3.5: "Slot 8 · Back-light / specular" held its panel ~90 px past its edge, so the closed combo
+                // shows "Slot 8"; the list and the hover keep the slot's name.
+                Some((_, l)) if field == "resize_relative_to" => {
+                    egui::RichText::new(l.split(" · ").next().unwrap_or(l))
+                }
+                Some((_, l)) => egui::RichText::new(l),
+                None => egui::RichText::new(display_value(current)),
             }
-            Some((_, l)) => egui::RichText::new(l),
-            None => egui::RichText::new(display_value(current)),
         }
-    };
+    });
     // Rule 3.4: the BC3 row's Custom entry is longer than the combo, so the closed combo shows it whole on hover.
     let custom = field == BC3_SEARCH && *current == json!(BC3_CUSTOM);
     let full = (field == "resize_relative_to" || custom)
@@ -890,7 +894,7 @@ pub(super) fn editor(
         field => {
             let options = options_of(field, target, &job.profile).unwrap_or_default();
             let current = if field == "format" {
-                json!((job.profile.format, job.profile.color.tag))
+                json!(requested_pair(&job.profile))
             } else {
                 f.value.clone()
             };
@@ -913,14 +917,22 @@ fn format_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, 
     use serde::Deserialize as _;
     let p = &cx.job.profile;
     let options = options_of(f.field, cx.target, p).unwrap_or_default();
-    let current = json!((p.format, p.color.tag));
+    let current = json!(requested_pair(p));
+    let marked = p.stores_bc3_colour_as_bc1();
+    let shown = marked.then(|| egui::RichText::new(BC3_STORAGE_LABEL));
     let (source, alpha) = (cx.facts.as_ref().map(|x| &x.0), cx.facts.map(|x| x.1));
     let lock = |v: &Value| {
         let pick = Format::deserialize(&v[0]).ok()?;
         format_option_lock(cx.target, p.subtype, source, alpha, pick)
     };
     let id = egui::Id::unique((cx.key, f.field));
-    combo_locked(f.field, ui, id, &current, &options, false, lock)
+    let (picked, response) = combo_locked(f.field, ui, id, &current, &options, shown, lock);
+    let response = if marked {
+        response.on_hover_text("BC3 is set. Alpha is removed, so this texture is stored as BC1.")
+    } else {
+        response
+    };
+    (picked, response)
 }
 
 /// Everything a group's rows need besides the group name.

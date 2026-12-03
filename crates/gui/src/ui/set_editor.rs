@@ -14,7 +14,7 @@ use crate::model::bottom::{
 use crate::model::bulk::MenuAction;
 use crate::model::fields::{
     channel_text, encoding_options, field_hidden, field_lock, field_view, format_label,
-    format_option_lock, PARALLAX_HOVER,
+    format_option_lock, requested_pair, BC3_STORAGE_LABEL, PARALLAX_HOVER,
 };
 use crate::model::items::{self, ItemKind, ItemStatus, TextureItem};
 use crate::model::nav::SlotTarget;
@@ -1224,19 +1224,24 @@ fn row(
                 }
             }
             let Some((i, job)) = own_job else { return };
-            let (cur_f, cur_t) = (job.profile.format, job.profile.color.tag);
+            let current = requested_pair(&job.profile);
+            let marked = job.profile.stores_bc3_colour_as_bc1();
             // Format and Opaque write `sdc.toml`: a read-only one would drop the edit silently.
             let lock = toml_read_only
                 .clone()
                 .or(field_lock(model.target, &job.profile, "format").map(str::to_string));
-            let mut choice = (cur_f, cur_t);
+            let mut choice = current;
             // E17: a value reads in full where the row has room: the combo takes what its cell and the File cell
             // leave, up to the painted value. The values are short fixed strings; `truncate` is the floor's answer.
-            let key = button_fit_key(ui).with(("slot-format", cur_f, cur_t));
+            let key = button_fit_key(ui).with(("slot-format", current, marked));
             let (value, want) = super::paint_cached(ui.ctx(), key, || {
                 #[cfg(feature = "test-hooks")]
                 super::paint_counts::Work::Format.built();
-                let text = format_label(cur_f, cur_t);
+                let text = if marked {
+                    std::borrow::Cow::Borrowed(BC3_STORAGE_LABEL)
+                } else {
+                    std::borrow::Cow::Owned(format_label(current.0, current.1))
+                };
                 let want = combo_want(ui, &text);
                 (Arc::new(egui::RichText::new(text)), want)
             });
@@ -1299,7 +1304,7 @@ fn row(
             })
             .response
             .on_disabled_hover_text(lock.unwrap_or_default());
-            if choice != (cur_f, cur_t) {
+            if choice != current {
                 acts.push(Act::Format(i.key.clone(), choice.0, choice.1));
             }
             if i.kind == ItemKind::Packed {

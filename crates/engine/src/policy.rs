@@ -657,14 +657,30 @@ pub fn layered_profile_placeholder(
 }
 
 /// The profile, its provenance, the filter dropped by `unscoped_filter_falls_back` (with why), if any, the peak
-/// for which `kaiser_range_falls_back` used tent, if it did, and whether the preset chain chose the format (Note NC5).
+/// for which `kaiser_range_falls_back` used tent, if it did, whether the preset chain chose the format (Note NC5),
+/// and the layered BC1 alpha flag when a BC3 request was stored as BC1 (Note NH6).
 type Layered = (
     Profile,
     BTreeMap<String, Provenance>,
     Option<(MipFilter, &'static str)>,
     Option<Peak>,
     bool,
+    Option<bool>,
 );
+
+/// Applies BC3 colour-only storage after format and alpha are settled. Returns the layered 1-bit-alpha flag
+/// when substitution takes place so an authoring projection can recover it for direct BC1 (Note NH).
+pub fn resolve_bc3_storage(profile: &mut Profile) -> Option<bool> {
+    if profile.format != Format::Bc3
+        || profile.alpha.policy != AlphaPolicy::Remove
+        || matches!(profile.subtype, Subtype::ComplexGrass | Subtype::Gray)
+    {
+        return None;
+    }
+    profile.format = Format::Bc1;
+    profile.format_requested = Some(Format::Bc3);
+    Some(std::mem::take(&mut profile.encoder.bc1_alpha))
+}
 
 fn layered_profile_with(
     ctx: &ResolveCtx,
@@ -889,15 +905,7 @@ fn layered_profile_with(
     if matches!(prov.get("format"), Some(Provenance::AnalysisFact(_))) {
         sources.format_from_preset = false;
     }
-    // Note NH: the colour blocks fit in BC1 once the resolved policy discards alpha.
-    if profile.format == Format::Bc3
-        && profile.alpha.policy == AlphaPolicy::Remove
-        && !matches!(st, Subtype::ComplexGrass | Subtype::Gray)
-    {
-        profile.format = Format::Bc1;
-        profile.format_requested = Some(Format::Bc3);
-        profile.encoder.bc1_alpha = false;
-    }
+    let bc1_alpha_before_storage = resolve_bc3_storage(&mut profile);
     // Note FM43: BC6H encodes in the peak-preserving mode unless a layer above the hidden base chose the effort.
     // Runs on the final format, so an LDR emissive that fell back to BC7 keeps the base effort. An in-range mip of
     // sRGB-encoded colour then takes the value level instead (`encode::bc6h_level_for`, Note NC4).
@@ -958,7 +966,14 @@ fn layered_profile_with(
     } else {
         kaiser_range_falls_back(&mut profile, &mut prov, f.analysis)
     };
-    Ok((profile, prov, dropped, range, sources.format_from_preset))
+    Ok((
+        profile,
+        prov,
+        dropped,
+        range,
+        sources.format_from_preset,
+        bc1_alpha_before_storage,
+    ))
 }
 
 /// DECISIONS DS4: a cubemap's `cubemap.style` fills `face_size`, `format`, `blur` (and `saturation`) where no
@@ -1568,6 +1583,9 @@ pub struct ResolvedJob {
     /// (a preset may be named `project` or `user`). Not serialised: the JSON stays as it was.
     #[serde(skip)]
     pub format_from_preset: bool,
+    /// The destination's layered 1-bit-alpha flag before BC3 storage forced it off (Note NH6).
+    #[serde(skip)]
+    pub bc1_alpha_before_storage: Option<bool>,
     /// Note NC6: the source planning read is a float above 1 as the conversion reads it (Note NC11: an EXR read
     /// straight by its stored values), so the preview needs no cache to tell real HDR. Not serialised: the JSON stays
     /// as it was.
@@ -2665,6 +2683,7 @@ fn packing_input_job(
         fill: None,
         unknown_suffix: false,
         format_from_preset: false,
+        bc1_alpha_before_storage: None,
         hdr_source: false,
     }
 }
@@ -2851,39 +2870,46 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
             subtype_prov = Provenance::Fallback;
         }
     }
-    let (profile, mut provenance, dropped_filter, range_peak, format_from_preset) =
-        match layered_profile_with(ctx, f, subtype, false) {
-            Ok(v) => v,
-            Err(e) => {
-                // Engine::plan (Task 37) validates presets, configs and rules up front, so this path is rare. The
-                // placeholder profile comes from `sdc-base`, which user presets cannot replace.
-                let fallback = ctx.registry.base_profile(ctx.target, subtype);
-                return ResolvedJob {
-                    input: f.input.path.clone(),
-                    output: f.input.output.clone(),
-                    game_path: f.input.game_path.clone(),
-                    set_key: f.set.key.clone(),
-                    profile: fallback,
-                    provenance: BTreeMap::new(),
-                    suggestions: d.suggestions,
-                    warnings: vec![Warning::new(Code::CfgInvalid, e.to_string())],
-                    status: JobStatus::Error {
-                        codes: vec![Code::CfgInvalid],
-                    },
-                    suffix_alias,
-                    source: None,
-                    pack: None,
-                    bake: None,
-                    derive: None,
-                    shader: None,
-                    cube: None,
-                    fill: None,
-                    unknown_suffix,
-                    format_from_preset: false,
-                    hdr_source: is_hdr_source(f),
-                };
-            }
-        };
+    let (
+        profile,
+        mut provenance,
+        dropped_filter,
+        range_peak,
+        format_from_preset,
+        bc1_alpha_before_storage,
+    ) = match layered_profile_with(ctx, f, subtype, false) {
+        Ok(v) => v,
+        Err(e) => {
+            // Engine::plan (Task 37) validates presets, configs and rules up front, so this path is rare. The
+            // placeholder profile comes from `sdc-base`, which user presets cannot replace.
+            let fallback = ctx.registry.base_profile(ctx.target, subtype);
+            return ResolvedJob {
+                input: f.input.path.clone(),
+                output: f.input.output.clone(),
+                game_path: f.input.game_path.clone(),
+                set_key: f.set.key.clone(),
+                profile: fallback,
+                provenance: BTreeMap::new(),
+                suggestions: d.suggestions,
+                warnings: vec![Warning::new(Code::CfgInvalid, e.to_string())],
+                status: JobStatus::Error {
+                    codes: vec![Code::CfgInvalid],
+                },
+                suffix_alias,
+                source: None,
+                pack: None,
+                bake: None,
+                derive: None,
+                shader: None,
+                cube: None,
+                fill: None,
+                unknown_suffix,
+                format_from_preset: false,
+                bc1_alpha_before_storage: None,
+                hdr_source: is_hdr_source(f),
+            };
+        }
+    };
     // The category follows the sub-type.
     provenance.insert("subtype".into(), subtype_prov.clone());
     provenance.insert("category".into(), subtype_prov);
@@ -3000,6 +3026,7 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
         fill: None,
         unknown_suffix,
         format_from_preset,
+        bc1_alpha_before_storage,
         hdr_source,
     }
 }

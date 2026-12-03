@@ -942,6 +942,80 @@ fn copy_checks_channel_against_the_copied_one_bit_alpha() {
     );
 }
 
+#[test]
+fn copy_into_marked_bc1_checks_the_destinations_layered_one_bit_alpha() {
+    for (inherited, copy_alpha) in [(false, false), (true, false), (true, true)] {
+        let d = tempfile::tempdir().unwrap();
+        let toml = inherited.then_some(
+            r#"
+[files."landscape/odd.png"]
+subtype = "diffuse"
+
+[subtypes.diffuse.encoder]
+bc1_alpha = true
+"#,
+        );
+        let mut m = ready_with(d.path(), toml);
+        as_format(&mut m, ROCK, Format::Bc1);
+        if inherited {
+            m.set_field(ROCK, "encoder.bc1_alpha", json!(false));
+            idle(&mut m);
+        }
+        m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+        idle(&mut m);
+        assert_eq!(row_value(&m, ROCK), json!("channel"));
+        as_format(&mut m, ODD, Format::Bc1);
+        if !inherited {
+            m.set_field(ODD, "encoder.bc1_alpha", json!(true));
+        }
+        m.set_field(ODD, "alpha.policy", json!("remove"));
+        m.set_format(ODD, Format::Bc3, ColorTag::Unorm);
+        idle(&mut m);
+        let p = profile(&m, ODD);
+        assert!(p.stores_bc3_colour_as_bc1());
+        assert!(!p.encoder.bc1_alpha);
+        assert_eq!(
+            m.project
+                .as_ref()
+                .unwrap()
+                .file_value(ODD, "encoder.bc1_alpha"),
+            (!inherited).then_some(json!(true))
+        );
+        let before = own(&m, ODD);
+        let mut fields = vec!["format".into(), BC1_WEIGHTING.into()];
+        if copy_alpha {
+            fields.push("encoder.bc1_alpha".into());
+        }
+        m.apply_copy_settings(ROCK, &[ODD.into()], &fields);
+        idle(&mut m);
+        let report = m.bulk.report.as_deref().unwrap();
+        assert!(report.contains("Format: written to 1 of 1"), "{report}");
+        if copy_alpha {
+            assert!(
+                report.contains(&format!("{NAME}: written to 1 of 1")),
+                "{report}"
+            );
+            assert_eq!(own(&m, ODD).1, Some(json!("channel")));
+        } else {
+            assert!(
+                report
+                    .lines()
+                    .any(|l| l.starts_with(NAME) && l.contains(ONE_BIT)),
+                "{report}"
+            );
+            assert_eq!(own(&m, ODD), before);
+        }
+        let p = profile(&m, ODD);
+        assert_eq!((p.format, p.format_requested), (Format::Bc1, None));
+        assert_eq!(p.bc1_one_bit_alpha(), !copy_alpha);
+        m.save().unwrap();
+        let doc: toml::Value =
+            toml::from_str(&std::fs::read_to_string(d.path().join("textures/sdc.toml")).unwrap())
+                .unwrap();
+        assert_eq!(doc["files"][ODD]["format"].as_str(), Some("bc1"));
+    }
+}
+
 /// Review A3: a bulk Format reset and the channel picks its full plan drops are one undo step; one Undo brings back
 /// both formats and both picks.
 #[test]

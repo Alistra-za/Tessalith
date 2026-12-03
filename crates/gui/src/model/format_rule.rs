@@ -82,17 +82,18 @@ impl super::AppModel {
             };
         };
         let st = own.unwrap_or(p.subtype);
+        let (requested, tag) = super::fields::requested_pair(p);
         let pair = match field {
             "format" => serde_json::from_value::<(Format, ColorTag)>(value.clone())
                 .ok()
                 .or_else(|| {
                     serde_json::from_value::<Format>(value.clone())
                         .ok()
-                        .map(|f| (f, p.color.tag))
+                        .map(|f| (f, tag))
                 }),
             _ => serde_json::from_value::<ColorTag>(value.clone())
                 .ok()
-                .map(|t| (p.format, t)),
+                .map(|t| (requested, t)),
         };
         pair.is_none_or(|e| {
             allowed(st, self.target).contains(&e)

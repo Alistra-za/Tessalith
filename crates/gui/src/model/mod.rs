@@ -5781,7 +5781,7 @@ impl AppModel {
     }
 
     /// Pick the project's preset (`None`: the target's default), one undo step, re-planned. Note NC5 (P1): the step
-    /// queues a `PresetPin` follow-up with each colour texture's landed (format, tag), read at the click even while a
+    /// queues a `PresetPin` follow-up with each colour texture's landed requested pair, read at the click even while a
     /// plan is out (one with no pairs too: it marks the step as a switch, `requeue_pins`); an earlier switch's unsettled
     /// pins no longer apply and are held, for an Undo back to that switch.
     pub fn set_preset(&mut self, id: Option<String>) {
@@ -5793,8 +5793,10 @@ impl AppModel {
             .iter()
             .filter_map(|i| {
                 let p = &i.job.as_ref()?.profile;
-                (p.subtype.category() == engine::config::Category::Color)
-                    .then(|| (i.key.clone(), p.format, p.color.tag))
+                (p.subtype.category() == engine::config::Category::Color).then(|| {
+                    let (format, tag) = fields::requested_pair(p);
+                    (i.key.clone(), format, tag)
+                })
             })
             .collect();
         let earlier = self.take_pins();

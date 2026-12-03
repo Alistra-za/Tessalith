@@ -251,6 +251,7 @@ pub fn note_sentence(w: &engine::codes::Warning) -> String {
         Code::ShaderExtraMap => member_and_shader(w).map(|(member, shader)| {
             format!("{member} isn't read by the {shader} shader. It is still converted, so nothing breaks.")
         }),
+        Code::FmtBc3AsBc1 => Some("BC3 is stored as BC1 because alpha is removed.".into()),
         Code::DimNpot | Code::EncWeightsIgnored => Some(code_sentence(w.code).to_string()),
         // `"... has no effect: {why}"` (`engine/src/policy.rs`, Note NF2): the row keeps the engine's reason and names
         // the texture panel's entry (Note NF4).

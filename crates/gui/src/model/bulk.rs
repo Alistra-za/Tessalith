@@ -2,7 +2,7 @@
 //! commands. No egui types.
 use super::fields::{
     all_fields, bc3_pair, effort_field, encoding_options, field_view, filter_option_lock,
-    format_option_lock, hidden_reason, is_weighting, no_effect_reason, views_of,
+    format_option_lock, hidden_reason, is_weighting, no_effect_reason, requested_pair, views_of,
     weighting_option_lock, weighting_options, weighting_value, FieldView, BC1_WEIGHTING,
     BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD, EFFORT_FIELDS, FIELDS,
     FILTER_FIELD, FILTER_OPTIONS, GUARD_FIELDS, LEVELS_FIELD, NOT_VALID, NO_SEARCH, WEIGHTING,
@@ -605,14 +605,15 @@ fn skip_of(
         // The Format row writes a (format, tag) pair: one this texture's sub-type does not allow is skipped.
         // A lone tag pairs with the texture's own (explicit or effective) format (DECISIONS AF5), and a bare format
         // with its own tag, as the write guard pairs them (`format_write_ok`).
+        let (requested, current_tag) = requested_pair(&job.profile);
         let tag = (field == "color.tag")
             .then(|| serde_json::from_value::<ColorTag>(v.clone()).ok())
             .flatten()
-            .map(|t| (job.profile.format, t));
+            .map(|t| (requested, t));
         let bare = (field == "format")
             .then(|| serde_json::from_value::<Format>(v.clone()).ok())
             .flatten()
-            .map(|f| (f, job.profile.color.tag));
+            .map(|f| (f, current_tag));
         if let Some(e) = encoding_of(field, v).or(bare).or(tag) {
             // Note JG: the GUI's list (BC4 and R8 only on a grey map).
             if !super::format_rule::allowed(job.profile.subtype, target).contains(&e) {
@@ -662,6 +663,9 @@ pub(crate) fn copy_value(
     f: &str,
 ) -> Option<Value> {
     if !is_weighting(f) {
+        if f == "encoder.bc1_alpha" {
+            job.filter(|j| hidden_reason(&j.profile, f).is_none())?;
+        }
         return p.file_value(k, f);
     }
     let job = job.filter(|j| hidden_reason(&j.profile, f).is_none())?;
@@ -912,11 +916,10 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
                         let value = match (row.field, job) {
                             ("format", Some(j)) => {
                                 let doc = |f| live.and_then(|p| p.file_value(k, f));
+                                let (format, tag) = requested_pair(&j.profile);
                                 serde_json::json!([
-                                    doc("format")
-                                        .unwrap_or_else(|| serde_json::json!(j.profile.format)),
-                                    doc("color.tag")
-                                        .unwrap_or_else(|| serde_json::json!(j.profile.color.tag)),
+                                    doc("format").unwrap_or_else(|| serde_json::json!(format)),
+                                    doc("color.tag").unwrap_or_else(|| serde_json::json!(tag)),
                                 ])
                             }
                             // Note JI4: two different Custom pairs are mixed, so the BC3 row compares the pair.
@@ -980,8 +983,9 @@ fn option_candidates(m: &AppModel, keys: &[String], field: &str) -> Vec<(String,
                 .iter()
                 .filter_map(|k| m.item(k).and_then(|i| i.job.as_ref()))
             {
+                let (requested, _) = requested_pair(&j.profile);
                 for ((f, t), label) in encoding_options(m.target, &j.profile) {
-                    let own = f == j.profile.format && !label.ends_with(NOT_VALID);
+                    let own = f == requested && !label.ends_with(NOT_VALID);
                     if own && t != ColorTag::NotApplicable && !tags.contains(&t) {
                         tags.push(t);
                     }
@@ -1058,6 +1062,12 @@ fn verdict_beside(
 // skips a field copied with a sub-type.
 fn projected(job: &ResolvedJob, landed: &[(&str, &Value)]) -> ResolvedJob {
     let mut pj = job.clone();
+    // Note NH6: project the authored values so an explicit 1-bit-alpha write can replace the layered value.
+    pj.profile.format = requested_pair(&job.profile).0;
+    pj.profile.format_requested = None;
+    if let Some(alpha) = job.bc1_alpha_before_storage {
+        pj.profile.encoder.bc1_alpha = alpha;
+    }
     for &(field, v) in landed {
         let sets = match encoding_of(field, v) {
             Some((f, t)) => vec![
@@ -1085,6 +1095,7 @@ fn projected(job: &ResolvedJob, landed: &[(&str, &Value)]) -> ResolvedJob {
             pj.profile = p;
         }
     }
+    pj.bc1_alpha_before_storage = engine::policy::resolve_bc3_storage(&mut pj.profile);
     pj
 }
 
@@ -1386,15 +1397,16 @@ impl AppModel {
                 break;
             }
         }
-        // Note NF4: a copied format can bring 1-bit alpha into force (BC3 ignored it), so a BC1/BC3 weighting write is
-        // checked once more against everything else the copy writes, also when the first plan let it through. No
-        // other field's lock reads the weighting, so no other write changes with it.
+        // Notes NF4, NH6: a copied format can change whether 1-bit alpha applies and whether it locks Channel
+        // weighting. Check both against the projected destination even if the first plan let them through.
         for (n, k) in to.iter().enumerate() {
             let Some(job) = self.item(k).and_then(|i| i.job.as_ref()) else {
                 continue;
             };
             for i in 0..writes.len() {
-                if writes[i].0 != BC1_WEIGHTING || writes[i].2[n].1 != Change::Write {
+                if !matches!(writes[i].0.as_str(), BC1_WEIGHTING | "encoder.bc1_alpha")
+                    || writes[i].2[n].1 != Change::Write
+                {
                     continue;
                 }
                 if let Some(why) =

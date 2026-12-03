@@ -1497,9 +1497,27 @@ fn a_marked_bc1_diffuse_keeps_its_request_in_the_also_copy() {
         parse_set("file:cup.png.format=bc3").unwrap(),
         parse_set("file:cup.png.alpha.policy=remove").unwrap(),
     ]);
-    let s = also(req, &spec(&loc, BOTH)).0.unwrap();
+    let (summary, events) = also(req, &spec(&loc, BOTH));
+    let s = summary.unwrap();
     assert_eq!(s.copied, 2, "{s:#?}");
     let key = "textures/clutter/cup.dds";
+    for output_key in [key.to_string(), format!("Mod Vanilla/{key}")] {
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| {
+                    e.job.as_deref() == Some(output_key.as_str())
+                        && matches!(
+                            &e.kind, EventKind::Warning(w)
+                                if w.code == engine::codes::Code::FmtBc3AsBc1
+                                    && w.severity == engine::codes::Severity::Info
+                        )
+                })
+                .count(),
+            1,
+            "{output_key}"
+        );
+    }
     let (pbr, van) = (loc.join("Mod PBR"), loc.join("Mod Vanilla"));
     let bytes = std::fs::read(pbr.join(key)).unwrap();
     assert_eq!(bytes, std::fs::read(van.join(key)).unwrap());

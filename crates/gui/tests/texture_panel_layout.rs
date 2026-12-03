@@ -1087,10 +1087,15 @@ fn picking_a_format_keeps_the_tag() {
     h.run();
     h.get_by_role_and_label(Role::Button, format_name(srgb[1]))
         .click();
-    h.run();
+    h.step();
     assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
     let p = &h.state().item(KEY).unwrap().job.as_ref().unwrap().profile;
-    assert_eq!((p.format, p.color.tag), (srgb[1], ColorTag::Srgb), "{st:?}");
+    // Note NH: a BC3 request with removed alpha can store as BC1 while keeping its tag.
+    assert_eq!(
+        (p.format_requested.unwrap_or(p.format), p.color.tag),
+        (srgb[1], ColorTag::Srgb),
+        "{st:?}"
+    );
 }
 
 /// Note HI9: hover `name` (exactly one such node in the centre) and say whether a tooltip holding `text` shows.

@@ -5007,6 +5007,7 @@ mod tests {
             fill: None,
             unknown_suffix: false,
             format_from_preset: false,
+            bc1_alpha_before_storage: None,
             hdr_source: false,
         }
     }
@@ -5189,6 +5190,7 @@ mod tests {
             fill: None,
             unknown_suffix: false,
             format_from_preset: false,
+            bc1_alpha_before_storage: None,
             hdr_source: false,
         };
         let texels = 48 * 40;
@@ -5769,6 +5771,7 @@ mod tests {
             fill: None,
             unknown_suffix: false,
             format_from_preset: false,
+            bc1_alpha_before_storage: None,
             hdr_source: false,
         };
         assert_eq!(job0.profile.format, Format::Bc7);
@@ -6430,6 +6433,7 @@ mod tests {
                 fill: None,
                 unknown_suffix: false,
                 format_from_preset: false,
+                bc1_alpha_before_storage: None,
                 hdr_source: false,
             });
         }

@@ -3,7 +3,7 @@
 //! reason; a project preset switch keeps a failing file on the format it had (P1), and a texture with no source facts
 //! is not offered BC6H (P5).
 mod support;
-use eframe::egui::accesskit::Role;
+use eframe::egui::accesskit::{Role, Toggled};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use engine::codes::{Code, Severity};
@@ -121,7 +121,7 @@ fn blocked_by_source(m: &AppModel, key: &str) -> bool {
         .any(|w| w.code == Code::FmtBc6hSource && w.severity == Severity::Blocking)
 }
 
-fn harness(mut m: AppModel) -> Harness<'static, AppModel> {
+pub(super) fn harness(mut m: AppModel) -> Harness<'static, AppModel> {
     open_texture_groups(&mut m); // groups default to closed; the Format row is inside Compression
     let mut h = Harness::builder()
         .with_context_setup(|ctx| {
@@ -140,7 +140,7 @@ fn format_combos(h: &Harness<'static, AppModel>) -> usize {
 }
 
 /// Opens the texture panel's Format combo of the selected texture.
-fn open_format(h: &mut Harness<'static, AppModel>) {
+pub(super) fn open_format(h: &mut Harness<'static, AppModel>) {
     assert_eq!(format_combos(h), 1, "one Format combo");
     h.get_by_role_and_label(Role::ComboBox, "Format").click();
     h.run();
@@ -225,6 +225,65 @@ fn the_slot_card_picker_greys_bc6h_too() {
     h.run();
     let label = format_label(Format::Bc6hUf16, ColorTag::NotApplicable);
     assert_eq!(entry(&mut h, &label, EIGHT_BIT), (true, true));
+}
+
+#[test]
+fn the_slot_card_picker_can_replace_marked_storage_with_direct_bc1() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(
+        d.path(),
+        Some("[files.\"a/lo.png\"]\nformat = \"bc3\"\ncolor.tag = \"unorm\"\nalpha.policy = \"blend\"\n"),
+        &[],
+    );
+    assert_eq!(pair(&m, LO), (Format::Bc3, ColorTag::Unorm));
+    let set = m
+        .sets
+        .iter()
+        .find(|s| s.key.ends_with("a/lo"))
+        .unwrap()
+        .key
+        .clone();
+    m.select_set(&set);
+    let mut h = harness(m);
+    let picker = "Diffuse format";
+    let bc3 = format_label(Format::Bc3, ColorTag::Unorm);
+    assert_eq!(
+        h.get_by_role_and_label(Role::ComboBox, picker)
+            .accesskit_node()
+            .value()
+            .as_deref(),
+        Some(bc3.as_str())
+    );
+    h.state_mut().set_field(LO, "alpha.policy", json!("remove"));
+    idle(h.state_mut());
+    h.run();
+    assert!(job(h.state(), LO).profile.stores_bc3_colour_as_bc1());
+    let picker = h.get_by_role_and_label(Role::ComboBox, picker);
+    assert_eq!(
+        picker.accesskit_node().value().as_deref(),
+        Some("BC1 (from BC3)")
+    );
+    picker.click();
+    h.run();
+    assert_eq!(
+        h.get_by_label(&bc3).accesskit_node().toggled(),
+        Some(Toggled::True)
+    );
+    let bc1 = format_label(Format::Bc1, ColorTag::Unorm);
+    let direct = h.get_by_label(&bc1);
+    assert_eq!(direct.accesskit_node().toggled(), Some(Toggled::False));
+    assert!(!direct.accesskit_node().is_disabled());
+    direct.click();
+    h.step();
+    idle(h.state_mut());
+    h.run();
+    pinned_bc1(h.state(), LO);
+    assert_eq!(job(h.state(), LO).profile.format_requested, None);
+    h.state_mut().save().unwrap();
+    let path = d.path().join("textures/sdc.toml");
+    let doc: toml::Value = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(doc["files"][LO]["format"].as_str(), Some("bc1"));
+    assert_eq!(doc["files"][LO]["color"]["tag"].as_str(), Some("unorm"));
 }
 
 /// P5: a texture with no source facts (a derived job's: the cache gives none) is not offered BC6H, with the P5 reason;
@@ -565,6 +624,62 @@ fn a_preset_switch_keeps_the_8_bit_file_on_its_format() {
     assert_eq!(own(&m, LO, "color.tag"), None);
     assert_eq!(pair(&m, LO), (Format::Bc1, ColorTag::Unorm));
     assert!(notes(&m).is_empty());
+}
+
+#[test]
+fn a_preset_switch_keeps_the_8_bit_file_on_its_marked_bc3_request() {
+    let d = tempfile::tempdir().unwrap();
+    let bc3 = r#"
+schema_version = 1
+id = "ldr"
+version = "1.0.0"
+base = "cs-quality"
+
+[subtypes.diffuse]
+format = "bc3"
+color.tag = "unorm"
+alpha.policy = "remove"
+"#;
+    let mut m = project(
+        d.path(),
+        Some("preset = \"ldr\"\n"),
+        &[("ldr", bc3), ("hdr", HDR)],
+    );
+    assert_eq!(own(&m, LO, "format"), None);
+    assert_eq!(own(&m, LO, "color.tag"), None);
+    assert!(job(&m, LO).profile.stores_bc3_colour_as_bc1());
+    assert_eq!(pair(&m, LO), (Format::Bc1, ColorTag::Unorm));
+    let rows = sdc_gui::model::bulk::bulk_fields(&m, &[LO.into()]);
+    let format = rows.iter().find(|r| r.field == "format").unwrap();
+    assert_eq!(format.value, Some(json!(["bc3", "unorm"])));
+
+    m.set_preset(Some("hdr".into()));
+    idle(&mut m);
+    assert_eq!(pair(&m, HI), (Format::Bc6hUf16, ColorTag::NotApplicable));
+    assert_eq!(own(&m, LO, "format"), Some(json!("bc3")));
+    assert_eq!(own(&m, LO, "color.tag"), Some(json!("unorm")));
+    assert!(job(&m, LO).profile.stores_bc3_colour_as_bc1());
+    assert_eq!(pair(&m, LO), (Format::Bc1, ColorTag::Unorm));
+    assert_eq!(m.item(LO).unwrap().status, ItemStatus::Ready);
+    assert_eq!(
+        notes(&m),
+        [(
+            format!("lo.png stays on BC3: {EIGHT_BIT}"),
+            Some(Fix::UndoLast)
+        )]
+    );
+
+    m.save().unwrap();
+    let mut again = reopen(d.path(), session());
+    assert_eq!(preset_of(&again).as_deref(), Some("hdr"));
+    assert_eq!(own(&again, LO, "format"), Some(json!("bc3")));
+    assert_eq!(own(&again, LO, "color.tag"), Some(json!("unorm")));
+    assert!(job(&again, LO).profile.stores_bc3_colour_as_bc1());
+    again.set_field(LO, "alpha.policy", json!("blend"));
+    idle(&mut again);
+    assert_eq!(pair(&again, LO), (Format::Bc3, ColorTag::Unorm));
+    assert_eq!(job(&again, LO).profile.format_requested, None);
+    assert_eq!(again.item(LO).unwrap().status, ItemStatus::Ready);
 }
 
 /// A preset's suffix branch (a rule of the preset) is the preset's choice too: the 8-bit `_d` file is pinned.

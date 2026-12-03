@@ -2709,31 +2709,54 @@ fn the_bulk_reach_follows_the_partial_plan_and_the_full_plan_each_alone() {
 }
 
 #[test]
-fn a_partial_plan_keeps_marked_storage_and_the_authored_landscape_pin() {
+fn either_plan_keeps_marked_storage_and_the_authored_landscape_pin() {
     use super::bc3_as_bc1::{opened as open_landscape, ROCK as LANDSCAPE};
-    use engine::config::Format;
+    use engine::config::{ColorTag, Format};
+    use sdc_gui::model::fields::{encoding_options, hidden_reason};
 
-    let d = tempfile::tempdir().unwrap();
-    let (mut m, _) = open_landscape(d.path(), "bc3", "blend");
-    m.hold_plan_results = true;
-    m.set_field(LANDSCAPE, "alpha.policy", json!("remove"));
-    let (partials, full) = collect(&mut m, 1, 1);
-    deliver(&mut m, partials);
-    assert!(
-        !m.partial_pending,
-        "the partial landed while the full plan is held"
-    );
-    let assert_marked = |m: &AppModel| {
-        let j = m.item(LANDSCAPE).unwrap().job.as_ref().unwrap();
-        assert!(j.profile.stores_bc3_colour_as_bc1());
-        assert_eq!(j.profile.format, Format::Bc1);
-        assert_eq!(
-            m.project.as_ref().unwrap().file_value(LANDSCAPE, "format"),
-            Some(json!("bc3"))
-        );
-        assert!(m.encoding_note.is_none());
-    };
-    assert_marked(&m);
-    finish(&mut m, full);
-    assert_marked(&m);
+    for partial_first in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, _) = open_landscape(d.path(), "bc3", "blend");
+        m.set_field(LANDSCAPE, "encoder.bc1_alpha", json!(true));
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        m.hold_plan_results = true;
+        m.set_field(LANDSCAPE, "alpha.policy", json!("remove"));
+        let (partials, full) = collect(&mut m, 1, 1);
+        let (first, held) = if partial_first {
+            (partials, full)
+        } else {
+            (full, partials)
+        };
+        deliver(&mut m, first);
+        if partial_first {
+            assert!(
+                !m.partial_pending,
+                "the partial landed with the full plan held"
+            );
+        }
+        let assert_marked = |m: &AppModel| {
+            let j = m.item(LANDSCAPE).unwrap().job.as_ref().unwrap();
+            assert!(j.profile.stores_bc3_colour_as_bc1());
+            assert_eq!(j.profile.format, Format::Bc1);
+            assert!(!j.profile.encoder.bc1_alpha);
+            assert_eq!(j.bc1_alpha_before_storage, Some(true));
+            assert_eq!(
+                hidden_reason(&j.profile, "encoder.bc1_alpha"),
+                Some("alpha is removed from the BC3 request")
+            );
+            let options = encoding_options(m.target, &j.profile);
+            assert!(options
+                .iter()
+                .any(|(e, _)| *e == (Format::Bc3, ColorTag::Unorm)));
+            assert!(options.iter().all(|(e, _)| e.0 != Format::Bc1));
+            assert_eq!(
+                m.project.as_ref().unwrap().file_value(LANDSCAPE, "format"),
+                Some(json!("bc3"))
+            );
+            assert!(m.encoding_note.is_none());
+        };
+        assert_marked(&m);
+        finish(&mut m, held);
+        assert_marked(&m);
+    }
 }
