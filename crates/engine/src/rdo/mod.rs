@@ -628,11 +628,12 @@ mod tests {
     #[test]
     fn cut_follows_the_alpha_policy_not_coverage() {
         use AlphaPolicy::*;
-        let mut p = profile(Subtype::Diffuse);
-        for (format, class) in [
-            (Format::Bc3, RdoClass::Bc3ColourAlpha),
-            (Format::Bc7, RdoClass::Bc7ColourAlpha),
+        for (subtype, format, class) in [
+            (Subtype::Diffuse, Format::Bc3, RdoClass::Bc3ColourAlpha),
+            (Subtype::Diffuse, Format::Bc7, RdoClass::Bc7ColourAlpha),
+            (Subtype::Normal, Format::Bc7, RdoClass::Bc7Data),
         ] {
+            let mut p = profile(subtype);
             p.format = format;
             for coverage in [CoverageMode::On, CoverageMode::Off] {
                 p.mips.coverage = coverage;
@@ -642,7 +643,7 @@ mod tests {
                     let want = matches!(policy, Cutout | CutoutBlend)
                         .then(|| crate::encode::alpha_cut(&p.alpha));
                     assert_eq!(spec.cut, want, "{policy:?} {coverage:?}");
-                    assert_eq!(spec.exact_alpha, policy == Data);
+                    assert_eq!(spec.exact_alpha, policy == Data, "{class:?} {policy:?}");
                 }
             }
         }
