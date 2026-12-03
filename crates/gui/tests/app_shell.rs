@@ -1879,6 +1879,59 @@ fn closing_the_window_while_asked() {
     assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
 }
 
+#[test]
+fn stop_and_close_keeps_the_create_recovery_report() {
+    use egui::accesskit::Role;
+    use sdc_gui::model::archives::{Job, PageTab};
+    use vfs::archive::CreateError;
+    use vfs::pack::PackError;
+
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let input = d.path().join("MyMod");
+    bsa_fixture::mod_folder(&input);
+    let mut h = app_harness::plain_harness(model());
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    let (release, hold) = std::sync::mpsc::channel();
+    let a = &mut h.state_mut().archives;
+    a.set_tab(PageTab::Create);
+    a.set_create_input(input);
+    a.create.dest = Some(d.path().join("out"));
+    a.hold_after_first_file = Some(hold);
+    a.create_result_override = Some(CreateError::Moved {
+        cause: Box::new(CreateError::Pack(PackError::Io {
+            path: d.path().join("out/MyMod.bsa"),
+            source: std::io::Error::other("archive move failed"),
+        })),
+        old: Vec::new(),
+        unrepaired: Vec::new(),
+        record_name: "pack-mymod.json".into(),
+    });
+    a.create_request = true;
+    step_until(
+        &mut h,
+        "the first file",
+        |a| matches!(&a.archives.job, Job::Creating { progress, .. } if progress.files_done > 0),
+    );
+    close_event(&mut h);
+    h.run_steps(2);
+    support::widget(&h, Role::Button, "Stop and close").click();
+    h.run_steps(1);
+    assert!(h.state().archives.job_stopping());
+    release.send(()).unwrap();
+    step_until(&mut h, "the recovery result", |a| {
+        matches!(a.archives.job, Job::Created { .. })
+    });
+    assert!(!sent(&h, is_close), "the recovery report must stay visible");
+    h.get_by_label_contains("Run the same create again to finish.");
+    h.run_steps(1);
+    assert!(!sent(&h, is_close), "the pending close was cleared");
+    close_event(&mut h);
+    h.run_steps(1);
+    assert!(!sent(&h, is_cancel_close), "a new close may proceed");
+}
+
 /// While an extract runs `SdcApp::ui` keeps frames coming, so its result lands with no input; once it is done the app
 /// asks for none.
 #[test]

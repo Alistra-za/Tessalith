@@ -1232,7 +1232,7 @@ fn a_stopped_publish_says_run_the_same_create_again() {
     };
     let e = hooked(&fx.opts(), pause(Step::BeforeTarget(0), plant)).unwrap_err();
     assert!(
-        matches!(&e, CreateError::Moved { cause, old, unrepaired }
+        matches!(&e, CreateError::Moved { cause, old, unrepaired, .. }
             if matches!(cause.as_ref(), CreateError::Pack(PackError::PublishStopped { path, .. }) if *path == at)
                 && old.is_empty() && unrepaired.is_empty()),
         "{e:?}"
@@ -2007,6 +2007,71 @@ fn a_changed_recorded_archive_is_asked_about() {
 }
 
 #[test]
+fn question_shows_the_spelling_of_the_archive_it_holds() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\a.nif", b"new input");
+    put(&fx, "x.bsa", b"old archive");
+    let error = ask_with(&fx.opts(), TestHooks::default(), &mut |_| false).unwrap_err();
+    let CreateError::Declined(rows) = error else {
+        panic!("expected a question: {error:?}");
+    };
+    assert_eq!(rows[0].path, fx.dest.join("x.bsa"));
+    assert_eq!(rows[0].name, "x.bsa", "the label must match the held path");
+}
+
+fn case_twins_are_refused(written: bool) {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    if !written {
+        fx.remove(r"meshes\a\b.nif");
+    }
+    let first = fx.dest.join("X1.bsa");
+    // A distinct backing file supplies the second entry even on case-insensitive NTFS.
+    let second = fx.root.join("x1.bsa");
+    std::fs::write(&second, b"user archive").unwrap();
+    let first_bytes = std::fs::read(&first).unwrap();
+    let record = std::fs::read(fx.record_path()).unwrap();
+    let mut questions = Vec::new();
+    let result = ask_with(
+        &opts,
+        TestHooks {
+            extra_entries: vec![(fx.dest.clone(), second.clone())],
+            before_move: Some(Box::new(|name| {
+                panic!("unexpected move of {name} with two case variants")
+            })),
+            ..TestHooks::default()
+        },
+        &mut |rows| {
+            questions.extend(rows.to_vec());
+            true
+        },
+    );
+    let Err(error @ CreateError::Foreign(_)) = result else {
+        panic!("both case variants must be a hard refusal: {result:?}");
+    };
+    let text = error.to_string();
+    assert!(text.contains(&first.display().to_string()), "{text}");
+    assert!(text.contains(&second.display().to_string()), "{text}");
+    assert!(questions
+        .iter()
+        .all(|r| !r.name.eq_ignore_ascii_case("X1.bsa")));
+    assert_eq!(std::fs::read(first).unwrap(), first_bytes);
+    assert_eq!(std::fs::read(second).unwrap(), b"user archive");
+    assert_eq!(std::fs::read(fx.record_path()).unwrap(), record);
+}
+
+#[test]
+fn case_twins_at_a_stale_archive_name_are_refused() {
+    case_twins_are_refused(false);
+}
+
+#[test]
+fn case_twins_at_a_written_archive_name_are_refused() {
+    case_twins_are_refused(true);
+}
+
+#[test]
 fn the_second_question() {
     for main_first in [true, false] {
         let fx = Fx::new();
@@ -2190,6 +2255,40 @@ fn a_case_changed_own_record_is_not_a_sibling() {
         .all(|w| !w.to_ascii_lowercase().contains("pack-x.json")));
     assert!(!fx.dest.join("X1.bsa").exists());
     assert_eq!(fx.record_files(), ["X.bsa"]);
+}
+
+#[test]
+fn a_shorter_pack_keeps_a_stale_archive_claimed_by_a_case_variant_record() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    let old = fx.read("X1.bsa");
+    let own = fx.record_path();
+    let peer = fx.root.join("PACK-X.JSON");
+    let peer_bytes = std::fs::read(&own).unwrap();
+    std::fs::write(&peer, &peer_bytes).unwrap();
+    fx.add(r"textures\a\a.dds", b"one texture");
+    let report = vfs::pack::pack_with_hooks(
+        &PackOptions {
+            input: fx.input.clone(),
+            name: opts.name,
+            dest: fx.dest.clone(),
+            max_size: opts.max_size,
+            keep_main_free: false,
+            loader_plugin: false,
+        },
+        &|| false,
+        &mut |_| {},
+        TestHooks {
+            extra_entries: vec![(own.parent().unwrap().to_path_buf(), peer.clone())],
+            ..TestHooks::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(fx.dest.join("X1.bsa")).ok(), Some(old));
+    assert!(!report.removed.iter().any(|name| name == "X1.bsa"));
+    assert_eq!(fx.record_files(), ["X - Textures.bsa"]);
+    assert_eq!(std::fs::read(peer).unwrap(), peer_bytes);
 }
 
 #[test]
@@ -2414,6 +2513,7 @@ fn moved(error: CreateError) -> (CreateError, Vec<OldFile>, Vec<String>) {
             cause,
             old,
             unrepaired,
+            ..
         } => (*cause, old, unrepaired),
         other => panic!("want Moved, got {other:?}"),
     }
@@ -2541,7 +2641,7 @@ fn a_publish_that_stops_reports_every_old_file() {
     assert!(text.ends_with(retry), "{text}");
     for name in ["X - Textures.bsa", "X1.bsa"] {
         assert!(
-            text.contains(&format!("{name} is no longer recorded as Tessalith's.")),
+            text.contains(&format!("{name} is no longer recorded in pack-x.json.")),
             "{text}"
         );
     }
@@ -2612,6 +2712,76 @@ fn a_later_publish_failure_puts_the_old_archive_back_at_an_emptied_install() {
     let record = std::fs::read_to_string(fx.record_path()).unwrap();
     assert!(record.contains(&sha(&new)));
     assert!(!record.contains(&sha(&old)));
+}
+
+#[test]
+fn recovery_does_not_say_a_missing_record_keeps_the_installed_claim() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    let old = fx.read("X.bsa");
+    fx.add(r"meshes\a\a.nif", &noise(6000, 35));
+    let dest = fx.dest.clone();
+    let record = fx.record_path();
+    let hooks = pause(Step::BeforeTarget(1), move || {
+        std::fs::remove_file(dest.join("X.bsa")).unwrap();
+        std::fs::remove_file(&record).unwrap();
+        std::fs::write(dest.join("X1.bsa"), b"blocker").unwrap();
+    });
+    let error = hooked(&opts, hooks).unwrap_err();
+    let text = error.to_string();
+    assert!(!fx.record_path().exists(), "the record disappeared");
+    assert_eq!(fx.read("X.bsa"), old, "the old archive was put back");
+    assert!(!text.contains("kept the record claim"), "{text}");
+}
+
+#[test]
+fn recovery_names_the_record_releasing_its_claim_and_the_peer() {
+    let fx = Fx::new();
+    let mut peer = fx.opts();
+    peer.name = "X1".into();
+    fx.add(r"meshes\a\a.nif", b"peer archive input");
+    run(&peer).unwrap();
+    let peer_path = fx.dest.join("_sdc/pack-x1.json");
+    let peer_bytes = std::fs::read(&peer_path).unwrap();
+    let old = fx.read("X1.bsa");
+    let opts = two_mains(&fx);
+    let error = hooked(
+        &opts,
+        TestHooks {
+            before_move: Some(Box::new(|_| false)),
+            ..TestHooks::default()
+        },
+    )
+    .unwrap_err();
+    let text = error.to_string();
+    assert!(
+        text.contains("X1.bsa is no longer recorded in pack-x.json"),
+        "{text}"
+    );
+    assert!(text.contains("pack-x1.json still lists it"), "{text}");
+    assert_eq!(fx.read("X1.bsa"), old);
+    assert_eq!(std::fs::read(peer_path).unwrap(), peer_bytes);
+}
+
+#[test]
+fn recovery_does_not_promise_stale_slot_warnings_with_an_incomplete_scan() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    std::fs::write(fx.dest.join("_sdc/pack-unreadable.json"), b"invalid").unwrap();
+    fx.remove(r"meshes\a\b.nif");
+    let error = hooked(
+        &opts,
+        TestHooks {
+            before_move: Some(Box::new(|_| false)),
+            ..TestHooks::default()
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(error, CreateError::Moved { .. }));
+    let text = error.to_string();
+    assert!(!text.contains("successful retry warns"), "{text}");
 }
 
 #[test]
@@ -2705,14 +2875,12 @@ fn a_first_move_that_fails_moves_nothing() {
     assert!(unrepaired.is_empty());
     for name in ["X.bsa", "X - Textures.bsa", "X1.bsa"] {
         assert!(
-            text.contains(&format!("{name} is no longer recorded as Tessalith's.")),
+            text.contains(&format!("{name} is no longer recorded in pack-x.json.")),
             "{text}"
         );
     }
     assert!(
-        text.contains(
-            "A successful retry warns about unrecorded numbered slots it leaves in place."
-        ),
+        text.contains("A retry asks about unrecorded archives it writes."),
         "{text}"
     );
     assert_eq!(listing(&fx.dest), old);

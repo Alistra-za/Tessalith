@@ -520,7 +520,10 @@ fn create_page(ui: &mut egui::Ui, m: &mut ArchivesModel, act: &mut Option<Act>) 
         );
         archive_rows(ui, m.foreign_rows());
         ui.horizontal(|ui| {
-            let replace = ui.button(count_text("Replace", question.files.len()) + " files");
+            let replace = ui.add_enabled(
+                question.can_replace,
+                egui::Button::new(question.replace_caption.as_str()),
+            );
             if write_click(ui, &replace) {
                 *act = Some(Act::AnswerReplace(true));
             }
@@ -755,8 +758,8 @@ fn created(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>, viewport
             for plugin in &p.plugins {
                 ui.label(format!("Wrote {plugin}"));
             }
-            if !r.replaced.is_empty() {
-                ui.label(format!("Replaced: {}", r.replaced.join(", ")));
+            if let Some(summary) = m.replaced_summary.as_deref() {
+                ui.label(summary);
             }
             for name in &p.removed {
                 ui.label(format!("Removed {name}"));
@@ -781,6 +784,9 @@ fn created(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>, viewport
         }
         Err(CreateFailure::Cancelled) => {
             ui.colored_label(warn, "Cancelled");
+        }
+        Err(CreateFailure::Moved(message)) => {
+            ui.colored_label(error, message.as_str());
         }
         Err(CreateFailure::Other { message, loose: l }) => {
             ui.colored_label(error, message.as_str());

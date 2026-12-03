@@ -266,6 +266,8 @@ pub enum ForeignWhy {
     Changed,
     /// A link or a folder.
     NotAFile,
+    /// Distinct entries share this ASCII-folded archive name.
+    AmbiguousName,
     /// The record accepts its bytes.
     Recorded,
 }
@@ -277,6 +279,7 @@ impl std::fmt::Display for ForeignWhy {
             ForeignWhy::Changed => "changed since Tessalith wrote it",
             ForeignWhy::Recorded => "Tessalith wrote it",
             ForeignWhy::NotAFile => "a link or a folder, not a file",
+            ForeignWhy::AmbiguousName => "multiple entries have this archive name ignoring case",
         })
     }
 }
@@ -286,7 +289,7 @@ impl std::fmt::Display for ForeignWhy {
 pub struct ForeignFile {
     pub name: String,
     pub path: PathBuf,
-    /// `None` for a link or a folder.
+    /// `None` when the entry is refused without reading it.
     pub seen: Option<Seen>,
     pub why: ForeignWhy,
     /// Validated peer record filenames that claim this archive name.
@@ -312,6 +315,7 @@ pub struct OldFile {
     pub name: String,
     pub live: PathBuf,
     pub state: OldState,
+    pub also_listed_by: Vec<String>,
 }
 
 impl CreateReport {
@@ -336,12 +340,13 @@ pub enum CreateError {
     Foreign(Vec<ForeignFile>),
     #[error("{}", declined_text(.0))]
     Declined(Vec<ForeignFile>),
-    #[error("{}", moved_text(cause, old, unrepaired))]
+    #[error("{}", moved_text(cause, old, unrepaired, record_name))]
     Moved {
         #[source]
         cause: Box<CreateError>,
         old: Vec<OldFile>,
         unrepaired: Vec<String>,
+        record_name: String,
     },
     /// Shared pipeline errors before Create releases its claims, including cancellation.
     #[error("{}", create_text(.0))]
@@ -447,7 +452,12 @@ fn create_pack_text(e: &PackError, show_empty: bool) -> String {
     }
 }
 
-fn moved_text(cause: &CreateError, old: &[OldFile], unrepaired: &[String]) -> String {
+fn moved_text(
+    cause: &CreateError,
+    old: &[OldFile],
+    unrepaired: &[String],
+    record_name: &str,
+) -> String {
     use std::fmt::Write as _;
     let show_empty = old.iter().all(|f| f.state == OldState::InPlace);
     let (mut text, written) = match cause {
@@ -501,22 +511,17 @@ fn moved_text(cause: &CreateError, old: &[OldFile], unrepaired: &[String]) -> St
     let mut unrecorded_live = false;
     for file in old {
         let name = &file.name;
-        if was_installed(written, name) {
-            if !matches!(file.state, OldState::Replaced { .. }) {
-                let _ = write!(
-                    text,
-                    "\nRecovery kept the record claim for the new archive at {name}."
-                );
-            }
-        } else if !unrepaired.iter().any(|n| n.eq_ignore_ascii_case(name)) {
-            let _ = write!(text, "\n{name} is no longer recorded as Tessalith's.");
+        if !was_installed(written, name) && !unrepaired.iter().any(|n| n.eq_ignore_ascii_case(name))
+        {
+            let _ = write!(text, "\n{name} is no longer recorded in {record_name}.");
             unrecorded_live |= matches!(file.state, OldState::PutBack { .. } | OldState::InPlace);
+        }
+        for record in &file.also_listed_by {
+            let _ = write!(text, "\n{record} still lists it ({name}).");
         }
     }
     if unrecorded_live {
-        text.push_str(
-            "\nA retry asks about unrecorded archives it writes. A successful retry warns about unrecorded numbered slots it leaves in place.",
-        );
+        text.push_str("\nA retry asks about unrecorded archives it writes.");
     }
     let _ = write!(text, "\n{CREATE_AGAIN}");
     text
@@ -828,6 +833,8 @@ pub enum Fault {
 #[cfg(feature = "fault-inject")]
 pub struct TestHooks {
     pub fault: Fault,
+    /// Additional directory entries backed by files elsewhere, for case-sensitive listing fixtures.
+    pub extra_entries: Vec<(PathBuf, PathBuf)>,
     pub max_entry: Option<usize>,
     pub max_files: Option<usize>,
     /// The first run id tried (its folder in `_sdc\displaced\` may already exist).
@@ -846,6 +853,7 @@ impl Default for TestHooks {
     fn default() -> Self {
         Self {
             fault: Fault::None,
+            extra_entries: Vec::new(),
             max_entry: None,
             max_files: None,
             run_id: None,
@@ -882,6 +890,8 @@ struct Hooks {
     #[cfg(feature = "fault-inject")]
     fault: Fault,
     #[cfg(feature = "fault-inject")]
+    extra_entries: Vec<(PathBuf, PathBuf)>,
+    #[cfg(feature = "fault-inject")]
     create: CreateHooks,
     max_entry: usize,
     max_files: usize,
@@ -895,6 +905,8 @@ impl Default for Hooks {
             #[cfg(feature = "fault-inject")]
             fault: Fault::None,
             #[cfg(feature = "fault-inject")]
+            extra_entries: Vec::new(),
+            #[cfg(feature = "fault-inject")]
             create: CreateHooks::default(),
             max_entry: MAX_ENTRY,
             max_files: MAX_FILES,
@@ -905,6 +917,21 @@ impl Default for Hooks {
 }
 
 impl Hooks {
+    fn entries<'a>(
+        &'a self,
+        dir: &'a Path,
+    ) -> io::Result<impl Iterator<Item = io::Result<PathBuf>> + 'a> {
+        let entries = std::fs::read_dir(dir)?.map(|entry| entry.map(|entry| entry.path()));
+        #[cfg(feature = "fault-inject")]
+        let entries = entries.chain(
+            self.extra_entries
+                .iter()
+                .filter(move |(parent, _)| parent == dir)
+                .map(|(_, path)| Ok(path.clone())),
+        );
+        Ok(entries)
+    }
+
     fn adjust_seen(&self, _seen: &mut Seen) {
         #[cfg(feature = "fault-inject")]
         if self.create.hide_modified {
@@ -981,6 +1008,7 @@ impl From<TestHooks> for Hooks {
     fn from(hooks: TestHooks) -> Hooks {
         let mut h = Hooks {
             fault: hooks.fault,
+            extra_entries: hooks.extra_entries,
             create: CreateHooks {
                 hide_modified: hooks.hide_modified,
                 before_let_go: hooks.before_let_go,
@@ -1207,13 +1235,16 @@ fn pack_impl(
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(io_at(&record_path)(e).into()),
         _ => {}
     }
-    let (record, found) = match std::fs::read(&record_path) {
-        Ok(b) => {
+    let (record, found, own_record) = match std::fs::File::open(&record_path) {
+        Ok(mut file) => {
+            let id = record::file_id(&file).map_err(io_at(&record_path))?;
+            let mut b = Vec::new();
+            file.read_to_end(&mut b).map_err(io_at(&record_path))?;
             let r = record::validate(&b, &job.name)
                 .map_err(|why| PackError::BadRecord(record_path.clone(), why))?;
-            (Some(r), Some(b))
+            (Some(r), Some(b), Some(id))
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (None, None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (None, None, None),
         Err(e) => return Err(io_at(&record_path)(e).into()),
     };
     let base = record
@@ -1226,7 +1257,8 @@ fn pack_impl(
             &dirs,
             &base,
             record.as_ref(),
-            &record_path,
+            own_record,
+            hooks,
         )?)
     } else {
         None
@@ -1478,7 +1510,7 @@ fn pack_impl(
         let claims = if let Some(check) = &archive_check {
             &check.claims
         } else {
-            pack_claims = record::other_claims(&dirs.sdc, &record_path);
+            pack_claims = record::other_claims(hooks.entries(&dirs.sdc), own_record);
             &pack_claims
         };
         stale_files.retain(|f| !claims.protect(&f.file));
@@ -1526,7 +1558,7 @@ fn pack_impl(
             record: record_file,
         }
         .replace(record.as_ref(), held, targets, stale, hooks, &mut notes)?;
-        check.warn_after_success(&base, &names, &mut notes);
+        check.warn_after_success(&names, hooks, &mut notes);
         published
     } else {
         if cancelled() {
@@ -1601,77 +1633,98 @@ fn is_archive(name: &str) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("bsa"))
 }
 
-fn archive_inventory(dest: &Path, base: &str) -> Result<Vec<(String, bool)>, PackError> {
+fn archive_inventory(
+    dest: &Path,
+    base: &str,
+    hooks: &Hooks,
+) -> Result<Vec<(PathBuf, bool)>, PackError> {
     let mut inventory = Vec::new();
-    for entry in std::fs::read_dir(dest).map_err(io_at(dest))? {
-        let entry = entry.map_err(io_at(dest))?;
-        let file = entry.file_name();
-        let Some(name) = file
-            .to_str()
-            .filter(|n| is_archive(n) && record::owned(base, n))
-        else {
+    for entry in hooks.entries(dest).map_err(io_at(dest))? {
+        let path = entry.map_err(io_at(dest))?;
+        if !path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| is_archive(n) && record::owned(base, n))
+        {
             continue;
-        };
-        let path = entry.path();
+        }
         let meta = match std::fs::symlink_metadata(&path) {
             Ok(m) => m,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(io_at(&path)(e)),
         };
-        inventory.push((name.to_owned(), meta.is_file() && !is_link(&meta)));
+        inventory.push((path, meta.is_file() && !is_link(&meta)));
+    }
+    Ok(inventory)
+}
+
+type ArchiveInventory = HashMap<String, Vec<(PathBuf, bool)>>;
+
+fn folded_inventory(dest: &Path, base: &str, hooks: &Hooks) -> Result<ArchiveInventory, PackError> {
+    let mut inventory = ArchiveInventory::new();
+    for (path, regular) in archive_inventory(dest, base, hooks)? {
+        inventory
+            .entry(archive_name(&path).to_ascii_lowercase())
+            .or_default()
+            .push((path, regular));
     }
     Ok(inventory)
 }
 
 struct ArchiveCheck<'a> {
     dirs: &'a Dirs,
+    base: &'a str,
     record: Option<&'a Record>,
     claims: record::OtherClaims,
-    inventory: HashMap<String, (String, bool)>,
+    inventory: ArchiveInventory,
     first: HashMap<String, ForeignFile>,
 }
 
 impl<'a> ArchiveCheck<'a> {
     fn start(
         dirs: &'a Dirs,
-        base: &str,
+        base: &'a str,
         record: Option<&'a Record>,
-        path: &Path,
+        own: Option<record::FileId>,
+        hooks: &Hooks,
     ) -> Result<Self, PackError> {
         Ok(Self {
             dirs,
+            base,
             record,
-            inventory: archive_inventory(&dirs.dest, base)?
-                .into_iter()
-                .map(|(name, regular)| (name.to_ascii_lowercase(), (name, regular)))
-                .collect(),
-            claims: record::other_claims(&dirs.sdc, path),
+            inventory: folded_inventory(&dirs.dest, base, hooks)?,
+            claims: record::other_claims(hooks.entries(&dirs.sdc), own),
             first: HashMap::new(),
         })
     }
 
-    fn was_regular(&self, name: &str) -> bool {
-        self.inventory
-            .get(&name.to_ascii_lowercase())
-            .is_some_and(|(_, regular)| *regular)
-    }
-
-    fn path(&self, name: &str) -> PathBuf {
-        let spelling = self
-            .inventory
-            .get(&name.to_ascii_lowercase())
-            .map_or(name, |(name, _)| name);
-        self.dirs.dest.join(spelling)
-    }
-
-    fn row(&self, name: &str, seen: Option<Seen>, why: ForeignWhy) -> ForeignFile {
+    fn row(&self, path: PathBuf, seen: Option<Seen>, why: ForeignWhy) -> ForeignFile {
+        let name = archive_name(&path).to_owned();
         ForeignFile {
-            name: name.to_owned(),
-            path: self.path(name),
+            also_listed_by: self.claims.records(&name).to_vec(),
+            name,
+            path,
             seen,
             why,
-            also_listed_by: self.claims.records(name).to_vec(),
         }
+    }
+
+    fn refuse_conflicts<'n>(
+        &self,
+        inventory: &ArchiveInventory,
+        names: impl Iterator<Item = &'n str>,
+    ) -> Result<(), CreateError> {
+        let mut refusals: Vec<_> = names
+            .filter_map(|name| inventory.get(&name.to_ascii_lowercase()))
+            .filter(|entries| entries.len() > 1)
+            .flatten()
+            .map(|(path, _)| self.row(path.clone(), None, ForeignWhy::AmbiguousName))
+            .collect();
+        if refusals.is_empty() {
+            return Ok(());
+        }
+        refusals.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        Err(CreateError::Foreign(refusals))
     }
 
     fn reason(&self, name: &str, tuple: &Tuple) -> ForeignWhy {
@@ -1699,20 +1752,21 @@ impl<'a> ArchiveCheck<'a> {
         if !names.iter().any(|n| n.eq_ignore_ascii_case(&main)) {
             names.push(&main);
         }
+        self.refuse_conflicts(&self.inventory, names.iter().copied())?;
         let mut rows = Vec::new();
         for name in names {
+            let key = name.to_ascii_lowercase();
+            let Some([(path, true)]) = self.inventory.get(&key).map(Vec::as_slice) else {
+                continue;
+            };
             // A peer-protected slot can be stale. Only the main slot is certain before the fill.
-            if !self.was_regular(name)
-                || (!name.eq_ignore_ascii_case(&main) && self.claims.protect(name))
-            {
+            if !name.eq_ignore_ascii_case(&main) && self.claims.protect(name) {
                 continue;
             }
-            let path = self.path(name);
-            if let Look::File(mut seen, tuple) = look_and_hash(&path).map_err(io_at(&path))? {
+            if let Look::File(mut seen, tuple) = look_and_hash(path).map_err(io_at(path))? {
                 hooks.adjust_seen(&mut seen);
-                let key = name.to_ascii_lowercase();
                 let comparable = seen.modified.is_some();
-                let row = self.row(name, Some(seen), self.reason(name, &tuple));
+                let row = self.row(path.clone(), Some(seen), self.reason(name, &tuple));
                 if comparable {
                     rows.push(row.clone());
                 }
@@ -1737,13 +1791,17 @@ impl<'a> ArchiveCheck<'a> {
             .flat_map(|r| &r.files)
             .map(|f| &f.file)
             .filter(|name| is_archive(name) && !wrote.contains(&name.to_ascii_lowercase()));
+        let relevant = || names.iter().chain(stale.clone()).map(String::as_str);
+        let current = folded_inventory(&self.dirs.dest, self.base, hooks)?;
+        self.refuse_conflicts(&self.inventory, relevant())?;
+        self.refuse_conflicts(&current, relevant())?;
         let mut approved = Vec::new();
         let mut late = Vec::new();
         let mut refusals = Vec::new();
         for (name, written) in names
             .iter()
             .map(|name| (name, true))
-            .chain(stale.map(|name| (name, false)))
+            .chain(stale.clone().map(|name| (name, false)))
         {
             if !written && self.claims.protect(name) {
                 let records = self.claims.records(name);
@@ -1757,11 +1815,19 @@ impl<'a> ArchiveCheck<'a> {
                 ));
                 continue;
             }
-            let path = self.path(name);
+            let key = name.to_ascii_lowercase();
+            let initial = self.inventory.get(&key).and_then(|entries| entries.first());
+            let path = current
+                .get(&key)
+                .and_then(|entries| entries.first())
+                .or(initial)
+                .map_or_else(|| self.dirs.dest.join(name), |(path, _)| path.clone());
+            let was_regular =
+                initial.is_some_and(|(initial_path, regular)| *regular && *initial_path == path);
             let (file, meta) = match record::open_entry(&path).map_err(io_at(&path))? {
                 Opened::Nothing => continue,
                 Opened::LinkOrFolder if written => {
-                    refusals.push(self.row(name, None, ForeignWhy::NotAFile));
+                    refusals.push(self.row(path, None, ForeignWhy::NotAFile));
                     continue;
                 }
                 Opened::LinkOrFolder => {
@@ -1776,23 +1842,23 @@ impl<'a> ArchiveCheck<'a> {
             };
             hooks.adjust_seen(&mut seen);
             if seen.modified.is_none() {
-                refusals.push(self.row(name, Some(seen), ForeignWhy::Changed));
+                refusals.push(self.row(path, Some(seen), ForeignWhy::Changed));
                 continue;
             }
-            let first = self.first.get(&name.to_ascii_lowercase());
-            if !self.was_regular(name) {
+            let first = self.first.get(&key);
+            if !was_regular {
                 if written {
-                    refusals.push(self.row(name, Some(seen), ForeignWhy::NotOurs));
+                    refusals.push(self.row(path, Some(seen), ForeignWhy::NotOurs));
                 } else {
                     warn_kept_stale(warnings, name);
                 }
             } else if first.is_some_and(|row| row.seen.as_ref() != Some(&seen)) {
-                refusals.push(self.row(name, Some(seen), ForeignWhy::Changed));
+                refusals.push(self.row(path, Some(seen), ForeignWhy::Changed));
             } else if let Some(row) = first {
                 approved.push((row.clone(), written));
             } else if written {
                 let tuple = record::hash_read(&file).map_err(io_at(&path))?;
-                let row = self.row(name, Some(seen), self.reason(name, &tuple));
+                let row = self.row(path, Some(seen), self.reason(name, &tuple));
                 late.push(row.clone());
                 approved.push((row, true));
             } else {
@@ -1803,6 +1869,10 @@ impl<'a> ArchiveCheck<'a> {
             return Err(CreateError::Foreign(refusals));
         }
         ask_archives(ask, cancelled, &late)?;
+        if !late.is_empty() {
+            let current = folded_inventory(&self.dirs.dest, self.base, hooks)?;
+            self.refuse_conflicts(&current, relevant())?;
+        }
         let first_written = names
             .iter()
             .filter_map(|name| self.first.get(&name.to_ascii_lowercase()));
@@ -1826,7 +1896,7 @@ impl<'a> ArchiveCheck<'a> {
                 publish::Hold::Missing => {}
                 publish::Hold::NotAFile => {
                     return Err(CreateError::Foreign(vec![self.row(
-                        &row.name,
+                        row.path,
                         None,
                         ForeignWhy::NotAFile,
                     )]));
@@ -1851,7 +1921,7 @@ impl<'a> ArchiveCheck<'a> {
                         || seen.len != tuple.size
                     {
                         return Err(CreateError::Foreign(vec![self.row(
-                            &row.name,
+                            row.path,
                             Some(seen),
                             ForeignWhy::Changed,
                         )]));
@@ -1870,7 +1940,7 @@ impl<'a> ArchiveCheck<'a> {
         Ok(held)
     }
 
-    fn warn_after_success(&self, base: &str, names: &[String], warnings: &mut Vec<String>) {
+    fn warn_after_success(&self, names: &[String], hooks: &Hooks, warnings: &mut Vec<String>) {
         for record in &self.claims.unreadable {
             warnings.push(format!("could not check ownership in {record}"));
         }
@@ -1878,7 +1948,7 @@ impl<'a> ArchiveCheck<'a> {
             warnings.push("could not check all other pack records".into());
             return;
         }
-        let mut entries = match archive_inventory(&self.dirs.dest, base) {
+        let mut entries = match archive_inventory(&self.dirs.dest, self.base, hooks) {
             Ok(entries) => entries,
             Err(e) => {
                 warnings.push(format!("could not list unrecorded archives: {e}"));
@@ -1886,15 +1956,22 @@ impl<'a> ArchiveCheck<'a> {
             }
         };
         entries.sort_unstable();
-        for (name, regular) in entries {
+        for (path, regular) in entries {
+            let name = archive_name(&path);
             if regular
-                && !names.iter().any(|n| n.eq_ignore_ascii_case(&name))
-                && self.claims.records(&name).is_empty()
+                && !names.iter().any(|n| n.eq_ignore_ascii_case(name))
+                && self.claims.records(name).is_empty()
             {
                 warnings.push(format!("{name} is here and is not recorded as Tessalith's"));
             }
         }
     }
+}
+
+fn archive_name(path: &Path) -> &str {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .expect("an archive path has a UTF-8 file name")
 }
 
 fn warn_kept_stale(warnings: &mut Vec<String>, name: &str) {
@@ -2106,12 +2183,14 @@ impl CreatePublish<'_> {
                 name: row.name,
                 live: row.path,
                 state,
+                also_listed_by: row.also_listed_by,
             });
         }
         old.extend(in_place.into_iter().map(|row| OldFile {
             name: row.name,
             live: row.path,
             state: OldState::InPlace,
+            also_listed_by: row.also_listed_by,
         }));
 
         if !unrepaired.is_empty() && self.repair_record(&cause, provisional, &unrepaired) {
@@ -2121,6 +2200,13 @@ impl CreatePublish<'_> {
             cause: Box::new(cause.into()),
             old,
             unrepaired,
+            record_name: self
+                .record
+                .path
+                .file_name()
+                .expect("the record has a file name")
+                .to_string_lossy()
+                .into_owned(),
         }
     }
 

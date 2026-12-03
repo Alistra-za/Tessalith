@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// One accepted version of a file: its SHA-256 (64 lowercase hex digits) and size.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -105,26 +105,27 @@ impl OtherClaims {
     }
 }
 
-pub(super) fn other_claims(dir: &Path, own: &Path) -> OtherClaims {
+pub(super) fn other_claims(
+    entries: io::Result<impl Iterator<Item = io::Result<PathBuf>>>,
+    own: Option<FileId>,
+) -> OtherClaims {
     let mut claims = OtherClaims {
         by_output: HashMap::new(),
         unreadable: Vec::new(),
         complete: true,
     };
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = entries else {
         claims.complete = false;
         return claims;
     };
-    let own = own.file_name();
     for entry in entries {
-        let Ok(entry) = entry else {
+        let Ok(path) = entry else {
             claims.complete = false;
             continue;
         };
-        let file = entry.file_name();
-        if own.is_some_and(|own| file.eq_ignore_ascii_case(own)) {
+        let Some(file) = path.file_name() else {
             continue;
-        }
+        };
         let file = file.to_string_lossy();
         let folded = file.to_ascii_lowercase();
         let Some(name) = folded
@@ -134,12 +135,17 @@ pub(super) fn other_claims(dir: &Path, own: &Path) -> OtherClaims {
             continue;
         };
         let mut bytes = Vec::new();
-        let record = match open_entry(&entry.path()) {
+        let record = match open_entry(&path) {
             Ok(Opened::Nothing) => continue,
-            Ok(Opened::File(mut f, _)) => f
-                .read_to_end(&mut bytes)
-                .ok()
-                .and_then(|_| validate(&bytes, name).ok()),
+            Ok(Opened::File(mut f, _)) => {
+                // A case variant can be either the same file or a separate record on Windows.
+                if own.is_some_and(|own| file_id(&f).ok() == Some(own)) {
+                    continue;
+                }
+                f.read_to_end(&mut bytes)
+                    .ok()
+                    .and_then(|_| validate(&bytes, name).ok())
+            }
             _ => None,
         };
         if let Some(record) = record {
@@ -276,7 +282,20 @@ fn input_reparse_is_link(
 }
 
 #[cfg(windows)]
-fn file_id(file: &std::fs::File) -> io::Result<(u32, u32, u32)> {
+pub(super) type FileId = (u32, u32, u32);
+
+#[cfg(not(windows))]
+pub(super) type FileId = (u64, u64);
+
+#[cfg(not(windows))]
+pub(super) fn file_id(file: &std::fs::File) -> io::Result<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = file.metadata()?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(windows)]
+pub(super) fn file_id(file: &std::fs::File) -> io::Result<FileId> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,

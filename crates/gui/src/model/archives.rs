@@ -173,14 +173,16 @@ impl DraftCheck {
     }
 }
 
-/// A Create that did not publish.
+/// An unsuccessful Create result.
 #[derive(Debug, Clone)]
 pub enum CreateFailure {
     /// Files in the way; nothing was written.
     Foreign(Vec<ForeignFile>),
     Declined(Vec<ForeignFile>),
     Cancelled,
-    /// Everything else, with the loose files of a run that had nothing to pack. A stopped publish keeps its full text.
+    /// A stopped publication needs its full recovery report.
+    Moved(String),
+    /// Everything else, with the loose files of a run that had nothing to pack.
     Other {
         message: String,
         loose: Vec<Loose>,
@@ -196,7 +198,8 @@ impl From<CreateError> for CreateFailure {
             // `create`'s own word, never the flag: a cancel that came once publishing had started is no cancel.
             CreateError::Pack(PackError::Cancelled) => CreateFailure::Cancelled,
             CreateError::NothingToPack { loose, .. } => CreateFailure::Other { message, loose },
-            CreateError::Pack(_) | CreateError::Moved { .. } => CreateFailure::Other {
+            CreateError::Moved { .. } => CreateFailure::Moved(message),
+            CreateError::Pack(_) => CreateFailure::Other {
                 message,
                 loose: Vec::new(),
             },
@@ -270,45 +273,54 @@ pub fn created_text(a: &ArchiveSummary) -> String {
 
 /// One file in a Create's way: `<path> - <why>`, then its size and local date and time when it is a file.
 pub fn foreign_text(f: &ForeignFile) -> String {
-    archive_row(format!("{} - {}", f.path.display(), f.why), f)
+    archive_row(format!("{} - {}", f.path.display(), f.why), f, false).0
 }
 
-fn question_text(f: &ForeignFile) -> String {
+fn question_row(f: &ForeignFile) -> (String, bool) {
     let row = if matches!(f.why, ForeignWhy::NotOurs) {
         format!("{} - Tessalith did not write it", f.name)
     } else {
         format!("{} - {}", f.name, f.why)
     };
-    archive_row(row, f)
+    archive_row(row, f, true)
 }
 
-fn archive_row(mut s: String, f: &ForeignFile) -> String {
+fn archive_row(mut s: String, f: &ForeignFile, needs_time: bool) -> (String, bool) {
     if let Some(seen) = &f.seen {
         s.push_str(" · ");
         s.push_str(&super::out_size::human(seen.len));
-        if let Some(t) = seen.modified.and_then(local_date_time) {
-            s.push_str(" · ");
-            s.push_str(&t);
-        }
+    }
+    let modified = f.seen.as_ref().and_then(|seen| seen.modified);
+    let time = modified.and_then(local_date_time);
+    if let Some(time) = &time {
+        s.push_str(" · ");
+        s.push_str(time);
+    } else if needs_time || modified.is_some() {
+        s.push_str(" · Time unavailable");
     }
     for record in &f.also_listed_by {
         s.push_str(" · ");
         s.push_str(record);
         s.push_str(" also lists it");
     }
-    s
+    (s, time.is_some())
 }
 
-/// `YYYY-MM-DD HH:MM` in the local time zone, with that date's daylight saving; `None` before 1970 or when Windows
-/// cannot convert it.
+fn unix_nanoseconds(t: std::time::SystemTime) -> i128 {
+    match t.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => d.as_nanos() as i128,
+        Err(e) => -(e.duration().as_nanos() as i128),
+    }
+}
+
+/// `YYYY-MM-DD HH:MM` in the local time zone, with that date's daylight saving when Windows can convert it.
 #[cfg(windows)]
 pub fn local_date_time(t: std::time::SystemTime) -> Option<String> {
     use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
     use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
-    /// Seconds from 1601-01-01 (where a FILETIME's 100 ns ticks start) to 1970-01-01.
-    const FROM_1601: u64 = 11_644_473_600;
-    let d = t.duration_since(std::time::UNIX_EPOCH).ok()?;
-    let ticks = (d.as_secs() + FROM_1601) * 10_000_000 + u64::from(d.subsec_nanos() / 100);
+    /// FILETIME counts 100 ns ticks since 1601-01-01.
+    const EPOCH_TICKS: i128 = 116_444_736_000_000_000;
+    let ticks = u64::try_from(EPOCH_TICKS + unix_nanoseconds(t).div_euclid(100)).ok()?;
     let ft = FILETIME {
         dwLowDateTime: ticks as u32,
         dwHighDateTime: (ticks >> 32) as u32,
@@ -331,9 +343,9 @@ pub fn local_date_time(t: std::time::SystemTime) -> Option<String> {
 /// shortcut: UTC off Windows (the GUI ships for Windows only); use the platform's local time when it ships elsewhere.
 #[cfg(not(windows))]
 pub fn local_date_time(t: std::time::SystemTime) -> Option<String> {
-    let s = t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    let s = unix_nanoseconds(t).div_euclid(1_000_000_000);
     // Days to a civil date (Howard Hinnant's algorithm).
-    let z = (s / 86_400) as i64 + 719_468;
+    let z = s.div_euclid(86_400) + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
@@ -341,11 +353,11 @@ pub fn local_date_time(t: std::time::SystemTime) -> Option<String> {
     let mp = (5 * doy + 2) / 153;
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
+    let year = yoe + era * 400 + i128::from(month <= 2);
     Some(format!(
         "{year:04}-{month:02}-{day:02} {:02}:{:02}",
-        s / 3600 % 24,
-        s / 60 % 60
+        s.div_euclid(3600).rem_euclid(24),
+        s.div_euclid(60).rem_euclid(60)
     ))
 }
 
@@ -361,6 +373,8 @@ pub struct ExtractRequest {
 pub struct Question {
     pub files: Vec<ForeignFile>,
     reply: Sender<bool>,
+    pub(crate) replace_caption: String,
+    pub(crate) can_replace: bool,
 }
 
 /// The page's archive job.
@@ -792,6 +806,7 @@ pub struct ArchivesModel {
     offered: usize,
     /// Create's question or refusal rows, formatted when they land so frames do no local time conversion.
     foreign_rows: Vec<String>,
+    pub(crate) replaced_summary: Option<String>,
     /// The Create tab's fields.
     pub create: CreateDraft,
     /// The Create button's click, taken by `SdcApp::ui` (`take_create_request`), which saves the rules first.
@@ -823,6 +838,9 @@ pub struct ArchivesModel {
     /// Tests: the ask waits here before sending its first question.
     #[cfg(feature = "test-hooks")]
     pub hold_before_question: Option<Receiver<()>>,
+    /// Tests: substitute a result after the worker reaches its normal result send.
+    #[cfg(feature = "test-hooks")]
+    pub create_result_override: Option<CreateError>,
     /// Tests: the next job's worker ends without sending its result.
     #[cfg(feature = "test-hooks")]
     pub drop_result: bool,
@@ -1371,6 +1389,8 @@ impl ArchivesModel {
         #[cfg(not(feature = "test-hooks"))]
         let hold_before_question: Option<Receiver<()>> = None;
         #[cfg(feature = "test-hooks")]
+        let create_result_override = self.create_result_override.take();
+        #[cfg(feature = "test-hooks")]
         let drop_result = std::mem::take(&mut self.drop_result);
         #[cfg(not(feature = "test-hooks"))]
         let drop_result = false;
@@ -1383,6 +1403,8 @@ impl ArchivesModel {
                 &opts,
                 &|| cancel.load(Ordering::Relaxed),
                 &mut |p| {
+                    // The unbounded channel keeps the worker from waiting for the UI. A failed send
+                    // means the receiver was dropped with the job, so there is nothing to notify.
                     let _ = tx.send(JobMsg::Progress(p));
                     if let Some(h) = hold.take() {
                         let _ = h.recv();
@@ -1396,6 +1418,8 @@ impl ArchivesModel {
                     let question = Question {
                         files: files.to_vec(),
                         reply,
+                        replace_caption: String::new(),
+                        can_replace: false,
                     };
                     tx.send(JobMsg::Question(question)).is_ok() && answer.recv().unwrap_or(false)
                 },
@@ -1403,6 +1427,8 @@ impl ArchivesModel {
             if drop_result {
                 return;
             }
+            #[cfg(feature = "test-hooks")]
+            let r = create_result_override.map_or(r, Err);
             let _ = tx.send(JobMsg::Created(r.map_err(CreateFailure::from)));
         };
         match std::thread::Builder::new()
@@ -1634,6 +1660,9 @@ impl ArchivesModel {
         let Job::Creating { question, .. } = &mut self.job else {
             return;
         };
+        if replace && question.as_ref().is_some_and(|q| !q.can_replace) {
+            return;
+        }
         if let Some(question) = question.take() {
             let _ = question.reply.send(replace);
         }
@@ -1745,9 +1774,20 @@ impl ArchivesModel {
                     }
                 }
                 Ok(JobMsg::Question(_)) if self.job_stopping() => {}
-                Ok(JobMsg::Question(new)) => {
+                Ok(JobMsg::Question(mut new)) => {
                     if let Job::Creating { question, .. } = &mut self.job {
-                        self.foreign_rows = new.files.iter().map(question_text).collect();
+                        let mut can_replace = true;
+                        self.foreign_rows = new
+                            .files
+                            .iter()
+                            .map(|file| {
+                                let (row, shows_time) = question_row(file);
+                                can_replace &= shows_time;
+                                row
+                            })
+                            .collect();
+                        new.can_replace = can_replace;
+                        new.replace_caption = count_text("Replace", new.files.len()) + " files";
                         *question = Some(new);
                         changed = true;
                     }
@@ -1793,9 +1833,21 @@ impl ArchivesModel {
 
     fn create_ended(&mut self, result: Result<CreateReport, CreateFailure>) {
         self.join_worker();
+        if matches!(&result, Err(CreateFailure::Moved(_))) && self.close_after {
+            self.close_after = false;
+            self.set_tab(PageTab::Create);
+        }
+        self.replaced_summary = match &result {
+            Ok(report) if !report.replaced.is_empty() => {
+                Some(format!("Replaced: {}", report.replaced.join(", ")))
+            }
+            _ => None,
+        };
         self.foreign_rows = match &result {
             Err(CreateFailure::Foreign(files)) => files.iter().map(foreign_text).collect(),
-            Err(CreateFailure::Declined(files)) => files.iter().map(question_text).collect(),
+            Err(CreateFailure::Declined(files)) => {
+                files.iter().map(|file| question_row(file).0).collect()
+            }
             _ => Vec::new(),
         };
         if let Job::Creating { options, .. } = std::mem::take(&mut self.job) {
@@ -1829,5 +1881,89 @@ impl Drop for ArchivesModel {
             self.job_rx = None;
             self.join_worker();
         }
+    }
+}
+
+#[cfg(test)]
+mod consent_tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    fn queued_question() -> (tempfile::TempDir, ArchivesModel, Question) {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("MyMod");
+        let dest = dir.path().join("out");
+        std::fs::create_dir_all(input.join("meshes")).unwrap();
+        std::fs::write(input.join("meshes/a.nif"), b"new archive input").unwrap();
+        std::fs::create_dir(&dest).unwrap();
+        std::fs::write(dest.join("MyMod.bsa"), b"old archive").unwrap();
+        let mut model = ArchivesModel::default();
+        model.set_create_input(input);
+        model.create.dest = Some(dest);
+        model.refresh_check();
+        model.start_create();
+        let message = model
+            .job_rx
+            .as_ref()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5));
+        let Ok(JobMsg::Question(question)) = message else {
+            panic!("the worker must queue its question before any progress");
+        };
+        (dir, model, question)
+    }
+
+    #[test]
+    fn dropping_the_model_releases_queued_and_displayed_questions() {
+        for displayed in [false, true] {
+            let (done, finished) = channel();
+            let thread = std::thread::spawn(move || {
+                let (_dir, mut model, question) = queued_question();
+                // Put the reply sender back in the queue while its worker still waits for the answer.
+                let (tx, rx) = channel();
+                assert!(tx.send(JobMsg::Question(question)).is_ok());
+                model.job_rx = Some(rx);
+                if displayed {
+                    model.poll();
+                    assert!(matches!(
+                        model.job,
+                        Job::Creating {
+                            question: Some(_),
+                            ..
+                        }
+                    ));
+                }
+                drop(model);
+                done.send(()).unwrap();
+            });
+            assert!(
+                finished.recv_timeout(Duration::from_secs(10)).is_ok(),
+                "drop stalled with displayed={displayed}"
+            );
+            thread.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_row_without_a_time_cannot_be_approved() {
+        let (_dir, mut model, mut question) = queued_question();
+        question.files[0].seen.as_mut().unwrap().modified = None;
+        let (tx, rx) = channel();
+        assert!(tx.send(JobMsg::Question(question)).is_ok());
+        model.job_rx = Some(rx);
+        model.poll();
+        model.answer_replace(true);
+        assert!(
+            matches!(
+                model.job,
+                Job::Creating {
+                    question: Some(_),
+                    ..
+                }
+            ),
+            "the question must not accept a yes without a displayed time"
+        );
+        assert!(model.foreign_rows()[0].contains("Time unavailable"));
     }
 }

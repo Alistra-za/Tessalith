@@ -574,11 +574,13 @@ mod tests {
                 state: OldState::PutBack {
                     kept_at: "release/_sdc/displaced/run/x.bsa".into(),
                 },
+                also_listed_by: vec!["pack-peer.json".into()],
             }],
             unrepaired: vec!["x1.bsa".into(), "x2.bsa".into()],
+            record_name: "pack-x.json".into(),
         });
         let lines: Vec<_> = text.lines().collect();
-        assert_eq!(lines.len(), 6, "{text}");
+        assert_eq!(lines.len(), 7, "{text}");
         assert!(lines[0].contains("cancelled"), "{text}");
         assert!(lines[1].contains("release/x.bsa"), "{text}");
         assert!(
@@ -589,12 +591,13 @@ mod tests {
             lines[2],
             "Archives possibly still recorded although not installed: x1.bsa, x2.bsa."
         );
-        assert_eq!(lines[3], "x.bsa is no longer recorded as Tessalith's.");
+        assert_eq!(lines[3], "x.bsa is no longer recorded in pack-x.json.");
+        assert_eq!(lines[4], "pack-peer.json still lists it (x.bsa).");
         assert_eq!(
-            lines[4],
-            "A retry asks about unrecorded archives it writes. A successful retry warns about unrecorded numbered slots it leaves in place."
+            lines[5],
+            "A retry asks about unrecorded archives it writes."
         );
-        assert_eq!(lines[5], "Run the same create again to finish.");
+        assert_eq!(lines[6], "Run the same create again to finish.");
         assert_eq!(code, 1);
     }
 

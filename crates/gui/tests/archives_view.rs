@@ -2145,6 +2145,116 @@ fn existing_archives_ask_before_replacing() {
 }
 
 #[test]
+fn the_replace_question_shows_a_pre_epoch_file_time() {
+    use std::time::UNIX_EPOCH;
+
+    let fx = Fx::new();
+    let (mut h, path) = with_existing_archive(&fx);
+    let modified = UNIX_EPOCH - Duration::from_secs(60);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(
+        std::fs::metadata(path).unwrap().modified().unwrap(),
+        modified
+    );
+    let expected = local_new_years_eve_1969();
+    start_and_wait_for_question(&mut h);
+    let row = &h.state().foreign_rows()[0];
+    assert!(
+        row.ends_with(&expected),
+        "expected local time {expected} in {row:?}"
+    );
+    h.get_by_label_contains(&expected);
+    h.get_by_role_and_label(Role::Button, REPLACE_ONE).click();
+    wait(&mut h, "the replacement", created);
+    assert_eq!(create_ok(h.state()).replaced, ["MyMod.bsa"]);
+}
+
+#[cfg(windows)]
+fn local_new_years_eve_1969() -> String {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::Time::SystemTimeToTzSpecificLocalTime;
+
+    let utc = SYSTEMTIME {
+        wYear: 1969,
+        wMonth: 12,
+        wDay: 31,
+        wHour: 23,
+        wMinute: 59,
+        ..SYSTEMTIME::default()
+    };
+    let mut local = SYSTEMTIME::default();
+    // SAFETY: both structs are valid for the call and null selects the machine's time zone.
+    let converted = unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) };
+    assert_ne!(converted, 0);
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute
+    )
+}
+
+#[cfg(not(windows))]
+fn local_new_years_eve_1969() -> String {
+    "1969-12-31 23:59".into()
+}
+
+#[test]
+fn the_peer_claimed_second_batch_needs_its_own_answer() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("MyMod");
+    std::fs::create_dir_all(input.join("meshes")).unwrap();
+    std::fs::write(input.join("meshes/a.nif"), noise(6000, 23)).unwrap();
+    std::fs::write(input.join("meshes/b.nif"), noise(6000, 29)).unwrap();
+    let (mut h, dest) = create_tab(&fx, &input);
+    let (first, second) = (dest.join("MyMod.bsa"), dest.join("MyMod1.bsa"));
+    let peer = vfs::archive::CreateOptions {
+        input,
+        name: "MyMod1".into(),
+        dest: dest.clone(),
+        max_size: vfs::pack::DEFAULT_MAX_SIZE,
+        mode: Mode::Stored,
+        loader_plugin: false,
+        exclude: Vec::new(),
+        exclude_except: Vec::new(),
+        exclude_files: Vec::new(),
+    };
+    vfs::archive::create(&peer, &|| false, &mut |_| {}, &mut |_| false).unwrap();
+    let peer_record = dest.join("_sdc/pack-mymod1.json");
+    let peer_bytes = std::fs::read(&peer_record).unwrap();
+    let second_bytes = std::fs::read(&second).unwrap();
+    std::fs::write(&first, OLD_ARCHIVE).unwrap();
+    retype(&mut h, Role::TextInput, "Largest archive", &["0.00001"]);
+
+    start_and_wait_for_question(&mut h);
+    assert_eq!(h.state().foreign_rows().len(), 1);
+    h.get_by_label_contains("MyMod.bsa - Tessalith did not write it");
+    h.get_by_role_and_label(Role::Button, REPLACE_ONE).click();
+    wait(&mut h, "the second question or result", |m| {
+        created(m) || is_asked(m) && m.foreign_rows()[0].starts_with("MyMod1.bsa")
+    });
+    assert!(
+        is_asked(h.state()),
+        "the first answer must not approve the second batch"
+    );
+    h.get_by_label_contains("pack-mymod1.json also lists it");
+    assert_eq!(std::fs::read(&first).unwrap(), OLD_ARCHIVE);
+    assert_eq!(std::fs::read(&second).unwrap(), second_bytes);
+    h.get_by_role_and_label(Role::Button, "Keep them").click();
+    wait(&mut h, "the second batch's decline", created);
+    assert!(
+        matches!(create_err(h.state()), CreateFailure::Declined(rows) if rows.len() == 1 && rows[0].name == "MyMod1.bsa")
+    );
+    assert_eq!(std::fs::read(first).unwrap(), OLD_ARCHIVE);
+    assert_eq!(std::fs::read(second).unwrap(), second_bytes);
+    assert_eq!(std::fs::read(peer_record).unwrap(), peer_bytes);
+    assert!(!dest.join("_sdc/pack-mymod.json").exists());
+}
+
+#[test]
 fn keep_them_writes_nothing() {
     let fx = Fx::new();
     let (mut h, path) = with_existing_archive(&fx);
