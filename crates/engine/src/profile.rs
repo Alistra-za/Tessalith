@@ -551,17 +551,19 @@ impl Recorder {
                 "invalid profile filename",
             ));
         }
-        let path = dir.join(name);
-        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-        {
-            use io::Write;
-            let mut writer = io::BufWriter::new(temp.as_file_mut());
-            serde_json::to_writer(&mut writer, &self.report(batch, args))?;
-            writer.flush()?;
+        // FS-C23: the warning names the absolute path, so a relative `SDC_PROFILE` is resolved here.
+        let path = std::path::absolute(dir)
+            .unwrap_or_else(|_| dir.into())
+            .join(name);
+        // Note LY: the report is never listed (P4); a collision is an error the caller prints as a warning.
+        let bytes = serde_json::to_vec(&self.report(batch, args))?;
+        match crate::publish::publish_new(&path, &bytes)? {
+            crate::publish::NewFile::Created(_) => Ok(path),
+            crate::publish::NewFile::Exists => Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("{} exists", path.display()),
+            )),
         }
-        temp.as_file().sync_all()?;
-        temp.persist_noclobber(&path)?;
-        Ok(path)
     }
 }
 
@@ -991,6 +993,47 @@ mod tests {
         );
         assert_eq!(r.threads[0].id, r.spans[0].2);
         assert!(r.process.peak_is_process_lifetime);
+    }
+
+    /// Note LV1: a report in a folder whose path passes MAX_PATH is written.
+    #[test]
+    fn a_profile_report_is_written_past_max_path() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("a".repeat(125)).join("b".repeat(125));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(dir.as_os_str().len() > 250);
+        let path = Recorder::new().write_report(&dir, "long", vec![]).unwrap();
+        assert!(path.exists());
+    }
+
+    /// C12: a report that exists is kept, and the error names its full path.
+    #[test]
+    fn a_profile_report_collision_names_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile-b.json");
+        std::fs::write(&path, b"mine").unwrap();
+        let e = Recorder::new()
+            .write_report(dir.path(), "b", vec![])
+            .unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert!(e.to_string().contains(&path.display().to_string()), "{e}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"mine");
+    }
+
+    /// FS-C23: a relative `SDC_PROFILE` folder still gives the warning the absolute destination.
+    #[test]
+    fn a_profile_report_collision_names_the_absolute_path_of_a_relative_folder() {
+        // An exclusively owned folder under the working directory, so the path is relative; the guard removes it.
+        let owned = tempfile::Builder::new()
+            .prefix("sdc-test-profile-rel-")
+            .tempdir_in(std::env::current_dir().unwrap())
+            .unwrap();
+        let rel = PathBuf::from(owned.path().file_name().unwrap());
+        std::fs::write(rel.join("profile-b.json"), b"mine").unwrap();
+        let result = Recorder::new().write_report(&rel, "b", vec![]);
+        let abs = owned.path().join("profile-b.json");
+        let e = result.unwrap_err();
+        assert!(e.to_string().contains(&abs.display().to_string()), "{e}");
     }
 
     #[test]

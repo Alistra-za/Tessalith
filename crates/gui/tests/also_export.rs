@@ -168,15 +168,15 @@ fn a_tick_is_one_undo_step_and_exports_three_folders() {
     let result = m.export.result.as_ref().unwrap();
     let records = engine::manifest::Manifest::at(&v).read().unwrap();
     let copies: Vec<_> = records
-        .iter()
-        .filter(|(_, rec)| rec.raw.get("copied_from").is_some())
+        .values()
+        .filter(|rec| rec.raw.get("copied_from").is_some())
         .collect();
     assert_eq!(result.copied, 1);
     assert_eq!(copies.len(), result.copied as usize);
-    for (path, _) in copies {
+    for record in copies {
         assert_eq!(
-            std::fs::read(p.join(path)).unwrap(),
-            std::fs::read(v.join(path)).unwrap()
+            std::fs::read(p.join(&record.output)).unwrap(),
+            std::fs::read(v.join(&record.output)).unwrap()
         );
     }
     assert_eq!(

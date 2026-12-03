@@ -1378,7 +1378,8 @@ fn a_failed_pbr_check_reencodes_the_vanilla_copy() {
         engine::manifest::Manifest::at(folder)
             .read()
             .unwrap()
-            .remove(key)
+            .into_values()
+            .find(|entry| entry.output == key)
             .unwrap()
             .raw
     };
@@ -1425,6 +1426,133 @@ fn a_check_in_a_later_also_phase_keys_its_events_with_the_phase_prefix() {
     // The key the phase's other events carry (a file_done of the same output in the first run uses it too).
     let key = "in Vanilla/textures/arm/steel.dds";
     assert!(checked.iter().any(|k| k == key), "{checked:?}");
+}
+
+/// Note LY (review r2 I3): a Vanilla copy the export keeps (its file was edited, size and mtime unchanged) is listed once
+/// on the Vanilla phase's `batch_done` line, not twice and not on another phase's. Catches the copy summary's list
+/// added to the run's again, and the row carried on another phase's line.
+#[test]
+fn an_also_copy_refusal_is_one_json_line_row() {
+    let fx = Fx::new();
+    fx.pbr_and_plain();
+    fx.project_config("[export]\nalso = [\"vanilla\"]\n");
+    assert_eq!(code(&fx.convert_cmd("out", &HI).output().unwrap()), 0);
+    let copy = fx.dds("in Vanilla/textures/clutter/cup_n.dds");
+    let mtime = std::fs::metadata(&copy).unwrap().modified().unwrap();
+    let mut bytes = std::fs::read(&copy).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xff;
+    std::fs::write(&copy, &bytes).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&copy)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    ImageBuffer::from_pixel(16, 16, Rgb([100u8, 150, 255]))
+        .save(fx.p("in/textures/clutter/cup_n.png"))
+        .unwrap();
+    let o = fx.convert_cmd("out", &HI).output().unwrap();
+    let ev = events(&o);
+    let carrying: Vec<&Value> = ev
+        .iter()
+        .filter(|e| e["kind"] == "batch_done")
+        .filter(|e| e["not_written"].as_array().is_some_and(|a| !a.is_empty()))
+        .collect();
+    assert_eq!(carrying.len(), 1, "{}", text(&o.stdout));
+    // The Vanilla phase's line: the batch of the copy's own skip event.
+    let skip = ev
+        .iter()
+        .find(|e| {
+            e["kind"] == "file_skipped" && e["job_key"] == "in Vanilla/textures/clutter/cup_n.dds"
+        })
+        .expect("the copy's skip event");
+    assert_eq!(carrying[0]["batch"], skip["batch"]);
+    let rows = carrying[0]["not_written"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("in Vanilla/textures/clutter/cup_n.dds"),
+        "{rows:?}"
+    );
+    assert_eq!(std::fs::read(&copy).unwrap(), bytes, "the edit stays");
+    let err = text(&o.stderr);
+    assert!(err.contains("Not written (1):"), "{err}");
+}
+
+/// One output overwritten with `theirs` and its source changed: the rerun has a file it must not replace.
+fn a_foreign_output(fx: &Fx) -> PathBuf {
+    fx.rgb("wall.png");
+    assert_eq!(code(&fx.convert(&DIFFUSE)), 0);
+    let out = fx.dds("textures/a/wall.dds");
+    std::fs::write(&out, b"theirs").unwrap();
+    fx.rgb_sized("wall.png", 32, 200);
+    out
+}
+
+/// Note LY: the run lists what it kept, on stderr after `done:`, with the hint for the mode; stdout stays JSON. Catches:
+/// no section, the section before `done:`, and the section on stdout.
+#[test]
+fn a_kept_output_is_listed_after_the_run() {
+    let fx = Fx::new();
+    let out = a_foreign_output(&fx);
+    let o = fx.convert(&DIFFUSE);
+    let err = text(&o.stderr);
+    assert_eq!(code(&o), 1, "{err}");
+    assert_eq!(std::fs::read(&out).unwrap(), b"theirs");
+    let at = |needle: &str| {
+        err.find(needle)
+            .unwrap_or_else(|| panic!("{needle}: {err}"))
+    };
+    assert!(at("done:") < at("Not written (1):"), "{err}");
+    // The section's own line (the per-file warning above it names the file too).
+    let line = err[at("Not written (1):")..]
+        .lines()
+        .nth(1)
+        .unwrap_or_else(|| panic!("{err}"));
+    assert!(
+        line.starts_with("  ")
+            && line.contains("wall.dds")
+            && line.ends_with("changed since Tessalith wrote it"),
+        "{line}"
+    );
+    assert!(at("Not written (1):") < at("run again with --overwrite-foreign"));
+    assert!(
+        text(&o.stdout).lines().all(|l| l.starts_with('{')),
+        "{}",
+        text(&o.stdout)
+    );
+}
+
+/// Catches the flag left unmapped: the rerun would keep the file again.
+#[test]
+fn overwrite_foreign_writes_them_on_a_rerun() {
+    let fx = Fx::new();
+    let out = a_foreign_output(&fx);
+    let mut args = DIFFUSE.to_vec();
+    args.push("--overwrite-foreign");
+    let o = fx.convert(&args);
+    assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+    assert!(!text(&o.stderr).contains("Not written"));
+    assert!(read_dds(&std::fs::read(&out).unwrap()).is_ok());
+}
+
+/// Catches a flag that is accepted with a mode that never reads it.
+#[test]
+fn overwrite_foreign_needs_if_changed() {
+    let fx = Fx::new();
+    fx.rgb("wall.png");
+    for mode in ["skip", "overwrite"] {
+        let o = fx.convert(&["--on-existing", mode, "--overwrite-foreign"]);
+        let err = text(&o.stderr);
+        assert_eq!(code(&o), 2, "{mode}: {err}");
+        assert!(
+            err.contains("--overwrite-foreign applies only with --on-existing if-changed"),
+            "{err}"
+        );
+    }
 }
 
 /// DECISIONS Note M5: `--set packing.fill.<role>` writes a packed channel that has no source; it is provenance

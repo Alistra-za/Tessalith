@@ -307,7 +307,7 @@ pub fn refuse_clashes(out: &mut [CmTarget], exporting: impl Fn(&str) -> bool) {
     }
 }
 
-use super::history::{orphans, records_at};
+use super::history::{normalized_records, orphans};
 
 use std::path::{Path, PathBuf};
 
@@ -393,15 +393,20 @@ fn json_dds(path: &Path) -> PathBuf {
 
 /// After a clean export (design §6): write each file whose `_m` is on disk, unless it was edited outside Tessalith,
 /// then report the recorded files this run did not write (D7: never deleted). `shas` is the record (path → hash of
-/// what was last written there); returns the new record.
+/// what was last written there); returns the new record. A file kept adds its row to `refused`; `approvals` are the
+/// export's (Note LY). `done` gets each file the publish step wrote or adopted (FS-C61).
 pub fn finish(
     p: &PendingCm,
     shas: &BTreeMap<String, String>,
+    approvals: &super::json_finish::Approvals,
     notes: &mut Vec<String>,
+    refused: &mut Vec<super::export::NotWrittenRow>,
+    done: &mut Vec<PathBuf>,
 ) -> BTreeMap<String, String> {
+    use super::json_finish::{approved_for, guarded_write};
     notes.extend(p.notes.iter().cloned());
     // Audit 08c-1: every record is kept, whatever folder it names and whether its file is there.
-    let mut out = records_at(shas, &p.root);
+    let mut out = normalized_records(shas);
     let mut written = 0;
     for (rel, text) in &p.files {
         let path = p.root.join(rel);
@@ -414,10 +419,12 @@ pub fn finish(
             ));
             continue;
         }
-        // O6 (as in cs_pbr_export): a case-only rename drops sdc's own unchanged file under the old name; a hand
-        // edit stays.
-        if super::json_finish::guarded_write(&path, text, &mut out, notes) {
+        // O6, spec C14 (as in cs_pbr_export): a case-only rename gives sdc's own file the new name; a hand edit stays.
+        let approved = approved_for(approvals, &path);
+        let kind = super::review::JsonKind::ComplexMaterial;
+        if guarded_write(&path, text, kind, approved, &mut out, notes, refused) {
             written += 1;
+            done.push(path);
         }
     }
     if written > 0 {
@@ -461,19 +468,17 @@ impl super::json_finish::Guarded for PendingCm {
     fn write(
         &self,
         recorded: &BTreeMap<String, String>,
+        approvals: &super::json_finish::Approvals,
         notes: &mut Vec<String>,
+        refused: &mut Vec<super::export::NotWrittenRow>,
+        done: &mut Vec<PathBuf>,
     ) -> BTreeMap<String, String> {
-        finish(self, recorded, notes)
+        finish(self, recorded, approvals, notes, refused, done)
     }
     fn current(&self) -> Vec<PathBuf> {
         super::also::current_files(&self.root, &self.files)
     }
-    fn record(
-        d: &mut crate::sets_doc::SetsDoc,
-        shas: &BTreeMap<String, String>,
-    ) -> std::io::Result<()> {
-        d.set_cm_json_shas(shas)
-    }
+    const TABLE: crate::sets_doc::HashTable = crate::sets_doc::HashTable::ComplexMaterial;
     fn planned(&self, written: &dyn Fn(&Path) -> bool) -> Vec<super::json_finish::PlannedFolder> {
         // `finish` writes a file whose `_m` is on disk after the run (and its phase): decided by the run when this run
         // may write the `_m`, even when it is there now (ruling 3c-56); else decided now by its presence.
@@ -491,9 +496,6 @@ impl super::json_finish::Guarded for PendingCm {
             })
             .collect();
         vec![(self.root.clone(), files)]
-    }
-    fn preview(r: &mut crate::sets_doc::RecordPreview, shas: &BTreeMap<String, String>) {
-        r.set_cm_json_shas(shas);
     }
 }
 

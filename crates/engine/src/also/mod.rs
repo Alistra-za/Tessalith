@@ -1,20 +1,24 @@
 //! Track A (DECISIONS Note CN): "Also export as" Vanilla and Complex Material. One export writes `<name> PBR` (the
 //! plain cs export, byte for byte), `<name> Vanilla` and `<name> CM` side by side, as three engine runs in sequence.
 use crate::api::{
-    currency, ev_covers, BatchRequest, BatchSummary, CancelToken, Currency, Engine, EngineError,
-    LowDetailMode, OnExisting, Plan,
+    claim_spec, cleanup_after_failure, currency, ev_covers, kept_note, not_written_events,
+    report_not_written, scoped, BatchRequest, BatchSummary, CancelToken, Currency, Engine,
+    EngineError, LowDetailMode, OnExisting, Plan, Presence,
 };
 use crate::codes::{Code, Warning};
 use crate::config::{GraySource, Profile, RawMap, Subtype, Target};
-use crate::dds::{may_replace, write_atomic};
 use crate::derive::{vanilla_rel, DeriveKind, DeriveMode, DeriveRequest, DeriveSet};
 use crate::events::{
     new_batch_id, EngineEvent, EventKind, EventSink, PrefixSink, Reporter, SkipKind, Stage,
 };
-use crate::manifest::{output_key, EncoderVersions, Manifest, ManifestEntry, ManifestRecord};
+use crate::manifest::{
+    output_key, output_record, record_path, EncoderVersions, Manifest, ManifestEntry,
+    ManifestRecord, ManifestSpelling,
+};
 use crate::pack::{rmaos_channel, ChannelSource, RecipeKind, Slot};
 use crate::policy::{JobStatus, Provenance, ResolvedJob, SourceStamp};
 use crate::presets::{AlsoTarget, ExportConfig};
+use crate::publish::{observe, publish, NotWritten, NotWrittenReason, Outcome};
 use crate::session::AnalysisCache;
 use crate::shader::{assign, MemberMap, Shader};
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,7 +66,7 @@ pub struct AlsoSummary {
     pub error: Option<(Phase, String, i32)>,
 }
 
-/// `b`'s counts added to `a`, `cancelled` concatenated.
+/// `b`'s counts added to `a`, `cancelled` and `not_written` concatenated.
 fn add(a: &mut BatchSummary, b: &BatchSummary) {
     a.converted += b.converted;
     a.up_to_date += b.up_to_date;
@@ -75,10 +79,11 @@ fn add(a: &mut BatchSummary, b: &BatchSummary) {
     a.failed += b.failed;
     a.validation_failed += b.validation_failed;
     a.cancelled.extend(b.cancelled.iter().cloned());
+    a.not_written.extend(b.not_written.iter().cloned());
 }
 
 impl AlsoSummary {
-    /// Every phase's counts summed, `cancelled` concatenated.
+    /// Every phase's counts summed, `cancelled` and `not_written` concatenated.
     pub fn combined(&self) -> BatchSummary {
         let mut s = BatchSummary::default();
         for (_, p) in &self.phases {
@@ -621,9 +626,13 @@ struct Copy {
     twin_output: PathBuf,
 }
 
-/// The copy rule (O4, TA25): write each copy into the Vanilla folder and append its record, under `on_existing`
-/// and fix/pre-v2's `may_replace`. Each copy ends with one terminal event; counts go into `sum`. The record is the
-/// twin's (cs profile, hash and preset included; Note CN33, review L1).
+/// The copy rule (O4, TA25): publish each copy into the Vanilla folder through `publish::publish` and append its
+/// record, under `on_existing` and the request's overwrite scope (Note LY). The destination is observed once: one
+/// metadata call at the stamp lookup and, after the skip and up-to-date checks, one hash before the twin is read.
+/// `publish` replaces it only when it was present then and the copy's own record, or the scope, makes it ours: a file
+/// kept is listed in `sum.not_written` (and counted in `sum.skipped`), and the caller carries the list into the
+/// phase's run. Each copy ends with one terminal event; counts go into `sum`. The record is the twin's (cs profile,
+/// hash and preset included; Note CN33, review L1), with the hash and stamp of the file published.
 fn do_copies(
     copies: &[Copy],
     req: &BatchRequest,
@@ -648,8 +657,14 @@ fn do_copies(
             sum.cancelled.push(job.input.clone());
             continue;
         }
-        let mine = existing.get(&key);
-        let dest_stamp = SourceStamp::of(&job.output);
+        let mine = output_record(&existing, root, &job.output);
+        // The destination's one metadata call: what is there, and its stamp. Only `NotFound` is absent; a failed query
+        // is unknown (FS-C10).
+        let (presence, dest_stamp) = match std::fs::metadata(&job.output) {
+            Ok(m) => (Presence::Present, SourceStamp::of_metadata(&m)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Presence::Absent, None),
+            Err(_) => (Presence::Unknown, None),
+        };
         let skipped = |sum: &mut BatchSummary, kind: SkipKind, code, reason: String| {
             emit(EventKind::FileSkipped { kind, code, reason });
             sum.skipped += 1;
@@ -692,6 +707,22 @@ fn do_copies(
             emit(EventKind::FileFailed { stage, error });
             sum.failed += 1;
         };
+        // The one observation of the destination, from the metadata call above and, unless it was absent, one read and
+        // hash here, before the twin is read (cost: one read of an existing Vanilla file per copy that is not up to
+        // date). A file that appears after it is never replaced: a path absent here is published no-clobber.
+        // `claim_spec` is the run's own rule: the record vouches by its hash, or by its stamp when it has none (P1);
+        // `overwrite` and the scope make a file present here ours; an unknown or unreadable destination is published
+        // no-clobber (FS-C10).
+        let scope = scoped(req, &job.output);
+        let spec = claim_spec(
+            mine,
+            presence,
+            None,
+            req.on_existing == OnExisting::Overwrite || scope.foreign,
+            scope.approved,
+            || observe(&job.output),
+        );
+        crate::publish::before_copy_read(&job.output);
         let bytes = match std::fs::read(&c.twin_output) {
             Ok(b) => b,
             Err(e) => {
@@ -699,27 +730,6 @@ fn do_copies(
                 continue;
             }
         };
-        if matches!(
-            req.on_existing,
-            OnExisting::IfChanged | OnExisting::Reencode
-        ) {
-            let ours = |_: &[u8]| {
-                mine.is_some_and(|e| e.output_stamp.is_some() && e.output_stamp == dest_stamp)
-            };
-            if let Err(k) = may_replace(&job.output, &bytes, ours) {
-                emit(EventKind::Warning(Warning::new(
-                    Code::OutUnknownExisting,
-                    k.note(&job.output),
-                )));
-                skipped(
-                    sum,
-                    SkipKind::UnknownExisting,
-                    Some(Code::OutUnknownExisting),
-                    "existing output without a manifest record".into(),
-                );
-                continue;
-            }
-        }
         let mut rec: ManifestRecord = match serde_json::from_value(c.twin.raw.clone()) {
             Ok(r) => r,
             Err(e) => {
@@ -731,19 +741,50 @@ fn do_copies(
                 continue;
             }
         };
-        if let Err(e) = write_atomic(&job.output, &bytes) {
-            fail(sum, Stage::Write, e.to_string());
-            continue;
-        }
-        rec.output.clone_from(&key);
+        let (kind, sha256, stamp) =
+            match publish(&job.output, &bytes, &spec.claim(), spec.first.clone()) {
+                Ok(Outcome::Done {
+                    kind,
+                    sha256,
+                    stamp,
+                }) => (kind, sha256, stamp),
+                Ok(Outcome::NotWritten(mut nw)) => {
+                    // FS-C2: a record with neither a hash nor a stamp gives `publish` nothing to judge by, so a file
+                    // present at the first look is unproven, not unrecorded. An unknown destination's no-clobber
+                    // refusal (FS-C10) keeps its reason.
+                    if nw.reason == NotWrittenReason::Unrecorded
+                        && presence == Presence::Present
+                        && !spec.claim().no_clobber
+                        && mine
+                            .is_some_and(|e| e.output_sha256.is_none() && e.output_stamp.is_none())
+                    {
+                        nw.reason = NotWrittenReason::Unproven;
+                    }
+                    report_not_written(rep, job, &key, &nw, mine.is_some());
+                    sum.skipped += 1;
+                    sum.not_written.push(nw);
+                    continue;
+                }
+                Err(e) => {
+                    fail(sum, Stage::Write, e.to_string());
+                    continue;
+                }
+            };
+        rec.output = record_path(root, &job.output);
+        rec.spelling = Some(ManifestSpelling::Exact);
         rec.ts = crate::manifest::now_rfc3339();
-        rec.output_stamp = SourceStamp::of(&job.output);
+        rec.output_sha256 = Some(sha256.clone());
+        rec.output_stamp = stamp;
         rec.copied_from = c.twin.output_stamp;
         rec.encode_version = Some(crate::manifest::encode_version(rec.profile.subtype).into());
         if let Err(e) = manifest.append(&rec) {
-            // As `run_one`: no output is left without its record.
-            let _ = std::fs::remove_file(&job.output);
-            fail(sum, Stage::Write, format!("manifest: {e}"));
+            // As `run_one`: a created output is removed only while it is still the bytes written; a replaced one is
+            // kept, and the failure says so.
+            let kept = kept_note(
+                Some(kind),
+                cleanup_after_failure(&job.output, Some((&kind, &sha256))),
+            );
+            fail(sum, Stage::Write, format!("manifest: {e}{kept}"));
             continue;
         }
         emit(EventKind::FileDone {
@@ -939,23 +980,25 @@ fn run_phases(
     let (sets, drop, set_notes) = derive_sets(&pbr_plan, &skip);
     s.sets = set_notes;
     let pbr_jobs = pbr_plan.jobs.clone();
-    // Batch-level events of the later phases go out unprefixed, under the PBR phase's batch.
-    let warn = |code: Code, message: String| {
-        rep.emit(None, None, EventKind::Warning(Warning::new(code, message)))
-    };
-    // Review M1: a phase's error keeps its phase and exit code, and is reported as an event. N1 (CN56): the PBR
-    // phase's too, so the export still returns its summary.
-    let failed = |s: &mut AlsoSummary, phase: Phase, e: EngineError| {
-        warn(
+    // Review M1: a phase's error keeps its phase and exit code, and is reported as an event, which goes out unprefixed
+    // under the PBR phase's batch, as the later phases' batch-level events do. N1 (CN56): the PBR phase's too, so the
+    // export still returns its summary. `carried` is the refusals the phase's run was to list in its `batch_done` (the
+    // Vanilla copies'); a failed run emits none, so the event's `data.not_written` lists them.
+    let failed = |s: &mut AlsoSummary, phase: Phase, e: EngineError, carried: &[NotWritten]| {
+        let mut w = Warning::new(
             Code::AlsoPhaseFailed,
             format!("{phase:?} phase failed: {e}"),
         );
+        if !carried.is_empty() {
+            w = w.with_data(serde_json::json!({ "not_written": not_written_events(carried) }));
+        }
+        rep.emit(None, None, EventKind::Warning(w));
         s.error = Some((phase, e.to_string(), e.exit_code()));
     };
     match engine.run(pbr_plan, rep, cancel) {
         Ok(sum) => s.phases.push((Phase::Pbr, sum)),
         Err(e) => {
-            failed(&mut s, Phase::Pbr, e);
+            failed(&mut s, Phase::Pbr, e, &[]);
             return Ok(s);
         }
     }
@@ -985,7 +1028,7 @@ fn run_phases(
     let mut vplan = match engine.plan_cached(vreq.clone(), &vrep, cancel, cache) {
         Ok(p) => p,
         Err(e) => {
-            failed(&mut s, Phase::Vanilla, e);
+            failed(&mut s, Phase::Vanilla, e, &[]);
             return Ok(s);
         }
     };
@@ -1018,7 +1061,7 @@ fn run_phases(
                     .find(|t| same_identity(t, pbr_root, &j, &folders[1]))
             })
             .and_then(|t| {
-                let e = pbr_records.get(&output_key(pbr_root, &t.output))?;
+                let e = output_record(&pbr_records, pbr_root, &t.output)?;
                 // TA25: only a current twin is copied, so a failed or stale PBR output is encoded instead. A twin
                 // `if-changed` kept (older encode version, lower target; Note JA) is not copied either: this job
                 // then goes through the run's verdict on its own record.
@@ -1039,16 +1082,23 @@ fn run_phases(
     // them out; they are in this phase's summary).
     let mut vsum = BatchSummary::default();
     s.copied = do_copies(&copies, &vreq, &vrep, cancel, &mut vsum);
+    // Review r2 I3: the copies' refusals ride in the run, so the phase's `batch_done` lists them. The run's summary
+    // then holds them, and `add` brings them into `vsum` once; when the run fails they come back, and the phase's
+    // failure event lists them instead of a `batch_done`.
+    let carried = std::mem::take(&mut vsum.not_written);
+    vplan.carried_not_written.clone_from(&carried);
     let run = engine.run(vplan, &vrep, cancel);
     if let Ok(r) = &run {
         add(&mut vsum, r);
     }
     vsum.cancelled.sort();
-    s.phases.push((Phase::Vanilla, vsum));
     if let Err(e) = run {
-        failed(&mut s, Phase::Vanilla, e);
+        failed(&mut s, Phase::Vanilla, e, &carried);
+        vsum.not_written = carried;
+        s.phases.push((Phase::Vanilla, vsum));
         return Ok(s);
     }
+    s.phases.push((Phase::Vanilla, vsum));
     if !want_cm {
         return Ok(s);
     }
@@ -1079,7 +1129,7 @@ fn run_phases(
         Ok(p) => p,
         Err(e) => {
             gate.release(|_| true);
-            failed(&mut s, Phase::Cm, e);
+            failed(&mut s, Phase::Cm, e, &[]);
             return Ok(s);
         }
     };
@@ -1114,7 +1164,7 @@ fn run_phases(
     });
     match engine.run(cplan, &crep, cancel) {
         Ok(c) => s.phases.push((Phase::Cm, c)),
-        Err(e) => failed(&mut s, Phase::Cm, e),
+        Err(e) => failed(&mut s, Phase::Cm, e, &[]),
     }
     Ok(s)
 }

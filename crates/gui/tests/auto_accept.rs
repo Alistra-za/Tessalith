@@ -490,11 +490,8 @@ fn nothing_is_recorded_over_a_crash_restore() {
         .unwrap()
         .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(86_400))
         .unwrap();
-    std::fs::write(
-        sdc_gui::crash_log::recovery_path(&file),
-        "target = \"cs\"\n",
-    )
-    .unwrap();
+    // Written as the panic hook writes it (indexed, Note LY).
+    sdc_gui::crash_log::write_recovery_one(&file, "target = \"cs\"\n").unwrap();
     let mut m = AppModel::new(
         sdc_gui::settings::GuiSettings::default(),
         None,

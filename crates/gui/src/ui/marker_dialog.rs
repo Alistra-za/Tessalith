@@ -21,10 +21,25 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
     let busy = model.picker.busy();
     let mut d = model.marker.clone();
     let note = model.marker_note.clone();
-    let buttons = [
+    // A kept file offers its own Overwrite, bound to the hash the note shows; without a hash it is disabled.
+    let overwrite = d.kept.as_ref().map(|nw| {
+        let name = nw.path.file_name().map_or_else(
+            || nw.path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        (format!("Overwrite {name}"), nw.disk_sha256.is_some())
+    });
+    let mut buttons = vec![
         ("Cancel", Role::Plain, true),
         ("Save…", Role::Default, !busy),
     ];
+    let mut hovers = vec![None, Some(BUSY_HOVER)];
+    if let Some((label, approvable)) = &overwrite {
+        buttons.push((label.as_str(), Role::Destructive, *approvable));
+        hovers.push(
+            (!*approvable).then_some("The file could not be read, so it cannot be approved."),
+        );
+    }
     let (k, clicked) = dialog_hover(
         ctx,
         "make-marker",
@@ -32,7 +47,7 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
         420.0,
         "Make marker cube",
         &buttons,
-        &[None, Some(BUSY_HOVER)],
+        &hovers,
         |ui| {
             ui.label(
                 "A 1×1 cube that Community Shaders reads as a marker: the colour is the F0 reflectance, the alpha \
@@ -79,7 +94,12 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
     );
     model.marker = d;
     if clicked == Some(0) || k.cancel {
+        // A closed dialog keeps no approval for the file it showed.
         model.dialog = None;
+        model.marker.kept = None;
+    } else if clicked == Some(2) {
+        // A refusal is already in the dialog's note (`overwrite_marker` sets it); nothing more to do here.
+        let _ = model.overwrite_marker();
     } else if clicked == Some(1) || (k.enter && !busy) {
         model.pick_marker_file(ctx);
     }

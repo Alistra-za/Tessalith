@@ -7,6 +7,7 @@ use crate::config::Profile;
 use crate::events::EngineEvent;
 use crate::manifest::ManifestRecord;
 use crate::presets::{ConfigFile, PresetFile};
+use crate::publish::{observe, publish, Claim, NotWritten, Outcome};
 use crate::reports::{DdsInfo, DdsValidation};
 use serde_json::{Map, Value};
 use std::fmt;
@@ -121,13 +122,60 @@ pub fn schema_json(kind: SchemaKind) -> String {
     text
 }
 
-/// Writes `<name>.schema.json` for every kind into `dir` (created if missing).
-pub fn write_all(dir: &Path) -> std::io::Result<()> {
+/// What [`write_all`] and [`write_one`] did: the files kept (a schema file has no record, so one that differs from the
+/// generated text is not Tessalith's to replace without `overwrite`, P3), and the I/O error that stopped the run, if any.
+#[derive(Debug, Default)]
+pub struct SchemaWrite {
+    pub kept: Vec<NotWritten>,
+    pub error: Option<std::io::Error>,
+}
+
+/// Writes `kind`'s schema file into `dir` (created if missing) through `publish`: a byte-identical file is adopted, a
+/// differing one is kept and returned unless `overwrite`. A folder at the destination is an error naming it.
+pub fn write_one(
+    dir: &Path,
+    kind: SchemaKind,
+    overwrite: bool,
+) -> std::io::Result<Option<NotWritten>> {
+    write_one_with(dir, kind, overwrite, || schema_json(kind))
+}
+
+/// `write_one` with the generator passed in, so a test can act while the schema is being generated.
+fn write_one_with(
+    dir: &Path,
+    kind: SchemaKind,
+    overwrite: bool,
+    generate: impl FnOnce() -> String,
+) -> std::io::Result<Option<NotWritten>> {
     std::fs::create_dir_all(dir)?;
-    for kind in SchemaKind::FILES {
-        std::fs::write(dir.join(kind.file_name()), schema_json(kind))?;
+    let claim = Claim {
+        any: overwrite,
+        ..Claim::default()
+    };
+    // FS-T1/C4: look at the destination before generating, so a file that appears meanwhile is not taken for one that was
+    // there to replace.
+    let dest = dir.join(kind.file_name());
+    let first = observe(&dest);
+    match publish(&dest, generate().as_bytes(), &claim, Some(first))? {
+        Outcome::Done { .. } => Ok(None),
+        Outcome::NotWritten(nw) => Ok(Some(nw)),
     }
-    Ok(())
+}
+
+/// Writes `<name>.schema.json` for every kind into `dir` (created if missing). A refusal is listed and the run goes
+/// on; the first I/O error stops it with the list so far kept.
+pub fn write_all(dir: &Path, overwrite: bool) -> SchemaWrite {
+    let mut done = SchemaWrite::default();
+    for kind in SchemaKind::FILES {
+        match write_one(dir, kind, overwrite) {
+            Ok(kept) => done.kept.extend(kept),
+            Err(e) => {
+                done.error = Some(e);
+                break;
+            }
+        }
+    }
+    done
 }
 
 /// The `#/$defs/` prefix of the generator's references.
@@ -294,4 +342,27 @@ pub fn files_table_schema(gen: &mut schemars::SchemaGenerator) -> schemars::Sche
         "type": "object",
         "additionalProperties": { "$ref": format!("{prefix}FileEntry") }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::publish::NotWrittenReason;
+
+    /// FS-T1/C4: the destination is observed before the schema is generated, so a file another tool creates during
+    /// generation is kept even under `overwrite`. Catches an observation taken after generation (it would see the new
+    /// file as an existing, replaceable one and write over it).
+    #[test]
+    fn a_file_that_appears_during_generation_is_kept_even_with_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join(SchemaKind::Profile.file_name());
+        let nw = write_one_with(dir.path(), SchemaKind::Profile, true, || {
+            std::fs::write(&dest, b"{\"hand\": true}").unwrap();
+            schema_json(SchemaKind::Profile)
+        })
+        .unwrap()
+        .expect("kept");
+        assert_eq!(nw.reason, NotWrittenReason::AppearedDuringExport);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"{\"hand\": true}");
+    }
 }

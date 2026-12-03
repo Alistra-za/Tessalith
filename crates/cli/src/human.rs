@@ -150,6 +150,7 @@ impl EventSink for HumanSink {
                 checked,
                 checked_failed,
                 cancelled,
+                ..
             } => Some(format!(
                 "done: {converted} converted, {up_to_date} up to date, {skipped} skipped ({skipped_intentional} on purpose), {failed} failed, {}{}, {} cancelled{}",
                 validation_clause(self.validated, *validation_failed),

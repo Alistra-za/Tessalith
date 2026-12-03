@@ -344,7 +344,18 @@ fn an_existing_output_is_kept_without_overwrite() {
     put(&f.out(), "wall_uvmask.png", b"mine");
     let (code, out, err) = f.uv("wall", &["--s", "512"]);
     assert_eq!((code, out.as_str()), (1, ""), "{err}");
-    assert!(err.contains("--overwrite"), "{err}");
+    assert!(err.contains("Not written (1):"), "{err}");
+    // The destination and its reason are on one row.
+    let dest = f.out().join("wall_uvmask.png");
+    let row = format!(
+        "{}: exists, and Tessalith has no record of writing it",
+        dest.display()
+    );
+    assert!(err.lines().any(|l| l.trim() == row), "{err}");
+    assert!(
+        err.trim_end().ends_with("run again with --overwrite"),
+        "{err}"
+    );
     assert_eq!(
         std::fs::read(f.out().join("wall_uvmask.png")).unwrap(),
         b"mine"
@@ -352,6 +363,25 @@ fn an_existing_output_is_kept_without_overwrite() {
     let (code, _, err) = f.uv("wall", &["--s", "512", "--overwrite"]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(f.png("wall_uvmask.png").dimensions(), (512, 512));
+}
+
+/// Catches a folder at the output listed as a file to overwrite (exit 1, `--overwrite` advice).
+#[test]
+fn a_folder_at_the_output_is_exit_3_without_advice() {
+    let f = Fx::new();
+    put(
+        &f.meshes(),
+        "wall.nif",
+        &nif("textures/wall.dds", 0, &[texels(128, 256, 128, 256)]),
+    );
+    std::fs::create_dir_all(f.out().join("wall_uvmask.png")).unwrap();
+    let (code, _, err) = f.uv("wall", &["--s", "512"]);
+    assert_eq!(code, 3, "{err}");
+    assert!(err.contains("wall_uvmask.png"), "{err}");
+    assert!(
+        !err.contains("--overwrite") && !err.contains("Not written"),
+        "{err}"
+    );
 }
 
 #[test]

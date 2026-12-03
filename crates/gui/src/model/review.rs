@@ -1,7 +1,7 @@
 //! Review (layout v2 B2, C2, C5; rulings R1–R4): the pre-export gate as a bottom-panel tab, not a modal. It holds
 //! only what the user answered; blockers and undecided textures are read live from the model.
 use super::code_text::counted;
-use super::history::{record_key, records_at, sha256_of};
+use super::history::{normalized_records, put_record, record_for, recorded_keys};
 use super::meshes::export::GuardChoice;
 use super::{
     bottom::BottomTab, cm_json, cs_pbr_export, cs_skin_json, pbr_export, xpmf_json, AppModel,
@@ -33,8 +33,6 @@ pub(super) struct WholeTerms {
 pub(super) struct WholeDisk {
     key: super::ViewKey,
     at: Instant,
-    /// The whole project's PGPatcher JSON line (one file read, a hash when edited).
-    pgp: Option<JsonLine>,
     /// Why `sdc.toml` cannot be saved (`None`: writable), read whatever the scope: a tick runs on a whole-project
     /// export.
     toml_unwritable: Option<String>,
@@ -59,11 +57,12 @@ pub struct Review {
     pub options_open: bool,
     /// Open Options when an Also blocker appears, while allowing the user to close it afterward.
     pub(crate) also_blocked: bool,
-    /// C4, R6: the answer, given in Review, for the edited PGPatcher JSON.
-    pub json_answer: Option<JsonAnswer>,
     /// Note CN (Review Focus 5, P9): with a tick on, why `sdc.toml` cannot be saved; taken when Review opens and
     /// again on its Export, never per frame. `None`: writable (or no tick).
     pub toml_unwritable: Option<String>,
+    /// Note LY: the overwrite this Review was opened for. Review's Export moves it into its click (`Continue::Review`);
+    /// closing Review drops it, and so do opening it again for any other reason and another Export click.
+    pub(crate) intent: Option<super::ExportIntent>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +82,9 @@ pub enum DiskState {
     Ours,
     Edited,
     Unreadable,
+    /// FS-C50: the entry is a link (a symbolic link or junction, live or dangling), which `publish` never replaces:
+    /// nothing is written or replaced there, whatever its target holds.
+    Link,
 }
 
 /// One JSON file the export would write, and what is on disk there now.
@@ -91,24 +93,6 @@ pub struct JsonLine {
     pub kind: JsonKind,
     pub path: PathBuf,
     pub state: DiskState,
-    /// Note FC5: the file's hash now, for an edited PGPatcher JSON only (what an answer is tied to).
-    pub sha: Option<String>,
-}
-
-/// Keep or overwrite the edited PGPatcher JSON at `path`, for the file whose hash was `sha` when answered: a file
-/// changed since gets the question again (C4).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JsonAnswer {
-    pub path: PathBuf,
-    pub sha: Option<String>,
-    pub overwrite: bool,
-}
-
-impl JsonAnswer {
-    /// Note FC5: this answer is for `l` as it is on disk now; a file changed since the answer is asked again.
-    pub fn answers(&self, l: &JsonLine) -> bool {
-        self.path == l.path && self.sha == l.sha
-    }
 }
 
 /// What is at `path` against the hash recorded for Tessalith's last write there.
@@ -120,6 +104,35 @@ pub fn disk_state(path: &Path, recorded: Option<&str>) -> DiskState {
         Ok(b) if recorded == Some(hex::encode(Sha256::digest(&b)).as_str()) => DiskState::Ours,
         Ok(_) => DiskState::Edited,
     }
+}
+
+/// The state Review shows for a JSON row (FS-C50): `Link` when `link` (the entry itself, `engine::publish::link_at`,
+/// asked by the caller), else `disk_state`. The link check comes first, so a dangling link is never `New`.
+pub fn row_state(path: &Path, recorded: Option<&str>, link: bool) -> DiskState {
+    if link {
+        DiskState::Link
+    } else {
+        disk_state(path, recorded)
+    }
+}
+
+/// `engine::publish::link_at`: whether the entry at `path` is a link; an entry that cannot be asked is not one here.
+pub(super) fn is_link(path: &Path) -> bool {
+    matches!(engine::publish::link_at(path), Ok(true))
+}
+
+/// FS-C63: Review's copy of a finisher's `record_run`: `changes` (the delta `table_changes` gives the finisher) applied
+/// by `RecordPreview::record`, the same appliers `record_changes` uses. Returns whether a record save runs: the run
+/// changed a record (`changed`), or the delta changes the document's text.
+fn preview_record(
+    r: &mut crate::sets_doc::RecordPreview,
+    changes: &crate::sets_doc::SideChanges,
+    changed: bool,
+) -> bool {
+    if changes.is_empty() {
+        return changed;
+    }
+    r.record(changes) || changed
 }
 
 /// E3 (ruling 3c-28): how many times the write-now rule has been evaluated (a frame of the header evaluates it once).
@@ -154,6 +167,12 @@ pub const HOVER_ALSO_FOLDER: &str = "Every file in this folder is written or che
 /// Ruling 3c-50: the sentence a run-dependent entry's hover adds after its own (proposed to the owner).
 pub const HOVER_MARKED: &str = "It changes only if this export's new files change it.";
 
+/// FS-C52: what Review says after the path of a JSON file that is a link.
+pub const LINK_TEXT: &str = "is a link; Tessalith never replaces it";
+/// FS-C58, FS-C71: what Review and the drawer say after the path of a linked `_sdc/generated.json`, which is never read
+/// either (FS-C56).
+pub const SIDECAR_LINK_TEXT: &str = "is a link; Tessalith neither reads nor replaces it";
+
 /// Which writer can act on this path after Review. Display text is independent of this permission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteKind {
@@ -187,6 +206,9 @@ pub struct ReviewWrites {
     pub current: Vec<PathBuf>,
     pub kept: Vec<PathBuf>,
     pub protected: Vec<PathBuf>,
+    /// FS-C58, FS-C65: the record files the last read saw as links (`_sdc/generated.json`), listed after `protected`
+    /// with `SIDECAR_LINK_TEXT`: Tessalith never replaces them, so they are never among the files it updates.
+    pub links: Vec<PathBuf>,
     pub known_writes: usize,
     pub also_updated: Vec<ReviewWrite>,
     /// Ruling 3c-49: the footer's text for each entry of `also_updated`, built with the list, so a frame formats none.
@@ -254,11 +276,12 @@ pub(super) struct WritesKey {
     settings_export: Option<PathBuf>,
     project_unsaved: bool,
     doc_dirty: bool,
+    /// FS-C58: a read under the lock can see a link without moving `doc` (the empty map it leaves may be unchanged).
+    side_link: bool,
     reencode_all: bool,
     nif_rows: u64,
     /// Ruling 3c-51 (c): the Tree Anim evidence the PGPatcher JSON's auto flags read (as the JSON editor's key).
     evidence: u64,
-    answer: Option<JsonAnswer>,
 }
 
 pub(super) struct WritesCache {
@@ -319,7 +342,7 @@ impl Produced {
             .entry(dir.to_path_buf())
             .or_insert_with(|| {
                 let resolved = super::target_mod::resolve_review_directory(dir);
-                let key = record_key(resolved.as_deref().unwrap_or(dir));
+                let key = engine::publish::path_key(resolved.as_deref().unwrap_or(dir));
                 (PathBuf::from(key), resolved.is_some())
             })
             .clone()
@@ -514,12 +537,23 @@ impl AppModel {
 
     /// Open Review (its answers are kept when it is already open) and show its tab.
     pub fn open_review(&mut self) {
+        self.open_review_with(None);
+    }
+
+    /// `open_review` for an overwrite (Note LY): Review holds `intent` (an open Review's earlier one is replaced) and
+    /// previews what its approvals do. An approval of a NIF row becomes that row's Overwrite answer for the hash it
+    /// showed (`app.rs` passes it to `MeshesModel::approve_nif_overwrites`), so Review's gate does not ask it again.
+    pub(crate) fn open_review_with(&mut self, intent: Option<super::ExportIntent>) {
         let unwritable = self.also_toml_unwritable();
         if self.review.is_none() {
             self.currency.reconciled = false;
         }
+        if let Some(i) = &intent {
+            self.nif_approvals = Some((i.approvals.clone(), false));
+        }
         let review = self.review.get_or_insert_with(Review::default);
         review.toml_unwritable = unwritable;
+        review.intent = intent;
         self.show_tab(BottomTab::Review);
         self.invalidate_currency();
         self.request_currency();
@@ -640,10 +674,13 @@ impl AppModel {
             settings_export: self.settings.export_folder.clone(),
             project_unsaved: self.pending_files_save().is_some(),
             doc_dirty: self.sets_doc.as_ref().is_some_and(|s| s.is_dirty()),
+            side_link: self
+                .sets_doc
+                .as_ref()
+                .is_some_and(crate::sets_doc::SetsDoc::sidecar_is_link),
             reencode_all: self.reencode_all,
             nif_rows: self.nif_rows_rev,
             evidence: self.evidence_rev,
-            answer: self.review.as_ref().and_then(|r| r.json_answer.clone()),
         }
     }
 
@@ -672,10 +709,14 @@ impl AppModel {
             && k.settings_export == self.settings.export_folder
             && k.project_unsaved == self.pending_files_save().is_some()
             && k.doc_dirty == self.sets_doc.as_ref().is_some_and(|s| s.is_dirty())
+            && k.side_link
+                == self
+                    .sets_doc
+                    .as_ref()
+                    .is_some_and(crate::sets_doc::SetsDoc::sidecar_is_link)
             && k.reencode_all == self.reencode_all
             && k.nif_rows == self.nif_rows_rev
             && k.evidence == self.evidence_rev
-            && k.answer.as_ref() == self.review.as_ref().and_then(|r| r.json_answer.as_ref())
     }
 
     /// Ruling 3c-50: a write decided only from what exists before the run (the documents, a destination and its recorded
@@ -685,7 +726,13 @@ impl AppModel {
     /// the run's bytes. The finishers run in `finish_export`'s order (copies, the PGPatcher JSON, CS PBR, complex
     /// material, XPMF, CS skin), each exact one against Review's copy of the hash records.
     fn build_review_writes(&self, prep: &Prepared) -> ReviewWrites {
-        use super::json_finish::{plan_guarded, Guarded};
+        use super::history::renamed_twin;
+        use super::json_finish::{self, plan_guarded, Guarded};
+        // FS-C17: the JSON finishers run under the approvals the DDS preview shows (`export_request`).
+        let approvals = match self.approved_scope(self.review_intent()) {
+            engine::api::OverwriteScope::Approved(map) => map,
+            _ => json_finish::Approvals::new(),
+        };
         let written_items = || {
             self.primary_items()
                 .filter_map(|i| i.job.as_ref().map(|j| (i, j)))
@@ -723,31 +770,52 @@ impl AppModel {
         let mut copies = std::collections::BTreeMap::new();
         let mut run_copy_destination = false;
         if let Some(p) = &prep.pgp {
-            // `finish_json`: `copy_files` first, against the copy record.
-            let old = doc.map(|d| d.copy_shas()).unwrap_or_default();
+            // `finish_json`: `copy_files` first, against the copy record, normalized as there (FS-C60).
+            let old = doc
+                .map(|d| normalized_records(&d.copy_shas()))
+                .unwrap_or_default();
             let mut shas = old.clone();
+            // FS-C63: the copies decided before the run that `copy_files` writes or adopts (its `done`).
+            let mut settled: Vec<PathBuf> = vec![];
             let mut sources = SourceReads::new();
             for (src, dst, owner_key) in &p.copies {
                 // The writer checks ownership after jobs and earlier copies have written this destination.
-                if produced.has(dst) {
-                    run_copy_destination = true;
-                    run_records = true;
-                    copies.insert(dst.clone(), true);
-                    produced.add(dst);
-                    continue;
+                // FS-C52: a link at the destination is asked before the produced shortcut.
+                let link = is_link(dst);
+                match pbr_export::copy_route(produced.has(dst), link) {
+                    pbr_export::CopyRoute::Refused => continue,
+                    pbr_export::CopyRoute::Produced => {
+                        run_copy_destination = true;
+                        run_records = true;
+                        copies.insert(dst.clone(), true);
+                        produced.add(dst);
+                        continue;
+                    }
+                    pbr_export::CopyRoute::Asked => {}
                 }
-                let key = record_key(dst);
                 let by_run =
                     (!owner_key.is_empty() && touched(owner_key)) || produced.may_read_output(src);
                 if by_run {
                     // The owner's DDS comes from this run (its job, or an earlier copy): whether it is copied, and
                     // its bytes, are the run's.
-                    match disk_state(dst, shas.get(&key).map(String::as_str)) {
+                    // FS-C51: the writer's claim (`copy_claim`); a link is never replaced, so it only may adopt.
+                    let claim = pbr_export::copy_claim(
+                        json_finish::approved_for(&approvals, dst),
+                        record_for(&shas, dst),
+                    );
+                    self.writes_fs_query();
+                    let state = if link {
+                        DiskState::Edited
+                    } else {
+                        disk_state(dst, claim)
+                    };
+                    match state {
                         DiskState::Unreadable => continue,
                         DiskState::New | DiskState::Ours => {
                             copies.insert(dst.clone(), true);
                         }
-                        DiskState::Edited => {} // The writer can adopt a readable copy with identical bytes.
+                        // The writer can adopt a readable copy with identical bytes.
+                        DiskState::Edited | DiskState::Link => {}
                     }
                     run_records = true;
                     produced.add(dst);
@@ -759,20 +827,27 @@ impl AppModel {
                 {
                     continue;
                 }
-                let last = shas.get(&key).cloned();
-                let Some((sha, changes)) = self.copy_exact(src, dst, last.as_deref(), &mut sources)
+                let claim = pbr_export::copy_claim(
+                    json_finish::approved_for(&approvals, dst),
+                    record_for(&shas, dst),
+                )
+                .map(str::to_owned);
+                let Some((sha, changes)) =
+                    self.copy_exact(src, dst, claim.as_deref(), &mut sources)
                 else {
                     continue;
                 };
-                shas.insert(key, sha);
+                put_record(&mut shas, dst, sha);
+                settled.push(dst.clone());
                 if changes {
                     copies.insert(dst.clone(), false);
                 }
                 produced.add(dst);
             }
-            if let (Some(r), true) = (preview.as_mut(), shas != old) {
-                r.set_copy_shas(&shas);
-                saves = true;
+            if let (Some(r), Some(d)) = (preview.as_mut(), doc) {
+                let touched = recorded_keys(&shas, &settled);
+                let changes = d.table_changes(crate::sets_doc::HashTable::Copy, &shas, &touched);
+                saves |= preview_record(r, &changes, shas != old);
             }
             // Then `pbr_export::finish` and `record_json_sha`. Its text is built from this run's rows when an entry
             // depends on a job of the run, or on a file the run may produce (`dep_ok` reads it on disk).
@@ -786,32 +861,41 @@ impl AppModel {
                                     .is_some_and(|f| produced.may_read_output(f))))
                 })
             });
+            let approved = json_finish::approved_for(&approvals, &p.path);
+            // FS-C45: `publish` asks the entry itself and never replaces a link, whatever its target holds.
+            self.writes_fs_query();
+            let link = matches!(engine::publish::link_at(&p.path), Ok(true));
             if run_dep {
                 run_records = true;
-                let last = self.pgp_record(&p.root, &p.path);
-                // A file edited outside Tessalith changes only with Review's Overwrite answer (otherwise only the same
-                // bytes are written over it).
-                let changes = match disk_state(&p.path, last.as_deref()) {
-                    DiskState::New | DiskState::Ours => true,
-                    DiskState::Edited => self.pgp_overwrite_answered(p),
-                    DiskState::Unreadable => false,
-                };
+                let last = self.pgp_record(&p.path);
+                // A file edited outside Tessalith changes only under the export's approval of its bytes, which alone
+                // decides, as in `finish_json` (FS-C35; otherwise only the same bytes are written over it, which can
+                // still rename its old spelling). A link is not changed.
+                let changes = !link
+                    && match disk_state(&p.path, approved.or(last.as_deref())) {
+                        DiskState::New | DiskState::Ours => true,
+                        DiskState::Edited => renamed_twin(&p.path).is_some(),
+                        DiskState::Unreadable | DiskState::Link => false,
+                    };
                 if changes {
                     json.push((p.path.clone(), true));
                 }
             } else if let Some((text, _)) = pbr_export::json_text(p, &[], &mut vec![]) {
-                if self.pgp_writes(p, &text) {
+                if self.pgp_writes(p, &text, approved, link) {
                     self.writes_fs_query();
-                    if std::fs::read(&p.path).map_or(true, |b| b != text.as_bytes()) {
+                    // `finish` gives an old spelling that is the same file the new name (C14).
+                    let renamed = renamed_twin(&p.path).is_some();
+                    if renamed || std::fs::read(&p.path).map_or(true, |b| b != text.as_bytes()) {
                         json.push((p.path.clone(), false));
                     }
+                    // `record_json_sha`'s delta, which always ends in a record save.
                     if let (Some(r), Some(d)) = (preview.as_mut(), doc) {
                         use sha2::{Digest, Sha256};
                         let sha = hex::encode(Sha256::digest(text.as_bytes()));
-                        let mut shas = records_at(&d.pgp_json_shas(), &p.root);
-                        shas.insert(record_key(&p.path), sha.clone());
-                        r.set_last_json_sha256(&sha);
-                        r.set_pgp_json_shas(&shas);
+                        let mut shas = normalized_records(&d.pgp_json_shas());
+                        put_record(&mut shas, &p.path, sha.clone());
+                        let touched = recorded_keys(&shas, [&p.path]);
+                        r.record(&d.pgp_changes(&shas, &touched, &sha));
                         saves = true;
                     }
                 }
@@ -821,28 +905,32 @@ impl AppModel {
         // `finish_guarded` for each kind: written only with a project document, and recorded when the record moves.
         fn guarded<P: Guarded>(
             p: Option<&P>,
-            doc: Option<&crate::sets_doc::SetsDoc>,
-            preview: Option<&mut crate::sets_doc::RecordPreview>,
+            doc_preview: Option<(
+                &crate::sets_doc::SetsDoc,
+                &mut crate::sets_doc::RecordPreview,
+            )>,
+            approvals: &json_finish::Approvals,
             written: &dyn Fn(&Path) -> bool,
             json: &mut Vec<(PathBuf, bool)>,
             saves: &mut bool,
             run_records: &mut bool,
         ) {
-            let (Some(p), Some(d), Some(r)) = (p, doc, preview) else {
+            let (Some(p), Some((d, r))) = (p, doc_preview) else {
                 return;
             };
             let recorded = P::recorded(d);
-            let (out, run) = plan_guarded(p, &recorded, written, json);
+            let mut settled = vec![];
+            let (out, run) = plan_guarded(p, &recorded, approvals, written, json, &mut settled);
             *run_records |= run;
-            if out != recorded {
-                P::preview(r, &out);
-                *saves = true;
-            }
+            // `finish_guarded`'s delta: the files written or adopted name their records (FS-C54, FS-C63).
+            let touched = recorded_keys(&out, &settled);
+            let changes = d.table_changes(P::TABLE, &out, &touched);
+            *saves |= preview_record(r, &changes, out != recorded);
         }
         guarded(
             prep.cs.as_ref(),
-            doc,
-            preview.as_mut(),
+            doc.zip(preview.as_mut()),
+            &approvals,
             &written,
             &mut json,
             &mut saves,
@@ -850,8 +938,8 @@ impl AppModel {
         );
         guarded(
             prep.cm.as_ref(),
-            doc,
-            preview.as_mut(),
+            doc.zip(preview.as_mut()),
+            &approvals,
             &written,
             &mut json,
             &mut saves,
@@ -859,8 +947,8 @@ impl AppModel {
         );
         guarded(
             prep.xpmf.as_ref(),
-            doc,
-            preview.as_mut(),
+            doc.zip(preview.as_mut()),
+            &approvals,
             &written,
             &mut json,
             &mut saves,
@@ -868,8 +956,8 @@ impl AppModel {
         );
         guarded(
             prep.skin.as_ref(),
-            doc,
-            preview.as_mut(),
+            doc.zip(preview.as_mut()),
+            &approvals,
             &written,
             &mut json,
             &mut saves,
@@ -890,7 +978,13 @@ impl AppModel {
                     Some(PreviewVerdict::Kept { .. } | PreviewVerdict::OnExistingSkip) => {
                         writes.kept.push(path)
                     }
-                    Some(PreviewVerdict::UnknownExisting) => writes.protected.push(path),
+                    Some(
+                        PreviewVerdict::UnknownExisting
+                        | PreviewVerdict::ChangedExisting
+                        | PreviewVerdict::ChangedSinceApproved,
+                    ) => writes.protected.push(path),
+                    // An approved file the preview did not read: a write the hash check may still refuse.
+                    Some(PreviewVerdict::WillWriteIfUnchanged) => return Some((path, true)),
                     Some(PreviewVerdict::WillWrite) => {
                         writes.known_writes += 1;
                         return Some((path, false));
@@ -920,14 +1014,31 @@ impl AppModel {
                 marked,
             })
         };
-        // `save()` first: `sdc.toml` when it holds unsaved edits.
-        if let (Some(p), Some(_)) = (&self.project, self.pending_files_save()) {
-            put(
-                WriteKind::Other,
-                p.path().to_path_buf(),
-                HOVER_SDC_TOML,
-                false,
-            );
+        // `save()` first: `sdc.toml` when it holds unsaved edits whose text differs from the file's. FS-C88, FS-C89:
+        // Save adopts equal bytes without a write, so an unchanged file is not listed, unless Save still removes its
+        // crash recovery files, which count under it (3c-48, FS-C95). Note LY: Save removes only indexed plain files,
+        // and `removed_on_save` asks the same question; a link at `.recovery` is never one, so it no longer keeps the
+        // row (amends FS-C101).
+        if let (Some(p), Some(source)) = (&self.project, self.pending_files_save()) {
+            let text = match source {
+                super::FilesSave::Live => Some(p.text()),
+                super::FilesSave::Stashed => p.stashed_edits(),
+            };
+            self.writes_fs_query();
+            let unchanged = text
+                .is_some_and(|t| std::fs::read(p.path()).ok().as_deref() == Some(t.as_bytes()))
+                && {
+                    self.writes_fs_query();
+                    !crate::crash_log::removed_on_save(p.path())
+                };
+            if !unchanged {
+                put(
+                    WriteKind::Other,
+                    p.path().to_path_buf(),
+                    HOVER_SDC_TOML,
+                    false,
+                );
+            }
         }
         if let (Some(d), Some(r)) = (doc, &preview) {
             // `save()` writes unsaved edits; `save_record` writes the document's text after a record, which changes the
@@ -951,8 +1062,11 @@ impl AppModel {
                     true,
                 );
             }
-            // `put_side` writes the sidecar only for a value it does not hold.
-            if r.side_changed() || run_records {
+            // `record_changes` writes the sidecar only for a value it does not hold (here: as this instance holds it).
+            // FS-C58, FS-C65: a sidecar the last read saw as a link is never written; it is listed as one instead.
+            if d.sidecar_is_link() {
+                writes.links.push(d.sidecar_path());
+            } else if r.side_changed() || run_records {
                 put(
                     WriteKind::Other,
                     d.sidecar_path(),
@@ -1029,19 +1143,19 @@ impl AppModel {
     }
 
     /// `finish_json`'s decision for the PGPatcher JSON `text` (ruling 3c-46): `pbr_export::finish` writes a file that is
-    /// absent, holds these bytes or is Tessalith's (`may_replace`); a file edited outside Tessalith only with Review's
-    /// Overwrite answer for the bytes on disk now.
-    fn pgp_writes(&self, p: &pbr_export::PendingJson, text: &str) -> bool {
-        let last = self.pgp_record(&p.root, &p.path);
-        match engine::dds::may_replace(
-            &p.path,
-            text.as_bytes(),
-            super::history::recorded(last.as_deref()),
-        ) {
-            Ok(()) => true,
-            Err(engine::dds::Kept::Foreign) => self.pgp_overwrite_answered(p),
-            Err(_) => false,
-        }
+    /// absent, holds these bytes or hashes to the export's approval for this exact path (`approved`, which alone
+    /// decides, FS-C35) or else to Tessalith's record (`may_replace`). `link`: the entry is a link, which `publish`
+    /// never replaces (FS-C45); equal bytes behind it are adopted, as there.
+    fn pgp_writes(
+        &self,
+        p: &pbr_export::PendingJson,
+        text: &str,
+        approved: Option<&str>,
+        link: bool,
+    ) -> bool {
+        let last = self.pgp_record(&p.path);
+        let ours = super::history::recorded(approved.or(last.as_deref()));
+        super::json_finish::preview_writes(&p.path, text.as_bytes(), link, ours)
     }
 
     /// Ruling 3c-55: `Produced` before the copies: the output of every job in the run, whatever its state, and the
@@ -1063,23 +1177,13 @@ impl AppModel {
         produced
     }
 
-    /// `finish_json`'s Overwrite arm: Review's answer is Overwrite, for the PGPatcher JSON as it is on disk now.
-    fn pgp_overwrite_answered(&self, p: &pbr_export::PendingJson) -> bool {
-        self.review
-            .as_ref()
-            .and_then(|r| r.json_answer.as_ref())
-            .is_some_and(|a| {
-                a.overwrite && a.path == p.path && a.sha.is_some() && sha256_of(&p.path) == a.sha
-            })
-    }
-
     /// Preview `copy_files` for an owner outside this run. Each borrower checks its destination against the owner's
     /// fingerprint and its own recorded hash. A failed source read is retried by the next borrower.
     fn copy_exact(
         &self,
         src: &Path,
         dst: &Path,
-        last: Option<&str>,
+        claim: Option<&str>,
         sources: &mut SourceReads,
     ) -> Option<(String, bool)> {
         let owner = match sources.get(src) {
@@ -1094,13 +1198,20 @@ impl AppModel {
                 owner
             }
         };
-        let changes = match CopyFingerprint::read(dst) {
-            Ok(current) if current == owner => false,
-            Ok(current) if last.is_some_and(|sha| hex::encode(current.sha) == sha) => true,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        // FS-C51: `copy_files`' rule, asked of the destination's entry first (a dangling link reads as absent).
+        let link = is_link(dst);
+        let current = match CopyFingerprint::read(dst) {
+            Ok(current) => Some(current),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             _ => return None,
         };
-        Some((hex::encode(owner.sha), changes))
+        let same = current == Some(owner);
+        let current_sha = current.map(|c| hex::encode(c.sha));
+        let owner_sha = hex::encode(owner.sha);
+        if !pbr_export::copy_may_write(link, current_sha.as_deref(), &owner_sha, claim) {
+            return None;
+        }
+        Some((owner_sha, !link && !same))
     }
 
     /// C4: the JSON files the export would write and their state on disk. Cached (K3) per view key for
@@ -1134,17 +1245,12 @@ impl AppModel {
         );
         let doc = self.sets_doc.as_ref();
         let mut files = |kind, root: &Path, rels: Vec<&String>, shas| {
-            // As the finishers read them: a relative record is under the export folder.
-            let shas = records_at(&shas, root);
+            // As the finishers read them: a relative record grants nothing (FS-C38).
+            let shas = normalized_records(&shas);
             for rel in rels {
                 let path = root.join(rel);
-                let state = disk_state(&path, shas.get(&record_key(&path)).map(String::as_str));
-                lines.push(JsonLine {
-                    kind,
-                    path,
-                    state,
-                    sha: None,
-                });
+                let state = row_state(&path, record_for(&shas, &path), is_link(&path));
+                lines.push(JsonLine { kind, path, state });
             }
         };
         if let (Some(p), Some(d)) = (&prep.cs, doc) {
@@ -1175,54 +1281,26 @@ impl AppModel {
         (lines, prep)
     }
 
-    /// The PGPatcher JSON this export would write and its state on disk (uncached: one file read).
-    fn pgp_json_line(&self) -> Option<JsonLine> {
-        let p = pbr_export::prepare(self).filter(|p| !p.entries.is_empty())?;
-        Some(self.pgp_line(&p))
-    }
-
-    /// The line of the PGPatcher JSON `p` would write: its state on disk, and its hash when edited.
+    /// The line of the PGPatcher JSON `p` would write: its state on disk.
     fn pgp_line(&self, p: &pbr_export::PendingJson) -> JsonLine {
-        let state = disk_state(&p.path, self.pgp_record(&p.root, &p.path).as_deref());
-        let sha = (state == DiskState::Edited)
-            .then(|| sha256_of(&p.path))
-            .flatten();
         JsonLine {
             kind: JsonKind::PgPatcher,
             path: p.path.clone(),
-            state,
-            sha,
+            state: row_state(
+                &p.path,
+                self.pgp_record(&p.path).as_deref(),
+                is_link(&p.path),
+            ),
         }
     }
 
-    /// C4: Keep (false) or Overwrite (true) the edited PGPatcher JSON, for the file as it is now. No-op while Review
-    /// is closed.
-    pub fn answer_review_json(&mut self, overwrite: bool) {
-        if self.review.is_none() {
-            return;
-        }
-        let Some(p) = pbr_export::prepare(self).filter(|p| !p.entries.is_empty()) else {
-            return;
-        };
-        let sha = sha256_of(&p.path);
-        // The next frame's lines hash the file again, so the answer matches the line it was given for.
-        self.review_json_cache.take();
-        if let Some(r) = self.review.as_mut() {
-            r.json_answer = Some(JsonAnswer {
-                path: p.path,
-                sha,
-                overwrite,
-            });
-        }
-    }
-
-    /// R6: the PGPatcher JSON this export would write exists and is not Tessalith's (uncached: one read per click).
+    /// The PGPatcher JSON this export would write exists and is not Tessalith's (uncached: one read). A query only:
+    /// such a file is no Review trigger (spec C9); the export keeps it and lists it as not written.
     pub fn pgp_json_edited(&self) -> bool {
         pbr_export::prepare(self)
             .filter(|p| !p.entries.is_empty())
             .is_some_and(|p| {
-                disk_state(&p.path, self.pgp_record(&p.root, &p.path).as_deref())
-                    == DiskState::Edited
+                disk_state(&p.path, self.pgp_record(&p.path).as_deref()) == DiskState::Edited
             })
     }
 
@@ -1236,6 +1314,7 @@ impl AppModel {
         // still owes the NIF export (a Reload mid-export): those answers are its own (rule 7.4).
         self.nif_clear_answers_request |= self.nif_export_queued.is_none();
         self.nif_answer_request = None;
+        self.nif_approvals = None;
         self.review_json_cache.take();
         // Its queued export goes with it (Task 1.4's Close).
         self.continue_after_plan = None;
@@ -1323,7 +1402,6 @@ impl AppModel {
                     Ok(())
                 }
             },
-            || self.unanswered_overwrites(),
         )?;
         Ok(if self.root.is_none() {
             (0, 0)
@@ -1332,15 +1410,15 @@ impl AppModel {
         })
     }
 
-    /// The gate's checks in A9's order. The caller says where its keyed term (the export blockers) comes from, what the
-    /// Also check answers (`Ok` when no Also export runs), and where the unanswered overwrites come from: the
-    /// whole-project header reads the same checks with its own sources (`whole_gate`), everything else live.
+    /// The gate's checks in A9's order. The caller says where its keyed term (the export blockers) comes from and what
+    /// the Also check answers (`Ok` when no Also export runs): the whole-project header reads the same checks with its
+    /// own sources (`whole_gate`), everything else live.
     fn gate_check(
         &self,
         blocks: impl FnOnce() -> usize,
         also: impl FnOnce() -> Result<(), String>,
-        unanswered: impl Fn() -> Vec<String>,
     ) -> Result<(), String> {
+        let unanswered = || self.unanswered_overwrites();
         if self.root.is_none() {
             // Note GH8: with no project Review exports NIF edits only, to the gui.toml folder (never a `sdc-out` guess).
             // No NIF row at all is the fresh-start state, which keeps its old reason; a blocked row (no folder) says why.
@@ -1390,39 +1468,20 @@ impl AppModel {
         Ok(())
     }
 
-    /// Note FC5: the file names of the overwrite questions Review has no answer for: an edited PGPatcher JSON, then
-    /// each NIF whose export path holds a file Tessalith did not write (a blocked NIF row is skipped, never asked).
+    /// Note FC5: the file names of the overwrite questions Review has no answer for: each NIF whose export path holds
+    /// a file Tessalith did not write (a blocked NIF row is skipped, never asked). An edited PGPatcher JSON asks
+    /// nothing: the export keeps it and lists it as not written (spec C9).
     pub fn unanswered_overwrites(&self) -> Vec<String> {
-        // shortcut: the header gate asks this on each unscoped frame, so `review_json` rereads the JSON files once a
-        // second through its 1 s cache, even with no PGPatcher JSON edited (knowing that needs the same read); add a
-        // cheap "any PBR set" check or an mtime key if a large CS PBR or CM set list makes that read show in a profile.
-        let pgp = self
-            .review_json()
-            .into_iter()
-            .find(|l| l.kind == JsonKind::PgPatcher);
-        self.unanswered_with(pgp.as_ref())
-    }
-
-    /// `unanswered_overwrites` for a PGPatcher JSON line the caller read (the whole-project header reads its own).
-    fn unanswered_with(&self, pgp: Option<&JsonLine>) -> Vec<String> {
-        let answered = self.review.as_ref().and_then(|r| r.json_answer.as_ref());
         let name = |p: &Path| {
             p.file_name().map_or_else(
                 || p.display().to_string(),
                 |n| n.to_string_lossy().into_owned(),
             )
         };
-        let json = pgp.into_iter().filter(|l| {
-            l.kind == JsonKind::PgPatcher
-                && l.state == DiskState::Edited
-                && !answered.is_some_and(|a| a.answers(l))
-        });
-        let nifs = self
-            .nif_rows
+        self.nif_rows
             .iter()
-            .filter(|r| r.blocked.is_none() && r.foreign.is_some() && r.answer.is_none());
-        json.map(|l| name(&l.path))
-            .chain(nifs.map(|r| name(Path::new(&r.path))))
+            .filter(|r| r.blocked.is_none() && r.foreign.is_some() && r.answer.is_none())
+            .map(|r| name(Path::new(&r.path)))
             .collect()
     }
 
@@ -1480,21 +1539,40 @@ impl AppModel {
     }
 
     /// Note FC5: the NIF export's result, in Messages and in the export's notes (Review is closed by then; the notes
-    /// are the Files tab's lines).
-    pub fn nif_export_result(&mut self, result: Result<usize, String>) {
-        let (sev, text) = match result {
-            Ok(0) => return,
-            Ok(n) => (
+    /// are the Files tab's lines). Note LY: when they were the last producer of the texture export Review started,
+    /// that export's result is made final here, their refusals included. Otherwise (no project, or a NIF export of
+    /// its own) the list as it stands is settled by exact path (FS-C122 F4): a written NIF's row leaves it, and a
+    /// refused one's row is replaced by the refusal.
+    pub fn nif_export_result(&mut self, result: super::NifExportResult) {
+        let text = match (result.error, result.written) {
+            (None, 0) => None,
+            (None, n) => Some((
                 super::messages::Severity::Info,
                 format!("NIF edits written: {}", counted(n, "file", "files")),
-            ),
-            Err(why) => (
+            )),
+            (Some(why), _) => Some((
                 super::messages::Severity::Warning,
                 format!("NIF edits skipped: {why}"),
-            ),
+            )),
         };
-        self.export.notes.push(text.clone());
-        self.messages.notify(sev, text);
+        if let Some((sev, text)) = text {
+            self.export.notes.push(text.clone());
+            self.messages.notify(sev, text);
+        }
+        if std::mem::take(&mut self.export.finish_after_nif) {
+            self.export.pending_rows.extend(result.refused);
+            self.finish_export_result();
+        } else if !result.refused.is_empty() || !result.written_paths.is_empty() {
+            let settled = |r: &super::export::NotWrittenRow| {
+                r.kind == super::export::RowKind::Nif
+                    && (result.written_paths.contains(&r.entry.path)
+                        || result.refused.iter().any(|n| n.entry.path == r.entry.path))
+            };
+            let mut rows = std::mem::take(&mut self.export.not_written);
+            rows.retain(|r| !settled(r));
+            rows.extend(result.refused);
+            self.export.replace_not_written(rows);
+        }
     }
 
     /// Note FB1: Review would write without skipping anything: a finished plan with files to write, the gate open and
@@ -1521,8 +1599,9 @@ impl AppModel {
     }
 
     /// E3, the one rule (under the current scope): the project opted out of Review and nothing needs the user's
-    /// eyes, so Export writes at once. `unanswered_overwrites` is left out: its NIF half needs a written NIF row
-    /// (`nif_rows_written`) and its JSON half an edited PGPatcher JSON, both refused here.
+    /// eyes, so Export writes at once. `unanswered_overwrites` is left out: it needs a written NIF row
+    /// (`nif_rows_written`), refused here. An edited PGPatcher JSON is no term (spec C9, FS-C41): the export keeps it
+    /// and lists it as not written.
     pub fn writes_without_review(&self) -> bool {
         self.whole_rule(None, || self.review_gate().is_ok())
     }
@@ -1535,7 +1614,6 @@ impl AppModel {
         files: impl FnOnce() -> usize,
         gate_ok: impl FnOnce() -> bool,
         undecided: impl FnOnce() -> usize,
-        json_edited: impl FnOnce() -> bool,
         also: bool,
         problem_rows: impl FnOnce() -> bool,
     ) -> bool {
@@ -1547,18 +1625,16 @@ impl AppModel {
             && gate_ok()
             && undecided() == 0
             && !self.nif_rows_written()
-            && !json_edited()
             && !also
             && !problem_rows()
     }
 
     /// E3 (rulings 3c-18, 3c-27): `writes_without_review` for a write about to start, reading no cache whose value
-    /// depends on the filesystem: the JSON state is read fresh (the 1 s cache is for the per-frame label), and so is
-    /// the export blocker list (its target-mod overlap check resolves both folders on disk; a retargeted junction moves
-    /// no key). Once per dispatch, never per frame.
+    /// depends on the filesystem: the export blocker list is read fresh (its target-mod overlap check resolves both
+    /// folders on disk; a retargeted junction moves no key). Once per dispatch, never per frame.
     pub(super) fn writes_without_review_fresh(&self) -> bool {
-        self.review_json_cache.take();
         // Not read by the decision; dropped so the next frame draws what the click saw.
+        self.review_json_cache.take();
         self.whole_disk.take();
         pbr_export::drop_blocks(self);
         self.writes_without_review()
@@ -1589,8 +1665,8 @@ impl AppModel {
     }
 
     /// E3 (ruling 3c-28): `f` over the whole project's filesystem-derived display terms (`WholeDisk`), re-read when
-    /// `REVIEW_JSON_TTL` has passed or the view key moved: one PGPatcher JSON read and one `sdc.toml` stat per second
-    /// at most while a scope is set. For drawing only; the write decision reads neither through it.
+    /// `REVIEW_JSON_TTL` has passed or the view key moved: one `sdc.toml` stat per second at most while a scope is set.
+    /// For drawing only; the write decision does not read it.
     fn with_whole_disk<T>(&self, view: &super::ViewKey, f: impl FnOnce(&WholeDisk) -> T) -> T {
         let fresh = self
             .whole_disk
@@ -1600,12 +1676,10 @@ impl AppModel {
         if !fresh {
             #[cfg(feature = "test-hooks")]
             self.whole_disk_reads.set(self.whole_disk_reads.get() + 1);
-            let pgp = self.with_whole_view(|| self.pgp_json_line());
             let toml_unwritable = self.toml_unwritable_now();
             *self.whole_disk.borrow_mut() = Some(WholeDisk {
                 key: view.clone(),
                 at: Instant::now(),
-                pgp,
                 toml_unwritable,
             });
         }
@@ -1614,7 +1688,7 @@ impl AppModel {
 
     /// The whole project's gate as the header draws it (rulings 3c-21, 3c-28). With no scope it is `review_gate`.
     /// Under one: the same checks, with the keyed blocker count, and the whole project's Also check (a tick runs on a
-    /// whole-project export) and PGPatcher JSON line from the drawing cache; every other part live. The drawing cache
+    /// whole-project export) from the drawing cache; every other part live. The drawing cache
     /// is read only once the cheap checks before it pass (ruling 3c-36): a missing folder or a known blocker pays no
     /// whole-project preparation.
     fn whole_gate(&self, whole: Option<&(super::ViewKey, WholeTerms)>) -> Result<(), String> {
@@ -1631,30 +1705,23 @@ impl AppModel {
                     Ok(())
                 }
             },
-            || self.with_whole_disk(view, |w| self.unanswered_with(w.pgp.as_ref())),
         )
     }
 
     /// E3 (ruling 3c-14): `writes_without_review` of the whole project, whatever scope an open Review was made for (a
     /// header click clears the scope first). With no scope it is the live rule. With one, the expensive terms are the
-    /// keyed `whole_terms` and the JSON term comes from the drawing cache; everything volatile (opt-out, pending plan
-    /// or read, NIF rows, Also tick) is read live by `writes_rule`. `gate_ok` is the caller's, so a frame reads the
-    /// gate once for the rule and the accent.
+    /// keyed `whole_terms`; everything volatile (opt-out, pending plan or read, NIF rows, Also tick) is read live by
+    /// `writes_rule`. `gate_ok` is the caller's, so a frame reads the gate once for the rule and the accent.
     fn whole_rule(
         &self,
         whole: Option<&(super::ViewKey, WholeTerms)>,
         gate_ok: impl FnOnce() -> bool,
     ) -> bool {
-        let Some((view, t)) = whole else {
+        let Some((_, t)) = whole else {
             return self.writes_rule(
                 || self.export_files(),
                 gate_ok,
                 || self.undecided(),
-                || {
-                    self.review_json()
-                        .iter()
-                        .any(|l| l.kind == JsonKind::PgPatcher && l.state == DiskState::Edited)
-                },
                 self.also_runs(),
                 || self.has_problem_rows(),
             );
@@ -1663,11 +1730,6 @@ impl AppModel {
             || t.files,
             gate_ok,
             || t.undecided,
-            || {
-                self.with_whole_disk(view, |w| {
-                    w.pgp.as_ref().is_some_and(|l| l.state == DiskState::Edited)
-                })
-            },
             self.also_on(),
             || t.problem_rows > 0,
         )
@@ -1799,7 +1861,11 @@ impl AppModel {
                 w.known_writes,
                 w.current.len()
             );
-            for (name, count) in [("Kept", w.kept.len()), ("Protected", w.protected.len())] {
+            // FS-C71: the group counts every row it lists, a linked sidecar included.
+            for (name, count) in [
+                ("Kept", w.kept.len()),
+                ("Not Tessalith's", w.protected.len() + w.links.len()),
+            ] {
                 if count > 0 {
                     let _ = write!(line, " · {name} ({count})");
                 }
@@ -1864,10 +1930,23 @@ impl AppModel {
 
     /// `export_from_review` for the press `press` (ruling 3c-38: Review's button can wait a frame).
     pub(crate) fn review_export_pressed(&mut self, press: ExportPress, nif_paths: Vec<PathBuf>) {
+        // Note LY, FS-C30: the overwrite Review holds moves into this press before anything can drop it (a dialog that
+        // opened before this deferred handler ran), so a dropped press drops it too; a later Export carries one only
+        // after a new Overwrite.
+        let intent = self.review.as_mut().and_then(|r| r.intent.take());
+        // FS-C33: any Review press cancels a continuation still queued (an earlier press's) and a queued approval,
+        // before any early return, so a dropped press never leaves an older one to run.
+        let queued = self
+            .continue_after_plan
+            .take()
+            .is_some_and(|c| c.carries_intent());
+        let approval = self.queued_intent.take().is_some();
         // Rulings 3c-37, 3c-38: before anything is queued or started.
         if self.press_refused(press) {
+            self.intent_dropped(intent.is_some() || queued || approval);
             return;
         }
+        self.intent_dropped(queued || approval);
         // Note GH8: Review's Export also works with no project (it writes the NIF edits alone).
         if self.review.is_none() {
             return;
@@ -1877,6 +1956,7 @@ impl AppModel {
         self.continue_review(Continue::Review {
             scope_rev: press.scope_rev,
             nif_paths,
+            intent,
         });
     }
 
@@ -1884,23 +1964,32 @@ impl AppModel {
     /// read it waited for lands.
     pub(super) fn continue_review(&mut self, how: Continue) {
         if self.refuse_failed_export_plan() {
+            self.intent_dropped(how.carries_intent());
             return;
         }
         if self.planning.is_some() || self.votes_pending.is_some() {
-            self.continue_after_plan = Some(how);
+            self.queue_continue(how);
             return;
         }
         if self.check_sources() > 0 && self.session.is_some() {
-            self.continue_after_plan = Some(how);
+            self.queue_continue(how);
             self.replan();
             return;
         }
         self.run_continue(how);
     }
+
+    /// `how` waits for the plan or scan read in flight. FS-C30: it replaces an earlier queued Review Export, whose
+    /// approval Review's preview may show, so the preview is made again (a press has cancelled one already, FS-C33).
+    fn queue_continue(&mut self, how: Continue) {
+        let replaced = self.continue_after_plan.replace(how).is_some();
+        self.intent_dropped(replaced);
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::history::sha256_of;
     use super::*;
 
     #[test]

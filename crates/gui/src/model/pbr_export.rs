@@ -1,7 +1,6 @@
 //! Export of PBR sets (M3b spec §6): the checks that block or ask, and the JSON entries. No egui types.
 use super::bottom::Fix;
 use super::export::{Row, RowState};
-use super::history::{recorded, sha256_of};
 use super::sets::{
     engine_inputs, feature_slots, has_slot_clear, has_slot_link, item_output_key,
     item_output_key_in, json_files, json_keeps_fill, output_candidates, packed_owners,
@@ -823,9 +822,10 @@ pub struct PendingJson {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Finish {
+    /// Written (or already holding these bytes), with the hash of the text.
     Written(String),
-    /// The file was edited outside the GUI: ask, with this text ready to write.
-    Overwrite(String),
+    /// Kept: not Tessalith's, or not readable (Note LY: a not-written row).
+    Refused(engine::publish::NotWritten),
     Nothing,
 }
 
@@ -965,19 +965,94 @@ pub(super) fn dep_ok(
         .ok_or_else(|| "not exported yet".into())
 }
 
+/// What `copy_files` hands `publish` as the file's claim: the export's approval for this exact path, which alone
+/// decides, else the record written for it (FS-C31). Review's copy preview asks the same (FS-C51).
+pub(super) fn copy_claim<'a>(
+    approved: Option<&'a str>,
+    recorded: Option<&'a str>,
+) -> Option<&'a str> {
+    approved.or(recorded)
+}
+
+/// The `Claim` `copy_files` publishes under: `copy_claim`'s answer, placed as the approval when there is one (it alone
+/// decides) and as the record otherwise, so export and preview share the one rule (FS-C52).
+pub(super) fn copy_publish_claim<'a>(
+    approved: Option<&'a str>,
+    recorded: Option<&'a str>,
+) -> engine::publish::Claim<'a> {
+    let one = copy_claim(approved, recorded);
+    if approved.is_some() {
+        engine::publish::Claim {
+            approved_sha256: one,
+            ..Default::default()
+        }
+    } else {
+        engine::publish::Claim {
+            recorded_sha256: one,
+            ..Default::default()
+        }
+    }
+}
+
+/// Where Review's copy preview sends a destination (FS-C52): the link check comes before every shortcut, the
+/// produced one included. `Refused`: a link there is kept, so no write is listed; `Produced`: this run produces the
+/// destination, so its write is the run's; `Asked`: the disk decides.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum CopyRoute {
+    Refused,
+    Produced,
+    Asked,
+}
+
+pub(super) fn copy_route(produced: bool, link: bool) -> CopyRoute {
+    match (produced, link) {
+        (true, true) => CopyRoute::Refused,
+        (true, false) => CopyRoute::Produced,
+        (false, _) => CopyRoute::Asked,
+    }
+}
+
+/// Whether `copy_files` writes (or adopts) a copy of `owner`'s bytes at a destination holding `current` (`None`:
+/// absent; a dangling link reads as absent), under `claim` (`copy_claim`). A new file is written; equal bytes are
+/// adopted; other bytes are replaced only when they hash to the claim. A link is never replaced: only equal bytes
+/// behind it are adopted (FS-C51, as `publish`, FS-C49).
+pub(super) fn copy_may_write(
+    link: bool,
+    current: Option<&str>,
+    owner: &str,
+    claim: Option<&str>,
+) -> bool {
+    match current {
+        None => !link,
+        Some(c) if c == owner => true,
+        Some(c) => !link && claim == Some(c),
+    }
+}
+
 /// After a successful export, the vanilla borrowed-slot copies (P4, P22). A copy replaces only a file it wrote
-/// before (its hash is in `shas`, keyed by `history::record_key`) or one with the same bytes; any other file is
-/// kept with a note (Note BV3). `shas` gets the hash of each copy written.
+/// before (its hash is in `shas`, found by `history::record_for`, FS-C31), one the export's `approvals` name by hash, or
+/// one with the same bytes. Any other file is kept, with a note and a `Copy` row in `refused` (Note LY); a destination
+/// that appears late is kept the same way. `shas` gets the hash of each copy written; returns the copies written or
+/// adopted.
 pub fn copy_files(
     p: &PendingJson,
     rows: &[Row],
     shas: &mut std::collections::BTreeMap<String, String>,
+    approvals: &super::json_finish::Approvals,
     notes: &mut Vec<String>,
-) {
+    refused: &mut Vec<super::export::NotWrittenRow>,
+) -> Vec<std::path::PathBuf> {
+    use super::export::{NotWrittenRow, RowKind};
+    use engine::publish::{publish, NotWrittenReason, Outcome};
+    let mut done = vec![];
     for (src, dst, owner_key) in &p.copies {
         if !owner_key.is_empty() {
             if let Err(why) = dep_ok(p, rows, owner_key, src, None) {
-                notes.push(format!("could not copy {} ({why})", src.display()));
+                notes.push(format!(
+                    "could not copy {} → {} ({why})",
+                    src.display(),
+                    dst.display()
+                ));
                 continue;
             }
         }
@@ -985,28 +1060,47 @@ pub fn copy_files(
             Ok(b) => b,
             Err(e) => {
                 notes.push(format!(
-                    "could not copy {} ({e}; not exported?)",
-                    src.display()
+                    "could not copy {} → {} ({e}; not exported?)",
+                    src.display(),
+                    dst.display()
                 ));
                 continue;
             }
         };
-        let key = super::history::record_key(dst);
-        if let Err(k) =
-            engine::dds::may_replace(dst, &bytes, recorded(shas.get(&key).map(String::as_str)))
-        {
-            notes.push(k.note(dst));
-            continue;
-        }
-        match engine::dds::write_atomic(dst, &bytes) {
-            Ok(()) => {
-                use sha2::{Digest, Sha256};
-                shas.insert(key, hex::encode(Sha256::digest(&bytes)));
+        // FS-C31: only the record written for this very file grants; the export's approval for this exact path alone
+        // decides (spec C9). `publish` observes the destination once and re-reads it before replacing (cost: one
+        // observation and one pre-replace read per borrowed copy on every export).
+        let claim = copy_publish_claim(
+            super::json_finish::approved_for(approvals, dst),
+            super::history::record_for(shas, dst),
+        );
+        match publish(dst, &bytes, &claim, None) {
+            Ok(Outcome::Done { sha256, .. }) => {
+                super::history::put_record(shas, dst, sha256);
                 notes.push(format!("copied {} → {}", src.display(), dst.display()));
+                done.push(dst.clone());
             }
-            Err(e) => notes.push(format!("could not copy {} ({e})", src.display())),
+            Ok(Outcome::NotWritten(entry)) => {
+                notes.push(match &entry.reason {
+                    NotWrittenReason::Unreadable(e) => {
+                        format!("{} kept: it could not be read ({e})", dst.display())
+                    }
+                    why => format!("{} kept as edited outside Tessalith ({why})", dst.display()),
+                });
+                refused.push(NotWrittenRow {
+                    kind: RowKind::Copy,
+                    entry,
+                    selected: false,
+                });
+            }
+            Err(e) => notes.push(format!(
+                "could not copy {} → {} ({e})",
+                src.display(),
+                dst.display()
+            )),
         }
     }
+    done
 }
 
 /// The PGPatcher JSON text `finish` writes after a run with these `rows`, and its entry count; `None` (with its note)
@@ -1065,51 +1159,48 @@ pub(super) fn json_text(
     Some((to_text(&doc), kept.len()))
 }
 
-/// After a successful export: the JSON of the sets that fully exported (spec §6.1, §6.4).
+/// After a successful export: the JSON of the sets that fully exported (spec §6.1, §6.4), published (Note LY, spec
+/// C1) when the file is absent, holds these bytes, hashes to `recorded` (the record for this exact path) or to
+/// `approved` (an overwrite the user approved, which alone decides). `Written` carries the hash of the text (C3). A
+/// case-only rename of the file is settled after the write, as for the guarded JSON (`history::fix_case`, C14).
 pub fn finish(
     p: &PendingJson,
     rows: &[Row],
-    last_sha: Option<&str>,
+    recorded: Option<&str>,
+    approved: Option<&str>,
     notes: &mut Vec<String>,
 ) -> Finish {
+    use engine::publish::{publish, Claim, Outcome};
     let Some((text, kept)) = json_text(p, rows, notes) else {
         return Finish::Nothing;
     };
-    // Note BV3: a file edited outside Tessalith asks (P21); one that cannot be read is kept.
-    match engine::dds::may_replace(&p.path, text.as_bytes(), recorded(last_sha)) {
-        Ok(()) => {}
-        Err(engine::dds::Kept::Foreign) => return Finish::Overwrite(text),
-        Err(k) => {
-            notes.push(format!("PGPatcher JSON not written: {}", k.note(&p.path)));
-            return Finish::Nothing;
-        }
-    }
-    match engine::dds::write_atomic(&p.path, text.as_bytes()) {
-        Ok(()) => {
+    let claim = Claim {
+        recorded_sha256: recorded,
+        approved_sha256: approved,
+        ..Claim::default()
+    };
+    let twin = super::history::case_twin(&p.path);
+    match publish(&p.path, text.as_bytes(), &claim, None) {
+        Ok(Outcome::Done { sha256, .. }) => {
+            if let Some(old) = twin {
+                if let Err(e) = super::history::fix_case(&old, &p.path) {
+                    notes.push(format!(
+                        "PGPatcher JSON {}: its old spelling was left: {e}",
+                        p.path.display()
+                    ));
+                }
+            }
             notes.push(format!(
                 "PGPatcher JSON written: {} ({})",
                 p.path.display(),
                 super::code_text::counted(kept, "entry", "entries")
             ));
-            sha256_of(&p.path).map_or(Finish::Nothing, Finish::Written)
+            Finish::Written(sha256)
         }
+        Ok(Outcome::NotWritten(nw)) => Finish::Refused(nw),
         Err(e) => {
             notes.push(format!("PGPatcher JSON not written: {e}"));
             Finish::Nothing
-        }
-    }
-}
-
-/// Write `text` over an existing (hand-edited) JSON: Review's answer "Overwrite it" (Note FC5).
-pub fn overwrite(path: &std::path::Path, text: &str, notes: &mut Vec<String>) -> Option<String> {
-    match engine::dds::write_atomic(path, text.as_bytes()) {
-        Ok(()) => {
-            notes.push(format!("PGPatcher JSON written: {}", path.display()));
-            sha256_of(path)
-        }
-        Err(e) => {
-            notes.push(format!("PGPatcher JSON not written: {e}"));
-            None
         }
     }
 }
@@ -1219,6 +1310,178 @@ mod tests {
             dep_ok(&p, &rows, "g/a.dds", &file, None),
             Err("queued".to_string())
         );
+    }
+
+    /// A `PendingJson` that only copies `src` to `dst` (no owner row, so the copy is not gated).
+    fn copy_only(src: &Path, dst: &Path) -> PendingJson {
+        PendingJson {
+            root: Default::default(),
+            path: PathBuf::new(),
+            entries: vec![],
+            copies: vec![(src.to_path_buf(), dst.to_path_buf(), String::new())],
+            leaves_sets_out: false,
+            held: vec![],
+        }
+    }
+
+    /// Note LY, FS-C10: a first copy publishes no-clobber. A file that appears at the destination between the check
+    /// and the publish is kept and listed, and no record is made for it. Catches `write_atomic` for a first copy,
+    /// which replaces the late file.
+    #[test]
+    fn a_borrowed_copy_that_appears_late_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("owner.dds");
+        std::fs::write(&src, b"owner bytes").unwrap();
+        let dst = d.path().join("out").join("borrower_n.dds");
+        let q = dst.clone();
+        let _hook = engine::publish::on_before_swap(&dst, move || {
+            std::fs::create_dir_all(q.parent().unwrap()).unwrap();
+            std::fs::write(&q, b"late").unwrap();
+        });
+        let (mut shas, mut notes, mut refused) = (Default::default(), vec![], vec![]);
+        copy_files(
+            &copy_only(&src, &dst),
+            &[],
+            &mut shas,
+            &Default::default(),
+            &mut notes,
+            &mut refused,
+        );
+        assert_eq!(std::fs::read(&dst).unwrap(), b"late", "{notes:?}");
+        assert!(shas.is_empty(), "no record for a file kept: {shas:?}");
+        assert_eq!(refused.len(), 1, "{notes:?}");
+        assert_eq!(refused[0].kind, super::super::export::RowKind::Copy);
+        assert_eq!(
+            refused[0].entry.reason,
+            engine::publish::NotWrittenReason::AppearedDuringExport
+        );
+        assert_eq!(refused[0].entry.path, dst);
+    }
+
+    /// A copy that cannot be made says where it was going, not only where it came from. Catches a note naming only
+    /// the source. A plain file stands where the destination's folder should be.
+    #[test]
+    fn a_failed_copy_note_names_the_destination() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("owner.dds");
+        std::fs::write(&src, b"owner bytes").unwrap();
+        std::fs::write(d.path().join("out"), b"a file, not a folder").unwrap();
+        let dst = d.path().join("out").join("borrower_n.dds");
+        let (mut shas, mut notes, mut refused) = (Default::default(), vec![], vec![]);
+        copy_files(
+            &copy_only(&src, &dst),
+            &[],
+            &mut shas,
+            &Default::default(),
+            &mut notes,
+            &mut refused,
+        );
+        let want = format!("could not copy {} → {} (", src.display(), dst.display());
+        assert!(notes.iter().any(|n| n.starts_with(&want)), "{notes:?}");
+        assert!(shas.is_empty() && refused.is_empty());
+    }
+
+    /// Fix round 1 (minor 1): the two early returns name the destination too, so two borrowers of one owner can be
+    /// told apart. Catches an early-return note that names only the source.
+    #[test]
+    fn an_owner_failure_note_names_each_destination() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("owner.dds");
+        let (one, two) = (d.path().join("one_n.dds"), d.path().join("two_n.dds"));
+        let mut p = copy_only(&src, &one);
+        p.copies
+            .push((src.clone(), two.clone(), "o/owner.dds".into()));
+        p.copies[0].2 = "o/owner.dds".into();
+        let row = |state| Row {
+            job_key: "o/owner.dds".into(),
+            path: String::new(),
+            state,
+            warnings: vec![],
+        };
+        for (rows, why) in [
+            (vec![row(RowState::Failed("boom".into()))], "failed"),
+            // Done, but the file is not there to read.
+            (vec![row(RowState::UpToDate)], "not exported yet"),
+        ] {
+            let (mut shas, mut notes, mut refused) = (Default::default(), vec![], vec![]);
+            copy_files(
+                &p,
+                &rows,
+                &mut shas,
+                &Default::default(),
+                &mut notes,
+                &mut refused,
+            );
+            for dst in [&one, &two] {
+                let want = format!("could not copy {} → {} (", src.display(), dst.display());
+                assert!(
+                    notes.iter().any(|n| n.starts_with(&want)),
+                    "{why}: {notes:?}"
+                );
+            }
+        }
+        // The owner exports, then cannot be read (a folder stands at its path).
+        std::fs::create_dir(&src).unwrap();
+        let rows = [row(RowState::Done { passed: true })];
+        let mut notes = vec![];
+        copy_files(
+            &p,
+            &rows,
+            &mut Default::default(),
+            &Default::default(),
+            &mut notes,
+            &mut vec![],
+        );
+        let want = format!("could not copy {} → {} (", src.display(), two.display());
+        assert!(notes.iter().any(|n| n.starts_with(&want)), "{notes:?}");
+    }
+
+    /// FS-C52: a link at a copy destination the run also produces is refused before the produced shortcut lists it,
+    /// and the export publishes under the same claim `copy_claim` gives the preview. Catches a route that lists a
+    /// linked produced destination, and a claim that keeps the record beside an approval.
+    #[test]
+    fn a_link_is_asked_before_the_produced_shortcut_and_the_claims_agree() {
+        assert_eq!(copy_route(true, true), CopyRoute::Refused);
+        assert_eq!(copy_route(true, false), CopyRoute::Produced);
+        assert_eq!(copy_route(false, true), CopyRoute::Asked);
+        assert_eq!(copy_route(false, false), CopyRoute::Asked);
+        let a = copy_publish_claim(Some("a"), Some("r"));
+        assert_eq!((a.approved_sha256, a.recorded_sha256), (Some("a"), None));
+        let r = copy_publish_claim(None, Some("r"));
+        assert_eq!((r.approved_sha256, r.recorded_sha256), (None, Some("r")));
+        let n = copy_publish_claim(None, None);
+        assert_eq!((n.approved_sha256, n.recorded_sha256), (None, None));
+    }
+
+    /// FS-C51: the copy rule Review's preview shares with `copy_files`. A new file or equal bytes are written or
+    /// adopted; other bytes only under the claim (the approval, else the record); a link is never replaced, and a
+    /// dangling one (reading as absent) is not a new file. Catches a rule that reads a dangling link as new.
+    #[test]
+    fn the_copy_rule_grants_by_claim_and_never_through_a_link() {
+        assert_eq!(
+            copy_claim(Some("a"), Some("r")),
+            Some("a"),
+            "approval alone decides"
+        );
+        assert_eq!(copy_claim(None, Some("r")), Some("r"));
+        // (link, current, claim) -> grants, owner "o".
+        let rows = [
+            (false, None, None, true),
+            (false, Some("o"), None, true),
+            (false, Some("x"), None, false),
+            (false, Some("x"), Some("x"), true),
+            (false, Some("x"), Some("y"), false),
+            (true, None, Some("x"), false),
+            (true, Some("o"), None, true),
+            (true, Some("x"), Some("x"), false),
+        ];
+        for (link, current, claim, grants) in rows {
+            assert_eq!(
+                copy_may_write(link, current, "o", claim),
+                grants,
+                "{link} {current:?} {claim:?}"
+            );
+        }
     }
 
     /// Final fix 5: a filled slot of a no-albedo JSON set that no path names (a kept DDS, no job) is locked, so

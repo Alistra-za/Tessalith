@@ -264,6 +264,33 @@ fn atomic_write_overwrites_preexisting_file_and_cleans_up_on_error() {
     assert!(leftovers.is_empty(), "temp left behind: {leftovers:?}");
 }
 
+/// Note LY: `write_atomic_held` replaces as `write_atomic` does, and its handle is the published file's own: a file put
+/// at the path afterwards does not change its metadata, and on Windows nothing writes to the published file while it
+/// is held. It leaves no temp file.
+#[test]
+fn atomic_write_held_keeps_the_published_files_handle() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("x.dds");
+    std::fs::write(&p, b"old").unwrap();
+    // The identity check has its own tests (`publish`); here every handle counts as the file written.
+    let held = write_atomic_held(&p, b"published", |_| Ok(()), || ())
+        .unwrap()
+        .expect("the handle opens");
+    assert_eq!(std::fs::read(&p).unwrap(), b"published");
+    #[cfg(windows)]
+    assert!(
+        std::fs::OpenOptions::new().write(true).open(&p).is_err(),
+        "a write is refused while the handle is held"
+    );
+    let other = d.path().join("other.dds");
+    std::fs::write(&other, b"put here later").unwrap();
+    std::fs::rename(&other, &p).unwrap();
+    assert_eq!(held.metadata().unwrap().len(), 9);
+    drop(held);
+    assert_eq!(std::fs::read(&p).unwrap(), b"put here later");
+    assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
+}
+
 /// Note LV1: `write_atomic` writes and replaces a file whose full path is over MAX_PATH (260 characters), creating
 /// its folders, and leaves no temp file. The folder is built from 60-character parts so the length does not depend
 /// on TEMP (Note LC3).

@@ -64,8 +64,8 @@ fn an_automatic_save_keeps_an_unrestored_recovery_file() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     let path = m.sets_doc.as_ref().unwrap().path().to_path_buf();
-    let rec = crash_log::recovery_path(&path);
-    std::fs::write(&rec, "# edits from a crash\n").unwrap();
+    // Written as the panic hook writes it (indexed, Note LY), so only the rule under test keeps it.
+    let (rec, _) = crash_log::write_recovery_one(&path, "# edits from a crash\n").unwrap();
     assert!(!m.sets_doc.as_ref().unwrap().is_dirty());
     m.set_export_folder(d.path().join("elsewhere"));
     assert!(

@@ -41,7 +41,10 @@ enum Act {
     Reload,
     KeepEditing,
     Revert,
-    Delete,
+    /// The preset and the hash its file had when the question opened (spec C12).
+    Delete(String, String),
+    /// The file could not be read when Delete… was pressed, so no question opened.
+    DeleteUnread(String),
     ResetAll,
 }
 
@@ -167,12 +170,16 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
                 pm.revert();
                 None
             }
-            Act::Delete => {
-                if let Err(e) = pm.delete() {
+            Act::Delete(orig, seen) => {
+                if let Err(e) = pm.delete(&orig, &seen) {
                     pm.error = Some(e);
                 } else {
                     saved = true;
                 }
+                None
+            }
+            Act::DeleteUnread(e) => {
+                pm.error = Some(e);
                 None
             }
             Act::ResetAll => {
@@ -330,19 +337,26 @@ fn top_bar(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
         if pm.deletable() {
             // Trace #22: per preset, so picking another one never shows the question already asked.
             let id = ui.make_persistent_id(("presets-delete-ask", pm.id()));
-            let asking = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-            if asking {
+            // Spec C12: the question holds the hash the file had when it opened; Delete removes only those bytes.
+            let asking = ui.data(|d| d.get_temp::<(String, String)>(id));
+            if let Some((orig, seen)) = asking {
                 let file = pm.source_file().unwrap_or_else(|| pm.id());
                 ui.colored_label(RED, format!("Delete {file}?"));
                 if ui.button("Delete the file").clicked() {
-                    acts.push(Act::Delete);
-                    ui.data_mut(|d| d.remove::<bool>(id));
+                    acts.push(Act::Delete(orig, seen));
+                    ui.data_mut(|d| d.remove::<(String, String)>(id));
                 }
                 if ui.button("Keep").clicked() {
-                    ui.data_mut(|d| d.remove::<bool>(id));
+                    ui.data_mut(|d| d.remove::<(String, String)>(id));
                 }
             } else if ui.button("Delete…").clicked() {
-                ui.data_mut(|d| d.insert_temp(id, true));
+                // One read, on the click that opens the question.
+                match pm.delete_seen() {
+                    Ok(seen) => {
+                        ui.data_mut(|d| d.insert_temp(id, seen));
+                    }
+                    Err(e) => acts.push(Act::DeleteUnread(e)),
+                }
             }
         }
         match pm.status() {

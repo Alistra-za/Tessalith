@@ -191,6 +191,7 @@ Plans the batch, then encodes every file whose status is ready.
 | `--jobs <n>` | `0` (all cores) | Worker threads. |
 | `--mem-budget <size>` | 50% of RAM | Memory budget for files in flight. Bytes, or a `G`/`M` suffix (binary): `8G`, `512M`. |
 | `--on-existing if-changed\|skip\|overwrite` | `if-changed` | What to do when an output exists: `if-changed` encodes it again only when something changed, `skip` keeps it, `overwrite` encodes it again ([below](#re-runs-and-if-changed)). |
+| `--overwrite-foreign` | off | Also write each output this run finds is not Tessalith's (changed since written, or never recorded), not only the ones the last run listed. Each is checked again right before it is written. Needs `--on-existing if-changed` ([Not written](#not-written)). |
 | `--ev` (alias `--encoder-version`) | off | With `if-changed`, also encode again the outputs written by an older encode version ([after an update](#re-encoding-after-an-update)). |
 | `--property <words>` | none | With `--ev`, only the outputs that have every word of the list. Repeatable: any list may match ([the words](#property-words)). |
 | `--validate` | off | Decode each output again after encoding and check it ([what is checked](Validation-and-Output.md#what-is-checked)). Without the flag the `done` line says `validation off` ([unless a complex output failed](#reading-the-log)). With it and `--on-existing if-changed`, outputs an earlier run left unchecked are checked in place, without encoding them again. <!-- D:LG1,LG10 --> |
@@ -246,7 +247,7 @@ done: ..., N cancelled, N kept at a higher target
 |---|---|
 | converted | Files encoded and written in this run. |
 | up to date | Outputs left alone by `if-changed`. |
-| skipped | Files not converted for any other reason: unresolved, blocked, duplicate output, DDS input, existing output with no record, `--on-existing skip`, a pre-packed file replaced under `packing.prefer = "raw"` (`PACK-CONFLICT`), a generated file replaced by a real map (`GEN-REPLACED`). |
+| skipped | Files not converted for any other reason: unresolved, blocked, duplicate output, DDS input, an existing output that isn't Tessalith's ([Not written](#not-written)), `--on-existing skip`, a pre-packed file replaced under `packing.prefer = "raw"` (`PACK-CONFLICT`), a generated file replaced by a real map (`GEN-REPLACED`). |
 | on purpose | The part of skipped you asked for: DDS inputs not opted in (`IN-DDS-SKIPPED`), `--on-existing skip`, `PACK-CONFLICT` and `GEN-REPLACED`. |
 | failed | Files that failed to load, resolve, encode or write. |
 | failed validation | Files written this run whose validation reported an error. |
@@ -259,14 +260,15 @@ done: ..., N cancelled, N kept at a higher target
 
 `--on-existing` decides what happens to an output that already exists. The rules that make an output "up to date" are on [Validation and output](Validation-and-Output.md#re-runs-and-if-changed).
 
-| `--on-existing` | Current record | Changed record | Older encode version | Lower target | No record |
-|---|---|---|---|---|---|
-| `if-changed` (default) | kept (up to date) | re-encoded | kept: older encode version (re-encoded with `--ev`) | kept: lower target | kept, `OUT-UNKNOWN-EXISTING` |
-| `skip` | kept | kept | kept | kept | kept |
-| `overwrite` | re-encoded | re-encoded | re-encoded | re-encoded | re-encoded |
+| `--on-existing` | Current record | Changed record | Older encode version | Lower target | No record | Not Tessalith's bytes |
+|---|---|---|---|---|---|---|
+| `if-changed` (default) | kept (up to date) | re-encoded | kept: older encode version (re-encoded with `--ev`) | kept: lower target | kept, `OUT-UNKNOWN-EXISTING`, listed | kept, `OUT-CHANGED-EXISTING`, listed |
+| `skip` | kept | kept | kept | kept | kept | kept |
+| `overwrite` | re-encoded | re-encoded | re-encoded | re-encoded | re-encoded | re-encoded |
 
 - `--validate` also reaches current outputs under `if-changed`: [which ones](Validation-and-Output.md#what-is-checked). Press Ctrl-C and the checks still waiting count as cancelled, so the run exits 1.
-- An existing output with no manifest record is kept under `if-changed`, reported as `OUT-UNKNOWN-EXISTING`, and the run exits 1. `--on-existing overwrite` replaces it.
+- "Not Tessalith's bytes" is a recorded output whose file isn't the one Tessalith wrote ([the rule](Validation-and-Output.md#files-tessalith-didnt-write)). A listed file makes the run exit 1; `--overwrite-foreign` writes it on the next run ([Not written](#not-written)). <!-- D:LY7 -->
+- `overwrite` replaces a file that exists when the run starts. It still keeps and lists a link, a file it can't read, and a file that appears during the run. <!-- D:LY4,LY7 -->
 - What "older encode version" and "lower target" mean, and why those outputs are kept: [Validation and output](Validation-and-Output.md#re-runs-and-if-changed). `overwrite` encodes a lower-target output at the lower target.
 - `--ev` with `--on-existing skip` or `overwrite` exits 2: `--ev applies only with --on-existing if-changed`. <!-- D:JA7 -->
 
@@ -298,10 +300,37 @@ Notice: a comma list means all of its words, so `cutout,mips` is a cutout output
 - An unknown or empty word exits 2 and lists the valid words.
 - A list with two formats or two texture types exits 2, because one output never has both: `bc1,bc3` is refused with `repeat --property for alternatives`. <!-- D:JA8 -->
 
+### Not written
+
+When a run keeps files that aren't Tessalith's ([the rule](Validation-and-Output.md#files-tessalith-didnt-write)), it ends with a section on stderr, after the `done` line (with `[export] also`, after the last folder's):
+
+```text
+Not written (2):
+  C:\Work\IronPlate-out\textures\armor\iron\ironplate.dds: changed since Tessalith wrote it
+  C:\Work\IronPlate-out\textures\armor\iron\ironplate_n.dds: exists, and Tessalith has no record of writing it
+run again with --overwrite-foreign
+```
+
+1. Look at each file. One you want to keep can stay: every run leaves it alone, lists it again and exits 1.
+2. To replace them with Tessalith's output, run the same command again with `--overwrite-foreign`.
+
+The last line follows `--on-existing`: <!-- D:LY7 -->
+
+| Run with | Last line |
+|---|---|
+| `if-changed` | `run again with --overwrite-foreign` |
+| `skip` | `run again with --on-existing if-changed --overwrite-foreign` |
+| `overwrite` | `run again; --on-existing overwrite replaces a file that exists when the run starts` |
+
+- `--overwrite-foreign` writes every output the new run finds isn't Tessalith's, not only the ones listed, and checks each one again right before writing it. With `skip` or `overwrite` it exits 2: `--overwrite-foreign applies only with --on-existing if-changed`. <!-- D:LY7 -->
+- The section goes to stderr, so `--json` keeps stdout to JSON Lines; `batch_done` carries them in `not_written` ([event stream](#json-event-stream)). With Also phases, each phase's `batch_done` lists its own files and stderr prints them combined.
+- `sdc uv`, `sdc dilate`, `sdc cubemap-marker` and `sdc presets schema` print the same section, ending `run again with --overwrite`.
+- The run never asks: `sdc` never reads stdin, so a script can't hang on it.
+
 ### Cancelling
 
 - The first Ctrl-C prints `cancelling: finishing current bands... (Ctrl-C again to exit immediately)`. Running files stop at their next band boundary and no new file starts. Nothing half-written is left (outputs are written to a temporary file and renamed). The cancelled files are listed in `batch_done`, and the exit code is 1. A Ctrl-C during planning counts too.
-- A second Ctrl-C exits at once with code 3. That can leave `.sdc-*.tmp` files in the output folders (delete them by hand) and, with `--json`, no `batch_done` event. A file renamed into place just before the abort may have no manifest record; the next run reports it as `OUT-UNKNOWN-EXISTING`, and `--on-existing overwrite` replaces it.
+- A second Ctrl-C exits at once with code 3. That can leave `.sdc-*.tmp` files in the output folders (delete them by hand) and, with `--json`, no `batch_done` event. A file renamed into place just before the abort may have no manifest record; the next run reports it as `OUT-UNKNOWN-EXISTING` and lists it under [Not written](#not-written), and `--overwrite-foreign` replaces it.
 
 ### Examples
 
@@ -401,12 +430,12 @@ sdc presets [--preset-file <file>]... <COMMAND>
 |---|---|
 | `list [--json]` | Lists selectable presets: id, version, target, description, suffix aliases, and the source file for user presets. |
 | `show <id> [--subtype <id>] [--target <t>]` | Prints the preset's resolved profile for each type (or one) as JSON, with the provenance of each field. |
-| `schema <which> [--out <dir>]` | Prints a JSON Schema: `profile`, `preset`, `config`, `event`, `manifest`, `dds-info`, `dds-validation`. `all` writes every schema into `--out`, which it requires. |
+| `schema <which> [--out <dir>] [--overwrite]` | Prints a JSON Schema: `profile`, `preset`, `config`, `event`, `manifest`, `dds-info`, `dds-validation`. `all` writes every schema into `--out`, which it requires. A file there that differs is kept and listed under [Not written](#not-written) (exit 1); `--overwrite` replaces it. An identical file is left as it is. After a write error the list still prints, then the error (exit 3). <!-- D:LY10 --> |
 
 ```powershell
 sdc presets list
 sdc presets show cs-quality --subtype diffuse
-sdc presets schema all --out schemas
+sdc presets schema all --out schemas --overwrite
 ```
 
 `sdc presets schema manifest` lists every field of a manifest record ([the manifest](Validation-and-Output.md#the-manifest)).
@@ -450,7 +479,7 @@ sdc uv Harry2135\FantasySeries6\FS6_Arrow_IR --s 2048 --out uvmasks
 sdc uv armor\* --recursive --w 2048 --l 4096 --meshes .\meshes
 ```
 
-Exit codes: 0 every image written; 1 a texture wrote nothing (no UV triangles, or the file exists and `--overwrite` is missing); 2 a usage error: a bad size, a pattern that matches no texture, a missing scan database; 3 a write failed.
+Exit codes: 0 every image written; 1 a texture wrote nothing (no UV triangles, the file exists and `--overwrite` is missing, or an earlier texture of the run wrote or kept the same mask file); 2 a usage error: a bad size, a pattern that matches no texture, a missing scan database; 3 a write failed.
 
 ## sdc dilate
 
@@ -630,12 +659,13 @@ Writes the 152-byte 1×1 dynamic-cubemap marker that Community Shaders and ENB r
 | `--color <R,G,B>` | `0,0,0` | The reflection colour as raw 0 to 255 code values on the +X face. +Y stays black, so the file is always a marker. |
 | `--roughness <0..1>` | none | Stored in alpha. Leave it out and Community Shaders uses its defaults. |
 | `-o`, `--out <file>` | required | The DDS file to write. |
+| `--overwrite` | off | Replace the file even when it isn't a marker Tessalith could have written. |
 
 ```powershell
 sdc cubemap-marker --color 200,200,210 --roughness 0.3 -o textures\cubemaps\steel_e.dds
 ```
 
-An existing file Tessalith didn't write, or can't read, is kept. Exit codes: 0 written; 1 kept (such an existing file); 2 usage error (a bad colour, a roughness outside 0 to 1); 3 the write failed.
+An existing marker of any colour is replaced. Any other file there is kept and listed under [Not written](#not-written) unless you pass `--overwrite`; a file Tessalith can't read is always kept. <!-- D:FO12 --> Exit codes: 0 written; 1 kept (such an existing file); 2 usage error (a bad colour, a roughness outside 0 to 1); 3 the write failed.
 
 ### Checking cube files
 
@@ -695,7 +725,7 @@ That is an error that stops a run, exit 2: see [Error messages](#error-messages)
 | Code | Meaning |
 |---|---|
 | 0 | Success. Every file converted (or was up to date or skipped on purpose) and no file checked this run failed validation. |
-| 1 | Partial. Some files were unresolved, blocked, failed, cancelled, or had an existing output with no manifest record. |
+| 1 | Partial. Some files were unresolved, blocked, failed or cancelled, or a file was not written because it isn't Tessalith's ([Not written](#not-written)). |
 | 2 | Usage or configuration error: a bad flag, `--set` value, input path, preset or config file. Nothing was converted. |
 | 3 | Fatal: an I/O failure on the output root or manifest, an internal error (`sdc: internal error`), or a second Ctrl-C. |
 | 4 | Every file was handled, but at least one file checked this run failed validation (written, or checked in place). |
@@ -759,7 +789,7 @@ An error that stops a run prints `sdc: <message>` to stderr and exits 2 (3 for a
 | `file_done` | `output`, `validation` (`passed`, `levels`, `min_mip_psnr_db`, `alpha`, `coverage`, `bc6h_peak_ratio`, `skipped`: present, as `true`, only when the output was not checked). |
 | `file_skipped` | `skip`, `code`, `reason`. |
 | `file_failed` | `stage`, `error`. |
-| `batch_done` | `converted`, `up_to_date`, `skipped`, `skipped_intentional`, `failed`, `validation_failed`, `checked`, `checked_failed`, `cancelled` (list of inputs). |
+| `batch_done` | `converted`, `up_to_date`, `skipped`, `skipped_intentional`, `failed`, `validation_failed`, `checked`, `checked_failed`, `cancelled` (list of inputs), `not_written` (list of `path` and `reason`, sorted by path; absent when empty). <!-- D:LY6 --> |
 
 - `skip` values: `up_to_date`, `on_existing_skip`, `unresolved`, `blocked`, `duplicate`, `dds_input`, `packing_input`, `unknown_existing`, `pack_conflict`, `packed_source`, `generated_replaced`.
 - `stage` values: `discover`, `group`, `load`, `analyse`, `resolve`, `preprocess`, `mipmaps`, `compress`, `write`, `validate`.

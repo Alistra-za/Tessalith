@@ -69,6 +69,12 @@ scenario = "review_tab"
 used_by = ["GUI-Review-and-Export.md", "Getting-Started.md"]
 
 [[shot]]
+id = "files-not-written"
+page = "GUI-Review-and-Export"
+scenario = "files_not_written"
+used_by = ["GUI-Review-and-Export.md"]
+
+[[shot]]
 id = "presets-tab"
 page = "Presets-and-Targets"
 scenario = "presets_tab"

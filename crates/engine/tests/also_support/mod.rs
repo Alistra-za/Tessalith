@@ -157,6 +157,7 @@ pub fn record(folder: &Path, key: &str) -> engine::manifest::ManifestEntry {
     Manifest::at(folder)
         .read()
         .unwrap()
-        .remove(key)
+        .into_values()
+        .find(|record| record.output == key)
         .unwrap_or_else(|| panic!("no record for {key} in {}", folder.display()))
 }

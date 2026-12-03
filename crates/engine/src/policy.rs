@@ -1583,7 +1583,11 @@ pub struct SourceStamp {
 impl SourceStamp {
     /// The stamp of `path` now; `None` when it cannot be read (the file is gone or has no usable timestamp).
     pub fn of(path: &std::path::Path) -> Option<SourceStamp> {
-        let m = std::fs::metadata(path).ok()?;
+        Self::of_metadata(&std::fs::metadata(path).ok()?)
+    }
+
+    /// The stamp in metadata already read; `None` without a usable timestamp.
+    pub fn of_metadata(m: &std::fs::Metadata) -> Option<SourceStamp> {
         let since = m
             .modified()
             .ok()?

@@ -3,6 +3,7 @@
 //! islands 191, everything else 0.
 use crate::args::UvArgs;
 use engine::api::EngineError;
+use engine::publish::{self, Claim, NotWritten, Observation, Outcome};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -235,6 +236,10 @@ impl Meshes {
 
     /// The NIFs to read for `tex`.
     fn shapes(&self, tex: &str) -> Result<Vec<ShapeRef>, EngineError> {
+        #[cfg(test)]
+        if SHAPES_FAIL.with(|f| f.borrow().as_deref() == Some(tex)) {
+            return Err(EngineError::Usage("the scan failed".into()));
+        }
         match self {
             Meshes::Folder { nifs, by_tex } => Ok(by_tex.get(tex).map_or_else(Vec::new, |m| {
                 m.iter()
@@ -568,9 +573,82 @@ fn png(img: &Image, w: u32, l: u32) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Exit codes: 0 every matched texture written; 1 some wrote nothing (no triangles, or the file exists without
-/// `--overwrite`); 2 a usage error, including a pattern that matches no texture; 3 a write failed.
+/// Publish a rendered mask at `dest` (spec C4). `first` is what `dest` held before the render. Nothing there is
+/// Tessalith's, so a file that appeared since is kept (`AppearedDuringExport`); under `--overwrite` any file seen in
+/// `first` is replaced, unless it changed since. `Ok(None)` means written.
+pub fn write_mask(
+    dest: &Path,
+    bytes: &[u8],
+    overwrite: bool,
+    first: Observation,
+) -> Result<Option<NotWritten>, String> {
+    if let Some(dir) = dest.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let claim = Claim {
+        any: overwrite,
+        ..Claim::default()
+    };
+    match publish::publish(dest, bytes, &claim, Some(first)) {
+        Ok(Outcome::Done { .. }) => Ok(None),
+        Ok(Outcome::NotWritten(nw)) => Ok(Some(nw)),
+        // `publish` names the path in its errors.
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam: the texture whose `Meshes::shapes` fails, as a scan database query can.
+    static SHAPES_FAIL: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    static RENDER_START: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+}
+
+/// Test seam: run `f` in `run_inner` after the destination was observed and before the texture is rendered.
+#[cfg(test)]
+#[must_use = "the hook is removed when this guard drops"]
+pub struct RenderHook;
+
+#[cfg(test)]
+impl Drop for RenderHook {
+    fn drop(&mut self) {
+        RENDER_START.with(|h| *h.borrow_mut() = None);
+    }
+}
+
+#[cfg(test)]
+pub fn on_render_start(f: impl Fn() + 'static) -> RenderHook {
+    RENDER_START.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+    RenderHook
+}
+
+fn render_start() {
+    #[cfg(test)]
+    RENDER_START.with(|h| {
+        if let Some(f) = &*h.borrow() {
+            f();
+        }
+    });
+}
+
+/// Exit codes: 0 every matched texture written; 1 some wrote nothing (no triangles, the file exists without
+/// `--overwrite`, it changed while the mask was rendered, or an earlier texture's mask is the same file under another
+/// case or separator); 2 a usage error, including a pattern that matches no
+/// texture; 3 a write failed. Files kept are listed after the run.
 pub fn run(a: UvArgs) -> Result<i32, EngineError> {
+    let mut kept = vec![];
+    let result = collect(a, &mut kept);
+    // The list is printed even when a later texture's scan failed: the exit code is still that error's.
+    crate::not_written::print(&kept, crate::not_written::OVERWRITE_HINT);
+    result
+}
+
+/// The run itself; `kept` fills as it goes, so a failure part way leaves the refusals so far in it.
+fn collect(a: UvArgs, kept: &mut Vec<NotWritten>) -> Result<i32, EngineError> {
     let (w, l) = match (a.s, a.w, a.l) {
         (Some(s), ..) => (s, s),
         (None, Some(w), Some(l)) => (w, l),
@@ -597,17 +675,35 @@ pub fn run(a: UvArgs) -> Result<i32, EngineError> {
     let pad = pad_for(w, l);
     let reader = Reader::default();
     let mut code = 0;
+    // The first texture written to a mask path keeps it, and a refusal covers its aliases, as in `sdc dilate`.
+    let mut claims = crate::not_written::Claims::default();
     for (tex, base) in matched {
         let segs: Vec<&str> = tex.split('/').collect();
         let stem = segs[segs.len() - 1].trim_end_matches(".dds");
         let mut dest = out_root.clone();
         dest.extend(&segs[base..segs.len() - 1]);
         dest.push(format!("{stem}_uvmask.png"));
-        if dest.exists() && !a.overwrite {
-            err!("{}: exists, kept (--overwrite replaces it)", dest.display());
+        let src = Path::new(&tex);
+        if claims.skip(src, &dest, kept) {
             code = code.max(1);
             continue;
         }
+        // A folder at the output is a write failure (spec C4, FS-C3), not a file to retry with `--overwrite`.
+        if dest.is_dir() {
+            err!("{}: {} is a folder", dest.display(), dest.display());
+            code = code.max(3);
+            continue;
+        }
+        if dest.exists() && !a.overwrite {
+            let nw = crate::not_written::existing(&dest);
+            claims.kept(&dest, src, &nw);
+            kept.push(nw);
+            code = code.max(1);
+            continue;
+        }
+        // Looked at once, before the render: what `write_mask` judges the file against (spec C4, review r2 I2).
+        let first = publish::observe(&dest);
+        render_start();
         let mut mask = vec![false; w as usize * l as usize];
         let (mut nifs, mut drawn) = (0, 0);
         // shortcut: each texture re-reads and re-parses its NIFs (no parse cache); cache the parsed NIFs if a
@@ -650,16 +746,21 @@ pub fn run(a: UvArgs) -> Result<i32, EngineError> {
         }
         let img = paint(&mask, w, l, pad);
         // A write failure is this texture's (exit 3); the rest are still written, as `sdc dilate` does.
-        let written = png(&img, w, l).and_then(|bytes| {
-            if let Some(dir) = dest.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let written =
+            png(&img, w, l).and_then(|bytes| write_mask(&dest, &bytes, a.overwrite, first));
+        match written {
+            Ok(None) => claims.wrote(&dest, src),
+            Ok(Some(nw)) => {
+                claims.kept(&dest, src, &nw);
+                kept.push(nw);
+                code = code.max(1);
+                continue;
             }
-            engine::dds::write_atomic(&dest, &bytes).map_err(|e| e.to_string())
-        });
-        if let Err(e) = written {
-            err!("{}: {e}", dest.display());
-            code = code.max(3);
-            continue;
+            Err(e) => {
+                err!("{}: {e}", dest.display());
+                code = code.max(3);
+                continue;
+            }
         }
         out!(
             "wrote {}: islands {}, pad {pad}, too close {}, meshes {nifs}",
@@ -674,6 +775,7 @@ pub fn run(a: UvArgs) -> Result<i32, EngineError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine::publish::NotWrittenReason;
 
     fn mask_of(w: u32, l: u32, uvs: &[[f32; 2]], tris: &[[u16; 3]]) -> Vec<bool> {
         let mut m = vec![false; (w * l) as usize];
@@ -914,5 +1016,188 @@ mod tests {
         assert_eq!(p("harry2135/other", true).matches(t), None);
         assert_eq!(p("fs6_arrow_ir", false).matches(t), None);
         assert!(Pattern::parse("  ", false).is_err());
+    }
+
+    // The NIF team's test builder (inline-module `path` is relative to `src/uv/tests/`), for a mesh `run_inner` reads.
+    #[allow(
+        clippy::allow_attributes_without_reason,
+        reason = "the NIF team's test helper; its own allows are theirs, and their crates do not opt in to the workspace lints"
+    )]
+    #[path = "../../../../nif/tests/builder/mod.rs"]
+    mod builder;
+
+    /// A NIF whose one BSTriShape quad covers UV box 0.25..0.5 and uses texture `tex` in slot 0. UVs are halves.
+    fn wall_nif(tex: &str) -> Vec<u8> {
+        wall_nif_raw(tex.as_bytes())
+    }
+
+    /// `wall_nif` with the texture path as the bytes the NIF stores (read back as Windows-1252, not UTF-8).
+    fn wall_nif_raw(tex: &[u8]) -> Vec<u8> {
+        use builder::scenes::{avobj, lsp, net};
+        // 0.25 and 0.5 as half floats
+        let (q, h) = (0x3400u16, 0x3800u16);
+        let w = avobj(net(-1)).fs(&[0.0; 4]).i32(-1).i32(1).i32(-1);
+        let mut w = w.u64(5 | (3u64 << 44)).u16(2).u16(4).u32(92);
+        for (u, v) in [(q, q), (h, q), (h, h), (q, h)] {
+            w = w.fs(&[0.0; 4]).u16(u).u16(v);
+        }
+        for i in [0u16, 1, 2, 0, 2, 3] {
+            w = w.u16(i);
+        }
+        let mut n = builder::Nif::new(100);
+        n.block("BSTriShape", w.u32(0).0);
+        n.block("BSLightingShaderProperty", lsp(0, 2));
+        let texset = builder::W::default().u32(1).u32(tex.len() as u32).raw(tex);
+        n.block("BSShaderTextureSet", texset.0);
+        n.bytes()
+    }
+
+    /// `sdc uv wall --s 512` over `<root>/meshes`, writing to `<root>/out`.
+    fn wall_run(root: &Path, overwrite: bool) -> UvArgs {
+        let meshes = root.join("meshes");
+        std::fs::create_dir_all(&meshes).unwrap();
+        std::fs::write(meshes.join("wall.nif"), wall_nif("textures/wall.dds")).unwrap();
+        UvArgs {
+            pattern: "wall".into(),
+            recursive: false,
+            s: Some(512),
+            w: None,
+            l: None,
+            meshes: Some(meshes),
+            scan: None,
+            out: Some(root.join("out")),
+            overwrite,
+        }
+    }
+
+    /// Catches `exists()` then `write_atomic` for a new mask: the file that appeared during the render is replaced.
+    #[test]
+    fn a_mask_that_appears_while_rendering_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("wall_uvmask.png");
+        let q = dest.clone();
+        let _h = publish::on_before_swap(&dest, move || std::fs::write(&q, b"late").unwrap());
+        let r = write_mask(&dest, b"mask", false, Observation::Absent).unwrap();
+        assert_eq!(r.unwrap().reason, NotWrittenReason::AppearedDuringExport);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"late");
+    }
+
+    /// Catches a command that observes the destination after rendering (a helper given `first` cannot show it):
+    /// `--overwrite` would then replace a file that changed since the command began.
+    #[test]
+    fn an_overwrite_target_changed_while_rendering_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("out").join("wall_uvmask.png");
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::write(&dest, b"old").unwrap();
+        let q = dest.clone();
+        let _h = on_render_start(move || std::fs::write(&q, b"new").unwrap());
+        assert_eq!(run(wall_run(d.path(), true)).unwrap(), 1);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+    }
+
+    /// Catches a folder at the output taken for a file to retry with `--overwrite` (exit 1, a listed row): it is a
+    /// write failure, exit 3, and nothing is listed.
+    #[test]
+    fn a_folder_at_the_output_is_a_write_error_not_a_listed_file() {
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("out").join("wall_uvmask.png");
+        std::fs::create_dir_all(&dest).unwrap();
+        let mut kept = vec![];
+        assert_eq!(collect(wall_run(d.path(), false), &mut kept).unwrap(), 3);
+        assert!(kept.is_empty(), "{kept:?}");
+        assert!(dest.is_dir());
+    }
+
+    /// Catches a `?` that drops the refusals gathered so far when a later texture's scan query fails.
+    #[test]
+    fn refusals_before_a_scan_error_are_still_collected() {
+        let d = tempfile::tempdir().unwrap();
+        let meshes = d.path().join("meshes");
+        std::fs::create_dir_all(&meshes).unwrap();
+        for t in ["a", "b"] {
+            std::fs::write(
+                meshes.join(format!("{t}.nif")),
+                wall_nif(&format!("textures/{t}.dds")),
+            )
+            .unwrap();
+        }
+        let out = d.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("a_uvmask.png"), b"mine").unwrap();
+        SHAPES_FAIL.with(|f| *f.borrow_mut() = Some("textures/b.dds".into()));
+        let mut a = wall_run(d.path(), false);
+        a.pattern = "*".into();
+        let mut kept = vec![];
+        let r = collect(a, &mut kept);
+        SHAPES_FAIL.with(|f| *f.borrow_mut() = None);
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(kept[0].path.ends_with("a_uvmask.png"), "{kept:?}");
+    }
+
+    /// FS-C25 for `uv` (T910 review): the texture keys `textures/É` and `textures/é` render one mask file on NTFS.
+    /// Under `--overwrite` the second must not replace the foreign file the first refused, and both are listed.
+    /// Catches `uv` judging each destination on its own, with no refusal claims.
+    #[test]
+    fn a_uv_refusal_protects_a_unicode_case_alias() {
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("\u{c9}.txt"), b"x").unwrap();
+        if !out.join("\u{e9}.txt").exists() {
+            eprintln!("skipped: the temp folder does not fold Unicode case");
+            return;
+        }
+        let meshes = d.path().join("meshes");
+        std::fs::create_dir_all(&meshes).unwrap();
+        // NIF strings are Windows-1252: 0xC9 is `É`, 0xE9 is `é`.
+        for (n, t) in [("a", b"textures/\xc9.dds"), ("b", b"textures/\xe9.dds")] {
+            std::fs::write(meshes.join(format!("{n}.nif")), wall_nif_raw(t)).unwrap();
+        }
+        let textures = Meshes::folder(&meshes).unwrap().textures().unwrap();
+        assert!(
+            textures.len() == 2 && textures.iter().any(|t| t.contains('\u{c9}')),
+            "guard: two texture keys {textures:?}"
+        );
+        let foreign = out.join("\u{c9}_uvmask.png");
+        let q = foreign.clone();
+        let _h = on_render_start(move || std::fs::write(&q, b"foreign").unwrap());
+        let a = UvArgs {
+            pattern: "*".into(),
+            recursive: false,
+            s: Some(512),
+            w: None,
+            l: None,
+            meshes: Some(meshes),
+            scan: None,
+            out: Some(out.clone()),
+            overwrite: true,
+        };
+        let mut kept = vec![];
+        let code = collect(a, &mut kept).unwrap();
+        assert!(std::fs::read(&foreign).unwrap() == b"foreign", "kept");
+        assert_eq!(code, 1);
+        let rows: Vec<_> = kept.iter().map(|k| (k.path.clone(), &k.reason)).collect();
+        let appeared = &NotWrittenReason::AppearedDuringExport;
+        assert_eq!(
+            rows,
+            [
+                (foreign, appeared),
+                (out.join("\u{e9}_uvmask.png"), appeared)
+            ]
+        );
+    }
+
+    /// The untouched path still writes (an `--overwrite` over an unchanged file replaces it), so the guard above
+    /// is not a command that never writes.
+    #[test]
+    fn an_overwrite_target_that_did_not_change_is_replaced() {
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("out").join("wall_uvmask.png");
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::write(&dest, b"old").unwrap();
+        assert_eq!(run(wall_run(d.path(), true)).unwrap(), 0);
+        assert!(std::fs::read(&dest).unwrap().starts_with(b"\x89PNG"));
     }
 }

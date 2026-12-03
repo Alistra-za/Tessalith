@@ -389,10 +389,36 @@ fn an_existing_output_is_kept_without_overwrite() {
     let src = s(&d.path().join("foo_p.png"));
     let (code, _, err) = run(&[&src]);
     assert_eq!(code, 1);
-    assert!(err.contains("--overwrite"), "{err}");
+    assert!(err.contains("Not written (1):"), "{err}");
+    // The destination and its reason are on one row.
+    let row = format!(
+        "{}: exists, and Tessalith has no record of writing it",
+        dest.display()
+    );
+    assert!(err.lines().any(|l| l.trim() == row), "{err}");
+    assert!(
+        err.trim_end().ends_with("run again with --overwrite"),
+        "{err}"
+    );
     assert_eq!(std::fs::read(&dest).unwrap(), b"mine");
     assert_eq!(run(&[&src, "--overwrite"]).0, 0);
     assert_eq!(read_png(&dest).0, 1);
+}
+
+/// Catches a folder at the output listed as a file to overwrite (exit 1, `--overwrite` advice).
+#[test]
+fn a_folder_at_the_output_is_exit_3_without_advice() {
+    let d = dir();
+    write_png(&d.path().join("foo_p.png"), 4, 4, 1, 8, &[90; 16]);
+    write_mask(&d.path().join("foo_matid.png"), 4, 4, |x, _| x < 2);
+    std::fs::create_dir_all(d.path().join("dilated").join("foo_p.png")).unwrap();
+    let (code, _, err) = run(&[&s(&d.path().join("foo_p.png"))]);
+    assert_eq!(code, 3, "{err}");
+    assert!(err.contains("foo_p.png"), "{err}");
+    assert!(
+        !err.contains("--overwrite") && !err.contains("Not written"),
+        "{err}"
+    );
 }
 
 #[test]

@@ -296,8 +296,9 @@ fn review_splits_will_be_written_from_up_to_date() {
     let files = m.project.as_ref().unwrap();
     assert!(files.user_dirty());
     let files_path = files.path().to_owned();
-    // A save that rewrites identical bytes also removes this document's recovery file.
-    std::fs::write(sdc_gui::crash_log::recovery_path(&files_path), "restore").unwrap();
+    // A save of identical bytes adopts them (FS-C88) but still removes this document's recovery file, so Review lists
+    // the document (FS-C89, 3c-48).
+    sdc_gui::crash_log::write_recovery_one(&files_path, "restore").unwrap();
     m.open_review();
     idle(&mut m);
     let writes = m.review_writes();
@@ -896,7 +897,7 @@ fn six_faces_one_cube_and_a_source_dds_have_separate_units() {
 }
 
 #[test]
-fn a_foreign_dds_is_protected_in_review_and_in_the_result() {
+fn a_foreign_dds_is_protected_in_review_and_not_written_in_the_result() {
     let d = tempfile::tempdir().unwrap();
     let mut m = support::opened_chosen_decided(d.path());
     let path = m
@@ -913,14 +914,14 @@ fn a_foreign_dds_is_protected_in_review_and_in_the_result() {
     idle(&mut m);
     assert_eq!(
         m.written_text(),
-        "Will be written (3) · Up to date (0) · Protected (1)"
+        "Will be written (3) · Up to date (0) · Not Tessalith's (1)"
     );
     export_and_compare(&mut m, d.path());
     assert_eq!(std::fs::read(path).unwrap(), b"foreign");
     assert!(m
         .messages
         .entries()
-        .any(|e| e.text == "Export finished: 3 written, 0 up to date, 0 failed, 1 protected"));
+        .any(|e| e.text == "Export finished: 3 written, 0 up to date, 0 failed, 1 not written"));
 }
 
 #[test]
@@ -1376,22 +1377,47 @@ fn with_the_opt_out_a_clean_project_exports_now() {
     assert!(m.review.is_none() && m.export.running.is_some());
 }
 
-// Review Focus 1: each trigger, under the opt-out, opens Review and writes nothing.
+/// A PGPatcher JSON edited outside Tessalith.
+const EDITED_JSON: &str = "{ \"edited\": true }\n";
+
+/// The JSON at `json` still holds `edited` after the export that just ended, and is listed as changed since Tessalith
+/// wrote it.
+fn kept_and_listed(m: &AppModel, json: &std::path::Path, edited: &[u8]) {
+    use engine::publish::NotWrittenReason;
+    assert!(m.export.summary.is_some(), "{}", m.status_line);
+    assert_eq!(std::fs::read(json).unwrap(), edited, "the JSON is kept");
+    let listed: Vec<_> = m
+        .export
+        .not_written
+        .iter()
+        .map(|r| (r.entry.path.as_path(), r.entry.reason.clone()))
+        .collect();
+    assert_eq!(listed, [(json, NotWrittenReason::Changed)]);
+}
+
+// Spec C9, FS-C41: under the opt-out an edited PGPatcher JSON is no reason for Review. A header click queued behind a
+// plan reads the rule again when the plan lands; the JSON is edited meanwhile, and the export still runs, writes the
+// textures, keeps the JSON and lists it. Catches the rule still counting an edited JSON on the queued path.
 #[test]
-fn the_opt_out_never_skips_an_edited_json() {
+fn the_opt_out_exports_past_an_edited_json() {
     let d = tempfile::tempdir().unwrap();
-    let (mut m, _json) = support::pbr_with_edited_json(d.path()); // moved from review.rs
-    m.set_export_without_review(true);
-    m.expire_review_json(); // no stale 1 s cache from before the edit
-    assert!(m.header_export_text().starts_with("Review "));
+    let (mut m, json) = exported_row_free_pbr(d.path());
+    m.hold_plan_results = true;
+    m.replan();
+    assert!(m.full_plan_pending(), "guard");
     m.header_export_clicked();
-    assert!(m.review.is_some() && m.export.running.is_none());
+    assert!(m.export_queued(), "guard: queued behind the plan");
+    let msgs = held_plan(&mut m);
+    std::fs::write(&json, EDITED_JSON).unwrap();
+    land_plan(&mut m, msgs);
+    assert!(m.review.is_none(), "an edited JSON opened Review");
+    assert!(steel_written(d.path()), "the textures are written");
+    kept_and_listed(&m, &json, EDITED_JSON.as_bytes());
 }
 
 #[test]
-fn the_opt_out_never_skips_an_edited_json_on_a_row_free_project() {
-    // `pbr_with_edited_json`'s fixture also keeps warning rows, which alone keep Review. This one has none, so the
-    // edited PGPatcher JSON is the only thing that can open Review.
+fn the_opt_out_exports_past_an_edited_json_on_a_row_free_project() {
+    // The project as the app builds it, with no row, so nothing else could open Review.
     let d = tempfile::tempdir().unwrap();
     let t = d.path().join("textures/pbr/arm");
     support::colour(&t.join("steel.png"), 200);
@@ -1413,35 +1439,23 @@ fn the_opt_out_never_skips_an_edited_json_on_a_row_free_project() {
     assert!(m.wait_idle(Duration::from_secs(120)));
     let json = support::pgp_json_path(&m);
     assert!(json.is_file(), "{:?}", m.export.notes);
-    std::fs::write(&json, "{ \"edited\": true }\n").unwrap();
+    std::fs::write(&json, EDITED_JSON).unwrap();
     m.expire_review_json();
     assert!(
-        m.header_export_text().starts_with("Review "),
+        m.header_export_text().ends_with(" now"),
         "{}",
         m.header_export_text()
     );
-    // With Review open and the question answered, the gate lets the JSON pass (`unanswered_overwrites` is empty), so
-    // only the rule's own JSON clause keeps the label on Review.
-    m.open_review();
-    m.answer_review_json(false);
-    assert!(
-        m.review_gate().is_ok(),
-        "guard: answered, so the gate is open"
-    );
-    assert!(
-        m.header_export_text().starts_with("Review "),
-        "{}",
-        m.header_export_text()
-    );
-    m.close_review();
     m.header_export_clicked();
-    assert!(m.review.is_some() && m.export.running.is_none());
+    assert!(m.review.is_none() && m.export.running.is_some());
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    kept_and_listed(&m, &json, EDITED_JSON.as_bytes());
 }
 
-/// Fix round 1, finding 3 (ruling 3c-18): write dispatch reads the JSON state fresh. The label may use the 1 s cache,
-/// the click may not: a JSON edited inside the cache's second still opens Review.
+/// FS-C41 (replaces fix round 1, finding 3's fresh JSON read): a JSON edited inside the label cache's second is no
+/// reason for Review either: the click exports, keeps the JSON and lists it.
 #[test]
-fn the_click_reads_an_edited_json_fresh_inside_the_cache_second() {
+fn the_click_exports_past_a_json_edited_inside_the_cache_second() {
     let d = tempfile::tempdir().unwrap();
     let t = d.path().join("textures/pbr/arm");
     support::colour(&t.join("steel.png"), 200);
@@ -1462,16 +1476,18 @@ fn the_click_reads_an_edited_json_fresh_inside_the_cache_second() {
         m.header_export_text()
     );
     // ...then the file is edited and the click comes inside the cache's second (no clock advance, no expiry).
-    std::fs::write(&json, "{ \"edited\": true }\n").unwrap();
+    std::fs::write(&json, EDITED_JSON).unwrap();
     assert!(
         m.header_export_text().ends_with(" now"),
         "guard: the label still reads the cache"
     );
     m.header_export_clicked();
     assert!(
-        m.review.is_some() && m.export.running.is_none(),
-        "the click wrote past an edited JSON"
+        m.review.is_none() && m.export.running.is_some(),
+        "the click opened Review for an edited JSON"
     );
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    kept_and_listed(&m, &json, EDITED_JSON.as_bytes());
 }
 
 #[test]
@@ -1782,12 +1798,14 @@ fn scoped_frames_keep_their_views_across_a_whole_disk_refresh() {
     use sdc_gui::model::{bottom::export_files_builds, review::whole_disk_reads, sets};
     let d = tempfile::tempdir().unwrap();
     let mut m = support::opened_chosen_decided(d.path());
-    // Vanilla's borrower-copy preparation asks which sets are in the whole run at each disk refresh.
-    m.set_target(engine::config::Target::Vanilla);
-    assert!(m.wait_idle(Duration::from_secs(60)));
     scoped_review_with_the_opt_out(&mut m, "g/u");
+    // FS-C41: the header's disk refresh is now only the `sdc.toml` read an Also tick needs.
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    assert!(m.also_on(), "guard: the tick took: {}", m.status_line);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert!(m.export_scope().is_some(), "guard: still scoped");
     let frame = || {
-        assert!(m.header_answer().now);
+        assert!(m.header_answer().accent);
         assert_eq!(m.export_files(), 2);
         sets::views(&m);
     };
@@ -2122,16 +2140,35 @@ fn a_queued_click_opens_review_when_the_landed_plan_needs_eyes_at_an_unchanged_c
     assert!(m.export.running.is_none() && nothing_written(d.path()));
 }
 
-/// Round 2, ruling 3c-23 (B3): the eligibility read comes AFTER the source walk. The JSON is edited while the walk
-/// runs (a hook between the walk and the read): Review opens, nothing is written.
+/// Round 2, ruling 3c-23 (B3): the eligibility read comes AFTER the source walk. While the walk runs (a hook between
+/// the walk and the read), the export folder's junction is retargeted into the target mod, which only the fresh
+/// blocker read sees (FS-C41 took out the JSON edit this test made before): Review opens, nothing is written.
 #[test]
 fn the_eligibility_read_comes_after_the_source_walk() {
     let d = tempfile::tempdir().unwrap();
-    let (mut m, json) = exported_row_free_pbr(d.path());
-    m.set_after_walk(move || std::fs::write(&json, "{ \"edited\": true }\n").unwrap());
+    let mut m = support::opened_chosen_decided(d.path());
+    m.set_export_without_review(true);
+    let (out, target) = (d.path().join("out"), d.path().join("target mod"));
+    let inside = target.join("textures out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::create_dir_all(&inside).unwrap();
+    let link = d.path().join("export link");
+    dir_link(&link, &out);
+    support::choose_export(&mut m, link.clone());
+    m.set_target_mod(Some(target.clone())).unwrap();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(m.header_export_text(), "Export 4 files now", "guard");
+    let into = inside.clone();
+    m.set_after_walk(move || {
+        std::fs::remove_dir(&link).unwrap();
+        dir_link(&link, &into);
+    });
     m.header_export_clicked();
+    assert!(m.wait_idle(Duration::from_secs(60)));
     assert!(
-        m.review.is_some() && m.export.running.is_none() && !steel_written(d.path()),
+        m.review.is_some()
+            && m.export.summary.is_none()
+            && !inside.join("textures/g/a.dds").exists(),
         "the click wrote on an answer read before the walk"
     );
 }
@@ -2479,15 +2516,17 @@ fn a_scoped_overlap_refusal_refreshes_the_whole_project_header() {
     );
 }
 
-/// Round 4, ruling 3c-36 (re-review B5): the header's whole-project disk read (the PGPatcher line and the
-/// `sdc.toml` writability, which prepares the whole project's JSON) comes only after the gate's cheap checks pass. A
-/// scoped Review on a project with no export folder chosen fails at that check and reads nothing; a clean one reads
-/// once.
+/// Round 4, ruling 3c-36 (re-review B5): the header's whole-project disk read (the `sdc.toml` writability an Also
+/// tick needs; FS-C41 took the PGPatcher line out of it) comes only after the gate's cheap checks pass. A scoped
+/// Review on a project with no export folder chosen fails at that check and reads nothing; a clean one reads once.
 #[test]
 fn the_header_reads_the_disk_only_after_the_cheap_gate_checks() {
     use sdc_gui::model::review::whole_disk_reads;
     let d = tempfile::tempdir().unwrap();
     let mut m = support::opened_unchosen(d.path());
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    assert!(m.also_on(), "guard: the tick took: {}", m.status_line);
+    assert!(m.wait_idle(Duration::from_secs(60)));
     let k = sdc_gui::model::sets::set_views(&m)[0].key.clone();
     m.export_sets([k].into(), "Export set".into());
     assert!(
@@ -2510,16 +2549,20 @@ fn the_header_reads_the_disk_only_after_the_cheap_gate_checks() {
     let d2 = tempfile::tempdir().unwrap();
     let mut m2 = support::opened_chosen_decided(d2.path());
     scoped_review_with_the_opt_out(&mut m2, "g/u");
+    m2.set_also_tick(AlsoTarget::Vanilla, true);
+    assert!(m2.also_on(), "guard: the tick took: {}", m2.status_line);
+    assert!(m2.wait_idle(Duration::from_secs(60)));
+    assert!(m2.export_scope().is_some(), "guard: still scoped");
     m2.expire_review_json();
     let before = whole_disk_reads(&m2);
-    assert!(m2.header_answer().now, "guard");
+    assert!(m2.header_answer().accent, "guard: the gate is open");
     assert_eq!(whole_disk_reads(&m2), before + 1);
 }
 
 /// Round 4, ruling 3c-35 (re-review, out-of-scope observation 2): Review's Export, queued behind a plan, was
 /// confirmed for one scope. The header's "Review…" pressed before the plan lands clears the scope (the open Review
-/// becomes the whole project's); the queued export must not run for the whole project: nothing is written, the
-/// continuation is dropped and the user is told.
+/// becomes the whole project's); the queued export must not run for the whole project: nothing is written and the
+/// continuation is dropped. FS-C30: the newer click cancels it at once, so it never meets the moved scope.
 #[test]
 fn a_queued_scoped_review_export_never_widens_to_the_whole_project() {
     let d = tempfile::tempdir().unwrap();
@@ -2543,6 +2586,10 @@ fn a_queued_scoped_review_export_never_widens_to_the_whole_project() {
         m.review.is_some() && m.export_scope().is_none(),
         "guard: the header's Review made the open Review the whole project's"
     );
+    assert!(
+        !m.export_queued(),
+        "the newer click cancels the continuation"
+    );
     let msgs = held_plan(&mut m);
     land_plan(&mut m, msgs);
     assert!(
@@ -2550,15 +2597,6 @@ fn a_queued_scoped_review_export_never_widens_to_the_whole_project() {
         "the export confirmed for set g/u ran for the whole project"
     );
     assert!(!m.export_queued(), "the continuation is dropped");
-    assert!(
-        m.status_line.contains("press Export again"),
-        "{}",
-        m.status_line
-    );
-    assert!(m
-        .messages
-        .entries()
-        .any(|e| e.text.contains("press Export again")));
 }
 
 /// Round 4, ruling 3c-34 (re-review B1): a fresh blocker read drops what was derived from the old one. The export
@@ -2829,8 +2867,10 @@ fn a_scoped_review_header_follows_the_also_tick() {
     assert!(m.header_accent());
 }
 
+/// Spec C9, FS-C41: with a scoped Review open, an edited PGPatcher JSON neither closes the whole project's gate nor,
+/// under the opt-out, moves the label off "now"; the header's Export then exports, keeps the JSON and lists it.
 #[test]
-fn a_scoped_review_header_follows_a_restored_json() {
+fn a_scoped_review_header_ignores_an_edited_json() {
     let d = tempfile::tempdir().unwrap();
     let (mut m, json) = exported_row_free_pbr(d.path());
     let original = std::fs::read(&json).unwrap();
@@ -2839,36 +2879,35 @@ fn a_scoped_review_header_follows_a_restored_json() {
     let k = key_of(&m, &id);
     m.export_sets([k].into(), format!("Export set {id}"));
     assert!(m.review.is_some() && m.export_scope().is_some(), "guard");
-    std::fs::write(&json, "{ \"edited\": true }\n").unwrap();
+    std::fs::write(&json, EDITED_JSON).unwrap();
     m.expire_review_json();
-    assert!(
-        !m.header_accent(),
-        "guard: the edited JSON's unanswered overwrite closes the whole project's gate"
-    );
+    assert!(m.header_accent(), "the edited JSON leaves the gate open");
     std::fs::write(&json, &original).unwrap();
     m.expire_review_json();
-    assert!(m.header_accent(), "the restored JSON opens the gate");
-    // Round 3 (evidence rule): with the opt-out the label follows the same flips as the accent.
+    assert!(m.header_accent(), "the restored JSON keeps the gate open");
     m.set_export_without_review(true);
     assert!(m.export_scope().is_some(), "guard: still scoped");
     assert_eq!(m.header_export_text(), "Export 3 files now", "guard");
-    std::fs::write(&json, "{ \"edited\": true }\n").unwrap();
+    std::fs::write(&json, EDITED_JSON).unwrap();
     m.expire_review_json();
-    assert!(
-        m.header_export_text().starts_with("Review ") && !m.header_accent(),
-        "the edited JSON: {}",
-        m.header_export_text()
+    assert_eq!(
+        m.header_export_text(),
+        "Export 3 files now",
+        "the edited JSON"
     );
-    std::fs::write(&json, &original).unwrap();
-    m.expire_review_json();
-    assert_eq!(m.header_export_text(), "Export 3 files now");
     assert!(m.header_accent());
+    m.header_export_clicked();
+    assert!(m.export.running.is_some(), "{}", m.status_line);
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(m.review.is_none(), "the header's export opened no Review");
+    kept_and_listed(&m, &json, EDITED_JSON.as_bytes());
 }
 
-// Ruling 3c-19: the whole-project answer under a scope keeps its volatile terms live (the JSON recheck, the NIF
-// rows, the pending plan), so none of them can leave a stale "now" or a stale Review behind.
+// Ruling 3c-19: the whole-project answer under a scope keeps its volatile terms live (the NIF rows, the pending plan),
+// so none of them can leave a stale "now" or a stale Review behind. FS-C41: the JSON is no such term, so a JSON going
+// edited leaves "now" in place.
 #[test]
-fn a_scoped_review_header_follows_the_json_going_edited() {
+fn a_scoped_review_header_stays_on_now_when_the_json_goes_edited() {
     let d = tempfile::tempdir().unwrap();
     let t = d.path().join("textures/pbr/arm");
     support::colour(&t.join("steel.png"), 200);
@@ -2889,10 +2928,10 @@ fn a_scoped_review_header_follows_the_json_going_edited() {
         "guard: {}",
         m.header_export_text()
     );
-    std::fs::write(&json, "{ \"edited\": true }\n").unwrap();
+    std::fs::write(&json, EDITED_JSON).unwrap();
     m.expire_review_json(); // the 1 s recheck passing
     assert!(
-        m.header_export_text().starts_with("Review "),
+        m.header_export_text().ends_with(" now"),
         "{}",
         m.header_export_text()
     );
@@ -3718,8 +3757,19 @@ fn assert_every_changed_file_is_listed(mut m: AppModel, dir: &std::path::Path) {
     let Seen {
         listed, changed, w, ..
     } = export_and_compare(&mut m, dir);
-    // A file under a listed Also folder is that folder's entry.
+    // A file under a listed Also folder is that folder's entry, and the manifest's lock file (credit (e) of
+    // `compare_listing`) is its listed manifest's.
     let folders = w.also_folders();
+    let manifest_of = |p: &std::path::Path| {
+        let manifest = p.with_file_name("manifest.jsonl");
+        let sidecar = p.with_file_name("generated.json");
+        (p.file_name() == Some("manifest.lock".as_ref()) && listed.contains(&manifest))
+            .then_some(manifest)
+            .or_else(|| {
+                (p.file_name() == Some("generated.lock".as_ref()) && listed.contains(&sidecar))
+                    .then_some(sidecar)
+            })
+    };
     let changed: std::collections::BTreeSet<std::path::PathBuf> = changed
         .into_iter()
         .map(|p| {
@@ -3727,6 +3777,7 @@ fn assert_every_changed_file_is_listed(mut m: AppModel, dir: &std::path::Path) {
                 .iter()
                 .find(|f| p.starts_with(f))
                 .cloned()
+                .or_else(|| manifest_of(&p))
                 .unwrap_or(p)
         })
         .collect();
@@ -3762,11 +3813,72 @@ fn export_and_get_project_list(m: &mut AppModel) -> Vec<std::path::PathBuf> {
     list.also_updated.iter().map(|e| e.path.clone()).collect()
 }
 
+/// FS-C88, FS-C89: undoing back to the saved text leaves Save nothing to change. `sdc.toml`'s equal bytes are adopted,
+/// so the file is not rewritten, and Review does not list it. A real edit is still listed
+/// (`a_recovery_file_removed_by_a_listed_save_counts_under_the_document`).
 #[test]
-fn review_lists_save_first_rewrite_after_undoing_a_saved_type_edit() {
-    use std::time::SystemTime;
+fn review_omits_an_unchanged_sdc_toml_after_undoing_a_saved_type_edit() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = support::opened_chosen_decided(d.path());
+    let (mut m, file, saved, old) = undone_to_saved_text(d.path());
+    let list = export_and_get_project_list(&mut m);
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().modified().unwrap(),
+        old,
+        "equal bytes are adopted, not rewritten"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+    idle(&mut m);
+    assert!(
+        !list.contains(&file),
+        "Review listed an sdc.toml that Save leaves unchanged"
+    );
+}
+
+/// Note LY (amends FS-C101): a link at `.recovery`, dangling or not, is the user's, and Save never removes it, so it
+/// does not keep the equal-bytes `sdc.toml` listed; the export leaves the link in place. A junction needs no
+/// privilege, so this never skips (FS-C87). Catches a check that asks whether anything is at the name.
+#[cfg(windows)]
+#[test]
+fn review_omits_an_unchanged_sdc_toml_whose_recovery_entry_is_a_dangling_link() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, file, _, _) = undone_to_saved_text(d.path());
+    let target = d.path().join("gone");
+    std::fs::create_dir(&target).unwrap();
+    let link = sdc_gui::crash_log::recovery_path(&file);
+    try_dir_link(&link, &target).expect("mklink /J");
+    std::fs::remove_dir(&target).unwrap();
+    let list = export_and_get_project_list(&mut m);
+    idle(&mut m);
+    assert!(
+        !list.contains(&file),
+        "Review listed sdc.toml for a link Save does not remove"
+    );
+    assert!(
+        engine::publish::link_at(&link).unwrap(),
+        "the link stays after the save"
+    );
+}
+
+/// Note LY, FS-C95: an indexed recovery beside an equal-bytes `sdc.toml` keeps it listed, and the export's save
+/// removes the recovery. Pairs with the link test above: the same name, Tessalith's file this time.
+#[test]
+fn review_lists_an_unchanged_sdc_toml_whose_indexed_recovery_save_removes() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, file, _, _) = undone_to_saved_text(d.path());
+    let (rec, _) = sdc_gui::crash_log::write_recovery_one(&file, "# from a crash\n").unwrap();
+    let list = export_and_get_project_list(&mut m);
+    idle(&mut m);
+    assert!(list.contains(&file), "{list:?}");
+    assert!(!rec.exists(), "the save removed it");
+}
+
+/// A model whose `sdc.toml` was saved, stamped long ago (`old`), then edited and undone back to the saved bytes
+/// (`saved`): unsaved for the user, equal to the file.
+fn undone_to_saved_text(
+    dir: &std::path::Path,
+) -> (AppModel, std::path::PathBuf, Vec<u8>, std::time::SystemTime) {
+    use std::time::SystemTime;
+    let mut m = support::opened_chosen_decided(dir);
     m.save().unwrap();
     let file = m.project.as_ref().unwrap().path().to_owned();
     let saved = std::fs::read(&file).unwrap();
@@ -3795,14 +3907,7 @@ fn review_lists_save_first_rewrite_after_undoing_a_saved_type_edit() {
     let doc = m.project.as_ref().unwrap();
     assert_eq!(doc.text().as_bytes(), saved);
     assert!(!doc.is_dirty() && doc.user_dirty());
-    let list = export_and_get_project_list(&mut m);
-    assert_ne!(std::fs::metadata(&file).unwrap().modified().unwrap(), old);
-    assert_eq!(std::fs::read(&file).unwrap(), saved);
-    idle(&mut m);
-    assert!(
-        list.contains(&file),
-        "Review omitted the rewritten sdc.toml"
-    );
+    (m, file, saved, old)
 }
 
 #[test]
@@ -4086,8 +4191,6 @@ fn an_unrecorded_json_with_the_same_bytes_lists_only_the_record_files() {
     m.reload_documents();
     assert!(m.wait_idle(Duration::from_secs(60)));
     m.header_export_clicked();
-    // Unrecorded: Review asks; Keep is the answer that leaves the file as it is.
-    m.answer_review_json(false);
     let s = export_and_compare(&mut m, d.path());
     assert!(
         !s.listed.contains(&json) && !s.changed.contains(&json),
@@ -4130,6 +4233,218 @@ fn a_foreign_copy_destination_is_not_listed_and_its_records_are_marked() {
     assert_eq!(std::fs::read(&want).unwrap(), b"hand made");
 }
 
+/// A PBR project whose rock01 also writes a CS PBR JSON (`LandscapeRock01.json`), saved; with that JSON's path.
+fn cs_pbr_project(dir: &std::path::Path) -> (AppModel, std::path::PathBuf) {
+    use sdc_gui::model::cs_pbr::Kind;
+    let mut m = support::pbr_opened_chosen_decided(dir);
+    m.set_shader("landscape/rock01", Some(engine::shader::Shader::Pbr));
+    m.add_cs_block("landscape/rock01", Kind::Txst);
+    m.set_cs_edids("landscape/rock01", Kind::Txst, &["LandscapeRock01".into()]);
+    m.save().unwrap();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let json = m
+        .export_root()
+        .join("PBRTextureSets")
+        .join("LandscapeRock01.json");
+    (m, json)
+}
+
+/// Removes `table` from `_sdc/generated.json` on disk and reloads, so the sidecar as last loaded lacks those records
+/// while `sdc-project.toml` keeps them.
+fn strip_sidecar_table(m: &mut AppModel, table: &str) {
+    let doc = m.sets_doc.as_ref().unwrap();
+    assert!(
+        std::fs::read_to_string(doc.path()).unwrap().contains(table),
+        "guard: sdc-project.toml holds {table}"
+    );
+    let side = doc.sidecar_path();
+    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&side).unwrap()).unwrap();
+    assert!(
+        v.as_object_mut().unwrap().remove(table).is_some(),
+        "guard: the sidecar held {table}"
+    );
+    std::fs::write(&side, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+}
+
+/// FS-C63: an exact guarded JSON whose record the sidecar as last loaded lacks (only `sdc-project.toml` holds it) is
+/// retried against the sidecar by the finisher (FS-C54), so Review lists `_sdc/generated.json`. Catches a preview that
+/// compares with the blended in-memory record, which already holds the hash. The first re-export is the control: with
+/// both files holding the record, the sidecar is not written.
+#[test]
+fn a_cs_pbr_record_the_sidecar_lacks_lists_the_sidecar() {
+    use sdc_gui::model::review::HOVER_GENERATED;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, json) = cs_pbr_project(d.path());
+    export_and_compare(&mut m, d.path());
+    assert!(json.is_file(), "guard: the CS PBR JSON is written");
+    let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+    let control = export_and_compare(&mut m, d.path());
+    assert!(
+        !control.changed.contains(&side),
+        "control: {:?}",
+        control.w.also_updated
+    );
+    strip_sidecar_table(&mut m, "cs_pbr_sha256");
+    let s = export_and_compare(&mut m, d.path());
+    assert!(
+        s.changed.contains(&side),
+        "guard: the record is retried into the sidecar"
+    );
+    assert_eq!(listed_with(&s, HOVER_GENERATED), [side]);
+}
+
+/// FS-C63: the same for a borrowed copy whose record the sidecar as last loaded lacks. The owner's set is excluded, so
+/// its DDS is not this run's and the copy is decided before the run (exact): adopted with the same bytes.
+#[test]
+fn a_copy_record_the_sidecar_lacks_lists_the_sidecar() {
+    use sdc_gui::model::review::{HOVER_COPY, HOVER_GENERATED};
+    use sdc_gui::model::set_groups::GroupTarget;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _, want) = vanilla_borrow(d.path());
+    export_and_compare(&mut m, d.path());
+    assert!(want.is_file(), "guard: the copy is written");
+    m.move_to_group(
+        &["landscape/rock01".to_string()],
+        GroupTarget::New("Owner".into()),
+    )
+    .unwrap();
+    m.set_group_excluded("Owner", true).unwrap();
+    m.save().unwrap();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    strip_sidecar_table(&mut m, "copy_sha256");
+    let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+    let s = export_and_compare(&mut m, d.path());
+    assert!(
+        listed_with(&s, HOVER_COPY).is_empty() && !s.changed.contains(&want),
+        "guard: the copy is adopted as it is: {:?}",
+        s.w.also_updated
+    );
+    assert!(
+        s.changed.contains(&side),
+        "guard: the record is retried into the sidecar"
+    );
+    assert_eq!(listed_with(&s, HOVER_GENERATED), [side]);
+}
+
+/// FS-C63: a record this instance holds only in its sidecar copy (another instance wrote it; a write of another kind
+/// took it into memory) reaches `sdc-project.toml` when the export adopts the file, so Review lists the document.
+/// Catches a preview that never applies a record the in-memory sidecar already holds.
+#[test]
+fn a_cs_pbr_record_the_document_lacks_lists_the_document() {
+    use sdc_gui::model::review::HOVER_PROJECT_TOML;
+    use sdc_gui::sets_doc::SetsDoc;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, json) = cs_pbr_project(d.path());
+    export_and_compare(&mut m, d.path());
+    let sha = sdc_gui::model::history::sha256_of(&json).expect("the CS PBR JSON is written");
+    let key = sdc_gui::model::history::record_key(&json);
+    // Forget the record in both files: the JSON is now unrecorded, with the bytes the export writes.
+    strip_sidecar_table(&mut m, "cs_pbr_sha256");
+    let toml = m.sets_doc.as_ref().unwrap().path().to_path_buf();
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let kept: String = text
+        .lines()
+        .filter(|l| !l.contains("cs_pbr_sha256"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_ne!(kept, text, "guard: the document held the record");
+    std::fs::write(&toml, kept).unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert!(
+        !m.sets_doc
+            .as_ref()
+            .unwrap()
+            .cs_pbr_shas()
+            .contains_key(&key),
+        "guard: forgotten"
+    );
+    let root = m.root.clone().unwrap();
+    let mut other = SetsDoc::open(&root);
+    other.set_cs_pbr_shas(&[(key.clone(), sha)].into()).unwrap();
+    let doc = m.sets_doc.as_mut().unwrap();
+    doc.set_cs_skin_shas(&[("c.json".to_string(), "3".to_string())].into())
+        .unwrap();
+    doc.save(false).unwrap();
+    let doc = m.sets_doc.as_ref().unwrap();
+    assert!(
+        doc.cs_pbr_shas().contains_key(&key),
+        "guard: the sidecar copy holds it"
+    );
+    assert!(
+        !std::fs::read_to_string(&toml)
+            .unwrap()
+            .contains("cs_pbr_sha256"),
+        "guard: the document lacks it"
+    );
+    let s = export_and_compare(&mut m, d.path());
+    assert!(
+        s.changed.contains(&toml),
+        "guard: the record reaches the document"
+    );
+    assert_eq!(listed_with(&s, HOVER_PROJECT_TOML), [toml]);
+}
+
+/// FS-C65: after a CS PBR export, `spoil` turns `_sdc/generated.json` into a file the finisher refuses, and the project
+/// is reloaded. The next export retries the record (FS-C54), which the finisher refuses, so Review never lists the
+/// sidecar as a definite change and the file stays as it was. `spoil` returns false to skip (no links on this account).
+fn check_refused_sidecar(spoil: impl FnOnce(&std::path::Path) -> bool) {
+    use sdc_gui::model::review::HOVER_GENERATED;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, json) = cs_pbr_project(d.path());
+    export_and_compare(&mut m, d.path());
+    assert!(json.is_file(), "guard: the CS PBR JSON is written");
+    let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+    if !spoil(&side) {
+        return;
+    }
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let s = export_and_compare(&mut m, d.path());
+    assert!(!s.changed.contains(&side), "guard: the finisher refused it");
+    assert!(
+        s.w.also_updated
+            .iter()
+            .filter(|e| e.hover == HOVER_GENERATED)
+            .all(|e| e.marked),
+        "{:?}",
+        s.w.also_updated
+    );
+}
+
+/// FS-C65: a sidecar that is not JSON at the last load. Catches a preview that applies the record to the empty map
+/// the load left, which lists the sidecar as a change the finisher then refuses.
+#[test]
+fn a_malformed_sidecar_is_not_listed_as_a_change() {
+    check_refused_sidecar(|side| {
+        std::fs::write(side, b"{not json").unwrap();
+        true
+    });
+}
+
+/// FS-C65: the same for a sidecar that is a link to a readable copy of itself.
+#[test]
+fn a_linked_sidecar_is_not_listed_as_a_change() {
+    check_refused_sidecar(|side| {
+        let target = side.with_file_name("elsewhere.json");
+        std::fs::rename(side, &target).unwrap();
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&target, side);
+        #[cfg(not(windows))]
+        let made = std::os::unix::fs::symlink(&target, side);
+        match made {
+            Ok(()) => true,
+            Err(e) if e.raw_os_error() == Some(1314) => {
+                eprintln!("skipped: this account cannot create symbolic links ({e})");
+                false
+            }
+            Err(e) => panic!("the link: {e}"),
+        }
+    });
+}
+
 /// (6) A NIF whose export path holds a file Tessalith did not write, answered Keep: the NIF export skips it, so
 /// Review lists neither the NIF nor its record.
 #[test]
@@ -4169,8 +4484,8 @@ fn a_recovery_file_removed_by_a_listed_save_counts_under_the_document() {
     );
     assert!(m.wait_idle(Duration::from_secs(60)));
     let toml = m.project.as_ref().unwrap().path().to_path_buf();
-    let recovery = sdc_gui::crash_log::recovery_path(&toml);
-    std::fs::write(&recovery, "# edits from a crash\n").unwrap();
+    let (recovery, _) =
+        sdc_gui::crash_log::write_recovery_one(&toml, "# edits from a crash\n").unwrap();
     let s = export_and_compare(&mut m, d.path());
     assert_eq!(listed_with(&s, HOVER_SDC_TOML), [toml]);
     // Decided before the run: not marked, and its hover is the file's alone.
@@ -4183,6 +4498,42 @@ fn a_recovery_file_removed_by_a_listed_save_counts_under_the_document() {
     assert_eq!(s.w.labels[i].hover, HOVER_SDC_TOML);
     assert!(!recovery.exists(), "the save removed it");
     assert!(!s.listed.contains(&recovery), "not an entry of its own");
+}
+
+/// FS-C113 (FS-C104): one removable recovery, and an indexed name that is a link now. The save removes the one and
+/// rewrites the index, which still records the other; the listing counts that rewrite under the document. Catches a
+/// credit for removed files only. A junction needs no privilege, so this never skips (FS-C87).
+#[cfg(windows)]
+#[test]
+fn a_rewritten_recovery_index_counts_under_the_saved_document() {
+    use engine::config::AlphaPolicy;
+    use sdc_gui::model::review::HOVER_SDC_TOML;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_exported_once(d.path());
+    m.decide(
+        "landscape/leaf.png",
+        sdc_gui::model::Answer::Alpha(AlphaPolicy::Blend),
+    );
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let toml = m.project.as_ref().unwrap().path().to_path_buf();
+    sdc_gui::crash_log::write_recovery_one(&toml, "# first crash\n").unwrap();
+    let (second, _) = sdc_gui::crash_log::write_recovery_one(&toml, "# second crash\n").unwrap();
+    let folder = toml.parent().unwrap();
+    let backup = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| std::fs::read(p).is_ok_and(|b| b == b"# first crash\n"))
+        .expect("the first crash, moved aside");
+    std::fs::remove_file(&backup).unwrap();
+    let target = d.path().join("elsewhere");
+    std::fs::create_dir(&target).unwrap();
+    try_dir_link(&backup, &target).expect("mklink /J");
+    let index = folder.join("sdc.toml.recovery.index.json");
+    let s = export_and_compare(&mut m, d.path());
+    assert_eq!(listed_with(&s, HOVER_SDC_TOML), [toml]);
+    assert!(!second.exists(), "the save removed it");
+    assert!(index.is_file(), "rewritten, not removed");
+    assert!(engine::publish::link_at(&backup).unwrap(), "the link stays");
 }
 
 /// The complex-material fixture of `cm_json.rs`: `iron` (diffuse + `_m`) under `<dir>/src/m`, its JSON export on,
@@ -4323,8 +4674,8 @@ fn a_failed_second_save_credits_only_the_completed_settings_save() {
     m.set_field("m/iron.png", "mips.filter", serde_json::json!("tent"));
     idle(&mut m);
     let settings = m.project.as_ref().unwrap().path().to_owned();
-    let recovery = sdc_gui::crash_log::recovery_path(&settings);
-    std::fs::write(&recovery, "recover settings").unwrap();
+    let (recovery, _) =
+        sdc_gui::crash_log::write_recovery_one(&settings, "recover settings").unwrap();
     let doc = m.sets_doc.as_mut().unwrap();
     doc.set_json_name(Some("iron-project"));
     assert!(doc.is_dirty());
@@ -4403,6 +4754,68 @@ fn the_listing_rules_reject_twins_of_the_sidecar_and_pgpatcher_json() {
     }
 }
 
+/// FS-C29 (T11 review Important): a separate, byte-identical file beside the PGPatcher JSON under another spelling of
+/// its name is not Tessalith's old spelling, though it hashes to the record. An export to the unchanged spelling
+/// touches neither file, and the note says the other spelling is kept.
+#[test]
+fn a_separate_twin_of_the_pgpatcher_json_is_kept() {
+    use std::io::Write;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_opened_chosen_decided(d.path());
+    // A name with a k: the Kelvin sign lowercases to it, and an ordinary NTFS folder holds both spellings.
+    m.set_json_name("rock");
+    export_and_compare(&mut m, d.path());
+    let json = support::pgp_json_path(&m);
+    assert!(json.ends_with("rock.json"), "{json:?}");
+    let ours = std::fs::read(&json).unwrap();
+    let twin = json.with_file_name("ROC\u{212A}.json");
+    let made = std::fs::File::create_new(&twin).and_then(|mut f| f.write_all(&ours));
+    if let Err(e) = made {
+        eprintln!("skipped: the folder cannot hold both spellings as two files ({e})");
+        return;
+    }
+    let s = export_and_compare(&mut m, d.path());
+    assert!(m.export.summary.as_ref().is_some_and(|s| s.failed == 0));
+    assert_eq!(std::fs::read(&twin).unwrap(), ours, "the twin stays");
+    assert_eq!(std::fs::read(&json).unwrap(), ours);
+    assert!(!s.changed.contains(&twin), "{:?}", s.changed);
+    let kept = format!("{} is a separate file; it is kept", twin.display());
+    assert!(
+        m.export.notes.iter().any(|n| n.contains(&kept)),
+        "{:?}",
+        m.export.notes
+    );
+}
+
+/// T11 review minor: a scoped export whose PGPatcher JSON text is decided before the run and unchanged still renames
+/// the file's old spelling (publication adopts it and `fix_case` gives it the new name), so Review lists the JSON.
+#[test]
+fn a_known_pgpatcher_text_lists_the_case_rename_of_its_file() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_exported_once(d.path());
+    let json = support::pgp_json_path(&m);
+    let upper = json.with_file_name(json.file_name().unwrap().to_ascii_uppercase());
+    std::fs::rename(&json, &upper).unwrap();
+    let odd = sdc_gui::model::sets::set_views(&m)
+        .into_iter()
+        .find(|v| v.id == "landscape/odd")
+        .expect("the odd set")
+        .key;
+    m.export_sets([odd].into(), "Export set".into());
+    assert!(m.review.is_some(), "the scoped export opens Review");
+    let s = export_and_compare(&mut m, d.path());
+    let after = support::tree_hashes(&[json.parent().unwrap()]);
+    assert!(
+        after.contains_key(&json) && !after.contains_key(&upper),
+        "guard: the file has the new spelling"
+    );
+    assert!(
+        s.w.outputs.iter().any(|o| o.path == json && !o.marked),
+        "{:?}",
+        s.w.outputs
+    );
+}
+
 #[test]
 fn the_listing_rules_reject_recovery_removal_by_a_record_only_save() {
     let d = tempfile::tempdir().unwrap();
@@ -4415,8 +4828,7 @@ fn the_listing_rules_reject_recovery_removal_by_a_record_only_save() {
     m.save().unwrap();
     idle(&mut m);
     let doc = m.sets_doc.as_ref().unwrap().path().to_path_buf();
-    let recovery = sdc_gui::crash_log::recovery_path(&doc);
-    std::fs::write(&recovery, "crash").unwrap();
+    let (recovery, _) = sdc_gui::crash_log::write_recovery_one(&doc, "crash").unwrap();
     let s = export_and_compare(&mut m, d.path());
     assert!(s.changed.contains(&doc) && recovery.is_file());
     assert_eq!(
@@ -4868,10 +5280,11 @@ fn cm_project(dir: &std::path::Path, stem: &str) -> AppModel {
 }
 
 /// B1: the folder holds both the recorded JSON under its old spelling and a foreign JSON under the current one.
-/// The writer removes its own old spelling first, then keeps the foreign file (ruling 3c-51 (a)): the
-/// JSON is listed and the removed spelling counts under it.
+/// The writer keeps the foreign file, and, as it wrote nothing, its own old spelling too (spec C14: the old spelling
+/// is settled only after a write; FS-C29: a separate file is never touched): nothing changes, Review does not list
+/// the JSON, and it is a not-written row.
 #[test]
-fn a_case_twin_beside_a_foreign_json_lists_the_json_and_counts_the_twin_under_it() {
+fn a_case_twin_beside_a_foreign_json_keeps_both_and_lists_the_json_as_not_written() {
     use std::io::Write;
     let d = tempfile::tempdir().unwrap();
     let mut m = cm_project(d.path(), "silk");
@@ -4879,7 +5292,8 @@ fn a_case_twin_beside_a_foreign_json_lists_the_json_and_counts_the_twin_under_it
     export_and_compare(&mut m, d.path());
     let json = folder.join("silk_m.json");
     assert!(json.is_file(), "{:?}", m.export.notes);
-    // The Kelvin sign lowercases to k in a JSON record key, but NTFS allows both names in an ordinary directory.
+    let ours = std::fs::read(&json).unwrap();
+    // The Kelvin sign lowercases to k, so `case_twin` finds it, but NTFS allows both names in an ordinary directory.
     let twin = folder.join("SIL\u{212A}_M.json");
     std::fs::rename(&json, &twin).unwrap();
     std::fs::File::create_new(&json)
@@ -4888,10 +5302,23 @@ fn a_case_twin_beside_a_foreign_json_lists_the_json_and_counts_the_twin_under_it
         .unwrap();
     assert!(twin.is_file(), "guard: both spellings are on disk");
     let s = export_and_compare(&mut m, d.path());
-    assert!(!twin.exists(), "the writer removed its own old spelling");
-    assert!(s.changed.contains(&twin) && !s.changed.contains(&json));
+    assert_eq!(
+        std::fs::read(&twin).unwrap(),
+        ours,
+        "the old spelling stays"
+    );
+    assert!(!s.changed.contains(&twin) && !s.changed.contains(&json));
     assert_eq!(std::fs::read(&json).unwrap(), b"{ \"theirs\": true }\n");
-    assert!(s.listed.contains(&json), "{:?}", s.w.outputs);
+    assert!(
+        !s.w.outputs.iter().any(|o| o.path == json || o.path == twin),
+        "{:?}",
+        s.w.outputs
+    );
+    assert!(
+        m.export.not_written.iter().any(|r| r.entry.path == json),
+        "{:?}",
+        m.export.not_written
+    );
 }
 
 /// B7: new Tree Anim evidence lands while Review is open on an exported set with an automatic subsurface: the

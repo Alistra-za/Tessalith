@@ -897,30 +897,39 @@ pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
             }
             Ok(0)
         }
-        PresetsCmd::Schema { which, out } => {
+        PresetsCmd::Schema {
+            which,
+            out,
+            overwrite,
+        } => {
             match (SchemaKind::from(which), out) {
                 (SchemaKind::All, Some(dir)) => {
-                    engine::schemas::write_all(&dir)
-                        .map_err(|e| EngineError::Fatal(format!("{}: {e}", dir.display())))?;
+                    let w = engine::schemas::write_all(&dir, overwrite);
+                    // The kept files first, then the error that stopped the run: the list survives it (review I5).
+                    crate::not_written::print(&w.kept, SCHEMA_HINT);
+                    if let Some(e) = w.error {
+                        return Err(EngineError::Fatal(format!("{}: {e}", dir.display())));
+                    }
                     out!(
                         "wrote {} schemas to {}",
-                        SchemaKind::FILES.len(),
+                        SchemaKind::FILES.len() - w.kept.len(),
                         dir.display()
                     );
+                    return Ok(i32::from(!w.kept.is_empty()));
                 }
                 (SchemaKind::All, None) => {
                     return Err(EngineError::Usage("schema all needs --out <dir>".into()))
                 }
                 (kind, Some(dir)) => {
-                    std::fs::create_dir_all(&dir)
-                        .and_then(|()| {
-                            std::fs::write(
-                                dir.join(kind.file_name()),
-                                engine::schemas::schema_json(kind),
-                            )
-                        })
+                    let kept = engine::schemas::write_one(&dir, kind, overwrite)
                         .map_err(|e| EngineError::Fatal(format!("{}: {e}", dir.display())))?;
-                    out!("wrote {} to {}", kind.file_name(), dir.display());
+                    match kept {
+                        None => out!("wrote {} to {}", kind.file_name(), dir.display()),
+                        Some(nw) => {
+                            crate::not_written::print(&[nw], SCHEMA_HINT);
+                            return Ok(1);
+                        }
+                    }
                 }
                 (kind, None) => out_raw!("{}", engine::schemas::schema_json(kind)),
             }
@@ -928,6 +937,9 @@ pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
         }
     }
 }
+
+/// The last line of the `Not written` section of `presets schema --out`.
+const SCHEMA_HINT: &str = "run again with --overwrite";
 
 /// `alias→canonical, ...`, or `None` when there are no aliases.
 fn alias_list(aliases: &BTreeMap<String, String>) -> Option<String> {
@@ -942,15 +954,20 @@ fn alias_list(aliases: &BTreeMap<String, String>) -> Option<String> {
 
 /// `sdc cubemap-marker`: 0 written, 1 kept (a file Tessalith did not write), 2 usage, 3 write failed.
 pub fn cubemap_marker(a: MarkerArgs) -> Result<i32, EngineError> {
-    use engine::cube::marker::{alpha_of, write_marker};
+    use engine::cube::marker::{alpha_of, write_marker, MarkerOverwrite};
     let alpha = alpha_of(a.roughness).map_err(EngineError::Usage)?;
-    match write_marker(&a.out, a.color, alpha).map_err(EngineError::Fatal)? {
+    let overwrite = if a.overwrite {
+        MarkerOverwrite::Any
+    } else {
+        MarkerOverwrite::No
+    };
+    match write_marker(&a.out, a.color, alpha, overwrite).map_err(EngineError::Fatal)? {
         Ok(()) => {
             out!("wrote {}", a.out.display());
             Ok(0)
         }
-        Err(note) => {
-            out!("{note}");
+        Err(nw) => {
+            crate::not_written::print(&[nw], crate::not_written::OVERWRITE_HINT);
             Ok(1)
         }
     }

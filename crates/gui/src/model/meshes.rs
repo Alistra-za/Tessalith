@@ -678,6 +678,15 @@ pub struct MeshesModel {
     pub nif_diff_view: Option<(String, Vec<String>)>,
     /// Note GD2: Review's Keep / Overwrite answers by lowercase data path, with the hash each was given for.
     nif_answers: HashMap<String, (export::GuardChoice, [u8; 32])>,
+    /// Note LY: the NIF exports refused since the app last took them (`take_nif_refused`), each an
+    /// `ExportOutcome::Foreign`, for the not-written list.
+    nif_refused: Vec<export::ExportOutcome>,
+    /// FS-C122 F4: the export paths of the NIFs written since the app last took them (`take_nif_written`), so the
+    /// not-written list drops their rows by exact path.
+    nif_written: Vec<PathBuf>,
+    /// FS-C122 F1: the keys of `nif_answers` the not-written list's Overwrite set (`approve_nif_overwrites`), which
+    /// another Export click discards (`drop_nif_approvals`); an answer given in Review itself is not one.
+    nif_approved: std::collections::HashSet<String>,
     /// Record backups named when Review opened, consumed when their pre-record succeeds.
     move_aside_shown: HashMap<String, PathBuf>,
     /// A Review or immediate export has captured its names. Closing Review clears them.
@@ -802,6 +811,9 @@ impl MeshesModel {
             export_running: false,
             nif_diff_view: None,
             nif_answers: HashMap::new(),
+            nif_refused: vec![],
+            nif_written: vec![],
+            nif_approved: Default::default(),
             move_aside_shown: HashMap::new(),
             move_asides_frozen: false,
             foreign_cache: Default::default(),

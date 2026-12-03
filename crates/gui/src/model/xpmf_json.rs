@@ -1,6 +1,6 @@
 //! XPMF profiles (Note GI, design X2-X9): `SKSE/Plugins/XPMF/tessalith_<set>.json`, one per set with a `[sets.xpmf]`
 //! block, written after a clean export with the CS PBR export's guard. No egui types.
-use super::history::{orphans, records_at};
+use super::history::{normalized_records, orphans};
 use super::pbr_export::file_name_problem;
 use super::sets::{is_pbr_landscape, views, SetView, SlotFill, SlotKind};
 use super::AppModel;
@@ -633,14 +633,19 @@ fn missing_texture<'a>(
 
 /// After a clean export: write each profile whose own textures are on disk, unless it was edited outside Tessalith,
 /// then report the recorded profiles this run did not write (never deleted). `shas` is the record (path → hash of
-/// what was last written there); returns the new record.
+/// what was last written there); returns the new record. A file kept adds its row to `refused`; `approvals` are the
+/// export's (Note LY). `done` gets each file the publish step wrote or adopted (FS-C61).
 pub fn finish(
     p: &PendingXpmf,
     shas: &BTreeMap<String, String>,
+    approvals: &super::json_finish::Approvals,
     notes: &mut Vec<String>,
+    refused: &mut Vec<super::export::NotWrittenRow>,
+    done: &mut Vec<PathBuf>,
 ) -> BTreeMap<String, String> {
+    use super::json_finish::{approved_for, guarded_write};
     notes.extend(p.notes.iter().cloned());
-    let mut out = records_at(shas, &p.root);
+    let mut out = normalized_records(shas);
     let mut written = 0;
     for (rel, text) in &p.files {
         let path = p.root.join(rel);
@@ -651,8 +656,11 @@ pub fn finish(
             ));
             continue;
         }
-        if super::json_finish::guarded_write(&path, text, &mut out, notes) {
+        let approved = approved_for(approvals, &path);
+        let kind = super::review::JsonKind::Xpmf;
+        if guarded_write(&path, text, kind, approved, &mut out, notes, refused) {
             written += 1;
+            done.push(path);
         }
     }
     if written > 0 {
@@ -674,7 +682,7 @@ pub fn finish(
     }
     // Note GI27: the Vanilla folder's copies, with the same guard and reports (their records are absolute already).
     match p.vanilla.as_deref() {
-        Some(v) => finish(v, &out, notes),
+        Some(v) => finish(v, &out, approvals, notes, refused, done),
         None => out,
     }
 }
@@ -744,21 +752,19 @@ impl super::json_finish::Guarded for PendingXpmf {
     fn write(
         &self,
         recorded: &BTreeMap<String, String>,
+        approvals: &super::json_finish::Approvals,
         notes: &mut Vec<String>,
+        refused: &mut Vec<super::export::NotWrittenRow>,
+        done: &mut Vec<PathBuf>,
     ) -> BTreeMap<String, String> {
-        finish(self, recorded, notes)
+        finish(self, recorded, approvals, notes, refused, done)
     }
     fn current(&self) -> Vec<PathBuf> {
         self.folders()
             .flat_map(|f| super::also::current_files(&f.root, &f.files))
             .collect()
     }
-    fn record(
-        d: &mut crate::sets_doc::SetsDoc,
-        shas: &BTreeMap<String, String>,
-    ) -> std::io::Result<()> {
-        d.set_xpmf_shas(shas)
-    }
+    const TABLE: crate::sets_doc::HashTable = crate::sets_doc::HashTable::Xpmf;
     fn planned(&self, written: &dyn Fn(&Path) -> bool) -> Vec<super::json_finish::PlannedFolder> {
         self.folders()
             .map(|f| {
@@ -782,8 +788,5 @@ impl super::json_finish::Guarded for PendingXpmf {
                 (f.root.clone(), files)
             })
             .collect()
-    }
-    fn preview(r: &mut crate::sets_doc::RecordPreview, shas: &BTreeMap<String, String>) {
-        r.set_xpmf_shas(shas);
     }
 }

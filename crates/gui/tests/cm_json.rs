@@ -656,7 +656,14 @@ fn a_member_whose_dds_is_missing_gets_a_note_and_no_json() {
         ..Default::default()
     };
     let mut n = vec![];
-    let shas = finish(&p, &BTreeMap::new(), &mut n);
+    let shas = finish(
+        &p,
+        &BTreeMap::new(),
+        &Default::default(),
+        &mut n,
+        &mut vec![],
+        &mut vec![],
+    );
     assert!(shas.is_empty());
     assert!(!d.path().join("textures/a/x_m.json").exists());
     assert!(
@@ -702,6 +709,58 @@ fn a_read_only_document_records_the_hash_in_the_sidecar() {
     assert_eq!(text, "[[sets]\nbroken", "the broken file is not touched");
     let reopened = SetsDoc::open(b.path());
     assert!(!reopened.cm_json_shas().is_empty(), "the sidecar holds it");
+}
+
+/// FS-C61: a JSON skipped for its missing `_m` is untouched, even when the file on disk holds the planned text: its old
+/// hash is not re-asserted over another instance's removal of the record. Catches a touched set read back from the
+/// files on disk instead of taken from the publication outcomes.
+#[test]
+fn a_json_skipped_for_its_missing_dds_does_not_reassert_its_record() {
+    use sdc_gui::sets_doc::HashTable;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = fixture(d.path(), Target::Cs);
+    let iron = set_id(&m, "m/iron");
+    m.set_cm_export(&iron, true);
+    export_and_wait(&mut m);
+    let json = out(&m, "m/iron_m.json");
+    let key = sdc_gui::model::history::record_key(&json);
+    assert!(
+        m.sets_doc
+            .as_ref()
+            .unwrap()
+            .cm_json_shas()
+            .contains_key(&key),
+        "guard: recorded: {}",
+        notes(&m)
+    );
+    let p = prepare(&m).unwrap();
+    let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+    let mut other = SetsDoc::open(side.parent().unwrap().parent().unwrap());
+    other
+        .record_table(
+            HashTable::ComplexMaterial,
+            &BTreeMap::new(),
+            &Default::default(),
+        )
+        .unwrap();
+    let record = || -> Option<serde_json::Value> {
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&side).unwrap()).unwrap();
+        v["cm_json_sha256"].get(&key).cloned()
+    };
+    assert_eq!(record(), None, "guard: the other instance removed it");
+    std::fs::remove_file(json.with_extension("dds")).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&json).unwrap(),
+        p.files[0].1,
+        "guard: the file holds the planned text"
+    );
+    m.finish_cm_json(Some(p));
+    assert!(
+        notes(&m).contains("iron_m.dds was not exported; JSON not written"),
+        "guard: skipped: {}",
+        notes(&m)
+    );
+    assert_eq!(record(), None, "the removal stands");
 }
 
 /// Note FC14 (final review I4): on a read-only document a sidecar that cannot be written (here `_sdc` is a file)
@@ -1007,13 +1066,23 @@ fn finish_case_only_rename_rewrites_own_json_and_keeps_record() {
     let mut rec = finish(
         &cm_pending(d.path(), "m/Iron_M.json", 1.0),
         &BTreeMap::new(),
+        &Default::default(),
         &mut n,
+        &mut vec![],
+        &mut vec![],
     );
     std::fs::rename(d.path().join("m/Iron_M.dds"), d.path().join("m/iron_m.dds")).unwrap();
     for strength in [2.0, 3.0] {
         let p = cm_pending(d.path(), "m/iron_m.json", strength);
         let mut n = vec![];
-        rec = finish(&p, &rec, &mut n);
+        rec = finish(
+            &p,
+            &rec,
+            &Default::default(),
+            &mut n,
+            &mut vec![],
+            &mut vec![],
+        );
         assert!(!n.iter().any(|x| x.contains("edited outside")), "{n:?}");
         assert_eq!(
             rec.keys().collect::<Vec<_>>(),
@@ -1037,11 +1106,21 @@ fn finish_case_only_rename_keeps_a_hand_edit_and_its_record() {
     let r1 = finish(
         &cm_pending(d.path(), "m/Iron_M.json", 1.0),
         &BTreeMap::new(),
+        &Default::default(),
         &mut n,
+        &mut vec![],
+        &mut vec![],
     );
     std::fs::write(d.path().join("m/Iron_M.json"), "{ \"hand\": 1 }\n").unwrap();
     let mut n = vec![];
-    let r2 = finish(&cm_pending(d.path(), "m/iron_m.json", 2.0), &r1, &mut n);
+    let r2 = finish(
+        &cm_pending(d.path(), "m/iron_m.json", 2.0),
+        &r1,
+        &Default::default(),
+        &mut n,
+        &mut vec![],
+        &mut vec![],
+    );
     assert!(n.iter().any(|x| x.contains("edited outside")), "{n:?}");
     assert_eq!(r2, r1);
     let kept = d.path().join("m/Iron_M.json");
@@ -1059,7 +1138,7 @@ fn files_in(dir: &Path) -> Vec<String> {
 }
 
 /// Layout v2 C4: `a_hand_edited_file_is_kept_and_reported` with Review open. The edited complex-material file is
-/// listed with its state only; the PGPatcher pre-answer does not reach it.
+/// listed with its state only, and Review's Export keeps it.
 #[test]
 fn cs_pbr_and_complex_material_json_show_their_state_only() {
     use sdc_gui::model::review::{DiskState, JsonKind};
@@ -1079,7 +1158,6 @@ fn cs_pbr_and_complex_material_json_show_their_state_only() {
         .find(|l| l.kind == JsonKind::ComplexMaterial && l.path == f)
         .unwrap_or_else(|| panic!("{:?}", m.review_json()));
     assert_eq!(l.state, DiskState::Edited);
-    m.answer_review_json(true);
     m.export_from_review();
     idle(&mut m);
     assert!(m.export.summary.is_some());
@@ -1091,7 +1169,8 @@ fn cs_pbr_and_complex_material_json_show_their_state_only() {
     );
 }
 
-/// Layout v2 C4: only an edited PGPatcher JSON opens Review; an edited complex-material file is kept with a note.
+/// Layout v2 C4: an edited complex-material file opens no Review; it is kept with a note (and, since spec C9, so is an
+/// edited PGPatcher JSON).
 #[test]
 fn an_edited_complex_material_json_alone_does_not_open_review() {
     let d = tempfile::tempdir().unwrap();

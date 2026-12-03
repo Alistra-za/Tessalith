@@ -25,7 +25,11 @@ if ($freeGb -lt 20) { "Stopped: $freeGb GB free on the build drive (CLAUDE.md, D
 if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = 4 }
 
 New-Item -ItemType Directory -Force $Out | Out-Null
-Remove-Item (Join-Path $Out '*.txt')
+$logs = 'progress', 'fmt', 'clippy-all', 'clippy', 'render3d-alone', 'test', 'avx512', 'render', 'doc-dupes', 'doc-lint', 'doc-markers'
+foreach ($name in $logs) {
+    $path = Join-Path $Out "$name.txt"
+    if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path }
+}
 
 $progress = Join-Path $Out 'progress.txt'
 function Note([string]$Text) { "$(Get-Date -Format HH:mm:ss) $Text" >> $progress }
