@@ -507,16 +507,62 @@ fn max_uses_kaiser_where_it_is_allowed() {
     assert_eq!(lamp.status, JobStatus::Ready, "{:?}", lamp.warnings);
 }
 
-/// P3: an in-range 16-bit diffuse in BC6H (sRGB-encoded storage) at effort Max encodes its base at the value level,
-/// `MaxValue`, not at Max's own `MaxPeak` or at `VeryslowValue`: the written payload equals an encode of the same
-/// halves at the max value level, and the fixture tells the three levels apart.
+fn generated_hdr(seed: u32) -> DynamicImage {
+    DynamicImage::ImageRgb32F(ImageBuffer::from_fn(16, 16, |x, y| {
+        let bits = noise(x + 17 * seed, y + 31 * seed);
+        let v = (1 + bits % 31) as f32 / 128.0;
+        let spike = if (x + 2 * y + seed).is_multiple_of(13) {
+            (8 + bits % 25) as f32
+        } else {
+            0.0
+        };
+        Rgb([v + spike, v * 0.7 + spike * 0.83, v * 0.4 + spike * 0.37])
+    }))
+}
+
+/// Frozen replay of the generated HDR source on L5 with guard re-index off.
+#[test]
+fn max_hdr_written_payload_matches_the_l5_guard_off_replay() {
+    use engine::ops::{domain_for, Domain};
+    use sha2::{Digest, Sha256};
+
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "pbr/lamp_g.tif", generated_hdr(4));
+    put(d.path(), "pbr/lamp_rmaos.png", rgb8(16));
+    let p = plan(d.path(), Some("cs-max"), &[]);
+    let j = job(&p, "lamp_g.tif");
+    assert_eq!(
+        (j.profile.format, j.profile.encoder.effort),
+        (Format::Bc6hUf16, Effort::Max)
+    );
+    assert_eq!(domain_for(&j.profile), Domain::Hdr);
+    run(p);
+    let f = dds(d.path(), "pbr/lamp_g.dds");
+    let (w, h, range) = f.levels[0].clone();
+    assert_eq!((w, h, range.len()), (16, 16, 256));
+    assert_eq!(
+        f.levels.iter().map(|&(w, h, _)| (w, h)).collect::<Vec<_>>(),
+        [(16, 16), (8, 8), (4, 4), (2, 2), (1, 1)]
+    );
+    // The replay wrote identical bytes for this fixture on all three AMD paths.
+    if !encoders_sys::skip_byte_pins() {
+        assert_eq!(
+            hex::encode(Sha256::digest(&f.data[range])),
+            "3fd90fe8643546e6d808a79a73741d1941bbf990178e1ae2840d45d6c918d3e9"
+        );
+    }
+}
+
+/// The written value route scores the post-transfer floats before half rounding.
 #[test]
 fn an_in_range_encoded_colour_bc6h_takes_the_value_level() {
     use encoders_sys::Bc6hLevel as L;
     use engine::ops::{domain_for, preprocess_with, Domain, SourceTransfer};
-    use engine::quantize::{to_encoder_input, EncoderInput};
+    use engine::quantize::{stored_rgb, to_encoder_input, EncoderInput};
+
+    const SIZE: u32 = 64;
     let d = tempfile::tempdir().unwrap();
-    put(d.path(), "a/wall.png", rgb16(16));
+    put(d.path(), "a/wall.png", rgb16(SIZE));
     let p = plan(d.path(), Some("cs-max"), &[]);
     let j = job(&p, "wall.png").clone();
     assert_eq!(
@@ -536,18 +582,40 @@ fn an_in_range_encoded_colour_bc6h_takes_the_value_level() {
         panic!("not half-float input")
     };
     assert!(px.iter().all(|q| q[..3].iter().all(|&c| c <= 0x3C00)));
-    let at = |l: L| {
-        let mut out = vec![0u8; 16 / 4 * (16 / 4) * 16];
-        encoders_sys::bc6h_compress_rows(&px, 16, 16, &mut out, l);
+    let mut base = vec![0; (SIZE * SIZE) as usize];
+    encoders_sys::bc6h_compress_rows(&px, SIZE, SIZE, &mut base, L::MaxValue);
+    let refine = |from_halves: bool| {
+        let mut out = base.clone();
+        for (i, block) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+            let (x, y) = (i % (SIZE / 4) as usize * 4, i / (SIZE / 4) as usize * 4);
+            let rgb = std::array::from_fn(|t| {
+                let k = (y + t / 4) * SIZE as usize + x + t % 4;
+                if from_halves {
+                    std::array::from_fn(|c| half::f16::from_bits(px[k][c]).to_f32())
+                } else {
+                    stored_rgb(&chain[0].px[k], work.domain)
+                }
+            });
+            *block = rrefine::bc6h::refine_value_block(&rgb, block);
+        }
         out
     };
-    let (peak, value, old) = (at(L::MaxPeak), at(L::MaxValue), at(L::VeryslowValue));
-    assert_ne!(peak, value, "the fixture does not tell the levels apart");
-    assert_ne!(old, value, "the fixture does not tell the levels apart");
+    let want = refine(false);
+    assert!(
+        want != base,
+        "the fixture must change at least one base block"
+    );
+    assert!(
+        want != refine(true),
+        "the fixture must distinguish pre-half from half-only scoring"
+    );
     let f = dds(d.path(), "a/wall.dds");
     let (w, h, r) = f.levels[0].clone();
-    assert_eq!((w, h), (16, 16));
-    assert!(f.data[r] == value, "the base is not at the value level");
+    assert_eq!((w, h), (SIZE, SIZE));
+    assert!(
+        f.data[r] == want,
+        "the written payload must use the pre-half scores"
+    );
 }
 
 /// The BC6H rules cover every colour type but the cubemap, the data-alpha three (`_s`, `_f`, landscape diffuse) only

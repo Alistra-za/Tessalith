@@ -4,8 +4,9 @@
 //! every path here clamps to the range its target format can hold before converting.
 use crate::analyse::code8;
 use crate::config::*;
+use crate::encode::{bc6h_rgb_in_range, bc6h_route_for_canonical, bc6h_value_route, Bc6hRoute};
 use crate::image::Rgba32F;
-use crate::ops::{linear_to_srgb, Domain, Work};
+use crate::ops::{domain_for, linear_to_srgb, Domain, Work};
 use half::f16;
 
 /// Pixels handed to an encoder: 8-bit RGBA for the LDR formats, raw IEEE half bits for BC6H.
@@ -13,6 +14,97 @@ use half::f16;
 pub enum EncoderInput {
     Ldr(Vec<[u8; 4]>),
     Hdr(Vec<[u16; 4]>),
+}
+
+/// Search inputs held alongside a prepared BC6H mip's canonical halves.
+pub(crate) struct Bc6hMipRef {
+    pub route: Bc6hRoute,
+    pub stored_rgb: Option<Vec<[f32; 3]>>,
+}
+
+pub(crate) struct PreparedBc6hMip {
+    pub halves: Vec<[u16; 4]>,
+    pub scoring: Bc6hMipRef,
+}
+
+fn half_rgb(rgb: [f32; 3]) -> [u16; 4] {
+    let [r, g, b] = rgb.map(|v| f16::from_f32(v).to_bits());
+    [r, g, b, f16::ONE.to_bits()]
+}
+
+/// Prepare stored values from either the working-domain transfer or the parity runner.
+pub(crate) fn prepare_bc6h_mip_from_stored(
+    rgb: impl ExactSizeIterator<Item = [f32; 3]>,
+    domain: Domain,
+    effort: Effort,
+) -> PreparedBc6hMip {
+    let (halves, scoring) = if bc6h_value_route(effort, domain) == Some(Bc6hRoute::MaxValue) {
+        let mut reference = Some(Vec::with_capacity(rgb.len()));
+        let halves = rgb
+            .map(|rgb| {
+                let rgb = rgb.map(clamp_half);
+                let q = half_rgb(rgb);
+                if let Some(values) = reference.as_mut() {
+                    if bc6h_rgb_in_range(&q) {
+                        values.push(rgb);
+                    } else {
+                        reference = None;
+                    }
+                }
+                q
+            })
+            .collect();
+        let route = if reference.is_some() {
+            Bc6hRoute::MaxValue
+        } else {
+            Bc6hRoute::MaxPeak
+        };
+        (
+            halves,
+            Bc6hMipRef {
+                route,
+                stored_rgb: reference,
+            },
+        )
+    } else {
+        let halves: Vec<_> = rgb.map(|q| half_rgb(q.map(clamp_half))).collect();
+        let route = bc6h_route_for_canonical(effort, domain, &halves);
+        (
+            halves,
+            Bc6hMipRef {
+                route,
+                stored_rgb: None,
+            },
+        )
+    };
+    PreparedBc6hMip { halves, scoring }
+}
+
+/// Quantize the levels in output order. Keep BC6H's scoring inputs in the same
+/// order, while preserving the slice of quantized pixels used by validation.
+pub(crate) fn prepare_encoder_levels<'a>(
+    levels: impl Iterator<Item = &'a Rgba32F>,
+    work: &Work,
+    p: &Profile,
+) -> (Vec<EncoderInput>, Vec<Bc6hMipRef>) {
+    if p.format != Format::Bc6hUf16 {
+        return (
+            levels
+                .map(|level| to_encoder_input(level, work, p))
+                .collect(),
+            Vec::new(),
+        );
+    }
+    levels
+        .map(|level| {
+            let mip = prepare_bc6h_mip_from_stored(
+                level.px.iter().map(|q| stored_rgb(q, work.domain)),
+                domain_for(p),
+                p.encoder.effort,
+            );
+            (EncoderInput::Hdr(mip.halves), mip.scoring)
+        })
+        .unzip()
 }
 
 /// A working-domain pixel's RGB as the file stores it (0..1 before rounding to 8 bits, or the half value):

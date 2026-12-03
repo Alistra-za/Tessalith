@@ -190,7 +190,7 @@ fn output_is_legal_deterministic_and_carries_the_improving_model() {
         let value = value_source(src);
         let peak = block_peak(&src);
         let mut observation = Observation::default();
-        let out = value_search(&value, &base, &mut observation).0;
+        let out = value_search(&value, &base, &mut observation);
         assert_eq!(refine_value_block(&value, &base), out);
         check_output(&InRange, &value, base, out, &observation.trace);
         changed[0] += usize::from(out != base);
@@ -229,7 +229,7 @@ fn witnesses_move(kind: usize) {
         let out = if kind == 0 {
             hdr_search(&src, &base, block_peak(&src), &mut observation)
         } else {
-            value_search(&value_source(src), &base, &mut observation).0
+            value_search(&value_source(src), &base, &mut observation)
         };
         if out != base && observation.trace.accepted[kind] > 0 {
             return;
@@ -281,6 +281,21 @@ fn value_diagnostic_reports_the_accumulator_used_by_reindexing() {
         refine_value_block_with_accumulator(&src, &reserved),
         (reserved, None)
     );
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn value_diagnostic_follows_the_evaluating_metric() {
+    let base = pack(&flat(10, 0)).unwrap();
+    let src = [[0.5, 0.25, 0.125]; 16];
+    let sp = src.map(|rgb| WideValue.src_pre(&rgb));
+    // The RGB also fits the grid. Exercise the wide evaluator directly.
+    let mut observed = Observation {
+        accumulator: Some(ValueAccumulator::Grid),
+        ..Observation::default()
+    };
+    let _ = refine::<_, false>(&WideValue, &sp, &base, None, &mut observed);
+    assert_eq!(observed.accumulator, Some(ValueAccumulator::Wide));
 }
 
 fn peak_fixture(dim: u16, bright: u16, overshoot: u16) -> (Model, Model) {

@@ -118,12 +118,11 @@ fn sub_block_levels_pad_by_edge_replication() {
     );
 }
 
-/// 1x1 and 6x5 BC6H mips at Max go through the engine's padding and equal the kernel's encode of the explicitly padded
-/// halves at the level the mip takes: `MaxValue` for in-range encoded colour, `MaxPeak` for a mip with a half above 1.0
-/// and for linear storage (even in range). The texels differ, so a wrong replication or a wrong level changes the bytes.
+/// 1x1 and 6x5 Max mips match the physical base and Rust pass on explicitly replicated edges.
+/// In-range linear storage follows MaxPeak, even when all RGB fits the value route's numerical range.
 #[test]
 fn small_and_odd_bc6h_mips_at_max_equal_an_explicitly_padded_encode() {
-    use encoders_sys::Bc6hLevel as L;
+    use Bc6hRoute::{MaxPeak, MaxValue};
     let mut s = 0x6C60_0000_0000_0007_u64;
     let mut half = |lo: u16, hi: u16| {
         s = s
@@ -151,9 +150,9 @@ fn small_and_odd_bc6h_mips_at_max_equal_an_explicitly_padded_encode() {
         let n = (w * h) as usize;
         let (pw, ph) = (w.div_ceil(4) * 4, h.div_ceil(4) * 4);
         for (st, above, want) in [
-            (Subtype::Diffuse, false, L::MaxValue),
-            (Subtype::Diffuse, true, L::MaxPeak),
-            (Subtype::PbrEmissive, false, L::MaxPeak),
+            (Subtype::Diffuse, false, MaxValue),
+            (Subtype::Diffuse, true, MaxPeak),
+            (Subtype::PbrEmissive, false, MaxPeak),
         ] {
             let px = mip(n, above && n > 1);
             // A 1x1 mip has one texel, so "above" there is that texel.
@@ -173,7 +172,19 @@ fn small_and_odd_bc6h_mips_at_max_equal_an_explicitly_padded_encode() {
                 .map(|(x, y)| px[(y.min(h - 1) * w + x.min(w - 1)) as usize])
                 .collect();
             let mut direct = vec![0u8; (pw / 4 * (ph / 4) * 16) as usize];
-            encoders_sys::bc6h_compress_rows(&padded, pw, ph, &mut direct, want);
+            let base = if want == MaxValue {
+                encoders_sys::Bc6hLevel::MaxValue
+            } else {
+                encoders_sys::Bc6hLevel::VeryslowPeak
+            };
+            encoders_sys::bc6h_compress_rows(&padded, pw, ph, &mut direct, base);
+            refine_test_payload(
+                &padded,
+                pw,
+                &mut direct,
+                want,
+                rrefine::bc6h::mip_peak(&px, w as usize, || false).unwrap(),
+            );
             let got = encode(&EncoderInput::Hdr(px), w, h, &p);
             assert!(got == direct, "{st:?} {w}x{h} above={above}");
         }
@@ -753,14 +764,14 @@ fn effort_and_radius_mappings() {
     );
     assert_eq!(
         bc6h_level(Effort::Veryslow),
-        encoders_sys::Bc6hLevel::Veryslow
+        Bc6hRoute::Ispc(encoders_sys::Bc6hLevel::Veryslow)
     );
-    // Note FF: slowest uses the peak-preserving mode; max uses the max peak level above it.
+    // Slowest uses the ISPC peak-preserving mode. Max adds the Rust pass.
     assert_eq!(
         bc6h_level(Effort::Slowest),
-        encoders_sys::Bc6hLevel::VeryslowPeak
+        Bc6hRoute::Ispc(encoders_sys::Bc6hLevel::VeryslowPeak)
     );
-    assert_eq!(bc6h_level(Effort::Max), encoders_sys::Bc6hLevel::MaxPeak);
+    assert_eq!(bc6h_level(Effort::Max), Bc6hRoute::MaxPeak);
     assert_eq!(radius(SearchRadius::Default), 5);
     assert_eq!(radius(SearchRadius::Max), 10);
     assert_eq!(radius(SearchRadius::Slowest), 10);
@@ -804,9 +815,9 @@ fn bc6h_level_for_picks_the_value_level_for_in_range_encoded_colour() {
     alpha_high[3][3] = 0x4400;
     for e in EFFORTS {
         let want = if e == Effort::Max {
-            L::MaxValue
+            Bc6hRoute::MaxValue
         } else if matches!(e, Effort::Veryslow | Effort::Slowest) {
-            L::VeryslowValue
+            Bc6hRoute::Ispc(L::VeryslowValue)
         } else {
             bc6h_level(e)
         };
@@ -837,7 +848,7 @@ fn bc6h_level_for_picks_the_value_level_for_in_range_encoded_colour() {
 fn a_mixed_range_chain_uses_the_level_each_mip_needs() {
     use encoders_sys::Bc6hLevel as L;
     let slowest = mixed_chain_payloads(Effort::Slowest, L::VeryslowPeak, L::VeryslowValue);
-    let max = mixed_chain_payloads(Effort::Max, L::MaxPeak, L::MaxValue);
+    let max = mixed_chain_payloads(Effort::Max, L::VeryslowPeak, L::MaxValue);
     // Max's levels are new bytes: no mip of Max's chain may be the Slowest payload on every mip.
     assert!(
         slowest.iter().zip(&max).any(|(a, b)| a != b),
@@ -894,7 +905,22 @@ fn mixed_chain_payloads(
             peak, value,
             "{e:?} level {i}: the fixture does not tell the levels apart"
         );
-        let want = if i == 0 { peak } else { value };
+        let mut want = if i == 0 { peak } else { value };
+        if e == Effort::Max {
+            let route = if i == 0 {
+                Bc6hRoute::MaxPeak
+            } else {
+                Bc6hRoute::MaxValue
+            };
+            assert_eq!(bc6h_level_for(&p, px), route);
+            refine_test_payload(
+                px,
+                w,
+                &mut want,
+                route,
+                rrefine::bc6h::mip_peak(px, w as usize, || false).unwrap(),
+            );
+        }
         let got = encode(&input, w, h, &p);
         assert!(got == want, "{e:?} level {i}");
         payloads.push(got);
@@ -2169,5 +2195,116 @@ fn alpha_zero_m_with_a_off_keeps_alpha_and_g() {
                 "{effort:?} {w}x{h}: A off is not encoded as A on"
             );
         }
+    }
+}
+
+fn refine_test_payload(
+    halves: &[[u16; 4]],
+    width: u32,
+    out: &mut [u8],
+    route: Bc6hRoute,
+    peak: f32,
+) {
+    let w = width as usize;
+    for (i, base) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+        let (x, y) = (i % (w / 4) * 4, i / (w / 4) * 4);
+        let rgb = std::array::from_fn(|t| {
+            let [r, g, b, _] = halves[(y + t / 4) * w + x + t % 4];
+            [r, g, b]
+        });
+
+        *base = match route {
+            Bc6hRoute::MaxValue => {
+                let rgb = rgb.map(|q| q.map(|h| half::f16::from_bits(h).to_f32()));
+                rrefine::bc6h::refine_value_block(&rgb, base)
+            }
+            Bc6hRoute::MaxPeak => rrefine::bc6h::refine_hdr_block(&rgb, base, peak),
+            Bc6hRoute::Ispc(_) => unreachable!(),
+        };
+    }
+}
+
+#[test]
+fn max_bc6h_bands_keep_block_masks_and_worker_count_independent() {
+    use engine::ops::Domain;
+
+    let (w, h) = (8, 9);
+    let mut rgb = vec![[0.015625; 3]; (w * h) as usize];
+    rgb[(w + 2) as usize] = [32.0, 24.0, 12.0];
+    rgb[(5 * w + 4) as usize] = [8.0, 7.0, 4.0];
+    let options = Bc6hProbeOptions {
+        observe_blocks: true,
+        capture_base: true,
+        ..Default::default()
+    };
+    let encode = |options| {
+        encode_bc6h_stored_for_test(
+            rgb.iter().copied(),
+            w,
+            h,
+            Domain::Hdr,
+            Effort::Max,
+            options,
+            &EncodeCtx::default(),
+        )
+        .unwrap()
+    };
+    let plain = encode(options);
+    let one = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap()
+        .install(|| encode(options));
+    assert_eq!(plain.payload, one.payload);
+    assert_eq!(plain.blocks, one.blocks);
+    assert_eq!(plain.route, Bc6hRoute::MaxPeak);
+    assert_eq!(
+        plain.blocks.unwrap(),
+        [1 << 6, 0, 0, 1 << 4, 0, 0].map(|mask| Some(Bc6hBlockObservation::Peak(mask)))
+    );
+    let base = encode(Bc6hProbeOptions {
+        base_only: true,
+        ..options
+    });
+    assert_eq!(plain.base.as_deref(), Some(base.payload.as_slice()));
+    assert!(plain.phases.is_none());
+    assert_eq!(
+        plain.payload,
+        encode(Bc6hProbeOptions {
+            time_phases: true,
+            ..options
+        })
+        .payload
+    );
+}
+
+#[test]
+fn raw_max_bc6h_matches_explicitly_canonical_rgb() {
+    let mut p = profile(Subtype::Diffuse);
+    p.format = Format::Bc6hUf16;
+    p.encoder.effort = Effort::Max;
+    for (raw, canonical) in [
+        (0x8000, 0),
+        (0xbc00, 0),
+        (0xfc00, 0),
+        (0x7e00, 0),
+        (0xfe01, 0),
+        (0x7c00, 0x7bff),
+        (0x0001, 0x0001),
+        (0x7bff, 0x7bff),
+    ] {
+        let input = |x| vec![[x, 0x3800, 0x3c00, 0xffff]; 16];
+        let want = input(canonical);
+        let got = input(raw);
+        assert_eq!(
+            bc6h_level_for(&p, &got),
+            bc6h_level_for(&p, &want),
+            "half {raw:#06x}: route"
+        );
+        assert_eq!(
+            encode_level(&EncoderInput::Hdr(got), 4, 4, &p, &EncodeCtx::default()).unwrap(),
+            encode_level(&EncoderInput::Hdr(want), 4, 4, &p, &EncodeCtx::default()).unwrap(),
+            "half {raw:#06x}: payload"
+        );
     }
 }

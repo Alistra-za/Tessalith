@@ -4,7 +4,7 @@ use crate::config::*;
 use crate::coverage::passes;
 use crate::dds::{read_dds, DdsFile};
 use crate::decode::{decode_level, Decoded};
-use crate::encode::encode_level;
+use crate::encode::encode_prepared_level;
 use crate::events::{NullSink, Reporter};
 use crate::image::Rgba32F;
 use crate::manifest::{dispatched_isa, output_key, Manifest};
@@ -426,8 +426,15 @@ pub(crate) type ScoreResult<T> = Result<T, (&'static str, String)>;
 
 fn encoded(prep: &Prepared, i: usize, p: &Profile) -> ScoreResult<Vec<u8>> {
     let (w, h) = prep.dims[i];
-    encode_level(&prep.inputs[i], w, h, p, &Default::default())
-        .map_err(|e| ("encode failed", format!("level {i}: {e}")))
+    encode_prepared_level(
+        &prep.inputs[i],
+        prep.bc6h.get(i),
+        w,
+        h,
+        p,
+        &Default::default(),
+    )
+    .map_err(|e| ("encode failed", format!("level {i}: {e}")))
 }
 pub(crate) fn ldr(input: &EncoderInput) -> &[[u8; 4]] {
     let EncoderInput::Ldr(px) = input else {

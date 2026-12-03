@@ -380,51 +380,11 @@ fn the_max_value_level_is_byte_identical_to_the_recorded_objects() {
     });
 }
 
-/// The max peak level (`MaxPeak`, patch 0009) on `hdr_image()`, the fixture of `RECORDED_PEAK`, per path: SSE2, AVX2,
-/// AVX-512 (AVX-512 read only with the cap lifted). Recorded on Windows on an AMD Ryzen 7 9800X3D, 2026-12-01, from
-/// the ISPC TC patch 0009 objects.
-const RECORDED_MAX_PEAK: [&str; 3] = [
-    "e01bed678df4ec4e7f9f13a5b1a49177856870e6eae6c77b35c090a02417ff0b",
-    "329cc0237cca835e41a55ca2e132b38cc6c64fb11275f55af77725796c7f2ef1",
-    "05ed16aa5c50cf64232d56b28e116f7933d6f688628cf644c552b08fc0795bc7",
-];
-
-/// The max peak level encodes `hdr_image()` byte-identically to the recorded objects on every supported path.
-#[test]
-fn the_max_peak_level_is_byte_identical_to_the_recorded_objects() {
-    check_pins_on(&hdr_image(), |t| {
-        vec![(Bc6hLevel::MaxPeak, pin_for(RECORDED_MAX_PEAK, t))]
-    });
-}
-
 /// A max pin equal to the pin of the level it extends would mean its searches never changed a block of the fixture.
 #[test]
-fn the_max_pins_are_not_the_pins_they_extend() {
+fn the_max_value_pin_differs_from_the_veryslow_value_pin() {
     for t in IspcTarget::ALL {
         assert_ne!(pin_for(RECORDED_MAX_VALUE, t), recorded_value(t), "{t:?}");
-        assert_ne!(pin_for(RECORDED_MAX_PEAK, t), recorded_peak(t), "{t:?}");
-    }
-}
-
-/// MaxPeak keeps VeryslowPeak's peak guard: on `hdr_image()` the sun block's peak texel (venice_sunset's 6464)
-/// decodes at 0.9 or more of its source luminance on every path in `paths()`, the threshold of
-/// `peak_mode_keeps_a_blue_zero_sun`. Without the guard (Veryslow) it decodes as 1464.
-#[test]
-fn the_max_peak_fixture_keeps_its_peak() {
-    let px = hdr_image();
-    // the sun is texels x 20..24, y 40..44: block (5, 10) of the 16-block-wide image
-    let sun: [[u16; 4]; 16] = std::array::from_fn(|t| px[(40 + t / 4) * 64 + 20 + t % 4]);
-    let k = 10 * 16 + 5;
-    for target in paths() {
-        let mut out = vec![0u8; 16 * 16 * 16];
-        bc6h_compress_rows_on(&px, 64, 64, &mut out, Bc6hLevel::MaxPeak, target);
-        let b: [u8; 16] = out[k * 16..k * 16 + 16].try_into().unwrap();
-        let ratio = peak_texel_ratio(&sun, &b);
-        assert!(
-            ratio >= 0.9,
-            "{target:?}: the sun's peak texel decodes at {ratio} of its source luminance (bytes {})",
-            hex::encode(b)
-        );
     }
 }
 
@@ -750,7 +710,7 @@ fn random_blocks_encode_at_every_level_on_every_path() {
 }
 
 /// The levels the random strips are encoded at, in the order `random_strip_hashes` prints them.
-const RANDOM_STRIP_LEVELS: [Bc6hLevel; 9] = [
+const RANDOM_STRIP_LEVELS: [Bc6hLevel; 8] = [
     Bc6hLevel::Veryfast,
     Bc6hLevel::Fast,
     Bc6hLevel::Basic,
@@ -759,7 +719,6 @@ const RANDOM_STRIP_LEVELS: [Bc6hLevel; 9] = [
     Bc6hLevel::VeryslowPeak,
     Bc6hLevel::VeryslowValue,
     Bc6hLevel::MaxValue,
-    Bc6hLevel::MaxPeak,
 ];
 
 /// Prints `<path> <strip> <level> <sha256 hex of the encoded strip>` for the random strips, one line per path in
@@ -2720,21 +2679,9 @@ fn narrow_spans(i: u32) -> [[u16; 4]; 16] {
     texels_of(&planes)
 }
 
-/// Records the WIDE3 witness search (`narrow_spans`, `i in 0..1 << 12`, VeryslowPeak and MaxPeak) for
-/// `MAX_PEAK_WIDE_WITNESS`: run it on the patch 0009 objects and on objects built with WIDE3 turned off, and keep an
-/// index whose MaxPeak bytes differ between the two. Run it with `SDC_TEST_AVX512=1` so AVX-512 is included.
+/// Records the retained level-6 bytes on narrow-span blocks. Set SDC_TEST_AVX512=1 to include AVX-512.
 #[test]
-#[ignore = "record the max peak WIDE3 witness: run on the patch 0009 objects and on objects without WIDE3"]
-fn search_max_peak_wide_witnesses() {
-    let levels = [Bc6hLevel::VeryslowPeak, Bc6hLevel::MaxPeak];
-    record_witness_search("narrow_spans", narrow_spans, 1 << 12, &levels);
-}
-
-/// Records VeryslowValue's bytes on `narrow_spans` (`i in 0..1 << 12`) for `VALUE_WIDE_GUARD`: run it on the patch 0009
-/// objects and on objects with WIDE3 forced on at every level, and keep an index whose bytes differ between the two on
-/// all three paths. Run it with `SDC_TEST_AVX512=1` so AVX-512 is included.
-#[test]
-#[ignore = "record the WIDE3 leak guard: run on the patch 0009 objects and on objects with WIDE3 forced on"]
+#[ignore = "record the retained level-6 narrow-span fixture"]
 fn search_value_wide_guard() {
     record_witness_search(
         "narrow_spans",
@@ -2742,15 +2689,6 @@ fn search_value_wide_guard() {
         1 << 12,
         &[Bc6hLevel::VeryslowValue],
     );
-}
-
-/// Records the MaxPeak witness search (`two_cluster`, `i in 0..1 << 12`, VeryslowPeak and MaxPeak) for
-/// `MAX_PEAK_WITNESS`. Run it with `SDC_TEST_AVX512=1` so AVX-512 is included.
-#[test]
-#[ignore = "record the max peak witness: run on the patch 0009 objects"]
-fn search_max_peak_witnesses() {
-    let levels = [Bc6hLevel::VeryslowPeak, Bc6hLevel::MaxPeak];
-    record_witness_search("two_cluster", two_cluster, 1 << 12, &levels);
 }
 
 /// From `search_max_value_witnesses`: the `in_range_block` index and the bytes MaxValue writes on SSE2, AVX2 and
@@ -2765,35 +2703,7 @@ const MAX_VALUE_WITNESS: (u32, [[u8; 16]; 3]) = (2, [
     [0x04, 0x38, 0xd7, 0xba, 0xf3, 0x1c, 0xbd, 0x82, 0x00, 0x4f, 0xe3, 0xe0, 0x9f, 0xd0, 0x87, 0xa0],
 ]);
 
-/// From `search_max_peak_witnesses`: the `two_cluster` index and the bytes MaxPeak writes on SSE2, AVX2 and AVX-512
-/// (in `IspcTarget::ALL` order), the first index whose MaxPeak bytes differ from VeryslowPeak's on all three paths and
-/// are certainly better (`err_bounds`; 31 of the 4096 searched differ on each path, 30 of them certainly better).
-/// Recorded on Windows on an AMD Ryzen 7 9800X3D, 2026-12-01, from the ISPC TC patch 0009 objects. The three paths
-/// write the same bytes.
-#[rustfmt::skip]
-const MAX_PEAK_WITNESS: (u32, [[u8; 16]; 3]) = (17, [
-    [0xbe, 0xb2, 0x2e, 0xe4, 0x61, 0xcc, 0x84, 0x78, 0xd3, 0x58, 0x07, 0x29, 0xb1, 0x5b, 0xcd, 0xfe],
-    [0xbe, 0xb2, 0x2e, 0xe4, 0x61, 0xcc, 0x84, 0x78, 0xd3, 0x58, 0x07, 0x29, 0xb1, 0x5b, 0xcd, 0xfe],
-    [0xbe, 0xb2, 0x2e, 0xe4, 0x61, 0xcc, 0x84, 0x78, 0xd3, 0x58, 0x07, 0x29, 0xb1, 0x5b, 0xcd, 0xfe],
-]);
-
-/// From `search_max_peak_wide_witnesses`: the `narrow_spans` index and the bytes MaxPeak writes on SSE2, AVX2 and
-/// AVX-512 (in `IspcTarget::ALL` order), the first index whose MaxPeak bytes differ between the patch 0009 objects and
-/// objects built with WIDE3 turned off on all three paths, and are certainly better than VeryslowPeak's (`err_bounds`;
-/// WIDE3 changes 1086 of the 4096 searched on all three, 575 of them certainly better). Without WIDE3, MaxPeak writes
-/// VeryslowPeak's bytes here, so Q3N and REFINE alone do not change this block. Recorded on Windows on an AMD
-/// Ryzen 7 9800X3D, 2026-12-01. The three paths write the same bytes.
-#[rustfmt::skip]
-const MAX_PEAK_WIDE_WITNESS: (u32, [[u8; 16]; 3]) = (1, [
-    [0x1a, 0xb4, 0x3e, 0x60, 0x66, 0xab, 0xb3, 0x39, 0x56, 0xf1, 0x77, 0x04, 0xa3, 0xc3, 0xfe, 0x4e],
-    [0x1a, 0xb4, 0x3e, 0x60, 0x66, 0xab, 0xb3, 0x39, 0x56, 0xf1, 0x77, 0x04, 0xa3, 0xc3, 0xfe, 0x4e],
-    [0x1a, 0xb4, 0x3e, 0x60, 0x66, 0xab, 0xb3, 0x39, 0x56, 0xf1, 0x77, 0x04, 0xa3, 0xc3, 0xfe, 0x4e],
-]);
-
-/// From `search_value_wide_guard`: the `narrow_spans` index and the bytes VeryslowValue (level 6) writes on SSE2, AVX2
-/// and AVX-512 (in `IspcTarget::ALL` order), the first index whose bytes change when WIDE3 is forced on at every level
-/// (329 of the 4096 searched change on at least one path; index 0 on all three). Recorded on Windows on an AMD Ryzen 7
-/// 9800X3D, 2026-12-01, from the ISPC TC patch 0009 objects. The three paths write the same bytes.
+/// Retained level-6 bytes on the narrow-span fixture, in SSE2, AVX2 and AVX-512 order.
 #[rustfmt::skip]
 const VALUE_WIDE_GUARD: (u32, [[u8; 16]; 3]) = (0, [
     [0x56, 0x10, 0xbf, 0x23, 0x9a, 0x11, 0xcf, 0x0f, 0x6b, 0xc1, 0x71, 0xc4, 0x02, 0x49, 0x0e, 0xf5],
@@ -2801,11 +2711,9 @@ const VALUE_WIDE_GUARD: (u32, [[u8; 16]; 3]) = (0, [
     [0x56, 0x10, 0xbf, 0x23, 0x9a, 0x11, 0xcf, 0x0f, 0x6b, 0xc1, 0x71, 0xc4, 0x02, 0x49, 0x0e, 0xf5],
 ]);
 
-/// WIDE3 is MaxPeak's alone (patch 0009): a block it changes is written as before at level 6 (VeryslowValue), which
-/// has no max bit. A WIDE3 that leaks into the other levels changes these bytes. Skipped on an Intel CPU, like the
-/// pins (Note JC).
+/// Pin the retained level-6 encode of a block with narrow spans.
 #[test]
-fn wide3_does_not_reach_the_value_level() {
+fn the_level_6_narrow_span_witness_keeps_its_bytes() {
     if encoders_sys::skip_byte_pins() {
         eprintln!("skipped: byte pins are the Ryzen's (Note JC)");
         return;
@@ -2865,30 +2773,6 @@ fn the_max_value_level_changes_its_witness_block() {
         in_range_block,
         Bc6hLevel::MaxValue,
         Bc6hLevel::VeryslowValue,
-    );
-}
-
-/// The wider searches of `MaxPeak` (patch 0009) change the block of its witness on every path, to a certainly better
-/// one.
-#[test]
-fn the_max_peak_level_changes_its_witness_block() {
-    check_max_witness(
-        MAX_PEAK_WITNESS,
-        two_cluster,
-        Bc6hLevel::MaxPeak,
-        Bc6hLevel::VeryslowPeak,
-    );
-}
-
-/// WIDE3 (patch 0009, MaxPeak): modes 2-4 and 6-8 try every widened channel, not only the widest and at most one other
-/// (astra #6). Its witness changes only through WIDE3, to a certainly better block, on every path.
-#[test]
-fn the_max_peak_level_tries_every_widened_channel() {
-    check_max_witness(
-        MAX_PEAK_WIDE_WITNESS,
-        narrow_spans,
-        Bc6hLevel::MaxPeak,
-        Bc6hLevel::VeryslowPeak,
     );
 }
 

@@ -64,15 +64,9 @@
 // v2 refit   bit 17 also weights the projection that seeds the two index candidates (bc6h_block_quant_w) and
 //            refits endpoints by per-channel weighted least squares (bc6h_opt_endpoints_w, via bc6h_refit).
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-// Modified for Tessalith (sdc patch 0009, 2026-12-01, patches/0009-bc6h-max.patch): the two BC6H max levels, on when
-// bc6h_enc_settings.fastSkipTreshold has bit 23 set (the max discriminator); no upstream profile sets it, and
-// bc6h_enc_copy_settings masks it off. Changes are marked "sdc patch 0009". BC6H bytes of every other profile do not
-// change. The shim's max_value profile is veryslow_value with bit 23; its max_peak profile is veryslow_peak with bit 23.
-// NEIGH      with the value metric (max_value): after the final pick, bc6h_neigh steps each quantised endpoint
-//            channel of the winner by -1, +1, -2 and +2, keeping a step only when the error strictly drops.
-// Q3N        with the peak mode (max_peak): bc6h_enc_2p_list refines the Q3_MAX ranked partitions, not Q3_N.
-// REFINE     with the peak mode: 4 refine passes in bc6h_enc_1p and bc6h_refine_2p, not the profile's 2.
-// WIDE3      with the peak mode: bc6h_test_mode runs every widened channel of mode families 2-4 and 6-8.
+// Modified for Tessalith (sdc patch 0009, patches/0009-bc6h-max.patch): L7 NEIGH runs on the value metric
+// when fastSkipTreshold bit 23 is set. After the final pick, bc6h_neigh steps each quantised endpoint channel
+// by -1, +1, -2 and +2, keeping a representable step on a strict value-error drop.
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 #ifndef ISPC_UINT_IS_DEFINED
@@ -2453,11 +2447,8 @@ struct bc6h_enc_state
     uniform bool value_refit; // sdc patch 0008 (v2): fastSkipTreshold bit 17 (implies value_mode): weighted projection and refit
     float wgt[48];
 
-    // sdc patch 0009: fastSkipTreshold bit 23 (masked off in bc6h_enc_copy_settings), the max discriminator. With the
-    // value metric it turns on NEIGH (max_neigh); with the peak mode, Q3N, REFINE and WIDE3 (max_search). No profile
-    // has both the value metric and the peak mode.
+    // sdc patch 0009: fastSkipTreshold bit 23 enables NEIGH on the value profile.
     uniform bool max_neigh;
-    uniform bool max_search;
 
     // sdc patch 0009 (NEIGH): the winner behind best_data, written beside it (bc6h_keep_winner): its mode, partition
     // (-1 for one region), endpoint bits, quantised endpoints and indices
@@ -3000,8 +2991,6 @@ float bc6h_enc_2p_part_fast(bc6h_enc_state state[], int qep[16], uint32 qblock[2
 
 // sdc patch 0007 (Q3): how many of the ranked partitions bc6h_enc_2p_list refines at the slow levels.
 uniform const int Q3_N = 2;
-// sdc patch 0009 (Q3N): the slot arrays hold this many candidates; max_peak refines all of them
-uniform const int Q3_MAX = 4;
 
 // sdc patch 0007 (Q3): the bracket and the refine passes of one ranked partition, moved out of bc6h_enc_2p_list
 // unchanged so that each kept candidate runs them. best_qep and best_qblock come in as the candidate's first
@@ -3080,11 +3069,10 @@ void bc6h_enc_2p_list(bc6h_enc_state state[], int part_list[], uniform int part_
     // it is written in the used channels.
     uniform int keep = 1;
     if (state->slow_mode) keep = min(Q3_N, part_count);
-    if (state->max_search) keep = min(Q3_MAX, part_count); // sdc patch 0009 (Q3N)
-    int cand_qep[Q3_MAX * 16]; // sdc patch 0009 (Q3N): sized for Q3_MAX
-    uint32 cand_qblock[Q3_MAX * 2];
-    int cand_part[Q3_MAX];
-    float cand_err[Q3_MAX];
+    int cand_qep[Q3_N * 16];
+    uint32 cand_qblock[Q3_N * 2];
+    int cand_part[Q3_N];
+    float cand_err[Q3_N];
     for (uniform int c = 0; c < keep; c++)
     {
         for (uniform int i = 0; i<8 * pairs; i++) cand_qep[c * 16 + i] = 0;
@@ -3421,22 +3409,6 @@ void bc6h_test_mode(bc6h_enc_state state[], uniform int mode, uniform bool enc, 
             bc6h_build_qbounds(state);
             float wide_bound = bc6h_window_bound(state);
             if (!bc6h_mode_cannot_win(state, wide_bound)) bc6h_enc_2p(state);
-            if (state->max_search)
-            {
-                // sdc patch 0009 (WIDE3): each of the other two channels' variants too, in channel order, each with
-                // its own bounds and its own S4 prune test against the best error so far (astra #6 runs at most one)
-                for (uniform int c = 0; c < 3; c++)
-                {
-                    if (c != max_span_idx)
-                    {
-                        state->mode = mode + c;
-                        state->q_wide = c;
-                        bc6h_build_qbounds(state);
-                        if (!bc6h_mode_cannot_win(state, bc6h_window_bound(state))) bc6h_enc_2p(state);
-                    }
-                }
-                return;
-            }
             int alt = max_span_idx;
             float alt_bound = wide_bound;
             for (uniform int c = 0; c < 3; c++)
@@ -4473,12 +4445,6 @@ void bc6h_enc_copy_settings(bc6h_enc_state state[], uniform bc6h_enc_settings se
     state->value_refit = (settings->fastSkipTreshold & 0x20000) != 0; // sdc patch 0008 (v2)
     uniform bool max_mode = (settings->fastSkipTreshold & 0x800000) != 0; // sdc patch 0009
     state->max_neigh = max_mode && state->value_mode && !state->peak_mode; // sdc patch 0009: max_value
-    state->max_search = max_mode && state->peak_mode; // sdc patch 0009: max_peak
-    if (state->max_search) // sdc patch 0009 (REFINE): 4 passes, not the profile's 2
-    {
-        state->refineIterations_1p = 4;
-        state->refineIterations_2p = 4;
-    }
 }
 
 inline void CompressBlockBC6H(uniform rgba_surface src[], int xx, uniform int yy, uniform uint8 dst[], uniform bc6h_enc_settings settings[])

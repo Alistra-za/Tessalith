@@ -11,7 +11,7 @@ use crate::ops::{
 };
 use crate::pipeline::{FileError, FileTracker, Keep, Prepared};
 use crate::policy::ResolvedJob;
-use crate::quantize::to_encoder_input;
+use crate::quantize::prepare_encoder_levels;
 
 /// The cube's `Prepared`: `inputs` and `dims` face-major (+X..-Z, each face's whole chain) and `faces = 6` for an
 /// encode or a measure; the +X face alone (`faces = 1`) for a preview.
@@ -152,6 +152,7 @@ pub(crate) fn prepare(
         chain: vec![],
         domain: meta.domain,
         inputs: vec![],
+        bc6h: vec![],
         base_coverage: None,
         source_peak: None,
         detail_ratio: None,
@@ -160,10 +161,8 @@ pub(crate) fn prepare(
     match keep {
         Keep::Encode => {
             prep.dims = (0..6).flat_map(|_| one.iter().copied()).collect();
-            prep.inputs = (0..6)
-                .flat_map(|f| chain.iter().map(move |c| (f, c)))
-                .map(|(f, c)| to_encoder_input(&c.faces[f], &meta, &q))
-                .collect();
+            let faces = (0..6).flat_map(|f| chain.iter().map(move |c| &c.faces[f]));
+            (prep.inputs, prep.bc6h) = prepare_encoder_levels(faces, &meta, p);
         }
         Keep::Preview { max_size } | Keep::SourceOnly { max_size, .. } => {
             // DECISIONS DT2: a preview encodes all six faces (face-major, each chain from first_level); the source side shows face 0 (+X), or the face a `SourceOnly` read names (GUI Note DT20).
@@ -181,11 +180,7 @@ pub(crate) fn prepare(
                 }
             }
             if matches!(keep, Keep::Preview { .. }) {
-                prep.inputs = all
-                    .iter()
-                    .flatten()
-                    .map(|l| to_encoder_input(l, &meta, &q))
-                    .collect();
+                (prep.inputs, prep.bc6h) = prepare_encoder_levels(all.iter().flatten(), &meta, p);
             }
             // The source side: face 0 for a preview, the face the GUI's selector names for a source read.
             let face = match keep {

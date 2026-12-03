@@ -377,11 +377,11 @@ fn effort_max_plans_cleanly() {
     );
     assert_eq!(
         engine::encode::bc6h_level(Effort::Max),
-        encoders_sys::Bc6hLevel::MaxPeak
+        engine::encode::Bc6hRoute::MaxPeak
     );
     assert_eq!(
         engine::encode::bc6h_level(Effort::Slowest),
-        encoders_sys::Bc6hLevel::VeryslowPeak
+        engine::encode::Bc6hRoute::Ispc(encoders_sys::Bc6hLevel::VeryslowPeak)
     );
 }
 

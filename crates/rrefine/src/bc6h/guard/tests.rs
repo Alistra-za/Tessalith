@@ -97,7 +97,8 @@ fn block_floor_retains_base_peak_below_mip_peak() {
 
 #[test]
 fn black_image_admission_depends_on_the_original_base() {
-    let source_peak = 1e-9_f32;
+    let rgba = [[0, 0, 0, 0xffff]; 16];
+    let source_peak = mip_peak(&rgba, 4, || false).unwrap();
     let guard = PeakGuard::new(&BLACK, &BLACK, source_peak);
     assert_eq!(guard.qmask(), 0);
     assert!(guard.admits(&BLACK));

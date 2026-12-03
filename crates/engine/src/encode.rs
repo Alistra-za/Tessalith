@@ -1,11 +1,12 @@
 //! Compress (spec §5.6): one block row per rayon task; bc7e gets at most 64 blocks per call.
 //!
-//! Output is a pure function of the input: every block is encoded independently from its own 16
-//! texels, so the bytes do not depend on the rayon thread count or on band scheduling.
+//! Every block is encoded independently from its own 16 texels. MaxPeak blocks also
+//! read the shared peak of the unpadded mip. Rayon scheduling and worker count leave the bytes unchanged.
 use crate::config::*;
 use crate::grass::{unit_err, CS_GRASS_THRESHOLD, GRASS_GUARD_MARGIN};
+use crate::ops::{domain_for, Domain};
 use crate::profile::{self, Stage as Timing};
-use crate::quantize::EncoderInput;
+use crate::quantize::{Bc6hMipRef, EncoderInput};
 // BC1, BC3, BC4 and BC5 blocks come from `bcenc`, the Rust port of rgbcx, byte-equal to it (Note HY7); its calls are
 // written `bcenc::..`. The `BC45_RADIUS_*` constants are the engine's own, defined below.
 use encoders_sys::bc7_fixup::{force_opaque_rotated, force_zero_alpha};
@@ -25,8 +26,16 @@ const BC7_BLOCK_BYTES: usize = 16;
 
 #[derive(Debug, Clone, Default)]
 pub struct EncodeCtx {
-    /// When set to true (from any thread), the level in flight stops at the next band boundary.
+    /// Stops an in-flight level at the next band boundary, or during the MaxPeak mip scan.
     pub cancel: Option<Arc<AtomicBool>>,
+}
+
+impl EncodeCtx {
+    fn cancelled(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::Relaxed))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -45,44 +54,89 @@ pub fn bc7_level(e: Effort) -> Bc7Level {
     }
 }
 
-pub fn bc6h_level(e: Effort) -> Bc6hLevel {
-    match e {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Bc6hRoute {
+    Ispc(Bc6hLevel),
+    MaxValue,
+    MaxPeak,
+}
+
+pub fn bc6h_level(e: Effort) -> Bc6hRoute {
+    Bc6hRoute::Ispc(match e {
         Effort::Ultrafast | Effort::Veryfast => Bc6hLevel::Veryfast,
         Effort::Fast => Bc6hLevel::Fast,
         Effort::Basic => Bc6hLevel::Basic,
         Effort::Veryslow => Bc6hLevel::Veryslow,
-        // Note FF: the peak-preserving mode (Note FE).
         Effort::Slowest => Bc6hLevel::VeryslowPeak,
-        // The max peak level, the peak-preserving mode searched harder (ISPC TC patch 0009).
-        Effort::Max => Bc6hLevel::MaxPeak,
+        Effort::Max => return Bc6hRoute::MaxPeak,
+    })
+}
+
+/// The alternate route for an in-range mip, if this effort and storage domain have one.
+pub(crate) fn bc6h_value_route(effort: Effort, domain: Domain) -> Option<Bc6hRoute> {
+    match (domain, effort) {
+        (Domain::HdrSrgb, Effort::Max) => Some(Bc6hRoute::MaxValue),
+        (Domain::HdrSrgb, Effort::Veryslow | Effort::Slowest) => {
+            Some(Bc6hRoute::Ispc(Bc6hLevel::VeryslowValue))
+        }
+        _ => None,
     }
 }
 
-/// The BC6H level one mip of `p` encodes at (Note NC4). sRGB-encoded colour (`Domain::HdrSrgb`) at an effort that
-/// maps to `Veryslow`, `VeryslowPeak` or `MaxPeak` takes the value level of its effort (`VeryslowValue`, or `MaxValue`
-/// at Max) when no RGB half of `input` (the mip's halves) is above 1.0; a mip above 1.0 keeps the effort's level, so
-/// the peak mode still guards real HDR. Linear storage keeps the effort's level, in range or not. Halves are
-/// non-negative and finite here (`quantize` clamps them to [0, 65504]), so a bit compare against `0x3C00` orders them;
-/// alpha is not read. The scan runs only for those profiles and stops at the first half above 1.0.
-pub fn bc6h_level_for(p: &Profile, input: &[[u16; 4]]) -> Bc6hLevel {
-    let level = bc6h_level(p.encoder.effort);
-    let value_ok = matches!(
-        level,
-        Bc6hLevel::Veryslow | Bc6hLevel::VeryslowPeak | Bc6hLevel::MaxPeak
-    ) && crate::ops::domain_for(p) == crate::ops::Domain::HdrSrgb;
-    if value_ok
-        && !input
-            .iter()
-            .any(|q| q[0] > 0x3C00 || q[1] > 0x3C00 || q[2] > 0x3C00)
-    {
-        if level == Bc6hLevel::MaxPeak {
-            Bc6hLevel::MaxValue
-        } else {
-            Bc6hLevel::VeryslowValue
-        }
-    } else {
-        level
+pub(crate) fn bc6h_rgb_in_range(q: &[u16; 4]) -> bool {
+    q[0] <= 0x3c00 && q[1] <= 0x3c00 && q[2] <= 0x3c00
+}
+
+fn canonical_bc6h_half(h: u16) -> u16 {
+    match h {
+        0..=0x7bff => h,
+        0x7c00 => 0x7bff,
+        _ => 0,
     }
+}
+
+fn canonical_bc6h_halves(px: &[[u16; 4]]) -> Cow<'_, [[u16; 4]]> {
+    let Some(first) = px.iter().position(|&[r, g, b, _]| r.max(g).max(b) > 0x7bff) else {
+        return Cow::Borrowed(px);
+    };
+    let mut halves = Vec::with_capacity(px.len());
+    halves.extend_from_slice(&px[..first]);
+    halves.extend(px[first..].iter().map(|&[r, g, b, a]| {
+        [
+            canonical_bc6h_half(r),
+            canonical_bc6h_half(g),
+            canonical_bc6h_half(b),
+            a,
+        ]
+    }));
+    Cow::Owned(halves)
+}
+
+pub(crate) fn bc6h_route_for_canonical(
+    effort: Effort,
+    domain: Domain,
+    px: &[[u16; 4]],
+) -> Bc6hRoute {
+    bc6h_value_route(effort, domain)
+        .filter(|_| px.iter().all(bc6h_rgb_in_range))
+        .unwrap_or_else(|| bc6h_level(effort))
+}
+
+/// Selects the per-mip route (Notes NC4 and NG). Only sRGB-encoded colour can take
+/// a value route. The threshold is 1.0 in the stored RGB halves, after Max sanitization.
+pub fn bc6h_level_for(p: &Profile, input: &[[u16; 4]]) -> Bc6hRoute {
+    let effort = p.encoder.effort;
+    let domain = domain_for(p);
+    if effort != Effort::Max {
+        return bc6h_route_for_canonical(effort, domain, input);
+    }
+    bc6h_value_route(effort, domain)
+        .filter(|_| {
+            input
+                .iter()
+                .all(|q| q[..3].iter().all(|&h| canonical_bc6h_half(h) <= 0x3c00))
+        })
+        .unwrap_or(Bc6hRoute::MaxPeak)
 }
 
 /// The least alpha that passes the texture's alpha test, the cutoff the BC3 alpha guard keeps texels on the right side
@@ -384,12 +438,7 @@ pub fn encode_level(
     p: &Profile,
     ctx: &EncodeCtx,
 ) -> Result<Vec<u8>, Cancelled> {
-    let cancelled = || {
-        ctx.cancel
-            .as_ref()
-            .is_some_and(|c| c.load(Ordering::Relaxed))
-    };
-    encode_level_with(input, w, h, p, &cancelled)
+    encode_level_with(input, w, h, p, &|| ctx.cancelled())
 }
 
 /// `encode_level` with the cancellation probe as a closure (called before each band and at the end).
@@ -472,29 +521,312 @@ fn encode_level_with(
             out
         }
         EncoderInput::Hdr(px) => {
-            let (padded, pw, ph) = pad_hdr(px, w, h);
-            let level = bc6h_level_for(p, px);
-            let mut out = vec![0u8; (pw / 4 * (ph / 4) * 16) as usize];
-            let rows = out
-                .par_chunks_mut((pw / 4 * 16) as usize)
-                .zip(padded.par_chunks((pw * 4) as usize))
-                .filter(|_| go());
-            let encode = |(o, rows): (&mut [u8], &[[u16; 4]])| {
-                bc6h_compress_rows(rows, pw, 4, o, level);
+            let effort = p.encoder.effort;
+            let px = if effort == Effort::Max {
+                canonical_bc6h_halves(px)
+            } else {
+                Cow::Borrowed(px.as_slice())
             };
-            match profile::capture() {
-                None => rows.for_each(encode),
-                Some(cap) => {
-                    let _join = profile::span(Timing::RowJoin);
-                    rows.for_each(|row| {
-                        let _row = cap.span(Timing::EncodeBand);
-                        encode(row);
-                    });
-                }
-            }
-            out
+            let route = bc6h_route_for_canonical(effort, domain_for(p), &px);
+            return encode_bc6h_mip(
+                &px,
+                w,
+                h,
+                route,
+                None,
+                cancelled,
+                #[cfg(feature = "test-hooks")]
+                None,
+            );
         }
     };
+    if skipped.load(Ordering::Relaxed) || cancelled() {
+        Err(Cancelled)
+    } else {
+        Ok(out)
+    }
+}
+
+/// Encode an input whose BC6H halves and per-mip route are already prepared.
+pub(crate) fn encode_prepared_level(
+    input: &EncoderInput,
+    bc6h: Option<&Bc6hMipRef>,
+    w: u32,
+    h: u32,
+    p: &Profile,
+    ctx: &EncodeCtx,
+) -> Result<Vec<u8>, Cancelled> {
+    let Some(bc6h) = bc6h else {
+        return encode_level(input, w, h, p, ctx);
+    };
+    let EncoderInput::Hdr(halves) = input else {
+        unreachable!("prepared BC6H input must be half-float");
+    };
+    encode_bc6h_mip(
+        halves,
+        w,
+        h,
+        bc6h.route,
+        bc6h.stored_rgb.as_deref(),
+        &|| ctx.cancelled(),
+        #[cfg(feature = "test-hooks")]
+        None,
+    )
+}
+
+#[cfg(feature = "test-hooks")]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Bc6hProbeOptions {
+    pub target: Option<IspcTarget>,
+    pub base_only: bool,
+    pub capture_base: bool,
+    pub observe_blocks: bool,
+    pub time_phases: bool,
+}
+
+#[cfg(feature = "test-hooks")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bc6hBlockObservation {
+    Value(rrefine::bc6h::ValueAccumulator),
+    Peak(u16),
+}
+
+#[cfg(feature = "test-hooks")]
+#[derive(Debug, Default)]
+pub struct Bc6hPhaseTimes {
+    pub prepare: std::time::Duration,
+    pub peak_and_mask: std::time::Duration,
+    pub ispc: std::time::Duration,
+    pub refine: std::time::Duration,
+}
+
+#[cfg(feature = "test-hooks")]
+pub struct Bc6hProbeOutput {
+    pub route: Bc6hRoute,
+    pub payload: Vec<u8>,
+    pub base: Option<Vec<u8>>,
+    pub blocks: Option<Vec<Option<Bc6hBlockObservation>>>,
+    /// Sum of CPU-side phase durations across all bands.
+    pub phases: Option<Bc6hPhaseTimes>,
+}
+
+#[cfg(feature = "test-hooks")]
+struct Bc6hProbe {
+    options: Bc6hProbeOptions,
+    base: Option<std::sync::Mutex<Vec<u8>>>,
+    blocks: Option<std::sync::Mutex<Vec<Option<Bc6hBlockObservation>>>>,
+    phases: Option<std::sync::Mutex<Bc6hPhaseTimes>>,
+}
+
+/// Parity runner entry for already-stored RGB. The ordinary encoder uses the
+/// same preparation and band encode. Block observations are in raster order.
+#[cfg(feature = "test-hooks")]
+pub fn encode_bc6h_stored_for_test(
+    rgb: impl ExactSizeIterator<Item = [f32; 3]>,
+    w: u32,
+    h: u32,
+    domain: Domain,
+    effort: Effort,
+    options: Bc6hProbeOptions,
+    ctx: &EncodeCtx,
+) -> Result<Bc6hProbeOutput, Cancelled> {
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    let start = options.time_phases.then(Instant::now);
+    let mip = crate::quantize::prepare_bc6h_mip_from_stored(rgb, domain, effort);
+    let phases = start.map(|start| {
+        Mutex::new(Bc6hPhaseTimes {
+            prepare: start.elapsed(),
+            ..Default::default()
+        })
+    });
+    let blocks = w.div_ceil(4) as usize * h.div_ceil(4) as usize;
+    let probe = Bc6hProbe {
+        options,
+        base: options
+            .capture_base
+            .then(|| Mutex::new(vec![0; blocks * 16])),
+        blocks: options
+            .observe_blocks
+            .then(|| Mutex::new(vec![None; blocks])),
+        phases,
+    };
+    let route = mip.scoring.route;
+    let payload = encode_bc6h_mip(
+        &mip.halves,
+        w,
+        h,
+        route,
+        mip.scoring.stored_rgb.as_deref(),
+        &|| ctx.cancelled(),
+        Some(&probe),
+    )?;
+    Ok(Bc6hProbeOutput {
+        route,
+        payload,
+        base: probe.base.map(|v| v.into_inner().unwrap()),
+        blocks: probe.blocks.map(|v| v.into_inner().unwrap()),
+        phases: probe.phases.map(|v| v.into_inner().unwrap()),
+    })
+}
+
+/// Exposure-major little-endian f64 tone scores from the live production lookup.
+#[cfg(feature = "test-hooks")]
+pub use rrefine::bc6h::tone_table_bytes as bc6h_tone_table_bytes_for_test;
+
+fn bc6h_block<T: Copy>(pixels: &[T], w: usize, h: usize, x: usize, y: usize) -> [T; 16] {
+    std::array::from_fn(|i| pixels[(y + i / 4).min(h - 1) * w + (x + i % 4).min(w - 1)])
+}
+
+fn encode_bc6h_mip(
+    halves: &[[u16; 4]],
+    w: u32,
+    h: u32,
+    route: Bc6hRoute,
+    reference: Option<&[[f32; 3]]>,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    #[cfg(feature = "test-hooks")] probe: Option<&Bc6hProbe>,
+) -> Result<Vec<u8>, Cancelled> {
+    use rrefine::bc6h::{mip_peak, refine_hdr_block, refine_value_block};
+    #[cfg(feature = "test-hooks")]
+    use std::time::{Duration, Instant};
+
+    let (padded, pw, ph) = pad_hdr(halves, w, h);
+    let level = match route {
+        Bc6hRoute::Ispc(level) => level,
+        Bc6hRoute::MaxValue => Bc6hLevel::MaxValue,
+        Bc6hRoute::MaxPeak => Bc6hLevel::VeryslowPeak,
+    };
+    #[cfg(feature = "test-hooks")]
+    let run_refine = !probe.is_some_and(|p| p.options.base_only);
+    #[cfg(not(feature = "test-hooks"))]
+    let run_refine = true;
+
+    #[cfg(feature = "test-hooks")]
+    let phase_times = probe.and_then(|probe| probe.phases.as_ref());
+    #[cfg(feature = "test-hooks")]
+    let start_peak = phase_times.map(|_| Instant::now());
+    let peak = if run_refine && route == Bc6hRoute::MaxPeak {
+        Some(mip_peak(halves, w as usize, cancelled).ok_or(Cancelled)?)
+    } else {
+        None
+    };
+    #[cfg(feature = "test-hooks")]
+    if let Some((phases, start)) = phase_times.zip(start_peak) {
+        phases.lock().unwrap().peak_and_mask = start.elapsed();
+    }
+
+    let width = pw as usize;
+    let band_bytes = width * 4;
+    let mut out = vec![0; band_bytes * (ph / 4) as usize];
+    let skipped = AtomicBool::new(false);
+    let rows = out
+        .par_chunks_mut(band_bytes)
+        .zip(padded.par_chunks(width * 4))
+        .enumerate()
+        .filter(|_| {
+            let stop = cancelled();
+            if stop {
+                skipped.store(true, Ordering::Relaxed);
+            }
+            !stop
+        });
+    let encode = |(band, (o, rows)): (usize, (&mut [u8], &[[u16; 4]]))| {
+        #[cfg(feature = "test-hooks")]
+        let start_ispc = phase_times.map(|_| Instant::now());
+        #[cfg(feature = "test-hooks")]
+        let target = probe.and_then(|p| p.options.target);
+        #[cfg(not(feature = "test-hooks"))]
+        let target: Option<IspcTarget> = None;
+        if let Some(target) = target {
+            bc6h_compress_rows_on(rows, pw, 4, o, level, target);
+        } else {
+            bc6h_compress_rows(rows, pw, 4, o, level);
+        }
+
+        #[cfg(feature = "test-hooks")]
+        let ispc_time = start_ispc.map_or(Duration::ZERO, |start| start.elapsed());
+        #[cfg(feature = "test-hooks")]
+        if let Some(base) = probe.and_then(|p| p.base.as_ref()) {
+            base.lock().unwrap()[band * band_bytes..(band + 1) * band_bytes].copy_from_slice(o);
+        }
+        #[cfg(feature = "test-hooks")]
+        let mut observations = probe
+            .and_then(|p| p.blocks.as_ref())
+            .filter(|_| run_refine && !matches!(route, Bc6hRoute::Ispc(_)))
+            .map(|_| Vec::with_capacity(width / 4));
+        #[cfg(feature = "test-hooks")]
+        let start_refine = phase_times.map(|_| Instant::now());
+        #[cfg(feature = "test-hooks")]
+        let mut mask_time = Duration::ZERO;
+
+        if run_refine && route == Bc6hRoute::MaxValue {
+            for (x, base) in o.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+                let rgb = if let Some(reference) = reference {
+                    bc6h_block(reference, w as usize, h as usize, x * 4, band * 4)
+                } else {
+                    bc6h_block(rows, width, 4, x * 4, 0)
+                        .map(|[r, g, b, _]| [r, g, b].map(|h| half::f16::from_bits(h).to_f32()))
+                };
+                #[cfg(feature = "test-hooks")]
+                if let Some(observations) = observations.as_mut() {
+                    let (bytes, accumulator) =
+                        rrefine::bc6h::refine_value_block_with_accumulator(&rgb, base);
+                    *base = bytes;
+                    observations.push(accumulator.map(Bc6hBlockObservation::Value));
+                    continue;
+                }
+                *base = refine_value_block(&rgb, base);
+            }
+        } else if let Some(peak) = peak {
+            for (x, base) in o.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+                let rgb = bc6h_block(rows, width, 4, x * 4, 0).map(|[r, g, b, _]| [r, g, b]);
+                #[cfg(feature = "test-hooks")]
+                if observations.is_some() || phase_times.is_some() {
+                    let (bytes, mask, elapsed) = rrefine::bc6h::refine_hdr_block_with_diagnostics(
+                        &rgb,
+                        base,
+                        peak,
+                        phase_times.is_some(),
+                    );
+                    *base = bytes;
+                    mask_time += elapsed;
+                    if let Some(observations) = observations.as_mut() {
+                        observations.push(mask.map(Bc6hBlockObservation::Peak));
+                    }
+                    continue;
+                }
+                *base = refine_hdr_block(&rgb, base, peak);
+            }
+        }
+
+        #[cfg(feature = "test-hooks")]
+        if let Some((phases, start)) = phase_times.zip(start_refine) {
+            let elapsed = start.elapsed().saturating_sub(mask_time);
+            let mut phases = phases.lock().unwrap();
+            phases.ispc += ispc_time;
+            phases.peak_and_mask += mask_time;
+            phases.refine += elapsed;
+        }
+        #[cfg(feature = "test-hooks")]
+        if let Some(observations) = observations {
+            let offset = band * (width / 4);
+            probe.unwrap().blocks.as_ref().unwrap().lock().unwrap()
+                [offset..offset + observations.len()]
+                .copy_from_slice(&observations);
+        }
+    };
+    match profile::capture() {
+        None => rows.for_each(encode),
+        Some(cap) => {
+            let _join = profile::span(Timing::RowJoin);
+            rows.for_each(|row| {
+                let _row = cap.span(Timing::EncodeBand);
+                encode(row);
+            });
+        }
+    }
     if skipped.load(Ordering::Relaxed) || cancelled() {
         Err(Cancelled)
     } else {
@@ -618,6 +950,27 @@ mod tests {
             encode_level_with(&hdr, 8, 8, &p, &first_only),
             Err(Cancelled)
         );
+    }
+
+    #[test]
+    fn max_bc6h_cancels_during_peak_scan_before_any_band() {
+        use std::sync::atomic::AtomicUsize;
+
+        let mut p = bc7_exact_profile();
+        p.subtype = Subtype::PbrEmissive;
+        p.format = Format::Bc6hUf16;
+        p.encoder.effort = Effort::Max;
+        let input = EncoderInput::Hdr(vec![[0x4200, 0x3c00, 0, 0xffff]; 8 * 8]);
+        // Eight peak rows, then two bands, then the final discard check.
+        for stop_at in [3, 8, 10] {
+            let calls = AtomicUsize::new(0);
+            let cancel = || calls.fetch_add(1, Ordering::Relaxed) == stop_at;
+            assert_eq!(
+                encode_level_with(&input, 8, 8, &p, &cancel),
+                Err(Cancelled),
+                "probe {stop_at}"
+            );
+        }
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! BC6H quality measurement of the vendored ISPC TC kernel on the bench's HDR images, and the comparison of two runs.
 //!
 //!   cargo run --offline --release -p encoders-sys --example bc6h_quality -- run --root <bench root> --out <csv>
-//!       [--target sse2|avx2|avx512] [--threads N] [--level <name|0-8>] [--reps N]
+//!       [--target sse2|avx2|avx512] [--threads N] [--level <name|0-7>] [--reps N]
 //!   cargo run --offline --release -p encoders-sys --example bc6h_quality -- compare <before.csv> <after.csv>
 //!       [--pair <levelA>:<levelB>]
 //!   cargo run --offline --release -p encoders-sys --example bc6h_quality -- diag --root <bench root> --out <txt>
@@ -13,7 +13,7 @@
 //! Every level is encoded one 4-row strip per call (`bc6h_compress_rows_on`) with the strips spread over `--threads`
 //! threads (default: every available thread; later runs of a measurement chain pass the same N), decoded with
 //! `bcdec_rs::bc6h_float`, and scored against the clamped input as f32: mPSNR, RMSLE and peak ratio.
-//! `--level` encodes one level instead of all seven; only it reaches the max levels 7 (`max_value`) and 8 (`max_peak`).
+//! Use --level to select one profile, including L7 (max_value).
 //! After LT23's ten columns come three more:
 //! - `peak_texel_fails`: the texels whose luminance is at least 32x their block's geometric-mean luminance (with
 //!   `guard_of`'s floor) and that decode below 0.9 of it;
@@ -75,13 +75,12 @@ fn level_name(l: Bc6hLevel) -> &'static str {
         Bc6hLevel::VeryslowPeak => "veryslow_peak",
         Bc6hLevel::VeryslowValue => "veryslow_value",
         Bc6hLevel::MaxValue => "max_value",
-        Bc6hLevel::MaxPeak => "max_peak",
     }
 }
 
-/// The max levels (patch 0009), which `--level` accepts as 7 and 8 (or by name); not in `LEVELS`, so a run without
+/// The L7 max value base (patch 0009), which `--level` accepts as 7 (or by name); not in `LEVELS`, so a run without
 /// `--level`, `compare` and `diag` keep the seven earlier levels.
-const MAX_LEVELS: [Bc6hLevel; 2] = [Bc6hLevel::MaxValue, Bc6hLevel::MaxPeak];
+const MAX_LEVELS: [Bc6hLevel; 1] = [Bc6hLevel::MaxValue];
 
 /// The engine's `clamp_half` (`crates/engine/src/quantize.rs`): not `clamp`, which would keep -0.0 and NaN.
 fn clamp_half(v: f32) -> f32 {
@@ -260,7 +259,7 @@ fn row_line(r: &Row) -> String {
     )
 }
 
-/// A level by its `level_name` or its number (0-6, and the max levels' 7 and 8).
+/// Select a level by name or by its number (0 through 7).
 fn parse_level(s: &str) -> Res<Bc6hLevel> {
     LEVELS
         .iter()
@@ -684,7 +683,7 @@ fn compare_levels(before: &[Row], after: &[Row]) -> Res<String> {
     let mut s = String::new();
     for l in LEVELS.iter().chain(&MAX_LEVELS).map(|k| level_name(*k)) {
         match (has(before, l), has(after, l)) {
-            // A max level only `run --level 7|8` writes: in neither file, nothing to say.
+            // L7 appears in a run when requested explicitly.
             (false, false) if MAX_LEVELS.iter().any(|k| level_name(*k) == l) => {}
             (true, false) => writeln!(s, "== {l}: in the before file only, no comparison")?,
             (false, true) => writeln!(s, "== {l}: in the after file only, no baseline")?,
@@ -1743,8 +1742,7 @@ mod tests {
         assert!(e.to_string().contains("only one file: b"), "{e}");
     }
 
-    /// The max levels are in a CSV only when `run --level 7|8` wrote them; `compare --pair max_peak:max_peak` and the
-    /// default comparison cover them, and the default one says nothing of a max level neither file holds.
+    /// Compare named levels if their CSVs include them.
     #[test]
     fn compare_covers_the_max_levels() {
         let rows = [
@@ -1835,7 +1833,6 @@ mod tests {
         assert_eq!(parse_level("0").unwrap(), Bc6hLevel::Veryfast);
         // the max levels follow the seven earlier ones
         assert_eq!(parse_level("7").unwrap(), Bc6hLevel::MaxValue);
-        assert_eq!(parse_level("max_peak").unwrap(), Bc6hLevel::MaxPeak);
         let e = parse_level("9").unwrap_err();
         assert!(e.to_string().contains("unknown level 9"), "{e}");
     }

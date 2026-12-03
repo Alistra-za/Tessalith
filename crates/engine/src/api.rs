@@ -918,6 +918,22 @@ fn polyphase_tap_bytes(
     resize.max(chain)
 }
 
+fn bc6h_reference_bytes(p: &Profile, mut w: u32, mut h: u32) -> u64 {
+    if p.format != Format::Bc6hUf16
+        || p.encoder.effort != Effort::Max
+        || crate::ops::domain_for(p) != crate::ops::Domain::HdrSrgb
+    {
+        return 0;
+    }
+    let mut texels = 0;
+    for _ in 0..crate::mips::level_count(w, h, &p.mips.levels) {
+        texels += u64::from(w) * u64::from(h);
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+    }
+    12 * texels
+}
+
 /// [`estimated_bytes`] of the job's input, plus what its variance bake holds (DECISIONS R4; the M4 carry "the
 /// summed-area table counts against `--mem-budget`", a length pyramid since R5), plus (S-mips-11) 8 B/texel for a
 /// non-box filter's intermediate and 32 B/texel for a resize (64 when an axis grows), both on the input's size,
@@ -1021,7 +1037,12 @@ fn job_bytes(job: &ResolvedJob) -> u64 {
             let output = if dj.kind == GrassStack { 2 } else { 1 };
             texels * 16 * (colour + 1 + detail + output)
         });
-        texels * (filter + resize) + taps + grass + derived + lengths + ringing + rank
+        let bc6h = if job.cube.is_none() {
+            bc6h_reference_bytes(p, to.0, to.1)
+        } else {
+            0
+        };
+        texels * (filter + resize) + taps + grass + derived + lengths + ringing + rank + bc6h
     });
     // DECISIONS DS8: a cube holds every source plus three float cubes of its face size (base, blur copy, mip chain).
     let cube = job.cube.as_ref().map_or(0, |c| {
@@ -1034,7 +1055,7 @@ fn job_bytes(job: &ResolvedJob) -> u64 {
         let face = own.map_or(0, |src| {
             u64::from(crate::cube::layout::face_size(p, c.layout, src))
         });
-        others + 6 * face * face * 16 * 3
+        others + 6 * (face * face * 16 * 3 + bc6h_reference_bytes(p, face as u32, face as u32))
     });
     own.map_or(0, |d| bytes_at(&job.input, d))
         .max(dims.map_or(0, |(w, h)| input_bytes(w, h)))
@@ -1462,27 +1483,25 @@ fn old_max(e: &ManifestEntry) -> bool {
     record_age(&e.engine_version, MAX_WAS_SLOWEST_THROUGH) != RecordAge::New
 }
 
-/// How hard format `f` searches at `effort`: BC7 by its bc7e level, BC6H by its ISPC level (`slowest` ranks 5 and both
-/// `max` levels, `MaxValue` and `MaxPeak`, rank 6); `None` for the formats that do not read it.
+/// How hard format `f` searches at `effort`: BC7 by its bc7e level, BC6H by its route.
+/// BC6H Slowest ranks 5 and both Max routes rank 6. Other formats return `None`.
 fn effort_rank(f: Format, effort: Effort) -> Option<u8> {
+    use crate::encode::Bc6hRoute;
     use encoders_sys::Bc6hLevel as L;
     match f {
         Format::Bc7 => Some(crate::encode::bc7_level(effort) as u8),
         // Exhaustive, so a new level fails to compile instead of reading as "not applicable".
         Format::Bc6hUf16 => Some(match crate::encode::bc6h_level(effort) {
-            L::Veryfast => 0,
-            L::Fast => 1,
-            L::Basic => 2,
-            L::Slow => 3,
-            L::Veryslow => 4,
-            L::VeryslowPeak => 5,
-            // `bc6h_level` never returns it; the rank stays effort-derived (Note JA5), and the per-mip value level
-            // (Note NC4) ranks with Veryslow.
-            L::VeryslowValue => 4,
-            // `bc6h_level` returns `MaxPeak` at Max; `MaxValue` is the per-mip value level (Note NC4) and ranks with
-            // it. `effort_rank` sees no pixels, so Max ranks above Slowest for every BC6H mip: an in-range one
-            // changes bytes under `MaxValue`, a real HDR one under `MaxPeak`.
-            L::MaxValue | L::MaxPeak => 6,
+            Bc6hRoute::MaxValue | Bc6hRoute::MaxPeak => 6,
+            Bc6hRoute::Ispc(level) => match level {
+                L::Veryfast => 0,
+                L::Fast => 1,
+                L::Basic => 2,
+                L::Slow => 3,
+                L::Veryslow | L::VeryslowValue => 4,
+                L::VeryslowPeak => 5,
+                L::MaxValue => 6,
+            },
         }),
         _ => None,
     }
@@ -5734,6 +5753,24 @@ mod tests {
     /// Note JA (carry 13, review M2/I2, ruling O2 kept): the owner's if-changed rule, one good BC7 diffuse record and
     /// its variants. Each row gives the verdict without and with `--ev` covering the output.
     #[test]
+    fn bc6h_admission_counts_the_reference_for_each_eligible_mip() {
+        let mut p = PresetRegistry::builtin()
+            .unwrap()
+            .profile("cs-max", Target::Cs, Subtype::Diffuse)
+            .unwrap();
+        p.format = Format::Bc6hUf16;
+        p.encoder.effort = Effort::Max;
+        p.color.content = crate::config::ColorContent::Srgb;
+        p.mips.levels = crate::config::MipLevels::Count(3);
+        assert_eq!(bc6h_reference_bytes(&p, 9, 5), 12 * (45 + 8 + 2));
+        p.encoder.effort = Effort::Slowest;
+        assert_eq!(bc6h_reference_bytes(&p, 9, 5), 0);
+        p.encoder.effort = Effort::Max;
+        p.color.content = crate::config::ColorContent::Linear;
+        assert_eq!(bc6h_reference_bytes(&p, 9, 5), 0);
+    }
+
+    #[test]
     fn bc6h_max_ranks_above_slowest_format_wide() {
         // `effort_rank` sees no pixels, so Max ranks above Slowest for every BC6H mip, in range or not.
         let r = |e| effort_rank(Format::Bc6hUf16, e).unwrap();
@@ -6077,7 +6114,7 @@ mod tests {
             as_is,
             [Current, Current],
         );
-        // The max levels (MaxPeak, MaxValue) rank above Slowest's for the whole format, whatever the mip holds.
+        // Both logical Max routes rank above Slowest for the entire format.
         row(
             "BC6H slowest to max",
             &|p| both(&fmt(Format::Bc6hUf16), &effort(Effort::Max), p),

@@ -5,8 +5,20 @@ use std::sync::OnceLock;
 
 use crate::{h2f, Rgb};
 
+#[cfg(feature = "test-hooks")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueAccumulator {
+    /// Exact u128 sum on the value grid.
+    Grid,
+    /// Exact six-limb sum for off-grid values.
+    Wide,
+}
+
 /// Error terms prepared for candidate re-indexing.
 pub trait Metric {
+    #[cfg(feature = "test-hooks")]
+    const VALUE_ACCUMULATOR: Option<ValueAccumulator> = None;
+
     type Src: Copy;
     type SrcPre: Copy;
     type DecPre: Copy + Default;
@@ -79,6 +91,9 @@ pub fn prepare_value(src: &[[f32; 3]; 16]) -> PreparedValue {
 pub struct InRange;
 
 impl Metric for InRange {
+    #[cfg(feature = "test-hooks")]
+    const VALUE_ACCUMULATOR: Option<ValueAccumulator> = Some(ValueAccumulator::Grid);
+
     type Src = [f32; 3];
     type SrcPre = [f32; 3];
     type DecPre = [f32; 3];
@@ -158,6 +173,9 @@ impl Add for WideError {
 pub struct WideValue;
 
 impl Metric for WideValue {
+    #[cfg(feature = "test-hooks")]
+    const VALUE_ACCUMULATOR: Option<ValueAccumulator> = Some(ValueAccumulator::Wide);
+
     type Src = [f32; 3];
     type SrcPre = [f32; 3];
     type DecPre = [f32; 3];

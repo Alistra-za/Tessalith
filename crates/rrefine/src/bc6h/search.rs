@@ -14,27 +14,7 @@ const DELTAS: [i32; 4] = [-1, 1, -2, 2];
 const MAX_SWEEPS: usize = 8;
 
 #[cfg(feature = "test-hooks")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ValueAccumulator {
-    /// Exact u128 sum on the value grid.
-    Grid,
-    /// Exact six-limb sum for off-grid values.
-    Wide,
-}
-
-#[cfg(feature = "test-hooks")]
-type AccumulatorTag = ValueAccumulator;
-#[cfg(not(feature = "test-hooks"))]
-struct AccumulatorTag;
-#[cfg(feature = "test-hooks")]
-const GRID: AccumulatorTag = ValueAccumulator::Grid;
-#[cfg(feature = "test-hooks")]
-const WIDE: AccumulatorTag = ValueAccumulator::Wide;
-#[cfg(not(feature = "test-hooks"))]
-const GRID: AccumulatorTag = AccumulatorTag;
-#[cfg(not(feature = "test-hooks"))]
-const WIDE: AccumulatorTag = AccumulatorTag;
-
+use super::metric::ValueAccumulator;
 #[cfg(test)]
 #[derive(Default)]
 struct Trace {
@@ -46,10 +26,13 @@ struct Trace {
 struct Observation {
     #[cfg(test)]
     trace: Trace,
+
     #[cfg(feature = "test-hooks")]
-    reindexed: bool,
+    accumulator: Option<ValueAccumulator>,
     #[cfg(feature = "test-hooks")]
     qmask: Option<u16>,
+    #[cfg(feature = "test-hooks")]
+    guard_time: Option<std::time::Duration>,
 }
 /// Region 0's swapped orientation: `normalise_anchors` swaps region 0 when its anchor's index has the top bit set.
 fn swap0(m: &Model) -> Model {
@@ -140,7 +123,7 @@ impl<M: Metric> Search<'_, M> {
         let indexed = reindex_regions(self.metric, self.sp, &mut cand, &mut terr, rmask);
         #[cfg(feature = "test-hooks")]
         {
-            self.observation.reindexed = true;
+            self.observation.accumulator = M::VALUE_ACCUMULATOR;
         }
         if !indexed {
             return false;
@@ -264,9 +247,9 @@ impl<M: Metric> Search<'_, M> {
 }
 
 /// Refines a MaxValue block with the fixed joint moves. Source values are the
-/// stored RGB components in [0, 1] before half rounding, with padding replicated.
+/// stored RGB before half rounding on an in-range mip, with padding replicated.
 pub fn refine_value_block(src: &[[f32; 3]; 16], base: &[u8; 16]) -> [u8; 16] {
-    value_search(src, base, &mut Observation::default()).0
+    value_search(src, base, &mut Observation::default())
 }
 
 /// Refines a MaxPeak block with the fixed neighbor and joint moves and peak admission.
@@ -283,8 +266,8 @@ pub fn refine_value_block_with_accumulator(
     base: &[u8; 16],
 ) -> ([u8; 16], Option<ValueAccumulator>) {
     let mut observation = Observation::default();
-    let (bytes, accumulator) = value_search(src, base, &mut observation);
-    (bytes, observation.reindexed.then_some(accumulator))
+    let bytes = value_search(src, base, &mut observation);
+    (bytes, observation.accumulator)
 }
 
 /// Returns the qualifying mask used by the guarded search, if the base was valid.
@@ -294,25 +277,34 @@ pub fn refine_hdr_block_with_mask(
     base: &[u8; 16],
     mip_peak: f32,
 ) -> ([u8; 16], Option<u16>) {
-    let mut observation = Observation::default();
-    let out = hdr_search(src, base, mip_peak, &mut observation);
-    (out, observation.qmask)
+    let (out, mask, _) = refine_hdr_block_with_diagnostics(src, base, mip_peak, false);
+    (out, mask)
 }
 
-fn value_search(
-    src: &[[f32; 3]; 16],
+/// Return the qualifying mask and optional guard setup duration with the refined bytes.
+#[cfg(feature = "test-hooks")]
+pub fn refine_hdr_block_with_diagnostics(
+    src: &[Rgb; 16],
     base: &[u8; 16],
-    observation: &mut Observation,
-) -> ([u8; 16], AccumulatorTag) {
+    mip_peak: f32,
+    time_guard: bool,
+) -> ([u8; 16], Option<u16>, std::time::Duration) {
+    let mut observation = Observation {
+        guard_time: time_guard.then_some(std::time::Duration::ZERO),
+        ..Observation::default()
+    };
+    let out = hdr_search(src, base, mip_peak, &mut observation);
+    (
+        out,
+        observation.qmask,
+        observation.guard_time.unwrap_or_default(),
+    )
+}
+
+fn value_search(src: &[[f32; 3]; 16], base: &[u8; 16], observation: &mut Observation) -> [u8; 16] {
     match prepare_value(src) {
-        PreparedValue::Grid(sp) => (
-            refine::<_, false>(&InRange, &sp, base, None, observation),
-            GRID,
-        ),
-        PreparedValue::Wide(sp) => (
-            refine::<_, false>(&WideValue, &sp, base, None, observation),
-            WIDE,
-        ),
+        PreparedValue::Grid(sp) => refine::<_, false>(&InRange, &sp, base, None, observation),
+        PreparedValue::Wide(sp) => refine::<_, false>(&WideValue, &sp, base, None, observation),
     }
 }
 
@@ -340,9 +332,12 @@ fn refine<M: Metric, const HDR: bool>(
     let dec = decode(&cur);
     let terr = std::array::from_fn(|t| metric.texel(&sp[t], &metric.dec_pre(&dec[t])));
     let original_error = fold(&terr);
+    #[cfg(feature = "test-hooks")]
+    let start = _observation.guard_time.map(|_| std::time::Instant::now());
     let guard = peak.map(|(src, mip_peak)| PeakGuard::new(src, &dec, mip_peak));
     #[cfg(feature = "test-hooks")]
     {
+        _observation.guard_time = start.map(|start| start.elapsed());
         _observation.qmask = guard.as_ref().map(PeakGuard::qmask);
     }
     let mut search = Search {

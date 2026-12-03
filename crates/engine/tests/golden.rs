@@ -3827,10 +3827,10 @@ fn vanilla_compact_bc1_colour_is_perceptual_and_data_is_not() {
 /// radius and `perceptual` are untouched.
 #[test]
 fn bc6h_subtypes_default_to_the_peak_mode() {
-    use engine::encode::bc6h_level;
+    use engine::encode::{bc6h_level, Bc6hRoute};
     assert_eq!(
         bc6h_level(engine::config::Effort::Slowest),
-        encoders_sys::Bc6hLevel::VeryslowPeak
+        Bc6hRoute::Ispc(encoders_sys::Bc6hLevel::VeryslowPeak)
     );
     let d = tempfile::tempdir().unwrap();
     put(d.path(), "textures/pbr/lamp_g.tif", hdr_emissive());

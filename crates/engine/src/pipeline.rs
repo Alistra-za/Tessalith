@@ -11,7 +11,7 @@ use crate::bake::NormalVariance;
 use crate::config::{Format, Profile, Subtype};
 use crate::coverage::{coverage_fraction, fit_coverage};
 use crate::dds::{dds_bytes, dds_bytes_cube, resolve_header, write_atomic, DdsDesc};
-use crate::encode::{encode_level, EncodeCtx};
+use crate::encode::{encode_prepared_level, EncodeCtx};
 use crate::events::{EventKind, Reporter, Stage};
 use crate::image::Rgba32F;
 use crate::load::load_image_as;
@@ -25,7 +25,7 @@ use crate::ops::{preprocess_with, Domain, SourceTransfer};
 use crate::pack::assemble::assemble;
 use crate::policy::{ResolvedJob, SourceStamp};
 use crate::profile::{self, Stage as Timing};
-use crate::quantize::{to_encoder_input, EncoderInput};
+use crate::quantize::{prepare_encoder_levels, Bc6hMipRef, EncoderInput};
 use crate::session::first_level_within;
 use crate::validate::{
     always_validated, validate, ValidationInput, ValidationReport, ValidationSummary,
@@ -145,22 +145,23 @@ fn force_validation_failure_for_test(job: &ResolvedJob, report: &mut ValidationR
 /// encode-version guard pins it per sub-type without depending on ISA-specific encoder output. Covers the header,
 /// each level's quantised encoder input (length-prefixed), the resolved profile and the verdict.
 #[cfg(feature = "test-hooks")]
-fn encode_input_sha256(
-    header: &[u8],
-    inputs: &[EncoderInput],
-    p: &Profile,
-    passed: bool,
-) -> String {
+fn encode_input_sha256(header: &[u8], prep: &Prepared, p: &Profile, passed: bool) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     h.update(header);
-    for level in inputs {
+    for (i, level) in prep.inputs.iter().enumerate() {
         let bytes: Vec<u8> = match level {
             EncoderInput::Ldr(px) => px.iter().flatten().copied().collect(),
             EncoderInput::Hdr(px) => px.iter().flatten().flat_map(|v| v.to_le_bytes()).collect(),
         };
         h.update((bytes.len() as u64).to_le_bytes());
         h.update(&bytes);
+        if let Some(reference) = prep.bc6h.get(i).and_then(|mip| mip.stored_rgb.as_deref()) {
+            h.update(b"BC6H MaxValue stored RGB f32\0");
+            for v in reference.iter().flatten() {
+                h.update(v.to_bits().to_le_bytes());
+            }
+        }
     }
     h.update(crate::manifest::sha256_json(p).expect("profile json"));
     h.update([passed as u8]);
@@ -196,6 +197,8 @@ pub(crate) struct Prepared {
     /// What `chain`'s values mean (the working domain, not the stored values).
     pub domain: Domain,
     pub inputs: Vec<EncoderInput>,
+    /// BC6H search inputs in the same order as `inputs`. Empty for other formats.
+    pub bc6h: Vec<Bc6hMipRef>,
     pub base_coverage: Option<f64>,
     pub source_peak: Option<f32>,
     /// Check 3's ratio, when measuring was asked for and the texture is eligible.
@@ -421,14 +424,11 @@ fn prepare_then<T>(
     // coverage is compared with it on every level.
     let source_peak = source_peak(&chain[first_level], p, work.domain);
     // Quantise clamps mip 0 (Task 31). These exact levels are encoded and handed to Validate (Task 35).
-    let inputs: Vec<EncoderInput> = match keep {
-        Keep::SourceOnly { .. } => vec![],
+    let (inputs, bc6h) = match keep {
+        Keep::SourceOnly { .. } => (vec![], vec![]),
         _ => {
             let _span = profile::span(Timing::Quantize);
-            chain[first_level..]
-                .iter()
-                .map(|l| to_encoder_input(l, &work, p))
-                .collect()
+            prepare_encoder_levels(chain[first_level..].iter(), &work, p)
         }
     };
     let chain = match keep {
@@ -454,6 +454,7 @@ fn prepare_then<T>(
             chain,
             domain,
             inputs,
+            bc6h,
             base_coverage,
             source_peak,
             detail_ratio,
@@ -486,7 +487,8 @@ pub(crate) fn encode_levels(
         .zip(prep.dims[prep.first_level..].iter().cycle())
         .enumerate()
     {
-        let level = encode_level(inp, w, h, p, &ectx).map_err(|_| FileError::Cancelled)?;
+        let level = encode_prepared_level(inp, prep.bc6h.get(i), w, h, p, &ectx)
+            .map_err(|_| FileError::Cancelled)?;
         levels.push(level);
         rep.emit_job(
             Some(job_key),
@@ -711,7 +713,7 @@ pub fn process_file(
     #[cfg(feature = "test-hooks")]
     if let Some(dir) = std::env::var_os("SDC_TEST_ENCODE_INPUT_DIR") {
         let header = crate::dds::header_bytes_with(&desc, total, prep.faces == 6).expect("header");
-        let sha256 = encode_input_sha256(&header, &prep.inputs, p, report.summary.passed);
+        let sha256 = encode_input_sha256(&header, &prep, p, report.summary.passed);
         let json = serde_json::json!({ "subtype": p.subtype.id(), "sha256": sha256 });
         let file = Path::new(&dir).join(format!("{}.json", key.replace('/', "~")));
         std::fs::write(file, json.to_string()).expect("encode input hook");
