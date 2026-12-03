@@ -2832,6 +2832,8 @@ RDO prices encoded texture bytes using Pack's LZ4 entry rule.
   payloads. A change to the BC1 Strong filter's pinned weight bits also moves the ID. Recording a new ID or
   missing BC7 hash requires AMD AVX2 (JC2). A same-ID rewrite on a host that skips BC7 keeps its recorded hashes.
 - **LP8 GUI.** In Settings, Archive size writes `[defaults] encoder.rdo` in one undoable re-plan, saves with Save, and is greyed while `sdc.toml` is read-only.
-  Off removes the key when `set_below_project` finds no enabled value in the selected preset chain and user config, and writes explicit `off` when a lower layer enables it or the lookup fails.
+  With no project default, the row shows the inherited value and its source in the selected preset chain or user config, or says it varies by texture type when those defaults resolve to different levels.
+  Off removes the key when `set_below_project` finds no enabled value in the selected preset chain and user config, and writes explicit `off` when a lower layer enables it or the lookup fails, including a user-config metadata error.
+  The Off tooltip describes the unmodified encode. Missing-measurement lines apply to enabled levels, and a read-only row builds its error message on hover.
   In Compression, editing Archive size writes a per-file override, and an excluded type or format, Perceptual, non-linear BC7 weighting, or a class with no measured level shows its reason in place of provenance while keeping the value visible and editable for Copy settings and bulk edits.
   Live encode and 3D set member previews skip RDO, while Encode now runs it even when deferred until export ends with a Live edit pending, and shown results that skipped it say "Live encode leaves out Archive size. Encode now shows the exported bytes."

@@ -288,19 +288,20 @@ impl EncState {
         )
     }
     pub fn label(&self) -> String {
-        let mut label = match self {
+        match self {
             EncState::NotEncoded => "not encoded yet".into(),
             EncState::Stale(_) => "stale".into(),
             EncState::Encoding(_) => "encoding…".into(),
             EncState::Fresh(e) => format!("fresh ({:.0} ms)", e.ms),
             EncState::Failed(m) => format!("failed: {m}"),
             EncState::Blocked(w) => format!("not previewed: {w}"),
-        };
-        if self.shown().is_some_and(|e| e.rdo_skipped) {
-            label.push('\n');
-            label.push_str(super::preview::RDO_SKIPPED);
         }
-        label
+    }
+
+    pub fn rdo_notice(&self) -> Option<&'static str> {
+        self.shown()
+            .filter(|e| e.rdo_skipped)
+            .map(|_| super::preview::RDO_SKIPPED)
     }
 }
 

@@ -89,6 +89,66 @@ fn off_removes_the_key_when_nothing_below_sets_it() {
 }
 
 #[test]
+fn inherited_archive_size_shows_its_source_and_off_disables_it_for_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut m, _) = fixture(dir.path(), "off", DIFFUSE);
+    let off = export(&m, &dir.path().join("off"), None);
+
+    std::fs::write(
+        dir.path().join("textures/sdc.toml"),
+        format!("target = \"cs\"\n[files.\"stone.png\"]\n{DIFFUSE}\n"),
+    )
+    .unwrap();
+    user_config(
+        &mut m,
+        dir.path(),
+        "[defaults]\nencoder.rdo = \"balanced\"\n",
+    );
+    m.reload_documents();
+    settle(&mut m);
+    assert_eq!(default_value(&m), None);
+    let inherited = export(&m, &dir.path().join("inherited"), None);
+    assert_ne!(exported_levels(&inherited), exported_levels(&off));
+
+    let mut h = settings(m);
+    assert_eq!(
+        archive_size(&h).accesskit_node().value().as_deref(),
+        Some("Balanced")
+    );
+    h.get_by_label("from user config");
+    pick(&mut h, "Off");
+    assert_eq!(default_value(h.state()).as_deref(), Some("off"));
+    assert_eq!(
+        archive_size(&h).accesskit_node().value().as_deref(),
+        Some("Off")
+    );
+    let actual = export(h.state(), &dir.path().join("selected-off"), None);
+    assert_eq!(exported_levels(&actual), exported_levels(&off));
+}
+
+#[test]
+fn off_writes_off_when_user_config_metadata_cannot_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = with_config(dir.path(), "[defaults]\nencoder.rdo = \"strong\"\n");
+    // An embedded NUL is rejected during path lookup, even with administrator permissions.
+    let path = dir.path().join("config\0.toml");
+    let err = path.try_exists().unwrap_err();
+    assert_ne!(err.kind(), std::io::ErrorKind::NotFound);
+    m.user_config = Some(path);
+    pick_off(m, Some("off"));
+}
+
+#[test]
+fn off_has_its_own_tooltip_without_measurement_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = settings(support::opened(dir.path()));
+    archive_size(&h).hover();
+    h.run();
+    h.get_by_label("Off writes the textures as before.");
+    assert!(h.query_by_label_contains("no measured level").is_none());
+}
+
+#[test]
 fn off_writes_off_over_a_user_config_that_sets_it() {
     let dir = tempfile::tempdir().unwrap();
     let mut m = with_config(dir.path(), "[defaults]\nencoder.rdo = \"strong\"\n");
@@ -124,7 +184,14 @@ fn off_writes_off_when_the_user_config_picks_a_preset_that_sets_it() {
     user_config(&mut m, dir.path(), "preset = \"archive\"\n");
     m.replan();
     settle(&mut m);
-    pick_off(m, Some("off"));
+    let mut h = settings(m);
+    assert_eq!(
+        archive_size(&h).accesskit_node().value().as_deref(),
+        Some("Varies by texture type")
+    );
+    h.get_by_label("from preset");
+    pick(&mut h, "Off");
+    assert_eq!(default_value(h.state()).as_deref(), Some("off"));
 }
 
 #[test]
@@ -289,12 +356,14 @@ fn texture_row_shows_provenance_or_the_no_effect_reason() {
     }
 }
 
-fn export(m: &AppModel, output: &Path, level: &str) -> Vec<u8> {
+fn export(m: &AppModel, output: &Path, level: Option<&str>) -> Vec<u8> {
     let mut req = m.request().unwrap();
     req.output_root = output.to_path_buf();
     req.output_paths.clear();
-    req.project_config_inline.as_mut().unwrap().defaults =
-        serde_json::json!({"encoder": {"rdo": level}});
+    if let Some(level) = level {
+        req.project_config_inline.as_mut().unwrap().defaults =
+            serde_json::json!({"encoder": {"rdo": level}});
+    }
     let session = m.session.as_ref().unwrap();
     let cancel = CancelToken::default();
     let reporter = Reporter::new(std::sync::Arc::new(NullSink), "archive size");
@@ -320,8 +389,8 @@ fn exported_levels(bytes: &[u8]) -> Vec<Vec<u8>> {
 
 fn preview_fixture(dir: &Path) -> (AppModel, String, Vec<u8>, Vec<u8>) {
     let (m, key) = fixture(dir, "balanced", DIFFUSE);
-    let off = export(&m, &dir.join("off"), "off");
-    let balanced = export(&m, &dir.join("balanced"), "balanced");
+    let off = export(&m, &dir.join("off"), Some("off"));
+    let balanced = export(&m, &dir.join("balanced"), Some("balanced"));
     assert!(
         exported_levels(&off) != exported_levels(&balanced),
         "fixture must distinguish RDO"
@@ -439,7 +508,7 @@ fn set_preview_skips_rdo_with_the_label() {
         *out.dds == off,
         "the set member must use the export's Off bytes"
     );
-    assert!(state.label().lines().any(|line| line == NOTICE));
+    assert_eq!(state.rdo_notice(), Some(NOTICE));
 }
 
 #[test]

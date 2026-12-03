@@ -235,35 +235,50 @@ fn preset_row(ui: &mut egui::Ui, model: &mut AppModel) -> Option<Option<String>>
 }
 
 fn rdo_row(ui: &mut egui::Ui, model: &AppModel) -> Option<RdoLevel> {
-    let off = model.toml_read_only_reason();
-    let level = model.project.as_ref()?.rdo_default().unwrap_or_default();
+    let project = model.project.as_ref()?;
+    let project_level = project.rdo_default();
+    let inherited = model
+        .inherited_rdo
+        .as_ref()
+        .filter(|_| project_level.is_none());
+    let level = inherited.map_or(Some(project_level.unwrap_or_default()), |rdo| rdo.level);
     let mut picked = None;
     ui.horizontal(|ui| {
         let label = row_label(ui, "Archive size");
-        ui.add_enabled_ui(off.is_none(), |ui| {
+        ui.add_enabled_ui(!project.read_only(), |ui| {
             let response = egui::ComboBox::from_id_salt("settings-rdo")
-                .selected_text(rdo_label(level))
+                .selected_text(level.map_or("Varies by texture type", rdo_label))
                 .show_ui_036(ui, |ui| {
                     for (choice, _, text) in RDO_LEVELS {
-                        if ui.selectable_label(choice == level, text).clicked() {
+                        if ui.selectable_label(Some(choice) == level, text).clicked() {
                             picked = Some(choice);
                         }
                     }
                 })
                 .response
                 .labelled_by(label.id);
-            if let Some(why) = off {
-                response.on_disabled_hover_text(why);
-            } else {
-                response.on_hover_ui(|ui| rdo_hover(ui, level));
-            }
+            response
+                .on_disabled_hover_ui(|ui| {
+                    if let Some(why) = model.toml_read_only_reason() {
+                        ui.label(why);
+                    }
+                })
+                .on_hover_ui(|ui| rdo_hover(ui, level));
         });
+        if let Some(inherited) = inherited {
+            ui.weak(inherited.source);
+        }
     });
     picked
 }
 
-fn rdo_hover(ui: &mut egui::Ui, level: RdoLevel) {
+fn rdo_hover(ui: &mut egui::Ui, level: Option<RdoLevel>) {
+    if level == Some(RdoLevel::Off) {
+        ui.label("Off writes the textures as before.");
+        return;
+    }
     ui.label(RDO_HELP);
+    let Some(level) = level else { return };
     for (class, name) in [
         (RdoClass::Bc7Colour, "BC7 colour"),
         (RdoClass::Bc7ColourAlpha, "BC7 colour with alpha"),
