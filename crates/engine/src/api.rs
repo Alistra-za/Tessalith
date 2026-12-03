@@ -5714,7 +5714,73 @@ mod tests {
     }
 
     #[test]
+    fn a_lowercased_legacy_manifest_record_still_vouches_for_its_output() {
+        use crate::events::VecSink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("in");
+        let out = dir.path().join("out");
+        let source = input.join("textures/Actors/x.png");
+        let output = out.join("textures/Actors/x.dds");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        let save_source = |blue| {
+            image::RgbImage::from_fn(32, 32, |x, y| {
+                image::Rgb([(x * 7) as u8, (y * 5) as u8, blue])
+            })
+            .save(&source)
+            .unwrap();
+        };
+        let engine = Engine::new().unwrap();
+        let rep = Reporter::new(Arc::new(VecSink::default()), "legacy manifest");
+        let cancel = Default::default();
+        let mut req = BatchRequest::new(vec![input], out.clone(), Target::Cs);
+        req.recursive = true;
+        req.on_existing = OnExisting::IfChanged;
+        req.overrides
+            .push(crate::overrides::parse_set("file:**/x.png.subtype=diffuse").unwrap());
+        let run = || {
+            let plan = engine.plan(req.clone(), &rep, &cancel).unwrap();
+            engine.run(plan, &rep, &cancel).unwrap()
+        };
+
+        save_source(50);
+        let first = run();
+        assert_eq!(first.converted, 1, "{first:?}");
+        let manifest = Manifest::at(&out);
+        let line = std::fs::read(manifest.path()).unwrap();
+        let mut record: serde_json::Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(record["output"], "textures/Actors/x.dds");
+        let old_hash = sha256_file(&output).unwrap();
+        assert_eq!(record["output_sha256"], old_hash);
+        // Model a legacy writer's full-lowercase output key with all other record fields intact.
+        record["output"] = serde_json::json!("textures/actors/x.dds");
+        std::fs::write(manifest.path(), format!("{record}\n")).unwrap();
+
+        let unchanged = run();
+        assert_eq!(sha256_file(&output).unwrap(), old_hash);
+        save_source(210);
+        let changed = run();
+        assert_eq!(
+            (unchanged.up_to_date, changed.converted),
+            (1, 1),
+            "unchanged source: {unchanged:?}; changed source: {changed:?}"
+        );
+        assert!(unchanged.not_written.is_empty(), "{unchanged:?}");
+        assert!(changed.not_written.is_empty(), "{changed:?}");
+        assert_ne!(sha256_file(&output).unwrap(), old_hash);
+    }
+
+    #[test]
     fn a_fold_only_manifest_match_cannot_grant_an_overwrite() {
+        assert_unrelated_manifest_path_cannot_grant_an_overwrite("\u{130}", "i\u{307}");
+    }
+
+    #[test]
+    fn a_kelvin_sign_manifest_record_cannot_grant_an_overwrite_at_k() {
+        assert_unrelated_manifest_path_cannot_grant_an_overwrite("\u{212a}", "k");
+    }
+
+    fn assert_unrelated_manifest_path_cannot_grant_an_overwrite(first_dir: &str, second_dir: &str) {
         use crate::events::VecSink;
 
         let dir = tempfile::tempdir().unwrap();
@@ -5730,10 +5796,10 @@ mod tests {
             .unwrap();
             root
         };
-        let first_input = input_for("first", "\u{130}", 50);
-        let second_input = input_for("second", "i\u{307}", 210);
-        let first = out.join("\u{130}/wall.dds");
-        let second = out.join("i\u{307}/wall.dds");
+        let first_input = input_for("first", first_dir, 50);
+        let second_input = input_for("second", second_dir, 210);
+        let first = out.join(first_dir).join("wall.dds");
+        let second = out.join(second_dir).join("wall.dds");
         let engine = Engine::new().unwrap();
         let rep = Reporter::new(Arc::new(VecSink::default()), "fold twins");
         let cancel = Default::default();
@@ -7342,7 +7408,7 @@ mod tests {
         ]
         .into_iter()
         .map(|(look, currency)| {
-            let record = existing.get("b.dds");
+            let record = output_record(&existing, &req.output_root, &job.output);
             let (presence, recorded, ownership) = at_verdict(
                 job,
                 &plan.request,
@@ -8016,8 +8082,7 @@ mod tests {
         )
         .unwrap();
         let read = Manifest::at(root).read().unwrap();
-        let key = crate::manifest::output_key(root, &bc4.output);
-        let loaded = read.get(&key).expect("the record is read back");
+        let loaded = output_record(&read, root, &bc4.output).expect("the record is read back");
         assert_eq!(loaded.engine_version, "");
         let mut slowest = bc4.clone();
         at(Format::Bc4, SearchRadius::Slowest)(&mut slowest.profile);
@@ -8050,7 +8115,8 @@ mod tests {
         let read = Manifest::at(d.path()).read().unwrap();
         assert_eq!(read.len(), 2);
         for key in ["a.dds", "b.dds"] {
-            assert_eq!(read[key].engine_version, "", "{key}");
+            let entry = output_record(&read, d.path(), &d.path().join(key)).unwrap();
+            assert_eq!(entry.engine_version, "", "{key}");
         }
     }
 

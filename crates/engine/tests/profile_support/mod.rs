@@ -217,7 +217,7 @@ pub fn check_spans(r: &Report, out: &Path, planned: &Facts) {
             assert!(has(stage), "{} missing {stage:?}", job.output);
         }
         // Validation is opt-in (Note LG1): a Validate span exactly when the record's summary says it ran.
-        let validation = &records[&job.output].raw["validation"];
+        let validation = &records[&job.output.to_ascii_uppercase()].raw["validation"];
         assert!(validation.is_object(), "{} has no validation", job.output);
         let validated = validation["skipped"] != true;
         assert_eq!(

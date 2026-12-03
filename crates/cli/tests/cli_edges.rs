@@ -406,7 +406,10 @@ fn non_ascii_paths_round_trip() {
         })
         .collect();
     for rel in expected {
-        assert!(keys.contains(&rel.to_lowercase()), "{rel} not in {keys:?}");
+        assert!(
+            keys.iter().any(|key| key.as_str() == rel),
+            "{rel} not in {keys:?}"
+        );
     }
     // The record lookup finds them again: nothing is converted twice.
     let o = convert(&d.path().join("in"), &out, &[]).output().unwrap();

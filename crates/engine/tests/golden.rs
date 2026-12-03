@@ -1735,7 +1735,7 @@ fn suffix_alias_writes_the_canonical_name_with_the_alias_preset_provenance() {
         .exists());
     let m = Manifest::at(&d.path().join("out")).load().unwrap();
     assert_eq!(m.len(), 1, "{:?}", m.keys());
-    let e = &m["textures/armor/iron_rmaos.dds"];
+    let e = &m["TEXTURES/ARMOR/IRON_RMAOS.DDS"];
     assert_eq!(e.preset.as_ref().unwrap().id, "ultra");
     assert_eq!(e.raw["provenance"]["mips.levels"], "preset:ultra");
 }

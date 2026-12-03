@@ -202,7 +202,7 @@ fn cs_full_set_packs_rmaos_like_a_reference_packing() {
     assert_channel(px, 3, 4, spec);
     assert!(validation_of(&o, "iron_roughness.png").passed);
     let man = Manifest::at(&d.path().join("out")).load().unwrap();
-    let e = &man["textures/a/iron_rmaos.dds"];
+    let e = &man["TEXTURES/A/IRON_RMAOS.DDS"];
     let names: Vec<&str> = e
         .sources
         .iter()
@@ -440,7 +440,7 @@ fn a_prepacked_file_is_kept_with_a_conflict_warning() {
         Some(Code::PackUnusedInput)
     );
     let man = Manifest::at(&d.path().join("out")).load().unwrap();
-    let e = &man["textures/a/iron_rmaos.dds"];
+    let e = &man["TEXTURES/A/IRON_RMAOS.DDS"];
     assert!(e.sources.is_empty());
     assert_eq!(e.source_sha256, sha256_file(&p).unwrap());
     // The pre-packed R ramp, not the raw (inverted-looking) roughness.

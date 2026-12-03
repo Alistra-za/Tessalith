@@ -1214,7 +1214,8 @@ fn the_self_check_catches_a_wrong_middle_level() {
     let out = dir.path().join("out");
     let key = output_key(&out, &job.output);
     let records = Manifest::at(&out).read().unwrap();
-    let score = score_record(job, &key, &records[&key].raw, |_| Ok(prep));
+    let record = output_record(&records, &out, &job.output).unwrap();
+    let score = score_record(job, &key, &record.raw, |_| Ok(prep));
     assert_eq!(score.row["why"], "rebuild mismatch");
     assert_eq!(score.row["mismatched_levels"], json!([1]));
 }
@@ -1336,7 +1337,9 @@ fn sampling_is_seeded_stratified_and_requires_a_record() {
     let out = dir.path().join("out");
     let mut records = Manifest::at(&out).read().unwrap();
     let missing = output_key(&out, &named(&jobs, "wide.dds").output);
-    records.remove(&missing).unwrap();
+    let count = records.len();
+    records.retain(|_, record| record.output != missing);
+    assert_eq!(records.len(), count - 1);
     let order = |jobs: &[ResolvedJob], limit, seed| {
         sample(jobs, &out, &records, limit, seed)
             .into_iter()
@@ -1412,7 +1415,11 @@ fn rgba16f_checks_the_smallest_level_on_both_isas_before_skipping_metrics() {
         .run(plan, &reporter(), &CancelToken::default())
         .unwrap();
     let key = output_key(&out, &job.output);
-    let mut record = Manifest::at(&out).read().unwrap()[&key].raw.clone();
+    let records = Manifest::at(&out).read().unwrap();
+    let mut record = output_record(&records, &out, &job.output)
+        .unwrap()
+        .raw
+        .clone();
     let intact = score_record(&job, &key, &record, prepare_job);
     assert_eq!(intact.row["why"], "hdr");
     assert!(!intact.isa_skipped);
@@ -1471,7 +1478,7 @@ fn scoring_failures_preserve_the_job_and_explain_the_skip() {
     let mut job = named(&jobs, "plain.dds").clone();
     let key = output_key(&out, &job.output);
     let records = Manifest::at(&out).read().unwrap();
-    let record = &records[&key].raw;
+    let record = &output_record(&records, &out, &job.output).unwrap().raw;
     let check = |score: JobScore, reason: &str| {
         assert_eq!(score.row["why"], reason);
         assert_eq!(score.row["output"], key);

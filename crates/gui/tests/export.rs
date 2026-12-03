@@ -525,8 +525,8 @@ fn latest_records(m: &AppModel) -> Vec<(String, serde_json::Value)> {
     engine::manifest::Manifest::at(&m.export_root().join("textures"))
         .read()
         .unwrap()
-        .into_iter()
-        .map(|(k, e)| (k, e.raw))
+        .into_values()
+        .map(|e| (e.output, e.raw))
         .collect()
 }
 

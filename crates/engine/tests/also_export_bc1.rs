@@ -54,5 +54,5 @@ fn the_pbr_folder_is_byte_identical_to_a_plain_export() {
     };
     let (a, b) = (strip(&pbr), strip(&plain));
     assert_eq!(a, b);
-    assert_eq!(a["textures/clutter/cup.dds"]["bc1_model"], "dual");
+    assert_eq!(a["TEXTURES/CLUTTER/CUP.DDS"]["bc1_model"], "dual");
 }

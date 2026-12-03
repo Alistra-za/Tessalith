@@ -445,11 +445,37 @@ impl ManifestEntry {
     }
 }
 
-fn normalize_spelling(rel: &str) -> String {
+fn normalized_segments(rel: &str) -> impl Iterator<Item = &str> {
     rel.split(['\\', '/'])
         .filter(|seg| !seg.is_empty() && *seg != ".")
-        .collect::<Vec<_>>()
-        .join("/")
+}
+
+fn normalize_spelling(rel: &str) -> String {
+    normalized_segments(rel).collect::<Vec<_>>().join("/")
+}
+
+/// LY19: fold each path character only when its uppercase mapping is a single character.
+fn record_key(rel: &str) -> String {
+    // A single uppercase character can use more UTF-8 bytes than the original.
+    let capacity = if rel.is_ascii() {
+        rel.len()
+    } else {
+        rel.len() * 2
+    };
+    let mut key = String::with_capacity(capacity);
+    for segment in normalized_segments(rel) {
+        if !key.is_empty() {
+            key.push('/');
+        }
+        key.extend(segment.chars().map(|ch| {
+            let mut upper = ch.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(upper), None) => upper,
+                _ => ch,
+            }
+        }));
+    }
+    key
 }
 
 /// The folded job key for `output` under `output_root`: root-relative, `/` separators, no leading `./`, and
@@ -471,7 +497,7 @@ pub(crate) fn record_path(output_root: &Path, output: &Path) -> String {
     normalize_spelling(&relative.to_string_lossy())
 }
 
-/// FS-C126: only a record at this exact spelling can vouch for the output.
+/// LY19: find the latest record under the same one-to-one folded relative path.
 pub(crate) fn output_record<'a>(
     entries: &'a BTreeMap<String, ManifestEntry>,
     output_root: &Path,
@@ -481,7 +507,7 @@ pub(crate) fn output_record<'a>(
     if relative.contains('\u{fffd}') {
         return None;
     }
-    entries.get(&normalize_spelling(relative))
+    entries.get(&record_key(relative))
 }
 
 /// Audit EC-5 (Note BJ): `load` compacts a manifest bigger than this whose record lines number over 3x its entries;
@@ -561,8 +587,9 @@ impl Manifest {
         })
     }
 
-    /// The latest entry per exact output path. Lines that are not a manifest record (torn, foreign, not UTF-8)
-    /// are skipped; records of a newer schema are kept (see [`ManifestEntry::is_newer_schema`]). A file past
+    /// The latest entry per output path, keyed by its normalized, one-to-one uppercase fold. Lines that are not a
+    /// manifest record (torn, foreign, not UTF-8) are skipped. Records of a newer schema are kept (see
+    /// [`ManifestEntry::is_newer_schema`]). A file past
     /// [`COMPACT_MIN_BYTES`] may be compacted first (`Manifest::compact`).
     pub fn load(&self) -> io::Result<BTreeMap<String, ManifestEntry>> {
         self.scan(true)
@@ -669,7 +696,7 @@ fn records(
         match (entry, foreign.as_deref_mut()) {
             (Some(e), _) => {
                 record_lines += 1;
-                map.insert(e.output.clone(), e);
+                map.insert(record_key(&e.output), e);
             }
             (None, Some(keep)) => keep.extend_from_slice(&line),
             (None, None) => {}
@@ -937,6 +964,15 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[test]
+    fn record_keys_fold_unicode_without_expanding_characters() {
+        assert_eq!(
+            record_key("./\u{023f}\\wall.dds"),
+            record_key("\u{2c7e}//WALL.DDS")
+        );
+        assert_ne!(record_key("\u{df}/wall.dds"), record_key("ss/wall.dds"));
+    }
+
     #[test]
     fn manifest_append_refuses_a_link() {
         let d = tempfile::tempdir().unwrap();
@@ -1223,6 +1259,6 @@ mod tests {
         );
         child.release();
         m.append(&record("b.dds")).unwrap();
-        assert!(m.load().unwrap().contains_key("b.dds"));
+        assert!(m.load().unwrap().contains_key(&record_key("b.dds")));
     }
 }

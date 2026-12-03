@@ -1304,7 +1304,8 @@ fn a_failed_pbr_check_reencodes_the_vanilla_copy() {
         engine::manifest::Manifest::at(folder)
             .read()
             .unwrap()
-            .remove(key)
+            .into_values()
+            .find(|entry| entry.output == key)
             .unwrap()
             .raw
     };

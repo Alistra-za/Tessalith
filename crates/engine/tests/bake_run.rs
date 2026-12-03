@@ -316,7 +316,9 @@ fn keep_upgrade_obeys_encode_version_scope() {
     let (s, events) = run(seed);
     assert_eq!((s.converted, s.validation_failed), (1, 0), "{events:#?}");
     let kept_dds = std::fs::read(&output).unwrap();
-    let mut record = manifest.read().unwrap()[&key].raw.clone();
+    let mut record = manifest.read().unwrap()[&key.to_ascii_uppercase()]
+        .raw
+        .clone();
     // Normal's encode-version arm before the Keep mip-chain change.
     record["encode_version"] = "2.0.0".into();
     let older = format!("{record}\n");
@@ -339,7 +341,9 @@ fn keep_upgrade_obeys_encode_version_scope() {
     let (s, events) = run(keep(matching.clone()));
     assert_eq!((s.converted, s.validation_failed), (1, 0), "{events:#?}");
     assert_eq!(
-        manifest.read().unwrap()[&key].encode_version.as_deref(),
+        manifest.read().unwrap()[&key.to_ascii_uppercase()]
+            .encode_version
+            .as_deref(),
         Some(encode_version(Subtype::Normal))
     );
     let (s, _) = run(keep(matching));
@@ -434,9 +438,14 @@ fn acknowledged_bc5_keep_fails_before_if_changed() {
     let stamp = SourceStamp::of(&normal_out).unwrap();
     let bytes = std::fs::read(&normal_out).unwrap();
     let baked = std::fs::read(&rough_out).unwrap();
-    assert_eq!(before[&normal_key].output_stamp, Some(stamp));
-    assert_eq!(before[&rough_key].sources.len(), 1);
-    assert!(before[&rough_key].sources[0].path.ends_with("iron_n.png"));
+    assert_eq!(
+        before[&normal_key.to_ascii_uppercase()].output_stamp,
+        Some(stamp)
+    );
+    assert_eq!(before[&rough_key.to_ascii_uppercase()].sources.len(), 1);
+    assert!(before[&rough_key.to_ascii_uppercase()].sources[0]
+        .path
+        .ends_with("iron_n.png"));
 
     let p = resolve("out", "keep", false);
     let n = p.jobs.iter().find(|j| j.input == normal).unwrap();
@@ -463,8 +472,11 @@ fn acknowledged_bc5_keep_fails_before_if_changed() {
     let after = manifest.load().unwrap();
     assert_eq!(std::fs::read(&normal_out).unwrap(), bytes);
     assert_eq!(SourceStamp::of(&normal_out), Some(stamp));
-    assert_eq!(after[&normal_key], before[&normal_key]);
-    assert!(after[&rough_key].sources.is_empty());
+    assert_eq!(
+        after[&normal_key.to_ascii_uppercase()],
+        before[&normal_key.to_ascii_uppercase()]
+    );
+    assert!(after[&rough_key.to_ascii_uppercase()].sources.is_empty());
     let plain = resolve("plain", "renormalize", true);
     let r = plain.jobs.iter().find(|j| j.input == rough).unwrap();
     assert!(r.bake.is_none());
@@ -647,7 +659,7 @@ fn keep_bake_changes_only_angular_roughness() {
         members.map(|(path, source)| {
             let key = engine::manifest::output_key(&out, &path);
             assert_eq!(
-                manifest[&key].sources,
+                manifest[&key.to_ascii_uppercase()].sources,
                 source.as_slice(),
                 "{key} {base} {mode}"
             );

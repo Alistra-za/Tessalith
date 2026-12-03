@@ -154,7 +154,7 @@ fn manifest_records_outside_the_run_stay() {
     let key = |n: &str| {
         before
             .keys()
-            .find(|k| k.ends_with(&format!("{n}.dds")))
+            .find(|k| k.ends_with(&format!("{}.DDS", n.to_ascii_uppercase())))
             .unwrap()
             .clone()
     };
