@@ -208,8 +208,9 @@ fn every_code_has_one_class_and_the_counts_match_the_plan() {
         .iter()
         .filter(|c| row_class(**c) == RowClass::Note)
         .count();
-    assert_eq!(engine::codes::Code::ALL.len(), 99);
-    assert_eq!(notes, 24);
+    assert_eq!(engine::codes::Code::ALL.len(), 100);
+    assert_eq!(notes, 25);
+    assert_eq!(engine::codes::Code::ALL.len() - notes, 75);
     assert_eq!(
         row_class(engine::codes::Code::CfgFilterRange),
         RowClass::Note

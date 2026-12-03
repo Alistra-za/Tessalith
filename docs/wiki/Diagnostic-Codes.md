@@ -45,7 +45,8 @@ For anyone who saw a code in the Problems list or a conversion log: what it mean
 | Code | Severity | Meaning | Fix |
 |---|---|---|---|
 | `FMT-BC5-NORMAL` | blocking | BC4, BC5, R8 or RG8 on a normal map ([why](Texture-Types.md#types-what-each-file-becomes)). | Use BC7. |
-| `FMT-LANDSCAPE-BC1` | blocking | BC1 on `landscape_diffuse` destroys the snow mask. | Use BC7 or BC3. |
+| `FMT-LANDSCAPE-BC1` | blocking | A direct BC1 request on `landscape_diffuse` would discard the snow mask. | Use BC7 or BC3. | <!-- D:NH2 -->
+| `FMT-BC3-AS-BC1` | info | BC3 with removed alpha is stored as BC1, halving the payload. | — | <!-- D:NH5 -->
 | `FMT-CS-SKIN-LOADER` | blocking | Community Shaders' loader reads only RGBA8, BGRA8, BC1, BC2, BC3 and BC7 on a skin map (BC5 on `skin_detail`); any other format loads as nothing. Acknowledging it doesn't lift it. | Pick a format the loader reads. |
 | `FMT-BC1-ALPHA` | blocking | BC1 with alpha kept, without `encoder.bc1_alpha` or with `data` alpha that isn't empty ([BC1 alpha](Texture-Types.md#alpha)). | Turn on `encoder.bc1_alpha`, use BC7 or BC3, or `remove`. |
 | `FMT-RGB8-ALPHA` | blocking | RGB8 with alpha kept. | Use BC7 or RGBA8, or `remove` the alpha. |

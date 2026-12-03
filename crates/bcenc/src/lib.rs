@@ -194,6 +194,11 @@ pub fn bc1_encode_block_channel_with(px: &[[u8; 4]; 16], search: Bc1Search) -> [
     bc1_encode_block_channel_on(Path::best(), px, search)
 }
 
+/// The four-colour BC1 block with per-block channel weights, equal to BC3's colour half (Note NH).
+pub fn bc1_encode_block_channel_four_with(px: &[[u8; 4]; 16], search: Bc1Search) -> [u8; 8] {
+    channel_on(Path::best(), px, false, search)
+}
+
 /// [`bc1_encode_block_channel_with`] on `path`. Panics if this machine cannot run `path`.
 #[doc(hidden)]
 pub fn bc1_encode_block_channel_on(path: Path, px: &[[u8; 4]; 16], search: Bc1Search) -> [u8; 8] {

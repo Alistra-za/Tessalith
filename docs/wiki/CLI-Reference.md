@@ -236,6 +236,7 @@ done: ..., N cancelled, N kept at a higher target
 - With `[export] also`, only the PBR folder's `done` line shows kept counts. The Vanilla and CM folders' `done` lines never do, even when outputs there were kept.
 - With `--json`, the `OUT-KEPT-OLDER-ENCODE` event splits its count by format and texture type.
 - A set-level warning prints with the set id as its label: `warning textures/armor/iron/iron: SHADER-MISSING-MAP …`.
+- A BC3 request stored as BC1 prints an info line with [`FMT-BC3-AS-BC1`](Diagnostic-Codes.md#format-and-tag). With `--json` the job’s profile records the stored format and the BC3 request.
 - Raw maps consumed by a packed output get no line of their own.
 - A file is checked when the run has `--validate`, and always when it is a complex material `_m` or complex grass output. <!-- D:LG1,LG9 --> A failed check reads differently by kind, and either makes `sdc convert` exit 4 if nothing worse happened:
   - A file written this run is still written. It prints `ok ... [VALIDATION FAILED]` and counts under "failed validation". <!-- D:LG1 -->

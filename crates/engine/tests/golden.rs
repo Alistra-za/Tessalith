@@ -3930,6 +3930,9 @@ fn vanilla_colour_types_are_perceptual_on_bc1_bc3_and_bc7() {
             for st in st_of {
                 sets.push(format!("file:**/s/{st}.png.subtype={st}"));
                 sets.push(format!("file:**/s/{st}.png.format={fmt}"));
+                if fmt == "bc3" {
+                    sets.push(format!("file:**/s/{st}.png.alpha.policy=blend"));
+                }
             }
             let sets: Vec<&str> = sets.iter().map(String::as_str).collect();
             let o = plan_preset(d.path(), Target::Vanilla, preset, &sets);
@@ -3981,12 +3984,12 @@ fn cs_quality_diffuse_is_not_perceptual() {
     put(d.path(), "textures/a/wall.png", rgb(64));
     for fmt in ["bc1", "bc3", "bc7"] {
         for preset in ["cs-quality", "cs-compact", "fast-preview"] {
-            let o = plan_preset(
-                d.path(),
-                Target::Cs,
-                preset,
-                &[&format!("file:**/wall.png.format={fmt}")],
-            );
+            let format = format!("file:**/wall.png.format={fmt}");
+            let mut settings = vec![format.as_str()];
+            if fmt == "bc3" {
+                settings.push("file:**/wall.png.alpha.policy=blend");
+            }
+            let o = plan_preset(d.path(), Target::Cs, preset, &settings);
             let j = planned(&o, "wall.png");
             assert_eq!(j["profile"]["format"], fmt, "{preset}");
             assert_eq!(

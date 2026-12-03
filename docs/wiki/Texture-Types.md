@@ -109,7 +109,7 @@ One row per type: the first column is the id `sdc.toml` and the command line use
 | Type | In the window | Category | Default format | Tag (`cs`) | Default alpha | vanilla | Notes |
 |---|---|---|---|---|---|---|---|
 | `diffuse` | Diffuse | Color | BC7 | UNORM | remove | yes | The mesh decides the alpha. |
-| `landscape_diffuse` | Landscape diffuse | Color | BC7 | UNORM | data | yes | Alpha is the snow/height mask. BC1 refused (`FMT-LANDSCAPE-BC1`). |
+| `landscape_diffuse` | Landscape diffuse | Color | BC7 | UNORM | data | yes | Alpha is the snow/height mask. Direct BC1 is refused. A BC3 request with removed alpha can store BC1 ([format settings](Project-Config-Fields.md#format-and-size)). |
 | `pbr_albedo` | PBR albedo | Color | BC7 | sRGB | remove | `diffuse` | `cs` only. |
 | `pbr_emissive` | PBR emissive | Color | BC6H for a float source above 1.0, else BC7 | n/a or sRGB | remove | `glow` | `cs` only. `FMT-HDR-SOURCE`. A 16-bit source can take BC6H by choice: [When to use BC6H for colour](#when-to-use-bc6h-for-colour). |
 | `glow` | Glow | Color | BC7 | UNORM | remove | yes | |

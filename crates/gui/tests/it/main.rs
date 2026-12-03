@@ -36,6 +36,8 @@ mod backlog_b4_input_name;
 mod backlog_b4_preview;
 #[path = "../bc1_weighting.rs"]
 mod bc1_weighting;
+#[path = "../bc3_as_bc1.rs"]
+mod bc3_as_bc1;
 #[path = "../bc6h_colour_gui.rs"]
 mod bc6h_colour_gui;
 #[path = "../bc6h_colour_render.rs"]

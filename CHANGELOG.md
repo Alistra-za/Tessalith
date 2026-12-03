@@ -30,6 +30,8 @@
   - `sdc presets schema … --out` keeps a schema file that differs and exits 1: add `--overwrite` to replace it. `sdc cubemap-marker` gains `--overwrite`.
   - Crash recovery files are recorded in `<file>.recovery.index.json`, and only recorded ones are offered or deleted. A `.recovery` file left by 3.2.0 or earlier is not offered: open it in a text editor to copy your edits back.
 
+- BC3 requests with removed alpha store four-colour BC1, including on landscape diffuse. The DDS payload is half the size and the project keeps its BC3 request. Running `sdc convert <project> --recursive --on-existing if-changed` picks up the change from the original source.
+
 ## 3.2.0
 
 ### Main

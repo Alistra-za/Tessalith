@@ -1905,3 +1905,53 @@ fn a_copy_records_the_hash_of_its_own_bytes() {
     assert_ne!(got, Some(other.as_str()));
     assert_eq!(got, Some(engine::publish::sha256_hex(&now).as_str()));
 }
+
+#[test]
+fn a_marked_bc1_diffuse_keeps_its_request_in_the_also_copy() {
+    use engine::dds::{read_dds, DdsPixelFormat};
+
+    let (_d, m, loc) = project(cup);
+    let mut req = request(&m, &loc);
+    req.overrides.extend([
+        parse_set("file:cup.png.format=bc3").unwrap(),
+        parse_set("file:cup.png.alpha.policy=remove").unwrap(),
+    ]);
+    let (summary, events) = also(req, &spec(&loc, BOTH));
+    let s = summary.unwrap();
+    assert_eq!(s.copied, 2, "{s:#?}");
+    let key = "textures/clutter/cup.dds";
+    for output_key in [key.to_string(), format!("Mod Vanilla/{key}")] {
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| {
+                    e.job.as_deref() == Some(output_key.as_str())
+                        && matches!(
+                            &e.kind, EventKind::Warning(w)
+                                if w.code == engine::codes::Code::FmtBc3AsBc1
+                                    && w.severity == engine::codes::Severity::Info
+                        )
+                })
+                .count(),
+            1,
+            "{output_key}"
+        );
+    }
+    let (pbr, van) = (loc.join("Mod PBR"), loc.join("Mod Vanilla"));
+    let bytes = std::fs::read(pbr.join(key)).unwrap();
+    assert_eq!(bytes, std::fs::read(van.join(key)).unwrap());
+    assert_eq!(
+        read_dds(&bytes).unwrap().format,
+        DdsPixelFormat::Bc1 { srgb: false }
+    );
+    let (twin, copy) = (record(&pbr, key), record(&van, key));
+    assert!(!copy.raw["copied_from"].is_null());
+    assert_eq!(
+        copy.raw["copied_from"],
+        serde_json::to_value(twin.output_stamp).unwrap()
+    );
+    for rec in [twin, copy] {
+        assert_eq!(rec.raw["profile"]["format"], "bc1");
+        assert_eq!(rec.raw["profile"]["format_requested"], "bc3");
+    }
+}

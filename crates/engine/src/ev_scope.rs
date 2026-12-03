@@ -335,6 +335,15 @@ mod tests {
         assert!(!holds(&profile(Format::Bc3, AlphaPolicy::Blend), "cutout"));
     }
 
+    #[test]
+    fn a_bc3_request_stored_as_bc1_has_only_the_bc1_format_property() {
+        let mut p = profile(Format::Bc1, AlphaPolicy::Remove);
+        p.format_requested = Some(Format::Bc3);
+        assert!(group("bc1").holds(&p, Some(7)));
+        assert!(!group("bc3").holds(&p, Some(7)));
+        assert!(!group("alpha").holds(&p, Some(7)));
+    }
+
     /// `mips` reads the record's level count, never the profile's `mips.levels`.
     #[test]
     fn mips_reads_the_recorded_levels() {
