@@ -2,6 +2,7 @@
 
 use crate::{decode, Format, Spec};
 
+#[derive(Default)]
 pub(crate) struct Baselines {
     pub opaque: Vec<bool>,
     pub cut: Vec<u8>,
@@ -10,6 +11,9 @@ pub(crate) struct Baselines {
 
 impl Baselines {
     pub(crate) fn new(level: &[u8], pixels: &[[[u8; 4]; 16]], spec: &Spec) -> Self {
+        if spec.format == Format::Bc1 {
+            return Self::default();
+        }
         let mut result = Self {
             opaque: pixels
                 .iter()
@@ -70,4 +74,31 @@ fn wrong_side_count(
     px.zip(decoded)
         .filter(|&(p, d)| (p >= cut) != (d >= cut))
         .count() as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bc1_guard_baselines_have_no_capacity() {
+        let pixels = [[[0, 0, 0, 255]; 16]; 2];
+        let spec = Spec {
+            format: Format::Bc1,
+            lambda: 1.0,
+            opaque_alpha_min: Some(255),
+            cut: Some(128),
+            exact_mask: 0xf,
+            exact_alpha: true,
+        };
+        let baselines = Baselines::new(&[0; 16], &pixels, &spec);
+        assert_eq!(
+            (
+                baselines.opaque.capacity(),
+                baselines.cut.capacity(),
+                baselines.channels.capacity(),
+            ),
+            (0, 0, 0)
+        );
+    }
 }

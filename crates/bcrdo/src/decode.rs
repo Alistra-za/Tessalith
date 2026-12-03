@@ -111,6 +111,10 @@ mod tests {
         for (block, want_three) in [(four, false), (three, true)] {
             let (pal, is_three) = bc1_palettes(&block);
             assert_eq!(is_three, want_three);
+            if !is_three {
+                // Hand values for selector 2 with the four-colour endpoints.
+                assert_eq!([pal[0][2][0], pal[1][2][0]], [173, 174]);
+            }
             for (t, p) in bc1_block_nvidia(&block).iter().enumerate() {
                 let s = bc1_sel(&block, t);
                 if !is_three || s != 3 {

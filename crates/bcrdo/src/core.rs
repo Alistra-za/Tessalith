@@ -613,7 +613,8 @@ fn original_matches(
 }
 
 /// Port of the prototype's `core::run_unit`. Optimizes one stream unit in place.
-/// Pass one pixel block, pair of scales, opaque flag, cut count and channel mask per encoded block.
+/// Pass one pixel block and pair of scales per encoded block. BC3 and BC7 also take one opaque flag,
+/// cut count and channel mask per block. BC1 determines selector legality from the block bytes.
 /// The caller discards partially written bytes after cancellation.
 pub fn run_unit(
     u: &mut Unit<'_>,
@@ -635,9 +636,12 @@ pub fn run_unit(
     let n_blocks = total / block_bytes;
     assert_eq!(u.px.len(), n_blocks);
     assert_eq!(u.scale.len(), n_blocks);
-    assert_eq!(u.opaque.len(), n_blocks);
-    assert_eq!(u.cut_base.len(), n_blocks);
-    assert_eq!(u.chan_base.len(), n_blocks);
+    let has_guard_baselines = spec.format != Format::Bc1;
+    if has_guard_baselines {
+        assert_eq!(u.opaque.len(), n_blocks);
+        assert_eq!(u.cut_base.len(), n_blocks);
+        assert_eq!(u.chan_base.len(), n_blocks);
+    }
     let guards = Guards {
         opaque_min: spec.opaque_alpha_min.unwrap_or(0),
         cut: spec.cut,
@@ -663,6 +667,11 @@ pub fn run_unit(
     let mut src_heads = [None; BC7_MAX_SOURCES];
 
     for bi in 0..n_blocks {
+        let (opaque, cut_base, chan_base) = if has_guard_baselines {
+            (u.opaque[bi], u.cut_base[bi], u.chan_base[bi])
+        } else {
+            (false, 0, [0; 4])
+        };
         for (si, slot) in slots.iter().enumerate() {
             if st.symbols.is_multiple_of(64) && cancelled() {
                 hit!(Hit::Cancelled);
@@ -707,9 +716,9 @@ pub fn run_unit(
                 spec: guards,
                 kind: slot.kind,
                 px: &u.px[blk],
-                opaque: u.opaque[blk],
-                cut_base: u.cut_base[blk],
-                chan_base: u.chan_base[blk],
+                opaque,
+                cut_base,
+                chan_base,
                 alpha_base,
             };
             let lambda = spec.lambda;

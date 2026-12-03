@@ -1,6 +1,6 @@
 //! Gather and score one level on Pack's stream grid.
 
-use crate::{core, guard, smooth, Cancelled, Spec};
+use crate::{core, guard, smooth, Cancelled, Format, Spec};
 use rayon::prelude::*;
 
 const GRID: usize = 65_536;
@@ -55,13 +55,18 @@ pub fn apply_level(
             return Err(Cancelled);
         }
         let range = start..start + bytes.len() / bb;
+        let guard_range = if spec.format == Format::Bc1 {
+            0..0
+        } else {
+            range.clone()
+        };
         let mut unit = core::Unit {
             blocks: bytes,
             px: &pixels[range.clone()],
-            scale: &scales[range.clone()],
-            opaque: &baselines.opaque[range.clone()],
-            cut_base: &baselines.cut[range.clone()],
-            chan_base: &baselines.channels[range],
+            scale: &scales[range],
+            opaque: &baselines.opaque[guard_range.clone()],
+            cut_base: &baselines.cut[guard_range.clone()],
+            chan_base: &baselines.channels[guard_range],
             row_blocks: cols,
         };
         core::run_unit(&mut unit, spec, cancelled).map(|stats| stats.modified)
