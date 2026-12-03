@@ -2833,6 +2833,19 @@ RDO prices encoded texture bytes using Pack's LZ4 entry rule.
   that checks every shipped lambda's bits or absence, liblz4's version, Pack's threshold and the fixture
   payloads. A change to the BC1 Strong filter's pinned weight bits also moves the ID. Recording a new ID or
   missing BC7 hash requires AMD AVX2 (JC2). A same-ID rewrite on a host that skips BC7 keeps its recorded hashes.
+- **LP7 Speed.** Measured on the Linux test VM under Wine ("VM/Wine, 6 cores"), release `sdc` at 7b922d37, with ratios only (RDO-C-R14). Each ratio is the minimum over 3 rounds of `sdc convert` wall time (load, mips, encode, RDO, write) at the level over the same at `off`, on the first 8 corpus files per class, alternating off and the level; "16 jobs" is `--jobs 16` on 6 cores. The guideline of about 20 is not a gate (owner, 2026-12-03, RDO-C-R32), and no ratio is cut off.
+  | Class and level | 1 job | 16 jobs | 1 job, Wine start-up removed |
+  |---|---|---|---|
+  | Bc7Colour, Balanced | 8.39 | 4.42 | 12.82 |
+  | Bc7ColourAlpha, Balanced | 11.89 | 7.70 | 14.37 |
+  | Bc7Data, Balanced | 12.95 | 7.85 | 15.99 |
+  | Bc1Colour, Balanced | 11.13 | 4.01 | 24.98 |
+  | Bc1Colour, Strong (filter, encode, RDO) | 10.37 | 3.77 | 23.20 |
+  | Bc3ColourAlpha, Balanced | 6.62 | 2.61 | 14.52 |
+
+  Wine's own start-up is 4.29 s per `sdc` run, which is most of the 16-job `off` run of the BC1 and BC3 groups (4.31 and 4.29 s), so the start-up-removed figure is given for one job only. With start-up removed, BC1 passes 20 (Balanced 24.98, Strong 23.20); the figures as the user waits for them do not.
+  The compiled BC1 Strong filter (RGB only, sigma_r 4, radius 2, every mip of the chain, `rdo_speed --strong`) takes 64.0 ms per 1024 x 1024 texture (45.7 ms per Mpix, chain of 1.40 Mpix) on one thread and 63.8 ms (45.6 ms per Mpix) with 16 threads asked for. It is a small part of Strong's end-to-end time: `apply_level` alone at Strong's lambda takes 8.5 s per texture on one thread and 2.5 s with 16.
+  `rdo_speed` sets the data-alpha guard only for the two colour-alpha classes, so its `Bc7Data` line does not run the Task 1e guard; the end-to-end `Bc7Data` ratio does (2 of its 8 files have `data` alpha). No speed-up kept.
 - **LP8 GUI.** In Settings, Archive size writes `[defaults] encoder.rdo` in one undoable re-plan, saves with Save, and is greyed while `sdc.toml` is read-only.
   With no project default, the row shows the inherited value and its source in the selected preset chain or user config, or says it varies by texture type when those defaults resolve to different levels.
   Off removes the key when `set_below_project` finds no enabled value in the selected preset chain and user config, and writes explicit `off` when a lower layer enables it or the lookup fails, including a user-config metadata error.
