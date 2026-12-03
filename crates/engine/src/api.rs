@@ -5750,10 +5750,12 @@ mod tests {
         let line = std::fs::read(manifest.path()).unwrap();
         let mut record: serde_json::Value = serde_json::from_slice(&line).unwrap();
         assert_eq!(record["output"], "textures/Actors/x.dds");
+        assert_eq!(record["spelling"], "exact");
         let old_hash = sha256_file(&output).unwrap();
         assert_eq!(record["output_sha256"], old_hash);
         // Model a legacy writer's full-lowercase output key with all other record fields intact.
         record["output"] = serde_json::json!("textures/actors/x.dds");
+        record.as_object_mut().unwrap().remove("spelling");
         std::fs::write(manifest.path(), format!("{record}\n")).unwrap();
 
         let unchanged = run();
@@ -5767,7 +5769,13 @@ mod tests {
         );
         assert!(unchanged.not_written.is_empty(), "{unchanged:?}");
         assert!(changed.not_written.is_empty(), "{changed:?}");
-        assert_ne!(sha256_file(&output).unwrap(), old_hash);
+        let new_hash = sha256_file(&output).unwrap();
+        assert_ne!(new_hash, old_hash);
+        let records = manifest.load().unwrap();
+        assert_eq!(records.len(), 1, "keys: {:?}", records.keys());
+        let updated = &records["textures/Actors/x.dds"];
+        assert_eq!(updated.raw["spelling"], "exact");
+        assert_eq!(updated.output_sha256.as_deref(), Some(new_hash.as_str()));
     }
 
     #[test]
@@ -5778,6 +5786,12 @@ mod tests {
     #[test]
     fn a_kelvin_sign_manifest_record_cannot_grant_an_overwrite_at_k() {
         assert_unrelated_manifest_path_cannot_grant_an_overwrite("\u{212a}", "k");
+        assert_unrelated_manifest_path_cannot_grant_an_overwrite("k", "\u{212a}");
+    }
+
+    #[test]
+    fn a_sigma_manifest_record_cannot_grant_an_overwrite_at_final_sigma() {
+        assert_unrelated_manifest_path_cannot_grant_an_overwrite("\u{3c3}", "\u{3c2}");
     }
 
     fn assert_unrelated_manifest_path_cannot_grant_an_overwrite(first_dir: &str, second_dir: &str) {

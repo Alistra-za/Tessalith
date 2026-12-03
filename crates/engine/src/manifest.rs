@@ -330,6 +330,12 @@ pub(crate) fn recorded_sources(job: &crate::policy::ResolvedJob) -> Result<Vec<S
     Ok(sources)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ManifestSpelling {
+    Exact,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ManifestRecord {
     pub schema: u32,
@@ -352,8 +358,11 @@ pub struct ManifestRecord {
     /// single-source output that does not bake (`source` is then the only one).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<SourceRef>,
-    /// The root-relative output path with slash separators, preserving its spelling.
+    /// The root-relative output path with slash separators.
     pub output: String,
+    /// Exact path spelling in new records. Legacy records omit this field and store a lowercased path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spelling: Option<ManifestSpelling>,
     pub validation: ValidationSummary,
     /// The BC1 target ([`BC1_ENCODE_ID`]) that rgbcx encoded the BC1 colour blocks for (BC1 and BC3). 1.x records hold
     /// the decoder model the batch chose; `None` in records written before the field existed.
@@ -410,6 +419,11 @@ impl ManifestEntry {
         self.schema > MANIFEST_SCHEMA
     }
 
+    fn uses_legacy_spelling(&self) -> bool {
+        // A spelling mode this reader does not understand must never grant a folded match.
+        self.raw.get("spelling").is_none()
+    }
+
     /// `None` when the line is not a manifest record (no string `output`, no integer `schema`).
     fn from_value(raw: serde_json::Value) -> Option<Self> {
         let get = |k: &str| raw.get(k);
@@ -454,30 +468,6 @@ fn normalize_spelling(rel: &str) -> String {
     normalized_segments(rel).collect::<Vec<_>>().join("/")
 }
 
-/// LY19: fold each path character only when its uppercase mapping is a single character.
-fn record_key(rel: &str) -> String {
-    // A single uppercase character can use more UTF-8 bytes than the original.
-    let capacity = if rel.is_ascii() {
-        rel.len()
-    } else {
-        rel.len() * 2
-    };
-    let mut key = String::with_capacity(capacity);
-    for segment in normalized_segments(rel) {
-        if !key.is_empty() {
-            key.push('/');
-        }
-        key.extend(segment.chars().map(|ch| {
-            let mut upper = ch.to_uppercase();
-            match (upper.next(), upper.next()) {
-                (Some(upper), None) => upper,
-                _ => ch,
-            }
-        }));
-    }
-    key
-}
-
 /// The folded job key for `output` under `output_root`: root-relative, `/` separators, no leading `./`, and
 /// Unicode lower case. An output outside the root keeps its whole normalised path.
 pub fn output_key(output_root: &Path, output: &Path) -> String {
@@ -497,7 +487,7 @@ pub(crate) fn record_path(output_root: &Path, output: &Path) -> String {
     normalize_spelling(&relative.to_string_lossy())
 }
 
-/// LY19: find the latest record under the same one-to-one folded relative path.
+/// LY19: match exact paths and fall back to the 3.2 lowercase key for legacy records.
 pub(crate) fn output_record<'a>(
     entries: &'a BTreeMap<String, ManifestEntry>,
     output_root: &Path,
@@ -507,7 +497,12 @@ pub(crate) fn output_record<'a>(
     if relative.contains('\u{fffd}') {
         return None;
     }
-    entries.get(&record_key(relative))
+    let spelling = normalize_spelling(relative);
+    entries.get(&spelling).or_else(|| {
+        entries
+            .get(&spelling.to_lowercase())
+            .filter(|entry| entry.uses_legacy_spelling())
+    })
 }
 
 /// Audit EC-5 (Note BJ): `load` compacts a manifest bigger than this whose record lines number over 3x its entries;
@@ -587,8 +582,8 @@ impl Manifest {
         })
     }
 
-    /// The latest entry per output path, keyed by its normalized, one-to-one uppercase fold. Lines that are not a
-    /// manifest record (torn, foreign, not UTF-8) are skipped. Records of a newer schema are kept (see
+    /// The latest entry per output path, keyed by exact spelling for new records and lowercase for legacy records.
+    /// Lines that are not a manifest record (torn, foreign, not UTF-8) are skipped. Records of a newer schema are kept (see
     /// [`ManifestEntry::is_newer_schema`]). A file past
     /// [`COMPACT_MIN_BYTES`] may be compacted first (`Manifest::compact`).
     pub fn load(&self) -> io::Result<BTreeMap<String, ManifestEntry>> {
@@ -681,6 +676,7 @@ fn records(
     mut foreign: Option<&mut Vec<u8>>,
 ) -> io::Result<(BTreeMap<String, ManifestEntry>, usize)> {
     let mut map = BTreeMap::new();
+    let mut legacy = BTreeMap::new();
     let mut record_lines = 0usize;
     let mut r = io::BufReader::new(f);
     let mut line = vec![];
@@ -696,11 +692,22 @@ fn records(
         match (entry, foreign.as_deref_mut()) {
             (Some(e), _) => {
                 record_lines += 1;
-                map.insert(record_key(&e.output), e);
+                if e.uses_legacy_spelling() {
+                    legacy.insert(e.output.to_lowercase(), e);
+                } else {
+                    map.insert(e.output.clone(), e);
+                }
             }
             (None, Some(keep)) => keep.extend_from_slice(&line),
             (None, None) => {}
         }
+    }
+    if !legacy.is_empty() {
+        // An exact record supersedes the old claim for its folded spelling (LY19).
+        for spelling in map.keys() {
+            legacy.remove(&spelling.to_lowercase());
+        }
+        map.append(&mut legacy);
     }
     Ok((map, record_lines))
 }
@@ -896,6 +903,7 @@ mod tests {
             source_sha256: "s".into(),
             sources: vec![],
             output: output.into(),
+            spelling: Some(ManifestSpelling::Exact),
             validation: Default::default(),
             bc1_model: None,
             shader: None,
@@ -963,16 +971,46 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
-    fn record_keys_fold_unicode_without_expanding_characters() {
+    fn exact_record_retires_the_legacy_unicode_lowercase_claim() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let m = Manifest::at(root);
+        let exact = "\u{130}/wall.dds";
+        let lower = "i\u{307}/wall.dds";
+        let legacy = serde_json::json!({"schema": MANIFEST_SCHEMA, "output": lower});
+        write_manifest(&m, format!("{legacy}\n").as_bytes());
+        let entries = m.read().unwrap();
         assert_eq!(
-            record_key("./\u{023f}\\wall.dds"),
-            record_key("\u{2c7e}//WALL.DDS")
+            output_record(&entries, root, &root.join(exact))
+                .unwrap()
+                .output,
+            lower
         );
-        assert_ne!(record_key("\u{df}/wall.dds"), record_key("ss/wall.dds"));
+
+        let upgraded = serde_json::json!({
+            "schema": MANIFEST_SCHEMA, "output": exact, "spelling": "exact"
+        });
+        let legacy_lines = format!("{legacy}\n").repeat(4);
+        let lines = format!("{legacy_lines}{upgraded}\n");
+        write_manifest(&m, lines.as_bytes());
+        let entries = m.compact().unwrap();
+        assert_eq!(entries.len(), 1, "keys: {:?}", entries.keys());
+        assert_eq!(
+            std::fs::read_to_string(m.path()).unwrap(),
+            format!("{upgraded}\n")
+        );
+        assert_eq!(m.read().unwrap(), entries);
+        assert!(output_record(&entries, root, &root.join(lower)).is_none());
+        assert_eq!(
+            output_record(&entries, root, &root.join(exact))
+                .unwrap()
+                .raw,
+            upgraded
+        );
     }
 
+    #[cfg(windows)]
     #[test]
     fn manifest_append_refuses_a_link() {
         let d = tempfile::tempdir().unwrap();
@@ -1259,6 +1297,6 @@ mod tests {
         );
         child.release();
         m.append(&record("b.dds")).unwrap();
-        assert!(m.load().unwrap().contains_key(&record_key("b.dds")));
+        assert!(m.load().unwrap().contains_key("b.dds"));
     }
 }

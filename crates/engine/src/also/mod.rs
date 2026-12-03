@@ -13,7 +13,7 @@ use crate::events::{
 };
 use crate::manifest::{
     output_key, output_record, record_path, EncoderVersions, Manifest, ManifestEntry,
-    ManifestRecord,
+    ManifestRecord, ManifestSpelling,
 };
 use crate::pack::{rmaos_channel, ChannelSource, RecipeKind, Slot};
 use crate::policy::{JobStatus, Provenance, ResolvedJob, SourceStamp};
@@ -771,6 +771,7 @@ fn do_copies(
                 }
             };
         rec.output = record_path(root, &job.output);
+        rec.spelling = Some(ManifestSpelling::Exact);
         rec.ts = crate::manifest::now_rfc3339();
         rec.output_sha256 = Some(sha256.clone());
         rec.output_stamp = stamp;

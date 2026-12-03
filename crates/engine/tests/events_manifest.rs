@@ -30,6 +30,7 @@ fn record(
         source_sha256: source_sha256.into(),
         sources: vec![],
         output: output.into(),
+        spelling: None,
         validation: Default::default(),
         bc1_model: Some(engine::manifest::BC1_ENCODE_ID.into()),
         shader: Some(ShaderPick {
@@ -234,7 +235,7 @@ fn manifest_appends_and_last_record_wins() {
     std::fs::write(m.path(), bytes).unwrap();
     let all = m.load().unwrap();
     assert_eq!(all.len(), 1);
-    assert_eq!(all["X_N.DDS"].source_sha256, "bb");
+    assert_eq!(all["x_n.dds"].source_sha256, "bb");
     assert!(m.path().ends_with("_sdc/manifest.jsonl"));
     assert!(["sse2", "avx2", "avx512"].contains(&dispatched_isa()));
 }
@@ -260,7 +261,7 @@ fn invalid_utf8_and_torn_lines_do_not_lose_later_records() {
     let all = m.load().unwrap();
     assert_eq!(
         all.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["A.DDS", "B.DDS"]
+        ["a.dds", "b.dds"]
     );
 }
 
@@ -460,7 +461,30 @@ fn output_key_is_root_relative_slashed_and_case_folded() {
 }
 
 #[test]
-fn manifest_case_variants_load_as_one_entry() {
+fn exact_manifest_case_variants_load_as_two_entries() {
+    let d = tempfile::tempdir().unwrap();
+    let m = Manifest::at(d.path());
+    let (profile, preset) = cs_quality();
+    let exact = |output, sha| {
+        let mut line =
+            serde_json::to_value(record(output, sha, profile.clone(), preset.clone())).unwrap();
+        line["spelling"] = serde_json::json!("exact");
+        line
+    };
+    let old = exact("./Tex\\New.dds", "old");
+    let other = exact("tex/new.dds", "other");
+    let latest = exact("Tex//New.dds", "latest");
+    std::fs::create_dir_all(m.path().parent().unwrap()).unwrap();
+    std::fs::write(m.path(), format!("{old}\n{other}\n{latest}\n")).unwrap();
+
+    let all = m.load().unwrap();
+    assert_eq!(all.len(), 2, "keys: {:?}", all.keys());
+    assert_eq!(all["Tex/New.dds"].source_sha256, "latest");
+    assert_eq!(all["tex/new.dds"].source_sha256, "other");
+}
+
+#[test]
+fn legacy_manifest_case_variants_load_as_one_entry() {
     let d = tempfile::tempdir().unwrap();
     let m = Manifest::at(d.path());
     let (profile, preset) = cs_quality();
@@ -478,6 +502,7 @@ fn manifest_case_variants_load_as_one_entry() {
     let latest = all.values().next().unwrap();
     assert_eq!(latest.source_sha256, "new");
     assert_eq!(latest.output, "tex/new.dds");
+    assert!(latest.raw.get("spelling").is_none());
 }
 
 #[test]
@@ -497,7 +522,7 @@ fn records_survive_profile_and_summary_evolution() {
     std::fs::create_dir_all(m.path().parent().unwrap()).unwrap();
     std::fs::write(m.path(), format!("{v}\n")).unwrap();
     let all = m.load().unwrap();
-    let e = &all["X_N.DDS"];
+    let e = &all["x_n.dds"];
     assert_eq!(e.schema, MANIFEST_SCHEMA);
     assert!(!e.is_newer_schema());
     assert_eq!(e.source_sha256, "aa");
@@ -522,7 +547,7 @@ fn newer_schema_records_are_kept_and_flagged() {
     std::fs::write(m.path(), format!("{line}\n{{\"unrelated\":1}}\n")).unwrap();
     let all = m.load().unwrap();
     assert_eq!(all.len(), 1);
-    let e = &all["TEX/NEW.DDS"];
+    let e = &all["tex/new.dds"];
     assert_eq!(e.output, "Tex/New.dds");
     assert_eq!(e.raw["output"], "./Tex\\New.dds");
     assert!(e.is_newer_schema());
@@ -562,7 +587,7 @@ fn multi_source_records_round_trip_and_single_source_omits_the_list() {
         },
     ];
     m.append(&r).unwrap();
-    assert_eq!(m.load().unwrap()["X_RMAOS.DDS"].sources, r.sources);
+    assert_eq!(m.load().unwrap()["x_rmaos.dds"].sources, r.sources);
     let text = std::fs::read_to_string(m.path()).unwrap();
     assert_eq!(
         serde_json::from_str::<ManifestRecord>(text.trim()).unwrap(),
@@ -652,11 +677,11 @@ fn manifest_records_load_as_they_are() {
     )
     .unwrap();
     let e = m.load().unwrap();
-    assert_eq!(e["A.DDS"].schema, 1);
-    assert!(!e["A.DDS"].is_newer_schema());
-    assert!(e["B.DDS"].is_newer_schema());
-    assert_eq!(e["B.DDS"].raw["x"], 1);
-    assert!(!e.contains_key("C.DDS"));
+    assert_eq!(e["a.dds"].schema, 1);
+    assert!(!e["a.dds"].is_newer_schema());
+    assert!(e["b.dds"].is_newer_schema());
+    assert_eq!(e["b.dds"].raw["x"], 1);
+    assert!(!e.contains_key("c.dds"));
 }
 
 /// A manifest of at least `min_bytes` alternating two keys (`a.dds` with source "1", `b.dds` with "2").
@@ -727,7 +752,7 @@ fn an_append_during_compaction_is_kept() {
     });
     let all = m.load().unwrap();
     assert_eq!(all.len(), 2 + appended);
-    assert_eq!(all["B.DDS"].source_sha256, "2");
+    assert_eq!(all["b.dds"].source_sha256, "2");
 }
 
 mod also_support;
@@ -768,7 +793,7 @@ fn a_record_without_encode_version_loads_with_none() {
     ] {
         std::fs::write(m.path(), format!("{}\n", line(v))).unwrap();
         let all = m.load().unwrap();
-        assert_eq!(all["X_N.DDS"].encode_version.as_deref(), want);
+        assert_eq!(all["x_n.dds"].encode_version.as_deref(), want);
     }
 }
 

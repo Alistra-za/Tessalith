@@ -1870,28 +1870,38 @@ fn a_copy_refusal_reaches_the_phase_failure_when_the_vanilla_run_fails() {
     assert_eq!(s.combined().not_written[0].path, copy);
 }
 
-/// The copy's record holds the hash of the bytes it published, not its twin's: the twin's record here carries another
-/// hash, and the twin is still current (its stamp matches, so it is not read). Catches the twin's `output_sha256` left
-/// in the copy's record.
+/// The copy records its own bytes and exact spelling even when its current twin has a legacy record.
 #[test]
 fn a_copy_records_the_hash_of_its_own_bytes() {
     let (_d, m, loc) = project(cup);
     let sp = spec(&loc, &[AlsoTarget::Vanilla]);
     also(request(&m, &loc), &sp).0.unwrap();
     let (pbr, van) = (loc.join("Mod PBR"), loc.join("Mod Vanilla"));
-    let mut twin: ManifestRecord = serde_json::from_value(record(&pbr, CUP_N).raw).unwrap();
+    let manifest = Manifest::at(&pbr);
+    let mut records = manifest.read().unwrap();
+    let twin = &mut records.get_mut(CUP_N).unwrap().raw;
     let other = engine::publish::sha256_hex(b"not the twin's bytes");
-    twin.output_sha256 = Some(other.clone());
-    Manifest::at(&pbr).append(&twin).unwrap();
+    twin["output_sha256"] = serde_json::json!(other);
+    twin.as_object_mut().unwrap().remove("spelling").unwrap();
+    let lines: String = records
+        .into_values()
+        .map(|entry| format!("{}\n", entry.raw))
+        .collect();
+    std::fs::write(manifest.path(), lines).unwrap();
     std::fs::remove_file(van.join(CUP_N)).unwrap();
     let s = also(request(&m, &loc), &sp).0.unwrap();
     assert_eq!(phase(&s, Phase::Pbr).converted, 0, "the twin is current");
     assert_eq!(s.copied, 1, "{s:#?}");
     let now = std::fs::read(van.join(CUP_N)).unwrap();
-    let got = record(&van, CUP_N).output_sha256;
-    assert_ne!(got.as_deref(), Some(other.as_str()));
-    assert_eq!(
-        got.as_deref(),
-        Some(engine::publish::sha256_hex(&now).as_str())
-    );
+    let copy = std::fs::read_to_string(Manifest::at(&van).path())
+        .unwrap()
+        .lines()
+        .rev()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|entry| entry["output"] == CUP_N)
+        .unwrap();
+    assert_eq!(copy["spelling"], "exact");
+    let got = copy["output_sha256"].as_str();
+    assert_ne!(got, Some(other.as_str()));
+    assert_eq!(got, Some(engine::publish::sha256_hex(&now).as_str()));
 }

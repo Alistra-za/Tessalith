@@ -134,14 +134,11 @@ fn assert_parity(validate: bool) {
     let records = |p| Manifest::at(p).read().unwrap();
     let (a, b) = (records(&off), records(&on));
     assert_eq!(
-        a.values()
-            .map(|entry| entry.output.clone())
-            .collect::<std::collections::BTreeSet<_>>(),
+        a.keys().cloned().collect::<std::collections::BTreeSet<_>>(),
         fixture.expected
     );
     assert!(a.keys().eq(b.keys()));
     for key in &fixture.expected {
-        let manifest_key = key.to_ascii_uppercase();
         assert!(
             fs::read(off.join(key)).unwrap() == fs::read(on.join(key)).unwrap(),
             "DDS bytes differ: {key}"
@@ -152,21 +149,14 @@ fn assert_parity(validate: bool) {
             o.remove("output_stamp");
             o
         };
-        assert!(a[&manifest_key].raw["validation"].is_object());
+        assert!(a[key].raw["validation"].is_object());
         assert_eq!(
-            a[&manifest_key].raw["validation"].get("skipped").is_some(),
+            a[key].raw["validation"].get("skipped").is_some(),
             !validate,
             "{key}: validation ran only when asked"
         );
-        assert_eq!(
-            a[&manifest_key].raw["validation"], b[&manifest_key].raw["validation"],
-            "{key}"
-        );
-        assert_eq!(
-            normalized(&a[&manifest_key].raw),
-            normalized(&b[&manifest_key].raw),
-            "{key}"
-        );
+        assert_eq!(a[key].raw["validation"], b[key].raw["validation"], "{key}");
+        assert_eq!(normalized(&a[key].raw), normalized(&b[key].raw), "{key}");
     }
 }
 
@@ -198,8 +188,7 @@ fn no_validate_span_when_validation_is_off() {
     let records = Manifest::at(&out).read().unwrap();
     for job in &r.jobs {
         assert_eq!(
-            records[&job.output.to_ascii_uppercase()].raw["validation"]["skipped"],
-            true,
+            records[&job.output].raw["validation"]["skipped"], true,
             "{} was validated",
             job.output
         );

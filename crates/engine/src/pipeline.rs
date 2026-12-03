@@ -17,8 +17,8 @@ use crate::image::Rgba32F;
 use crate::load::load_image_as;
 use crate::manifest::{
     dispatched_isa, engine_commit, now_rfc3339, output_key, profile_sha256, recorded_sources,
-    sha256_file, EncoderVersions, Manifest, ManifestEntry, ManifestRecord, PresetRef,
-    BC1_ENCODE_ID, ENGINE_VERSION, MANIFEST_SCHEMA,
+    sha256_file, EncoderVersions, Manifest, ManifestEntry, ManifestRecord, ManifestSpelling,
+    PresetRef, BC1_ENCODE_ID, ENGINE_VERSION, MANIFEST_SCHEMA,
 };
 use crate::mips::build_chain_with;
 use crate::ops::{preprocess_with, Domain, SourceTransfer};
@@ -749,6 +749,7 @@ pub fn process_file(
             source_sha256,
             sources,
             output: crate::manifest::record_path(&req.output_root, &job.output),
+            spelling: Some(ManifestSpelling::Exact),
             validation: report.summary.clone(),
             bc1_model: Some(BC1_ENCODE_ID.into()),
             shader: job.shader.clone(),

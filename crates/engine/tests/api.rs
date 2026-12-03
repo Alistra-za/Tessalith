@@ -95,7 +95,7 @@ fn converts_skips_unresolved_and_reruns_as_up_to_date() {
     ));
     let m = Manifest::at(&d.path().join("out/textures")).load().unwrap();
     assert_eq!(m.len(), 2);
-    assert!(m.contains_key("ARMOR/IRON_N.DDS"), "{:?}", m.keys());
+    assert!(m.contains_key("armor/iron_n.dds"), "{:?}", m.keys());
 
     let mut req = request(d.path());
     req.overrides
@@ -729,7 +729,7 @@ fn assert_the_replacement_is_not_ours(d: &Path, ours: &[u8], theirs: &[u8]) {
     let out = root.join("armor/iron.dds");
     assert!(!ours.is_empty(), "the hook ran after publication");
     let m = Manifest::at(&root).load().unwrap();
-    let recorded = m["ARMOR/IRON.DDS"].output_sha256.clone();
+    let recorded = m["armor/iron.dds"].output_sha256.clone();
     assert_eq!(recorded, Some(engine::publish::sha256_hex(ours)));
     let (s, ev) = run(request(d));
     assert_eq!((s.converted, s.up_to_date, s.skipped), (0, 1, 1), "{ev:#?}");
@@ -848,10 +848,10 @@ fn records_carry_the_bc1_target() {
     let (s, ev) = run(req);
     assert_eq!(s.converted, 2, "{ev:#?}");
     let m = Manifest::at(&d.path().join("out/textures")).load().unwrap();
-    for key in ["ARMOR/IRON.DDS", "ARMOR/IRON_N.DDS"] {
+    for key in ["armor/iron.dds", "armor/iron_n.dds"] {
         assert_eq!(m[key].raw["bc1_model"], "dual", "{key}");
     }
-    assert_eq!(m["ARMOR/IRON.DDS"].raw["profile"]["format"], "bc1");
+    assert_eq!(m["armor/iron.dds"].raw["profile"]["format"], "bc1");
 }
 
 /// Spec §10: an error-severity resolve code fails the file at Resolve (not a skip).
@@ -1162,7 +1162,7 @@ fn suffix_alias_preset_is_recorded_in_the_manifest() {
     assert!(t.exists());
     assert!(d.path().join("out/textures/armor/iron_rmaos.dds").exists());
     let m = Manifest::at(&d.path().join("out/textures")).load().unwrap();
-    let e = &m["ARMOR/IRON_RMAOS.DDS"];
+    let e = &m["armor/iron_rmaos.dds"];
     let p = e.preset.as_ref().unwrap();
     assert_eq!(p.id, "ultra");
     assert_eq!(p.alias_chain, ["sdc-base", "cs-quality", "ultra"]);
@@ -1591,7 +1591,7 @@ fn a_1x_dds_json_is_never_deleted() {
     assert!(!side.exists(), "2.0 writes no sidecar");
     // What 1.x wrote: the record itself.
     let record = serde_json::to_string_pretty(
-        &Manifest::at(&d.path().join("out/textures")).load().unwrap()["ARMOR/IRON.DDS"].raw,
+        &Manifest::at(&d.path().join("out/textures")).load().unwrap()["armor/iron.dds"].raw,
     )
     .unwrap();
     std::fs::write(&side, &record).unwrap();
@@ -1786,7 +1786,7 @@ fn a_lower_target_is_kept_and_raising_it_back_is_current() {
     let root = d.path().join("out/textures");
     let m = Manifest::at(&root);
     assert_eq!(
-        m.load().unwrap()["ARMOR/IRON.DDS"].raw["profile"]["format"],
+        m.load().unwrap()["armor/iron.dds"].raw["profile"]["format"],
         "bc7"
     );
     let (records, iron) = (
@@ -1926,10 +1926,10 @@ fn ev_property_reencodes_only_matching_outputs() {
     assert_eq!(s.converted, 3, "{ev:#?}");
     let root = d.path().join("out/textures");
     let m = Manifest::at(&root).load().unwrap();
-    assert_eq!(m["PROPS/A.DDS"].raw["profile"]["format"], "bc1");
-    assert_eq!(m["PROPS/B.DDS"].raw["profile"]["format"], "bc7");
-    assert_eq!(m["PROPS/B.DDS"].raw["validation"]["levels"], 7);
-    assert_eq!(m["PROPS/C.DDS"].raw["validation"]["levels"], 1);
+    assert_eq!(m["props/a.dds"].raw["profile"]["format"], "bc1");
+    assert_eq!(m["props/b.dds"].raw["profile"]["format"], "bc7");
+    assert_eq!(m["props/b.dds"].raw["validation"]["levels"], 7);
+    assert_eq!(m["props/c.dds"].raw["validation"]["levels"], 1);
     let older = || edit_records(&root, |_, v| v["encode_version"] = "0.9.0".into());
 
     // AND within one value: only the cutout output with mips.
@@ -2079,8 +2079,8 @@ fn a_fast_preview_output_from_3_0_0_is_kept() {
         v["profile_sha256"] = engine::manifest::profile_sha256(&was).unwrap().into();
     });
     let m = Manifest::at(&root).load().unwrap();
-    assert_eq!(m["ARMOR/IRON.DDS"].raw["profile"]["format"], "bc1");
-    assert_eq!(m["ARMOR/LEAF.DDS"].raw["profile"]["format"], "bc7");
+    assert_eq!(m["armor/iron.dds"].raw["profile"]["format"], "bc1");
+    assert_eq!(m["armor/leaf.dds"].raw["profile"]["format"], "bc7");
     let (s, ev) = run(req());
     assert_eq!(
         (

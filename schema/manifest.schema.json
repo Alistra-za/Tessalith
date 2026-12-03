@@ -594,6 +594,12 @@
       ],
       "type": "string"
     },
+    "ManifestSpelling": {
+      "enum": [
+        "exact"
+      ],
+      "type": "string"
+    },
     "MipEdge": {
       "enum": [
         "wrap",
@@ -1216,7 +1222,7 @@
       "type": "string"
     },
     "output": {
-      "description": "The root-relative output path with slash separators, preserving its spelling.",
+      "description": "The root-relative output path with slash separators.",
       "type": "string"
     },
     "output_sha256": {
@@ -1280,6 +1286,17 @@
         "$ref": "#/$defs/SourceRef"
       },
       "type": "array"
+    },
+    "spelling": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ManifestSpelling"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Exact path spelling in new records. Legacy records omit this field and store a lowercased path."
     },
     "ts": {
       "description": "RFC 3339, UTC.",
