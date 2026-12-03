@@ -591,11 +591,13 @@ LZ4 archives store seven folders as they are: `interface`, `music`, `scripts`, `
 
 What stays loose: a file directly in the folder (it has no folder to go in), a file `--exclude` leaves out (listed as `(excluded)`), and any file Create can't store (a name that isn't plain ASCII, a path over 255 bytes, a file over 512 MiB). Create never changes a loose file. An `--out` inside the input is refused unless it is the input folder itself. For a same-folder upload, remove only the loose copies of files that were packed, since they override the archives in game. Ship picked, excluded and unpackable files loose.
 
-Create lists the archives it asks to replace or remove and requires `--overwrite`, which answers both questions in advance, including for archives found after packing. Move any link or folder out of an archive's output path before running again.
+Create lists the archives it asks to replace or remove and requires `--overwrite`, which answers both questions in advance, including when packing finds another pre-existing archive to replace. A file that first appears during packing, or a link or folder at an archive's output path, is refused.
 
 If an existing entry at a planned loader `.esp` name fails the record check, Create keeps it and prints a warning. Create replaces a matching recorded loader it still needs and may remove it when it becomes stale. Changed stale loaders stay with a warning. Other unrecorded plugins stay as they are. Give the `--exclude` and `--except` rules on each run.
 
-`sdc bsa create` and `sdc pack` differ in two ways. Create packs any files and starts with `<Name>.bsa`; Pack packs only `.dds` files under `textures\` and starts with `<Name> - Textures.bsa`. Both keep one record in `<out>\_sdc`, so the last run with a name in a folder owns that name's archives.
+Create packs any files, starts with `<Name>.bsa` and requires `--overwrite` to replace archives. Pack packs only `.dds` files under `textures\`, starts with `<Name> - Textures.bsa` and replaces matching recorded archives without a flag. The two commands share one record per base name in `<out>\_sdc`.
+
+Choose either example.
 
 ```powershell
 sdc bsa create export\MyMod --out release --loader-plugin

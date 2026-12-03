@@ -1814,6 +1814,71 @@ fn closing_the_window_while_creating() {
     assert!(!dest.join("MyMod.bsa").exists(), "nothing was published");
 }
 
+#[test]
+fn closing_the_window_while_asked() {
+    use egui::accesskit::Role;
+    use sdc_gui::model::archives::{CreateFailure, Job, PageTab};
+    use sdc_gui::ui::archives::CLOSE_QUESTION;
+
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let input = d.path().join("MyMod");
+    bsa_fixture::mod_folder(&input);
+    let dest = d.path().join("out");
+    std::fs::create_dir(&dest).unwrap();
+    let archive = dest.join("MyMod.bsa");
+    std::fs::write(&archive, b"old archive").unwrap();
+    let mut h = app_harness::plain_harness(model());
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    let a = &mut h.state_mut().archives;
+    a.set_tab(PageTab::Create);
+    a.set_create_input(input);
+    a.create.dest = Some(dest);
+    a.create_request = true;
+    step_until(&mut h, "a replacement question or result", |a| {
+        matches!(
+            &a.archives.job,
+            Job::Creating {
+                question: Some(_),
+                ..
+            } | Job::Created { .. }
+        )
+    });
+    assert!(
+        matches!(
+            &h.state().archives.job,
+            Job::Creating {
+                question: Some(_),
+                ..
+            }
+        ),
+        "Create must wait for an answer"
+    );
+    close_event(&mut h);
+    h.run_steps(1);
+    assert!(sent(&h, is_cancel_close) && !sent(&h, is_close));
+    h.run_steps(1);
+    h.get_by_label(CLOSE_QUESTION);
+    support::widget(&h, Role::Button, "Stop and close").click();
+    h.run_steps(1);
+    step_until(&mut h, "the cancelled create", |a| {
+        matches!(a.archives.job, Job::Created { .. })
+    });
+    assert!(
+        sent(&h, is_close),
+        "the worker ended and the window can close"
+    );
+    assert!(matches!(
+        &h.state().archives.job,
+        Job::Created {
+            result: Err(CreateFailure::Cancelled),
+            ..
+        }
+    ));
+    assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
+}
+
 /// While an extract runs `SdcApp::ui` keeps frames coming, so its result lands with no input; once it is done the app
 /// asks for none.
 #[test]

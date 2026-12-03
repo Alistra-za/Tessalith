@@ -2063,7 +2063,7 @@ fn the_size_reaches_the_create_options() {
 fn create_ignores_enter_and_space() {
     let fx = Fx::new();
     let input = my_mod(&fx);
-    let (mut h, _dest) = create_tab(&fx, &input);
+    let (mut h, dest) = create_tab(&fx, &input);
     for key in [Key::Enter, Key::Space] {
         h.get_by_role_and_label(Role::Button, "Create").focus();
         h.run();
@@ -2082,6 +2082,7 @@ fn create_ignores_enter_and_space() {
         h.get_by_role_and_label(Role::Button, "Close").click();
         h.run();
         assert!(matches!(h.state().job, Job::Idle));
+        h.state_mut().create.dest = Some(dest.join(format!("{key:?}-{accesskit}")));
         h.get_by_role_and_label(Role::Button, "Create").focus();
         h.run();
         click_with_key(&mut h, "Create", key, accesskit);
@@ -2093,30 +2094,179 @@ fn create_ignores_enter_and_space() {
     }
 }
 
+const REPLACE_ONE: &str = "Replace 1 files";
+const REPLACE_QUESTION: &str =
+    "These archives are already here. Create will replace or remove them:";
+const OLD_ARCHIVE: &[u8] = b"not Tessalith's";
+
+fn with_existing_archive(fx: &Fx) -> (H, PathBuf) {
+    let (h, dest) = create_tab(fx, &my_mod(fx));
+    let path = dest.join("MyMod.bsa");
+    std::fs::write(&path, OLD_ARCHIVE).unwrap();
+    (h, path)
+}
+
+fn is_asked(m: &ArchivesModel) -> bool {
+    matches!(
+        m.job,
+        Job::Creating {
+            question: Some(_),
+            ..
+        }
+    )
+}
+
+fn start_and_wait_for_question<S: Page>(h: &mut Harness<'static, S>) {
+    h.get_by_role_and_label(Role::Button, "Create").click();
+    wait(h, "a replacement question or result", |m| {
+        is_asked(m) || created(m)
+    });
+    assert!(
+        is_asked(h.state().page()),
+        "Create must ask before replacing"
+    );
+    h.get_by_label(REPLACE_QUESTION);
+}
+
 #[test]
-fn a_foreign_archive_is_refused_and_listed() {
+fn existing_archives_ask_before_replacing() {
+    let fx = Fx::new();
+    let (mut h, path) = with_existing_archive(&fx);
+    start_and_wait_for_question(&mut h);
+    assert!(h.state().job_running());
+    assert!(!h.state().busy(), "waiting for an answer needs no frames");
+    h.get_by_label_contains("MyMod.bsa - Tessalith did not write it");
+    assert_eq!(std::fs::read(&path).unwrap(), OLD_ARCHIVE);
+    h.get_by_role_and_label(Role::Button, REPLACE_ONE).click();
+    wait(&mut h, "the replacement", created);
+    assert_eq!(create_ok(h.state()).replaced, ["MyMod.bsa"]);
+    h.get_by_label("Replaced: MyMod.bsa");
+    assert!(vfs::archive::Archive::open(&path).is_ok());
+}
+
+#[test]
+fn keep_them_writes_nothing() {
+    let fx = Fx::new();
+    let (mut h, path) = with_existing_archive(&fx);
+    start_and_wait_for_question(&mut h);
+    h.get_by_role_and_label(Role::Button, "Keep them").click();
+    wait(&mut h, "the decline", created);
+    assert!(
+        matches!(create_err(h.state()), CreateFailure::Declined(files)
+        if files.len() == 1 && files[0].name == "MyMod.bsa")
+    );
+    h.get_by_label("Nothing was written. You kept these archives:");
+    h.get_by_label_contains("MyMod.bsa - Tessalith did not write it");
+    assert_eq!(std::fs::read(&path).unwrap(), OLD_ARCHIVE);
+}
+
+#[test]
+fn replace_ignores_enter_and_space() {
+    let fx = Fx::new();
+    let (mut h, path) = with_existing_archive(&fx);
+    start_and_wait_for_question(&mut h);
+    for key in [Key::Enter, Key::Space] {
+        h.get_by_role_and_label(Role::Button, REPLACE_ONE).focus();
+        h.run_steps(2);
+        assert!(h
+            .get_by_role_and_label(Role::Button, REPLACE_ONE)
+            .is_focused());
+        h.key_press(key);
+        h.run_steps(2);
+        assert!(is_asked(h.state()), "{key:?} answered the question");
+        assert_eq!(std::fs::read(&path).unwrap(), OLD_ARCHIVE);
+    }
+    h.get_by_role_and_label(Role::Button, REPLACE_ONE)
+        .click_accesskit();
+    wait(&mut h, "the accessible replacement", created);
+    assert_eq!(create_ok(h.state()).replaced, ["MyMod.bsa"]);
+}
+
+#[test]
+fn cancel_while_asked_says_cancelled_and_writes_nothing() {
+    let fx = Fx::new();
+    let (mut h, path) = with_existing_archive(&fx);
+    start_and_wait_for_question(&mut h);
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    wait(&mut h, "the cancelled replacement", created);
+    assert!(matches!(create_err(h.state()), CreateFailure::Cancelled));
+    h.get_by_label("Cancelled");
+    assert_eq!(std::fs::read(&path).unwrap(), OLD_ARCHIVE);
+}
+
+#[test]
+fn a_cancel_before_the_question_is_seen_still_ends_the_job() {
+    use std::sync::mpsc::{sync_channel, TrySendError};
+
+    let fx = Fx::new();
+    let (mut h, path) = with_existing_archive(&fx);
+    let (release, hold) = sync_channel(0);
+    h.state_mut().hold_before_question = Some(hold);
+    h.get_by_role_and_label(Role::Button, "Create").click();
+    h.run_steps(2);
+    let end = Instant::now() + Duration::from_secs(5);
+    // A rendezvous proves the worker reached ask without polling its question on the UI thread.
+    loop {
+        match release.try_send(()) {
+            Ok(()) => break,
+            Err(TrySendError::Full(())) => {
+                assert!(
+                    Instant::now() < end,
+                    "the worker never waited before sending its question"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(TrySendError::Disconnected(())) => panic!("the worker dropped the question hold"),
+        }
+    }
+    h.state_mut().cancel_job();
+    wait(&mut h, "the cancelled replacement", created);
+    assert!(matches!(create_err(h.state()), CreateFailure::Cancelled));
+    assert_eq!(std::fs::read(&path).unwrap(), OLD_ARCHIVE);
+}
+
+#[test]
+fn a_folder_in_the_way_shows_the_refusal() {
+    use sdc_gui::model::archives::local_date_time;
+
     let fx = Fx::new();
     let input = my_mod(&fx);
     let (mut h, dest) = create_tab(&fx, &input);
-    let foreign = dest.join("MyMod.bsa");
-    std::fs::write(&foreign, b"not Tessalith's").unwrap();
+    let path = dest.join("MyMod.bsa");
+    std::fs::create_dir(&path).unwrap();
     run_create(&mut h);
-    match create_err(h.state()) {
-        CreateFailure::Other { message, loose } => {
-            assert!(
-                message.starts_with("Not written: these archives are already there:"),
-                "{message}"
-            );
-            assert!(
-                message.contains("MyMod.bsa: not written by Tessalith"),
-                "{message}"
-            );
-            assert!(loose.is_empty());
-            h.get_by_label_contains("Not written: these archives are already there:");
-        }
-        e => panic!("want declined, got {e:?}"),
-    }
-    assert_eq!(std::fs::read(&foreign).unwrap(), b"not Tessalith's");
+    assert!(
+        matches!(create_err(h.state()), CreateFailure::Foreign(files)
+        if files.len() == 1 && files[0].seen.is_none())
+    );
+    h.get_by_label("No archives or plugins were written. These files are in the way:");
+    h.get_by_label_contains("MyMod.bsa - a link or a folder, not a file");
+    assert!(!h.state().foreign_rows()[0].contains(" · "));
+    h.get_by_label("They cannot be replaced: move them and create again.");
+
+    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.run_steps(2);
+    std::fs::remove_dir(&path).unwrap();
+    let release = held_create(&mut h, hold_page);
+    std::fs::write(&path, OLD_ARCHIVE).unwrap();
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let time = local_date_time(modified).unwrap();
+    assert_eq!(time.len(), 16);
+    assert_eq!(&time[4..5], "-");
+    assert_eq!(&time[7..8], "-");
+    assert_eq!(&time[10..11], " ");
+    assert_eq!(&time[13..14], ":");
+    release.send(()).unwrap();
+    wait(&mut h, "the hard refusal for an appeared file", created);
+    assert!(
+        matches!(create_err(h.state()), CreateFailure::Foreign(files)
+        if files.len() == 1 && files[0].seen.is_some())
+    );
+    let size = sdc_gui::model::out_size::human(OLD_ARCHIVE.len() as u64);
+    h.get_by_label_contains(&format!(
+        "MyMod.bsa - not written by Tessalith · {size} · {time}"
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), OLD_ARCHIVE);
 }
 
 #[test]
@@ -2323,14 +2473,14 @@ fn create_again_over_an_archive_open_in_browse() {
     let new = input.join("meshes").join("b").join("new.nif");
     std::fs::create_dir_all(new.parent().unwrap()).unwrap();
     std::fs::write(&new, noise(500, 77)).unwrap();
-    run_create(&mut h);
-    assert!(
-        matches!(create_err(h.state()), CreateFailure::Other { message, .. }
-        if message.starts_with("Not written: these archives are already there:"))
-    );
+    start_and_wait_for_question(&mut h);
     assert!(matches!(h.state().browse, Browse::Empty));
+    h.get_by_label_contains("MyMod.bsa - Tessalith wrote it");
+    h.get_by_role_and_label(Role::Button, REPLACE_ONE).click();
+    wait(&mut h, "the replacement", created);
+    assert_eq!(create_ok(h.state()).replaced, ["MyMod.bsa"]);
     let back = vfs::archive::Archive::open(&dest.join("MyMod.bsa")).unwrap();
-    assert_eq!(back.items().len(), 7);
+    assert_eq!(back.items().len(), 8);
     // Another folder's archive stays.
     let fx = Fx::new();
     let input = my_mod(&fx);
@@ -2668,11 +2818,12 @@ fn exclude_rules_are_remembered() {
         EXCEPT_NAME,
         &["keep.json"],
     );
-    run_create(&mut h);
+    start_and_wait_for_question(&mut h);
+    h.get_by_role_and_label(Role::Button, "Keep them").click();
+    wait(&mut h, "the decline", created);
     assert!(matches!(
         create_err(&h.state().archives),
-        CreateFailure::Other { message, .. }
-            if message.starts_with("Not written: these archives are already there:")
+        CreateFailure::Declined(_)
     ));
     assert_eq!(
         saved(&path).archives,

@@ -8,7 +8,7 @@ use eframe::egui;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -18,7 +18,7 @@ use vfs::archive::{
     Overwrite, Progress, Scope, Sizes, Why,
 };
 use vfs::pack::{
-    check_pack_name, default_name, ArchiveSummary, Loose, PackError, DEFAULT_MAX_SIZE,
+    check_pack_name, default_name, ArchiveSummary, ForeignWhy, Loose, PackError, DEFAULT_MAX_SIZE,
 };
 
 /// Files whose sizes go to the page in one message.
@@ -178,6 +178,7 @@ impl DraftCheck {
 pub enum CreateFailure {
     /// Files in the way; nothing was written.
     Foreign(Vec<ForeignFile>),
+    Declined(Vec<ForeignFile>),
     Cancelled,
     /// Everything else, with the loose files of a run that had nothing to pack. A stopped publish keeps its full text.
     Other {
@@ -191,15 +192,14 @@ impl From<CreateError> for CreateFailure {
         let message = e.to_string();
         match e {
             CreateError::Foreign(files) => CreateFailure::Foreign(files),
+            CreateError::Declined(files) => CreateFailure::Declined(files),
             // `create`'s own word, never the flag: a cancel that came once publishing had started is no cancel.
             CreateError::Pack(PackError::Cancelled) => CreateFailure::Cancelled,
             CreateError::NothingToPack { loose, .. } => CreateFailure::Other { message, loose },
-            CreateError::Pack(_) | CreateError::Declined(_) | CreateError::Moved { .. } => {
-                CreateFailure::Other {
-                    message,
-                    loose: Vec::new(),
-                }
-            }
+            CreateError::Pack(_) | CreateError::Moved { .. } => CreateFailure::Other {
+                message,
+                loose: Vec::new(),
+            },
         }
     }
 }
@@ -270,7 +270,19 @@ pub fn created_text(a: &ArchiveSummary) -> String {
 
 /// One file in a Create's way: `<path> - <why>`, then its size and local date and time when it is a file.
 pub fn foreign_text(f: &ForeignFile) -> String {
-    let mut s = format!("{} - {}", f.path.display(), f.why);
+    archive_row(format!("{} - {}", f.path.display(), f.why), f)
+}
+
+fn question_text(f: &ForeignFile) -> String {
+    let row = if matches!(f.why, ForeignWhy::NotOurs) {
+        format!("{} - Tessalith did not write it", f.name)
+    } else {
+        format!("{} - {}", f.name, f.why)
+    };
+    archive_row(row, f)
+}
+
+fn archive_row(mut s: String, f: &ForeignFile) -> String {
     if let Some(seen) = &f.seen {
         s.push_str(" · ");
         s.push_str(&super::out_size::human(seen.len));
@@ -278,6 +290,11 @@ pub fn foreign_text(f: &ForeignFile) -> String {
             s.push_str(" · ");
             s.push_str(&t);
         }
+    }
+    for record in &f.also_listed_by {
+        s.push_str(" · ");
+        s.push_str(record);
+        s.push_str(" also lists it");
     }
     s
 }
@@ -340,6 +357,12 @@ pub struct ExtractRequest {
     pub scope: Scope,
 }
 
+/// The files waiting for the user's replacement decision.
+pub struct Question {
+    pub files: Vec<ForeignFile>,
+    reply: Sender<bool>,
+}
+
 /// The page's archive job.
 #[derive(Default)]
 pub enum Job {
@@ -362,6 +385,7 @@ pub enum Job {
         options: CreateOptions,
         progress: Progress,
         pace: Pace,
+        question: Option<Question>,
     },
     Created {
         options: CreateOptions,
@@ -371,6 +395,7 @@ pub enum Job {
 
 enum JobMsg {
     Progress(Progress),
+    Question(Question),
     Done {
         cancelled: bool,
         result: Result<ExtractReport, String>,
@@ -765,7 +790,7 @@ pub struct ArchivesModel {
     close_ready: bool,
     /// The rows the result's Overwrite offers (`report.approvals()`), counted once when the result lands.
     offered: usize,
-    /// A refused Create's rows (`foreign_text`), made once when the result lands: each holds a local time conversion.
+    /// Create's question or refusal rows, formatted when they land so frames do no local time conversion.
     foreign_rows: Vec<String>,
     /// The Create tab's fields.
     pub create: CreateDraft,
@@ -795,6 +820,9 @@ pub struct ArchivesModel {
     /// Tests: the extract or create worker sends its first progress, then waits on this (or its dropped sender).
     #[cfg(feature = "test-hooks")]
     pub hold_after_first_file: Option<Receiver<()>>,
+    /// Tests: the ask waits here before sending its first question.
+    #[cfg(feature = "test-hooks")]
+    pub hold_before_question: Option<Receiver<()>>,
     /// Tests: the next job's worker ends without sending its result.
     #[cfg(feature = "test-hooks")]
     pub drop_result: bool,
@@ -803,14 +831,10 @@ pub struct ArchivesModel {
 impl ArchivesModel {
     /// The view as the app first builds it: the Create tab's Exclude and Except boxes hold the saved rules.
     pub fn from_settings(s: &crate::settings::ArchivesSettings) -> ArchivesModel {
-        ArchivesModel {
-            create: CreateDraft {
-                exclude_text: s.exclude.join("\n"),
-                except_text: s.exclude_except.join("\n"),
-                ..CreateDraft::default()
-            },
-            ..ArchivesModel::default()
-        }
+        let mut model = ArchivesModel::default();
+        model.create.exclude_text = s.exclude.join("\n");
+        model.create.except_text = s.exclude_except.join("\n");
+        model
     }
 
     /// Opens `path` on the "archive-open" thread; a newer open wins. The worker sends the archive (or why it could not
@@ -1045,15 +1069,16 @@ impl ArchivesModel {
         }
     }
 
-    /// Work is in flight, so the app keeps frames coming: from `open` until it failed or every size is in, and while
-    /// a job runs.
+    /// Whether polling needs more frames. A job awaiting a replacement answer resumes on user input.
     pub fn busy(&self) -> bool {
-        self.job_running()
-            || match &self.browse {
-                Browse::Opening(_) => true,
-                Browse::Open(o) => !o.sizes_done,
-                _ => false,
-            }
+        matches!(
+            self.job,
+            Job::Extracting { .. } | Job::Creating { question: None, .. }
+        ) || match &self.browse {
+            Browse::Opening(_) => true,
+            Browse::Open(o) => !o.sizes_done,
+            _ => false,
+        }
     }
 
     /// Shows the page's inner tab `tab`; a switch drops a destination still being picked.
@@ -1342,6 +1367,10 @@ impl ArchivesModel {
         #[cfg(not(feature = "test-hooks"))]
         let hold: Option<Receiver<()>> = None;
         #[cfg(feature = "test-hooks")]
+        let hold_before_question = self.hold_before_question.take();
+        #[cfg(not(feature = "test-hooks"))]
+        let hold_before_question: Option<Receiver<()>> = None;
+        #[cfg(feature = "test-hooks")]
         let drop_result = std::mem::take(&mut self.drop_result);
         #[cfg(not(feature = "test-hooks"))]
         let drop_result = false;
@@ -1349,17 +1378,27 @@ impl ArchivesModel {
         let opts = copy_options(&options);
         let work = move || {
             let mut hold = hold;
+            let mut hold_before_question = hold_before_question;
             let r = create(
                 &opts,
                 &|| cancel.load(Ordering::Relaxed),
                 &mut |p| {
-                    // Never blocks (unbounded channel); an error only means the page's model is gone.
                     let _ = tx.send(JobMsg::Progress(p));
                     if let Some(h) = hold.take() {
                         let _ = h.recv();
                     }
                 },
-                &mut |_| false,
+                &mut |files| {
+                    if let Some(h) = hold_before_question.take() {
+                        let _ = h.recv_timeout(std::time::Duration::from_secs(30));
+                    }
+                    let (reply, answer) = std::sync::mpsc::channel();
+                    let question = Question {
+                        files: files.to_vec(),
+                        reply,
+                    };
+                    tx.send(JobMsg::Question(question)).is_ok() && answer.recv().unwrap_or(false)
+                },
             );
             if drop_result {
                 return;
@@ -1377,6 +1416,7 @@ impl ArchivesModel {
                     options,
                     progress: Progress::default(),
                     pace: Pace::new(Instant::now()),
+                    question: None,
                 };
             }
             // As a worker that ends without its result.
@@ -1589,10 +1629,24 @@ impl ArchivesModel {
         self.start_extract(request, Overwrite::Listed(approvals));
     }
 
+    /// Answers the current batch only. A later question requires its own answer.
+    pub fn answer_replace(&mut self, replace: bool) {
+        let Job::Creating { question, .. } = &mut self.job else {
+            return;
+        };
+        if let Some(question) = question.take() {
+            let _ = question.reply.send(replace);
+        }
+    }
+
     /// Cancel: the job stops before its next batch; the page shows what it wrote.
     pub fn cancel_job(&mut self) {
         if self.job_running() {
+            // Create checks cancellation immediately after ask returns, including a dropped reply.
             self.cancel.store(true, Ordering::Relaxed);
+            if let Job::Creating { question, .. } = &mut self.job {
+                *question = None;
+            }
         }
     }
 
@@ -1604,11 +1658,14 @@ impl ArchivesModel {
         }
     }
 
-    /// The rows of a Create result that lists files in the way (`foreign_text` of each), made when it landed.
+    /// The cached rows for the current question or result that lists files in the way.
     pub fn foreign_rows(&self) -> &[String] {
         match &self.job {
-            Job::Created {
-                result: Err(CreateFailure::Foreign(_)),
+            Job::Creating {
+                question: Some(_), ..
+            }
+            | Job::Created {
+                result: Err(CreateFailure::Foreign(_) | CreateFailure::Declined(_)),
                 ..
             } => &self.foreign_rows,
             _ => &[],
@@ -1687,6 +1744,14 @@ impl ArchivesModel {
                         *progress = new;
                     }
                 }
+                Ok(JobMsg::Question(_)) if self.job_stopping() => {}
+                Ok(JobMsg::Question(new)) => {
+                    if let Job::Creating { question, .. } = &mut self.job {
+                        self.foreign_rows = new.files.iter().map(question_text).collect();
+                        *question = Some(new);
+                        changed = true;
+                    }
+                }
                 Ok(JobMsg::Done { cancelled, result }) => {
                     self.job_ended(cancelled, result);
                     return true;
@@ -1730,6 +1795,7 @@ impl ArchivesModel {
         self.join_worker();
         self.foreign_rows = match &result {
             Err(CreateFailure::Foreign(files)) => files.iter().map(foreign_text).collect(),
+            Err(CreateFailure::Declined(files)) => files.iter().map(question_text).collect(),
             _ => Vec::new(),
         };
         if let Job::Creating { options, .. } = std::mem::take(&mut self.job) {
@@ -1751,6 +1817,17 @@ impl ArchivesModel {
         self.close_question = false;
         if std::mem::take(&mut self.close_after) {
             self.close_ready = true;
+        }
+    }
+}
+
+impl Drop for ArchivesModel {
+    fn drop(&mut self) {
+        if matches!(self.job, Job::Creating { .. }) {
+            self.cancel_job();
+            // A question still in the channel owns its reply sender too.
+            self.job_rx = None;
+            self.join_worker();
         }
     }
 }
