@@ -81,6 +81,11 @@ const RANGE_BITS: [u64; 256] = [
     0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
 ];
 
+/// Filter bit patterns in pin order: spatial rows first, then range weights by code-value difference.
+pub fn bc1_strong_weight_bits() -> impl Iterator<Item = u64> {
+    SPATIAL_BITS.iter().flatten().chain(&RANGE_BITS).copied()
+}
+
 /// Port of `prefilter.py::bilateral_rgba` and `bilateral_channel` for BC1 Strong.
 /// Filters one row-major RGBA mip with spatial sigma 1.5 and range sigma 4 in code values.
 pub fn prefilter_bc1_strong(px: &[[u8; 4]], width: u32, height: u32) -> Vec<[u8; 4]> {

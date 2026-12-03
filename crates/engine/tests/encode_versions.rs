@@ -752,6 +752,8 @@ fn without_isa_hashes(file: &Path, identity: &mut BTreeMap<String, Value>) {
 struct RdoPins {
     rdo_encode_id: String,
     table_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bc1_strong_weights_sha256: Option<String>,
     liblz4_version: u32,
     independent_above: usize,
     lambdas: BTreeMap<String, BTreeMap<String, Option<String>>>,
@@ -773,53 +775,203 @@ struct RdoOutputPin {
 
 // Like check_strict, add new fixture keys and compare existing fields before rewriting.
 // The ID is the only opt-in to re-record an observed byte or lambda change.
-fn check_rdo_pins(file: &Path, mut now: RdoPins) {
+fn check_rdo_pins(file: &Path, mut now: RdoPins, can_record_bc7: bool) {
     let old: Option<RdoPins> = match std::fs::read_to_string(file) {
         Ok(s) => Some(serde_json::from_str(&s).unwrap()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => panic!("{}: {e}", file.display()),
     };
-    if let Some(old) = &old {
-        let same_id = now.rdo_encode_id == old.rdo_encode_id;
+    let same_id = old
+        .as_ref()
+        .filter(|old| now.rdo_encode_id == old.rdo_encode_id);
+    assert!(
+        can_record_bc7 || same_id.is_some(),
+        "record RDO ID {} on an AMD AVX2 machine",
+        now.rdo_encode_id
+    );
+    if let Some(old) = same_id {
         let rule = "a table edit that alters RDO output moves the ID";
-        if same_id {
+        if let Some(recorded) = &old.bc1_strong_weights_sha256 {
             assert_eq!(
-                now.liblz4_version, old.liblz4_version,
-                "liblz4_version changed; move the RDO ID"
+                now.bc1_strong_weights_sha256.as_ref(),
+                Some(recorded),
+                "bc1_strong_weights_sha256 changed; move the RDO ID"
             );
+        }
+        assert_eq!(
+            now.liblz4_version, old.liblz4_version,
+            "liblz4_version changed; move the RDO ID"
+        );
+        assert_eq!(
+            now.independent_above, old.independent_above,
+            "independent_above changed; move the RDO ID"
+        );
+        assert_eq!(now.lambdas, old.lambdas, "lambdas changed; {rule}");
+        for (key, was) in &old.outputs {
+            let pin = now
+                .outputs
+                .get(key)
+                .unwrap_or_else(|| panic!("{key}: pin removed; {rule}"));
+            assert_eq!(pin.no_level, was.no_level, "{key}.no_level changed; {rule}");
             assert_eq!(
-                now.independent_above, old.independent_above,
-                "independent_above changed; move the RDO ID"
+                pin.payload_sha256, was.payload_sha256,
+                "{key}.payload_sha256 changed; {rule}"
             );
-            assert_eq!(now.lambdas, old.lambdas, "lambdas changed; {rule}");
-            for (key, was) in &old.outputs {
-                let pin = now
-                    .outputs
-                    .get(key)
-                    .unwrap_or_else(|| panic!("{key}: pin removed; {rule}"));
-                assert_eq!(pin.no_level, was.no_level, "{key}.no_level changed; {rule}");
+            if let (Some(current), Some(recorded)) = (&pin.avx2, &was.avx2) {
                 assert_eq!(
-                    pin.payload_sha256, was.payload_sha256,
-                    "{key}.payload_sha256 changed; {rule}"
+                    current, recorded,
+                    "{key}.payload_sha256@avx2 changed; {rule}"
                 );
-                if let (Some(current), Some(recorded)) = (&pin.avx2, &was.avx2) {
-                    assert_eq!(
-                        current, recorded,
-                        "{key}.payload_sha256@avx2 changed; {rule}"
-                    );
-                }
             }
         }
-        for (key, pin) in &mut now.outputs {
-            if pin.avx2.is_none() {
-                pin.avx2 = old.outputs.get(key).and_then(|pin| pin.avx2.clone());
+    }
+    // Only BC7 lacks a plain payload hash. A skipped BC7 observation can reuse a hash from this ID only.
+    for (key, pin) in &mut now.outputs {
+        if pin.payload_sha256.is_none() && pin.avx2.is_none() {
+            if !can_record_bc7 {
+                pin.avx2 = same_id
+                    .and_then(|old| old.outputs.get(key))
+                    .and_then(|was| was.avx2.clone());
             }
+            assert!(
+                pin.avx2.is_some(),
+                "{key}: record payload_sha256@avx2 on an AMD AVX2 machine"
+            );
         }
     }
     if old.as_ref() != Some(&now) {
         let text = serde_json::to_string_pretty(&now).unwrap() + "\n";
         write_atomic(file, text.as_bytes()).unwrap();
     }
+}
+
+fn rdo_pin_sample() -> RdoPins {
+    RdoPins {
+        rdo_encode_id: "test-t1".into(),
+        table_sha256: "table".into(),
+        bc1_strong_weights_sha256: Some("weights".into()),
+        liblz4_version: 11101,
+        independent_above: 262144,
+        lambdas: BTreeMap::new(),
+        outputs: BTreeMap::from([("bc7_existing".into(), rdo_bc7_pin(Some("amd-hash")))]),
+    }
+}
+
+fn rdo_bc7_pin(avx2: Option<&str>) -> RdoOutputPin {
+    RdoOutputPin {
+        no_level: false,
+        payload_sha256: None,
+        avx2: avx2.map(str::to_owned),
+    }
+}
+
+fn assert_rdo_pin_rejected(file: &Path, now: RdoPins, can_record_bc7: bool, expected: &str) {
+    let before = std::fs::read(file).unwrap();
+    let result = std::panic::catch_unwind(|| check_rdo_pins(file, now, can_record_bc7));
+    assert!(
+        std::fs::read(file).unwrap() == before,
+        "rejected pin rewrote the file"
+    );
+    let panic = result.expect_err("pin update should have been rejected");
+    let message = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap();
+    assert!(message.contains(expected), "{message}");
+}
+
+#[test]
+fn rdo_pin_intel_refuses_a_new_id() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("rdo.json");
+    check_rdo_pins(&file, rdo_pin_sample(), true);
+    let mut now = rdo_pin_sample();
+    now.rdo_encode_id = "test-t2".into();
+    now.outputs.insert("bc7_existing".into(), rdo_bc7_pin(None));
+    assert_rdo_pin_rejected(
+        &file,
+        now,
+        false,
+        "record RDO ID test-t2 on an AMD AVX2 machine",
+    );
+}
+
+#[test]
+fn rdo_pin_intel_refuses_a_new_bc7_fixture() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("rdo.json");
+    check_rdo_pins(&file, rdo_pin_sample(), true);
+    let mut now = rdo_pin_sample();
+    now.outputs.insert("bc7_existing".into(), rdo_bc7_pin(None));
+    now.outputs.insert("bc7_new".into(), rdo_bc7_pin(None));
+    assert_rdo_pin_rejected(
+        &file,
+        now,
+        false,
+        "bc7_new: record payload_sha256@avx2 on an AMD AVX2 machine",
+    );
+}
+
+#[test]
+fn rdo_pin_same_id_rewrite_keeps_amd_hashes() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("rdo.json");
+    let mut old = rdo_pin_sample();
+    old.outputs
+        .insert("bc7_second".into(), rdo_bc7_pin(Some("second-amd-hash")));
+    check_rdo_pins(&file, old, true);
+    let mut now = rdo_pin_sample();
+    now.table_sha256 = "new-table".into();
+    now.outputs.insert("bc7_existing".into(), rdo_bc7_pin(None));
+    now.outputs.insert("bc7_second".into(), rdo_bc7_pin(None));
+    check_rdo_pins(&file, now, false);
+    let recorded: RdoPins = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(recorded.table_sha256, "new-table");
+    assert_eq!(
+        recorded.outputs["bc7_existing"].avx2.as_deref(),
+        Some("amd-hash")
+    );
+    assert_eq!(
+        recorded.outputs["bc7_second"].avx2.as_deref(),
+        Some("second-amd-hash")
+    );
+}
+
+#[test]
+fn rdo_pin_weights_change_requires_an_id_bump() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("rdo.json");
+    check_rdo_pins(&file, rdo_pin_sample(), true);
+    let mut now = rdo_pin_sample();
+    now.bc1_strong_weights_sha256 = Some("changed-weights".into());
+    assert_rdo_pin_rejected(
+        &file,
+        now,
+        true,
+        "bc1_strong_weights_sha256 changed; move the RDO ID",
+    );
+}
+
+fn can_record_rdo_bc7_hashes() -> bool {
+    if encoders_sys::skip_byte_pins() || engine::manifest::dispatched_isa() != "avx2" {
+        return false;
+    }
+    // CPUID leaf 0 returns the vendor string in EBX, EDX, ECX.
+    let vendor = std::arch::x86_64::__cpuid(0);
+    [
+        vendor.ebx.to_le_bytes(),
+        vendor.edx.to_le_bytes(),
+        vendor.ecx.to_le_bytes(),
+    ] == [*b"Auth", *b"enti", *b"cAMD"]
+}
+
+fn bc1_strong_weights_sha256() -> String {
+    let mut hash = Sha256::new();
+    for bits in bcrdo::bc1_strong_weight_bits() {
+        hash.update(bits.to_le_bytes());
+    }
+    hex::encode(hash.finalize())
 }
 
 #[test]
@@ -872,7 +1024,7 @@ fn rdo_outputs_are_pinned_or_the_rdo_id_moved() {
     );
 
     let records = Manifest::at(&out).read().unwrap();
-    let skip_bc7 = encoders_sys::skip_byte_pins() || engine::manifest::dispatched_isa() != "avx2";
+    let can_record_bc7 = can_record_rdo_bc7_hashes();
     let mut outputs = BTreeMap::new();
     for (name, path, format, no_level) in jobs {
         let key = engine::manifest::output_key(&out, &path);
@@ -903,7 +1055,7 @@ fn rdo_outputs_are_pinned_or_the_rdo_id_moved() {
         let pin = RdoOutputPin {
             no_level,
             payload_sha256: (format != Format::Bc7).then(hash),
-            avx2: (format == Format::Bc7 && !skip_bc7).then(hash),
+            avx2: (format == Format::Bc7 && can_record_bc7).then(hash),
         };
         assert!(outputs.insert(name, pin).is_none());
     }
@@ -926,11 +1078,13 @@ fn rdo_outputs_are_pinned_or_the_rdo_id_moved() {
         RdoPins {
             rdo_encode_id: RDO_ENCODE_ID.into(),
             table_sha256: TABLE_SHA256.into(),
+            bc1_strong_weights_sha256: Some(bc1_strong_weights_sha256()),
             liblz4_version: lz4f::liblz4_version(),
             independent_above: lz4f::INDEPENDENT_ABOVE,
             lambdas,
             outputs,
         },
+        can_record_bc7,
     );
 }
 

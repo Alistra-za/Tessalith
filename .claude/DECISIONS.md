@@ -2829,4 +2829,5 @@ RDO prices encoded texture bytes using Pack's LZ4 entry rule.
   and `--ev --property rdo` covers any job with a lambda or a recorded RDO ID. Move the ID when the pass, a
   guard, a stream unit, output-affecting table values, liblz4 or Pack's entry rule changes, and rerun the pin
   that checks every shipped lambda's bits or absence, liblz4's version, Pack's threshold and the fixture
-  payloads, with BC7 hashes checked only on AMD AVX2 (JC2).
+  payloads. A change to the BC1 Strong filter's pinned weight bits also moves the ID. Recording a new ID or
+  missing BC7 hash requires AMD AVX2 (JC2). A same-ID rewrite on a host that skips BC7 keeps its recorded hashes.

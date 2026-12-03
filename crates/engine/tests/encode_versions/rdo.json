@@ -1,6 +1,7 @@
 {
   "rdo_encode_id": "lz4n-u64k-r64k-s2048-t2",
   "table_sha256": "c9fe394fc791b5fec1ce9c311840989d4602cb2452b4fc752b74459dcce129d0",
+  "bc1_strong_weights_sha256": "9cc4f4b28d7cd737d42f21858f00ed3538085eccb86fa831da713881b13fda19",
   "liblz4_version": 11101,
   "independent_above": 262144,
   "lambdas": {
