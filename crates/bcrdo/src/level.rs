@@ -3,7 +3,7 @@
 use crate::{core, guard, smooth, Cancelled, Format, Spec};
 use rayon::prelude::*;
 
-const GRID: usize = 65_536;
+pub(crate) const GRID: usize = 65_536;
 
 /// The level's location in the full export, including its header and any levels the caller skips.
 #[derive(Clone, Copy, Debug)]

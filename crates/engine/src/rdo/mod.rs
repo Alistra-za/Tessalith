@@ -154,6 +154,32 @@ pub fn lambda(p: &Profile) -> Option<(RdoClass, f32)> {
     lambda_in(active_table(), p)
 }
 
+/// Bound the heap used by the search units for the largest mip without building a DDS layout.
+pub(crate) fn search_scratch_bytes(p: &Profile, (mut w, mut h): (u32, u32), workers: usize) -> u64 {
+    if workers == 0 || w < 4 || h < 4 {
+        return 0;
+    }
+    let Some((class, lambda)) = lambda(p) else {
+        return 0;
+    };
+    let format = spec(p, class, lambda).format;
+    let bytes = |w: u32, h: u32| {
+        u64::from(w.div_ceil(4)) * u64::from(h.div_ceil(4)) * format.block_bytes() as u64
+    };
+    let largest = bytes(w, h);
+    let cutoff = lz4f::INDEPENDENT_ABOVE as u64;
+    // Use the larger DX10 header for the cutoff and stop as soon as the chain crosses it.
+    let mut entry = 148 + largest;
+    for _ in 1..crate::mips::level_count(w, h, &p.mips.levels) {
+        if entry > cutoff {
+            break;
+        }
+        (w, h) = ((w / 2).max(1), (h / 2).max(1));
+        entry += bytes(w, h);
+    }
+    bcrdo::core::search_scratch_bytes(format, largest, entry > cutoff, workers)
+}
+
 /// Note LP: whether the preset chain and user config resolve an RDO value above Off for any subtype.
 /// The project config can select the preset as it does in planning.
 pub fn set_below_project(

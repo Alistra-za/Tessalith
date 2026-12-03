@@ -32,6 +32,32 @@ const CHAIN_DEPTH: usize = 32;
 const MAX_MRU: usize = 16_384 / 8;
 const MAX_SOURCES: usize = MAX_MRU + 3;
 const BC7_MAX_SOURCES: usize = 8192 / 16 + 3;
+const DEDUPE_ENTRIES: usize = 4096;
+
+/// Heap scratch for the search units that can run together in the largest mip.
+pub fn search_scratch_bytes(
+    format: Format,
+    level_bytes: u64,
+    independent: bool,
+    workers: usize,
+) -> u64 {
+    let grid = crate::level::GRID as u64;
+    let units = if independent {
+        // An offset mip can straddle one more grid cell than a grid-aligned mip.
+        (level_bytes.div_ceil(grid) + 1).min(workers as u64)
+    } else {
+        1
+    };
+    let heads = (1 << HASH_BITS) * size_of::<u32>();
+    let dedupe = DEDUPE_ENTRIES * size_of::<(u64, u32)>();
+    let palettes = if matches!(format, Format::Bc1 | Format::Bc3) {
+        PalCache::N * size_of::<PalEntry>()
+    } else {
+        0
+    };
+    // Every encoded byte is in at most one live unit's previous-link table.
+    units * (heads + dedupe + palettes) as u64 + level_bytes * size_of::<u32>() as u64
+}
 
 const BC1: [Slot; 1] = [Slot {
     off: 0,
@@ -175,8 +201,9 @@ impl Lim {
 /// BC1 palettes by their 4 endpoint bytes (direct-mapped; a pure function of the key, so a hit is exact). Many
 /// candidates share a source's endpoints (every span at o = 0 of 4 bytes or more).
 type Bc1Pal = ([[[i32; 3]; 4]; 2], bool);
+type PalEntry = (u32, bool, Bc1Pal);
 struct PalCache {
-    ent: Vec<(u32, bool, Bc1Pal)>,
+    ent: Vec<PalEntry>,
 }
 
 impl PalCache {
@@ -654,8 +681,7 @@ pub fn run_unit(
     let (k_sources, k_cap) = search_limits(spec.format);
     let mut mrus = [Mru::EMPTY; 2];
     // Dedupe table: stamp per entry so it never needs clearing.
-    const DT: usize = 4096;
-    let mut dedupe = vec![(0u64, 0u32); DT];
+    let mut dedupe = vec![(0u64, 0u32); DEDUPE_ENTRIES];
     let mut stamp: u32 = 0;
     let mut st = Stats::default();
     // The continuation state: source position of the byte after the previous symbol's final match, if it ended there.
@@ -783,7 +809,7 @@ pub fn run_unit(
                                     best_t: &mut f32,
                                     best: &mut Option<([u8; MAXL], Option<usize>)>,
                                     st: &mut Stats| {
-                    let slot_i = (h as usize) & (DT - 1);
+                    let slot_i = (h as usize) & (DEDUPE_ENTRIES - 1);
                     if dedupe[slot_i] == (h, stamp) {
                         hit!(Hit::Duplicate);
                         return;

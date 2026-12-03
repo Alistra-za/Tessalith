@@ -923,8 +923,9 @@ fn polyphase_tap_bytes(
 /// non-box filter's intermediate and 32 B/texel for a resize (64 when an axis grows), both on the input's size,
 /// plus a non-box filter's tap tables ([`polyphase_tap_bytes`]), plus, for complex grass, one more float chain (both half chains and the stacked chain are live together in `grass::build`), plus, with
 /// `mips.anti_ringing` on a Mitchell or Kaiser job, the footprint bounds of its largest step ([`anti_ringing_bytes`]),
-/// plus, with `mips.coverage_rank = tent` where coverage preservation applies, the ranked fit's peak ([`rank_bytes`]).
-fn job_bytes(job: &ResolvedJob) -> u64 {
+/// plus, with `mips.coverage_rank = tent` where coverage preservation applies, the ranked fit's peak ([`rank_bytes`]),
+/// plus the RDO search scratch for eligible encodes. Checks pass zero search workers.
+fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
     let p = &job.profile;
     let own = input_dims(&job.input);
     let dims = job_dims(job, own);
@@ -1021,7 +1022,8 @@ fn job_bytes(job: &ResolvedJob) -> u64 {
             let output = if dj.kind == GrassStack { 2 } else { 1 };
             texels * 16 * (colour + 1 + detail + output)
         });
-        texels * (filter + resize) + taps + grass + derived + lengths + ringing + rank
+        let rdo = crate::rdo::search_scratch_bytes(p, to, search_workers);
+        texels * (filter + resize) + taps + grass + derived + lengths + ringing + rank + rdo
     });
     // DECISIONS DS8: a cube holds every source plus three float cubes of its face size (base, blur copy, mip chain).
     let cube = job.cube.as_ref().map_or(0, |c| {
@@ -4126,7 +4128,8 @@ impl Engine {
             }
         }
 
-        let budget = Budget::new(budget_limit(req), pool.current_num_threads());
+        let workers = pool.current_num_threads();
+        let budget = Budget::new(budget_limit(req), workers);
         let state = Mutex::new(summary);
         // Admission runs on the calling thread (outside the pool) and only spawns admitted files, so no pool thread
         // ever blocks on the budget. A pool thread blocked in `acquire` while its nested band-parallel encode stole
@@ -4144,7 +4147,12 @@ impl Engine {
                 }
                 let est = {
                     let _span = profile::span(Timing::RunAdmitEstimate);
-                    job_bytes(job)
+                    let search_workers = if matches!(work, Work::Encode(..)) {
+                        workers
+                    } else {
+                        0
+                    };
+                    job_bytes(job, search_workers)
                 };
                 {
                     let _span = profile::span(Timing::RunAdmitWait);
@@ -5025,6 +5033,10 @@ mod tests {
         }
     }
 
+    fn job_bytes(job: &ResolvedJob) -> u64 {
+        super::job_bytes(job, 1)
+    }
+
     /// Note BB: complex grass holds both half chains and the stacked chain at once, one float chain (16 B/texel ×
     /// 1.34) more than the generic model; about 1.33x the generic admission.
     #[test]
@@ -5037,6 +5049,28 @@ mod tests {
         assert_eq!(grass, generic + 32 * 64 * 16 * 134 / 100);
         let ratio = grass as f64 / input_bytes(32, 64) as f64;
         assert!((1.3..=1.5).contains(&ratio), "{ratio}");
+    }
+
+    #[test]
+    fn job_bytes_counts_rdo_search_scratch() {
+        let d = tempfile::tempdir().unwrap();
+        let mut j = png_job(d.path(), "a.png", (16, 16), Subtype::Diffuse);
+        j.profile.format = crate::config::Format::Bc7;
+        j.profile.mips.filter = MipFilter::Box;
+        j.profile.encoder.rdo = crate::config::RdoLevel::Off;
+        let off = job_bytes(&j);
+        assert_eq!(off, input_bytes(16, 16));
+        j.profile.encoder.rdo = crate::config::RdoLevel::Balanced;
+        assert!(crate::rdo::lambda(&j.profile).is_some());
+        let scratch = job_bytes(&j) - off;
+        // The hash heads, per-byte links for 16 BC7 blocks, and stamped dedupe entries.
+        let minimum = (65_536 * size_of::<u32>()
+            + 16 * 16 * size_of::<u32>()
+            + 4096 * size_of::<(u64, u32)>()) as u64;
+        assert!(
+            scratch >= minimum,
+            "RDO charged {scratch} scratch bytes, expected at least {minimum}"
+        );
     }
 
     /// Generic admission (kept from the Note BB layered tests): a job larger than the whole budget is admitted alone,
