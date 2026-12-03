@@ -117,7 +117,7 @@ A different file that is already there is never replaced on its own. **Overwrite
 1. Click **Choose…** beside **Folder** and pick the folder that holds `meshes`, `textures` and the rest. An empty **Name** becomes its name and an empty **Destination** `<folder> packed` beside it; change either if you like.
 2. Set **Largest archive** in GB. The game can't load an archive over 2 GB, so more than 2 is refused, and 2 keeps a small margin.
 3. Pick **LZ4** (smaller; the folders the game's own archives keep uncompressed stay as they are, [which ones](CLI-Reference.md#sdc-bsa-create)) or **Not compressed** (every file as it is).
-4. Click **Create**. While it runs, its progress and **Cancel** show on both tabs.
+4. Click **Create**. Both tabs show progress while packing and **Cancel** while the job runs.
 
 ![The Create tab with a folder chosen, two Exclude rules, one Except rule and one file picked to leave out.](../img/gui/GUI-Main-Window/archives-create.png)
 
@@ -125,4 +125,4 @@ Files fill `<Name>.bsa` first; textures that don't fit go to `<Name> - Textures.
 
 To leave files out, type rules in **Exclude**, one per line: `*.psd` matches a file name in any folder, `source\**` everything below `source`. **Except** packs files a rule matched anyway, for example `thismodsupports.json` when `*.json` is excluded. Tessalith keeps both lists in `gui.toml` each time you click **Create**. **Exclude file…** leaves out one file you pick, for the next run only, even when an **Except** rule matches it. Nothing is counted before the run: the result lists each file left out as `<path> (excluded)`.
 
-The result shows each archive with its size, files and flags; **Open** shows it in **Browse and extract**. If a file at one of the archive names wasn't written by Tessalith, or you changed it, no archives or plugins are written. Move the files listed in the result and create again. To pack only the textures of your export, use [Pack](GUI-Review-and-Export.md#packing-the-export-into-bsas) instead.
+Create asks before replacing or removing existing archives and lists their names, sizes, times and reasons. Click **Replace N files** to approve the list or **Keep them** to end the run without publishing. Packing can find more existing archives and prompt again. A folder, link or file that first appears during packing blocks Create at an archive name the run will write. At a stale archive name, Create keeps the entry and warns. [Loader plugins follow their own rules.](CLI-Reference.md#sdc-bsa-create) The result lists replacements and each archive's size, files and flags. **Open** shows it in **Browse and extract**. For textures only, use [Pack](GUI-Review-and-Export.md#packing-the-export-into-bsas). <!-- D:IL9 -->

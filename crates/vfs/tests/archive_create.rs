@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use vfs::archive::{
     check_exclude, create, exclude_key, excluded, stored_by_rule, Archive, CreateError,
-    CreateOptions, CreateReport, ForeignWhy, Mode,
+    CreateOptions, CreateReport, ForeignFile, ForeignWhy, Mode, OldFile, OldState,
 };
 use vfs::bsa_hash::file_hash;
 use vfs::bsa_write::{Body, Entry, Layout, NameError, Tally};
@@ -115,11 +115,11 @@ fn opts_for(input: &Path, dest: &Path) -> CreateOptions {
 }
 
 fn run(o: &CreateOptions) -> Result<CreateReport, CreateError> {
-    create(o, &|| false, &mut |_| {})
+    create(o, &|| false, &mut |_| {}, &mut |_| true)
 }
 
 fn hooked(o: &CreateOptions, hooks: TestHooks) -> Result<CreateReport, CreateError> {
-    create_with_hooks(o, &|| false, &mut |_| {}, hooks)
+    create_with_hooks(o, &|| false, &mut |_| {}, &mut |_| true, hooks)
 }
 
 /// Hooks that run `f` when the run reaches `step`.
@@ -264,7 +264,10 @@ fn usage(r: Result<CreateReport, CreateError>) -> String {
 fn everything_fits_in_one_archive() {
     let fx = Fx::new();
     let files: BTreeMap<String, Vec<u8>> = mod_folder(&fx.input).into_iter().collect();
-    let report = run(&fx.opts()).unwrap();
+    let report = ask_with(&fx.opts(), TestHooks::default(), &mut |_| {
+        panic!("no archives at destination")
+    })
+    .unwrap();
     // 7 files of 2,000 + 300 i bytes: 20,300 bytes, 19.8 KiB.
     let kib = |b: u64| format!("{:.1} KiB", b as f64 / 1024.0);
     assert_eq!(report.pack.packed_loose_bytes, 20_300);
@@ -277,6 +280,7 @@ fn everything_fits_in_one_archive() {
     );
     let nothing = CreateReport {
         pack: Default::default(),
+        replaced: Vec::new(),
     };
     assert_eq!(nothing.saving_line(), None);
     let r = report.pack;
@@ -503,77 +507,48 @@ fn a_changed_recorded_archive_stops_the_run_and_a_changed_stale_one_is_kept() {
     let fx = Fx::new();
     let o = two_mains(&fx);
     run(&o).unwrap();
-    assert_eq!(root_names(&fx.dest), ["X.bsa", "X1.bsa", "X1.esp"]);
     let ours = fx.read("X.bsa");
     let x1 = fx.read("X1.bsa");
-
-    // Both archives changed by hand: the run lists both, and changes neither.
     let hand = noise(ours.len(), 99);
     let hand1 = noise(x1.len() + 7, 98);
-    std::fs::write(fx.dest.join("X.bsa"), &hand).unwrap();
-    std::fs::write(fx.dest.join("X1.bsa"), &hand1).unwrap();
-    let e = run(&o).unwrap_err();
-    match &e {
-        CreateError::Foreign(v) => {
-            let got: Vec<(&str, &Path, ForeignWhy, Option<u64>)> = v
-                .iter()
-                .map(|f| {
-                    (
-                        f.name.as_str(),
-                        f.path.as_path(),
-                        f.why,
-                        f.seen.as_ref().map(|s| s.len),
-                    )
-                })
-                .collect();
-            assert_eq!(
-                got,
-                [
-                    (
-                        "X.bsa",
-                        fx.dest.join("X.bsa").as_path(),
-                        ForeignWhy::Changed,
-                        Some(hand.len() as u64)
-                    ),
-                    (
-                        "X1.bsa",
-                        fx.dest.join("X1.bsa").as_path(),
-                        ForeignWhy::Changed,
-                        Some(hand1.len() as u64)
-                    ),
-                ]
-            );
-        }
-        other => panic!("want Foreign, got {other:?}"),
-    }
-    assert_eq!(
-        e.to_string(),
-        format!(
-            "2 files are in the way:\n{}: changed since Tessalith wrote it\n{}: changed since Tessalith wrote it",
-            fx.dest.join("X.bsa").display(),
-            fx.dest.join("X1.bsa").display()
-        )
-    );
-    assert_eq!(fx.read("X.bsa"), hand);
-    assert_eq!(fx.read("X1.bsa"), hand1);
+    put(&fx, "X.bsa", &hand);
+    put(&fx, "X1.bsa", &hand1);
+    let record = std::fs::read(fx.record_path()).unwrap();
 
-    // X.bsa restored; X1.bsa keeps the hand-written bytes and is no longer needed.
-    std::fs::write(fx.dest.join("X.bsa"), &ours).unwrap();
-    fx.remove(r"meshes\a\b.nif");
-    let r = run(&o).unwrap().pack;
-    assert_eq!(fx.read("X1.bsa"), hand1);
-    assert_eq!(fx.read("X.bsa"), ours);
-    assert!(
-        r.warnings
-            .iter()
-            .any(|w| w
-                == "X1.bsa is no longer written and was changed by something else; it was kept"),
-        "{:?}",
-        r.warnings
-    );
-    assert_eq!(fx.record_files(), ["X.bsa"]);
-    assert_eq!(r.removed, ["X1.esp"]);
-    assert_eq!(root_names(&fx.dest), ["X.bsa", "X1.bsa"]);
+    for stale in [false, true] {
+        if stale {
+            put(&fx, "X.bsa", &ours);
+            fx.remove(r"meshes\a\b.nif");
+        }
+        let mut asked = Vec::new();
+        let e = ask_with(&o, TestHooks::default(), &mut |rows| {
+            asked.extend_from_slice(rows);
+            false
+        })
+        .unwrap_err();
+        let why_main = if stale {
+            ForeignWhy::Recorded
+        } else {
+            ForeignWhy::Changed
+        };
+        assert_eq!(
+            names_and_reasons(&asked),
+            [("X.bsa", why_main), ("X1.bsa", ForeignWhy::Changed)]
+        );
+        assert_eq!(asked[1].path, fx.dest.join("X1.bsa"));
+        assert_eq!(
+            asked[1].seen.as_ref().map(|s| s.len),
+            Some(hand1.len() as u64)
+        );
+        assert!(matches!(e, CreateError::Declined(rows) if rows == asked));
+        assert_eq!(fx.read("X1.bsa"), hand1);
+        assert_eq!(
+            fx.read("X.bsa"),
+            if stale { &ours } else { &hand }.as_slice()
+        );
+        assert_eq!(std::fs::read(fx.record_path()).unwrap(), record);
+        assert_eq!(fx.read("X1.esp"), BLANK_PLUGIN);
+    }
 }
 
 /// Makes `link` a junction to `target` (no privilege needed); `false` when the system refuses.
@@ -1105,21 +1080,21 @@ fn an_unrecorded_archive_in_the_way_stops_the_run() {
     mod_folder(&fx.input);
     std::fs::create_dir_all(&fx.dest).unwrap();
     std::fs::write(fx.dest.join("X.bsa"), [1, 2, 3, 4, 5]).unwrap();
-    let e = run(&fx.opts()).unwrap_err();
+    let e = ask_with(&fx.opts(), TestHooks::default(), &mut |_| false).unwrap_err();
     match &e {
-        CreateError::Foreign(v) => {
+        CreateError::Declined(v) => {
             assert_eq!(v.len(), 1, "{v:?}");
             assert_eq!(v[0].name, "X.bsa");
             assert_eq!(v[0].path, fx.dest.join("X.bsa"));
             assert_eq!(v[0].why, ForeignWhy::NotOurs);
             assert_eq!(v[0].seen.as_ref().map(|s| s.len), Some(5));
         }
-        other => panic!("want Foreign, got {other:?}"),
+        other => panic!("want Declined, got {other:?}"),
     }
     assert_eq!(
         e.to_string(),
         format!(
-            "1 file is in the way:\n{}: not written by Tessalith",
+            "Not written: these archives are already there:\n  {}: not written by Tessalith",
             fx.dest.join("X.bsa").display()
         )
     );
@@ -1134,12 +1109,12 @@ fn an_unrecorded_archive_in_the_way_stops_the_run() {
     run(&o).unwrap();
     let same = std::fs::read(o.dest.join("X.bsa")).unwrap();
     std::fs::write(fx.dest.join("X.bsa"), &same).unwrap();
-    match run(&fx.opts()) {
-        Err(CreateError::Foreign(v)) => {
+    match ask_with(&fx.opts(), TestHooks::default(), &mut |_| false) {
+        Err(CreateError::Declined(v)) => {
             assert_eq!(v.len(), 1);
             assert_eq!(v[0].why, ForeignWhy::NotOurs);
         }
-        other => panic!("want Foreign, got {other:?}"),
+        other => panic!("want Declined, got {other:?}"),
     }
     assert_eq!(fx.read("X.bsa"), same);
     assert!(!fx.record_path().exists());
@@ -1234,6 +1209,7 @@ fn cancel_leaves_nothing_published() {
         &mut |_| {
             calls.fetch_add(1, Ordering::SeqCst);
         },
+        &mut |_| true,
     );
     assert!(
         matches!(r, Err(CreateError::Pack(PackError::Cancelled))),
@@ -1256,7 +1232,9 @@ fn a_stopped_publish_says_run_the_same_create_again() {
     };
     let e = hooked(&fx.opts(), pause(Step::BeforeTarget(0), plant)).unwrap_err();
     assert!(
-        matches!(&e, CreateError::Pack(PackError::PublishStopped { path, .. }) if *path == at),
+        matches!(&e, CreateError::Moved { cause, old, unrepaired, .. }
+            if matches!(cause.as_ref(), CreateError::Pack(PackError::PublishStopped { path, .. }) if *path == at)
+                && old.is_empty() && unrepaired.is_empty()),
         "{e:?}"
     );
     let text = e.to_string();
@@ -1351,6 +1329,7 @@ fn create_crash_child() {
         &o,
         &|| false,
         &mut |_| {},
+        &mut |_| true,
         TestHooks {
             fault: Fault::Abort(step),
             ..TestHooks::default()
@@ -1450,7 +1429,22 @@ fn a_corrupt_other_record_keeps_stale_outputs() {
     std::fs::write(fx.dest.join("_sdc/pack-other.json"), b"not a record").unwrap();
 
     fx.remove(r"meshes\a\b.nif");
-    let result = run(&o).unwrap();
+    let mut questions = Vec::new();
+    let result = ask_with(&o, TestHooks::default(), &mut |rows| {
+        questions.push(rows.to_vec());
+        true
+    })
+    .unwrap();
+    assert_eq!(questions.len(), 1);
+    assert_eq!(
+        names_and_reasons(&questions[0]),
+        [("X.bsa", ForeignWhy::Recorded)]
+    );
+    assert!(result
+        .pack
+        .warnings
+        .iter()
+        .any(|w| w == "could not check ownership in pack-other.json"));
     assert_eq!(
         std::fs::read(fx.dest.join("X1.bsa")).ok().map(|b| sha(&b)),
         Some(old),
@@ -1470,8 +1464,14 @@ fn create_killed_at_each_step_then_rerun() {
         fx.add(r"textures\a\t.dds", &noise(4000, 2));
         let mut o = fx.opts();
         o.max_size = kill_cap();
+        o.loader_plugin = true;
         run(&o).unwrap();
-        assert_eq!(root_names(&fx.dest), ["X - Textures.bsa", "X.bsa"], "{ctx}");
+        o.loader_plugin = false;
+        assert_eq!(
+            root_names(&fx.dest),
+            ["X - Textures.bsa", "X.bsa", "X.esp"],
+            "{ctx}"
+        );
         let old = listing(&fx.dest);
         std::fs::write(fx.dest.join("notes.txt"), b"mine").unwrap();
         kill_second_input(&fx);
@@ -1890,4 +1890,1408 @@ fn excluded_follows_the_grammar() {
     ));
     assert!(!excluded(&[], &[], &picked, &key(r"meshes\a\one.nifx")));
     assert!(!excluded(&[], &[], &picked, &key(r"x\meshes\a\one.nif")));
+}
+
+fn ask_with(
+    opts: &CreateOptions,
+    hooks: TestHooks,
+    ask: &mut dyn FnMut(&[ForeignFile]) -> bool,
+) -> Result<CreateReport, CreateError> {
+    create_with_hooks(opts, &|| false, &mut |_| {}, ask, hooks)
+}
+
+fn three_archives(fx: &Fx) -> CreateOptions {
+    fx.add(r"meshes\a\a.nif", &noise(6000, 1));
+    fx.add(r"textures\a\a.dds", &noise(6000, 2));
+    fx.add(r"textures\a\b.dds", &noise(6000, 3));
+    let mut o = fx.opts();
+    o.max_size = kill_cap();
+    o
+}
+
+fn put(fx: &Fx, name: &str, bytes: &[u8]) {
+    std::fs::create_dir_all(&fx.dest).unwrap();
+    std::fs::write(fx.dest.join(name), bytes).unwrap();
+}
+
+fn names_and_reasons(rows: &[ForeignFile]) -> Vec<(&str, ForeignWhy)> {
+    rows.iter().map(|r| (r.name.as_str(), r.why)).collect()
+}
+
+#[test]
+fn existing_archives_are_asked_about_before_any_read() {
+    let fx = Fx::new();
+    let opts = three_archives(&fx);
+    run(&opts).unwrap();
+    let old = listing(&fx.dest);
+    let record = std::fs::read(fx.record_path()).unwrap();
+    let mut question = Vec::new();
+    let result = ask_with(
+        &opts,
+        pause(Step::AfterWalk, || {
+            panic!("walk hook reached before decline")
+        }),
+        &mut |rows| {
+            assert!(question.is_empty());
+            question = rows.to_vec();
+            false
+        },
+    );
+    assert_eq!(
+        names_and_reasons(&question),
+        [
+            ("X.bsa", ForeignWhy::Recorded),
+            ("X - Textures.bsa", ForeignWhy::Recorded),
+            ("X1.bsa", ForeignWhy::Recorded)
+        ]
+    );
+    for row in &question {
+        let seen = row.seen.as_ref().unwrap();
+        assert_eq!(seen.len, old[&row.name].len() as u64);
+        assert!(seen.modified.is_some());
+    }
+    assert!(matches!(result, Err(CreateError::Declined(rows)) if rows == question));
+    assert_eq!(listing(&fx.dest), old);
+    assert_eq!(std::fs::read(fx.record_path()).unwrap(), record);
+}
+
+#[test]
+fn yes_replaces_and_removes() {
+    let fx = Fx::new();
+    let opts = three_archives(&fx);
+    run(&opts).unwrap();
+    let old = fx.read("X.bsa");
+    fx.add(r"meshes\a\a.nif", &noise(6000, 15));
+    fx.remove(r"textures\a\a.dds");
+    fx.remove(r"textures\a\b.dds");
+    let result = run(&opts).unwrap();
+    assert_eq!(result.replaced, ["X.bsa"]);
+    assert_eq!(
+        result.pack.removed,
+        ["X1.esp", "X - Textures.bsa", "X1.bsa"]
+    );
+    assert_eq!(fx.record_files(), ["X.bsa"]);
+    assert_ne!(fx.read("X.bsa"), old);
+    assert!(std::fs::read_dir(fx.dest.join("_sdc/displaced"))
+        .unwrap()
+        .next()
+        .is_none());
+}
+
+fn approves_main(fx: &Fx, why: ForeignWhy) {
+    put(fx, "X.bsa", b"an old archive");
+    let mut calls = 0;
+    let result = ask_with(&fx.opts(), TestHooks::default(), &mut |rows| {
+        calls += 1;
+        assert_eq!(names_and_reasons(rows), [("X.bsa", why)]);
+        true
+    });
+    assert_eq!(calls, 1, "{result:?}");
+    assert_eq!(result.unwrap().replaced, ["X.bsa"]);
+    assert_ne!(fx.read("X.bsa"), b"an old archive");
+}
+
+#[test]
+fn a_foreign_main_archive_is_asked_about() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\a.nif", b"previous input");
+    approves_main(&fx, ForeignWhy::NotOurs);
+}
+
+#[test]
+fn a_changed_recorded_archive_is_asked_about() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\a.nif", b"previous input");
+    run(&fx.opts()).unwrap();
+    approves_main(&fx, ForeignWhy::Changed);
+}
+
+#[test]
+fn question_shows_the_spelling_of_the_archive_it_holds() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\a.nif", b"new input");
+    put(&fx, "x.bsa", b"old archive");
+    let error = ask_with(&fx.opts(), TestHooks::default(), &mut |_| false).unwrap_err();
+    let CreateError::Declined(rows) = error else {
+        panic!("expected a question: {error:?}");
+    };
+    assert_eq!(rows[0].path, fx.dest.join("x.bsa"));
+    assert_eq!(rows[0].name, "x.bsa", "the label must match the held path");
+}
+
+fn case_twins_are_refused(written: bool) {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    if !written {
+        fx.remove(r"meshes\a\b.nif");
+    }
+    let first = fx.dest.join("X1.bsa");
+    // A distinct backing file supplies the second entry even on case-insensitive NTFS.
+    let second = fx.root.join("x1.bsa");
+    std::fs::write(&second, b"user archive").unwrap();
+    let first_bytes = std::fs::read(&first).unwrap();
+    let record = std::fs::read(fx.record_path()).unwrap();
+    let mut questions = Vec::new();
+    let result = ask_with(
+        &opts,
+        TestHooks {
+            extra_entries: vec![(fx.dest.clone(), second.clone())],
+            before_move: Some(Box::new(|name| {
+                panic!("unexpected move of {name} with two case variants")
+            })),
+            ..TestHooks::default()
+        },
+        &mut |rows| {
+            questions.extend(rows.to_vec());
+            true
+        },
+    );
+    let Err(error @ CreateError::Foreign(_)) = result else {
+        panic!("both case variants must be a hard refusal: {result:?}");
+    };
+    let text = error.to_string();
+    assert!(text.contains(&first.display().to_string()), "{text}");
+    assert!(text.contains(&second.display().to_string()), "{text}");
+    assert!(questions
+        .iter()
+        .all(|r| !r.name.eq_ignore_ascii_case("X1.bsa")));
+    assert_eq!(std::fs::read(first).unwrap(), first_bytes);
+    assert_eq!(std::fs::read(second).unwrap(), b"user archive");
+    assert_eq!(std::fs::read(fx.record_path()).unwrap(), record);
+}
+
+#[test]
+fn case_twins_at_a_stale_archive_name_are_refused() {
+    case_twins_are_refused(false);
+}
+
+#[test]
+fn case_twins_at_a_written_archive_name_are_refused() {
+    case_twins_are_refused(true);
+}
+
+#[test]
+fn the_second_question() {
+    for main_first in [true, false] {
+        let fx = Fx::new();
+        if main_first {
+            fx.add(r"meshes\a\a.nif", b"first archive");
+            run(&fx.opts()).unwrap();
+        }
+        let opts = two_mains(&fx);
+        put(&fx, "X1.bsa", b"late");
+        let old = listing(&fx.dest);
+        let record = std::fs::read(fx.record_path()).ok();
+        let mut calls = Vec::new();
+        let result = ask_with(&opts, TestHooks::default(), &mut |rows| {
+            assert_eq!(rows.len(), 1);
+            calls.push((rows[0].name.clone(), rows[0].why));
+            let main = rows[0].name == "X.bsa";
+            if !main {
+                assert!(
+                    !temps(&fx.dest).is_empty(),
+                    "late question must follow staging"
+                );
+            }
+            main
+        });
+        let late = ("X1.bsa".to_owned(), ForeignWhy::NotOurs);
+        if main_first {
+            assert_eq!(calls, [("X.bsa".into(), ForeignWhy::Recorded), late]);
+        } else {
+            assert_eq!(calls, [late]);
+        }
+        assert!(matches!(result, Err(CreateError::Declined(v)) if v[0].name == "X1.bsa"));
+        assert_eq!(listing(&fx.dest), old);
+        assert_eq!(std::fs::read(fx.record_path()).ok(), record);
+    }
+}
+
+#[test]
+fn a_file_that_appears_during_the_run_is_never_touched() {
+    for initially_folder in [false, true] {
+        let fx = Fx::new();
+        let opts = two_mains(&fx);
+        let dest = fx.dest.join("X1.bsa");
+        if initially_folder {
+            std::fs::create_dir_all(&dest).unwrap();
+        }
+        let hooks = pause(Step::AfterWalk, move || {
+            if initially_folder {
+                std::fs::remove_dir(&dest).unwrap();
+            }
+            std::fs::write(&dest, b"appeared").unwrap();
+        });
+        let result = ask_with(&opts, hooks, &mut |_| panic!("unseen file was offered"));
+        assert!(
+            matches!(&result, Err(CreateError::Foreign(v)) if names_and_reasons(v) == [("X1.bsa", ForeignWhy::NotOurs)]),
+            "{result:?}"
+        );
+        assert_eq!(fx.read("X1.bsa"), b"appeared");
+        assert!(!fx.record_path().exists());
+    }
+}
+
+#[test]
+fn hard_refusals_come_before_the_second_question() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    put(&fx, "X.bsa", b"early");
+    put(&fx, "X1.bsa", b"late");
+    let mut calls = 0;
+    let result = ask_with(&opts, TestHooks::default(), &mut |rows| {
+        calls += 1;
+        assert_eq!(names_and_reasons(rows), [("X.bsa", ForeignWhy::NotOurs)]);
+        put(&fx, "X.bsa", b"changed after question");
+        true
+    });
+    assert_eq!(calls, 1, "{result:?}");
+    assert!(
+        matches!(&result, Err(CreateError::Foreign(v)) if names_and_reasons(v) == [("X.bsa", ForeignWhy::Changed)]),
+        "{result:?}"
+    );
+    assert_eq!(fx.read("X.bsa"), b"changed after question");
+    assert_eq!(fx.read("X1.bsa"), b"late");
+    assert!(!fx.record_path().exists());
+}
+
+#[test]
+fn an_appeared_written_archive_with_missing_time_is_refused() {
+    refuses_appeared_archive_with_missing_time(false);
+}
+
+#[test]
+fn an_appeared_stale_archive_with_missing_time_is_refused() {
+    refuses_appeared_archive_with_missing_time(true);
+}
+
+fn refuses_appeared_archive_with_missing_time(stale: bool) {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    if stale {
+        run(&opts).unwrap();
+        std::fs::remove_file(fx.dest.join("X.bsa")).unwrap();
+        std::fs::remove_file(fx.dest.join("X1.bsa")).unwrap();
+        fx.remove(r"meshes\a\b.nif");
+    }
+    let record = std::fs::read(fx.record_path()).ok();
+    let appeared = fx.dest.join("X1.bsa");
+    let mut hooks = pause(Step::AfterWalk, move || {
+        std::fs::write(&appeared, b"appeared").unwrap();
+    });
+    hooks.hide_modified = true;
+    let result = ask_with(&opts, hooks, &mut |_| panic!("unseen file was offered"));
+    assert!(
+        matches!(&result, Err(CreateError::Foreign(v)) if
+            names_and_reasons(v) == [("X1.bsa", ForeignWhy::Changed)] &&
+            v[0].seen.as_ref().unwrap().modified.is_none()),
+        "{result:?}"
+    );
+    assert_eq!(fx.read("X1.bsa"), b"appeared");
+    assert!(!fx.dest.join("X.bsa").exists());
+    assert_eq!(std::fs::read(fx.record_path()).ok(), record);
+}
+
+#[test]
+fn a_missing_time_is_never_a_match() {
+    for name in ["X.bsa", "X1.bsa"] {
+        let fx = Fx::new();
+        let opts = two_mains(&fx);
+        put(&fx, name, b"cannot compare time");
+        let hooks = TestHooks {
+            hide_modified: true,
+            ..TestHooks::default()
+        };
+        let result = ask_with(&opts, hooks, &mut |_| panic!("time is missing"));
+        assert!(
+            matches!(&result, Err(CreateError::Foreign(v)) if
+            names_and_reasons(v) == [(name, ForeignWhy::Changed)] &&
+            v[0].seen.as_ref().unwrap().modified.is_none()),
+            "{result:?}"
+        );
+        assert_eq!(fx.read(name), b"cannot compare time");
+        assert!(!fx.record_path().exists());
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn a_case_changed_own_record_is_not_a_sibling() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    let record = fx.record_path();
+    let temporary = record.with_extension("tmp");
+    let uppercase = record.with_file_name("PACK-X.JSON");
+    std::fs::rename(&record, &temporary).unwrap();
+    std::fs::rename(&temporary, &uppercase).unwrap();
+    assert!(record.is_file(), "the destination must be case-insensitive");
+    assert!(std::fs::read_dir(record.parent().unwrap())
+        .unwrap()
+        .any(|entry| entry.unwrap().file_name() == "PACK-X.JSON"));
+
+    fx.remove(r"meshes\a\b.nif");
+    let mut questions = Vec::new();
+    let report = ask_with(&opts, TestHooks::default(), &mut |rows| {
+        questions.push(rows.to_vec());
+        true
+    })
+    .unwrap();
+    assert_eq!(report.pack.removed, ["X1.esp", "X1.bsa"]);
+    assert_eq!(questions.len(), 1);
+    assert_eq!(
+        names_and_reasons(&questions[0]),
+        [
+            ("X.bsa", ForeignWhy::Recorded),
+            ("X1.bsa", ForeignWhy::Recorded)
+        ]
+    );
+    assert!(questions[0].iter().all(|row| row.also_listed_by.is_empty()));
+    assert!(report
+        .pack
+        .warnings
+        .iter()
+        .all(|w| !w.to_ascii_lowercase().contains("pack-x.json")));
+    assert!(!fx.dest.join("X1.bsa").exists());
+    assert_eq!(fx.record_files(), ["X.bsa"]);
+}
+
+#[test]
+fn a_shorter_pack_keeps_a_stale_archive_claimed_by_a_case_variant_record() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    let old = fx.read("X1.bsa");
+    let own = fx.record_path();
+    let peer = fx.root.join("PACK-X.JSON");
+    let peer_bytes = std::fs::read(&own).unwrap();
+    std::fs::write(&peer, &peer_bytes).unwrap();
+    fx.add(r"textures\a\a.dds", b"one texture");
+    let report = vfs::pack::pack_with_hooks(
+        &PackOptions {
+            input: fx.input.clone(),
+            name: opts.name,
+            dest: fx.dest.clone(),
+            max_size: opts.max_size,
+            keep_main_free: false,
+            loader_plugin: false,
+        },
+        &|| false,
+        &mut |_| {},
+        TestHooks {
+            extra_entries: vec![(own.parent().unwrap().to_path_buf(), peer.clone())],
+            ..TestHooks::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(fx.dest.join("X1.bsa")).ok(), Some(old));
+    assert!(!report.removed.iter().any(|name| name == "X1.bsa"));
+    assert_eq!(fx.record_files(), ["X - Textures.bsa"]);
+    assert_eq!(std::fs::read(peer).unwrap(), peer_bytes);
+}
+
+#[test]
+fn a_candidate_that_vanished_is_an_empty_name() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    fx.remove(r"meshes\a\b.nif");
+    let gone = fx.dest.join("X1.bsa");
+    let result = ask_with(
+        &opts,
+        pause(Step::AfterWalk, move || {
+            std::fs::remove_file(&gone).unwrap()
+        }),
+        &mut |rows| {
+            assert_eq!(
+                names_and_reasons(rows),
+                [
+                    ("X.bsa", ForeignWhy::Recorded),
+                    ("X1.bsa", ForeignWhy::Recorded)
+                ]
+            );
+            true
+        },
+    )
+    .unwrap();
+    assert_eq!(result.replaced, ["X.bsa"]);
+    assert_eq!(result.pack.removed, ["X1.esp"]);
+    assert_eq!(fx.record_files(), ["X.bsa"]);
+
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    put(&fx, "X1.bsa", b"gone before the exclusive open");
+    let result = ask_with(&opts, TestHooks::default(), &mut |rows| {
+        assert_eq!(names_and_reasons(rows), [("X1.bsa", ForeignWhy::NotOurs)]);
+        std::fs::remove_file(&rows[0].path).unwrap();
+        true
+    })
+    .unwrap();
+    assert!(result.replaced.is_empty());
+    assert!(result.pack.removed.is_empty());
+    assert_eq!(fx.record_files(), ["X.bsa", "X1.bsa", "X1.esp"]);
+    assert_eq!(
+        contents(&fx.dest.join("X1.bsa"))[r"meshes\a\b.nif"],
+        noise(5000, 2)
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn a_held_archive_stops_the_run_before_anything_changes() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let fx = Fx::new();
+    fx.add(r"meshes\a\a.nif", b"seed");
+    run(&fx.opts()).unwrap();
+    let opts = two_mains(&fx);
+    let at = fx.dest.join("X1.bsa");
+    put(&fx, "X1.bsa", b"locked only during the question");
+    let record = std::fs::read(fx.record_path()).unwrap();
+    let old = listing(&fx.dest);
+    let mut held = None;
+    let result = ask_with(&opts, TestHooks::default(), &mut |rows| {
+        if names_and_reasons(rows) == [("X1.bsa", ForeignWhy::NotOurs)] {
+            held = Some(
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(&at)
+                    .unwrap(),
+            );
+        }
+        true
+    });
+    assert!(
+        matches!(&result, Err(CreateError::Pack(PackError::Io { path, .. })) if path == &at),
+        "{result:?}"
+    );
+    drop(held.take().expect("second question ran"));
+    assert_eq!(std::fs::read(fx.record_path()).unwrap(), record);
+    assert_eq!(listing(&fx.dest), old);
+}
+
+#[test]
+fn a_late_row_that_changes_before_hold_is_refused() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    let bytes = b"unchanged archive bytes";
+    put(&fx, "X1.bsa", bytes);
+    let result = ask_with(&opts, TestHooks::default(), &mut |rows| {
+        assert_eq!(names_and_reasons(rows), [("X1.bsa", ForeignWhy::NotOurs)]);
+        let before = rows[0].seen.as_ref().unwrap().modified.unwrap();
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&rows[0].path)
+            .unwrap();
+        file.set_modified(before - std::time::Duration::from_secs(60))
+            .unwrap();
+        assert_ne!(file.metadata().unwrap().modified().unwrap(), before);
+        true
+    });
+    assert!(
+        matches!(&result, Err(CreateError::Foreign(v)) if names_and_reasons(v) == [("X1.bsa", ForeignWhy::Changed)]),
+        "{result:?}"
+    );
+    assert_eq!(fx.read("X1.bsa"), bytes);
+    assert!(!fx.record_path().exists());
+}
+
+#[test]
+#[cfg(windows)]
+fn a_file_swapped_after_the_last_look_is_not_moved() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\a.nif", b"new");
+    let approved = b"the bytes that got consent";
+    put(&fx, "X.bsa", approved);
+    let path = fx.dest.join("X.bsa");
+    let displaced = fx.dest.join("_sdc/displaced");
+    let hooks = TestHooks {
+        before_let_go: Some(Box::new(move || {
+            let e = std::fs::write(&path, b"an attempted swap").unwrap_err();
+            assert_eq!(e.raw_os_error(), Some(32));
+        })),
+        fail_delete: true,
+        ..TestHooks::default()
+    };
+    let result = hooked(&fx.opts(), hooks);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(contents(&fx.dest.join("X.bsa"))[r"meshes\a\a.nif"], b"new");
+    let aside = only_aside(&displaced, "X.bsa");
+    assert_eq!(std::fs::read(aside).unwrap(), approved);
+}
+
+fn only_aside(displaced: &Path, name: &str) -> PathBuf {
+    let paths: Vec<_> = std::fs::read_dir(displaced)
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join(name))
+        .filter(|path| path.is_file())
+        .collect();
+    assert_eq!(paths.len(), 1, "{paths:?}");
+    paths[0].clone()
+}
+
+#[test]
+fn another_bases_archive_is_left_alone_until_the_run_writes_it() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\a.nif", b"other base");
+    let mut other = fx.opts();
+    other.name = "X1".into();
+    run(&other).unwrap();
+    let peer = fx.dest.join("_sdc/pack-x1.json");
+    let peer_bytes = std::fs::read(&peer).unwrap();
+    let other_bytes = fx.read("X1.bsa");
+    let result = ask_with(&fx.opts(), TestHooks::default(), &mut |_| {
+        panic!("omitted overlapping name")
+    })
+    .unwrap();
+    assert!(!result.pack.warnings.iter().any(|w| w.contains("X1.bsa")));
+    assert_eq!(fx.read("X1.bsa"), other_bytes);
+
+    let opts = two_mains(&fx);
+    let mut calls = Vec::new();
+    let result = ask_with(&opts, TestHooks::default(), &mut |rows| {
+        assert_eq!(rows.len(), 1);
+        calls.push(rows[0].name.clone());
+        if rows[0].name == "X1.bsa" {
+            assert_eq!(rows[0].why, ForeignWhy::NotOurs);
+            assert_eq!(rows[0].also_listed_by, ["pack-x1.json"]);
+        }
+        true
+    });
+    assert_eq!(calls, ["X.bsa", "X1.bsa"], "{result:?}");
+    let report = result.unwrap();
+    assert_eq!(report.replaced, ["X.bsa", "X1.bsa"]);
+    assert!(report
+        .pack
+        .warnings
+        .iter()
+        .any(|w| w.contains("pack-x1.json") && w.contains("X1.bsa")));
+    assert_eq!(std::fs::read(&peer).unwrap(), peer_bytes);
+    let replacement = fx.read("X1.bsa");
+    assert_ne!(replacement, other_bytes);
+
+    fx.remove(r"meshes\a\b.nif");
+    let result = ask_with(&opts, TestHooks::default(), &mut |rows| {
+        assert_eq!(names_and_reasons(rows), [("X.bsa", ForeignWhy::Recorded)]);
+        true
+    })
+    .unwrap();
+    assert_eq!(fx.read("X1.bsa"), replacement);
+    assert!(!result.pack.removed.iter().any(|n| n == "X1.bsa"));
+    assert!(result
+        .pack
+        .warnings
+        .iter()
+        .any(|w| w.contains("pack-x1.json") && w.contains("X1.bsa")));
+    assert_eq!(fx.record_files(), ["X.bsa"]);
+    assert_eq!(std::fs::read(peer).unwrap(), peer_bytes);
+}
+
+fn short_pack(fx: &Fx) -> Result<vfs::pack::PackReport, PackError> {
+    let input = fx.root.join("PackInput");
+    let dds = input.join(r"textures\a\pack.dds");
+    std::fs::create_dir_all(dds.parent().unwrap()).unwrap();
+    std::fs::write(dds, noise(6000, 45)).unwrap();
+    pack(
+        &PackOptions {
+            input,
+            name: "X".into(),
+            dest: fx.dest.clone(),
+            max_size: kill_cap(),
+            keep_main_free: true,
+            loader_plugin: false,
+        },
+        &|| false,
+        &mut |_| {},
+    )
+}
+
+fn moved(error: CreateError) -> (CreateError, Vec<OldFile>, Vec<String>) {
+    match error {
+        CreateError::Moved {
+            cause,
+            old,
+            unrepaired,
+            ..
+        } => (*cause, old, unrepaired),
+        other => panic!("want Moved, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_recorded_archive_that_is_missing_leaves_the_record() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    let old = fx.read("X1.bsa");
+    let name = fx.dest.join("X1.bsa");
+    std::fs::remove_file(&name).unwrap();
+    fx.remove(r"meshes\a\b.nif");
+    let planted = old.clone();
+    let hooks = TestHooks {
+        after_let_go: Some(Box::new(move || std::fs::write(&name, &planted).unwrap())),
+        before_move: Some(Box::new(|_| false)),
+        ..TestHooks::default()
+    };
+    let error = hooked(&opts, hooks).expect_err("move failure");
+    let (_, rows, unrepaired) = moved(error);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].state, OldState::InPlace);
+    assert!(unrepaired.is_empty());
+    assert_eq!(fx.record_files(), ["X1.esp"]);
+    short_pack(&fx).unwrap();
+    assert_eq!(fx.read("X1.bsa"), old);
+}
+
+#[test]
+fn old_recorded_bytes_at_an_emptied_name_are_not_ours() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    let a = fx.read("X.bsa");
+    let b = b"B has different bytes";
+    put(&fx, "X.bsa", b);
+    fx.add(r"meshes\a\a.nif", &noise(6000, 24));
+    let mut reference = opts_for(&fx.input, &fx.root.join("ref"));
+    reference.max_size = opts.max_size;
+    run(&reference).unwrap();
+    let c = std::fs::read(reference.dest.join("X.bsa")).unwrap();
+    assert!(a != b && a != c && c != b);
+    let at = fx.dest.join("X.bsa");
+    let planted = a.clone();
+    let hooks = TestHooks {
+        after_move: Some(Box::new(move |name| {
+            assert_eq!(name, "X.bsa");
+            std::fs::write(&at, &planted).unwrap();
+        })),
+        before_move: Some(Box::new(|n| n == "X.bsa")),
+        ..TestHooks::default()
+    };
+    let (_, rows, _) = moved(hooked(&opts, hooks).unwrap_err());
+    let OldState::KeptAside {
+        kept_at,
+        name_taken: true,
+    } = &rows[0].state
+    else {
+        panic!("{rows:?}");
+    };
+    assert_eq!(std::fs::read(kept_at).unwrap(), b);
+    assert_eq!(fx.record_files(), ["X1.esp"]);
+    short_pack(&fx).unwrap();
+    assert_eq!(fx.read("X.bsa"), a);
+}
+
+#[test]
+fn a_copy_of_the_new_archive_at_an_unreached_name_is_not_ours() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    let old = fx.read("X1.bsa");
+    fx.add(r"meshes\a\b.nif", &noise(6000, 21));
+    let mut reference = opts_for(&fx.input, &fx.root.join("ref"));
+    reference.max_size = opts.max_size;
+    run(&reference).unwrap();
+    let new = std::fs::read(reference.dest.join("X1.bsa")).unwrap();
+    assert_ne!(old, new);
+    let dest = fx.dest.clone();
+    let bytes = new.clone();
+    let hooks = pause(Step::BeforeTarget(0), move || {
+        let staged = temps(&dest)
+            .into_iter()
+            .find(|p| std::fs::read(p).ok().as_ref() == Some(&bytes))
+            .expect("new X1.bsa is staged but not installed");
+        std::fs::copy(staged, dest.join("X1.bsa")).unwrap();
+        std::fs::write(dest.join("X.bsa"), b"occupy first target").unwrap();
+    });
+    let (_, rows, unrepaired) = moved(hooked(&opts, hooks).unwrap_err());
+    assert!(unrepaired.is_empty());
+    assert!(rows.iter().all(|f| matches!(
+        f.state,
+        OldState::KeptAside {
+            name_taken: true,
+            ..
+        }
+    )));
+    assert_eq!(fx.record_files(), ["X1.esp"]);
+    short_pack(&fx).unwrap();
+    assert_eq!(fx.read("X1.bsa"), new);
+}
+
+#[test]
+fn a_publish_that_stops_reports_every_old_file() {
+    let fx = Fx::new();
+    let opts = three_archives(&fx);
+    run(&opts).unwrap();
+    let old = listing(&fx.dest);
+    for (i, name) in [r"meshes\a\a.nif", r"textures\a\a.dds", r"textures\a\b.dds"]
+        .into_iter()
+        .enumerate()
+    {
+        fx.add(name, &noise(6000, 35 + i as u64));
+    }
+    let blocker = fx.dest.join("X - Textures.bsa");
+    let hooks = pause(Step::BeforeTarget(1), move || {
+        std::fs::write(&blocker, b"blocker").unwrap()
+    });
+    let error = hooked(&opts, hooks).unwrap_err();
+    let text = error.to_string();
+    let retry = "Run the same create again to finish.";
+    assert_eq!(text.matches(retry).count(), 1, "{text}");
+    assert!(text.ends_with(retry), "{text}");
+    for name in ["X - Textures.bsa", "X1.bsa"] {
+        assert!(
+            text.contains(&format!("{name} is no longer recorded in pack-x.json.")),
+            "{text}"
+        );
+    }
+    assert!(!text.contains("X.bsa is no longer recorded"), "{text}");
+    let (_, rows, unrepaired) = moved(error);
+    assert!(unrepaired.is_empty());
+    assert_eq!(rows.len(), 3);
+    for (row, name) in rows.iter().zip(["X.bsa", "X - Textures.bsa", "X1.bsa"]) {
+        assert_eq!(row.name, name);
+        assert_eq!(row.live, fx.dest.join(name));
+        let kept = match (&row.state, name) {
+            (OldState::Replaced { kept_at }, "X.bsa") => {
+                assert_ne!(fx.read(name), old[name]);
+                kept_at
+            }
+            (
+                OldState::KeptAside {
+                    kept_at,
+                    name_taken: true,
+                },
+                "X - Textures.bsa",
+            ) => {
+                assert_eq!(fx.read(name), b"blocker");
+                kept_at
+            }
+            (OldState::PutBack { kept_at }, "X1.bsa") => {
+                assert_eq!(fx.read(name), old[name]);
+                kept_at
+            }
+            _ => panic!("{row:?}"),
+        };
+        assert_eq!(std::fs::read(kept).unwrap(), old[name]);
+    }
+    assert_eq!(fx.record_files(), ["X.bsa", "X1.esp"]);
+    assert_eq!(fx.read("X1.esp"), BLANK_PLUGIN);
+}
+
+#[test]
+fn a_later_publish_failure_puts_the_old_archive_back_at_an_emptied_install() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    let old = fx.read("X.bsa");
+    fx.add(r"meshes\a\a.nif", &noise(6000, 35));
+
+    let dest = fx.dest.clone();
+    let new = fx.dest.join("_sdc/relocated.bsa");
+    let relocated = new.clone();
+    let hooks = pause(Step::BeforeTarget(1), move || {
+        std::fs::rename(dest.join("X.bsa"), &relocated).unwrap();
+        std::fs::write(dest.join("X1.bsa"), b"blocker").unwrap();
+    });
+    let (_, rows, unrepaired) = moved(hooked(&opts, hooks).unwrap_err());
+    assert!(unrepaired.is_empty());
+    assert_eq!(rows[0].name, "X.bsa");
+    let OldState::PutBack { kept_at } = &rows[0].state else {
+        panic!(
+            "expected PutBack for the emptied install, got {:?}",
+            rows[0].state
+        );
+    };
+    assert_eq!(fx.read("X.bsa"), old);
+    assert_eq!(std::fs::read(kept_at).unwrap(), old);
+    let new = std::fs::read(new).unwrap();
+    assert_ne!(new, old);
+    assert_eq!(fx.read("X1.bsa"), b"blocker");
+    assert_eq!(fx.record_files(), ["X.bsa", "X1.esp"]);
+    let record = std::fs::read_to_string(fx.record_path()).unwrap();
+    assert!(record.contains(&sha(&new)));
+    assert!(!record.contains(&sha(&old)));
+}
+
+#[test]
+fn recovery_does_not_say_a_missing_record_keeps_the_installed_claim() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    let old = fx.read("X.bsa");
+    fx.add(r"meshes\a\a.nif", &noise(6000, 35));
+    let dest = fx.dest.clone();
+    let record = fx.record_path();
+    let hooks = pause(Step::BeforeTarget(1), move || {
+        std::fs::remove_file(dest.join("X.bsa")).unwrap();
+        std::fs::remove_file(&record).unwrap();
+        std::fs::write(dest.join("X1.bsa"), b"blocker").unwrap();
+    });
+    let error = hooked(&opts, hooks).unwrap_err();
+    let text = error.to_string();
+    assert!(!fx.record_path().exists(), "the record disappeared");
+    assert_eq!(fx.read("X.bsa"), old, "the old archive was put back");
+    assert!(!text.contains("kept the record claim"), "{text}");
+}
+
+#[test]
+fn recovery_names_the_record_releasing_its_claim_and_the_peer() {
+    let fx = Fx::new();
+    let mut peer = fx.opts();
+    peer.name = "X1".into();
+    fx.add(r"meshes\a\a.nif", b"peer archive input");
+    run(&peer).unwrap();
+    let peer_path = fx.dest.join("_sdc/pack-x1.json");
+    let peer_bytes = std::fs::read(&peer_path).unwrap();
+    let old = fx.read("X1.bsa");
+    let opts = two_mains(&fx);
+    let error = hooked(
+        &opts,
+        TestHooks {
+            before_move: Some(Box::new(|_| false)),
+            ..TestHooks::default()
+        },
+    )
+    .unwrap_err();
+    let text = error.to_string();
+    assert!(
+        text.contains("X1.bsa is no longer recorded in pack-x.json"),
+        "{text}"
+    );
+    assert!(text.contains("pack-x1.json still lists it"), "{text}");
+    assert_eq!(fx.read("X1.bsa"), old);
+    assert_eq!(std::fs::read(peer_path).unwrap(), peer_bytes);
+}
+
+#[test]
+fn recovery_does_not_promise_stale_slot_warnings_with_an_incomplete_scan() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    std::fs::write(fx.dest.join("_sdc/pack-unreadable.json"), b"invalid").unwrap();
+    fx.remove(r"meshes\a\b.nif");
+    let error = hooked(
+        &opts,
+        TestHooks {
+            before_move: Some(Box::new(|_| false)),
+            ..TestHooks::default()
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(error, CreateError::Moved { .. }));
+    let text = error.to_string();
+    assert!(!text.contains("successful retry warns"), "{text}");
+}
+
+#[test]
+fn a_failed_repair_says_possibly_still_recorded() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    let old = fx.read("X1.bsa");
+    let record = fx.record_path();
+    let saved = fx.dest.join("_sdc/provisional.saved");
+    let aside = saved.clone();
+    let path = fx.dest.join("X.bsa");
+    let hooks = pause(Step::BeforeTarget(0), move || {
+        std::fs::rename(&record, &aside).unwrap();
+        std::fs::create_dir(&record).unwrap();
+        std::fs::write(&path, b"occupy first target").unwrap();
+    });
+    let error = hooked(&opts, hooks).unwrap_err();
+    let text = error.to_string();
+    assert!(
+        text.contains("Archives possibly still recorded although not installed: X.bsa, X1.bsa."),
+        "{text}"
+    );
+    assert!(!text.contains("no longer recorded"), "{text}");
+    let (cause, rows, unrepaired) = moved(error);
+    assert!(
+        matches!(cause, CreateError::Pack(PackError::PublishFailed { path, .. }) if path == fx.record_path())
+    );
+    assert_eq!(rows[1].name, "X1.bsa");
+    assert!(matches!(rows[1].state, OldState::PutBack { .. }));
+    assert_eq!(fx.read("X1.bsa"), old);
+    assert_eq!(unrepaired, ["X.bsa", "X1.bsa"]);
+    assert!(fx.record_path().is_dir());
+    let provisional: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(saved).unwrap()).unwrap();
+    assert_eq!(provisional["files"][1]["file"], "X1.bsa");
+    assert_eq!(fx.read("X.bsa"), b"occupy first target");
+}
+
+#[test]
+#[cfg(windows)]
+fn a_failed_repair_write_leaves_the_provisional_record() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    let record = fx.record_path();
+    let first = fx.dest.join("X.bsa");
+    let held = Arc::new(Mutex::new(None));
+    let lock = Arc::clone(&held);
+    let hooks = pause(Step::BeforeTarget(0), move || {
+        *lock.lock().unwrap() = Some(
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .open(&record)
+                .unwrap(),
+        );
+        std::fs::write(&first, b"occupy first target").unwrap();
+    });
+    let (cause, old, unrepaired) = moved(hooked(&opts, hooks).unwrap_err());
+    held.lock()
+        .unwrap()
+        .take()
+        .expect("record stayed open through repair");
+    assert!(
+        matches!(cause, CreateError::Pack(PackError::PublishFailed { path, .. }) if path == fx.record_path())
+    );
+    assert!(old.is_empty());
+    assert_eq!(unrepaired, ["X.bsa", "X1.bsa"]);
+    assert_eq!(fx.record_files(), ["X.bsa", "X1.bsa", "X1.esp"]);
+    assert_eq!(fx.read("X.bsa"), b"occupy first target");
+}
+
+#[test]
+fn a_first_move_that_fails_moves_nothing() {
+    let fx = Fx::new();
+    let opts = three_archives(&fx);
+    run(&opts).unwrap();
+    let old = listing(&fx.dest);
+    let hooks = TestHooks {
+        before_move: Some(Box::new(|_| false)),
+        ..TestHooks::default()
+    };
+    let error = hooked(&opts, hooks).expect_err("first move fails");
+    let text = error.to_string();
+    let (_, rows, unrepaired) = moved(error);
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|r| r.state == OldState::InPlace));
+    assert!(unrepaired.is_empty());
+    for name in ["X.bsa", "X - Textures.bsa", "X1.bsa"] {
+        assert!(
+            text.contains(&format!("{name} is no longer recorded in pack-x.json.")),
+            "{text}"
+        );
+    }
+    assert!(
+        text.contains("A retry asks about unrecorded archives it writes."),
+        "{text}"
+    );
+    assert_eq!(listing(&fx.dest), old);
+    assert_eq!(fx.record_files(), ["X1.esp"]);
+
+    fx.remove(r"textures\a\a.dds");
+    fx.remove(r"textures\a\b.dds");
+    let report = ask_with(&opts, TestHooks::default(), &mut |rows| {
+        assert_eq!(names_and_reasons(rows), [("X.bsa", ForeignWhy::NotOurs)]);
+        true
+    })
+    .unwrap();
+    for name in ["X - Textures.bsa", "X1.bsa"] {
+        assert_eq!(fx.read(name), old[name]);
+        assert!(report
+            .pack
+            .warnings
+            .iter()
+            .any(|w| w.contains(name) && w.contains("not recorded as Tessalith's")));
+    }
+}
+
+#[test]
+fn a_later_move_that_fails_puts_the_first_back() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    let before = listing(&fx.dest);
+    let hooks = TestHooks {
+        before_move: Some(Box::new(|name| name == "X.bsa")),
+        ..TestHooks::default()
+    };
+    let (_, rows, unrepaired) = moved(hooked(&opts, hooks).unwrap_err());
+    assert!(unrepaired.is_empty());
+    let OldState::PutBack { kept_at } = &rows[0].state else {
+        panic!("{rows:?}");
+    };
+    assert_eq!(std::fs::read(kept_at).unwrap(), before["X.bsa"]);
+    assert_eq!(rows[1].state, OldState::InPlace);
+    assert_eq!(listing(&fx.dest), before);
+    assert_eq!(fx.record_files(), ["X1.esp"]);
+}
+
+#[test]
+#[cfg(windows)]
+fn a_delete_that_fails_is_a_warning() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\a.nif", b"new");
+    put(&fx, "X.bsa", b"approved old bytes");
+    let hooks = TestHooks {
+        fail_delete: true,
+        ..TestHooks::default()
+    };
+    let result = hooked(&fx.opts(), hooks).unwrap();
+    assert_eq!(result.replaced, ["X.bsa"]);
+    let kept = plain_canonical(&only_aside(&fx.dest.join("_sdc/displaced"), "X.bsa"));
+    assert!(
+        result
+            .pack
+            .warnings
+            .iter()
+            .any(|w| w.contains(kept.to_str().unwrap())),
+        "{result:?}"
+    );
+    assert_eq!(std::fs::read(kept).unwrap(), b"approved old bytes");
+    assert_eq!(contents(&fx.dest.join("X.bsa"))[r"meshes\a\a.nif"], b"new");
+    assert_eq!(fx.record_files(), ["X.bsa"]);
+}
+
+const REPLACE_PHASES: [&str; 8] = [
+    "before_let_go",
+    "after_let_go",
+    "after_first_move",
+    "after_last_move",
+    "A",
+    "AfterInstallTarget(0)",
+    "D",
+    "after_publish",
+];
+
+fn replace_crash_fixture() -> (Fx, CreateOptions, BTreeMap<String, Vec<u8>>) {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    put(&fx, "X1.bsa", b"the changed old archive");
+    let old = listing(&fx.dest);
+    fx.add(r"meshes\a\a.nif", &noise(6000, 18));
+    fx.add(r"meshes\a\b.nif", &noise(6000, 19));
+    (fx, opts, old)
+}
+
+#[test]
+#[ignore = "child of a_kill_after_the_yes; needs R1_CRASH_DIR and R1_CRASH_PHASE"]
+fn replace_crash_child() {
+    let (Ok(dir), Ok(phase)) = (
+        std::env::var("R1_CRASH_DIR"),
+        std::env::var("R1_CRASH_PHASE"),
+    ) else {
+        eprintln!("skipped: only the parent sets R1_CRASH_DIR and R1_CRASH_PHASE");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    let mut opts = opts_for(&dir.join("Mod"), &dir.join("out"));
+    opts.max_size = kill_cap();
+    let ack = opts.dest.join("_sdc").join(format!("reached-{phase}"));
+    let abort = move || {
+        std::fs::write(&ack, b"").unwrap();
+        std::process::abort();
+    };
+    let mut hooks = TestHooks::default();
+    match phase.as_str() {
+        "before_let_go" => hooks.before_let_go = Some(Box::new(abort)),
+        "after_let_go" => hooks.after_let_go = Some(Box::new(abort)),
+        "after_first_move" | "after_last_move" => {
+            let name = if phase == "after_first_move" {
+                "X.bsa"
+            } else {
+                "X1.bsa"
+            };
+            hooks.after_move = Some(Box::new(move |moved| {
+                if name == moved {
+                    abort();
+                }
+            }));
+        }
+        "A" => hooks.fault = Fault::Abort(Step::A),
+        "A_with_identical" => {
+            let dest = opts.dest.clone();
+            let planted = dir.join("ref/X1.bsa");
+            hooks.fault = Fault::Pause(
+                Step::A,
+                Box::new(move || {
+                    let bytes = std::fs::read(&planted).unwrap();
+                    assert!(temps(&dest)
+                        .iter()
+                        .any(|p| std::fs::read(p).ok().as_ref() == Some(&bytes)));
+                    std::fs::copy(&planted, dest.join("X1.bsa")).unwrap();
+                    abort();
+                }),
+            );
+        }
+        "AfterInstallTarget(0)" => hooks.fault = Fault::Abort(Step::AfterInstallTarget(0)),
+        "D" => hooks.fault = Fault::Abort(Step::D),
+        "after_publish" => hooks.after_publish = Some(Box::new(abort)),
+        _ => panic!("unknown phase {phase}"),
+    }
+    let result = ask_with(&opts, hooks, &mut |rows| {
+        assert_eq!(
+            names_and_reasons(rows),
+            [
+                ("X.bsa", ForeignWhy::Recorded),
+                ("X1.bsa", ForeignWhy::Changed)
+            ]
+        );
+        true
+    });
+    panic!("{phase} did not abort: {result:?}");
+}
+
+fn crash_replacing(fx: &Fx, phase: &str) {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "replace_crash_child", "--ignored", "--nocapture"])
+        .env("R1_CRASH_DIR", &fx.root)
+        .env("R1_CRASH_PHASE", phase)
+        .output()
+        .unwrap();
+    let ack = fx.dest.join("_sdc").join(format!("reached-{phase}"));
+    assert!(aborted(&out.status) && ack.is_file(), "{phase}: {out:?}");
+}
+
+fn recorded_accepts(fx: &Fx, name: &str, bytes: &[u8]) -> bool {
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fx.record_path()).unwrap()).unwrap();
+    record["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["file"] == name)
+        .any(|entry| {
+            entry["accepted"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["sha256"] == sha(bytes) && t["size"] == bytes.len() as u64)
+        })
+}
+
+fn pack_reaching_old_slot(fx: &Fx) -> Result<vfs::pack::PackReport, PackError> {
+    let input = fx.root.join("PackLong");
+    let dir = input.join(r"textures\a");
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..3 {
+        std::fs::write(dir.join(format!("{i}.dds")), noise(6000, 60 + i)).unwrap();
+    }
+    pack(
+        &PackOptions {
+            input,
+            name: "X".into(),
+            dest: fx.dest.clone(),
+            max_size: kill_cap(),
+            keep_main_free: true,
+            loader_plugin: false,
+        },
+        &|| false,
+        &mut |_| {},
+    )
+}
+
+#[test]
+fn a_kill_after_the_yes() {
+    for phase in REPLACE_PHASES {
+        for retry in ["yes", "no", "short create", "long pack", "short pack"] {
+            let (fx, opts, old) = replace_crash_fixture();
+            crash_replacing(&fx, phase);
+            let has_old_live =
+                |name: &str| std::fs::read(fx.dest.join(name)).ok().as_ref() == Some(&old[name]);
+            let mut aside = Vec::new();
+            let mut old_live = Vec::new();
+            for name in ["X.bsa", "X1.bsa"] {
+                if has_old_live(name) {
+                    old_live.push(name);
+                } else {
+                    let kept = only_aside(&fx.dest.join("_sdc/displaced"), name);
+                    assert_eq!(std::fs::read(&kept).unwrap(), old[name], "{phase} {retry}");
+                    aside.push((name, kept));
+                }
+                assert_eq!(
+                    recorded_accepts(&fx, name, &old[name]),
+                    phase == "before_let_go" && name == "X.bsa",
+                    "{phase}: {name}"
+                );
+            }
+            let before = listing(&fx.dest);
+            match retry {
+                "yes" | "no" | "short create" => {
+                    if retry == "short create" {
+                        fx.remove(r"meshes\a\b.nif");
+                    }
+                    let mut asked = Vec::new();
+                    let result = ask_with(&opts, TestHooks::default(), &mut |rows| {
+                        asked.extend(rows.iter().map(|r| r.name.clone()));
+                        retry != "no"
+                    });
+                    if retry == "no" && !asked.is_empty() {
+                        assert!(
+                            matches!(result, Err(CreateError::Declined(_))),
+                            "{phase}: {result:?}"
+                        );
+                        assert_eq!(listing(&fx.dest), before, "{phase}");
+                    } else {
+                        let report = result.unwrap_or_else(|e| panic!("{phase} {retry}: {e}"));
+                        for name in &old_live {
+                            let asked = asked.iter().any(|n| n == name);
+                            let warned = report.pack.warnings.iter().any(|w| {
+                                w.contains(name) && w.contains("not recorded as Tessalith's")
+                            });
+                            assert!(
+                                asked || (has_old_live(name) && warned),
+                                "{phase} {retry}: {name}"
+                            );
+                        }
+                    }
+                }
+                "long pack" | "short pack" => {
+                    let result = if retry == "long pack" {
+                        pack_reaching_old_slot(&fx)
+                    } else {
+                        short_pack(&fx)
+                    };
+                    for name in &old_live {
+                        assert!(has_old_live(name), "{phase} {retry}: {name} {result:?}");
+                    }
+                    if retry == "long pack" && old_live.contains(&"X1.bsa") {
+                        assert!(
+                            matches!(result, Err(PackError::Foreign(path)) if path == fx.dest.join("X1.bsa")),
+                            "{phase}"
+                        );
+                    }
+                }
+                _ => unreachable!(),
+            }
+            for (name, kept) in aside {
+                assert_eq!(std::fs::read(kept).unwrap(), old[name], "{phase} {retry}");
+            }
+        }
+    }
+
+    let (fx, opts, old) = replace_crash_fixture();
+    let mut reference = opts_for(&fx.input, &fx.root.join("ref"));
+    reference.max_size = opts.max_size;
+    run(&reference).unwrap();
+    crash_replacing(&fx, "A_with_identical");
+    let planted = fx.read("X1.bsa");
+    assert_ne!(planted, old["X1.bsa"]);
+    assert!(recorded_accepts(&fx, "X1.bsa", &planted));
+    assert_eq!(
+        std::fs::read(only_aside(&fx.dest.join("_sdc/displaced"), "X1.bsa")).unwrap(),
+        old["X1.bsa"]
+    );
+    let pack = short_pack(&fx).unwrap();
+    assert_eq!(pack.removed, ["X1.esp", "X1.bsa"]);
+    assert!(!fx.dest.join("X1.bsa").exists());
+}
+
+#[test]
+fn cancellation_wins_over_either_answer() {
+    for answer in [false, true] {
+        for name in ["X.bsa", "X1.bsa"] {
+            let fx = Fx::new();
+            let opts = two_mains(&fx);
+            put(&fx, name, b"keep me");
+            let cancelled = std::sync::atomic::AtomicBool::new(false);
+            let result = create(
+                &opts,
+                &|| cancelled.load(Ordering::SeqCst),
+                &mut |_| {},
+                &mut |rows| {
+                    assert_eq!(names_and_reasons(rows), [(name, ForeignWhy::NotOurs)]);
+                    cancelled.store(true, Ordering::SeqCst);
+                    answer
+                },
+            );
+            assert!(
+                matches!(result, Err(CreateError::Pack(PackError::Cancelled))),
+                "{result:?}"
+            );
+            assert_eq!(fx.read(name), b"keep me");
+            assert!(!fx.record_path().exists());
+        }
+    }
+}
+
+#[test]
+fn a_failed_record_release_leaves_every_archive_in_place() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    let old = listing(&fx.dest);
+    let path = fx.record_path();
+    let hooks = TestHooks {
+        before_let_go: Some(Box::new(move || {
+            std::fs::write(&path, b"external record change").unwrap()
+        })),
+        ..TestHooks::default()
+    };
+    let result = hooked(&opts, hooks);
+    assert!(
+        matches!(&result, Err(CreateError::Pack(PackError::PublishStopped { path, .. })) if path == &fx.record_path()),
+        "{result:?}"
+    );
+    assert_eq!(listing(&fx.dest), old);
+    assert_eq!(
+        std::fs::read(fx.record_path()).unwrap(),
+        b"external record change"
+    );
+}
+
+#[test]
+fn a_stale_plugin_failure_preserves_its_pending_record_and_installed_archive() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    fx.remove(r"meshes\a\b.nif");
+    fx.add(r"meshes\a\a.nif", &noise(6000, 25));
+    let plugin = fx.dest.join("X1.esp");
+    let result = hooked(
+        &opts,
+        pause(Step::BeforeStale(0), move || {
+            std::fs::write(&plugin, b"someone's changed plugin").unwrap();
+        }),
+    );
+    let (_, old, unrepaired) = moved(result.unwrap_err());
+    assert!(unrepaired.is_empty());
+    assert!(matches!(old[0].state, OldState::Replaced { .. }));
+    assert!(matches!(old[1].state, OldState::PutBack { .. }));
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fx.record_path()).unwrap()).unwrap();
+    assert_eq!(fx.record_files(), ["X.bsa", "X1.esp"]);
+    assert_eq!(record["files"][1]["pending_removal"], true);
+    assert_eq!(
+        record["files"][1]["accepted"][0]["sha256"],
+        sha(&BLANK_PLUGIN)
+    );
+    assert_eq!(fx.read("X1.esp"), b"someone's changed plugin");
+    assert!(recorded_accepts(&fx, "X.bsa", &fx.read("X.bsa")));
+}
+
+#[test]
+fn a_record_that_appears_before_provisional_write_is_kept() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    let mut reference = opts_for(&fx.input, &fx.root.join("ref"));
+    reference.max_size = opts.max_size;
+    run(&reference).unwrap();
+    let planted = std::fs::read(reference.dest.join("_sdc/pack-x.json")).unwrap();
+    let bytes = planted.clone();
+    let path = fx.record_path();
+    let hooks = TestHooks {
+        after_let_go: Some(Box::new(move || std::fs::write(&path, &bytes).unwrap())),
+        ..TestHooks::default()
+    };
+    let (cause, old, unrepaired) = moved(hooked(&opts, hooks).unwrap_err());
+    assert!(
+        matches!(cause, CreateError::Pack(PackError::PublishStopped { path, .. }) if path == fx.record_path())
+    );
+    assert!(old.is_empty());
+    assert_eq!(
+        std::fs::read(fx.record_path()).unwrap(),
+        planted,
+        "the newly appeared record belongs to another writer"
+    );
+    assert_eq!(unrepaired, ["X.bsa", "X1.bsa"]);
+    assert!(listing(&fx.dest).is_empty());
 }

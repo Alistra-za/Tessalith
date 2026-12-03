@@ -68,7 +68,7 @@ pub const NOT_COUNTED: &str =
                                (excluded).";
 /// A refused Create's first and last lines.
 pub const IN_THE_WAY: &str = "No archives or plugins were written. These files are in the way:";
-pub const MOVE_THEM: &str = "Move the listed files and create again.";
+pub const MOVE_THEM: &str = "They cannot be replaced: move them and create again.";
 /// The running Create's Cancel, once pressed.
 pub const CREATE_STOPPING_HOVER: &str = "The create is already stopping";
 
@@ -120,6 +120,7 @@ enum Act {
     /// A picked file's Remove, by its place in the list.
     Remove(usize),
     Create,
+    AnswerReplace(bool),
     /// A Create result's Open, by the archive's file name.
     OpenCreated(String),
 }
@@ -221,6 +222,7 @@ fn apply(ui: &egui::Ui, m: &mut ArchivesModel, act: Option<Act>) {
         Some(Act::Remove(i)) => m.remove_picked(i),
         // `SdcApp::ui` takes it: the rules are saved before the run starts.
         Some(Act::Create) => m.create_request = true,
+        Some(Act::AnswerReplace(replace)) => m.answer_replace(replace),
         Some(Act::OpenCreated(name)) => m.open_created(&name),
         None => {}
     }
@@ -336,7 +338,25 @@ fn job(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
             "Stopping: the extract ends before its next batch of files.",
             STOPPING_HOVER,
         ),
-        Job::Creating { progress, pace, .. } => running(
+        Job::Creating {
+            question: Some(_), ..
+        } => {
+            ui.horizontal(|ui| {
+                if m.tab == PageTab::Browse && ui.button("Show the replacement question").clicked()
+                {
+                    *act = Some(Act::Tab(PageTab::Create));
+                }
+                if ui.button("Cancel").clicked() {
+                    *act = Some(Act::Cancel);
+                }
+            });
+        }
+        Job::Creating {
+            progress,
+            pace,
+            question: None,
+            ..
+        } => running(
             ui,
             m,
             act,
@@ -489,6 +509,30 @@ fn other_result(ui: &mut egui::Ui, act: &mut Option<Act>, line: &str, tab: PageT
 /// rows are drawn only where they are on screen.
 fn create_page(ui: &mut egui::Ui, m: &mut ArchivesModel, act: &mut Option<Act>) {
     ui.spacing_mut().scroll = crate::look::thin_scroll();
+    if let Job::Creating {
+        question: Some(question),
+        ..
+    } = &m.job
+    {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            "These archives are already here. Create will replace or remove them:",
+        );
+        archive_rows(ui, m.foreign_rows());
+        ui.horizontal(|ui| {
+            let replace = ui.add_enabled(
+                question.can_replace,
+                egui::Button::new(question.replace_caption.as_str()),
+            );
+            if write_click(ui, &replace) {
+                *act = Some(Act::AnswerReplace(true));
+            }
+            if ui.button("Keep them").clicked() {
+                *act = Some(Act::AnswerReplace(false));
+            }
+        });
+        return;
+    }
     egui::ScrollArea::vertical()
         .id_salt("archives-create")
         .auto_shrink([false, false])
@@ -666,6 +710,21 @@ fn exclude_files(ui: &mut egui::Ui, m: &ArchivesModel, d: &CreateDraft, act: &mu
     }
 }
 
+fn archive_rows(ui: &mut egui::Ui, rows: &[String]) {
+    let height = ui.ctx().content_rect().height() * super::dialogs::DIALOG_LIST_SHARE;
+    let row_height = ui.text_style_height(&egui::TextStyle::Body);
+    egui::ScrollArea::vertical()
+        .id_salt("archive-replacement-rows")
+        .max_height(height)
+        .min_scrolled_height(height)
+        .auto_shrink([false, true])
+        .show_rows(ui, row_height, rows.len(), |ui, range| {
+            for row in &rows[range] {
+                ui.add(egui::Label::new(row.as_str()).truncate());
+            }
+        });
+}
+
 /// The last create's result: each archive with its Open, the plugins, the removed files, the saving line and the
 /// warnings, or why nothing was published; then Open folder and Close; then every loose file with its reason.
 fn created(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>, viewport: egui::Rect) {
@@ -699,6 +758,9 @@ fn created(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>, viewport
             for plugin in &p.plugins {
                 ui.label(format!("Wrote {plugin}"));
             }
+            if let Some(summary) = m.replaced_summary.as_deref() {
+                ui.label(summary);
+            }
             for name in &p.removed {
                 ui.label(format!("Removed {name}"));
             }
@@ -713,13 +775,18 @@ fn created(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>, viewport
         }
         Err(CreateFailure::Foreign(_)) => {
             ui.colored_label(error, IN_THE_WAY);
-            for row in m.foreign_rows() {
-                ui.add(egui::Label::new(row.as_str()).truncate());
-            }
+            archive_rows(ui, m.foreign_rows());
             ui.label(MOVE_THEM);
+        }
+        Err(CreateFailure::Declined(_)) => {
+            ui.label("Nothing was written. You kept these archives:");
+            archive_rows(ui, m.foreign_rows());
         }
         Err(CreateFailure::Cancelled) => {
             ui.colored_label(warn, "Cancelled");
+        }
+        Err(CreateFailure::Moved(message)) => {
+            ui.colored_label(error, message.as_str());
         }
         Err(CreateFailure::Other { message, loose: l }) => {
             ui.colored_label(error, message.as_str());
