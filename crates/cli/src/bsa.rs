@@ -578,7 +578,7 @@ mod tests {
             unrepaired: vec!["x1.bsa".into(), "x2.bsa".into()],
         });
         let lines: Vec<_> = text.lines().collect();
-        assert_eq!(lines.len(), 5, "{text}");
+        assert_eq!(lines.len(), 6, "{text}");
         assert!(lines[0].contains("cancelled"), "{text}");
         assert!(lines[1].contains("release/x.bsa"), "{text}");
         assert!(
@@ -589,11 +589,12 @@ mod tests {
             lines[2],
             "Archives possibly still recorded although not installed: x1.bsa, x2.bsa."
         );
+        assert_eq!(lines[3], "x.bsa is no longer recorded as Tessalith's.");
         assert_eq!(
-            lines[3],
-            "These archives are no longer recorded as Tessalith's: the next create asks about them again."
+            lines[4],
+            "A retry asks about unrecorded archives it writes. A successful retry warns about unrecorded numbered slots it leaves in place."
         );
-        assert_eq!(lines[4], "Run the same create again to finish.");
+        assert_eq!(lines[5], "Run the same create again to finish.");
         assert_eq!(code, 1);
     }
 

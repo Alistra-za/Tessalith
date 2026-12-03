@@ -115,13 +115,14 @@ pub(super) fn other_claims(dir: &Path, own: &Path) -> OtherClaims {
         claims.complete = false;
         return claims;
     };
+    let own = own.file_name();
     for entry in entries {
         let Ok(entry) = entry else {
             claims.complete = false;
             continue;
         };
         let file = entry.file_name();
-        if Some(file.as_os_str()) == own.file_name() {
+        if own.is_some_and(|own| file.eq_ignore_ascii_case(own)) {
             continue;
         }
         let file = file.to_string_lossy();

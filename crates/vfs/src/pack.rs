@@ -450,11 +450,10 @@ fn create_pack_text(e: &PackError, show_empty: bool) -> String {
 fn moved_text(cause: &CreateError, old: &[OldFile], unrepaired: &[String]) -> String {
     use std::fmt::Write as _;
     let show_empty = old.iter().all(|f| f.state == OldState::InPlace);
-    let mut text = match cause {
-        CreateError::Pack(e) => create_pack_text(e, show_empty),
-        e => e.to_string(),
+    let (mut text, written) = match cause {
+        CreateError::Pack(e) => (create_pack_text(e, show_empty), publish_written(e)),
+        e => (e.to_string(), &[][..]),
     };
-    let mut live_again = false;
     for file in old {
         let live = file.live.display();
         match &file.state {
@@ -466,7 +465,6 @@ fn moved_text(cause: &CreateError, old: &[OldFile], unrepaired: &[String]) -> St
                 );
             }
             OldState::PutBack { kept_at } => {
-                live_again = true;
                 let _ = write!(
                     text,
                     "\nThe old archive was put back at {live} and is also kept at {}.",
@@ -489,7 +487,6 @@ fn moved_text(cause: &CreateError, old: &[OldFile], unrepaired: &[String]) -> St
                 );
             }
             OldState::InPlace => {
-                live_again = true;
                 let _ = write!(text, "\nThe old archive was left in place at {live}.");
             }
         }
@@ -501,8 +498,25 @@ fn moved_text(cause: &CreateError, old: &[OldFile], unrepaired: &[String]) -> St
             unrepaired.join(", ")
         );
     }
-    if live_again {
-        text.push_str("\nThese archives are no longer recorded as Tessalith's: the next create asks about them again.");
+    let mut unrecorded_live = false;
+    for file in old {
+        let name = &file.name;
+        if was_installed(written, name) {
+            if !matches!(file.state, OldState::Replaced { .. }) {
+                let _ = write!(
+                    text,
+                    "\nRecovery kept the record claim for the new archive at {name}."
+                );
+            }
+        } else if !unrepaired.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            let _ = write!(text, "\n{name} is no longer recorded as Tessalith's.");
+            unrecorded_live |= matches!(file.state, OldState::PutBack { .. } | OldState::InPlace);
+        }
+    }
+    if unrecorded_live {
+        text.push_str(
+            "\nA retry asks about unrecorded archives it writes. A successful retry warns about unrecorded numbered slots it leaves in place.",
+        );
     }
     let _ = write!(text, "\n{CREATE_AGAIN}");
     text
@@ -1449,7 +1463,8 @@ fn pack_impl(
             matched,
         });
     }
-    // Publish removes stale plugins first. Create needs consent before moving stale archives itself.
+    // Create moves the approved archives before publish can remove stale plugins, so an interruption
+    // can leave a stale loader live after its archives have moved aside.
     let mut stale_files: Vec<&record::FileEntry> = record
         .iter()
         .flat_map(|r| &r.files)
@@ -1760,6 +1775,10 @@ impl<'a> ArchiveCheck<'a> {
                 modified: meta.modified().ok(),
             };
             hooks.adjust_seen(&mut seen);
+            if seen.modified.is_none() {
+                refusals.push(self.row(name, Some(seen), ForeignWhy::Changed));
+                continue;
+            }
             let first = self.first.get(&name.to_ascii_lowercase());
             if !self.was_regular(name) {
                 if written {
@@ -1767,9 +1786,7 @@ impl<'a> ArchiveCheck<'a> {
                 } else {
                     warn_kept_stale(warnings, name);
                 }
-            } else if seen.modified.is_none()
-                || first.is_some_and(|row| row.seen.as_ref() != Some(&seen))
-            {
+            } else if first.is_some_and(|row| row.seen.as_ref() != Some(&seen)) {
                 refusals.push(self.row(name, Some(seen), ForeignWhy::Changed));
             } else if let Some(row) = first {
                 approved.push((row.clone(), written));
@@ -2057,12 +2074,12 @@ impl CreatePublish<'_> {
         names: &[String],
         provisional: Option<&Record>,
     ) -> CreateError {
-        let installed = |name: &str| {
-            publish_written(&cause)
-                .iter()
-                .any(|(n, op)| *op != Op::Removed && n.eq_ignore_ascii_case(name))
-        };
-        let mut unrepaired: Vec<_> = names.iter().filter(|n| !installed(n)).cloned().collect();
+        let written = publish_written(&cause);
+        let mut unrepaired: Vec<_> = names
+            .iter()
+            .filter(|n| !was_installed(written, n))
+            .cloned()
+            .collect();
 
         let paths: Vec<_> = moved
             .into_iter()
@@ -2071,7 +2088,10 @@ impl CreatePublish<'_> {
         let in_place: Vec<_> = in_place.map(|archive| archive.row).collect();
         let mut old = Vec::with_capacity(paths.len() + in_place.len());
         for (row, kept_at) in paths {
-            let state = if installed(&row.name) {
+            // A completed install can disappear before a later target fails.
+            let state = if was_installed(written, &row.name)
+                && std::fs::symlink_metadata(&row.path).is_ok()
+            {
                 OldState::Replaced { kept_at }
             } else {
                 match publish::restore(&kept_at, &row.path) {
@@ -2167,6 +2187,12 @@ impl CreatePublish<'_> {
             )
             .is_ok()
     }
+}
+
+fn was_installed(written: &[(String, Op)], name: &str) -> bool {
+    written
+        .iter()
+        .any(|(n, op)| *op != Op::Removed && n.eq_ignore_ascii_case(name))
 }
 
 fn publish_written(error: &PackError) -> &[(String, Op)] {
