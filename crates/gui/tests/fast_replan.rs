@@ -2713,6 +2713,7 @@ fn either_plan_keeps_marked_storage_and_the_authored_landscape_pin() {
     use super::bc3_as_bc1::{opened as open_landscape, ROCK as LANDSCAPE};
     use engine::config::{ColorTag, Format};
     use sdc_gui::model::fields::{encoding_options, hidden_reason};
+    use sdc_gui::model::inspector::inspector_rows;
 
     for partial_first in [true, false] {
         let d = tempfile::tempdir().unwrap();
@@ -2740,6 +2741,10 @@ fn either_plan_keeps_marked_storage_and_the_authored_landscape_pin() {
             assert_eq!(j.profile.format, Format::Bc1);
             assert!(!j.profile.encoder.bc1_alpha);
             assert_eq!(j.bc1_alpha_before_storage, Some(true));
+            let rows = inspector_rows(j, m.session.as_ref().unwrap().engine().registry());
+            let requested = rows.iter().find(|r| r.field == "format_requested").unwrap();
+            assert_eq!(requested.value, json!("bc3"));
+            assert_eq!(requested.provenance, "project_file");
             assert_eq!(
                 hidden_reason(&j.profile, "encoder.bc1_alpha"),
                 Some("alpha is removed from the BC3 request")

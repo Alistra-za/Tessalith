@@ -26,11 +26,15 @@ pub fn inspector_rows(job: &ResolvedJob, registry: &PresetRegistry) -> Vec<Inspe
         .into_iter()
         .map(|field| {
             let value = at(&now, &field).cloned().unwrap_or(Value::Null);
+            let provenance_field = match field.as_str() {
+                "format_requested" => "format",
+                field => field,
+            };
             InspectorRow {
                 differs_from_base: at(&base, &field) != Some(&value),
                 provenance: job
                     .provenance
-                    .get(&field)
+                    .get(provenance_field)
                     .map(ToString::to_string)
                     .unwrap_or_else(|| "builtin".into()),
                 value,

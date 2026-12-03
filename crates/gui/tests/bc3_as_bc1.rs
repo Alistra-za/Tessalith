@@ -461,3 +461,40 @@ fn a_direct_bc1_landscape_pin_still_clears() {
     let text = std::fs::read_to_string(config).unwrap();
     assert!(!text.contains("format = \"bc1\""), "{text}");
 }
+
+#[test]
+fn a_cleared_landscape_bc1_pin_names_the_inherited_bc3_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("textures");
+    support::colour(&root.join(ROCK), 91);
+    std::fs::write(
+        root.join("sdc.toml"),
+        format!(
+            r#"
+target = "vanilla"
+
+[subtypes.landscape_diffuse]
+format = "bc3"
+color.tag = "unorm"
+alpha.policy = "remove"
+
+[files."{ROCK}"]
+subtype = "landscape_diffuse"
+format = "bc1"
+"#
+        ),
+    )
+    .unwrap();
+    let m = support::opened_as_the_app(root, dir.path().join("export"));
+    assert_eq!(own(&m, ROCK, "format"), None);
+    let p = &job(&m).profile;
+    assert_eq!(
+        (p.format, p.format_requested),
+        (Format::Bc1, Some(Format::Bc3))
+    );
+    let (note, _) = m.encoding_note.as_ref().unwrap();
+    assert!(
+        note.contains("format reset to the default (BC3 · linear)"),
+        "{note}"
+    );
+}

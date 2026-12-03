@@ -264,7 +264,10 @@ impl AppModel {
                 let now = self
                     .item(&f.key)
                     .and_then(|i| i.job.as_ref())
-                    .map(|j| format_label(j.profile.format, j.profile.color.tag))
+                    .map(|j| {
+                        let (format, tag) = requested_pair(&j.profile);
+                        format_label(format, tag)
+                    })
                     .unwrap_or_else(|| "the type's".into());
                 if f.pinned {
                     format!(
