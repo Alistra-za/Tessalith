@@ -1,6 +1,6 @@
 {
-  "rdo_encode_id": "lz4n-u64k-r64k-s2048-t1",
-  "table_sha256": "740c2a282dd88a13f05dee3e1e6d98cc08c316647b8c0086ab15033495b540e6",
+  "rdo_encode_id": "lz4n-u64k-r64k-s2048-t2",
+  "table_sha256": "c9fe394fc791b5fec1ce9c311840989d4602cb2452b4fc752b74459dcce129d0",
   "liblz4_version": 11101,
   "independent_above": 262144,
   "lambdas": {
@@ -73,7 +73,7 @@
     },
     "bc7_rmaos": {
       "no_level": false,
-      "payload_sha256@avx2": "e927468b7688d0ec9065696f0f7cebc699389239ff0b0009ddc760550cf81bec"
+      "payload_sha256@avx2": "eace0f033a535e59ec6352d73723f1e2d3fdd83c1ceed88f66a3c74811bdb34e"
     }
   }
 }

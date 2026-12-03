@@ -2805,19 +2805,21 @@ RDO prices encoded texture bytes using Pack's LZ4 entry rule.
   for unmeasured format and alpha-policy pairs, formats outside BC1/3/7 (BC5 missed the saving rule, and BC6H and
   RGBA16F are excluded up front), complex material's exact-zero alpha and margin check, complex grass's corner
   guard, cubemap faces, grayscale and HDR sub-types, BC1's one-bit mask, perceptual encodes provisionally, and
-  non-linear BC7 weights where bc7e reads them. `tools/rdo-table.py` records the three confirmed inputs (base
-  knees SHA-256 `740c2a282dd88a13f05dee3e1e6d98cc08c316647b8c0086ab15033495b540e6`) and the knee rule
+  non-linear BC7 weights where bc7e reads them. `tools/rdo-table.py` records the Task 1 base `b5d02196`,
+  the three input CSV hashes and their combined SHA-256, and the knee rule
   (0.01 dB grid, 3 dB cap, 0.10 prominence), with confirmed loss and typical saving in `predicted`, level
   intervals and texconv in the research CSVs, and `set_below_project` following planning's preset selection
-  and the layers below the project. The shared encode loop and `Keep::Preview` use the full export's layout,
-  BC7 guards the selected RGB extremes and exact opaque A (zeroing the mask fails `channel_guard_holds_end_to_end`),
-  cutout and cutout-blend policies guard the cut even with coverage off, data alpha keeps decoded BC7 alpha or
-  the BC3 alpha half, and a changed mip keeps the candidate only if `compress_entry` gives it a strictly smaller
-  frame on that mip alone (owner Q-R2, whole-entry gap measured separately), with BC1 Strong filtering once per
+  and the layers below the project. The shared encode loop and `Keep::Preview` use the full export's layout.
+  BC7 guards the selected RGB extremes and exact opaque A (zeroing the mask fails `channel_guard_holds_end_to_end`).
+  Cutout and cutout-blend policies guard the cut even with coverage off. With data alpha, `Bc7ColourAlpha`
+  keeps decoded alpha and `Bc3ColourAlpha` keeps the alpha half (RDO-C-R27). A changed mip keeps the candidate
+  only if `compress_entry` gives it a strictly smaller frame on that mip alone (owner Q-R2, whole-entry gap
+  measured separately), with BC1 Strong filtering once per
   mip for encode and scoring and using that filtered encode as the baseline or as the output of a tiny mip that
   skips the search. `preview_without_rdo` bypasses the filter and pass and flags the skip when a
-  lambda applies, cancellation maps to `FileError::Cancelled`, LZ4 failures map to Compress, and test hooks
-  provide a replacement table and capture each pre-guard candidate and decision.
+  lambda applies. Cancellation is checked before each BC1 Strong filter row, between the two prices and
+  after the guard (RDO-C-R27). Cancellation maps to `FileError::Cancelled` and LZ4 failures map to Compress.
+  Test hooks provide a replacement table and capture each pre-guard candidate and decision.
 
 - **LP6 Identity.** Off preserves the existing profile hash and DDS bytes, and a non-Off setting changes the
   profile hash and makes an existing Off output stale under `if-changed`, so the `encode_version` arms, encoder

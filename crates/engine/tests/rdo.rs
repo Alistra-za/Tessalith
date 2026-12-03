@@ -801,6 +801,47 @@ fn decode(bytes: &[u8]) -> Vec<DecodedLevel> {
 }
 
 #[test]
+fn data_alpha_guard_is_scoped_to_bc7_colour_alpha() {
+    install_table();
+    let mut image = repeated(128, 128);
+    let mut seed = 192u32;
+    for pixel in image.pixels_mut() {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        pixel[3] = 125 + (seed >> 30) as u8;
+    }
+    let fixture = Fixture::new(&image);
+    let extra = "alpha.policy = \"data\"\n";
+    for (subtype, class, expect_alpha_change) in [
+        ("diffuse", RdoClass::Bc7ColourAlpha, false),
+        ("normal", RdoClass::Bc7Data, true),
+    ] {
+        let off = fixture.export(fixture.plan(
+            &format!("{subtype}-off"),
+            &file_config(subtype, "bc7", "off", extra),
+            1,
+        ));
+        let plan = fixture.plan(subtype, &file_config(subtype, "bc7", "strong", extra), 1);
+        assert_eq!(rdo::class(&plan.jobs[0].profile), Some(class));
+        let on = fixture.export(plan);
+        let before = decode(&off);
+        let after = decode(&on);
+        let alpha_changed = before
+            .iter()
+            .zip(&after)
+            .any(|(before, after)| before.2.iter().zip(&after.2).any(|(a, b)| a[3] != b[3]));
+        assert_eq!(
+            alpha_changed, expect_alpha_change,
+            "{subtype} decoded alpha"
+        );
+        assert_ne!(
+            payload(&off),
+            payload(&on),
+            "{subtype} RDO must trade bytes"
+        );
+    }
+}
+
+#[test]
 fn cut_guard_holds_at_coverage_off() {
     install_table();
     let mut image = repeated(128, 128);

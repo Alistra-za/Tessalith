@@ -501,7 +501,7 @@ pub(crate) fn encode_levels(
         let (w, h) = prep.dims[0];
         let layout = rdo::layout(&dds_desc(p, w, h), &prep.dims, p)
             .map_err(|e| fail(Stage::Write)(e.to_string()))?;
-        Some((class, lambda, layout))
+        Some((class, rdo::spec(p, class, lambda), layout))
     } else {
         None
     };
@@ -522,13 +522,15 @@ pub(crate) fn encode_levels(
             let EncoderInput::Ldr(px) = inp else {
                 unreachable!("BC6H and RGBA16F have no RDO class");
             };
-            filtered = EncoderInput::Ldr(bcrdo::prefilter_bc1_strong(px, w, h));
+            let pixels = bcrdo::prefilter_bc1_strong_cancellable(px, w, h, cancelled)
+                .map_err(|_| FileError::Cancelled)?;
+            filtered = EncoderInput::Ldr(pixels);
             &filtered
         } else {
             inp
         };
         let mut level = encode_level(inp, w, h, p, &ectx).map_err(|_| FileError::Cancelled)?;
-        if let Some((_, lambda, layout)) = &active_rdo {
+        if let Some((_, spec, layout)) = &active_rdo {
             rdo::apply_level(
                 &mut level,
                 inp,
@@ -536,8 +538,7 @@ pub(crate) fn encode_levels(
                 h,
                 prep.first_level + i,
                 layout,
-                p,
-                *lambda,
+                spec,
                 &cancelled,
             )?;
         }

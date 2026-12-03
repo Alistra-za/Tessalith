@@ -8,7 +8,7 @@ from pathlib import Path
 
 CLASSES = ("Bc7Colour", "Bc7ColourAlpha", "Bc7Data", "Bc1Colour", "Bc3ColourAlpha")
 LEVELS = ("light", "balanced", "strong")
-BASE = "aeda5c50939db282f72ec2e7ba8a08ba63977ae5"
+BASE = "b5d02196ed553e4f619f730b8172811f405dbdb4"
 BC1_STRONG_BITS = 0x404787ED
 
 
@@ -41,6 +41,8 @@ def generate(knees, alpha, strong):
     rows, knees_hash = read_csv(knees)
     alpha_rows, alpha_hash = read_csv(alpha)
     strong_rows, strong_hash = read_csv(strong)
+    # Hash the three fixed-width hex digests in input order.
+    table_hash = hashlib.sha256((knees_hash + alpha_hash + strong_hash).encode("ascii")).hexdigest()
     rows = {row["class"]: row for row in rows}
     by_alpha_class = {row["class"]: row for row in alpha_rows}
     for name in ("Bc7ColourAlpha", "Bc3ColourAlpha"):
@@ -62,7 +64,7 @@ def generate(knees, alpha, strong):
         "use super::{Level, RdoClass, Row};",
         "",
         "pub(crate) const TABLE_SHA256: &str =",
-        f'    "{knees_hash}";',
+        f'    "{table_hash}";',
         "",
         "#[rustfmt::skip]",
         f"pub(crate) const TABLE: [Row; {len(CLASSES)}] = [",

@@ -1,3 +1,5 @@
+use crate::Cancelled;
+
 const DIAMETER: usize = 5;
 const RADIUS: isize = 2;
 
@@ -82,13 +84,27 @@ const RANGE_BITS: [u64; 256] = [
 /// Port of `prefilter.py::bilateral_rgba` and `bilateral_channel` for BC1 Strong.
 /// Filters one row-major RGBA mip with spatial sigma 1.5 and range sigma 4 in code values.
 pub fn prefilter_bc1_strong(px: &[[u8; 4]], width: u32, height: u32) -> Vec<[u8; 4]> {
+    prefilter_bc1_strong_cancellable(px, width, height, || false)
+        .expect("the filter has no cancellation callback")
+}
+
+/// Filter one mip, checking for cancellation before processing each row.
+pub fn prefilter_bc1_strong_cancellable(
+    px: &[[u8; 4]],
+    width: u32,
+    height: u32,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<[u8; 4]>, Cancelled> {
     let (width, height) = (width as usize, height as usize);
     assert_eq!(width.checked_mul(height), Some(px.len()));
     let mut out = px.to_vec();
     if out.is_empty() {
-        return out;
+        return Ok(out);
     }
     for (y, row) in out.chunks_exact_mut(width).enumerate() {
+        if cancelled() {
+            return Err(Cancelled);
+        }
         let y_rows = neighbours(y, height).map(|j| &px[j * width..][..width]);
         for (x, pixel) in row.iter_mut().enumerate() {
             let x_cols = neighbours(x, width);
@@ -112,7 +128,7 @@ pub fn prefilter_bc1_strong(px: &[[u8; 4]], width: u32, height: u32) -> Vec<[u8;
             }
         }
     }
-    out
+    Ok(out)
 }
 
 // NumPy's reflect padding, including repeated reflection when the axis has only two pixels.
@@ -134,6 +150,18 @@ fn neighbours(i: usize, n: usize) -> [usize; DIAMETER] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bc1_strong_filter_stops_between_rows() {
+        let rows = std::cell::Cell::new(0);
+        let px = [[30, 60, 120, 255]; 20];
+        let result = prefilter_bc1_strong_cancellable(&px, 4, 5, || {
+            rows.set(rows.get() + 1);
+            rows.get() == 3
+        });
+        assert_eq!(result, Err(Cancelled));
+        assert_eq!(rows.get(), 3);
+    }
 
     #[test]
     fn weight_bits_match_the_formula() {

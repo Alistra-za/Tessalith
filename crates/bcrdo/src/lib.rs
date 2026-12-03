@@ -18,7 +18,7 @@ mod coverage_tests;
 pub(crate) mod gen;
 
 pub use level::{apply_level, Place, Stats};
-pub use prefilter::prefilter_bc1_strong;
+pub use prefilter::{prefilter_bc1_strong, prefilter_bc1_strong_cancellable};
 
 /// Formats the RDO core can score.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

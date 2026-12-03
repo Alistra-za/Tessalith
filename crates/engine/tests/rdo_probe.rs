@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 static PROBE_LOCK: Mutex<()> = Mutex::new(());
@@ -27,6 +28,7 @@ struct ResetProbe;
 impl Drop for ResetProbe {
     fn drop(&mut self) {
         probe::set(None);
+        probe::set_price_hook(None);
     }
 }
 
@@ -63,11 +65,7 @@ fn export(
     (output, records)
 }
 
-#[test]
-fn probe_sees_every_rdo_level() {
-    let _guard = PROBE_LOCK.lock().unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("sample.png");
+fn banded_image() -> image::RgbaImage {
     image::RgbaImage::from_fn(256, 256, |x, y| {
         let t = (x % 4) * 4 + y % 4;
         let band = ((x / 4) ^ (y / 4)) % 9;
@@ -78,8 +76,14 @@ fn probe_sees_every_rdo_level() {
             255,
         ])
     })
-    .save(&source)
-    .unwrap();
+}
+
+#[test]
+fn probe_sees_every_rdo_level() {
+    let _guard = PROBE_LOCK.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("sample.png");
+    banded_image().save(&source).unwrap();
     let session = engine::session::Session::new().unwrap();
     let report = Reporter::new(Arc::new(NullSink), "probe-smoke");
     let cancel = CancelToken::default();
@@ -128,6 +132,76 @@ fn probe_sees_every_rdo_level() {
                 assert_eq!(shipped, original);
             }
         }
+    }
+}
+
+#[test]
+fn cancel_during_final_mip_pricing_aborts_preview_and_export() {
+    let _guard = PROBE_LOCK.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("sample.png");
+    banded_image().save(&source).unwrap();
+    let session = engine::session::Session::new().unwrap();
+    let report = Reporter::new(Arc::new(NullSink), "cancel-price");
+    let mut req = BatchRequest::new(vec![source], dir.path().join("export"), Target::Cs);
+    for value in [
+        "subtype=diffuse",
+        "format=bc7",
+        "alpha.policy=remove",
+        "encoder.rdo=balanced",
+        "mips.levels=1",
+    ] {
+        req.overrides
+            .push(engine::overrides::parse_set(value).unwrap());
+    }
+    for price in [1, 2] {
+        let cancel = CancelToken::default();
+        let plan = session.plan(req.clone(), &report, &cancel).unwrap();
+        assert_eq!(plan.jobs.len(), 1);
+        assert_eq!(
+            session
+                .preview_without_rdo(&plan.jobs[0], 256, &cancel)
+                .unwrap()
+                .levels
+                .len(),
+            1
+        );
+        let output = plan.jobs[0].output.clone();
+        let prices = Arc::new(AtomicUsize::new(0));
+        let install = |cancel: CancelToken| {
+            let prices = prices.clone();
+            probe::set_price_hook(Some(Arc::new(move || {
+                if prices.fetch_add(1, Ordering::Relaxed) + 1 == price {
+                    cancel.cancel();
+                }
+            })));
+            ResetProbe
+        };
+
+        let reset = install(cancel.clone());
+        let preview = session.preview(&plan.jobs[0], 256, &cancel);
+        drop(reset);
+        assert!(
+            cancel.is_cancelled(),
+            "preview fixture must reach price {price}"
+        );
+        assert_eq!(
+            preview.err().map(|error| format!("{error:?}")).as_deref(),
+            Some("Cancelled"),
+            "preview at price {price}"
+        );
+        assert_eq!(prices.swap(0, Ordering::Relaxed), price);
+
+        let cancel = CancelToken::default();
+        let reset = install(cancel.clone());
+        let summary = session.engine().run(plan, &report, &cancel).unwrap();
+        drop(reset);
+        assert_eq!(prices.load(Ordering::Relaxed), price);
+        assert_eq!(
+            (summary.converted, summary.failed, summary.cancelled.len()),
+            (0, 0, 1)
+        );
+        assert!(!output.exists());
     }
 }
 

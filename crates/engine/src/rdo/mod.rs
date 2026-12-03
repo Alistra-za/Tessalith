@@ -102,7 +102,7 @@ pub const TABLE_SHA256: &str = table::TABLE_SHA256;
 /// `table.rs` in a way that alters RDO output (a lambda's bits or a level's presence), the vendored liblz4
 /// (`lz4f::liblz4_version()`, Note IJ) or Pack's rule (`lz4f::INDEPENDENT_ABOVE`, IK10);
 /// `rdo_outputs_are_pinned_or_the_rdo_id_moved` fails otherwise.
-pub const RDO_ENCODE_ID: &str = "lz4n-u64k-r64k-s2048-t1";
+pub const RDO_ENCODE_ID: &str = "lz4n-u64k-r64k-s2048-t2";
 
 /// Every shipped class and non-Off level, including absent levels.
 #[doc(hidden)]
@@ -227,7 +227,7 @@ impl From<RdoError> for FileError {
     }
 }
 
-fn spec(p: &Profile, lambda: f32) -> bcrdo::Spec {
+pub(crate) fn spec(p: &Profile, class: RdoClass, lambda: f32) -> bcrdo::Spec {
     let format = match p.format {
         Format::Bc1 => bcrdo::Format::Bc1,
         Format::Bc3 => bcrdo::Format::Bc3,
@@ -249,7 +249,8 @@ fn spec(p: &Profile, lambda: f32) -> bcrdo::Spec {
         } else {
             0
         },
-        exact_alpha: format != bcrdo::Format::Bc1 && p.alpha.policy == AlphaPolicy::Data,
+        exact_alpha: matches!(class, RdoClass::Bc7ColourAlpha | RdoClass::Bc3ColourAlpha)
+            && p.alpha.policy == AlphaPolicy::Data,
     }
 }
 
@@ -259,9 +260,22 @@ struct Guarded {
     keep: bool,
 }
 
-fn guard(original: &[u8], candidate: &[u8], frame: &mut Vec<u8>) -> Result<Guarded, lz4f::Error> {
-    let original_frame = lz4f::compress_entry(original, frame)?;
-    let rdo_frame = lz4f::compress_entry(candidate, frame)?;
+fn guard(
+    original: &[u8],
+    candidate: &[u8],
+    frame: &mut Vec<u8>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Guarded, RdoError> {
+    let original_frame = lz4f::compress_entry(original, frame).map_err(RdoError::Compress)?;
+    #[cfg(feature = "test-hooks")]
+    probe::priced();
+    if cancelled() {
+        return Err(RdoError::Cancelled);
+    }
+    frame.clear();
+    let rdo_frame = lz4f::compress_entry(candidate, frame).map_err(RdoError::Compress)?;
+    #[cfg(feature = "test-hooks")]
+    probe::priced();
     Ok(Guarded {
         original_frame,
         rdo_frame,
@@ -281,8 +295,7 @@ pub(crate) fn apply_level(
     h: u32,
     index: usize,
     layout: &Layout,
-    p: &Profile,
-    lambda: f32,
+    spec: &bcrdo::Spec,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Decision, RdoError> {
     let EncoderInput::Ldr(px) = input else {
@@ -295,12 +308,12 @@ pub(crate) fn apply_level(
         independent: layout.entry_len > lz4f::INDEPENDENT_ABOVE,
     };
     let mut candidate = level.clone();
-    bcrdo::apply_level(&mut candidate, px, w, h, place, &spec(p, lambda), cancelled)
+    bcrdo::apply_level(&mut candidate, px, w, h, place, spec, cancelled)
         .map_err(|_| RdoError::Cancelled)?;
     let (decision, original_frame, rdo_frame) = if candidate == *level {
         (Decision::Unchanged, 0, 0)
     } else {
-        let guarded = guard(level, &candidate, &mut Vec::new()).map_err(RdoError::Compress)?;
+        let guarded = guard(level, &candidate, &mut Vec::new(), cancelled)?;
         let decision = if guarded.keep {
             Decision::Rdo
         } else {
@@ -308,6 +321,9 @@ pub(crate) fn apply_level(
         };
         (decision, guarded.original_frame, guarded.rdo_frame)
     };
+    if cancelled() {
+        return Err(RdoError::Cancelled);
+    }
     #[cfg(feature = "test-hooks")]
     probe::record(&probe::ProbeRecord {
         index,
@@ -343,8 +359,21 @@ pub mod probe {
     }
 
     type Hook = Arc<dyn Fn(&ProbeRecord<'_>) + Send + Sync>;
+    type PriceHook = Arc<dyn Fn() + Send + Sync>;
     static ENABLED: AtomicBool = AtomicBool::new(false);
     static HOOK: Mutex<Option<Hook>> = Mutex::new(None);
+    static PRICE_HOOK: Mutex<Option<PriceHook>> = Mutex::new(None);
+
+    pub fn set_price_hook(hook: Option<PriceHook>) {
+        *crate::api::lock(&PRICE_HOOK) = hook;
+    }
+
+    pub(super) fn priced() {
+        let hook = crate::api::lock(&PRICE_HOOK).clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
 
     pub fn set(hook: Option<Hook>) {
         let mut slot = crate::api::lock(&HOOK);
@@ -597,13 +626,16 @@ mod tests {
     fn cut_follows_the_alpha_policy_not_coverage() {
         use AlphaPolicy::*;
         let mut p = profile(Subtype::Diffuse);
-        for format in [Format::Bc3, Format::Bc7] {
+        for (format, class) in [
+            (Format::Bc3, RdoClass::Bc3ColourAlpha),
+            (Format::Bc7, RdoClass::Bc7ColourAlpha),
+        ] {
             p.format = format;
             for coverage in [CoverageMode::On, CoverageMode::Off] {
                 p.mips.coverage = coverage;
                 for policy in [Cutout, CutoutBlend, Remove, Blend, Data] {
                     p.alpha.policy = policy;
-                    let spec = spec(&p, 1.0);
+                    let spec = spec(&p, class, 1.0);
                     let want = matches!(policy, Cutout | CutoutBlend)
                         .then(|| crate::encode::alpha_cut(&p.alpha));
                     assert_eq!(spec.cut, want, "{policy:?} {coverage:?}");
@@ -618,15 +650,21 @@ mod tests {
         let mut p = profile(Subtype::Rmaos);
         p.format = Format::Bc7;
         p.alpha.exact_opaque = false;
-        assert_eq!(spec(&p, 1.0).exact_mask, 0b0010); // Hand value: bit 1 is G.
-        assert_eq!(spec(&p, 1.0).opaque_alpha_min, Some(254));
+        let data = spec(&p, RdoClass::Bc7Data, 1.0);
+        assert_eq!(data.exact_mask, 0b0010); // Hand value: bit 1 is G.
+        assert_eq!(data.opaque_alpha_min, Some(254));
         p.alpha.exact_opaque = true;
-        assert_eq!(spec(&p, 1.0).exact_mask, 0b1010); // Hand value: bit 3 is A.
-        assert_eq!(spec(&p, 1.0).opaque_alpha_min, Some(255));
-        for format in [Format::Bc1, Format::Bc3] {
+        let data = spec(&p, RdoClass::Bc7Data, 1.0);
+        assert_eq!(data.exact_mask, 0b1010); // Hand value: bit 3 is A.
+        assert_eq!(data.opaque_alpha_min, Some(255));
+        for (format, class) in [
+            (Format::Bc1, RdoClass::Bc1Colour),
+            (Format::Bc3, RdoClass::Bc3ColourAlpha),
+        ] {
             p.format = format;
-            assert_eq!(spec(&p, 1.0).exact_mask, 0);
-            assert_eq!(spec(&p, 1.0).opaque_alpha_min, None);
+            let spec = spec(&p, class, 1.0);
+            assert_eq!(spec.exact_mask, 0);
+            assert_eq!(spec.opaque_alpha_min, None);
         }
     }
 
@@ -696,7 +734,7 @@ mod tests {
         let mut candidate = original.clone();
         candidate[48 * 1024..64 * 1024].fill(0);
         let mut frame = Vec::new();
-        let result = guard(&original, &candidate, &mut frame).unwrap();
+        let result = guard(&original, &candidate, &mut frame, &|| false).unwrap();
         for (bytes, size) in [
             (&original, result.original_frame),
             (&candidate, result.rdo_frame),
@@ -714,12 +752,35 @@ mod tests {
         let mut state = 1720;
         let varied: Vec<_> = (0..4096).map(|_| entropy(&mut state)).collect();
         let mut frame = Vec::new();
-        let tie = guard(&varied, &varied.clone(), &mut frame).unwrap();
+        let tie = guard(&varied, &varied, &mut frame, &|| false).unwrap();
         assert_eq!(tie.original_frame, tie.rdo_frame);
         assert!(!tie.keep);
-        let shrunk = guard(&varied, &vec![0; varied.len()], &mut frame).unwrap();
+        frame.clear();
+        let shrunk = guard(&varied, &vec![0; varied.len()], &mut frame, &|| false).unwrap();
         assert!(shrunk.rdo_frame < shrunk.original_frame);
         assert!(shrunk.keep);
+    }
+
+    #[test]
+    fn prices_share_one_frame_allocation() {
+        let mut state = 1720;
+        let original: Vec<_> = (0..4096).map(|_| entropy(&mut state)).collect();
+        let candidate = vec![0; original.len()];
+        let mut frame = Vec::new();
+        lz4f::compress_entry(&original, &mut frame).unwrap();
+        let one_frame = frame.capacity();
+        frame.clear();
+
+        assert!(
+            guard(&original, &candidate, &mut frame, &|| false)
+                .unwrap()
+                .keep
+        );
+        assert_eq!(
+            frame.capacity(),
+            one_frame,
+            "the second price grew the buffer"
+        );
     }
 
     #[test]
@@ -768,12 +829,9 @@ mod tests {
                 tiles[usize::from(odd_tile)][y % 4 * 4 + x % 4]
             })
             .collect();
-        let lambda = 0.06;
+        let spec = spec(&p, RdoClass::Bc3ColourAlpha, 0.06);
         let mut candidate = original.clone();
-        bcrdo::apply_level(&mut candidate, &px, w, h, place, &spec(&p, lambda), &|| {
-            false
-        })
-        .unwrap();
+        bcrdo::apply_level(&mut candidate, &px, w, h, place, &spec, &|| false).unwrap();
         let mut frame = Vec::new();
         let original_size = lz4f::compress_entry(&original, &mut frame).unwrap();
         let candidate_size = lz4f::compress_entry(&candidate, &mut frame).unwrap();
@@ -785,7 +843,7 @@ mod tests {
         let input = EncoderInput::Ldr(px);
         let mut level = original.clone();
         assert_eq!(
-            apply_level(&mut level, &input, w, h, 0, &layout, &p, lambda, &|| false).unwrap(),
+            apply_level(&mut level, &input, w, h, 0, &layout, &spec, &|| false).unwrap(),
             Decision::Original
         );
         assert_eq!(level, original);
@@ -842,12 +900,13 @@ mod tests {
         let mut level = vec![0x40; (w * h) as usize];
         let original = level.clone();
         let calls = AtomicUsize::new(0);
+        let spec = spec(&p, RdoClass::Bc7Colour, 1.0);
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(1)
             .build()
             .unwrap();
         let result = pool.install(|| {
-            apply_level(&mut level, &input, w, h, 0, &layout, &p, 1.0, &|| {
+            apply_level(&mut level, &input, w, h, 0, &layout, &spec, &|| {
                 calls.fetch_add(1, Ordering::Relaxed) >= 2
             })
         });
