@@ -2806,14 +2806,16 @@ RDO prices encoded texture bytes using Pack's LZ4 entry rule.
   RGBA16F are excluded up front), complex material's exact-zero alpha and margin check, complex grass's corner
   guard, cubemap faces, grayscale and HDR sub-types, BC1's one-bit mask, perceptual encodes provisionally, and
   non-linear BC7 weights where bc7e reads them. `tools/rdo-table.py` records the Task 1 base `b5d02196`,
-  the three input CSV hashes and their combined SHA-256, and the knee rule
-  (0.01 dB grid, 3 dB cap, 0.10 prominence), with confirmed loss and typical saving in `predicted`, level
-  intervals and texconv in the research CSVs, and `set_below_project` following planning's preset selection
-  and the layers below the project. The shared encode loop and `Keep::Preview` use the full export's layout.
+  the five input CSV hashes and their combined SHA-256, and the knee rule
+  (0.01 dB grid, 3 dB cap, 0.10 prominence). `predicted` uses Task 1e's guarded BC7 data measurements and
+  Task 10's measured record saving S (23.26%) for BC1 Strong, with its Task 1d loss prediction (1.915 dB)
+  (RDO-C-R30). Level intervals and texconv are in the research CSVs. `set_below_project` follows planning's
+  preset selection and the layers below the project. The shared encode loop and `Keep::Preview` use the full export's layout.
   BC7 guards the selected RGB extremes and exact opaque A (zeroing the mask fails `channel_guard_holds_end_to_end`).
-  Cutout and cutout-blend policies guard the cut even with coverage off. With data alpha, `Bc7ColourAlpha`
-  keeps decoded alpha and `Bc3ColourAlpha` keeps the alpha half (RDO-C-R27). A changed mip keeps the candidate
-  only if `compress_entry` gives it a strictly smaller frame on that mip alone (owner Q-R2, whole-entry gap
+  Cutout and cutout-blend policies guard the cut even with coverage off. With `alpha.policy = data`,
+  `Bc7ColourAlpha` and `Bc7Data` keep decoded alpha and `Bc3ColourAlpha` keeps the alpha half
+  (RDO-C-R27, RDO-C-R30). Remove-alpha BC7 data encodes use the regular channel guards. A changed mip keeps
+  the candidate only if `compress_entry` gives it a strictly smaller frame on that mip alone (owner Q-R2, whole-entry gap
   measured separately), with BC1 Strong filtering once per
   mip for encode and scoring and using that filtered encode as the baseline or as the output of a tiny mip that
   skips the search. `preview_without_rdo` bypasses the filter and pass and flags the skip when a

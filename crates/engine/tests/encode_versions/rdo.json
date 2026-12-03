@@ -1,6 +1,6 @@
 {
-  "rdo_encode_id": "lz4n-u64k-r64k-s2048-t2",
-  "table_sha256": "c9fe394fc791b5fec1ce9c311840989d4602cb2452b4fc752b74459dcce129d0",
+  "rdo_encode_id": "lz4n-u64k-r64k-s2048-t3",
+  "table_sha256": "63d8b4ba2a26978b46862ca3f4865a799ead96a772a38d08a77cda809ac77a1e",
   "bc1_strong_weights_sha256": "9cc4f4b28d7cd737d42f21858f00ed3538085eccb86fa831da713881b13fda19",
   "liblz4_version": 11101,
   "independent_above": 262144,
@@ -27,8 +27,8 @@
     },
     "Bc7Data": {
       "balanced": "0x3e05aac3",
-      "light": "0x3d8ff928",
-      "strong": "0x3e902112"
+      "light": "0x3d927136",
+      "strong": "0x3e957dbb"
     }
   },
   "outputs": {
@@ -74,7 +74,7 @@
     },
     "bc7_rmaos": {
       "no_level": false,
-      "payload_sha256@avx2": "eace0f033a535e59ec6352d73723f1e2d3fdd83c1ceed88f66a3c74811bdb34e"
+      "payload_sha256@avx2": "e927468b7688d0ec9065696f0f7cebc699389239ff0b0009ddc760550cf81bec"
     }
   }
 }

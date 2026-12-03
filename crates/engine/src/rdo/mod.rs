@@ -102,7 +102,7 @@ pub const TABLE_SHA256: &str = table::TABLE_SHA256;
 /// `table.rs` in a way that alters RDO output (a lambda's bits or a level's presence), the vendored liblz4
 /// (`lz4f::liblz4_version()`, Note IJ) or Pack's rule (`lz4f::INDEPENDENT_ABOVE`, IK10);
 /// `rdo_outputs_are_pinned_or_the_rdo_id_moved` fails otherwise.
-pub const RDO_ENCODE_ID: &str = "lz4n-u64k-r64k-s2048-t2";
+pub const RDO_ENCODE_ID: &str = "lz4n-u64k-r64k-s2048-t3";
 
 /// Every shipped class and non-Off level, including absent levels.
 #[doc(hidden)]
@@ -249,8 +249,11 @@ pub(crate) fn spec(p: &Profile, class: RdoClass, lambda: f32) -> bcrdo::Spec {
         } else {
             0
         },
-        exact_alpha: matches!(class, RdoClass::Bc7ColourAlpha | RdoClass::Bc3ColourAlpha)
-            && p.alpha.policy == AlphaPolicy::Data,
+        exact_alpha: p.alpha.policy == AlphaPolicy::Data
+            && matches!(
+                class,
+                RdoClass::Bc7ColourAlpha | RdoClass::Bc3ColourAlpha | RdoClass::Bc7Data
+            ),
     }
 }
 
@@ -419,7 +422,7 @@ mod tests {
         }
         let strong = level_in(&TABLE, RdoClass::Bc1Colour, 2).unwrap();
         assert_eq!(strong.lambda.to_bits(), 0x404787ed);
-        assert_eq!((strong.loss_db, strong.saving_pct), (1.91507, 21.9056));
+        assert_eq!((strong.loss_db, strong.saving_pct), (1.91507, 23.26));
     }
 
     #[test]

@@ -801,7 +801,7 @@ fn decode(bytes: &[u8]) -> Vec<DecodedLevel> {
 }
 
 #[test]
-fn data_alpha_guard_is_scoped_to_bc7_colour_alpha() {
+fn bc7_data_alpha_is_preserved_when_rdo_changes_the_payload() {
     install_table();
     let mut image = repeated(128, 128);
     let mut seed = 192u32;
@@ -811,9 +811,9 @@ fn data_alpha_guard_is_scoped_to_bc7_colour_alpha() {
     }
     let fixture = Fixture::new(&image);
     let extra = "alpha.policy = \"data\"\n";
-    for (subtype, class, expect_alpha_change) in [
-        ("diffuse", RdoClass::Bc7ColourAlpha, false),
-        ("normal", RdoClass::Bc7Data, true),
+    for (subtype, class) in [
+        ("diffuse", RdoClass::Bc7ColourAlpha),
+        ("normal", RdoClass::Bc7Data),
     ] {
         let off = fixture.export(fixture.plan(
             &format!("{subtype}-off"),
@@ -829,16 +829,35 @@ fn data_alpha_guard_is_scoped_to_bc7_colour_alpha() {
             .iter()
             .zip(&after)
             .any(|(before, after)| before.2.iter().zip(&after.2).any(|(a, b)| a[3] != b[3]));
-        assert_eq!(
-            alpha_changed, expect_alpha_change,
-            "{subtype} decoded alpha"
-        );
+        assert!(!alpha_changed, "{subtype} decoded alpha changed");
         assert_ne!(
             payload(&off),
             payload(&on),
             "{subtype} RDO must trade bytes"
         );
     }
+}
+
+#[test]
+fn bc7_remove_alpha_keeps_the_unguarded_rdo_bytes() {
+    install_table();
+    let fixture = Fixture::new(&bc1_noise(128, 128, 963, 4));
+    let config = file_config("pbr_normal", "bc7", "strong", "alpha.policy = \"remove\"\n");
+    let plan = fixture.plan("remove-alpha", &config, 1);
+    let job = &plan.jobs[0];
+    assert_eq!(rdo::class(&job.profile), Some(RdoClass::Bc7Data));
+    assert_eq!(
+        job.profile.alpha.policy,
+        engine::config::AlphaPolicy::Remove
+    );
+    let preview = fixture
+        .session
+        .preview(job, 128, &CancelToken::default())
+        .unwrap();
+    let profile = job.profile.clone();
+    let bytes = fixture.export(plan);
+    assert_eq!(preview.source.first_level, 0);
+    check_reference_mips(&profile, &preview, &bytes, false);
 }
 
 #[test]
