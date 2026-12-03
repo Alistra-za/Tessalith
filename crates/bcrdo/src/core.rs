@@ -183,6 +183,7 @@ impl PalCache {
     const N: usize = 1024;
     /// Port of `PalCache::new`.
     fn new() -> PalCache {
+        hit!(Hit::PaletteCacheAlloc);
         PalCache {
             ent: vec![(0, false, ([[[0; 3]; 4]; 2], false)); Self::N],
         }
@@ -349,7 +350,7 @@ impl Ctx<'_> {
     /// Port of `Ctx::eval_bounded`. The integer errors only grow, and the prototype's f32 score is monotone
     /// in error for nonnegative scale. The BC1 and BC3 paths check partial sums at row boundaries.
     #[inline]
-    fn eval_bounded(&self, b: &[u8], lim: &Lim, pc: &mut PalCache) -> Option<f32> {
+    fn eval_bounded(&self, b: &[u8], lim: &Lim, pc: Option<&mut PalCache>) -> Option<f32> {
         match self.kind {
             Kind::Bc7 => {
                 let parsed = Bc7Fast::parse(b);
@@ -360,7 +361,7 @@ impl Ctx<'_> {
                 self.eval_bc7(parsed?, lim)
             }
             Kind::Bc1Opaque | Kind::Bc1NoThree => {
-                let (pal, three) = pc.get(b);
+                let (pal, three) = pc.expect("BC1 and BC3 units have a palette cache").get(b);
                 if three && self.kind == Kind::Bc1NoThree {
                     hit!(Hit::ThreeColorReject);
                     return None;
@@ -570,6 +571,47 @@ pub struct Stats {
     pub evaluated: u64,
 }
 
+/// Longest match at each byte of the original symbol, using only sources before the symbol.
+#[inline]
+fn original_matches(
+    blocks: &[u8],
+    sp: usize,
+    sym: &[u8],
+    head: &[u32],
+    prev: &[u32],
+) -> ([usize; MAXL], [usize; MAXL]) {
+    let l = sym.len();
+    let mut ml = [0usize; MAXL];
+    let mut mp = [0usize; MAXL];
+    for i in 0..=l - 4 {
+        let lo = (sp + i).saturating_sub(REACH);
+        let mut p = head[hash4(&sym[i..i + 4])];
+        let mut depth = 0;
+        while p != NONE && depth < CHAIN_DEPTH {
+            let pu = p as usize;
+            if pu < lo {
+                hit!(Hit::BeyondReach);
+                break;
+            }
+            let mut k = 0;
+            while i + k < l && pu + k < sp && blocks[pu + k] == sym[i + k] {
+                k += 1;
+            }
+            if k >= 4 && k > ml[i] {
+                hit!(Hit::OriginalMatch);
+                ml[i] = k;
+                mp[i] = pu;
+                if k == l - i {
+                    break;
+                }
+            }
+            p = prev[pu];
+            depth += 1;
+        }
+    }
+    (ml, mp)
+}
+
 /// Port of the prototype's `core::run_unit`. Optimizes one stream unit in place.
 /// Pass one pixel block, pair of scales, opaque flag, cut count and channel mask per encoded block.
 /// The caller discards partially written bytes after cancellation.
@@ -616,7 +658,7 @@ pub fn run_unit(
     let mut cont: Option<usize> = None;
     let mut order = [(0, 0, 0); MAX_SPANS];
     let mut srcs: [Source; MAX_SOURCES] = [([0; MAXL], 0); MAX_SOURCES];
-    let mut palc = PalCache::new();
+    let mut palc = matches!(spec.format, Format::Bc1 | Format::Bc3).then(PalCache::new);
     let mut cands: [Candidate; MAX_SOURCES] = [([0; MAXL], 0, None, 0); MAX_SOURCES];
     let mut src_heads = [None; BC7_MAX_SOURCES];
 
@@ -634,36 +676,7 @@ pub fn run_unit(
             stamp = stamp.wrapping_add(1);
             let lo = sp.saturating_sub(REACH);
 
-            // 1. The matches the original already has: longest match at each byte (sources before sp only).
-            let mut ml = [0usize; MAXL];
-            let mut mp = [0usize; MAXL];
-            {
-                for i in 0..=l - 4 {
-                    let mut p = head[hash4(&sym[i..i + 4])];
-                    let mut depth = 0;
-                    while p != NONE && depth < CHAIN_DEPTH {
-                        let pu = p as usize;
-                        if pu < lo {
-                            hit!(Hit::BeyondReach);
-                            break;
-                        }
-                        let mut k = 0;
-                        while i + k < l && pu + k < sp && u.blocks[pu + k] == sym[i + k] {
-                            k += 1;
-                        }
-                        if k >= 4 && k > ml[i] {
-                            hit!(Hit::OriginalMatch);
-                            ml[i] = k;
-                            mp[i] = pu;
-                            if k == l - i {
-                                break;
-                            }
-                        }
-                        p = prev[pu];
-                        depth += 1;
-                    }
-                }
-            }
+            let (ml, mp) = original_matches(u.blocks, sp, &sym[..l], &head, &prev);
             // Continuation of the previous symbol's final match into this one.
             let mut c0 = 0usize;
             if let Some(cs) = cont {
@@ -795,7 +808,7 @@ pub fn run_unit(
                             &lim,
                         )
                     } else {
-                        ctx.eval_bounded(cand, &lim, &mut palc)
+                        ctx.eval_bounded(cand, &lim, palc.as_mut())
                     };
                     if let Some(mse) = e.filter(|&mse| mse < thresh) {
                         let t = mse * scale + rl;
@@ -977,4 +990,69 @@ pub fn run_unit(
         }
     }
     Ok(st)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn original_match_reach_is_measured_from_the_match_start() {
+        const SP: usize = 65_536;
+        let symbol = [1, 2, 3, 4, 0x10, 0x20, 0x30, 0x40];
+        let mut blocks = vec![0; SP + symbol.len()];
+        blocks[SP..].copy_from_slice(&symbol);
+        let mut head = vec![NONE; 1 << HASH_BITS];
+        let prev = vec![NONE; SP];
+
+        // Hand values: at i = 4, source 5 is at offset 65,535 (four literals and one match).
+        // Source 4 is at offset 65,536, so all eight bytes must be priced as literals.
+        for (source, expected_len, expected_bits) in [(5, 4, 56.0), (4, 0, 64.0)] {
+            blocks[4..9].fill(0);
+            blocks[source..source + 4].copy_from_slice(&symbol[4..]);
+            head[hash4(&symbol[4..])] = source as u32;
+            let (lengths, positions) = original_matches(&blocks, SP, &symbol, &head, &prev);
+            let parsed = cost::parse(symbol.len(), &lengths, &positions, 0, None);
+            assert_eq!(
+                f64::from(parsed.rate) / 255.0,
+                expected_bits,
+                "source position {source}: match length {} at byte 4",
+                lengths[4]
+            );
+            assert_eq!(lengths[4], expected_len);
+        }
+    }
+
+    #[test]
+    fn only_bc1_and_bc3_units_allocate_a_palette_cache() {
+        let allocations = || {
+            crate::hits::counts()
+                .into_iter()
+                .find_map(|(hit, count)| matches!(hit, Hit::PaletteCacheAlloc).then_some(count))
+                .unwrap()
+        };
+        for (format, expected) in [(Format::Bc7, 0), (Format::Bc1, 1), (Format::Bc3, 1)] {
+            let mut block = [0; 16];
+            let mut unit = Unit {
+                blocks: &mut block[..format.block_bytes()],
+                px: &[[[0, 0, 0, 255]; 16]],
+                scale: &[[1.0, 1.0]],
+                opaque: &[true],
+                cut_base: &[0],
+                chan_base: &[[0; 4]],
+                row_blocks: 0,
+            };
+            let spec = Spec {
+                format,
+                lambda: 1.0,
+                opaque_alpha_min: None,
+                cut: None,
+                exact_mask: 0,
+                exact_alpha: false,
+            };
+            let before = allocations();
+            run_unit(&mut unit, &spec, &|| false).unwrap();
+            assert_eq!(allocations() - before, expected, "{format:?}");
+        }
+    }
 }

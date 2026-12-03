@@ -30,6 +30,7 @@ hits! {
     FarSource,
     RatePrune,
     HeadMismatch,
+    PaletteCacheAlloc,
     PaletteReuse,
     PaletteCacheMiss,
     OpaqueReject,

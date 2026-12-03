@@ -173,3 +173,11 @@ fn bilateral_keeps_a_constant_pixel_or_image() {
     assert_eq!(prefilter_bc1_strong(&px, 3, 5), px);
     assert_eq!(prefilter_bc1_strong(&px[..1], 1, 1), px[..1]);
 }
+
+#[test]
+fn bilateral_pins_the_ordered_f64_sum() {
+    let red = hex::decode("9b5e7e6a5f5e6861676f706e80938c72616aa09a5f98a062a0").unwrap();
+    let pixels: Vec<_> = red.into_iter().map(|r| [r, 0, 0, 255]).collect();
+    // Hand value from the reviewer, taken from NumPy prefilter.py at (2, 2).
+    assert_eq!(prefilter_bc1_strong(&pixels, 5, 5)[12][0], 127);
+}
