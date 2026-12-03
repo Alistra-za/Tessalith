@@ -16,7 +16,7 @@ The shipped pass uses the LZ4-native search from the Phase 2 trial. It prices th
 
 The reference is the encoder input at every mip. Each loss is relative to the ordinary encode (lambda 0). Colour uses PSNR from squared error pooled over the mip chain. BC1 uses the worse of the NVIDIA and AMD decoder scores. Cutout uses RGBA. In the guarded reruns, colour with data alpha uses RGB because alpha is locked. The normal-map curve uses pooled mean-angle loss in angle-dB, `20 log10(sum angle at lambda / sum angle at Off)`. Pooling lets a tiny baseline angle contribute in proportion to its size.
 
-The sweep priced each record with Tessalith's BSA sizer. `R` is the size of the HC9 LZ4 frame with 64 KiB blocks, plus the four-byte original length and the embedded name with its length byte. Independent blocks apply above the Pack cutoff. The sweep treats a candidate with `R >= R(Off)` as Off for both size and loss. Class saving `S = 1 - exp(mean(log(R / R(Off))))` gives each texture equal weight. Archive saving `A = 1 - sum(R) / sum(R(Off))` weights textures by their record sizes. The GUI table uses the class statistic `S`.
+The sweep priced each record with Tessalith's BSA sizer. `R` is the size of the HC9 LZ4 frame with 64 KiB blocks, plus the four-byte original length and the embedded name with its length byte. Independent blocks apply above the Pack cutoff. The sweep keeps each file's measured record size and loss after the per-mip guard, including records that are as large as Off or larger. Class saving `S = 1 - exp(mean(log(R / R(Off))))` gives each texture equal weight. Archive saving `A = 1 - sum(R) / sum(R(Off))` weights textures by their record sizes. The GUI table uses the class statistic `S`.
 
 On the running maxima of loss and saving, interpolate `S(d)` at 0.01 dB steps from zero through `D = 3 dB`. The knee maximises `S(d)/S(D) - d/D`. The maximum has to reach 0.10. Extend the lambda sweep in four quarter-octave steps if its top loss is below 3.5 dB, up to lambda 64. A sweep that ends below `D` uses its actual maximum loss. The initial thinning check put every sampled knee within 0.98 quarter-octave steps of the full-grid result. The remainder of the BC7 sweep used even steps and the window within three steps of the knee.
 
@@ -44,7 +44,7 @@ The original BC7 colour-alpha prominence cleared 0.10, and 115 of its 1,000 boot
 | Bc1Colour | 0.43 / 0.66 / 0.81 | 11.9 % | 0.26 / 0.37 / 1.12 | 11.9 % | No |
 | Bc3ColourAlpha | 0.15 / 0.41 / 0.70 | 5.9 % | 0.03 / 0.15 / 0.80 | 5.9 % | Yes |
 
-For BC7 normals, the original Balanced angle ratio p10 / median / p90 was 1.001 / 1.031 / 1.487 (increases of 0.002 / 0.017 / 0.129 degrees). The guarded rerun measured ratios of 1.0009 / 1.0305 / 1.4867. With the mixed RGB/RGBA colour-alpha readout, the Balanced p90 was 2.86 dB against a 1.90 dB bound for BC7 and 0.75 against 0.62 for BC3. BC5 had no qualifying Balanced level.
+For BC7 normals at Balanced, the original angle ratios at p10 / median / p90 were 1.0009 / 1.0305 / 1.4867 (increases of 0.002 / 0.017 / 0.129 degrees). The guarded rerun measured 1.0009 / 1.0212 / 1.4855 (increases of 0.002 / 0.013 / 0.129 degrees). With the mixed RGB/RGBA colour-alpha readout, the Balanced p90 was 2.86 dB against a 1.90 dB bound for BC7 and 0.75 against 0.62 for BC3. BC5 had no qualifying Balanced level.
 
 The alternative knee is the first point where the marginal saving drops below one third of its mean for the first 0.5 dB. The last column shows the marginal saving over the quarter dB on each side of the original knee.
 
@@ -77,7 +77,7 @@ At BC1 Strong the prototype's selected filter arm saved 5.86 % at equal loss. It
 
 ## What did the shipped levels measure?
 
-Each tuple is Light / Balanced / Strong. Loss is dB for colour and pooled angle-dB for BC7 data. The confirmation requires loss within the predicted interval or 0.15 dB of it, and `S` within its interval or 1.0 percentage point. The table uses the later guarded BC7 data run.
+Each tuple is Light / Balanced / Strong. Loss is dB for colour and pooled angle-dB for BC7 data. The loss check passes inside its predicted 95 % interval or within 0.15 dB of its point prediction. The class saving `S` must also fall inside its predicted 95 % interval or within 1.0 percentage point of its point prediction. The table uses the later guarded BC7 data run.
 
 | Class | n | Production loss | Production S | Archive saving A | Result |
 | --- | ---: | --- | --- | --- | --- |

@@ -2862,9 +2862,10 @@ RDO prices encoded texture bytes using Pack's LZ4 entry rule.
   (angle-dB), 0.55 [0.48, 0.70], 0.31 [0.21, 0.38].
   The Light/Balanced/Strong lambdas in the same order are 0.07343/0.17713/0.52401,
   0.07907/0.29534/0.78023, 0.07150/0.13053/0.29197, 0.65689/1.69353/3.11767,
-  and 0.24501/1.42821/2.21269. All production loss and saving checks pass within the predicted intervals
-  or tolerances (0.15 dB and 1.0 percentage point), except BC1 Strong saving, which the owner accepted
-  at the measured S of 23.26 % (RDO-C-R30). The archive-size target is a readout. At Balanced the
+  and 0.24501/1.42821/2.21269. Confirmation requires loss and class saving S to pass their own checks.
+  Each passes inside its predicted 95 % interval or within its tolerance of the point prediction
+  (0.15 dB for loss, 1.0 percentage point for S). The owner accepted the one failed check, BC1 Strong
+  saving, at the measured S of 23.26 % (RDO-C-R30). The archive-size target is a readout. At Balanced the
   per-mip price leaves measured gaps of 301 B across 244 independent-block entries and 40 B across 60 linked
   entries against the best tried whole-file choices, and 12 B on 20 entries with exact enumeration.
   See [the RDO research page](../docs/research/rdo.md) for the methods, measurements, and limits.
