@@ -207,6 +207,37 @@ fn read_all(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 const DIFFUSE: [&str; 2] = ["--set", "subtype=diffuse"];
 
 #[test]
+fn set_encoder_rdo_is_accepted_and_off_changes_nothing() {
+    let fx = Fx::new();
+    fx.rgb("wall.png");
+
+    let baseline = fx.convert_to("baseline", &DIFFUSE);
+    assert_eq!(code(&baseline), 0, "{}", text(&baseline.stderr));
+    fx.project_config("[defaults.encoder]\nrdo = \"balanced\"\n");
+    let inherited = fx.convert(&["--dry-run", "--set", "subtype=diffuse"]);
+    assert_eq!(code(&inherited), 0, "{}", text(&inherited.stderr));
+    assert_eq!(
+        planned(&inherited)["wall.png"]["profile"]["encoder"]["rdo"],
+        "balanced"
+    );
+
+    let off = fx.convert(&["--set", "subtype=diffuse", "--set", "encoder.rdo=off"]);
+    assert_eq!(code(&off), 0, "{}", text(&off.stderr));
+    assert_eq!(
+        std::fs::read(fx.dds("textures/a/wall.dds")).unwrap(),
+        std::fs::read(fx.p("baseline/textures/a/wall.dds")).unwrap()
+    );
+    assert!(planned(&off)["wall.png"]["profile"]["encoder"]
+        .get("rdo")
+        .is_none());
+
+    let invalid = fx.convert(&["--set", "encoder.rdo=fast"]);
+    assert_eq!(code(&invalid), 2, "{}", text(&invalid.stderr));
+    let stderr = text(&invalid.stderr);
+    assert!(stderr.contains("encoder.rdo"), "{stderr}");
+}
+
+#[test]
 fn user_config_then_project_config_then_set_decide_the_format() {
     let fx = Fx::new();
     fx.rgb("wall.png");

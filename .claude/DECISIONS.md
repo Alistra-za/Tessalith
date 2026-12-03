@@ -16,7 +16,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - Packing and helpers: B, H, I, M, R, W, AL, BB, BP, BQ, BV, CN, DR, DY, FB, FM, FQ, FV, HC, HE, HG, GV, GW, HL, HF, HH, HR, HS, JE, JQ, JR, JS, JW, LM
 - Bake: E, M, R, W, Y, AL, BP, CL, CO, DP, FM, FN, FO, FV, HD, GV, GW, JS, LA, LE
 - Cubemaps: DL, DN, DS, DT, FA, FC, FM, FO, FQ, FT, FY, GU, HX, JY
-- Presets and config: G, N, S, T, X, AE, AL, AM, AP, AS, AV, AZ, BC, BJ, BO, BQ, BR, BV, CN, CV, FB, FL, FM, FQ, FX, FY, GU, HB, GV, GW, IA, IB, HY, JG, JT, JR, JS, JY, LA, LM, LI, LS, LR, LX, NB, LY
+- Presets and config: G, N, S, T, X, AE, AL, AM, AP, AS, AV, AZ, BC, BJ, BO, BQ, BR, BV, CN, CV, FB, FL, FM, FQ, FX, FY, GU, HB, GV, GW, IA, IB, HY, JG, JT, JR, JS, JY, LA, LM, LI, LS, LR, LX, NB, LY, LP
 - Manifest and outputs: F, M, N, S, Y, AE, AF, AL, BJ, BQ, BV, CN, CT, DM, DY, FC, FM, FZ, HB, HE, HQ, HF, HR, HS, HZ, JA, JB, JC, JQ, JR, JT, JS, JZ, JY, LA, LG, LI, LO, LS, LT, LR, LU, LV, NB
 - Exports (PGPatcher, CS PBR, CM, XPMF, Also): P, V, AA, AB, AC, AD, AF, AG, AN, AT, BO, BR, BV, BY, CN, CO, CV, GE, GI, FM, FN, FO, FP, FT, FW, FV, HB, GV, GW, HL, HQ, HF, HJ, HT, HS, JH, JI, JN, JR, JS, JY, LB, LJ, NA
 - CLI: I, J, K, X, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK
@@ -2792,3 +2792,10 @@ RDO prices encoded texture bytes using Pack's LZ4 entry rule.
   Removing the opaque, exact-channel, cut or format checks, swapping the BC3 cut rounding, using unit-local
   guard indices or bypassing in-unit cancellation fails the corresponding tests, and all 244 Task 1 corpus
   rows match the prototype hashes and level guard decisions at base `b5d02196ed553e4f619f730b8172811f405dbdb4`.
+
+- **LP4 The setting.** `encoder.rdo` takes `off` (the default), `light`, `balanced` or `strong`, and no
+  built-in preset sets it. It follows the profile layers for presets, user and project config, sub-types, rules and
+  per-file overrides, with `--set encoder.rdo=<level>` as the CLI form and no dedicated flag. An explicit `off`
+  cancels an inherited level and is omitted from the resolved profile to preserve its pre-RDO hash. RDO is outside
+  the quality targets (JA5), so a level change in either direction makes an otherwise current output stale under
+  `if-changed`.

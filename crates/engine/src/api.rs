@@ -6083,6 +6083,21 @@ mod tests {
             as_is,
             [Current, Current],
         );
+        let rdo = |level| move |p: &mut Profile| p.encoder.rdo = level;
+        row(
+            "rdo off to balanced on BC7",
+            &rdo(RdoLevel::Balanced),
+            &rdo(RdoLevel::Off),
+            as_is,
+            [Stale, Stale],
+        );
+        row(
+            "rdo balanced to off on BC7",
+            &rdo(RdoLevel::Off),
+            &rdo(RdoLevel::Balanced),
+            as_is,
+            [Stale, Stale],
+        );
         row(
             "radius fast to max on BC4",
             &|p| both(&fmt(Format::Bc4), &radius(SearchRadius::Max), p),

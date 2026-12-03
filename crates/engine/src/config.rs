@@ -199,6 +199,15 @@ impl Bc1Search {
         *self == Bc1Search::Default
     }
 }
+// RDO level (Note LP): `off` writes today's bytes; `light`, `balanced` and `strong` run the RDO pass after the
+// encode with the measured lambda of the texture's class. BC1 colour at `strong` also pre-filters RGB.
+// `//`, not `///`: a variant doc turns the schema into `oneOf`.
+cfg_enum!(#[derive(Default)] RdoLevel, "lowercase" { #[default] Off, Light, Balanced, Strong });
+impl RdoLevel {
+    pub fn is_off(&self) -> bool {
+        *self == RdoLevel::Off
+    }
+}
 // BC1 error weights (Note LY2). No `///` on a variant: it would turn the schema into `oneOf`.
 cfg_enum!(Bc1Weights, "lowercase" {
     // rgbcx's own equal weights, the plain encode; it overrides an inherited `channel`.
@@ -757,6 +766,10 @@ pub struct EncoderSpec {
     /// profile hashes hold (Note HY17).
     #[serde(default, skip_serializing_if = "Bc1Search::is_default")]
     pub bc1_search: Bc1Search,
+    /// Archive size (Note LP): the RDO pass after the encode, priced as Pack stores the file, at the class's measured
+    /// lambda. Not serialised at `off`, so existing profile hashes hold.
+    #[serde(default, skip_serializing_if = "RdoLevel::is_off")]
+    pub rdo: RdoLevel,
     /// Plain BC1 and BC3's colour half (Notes LY2, LY3, LY5): `channel` weights each block's colour error by its own
     /// channel ranges, for packed maps. BC1 with 1-bit alpha and other formats ignore it, and `perceptual` wins over it.
     /// Not serialised when unset, so existing profile hashes hold.
@@ -1371,6 +1384,38 @@ mod tests {
             .unwrap()
             .get("bc1_search")
             .is_none());
+    }
+
+    #[test]
+    fn rdo_is_not_serialised_when_off() {
+        let mut json = serde_json::to_value(quality_profile()).unwrap();
+        json["encoder"].as_object_mut().unwrap().remove("rdo");
+        let mut old: Profile = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(old.encoder.rdo, RdoLevel::Off);
+
+        let pins: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/encode_versions/profile_hashes.json"))
+                .unwrap();
+        let old_hash = pins["cs-quality/cs/diffuse"]["sha256"].as_str().unwrap();
+        assert_eq!(crate::manifest::profile_sha256(&old).unwrap(), old_hash);
+        assert!(serde_json::to_value(&old).unwrap()["encoder"]
+            .get("rdo")
+            .is_none());
+
+        json["encoder"]["rdo"] = "off".into();
+        let explicit_off: Profile = serde_json::from_value(json).unwrap();
+        assert_eq!(explicit_off, old);
+        assert_eq!(
+            crate::manifest::profile_sha256(&explicit_off).unwrap(),
+            old_hash
+        );
+
+        old.encoder.rdo = RdoLevel::Balanced;
+        assert_eq!(
+            serde_json::to_value(&old).unwrap()["encoder"]["rdo"],
+            "balanced"
+        );
+        assert_ne!(crate::manifest::profile_sha256(&old).unwrap(), old_hash);
     }
 
     #[test]
