@@ -807,6 +807,7 @@ pub fn process_file(
             output: output_key(&req.output_root, &job.output),
             validation: report.summary.clone(),
             bc1_model: Some(BC1_ENCODE_ID.into()),
+            rdo: crate::rdo::lambda(p).map(|_| crate::rdo::RDO_ENCODE_ID.into()),
             shader: job.shader.clone(),
             output_stamp: None,
             copied_from: None,

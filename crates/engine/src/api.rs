@@ -1190,7 +1190,8 @@ pub(crate) fn encode_current(e: &ManifestEntry, now: &str) -> bool {
 
 /// Whether `req`'s `--ev` scope covers the output of `job` recorded by `e`: the `ev` argument of [`currency`]. Only
 /// `OnExisting::IfChanged` reads the scope (Note JA). `mips` reads the record's `validation.levels`, the written
-/// file's header mip count (`ValidationSummary::levels`); a record without it is in scope.
+/// file's header mip count (`ValidationSummary::levels`); a record without it is in scope. `rdo` uses both the job
+/// and the recorded RDO identity.
 pub(crate) fn ev_covers(req: &BatchRequest, e: &ManifestEntry, job: &ResolvedJob) -> bool {
     let levels = e
         .raw
@@ -1198,7 +1199,11 @@ pub(crate) fn ev_covers(req: &BatchRequest, e: &ManifestEntry, job: &ResolvedJob
         .and_then(|v| v.get("levels"))
         .and_then(Value::as_u64)
         .and_then(|n| u32::try_from(n).ok());
-    req.on_existing == OnExisting::IfChanged && req.ev.covers(&job.profile, levels)
+    let recorded = crate::ev_scope::Recorded {
+        levels,
+        rdo: e.rdo.is_some(),
+    };
+    req.on_existing == OnExisting::IfChanged && req.ev.covers(&job.profile, recorded)
 }
 
 /// An `if-changed` verdict on an existing output with a manifest record (Note JA).
@@ -1296,8 +1301,9 @@ fn ready_verdict(policy: OnExisting, exists: bool, recorded: Option<Currency>) -
 /// - `Stale`: another output stamp (Note Y1), a failed or missing validation (ruling O2), other sources or pack
 ///   roles, or another source SHA-256.
 /// - The encode version: another `encode_version` for the sub-type, another encoder tag (the rgbcx patch only for
-///   BC1/BC3/BC4/BC5, the bc7e fixes only for BC7), or on BC1/BC3 a `bc1_model` other than [`BC1_ENCODE_ID`] (missing counts). With `ev` (the
-///   run's `--ev` scope covers the output) `Stale`, else kept (`older_encode`).
+///   BC1/BC3/BC4/BC5, the bc7e fixes only for BC7), a BC1/BC3 `bc1_model` other than [`BC1_ENCODE_ID`], or a
+///   recorded `rdo` different from the job's expected ID or absence of an ID (Note LP). With `ev` (the run's
+///   `--ev` scope covers the output) `Stale`, else kept (`older_encode`).
 /// - The profile: the same hash changes nothing, except a `max` record of engine 3.0.0 or older, or of unknown
 ///   version, against a job at `max` on a format that reads the radius (Note LI4). Else the record's own profile
 ///   (`raw["profile"]`, which must hash to its `profile_sha256`) with the job's three quality targets
@@ -1368,7 +1374,8 @@ pub(crate) fn currency(
         // bc7e patch 0005 changes only BC7 bytes, so other formats ignore the tag (Note LR).
         || (format == Format::Bc7 && rec.bc7e_fixes != encoders.bc7e_fixes)
         || (matches!(format, Format::Bc1 | Format::Bc3)
-            && e.bc1_model.as_deref() != Some(BC1_ENCODE_ID));
+            && e.bc1_model.as_deref() != Some(BC1_ENCODE_ID))
+        || e.rdo.as_deref() != crate::rdo::lambda(&job.profile).map(|_| crate::rdo::RDO_ENCODE_ID);
     if older_encode && ev {
         return Currency::Stale;
     }
@@ -5792,6 +5799,7 @@ mod tests {
                 encoders: Some(enc.clone()),
                 preset: PresetRef::for_preset(&reg, "cs-quality", None),
                 bc1_model: Some(BC1_ENCODE_ID.into()),
+                rdo: None,
                 output_stamp: SourceStamp::of(&job.output),
                 copied_from: None,
                 raw: serde_json::json!({
@@ -5996,6 +6004,51 @@ mod tests {
             &|e| e.bc1_model = None,
             [Current, Current],
         );
+        let balanced = |p: &mut Profile| p.encoder.rdo = crate::config::RdoLevel::Balanced;
+        let complex_material = |p: &mut Profile| {
+            *p = reg.base_profile(Target::Cs, Subtype::ComplexMaterial);
+            balanced(p);
+        };
+        for (name, profile, recorded, want) in [
+            (
+                "BC7 with a matching RDO identity",
+                &balanced as Edit<Profile>,
+                Some(crate::rdo::RDO_ENCODE_ID),
+                [Current, Current],
+            ),
+            (
+                "BC7 with an older RDO identity",
+                &balanced,
+                Some("older-rdo"),
+                [ENC, Stale],
+            ),
+            (
+                "BC7 missing its RDO identity",
+                &balanced,
+                None,
+                [ENC, Stale],
+            ),
+            (
+                "excluded complex material with an RDO identity",
+                &complex_material,
+                Some("older-rdo"),
+                [ENC, Stale],
+            ),
+            (
+                "excluded complex material without an RDO identity",
+                &complex_material,
+                None,
+                [Current, Current],
+            ),
+        ] {
+            row(
+                name,
+                profile,
+                same,
+                &|e| e.rdo = recorded.map(str::to_owned),
+                want,
+            );
+        }
         let stale: [(&str, Edit<ManifestEntry>); 7] = [
             ("other source", &|e| e.source_sha256 = "0".repeat(64)),
             ("no output stamp", &|e| e.output_stamp = None),
@@ -6435,6 +6488,7 @@ mod tests {
             encoders: None,
             preset: None,
             bc1_model: None,
+            rdo: None,
             output_stamp: None,
             copied_from: None,
             raw: serde_json::json!({}),

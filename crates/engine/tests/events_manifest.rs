@@ -32,6 +32,7 @@ fn record(
         output: output.into(),
         validation: Default::default(),
         bc1_model: Some(engine::manifest::BC1_ENCODE_ID.into()),
+        rdo: None,
         shader: Some(ShaderPick {
             shader: Shader::Default,
             provenance: ShaderOrigin::Fallback,

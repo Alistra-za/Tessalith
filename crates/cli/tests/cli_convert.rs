@@ -2332,6 +2332,75 @@ fn ev_property_reencodes_only_matching_outputs() {
 }
 
 #[test]
+fn ev_property_rdo_reencodes_only_rdo_outputs() {
+    let fx = Fx::new();
+    fx.rgb("a.png");
+    fx.rgb("b.png");
+    let args = with(
+        &DIFFUSE,
+        &[
+            "--set",
+            "file:**/*.png.format=bc7",
+            "--set",
+            "file:**/*.png.alpha.policy=remove",
+            "--set",
+            "file:**/a.png.encoder.rdo=balanced",
+        ],
+    );
+    let o = fx.convert(&args);
+    assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+    assert_eq!(counts(&o), (2, 0));
+
+    let path = fx.dds("_sdc/manifest.jsonl");
+    let read = || {
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let mark_old_rdo = |name: &str| {
+        let mut records = read();
+        for record in &mut records {
+            if record["output"] == name {
+                record["rdo"] = "older-rdo".into();
+            }
+        }
+        let lines: Vec<_> = records.iter().map(Value::to_string).collect();
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+    };
+    let initial = read();
+    mark_old_rdo("textures/a/a.dds");
+    older_encode(&fx, &["b.dds"]);
+    let scoped = with(&args, &["--ev", "--property", "rdo"]);
+    let o = fx.convert(&scoped);
+    assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+    assert_eq!(counts(&o), (1, 1));
+    let records = read();
+    let a = |records: &[Value]| {
+        records
+            .iter()
+            .rev()
+            .find(|record| record["output"] == "textures/a/a.dds")
+            .unwrap()["rdo"]
+            .clone()
+    };
+    assert!(a(&initial).is_string());
+    assert_eq!(a(&records), a(&initial));
+    assert_eq!(records.len(), initial.len() + 1);
+
+    // A record by itself scopes in a job that no longer expects an RDO identity.
+    mark_old_rdo("textures/a/b.dds");
+    let o = fx.convert(&scoped);
+    assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+    assert_eq!(counts(&o), (1, 1));
+    let records = read();
+    let b = records.last().unwrap();
+    assert_eq!(b["output"], "textures/a/b.dds");
+    assert!(b.get("rdo").is_none());
+}
+
+#[test]
 fn property_without_ev_is_a_usage_error() {
     let fx = Fx::new();
     fx.rgb("wall.png");

@@ -94,8 +94,29 @@ fn level_index(level: RdoLevel) -> Option<usize> {
     }
 }
 
-// The hash is provenance for the table and the output identity introduced in Task 7.
-const _: &str = table::TABLE_SHA256;
+#[doc(hidden)]
+pub const TABLE_SHA256: &str = table::TABLE_SHA256;
+
+/// Note LP: names the bytes RDO writes for a given profile: the method and its parameters, the stream unit, the
+/// table revision and the pricing. Move it in the commit that changes the RDO pass, a guard, the stream unit,
+/// `table.rs` in a way that alters RDO output (a lambda's bits or a level's presence), the vendored liblz4
+/// (`lz4f::liblz4_version()`, Note IJ) or Pack's rule (`lz4f::INDEPENDENT_ABOVE`, IK10);
+/// `rdo_outputs_are_pinned_or_the_rdo_id_moved` fails otherwise.
+pub const RDO_ENCODE_ID: &str = "lz4n-u64k-r64k-s2048-t1";
+
+/// Every shipped class and non-Off level, including absent levels.
+#[doc(hidden)]
+pub fn table_lambda_bits() -> Vec<(RdoClass, RdoLevel, Option<u32>)> {
+    TABLE
+        .iter()
+        .flat_map(|row| {
+            [RdoLevel::Light, RdoLevel::Balanced, RdoLevel::Strong]
+                .into_iter()
+                .zip(row.levels)
+                .map(move |(level, entry)| (row.class, level, entry.map(|e| e.lambda.to_bits())))
+        })
+        .collect()
+}
 
 /// Note LP: the predicted loss (dB, pooled angle-dB on normals for data) and typical BSA saving
 /// (%) from the measured table. Off and levels missing from the class give no prediction.

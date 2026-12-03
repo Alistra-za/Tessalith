@@ -2,18 +2,25 @@
 //! without its `encode_version` arm being bumped.
 use engine::analyse::code8;
 use engine::api::*;
-use engine::config::{Subtype, Target};
+use engine::config::{Format, RdoLevel, Subtype, Target};
 use engine::dds::write_atomic;
 use engine::events::*;
 use engine::image::Rgba32F;
-use engine::manifest::{encode_version, ENGINE_VERSION, RELEASED_ENGINE_VERSION};
+use engine::manifest::{encode_version, Manifest, ENGINE_VERSION, RELEASED_ENGINE_VERSION};
 use engine::policy::AcceptSuggestions;
+use engine::rdo::{self, RDO_ENCODE_ID, TABLE_SHA256};
 use image::{DynamicImage, ImageBuffer, Rgb, Rgba};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+mod rdo_support;
+
+// The encode-input hook in run_target is process-wide.
+static FIXTURE_ENCODE: Mutex<()> = Mutex::new(());
 
 /// Sub-types no forced fixture can encode, with the reason. Each one is also listed in Note DM.
 const UNGUARDED: &[(Subtype, &str)] = &[];
@@ -488,7 +495,7 @@ fn run_target(
         .iter()
         .map(|s| engine::overrides::parse_set(s).unwrap())
         .collect();
-    // The only test in this binary that encodes, so setting the process-wide variable is safe.
+    let _encode = FIXTURE_ENCODE.lock().unwrap();
     std::env::set_var("SDC_TEST_ENCODE_INPUT_DIR", hooks.path());
     let sink = Arc::new(VecSink::default());
     let rep = Reporter::new(sink.clone(), "encode-versions");
@@ -739,6 +746,283 @@ fn without_isa_hashes(file: &Path, identity: &mut BTreeMap<String, Value>) {
         }
     }
     assert!(unrecorded.is_empty(), "{}", unrecorded.join("\n"));
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+struct RdoPins {
+    rdo_encode_id: String,
+    table_sha256: String,
+    liblz4_version: u32,
+    independent_above: usize,
+    lambdas: BTreeMap<String, BTreeMap<String, Option<String>>>,
+    outputs: BTreeMap<String, RdoOutputPin>,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+struct RdoOutputPin {
+    no_level: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    payload_sha256: Option<String>,
+    #[serde(
+        rename = "payload_sha256@avx2",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    avx2: Option<String>,
+}
+
+// Like check_strict, add new fixture keys and compare existing fields before rewriting.
+// The ID is the only opt-in to re-record an observed byte or lambda change.
+fn check_rdo_pins(file: &Path, mut now: RdoPins) {
+    let old: Option<RdoPins> = match std::fs::read_to_string(file) {
+        Ok(s) => Some(serde_json::from_str(&s).unwrap()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => panic!("{}: {e}", file.display()),
+    };
+    if let Some(old) = &old {
+        let same_id = now.rdo_encode_id == old.rdo_encode_id;
+        let rule = "a table edit that alters RDO output moves the ID";
+        if same_id {
+            assert_eq!(
+                now.liblz4_version, old.liblz4_version,
+                "liblz4_version changed; move the RDO ID"
+            );
+            assert_eq!(
+                now.independent_above, old.independent_above,
+                "independent_above changed; move the RDO ID"
+            );
+            assert_eq!(now.lambdas, old.lambdas, "lambdas changed; {rule}");
+            for (key, was) in &old.outputs {
+                let pin = now
+                    .outputs
+                    .get(key)
+                    .unwrap_or_else(|| panic!("{key}: pin removed; {rule}"));
+                assert_eq!(pin.no_level, was.no_level, "{key}.no_level changed; {rule}");
+                assert_eq!(
+                    pin.payload_sha256, was.payload_sha256,
+                    "{key}.payload_sha256 changed; {rule}"
+                );
+                if let (Some(current), Some(recorded)) = (&pin.avx2, &was.avx2) {
+                    assert_eq!(
+                        current, recorded,
+                        "{key}.payload_sha256@avx2 changed; {rule}"
+                    );
+                }
+            }
+        }
+        for (key, pin) in &mut now.outputs {
+            if pin.avx2.is_none() {
+                pin.avx2 = old.outputs.get(key).and_then(|pin| pin.avx2.clone());
+            }
+        }
+    }
+    if old.as_ref() != Some(&now) {
+        let text = serde_json::to_string_pretty(&now).unwrap() + "\n";
+        write_atomic(file, text.as_bytes()).unwrap();
+    }
+}
+
+#[test]
+fn rdo_outputs_are_pinned_or_the_rdo_id_moved() {
+    let d = tempfile::tempdir().unwrap();
+    let sets = rdo_fixtures(d.path());
+    let out = d.path().join("out");
+    let mut req = BatchRequest::new(vec![d.path().join("in")], out.clone(), Target::Cs);
+    req.validate = true;
+    req.recursive = true;
+    req.accept = AcceptSuggestions::High;
+    req.project_config_inline =
+        Some(toml::from_str("[defaults]\nencoder.rdo = \"balanced\"\n").unwrap());
+    req.overrides = sets
+        .iter()
+        .map(|s| engine::overrides::parse_set(s).unwrap())
+        .collect();
+
+    let engine = Engine::new().unwrap();
+    let cancel = CancelToken::default();
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), "rdo-pins");
+    let plan = engine.plan(req, &rep, &cancel).unwrap();
+    let jobs: Vec<_> = plan
+        .jobs
+        .iter()
+        .map(|job| {
+            let name = job.input.file_stem().unwrap().to_str().unwrap().to_owned();
+            let level = if name == "bc1_colour_strong" {
+                RdoLevel::Strong
+            } else {
+                RdoLevel::Balanced
+            };
+            assert_eq!(job.profile.encoder.rdo, level, "{name}");
+            let path = job.output.clone();
+            let no_level = rdo::lambda(&job.profile).is_none();
+            (name, path, job.profile.format, no_level)
+        })
+        .collect();
+    assert_eq!(jobs.len(), 11, "{:#?}", sink.take());
+    let summary = {
+        let _encode = FIXTURE_ENCODE.lock().unwrap();
+        engine.run(plan, &rep, &cancel).unwrap()
+    };
+    assert_eq!(
+        (summary.failed, summary.skipped, summary.validation_failed),
+        (0, 0, 0),
+        "{:#?}",
+        sink.take()
+    );
+
+    let records = Manifest::at(&out).read().unwrap();
+    let skip_bc7 = encoders_sys::skip_byte_pins() || engine::manifest::dispatched_isa() != "avx2";
+    let mut outputs = BTreeMap::new();
+    for (name, path, format, no_level) in jobs {
+        let key = engine::manifest::output_key(&out, &path);
+        let record = &records[&key];
+        assert_eq!(
+            record.rdo.as_deref(),
+            (!no_level).then_some(RDO_ENCODE_ID),
+            "{name}"
+        );
+        assert_eq!(record.raw.get("rdo").is_none(), no_level, "{name}");
+        let bytes = std::fs::read(path).unwrap();
+        let dds = engine::dds::read_dds(&bytes).unwrap();
+        if matches!(name.as_str(), "bc7_colour" | "bc7_colour_independent") {
+            // Hand values for each full BC7 chain, including its three one-block mips.
+            let expected = if name == "bc7_colour" {
+                21_872
+            } else {
+                349_552
+            };
+            assert_eq!(dds.data.len(), expected, "{name}: wrong chain size");
+            assert_eq!(
+                bytes.len() > lz4f::INDEPENDENT_ABOVE,
+                name == "bc7_colour_independent",
+                "{name}: wrong Pack regime"
+            );
+        }
+        let hash = || hex::encode(Sha256::digest(&dds.data));
+        let pin = RdoOutputPin {
+            no_level,
+            payload_sha256: (format != Format::Bc7).then(hash),
+            avx2: (format == Format::Bc7 && !skip_bc7).then(hash),
+        };
+        assert!(outputs.insert(name, pin).is_none());
+    }
+    let mut lambdas = BTreeMap::<_, BTreeMap<_, _>>::new();
+    for (class, level, bits) in rdo::table_lambda_bits() {
+        let level = match level {
+            RdoLevel::Light => "light",
+            RdoLevel::Balanced => "balanced",
+            RdoLevel::Strong => "strong",
+            RdoLevel::Off => unreachable!("Off does not have a lambda table column"),
+        };
+        lambdas
+            .entry(format!("{class:?}"))
+            .or_default()
+            .insert(level.to_owned(), bits.map(|b| format!("0x{b:08x}")));
+    }
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/encode_versions/rdo.json");
+    check_rdo_pins(
+        &file,
+        RdoPins {
+            rdo_encode_id: RDO_ENCODE_ID.into(),
+            table_sha256: TABLE_SHA256.into(),
+            liblz4_version: lz4f::liblz4_version(),
+            independent_above: lz4f::INDEPENDENT_ABOVE,
+            lambdas,
+            outputs,
+        },
+    );
+}
+
+fn rdo_fixtures(dir: &Path) -> Vec<String> {
+    let mut sets = vec![];
+    let mut add = |name: &str, img, fields: &[&str]| {
+        put(
+            dir,
+            &format!("textures/rdo/{name}.png"),
+            DynamicImage::ImageRgba8(img),
+        );
+        for field in fields {
+            sets.push(format!("file:**/rdo/{name}.png.{field}"));
+        }
+    };
+    let colour = |size| rdo_support::bc1_noise(size, size, 963, 4);
+    let alpha = |f: fn(u32, u32) -> u8| {
+        let mut img = colour(128);
+        for (x, y, pixel) in img.enumerate_pixels_mut() {
+            pixel[3] = f(x, y);
+        }
+        img
+    };
+    let cutout = |x, y| ((x * 29 + y * 13) % 256) as u8;
+    let smooth_alpha = |x, y| (32 + (x * 3 + y * 5) % 192) as u8;
+    let opaque_bc7 = &["subtype=diffuse", "format=bc7", "alpha.policy=remove"];
+    add("bc7_colour", colour(128), opaque_bc7);
+    add("bc7_colour_independent", colour(512), opaque_bc7);
+    for (name, policy) in [
+        ("bc7_cutout", "cutout"),
+        ("bc7_blend", "blend"),
+        ("bc7_data_alpha", "data"),
+    ] {
+        let img = if policy == "cutout" {
+            alpha(cutout)
+        } else {
+            alpha(smooth_alpha)
+        };
+        add(
+            name,
+            img,
+            &[
+                "subtype=diffuse",
+                "format=bc7",
+                &format!("alpha.policy={policy}"),
+            ],
+        );
+    }
+    add(
+        "bc7_normal",
+        ImageBuffer::from_fn(128, 128, |x, y| {
+            Rgba([
+                (104 + (x * 11 + y * 3) % 49) as u8,
+                (104 + (x * 5 + y * 7) % 49) as u8,
+                253,
+                255,
+            ])
+        }),
+        &["subtype=normal", "format=bc7"],
+    );
+    let mut rmaos = alpha(smooth_alpha);
+    for (x, _, pixel) in rmaos.enumerate_pixels_mut() {
+        pixel[1] = if x < 64 { 0 } else { 255 };
+    }
+    add("bc7_rmaos", rmaos, &["subtype=rmaos", "format=bc7"]);
+    add(
+        "bc1_colour",
+        colour(128),
+        &["subtype=diffuse", "format=bc1", "alpha.policy=remove"],
+    );
+    // Same noise recipe as bc1_strong_prefilters_each_mip, at the pin fixture size.
+    add(
+        "bc1_colour_strong",
+        colour(128),
+        &[
+            "subtype=diffuse",
+            "format=bc1",
+            "alpha.policy=remove",
+            "encoder.rdo=strong",
+        ],
+    );
+    add(
+        "bc3_cutout",
+        alpha(cutout),
+        &["subtype=diffuse", "format=bc3", "alpha.policy=cutout"],
+    );
+    add(
+        "bc3_subsurface_data_alpha",
+        alpha(smooth_alpha),
+        &["subtype=pbr_subsurface", "format=bc3", "alpha.policy=data"],
+    );
+    sets
 }
 
 #[test]

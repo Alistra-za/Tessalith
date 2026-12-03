@@ -1,0 +1,79 @@
+{
+  "rdo_encode_id": "lz4n-u64k-r64k-s2048-t1",
+  "table_sha256": "740c2a282dd88a13f05dee3e1e6d98cc08c316647b8c0086ab15033495b540e6",
+  "liblz4_version": 11101,
+  "independent_above": 262144,
+  "lambdas": {
+    "Bc1Colour": {
+      "balanced": "0x3fd8c575",
+      "light": "0x3f2829bd",
+      "strong": "0x404787ed"
+    },
+    "Bc3ColourAlpha": {
+      "balanced": "0x3fb6cf75",
+      "light": "0x3e7ae4d5",
+      "strong": "0x400d9cb2"
+    },
+    "Bc7Colour": {
+      "balanced": "0x3e356070",
+      "light": "0x3d9660c6",
+      "strong": "0x3f062570"
+    },
+    "Bc7ColourAlpha": {
+      "balanced": "0x3e973737",
+      "light": "0x3da1ef92",
+      "strong": "0x3f47bcd9"
+    },
+    "Bc7Data": {
+      "balanced": "0x3e05aac3",
+      "light": "0x3d8ff928",
+      "strong": "0x3e902112"
+    }
+  },
+  "outputs": {
+    "bc1_colour": {
+      "no_level": false,
+      "payload_sha256": "9985dc9fb4b5a6c605bf370269f74390771bd386e01f60da396da70f8e0d45c1"
+    },
+    "bc1_colour_strong": {
+      "no_level": false,
+      "payload_sha256": "03e153f89ec475592ba6410b1313583a715c52f068a1fd6293414844c933408f"
+    },
+    "bc3_cutout": {
+      "no_level": false,
+      "payload_sha256": "46d06277d4fee5961ab55e975e3eb9d4d280e6ae35d15044ddc3655832bd1633"
+    },
+    "bc3_subsurface_data_alpha": {
+      "no_level": false,
+      "payload_sha256": "29cc57d82d2b585dd9f602860d6c551826ae19f5119cdffcdbe5eea67cd66ad4"
+    },
+    "bc7_blend": {
+      "no_level": false,
+      "payload_sha256@avx2": "b3ff6ffa7bcca11899755b5615a8d46c0111ea5b4ea3579113efbb98db70a893"
+    },
+    "bc7_colour": {
+      "no_level": false,
+      "payload_sha256@avx2": "984564f0b5a2028de61911d0df92d1103725ba8342787d57eb530f8fb27b7e4e"
+    },
+    "bc7_colour_independent": {
+      "no_level": false,
+      "payload_sha256@avx2": "0290157f6d8e34b113aa22f2467c437ef2ab4d8c2aab5bb311b4a52f209b659c"
+    },
+    "bc7_cutout": {
+      "no_level": false,
+      "payload_sha256@avx2": "a1ea85aa28e3e8b7751c21e9490b4eb613f52a8b0a8447e747fdb42644f92062"
+    },
+    "bc7_data_alpha": {
+      "no_level": false,
+      "payload_sha256@avx2": "0e0048f893c61d364e69612bb884bed1f52d0f226010d2978b3d11e73a5b4857"
+    },
+    "bc7_normal": {
+      "no_level": false,
+      "payload_sha256@avx2": "e81754d7468af4891e1fccdefaf6c673a75c4432f5e14cacc39a05236e479079"
+    },
+    "bc7_rmaos": {
+      "no_level": false,
+      "payload_sha256@avx2": "e927468b7688d0ec9065696f0f7cebc699389239ff0b0009ddc760550cf81bec"
+    }
+  }
+}
