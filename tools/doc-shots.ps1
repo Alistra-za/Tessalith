@@ -44,6 +44,9 @@ if ($Accept) {
 }
 
 if (-not $Out) { $Out = Join-Path $env:TEMP ("doc-shots-" + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
+# Absolute before the guard: the run below changes to the repo root, so a relative -Out would be checked in one
+# folder and written in another.
+$Out = [System.IO.Path]::GetFullPath($Out, (Get-Location).ProviderPath)
 $outEntry = Get-Item -LiteralPath $Out -Force -ErrorAction Ignore
 if ($outEntry -and (-not $outEntry.PSIsContainer -or
         (Get-ChildItem -LiteralPath $Out -Force | Select-Object -First 1))) {
