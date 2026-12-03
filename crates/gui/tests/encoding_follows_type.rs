@@ -104,6 +104,8 @@ fn an_explicit_encoding_the_new_type_allows_is_kept() {
     let d = tempfile::tempdir().unwrap();
     let mut m = support::opened(d.path());
     let bc3 = (Format::Bc3, ColorTag::Unorm);
+    m.set_field(ROCK, "alpha.policy", json!("blend"));
+    idle(&mut m);
     m.set_format(ROCK, bc3.0, bc3.1);
     idle(&mut m);
     m.encoding_note = None;

@@ -14,6 +14,7 @@ mod bsa;
 mod cancel;
 mod dilate;
 mod human;
+mod not_written;
 mod pack;
 mod uv;
 mod verbs;
@@ -21,7 +22,7 @@ mod verbs;
 use args::*;
 use clap::Parser;
 use engine::also::{run_also, AlsoSpec};
-use engine::api::{CancelToken, Engine, EngineError, EvScope};
+use engine::api::{CancelToken, Engine, EngineError, EvScope, OverwriteScope};
 use engine::events::{new_batch_id, EventSink, JsonLinesSink, Reporter};
 use engine::session::AnalysisCache;
 use std::process::ExitCode;
@@ -75,6 +76,16 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
             "--ev applies only with --on-existing if-changed".into(),
         ));
     }
+    // The same check for `--overwrite-foreign`: only `if-changed` reads the scope.
+    if a.overwrite_foreign && !matches!(a.on_existing, OnExistingArg::IfChanged) {
+        return Err(EngineError::Usage(
+            "--overwrite-foreign applies only with --on-existing if-changed".into(),
+        ));
+    }
+    if a.overwrite_foreign {
+        req.overwrite = OverwriteScope::Foreign;
+    }
+    let hint = not_written::convert_hint(a.on_existing);
     req.ev = match (a.ev, a.property.is_empty()) {
         (false, _) => EvScope::Off,
         (true, true) => EvScope::All,
@@ -126,6 +137,8 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         for n in &sum.sets {
             err!("{}: {}", n.id, n.why);
         }
+        // After the last phase: the list is final (spec C7).
+        not_written::print(&sum.combined().not_written, hint);
         return Ok(sum.exit_code());
     }
     let rep = reporter(a.batch.json, a.validate);
@@ -135,7 +148,9 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
     if let Some((dir, rec)) = &profile {
         rec.write_and_note(dir, &rep.batch, true);
     }
-    Ok(result?.exit_code())
+    let summary = result?;
+    not_written::print(&summary.not_written, hint);
+    Ok(summary.exit_code())
 }
 
 fn run(cli: Cli) -> Result<i32, EngineError> {

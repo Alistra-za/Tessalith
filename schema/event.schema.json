@@ -396,6 +396,7 @@
         "FMT-BC6H-SOURCE",
         "FMT-PERCEPTUAL-DATA",
         "FMT-HDR-SOURCE",
+        "FMT-BC3-AS-BC1",
         "ALPHA-EXACT-OFF-M",
         "ALPHA-PARALLAX-NO-ALPHA",
         "ALPHA-BC1-ONE-BIT",
@@ -446,6 +447,7 @@
         "IN-ALIAS-INVALID",
         "IN-ALIAS-STALE",
         "OUT-UNKNOWN-EXISTING",
+        "OUT-CHANGED-EXISTING",
         "OUT-KEPT-OLDER-ENCODE",
         "OUT-KEPT-LOWER-TARGET",
         "PACK-DEFAULTED",
@@ -1395,6 +1397,24 @@
       ],
       "type": "string"
     },
+    "NotWrittenEvent": {
+      "description": "One file a batch did not write, as `batch_done` lists it (Note LY).",
+      "properties": {
+        "path": {
+          "description": "The output, '/'-separated, as `file_done`'s `output`.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why, in the words of the end-of-export list.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "reason"
+      ],
+      "type": "object"
+    },
     "PackJob": {
       "description": "How a packed output is built (`ResolvedJob::pack`). `sources[0].path` is the job's `input` (Note M8).",
       "properties": {
@@ -1539,6 +1559,17 @@
         },
         "format": {
           "$ref": "#/$defs/Format"
+        },
+        "format_requested": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Format"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The authored format when the planner stores its colour blocks in another format (Note NH)."
         },
         "header": {
           "$ref": "#/$defs/HeaderForm"
@@ -1996,7 +2027,7 @@
         },
         {
           "const": "unknown_existing",
-          "description": "`OUT-UNKNOWN-EXISTING`.",
+          "description": "An existing output kept as not Tessalith's: without a manifest record (`OUT-UNKNOWN-EXISTING`), or recorded but\nchanged, unproven or unreadable (`OUT-CHANGED-EXISTING`).",
           "type": "string"
         },
         {
@@ -2483,6 +2514,13 @@
         "kind": {
           "const": "batch_done",
           "type": "string"
+        },
+        "not_written": {
+          "description": "Outputs not written because the file there is not Tessalith's (Note LY), sorted by path. Absent when\nempty, and in older streams.",
+          "items": {
+            "$ref": "#/$defs/NotWrittenEvent"
+          },
+          "type": "array"
         },
         "skipped": {
           "description": "Every `file_skipped` that is not up to date and not a packing input.",

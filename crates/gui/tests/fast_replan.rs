@@ -1919,6 +1919,8 @@ fn copy_type_fixture(
     decided(&mut m, ROCK, Subtype::Diffuse);
     decided(&mut m, LEAF, other);
     m.hold_plan_results = false;
+    m.set_field(ROCK, "alpha.policy", json!("blend"));
+    assert!(m.wait_idle(Duration::from_secs(60)));
     m.set_format(ROCK, Format::Bc3, ColorTag::Unorm);
     assert!(m.wait_idle(Duration::from_secs(60)));
     m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
@@ -2051,6 +2053,10 @@ fn one_undo_takes_back_a_copy_whose_weighting_was_skipped() {
     use sdc_gui::model::fields::BC1_WEIGHTING;
     let d = tempfile::tempdir().unwrap();
     let (mut m, other) = copy_type_fixture(d.path(), Target::Vanilla, "perceptual = true", |_| {});
+    m.hold_plan_results = false;
+    m.set_field(LEAF, "alpha.policy", json!("blend"));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.hold_plan_results = true;
     assert!(
         own_of(&m, ROCK, "encoder.perceptual") == Some(json!(false)),
         "premise: the source's pick overrides the inherited Perceptual"
@@ -2700,4 +2706,221 @@ fn the_bulk_reach_follows_the_partial_plan_and_the_full_plan_each_alone() {
         }
         assert_eq!(weighting_reach(&m), (2, 0), "settled");
     }
+}
+
+#[test]
+fn either_plan_keeps_marked_storage_and_the_authored_landscape_pin() {
+    use super::bc3_as_bc1::{opened as open_landscape, ROCK as LANDSCAPE};
+    use engine::config::{ColorTag, Format};
+    use sdc_gui::model::fields::{encoding_options, hidden_reason};
+    use sdc_gui::model::inspector::inspector_rows;
+
+    for partial_first in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, _) = open_landscape(d.path(), "bc3", "blend");
+        m.set_field(LANDSCAPE, "encoder.bc1_alpha", json!(true));
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        m.hold_plan_results = true;
+        m.set_field(LANDSCAPE, "alpha.policy", json!("remove"));
+        let (partials, full) = collect(&mut m, 1, 1);
+        let (first, held) = if partial_first {
+            (partials, full)
+        } else {
+            (full, partials)
+        };
+        deliver(&mut m, first);
+        if partial_first {
+            assert!(
+                !m.partial_pending,
+                "the partial landed with the full plan held"
+            );
+        }
+        let assert_marked = |m: &AppModel| {
+            let j = m.item(LANDSCAPE).unwrap().job.as_ref().unwrap();
+            assert!(j.profile.stores_bc3_colour_as_bc1());
+            assert_eq!(j.profile.format, Format::Bc1);
+            assert!(!j.profile.encoder.bc1_alpha);
+            assert_eq!(j.bc1_alpha_before_storage, Some(true));
+            let rows = inspector_rows(j, m.session.as_ref().unwrap().engine().registry());
+            let requested = rows.iter().find(|r| r.field == "format_requested").unwrap();
+            assert_eq!(requested.value, json!("bc3"));
+            assert_eq!(requested.provenance, "project_file");
+            assert_eq!(
+                hidden_reason(&j.profile, "encoder.bc1_alpha"),
+                Some("alpha is removed from the BC3 request")
+            );
+            let options = encoding_options(m.target, &j.profile);
+            assert!(options
+                .iter()
+                .any(|(e, _)| *e == (Format::Bc3, ColorTag::Unorm)));
+            assert!(options.iter().all(|(e, _)| e.0 != Format::Bc1));
+            assert_eq!(
+                m.project.as_ref().unwrap().file_value(LANDSCAPE, "format"),
+                Some(json!("bc3"))
+            );
+            assert!(m.encoding_note.is_none());
+        };
+        assert_marked(&m);
+        finish(&mut m, held);
+        assert_marked(&m);
+    }
+}
+
+fn copy_checklist_after_landing(format: engine::config::Format, partial_first: bool) {
+    use super::bc6h_colour_gui::{harness, project_in};
+    use eframe::egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use engine::config::{ColorTag, Format};
+    use sdc_gui::model::Dialog;
+
+    const SOURCE: &str = "a/source.png";
+    const DEST: &str = "a/dest.png";
+    let (pin, row) = match format {
+        Format::Bc3 => ("encoder.bc1_alpha = true", "1-bit alpha: true"),
+        Format::Bc7 => ("encoder.perceptual = true", "BC1/BC3 weighting: perceptual"),
+        _ => unreachable!(),
+    };
+    let d = tempfile::tempdir().unwrap();
+    let config = format!(
+        r#"
+preset = "before-copy"
+[files."{SOURCE}"]
+subtype = "diffuse"
+{pin}
+[files."{DEST}"]
+subtype = "diffuse"
+"#,
+    );
+    let preset = |id, format| {
+        format!(
+            r#"
+schema_version = 1
+id = "{id}"
+version = "1.0.0"
+base = "cs-quality"
+[subtypes.diffuse]
+format = "{format}"
+color.tag = "unorm"
+alpha.policy = "remove"
+"#,
+        )
+    };
+    let after = if format == Format::Bc3 { "bc3" } else { "bc7" };
+    let mut m = project_in(
+        d.path(),
+        Some(&config),
+        &[
+            ("before-copy", &preset("before-copy", "bc1")),
+            ("after-copy", &preset("after-copy", after)),
+        ],
+        |root| {
+            colour(&root.join("source.png"), 91);
+            colour(&root.join("dest.png"), 91);
+        },
+        session(),
+    );
+    let profile = |m: &AppModel| {
+        m.item(SOURCE)
+            .unwrap()
+            .job
+            .as_ref()
+            .unwrap()
+            .profile
+            .clone()
+    };
+    assert_eq!(profile(&m).format, Format::Bc1);
+    assert!(!profile(&m).stores_bc3_colour_as_bc1());
+    m.click_item(DEST, false, false);
+    m.click_item(SOURCE, true, false);
+    m.hold_plan_results = true;
+    if partial_first {
+        m.set_format(SOURCE, format, ColorTag::Unorm);
+    } else {
+        m.set_preset(Some("after-copy".into()));
+    }
+    m.open_copy_settings();
+    let mut h = harness(m);
+    h.get_by_role_and_label(Role::Button, "Check none").click();
+    h.run();
+    h.get_by_role_and_label(Role::CheckBox, row).click();
+    h.run();
+    assert_eq!(
+        h.get_by_role_and_label(Role::CheckBox, row)
+            .accesskit_node()
+            .toggled(),
+        Some(Toggled::True),
+    );
+    assert!(!h
+        .get_by_role_and_label(Role::Button, "Apply")
+        .accesskit_node()
+        .is_disabled());
+
+    let (partials, full) = collect(h.state_mut(), usize::from(partial_first), 1);
+    let (first, held) = if partial_first {
+        (partials, full)
+    } else {
+        (full, partials)
+    };
+    deliver(h.state_mut(), first);
+    if partial_first {
+        assert!(!h.state().partial_pending);
+    }
+    let landed = profile(h.state());
+    if format == Format::Bc3 {
+        assert!(landed.stores_bc3_colour_as_bc1());
+    } else {
+        assert_eq!(landed.format, Format::Bc7);
+    }
+    h.run();
+    assert!(matches!(
+        h.state().dialog,
+        Some(Dialog::CopySettings { .. })
+    ));
+    let row_name = row.split_once(':').unwrap().0;
+    let row_prefix = format!("{row_name}:");
+    let offers_write = h.query_all_by_role(Role::CheckBox).any(|n| {
+        let node = n.accesskit_node();
+        !node.is_disabled()
+            && node
+                .label()
+                .is_some_and(|label| label.starts_with(&row_prefix))
+    });
+    let can_apply = !h
+        .get_by_role_and_label(Role::Button, "Apply")
+        .accesskit_node()
+        .is_disabled();
+    assert_eq!(
+        (offers_write, can_apply),
+        (false, false),
+        "{row_name} checklist availability and Apply enabled state"
+    );
+
+    h.get_by_role_and_label(Role::CheckBox, "Texture type: diffuse")
+        .click();
+    h.run();
+    assert!(!h
+        .get_by_role_and_label(Role::Button, "Apply")
+        .accesskit_node()
+        .is_disabled());
+    finish(h.state_mut(), held);
+}
+
+#[test]
+fn the_copy_checklist_drops_one_bit_alpha_after_the_full_plan() {
+    copy_checklist_after_landing(engine::config::Format::Bc3, false);
+}
+
+#[test]
+fn the_copy_checklist_drops_one_bit_alpha_after_the_fast_replan() {
+    copy_checklist_after_landing(engine::config::Format::Bc3, true);
+}
+
+#[test]
+fn the_copy_checklist_drops_bc1_weighting_after_the_full_plan() {
+    copy_checklist_after_landing(engine::config::Format::Bc7, false);
+}
+
+#[test]
+fn the_copy_checklist_drops_bc1_weighting_after_the_fast_replan() {
+    copy_checklist_after_landing(engine::config::Format::Bc7, true);
 }

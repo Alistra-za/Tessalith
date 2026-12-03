@@ -241,6 +241,10 @@ fn read_only_output_file_fails_at_write_alone() {
     let locked = out.join("locked.dds");
     let before = std::fs::read(&locked).unwrap();
     let manifest_before = std::fs::read(out.join("_sdc/manifest.jsonl")).unwrap();
+    // New bytes, so the file must be replaced: equal bytes are adopted without a write (Note LY).
+    ImageBuffer::from_fn(16, 16, |x, y| Rgb([y as u8 * 16, x as u8 * 16, 40]))
+        .save(d.path().join("in/locked.png"))
+        .unwrap();
     let mut perm = std::fs::metadata(&locked).unwrap().permissions();
     perm.set_readonly(true);
     std::fs::set_permissions(&locked, perm.clone()).unwrap();
@@ -402,7 +406,10 @@ fn non_ascii_paths_round_trip() {
         })
         .collect();
     for rel in expected {
-        assert!(keys.contains(&rel.to_lowercase()), "{rel} not in {keys:?}");
+        assert!(
+            keys.iter().any(|key| key.as_str() == rel),
+            "{rel} not in {keys:?}"
+        );
     }
     // The record lookup finds them again: nothing is converted twice.
     let o = convert(&d.path().join("in"), &out, &[]).output().unwrap();

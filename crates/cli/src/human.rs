@@ -122,11 +122,13 @@ impl EventSink for HumanSink {
             EventKind::FileFailed { stage, error } => {
                 Some(format!("FAIL  {path} at {stage:?}: {error}"))
             }
-            // S-mips-13 and Note LZ2: the two Info codes the log shows, so a filter the texture does not use (an unscoped
-            // one it ignores, or Kaiser on an HDR image above 1) is not silent.
+            // Ignored filters and BC3-to-BC1 storage affect what the user gets (Notes LZ2 and NH).
             EventKind::Warning(w)
                 if w.severity >= Severity::Warning
-                    || matches!(w.code, Code::CfgFilterIgnored | Code::CfgFilterRange) =>
+                    || matches!(
+                        w.code,
+                        Code::CfgFilterIgnored | Code::CfgFilterRange | Code::FmtBc3AsBc1
+                    ) =>
             {
                 Some(warning_line(Some(path), w))
             }
@@ -150,6 +152,7 @@ impl EventSink for HumanSink {
                 checked,
                 checked_failed,
                 cancelled,
+                ..
             } => Some(format!(
                 "done: {converted} converted, {up_to_date} up to date, {skipped} skipped ({skipped_intentional} on purpose), {failed} failed, {}{}, {} cancelled{}",
                 validation_clause(self.validated, *validation_failed),

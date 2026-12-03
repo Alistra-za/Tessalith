@@ -1,5 +1,7 @@
 //! Documentation screenshots (docs/DOCUMENTATION.md §5). The unit tests run in CI; `render_doc_shots` is the GPU render.
 
+#[path = "support/app_data_guard.rs"]
+mod app_data_guard;
 mod app_harness;
 #[path = "doc_shots/compare.rs"]
 mod compare;
@@ -120,7 +122,12 @@ fn manifest_scenarios_and_pages_agree() {
 #[test]
 #[ignore = "needs a GPU or WARP; run through tools/doc-shots.ps1"]
 fn render_doc_shots() {
+    // First, before the redirection below; then the folder the caller chose, before its first access.
+    let roots = app_data_guard::ProtectedRoots::capture();
     let out = std::path::PathBuf::from(std::env::var_os("DOC_SHOTS_OUT").expect("DOC_SHOTS_OUT"));
+    if let Err(e) = roots.check(&out) {
+        panic!("DOC_SHOTS_OUT: {e}");
+    }
     let only: Option<Vec<String>> = std::env::var("DOC_SHOTS_ONLY").ok().map(|v| {
         v.split(',')
             .map(|s| s.trim().to_string())

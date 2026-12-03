@@ -220,23 +220,61 @@ pub fn export_path(edit_mod: &Path, data_path: &str) -> Result<PathBuf, String> 
     Ok(edit_mod.join(win(data_path)?))
 }
 
-/// Writes `doc` to `path` (replacing what is there); Ok(the fingerprint of the bytes written, ruling E6-F).
+/// Writes `doc` to `path` through `engine::publish` (Note LY): a file there is replaced only while its bytes hash to
+/// `known` (ruling E6-F: the fingerprint of what this session last loaded or wrote there), re-checked right before the
+/// swap; with none there it is published no-clobber. Ok(the fingerprint of the bytes written, ruling E6-F). Err names
+/// the path, and for a file that is not the session's says why it was kept.
+pub fn save_known(path: &Path, doc: &EditDoc, known: Option<&str>) -> Result<String, String> {
+    if let Some(p) = path.parent() {
+        std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    publish_doc(path, &doc.to_text(), known)
+}
+
+/// `save_known` for a caller that owns whatever is at `path` (`Claim::any`): a test's fixture.
+#[cfg(feature = "test-hooks")]
 pub fn save(path: &Path, doc: &EditDoc) -> Result<String, String> {
     if let Some(p) = path.parent() {
         std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
     }
-    let text = doc.to_text();
-    engine::dds::write_atomic(path, text.as_bytes())
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(sha256_hex(text.as_bytes()))
+    let claim = engine::publish::Claim {
+        any: true,
+        ..Default::default()
+    };
+    publish_with(path, &doc.to_text(), &claim)
 }
 
-/// `save` into a project: refuses when `root` is not an existing folder (a renamed, moved or deleted project is never
-/// re-created at its old path), then makes the folders under it one level at a time with the non-recursive
+fn publish_doc(path: &Path, text: &str, known: Option<&str>) -> Result<String, String> {
+    let claim = engine::publish::Claim {
+        recorded_sha256: known,
+        ..Default::default()
+    };
+    publish_with(path, text, &claim)
+}
+
+fn publish_with(path: &Path, text: &str, claim: &engine::publish::Claim) -> Result<String, String> {
+    use engine::publish::Outcome;
+    // shortcut: FS-T1 R1 - a write to the document after publish's re-check and before its move is replaced (spec
+    // §3.7 R1); Windows has no replace-if-unchanged.
+    match engine::publish::publish(path, text.as_bytes(), claim, None) {
+        Ok(Outcome::Done { sha256, .. }) => Ok(sha256),
+        Ok(Outcome::NotWritten(kept)) => Err(kept.to_string()),
+        // `publish` names the path in its errors
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// `save_known` into a project: refuses when `root` is not an existing folder (a renamed, moved or deleted project is
+/// never re-created at its old path), then makes the folders under it one level at a time with the non-recursive
 /// `create_dir`, so a root that went away in between fails the first one, and checks the root again just before the
 /// write (whose own parent creation then finds them made). Ruling E6-E2: the root going away between that last check
 /// and the rename is a window std cannot close; it is accepted.
-pub fn save_in(root: &Path, path: &Path, doc: &EditDoc) -> Result<String, String> {
+pub fn save_in(
+    root: &Path,
+    path: &Path,
+    doc: &EditDoc,
+    known: Option<&str>,
+) -> Result<String, String> {
     let gone = || format!("{} no longer exists", root.display());
     if !root.is_dir() {
         return Err(gone());
@@ -259,71 +297,89 @@ pub fn save_in(root: &Path, path: &Path, doc: &EditDoc) -> Result<String, String
     if !root.is_dir() {
         return Err(gone());
     }
-    let text = doc.to_text();
-    engine::dds::write_atomic(path, text.as_bytes())
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(sha256_hex(text.as_bytes()))
+    publish_doc(path, &doc.to_text(), known)
 }
 
-/// Writes `doc` to a file that does not exist yet, never replacing one (ruling E6-E): a temporary beside it is written
-/// and synced, then linked to the name with `hard_link`, which fails when the name exists (a file another session
-/// wrote there meanwhile stays as it is), and the temporary is removed. On a volume without hard links the document is
-/// written through the handle `create_new` returned (it still never replaces a file, but a crash can leave it short).
-/// Ruling E6-E2: two Tessalith instances working one kept autosave at the same moment are not coordinated beyond this.
+/// Writes `doc` to a file that does not exist yet, never replacing one (ruling E6-E, Note LY): its bytes are staged in
+/// a temporary beside it, flushed, and published by `publish::publish_stream`'s no-clobber move, so a file another
+/// session wrote there meanwhile stays as it is, and a write that fails leaves neither a short file at the name nor the
+/// temporary. Ruling E6-E2: two Tessalith instances working one kept autosave at the same moment are not coordinated
+/// beyond this.
 pub fn save_new(path: &Path, doc: &EditDoc) -> Result<String, String> {
-    use std::io::Write as _;
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let err = |e: std::io::Error| format!("{}: {e}", path.display());
-    let bytes = doc.to_text();
-    static TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let (tmp, mut f) = loop {
-        let n = TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = dir.join(format!(".sdc-kept-{}-{n}.tmp", std::process::id()));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-        {
-            Ok(f) => break (tmp, f),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("{}: {e}", tmp.display())),
+    let named = |e: std::io::Error| {
+        let (e, at) = (e.to_string(), path.display().to_string());
+        match e.starts_with(&at) {
+            true => e, // a staging error names the path already
+            false => format!("{at}: {e}"),
         }
     };
-    let written = f.write_all(bytes.as_bytes()).and_then(|()| f.sync_all());
-    drop(f);
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err(e));
+    let text = doc.to_text();
+    match engine::publish::publish_stream(path, KeptBytes::new(text.as_bytes())) {
+        Ok(Some(fp)) => Ok(fp),
+        Ok(None) => Err(named(std::io::ErrorKind::AlreadyExists.into())),
+        Err(e) => Err(named(e)),
     }
-    write_hook("kept written");
-    let linked = std::fs::hard_link(&tmp, path);
-    let _ = std::fs::remove_file(&tmp); // the name holds the bytes now, or the link failed
-    let fp = sha256_hex(bytes.as_bytes());
-    match linked {
-        Ok(()) => Ok(fp),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(err(e)),
-        Err(_) => {
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)
-                .map_err(err)?;
-            let written = f.write_all(bytes.as_bytes()).and_then(|()| f.sync_all());
-            drop(f);
-            written.map(|()| fp).map_err(|e| {
-                let _ = std::fs::remove_file(path); // the file this call made
-                err(e)
-            })
+}
+
+/// The kept autosave's bytes as `publish_stream` streams them into its temporary. Once they are all read (staged, the
+/// name not taken yet) it runs the "kept written" write hook; in tests `fail_next_kept_write` makes the read fail after
+/// half of them instead.
+struct KeptBytes<'a> {
+    rest: &'a [u8],
+    failing: bool,
+    hooked: bool,
+}
+
+impl<'a> KeptBytes<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        #[cfg(feature = "test-hooks")]
+        let failing = KEPT_FAIL.with(|f| f.replace(false));
+        #[cfg(not(feature = "test-hooks"))]
+        let failing = false;
+        let rest = match failing {
+            true => &bytes[..bytes.len() / 2],
+            false => bytes,
+        };
+        Self {
+            rest,
+            failing,
+            hooked: false,
         }
     }
 }
 
+impl std::io::Read for KeptBytes<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.rest.is_empty() {
+            if self.failing {
+                return Err(std::io::Error::other("simulated write failure"));
+            }
+            if !std::mem::replace(&mut self.hooked, true) {
+                write_hook("kept written");
+            }
+            return Ok(0);
+        }
+        let n = buf.len().min(self.rest.len());
+        buf[..n].copy_from_slice(&self.rest[..n]);
+        self.rest = &self.rest[n..];
+        Ok(n)
+    }
+}
+
+/// Tests: the next kept autosave write (`save_new`) stops with an error after half its bytes, as a full disk would.
+#[cfg(feature = "test-hooks")]
+pub fn fail_next_kept_write() {
+    KEPT_FAIL.with(|f| f.set(true));
+}
+
 #[cfg(feature = "test-hooks")]
 thread_local! {
+    static KEPT_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WRITE_HOOK: std::cell::RefCell<Option<WriteHook>> = const { std::cell::RefCell::new(None) };
@@ -333,14 +389,16 @@ thread_local! {
 #[cfg(feature = "test-hooks")]
 pub type WriteHook = Box<dyn FnMut(&'static str)>;
 
-/// Runs `f` on this thread at each named point of a draft or kept autosave write: "root checked" (`save_in`, after
-/// the project folder was found) and "kept written" (`save_new`, before the file takes its name). None removes it.
+/// Runs `f` on this thread at each named point of a draft, kept autosave or record write: "root checked" (`save_in`,
+/// after the project folder was found), "kept written" (`save_new`, its bytes staged, before the file takes its name)
+/// and "record checked" (an export's pre-record and final record saves, after the export checked the record and
+/// before `publish` looks at it). None removes it.
 #[cfg(feature = "test-hooks")]
 pub fn set_write_hook(f: Option<WriteHook>) {
     WRITE_HOOK.with(|h| *h.borrow_mut() = f);
 }
 
-fn write_hook(stage: &'static str) {
+pub(crate) fn write_hook(stage: &'static str) {
     #[cfg(feature = "test-hooks")]
     WRITE_HOOK.with(|h| {
         if let Some(f) = h.borrow_mut().as_mut() {

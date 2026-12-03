@@ -544,11 +544,9 @@ fn owner_meshes_view() {
         println!("owner_meshes_view: {} not found, skipping", root.display());
         return;
     }
-    let db = std::env::temp_dir().join("sdc-meshes-view-check.db");
-    for ext in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{ext}", db.display()));
-    }
-    let mut m = scan_model(db);
+    // A fresh folder of its own: nothing is deleted by a name another run or program could hold (FS audit).
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = scan_model(dir.path().join("sdc-meshes-view-check.db"));
     m.activate_with(None);
     m.choose_instance(root);
     println!("target: {:?}", m.target);

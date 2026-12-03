@@ -301,10 +301,17 @@ pub fn nif_row(path: &str, foreign: Option<[u8; 32]>) -> sdc_gui::model::meshes:
     }
 }
 
-/// A8: `pbr_ready` with leaf and odd decided (not `decide_all`, which would make rock01 a plain diffuse), exported once
-/// and settled; then the PGPatcher JSON is edited by hand. Returns the model and the JSON's path. (Was
+/// A8: `pbr_clean_exported`, then the PGPatcher JSON is edited by hand. Returns the model and the JSON's path. (Was
 /// `review.rs::clean_pbr_with_edited_json`.)
 pub fn pbr_with_edited_json(dir: &Path) -> (AppModel, PathBuf) {
+    let (m, p) = pbr_clean_exported(dir);
+    std::fs::write(&p, "{ \"edited\": true }\n").unwrap();
+    (m, p)
+}
+
+/// `pbr_ready` with leaf and odd decided (not `decide_all`, which would make rock01 a plain diffuse), exported once
+/// without Review and settled. Returns the model and the path of the PGPatcher JSON it wrote and recorded.
+pub fn pbr_clean_exported(dir: &Path) -> (AppModel, PathBuf) {
     let mut m = pbr_ready(dir);
     m.decide("landscape/leaf.png", Answer::Subtype(Subtype::Diffuse));
     m.decide("landscape/leaf.png", Answer::Alpha(AlphaPolicy::Cutout));
@@ -323,7 +330,6 @@ pub fn pbr_with_edited_json(dir: &Path) -> (AppModel, PathBuf) {
     );
     let p = pgp_json_path(&m);
     assert!(p.is_file(), "{:?}", m.export.notes);
-    std::fs::write(&p, "{ \"edited\": true }\n").unwrap();
     (m, p)
 }
 
@@ -719,7 +725,7 @@ impl PendingRemovals {
     }
 
     pub fn before_export(m: &AppModel) -> Self {
-        use sdc_gui::model::history::{case_twin, record_key, records_at};
+        use sdc_gui::model::history::{case_twin, normalized_records, record_key};
         use sdc_gui::model::review::JsonKind;
         let mut credits = Self {
             drawer_epoch: m.drawer_epoch,
@@ -729,15 +735,14 @@ impl PendingRemovals {
         };
         if let Some(doc) = &m.sets_doc {
             let lines = m.review_json();
-            let root = m.output_root();
             for (kind, records) in [
                 (JsonKind::CsPbr, doc.cs_pbr_shas()),
                 (JsonKind::ComplexMaterial, doc.cm_json_shas()),
                 (JsonKind::Xpmf, doc.xpmf_shas()),
                 (JsonKind::CsSkin, doc.cs_skin_shas()),
             ] {
-                // Each finisher resolves legacy relative records at its first (primary) output root.
-                let records = records_at(&records, &root);
+                // As each finisher reads them: a legacy relative record names no file (FS-C38).
+                let records = normalized_records(&records);
                 for line in lines.iter().filter(|l| l.kind == kind) {
                     if let Some(sha) = records.get(&record_key(&line.path)) {
                         if let Some(old) = case_twin(&line.path) {
@@ -827,14 +832,18 @@ fn replaced_spelling(
 
 /// E7, the listing rules (rulings 3c-48, 3c-51, 3c-52, 3c-57, 3c-62), between two `tree_hashes` snapshots taken around one
 /// export. Every file whose bytes or name changed is listed, lies under a listed Also folder, or is credited to the one
-/// listed entry that causes it, by one of four kinds, each bound to its entry, its folder and its direction:
+/// listed entry that causes it, by one of six kinds, each bound to its entry, its folder and its direction:
 /// (a) `<document>.recovery` REMOVED, beside a listed document the export saves (`sdc.toml`, `sdc-project.toml`: the
-///     two `AppModel::save` writes and clears a recovery for);
+///     two `AppModel::save` writes and clears a recovery for), and so are its other recovery names and their index
+///     (`<document>.recovery*`, Note LY); the index CHANGED there counts too, when some record stays (FS-C113);
 /// (b) the selected case twin of a listed guarded JSON REMOVED, with its pre-run hash and a passing finisher phase;
 /// (c) ONE `<stem>.<digits>.toml` CREATED beside a listed NIF record, holding that record's bytes from before (the record
 ///     moved aside, Note GD25); the credit is used up, so a second such file fails;
 /// (d) the autosave `nif-edits\<hash>.toml` of a listed NIF record's data path REMOVED, under the session's own scan
-///     store `store` only (Note GD5).
+///     store `store` only (Note GD5);
+/// (e) `manifest.lock` CREATED beside a listed engine manifest: the manifest's cross-process lock, Tessalith's own
+///     bookkeeping, which the first append creates and nothing deletes (Note LY);
+/// (f) `generated.lock` CREATED beside the listed `generated.json`: its cross-process lock, the same bookkeeping.
 ///
 /// An entry changed when its own path, a file credited to it or (a folder) a file under it changed; every entry that
 /// did not change must be marked run-dependent. Returns the changed paths and any violations.
@@ -887,7 +896,7 @@ pub fn compare_listing(
     }
 }
 
-/// The listed entry a changed file not on the list counts under, by the four kinds of `listing_violations`, each bound
+/// The listed entry a changed file not on the list counts under, by the six kinds of `listing_violations`, each bound
 /// to the entry kind that causes it. `moved`: the records whose move aside (c) is used up.
 fn credit(
     p: &Path,
@@ -898,7 +907,9 @@ fn credit(
     moved: &mut [bool],
     removals: &RemovalCredits,
 ) -> Option<usize> {
-    use sdc_gui::model::review::{HOVER_NIF_RECORD, HOVER_PROJECT_TOML, HOVER_SDC_TOML};
+    use sdc_gui::model::review::{
+        HOVER_GENERATED, HOVER_MANIFEST, HOVER_NIF_RECORD, HOVER_PROJECT_TOML, HOVER_SDC_TOML,
+    };
     let name = p.file_name()?.to_string_lossy().into_owned();
     let removed = before.contains_key(p) && !after.contains_key(p);
     let created = !before.contains_key(p) && after.contains_key(p);
@@ -909,7 +920,16 @@ fn credit(
             matches!(e.hover, HOVER_SDC_TOML | HOVER_PROJECT_TOML)
                 && removals.initial_saves.contains(&e.path)
         };
-        if let Some(i) = find(&|e| saved(e) && sdc_gui::crash_log::recovery_path(&e.path) == p) {
+        // Note LY: its recovery files go wherever they landed (`.recovery`, `.new-<n>`, stamped), and their index
+        // with them; `crash_log`'s own tests pin which names Save removes.
+        let recovery_of = |doc: &Path| {
+            let rec = sdc_gui::crash_log::recovery_path(doc);
+            p.parent() == rec.parent()
+                && rec
+                    .file_name()
+                    .is_some_and(|r| name.starts_with(&*r.to_string_lossy()))
+        };
+        if let Some(i) = find(&|e| saved(e) && recovery_of(&e.path)) {
             return Some(i);
         }
         // (b) the guarded writer's own pre-run spelling and hash.
@@ -937,6 +957,33 @@ fn credit(
             {
                 return Some(i);
             }
+        }
+    }
+    // (a) FS-C113: the recovery index rewritten by that save, when some record stays.
+    if before.contains_key(p) && after.contains_key(p) {
+        let saved = |e: &Listed| {
+            matches!(e.hover, HOVER_SDC_TOML | HOVER_PROJECT_TOML)
+                && removals.initial_saves.contains(&e.path)
+        };
+        let index_of = |doc: &Path| {
+            let mut index = doc.as_os_str().to_owned();
+            index.push(".recovery.index.json");
+            index.as_os_str() == p.as_os_str()
+        };
+        if let Some(i) = find(&|e| saved(e) && index_of(&e.path)) {
+            return Some(i);
+        }
+    }
+    if created && name == "manifest.lock" {
+        // (e) the manifest's cross-process lock file, created by its first append.
+        if let Some(i) = find(&|e| e.hover == HOVER_MANIFEST && e.path.parent() == p.parent()) {
+            return Some(i);
+        }
+    }
+    if created && name == "generated.lock" {
+        // (f) the sidecar's cross-process lock file, created by the first record merged into `generated.json`.
+        if let Some(i) = find(&|e| e.hover == HOVER_GENERATED && e.path.parent() == p.parent()) {
+            return Some(i);
         }
     }
     // (c) one move aside per record.

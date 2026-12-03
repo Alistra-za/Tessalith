@@ -825,6 +825,17 @@
     "format": {
       "$ref": "#/$defs/Format"
     },
+    "format_requested": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Format"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The authored format when the planner stores its colour blocks in another format (Note NH)."
+    },
     "header": {
       "$ref": "#/$defs/HeaderForm"
     },

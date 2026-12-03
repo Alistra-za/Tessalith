@@ -3475,7 +3475,7 @@ fn in_place_height_uses_its_job_beside_the_source() {
     let mut notes = vec![];
     assert!(
         matches!(
-            finish(&pending, &m.export.rows, None, &mut notes),
+            finish(&pending, &m.export.rows, None, None, &mut notes),
             Finish::Written(_)
         ),
         "{notes:?}"
@@ -3671,7 +3671,7 @@ mod mapped_slot_matrix {
         let mut notes = vec![];
         assert!(
             matches!(
-                finish(&pending, &m.export.rows, None, &mut notes),
+                finish(&pending, &m.export.rows, None, None, &mut notes),
                 Finish::Written(_)
             ),
             "{notes:?}"
@@ -3712,7 +3712,7 @@ mod mapped_slot_matrix {
                 let mut notes = vec![];
                 assert!(
                     matches!(
-                        finish(&bad, &m.export.rows, None, &mut notes),
+                        finish(&bad, &m.export.rows, None, None, &mut notes),
                         Finish::Written(_)
                     ),
                     "{notes:?}"

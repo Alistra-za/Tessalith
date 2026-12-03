@@ -346,6 +346,8 @@ fn a_format_change_away_from_bc7_drops_the_weighting() {
     m.set_format(ROCK, Format::Bc7, ColorTag::Unorm);
     idle(&mut m);
     assert_eq!(own(&m, ROCK).1, Some(json!("alpha8")), "BC7 keeps it");
+    m.set_field(ROCK, "alpha.policy", json!("blend"));
+    idle(&mut m);
     m.set_format(ROCK, Format::Bc3, ColorTag::Unorm);
     idle(&mut m);
     assert_eq!(own(&m, ROCK).1, None);

@@ -23,6 +23,14 @@
     - `--set reencode=true` opts in every DDS input of the project. Leave it out when `sdc.toml` already opts in the files you want (the GUI's **Re-encode this file** writes that).
     - `--on-existing overwrite` encodes every output again, and replaces files Tessalith has no record of.
   - BC6H colour files written before 3.3.0 hold linear values. Convert them again from their original source, not from the DDS. `if-changed` keeps them. To encode the kept outputs again, run `sdc convert <project> --recursive --on-existing if-changed --ev --property bc6h_uf16` for BC6H (a file the new source rule refuses is blocked with `FMT-BC6H-SOURCE`) and `sdc convert <project> --recursive --on-existing if-changed --ev --property rgba16f` for RGBA16F.
+- Tessalith never overwrites or deletes a file it did not write. Texture, JSON (PGPatcher included), copy and cube-marker exports list the files they did not write and offer to overwrite them; Review no longer asks about an edited PGPatcher JSON. Saved reports go where the Save dialog confirmed; documents you edit (sdc.toml, sdc-project.toml, presets) keep their own conflict question, and gui.toml takes in outside edits before it saves; the profile report only warns when its file exists.
+  - A file is Tessalith's when its bytes are the ones Tessalith recorded writing there (a record from 3.2.0 or earlier has no hash and counts while the file's size and date still match): manifest records gain `output_sha256`. An output you replaced by hand is kept and listed instead of being encoded again; one you only touched is still encoded again. Guide: docs/wiki/Validation-and-Output.md#files-tessalith-didnt-write
+  - GUI: a **Not written (n)** section in the Files tab, above **Export details**, with **Overwrite n selected files** (bound to the bytes each row showed) and **Keep these n files**; Review's **Protected** group is **Not Tessalith's**; the marker dialog offers **Overwrite** for a kept file.
+  - CLI: `sdc convert` ends with a `Not written (N)` section on stderr and exits 1; `--overwrite-foreign` writes them on the next run. `batch_done` gains `not_written`, and a kept recorded output warns `OUT-CHANGED-EXISTING`.
+  - `sdc presets schema … --out` keeps a schema file that differs and exits 1: add `--overwrite` to replace it. `sdc cubemap-marker` gains `--overwrite`.
+  - Crash recovery files are recorded in `<file>.recovery.index.json`, and only recorded ones are offered or deleted. A `.recovery` file left by 3.2.0 or earlier is not offered: open it in a text editor to copy your edits back.
+
+- BC3 requests with removed alpha store four-colour BC1, including on landscape diffuse. The DDS payload is half the size and the project keeps its BC3 request. Running `sdc convert <project> --recursive --on-existing if-changed` picks up the change from the original source.
 
 ## 3.2.0
 

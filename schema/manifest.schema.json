@@ -619,6 +619,12 @@
       ],
       "type": "string"
     },
+    "ManifestSpelling": {
+      "enum": [
+        "exact"
+      ],
+      "type": "string"
+    },
     "MipEdge": {
       "enum": [
         "wrap",
@@ -832,6 +838,17 @@
         },
         "format": {
           "$ref": "#/$defs/Format"
+        },
+        "format_requested": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Format"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The authored format when the planner stores its colour blocks in another format (Note NH)."
         },
         "header": {
           "$ref": "#/$defs/HeaderForm"
@@ -1257,8 +1274,15 @@
       "type": "string"
     },
     "output": {
-      "description": "The canonical key from [`output_key`].",
+      "description": "The root-relative output path with slash separators.",
       "type": "string"
+    },
+    "output_sha256": {
+      "description": "SHA-256 of the bytes written (Note LY): what makes the file on disk Tessalith's. `None` in records written\nbefore it.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "output_stamp": {
       "anyOf": [
@@ -1314,6 +1338,17 @@
         "$ref": "#/$defs/SourceRef"
       },
       "type": "array"
+    },
+    "spelling": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ManifestSpelling"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Exact path spelling in new records. Legacy records omit this field and store a lowercased path."
     },
     "ts": {
       "description": "RFC 3339, UTC.",

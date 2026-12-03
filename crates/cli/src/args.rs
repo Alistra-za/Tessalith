@@ -283,6 +283,10 @@ pub struct ConvertArgs {
     /// has no record of.
     #[arg(long, value_enum, default_value = "if-changed")]
     pub on_existing: OnExistingArg,
+    /// Also write each output this run finds is not Tessalith's (changed since written, or never recorded), not only
+    /// the ones the last run listed. Each is checked again right before it is written. Needs --on-existing if-changed.
+    #[arg(long)]
+    pub overwrite_foreign: bool,
     /// With --on-existing if-changed, also re-encode an output written by an older encode version (a Tessalith update
     /// that changes that type of output). Without it such outputs are kept and counted.
     #[arg(long = "ev", visible_alias = "encoder-version")]
@@ -388,6 +392,10 @@ pub enum PresetsCmd {
         which: SchemaArg,
         #[arg(long)]
         out: Option<PathBuf>,
+        /// With --out, replace a schema file that differs from the generated one (without it such a file is kept and
+        /// listed).
+        #[arg(long, requires = "out")]
+        overwrite: bool,
     },
 }
 
@@ -503,6 +511,9 @@ pub struct MarkerArgs {
     /// The DDS file to write.
     #[arg(short = 'o', long)]
     pub out: PathBuf,
+    /// Replace the file even when it is not a marker Tessalith could have written.
+    #[arg(long)]
+    pub overwrite: bool,
 }
 
 fn parse_rgb(s: &str) -> Result<[u8; 3], String> {

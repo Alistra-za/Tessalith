@@ -1324,3 +1324,67 @@ fn two_d_preview_has_one_face() {
         .unwrap();
     assert_eq!((pv.faces, pv.levels.len()), (1, 6));
 }
+
+#[test]
+fn a_bc3_face_set_writes_one_marked_bc1_cube_and_one_notice() {
+    use engine::dds::{read_dds, DdsPixelFormat};
+    use engine::decode::{decode_level, Decoded};
+    use engine::manifest::Manifest;
+
+    let d = tempfile::tempdir().unwrap();
+    faces(d.path(), "textures/cubemaps/sky", 64);
+    let (p, events) = plan_of(req(
+        d.path(),
+        &[
+            "subtype:cubemap.format=bc3",
+            "subtype:cubemap.alpha.policy=remove",
+        ],
+        true,
+    ));
+    assert_eq!(p.jobs.len(), 1, "{:#?}", p.jobs);
+    let j = job(&p, "sky.dds");
+    assert_eq!(j.status, JobStatus::Ready, "{:?}", j.warnings);
+    assert!(j.cube.is_some());
+    assert_eq!(
+        j.warnings
+            .iter()
+            .filter(|w| w.code == Code::FmtBc3AsBc1)
+            .count(),
+        1
+    );
+    let key = engine::manifest::output_key(&p.request.output_root, &j.output);
+    let out = p.request.output_root.clone();
+    let (summary, _) = run(p);
+    assert_eq!(summary.converted, 1);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(&e.kind, EventKind::Warning(w) if w.code == Code::FmtBc3AsBc1))
+            .count(),
+        1
+    );
+    let records = Manifest::at(&out).load().unwrap();
+    assert_eq!(records[&key].raw["profile"]["format"], "bc1");
+    assert_eq!(records[&key].raw["profile"]["format_requested"], "bc3");
+    let cube = read_dds(&std::fs::read(out.join(key)).unwrap()).unwrap();
+    assert_eq!(cube.format, DdsPixelFormat::Bc1 { srgb: false });
+    assert!(cube.is_cubemap);
+    assert_eq!(cube.mip_count, 7);
+    assert_eq!(cube.data.len(), 16_464);
+    let surfaces = cube.surfaces();
+    assert_eq!(surfaces.len(), 42);
+    let colours: std::collections::BTreeSet<_> = surfaces
+        .iter()
+        .step_by(7)
+        .map(|(w, h, r)| {
+            let Decoded::Ldr(px) =
+                decode_level(cube.format, *w, *h, &cube.data[r.clone()]).unwrap()
+            else {
+                panic!("expected LDR face")
+            };
+            assert_eq!(px[0][3], 255);
+            px[0]
+        })
+        .collect();
+    assert_eq!(colours.len(), 6);
+}

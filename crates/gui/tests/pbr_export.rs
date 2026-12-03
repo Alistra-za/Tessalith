@@ -504,8 +504,10 @@ fn export_writes_a_valid_json_and_records_its_hash() {
     assert!(!m.is_dirty(), "the hash record was saved");
 }
 
+/// Spec C9 (supersedes Note FC5's question for the PGPatcher JSON): a hand-edited JSON is kept and listed; the drawer's
+/// Overwrite writes it, and both records (the per-name one and the legacy single hash) get the hash of what was written.
 #[test]
-fn a_hand_edited_json_asks_before_overwriting() {
+fn a_hand_edited_json_is_overwritten_from_the_list() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_ready(d.path());
     export_and_wait(&mut m);
@@ -513,27 +515,29 @@ fn a_hand_edited_json_asks_before_overwriting() {
     std::fs::write(&p, "{ \"edited\": true }\n").unwrap();
     m.set_json_value("landscape/rock01", "specular_level", Some(json!(0.06)));
     assert!(m.wait_idle(Duration::from_secs(60)));
-    // Note FC5: Review asks before the export, and its Export waits for the answer.
     export_and_wait(&mut m);
-    assert!(m.review.is_some());
-    assert!(
-        m.status_line
-            .starts_with("Export not started: Answer Keep or Overwrite for "),
-        "{}",
-        m.status_line
-    );
+    assert!(m.dialog.is_none() && m.export.summary.is_some());
     assert!(std::fs::read_to_string(&p).unwrap().contains("edited"));
-    m.answer_review_json(true);
-    m.export_from_review();
-    assert!(m.wait_idle(Duration::from_secs(120)));
+    let listed: Vec<_> = m
+        .export
+        .not_written
+        .iter()
+        .map(|r| r.entry.path.clone())
+        .collect();
+    assert_eq!(listed, std::slice::from_ref(&p));
+    m.export.not_written[0].selected = true;
+    m.overwrite_not_written().unwrap();
+    export_through_review(&mut m);
     assert_eq!(m.dialog, None);
     assert!(std::fs::read_to_string(&p).unwrap().contains("0.06"));
-    assert_eq!(
-        m.sets_doc.as_ref().unwrap().last_json_sha256(),
-        sdc_gui::model::history::sha256_of(&p)
-    );
+    let sha = sdc_gui::model::history::sha256_of(&p);
+    let doc = m.sets_doc.as_ref().unwrap();
+    assert_eq!(doc.last_json_sha256(), sha);
+    let key = sdc_gui::model::history::record_key(&p);
+    assert_eq!(doc.pgp_json_shas().get(&key).cloned(), sha);
 }
 
+/// Spec C9: a hand-edited JSON nobody approved is kept, and so is its record.
 #[test]
 fn keeping_a_hand_edited_json_leaves_it_and_the_record() {
     let d = tempfile::tempdir().unwrap();
@@ -545,12 +549,20 @@ fn keeping_a_hand_edited_json_leaves_it_and_the_record() {
     m.set_json_value("landscape/rock01", "specular_level", Some(json!(0.06)));
     assert!(m.wait_idle(Duration::from_secs(60)));
     export_and_wait(&mut m);
-    m.answer_review_json(false);
-    m.export_from_review();
-    assert!(m.wait_idle(Duration::from_secs(120)));
     assert!(m.dialog.is_none() && m.export.summary.is_some());
     assert!(std::fs::read_to_string(&p).unwrap().contains("edited"));
     assert_eq!(m.sets_doc.as_ref().unwrap().last_json_sha256(), before);
+}
+
+/// The export Overwrite started, through Review when it opened, then settled.
+fn export_through_review(m: &mut sdc_gui::model::AppModel) {
+    if m.review.is_some() {
+        m.export_from_review();
+    }
+    assert!(
+        m.wait_idle(Duration::from_secs(120)),
+        "export did not finish"
+    );
 }
 
 fn dep(key: &str) -> JsonDependency {
@@ -607,7 +619,7 @@ fn finish_leaves_out_sets_whose_outputs_did_not_export() {
         },
     ];
     let mut notes = vec![];
-    let r = finish(&p, &rows, None, &mut notes);
+    let r = finish(&p, &rows, None, None, &mut notes);
     assert!(matches!(r, Finish::Written(_)), "{r:?}");
     let text = std::fs::read_to_string(&p.path).unwrap();
     assert!(
@@ -659,7 +671,7 @@ fn finish_with_every_set_failed_keeps_the_old_json_even_with_a_delete_section() 
     }];
     let mut notes = vec![];
     assert_eq!(
-        finish(&p, &rows, last.as_deref(), &mut notes),
+        finish(&p, &rows, last.as_deref(), None, &mut notes),
         Finish::Nothing
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "old good json");
@@ -680,7 +692,7 @@ fn finish_with_every_set_failed_keeps_the_old_json_even_with_a_delete_section() 
     };
     let mut notes = vec![];
     assert_eq!(
-        finish(&only, &rows, last.as_deref(), &mut notes),
+        finish(&only, &rows, last.as_deref(), None, &mut notes),
         Finish::Nothing
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "old good json");
@@ -728,8 +740,15 @@ fn finish_copies_borrowed_slots_and_skips_what_did_not_export() {
         row("o/stale.dds", RowState::Failed("boom".into())),
     ];
     let mut notes = vec![];
-    copy_files(&p, &rows, &mut Default::default(), &mut notes);
-    assert_eq!(finish(&p, &rows, None, &mut notes), Finish::Nothing);
+    copy_files(
+        &p,
+        &rows,
+        &mut Default::default(),
+        &Default::default(),
+        &mut notes,
+        &mut vec![],
+    );
+    assert_eq!(finish(&p, &rows, None, None, &mut notes), Finish::Nothing);
     assert_eq!(
         std::fs::read(dir.path().join("borrower_n.dds")).unwrap(),
         b"dds"
@@ -757,7 +776,7 @@ fn finish_copies_borrowed_slots_and_skips_what_did_not_export() {
 }
 
 /// A vanilla project where a new set `leaf` borrows rock01's normal: (model, owner output, the copy's path).
-fn vanilla_borrow(
+pub(crate) fn vanilla_borrow(
     d: &std::path::Path,
 ) -> (
     sdc_gui::model::AppModel,
@@ -895,18 +914,18 @@ fn an_identical_file_on_disk_is_not_asked_about() {
     }];
     let mut notes = vec![];
     assert!(matches!(
-        finish(&p, &rows, None, &mut notes),
+        finish(&p, &rows, None, None, &mut notes),
         Finish::Written(_)
     ));
     // Same content, no recorded hash: still no prompt.
     assert!(matches!(
-        finish(&p, &rows, None, &mut notes),
+        finish(&p, &rows, None, None, &mut notes),
         Finish::Written(_)
     ));
     std::fs::write(&p.path, "{ \"edited\": true }\n").unwrap();
     assert!(matches!(
-        finish(&p, &rows, None, &mut notes),
-        Finish::Overwrite(_)
+        finish(&p, &rows, None, None, &mut notes),
+        Finish::Refused(_)
     ));
 }
 
@@ -1367,7 +1386,14 @@ fn a_recorded_copy_follows_its_owner() {
         })
         .collect();
     let mut notes = vec![];
-    copy_files(&p, &rows, &mut shas, &mut notes);
+    copy_files(
+        &p,
+        &rows,
+        &mut shas,
+        &Default::default(),
+        &mut notes,
+        &mut vec![],
+    );
     assert_eq!(
         std::fs::read(&want).unwrap(),
         b"new owner bytes",

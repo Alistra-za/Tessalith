@@ -5,6 +5,18 @@ use engine::presets::AlphaContent;
 use engine::suggest::Confidence;
 use serde_json::Value;
 
+/// The format and tag checked against the author's allowed choices (Note NH).
+pub(crate) fn requested_pair(profile: &Profile) -> (Format, ColorTag) {
+    let format = if profile.stores_bc3_colour_as_bc1() {
+        Format::Bc3
+    } else {
+        profile.format
+    };
+    (format, profile.color.tag)
+}
+
+pub(crate) const BC3_STORAGE_LABEL: &str = "BC1 (from BC3)";
+
 /// The editable fields, with the label each row shows (Note JI3: the drawer's DDS header and Size rows included). The
 /// panel draws them by group (`panel_groups::panel_group`, in `PanelGroup::ALL` order), in this order within a group.
 pub const FIELDS: [(&str, &str); 21] = [
@@ -486,7 +498,7 @@ pub const NOT_VALID: &str = " (not valid for this map)";
 /// pair, marked `NOT_VALID`, when it is not one of them (only until the settled plan fixes it, or in a read-only
 /// project, Note JG3).
 pub fn encoding_options(target: Target, p: &Profile) -> Vec<((Format, ColorTag), String)> {
-    let cur = (p.format, p.color.tag);
+    let cur = requested_pair(p);
     let allowed = super::format_rule::allowed(p.subtype, target);
     let stray = (!allowed.contains(&cur))
         .then(|| (cur, format!("{}{NOT_VALID}", format_label(cur.0, cur.1))));
@@ -501,7 +513,7 @@ pub fn encoding_options(target: Target, p: &Profile) -> Vec<((Format, ColorTag),
 /// name alone. Its value keeps the current tag when the format allows it, else takes the format's first allowed pair;
 /// the current format's value is the current pair, marked `NOT_VALID` when it is a stray, so the combo still shows it.
 pub fn format_choices(target: Target, p: &Profile) -> Vec<((Format, ColorTag), String)> {
-    let cur = (p.format, p.color.tag);
+    let cur = requested_pair(p);
     let all = encoding_options(target, p);
     let stray = all.iter().any(|(e, l)| *e == cur && l.ends_with(NOT_VALID));
     let mut out: Vec<((Format, ColorTag), String)> = vec![];
@@ -556,6 +568,9 @@ pub fn hidden_reason(p: &Profile, field: &str) -> Option<&'static str> {
             if p.format != Format::Bc7 =>
         {
             Some("BC7 only")
+        }
+        "encoder.bc1_alpha" if p.stores_bc3_colour_as_bc1() => {
+            Some("alpha is removed from the BC3 request")
         }
         "encoder.bc1_alpha" if p.format != Format::Bc1 => Some("BC1 only"),
         "alpha.parallax" if p.subtype != Subtype::ComplexMaterial => {

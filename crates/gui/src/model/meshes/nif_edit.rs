@@ -317,6 +317,17 @@ pub const NIF_INSTALLED_UNRECORDED: &str =
 /// Note GP10: the write found a file Tessalith did not write that the row had not (it changed in between).
 pub const NIF_FOREIGN_AT_WRITE: &str =
     "the file on disk changed before the write: answer Keep or Overwrite on its row";
+/// FS-C79 (FS-C122 F2): the file an Overwrite answer was given for is gone by the write; nothing is created there.
+pub const NIF_GONE_SINCE_ANSWER: &str =
+    "the file you chose to overwrite is gone, so nothing was written; export again to write it as new";
+
+/// Why an `ExportOutcome::Foreign` was not written: a file is there (`seen`, its hash read), or the answered one is gone.
+fn foreign_text(seen: bool) -> &'static str {
+    match seen {
+        true => NIF_FOREIGN_AT_WRITE,
+        false => NIF_GONE_SINCE_ANSWER,
+    }
+}
 /// Note GD2 (was CQ5's under-button line): the export will write the patch without dropping orphan blocks.
 pub const NO_CLEANUP: &str =
     "Exports without cleanup: the file has a block Tessalith does not understand";
@@ -982,17 +993,64 @@ fn present(f: &Path) -> (bool, Option<String>) {
     }
 }
 
-/// Delete only the bytes this session adopted or backed up.
-fn remove_known(path: &Path, fp: &str) -> Result<(), String> {
-    if edit_doc::fingerprint(path)?.as_deref() == Some(fp) {
-        match std::fs::remove_file(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(format!("{}: {e}", path.display()));
-            }
-            _ => {}
+/// Delete only the bytes this session adopted or backed up (`fp`), hashed and deleted through one handle
+/// (`publish::remove_if`, Note LY): other bytes stay where they are. Ok(true) when it deleted the file, Ok(false) when
+/// none was there or it held other bytes; Err names a file that was not deleted and had to be kept under another name
+/// (its own was taken meanwhile, or it could not be read), and any other failure.
+fn remove_known(path: &Path, fp: &str) -> Result<bool, String> {
+    use engine::publish::Removed;
+    match engine::publish::remove_if(path, fp) {
+        Ok(Removed::Removed) => Ok(true),
+        Ok(Removed::Absent | Removed::Different) => Ok(false),
+        Ok(Removed::KeptAs(kept)) => Err(format!(
+            "{} changed, so it was not deleted; it is kept as {}",
+            path.display(),
+            kept.display()
+        )),
+        Ok(Removed::Unreadable { kept_at, error }) => Err(format!(
+            "{} could not be read ({error}), so it was not deleted; it is kept as {}",
+            path.display(),
+            kept_at.display()
+        )),
+        // `remove_if` names the path in its errors
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// `keep_aside`'s copy: `from`'s bytes written and synced through `file`, the handle whose `create_new` reserved `to`,
+/// open until then. Ok(their fingerprint) once the name `to` holds them; a name another program took or emptied
+/// meanwhile is never written, and the copy fails. A failed read or write removes the reservation only while it is
+/// still empty (`publish::remove_if` of the empty file's hash).
+fn copy_into(from: &Path, mut file: std::fs::File, to: &Path) -> Result<String, String> {
+    use std::io::Write as _;
+    let copied = std::fs::read(from).and_then(|bytes| {
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        Ok(edit_doc::sha256_hex(&bytes))
+    });
+    drop(file);
+    match copied {
+        Ok(fp) if edit_doc::fingerprint(to).ok().flatten().as_deref() == Some(fp.as_str()) => {
+            Ok(fp)
+        }
+        Ok(_) => Err(format!(
+            "{} changed before the copy of {} reached it; nothing was written there",
+            to.display(),
+            from.display()
+        )),
+        Err(e) => {
+            use std::fmt::Write as _;
+            let mut why = format!("{}: {e}", from.display());
+            let _ = match engine::publish::remove_if(to, &edit_doc::sha256_hex(b"")) {
+                Ok(r) => match r.retained() {
+                    Some(kept) => write!(why, "; {} is kept as {}", to.display(), kept.display()),
+                    None => Ok(()),
+                },
+                Err(e) => write!(why, "; the empty {} was not removed: {e}", to.display()),
+            };
+            Err(why)
         }
     }
-    Ok(())
 }
 
 pub(crate) fn badge_key(path: &str) -> String {
@@ -1677,7 +1735,9 @@ impl NifEdit {
 
     /// Export steps 1-6 (spec §8.3) for Review's Export (Note GD2). Nothing is written when a check fails; a file
     /// Tessalith did not write is replaced only when `overwrite`, the SHA-256 its Overwrite answer was given for, is
-    /// the hash of the bytes on disk now.
+    /// the hash of the bytes on disk now. The NIF and its records are published through `engine::publish` (Note LY):
+    /// a NIF that is not as read, or changed before its swap, is kept and returned as `Foreign` with the hash seen,
+    /// and one gone while an Overwrite answer was given for it is not created (FS-C79), returned as `Foreign` with none.
     fn write_out(
         &mut self,
         overwrite: Option<[u8; 32]>,
@@ -1758,22 +1818,39 @@ impl NifEdit {
             }
             Ok(_) => {}
         }
-        match installed_nif(
-            &path,
-            &out,
+        // E6-S2: the one read of the installed NIF before the write. Its hash decides ownership here (equal bytes
+        // included), and it is the first observation `publish` checks again right before the swap.
+        let disk = match installed_hash(&path) {
+            Ok(hash) => hash,
+            Err(e) => return ExportOutcome::Blocked(e),
+        };
+        let installed = classify_installed(
+            disk,
             completed_nif_hash(&pre, &self.doc.ops),
             self.partial.as_deref(),
             pre.export.owner.is_some() && pre.export.owner != self.doc.id,
-        ) {
-            Err(e) => return ExportOutcome::Blocked(e),
-            Ok(installed) if installed.foreign.is_some() && installed.foreign != overwrite => {
-                return ExportOutcome::Foreign
-            }
-            Ok(_) => {}
+            || Sha256::digest(&out).into(),
+        );
+        if installed.foreign.is_some() && installed.foreign != overwrite {
+            return ExportOutcome::Foreign {
+                path,
+                disk_sha256: installed.foreign.map(hex::encode),
+                reason: engine::publish::NotWrittenReason::ChangedDuringExport,
+            };
         }
+        // FS-C79, FS-C82: an Overwrite answer is for the file that was shown; gone now, nothing is created in its place
+        // (the next export, with no answer, writes it as new).
+        if disk.is_none() && overwrite.is_some() {
+            return ExportOutcome::Foreign {
+                path,
+                disk_sha256: None,
+                reason: engine::publish::NotWrittenReason::ChangedSinceApproved,
+            };
+        }
+        let disk = disk.map(hex::encode);
         let backup_notice = match move_aside {
             Some(to) => match self.keep_aside(&record_path, "The edit document", Some(to)) {
-                Ok(notice) => Some(notice),
+                Ok((notice, _)) => Some(notice),
                 Err(why) => return ExportOutcome::Blocked(why),
             },
             None => None,
@@ -1815,7 +1892,9 @@ impl NifEdit {
         ) {
             return abort_before_record(format!("{} changed during export", record_path.display()));
         }
-        let pre_fp = match edit_doc::save(&record_path, &pre) {
+        let known = previous_fp.as_deref().filter(|_| !removes_record);
+        edit_doc::write_hook("record checked");
+        let pre_fp = match edit_doc::save_known(&record_path, &pre, known) {
             Ok(fp) => fp,
             Err(e) => return abort_before_record(e),
         };
@@ -1823,9 +1902,59 @@ impl NifEdit {
         // The pre-record is ours. A retry no longer needs the backup Review listed for its predecessor.
         reviewed_backups.remove(&self.data_path);
         self.record_fp = Some((record_path.clone(), pre_fp.clone()));
-        if let Err(e) = engine::dds::write_atomic(&path, &out) {
-            self.recheck_record(true);
-            return ExportOutcome::Blocked(format!("Cannot write {}: {e}", path.display()));
+        // Note LY: published against the read above: a file Tessalith did not write under the approval of the hash
+        // Review's answer was given for, one it wrote under that hash as recorded (the record's, or the partial
+        // export's, ruling E6-I), and none there no-clobber.
+        let first = match &disk {
+            Some(sha256) => engine::publish::Observation::Present {
+                sha256: sha256.clone(),
+            },
+            None => engine::publish::Observation::Absent,
+        };
+        let foreign = installed.foreign.is_some();
+        let claim = engine::publish::Claim {
+            approved_sha256: disk.as_deref().filter(|_| foreign),
+            recorded_sha256: disk.as_deref().filter(|_| !foreign),
+            ..Default::default()
+        };
+        // shortcut: FS-T1 R1 - a write to the NIF after publish's re-check and before its move is replaced (spec
+        // §3.7 R1); Windows has no replace-if-unchanged.
+        match engine::publish::publish(&path, &out, &claim, Some(first)) {
+            Ok(engine::publish::Outcome::Done { .. }) => {}
+            Ok(engine::publish::Outcome::NotWritten(kept)) => {
+                self.recheck_record(true);
+                if kept.staged_left.is_some() {
+                    self.open_lines.push(kept.to_string());
+                }
+                use engine::publish::NotWrittenReason as R;
+                return match kept.disk_sha256 {
+                    Some(seen) => ExportOutcome::Foreign {
+                        path,
+                        disk_sha256: Some(seen),
+                        reason: kept.reason,
+                    },
+                    // FS-C79: the approved file went away before the swap; listed, with no hash to approve
+                    None if foreign
+                        && matches!(
+                            kept.reason,
+                            R::ChangedDuringExport | R::ChangedSinceApproved
+                        ) =>
+                    {
+                        ExportOutcome::Foreign {
+                            path,
+                            disk_sha256: None,
+                            reason: R::ChangedSinceApproved,
+                        }
+                    }
+                    // unreadable, a link, or a file of ours gone: nothing to approve
+                    None => ExportOutcome::Blocked(format!("Cannot write {kept}")),
+                };
+            }
+            // `publish` names the path in its errors
+            Err(e) => {
+                self.recheck_record(true);
+                return ExportOutcome::Blocked(format!("Cannot write {e}"));
+            }
         }
         let at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1848,7 +1977,8 @@ impl NifEdit {
         let result = if fail {
             Err("simulated final record write failure".into())
         } else if edit_doc::is_known(&record_path, Some(&pre_fp)) {
-            edit_doc::save(&record_path, &record)
+            edit_doc::write_hook("record checked");
+            edit_doc::save_known(&record_path, &record, Some(&pre_fp))
         } else {
             Err(format!("{} changed during export", record_path.display()))
         };
@@ -2172,13 +2302,16 @@ impl NifEdit {
             None => "The autosave",
         };
         let backup = self.draft_backup.clone();
-        if let Err(why) = self.free_unseen(&path, self.draft_fp.clone(), what, backup.as_deref()) {
-            self.draft_backup = self.needed_draft_backup()?;
-            return Err(why);
-        }
+        let known = match self.free_unseen(&path, self.draft_fp.clone(), what, backup.as_deref()) {
+            Ok(known) => known,
+            Err(why) => {
+                self.draft_backup = self.needed_draft_backup()?;
+                return Err(why);
+            }
+        };
         let fp = match &self.project {
-            Some(p) => edit_doc::save_in(p, &path, &self.doc),
-            None => edit_doc::save(&path, &self.doc),
+            Some(p) => edit_doc::save_in(p, &path, &self.doc, known.as_deref()),
+            None => edit_doc::save_known(&path, &self.doc, known.as_deref()),
         }?;
         self.draft_fp = Some(fp);
         self.draft_backup = None;
@@ -2196,8 +2329,8 @@ impl NifEdit {
         let at = self.draft_path.clone();
         self.held(&at);
         if let Some(old) = &self.legacy {
-            if edit_doc::fingerprint(old)? == self.legacy_fp {
-                std::fs::remove_file(old).map_err(|e| format!("{}: {e}", old.display()))?;
+            let fp = self.legacy_fp.as_deref();
+            if fp.map(|fp| remove_known(old, fp)).transpose()? == Some(true) {
                 self.open_lines.push(format!(
                     "Moved the edits of {} from {} to {}.",
                     self.data_path.replace('/', "\\"),
@@ -2273,10 +2406,11 @@ impl NifEdit {
             .kept_fp
             .clone()
             .filter(|_| self.kept_autosave.as_deref() == Some(k.as_path()));
-        self.free_unseen(&k, known, "The kept autosave", None)?;
-        // what is left at the name is this session's own bytes (replaced), or nothing (published, never replacing)
+        let known = self.free_unseen(&k, known, "The kept autosave", None)?;
+        // what is left at the name is this session's own bytes (replaced while they still are), or nothing (staged and
+        // published, never replacing)
         let fp = match k.is_file() {
-            true => edit_doc::save(&k, &self.doc)?,
+            true => edit_doc::save_known(&k, &self.doc, known.as_deref())?,
             false => edit_doc::save_new(&k, &self.doc)?,
         };
         // ruling E6-Q2: the loser this write displaced (moved aside, or found unchanged and replaced) is retired; the
@@ -2461,21 +2595,22 @@ impl NifEdit {
     /// Notes GD19, GD25, ruling E6-F: before this session writes `path`, a file there that is not as it knows it
     /// (`known`: the fingerprint of the bytes it last loaded or wrote there; other bytes, an unreadable file, or a
     /// file where it knew none) is moved aside to `<stem>.<unix seconds>.toml` (named in Messages), never overwritten.
-    /// A draft that identifies the winning kept autosave stays in place until the atomic replacement.
+    /// A draft that identifies the winning kept autosave stays in place until the atomic replacement. Ok(the
+    /// fingerprint the write may then replace at `path`: `known`, the bytes copied aside, or None once moved away).
     fn free_unseen(
         &mut self,
         path: &Path,
         known: Option<String>,
         what: &str,
         exact: Option<&Path>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<String>, String> {
         // a folder at the name is not moved: the write fails on it and destroys nothing
         if path.is_dir() || edit_doc::is_known(path, known.as_deref()) {
-            return Ok(());
+            return Ok(known);
         }
-        let notice = self.keep_aside(path, what, exact)?;
+        let (notice, copied) = self.keep_aside(path, what, exact)?;
         self.open_lines.push(notice);
-        Ok(())
+        Ok(copied)
     }
 
     fn record_changed_since_review(&self) -> String {
@@ -2513,7 +2648,7 @@ impl NifEdit {
     fn move_kept_older(&mut self) -> Result<(), String> {
         let mut k = self.kept_older.take().expect("a known kept loser");
         match self.keep_aside(&k.path, "The kept autosave", Some(&k.backup.path)) {
-            Ok(notice) => self.open_lines.push(notice),
+            Ok((notice, _)) => self.open_lines.push(notice),
             Err(e) => {
                 if k.backup.path.exists() {
                     k.backup.path = backup_name(&k.path); // the next Review can approve the new name
@@ -2526,8 +2661,19 @@ impl NifEdit {
         Ok(())
     }
 
-    /// Preserve the bytes under a reserved sibling name. A kept loser's name is the one offered in Review.
-    fn keep_aside(&self, path: &Path, what: &str, exact: Option<&Path>) -> Result<String, String> {
+    /// Preserve the bytes at `path` under a sibling name: `exact` (a kept loser's, as Review offered it), else the
+    /// first free `<stem>.<unix seconds>.toml`. The record, and a draft that identifies the winning kept autosave, are
+    /// copied and stay at `path` for the caller's write to replace; anything else is moved there with one no-clobber
+    /// move (Note LY). A copy goes through the handle whose `create_new` reserved the name, open until the bytes are
+    /// synced, and the name must hold them afterwards: a name another program took meanwhile is never written, and the
+    /// keep fails. A failed copy removes its reservation only while it is still empty (`publish::remove_if`).
+    /// Ok((the Messages line, the fingerprint now at `path`: the copied bytes', None when they were moved away)).
+    fn keep_aside(
+        &self,
+        path: &Path,
+        what: &str,
+        exact: Option<&Path>,
+    ) -> Result<(String, Option<String>), String> {
         let keep_draft = self.kept_autosave.is_some() && path == self.draft_path;
         let keep_record = self.record_path.as_deref() == Some(path);
         let at_path = |e: std::io::Error| format!("{}: {e}", path.display());
@@ -2536,42 +2682,53 @@ impl NifEdit {
             check_removable(path).map_err(at_path)?;
         }
         let mut names = backup_names(path);
-        let to = loop {
-            let to = exact.map_or_else(|| names.next().expect("free timestamp"), Path::to_path_buf);
-            match std::fs::File::create_new(&to) {
-                Ok(_) => break to,
-                Err(e) if exact.is_none() && e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    continue
+        let mut next =
+            || exact.map_or_else(|| names.next().expect("free timestamp"), Path::to_path_buf);
+        let (to, copied) = if keep_draft || keep_record {
+            let (to, file) = loop {
+                let to = next();
+                match std::fs::File::create_new(&to) {
+                    Ok(file) => break (to, file),
+                    Err(e) if exact.is_none() && e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        continue
+                    }
+                    Err(e) if keep_record && e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        return Err(self.record_changed_since_review())
+                    }
+                    Err(e) => return Err(format!("{}: {e}", to.display())),
                 }
-                Err(e) if keep_record && e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    return Err(self.record_changed_since_review())
-                }
-                Err(e) => return Err(format!("{}: {e}", to.display())),
-            }
-        };
-        let mut copied_fp = None;
-        let result = if keep_draft || keep_record {
-            std::fs::read(path).and_then(|bytes| {
-                engine::dds::write_atomic(&to, &bytes)?;
-                copied_fp = Some(edit_doc::sha256_hex(&bytes));
-                Ok(())
-            })
+            };
+            run_after_reserve(&to);
+            let copied = copy_into(path, file, &to)?;
+            (to, Some(copied))
         } else {
-            std::fs::rename(path, &to)
+            let to = loop {
+                let to = next();
+                match engine::publish::rename_noclobber(path, &to) {
+                    Ok(true) => break to,
+                    Ok(false) if exact.is_none() => continue,
+                    Ok(false) => {
+                        let e = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+                        return Err(format!("{}: {e}", to.display()));
+                    }
+                    Err(e) => return Err(at_path(e)),
+                }
+            };
+            (to, None)
         };
-        if let Err(e) = result {
-            let _ = std::fs::remove_file(&to); // the empty reservation only
-            return Err(at_path(e));
-        }
-        if copied_fp.is_some_and(|fp| !edit_doc::is_known(path, Some(&fp))) {
+        if copied
+            .as_deref()
+            .is_some_and(|fp| !edit_doc::is_known(path, Some(fp)))
+        {
             return Err(format!("{} changed during save", path.display()));
         }
-        Ok(format!(
+        let line = format!(
             "{what} {} held edits of {} that this session did not open: kept as {}.",
             path.display(),
             self.data_path,
             to.display()
-        ))
+        );
+        Ok((line, copied))
     }
 
     /// Note GD5 (c), GD11: a project is opened while this edit is touched and its draft is still the autosave, which
@@ -3286,23 +3443,6 @@ fn completed_nif_hash<'a>(record: &'a EditDoc, ops: &[DocOp]) -> Option<&'a str>
     record.export.sha256.as_deref()
 }
 
-/// E6-S2: equal output bytes affect Review's file inventory. Ownership still decides the Overwrite question.
-fn installed_nif(
-    path: &Path,
-    output: &[u8],
-    last: Option<&str>,
-    partial: Option<&str>,
-    other_owner: bool,
-) -> Result<InstalledNif, String> {
-    Ok(classify_installed(
-        installed_hash(path)?,
-        last,
-        partial,
-        other_owner,
-        || Sha256::digest(output).into(),
-    ))
-}
-
 fn read_installed(path: &Path) -> std::io::Result<Vec<u8>> {
     #[cfg(feature = "test-hooks")]
     INSTALLED_READS.with(|n| n.set(n.get() + 1));
@@ -3356,6 +3496,29 @@ thread_local! {
     static INSTALLED_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static BACKUP_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static AFTER_RESERVE: std::cell::RefCell<Option<ReserveHook>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A test's stand-in for another program acting on a backup name `keep_aside` has just reserved.
+#[cfg(feature = "test-hooks")]
+pub type ReserveHook = Box<dyn FnMut(&Path)>;
+
+/// Runs `f` on this thread with the reserved name each time `keep_aside`'s `create_new` reservation succeeds, before
+/// anything is copied into it. None removes it.
+#[cfg(feature = "test-hooks")]
+pub fn after_reserve(f: Option<ReserveHook>) {
+    AFTER_RESERVE.with(|h| *h.borrow_mut() = f);
+}
+
+fn run_after_reserve(reserved: &Path) {
+    #[cfg(feature = "test-hooks")]
+    AFTER_RESERVE.with(|h| {
+        if let Some(f) = h.borrow_mut().as_mut() {
+            f(reserved);
+        }
+    });
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = reserved;
 }
 
 #[cfg(feature = "test-hooks")]
@@ -3931,9 +4094,10 @@ impl MeshesModel {
                 false,
             )),
             ExportOutcome::Blocked(s) => Some((s.clone(), true)),
-            ExportOutcome::Foreign => {
-                Some((format!("Not exported: {NIF_FOREIGN_AT_WRITE}."), true))
-            }
+            ExportOutcome::Foreign { disk_sha256, .. } => Some((
+                format!("Not exported: {}.", foreign_text(disk_sha256.is_some())),
+                true,
+            )),
         };
         // the re-run row follows `export_note`, which has no `rev` of its own (Note GP8)
         e.refresh_blocked();
@@ -4038,8 +4202,51 @@ impl MeshesModel {
     /// Note GD2: Review's answer for the file at `path`'s export path, given for the file with hash `sha256`. It
     /// counts only while the file still has that hash, and for one export.
     pub fn set_nif_answer(&mut self, path: &str, choice: GuardChoice, sha256: [u8; 32]) {
-        self.nif_answers
-            .insert(path.to_ascii_lowercase(), (choice, sha256));
+        let key = path.to_ascii_lowercase();
+        self.nif_approved.remove(&key);
+        self.nif_answers.insert(key, (choice, sha256));
+    }
+
+    /// FS-C122 F1 (C8, FS-C30): another Export click discards the not-written list's approvals that became NIF rows'
+    /// answers (`approve_nif_overwrites`); answers given in Review itself stay.
+    pub fn drop_nif_approvals(&mut self) {
+        for key in self.nif_approved.drain() {
+            self.nif_answers.remove(&key);
+        }
+    }
+
+    /// Note LY: the not-written list's Overwrite for NIF rows. An approval of the open edit's export path (its
+    /// `publish::path_key`, and the exact path the row named, FS-C18) becomes the row's Overwrite answer for the hash
+    /// the row showed, which the write applies only while the file still has that hash (`set_nif_answer`). The export
+    /// path it answered, if any.
+    pub fn approve_nif_overwrites(
+        &mut self,
+        approvals: &crate::model::Approvals,
+    ) -> Option<PathBuf> {
+        let e = self
+            .edit
+            .as_ref()
+            .filter(|e| !e.export_path.as_os_str().is_empty())?;
+        let (exact, sha) = approvals.get(&engine::publish::path_key(&e.export_path))?;
+        let mut hash = [0; 32];
+        if *exact != e.export_path || hex::decode_to_slice(sha, &mut hash).is_err() {
+            return None;
+        }
+        let (path, answered) = (e.data_path.clone(), e.export_path.clone());
+        self.set_nif_answer(&path, GuardChoice::Overwrite, hash);
+        self.nif_approved.insert(path.to_ascii_lowercase());
+        Some(answered)
+    }
+
+    /// Note LY: the NIF exports refused since the last call, each an `ExportOutcome::Foreign` (its export path, the
+    /// hash seen there and why), for the app's not-written list.
+    pub fn take_nif_refused(&mut self) -> Vec<ExportOutcome> {
+        std::mem::take(&mut self.nif_refused)
+    }
+
+    /// FS-C122 F4: the export paths of the NIFs written since the last call, whose rows leave the not-written list.
+    pub fn take_nif_written(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.nif_written)
     }
 
     /// Note GH9 (Q2, Q4): why the 3D view's `Export this NIF` is off, which is its hover; None = on. The row is the
@@ -4112,6 +4319,7 @@ impl MeshesModel {
     /// the project changes (FC5); the edit's close and a folder change call it too.
     pub fn clear_nif_answers(&mut self) {
         self.nif_answers.clear();
+        self.nif_approved.clear();
         self.move_aside_shown.clear();
         self.move_asides_frozen = false;
     }
@@ -4218,7 +4426,8 @@ impl MeshesModel {
             };
         }
         let rows = self.nif_review_rows();
-        self.nif_answers.clear();
+        let answers = std::mem::take(&mut self.nif_answers);
+        self.nif_approved.clear();
         let (mut written, mut skipped) = (0, vec![]);
         if let Some((path, why)) = &refused {
             skipped.push(format!("{path}: {why}"));
@@ -4226,6 +4435,24 @@ impl MeshesModel {
         for r in rows {
             if refused.as_ref().is_some_and(|(p, _)| *p == r.path) {
                 continue; // said above
+            }
+            // The hash an Overwrite answer was given for, also when its file is gone now (FS-C79).
+            let overwrite = answers
+                .get(&r.path.to_ascii_lowercase())
+                .filter(|(c, _)| *c == GuardChoice::Overwrite)
+                .map(|(_, h)| *h);
+            // FS-C122 F3: a file changed since its Overwrite answer is listed again with the hash seen now, as a
+            // refusal at the write is, so the list can approve what is there.
+            if let (Some(f), Some(h)) = (r.foreign, overwrite) {
+                if f != h {
+                    if let Some(e) = self.edit.as_ref().filter(|e| e.data_path == r.path) {
+                        self.nif_refused.push(ExportOutcome::Foreign {
+                            path: e.export_path.clone(),
+                            disk_sha256: Some(hex::encode(f)),
+                            reason: engine::publish::NotWrittenReason::ChangedSinceApproved,
+                        });
+                    }
+                }
             }
             let why = match (&r.blocked, r.foreign, r.answer) {
                 (Some(b), _, _) => Some(b.clone()),
@@ -4241,12 +4468,13 @@ impl MeshesModel {
                 continue;
             };
             let before = e.materials();
-            let out = e.write_out(r.foreign, approved, &mut self.move_aside_shown);
-            let placement = e.placement.clone();
+            let out = e.write_out(overwrite, approved, &mut self.move_aside_shown);
+            let (placement, export_path) = (e.placement.clone(), e.export_path.clone());
             self.after_export(before, &out);
             match out {
                 ExportOutcome::Written { .. } => {
                     written += 1;
+                    self.nif_written.push(export_path);
                     self.messages
                         .push(format!("Exported {} to {}.", r.path, r.mod_name));
                     if let Some(p) = placement.filter(|p| *p != Placement::Ok) {
@@ -4254,8 +4482,17 @@ impl MeshesModel {
                     }
                 }
                 ExportOutcome::Blocked(why) => skipped.push(format!("{}: {why}", r.path)),
-                ExportOutcome::Foreign => {
-                    skipped.push(format!("{}: {NIF_FOREIGN_AT_WRITE}", r.path))
+                // Note LY: the file is listed as not written too, and the list's Overwrite approves its hash
+                refused @ ExportOutcome::Foreign { .. } => {
+                    let seen = matches!(
+                        &refused,
+                        ExportOutcome::Foreign {
+                            disk_sha256: Some(_),
+                            ..
+                        }
+                    );
+                    skipped.push(format!("{}: {}", r.path, foreign_text(seen)));
+                    self.nif_refused.push(refused);
                 }
             }
         }

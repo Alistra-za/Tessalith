@@ -227,6 +227,7 @@ fn set_scopes_rank_above_command_line_order() {
     // file-scoped beats sub-type-scoped beats unscoped, whatever the command-line order
     let overrides = [
         parse_set("file:**/x_n.png.format=bc3").unwrap(),
+        parse_set("alpha.policy=blend").unwrap(),
         parse_set("subtype:normal.format=bc1").unwrap(),
         parse_set("subtype:normal.mips.levels=2").unwrap(),
         parse_set("format=bc7").unwrap(),

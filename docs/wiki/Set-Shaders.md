@@ -112,7 +112,7 @@ The recipe is one box per `[export.legacy]` key, under **All sets in this projec
 
 ### Files this export did not write
 
-Tessalith never overwrites a file it didn't write, and never deletes one either. A leftover file in one of the folders (an earlier CM diffuse after Keep metal brightness went off, the output of a set you skipped since) stays, and the export notes list it as "not written by this export".
+Tessalith never overwrites or deletes a file it didn't write ([why](Validation-and-Output.md#files-tessalith-didnt-write)). A leftover file in one of the folders (an earlier CM diffuse after Keep metal brightness went off, the output of a set you skipped since) stays, and the export notes list it as "not written by this export".
 
 - **IMPORTANT:** delete such files yourself. A stale CM file overrides the Vanilla file of the same name in game.
 - To start from scratch, delete the three folders together.

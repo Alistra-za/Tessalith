@@ -45,7 +45,8 @@ For anyone who saw a code in the Problems list or a conversion log: what it mean
 | Code | Severity | Meaning | Fix |
 |---|---|---|---|
 | `FMT-BC5-NORMAL` | blocking | BC4, BC5, R8 or RG8 on a normal map ([why](Texture-Types.md#types-what-each-file-becomes)). | Use BC7. |
-| `FMT-LANDSCAPE-BC1` | blocking | BC1 on `landscape_diffuse` destroys the snow mask. | Use BC7 or BC3. |
+| `FMT-LANDSCAPE-BC1` | blocking | A direct BC1 request on `landscape_diffuse` would discard the snow mask. | Use BC7 or BC3. | <!-- D:NH2 -->
+| `FMT-BC3-AS-BC1` | info | BC3 with removed alpha is stored as BC1, halving the payload. | — | <!-- D:NH5 -->
 | `FMT-CS-SKIN-LOADER` | blocking | Community Shaders' loader reads only RGBA8, BGRA8, BC1, BC2, BC3 and BC7 on a skin map (BC5 on `skin_detail`); any other format loads as nothing. Acknowledging it doesn't lift it. | Pick a format the loader reads. |
 | `FMT-BC1-ALPHA` | blocking | BC1 with alpha kept, without `encoder.bc1_alpha` or with `data` alpha that isn't empty ([BC1 alpha](Texture-Types.md#alpha)). | Turn on `encoder.bc1_alpha`, use BC7 or BC3, or `remove`. |
 | `FMT-RGB8-ALPHA` | blocking | RGB8 with alpha kept. | Use BC7 or RGBA8, or `remove` the alpha. |
@@ -132,7 +133,8 @@ The rules and thresholds are on [Validation and output](Validation-and-Output.md
 |---|---|---|---|
 | `ENC-WEIGHTS-IGNORED` | warning | `encoder.bc7_weights` has no effect: the format isn't BC7, or `encoder.perceptual` is on. | Remove `encoder.bc7_weights`, or turn perceptual off. |
 | `ENC-BC1-WEIGHTS-IGNORED` | warning | `encoder.bc1_weights = "channel"` has no effect: the format isn't BC1 or BC3, `encoder.bc1_alpha` is on (BC1), or `encoder.perceptual` is on. The message names the first of these. Only `channel` raises it. The file is encoded without it. | Set `encoder.bc1_weights = "linear"` on the file, or turn off what the message names. |
-| `OUT-UNKNOWN-EXISTING` | warning | An existing output with no manifest record was kept ([re-runs](Validation-and-Output.md#re-runs-and-if-changed)). | Replace it from the command line: [CLI reference](CLI-Reference.md#re-runs-and-if-changed). |
+| `OUT-UNKNOWN-EXISTING` | warning | An existing output with no manifest record was kept ([why](Validation-and-Output.md#files-tessalith-didnt-write)). | Overwrite it from the **Not written** list ([GUI](GUI-Review-and-Export.md#not-written)) or with `--overwrite-foreign` ([CLI](CLI-Reference.md#not-written)). |
+| `OUT-CHANGED-EXISTING` | warning | An output with a manifest record was kept: its bytes are not the ones Tessalith recorded writing, it could not be read, or its record is older than the hash and does not hold the file's current size and date. The message gives the reason, such as "changed since Tessalith wrote it". <!-- D:LY6 --> | Overwrite it from the **Not written** list ([GUI](GUI-Review-and-Export.md#not-written)) or with `--overwrite-foreign` ([CLI](CLI-Reference.md#not-written)). If the reason is that it could not be read, restore read access and run again: Overwrite cannot write it. |
 | `OUT-KEPT-OLDER-ENCODE` | info | Outputs written by an older encode version were kept. One line per run, with counts per format and texture type. | Add `--ev` to re-encode them, or `--ev --property <words>` for only some: [CLI reference](CLI-Reference.md#re-runs-and-if-changed). |
 | `OUT-KEPT-LOWER-TARGET` | info | Outputs encoded at a higher quality target than the settings now ask for were kept. One line per run. | Nothing to do. `--on-existing overwrite` encodes them again at the lower target. |
 

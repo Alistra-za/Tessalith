@@ -5,8 +5,8 @@ use common::sdc;
 
 #[test]
 fn cli_writes_a_marker_and_keeps_foreign_files() {
-    let dir = std::env::temp_dir().join(format!("sdc-cubemap-marker-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     let out: PathBuf = dir.join("x_e.dds");
     let o = sdc()
         .args([
@@ -42,7 +42,10 @@ fn cli_writes_a_marker_and_keeps_foreign_files() {
         String::from_utf8_lossy(&o.stdout),
         String::from_utf8_lossy(&o.stderr)
     );
-    assert!(all.contains("kept as edited outside Tessalith"), "{all}");
+    assert!(
+        all.contains("exists, and Tessalith has no record of writing it"),
+        "{all}"
+    );
     assert_eq!(std::fs::read(&foreign).unwrap(), b"0123456789");
 
     let o = sdc()
@@ -69,13 +72,48 @@ fn cli_writes_a_marker_and_keeps_foreign_files() {
         .output()
         .unwrap();
     assert_eq!(o.status.code(), Some(3));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn scratch(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("sdc-cubechecks-{tag}-{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+/// Catches `--overwrite` left unmapped (the file stays), a foreign file overwritten without it, and a list that is
+/// not the stderr section ending in the hint.
+#[test]
+fn a_foreign_file_is_listed_and_overwritten_on_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("z_e.dds");
+    std::fs::write(&p, b"0123456789").unwrap();
+    let o = sdc()
+        .args(["cubemap-marker", "-o"])
+        .arg(&p)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("Not written (1):"), "{err}");
+    // The destination and its reason are on one row.
+    let row = format!(
+        "{}: exists, and Tessalith has no record of writing it",
+        p.display()
+    );
+    assert!(err.lines().any(|l| l.trim() == row), "{err}");
+    assert!(
+        err.trim_end().ends_with("run again with --overwrite"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read(&p).unwrap(), b"0123456789");
+    let o = sdc()
+        .args(["cubemap-marker", "--overwrite", "-o"])
+        .arg(&p)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(std::fs::read(&p).unwrap().len(), 152);
+}
+
+fn scratch(tag: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("sdc-cubechecks-{tag}-"))
+        .tempdir()
+        .unwrap()
 }
 
 /// A legacy RGBA8 DDS: a cube of `size` with `mips` levels per face, or a flat 4x4 when `cube` is false.
@@ -113,7 +151,8 @@ fn text(o: &std::process::Output) -> String {
 
 #[test]
 fn cli_inspect_lists_cube_issues() {
-    let dir = scratch("inspect").join("textures").join("cubemaps");
+    let tmp = scratch("inspect");
+    let dir = tmp.path().join("textures").join("cubemaps");
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("x_e.dds");
     std::fs::write(&p, dds(false, 4, 1)).unwrap();
@@ -134,7 +173,8 @@ fn cli_inspect_lists_cube_issues() {
 /// exited 0 unless `--strict-cubemaps` was given.
 #[test]
 fn validate_is_strict_about_cubemaps_by_default() {
-    let dir = scratch("strict2d").join("textures").join("cubemaps");
+    let tmp = scratch("strict2d");
+    let dir = tmp.path().join("textures").join("cubemaps");
     std::fs::create_dir_all(&dir).unwrap();
     for name in ["x_e.dds", "plain.dds"] {
         let p = dir.join(name);
@@ -162,7 +202,8 @@ fn validate_is_strict_about_cubemaps_by_default() {
 
 #[test]
 fn cli_validate_flags_a_mipless_cube() {
-    let dir = scratch("validate");
+    let tmp = scratch("validate");
+    let dir = tmp.path();
     let p = dir.join("m_e.dds");
     std::fs::write(&p, dds(true, 8, 1)).unwrap();
     let o = sdc().args(["validate", "--json"]).arg(&p).output().unwrap();
@@ -180,7 +221,8 @@ fn cli_validate_flags_a_mipless_cube() {
 /// Note DS12: validate reads every cube face's alpha, so the marker `cubemap-marker` writes passes.
 #[test]
 fn validate_passes_the_markers_cubemap_marker_writes() {
-    let dir = scratch("marker-validate");
+    let tmp = scratch("marker-validate");
+    let dir = tmp.path();
     for (i, extra) in [vec![], vec!["--roughness", "1"]].into_iter().enumerate() {
         let p = dir.join(i.to_string()).join("dyn_e.dds");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -197,5 +239,4 @@ fn validate_passes_the_markers_cubemap_marker_writes() {
         assert!(!text(&v).contains("VAL-ALPHA-GUARANTEE"), "{}", text(&v));
         assert!(text(&v).contains("alpha data"), "{}", text(&v));
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }

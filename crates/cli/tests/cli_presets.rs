@@ -97,6 +97,82 @@ fn presets_schema_prints_one_schema_or_writes_all() {
     );
 }
 
+/// P3: a hand-edited schema file is kept and listed (exit 1), the others are written; `--overwrite` replaces it.
+/// Catches the old unconditional write (exit 0, file lost) and a refusal that stops the other six.
+#[test]
+fn schema_out_keeps_a_hand_edited_file() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("out");
+    std::fs::create_dir_all(&dir).unwrap();
+    let hand = dir.join("profile.schema.json");
+    std::fs::write(&hand, b"{\"hand\": true}").unwrap();
+    let args = ["presets", "schema", "all", "--out", dir.to_str().unwrap()];
+    let (code, _, err) = stdout_of(&args);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(std::fs::read(&hand).unwrap(), b"{\"hand\": true}");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 7);
+    assert!(
+        err.contains("Not written (1):") && err.contains("profile.schema.json"),
+        "{err}"
+    );
+    assert!(err.contains("run again with --overwrite"), "{err}");
+    let mut again = args.to_vec();
+    again.push("--overwrite");
+    let (code, _, err) = stdout_of(&again);
+    assert_eq!(code, 0, "{err}");
+    let want = engine::schemas::schema_json(engine::schemas::SchemaKind::Profile);
+    assert_eq!(std::fs::read_to_string(&hand).unwrap(), want);
+}
+
+/// Review T8: the single-kind form `schema <kind> --out` has the same safety: a file with differing bytes is kept
+/// (exit 1, listed), and `--overwrite` writes it. Catches the old unconditional write in the single-kind branch.
+#[test]
+fn single_schema_out_keeps_a_differing_file_until_overwrite() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("out");
+    std::fs::create_dir_all(&dir).unwrap();
+    let hand = dir.join("profile.schema.json");
+    std::fs::write(&hand, b"{\"hand\": true}").unwrap();
+    let args = [
+        "presets",
+        "schema",
+        "profile",
+        "--out",
+        dir.to_str().unwrap(),
+    ];
+    let (code, _, err) = stdout_of(&args);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(std::fs::read(&hand).unwrap(), b"{\"hand\": true}");
+    assert!(
+        err.contains("Not written (1):") && err.contains("profile.schema.json"),
+        "{err}"
+    );
+    let mut again = args.to_vec();
+    again.push("--overwrite");
+    let (code, _, err) = stdout_of(&again);
+    assert_eq!(code, 0, "{err}");
+    let want = engine::schemas::schema_json(engine::schemas::SchemaKind::Profile);
+    assert_eq!(std::fs::read_to_string(&hand).unwrap(), want);
+}
+
+/// Review I5: a folder where a schema file belongs is an error, and the list of kept files survives it. Catches an
+/// `io::Result<Vec<_>>` that loses the list on the error.
+#[test]
+fn a_schema_write_error_keeps_the_list() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("out");
+    std::fs::create_dir_all(dir.join("preset.schema.json")).unwrap();
+    std::fs::write(dir.join("profile.schema.json"), b"{\"hand\": true}").unwrap();
+    let (code, _, err) = stdout_of(&["presets", "schema", "all", "--out", dir.to_str().unwrap()]);
+    assert_eq!(code, 3, "{err}");
+    let not_written = err
+        .find("Not written (1):")
+        .unwrap_or_else(|| panic!("{err}"));
+    let listed = err.find("profile.schema.json").unwrap();
+    let error = err.rfind("preset.schema.json").unwrap();
+    assert!(not_written < listed && listed < error, "{err}");
+}
+
 fn sdc_in(appdata: &std::path::Path, args: &[&str]) -> (i32, String, String) {
     let o = Command::new(env!("CARGO_BIN_EXE_sdc"))
         .env("APPDATA", appdata)

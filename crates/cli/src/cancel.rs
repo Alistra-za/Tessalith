@@ -8,8 +8,8 @@
 //! The handler itself does no I/O (Codex-CLI 1, DECISIONS Note K); a Ctrl-C while planning is honoured too
 //! (`Engine::plan` takes the token).
 //!
-//! Outputs are written with `write_atomic` (temp file in the target directory, then rename), so an abort never
-//! leaves a partial `.dds`. It can leave `.sdc-*.tmp` files behind in the output folders, and a file that was
+//! Outputs are written through `engine::publish` (a flushed temp file in the target directory, then a no-replace
+//! move or a re-checked replace), so an abort never leaves a partial `.dds`. It can leave `.sdc-*.tmp` files behind in the output folders, and a file that was
 //! renamed into place just before the abort may have no manifest record yet. Both are harmless: the next run
 //! reports the record-less output as `OUT-UNKNOWN-EXISTING` and `--on-existing overwrite` replaces it; the temp
 //! files can be deleted by hand.
@@ -61,7 +61,7 @@ pub fn install(cancel: CancelToken) -> Result<(), ctrlc::Error> {
         });
     let seen = Arc::new(AtomicU32::new(0));
     // The second Ctrl-C must end the process at once: a running native encode call cannot be interrupted, and
-    // `write_atomic` leaves no partial final DDS output (temporary files can remain, as the module docs say).
+    // `engine::publish` leaves no partial final DDS output (temporary files can remain, as the module docs say).
     #[allow(
         clippy::exit,
         reason = "the second Ctrl-C ends the process at once; see the comment above"

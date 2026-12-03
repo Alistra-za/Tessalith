@@ -1,90 +1,171 @@
 //! The four guarded JSON finishers (CS PBR, complex material, CS skin, XPMF) as one (Note FW). Each kind says how it
 //! reads and writes its files and which Also phase gates it; the gate, the guarded write, the hash record and the Also
 //! walk's file list are here once.
+use super::export::{NotWrittenRow, RowKind};
+use super::review::JsonKind;
 use super::{also, AppModel};
 use crate::sets_doc::SetsDoc;
 use engine::also::Phase;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// One guarded JSON write, for every kind: drop sdc's own case twin (O6: a name whose case changed renames sdc's own
-/// unchanged file; a replace may keep the old name's case), keep a file Tessalith did not write or cannot read, else
-/// write `text` atomically and record its hash in `out`. A kept or failed file adds its note. Returns whether it was
-/// written.
+/// Note LY: an export's overwrite approvals, `publish::path_key` to the exact path approved and its disk hash.
+pub type Approvals = BTreeMap<String, (PathBuf, String)>;
+
+/// The hash approved for overwriting `path`, only when the approval was made for this exact path (FS-C18). The only
+/// approval of a JSON write (spec C9): Review's preview and the finishers both ask this, and it alone decides (FS-C35).
+pub(super) fn approved_for<'a>(approvals: &'a Approvals, path: &Path) -> Option<&'a str> {
+    if approvals.is_empty() {
+        return None;
+    }
+    // shortcut: FS-T1 R3 - approvals for two case-distinct files on a case-sensitive folder share a key.
+    approvals
+        .get(&engine::publish::path_key(path))
+        .filter(|(exact, _)| exact == path)
+        .map(|(_, sha)| sha.as_str())
+}
+
+/// One guarded JSON write, for every kind (Note LY): `publish` writes `text` when the file is absent, holds these
+/// bytes, hashes to the record written for this very file in `out` (spec C1, FS-C31: `history::record_for`) or to
+/// `approved`, which alone decides; the record then gets the hash of `text` under the exact path (C3). A file kept
+/// (not Tessalith's, changed during the export, unreadable) adds its note and a `kind` row to `refused`, and its
+/// record stays. A case-only rename (O6, C14) is settled only
+/// after the write: the old spelling, when it is the same regular file, gets the new name; a link or another file
+/// is kept with a note (FS-C29, `history::fix_case`). Returns whether the file holds `text` now.
 pub(super) fn guarded_write(
     path: &Path,
     text: &str,
+    kind: JsonKind,
+    approved: Option<&str>,
     out: &mut BTreeMap<String, String>,
     notes: &mut Vec<String>,
+    refused: &mut Vec<NotWrittenRow>,
 ) -> bool {
-    use super::history::{record_key, recorded, remove_own_case_twin, sha256_of};
-    let key = record_key(path);
-    let last = out.get(&key).cloned();
-    let last = last.as_deref();
-    remove_own_case_twin(path, last);
-    if let Err(k) = engine::dds::may_replace(path, text.as_bytes(), recorded(last)) {
-        notes.push(k.note(path));
-        return false;
-    }
-    match engine::dds::write_atomic(path, text.as_bytes()) {
-        Ok(()) => {
-            if let Some(s) = sha256_of(path) {
-                out.insert(key, s);
+    use super::history::{case_twin, fix_case, put_record, record_for};
+    use engine::publish::{publish, Claim, NotWrittenReason, Outcome};
+    // FS-C31: only a record written for this very file is a claim.
+    let last = record_for(out, path).map(str::to_owned);
+    let twin = case_twin(path);
+    let claim = Claim {
+        recorded_sha256: last.as_deref(),
+        approved_sha256: approved,
+        ..Claim::default()
+    };
+    match publish(path, text.as_bytes(), &claim, None) {
+        Ok(Outcome::Done { sha256, .. }) => {
+            if let Some(old) = twin {
+                if let Err(e) = fix_case(&old, path) {
+                    notes.push(format!(
+                        "{}: its old spelling was left: {e}",
+                        path.display()
+                    ));
+                }
             }
+            put_record(out, path, sha256);
             true
         }
+        Ok(Outcome::NotWritten(entry)) => {
+            notes.push(match &entry.reason {
+                NotWrittenReason::Unreadable(e) => {
+                    format!("{} kept: it could not be read ({e})", path.display())
+                }
+                why => format!(
+                    "{} kept as edited outside Tessalith ({why})",
+                    path.display()
+                ),
+            });
+            refused.push(NotWrittenRow {
+                kind: RowKind::Json { kind },
+                entry,
+                selected: false,
+            });
+            false
+        }
         Err(e) => {
-            notes.push(format!("{} not written: {e}", path.display()));
+            notes.push(format!("JSON not written: {e}"));
             false
         }
     }
 }
 
+/// Whether a preview says `publish` writes `text` at `path` (`engine::dds::may_replace`, with `ours` the ownership
+/// test). FS-C49: the link check comes first, before the NotFound shortcut and ownership: a link, dangling or not, is
+/// never written through, and only equal bytes behind it are adopted (FS-C45), so a dangling one is not written.
+pub(super) fn preview_writes(
+    path: &Path,
+    text: &[u8],
+    link: bool,
+    ours: impl FnOnce(&[u8]) -> bool,
+) -> bool {
+    if link {
+        return std::fs::read(path).is_ok_and(|b| b == text);
+    }
+    engine::dds::may_replace(path, text, ours).is_ok()
+}
+
 /// E7 (ruling 3c-50): what `guarded_write` does at `path`, asked of the disk now and written nowhere. `text`: the text it
 /// writes, known before the run; `out` then gets the hash it records. `None`: this run decides whether the file is
 /// written and with what, so nothing is recorded here. Returns whether the file is listed (`Some(marked)`) and whether
-/// the run decides a hash record. Ruling 3c-48: a case-only rename (`remove_own_case_twin` drops sdc's own file under
-/// the old spelling) changes the file's name on disk, so it is a change; the removed spelling counts under this entry,
-/// whatever `may_replace` then says of the file (3c-51 (a)).
+/// the run decides a hash record. `approved`: the export's approval for this exact path, which alone decides, as in
+/// `guarded_write` (FS-C17). Ruling 3c-48: a case-only rename (`fix_case` gives the published file the new spelling,
+/// `history::renamed_twin`) changes the file's name on disk, so it is a change, and the old spelling counts under this
+/// entry; an old spelling that is a link or another file is never touched (FS-C29). Spec C14: the rename follows the
+/// write, so a file `may_replace` keeps keeps its old spelling too, and is not listed (this replaces 3c-51 (a)'s
+/// removal before the check). The third value: the publish step settles the file now (writes or adopts it), so the
+/// finisher names its record (FS-C61, FS-C63).
 pub(super) fn guarded_plan(
     path: &Path,
     text: Option<&str>,
     out: &mut BTreeMap<String, String>,
-) -> (Option<bool>, bool) {
-    use super::history::{own_case_twin, record_key, recorded};
+    approved: Option<&str>,
+    link: bool,
+) -> (Option<bool>, bool, bool) {
+    use super::history::{put_record, record_for, recorded, renamed_twin};
     use sha2::{Digest, Sha256};
-    let key = record_key(path);
-    let last = out.get(&key).cloned();
-    // On a case-insensitive disk `path` reads the twin, which is ours, so `may_replace` answers as after the removal.
-    let renamed = own_case_twin(path, last.as_deref()).is_some();
+    let last = record_for(out, path).map(str::to_owned);
+    let claim = approved.or(last.as_deref());
+    // On a case-insensitive disk `path` reads the twin, so `may_replace` answers for that file.
+    let renamed = renamed_twin(path).is_some();
     let Some(text) = text else {
-        let changes = renamed || super::review::may_change(path, last.as_deref());
-        return (changes.then_some(true), true);
+        // FS-C47: `publish` never replaces a link, whatever its target holds.
+        let changes = !link && (renamed || super::review::may_change(path, claim));
+        return (changes.then_some(true), true, false);
     };
-    // Ruling 3c-51 (a): the twin goes before `may_replace` is asked, so a kept file still loses its old spelling.
-    if engine::dds::may_replace(path, text.as_bytes(), recorded(last.as_deref())).is_err() {
-        return (renamed.then_some(false), false);
+    // Spec C14: a kept file is left as it is, old spelling included. A link is kept too; equal bytes behind it are
+    // adopted, as `publish` does (FS-C45).
+    if !preview_writes(path, text.as_bytes(), link, recorded(claim)) {
+        return (None, false, false);
     }
-    out.insert(key, hex::encode(Sha256::digest(text.as_bytes())));
+    put_record(out, path, hex::encode(Sha256::digest(text.as_bytes())));
     let changes = renamed || std::fs::read(path).map_or(true, |b| b != text.as_bytes());
-    (changes.then_some(false), false)
+    (changes.then_some(false), false, true)
 }
 
-/// E7 (ruling 3c-50): `Guarded::write` asked instead of done: the record it returns for the files decided before the
-/// run, whether the run decides some record, and in `list` each file it may change, marked when the run decides it.
+/// E7 (ruling 3c-50): `Guarded::write` asked instead of done, under the approvals the export would run with: the
+/// record it returns for the files decided before the run, whether the run decides some record, and in `list` each
+/// file it may change, marked when the run decides it. `done` gets each file decided before the run that the publish
+/// step writes or adopts, as `Guarded::write`'s (FS-C63).
 pub(super) fn plan_guarded<P: Guarded>(
     p: &P,
     recorded: &BTreeMap<String, String>,
+    approvals: &Approvals,
     written: &dyn Fn(&Path) -> bool,
     list: &mut Vec<(PathBuf, bool)>,
+    done: &mut Vec<PathBuf>,
 ) -> (BTreeMap<String, String>, bool) {
-    let mut out = recorded.clone();
+    let mut out = super::history::normalized_records(recorded);
     let mut run = false;
-    for (root, files) in p.planned(written) {
-        out = super::history::records_at(&out, &root);
+    for (_, files) in p.planned(written) {
         for (path, text) in files {
-            let (listed, by_run) = guarded_plan(&path, text.as_deref(), &mut out);
+            let approved = approved_for(approvals, &path);
+            // FS-C47: the entry itself, as `publish` asks it (once per planned file and build).
+            let link = matches!(engine::publish::link_at(&path), Ok(true));
+            let (listed, by_run, settled) =
+                guarded_plan(&path, text.as_deref(), &mut out, approved, link);
             run |= by_run;
+            if settled {
+                done.push(path.clone());
+            }
             if let Some(marked) = listed {
                 list.push((path, marked));
             }
@@ -106,21 +187,25 @@ pub(super) trait Guarded {
     const GATE: Option<Phase>;
     fn has_files(&self) -> bool;
     fn recorded(d: &SetsDoc) -> BTreeMap<String, String>;
-    /// Write what may be written; returns the new hash record.
+    /// Write what may be written, each file under its approval in `approvals`; returns the new hash record. A file not
+    /// written because it is not Tessalith's adds its row to `refused`. `done` gets each file whose publish step wrote
+    /// or adopted it (FS-C61), the files whose records are asked of the sidecar (FS-C54).
     fn write(
         &self,
         recorded: &BTreeMap<String, String>,
+        approvals: &Approvals,
         notes: &mut Vec<String>,
+        refused: &mut Vec<NotWrittenRow>,
+        done: &mut Vec<PathBuf>,
     ) -> BTreeMap<String, String>;
     /// Files of this export that now hold their text (for the Also walk).
     fn current(&self) -> Vec<PathBuf>;
-    fn record(d: &mut SetsDoc, shas: &BTreeMap<String, String>) -> std::io::Result<()>;
+    /// The table `write`'s record goes to.
+    const TABLE: crate::sets_doc::HashTable;
     /// E7 (ruling 3c-50): the files `write` may go through, per folder in its order, each with its text when that and
     /// whether it is written are decided before the run, else `None`. `written` says whether this run may write a file
     /// (a DDS output).
     fn planned(&self, written: &dyn Fn(&Path) -> bool) -> Vec<PlannedFolder>;
-    /// `record`, applied to Review's copy of the records.
-    fn preview(r: &mut crate::sets_doc::RecordPreview, shas: &BTreeMap<String, String>);
 }
 
 impl AppModel {
@@ -168,8 +253,9 @@ impl AppModel {
         }
     }
 
-    /// The export ended: after a clean one (see `json_gate`) write the files of `p` and record their hashes (saved,
-    /// like the PGPatcher JSON's); otherwise only a note.
+    /// The export ended: after a clean one (see `json_gate`) write the files of `p` under the export's approvals and
+    /// record their hashes (saved, like the PGPatcher JSON's), and add each file kept as a not-written row; otherwise
+    /// only a note.
     pub(super) fn finish_guarded<P: Guarded>(&mut self, p: Option<P>) {
         let Some(p) = p else {
             return;
@@ -186,20 +272,481 @@ impl AppModel {
             Some(d) => P::recorded(d),
             None => return,
         };
-        let shas = p.write(&recorded, &mut self.export.notes);
+        let export = &mut self.export;
+        let mut done = vec![];
+        let shas = p.write(
+            &recorded,
+            &export.approvals,
+            &mut export.notes,
+            &mut export.pending_rows,
+            &mut done,
+        );
+        // FS-C54: the files the run wrote or adopted name their records even when the hashes are the same, so the
+        // sidecar is asked whether it holds them (one read under its lock); a record only the document holds is written
+        // there. FS-C61: only a publish step's outcome counts, never a file that holds its text but was skipped.
+        let touched = super::history::recorded_keys(&shas, &done);
         self.also_json.extend(p.current());
-        if shas == recorded {
+        let changed = shas != recorded;
+        if !changed && touched.is_empty() {
             return;
         }
-        let Some(d) = self.sets_doc.as_mut() else {
-            return;
-        };
-        let was_dirty = d.defer_record_save();
-        let side = P::record(d, &shas);
-        if d.read_only() {
-            self.export.notes.push(super::sidecar_only_note(&side));
+        self.record_run(P::TABLE, &shas, &touched, changed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine::publish::{sha256_hex, NotWrittenReason};
+
+    /// `bytes` at `path`, recorded as Tessalith's.
+    fn recorded_at(path: &Path, bytes: &[u8]) -> BTreeMap<String, String> {
+        std::fs::write(path, bytes).unwrap();
+        [(super::super::history::record_key(path), sha256_hex(bytes))].into()
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// A name in `dir` that is not valid Unicode, which `to_string_lossy` reads as `<U+FFFD>.json`: an unpaired
+    /// surrogate on Windows, a byte that is not UTF-8 elsewhere.
+    #[cfg(windows)]
+    fn lossy_name(dir: &Path) -> PathBuf {
+        use std::os::windows::ffi::OsStringExt;
+        let mut name = std::ffi::OsString::from_wide(&[0xD800]);
+        name.push(".json");
+        dir.join(name)
+    }
+
+    #[cfg(not(windows))]
+    fn lossy_name(dir: &Path) -> PathBuf {
+        use std::os::unix::ffi::OsStrExt;
+        dir.join(std::ffi::OsStr::from_bytes(b"\xff.json"))
+    }
+
+    /// FS-C39 (T11 r2 review): two native paths never share an exact key. A name holding an unpaired surrogate (or a
+    /// byte that is not UTF-8) and the name holding a literal U+FFFD read the same under `to_string_lossy`: the record
+    /// of the second never grants a foreign file under the first, and a write to the first stores no record. Catches
+    /// an exact key made with `to_string_lossy`.
+    #[test]
+    fn a_name_that_is_not_unicode_never_shares_a_record() {
+        let d = tempfile::tempdir().unwrap();
+        let foreign = lossy_name(d.path());
+        if let Err(e) = std::fs::write(&foreign, b"old") {
+            eprintln!("skipped: this file system refuses a name that is not Unicode ({e})");
             return;
         }
-        self.save_hash_record(was_dirty);
+        let ours = d.path().join("\u{fffd}.json");
+        let mut out = recorded_at(&ours, b"old");
+        assert_eq!(
+            foreign.to_string_lossy(),
+            ours.to_string_lossy(),
+            "guard: one lossy text"
+        );
+        let (written, refused) = write(&foreign, &mut out);
+        assert!(!written);
+        assert_eq!(std::fs::read(&foreign).unwrap(), b"old");
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].entry.reason, NotWrittenReason::Unrecorded);
+        // A new file under such a name is written, and no record is stored for it.
+        std::fs::remove_file(&foreign).unwrap();
+        assert!(write(&foreign, &mut out).0);
+        assert_eq!(out, recorded_at(&ours, b"old"));
+    }
+
+    /// FS-C40 (T11 r3 review): 3.2.0 and earlier made record keys with `to_string_lossy`, so a key saved for a name
+    /// holding an unpaired surrogate holds U+FFFD. Such a key never grants, by exact key or by identity: an
+    /// independent file at the literal-U+FFFD path holding the recorded bytes is refused as unrecorded and kept, under
+    /// the 3.2.0 lower-cased key and under the exact spelling alike. Catches a lookup that trusts a lossy key.
+    #[test]
+    fn a_lossy_legacy_record_key_never_grants() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("\u{fffd}.json");
+        // What 3.2.0's `record_key` saved for `<surrogate>.json` in this folder: the lossy text, lower-cased.
+        let lossy = super::super::history::record_key(&file);
+        for key in [lossy.to_lowercase(), lossy] {
+            std::fs::write(&file, b"old").unwrap();
+            let mut out: BTreeMap<String, String> = [(key.clone(), sha256_hex(b"old"))].into();
+            let (written, refused) = write(&file, &mut out);
+            assert!(!written, "{key}");
+            assert_eq!(std::fs::read(&file).unwrap(), b"old");
+            assert_eq!(refused.len(), 1);
+            assert_eq!(refused[0].entry.reason, NotWrittenReason::Unrecorded);
+        }
+    }
+
+    /// `guarded_write` of `text` at `path` under the records `out`: whether it wrote, and the rows it refused.
+    fn write(path: &Path, out: &mut BTreeMap<String, String>) -> (bool, Vec<NotWrittenRow>) {
+        let (mut notes, mut refused) = (vec![], vec![]);
+        let kind = JsonKind::CsPbr;
+        let written = guarded_write(path, "new", kind, None, out, &mut notes, &mut refused);
+        (written, refused)
+    }
+
+    /// FS-C31 (T11 r1 Critical): a record found through the conservative fold grants only the file it was written
+    /// for. Sigma (U+03C3) and final sigma (U+03C2) are two folders on NTFS that share a fold; a foreign
+    /// `<final sigma>/textures.json` holding the bytes Tessalith recorded for `<sigma>/textures.json` is refused as
+    /// unrecorded and keeps its bytes.
+    #[test]
+    fn a_record_for_one_folder_never_grants_a_file_in_its_fold_twin() {
+        let d = tempfile::tempdir().unwrap();
+        let (sigma, final_sigma) = (d.path().join("\u{3c3}"), d.path().join("\u{3c2}"));
+        std::fs::create_dir(&sigma).unwrap();
+        if final_sigma.exists() {
+            eprintln!("skipped: this volume folds the two sigmas into one folder");
+            return;
+        }
+        std::fs::create_dir(&final_sigma).unwrap();
+        let ours = sigma.join("textures.json");
+        let mut out = recorded_at(&ours, b"old");
+        let foreign = final_sigma.join("textures.json");
+        std::fs::write(&foreign, b"old").unwrap();
+        let (written, refused) = write(&foreign, &mut out);
+        assert!(!written);
+        assert_eq!(std::fs::read(&foreign).unwrap(), b"old");
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].entry.reason, NotWrittenReason::Unrecorded);
+        // Control: the record still grants the file it was written for.
+        assert!(write(&ours, &mut out).0);
+        assert_eq!(std::fs::read(&ours).unwrap(), b"new");
+    }
+
+    /// FS-C32: a legacy record (a lower-cased key, no exact path) grants only the file its own key names. The old key
+    /// of `<U+0130>.json` lower-cases it to `i` + U+0307, which names another file: that file is refused, not replaced.
+    /// A legacy sigma (U+03C3) record never grants a separate final-sigma (U+03C2) file holding its bytes, and still
+    /// grants its own file.
+    #[test]
+    fn legacy_records_grant_only_their_own_file() {
+        let d = tempfile::tempdir().unwrap();
+        let legacy = |p: &Path| super::super::history::record_key(p).to_lowercase();
+        let dotted = d.path().join("\u{130}.json");
+        std::fs::write(&dotted, b"old").unwrap();
+        let mut out: BTreeMap<String, String> = [(legacy(&dotted), sha256_hex(b"old"))].into();
+        let (written, refused) = write(&dotted, &mut out);
+        assert!(!written);
+        assert_eq!(std::fs::read(&dotted).unwrap(), b"old");
+        assert_eq!(refused[0].entry.reason, NotWrittenReason::Unrecorded);
+        let (sigma, final_sigma) = (d.path().join("\u{3c3}"), d.path().join("\u{3c2}"));
+        std::fs::create_dir(&sigma).unwrap();
+        if final_sigma.exists() {
+            eprintln!("skipped: this volume folds the two sigmas into one folder");
+            return;
+        }
+        std::fs::create_dir(&final_sigma).unwrap();
+        let (ours, foreign) = (sigma.join("t.json"), final_sigma.join("t.json"));
+        for p in [&ours, &foreign] {
+            std::fs::write(p, b"old").unwrap();
+        }
+        let mut out: BTreeMap<String, String> = [(legacy(&ours), sha256_hex(b"old"))].into();
+        let (written, refused) = write(&foreign, &mut out);
+        assert!(!written);
+        assert_eq!(std::fs::read(&foreign).unwrap(), b"old");
+        assert_eq!(refused[0].entry.reason, NotWrittenReason::Unrecorded);
+        assert!(write(&ours, &mut out).0, "its own file");
+        let key = super::super::history::record_key(&ours);
+        assert_eq!(
+            out.keys().collect::<Vec<_>>(),
+            [&key],
+            "the legacy key gives way to the exact one"
+        );
+    }
+
+    /// Note LY (FS Critical 2): a file replaced between the ownership check and the swap is kept, listed and not
+    /// recorded.
+    #[test]
+    fn a_json_replaced_before_the_swap_is_kept_and_not_recorded() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("a.json");
+        let mut out = recorded_at(&path, b"old");
+        let before = out.clone();
+        let late = path.clone();
+        let _hook = engine::publish::on_before_swap(&path, move || {
+            std::fs::write(&late, b"late").unwrap();
+        });
+        let (mut notes, mut refused) = (vec![], vec![]);
+        let kind = JsonKind::CsPbr;
+        let written = guarded_write(&path, "new", kind, None, &mut out, &mut notes, &mut refused);
+        assert!(!written, "{notes:?}");
+        assert_eq!(out, before, "the record keeps the old hash");
+        assert_eq!(refused.len(), 1, "{notes:?}");
+        assert_eq!(refused[0].kind, RowKind::Json { kind });
+        assert_eq!(refused[0].entry.path, path);
+        assert_eq!(
+            refused[0].entry.reason,
+            NotWrittenReason::ChangedDuringExport
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"late");
+    }
+
+    /// FS-C82: an approval names the JSON the list showed; when it is deleted before the write, it is refused and
+    /// listed, not created, and nothing is recorded.
+    #[test]
+    fn an_approved_json_deleted_before_the_write_is_not_created() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("a.json");
+        std::fs::write(&path, b"edited").unwrap();
+        let seen = sha256_hex(b"edited");
+        std::fs::remove_file(&path).unwrap();
+        let mut out = BTreeMap::new();
+        let (mut notes, mut refused) = (vec![], vec![]);
+        let kind = JsonKind::CsPbr;
+        let written = guarded_write(
+            &path,
+            "new",
+            kind,
+            Some(&seen),
+            &mut out,
+            &mut notes,
+            &mut refused,
+        );
+        assert!(!written, "{notes:?}");
+        assert_eq!(refused.len(), 1, "{notes:?}");
+        assert_eq!(
+            refused[0].entry.reason,
+            NotWrittenReason::ChangedSinceApproved
+        );
+        assert!(!path.exists());
+        assert!(out.is_empty());
+    }
+
+    /// Spec C3 (review minor): the record is the hash of the text written, never a re-read of the file.
+    #[test]
+    fn the_record_is_the_text_even_if_the_file_changes_after_publication() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("a.json");
+        let (dest, later) = (path.clone(), d.path().join("later.tmp"));
+        let _hook = engine::publish::on_after_publish(&path, move || {
+            // On Windows the published file can be renamed over here, not written.
+            std::fs::write(&later, b"later").unwrap();
+            std::fs::rename(&later, &dest).unwrap();
+        });
+        let mut out = BTreeMap::new();
+        let (mut notes, mut refused) = (vec![], vec![]);
+        let kind = JsonKind::ComplexMaterial;
+        let written = guarded_write(
+            &path,
+            "text",
+            kind,
+            None,
+            &mut out,
+            &mut notes,
+            &mut refused,
+        );
+        assert!(written, "{notes:?}");
+        assert!(refused.is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), b"later", "the file changed");
+        let key = super::super::history::record_key(&path);
+        assert_eq!(out.get(&key), Some(&sha256_hex(b"text")));
+    }
+
+    /// Spec C14, Review's preview: a file the writer keeps is not listed, though its own old spelling is beside it,
+    /// since the run leaves both as they are.
+    #[test]
+    fn the_preview_lists_nothing_for_a_kept_file_beside_its_own_old_spelling() {
+        use std::io::Write;
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("silk_m.json");
+        // The Kelvin sign lowercases to k, so `case_twin` finds it, but it names a file of its own.
+        let twin = d.path().join("SIL\u{212A}_M.json");
+        std::fs::write(&twin, b"ours").unwrap();
+        let key = super::super::history::record_key(&path);
+        let mut out: BTreeMap<String, String> = [(key, sha256_hex(b"ours"))].into();
+        std::fs::File::create_new(&path)
+            .expect("the current spelling names a separate file")
+            .write_all(b"theirs")
+            .unwrap();
+        let before = out.clone();
+        assert_eq!(
+            guarded_plan(&path, Some("new"), &mut out, None, false),
+            (None, false, false)
+        );
+        assert_eq!(out, before, "no record for a kept file");
+    }
+
+    /// FS-C47: a destination observed as a link previews as not written, whether its text is known (one table row
+    /// per kind of answer) or the run decides it. The control rows are the same file observed as a plain file.
+    /// Catches a preview that ignores the observation and grants on the recorded or approved hash of the target.
+    #[test]
+    fn the_preview_lists_nothing_for_a_link() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("rock.json");
+        std::fs::write(&path, b"old").unwrap();
+        let recorded = || recorded_at(&path, b"old");
+        let approved = Some(sha256_hex(b"old"));
+        for (text, approved) in [
+            (Some("new"), None),
+            (Some("new"), approved.as_deref()),
+            (None, None),
+            (None, approved.as_deref()),
+        ] {
+            let by_run = text.is_none();
+            let mut out = recorded();
+            assert_eq!(
+                guarded_plan(&path, text, &mut out, approved, false),
+                (Some(by_run), by_run, !by_run),
+                "control {text:?} {approved:?}"
+            );
+            let mut out = recorded();
+            let before = out.clone();
+            assert_eq!(
+                guarded_plan(&path, text, &mut out, approved, true),
+                (None, by_run, false),
+                "link {text:?} {approved:?}"
+            );
+            assert_eq!(out, before, "a link gets no record");
+        }
+        // FS-C49: a dangling link (its target absent) is not a new file: it is not written, and no record is made.
+        let dangling = d.path().join("gone.json");
+        let mut out = BTreeMap::new();
+        assert_eq!(
+            guarded_plan(&dangling, Some("new"), &mut out, None, true),
+            (None, false, false)
+        );
+        assert!(out.is_empty());
+        assert_eq!(
+            guarded_plan(&dangling, None, &mut out, None, true),
+            (None, true, false)
+        );
+        assert!(!preview_writes(&dangling, b"new", true, |_| true));
+        assert!(
+            preview_writes(&dangling, b"new", false, |_| true),
+            "control: absent is new"
+        );
+        // Equal bytes behind a link are adopted, as in `publish`: no change to list, record kept.
+        let mut out = BTreeMap::new();
+        assert_eq!(
+            guarded_plan(&path, Some("old"), &mut out, None, true),
+            (None, false, true)
+        );
+        // Adopted, not refused: the record is made. Catches an implementation that refuses every link.
+        let key = super::super::history::record_key(&path);
+        assert_eq!(out.get(&key), Some(&sha256_hex(b"old")), "{out:?}");
+    }
+
+    /// FS-C50: the state Review shows for a row. A link, live (even with the recorded hash) or dangling, is `Link`;
+    /// the control rows are the same entries as plain files. Catches a row that reads through the link.
+    #[test]
+    fn a_row_shows_a_link_as_a_link() {
+        use super::super::review::{row_state, DiskState};
+        let d = tempfile::tempdir().unwrap();
+        let live = d.path().join("live.json");
+        std::fs::write(&live, b"old").unwrap();
+        let gone = d.path().join("gone.json");
+        let want = sha256_hex(b"old");
+        assert_eq!(row_state(&live, Some(&want), false), DiskState::Ours);
+        assert_eq!(row_state(&live, Some(&want), true), DiskState::Link);
+        assert_eq!(row_state(&gone, None, false), DiskState::New);
+        assert_eq!(row_state(&gone, None, true), DiskState::Link);
+    }
+
+    /// FS-C29 (T11 review Critical): an old spelling that is a link to the file just published is never renamed over
+    /// it. The published file stays a regular file with its bytes, the link stays, and the old spelling is reported as
+    /// left, not cleaned up.
+    #[test]
+    fn a_linked_old_spelling_never_replaces_the_published_file() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("silk_m.json");
+        let mut out = recorded_at(&path, b"old");
+        // The Kelvin sign lowercases to k, so the link is the old spelling even in a case-insensitive folder.
+        let link = d.path().join("SIL\u{212A}_M.json");
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&path, &link);
+        #[cfg(not(windows))]
+        let made = std::os::unix::fs::symlink(&path, &link);
+        if let Err(e) = made {
+            eprintln!("skipped: symbolic links unavailable ({e})");
+            return;
+        }
+        let (mut notes, mut refused) = (vec![], vec![]);
+        let kind = JsonKind::CsPbr;
+        let written = guarded_write(&path, "new", kind, None, &mut out, &mut notes, &mut refused);
+        assert!(written, "{notes:?}");
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        assert!(
+            meta.file_type().is_file(),
+            "the published file is a regular file"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(
+            notes.iter().any(|n| n.contains("old spelling was left")),
+            "{notes:?}"
+        );
+    }
+
+    /// T11 review minor: an unrecorded old spelling that holds the very text is adopted by `publish` and given the new
+    /// spelling by `fix_case`, so the preview lists that rename as a change.
+    #[test]
+    fn the_preview_lists_the_rename_of_an_adopted_unrecorded_old_spelling() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("IRON_M.json"), b"text").unwrap();
+        let path = d.path().join("iron_m.json");
+        if !path.exists() {
+            eprintln!("skipped: the temp folder is case-sensitive");
+            return;
+        }
+        let mut out = BTreeMap::new();
+        assert_eq!(
+            guarded_plan(&path, Some("text"), &mut out, None, false),
+            (Some(false), false, true)
+        );
+        // Control: the export adopts the file and renames it.
+        let (mut notes, mut refused, mut rec) = (vec![], vec![], BTreeMap::new());
+        let kind = JsonKind::ComplexMaterial;
+        let written = guarded_write(
+            &path,
+            "text",
+            kind,
+            None,
+            &mut rec,
+            &mut notes,
+            &mut refused,
+        );
+        assert!(written, "{notes:?}");
+        assert_eq!(names(d.path()), ["iron_m.json"], "{notes:?}");
+    }
+
+    /// Spec C14: nothing is renamed or removed before publication decides, so a refused publish keeps the old case
+    /// twin as it was.
+    #[cfg(windows)]
+    #[test]
+    fn a_refused_publish_keeps_the_old_case_twin() {
+        let d = tempfile::tempdir().unwrap();
+        let old = d.path().join("A.json");
+        let mut out = recorded_at(&old, b"old");
+        let path = d.path().join("a.json");
+        if !path.exists() {
+            eprintln!("skipped: the temp folder is case-sensitive");
+            return;
+        }
+        let other = sha256_hex(b"the bytes the user approved");
+        let (mut notes, mut refused) = (vec![], vec![]);
+        let kind = JsonKind::Xpmf;
+        let written = guarded_write(
+            &path,
+            "new",
+            kind,
+            Some(&other),
+            &mut out,
+            &mut notes,
+            &mut refused,
+        );
+        assert!(!written, "{notes:?}");
+        assert_eq!(names(d.path()), ["A.json"]);
+        assert_eq!(std::fs::read(&old).unwrap(), b"old");
+        assert_eq!(refused.len(), 1, "{notes:?}");
+        assert_eq!(
+            refused[0].entry.reason,
+            NotWrittenReason::ChangedSinceApproved
+        );
     }
 }

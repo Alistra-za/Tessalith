@@ -185,7 +185,14 @@ fn foreign_file_kept() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "{\"name\": \"theirs\"}").unwrap();
     let mut notes = vec![];
-    let shas = finish(&pending(d.path(), "{}\n"), &BTreeMap::new(), &mut notes);
+    let shas = finish(
+        &pending(d.path(), "{}\n"),
+        &BTreeMap::new(),
+        &Default::default(),
+        &mut notes,
+        &mut vec![],
+        &mut vec![],
+    );
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
         "{\"name\": \"theirs\"}"
@@ -206,7 +213,14 @@ fn vanilla_copy_has_the_same_guard() {
     let mut p = pending(&pbr, "{}\n");
     p.vanilla = Some(Box::new(pending(&van, "{\"pbr\": false}\n")));
     let mut notes = vec![];
-    let shas = finish(&p, &BTreeMap::new(), &mut notes);
+    let shas = finish(
+        &p,
+        &BTreeMap::new(),
+        &Default::default(),
+        &mut notes,
+        &mut vec![],
+        &mut vec![],
+    );
     assert_eq!(
         std::fs::read_to_string(&foreign).unwrap(),
         "{\"name\": \"theirs\"}"
@@ -226,7 +240,14 @@ fn vanilla_copy_has_the_same_guard() {
     let rec: BTreeMap<String, String> =
         [(record_key(&foreign), sha256_of(&foreign).unwrap())].into();
     let mut notes = vec![];
-    let shas = finish(&p, &rec, &mut notes);
+    let shas = finish(
+        &p,
+        &rec,
+        &Default::default(),
+        &mut notes,
+        &mut vec![],
+        &mut vec![],
+    );
     assert_eq!(
         std::fs::read_to_string(&foreign).unwrap(),
         "{\"pbr\": false}\n"
@@ -238,7 +259,14 @@ fn vanilla_copy_has_the_same_guard() {
         ..Default::default()
     }));
     let mut notes = vec![];
-    finish(&gone, &shas, &mut notes);
+    finish(
+        &gone,
+        &shas,
+        &Default::default(),
+        &mut notes,
+        &mut vec![],
+        &mut vec![],
+    );
     assert!(foreign.is_file());
     assert!(
         notes
@@ -256,7 +284,14 @@ fn own_file_replaced() {
     std::fs::write(&path, "old\n").unwrap();
     let rec: BTreeMap<String, String> = [(record_key(&path), sha256_of(&path).unwrap())].into();
     let mut notes = vec![];
-    let shas = finish(&pending(d.path(), "new\n"), &rec, &mut notes);
+    let shas = finish(
+        &pending(d.path(), "new\n"),
+        &rec,
+        &Default::default(),
+        &mut notes,
+        &mut vec![],
+        &mut vec![],
+    );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
     assert_eq!(shas[&record_key(&path)], sha256_of(&path).unwrap());
     assert!(
@@ -272,7 +307,14 @@ fn identical_file_adopted() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "same\n").unwrap();
     let mut notes = vec![];
-    let shas = finish(&pending(d.path(), "same\n"), &BTreeMap::new(), &mut notes);
+    let shas = finish(
+        &pending(d.path(), "same\n"),
+        &BTreeMap::new(),
+        &Default::default(),
+        &mut notes,
+        &mut vec![],
+        &mut vec![],
+    );
     assert_eq!(
         shas[&record_key(&path)],
         sha256_of(&path).unwrap(),
@@ -386,7 +428,14 @@ fn unexported_texture_blocks_file() {
     let tex = "textures/landscape/rock01_noise.dds";
     p.own_textures.insert(FILE.into(), vec![tex.into()]);
     let mut notes = vec![];
-    finish(&p, &BTreeMap::new(), &mut notes);
+    finish(
+        &p,
+        &BTreeMap::new(),
+        &Default::default(),
+        &mut notes,
+        &mut vec![],
+        &mut vec![],
+    );
     let path = d.path().join(FILE);
     assert!(!path.exists());
     assert!(
@@ -401,7 +450,14 @@ fn unexported_texture_blocks_file() {
     std::fs::create_dir_all(dds.parent().unwrap()).unwrap();
     std::fs::write(&dds, b"DDS ").unwrap();
     let mut notes = vec![];
-    finish(&p, &BTreeMap::new(), &mut notes);
+    finish(
+        &p,
+        &BTreeMap::new(),
+        &Default::default(),
+        &mut notes,
+        &mut vec![],
+        &mut vec![],
+    );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}\n", "{notes:?}");
 }
 

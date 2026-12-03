@@ -792,6 +792,40 @@ pub fn export_files_builds(m: &AppModel) -> u64 {
     m.export_files_builds.get()
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static NOT_WRITTEN_ROWS_BUILT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Note LY: the Not written rows built on this thread, each the first time it is on screen after its list changed
+/// (`export::NotWrittenTexts`). Per thread, so tests running side by side never see each other's rows.
+#[cfg(feature = "test-hooks")]
+pub fn not_written_rows_built() -> u64 {
+    NOT_WRITTEN_ROWS_BUILT.with(std::cell::Cell::get)
+}
+
+#[cfg(feature = "test-hooks")]
+pub(crate) fn count_not_written_row() {
+    NOT_WRITTEN_ROWS_BUILT.with(|n| n.set(n.get() + 1));
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static NOT_WRITTEN_LIST_WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// FS-C72: the walks over the whole Not written list on this thread (to count its approvable and ticked rows), so a
+/// test can show an idle drawer makes none.
+#[cfg(feature = "test-hooks")]
+pub fn not_written_list_walks() -> u64 {
+    NOT_WRITTEN_LIST_WALKS.with(std::cell::Cell::get)
+}
+
+#[cfg(feature = "test-hooks")]
+pub(crate) fn count_not_written_walk() {
+    NOT_WRITTEN_LIST_WALKS.with(|n| n.set(n.get() + 1));
+}
+
 fn build_problems(m: &AppModel) -> Vec<Problem> {
     let views = sets::views(m);
     let set_at = |key: &str, id: &str| At::Set {

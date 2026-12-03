@@ -392,6 +392,19 @@ fn env_path(var: &str) -> Option<PathBuf> {
     v
 }
 
+/// Writes a census report as `name` in a new folder under the system temp folder, kept after the test, and prints
+/// where (Note LY18: no fixed names in the shared temp folder).
+fn save_report(name: &str, text: &str) {
+    let dir = tempfile::Builder::new()
+        .prefix("sdc-census-")
+        .tempdir()
+        .unwrap()
+        .keep();
+    let p = dir.join(name);
+    std::fs::write(&p, text).unwrap();
+    println!("report: {}", p.display());
+}
+
 #[test]
 #[ignore = "needs SDC_NIF_CORPUS (a folder of the owner's NIFs)"]
 fn loose_corpus_identity() {
@@ -438,11 +451,8 @@ fn winners_identity() {
     let Some(root) = env_path("SDC_ACHERUS") else {
         return;
     };
-    let db = std::env::temp_dir().join("sdc-v2a-corpus.db");
-    for ext in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{ext}", db.display()));
-    }
-    let mut store = Store::open(&db).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&tmp.path().join("scan.db")).unwrap();
     let r = run(
         &Source::Mo2(Instance::load(&root, None).unwrap()),
         &mut store,
@@ -763,8 +773,8 @@ fn real_file_edit_samples() {
 }
 
 /// SLSF2 flag census per (BSLightingShaderProperty shader type, CS TruePBR bit 23). Research for v2 A17; asserts only
-/// that files were found. Env: SDC_ACHERUS (winners) and SDC_BSA (one archive); output also to slsf-census.txt in the
-/// system temp folder.
+/// that files were found. Env: SDC_ACHERUS (winners) and SDC_BSA (one archive); output also to slsf-census.txt in a new
+/// folder under the system temp folder (the path is printed).
 #[cfg(windows)]
 #[test]
 #[ignore = "needs SDC_ACHERUS (the owner's MO2 instance) and SDC_BSA (a Meshes BSA)"]
@@ -847,11 +857,8 @@ fn slsf_bit_census() {
     }
     out += &table(&format!("BSA {name}"), n, &cells);
 
-    let db = std::env::temp_dir().join("sdc-v2a-corpus.db");
-    for ext in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{ext}", db.display()));
-    }
-    let mut store = Store::open(&db).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&tmp.path().join("scan.db")).unwrap();
     run(
         &Source::Mo2(Instance::load(&root, None).unwrap()),
         &mut store,
@@ -916,12 +923,12 @@ fn slsf_bit_census() {
     let _ = write!(out, "\n{}", table("mod winners", n, &cells));
 
     println!("{out}");
-    let _ = std::fs::write(std::env::temp_dir().join("slsf-census.txt"), &out);
+    save_report("slsf-census.txt", &out);
 }
 
 /// How much shared-block structure v2 edits must handle (alpha, texture set, lighting property, interpolator
 /// sharing). Prep for the manual check; asserts only that files were found. Env: SDC_ACHERUS and SDC_BSA; output
-/// also to sharing-census.txt in the system temp folder.
+/// also to sharing-census.txt in a new folder under the system temp folder (the path is printed).
 #[cfg(windows)]
 #[test]
 #[ignore = "needs SDC_ACHERUS (the owner's MO2 instance) and SDC_BSA (a Meshes BSA)"]
@@ -1014,11 +1021,8 @@ fn sharing_census() {
     }
     out += &vanilla.table(&format!("vanilla BSA {name}"));
 
-    let db = std::env::temp_dir().join("sdc-v2a-corpus.db");
-    for ext in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{ext}", db.display()));
-    }
-    let mut store = Store::open(&db).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&tmp.path().join("scan.db")).unwrap();
     run(
         &Source::Mo2(Instance::load(&root, None).unwrap()),
         &mut store,
@@ -1079,7 +1083,7 @@ fn sharing_census() {
     let _ = write!(out, "\n{}", mods.table("mod winners"));
 
     println!("{out}");
-    let _ = std::fs::write(std::env::temp_dir().join("sharing-census.txt"), &out);
+    save_report("sharing-census.txt", &out);
 }
 
 /// Note CU8 census: NIFs with a NiControllerManager that lists no sequences (the game crashes on one the root's chain
@@ -1151,6 +1155,6 @@ fn empty_manager_census() {
         read += add("loose corpus", hits);
     }
     println!("{out}");
-    let _ = std::fs::write(std::env::temp_dir().join("empty-manager-census.txt"), &out);
+    save_report("empty-manager-census.txt", &out);
     assert!(read > 0 || std::env::var_os("SDC_BSA").is_none());
 }

@@ -8,6 +8,7 @@ use crate::pgp::settings::Settings;
 use crate::project::{
     dotted_table, item_json, json_to_toml, set_value, sub_table, toml_to_json, SaveError, TomlFile,
 };
+use engine::publish::{Claim, FileLock, NotWrittenReason, Observation, Outcome};
 use engine::sets::{fold_id, same_id};
 use serde_json::Value as Json;
 use std::cell::RefCell;
@@ -87,26 +88,281 @@ fn shas_value(shas: &BTreeMap<String, String>) -> Option<Value> {
     (!shas.is_empty()).then_some(Value::InlineTable(t))
 }
 
-/// A hash table as the sidecar stores it.
-fn shas_json(shas: &BTreeMap<String, String>) -> Json {
-    let m = shas
-        .iter()
-        .map(|(k, v)| (k.clone(), Json::from(v.as_str())));
-    Json::Object(m.collect())
+/// A hash table of the document's `[project]` (`SetsDoc::doc_shas`, and Review's copy of it).
+fn doc_table(doc: &toml_edit::DocumentMut, key: &str) -> BTreeMap<String, String> {
+    doc.get("project")
+        .and_then(|p| p.get(key))
+        .and_then(Item::as_table_like)
+        .map(|t| {
+            t.iter()
+                .filter_map(|(k, v)| Some((k.to_string(), v.as_str()?.to_string())))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
-/// `put_side`'s test: the sidecar already holds `v` under `key`, so nothing is written.
-fn side_same(side: &serde_json::Map<String, Json>, key: &str, v: &Json) -> bool {
-    side.get(key) == Some(v)
+/// `table` with one kind's delta applied per path: a hash recorded, `None` forgotten (`record_changes`, FS-C55).
+fn with_delta(
+    mut table: BTreeMap<String, String>,
+    delta: &BTreeMap<String, Option<String>>,
+) -> BTreeMap<String, String> {
+    for (path, sha) in delta {
+        match sha {
+            Some(sha) => table.insert(path.clone(), sha.clone()),
+            None => table.remove(path),
+        };
+    }
+    table
 }
+
+/// What `_sdc/generated.json` waits for (Note LY, Task 13): per kind (its key in the file), per path, the hash to
+/// record (`Some`) or to forget (`None`), and the legacy scalar. A change names paths, so two Tessalith instances that
+/// record different paths of one kind both keep theirs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SideChanges {
+    pub tables: BTreeMap<String, BTreeMap<String, Option<String>>>,
+    /// `Some(Some(sha))` sets `last_json_sha256`, `Some(None)` removes it.
+    pub last_json_sha256: Option<Option<String>>,
+}
+
+impl SideChanges {
+    /// FS-C53: the changes one run made to the table `kind`, which held `now` and holds `new` after it: a path whose
+    /// hash is new, a path in `touched` (FS-C54: one the run wrote or adopted, named even when its hash is the same, so
+    /// the sidecar is asked whether it holds it), and a path `now` held that `new` lacks. A path the run left alone is
+    /// not named, so a stale in-memory hash never restores an old record, or a path another instance removed. `new` is
+    /// keyed as `history::normalized_records` keys it: a legacy key whose re-keyed form keeps its hash is no change, and
+    /// it goes only when that form goes or is set.
+    fn of_table(
+        kind: &str,
+        now: &BTreeMap<String, String>,
+        new: &BTreeMap<String, String>,
+        touched: &BTreeSet<String>,
+    ) -> Self {
+        let base = crate::model::history::normalized_records(now);
+        let mut delta: BTreeMap<String, Option<String>> = new
+            .iter()
+            .filter(|(p, sha)| touched.contains(*p) || base.get(*p) != Some(sha))
+            .map(|(p, sha)| (p.clone(), Some(sha.clone())))
+            .collect();
+        for p in now.keys().filter(|p| !new.contains_key(*p)) {
+            let keyed = crate::model::history::normalized_key(p);
+            if !new.contains_key(&keyed) || delta.contains_key(&keyed) {
+                delta.insert(p.clone(), None);
+            }
+        }
+        SideChanges {
+            tables: BTreeMap::from([(kind.to_string(), delta)]),
+            last_json_sha256: None,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.last_json_sha256.is_none() && self.tables.values().all(BTreeMap::is_empty)
+    }
+
+    /// `later` on top of `self`: a path both name takes `later`'s value.
+    pub fn merge(&mut self, later: &SideChanges) {
+        for (kind, delta) in &later.tables {
+            let t = self.tables.entry(kind.clone()).or_default();
+            t.extend(delta.iter().map(|(p, v)| (p.clone(), v.clone())));
+        }
+        if later.last_json_sha256.is_some() {
+            self.last_json_sha256.clone_from(&later.last_json_sha256);
+        }
+    }
+
+    /// FS-C59: `self` without every path `done` recorded or removed (and without the scalar when `done` set it), so a
+    /// later write is never undone by these older changes. A table left with no path goes.
+    pub fn forget(&mut self, done: &SideChanges) {
+        for (kind, delta) in &done.tables {
+            if let Some(t) = self.tables.get_mut(kind) {
+                t.retain(|p, _| !delta.contains_key(p));
+            }
+        }
+        self.tables.retain(|_, t| !t.is_empty());
+        if done.last_json_sha256.is_some() {
+            self.last_json_sha256 = None;
+        }
+    }
+
+    /// The changes applied to the sidecar's map. A table is created only for a path to record; one already there stays,
+    /// even when its last path goes.
+    fn apply(&self, side: &mut serde_json::Map<String, Json>) {
+        for (kind, delta) in &self.tables {
+            if delta.is_empty() {
+                continue;
+            }
+            let there = matches!(side.get(kind), Some(Json::Object(_)));
+            let mut t = match side.get(kind) {
+                Some(Json::Object(o)) => o.clone(),
+                _ => serde_json::Map::new(),
+            };
+            for (path, sha) in delta {
+                match sha {
+                    Some(sha) => {
+                        t.insert(path.clone(), Json::from(sha.as_str()));
+                    }
+                    None => {
+                        t.remove(path);
+                    }
+                }
+            }
+            if there || !t.is_empty() {
+                side.insert(kind.clone(), Json::Object(t));
+            }
+        }
+        match &self.last_json_sha256 {
+            Some(Some(sha)) => {
+                side.insert(LAST_SHA.to_string(), Json::from(sha.as_str()));
+            }
+            Some(None) => {
+                side.remove(LAST_SHA);
+            }
+            None => {}
+        }
+    }
+}
+
+/// A table of hash records, as `SetsDoc::record_table` takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HashTable {
+    Pgp,
+    Copy,
+    CsPbr,
+    ComplexMaterial,
+    Xpmf,
+    CsSkin,
+}
+
+impl HashTable {
+    /// Its key in `sdc-project.toml`'s `[project]` and in the sidecar.
+    fn key(self) -> &'static str {
+        match self {
+            HashTable::Pgp => PGP_SHA,
+            HashTable::Copy => COPY_SHA,
+            HashTable::CsPbr => CS_SHA,
+            HashTable::ComplexMaterial => CM_SHA,
+            HashTable::Xpmf => XPMF_SHA,
+            HashTable::CsSkin => CS_SKIN_SHA,
+        }
+    }
+}
+
+/// How a write of `_sdc/generated.json` ended (Note LY, Task 13). `Refused` leaves the file as it was and carries what
+/// is still to be recorded; no lock is held then, so another instance can write meanwhile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SideWrite {
+    Written,
+    /// The merged file equals the one on disk.
+    Unchanged,
+    Refused {
+        reason: NotWrittenReason,
+        observation: Observation,
+        pending: SideChanges,
+        /// `NotWritten::staged_left` of a refused publish: Tessalith's own temporary file, left in place.
+        staged_left: Option<PathBuf>,
+    },
+    /// Another Tessalith held `_sdc/generated.lock` for the whole wait.
+    Locked,
+}
+
+/// What the sidecar file was, read once under the lock.
+enum Seen {
+    Absent,
+    /// A link is the user's setup: it is listed, never merged through or replaced.
+    Link,
+    Unreadable(String),
+    Bytes {
+        sha256: String,
+        /// `None`: not a JSON object.
+        map: Option<serde_json::Map<String, Json>>,
+    },
+}
+
+impl Seen {
+    /// A file the writer refuses to merge into (`cannot_merge`): a link, unreadable, or not a JSON object.
+    fn refused(&self) -> bool {
+        matches!(
+            self,
+            Seen::Link | Seen::Unreadable(_) | Seen::Bytes { map: None, .. }
+        )
+    }
+}
+
+/// `path` as the writer sees it: one link check without following, then one read, hashed as `publish::observe` hashes.
+fn see_sidecar(path: &Path) -> Seen {
+    match engine::publish::link_at(path) {
+        Ok(true) => return Seen::Link,
+        Ok(false) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Seen::Absent,
+        Err(e) => return Seen::Unreadable(e.to_string()),
+    }
+    match std::fs::read(path) {
+        Ok(b) => Seen::Bytes {
+            sha256: engine::publish::sha256_hex(&b),
+            map: match serde_json::from_slice::<Json>(&b) {
+                Ok(Json::Object(o)) => Some(o),
+                _ => None,
+            },
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Seen::Absent,
+        Err(e) => Seen::Unreadable(e.to_string()),
+    }
+}
+
+/// The refusal for a file that cannot be merged into: a link, an unreadable file or bytes that are not JSON.
+fn cannot_merge(seen: Seen, pending: &SideChanges) -> SideWrite {
+    let (reason, observation) = match seen {
+        Seen::Link => (
+            NotWrittenReason::Link,
+            Observation::Unreadable(NotWrittenReason::Link.to_string()),
+        ),
+        Seen::Unreadable(e) => (
+            NotWrittenReason::Unreadable(e.clone()),
+            Observation::Unreadable(e),
+        ),
+        Seen::Bytes { sha256, .. } => (
+            NotWrittenReason::Unparsable,
+            Observation::Present { sha256 },
+        ),
+        Seen::Absent => unreachable!("an absent file can be merged into"),
+    };
+    SideWrite::Refused {
+        reason,
+        observation,
+        pending: pending.clone(),
+        staged_left: None,
+    }
+}
+
+/// The refusal for a publish that did not write the merged file.
+fn refused_by(nw: engine::publish::NotWritten, pending: &SideChanges) -> SideWrite {
+    SideWrite::Refused {
+        observation: match nw.disk_sha256 {
+            Some(sha256) => Observation::Present { sha256 },
+            None => Observation::Unreadable(nw.reason.to_string()),
+        },
+        reason: nw.reason,
+        pending: pending.clone(),
+        staged_left: nw.staged_left,
+    }
+}
+
+/// How long a writer waits for `_sdc/generated.lock`.
+#[cfg(any(test, feature = "test-hooks"))]
+const SIDE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
+#[cfg(not(any(test, feature = "test-hooks")))]
+const SIDE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// E7 (ruling 3c-46): the hash records an export would make, applied to a copy of the document and the sidecar with
-/// the tests `set_project` and `put_side` use, so Review can say which of `sdc-project.toml` and `_sdc/generated.json`
-/// they change. Each method is the setter of the same name on `SetsDoc`.
+/// the tests `set_project` and `record_changes` use (the sidecar's by memory, as the file is not read), so Review can say
+/// which of `sdc-project.toml` and `_sdc/generated.json` they change (FS-C63: `record`).
 pub struct RecordPreview {
     doc: toml_edit::DocumentMut,
     side: serde_json::Map<String, Json>,
     read_only: bool,
+    /// FS-C65: `SetsDoc::side_refused` when the copy was made.
+    side_refused: bool,
     side_changed: bool,
 }
 
@@ -117,39 +373,27 @@ impl RecordPreview {
         }
     }
 
-    fn side(&mut self, key: &str, v: Json) {
-        if !side_same(&self.side, key, &v) {
-            self.side.insert(key.to_string(), v);
+    /// FS-C63: `SetsDoc::record_changes` applied to this copy with its appliers, so Review and the finisher share one
+    /// predicate: the sidecar as this instance last loaded it changes when `SideChanges::apply` changes it (a record
+    /// it lacks), the document when a path's delta changes its own table (`with_delta`). Returns whether the document's
+    /// text changed, which makes the finisher save it (`record_run`). FS-C65: a sidecar the last load saw as one the
+    /// writer refuses never changes here; the document still takes the record, as `record_changes` gives it.
+    pub fn record(&mut self, changes: &SideChanges) -> bool {
+        let mut side = self.side.clone();
+        changes.apply(&mut side);
+        if !self.side_refused && side != self.side {
+            self.side = side;
             self.side_changed = true;
         }
-    }
-
-    fn record_shas(&mut self, key: &str, shas: &BTreeMap<String, String>) {
-        self.project(key, shas_value(shas));
-        self.side(key, shas_json(shas));
-    }
-
-    pub fn set_last_json_sha256(&mut self, sha: &str) {
-        self.project(LAST_SHA, Some(Value::from(sha)));
-        self.side(LAST_SHA, Json::from(sha));
-    }
-    pub fn set_pgp_json_shas(&mut self, shas: &BTreeMap<String, String>) {
-        self.record_shas(PGP_SHA, shas);
-    }
-    pub fn set_copy_shas(&mut self, shas: &BTreeMap<String, String>) {
-        self.record_shas(COPY_SHA, shas);
-    }
-    pub fn set_cs_pbr_shas(&mut self, shas: &BTreeMap<String, String>) {
-        self.record_shas(CS_SHA, shas);
-    }
-    pub fn set_cm_json_shas(&mut self, shas: &BTreeMap<String, String>) {
-        self.record_shas(CM_SHA, shas);
-    }
-    pub fn set_xpmf_shas(&mut self, shas: &BTreeMap<String, String>) {
-        self.record_shas(XPMF_SHA, shas);
-    }
-    pub fn set_cs_skin_shas(&mut self, shas: &BTreeMap<String, String>) {
-        self.record_shas(CS_SKIN_SHA, shas);
+        let before = self.text();
+        for (kind, delta) in changes.tables.iter().filter(|(_, d)| !d.is_empty()) {
+            let table = with_delta(doc_table(&self.doc, kind), delta);
+            self.project(kind, shas_value(&table));
+        }
+        if let Some(sha) = &changes.last_json_sha256 {
+            self.project(LAST_SHA, sha.as_deref().map(Value::from));
+        }
+        self.text() != before
     }
 
     /// The text a save of the document would write now.
@@ -157,7 +401,7 @@ impl RecordPreview {
         self.doc.to_string()
     }
 
-    /// Some record differs from the sidecar's, so `put_side` writes `_sdc/generated.json`.
+    /// Some record differs from the sidecar as this instance holds it, so `_sdc/generated.json` is probably written.
     pub fn side_changed(&self) -> bool {
         self.side_changed
     }
@@ -173,8 +417,8 @@ const CM_SHA: &str = "cm_json_sha256";
 /// #43: `[project] pgp_json_sha256`, path under the export root → hash of the PGPatcher JSON sdc last wrote there (one
 /// per name it has had). `last_json_sha256` stays the current name's hash, for older builds.
 const PGP_SHA: &str = "pgp_json_sha256";
-/// Note BV3: `[project] copy_sha256`, absolute lower-case path → hash of the vanilla borrowed-slot copy sdc last
-/// wrote there.
+/// Note BV3: `[project] copy_sha256`, absolute path as written (`history::record_key`, FS-C31; lower-cased before)
+/// → hash of the vanilla borrowed-slot copy sdc last wrote there.
 const COPY_SHA: &str = "copy_sha256";
 /// XPMF profile export: `[project] xpmf_sha256` (and the sidecar table of the same name), path under the export
 /// root → hash of the profile JSON sdc last wrote there.
@@ -363,6 +607,12 @@ pub struct SetsDoc {
     side: serde_json::Map<String, Json>,
     /// The clean baseline includes sidecar hashes that the TOML on disk does not yet hold.
     sidecar_pending_save: bool,
+    /// FS-C58: the last open, reload or read under the lock saw a link at `_sdc/generated.json`.
+    side_link: bool,
+    /// FS-C65: `_sdc/generated.json` was last seen as a file the writer refuses (a link, unreadable, or not a JSON
+    /// object), so Review's copy never counts it as changed. FS-C66: set on open and reload, and again by every read
+    /// under the lock; a write or an adopted valid object clears it.
+    side_refused: bool,
 }
 
 /// Note FC11: the `[project]` key of the current PGPatcher JSON's hash (also a sidecar key).
@@ -519,6 +769,8 @@ impl SetsDoc {
             intended_cache: RefCell::default(),
             side: Default::default(),
             sidecar_pending_save: false,
+            side_link: false,
+            side_refused: false,
         };
         d.load_sidecar();
         d
@@ -534,19 +786,31 @@ impl SetsDoc {
         self.f.path.with_file_name("_sdc").join("generated.json")
     }
 
-    /// Note FC11: read the sidecar (missing or unreadable: nothing, as before it existed) and reconcile the document's
-    /// readable copy from it. A value that differs is an unsaved edit; an equal one changes nothing.
+    /// FS-C58: the last open, reload or read under the lock saw a link at `_sdc/generated.json`, which Tessalith neither
+    /// reads nor replaces (the drawer's standing row); one that sees a plain file, or none, clears it.
+    pub fn sidecar_is_link(&self) -> bool {
+        self.side_link
+    }
+
+    /// Note FC11: read the sidecar as the writer sees it (`see_sidecar`: the link check first, then one read).
     fn load_sidecar(&mut self) {
+        let seen = see_sidecar(&self.sidecar_path());
+        self.load_seen(seen);
+    }
+
+    /// Note FC11: take the records of the sidecar seen as `seen` (missing, unreadable or not a JSON object: nothing, as
+    /// before it existed) and reconcile the document's readable copy from them. A value that differs is an unsaved
+    /// edit; an equal one changes nothing. FS-C56: a link is never read, so its target's records are never imported;
+    /// the next record lists it (`SideWrite::Refused` with `Link`), and `sidecar_is_link` says so (FS-C58).
+    fn load_seen(&mut self, seen: Seen) {
         self.sidecar_pending_save = false;
+        self.side_link = matches!(seen, Seen::Link);
+        self.side_refused = seen.refused();
         let was_dirty = self.f.dirty;
-        self.side = std::fs::read(self.sidecar_path())
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Json>(&b).ok())
-            .and_then(|v| match v {
-                Json::Object(o) => Some(o),
-                _ => None,
-            })
-            .unwrap_or_default();
+        self.side = match seen {
+            Seen::Bytes { map: Some(map), .. } => map,
+            _ => serde_json::Map::new(),
+        };
         if let Some(s) = self.side.get(LAST_SHA).and_then(Json::as_str) {
             let v = Value::from(s);
             self.set_project(LAST_SHA, Some(v));
@@ -569,20 +833,181 @@ impl SetsDoc {
         }
     }
 
-    /// Note FC11: record `v` under `key` in the sidecar and write it. A failed write leaves the document's copy, which
-    /// the next Save writes, as before the sidecar; Note FC14: the error is returned, since a read-only document has
-    /// no such copy.
-    fn put_side(&mut self, key: &str, v: Json) -> std::io::Result<()> {
-        if side_same(&self.side, key, &v) {
-            return Ok(());
+    /// Note FC11, Task 13: merge `changes` into `_sdc/generated.json` under `_sdc/generated.lock`, held from the read
+    /// to the rename, then record them in the document's copy (if writable). The file is read once, the changes are
+    /// applied per path to what it holds (another instance's paths and kinds stay), and the result is published bound
+    /// to the hash it was merged from (absent: no-clobber), so a change by a program that is not Tessalith in between
+    /// refuses the write (rule 1). A refusal leaves the file as it was and returns what is still to be recorded
+    /// (`SideWrite::Refused`); no lock is held then. FS-C55: the document's own tables take the changes, so a record
+    /// only it holds (an earlier refusal) stays; a lock timeout (`SideWrite::Locked`) records nothing in either file. A
+    /// refused or failed write leaves the document's copy, which the next Save writes, as before the sidecar; Note
+    /// FC14: the error is returned, since a read-only document has no such copy.
+    pub fn record_changes(&mut self, changes: &SideChanges) -> std::io::Result<SideWrite> {
+        let written = self.merge_into_sidecar(changes);
+        if matches!(written, Ok(SideWrite::Locked)) {
+            return written;
         }
-        self.side.insert(key.to_string(), v);
-        // The key an earlier version kept here (Note GV1): read as nothing, dropped by the next write.
-        self.side.remove(GENERATED);
-        // The getters read the sidecar first: a cache keyed on `rev` must see the change, even in a read-only document.
+        for (kind, delta) in changes.tables.iter().filter(|(_, d)| !d.is_empty()) {
+            let table = with_delta(self.doc_shas(kind), delta);
+            self.record_project_hash(kind, shas_value(&table));
+        }
+        if let Some(sha) = &changes.last_json_sha256 {
+            self.record_project_hash(LAST_SHA, sha.as_deref().map(Value::from));
+        }
+        if !matches!(written, Ok(SideWrite::Written | SideWrite::Unchanged)) {
+            self.forget_in_side(changes);
+        }
+        written
+    }
+
+    /// A record the sidecar did not take is read from the document's copy: dropped from the in-memory sidecar when the
+    /// document is writable, which holds it.
+    fn forget_in_side(&mut self, changes: &SideChanges) {
+        if self.read_only() {
+            return;
+        }
+        for (kind, delta) in &changes.tables {
+            if !delta.is_empty() {
+                self.side.remove(kind);
+            }
+        }
+        if changes.last_json_sha256.is_some() {
+            self.side.remove(LAST_SHA);
+        }
         self.f.rev = next_rev();
-        let b = serde_json::to_vec_pretty(&self.side).map_err(std::io::Error::other)?;
-        engine::dds::write_atomic(&self.sidecar_path(), &b)
+    }
+
+    fn lock_path(&self) -> PathBuf {
+        self.sidecar_path().with_file_name("generated.lock")
+    }
+
+    fn merge_into_sidecar(&mut self, changes: &SideChanges) -> std::io::Result<SideWrite> {
+        if changes.is_empty() {
+            return Ok(SideWrite::Unchanged);
+        }
+        let Some(_lock) = FileLock::take(&self.lock_path(), SIDE_LOCK_WAIT)? else {
+            return Ok(SideWrite::Locked);
+        };
+        let path = self.sidecar_path();
+        let seen = see_sidecar(&path);
+        self.observe(&seen);
+        let (disk, first) = match seen {
+            Seen::Absent => (serde_json::Map::new(), Observation::Absent),
+            Seen::Bytes {
+                sha256,
+                map: Some(map),
+            } => (map, Observation::Present { sha256 }),
+            refused => return Ok(cannot_merge(refused, changes)),
+        };
+        let mut merged = disk.clone();
+        changes.apply(&mut merged);
+        if merged == disk {
+            return Ok(self.adopt(disk));
+        }
+        self.publish_merged(&path, merged, first, changes)
+    }
+
+    /// The file already holds what the merge makes (the equal shortcut compares with the file, not with memory): it is
+    /// not written, and memory takes what the file holds.
+    fn adopt(&mut self, disk: serde_json::Map<String, Json>) -> SideWrite {
+        // FS-C66: a valid object read under the lock.
+        self.side_refused = false;
+        if self.side != disk {
+            self.side = disk;
+            self.f.rev = next_rev();
+        }
+        SideWrite::Unchanged
+    }
+
+    /// FS-C67: what a read under the lock saw replaces the in-memory pair, whatever the write then does: a JSON object
+    /// is taken (even when the write is then refused), and a link, unreadable file or malformed bytes leave an empty map
+    /// and set `side_refused`, as a load does. A successful publication replaces both again (`publish_merged`). The link
+    /// flag follows this read too (FS-C58), so the drawer's standing row shows what the last read saw.
+    fn observe(&mut self, seen: &Seen) {
+        let side = match seen {
+            Seen::Bytes { map: Some(map), .. } => map.clone(),
+            _ => serde_json::Map::new(),
+        };
+        self.side_refused = seen.refused();
+        self.side_link = matches!(seen, Seen::Link);
+        if self.side != side {
+            self.side = side;
+            self.f.rev = next_rev();
+        }
+    }
+
+    /// Task 13: Overwrite on a `Sidecar` row. Under the lock the file is read again and must still hold the bytes the
+    /// row showed (`approved_sha256`), else `ChangedSinceApproved`. `pending` is merged into those bytes when they are
+    /// JSON (another writer's entries stay), else into an empty map, and published bound to the approved hash. Needs no
+    /// document: it works while `sdc-project.toml` is read-only.
+    pub fn overwrite_sidecar(
+        &mut self,
+        approved_sha256: &str,
+        pending: &SideChanges,
+    ) -> std::io::Result<SideWrite> {
+        let Some(_lock) = FileLock::take(&self.lock_path(), SIDE_LOCK_WAIT)? else {
+            return Ok(SideWrite::Locked);
+        };
+        let path = self.sidecar_path();
+        let seen = see_sidecar(&path);
+        self.observe(&seen);
+        let (disk, first) = match seen {
+            Seen::Bytes { sha256, map } if sha256 == approved_sha256 => {
+                (map, Observation::Present { sha256 })
+            }
+            seen @ (Seen::Link | Seen::Unreadable(_)) => return Ok(cannot_merge(seen, pending)),
+            seen => {
+                let observation = match seen {
+                    Seen::Bytes { sha256, .. } => Observation::Present { sha256 },
+                    _ => Observation::Absent,
+                };
+                return Ok(SideWrite::Refused {
+                    reason: NotWrittenReason::ChangedSinceApproved,
+                    observation,
+                    pending: pending.clone(),
+                    staged_left: None,
+                });
+            }
+        };
+        let mut merged = disk.clone().unwrap_or_default();
+        pending.apply(&mut merged);
+        // Bytes that were not JSON are always replaced; JSON that already holds the merge is left as it is.
+        if disk.is_some_and(|disk| disk == merged) {
+            return Ok(self.adopt(merged));
+        }
+        self.publish_merged(&path, merged, first, pending)
+    }
+
+    /// The tail of both writers: `merged` is published bound to what `first` observed.
+    fn publish_merged(
+        &mut self,
+        path: &Path,
+        mut merged: serde_json::Map<String, Json>,
+        first: Observation,
+        pending: &SideChanges,
+    ) -> std::io::Result<SideWrite> {
+        // The key an earlier version kept here (Note GV1): read as nothing, dropped by the next write.
+        merged.remove(GENERATED);
+        let bytes = serde_json::to_vec_pretty(&merged).map_err(std::io::Error::other)?;
+        let claim = Claim {
+            approved_sha256: match &first {
+                Observation::Present { sha256 } => Some(sha256),
+                _ => None,
+            },
+            ..Claim::default()
+        };
+        match engine::publish::publish(path, &bytes, &claim, Some(first.clone()))? {
+            Outcome::Done { .. } => {
+                self.side = merged;
+                // FS-C66: the file now holds this object, whatever the last load saw.
+                self.side_refused = false;
+                // The getters read the sidecar first: a cache keyed on `rev` must see the change, even in a read-only
+                // document.
+                self.f.rev = next_rev();
+                Ok(SideWrite::Written)
+            }
+            Outcome::NotWritten(nw) => Ok(refused_by(nw, pending)),
+        }
     }
 
     /// Changes on every edit, restore and reload (the set-view cache key).
@@ -797,9 +1222,24 @@ impl SetsDoc {
             None => self.project_str(LAST_SHA),
         }
     }
-    pub fn set_last_json_sha256(&mut self, sha: &str) -> std::io::Result<()> {
-        self.record_project_hash(LAST_SHA, Some(Value::from(sha)));
-        self.put_side(LAST_SHA, Json::from(sha))
+    pub fn set_last_json_sha256(&mut self, sha: &str) -> std::io::Result<SideWrite> {
+        self.record_changes(&SideChanges {
+            last_json_sha256: Some(Some(sha.to_string())),
+            ..SideChanges::default()
+        })
+    }
+
+    /// The PGPatcher JSON's per-name records and the legacy scalar, as one change for `record_changes`. `touched`: as
+    /// in `record_table`.
+    pub fn pgp_changes(
+        &self,
+        shas: &BTreeMap<String, String>,
+        touched: &BTreeSet<String>,
+        last_sha: &str,
+    ) -> SideChanges {
+        let mut changes = SideChanges::of_table(PGP_SHA, &self.shas(PGP_SHA), shas, touched);
+        changes.last_json_sha256 = Some(Some(last_sha.to_string()));
+        changes
     }
 
     /// A hash table: the sidecar's copy when it has one (Note FC11), else the document's.
@@ -814,28 +1254,44 @@ impl SetsDoc {
     }
 
     fn doc_shas(&self, key: &str) -> BTreeMap<String, String> {
-        self.f
-            .doc
-            .get("project")
-            .and_then(|p| p.get(key))
-            .and_then(Item::as_table_like)
-            .map(|t| {
-                t.iter()
-                    .filter_map(|(k, v)| Some((k.to_string(), v.as_str()?.to_string())))
-                    .collect()
-            })
-            .unwrap_or_default()
+        doc_table(&self.f.doc, key)
     }
 
     fn set_shas(&mut self, key: &str, shas: &BTreeMap<String, String>) {
         self.set_project(key, shas_value(shas));
     }
 
-    /// A hash record made now: the document's copy (if writable) and the sidecar (Note FC11). Err: the sidecar was not
-    /// written (Note FC14).
-    fn record_shas(&mut self, key: &str, shas: &BTreeMap<String, String>) -> std::io::Result<()> {
-        self.record_project_hash(key, shas_value(shas));
-        self.put_side(key, shas_json(shas))
+    /// A hash table made now, recorded as the paths it changes (FS-C53) and the paths in `touched` (FS-C54: the files
+    /// the run wrote or adopted, so a record only the document holds reaches the sidecar), in the document's copy (if
+    /// writable) and in the sidecar (Note FC11). Err: the sidecar was not written (Note FC14).
+    pub fn record_table(
+        &mut self,
+        table: HashTable,
+        shas: &BTreeMap<String, String>,
+        touched: &BTreeSet<String>,
+    ) -> std::io::Result<SideWrite> {
+        let changes = self.table_changes(table, shas, touched);
+        self.record_changes(&changes)
+    }
+
+    /// The change `record_table` records, for a caller that needs it afterwards (FS-C59).
+    pub fn table_changes(
+        &self,
+        table: HashTable,
+        shas: &BTreeMap<String, String>,
+        touched: &BTreeSet<String>,
+    ) -> SideChanges {
+        let key = table.key();
+        SideChanges::of_table(key, &self.shas(key), shas, touched)
+    }
+
+    /// `record_table` for a run that wrote nothing.
+    fn record_shas(
+        &mut self,
+        table: HashTable,
+        shas: &BTreeMap<String, String>,
+    ) -> std::io::Result<SideWrite> {
+        self.record_table(table, shas, &BTreeSet::new())
     }
 
     fn record_project_hash(&mut self, key: &str, value: Option<Value>) {
@@ -861,6 +1317,7 @@ impl SetsDoc {
             doc: self.f.doc.clone(),
             side: self.side.clone(),
             read_only: self.read_only(),
+            side_refused: self.side_refused,
             side_changed: false,
         }
     }
@@ -869,48 +1326,56 @@ impl SetsDoc {
         self.shas(CS_SHA)
     }
 
-    pub fn set_cs_pbr_shas(&mut self, shas: &BTreeMap<String, String>) -> std::io::Result<()> {
-        self.record_shas(CS_SHA, shas)
+    pub fn set_cs_pbr_shas(
+        &mut self,
+        shas: &BTreeMap<String, String>,
+    ) -> std::io::Result<SideWrite> {
+        self.record_shas(HashTable::CsPbr, shas)
     }
 
     pub fn pgp_json_shas(&self) -> BTreeMap<String, String> {
         self.shas(PGP_SHA)
     }
 
-    pub fn set_pgp_json_shas(&mut self, shas: &BTreeMap<String, String>) -> std::io::Result<()> {
-        self.record_shas(PGP_SHA, shas)
+    pub fn set_pgp_json_shas(
+        &mut self,
+        shas: &BTreeMap<String, String>,
+    ) -> std::io::Result<SideWrite> {
+        self.record_shas(HashTable::Pgp, shas)
     }
 
     pub fn cm_json_shas(&self) -> BTreeMap<String, String> {
         self.shas(CM_SHA)
     }
 
-    pub fn set_cm_json_shas(&mut self, shas: &BTreeMap<String, String>) -> std::io::Result<()> {
-        self.record_shas(CM_SHA, shas)
+    pub fn set_cm_json_shas(
+        &mut self,
+        shas: &BTreeMap<String, String>,
+    ) -> std::io::Result<SideWrite> {
+        self.record_shas(HashTable::ComplexMaterial, shas)
     }
 
     pub fn xpmf_shas(&self) -> BTreeMap<String, String> {
         self.shas(XPMF_SHA)
     }
 
-    pub fn set_xpmf_shas(&mut self, shas: &BTreeMap<String, String>) -> std::io::Result<()> {
-        self.record_shas(XPMF_SHA, shas)
+    pub fn set_xpmf_shas(&mut self, shas: &BTreeMap<String, String>) -> std::io::Result<SideWrite> {
+        self.record_shas(HashTable::Xpmf, shas)
     }
 
     pub fn cs_skin_shas(&self) -> BTreeMap<String, String> {
         self.shas(CS_SKIN_SHA)
     }
 
-    pub fn set_cs_skin_shas(&mut self, shas: &BTreeMap<String, String>) -> std::io::Result<()> {
-        self.record_shas(CS_SKIN_SHA, shas)
+    pub fn set_cs_skin_shas(
+        &mut self,
+        shas: &BTreeMap<String, String>,
+    ) -> std::io::Result<SideWrite> {
+        self.record_shas(HashTable::CsSkin, shas)
     }
 
     pub fn copy_shas(&self) -> BTreeMap<String, String> {
         self.shas(COPY_SHA)
-    }
-
-    pub fn set_copy_shas(&mut self, shas: &BTreeMap<String, String>) -> std::io::Result<()> {
-        self.record_shas(COPY_SHA, shas)
     }
 
     pub fn order(&self) -> Vec<String> {
@@ -2544,5 +3009,577 @@ mod tests {
         assert_eq!(s.text(), text, "the document is not rewritten");
         s.set_output_name("a/x", Some("other"));
         assert_ne!(s.rev(), rev, "a different name is an edit");
+    }
+
+    fn shas(items: &[(&str, &str)]) -> BTreeMap<String, String> {
+        items
+            .iter()
+            .map(|(p, s)| (p.to_string(), s.to_string()))
+            .collect()
+    }
+
+    /// One path of one kind to record.
+    fn record(kind: &str, path: &str, sha: &str) -> SideChanges {
+        SideChanges {
+            tables: BTreeMap::from([(
+                kind.to_string(),
+                BTreeMap::from([(path.to_string(), Some(sha.to_string()))]),
+            )]),
+            last_json_sha256: None,
+        }
+    }
+
+    fn side_file(s: &SetsDoc) -> Json {
+        serde_json::from_slice(&std::fs::read(s.sidecar_path()).unwrap()).unwrap()
+    }
+
+    /// A document that cannot be edited (a broken `sdc-project.toml`, ruling P8).
+    fn read_only_doc(dir: &Path) -> SetsDoc {
+        std::fs::write(dir.join(FILE_NAME), "[[sets]\nbroken").unwrap();
+        let s = SetsDoc::open(dir);
+        assert!(s.read_only(), "guard: the document is read-only");
+        s
+    }
+
+    fn refusal(w: SideWrite) -> (NotWrittenReason, Observation, SideChanges) {
+        match w {
+            SideWrite::Refused {
+                reason,
+                observation,
+                pending,
+                ..
+            } => (reason, observation, pending),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    /// Fix round 1 minor: a refused publish that left its staged file says where (`NotWritten::staged_left`), so the
+    /// row can name it. Catches a refusal that drops the field.
+    #[test]
+    fn a_refused_publish_carries_its_staged_file() {
+        let left = PathBuf::from("_sdc/.sdc-staged.tmp");
+        let nw = engine::publish::NotWritten {
+            path: PathBuf::from("_sdc/generated.json"),
+            reason: NotWrittenReason::ChangedDuringExport,
+            disk_sha256: Some("h".into()),
+            staged_left: Some(left.clone()),
+        };
+        let ch = record(CS_SHA, "a.json", "1");
+        let SideWrite::Refused {
+            staged_left,
+            observation,
+            ..
+        } = refused_by(nw, &ch)
+        else {
+            panic!("a refusal");
+        };
+        assert_eq!(staged_left, Some(left));
+        assert_eq!(observation, Observation::Present { sha256: "h".into() });
+    }
+
+    /// Task 13 (review C3): two instances record different paths of one kind; the file holds both. Catches a write of
+    /// the whole map per kind, which leaves only the last writer's paths.
+    #[test]
+    fn two_instances_keep_each_others_paths_of_the_same_kind() {
+        let d = tempfile::tempdir().unwrap();
+        let mut a = SetsDoc::open(d.path());
+        let mut b = SetsDoc::open(d.path());
+        a.set_cs_pbr_shas(&shas(&[("a.json", "1")])).unwrap();
+        b.set_cs_pbr_shas(&shas(&[("b.json", "2")])).unwrap();
+        assert_eq!(
+            side_file(&a),
+            json!({"cs_pbr_sha256": {"a.json": "1", "b.json": "2"}})
+        );
+        assert_eq!(
+            b.cs_pbr_shas(),
+            shas(&[("a.json", "1"), ("b.json", "2")]),
+            "the second instance reads what it merged"
+        );
+    }
+
+    /// Two instances opened on a sidecar holding `a.json -> H1`.
+    fn two_on_h1(dir: &Path) -> (SetsDoc, SetsDoc) {
+        let p = dir.join("_sdc").join("generated.json");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, br#"{"cs_pbr_sha256":{"a.json":"H1"}}"#).unwrap();
+        (SetsDoc::open(dir), SetsDoc::open(dir))
+    }
+
+    /// FS-C53 (fs-t13 C1): B's whole map still holds `a.json -> H1` when it records only `b.json`; A's `H2` stays.
+    /// Catches a record that sets every path of the caller's map, which restores B's stale hash.
+    #[test]
+    fn a_record_never_restores_a_stale_hash_of_another_path() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut a, mut b) = two_on_h1(d.path());
+        a.set_cs_pbr_shas(&shas(&[("a.json", "H2")])).unwrap();
+        b.set_cs_pbr_shas(&shas(&[("a.json", "H1"), ("b.json", "Hb")]))
+            .unwrap();
+        assert_eq!(
+            side_file(&a),
+            json!({"cs_pbr_sha256": {"a.json": "H2", "b.json": "Hb"}})
+        );
+    }
+
+    /// FS-C53: A removes `a.json`; B's later record of `b.json`, from a map still holding `a.json`, does not bring it
+    /// back. Catches a record that sets every path of the caller's map.
+    #[test]
+    fn a_record_never_resurrects_a_path_another_instance_removed() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut a, mut b) = two_on_h1(d.path());
+        a.set_cs_pbr_shas(&BTreeMap::new()).unwrap();
+        b.set_cs_pbr_shas(&shas(&[("a.json", "H1"), ("b.json", "Hb")]))
+            .unwrap();
+        assert_eq!(side_file(&a), json!({"cs_pbr_sha256": {"b.json": "Hb"}}));
+    }
+
+    /// FS-C53: a legacy key (an absolute path with `\`, audit 08c-1) that the caller's map holds re-keyed with `/` and
+    /// the same hash is no change; with a new hash the `/` key is set and the legacy key goes. Catches a diff against
+    /// the raw map, which writes the legacy (possibly stale) hash under the `/` key.
+    #[test]
+    fn a_legacy_key_is_re_keyed_only_with_a_new_hash() {
+        let legacy = if cfg!(windows) {
+            r"C:\x\a.json"
+        } else {
+            r"/x\a.json"
+        };
+        let slash = legacy.replace('\\', "/");
+        let now = shas(&[(legacy, "H1")]);
+        let none = BTreeSet::new();
+        assert!(SideChanges::of_table(CS_SHA, &now, &shas(&[(&slash, "H1")]), &none).is_empty());
+        let ch = SideChanges::of_table(CS_SHA, &now, &shas(&[(&slash, "H2")]), &none);
+        assert_eq!(
+            ch.tables[CS_SHA],
+            BTreeMap::from([
+                (legacy.to_string(), None),
+                (slash.clone(), Some("H2".to_string()))
+            ])
+        );
+        // FS-C54: a path the run wrote is named with its hash unchanged, and its legacy key goes with it.
+        let wrote = BTreeSet::from([slash.clone()]);
+        let ch = SideChanges::of_table(CS_SHA, &now, &shas(&[(&slash, "H1")]), &wrote);
+        assert_eq!(
+            ch.tables[CS_SHA],
+            BTreeMap::from([
+                (legacy.to_string(), None),
+                (slash.clone(), Some("H1".to_string()))
+            ])
+        );
+    }
+
+    /// FS-C55 (fs-t13 I2): a CS PBR record refused by the sidecar is kept in the document; another kind's write then
+    /// loads the sidecar's older CS PBR table into memory, and a later CS PBR record must still leave the refused path
+    /// in the document. Catches a document table rebuilt from the sidecar's table.
+    #[test]
+    fn a_record_only_the_document_holds_survives_another_kinds_write() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("_sdc").join("generated.json");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, br#"{"cs_pbr_sha256":{"x.json":"0"}}"#).unwrap();
+        let mut s = SetsDoc::open(d.path());
+        assert!(!s.read_only(), "guard: the document is writable");
+        // The same records in other bytes before the swap: the merge is refused as changed meanwhile.
+        let q = p.clone();
+        let hook = engine::publish::on_before_swap(&p, move || {
+            std::fs::write(&q, br#"{ "cs_pbr_sha256": { "x.json": "0" } }"#).unwrap();
+        });
+        refusal(s.record_changes(&record(CS_SHA, "a.json", "1")).unwrap());
+        drop(hook);
+        assert!(s.doc_shas(CS_SHA).contains_key("a.json"), "guard");
+        let cm = s.record_changes(&record(CM_SHA, "c.json", "3")).unwrap();
+        assert_eq!(cm, SideWrite::Written, "guard: another kind's write");
+        let cs = s.record_changes(&record(CS_SHA, "b.json", "2")).unwrap();
+        assert_eq!(cs, SideWrite::Written);
+        assert_eq!(
+            s.doc_shas(CS_SHA),
+            shas(&[("a.json", "1"), ("b.json", "2"), ("x.json", "0")])
+        );
+    }
+
+    /// Task 13: two instances record different kinds; the file holds both. Catches a write of the instance's own
+    /// in-memory map, which has never seen the other's kind.
+    #[test]
+    fn two_instances_keep_each_others_kinds() {
+        let d = tempfile::tempdir().unwrap();
+        let mut a = SetsDoc::open(d.path());
+        let mut b = SetsDoc::open(d.path());
+        a.set_cs_pbr_shas(&shas(&[("a.json", "1")])).unwrap();
+        b.set_cm_json_shas(&shas(&[("c.json", "3")])).unwrap();
+        assert_eq!(
+            side_file(&a),
+            json!({"cs_pbr_sha256": {"a.json": "1"}, "cm_json_sha256": {"c.json": "3"}})
+        );
+    }
+
+    /// Task 13 (review r2 C2): the legacy scalar is merged under the same lock. Catches `set_last_json_sha256`
+    /// writing its instance's whole sidecar beside the locked path, which drops the other instance's CS PBR path.
+    #[test]
+    fn the_legacy_scalar_goes_through_the_same_merge() {
+        let d = tempfile::tempdir().unwrap();
+        let mut a = SetsDoc::open(d.path());
+        let mut b = SetsDoc::open(d.path());
+        b.set_cs_pbr_shas(&shas(&[("b.json", "2")])).unwrap();
+        a.set_last_json_sha256("L").unwrap();
+        assert_eq!(
+            side_file(&a),
+            json!({"cs_pbr_sha256": {"b.json": "2"}, "last_json_sha256": "L"})
+        );
+    }
+
+    /// Rule 1: no sidecar when read, one made before the move. Catches a replacing write after the merge, which
+    /// overwrites the file that appeared.
+    #[test]
+    fn a_sidecar_created_after_an_absent_read_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = SetsDoc::open(d.path());
+        let p = s.sidecar_path();
+        let q = p.clone();
+        let _h = engine::publish::on_before_swap(&p, move || {
+            std::fs::write(&q, br#"{"other":1}"#).unwrap();
+        });
+        let ch = record(CS_SHA, "a.json", "1");
+        let (reason, _, pending) = refusal(s.record_changes(&ch).unwrap());
+        assert_eq!(reason, NotWrittenReason::AppearedDuringExport);
+        assert_eq!(pending, ch);
+        assert_eq!(std::fs::read(&p).unwrap(), br#"{"other":1}"#);
+    }
+
+    /// Rule 1: a sidecar present when read and edited before the swap. Catches a replace that is not bound to the hash
+    /// the merge was made from.
+    #[test]
+    fn a_sidecar_edited_during_the_merge_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = SetsDoc::open(d.path());
+        let p = s.sidecar_path();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, br#"{"cs_pbr_sha256":{"x.json":"0"}}"#).unwrap();
+        let q = p.clone();
+        let _h = engine::publish::on_before_swap(&p, move || {
+            std::fs::write(&q, br#"{"edited":true}"#).unwrap();
+        });
+        let ch = record(CS_SHA, "a.json", "1");
+        let (reason, observation, pending) = refusal(s.record_changes(&ch).unwrap());
+        assert_eq!(reason, NotWrittenReason::ChangedDuringExport);
+        assert_eq!(
+            observation,
+            Observation::Present {
+                sha256: engine::publish::sha256_hex(br#"{"edited":true}"#)
+            }
+        );
+        assert_eq!(pending, ch);
+        assert_eq!(std::fs::read(&p).unwrap(), br#"{"edited":true}"#);
+    }
+
+    /// Task 13: bytes that are not JSON are listed, not replaced; Overwrite merges the pending hashes into an empty map
+    /// and writes valid JSON. Catches a merge that starts from an empty map when the read fails.
+    #[test]
+    fn a_malformed_sidecar_is_listed_not_replaced() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = SetsDoc::open(d.path());
+        let p = s.sidecar_path();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, b"{not json").unwrap();
+        let ch = record(CS_SHA, "a.json", "1");
+        let (reason, observation, pending) = refusal(s.record_changes(&ch).unwrap());
+        assert_eq!(reason, NotWrittenReason::Unparsable);
+        assert_eq!(reason.to_string(), "could not be read as JSON");
+        assert_eq!(std::fs::read(&p).unwrap(), b"{not json");
+        let Observation::Present { sha256 } = observation else {
+            panic!("the bytes were read");
+        };
+        assert_eq!(sha256, engine::publish::sha256_hex(b"{not json"));
+        assert_eq!(
+            s.overwrite_sidecar(&sha256, &pending).unwrap(),
+            SideWrite::Written
+        );
+        assert_eq!(side_file(&s), json!({"cs_pbr_sha256": {"a.json": "1"}}));
+    }
+
+    /// Review r2 I1: nothing holds the lock while a row waits, and another instance meets the same refusal rather
+    /// than a lock. Catches a guard kept in the row (or the document) until Overwrite.
+    #[test]
+    fn the_lock_is_free_while_the_row_waits() {
+        let d = tempfile::tempdir().unwrap();
+        let mut a = SetsDoc::open(d.path());
+        let mut b = SetsDoc::open(d.path());
+        let p = a.sidecar_path();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, b"{not json").unwrap();
+        // The refusal stays alive across both probes, as a row holds it.
+        let held = a.record_changes(&record(CS_SHA, "a.json", "1")).unwrap();
+        assert!(matches!(held, SideWrite::Refused { .. }), "{held:?}");
+        let lock = p.with_file_name("generated.lock");
+        assert!(FileLock::take(&lock, std::time::Duration::ZERO)
+            .unwrap()
+            .is_some());
+        let (reason, ..) = refusal(b.record_changes(&record(CS_SHA, "b.json", "2")).unwrap());
+        assert_eq!(reason, NotWrittenReason::Unparsable, "not Locked");
+        assert!(matches!(held, SideWrite::Refused { .. }), "still held");
+    }
+
+    /// Review r3 I2: an approved retry merges into the bytes the user approved. Catches a retry that applies its delta
+    /// to an empty map, which loses the other writer's entry. The document is read-only: the retry needs no document.
+    #[test]
+    fn an_approved_retry_keeps_another_writers_entries() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = read_only_doc(d.path());
+        let p = s.sidecar_path();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, br#"{"cs_pbr_sha256":{"seed.json":"s"}}"#).unwrap();
+        let other = br#"{"cs_pbr_sha256": {"other.json": "x"}}"#;
+        let q = p.clone();
+        let hook = engine::publish::on_before_swap(&p, move || std::fs::write(&q, other).unwrap());
+        let ch = record(CS_SHA, "a.json", "1");
+        let (reason, observation, pending) = refusal(s.record_changes(&ch).unwrap());
+        drop(hook);
+        assert_eq!(reason, NotWrittenReason::ChangedDuringExport);
+        let Observation::Present { sha256 } = observation else {
+            panic!("the bytes were read");
+        };
+        assert_eq!(
+            s.overwrite_sidecar(&sha256, &pending).unwrap(),
+            SideWrite::Written
+        );
+        assert_eq!(
+            side_file(&s),
+            json!({"cs_pbr_sha256": {"other.json": "x", "a.json": "1"}})
+        );
+    }
+
+    /// Task 13: Overwrite is bound to the hash the row showed. Catches an overwrite that writes whatever is there now.
+    #[test]
+    fn an_overwrite_of_a_sidecar_changed_since_listing_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = SetsDoc::open(d.path());
+        let p = s.sidecar_path();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, b"{not json").unwrap();
+        let (_, observation, pending) =
+            refusal(s.record_changes(&record(CS_SHA, "a.json", "1")).unwrap());
+        let Observation::Present { sha256 } = observation else {
+            panic!("the bytes were read");
+        };
+        std::fs::write(&p, b"{still not json").unwrap();
+        let (reason, ..) = refusal(s.overwrite_sidecar(&sha256, &pending).unwrap());
+        assert_eq!(reason, NotWrittenReason::ChangedSinceApproved);
+        assert_eq!(std::fs::read(&p).unwrap(), b"{still not json");
+    }
+
+    /// FS-C47/C49: a link at the sidecar is the user's setup; it is listed, never merged through. Catches a read that
+    /// follows the link and a write that replaces it.
+    #[cfg(windows)]
+    #[test]
+    fn a_sidecar_that_is_a_link_is_listed_not_merged_through() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = SetsDoc::open(d.path());
+        let p = s.sidecar_path();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let target = d.path().join("elsewhere.json");
+        std::fs::write(&target, br#"{"theirs":1}"#).unwrap();
+        // FS-C52: only the missing privilege (os error 1314) skips; any other error fails the fixture.
+        match std::os::windows::fs::symlink_file(&target, &p) {
+            Ok(()) => {}
+            Err(e) if e.raw_os_error() == Some(1314) => {
+                eprintln!("skipped: no right to make a symbolic link ({e})");
+                return;
+            }
+            Err(e) => panic!("symbolic link: {e}"),
+        }
+        let (reason, observation, _) =
+            refusal(s.record_changes(&record(CS_SHA, "a.json", "1")).unwrap());
+        assert_eq!(reason, NotWrittenReason::Link);
+        assert!(matches!(observation, Observation::Unreadable(_)));
+        assert_eq!(std::fs::read(&target).unwrap(), br#"{"theirs":1}"#);
+        assert!(std::fs::symlink_metadata(&p).unwrap().is_symlink());
+    }
+
+    /// The records an open would take from a sidecar holding them.
+    const LINKED_RECORDS: &[u8] = br#"{"cs_pbr_sha256":{"a.json":"1"},"last_json_sha256":"L"}"#;
+
+    /// FS-C56 (fs-t13 I3), with the observation passed in (this account cannot make a symbolic link): a sidecar seen as
+    /// a link imports no record, though the path reads as JSON holding them. Open and reload both load through
+    /// `load_seen`. Catches a load that reads the path whatever `see_sidecar` saw there.
+    #[test]
+    fn a_sidecar_seen_as_a_link_imports_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = SetsDoc::open(d.path());
+        let p = s.sidecar_path();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, LINKED_RECORDS).unwrap();
+        s.f.reload();
+        s.load_seen(Seen::Link);
+        assert!(s.cs_pbr_shas().is_empty(), "{:?}", s.cs_pbr_shas());
+        assert_eq!(s.last_json_sha256(), None);
+        assert!(
+            s.doc_shas(CS_SHA).is_empty(),
+            "nothing reaches the document"
+        );
+        // Control: the same file seen as a plain file is imported.
+        s.load_seen(see_sidecar(&p));
+        assert_eq!(s.cs_pbr_shas(), shas(&[("a.json", "1")]));
+    }
+
+    /// FS-C58 (fix round 2), with the observation passed in as above: a load that sees a link says so, and a later
+    /// load that sees a plain file or none clears it. Catches a flag that is never set, and one that sticks.
+    #[test]
+    fn the_link_flag_follows_the_last_load() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = SetsDoc::open(d.path());
+        assert!(!s.sidecar_is_link(), "no sidecar");
+        let p = s.sidecar_path();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, LINKED_RECORDS).unwrap();
+        s.load_seen(Seen::Link);
+        assert!(s.sidecar_is_link());
+        s.reload();
+        assert!(!s.sidecar_is_link(), "a plain file clears it");
+        s.load_seen(Seen::Link);
+        std::fs::remove_file(&p).unwrap();
+        s.reload();
+        assert!(!s.sidecar_is_link(), "no file clears it");
+    }
+
+    /// FS-C58 with FS-C66/C67: a read under the lock sets and clears the link flag as a load does, so the drawer's
+    /// standing row follows the last read. Catches a flag only open and reload set.
+    #[test]
+    fn the_link_flag_follows_a_read_under_the_lock() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = SetsDoc::open(d.path());
+        assert!(!s.sidecar_is_link(), "guard: no sidecar at open");
+        s.observe(&Seen::Link);
+        assert!(s.sidecar_is_link(), "a read that sees a link sets it");
+        s.observe(&Seen::Bytes {
+            sha256: "00".into(),
+            map: Some(serde_json::Map::new()),
+        });
+        assert!(
+            !s.sidecar_is_link(),
+            "a read that sees a plain file clears it"
+        );
+    }
+
+    /// FS-C65, with the observation passed in as above: a sidecar the last load saw as a link, unreadable or not JSON is
+    /// one the finisher refuses, so Review's copy of a record never counts it as changed, while the document still takes
+    /// the record. Catches a preview that applies the change to the empty map such a load leaves.
+    #[test]
+    fn a_preview_never_changes_a_sidecar_the_finisher_refuses() {
+        let refused = [
+            ("link", Seen::Link),
+            ("unreadable", Seen::Unreadable("denied".into())),
+            (
+                "not JSON",
+                Seen::Bytes {
+                    sha256: "00".into(),
+                    map: None,
+                },
+            ),
+        ];
+        for (what, seen) in refused {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::write(d.path().join(FILE_NAME), "[project]\n").unwrap();
+            let mut s = SetsDoc::open(d.path());
+            s.load_seen(seen);
+            let new = shas(&[("a.json", "1")]);
+            let touched: BTreeSet<String> = ["a.json".to_string()].into();
+            let mut r = s.record_preview();
+            assert!(
+                r.record(&s.table_changes(HashTable::CsPbr, &new, &touched)),
+                "{what}: the document takes it"
+            );
+            assert!(!r.side_changed(), "{what}");
+        }
+        // Control: a load that saw no file.
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(FILE_NAME), "[project]\n").unwrap();
+        let mut s = SetsDoc::open(d.path());
+        s.load_seen(Seen::Absent);
+        let mut r = s.record_preview();
+        let touched: BTreeSet<String> = ["a.json".to_string()].into();
+        r.record(&s.table_changes(HashTable::CsPbr, &shas(&[("a.json", "1")]), &touched));
+        assert!(r.side_changed(), "control");
+    }
+
+    /// FS-C56 with a real link, present before `SetsDoc::open` and before a reload: no record of its target is
+    /// imported. Catches a load that follows the link. Skips only without the right to make one (os error 1314).
+    #[test]
+    fn a_linked_sidecar_is_never_read_on_open_or_reload() {
+        let d = tempfile::tempdir().unwrap();
+        let target = d.path().join("elsewhere.json");
+        std::fs::write(&target, LINKED_RECORDS).unwrap();
+        let p = d.path().join("_sdc").join("generated.json");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&target, &p);
+        #[cfg(not(windows))]
+        let made = std::os::unix::fs::symlink(&target, &p);
+        match made {
+            Ok(()) => {}
+            Err(e) if cfg!(windows) && e.raw_os_error() == Some(1314) => {
+                eprintln!("skipped: no right to make a symbolic link ({e})");
+                return;
+            }
+            Err(e) => panic!("symbolic link: {e}"),
+        }
+        let mut s = SetsDoc::open(d.path());
+        assert!(s.cs_pbr_shas().is_empty(), "open: {:?}", s.cs_pbr_shas());
+        assert_eq!(s.last_json_sha256(), None);
+        assert!(s.sidecar_is_link(), "FS-C58: open says so");
+        s.reload();
+        assert!(s.cs_pbr_shas().is_empty(), "reload: {:?}", s.cs_pbr_shas());
+        assert_eq!(s.last_json_sha256(), None);
+        assert!(s.sidecar_is_link(), "FS-C58: reload says so");
+    }
+
+    /// FS-C47/C49 (the part that needs no privilege): a link is refused with `Link` and no hash, so its row cannot be
+    /// approved (`disk_sha256` is `None`). Catches a link reported as unparsable JSON, which would carry the target's
+    /// hash and make the row approvable.
+    #[test]
+    fn a_link_is_refused_with_its_reason_and_no_hash() {
+        let ch = record(CS_SHA, "a.json", "1");
+        let (reason, observation, pending) = refusal(cannot_merge(Seen::Link, &ch));
+        assert_eq!(reason, NotWrittenReason::Link);
+        assert!(matches!(observation, Observation::Unreadable(_)));
+        assert_eq!(pending, ch);
+    }
+
+    /// Task 13: a write that failed is written by the retry. Catches an equal shortcut against the in-memory map,
+    /// which a failed write has already updated (the retry would then be `Unchanged`).
+    #[test]
+    fn a_failed_write_can_be_retried() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = SetsDoc::open(d.path());
+        // A file where the `_sdc` folder goes: the lock (Windows) or the sidecar (elsewhere, where `FileLock` takes
+        // nothing) cannot be reached, so the first write fails on every host.
+        let folder = s.sidecar_path().parent().unwrap().to_path_buf();
+        std::fs::write(&folder, b"not a folder").unwrap();
+        let ch = record(CS_SHA, "a.json", "1");
+        let first = s.record_changes(&ch);
+        assert!(
+            !matches!(first, Ok(SideWrite::Written | SideWrite::Unchanged)),
+            "guard: the first write fails: {first:?}"
+        );
+        std::fs::remove_file(&folder).unwrap();
+        assert_eq!(s.record_changes(&ch).unwrap(), SideWrite::Written);
+        assert_eq!(side_file(&s), json!({"cs_pbr_sha256": {"a.json": "1"}}));
+        assert_eq!(
+            s.record_changes(&ch).unwrap(),
+            SideWrite::Unchanged,
+            "the equal shortcut compares with the file"
+        );
+        // The file is gone (or was replaced): the same record must be written again, whatever memory holds.
+        std::fs::remove_file(s.sidecar_path()).unwrap();
+        assert_eq!(s.record_changes(&ch).unwrap(), SideWrite::Written);
+        assert_eq!(side_file(&s), json!({"cs_pbr_sha256": {"a.json": "1"}}));
+    }
+
+    /// Pin: no change records nothing, so no file (and no `_sdc` folder) is made for it.
+    #[test]
+    fn no_change_writes_no_sidecar() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = SetsDoc::open(d.path());
+        assert_eq!(
+            s.record_changes(&SideChanges::default()).unwrap(),
+            SideWrite::Unchanged
+        );
+        assert!(!s.sidecar_path().exists());
     }
 }

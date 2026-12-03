@@ -269,10 +269,8 @@ fn an_edid_whose_case_changed_renames_sdcs_own_file() {
         m.export.notes
     );
     let shas = m.sets_doc.as_ref().unwrap().cs_pbr_shas();
-    let txst: Vec<&String> = shas
-        .keys()
-        .filter(|k| k.contains("/pbrtexturesets/"))
-        .collect();
+    let folder = format!("{}/", record_key(&m.export_root().join("PBRTextureSets")));
+    let txst: Vec<&String> = shas.keys().filter(|k| k.starts_with(&folder)).collect();
     assert_eq!(txst, [&record_key(&txst_file(&m, "landscapeRock01"))]);
 }
 
@@ -348,7 +346,14 @@ fn a_hand_edited_old_case_file_survives_the_rename() {
         scoped: false,
     };
     let mut notes = vec![];
-    finish(&p, &shas, &mut notes);
+    finish(
+        &p,
+        &shas,
+        &Default::default(),
+        &mut notes,
+        &mut vec![],
+        &mut vec![],
+    );
     assert!(
         names(&d.path().join("PBRTextureSets")).contains(&"landscapeRock01.json".to_string()),
         "the old-case file is kept"
@@ -489,24 +494,64 @@ fn switching_export_folders_keeps_each_folders_records() {
     );
 }
 
-/// Audit 08c-1: a record from before absolute keys (relative to the export folder) is read as under the current
+/// The project's records replaced by one record from before absolute keys (audit 08c-1, before 1.0): the path of
+/// `LandscapeRock01.json` relative to the export folder, with the hash of `bytes`.
+fn relative_record(m: &mut AppModel, bytes: &[u8]) {
+    let old = std::collections::BTreeMap::from([(
+        "PBRTextureSets/LandscapeRock01.json".to_string(),
+        engine::publish::sha256_hex(bytes),
+    )]);
+    m.sets_doc.as_mut().unwrap().set_cs_pbr_shas(&old).unwrap();
+}
+
+/// Whether the export listed `f` as not written because nothing shows it is Tessalith's.
+fn listed_unrecorded(m: &AppModel, f: &std::path::Path) -> bool {
+    m.export.not_written.iter().any(|r| {
+        r.entry.path == f && r.entry.reason == engine::publish::NotWrittenReason::Unrecorded
+    })
+}
+
+/// FS-C38 (T11 r2 review): a relative record names no export folder, and the project keeps only the current one, so
+/// the folder it was written for cannot be known and it never grants. Written under folder A, then the project moved
+/// to folder B, where an independent file holds A's bytes at the same relative path: the export keeps that file and
+/// lists it. Catches joining the legacy key to the current folder (audit 08c-1's reading).
+#[test]
+fn a_relative_record_never_grants_under_another_export_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = with_blocks(d.path());
+    export_and_wait(&mut m);
+    let a = txst_file(&m, "LandscapeRock01");
+    let bytes = std::fs::read(&a).unwrap();
+    relative_record(&mut m, &bytes);
+    m.set_export_folder(d.path().join("b"));
+    let b = txst_file(&m, "LandscapeRock01");
+    assert_ne!(a, b, "guard: another folder");
+    std::fs::create_dir_all(b.parent().unwrap()).unwrap();
+    std::fs::write(&b, &bytes).unwrap();
+    m.set_cs_value(ROCK, Kind::Txst, "specularLevel", Some(json!(0.05)));
+    export_and_wait(&mut m);
+    assert!(
+        std::fs::read(&b).unwrap() == bytes,
+        "the other folder's file is kept"
+    );
+    assert!(listed_unrecorded(&m, &b), "{:?}", m.export.notes);
+}
+
+/// FS-C38: the same under the folder the record may have been written for: nothing shows it was, so the file is
+/// kept and listed (one Overwrite approves it). Replaces audit 08c-1's test, which read the record under the current
 /// export folder.
 #[test]
-fn a_relative_record_is_read_under_the_export_folder() {
+fn a_relative_record_never_grants_even_under_the_current_export_folder() {
     let d = tempfile::tempdir().unwrap();
     let mut m = with_blocks(d.path());
     export_and_wait(&mut m);
     let f = txst_file(&m, "LandscapeRock01");
-    let sha = sdc_gui::model::history::sha256_of(&f).unwrap();
-    let old = std::collections::BTreeMap::from([(
-        "PBRTextureSets/LandscapeRock01.json".to_string(),
-        sha,
-    )]);
-    m.sets_doc.as_mut().unwrap().set_cs_pbr_shas(&old).unwrap();
+    let bytes = std::fs::read(&f).unwrap();
+    relative_record(&mut m, &bytes);
     m.set_cs_value(ROCK, Kind::Txst, "specularLevel", Some(json!(0.05)));
     export_and_wait(&mut m);
-    let text = std::fs::read_to_string(&f).unwrap();
-    assert!(text.contains("0.05"), "{text}; notes {:?}", m.export.notes);
+    assert!(std::fs::read(&f).unwrap() == bytes, "the file is kept");
+    assert!(listed_unrecorded(&m, &f), "{:?}", m.export.notes);
 }
 
 /// Trace-debug wave 2 #48: with no record, an old-case twin this process cannot read is not sdc's file: the
@@ -534,7 +579,14 @@ fn an_unrecorded_unreadable_old_case_file_survives_the_rename() {
         scoped: false,
     };
     let mut notes = vec![];
-    finish(&p, &Default::default(), &mut notes);
+    finish(
+        &p,
+        &Default::default(),
+        &Default::default(),
+        &mut notes,
+        &mut vec![],
+        &mut vec![],
+    );
     drop(held);
     assert_eq!(
         std::fs::read_to_string(&old).ok().as_deref(),

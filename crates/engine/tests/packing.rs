@@ -740,3 +740,63 @@ fn an_auto_picked_complex_material_set_packs_the_complex_m() {
     assert_eq!(planned(&o, "iron_height.png")["pack"]["kind"], "cpm_m");
     assert_eq!(skip_code(&o, "iron_m.png"), Some(Code::PackConflict));
 }
+
+#[test]
+fn rmaos_storage_uses_assembled_alpha_not_the_placeholder() {
+    let d = tempfile::tempdir().unwrap();
+    for stem in ["opaque", "varying"] {
+        put(d.path(), &format!("{stem}_roughness.png"), r);
+        put(d.path(), &format!("{stem}_metallic.png"), m);
+        put(d.path(), &format!("{stem}_ao.png"), ao);
+    }
+    put(d.path(), "varying_specular.png", |x, _| x as u8 * 4);
+    std::fs::write(
+        d.path().join("in/sdc.toml"),
+        r#"
+[subtypes.rmaos]
+format = "bc3"
+alpha = { policy = "remove" }
+
+[[rules]]
+match = { suffix = "rmaos", alpha = "varying" }
+overrides = { alpha = { policy = "data" } }
+"#,
+    )
+    .unwrap();
+    let out = convert(d.path(), Target::Cs, &[]);
+    assert_eq!(out.summary.converted, 2, "{:?}", warnings(&out));
+    let man = Manifest::at(&d.path().join("out")).load().unwrap();
+    for (stem, format, policy, marker, infos) in [
+        (
+            "opaque",
+            DdsPixelFormat::Bc1 { srgb: false },
+            "remove",
+            serde_json::json!("bc3"),
+            1,
+        ),
+        (
+            "varying",
+            DdsPixelFormat::Bc3 { srgb: false },
+            "data",
+            serde_json::Value::Null,
+            0,
+        ),
+    ] {
+        let name = format!("{stem}_rmaos.dds");
+        let rec = &man[&format!("textures/a/{name}")].raw["profile"];
+        assert_eq!(rec["alpha"]["policy"], policy);
+        assert_eq!(rec["format_requested"], marker);
+        let written = dds(d.path(), &name);
+        assert_eq!(written.format, format);
+        let px = &levels(&written)[0];
+        if infos == 0 {
+            assert!(px.iter().any(|p| p[3] != px[0][3]));
+        } else {
+            assert!(px.iter().all(|p| p[3] == 255));
+        }
+        assert_eq!(out.events.iter().filter(|event| {
+            event.job.as_deref().is_some_and(|path| path.ends_with(&name))
+                && matches!(&event.kind, EventKind::Warning(w) if w.code == Code::FmtBc3AsBc1)
+        }).count(), infos);
+    }
+}

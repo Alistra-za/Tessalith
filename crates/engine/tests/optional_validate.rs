@@ -133,8 +133,8 @@ fn records(root: &Path) -> BTreeMap<String, Value> {
     Manifest::at(root)
         .read()
         .unwrap()
-        .into_iter()
-        .map(|(k, e)| (k, e.raw))
+        .into_values()
+        .map(|entry| (entry.output, entry.raw))
         .collect()
 }
 

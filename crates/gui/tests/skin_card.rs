@@ -440,7 +440,8 @@ fn an_old_skin_entry_drops_at_the_next_export_under_the_keep_rules() {
     let p = prepare(&m).expect("the PBR set is written");
     assert_eq!(p.entries.len(), 1, "only the PBR set");
     std::fs::create_dir_all(p.path.parent().unwrap()).unwrap();
-    std::fs::write(&p.path, "{\"entries\": [\"landscape\\\\leaf skin\"]}").unwrap();
+    let old = "{\"entries\": [\"landscape\\\\leaf skin\"]}";
+    std::fs::write(&p.path, old).unwrap();
     let rows: Vec<Row> = p
         .entries
         .iter()
@@ -452,16 +453,24 @@ fn an_old_skin_entry_drops_at_the_next_export_under_the_keep_rules() {
             warnings: vec![],
         })
         .collect();
-    // Edited outside the GUI: the overwrite question, with text that has no skin entry.
+    // Edited outside the GUI: kept and listed (Note LY), with the hash an overwrite is bound to.
     let mut notes = vec![];
-    match finish(&p, &rows, None, &mut notes) {
-        Finish::Overwrite(t) => assert!(!t.contains("leaf"), "{t}"),
+    let disk = match finish(&p, &rows, None, None, &mut notes) {
+        Finish::Refused(nw) => nw.disk_sha256.expect("the edited file's hash"),
         r => panic!("{r:?} {notes:?}"),
-    }
+    };
+    assert_eq!(std::fs::read_to_string(&p.path).unwrap(), old, "kept");
+    // Overwritten under that approval: the text written has no skin entry.
+    assert!(matches!(
+        finish(&p, &rows, None, Some(&disk), &mut notes),
+        Finish::Written(_)
+    ));
+    assert!(!std::fs::read_to_string(&p.path).unwrap().contains("leaf"));
     // Written by us last time: replaced, and the skin entry is gone.
+    std::fs::write(&p.path, old).unwrap();
     let last = sdc_gui::model::history::sha256_of(&p.path);
     assert!(matches!(
-        finish(&p, &rows, last.as_deref(), &mut notes),
+        finish(&p, &rows, last.as_deref(), None, &mut notes),
         Finish::Written(_)
     ));
     assert!(!std::fs::read_to_string(&p.path).unwrap().contains("leaf"));

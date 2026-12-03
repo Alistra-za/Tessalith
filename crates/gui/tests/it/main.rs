@@ -36,6 +36,8 @@ mod backlog_b4_input_name;
 mod backlog_b4_preview;
 #[path = "../bc1_weighting.rs"]
 mod bc1_weighting;
+#[path = "../bc3_as_bc1.rs"]
+mod bc3_as_bc1;
 #[path = "../bc6h_colour_gui.rs"]
 mod bc6h_colour_gui;
 #[path = "../bc6h_colour_render.rs"]
@@ -190,6 +192,8 @@ mod no_rnm_ui;
 mod no_set;
 #[path = "../normal_alpha.rs"]
 mod normal_alpha;
+#[path = "../not_written.rs"]
+mod not_written;
 #[path = "../on_defaults.rs"]
 mod on_defaults;
 #[path = "../open_cancel.rs"]
@@ -262,12 +266,14 @@ mod rename_scale;
 mod rename_slots;
 #[path = "../render.rs"]
 mod render;
+#[path = "../report_save.rs"]
+mod report_save;
 #[path = "../resize_field.rs"]
 mod resize_field;
 #[path = "../review.rs"]
 mod review;
-#[path = "../review_json_answer.rs"]
-mod review_json_answer;
+#[path = "../review_nif_answer.rs"]
+mod review_nif_answer;
 #[path = "../review_tab.rs"]
 mod review_tab;
 #[path = "../scroll_bars.rs"]
@@ -352,6 +358,8 @@ mod txst_map;
 mod type_picker;
 #[path = "../type_words.rs"]
 mod type_words;
+#[path = "../ui_drive_owned.rs"]
+mod ui_drive_owned;
 #[path = "../ui_smoke.rs"]
 mod ui_smoke;
 #[path = "../unknown_suffix.rs"]
