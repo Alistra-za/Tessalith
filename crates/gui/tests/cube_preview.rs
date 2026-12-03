@@ -70,6 +70,7 @@ fn cube_preview(cap: u32) -> Arc<sdc_gui::model::preview::PreviewOut> {
         cap,
         CancelToken::default(),
         1,
+        true,
     );
     let WorkerMsg::Encoded { result, .. } = rx.recv().unwrap() else {
         panic!("not an Encoded message")

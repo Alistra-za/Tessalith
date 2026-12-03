@@ -4,7 +4,7 @@
 use crate::model::cube_cross::FACE_LABELS;
 use crate::model::items::ItemKind;
 use crate::model::preview::NO_GPU;
-use crate::model::preview::{EncodedState, PreviewOut, SourceState};
+use crate::model::preview::{EncodedState, PreviewOut, SourceState, RDO_SKIPPED};
 use crate::model::view::{self, readouts, skipped_note, Channel, ViewState};
 use crate::model::AppModel;
 use crate::render::{self, Params, Slot, UploadPath};
@@ -484,6 +484,9 @@ fn notes(
     let Some(out) = &info.shown else {
         return;
     };
+    if out.result.rdo_skipped {
+        ui.label(RichText::new(RDO_SKIPPED).small());
+    }
     ui.horizontal_wrapped(|ui| {
         for (name, value) in readouts(out, model.view.mip).lines {
             ui.label(RichText::new(name).weak());

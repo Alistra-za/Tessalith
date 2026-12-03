@@ -4,10 +4,12 @@
 use super::header::{self, target_help};
 use crate::look::Combo036 as _;
 use crate::model::code_text::target_label;
+use crate::model::fields::{rdo_label, RDO_HELP, RDO_LEVELS};
 use crate::model::{AppModel, CentreTab, EXPORT_WITHOUT_REVIEW_WAIT};
 use crate::settings::ChecksSettings;
 use eframe::egui;
-use engine::config::Target;
+use engine::config::{RdoLevel, Target};
+use engine::rdo::{predicted, RdoClass};
 
 /// The view's heading and tab name.
 pub const TITLE: &str = "Settings";
@@ -31,6 +33,7 @@ const CACHE_MB: (f64, f64) = (50.0, 5_000.0);
 enum Act {
     Target(Target),
     Preset(Option<String>),
+    Rdo(RdoLevel),
     ChooseExport,
     OpenExport,
     Live(bool),
@@ -63,6 +66,7 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
         match a {
             Act::Target(t) => model.set_target(t),
             Act::Preset(p) => model.set_preset(p),
+            Act::Rdo(level) => model.set_rdo(level),
             Act::ChooseExport => {
                 model.pick_export_folder(ui.ctx());
             }
@@ -108,6 +112,9 @@ fn project(ui: &mut egui::Ui, model: &mut AppModel, acts: &mut Vec<Act>) {
     if let Some(p) = preset_row(ui, model) {
         acts.push(Act::Preset(p));
     }
+    if let Some(level) = rdo_row(ui, model) {
+        acts.push(Act::Rdo(level));
+    }
     export_folder_row(ui, model, acts);
     if let Some(on) = opt_out_checkbox(
         ui,
@@ -118,7 +125,7 @@ fn project(ui: &mut egui::Ui, model: &mut AppModel, acts: &mut Vec<Act>) {
         acts.push(Act::ExportWithoutReview(on));
     }
     ui.weak(
-        "Mode and Preset save with Save. The export folder saves at once unless sdc-project.toml has unsaved edits.",
+        "Mode, Preset and Archive size save with Save. The export folder saves at once unless sdc-project.toml has unsaved edits.",
     );
 }
 
@@ -225,6 +232,61 @@ fn preset_row(ui: &mut egui::Ui, model: &mut AppModel) -> Option<Option<String>>
         });
     });
     picked
+}
+
+fn rdo_row(ui: &mut egui::Ui, model: &AppModel) -> Option<RdoLevel> {
+    let off = model.toml_read_only_reason();
+    let level = model.project.as_ref()?.rdo_default().unwrap_or_default();
+    let mut picked = None;
+    ui.horizontal(|ui| {
+        let label = row_label(ui, "Archive size");
+        ui.add_enabled_ui(off.is_none(), |ui| {
+            let response = egui::ComboBox::from_id_salt("settings-rdo")
+                .selected_text(rdo_label(level))
+                .show_ui_036(ui, |ui| {
+                    for (choice, _, text) in RDO_LEVELS {
+                        if ui.selectable_label(choice == level, text).clicked() {
+                            picked = Some(choice);
+                        }
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+            if let Some(why) = off {
+                response.on_disabled_hover_text(why);
+            } else {
+                response.on_hover_ui(|ui| rdo_hover(ui, level));
+            }
+        });
+    });
+    picked
+}
+
+fn rdo_hover(ui: &mut egui::Ui, level: RdoLevel) {
+    ui.label(RDO_HELP);
+    for (class, name) in [
+        (RdoClass::Bc7Colour, "BC7 colour"),
+        (RdoClass::Bc7ColourAlpha, "BC7 colour with alpha"),
+        (RdoClass::Bc7Data, "BC7 data"),
+        (RdoClass::Bc1Colour, "BC1 colour"),
+        (RdoClass::Bc3ColourAlpha, "BC3 colour with alpha"),
+    ] {
+        match predicted(class, level) {
+            Some((loss, saving)) if class == RdoClass::Bc7Data => {
+                // The normal-map loss is pooled angle-dB: 20 log10(angle / baseline angle).
+                let angle = (10_f32.powf(loss / 20.0) - 1.0) * 100.0;
+                ui.label(format!("{name} (normal maps: +{angle:.1} % mean angle): {saving:.0} % smaller in a BSA"));
+            }
+            Some((loss, saving)) => {
+                ui.label(format!(
+                    "{name}: about {loss:.1} dB, {saving:.0} % smaller in a BSA"
+                ));
+            }
+            None => {
+                ui.label(format!("{name}: off: no measured level"));
+            }
+        }
+    }
 }
 
 /// The export folder: cut in the middle, the whole path on hover and in the accessible name (rules 3.4, 8.1), then

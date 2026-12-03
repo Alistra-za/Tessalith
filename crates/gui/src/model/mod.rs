@@ -71,7 +71,7 @@ use crate::worker::{
 };
 use engine::api::{BatchRequest, CancelToken};
 use engine::codes::Code;
-use engine::config::{AlphaPolicy, GreenConvention, Subtype, Target};
+use engine::config::{AlphaPolicy, GreenConvention, RdoLevel, Subtype, Target};
 use engine::policy::{AcceptSuggestions, SourceStamp};
 use engine::presets::ConfigFile;
 use engine::session::{Session, Thumbnail};
@@ -1838,17 +1838,7 @@ impl AppModel {
         req.target = None;
         req.recursive = true;
         req.accept = self.accept;
-        req.project_config_inline = Some(if project.read_only() {
-            ConfigFile::default()
-        } else {
-            let mut c = project.config().unwrap_or_default();
-            // AM14: a preset that no longer exists is left out, so the plan runs on the fallback; Note FC1: the
-            // export is blocked by a row until another preset is chosen.
-            if self.missing_preset_id.is_some() {
-                c.preset = None;
-            }
-            c
-        });
+        req.project_config_inline = Some(self.project_config_for_plan(project).unwrap_or_default());
         req.user_config.clone_from(&self.user_config);
         req.user_presets.clone_from(&self.user_presets);
         let (edits, paths) = sets::plan_outputs(self, &sets::views(self), game);
@@ -5645,6 +5635,47 @@ impl AppModel {
 
     pub fn set_target(&mut self, t: Target) {
         self.edit("Mode", move |p| p.set_target(t));
+    }
+
+    fn project_config_for_plan(&self, project: &ProjectDoc) -> Result<ConfigFile, String> {
+        if project.read_only() {
+            return Ok(ConfigFile::default());
+        }
+        let mut config = project.config()?;
+        // AM14, FC1: plan with the fallback while the missing preset blocks export.
+        if self.missing_preset_id.is_some() {
+            config.preset = None;
+        }
+        Ok(config)
+    }
+
+    /// Pick the project's Archive size in one undo step.
+    pub fn set_rdo(&mut self, level: RdoLevel) {
+        let Some(project) = self.project.as_ref().filter(|p| !p.read_only()) else {
+            return;
+        };
+        let value = if level.is_off() && self.rdo_set_below_project(project) == Some(false) {
+            None
+        } else {
+            Some(level)
+        };
+        self.edit("Archive size", move |p| p.set_rdo_default(value));
+    }
+
+    fn rdo_set_below_project(&self, project: &ProjectDoc) -> Option<bool> {
+        let mut registry = engine::presets::PresetRegistry::builtin().ok()?;
+        if let Some(dir) = &self.user_presets {
+            registry.add_dir(dir);
+        }
+        let project = self.project_config_for_plan(project).ok()?;
+        let user = self
+            .user_config
+            .as_deref()
+            .filter(|p| p.exists())
+            .map(ConfigFile::load)
+            .transpose()
+            .ok()?;
+        engine::rdo::set_below_project(&registry, self.target, Some(&project), user.as_ref()).ok()
     }
 
     /// Note JI6: remove unmatched `[files]` entries (ones that name no file in the checked mode) in one undo step, and

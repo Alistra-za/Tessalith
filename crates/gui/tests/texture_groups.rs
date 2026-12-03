@@ -52,7 +52,7 @@ fn every_panel_field_has_one_place() {
 #[test]
 fn the_whole_field_to_group_table_is_pinned() {
     use PanelGroup::*;
-    let table: [(&str, Option<PanelGroup>); 36] = [
+    let table: [(&str, Option<PanelGroup>); 37] = [
         ("subtype", None),
         ("format", None),
         ("channels.green_convention", None),
@@ -85,6 +85,7 @@ fn the_whole_field_to_group_table_is_pinned() {
         ("alpha.exact_opaque", Some(Compression)),
         // Note LY4: no row of its own; the two weighting rows above write it.
         ("encoder.perceptual", None),
+        ("encoder.rdo", Some(Compression)),
         ("header", Some(Compression)),
         ("encoder.bc3_search", Some(Compression)),
         ("encoder.bc45_search_radius", Some(Compression)),

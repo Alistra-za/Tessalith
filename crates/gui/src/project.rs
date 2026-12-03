@@ -1,7 +1,7 @@
 //! `sdc.toml` as the GUI edits it (M3a spec §5.3–5.4): format-preserving (`toml_edit`), so comments, ordering and
-//! hand-written tables survive. The GUI owns only `target`, `preset`, `[files.*]` and `[inputs]`.
+//! hand-written tables survive. The GUI owns only `target`, `preset`, `[defaults] encoder.rdo`, `[files.*]` and `[inputs]`.
 use engine::codes::Code;
-use engine::config::Target;
+use engine::config::{RdoLevel, Target};
 use engine::policy::SourceStamp;
 use engine::presets::{ConfigFile, ExportConfig};
 use serde_json::Value as Json;
@@ -706,6 +706,54 @@ impl ProjectDoc {
             Some(id) => set_value(self.f.doc.as_table_mut(), "preset", Value::from(id)),
             None => {
                 self.f.doc.as_table_mut().remove("preset");
+            }
+        }
+        self.touch();
+    }
+
+    /// The project's Archive size setting, read directly from the editable document.
+    pub fn rdo_default(&self) -> Option<RdoLevel> {
+        let id = self
+            .f
+            .doc
+            .get("defaults")?
+            .get("encoder")?
+            .get("rdo")?
+            .as_str()?;
+        crate::model::fields::RDO_LEVELS
+            .into_iter()
+            .find_map(|(level, key, _)| (key == id).then_some(level))
+    }
+
+    pub fn set_rdo_default(&mut self, level: Option<RdoLevel>) {
+        if self.read_only() {
+            return;
+        }
+        let doc = self.f.doc.as_table_mut();
+        if let Some(level) = level {
+            if let Some(defaults) = sub_table(doc, "defaults", || Item::Table(Table::new())) {
+                if let Some(encoder) = sub_table(defaults, "encoder", || {
+                    let mut table = Table::new();
+                    table.set_dotted(true);
+                    Item::Table(table)
+                }) {
+                    set_value(
+                        encoder,
+                        "rdo",
+                        Value::from(crate::model::fields::rdo_id(level)),
+                    );
+                }
+            }
+        } else if let Some(defaults) = doc.get_mut("defaults").and_then(Item::as_table_like_mut) {
+            let empty_encoder = defaults
+                .get_mut("encoder")
+                .and_then(Item::as_table_like_mut)
+                .is_some_and(|encoder| encoder.remove("rdo").is_some() && encoder.is_empty());
+            if empty_encoder {
+                defaults.remove("encoder");
+                if defaults.is_empty() {
+                    doc.remove("defaults");
+                }
             }
         }
         self.touch();

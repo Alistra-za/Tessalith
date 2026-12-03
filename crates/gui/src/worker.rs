@@ -487,17 +487,19 @@ pub fn spawn_encode(
     max: u32,
     cancel: CancelToken,
     token: u64,
+    rdo: bool,
 ) {
     spawn_guarded(tx, "preview", move |tx| {
         let result = or_send(
             tx,
             || {
-                session
-                    .preview(
-                        &job,
-                        crate::model::cube_cross::preview_cap(&job, max),
-                        &cancel,
-                    )
+                let cap = crate::model::cube_cross::preview_cap(&job, max);
+                let preview = if rdo {
+                    session.preview(&job, cap, &cancel)
+                } else {
+                    session.preview_without_rdo(&job, cap, &cancel)
+                };
+                preview
                     .map(|r| {
                         Arc::new(
                             PreviewOut {
