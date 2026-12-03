@@ -88,6 +88,46 @@ fn off_removes_the_key_when_nothing_below_sets_it() {
     assert!(doc.get("defaults").is_none(), "empty defaults: {doc}");
 }
 
+fn assert_off_saves_header_comments(project: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = with_config(dir.path(), project);
+    m.user_config = Some(dir.path().join("absent.toml"));
+    let mut h = settings(m);
+    pick(&mut h, "Off");
+    assert_eq!(default_value(h.state()), None);
+    assert!(h.state().unsaved());
+    h.get_by_role_and_label(Role::Button, "Save").click();
+    h.run();
+
+    let saved = std::fs::read_to_string(dir.path().join("textures/sdc.toml")).unwrap();
+    assert!(
+        !saved.contains("rdo"),
+        "Off should remove the key: {saved:?}"
+    );
+    assert!(
+        saved.contains("# Above the header"),
+        "missing prefix: {saved:?}"
+    );
+    assert!(
+        saved.contains("# On the header"),
+        "missing suffix: {saved:?}"
+    );
+}
+
+#[test]
+fn off_saves_defaults_header_comments() {
+    assert_off_saves_header_comments(
+        "# Above the header\n[defaults] # On the header\nencoder.rdo = \"strong\"\n",
+    );
+}
+
+#[test]
+fn off_saves_encoder_header_comments() {
+    assert_off_saves_header_comments(
+        "# Above the header\n[defaults.encoder] # On the header\nrdo = \"strong\"\n",
+    );
+}
+
 #[test]
 fn inherited_archive_size_shows_its_source_and_off_disables_it_for_export() {
     let dir = tempfile::tempdir().unwrap();

@@ -750,9 +750,39 @@ impl ProjectDoc {
                 .and_then(Item::as_table_like_mut)
                 .is_some_and(|encoder| encoder.remove("rdo").is_some() && encoder.is_empty());
             if empty_encoder {
-                defaults.remove("encoder");
-                if defaults.is_empty() {
-                    doc.remove("defaults");
+                let encoder = defaults.remove("encoder");
+                let defaults = if defaults.is_empty() {
+                    doc.remove("defaults")
+                } else {
+                    None
+                };
+                // As with the last files entry, move comments off the removed headers to the trailing text.
+                let mut comments = String::new();
+                for table in [defaults, encoder]
+                    .iter()
+                    .flatten()
+                    .filter_map(Item::as_table)
+                {
+                    let decor = table.decor();
+                    if let Some(prefix) = decor
+                        .prefix()
+                        .and_then(|s| s.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        comments.push_str(prefix);
+                    }
+                    if let Some(suffix) = decor
+                        .suffix()
+                        .and_then(|s| s.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        comments.push_str(suffix);
+                        comments.push('\n');
+                    }
+                }
+                if !comments.is_empty() {
+                    comments.push_str(self.f.doc.trailing().as_str().unwrap_or_default());
+                    self.f.doc.set_trailing(comments);
                 }
             }
         }
