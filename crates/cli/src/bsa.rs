@@ -6,11 +6,12 @@ use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::sync::mpsc;
+use std::time::{SystemTime, UNIX_EPOCH};
 use vfs::archive::{
     archive_flags_text, create, extract, file_flags_text, Archive, CreateError, CreateOptions,
     ExtractError, ExtractOptions, ExtractReport, Mode, Overwrite, Scope, Why,
 };
-use vfs::pack::{default_name, DEFAULT_MAX_SIZE};
+use vfs::pack::{default_name, ForeignFile, DEFAULT_MAX_SIZE};
 use vfs::VfsError;
 
 macro_rules! out {
@@ -61,23 +62,27 @@ pub fn run(a: BsaArgs) -> Result<i32, EngineError> {
             max_size,
             uncompressed,
             loader_plugin,
+            overwrite,
             exclude,
             except,
-        } => create_cmd(CreateOptions {
-            name: name.unwrap_or_else(|| default_name(&folder)),
-            input: folder,
-            dest: out,
-            max_size: max_size.unwrap_or(DEFAULT_MAX_SIZE),
-            mode: if uncompressed {
-                Mode::Stored
-            } else {
-                Mode::Lz4
+        } => create_cmd(
+            CreateOptions {
+                name: name.unwrap_or_else(|| default_name(&folder)),
+                input: folder,
+                dest: out,
+                max_size: max_size.unwrap_or(DEFAULT_MAX_SIZE),
+                mode: if uncompressed {
+                    Mode::Stored
+                } else {
+                    Mode::Lz4
+                },
+                loader_plugin,
+                exclude,
+                exclude_except: except,
+                exclude_files: vec![],
             },
-            loader_plugin,
-            exclude,
-            exclude_except: except,
-            exclude_files: vec![],
-        }),
+            overwrite,
+        ),
     }
 }
 
@@ -288,7 +293,7 @@ fn extract_cmd(
 /// `sdc bsa create`: the summary goes to stdout, warnings to stderr. Exit 0 written; 1 cancelled or a publish that
 /// stopped part way; 2 nothing to pack, a file in an archive's way, or a refusal before anything was published; 3 an
 /// I/O or compress error.
-fn create_cmd(opts: CreateOptions) -> Result<i32, EngineError> {
+fn create_cmd(opts: CreateOptions, overwrite: bool) -> Result<i32, EngineError> {
     let cancel = CancelToken::default();
     if let Err(e) = install_ctrlc(cancel.clone()) {
         err!(
@@ -311,14 +316,31 @@ fn create_cmd(opts: CreateOptions) -> Result<i32, EngineError> {
             &mut |p| {
                 counts.set(p.files_done, p.files_total);
             },
-            &mut |_| false,
+            &mut |files| {
+                if overwrite {
+                    for file in files {
+                        err!("replacing or removing: {}", create_row(file));
+                    }
+                }
+                overwrite
+            },
         );
         drop(stop_tx);
         r
     });
     let rep = match result {
         Ok(r) => r,
-        Err(e) => return create_failure(e),
+        Err(e) => {
+            let (code, text) = create_error_text(&e);
+            return match (e, code) {
+                (CreateError::Pack(_), 2) => Err(EngineError::Usage(text)),
+                (CreateError::Pack(_), 3) => Err(EngineError::Fatal(text)),
+                _ => {
+                    err!("{text}");
+                    Ok(code)
+                }
+            };
+        }
     };
     let pack = &rep.pack;
     for ar in &pack.archives {
@@ -335,6 +357,9 @@ fn create_cmd(opts: CreateOptions) -> Result<i32, EngineError> {
     }
     for p in &pack.plugins {
         out!("wrote {p}");
+    }
+    for r in &rep.replaced {
+        out!("replaced {r}");
     }
     for r in &pack.removed {
         out!("removed {r}");
@@ -354,35 +379,65 @@ fn create_cmd(opts: CreateOptions) -> Result<i32, EngineError> {
     }
     Ok(0)
 }
-/// The exit code and stderr text of a failed Create. The exit code of a `Pack` error is Pack's (`map_error`); its
-/// text is Create's, which says to run the same create again.
-fn create_failure(e: CreateError) -> Result<i32, EngineError> {
-    let text = e.to_string();
+fn modified_text(time: SystemTime) -> String {
+    let (sign, duration) = match time.duration_since(UNIX_EPOCH) {
+        Ok(duration) => ("", duration),
+        Err(error) => ("-", error.duration()),
+    };
+    format!(
+        "{sign}{}.{:09} s since Unix epoch",
+        duration.as_secs(),
+        duration.subsec_nanos()
+    )
+}
+
+fn create_row(file: &ForeignFile) -> String {
+    use std::fmt::Write as _;
+
+    let metadata = file.seen.as_ref().map_or_else(
+        || "-, -".to_owned(),
+        |seen| {
+            let time = seen.modified.map_or_else(|| "-".to_owned(), modified_text);
+            format!("{} B, {time}", seen.len)
+        },
+    );
+    let mut row = format!("{} ({metadata}, {}", file.path.display(), file.why);
+    if !file.also_listed_by.is_empty() {
+        let _ = write!(row, "; also listed by {}", file.also_listed_by.join(", "));
+    }
+    row.push(')');
+    shown(&row)
+}
+
+/// The exit code and diagnostic for a failed Create. Pack errors keep Pack's exit code and Create's recovery text.
+pub(crate) fn create_error_text(e: &CreateError) -> (i32, String) {
+    use std::fmt::Write as _;
+
     match e {
-        // One stderr line each, as `not_written` prints extract's list: `shown` never sees a line break.
         CreateError::Foreign(files) => {
-            err!("Not written: these files are in the way:");
-            for f in &files {
-                err!("{}", shown(&format!("  {}: {}", f.path.display(), f.why)));
+            let mut text = "Not written: these files are in the way:".to_owned();
+            for f in files {
+                let row = shown(&format!("{}: {}", f.path.display(), f.why));
+                let _ = write!(text, "\n  {row}");
             }
-            err!("move them out of the way and run again");
-            Ok(2)
+            text.push_str("\nmove them out of the way and run again");
+            (2, text)
         }
-        CreateError::Declined(_) => {
-            for line in text.lines() {
-                err!("{}", shown(line));
+        CreateError::Declined(files) => {
+            let mut text = "Not written: these archives are already there:".to_owned();
+            for file in files {
+                let _ = write!(text, "\n  {}", create_row(file));
             }
-            Ok(2)
+            text.push_str("\nrun again with --overwrite to replace or remove them");
+            (2, text)
         }
         CreateError::NothingToPack { loose, .. } => {
-            err!("sdc: {}", shown(&text));
-            for l in &loose {
-                err!(
-                    "{}",
-                    shown(&format!("  {} ({})", l.rel.display(), l.reason))
-                );
+            let mut text = format!("sdc: {}", shown(&e.to_string()));
+            for l in loose {
+                let row = shown(&format!("{} ({})", l.rel.display(), l.reason));
+                let _ = write!(text, "\n  {row}");
             }
-            Ok(2)
+            (2, text)
         }
         CreateError::Moved { cause, .. } => {
             let mut cause = cause.as_ref();
@@ -395,21 +450,26 @@ fn create_failure(e: CreateError) -> Result<i32, EngineError> {
                     CreateError::Moved { cause: source, .. } => cause = source,
                 }
             };
-            for line in text.lines() {
-                err!("{}", shown(line));
-            }
-            Ok(code)
+            let text = e
+                .to_string()
+                .lines()
+                .map(shown)
+                .collect::<Vec<_>>()
+                .join("\n");
+            (code, text)
         }
-        CreateError::Pack(inner) => match map_error(&inner).0 {
-            1 => {
-                err!("sdc: {text}");
-                Ok(1)
-            }
-            2 => Err(EngineError::Usage(text)),
-            _ => Err(EngineError::Fatal(text)),
-        },
+        CreateError::Pack(inner) => {
+            let code = map_error(inner).0;
+            let text = if code == 1 {
+                format!("sdc: {e}")
+            } else {
+                e.to_string()
+            };
+            (code, text)
+        }
     }
 }
+
 fn summary(rep: &ExtractReport, dest: &Path) {
     out!(
         "extracted {} files ({:.1} MiB) to {}",
@@ -466,6 +526,76 @@ mod tests {
     use super::fixture::{build, compressible, noise, Rec};
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn create_error_text_declined() {
+        let (code, text) = create_error_text(&CreateError::Declined(vec![]));
+        assert_eq!(
+            text.lines().collect::<Vec<_>>(),
+            [
+                "Not written: these archives are already there:",
+                "run again with --overwrite to replace or remove them",
+            ]
+        );
+        assert_eq!(code, 2);
+    }
+
+    #[test]
+    fn create_error_text_foreign() {
+        use vfs::pack::{ForeignFile, ForeignWhy};
+
+        let (code, text) = create_error_text(&CreateError::Foreign(vec![ForeignFile {
+            name: "x.bsa".into(),
+            path: "release/x.bsa".into(),
+            seen: None,
+            why: ForeignWhy::NotAFile,
+            also_listed_by: vec![],
+        }]));
+        assert_eq!(
+            text.lines().collect::<Vec<_>>(),
+            [
+                "Not written: these files are in the way:",
+                "  release/x.bsa: a link or a folder, not a file",
+                "move them out of the way and run again",
+            ]
+        );
+        assert_eq!(code, 2);
+    }
+
+    #[test]
+    fn create_error_text_moved() {
+        use vfs::pack::{OldFile, OldState, PackError};
+
+        let (code, text) = create_error_text(&CreateError::Moved {
+            cause: Box::new(CreateError::Pack(PackError::Cancelled)),
+            old: vec![OldFile {
+                name: "x.bsa".into(),
+                live: "release/x.bsa".into(),
+                state: OldState::PutBack {
+                    kept_at: "release/_sdc/displaced/run/x.bsa".into(),
+                },
+            }],
+            unrepaired: vec!["x1.bsa".into(), "x2.bsa".into()],
+        });
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines.len(), 5, "{text}");
+        assert!(lines[0].contains("cancelled"), "{text}");
+        assert!(lines[1].contains("release/x.bsa"), "{text}");
+        assert!(
+            lines[1].contains("release/_sdc/displaced/run/x.bsa"),
+            "{text}"
+        );
+        assert_eq!(
+            lines[2],
+            "Archives possibly still recorded although not installed: x1.bsa, x2.bsa."
+        );
+        assert_eq!(
+            lines[3],
+            "These archives are no longer recorded as Tessalith's: the next create asks about them again."
+        );
+        assert_eq!(lines[4], "Run the same create again to finish.");
+        assert_eq!(code, 1);
+    }
 
     fn rec<'a>(file: &'a [u8], data: &'a [u8], lz4: bool) -> Rec<'a> {
         Rec {

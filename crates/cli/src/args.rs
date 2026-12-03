@@ -151,6 +151,9 @@ pub enum BsaCmd {
         /// Also write a blank <Name>.esp that loads the archives.
         #[arg(long)]
         loader_plugin: bool,
+        /// Replace or remove archives that are already at the output names. Answers both questions in advance.
+        #[arg(long)]
+        overwrite: bool,
         /// Leave matching files out (repeatable): *.psd, source\**, or one path below the folder.
         #[arg(long)]
         exclude: Vec<String>,

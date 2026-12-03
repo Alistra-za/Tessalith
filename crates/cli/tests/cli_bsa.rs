@@ -5,6 +5,7 @@ mod common;
 
 use bsa_fixture::{build, compressible, noise, Rec};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 fn run(args: &[&str]) -> (i32, String, String) {
     let o = common::sdc().arg("bsa").args(args).output().unwrap();
@@ -593,33 +594,188 @@ fn a_foreign_archive_is_exit_2_and_untouched() {
     std::fs::write(&theirs, &bytes).unwrap();
     let (code, so, err) = run(&["create", &s(&input), "--out", &s(&fx.out())]);
     assert_eq!(code, 2, "{so}\n{err}");
-    assert!(
-        err.contains("Not written: these archives are already there:"),
-        "{err}"
-    );
-    assert!(
-        err.contains(&format!("  {}: not written by Tessalith", theirs.display())),
-        "{err}"
+    let lines: Vec<_> = err.lines().collect();
+    assert_eq!(lines.len(), 3, "{err}");
+    assert_eq!(lines[0], "Not written: these archives are already there:");
+    let prefix = format!("  {} ({} B, ", theirs.display(), bytes.len());
+    let time = lines[1]
+        .strip_prefix(&prefix)
+        .and_then(|line| line.strip_suffix(", not written by Tessalith)"))
+        .expect(&err);
+    assert!(!time.is_empty() && time != "-", "{err}");
+    assert_eq!(
+        lines[2],
+        "run again with --overwrite to replace or remove them"
     );
     assert_eq!(std::fs::read(&theirs).unwrap(), bytes);
+}
 
-    // A folder at the archive's name is in the way the same way.
-    std::fs::remove_file(&theirs).unwrap();
-    std::fs::create_dir(&theirs).unwrap();
-    let (code, so, err) = run(&["create", &s(&input), "--out", &s(&fx.out())]);
+#[test]
+fn a_folder_in_the_way_gets_the_move_hint_with_or_without_the_flag() {
+    let fx = Fx::new();
+    let (input, _) = mod_input(&fx);
+    let blocked = fx.out().join("MyMod.bsa");
+    std::fs::create_dir_all(&blocked).unwrap();
+    let marker = blocked.join("keep.txt");
+    std::fs::write(&marker, b"keep").unwrap();
+    let (input, dest) = (s(&input), s(&fx.out()));
+    let mut args = vec!["create", &input, "--out", &dest];
+    let want = [
+        "Not written: these files are in the way:".to_string(),
+        format!("  {}: a link or a folder, not a file", blocked.display()),
+        "move them out of the way and run again".to_string(),
+    ];
+    for extra in [None, Some("--overwrite")] {
+        args.extend(extra);
+        let (code, so, err) = run(&args);
+        assert_eq!(code, 2, "{so}\n{err}");
+        assert!(so.is_empty(), "{so}");
+        assert_eq!(err.lines().collect::<Vec<_>>(), want);
+        assert_eq!(std::fs::read(&marker).unwrap(), b"keep");
+    }
+}
+
+fn split_input(fx: &Fx) -> PathBuf {
+    let input = fx.dir.path().join("mod");
+    std::fs::create_dir_all(input.join("meshes")).unwrap();
+    for name in ["a.nif", "b.nif", "c.nif"] {
+        std::fs::write(input.join("meshes").join(name), vec![0; 9000]).unwrap();
+    }
+    input
+}
+
+#[test]
+fn a_rerun_needs_overwrite() {
+    let fx = Fx::new();
+    let input = split_input(&fx);
+    let dest = fx.out();
+    let args = [
+        "create",
+        &s(&input),
+        "--out",
+        &s(&dest),
+        "--name",
+        "x",
+        "--max-size",
+        "20000",
+        "--uncompressed",
+    ];
+    let (code, so, err) = run(&args);
+    assert_eq!(code, 0, "{so}\n{err}");
+    let (main, stale) = (dest.join("x.bsa"), dest.join("x1.bsa"));
+    let record = dest.join("_sdc").join("pack-x.json");
+    let before = [&main, &stale, &record].map(|p| std::fs::read(p).unwrap());
+    std::fs::remove_file(input.join("meshes").join("c.nif")).unwrap();
+    std::fs::remove_file(input.join("meshes").join("b.nif")).unwrap();
+
+    let (code, so, decline) = run(&args);
+    assert_eq!(code, 2, "{so}\n{decline}");
+    assert!(so.is_empty(), "{so}");
+    assert_eq!(
+        [&main, &stale, &record].map(|p| std::fs::read(p).unwrap()),
+        before
+    );
+
+    let mut args = args.to_vec();
+    args.push("--overwrite");
+    let (code, so, err) = run(&args);
+    assert_eq!(code, 0, "{so}\n{err}");
+    let lines: Vec<_> = so.lines().collect();
+    let replaced = lines.iter().position(|l| *l == "replaced x.bsa");
+    let removed = lines.iter().position(|l| *l == "removed x1.bsa");
+    assert!(
+        matches!((replaced, removed), (Some(r), Some(d)) if r < d),
+        "{so}"
+    );
+    assert_eq!(names_listed(&main), [r"meshes\a.nif"]);
+    assert!(!stale.exists());
+
+    let rows: Vec<_> = decline.lines().collect();
+    assert_eq!(rows.len(), 4, "{decline}");
+    assert_eq!(rows[0], "Not written: these archives are already there:");
+    for (row, path) in rows[1..3].iter().zip([&main, &stale]) {
+        assert!(row.starts_with(&format!("  {} (", path.display())), "{row}");
+        assert!(row.ends_with(", Tessalith wrote it)"), "{row}");
+    }
+    assert_eq!(
+        rows[3],
+        "run again with --overwrite to replace or remove them"
+    );
+    assert_eq!(
+        err.lines()
+            .filter_map(|line| line.strip_prefix("replacing or removing: "))
+            .collect::<Vec<_>>(),
+        [rows[1].trim_start(), rows[2].trim_start()]
+    );
+}
+
+#[test]
+fn overwrite_prints_both_questions_before_the_results() {
+    let fx = Fx::new();
+    let input = split_input(&fx);
+    let peer = fx.dir.path().join("peer");
+    std::fs::create_dir_all(peer.join("meshes")).unwrap();
+    std::fs::write(peer.join("meshes").join("peer.nif"), b"peer").unwrap();
+    let dest = fx.out();
+    let (code, so, err) = run(&["create", &s(&peer), "--out", &s(&dest), "--name", "x1"]);
+    assert_eq!(code, 0, "{so}\n{err}");
+    let main = dest.join("x.bsa");
+    let numbered = dest.join("x1.bsa");
+    let args = [
+        "create",
+        &s(&input),
+        "--out",
+        &s(&dest),
+        "--name",
+        "x",
+        "--max-size",
+        "20000",
+        "--uncompressed",
+    ];
+    let (code, so, err) = run(&args);
     assert_eq!(code, 2, "{so}\n{err}");
+    assert!(err.contains(&s(&numbered)), "{err}");
+    assert!(!main.exists());
+    assert_eq!(names_listed(&numbered), [r"meshes\peer.nif"]);
+    std::fs::write(&main, b"early foreign archive").unwrap();
+
+    // A shared file records the child's writes in order across stdout and stderr.
+    let log = fx.dir.path().join("output.txt");
+    let output = std::fs::File::create(&log).unwrap();
+    let status = common::sdc()
+        .arg("bsa")
+        .args(args)
+        .arg("--overwrite")
+        .stdout(Stdio::from(output.try_clone().unwrap()))
+        .stderr(Stdio::from(output))
+        .status()
+        .unwrap();
+    let output = std::fs::read_to_string(log).unwrap();
+    assert_eq!(status.code(), Some(0), "{output}");
+    let lines: Vec<_> = output.lines().collect();
+    let rows: Vec<_> = lines
+        .iter()
+        .filter(|l| l.starts_with("replacing or removing: "))
+        .copied()
+        .collect();
+    assert_eq!(rows.len(), 2, "{output}");
     assert!(
-        err.contains(&format!(
-            "  {}: a link or a folder, not a file",
-            theirs.display()
-        )),
-        "{err}"
+        rows[0].starts_with(&format!("replacing or removing: {} (", main.display())),
+        "{output}"
+    );
+    assert!(rows[0].ends_with(", not written by Tessalith)"), "{output}");
+    assert!(
+        rows[1].starts_with(&format!("replacing or removing: {} (", numbered.display())),
+        "{output}"
     );
     assert!(
-        err.contains("move them out of the way and run again"),
-        "{err}"
+        rows[1].ends_with(", not written by Tessalith; also listed by pack-x1.json)"),
+        "{output}"
     );
-    assert!(theirs.is_dir());
+    assert_eq!(lines[..2], rows);
+    assert!(lines[2].starts_with("x.bsa  "), "{output}");
+    assert!(lines.contains(&"replaced x1.bsa"), "{output}");
+    assert_eq!(names_listed(&numbered), [r"meshes\c.nif"]);
 }
 
 #[test]
