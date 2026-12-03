@@ -31,6 +31,7 @@
   - Crash recovery files are recorded in `<file>.recovery.index.json`, and only recorded ones are offered or deleted. A `.recovery` file left by 3.2.0 or earlier is not offered: open it in a text editor to copy your edits back.
 
 - BC3 requests with removed alpha store four-colour BC1, including on landscape diffuse. The DDS payload is half the size and the project keeps its BC3 request. Running `sdc convert <project> --recursive --on-existing if-changed` picks up the change from the original source.
+- **Archive size** in Settings sets `encoder.rdo` to Off, Light, Balanced or Strong. The setting defaults to Off. Enable it to pack eligible BC1, BC3 and BC7 textures into smaller BSAs at a cost in encode time and texture quality. On the opaque BC7 colour sample, Balanced saved 4.68 % of archive bytes [95 % CI 3.10-6.41 %] with a mean RGB PSNR loss of 0.71 dB. For colour, Balanced picks the bend where extra loss starts buying less saving. In the production check, loss and class saving each had to land inside its predicted range or close to its point prediction (within 0.15 dB for loss and 1.0 percentage point for class saving). The levels were not checked in game. I accept visible artefacts at these levels. Tessalith 3.0.x rejects configs that set this key. [Measurements](docs/research/rdo.md)
 
 ## 3.2.0
 

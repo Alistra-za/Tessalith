@@ -431,6 +431,7 @@ pub(crate) fn options_of(field: &str, target: Target, p: &Profile) -> Option<Opt
         // Note JI4: the Effort row's choices on BC4 and BC5, BC1, and BC3 (both fields, `BC3_CHOICES`).
         "encoder.bc45_search_radius" => search_options(true),
         "encoder.bc1_search" => search_options(false),
+        "encoder.rdo" => RDO_OPTIONS.clone(),
         BC3_SEARCH => {
             let mut v = search_options(true);
             let (bc1, radius) = bc3_pair(p);
@@ -505,6 +506,13 @@ fn search_options(slow: bool) -> Options {
     }
     v
 }
+
+static RDO_OPTIONS: std::sync::LazyLock<Options> = std::sync::LazyLock::new(|| {
+    crate::model::fields::RDO_LEVELS
+        .into_iter()
+        .map(|(_, id, label)| (Value::from(id), label.to_owned()))
+        .collect()
+});
 
 /// Note JI4: the hover of the BC3 Effort row's read-only entry for a pair no choice names.
 const CUSTOM_HOVER: &str =
@@ -874,6 +882,14 @@ pub(super) fn editor(
             ) as u8;
             threshold(ui, busy, key, cur, mixed)
         }
+        field @ "encoder.rdo" => combo_for(
+            field,
+            ui,
+            egui::Id::unique((key, field)),
+            &f.value,
+            &RDO_OPTIONS,
+            mixed,
+        ),
         field if is_weighting(field) => {
             let id = egui::Id::unique((key, field));
             weighting_combo(ui, id, target, &job.profile, f, mixed)

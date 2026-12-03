@@ -442,6 +442,10 @@
         },
         "perceptual": {
           "type": "boolean"
+        },
+        "rdo": {
+          "$ref": "#/$defs/RdoLevel",
+          "description": "Archive size (Note LP): the RDO pass after the encode, priced as Pack stores the file, at the class's measured\nlambda. Not serialised at `off`, so existing profile hashes hold."
         }
       },
       "required": [
@@ -944,6 +948,15 @@
       ],
       "type": "string"
     },
+    "RdoLevel": {
+      "enum": [
+        "off",
+        "light",
+        "balanced",
+        "strong"
+      ],
+      "type": "string"
+    },
     "ResizeMode": {
       "enum": [
         "none",
@@ -1309,6 +1322,13 @@
         "$ref": "#/$defs/Provenance"
       },
       "type": "object"
+    },
+    "rdo": {
+      "description": "Note LP: [`crate::rdo::RDO_ENCODE_ID`] when RDO ran on this output (class and level set); absent otherwise.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "schema": {
       "format": "uint32",

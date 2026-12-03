@@ -13,6 +13,10 @@ use crate::ui::status::{AMBER, RED};
 use eframe::egui;
 use render3d::ShapeStatus;
 use std::fmt::Write as _;
+use std::sync::{Arc, LazyLock};
+
+static RDO_NOTICE: LazyLock<Arc<egui::RichText>> =
+    LazyLock::new(|| Arc::new(egui::RichText::new(crate::model::preview::RDO_SKIPPED)));
 
 /// SLSF1.29 External Emittance: the preview draws the NIF colour (captures C1, frame6171: the engine sends exactly that
 /// in an interior); outdoors the engine can substitute the cell or weather colour.
@@ -293,11 +297,19 @@ fn members(ui: &mut egui::Ui, s: &SetPreview, view: Option<&SetView>, attention:
             if let (false, Some(e)) = (matches!(m.state, EncState::Fresh(_)), m.state.shown()) {
                 let _ = write!(text, " · last {:.0} ms", e.ms);
             }
-            match &m.state {
+            let draw_status = |ui: &mut egui::Ui| match &m.state {
                 EncState::Failed(_) => ui.colored_label(RED, text),
                 EncState::Stale(_) | EncState::Blocked(_) => ui.colored_label(AMBER, text),
                 _ => ui.label(text),
             };
+            if m.state.rdo_notice().is_some() {
+                ui.vertical(|ui| {
+                    draw_status(ui);
+                    ui.label(Arc::clone(&RDO_NOTICE));
+                });
+            } else {
+                draw_status(ui);
+            }
         }
     });
 }

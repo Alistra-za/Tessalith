@@ -152,6 +152,7 @@ mod tests {
         let out = Arc::new(preview::PreviewOut {
             note: None,
             result: engine::session::PreviewResult {
+                rdo_skipped: false,
                 source: engine::session::SourcePreview {
                     first_level: 0,
                     dims: vec![(1, 1)],

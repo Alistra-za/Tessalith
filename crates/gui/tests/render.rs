@@ -215,6 +215,7 @@ fn encoded(format: Format, w: u32, h: u32, block: &[u8], decoded: [f32; 4]) -> P
     PreviewOut {
         note: None,
         result: PreviewResult {
+            rdo_skipped: false,
             source: SourcePreview {
                 first_level: 0,
                 dims: vec![(w, h)],

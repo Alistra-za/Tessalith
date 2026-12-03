@@ -69,7 +69,22 @@ pub fn compress_frame_independent(src: &[u8], dst: &mut Vec<u8>) -> Result<usize
     compress(src, dst, true)
 }
 
-/// The one frame compressor behind both public functions; `independent` picks the block mode.
+/// An entry decoding to more than this many bytes is stored as an LZ4 frame of independent 64 KiB blocks.
+/// The Faster Archives mod decodes these blocks in parallel (Note IK10, owner: "Default on cheaper form, 3.3").
+pub const INDEPENDENT_ABOVE: usize = 256 * 1024;
+
+/// Appends the frame Pack stores for one BSA entry and returns the bytes appended.
+/// Calls [`compress_frame_independent`] above [`INDEPENDENT_ABOVE`] and [`compress_frame`] otherwise.
+/// `src` is the whole entry. The RDO guard prices with the same rule (Note LP).
+pub fn compress_entry(src: &[u8], dst: &mut Vec<u8>) -> Result<usize, Error> {
+    if src.len() > INDEPENDENT_ABOVE {
+        compress_frame_independent(src, dst)
+    } else {
+        compress_frame(src, dst)
+    }
+}
+
+/// The shared frame compressor. `independent` picks the block mode.
 fn compress(src: &[u8], dst: &mut Vec<u8>, independent: bool) -> Result<usize, Error> {
     let mode = c_int::from(independent);
     // SAFETY: pure arithmetic on `src.len()` and the block mode.

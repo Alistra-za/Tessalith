@@ -211,6 +211,37 @@ fn read_all(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 const DIFFUSE: [&str; 2] = ["--set", "subtype=diffuse"];
 
 #[test]
+fn set_encoder_rdo_is_accepted_and_off_changes_nothing() {
+    let fx = Fx::new();
+    fx.rgb("wall.png");
+
+    let baseline = fx.convert_to("baseline", &DIFFUSE);
+    assert_eq!(code(&baseline), 0, "{}", text(&baseline.stderr));
+    fx.project_config("[defaults.encoder]\nrdo = \"balanced\"\n");
+    let inherited = fx.convert(&["--dry-run", "--set", "subtype=diffuse"]);
+    assert_eq!(code(&inherited), 0, "{}", text(&inherited.stderr));
+    assert_eq!(
+        planned(&inherited)["wall.png"]["profile"]["encoder"]["rdo"],
+        "balanced"
+    );
+
+    let off = fx.convert(&["--set", "subtype=diffuse", "--set", "encoder.rdo=off"]);
+    assert_eq!(code(&off), 0, "{}", text(&off.stderr));
+    assert_eq!(
+        std::fs::read(fx.dds("textures/a/wall.dds")).unwrap(),
+        std::fs::read(fx.p("baseline/textures/a/wall.dds")).unwrap()
+    );
+    assert!(planned(&off)["wall.png"]["profile"]["encoder"]
+        .get("rdo")
+        .is_none());
+
+    let invalid = fx.convert(&["--set", "encoder.rdo=fast"]);
+    assert_eq!(code(&invalid), 2, "{}", text(&invalid.stderr));
+    let stderr = text(&invalid.stderr);
+    assert!(stderr.contains("encoder.rdo"), "{stderr}");
+}
+
+#[test]
 fn user_config_then_project_config_then_set_decide_the_format() {
     let fx = Fx::new();
     fx.rgb("wall.png");
@@ -2462,6 +2493,75 @@ fn ev_property_reencodes_only_matching_outputs() {
     ));
     assert_eq!(code(&o), 0, "{}", text(&o.stderr));
     assert_eq!(counts(&o), (2, 0));
+}
+
+#[test]
+fn ev_property_rdo_reencodes_only_rdo_outputs() {
+    let fx = Fx::new();
+    fx.rgb("a.png");
+    fx.rgb("b.png");
+    let args = with(
+        &DIFFUSE,
+        &[
+            "--set",
+            "file:**/*.png.format=bc7",
+            "--set",
+            "file:**/*.png.alpha.policy=remove",
+            "--set",
+            "file:**/a.png.encoder.rdo=balanced",
+        ],
+    );
+    let o = fx.convert(&args);
+    assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+    assert_eq!(counts(&o), (2, 0));
+
+    let path = fx.dds("_sdc/manifest.jsonl");
+    let read = || {
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let mark_old_rdo = |name: &str| {
+        let mut records = read();
+        for record in &mut records {
+            if record["output"] == name {
+                record["rdo"] = "older-rdo".into();
+            }
+        }
+        let lines: Vec<_> = records.iter().map(Value::to_string).collect();
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+    };
+    let initial = read();
+    mark_old_rdo("textures/a/a.dds");
+    older_encode(&fx, &["b.dds"]);
+    let scoped = with(&args, &["--ev", "--property", "rdo"]);
+    let o = fx.convert(&scoped);
+    assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+    assert_eq!(counts(&o), (1, 1));
+    let records = read();
+    let a = |records: &[Value]| {
+        records
+            .iter()
+            .rev()
+            .find(|record| record["output"] == "textures/a/a.dds")
+            .unwrap()["rdo"]
+            .clone()
+    };
+    assert!(a(&initial).is_string());
+    assert_eq!(a(&records), a(&initial));
+    assert_eq!(records.len(), initial.len() + 1);
+
+    // A record by itself scopes in a job that no longer expects an RDO identity.
+    mark_old_rdo("textures/a/b.dds");
+    let o = fx.convert(&scoped);
+    assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+    assert_eq!(counts(&o), (1, 1));
+    let records = read();
+    let b = records.last().unwrap();
+    assert_eq!(b["output"], "textures/a/b.dds");
+    assert!(b.get("rdo").is_none());
 }
 
 #[test]

@@ -468,6 +468,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bcrdo"
+version = "3.3.0"
+dependencies = [
+ "bcdec_rs",
+ "bcenc",
+ "hex",
+ "lz4f",
+ "rayon",
+ "sha2",
+ "texcore",
+]
+
+[[package]]
 name = "bit-set"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1109,6 +1122,7 @@ version = "3.3.0"
 dependencies = [
  "bcdec_rs",
  "bcenc",
+ "bcrdo",
  "encoders-sys",
  "engine",
  "flate2",
@@ -1117,6 +1131,7 @@ dependencies = [
  "hex",
  "humantime",
  "image",
+ "lz4f",
  "nif",
  "rayon",
  "same-file",

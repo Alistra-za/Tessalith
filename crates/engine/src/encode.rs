@@ -1,7 +1,8 @@
 //! Compress (spec §5.6): one block row per rayon task; bc7e gets at most 64 blocks per call.
 //!
-//! Output is a pure function of the input: every block is encoded independently from its own 16
-//! texels, so the bytes do not depend on the rayon thread count or on band scheduling.
+//! Every block is encoded independently from its own 16 texels. RDO (Note LP) runs afterwards in
+//! `pipeline::encode_levels` and couples blocks within stream units fixed by the full DDS layout.
+//! The resulting bytes are independent of rayon thread count and scheduling.
 use crate::config::*;
 use crate::grass::{unit_err, CS_GRASS_THRESHOLD, GRASS_GUARD_MARGIN};
 use crate::profile::{self, Stage as Timing};

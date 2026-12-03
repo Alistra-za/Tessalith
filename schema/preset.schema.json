@@ -411,6 +411,10 @@
         },
         "perceptual": {
           "type": "boolean"
+        },
+        "rdo": {
+          "$ref": "#/$defs/RdoLevel",
+          "description": "Archive size (Note LP): the RDO pass after the encode, priced as Pack stores the file, at the class's measured\nlambda. Not serialised at `off`, so existing profile hashes hold."
         }
       },
       "required": [
@@ -982,6 +986,10 @@
         },
         "perceptual": {
           "type": "boolean"
+        },
+        "rdo": {
+          "$ref": "#/$defs/RdoLevel",
+          "description": "Archive size (Note LP): the RDO pass after the encode, priced as Pack stores the file, at the class's measured\nlambda. Not serialised at `off`, so existing profile hashes hold."
         }
       },
       "type": "object"
@@ -1288,6 +1296,15 @@
         "packing"
       ],
       "type": "object"
+    },
+    "RdoLevel": {
+      "enum": [
+        "off",
+        "light",
+        "balanced",
+        "strong"
+      ],
+      "type": "string"
     },
     "ResizeMode": {
       "enum": [

@@ -28,6 +28,7 @@ Every row writes keys of the texture's `[files]` entry; their values are in [Pro
 | Format | `format` |
 | Input content, DDS tag (under Compression) | `color.content`, `color.tag` |
 | Effort | The search setting of the texture's format: [below](#effort) |
+| **Compression** / **Archive size** | Per-texture [`encoder.rdo`](Project-Config-Fields.md#encoder) override. If the level has no effect, the row shows why. <!-- D:LP8 --> |
 | BC7 or BC1/BC3 weighting | `encoder.perceptual`, `encoder.bc7_weights`, `encoder.bc1_weights` |
 | Channel guard (BC7) | `encoder.channel_guard.r`, `.g`, `.b` and `alpha.exact_opaque`: [below](#channel-guard) |
 | DDS header | `header` |

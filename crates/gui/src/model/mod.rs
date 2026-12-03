@@ -72,9 +72,9 @@ use crate::worker::{
 };
 use engine::api::{BatchRequest, CancelToken};
 use engine::codes::Code;
-use engine::config::{AlphaPolicy, GreenConvention, Subtype, Target};
+use engine::config::{AlphaPolicy, GreenConvention, RdoLevel, Subtype, Target};
 use engine::policy::{AcceptSuggestions, SourceStamp};
-use engine::presets::ConfigFile;
+use engine::presets::{default_preset_for, ConfigFile, PresetRegistry};
 use engine::session::{Session, Thumbnail};
 use items::*;
 use serde_json::json;
@@ -821,6 +821,12 @@ enum FilesSave {
     Stashed,
 }
 
+/// The Settings default below the project. A missing level means it varies by texture type.
+pub(crate) struct InheritedRdo {
+    pub(crate) level: Option<RdoLevel>,
+    pub(crate) source: &'static str,
+}
+
 pub struct AppModel {
     /// The file pickers (Task 6); one dialog at a time, shared with the sub-models.
     pub picker: picker::Picker,
@@ -928,6 +934,8 @@ pub struct AppModel {
     pub json_editor_popped: bool,
     /// Note JI1: the Settings tab is open (a centre tab, or its own window when popped out, as Presets).
     pub settings_tab_open: bool,
+    /// Refreshed when Settings opens and when a full plan lands while it is open.
+    pub(crate) inherited_rdo: Option<InheritedRdo>,
     pub settings_tab_popped: bool,
     /// Reveal the front centre tab in the main window, including a Selection requested by a popped tool.
     pub reveal_centre: bool,
@@ -1428,6 +1436,7 @@ impl AppModel {
             presets_popped: false,
             json_editor_popped: false,
             settings_tab_open: false,
+            inherited_rdo: None,
             settings_tab_popped: false,
             reveal_centre: false,
             centre_over_meshes: false,
@@ -1923,17 +1932,7 @@ impl AppModel {
         req.target = None;
         req.recursive = true;
         req.accept = self.accept;
-        req.project_config_inline = Some(if project.read_only() {
-            ConfigFile::default()
-        } else {
-            let mut c = project.config().unwrap_or_default();
-            // AM14: a preset that no longer exists is left out, so the plan runs on the fallback; Note FC1: the
-            // export is blocked by a row until another preset is chosen.
-            if self.missing_preset_id.is_some() {
-                c.preset = None;
-            }
-            c
-        });
+        req.project_config_inline = Some(self.project_config_for_plan(project).unwrap_or_default());
         req.user_config.clone_from(&self.user_config);
         req.user_presets.clone_from(&self.user_presets);
         let (edits, paths) = sets::plan_outputs(self, &sets::views(self), game);
@@ -4393,6 +4392,9 @@ impl AppModel {
         let paths_changed = self.slot_paths != self.pending_slot_paths;
         self.slot_paths = std::mem::take(&mut self.pending_slot_paths);
         self.target = view.target;
+        if self.settings_tab_open {
+            self.inherited_rdo = self.read_inherited_rdo();
+        }
         self.input_count = view.input_count;
         let old_items = std::mem::replace(&mut self.items, view.items);
         self.request_dds_thumbs();
@@ -6229,6 +6231,7 @@ impl AppModel {
 
     /// "Settings…" (Note JI1): open the Settings tab, in front of the centre or in its own window when popped out.
     pub fn open_settings_tab(&mut self) {
+        self.inherited_rdo = self.read_inherited_rdo();
         self.settings_tab_open = true;
         if !self.settings_tab_popped {
             self.centre_tab = CentreTab::Settings;
@@ -6350,6 +6353,109 @@ impl AppModel {
 
     pub fn set_target(&mut self, t: Target) {
         self.edit("Mode", move |p| p.set_target(t));
+    }
+
+    fn project_config_for_plan(&self, project: &ProjectDoc) -> Result<ConfigFile, String> {
+        if project.read_only() {
+            return Ok(ConfigFile::default());
+        }
+        let mut config = project.config()?;
+        // AM14, FC1: plan with the fallback while the missing preset blocks export.
+        if self.missing_preset_id.is_some() {
+            config.preset = None;
+        }
+        Ok(config)
+    }
+
+    /// Pick the project's Archive size in one undo step.
+    pub fn set_rdo(&mut self, level: RdoLevel) {
+        let Some(project) = self.project.as_ref().filter(|p| !p.read_only()) else {
+            return;
+        };
+        let value = if level.is_off() && self.rdo_set_below_project(project) == Some(false) {
+            None
+        } else {
+            Some(level)
+        };
+        self.edit("Archive size", move |p| p.set_rdo_default(value));
+    }
+
+    fn rdo_set_below_project(&self, project: &ProjectDoc) -> Option<bool> {
+        let (registry, project, user) = self.rdo_layers(project)?;
+        engine::rdo::set_below_project(&registry, self.target, Some(&project), user.as_ref()).ok()
+    }
+
+    fn rdo_layers(
+        &self,
+        project: &ProjectDoc,
+    ) -> Option<(PresetRegistry, ConfigFile, Option<ConfigFile>)> {
+        let user = match self.user_config.as_deref() {
+            Some(path) if path.try_exists().ok()? => Some(ConfigFile::load(path).ok()?),
+            _ => None,
+        };
+        let project = self.project_config_for_plan(project).ok()?;
+        let mut registry = PresetRegistry::builtin().ok()?;
+        if let Some(dir) = &self.user_presets {
+            registry.add_dir(dir);
+        }
+        Some((registry, project, user))
+    }
+
+    fn read_inherited_rdo(&self) -> Option<InheritedRdo> {
+        let (registry, project, user) = self.rdo_layers(self.project.as_ref()?)?;
+        let preset = engine::api::chosen_preset(None, Some(&project), user.as_ref());
+        let chain = registry
+            .chain(
+                preset
+                    .as_deref()
+                    .unwrap_or_else(|| default_preset_for(self.target)),
+            )
+            .ok()?;
+        let read_level = |patch: &serde_json::Value| {
+            let key = patch.pointer("/encoder/rdo")?.as_str()?;
+            fields::RDO_LEVELS
+                .into_iter()
+                .find_map(|(level, id, _)| (key == id).then_some(level))
+        };
+
+        let mut from_user = false;
+        let mut from_preset = false;
+        let mut levels = Subtype::ALL.iter().map(|subtype| {
+            if let Some(level) = user.as_ref().and_then(|user| {
+                user.subtypes
+                    .get(subtype)
+                    .and_then(read_level)
+                    .or_else(|| read_level(&user.defaults))
+            }) {
+                from_user = true;
+                return level;
+            }
+            if let Some(level) = PresetRegistry::layers_of(&chain, *subtype)
+                .iter()
+                .rev()
+                .find_map(|(_, patch)| read_level(patch))
+            {
+                from_preset = true;
+                return level;
+            }
+            RdoLevel::Off
+        });
+        let first = levels.next()?;
+        let mut uniform = true;
+        // Visit every subtype to collect sources, even after two levels differ.
+        for level in levels {
+            uniform &= level == first;
+        }
+        let source = match (from_user, from_preset) {
+            (true, true) => "from user config and preset",
+            (true, false) => "from user config",
+            (false, true) => "from preset",
+            (false, false) => return None,
+        };
+        Some(InheritedRdo {
+            level: uniform.then_some(first),
+            source,
+        })
     }
 
     /// Note JI6: remove unmatched `[files]` entries (ones that name no file in the checked mode) in one undo step, and

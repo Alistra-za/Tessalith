@@ -2557,7 +2557,8 @@ fn compress_one(
         }
         Recipe::Pack | Recipe::Create(_) => {
             // The length read, which is the length the entry declares, not the size the walk saw.
-            let frame = lz4_frame(&data).map_err(|e| PackError::Compress {
+            let mut frame = Vec::new();
+            lz4f::compress_entry(&data, &mut frame).map_err(|e| PackError::Compress {
                 name: c.name.clone(),
                 msg: e.to_string(),
             })?;
@@ -2572,23 +2573,6 @@ fn compress_one(
             Ok(Some((frame, body)))
         }
     }
-}
-
-/// An entry decoding to more than this many bytes is stored as an LZ4 frame of independent 64 KiB blocks, which the
-/// Faster Archives mod decodes in parallel; up to it the entry keeps `lz4f::compress_frame` (owner, "Default on cheaper
-/// form, 3.3"; Note IK10).
-pub(crate) const INDEPENDENT_ABOVE: usize = 256 * 1024;
-
-/// One LZ4 frame of `data` by the IK10 rule: independent blocks above `INDEPENDENT_ABOVE` bytes.
-pub(crate) fn lz4_frame(data: &[u8]) -> Result<Vec<u8>, lz4f::Error> {
-    let mut frame = Vec::new();
-    let compress = if data.len() > INDEPENDENT_ABOVE {
-        lz4f::compress_frame_independent
-    } else {
-        lz4f::compress_frame
-    };
-    compress(data, &mut frame)?;
-    Ok(frame)
 }
 
 /// A finished archive in `_sdc\tmp\`: its slot, how many of its files are LZ4 frames and stored, and its header's
@@ -3192,10 +3176,14 @@ mod tests {
             assert_eq!(f[0..4], [0x04, 0x22, 0x4D, 0x18], "LZ4 frame magic");
             f[4] & 0x20 != 0
         };
-        for (len, want) in [(INDEPENDENT_ABOVE, false), (INDEPENDENT_ABOVE + 1, true)] {
+        for (len, want) in [
+            (lz4f::INDEPENDENT_ABOVE, false),
+            (lz4f::INDEPENDENT_ABOVE + 1, true),
+        ] {
             assert_eq!(len, if want { 262_145 } else { 262_144 });
             let data: Vec<u8> = run.iter().copied().cycle().take(len).collect();
-            let frame = lz4_frame(&data).unwrap();
+            let mut frame = Vec::new();
+            lz4f::compress_entry(&data, &mut frame).unwrap();
             assert_eq!(
                 independent(&frame),
                 want,

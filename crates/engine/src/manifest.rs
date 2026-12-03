@@ -374,6 +374,9 @@ pub struct ManifestRecord {
     /// the decoder model the batch chose; `None` in records written before the field existed.
     #[serde(default)]
     pub bc1_model: Option<String>,
+    /// Note LP: [`crate::rdo::RDO_ENCODE_ID`] when RDO ran on this output (class and level set); absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rdo: Option<String>,
     /// The set's shader and why (M6 spec §4.4); `None` in records written before shaders existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shader: Option<crate::shader::ShaderPick>,
@@ -410,6 +413,7 @@ pub struct ManifestEntry {
     pub encoders: Option<EncoderVersions>,
     pub preset: Option<PresetRef>,
     pub bc1_model: Option<String>,
+    pub rdo: Option<String>,
     pub output_stamp: Option<crate::policy::SourceStamp>,
     /// `ManifestRecord::output_sha256`.
     pub output_sha256: Option<String>,
@@ -457,6 +461,7 @@ impl ManifestEntry {
             encoders: lenient(&raw, "encoders"),
             preset: lenient(&raw, "preset"),
             bc1_model: lenient(&raw, "bc1_model"),
+            rdo: lenient(&raw, "rdo"),
             output_stamp: lenient(&raw, "output_stamp"),
             output_sha256: lenient(&raw, "output_sha256"),
             copied_from: lenient(&raw, "copied_from"),
@@ -990,6 +995,7 @@ mod tests {
             spelling: Some(ManifestSpelling::Exact),
             validation: Default::default(),
             bc1_model: None,
+            rdo: None,
             shader: None,
             output_stamp: None,
             output_sha256: None,

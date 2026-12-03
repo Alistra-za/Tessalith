@@ -147,6 +147,9 @@ The GUI accepts High suggestions and writes each into `sdc.toml` as a `[files]` 
 # Every texture at fast effort
 sdc convert src --recursive --accept-suggestions high --set encoder.effort=fast
 
+# Trade texture quality for smaller BSAs
+sdc convert src --recursive --accept-suggestions high --set encoder.rdo=balanced
+
 # All diffuse maps as BC1 (a diffuse that keeps its alpha then raises FMT-BC1-ALPHA)
 sdc convert src --recursive --accept-suggestions high --set subtype:diffuse.format=bc1
 
@@ -283,6 +286,9 @@ sdc convert src --recursive --accept-suggestions high --on-existing if-changed -
 
 # A fix to alpha mipmaps: only cutout outputs that have mips
 sdc convert src --recursive --accept-suggestions high --on-existing if-changed --ev --property cutout,mips
+
+# An RDO table change: only outputs that use or used RDO
+sdc convert src --recursive --accept-suggestions high --on-existing if-changed --ev --property rdo
 ```
 
 Notice: a comma list means all of its words, so `cutout,mips` is a cutout output that also has mips. A second `--property` adds an alternative, so `--property bc1 --property bc3` is BC1 or BC3. `--ev` alone encodes every output of an older encode version. `--property` without `--ev` exits 2.
@@ -295,6 +301,7 @@ Notice: a comma list means all of its words, so `cutout,mips` is a cutout output
 | `alpha` | It stores alpha: the alpha policy isn't `remove` and the format has an alpha channel (BC1 only with 1-bit alpha). A `data` alpha, such as a parallax height, counts. |
 | `cutout` | It has `alpha` and the game alpha-tests it: a `cutout` or `cutout_blend` policy, or `blend` written as 1-bit-alpha BC1. |
 | `mips` | The written file has more than one mip level, as its manifest record says. A record that doesn't say how many levels the file has counts as having mips, so `--ev` encodes it again rather than keep it by mistake. |
+| `rdo` | Its resolved profile has a measured RDO level or its manifest records an RDO encode ID. <!-- D:LP6 --> |
 | a texture type (`diffuse`, `normal`, ...) | Its texture type is that one, spelled as `--set subtype=` takes it ([the types](Texture-Types.md#types-what-each-file-becomes)). |
 
 - Case doesn't matter and spaces around a word are trimmed: `" BC1 , Mips "` works.

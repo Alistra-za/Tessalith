@@ -19,7 +19,7 @@ pub(crate) const BC3_STORAGE_LABEL: &str = "BC1 (from BC3)";
 
 /// The editable fields, with the label each row shows (Note JI3: the drawer's DDS header and Size rows included). The
 /// panel draws them by group (`panel_groups::panel_group`, in `PanelGroup::ALL` order), in this order within a group.
-pub const FIELDS: [(&str, &str); 21] = [
+pub const FIELDS: [(&str, &str); 22] = [
     ("subtype", "Texture type"),
     // Note IA2: shown only for `msn` (`hidden_reason`).
     (MSN_SOURCE, "Baked in"),
@@ -40,6 +40,7 @@ pub const FIELDS: [(&str, &str); 21] = [
     (WEIGHTING, "BC7 weighting"),
     // Note NF4: BC1 and BC3 pick Perceptual or Channel weighted here (`hidden_reason`), as BC7 does in its row.
     (BC1_WEIGHTING, BC1_WEIGHTING_LABEL),
+    ("encoder.rdo", "Archive size"),
     // Task 6g (Note LR, LR8): R, G, B and A in one row, over `GUARD_FIELDS`.
     (CHANNEL_GUARD, "Channel guard"),
     ("header", "DDS header"),
@@ -48,6 +49,23 @@ pub const FIELDS: [(&str, &str); 21] = [
     ("resize_relative_to", "Relative to"),
     ("resize_floor", "Size floor"),
 ];
+
+pub(crate) const RDO_LEVELS: [(RdoLevel, &str, &str); 4] = [
+    (RdoLevel::Off, "off", "Off"),
+    (RdoLevel::Light, "light", "Light"),
+    (RdoLevel::Balanced, "balanced", "Balanced"),
+    (RdoLevel::Strong, "strong", "Strong"),
+];
+
+pub(crate) fn rdo_id(level: RdoLevel) -> &'static str {
+    RDO_LEVELS[level as usize].1
+}
+
+pub(crate) fn rdo_label(level: RdoLevel) -> &'static str {
+    RDO_LEVELS[level as usize].2
+}
+
+pub(crate) const RDO_HELP: &str = "Makes textures pack smaller in a BSA for a small, measured quality loss. Balanced stops where more loss stops paying off. Off writes the textures as before.";
 
 /// The model-space normal's baker row (Note IA2), in the Normal map group.
 pub const MSN_SOURCE: &str = "channels.msn_source";
@@ -641,6 +659,7 @@ pub fn field_lock(target: Target, p: &Profile, field: &str) -> Option<&'static s
 /// are never locked, so Copy settings still carries them (Note FM44).
 pub fn no_effect_reason(p: &Profile, field: &str) -> Option<&'static str> {
     match field {
+        "encoder.rdo" => rdo_no_effect_reason(p),
         "resize" | "resize_relative_to" | "resize_floor" if p.subtype == Subtype::Cubemap => {
             Some("no effect on a cubemap: Face size sizes it")
         }
@@ -649,6 +668,47 @@ pub fn no_effect_reason(p: &Profile, field: &str) -> Option<&'static str> {
         }
         _ => None,
     }
+}
+
+fn rdo_no_effect_reason(p: &Profile) -> Option<&'static str> {
+    use engine::rdo::{class, predicted};
+
+    if let Some(class) = class(p) {
+        return RDO_LEVELS
+            .iter()
+            .all(|&(level, _, _)| predicted(class, level).is_none())
+            .then_some("no effect: no measured level for this texture type");
+    }
+    let category = p.subtype.category();
+    if matches!(category, Category::Grayscale | Category::Hdr)
+        || matches!(
+            p.subtype,
+            Subtype::ComplexMaterial | Subtype::ComplexGrass | Subtype::Cubemap
+        )
+    {
+        return Some("no effect: not used for this texture type");
+    }
+    let supported_format = match p.format {
+        Format::Bc7 => true,
+        Format::Bc1 => {
+            category == Category::Color
+                && p.alpha.policy == AlphaPolicy::Remove
+                && !p.bc1_one_bit_alpha()
+        }
+        Format::Bc3 => category == Category::Color && p.alpha.policy != AlphaPolicy::Remove,
+        _ => false,
+    };
+    if !supported_format {
+        return Some("no effect: not used for this format");
+    }
+    if p.encoder.perceptual {
+        return Some("no effect: not used with Perceptual");
+    }
+    if p.format == Format::Bc7 && !matches!(p.encoder.bc7_weights, None | Some(Bc7Weights::Linear))
+    {
+        return Some("no effect: not used with BC7 weighting");
+    }
+    Some("no effect: not used for this format")
 }
 
 /// Hover text of the "Enable parallax" check box (DECISIONS AH2).
@@ -743,6 +803,7 @@ pub fn field_help(field: &str) -> Option<&'static str> {
         }
         "encoder.bc45_search_radius" => "How long the encoder searches. On BC4 and BC5 it sets how widely it searches for endpoints: Fast a radius of 4, Default 5, Slowest 10. Max runs the Slowest search, then tries every endpoint pair near the block's values; it takes longer for a small gain.",
         "encoder.bc1_search" => "How long the encoder searches. On BC1 it sets the colour search: Fast takes a fraction of the time and is a little less exact; use it for previews.",
+        "encoder.rdo" => RDO_HELP,
         BC3_SEARCH => "How long the encoder searches. On BC3 it sets both the BC1 colour search and the BC4 alpha radius. Fast is quick and a little less exact, Slowest searches the alpha at radius 10, and Max also tries every alpha endpoint pair near the block's values.",
         "header" => "The form of the DDS header. Auto writes a legacy header for BC1, BC3 and RGBA8 without the _SRGB tag, and the DX10 header for everything else.",
         "resize" => "Halves both sides once, twice or three times, while the longer side stays at or above the size floor.",
@@ -827,6 +888,7 @@ pub(crate) fn unset_default(field: &str) -> Value {
             Value::from(false)
         }
         "encoder.bc1_search" => Value::from("default"),
+        "encoder.rdo" => Value::from("off"),
         MSN_SOURCE => Value::from("skyrim"),
         _ => Value::Null,
     }

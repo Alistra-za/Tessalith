@@ -24,6 +24,15 @@ const FORMATS: [Format; 11] = [
 /// The error of a comma list that can never hold.
 const NEVER_HOLDS: &str = "a comma list must all hold; repeat --property for alternatives";
 
+/// The recorded side of a property check.
+#[derive(Clone, Copy)]
+pub struct Recorded {
+    /// The written mip count, if the record has it.
+    pub levels: Option<u32>,
+    /// Whether the record carries an RDO identity.
+    pub rdo: bool,
+}
+
 /// One `--property` word, decided per output from its profile and its record.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -39,6 +48,8 @@ pub enum Property {
     Cutout,
     /// The written file has more than one mip level.
     Mips,
+    /// The job has an RDO lambda or its output has a recorded RDO identity.
+    Rdo,
     /// The output's texture type, by its `Subtype::id`.
     Subtype(Subtype),
 }
@@ -51,6 +62,7 @@ impl Property {
             "alpha" => return Some(Property::Alpha),
             "cutout" => return Some(Property::Cutout),
             "mips" => return Some(Property::Mips),
+            "rdo" => return Some(Property::Rdo),
             _ => {}
         }
         if let Ok(f) = serde_json::from_value(serde_json::Value::String(w.clone())) {
@@ -59,12 +71,17 @@ impl Property {
         Subtype::from_id(&w).map(Property::Subtype)
     }
 
-    /// Every property, formats first, then `alpha`, `cutout`, `mips`, then the texture types.
+    /// Every property, formats first, then `alpha`, `cutout`, `mips`, `rdo`, then the texture types.
     fn all() -> Vec<Property> {
         FORMATS
             .into_iter()
             .map(Property::Format)
-            .chain([Property::Alpha, Property::Cutout, Property::Mips])
+            .chain([
+                Property::Alpha,
+                Property::Cutout,
+                Property::Mips,
+                Property::Rdo,
+            ])
             .chain(Subtype::ALL.into_iter().map(Property::Subtype))
             .collect()
     }
@@ -74,9 +91,9 @@ impl Property {
         Self::all().into_iter().map(String::from).collect()
     }
 
-    /// Whether the output holds the property. `p` is the job's profile; `levels` is the record's
-    /// `validation.levels` (the written file's mip count), `None` when the record lacks it, which `mips` counts in.
-    pub fn holds(&self, p: &Profile, levels: Option<u32>) -> bool {
+    /// Whether the output holds the property for its job profile and record.
+    /// `mips` includes records without a written mip count.
+    pub fn holds(&self, p: &Profile, recorded: Recorded) -> bool {
         let alpha = || {
             p.alpha.policy != AlphaPolicy::Remove
                 && if p.format == Format::Bc1 {
@@ -96,7 +113,8 @@ impl Property {
                         AlphaPolicy::Data | AlphaPolicy::Remove => false,
                     }
             }
-            Property::Mips => levels.is_none_or(|n| n > 1),
+            Property::Mips => recorded.levels.is_none_or(|n| n > 1),
+            Property::Rdo => recorded.rdo || crate::rdo::lambda(p).is_some(),
             Property::Subtype(s) => p.subtype == *s,
         }
     }
@@ -109,6 +127,7 @@ impl From<Property> for String {
             Property::Alpha => "alpha".into(),
             Property::Cutout => "cutout".into(),
             Property::Mips => "mips".into(),
+            Property::Rdo => "rdo".into(),
             Property::Subtype(s) => s.id().to_owned(),
         }
     }
@@ -165,8 +184,8 @@ impl PropertyGroup {
     }
 
     /// Every word holds for the output.
-    fn holds(&self, p: &Profile, levels: Option<u32>) -> bool {
-        self.0.iter().all(|w| w.holds(p, levels))
+    fn holds(&self, p: &Profile, recorded: Recorded) -> bool {
+        self.0.iter().all(|w| w.holds(p, recorded))
     }
 }
 
@@ -254,12 +273,12 @@ impl EvScope {
         Ok(EvScope::Matching(PropertyGroups(groups)))
     }
 
-    /// Whether an older-encode-version output with profile `p` and recorded mip count `levels` is re-encoded.
-    pub fn covers(&self, p: &Profile, levels: Option<u32>) -> bool {
+    /// Whether an older-encode-version output is re-encoded given its job profile and record.
+    pub fn covers(&self, p: &Profile, recorded: Recorded) -> bool {
         match self {
             EvScope::Off => false,
             EvScope::All => true,
-            EvScope::Matching(groups) => groups.0.iter().any(|g| g.holds(p, levels)),
+            EvScope::Matching(groups) => groups.0.iter().any(|g| g.holds(p, recorded)),
         }
     }
 }
@@ -268,12 +287,16 @@ impl EvScope {
 mod tests {
     use super::*;
     use crate::api::BatchRequest;
-    use crate::config::{MipKeyword, MipLevels, Target};
+    use crate::config::{MipKeyword, MipLevels, RdoLevel, Target};
     use crate::presets::PresetRegistry;
     use std::collections::BTreeSet;
 
     fn group(s: &str) -> PropertyGroup {
         s.parse().unwrap()
+    }
+
+    fn recorded(levels: Option<u32>) -> Recorded {
+        Recorded { levels, rdo: false }
     }
 
     fn profile(format: Format, policy: AlphaPolicy) -> Profile {
@@ -307,6 +330,7 @@ mod tests {
             "alpha",
             "cutout",
             "mips",
+            "rdo",
             "bc1",
             "bc6h_uf16",
             "diffuse",
@@ -318,7 +342,7 @@ mod tests {
 
     #[test]
     fn alpha_needs_a_format_that_stores_it() {
-        let holds = |p: &Profile, w: &str| Property::parse(w).unwrap().holds(p, Some(5));
+        let holds = |p: &Profile, w: &str| Property::parse(w).unwrap().holds(p, recorded(Some(5)));
         assert!(!holds(&profile(Format::Bc5, AlphaPolicy::Blend), "alpha"));
         assert!(holds(&profile(Format::Bc7, AlphaPolicy::Data), "alpha"));
         assert!(!holds(&profile(Format::Bc7, AlphaPolicy::Data), "cutout"));
@@ -339,9 +363,9 @@ mod tests {
     fn a_bc3_request_stored_as_bc1_has_only_the_bc1_format_property() {
         let mut p = profile(Format::Bc1, AlphaPolicy::Remove);
         p.format_requested = Some(Format::Bc3);
-        assert!(group("bc1").holds(&p, Some(7)));
-        assert!(!group("bc3").holds(&p, Some(7)));
-        assert!(!group("alpha").holds(&p, Some(7)));
+        assert!(group("bc1").holds(&p, recorded(Some(7))));
+        assert!(!group("bc3").holds(&p, recorded(Some(7))));
+        assert!(!group("alpha").holds(&p, recorded(Some(7))));
     }
 
     /// `mips` reads the record's level count, never the profile's `mips.levels`.
@@ -350,27 +374,52 @@ mod tests {
         let mut p = profile(Format::Bc7, AlphaPolicy::Remove);
         p.mips.levels = MipLevels::Keyword(MipKeyword::Full);
         let mips = Property::Mips;
-        assert!(!mips.holds(&p, Some(1)), "a 1x1 output with a full chain");
-        assert!(mips.holds(&p, Some(2)));
-        assert!(mips.holds(&p, None), "a record without levels is in scope");
+        assert!(
+            !mips.holds(&p, recorded(Some(1))),
+            "a 1x1 output with a full chain"
+        );
+        assert!(mips.holds(&p, recorded(Some(2))));
+        assert!(
+            mips.holds(&p, recorded(None)),
+            "a record without levels is in scope"
+        );
         p.mips.levels = MipLevels::Keyword(MipKeyword::None);
-        assert!(mips.holds(&p, Some(7)));
+        assert!(mips.holds(&p, recorded(Some(7))));
+    }
+
+    #[test]
+    fn rdo_holds_on_either_side() {
+        let mut p = profile(Format::Bc7, AlphaPolicy::Remove);
+        p.encoder.rdo = RdoLevel::Balanced;
+        assert!(Property::Rdo.holds(&p, recorded(None)));
+        p.subtype = Subtype::ComplexMaterial;
+        assert!(Property::Rdo.holds(
+            &p,
+            Recorded {
+                rdo: true,
+                ..recorded(None)
+            }
+        ));
+        assert!(!Property::Rdo.holds(&p, recorded(None)));
     }
 
     #[test]
     fn covers() {
         let bc7_cut = profile(Format::Bc7, AlphaPolicy::Cutout);
         let bc1 = profile(Format::Bc1, AlphaPolicy::Remove);
-        assert!(!EvScope::Off.covers(&bc7_cut, Some(7)));
-        assert!(EvScope::All.covers(&bc1, Some(1)));
+        assert!(!EvScope::Off.covers(&bc7_cut, recorded(Some(7))));
+        assert!(EvScope::All.covers(&bc1, recorded(Some(1))));
         let and = EvScope::matching(vec![group("cutout,mips")]).unwrap();
-        assert!(and.covers(&bc7_cut, Some(7)));
-        assert!(!and.covers(&bc7_cut, Some(1)), "every word must hold");
-        assert!(!and.covers(&bc1, Some(7)));
+        assert!(and.covers(&bc7_cut, recorded(Some(7))));
+        assert!(
+            !and.covers(&bc7_cut, recorded(Some(1))),
+            "every word must hold"
+        );
+        assert!(!and.covers(&bc1, recorded(Some(7))));
         let or = EvScope::matching(vec![group("bc1"), group("cutout,mips")]).unwrap();
-        assert!(or.covers(&bc1, Some(1)));
-        assert!(or.covers(&bc7_cut, Some(7)));
-        assert!(!or.covers(&bc7_cut, Some(1)));
+        assert!(or.covers(&bc1, recorded(Some(1))));
+        assert!(or.covers(&bc7_cut, recorded(Some(7))));
+        assert!(!or.covers(&bc7_cut, recorded(Some(1))));
     }
 
     #[test]

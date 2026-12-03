@@ -220,4 +220,4 @@ Also export needs the `cs` target. A value out of range is an error only when an
 | `keep_metal_brightness` | `false` | | The CM folder gets its own diffuses without the metal darkening. |
 | `keep_metal_strength` | 1.0 | 0–1 | How much of the metal darkening **Keep metal brightness** undoes. |
 
-Every profile field (`alpha.policy`, `mips.filter`, `encoder.effort` and the rest) is on [Project config fields](Project-Config-Fields.md).
+See [Project config fields](Project-Config-Fields.md) for every profile field, including [`encoder.rdo` for Archive size](Project-Config-Fields.md#encoder).

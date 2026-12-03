@@ -252,6 +252,8 @@ mod problems_notes;
 mod problems_rows;
 #[path = "../project.rs"]
 mod project;
+#[path = "../rdo_setting.rs"]
+mod rdo_setting;
 #[path = "../recovery.rs"]
 mod recovery;
 #[path = "../reencode_toggle.rs"]

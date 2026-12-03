@@ -4,11 +4,11 @@
 //!
 //! The caller (`api::Engine::run`) has initialised the encoders with the batch BC1 model, admitted the file
 //! against the memory budget and runs this on its rayon pool under `catch_unwind`; the encode stage's band
-//! parallelism runs on the same pool. Nothing here depends on the thread count: every encoded block is a pure
-//! function of its own texels, so the written bytes are identical for any `--jobs`.
+//! parallelism runs on the same pool. The block encode and the layout of RDO stream units are independent of the
+//! thread count, so the written bytes are identical for any `--jobs`.
 use crate::api::{BatchRequest, CancelToken, LowDetailMode};
 use crate::bake::NormalVariance;
-use crate::config::{Format, Profile, Subtype};
+use crate::config::{Format, Profile, RdoLevel, Subtype};
 use crate::coverage::{coverage_fraction, fit_coverage};
 use crate::dds::{dds_bytes, dds_bytes_cube, resolve_header, DdsDesc};
 use crate::encode::{encode_level, EncodeCtx};
@@ -27,12 +27,14 @@ use crate::policy::{ResolvedJob, SourceStamp};
 use crate::profile::{self, Stage as Timing};
 use crate::publish::{Claim, NotWritten, Observation, Outcome, Written};
 use crate::quantize::{to_encoder_input, EncoderInput};
+use crate::rdo;
 use crate::session::first_level_within;
 use crate::validate::{
     always_validated, validate, ValidationInput, ValidationReport, ValidationSummary,
 };
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FileError {
@@ -537,11 +539,27 @@ fn prepare_then<T>(
     ))
 }
 
+pub(crate) fn dds_desc(p: &Profile, width: u32, height: u32) -> DdsDesc {
+    let srgb = p.srgb_tag();
+    DdsDesc {
+        width,
+        height,
+        format: p.format,
+        srgb,
+        header: resolve_header(p.format, srgb, p.header),
+    }
+}
+
 /// Encode `prep.inputs[i]` at `prep.dims[prep.first_level + i]`, emitting a `Compress` progress event per mip
 /// (`done` 1..=n, carrying `job_key`).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the encode and its progress event context"
+)]
 pub(crate) fn encode_levels(
     prep: &Prepared,
     p: &Profile,
+    rdo: bool,
     cancel: &CancelToken,
     rep: &Reporter,
     job_key: &str,
@@ -551,6 +569,23 @@ pub(crate) fn encode_levels(
     let ectx = EncodeCtx {
         cancel: Some(cancel.flag()),
     };
+    let flag = ectx
+        .cancel
+        .as_ref()
+        .expect("the encode has the caller's cancel flag");
+    let cancelled = || flag.load(Ordering::Relaxed);
+    let active_rdo = if let Some((class, lambda)) = rdo.then(|| rdo::lambda(p)).flatten() {
+        debug_assert!(prep.faces == 1);
+        let (w, h) = prep.dims[0];
+        let layout = rdo::layout(&dds_desc(p, w, h), &prep.dims, p)
+            .map_err(|e| fail(Stage::Write)(e.to_string()))?;
+        Some((class, rdo::spec(p, class, lambda), layout))
+    } else {
+        None
+    };
+    let filter = active_rdo.as_ref().is_some_and(|(class, _, _)| {
+        *class == rdo::RdoClass::Bc1Colour && p.encoder.rdo == RdoLevel::Strong
+    });
     let total = prep.inputs.len() as u32;
     let mut levels = Vec::with_capacity(prep.inputs.len());
     for (i, (inp, &(w, h))) in prep
@@ -560,7 +595,31 @@ pub(crate) fn encode_levels(
         .zip(prep.dims[prep.first_level..].iter().cycle())
         .enumerate()
     {
-        let level = encode_level(inp, w, h, p, &ectx).map_err(|_| FileError::Cancelled)?;
+        let filtered;
+        let inp = if filter {
+            let EncoderInput::Ldr(px) = inp else {
+                unreachable!("BC6H and RGBA16F have no RDO class");
+            };
+            let pixels = bcrdo::prefilter_bc1_strong_cancellable(px, w, h, cancelled)
+                .map_err(|_| FileError::Cancelled)?;
+            filtered = EncoderInput::Ldr(pixels);
+            &filtered
+        } else {
+            inp
+        };
+        let mut level = encode_level(inp, w, h, p, &ectx).map_err(|_| FileError::Cancelled)?;
+        if let Some((_, spec, layout)) = &active_rdo {
+            rdo::apply_level(
+                &mut level,
+                inp,
+                w,
+                h,
+                prep.first_level + i,
+                layout,
+                spec,
+                &cancelled,
+            )?;
+        }
         levels.push(level);
         rep.emit_job(
             Some(job_key),
@@ -662,19 +721,12 @@ pub fn process_file(
     enter(Stage::Compress);
     let levels = {
         let _span = profile::span(Timing::Encode);
-        encode_levels(&prep, p, cancel, rep, &key, set, path)?
+        encode_levels(&prep, p, true, cancel, rep, &key, set, path)?
     };
     let total = levels_per_face(&prep);
 
     enter(Stage::Write);
-    let srgb = p.srgb_tag();
-    let desc = DdsDesc {
-        width,
-        height,
-        format: p.format,
-        srgb,
-        header: resolve_header(p.format, srgb, p.header),
-    };
+    let desc = dds_desc(p, width, height);
     let bytes = {
         let _span = profile::span(Timing::DdsAssemble);
         if prep.faces == 6 {
@@ -756,6 +808,7 @@ pub fn process_file(
             spelling: Some(ManifestSpelling::Exact),
             validation: report.summary.clone(),
             bc1_model: Some(BC1_ENCODE_ID.into()),
+            rdo: crate::rdo::lambda(p).map(|_| crate::rdo::RDO_ENCODE_ID.into()),
             shader: job.shader.clone(),
             // Both set from what `publish` reports below.
             output_stamp: None,
