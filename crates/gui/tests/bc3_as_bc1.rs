@@ -241,6 +241,88 @@ fn marked_bc3_hides_stale_one_bit_alpha_from_inspector_bulk_and_copy() {
     assert!(!job(h.state()).profile.encoder.bc1_alpha);
 }
 
+#[test]
+fn copying_texture_type_skips_one_bit_alpha_on_a_destination_that_becomes_marked_bc1() {
+    use super::bc6h_colour_gui::project_in;
+    use engine::config::Subtype;
+
+    const SOURCE: &str = "a/source.png";
+    const DEST: &str = "a/dest_g.png";
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = project_in(
+        dir.path(),
+        Some(
+            r#"
+preset = "copy-types"
+
+[files."a/source.png"]
+subtype = "diffuse"
+format = "bc1"
+encoder.bc1_alpha = true
+
+[files."a/dest_g.png"]
+subtype = "glow"
+"#,
+        ),
+        &[(
+            "copy-types",
+            r#"
+schema_version = 1
+id = "copy-types"
+version = "1.0.0"
+base = "cs-quality"
+
+[subtypes.glow]
+format = "bc1"
+color.tag = "unorm"
+
+[subtypes.diffuse]
+format = "bc3"
+color.tag = "unorm"
+alpha.policy = "remove"
+"#,
+        )],
+        |root| {
+            support::colour(&root.join("source.png"), 91);
+            support::colour(&root.join("dest_g.png"), 91);
+        },
+        support::session(),
+    );
+    let destination = |m: &AppModel| m.item(DEST).unwrap().job.as_ref().unwrap().profile.clone();
+    let before = destination(&m);
+    assert_eq!(before.subtype, Subtype::Glow);
+    assert_eq!(before.format, Format::Bc1);
+    assert!(!before.stores_bc3_colour_as_bc1());
+    assert_eq!(own(&m, DEST, "format"), None);
+    assert_eq!(own(&m, DEST, ONE_BIT), None);
+
+    m.click_item(DEST, false, false);
+    m.click_item(SOURCE, true, false);
+    m.open_copy_settings();
+    let mut h = harness(m);
+    h.get_by_role_and_label(Role::Button, "Check none").click();
+    h.run();
+    for label in ["Texture type: diffuse", "1-bit alpha: true"] {
+        h.get_by_role_and_label(Role::CheckBox, label).click();
+        h.run();
+    }
+    h.get_by_role_and_label(Role::Button, "Apply").click();
+    h.step();
+    idle(h.state_mut());
+
+    let m = h.state();
+    assert_eq!(own(m, DEST, "subtype"), Some(json!("diffuse")));
+    assert_eq!(own(m, DEST, "format"), None);
+    assert!(destination(m).stores_bc3_colour_as_bc1());
+    let report = m.bulk.report.as_deref().unwrap();
+    assert_eq!(
+        own(m, DEST, ONE_BIT),
+        None,
+        "Copy must leave the 1-bit alpha pin unset. Report: {report}"
+    );
+    assert!(report.contains("1-bit alpha: written to 0 of 1; locked on 1 of 1: Texture type is copied too; copy the 1-bit alpha setting again once the new type is applied"), "{report}");
+}
+
 fn job(m: &AppModel) -> &ResolvedJob {
     m.item(ROCK).unwrap().job.as_ref().unwrap()
 }

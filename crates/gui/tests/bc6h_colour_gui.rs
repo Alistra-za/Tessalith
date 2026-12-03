@@ -39,7 +39,7 @@ fn idle(m: &mut AppModel) {
 
 /// `dir/textures` opened as a project, with `sdc_toml` (if any) written first, `presets` (id, text) in `dir/presets`
 /// (the user presets folder) and `files` writing the images into `dir/textures/a`.
-fn project_in(
+pub(super) fn project_in(
     dir: &Path,
     sdc_toml: Option<&str>,
     presets: &[(&str, &str)],

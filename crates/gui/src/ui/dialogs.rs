@@ -271,44 +271,53 @@ fn copy_settings(
     to: &[String],
     mut fields: Vec<(String, bool)>,
 ) {
-    let name = model
-        .item(from)
-        .map_or(from.to_string(), |i| i.name.clone());
+    let source = model.item(from);
+    let name = source.map_or(from, |i| i.name.as_str());
     let title = format!("Copy settings from {name} to {} selected", to.len());
+    let job = source.and_then(|i| i.job.as_ref());
+    let project = model.project.as_ref();
+    // Note NH7: either plan can land while the dialog is open and change what the source can copy.
+    let mut rows: Vec<_> = fields
+        .iter_mut()
+        .filter_map(|(field, on)| {
+            let value = crate::model::bulk::copy_value(project?, job, from, field)?;
+            let value = match value {
+                serde_json::Value::String(s) => s,
+                v => v.to_string(),
+            };
+            Some((field.as_str(), on, value))
+        })
+        .collect();
     // Apply's enabled state is read before the body: a Check none shows on the next frame.
-    let any = fields.iter().any(|f| f.1);
+    let any = rows.iter().any(|(_, on, _)| **on);
     // R18: Enter does nothing here, so neither button is the Default.
     let buttons = [("Cancel", Role::Plain, true), ("Apply", Role::Plain, any)];
     let (k, clicked) = dialog(ctx, "copy-settings", false, 420.0, &title, &buttons, |ui| {
         ui.horizontal(|ui| {
             if ui.button("Check all").clicked() {
-                fields.iter_mut().for_each(|f| f.1 = true);
+                rows.iter_mut().for_each(|(_, on, _)| **on = true);
             }
             if ui.button("Check none").clicked() {
-                fields.iter_mut().for_each(|f| f.1 = false);
+                rows.iter_mut().for_each(|(_, on, _)| **on = false);
             }
         });
-        let job = model.item(from).and_then(|i| i.job.as_ref());
-        for (f, on) in fields.iter_mut() {
-            // A weighting row shows the pick it copies, `perceptual` included (Note NF4).
-            let value = model
-                .project
-                .as_ref()
-                .and_then(|p| crate::model::bulk::copy_value(p, job, from, f))
-                .map_or(String::new(), |v| match v {
-                    serde_json::Value::String(s) => s,
-                    v => v.to_string(),
-                });
-            ui.checkbox(
-                on,
-                format!("{}: {value}", crate::model::bulk::field_label(f)),
-            );
+        for (field, on, value) in &mut rows {
+            ui.push_id(*field, |ui| {
+                ui.checkbox(
+                    on,
+                    format!("{}: {value}", crate::model::bulk::field_label(field)),
+                );
+            });
         }
     });
-    let ticked: Vec<String> = fields.iter().filter(|f| f.1).map(|f| f.0.clone()).collect();
+    let ticked: Vec<String> = rows
+        .into_iter()
+        .filter(|(_, on, _)| **on)
+        .map(|(field, _, _)| field.to_owned())
+        .collect();
     copy_tail(
         model,
-        (clicked, k.cancel, any),
+        (clicked, k.cancel, !ticked.is_empty()),
         |m| m.apply_copy_settings(from, to, &ticked),
         |d| {
             if let Dialog::CopySettings { fields: kept, .. } = d {
