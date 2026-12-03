@@ -1,0 +1,805 @@
+//! Opt-in BC6H Max corpus runner: full-corpus parity with the frozen trial and timing of the production mip path
+//! (Note NG). It feeds stored RGB through the same preparation and band encode as the ordinary encoder, using the
+//! `test-hooks` entry, so what it writes is what the engine writes.
+//!
+//! Run (release, one image list per run):
+//!   SDC_BC6H_CORPUS=parity|time SDC_BC6H_BENCH=<bench root> SDC_BC6H_IMAGES=<list> SDC_BC6H_OUT=<scratch folder>
+//!   cargo test --release --offline -p engine -p sdc --test bc6h_corpus -- --nocapture
+//! The list holds `<set> <image>` lines: `A1k` and `B512` (in-range, `Effort::Max` takes MaxValue), `hdr_real`
+//! (linear HDR, takes MaxPeak) and, in `time` mode only, `gen <name>` for the generated mips.
+//! Optional: SDC_BC6H_DUMPS (default `<bench>/bc6h-max/dumps-t4`), SDC_BC6H_DATA (default `<bench>/bc6h-max/refine-data`),
+//! SDC_BC6H_COMMIT (the engine commit recorded in the headers), SDC_BC6H_WORKERS (Rayon workers, default Rayon's),
+//! and for `time`: SDC_BC6H_ARM=control|max (control = `Effort::Slowest`: L6 value or L5 peak, ISPC only) and
+//! SDC_BC6H_REPS (default 3).
+//! `parity` forces AVX2, checks the live tone table, then each image's fresh ISPC base against the archived dump, then
+//! refines and compares every HDR block mask with the trial's. It writes per-image payloads and trial-schema CSVs to the
+//! scratch folder, and fails on any difference, naming the image and block.
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use encoders_sys::{Bc6hLevel, IspcTarget};
+use engine::config::Effort;
+use engine::encode::{
+    bc6h_tone_table_bytes_for_test, encode_bc6h_stored_for_test, Bc6hBlockObservation,
+    Bc6hProbeOptions, Bc6hProbeOutput, Bc6hRoute, EncodeCtx,
+};
+use engine::ops::Domain;
+use rrefine::bc6h::ValueAccumulator;
+use sha2::{Digest, Sha256};
+
+/// The trial's tone table (`pins::TONE_TABLE_SHA256`) and its qualifying-mask list.
+const TONE_TABLE_SHA256: &str = "39f382fce25192cf909b639bf49acec9fd5cc3c68ddd160f714f465ff53b9a97";
+const QMASK_LIST_SHA256: &str = "3a8e512719bc94d0e7051eb14b05152814e18e830ca628e38d4ed8638e9693ac";
+/// The production knobs written into the headers: they are fixed in `rrefine`, and the payload comparison is what
+/// proves them equal to the trial's.
+const KNOBS: &str = "sweeps 8 wide 4,8,16 parts 8 polish 2";
+const HALF_MAX: f32 = 65504.0;
+
+fn sha(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+fn read(p: &Path) -> Vec<u8> {
+    std::fs::read(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    InRange,
+    Hdr,
+    Gen,
+}
+
+struct Source {
+    kind: Kind,
+    set: String,
+    image: String,
+    w: u32,
+    h: u32,
+    rgb: Vec<[f32; 3]>,
+    domain: Domain,
+    input_sha: String,
+    path: String,
+    clamped: u64,
+}
+
+impl Source {
+    fn dump_name(&self) -> String {
+        let (w, h) = (self.w, self.h);
+        match self.kind {
+            Kind::InRange => format!("{}_{}_{w}x{h}.bin", self.set, self.image.replace('/', "_")),
+            _ => format!("{}_{}_{w}x{h}.bin", self.set, self.image),
+        }
+    }
+}
+
+struct Cfg {
+    mode: String,
+    bench: PathBuf,
+    images: PathBuf,
+    out: PathBuf,
+    dumps: PathBuf,
+    data: PathBuf,
+    commit: String,
+    workers: usize,
+    arm: String,
+    reps: usize,
+}
+
+fn cfg() -> Option<Cfg> {
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let mode = var("SDC_BC6H_CORPUS")?;
+    let need = |k: &str| {
+        PathBuf::from(var(k).unwrap_or_else(|| panic!("SDC_BC6H_CORPUS is set: {k} is required")))
+    };
+    let bench = need("SDC_BC6H_BENCH");
+    let out = need("SDC_BC6H_OUT");
+    std::fs::create_dir_all(&out).unwrap();
+    Some(Cfg {
+        dumps: var("SDC_BC6H_DUMPS")
+            .map_or_else(|| bench.join("bc6h-max").join("dumps-t4"), PathBuf::from),
+        data: var("SDC_BC6H_DATA")
+            .map_or_else(|| bench.join("bc6h-max").join("refine-data"), PathBuf::from),
+        images: need("SDC_BC6H_IMAGES"),
+        commit: var("SDC_BC6H_COMMIT").unwrap_or_else(|| "unrecorded".into()),
+        workers: var("SDC_BC6H_WORKERS").map_or(0, |v| v.parse().unwrap()),
+        arm: var("SDC_BC6H_ARM").unwrap_or_else(|| "max".into()),
+        reps: var("SDC_BC6H_REPS").map_or(3, |v| v.parse().unwrap()),
+        mode,
+        bench,
+        out,
+    })
+}
+
+fn pool(workers: usize) -> rayon::ThreadPool {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(workers)
+        .build()
+        .unwrap()
+}
+
+fn clamp_half(v: f32) -> f32 {
+    if v > 0.0 {
+        v.min(HALF_MAX)
+    } else {
+        0.0
+    }
+}
+
+/// The frozen scorer's in-range load: 16-bit RGB over 65535, cropped to whole blocks.
+fn load_in_range(c: &Cfg, set: &str, image: &str) -> Source {
+    let dir = if set == "A1k" { "setA-1k" } else { "setB-512" };
+    let path = image
+        .split('/')
+        .fold(c.bench.join("bc6h-max").join(dir), |p, part| p.join(part));
+    let bytes = read(&path);
+    let mut r = ::image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .unwrap();
+    r.no_limits();
+    let im = r.decode().unwrap().to_rgb16();
+    let (w, h) = im.dimensions();
+    let (w4, h4) = (w / 4 * 4, h / 4 * 4);
+    let rgb = (0..h4)
+        .flat_map(|y| (0..w4).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let q = im.get_pixel(x, y);
+            [q[0], q[1], q[2]].map(|v| f32::from(v) / 65535.0)
+        })
+        .collect();
+    Source {
+        kind: Kind::InRange,
+        set: set.into(),
+        image: image.into(),
+        w: w4,
+        h: h4,
+        rgb,
+        domain: Domain::HdrSrgb,
+        input_sha: sha(&bytes),
+        path: path.display().to_string(),
+        clamped: 0,
+    }
+}
+
+/// The frozen scorer's half load and clamp (`load_f16`, `clamp_image`).
+fn load_hdr(c: &Cfg, image: &str) -> Source {
+    let root = c.bench.clone();
+    let path = ["images2", "images3"]
+        .iter()
+        .map(|d| root.join(d).join("hdr_real").join(format!("{image}.f16")))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| panic!("no .f16 for hdr_real {image} under {}", root.display()));
+    let b = read(&path);
+    let u = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+    assert_eq!(u(0), 0x0036_3146, "{}: not an F16 file", path.display());
+    let (w, h) = (u(4), u(8));
+    assert!(w % 4 == 0 && h % 4 == 0);
+    let n = w as usize * h as usize;
+    assert_eq!(b.len(), 12 + n * 8, "{}: truncated", path.display());
+    let mut clamped = 0;
+    let rgb = (0..n)
+        .map(|i| {
+            [0, 1, 2].map(|c| {
+                let o = 12 + i * 8 + c * 2;
+                let bits = u16::from_le_bytes([b[o], b[o + 1]]);
+                let v = clamp_half(half::f16::from_bits(bits).to_f32());
+                clamped += u64::from(half::f16::from_f32(v).to_bits() != bits);
+                v
+            })
+        })
+        .collect();
+    Source {
+        kind: Kind::Hdr,
+        set: "hdr_real".into(),
+        image: image.into(),
+        w,
+        h,
+        rgb,
+        domain: Domain::Hdr,
+        input_sha: sha(&b),
+        path: path.display().to_string(),
+        clamped,
+    }
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> f32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 40) as f32 / (1u64 << 24) as f32
+    }
+}
+
+/// Generated mips (`time` mode). `offgrid-WxH`: sRGB-encoded smooth colour on the 16-bit grid whose green is a dark
+/// off-grid float (below 2^-9 / 255, so scaled by 255 it falls between 2^-32 units) in a block checkerboard.
+/// `odd-WxH`: the same without the dark blocks. `oddhdr-WxH`: linear HDR with spikes (MaxPeak).
+fn gen_source(name: &str) -> Source {
+    let (prefix, dims) = name.split_once('-').expect("gen name is <kind>-<W>x<H>");
+    let (w, h) = dims.split_once('x').expect("gen dims are <W>x<H>");
+    let (w, h): (u32, u32) = (w.parse().unwrap(), h.parse().unwrap());
+    let mut rng = Lcg(0x5eed_0000 + u64::from(w) * 31 + u64::from(h));
+    let hdr = prefix == "oddhdr";
+    let dark = prefix == "offgrid";
+    let rgb: Vec<[f32; 3]> = (0..w * h)
+        .map(|i| {
+            let (x, y) = (i % w, i / w);
+            if hdr {
+                let base = 0.01 + 0.4 * rng.next();
+                let spike = if (x + 2 * y) % 13 == 0 {
+                    8.0 + 24.0 * rng.next()
+                } else {
+                    1.0
+                };
+                return [base * spike, base * spike * 0.7, base * spike * 0.4];
+            }
+            let t = (x + y) as f32 / (w + h) as f32;
+            let mut code = |phase: f32| {
+                let v = (t + phase).fract() * 60000.0 + 2000.0 * rng.next();
+                v.floor().clamp(0.0, 65535.0) / 65535.0
+            };
+            let (r, g, b) = (code(0.0), code(0.3), code(0.6));
+            let dark_block = dark && ((x / 4) * 7 + (y / 4) * 3) % 4 == 0;
+            let g = if dark_block {
+                1.0e-7 + 4.0e-6 * rng.next()
+            } else {
+                g
+            };
+            [r, g, b]
+        })
+        .collect();
+    let bytes: Vec<u8> = rgb.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+    Source {
+        kind: Kind::Gen,
+        set: "gen".into(),
+        image: name.into(),
+        w,
+        h,
+        rgb,
+        domain: if hdr { Domain::Hdr } else { Domain::HdrSrgb },
+        input_sha: sha(&bytes),
+        path: "generated".into(),
+        clamped: 0,
+    }
+}
+
+fn sources(c: &Cfg) -> Vec<Source> {
+    let text = String::from_utf8(read(&c.images)).unwrap();
+    let mut seen = std::collections::BTreeSet::new();
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let (set, image) = l
+                .split_once(' ')
+                .unwrap_or_else(|| panic!("not a '<set> <image>' line: {l:?}"));
+            assert!(seen.insert((set, image)), "{set} {image} is listed twice");
+            match set {
+                "A1k" | "B512" => load_in_range(c, set, image),
+                "hdr_real" => load_hdr(c, image),
+                "gen" => gen_source(image),
+                _ => panic!("unknown set {set}"),
+            }
+        })
+        .collect()
+}
+
+fn encode(s: &Source, effort: Effort, options: Bc6hProbeOptions) -> Bc6hProbeOutput {
+    encode_bc6h_stored_for_test(
+        s.rgb.iter().copied(),
+        s.w,
+        s.h,
+        s.domain,
+        effort,
+        Bc6hProbeOptions {
+            target: Some(IspcTarget::Avx2),
+            ..options
+        },
+        &EncodeCtx::default(),
+    )
+    .unwrap()
+}
+
+fn first_diff(a: &[u8], b: &[u8]) -> Option<usize> {
+    if a.len() != b.len() {
+        return Some(a.len().min(b.len()) / 16);
+    }
+    a.chunks(16).zip(b.chunks(16)).position(|(x, y)| x != y)
+}
+
+fn block_report(what: &str, s: &Source, expect: &[u8], got: &[u8], names: (&str, &str)) -> String {
+    let i = first_diff(expect, got).unwrap_or(0);
+    let bw = (s.w as usize).div_ceil(4);
+    let at = |v: &[u8]| {
+        v.get(i * 16..i * 16 + 16)
+            .map_or("absent".into(), hex::encode)
+    };
+    format!(
+        "FAIL {what} key={}/{} block={i} x={} y={} {} {} {} {} (lengths {} and {})",
+        s.set,
+        s.image,
+        i % bw,
+        i / bw,
+        names.0,
+        at(expect),
+        names.1,
+        at(got),
+        expect.len(),
+        got.len()
+    )
+}
+
+/// The trial's masks: one little-endian u16 per block in `qmask/hdr_real_<image>.bin`.
+fn trial_masks(c: &Cfg, image: &str) -> Vec<u16> {
+    let b = read(&c.data.join("qmask").join(format!("hdr_real_{image}.bin")));
+    b.chunks(2)
+        .map(|p| u16::from_le_bytes([p[0], p[1]]))
+        .collect()
+}
+
+fn qmask_list_sha(c: &Cfg) -> String {
+    let dir = c.data.join("qmask");
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    let text: String = names
+        .iter()
+        .map(|n| format!("{}  qmask/{n}\n", sha(&read(&dir.join(n)))))
+        .collect();
+    sha(text.as_bytes())
+}
+
+/// The trial's names for a route: its `# level` header, `level` column, ISPC flags and Rust item mask.
+struct Labels {
+    header_level: &'static str,
+    level: &'static str,
+    flags: &'static str,
+    refine: &'static str,
+}
+
+impl Labels {
+    /// `level` column of an HDR row: the level plus `+r<mask>` when Rust items ran.
+    fn level_col(&self) -> String {
+        self.tagged(self.level)
+    }
+
+    fn tagged(&self, base: &str) -> String {
+        if self.refine == "0x00" {
+            base.to_string()
+        } else {
+            format!("{base}+r{}", self.refine)
+        }
+    }
+}
+
+fn labels(route: Bc6hRoute) -> Labels {
+    let (header_level, level, flags, refine) = match route {
+        Bc6hRoute::MaxValue => ("7 (max_value)", "max_value", "0x200000", "0x08"),
+        Bc6hRoute::MaxPeak => ("veryslow_peak", "veryslow_peak", "0x00", "0x0A"),
+        Bc6hRoute::Ispc(Bc6hLevel::VeryslowValue) => {
+            ("6 (veryslow_value)", "veryslow_value", "0x00", "0x00")
+        }
+        Bc6hRoute::Ispc(Bc6hLevel::VeryslowPeak) => {
+            ("veryslow_peak", "veryslow_peak", "0x00", "0x00")
+        }
+        Bc6hRoute::Ispc(level) => panic!("unexpected route {level:?}"),
+    };
+    Labels {
+        header_level,
+        level,
+        flags,
+        refine,
+    }
+}
+
+fn counts(blocks: &[Option<Bc6hBlockObservation>]) -> (usize, usize) {
+    let n = |want| {
+        blocks
+            .iter()
+            .filter(|b| **b == Some(Bc6hBlockObservation::Value(want)))
+            .count()
+    };
+    (n(ValueAccumulator::Grid), n(ValueAccumulator::Wide))
+}
+
+fn headers(
+    c: &Cfg,
+    kind: Kind,
+    route: Bc6hRoute,
+    reps: usize,
+    dumps_source: &str,
+    tone: &str,
+) -> String {
+    let l = labels(route);
+    let mut h = String::new();
+    let mut w = |s: String| writeln!(h, "{s}").unwrap();
+    w("# tool bc6h_corpus (engine test runner)".into());
+    w(format!("# level {}", l.header_level));
+    w(format!("# flags {}", l.flags));
+    w("# isa avx2".into());
+    w(if kind == Kind::Hdr {
+        format!("# threads {} reps {reps}", c.workers)
+    } else {
+        format!("# reps {reps}")
+    });
+    w(format!("# refine {}", l.refine));
+    w(format!("# knobs {KNOBS}"));
+    w(dumps_source.into());
+    w(format!("# engine-commit {}", c.commit));
+    w(format!(
+        "# build profile {}",
+        if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        }
+    ));
+    if kind == Kind::Hdr {
+        w(format!("# tone-table sha256 {tone}"));
+        w(format!("# qmask sha256 {}", qmask_list_sha(c)));
+    }
+    h
+}
+
+fn parity(c: &Cfg) {
+    let tone = sha(&bc6h_tone_table_bytes_for_test());
+    std::fs::write(c.out.join("tone-table.txt"), format!("{tone}\n")).unwrap();
+    assert_eq!(
+        tone, TONE_TABLE_SHA256,
+        "TONE MISMATCH: the live tone table differs from the trial's pin"
+    );
+    let qlist = qmask_list_sha(c);
+    assert_eq!(
+        qlist, QMASK_LIST_SHA256,
+        "the qmask list differs from the trial's pin"
+    );
+    let srcs = sources(c);
+    assert!(
+        srcs.iter().all(|s| s.kind != Kind::Gen),
+        "generated mips are for time mode"
+    );
+    let pool = pool(c.workers);
+    let dump_dir = |s: &Source| c.dumps.join(if s.kind == Kind::Hdr { "L5" } else { "L7n" });
+    let want_route = |s: &Source| {
+        if s.kind == Kind::Hdr {
+            Bc6hRoute::MaxPeak
+        } else {
+            Bc6hRoute::MaxValue
+        }
+    };
+
+    // Fresh forced-AVX2 ISPC bases first: nothing is scored or refined unless they equal the dumps.
+    let mut failures = Vec::new();
+    for s in &srcs {
+        let base = pool.install(|| {
+            encode(
+                s,
+                Effort::Max,
+                Bc6hProbeOptions {
+                    base_only: true,
+                    ..Default::default()
+                },
+            )
+        });
+        assert_eq!(
+            base.route,
+            want_route(s),
+            "{}/{} routed wrongly",
+            s.set,
+            s.image
+        );
+        let dump = read(&dump_dir(s).join(s.dump_name()));
+        if base.payload != dump {
+            failures.push(block_report(
+                "base",
+                s,
+                &dump,
+                &base.payload,
+                ("dump", "fresh"),
+            ));
+        }
+    }
+    std::fs::write(c.out.join("base-failures.txt"), failures.join("\n")).unwrap();
+    assert!(
+        failures.is_empty(),
+        "{} fresh bases differ from the archived dumps; first: {}",
+        failures.len(),
+        failures[0]
+    );
+    eprintln!(
+        "bases: {}/{} equal the archived dumps",
+        srcs.len(),
+        srcs.len()
+    );
+
+    let payloads = c.out.join("payloads");
+    std::fs::create_dir_all(&payloads).unwrap();
+    let mut rows: BTreeMap<Kind, String> = BTreeMap::new();
+    let mut inputs: BTreeMap<Kind, String> = BTreeMap::new();
+    let mut routes: BTreeMap<Kind, Bc6hRoute> = BTreeMap::new();
+    let mut mask_failures = Vec::new();
+    for s in &srcs {
+        let o = pool.install(|| {
+            encode(
+                s,
+                Effort::Max,
+                Bc6hProbeOptions {
+                    observe_blocks: true,
+                    capture_base: true,
+                    ..Default::default()
+                },
+            )
+        });
+        let key = s.kind;
+        routes.insert(key, o.route);
+        let blocks = o.blocks.as_ref().expect("observed blocks");
+        let payload_sha = sha(&o.payload);
+        let base_sha = sha(o.base.as_ref().expect("captured base"));
+        std::fs::write(payloads.join(s.dump_name()), &o.payload).unwrap();
+        let l = labels(o.route);
+        let row = if s.kind == Kind::Hdr {
+            let trial = trial_masks(c, &s.image);
+            let mut mask_sha = Sha256::new();
+            let mut mismatches = 0;
+            for (i, ob) in blocks.iter().enumerate() {
+                let Some(Bc6hBlockObservation::Peak(m)) = ob else {
+                    panic!("{}/{} block {i}: no mask observed", s.set, s.image);
+                };
+                mask_sha.update(m.to_le_bytes());
+                if trial.get(i) != Some(m) {
+                    mismatches += 1;
+                    if mismatches == 1 {
+                        let bw = s.w as usize / 4;
+                        mask_failures.push(format!(
+                            "FAIL mask key={}/{} block={i} x={} y={} trial {:#06x} production {m:#06x}",
+                            s.set,
+                            s.image,
+                            i % bw,
+                            i / bw,
+                            trial.get(i).copied().unwrap_or(0xffff)
+                        ));
+                    }
+                }
+            }
+            if trial.len() != blocks.len() {
+                mask_failures.push(format!(
+                    "FAIL mask key={}/{} trial holds {} masks, production {} blocks",
+                    s.set,
+                    s.image,
+                    trial.len(),
+                    blocks.len()
+                ));
+            }
+            format!(
+                "hdr_real,{},{},avx2,{},{payload_sha},{base_sha},{},{mismatches}\n",
+                s.image,
+                l.level_col(),
+                s.clamped,
+                hex::encode(mask_sha.finalize())
+            )
+        } else {
+            let (grid, wide) = counts(blocks);
+            format!(
+                "{},{},{},{},{},{},{payload_sha},{base_sha},{grid},{wide}\n",
+                s.set,
+                s.image,
+                s.w,
+                s.h,
+                l.level,
+                l.tagged(l.flags)
+            )
+        };
+        rows.entry(key).or_default().push_str(&row);
+        writeln!(
+            inputs.entry(key).or_default(),
+            "# input {} {} {} {}",
+            s.set,
+            s.image,
+            s.input_sha,
+            s.path
+        )
+        .unwrap();
+        eprintln!("{}/{}: {payload_sha}", s.set, s.image);
+    }
+    for (key, rows) in &rows {
+        let kind = *key;
+        let dumps = c.dumps.join(if kind == Kind::Hdr { "L5" } else { "L7n" });
+        let source = sha(&read(&dumps.join("SOURCE.txt")));
+        let head = headers(
+            c,
+            kind,
+            routes[key],
+            1,
+            &format!("# dumps {} SOURCE sha256 {source}", dumps.display()),
+            &tone,
+        );
+        let cols = if kind == Kind::Hdr {
+            "set,image,level,target,clamped,payload_sha256,base_sha256,mask_sha256,mask_mismatches"
+        } else {
+            "set,image,w,h,level,flags,payload_sha256,base_sha256,grid_blocks,wide_blocks"
+        };
+        let name = if kind == Kind::Hdr {
+            "engine-hdr.csv"
+        } else {
+            "engine-in.csv"
+        };
+        std::fs::write(
+            c.out.join(name),
+            format!("{head}{}{cols}\n{rows}", inputs[key]),
+        )
+        .unwrap();
+    }
+    std::fs::write(c.out.join("mask-failures.txt"), mask_failures.join("\n")).unwrap();
+    assert!(
+        mask_failures.is_empty(),
+        "{} HDR block masks differ from the trial's; first: {}",
+        mask_failures.len(),
+        mask_failures[0]
+    );
+}
+
+fn median(mut v: Vec<f64>) -> f64 {
+    v.sort_by(f64::total_cmp);
+    v[v.len() / 2]
+}
+
+fn secs(d: Duration) -> f64 {
+    d.as_secs_f64()
+}
+
+fn timing(c: &Cfg) {
+    let effort = match c.arm.as_str() {
+        "control" => Effort::Slowest,
+        "max" => Effort::Max,
+        other => panic!("SDC_BC6H_ARM {other}: control or max"),
+    };
+    let t = Instant::now();
+    let tone = sha(&bc6h_tone_table_bytes_for_test());
+    let tone_init = secs(t.elapsed());
+    let srcs = sources(c);
+    let pool = pool(c.workers);
+    let mut rows = String::new();
+    let mut inputs = String::new();
+    let mut route = None;
+    for s in &srcs {
+        let inner = if s.kind == Kind::Gen && s.w * s.h < 4096 {
+            200
+        } else {
+            1
+        };
+        let run = |options: Bc6hProbeOptions| {
+            pool.install(|| {
+                let t = Instant::now();
+                let mut last = None;
+                for _ in 0..inner {
+                    last = Some(encode(s, effort, options));
+                }
+                (secs(t.elapsed()) / f64::from(inner), last.unwrap())
+            })
+        };
+        let mut totals = Vec::new();
+        let mut hashes = std::collections::BTreeSet::new();
+        for _ in 0..c.reps {
+            let (dt, o) = run(Bc6hProbeOptions::default());
+            totals.push(dt);
+            hashes.insert(sha(&o.payload));
+            route = Some(o.route);
+        }
+        assert_eq!(hashes.len(), 1, "{}/{}: repeats differ", s.set, s.image);
+        let (mut prep, mut peak, mut ispc, mut refine, mut probed) =
+            (vec![], vec![], vec![], vec![], vec![]);
+        for _ in 0..c.reps {
+            let (dt, o) = run(Bc6hProbeOptions {
+                time_phases: true,
+                ..Default::default()
+            });
+            let p = o.phases.unwrap();
+            prep.push(secs(p.prepare));
+            peak.push(secs(p.peak_and_mask));
+            ispc.push(secs(p.ispc));
+            refine.push(secs(p.refine));
+            probed.push(dt);
+        }
+        // Outside every timer: block accumulators, and how many wide-accumulator blocks the search changed.
+        let obs = pool.install(|| {
+            encode(
+                s,
+                effort,
+                Bc6hProbeOptions {
+                    observe_blocks: true,
+                    capture_base: true,
+                    ..Default::default()
+                },
+            )
+        });
+        let (grid, wide, wide_changed) = match obs.blocks.as_ref() {
+            Some(b) if obs.route == Bc6hRoute::MaxValue => {
+                let (g, w) = counts(b);
+                let base = obs.base.as_ref().unwrap();
+                let changed = b
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, ob)| {
+                        **ob == Some(Bc6hBlockObservation::Value(ValueAccumulator::Wide))
+                            && obs.payload[i * 16..i * 16 + 16] != base[i * 16..i * 16 + 16]
+                    })
+                    .count();
+                (g, w, changed)
+            }
+            _ => (0, 0, 0),
+        };
+        let l = labels(obs.route);
+        let level = if s.domain == Domain::Hdr {
+            l.level_col()
+        } else {
+            l.level.to_string()
+        };
+        writeln!(
+            rows,
+            "{},{},{},{},{level},{},avx2,{:.6},{},{:.6},{:.6},{:.6},{:.6},{:.6},{grid},{wide},{wide_changed}",
+            s.set,
+            s.image,
+            s.w,
+            s.h,
+            l.tagged(l.flags),
+            median(totals.clone()),
+            sha(&obs.payload),
+            median(prep),
+            median(peak),
+            median(ispc),
+            median(refine),
+            median(probed),
+        )
+        .unwrap();
+        writeln!(
+            inputs,
+            "# input {} {} {} {}",
+            s.set, s.image, s.input_sha, s.path
+        )
+        .unwrap();
+        eprintln!(
+            "{}/{}: total {:.4}s ({:?})",
+            s.set,
+            s.image,
+            median(totals),
+            obs.route
+        );
+    }
+    let kind = if srcs.iter().all(|s| s.domain == Domain::Hdr) {
+        Kind::Hdr
+    } else {
+        Kind::InRange
+    };
+    let route = route.expect("at least one image");
+    let mut head = headers(c, kind, route, c.reps, "# dumps none", &tone);
+    writeln!(head, "# arm {} workers {}", c.arm, c.workers).unwrap();
+    writeln!(head, "# tone-init-s {tone_init:.6}").unwrap();
+    writeln!(head, "# no-score: timing only").unwrap();
+    let cols = "set,image,w,h,level,flags,target,encode_s,payload_sha256,prep_s,peak_mask_s,ispc_s,refine_s,probed_total_s,grid_blocks,wide_blocks,wide_changed";
+    std::fs::write(
+        c.out.join(format!("time-{}.csv", c.arm)),
+        format!("{head}{inputs}{cols}\n{rows}"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn bc6h_max_corpus_parity_and_timing() {
+    let Some(c) = cfg() else {
+        eprintln!(
+            "skipped: set SDC_BC6H_CORPUS=parity|time with SDC_BC6H_BENCH, SDC_BC6H_IMAGES and SDC_BC6H_OUT"
+        );
+        return;
+    };
+    match c.mode.as_str() {
+        "parity" => parity(&c),
+        "time" => timing(&c),
+        other => panic!("SDC_BC6H_CORPUS {other}: parity or time"),
+    }
+}
