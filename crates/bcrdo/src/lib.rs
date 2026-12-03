@@ -5,8 +5,11 @@ mod bc7d;
 pub mod core;
 mod cost;
 mod decode;
+mod guard;
 mod hits;
+mod level;
 mod prefilter;
+mod smooth;
 
 #[cfg(test)]
 mod coverage_tests;
@@ -14,6 +17,7 @@ mod coverage_tests;
 #[path = "../tests/support/gen.rs"]
 pub(crate) mod gen;
 
+pub use level::{apply_level, Place, Stats};
 pub use prefilter::prefilter_bc1_strong;
 
 /// Formats the RDO core can score.

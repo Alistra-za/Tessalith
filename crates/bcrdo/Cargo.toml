@@ -10,11 +10,13 @@ description = "LZ4-native rate-distortion optimization for BC textures"
 [dependencies]
 bcdec_rs.workspace = true
 bcenc.workspace = true
+rayon.workspace = true
 
 [dev-dependencies]
-rayon.workspace = true
 sha2.workspace = true
 hex.workspace = true
+lz4f.workspace = true
+texcore.workspace = true
 
 [lints]
 workspace = true

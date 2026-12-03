@@ -79,3 +79,68 @@ pub fn bc1_palettes(b: &[u8]) -> ([[[i32; 3]; 4]; 2], bool) {
     }
     (out, three)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use texcore::dds::DdsPixelFormat;
+    use texcore::decode::{bc1_block_nvidia, decode_level, Decoded};
+
+    #[test]
+    fn bc7_decoder_rejects_only_mode_byte_0() {
+        for first in 0..=255 {
+            let mut block = [0x59; 16];
+            block[0] = first;
+            let mut out = [[0; 4]; 16];
+            assert_eq!(bc7(&block, &mut out), first != 0);
+            if first != 0 {
+                let Decoded::Ldr(expected) =
+                    decode_level(DdsPixelFormat::Bc7 { srgb: false }, 4, 4, &block).unwrap()
+                else {
+                    panic!("expected BC7 LDR");
+                };
+                assert_eq!(out.as_slice(), expected.as_slice());
+            }
+        }
+    }
+
+    #[test]
+    fn bc1_selector_map_and_three_colour_rule() {
+        let four = [0xa7, 0xeb, 0xd4, 0x29, 0xe4, 0x1b, 0x39, 0x93];
+        let three = [0xd4, 0x29, 0xa7, 0xeb, 0xe4, 0x1b, 0x39, 0x93];
+        for (block, want_three) in [(four, false), (three, true)] {
+            let (pal, is_three) = bc1_palettes(&block);
+            assert_eq!(is_three, want_three);
+            for (t, p) in bc1_block_nvidia(&block).iter().enumerate() {
+                let s = bc1_sel(&block, t);
+                if !is_three || s != 3 {
+                    assert_eq!(pal[0][s], [p[0], p[1], p[2]].map(i32::from));
+                } else {
+                    assert_eq!(p[3], 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bc3_alpha_decodes_as_texcore() {
+        let selectors = (0..16).fold(0u64, |bits, t| bits | (t % 8) << (16 + 3 * t));
+        let mut block = [0; 16];
+        block[..8].copy_from_slice(&selectors.to_le_bytes());
+        for a0 in 0..=255 {
+            for a1 in 0..=255 {
+                block[..2].copy_from_slice(&[a0, a1]);
+                let palette = bc3_alpha_palette(a0, a1);
+                let Decoded::Ldr(expected) =
+                    decode_level(DdsPixelFormat::Bc3 { srgb: false }, 4, 4, &block).unwrap()
+                else {
+                    panic!("expected BC3 LDR");
+                };
+                for (t, p) in expected.iter().enumerate() {
+                    assert_eq!(palette[bc4_sel(&block, t)], p[3], "{a0}, {a1}, texel {t}");
+                }
+            }
+        }
+        assert_eq!(bc3_alpha_palette(129, 119)[2], 127); // Hand value.
+    }
+}

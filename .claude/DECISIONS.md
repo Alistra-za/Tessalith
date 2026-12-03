@@ -2777,3 +2777,18 @@ RDO prices encoded texture bytes using Pack's LZ4 entry rule.
   Bc7Data and Bc5Data (BC5 was later excluded under RDO-C-R16), Task 0b improved each shipping class, and the
   port is pinned by `core_matches_the_prototypes_core_vectors`, the hand-scored BC1 choice, guard and error-cap
   invariants and branch coverage (2.80 s for the unit suite in the dev profile at `opt-level = 3` for this crate).
+
+- **LP3 Decoders, guards and the level driver.** BC7 uses `bcdec_rs::bc7` and refuses mode byte zero, BC1 scores
+  the NVIDIA and AMD palettes from `bcenc::bc1::palette::dual_palette` (HY2) and refuses selector 3 in three-colour
+  blocks, and BC3 requires four colours in its colour half and uses Tessalith's `bcdec_rs::bc3` alpha arithmetic
+  for both score and cut (129/119, selector 2 gives 127 at cut 128, where `bcenc::bc4::pal` gives 128).
+  BC7 candidates for opaque input must decode alpha to at least 254 or to 255 under exact opaque, and each BC7
+  exact-channel bit protects texels whose original decode already matches an input 0 or 255 (LR8), while BC7 and
+  BC3 alpha limit the wrong-side count to the original block's count when the caller supplies the cut for
+  `cutout` or `cutout_blend` regardless of mip coverage (FM19).
+  `apply_level` gathers the caller's pixels once with edge replication, keeps the baseline below 4 on either
+  side (including the filtered BC1 Strong encode), and applies LP2's per-format search in stream units of one
+  mip using Pack's 64 KiB grid from the full export's layout so a preview can reproduce the export (R6).
+  Removing the opaque, exact-channel, cut or format checks, swapping the BC3 cut rounding, using unit-local
+  guard indices or bypassing in-unit cancellation fails the corresponding tests, and all 244 Task 1 corpus
+  rows match the prototype hashes and level guard decisions at base `b5d02196ed553e4f619f730b8172811f405dbdb4`.

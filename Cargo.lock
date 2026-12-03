@@ -471,8 +471,10 @@ dependencies = [
  "bcdec_rs",
  "bcenc",
  "hex",
+ "lz4f",
  "rayon",
  "sha2",
+ "texcore",
 ]
 
 [[package]]
