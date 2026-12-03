@@ -1119,6 +1119,7 @@ dependencies = [
  "image",
  "nif",
  "rayon",
+ "rrefine",
  "schemars",
  "serde",
  "serde_json",
@@ -3024,6 +3025,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1964b10c76125c36f8afe190065a4bf9a87bf324842c05701330bba9f1cacbb"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "rrefine"
+version = "3.3.0"
+dependencies = [
+ "half",
+ "texcore",
 ]
 
 [[package]]

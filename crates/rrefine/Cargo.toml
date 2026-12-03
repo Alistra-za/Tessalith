@@ -1,0 +1,20 @@
+[package]
+name = "rrefine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Unsigned BC6H block refinement"
+
+[features]
+test-hooks = []
+
+[dependencies]
+half.workspace = true
+
+[dev-dependencies]
+texcore.workspace = true
+
+[lints]
+workspace = true
