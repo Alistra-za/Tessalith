@@ -714,6 +714,11 @@ fn the_bake_hover_shows_only_for_the_active_bake() {
     assert!(h
         .query_by_label_contains("Renormalise to unit length is the default")
         .is_some());
+    assert!(h
+        .query_by_label_contains(
+            "Community Shaders renormalises tangent-space normals before lighting"
+        )
+        .is_some());
     hovered(&mut h, "Normal base level");
     assert!(h.query_by_label_contains("average length").is_none());
     assert!(h.query_by_label_contains("unit directions").is_none());

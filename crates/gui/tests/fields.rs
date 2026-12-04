@@ -257,6 +257,8 @@ fn keep_help_covers_coat_and_lower_mips() {
         "up to what XYZ can hold",
         "full-size level only",
         "Advanced Skin detail normals always start from unit length",
+        "Community Shaders renormalises tangent-space normals before lighting, so their authored length does not affect lighting.",
+        "See Normal length by output in the wiki for exceptions.",
     ] {
         assert!(help.contains(detail), "missing {detail:?} in {help}");
     }

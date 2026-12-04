@@ -67,6 +67,8 @@ The first row includes a standalone PBR Grass normal and a derived legacy normal
 
 BC5, RG8, BC4 and R8 discard Z. Tangent normal outputs using these formats start from unit length under either base mode. The three base normals in the first row require XYZ storage with Keep. <!-- D:LA1,LA7 -->
 
+Community Shaders renormalises tangent-space normals (`normal`, `landscape_normal`, `pbr_normal` and coat normals) and skinned model-space normals before lighting, so Keep as authored leaves their lighting unchanged and authored length matters only for non-skinned model-space normals, LOD land, and tools or shaders that read the vector as-is. <!-- D:LA8 -->
+
 ### Format and size
 
 With `format = "bc3"` and `alpha.policy = "remove"`, Tessalith stores the four-colour blocks as BC1, including on landscape diffuse. Complex grass and grey maps keep their format restrictions. The manifest records `format = "bc1"` and `format_requested = "bc3"`. Use `format` in project and preset settings. <!-- D:NH1,NH2 -->
