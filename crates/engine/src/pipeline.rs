@@ -947,7 +947,7 @@ pub(crate) fn commit_check(
     }
     check_output_stamp(job, entry)?;
     manifest
-        .append_raw(&record)
+        .append_raw(entry, fields)
         .map_err(|e| fail(Stage::Validate)(format!("manifest {}: {e}", manifest.path().display())))
 }
 

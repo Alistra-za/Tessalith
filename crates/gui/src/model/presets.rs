@@ -3,6 +3,8 @@
 //! edited as its own TOML table, so whatever the creator does not show (defaults, other rules, a description) is
 //! kept, and it is loaded through the engine's preset loader (`PresetRegistry::add_toml` + `check_preset`, the path
 //! the presets folder takes) before any file is written.
+use super::fields::{bc3_choice, bc3_pair, effort_field, effort_id, BC3_CHOICES, BC3_SEARCH};
+use super::labels::effort_choice;
 use engine::config::{Category, MipFilter, Profile, Subtype, Target};
 use engine::presets::{finish_profile, merge_json, PresetFile, PresetRegistry};
 use engine::publish::{
@@ -151,7 +153,7 @@ pub struct Row {
     pub subtype: Subtype,
     pub profile: Result<Profile, String>,
     pub base: Option<Profile>,
-    pub(crate) own_effort: Option<(&'static str, &'static str)>,
+    pub(crate) own_effort: OwnEffort,
     /// Note NC9: `profile`'s `mips.filter` came from an unscoped layer (a `[defaults]` table) and `profile` may not use
     /// it, so its jobs use another filter (`policy::unscoped_filter_fallback`). The stored value is unchanged.
     pub filter_fallback: Option<FilterFallback>,
@@ -168,7 +170,7 @@ pub struct Branch {
     /// The canonical suffix or the alias, without '_'.
     pub suffix: String,
     pub alias: bool,
-    pub(crate) own_effort: Option<(&'static str, &'static str)>,
+    pub(crate) own_effort: OwnEffort,
     /// What a file with this suffix gets (AP11): the row's document, then every rule a plan would apply to it in
     /// order (the chain's and the draft's, so a canonical suffix's branch under an alias's), this branch included.
     pub profile: Result<Profile, String>,
@@ -349,11 +351,6 @@ fn get_at<'a>(t: &'a toml::Table, path: &[&str]) -> Option<&'a toml::Value> {
 }
 
 impl PresetsModel {
-    fn preset_effort(layer: Option<&toml::Table>) -> Option<(&'static str, &'static str)> {
-        let id = get_at(layer?, &["encoder", "effort"])?.as_str()?;
-        super::labels::effort_choice("encoder.effort", id)
-    }
-
     pub fn new(dir: Option<PathBuf>, fallback: Target) -> PresetsModel {
         let mut m = PresetsModel {
             dir,
@@ -1092,7 +1089,10 @@ impl PresetsModel {
                             });
                         Branch {
                             overrides: own.map_or(0, |(_, _, _, t)| count_fields(t)),
-                            own_effort: Self::preset_effort(own.map(|(_, _, _, t)| *t)),
+                            own_effort: OwnEffort::resolve(
+                                own.map(|(_, _, _, t)| *t),
+                                profile.as_ref().ok(),
+                            ),
                             profile,
                             inherited: layered(false, None).and_then(|(d, _)| finish(d)),
                             weighting_inherited,
@@ -1122,9 +1122,9 @@ impl PresetsModel {
                     });
                 Row {
                     subtype: st,
+                    own_effort: OwnEffort::resolve(self.scope(st, None), profile.as_ref().ok()),
                     profile,
                     base,
-                    own_effort: Self::preset_effort(self.scope(st, None)),
                     filter_fallback,
                     weighting_inherited,
                     branches,
@@ -1362,6 +1362,19 @@ fn json_target(t: Target) -> String {
 
 /// Write `field` into a scope table. A format pick (`[format, tag]`) writes both.
 fn put_field(sub: &mut toml::Table, field: &str, value: &Value) {
+    if field == BC3_SEARCH {
+        let Some(&(_, bc1, radius)) = BC3_CHOICES
+            .iter()
+            .find(|(id, _, _)| value.as_str() == Some(id))
+        else {
+            return;
+        };
+        if let Some(encoder) = table_at(sub, &["encoder"], true) {
+            encoder.insert("bc1_search".into(), bc1.into());
+            encoder.insert("bc45_search_radius".into(), radius.into());
+        }
+        return;
+    }
     let put = |sub: &mut toml::Table, path: &str, v: &Value| {
         let parts: Vec<&str> = path.split('.').collect();
         let (last, parents) = parts.split_last().expect("a field path");
@@ -1380,10 +1393,72 @@ fn put_field(sub: &mut toml::Table, field: &str, value: &Value) {
 
 /// Remove `field` from a scope table (a format takes its tag with it) and the tables it leaves empty.
 fn drop_field(sub: &mut toml::Table, field: &str) {
+    if field == BC3_SEARCH {
+        remove_at(sub, &["encoder", "bc1_search"]);
+        remove_at(sub, &["encoder", "bc45_search_radius"]);
+        return;
+    }
     if field == "format" {
         remove_at(sub, &["color", "tag"]);
     }
     remove_at(sub, &field.split('.').collect::<Vec<_>>());
+}
+
+#[derive(Default)]
+pub(crate) struct OwnEffort {
+    pub edited: bool,
+    pub overridden: Option<String>,
+}
+
+impl OwnEffort {
+    fn resolve(layer: Option<&toml::Table>, profile: Option<&Profile>) -> Self {
+        let Some((layer, p, field)) = layer
+            .zip(profile)
+            .and_then(|(layer, p)| Some((layer, p, effort_field(p)?)))
+        else {
+            return Self::default();
+        };
+        let authored = |f: &str| {
+            let key = f.strip_prefix("encoder.")?;
+            let token = get_at(layer, &["encoder", key])?.as_str()?;
+            effort_choice(f, token)
+        };
+        if field != BC3_SEARCH {
+            let own = authored(field);
+            return Self {
+                edited: own.is_some(),
+                overridden: own
+                    .filter(|(id, _)| *id != effort_id(field, p))
+                    .map(|(_, label)| format!("Set here: {label}")),
+            };
+        }
+        let bc1 = authored("encoder.bc1_search");
+        let radius = authored("encoder.bc45_search_radius");
+        let (effective_bc1, effective_radius) = bc3_pair(p);
+        let overridden = if bc1.is_some_and(|(id, _)| id != effective_bc1)
+            || radius.is_some_and(|(id, _)| id != effective_radius)
+        {
+            match (bc1, radius) {
+                (Some((b, b_label)), Some((r, r_label))) => Some(
+                    bc3_choice(b, r)
+                        .and_then(|id| effort_choice(BC3_SEARCH, id))
+                        .map_or_else(
+                            || format!("BC1 search {b_label}, radius {r_label}"),
+                            |(_, label)| label.to_owned(),
+                        ),
+                ),
+                (Some((_, label)), None) => Some(format!("BC1 search {label}")),
+                (None, Some((_, label))) => Some(format!("radius {label}")),
+                (None, None) => None,
+            }
+        } else {
+            None
+        };
+        Self {
+            edited: bc1.is_some() || radius.is_some(),
+            overridden: overridden.map(|authored| format!("Set here: {authored}")),
+        }
+    }
 }
 
 /// A new, empty branch rule (AP3): a built-in suffix matches `match.suffix`; an alias matches its glob, since
@@ -1441,9 +1516,8 @@ fn output(d: &Draft) -> Result<String, String> {
     Ok(doc.to_string())
 }
 
-/// Make `doc` (whose values are `old`) hold `new`, touching only the keys that differ: a table on both sides is
-/// synced key by key, anything else that changed is replaced.
-/// `inline`: `doc` is an inline table, so what goes in must be a value.
+/// Keep the original representation of unchanged values and of rules still in the draft.
+/// Inline insertions also keep new nested groups under the right `[[rules]]` header.
 fn sync(
     doc: &mut dyn toml_edit::TableLike,
     inline: bool,
@@ -1469,6 +1543,16 @@ fn sync(
                 continue;
             }
         }
+        if let ("rules", Some(toml::Value::Array(o)), toml::Value::Array(n), Some(rules)) = (
+            k.as_str(),
+            old.get(k),
+            v,
+            doc.get_mut(k)
+                .and_then(toml_edit::Item::as_array_of_tables_mut),
+        ) {
+            sync_rules(rules, o, n)?;
+            continue;
+        }
         let item = item_of(k, v)?;
         let item = if inline {
             toml_edit::Item::Value(item.into_value().map_err(|_| format!("{k}: not a value"))?)
@@ -1476,6 +1560,48 @@ fn sync(
             item
         };
         doc.insert(k, item);
+    }
+    Ok(())
+}
+
+fn sync_rules(
+    rules: &mut toml_edit::ArrayOfTables,
+    mut old: &[toml::Value],
+    new: &[toml::Value],
+) -> Result<(), String> {
+    for (i, rule) in new.iter().enumerate() {
+        let same_rule = |other: &toml::Value| {
+            other.get("match") == rule.get("match") && other.get("subtype") == rule.get("subtype")
+        };
+        let mut matches = old.iter().enumerate().filter(|(_, other)| same_rule(other));
+        // The editor edits or removes the first rule when a matcher is repeated.
+        let remaining = new[i..].iter().filter(|other| same_rule(other)).count();
+        let removed = matches.clone().count().saturating_sub(remaining);
+        if let Some((offset, original)) = matches.nth(removed) {
+            for _ in 0..offset {
+                rules.remove(i);
+            }
+            if original != rule {
+                sync(
+                    rules.get_mut(i).expect("original rule"),
+                    true,
+                    original.as_table().expect("original rule table"),
+                    rule.as_table().expect("edited rule table"),
+                )?;
+            }
+            old = &old[offset + 1..];
+        } else {
+            let mut table = item_of("rule", rule)?
+                .into_table()
+                .expect("new rule table")
+                .into_inline_table()
+                .into_table();
+            table.set_position(rules.get(i).and_then(toml_edit::Table::position));
+            rules.insert(i, table);
+        }
+    }
+    for _ in old {
+        rules.remove(new.len());
     }
     Ok(())
 }

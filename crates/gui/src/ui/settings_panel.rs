@@ -28,8 +28,8 @@ use crate::ui::group::{collapsing_group, GroupHead};
 use eframe::egui;
 use engine::codes::{Code, Warning};
 use engine::config::{
-    AlphaPolicy, ColorTag, CubeLayout, CubeStyle, Effort, FaceFlip, Format, GreenConvention,
-    MipFilter, Profile, Subtype, Target, ALPHA_THRESHOLD,
+    AlphaPolicy, ColorTag, CubeLayout, CubeStyle, FaceFlip, Format, GreenConvention, MipFilter,
+    Profile, Subtype, Target, ALPHA_THRESHOLD,
 };
 use engine::helper::HelperRole;
 use engine::policy::{offered, Provenance, ResolvedJob};
@@ -488,15 +488,30 @@ static EFFORT_OPTIONS: std::sync::LazyLock<Options> = std::sync::LazyLock::new(|
         .collect()
 });
 
-pub(super) fn effort_value(effort: Effort) -> &'static Value {
+pub(super) fn effort_value(field: &str, p: &Profile) -> &'static Value {
     static ULTRAFAST: std::sync::LazyLock<Value> =
         std::sync::LazyLock::new(|| Value::from("ultrafast"));
-    match effort {
-        Effort::Ultrafast => &ULTRAFAST,
-        Effort::Fast => &EFFORT_OPTIONS[0].0,
-        Effort::Default => &EFFORT_OPTIONS[1].0,
-        Effort::Max => &EFFORT_OPTIONS[2].0,
+    static CUSTOM: std::sync::LazyLock<Value> =
+        std::sync::LazyLock::new(|| Value::from(BC3_CUSTOM));
+    match crate::model::fields::effort_id(field, p) {
+        "ultrafast" => &ULTRAFAST,
+        "fast" => &EFFORT_OPTIONS[0].0,
+        "default" => &EFFORT_OPTIONS[1].0,
+        "max" => &EFFORT_OPTIONS[2].0,
+        BC3_CUSTOM => &CUSTOM,
+        _ => unreachable!("an effort choice"),
     }
+}
+
+pub(super) fn effort_label(field: &str, p: &Profile) -> Option<&'static str> {
+    let id = crate::model::fields::effort_id(field, p);
+    effort_choice(field, id)
+        .map(|(_, label)| label)
+        .or_else(|| {
+            effort_options(field, p)?
+                .iter()
+                .find_map(|(value, label)| (value.as_str() == Some(id)).then_some(label.as_str()))
+        })
 }
 
 fn effort_options(field: &str, p: &Profile) -> Option<&'static [(Value, String)]> {
@@ -608,7 +623,7 @@ pub(super) fn combo_locked(
     let full = (field == "resize_relative_to" || custom)
         .then(|| options.iter().find(|(v, _)| v == current))
         .flatten()
-        .map(|(_, l)| l.clone());
+        .map(|(_, l)| l.as_str());
     let mut picked = None;
     let r = egui::ComboBox::from_id_salt(id)
         .selected_text(shown)
@@ -643,7 +658,9 @@ pub(super) fn combo_locked(
         })
         .response;
     let r = match full {
-        Some(l) => r.on_hover_text(l),
+        Some(l) => r.on_hover_ui(|ui| {
+            ui.label(l);
+        }),
         None => r,
     };
     (picked.filter(|v| v != current), r)

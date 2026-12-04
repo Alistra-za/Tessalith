@@ -795,7 +795,7 @@ fn do_copies(
             "encode_version".into(),
             crate::manifest::encode_version(rec.profile.subtype).into(),
         );
-        if let Err(e) = manifest.append_raw(&raw) {
+        if let Err(e) = manifest.append_raw(&c.twin, fields) {
             // As `run_one`: a created output is removed only while it is still the bytes written; a replaced one is
             // kept, and the failure says so.
             let kept = kept_note(

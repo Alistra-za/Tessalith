@@ -7455,6 +7455,7 @@ mod tests {
             output_sha256: sha256.map(Into::into),
             copied_from: None,
             raw: Value::Null,
+            raw_line: Box::default(),
         }
     }
 
@@ -8080,6 +8081,7 @@ mod tests {
                     "validation": { "passed": true, "levels": 7 },
                     "profile": p,
                 }),
+                raw_line: Box::default(),
             }
         };
         type Edit<'a, T> = &'a dyn Fn(&mut T);
@@ -8867,6 +8869,7 @@ mod tests {
             output_sha256: None,
             copied_from: None,
             raw: serde_json::json!({}),
+            raw_line: Box::default(),
         };
         let e = mk(Some("2.0.0"), "2.1.0");
         assert!(encode_current(&e, "2.0.0")); // type unchanged in 2.1.0

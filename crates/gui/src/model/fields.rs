@@ -387,6 +387,27 @@ pub fn bc3_pair(p: &Profile) -> (&'static str, &'static str) {
     )
 }
 
+pub(crate) fn bc3_choice(bc1: &str, radius: &str) -> Option<&'static str> {
+    BC3_CHOICES
+        .iter()
+        .find_map(|&(id, b, r)| (b == bc1 && r == radius).then_some(id))
+}
+
+pub(crate) fn effort_id(field: &str, p: &Profile) -> &'static str {
+    let (bc1, radius) = bc3_pair(p);
+    match field {
+        "encoder.bc1_search" => bc1,
+        "encoder.bc45_search_radius" => radius,
+        BC3_SEARCH => bc3_choice(bc1, radius).unwrap_or(BC3_CUSTOM),
+        _ => match p.encoder.effort {
+            engine::config::Effort::Ultrafast => "ultrafast",
+            engine::config::Effort::Fast => "fast",
+            engine::config::Effort::Default => "default",
+            engine::config::Effort::Max => "max",
+        },
+    }
+}
+
 /// Note JI4: the texture panel's Effort row, labelled "Effort" on every format, over the field `effort_field` names.
 /// On BC3 its value is the `BC3_CHOICES` choice the pair matches, else `"custom"`; its provenance is the radius's when
 /// the radius is not `default`, else the BC1 search's when that is not, else the radius's (spec 4.5), and either
@@ -401,10 +422,7 @@ pub fn effort_view(target: Target, job: &ResolvedJob) -> FieldView {
         return views_of(&[(field, "Effort")], target, job).remove(0);
     }
     let (bc1, radius) = bc3_pair(&job.profile);
-    let value = BC3_CHOICES
-        .iter()
-        .find(|c| c.1 == bc1 && c.2 == radius)
-        .map_or_else(|| Value::from(BC3_CUSTOM), |c| Value::from(c.0));
+    let value = Value::from(bc3_choice(bc1, radius).unwrap_or(BC3_CUSTOM));
     let (bc1_f, radius_f) = ("encoder.bc1_search", "encoder.bc45_search_radius");
     let decided_by = if radius != "default" {
         radius_f

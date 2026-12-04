@@ -490,13 +490,24 @@ fn add_file_registers_a_preset() {
     let p = dir.path().join("mine.toml");
     std::fs::write(
         &p,
-        "schema_version = 1\nid = \"filed\"\nversion = \"1\"\nbase = \"sdc-base\"\n[defaults.encoder]\neffort = \"slow\"\nbc45_search_radius = \"slowest\"\n",
+        "schema_version = 1\nid = \"filed\"\nversion = \"1\"\nbase = \"cs-max\"\n[defaults.encoder]\neffort = \"slow\"\nbc45_search_radius = \"slowest\"\n",
     )
     .unwrap();
     let mut r = PresetRegistry::builtin().unwrap();
     assert_eq!(r.add_file(&p).unwrap(), "filed");
     assert!(r.get("filed").is_some());
     let profile = r.profile("filed", Target::Cs, Subtype::Diffuse).unwrap();
+    let inherited = r.profile("cs-max", Target::Cs, Subtype::Diffuse).unwrap();
+    assert_ne!(
+        inherited.encoder.effort,
+        Effort::Default,
+        "fixture must detect a dropped effort override"
+    );
+    assert_ne!(
+        inherited.encoder.bc45_search_radius,
+        SearchRadius::Default,
+        "fixture must detect a dropped radius override"
+    );
     assert_eq!(profile.encoder.effort, Effort::Default);
     assert_eq!(profile.encoder.bc45_search_radius, SearchRadius::Default);
 }

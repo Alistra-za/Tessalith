@@ -1870,9 +1870,13 @@ fn a_copy_refusal_reaches_the_phase_failure_when_the_vanilla_run_fails() {
     assert_eq!(s.combined().not_written[0].path, copy);
 }
 
+#[path = "currency/wire.rs"]
+mod wire;
+
 /// The copy records its own bytes and exact spelling even when its current twin has a legacy record.
 #[test]
 fn a_copy_records_the_hash_of_its_own_bytes() {
+    let released = include_str!("currency/released-bc7-normal-v330.json");
     let (_d, m, loc) = project(cup);
     let sp = spec(&loc, &[AlsoTarget::Vanilla]);
     let mut req = request(&m, &loc);
@@ -1903,7 +1907,13 @@ fn a_copy_records_the_hash_of_its_own_bytes() {
     twin.as_object_mut().unwrap().remove("spelling").unwrap();
     let lines: String = records
         .into_values()
-        .map(|entry| format!("{}\n", entry.raw))
+        .map(|entry| {
+            if entry.output == CUP_N {
+                wire::seed(&entry.raw, released)
+            } else {
+                format!("{}\n", entry.raw)
+            }
+        })
         .collect();
     std::fs::write(manifest.path(), lines).unwrap();
     std::fs::remove_file(van.join(CUP_N)).unwrap();
@@ -1911,13 +1921,19 @@ fn a_copy_records_the_hash_of_its_own_bytes() {
     assert_eq!(phase(&s, Phase::Pbr).converted, 0, "the twin is current");
     assert_eq!(s.copied, 1, "{s:#?}");
     let now = std::fs::read(van.join(CUP_N)).unwrap();
-    let copy = std::fs::read_to_string(Manifest::at(&van).path())
-        .unwrap()
+    let lines = std::fs::read_to_string(Manifest::at(&van).path()).unwrap();
+    let (line, copy) = lines
         .lines()
         .rev()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-        .find(|entry| entry["output"] == CUP_N)
+        .map(|line| {
+            (
+                line,
+                serde_json::from_str::<serde_json::Value>(line).unwrap(),
+            )
+        })
+        .find(|(_, entry)| entry["output"] == CUP_N)
         .unwrap();
+    wire::assert_members(line, released);
     assert_eq!(copy["spelling"], "exact");
     assert_eq!(copy["profile"], old["profile"]);
     assert_eq!(copy["profile_sha256"], old["profile_sha256"]);

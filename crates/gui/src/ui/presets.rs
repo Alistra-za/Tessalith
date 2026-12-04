@@ -2,15 +2,14 @@
 //! Drawing only: every edit is collected and applied to the `PresetsModel` after the view is drawn.
 use super::columns::RED;
 use super::settings_panel::{
-    effort_value, options_of, picker_options, subtype_label, weighting_combo, Options,
+    effort_label, effort_value, options_of, picker_options, subtype_label, weighting_combo, Options,
 };
 use crate::look::Combo036 as _;
 use crate::model::fields::{
-    encoding_options, field_hidden, field_lock, filter_option_lock, format_label, is_cutout,
-    weighting_value, weighting_writes, FieldView, BC1_ALPHA_HOVER, BC1_WEIGHTING,
-    BC1_WEIGHTING_LABEL, BC1_WEIGHTING_OPTIONS, PERCEPTUAL_HOVER,
+    effort_field, encoding_options, field_hidden, field_lock, filter_option_lock, format_label,
+    is_cutout, weighting_value, weighting_writes, FieldView, BC1_ALPHA_HOVER, BC1_WEIGHTING,
+    BC1_WEIGHTING_LABEL, BC1_WEIGHTING_OPTIONS, EFFORT_FIELDS, PERCEPTUAL_HOVER,
 };
-use crate::model::labels::effort_choice;
 use crate::model::presets::{
     is_data, layout, PresetsModel, Row, FAMILIES, FILL_ROLES, ORM_EXAMPLE, SWIZZLE_SOURCES,
 };
@@ -506,7 +505,8 @@ fn tree(
     let st = row.subtype;
     sub(ui, st, scope, "Compression", |ui| {
         grid(ui, st, scope, "c", |ui| {
-            for (f, l) in [("format", "Format"), ("encoder.effort", "Effort")] {
+            let effort = effort_field(p).unwrap_or("encoder.effort");
+            for (f, l) in [("format", "Format"), (effort, "Effort")] {
                 field_row(ui, pm, row, p, scope, f, l, acts);
             }
             // Final review (GUI M2): vanilla-quality sets perceptual (FM42, FM43), so a copy can turn it off here.
@@ -675,15 +675,15 @@ fn field_row(
     let st = row.subtype;
     let t = pm.target;
     let l = ui.label(label);
-    let opts = if field == "encoder.effort" {
+    let effort = EFFORT_FIELDS.contains(&field);
+    let opts = if effort {
         picker_options(field, t, p).unwrap_or_default()
     } else {
         std::borrow::Cow::Owned(field_options(field, t, p))
     };
-    let effort = field == "encoder.effort";
     let value;
     let cur = if effort {
-        effort_value(p.encoder.effort)
+        effort_value(field, p)
     } else {
         value = value_of(p, field);
         &value
@@ -721,19 +721,6 @@ fn field_row(
         }
         None => std::borrow::Cow::Borrowed(opts.as_ref()),
     };
-    let own_effort = if effort {
-        scope.map_or(row.own_effort, |suffix| {
-            row.branches
-                .iter()
-                .find(|b| b.suffix == suffix)
-                .and_then(|b| b.own_effort)
-        })
-    } else {
-        None
-    };
-    let raw_label = own_effort
-        .filter(|(id, _)| cur.as_str() == Some(*id))
-        .map(|(_, label)| egui::RichText::new(label));
     let r = ui.add_enabled_ui(lock.is_none(), |ui| {
         let (v, c) = super::settings_panel::combo_locked(
             field,
@@ -741,7 +728,7 @@ fn field_row(
             egui::Id::unique(("preset-field", st, scope, field)),
             cur,
             &shown_opts,
-            raw_label,
+            None,
             |_| None,
         );
         (v, c.labelled_by(l.id))
@@ -768,18 +755,30 @@ fn field_row(
         acts.push(set(st, scope, field, v));
     }
     let (h, name) = hint_profile(row, scope);
-    let shown = h.map(|b| {
-        if effort {
-            let id = effort_value(b.encoder.effort).as_str().unwrap();
-            effort_choice(field, id).unwrap().1.to_owned()
-        } else {
-            label_of(&opts, &value_of(b, field))
-        }
-    });
-    hint(ui, name, shown);
     let edited = if effort {
-        own_effort.is_some()
+        let own = match scope {
+            None => Some(&row.own_effort),
+            Some(suffix) => row
+                .branches
+                .iter()
+                .find(|b| b.suffix == suffix)
+                .map(|b| &b.own_effort),
+        };
+        let inherited = h.and_then(|base| effort_label(field, base));
+        let authored = own.and_then(|own| own.overridden.as_deref());
+        match (inherited, authored) {
+            (Some(base), Some(authored)) => ui.weak(format!("{name}: {base}\n{authored}")),
+            (Some(base), None) => ui.weak(format!("{name}: {base}")),
+            (None, Some(authored)) => ui.weak(authored),
+            (None, None) => ui.weak(""),
+        };
+        own.is_some_and(|own| own.edited)
     } else {
+        hint(
+            ui,
+            name,
+            h.map(|base| label_of(&opts, &value_of(base, field))),
+        );
         own_value(pm, st, scope, field)
     };
     reset(ui, edited, || acts.push(clear(st, scope, field)));

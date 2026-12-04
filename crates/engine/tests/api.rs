@@ -59,6 +59,9 @@ fn run(req: BatchRequest) -> (BatchSummary, Vec<EngineEvent>) {
     (s, sink.take())
 }
 
+#[path = "currency/wire.rs"]
+mod wire;
+
 mod legacy_effort {
     use super::*;
     use engine::config::{Effort, Format, Profile, SearchRadius};
@@ -354,13 +357,29 @@ mod legacy_effort {
     #[test]
     fn validating_in_place_preserves_the_legacy_profile_and_hash() {
         let old = records();
-        for name in ["bc7-skipped", "bc6h-srgb-skipped"] {
+        for (name, released) in [
+            (
+                "bc7-skipped",
+                include_str!("currency/released-bc7-skipped.json"),
+            ),
+            (
+                "bc6h-srgb-skipped",
+                include_str!("currency/released-bc6h-srgb-skipped.json"),
+            ),
+        ] {
             let conversion = Conversion::seed(&old["records"][name]);
+            std::fs::write(
+                conversion.manifest.path(),
+                wire::seed(&conversion.original, released),
+            )
+            .unwrap();
             let dds = std::fs::read(&conversion.output).unwrap();
             let stamp = engine::policy::SourceStamp::of(&conversion.output);
             let (summary, events) = conversion.run(conversion.plan(EvScope::All, true));
             assert_counters(&summary, &events, false, false);
             assert_eq!(summary.checked, 1, "{name}: {summary:#?}");
+            let lines = std::fs::read_to_string(conversion.manifest.path()).unwrap();
+            wire::assert_members(lines.lines().last().unwrap(), released);
             let latest = conversion
                 .manifest
                 .read()

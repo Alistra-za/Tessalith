@@ -533,6 +533,312 @@ effort = "veryslow" # hand-written
     assert_eq!(pm.field(Subtype::Diffuse, FIELD), Some(json!("veryslow")));
 }
 
+#[test]
+fn saving_a_branch_keeps_the_other_rule_as_authored() {
+    use engine::config::Subtype;
+    use serde_json::json;
+
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("keep-rule.toml");
+    let untouched = r#"[[rules]]
+match = { glob = '**/armor/**', subtypes = ['diffuse'] }
+# Try the longer search on armor.
+overrides = { encoder = { effort = 'veryslow' } } # keep this spelling
+"#;
+    let authored = format!(
+        r#"schema_version = 1
+id = "keep-rule"
+version = "1"
+base = "cs-quality"
+
+[[rules]]
+match = {{ suffix = "d", subtypes = ["diffuse"] }}
+overrides = {{ encoder = {{ effort = "fast" }} }}
+
+{untouched}"#
+    );
+    std::fs::write(&path, authored).unwrap();
+    let mut pm = sdc_gui::model::presets::PresetsModel::new(
+        Some(d.path().to_path_buf()),
+        engine::config::Target::Cs,
+    );
+    pm.select("keep-rule");
+    pm.set_branch_field(Subtype::Diffuse, "d", "encoder.effort", json!("max"));
+    pm.save().unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        saved.contains(untouched),
+        "untouched rule changed:\n{saved}"
+    );
+    pm.select("keep-rule");
+    assert_eq!(
+        pm.branch_field(Subtype::Diffuse, "d", "encoder.effort"),
+        Some(json!("max"))
+    );
+    pm.clear_branch_field(Subtype::Diffuse, "d", "encoder.effort");
+    pm.save().unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        saved.contains(untouched),
+        "untouched rule changed:\n{saved}"
+    );
+    assert_eq!(saved.matches("[[rules]]").count(), 1);
+    pm.set_branch_field(Subtype::Diffuse, "d", "encoder.effort", json!("fast"));
+    pm.save().unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        saved.contains(untouched),
+        "untouched rule changed:\n{saved}"
+    );
+    assert_eq!(saved.matches("[[rules]]").count(), 2);
+}
+
+const EFFORT_FIELDS: [&str; 3] = [
+    "encoder.effort",
+    "encoder.bc1_search",
+    "encoder.bc45_search_radius",
+];
+
+fn open_diffuse_preset(dir: &std::path::Path, id: &str) -> Harness<'static, AppModel> {
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    m.user_presets = Some(dir.to_path_buf());
+    m.open_presets();
+    let pm = m.presets_model();
+    pm.select(id);
+    assert_eq!(pm.status(), &Ok(()));
+    let mut h = harness(m);
+    h.run();
+    collapse_pbr(&mut h);
+    h.get_by_label_contains("Diffuse — ").click();
+    h.run();
+    h
+}
+
+fn effort_combo<'a>(h: &'a Harness<'static, AppModel>) -> egui_kittest::Node<'a> {
+    h.query_all_by_role_and_label(eframe::egui::accesskit::Role::ComboBox, "Effort")
+        .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .expect("the first visible Effort combo")
+}
+
+fn reset_preset_effort(h: &mut Harness<'static, AppModel>) {
+    let y = effort_combo(h).rect().center().y;
+    h.query_all_by_label("↺")
+        .find(|n| (n.rect().center().y - y).abs() < 4.0)
+        .expect("Reset on the Effort row")
+        .click();
+    h.run();
+}
+
+fn preset_format_effort(
+    format: &str,
+    before: [&str; 3],
+    closed: &str,
+    picked: &str,
+    changed: [Option<&str>; 3],
+) {
+    use eframe::egui::accesskit::Role;
+    use engine::config::Subtype;
+    use serde_json::json;
+
+    let d = tempfile::tempdir().unwrap();
+    let tag = if format == "bc6h_uf16" {
+        "n/a"
+    } else {
+        "unorm"
+    };
+    let [effort, search, radius] = before;
+    let encoder = format!(
+        "{{ effort = '{effort}', bc1_search = '{search}', bc45_search_radius = '{radius}' }}"
+    );
+    std::fs::write(
+        d.path().join("format-map.toml"),
+        format!(
+            r#"schema_version = 1
+id = "format-map"
+version = "1"
+base = "cs-quality"
+
+[subtypes.diffuse]
+format = "{format}"
+color = {{ content = 'linear', tag = '{tag}' }}
+encoder = {encoder}
+
+[[rules]]
+match = {{ suffix = 'd', subtypes = ['diffuse'] }}
+overrides = {{ format = '{format}', color = {{ tag = '{tag}' }}, encoder = {encoder}, resize = 'half' }}
+"#
+        ),
+    )
+    .unwrap();
+    for branch in [false, true] {
+        let mut h = open_diffuse_preset(d.path(), "format-map");
+        if branch {
+            let parent = if format == "bc1" { "bc7" } else { "bc1" };
+            h.state_mut().presets_model().set_field(
+                Subtype::Diffuse,
+                "format",
+                json!([parent, "unorm"]),
+            );
+            h.run();
+            h.get_by_label_contains("_d — ").click();
+            h.run();
+        }
+        let combo = effort_combo(&h);
+        assert_eq!(
+            combo.accesskit_node().value().as_deref(),
+            Some(closed),
+            "{format}, branch={branch}"
+        );
+        combo.click();
+        h.run();
+        let combo = effort_combo(&h);
+        assert!(combo
+            .query_by_role_and_label(Role::Button, "Fast")
+            .is_some());
+        assert!(combo
+            .query_by_role_and_label(Role::Button, "Default")
+            .is_some());
+        assert_eq!(
+            combo.query_by_role_and_label(Role::Button, "Max").is_some(),
+            format != "bc1"
+        );
+        combo.get_by_role_and_label(Role::Button, picked).click();
+        h.run();
+        let read = |h: &mut Harness<'static, AppModel>, branch: bool| {
+            let pm = h.state_mut().presets_model();
+            EFFORT_FIELDS.map(|f| {
+                if branch {
+                    pm.branch_field(Subtype::Diffuse, "d", f)
+                } else {
+                    pm.field(Subtype::Diffuse, f)
+                }
+            })
+        };
+        assert_eq!(
+            read(&mut h, branch),
+            std::array::from_fn(|i| Some(json!(changed[i].unwrap_or(before[i])))),
+            "selection on {format}, branch={branch}"
+        );
+        reset_preset_effort(&mut h);
+        assert_eq!(
+            read(&mut h, branch),
+            std::array::from_fn(|i| changed[i].is_none().then(|| json!(before[i]))),
+            "reset on {format}, branch={branch}"
+        );
+        assert_eq!(read(&mut h, !branch), before.map(|v| Some(json!(v))));
+    }
+}
+
+#[test]
+fn preset_effort_dispatches_bc1() {
+    preset_format_effort(
+        "bc1",
+        ["max", "fast", "max"],
+        "Fast",
+        "Default",
+        [None, Some("default"), None],
+    );
+}
+
+#[test]
+fn preset_effort_dispatches_bc3() {
+    preset_format_effort(
+        "bc3",
+        ["max", "fast", "default"],
+        "Custom: search fast, radius default",
+        "Max",
+        [None, Some("default"), Some("max")],
+    );
+}
+
+#[test]
+fn preset_effort_dispatches_bc4() {
+    preset_format_effort(
+        "bc4",
+        ["max", "default", "fast"],
+        "Fast",
+        "Max",
+        [None, None, Some("max")],
+    );
+}
+
+#[test]
+fn preset_effort_dispatches_bc5() {
+    preset_format_effort(
+        "bc5",
+        ["max", "default", "fast"],
+        "Fast",
+        "Max",
+        [None, None, Some("max")],
+    );
+}
+
+#[test]
+fn preset_effort_dispatches_bc7() {
+    preset_format_effort(
+        "bc7",
+        ["fast", "default", "max"],
+        "Fast",
+        "Max",
+        [Some("max"), None, None],
+    );
+}
+
+#[test]
+fn preset_effort_dispatches_bc6h() {
+    preset_format_effort(
+        "bc6h_uf16",
+        ["fast", "default", "max"],
+        "Fast",
+        "Max",
+        [Some("max"), None, None],
+    );
+}
+
+#[test]
+fn preset_effort_names_the_overridden_branch_value_and_can_reset_it() {
+    use engine::config::Subtype;
+
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(
+        d.path().join("overridden.toml"),
+        r#"schema_version = 1
+id = "overridden"
+version = "1"
+base = "cs-quality"
+
+[[rules]]
+match = { suffix = 'd', subtypes = ['diffuse'] }
+overrides = { encoder = { effort = 'ultrafast' } }
+
+[[rules]]
+match = { suffix = 'd' }
+overrides = { encoder = { effort = 'max' } }
+"#,
+    )
+    .unwrap();
+    let mut h = open_diffuse_preset(d.path(), "overridden");
+    h.get_by_label_contains("_d — ").click();
+    h.run();
+    assert_eq!(
+        effort_combo(&h).accesskit_node().value().as_deref(),
+        Some("Max")
+    );
+    h.get_by_label_contains("Set here: Ultra fast");
+    reset_preset_effort(&mut h);
+    assert_eq!(
+        h.state_mut()
+            .presets_model()
+            .branch_field(Subtype::Diffuse, "d", "encoder.effort"),
+        None
+    );
+    assert_eq!(
+        effort_combo(&h).accesskit_node().value().as_deref(),
+        Some("Max")
+    );
+    assert!(h.query_by_label_contains("Set here: Ultra fast").is_none());
+}
+
 /// Note NC9: `cs-max` sets Kaiser in `[defaults]`; a normal map cannot use it, so every Normal job falls back to box.
 /// The editor's Normal row says so on its Mip filter combo ("Kaiser (uses Box)"); the stored preset is unchanged.
 #[test]

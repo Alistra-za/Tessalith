@@ -2199,7 +2199,17 @@ fn alpha_zero_m_with_a_off_keeps_alpha_and_g() {
         bad.len(),
         &bad[..bad.len().min(6)]
     );
-    for effort in [Effort::Ultrafast, Effort::Default, Effort::Max] {
+    let payload_efforts = [
+        Effort::Ultrafast,
+        Effort::Fast,
+        Effort::Default,
+        Effort::Max,
+    ];
+    assert!(
+        payload_efforts.contains(&Effort::Fast),
+        "Fast needs the payload equality check"
+    );
+    for effort in payload_efforts {
         let (on, off) = (zero_m_profile(effort, true), zero_m_profile(effort, false));
         let work = preprocess(alpha_zero_m(false), &on);
         for level in build_chain(&work, &on).iter() {
