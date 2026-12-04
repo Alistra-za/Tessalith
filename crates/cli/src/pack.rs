@@ -21,39 +21,40 @@ const CANCELLING_NOTE: &str =
     "cancelling: finishing the current files... (Ctrl-C again to exit immediately)";
 
 /// How often the file count is printed to a terminal.
-const PROGRESS_EVERY: Duration = Duration::from_secs(2);
+pub(crate) const PROGRESS_EVERY: Duration = Duration::from_secs(2);
 
 /// The latest count Pack reported, read by the timer thread. Done and total sit under one lock, so a reader never
 /// sees a new done beside an old total.
 #[derive(Default)]
-struct Counts(Mutex<(usize, usize)>);
+pub(crate) struct Counts(Mutex<(usize, usize)>);
 
 impl Counts {
-    fn set(&self, done: usize, total: usize) {
+    pub(crate) fn set(&self, done: usize, total: usize) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = (done, total);
     }
 
-    fn get(&self) -> (usize, usize) {
+    pub(crate) fn get(&self) -> (usize, usize) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-/// Calls `emit("packing <done>/<total>")` every `every` until `stop`'s sender is dropped.
-fn report_every(
+/// Calls `emit("<word> <done>/<total>")` every `every` until `stop`'s sender is dropped.
+pub(crate) fn report_every(
     stop: &mpsc::Receiver<()>,
     every: Duration,
+    word: &str,
     counts: &Counts,
     mut emit: impl FnMut(String),
 ) {
     while let Err(mpsc::RecvTimeoutError::Timeout) = stop.recv_timeout(every) {
         let (done, total) = counts.get();
-        emit(format!("packing {done}/{total}"));
+        emit(format!("{word} {done}/{total}"));
     }
 }
 
 /// Installs this command's Ctrl-C handler, with `cancel.rs`'s rules: the handler does no I/O, the first Ctrl-C sets
 /// the flag and wakes the thread that prints the note, a second one exits 3 at once.
-fn install_ctrlc(cancel: CancelToken) -> Result<(), ctrlc::Error> {
+pub(crate) fn install_ctrlc(cancel: CancelToken) -> Result<(), ctrlc::Error> {
     let (tx, rx) = mpsc::channel::<()>();
     // Without the helper thread the note is simply not printed; cancelling still works.
     let _ = std::thread::Builder::new()
@@ -85,7 +86,7 @@ fn install_ctrlc(cancel: CancelToken) -> Result<(), ctrlc::Error> {
 /// The exit code and the stderr text of a failed Pack. 1: nothing published (cancelled), or publishing stopped part
 /// way (the text lists what was already replaced, installed or removed); 2: refused before anything was published; 3:
 /// an I/O or compress error.
-fn map_error(e: &PackError) -> (i32, String) {
+pub(crate) fn map_error(e: &PackError) -> (i32, String) {
     match e {
         PackError::Cancelled
         | PackError::PublishStopped { .. }
@@ -131,7 +132,9 @@ pub fn run(a: PackArgs) -> Result<i32, EngineError> {
     let result = std::thread::scope(|s| {
         if tty {
             let counts = &counts;
-            s.spawn(move || report_every(&stop_rx, PROGRESS_EVERY, counts, |l| err!("{l}")));
+            s.spawn(move || {
+                report_every(&stop_rx, PROGRESS_EVERY, "packing", counts, |l| err!("{l}"))
+            });
         }
         let r = pack(&opts, &|| cancel.is_cancelled(), &mut |p| {
             counts.set(p.files_done, p.files_total);
@@ -223,7 +226,7 @@ mod tests {
         std::thread::scope(|s| {
             let counts = &counts;
             let t = s.spawn(move || {
-                report_every(&stop_rx, Duration::from_millis(5), counts, |l| {
+                report_every(&stop_rx, Duration::from_millis(5), "packing", counts, |l| {
                     let _ = line_tx.send(l);
                 })
             });

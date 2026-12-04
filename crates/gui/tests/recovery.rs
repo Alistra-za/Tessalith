@@ -29,9 +29,15 @@ fn crashed(dir: &Path, doc: &str, rec: &str) -> (AppModel, PathBuf, PathBuf) {
     let file = root.join("sdc.toml");
     std::fs::write(&file, doc).unwrap();
     age(&file, 86_400);
-    let rec_file = recovery_path(&file);
-    std::fs::write(&rec_file, rec).unwrap();
+    let rec_file = crash(&file, rec);
     (open(root), file, rec_file)
+}
+
+/// Writes `text` as `file`'s crash recovery, as the panic hook does (indexed, Note LY), and returns its path.
+fn crash(file: &Path, text: &str) -> PathBuf {
+    let (at, _) = sdc_gui::crash_log::write_recovery_one(file, text).expect("written");
+    assert_eq!(at, recovery_path(file));
+    at
 }
 
 fn open(root: PathBuf) -> AppModel {
@@ -134,7 +140,7 @@ fn toast_undo_of_sets_only_recovery_leaves_the_files_document_clean() {
     std::fs::write(root.join("sdc.toml"), ORIGINAL).unwrap();
     let sets = root.join("sdc-project.toml");
     let renamed = "[[sets]]\nid = \"landscape/new\"\nrenamed_from = \"landscape/rock01\"\n";
-    std::fs::write(recovery_path(&sets), renamed).unwrap();
+    crash(&sets, renamed);
     let mut m = open(root);
     assert_eq!(sets_text(&m), renamed);
     assert!(m.sets_doc.as_ref().unwrap().user_dirty());
@@ -182,13 +188,11 @@ fn crashed_both(dir: &Path, doc: &str, rec: &str, sets_rec: &str) -> (AppModel, 
     let sets = root.join("sdc-project.toml");
     std::fs::write(&sets, SETS_SAVED).unwrap();
     age(&sets, 86_400);
-    let sets_rec_file = recovery_path(&sets);
-    std::fs::write(&sets_rec_file, sets_rec).unwrap();
+    let sets_rec_file = crash(&sets, sets_rec);
     let file = root.join("sdc.toml");
     std::fs::write(&file, doc).unwrap();
     age(&file, 86_400);
-    let rec_file = recovery_path(&file);
-    std::fs::write(&rec_file, rec).unwrap();
+    let rec_file = crash(&file, rec);
     (open(root), rec_file, sets_rec_file)
 }
 
@@ -336,6 +340,40 @@ fn empty_or_equal_recovery_files_are_deleted_silently() {
     }
 }
 
+/// FS-C105: an empty or equal newest recovery is discarded alone; an older backup with other text, which the user
+/// never saw, stays where it is. Catches a discard of every candidate.
+#[test]
+fn an_empty_newest_recovery_leaves_an_older_backup() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc.toml");
+    std::fs::write(&file, ORIGINAL).unwrap();
+    age(&file, 86_400);
+    crash(&file, CRASHED);
+    let rec = crash(&file, ORIGINAL);
+    let holding = |text: &str| {
+        std::fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.is_file() && std::fs::read(p).unwrap() == text.as_bytes())
+            .collect::<Vec<_>>()
+    };
+    let backup = holding(CRASHED);
+    assert_eq!(
+        backup.len(),
+        1,
+        "precondition: the first crash's text was moved aside"
+    );
+    let m = open(root.clone());
+    assert_eq!(text(&m), ORIGINAL);
+    assert!(!restore_toast(&m));
+    assert!(!rec.exists(), "the empty one is discarded");
+    assert_eq!(holding(CRASHED), backup, "the older backup stays");
+    // FS-C114: still recorded, so the next discovery offers it.
+    let next = sdc_gui::crash_log::recovery_text_held(&file, false).expect("offered next time");
+    assert_eq!((next.text.as_str(), &next.chosen), (CRASHED, &backup[0]));
+}
+
 /// Review Focus 3: a document that does not parse cannot take the edits; the file is not touched, and the banner
 /// says where they are. Once the file is fixed and reloaded they come back.
 #[test]
@@ -371,8 +409,7 @@ fn an_older_recovery_file_is_left_alone() {
     let d = tempfile::tempdir().unwrap();
     let root = mod_folder(d.path());
     let file = root.join("sdc.toml");
-    let rec = recovery_path(&file);
-    std::fs::write(&rec, CRASHED).unwrap();
+    let rec = crash(&file, CRASHED);
     age(&rec, 1_000);
     std::fs::write(&file, ORIGINAL).unwrap();
     let m = open(root);

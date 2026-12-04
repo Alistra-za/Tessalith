@@ -346,6 +346,8 @@ fn a_format_change_away_from_bc7_drops_the_weighting() {
     m.set_format(ROCK, Format::Bc7, ColorTag::Unorm);
     idle(&mut m);
     assert_eq!(own(&m, ROCK).1, Some(json!("alpha8")), "BC7 keeps it");
+    m.set_field(ROCK, "alpha.policy", json!("blend"));
+    idle(&mut m);
     m.set_format(ROCK, Format::Bc3, ColorTag::Unorm);
     idle(&mut m);
     assert_eq!(own(&m, ROCK).1, None);
@@ -353,7 +355,7 @@ fn a_format_change_away_from_bc7_drops_the_weighting() {
 }
 
 /// Trace-debug 2026-11-04 #4 (Note FO4): a bulk Linear completes the follow-up of every texture, not the last, in
-/// the bulk's one undo step (Note LY4).
+/// the bulk's one undo step (Note NF4).
 #[test]
 fn bulk_linear_overrides_every_hidden_inherited() {
     let d = tempfile::tempdir().unwrap();
@@ -371,7 +373,7 @@ fn bulk_linear_overrides_every_hidden_inherited() {
     m.apply_bulk_edit(&keys, WEIGHTING, BulkOp::Set(json!("linear")));
     idle(&mut m);
     // One plan for the bulk apply and one for the follow-up (not one per texture). The follow-up joins the bulk's
-    // step (Note LY4: a batch's follow-ups carry its one merge key).
+    // step (Note NF4: a batch's follow-ups carry its one merge key).
     assert_eq!(m.generation() - plans, 2, "re-plans");
     assert_eq!(m.history.undo.len() - steps, 1, "undo steps");
     for k in &keys {

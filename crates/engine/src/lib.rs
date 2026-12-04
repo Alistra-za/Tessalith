@@ -50,7 +50,9 @@ pub mod presets;
 pub mod profile;
 #[cfg(test)]
 mod profile_fixture;
+pub mod publish;
 pub mod quantize;
+pub mod rdo;
 pub mod reports;
 pub mod resize;
 pub mod schemas;

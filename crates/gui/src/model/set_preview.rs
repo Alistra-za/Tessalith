@@ -257,6 +257,7 @@ pub struct Encoded {
     pub id: u64,
     pub dds: Arc<Vec<u8>>,
     pub ms: f64,
+    pub rdo_skipped: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -296,6 +297,12 @@ impl EncState {
             EncState::Blocked(w) => format!("not previewed: {w}"),
         }
     }
+
+    pub fn rdo_notice(&self) -> Option<&'static str> {
+        self.shown()
+            .filter(|e| e.rdo_skipped)
+            .map(|_| super::preview::RDO_SKIPPED)
+    }
 }
 
 #[derive(Debug)]
@@ -325,7 +332,7 @@ struct EncDone {
     token: u64,
     cap: u32,
     mode: PreviewMode,
-    result: Result<(Vec<u8>, f64), String>,
+    result: Result<(Vec<u8>, f64, bool), String>,
 }
 
 /// What one encode run is for.
@@ -348,7 +355,8 @@ fn spawn_encode(
         tx,
         move || {
             let t0 = Instant::now();
-            let result = encode(&session, &source, run.cap, run.mode, &cancel).map(|b| (b, ms(t0)));
+            let result = encode_member(&session, &source, run.cap, run.mode, &cancel)
+                .map(|(dds, rdo_skipped)| (dds, ms(t0), rdo_skipped));
             EncDone {
                 kind: run.kind,
                 token: run.token,
@@ -542,7 +550,7 @@ pub fn uncompressed_dds(levels: &[Rgba32F], hdr: bool, srgb: bool) -> Result<Vec
 }
 
 /// One member's bytes: in `Encoded` mode the preview encode within `cap`, made into a DDS exactly as
-/// `Session::preview` builds it (`session.rs:283-290`); in `Source` mode the prepared source chain, uncompressed (no
+/// `Session::preview_without_rdo` builds it; in `Source` mode the prepared source chain, uncompressed (no
 /// BCn encode). A DDS input's own file in both.
 pub fn encode(
     session: &Session,
@@ -551,6 +559,16 @@ pub fn encode(
     mode: PreviewMode,
     cancel: &CancelToken,
 ) -> Result<Vec<u8>, String> {
+    encode_member(session, source, cap, mode, cancel).map(|(dds, _)| dds)
+}
+
+fn encode_member(
+    session: &Session,
+    source: &Source,
+    cap: u32,
+    mode: PreviewMode,
+    cancel: &CancelToken,
+) -> Result<(Vec<u8>, bool), String> {
     // A cube is not a set member (Note DT24): it would write six faces as one 2D file.
     if matches!(source, Source::Job(job) if job.cube.is_some()) {
         return Err("A cube is not previewed in a set".to_string());
@@ -568,10 +586,11 @@ pub fn encode(
                     && dxgi_format(job.profile.format, true)
                         != dxgi_format(job.profile.format, false),
             )
+            .map(|dds| (dds, false))
         }
         Source::Job(job) => {
             let r = session
-                .preview(job, cap, cancel)
+                .preview_without_rdo(job, cap, cancel)
                 .map_err(|e| e.to_string())?;
             let (width, height) = r.source.dims[r.source.first_level];
             let desc = DdsDesc {
@@ -581,9 +600,13 @@ pub fn encode(
                 srgb: r.srgb,
                 header: resolve_header(r.format, r.srgb, job.profile.header),
             };
-            dds_bytes(&desc, &r.levels).map_err(|e| e.to_string())
+            dds_bytes(&desc, &r.levels)
+                .map(|dds| (dds, r.rdo_skipped))
+                .map_err(|e| e.to_string())
         }
-        Source::Dds(p) => std::fs::read(p).map_err(|e| format!("{}: {e}", p.display())),
+        Source::Dds(p) => std::fs::read(p)
+            .map(|dds| (dds, false))
+            .map_err(|e| format!("{}: {e}", p.display())),
         Source::Blocked(w) => Err(w.to_string()),
     }
 }
@@ -688,7 +711,7 @@ impl Encoder {
             token,
             cap,
             mode,
-            result,
+            result: result.map(|(dds, ms)| (dds, ms, false)),
         });
     }
 
@@ -885,11 +908,12 @@ impl Encoder {
                 mem.alt_cancel = None;
                 mem.alt_token = 0;
                 match result {
-                    Ok((dds, ms)) if cap == self.cap && mode != self.mode => {
+                    Ok((dds, ms, rdo_skipped)) if cap == self.cap && mode != self.mode => {
                         mem.alt = Some(Arc::new(Encoded {
                             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
                             dds: Arc::new(dds),
                             ms,
+                            rdo_skipped,
                         }));
                     }
                     Ok(_) => {} // made at another cap or mode than now: the next pump encodes it again
@@ -917,11 +941,12 @@ impl Encoder {
             mem.cancel = None;
             mem.token = 0;
             mem.state = match result {
-                Ok((dds, ms)) => {
+                Ok((dds, ms, rdo_skipped)) => {
                     let e = Arc::new(Encoded {
                         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
                         dds: Arc::new(dds),
                         ms,
+                        rdo_skipped,
                     });
                     // A DDS input is the same file in both modes.
                     if matches!(mem.source, Source::Dds(_)) {

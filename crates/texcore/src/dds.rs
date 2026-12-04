@@ -503,12 +503,15 @@ pub fn header_bytes_with(desc: &DdsDesc, mips: u32, cube: bool) -> Result<Vec<u8
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Removes the temp file unless disarmed (after a successful rename).
-struct TempGuard<'a>(Option<&'a Path>);
-impl Drop for TempGuard<'_> {
+/// Removes the temp file while armed (disarmed after a successful rename, or when another file holds its name).
+struct TempGuard {
+    path: PathBuf,
+    armed: bool,
+}
+impl Drop for TempGuard {
     fn drop(&mut self) {
-        if let Some(p) = self.0 {
-            let _ = std::fs::remove_file(p);
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
         }
     }
 }
@@ -540,6 +543,91 @@ pub fn same_file(src: &Path, out: &Path) -> bool {
 /// Failures surface as `io::Error`: for example the rename fails with access denied when the target is read-only
 /// or open elsewhere without delete sharing, and when it is a directory.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let (mut temp, file) = write_temp(path, bytes)?;
+    drop(file);
+    // On Windows std::fs::rename replaces an existing target (MoveFileExW with MOVEFILE_REPLACE_EXISTING).
+    std::fs::rename(&temp.path, path)?;
+    temp.armed = false;
+    Ok(())
+}
+
+/// [`write_atomic`], returning a read handle on the file it published. The handle is opened on the temp file before
+/// the rename and denies writes on Windows, so metadata read through it is the published file's own: neither a file
+/// put at `path` after the rename nor a write to the published file before the handle is dropped can change it.
+///
+/// That handle reopens the temp file by name once the writing handle has closed, so it must be the file written:
+/// `id` gives an open file's identity (texcore has no file-id call of its own). The written file's id is taken while
+/// its writing handle is open, and a no-access handle keeps that file, and so its id, in use until the rename. A
+/// reopened handle with another id, or whose id cannot be read, publishes nothing and leaves the file at the temp
+/// name alone (it may be another program's). `None` when the read handle could not be opened and the temp name still
+/// holds the file written; the write itself still happened. `before_reopen` runs between the close and the reopen.
+pub fn write_atomic_held<I: PartialEq>(
+    path: &Path,
+    bytes: &[u8],
+    id: impl Fn(&std::fs::File) -> std::io::Result<I>,
+    before_reopen: impl FnOnce(),
+) -> std::io::Result<Option<std::fs::File>> {
+    let (mut temp, file) = write_temp(path, bytes)?;
+    let written = id(&file)?;
+    let _pin = open_pin(&temp.path)?;
+    drop(file);
+    before_reopen();
+    let is_written = |f: &std::fs::File| id(f).is_ok_and(|now| now == written);
+    let held = match open_held(&temp.path) {
+        Ok(held) if is_written(&held) => Some(held),
+        Err(_) if open_pin(&temp.path).is_ok_and(|pin| is_written(&pin)) => None,
+        _ => {
+            temp.armed = false;
+            return Err(std::io::Error::other(format!(
+                "{}: its temporary file was moved or replaced by another program; nothing was written",
+                path.display()
+            )));
+        }
+    };
+    // shortcut: FS-T1 R6 - a temp file swapped between the check above and this rename is published, as the rename
+    // takes a path; upgrade to a rename through the checked handle (FileRenameInfo) if that is ever seen.
+    std::fs::rename(&temp.path, path)?;
+    temp.armed = false;
+    Ok(held)
+}
+
+/// `path` with no data access, sharing everything, so it blocks no reader, writer, rename or delete (Windows).
+#[cfg(windows)]
+fn open_pin(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE: texcore has no `windows-sys`.
+    std::fs::File::options()
+        .access_mode(0)
+        .share_mode(0x1 | 0x2 | 0x4)
+        .open(path)
+}
+
+#[cfg(not(windows))]
+fn open_pin(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
+/// `path` for reading, sharing reads and the rename but no writes (Windows).
+#[cfg(windows)]
+fn open_held(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // FILE_SHARE_READ | FILE_SHARE_DELETE: texcore has no `windows-sys`.
+    std::fs::File::options()
+        .read(true)
+        .share_mode(0x1 | 0x4)
+        .open(path)
+}
+
+#[cfg(not(windows))]
+fn open_held(path: &Path) -> std::io::Result<std::fs::File> {
+    // shortcut: non-Windows has no share modes, so a write to the published file before its metadata is read is
+    // stamped; Windows is the supported target.
+    std::fs::File::open(path)
+}
+
+/// A temp file beside `path` holding `bytes`, flushed, with its writing handle still open; removed again on any
+/// error here, and when the guard drops while armed.
+fn write_temp(path: &Path, bytes: &[u8]) -> std::io::Result<(TempGuard, std::fs::File)> {
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -562,14 +650,13 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             Err(e) => return Err(e),
         }
     };
-    let mut guard = TempGuard(Some(&tmp_path));
+    let guard = TempGuard {
+        path: tmp_path,
+        armed: true,
+    };
     file.write_all(bytes)?;
     file.sync_all()?;
-    drop(file);
-    // On Windows std::fs::rename replaces an existing target (MoveFileExW with MOVEFILE_REPLACE_EXISTING).
-    std::fs::rename(&tmp_path, path)?;
-    guard.0 = None;
-    Ok(())
+    Ok((guard, file))
 }
 
 /// Why [`may_replace`] keeps an existing file.

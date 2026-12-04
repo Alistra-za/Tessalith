@@ -88,10 +88,11 @@ Point `sdc convert --recursive` at the folder. Expect unresolved files on the fi
 | [`uv`](#sdc-uv) | Write an image of the UV islands of the meshes that use a texture. |
 | [`dilate`](#sdc-dilate) | Fill the texels outside a `_matid` or `_uvmask` mask. |
 | [`pack`](#sdc-pack) | Pack exported textures into Skyrim SE BSA archives. |
+| [`bsa`](#sdc-bsa) | List the files of a Skyrim SE BSA, extract them, or create archives from a folder. |
 
 - `sdc --version` prints the Tessalith version and the version of each linked encoder. Paste it into bug reports.
 - `sdc --help` and `sdc <command> --help` print the built-in help.
-- `convert` writes its log to stderr; `inspect`, `validate` and `presets` print their results to stdout; `uv` and `dilate` print one stdout line per written file and their errors to stderr; `pack` prints one per archive and plugin written, and its warnings and errors go to stderr. With `--json`, stdout carries only JSON.
+- `convert` writes its log to stderr; `inspect`, `validate` and `presets` print their results to stdout; `uv` and `dilate` print one stdout line per written file and their errors to stderr; `pack` prints one per archive and plugin written, and its warnings and errors go to stderr; `bsa list` prints one line per file and `bsa extract` prints a summary, with what it didn't write on stderr. With `--json`, stdout carries only JSON.
 
 ## Flags shared by convert and inspect
 
@@ -146,6 +147,9 @@ The GUI accepts High suggestions and writes each into `sdc.toml` as a `[files]` 
 # Every texture at fast effort
 sdc convert src --recursive --accept-suggestions high --set encoder.effort=fast
 
+# Trade texture quality for smaller BSAs
+sdc convert src --recursive --accept-suggestions high --set encoder.rdo=balanced
+
 # All diffuse maps as BC1 (a diffuse that keeps its alpha then raises FMT-BC1-ALPHA)
 sdc convert src --recursive --accept-suggestions high --set subtype:diffuse.format=bc1
 
@@ -190,6 +194,7 @@ Plans the batch, then encodes every file whose status is ready.
 | `--jobs <n>` | `0` (all cores) | Worker threads. |
 | `--mem-budget <size>` | 50% of RAM | Memory budget for files in flight. Bytes, or a `G`/`M` suffix (binary): `8G`, `512M`. |
 | `--on-existing if-changed\|skip\|overwrite` | `if-changed` | What to do when an output exists: `if-changed` encodes it again only when something changed, `skip` keeps it, `overwrite` encodes it again ([below](#re-runs-and-if-changed)). |
+| `--overwrite-foreign` | off | Also write each output this run finds is not Tessalith's (changed since written, or never recorded), not only the ones the last run listed. Each is checked again right before it is written. Needs `--on-existing if-changed` ([Not written](#not-written)). |
 | `--ev` (alias `--encoder-version`) | off | With `if-changed`, also encode again the outputs written by an older encode version ([after an update](#re-encoding-after-an-update)). |
 | `--property <words>` | none | With `--ev`, only the outputs that have every word of the list. Repeatable: any list may match ([the words](#property-words)). |
 | `--validate` | off | Decode each output again after encoding and check it ([what is checked](Validation-and-Output.md#what-is-checked)). Without the flag the `done` line says `validation off` ([unless a complex output failed](#reading-the-log)). With it and `--on-existing if-changed`, outputs an earlier run left unchecked are checked in place, without encoding them again. <!-- D:LG1,LG10 --> |
@@ -234,6 +239,7 @@ done: ..., N cancelled, N kept at a higher target
 - With `[export] also`, only the PBR folder's `done` line shows kept counts. The Vanilla and CM folders' `done` lines never do, even when outputs there were kept.
 - With `--json`, the `OUT-KEPT-OLDER-ENCODE` event splits its count by format and texture type.
 - A set-level warning prints with the set id as its label: `warning textures/armor/iron/iron: SHADER-MISSING-MAP …`.
+- A BC3 request stored as BC1 prints an info line with [`FMT-BC3-AS-BC1`](Diagnostic-Codes.md#format-and-tag). With `--json` the job’s profile records the stored format and the BC3 request.
 - Raw maps consumed by a packed output get no line of their own.
 - A file is checked when the run has `--validate`, and always when it is a complex material `_m` or complex grass output. <!-- D:LG1,LG9 --> A failed check reads differently by kind, and either makes `sdc convert` exit 4 if nothing worse happened:
   - A file written this run is still written. It prints `ok ... [VALIDATION FAILED]` and counts under "failed validation". <!-- D:LG1 -->
@@ -245,7 +251,7 @@ done: ..., N cancelled, N kept at a higher target
 |---|---|
 | converted | Files encoded and written in this run. |
 | up to date | Outputs left alone by `if-changed`. |
-| skipped | Files not converted for any other reason: unresolved, blocked, duplicate output, DDS input, existing output with no record, `--on-existing skip`, a pre-packed file replaced under `packing.prefer = "raw"` (`PACK-CONFLICT`), a generated file replaced by a real map (`GEN-REPLACED`). |
+| skipped | Files not converted for any other reason: unresolved, blocked, duplicate output, DDS input, an existing output that isn't Tessalith's ([Not written](#not-written)), `--on-existing skip`, a pre-packed file replaced under `packing.prefer = "raw"` (`PACK-CONFLICT`), a generated file replaced by a real map (`GEN-REPLACED`). |
 | on purpose | The part of skipped you asked for: DDS inputs not opted in (`IN-DDS-SKIPPED`), `--on-existing skip`, `PACK-CONFLICT` and `GEN-REPLACED`. |
 | failed | Files that failed to load, resolve, encode or write. |
 | failed validation | Files written this run whose validation reported an error. |
@@ -258,14 +264,15 @@ done: ..., N cancelled, N kept at a higher target
 
 `--on-existing` decides what happens to an output that already exists. The rules that make an output "up to date" are on [Validation and output](Validation-and-Output.md#re-runs-and-if-changed).
 
-| `--on-existing` | Current record | Changed record | Older encode version | Lower target | No record |
-|---|---|---|---|---|---|
-| `if-changed` (default) | kept (up to date) | re-encoded | kept: older encode version (re-encoded with `--ev`) | kept: lower target | kept, `OUT-UNKNOWN-EXISTING` |
-| `skip` | kept | kept | kept | kept | kept |
-| `overwrite` | re-encoded | re-encoded | re-encoded | re-encoded | re-encoded |
+| `--on-existing` | Current record | Changed record | Older encode version | Lower target | No record | Not Tessalith's bytes |
+|---|---|---|---|---|---|---|
+| `if-changed` (default) | kept (up to date) | re-encoded | kept: older encode version (re-encoded with `--ev`) | kept: lower target | kept, `OUT-UNKNOWN-EXISTING`, listed | kept, `OUT-CHANGED-EXISTING`, listed |
+| `skip` | kept | kept | kept | kept | kept | kept |
+| `overwrite` | re-encoded | re-encoded | re-encoded | re-encoded | re-encoded | re-encoded |
 
 - `--validate` also reaches current outputs under `if-changed`: [which ones](Validation-and-Output.md#what-is-checked). Press Ctrl-C and the checks still waiting count as cancelled, so the run exits 1.
-- An existing output with no manifest record is kept under `if-changed`, reported as `OUT-UNKNOWN-EXISTING`, and the run exits 1. `--on-existing overwrite` replaces it.
+- "Not Tessalith's bytes" is a recorded output whose file isn't the one Tessalith wrote ([the rule](Validation-and-Output.md#files-tessalith-didnt-write)). A listed file makes the run exit 1; `--overwrite-foreign` writes it on the next run ([Not written](#not-written)). <!-- D:LY7 -->
+- `overwrite` replaces a file that exists when the run starts. It still keeps and lists a link, a file it can't read, and a file that appears during the run. <!-- D:LY4,LY7 -->
 - What "older encode version" and "lower target" mean, and why those outputs are kept: [Validation and output](Validation-and-Output.md#re-runs-and-if-changed). `overwrite` encodes a lower-target output at the lower target.
 - `--ev` with `--on-existing skip` or `overwrite` exits 2: `--ev applies only with --on-existing if-changed`. <!-- D:JA7 -->
 
@@ -279,6 +286,9 @@ sdc convert src --recursive --accept-suggestions high --on-existing if-changed -
 
 # A fix to alpha mipmaps: only cutout outputs that have mips
 sdc convert src --recursive --accept-suggestions high --on-existing if-changed --ev --property cutout,mips
+
+# An RDO table change: only outputs that use or used RDO
+sdc convert src --recursive --accept-suggestions high --on-existing if-changed --ev --property rdo
 ```
 
 Notice: a comma list means all of its words, so `cutout,mips` is a cutout output that also has mips. A second `--property` adds an alternative, so `--property bc1 --property bc3` is BC1 or BC3. `--ev` alone encodes every output of an older encode version. `--property` without `--ev` exits 2.
@@ -291,16 +301,44 @@ Notice: a comma list means all of its words, so `cutout,mips` is a cutout output
 | `alpha` | It stores alpha: the alpha policy isn't `remove` and the format has an alpha channel (BC1 only with 1-bit alpha). A `data` alpha, such as a parallax height, counts. |
 | `cutout` | It has `alpha` and the game alpha-tests it: a `cutout` or `cutout_blend` policy, or `blend` written as 1-bit-alpha BC1. |
 | `mips` | The written file has more than one mip level, as its manifest record says. A record that doesn't say how many levels the file has counts as having mips, so `--ev` encodes it again rather than keep it by mistake. |
+| `rdo` | Its resolved profile has a measured RDO level or its manifest records an RDO encode ID. <!-- D:LP6 --> |
 | a texture type (`diffuse`, `normal`, ...) | Its texture type is that one, spelled as `--set subtype=` takes it ([the types](Texture-Types.md#types-what-each-file-becomes)). |
 
 - Case doesn't matter and spaces around a word are trimmed: `" BC1 , Mips "` works.
 - An unknown or empty word exits 2 and lists the valid words.
 - A list with two formats or two texture types exits 2, because one output never has both: `bc1,bc3` is refused with `repeat --property for alternatives`. <!-- D:JA8 -->
 
+### Not written
+
+When a run keeps files that aren't Tessalith's ([the rule](Validation-and-Output.md#files-tessalith-didnt-write)), it ends with a section on stderr, after the `done` line (with `[export] also`, after the last folder's):
+
+```text
+Not written (2):
+  C:\Work\IronPlate-out\textures\armor\iron\ironplate.dds: changed since Tessalith wrote it
+  C:\Work\IronPlate-out\textures\armor\iron\ironplate_n.dds: exists, and Tessalith has no record of writing it
+run again with --overwrite-foreign
+```
+
+1. Look at each file. One you want to keep can stay: every run leaves it alone, lists it again and exits 1.
+2. To replace them with Tessalith's output, run the same command again with `--overwrite-foreign`.
+
+The last line follows `--on-existing`: <!-- D:LY7 -->
+
+| Run with | Last line |
+|---|---|
+| `if-changed` | `run again with --overwrite-foreign` |
+| `skip` | `run again with --on-existing if-changed --overwrite-foreign` |
+| `overwrite` | `run again; --on-existing overwrite replaces a file that exists when the run starts` |
+
+- `--overwrite-foreign` writes every output the new run finds isn't Tessalith's, not only the ones listed, and checks each one again right before writing it. With `skip` or `overwrite` it exits 2: `--overwrite-foreign applies only with --on-existing if-changed`. <!-- D:LY7 -->
+- The section goes to stderr, so `--json` keeps stdout to JSON Lines; `batch_done` carries them in `not_written` ([event stream](#json-event-stream)). With Also phases, each phase's `batch_done` lists its own files and stderr prints them combined.
+- `sdc uv`, `sdc dilate`, `sdc cubemap-marker` and `sdc presets schema` print the same section, ending `run again with --overwrite`.
+- The run never asks: `sdc` never reads stdin, so a script can't hang on it.
+
 ### Cancelling
 
 - The first Ctrl-C prints `cancelling: finishing current bands... (Ctrl-C again to exit immediately)`. Running files stop at their next band boundary and no new file starts. Nothing half-written is left (outputs are written to a temporary file and renamed). The cancelled files are listed in `batch_done`, and the exit code is 1. A Ctrl-C during planning counts too.
-- A second Ctrl-C exits at once with code 3. That can leave `.sdc-*.tmp` files in the output folders (delete them by hand) and, with `--json`, no `batch_done` event. A file renamed into place just before the abort may have no manifest record; the next run reports it as `OUT-UNKNOWN-EXISTING`, and `--on-existing overwrite` replaces it.
+- A second Ctrl-C exits at once with code 3. That can leave `.sdc-*.tmp` files in the output folders (delete them by hand) and, with `--json`, no `batch_done` event. A file renamed into place just before the abort may have no manifest record; the next run reports it as `OUT-UNKNOWN-EXISTING` and lists it under [Not written](#not-written), and `--overwrite-foreign` replaces it.
 
 ### Examples
 
@@ -400,12 +438,12 @@ sdc presets [--preset-file <file>]... <COMMAND>
 |---|---|
 | `list [--json]` | Lists selectable presets: id, version, target, description, suffix aliases, and the source file for user presets. |
 | `show <id> [--subtype <id>] [--target <t>]` | Prints the preset's resolved profile for each type (or one) as JSON, with the provenance of each field. |
-| `schema <which> [--out <dir>]` | Prints a JSON Schema: `profile`, `preset`, `config`, `event`, `manifest`, `dds-info`, `dds-validation`. `all` writes every schema into `--out`, which it requires. |
+| `schema <which> [--out <dir>] [--overwrite]` | Prints a JSON Schema: `profile`, `preset`, `config`, `event`, `manifest`, `dds-info`, `dds-validation`. `all` writes every schema into `--out`, which it requires. A file there that differs is kept and listed under [Not written](#not-written) (exit 1); `--overwrite` replaces it. An identical file is left as it is. After a write error the list still prints, then the error (exit 3). <!-- D:LY10 --> |
 
 ```powershell
 sdc presets list
 sdc presets show cs-quality --subtype diffuse
-sdc presets schema all --out schemas
+sdc presets schema all --out schemas --overwrite
 ```
 
 `sdc presets schema manifest` lists every field of a manifest record ([the manifest](Validation-and-Output.md#the-manifest)).
@@ -449,7 +487,7 @@ sdc uv Harry2135\FantasySeries6\FS6_Arrow_IR --s 2048 --out uvmasks
 sdc uv armor\* --recursive --w 2048 --l 4096 --meshes .\meshes
 ```
 
-Exit codes: 0 every image written; 1 a texture wrote nothing (no UV triangles, or the file exists and `--overwrite` is missing); 2 a usage error: a bad size, a pattern that matches no texture, a missing scan database; 3 a write failed.
+Exit codes: 0 every image written; 1 a texture wrote nothing (no UV triangles, the file exists and `--overwrite` is missing, or an earlier texture of the run wrote or kept the same mask file); 2 a usage error: a bad size, a pattern that matches no texture, a missing scan database; 3 a write failed.
 
 ## sdc dilate
 
@@ -508,6 +546,102 @@ sdc pack export\MyMod --out release --keep-main-bsa-free --loader-plugin
 
 Exit codes: 0 written; 1 cancelled (no archive or plugin was published), or publishing stopped part way, either because a file at an output name changed or was in use, or because an I/O error hit during publishing (the message lists what was already replaced, installed or removed, which may be nothing; pack again to finish); 2 a usage error or a refusal before any output was published (nothing to pack, a size over the limit, a file Pack didn't write, another Pack running); 3 a read, write or compress error before publishing started, and a second Ctrl+C. Any run may leave `<out>\_sdc\pack.lock` behind; it is Pack's own file. <!-- D:IK8 -->
 
+## sdc bsa
+
+```text
+sdc bsa list <ARCHIVE> [--sha256]
+sdc bsa extract <ARCHIVE> --out <dir> [--folder <folder> | --file <name>...] [--overwrite]
+sdc bsa create <FOLDER> --out <dir> [--name <name>] [--max-size <size>] [--uncompressed] [--loader-plugin] [--overwrite] [--exclude <rule>...] [--except <rule>...]
+```
+
+Looks into a Skyrim SE BSA (version 105) and takes files out of it, so you can check what a mod ships or pull one texture or mesh without opening a GUI. `list` and `extract` never change the archive. `create` packs a folder into new archives.
+
+### sdc bsa list
+
+Prints one header line, then one line per file. The header holds the archive's file name, version, archive flags and file flags in hex, the file and folder counts, and the archive's size, for example `Mod - Textures.bsa  v105  flags 0x7 (folder names, file names, compressed)  file flags 0x2 (textures)  412 files  38 folders  96.4 MiB`. Each file line has tab-separated columns: the size after decoding, the size in the archive, `lz4` or `stored`, and the stored `folder\name`. Lines are sorted by the lowercase stored name. A byte below 0x20 or 0x7F in a name prints as `\x09` and so on, so a name never breaks a line.
+
+| Argument | Meaning |
+|---|---|
+| `<ARCHIVE>` | The `.bsa` to read. |
+| `--sha256` | Put each file's SHA-256 in a first column. This reads and decodes every file, so a big archive takes a while. Without it, `list` reads only each file's sizes, so exit 0 does not prove the data decodes. |
+
+A file whose data can't be read prints `-` in the columns it lacks, `sdc: warning: <name>: <reason>` goes to stderr, and the exit code is 1. The other files still print.
+
+### sdc bsa extract
+
+Writes the files below `--out`, in the same folders the archive stores them in, with the names as stored (case kept). Prints `extracted <n> files (<size> MiB) to <dir>`, then `replaced: <n>` and `unchanged: <n>` when they aren't 0. On a terminal it also prints `extracting <done>/<total>` on stderr every 2 seconds.
+
+| Argument | Meaning |
+|---|---|
+| `<ARCHIVE>` | The `.bsa` to read. |
+| `--out <dir>` | The folder the files go into. Created when missing. Required. |
+| `--folder <folder>` | Extract only this folder of the archive and everything below it. Can't be combined with `--file`. |
+| `--file <name>` | Extract only this file, by its stored name (`meshes\a.nif`; `/` and `\` are the same, and so are upper and lower case ASCII letters, but `CAFÉ` and `café` are different names). Give it more than once for more files. A name that several entries share takes all of them. |
+| `--overwrite` | Replace files that are already there and differ. |
+
+What it will not write, and why <!-- D:IL3 -->:
+
+- **A name that isn't safe:** a `..` part, a drive or leading `\`, a Windows device name such as `NUL`, a control character, a name ending in a dot or a space. Writing it could land outside `--out` or on a device.
+- **A path that clashes:** two entries that extract to the same path (the first one wins), or a name that needs a file where an earlier entry's folder is, or the reverse. An entry refused when Extract first looks at `--out` blocks no later entry.
+- **A link or a folder at the target,** or a link among the folders below `--out`. Extract never follows a link below `--out`; the `--out` folder itself may be a link.
+- **A file that isn't yours to replace:** one that appeared during the run (it wasn't there when Extract looked), and the archive you are reading. Neither is replaced, not even with `--overwrite`, with one gap: Extract recognises the archive by its open file when it first looks at `--out`, so if another program moves that archive onto a file in `--out` during the run, `--overwrite` can replace it.
+- **A different file that is already there.** It stays as it is, unless you run again with `--overwrite`.
+
+A file with the same bytes already there counts as `unchanged` and is left alone. Everything Extract refused is listed on stderr:
+
+```text
+Not written (2):
+  ..\x: the stored name is not safe to write (a `.` or `..` part)
+  C:\work\out\meshes\a.nif: a different file is there
+run again with --overwrite
+```
+
+The last line shows only when a row is a different file, because `--overwrite` can't help the others. A name that matches nothing (`--folder` or `--file`) is a usage error that names it, raised before `--out` is created.
+
+```powershell
+sdc bsa list "Data\Mod - Textures.bsa" --sha256
+sdc bsa extract "Data\Mod - Meshes.bsa" --out unpacked --folder meshes\armor
+sdc bsa extract "Data\Mod - Textures.bsa" --out unpacked --file textures\a_n.dds --file textures\a_d.dds --overwrite
+```
+
+Exit codes: 0 everything written or unchanged, and a `list` with no unreadable file; 1 cancelled, anything not written, or a `list` file that couldn't be read; 2 a usage error (the file is not a version-105 BSA, `--out` is a file, a `--folder` or `--file` that matches nothing); 3 an I/O error (an archive that can't be opened, a listing that can't be written), and a second Ctrl+C. A first Ctrl+C stops `list` and `extract` with exit 1. Extract checks for it before each batch of up to 64 files or 256 MiB, so the batch it is writing finishes first; if that was the last batch, the run ends as if not cancelled (exit 0 when everything was written). After an earlier stop, `Not written` lists only the files refused before the stop, not the ones it never reached. A Ctrl+C before the archive is open and the `--file` names are matched ends sdc at once without exit 1; nothing has been written by then.
+
+### sdc bsa create
+
+Packs a folder of any files (meshes, textures, sounds, scripts, interface) into Skyrim SE archives, so a mod uploads as a few files. Prints one line per archive, `<file name>  <MiB> MiB  <n> files (<a> LZ4, <b> stored)  flags 0x<archive flags>  file flags 0x<file flags>`, then `wrote <plugin>`, `replaced <archive>` and `removed <name>` for the plugins written, archives replaced and stale archives or plugins removed. `loose: <n> files` follows, with one `  <path> (<reason>)` line per file left out. On a terminal it also prints `packing <done>/<total>` on stderr every 2 seconds.
+
+| Argument | Meaning |
+|---|---|
+| `<FOLDER>` | The folder to pack. Its sub-folders become the archives' folders, so put `meshes`, `textures` and the rest directly in it. |
+| `--out <dir>` | Where the archives go. Required. |
+| `--name <name>` | The base name of the archives. Default: the folder's name. |
+| `--max-size <size>` | The largest archive, in bytes or with `K`, `M` or `G` (a whole number: `1900M`). Default: 2115271393 (1.97 GiB). |
+| `--uncompressed` | Store every file as it is instead of LZ4. |
+| `--loader-plugin` | Also write a blank `<Name>.esp` (a light plugin) that loads the archives. |
+| `--overwrite` | Allow Create to replace or remove existing archives. |
+| `--exclude <rule>` | Leave matching files out. Give it more than once. A rule is `*.psd` (a name, `*` and `?` as wildcards, matched on the file's name at any depth), `source\**` (a path below the folder; `**` stands for any number of folders) or one exact path. Upper and lower case are the same. |
+| `--except <rule>` | Pack matching files although an `--exclude` rule matches them. Give it more than once. |
+
+Files fill the archives in this order: everything that is not a texture first, then the textures, each in the byte order of its lowercase path. The first archive is `<Name>.bsa`. A texture that doesn't fit the open `<Name>.bsa` goes into `<Name> - Textures.bsa`, and a file that doesn't fit what is open starts `<Name>1.bsa`, then `<Name>1 - Textures.bsa`, `<Name>2.bsa` and so on. The numbered archives need a plugin of their own name to load, so Create writes `<Name>1.esp`, `<Name>2.esp` and so on; `--loader-plugin` adds `<Name>.esp` for the first ones.
+
+LZ4 archives store seven folders as they are: `interface`, `music`, `scripts`, `seq`, `shadersfx`, `sound` and `strings`. The 17 stock game archives keep every file in those folders uncompressed, so Create does the same. Everything else is LZ4. A texture over 256 KiB is stored in independent blocks, as in `sdc pack`.
+
+What stays loose: a file directly in the folder (it has no folder to go in), a file `--exclude` leaves out (listed as `(excluded)`), and any file Create can't store (a name that isn't plain ASCII, a path over 255 bytes, a file over 512 MiB). Create never changes a loose file. An `--out` inside the input is refused unless it is the input folder itself. For a same-folder upload, remove only the loose copies of files that were packed, since they override the archives in game. Ship picked, excluded and unpackable files loose.
+
+Create lists the archives it asks to replace or remove and requires `--overwrite`, which answers both questions in advance, including when packing finds another pre-existing archive to replace. A file that first appears during packing, a link or a folder blocks Create at an archive name the run will write. Create keeps these entries at stale archive names and prints a warning.
+
+If an existing entry at a planned loader `.esp` name fails the record check, Create keeps it and prints a warning. Create replaces a matching recorded loader it still needs and may remove it when it becomes stale. Changed stale loaders stay with a warning. Other unrecorded plugins stay as they are. Give the `--exclude` and `--except` rules on each run.
+
+Create packs any files, starts with `<Name>.bsa` and requires `--overwrite` to replace archives. Pack packs only `.dds` files under `textures\`, starts with `<Name> - Textures.bsa` and replaces matching recorded archives without a flag. The two commands share one record per base name in `<out>\_sdc`.
+
+Choose either example.
+
+```powershell
+sdc bsa create export\MyMod --out release --loader-plugin
+sdc bsa create export\MyMod --out release --exclude *.psd --exclude source\** --except source\keep.txt
+```
+
+Exit codes: 0 written; 1 cancelled, or publishing stopped part way (the message lists what was already written and what was kept aside; run the same create again); 2 nothing to pack (the message lists every loose file and why), a file in an archive's way, or another refusal before anything was published; 3 a read, write or compress error, and a second Ctrl+C.
 ## Cubemaps from the command line
 
 Cube sources, layouts and `cubemap.*` keys are on [Cubemaps](Cubemaps.md). On the command line:
@@ -530,12 +664,13 @@ Writes the 152-byte 1×1 dynamic-cubemap marker that Community Shaders and ENB r
 | `--color <R,G,B>` | `0,0,0` | The reflection colour as raw 0 to 255 code values on the +X face. +Y stays black, so the file is always a marker. |
 | `--roughness <0..1>` | none | Stored in alpha. Leave it out and Community Shaders uses its defaults. |
 | `-o`, `--out <file>` | required | The DDS file to write. |
+| `--overwrite` | off | Replace the file even when it isn't a marker Tessalith could have written. |
 
 ```powershell
 sdc cubemap-marker --color 200,200,210 --roughness 0.3 -o textures\cubemaps\steel_e.dds
 ```
 
-An existing file Tessalith didn't write, or can't read, is kept. Exit codes: 0 written; 1 kept (such an existing file); 2 usage error (a bad colour, a roughness outside 0 to 1); 3 the write failed.
+An existing marker of any colour is replaced. Any other file there is kept and listed under [Not written](#not-written) unless you pass `--overwrite`; a file Tessalith can't read is always kept. <!-- D:FO12 --> Exit codes: 0 written; 1 kept (such an existing file); 2 usage error (a bad colour, a roughness outside 0 to 1); 3 the write failed.
 
 ### Checking cube files
 
@@ -595,7 +730,7 @@ That is an error that stops a run, exit 2: see [Error messages](#error-messages)
 | Code | Meaning |
 |---|---|
 | 0 | Success. Every file converted (or was up to date or skipped on purpose) and no file checked this run failed validation. |
-| 1 | Partial. Some files were unresolved, blocked, failed, cancelled, or had an existing output with no manifest record. |
+| 1 | Partial. Some files were unresolved, blocked, failed or cancelled, or a file was not written because it isn't Tessalith's ([Not written](#not-written)). |
 | 2 | Usage or configuration error: a bad flag, `--set` value, input path, preset or config file. Nothing was converted. |
 | 3 | Fatal: an I/O failure on the output root or manifest, an internal error (`sdc: internal error`), or a second Ctrl-C. |
 | 4 | Every file was handled, but at least one file checked this run failed validation (written, or checked in place). |
@@ -659,7 +794,7 @@ An error that stops a run prints `sdc: <message>` to stderr and exits 2 (3 for a
 | `file_done` | `output`, `validation` (`passed`, `levels`, `min_mip_psnr_db`, `alpha`, `coverage`, `bc6h_peak_ratio`, `skipped`: present, as `true`, only when the output was not checked). |
 | `file_skipped` | `skip`, `code`, `reason`. |
 | `file_failed` | `stage`, `error`. |
-| `batch_done` | `converted`, `up_to_date`, `skipped`, `skipped_intentional`, `failed`, `validation_failed`, `checked`, `checked_failed`, `cancelled` (list of inputs). |
+| `batch_done` | `converted`, `up_to_date`, `skipped`, `skipped_intentional`, `failed`, `validation_failed`, `checked`, `checked_failed`, `cancelled` (list of inputs), `not_written` (list of `path` and `reason`, sorted by path; absent when empty). <!-- D:LY6 --> |
 
 - `skip` values: `up_to_date`, `on_existing_skip`, `unresolved`, `blocked`, `duplicate`, `dds_input`, `packing_input`, `unknown_existing`, `pack_conflict`, `packed_source`, `generated_replaced`.
 - `stage` values: `discover`, `group`, `load`, `analyse`, `resolve`, `preprocess`, `mipmaps`, `compress`, `write`, `validate`.

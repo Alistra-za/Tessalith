@@ -1,14 +1,23 @@
-//! Pack: puts the `.dds` files under `textures\` of a folder into Skyrim SE BSAs (Note IK). Discovery and the fill
-//! live here, the record in `record`, the publish sequence in `publish`.
+//! Pack: puts the `.dds` files under `textures\` of a folder into Skyrim SE BSAs (Note IK); Create: every file in a
+//! sub-folder, `<name>.bsa` first (Note IL6). Discovery and the fill live here, the record in `record`, the publish
+//! sequence in `publish`. The pipeline asks a `Recipe` wherever the two packers differ.
 mod publish;
 mod record;
 
+use crate::archive::{
+    check_exclude, exclude_key, excluded, file_flags, is_texture, stored_by_rule, Mode, Seen,
+};
 use crate::bsa::MAX_ENTRY;
-use crate::bsa_write::{check_name, write_archive, Entry, NameError, Tally, MAX_FILES};
+use crate::bsa_write::{
+    check_name, write_archive, Body, Entry, Layout, NameError, Tally, MAX_FILES,
+};
+pub(crate) use publish::{file_form, new_temp};
 use publish::{Dirs, RecordFile, Run, Stale, Target};
 use rayon::prelude::*;
-use record::{hash_file, tuple_of, Record, Tuple};
+pub(crate) use record::open_no_follow;
+use record::{hash_file, look_and_hash, open_input, tuple_of, Look, Opened, Record, Tuple};
 use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
@@ -53,6 +62,12 @@ pub struct ArchiveSummary {
     pub file_name: String,
     pub bytes: u64,
     pub files: usize,
+    /// Of `files`, how many are LZ4 frames and how many are stored as they are.
+    pub lz4: usize,
+    pub stored: usize,
+    /// The header's archive flags and file flags.
+    pub archive_flags: u32,
+    pub file_flags: u16,
 }
 
 /// A file left out of the archives, with its path relative to the input folder.
@@ -70,6 +85,12 @@ pub enum LooseReason {
     Name(NameError),
     #[error("over 512 MiB")]
     OverReaderLimit,
+    /// Create: a file directly in the input folder.
+    #[error("not in a folder")]
+    AtRoot,
+    /// Create: an exclude rule or a picked file keeps it out.
+    #[error("excluded")]
+    Excluded,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -135,7 +156,7 @@ pub enum PackError {
     /// either way, and `restored` says whether a hard link also put it back at `path`.
     #[error("{} changed while Pack was publishing, so Pack did not replace it.{} {} Pack again to finish",
             path.display(),
-            kept_text(kept_at.as_deref(), *restored, path),
+            kept_text(kept_at.as_deref(), *restored, path, "Pack"),
             done_text(written))]
     PublishStopped {
         path: PathBuf,
@@ -204,20 +225,306 @@ fn done_text(done: &[(String, Op)]) -> String {
 }
 
 /// `PublishStopped`'s sentences on the moved-aside copy: where it is kept, and whether it is back at `path` (only
-/// when the hard link succeeded).
-fn kept_text(kept_at: Option<&Path>, restored: bool, path: &Path) -> String {
+/// when the hard link succeeded). `who` is "Pack" or "Create".
+fn kept_text(kept_at: Option<&Path>, restored: bool, path: &Path, who: &str) -> String {
     let Some(k) = kept_at else {
         return String::new();
     };
     let back = if restored {
-        format!("Pack also put it back at {}.", path.display())
+        format!("{who} also put it back at {}.", path.display())
     } else {
         format!("It was not put back at {}.", path.display())
     };
     format!(
-        " The file Pack had moved from there is kept at {}. {back}",
+        " The file {who} had moved from there is kept at {}. {back}",
         k.display()
     )
+}
+
+/// What Create packs (Note IL6): every file in a sub-folder of `input`, into `<name>.bsa` first.
+pub struct CreateOptions {
+    pub input: PathBuf,
+    pub name: String,
+    pub dest: PathBuf,
+    pub max_size: u64,
+    pub mode: Mode,
+    pub loader_plugin: bool,
+    /// Exclude rules (`*.psd`, `source\**`); see `archive::excluded`.
+    pub exclude: Vec<String>,
+    /// Rules for files packed although an exclude rule matches them.
+    pub exclude_except: Vec<String>,
+    /// Files picked by hand: exact names below the input, no wildcards. Always left out.
+    pub exclude_files: Vec<String>,
+}
+
+/// Why a file at one of a run's archive names is in the way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForeignWhy {
+    /// The record does not list it.
+    NotOurs,
+    /// The record lists it with other bytes.
+    Changed,
+    /// A link or a folder.
+    NotAFile,
+    /// Distinct entries share this ASCII-folded archive name.
+    AmbiguousName,
+    /// The record accepts its bytes.
+    Recorded,
+}
+
+impl std::fmt::Display for ForeignWhy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ForeignWhy::NotOurs => "not written by Tessalith",
+            ForeignWhy::Changed => "changed since Tessalith wrote it",
+            ForeignWhy::Recorded => "Tessalith wrote it",
+            ForeignWhy::NotAFile => "a link or a folder, not a file",
+            ForeignWhy::AmbiguousName => "multiple entries have this archive name ignoring case",
+        })
+    }
+}
+
+/// An archive name shown in a consent request or refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignFile {
+    pub name: String,
+    pub path: PathBuf,
+    /// `None` when the entry is refused without reading it.
+    pub seen: Option<Seen>,
+    pub why: ForeignWhy,
+    /// Validated peer record filenames that claim this archive name.
+    pub also_listed_by: Vec<String>,
+}
+
+#[derive(Debug)]
+pub struct CreateReport {
+    pub pack: PackReport,
+    pub replaced: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OldState {
+    Replaced { kept_at: PathBuf },
+    PutBack { kept_at: PathBuf },
+    KeptAside { kept_at: PathBuf, name_taken: bool },
+    InPlace,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OldFile {
+    pub name: String,
+    pub live: PathBuf,
+    pub state: OldState,
+    pub also_listed_by: Vec<String>,
+}
+
+impl CreateReport {
+    /// "Packed <n> files: <a> on disk, <b> in the archives" in Pack's size units; `None` when nothing was packed.
+    pub fn saving_line(&self) -> Option<String> {
+        let files: usize = self.pack.archives.iter().map(|a| a.files).sum();
+        (files > 0).then(|| {
+            format!(
+                "Packed {files} files: {} on disk, {} in the archives",
+                size_text(self.pack.packed_loose_bytes),
+                size_text(self.pack.packed_archive_bytes)
+            )
+        })
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CreateError {
+    #[error("{}", nothing_text(input, loose))]
+    NothingToPack { input: PathBuf, loose: Vec<Loose> },
+    #[error("{}", foreign_text(.0))]
+    Foreign(Vec<ForeignFile>),
+    #[error("{}", declined_text(.0))]
+    Declined(Vec<ForeignFile>),
+    #[error("{}", moved_text(cause, old, unrepaired, record_name))]
+    Moved {
+        #[source]
+        cause: Box<CreateError>,
+        old: Vec<OldFile>,
+        unrepaired: Vec<String>,
+        record_name: String,
+    },
+    /// Shared pipeline errors before Create releases its claims, including cancellation.
+    #[error("{}", create_text(.0))]
+    Pack(#[from] PackError),
+}
+
+/// `NothingToPack`'s text: "every eligible file ... is excluded" when a file was left out by `Excluded`.
+///
+/// shortcut: a run whose other eligible files all grew past the reader limit after the walk also gets the
+/// "excluded" wording when one file was excluded; upgrade if a user reports the wording misled them.
+fn nothing_text(input: &Path, loose: &[Loose]) -> String {
+    if loose.iter().any(|l| l.reason == LooseReason::Excluded) {
+        format!(
+            "nothing to pack: every eligible file in a sub-folder of {} is excluded",
+            input.display()
+        )
+    } else {
+        format!(
+            "nothing to pack: no file in a sub-folder of {}",
+            input.display()
+        )
+    }
+}
+
+/// "<n> files are in the way:", then "<path>: <why>" per file.
+fn foreign_text(files: &[ForeignFile]) -> String {
+    use std::fmt::Write as _;
+    let mut s = if files.len() == 1 {
+        "1 file is in the way:".to_owned()
+    } else {
+        format!("{} files are in the way:", files.len())
+    };
+    for f in files {
+        let _ = write!(s, "\n{}: {}", f.path.display(), f.why);
+    }
+    s
+}
+
+fn declined_text(files: &[ForeignFile]) -> String {
+    let mut text = String::from("Not written: these archives are already there:");
+    for file in files {
+        use std::fmt::Write as _;
+        let _ = write!(text, "\n  {}: {}", file.path.display(), file.why);
+        if !file.also_listed_by.is_empty() {
+            let _ = write!(text, " (also listed by {})", file.also_listed_by.join(", "));
+        }
+    }
+    text
+}
+
+const CREATE_AGAIN: &str = "Run the same create again to finish.";
+
+fn create_text(e: &PackError) -> String {
+    let text = create_pack_text(e, true);
+    if matches!(
+        e,
+        PackError::PublishStopped { .. } | PackError::PublishFailed { .. }
+    ) {
+        format!("{text} {CREATE_AGAIN}")
+    } else {
+        text
+    }
+}
+
+fn create_pack_text(e: &PackError, show_empty: bool) -> String {
+    let done = |written: &[_]| {
+        if show_empty || !written.is_empty() {
+            format!(" {}", done_text(written))
+        } else {
+            String::new()
+        }
+    };
+    match e {
+        PackError::PublishStopped {
+            path,
+            kept_at,
+            restored,
+            written,
+        } => format!(
+            "{} changed while Create was publishing, so Create did not replace it.{}{}",
+            path.display(),
+            kept_text(kept_at.as_deref(), *restored, path, "Create"),
+            done(written),
+        ),
+        PackError::PublishFailed {
+            path,
+            kept_at,
+            written,
+            source,
+        } => format!(
+            "{}: {source}.{}{}",
+            path.display(),
+            done(written),
+            kept_at
+                .as_ref()
+                .map(|k| format!(
+                    " The file Create had moved from there is kept at {}.",
+                    k.display()
+                ))
+                .unwrap_or_default(),
+        ),
+        e => e.to_string(),
+    }
+}
+
+fn moved_text(
+    cause: &CreateError,
+    old: &[OldFile],
+    unrepaired: &[String],
+    record_name: &str,
+) -> String {
+    use std::fmt::Write as _;
+    let show_empty = old.iter().all(|f| f.state == OldState::InPlace);
+    let (mut text, written) = match cause {
+        CreateError::Pack(e) => (create_pack_text(e, show_empty), publish_written(e)),
+        e => (e.to_string(), &[][..]),
+    };
+    for file in old {
+        let live = file.live.display();
+        match &file.state {
+            OldState::Replaced { kept_at } => {
+                let _ = write!(
+                    text,
+                    "\nThe new archive was installed at {live}, and the old archive is kept at {}.",
+                    kept_at.display()
+                );
+            }
+            OldState::PutBack { kept_at } => {
+                let _ = write!(
+                    text,
+                    "\nThe old archive was put back at {live} and is also kept at {}.",
+                    kept_at.display()
+                );
+            }
+            OldState::KeptAside {
+                kept_at,
+                name_taken,
+            } => {
+                let reason = if *name_taken {
+                    " because the name is already taken"
+                } else {
+                    ""
+                };
+                let _ = write!(
+                    text,
+                    "\nThe old archive is kept at {} and could not be put back at {live}{reason}.",
+                    kept_at.display()
+                );
+            }
+            OldState::InPlace => {
+                let _ = write!(text, "\nThe old archive was left in place at {live}.");
+            }
+        }
+    }
+    if !unrepaired.is_empty() {
+        let _ = write!(
+            text,
+            "\nArchives possibly still recorded although not installed: {}.",
+            unrepaired.join(", ")
+        );
+    }
+    let mut unrecorded_live = false;
+    for file in old {
+        let name = &file.name;
+        if !was_installed(written, name) && !unrepaired.iter().any(|n| n.eq_ignore_ascii_case(name))
+        {
+            let _ = write!(text, "\n{name} is no longer recorded in {record_name}.");
+            unrecorded_live |= matches!(file.state, OldState::PutBack { .. } | OldState::InPlace);
+        }
+        for record in &file.also_listed_by {
+            let _ = write!(text, "\n{record} still lists it ({name}).");
+        }
+    }
+    if unrecorded_live {
+        text.push_str("\nA retry asks about unrecorded archives it writes.");
+    }
+    let _ = write!(text, "\n{CREATE_AGAIN}");
+    text
 }
 
 fn io_at(path: &Path) -> impl FnOnce(io::Error) -> PackError + '_ {
@@ -309,27 +616,184 @@ pub fn parse_size(s: &str) -> Result<u64, String> {
     Ok(v)
 }
 
+/// Which archive a slot is. `k == 0` is the unnumbered pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SlotId {
+    pub k: usize,
+    pub textures: bool,
+}
+
+/// A slot's archive file name, and the plugin that loads it when it needs one of its own (`k > 0`).
+pub(crate) fn slot_names(base: &str, slot: SlotId) -> (String, Option<String>) {
+    let stem = if slot.k == 0 {
+        base.to_owned()
+    } else {
+        format!("{base}{}", slot.k)
+    };
+    let archive = if slot.textures {
+        format!("{stem} - Textures.bsa")
+    } else {
+        format!("{stem}.bsa")
+    };
+    (archive, (slot.k > 0).then(|| format!("{stem}.esp")))
+}
+
 /// Archive `i`'s file name and the plugin that loads it (`None` for the two that load beside `<name>.esp`).
 pub fn slot(name: &str, i: usize, keep_main_free: bool) -> (String, Option<String>) {
-    let (k, textures) = if keep_main_free {
-        if i == 0 {
-            return (format!("{name} - Textures.bsa"), None);
+    let s = (0..i).fold(PACK_FIRST_SLOT, |s, _| pack_next_slot(s, keep_main_free));
+    slot_names(name, s)
+}
+
+/// Pack's first slot, `<name> - Textures.bsa`.
+const PACK_FIRST_SLOT: SlotId = SlotId {
+    k: 0,
+    textures: true,
+};
+
+/// Pack's slot after `open`: each `k`'s textures archive, then its main one; `keep_main_free` skips `<name>.bsa`.
+fn pack_next_slot(open: SlotId, keep_main_free: bool) -> SlotId {
+    match open {
+        SlotId {
+            k: 0,
+            textures: true,
+        } if keep_main_free => SlotId {
+            k: 1,
+            textures: true,
+        },
+        SlotId { k, textures: true } => SlotId { k, textures: false },
+        SlotId { k, textures: false } => SlotId {
+            k: k + 1,
+            textures: true,
+        },
+    }
+}
+
+/// What differs between the two packers. Every place the pipeline branches on it: the destination check and the
+/// loose-copy warning, `classify`, `fill_order`, the read (`read_capped`), `compress_one`, in `Job` the slot
+/// sequence, a slot's layout and its file flags, and in `pack_impl` how a file at an output name the record does not
+/// accept is handled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Recipe {
+    /// The `.dds` files under `textures\`, LZ4 in `Layout::TEXTURES` (Note IK).
+    Pack,
+    /// Every file in a sub-folder, `<name>.bsa` first (Note IL6).
+    Create(Mode),
+}
+
+/// Create's exclude rules, exceptions and picked files, each already checked and keyed (`archive::exclude_key`).
+/// Empty for Pack.
+#[derive(Default)]
+struct Excludes {
+    rules: Vec<String>,
+    except: Vec<String>,
+    files: Vec<String>,
+}
+
+/// One run: the fields of `PackOptions` or `CreateOptions`, and the recipe.
+pub(crate) struct Job {
+    input: PathBuf,
+    name: String,
+    dest: PathBuf,
+    max_size: u64,
+    keep_main_free: bool,
+    loader_plugin: bool,
+    recipe: Recipe,
+    excludes: Excludes,
+}
+
+impl Job {
+    fn pack(o: &PackOptions) -> Job {
+        Job {
+            input: o.input.clone(),
+            name: o.name.clone(),
+            dest: o.dest.clone(),
+            max_size: o.max_size,
+            keep_main_free: o.keep_main_free,
+            loader_plugin: o.loader_plugin,
+            recipe: Recipe::Pack,
+            excludes: Excludes::default(),
         }
-        (i.div_ceil(2), !i.is_multiple_of(2))
-    } else {
-        (i / 2, i.is_multiple_of(2))
-    };
-    let base = if k == 0 {
-        name.to_owned()
-    } else {
-        format!("{name}{k}")
-    };
-    let archive = if textures {
-        format!("{base} - Textures.bsa")
-    } else {
-        format!("{base}.bsa")
-    };
-    (archive, (k > 0).then(|| format!("{base}.esp")))
+    }
+
+    /// Create's job; a rule or a picked name that cannot be keyed is `Usage`, before anything is touched.
+    fn create(o: &CreateOptions) -> Result<Job, PackError> {
+        let rules = |list: &[String]| -> Result<Vec<String>, PackError> {
+            list.iter()
+                .map(|r| {
+                    check_exclude(r).map_err(PackError::Usage)?;
+                    exclude_key(r).map_err(PackError::Usage)
+                })
+                .collect()
+        };
+        let files = o
+            .exclude_files
+            .iter()
+            .map(|f| exclude_key(f).map_err(|e| PackError::Usage(format!("the picked file {e}"))))
+            .collect::<Result<_, _>>()?;
+        Ok(Job {
+            input: o.input.clone(),
+            name: o.name.clone(),
+            dest: o.dest.clone(),
+            max_size: o.max_size,
+            keep_main_free: false,
+            loader_plugin: o.loader_plugin,
+            recipe: Recipe::Create(o.mode),
+            excludes: Excludes {
+                rules: rules(&o.exclude)?,
+                except: rules(&o.exclude_except)?,
+                files,
+            },
+        })
+    }
+
+    /// The slot a run opens first.
+    fn first_slot(&self) -> SlotId {
+        match self.recipe {
+            Recipe::Pack => PACK_FIRST_SLOT,
+            Recipe::Create(_) => SlotId {
+                k: 0,
+                textures: false,
+            },
+        }
+    }
+
+    /// The slot that opens when a file does not fit the open one. Create's: a texture that misses a main archive opens
+    /// that `k`'s textures archive; any other file, or a texture that misses a textures archive, opens main `k + 1`.
+    fn next_slot(&self, open: SlotId, texture: bool) -> SlotId {
+        match self.recipe {
+            Recipe::Pack => pack_next_slot(open, self.keep_main_free),
+            Recipe::Create(_) if texture && !open.textures => SlotId {
+                k: open.k,
+                textures: true,
+            },
+            Recipe::Create(_) => SlotId {
+                k: open.k + 1,
+                textures: false,
+            },
+        }
+    }
+
+    /// A slot's layout, fixed when it opens so the size count is exact while it fills. Create's main archives never
+    /// embed names; its textures archives are Pack's layout in LZ4 mode.
+    fn layout(&self, slot: SlotId) -> Layout {
+        match (self.recipe, slot) {
+            (Recipe::Pack, _) => Layout::TEXTURES,
+            (Recipe::Create(Mode::Lz4), SlotId { textures: true, .. }) => Layout::TEXTURES,
+            (Recipe::Create(mode), _) => Layout {
+                compressed_default: mode == Mode::Lz4,
+                embed_names: false,
+                file_flags: 0,
+            },
+        }
+    }
+
+    /// The header's file flags for the archive of a slot that is closing with `tally`.
+    fn file_flags(&self, tally: &Tally) -> u16 {
+        match self.recipe {
+            Recipe::Pack => tally.layout().file_flags,
+            Recipe::Create(_) => file_flags(tally.entries().iter().map(|e| e.name.as_str())),
+        }
+    }
 }
 
 mod step {
@@ -369,10 +833,19 @@ pub enum Fault {
 #[cfg(feature = "fault-inject")]
 pub struct TestHooks {
     pub fault: Fault,
+    /// Additional directory entries backed by files elsewhere, for case-sensitive listing fixtures.
+    pub extra_entries: Vec<(PathBuf, PathBuf)>,
     pub max_entry: Option<usize>,
     pub max_files: Option<usize>,
     /// The first run id tried (its folder in `_sdc\displaced\` may already exist).
     pub run_id: Option<String>,
+    pub hide_modified: bool,
+    pub before_let_go: Option<Box<dyn FnMut() + Send>>,
+    pub after_let_go: Option<Box<dyn FnMut() + Send>>,
+    pub before_move: Option<Box<BeforeArchiveMove>>,
+    pub after_move: Option<Box<AfterArchiveMove>>,
+    pub after_publish: Option<Box<dyn FnMut() + Send>>,
+    pub fail_delete: bool,
 }
 
 #[cfg(feature = "fault-inject")]
@@ -380,20 +853,50 @@ impl Default for TestHooks {
     fn default() -> Self {
         Self {
             fault: Fault::None,
+            extra_entries: Vec::new(),
             max_entry: None,
             max_files: None,
             run_id: None,
+            hide_modified: false,
+            before_let_go: None,
+            after_let_go: None,
+            before_move: None,
+            after_move: None,
+            after_publish: None,
+            fail_delete: false,
         }
     }
+}
+
+#[cfg(feature = "fault-inject")]
+type BeforeArchiveMove = dyn FnMut(&str) -> bool + Send;
+#[cfg(feature = "fault-inject")]
+type AfterArchiveMove = dyn FnMut(&str) + Send;
+
+#[cfg(feature = "fault-inject")]
+#[derive(Default)]
+struct CreateHooks {
+    hide_modified: bool,
+    before_let_go: Option<Box<dyn FnMut() + Send>>,
+    after_let_go: Option<Box<dyn FnMut() + Send>>,
+    before_move: Option<Box<BeforeArchiveMove>>,
+    after_move: Option<Box<AfterArchiveMove>>,
+    after_publish: Option<Box<dyn FnMut() + Send>>,
+    fail_delete: bool,
 }
 
 /// Test parameters `pack` runs with: no fault, the reader's limits, a run id from the clock.
 struct Hooks {
     #[cfg(feature = "fault-inject")]
     fault: Fault,
+    #[cfg(feature = "fault-inject")]
+    extra_entries: Vec<(PathBuf, PathBuf)>,
+    #[cfg(feature = "fault-inject")]
+    create: CreateHooks,
     max_entry: usize,
     max_files: usize,
     run_id: Option<String>,
+    provisional_written: bool,
 }
 
 impl Default for Hooks {
@@ -401,16 +904,91 @@ impl Default for Hooks {
         Self {
             #[cfg(feature = "fault-inject")]
             fault: Fault::None,
+            #[cfg(feature = "fault-inject")]
+            extra_entries: Vec::new(),
+            #[cfg(feature = "fault-inject")]
+            create: CreateHooks::default(),
             max_entry: MAX_ENTRY,
             max_files: MAX_FILES,
             run_id: None,
+            provisional_written: false,
         }
     }
 }
 
 impl Hooks {
+    fn entries<'a>(
+        &'a self,
+        dir: &'a Path,
+    ) -> io::Result<impl Iterator<Item = io::Result<PathBuf>> + 'a> {
+        let entries = std::fs::read_dir(dir)?.map(|entry| entry.map(|entry| entry.path()));
+        #[cfg(feature = "fault-inject")]
+        let entries = entries.chain(
+            self.extra_entries
+                .iter()
+                .filter(move |(parent, _)| parent == dir)
+                .map(|(_, path)| Ok(path.clone())),
+        );
+        Ok(entries)
+    }
+
+    fn adjust_seen(&self, _seen: &mut Seen) {
+        #[cfg(feature = "fault-inject")]
+        if self.create.hide_modified {
+            _seen.modified = None;
+        }
+    }
+
+    fn before_let_go(&mut self) {
+        #[cfg(feature = "fault-inject")]
+        if let Some(hook) = &mut self.create.before_let_go {
+            hook();
+        }
+    }
+
+    fn after_let_go(&mut self) {
+        #[cfg(feature = "fault-inject")]
+        if let Some(hook) = &mut self.create.after_let_go {
+            hook();
+        }
+    }
+
+    fn before_move(&mut self, _name: &str) -> bool {
+        #[cfg(feature = "fault-inject")]
+        if let Some(hook) = &mut self.create.before_move {
+            return hook(_name);
+        }
+        true
+    }
+
+    fn after_move(&mut self, _name: &str) {
+        #[cfg(feature = "fault-inject")]
+        if let Some(hook) = &mut self.create.after_move {
+            hook(_name);
+        }
+    }
+
+    fn after_publish(&mut self) {
+        #[cfg(feature = "fault-inject")]
+        if let Some(hook) = &mut self.create.after_publish {
+            hook();
+        }
+    }
+
+    fn delete_old(&self, held: publish::Held) -> io::Result<()> {
+        #[cfg(feature = "fault-inject")]
+        if self.create.fail_delete {
+            return Err(io::Error::other("injected archive delete failure"));
+        }
+        held.delete()
+    }
+
     /// The run reached `step`; `sdc` is `<dest>\_sdc`.
     fn at(&mut self, step: Step, sdc: &Path) {
+        // The bytes alone cannot identify who installed a record that appeared during this run.
+        if step == Step::A {
+            self.provisional_written = true;
+        }
         #[cfg(feature = "fault-inject")]
         match &mut self.fault {
             Fault::Abort(s) if *s == step => {
@@ -425,6 +1003,71 @@ impl Hooks {
     }
 }
 
+#[cfg(feature = "fault-inject")]
+impl From<TestHooks> for Hooks {
+    fn from(hooks: TestHooks) -> Hooks {
+        let mut h = Hooks {
+            fault: hooks.fault,
+            extra_entries: hooks.extra_entries,
+            create: CreateHooks {
+                hide_modified: hooks.hide_modified,
+                before_let_go: hooks.before_let_go,
+                after_let_go: hooks.after_let_go,
+                before_move: hooks.before_move,
+                after_move: hooks.after_move,
+                after_publish: hooks.after_publish,
+                fail_delete: hooks.fail_delete,
+            },
+            ..Hooks::default()
+        };
+        if let Some(n) = hooks.max_entry {
+            h.max_entry = n;
+        }
+        if let Some(n) = hooks.max_files {
+            h.max_files = n;
+        }
+        h.run_id = hooks.run_id;
+        h
+    }
+}
+
+/// Errors from the shared pipeline and from Create's consent and recovery steps.
+#[derive(Debug)]
+enum Stop {
+    Pack(PackError),
+    Create(CreateError),
+}
+
+impl From<CreateError> for Stop {
+    fn from(e: CreateError) -> Self {
+        Self::Create(e)
+    }
+}
+
+impl From<PackError> for Stop {
+    fn from(e: PackError) -> Stop {
+        Stop::Pack(e)
+    }
+}
+
+fn pack_result(r: Result<CreateReport, Stop>) -> Result<PackReport, PackError> {
+    r.map(|r| r.pack).map_err(|s| match s {
+        Stop::Pack(e) => e,
+        Stop::Create(_) => unreachable!("only Create asks about archives"),
+    })
+}
+
+fn create_result(r: Result<CreateReport, Stop>) -> Result<CreateReport, CreateError> {
+    match r {
+        Ok(report) => Ok(report),
+        Err(Stop::Create(e)) => Err(e),
+        Err(Stop::Pack(PackError::NothingToPack { input, loose })) => {
+            Err(CreateError::NothingToPack { input, loose })
+        }
+        Err(Stop::Pack(e)) => Err(CreateError::Pack(e)),
+    }
+}
+
 /// Packs `opts.input` into `opts.dest`. `cancelled` is polled between files until publishing starts; `progress` is
 /// called once per file read.
 pub fn pack(
@@ -432,7 +1075,13 @@ pub fn pack(
     cancelled: &(dyn Fn() -> bool + Sync),
     progress: &mut dyn FnMut(Progress),
 ) -> Result<PackReport, PackError> {
-    pack_impl(opts, cancelled, progress, &mut Hooks::default())
+    pack_result(pack_impl(
+        &Job::pack(opts),
+        cancelled,
+        progress,
+        None,
+        &mut Hooks::default(),
+    ))
 }
 
 /// `pack` with a fault and smaller reader limits, for tests.
@@ -444,76 +1093,121 @@ pub fn pack_with_hooks(
     progress: &mut dyn FnMut(Progress),
     hooks: TestHooks,
 ) -> Result<PackReport, PackError> {
-    let mut h = Hooks {
-        fault: hooks.fault,
-        ..Hooks::default()
-    };
-    if let Some(n) = hooks.max_entry {
-        h.max_entry = n;
-    }
-    if let Some(n) = hooks.max_files {
-        h.max_files = n;
-    }
-    h.run_id = hooks.run_id;
-    pack_impl(opts, cancelled, progress, &mut h)
+    pack_result(pack_impl(
+        &Job::pack(opts),
+        cancelled,
+        progress,
+        None,
+        &mut hooks.into(),
+    ))
+}
+
+/// Packs every file in a sub-folder of `opts.input` into `opts.dest`, `<name>.bsa` first (Note IL6). `cancelled` is
+/// polled between files until publishing starts; `progress` is called once per file read.
+/// `ask` gets up to two batches of existing archives. An empty batch never calls it.
+pub fn create(
+    opts: &CreateOptions,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    progress: &mut dyn FnMut(Progress),
+    ask: &mut dyn FnMut(&[ForeignFile]) -> bool,
+) -> Result<CreateReport, CreateError> {
+    let job = Job::create(opts)?;
+    create_result(pack_impl(
+        &job,
+        cancelled,
+        progress,
+        Some(ask),
+        &mut Hooks::default(),
+    ))
+}
+
+/// `create` with a fault and smaller reader limits, for tests.
+#[cfg(feature = "fault-inject")]
+#[doc(hidden)]
+pub fn create_with_hooks(
+    opts: &CreateOptions,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    progress: &mut dyn FnMut(Progress),
+    ask: &mut dyn FnMut(&[ForeignFile]) -> bool,
+    hooks: TestHooks,
+) -> Result<CreateReport, CreateError> {
+    let job = Job::create(opts)?;
+    create_result(pack_impl(
+        &job,
+        cancelled,
+        progress,
+        Some(ask),
+        &mut hooks.into(),
+    ))
 }
 
 fn pack_impl(
-    opts: &PackOptions,
+    job: &Job,
     cancelled: &(dyn Fn() -> bool + Sync),
     progress: &mut dyn FnMut(Progress),
+    mut ask: Option<&mut Ask<'_>>,
     hooks: &mut Hooks,
-) -> Result<PackReport, PackError> {
-    // 1. Everything that can be refused is refused before a file is touched.
-    check_pack_name(&opts.name).map_err(PackError::Usage)?;
-    if !(1..=MAX_MAX_SIZE).contains(&opts.max_size) {
+) -> Result<CreateReport, Stop> {
+    check_pack_name(&job.name).map_err(PackError::Usage)?;
+    if !(1..=MAX_MAX_SIZE).contains(&job.max_size) {
         return Err(PackError::Usage(format!(
             "the archive size cap must be 1 to {MAX_MAX_SIZE} bytes"
-        )));
+        ))
+        .into());
     }
-    let input = match std::fs::metadata(&opts.input) {
-        Ok(m) if m.is_dir() => canon(&opts.input).map_err(io_at(&opts.input))?,
+    let input = match std::fs::metadata(&job.input) {
+        Ok(m) if m.is_dir() => canon(&job.input).map_err(io_at(&job.input))?,
         Ok(_) => {
-            return Err(PackError::Usage(format!(
-                "{} is not a folder",
-                opts.input.display()
-            )))
+            return Err(PackError::Usage(format!("{} is not a folder", job.input.display())).into())
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Err(PackError::Usage(format!(
-                "{} does not exist",
-                opts.input.display()
-            )))
+            return Err(PackError::Usage(format!("{} does not exist", job.input.display())).into())
         }
-        Err(e) => return Err(io_at(&opts.input)(e)),
+        Err(e) => return Err(io_at(&job.input)(e).into()),
     };
-    if std::fs::metadata(&opts.dest).is_ok_and(|m| !m.is_dir()) {
-        return Err(PackError::Usage(format!(
-            "{} is a file, not a folder",
-            opts.dest.display()
-        )));
+    if std::fs::metadata(&job.dest).is_ok_and(|m| !m.is_dir()) {
+        return Err(
+            PackError::Usage(format!("{} is a file, not a folder", job.dest.display())).into(),
+        );
     }
-    // The one texture root, used here and by the walk.
-    let input_is_textures = input
-        .file_name()
-        .is_some_and(|n| n.eq_ignore_ascii_case("textures"));
-    let root = if input_is_textures {
-        input.clone()
-    } else {
-        input.join("textures")
+    // Pack: the one texture root, used here, by the walk and by the loose-copy warning. Create: the input, which the
+    // destination may be but not lie inside.
+    let (input_is_textures, root) = match job.recipe {
+        Recipe::Pack => {
+            let named = input
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("textures"));
+            let root = if named {
+                input.clone()
+            } else {
+                input.join("textures")
+            };
+            (named, root)
+        }
+        Recipe::Create(_) => (false, input.clone()),
     };
-    let dest = resolve(&opts.dest).map_err(io_at(&opts.dest))?;
-    if within(&dest, &root) {
-        return Err(PackError::Usage(
-            "the destination is inside the textures being packed".into(),
-        ));
+    let dest = resolve(&job.dest).map_err(io_at(&job.dest))?;
+    match job.recipe {
+        Recipe::Pack if within(&dest, &root) => {
+            return Err(PackError::Usage(
+                "the destination is inside the textures being packed".into(),
+            )
+            .into());
+        }
+        Recipe::Create(_) if within(&dest, &root) && !same_path(&dest, &root) => {
+            return Err(PackError::Usage(
+                "the destination is inside the folder being packed".into(),
+            )
+            .into());
+        }
+        _ => {}
     }
     let sdc = dest.join(SDC);
     refuse_links(&sdc)?;
     std::fs::create_dir_all(&sdc).map_err(io_at(&sdc))?;
     let dirs = Dirs::new(canon(&dest).map_err(io_at(&dest))?);
 
-    // 2. The lock lives until this function returns; the OS drops it when a killed process ends.
+    // The lock lives until this function returns; the OS drops it when a killed process ends.
     let lock_path = dirs.sdc.join("pack.lock");
     let lock = std::fs::OpenOptions::new()
         .create(true)
@@ -523,54 +1217,80 @@ fn pack_impl(
         .map_err(io_at(&lock_path))?;
     match lock.try_lock() {
         Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) => return Err(PackError::Busy(dirs.dest.clone())),
-        Err(std::fs::TryLockError::Error(e)) => return Err(io_at(&lock_path)(e)),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            return Err(PackError::Busy(dirs.dest.clone()).into())
+        }
+        Err(std::fs::TryLockError::Error(e)) => return Err(io_at(&lock_path)(e).into()),
     }
 
-    // 3. The record, before any cleanup; its spelling of the name names every output.
+    // The record's spelling of the base determines the output names.
     let record_path = dirs
         .sdc
-        .join(format!("pack-{}.json", opts.name.to_ascii_lowercase()));
+        .join(format!("pack-{}.json", job.name.to_ascii_lowercase()));
     // A link at the record is never read through or replaced (the write re-checks).
     match std::fs::symlink_metadata(&record_path) {
         Ok(m) if is_link(&m) => {
-            return Err(PackError::BadRecord(record_path, LINKED_RECORD.into()))
+            return Err(PackError::BadRecord(record_path, LINKED_RECORD.into()).into())
         }
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(io_at(&record_path)(e)),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(io_at(&record_path)(e).into()),
         _ => {}
     }
-    let (record, found) = match std::fs::read(&record_path) {
-        Ok(b) => {
-            let r = record::validate(&b, &opts.name)
+    let (record, found, own_record) = match std::fs::File::open(&record_path) {
+        Ok(mut file) => {
+            let id = record::file_id(&file).map_err(io_at(&record_path))?;
+            let mut b = Vec::new();
+            file.read_to_end(&mut b).map_err(io_at(&record_path))?;
+            let r = record::validate(&b, &job.name)
                 .map_err(|why| PackError::BadRecord(record_path.clone(), why))?;
-            (Some(r), Some(b))
+            (Some(r), Some(b), Some(id))
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (None, None),
-        Err(e) => return Err(io_at(&record_path)(e)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (None, None, None),
+        Err(e) => return Err(io_at(&record_path)(e).into()),
     };
     let base = record
         .as_ref()
-        .map_or(opts.name.as_str(), |r| r.name.as_str())
+        .map_or(job.name.as_str(), |r| r.name.as_str())
         .to_owned();
 
-    // 5. The walk, before any cleanup.
+    let mut archive_check = if ask.is_some() {
+        Some(ArchiveCheck::start(
+            &dirs,
+            &base,
+            record.as_ref(),
+            own_record,
+            hooks,
+        )?)
+    } else {
+        None
+    };
+
+    // The walk can rule out an empty Create without requesting consent.
     let same = same_path(&dirs.dest, &input);
     let mut walk = walk(
+        job,
         &input,
         input_is_textures,
         &dirs.dest,
         record.as_ref().filter(|_| same),
         hooks.max_entry,
     )?;
+    if let (Some(check), Some(ask), false) = (
+        &mut archive_check,
+        ask.as_deref_mut(),
+        walk.files.is_empty(),
+    ) {
+        check.ask_first(&base, ask, cancelled, hooks)?;
+    }
     hooks.at(Step::AfterWalk, &dirs.sdc);
-    if walk.textures.is_empty() {
+    if walk.files.is_empty() {
         return Err(PackError::NothingToPack {
             input,
             loose: walk.loose,
-        });
+        }
+        .into());
     }
 
-    // 4. A killed run's staging goes; what it moved aside stays and is reported. Then this run claims its own id.
+    // Only earlier runs' markers can authorize cleanup before this run claims its staging names.
     for d in [&dirs.tmp, &dirs.displaced] {
         std::fs::create_dir_all(d).map_err(io_at(d))?;
     }
@@ -580,59 +1300,66 @@ fn pack_impl(
     // Declared before every staged file, so it drops after them (it removes its marker and empty folder).
     let run = Run::start(&dirs, hooks.run_id.as_deref()).map_err(io_at(&dirs.displaced))?;
 
-    // 6. Fail fast on a recorded file someone changed.
-    if let Some(r) = &record {
+    // Pack can preflight every recorded file because it needs no consent for an accepted file.
+    if let (Recipe::Pack, Some(r)) = (job.recipe, &record) {
         for f in &r.files {
             let path = dirs.dest.join(&f.file);
             if let Some(t) = hash_file(&path).map_err(io_at(&path))? {
                 if !f.accepted.contains(&t) {
-                    return Err(PackError::Foreign(path));
+                    return Err(PackError::Foreign(path).into());
                 }
             }
         }
     }
 
-    // 7-9. Compress in fill order and fill the slots (the first staged file is written below).
     refuse_links(&dirs.sdc)?;
+    let first = job.first_slot();
     let mut fill = Fill {
+        job,
         tmp: &dirs.tmp,
         prefix: &run.prefix,
         base: &base,
-        keep_main_free: opts.keep_main_free,
-        max_size: opts.max_size,
         max_files: hooks.max_files,
-        tally: Tally::default(),
+        slot: first,
+        tally: Tally::new(job.layout(first)),
         spool: None,
         done: Vec::new(),
         packed: 0,
         packed_bytes: 0,
     };
     let mut done = Progress {
-        files_total: walk.textures.len(),
-        bytes_total: walk.textures.iter().map(|c| c.size).sum(),
+        files_total: walk.files.len(),
+        bytes_total: walk.files.iter().map(|c| c.size).sum(),
         ..Progress::default()
     };
     let max_entry = hooks.max_entry;
     let mut carry = None;
     let mut i = 0;
-    while i < walk.textures.len() {
+    while i < walk.files.len() {
         if cancelled() {
-            return Err(PackError::Cancelled);
+            return Err(PackError::Cancelled.into());
         }
-        let reads = read_batch(&walk.textures, i, &mut carry, BATCH_BYTES, max_entry)?;
+        let reads = read_batch(
+            job.recipe,
+            &walk.files,
+            i,
+            &mut carry,
+            BATCH_BYTES,
+            max_entry,
+        )?;
         let j = i + reads.len();
-        let batch = &walk.textures[i..j];
-        let frames: Vec<_> = batch
+        let batch = &walk.files[i..j];
+        let bodies: Vec<_> = batch
             .par_iter()
             .zip(reads)
-            .map(|(c, data)| compress_one(c, data))
+            .map(|(c, data)| compress_one(job.recipe, c, data))
             .collect();
-        for (c, frame) in batch.iter().zip(frames) {
+        for (c, body) in batch.iter().zip(bodies) {
             if cancelled() {
-                return Err(PackError::Cancelled);
+                return Err(PackError::Cancelled.into());
             }
-            match frame? {
-                Some((frame, orig)) => fill.push(c, &frame, orig, &mut walk.loose)?,
+            match body? {
+                Some((bytes, body)) => fill.push(c, &bytes, body, &mut walk.loose)?,
                 None => walk.loose.push(Loose {
                     rel: c.rel.clone(),
                     reason: LooseReason::OverReaderLimit,
@@ -648,21 +1375,21 @@ fn pack_impl(
         fill.close()?;
     }
 
-    // 10. The final check.
     if fill.packed == 0 {
         return Err(PackError::NothingToPack {
             input,
             loose: walk.loose,
-        });
+        }
+        .into());
     }
     let packed_bytes = fill.packed_bytes;
     let mut archives = fill.done;
     let mut plugins: Vec<String> = Vec::new();
-    if opts.loader_plugin {
+    if job.loader_plugin {
         plugins.push(format!("{base}.esp"));
     }
-    for i in 0..archives.len() {
-        if let (_, Some(p)) = slot(&base, i, opts.keep_main_free) {
+    for a in &archives {
+        if let (_, Some(p)) = slot_names(&base, a.slot) {
             if !plugins.contains(&p) {
                 plugins.push(p);
             }
@@ -688,16 +1415,53 @@ fn pack_impl(
         .chain([&record_name])
         .find(|n| is_device_name(n))
     {
-        return Err(PackError::Usage(format!(
-            "{n} is a name Windows reserves for a device"
-        )));
+        return Err(
+            PackError::Usage(format!("{n} is a name Windows reserves for a device")).into(),
+        );
+    }
+    // A user's plugin may already load these archives, so preserve it without asking.
+    let mut looked: Vec<Option<Tuple>> = Vec::new();
+    let mut kept: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    if let Recipe::Create(_) = job.recipe {
+        let accepts =
+            |name: &str, t: &Tuple| recorded(name).is_some_and(|f| f.accepted.contains(t));
+        // The plugin that loads a slot's archives: `<base>.esp` for `k == 0`, `<base><k>.esp` above.
+        let loader = |slot: SlotId| slot_names(&base, slot).1.unwrap_or(format!("{base}.esp"));
+        let mut written = Vec::with_capacity(plugins.len());
+        for p in plugins {
+            let path = dirs.dest.join(&p);
+            match look_and_hash(&path).map_err(io_at(&path))? {
+                Look::Nothing => looked.push(None),
+                Look::File(_, t) if accepts(&p, &t) => looked.push(Some(t)),
+                Look::File(..) | Look::LinkOrFolder => {
+                    let loads: Vec<&str> = archives
+                        .iter()
+                        .filter(|a| loader(a.slot).eq_ignore_ascii_case(&p))
+                        .map(|a| a.name.as_str())
+                        .collect();
+                    notes.push(format!(
+                        "{p} is already there and was kept; it has to load {}",
+                        loads.join(", ")
+                    ));
+                    kept.push(p);
+                    continue;
+                }
+            }
+            written.push(p);
+        }
+        plugins = written;
     }
     let summary: Vec<ArchiveSummary> = archives
         .iter()
         .map(|a| ArchiveSummary {
             file_name: a.name.clone(),
             bytes: a.tuple.size,
-            files: a.files,
+            files: a.lz4 + a.stored,
+            lz4: a.lz4,
+            stored: a.stored,
+            archive_flags: a.archive_flags,
+            file_flags: a.file_flags,
         })
         .collect();
     let mut staged: Vec<(String, TempPath, Tuple)> = archives
@@ -711,13 +1475,18 @@ fn pack_impl(
         t.as_file().sync_all().map_err(io_at(t.path()))?;
         staged.push((p.clone(), t.into_temp_path(), plugin_tuple.clone()));
     }
+    let mut looked = looked.into_iter();
     let mut targets = Vec::with_capacity(staged.len());
     for (name, temp, new) in staged {
         let path = dirs.dest.join(&name);
-        let matched = match hash_file(&path).map_err(io_at(&path))? {
-            None => None,
-            Some(t) if recorded(&name).is_some_and(|f| f.accepted.contains(&t)) => Some(t),
-            Some(_) => return Err(PackError::Foreign(path)),
+        let matched = match job.recipe {
+            Recipe::Pack => match hash_file(&path).map_err(io_at(&path))? {
+                None => None,
+                Some(t) if recorded(&name).is_some_and(|f| f.accepted.contains(&t)) => Some(t),
+                Some(_) => return Err(PackError::Foreign(path).into()),
+            },
+            Recipe::Create(_) if is_archive(&name) => None,
+            Recipe::Create(_) => looked.next().flatten(),
         };
         targets.push(Target {
             name,
@@ -726,21 +1495,48 @@ fn pack_impl(
             matched,
         });
     }
-    // Stale: recorded files this run does not write; plugins go first, so an interrupted run never leaves a plugin
-    // whose archives are gone.
+    // Create moves the approved archives before publish can remove stale plugins, so an interruption
+    // can leave a stale loader live after its archives have moved aside.
     let mut stale_files: Vec<&record::FileEntry> = record
         .iter()
         .flat_map(|r| &r.files)
         .filter(|f| !targets.iter().any(|t| t.name.eq_ignore_ascii_case(&f.file)))
+        .filter(|f| !kept.iter().any(|k| k.eq_ignore_ascii_case(&f.file)))
+        .filter(|f| archive_check.is_none() || !is_archive(&f.file))
         .collect();
+    if !stale_files.is_empty() {
+        // Drop overlapping claims before even looking at those paths, so publication cannot move or claim them.
+        let pack_claims;
+        let claims = if let Some(check) = &archive_check {
+            &check.claims
+        } else {
+            pack_claims = record::other_claims(hooks.entries(&dirs.sdc), own_record);
+            &pack_claims
+        };
+        stale_files.retain(|f| !claims.protect(&f.file));
+    }
     stale_files.sort_by_key(|f| !f.file.to_ascii_lowercase().ends_with(".esp"));
     let mut stale = Vec::with_capacity(stale_files.len());
     for f in stale_files {
         let path = dirs.dest.join(&f.file);
-        let (keep, present) = match hash_file(&path).map_err(io_at(&path))? {
-            None => (f.accepted.clone(), false),
-            Some(t) if f.accepted.contains(&t) => (vec![t], true),
-            Some(_) => return Err(PackError::Foreign(path)),
+        let (keep, present) = match job.recipe {
+            Recipe::Pack => match hash_file(&path).map_err(io_at(&path))? {
+                None => (f.accepted.clone(), false),
+                Some(t) if f.accepted.contains(&t) => (vec![t], true),
+                Some(_) => return Err(PackError::Foreign(path).into()),
+            },
+            // A changed one is kept, and the next record no longer lists it.
+            Recipe::Create(_) => match look_and_hash(&path).map_err(io_at(&path))? {
+                Look::Nothing => (f.accepted.clone(), false),
+                Look::File(_, t) if f.accepted.contains(&t) => (vec![t], true),
+                Look::File(..) | Look::LinkOrFolder => {
+                    notes.push(format!(
+                        "{} is no longer written and was changed by something else; it was kept",
+                        f.file
+                    ));
+                    continue;
+                }
+            },
         };
         stale.push(Stale {
             name: f.file.clone(),
@@ -748,18 +1544,34 @@ fn pack_impl(
             present,
         });
     }
-    if cancelled() {
-        return Err(PackError::Cancelled);
-    }
-
-    // 11. Publish; cancel is ignored from here on.
     let record_file = RecordFile {
         path: record_path,
         found,
     };
-    let removed = publish::publish(&dirs, &run, &base, targets, stale, &record_file, hooks)?;
+    let published = if let (Some(check), Some(ask)) = (&archive_check, ask) {
+        let names: Vec<_> = summary.iter().map(|a| a.file_name.clone()).collect();
+        let held = check.check(&names, ask, cancelled, hooks, &mut notes)?;
+        let published = CreatePublish {
+            dirs: &dirs,
+            run: &run,
+            base: &base,
+            record: record_file,
+        }
+        .replace(record.as_ref(), held, targets, stale, hooks, &mut notes)?;
+        check.warn_after_success(&names, hooks, &mut notes);
+        published
+    } else {
+        if cancelled() {
+            return Err(PackError::Cancelled.into());
+        }
+        // shortcut: Pack can omit unrecorded names without scanning for warnings. Upgrade its report
+        // if Pack needs to tell users about unrecorded archives it left live.
+        Published {
+            removed: publish::publish(&dirs, &run, &base, targets, stale, &record_file, hooks)?,
+            ..Published::default()
+        }
+    };
 
-    // 12. Warnings.
     let mut warnings = Vec::new();
     for (folder, names) in &leftovers {
         warnings.push(format!(
@@ -781,31 +1593,727 @@ fn pack_impl(
             .iter()
             .any(|e| dir.join(format!("{base}.{e}")).is_file())
     };
-    if !opts.loader_plugin && !has_plugin(&input) && !has_plugin(&dirs.dest) {
+    if !job.loader_plugin && !has_plugin(&input) && !has_plugin(&dirs.dest) {
         warnings.push(format!(
             "these archives load only beside a plugin named {base}.esp, .esm or .esl"
         ));
     }
     if same {
-        warnings.push(format!(
-            "the loose copies in {} override the archives in game; remove them from the upload",
+        let mut warning = format!(
+            "the loose copies of packed files in {} override the archives in game. Remove only those copies from the upload.",
             root.display()
-        ));
+        );
+        if matches!(job.recipe, Recipe::Create(_)) {
+            warning.push_str(" Ship files you picked to exclude, files excluded by rules, and unpackable files loose.");
+        }
+        warnings.push(warning);
     }
+    warnings.extend(notes);
     drop(run);
     drop(lock);
-    Ok(PackReport {
-        packed_archive_bytes: summary.iter().map(|a| a.bytes).sum(),
-        archives: summary,
-        plugins,
-        removed,
-        loose: walk.loose,
-        packed_loose_bytes: packed_bytes,
-        warnings,
+    Ok(CreateReport {
+        pack: PackReport {
+            packed_archive_bytes: summary.iter().map(|a| a.bytes).sum(),
+            archives: summary,
+            plugins,
+            removed: published.removed,
+            loose: walk.loose,
+            packed_loose_bytes: packed_bytes,
+            warnings,
+        },
+        replaced: published.replaced,
     })
 }
 
-/// A texture to pack: where it is, its path relative to the input, its stored name and its size at the walk.
+type Ask<'a> = dyn FnMut(&[ForeignFile]) -> bool + 'a;
+
+fn is_archive(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("bsa"))
+}
+
+fn archive_inventory(
+    dest: &Path,
+    base: &str,
+    hooks: &Hooks,
+) -> Result<Vec<(PathBuf, bool)>, PackError> {
+    let mut inventory = Vec::new();
+    for entry in hooks.entries(dest).map_err(io_at(dest))? {
+        let path = entry.map_err(io_at(dest))?;
+        if !path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| is_archive(n) && record::owned(base, n))
+        {
+            continue;
+        }
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(io_at(&path)(e)),
+        };
+        inventory.push((path, meta.is_file() && !is_link(&meta)));
+    }
+    Ok(inventory)
+}
+
+type ArchiveInventory = HashMap<String, Vec<(PathBuf, bool)>>;
+
+fn folded_inventory(dest: &Path, base: &str, hooks: &Hooks) -> Result<ArchiveInventory, PackError> {
+    let mut inventory = ArchiveInventory::new();
+    for (path, regular) in archive_inventory(dest, base, hooks)? {
+        inventory
+            .entry(archive_name(&path).to_ascii_lowercase())
+            .or_default()
+            .push((path, regular));
+    }
+    Ok(inventory)
+}
+
+struct ArchiveCheck<'a> {
+    dirs: &'a Dirs,
+    base: &'a str,
+    record: Option<&'a Record>,
+    claims: record::OtherClaims,
+    inventory: ArchiveInventory,
+    first: HashMap<String, ForeignFile>,
+}
+
+impl<'a> ArchiveCheck<'a> {
+    fn start(
+        dirs: &'a Dirs,
+        base: &'a str,
+        record: Option<&'a Record>,
+        own: Option<record::FileId>,
+        hooks: &Hooks,
+    ) -> Result<Self, PackError> {
+        Ok(Self {
+            dirs,
+            base,
+            record,
+            inventory: folded_inventory(&dirs.dest, base, hooks)?,
+            claims: record::other_claims(hooks.entries(&dirs.sdc), own),
+            first: HashMap::new(),
+        })
+    }
+
+    fn row(&self, path: PathBuf, seen: Option<Seen>, why: ForeignWhy) -> ForeignFile {
+        let name = archive_name(&path).to_owned();
+        ForeignFile {
+            also_listed_by: self.claims.records(&name).to_vec(),
+            name,
+            path,
+            seen,
+            why,
+        }
+    }
+
+    fn refuse_conflicts<'n>(
+        &self,
+        inventory: &ArchiveInventory,
+        names: impl Iterator<Item = &'n str>,
+    ) -> Result<(), CreateError> {
+        let mut refusals: Vec<_> = names
+            .filter_map(|name| inventory.get(&name.to_ascii_lowercase()))
+            .filter(|entries| entries.len() > 1)
+            .flatten()
+            .map(|(path, _)| self.row(path.clone(), None, ForeignWhy::AmbiguousName))
+            .collect();
+        if refusals.is_empty() {
+            return Ok(());
+        }
+        refusals.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        Err(CreateError::Foreign(refusals))
+    }
+
+    fn reason(&self, name: &str, tuple: &Tuple) -> ForeignWhy {
+        match self.record.and_then(|r| r.get(name)) {
+            None => ForeignWhy::NotOurs,
+            Some(f) if f.accepted.contains(tuple) => ForeignWhy::Recorded,
+            Some(_) => ForeignWhy::Changed,
+        }
+    }
+
+    fn ask_first(
+        &mut self,
+        base: &str,
+        ask: &mut Ask<'_>,
+        cancelled: &(dyn Fn() -> bool + Sync),
+        hooks: &Hooks,
+    ) -> Result<(), CreateError> {
+        let main = format!("{base}.bsa");
+        let recorded = self
+            .record
+            .iter()
+            .flat_map(|r| &r.files)
+            .filter(|f| is_archive(&f.file));
+        let mut names: Vec<&str> = recorded.map(|f| f.file.as_str()).collect();
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(&main)) {
+            names.push(&main);
+        }
+        self.refuse_conflicts(&self.inventory, names.iter().copied())?;
+        let mut rows = Vec::new();
+        for name in names {
+            let key = name.to_ascii_lowercase();
+            let Some([(path, true)]) = self.inventory.get(&key).map(Vec::as_slice) else {
+                continue;
+            };
+            // A peer-protected slot can be stale. Only the main slot is certain before the fill.
+            if !name.eq_ignore_ascii_case(&main) && self.claims.protect(name) {
+                continue;
+            }
+            if let Look::File(mut seen, tuple) = look_and_hash(path).map_err(io_at(path))? {
+                hooks.adjust_seen(&mut seen);
+                let comparable = seen.modified.is_some();
+                let row = self.row(path.clone(), Some(seen), self.reason(name, &tuple));
+                if comparable {
+                    rows.push(row.clone());
+                }
+                self.first.insert(key, row);
+            }
+        }
+        ask_archives(ask, cancelled, &rows)
+    }
+
+    fn check(
+        &self,
+        names: &[String],
+        ask: &mut Ask<'_>,
+        cancelled: &(dyn Fn() -> bool + Sync),
+        hooks: &Hooks,
+        warnings: &mut Vec<String>,
+    ) -> Result<Vec<HeldArchive>, CreateError> {
+        let wrote: HashSet<_> = names.iter().map(|s| s.to_ascii_lowercase()).collect();
+        let stale = self
+            .record
+            .iter()
+            .flat_map(|r| &r.files)
+            .map(|f| &f.file)
+            .filter(|name| is_archive(name) && !wrote.contains(&name.to_ascii_lowercase()));
+        let relevant = || names.iter().chain(stale.clone()).map(String::as_str);
+        let current = folded_inventory(&self.dirs.dest, self.base, hooks)?;
+        self.refuse_conflicts(&self.inventory, relevant())?;
+        self.refuse_conflicts(&current, relevant())?;
+        let mut approved = Vec::new();
+        let mut late = Vec::new();
+        let mut refusals = Vec::new();
+        for (name, written) in names
+            .iter()
+            .map(|name| (name, true))
+            .chain(stale.clone().map(|name| (name, false)))
+        {
+            if !written && self.claims.protect(name) {
+                let records = self.claims.records(name);
+                let reason = if records.is_empty() {
+                    "its ownership could not be checked".into()
+                } else {
+                    format!("also listed by {}", records.join(", "))
+                };
+                warnings.push(format!(
+                    "{name} is no longer written and was kept ({reason})"
+                ));
+                continue;
+            }
+            let key = name.to_ascii_lowercase();
+            let initial = self.inventory.get(&key).and_then(|entries| entries.first());
+            let path = current
+                .get(&key)
+                .and_then(|entries| entries.first())
+                .or(initial)
+                .map_or_else(|| self.dirs.dest.join(name), |(path, _)| path.clone());
+            let was_regular =
+                initial.is_some_and(|(initial_path, regular)| *regular && *initial_path == path);
+            let (file, meta) = match record::open_entry(&path).map_err(io_at(&path))? {
+                Opened::Nothing => continue,
+                Opened::LinkOrFolder if written => {
+                    refusals.push(self.row(path, None, ForeignWhy::NotAFile));
+                    continue;
+                }
+                Opened::LinkOrFolder => {
+                    warn_kept_stale(warnings, name);
+                    continue;
+                }
+                Opened::File(file, meta) => (file, meta),
+            };
+            let mut seen = Seen {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            };
+            hooks.adjust_seen(&mut seen);
+            if seen.modified.is_none() {
+                refusals.push(self.row(path, Some(seen), ForeignWhy::Changed));
+                continue;
+            }
+            let first = self.first.get(&key);
+            if !was_regular {
+                if written {
+                    refusals.push(self.row(path, Some(seen), ForeignWhy::NotOurs));
+                } else {
+                    warn_kept_stale(warnings, name);
+                }
+            } else if first.is_some_and(|row| row.seen.as_ref() != Some(&seen)) {
+                refusals.push(self.row(path, Some(seen), ForeignWhy::Changed));
+            } else if let Some(row) = first {
+                approved.push((row.clone(), written));
+            } else if written {
+                let tuple = record::hash_read(&file).map_err(io_at(&path))?;
+                let row = self.row(path, Some(seen), self.reason(name, &tuple));
+                late.push(row.clone());
+                approved.push((row, true));
+            } else {
+                warn_kept_stale(warnings, name);
+            }
+        }
+        if !refusals.is_empty() {
+            return Err(CreateError::Foreign(refusals));
+        }
+        ask_archives(ask, cancelled, &late)?;
+        if !late.is_empty() {
+            let current = folded_inventory(&self.dirs.dest, self.base, hooks)?;
+            self.refuse_conflicts(&current, relevant())?;
+        }
+        let first_written = names
+            .iter()
+            .filter_map(|name| self.first.get(&name.to_ascii_lowercase()));
+        for row in first_written.chain(&late) {
+            if !row.also_listed_by.is_empty()
+                && row
+                    .seen
+                    .as_ref()
+                    .is_some_and(|seen| seen.modified.is_some())
+            {
+                warnings.push(format!(
+                    "{} also listed by {}",
+                    row.name,
+                    row.also_listed_by.join(", ")
+                ));
+            }
+        }
+        let mut held = Vec::new();
+        for (row, written) in approved {
+            match publish::hold(&row.path).map_err(io_at(&row.path))? {
+                publish::Hold::Missing => {}
+                publish::Hold::NotAFile => {
+                    return Err(CreateError::Foreign(vec![self.row(
+                        row.path,
+                        None,
+                        ForeignWhy::NotAFile,
+                    )]));
+                }
+                publish::Hold::InUse => {
+                    let error = io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "the archive is open in another program",
+                    );
+                    return Err(io_at(&row.path)(error).into());
+                }
+                publish::Hold::File {
+                    held: handle,
+                    mut seen,
+                    tuple,
+                } => {
+                    hooks.adjust_seen(&mut seen);
+                    // shortcut: consent tracks size and time, so an edit that preserves both is covered.
+                    // Upgrade the question to a content identity if users need to distinguish those edits.
+                    if seen.modified.is_none()
+                        || row.seen.as_ref() != Some(&seen)
+                        || seen.len != tuple.size
+                    {
+                        return Err(CreateError::Foreign(vec![self.row(
+                            row.path,
+                            Some(seen),
+                            ForeignWhy::Changed,
+                        )]));
+                    }
+                    held.push(HeldArchive {
+                        row,
+                        handle,
+                        written,
+                    });
+                }
+            }
+        }
+        if cancelled() {
+            return Err(PackError::Cancelled.into());
+        }
+        Ok(held)
+    }
+
+    fn warn_after_success(&self, names: &[String], hooks: &Hooks, warnings: &mut Vec<String>) {
+        for record in &self.claims.unreadable {
+            warnings.push(format!("could not check ownership in {record}"));
+        }
+        if !self.claims.complete {
+            warnings.push("could not check all other pack records".into());
+            return;
+        }
+        let mut entries = match archive_inventory(&self.dirs.dest, self.base, hooks) {
+            Ok(entries) => entries,
+            Err(e) => {
+                warnings.push(format!("could not list unrecorded archives: {e}"));
+                return;
+            }
+        };
+        entries.sort_unstable();
+        for (path, regular) in entries {
+            let name = archive_name(&path);
+            if regular
+                && !names.iter().any(|n| n.eq_ignore_ascii_case(name))
+                && self.claims.records(name).is_empty()
+            {
+                warnings.push(format!("{name} is here and is not recorded as Tessalith's"));
+            }
+        }
+    }
+}
+
+fn archive_name(path: &Path) -> &str {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .expect("an archive path has a UTF-8 file name")
+}
+
+fn warn_kept_stale(warnings: &mut Vec<String>, name: &str) {
+    warnings.push(format!(
+        "{name} is no longer written and was changed by something else; it was kept"
+    ));
+}
+
+fn ask_archives(
+    ask: &mut Ask<'_>,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    rows: &[ForeignFile],
+) -> Result<(), CreateError> {
+    if !rows.is_empty() {
+        let yes = ask(rows);
+        if cancelled() {
+            return Err(PackError::Cancelled.into());
+        }
+        if !yes {
+            return Err(CreateError::Declined(rows.to_vec()));
+        }
+    }
+    Ok(())
+}
+
+struct HeldArchive {
+    row: ForeignFile,
+    handle: publish::Held,
+    written: bool,
+}
+
+#[derive(Default)]
+struct Published {
+    removed: Vec<String>,
+    replaced: Vec<String>,
+}
+
+struct DisplacedArchive {
+    archive: HeldArchive,
+    kept_at: PathBuf,
+}
+
+struct CreatePublish<'a> {
+    dirs: &'a Dirs,
+    run: &'a Run,
+    base: &'a str,
+    record: RecordFile,
+}
+
+impl CreatePublish<'_> {
+    fn replace(
+        mut self,
+        record: Option<&Record>,
+        held: Vec<HeldArchive>,
+        targets: Vec<Target>,
+        stale: Vec<Stale>,
+        hooks: &mut Hooks,
+        warnings: &mut Vec<String>,
+    ) -> Result<Published, CreateError> {
+        hooks.before_let_go();
+        if let Some(record) = record {
+            let plugins = record
+                .files
+                .iter()
+                .filter(|f| !is_archive(&f.file))
+                .cloned()
+                .collect();
+            let trimmed = Record::new(&record.name, plugins).to_bytes();
+            // An absent archive must lose its claim too: someone can put its old bytes back at any time.
+            publish::write_record(
+                self.dirs,
+                self.run,
+                &self.record.path,
+                &trimmed,
+                self.record.found.as_deref(),
+                &[],
+            )?;
+            self.record.found = Some(trimmed);
+        }
+        hooks.after_let_go();
+
+        let names: Vec<String> = targets
+            .iter()
+            .filter(|t| is_archive(&t.name))
+            .map(|t| t.name.clone())
+            .collect();
+        let mut moved = Vec::with_capacity(held.len());
+        let mut remaining = held.into_iter();
+        while let Some(HeldArchive {
+            row,
+            handle,
+            written,
+        }) = remaining.next()
+        {
+            let kept_at = self.run.dir.join(&row.name);
+            let moved_handle = if hooks.before_move(&row.name) {
+                handle.move_to(&kept_at)
+            } else {
+                Err((handle, io::Error::other("injected archive move failure")))
+            };
+            match moved_handle {
+                Ok(handle) => {
+                    moved.push(DisplacedArchive {
+                        archive: HeldArchive {
+                            row,
+                            handle,
+                            written,
+                        },
+                        kept_at,
+                    });
+                    hooks.after_move(&moved.last().expect("just moved").archive.row.name);
+                }
+                Err((handle, e)) => {
+                    let cause = io_at(&row.path)(e);
+                    let in_place = std::iter::once(HeldArchive {
+                        row,
+                        handle,
+                        written,
+                    })
+                    .chain(remaining);
+                    return Err(self.recover(cause, moved, in_place, &names, None));
+                }
+            }
+        }
+
+        // shortcut: if a kill or failed repair leaves the provisional record, it may accept a planted
+        // copy of a new archive. Upgrade if the publisher can record claims only after installing files.
+        // shortcut: stale loaders can be live while their old archives are aside. Upgrade if publishing
+        // can coordinate their removal with the held archive moves without weakening recovery.
+        let provisional = create_provisional(self.base, &targets, &stale);
+        let removed = match publish::publish(
+            self.dirs,
+            self.run,
+            self.base,
+            targets,
+            stale,
+            &self.record,
+            hooks,
+        ) {
+            Ok(removed) => removed,
+            Err(cause) => {
+                return Err(self.recover(
+                    cause,
+                    moved,
+                    std::iter::empty(),
+                    &names,
+                    hooks.provisional_written.then_some(&provisional),
+                ))
+            }
+        };
+        hooks.after_publish();
+        let mut result = Published {
+            removed,
+            ..Published::default()
+        };
+        for DisplacedArchive { archive, kept_at } in moved {
+            if archive.written {
+                result.replaced.push(archive.row.name);
+            } else {
+                result.removed.push(archive.row.name);
+            }
+            if let Err(e) = hooks.delete_old(archive.handle) {
+                warnings.push(format!(
+                    "could not delete the old archive at {}: {e}",
+                    kept_at.display()
+                ));
+            }
+        }
+        Ok(result)
+    }
+
+    fn recover(
+        &self,
+        cause: PackError,
+        moved: Vec<DisplacedArchive>,
+        in_place: impl Iterator<Item = HeldArchive>,
+        names: &[String],
+        provisional: Option<&Record>,
+    ) -> CreateError {
+        let written = publish_written(&cause);
+        let mut unrepaired: Vec<_> = names
+            .iter()
+            .filter(|n| !was_installed(written, n))
+            .cloned()
+            .collect();
+
+        let paths: Vec<_> = moved
+            .into_iter()
+            .map(|DisplacedArchive { archive, kept_at }| (archive.row, kept_at))
+            .collect();
+        let in_place: Vec<_> = in_place.map(|archive| archive.row).collect();
+        let mut old = Vec::with_capacity(paths.len() + in_place.len());
+        for (row, kept_at) in paths {
+            // A completed install can disappear before a later target fails.
+            let state = if was_installed(written, &row.name)
+                && std::fs::symlink_metadata(&row.path).is_ok()
+            {
+                OldState::Replaced { kept_at }
+            } else {
+                match publish::restore(&kept_at, &row.path) {
+                    Ok(()) => OldState::PutBack { kept_at },
+                    Err(e) => OldState::KeptAside {
+                        kept_at,
+                        name_taken: e.kind() == io::ErrorKind::AlreadyExists,
+                    },
+                }
+            };
+            old.push(OldFile {
+                name: row.name,
+                live: row.path,
+                state,
+                also_listed_by: row.also_listed_by,
+            });
+        }
+        old.extend(in_place.into_iter().map(|row| OldFile {
+            name: row.name,
+            live: row.path,
+            state: OldState::InPlace,
+            also_listed_by: row.also_listed_by,
+        }));
+
+        if !unrepaired.is_empty() && self.repair_record(&cause, provisional, &unrepaired) {
+            unrepaired.clear();
+        }
+        CreateError::Moved {
+            cause: Box::new(cause.into()),
+            old,
+            unrepaired,
+            record_name: self
+                .record
+                .path
+                .file_name()
+                .expect("the record has a file name")
+                .to_string_lossy()
+                .into_owned(),
+        }
+    }
+
+    fn repair_record(
+        &self,
+        cause: &PackError,
+        provisional: Option<&Record>,
+        names: &[String],
+    ) -> bool {
+        let mut bytes = Vec::new();
+        match record::open_entry(&self.record.path) {
+            Ok(Opened::Nothing) => return self.record.found.is_none() && provisional.is_none(),
+            Ok(Opened::File(mut file, _)) => {
+                if file.read_to_end(&mut bytes).is_err() {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        if self.record.found.as_deref() == Some(bytes.as_slice()) {
+            return true;
+        }
+        let Some(provisional) = provisional else {
+            return false;
+        };
+        let Ok(mut found) = record::validate(&bytes, self.base) else {
+            return false;
+        };
+        if bytes != found.to_bytes() {
+            return false;
+        }
+        if found != *provisional {
+            // Publish can withdraw only the entry that blocked its progress.
+            let stopped_at = match cause {
+                PackError::PublishStopped { path, .. }
+                | PackError::PublishFailed {
+                    path,
+                    kept_at: Some(_),
+                    ..
+                } => path,
+                _ => return false,
+            };
+            let Some(name) = stopped_at.file_name().and_then(|n| n.to_str()) else {
+                return false;
+            };
+            let mut withdrawn = provisional.clone();
+            withdrawn.files.retain(|f| f.file != name);
+            if found != withdrawn {
+                return false;
+            }
+        }
+        let count = found.files.len();
+        found
+            .files
+            .retain(|f| !names.iter().any(|n| n.eq_ignore_ascii_case(&f.file)));
+        found.files.len() == count
+            || publish::write_record(
+                self.dirs,
+                self.run,
+                &self.record.path,
+                &found.to_bytes(),
+                Some(&bytes),
+                publish_written(cause),
+            )
+            .is_ok()
+    }
+}
+
+fn was_installed(written: &[(String, Op)], name: &str) -> bool {
+    written
+        .iter()
+        .any(|(n, op)| *op != Op::Removed && n.eq_ignore_ascii_case(name))
+}
+
+fn publish_written(error: &PackError) -> &[(String, Op)] {
+    match error {
+        PackError::PublishStopped { written, .. } | PackError::PublishFailed { written, .. } => {
+            written
+        }
+        _ => &[],
+    }
+}
+
+// Rule 10 permits repair only from bytes that this run could have written through publish.
+fn create_provisional(base: &str, targets: &[Target], stale: &[Stale]) -> Record {
+    let entries = targets
+        .iter()
+        .map(|t| {
+            let mut accepted: Vec<_> = t.matched.iter().cloned().collect();
+            if !accepted.contains(&t.new) {
+                accepted.push(t.new.clone());
+            }
+            record::FileEntry {
+                file: t.name.clone(),
+                accepted,
+                pending_removal: false,
+            }
+        })
+        .chain(stale.iter().map(|s| record::FileEntry {
+            file: s.name.clone(),
+            accepted: s.keep.clone(),
+            pending_removal: true,
+        }));
+    Record::new(base, entries.collect())
+}
+
+/// A file to pack: where it is, its path relative to the input, its stored name and its size at the walk.
 struct Candidate {
     path: PathBuf,
     rel: PathBuf,
@@ -814,15 +2322,17 @@ struct Candidate {
 }
 
 struct Walk {
-    /// Sorted by stored name bytes (the fill order).
-    textures: Vec<Candidate>,
+    /// In fill order (`fill_order`).
+    files: Vec<Candidate>,
     loose: Vec<Loose>,
 }
 
-/// Lists `input`: textures to pack and loose files with their reasons. `_sdc` folders and a destination inside the
-/// input are skipped silently; `outputs` (the record, when the destination is the input) names Pack's own files at
-/// the top.
+/// Lists `input`: files to pack (by the recipe's `classify`, then Create's exclude rules) and loose files with their
+/// reasons. `_sdc` folders and a destination inside the input are skipped silently, and so are links: the walk does
+/// not go into a linked folder or junction, and a link is never a candidate. `outputs` (the record, when the
+/// destination is the input) names Pack's own files at the top.
 fn walk(
+    job: &Job,
     input: &Path,
     input_is_textures: bool,
     dest: &Path,
@@ -831,7 +2341,7 @@ fn walk(
 ) -> Result<Walk, PackError> {
     let skip_dest = !same_path(dest, input) && within(dest, input);
     let dest_key = path_key(dest);
-    let mut textures = Vec::new();
+    let mut files = Vec::new();
     let mut loose = Vec::new();
     let entries = walkdir::WalkDir::new(input)
         .sort_by_file_name()
@@ -864,8 +2374,23 @@ fn walk(
             path: e.path().to_path_buf(),
             source: err.into(),
         })?;
-        match classify(&rel, input_is_textures, size.len(), max_entry) {
-            Ok(name) => textures.push(Candidate {
+        match classify(job.recipe, &rel, input_is_textures, size.len(), max_entry) {
+            // A stored name is already its own exclude key (`\`-joined, ASCII-lowercased, checked by `check_name`);
+            // the rules run after the walk-time refusals and before any read. Pack's lists are empty.
+            Ok(name)
+                if excluded(
+                    &job.excludes.rules,
+                    &job.excludes.except,
+                    &job.excludes.files,
+                    &name,
+                ) =>
+            {
+                loose.push(Loose {
+                    rel,
+                    reason: LooseReason::Excluded,
+                })
+            }
+            Ok(name) => files.push(Candidate {
                 path: e.into_path(),
                 rel,
                 name,
@@ -875,16 +2400,21 @@ fn walk(
         }
     }
     Ok(Walk {
-        textures: fill_order(textures, &mut loose),
+        files: fill_order(job.recipe, files, &mut loose),
         loose,
     })
 }
 
-/// `textures` sorted by stored name; a second file with the same stored name goes to `loose`.
-fn fill_order(mut textures: Vec<Candidate>, loose: &mut Vec<Loose>) -> Vec<Candidate> {
-    textures.sort_by(|a, b| a.name.cmp(&b.name));
-    let mut kept: Vec<Candidate> = Vec::with_capacity(textures.len());
-    for c in textures {
+/// `files` in the recipe's fill order (Pack: by stored name; Create: the files that are not textures by stored name,
+/// then the textures); a second file with the same stored name goes to `loose`.
+fn fill_order(recipe: Recipe, mut files: Vec<Candidate>, loose: &mut Vec<Loose>) -> Vec<Candidate> {
+    match recipe {
+        Recipe::Pack => files.sort_by(|a, b| a.name.cmp(&b.name)),
+        Recipe::Create(_) => files
+            .sort_by(|a, b| (is_texture(&a.name), &a.name).cmp(&(is_texture(&b.name), &b.name))),
+    }
+    let mut kept: Vec<Candidate> = Vec::with_capacity(files.len());
+    for c in files {
         if kept.last().is_some_and(|k| k.name == c.name) {
             loose.push(Loose {
                 rel: c.rel,
@@ -898,8 +2428,10 @@ fn fill_order(mut textures: Vec<Candidate>, loose: &mut Vec<Loose>) -> Vec<Candi
 }
 
 /// The stored name of the file at `rel` (relative to the input folder, which is itself `textures` when
-/// `input_is_textures`), or why it stays loose.
+/// `input_is_textures`), or why it stays loose. Pack takes the `.dds` files under `textures\`; Create every file in a
+/// sub-folder (a file directly in the input is `AtRoot`).
 fn classify(
+    recipe: Recipe,
     rel: &Path,
     input_is_textures: bool,
     size: u64,
@@ -913,11 +2445,20 @@ fn classify(
         name.push_str(&c.as_os_str().to_string_lossy());
     }
     name.make_ascii_lowercase();
-    let is_dds = rel
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("dds"));
-    if !is_dds || !name.starts_with("textures\\") {
-        return Err(LooseReason::NotTexture);
+    match recipe {
+        Recipe::Pack => {
+            let is_dds = rel
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("dds"));
+            if !is_dds || !name.starts_with("textures\\") {
+                return Err(LooseReason::NotTexture);
+            }
+        }
+        Recipe::Create(_) => {
+            if rel.components().nth(1).is_none() {
+                return Err(LooseReason::AtRoot);
+            }
+        }
     }
     check_name(&name).map_err(LooseReason::Name)?;
     if size > max_entry as u64 {
@@ -927,9 +2468,29 @@ fn classify(
 }
 
 /// Reads one file, at most `max_entry + 1` bytes; `None` when it is longer than the reader takes (it grew after the
-/// walk).
-fn read_capped(c: &Candidate, max_entry: usize) -> Result<Option<Vec<u8>>, PackError> {
-    let f = File::open(&c.path).map_err(io_at(&c.path))?;
+/// walk). Create checks the entry itself and refuses one that is no longer a regular file.
+fn read_capped(
+    recipe: Recipe,
+    c: &Candidate,
+    max_entry: usize,
+) -> Result<Option<Vec<u8>>, PackError> {
+    let f = match recipe {
+        Recipe::Pack => File::open(&c.path).map_err(io_at(&c.path))?,
+        Recipe::Create(_) => match open_input(&c.path).map_err(io_at(&c.path))? {
+            Opened::File(f, _) => f,
+            Opened::Nothing => {
+                return Err(io_at(&c.path)(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "the file is gone since the folder was listed",
+                )))
+            }
+            Opened::LinkOrFolder => {
+                return Err(io_at(&c.path)(io::Error::other(
+                    "no longer a regular file (a link or a folder is there now)",
+                )))
+            }
+        },
+    };
     let limit = max_entry as u64 + 1;
     let mut data = Vec::with_capacity(c.size.min(limit) as usize);
     f.take(limit)
@@ -947,6 +2508,7 @@ fn read_capped(c: &Candidate, max_entry: usize) -> Result<Option<Vec<u8>>, PackE
 /// alone. Returns one read per file (`None`: over `max_entry`); a read that would overflow the batch is kept in
 /// `carry` for the next one.
 fn read_batch(
+    recipe: Recipe,
     cands: &[Candidate],
     start: usize,
     carry: &mut Option<Option<Vec<u8>>>,
@@ -959,7 +2521,7 @@ fn read_batch(
     while start + reads.len() < cands.len() && reads.len() < BATCH_FILES {
         let data = match carry.take() {
             Some(d) => d,
-            None => read_capped(&cands[start + reads.len()], max_entry)?,
+            None => read_capped(recipe, &cands[start + reads.len()], max_entry)?,
         };
         let n = data.as_ref().map_or(0, |d| d.len() as u64);
         if !reads.is_empty() && bytes + n > budget {
@@ -976,39 +2538,57 @@ fn read_batch(
     Ok(reads)
 }
 
-/// Compresses one file read by `read_batch`; `None` passes through (the file stays loose).
-fn compress_one(c: &Candidate, data: Option<Vec<u8>>) -> Result<Option<(Vec<u8>, u32)>, PackError> {
+/// The body of one file read by `read_batch`: the bytes the archive stores and how (Pack: one LZ4 frame; Create: the
+/// file as it is in `Mode::Stored` or under a folder `stored_by_rule` names, else one LZ4 frame). `None` passes
+/// through (the file stays loose).
+fn compress_one(
+    recipe: Recipe,
+    c: &Candidate,
+    data: Option<Vec<u8>>,
+) -> Result<Option<(Vec<u8>, Body)>, PackError> {
     let Some(data) = data else {
         return Ok(None);
     };
-    let mut frame = Vec::new();
-    // The length read, which is the length the entry declares, not the size the walk saw.
-    let compress = if data.len() > INDEPENDENT_ABOVE {
-        lz4f::compress_frame_independent
-    } else {
-        lz4f::compress_frame
-    };
-    compress(&data, &mut frame).map_err(|e| PackError::Compress {
-        name: c.name.clone(),
-        msg: e.to_string(),
-    })?;
-    Ok(Some((frame, data.len() as u32)))
+    match recipe {
+        Recipe::Create(mode) if mode == Mode::Stored || stored_by_rule(&c.name) => {
+            // At most the reader limit (512 MiB), so the length fits.
+            let len = data.len() as u32;
+            Ok(Some((data, Body::Stored { len })))
+        }
+        Recipe::Pack | Recipe::Create(_) => {
+            // The length read, which is the length the entry declares, not the size the walk saw.
+            let mut frame = Vec::new();
+            lz4f::compress_entry(&data, &mut frame).map_err(|e| PackError::Compress {
+                name: c.name.clone(),
+                msg: e.to_string(),
+            })?;
+            let frame_len = u32::try_from(frame.len()).map_err(|_| PackError::Compress {
+                name: c.name.clone(),
+                msg: "frame of 4 GiB or more".into(),
+            })?;
+            let body = Body::Lz4 {
+                frame_len,
+                orig_len: data.len() as u32,
+            };
+            Ok(Some((frame, body)))
+        }
+    }
 }
 
-/// An entry decoding to more than this many bytes is stored as an LZ4 frame of independent 64 KiB blocks, which the
-/// Faster Archives mod decodes in parallel; up to it the entry keeps `lz4f::compress_frame` (owner, "Default on cheaper
-/// form, 3.3"; Note IK10).
-const INDEPENDENT_ABOVE: usize = 256 * 1024;
-
-/// A finished archive in `_sdc\tmp\`.
+/// A finished archive in `_sdc\tmp\`: its slot, how many of its files are LZ4 frames and stored, and its header's
+/// flags.
 struct Archive {
     name: String,
     temp: TempPath,
     tuple: Tuple,
-    files: usize,
+    slot: SlotId,
+    lz4: usize,
+    stored: usize,
+    archive_flags: u32,
+    file_flags: u16,
 }
 
-/// The current slot's frames, appended in fill order to a temp file, with each entry's (offset, length).
+/// The current slot's bodies, appended in fill order to a temp file, with each entry's (offset, length).
 struct Spool {
     file: NamedTempFile,
     at: Vec<(u64, u32)>,
@@ -1016,12 +2596,13 @@ struct Spool {
 }
 
 struct Fill<'a> {
+    job: &'a Job,
     tmp: &'a Path,
     prefix: &'a str,
     base: &'a str,
-    keep_main_free: bool,
-    max_size: u64,
     max_files: usize,
+    /// The open slot; `tally` holds its files, in the slot's layout.
+    slot: SlotId,
     tally: Tally,
     spool: Option<Spool>,
     done: Vec<Archive>,
@@ -1030,23 +2611,27 @@ struct Fill<'a> {
 }
 
 impl Fill<'_> {
-    /// Adds one frame to the current slot, closing it first when the frame would not fit.
+    /// Adds one file's body (`bytes`, as `body` describes them) to the open slot. When it does not fit, the slot
+    /// closes and the file is tried again against a fresh tally of the next slot, in that slot's layout.
     fn push(
         &mut self,
         c: &Candidate,
-        frame: &[u8],
-        orig_len: u32,
+        bytes: &[u8],
+        body: Body,
         loose: &mut Vec<Loose>,
     ) -> Result<(), PackError> {
-        let frame_len = u32::try_from(frame.len()).map_err(|_| PackError::Compress {
-            name: c.name.clone(),
-            msg: "frame of 4 GiB or more".into(),
-        })?;
+        let (written, decoded) = match body {
+            Body::Lz4 {
+                frame_len,
+                orig_len,
+            } => (frame_len, orig_len),
+            Body::Stored { len } => (len, len),
+        };
         let entry = Entry {
             name: c.name.clone(),
-            frame_len,
-            orig_len,
+            body,
         };
+        let max_size = self.job.max_size;
         loop {
             let len = match self.tally.len_with(&entry) {
                 Ok(len) => len,
@@ -1059,15 +2644,17 @@ impl Fill<'_> {
                 }
             };
             let full = self.tally.file_count() >= self.max_files;
-            if (len > self.max_size || full) && !self.tally.is_empty() {
+            if (len > max_size || full) && !self.tally.is_empty() {
                 self.close()?;
+                self.slot = self.job.next_slot(self.slot, is_texture(&c.name));
+                self.tally = Tally::new(self.job.layout(self.slot));
                 continue;
             }
-            if len > self.max_size {
+            if len > max_size {
                 return Err(PackError::TooBig {
                     name: c.name.clone(),
                     packed: len,
-                    cap: self.max_size,
+                    cap: max_size,
                 });
             }
             let spool = match &mut self.spool {
@@ -1081,27 +2668,29 @@ impl Fill<'_> {
             spool
                 .file
                 .as_file()
-                .write_all(frame)
+                .write_all(bytes)
                 .map_err(io_at(spool.file.path()))?;
-            spool.at.push((spool.len, frame_len));
-            spool.len += u64::from(frame_len);
+            spool.at.push((spool.len, written));
+            spool.len += u64::from(written);
             self.tally.add(entry).map_err(|e| PackError::Io {
                 path: c.path.clone(),
                 source: io::Error::other(e),
             })?;
             self.packed += 1;
-            self.packed_bytes += u64::from(orig_len);
+            self.packed_bytes += u64::from(decoded);
             return Ok(());
         }
     }
 
-    /// Writes the current slot's archive to a temp file from its spool, and starts the next slot.
+    /// Writes the open slot's archive to a temp file from its spool, with the slot's file flags set now that its
+    /// files are known. The caller opens the next slot.
     fn close(&mut self) -> Result<(), PackError> {
-        let tally = std::mem::take(&mut self.tally);
+        let mut tally = std::mem::take(&mut self.tally);
         let Some(spool) = self.spool.take() else {
             return Ok(());
         };
-        let (name, _) = slot(self.base, self.done.len(), self.keep_main_free);
+        tally.set_file_flags(self.job.file_flags(&tally));
+        let (name, _) = slot_names(self.base, self.slot);
         let temp = publish::new_temp(self.tmp, self.prefix).map_err(io_at(self.tmp))?;
         let (predicted, hash, len) = {
             let mut out = HashWriter {
@@ -1129,12 +2718,17 @@ impl Fill<'_> {
         };
         temp.as_file().sync_all().map_err(io_at(temp.path()))?;
         drop(spool);
-        if len != predicted || len != tally.len() || len > self.max_size {
+        if len != predicted || len != tally.len() || len > self.job.max_size {
             return Err(io_at(temp.path())(io::Error::other(format!(
                 "archive of {len} bytes, predicted {predicted} (cap {})",
-                self.max_size
+                self.job.max_size
             ))));
         }
+        let lz4 = tally
+            .entries()
+            .iter()
+            .filter(|e| matches!(e.body, Body::Lz4 { .. }))
+            .count();
         self.done.push(Archive {
             name,
             temp: temp.into_temp_path(),
@@ -1142,7 +2736,11 @@ impl Fill<'_> {
                 sha256: hex::encode(hash.finalize()),
                 size: len,
             },
-            files: tally.file_count(),
+            slot: self.slot,
+            lz4,
+            stored: tally.file_count() - lz4,
+            archive_flags: tally.layout().archive_flags(),
+            file_flags: tally.layout().file_flags,
         });
         Ok(())
     }
@@ -1276,12 +2874,10 @@ fn leftovers(
     Ok((kept, unknown))
 }
 
+// shortcut: re-linking `_sdc` between checks is out of scope (accepted limit 5),
+// upgrade if a user reports another tool doing this during a pack.
 /// Refuses `_sdc`, `_sdc\tmp` and `_sdc\displaced` when one is a link: a link would send Pack's writes and deletes
 /// elsewhere. Checked at the start, before cleanup and before the first staged file.
-///
-/// shortcut (accepted limit 5): `_sdc` is Pack's private folder while `pack.lock` is held, so a link made there by
-/// another program between these checks is out of scope; one present at the start is refused. Upgrade if a user
-/// reports another tool re-linking `_sdc` during a pack.
 fn refuse_links(sdc: &Path) -> Result<(), PackError> {
     for p in [sdc.to_path_buf(), sdc.join("tmp"), sdc.join("displaced")] {
         match std::fs::symlink_metadata(&p) {
@@ -1304,13 +2900,13 @@ const LINKED_RECORD: &str =
 
 /// Whether `m` (from `symlink_metadata`) is a link: on Windows any reparse point, a junction included.
 #[cfg(windows)]
-fn is_link(m: &std::fs::Metadata) -> bool {
+pub(crate) fn is_link(m: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     m.file_attributes() & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
 #[cfg(not(windows))]
-fn is_link(m: &std::fs::Metadata) -> bool {
+pub(crate) fn is_link(m: &std::fs::Metadata) -> bool {
     m.file_type().is_symlink()
 }
 
@@ -1428,21 +3024,24 @@ mod tests {
     #[test]
     fn over_reader_limit_by_one_byte_stays_loose() {
         let rel = Path::new(r"textures\a\b.dds");
+        let classify = |rel, input_is_textures, size| {
+            classify(Recipe::Pack, rel, input_is_textures, size, MAX_ENTRY)
+        };
         assert_eq!(
-            classify(rel, false, MAX_ENTRY as u64 + 1, MAX_ENTRY),
+            classify(rel, false, MAX_ENTRY as u64 + 1),
             Err(LooseReason::OverReaderLimit)
         );
         assert_eq!(
-            classify(rel, false, MAX_ENTRY as u64, MAX_ENTRY),
+            classify(rel, false, MAX_ENTRY as u64),
             Ok(r"textures\a\b.dds".to_string())
         );
         // An input folder that is itself `textures` gets the prefix; names fold to ASCII lowercase.
         assert_eq!(
-            classify(Path::new(r"Armor\Iron.DDS"), true, 10, MAX_ENTRY),
+            classify(Path::new(r"Armor\Iron.DDS"), true, 10),
             Ok(r"textures\armor\iron.dds".to_string())
         );
         assert_eq!(
-            classify(Path::new(r"meshes\a.dds"), false, 10, MAX_ENTRY),
+            classify(Path::new(r"meshes\a.dds"), false, 10),
             Err(LooseReason::NotTexture)
         );
     }
@@ -1468,7 +3067,9 @@ mod tests {
             max_files: 3,
             ..Hooks::default()
         };
-        let r = pack_impl(&opts, &|| false, &mut |_| {}, &mut hooks).unwrap();
+        let job = Job::pack(&opts);
+        assert_eq!(job.recipe, Recipe::Pack);
+        let r = pack_result(pack_impl(&job, &|| false, &mut |_| {}, None, &mut hooks)).unwrap();
         let files: Vec<usize> = r.archives.iter().map(|a| a.files).collect();
         assert_eq!(files, [3, 3, 1]);
         let names: Vec<&str> = r.archives.iter().map(|a| a.file_name.as_str()).collect();
@@ -1498,7 +3099,7 @@ mod tests {
     fn batches(c: &[Candidate], budget: u64) -> Vec<Vec<usize>> {
         let (mut out, mut carry, mut i) = (Vec::new(), None, 0);
         while i < c.len() {
-            let reads = read_batch(c, i, &mut carry, budget, MAX_ENTRY).unwrap();
+            let reads = read_batch(Recipe::Pack, c, i, &mut carry, budget, MAX_ENTRY).unwrap();
             assert!(!reads.is_empty());
             for (k, r) in reads.iter().enumerate() {
                 let want = std::fs::metadata(&c[i + k].path).unwrap().len();
@@ -1537,10 +3138,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let c = cands(dir.path(), &[300, 300, 10], &[300, 300, 10]);
         let mut carry = None;
-        let first = read_batch(&c, 0, &mut carry, 200, MAX_ENTRY).unwrap();
+        let first = read_batch(Recipe::Pack, &c, 0, &mut carry, 200, MAX_ENTRY).unwrap();
         assert_eq!(first.len(), 1);
         assert!(carry.is_none(), "the second file was read with the first");
-        let second = read_batch(&c, 1, &mut carry, 200, MAX_ENTRY).unwrap();
+        let second = read_batch(Recipe::Pack, &c, 1, &mut carry, 200, MAX_ENTRY).unwrap();
         assert_eq!(second.len(), 1);
         assert!(carry.is_none());
     }
@@ -1550,9 +3151,98 @@ mod tests {
         // Listed at 1 000 000 bytes by the walk, 100 on disk now.
         let dir = tempfile::tempdir().unwrap();
         let c = cands(dir.path(), &[100], &[1_000_000]);
-        let data = read_capped(&c[0], MAX_ENTRY).unwrap().unwrap();
+        let data = read_capped(Recipe::Pack, &c[0], MAX_ENTRY)
+            .unwrap()
+            .unwrap();
         assert_eq!(data.len(), 100);
         assert!(data.capacity() < 1000, "capacity {}", data.capacity());
+    }
+
+    #[test]
+    fn lz4_frame_switches_at_the_limit() {
+        // A 1000-byte pseudo-random run repeated: it compresses, so a frame of either kind holds several blocks.
+        let mut s = 0x9E37_79B9_7F4A_7C15u64;
+        let run: Vec<u8> = (0..1000)
+            .map(|_| {
+                s ^= s << 13;
+                s ^= s >> 7;
+                s ^= s << 17;
+                s as u8
+            })
+            .collect();
+        // The descriptor's FLG byte (after the 4-byte magic) carries block independence as bit 0x20.
+        // (`common::frame_is_independent` is the same check; a unit test cannot reach `tests/common`.)
+        let independent = |f: &[u8]| {
+            assert_eq!(f[0..4], [0x04, 0x22, 0x4D, 0x18], "LZ4 frame magic");
+            f[4] & 0x20 != 0
+        };
+        for (len, want) in [
+            (lz4f::INDEPENDENT_ABOVE, false),
+            (lz4f::INDEPENDENT_ABOVE + 1, true),
+        ] {
+            assert_eq!(len, if want { 262_145 } else { 262_144 });
+            let data: Vec<u8> = run.iter().copied().cycle().take(len).collect();
+            let mut frame = Vec::new();
+            lz4f::compress_entry(&data, &mut frame).unwrap();
+            assert_eq!(
+                independent(&frame),
+                want,
+                "{len} bytes: FLG {:#04x}",
+                frame[4]
+            );
+            assert!(
+                frame.len() < len / 4,
+                "{len} bytes stored in {}",
+                frame.len()
+            );
+            assert_eq!(lz4f::decompress_frame(&frame, len).unwrap(), data, "{len}");
+        }
+    }
+
+    #[test]
+    fn slot_names_are_the_literal_names() {
+        let names = |k, textures| slot_names("X", SlotId { k, textures });
+        let o = |a: &str, p: Option<&str>| (a.to_string(), p.map(str::to_string));
+        assert_eq!(names(0, false), o("X.bsa", None));
+        assert_eq!(names(0, true), o("X - Textures.bsa", None));
+        assert_eq!(names(1, false), o("X1.bsa", Some("X1.esp")));
+        assert_eq!(names(1, true), o("X1 - Textures.bsa", Some("X1.esp")));
+        assert_eq!(names(2, false), o("X2.bsa", Some("X2.esp")));
+        assert_eq!(names(2, true), o("X2 - Textures.bsa", Some("X2.esp")));
+    }
+
+    #[test]
+    fn a_failed_or_stopped_publish_says_run_the_same_create_again() {
+        let path = PathBuf::from(r"C:\out\X.bsa");
+        let kept = PathBuf::from(r"C:\out\_sdc\displaced\1-a\X.bsa");
+        let written = vec![("X1.bsa".to_string(), Op::Installed)];
+        let failed = PackError::PublishFailed {
+            path: path.clone(),
+            kept_at: Some(kept.clone()),
+            written: written.clone(),
+            source: io::Error::other("held"),
+        };
+        let stopped = PackError::PublishStopped {
+            path: path.clone(),
+            kept_at: Some(kept.clone()),
+            restored: true,
+            written,
+        };
+        for e in [failed, stopped] {
+            let text = CreateError::Pack(e).to_string();
+            assert!(
+                text.ends_with("Run the same create again to finish."),
+                "{text}"
+            );
+            assert!(!text.contains("Pack"), "{text}");
+            assert!(text.contains(r#"Already installed: ["X1.bsa"]."#), "{text}");
+            assert!(text.contains(&kept.display().to_string()), "{text}");
+        }
+        // Every other error keeps Pack's text.
+        assert_eq!(
+            CreateError::Pack(PackError::Cancelled).to_string(),
+            "cancelled"
+        );
     }
 
     #[test]
@@ -1565,6 +3255,7 @@ mod tests {
         };
         let mut loose = Vec::new();
         let kept = fill_order(
+            Recipe::Pack,
             vec![
                 c(r"textures\b.dds", r"textures\b.dds"),
                 c(r"Textures\A.dds", r"textures\a.dds"),

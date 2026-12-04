@@ -384,51 +384,404 @@ fn a_failed_manifest_append_removes_the_output() {
     assert_eq!((s.converted, s.failed), (2, 0));
 }
 
-/// Audit 5 (DECISIONS Note Y1): an output replaced after it was recorded is re-encoded, not kept as up to date.
+/// The two-output fixture: `iron.dds` and `iron_n.dds`, without `leaf.png` (whose low-confidence skip would add one
+/// to every `skipped` count and make the exit code 1 on its own).
+fn two_outputs(dir: &Path) {
+    fixtures(dir);
+    std::fs::remove_file(dir.join("textures/armor/leaf.png")).unwrap();
+}
+
+/// Spec C4: a failed manifest append after a replace keeps the new output, a complete DDS without a record (the old
+/// one was Tessalith's and stale, and is already gone), and the failure says so.
 #[test]
-fn a_replaced_output_is_reencoded() {
+fn a_failed_append_after_a_replace_keeps_the_new_output() {
     let d = tempfile::tempdir().unwrap();
-    fixtures(d.path());
+    two_outputs(d.path());
+    let (s, ev) = run(request(d.path()));
+    assert_eq!(s.converted, 2, "{ev:#?}");
+    ImageBuffer::from_fn(64, 64, |x, y| Rgb([y as u8 * 4, x as u8 * 4, 30]))
+        .save(d.path().join("textures/armor/iron.png"))
+        .unwrap();
+    let manifest = Manifest::at(&d.path().join("out/textures"));
+    let set_readonly = |ro: bool| {
+        let mut perm = std::fs::metadata(manifest.path()).unwrap().permissions();
+        perm.set_readonly(ro);
+        std::fs::set_permissions(manifest.path(), perm).unwrap();
+    };
+    set_readonly(true);
+    let (s, ev) = run(request(d.path()));
+    set_readonly(false);
+    assert_eq!((s.converted, s.failed), (0, 1), "{ev:#?}");
+    let out = d.path().join("out/textures/armor/iron.dds");
+    engine::dds::read_dds(&std::fs::read(&out).expect("the new output is kept"))
+        .expect("a complete DDS");
+    let failed: Vec<_> = ev
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::FileFailed { error, .. } => Some(error.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(
+        failed[0].contains("manifest") && failed[0].ends_with("kept without a record"),
+        "{failed:?}"
+    );
+}
+
+/// Note LY: each record holds the SHA-256 of the bytes written, which is what makes the file on disk Tessalith's.
+#[test]
+fn a_record_holds_the_hash_of_the_written_bytes() {
+    let d = tempfile::tempdir().unwrap();
+    two_outputs(d.path());
+    let (s, ev) = run(request(d.path()));
+    assert_eq!(s.converted, 2, "{ev:#?}");
+    let root = d.path().join("out/textures");
+    let m = Manifest::at(&root).load().unwrap();
+    assert_eq!(m.len(), 2, "{:?}", m.keys());
+    for (key, e) in &m {
+        let want = engine::publish::sha256_hex(&std::fs::read(root.join(key)).unwrap());
+        assert_eq!(e.output_sha256.as_deref(), Some(want.as_str()), "{key}");
+        assert_eq!(e.raw["output_sha256"], want.as_str(), "{key}: the raw line");
+    }
+}
+
+/// Note LY (owner: refuse and warn): an output replaced by hand after it was recorded is not Tessalith's, so it is
+/// kept and named, not re-encoded.
+#[test]
+fn a_hand_replaced_output_is_kept_and_named() {
+    let d = tempfile::tempdir().unwrap();
+    two_outputs(d.path());
     run(request(d.path()));
     let out = d.path().join("out/textures/armor/iron.dds");
     let good = std::fs::read(&out).unwrap();
-    std::fs::write(&out, &good[..good.len() / 2]).unwrap();
-    let (s, _) = run(request(d.path()));
-    assert_eq!((s.converted, s.up_to_date), (1, 1));
+    let half = &good[..good.len() / 2];
+    std::fs::write(&out, half).unwrap();
+    let (s, ev) = run(request(d.path()));
+    // Two outputs: iron_n.dds is current, iron.dds is kept.
+    assert_eq!((s.converted, s.up_to_date, s.skipped), (0, 1, 1), "{ev:#?}");
+    assert_eq!(std::fs::read(&out).unwrap(), half);
+    let w = warnings(&ev, Code::OutChangedExisting);
+    assert_eq!(w.len(), 1, "{ev:#?}");
+    assert!(
+        w[0].message.contains("armor/iron.dds")
+            && w[0].message.contains("changed since Tessalith wrote it"),
+        "{}",
+        w[0].message
+    );
+    assert!(ev.iter().any(|e| matches!(
+        e.kind,
+        EventKind::FileSkipped {
+            kind: SkipKind::UnknownExisting,
+            code: Some(Code::OutChangedExisting),
+            ..
+        }
+    )));
+    assert_eq!(s.exit_code(), 1);
+}
+
+/// Note LY: a stamp that moved over the same bytes is still Tessalith's output; it is written as stale.
+#[test]
+fn a_touched_output_with_the_same_bytes_is_still_ours() {
+    let d = tempfile::tempdir().unwrap();
+    two_outputs(d.path());
+    run(request(d.path()));
+    let out = d.path().join("out/textures/armor/iron.dds");
+    let good = std::fs::read(&out).unwrap();
+    let f = std::fs::File::options().write(true).open(&out).unwrap();
+    let later = f.metadata().unwrap().modified().unwrap() + std::time::Duration::from_secs(10);
+    f.set_modified(later).unwrap();
+    drop(f);
+    let (s, ev) = run(request(d.path()));
+    assert_eq!((s.converted, s.up_to_date, s.skipped), (1, 1, 0), "{ev:#?}");
+    assert!(warnings(&ev, Code::OutChangedExisting).is_empty());
     assert_eq!(std::fs::read(&out).unwrap(), good);
 }
 
-/// Note Y1: a record from before the stamp re-encodes once, then is up to date.
+/// P1: a record from before the hash whose stamp still matches the file counts as ours, so a changed source
+/// replaces it.
 #[test]
-fn a_record_without_an_output_stamp_is_stale_once() {
+fn a_hashless_record_with_a_matching_stamp_is_replaced() {
     let d = tempfile::tempdir().unwrap();
-    fixtures(d.path());
+    two_outputs(d.path());
     run(request(d.path()));
-    let m = Manifest::at(&d.path().join("out/textures"));
-    let text = std::fs::read_to_string(m.path()).unwrap();
-    let legacy: String = text
-        .lines()
-        .map(|l| {
-            let mut v: serde_json::Value = serde_json::from_str(l).unwrap();
-            assert!(v.as_object_mut().unwrap().remove("output_stamp").is_some());
-            format!("{v}\n")
-        })
-        .collect();
-    std::fs::write(m.path(), legacy).unwrap();
-    let (s, _) = run(request(d.path()));
-    assert_eq!((s.converted, s.up_to_date), (2, 0));
-    let (s, _) = run(request(d.path()));
-    assert_eq!((s.converted, s.up_to_date), (0, 2));
+    let root = d.path().join("out/textures");
+    // `a_record_holds_the_hash_of_the_written_bytes` shows the hash is there.
+    edit_records(&root, |_, v| {
+        v.as_object_mut().unwrap().remove("output_sha256");
+    });
+    ImageBuffer::from_fn(64, 64, |x, y| Rgb([y as u8 * 4, x as u8 * 4, 30]))
+        .save(d.path().join("textures/armor/iron.png"))
+        .unwrap();
+    let (s, ev) = run(request(d.path()));
+    assert_eq!((s.converted, s.up_to_date, s.skipped), (1, 1, 0), "{ev:#?}");
+    assert!(warnings(&ev, Code::OutChangedExisting).is_empty());
 }
 
-/// Note FM: a 1.x record (no `encode_version`, older engine and schema) is a known, stale baseline. The
-/// output is re-encoded and replaced, not kept as an unknown file (`OUT-UNKNOWN-EXISTING`). The record may still
-/// carry `encoders.nvtt` (and an `nvtt` backend) from a 1.x NVTT run (FM14).
+/// P1: a record with neither a stamp nor a hash (written before Note Y1) cannot show the file is Tessalith's, so the
+/// output is kept; `--on-existing overwrite` replaces it.
+#[test]
+fn a_record_without_a_stamp_or_hash_is_not_ours() {
+    let d = tempfile::tempdir().unwrap();
+    two_outputs(d.path());
+    run(request(d.path()));
+    let root = d.path().join("out/textures");
+    edit_records(&root, |_, v| {
+        let o = v.as_object_mut().unwrap();
+        assert!(o.remove("output_stamp").is_some());
+        // `a_record_holds_the_hash_of_the_written_bytes` shows the hash is there.
+        o.remove("output_sha256");
+    });
+    let (s, ev) = run(request(d.path()));
+    assert_eq!((s.converted, s.skipped), (0, 2), "{ev:#?}");
+    // FS-C2: listed once each, as unproven rather than changed (nothing shows either file changed).
+    let w = warnings(&ev, Code::OutChangedExisting);
+    assert_eq!(w.len(), 2, "{ev:#?}");
+    for w in &w {
+        assert!(
+            w.message
+                .ends_with(": Tessalith has no record of this file's contents; kept"),
+            "{}",
+            w.message
+        );
+    }
+    let mut req = request(d.path());
+    req.on_existing = OnExisting::Overwrite;
+    let (s, ev) = run(req);
+    assert_eq!(s.converted, 2, "{ev:#?}");
+}
+
+/// Note LY (review minor 2): a same-length edit of one byte with a later mtime is not Tessalith's, whether the record
+/// has the hash or (P1) only a stamp, which no longer matches. Each is listed once, as changed.
+#[test]
+fn a_same_length_edit_with_a_later_mtime_is_not_ours() {
+    for keep_hash in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        two_outputs(d.path());
+        run(request(d.path()));
+        let root = d.path().join("out/textures");
+        if !keep_hash {
+            edit_records(&root, |_, v| {
+                assert!(v.as_object_mut().unwrap().remove("output_sha256").is_some());
+            });
+        }
+        let out = root.join("armor/iron.dds");
+        let mut edited = std::fs::read(&out).unwrap();
+        let mid = edited.len() / 2;
+        edited[mid] ^= 0x10;
+        let f = std::fs::File::options().write(true).open(&out).unwrap();
+        let before = f.metadata().unwrap().modified().unwrap();
+        std::io::Write::write_all(&mut &f, &edited).unwrap();
+        f.set_modified(before + std::time::Duration::from_secs(10))
+            .unwrap();
+        drop(f);
+        let (s, ev) = run(request(d.path()));
+        assert_eq!(
+            (s.converted, s.up_to_date, s.skipped),
+            (0, 1, 1),
+            "hash {keep_hash}: {ev:#?}"
+        );
+        assert_eq!(std::fs::read(&out).unwrap(), edited, "hash {keep_hash}");
+        let w = warnings(&ev, Code::OutChangedExisting);
+        assert_eq!(w.len(), 1, "hash {keep_hash}: {ev:#?}");
+        assert!(
+            w[0].message
+                .ends_with("armor/iron.dds: changed since Tessalith wrote it; kept"),
+            "hash {keep_hash}: {}",
+            w[0].message
+        );
+    }
+}
+
+/// Note LY (review I1): only a missing file is absent. A recorded output whose metadata cannot be read is kept and
+/// named as unreadable, never written over.
+#[cfg(windows)]
+#[test]
+fn a_recorded_output_whose_metadata_cannot_be_read_is_kept() {
+    let d = tempfile::tempdir().unwrap();
+    two_outputs(d.path());
+    run(request(d.path()));
+    let out = d.path().join("out/textures/armor/iron.dds");
+    let first = std::fs::read(&out).unwrap();
+    let folder = out.parent().unwrap().to_path_buf();
+    let icacls = |path: &Path, args: &[&str]| {
+        std::process::Command::new("icacls")
+            .arg(path)
+            .args(args)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    // Everyone is denied reading the file, and listing its folder (through which NTFS grants reading attributes, and
+    // std falls back to a folder listing).
+    let denied =
+        icacls(&out, &["/deny", "*S-1-1-0:(R)"]) && icacls(&folder, &["/deny", "*S-1-1-0:(RD)"]);
+    let looked = std::fs::metadata(&out).map(|_| ());
+    // Review's verdict on iron.dds, recorded and (with the manifest gone) unrecorded.
+    let preview = || {
+        let e = Engine::new().unwrap();
+        let rep = Reporter::new(Arc::new(VecSink::default()), new_batch_id());
+        let cancel = CancelToken::default();
+        let plan = e.plan(request(d.path()), &rep, &cancel).unwrap();
+        let v = e.currency_preview(&plan, &cancel).unwrap();
+        v.into_iter()
+            .find(|(k, _)| k.ends_with("armor/iron.dds"))
+            .map(|(_, v)| v)
+    };
+    let (recorded, (s, ev), unrecorded) = if denied {
+        let recorded = preview();
+        let ran = run(request(d.path()));
+        std::fs::remove_file(Manifest::at(&d.path().join("out/textures")).path()).unwrap();
+        (recorded, ran, preview())
+    } else {
+        Default::default()
+    };
+    // The folder first: icacls cannot change the file's list while its folder denies listing.
+    icacls(&folder, &["/remove:d", "*S-1-1-0"]);
+    icacls(&out, &["/remove:d", "*S-1-1-0"]);
+    if !denied {
+        eprintln!("skipped: icacls could not deny reading the output");
+        return;
+    }
+    let e = looked.expect_err("the denied output's metadata cannot be read");
+    assert_ne!(e.kind(), std::io::ErrorKind::NotFound, "{e}");
+    assert_eq!(recorded, Some(PreviewVerdict::ChangedExisting));
+    assert_eq!(unrecorded, Some(PreviewVerdict::UnknownExisting));
+    assert_eq!((s.converted, s.up_to_date, s.skipped), (0, 1, 1), "{ev:#?}");
+    assert_eq!(std::fs::read(&out).unwrap(), first);
+    let w = warnings(&ev, Code::OutChangedExisting);
+    assert_eq!(w.len(), 1, "{ev:#?}");
+    assert!(
+        w[0].message.contains("armor/iron.dds: could not be read ("),
+        "{}",
+        w[0].message
+    );
+}
+
+/// Task 2 review r2: an unrecorded output whose metadata cannot be read is not known to be absent, so even
+/// `--on-existing overwrite` never replaces it: it is published no-clobber, and a file that is really there is kept and
+/// listed.
+#[cfg(windows)]
+#[test]
+fn an_unrecorded_output_whose_metadata_cannot_be_read_is_never_replaced() {
+    let d = tempfile::tempdir().unwrap();
+    two_outputs(d.path());
+    let out = d.path().join("out/textures/armor/iron.dds");
+    std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+    let theirs: &[u8] = b"a file Tessalith has no record of";
+    std::fs::write(&out, theirs).unwrap();
+    let folder = out.parent().unwrap().to_path_buf();
+    let icacls = |path: &Path, args: &[&str]| {
+        std::process::Command::new("icacls")
+            .arg(path)
+            .args(args)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    // As in `a_recorded_output_whose_metadata_cannot_be_read_is_kept`.
+    let denied =
+        icacls(&out, &["/deny", "*S-1-1-0:(R)"]) && icacls(&folder, &["/deny", "*S-1-1-0:(RD)"]);
+    let looked = std::fs::metadata(&out).map(|_| ());
+    let ran = denied.then(|| {
+        let mut req = request(d.path());
+        req.on_existing = OnExisting::Overwrite;
+        run(req)
+    });
+    icacls(&folder, &["/remove:d", "*S-1-1-0"]);
+    icacls(&out, &["/remove:d", "*S-1-1-0"]);
+    let Some((s, ev)) = ran else {
+        eprintln!("skipped: icacls could not deny reading the output");
+        return;
+    };
+    let e = looked.expect_err("the denied output's metadata cannot be read");
+    assert_ne!(e.kind(), std::io::ErrorKind::NotFound, "{e}");
+    assert!(
+        std::fs::read(&out).unwrap() == theirs,
+        "the file was replaced"
+    );
+    // iron_n.dds is written; iron.dds is kept and listed as an existing output without a record.
+    assert_eq!((s.converted, s.skipped, s.failed), (1, 1, 0), "{ev:#?}");
+    let w = warnings(&ev, Code::OutUnknownExisting);
+    assert_eq!(w.len(), 1, "{ev:#?}");
+    assert!(w[0].message.contains("armor/iron.dds"), "{}", w[0].message);
+}
+
+/// Puts other bytes over `path` right after Tessalith publishes it (one rename, as a mod manager deploys a file), and
+/// keeps the bytes Tessalith had published there.
+fn replace_after_publication(
+    path: &Path,
+    theirs: &'static [u8],
+) -> (engine::publish::Hook, Arc<std::sync::Mutex<Vec<u8>>>) {
+    let ours = Arc::new(std::sync::Mutex::new(vec![]));
+    let (seen, p) = (ours.clone(), path.to_path_buf());
+    let hook = engine::publish::on_after_publish(path, move || {
+        *seen.lock().unwrap() = std::fs::read(&p).unwrap();
+        let staged = p.with_extension("theirs");
+        std::fs::write(&staged, theirs).unwrap();
+        std::fs::rename(&staged, &p).unwrap();
+    });
+    (hook, ours)
+}
+
+/// After a file put over the output right after publication: the record holds the hash of the bytes Tessalith
+/// published, and the next `if-changed` run keeps the other file and names it once.
+fn assert_the_replacement_is_not_ours(d: &Path, ours: &[u8], theirs: &[u8]) {
+    let root = d.join("out/textures");
+    let out = root.join("armor/iron.dds");
+    assert!(!ours.is_empty(), "the hook ran after publication");
+    let m = Manifest::at(&root).load().unwrap();
+    let recorded = m["armor/iron.dds"].output_sha256.clone();
+    assert_eq!(recorded, Some(engine::publish::sha256_hex(ours)));
+    let (s, ev) = run(request(d));
+    assert_eq!((s.converted, s.up_to_date, s.skipped), (0, 1, 1), "{ev:#?}");
+    assert_eq!(std::fs::read(&out).unwrap(), theirs);
+    assert_eq!(warnings(&ev, Code::OutChangedExisting).len(), 1, "{ev:#?}");
+}
+
+/// Note LY (review I2): the record's stamp is the published file's own, so a file put over a new output right after
+/// publication is not vouched for by it. Also pins review minor 1: the hash is of the buffer, not a reread of the
+/// destination (which would give the replacement's hash).
+#[test]
+fn a_file_put_over_a_new_output_right_after_publication_is_not_ours() {
+    let d = tempfile::tempdir().unwrap();
+    two_outputs(d.path());
+    let out = d.path().join("out/textures/armor/iron.dds");
+    let theirs: &[u8] = b"put here right after publication";
+    let (hook, ours) = replace_after_publication(&out, theirs);
+    let (s, ev) = run(request(d.path()));
+    drop(hook);
+    assert_eq!(s.converted, 2, "{ev:#?}");
+    let ours = ours.lock().unwrap().clone();
+    assert_the_replacement_is_not_ours(d.path(), &ours, theirs);
+}
+
+/// Note LY (review I2): the same for a recorded output that a changed source replaces.
+#[test]
+fn a_file_put_over_a_replaced_output_right_after_publication_is_not_ours() {
+    let d = tempfile::tempdir().unwrap();
+    two_outputs(d.path());
+    run(request(d.path()));
+    ImageBuffer::from_fn(64, 64, |x, y| Rgb([y as u8 * 4, x as u8 * 4, 30]))
+        .save(d.path().join("textures/armor/iron.png"))
+        .unwrap();
+    let out = d.path().join("out/textures/armor/iron.dds");
+    let theirs: &[u8] = b"put here right after the replacement";
+    let (hook, ours) = replace_after_publication(&out, theirs);
+    let (s, ev) = run(request(d.path()));
+    drop(hook);
+    assert_eq!((s.converted, s.up_to_date), (1, 1), "{ev:#?}");
+    let ours = ours.lock().unwrap().clone();
+    assert_the_replacement_is_not_ours(d.path(), &ours, theirs);
+}
+
+/// Note FM, narrowed by P1: a 1.x record (no `encode_version`, stamp or hash, older engine and schema) cannot show
+/// the file is Tessalith's, so the output is kept as changed (`OUT-CHANGED-EXISTING`, not `OUT-UNKNOWN-EXISTING`),
+/// and `--on-existing overwrite` replaces it. The record may still carry `encoders.nvtt` (and an `nvtt` backend)
+/// from a 1.x NVTT run (FM14).
 #[test]
 fn a_1x_manifest_record_is_known_and_stale() {
     for (schema, engine) in [(1, "1.0.0"), (2, "1.1.0")] {
         let d = tempfile::tempdir().unwrap();
-        fixtures(d.path());
+        two_outputs(d.path());
         run(request(d.path()));
         let out = d.path().join("out/textures/armor/iron.dds");
         let first = std::fs::read(&out).unwrap();
@@ -440,6 +793,9 @@ fn a_1x_manifest_record_is_known_and_stale() {
                 let mut v: serde_json::Value = serde_json::from_str(l).unwrap();
                 let o = v.as_object_mut().unwrap();
                 assert!(o.remove("encode_version").is_some());
+                // Fields 1.x never wrote (`a_record_holds_the_hash_of_the_written_bytes` shows the hash is there).
+                assert!(o.remove("output_stamp").is_some());
+                o.remove("output_sha256");
                 o.insert("schema".into(), schema.into());
                 o.insert("engine_version".into(), engine.into());
                 o["bc1_model"] = "ideal".into();
@@ -451,22 +807,33 @@ fn a_1x_manifest_record_is_known_and_stale() {
             })
             .collect();
         std::fs::write(m.path(), old).unwrap();
+        // A same-length edit keeps the size; the record no longer has a stamp to compare it with.
+        let mut edited = first.clone();
+        *edited.last_mut().unwrap() ^= 1;
+        std::fs::write(&out, &edited).unwrap();
         let (s, ev) = run(request(d.path()));
         assert_eq!(
-            (s.converted, s.up_to_date),
-            (2, 0),
+            (s.converted, s.up_to_date, s.skipped),
+            (0, 0, 2),
             "schema {schema} {ev:#?}"
         );
-        assert!(
-            !ev.iter().any(|e| matches!(
-                &e.kind,
-                EventKind::Warning(w) if w.code == Code::OutUnknownExisting
-            )),
+        assert_eq!(
+            warnings(&ev, Code::OutChangedExisting).len(),
+            2,
             "schema {schema}"
         );
+        assert!(
+            warnings(&ev, Code::OutUnknownExisting).is_empty(),
+            "schema {schema}"
+        );
+        assert_eq!(std::fs::read(&out).unwrap(), edited);
+        let mut req = request(d.path());
+        req.on_existing = OnExisting::Overwrite;
+        let (s, _) = run(req);
+        assert_eq!((s.converted, s.up_to_date), (2, 0), "schema {schema}");
         assert_eq!(std::fs::read(&out).unwrap(), first);
         let (s, _) = run(request(d.path()));
-        assert_eq!((s.converted, s.up_to_date), (0, 2));
+        assert_eq!((s.converted, s.up_to_date), (0, 2), "schema {schema}");
     }
 }
 
@@ -593,7 +960,7 @@ fn bc7_weights_set_resolves_and_warns_where_it_has_no_effect() {
     }
 }
 
-/// Note LY2: `encoder.bc1_weights` resolves through the layers. A `[files]` entry's `linear` overrides the project's
+/// Note NF2: `encoder.bc1_weights` resolves through the layers. A `[files]` entry's `linear` overrides the project's
 /// `channel` for that file only, and a value in another case or spelling is refused, naming the key and the valid
 /// values.
 #[test]
@@ -643,7 +1010,7 @@ fn bc1_weights_resolve_and_a_files_entry_overrides_an_inherited_channel() {
     }
 }
 
-/// Note LY2: `bc1_weights = "linear"` is the plain encode, so the DDS payload equals the unset one's; but the value is
+/// Note NF2: `bc1_weights = "linear"` is the plain encode, so the DDS payload equals the unset one's; but the value is
 /// written into the profile, so the hash differs and `if-changed` encodes such an output again, once.
 #[test]
 fn bc1_weights_linear_writes_the_unset_bytes_under_another_profile_hash() {
@@ -1303,7 +1670,7 @@ fn a_dry_run_in_place_does_not_rewrite_a_big_stale_manifest() {
 }
 
 /// FM (supersedes BQ, BV3, BV4, BQ10): Tessalith neither writes nor deletes `.dds.json` files. One left by 1.x next to
-/// a DDS survives a re-encode and a failed manifest append, which removes only the new DDS.
+/// a DDS survives a re-encode and a failed manifest append after a replace, which keeps the new DDS (spec C4).
 #[test]
 fn a_1x_dds_json_is_never_deleted() {
     let d = tempfile::tempdir().unwrap();
@@ -1338,7 +1705,8 @@ fn a_1x_dds_json_is_never_deleted() {
     let (s, ev) = run(request(d.path()));
     set_readonly(false);
     assert_eq!(s.failed, 1, "{ev:#?}");
-    assert!(!d.path().join("out/textures/armor/iron.dds").exists());
+    // Spec C4: a replaced output is kept after a failed append; the cleanup deletes neither it nor the sidecar.
+    assert!(d.path().join("out/textures/armor/iron.dds").exists());
     assert_eq!(std::fs::read_to_string(&side).unwrap(), record);
 }
 

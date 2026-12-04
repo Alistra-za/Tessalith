@@ -70,6 +70,26 @@ fn the_inspector_shows_provenance_and_differences_from_the_base() {
 }
 
 #[test]
+fn the_inspector_shows_the_texture_as_the_source_of_requested_bc3() {
+    use super::bc3_as_bc1::{opened as open_landscape, ROCK};
+
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _) = open_landscape(d.path(), "bc3", "remove");
+    m.select_item(ROCK);
+    let mut h = harness(m, 1400.0);
+    open_section(&mut h);
+
+    let row = h.get_by_label_contains("(format_requested)").rect();
+    let source = h
+        .query_all_by_label("from this texture's settings")
+        .any(|n| (row.top()..=row.bottom()).contains(&n.rect().center().y));
+    assert!(
+        source,
+        "the requested-format row should show [files] provenance"
+    );
+}
+
+#[test]
 fn the_inspector_is_folded_at_the_bottom_of_the_texture_panel() {
     let d = tempfile::tempdir().unwrap();
     let mut h = harness(leaf(d.path()), 1280.0);

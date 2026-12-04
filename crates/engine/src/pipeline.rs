@@ -4,35 +4,37 @@
 //!
 //! The caller (`api::Engine::run`) has initialised the encoders with the batch BC1 model, admitted the file
 //! against the memory budget and runs this on its rayon pool under `catch_unwind`; the encode stage's band
-//! parallelism runs on the same pool. Nothing here depends on the thread count: every encoded block is a pure
-//! function of its own texels, so the written bytes are identical for any `--jobs`.
+//! parallelism runs on the same pool. The block encode and the layout of RDO stream units are independent of the
+//! thread count, so the written bytes are identical for any `--jobs`.
 use crate::api::{BatchRequest, CancelToken, LowDetailMode};
 use crate::bake::NormalVariance;
-use crate::config::{Format, Profile, Subtype};
+use crate::config::{Format, Profile, RdoLevel, Subtype};
 use crate::coverage::{coverage_fraction, fit_coverage};
-use crate::dds::{dds_bytes, dds_bytes_cube, resolve_header, write_atomic, DdsDesc};
+use crate::dds::{dds_bytes, dds_bytes_cube, resolve_header, DdsDesc};
 use crate::encode::{encode_prepared_level, EncodeCtx};
 use crate::events::{EventKind, Reporter, Stage};
 use crate::image::Rgba32F;
 use crate::load::load_image_as;
 use crate::manifest::{
     dispatched_isa, engine_commit, now_rfc3339, output_key, profile_sha256, recorded_sources,
-    sha256_file, EncoderVersions, Manifest, ManifestEntry, ManifestRecord, PresetRef,
-    BC1_ENCODE_ID, ENGINE_VERSION, MANIFEST_SCHEMA,
+    sha256_file, EncoderVersions, Manifest, ManifestEntry, ManifestRecord, ManifestSpelling,
+    PresetRef, BC1_ENCODE_ID, ENGINE_VERSION, MANIFEST_SCHEMA,
 };
 use crate::mips::build_chain_with;
 use crate::ops::{preprocess_with, Domain, SourceTransfer};
 use crate::pack::assemble::assemble;
 use crate::policy::{ResolvedJob, SourceStamp};
 use crate::profile::{self, Stage as Timing};
+use crate::publish::{Claim, NotWritten, Observation, Outcome, Written};
 use crate::quantize::{prepare_encoder_levels, Bc6hMipRef, EncoderInput};
+use crate::rdo;
 use crate::session::first_level_within;
 use crate::validate::{
     always_validated, validate, ValidationInput, ValidationReport, ValidationSummary,
 };
-use std::cell::Cell;
-use std::io::{self, Write};
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FileError {
@@ -57,19 +59,28 @@ pub struct FileOutcome {
     pub report: ValidationReport,
 }
 
+/// What `process_file` did with a file it converted: wrote (or adopted) its output, or kept the file found there
+/// (Note LY).
+#[derive(Debug)]
+pub enum FileResult {
+    Written(FileOutcome),
+    NotWritten(NotWritten),
+}
+
 /// What the caller needs when `process_file` fails or panics: the last stage the file entered (the stage a panic
-/// is reported at) and whether its output has been written (so the caller removes it; see `process_file`).
+/// is reported at) and, once its output was published, the kind of write and the written buffer's hash, set before
+/// the manifest append (so the caller cleans up by kind; see `process_file`).
 #[derive(Debug)]
 pub struct FileTracker {
     pub stage: Cell<Stage>,
-    pub written: Cell<bool>,
+    pub written: RefCell<Option<(Written, String)>>,
 }
 
 impl Default for FileTracker {
     fn default() -> Self {
         FileTracker {
             stage: Cell::new(Stage::Load),
-            written: Cell::new(false),
+            written: RefCell::new(None),
         }
     }
 }
@@ -139,6 +150,71 @@ fn force_validation_failure_for_test(job: &ResolvedJob, report: &mut ValidationR
         ));
         report.summary.passed = false;
     }
+}
+
+/// Test hook (file-safety Task 20): the encode-input hook writes into a folder the caller chose, so it refuses one
+/// that is, or lies inside, the user's `%APPDATA%\sdc` or `%LOCALAPPDATA%\sdc` (the engine's copy of the test tools'
+/// `ProtectedRoots`). The two folders are read when the hook first runs, before any test redirects them; a caller that
+/// redirects them before that first run is protecting the redirected folders, not the real ones (known limit, triage
+/// fs-t20 C3). The longest existing ancestor is canonicalised and the compare folds ASCII case. Returns the refusal
+/// text.
+#[cfg(feature = "test-hooks")]
+fn hook_dir_refusal(dir: &Path) -> Option<String> {
+    static ROOTS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+    let roots = ROOTS.get_or_init(|| {
+        ["APPDATA", "LOCALAPPDATA"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .filter(|v| !v.is_empty())
+            .map(|v| hook_resolve(&PathBuf::from(v).join("sdc")))
+            .collect()
+    });
+    hook_dir_refusal_in(dir, roots)
+}
+
+#[cfg(feature = "test-hooks")]
+fn hook_dir_refusal_in(dir: &Path, roots: &[PathBuf]) -> Option<String> {
+    let fold = |p: &Path| -> Vec<String> {
+        p.components()
+            .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+            .collect()
+    };
+    let at = fold(&hook_resolve(dir));
+    roots.iter().find(|r| at.starts_with(&fold(r))).map(|r| {
+        format!(
+            "{} is inside {}, which test tools never touch",
+            dir.display(),
+            r.display()
+        )
+    })
+}
+
+/// `p` made absolute, its longest existing prefix canonicalised and the rest applied lexically.
+#[cfg(feature = "test-hooks")]
+fn hook_resolve(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir().map_or_else(|_| p.to_path_buf(), |c| c.join(p))
+    };
+    let parts: Vec<Component> = abs.components().collect();
+    for n in (1..=parts.len()).rev() {
+        let Ok(mut out) = parts[..n].iter().collect::<PathBuf>().canonicalize() else {
+            continue;
+        };
+        for c in &parts[n..] {
+            match c {
+                Component::ParentDir => {
+                    out.pop();
+                }
+                Component::CurDir => {}
+                other => out.push(other),
+            }
+        }
+        return out;
+    }
+    abs
 }
 
 /// Test hook (Note DM): SHA-256 of everything that decides a file's encoded bytes and validation verdict, so the
@@ -464,11 +540,27 @@ fn prepare_then<T>(
     ))
 }
 
+pub(crate) fn dds_desc(p: &Profile, width: u32, height: u32) -> DdsDesc {
+    let srgb = p.srgb_tag();
+    DdsDesc {
+        width,
+        height,
+        format: p.format,
+        srgb,
+        header: resolve_header(p.format, srgb, p.header),
+    }
+}
+
 /// Encode `prep.inputs[i]` at `prep.dims[prep.first_level + i]`, emitting a `Compress` progress event per mip
 /// (`done` 1..=n, carrying `job_key`).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the encode and its progress event context"
+)]
 pub(crate) fn encode_levels(
     prep: &Prepared,
     p: &Profile,
+    rdo: bool,
     cancel: &CancelToken,
     rep: &Reporter,
     job_key: &str,
@@ -478,6 +570,23 @@ pub(crate) fn encode_levels(
     let ectx = EncodeCtx {
         cancel: Some(cancel.flag()),
     };
+    let flag = ectx
+        .cancel
+        .as_ref()
+        .expect("the encode has the caller's cancel flag");
+    let cancelled = || flag.load(Ordering::Relaxed);
+    let active_rdo = if let Some((class, lambda)) = rdo.then(|| rdo::lambda(p)).flatten() {
+        debug_assert!(prep.faces == 1);
+        let (w, h) = prep.dims[0];
+        let layout = rdo::layout(&dds_desc(p, w, h), &prep.dims, p)
+            .map_err(|e| fail(Stage::Write)(e.to_string()))?;
+        Some((class, rdo::spec(p, class, lambda), layout))
+    } else {
+        None
+    };
+    let filter = active_rdo.as_ref().is_some_and(|(class, _, _)| {
+        *class == rdo::RdoClass::Bc1Colour && p.encoder.rdo == RdoLevel::Strong
+    });
     let total = prep.inputs.len() as u32;
     let mut levels = Vec::with_capacity(prep.inputs.len());
     for (i, (inp, &(w, h))) in prep
@@ -487,8 +596,32 @@ pub(crate) fn encode_levels(
         .zip(prep.dims[prep.first_level..].iter().cycle())
         .enumerate()
     {
-        let level = encode_prepared_level(inp, prep.bc6h.get(i), w, h, p, &ectx)
+        let filtered;
+        let inp = if filter {
+            let EncoderInput::Ldr(px) = inp else {
+                unreachable!("BC6H and RGBA16F have no RDO class");
+            };
+            let pixels = bcrdo::prefilter_bc1_strong_cancellable(px, w, h, cancelled)
+                .map_err(|_| FileError::Cancelled)?;
+            filtered = EncoderInput::Ldr(pixels);
+            &filtered
+        } else {
+            inp
+        };
+        let mut level = encode_prepared_level(inp, prep.bc6h.get(i), w, h, p, &ectx)
             .map_err(|_| FileError::Cancelled)?;
+        if let Some((_, spec, layout)) = &active_rdo {
+            rdo::apply_level(
+                &mut level,
+                inp,
+                w,
+                h,
+                prep.first_level + i,
+                layout,
+                spec,
+                &cancelled,
+            )?;
+        }
         levels.push(level);
         rep.emit_job(
             Some(job_key),
@@ -504,100 +637,17 @@ pub(crate) fn encode_levels(
     Ok(levels)
 }
 
-/// Publish a complete new DDS without replacing a destination that appeared during encoding.
-/// Only a collision at the final move is a skip. Staging and other move errors fail the job.
-fn write_new_dds(path: &Path, bytes: &[u8]) -> io::Result<bool> {
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir)?;
-    // Note LV1: tempfile's Windows persist hands both paths to the Win32 calls as they are, so a path that reaches
-    // MAX_PATH needs the long form that std::fs adds for its own calls. Below that the paths stay as given, so an
-    // error names the path the user knows.
-    let (dir, path) = if needs_long_form(dir, path)? {
-        (long_form(dir)?, long_form(path)?)
-    } else {
-        (dir.to_path_buf(), path.to_path_buf())
-    };
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(".sdc-").suffix(".tmp");
-    #[cfg(unix)]
-    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
-    let mut temp = builder.tempfile_in(&dir)?;
-    temp.write_all(bytes)?;
-    temp.as_file().sync_all()?;
-    match temp.persist_noclobber(&path) {
-        Ok(_) => Ok(true),
-        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        Err(e) => Err(e.error),
-    }
-}
-
-/// Whether the output `path` in `dir` needs the long form: Win32 MAX_PATH (260, counting the NUL) for the file calls
-/// tempfile makes, 248 for folders (std's own legacy limit), checked for the folder, the output, and the longest temp
-/// file tempfile makes in the folder (`.sdc-` + 6 random characters + `.tmp`, and a separator). Each length is the
-/// larger of the raw path and the absolute path, in bytes of the OS string, which is never fewer than the UTF-16 units
-/// Win32 counts, so a non-ASCII name converts a little early, never late, and a raw path with `..` that is longer than
-/// its normalised form still converts (Note LV1).
-fn needs_long_form(dir: &Path, path: &Path) -> io::Result<bool> {
-    const DIR_LIMIT: usize = 248;
-    const FILE_LIMIT: usize = 260;
-    const TEMP_NAME: usize = 1 + ".sdc-".len() + 6 + ".tmp".len();
-    let dir = dir
-        .as_os_str()
-        .len()
-        .max(std::path::absolute(dir)?.as_os_str().len());
-    let file = path
-        .as_os_str()
-        .len()
-        .max(std::path::absolute(path)?.as_os_str().len());
-    Ok(dir >= DIR_LIMIT || dir + TEMP_NAME >= FILE_LIMIT || file >= FILE_LIMIT)
-}
-
-/// `p` as an absolute verbatim (`\\?\`) path, the form Win32 file calls accept past MAX_PATH without a long-path
-/// manifest (Note LV1). `std::path::absolute` first applies the normalisation a verbatim path skips (separators, `.`
-/// and `..`), as std does before adding the prefix for its own calls; a UNC path takes `\\?\UNC\`, and a path that is
-/// already verbatim stays as it is. A device path (`\\.\`) also stays as it is and is still capped at MAX_PATH: Win32
-/// normalises it again, so an output root given in that form does not work past 260 characters.
-#[cfg(windows)]
-fn long_form(p: &Path) -> io::Result<PathBuf> {
-    use std::path::{Component, Prefix};
-    let abs = std::path::absolute(p)?;
-    let mut parts = abs.components();
-    let Some(Component::Prefix(prefix)) = parts.next() else {
-        return Ok(abs);
-    };
-    let mut out = match prefix.kind() {
-        Prefix::Disk(_) => std::ffi::OsString::from(r"\\?\"),
-        Prefix::UNC(server, share) => {
-            let mut s = std::ffi::OsString::from(r"\\?\UNC\");
-            s.push(server);
-            s.push(r"\");
-            s.push(share);
-            s.push(parts.as_path());
-            return Ok(s.into());
-        }
-        _ => return Ok(abs),
-    };
-    out.push(&abs);
-    Ok(out.into())
-}
-
-/// Elsewhere paths have no MAX_PATH form to add.
-#[cfg(not(windows))]
-fn long_form(p: &Path) -> io::Result<PathBuf> {
-    Ok(p.to_path_buf())
-}
-
-/// Convert one file and append its manifest record. Returns `None` when a late unrecorded output was kept.
-/// Cancellation is checked between stages and encode bands, last just before the write.
+/// Convert one file, publish it through `publish::publish` under `claim` from the observation `first` made before
+/// encoding, and append its manifest record. Returns `FileResult::NotWritten` when the file found there is not
+/// Tessalith's (Note LY). Cancellation is checked between stages and encode bands, last just before the write.
 /// A cancelled file never leaves an output behind. Everything that can fail
 /// before the output exists (validation of the in-memory DDS bytes, the profile hash, the record)
 /// runs before the write; only the manifest append comes after it. When that fails,
-/// or anything panics, `tracker.written` tells the caller to remove the output, so an output on disk has its
-/// record, except after a second Ctrl-C: that aborts the process (exit 3) and can leave `.sdc-*.tmp` files, or an
-/// output without a record (`OUT-UNKNOWN-EXISTING` on the next run). A failed validation (`passed = false`) is not a failure here: the output is written and recorded.
+/// or anything panics, `tracker.written` gives the caller the write's kind and hash, so it removes a created output
+/// whose bytes are still the ones written and keeps a replaced one (spec C4). An output on disk then has its record,
+/// or is a replaced one the next run lists as changed; except after a second Ctrl-C: that aborts the process (exit
+/// 3) and can leave `.sdc-*.tmp` files, or an output without a record (`OUT-UNKNOWN-EXISTING` on the next run). A
+/// failed validation (`passed = false`) is not a failure here: the output is written and recorded.
 /// With `req.validate` off the output is not decoded again and its record says `validation.skipped`, unless its
 /// sub-type is always validated (`validate::always_validated`, Note LG9).
 ///
@@ -605,7 +655,7 @@ fn long_form(p: &Path) -> io::Result<PathBuf> {
 /// `Warn`.
 #[allow(
     clippy::too_many_arguments,
-    reason = "one file's whole conversion: the job, request, preset, cancel token, reporter, manifest and replace flag from the batch worker, and the tracker its caller reads after a panic, each with a different owner"
+    reason = "one file's whole conversion: the job, request, preset, cancel token, reporter, manifest, claim and first observation from the batch worker, and the tracker its caller reads after a panic, each with a different owner"
 )]
 pub fn process_file(
     job: &ResolvedJob,
@@ -615,8 +665,9 @@ pub fn process_file(
     rep: &Reporter,
     manifest: &Manifest,
     tracker: &FileTracker,
-    replace_existing: bool,
-) -> Result<Option<FileOutcome>, FileError> {
+    claim: &Claim,
+    first: Option<Observation>,
+) -> Result<FileResult, FileError> {
     let enter = |st: Stage| tracker.stage.set(st);
     enter(Stage::Load);
     // Test hook (Task 44, `test-hooks` feature only): panic on the named input file to prove per-file panic isolation.
@@ -672,19 +723,12 @@ pub fn process_file(
     enter(Stage::Compress);
     let levels = {
         let _span = profile::span(Timing::Encode);
-        encode_levels(&prep, p, cancel, rep, &key, set, path)?
+        encode_levels(&prep, p, true, cancel, rep, &key, set, path)?
     };
     let total = levels_per_face(&prep);
 
     enter(Stage::Write);
-    let srgb = p.srgb_tag();
-    let desc = DdsDesc {
-        width,
-        height,
-        format: p.format,
-        srgb,
-        header: resolve_header(p.format, srgb, p.header),
-    };
+    let desc = dds_desc(p, width, height);
     let bytes = {
         let _span = profile::span(Timing::DdsAssemble);
         if prep.faces == 6 {
@@ -712,6 +756,9 @@ pub fn process_file(
     // Test hook (Note DM, `test-hooks` only): record this output's encode-input hash for the encode-version guard.
     #[cfg(feature = "test-hooks")]
     if let Some(dir) = std::env::var_os("SDC_TEST_ENCODE_INPUT_DIR") {
+        if let Some(e) = hook_dir_refusal(Path::new(&dir)) {
+            panic!("SDC_TEST_ENCODE_INPUT_DIR: {e}");
+        }
         let header = crate::dds::header_bytes_with(&desc, total, prep.faces == 6).expect("header");
         let sha256 = encode_input_sha256(&header, &prep, p, report.summary.passed);
         let json = serde_json::json!({ "subtype": p.subtype.id(), "sha256": sha256 });
@@ -759,41 +806,70 @@ pub fn process_file(
             source: job.input.to_string_lossy().replace('\\', "/"),
             source_sha256,
             sources,
-            output: output_key(&req.output_root, &job.output),
+            output: crate::manifest::record_path(&req.output_root, &job.output),
+            spelling: Some(ManifestSpelling::Exact),
             validation: report.summary.clone(),
             bc1_model: Some(BC1_ENCODE_ID.into()),
+            rdo: crate::rdo::lambda(p).map(|_| crate::rdo::RDO_ENCODE_ID.into()),
             shader: job.shader.clone(),
+            // Both set from what `publish` reports below.
             output_stamp: None,
+            output_sha256: None,
             copied_from: None,
         }
     };
     stop()?;
 
-    let write_error = |e: io::Error| fail(Stage::Write)(e.to_string());
-    {
+    let published = {
         let _span = profile::span(Timing::Write);
-        if replace_existing {
-            write_atomic(&job.output, &bytes).map_err(write_error)?;
-        } else if !write_new_dds(&job.output, &bytes).map_err(write_error)? {
-            return Ok(None);
-        }
-    }
-    tracker.written.set(true);
+        crate::publish::publish(&job.output, &bytes, claim, first)
+            .map_err(|e| fail(Stage::Write)(e.to_string()))?
+    };
     drop(bytes);
-    // Note Y1: taken after the rename, so `if-changed` notices a replaced output. Any failure from here on removes
-    // the output (`run_one`, `tracker.written`).
-    record.output_stamp = SourceStamp::of(&job.output);
+    let (kind, sha256, stamp) = match published {
+        Outcome::Done {
+            kind,
+            sha256,
+            stamp,
+        } => (kind, sha256, stamp),
+        Outcome::NotWritten(nw) => return Ok(FileResult::NotWritten(nw)),
+    };
+    // Note LY: the hash of the buffer written, never a re-read of the destination. Note Y1: the published file's own
+    // stamp, read through a handle on it, so `if-changed` notices any file put there since.
+    record.output_sha256 = Some(sha256.clone());
+    record.output_stamp = stamp;
+    // Review r3 I1: known before the append, so a failure or panic from here on cleans up by kind (`run_one`).
+    tracker.written.replace(Some((kind, sha256)));
     {
         let _span = profile::span(Timing::ManifestAppend);
+        #[cfg(test)]
+        panic_on_append(&job.output);
         manifest.append(&record)
     }
     .map_err(|e| fail(Stage::Write)(format!("manifest {}: {e}", manifest.path().display())))?;
     // `Warn`: listed with the file's warnings only; the record and its validation summary do not carry it.
     report.warnings.extend(low_detail);
-    Ok(Some(FileOutcome {
+    Ok(FileResult::Written(FileOutcome {
         output: job.output.clone(),
         report,
     }))
+}
+
+/// Outputs whose manifest append panics (unit tests only), keyed by output path so parallel tests never meet.
+#[cfg(test)]
+pub(crate) static PANIC_ON_APPEND: std::sync::Mutex<Vec<PathBuf>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn panic_on_append(output: &Path) {
+    let listed = PANIC_ON_APPEND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|p| p == output);
+    if listed {
+        panic!("test hook: the manifest append panics");
+    }
 }
 
 /// Mips per face: the header's count, and the level count validation expects, on the encode and the check path alike.
@@ -879,6 +955,7 @@ mod tests {
     use crate::config::{AlphaCompare, ResizeMode};
     use crate::coverage::passes;
     use crate::ops::tests::{cutout_profile, sparse_cutout};
+    use crate::publish::{long_form, needs_long_form, publish_new, NewFile};
 
     fn unchecked_output(dir: &Path) -> (ResolvedJob, Manifest, ManifestEntry) {
         use crate::api::Engine;
@@ -1196,7 +1273,10 @@ mod tests {
         let dir = dir_of_len(d.path(), 245);
         let path = dir.join("a.dds");
         assert!(path.as_os_str().len() < 260, "{}", path.display());
-        assert!(write_new_dds(&path, b"first").unwrap());
+        assert!(matches!(
+            publish_new(&path, b"first").unwrap(),
+            NewFile::Created(Some(_))
+        ));
         assert_eq!(std::fs::read(&path).unwrap(), b"first");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     }
@@ -1204,8 +1284,7 @@ mod tests {
     /// Note LV1: a write that fails on a short path names the path as given, never in the `\\?\` form.
     #[test]
     fn a_failed_write_on_a_short_path_names_no_verbatim_path() {
-        // The temp cannot be created in the output folder: everyone is denied creating files there (the error
-        // names the temp's path).
+        // The temp cannot be created in the output folder: everyone is denied creating files there.
         let d = tempfile::tempdir().unwrap();
         let out = d.path().join("out");
         std::fs::create_dir(&out).unwrap();
@@ -1221,13 +1300,14 @@ mod tests {
             eprintln!("skipped: icacls could not deny file creation");
             return;
         }
-        let r = write_new_dds(&out.join("a.dds"), b"x");
+        let path = out.join("a.dds");
+        let r = publish_new(&path, b"x");
         icacls("/remove:d", "*S-1-1-0");
         let e = r.expect_err("the denied folder takes no new file");
         assert!(!e.to_string().contains(r"\\?\"), "{e}");
-        // The message prints the path with its backslashes escaped, as `Path`'s Debug does.
-        let given = format!("{out:?}");
-        assert!(e.to_string().contains(given.trim_matches('"')), "{e}");
+        // The message names the destination as given (review I4).
+        let given = format!("{}: ", path.display());
+        assert!(e.to_string().starts_with(&given), "{e}");
     }
 
     /// Note LV1: a new DDS whose full path is over MAX_PATH is written, a second write to it is still a skip that
@@ -1237,9 +1317,12 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let path = past_max_path(d.path()).join("stone.dds");
         assert!(path.as_os_str().len() > 260, "{}", path.display());
-        assert!(write_new_dds(&path, b"first").unwrap());
+        assert!(matches!(
+            publish_new(&path, b"first").unwrap(),
+            NewFile::Created(Some(_))
+        ));
         assert_eq!(std::fs::read(&path).unwrap(), b"first");
-        assert!(!write_new_dds(&path, b"second").unwrap());
+        assert_eq!(publish_new(&path, b"second").unwrap(), NewFile::Exists);
         assert_eq!(std::fs::read(&path).unwrap(), b"first");
         let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
@@ -1290,5 +1373,19 @@ mod tests {
         assert_eq!(run(), output);
         assert_ne!(std::fs::read(&output).unwrap(), first);
         assert_eq!(Manifest::at(&out).load().unwrap().len(), 1);
+    }
+
+    /// The encode-input hook refuses a folder inside a protected root, one that does not exist yet and a `..` path
+    /// included, and accepts its own temp folder. Catches a check that canonicalises only what exists.
+    #[test]
+    fn the_encode_input_hook_refuses_a_protected_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("sdc");
+        std::fs::create_dir(&root).unwrap();
+        let roots = [hook_resolve(&root)];
+        assert!(hook_dir_refusal_in(&root.join("new").join("dir"), &roots).is_some());
+        assert!(hook_dir_refusal_in(&tmp.path().join("other/../SDC/x"), &roots).is_some());
+        assert!(hook_dir_refusal_in(&tmp.path().join("sdc2"), &roots).is_none());
+        assert!(hook_dir_refusal_in(&tmp.path().join("sdc/../hooks"), &roots).is_none());
     }
 }

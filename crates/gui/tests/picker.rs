@@ -53,16 +53,23 @@ fn wait_closed(p: &Picker) {
     }
 }
 
-/// Open `purpose` on `p`, answer it with `path`, and wait for the dialog thread to finish.
+/// Open `purpose` on `p`, answer it with `path`, and wait for the dialog thread to finish. Save report asks with a
+/// Save dialog, as the drawer does, so its result carries the observation of the chosen path.
 fn ask(p: &Picker, purpose: PickerPurpose, scope: Option<PathBuf>, path: Option<PathBuf>) {
     let (f, tx) = fake();
     p.set_backend(f);
-    assert!(p.request(
-        &egui::Context::default(),
-        purpose,
-        scope,
-        PickerSpec::folder()
-    ));
+    let spec = match purpose {
+        PickerPurpose::SaveReport { .. } => PickerSpec {
+            kind: PickerKind::Save {
+                file_name: "sdc-report.jsonl",
+                filters: &[],
+                dir: None,
+            },
+            ..PickerSpec::folder()
+        },
+        _ => PickerSpec::folder(),
+    };
+    assert!(p.request(&egui::Context::default(), purpose, scope, spec));
     tx.send(path).unwrap();
     wait_closed(p);
 }
@@ -286,7 +293,9 @@ fn each_purpose_reaches_its_own_handler() {
     let report = d.path().join("r.jsonl");
     ask(
         &m.picker,
-        PickerPurpose::SaveReport,
+        PickerPurpose::SaveReport {
+            generation: m.drawer_epoch,
+        },
         None,
         Some(report.clone()),
     );
@@ -405,7 +414,7 @@ fn the_actions_and_buttons_are_disabled_while_a_dialog_is_open() {
         })
         .with_size(egui::vec2(900.0, 200.0))
         .build_ui_state(
-            |ui, m: &mut AppModel| sdc_gui::ui::header::draw(ui, m, None),
+            |ui, m: &mut AppModel| sdc_gui::ui::header::draw(ui, m, None, None),
             m,
         );
     h.run();
@@ -520,7 +529,9 @@ fn save_report_writes_on_a_worker_and_says_so() {
     let report = d.path().join("r.md");
     ask(
         &m.picker,
-        PickerPurpose::SaveReport,
+        PickerPurpose::SaveReport {
+            generation: m.drawer_epoch,
+        },
         None,
         Some(report.clone()),
     );
@@ -541,7 +552,9 @@ fn save_report_writes_on_a_worker_and_says_so() {
     // A path that cannot be written: the error goes to the status line and a toast, no dialog.
     ask(
         &m.picker,
-        PickerPurpose::SaveReport,
+        PickerPurpose::SaveReport {
+            generation: m.drawer_epoch,
+        },
         None,
         Some(d.path().to_path_buf()),
     );

@@ -2448,11 +2448,9 @@ fn a_crash_restore_on_top_defers_the_switch() {
                 .unwrap()
                 .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(86_400))
                 .unwrap();
-            std::fs::write(
-                sdc_gui::crash_log::recovery_path(&file),
-                format!("# crash edit\n{OLD_SKIN}"),
-            )
-            .unwrap();
+            // Written as the panic hook writes it (indexed, Note LY).
+            sdc_gui::crash_log::write_recovery_one(&file, &format!("# crash edit\n{OLD_SKIN}"))
+                .unwrap();
         },
     );
     assert_eq!(m.undo_label(), Some("Restore crash edits"));

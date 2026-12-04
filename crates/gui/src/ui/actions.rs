@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 /// Where an action works; the sheet groups by it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Area {
-    /// Both views, whatever is shown.
+    /// Every view, whatever is shown; in Archives only those `off_in_archives` leaves on (Note IL4).
     Global,
     /// The Textures view with no texture expanded.
     Grid,
@@ -664,7 +664,20 @@ fn messages_block(ctx: &egui::Context, model: &AppModel) -> Option<&'static str>
         .then_some("Open a texture folder or edit a NIF in Meshes to see Messages.")
 }
 
+/// Note IL4: off while the Archives view shows, as their target is not on screen there: every action outside `Global`,
+/// and these Global ones. A NIF Undo queued in Archives would run when the user returns to Meshes.
+fn off_in_archives(a: &Action) -> bool {
+    a.area != Area::Global
+        || matches!(
+            a.id,
+            "messages" | "export" | "undo" | "redo" | "set-3d" | "live"
+        )
+}
+
 fn dispatch(a: &Action, model: &mut AppModel, ctx: &egui::Context) -> Option<&'static str> {
+    if off_in_archives(a) && super::header::archives_view_active(ctx) {
+        return None;
+    }
     if a.id == "messages" {
         if let Some(why) = messages_block(ctx, model) {
             model.status_line = why.into();
@@ -718,6 +731,7 @@ pub fn keys(ctx: &egui::Context, model: &mut AppModel, set_modal: bool) -> Optio
         }
     }
     let meshes = super::header::meshes_view_active(ctx);
+    let archives = super::header::archives_view_active(ctx);
     // Trace #7: a disabled action keeps its keys in the match when an enabled action shares the key (egui ignores
     // an extra Shift, so Ctrl+Shift+Z with nothing to redo would otherwise be Undo). It eats the key, runs nothing.
     let mut pairs: Vec<(&'static Action, Shortcut, bool)> = actions()
@@ -725,6 +739,7 @@ pub fn keys(ctx: &egui::Context, model: &mut AppModel, set_modal: bool) -> Optio
         .filter(|a| {
             a.run.is_some()
                 && live(a.area, model, meshes)
+                && !(archives && off_in_archives(a))
                 && (!text || a.id == PALETTE || a.id == "save")
         })
         .flat_map(|a| {
@@ -800,12 +815,14 @@ fn palette_actions(
     meshes_view: bool,
     ctx: &egui::Context,
 ) -> Vec<(&'static str, &'static str, String)> {
+    let archives = super::header::archives_view_active(ctx);
     actions()
         .iter()
         .filter(|a| {
             a.palette
                 && a.run.is_some()
                 && live(a.area, model, meshes_view)
+                && !(archives && off_in_archives(a))
                 && enabled(a, model, ctx)
         })
         .map(|a| (a.id, a.label, keys_text(a.id)))

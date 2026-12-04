@@ -199,11 +199,20 @@ impl Bc1Search {
         *self == Bc1Search::Default
     }
 }
-// BC1 error weights (Note LY2). No `///` on a variant: it would turn the schema into `oneOf`.
+// RDO level (Note LP): `off` writes today's bytes; `light`, `balanced` and `strong` run the RDO pass after the
+// encode with the measured lambda of the texture's class. BC1 colour at `strong` also pre-filters RGB.
+// `//`, not `///`: a variant doc turns the schema into `oneOf`.
+cfg_enum!(#[derive(Default)] RdoLevel, "lowercase" { #[default] Off, Light, Balanced, Strong });
+impl RdoLevel {
+    pub fn is_off(&self) -> bool {
+        *self == RdoLevel::Off
+    }
+}
+// BC1 error weights (Note NF2). No `///` on a variant: it would turn the schema into `oneOf`.
 cfg_enum!(Bc1Weights, "lowercase" {
     // rgbcx's own equal weights, the plain encode; it overrides an inherited `channel`.
     Linear,
-    // Each block's weights from its own channel ranges (`bcenc::bc1::channel`, Note LY1).
+    // Each block's weights from its own channel ranges (`bcenc::bc1::channel`, Note NF1).
     Channel,
 });
 impl Bc1Weights {
@@ -757,7 +766,11 @@ pub struct EncoderSpec {
     /// profile hashes hold (Note HY17).
     #[serde(default, skip_serializing_if = "Bc1Search::is_default")]
     pub bc1_search: Bc1Search,
-    /// Plain BC1 and BC3's colour half (Notes LY2, LY3, LY5): `channel` weights each block's colour error by its own
+    /// Archive size (Note LP): the RDO pass after the encode, priced as Pack stores the file, at the class's measured
+    /// lambda. Not serialised at `off`, so existing profile hashes hold.
+    #[serde(default, skip_serializing_if = "RdoLevel::is_off")]
+    pub rdo: RdoLevel,
+    /// Plain BC1 and BC3's colour half (Notes NF2, NF3, NF5): `channel` weights each block's colour error by its own
     /// channel ranges, for packed maps. BC1 with 1-bit alpha and other formats ignore it, and `perceptual` wins over it.
     /// Not serialised when unset, so existing profile hashes hold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -881,6 +894,9 @@ pub struct Profile {
     pub channels: ChannelSpec,
     pub mips: MipSpec,
     pub format: Format,
+    /// The authored format when the planner stores its colour blocks in another format (Note NH).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format_requested: Option<Format>,
     pub header: HeaderForm,
     /// Preprocess step 6 (spec §5.4): `half`, `quarter` and `eighth` halve both sides up to 1, 2 or 3 times, each time
     /// only while the longer side stays at or above `resize_floor`. The power-of-two step before it is automatic.
@@ -913,6 +929,13 @@ pub struct Profile {
 }
 
 impl Profile {
+    /// The planned BC1 output uses BC3's four-colour blocks (Note NH).
+    pub fn stores_bc3_colour_as_bc1(&self) -> bool {
+        self.format == Format::Bc1
+            && self.format_requested == Some(Format::Bc3)
+            && self.alpha.policy == AlphaPolicy::Remove
+    }
+
     /// Coverage preservation: on for `cutout` and `cutout_blend` unless `mips.coverage = off` (DECISIONS Note E).
     /// Never on for other policies, even with `mips.coverage = on` (spec §5.5: blended alpha keeps box-averaged
     /// opacity), except `blend` on a BC1 with `encoder.bc1_alpha`: its 1-bit alpha is a cutout (Note FM).
@@ -974,7 +997,7 @@ mod tests {
             .map(|w| serde_json::to_value(w).unwrap())
             .collect();
         assert_eq!(schema["enum"], serde_json::Value::Array(names));
-        // Note LY2: the BC1 weights the same way.
+        // Note NF2: the BC1 weights the same way.
         let schema = serde_json::to_value(schemars::schema_for!(Bc1Weights)).unwrap();
         assert_eq!(schema["enum"], serde_json::json!(["linear", "channel"]));
         let names: Vec<_> = Bc1Weights::ALL
@@ -984,7 +1007,7 @@ mod tests {
         assert_eq!(schema["enum"], serde_json::Value::Array(names));
     }
 
-    /// Note LY2: an encoder table without `bc1_weights` reads as unset and writes no key; a set value round-trips.
+    /// Note NF2: an encoder table without `bc1_weights` reads as unset and writes no key; a set value round-trips.
     #[test]
     fn bc1_weights_is_unset_by_default_and_written_only_when_set() {
         let toml_spec = "effort = \"fast\"\nperceptual = false\nbc45_search_radius = \"default\"\n";
@@ -1371,6 +1394,38 @@ mod tests {
             .unwrap()
             .get("bc1_search")
             .is_none());
+    }
+
+    #[test]
+    fn rdo_is_not_serialised_when_off() {
+        let mut json = serde_json::to_value(quality_profile()).unwrap();
+        json["encoder"].as_object_mut().unwrap().remove("rdo");
+        let mut old: Profile = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(old.encoder.rdo, RdoLevel::Off);
+
+        let pins: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/encode_versions/profile_hashes.json"))
+                .unwrap();
+        let old_hash = pins["cs-quality/cs/diffuse"]["sha256"].as_str().unwrap();
+        assert_eq!(crate::manifest::profile_sha256(&old).unwrap(), old_hash);
+        assert!(serde_json::to_value(&old).unwrap()["encoder"]
+            .get("rdo")
+            .is_none());
+
+        json["encoder"]["rdo"] = "off".into();
+        let explicit_off: Profile = serde_json::from_value(json).unwrap();
+        assert_eq!(explicit_off, old);
+        assert_eq!(
+            crate::manifest::profile_sha256(&explicit_off).unwrap(),
+            old_hash
+        );
+
+        old.encoder.rdo = RdoLevel::Balanced;
+        assert_eq!(
+            serde_json::to_value(&old).unwrap()["encoder"]["rdo"],
+            "balanced"
+        );
+        assert_ne!(crate::manifest::profile_sha256(&old).unwrap(), old_hash);
     }
 
     #[test]

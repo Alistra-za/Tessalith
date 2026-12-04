@@ -32,6 +32,26 @@ pub enum ScanError {
     /// Another scan holds `scan.lock` next to this store.
     #[error("another scan is already running on this scan database")]
     Busy,
+    /// `Store::open` cannot prove the database is Tessalith's (Note LY18): it is left as it is, never initialised.
+    #[error(
+        "{} is not a Tessalith scan database, so it was left as it is: move it away, then scan again",
+        .0.display()
+    )]
+    Foreign(std::path::PathBuf),
+    /// `Store::open` found no database, or an empty file, beside a `-wal` that may hold committed frames (Note LY18):
+    /// nothing was moved, opened or created. `Store::open_read_only` reports the empty-file case the same way.
+    #[error(
+        "the scan database is missing or empty but {} remain, so nothing was changed: put the database back or move these away, then scan again",
+        join_paths(.0)
+    )]
+    Interrupted(Vec<std::path::PathBuf>),
+}
+
+fn join_paths(p: &[std::path::PathBuf]) -> String {
+    p.iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Reads a game text file: a UTF-8 BOM is dropped and each line decodes on its own, as UTF-8 when valid and as

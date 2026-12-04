@@ -211,6 +211,37 @@ fn read_all(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 const DIFFUSE: [&str; 2] = ["--set", "subtype=diffuse"];
 
 #[test]
+fn set_encoder_rdo_is_accepted_and_off_changes_nothing() {
+    let fx = Fx::new();
+    fx.rgb("wall.png");
+
+    let baseline = fx.convert_to("baseline", &DIFFUSE);
+    assert_eq!(code(&baseline), 0, "{}", text(&baseline.stderr));
+    fx.project_config("[defaults.encoder]\nrdo = \"balanced\"\n");
+    let inherited = fx.convert(&["--dry-run", "--set", "subtype=diffuse"]);
+    assert_eq!(code(&inherited), 0, "{}", text(&inherited.stderr));
+    assert_eq!(
+        planned(&inherited)["wall.png"]["profile"]["encoder"]["rdo"],
+        "balanced"
+    );
+
+    let off = fx.convert(&["--set", "subtype=diffuse", "--set", "encoder.rdo=off"]);
+    assert_eq!(code(&off), 0, "{}", text(&off.stderr));
+    assert_eq!(
+        std::fs::read(fx.dds("textures/a/wall.dds")).unwrap(),
+        std::fs::read(fx.p("baseline/textures/a/wall.dds")).unwrap()
+    );
+    assert!(planned(&off)["wall.png"]["profile"]["encoder"]
+        .get("rdo")
+        .is_none());
+
+    let invalid = fx.convert(&["--set", "encoder.rdo=fast"]);
+    assert_eq!(code(&invalid), 2, "{}", text(&invalid.stderr));
+    let stderr = text(&invalid.stderr);
+    assert!(stderr.contains("encoder.rdo"), "{stderr}");
+}
+
+#[test]
 fn user_config_then_project_config_then_set_decide_the_format() {
     let fx = Fx::new();
     fx.rgb("wall.png");
@@ -1378,7 +1409,8 @@ fn a_failed_pbr_check_reencodes_the_vanilla_copy() {
         engine::manifest::Manifest::at(folder)
             .read()
             .unwrap()
-            .remove(key)
+            .into_values()
+            .find(|entry| entry.output == key)
             .unwrap()
             .raw
     };
@@ -1425,6 +1457,133 @@ fn a_check_in_a_later_also_phase_keys_its_events_with_the_phase_prefix() {
     // The key the phase's other events carry (a file_done of the same output in the first run uses it too).
     let key = "in Vanilla/textures/arm/steel.dds";
     assert!(checked.iter().any(|k| k == key), "{checked:?}");
+}
+
+/// Note LY (review r2 I3): a Vanilla copy the export keeps (its file was edited, size and mtime unchanged) is listed once
+/// on the Vanilla phase's `batch_done` line, not twice and not on another phase's. Catches the copy summary's list
+/// added to the run's again, and the row carried on another phase's line.
+#[test]
+fn an_also_copy_refusal_is_one_json_line_row() {
+    let fx = Fx::new();
+    fx.pbr_and_plain();
+    fx.project_config("[export]\nalso = [\"vanilla\"]\n");
+    assert_eq!(code(&fx.convert_cmd("out", &HI).output().unwrap()), 0);
+    let copy = fx.dds("in Vanilla/textures/clutter/cup_n.dds");
+    let mtime = std::fs::metadata(&copy).unwrap().modified().unwrap();
+    let mut bytes = std::fs::read(&copy).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xff;
+    std::fs::write(&copy, &bytes).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&copy)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    ImageBuffer::from_pixel(16, 16, Rgb([100u8, 150, 255]))
+        .save(fx.p("in/textures/clutter/cup_n.png"))
+        .unwrap();
+    let o = fx.convert_cmd("out", &HI).output().unwrap();
+    let ev = events(&o);
+    let carrying: Vec<&Value> = ev
+        .iter()
+        .filter(|e| e["kind"] == "batch_done")
+        .filter(|e| e["not_written"].as_array().is_some_and(|a| !a.is_empty()))
+        .collect();
+    assert_eq!(carrying.len(), 1, "{}", text(&o.stdout));
+    // The Vanilla phase's line: the batch of the copy's own skip event.
+    let skip = ev
+        .iter()
+        .find(|e| {
+            e["kind"] == "file_skipped" && e["job_key"] == "in Vanilla/textures/clutter/cup_n.dds"
+        })
+        .expect("the copy's skip event");
+    assert_eq!(carrying[0]["batch"], skip["batch"]);
+    let rows = carrying[0]["not_written"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("in Vanilla/textures/clutter/cup_n.dds"),
+        "{rows:?}"
+    );
+    assert_eq!(std::fs::read(&copy).unwrap(), bytes, "the edit stays");
+    let err = text(&o.stderr);
+    assert!(err.contains("Not written (1):"), "{err}");
+}
+
+/// One output overwritten with `theirs` and its source changed: the rerun has a file it must not replace.
+fn a_foreign_output(fx: &Fx) -> PathBuf {
+    fx.rgb("wall.png");
+    assert_eq!(code(&fx.convert(&DIFFUSE)), 0);
+    let out = fx.dds("textures/a/wall.dds");
+    std::fs::write(&out, b"theirs").unwrap();
+    fx.rgb_sized("wall.png", 32, 200);
+    out
+}
+
+/// Note LY: the run lists what it kept, on stderr after `done:`, with the hint for the mode; stdout stays JSON. Catches:
+/// no section, the section before `done:`, and the section on stdout.
+#[test]
+fn a_kept_output_is_listed_after_the_run() {
+    let fx = Fx::new();
+    let out = a_foreign_output(&fx);
+    let o = fx.convert(&DIFFUSE);
+    let err = text(&o.stderr);
+    assert_eq!(code(&o), 1, "{err}");
+    assert_eq!(std::fs::read(&out).unwrap(), b"theirs");
+    let at = |needle: &str| {
+        err.find(needle)
+            .unwrap_or_else(|| panic!("{needle}: {err}"))
+    };
+    assert!(at("done:") < at("Not written (1):"), "{err}");
+    // The section's own line (the per-file warning above it names the file too).
+    let line = err[at("Not written (1):")..]
+        .lines()
+        .nth(1)
+        .unwrap_or_else(|| panic!("{err}"));
+    assert!(
+        line.starts_with("  ")
+            && line.contains("wall.dds")
+            && line.ends_with("changed since Tessalith wrote it"),
+        "{line}"
+    );
+    assert!(at("Not written (1):") < at("run again with --overwrite-foreign"));
+    assert!(
+        text(&o.stdout).lines().all(|l| l.starts_with('{')),
+        "{}",
+        text(&o.stdout)
+    );
+}
+
+/// Catches the flag left unmapped: the rerun would keep the file again.
+#[test]
+fn overwrite_foreign_writes_them_on_a_rerun() {
+    let fx = Fx::new();
+    let out = a_foreign_output(&fx);
+    let mut args = DIFFUSE.to_vec();
+    args.push("--overwrite-foreign");
+    let o = fx.convert(&args);
+    assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+    assert!(!text(&o.stderr).contains("Not written"));
+    assert!(read_dds(&std::fs::read(&out).unwrap()).is_ok());
+}
+
+/// Catches a flag that is accepted with a mode that never reads it.
+#[test]
+fn overwrite_foreign_needs_if_changed() {
+    let fx = Fx::new();
+    fx.rgb("wall.png");
+    for mode in ["skip", "overwrite"] {
+        let o = fx.convert(&["--on-existing", mode, "--overwrite-foreign"]);
+        let err = text(&o.stderr);
+        assert_eq!(code(&o), 2, "{mode}: {err}");
+        assert!(
+            err.contains("--overwrite-foreign applies only with --on-existing if-changed"),
+            "{err}"
+        );
+    }
 }
 
 /// DECISIONS Note M5: `--set packing.fill.<role>` writes a packed channel that has no source; it is provenance
@@ -2337,6 +2496,75 @@ fn ev_property_reencodes_only_matching_outputs() {
 }
 
 #[test]
+fn ev_property_rdo_reencodes_only_rdo_outputs() {
+    let fx = Fx::new();
+    fx.rgb("a.png");
+    fx.rgb("b.png");
+    let args = with(
+        &DIFFUSE,
+        &[
+            "--set",
+            "file:**/*.png.format=bc7",
+            "--set",
+            "file:**/*.png.alpha.policy=remove",
+            "--set",
+            "file:**/a.png.encoder.rdo=balanced",
+        ],
+    );
+    let o = fx.convert(&args);
+    assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+    assert_eq!(counts(&o), (2, 0));
+
+    let path = fx.dds("_sdc/manifest.jsonl");
+    let read = || {
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let mark_old_rdo = |name: &str| {
+        let mut records = read();
+        for record in &mut records {
+            if record["output"] == name {
+                record["rdo"] = "older-rdo".into();
+            }
+        }
+        let lines: Vec<_> = records.iter().map(Value::to_string).collect();
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+    };
+    let initial = read();
+    mark_old_rdo("textures/a/a.dds");
+    older_encode(&fx, &["b.dds"]);
+    let scoped = with(&args, &["--ev", "--property", "rdo"]);
+    let o = fx.convert(&scoped);
+    assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+    assert_eq!(counts(&o), (1, 1));
+    let records = read();
+    let a = |records: &[Value]| {
+        records
+            .iter()
+            .rev()
+            .find(|record| record["output"] == "textures/a/a.dds")
+            .unwrap()["rdo"]
+            .clone()
+    };
+    assert!(a(&initial).is_string());
+    assert_eq!(a(&records), a(&initial));
+    assert_eq!(records.len(), initial.len() + 1);
+
+    // A record by itself scopes in a job that no longer expects an RDO identity.
+    mark_old_rdo("textures/a/b.dds");
+    let o = fx.convert(&scoped);
+    assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+    assert_eq!(counts(&o), (1, 1));
+    let records = read();
+    let b = records.last().unwrap();
+    assert_eq!(b["output"], "textures/a/b.dds");
+    assert!(b.get("rdo").is_none());
+}
+
+#[test]
 fn property_without_ev_is_a_usage_error() {
     let fx = Fx::new();
     fx.rgb("wall.png");
@@ -2511,4 +2739,53 @@ fn a_report_that_cannot_be_written_keeps_the_exit_code_and_outputs() {
     assert!(text(&o.stderr).contains("warning: profile report not written"));
     assert!(read_all(&fx.p("out_a")) == read_all(&fx.p("out_b")));
     assert_eq!(std::fs::read_dir(&prof).unwrap().count(), 0);
+}
+
+#[test]
+fn forced_bc3_with_remove_prints_one_storage_info() {
+    let fx = Fx::new();
+    fx.rgb_sized("wall.png", 64, 90);
+    let settings = [
+        "--set",
+        "subtype=diffuse",
+        "--set",
+        "format=bc3",
+        "--set",
+        "alpha.policy=remove",
+    ];
+    let human = fx
+        .sdc()
+        .args(["convert", "--recursive"])
+        .args(settings)
+        .arg("-o")
+        .arg(fx.p("human"))
+        .arg(fx.p("in"))
+        .output()
+        .unwrap();
+    let log = text(&human.stderr);
+    assert_eq!(code(&human), 0, "{log}");
+    let lines: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("FMT-BC3-AS-BC1"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{log}");
+    assert!(lines[0].starts_with("info "), "{log}");
+    assert!(lines[0].contains("wall.png: FMT-BC3-AS-BC1 BC3 with alpha removed is stored as BC1. The colour blocks take half the space."), "{log}");
+
+    let json = fx.convert(&settings);
+    assert_eq!(code(&json), 0, "{}", text(&json.stderr));
+    let events = events(&json);
+    let notices: Vec<_> = events
+        .iter()
+        .filter(|e| e["kind"] == "warning" && e["code"] == "FMT-BC3-AS-BC1")
+        .collect();
+    assert_eq!(notices.len(), 1, "{events:#?}");
+    assert_eq!(notices[0]["severity"], "info");
+    let jobs = planned(&json);
+    assert_eq!(jobs["wall.png"]["profile"]["format"], "bc1");
+    assert_eq!(jobs["wall.png"]["profile"]["format_requested"], "bc3");
+    assert_eq!(
+        fx.format("textures/a/wall.dds"),
+        DdsPixelFormat::Bc1 { srgb: false }
+    );
 }

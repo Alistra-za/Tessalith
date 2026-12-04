@@ -2567,6 +2567,122 @@ fn the_independent_line_uses_the_length_read() {
     assert_eq!(contents(&fx.dest.join(T0))["textures/a/grown.dds"], want);
 }
 
+/// Each archive of a run with `o`, in slot order: (file name, length, SHA-256), checked against the report; the
+/// destination's top-level `.bsa` files are exactly the reported ones, so an archive the report leaves out is caught.
+fn archive_pins(o: &PackOptions) -> Vec<(String, u64, String)> {
+    let r = run(o).unwrap();
+    let mut on_disk: Vec<String> = root_names(&o.dest)
+        .into_iter()
+        .filter(|n| n.to_ascii_lowercase().ends_with(".bsa"))
+        .collect();
+    on_disk.sort();
+    let mut reported: Vec<String> = r.archives.iter().map(|a| a.file_name.clone()).collect();
+    reported.sort();
+    assert_eq!(on_disk, reported, "the .bsa files in the destination");
+    r.archives
+        .iter()
+        .map(|a| {
+            let b = std::fs::read(o.dest.join(&a.file_name)).unwrap();
+            assert_eq!(b.len() as u64, a.bytes, "{}", a.file_name);
+            (a.file_name.clone(), a.bytes, sha(&b))
+        })
+        .collect()
+}
+
+fn pins(want: &[(&str, u64, &str)]) -> Vec<(String, u64, String)> {
+    want.iter()
+        .map(|(n, l, h)| (n.to_string(), *l, h.to_string()))
+        .collect()
+}
+
+#[test]
+fn pack_bytes_are_pinned() {
+    // Taken from Pack at 6c56b0cc, before the writer learned other layouts: the bytes must never change.
+    let fx = Fx::new();
+    fx.twelve();
+    assert_eq!(
+        archive_pins(&fx.opts(CAP3)),
+        pins(&[
+            (
+                T0,
+                409928,
+                "a5ab90bc27fc589f65665c7fb915d13453cbd0edeeb9d1041255992d113acf9f"
+            ),
+            (
+                "X.bsa",
+                409928,
+                "d0b47ed7a513669f4bdc3c5f77f0bbffeb59a1fc120914735d7c1ec765284fad"
+            ),
+            (
+                "X1 - Textures.bsa",
+                409928,
+                "6f6b1611aa8820b90098b43b4ee69e5d9ff862173e94c92af926d021dced9841"
+            ),
+        ])
+    );
+}
+
+#[test]
+fn pack_bytes_are_pinned_for_mixed_sizes() {
+    // Four folders whose hash order differs from their name order; both sides of the 256 KiB independent-block line,
+    // one byte, one file of several blocks, and two that do not compress.
+    let fx = Fx::new();
+    let files: [(&str, Vec<u8>); 6] = [
+        (r"textures\actors\dog\a.dds", compressible(1, 11)),
+        (r"textures\armor\iron\b.dds", compressible(262_144, 12)),
+        (r"textures\armor\iron\e.dds", noise(30_000, 13)),
+        (r"textures\clutter\c.dds", compressible(262_145, 14)),
+        (r"textures\landscape\d.dds", compressible(600_000, 15)),
+        (r"textures\landscape\f.dds", noise(40_000, 16)),
+    ];
+    for (rel, b) in &files {
+        fx.add(rel, b);
+    }
+    let folders = [
+        r"textures\actors\dog",
+        r"textures\armor\iron",
+        r"textures\clutter",
+        r"textures\landscape",
+    ];
+    let mut by_hash = folders;
+    by_hash.sort_by_key(|f| vfs::bsa_hash::folder_hash(f.as_bytes()));
+    assert_ne!(by_hash, folders, "hash order must differ from name order");
+
+    let mut one = fx.opts(DEFAULT_MAX_SIZE);
+    one.dest = fx.root.join("one");
+    assert_eq!(
+        archive_pins(&one),
+        pins(&[(
+            T0,
+            90246,
+            "1e23f0b296b58c329aadcee93ec47d3e248baa155fb79cf061c450bbed714ee5"
+        )])
+    );
+    let mut three = fx.opts(DEFAULT_MAX_SIZE);
+    three.dest = fx.root.join("three");
+    three.max_size = 45_000;
+    assert_eq!(
+        archive_pins(&three),
+        pins(&[
+            (
+                T0,
+                37591,
+                "12acbb5fdf1cd1df3055cd805eb4d23d7c16e9e85245b07381e55cfa37ea01fa"
+            ),
+            (
+                "X.bsa",
+                12625,
+                "fbbeedd1c36089b879308d2930c9a10d21dbe97a81731af99aec614b8ffffe4c"
+            ),
+            (
+                "X1 - Textures.bsa",
+                40146,
+                "5c337b6b5c5068397d16bc44443460e5651dee6dac064e632799256cacf74080"
+            ),
+        ])
+    );
+}
+
 #[test]
 #[ignore = "needs SDC_RDO_RESEARCH (the RDO study's Q1 textures and ba2_q1.csv)"]
 fn q1_frames_match_ba2() {

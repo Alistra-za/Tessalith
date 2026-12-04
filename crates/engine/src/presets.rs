@@ -1146,12 +1146,20 @@ pub fn check_chain(
                 .map(|(st, v)| (format!("[subtypes.{}]", st.id()), v)),
         );
         for (table, v) in each {
-            for key in ["subtype", "target", "category", "resize_reference"] {
+            for key in [
+                "subtype",
+                "target",
+                "category",
+                "resize_reference",
+                "format_requested",
+            ] {
                 if v.get(key).is_some() {
-                    let why = if key == "resize_reference" {
-                        "the planner sets it itself and a hand-written value skews the size checks"
-                    } else {
-                        "it has no effect there"
+                    let why = match key {
+                        "resize_reference" => {
+                            "the planner sets it itself and a hand-written value skews the size checks"
+                        }
+                        "format_requested" => "the planner records it from the resolved format request",
+                        _ => "it has no effect there",
                     };
                     return Err(invalid(format!("{at} {table}: '{key}': {why}; remove it")));
                 }

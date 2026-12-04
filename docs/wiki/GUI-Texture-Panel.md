@@ -28,6 +28,7 @@ Every row writes keys of the texture's `[files]` entry; their values are in [Pro
 | Format | `format` |
 | Input content, DDS tag (under Compression) | `color.content`, `color.tag` |
 | Effort | The search setting of the texture's format: [below](#effort) |
+| **Compression** / **Archive size** | Per-texture [`encoder.rdo`](Project-Config-Fields.md#encoder) override. If the level has no effect, the row shows why. <!-- D:LP8 --> |
 | BC7 or BC1/BC3 weighting | `encoder.perceptual`, `encoder.bc7_weights`, `encoder.bc1_weights` |
 | Channel guard (BC7) | `encoder.channel_guard.r`, `.g`, `.b` and `alpha.exact_opaque`: [below](#channel-guard) |
 | DDS header | `header` |
@@ -38,9 +39,11 @@ Every row writes keys of the texture's `[files]` entry; their values are in [Pro
 - An emissive's reason for BC6H or BC7 sRGB shows under Compression (`FMT-HDR-SOURCE`).
 - On a colour map, **Format** greys BC6H when the source can't take it ([the rule](Texture-Types.md#when-to-use-bc6h-for-colour)); the hover gives the source's depth or alpha, or says Tessalith hasn't read the file yet (`FMT-BC6H-SOURCE`). <!-- D:NC5 -->
 
+When you set BC3 and remove alpha, **Format** shows **BC1 (from BC3)**. The picker keeps BC3 selected, and switching alpha to **Blend** uses BC3 again. The 1-bit alpha control is hidden while the texture stores BC3’s colour blocks as BC1. <!-- D:NH6 -->
+
 ### BC7 weighting against BC3
 
-*BC7 weighting* (BC7) weighs alpha against colour; *BC1/BC3 weighting* has **Channel weighted** instead of alpha weights, for packed maps (`_rmaos`, [trade-off](Project-Config-Fields.md#encoder)). Switching away from BC1/BC3 clears the texture's own `encoder.bc1_weights` (Channel weighted or a Linear override), so an inherited Channel weighted comes back on a return to BC1/BC3; turning on 1-bit alpha keeps **Channel weighted** shown, with a Note that it is ignored. <!-- D:LY4 -->
+*BC7 weighting* (BC7) weighs alpha against colour; *BC1/BC3 weighting* has **Channel weighted** instead of alpha weights, for packed maps (`_rmaos`, [trade-off](Project-Config-Fields.md#encoder)). Switching away from BC1/BC3 clears the texture's own `encoder.bc1_weights` (Channel weighted or a Linear override), so an inherited Channel weighted comes back on a return to BC1/BC3; turning on 1-bit alpha keeps **Channel weighted** shown, with a Note that it is ignored. <!-- D:NF4 -->
 
 | Option | Use | Writes |
 |---|---|---|

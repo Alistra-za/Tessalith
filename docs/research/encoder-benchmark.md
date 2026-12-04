@@ -1054,7 +1054,7 @@ Each item alone, against the default level:
 
 ### Rate-distortion optimisation
 
-RDO always costs quality. In one published bc7enc_rdo run, PSNR fell from 42.25 dB with no RDO to 41.77 at λ = 0.1, 39.51 at λ = 1 and 29.18 at λ = 20. RDO only shrinks the file after LZ compression (inside an archive, for example). It never reduces the DDS size or GPU memory.
+In one published bc7enc_rdo run, PSNR fell from 42.25 dB with no RDO to 41.77 at λ = 0.1, 39.51 at λ = 1 and 29.18 at λ = 20. See [Tessalith's Archive size measurements](rdo.md).
 
 ### DDS container rules
 
@@ -1204,7 +1204,7 @@ Open-source BC7 quality has not moved since 2021. No fixes are expected from the
 - **rgbcx runs at level 18, its highest.** BC1 and the colour half of BC3 encode with rgbcx Dual, which scores NVIDIA and AMD decoder error together; there is no decoder setting (Note FM17). BC3 is never picked to save space, because it is the same size as BC7.
 - **BC4/BC5 search radius 5 is the default; radius 4 is the `fast` setting** used by the compact and preview presets; radius 10 is `slowest` ([`crates/encoders-sys/src/rgbcx.rs`](../../crates/encoders-sys/src/rgbcx.rs)); `max` adds the pair search ([BC4-family block search](bc4-family.md#max-near-exhaustive)). rgbcx is patched to round its BC4 palette like the decoder, and to search each BC4 block further for BC4, both BC5 channels and BC3 alpha ([BC4-family block search](bc4-family.md)). The patches and their tests are in [`README-VENDOR.md`](../../crates/encoders-sys/vendor/README-VENDOR.md).
 - **Normals are BC7, not BC5**, because Skyrim does not rebuild Z. BC4 or BC5 on a normal map is the blocking warning `FMT-BC5-NORMAL`. BC5 is the default only for `_flow` and the user-picked `generic_two_channel`.
-- **Perceptual mode is off by default** and refused for anything but colour without data in alpha (`FMT-PERCEPTUAL-DATA`, [`crates/engine/src/policy.rs`](../../crates/engine/src/policy.rs)). No RDO.
+- **Perceptual mode is off by default** and refused for anything but colour without data in alpha (`FMT-PERCEPTUAL-DATA`, [`crates/engine/src/policy.rs`](../../crates/engine/src/policy.rs)).
 - **BC1 alpha is opt-in** (`encoder.bc1_alpha`, Note FM20), because BC1's 1-bit alpha loses anti-aliased edges and RGB quality against BC7.
 - **The `remove` alpha policy drops the alpha channel before mips and encoding.** Source alpha whose lowest value is 251 or more is treated as opaque ([DECISIONS](../../.claude/DECISIONS.md) Note L), and so is alpha whose texels below 251 are fewer than 0.1 % of the image with no connected group over 16 texels (Note FM34; the survey behind it is in [Mipmaps, normal maps and alpha coverage](mipmaps-and-alpha.md#result-6-a-few-low-alpha-texels-are-noise-a-cutout-is-not)).
 - **Exact alpha 255 where alpha is read.** The encode stage always applies a lossless fix to BC7 mode-4/5 blocks whose input alpha is 255. With `alpha.exact_opaque` on, a patched bc7e restricts mode-6 p-bits to 1 so alpha decodes to exactly 255. Its RGB cost is too high to turn on everywhere ([spikes S5 and S6](#forcing-alpha-255-spikes-s5-s5b-and-s6-2026-10-08-and-09)), so it is on by default only for `_m`, environment masks and the weight alpha of `_s` and `_f` (owner, Phase 0 and Note NC7), and turning it off on a BC7 `_m` is the blocking code `ALPHA-EXACT-OFF-M`; BC4 and BC3 `_m` never raise it ([DECISIONS](../../.claude/DECISIONS.md) Notes A and D; [`crates/encoders-sys/src/bc7_fixup.rs`](../../crates/encoders-sys/src/bc7_fixup.rs)).

@@ -807,6 +807,7 @@ mod marker {
         let draft = MarkerDraft {
             rgb: [200, 100, 50],
             roughness: Some(0.5),
+            ..Default::default()
         };
         assert_eq!(make_marker(&p, &draft), MarkerOutcome::Written);
         let want = marker_bytes([200, 100, 50], alpha_of(Some(0.5)).unwrap());
@@ -815,6 +816,7 @@ mod marker {
         let again = MarkerDraft {
             rgb: [1, 2, 3],
             roughness: None,
+            ..Default::default()
         };
         assert_eq!(make_marker(&p, &again), MarkerOutcome::Written);
         assert_eq!(std::fs::read(&p).unwrap(), marker_bytes([1, 2, 3], 255));
@@ -839,7 +841,7 @@ mod marker {
         std::fs::write(&p, &foreign).unwrap();
         let out = make_marker(&p, &MarkerDraft::default());
         assert!(
-            matches!(out, MarkerOutcome::Kept(ref n) if !n.is_empty()),
+            matches!(out, MarkerOutcome::Kept(ref n) if n.path == p && n.disk_sha256.is_some()),
             "{out:?}"
         );
         assert_eq!(std::fs::read(&p).unwrap(), foreign, "left untouched");
@@ -852,6 +854,7 @@ mod marker {
         let draft = MarkerDraft {
             rgb: [10, 20, 30],
             roughness: None,
+            ..Default::default()
         };
         assert_eq!(make_marker(&p, &draft), MarkerOutcome::Written);
         let b = std::fs::read(&p).unwrap();
@@ -866,6 +869,7 @@ mod marker {
         let draft = MarkerDraft {
             rgb: [0; 3],
             roughness: Some(1.5),
+            ..Default::default()
         };
         assert!(matches!(make_marker(&p, &draft), MarkerOutcome::Failed(_)));
         assert!(!p.exists());
@@ -926,6 +930,7 @@ mod marker {
         m.marker = MarkerDraft {
             rgb: [200, 100, 50],
             roughness: Some(0.5),
+            ..Default::default()
         };
         m.open_marker_dialog();
         let mut h = dialog_harness(m);
@@ -1061,6 +1066,107 @@ mod marker {
         );
         assert!(!d.path().join("textures/cubemaps/marker_e.dds").exists());
         let _ = PickerPurpose::MakeMarker;
+    }
+
+    /// A model whose Save was kept: the target holds `theirs`, the dialog is open and shows the note.
+    fn kept_model(target: &std::path::Path, theirs: &[u8]) -> AppModel {
+        std::fs::write(target, theirs).unwrap();
+        let mut m = AppModel::placeholder(GuiSettings::default());
+        m.picker.set_backend(fake(Some(target.to_path_buf())));
+        m.marker = MarkerDraft {
+            rgb: [200, 100, 50],
+            roughness: Some(0.5),
+            ..Default::default()
+        };
+        m.open_marker_dialog();
+        assert!(m.pick_marker_file(&egui::Context::default()));
+        wait_picker(&m);
+        m.poll();
+        assert_eq!(m.dialog, Some(Dialog::MakeMarker));
+        m
+    }
+
+    /// Catches a kept dialog with no way forward: the button is missing, or the click writes nothing.
+    #[test]
+    fn a_kept_marker_offers_overwrite() {
+        let d = tempfile::tempdir().unwrap();
+        let target = d.path().join("out_e.dds");
+        let mut h = dialog_harness(kept_model(&target, b"not ours"));
+        h.run();
+        h.get_by_label("Overwrite out_e.dds").click();
+        h.run();
+        let want = marker_bytes([200, 100, 50], alpha_of(Some(0.5)).unwrap());
+        assert_eq!(want.len(), 152);
+        assert_eq!(std::fs::read(&target).unwrap(), want);
+        assert_eq!(h.state().dialog, None);
+    }
+
+    /// Catches a compare-then-`Any`: the approval is the hash the dialog showed, so other bytes are kept.
+    #[test]
+    fn overwrite_marker_refuses_a_file_changed_since() {
+        let d = tempfile::tempdir().unwrap();
+        let target = d.path().join("out_e.dds");
+        let mut m = kept_model(&target, b"not ours");
+        std::fs::write(&target, b"edited after the note").unwrap();
+        let e = m.overwrite_marker().unwrap_err();
+        assert!(e.contains("changed since you chose"), "{e}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"edited after the note");
+        assert_eq!(m.dialog, Some(Dialog::MakeMarker), "still open");
+    }
+
+    /// Catches an approval checked once and then dropped: the file changes between the check and the swap.
+    #[test]
+    fn a_file_replaced_during_the_overwrite_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let target = d.path().join("out_e.dds");
+        let mut m = kept_model(&target, b"not ours");
+        let q = target.clone();
+        let _h = engine::publish::on_before_swap(&target, move || {
+            std::fs::write(&q, b"replaced meanwhile").unwrap();
+        });
+        let e = m.overwrite_marker().unwrap_err();
+        assert!(e.contains("changed during the export"), "{e}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"replaced meanwhile");
+        assert_eq!(m.dialog, Some(Dialog::MakeMarker));
+    }
+
+    /// FS-C73: every close drops the kept file at once, and a later overwrite writes nothing.
+    /// Catches a `kept` that survives Cancel, Escape, a Save that writes another file, or a close made elsewhere.
+    #[test]
+    fn every_close_drops_the_kept_file() {
+        for how in ["cancel", "escape", "other file", "closed elsewhere"] {
+            let d = tempfile::tempdir().unwrap();
+            let a = d.path().join("a_e.dds");
+            let mut m = kept_model(&a, b"not ours");
+            let b = d.path().join("b_e.dds");
+            if how == "other file" {
+                m.picker.set_backend(fake(Some(b.clone())));
+                assert!(m.pick_marker_file(&egui::Context::default()));
+                wait_picker(&m);
+                m.poll();
+                assert!(b.exists());
+            }
+            let mut h = dialog_harness(m);
+            match how {
+                "cancel" => {
+                    h.get_by_label("Cancel").click();
+                    h.run();
+                }
+                "escape" => {
+                    h.key_press(egui::Key::Escape);
+                    h.run();
+                }
+                "closed elsewhere" => h.state_mut().dialog = None,
+                _ => {}
+            }
+            assert_eq!(h.state().dialog, None, "{how}");
+            let m = h.state_mut();
+            if how != "closed elsewhere" {
+                assert!(m.marker.kept.is_none(), "{how}: kept after close");
+            }
+            assert!(m.overwrite_marker().is_err(), "{how}");
+            assert_eq!(std::fs::read(&a).unwrap(), b"not ours", "{how}");
+        }
     }
 
     #[test]

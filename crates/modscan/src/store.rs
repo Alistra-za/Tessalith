@@ -3,15 +3,19 @@ use crate::ScanError;
 use nif::path::{PathFlags, TexPath};
 use nif::scan::{NifScan, Shader, ShapeRow};
 use nif::NifError;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// `PRAGMA user_version` of the current schema. Older databases are dropped and rebuilt (the store is a cache).
+/// `PRAGMA user_version` of the current schema. A store of Tessalith's at another version is dropped and rebuilt (the
+/// store is a cache); a database it cannot prove its own is never rebuilt or initialised (Note LY18).
 /// 8: shape.index3d (PGPatcher 3D index, GUI suggestions item 6). 9: 2.0 debloat (Note GJ7), the dead tables and
 /// columns dropped. 10: ARMA skin textures as `alt_tex` rows (Note GO4), so every plugin is read again.
 pub const SCHEMA_VERSION: i64 = 10;
+
+/// `PRAGMA application_id` of a scan database this code wrote ("SDCS"; Note LY18). Not part of the schema version.
+pub const SCAN_APP_ID: i32 = 0x5344_4353;
 
 const SCHEMA: &str = r#"
 CREATE TABLE path   (id INTEGER PRIMARY KEY, p TEXT NOT NULL UNIQUE);
@@ -850,9 +854,10 @@ pub(crate) fn tex_query(key: &TexKey, eff: &str) -> Option<TexQuery> {
 }
 
 /// Exclusive `scan.lock` beside the store file, held for a whole scan (audit 17: a second scan's `delete_unseen`
-/// would wipe the first one's rows) and while a writable open rebuilds the schema. Windows: the file is held open
-/// with share mode 0, so the OS frees it if the process dies. shortcut: no lock off Windows (std `File::try_lock`
-/// needs Rust 1.89, workspace is 1.88); this app ships on Windows only. In-memory stores have no file and skip it.
+/// would wipe the first one's rows) and while `open` creates a store, moves an unreadable one aside or rebuilds the
+/// schema. Windows: the file is held open with share mode 0, so the OS frees it if the process dies. shortcut: no
+/// lock off Windows (std `File::try_lock` needs Rust 1.89, workspace is 1.88); this app ships on Windows only.
+/// In-memory stores have no file and skip it.
 #[allow(dead_code, reason = "held only for its Drop")]
 pub(crate) struct ScanLock(#[cfg(windows)] Option<std::fs::File>);
 
@@ -892,13 +897,343 @@ impl ScanLock {
     }
 }
 
-/// The corrupt-file rebuild could not delete the database (on Windows another handle, such as this app's own open
-/// store, holds it): tell the user how to get past it.
+/// Moving an unreadable database aside failed (on Windows another handle, such as this app's own open store, holds
+/// it): tell the user how to get past it.
 fn cannot_rebuild(e: &std::io::Error) -> ScanError {
     ScanError::Io(std::io::Error::new(
         e.kind(),
-        format!("cannot rebuild the corrupt scan database ({e}): restart the app to rebuild the scan database"),
+        format!("cannot move the unreadable scan database aside ({e}): restart the app to rebuild the scan database"),
     ))
+}
+
+/// The tables and columns (`table(column,…)`, tables by name) of the schemas releases wrote before `application_id`:
+/// 8 (1.x) and 10 (2.0 to 3.2.0). A database whose `application_id` is 0 is Tessalith's only when its own list is
+/// exactly one of these (Note LY18). `the_current_schema_is_known` keeps `SCHEMA`'s list here.
+const KNOWN_SCHEMAS: &[(i64, &str)] = &[
+    (
+        8,
+        "alt_tex(formid,local,plugin_id,model_slot,shape_name,txst_formid,txst_local,idx) \
+         model_ref(formid,local,plugin_id,slot,path_id) \
+         nif_copy(id,path_id,origin_id,size,mtime,crc32,parse_status,bsver,le_mesh,is_derived,source_copy_id,\
+         derive_check,problem) \
+         nif_winner(path_id,copy_id,n_copies) \
+         nif_winner_src(path_id,copy_id) \
+         origin(id,kind,name,root,parent_origin,priority,enabled,derived_by,derived_state) \
+         path(id,p) \
+         pgp_diff(path_id,crc_orig,crc_patched) \
+         placed(plugin_id,base_local,base_formid) \
+         plugin(id,name,path,size,mtime,lo_index,light,flags,masters_json,error_text) \
+         rec(formid,local,plugin_id,sig,edid,owner_ok,txst_flags,decal,hdpt_flags,mato_flags) \
+         rec_inert(formid,reason) \
+         rec_winner(formid,plugin_id,n_overrides) \
+         shape(copy_id,block,name,kind,shader_kind,shader_type,slsf1,slsf2,texset_id,alpha_flags,alpha_threshold,\
+         params,skinned,vertex_desc,num_vertices,num_triangles,index3d) \
+         tex_copy(path_id,origin_id,size,mtime) \
+         tex_raw(copy_id,block,slot,raw,flags) \
+         tex_ref(formid,local,plugin_id,role,path_id) \
+         tex_use(tex_path_id,texset_id,slot) \
+         tex_winner(path_id,origin_id,n_copies) \
+         texset(id,n,t0,t1,t2,t3,t4,t5,t6,t7,t8) \
+         txst_ref(formid,local,plugin_id,role,txst_formid,txst_local) \
+         txst_slot(formid,local,plugin_id,slot,path_id)",
+    ),
+    (
+        10,
+        "alt_tex(formid,local,plugin_id,model_slot,shape_name,txst_formid,txst_local,idx) \
+         model_ref(formid,local,plugin_id,slot,path_id) \
+         nif_copy(id,path_id,origin_id,size,mtime,parse_status,bsver,le_mesh,is_derived,source_copy_id,problem) \
+         nif_winner(path_id,copy_id,n_copies) \
+         nif_winner_src(path_id,copy_id) \
+         origin(id,kind,name,root,parent_origin,priority,enabled,derived_by,derived_state) \
+         path(id,p) \
+         plugin(id,name,path,size,mtime,lo_index,light,flags,masters_json,error_text) \
+         rec(formid,local,plugin_id,sig,edid,owner_ok,txst_flags,decal,mato_flags) \
+         rec_winner(formid,plugin_id,n_overrides) \
+         shape(copy_id,block,name,kind,shader_kind,shader_type,slsf1,slsf2,texset_id,alpha_flags,alpha_threshold,\
+         params,skinned,vertex_desc,num_vertices,num_triangles,index3d) \
+         tex_raw(copy_id,block,slot,raw,flags) \
+         tex_use(tex_path_id,texset_id,slot) \
+         tex_winner(path_id,origin_id,n_copies) \
+         texset(id,n,t0,t1,t2,t3,t4,t5,t6,t7,t8) \
+         txst_slot(formid,local,plugin_id,slot,path_id)",
+    ),
+];
+
+/// `c`'s tables and their columns, in the form of [`KNOWN_SCHEMAS`]. Reads only.
+fn table_list(c: &Connection) -> rusqlite::Result<String> {
+    let mut st = c.prepare(
+        "SELECT m.name, p.name FROM sqlite_master AS m, pragma_table_info(m.name) AS p \
+         WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%' ORDER BY m.name, p.cid",
+    )?;
+    let mut rows = st.query([])?;
+    let mut out = String::new();
+    let mut table: Option<String> = None;
+    while let Some(r) = rows.next()? {
+        let (t, col): (String, String) = (r.get(0)?, r.get(1)?);
+        if table.as_deref() == Some(t.as_str()) {
+            out.push(',');
+        } else {
+            if table.is_some() {
+                out.push_str(") ");
+            }
+            out.push_str(&t);
+            out.push('(');
+            table = Some(t);
+        }
+        out.push_str(&col);
+    }
+    if table.is_some() {
+        out.push(')');
+    }
+    Ok(out)
+}
+
+/// Whether `c`'s database is Tessalith's scan store (Note LY18): its `application_id` is [`SCAN_APP_ID`], or it is 0
+/// and its tables and columns are exactly a [`KNOWN_SCHEMAS`] entry. Anything else is not. Reads only.
+fn is_ours(c: &Connection) -> rusqlite::Result<bool> {
+    let id: i32 = c.query_row("PRAGMA application_id", [], |r| r.get(0))?;
+    Ok(match id {
+        SCAN_APP_ID => true,
+        0 => {
+            let t = table_list(c)?;
+            KNOWN_SCHEMAS.iter().any(|(_, k)| *k == t)
+        }
+        _ => false,
+    })
+}
+
+/// `path` with `suffix` appended to its file name (`scan.db` + `-wal`).
+fn suffixed(path: &Path, suffix: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+/// Something is at `p` (a file, folder or link), or it cannot be told: only a definite "not found" is absent.
+fn present(p: &Path) -> bool {
+    !matches!(p.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// `path` as a read-only SQLite URI: `file:` + the path with `/` for `\` and `%`, `?`, `#` escaped, + `?mode=ro`.
+fn read_only_uri(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    let mut u = String::from("file:");
+    if s.starts_with(['/', '\\']) {
+        // An empty authority, so a UNC path keeps its two leading slashes.
+        u.push_str("//");
+    }
+    for ch in s.chars() {
+        match ch {
+            '\\' => u.push('/'),
+            '%' => u.push_str("%25"),
+            '?' => u.push_str("%3f"),
+            '#' => u.push_str("%23"),
+            c => u.push(c),
+        }
+    }
+    u.push_str("?mode=ro");
+    u
+}
+
+/// The non-mutating ownership probe of an existing database (Note LY18): a read-only connection, which cannot
+/// checkpoint or delete a foreign WAL. Closed before it returns.
+fn probe(path: &Path) -> Result<bool, ScanError> {
+    let c = Connection::open_with_flags(
+        read_only_uri(path),
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    trace("read-only probe");
+    c.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok(is_ours(&c)?)
+}
+
+/// Seconds since 1970 for bad-set names (a test may set it).
+fn bad_stamp() -> String {
+    #[cfg(feature = "test-hooks")]
+    if let Some(s) = test_hooks::bad_stamp() {
+        return s;
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.map_or(0, |d| d.as_secs()).to_string()
+}
+
+/// The `-wal` and `-shm` beside `path` that are there, and whether the `-wal` may hold committed frames: it is there and
+/// not provably an empty file (a folder, a link or a size that cannot be read counts as frames).
+fn leftovers(path: &Path) -> (Vec<PathBuf>, bool) {
+    let left: Vec<PathBuf> = ["-wal", "-shm"]
+        .iter()
+        .map(|ext| suffixed(path, ext))
+        .filter(|p| present(p))
+        .collect();
+    let wal = suffixed(path, "-wal");
+    (left, present(&wal) && !empty_file(&wal))
+}
+
+/// `p` is a regular file of 0 bytes (not a folder or a link, and its size could be read).
+fn empty_file(p: &Path) -> bool {
+    matches!(p.symlink_metadata(), Ok(m) if m.is_file() && m.len() == 0)
+}
+
+/// A zero-byte database beside a `-wal` that may hold committed frames is [`ScanError::Interrupted`], decided before
+/// any SQLite open: SQLite deletes the WAL of a database with no pages on its first read, read-only included (FS-C124).
+fn empty_beside_frames(path: &Path) -> Result<(), ScanError> {
+    if empty_file(path) {
+        let (left, frames) = leftovers(path);
+        if frames {
+            return Err(ScanError::Interrupted(left));
+        }
+    }
+    Ok(())
+}
+
+/// Moving the leftover `-wal`/`-shm` of an absent database aside failed: tell the user which files and how to get past it.
+fn cannot_move_leftovers(left: &[PathBuf], e: &std::io::Error) -> ScanError {
+    let names: Vec<String> = left.iter().map(|p| p.display().to_string()).collect();
+    ScanError::Io(std::io::Error::new(
+        e.kind(),
+        format!(
+            "cannot move {} aside ({e}): close the program using them, or move them away, then scan again",
+            names.join(", ")
+        ),
+    ))
+}
+
+/// Moves `path`'s set to the first free `<path>.bad-<stamp>-<n>` set: `-wal`, `-shm`, then the database, each with
+/// [`rename_noclobber`]; a member that is not there is skipped, so this also keeps the leftover sidecars of an absent
+/// database. A stem with any member already there is never used.
+fn move_set_aside(path: &Path) -> std::io::Result<()> {
+    const SET: [&str; 3] = ["-wal", "-shm", ""];
+    let stamp = bad_stamp();
+    let name = |n: u32, ext: &str| suffixed(path, &format!(".bad-{stamp}-{n}{ext}"));
+    let mut n = 1;
+    while SET.iter().any(|ext| present(&name(n, ext))) {
+        n += 1;
+    }
+    // shortcut: FS-T1 R5 (spec §3.7), a database another program puts at `path` after the probe found it unreadable
+    // is moved aside with the set (kept under the bad-set name, never deleted); closing it needs a handle-based
+    // check right before each move.
+    for ext in SET {
+        let from = suffixed(path, ext);
+        if present(&from) && !rename_noclobber(&from, &name(n, ext))? {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("{} was taken meanwhile", name(n, ext).display()),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Moves `from` to `to` unless something is at `to` (`Ok(false)` then): one `MoveFileExW` without
+/// `MOVEFILE_REPLACE_EXISTING`.
+#[cfg(windows)]
+fn rename_noclobber(from: &Path, to: &Path) -> std::io::Result<bool> {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
+    use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+    let (from_w, to_w) = (HSTRING::from(from), HSTRING::from(to));
+    // SAFETY: both arguments are NUL-terminated UTF-16 strings that live across the call.
+    match unsafe { MoveFileExW(&from_w, &to_w, MOVEFILE_WRITE_THROUGH) } {
+        Ok(()) => Ok(true),
+        Err(e)
+            if e.code() == ERROR_ALREADY_EXISTS.to_hresult()
+                || e.code() == ERROR_FILE_EXISTS.to_hresult() =>
+        {
+            Ok(false)
+        }
+        // A Win32 error keeps its own code, so the message names it ("used by another process").
+        Err(e) if (e.code().0 as u32) >> 16 == 0x8007 => {
+            Err(std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF))
+        }
+        Err(e) => Err(std::io::Error::other(e)),
+    }
+}
+
+#[cfg(not(windows))]
+fn rename_noclobber(from: &Path, to: &Path) -> std::io::Result<bool> {
+    // shortcut: no no-replace move off Windows here, so a file that appears after this check is replaced; this app
+    // ships on Windows only.
+    if present(to) {
+        return Ok(false);
+    }
+    std::fs::rename(from, to).map(|()| true)
+}
+
+/// Seams of `Store::open` for `tests/store_foreign.rs` (Note LY18). Per thread: each test runs `open` on its own.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub mod test_hooks {
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    type Hook = Box<dyn FnOnce(&Path)>;
+    thread_local! {
+        static TRACE: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+        static BEFORE_PUBLISH: RefCell<Option<Hook>> = const { RefCell::new(None) };
+        static AFTER_PROBE: RefCell<Option<Hook>> = const { RefCell::new(None) };
+        static BEFORE_RECOVERY_LOCK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+        static BAD_STAMP: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    /// The steps `open` took on this thread since the last call, in order.
+    pub fn take_open_trace() -> Vec<&'static str> {
+        TRACE.with(|t| std::mem::take(&mut *t.borrow_mut()))
+    }
+
+    /// Runs once, with the database path, right before the next new database is published at it.
+    pub fn set_before_publish(f: impl FnOnce(&Path) + 'static) {
+        BEFORE_PUBLISH.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+    }
+
+    /// Runs once, with the database path, between the next read-only probe that finds it Tessalith's and the
+    /// writable open (FS-T1 R5).
+    pub fn set_after_probe(f: impl FnOnce(&Path) + 'static) {
+        AFTER_PROBE.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+    }
+
+    /// Runs once, with the database path, between the next open that finds it unreadable and taking the scan lock to
+    /// move it aside (another process may act in that gap).
+    pub fn set_before_recovery_lock(f: impl FnOnce(&Path) + 'static) {
+        BEFORE_RECOVERY_LOCK.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+    }
+
+    /// The `<stamp>` of the next bad-set names on this thread, instead of the clock.
+    pub fn set_bad_stamp(stamp: &str) {
+        BAD_STAMP.with(|s| *s.borrow_mut() = Some(stamp.to_string()));
+    }
+
+    pub(super) fn trace(step: &'static str) {
+        TRACE.with(|t| t.borrow_mut().push(step));
+    }
+
+    pub(super) fn before_publish(db: &Path) {
+        if let Some(f) = BEFORE_PUBLISH.with(|h| h.borrow_mut().take()) {
+            f(db);
+        }
+    }
+
+    pub(super) fn after_probe(db: &Path) {
+        if let Some(f) = AFTER_PROBE.with(|h| h.borrow_mut().take()) {
+            f(db);
+        }
+    }
+
+    pub(super) fn before_recovery_lock(db: &Path) {
+        if let Some(f) = BEFORE_RECOVERY_LOCK.with(|h| h.borrow_mut().take()) {
+            f(db);
+        }
+    }
+
+    pub(super) fn bad_stamp() -> Option<String> {
+        BAD_STAMP.with(|s| s.borrow().clone())
+    }
+}
+
+fn trace(_step: &'static str) {
+    #[cfg(feature = "test-hooks")]
+    test_hooks::trace(_step);
 }
 
 /// How long a writable open waits for a running scan before giving up with `ScanError::Busy`.
@@ -915,33 +1250,136 @@ impl Store {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir)?;
         }
-        match Self::open_rw(path) {
-            // Ruling R4: the store is a cache; a file SQLite cannot read (power loss during synchronous = OFF) is rebuilt.
-            Err(ScanError::Db(e))
-                if matches!(
-                    e.sqlite_error_code(),
-                    Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
-                ) =>
-            {
-                let lock = ScanLock::take(path.to_str(), OPEN_LOCK_WAIT)?;
-                for ext in ["", "-wal", "-shm"] {
-                    match std::fs::remove_file(format!("{}{ext}", path.display())) {
-                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                            return Err(cannot_rebuild(&e))
-                        }
-                        _ => {}
-                    }
-                }
-                drop(lock);
-                Self::open_rw(path)
-            }
-            r => r,
+        // Ruling R4: the store is a cache; a file SQLite cannot read (power loss during synchronous = OFF, or not a
+        // database at all) is moved aside with its sidecars, never deleted (Note LY18), and a new store is built.
+        let unreadable = |r: &Result<Store, ScanError>| {
+            matches!(r, Err(ScanError::Db(e)) if matches!(
+                e.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+            ))
+        };
+        let r = Self::open_owned(path, false);
+        if !unreadable(&r) {
+            return r;
         }
+        #[cfg(feature = "test-hooks")]
+        test_hooks::before_recovery_lock(path);
+        let _lock = ScanLock::take(path.to_str(), OPEN_LOCK_WAIT)?;
+        // Decided again under the lock, as create and rebuild are (FS-C124): another open may have moved the file
+        // aside and built a store meanwhile, and that store is opened, not moved.
+        let r = Self::open_owned(path, true);
+        if !unreadable(&r) {
+            return r;
+        }
+        move_set_aside(path).map_err(|e| cannot_rebuild(&e))?;
+        Self::open_owned(path, true)
     }
 
-    fn open_rw(path: &Path) -> Result<Store, ScanError> {
-        let conn = Connection::open(path)?;
+    /// `open` without the unreadable-file recovery. Ownership (Note LY18) is decided by the read-only probe, then again
+    /// on the writable connection before any pragma; an absent database is built beside `path` and published there.
+    /// `locked`: the caller holds the scan lock, so creating and rebuilding do not take it again.
+    fn open_owned(path: &Path, locked: bool) -> Result<Store, ScanError> {
+        empty_beside_frames(path)?;
+        if empty_file(path) && !leftovers(path).0.is_empty() {
+            // Beside sidecars without frames a zero-byte file is not opened either (FS-C124): the probe would find
+            // it foreign anyway.
+            return Err(ScanError::Foreign(path.to_path_buf()));
+        }
+        if !present(path) {
+            let _lock = if locked {
+                None
+            } else {
+                Some(ScanLock::take(path.to_str(), OPEN_LOCK_WAIT)?)
+            };
+            if !present(path) {
+                let (left, frames) = leftovers(path);
+                if frames {
+                    return Err(ScanError::Interrupted(left));
+                }
+                if !left.is_empty() {
+                    // No committed frames: what a read-only close leaves (`sdc uv`), kept under a new bad-set name.
+                    move_set_aside(path).map_err(|e| cannot_move_leftovers(&left, &e))?;
+                }
+                Self::create(path)?;
+            }
+        }
+        if !probe(path)? {
+            return Err(ScanError::Foreign(path.to_path_buf()));
+        }
+        #[cfg(feature = "test-hooks")]
+        test_hooks::after_probe(path);
+        // shortcut: FS-T1 R5 (spec §3.7), a database another program swaps in at `path` between the probe and this
+        // open is refused by the re-check below before any pragma, but opening and closing it writable may checkpoint
+        // its WAL; closing that needs SQLite to open a file by handle.
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        trace("writable open");
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        if !is_ours(&conn)? {
+            return Err(ScanError::Foreign(path.to_path_buf()));
+        }
+        trace("ownership re-check");
+        Self::init(conn, locked)
+    }
+
+    /// Builds a new store at a fresh `<path>.new-<n>` (schema, version and id in one transaction) and publishes it at
+    /// `path` with [`rename_noclobber`], so `path` is never opened with `SQLITE_OPEN_CREATE`. A file that took `path`
+    /// meanwhile is moved aside, never opened, and the publish is retried once; a second loss is `Foreign`. Runs under
+    /// the scan lock.
+    fn create(path: &Path) -> Result<(), ScanError> {
+        let mut n = 1;
+        let new = loop {
+            let new = suffixed(path, &format!(".new-{n}"));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&new)
+            {
+                Ok(_) => break new,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+                Err(e) => return Err(e.into()),
+            }
+        };
+        let r = Self::publish_new(path, &new);
+        if r.is_err() {
+            // Created exclusively above and never published, so it is ours (as `write_atomic`'s temp, Note LY16).
+            let _ = std::fs::remove_file(&new);
+        }
+        r
+    }
+
+    fn publish_new(path: &Path, new: &Path) -> Result<(), ScanError> {
+        {
+            let c = Connection::open_with_flags(
+                new,
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?;
+            let tx = c.unchecked_transaction()?;
+            tx.execute_batch(SCHEMA)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.pragma_update(None, "application_id", SCAN_APP_ID)?;
+            tx.commit()?;
+            c.close().map_err(|(_, e)| e)?;
+        }
+        for retry in [false, true] {
+            #[cfg(feature = "test-hooks")]
+            test_hooks::before_publish(path);
+            if rename_noclobber(new, path)? {
+                return Ok(());
+            }
+            if !retry {
+                move_set_aside(path).map_err(|e| cannot_rebuild(&e))?;
+            }
+        }
+        Err(ScanError::Foreign(path.to_path_buf()))
+    }
+
+    /// The pragmas, then the rebuild of another version, on a connection whose database is proven Tessalith's.
+    /// `locked`: the caller holds the scan lock already.
+    fn init(conn: Connection, locked: bool) -> Result<Store, ScanError> {
+        trace("first pragma");
         let _: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         // Spec §2 step 6: temp tables in memory, a 64 MB page cache, 256 MB of memory-mapped reads.
@@ -953,11 +1391,19 @@ impl Store {
         let mut v = v;
         if v != SCHEMA_VERSION {
             // A running scan owns the schema: wait for it (Busy after a while) and look again under the lock.
-            _lock = Some(ScanLock::take(conn.path(), OPEN_LOCK_WAIT)?);
+            if !locked {
+                _lock = Some(ScanLock::take(conn.path(), OPEN_LOCK_WAIT)?);
+            }
             v = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         }
-        if v != SCHEMA_VERSION {
-            // The store is a cache: any other version is dropped and rebuilt.
+        if v == SCHEMA_VERSION {
+            // A store 3.2.0 or earlier wrote (proven by its tables) gets the id, so later opens need no table check.
+            let id: i32 = conn.query_row("PRAGMA application_id", [], |r| r.get(0))?;
+            if id != SCAN_APP_ID {
+                conn.pragma_update(None, "application_id", SCAN_APP_ID)?;
+            }
+        } else {
+            // The store is a cache: Tessalith's own store at any other version is dropped and rebuilt.
             let tx = conn.unchecked_transaction()?;
             let tables: Vec<String> = {
                 let mut st = tx.prepare(
@@ -971,6 +1417,7 @@ impl Store {
             }
             tx.execute_batch(SCHEMA)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.pragma_update(None, "application_id", SCAN_APP_ID)?;
             tx.commit()?;
         }
         Ok(Store {
@@ -982,8 +1429,10 @@ impl Store {
 
     /// A connection that never writes database content: no folder or file is created, no WAL switch, and another schema version is
     /// [`ScanError::SchemaVersion`] instead of a rebuild (a scan may be writing the database right now). SQLite may still create `-wal`/`-shm` sidecar files next to a
-    /// WAL-mode database on a read-only open; the database content is never written.
+    /// WAL-mode database on a read-only open; the database content is never written. A zero-byte database beside a
+    /// `-wal` that may hold committed frames is [`ScanError::Interrupted`] without an open (FS-C124).
     pub fn open_read_only(path: &Path) -> Result<Store, ScanError> {
+        empty_beside_frames(path)?;
         let conn = Connection::open_with_flags(
             path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -1777,4 +2226,31 @@ fn nif_row(r: &rusqlite::Row) -> rusqlite::Result<(NifRow, String)> {
         patched_in_game,
     };
     Ok((row, r.get(12)?))
+}
+
+#[cfg(test)]
+mod known_schema_tests {
+    use super::*;
+
+    /// A schema bump that forgot `KNOWN_SCHEMAS` would make every store without the id (3.2.0 and earlier) Foreign.
+    #[test]
+    fn the_current_schema_is_known() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        let want = KNOWN_SCHEMAS
+            .iter()
+            .find(|(v, _)| *v == SCHEMA_VERSION)
+            .map(|(_, t)| *t);
+        assert_eq!(Some(table_list(&c).unwrap().as_str()), want);
+    }
+
+    #[test]
+    fn a_known_table_list_with_one_column_less_is_not_ours() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        assert!(is_ours(&c).unwrap());
+        c.execute_batch("ALTER TABLE tex_raw DROP COLUMN flags")
+            .unwrap();
+        assert!(!is_ours(&c).unwrap());
+    }
 }

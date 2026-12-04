@@ -1,5 +1,6 @@
 //! The view-model (M3a spec §3): all GUI state and logic, no egui types, testable without a window.
 pub mod also;
+pub mod archives;
 pub mod auto_flags;
 mod auto_record;
 mod borrowed_unused;
@@ -71,9 +72,9 @@ use crate::worker::{
 };
 use engine::api::{BatchRequest, CancelToken};
 use engine::codes::Code;
-use engine::config::{AlphaPolicy, GreenConvention, Subtype, Target};
+use engine::config::{AlphaPolicy, GreenConvention, RdoLevel, Subtype, Target};
 use engine::policy::{AcceptSuggestions, SourceStamp};
-use engine::presets::ConfigFile;
+use engine::presets::{default_preset_for, ConfigFile, PresetRegistry};
 use engine::session::{Session, Thumbnail};
 use items::*;
 use serde_json::json;
@@ -92,26 +93,28 @@ pub const EXPORT_WITHOUT_REVIEW_WAIT: &str =
 pub const SIDECAR_ONLY: &str =
     "hash recorded in _sdc/generated.json only: sdc-project.toml is read-only";
 
-/// Note FC14: the note for a hash recorded while `sdc-project.toml` is read-only, from the sidecar write's result.
-fn sidecar_only_note(written: &std::io::Result<()>) -> String {
-    match written {
-        Ok(()) => SIDECAR_ONLY.into(),
-        Err(e) => format!("hash not recorded: {e}"),
-    }
-}
+/// Task 13: another Tessalith held `_sdc/generated.lock` for the whole wait.
+pub const SIDECAR_LOCKED: &str =
+    "hash not recorded: another Tessalith is writing _sdc/generated.json";
+/// Task 13: `_sdc/generated.json` was kept (not readable as JSON, changed meanwhile, a link), and `sdc-project.toml`
+/// holds the hashes.
+pub const SIDECAR_KEPT: &str =
+    "_sdc/generated.json could not be read; hashes recorded in sdc-project.toml only";
+/// Task 13: the same while `sdc-project.toml` is read-only, so no hash is recorded anywhere.
+pub const SIDECAR_KEPT_READ_ONLY: &str =
+    "hash not recorded: _sdc/generated.json could not be read and sdc-project.toml is read-only";
 
 /// How long the "Undid/Redid" note stays in the status line (AG15).
 const UNDO_NOTE_FOR: Duration = Duration::from_secs(5);
 
-/// Whether a warning makes a Problems row (a problem or a note): Warning, Error or Blocking severity. Info lines
-/// stay in the texture's own warnings list only, except the few that `build_problems` names (CHK-GREEN-GUESS,
-/// DERIVE-NIF-SUGGEST).
+/// Whether a warning has a Problems row. The BC3 storage notice is visible as a Note because it explains the
+/// difference between the saved request and the written DDS (Note NH).
 pub fn makes_a_row(w: &engine::codes::Warning) -> bool {
     use engine::codes::Severity;
     matches!(
         w.severity,
         Severity::Warning | Severity::Error | Severity::Blocking
-    )
+    ) || w.code == Code::FmtBc3AsBc1
 }
 
 /// Whether a warning counts toward the amber ⚠ badge and the "Has warnings" filter: a row that is a problem, not a
@@ -459,15 +462,55 @@ pub enum Dialog {
     Error(String),
 }
 
+/// Note LY: an overwrite's approvals: `publish::path_key` of each file to the exact path its row named and the hash
+/// the row showed (FS-C18).
+pub type Approvals = BTreeMap<String, (PathBuf, String)>;
+
+/// Note LY: the NIF-only Overwrite (no project) found no ticked NIF at the open NIF edit's export path.
+pub const NIF_NOT_OPEN: &str =
+    "Nothing was overwritten: the NIF edit open now does not write the ticked NIF. \
+     Open that NIF's edit and press Overwrite again.";
+
+/// Note LY: Overwrite on the not-written list. It is passed as a value through the one export it starts and is never
+/// read by a later one. `approvals` is `OverwriteScope::Approved`'s map: `publish::path_key` of each output to the
+/// exact path the row named and the hash the row showed (FS-C18). `revision` is `project_revision()` at the click.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportIntent {
+    pub approvals: Approvals,
+    pub scope: Option<export_scope::ExportScope>,
+    pub revision: u64,
+}
+
+/// Note LY: what the NIF edits written after an export report. `refused` holds the NIF files they did not write,
+/// `written_paths` the export paths of those they wrote (FS-C122 F4).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NifExportResult {
+    pub written: usize,
+    pub refused: Vec<export::NotWrittenRow>,
+    pub written_paths: Vec<PathBuf>,
+    pub error: Option<String>,
+}
+
 /// How the export continues once the plan in flight has landed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Continue {
     /// R3: Review's Export: the guards and the Review gate again, then the export (undecided textures skipped).
     /// Ruling 3c-35: `scope_rev` is the scope the user confirmed it for; a different one when it runs drops it.
+    /// Note LY: `intent` is the overwrite Review held at the press, moved into this click, so dropping the click
+    /// drops its approvals.
     Review {
         scope_rev: u64,
         nif_paths: Vec<PathBuf>,
+        intent: Option<ExportIntent>,
     },
+}
+
+impl Continue {
+    fn carries_intent(&self) -> bool {
+        match self {
+            Continue::Review { intent, .. } => intent.is_some(),
+        }
+    }
 }
 
 /// What was asked while an export ran: it happens when the export has ended.
@@ -778,20 +821,27 @@ enum FilesSave {
     Stashed,
 }
 
+/// The Settings default below the project. A missing level means it varies by texture type.
+pub(crate) struct InheritedRdo {
+    pub(crate) level: Option<RdoLevel>,
+    pub(crate) source: &'static str,
+}
+
 pub struct AppModel {
     /// The file pickers (Task 6); one dialog at a time, shared with the sub-models.
     pub picker: picker::Picker,
     pub settings: GuiSettings,
     pub settings_path: Option<PathBuf>,
-    /// gui.toml as last loaded or written, and its stamp then (audit item 15); `None`: no merge on the next save.
-    settings_base: Option<(GuiSettings, Option<SourceStamp>)>,
+    /// gui.toml as last loaded or written, and the hash of its bytes then (audit item 15, spec C12); `None`:
+    /// no merge on the next save.
+    settings_base: Option<crate::settings::MergeBase>,
     /// The last gui.toml write error shown (audit item 9: each distinct error is toasted once).
     settings_error: Option<String>,
     /// What the last recovery snapshot was taken at (audit item 11).
     recovery_key: Option<RecoveryKey>,
     /// Note FB5: the restore step on the undo stack (its depth and the `history.pushes` it left, which identify it)
-    /// and the files it restored, for the toast's Undo.
-    crash_restore: Option<(usize, u64, Vec<PathBuf>)>,
+    /// and the recoveries it restored, for the toast's Undo.
+    crash_restore: Option<(usize, u64, Vec<crate::crash_log::RecoveryFound>)>,
     /// Documents that were read-only while a recovery file waited: once fixed and reloaded, the file's age no longer
     /// counts (fixing the document made it newer than the file).
     // shortcut: kept in memory only. Quit, fix the file by hand and relaunch, and the older `.recovery` file is
@@ -884,6 +934,8 @@ pub struct AppModel {
     pub json_editor_popped: bool,
     /// Note JI1: the Settings tab is open (a centre tab, or its own window when popped out, as Presets).
     pub settings_tab_open: bool,
+    /// Refreshed when Settings opens and when a full plan lands while it is open.
+    pub(crate) inherited_rdo: Option<InheritedRdo>,
     pub settings_tab_popped: bool,
     /// Reveal the front centre tab in the main window, including a Selection requested by a popped tool.
     pub reveal_centre: bool,
@@ -971,7 +1023,7 @@ pub struct AppModel {
     pub batch_preset: String,
     /// While set, `edit_docs` changes the documents but neither records a step nor re-plans.
     batch: bool,
-    /// Note LY4: the history merge key of the step a batch records, when a write inside it queued a follow-up
+    /// Note NF4: the history merge key of the step a batch records, when a write inside it queued a follow-up
     /// (`follow_key`); every follow-up of the batch carries it, so each joins the batch's one step.
     batch_merge: Option<String>,
     /// Note JS7 (N-33, N-37, N8-h): the fuzz switch and crash restore skip the shared-alpha follow-on
@@ -1105,7 +1157,7 @@ pub struct AppModel {
     /// Note FC8: clicks and keys that waited one frame for a focused text field to commit (`ui::after_commit`); run
     /// first thing next frame, by `ui::actions::keys`.
     pub after_commit: Vec<AfterCommit>,
-    /// Note FC8 (CP10, LY4): the follow-ups queued for the settled plan, each with the history merge key of the step
+    /// Note FC8 (CP10, NF4): the follow-ups queued for the settled plan, each with the history merge key of the step
     /// that queued it (`history::Follow`): a weighting pick whose own value may have hidden an inherited one, a Format
     /// reset over an own BC1/BC3 weights pick, a preset switch's pins (Note NC5). The settled plan completes them in
     /// that step (`follow_weighting`).
@@ -1113,7 +1165,7 @@ pub struct AppModel {
     /// Note NC5: an earlier switch's unsettled pins, set aside by a later switch (`set_preset`) as `follow` holds them;
     /// an Undo back to that switch queues them again (`requeue_pins`).
     held_pins: Vec<(history::Follow, String)>,
-    /// Note LY4 (final re-review R4): the follow-up merge keys handed out so far (`follow_id`), never reset.
+    /// Note NF4 (final re-review R4): the follow-up merge keys handed out so far (`follow_id`), never reset.
     follow_ids: u64,
     /// Note FI3: a re-encode step's history merge key; the FC1 recording its settled plan makes joins that step.
     reencode_follow: Option<String>,
@@ -1147,6 +1199,9 @@ pub struct AppModel {
     missing_preset_id: Option<String>,
     /// Export was clicked while sources had changed: it starts when the fresh plan arrives.
     export_after_plan: bool,
+    /// Note LY: the overwrite intent of the export `export_after_plan` waits with, taken at delivery. It is set and
+    /// cleared with `export_after_plan`, so no later export can read it.
+    queued_intent: Option<ExportIntent>,
     /// E3: a WHOLE-PROJECT click (the header's Export, the "export" action) waits for the plan in flight, with what it
     /// was made against (ruling 3c-26); no scoped click ever sets it (3c-25). `settle_queued` runs it through
     /// `write_gate` when the plan settles, which compares it before anything else.
@@ -1180,8 +1235,6 @@ pub struct AppModel {
     pending_xpmf: Option<xpmf_json::PendingXpmf>,
     /// The `.csskin.json` files the running export writes afterwards.
     pending_cs_skin: Option<cs_skin_json::PendingCsSkin>,
-    /// C4: Review's answer for the edited PGPatcher JSON, for the running export only (K12).
-    pending_json_answer: Option<review::JsonAnswer>,
     /// Note FC5: the NIF edits Review lists, as `app.rs` hands them over each frame (`MeshesModel::nif_review_rows`).
     pub(crate) nif_rows: Vec<meshes::NifReviewRow>,
     /// Note FC5: Review's Keep/Overwrite for a foreign NIF, for `app.rs` to pass to `MeshesModel::set_nif_answer`.
@@ -1196,6 +1249,12 @@ pub struct AppModel {
     nif_export_queued: Option<Vec<PathBuf>>,
     /// The finished run's approved NIF paths, handed to the app once. An empty list authorizes no files.
     nif_export_due: Option<Vec<PathBuf>>,
+    /// Note LY: an overwrite's approvals (`ExportIntent::approvals`) for `app.rs` to give the NIF edits as Overwrite
+    /// answers (`MeshesModel::approve_nif_overwrites`), and whether the NIF export runs at once (the NIF-only route).
+    nif_approvals: Option<(Approvals, bool)>,
+    /// FS-C122 F1: another Export click discarded the overwrites waiting; `app.rs` calls
+    /// `MeshesModel::drop_nif_approvals`, before it hands over any newer approvals.
+    nif_drop_approvals_request: bool,
     /// Note CN: the last Also export's phase error (CN56), so its end is logged as an error, not a success.
     also_error: Option<String>,
     /// Note FW1: the phases the last Also export ran, each with whether it had failed files or an error. Empty for a
@@ -1303,14 +1362,24 @@ impl AppModel {
         settings_path: Option<PathBuf>,
         session: Arc<Session>,
     ) -> AppModel {
+        AppModel::with_loaded_settings(settings, settings_path, None, session)
+    }
+
+    /// [`AppModel::new`] with the hash of the gui.toml bytes `settings` were loaded from
+    /// ([`GuiSettings::load_hashed`]), which the first merging save starts from (FS-C97). `new` passes none, so its
+    /// first save merges.
+    pub fn with_loaded_settings(
+        settings: GuiSettings,
+        settings_path: Option<PathBuf>,
+        loaded_sha256: Option<String>,
+        session: Arc<Session>,
+    ) -> AppModel {
         let mut m = AppModel::placeholder(settings);
+        // FS-C97: the base is the read that supplied `settings`, never a later one. Without its hash (a file that was
+        // absent, locked at launch (#45) or not read here) the first save merges what the file holds then.
         m.settings_base = settings_path
-            .as_deref()
-            // #45: no stamp when the file could not be read (locked at launch), so the first save merges it.
-            .map(|p| {
-                let read = GuiSettings::load(p).1.is_none();
-                (m.settings.clone(), SourceStamp::of(p).filter(|_| read))
-            });
+            .as_ref()
+            .map(|_| (m.settings.clone(), loaded_sha256));
         m.settings_path = settings_path;
         m.session = Some(session);
         m
@@ -1367,6 +1436,7 @@ impl AppModel {
             presets_popped: false,
             json_editor_popped: false,
             settings_tab_open: false,
+            inherited_rdo: None,
             settings_tab_popped: false,
             reveal_centre: false,
             centre_over_meshes: false,
@@ -1492,6 +1562,7 @@ impl AppModel {
             gpu_max_dim: 16384,
             gpu_available: true,
             export_after_plan: false,
+            queued_intent: None,
             armed: None,
             settled_writes_now: false,
             settled_export_files: 0,
@@ -1506,7 +1577,6 @@ impl AppModel {
             pending_cm: None,
             pending_xpmf: None,
             pending_cs_skin: None,
-            pending_json_answer: None,
             nif_rows: vec![],
             nif_answer_request: None,
             nif_clear_answers_request: false,
@@ -1514,6 +1584,8 @@ impl AppModel {
             nif_diff_request: None,
             nif_export_queued: None,
             nif_export_due: None,
+            nif_approvals: None,
+            nif_drop_approvals_request: false,
             also_error: None,
             also_phases: Vec::new(),
             also_written: None,
@@ -1603,9 +1675,13 @@ impl AppModel {
         self.pending_cm = None;
         self.pending_xpmf = None;
         self.pending_cs_skin = None;
-        self.pending_json_answer = None;
         self.nif_export_queued = None;
+        // Note LY: an export whose NIF edits are dropped here ends now.
+        if std::mem::take(&mut self.export.finish_after_nif) {
+            self.finish_export_result();
+        }
         self.nif_export_due = None;
+        self.nif_approvals = None;
         self.follow.clear();
         self.held_pins.clear();
         self.reencode_follow = None;
@@ -1618,6 +1694,7 @@ impl AppModel {
         self.close_review();
         // An export waiting for a plan of the previous folder no longer applies.
         self.export_after_plan = false;
+        self.queued_intent = None;
         self.disarm_write();
         self.continue_after_plan = None;
         self.last_inputs = None;
@@ -1721,16 +1798,10 @@ impl AppModel {
             return;
         };
         match self.settings.save_merged(&p, &mut self.settings_base) {
-            Ok(kept) => {
+            Ok(saved) => {
                 self.settings_error = None;
-                if let Some(kept) = kept {
-                    self.messages.notify(
-                        messages::Severity::Warning,
-                        format!(
-                            "gui.toml: it could not be read, so it was kept as {} and a new one was written",
-                            kept.display()
-                        ),
-                    );
+                for note in saved.notes() {
+                    self.messages.notify(messages::Severity::Warning, note);
                 }
             }
             Err(e) => {
@@ -1861,17 +1932,7 @@ impl AppModel {
         req.target = None;
         req.recursive = true;
         req.accept = self.accept;
-        req.project_config_inline = Some(if project.read_only() {
-            ConfigFile::default()
-        } else {
-            let mut c = project.config().unwrap_or_default();
-            // AM14: a preset that no longer exists is left out, so the plan runs on the fallback; Note FC1: the
-            // export is blocked by a row until another preset is chosen.
-            if self.missing_preset_id.is_some() {
-                c.preset = None;
-            }
-            c
-        });
+        req.project_config_inline = Some(self.project_config_for_plan(project).unwrap_or_default());
         req.user_config.clone_from(&self.user_config);
         req.user_presets.clone_from(&self.user_presets);
         let (edits, paths) = sets::plan_outputs(self, &sets::views(self), game);
@@ -2054,13 +2115,19 @@ impl AppModel {
             std::mem::take(&mut self.export_after_plan),
             self.continue_after_plan.take(),
         );
+        // Note LY: taken with `export_after_plan`; a dropped click drops it.
+        let intent = self.queued_intent.take();
         let queued = clicked || continued.is_some() || self.armed.is_some();
         if queued && self.dialog_drops_click() {
             self.disarm_write();
+            self.intent_dropped(continued.is_some_and(|c| c.carries_intent()));
+        } else if clicked {
+            // A Review Export that waited beside the click is dropped with its approvals.
+            self.intent_dropped(continued.is_some_and(|c| c.carries_intent()));
+            // Note HF10: through `export_go`; the scope stays (an overwrite's is its own).
+            self.export_go_with(intent);
         } else {
             match continued {
-                // Note HF10: through `export_go`; the scope stays.
-                _ if clicked => self.export_go(),
                 // A plan may still be in flight, or sources changed: the same front half as Review's Export.
                 Some(how) if read => self.continue_review(how),
                 Some(how) => self.run_continue(how),
@@ -2291,6 +2358,7 @@ impl AppModel {
                 self.last_inputs = None;
                 // An export queued behind the cancelled plan has no folder to run on (AG129).
                 self.export_after_plan = false;
+                self.queued_intent = None;
                 self.disarm_write();
                 self.continue_after_plan = None;
                 self.close_review();
@@ -2356,7 +2424,7 @@ impl AppModel {
             || self.votes_pending.is_some()
     }
 
-    /// Note LY4: texture `key`'s landed plan is behind its documents. A follow-up is still queued for it (FC8: the
+    /// Note NF4: texture `key`'s landed plan is behind its documents. A follow-up is still queued for it (FC8: the
     /// full plan's settle writes it), or an edit since the last plan that landed (partial or full) is still planning
     /// and its partial either is out with `key`'s own `[files]` entry among the changed ones, or is not coming (a
     /// global edit, a `NeedsFull`), so every texture waits for the full plan. Otherwise a landed partial is current: it
@@ -2583,6 +2651,7 @@ impl AppModel {
     fn plan_failed(&mut self, f: PlanFailure) {
         self.next_step_pending = false;
         self.export_after_plan = false;
+        self.queued_intent = None;
         self.disarm_write();
         self.continue_after_plan = None;
         // An error naming the user config is not the project's fault; ignoring `sdc.toml` would not help.
@@ -2661,6 +2730,8 @@ impl AppModel {
     /// stops, the JSON/CS/CM files are written or noted, and an error is always logged.
     fn export_ended(&mut self, result: Result<engine::api::BatchSummary, String>) {
         let token = self.export.running.take();
+        // Note LY: this end's result is made final once, after its last producer.
+        self.export.finished = false;
         let cancelled = token.as_ref().is_some_and(|c| c.is_cancelled());
         // Note FC5: a cancelled export writes no NIF edits either (as `finish_json` writes no JSON).
         if cancelled || result.as_ref().is_ok_and(|s| !s.cancelled.is_empty()) {
@@ -2696,17 +2767,9 @@ impl AppModel {
         let mut completed = false;
         match result {
             Ok(summary) => {
-                let sev = if self.also_error.is_some() {
-                    // Note CN: a Vanilla or CM phase failed; the PBR folder is complete, its JSON is still written.
-                    messages::Severity::Error
-                } else if summary.failed > 0 {
-                    messages::Severity::Warning
-                } else {
-                    messages::Severity::Info
-                };
-                if let Some(result) = &self.export.result {
-                    self.messages.notify(sev, export_finished_text(result));
-                }
+                // Note LY: the toast waits for the last producer (`finish_export_result`); an Also export's summary
+                // holds every phase's refusals.
+                self.export.add_engine_rows(&summary.not_written);
                 self.export.notes.extend(export::kept_note(&summary));
                 completed = summary.cancelled.is_empty();
                 self.export.summary = Some(summary);
@@ -2726,7 +2789,8 @@ impl AppModel {
     }
 
     /// After the export: the JSON/CS/CM/XPMF files, the checks summary once, then what was asked while the export ran
-    /// (close, or open another folder), else its error as a dialog.
+    /// (close, or open another folder), else its error as a dialog. The export's result is made final at its end
+    /// (`after_export`).
     fn finish_export(&mut self, completed: bool, failure: Option<String>) {
         // CL19: only a completed export gets the checks line; a cancel logs just "Export finished".
         if let Some(t) = checks::checks_summary(self).filter(|_| completed) {
@@ -2767,8 +2831,16 @@ impl AppModel {
         // Note HF9: an Export set / group ends with its run.
         self.set_scope(None);
         // Note FC5: the run has fully ended (with Also on, after its walk). Opening another folder below clears it.
-        if let Some(paths) = self.nif_export_queued.take() {
-            self.nif_export_due = Some(paths);
+        // Note LY: the result is final now, or, when NIF edits are due, once they report (`nif_export_result`).
+        match self.nif_export_queued.take() {
+            Some(paths) => {
+                self.export.finish_after_nif = !paths.is_empty();
+                self.nif_export_due = Some(paths);
+            }
+            None => self.export.finish_after_nif = false,
+        }
+        if !self.export.finish_after_nif {
+            self.finish_export_result();
         }
         // A user who cancelled the export to leave does not need its error as a dialog.
         if !self.run_after_export() {
@@ -2819,6 +2891,226 @@ impl AppModel {
         }
     }
 
+    /// Note LY: the documents' revisions summed. Each revision comes from one rising counter, so any change to either
+    /// document raises the sum.
+    fn project_revision(&self) -> u64 {
+        let p = self.project.as_ref().map_or(0, ProjectDoc::rev);
+        let s = self
+            .sets_doc
+            .as_ref()
+            .map_or(0, crate::sets_doc::SetsDoc::rev);
+        p.wrapping_add(s)
+    }
+
+    /// Note LY: the project changed since the not-written list was made, so its rows no longer describe what an
+    /// export would do.
+    pub fn not_written_stale(&self) -> bool {
+        self.export
+            .revision_at_end
+            .is_some_and(|r| r != self.project_revision())
+    }
+
+    /// Note LY: Overwrite on the not-written list: the same export again (its scope), approving each ticked row's file
+    /// while it still has the hash the row showed. Refused while an export runs, when no ticked row has a hash, and
+    /// when the project changed since the list was made. The export's own checks and Review run as for any export.
+    pub fn overwrite_not_written(&mut self) -> Result<(), String> {
+        if self.export.running.is_some() {
+            return Err("An export is running.".into());
+        }
+        let selected = |r: &&export::NotWrittenRow| r.selected && r.approvable();
+        let sidecar = |r: &export::NotWrittenRow| matches!(r.kind, export::RowKind::Sidecar { .. });
+        let approvals: BTreeMap<String, (PathBuf, String)> = self
+            .export
+            .not_written
+            .iter()
+            .filter(selected)
+            .filter(|r| !sidecar(r))
+            .filter_map(|r| {
+                let sha = r.entry.disk_sha256.clone()?;
+                let key = engine::publish::path_key(&r.entry.path);
+                Some((key, (r.entry.path.clone(), sha)))
+            })
+            .collect();
+        let sidecar_rows = self
+            .export
+            .not_written
+            .iter()
+            .filter(selected)
+            .filter(|r| sidecar(r))
+            .count();
+        if approvals.is_empty() && sidecar_rows == 0 {
+            return Err("Nothing that can be overwritten is selected.".into());
+        }
+        if self.not_written_stale() {
+            return Err("The project changed since this export; export again to choose".into());
+        }
+        self.overwrite_sidecar_rows();
+        if approvals.is_empty() {
+            return Ok(());
+        }
+        let intent = ExportIntent {
+            approvals,
+            scope: self.export.scope.clone(),
+            revision: self.project_revision(),
+        };
+        // A `Sidecar` row still on the list reaches the export's new list when it starts (`start_export_pass_with`).
+        self.export_go_with(Some(intent));
+        Ok(())
+    }
+
+    /// Task 13: Overwrite on the selected `Sidecar` rows, each straight from its row (no export carries it). A row that
+    /// is written leaves the list; one that is refused again keeps its place with the new reason, hash and staged file;
+    /// one that met the lock or an error keeps its place as it was (FS-C57). The project's own revision moves with the
+    /// write, so the list's is brought along: nothing the user edited changed.
+    fn overwrite_sidecar_rows(&mut self) {
+        use crate::sets_doc::SideWrite;
+        let rows = std::mem::take(&mut self.export.not_written);
+        let mut list = Vec::with_capacity(rows.len());
+        for mut row in rows {
+            let (export::RowKind::Sidecar { pending }, true, Some(sha)) =
+                (&row.kind, row.selected, row.entry.disk_sha256.clone())
+            else {
+                list.push(row);
+                continue;
+            };
+            let pending = pending.clone();
+            let Some(d) = self.sets_doc.as_mut() else {
+                list.push(row);
+                continue;
+            };
+            match d.overwrite_sidecar(&sha, &pending) {
+                Ok(SideWrite::Written | SideWrite::Unchanged) => {}
+                Ok(SideWrite::Refused {
+                    reason,
+                    observation,
+                    pending,
+                    staged_left,
+                }) => {
+                    row.entry.reason = reason;
+                    row.entry.disk_sha256 = match observation {
+                        engine::publish::Observation::Present { sha256 } => Some(sha256),
+                        _ => None,
+                    };
+                    row.entry.staged_left = staged_left;
+                    row.kind = export::RowKind::Sidecar { pending };
+                    row.selected = false;
+                    list.push(row);
+                }
+                Ok(SideWrite::Locked) => {
+                    self.messages
+                        .notify(messages::Severity::Warning, SIDECAR_LOCKED);
+                    list.push(row);
+                }
+                Err(e) => {
+                    self.messages.notify(
+                        messages::Severity::Warning,
+                        format!("_sdc/generated.json not written: {e}"),
+                    );
+                    list.push(row);
+                }
+            }
+        }
+        self.export.replace_not_written(list);
+        self.export.revision_at_end = Some(self.project_revision());
+    }
+
+    /// Note LY: Keep on the not-written list: the files stay as they are and the list is cleared, with a note.
+    pub fn keep_not_written(&mut self) {
+        let n = self.export.keep_not_written();
+        if n > 0 {
+            let note = format!(
+                "Kept {} Tessalith did not write",
+                code_text::counted(n, "file", "files")
+            );
+            self.messages.log(messages::Severity::Info, note.clone());
+            self.export.notes.push(note);
+        }
+    }
+
+    /// Note LY: an intent's approvals as the run's overwrite scope, while the project is still the one the list was
+    /// made for (a project edit since makes them void).
+    fn approved_scope(&self, intent: Option<&ExportIntent>) -> engine::api::OverwriteScope {
+        match intent.filter(|i| i.revision == self.project_revision()) {
+            Some(i) => engine::api::OverwriteScope::Approved(i.approvals.clone()),
+            None => engine::api::OverwriteScope::None,
+        }
+    }
+
+    /// Note LY, FS-C30: another Export click supersedes every export still waiting for a plan: the queued click and
+    /// Review's queued Export are cancelled with their overwrites, so neither runs under the newer click's scope (an
+    /// unchanged scope included), and the overwrite held by Review is dropped. FS-C122 F1: so are the approvals the
+    /// NIF rows hold as answers, unless a running export still owes its NIF edits (its own answers, rule 7.4).
+    fn drop_intents(&mut self) {
+        self.export_after_plan = false;
+        self.queued_intent = None;
+        self.nif_approvals = None;
+        self.nif_drop_approvals_request |= self.nif_export_queued.is_none();
+        let held = self
+            .review
+            .as_mut()
+            .is_some_and(|r| r.intent.take().is_some());
+        let pressed = self.continue_after_plan.take().is_some();
+        self.intent_dropped(held || pressed);
+    }
+
+    /// Note LY: the overwrite Review's preview shows: the one Review holds, or the one its pressed Export carries
+    /// while it waits for a plan.
+    fn review_intent(&self) -> Option<&ExportIntent> {
+        let pressed = match &self.continue_after_plan {
+            Some(Continue::Review { intent, .. }) => intent.as_ref(),
+            None => None,
+        };
+        self.review
+            .as_ref()
+            .and_then(|r| r.intent.as_ref())
+            .or(pressed)
+    }
+
+    /// Note LY: an overwrite was dropped (`dropped`) while Review may be open: its preview is made again without the
+    /// approvals.
+    fn intent_dropped(&mut self, dropped: bool) {
+        if dropped && self.review.is_some() {
+            self.invalidate_currency();
+            self.request_currency();
+        }
+    }
+
+    /// Note LY: the export's not-written list, the project revision and the toast, once per export, after its last
+    /// producer (the engine, the JSON finishers and the Also walk, or the NIF edits Review queued).
+    fn finish_export_result(&mut self) {
+        if std::mem::replace(&mut self.export.finished, true) {
+            return;
+        }
+        // The engine's rows are counted from its events already; the producers after it (the JSON finishers, the NIF
+        // edits) count here, so the result line and the toast hold every refusal.
+        let later = self
+            .export
+            .pending_rows
+            .iter()
+            .filter(|r| r.kind != export::RowKind::Dds)
+            .count();
+        if let Some(result) = self.export.result.as_mut() {
+            result.primary.not_written += later;
+        }
+        self.export.set_not_written();
+        self.export.revision_at_end = Some(self.project_revision());
+        if self.export.error.is_some() {
+            return;
+        }
+        let failed = self.export.summary.as_ref().is_some_and(|s| s.failed > 0);
+        let sev = if self.also_error.is_some() {
+            // Note CN: a Vanilla or CM phase failed; the PBR folder is complete, its JSON is still written.
+            messages::Severity::Error
+        } else if failed {
+            messages::Severity::Warning
+        } else {
+            messages::Severity::Info
+        };
+        if let (Some(result), Some(_)) = (&self.export.result, &self.export.summary) {
+            self.messages.notify(sev, export_finished_text(result));
+        }
+    }
+
     /// An export waits for a plan to land (Export clicked while planning, or a Continue after a re-plan).
     pub fn export_queued(&self) -> bool {
         self.export_after_plan || self.armed.is_some() || self.continue_after_plan.is_some()
@@ -2827,6 +3119,8 @@ impl AppModel {
     /// Export the folder; first the checks that need an answer (M3a spec §2.5). Sources that changed since the plan
     /// are flagged and the plan is made again first, so the export starts from fresh plans (M3a spec §7).
     pub fn export_clicked(&mut self) {
+        // Note LY: another export drops an overwrite still waiting, whatever happens to this click.
+        self.drop_intents();
         // Ruling 3c-37: before the scope is cleared.
         if self.dialog_drops_click() {
             return;
@@ -2843,6 +3137,8 @@ impl AppModel {
 
     /// `header_export_clicked` for the press `press` (ruling 3c-38: the header's button can wait a frame).
     pub fn header_export_pressed(&mut self, press: ExportPress) {
+        // Note LY: another export drops an overwrite still waiting, whatever happens to this click.
+        self.drop_intents();
         // Rulings 3c-32, 3c-37, 3c-38: before the scope of an open scoped Review is cleared.
         if self.press_refused(press) {
             return;
@@ -2987,7 +3283,7 @@ impl AppModel {
             }
             return;
         }
-        // Ruling 3c-18: the JSON state is read fresh, here and nowhere before.
+        // Ruling 3c-18: the filesystem-derived terms are read fresh, here and nowhere before.
         if self.writes_without_review_fresh()
             && (!waited || self.export_files() == self.settled_export_files)
         {
@@ -3058,27 +3354,75 @@ impl AppModel {
     }
     /// `export_clicked` for the scope as it is (Export set / group keeps theirs).
     fn export_go(&mut self) {
-        // Ruling 3c-37.
+        self.export_go_with(None);
+    }
+
+    /// `export_go` carrying an overwrite intent (Note LY): its scope is applied first, then the intent goes as a value
+    /// into the continuation that runs: the queued delivery, Review, the export's start, or with no project the NIF
+    /// edits alone (`overwrite_nifs_only`). Every other return drops it.
+    fn export_go_with(&mut self, intent: Option<ExportIntent>) {
+        // Ruling 3c-37: before the scope changes.
         if self.dialog_drops_click() {
             return;
         }
+        if let Some(i) = &intent {
+            self.set_scope(i.scope.clone());
+        }
         self.status_note = None;
-        if self.root.is_none() || self.refuse_failed_export_plan() {
+        // Review r2 I4: no project, no export but the NIF edits', which an overwrite reaches here.
+        if self.root.is_none() {
+            if let Some(i) = intent {
+                self.overwrite_nifs_only(i.approvals);
+            }
+            return;
+        }
+        if self.refuse_failed_export_plan() {
             return;
         }
         // A plan is in flight (just opened, or an edit): the items on screen are the previous plan's, so the checks
         // wait for the plan that lands (spec §2.6: the button is never silently disabled).
         if self.full_plan_pending() {
             self.export_after_plan = true;
+            self.queued_intent = intent;
             return;
         }
         if self.check_sources() > 0 && self.session.is_some() {
             self.export_after_plan = true;
+            self.queued_intent = intent;
             self.replan();
             return;
         }
         self.expand_scope_hosts();
-        self.export_checks();
+        self.export_checks_with(intent);
+    }
+
+    /// Note LY, Note GH8: an overwrite with no project open. There is no texture run (`start_export_pass` needs a
+    /// project), so it goes to the NIF edits alone, as Review's Export does there (`run_continue`): `app.rs` gives the
+    /// approvals to the open NIF edit as Overwrite answers for the hashes the rows showed and, only when one is its
+    /// own export path, exports it at once (`nif_overwrite_started`).
+    fn overwrite_nifs_only(&mut self, approvals: Approvals) {
+        self.nif_approvals = Some((approvals, true));
+    }
+
+    /// Note LY: `app.rs` gave the NIF-only route's approvals to the open NIF edit; `answered` when one named its export
+    /// path, and the NIF export runs now (its result settles the rows, `nif_export_result`); otherwise nothing is
+    /// written, the rows stay, and Messages say why.
+    pub(crate) fn nif_overwrite_started(&mut self, answered: bool) {
+        if !answered {
+            self.messages
+                .notify(messages::Severity::Warning, NIF_NOT_OPEN);
+        }
+    }
+
+    /// Note LY: an overwrite's approvals for the NIF edits and whether to export them at once (see `nif_approvals`),
+    /// handed to `app.rs` once.
+    pub(crate) fn take_nif_approvals(&mut self) -> Option<(Approvals, bool)> {
+        self.nif_approvals.take()
+    }
+
+    /// FS-C122 F1: whether an Export click discarded the NIF rows' approvals since the last call (`drop_intents`).
+    pub(crate) fn take_nif_drop_approvals(&mut self) -> bool {
+        std::mem::take(&mut self.nif_drop_approvals_request)
     }
 
     /// The guards that stop an export outright, in order: the plan on screen is not the one for these sets, the
@@ -3112,25 +3456,25 @@ impl AppModel {
 
     /// The export checks, then the export itself. C2: a clean project exports without Review; blocks, `export_asks`
     /// pitfalls or undecided textures open Review instead (R1).
-    fn export_checks(&mut self) {
+    /// Note LY: an overwrite intent goes to Review or to the export's start; a stop drops it.
+    fn export_checks_with(&mut self, intent: Option<ExportIntent>) {
         // Error dialog, or blocks: Review.
         if self.export_stopped() {
             return;
         }
-        // R6: an edited PGPatcher JSON is asked about in Review, before the export (C4).
         // Note CN (C1, owner answer 5): a tick opens Review; its Export is the only way to an Also export.
         // Note FB1: no chosen folder is a Review blocker, so the click lists it there instead of writing to `sdc-out`.
         // Note FC5: NIF edits are Review rows; its Export is the only way they are written.
+        // Spec C9: an edited PGPatcher JSON is not a trigger; the export keeps it and lists it as not written.
         if self.nif_rows_written()
             || self.undecided() > 0
-            || self.pgp_json_edited()
             || self.also_runs()
             || self.export_folder_chosen().is_none()
         {
-            self.open_review();
+            self.open_review_with(intent);
             return;
         }
-        self.start_export_pass();
+        self.start_export_pass_with(intent);
     }
 
     /// The plan on screen is not the one for these sets: the inputs the latest plan was requested with differ from
@@ -3289,6 +3633,7 @@ impl AppModel {
         self.replan_with(files_edit, cause);
         if cancel {
             self.export_after_plan = false;
+            self.queued_intent = None;
             self.disarm_write();
             self.status_note = Some(
                 "Export cancelled: the project changed while scan results were loading — click Export again."
@@ -3372,7 +3717,10 @@ impl AppModel {
             Continue::Review {
                 scope_rev,
                 nif_paths,
+                intent,
             } => {
+                // Note LY: every return below that starts no run drops the click's overwrite with it.
+                let carried = intent.is_some();
                 // K4: Review closed (another folder, Reload) drops its queued export.
                 if self.review.is_none() {
                     return;
@@ -3380,6 +3728,7 @@ impl AppModel {
                 // Ruling 3c-35: confirmed for one scope; the header's Review (or Export set) changed it meanwhile.
                 if scope_rev != self.scope_rev {
                     self.scope_moved_dropped();
+                    self.intent_dropped(carried);
                     return;
                 }
                 // Note GH8: no project means no texture run (`start_export_pass` needs one): the NIF export is due now,
@@ -3395,6 +3744,7 @@ impl AppModel {
                             self.status_line = format!("Export not started: {why}");
                             self.messages
                                 .log(messages::Severity::Info, self.status_line.clone());
+                            self.intent_dropped(carried);
                         }
                     }
                     return;
@@ -3404,6 +3754,7 @@ impl AppModel {
                     self.continue_after_plan = Some(Continue::Review {
                         scope_rev,
                         nif_paths,
+                        intent,
                     });
                     return;
                 }
@@ -3411,6 +3762,7 @@ impl AppModel {
                 // checks on), and an edit after the click can add a pitfall, so the guards and the gate run again
                 // on the settled plan (audit 08f-2, Review Focus 1).
                 if self.export_stopped() {
+                    self.intent_dropped(carried);
                     return;
                 }
                 // P9: `sdc.toml`'s writability again, once per Export click.
@@ -3420,14 +3772,19 @@ impl AppModel {
                 }
                 match self.review_gate() {
                     Ok(_) => {
-                        self.start_export_pass();
+                        // Note LY: the overwrite this click carries goes to this run, and only to it.
+                        self.start_export_pass_with(intent);
                         // Note FC5: Review's Export also writes the NIF edits, once the run has ended.
                         self.nif_export_queued = self.export.running.is_some().then_some(nif_paths);
+                        if self.export.running.is_none() {
+                            self.intent_dropped(carried);
+                        }
                     }
                     Err(why) => {
                         self.status_line = format!("Export not started: {why}");
                         self.messages
                             .log(messages::Severity::Info, self.status_line.clone());
+                        self.intent_dropped(carried);
                     }
                 }
             }
@@ -3503,8 +3860,11 @@ impl AppModel {
         self.replan();
     }
 
+    /// The export's request. Note LY, FS-C19: its overwrite scope is the approvals of Review's intent
+    /// (`review_intent`), so Review's preview shows what they do; the run sets its own (`start_export_pass_with`).
     fn export_request(&self) -> Option<BatchRequest> {
         let mut req = self.request()?;
+        req.overwrite = self.approved_scope(self.review_intent());
         req.on_existing = if self.reencode_all {
             engine::api::OnExisting::Reencode
         } else {
@@ -3522,13 +3882,26 @@ impl AppModel {
 
     /// Save first, then consume Re-encode once the pass has its request.
     fn start_export_pass(&mut self) {
+        self.start_export_pass_with(None);
+    }
+
+    /// `start_export_pass` with the overwrite intent of this export (Note LY). Its approvals are used only while the
+    /// project is the one the list was made for, read before the save (a save moves the documents' revisions).
+    fn start_export_pass_with(&mut self, intent: Option<ExportIntent>) {
+        let overwrite = self.approved_scope(intent.as_ref());
         if self.export.running.is_some() || self.save().is_err() {
             return;
         }
         self.expand_scope_hosts();
-        let (Some(session), Some(req)) = (self.session.clone(), self.export_request()) else {
+        let (Some(session), Some(mut req)) = (self.session.clone(), self.export_request()) else {
             return;
         };
+        // Note LY: the JSON finishers publish under the same approvals, after the engine.
+        let approvals = match &overwrite {
+            engine::api::OverwriteScope::Approved(map) => map.clone(),
+            _ => BTreeMap::new(),
+        };
+        req.overwrite = overwrite;
         self.reencode_all = false;
         self.nif_export_queued = None;
         let also = self.also_runs();
@@ -3545,8 +3918,8 @@ impl AppModel {
         self.pending_cm = cm_json::prepare(self);
         self.pending_xpmf = xpmf_json::prepare(self);
         self.pending_cs_skin = cs_skin_json::prepare(self);
-        // R4: the ticks are for this export only. K12: the JSON answer goes with this export, or none does.
-        self.pending_json_answer = self.review.take().and_then(|r| r.json_answer);
+        // R4: the ticks are for this export only.
+        self.review.take();
         self.invalidate_currency();
         self.review_json_cache.take();
         // Note HF9: the textures a partial or excluding run leaves out get no Files row.
@@ -3559,6 +3932,18 @@ impl AppModel {
                 .collect(),
             None => Default::default(),
         };
+        // FS-C57: a `Sidecar` row stays until it is resolved (written, or Keep), however this export started (at once,
+        // through Review or after a plan): it goes onto the new list, where a later refusal adds to it.
+        let sidecar_rows = self
+            .export
+            .not_written
+            .iter()
+            .filter(|r| matches!(r.kind, export::RowKind::Sidecar { .. }))
+            .map(|r| export::NotWrittenRow {
+                selected: false,
+                ..r.clone()
+            })
+            .collect();
         self.export = export::ExportModel {
             primary_keys: self
                 .primary_items()
@@ -3567,6 +3952,9 @@ impl AppModel {
             pace: Some(export::Pace::new(Instant::now())),
             validated: req.validate,
             outside_run,
+            scope: self.export_scope.clone(),
+            approvals,
+            pending_rows: sidecar_rows,
             ..Default::default()
         };
         self.show_tab(bottom::BottomTab::Files);
@@ -3589,8 +3977,6 @@ impl AppModel {
     /// The export ended: write the copies and the JSON of the sets that exported (spec §6.1). Nothing is written
     /// after a cancelled or failed export.
     fn finish_json(&mut self) {
-        // K12: Review's answer is for this export only, whatever happens below.
-        let answer = self.pending_json_answer.take();
         let Some(p) = self.pending_json.take() else {
             return;
         };
@@ -3609,13 +3995,17 @@ impl AppModel {
         }
         self.copy_files(&p);
         let root = p.root.clone();
-        let key = history::record_key(&p.path);
         let shas = self
             .sets_doc
             .as_ref()
-            .map(|d| history::records_at(&d.pgp_json_shas(), &root))
+            .map(|d| history::normalized_records(&d.pgp_json_shas()))
             .unwrap_or_default();
-        let last = self.pgp_record(&root, &p.path);
+        // Spec C1, FS-C31: the claim is the record written for this very file; the legacy single hash names no path,
+        // so it proves nothing here.
+        let recorded = history::record_for(&shas, &p.path).map(str::to_owned);
+        // Note LY, spec C9: the export's approval for this exact path is the only approval, and it alone decides, as in
+        // Review's preview (FS-C35).
+        let approved = json_finish::approved_for(&self.export.approvals, &p.path);
         let named: Vec<String> = vec![p
             .path
             .strip_prefix(&root)
@@ -3637,44 +4027,30 @@ impl AppModel {
         match pbr_export::finish(
             &p,
             &self.export.rows,
-            last.as_deref(),
+            recorded.as_deref(),
+            approved,
             &mut self.export.notes,
         ) {
             pbr_export::Finish::Written(sha) => {
                 self.export.notes.splice(at..at, orphans);
                 self.also_json.push(p.path.clone());
-                self.record_json_sha(&root, &key, &sha)
+                self.record_json_sha(&p.path, &sha)
             }
-            // C4: answered in Review for this very file (same path, same bytes); a file changed since asks again.
-            pbr_export::Finish::Overwrite(text)
-                if answer.as_ref().is_some_and(|a| {
-                    a.path == p.path && a.sha.is_some() && history::sha256_of(&p.path) == a.sha
-                }) =>
-            {
-                if answer.is_some_and(|a| a.overwrite) {
-                    if let Some(sha) = pbr_export::overwrite(&p.path, &text, &mut self.export.notes)
-                    {
-                        self.export.notes.splice(at..at, orphans);
-                        self.also_json.push(p.path.clone());
-                        self.record_json_sha(&root, &key, &sha);
-                    }
-                } else {
-                    self.export.notes.push(format!(
-                        "PGPatcher JSON kept as edited: {}",
-                        p.path.display()
-                    ));
-                }
-            }
-            // Note FC5 (supersedes CA7's question after the export and BV10 08f-6's dialog half): Review waits for
-            // the answer, so an edited file here is one with no answer for these bytes (changed during the export,
-            // or exported without Review). It is kept, with a note; nothing asks after the export.
-            pbr_export::Finish::Overwrite(_) => {
+            // Note LY: a file kept is a not-written row, which the drawer's Overwrite approves; nothing asks before or
+            // after the export (Note FC5, spec C9).
+            pbr_export::Finish::Refused(entry) => {
                 let t = format!(
-                    "PGPatcher JSON not written: {} was edited outside Tessalith and is kept; export again to choose",
+                    "PGPatcher JSON not written: {}; see Not written in the Files tab",
                     p.path.display()
                 );
-                self.messages.notify(messages::Severity::Warning, t.clone());
-                self.export.notes.push(t);
+                self.messages.notify(messages::Severity::Warning, t);
+                self.export.pending_rows.push(export::NotWrittenRow {
+                    kind: export::RowKind::Json {
+                        kind: review::JsonKind::PgPatcher,
+                    },
+                    entry,
+                    selected: false,
+                });
             }
             pbr_export::Finish::Nothing => {}
         }
@@ -3687,56 +4063,195 @@ impl AppModel {
                 p,
                 &self.export.rows,
                 &mut Default::default(),
+                &self.export.approvals,
                 &mut self.export.notes,
+                &mut self.export.pending_rows,
             );
             return;
         };
-        let old = d.copy_shas();
+        // FS-C60: the table is normalized before the copies change it, as the guarded finishers' (`normalized_records`),
+        // so a legacy key the run left alone is no change and never puts back a hash another instance removed.
+        let old = history::normalized_records(&d.copy_shas());
         let mut shas = old.clone();
-        pbr_export::copy_files(p, &self.export.rows, &mut shas, &mut self.export.notes);
-        if shas == old {
+        let done = pbr_export::copy_files(
+            p,
+            &self.export.rows,
+            &mut shas,
+            &self.export.approvals,
+            &mut self.export.notes,
+            &mut self.export.pending_rows,
+        );
+        // FS-C54: as `finish_guarded`, the copies written or adopted are asked of the sidecar.
+        let touched = history::recorded_keys(&shas, &done);
+        let changed = shas != old;
+        if !changed && touched.is_empty() {
             return;
         }
+        self.record_run(crate::sets_doc::HashTable::Copy, &shas, &touched, changed);
+    }
+
+    /// A finisher's record (FS-C53, FS-C54): `shas` in `table`, naming the files the run wrote or adopted (`touched`),
+    /// then its note and the save (`after_record`). `changed`: the run changed a record. A run that changed none can
+    /// still change the document: a re-asserted record it lacked (another instance's, which a sidecar write took into
+    /// memory) reaches it, and is saved as any record.
+    pub(super) fn record_run(
+        &mut self,
+        table: crate::sets_doc::HashTable,
+        shas: &BTreeMap<String, String>,
+        touched: &std::collections::BTreeSet<String>,
+        changed: bool,
+    ) {
         let Some(d) = self.sets_doc.as_mut() else {
             return;
         };
         let was_dirty = d.defer_record_save();
-        let side = d.set_copy_shas(&shas);
-        if d.read_only() {
-            self.export.notes.push(sidecar_only_note(&side));
+        let before = (!changed).then(|| d.text());
+        let changes = d.table_changes(table, shas, touched);
+        let side = d.record_changes(&changes);
+        let changed = changed || before.is_some_and(|t| t != d.text());
+        self.settle_carried(&side, &changes);
+        self.after_record(side, changed, was_dirty);
+    }
+
+    /// FS-C59: a record written to the sidecar resolves the carried `Sidecar` rows of this export path by path: each
+    /// path it recorded or removed leaves every row, and a row left with nothing to record goes. An Overwrite of what
+    /// stays then never merges an older hash over this one. FS-C62: so does one the sidecar already held under the
+    /// lock (`Unchanged`), which verified that the changes are on disk.
+    fn settle_carried(
+        &mut self,
+        side: &std::io::Result<crate::sets_doc::SideWrite>,
+        changes: &crate::sets_doc::SideChanges,
+    ) {
+        use crate::sets_doc::SideWrite;
+        if !matches!(side, Ok(SideWrite::Written | SideWrite::Unchanged)) {
+            return;
+        }
+        self.export
+            .pending_rows
+            .retain_mut(|row| match &mut row.kind {
+                export::RowKind::Sidecar { pending } => {
+                    pending.forget(changes);
+                    !pending.is_empty()
+                }
+                _ => true,
+            });
+    }
+
+    /// After a hash record: its note, then the save of `sdc-project.toml` (`save_hash_record`). FS-C54: a run that
+    /// changed no record (`changed` false) only asked the sidecar for the ones it wrote or adopted; the document is not
+    /// saved then, and a sidecar that already held them adds no note.
+    fn after_record(
+        &mut self,
+        side: std::io::Result<crate::sets_doc::SideWrite>,
+        changed: bool,
+        was_dirty: bool,
+    ) {
+        if !changed {
+            if !matches!(side, Ok(crate::sets_doc::SideWrite::Unchanged)) {
+                self.note_side(side);
+            }
+            return;
+        }
+        if self.note_side(side) {
             return;
         }
         self.save_hash_record(was_dirty);
     }
 
-    /// The hash recorded for Tessalith's last PGPatcher JSON at `path` (#43: per name; a project from before
-    /// per-name records has only the legacy one).
-    fn pgp_record(&self, root: &std::path::Path, path: &std::path::Path) -> Option<String> {
-        let d = self.sets_doc.as_ref()?;
-        let shas = history::records_at(&d.pgp_json_shas(), root);
-        if shas.is_empty() {
-            d.last_json_sha256()
-        } else {
-            shas.get(&history::record_key(path)).cloned()
+    /// What a write of `_sdc/generated.json` says to the user (Task 13): a note, and for a refusal one `Sidecar` row of
+    /// the export's list, which carries what is still to be recorded (a second refusal of the same export adds its
+    /// changes to that row). Returns whether there is no saved copy to make: `sdc-project.toml` is read-only, or the lock
+    /// timed out, which recorded nothing in it (FS-C55).
+    fn note_side(&mut self, side: std::io::Result<crate::sets_doc::SideWrite>) -> bool {
+        use crate::sets_doc::SideWrite;
+        let Some(d) = self.sets_doc.as_ref() else {
+            return false;
+        };
+        let read_only = d.read_only();
+        let locked = matches!(side, Ok(SideWrite::Locked));
+        let path = d.sidecar_path();
+        let note = |notes: &mut Vec<String>, text: String| {
+            if !notes.contains(&text) {
+                notes.push(text);
+            }
+        };
+        match side {
+            Ok(SideWrite::Written | SideWrite::Unchanged) if read_only => {
+                note(&mut self.export.notes, SIDECAR_ONLY.into());
+            }
+            Ok(SideWrite::Written | SideWrite::Unchanged) => {}
+            Ok(SideWrite::Locked) => note(&mut self.export.notes, SIDECAR_LOCKED.into()),
+            Ok(SideWrite::Refused {
+                reason,
+                observation,
+                pending,
+                staged_left,
+            }) => {
+                let text = if read_only {
+                    SIDECAR_KEPT_READ_ONLY
+                } else {
+                    SIDECAR_KEPT
+                };
+                note(&mut self.export.notes, text.into());
+                let entry = engine::publish::NotWritten {
+                    path,
+                    reason,
+                    disk_sha256: match observation {
+                        engine::publish::Observation::Present { sha256 } => Some(sha256),
+                        _ => None,
+                    },
+                    staged_left,
+                };
+                let rows = &mut self.export.pending_rows;
+                let mut pending = Some(pending);
+                for row in rows.iter_mut() {
+                    if let export::RowKind::Sidecar { pending: held } = &mut row.kind {
+                        held.merge(&pending.take().unwrap_or_default());
+                        row.entry = entry.clone();
+                    }
+                }
+                if let Some(pending) = pending {
+                    rows.push(export::NotWrittenRow {
+                        kind: export::RowKind::Sidecar { pending },
+                        entry,
+                        selected: false,
+                    });
+                }
+            }
+            Err(e) if read_only => note(&mut self.export.notes, format!("hash not recorded: {e}")),
+            Err(_) => {}
         }
+        read_only || locked
+    }
+
+    /// The hash recorded for Tessalith's last PGPatcher JSON at `path` (#43: per name), which Review's preview reads.
+    /// Like `finish_json`'s claim it is the per-name record alone (spec C1, FS-C27): the legacy single hash of a
+    /// project from before per-name records names no path, so it proves nothing.
+    fn pgp_record(&self, path: &std::path::Path) -> Option<String> {
+        let d = self.sets_doc.as_ref()?;
+        history::record_for(&history::normalized_records(&d.pgp_json_shas()), path)
+            .map(str::to_owned)
     }
 
     /// Record the hash of the JSON just written and save `sdc-project.toml`, so the record matches the disk. While
     /// the project file is read-only (a bad `sdc-project.toml`, ruling P8) the JSON is still written but no hash is
     /// recorded: the next export then asks before overwriting it.
-    fn record_json_sha(&mut self, root: &std::path::Path, key: &str, sha: &str) {
-        let root = root.to_path_buf();
+    fn record_json_sha(&mut self, path: &std::path::Path, sha: &str) {
         let Some(d) = self.sets_doc.as_mut() else {
             return;
         };
         let was_dirty = d.defer_record_save();
-        // #43: one record per name; audit 08c-1: keyed by `record_key`, and kept when its file is gone.
-        let mut shas = history::records_at(&d.pgp_json_shas(), &root);
-        shas.insert(key.to_string(), sha.to_string());
-        let side = d.set_last_json_sha256(sha).and(d.set_pgp_json_shas(&shas));
+        // #43: one record per name; audit 08c-1: keyed by `record_key`, and kept when its file is gone; FS-C31: under
+        // the exact path written.
+        let mut shas = history::normalized_records(&d.pgp_json_shas());
+        history::put_record(&mut shas, path, sha.to_string());
+        // FS-C54: the file written (or adopted) names its record even when the hash is the same.
+        let touched = history::recorded_keys(&shas, [path]);
+        let changes = d.pgp_changes(&shas, &touched, sha);
+        let side = d.record_changes(&changes);
+        self.settle_carried(&side, &changes);
         // Note FC11 (supersedes P21's next-export ask): a read-only document still gets the sidecar's record.
-        if d.read_only() {
-            self.export.notes.push(sidecar_only_note(&side));
+        if self.note_side(side) {
             return;
         }
         self.save_hash_record(was_dirty);
@@ -3812,6 +4327,11 @@ impl AppModel {
         std::mem::take(&mut self.close_ready)
     }
 
+    /// Shows `path` in Explorer, as Pack's Open folder does (the Archives view's Open folder, Note IL4).
+    pub fn open_in_explorer(&mut self, path: PathBuf) {
+        self.shell.push(shell::ShellRequest::Open(path));
+    }
+
     /// The answer to `Dialog::ExportRunning`: cancel the export and do `action` when it has ended, or keep it running.
     pub fn resolve_export_running(&mut self, action: AfterExport, cancel_and_continue: bool) {
         self.dialog = None;
@@ -3872,6 +4392,9 @@ impl AppModel {
         let paths_changed = self.slot_paths != self.pending_slot_paths;
         self.slot_paths = std::mem::take(&mut self.pending_slot_paths);
         self.target = view.target;
+        if self.settings_tab_open {
+            self.inherited_rdo = self.read_inherited_rdo();
+        }
         self.input_count = view.input_count;
         let old_items = std::mem::replace(&mut self.items, view.items);
         self.request_dds_thumbs();
@@ -4540,7 +5063,7 @@ impl AppModel {
     /// (`panel_forced` rule 3). The latch's `seen` is set whenever it is rewritten, or `observe_panel_selection` would
     /// take the write for a new selection and reset it.
     pub fn go_to_field(&mut self, key: &str, field: &'static str, pass: u64) {
-        // Note LY4: a weighting row stands for both; the texture's format says which one the panel shows.
+        // Note NF4: a weighting row stands for both; the texture's format says which one the panel shows.
         let field = match self.item(key).and_then(|i| i.job.as_ref()) {
             Some(j) if fields::is_weighting(field) => fields::weighting_row(&j.profile),
             _ => field,
@@ -4834,7 +5357,7 @@ impl AppModel {
         });
     }
 
-    /// Note LY4: the history merge key a follow-up queued by this edit joins. Inside a batch that is the batch's one key
+    /// Note NF4: the history merge key a follow-up queued by this edit joins. Inside a batch that is the batch's one key
     /// (its step takes it, `batch_edit`; the first follow-up of the batch picks it, from `own`), else `own`, the key the
     /// edit records its own step with.
     fn follow_key(&mut self, own: String) -> String {
@@ -4845,7 +5368,7 @@ impl AppModel {
         }
     }
 
-    /// Note LY4 (final re-review R4): a merge key for an edit that may queue a follow-up, never handed out twice. Not
+    /// Note NF4 (final re-review R4): a merge key for an edit that may queue a follow-up, never handed out twice. Not
     /// the push count: the automatic cleanup gives a step that had no key one without a push, and the next edit
     /// keyed by the count would then merge into that step.
     fn follow_id(&mut self, what: &str) -> String {
@@ -4865,7 +5388,7 @@ impl AppModel {
     }
 
     /// Note FC8 (CP10): once the plan after a weighting pick settles, the profile shows what the cleared own value
-    /// hid; when the row is still not the pick, the pick is written again over it. Note LY4: a Format reset whose
+    /// hid; when the row is still not the pick, the pick is written again over it. Note NF4: a Format reset whose
     /// inherited format is not BC1 or BC3 drops the own `encoder.bc1_weights`. Note NC5: a preset switch's pins are
     /// written where the new preset gave a source BC6H it cannot take (`preset_pin_line`). Each step's follow-ups are one snapshot
     /// folded into that step (`follow_step`), a bulk or Copy edit's and the automatic cleanup's included. True when any
@@ -5271,11 +5794,12 @@ impl AppModel {
         );
     }
 
-    /// Note FB5: after the documents load, each one's crash `.recovery` file is loaded into it as one Undo step
-    /// (`Restore crash edits`) and a toast says so. An empty or equal file is deleted; a read-only document is left
-    /// alone (the banner names its file). The file itself goes only when the user saves.
+    /// Note FB5: after the documents load, each one's newest crash recovery (Note LY: found through its index, at
+    /// `.recovery` or a fallback name) is loaded into it as one Undo step (`Restore crash edits`) and a toast says so.
+    /// An empty or equal one is discarded by itself (FS-C105); a read-only document is left alone (the banner names its file). The files
+    /// themselves go only when the user saves or takes the restore back.
     pub fn apply_recovery(&mut self) {
-        use crate::crash_log::{discard_recovery, recovery_text, recovery_text_held, Recovery};
+        use crate::crash_log::{discard_chosen, recovery_text, recovery_text_held, Recovery};
         const LABEL: &str = "Restore crash edits";
         self.crash_restore = None;
         let docs = [
@@ -5286,7 +5810,7 @@ impl AppModel {
                 .as_ref()
                 .map(|s| (s.path().to_path_buf(), s.text(), s.read_only())),
         ];
-        let mut found: [Option<(std::path::PathBuf, String)>; 2] = [None, None];
+        let mut found: [Option<(String, crate::crash_log::RecoveryFound)>; 2] = [None, None];
         for (slot, doc) in found.iter_mut().zip(docs) {
             let Some((path, doc_text, read_only)) = doc else {
                 continue;
@@ -5298,9 +5822,18 @@ impl AppModel {
                 continue;
             }
             let held = self.held_recovery.remove(&path);
-            match recovery_text_held(&path, Some(&doc_text), held) {
-                Recovery::Pending(t) => *slot = Some((path, t)),
-                Recovery::Empty => discard_recovery(&path),
+            let Some(rec) = recovery_text_held(&path, held) else {
+                continue;
+            };
+            match rec.kind(&path, Some(&doc_text)) {
+                Recovery::Pending(t) => *slot = Some((t, rec)),
+                // FS-C105: only the empty one goes; older backups the user never saw stay.
+                Recovery::Empty => {
+                    // FS-C111: a file kept under another name, or an index left as it was, is named in the log.
+                    for note in discard_chosen(&rec) {
+                        self.messages.log(messages::Severity::Warning, note);
+                    }
+                }
                 Recovery::None => {}
             }
         }
@@ -5314,16 +5847,16 @@ impl AppModel {
         // Note JS7 (N8-h): the restore reinstates the list as the snapshot recorded it: no unlisting, no follow-on.
         self.automatic_step = Some(AutomaticStep::Recovery);
         self.edit_docs(LABEL, None, false, |p, s| {
-            if let Some((path, t)) = project {
+            if let Some((t, rec)) = project {
                 if p.restore_recovery(&t) {
-                    restored.push(path);
+                    restored.push(rec);
                 }
             }
-            if let Some((path, t)) = sets {
+            if let Some((t, rec)) = sets {
                 let old = s.text();
                 s.restore(&t);
                 if s.text() != old {
-                    restored.push(path);
+                    restored.push(rec);
                 }
             }
         });
@@ -5351,8 +5884,8 @@ impl AppModel {
             })
     }
 
-    /// The restore toast's Undo (Note FB5): takes back the restore step and deletes the `.recovery` files, since the
-    /// user rejected them. Once another edit sits on top of the step it only says so and changes nothing. (A plain
+    /// The restore toast's Undo (Note FB5): takes back the restore step and discards the recoveries it restored (Note
+    /// LY: each file only while it holds the text written), since the user rejected them. Once another edit sits on top of the step it only says so and changes nothing. (A plain
     /// Ctrl+Z keeps the files.)
     pub fn undo_crash_restore(&mut self) {
         let Some((_, _, files)) = self.crash_restore.as_ref() else {
@@ -5368,8 +5901,10 @@ impl AppModel {
         }
         self.crash_restore = None;
         self.undo();
-        for f in files {
-            crate::crash_log::discard_recovery(&f);
+        for rec in &files {
+            for note in crate::crash_log::discard_recovery(rec) {
+                self.messages.log(messages::Severity::Warning, note);
+            }
         }
     }
 
@@ -5399,7 +5934,7 @@ impl AppModel {
             }
         }
         self.apply_snapshot(&c, true);
-        // Note LY4: an Undo before the step's settled plan ran its follow-ups restored a state without them, so the
+        // Note NF4: an Undo before the step's settled plan ran its follow-ups restored a state without them, so the
         // redone step's plan runs them again, folded into the redone step under its key (a follow-up that already ran
         // finds nothing left to do).
         if !c.follow.is_empty() {
@@ -5438,7 +5973,7 @@ impl AppModel {
         self.edit("Format", move |p| {
             p.set_file_value(&k, "format", &json!(f));
             p.set_file_value(&k, "color.tag", &json!(tag));
-            // Notes CP, LY4: a weighting row's weights mean nothing on a format it hides on, so they go with it.
+            // Notes CP, NF4: a weighting row's weights mean nothing on a format it hides on, so they go with it.
             for row in [fields::WEIGHTING, fields::BC1_WEIGHTING] {
                 if !fields::weighting_applies(row, f) {
                     p.clear_file_value(&k, row);
@@ -5487,7 +6022,7 @@ impl AppModel {
                 p.set_file_value(&k, "encoder.bc45_search_radius", &json!(radius));
             });
         }
-        // Notes CP, LY4: a weighting row writes two fields (`fields::weighting_writes`, CP10).
+        // Notes CP, NF4: a weighting row writes two fields (`fields::weighting_writes`, CP10).
         if fields::is_weighting(field) {
             let row = fields::weighting_row_id(field);
             let w = value.as_str().unwrap_or("");
@@ -5512,7 +6047,7 @@ impl AppModel {
                         .is_some_and(|v| v != json!("linear"))
             });
             // Unique per pick, so two picks stay two steps; the follow-up joins this one, or a bulk or Copy batch's step
-            // (Note LY4). Queued before the write, so the step records it (`history::Command::follow`).
+            // (Note NF4). Queued before the write, so the step records it (`history::Command::follow`).
             let own = self.follow_id(row);
             let merge = if hides { self.follow_key(own) } else { own };
             // Note FO4: one entry per texture, so a bulk or copy pick completes every one.
@@ -5583,7 +6118,7 @@ impl AppModel {
         let Some(project) = self.project.as_ref().filter(|p| !p.read_only()) else {
             return;
         };
-        // Note LY4: the inherited format is known once the reset's plan settles; off BC1 and BC3 the own channel pick
+        // Note NF4: the inherited format is known once the reset's plan settles; off BC1 and BC3 the own channel pick
         // then goes, in this step or the batch's (`follow_weighting`). Queued before the write, so the step records it.
         let own = |f| project.file_value(item_key, f).is_some();
         let resets = field == "format" && own("format") && own(fields::BC1_WEIGHTING);
@@ -5606,7 +6141,7 @@ impl AppModel {
             if f == "format" {
                 p.clear_file_value(&k, "color.tag");
             }
-            // A weighting row stands for both of its fields (Notes CP, LY4).
+            // A weighting row stands for both of its fields (Notes CP, NF4).
             if fields::is_weighting(&f) {
                 p.clear_file_value(&k, "encoder.perceptual");
             }
@@ -5696,6 +6231,7 @@ impl AppModel {
 
     /// "Settings…" (Note JI1): open the Settings tab, in front of the centre or in its own window when popped out.
     pub fn open_settings_tab(&mut self) {
+        self.inherited_rdo = self.read_inherited_rdo();
         self.settings_tab_open = true;
         if !self.settings_tab_popped {
             self.centre_tab = CentreTab::Settings;
@@ -5776,7 +6312,7 @@ impl AppModel {
     }
 
     /// Pick the project's preset (`None`: the target's default), one undo step, re-planned. Note NC5 (P1): the step
-    /// queues a `PresetPin` follow-up with each colour texture's landed (format, tag), read at the click even while a
+    /// queues a `PresetPin` follow-up with each colour texture's landed requested pair, read at the click even while a
     /// plan is out (one with no pairs too: it marks the step as a switch, `requeue_pins`); an earlier switch's unsettled
     /// pins no longer apply and are held, for an Undo back to that switch.
     pub fn set_preset(&mut self, id: Option<String>) {
@@ -5788,8 +6324,10 @@ impl AppModel {
             .iter()
             .filter_map(|i| {
                 let p = &i.job.as_ref()?.profile;
-                (p.subtype.category() == engine::config::Category::Color)
-                    .then(|| (i.key.clone(), p.format, p.color.tag))
+                (p.subtype.category() == engine::config::Category::Color).then(|| {
+                    let (format, tag) = fields::requested_pair(p);
+                    (i.key.clone(), format, tag)
+                })
             })
             .collect();
         let earlier = self.take_pins();
@@ -5815,6 +6353,109 @@ impl AppModel {
 
     pub fn set_target(&mut self, t: Target) {
         self.edit("Mode", move |p| p.set_target(t));
+    }
+
+    fn project_config_for_plan(&self, project: &ProjectDoc) -> Result<ConfigFile, String> {
+        if project.read_only() {
+            return Ok(ConfigFile::default());
+        }
+        let mut config = project.config()?;
+        // AM14, FC1: plan with the fallback while the missing preset blocks export.
+        if self.missing_preset_id.is_some() {
+            config.preset = None;
+        }
+        Ok(config)
+    }
+
+    /// Pick the project's Archive size in one undo step.
+    pub fn set_rdo(&mut self, level: RdoLevel) {
+        let Some(project) = self.project.as_ref().filter(|p| !p.read_only()) else {
+            return;
+        };
+        let value = if level.is_off() && self.rdo_set_below_project(project) == Some(false) {
+            None
+        } else {
+            Some(level)
+        };
+        self.edit("Archive size", move |p| p.set_rdo_default(value));
+    }
+
+    fn rdo_set_below_project(&self, project: &ProjectDoc) -> Option<bool> {
+        let (registry, project, user) = self.rdo_layers(project)?;
+        engine::rdo::set_below_project(&registry, self.target, Some(&project), user.as_ref()).ok()
+    }
+
+    fn rdo_layers(
+        &self,
+        project: &ProjectDoc,
+    ) -> Option<(PresetRegistry, ConfigFile, Option<ConfigFile>)> {
+        let user = match self.user_config.as_deref() {
+            Some(path) if path.try_exists().ok()? => Some(ConfigFile::load(path).ok()?),
+            _ => None,
+        };
+        let project = self.project_config_for_plan(project).ok()?;
+        let mut registry = PresetRegistry::builtin().ok()?;
+        if let Some(dir) = &self.user_presets {
+            registry.add_dir(dir);
+        }
+        Some((registry, project, user))
+    }
+
+    fn read_inherited_rdo(&self) -> Option<InheritedRdo> {
+        let (registry, project, user) = self.rdo_layers(self.project.as_ref()?)?;
+        let preset = engine::api::chosen_preset(None, Some(&project), user.as_ref());
+        let chain = registry
+            .chain(
+                preset
+                    .as_deref()
+                    .unwrap_or_else(|| default_preset_for(self.target)),
+            )
+            .ok()?;
+        let read_level = |patch: &serde_json::Value| {
+            let key = patch.pointer("/encoder/rdo")?.as_str()?;
+            fields::RDO_LEVELS
+                .into_iter()
+                .find_map(|(level, id, _)| (key == id).then_some(level))
+        };
+
+        let mut from_user = false;
+        let mut from_preset = false;
+        let mut levels = Subtype::ALL.iter().map(|subtype| {
+            if let Some(level) = user.as_ref().and_then(|user| {
+                user.subtypes
+                    .get(subtype)
+                    .and_then(read_level)
+                    .or_else(|| read_level(&user.defaults))
+            }) {
+                from_user = true;
+                return level;
+            }
+            if let Some(level) = PresetRegistry::layers_of(&chain, *subtype)
+                .iter()
+                .rev()
+                .find_map(|(_, patch)| read_level(patch))
+            {
+                from_preset = true;
+                return level;
+            }
+            RdoLevel::Off
+        });
+        let first = levels.next()?;
+        let mut uniform = true;
+        // Visit every subtype to collect sources, even after two levels differ.
+        for level in levels {
+            uniform &= level == first;
+        }
+        let source = match (from_user, from_preset) {
+            (true, true) => "from user config and preset",
+            (true, false) => "from user config",
+            (false, true) => "from preset",
+            (false, false) => return None,
+        };
+        Some(InheritedRdo {
+            level: uniform.then_some(first),
+            source,
+        })
     }
 
     /// Note JI6: remove unmatched `[files]` entries (ones that name no file in the checked mode) in one undo step, and
@@ -6009,10 +6650,32 @@ impl AppModel {
             return Err(also::EXPORT_RUNNING.into());
         }
         let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
-        let text = std::fs::read_to_string(file).map_err(|e| fail(&e))?;
+        // One read gives the text edited and the hash the write is bound to (spec C12).
+        let bytes = std::fs::read(file).map_err(|e| fail(&e))?;
+        let sha256 = engine::publish::sha256_hex(&bytes);
+        let text = String::from_utf8(bytes).map_err(|e| fail(&e))?;
         let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| fail(&e))?;
         doc.remove("suffix_aliases");
-        engine::dds::write_atomic(file, doc.to_string().as_bytes()).map_err(|e| fail(&e))?;
+        let claim = engine::publish::Claim {
+            approved_sha256: Some(&sha256),
+            ..Default::default()
+        };
+        let read = engine::publish::Observation::Present {
+            sha256: sha256.clone(),
+        };
+        // shortcut: FS-T1 R1 - a write to the preset after publish's re-check and before its move is replaced (spec
+        // §3.7 R1); Windows has no replace-if-unchanged.
+        match engine::publish::publish(file, doc.to_string().as_bytes(), &claim, Some(read)) {
+            Ok(engine::publish::Outcome::Done { .. }) => {}
+            Ok(engine::publish::Outcome::NotWritten(nw)) => {
+                return Err(crate::project::refusal_text(
+                    &nw,
+                    "changed on disk while its aliases were being removed; not written",
+                ))
+            }
+            // `publish` names the file.
+            Err(e) => return Err(e.to_string()),
+        }
         self.replan();
         Ok(())
     }
@@ -6088,9 +6751,11 @@ impl AppModel {
         self.dialog = None;
         // K4, K5: Review and an export queued behind a plan belong to the documents being dropped.
         self.close_review();
-        // Review Focus 2: so does a JSON answer; the running export asks instead (the safe side).
-        self.pending_json_answer = None;
+        // Note LY: so does an overwrite waiting for a plan (Review's went with `close_review`).
         self.export_after_plan = false;
+        self.queued_intent = None;
+        // FS-C44: and a running export's approvals, so its finishers grant by record only (CA17).
+        self.export.approvals.clear();
         self.disarm_write();
         self.continue_after_plan = None;
         self.reset_type_follow();
@@ -6135,8 +6800,10 @@ impl AppModel {
                 self.save_failed(DocKind::SdcToml, &e);
                 return Err(e);
             }
-            // Wave 2 #3: only a user's save holds the recovered edits, so only it drops the `.recovery` file.
-            crate::crash_log::discard_recovery(p.path());
+            // Wave 2 #3: only a user's save holds the recovered edits, so only it drops the recovery files.
+            for note in crate::crash_log::discard_on_save(p.path()) {
+                self.messages.log(messages::Severity::Warning, note);
+            }
             wrote = true;
         }
         if let Some(s) = self.sets_doc.as_mut().filter(|s| s.needs_save()) {
@@ -6147,7 +6814,9 @@ impl AppModel {
                 self.save_failed(DocKind::Project, &e);
                 return Err(e);
             }
-            crate::crash_log::discard_recovery(s.path());
+            for note in crate::crash_log::discard_on_save(s.path()) {
+                self.messages.log(messages::Severity::Warning, note);
+            }
             wrote = true;
         }
         if wrote {
@@ -6179,7 +6848,9 @@ impl AppModel {
                         Ok(()) => {
                             // This confirmation writes only sdc.toml. Its ownership listing may still need Save.
                             p.type_alpha_edit = pending_claim;
-                            crate::crash_log::discard_recovery(p.path());
+                            for note in crate::crash_log::discard_on_save(p.path()) {
+                                self.messages.log(messages::Severity::Warning, note);
+                            }
                         }
                         Err(e) => self.save_failed(which, &e),
                     }
@@ -6201,7 +6872,9 @@ impl AppModel {
                 if overwrite {
                     match s.save(true) {
                         Ok(()) => {
-                            crate::crash_log::discard_recovery(s.path());
+                            for note in crate::crash_log::discard_on_save(s.path()) {
+                                self.messages.log(messages::Severity::Warning, note);
+                            }
                         }
                         Err(e) => self.save_failed(which, &e),
                     }
@@ -6296,30 +6969,12 @@ impl AppModel {
 }
 
 /// Write and hash the image created by Duplicate.
-fn write_copy(mut input: impl std::io::Read, path: &Path) -> std::io::Result<String> {
-    use sha2::{Digest, Sha256};
-    use std::io::{ErrorKind, Write};
-
-    let mut out = std::fs::File::create_new(path)?;
-    let mut hash = Sha256::new();
-    let mut buf = [0; 8192];
-    let copied = loop {
-        let n = match input.read(&mut buf) {
-            Ok(0) => break Ok(hex::encode(hash.finalize())),
-            Ok(n) => n,
-            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) => break Err(e),
-        };
-        if let Err(e) = out.write_all(&buf[..n]) {
-            break Err(e);
-        }
-        hash.update(&buf[..n]);
-    };
-    drop(out);
-    copied.inspect_err(|_| {
-        // shortcut: the path may have been replaced, use handle-owned cleanup once persist_noclobber lands (SC-45).
-        let _ = std::fs::remove_file(path);
-    })
+///
+/// The copy is staged beside `path` and published whole, so a failed read leaves nothing at `path`; a name taken
+/// meanwhile is `AlreadyExists` and the file there is untouched.
+fn write_copy(input: impl std::io::Read, path: &Path) -> std::io::Result<String> {
+    engine::publish::publish_stream(path, input)?
+        .ok_or_else(|| std::io::ErrorKind::AlreadyExists.into())
 }
 
 /// Redo Duplicate only while the original destination is free.
@@ -6379,19 +7034,14 @@ mod tests {
 
     #[test]
     fn undo_keeps_a_replacement_swapped_in_at_the_end_of_duplicate() {
-        use std::io::{self, Read};
-        struct SwapAtEof<'a>(&'a Path);
-        impl Read for SwapAtEof<'_> {
-            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                std::fs::rename(self.0, self.0.with_extension("moved"))?;
-                std::fs::write(self.0, b"foreign")?;
-                Ok(0)
-            }
-        }
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("copy.png");
-        let input = b"image".as_slice().chain(SwapAtEof(&path));
-        let sha256 = write_copy(input, &path).unwrap();
+        let (from, to) = (path.clone(), path.with_extension("moved"));
+        let _hook = engine::publish::on_after_publish(&path, move || {
+            std::fs::rename(&from, &to).unwrap();
+            std::fs::write(&from, b"foreign").unwrap();
+        });
+        let sha256 = write_copy(&b"image"[..], &path).unwrap();
         assert_eq!(
             Some(&sha256),
             history::sha256_of(&path.with_extension("moved")).as_ref()
@@ -6403,6 +7053,30 @@ mod tests {
         };
         assert!(remove_created(&copy).unwrap_err().contains("undo keeps it"));
         assert_eq!(std::fs::read(path).unwrap(), b"foreign");
+    }
+
+    /// The copy is staged beside its name and published whole: while it is read, and after a read fails, nothing is at
+    /// the final name, and no staged file stays.
+    #[test]
+    fn a_failed_copy_leaves_nothing_at_the_final_name() {
+        use std::io::{self, Read};
+        struct SecondCallFails<'a>(&'a Path, u8);
+        impl Read for SecondCallFails<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.1 += 1;
+                if self.1 == 1 {
+                    buf[..5].copy_from_slice(b"first");
+                    return Ok(5);
+                }
+                assert!(!self.0.exists(), "a partial file is at the final name");
+                Err(io::Error::other("read failed halfway"))
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("partial.png");
+        assert!(super::write_copy(SecondCallFails(&path, 0), &path).is_err());
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]
@@ -6954,8 +7628,9 @@ mod tests {
         assert!(m.plan_wait(), "a changed stamp must grey");
     }
 
-    /// A TruePBR rock set exported once, its PGPatcher JSON edited by hand, a setting changed and a second export
-    /// started: the returned model is mid-export; `run_export` drives it.
+    /// A TruePBR rock set exported once, its PGPatcher JSON edited by hand, a setting changed and a second export run,
+    /// which keeps the JSON and lists it; then its row is ticked and Overwrite starts the approved export. The returned
+    /// model is mid-export; `run_export` drives it.
     fn hand_edited_json_and_a_second_export(d: &std::path::Path) -> (AppModel, PathBuf) {
         let root = d.join("textures/landscape");
         std::fs::create_dir_all(&root).unwrap();
@@ -7004,10 +7679,16 @@ mod tests {
         std::fs::write(&p, "{ \"edited\": true }\n").unwrap();
         m.set_json_value("landscape/rock01", "specular_level", Some(json!(0.06)));
         assert!(m.wait_idle(Duration::from_secs(60)));
-        // Note FC5: Review waits for the answer; it is given for the file as it is now.
-        m.export_clicked();
-        m.answer_review_json(true);
-        m.export_from_review();
+        // Spec C9: no Review question; the export keeps the edited JSON and lists it, and the drawer's Overwrite
+        // approves it for the hash its row shows.
+        export(&mut m);
+        assert!(m.wait_idle(Duration::from_secs(120)));
+        assert_eq!(m.export.not_written.len(), 1, "{:?}", m.export.not_written);
+        m.export.not_written[0].selected = true;
+        m.overwrite_not_written().unwrap();
+        if m.review.is_some() {
+            m.export_from_review();
+        }
         assert!(m.export.running.is_some(), "{:?}", m.status_line);
         (m, p)
     }
@@ -7030,10 +7711,11 @@ mod tests {
         }
     }
 
-    /// Note FC5 (supersedes N1, #44 and #48's overwrite question): a JSON edited again during the export has no
-    /// answer for its bytes at the end: it is kept, with a note and a message, and nothing asks after the export.
+    /// Note FC5 (supersedes N1, #44 and #48's overwrite question), Note LY: a JSON edited again during the approved
+    /// export no longer holds the approved bytes at the end: it is kept, listed as not written with a message, and
+    /// nothing asks after the export.
     #[test]
-    fn a_json_edited_during_the_export_is_kept_with_a_note_and_no_dialog() {
+    fn a_json_edited_during_the_export_is_kept_and_listed_with_no_dialog() {
         let d = tempfile::tempdir().unwrap();
         let (mut m, p) = hand_edited_json_and_a_second_export(d.path());
         let again = p.clone();
@@ -7042,13 +7724,280 @@ mod tests {
         });
         assert!(m.dialog.is_none(), "{:?}", m.dialog);
         assert!(std::fs::read_to_string(&p).unwrap().contains("edited"));
-        let note = |t: &str| t.contains("PGPatcher JSON not written");
-        assert!(
-            m.export.notes.iter().any(|n| note(n)),
-            "{:?}",
-            m.export.notes
+        let rows: Vec<_> = m
+            .export
+            .not_written
+            .iter()
+            .map(|r| (r.kind.clone(), r.entry.path.clone(), r.entry.reason.clone()))
+            .collect();
+        let pgp = export::RowKind::Json {
+            kind: review::JsonKind::PgPatcher,
+        };
+        let changed = engine::publish::NotWrittenReason::ChangedSinceApproved;
+        assert_eq!(rows, [(pgp, p.clone(), changed)]);
+        let toast = format!(
+            "PGPatcher JSON not written: {}; see Not written in the Files tab",
+            p.display()
         );
-        assert!(m.messages.entries().any(|e| note(&e.text)));
+        assert!(m.messages.entries().any(|e| e.text == toast));
+    }
+
+    /// Task 13: a read-only `sdc-project.toml` and a sidecar that is not JSON say the hash was not recorded (nothing
+    /// holds it), and Overwrite from the row still writes the pending hashes: it needs no document. Catches the
+    /// writable-document note on a read-only one, and an overwrite that waits for a document it cannot save.
+    #[test]
+    fn the_read_only_note_says_hash_not_recorded() {
+        use crate::sets_doc::SetsDoc;
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(crate::sets_doc::FILE_NAME), "[[sets]\nbroken").unwrap();
+        let mut m = bare_model();
+        m.sets_doc = Some(SetsDoc::open(d.path()));
+        let doc = m.sets_doc.as_mut().unwrap();
+        assert!(doc.read_only(), "guard: the document is read-only");
+        let side = doc.sidecar_path();
+        std::fs::create_dir_all(side.parent().unwrap()).unwrap();
+        std::fs::write(&side, b"{not json").unwrap();
+        let written = doc.set_cs_pbr_shas(&[("a.json".to_string(), "1".to_string())].into());
+        assert!(m.note_side(written), "the document is read-only");
+        assert_eq!(
+            m.export.notes,
+            [SIDECAR_KEPT_READ_ONLY],
+            "the exact read-only note"
+        );
+        assert_eq!(
+            SIDECAR_KEPT_READ_ONLY,
+            "hash not recorded: _sdc/generated.json could not be read and sdc-project.toml is read-only"
+        );
+        assert_eq!(std::fs::read(&side).unwrap(), b"{not json");
+        m.finish_export_result();
+        let [row] = &mut m.export.not_written[..] else {
+            panic!("one row: {:?}", m.export.not_written);
+        };
+        let export::RowKind::Sidecar { pending } = &row.kind else {
+            panic!("a sidecar row: {:?}", row.kind);
+        };
+        assert_eq!(
+            pending.tables["cs_pbr_sha256"]["a.json"].as_deref(),
+            Some("1")
+        );
+        row.selected = true;
+        m.overwrite_not_written().unwrap();
+        let now: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&side).unwrap()).unwrap();
+        assert_eq!(now["cs_pbr_sha256"]["a.json"], "1");
+    }
+
+    /// A model on a writable project in a temp folder whose `_sdc/generated.json` holds `{}`, with a `Sidecar` row
+    /// carried from an earlier export (FS-C57) that lists those bytes and holds the CS PBR records `pending`.
+    fn with_carried_row(d: &std::path::Path, pending: &[(&str, &str)]) -> AppModel {
+        use crate::sets_doc::{SetsDoc, SideChanges};
+        std::fs::write(d.join(crate::sets_doc::FILE_NAME), "[project]\n").unwrap();
+        let mut m = bare_model();
+        m.sets_doc = Some(SetsDoc::open(d));
+        let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+        std::fs::create_dir_all(side.parent().unwrap()).unwrap();
+        std::fs::write(&side, b"{}").unwrap();
+        let table = pending
+            .iter()
+            .map(|(p, h)| (p.to_string(), Some(h.to_string())))
+            .collect();
+        m.export.pending_rows.push(export::NotWrittenRow {
+            kind: export::RowKind::Sidecar {
+                pending: SideChanges {
+                    tables: [("cs_pbr_sha256".to_string(), table)].into(),
+                    last_json_sha256: None,
+                },
+            },
+            entry: engine::publish::NotWritten {
+                path: side,
+                reason: engine::publish::NotWrittenReason::ChangedDuringExport,
+                disk_sha256: Some(engine::publish::sha256_hex(b"{}")),
+                staged_left: None,
+            },
+            selected: false,
+        });
+        m
+    }
+
+    /// FS-C59 (fix round 2): a newer successful record of a path a carried `Sidecar` row still holds takes that path
+    /// out of the row, so the row's Overwrite (refused once, as the file changed since it was listed, then approved
+    /// on the bytes it shows now) records only the other path, and the newer hash survives. Catches a row that keeps
+    /// its old hash and merges it over the newer one.
+    #[test]
+    fn a_newer_record_survives_an_overwrite_of_a_carried_row() {
+        use crate::sets_doc::HashTable;
+        let d = tempfile::tempdir().unwrap();
+        let mut m = with_carried_row(d.path(), &[("a.json", "OLD"), ("b.json", "B")]);
+        let newer: BTreeMap<String, String> = [("a.json".to_string(), "NEW".to_string())].into();
+        m.record_run(HashTable::CsPbr, &newer, &Default::default(), true);
+        m.finish_export_result();
+        let [row] = &m.export.not_written[..] else {
+            panic!("one row: {:?}", m.export.not_written);
+        };
+        let export::RowKind::Sidecar { pending } = &row.kind else {
+            panic!("a sidecar row: {:?}", row.kind);
+        };
+        let left: Vec<&String> = pending.tables["cs_pbr_sha256"].keys().collect();
+        assert_eq!(left, ["b.json"], "the newer record took a.json out");
+        for _ in 0..2 {
+            for r in &mut m.export.not_written {
+                r.selected = true;
+            }
+            m.overwrite_not_written().unwrap();
+        }
+        let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+        let now: serde_json::Value = serde_json::from_slice(&std::fs::read(side).unwrap()).unwrap();
+        assert_eq!(
+            now["cs_pbr_sha256"],
+            serde_json::json!({"a.json": "NEW", "b.json": "B"})
+        );
+        assert!(
+            m.export.not_written.is_empty(),
+            "{:?}",
+            m.export.not_written
+        );
+    }
+
+    /// FS-C62: a record the sidecar already holds under the lock (`SideWrite::Unchanged`: another instance wrote the
+    /// same newer hash) resolves the carried row's path as a write does, so the row's Overwrite never puts the older
+    /// hash back. Catches a row resolved only on `Written`.
+    #[test]
+    fn a_record_the_sidecar_already_holds_resolves_a_carried_row() {
+        use crate::sets_doc::{HashTable, SetsDoc, SideWrite};
+        let d = tempfile::tempdir().unwrap();
+        let mut m = with_carried_row(d.path(), &[("a.json", "OLD"), ("b.json", "B")]);
+        let newer: BTreeMap<String, String> = [("a.json".to_string(), "NEW".to_string())].into();
+        let mut other = SetsDoc::open(d.path());
+        assert!(matches!(
+            other.set_cs_pbr_shas(&newer),
+            Ok(SideWrite::Written)
+        ));
+        let touched = ["a.json".to_string()].into();
+        let changes =
+            m.sets_doc
+                .as_ref()
+                .unwrap()
+                .table_changes(HashTable::CsPbr, &newer, &touched);
+        assert!(
+            matches!(
+                SetsDoc::open(d.path()).record_changes(&changes),
+                Ok(SideWrite::Unchanged)
+            ),
+            "guard: the sidecar already holds it"
+        );
+        m.record_run(HashTable::CsPbr, &newer, &touched, false);
+        m.finish_export_result();
+        let [row] = &m.export.not_written[..] else {
+            panic!("one row: {:?}", m.export.not_written);
+        };
+        let export::RowKind::Sidecar { pending } = &row.kind else {
+            panic!("a sidecar row: {:?}", row.kind);
+        };
+        let left: Vec<&String> = pending.tables["cs_pbr_sha256"].keys().collect();
+        assert_eq!(left, ["b.json"], "the verified record took a.json out");
+        for _ in 0..2 {
+            for r in &mut m.export.not_written {
+                r.selected = true;
+            }
+            m.overwrite_not_written().unwrap();
+        }
+        let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+        let now: serde_json::Value = serde_json::from_slice(&std::fs::read(side).unwrap()).unwrap();
+        assert_eq!(
+            now["cs_pbr_sha256"],
+            serde_json::json!({"a.json": "NEW", "b.json": "B"})
+        );
+    }
+
+    /// FS-C59: a carried row whose every path a newer record wrote is dropped. Catches a row kept with nothing left
+    /// to record.
+    #[test]
+    fn a_carried_row_with_no_paths_left_is_dropped() {
+        use crate::sets_doc::HashTable;
+        let d = tempfile::tempdir().unwrap();
+        let mut m = with_carried_row(d.path(), &[("a.json", "OLD")]);
+        let newer: BTreeMap<String, String> = [("a.json".to_string(), "NEW".to_string())].into();
+        m.record_run(HashTable::CsPbr, &newer, &Default::default(), true);
+        m.finish_export_result();
+        assert!(
+            m.export.not_written.is_empty(),
+            "{:?}",
+            m.export.not_written
+        );
+    }
+
+    /// FS-C54: a run that changed no record still re-asserts the ones it wrote; one the document lacked (another
+    /// instance recorded it, and this instance's sidecar write took it into memory) reaches the document, which is then
+    /// saved like any record. Catches a save skipped because the run changed no record, which leaves the document dirty.
+    #[test]
+    fn a_reasserted_record_that_reaches_the_document_is_saved() {
+        use crate::sets_doc::{HashTable, SetsDoc};
+        let d = tempfile::tempdir().unwrap();
+        let toml = d.path().join(crate::sets_doc::FILE_NAME);
+        std::fs::write(&toml, "[project]\n").unwrap();
+        let mut m = bare_model();
+        m.sets_doc = Some(SetsDoc::open(d.path()));
+        let a: BTreeMap<String, String> = [("a.json".to_string(), "h".to_string())].into();
+        let mut other = SetsDoc::open(d.path());
+        other.set_cs_pbr_shas(&a).unwrap();
+        // Another kind's write takes the other instance's CS PBR record into memory, not into the document.
+        let doc = m.sets_doc.as_mut().unwrap();
+        doc.set_cm_json_shas(&[("c.json".to_string(), "3".to_string())].into())
+            .unwrap();
+        doc.save(false).unwrap();
+        assert_eq!(doc.cs_pbr_shas(), a, "guard: memory holds the record");
+        assert!(!doc.is_dirty(), "guard");
+        // The run adopted `a.json` with the same hash: no record changed, the file was asked again.
+        let recorded = doc.cs_pbr_shas();
+        let touched = ["a.json".to_string()].into();
+        m.record_run(HashTable::CsPbr, &recorded, &touched, false);
+        assert!(
+            !m.sets_doc.as_ref().unwrap().is_dirty(),
+            "the record is saved"
+        );
+        assert!(std::fs::read_to_string(&toml).unwrap().contains("a.json"));
+    }
+
+    /// Fix round 1 minor: a refused sidecar publish that left its staged file gives the `Sidecar` row that file, so the
+    /// drawer can name it. Catches a row made without `staged_left`.
+    #[test]
+    fn a_sidecar_row_names_the_staged_file_left() {
+        use crate::sets_doc::{SetsDoc, SideChanges, SideWrite};
+        let d = tempfile::tempdir().unwrap();
+        let mut m = bare_model();
+        m.sets_doc = Some(SetsDoc::open(d.path()));
+        let left = d.path().join("_sdc").join(".sdc-staged.tmp");
+        m.note_side(Ok(SideWrite::Refused {
+            reason: engine::publish::NotWrittenReason::ChangedDuringExport,
+            observation: engine::publish::Observation::Present { sha256: "h".into() },
+            pending: SideChanges::default(),
+            staged_left: Some(left.clone()),
+        }));
+        m.finish_export_result();
+        let [row] = &m.export.not_written[..] else {
+            panic!("one row: {:?}", m.export.not_written);
+        };
+        assert_eq!(row.entry.staged_left, Some(left));
+        assert!(
+            row.entry.to_string().contains(".sdc-staged.tmp"),
+            "{}",
+            row.entry
+        );
+    }
+
+    /// FS-C55: a lock timeout recorded nothing in a writable `sdc-project.toml`, so the finisher makes no saved copy
+    /// (no save, no "written with the next Save" note); the note says the hash was not recorded. Catches a `note_side`
+    /// that stops the save only for a read-only document.
+    #[test]
+    fn a_lock_timeout_makes_no_saved_copy() {
+        use crate::sets_doc::{SetsDoc, SideWrite};
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(crate::sets_doc::FILE_NAME), "[project]\n").unwrap();
+        let mut m = bare_model();
+        m.sets_doc = Some(SetsDoc::open(d.path()));
+        assert!(!m.sets_doc.as_ref().unwrap().read_only(), "guard");
+        assert!(m.note_side(Ok(SideWrite::Locked)), "no saved copy");
+        assert_eq!(m.export.notes, [SIDECAR_LOCKED]);
     }
 
     /// Note FC5: a cancelled run makes no NIF export due; a run that ended otherwise (here a failure) does.

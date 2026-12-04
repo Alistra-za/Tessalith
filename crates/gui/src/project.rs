@@ -1,9 +1,10 @@
 //! `sdc.toml` as the GUI edits it (M3a spec §5.3–5.4): format-preserving (`toml_edit`), so comments, ordering and
-//! hand-written tables survive. The GUI owns only `target`, `preset`, `[files.*]` and `[inputs]`.
+//! hand-written tables survive. The GUI owns only `target`, `preset`, `[defaults] encoder.rdo`, `[files.*]` and `[inputs]`.
 use engine::codes::Code;
-use engine::config::Target;
+use engine::config::{RdoLevel, Target};
 use engine::policy::SourceStamp;
 use engine::presets::{ConfigFile, ExportConfig};
+use engine::publish::{publish, Claim, NotWritten, NotWrittenReason, Outcome};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -42,6 +43,9 @@ pub(crate) struct TomlFile {
     pub(crate) path: PathBuf,
     pub(crate) doc: DocumentMut,
     disk: Option<SourceStamp>,
+    /// The hash of the bytes last loaded or saved, `None` when there was no file (spec C12): Save replaces the file
+    /// only while it still has them.
+    disk_sha256: Option<String>,
     pub(crate) dirty: bool,
     /// The text last loaded or saved: `restore` compares with it, so an Undo back to it is clean (Note FB3).
     pub(crate) saved_text: String,
@@ -71,7 +75,14 @@ impl TomlFile {
         self.error = None;
         self.doc = DocumentMut::new();
         self.disk = SourceStamp::of(&self.path);
-        match std::fs::read_to_string(&self.path) {
+        // One read gives the text parsed and the hash Save's claim is bound to.
+        let read = std::fs::read(&self.path);
+        self.disk_sha256 = read.as_deref().ok().map(engine::publish::sha256_hex);
+        let text = read.and_then(|b| {
+            String::from_utf8(b)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        });
+        match text {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => self.error = Some(format!("{}: {e}", self.path.display())),
             Ok(text) => match text.parse::<DocumentMut>() {
@@ -142,18 +153,41 @@ impl TomlFile {
         Ok(())
     }
 
-    /// The changed-on-disk check, then the atomic write of `text`, which becomes the saved text.
+    /// The changed-on-disk check (the stamp, a fast pre-check), then `text` published over the file bound to the hash
+    /// of the bytes last loaded or saved (spec C12); `force` replaces whatever is there. A file that changed is
+    /// `ChangedOnDisk`; a link or an unreadable file is an I/O error naming the reason (FS-C90), as Overwrite would be
+    /// refused again. `text` becomes the saved text.
     fn write_text(&mut self, text: String, force: bool) -> Result<(), SaveError> {
         if !force && self.changed_on_disk() {
             return Err(SaveError::ChangedOnDisk);
         }
-        engine::dds::write_atomic(&self.path, text.as_bytes())
-            .map_err(|e| write_error(&self.path, e))?;
+        let claim = Claim {
+            approved_sha256: self.disk_sha256.as_deref().filter(|_| !force),
+            any: force,
+            ..Claim::default()
+        };
+        // shortcut: FS-T1 R1 - a write to the file after publish's re-check and before its move is replaced (spec
+        // §3.7 R1); Windows has no replace-if-unchanged.
+        let (sha256, stamp) = match publish(&self.path, text.as_bytes(), &claim, None) {
+            Ok(Outcome::Done { sha256, stamp, .. }) => (sha256, stamp),
+            Ok(Outcome::NotWritten(nw))
+                if matches!(
+                    nw.reason,
+                    NotWrittenReason::Link | NotWrittenReason::Unreadable(_)
+                ) =>
+            {
+                return Err(SaveError::Io(refusal_text(&nw, "")));
+            }
+            // shortcut: FS-C91 - staged_left is not shown for a project refusal; name it when ChangedOnDisk carries text
+            Ok(Outcome::NotWritten(_)) => return Err(SaveError::ChangedOnDisk),
+            Err(e) => return Err(write_error(&self.path, e)),
+        };
         self.baseline_text.clone_from(&text);
         self.before_switch = None;
         self.user_dirty = false;
         self.saved_text = text;
-        self.disk = SourceStamp::of(&self.path);
+        self.disk = stamp.or_else(|| SourceStamp::of(&self.path));
+        self.disk_sha256 = Some(sha256);
         Ok(())
     }
 }
@@ -711,6 +745,84 @@ impl ProjectDoc {
         self.touch();
     }
 
+    /// The project's Archive size setting, read directly from the editable document.
+    pub fn rdo_default(&self) -> Option<RdoLevel> {
+        let id = self
+            .f
+            .doc
+            .get("defaults")?
+            .get("encoder")?
+            .get("rdo")?
+            .as_str()?;
+        crate::model::fields::RDO_LEVELS
+            .into_iter()
+            .find_map(|(level, key, _)| (key == id).then_some(level))
+    }
+
+    pub fn set_rdo_default(&mut self, level: Option<RdoLevel>) {
+        if self.read_only() {
+            return;
+        }
+        let doc = self.f.doc.as_table_mut();
+        if let Some(level) = level {
+            if let Some(defaults) = sub_table(doc, "defaults", || Item::Table(Table::new())) {
+                if let Some(encoder) = sub_table(defaults, "encoder", || {
+                    let mut table = Table::new();
+                    table.set_dotted(true);
+                    Item::Table(table)
+                }) {
+                    set_value(
+                        encoder,
+                        "rdo",
+                        Value::from(crate::model::fields::rdo_id(level)),
+                    );
+                }
+            }
+        } else if let Some(defaults) = doc.get_mut("defaults").and_then(Item::as_table_like_mut) {
+            let empty_encoder = defaults
+                .get_mut("encoder")
+                .and_then(Item::as_table_like_mut)
+                .is_some_and(|encoder| encoder.remove("rdo").is_some() && encoder.is_empty());
+            if empty_encoder {
+                let encoder = defaults.remove("encoder");
+                let defaults = if defaults.is_empty() {
+                    doc.remove("defaults")
+                } else {
+                    None
+                };
+                // As with the last files entry, move comments off the removed headers to the trailing text.
+                let mut comments = String::new();
+                for table in [defaults, encoder]
+                    .iter()
+                    .flatten()
+                    .filter_map(Item::as_table)
+                {
+                    let decor = table.decor();
+                    if let Some(prefix) = decor
+                        .prefix()
+                        .and_then(|s| s.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        comments.push_str(prefix);
+                    }
+                    if let Some(suffix) = decor
+                        .suffix()
+                        .and_then(|s| s.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        comments.push_str(suffix);
+                        comments.push('\n');
+                    }
+                }
+                if !comments.is_empty() {
+                    comments.push_str(self.f.doc.trailing().as_str().unwrap_or_default());
+                    self.f.doc.set_trailing(comments);
+                }
+            }
+        }
+        self.touch();
+    }
+
     /// The `[files]` table (or inline table), if there is one.
     fn files(&self) -> Option<&dyn TableLike> {
         self.f.doc.get("files")?.as_table_like()
@@ -1263,6 +1375,24 @@ fn without_ext(key: &str) -> Option<&str> {
     let dir_len = key.rfind('/').map_or(0, |i| i + 1);
     let dot = key[dir_len..].rfind('.').filter(|&d| d > 0)?;
     Some(&key[..dir_len + dot])
+}
+
+/// A document write `publish` refused (spec C12): documents stay off the not-written list (P4), so the text names the
+/// file and why. `changed` says how a file that changed since it was read is described; a link or an unreadable file
+/// gives its own reason, and a temporary file left beside it is named.
+pub(crate) fn refusal_text(nw: &NotWritten, changed: &str) -> String {
+    let why = match &nw.reason {
+        NotWrittenReason::Link | NotWrittenReason::Unreadable(_) => nw.reason.to_string(),
+        _ => changed.to_string(),
+    };
+    let text = format!("{} {why}", nw.path.display());
+    match &nw.staged_left {
+        Some(staged) => format!(
+            "{text}; its temporary file {} was left there",
+            staged.display()
+        ),
+        None => text,
+    }
 }
 
 /// A failed write of a project file: a file with the read-only flag says so (Windows refuses to replace it).

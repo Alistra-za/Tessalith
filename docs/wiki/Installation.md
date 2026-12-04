@@ -49,15 +49,15 @@ On Mesa's software Vulkan driver, the GUI opened a two-set project and drew its 
 |---|---|---|
 | `%APPDATA%\sdc\config.toml` | Your user config: default target, preset and overrides for every project. | Yes, you lose those defaults. |
 | `%APPDATA%\sdc\presets\*.toml` | Your own presets. Both programs load them on every run, and skip a file that fails to load. | Yes, you lose the presets. |
-| `%APPDATA%\sdc\gui.toml` | Window and column layout, recent folders, the default export folder, Textures filters, 3D view controls, the scan source, the analysis cache limit. | Yes, the window and the cache limit reset. |
-| `%LOCALAPPDATA%\sdc\scan.db` | The mesh and plugin scan. | Yes, with Tessalith closed. The next scan rebuilds it. |
+| `%APPDATA%\sdc\gui.toml` | Window and column layout, recent folders, the default export folder, Textures filters, 3D view controls, the scan source, the analysis cache limit, the Archives Create tab's exclude rules. | Yes, the window and the cache limit reset. |
+| `%LOCALAPPDATA%\sdc\scan.db` | The mesh and plugin scan. | Yes, with Tessalith closed. The next scan rebuilds it. A reset (after `sdc uv`) or a recovery leaves the old store beside it as `scan.db.bad-*` files, which are safe to delete. |
 | `%LOCALAPPDATA%\sdc\analysis-cache\` | What the GUI learned about each image, so a folder you opened before doesn't decode again. At start it is pruned to the **Analysis cache limit** in the [Settings tab](GUI-Main-Window.md#settings-tab) (Cache): 500 MB unless you change it, about 15,000 textures. The entries unused for longest go first, and a new limit applies the next time Tessalith starts. | Yes. |
 | `%LOCALAPPDATA%\sdc\shader-cache\` | The 3D preview's compiled shaders. | Yes. |
 | `%LOCALAPPDATA%\sdc\logs\` | GUI crash logs, `crash-<date>-<time>.log`. The CLI writes none. | Yes. |
 | `<project>\sdc.toml` | The project config. You or the GUI write it. | It's your project: keep it. |
 | `<project>\sdc-project.toml` | The GUI's set edits ([what's in it](GUI-Sets-Column.md#where-set-edits-are-saved)). | It's your project: keep it. |
-| `sdc.toml.recovery`, `sdc-project.toml.recovery` | Unsaved edits after a crash ([how they come back](Troubleshooting.md#after-a-crash)). | Not until you've opened the folder again. |
-| `<output>\_sdc\manifest.jsonl` | The record of every file written. | Keep it with its output: without it a re-run treats the DDS files as unknown and leaves them alone ([why](Validation-and-Output.md#re-runs-and-if-changed)). |
+| `sdc.toml.recovery`, `sdc-project.toml.recovery`, and their dated copies and `.recovery.index.json` | Unsaved edits after a crash, and Tessalith's record of them ([how they come back](Troubleshooting.md#after-a-crash)). | Not until you've opened the folder again. |
+| `<output>\_sdc\manifest.jsonl` | The record of every file written. | Keep it with its output: without it a re-run treats the DDS files as unknown and leaves them alone ([why](Validation-and-Output.md#files-tessalith-didnt-write)). |
 
 Tessalith never changes your source files. It writes the output folder, the files above, and its own settings. An input rename writes an `[inputs]` alias to `sdc.toml`; an output rename writes PGPatcher **Rename** or `sdc-project.toml`. Files on disk keep their names.
 

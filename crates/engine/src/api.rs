@@ -16,15 +16,16 @@ use crate::group::{
 use crate::image::SourceInfo;
 use crate::load::{load_image_meta, LoadError};
 use crate::manifest::{
-    encode_version, output_key, profile_sha256, recorded_sources, sha256_file, EncoderVersions,
-    Manifest, ManifestEntry, PresetRef, BC1_ENCODE_ID,
+    encode_version, output_key, output_record, profile_sha256, recorded_sources, sha256_file,
+    EncoderVersions, Manifest, ManifestEntry, PresetRef, BC1_ENCODE_ID,
 };
 use crate::overrides::{project_rel, to_patch, FileScopes, KeyForms, Scope, SetOverride};
 use crate::pack;
-use crate::pipeline::{check_in_place, process_file, FileError, FileTracker};
+use crate::pipeline::{check_in_place, process_file, FileError, FileResult, FileTracker};
 use crate::policy::*;
 use crate::presets::*;
 use crate::profile::{self, Stage as Timing};
+use crate::publish::{observe, NotWritten, NotWrittenReason, Observation, Removed, Written};
 use crate::session::{fill_cache_key, pack_cache_key, AnalysisCache, PackEntry};
 use crate::shader::{MeshAlpha, Shader, ShaderPick};
 use crate::suggest::{is_pbr_set, SuggestContext};
@@ -47,14 +48,38 @@ pub use crate::ev_scope::{EvScope, Property, PropertyGroup, PropertyGroups};
 pub enum OnExisting {
     /// Re-encode when the source, a settings field other than a quality target, or the validation verdict changed, or
     /// a quality target rose; keep an output only its encode version or a lower target separates (`--ev` re-encodes
-    /// the first, Note JA) and an output that has no manifest record (`OUT-UNKNOWN-EXISTING`).
+    /// the first, Note JA), an output that has no manifest record (`OUT-UNKNOWN-EXISTING`), and a recorded output
+    /// that is no longer Tessalith's: changed, unproven or unreadable (`OUT-CHANGED-EXISTING`, Note LY). The request's
+    /// `OverwriteScope` writes the last two anyway when it covers them (`--overwrite-foreign`, or an approval of the
+    /// hash the user saw), except a file whose state is unknown (FS-C10).
     #[default]
     IfChanged,
     Skip,
     Overwrite,
-    // Note JA: encode every output that has a manifest record again; keep one without (`OUT-UNKNOWN-EXISTING`), as
-    // `if-changed` does. The GUI's re-encode box; the CLI has no value for it.
+    // Note JA: encode every recorded output that is still Tessalith's again; keep one without a record
+    // (`OUT-UNKNOWN-EXISTING`) and one that is no longer Tessalith's (`OUT-CHANGED-EXISTING`, Note LY), as `if-changed`
+    // does, and write them under the request's `OverwriteScope` as `if-changed` does. The GUI's re-encode box; the CLI
+    // has no value for it.
     Reencode,
+}
+
+/// Which existing outputs that are not Tessalith's a run may write anyway (Note LY). Read only under
+/// `OnExisting::IfChanged` and `Reencode`; `Overwrite` and `Skip` ignore it. A file whose state is unknown (its
+/// metadata or bytes could not be read, FS-C10) is never written through it, and neither is a file that appears where
+/// the verdict found none.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum OverwriteScope {
+    /// Write only what is Tessalith's.
+    #[default]
+    None,
+    /// Also write every output observed present that is not Tessalith's (`--overwrite-foreign`), each re-checked right
+    /// before its write.
+    Foreign,
+    /// Also write each listed output while its bytes still hash to the approved SHA-256, whatever its verdict was. Keyed
+    /// by `publish::path_key(output)`; the value is the exact path the approval was made for (FS-C18) and the hash. An
+    /// output counts as approved only when its path equals that path exactly, with no case or Unicode folding, so a
+    /// different file whose key folds to the same one is not approved. A key naming no output of the run is ignored.
+    Approved(BTreeMap<String, (PathBuf, String)>),
 }
 
 /// The disposition of one scoped, ready primary output under the request's existing-output policy.
@@ -67,6 +92,16 @@ pub enum PreviewVerdict {
         lower_target: bool,
     },
     UnknownExisting,
+    // Note LY: a recorded output whose bytes are not the ones recorded, whose record cannot show they are (no hash, and
+    // a stamp that moved or is missing: P1, FS-C2), that cannot be read, or that appeared where classification found
+    // none: not Tessalith's, so kept under `if-changed` and re-encode.
+    ChangedExisting,
+    // Note LY, FS-C19: an approved output (`OverwriteScope::Approved`) whose bytes, as classification already read
+    // them, no longer hash to the approved SHA-256: kept, as the run keeps it (`ChangedSinceApproved`).
+    ChangedSinceApproved,
+    // Note LY, FS-C19: an approved output the preview did not read (no record, or its stamp matched): written only if
+    // its bytes still hash to the approved SHA-256, which the run checks again at publication.
+    WillWriteIfUnchanged,
     OnExistingSkip,
 }
 
@@ -178,6 +213,9 @@ pub struct BatchRequest {
     /// fill end of a set not listed before its first event, so the summary and events cover only them; an entry with
     /// no set stays. `None` (the CLI, and a whole-project export with nothing left out) writes everything.
     pub write_only: Option<BTreeSet<String>>,
+    /// Note LY: the outputs that are not Tessalith's this run writes anyway (`--overwrite-foreign`, the GUI's
+    /// Overwrite). Not a planning input: left out of `sig_without_files`.
+    pub overwrite: OverwriteScope,
 }
 
 /// What a run does with a texture whose mip 0 adds little detail over mip 1 (`CHK-LOW-DETAIL`).
@@ -242,6 +280,7 @@ impl BatchRequest {
             skip_root: None,
             export_root: None,
             write_only: None,
+            overwrite: OverwriteScope::None,
         };
         r.set_export(export);
         r
@@ -324,6 +363,8 @@ impl BatchRequest {
             export_root,
             // Note HF9: the run's filter, not a planning input (the export plan does not use the skeleton).
             write_only: _,
+            // Note LY: left out as `write_only` is: it changes what the run writes, not the plan.
+            overwrite: _,
         } = self;
         let fields: [&dyn std::fmt::Debug; 34] = [
             inputs,
@@ -574,6 +615,10 @@ pub struct Plan {
     /// Note HH4: the sets whose jobs `run` never writes (every member is in `no_set`); a set sharing a no-set helper
     /// is not one.
     pub no_set_sets: BTreeSet<String>,
+    /// Note LY: refusals an earlier step of the same phase already made (the Also export's Vanilla copies), listed in
+    /// this run's `not_written` and `batch_done`. Their counts (`skipped`) stay with the step that made them, so the
+    /// run's own `skipped` leaves them out. `plan` leaves it empty.
+    pub carried_not_written: Vec<NotWritten>,
 }
 
 impl Plan {
@@ -624,6 +669,11 @@ pub struct BatchSummary {
     pub validation_failed: u32,
     /// Sorted.
     pub cancelled: Vec<PathBuf>,
+    /// The outputs kept because they are not Tessalith's, with why and the hash seen there (Note LY); each is also
+    /// counted in `skipped`, except one carried into the run (`Plan::carried_not_written`), whose count the step that
+    /// made it holds. Sorted by path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_written: Vec<NotWritten>,
 }
 
 impl BatchSummary {
@@ -939,8 +989,9 @@ fn bc6h_reference_bytes(p: &Profile, mut w: u32, mut h: u32) -> u64 {
 /// non-box filter's intermediate and 32 B/texel for a resize (64 when an axis grows), both on the input's size,
 /// plus a non-box filter's tap tables ([`polyphase_tap_bytes`]), plus, for complex grass, one more float chain (both half chains and the stacked chain are live together in `grass::build`), plus, with
 /// `mips.anti_ringing` on a Mitchell or Kaiser job, the footprint bounds of its largest step ([`anti_ringing_bytes`]),
-/// plus, with `mips.coverage_rank = tent` where coverage preservation applies, the ranked fit's peak ([`rank_bytes`]).
-fn job_bytes(job: &ResolvedJob) -> u64 {
+/// plus, with `mips.coverage_rank = tent` where coverage preservation applies, the ranked fit's peak ([`rank_bytes`]),
+/// plus the RDO search scratch for eligible encodes. Checks pass zero search workers.
+fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
     let p = &job.profile;
     let own = input_dims(&job.input);
     let dims = job_dims(job, own);
@@ -1042,7 +1093,8 @@ fn job_bytes(job: &ResolvedJob) -> u64 {
         } else {
             0
         };
-        texels * (filter + resize) + taps + grass + derived + lengths + ringing + rank + bc6h
+        let rdo = crate::rdo::search_scratch_bytes(p, to, search_workers);
+        texels * (filter + resize) + taps + grass + derived + lengths + ringing + rank + bc6h + rdo
     });
     // DECISIONS DS8: a cube holds every source plus three float cubes of its face size (base, blur copy, mip chain).
     let cube = job.cube.as_ref().map_or(0, |c| {
@@ -1117,6 +1169,18 @@ fn thread_pool(jobs: usize) -> Result<rayon::ThreadPool, EngineError> {
 
 fn slash(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
+}
+
+/// The preset named by the request, then the project, then the user config.
+pub fn chosen_preset(
+    req_preset: Option<&str>,
+    project: Option<&ConfigFile>,
+    user: Option<&ConfigFile>,
+) -> Option<String> {
+    req_preset
+        .or_else(|| project.and_then(|config| config.preset.as_deref()))
+        .or_else(|| user.and_then(|config| config.preset.as_deref()))
+        .map(str::to_owned)
 }
 
 /// The batch target and where it came from: `--target`, the project config, the user config, the selected
@@ -1199,7 +1263,8 @@ pub(crate) fn encode_current(e: &ManifestEntry, now: &str) -> bool {
 
 /// Whether `req`'s `--ev` scope covers the output of `job` recorded by `e`: the `ev` argument of [`currency`]. Only
 /// `OnExisting::IfChanged` reads the scope (Note JA). `mips` reads the record's `validation.levels`, the written
-/// file's header mip count (`ValidationSummary::levels`); a record without it is in scope.
+/// file's header mip count (`ValidationSummary::levels`); a record without it is in scope. `rdo` uses both the job
+/// and the recorded RDO identity.
 pub(crate) fn ev_covers(req: &BatchRequest, e: &ManifestEntry, job: &ResolvedJob) -> bool {
     let levels = e
         .raw
@@ -1207,7 +1272,11 @@ pub(crate) fn ev_covers(req: &BatchRequest, e: &ManifestEntry, job: &ResolvedJob
         .and_then(|v| v.get("levels"))
         .and_then(Value::as_u64)
         .and_then(|n| u32::try_from(n).ok());
-    req.on_existing == OnExisting::IfChanged && req.ev.covers(&job.profile, levels)
+    let recorded = crate::ev_scope::Recorded {
+        levels,
+        rdo: e.rdo.is_some(),
+    };
+    req.on_existing == OnExisting::IfChanged && req.ev.covers(&job.profile, recorded)
 }
 
 /// An `if-changed` verdict on an existing output with a manifest record (Note JA).
@@ -1228,16 +1297,84 @@ pub(crate) enum Currency {
 #[cfg(test)]
 thread_local! {
     static READY_EXISTENCE_CHECKS: Cell<usize> = const { Cell::new(0) };
+    // Outputs whose metadata query at the verdict fails on this thread, whatever is there (FS-C10 tests).
+    static READY_STAT_DENIED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Hash recorded outputs in parallel, preserving plan order for the final existence check and reporting.
+/// Whether a recorded output is still the file Tessalith wrote (Note LY). Both keep the one observation made to decide
+/// it, so the write that follows starts from it; a file that is not ours also keeps why, in the not-written list's
+/// words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Ownership {
+    Ours {
+        observed: Observation,
+    },
+    NotOurs {
+        observed: Observation,
+        reason: NotWrittenReason,
+    },
+}
+
+/// Read and hash `output` once: ours only when its bytes hash to the record's `output_sha256` (Note LY). A record
+/// without the hash (P1: written before it) is not ours once its stamp has moved or when it has none, and neither is
+/// an unreadable file. `appeared`: classification found the path absent, so a file there now appeared meanwhile.
+fn owned(e: &ManifestEntry, output: &Path, appeared: bool) -> Ownership {
+    let observed = observe(output);
+    let reason = match (&observed, e.output_sha256.as_deref()) {
+        (Observation::Present { sha256 }, Some(recorded)) if sha256 == recorded => {
+            return Ownership::Ours { observed };
+        }
+        (Observation::Unreadable(err), _) => NotWrittenReason::Unreadable(err.clone()),
+        (Observation::Absent, _) => NotWrittenReason::AppearedDuringExport,
+        _ if appeared => NotWrittenReason::AppearedDuringExport,
+        // FS-C2: nothing in the record can show these bytes are Tessalith's, and nothing shows they changed.
+        _ if e.output_sha256.is_none() && e.output_stamp.is_none() => NotWrittenReason::Unproven,
+        _ => NotWrittenReason::Changed,
+    };
+    Ownership::NotOurs { observed, reason }
+}
+
+/// Not ours because the metadata of a recorded output could not be read: only `NotFound` means absent (Note LY).
+fn unreadable(err: &std::io::Error) -> Ownership {
+    let err = err.to_string();
+    Ownership::NotOurs {
+        observed: Observation::Unreadable(err.clone()),
+        reason: NotWrittenReason::Unreadable(err),
+    }
+}
+
+/// What classification found at a recorded output's path, from its one metadata call (Note LY).
+#[derive(Debug)]
+pub(crate) enum Look {
+    /// Absent (`NotFound`), or gone before it could be read. A file there by the verdict is judged then.
+    Absent,
+    /// There and not read: its stamp matches the record's, or a folder is there (an error at the write, spec C4).
+    Unread,
+    /// There with a moved, missing or unusable stamp, or with metadata that could not be read: judged once.
+    Judged(Ownership),
+}
+
+/// One ready job as classification leaves it: its output key, the `if-changed` verdict of its record, and what was
+/// found at a recorded output (`None` without a record, or once cancelled).
+type Classified<'a> = (
+    &'a ResolvedJob,
+    String,
+    Option<&'a ManifestEntry>,
+    Option<Currency>,
+    Option<Look>,
+);
+
+/// Look at recorded outputs in parallel, preserving plan order for the final existence check and reporting. Each
+/// recorded output gets one metadata call (`look_at`). One whose stamp differs from its record's (or whose record has
+/// none) is read and hashed once, under every mode, to decide whether it is still Tessalith's (`Ownership`, Note LY);
+/// an untouched one, or a folder there, is not read.
 fn classify_ready_jobs<'a>(
     run_call: Option<u32>,
     plan: &'a Plan,
-    existing: &BTreeMap<String, ManifestEntry>,
+    existing: &'a BTreeMap<String, ManifestEntry>,
     pool: &rayon::ThreadPool,
     cancel: &CancelToken,
-) -> Vec<(&'a ResolvedJob, String, Option<Currency>)> {
+) -> Vec<Classified<'a>> {
     use rayon::prelude::*;
     let req = &plan.request;
     let encoders = EncoderVersions::current();
@@ -1253,35 +1390,243 @@ fn classify_ready_jobs<'a>(
                     .zip(run_call)
                     .map(|(r, call)| r.enter_job(call, &key));
                 let _span = profile::span(Timing::Currency);
-                let recorded = existing.get(&key).map(|e| {
-                    if req.on_existing == OnExisting::IfChanged
-                        && !cancel.is_cancelled()
-                        && job.output.exists()
-                    {
-                        currency(e, job, &encoders, ev_covers(req, e, job))
-                    } else {
-                        Currency::Stale
+                let mut look = None;
+                let entry = output_record(existing, &req.output_root, &job.output);
+                let recorded = entry.map(|e| {
+                    if cancel.is_cancelled() {
+                        return Currency::Stale;
                     }
+                    let (seen, currency) = look_at(e, job, req, &encoders);
+                    look = Some(seen);
+                    currency
                 });
-                (job, key, recorded)
+                (job, key, entry, recorded, look)
             })
             .collect()
     })
 }
 
-// Recheck at the verdict: the output can appear or disappear after parallel currency classification.
-fn ready_output_exists(output: &Path) -> bool {
-    #[cfg(test)]
-    READY_EXISTENCE_CHECKS.set(READY_EXISTENCE_CHECKS.get() + 1);
-    output.exists()
+/// One recorded output's look and `if-changed` verdict, from one metadata call (spec C5).
+fn look_at(
+    e: &ManifestEntry,
+    job: &ResolvedJob,
+    req: &BatchRequest,
+    encoders: &EncoderVersions,
+) -> (Look, Currency) {
+    let m = match std::fs::metadata(&job.output) {
+        Ok(m) => m,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return (Look::Absent, Currency::Stale)
+        }
+        Err(err) => return (Look::Judged(unreadable(&err)), Currency::Stale),
+    };
+    // A folder at the output is an error at the write, never a listed refusal (spec C4, FS-C3), so it is not judged.
+    if m.is_dir() {
+        return (Look::Unread, Currency::Stale);
+    }
+    // A file without a usable timestamp is there all the same, and its record cannot vouch for it.
+    let stamp = SourceStamp::of_metadata(&m);
+    if stamp.is_none() || stamp != e.output_stamp {
+        // `currency` is `Stale` for a moved stamp too (Note Y1), so it is not asked.
+        return match owned(e, &job.output, false) {
+            Ownership::NotOurs {
+                observed: Observation::Absent,
+                ..
+            } => (Look::Absent, Currency::Stale),
+            judged => (Look::Judged(judged), Currency::Stale),
+        };
+    }
+    (Look::Unread, stamp_matched(e, job, req, encoders))
 }
 
-fn ready_verdict(policy: OnExisting, exists: bool, recorded: Option<Currency>) -> PreviewVerdict {
+/// The `if-changed` verdict of a recorded output whose stamp matches its record's (`Stale` under the other modes); the
+/// caller has made the stamp check, so `currency` does not stat the file again.
+fn stamp_matched(
+    e: &ManifestEntry,
+    job: &ResolvedJob,
+    req: &BatchRequest,
+    encoders: &EncoderVersions,
+) -> Currency {
+    if req.on_existing == OnExisting::IfChanged {
+        currency_with(e, job, encoders, ev_covers(req, e, job), || true)
+    } else {
+        Currency::Stale
+    }
+}
+
+// Recheck at the verdict: the output can appear or disappear after parallel currency classification. Only `NotFound`
+// means absent (Note LY).
+fn ready_output_exists(output: &Path) -> std::io::Result<Option<std::fs::Metadata>> {
+    #[cfg(test)]
+    {
+        READY_EXISTENCE_CHECKS.set(READY_EXISTENCE_CHECKS.get() + 1);
+        if READY_STAT_DENIED.with_borrow(|denied| denied.iter().any(|p| p == output)) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    match std::fs::metadata(output) {
+        Ok(m) => Ok(Some(m)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// What the verdict's own look found at a ready output's path (Note LY).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Presence {
+    Absent,
+    Present,
+    /// Metadata that could not be read, on a path without a record: an existing output to the verdict, but never
+    /// replaced, even under `overwrite`; it is published no-clobber, so a file really there is kept and listed.
+    Unknown,
+}
+
+/// A ready output at its verdict: what is there, its record's `if-changed` verdict, and the ownership that weighs.
+type AtVerdict = (Presence, Option<Currency>, Option<Ownership>);
+
+/// A ready output at its verdict, from one metadata call. A recorded output whose metadata cannot be read now is not
+/// ours, and an unrecorded one is `Unknown`. A folder is never judged (FS-C3), whatever classification found or
+/// whether it has a record: it is stale, so it is written and the write fails. A file
+/// classification found absent is judged now from that metadata, by classification's rules, as having appeared
+/// (review C1). Otherwise classification's judgement and `recorded` (its currency) stand.
+fn at_verdict(
+    job: &ResolvedJob,
+    req: &BatchRequest,
+    encoders: &EncoderVersions,
+    entry: Option<&ManifestEntry>,
+    recorded: Option<Currency>,
+    look: Option<Look>,
+) -> AtVerdict {
+    match (ready_output_exists(&job.output), look) {
+        (Ok(None), _) => (Presence::Absent, recorded, None),
+        (Err(err), _) if recorded.is_some() => {
+            (Presence::Present, recorded, Some(unreadable(&err)))
+        }
+        (Err(_), _) => (Presence::Unknown, recorded, None),
+        // Written, recorded or not, so the write fails (spec C4, FS-C3).
+        (Ok(Some(m)), _) if m.is_dir() => (Presence::Present, Some(Currency::Stale), None),
+        (Ok(Some(m)), Some(Look::Absent)) => match entry {
+            Some(e) => appeared(&m, e, job, req, encoders),
+            None => (Presence::Present, recorded, None),
+        },
+        (Ok(Some(_)), Some(Look::Judged(judged))) => (Presence::Present, recorded, Some(judged)),
+        (Ok(Some(_)), _) => (Presence::Present, recorded, None),
+    }
+}
+
+/// A recorded output's file, absent at classification and there by its verdict, judged from the verdict's metadata
+/// `m`. P1, as at classification: a record without the hash vouches for a file whose size and mtime still match its
+/// stamp (one moved away and back), and its currency decides. Any other file is read and hashed once.
+fn appeared(
+    m: &std::fs::Metadata,
+    e: &ManifestEntry,
+    job: &ResolvedJob,
+    req: &BatchRequest,
+    encoders: &EncoderVersions,
+) -> AtVerdict {
+    let stamp = SourceStamp::of_metadata(m);
+    if e.output_sha256.is_none() && stamp.is_some() && stamp == e.output_stamp {
+        let currency = stamp_matched(e, job, req, encoders);
+        return (Presence::Present, Some(currency), None);
+    }
+    match owned(e, &job.output, true) {
+        Ownership::NotOurs {
+            observed: Observation::Absent,
+            ..
+        } => (Presence::Absent, Some(Currency::Stale), None),
+        judged => (Presence::Present, Some(Currency::Stale), Some(judged)),
+    }
+}
+
+/// The owned form of a job's `publish::Claim`, with the observation its write starts from (spec §3.2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ClaimSpec {
+    recorded_sha256: Option<String>,
+    legacy_stamp: Option<SourceStamp>,
+    approved_sha256: Option<String>,
+    any: bool,
+    no_clobber: bool,
+    pub(crate) first: Option<Observation>,
+}
+
+impl ClaimSpec {
+    pub(crate) fn claim(&self) -> crate::publish::Claim<'_> {
+        crate::publish::Claim {
+            recorded_sha256: self.recorded_sha256.as_deref(),
+            legacy_stamp: self.legacy_stamp,
+            approved_sha256: self.approved_sha256.as_deref(),
+            accept: None,
+            any: self.any,
+            no_clobber: self.no_clobber,
+        }
+    }
+}
+
+/// What a ready output's verdict saw, from which its job finishes its claim at its start (`claim_spec`, FS-C14): its
+/// record, what was at its path, the ownership classification judged, whether any file present is ours (the mode is
+/// `overwrite`, or the scope is `Foreign`), and the hash the scope approved for it.
+struct ClaimInput<'a> {
+    entry: Option<&'a ManifestEntry>,
+    presence: Presence,
+    ownership: Option<Ownership>,
+    overwrite: bool,
+    approved: Option<&'a str>,
+}
+
+/// The claim of a ready output the verdict writes, and its first observation (spec §3.2, C4). The first observation
+/// is `Absent` for an output absent at the verdict, else the one classification made to judge it, else `observe_now`
+/// (an output classification did not read: same stamp with its source changed, unrecorded under `overwrite`, or one
+/// whose metadata could not be read without a record), which the run calls at the start of the job, on the pool
+/// (FS-C14). The record vouches by its hash, or by its stamp only when it has no hash (P1). `overwrite` makes any file
+/// present at the verdict ours. `approved` is carried whatever the verdict was, and at publication it alone decides
+/// (Note LY). FS-C10: an output whose metadata or bytes could not be read is in an unknown state and gets neither the
+/// record nor `any`; its claim is `no_clobber`, so it never selects the replacing writer, and a file found there, equal
+/// bytes included, is kept. FS-C86: it keeps its approval, which can then only refuse: an approved path the worker
+/// observes absent is refused (FS-C82), not created.
+pub(crate) fn claim_spec(
+    entry: Option<&ManifestEntry>,
+    presence: Presence,
+    ownership: Option<Ownership>,
+    overwrite: bool,
+    approved: Option<&str>,
+    observe_now: impl FnOnce() -> Observation,
+) -> ClaimSpec {
+    let first = match (presence, ownership) {
+        (Presence::Absent, _) => Observation::Absent,
+        (_, Some(Ownership::Ours { observed } | Ownership::NotOurs { observed, .. })) => observed,
+        _ => observe_now(),
+    };
+    let known = presence != Presence::Unknown && !matches!(first, Observation::Unreadable(_));
+    let entry = entry.filter(|_| known);
+    ClaimSpec {
+        recorded_sha256: entry.and_then(|e| e.output_sha256.clone()),
+        legacy_stamp: entry
+            .filter(|e| e.output_sha256.is_none())
+            .and_then(|e| e.output_stamp),
+        approved_sha256: approved.map(str::to_owned),
+        any: known && overwrite && presence == Presence::Present,
+        no_clobber: !known,
+        first: Some(first),
+    }
+}
+
+/// `Overwrite` writes and `Skip` keeps whatever exists. Under `IfChanged` and `Reencode` an existing output is kept
+/// when it has no record (`UnknownExisting`) or is not ours (`ChangedExisting`, Note LY); otherwise its currency
+/// decides.
+fn ready_verdict(
+    policy: OnExisting,
+    exists: bool,
+    recorded: Option<Currency>,
+    ownership: Option<&Ownership>,
+) -> PreviewVerdict {
     match (policy, recorded) {
         _ if !exists => PreviewVerdict::WillWrite,
         (OnExisting::Overwrite, _) => PreviewVerdict::WillWrite,
         (OnExisting::Skip, _) => PreviewVerdict::OnExistingSkip,
         (_, None) => PreviewVerdict::UnknownExisting,
+        _ if matches!(ownership, Some(Ownership::NotOurs { .. })) => {
+            PreviewVerdict::ChangedExisting
+        }
         (_, Some(Currency::Stale)) => PreviewVerdict::WillWrite,
         (_, Some(Currency::Current)) => PreviewVerdict::Current,
         (
@@ -1297,6 +1642,93 @@ fn ready_verdict(policy: OnExisting, exists: bool, recorded: Option<Currency>) -
     }
 }
 
+/// The request's `OverwriteScope` as it bears on one ready output (Note LY): `foreign` makes every file observed there
+/// ours, and `approved` is the hash approved for it. Empty under `Overwrite` and `Skip`, which ignore the scope.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Scoped<'a> {
+    pub(crate) foreign: bool,
+    pub(crate) approved: Option<&'a str>,
+}
+
+/// `output`'s part of `req.overwrite`. Under `Approved` its `publish::path_key` is built to look it up, once per ready
+/// output and only then.
+pub(crate) fn scoped<'a>(req: &'a BatchRequest, output: &Path) -> Scoped<'a> {
+    if !matches!(
+        req.on_existing,
+        OnExisting::IfChanged | OnExisting::Reencode
+    ) {
+        return Scoped::default();
+    }
+    match &req.overwrite {
+        OverwriteScope::None => Scoped::default(),
+        OverwriteScope::Foreign => Scoped {
+            foreign: true,
+            approved: None,
+        },
+        OverwriteScope::Approved(map) if map.is_empty() => Scoped::default(),
+        OverwriteScope::Approved(map) => Scoped {
+            foreign: false,
+            // FS-C18: the folded key finds the approval, the exact path decides it.
+            approved: map
+                .get(&crate::publish::path_key(output))
+                .filter(|(path, _)| path == output)
+                .map(|(_, sha256)| sha256.as_str()),
+        },
+    }
+}
+
+/// A file kept as not Tessalith's (`UnknownExisting`, `ChangedExisting`) is written when the scope covers it; the
+/// write's claim then decides (an approval of another hash refuses it there). One in an unknown state, or unreadable,
+/// stays kept (FS-C10), as its write would refuse it.
+fn scope_verdict(
+    verdict: PreviewVerdict,
+    scope: Scoped,
+    presence: Presence,
+    ownership: Option<&Ownership>,
+) -> PreviewVerdict {
+    let unreadable = matches!(
+        ownership,
+        Some(Ownership::NotOurs {
+            observed: Observation::Unreadable(_),
+            ..
+        })
+    );
+    let covered =
+        (scope.foreign || scope.approved.is_some()) && presence == Presence::Present && !unreadable;
+    match verdict {
+        PreviewVerdict::UnknownExisting | PreviewVerdict::ChangedExisting if covered => {
+            PreviewVerdict::WillWrite
+        }
+        verdict => verdict,
+    }
+}
+
+/// The preview's view of an approval (FS-C19): a write the scope approved is `ChangedSinceApproved` when the hash
+/// classification already took of the file differs from the approved one, `WillWrite` when it matches, and
+/// `WillWriteIfUnchanged` when it took none (the preview adds no read). The run decides at publication regardless.
+fn preview_approval(
+    verdict: PreviewVerdict,
+    scope: Scoped,
+    presence: Presence,
+    ownership: Option<&Ownership>,
+) -> PreviewVerdict {
+    let (PreviewVerdict::WillWrite, Some(approved), Presence::Present) =
+        (verdict, scope.approved, presence)
+    else {
+        return verdict;
+    };
+    match ownership {
+        Some(Ownership::Ours { observed } | Ownership::NotOurs { observed, .. }) => {
+            match observed {
+                Observation::Present { sha256 } if sha256 == approved => verdict,
+                Observation::Present { .. } => PreviewVerdict::ChangedSinceApproved,
+                _ => verdict,
+            }
+        }
+        None => PreviewVerdict::WillWriteIfUnchanged,
+    }
+}
+
 /// The if-changed rule (spec §8, carry 13; Note JA, the owner: re-encode when the image changed, not when only our
 /// encoder did; a different encoder type, weighting or a higher quality target re-encodes, a lower one does not).
 ///
@@ -1305,8 +1737,9 @@ fn ready_verdict(policy: OnExisting, exists: bool, recorded: Option<Currency>) -
 /// - `Stale`: another output stamp (Note Y1), a failed or missing validation (ruling O2), other sources or pack
 ///   roles, or another source SHA-256.
 /// - The encode version: another `encode_version` for the sub-type, another encoder tag (the rgbcx patch only for
-///   BC1/BC3/BC4/BC5, the bc7e fixes only for BC7), or on BC1/BC3 a `bc1_model` other than [`BC1_ENCODE_ID`] (missing counts). With `ev` (the
-///   run's `--ev` scope covers the output) `Stale`, else kept (`older_encode`).
+///   BC1/BC3/BC4/BC5, the bc7e fixes only for BC7), a BC1/BC3 `bc1_model` other than [`BC1_ENCODE_ID`], or a
+///   recorded `rdo` different from the job's expected ID or absence of an ID (Note LP). With `ev` (the run's
+///   `--ev` scope covers the output) `Stale`, else kept (`older_encode`).
 /// - The profile: the same hash changes nothing, except a `max` record of engine 3.0.0 or older, or of unknown
 ///   version, against a job at `max` on a format that reads the radius (Note LI4). Else the record's own profile
 ///   (`raw["profile"]`, which must hash to its `profile_sha256`) with the job's three quality targets
@@ -1321,6 +1754,19 @@ pub(crate) fn currency(
     encoders: &EncoderVersions,
     ev: bool,
 ) -> Currency {
+    currency_with(e, job, encoders, ev, || {
+        e.output_stamp.is_some() && SourceStamp::of(&job.output) == e.output_stamp
+    })
+}
+
+/// [`currency`] with the output stamp check given: `classify_ready_jobs` has compared the stamp already (`|| true`).
+fn currency_with(
+    e: &ManifestEntry,
+    job: &ResolvedJob,
+    encoders: &EncoderVersions,
+    ev: bool,
+    stamped: impl FnOnce() -> bool,
+) -> Currency {
     let Some(rec) = e.encoders.as_ref() else {
         return Currency::Stale;
     };
@@ -1330,8 +1776,9 @@ pub(crate) fn currency(
     {
         return Currency::Stale;
     }
-    // Note Y1: metadata only, and before any hashing; a legacy record (no stamp) is stale once.
-    if e.output_stamp.is_none() || SourceStamp::of(&job.output) != e.output_stamp {
+    // Note Y1: metadata only, and before any hashing. `classify_ready_jobs` never asks about such an output: it decides
+    // first whether the output is still ours (Note LY).
+    if !stamped() {
         return Currency::Stale;
     }
     let passed = e
@@ -1377,7 +1824,8 @@ pub(crate) fn currency(
         // bc7e patch 0005 changes only BC7 bytes, so other formats ignore the tag (Note LR).
         || (format == Format::Bc7 && rec.bc7e_fixes != encoders.bc7e_fixes)
         || (matches!(format, Format::Bc1 | Format::Bc3)
-            && e.bc1_model.as_deref() != Some(BC1_ENCODE_ID));
+            && e.bc1_model.as_deref() != Some(BC1_ENCODE_ID))
+        || e.rdo.as_deref() != crate::rdo::lambda(&job.profile).map(|_| crate::rdo::RDO_ENCODE_ID);
     if older_encode && ev {
         return Currency::Stale;
     }
@@ -1980,11 +2428,11 @@ impl Engine {
 
         // Target and preset. An explicitly chosen preset may state the target; otherwise the target picks the
         // default preset.
-        let chosen = req
-            .preset
-            .clone()
-            .or_else(|| project_config.as_ref().and_then(|c| c.preset.clone()))
-            .or_else(|| user_config.as_ref().and_then(|c| c.preset.clone()));
+        let chosen = chosen_preset(
+            req.preset.as_deref(),
+            project_config.as_ref(),
+            user_config.as_ref(),
+        );
         let (target, target_src, preset_id) = {
             let chosen_chain = match &chosen {
                 Some(id) => registry.chain(id).map_err(preset_err)?,
@@ -3708,6 +4156,7 @@ impl Engine {
             helpers,
             no_set,
             no_set_sets,
+            carried_not_written: Vec::new(),
         };
         Ok((plan, pbr_sets, f_sets))
     }
@@ -3728,14 +4177,24 @@ impl Engine {
             EngineError::Fatal(format!("manifest {}: {e}", manifest.path().display()))
         })?;
         let pool = thread_pool(plan.request.jobs)?;
+        let encoders = EncoderVersions::current();
         let verdicts = classify_ready_jobs(None, plan, &existing, &pool, cancel)
             .into_iter()
             .take_while(|_| !cancel.is_cancelled())
-            .map(|(job, key, recorded)| {
-                let exists = ready_output_exists(&job.output);
+            .map(|(job, key, record, recorded, look)| {
+                let (presence, recorded, ownership) =
+                    at_verdict(job, &plan.request, &encoders, record, recorded, look);
+                let verdict = ready_verdict(
+                    plan.request.on_existing,
+                    presence != Presence::Absent,
+                    recorded,
+                    ownership.as_ref(),
+                );
+                let scope = scoped(&plan.request, &job.output);
+                let verdict = scope_verdict(verdict, scope, presence, ownership.as_ref());
                 (
                     key,
-                    ready_verdict(plan.request.on_existing, exists, recorded),
+                    preview_approval(verdict, scope, presence, ownership.as_ref()),
                 )
             })
             .collect();
@@ -3767,10 +4226,12 @@ impl Engine {
             plan.failed.retain(|f| listed(f.set.as_ref()));
             plan.fill_ends.retain(|(_, _, set)| only.contains(set));
         }
+        let carried = std::mem::take(&mut plan.carried_not_written);
         let req = &plan.request;
         let mut summary = BatchSummary {
             failed: plan.failed.len() as u32,
             cancelled: plan.cancelled.clone(),
+            not_written: carried,
             ..Default::default()
         };
         // Every skip carries the file's set key (review M9).
@@ -3805,7 +4266,7 @@ impl Engine {
         let mut earlier = 0usize;
         for s in &plan.skipped {
             if s.code == Some(Code::InDdsSkipped)
-                && recorded.get(&key(&s.path)).is_some_and(|e| {
+                && output_record(&recorded, &req.output_root, &s.path).is_some_and(|e| {
                     e.output_stamp.is_some() && e.output_stamp == SourceStamp::of(&s.path)
                 })
             {
@@ -4018,11 +4479,12 @@ impl Engine {
         let mut older_by_format: BTreeMap<Format, u32> = BTreeMap::new();
         let mut older_by_subtype: BTreeMap<Subtype, u32> = BTreeMap::new();
         enum Work<'a> {
-            Encode(&'a ResolvedJob, PresetRef, bool),
+            Encode(&'a ResolvedJob, PresetRef, ClaimInput<'a>),
             Check(&'a ResolvedJob, String, &'a ManifestEntry),
         }
         let mut todo = vec![];
-        for (job, job_key, recorded) in {
+        let encoders = EncoderVersions::current();
+        for (job, job_key, record, recorded, look) in {
             let _span = profile::span(Timing::RunClassify);
             classify_ready_jobs(run_call, &plan, &existing, &pool, cancel)
         } {
@@ -4030,8 +4492,16 @@ impl Engine {
                 summary.cancelled.push(job.input.clone());
                 continue;
             }
-            let exists = ready_output_exists(&job.output);
-            let verdict = ready_verdict(req.on_existing, exists, recorded);
+            let (mut presence, recorded, ownership) =
+                at_verdict(job, req, &encoders, record, recorded, look);
+            let exists = presence != Presence::Absent;
+            let scope = scoped(req, &job.output);
+            let verdict = scope_verdict(
+                ready_verdict(req.on_existing, exists, recorded, ownership.as_ref()),
+                scope,
+                presence,
+                ownership.as_ref(),
+            );
             let reason = match verdict {
                 PreviewVerdict::OnExistingSkip => {
                     skip(
@@ -4047,14 +4517,45 @@ impl Engine {
                     continue;
                 }
                 PreviewVerdict::UnknownExisting => {
-                    report_unknown_existing(rep, job, &job_key);
+                    // Review I1: read once, so the listed file carries the hash an approval binds to.
+                    let observed = observe(&job.output);
+                    if observed == Observation::Absent {
+                        // Gone since the verdict's look (review T3 minor): written from `Absent`, so no-clobber, and
+                        // a file put there meanwhile is kept.
+                        presence = Presence::Absent;
+                        None
+                    } else {
+                        let reason = match &observed {
+                            Observation::Unreadable(e) => NotWrittenReason::Unreadable(e.clone()),
+                            _ => NotWrittenReason::Unrecorded,
+                        };
+                        let nw = not_written(&job.output, reason, observed);
+                        report_not_written(rep, job, &job_key, &nw, false);
+                        summary.not_written.push(nw);
+                        summary.skipped += 1;
+                        continue;
+                    }
+                }
+                PreviewVerdict::ChangedExisting => {
+                    // `ready_verdict` gives it only for `NotOurs`; anything else still keeps the file.
+                    let (reason, observed) = match ownership {
+                        Some(Ownership::NotOurs { reason, observed }) => (reason, observed),
+                        _ => (NotWrittenReason::Changed, observe(&job.output)),
+                    };
+                    let nw = not_written(&job.output, reason, observed);
+                    report_not_written(rep, job, &job_key, &nw, true);
+                    summary.not_written.push(nw);
                     summary.skipped += 1;
                     continue;
                 }
                 PreviewVerdict::WillWrite => None,
+                // Only `preview_approval` makes these; the run decides an approval at publication.
+                PreviewVerdict::ChangedSinceApproved | PreviewVerdict::WillWriteIfUnchanged => {
+                    unreachable!("a preview-only verdict reached the run")
+                }
                 PreviewVerdict::Current => {
                     if req.validate && req.on_existing == OnExisting::IfChanged {
-                        if let Some(entry) = existing.get(&job_key).filter(|entry| {
+                        if let Some(entry) = record.filter(|entry| {
                             entry.raw["validation"]["skipped"] == true
                                 && entry.raw["copied_from"].is_null()
                                 && pack_identity_matches(entry, job)
@@ -4113,9 +4614,16 @@ impl Engine {
             };
             match preset {
                 Some(p) => {
-                    let replace_existing =
-                        recorded.is_some() || (exists && req.on_existing == OnExisting::Overwrite);
-                    todo.push(Work::Encode(job, p, replace_existing));
+                    // Review r2 I2, FS-C14: a present output classification did not read is read once, at the start
+                    // of its job on the pool (`run_one`), before its encode.
+                    let input = ClaimInput {
+                        entry: record,
+                        presence,
+                        ownership,
+                        overwrite: req.on_existing == OnExisting::Overwrite || scope.foreign,
+                        approved: scope.approved,
+                    };
+                    todo.push(Work::Encode(job, p, input));
                 }
                 None => {
                     summary.failed += 1;
@@ -4133,7 +4641,8 @@ impl Engine {
             }
         }
 
-        let budget = Budget::new(budget_limit(req), pool.current_num_threads());
+        let workers = pool.current_num_threads();
+        let budget = Budget::new(budget_limit(req), workers);
         let state = Mutex::new(summary);
         // Admission runs on the calling thread (outside the pool) and only spawns admitted files, so no pool thread
         // ever blocks on the budget. A pool thread blocked in `acquire` while its nested band-parallel encode stole
@@ -4151,7 +4660,12 @@ impl Engine {
                 }
                 let est = {
                     let _span = profile::span(Timing::RunAdmitEstimate);
-                    job_bytes(job)
+                    let search_workers = if matches!(work, Work::Encode(..)) {
+                        workers
+                    } else {
+                        0
+                    };
+                    job_bytes(job, search_workers)
                 };
                 {
                     let _span = profile::span(Timing::RunAdmitWait);
@@ -4174,16 +4688,8 @@ impl Engine {
                         Work::Check(_, ref job_key, entry) => {
                             check_one(job, job_key, entry, cancel, rep, manifest, state)
                         }
-                        Work::Encode(_, ref preset, replace_existing) => run_one(
-                            run_call,
-                            job,
-                            req,
-                            preset,
-                            cancel,
-                            rep,
-                            manifest,
-                            state,
-                            replace_existing,
+                        Work::Encode(_, ref preset, ref input) => run_one(
+                            run_call, job, req, preset, cancel, rep, manifest, state, input,
                         ),
                     }
                 });
@@ -4196,6 +4702,7 @@ impl Engine {
         }
         let mut summary = state.into_inner().unwrap_or_else(|e| e.into_inner());
         summary.cancelled.sort();
+        summary.not_written.sort_by(|a, b| a.path.cmp(&b.path));
         for w in kept_warnings(&summary, &req.ev, &older_by_format, &older_by_subtype) {
             rep.emit(None, None, EventKind::Warning(w));
         }
@@ -4297,19 +4804,43 @@ pub(crate) fn pack_identity_matches(entry: &ManifestEntry, job: &ResolvedJob) ->
         })
 }
 
-fn report_unknown_existing(rep: &Reporter, job: &ResolvedJob, key: &str) {
+/// The listed form of a kept output: why, and the hash seen there when it could be read.
+fn not_written(output: &Path, reason: NotWrittenReason, observed: Observation) -> NotWritten {
+    NotWritten {
+        path: output.to_path_buf(),
+        reason,
+        disk_sha256: match observed {
+            Observation::Present { sha256 } => Some(sha256),
+            Observation::Absent | Observation::Unreadable(_) => None,
+        },
+        staged_left: None,
+    }
+}
+
+// Note LY: an output that is not ours is kept and named, with why: `OUT-UNKNOWN-EXISTING` without a record,
+// `OUT-CHANGED-EXISTING` with one. The text names no flag, as the right one depends on the mode (FS-C10).
+pub(crate) fn report_not_written(
+    rep: &Reporter,
+    job: &ResolvedJob,
+    key: &str,
+    nw: &NotWritten,
+    recorded: bool,
+) {
     let emit = |kind| rep.emit_job(Some(key), Some(&job.set_key), Some(&job.input), kind);
+    let code = if recorded {
+        Code::OutChangedExisting
+    } else {
+        Code::OutUnknownExisting
+    };
+    let reason = nw.reason.to_string();
     emit(EventKind::Warning(Warning::new(
-        Code::OutUnknownExisting,
-        format!(
-            "{} exists without a manifest record; kept (use --on-existing overwrite)",
-            slash(&job.output)
-        ),
+        code,
+        format!("{}: {reason}; kept", slash(&job.output)),
     )));
     emit(EventKind::FileSkipped {
         kind: SkipKind::UnknownExisting,
-        code: Some(Code::OutUnknownExisting),
-        reason: "existing output without a manifest record".into(),
+        code: Some(code),
+        reason,
     });
 }
 
@@ -4362,12 +4893,15 @@ fn check_one(
     emit(EventKind::FileFailed { stage, error });
 }
 
-/// Convert one admitted file under `catch_unwind` and report its outcome. A file that fails or panics after its
-/// output was written (manifest append) has that output removed, best effort, so no output is
-/// left on disk without a record (review I1). A panic is reported at the last stage the file entered (review M10).
+/// Convert one admitted file under `catch_unwind` and report its outcome. Its claim is finished first, from what its
+/// verdict saw (`input`): an output classification did not read is observed here, on the pool, before `file_started`
+/// and this job's encode and publish (FS-C14). A file found not ours at publication is kept, reported (its record
+/// picks the code) and listed. A file that fails or panics after its output was published (manifest append) is
+/// cleaned up by its write's kind (`cleanup_after_failure`), and the failure says what was kept. A panic is reported
+/// at the last stage the file entered (review M10).
 #[allow(
     clippy::too_many_arguments,
-    reason = "one file's call from the batch worker, whose job, request, preset, cancel token, reporter, manifest, summary state and replace flag each have a different owner; most go on unchanged to process_file"
+    reason = "one file's call from the batch worker, whose job, request, preset, cancel token, reporter, manifest, summary state and claim inputs each have a different owner; most go on unchanged to process_file"
 )]
 fn run_one(
     run_call: Option<u32>,
@@ -4378,7 +4912,7 @@ fn run_one(
     rep: &Reporter,
     manifest: &Manifest,
     state: &Mutex<BatchSummary>,
-    replace_existing: bool,
+    input: &ClaimInput,
 ) {
     let (set, path) = (Some(job.set_key.as_str()), Some(job.input.as_path()));
     let key = output_key(&req.output_root, &job.output);
@@ -4387,6 +4921,15 @@ fn run_one(
         .as_ref()
         .zip(run_call)
         .map(|(r, call)| r.enter_job(call, &key));
+    let spec = claim_spec(
+        input.entry,
+        input.presence,
+        input.ownership.clone(),
+        input.overwrite,
+        input.approved,
+        || observe(&job.output),
+    );
+    let recorded = input.entry.is_some();
     let emit = |kind: EventKind| rep.emit_job(Some(&key), set, path, kind);
     emit(EventKind::FileStarted);
     let tracker = FileTracker::default();
@@ -4400,16 +4943,19 @@ fn run_one(
             rep,
             manifest,
             &tracker,
-            replace_existing,
+            &spec.claim(),
+            spec.first.clone(),
         )
     }));
     let (stage, error) = match r {
-        Ok(Ok(None)) => {
-            report_unknown_existing(rep, job, &key);
-            lock(state).skipped += 1;
+        Ok(Ok(FileResult::NotWritten(nw))) => {
+            report_not_written(rep, job, &key, &nw, recorded);
+            let mut s = lock(state);
+            s.skipped += 1;
+            s.not_written.push(nw);
             return;
         }
-        Ok(Ok(Some(out))) => {
+        Ok(Ok(FileResult::Written(out))) => {
             for w in &out.report.warnings {
                 emit(EventKind::Warning(w.clone()));
             }
@@ -4436,11 +4982,55 @@ fn run_one(
             format!("internal error: {}", panic_message(&*panic)),
         ),
     };
-    if tracker.written.get() {
-        let _ = std::fs::remove_file(&job.output);
-    }
+    let written = tracker.written.take();
+    let written = written
+        .as_ref()
+        .map(|(kind, sha256)| (kind, sha256.as_str()));
+    let kept = kept_note(
+        written.map(|(kind, _)| *kind),
+        cleanup_after_failure(&job.output, written),
+    );
     lock(state).failed += 1;
-    emit(EventKind::FileFailed { stage, error });
+    emit(EventKind::FileFailed {
+        stage,
+        error: error + &kept,
+    });
+}
+
+/// The end of a failure message after `cleanup_after_failure`: what was kept, and where (review r2 C2, r3 I1).
+pub(crate) fn kept_note(
+    kind: Option<Written>,
+    cleanup: std::io::Result<Option<Removed>>,
+) -> String {
+    match (kind, cleanup) {
+        (Some(Written::Replaced), _) => "; the new file is kept without a record".to_owned(),
+        (_, Ok(Some(removed))) => match (&removed, removed.retained()) {
+            (Removed::KeptAs(_), Some(p)) => {
+                format!(
+                    "; a different file was found there and kept as {}",
+                    slash(p)
+                )
+            }
+            (_, Some(p)) => format!("; it could not be read and was kept at {}", slash(p)),
+            (_, None) => String::new(),
+        },
+        (_, Ok(None)) => String::new(),
+        (_, Err(e)) => format!("; it could not be removed ({e})"),
+    }
+}
+
+/// Spec C4: clean up after a file failed once its output was published (`written`: the kind and the buffer's hash).
+/// A created output is removed through `publish::remove_if`, so only while its bytes are the ones written; what it
+/// keeps instead (`Removed::retained`) the failure names. A replaced output is kept: it is complete, the file it
+/// replaced was Tessalith's and is already gone, and the next run lists it as changed. An adopted one is left alone.
+pub(crate) fn cleanup_after_failure(
+    output: &Path,
+    written: Option<(&Written, &str)>,
+) -> std::io::Result<Option<Removed>> {
+    match written {
+        Some((Written::Created, sha256)) => crate::publish::remove_if(output, sha256).map(Some),
+        Some((Written::Replaced | Written::Adopted, _)) | None => Ok(None),
+    }
 }
 
 /// Planning step 6a (DECISIONS Note S-shader-1/-2): set key → explicit shader, from `req.set_shaders` then the
@@ -4814,7 +5404,18 @@ fn done_event(s: &BatchSummary) -> EventKind {
         failed: s.failed,
         validation_failed: s.validation_failed,
         cancelled: s.cancelled.iter().map(|p| slash(p)).collect(),
+        not_written: not_written_events(&s.not_written),
     }
+}
+
+/// The not-written list as `batch_done` carries it, in the order given.
+pub(crate) fn not_written_events(list: &[NotWritten]) -> Vec<crate::events::NotWrittenEvent> {
+    list.iter()
+        .map(|nw| crate::events::NotWrittenEvent {
+            path: slash(&nw.path),
+            reason: nw.reason.to_string(),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -5030,8 +5631,13 @@ mod tests {
             fill: None,
             unknown_suffix: false,
             format_from_preset: false,
+            bc1_alpha_before_storage: None,
             hdr_source: false,
         }
+    }
+
+    fn job_bytes(job: &ResolvedJob) -> u64 {
+        super::job_bytes(job, 1)
     }
 
     /// Note BB: complex grass holds both half chains and the stacked chain at once, one float chain (16 B/texel ×
@@ -5046,6 +5652,28 @@ mod tests {
         assert_eq!(grass, generic + 32 * 64 * 16 * 134 / 100);
         let ratio = grass as f64 / input_bytes(32, 64) as f64;
         assert!((1.3..=1.5).contains(&ratio), "{ratio}");
+    }
+
+    #[test]
+    fn job_bytes_counts_rdo_search_scratch() {
+        let d = tempfile::tempdir().unwrap();
+        let mut j = png_job(d.path(), "a.png", (16, 16), Subtype::Diffuse);
+        j.profile.format = crate::config::Format::Bc7;
+        j.profile.mips.filter = MipFilter::Box;
+        j.profile.encoder.rdo = crate::config::RdoLevel::Off;
+        let off = job_bytes(&j);
+        assert_eq!(off, input_bytes(16, 16));
+        j.profile.encoder.rdo = crate::config::RdoLevel::Balanced;
+        assert!(crate::rdo::lambda(&j.profile).is_some());
+        let scratch = job_bytes(&j) - off;
+        // The hash heads, per-byte links for 16 BC7 blocks, and stamped dedupe entries.
+        let minimum = (65_536 * size_of::<u32>()
+            + 16 * 16 * size_of::<u32>()
+            + 4096 * size_of::<(u64, u32)>()) as u64;
+        assert!(
+            scratch >= minimum,
+            "RDO charged {scratch} scratch bytes, expected at least {minimum}"
+        );
     }
 
     /// Generic admission (kept from the Note BB layered tests): a job larger than the whole budget is admitted alone,
@@ -5212,6 +5840,7 @@ mod tests {
             fill: None,
             unknown_suffix: false,
             format_from_preset: false,
+            bc1_alpha_before_storage: None,
             hdr_source: false,
         };
         let texels = 48 * 40;
@@ -5490,6 +6119,285 @@ mod tests {
     }
 
     #[test]
+    fn a_lowercased_legacy_manifest_record_still_vouches_for_its_output() {
+        use crate::events::VecSink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("in");
+        let out = dir.path().join("out");
+        let source = input.join("textures/Actors/x.png");
+        let output = out.join("textures/Actors/x.dds");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        let save_source = |blue| {
+            image::RgbImage::from_fn(32, 32, |x, y| {
+                image::Rgb([(x * 7) as u8, (y * 5) as u8, blue])
+            })
+            .save(&source)
+            .unwrap();
+        };
+        let engine = Engine::new().unwrap();
+        let rep = Reporter::new(Arc::new(VecSink::default()), "legacy manifest");
+        let cancel = Default::default();
+        let mut req = BatchRequest::new(vec![input], out.clone(), Target::Cs);
+        req.recursive = true;
+        req.on_existing = OnExisting::IfChanged;
+        req.overrides
+            .push(crate::overrides::parse_set("file:**/x.png.subtype=diffuse").unwrap());
+        let run = || {
+            let plan = engine.plan(req.clone(), &rep, &cancel).unwrap();
+            engine.run(plan, &rep, &cancel).unwrap()
+        };
+
+        save_source(50);
+        let first = run();
+        assert_eq!(first.converted, 1, "{first:?}");
+        let manifest = Manifest::at(&out);
+        let line = std::fs::read(manifest.path()).unwrap();
+        let mut record: serde_json::Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(record["output"], "textures/Actors/x.dds");
+        assert_eq!(record["spelling"], "exact");
+        let old_hash = sha256_file(&output).unwrap();
+        assert_eq!(record["output_sha256"], old_hash);
+        // Model a legacy writer's full-lowercase output key with all other record fields intact.
+        record["output"] = serde_json::json!("textures/actors/x.dds");
+        record.as_object_mut().unwrap().remove("spelling");
+        std::fs::write(manifest.path(), format!("{record}\n")).unwrap();
+
+        let unchanged = run();
+        assert_eq!(sha256_file(&output).unwrap(), old_hash);
+        save_source(210);
+        let changed = run();
+        assert_eq!(
+            (unchanged.up_to_date, changed.converted),
+            (1, 1),
+            "unchanged source: {unchanged:?}; changed source: {changed:?}"
+        );
+        assert!(unchanged.not_written.is_empty(), "{unchanged:?}");
+        assert!(changed.not_written.is_empty(), "{changed:?}");
+        let new_hash = sha256_file(&output).unwrap();
+        assert_ne!(new_hash, old_hash);
+        let records = manifest.load().unwrap();
+        assert_eq!(records.len(), 1, "keys: {:?}", records.keys());
+        let updated = &records["textures/Actors/x.dds"];
+        assert_eq!(updated.raw["spelling"], "exact");
+        assert_eq!(updated.output_sha256.as_deref(), Some(new_hash.as_str()));
+    }
+
+    #[test]
+    fn a_fold_only_manifest_match_cannot_grant_an_overwrite() {
+        assert_unrelated_manifest_path_cannot_grant_an_overwrite("\u{130}", "i\u{307}");
+    }
+
+    #[test]
+    fn a_kelvin_sign_manifest_record_cannot_grant_an_overwrite_at_k() {
+        assert_unrelated_manifest_path_cannot_grant_an_overwrite("\u{212a}", "k");
+        assert_unrelated_manifest_path_cannot_grant_an_overwrite("k", "\u{212a}");
+    }
+
+    #[test]
+    fn a_sigma_manifest_record_cannot_grant_an_overwrite_at_final_sigma() {
+        assert_unrelated_manifest_path_cannot_grant_an_overwrite("\u{3c3}", "\u{3c2}");
+    }
+
+    fn assert_unrelated_manifest_path_cannot_grant_an_overwrite(first_dir: &str, second_dir: &str) {
+        use crate::events::VecSink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let input_for = |root: &str, folder: &str, blue: u8| {
+            let root = dir.path().join(root);
+            let subdir = root.join(folder);
+            std::fs::create_dir_all(&subdir).unwrap();
+            image::RgbImage::from_fn(32, 32, |x, y| {
+                image::Rgb([(x * 7) as u8, (y * 5) as u8, blue])
+            })
+            .save(subdir.join("wall.png"))
+            .unwrap();
+            root
+        };
+        let first_input = input_for("first", first_dir, 50);
+        let second_input = input_for("second", second_dir, 210);
+        let first = out.join(first_dir).join("wall.dds");
+        let second = out.join(second_dir).join("wall.dds");
+        let engine = Engine::new().unwrap();
+        let rep = Reporter::new(Arc::new(VecSink::default()), "fold twins");
+        let cancel = Default::default();
+        let run = |input: PathBuf, overwrite| {
+            let mut req = BatchRequest::new(vec![input], out.clone(), Target::Cs);
+            req.recursive = true;
+            req.on_existing = OnExisting::IfChanged;
+            req.overwrite = overwrite;
+            req.overrides
+                .push(crate::overrides::parse_set("file:**/wall.png.subtype=diffuse").unwrap());
+            let plan = engine.plan(req, &rep, &cancel).unwrap();
+            engine.run(plan, &rep, &cancel).unwrap()
+        };
+
+        let first_run = run(first_input, OverwriteScope::default());
+        assert_eq!(first_run.converted, 1, "{first_run:?}");
+        let bytes = std::fs::read(&first).unwrap();
+        std::fs::create_dir(second.parent().unwrap()).unwrap();
+        std::fs::write(&second, &bytes).unwrap();
+        let summary = run(second_input.clone(), OverwriteScope::default());
+        assert!(
+            std::fs::read(&second).unwrap() == bytes,
+            "fold-only record granted an overwrite: {summary:?}"
+        );
+        assert_eq!(summary.not_written.len(), 1, "{summary:?}");
+        assert_eq!(summary.not_written[0].path, second);
+        assert_eq!(summary.not_written[0].reason, NotWrittenReason::Unrecorded);
+
+        let approved = run(second_input, approved(&[(&second, &bytes)]));
+        assert_eq!(approved.converted, 1, "{approved:?}");
+        assert_ne!(
+            std::fs::read(&second).unwrap(),
+            bytes,
+            "the new encode differs"
+        );
+        assert_eq!(std::fs::read(&first).unwrap(), bytes);
+    }
+
+    /// Note LY: a recorded output that is not ours is kept under `if-changed` and re-encode, while `skip` keeps and
+    /// `overwrite` writes whatever exists. An output that is ours (stamp moved, same bytes) is written as stale.
+    #[test]
+    fn the_verdict_maps_ownership_under_every_mode() {
+        use OnExisting::*;
+        let not_ours = Ownership::NotOurs {
+            observed: Observation::Present {
+                sha256: "ab".into(),
+            },
+            reason: NotWrittenReason::Changed,
+        };
+        let ours = Ownership::Ours {
+            observed: Observation::Present {
+                sha256: "ab".into(),
+            },
+        };
+        let stale = Some(Currency::Stale);
+        for (mode, want) in [
+            (IfChanged, PreviewVerdict::ChangedExisting),
+            (Reencode, PreviewVerdict::ChangedExisting),
+            (Skip, PreviewVerdict::OnExistingSkip),
+            (Overwrite, PreviewVerdict::WillWrite),
+        ] {
+            assert_eq!(
+                ready_verdict(mode, true, stale, Some(&not_ours)),
+                want,
+                "{mode:?}"
+            );
+        }
+        for mode in [IfChanged, Reencode, Overwrite] {
+            assert_eq!(
+                ready_verdict(mode, true, stale, Some(&ours)),
+                PreviewVerdict::WillWrite,
+                "{mode:?} ours"
+            );
+        }
+        // Gone by the verdict: nothing to keep.
+        assert_eq!(
+            ready_verdict(IfChanged, false, stale, Some(&not_ours)),
+            PreviewVerdict::WillWrite
+        );
+    }
+
+    /// Note LY: the scope turns a kept file that is not ours into a write only when it covers the output and the file
+    /// was seen present and readable (FS-C10); every other verdict passes through, and an empty scope changes nothing.
+    #[test]
+    fn the_scope_writes_only_a_readable_file_that_is_not_ours() {
+        use PreviewVerdict::*;
+        let not_ours = |observed| Ownership::NotOurs {
+            observed,
+            reason: NotWrittenReason::Changed,
+        };
+        let seen = not_ours(Observation::Present {
+            sha256: "ab".into(),
+        });
+        let locked = not_ours(Observation::Unreadable("denied".into()));
+        let foreign = Scoped {
+            foreign: true,
+            approved: None,
+        };
+        let approval = Scoped {
+            foreign: false,
+            approved: Some("ab"),
+        };
+        let kept = Kept {
+            older_encode: true,
+            lower_target: false,
+        };
+        let present = Presence::Present;
+        for scope in [foreign, approval] {
+            let cases = [
+                (ChangedExisting, present, Some(&seen), WillWrite),
+                (UnknownExisting, present, None, WillWrite),
+                (ChangedExisting, present, Some(&locked), ChangedExisting),
+                (UnknownExisting, Presence::Unknown, None, UnknownExisting),
+                (Current, present, None, Current),
+                (kept, present, None, kept),
+                (OnExistingSkip, present, None, OnExistingSkip),
+                (WillWrite, present, None, WillWrite),
+            ];
+            for (verdict, presence, ownership, want) in cases {
+                assert_eq!(
+                    scope_verdict(verdict, scope, presence, ownership),
+                    want,
+                    "{scope:?} {verdict:?} {presence:?} {ownership:?}"
+                );
+            }
+        }
+        for verdict in [ChangedExisting, UnknownExisting] {
+            assert_eq!(
+                scope_verdict(verdict, Scoped::default(), present, Some(&seen)),
+                verdict,
+                "an empty scope"
+            );
+        }
+    }
+
+    /// Note LY: the preview predicts the run under a scope: `Foreign` writes every foreign output, an approval only its
+    /// own, and `skip` ignores the scope.
+    #[test]
+    fn the_preview_follows_the_overwrite_scope() {
+        use PreviewVerdict::*;
+        let (_dir, engine, mut req) = preview_fixture();
+        req.write_only = Some(
+            ["a", "b"]
+                .map(|s| crate::sets::set_key(&req.output_root, s))
+                .into(),
+        );
+        std::fs::create_dir_all(&req.output_root).unwrap();
+        let a = req.output_root.join("a.dds");
+        std::fs::write(&a, b"a foreign").unwrap();
+        std::fs::write(req.output_root.join("b.dds"), b"b foreign").unwrap();
+        let cancel = CancelToken::default();
+        let rep = Reporter::new(Arc::new(crate::events::VecSink::default()), "preview");
+        let mut plan = engine.plan(req, &rep, &cancel).unwrap();
+        let mut preview = |mode, scope| {
+            plan.request.on_existing = mode;
+            plan.request.overwrite = scope;
+            let got = engine.currency_preview(&plan, &cancel).unwrap();
+            (got["a.dds"], got["b.dds"])
+        };
+        use OnExisting::{IfChanged, Skip};
+        assert_eq!(
+            preview(IfChanged, OverwriteScope::None),
+            (UnknownExisting, UnknownExisting)
+        );
+        assert_eq!(
+            preview(IfChanged, OverwriteScope::Foreign),
+            (WillWrite, WillWrite)
+        );
+        assert_eq!(
+            preview(IfChanged, approved(&[(&a, b"a foreign")])),
+            (WillWriteIfUnchanged, UnknownExisting)
+        );
+        assert_eq!(
+            preview(Skip, OverwriteScope::Foreign),
+            (OnExistingSkip, OnExistingSkip)
+        );
+    }
+
+    #[test]
     fn currency_preview_agrees_with_the_run() {
         use PreviewVerdict::{Current, WillWrite};
         let (_dir, engine, req) = preview_fixture();
@@ -5604,8 +6512,1029 @@ mod tests {
                 (summary.converted, summary.skipped, summary.failed),
                 (0, 1, 0)
             );
+            assert_eq!(summary.not_written.len(), 1, "{mode:?}");
             assert!(manifest.read().unwrap().is_empty());
         }
+    }
+
+    /// The preview fixture's `a.dds` alone, exported once; then `setup(a.dds)`, and a second export that calls
+    /// `on_started(a.dds)` on its `file_started`. Gives the second summary and events, `a.dds` and its first bytes.
+    fn rerun_a(
+        setup: impl FnOnce(&Path),
+        on_started: impl Fn(&Path) + Send + Sync + 'static,
+    ) -> (
+        tempfile::TempDir,
+        BatchSummary,
+        Vec<crate::events::EngineEvent>,
+        PathBuf,
+        Vec<u8>,
+    ) {
+        use crate::events::{EventSink, VecSink};
+        let (dir, engine, mut req) = preview_fixture();
+        req.write_only = Some([crate::sets::set_key(&req.output_root, "a")].into());
+        let cancel = CancelToken::default();
+        let quiet = Reporter::new(Arc::new(VecSink::default()), "first");
+        let plan = engine.plan(req.clone(), &quiet, &cancel).unwrap();
+        assert_eq!(engine.run(plan, &quiet, &cancel).unwrap().converted, 1);
+        let a = req.output_root.join("a.dds");
+        let first = std::fs::read(&a).unwrap();
+        setup(&a);
+        let dest = a.clone();
+        let events = Arc::new(VecSink::default());
+        let log = events.clone();
+        let rep = Reporter::new(
+            Arc::new(OnEvent(move |e: &crate::events::EngineEvent| {
+                if matches!(e.kind, EventKind::FileStarted) {
+                    on_started(&dest);
+                }
+                log.emit(e);
+            })),
+            "second",
+        );
+        let plan = engine.plan(req, &quiet, &cancel).unwrap();
+        let summary = engine.run(plan, &rep, &cancel).unwrap();
+        (dir, summary, events.take(), a, first)
+    }
+
+    /// `a.dds`'s source, `in/a.png`, given a new image so its recorded output is stale.
+    fn change_source(a: &Path) {
+        let png = a.parent().unwrap().parent().unwrap().join("in/a.png");
+        image::RgbImage::from_pixel(32, 32, image::Rgb([12, 55, 92]))
+            .save(png)
+            .unwrap();
+    }
+
+    /// Note LY (FS audit Critical 1, second race): a recorded output deleted before the run is absent at its verdict,
+    /// so its record selects no replace, and a file put there during encoding is kept and listed.
+    #[test]
+    fn a_recorded_output_deleted_then_republished_during_encoding_is_kept() {
+        let (_dir, summary, _, a, _) = rerun_a(
+            |a| std::fs::remove_file(a).unwrap(),
+            |a| std::fs::write(a, b"foreign bytes").unwrap(),
+        );
+        assert!(std::fs::read(&a).unwrap() == b"foreign bytes", "kept");
+        assert_eq!(summary.not_written.len(), 1, "{summary:?}");
+        assert_eq!(
+            summary.not_written[0].reason,
+            NotWrittenReason::AppearedDuringExport
+        );
+        assert_eq!((summary.converted, summary.skipped), (0, 1));
+    }
+
+    /// Note LY (spec C4): a stale recorded output (its stamp moved, its bytes still Tessalith's, so classification
+    /// hashed it; its source changed, so the encode differs and is a replace) that is written over during encoding is
+    /// kept, and the manifest gains nothing.
+    #[test]
+    fn an_output_replaced_during_encoding_is_kept() {
+        let manifest_before = std::cell::RefCell::new(vec![]);
+        let touch = |a: &Path| {
+            let f = std::fs::File::options().write(true).open(a).unwrap();
+            let later =
+                f.metadata().unwrap().modified().unwrap() + std::time::Duration::from_secs(10);
+            f.set_modified(later).unwrap();
+            change_source(a);
+            *manifest_before.borrow_mut() =
+                std::fs::read(Manifest::at(a.parent().unwrap()).path()).unwrap();
+        };
+        let (_dir, summary, _, a, _) = rerun_a(touch, |a| std::fs::write(a, b"hand edit").unwrap());
+        assert!(std::fs::read(&a).unwrap() == b"hand edit", "kept");
+        assert_eq!(summary.not_written.len(), 1, "{summary:?}");
+        assert_eq!(
+            summary.not_written[0].reason,
+            NotWrittenReason::ChangedDuringExport
+        );
+        let manifest = Manifest::at(a.parent().unwrap());
+        assert!(
+            std::fs::read(manifest.path()).unwrap() == *manifest_before.borrow(),
+            "the manifest gained nothing"
+        );
+    }
+
+    /// Review r2 I2: a current-stamp recorded output whose source changed is a write classification never read, so it
+    /// is observed when queued; an edit during encoding that keeps its length and mtime is still caught.
+    #[test]
+    fn a_same_stamp_output_edited_during_encoding_is_kept() {
+        let edit = |a: &Path| {
+            let mut bytes = std::fs::read(a).unwrap();
+            let mtime = std::fs::metadata(a).unwrap().modified().unwrap();
+            let last = bytes.len() - 1;
+            bytes[last] ^= 0xff;
+            std::fs::write(a, &bytes).unwrap();
+            let f = std::fs::File::options().write(true).open(a).unwrap();
+            f.set_modified(mtime).unwrap();
+        };
+        let (_dir, summary, _, a, mut edited) = rerun_a(change_source, edit);
+        let last = edited.len() - 1;
+        edited[last] ^= 0xff;
+        assert!(std::fs::read(&a).unwrap() == edited, "the edit stays");
+        assert_eq!(summary.not_written.len(), 1, "{summary:?}");
+        assert_eq!(
+            summary.not_written[0].reason,
+            NotWrittenReason::ChangedDuringExport
+        );
+    }
+
+    /// Review I1: an existing output without a record is observed once, so its row carries the hash to approve.
+    #[test]
+    fn an_unrecorded_output_is_listed_with_its_hash() {
+        let (_dir, engine, mut req) = preview_fixture();
+        req.write_only = Some([crate::sets::set_key(&req.output_root, "a")].into());
+        std::fs::create_dir(&req.output_root).unwrap();
+        let a = req.output_root.join("a.dds");
+        std::fs::write(&a, b"foreign bytes").unwrap();
+        let cancel = CancelToken::default();
+        let rep = Reporter::new(Arc::new(crate::events::VecSink::default()), "unrecorded");
+        let plan = engine.plan(req, &rep, &cancel).unwrap();
+        let summary = engine.run(plan, &rep, &cancel).unwrap();
+        assert_eq!(summary.not_written.len(), 1, "{summary:?}");
+        let nw = &summary.not_written[0];
+        assert_eq!((&nw.path, &nw.reason), (&a, &NotWrittenReason::Unrecorded));
+        assert_eq!(
+            nw.disk_sha256,
+            Some(crate::publish::sha256_hex(b"foreign bytes"))
+        );
+    }
+
+    /// The preview fixture's sets `sets` exported once under `mode`, with each `existing` output (`<name>.dds`, bytes)
+    /// there first and no manifest, and `req.overwrite = scope(output root)`. Gives the summary, the events and the
+    /// output root.
+    fn export_over(
+        sets: &[&str],
+        existing: &[(&str, &[u8])],
+        mode: OnExisting,
+        scope: impl FnOnce(&Path) -> OverwriteScope,
+    ) -> (
+        tempfile::TempDir,
+        BatchSummary,
+        Vec<crate::events::EngineEvent>,
+        PathBuf,
+    ) {
+        let (dir, engine, mut req) = preview_fixture();
+        req.on_existing = mode;
+        req.write_only = Some(
+            sets.iter()
+                .map(|s| crate::sets::set_key(&req.output_root, s))
+                .collect(),
+        );
+        std::fs::create_dir_all(&req.output_root).unwrap();
+        for (name, bytes) in existing {
+            std::fs::write(req.output_root.join(format!("{name}.dds")), bytes).unwrap();
+        }
+        req.overwrite = scope(&req.output_root);
+        let out = req.output_root.clone();
+        let sink = Arc::new(crate::events::VecSink::default());
+        let rep = Reporter::new(sink.clone(), "export over");
+        let cancel = CancelToken::default();
+        let plan = engine.plan(req, &rep, &cancel).unwrap();
+        let summary = engine.run(plan, &rep, &cancel).unwrap();
+        (dir, summary, sink.take(), out)
+    }
+
+    /// `Approved` of `(path_key(output), (output, sha256_hex(bytes)))` pairs.
+    fn approved(pairs: &[(&Path, &[u8])]) -> OverwriteScope {
+        OverwriteScope::Approved(
+            pairs
+                .iter()
+                .map(|(p, b)| {
+                    (
+                        crate::publish::path_key(p),
+                        (p.to_path_buf(), crate::publish::sha256_hex(b)),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    /// Note LY: `Foreign` writes an existing output that is not Tessalith's, under `if-changed` and re-encode.
+    #[test]
+    fn foreign_scope_writes_outputs_that_are_not_ours() {
+        for mode in [OnExisting::IfChanged, OnExisting::Reencode] {
+            let (_dir, summary, _, out) = export_over(&["a"], &[("a", b"a foreign")], mode, |_| {
+                OverwriteScope::Foreign
+            });
+            assert_eq!(
+                (summary.converted, summary.skipped),
+                (1, 0),
+                "{mode:?}: {summary:?}"
+            );
+            assert!(summary.not_written.is_empty(), "{mode:?}: {summary:?}");
+            assert!(std::fs::read(out.join("a.dds")).unwrap() != b"a foreign");
+        }
+    }
+
+    /// FS-C82: an approval names the file the list showed; when it is deleted before the run, that output is refused,
+    /// not created, and an output without an approval is still created.
+    #[test]
+    fn an_approved_output_deleted_before_the_run_is_not_created() {
+        let (_dir, summary, _, out) = export_over(&["a", "b"], &[], OnExisting::IfChanged, |out| {
+            approved(&[(&out.join("a.dds"), b"a foreign")])
+        });
+        assert_eq!(summary.not_written.len(), 1, "{summary:?}");
+        let nw = &summary.not_written[0];
+        assert_eq!(nw.path.file_name(), Some("a.dds".as_ref()), "{nw:?}");
+        assert_eq!(nw.reason, NotWrittenReason::ChangedSinceApproved);
+        assert!(!out.join("a.dds").exists());
+        assert!(out.join("b.dds").is_file());
+    }
+
+    /// Note LY: an approval writes its own file only, and a key that names no output of the run (here with `b.dds`'s
+    /// hash) is ignored; `b.dds` is kept as unrecorded.
+    #[test]
+    fn an_approval_writes_only_the_listed_file() {
+        let (_dir, summary, _, out) = export_over(
+            &["a", "b"],
+            &[("a", b"a foreign"), ("b", b"b foreign")],
+            OnExisting::IfChanged,
+            |out| {
+                approved(&[
+                    (&out.join("a.dds"), b"a foreign"),
+                    (&out.join("elsewhere.dds"), b"b foreign"),
+                ])
+            },
+        );
+        assert_eq!((summary.converted, summary.skipped), (1, 1), "{summary:?}");
+        assert!(std::fs::read(out.join("a.dds")).unwrap() != b"a foreign");
+        assert_eq!(std::fs::read(out.join("b.dds")).unwrap(), b"b foreign");
+        assert_eq!(summary.not_written.len(), 1, "{summary:?}");
+        let nw = &summary.not_written[0];
+        assert_eq!(
+            (&nw.path, &nw.reason),
+            (&out.join("b.dds"), &NotWrittenReason::Unrecorded)
+        );
+    }
+
+    /// Note LY: an approval binds the hash the user saw; a file that changed since is kept and says so.
+    #[test]
+    fn a_stale_approval_is_not_written() {
+        let (_dir, summary, _, out) =
+            export_over(&["a"], &[("a", b"edited")], OnExisting::IfChanged, |out| {
+                approved(&[(&out.join("a.dds"), b"seen")])
+            });
+        assert_eq!(std::fs::read(out.join("a.dds")).unwrap(), b"edited");
+        assert_eq!(summary.not_written.len(), 1, "{summary:?}");
+        let nw = &summary.not_written[0];
+        assert_eq!(nw.reason, NotWrittenReason::ChangedSinceApproved);
+        assert_eq!(nw.disk_sha256, Some(crate::publish::sha256_hex(b"edited")));
+        assert_eq!((summary.converted, summary.skipped), (0, 1));
+    }
+
+    /// FS-C18: an approval binds the exact path. Two folders whose names fold to one `path_key` (`A` and `a` in a
+    /// case-sensitive folder) hold the same foreign `a.dds`; approving the first leaves the second's file alone.
+    #[test]
+    fn an_approval_binds_the_exact_path_not_its_folded_key() {
+        let (dir, engine, mut req) = preview_fixture();
+        let cs = dir.path().join("cs");
+        std::fs::create_dir(&cs).unwrap();
+        #[cfg(windows)]
+        let _ = std::process::Command::new("fsutil.exe")
+            .args(["file", "setCaseSensitiveInfo"])
+            .arg(&cs)
+            .arg("enable")
+            .output();
+        let (first, second) = (cs.join("A"), cs.join("a"));
+        std::fs::create_dir(&first).unwrap();
+        // fsutil can refuse with exit code zero; a second folder made proves the two names are two folders.
+        if let Err(e) = std::fs::create_dir(&second) {
+            eprintln!("skipped: case-sensitive folders unavailable ({e})");
+            return;
+        }
+        for folder in [&first, &second] {
+            std::fs::write(folder.join("a.dds"), b"same foreign bytes").unwrap();
+        }
+        let (approved_path, run_path) = (first.join("a.dds"), second.join("a.dds"));
+        assert_eq!(
+            crate::publish::path_key(&approved_path),
+            crate::publish::path_key(&run_path),
+            "the fixture needs one folded key"
+        );
+        assert!(
+            approved_path != run_path,
+            "and two names (a filesystem that folds them is no fixture)"
+        );
+        req.output_root = second;
+        req.write_only = Some([crate::sets::set_key(&req.output_root, "a")].into());
+        req.overwrite = approved(&[(&approved_path, b"same foreign bytes")]);
+        let cancel = CancelToken::default();
+        let rep = Reporter::new(Arc::new(crate::events::VecSink::default()), "exact path");
+        let plan = engine.plan(req, &rep, &cancel).unwrap();
+        let summary = engine.run(plan, &rep, &cancel).unwrap();
+        assert_eq!(std::fs::read(&run_path).unwrap(), b"same foreign bytes");
+        assert_eq!((summary.converted, summary.skipped), (0, 1), "{summary:?}");
+        assert_eq!(summary.not_written.len(), 1, "{summary:?}");
+        assert_eq!(summary.not_written[0].path, run_path);
+        assert_eq!(summary.not_written[0].reason, NotWrittenReason::Unrecorded);
+    }
+
+    /// `a.dds` with the bytes `edited` on disk (recorded as written by a first export when `recorded`, else just
+    /// there), approved as `approve`: the preview's verdict for it, then the run's summary on the same unchanged disk.
+    fn preview_then_run(
+        recorded: bool,
+        approve: &[u8],
+    ) -> (PreviewVerdict, BatchSummary, PathBuf, tempfile::TempDir) {
+        let (dir, engine, mut req) = preview_fixture();
+        req.write_only = Some([crate::sets::set_key(&req.output_root, "a")].into());
+        let cancel = CancelToken::default();
+        let rep = Reporter::new(Arc::new(crate::events::VecSink::default()), "approval");
+        let a = req.output_root.join("a.dds");
+        if recorded {
+            let plan = engine.plan(req.clone(), &rep, &cancel).unwrap();
+            assert_eq!(engine.run(plan, &rep, &cancel).unwrap().converted, 1);
+        } else {
+            std::fs::create_dir_all(&req.output_root).unwrap();
+        }
+        std::fs::write(&a, b"edited").unwrap();
+        req.overwrite = approved(&[(&a, approve)]);
+        let plan = engine.plan(req, &rep, &cancel).unwrap();
+        let verdict = engine.currency_preview(&plan, &cancel).unwrap()["a.dds"];
+        let summary = engine.run(plan, &rep, &cancel).unwrap();
+        (verdict, summary, a, dir)
+    }
+
+    /// FS-C19: a recorded output edited since it was approved previews as kept, and the run keeps it for that reason;
+    /// the same edit approved as it is previews and runs as a write.
+    #[test]
+    fn the_preview_shows_a_stale_approval_the_run_refuses() {
+        let (verdict, summary, a, _dir) = preview_then_run(true, b"seen");
+        assert_eq!(verdict, PreviewVerdict::ChangedSinceApproved);
+        assert_eq!(std::fs::read(&a).unwrap(), b"edited");
+        assert_eq!(summary.not_written.len(), 1, "{summary:?}");
+        assert_eq!(
+            summary.not_written[0].reason,
+            NotWrittenReason::ChangedSinceApproved
+        );
+        let (verdict, summary, a, _dir) = preview_then_run(true, b"edited");
+        assert_eq!(verdict, PreviewVerdict::WillWrite);
+        assert!(std::fs::read(&a).unwrap() != b"edited");
+        assert_eq!(summary.converted, 1, "{summary:?}");
+    }
+
+    /// FS-C19: an unrecorded output is not read by the preview, so an approved write is marked conditional; the run
+    /// then reads it and keeps a stale one.
+    #[test]
+    fn the_preview_marks_an_unread_approved_write_conditional() {
+        let (verdict, summary, a, _dir) = preview_then_run(false, b"seen");
+        assert_eq!(verdict, PreviewVerdict::WillWriteIfUnchanged);
+        assert_eq!(std::fs::read(&a).unwrap(), b"edited");
+        assert_eq!(summary.not_written.len(), 1, "{summary:?}");
+        assert_eq!(
+            summary.not_written[0].reason,
+            NotWrittenReason::ChangedSinceApproved
+        );
+        let (verdict, summary, _, _dir) = preview_then_run(false, b"edited");
+        assert_eq!(verdict, PreviewVerdict::WillWriteIfUnchanged);
+        assert_eq!(summary.converted, 1, "{summary:?}");
+    }
+
+    /// Review Minor: one batch keeps `a.dds` at classification (unrecorded)
+    /// and `b.dds` at publication (a stale approval), and `batch_done` lists both once, in path order, each with its
+    /// own reason.
+    #[test]
+    fn batch_done_lists_each_refusal_once_with_its_reason() {
+        let (_dir, summary, events, out) = export_over(
+            &["a", "b"],
+            &[("a", b"a foreign"), ("b", b"edited")],
+            OnExisting::IfChanged,
+            |out| approved(&[(&out.join("b.dds"), b"seen")]),
+        );
+        assert_eq!(summary.not_written.len(), 2, "{summary:?}");
+        let done = events
+            .into_iter()
+            .find(|e| matches!(e.kind, EventKind::BatchDone { .. }))
+            .expect("batch_done");
+        let value = serde_json::to_value(&done).unwrap();
+        let listed = value
+            .as_object()
+            .and_then(|o| {
+                o.values()
+                    .find_map(|v| v.get("not_written"))
+                    .or(o.get("not_written"))
+            })
+            .expect("not_written")
+            .clone();
+        let want = serde_json::json!([
+            {"path": slash(&out.join("a.dds")), "reason": NotWrittenReason::Unrecorded.to_string()},
+            {"path": slash(&out.join("b.dds")), "reason": NotWrittenReason::ChangedSinceApproved.to_string()},
+        ]);
+        assert_eq!(listed, want);
+        assert_ne!(want[0]["reason"], want[1]["reason"]);
+    }
+
+    /// Review C1 setup: `a.dds` exported, then edited with its size and mtime kept, and its source changed. The
+    /// rerun finds it stale without reading it, so only publication sees the edit. A third export runs under
+    /// `scope(a.dds, the hash the rerun listed)`. Gives the rerun's and the third export's summaries, `a.dds` and the
+    /// edited bytes.
+    fn rerun_a_same_stamp_edit(
+        scope: impl FnOnce(&Path, &str) -> OverwriteScope,
+    ) -> (
+        tempfile::TempDir,
+        BatchSummary,
+        BatchSummary,
+        PathBuf,
+        Vec<u8>,
+    ) {
+        let (dir, engine, mut req) = preview_fixture();
+        req.write_only = Some([crate::sets::set_key(&req.output_root, "a")].into());
+        let cancel = CancelToken::default();
+        let rep = Reporter::new(Arc::new(crate::events::VecSink::default()), "same stamp");
+        let run = |req: &BatchRequest| {
+            let plan = engine.plan(req.clone(), &rep, &cancel).unwrap();
+            engine.run(plan, &rep, &cancel).unwrap()
+        };
+        assert_eq!(run(&req).converted, 1);
+        let a = req.output_root.join("a.dds");
+        let mut edited = std::fs::read(&a).unwrap();
+        let mtime = std::fs::metadata(&a).unwrap().modified().unwrap();
+        let last = edited.len() - 1;
+        edited[last] ^= 0xff;
+        std::fs::write(&a, &edited).unwrap();
+        let f = std::fs::File::options().write(true).open(&a).unwrap();
+        f.set_modified(mtime).unwrap();
+        drop(f);
+        change_source(&a);
+        let listed = run(&req);
+        let disk = listed
+            .not_written
+            .first()
+            .and_then(|nw| nw.disk_sha256.clone())
+            .unwrap_or_default();
+        req.overwrite = scope(&a, &disk);
+        let rerun = run(&req);
+        (dir, listed, rerun, a, edited)
+    }
+
+    /// The rerun of [`rerun_a_same_stamp_edit`] lists `a.dds` as changed, with the edited bytes' hash.
+    fn assert_listed_changed(listed: &BatchSummary, edited: &[u8]) {
+        assert_eq!(listed.not_written.len(), 1, "{listed:?}");
+        let nw = &listed.not_written[0];
+        assert_eq!(nw.reason, NotWrittenReason::Changed);
+        assert_eq!(nw.disk_sha256, Some(crate::publish::sha256_hex(edited)));
+    }
+
+    /// Review C1: an approval reaches a job whose verdict was `WillWrite` (a stale record, its edit found only at
+    /// publication), not only the `ChangedExisting` and `UnknownExisting` ones.
+    #[test]
+    fn an_approval_reaches_a_job_the_verdict_called_stale() {
+        let (_dir, listed, rerun, a, edited) = rerun_a_same_stamp_edit(|a, disk| {
+            OverwriteScope::Approved(
+                [(
+                    crate::publish::path_key(a),
+                    (a.to_path_buf(), disk.to_owned()),
+                )]
+                .into(),
+            )
+        });
+        assert_listed_changed(&listed, &edited);
+        assert_eq!((rerun.converted, rerun.skipped), (1, 0), "{rerun:?}");
+        assert!(rerun.not_written.is_empty(), "{rerun:?}");
+        assert!(std::fs::read(&a).unwrap() != edited, "written");
+    }
+
+    /// Review r2 I5: `Foreign` covers an output whose mismatch only publication found, so the rerun the list
+    /// advertises writes it rather than listing it forever.
+    #[test]
+    fn foreign_scope_covers_a_mismatch_found_at_publication() {
+        let (_dir, listed, rerun, a, edited) =
+            rerun_a_same_stamp_edit(|_, _| OverwriteScope::Foreign);
+        assert_listed_changed(&listed, &edited);
+        assert_eq!((rerun.converted, rerun.skipped), (1, 0), "{rerun:?}");
+        assert!(rerun.not_written.is_empty(), "{rerun:?}");
+        assert!(std::fs::read(&a).unwrap() != edited, "written");
+    }
+
+    /// Note LY: `overwrite` and `skip` ignore the scope: a stale approval does not stop `overwrite` writing, and
+    /// `Foreign` does not make `skip` write.
+    #[test]
+    fn overwrite_and_skip_ignore_the_overwrite_scope() {
+        let (_dir, summary, _, out) =
+            export_over(&["a"], &[("a", b"edited")], OnExisting::Overwrite, |out| {
+                approved(&[(&out.join("a.dds"), b"seen")])
+            });
+        assert_eq!((summary.converted, summary.skipped), (1, 0), "{summary:?}");
+        assert!(std::fs::read(out.join("a.dds")).unwrap() != b"edited");
+        let (_dir, summary, _, out) =
+            export_over(&["a"], &[("a", b"foreign")], OnExisting::Skip, |_| {
+                OverwriteScope::Foreign
+            });
+        assert_eq!(
+            (summary.converted, summary.skipped_intentional),
+            (0, 1),
+            "{summary:?}"
+        );
+        assert!(summary.not_written.is_empty(), "{summary:?}");
+        assert_eq!(std::fs::read(out.join("a.dds")).unwrap(), b"foreign");
+    }
+
+    /// Note LY: the scope changes what the run writes, not the plan, so it is not part of the signature.
+    #[test]
+    fn the_overwrite_scope_is_not_part_of_the_signature() {
+        let (_dir, _, req) = preview_fixture();
+        for scope in [
+            OverwriteScope::Foreign,
+            OverwriteScope::Approved([("k".into(), ("p".into(), "v".into()))].into()),
+        ] {
+            let other = BatchRequest {
+                overwrite: scope,
+                ..req.clone()
+            };
+            assert_eq!(other.sig_without_files(), req.sig_without_files());
+        }
+    }
+
+    /// Note LY: `batch_done` lists each file not written with its path, as `file_done` gives an output, and its
+    /// reason; a run that kept nothing has no `not_written` key.
+    #[test]
+    fn batch_done_lists_what_was_not_written() {
+        let done = |events: Vec<crate::events::EngineEvent>| {
+            let e = events
+                .into_iter()
+                .find(|e| matches!(e.kind, EventKind::BatchDone { .. }))
+                .expect("batch_done");
+            serde_json::to_string(&e).unwrap()
+        };
+        let (_dir, _, events, out) =
+            export_over(&["a"], &[("a", b"foreign")], OnExisting::IfChanged, |_| {
+                OverwriteScope::None
+            });
+        let path = serde_json::to_string(&slash(&out.join("a.dds"))).unwrap();
+        let want = format!(
+            r#""not_written":[{{"path":{path},"reason":"exists, and Tessalith has no record of writing it"}}]"#
+        );
+        let line = done(events);
+        assert!(line.contains(&want), "{line}");
+        let (_dir, _, events, _) =
+            export_over(&["a"], &[], OnExisting::IfChanged, |_| OverwriteScope::None);
+        let line = done(events);
+        assert!(!line.contains("not_written"), "{line}");
+    }
+
+    /// Note LY: a recorded output another program holds open with no sharing cannot be read, so it is listed as
+    /// unreadable under `OUT-CHANGED-EXISTING`, and the file is skipped, not failed.
+    #[cfg(windows)]
+    #[test]
+    fn a_locked_output_is_listed_unreadable() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = std::sync::Mutex::new(None);
+        let (_dir, summary, events, a, first) = {
+            let held = &held;
+            rerun_a(
+                |a| {
+                    change_source(a);
+                    let f = std::fs::File::options()
+                        .read(true)
+                        .share_mode(0)
+                        .open(a)
+                        .unwrap();
+                    *held.lock().unwrap() = Some(f);
+                },
+                |_| {},
+            )
+        };
+        drop(held);
+        assert!(std::fs::read(&a).unwrap() == first, "kept");
+        assert_eq!(summary.not_written.len(), 1, "{summary:?}");
+        assert!(
+            matches!(
+                summary.not_written[0].reason,
+                NotWrittenReason::Unreadable(_)
+            ),
+            "{summary:?}"
+        );
+        assert_eq!(
+            (summary.converted, summary.skipped, summary.failed),
+            (0, 1, 0)
+        );
+        assert!(events.iter().any(|e| matches!(
+            &e.kind,
+            EventKind::Warning(w) if w.code == Code::OutChangedExisting
+        )));
+    }
+
+    /// Task 3 review Important: a recorded output another program locks after its first observation (here on
+    /// `file_started`, while it is encoded) cannot be re-checked, and is listed as unreadable, never as changed.
+    #[cfg(windows)]
+    #[test]
+    fn a_lock_taken_during_encoding_is_listed_unreadable() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = Arc::new(Mutex::new(None));
+        let h = held.clone();
+        let (_dir, summary, _, a, first) = rerun_a(change_source, move |a| {
+            let f = std::fs::File::options()
+                .read(true)
+                .share_mode(0)
+                .open(a)
+                .unwrap();
+            *h.lock().unwrap() = Some(f);
+        });
+        drop(held.lock().unwrap().take().expect("locked on file_started"));
+        assert!(std::fs::read(&a).unwrap() == first, "kept");
+        assert_eq!(summary.not_written.len(), 1, "{summary:?}");
+        assert!(
+            matches!(
+                summary.not_written[0].reason,
+                NotWrittenReason::Unreadable(_)
+            ),
+            "{summary:?}"
+        );
+        assert_eq!(
+            (summary.converted, summary.skipped, summary.failed),
+            (0, 1, 0)
+        );
+    }
+
+    /// `f` with the verdict's metadata query of `output` failing on this thread (`READY_STAT_DENIED`).
+    fn with_ready_stat_denied<T>(output: &Path, f: impl FnOnce() -> T) -> T {
+        READY_STAT_DENIED.with_borrow_mut(|d| d.push(output.to_path_buf()));
+        let out = f();
+        READY_STAT_DENIED.with_borrow_mut(|d| d.retain(|p| p != output));
+        out
+    }
+
+    /// FS-C10 through the run: an unrecorded output whose metadata could not be read at its verdict keeps no-clobber
+    /// through publication under `overwrite`, so a file there holding the very bytes the encode makes is kept and
+    /// listed, never adopted and recorded.
+    #[test]
+    fn an_unknown_output_holding_equal_bytes_is_kept() {
+        let (_dir, engine, mut req) = preview_fixture();
+        req.write_only = Some([crate::sets::set_key(&req.output_root, "a")].into());
+        let cancel = CancelToken::default();
+        let rep = Reporter::new(Arc::new(crate::events::VecSink::default()), "unknown");
+        let plan = engine.plan(req.clone(), &rep, &cancel).unwrap();
+        assert_eq!(engine.run(plan, &rep, &cancel).unwrap().converted, 1);
+        let manifest = Manifest::at(&req.output_root);
+        std::fs::remove_file(manifest.path()).unwrap();
+        let a = req.output_root.join("a.dds");
+        let bytes = std::fs::read(&a).unwrap();
+        req.on_existing = OnExisting::Overwrite;
+        let plan = engine.plan(req, &rep, &cancel).unwrap();
+        let summary = with_ready_stat_denied(&a, || engine.run(plan, &rep, &cancel).unwrap());
+        assert_eq!(
+            (summary.converted, summary.skipped, summary.failed),
+            (0, 1, 0),
+            "{summary:?}"
+        );
+        assert_eq!(summary.not_written.len(), 1, "{summary:?}");
+        let nw = &summary.not_written[0];
+        assert_eq!((&nw.path, &nw.reason), (&a, &NotWrittenReason::Unrecorded));
+        assert_eq!(nw.disk_sha256, Some(crate::publish::sha256_hex(&bytes)));
+        assert!(manifest.read().unwrap().is_empty(), "no record");
+    }
+
+    /// Task 3 review minor: an output gone by the observation that would list it (the verdict's metadata query
+    /// failed) is no phantom refusal: it is written no-clobber, from a first observation of absent.
+    #[test]
+    fn an_output_gone_by_its_observation_is_written() {
+        let (_dir, engine, mut req) = preview_fixture();
+        req.on_existing = OnExisting::IfChanged;
+        req.write_only = Some([crate::sets::set_key(&req.output_root, "a")].into());
+        let a = req.output_root.join("a.dds");
+        let cancel = CancelToken::default();
+        let rep = Reporter::new(Arc::new(crate::events::VecSink::default()), "gone");
+        let plan = engine.plan(req, &rep, &cancel).unwrap();
+        let summary = with_ready_stat_denied(&a, || engine.run(plan, &rep, &cancel).unwrap());
+        assert_eq!(
+            (summary.converted, summary.skipped, summary.failed),
+            (1, 0, 0),
+            "{summary:?}"
+        );
+        assert!(summary.not_written.is_empty(), "{summary:?}");
+        assert!(a.is_file());
+    }
+
+    /// FS-C86 through a DDS run: the verdict's metadata query fails and the approved file is gone; the run refuses it
+    /// (FS-C82) instead of creating it. A pin: the run reads an unrecorded unknown output again and goes on from
+    /// `Absent`, which keeps the approval.
+    #[test]
+    fn an_approved_output_gone_after_an_unknown_verdict_is_not_created() {
+        let (_dir, engine, mut req) = preview_fixture();
+        req.on_existing = OnExisting::IfChanged;
+        req.write_only = Some([crate::sets::set_key(&req.output_root, "a")].into());
+        let a = req.output_root.join("a.dds");
+        req.overwrite = approved(&[(&a, b"a foreign")]);
+        let cancel = CancelToken::default();
+        let rep = Reporter::new(Arc::new(crate::events::VecSink::default()), "gone");
+        let plan = engine.plan(req, &rep, &cancel).unwrap();
+        let summary = with_ready_stat_denied(&a, || engine.run(plan, &rep, &cancel).unwrap());
+        assert_eq!(summary.converted, 0, "{summary:?}");
+        assert_eq!(summary.not_written.len(), 1, "{summary:?}");
+        let nw = &summary.not_written[0];
+        assert_eq!(
+            (&nw.path, &nw.reason),
+            (&a, &NotWrittenReason::ChangedSinceApproved)
+        );
+        assert!(!a.exists());
+    }
+
+    /// FS-C86: the claim a worker builds (DDS `run_one`, Also's copies) keeps the path's approval when the metadata
+    /// query failed (`Presence::Unknown`, which Also's copies carry to the worker), so publishing it to a path the
+    /// worker observes absent refuses (FS-C82) instead of creating.
+    #[test]
+    fn an_unknown_presence_keeps_the_approval_so_a_gone_file_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.dds");
+        let spec = claim_spec(None, Presence::Unknown, None, false, Some("seen"), || {
+            observe(&p)
+        });
+        assert_eq!(spec.approved_sha256.as_deref(), Some("seen"));
+        match crate::publish::publish(&p, b"ours", &spec.claim(), spec.first.clone()).unwrap() {
+            crate::publish::Outcome::NotWritten(nw) => {
+                assert_eq!(nw.reason, NotWrittenReason::ChangedSinceApproved);
+            }
+            other => panic!("created: {other:?}"),
+        }
+        assert!(!p.exists());
+    }
+
+    /// FS-C3 with an empty manifest: a folder at an unrecorded output is never judged, under `if-changed` and
+    /// `reencode` too. The preview says it is written, and the run's write fails, as for a recorded one; nothing is
+    /// listed.
+    #[test]
+    fn an_unrecorded_folder_at_an_output_fails_the_write() {
+        use crate::events::VecSink;
+        for mode in [OnExisting::IfChanged, OnExisting::Reencode] {
+            let (_dir, engine, mut req) = preview_fixture();
+            req.on_existing = mode;
+            req.write_only = Some([crate::sets::set_key(&req.output_root, "a")].into());
+            let a = req.output_root.join("a.dds");
+            std::fs::create_dir_all(&a).unwrap();
+            let cancel = CancelToken::default();
+            let sink = Arc::new(VecSink::default());
+            let rep = Reporter::new(sink.clone(), "folder");
+            let plan = engine.plan(req, &rep, &cancel).unwrap();
+            assert_eq!(
+                engine.currency_preview(&plan, &cancel).unwrap(),
+                [("a.dds".into(), PreviewVerdict::WillWrite)].into(),
+                "{mode:?}"
+            );
+            sink.take();
+            let summary = engine.run(plan, &rep, &cancel).unwrap();
+            assert_eq!(
+                (summary.converted, summary.skipped, summary.failed),
+                (0, 0, 1),
+                "{mode:?}: {summary:?}"
+            );
+            assert!(summary.not_written.is_empty(), "{mode:?}: {summary:?}");
+            let stages: Vec<_> = sink
+                .take()
+                .into_iter()
+                .filter_map(|e| match e.kind {
+                    EventKind::FileFailed { stage, .. } => Some(stage),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(stages, [Stage::Write], "{mode:?}");
+            assert!(a.is_dir());
+        }
+    }
+
+    /// FS-C14: the first observation of an output classification did not read (same stamp, source changed) is made at
+    /// the start of its job on the worker pool, so the run's calling thread hashes nothing.
+    #[test]
+    fn a_queued_output_is_observed_on_the_worker_pool() {
+        let before = crate::publish::hashes_on_this_thread();
+        let (_dir, summary, _, _, _) = rerun_a(change_source, |_| {});
+        assert_eq!(summary.converted, 1, "{summary:?}");
+        assert_eq!(
+            crate::publish::hashes_on_this_thread() - before,
+            0,
+            "hashed on the calling thread"
+        );
+    }
+
+    /// Spec C4: cleanup after a failure removes only a file this run created, and only while its bytes are the ones
+    /// written; a replaced output (a complete one, the old one already gone) and an adopted one are left alone.
+    #[test]
+    fn cleanup_removes_a_created_file_only() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.dds");
+        let ours = crate::publish::sha256_hex(b"ours");
+        std::fs::write(&p, b"ours").unwrap();
+        let r = cleanup_after_failure(&p, Some((&Written::Created, &ours))).unwrap();
+        assert!(!p.exists(), "{r:?}");
+        std::fs::write(&p, b"foreign").unwrap();
+        cleanup_after_failure(&p, Some((&Written::Created, &ours))).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"foreign");
+        std::fs::write(&p, b"ours").unwrap();
+        for kind in [Written::Replaced, Written::Adopted] {
+            cleanup_after_failure(&p, Some((&kind, &ours))).unwrap();
+            assert_eq!(std::fs::read(&p).unwrap(), b"ours", "{kind:?}");
+        }
+    }
+
+    /// Review r2 C2: a created output that is no longer the bytes written, whose name is taken again while cleanup
+    /// holds it aside, is kept under a new name, which cleanup returns for the failure message.
+    #[test]
+    fn cleanup_names_a_kept_file() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.dds");
+        std::fs::write(&p, b"replaced").unwrap();
+        let again = p.clone();
+        let _hook = crate::publish::on_after_aside(&p, move || {
+            std::fs::write(&again, b"retaken").unwrap();
+        });
+        let ours = crate::publish::sha256_hex(b"ours");
+        let r = cleanup_after_failure(&p, Some((&Written::Created, &ours))).unwrap();
+        let kept = r.as_ref().and_then(Removed::retained).expect("a kept path");
+        assert!(matches!(r, Some(Removed::KeptAs(_))), "{r:?}");
+        assert_eq!(std::fs::read(kept).unwrap(), b"replaced");
+        assert_eq!(std::fs::read(&p).unwrap(), b"retaken");
+    }
+
+    /// Review r2 C2, r3 I1: the failure message names what cleanup kept, and where; a removed or absent file adds
+    /// nothing.
+    #[test]
+    fn the_failure_names_what_cleanup_kept() {
+        let at = |p: &str| PathBuf::from(p);
+        let created = Some(Written::Created);
+        let cases = [
+            (
+                Some(Written::Replaced),
+                Ok(None),
+                "; the new file is kept without a record",
+            ),
+            (
+                created,
+                Ok(Some(Removed::KeptAs(at("o/a.dds.kept-1")))),
+                "; a different file was found there and kept as o/a.dds.kept-1",
+            ),
+            (
+                created,
+                Ok(Some(Removed::Unreadable {
+                    kept_at: at("o/.sdc-del-0.tmp"),
+                    error: "denied".into(),
+                })),
+                "; it could not be read and was kept at o/.sdc-del-0.tmp",
+            ),
+            (
+                created,
+                Err(std::io::Error::other("o/a.dds: busy")),
+                "; it could not be removed (o/a.dds: busy)",
+            ),
+            (created, Ok(Some(Removed::Removed)), ""),
+            (created, Ok(Some(Removed::Different)), ""),
+            (None, Ok(None), ""),
+        ];
+        for (kind, cleanup, want) in cases {
+            assert_eq!(kept_note(kind, cleanup), want, "{kind:?}");
+        }
+    }
+
+    fn entry(sha256: Option<&str>, stamp: Option<SourceStamp>) -> ManifestEntry {
+        ManifestEntry {
+            schema: 2,
+            output: "a.dds".into(),
+            source_sha256: String::new(),
+            sources: vec![],
+            profile_sha256: String::new(),
+            engine_version: String::new(),
+            encode_version: None,
+            encoders: None,
+            preset: None,
+            bc1_model: None,
+            rdo: None,
+            output_stamp: stamp,
+            output_sha256: sha256.map(Into::into),
+            copied_from: None,
+            raw: Value::Null,
+        }
+    }
+
+    /// Spec §3.2 and FS-C10: a recorded output vouches by its hash (by its stamp only without one, P1), `overwrite`
+    /// makes a present file ours, an approval is carried (Note LY), and the first observation is classification's when
+    /// it made one. An output whose metadata or bytes could not be read gets neither the record nor `any`, even under
+    /// `overwrite`; it keeps its approval (FS-C86), which under `no_clobber` can only refuse.
+    #[test]
+    fn the_claim_follows_the_record_the_mode_and_what_was_seen() {
+        let stamp = Some(SourceStamp {
+            size: 4,
+            mtime_ns: 9,
+        });
+        let seen = || Observation::Present {
+            sha256: "seen".into(),
+        };
+        let unreachable = || -> Observation { panic!("classification observed it") };
+        let hashed = entry(Some("ab"), stamp);
+        let ours = Ownership::Ours { observed: seen() };
+        let got = claim_spec(
+            Some(&hashed),
+            Presence::Present,
+            Some(ours),
+            true,
+            None,
+            unreachable,
+        );
+        let want = ClaimSpec {
+            recorded_sha256: Some("ab".into()),
+            legacy_stamp: None,
+            approved_sha256: None,
+            any: true,
+            no_clobber: false,
+            first: Some(seen()),
+        };
+        assert_eq!(got, want, "a hashed record; overwrite");
+        let legacy = entry(None, stamp);
+        let got = claim_spec(
+            Some(&legacy),
+            Presence::Present,
+            None,
+            false,
+            Some("seen"),
+            seen,
+        );
+        assert_eq!(
+            (got.recorded_sha256, got.legacy_stamp, got.any, got.first),
+            (None, stamp, false, Some(seen())),
+            "a stamp-only record, observed when queued"
+        );
+        assert_eq!(
+            got.approved_sha256.as_deref(),
+            Some("seen"),
+            "an approval is carried beside the record (Note LY)"
+        );
+        let got = claim_spec(None, Presence::Absent, None, true, None, unreachable);
+        assert_eq!(
+            (got.any, got.first),
+            (false, Some(Observation::Absent)),
+            "absent"
+        );
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        // FS-C86: the approval stays; under `no_clobber` it can only refuse.
+        let unknown = ClaimSpec {
+            no_clobber: true,
+            approved_sha256: Some("seen".into()),
+            first: Some(Observation::Unreadable(denied.to_string())),
+            ..ClaimSpec::default()
+        };
+        let got = claim_spec(
+            Some(&hashed),
+            Presence::Present,
+            Some(unreadable(&denied)),
+            true,
+            Some("seen"),
+            unreachable,
+        );
+        assert_eq!(
+            got, unknown,
+            "a recorded output whose metadata failed: no record or `any`, the approval kept"
+        );
+        let got = claim_spec(None, Presence::Unknown, None, true, None, seen);
+        assert_eq!(
+            (got.any, got.no_clobber, got.first),
+            (false, true, Some(seen())),
+            "an unrecorded output whose metadata failed"
+        );
+    }
+
+    /// Review r3 I1: the run learns a write's kind before the manifest append, so an append that panics still cleans
+    /// up by kind: the created `a.dds` is removed, the replaced `b.dds` keeps its new bytes and says so.
+    #[test]
+    fn a_panicking_append_still_cleans_up_a_created_output() {
+        use crate::events::VecSink;
+        let (_dir, engine, req) = preview_fixture();
+        let cancel = CancelToken::default();
+        let quiet = Reporter::new(Arc::new(VecSink::default()), "first");
+        let plan = engine.plan(req.clone(), &quiet, &cancel).unwrap();
+        assert_eq!(engine.run(plan, &quiet, &cancel).unwrap().converted, 3);
+        let (a, b) = (req.output_root.join("a.dds"), req.output_root.join("b.dds"));
+        let old_b = std::fs::read(&b).unwrap();
+        std::fs::remove_file(&a).unwrap();
+        image::RgbImage::from_pixel(32, 32, image::Rgb([12, 55, 92]))
+            .save(req.inputs[0].join("b.png"))
+            .unwrap();
+        struct Unlist(Vec<PathBuf>);
+        impl Drop for Unlist {
+            fn drop(&mut self) {
+                crate::pipeline::PANIC_ON_APPEND
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .retain(|p| !self.0.contains(p));
+            }
+        }
+        let _unlist = Unlist(vec![a.clone(), b.clone()]);
+        crate::pipeline::PANIC_ON_APPEND
+            .lock()
+            .unwrap()
+            .extend([a.clone(), b.clone()]);
+        let sink = Arc::new(VecSink::default());
+        let rep = Reporter::new(sink.clone(), "second");
+        let plan = engine.plan(req, &rep, &cancel).unwrap();
+        let summary = engine.run(plan, &rep, &cancel).unwrap();
+        assert_eq!((summary.converted, summary.failed), (0, 2), "{summary:?}");
+        assert!(!a.exists(), "the created output is removed");
+        let new_b = std::fs::read(&b).expect("the replaced output is kept");
+        assert_ne!(new_b, old_b);
+        let failed: BTreeMap<_, _> = sink
+            .take()
+            .into_iter()
+            .filter_map(|e| match e.kind {
+                EventKind::FileFailed { error, .. } => Some((e.job.unwrap(), error)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            failed["b.dds"].ends_with("; the new file is kept without a record"),
+            "{failed:?}"
+        );
+        assert!(!failed["a.dds"].contains("kept"), "{failed:?}");
     }
 
     struct OnEvent<F>(F);
@@ -5692,6 +7621,238 @@ mod tests {
             assert_eq!(protected, ["a.dds"]);
             assert_eq!(std::fs::read(&path).unwrap(), b"foreign bytes");
         }
+    }
+
+    /// Note LY (spec C5): Review's preview knows a hand-replaced recorded output is not ours before anything runs, as
+    /// the run does.
+    #[test]
+    fn currency_preview_names_a_replaced_recorded_output() {
+        let (_dir, engine, mut req) = preview_fixture();
+        let cancel = CancelToken::default();
+        let rep = Reporter::new(Arc::new(crate::events::VecSink::default()), "preview");
+        req.write_only = Some([crate::sets::set_key(&req.output_root, "a")].into());
+        let plan = engine.plan(req.clone(), &rep, &cancel).unwrap();
+        assert_eq!(engine.run(plan, &rep, &cancel).unwrap().converted, 1);
+        std::fs::write(req.output_root.join("a.dds"), b"replaced by hand").unwrap();
+        let mut plan = engine.plan(req, &rep, &cancel).unwrap();
+        for (policy, want) in [
+            (OnExisting::IfChanged, PreviewVerdict::ChangedExisting),
+            (OnExisting::Reencode, PreviewVerdict::ChangedExisting),
+            (OnExisting::Skip, PreviewVerdict::OnExistingSkip),
+            (OnExisting::Overwrite, PreviewVerdict::WillWrite),
+        ] {
+            plan.request.on_existing = policy;
+            assert_eq!(
+                engine.currency_preview(&plan, &cancel).unwrap(),
+                [("a.dds".into(), want)].into(),
+                "{policy:?}"
+            );
+        }
+    }
+
+    /// Runs the preview fixture once, deletes `b.dds`, then runs it again with `appear(b.dds)` called on `a.dds`'s
+    /// skip: `a.dds` is current, so that comes after classification and before `b.dds`'s verdict. Gives the first and
+    /// second summaries, the second run's warnings with `OUT-CHANGED-EXISTING`, and `b.dds`'s path.
+    fn run_with_b_appearing(
+        appear: impl Fn(&Path) + Send + Sync + 'static,
+    ) -> (
+        tempfile::TempDir,
+        BatchSummary,
+        BatchSummary,
+        Vec<String>,
+        PathBuf,
+    ) {
+        run_with_b_changing(|b| std::fs::remove_file(b).unwrap(), appear)
+    }
+
+    /// [`run_with_b_appearing`] with `setup(b.dds)` in place of the deletion.
+    fn run_with_b_changing(
+        setup: impl FnOnce(&Path),
+        appear: impl Fn(&Path) + Send + Sync + 'static,
+    ) -> (
+        tempfile::TempDir,
+        BatchSummary,
+        BatchSummary,
+        Vec<String>,
+        PathBuf,
+    ) {
+        use crate::events::{EventSink, VecSink};
+        let (dir, engine, req) = preview_fixture();
+        let cancel = CancelToken::default();
+        let quiet = Reporter::new(Arc::new(VecSink::default()), "first");
+        let plan = engine.plan(req.clone(), &quiet, &cancel).unwrap();
+        let first = engine.run(plan, &quiet, &cancel).unwrap();
+        assert_eq!(first.converted, 3);
+        let b = req.output_root.join("b.dds");
+        setup(&b);
+        let dest = b.clone();
+        let events = Arc::new(VecSink::default());
+        let log = events.clone();
+        let rep = Reporter::new(
+            Arc::new(OnEvent(move |e: &crate::events::EngineEvent| {
+                if e.job.as_deref() == Some("a.dds")
+                    && matches!(e.kind, EventKind::FileSkipped { .. })
+                {
+                    appear(&dest);
+                }
+                log.emit(e);
+            })),
+            "appears",
+        );
+        let plan = engine.plan(req, &quiet, &cancel).unwrap();
+        let second = engine.run(plan, &rep, &cancel).unwrap();
+        let kept = events
+            .take()
+            .into_iter()
+            .filter_map(|e| match e.kind {
+                EventKind::Warning(w) if w.code == Code::OutChangedExisting => Some(w.message),
+                _ => None,
+            })
+            .collect();
+        (dir, first, second, kept, b)
+    }
+
+    /// Note LY (review C1): a recorded output absent at classification but there by its verdict is judged then, so a
+    /// foreign file that appeared meanwhile is kept and named once, never written over.
+    #[test]
+    fn a_recorded_output_that_appears_after_classification_is_judged() {
+        let (_dir, first, summary, kept, b) =
+            run_with_b_appearing(|b| std::fs::write(b, b"foreign bytes").unwrap());
+        assert_eq!(
+            (summary.converted, summary.up_to_date, summary.skipped),
+            (0, 2, first.skipped + 1)
+        );
+        assert_eq!(std::fs::read(&b).unwrap(), b"foreign bytes");
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(
+            kept[0].ends_with("b.dds: appeared during the export; kept"),
+            "{kept:?}"
+        );
+    }
+
+    /// FS-C3: a folder that appears there instead is not judged, as one found at classification is not: the write
+    /// fails.
+    #[test]
+    fn a_folder_that_appears_at_a_recorded_output_is_not_judged() {
+        let (_dir, first, summary, kept, b) =
+            run_with_b_appearing(|b| std::fs::create_dir(b).unwrap());
+        assert_eq!(
+            (summary.converted, summary.failed, summary.skipped),
+            (0, 1, first.skipped)
+        );
+        assert!(b.is_dir());
+        assert!(kept.is_empty(), "{kept:?}");
+    }
+
+    /// Removes the hash from every record in `root`'s manifest, leaving records of the stamp-only (P1) shape.
+    fn strip_hashes(root: &Path) {
+        let m = Manifest::at(root);
+        let lines: String = std::fs::read_to_string(m.path())
+            .unwrap()
+            .lines()
+            .map(|l| {
+                let mut v: Value = serde_json::from_str(l).unwrap();
+                assert!(v.as_object_mut().unwrap().remove("output_sha256").is_some());
+                format!("{v}\n")
+            })
+            .collect();
+        std::fs::write(m.path(), lines).unwrap();
+    }
+
+    /// Strips the hashes, then moves `b.dds` aside (a rename keeps its size and mtime) to bring it back at its verdict.
+    fn strip_and_move_aside(b: &Path) {
+        strip_hashes(b.parent().unwrap());
+        std::fs::rename(b, b.with_extension("away")).unwrap();
+    }
+
+    /// P1 (Task 2 review r2): a stamp-only output moved away before classification and back before its verdict still
+    /// has the size and mtime its record holds, so it is ours as classification would find it: `if-changed` keeps it
+    /// as up to date, with no warning.
+    #[test]
+    fn a_restored_stamp_only_output_is_up_to_date() {
+        let (_dir, first, summary, kept, b) = run_with_b_changing(strip_and_move_aside, |b| {
+            std::fs::rename(b.with_extension("away"), b).unwrap()
+        });
+        assert_eq!(
+            (summary.converted, summary.up_to_date, summary.skipped),
+            (0, 3, first.skipped)
+        );
+        assert!(kept.is_empty(), "{kept:?}");
+        assert!(b.is_file());
+    }
+
+    /// The control: brought back with a later mtime, the stamp-only record no longer vouches for it, so it is kept and
+    /// named as having appeared.
+    #[test]
+    fn a_restored_stamp_only_output_with_a_later_mtime_is_kept() {
+        let (_dir, first, summary, kept, _b) = run_with_b_changing(strip_and_move_aside, |b| {
+            std::fs::rename(b.with_extension("away"), b).unwrap();
+            let f = std::fs::File::options().write(true).open(b).unwrap();
+            let later =
+                f.metadata().unwrap().modified().unwrap() + std::time::Duration::from_secs(10);
+            f.set_modified(later).unwrap();
+        });
+        assert_eq!(
+            (summary.converted, summary.up_to_date, summary.skipped),
+            (0, 2, first.skipped + 1)
+        );
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(
+            kept[0].ends_with("b.dds: appeared during the export; kept"),
+            "{kept:?}"
+        );
+    }
+
+    /// FS-C3 (Task 2 review r2): a folder seen at the verdict is never judged, whatever classification found there, so
+    /// neither an unreadable verdict nor a current one carries over: it is written, and the write fails.
+    #[test]
+    fn a_folder_at_the_verdict_drops_what_classification_found() {
+        let (_dir, engine, req) = preview_fixture();
+        let cancel = CancelToken::default();
+        let rep = Reporter::new(Arc::new(crate::events::VecSink::default()), "folder");
+        let plan = engine.plan(req.clone(), &rep, &cancel).unwrap();
+        assert_eq!(engine.run(plan, &rep, &cancel).unwrap().converted, 3);
+        let plan = engine.plan(req.clone(), &rep, &cancel).unwrap();
+        let existing = Manifest::at(&req.output_root).read().unwrap();
+        let job = plan
+            .ready_jobs()
+            .find(|j| j.output.ends_with("b.dds"))
+            .unwrap();
+        std::fs::remove_file(&job.output).unwrap();
+        std::fs::create_dir(&job.output).unwrap();
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let encoders = EncoderVersions::current();
+        let got: Vec<_> = [
+            (Look::Judged(unreadable(&denied)), Currency::Stale),
+            (Look::Unread, Currency::Current),
+        ]
+        .into_iter()
+        .map(|(look, currency)| {
+            let record = output_record(&existing, &req.output_root, &job.output);
+            let (presence, recorded, ownership) = at_verdict(
+                job,
+                &plan.request,
+                &encoders,
+                record,
+                Some(currency),
+                Some(look),
+            );
+            let verdict = ready_verdict(
+                plan.request.on_existing,
+                presence != Presence::Absent,
+                recorded,
+                ownership.as_ref(),
+            );
+            (presence, recorded, ownership.is_some(), verdict)
+        })
+        .collect();
+        let written = (
+            Presence::Present,
+            Some(Currency::Stale),
+            false,
+            PreviewVerdict::WillWrite,
+        );
+        assert_eq!(got, [written; 2]);
     }
 
     #[test]
@@ -5819,6 +7980,7 @@ mod tests {
             fill: None,
             unknown_suffix: false,
             format_from_preset: false,
+            bc1_alpha_before_storage: None,
             hdr_source: false,
         };
         assert_eq!(job0.profile.format, Format::Bc7);
@@ -5839,7 +8001,9 @@ mod tests {
                 encoders: Some(enc.clone()),
                 preset: PresetRef::for_preset(&reg, "cs-quality", None),
                 bc1_model: Some(BC1_ENCODE_ID.into()),
+                rdo: None,
                 output_stamp: SourceStamp::of(&job.output),
+                output_sha256: None,
                 copied_from: None,
                 raw: serde_json::json!({
                     "validation": { "passed": true, "levels": 7 },
@@ -6043,6 +8207,51 @@ mod tests {
             &|e| e.bc1_model = None,
             [Current, Current],
         );
+        let balanced = |p: &mut Profile| p.encoder.rdo = crate::config::RdoLevel::Balanced;
+        let complex_material = |p: &mut Profile| {
+            *p = reg.base_profile(Target::Cs, Subtype::ComplexMaterial);
+            balanced(p);
+        };
+        for (name, profile, recorded, want) in [
+            (
+                "BC7 with a matching RDO identity",
+                &balanced as Edit<Profile>,
+                Some(crate::rdo::RDO_ENCODE_ID),
+                [Current, Current],
+            ),
+            (
+                "BC7 with an older RDO identity",
+                &balanced,
+                Some("older-rdo"),
+                [ENC, Stale],
+            ),
+            (
+                "BC7 missing its RDO identity",
+                &balanced,
+                None,
+                [ENC, Stale],
+            ),
+            (
+                "excluded complex material with an RDO identity",
+                &complex_material,
+                Some("older-rdo"),
+                [ENC, Stale],
+            ),
+            (
+                "excluded complex material without an RDO identity",
+                &complex_material,
+                None,
+                [Current, Current],
+            ),
+        ] {
+            row(
+                name,
+                profile,
+                same,
+                &|e| e.rdo = recorded.map(str::to_owned),
+                want,
+            );
+        }
         let stale: [(&str, Edit<ManifestEntry>); 7] = [
             ("other source", &|e| e.source_sha256 = "0".repeat(64)),
             ("no output stamp", &|e| e.output_stamp = None),
@@ -6150,6 +8359,21 @@ mod tests {
             as_is,
             [Current, Current],
         );
+        let rdo = |level| move |p: &mut Profile| p.encoder.rdo = level;
+        row(
+            "rdo off to balanced on BC7",
+            &rdo(RdoLevel::Balanced),
+            &rdo(RdoLevel::Off),
+            as_is,
+            [Stale, Stale],
+        );
+        row(
+            "rdo balanced to off on BC7",
+            &rdo(RdoLevel::Off),
+            &rdo(RdoLevel::Balanced),
+            as_is,
+            [Stale, Stale],
+        );
         row(
             "radius fast to max on BC4",
             &|p| both(&fmt(Format::Bc4), &radius(SearchRadius::Max), p),
@@ -6233,7 +8457,7 @@ mod tests {
             as_is,
             [Stale, Stale],
         );
-        // Note LY2: the BC1 weights reach a BC1 output's identity through the profile hash only, `linear` included.
+        // Note NF2: the BC1 weights reach a BC1 output's identity through the profile hash only, `linear` included.
         for (what, job, rec) in [
             (
                 "bc1_weights unset to channel on BC1",
@@ -6409,8 +8633,7 @@ mod tests {
         )
         .unwrap();
         let read = Manifest::at(root).read().unwrap();
-        let key = crate::manifest::output_key(root, &bc4.output);
-        let loaded = read.get(&key).expect("the record is read back");
+        let loaded = output_record(&read, root, &bc4.output).expect("the record is read back");
         assert_eq!(loaded.engine_version, "");
         let mut slowest = bc4.clone();
         at(Format::Bc4, SearchRadius::Slowest)(&mut slowest.profile);
@@ -6488,6 +8711,7 @@ mod tests {
                 fill: None,
                 unknown_suffix: false,
                 format_from_preset: false,
+                bc1_alpha_before_storage: None,
                 hdr_source: false,
             });
         }
@@ -6526,7 +8750,8 @@ mod tests {
         let read = Manifest::at(d.path()).read().unwrap();
         assert_eq!(read.len(), 2);
         for key in ["a.dds", "b.dds"] {
-            assert_eq!(read[key].engine_version, "", "{key}");
+            let entry = output_record(&read, d.path(), &d.path().join(key)).unwrap();
+            assert_eq!(entry.engine_version, "", "{key}");
         }
     }
 
@@ -6558,7 +8783,9 @@ mod tests {
             encoders: None,
             preset: None,
             bc1_model: None,
+            rdo: None,
             output_stamp: None,
+            output_sha256: None,
             copied_from: None,
             raw: serde_json::json!({}),
         };

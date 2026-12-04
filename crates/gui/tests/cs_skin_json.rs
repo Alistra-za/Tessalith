@@ -860,6 +860,60 @@ fn review_lists_the_csskin_json() {
     assert_eq!(l[0].state, DiskState::New);
 }
 
+/// FS-C50 (fs-t12 I1): Review's JSON row and its write list both treat a link at the file's path as a link: the row
+/// says so (never "will be written" or "will be replaced"), and the file is not listed as written. A junction is made
+/// with `mklink /J` (no privilege), a dangling symbolic link where the account may create one. Catches a row that
+/// reads through the link (a dangling one reads as new).
+#[cfg(windows)]
+#[test]
+fn review_shows_a_linked_csskin_json_as_a_link() {
+    let d = tempfile::tempdir().unwrap();
+    let m = skin_project(d.path(), "textures/x", &["h"]);
+    let p = out(&m, "textures/x/h.csskin.json");
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    let elsewhere = d.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let shown: std::path::PathBuf = p.components().collect();
+    let junction = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        // mklink wants backslashes: `shown` is the path rebuilt from its components.
+        .arg(&shown)
+        .arg(&elsewhere)
+        .output()
+        .unwrap();
+    // A junction needs no privilege, so a failure here is a failure of the test. (Its write-list entry is not asserted:
+    // a junction to a directory is unreadable, hence unlisted, with or without the link guard.)
+    assert!(junction.status.success(), "mklink /J: {junction:?}");
+    m.expire_review_json();
+    let l = m
+        .review_json()
+        .into_iter()
+        .find(|l| l.kind == JsonKind::CsSkin)
+        .expect("the CS skin line");
+    assert_eq!(l.state, DiskState::Link, "a junction");
+    std::fs::remove_dir(&p).unwrap();
+    // Only the missing privilege (os error 1314) skips the symbolic link.
+    match std::os::windows::fs::symlink_file(d.path().join("nowhere.json"), &p) {
+        Ok(()) => {
+            m.expire_review_json();
+            let l = m
+                .review_json()
+                .into_iter()
+                .find(|l| l.kind == JsonKind::CsSkin)
+                .expect("the CS skin line");
+            assert_eq!(l.state, DiskState::Link, "a dangling symbolic link");
+            assert!(
+                !m.review_writes().outputs.iter().any(|o| o.path == shown),
+                "a dangling link is not written"
+            );
+        }
+        Err(e) if e.raw_os_error() == Some(1314) => {
+            eprintln!("skipped: this account cannot create a symbolic link ({e})")
+        }
+        Err(e) => panic!("symbolic link: {e}"),
+    }
+}
+
 #[test]
 fn second_export_records_ours() {
     let d = tempfile::tempdir().unwrap();

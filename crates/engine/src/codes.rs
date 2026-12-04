@@ -17,7 +17,7 @@
 //! and PBR-GRASS-DETECT (a PBR grass albedo CS would read as complex grass) (PBR grass design 2026-10-14 §4.4).
 //! and the four `CHK-*` codes of the GUI's artist checks, and CHK-LOW-DETAIL of check 3 at convert time (v2 artist checks, DECISIONS Note CL).
 //! and ENC-WEIGHTS-IGNORED (an `encoder.bc7_weights` that perceptual or the format overrides, DECISIONS Note CP).
-//! and ENC-BC1-WEIGHTS-IGNORED (an `encoder.bc1_weights = channel` on a profile that is not plain BC1 or BC3, DECISIONS Note LY).
+//! and ENC-BC1-WEIGHTS-IGNORED (an `encoder.bc1_weights = channel` on a profile that is not plain BC1 or BC3, DECISIONS Note NF).
 //! and the two `GEN-*` codes of generated maps: GEN-REPLACED and GEN-AO (`_generated` files, DECISIONS Notes CO and GV).
 //! and CUBE-FACES / CUBE-NO-MIPS of cubemaps (cubemap support v1, DECISIONS Note DS).
 //! and ALPHA-BC1-ONE-BIT (BC1 1-bit alpha on a source with soft alpha, DECISIONS Note FM)
@@ -82,6 +82,7 @@ codes! {
     FmtBc6hSource = "FMT-BC6H-SOURCE" => Blocking,
     FmtPerceptualData = "FMT-PERCEPTUAL-DATA" => Error,
     FmtHdrSource = "FMT-HDR-SOURCE" => Info,
+    FmtBc3AsBc1 = "FMT-BC3-AS-BC1" => Info,
     AlphaExactOffM = "ALPHA-EXACT-OFF-M" => Blocking,
     AlphaParallaxNoAlpha = "ALPHA-PARALLAX-NO-ALPHA" => Warning,
     // Note FM: BC1 1-bit alpha on a source with more than 1 % soft alpha (1..=254).
@@ -127,7 +128,7 @@ codes! {
     ValHeader = "VAL-HEADER" => Error,
     ValMipError = "VAL-MIP-ERROR" => Warning,
     EncWeightsIgnored = "ENC-WEIGHTS-IGNORED" => Warning,
-    // Notes LY2, LY5: `encoder.bc1_weights = channel` where it does not apply (not plain BC1 or BC3, or perceptual on).
+    // Notes NF2, NF5: `encoder.bc1_weights = channel` where it does not apply (not plain BC1 or BC3, or perceptual on).
     EncBc1WeightsIgnored = "ENC-BC1-WEIGHTS-IGNORED" => Warning,
     InDuplicate = "IN-DUPLICATE" => Blocking,
     InDdsSkipped = "IN-DDS-SKIPPED" => Info,
@@ -139,6 +140,8 @@ codes! {
     InAliasInvalid = "IN-ALIAS-INVALID" => Warning,
     InAliasStale = "IN-ALIAS-STALE" => Info,
     OutUnknownExisting = "OUT-UNKNOWN-EXISTING" => Warning,
+    // Note LY: a recorded output whose bytes are no longer what Tessalith wrote (or cannot be shown to be) is kept.
+    OutChangedExisting = "OUT-CHANGED-EXISTING" => Warning,
     // Note JA: one run-level line counting the outputs `if-changed` kept although an older encode version wrote them
     // (`--ev` re-encodes them), and one counting those kept at a higher quality target than asked.
     OutKeptOlderEncode = "OUT-KEPT-OLDER-ENCODE" => Info,
@@ -180,7 +183,8 @@ codes! {
     DeriveNotConverted = "DERIVE-NOT-CONVERTED" => Info,
     // Data {glossiness, specular_strength, env_map}: suggested NIF values for the set.
     DeriveNifSuggest = "DERIVE-NIF-SUGGEST" => Info,
-    // Track A Also export (Note CN): the Vanilla or CM phase stopped with an engine error; its exit code is kept.
+    // Track A Also export (Note CN): the Vanilla or CM phase stopped with an engine error; its exit code is kept. A
+    // Vanilla run that failed after Vanilla copies were refused lists them in `data.not_written` (`batch_done`'s rows).
     AlsoPhaseFailed = "ALSO-PHASE-FAILED" => Error,
     // A `_generated` file (Note CO, GV) skipped because a real map fills its slot.
     GenReplaced = "GEN-REPLACED" => Info,
@@ -272,12 +276,17 @@ mod tests {
 
     #[test]
     fn codes_count() {
-        assert_eq!(Code::ALL.len(), 98);
+        assert_eq!(Code::ALL.len(), 100);
         assert_eq!(Code::EncBc1WeightsIgnored.severity(), Severity::Warning);
         assert_eq!(
             Code::parse("ENC-BC1-WEIGHTS-IGNORED"),
             Some(Code::EncBc1WeightsIgnored)
         );
+        assert_eq!(
+            Code::parse("OUT-CHANGED-EXISTING"),
+            Some(Code::OutChangedExisting)
+        );
+        assert_eq!(Code::OutChangedExisting.severity(), Severity::Warning);
         assert_eq!(Code::OutKeptOlderEncode.severity(), Severity::Info);
         assert_eq!(Code::OutKeptLowerTarget.severity(), Severity::Info);
         assert_eq!(

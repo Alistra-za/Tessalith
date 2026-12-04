@@ -429,131 +429,32 @@ fn review_shows_an_edited_pgpatcher_json() {
     assert_eq!((l.path, l.state), (p, DiskState::Edited));
 }
 
+/// Spec C9 (supersedes R6's question and Note FC5's wait for it): Review open for its own reasons with an edited
+/// PGPatcher JSON asks nothing; its Export keeps the file and lists it as not written, with the warning.
 #[test]
-fn a_pre_answer_overwrite_writes_without_asking() {
+fn review_export_keeps_an_edited_pgpatcher_json_and_lists_it() {
     let d = tempfile::tempdir().unwrap();
     let (mut m, p) = reviewing_an_edited_json(d.path());
-    m.answer_review_json(true);
-    exported_from_review(&mut m);
-    assert_eq!(m.dialog, None);
-    assert!(std::fs::read_to_string(&p).unwrap().contains("0.06"));
-    assert_eq!(
-        m.sets_doc.as_ref().unwrap().last_json_sha256(),
-        history::sha256_of(&p)
-    );
-}
-
-#[test]
-fn a_pre_answer_keep_keeps_the_file_with_a_note() {
-    let d = tempfile::tempdir().unwrap();
-    let (mut m, p) = reviewing_an_edited_json(d.path());
-    m.answer_review_json(false);
+    assert_eq!(m.review_gate().map(|_| ()), Ok(()), "nothing to answer");
     exported_from_review(&mut m);
     assert_eq!(m.dialog, None);
     assert!(std::fs::read_to_string(&p).unwrap().contains("edited"));
+    let rows: Vec<_> = m
+        .export
+        .not_written
+        .iter()
+        .map(|r| r.entry.path.clone())
+        .collect();
+    assert_eq!(rows, std::slice::from_ref(&p));
+    let toast = format!(
+        "PGPatcher JSON not written: {}; see Not written in the Files tab",
+        p.display()
+    );
     assert!(
-        m.export
-            .notes
-            .iter()
-            .any(|n| n.starts_with("PGPatcher JSON kept as edited")),
+        m.messages.entries().any(|e| e.text == toast),
         "{:?}",
-        m.export.notes
+        m.messages.entries().map(|e| &e.text).collect::<Vec<_>>()
     );
-}
-
-/// C4: the answer was for the file as it was; an edit before Export is asked again and nothing is written (Note FC5;
-/// an edit during the export is kept with a note: `model::tests::a_json_edited_during_the_export_is_kept_…`).
-#[test]
-fn a_json_changed_after_the_answer_is_not_overwritten() {
-    let d = tempfile::tempdir().unwrap();
-    let (mut m, p) = reviewing_an_edited_json(d.path());
-    m.answer_review_json(true);
-    std::fs::write(&p, "{ \"edited\": 2 }\n").unwrap();
-    m.export_from_review();
-    idle(&mut m);
-    assert!(
-        m.status_line
-            .starts_with("Export not started: Answer Keep or Overwrite"),
-        "{}",
-        m.status_line
-    );
-    assert_eq!(m.dialog, None);
-    assert!(std::fs::read_to_string(&p)
-        .unwrap()
-        .contains("\"edited\": 2"));
-}
-
-/// Review Focus 2.
-#[test]
-fn a_pre_answer_does_not_survive_a_reload() {
-    let d = tempfile::tempdir().unwrap();
-    let (mut m, p) = pbr_with_edited_json(d.path());
-    m.open_review();
-    m.answer_review_json(true);
-    m.reload_documents();
-    assert!(m.review.is_none());
-    idle(&mut m);
-    m.set_json_value("landscape/rock01", "specular_level", Some(json!(0.06)));
-    idle(&mut m);
-    export_through(&mut m);
-    idle(&mut m);
-    // Note FC5: the reloaded Review has no answer, so its Export waits for one.
-    assert!(
-        m.status_line
-            .starts_with("Export not started: Answer Keep or Overwrite"),
-        "{}",
-        m.status_line
-    );
-    assert!(m.review_gate().is_err());
-    assert!(std::fs::read_to_string(&p).unwrap().contains("edited"));
-}
-
-/// R6, A1 (shot 41); Note FC5 (supersedes CA7's optional answer): Export waits for Keep or Overwrite.
-#[test]
-fn export_waits_for_the_json_answer() {
-    let d = tempfile::tempdir().unwrap();
-    let (mut m, p) = pbr_with_edited_json(d.path());
-    m.export_clicked();
-    assert!(m.review.is_some() && m.export.running.is_none());
-    let name = p.file_name().unwrap().to_string_lossy().into_owned();
-    assert_eq!(
-        m.review_gate(),
-        Err(format!("Answer Keep or Overwrite for {name}"))
-    );
-    assert!(!m.export_is_clean());
-    m.export_from_review();
-    idle(&mut m);
-    assert!(
-        m.status_line
-            .starts_with("Export not started: Answer Keep or Overwrite"),
-        "nothing written before the answer: {}",
-        m.status_line
-    );
-    m.answer_review_json(false);
-    assert!(m.review_gate().is_ok());
-    exported_from_review(&mut m);
-    assert_eq!(m.dialog, None);
-    assert!(std::fs::read_to_string(&p).unwrap().contains("edited"));
-}
-
-/// Note FC5: the answer is for the bytes it was given on; a file changed after it is asked again before the export.
-#[test]
-fn a_json_changed_after_the_answer_is_asked_again() {
-    let d = tempfile::tempdir().unwrap();
-    let (mut m, p) = pbr_with_edited_json(d.path());
-    m.export_clicked();
-    m.answer_review_json(true);
-    assert!(m.review_gate().is_ok(), "{:?}", m.review_gate());
-    std::fs::write(&p, "{\"edited\": \"again\"}").unwrap();
-    // Past `review_json`'s cache (REVIEW_JSON_TTL), as the next refresh while Review is open.
-    m.expire_review_json();
-    let name = p.file_name().unwrap().to_string_lossy().into_owned();
-    assert_eq!(
-        m.review_gate(),
-        Err(format!("Answer Keep or Overwrite for {name}"))
-    );
-    m.answer_review_json(true);
-    assert!(m.review_gate().is_ok(), "answered again for the new bytes");
 }
 
 /// C2 with a PBR set: Tessalith's own JSON reads as Ours, so the second export starts without Review or a question.
@@ -621,10 +522,11 @@ fn a_pgpatcher_pitfall_is_a_problems_row_not_a_gate() {
     assert_eq!(m.review_gate().map(|_| ()), Ok(()));
 }
 
-/// Note FM: Review still gates on a blocker, on an undecided texture (it opens, and Export skips it) and on an
-/// edited PGPatcher JSON nobody answered.
+/// Note FM: Review still gates on a blocker and on an undecided texture (it opens, and Export skips it). An edited
+/// PGPatcher JSON no longer gates (spec C9: `review_has_no_pgpatcher_question`); a NIF overwrite question does
+/// (`review_nif_answer::export_waits_for_a_foreign_nif_answer`).
 #[test]
-fn review_still_gates_on_blockers_and_overwrites() {
+fn review_still_gates_on_blockers_and_undecided() {
     // A blocker disables Export.
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_ready(d.path());
@@ -639,18 +541,50 @@ fn review_still_gates_on_blockers_and_overwrites() {
     m.export_clicked();
     assert!(m.review.is_some() && m.export.running.is_none());
     assert_eq!(m.review_gate().map(|g| g.1), Ok(m.undecided()));
-    // An edited PGPatcher JSON waits for Keep or Overwrite.
+}
+
+/// Spec C9 (P2, Task 11b): Review no longer asks about an edited PGPatcher JSON. Opened for undecided textures with a
+/// PGPatcher JSON Tessalith did not write at its path, it shows no Keep / Overwrite controls, and its Export is enabled
+/// once the textures are decided. Catches the question row, or its gate, left in place.
+#[test]
+fn review_has_no_pgpatcher_question() {
+    use egui_kittest::kittest::Queryable as _;
     let d = tempfile::tempdir().unwrap();
-    let (mut m, p) = pbr_with_edited_json(d.path());
+    let mut m = pbr_ready(d.path());
+    let p = pgp_json_path(&m);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, "{ \"edited\": true }\n").unwrap();
+    assert!(m.undecided() > 0, "guard: undecided textures");
     m.export_clicked();
-    assert!(m.review.is_some() && m.export.running.is_none());
-    let name = p.file_name().unwrap().to_string_lossy().into_owned();
-    assert_eq!(
-        m.review_gate(),
-        Err(format!("Answer Keep or Overwrite for {name}"))
+    assert!(
+        m.review.is_some() && m.export.running.is_none(),
+        "guard: Review opens for the undecided textures"
     );
-    m.answer_review_json(false);
-    assert_eq!(m.review_gate().map(|_| ()), Ok(()));
+    assert!(m.pgp_json_edited(), "guard: the JSON is not Tessalith's");
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1500.0, 900.0))
+        .build_ui_state(|ui, model: &mut AppModel| sdc_gui::ui::draw(ui, model), m);
+    h.run();
+    for label in ["Keep the edited file", "Overwrite it"] {
+        assert!(h.query_by_label(label).is_none(), "Review shows {label}");
+    }
+    let m = h.state_mut();
+    m.decide(LEAF, Answer::Subtype(Subtype::Diffuse));
+    m.decide(LEAF, Answer::Alpha(AlphaPolicy::Cutout));
+    m.decide(ODD, Answer::Subtype(Subtype::Diffuse));
+    m.decide(ODD, Answer::Acknowledge(Code::DimSmall));
+    idle(m);
+    assert_eq!(m.undecided(), 0, "guard: every texture is decided");
+    h.run();
+    assert_eq!(h.state().review_gate().map(|_| ()), Ok(()));
+    let text = h.state().review_button_text();
+    assert!(
+        !h.get_by_label(&text).accesskit_node().is_disabled(),
+        "{text} is disabled"
+    );
 }
 
 /// The labels of the widgets Review draws, sorted: the tab's panel rect, every role that carries text. Paths under
@@ -815,4 +749,39 @@ fn review_has_no_half_size_or_stale_group() {
         "▼",
     ];
     assert_eq!(got, expected, "{got:#?}");
+}
+
+/// Spec C8: an output Tessalith did not write is listed in Review under "Not Tessalith's", and the count line uses the
+/// same words. Catches the old "Protected" heading.
+#[test]
+fn a_foreign_output_is_listed_under_not_tessaliths() {
+    use egui_kittest::kittest::Queryable as _;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_chosen_decided(d.path());
+    let path = m
+        .item("g/a.png")
+        .unwrap()
+        .job
+        .as_ref()
+        .unwrap()
+        .output
+        .clone();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"foreign").unwrap();
+    m.open_review();
+    idle(&mut m);
+    assert_eq!(
+        m.written_text(),
+        "Will be written (3) · Up to date (0) · Not Tessalith's (1)"
+    );
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        // Tall, so the footer's capped list reaches its last group.
+        .with_size(egui::vec2(1500.0, 2000.0))
+        .build_ui_state(|ui, model: &mut AppModel| sdc_gui::ui::draw(ui, model), m);
+    h.run();
+    h.get_by_label("Not Tessalith's");
+    assert!(h.query_by_label("Protected").is_none());
 }

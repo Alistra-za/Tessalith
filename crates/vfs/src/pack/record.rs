@@ -1,8 +1,10 @@
-//! The pack record `<dest>\_sdc\pack-<name>.json`: which files Pack wrote, by hash (Note IK5).
+//! The pack record `<dest>\_sdc\pack-<name>.json`: which files Pack or Create wrote, by hash (Note IK5, IL6).
+use crate::archive::Seen;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::io;
-use std::path::Path;
+use std::collections::HashMap;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
 
 /// One accepted version of a file: its SHA-256 (64 lowercase hex digits) and size.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -84,6 +86,88 @@ pub(crate) fn validate(bytes: &[u8], name: &str) -> Result<Record, String> {
     Ok(r)
 }
 
+/// Claims from validated peers, including the information needed to keep stale outputs on uncertainty.
+pub(super) struct OtherClaims {
+    pub by_output: HashMap<String, Vec<String>>,
+    pub unreadable: Vec<String>,
+    pub complete: bool,
+}
+
+impl OtherClaims {
+    pub fn records(&self, name: &str) -> &[String] {
+        self.by_output
+            .get(&name.to_ascii_lowercase())
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn protect(&self, name: &str) -> bool {
+        !self.complete || !self.records(name).is_empty()
+    }
+}
+
+pub(super) fn other_claims(
+    entries: io::Result<impl Iterator<Item = io::Result<PathBuf>>>,
+    own: Option<FileId>,
+) -> OtherClaims {
+    let mut claims = OtherClaims {
+        by_output: HashMap::new(),
+        unreadable: Vec::new(),
+        complete: true,
+    };
+    let Ok(entries) = entries else {
+        claims.complete = false;
+        return claims;
+    };
+    for entry in entries {
+        let Ok(path) = entry else {
+            claims.complete = false;
+            continue;
+        };
+        let Some(file) = path.file_name() else {
+            continue;
+        };
+        let file = file.to_string_lossy();
+        let folded = file.to_ascii_lowercase();
+        let Some(name) = folded
+            .strip_prefix("pack-")
+            .and_then(|n| n.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        let record = match open_entry(&path) {
+            Ok(Opened::Nothing) => continue,
+            Ok(Opened::File(mut f, _)) => {
+                // A case variant can be either the same file or a separate record on Windows.
+                if own.is_some_and(|own| file_id(&f).ok() == Some(own)) {
+                    continue;
+                }
+                f.read_to_end(&mut bytes)
+                    .ok()
+                    .and_then(|_| validate(&bytes, name).ok())
+            }
+            _ => None,
+        };
+        if let Some(record) = record {
+            for f in record.files {
+                claims
+                    .by_output
+                    .entry(f.file.to_ascii_lowercase())
+                    .or_default()
+                    .push(file.to_string());
+            }
+        } else {
+            claims.complete = false;
+            claims.unreadable.push(file.into_owned());
+        }
+    }
+    claims.unreadable.sort();
+    for records in claims.by_output.values_mut() {
+        records.sort();
+    }
+    claims
+}
+
 fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -118,6 +202,160 @@ pub(crate) fn hash_file(path: &Path) -> io::Result<Option<Tuple>> {
     hash_read(&f).map(Some)
 }
 
+/// What is at a path, looked at without following a link.
+pub(crate) enum Opened {
+    Nothing,
+    /// A regular file, opened for reading, with the metadata of that handle.
+    File(std::fs::File, std::fs::Metadata),
+    LinkOrFolder,
+}
+
+/// Opens the entry at `path` itself for reading (a link is opened, not its target) and takes its kind from that
+/// handle. Errors other than "not found" are returned, never read as nothing there.
+pub(crate) fn open_entry(path: &Path) -> io::Result<Opened> {
+    open_regular_entry(path, false)
+}
+
+/// Opens an input file. Windows may reopen a non-name-surrogate reparse point to read its data.
+pub(crate) fn open_input(path: &Path) -> io::Result<Opened> {
+    open_regular_entry(path, true)
+}
+
+fn open_regular_entry(path: &Path, _input: bool) -> io::Result<Opened> {
+    #[cfg(not(windows))]
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if super::is_link(&m) || !m.is_file() => return Ok(Opened::LinkOrFolder),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Opened::Nothing),
+        Err(e) => return Err(e),
+    }
+    let f = match open_no_follow(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Opened::Nothing),
+        Err(e) => return Err(e),
+    };
+    let m = f.metadata()?;
+    if super::is_link(&m) || !m.is_file() {
+        #[cfg(windows)]
+        if _input && !m.is_dir() && !input_reparse_is_link(&attribute_tag(&f)?) {
+            let read = std::fs::File::open(path)?;
+            let meta = read.metadata()?;
+            if meta.is_file() && file_id(&f)? == file_id(&read)? {
+                return Ok(Opened::File(read, meta));
+            }
+        }
+        return Ok(Opened::LinkOrFolder);
+    }
+    Ok(Opened::File(f, m))
+}
+
+#[cfg(windows)]
+fn attribute_tag(
+    file: &std::fs::File,
+) -> io::Result<windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_TAG_INFO> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileAttributeTagInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_TAG_INFO,
+    };
+    let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
+    // SAFETY: the handle stays open and tag is writable storage of the size FileAttributeTagInfo requires.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileAttributeTagInfo,
+            std::ptr::from_mut(&mut tag).cast(),
+            std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(tag)
+}
+
+#[cfg(windows)]
+fn input_reparse_is_link(
+    info: &windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_TAG_INFO,
+) -> bool {
+    // IsReparseTagNameSurrogate: the entry names another file or directory.
+    info.ReparseTag & 0x2000_0000 != 0
+}
+
+#[cfg(windows)]
+pub(super) type FileId = (u32, u32, u32);
+
+#[cfg(not(windows))]
+pub(super) type FileId = (u64, u64);
+
+#[cfg(not(windows))]
+pub(super) fn file_id(file: &std::fs::File) -> io::Result<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = file.metadata()?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(windows)]
+pub(super) fn file_id(file: &std::fs::File) -> io::Result<FileId> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle stays open and info is writable for the call.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
+}
+
+/// What is at one of Create's output names (Note IL6), from one handle: its kind, and for a regular file what it is
+/// and its hash, read through that same handle.
+pub(crate) enum Look {
+    Nothing,
+    File(Seen, Tuple),
+    LinkOrFolder,
+}
+
+/// `hash_file` without following a link: the kind, `Seen` and hash all come from one handle opened on the entry.
+pub(crate) fn look_and_hash(path: &Path) -> io::Result<Look> {
+    Ok(match open_entry(path)? {
+        Opened::Nothing => Look::Nothing,
+        Opened::LinkOrFolder => Look::LinkOrFolder,
+        Opened::File(f, m) => {
+            let seen = Seen {
+                len: m.len(),
+                modified: m.modified().ok(),
+            };
+            Look::File(seen, hash_read(&f)?)
+        }
+    })
+}
+
+/// Read access to the entry itself: `FILE_FLAG_OPEN_REPARSE_POINT` opens a link, not its target, and
+/// `FILE_FLAG_BACKUP_SEMANTICS` lets a folder or junction open so it can be told apart.
+#[cfg(windows)]
+pub(crate) fn open_no_follow(p: &Path) -> io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(p)
+}
+
+/// shortcut: elsewhere the entry is looked at first and then opened by name, which follows a link swapped in
+/// between; upgrade to `O_NOFOLLOW` if extract or Create is used outside Windows.
+#[cfg(not(windows))]
+pub(crate) fn open_no_follow(p: &Path) -> io::Result<std::fs::File> {
+    std::fs::File::open(p)
+}
+
 /// The streamed SHA-256 and size of what `r` reads.
 pub(crate) fn hash_read(r: impl io::Read) -> io::Result<Tuple> {
     let mut h = Sha256::new();
@@ -138,6 +376,26 @@ pub(crate) fn tuple_of(bytes: &[u8]) -> Tuple {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn only_name_surrogate_reparse_tags_are_input_links() {
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
+        };
+        for (tag, is_link) in [
+            (0xA000_000C, true),  // Symlink
+            (0xA000_0003, true),  // Mount point
+            (0x9000_601A, false), // Cloud
+            (0x8000_0013, false), // Dedup
+        ] {
+            let info = FILE_ATTRIBUTE_TAG_INFO {
+                FileAttributes: FILE_ATTRIBUTE_REPARSE_POINT,
+                ReparseTag: tag,
+            };
+            assert_eq!(input_reparse_is_link(&info), is_link, "tag {tag:#010x}");
+        }
+    }
 
     #[test]
     fn owned_names() {

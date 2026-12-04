@@ -67,7 +67,11 @@ The first row includes a standalone PBR Grass normal and a derived legacy normal
 
 BC5, RG8, BC4 and R8 discard Z. Tangent normal outputs using these formats start from unit length under either base mode. The three base normals in the first row require XYZ storage with Keep. <!-- D:LA1,LA7 -->
 
+Community Shaders renormalises tangent-space normals (`normal`, `landscape_normal`, `pbr_normal` and coat normals) and skinned model-space normals before lighting, so Keep as authored leaves their lighting unchanged and authored length matters only for non-skinned model-space normals, LOD land, and tools or shaders that read the vector as-is. <!-- D:LA8 -->
+
 ### Format and size
+
+With `format = "bc3"` and `alpha.policy = "remove"`, Tessalith stores the four-colour blocks as BC1, including on landscape diffuse. Complex grass and grey maps keep their format restrictions. The manifest records `format = "bc1"` and `format_requested = "bc3"`. Use `format` in project and preset settings. <!-- D:NH1,NH2 -->
 
 | Field | Values | Default | Notes |
 |---|---|---|---|
@@ -91,7 +95,8 @@ Every texture with mips is written at a power-of-two size, before `resize` appli
 | `encoder.bc1_alpha` | `true`, `false` | `false` | BC1 with 1-bit alpha for `cutout`, `blend` and `cutout_blend` ([BC1 alpha](Texture-Types.md#alpha)). Ignored by other formats. |
 | `encoder.bc45_search_radius` | `fast`, `default`, `slowest`, `max` | `default` | BC4/BC5 endpoint search, and BC3's alpha. `fast` searches a radius of 4, `default` 5, `slowest` 10; `max` runs the `slowest` search, then tries every endpoint pair within 16 of the block's lowest and highest value. `max` takes about 2.6 times `slowest`'s time on BC4 and BC5 and 1.06 times on BC3 (AVX2, in a VM; [measurements](../research/bc4-family.md#max-near-exhaustive)). A config that sets `slowest` can't be read by 3.0.0. <!-- D:LI --> |
 | `encoder.bc1_search` | `default`, `fast` | `default` | BC1 search depth. `fast` runs rgbcx level 12 instead of 18 on BC1, the colour half of BC3 and fully opaque blocks of 1-bit-alpha BC1; other formats and blocks with a transparent texel ignore it. It encodes BC1 and BC3 colour in about a third of the time and costs about 0.1 dB of colour PSNR ([measurements](../research/encoder-benchmark.md#fast-bc1-search-2026-11-14)). A config that sets `fast` can't be read by 3.0.0. <!-- D:HY17 --> |
-| `encoder.bc1_weights` | `linear`, `channel` | unset | Plain BC1 and BC3's colour block. `channel` weights each 4x4 block's colour error by that block's own red, green and blue ranges, for packed maps. On `_rmaos` maps this usually keeps more roughness and AO detail, at the cost of metallic accuracy ([measurements](../research/bc1-packed-channels.md#channel-weighted-bc1-2026-11-29), BC1 only; BC3's alpha block is unchanged). `linear` writes the same bytes as unset and overrides an inherited `channel`. BC1 with `encoder.bc1_alpha` and other formats ignore it, and `encoder.perceptual = true` wins over it; there `channel` raises [`ENC-BC1-WEIGHTS-IGNORED`](Diagnostic-Codes.md#encoders-and-output). <!-- D:LY2,LY5 --> |
+| `encoder.bc1_weights` | `linear`, `channel` | unset | Plain BC1 and BC3's colour block. `channel` weights each 4x4 block's colour error by that block's own red, green and blue ranges, for packed maps. On `_rmaos` maps this usually keeps more roughness and AO detail, at the cost of metallic accuracy ([measurements](../research/bc1-packed-channels.md#channel-weighted-bc1-2026-11-29), BC1 only; BC3's alpha block is unchanged). `linear` writes the same bytes as unset and overrides an inherited `channel`. BC1 with `encoder.bc1_alpha` and other formats ignore it, and `encoder.perceptual = true` wins over it; there `channel` raises [`ENC-BC1-WEIGHTS-IGNORED`](Diagnostic-Codes.md#encoders-and-output). <!-- D:NF2,NF5 --> |
+| `encoder.rdo` | `off`, `light`, `balanced`, `strong` | `off` | **Archive size** trades texture quality for smaller BSAs on [eligible BC1, BC3 and BC7 textures](../research/rdo.md#which-textures-share-a-lambda). It sits outside the quality targets, so `if-changed` picks up a level change in either direction. Tessalith 3.0.x rejects configs that set this key. <!-- D:LP4 --> |
 
 ### Validation
 

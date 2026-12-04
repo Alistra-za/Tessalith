@@ -29,14 +29,17 @@ fn record(
         source_sha256: source_sha256.into(),
         sources: vec![],
         output: output.into(),
+        spelling: None,
         validation: Default::default(),
         bc1_model: Some(engine::manifest::BC1_ENCODE_ID.into()),
+        rdo: None,
         shader: Some(ShaderPick {
             shader: Shader::Default,
             provenance: ShaderOrigin::Fallback,
             wanted: Some(Shader::Pbr),
         }),
         output_stamp: None,
+        output_sha256: None,
         copied_from: None,
     }
 }
@@ -150,6 +153,7 @@ fn paths_use_forward_slashes_and_every_kind_round_trips() {
                 fill: None,
                 unknown_suffix: false,
                 format_from_preset: false,
+                bc1_alpha_before_storage: None,
                 hdr_source: false,
             }),
         },
@@ -181,6 +185,10 @@ fn paths_use_forward_slashes_and_every_kind_round_trips() {
             checked: 2,
             checked_failed: 1,
             cancelled: vec!["z".into()],
+            not_written: vec![NotWrittenEvent {
+                path: "b.dds".into(),
+                reason: "changed since Tessalith wrote it".into(),
+            }],
         },
     ];
     for k in kinds {
@@ -441,35 +449,48 @@ fn output_key_is_root_relative_slashed_and_case_folded() {
 }
 
 #[test]
-fn records_written_under_any_spelling_of_the_key_collide_on_load() {
+fn exact_manifest_case_variants_load_as_two_entries() {
     let d = tempfile::tempdir().unwrap();
     let m = Manifest::at(d.path());
     let (profile, preset) = cs_quality();
-    let root = std::path::Path::new("out");
-    let key = |o: &str| output_key(root, std::path::Path::new(o));
+    let exact = |output, sha| {
+        let mut line =
+            serde_json::to_value(record(output, sha, profile.clone(), preset.clone())).unwrap();
+        line["spelling"] = serde_json::json!("exact");
+        line
+    };
+    let old = exact("./Tex\\New.dds", "old");
+    let other = exact("tex/new.dds", "other");
+    let latest = exact("Tex//New.dds", "latest");
+    std::fs::create_dir_all(m.path().parent().unwrap()).unwrap();
+    std::fs::write(m.path(), format!("{old}\n{other}\n{latest}\n")).unwrap();
+
+    let all = m.load().unwrap();
+    assert_eq!(all.len(), 2, "keys: {:?}", all.keys());
+    assert_eq!(all["Tex/New.dds"].source_sha256, "latest");
+    assert_eq!(all["tex/new.dds"].source_sha256, "other");
+}
+
+#[test]
+fn legacy_manifest_case_variants_load_as_one_entry() {
+    let d = tempfile::tempdir().unwrap();
+    let m = Manifest::at(d.path());
+    let (profile, preset) = cs_quality();
     m.append(&record(
-        &key("out\\Armor\\Iron_n.dds"),
+        "Tex/New.dds",
         "old",
         profile.clone(),
         preset.clone(),
     ))
     .unwrap();
-    m.append(&record(
-        &key("./out/armor/iron_n.dds"),
-        "new",
-        profile.clone(),
-        preset.clone(),
-    ))
-    .unwrap();
-    // A record from before the key rule: raw spelling, re-folded on load.
-    m.append(&record("Armor\\Old_n.DDS", "x", profile, preset))
+    m.append(&record("tex/new.dds", "new", profile, preset))
         .unwrap();
     let all = m.load().unwrap();
-    assert_eq!(
-        all.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["armor/iron_n.dds", "armor/old_n.dds"]
-    );
-    assert_eq!(all["armor/iron_n.dds"].source_sha256, "new");
+    assert_eq!(all.len(), 1, "keys: {:?}", all.keys());
+    let latest = all.values().next().unwrap();
+    assert_eq!(latest.source_sha256, "new");
+    assert_eq!(latest.output, "tex/new.dds");
+    assert!(latest.raw.get("spelling").is_none());
 }
 
 #[test]
@@ -506,7 +527,7 @@ fn newer_schema_records_are_kept_and_flagged() {
     let m = Manifest::at(d.path());
     let line = serde_json::json!({
         "schema": MANIFEST_SCHEMA + 1,
-        "output": "Tex\\New.dds",
+        "output": "./Tex\\New.dds",
         "profile": {"a": "shape nobody here understands"},
         "something_new": [1, 2, 3],
     });
@@ -515,6 +536,8 @@ fn newer_schema_records_are_kept_and_flagged() {
     let all = m.load().unwrap();
     assert_eq!(all.len(), 1);
     let e = &all["tex/new.dds"];
+    assert_eq!(e.output, "Tex/New.dds");
+    assert_eq!(e.raw["output"], "./Tex\\New.dds");
     assert!(e.is_newer_schema());
     assert_eq!(e.raw["something_new"], serde_json::json!([1, 2, 3]));
 }

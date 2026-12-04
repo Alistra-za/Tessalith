@@ -2,19 +2,26 @@
 //! without its `encode_version` arm being bumped.
 use engine::analyse::code8;
 use engine::api::*;
-use engine::config::{Format, Subtype, Target};
+use engine::config::{Format, RdoLevel, Subtype, Target};
 use engine::dds::write_atomic;
 use engine::events::*;
 use engine::image::Rgba32F;
-use engine::manifest::{encode_version, ENGINE_VERSION, RELEASED_ENGINE_VERSION};
+use engine::manifest::{encode_version, Manifest, ENGINE_VERSION, RELEASED_ENGINE_VERSION};
 use engine::policy::{AcceptSuggestions, ResolvedJob};
+use engine::rdo::{self, RDO_ENCODE_ID, TABLE_SHA256};
 use image::{DynamicImage, ImageBuffer, Rgb, Rgba};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU8;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+mod rdo_support;
+
+// The encode-input hook in run_target is process-wide.
+static FIXTURE_ENCODE: Mutex<()> = Mutex::new(());
 
 #[path = "support/pins.rs"]
 mod pins;
@@ -470,9 +477,26 @@ fn coverage_fixture(dir: &Path) -> Vec<String> {
         &["subtype=diffuse", "format=bc1", "mips.filter=box"],
     );
     add(
-        "wide_bc3",
+        "wide_bc3_noalpha",
         wide,
         &["subtype=diffuse", "format=bc3", "mips.filter=box"],
+    );
+    add(
+        "wide_bc3",
+        DynamicImage::ImageRgba8(ImageBuffer::from_fn(32, 16, |x, y| {
+            Rgba([
+                (y * 15) as u8,
+                (x * 7) as u8,
+                ((x * y) % 256) as u8,
+                (x * 8) as u8,
+            ])
+        })),
+        &[
+            "subtype=diffuse",
+            "format=bc3",
+            "mips.filter=box",
+            "alpha.policy=blend",
+        ],
     );
     add("gray_bc4", rgb(64), &["subtype=height", "format=bc4"]);
     // Note FM38: 24-bit RGB (legacy header, B, G, R bytes), square and with a 2:1 mip chain.
@@ -493,7 +517,7 @@ fn coverage_fixture(dir: &Path) -> Vec<String> {
         })),
         &["subtype=rmaos", "format=bc1", "alpha.policy=data"],
     );
-    // Note LY2: the same `_rmaos` with channel-weighted BC1.
+    // Note NF2: the same `_rmaos` with channel-weighted BC1.
     add(
         "channel_bc1",
         DynamicImage::ImageRgba8(ImageBuffer::from_fn(64, 64, |x, y| {
@@ -597,7 +621,7 @@ fn run_target(
         .iter()
         .map(|s| engine::overrides::parse_set(s).unwrap())
         .collect();
-    // The only test in this binary that encodes, so setting the process-wide variable is safe.
+    let _encode = FIXTURE_ENCODE.lock().unwrap();
     std::env::set_var("SDC_TEST_ENCODE_INPUT_DIR", hooks.path());
     let sink = Arc::new(VecSink::default());
     let rep = Reporter::new(sink.clone(), "encode-versions");
@@ -765,6 +789,38 @@ fn encode_inputs_are_pinned_or_their_type_was_bumped() {
         "{events:#?}"
     );
     identity.extend(identity_entries(c.path(), "cov/", &cov));
+    let out = out_dir(c.path(), "cov/");
+    let records = engine::manifest::Manifest::at(&out).load().unwrap();
+    for (key, format, bytes, requested) in [
+        (
+            "cov/textures/c/wide_bc3_noalpha.dds",
+            engine::dds::DdsPixelFormat::Bc1 { srgb: false },
+            360,
+            json!("bc3"),
+        ),
+        (
+            "cov/textures/c/wide_bc3.dds",
+            engine::dds::DdsPixelFormat::Bc3 { srgb: false },
+            720,
+            Value::Null,
+        ),
+    ] {
+        assert_eq!(cov.keys().filter(|p| p.as_str() == key).count(), 1, "{key}");
+        let rel = key.strip_prefix("cov/").unwrap();
+        let dds = engine::dds::read_dds(&std::fs::read(out.join(rel)).unwrap()).unwrap();
+        assert_eq!((dds.format, dds.data.len()), (format, bytes), "{key}");
+        assert_eq!(
+            records[rel].raw["profile"]["format_requested"], requested,
+            "{key}"
+        );
+        if requested.is_string() {
+            // Base ac178675: SHA-256 of bytes 8..16 of every BC3 block, across all mips.
+            assert_eq!(
+                hex::encode(Sha256::digest(&dds.data)),
+                "510d45bc8c2a9a62b97e4157341b103357ed0673471b557ed4ffdc53609cbcaa"
+            );
+        }
+    }
     let dims = |name: &str| {
         let p = &identity[&format!("cov/textures/c/{name}.dds")];
         (p["width"].as_u64(), p["height"].as_u64())
@@ -810,7 +866,6 @@ fn encode_inputs_are_pinned_or_their_type_was_bumped() {
         "srgb_bc1",
         "srgb_bc3",
         "wide_bc1",
-        "wide_bc3",
         "npot_1000_bc1",
         "height_half",
         "relhalf_n",
@@ -869,6 +924,437 @@ fn without_isa_hashes(file: &Path, identity: &mut BTreeMap<String, Value>) {
         }
     }
     assert!(unrecorded.is_empty(), "{}", unrecorded.join("\n"));
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+struct RdoPins {
+    rdo_encode_id: String,
+    table_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bc1_strong_weights_sha256: Option<String>,
+    liblz4_version: u32,
+    independent_above: usize,
+    lambdas: BTreeMap<String, BTreeMap<String, Option<String>>>,
+    outputs: BTreeMap<String, RdoOutputPin>,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+struct RdoOutputPin {
+    no_level: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    payload_sha256: Option<String>,
+    #[serde(
+        rename = "payload_sha256@avx2",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    avx2: Option<String>,
+}
+
+// Like check_strict, add new fixture keys and compare existing fields before rewriting.
+// The ID is the only opt-in to re-record an observed byte or lambda change.
+fn check_rdo_pins(file: &Path, mut now: RdoPins, can_record_bc7: bool) {
+    let old: Option<RdoPins> = match std::fs::read_to_string(file) {
+        Ok(s) => Some(serde_json::from_str(&s).unwrap()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => panic!("{}: {e}", file.display()),
+    };
+    let same_id = old
+        .as_ref()
+        .filter(|old| now.rdo_encode_id == old.rdo_encode_id);
+    assert!(
+        can_record_bc7 || same_id.is_some(),
+        "record RDO ID {} on an AMD AVX2 machine",
+        now.rdo_encode_id
+    );
+    if let Some(old) = same_id {
+        let rule = "a table edit that alters RDO output moves the ID";
+        if let Some(recorded) = &old.bc1_strong_weights_sha256 {
+            assert_eq!(
+                now.bc1_strong_weights_sha256.as_ref(),
+                Some(recorded),
+                "bc1_strong_weights_sha256 changed; move the RDO ID"
+            );
+        }
+        assert_eq!(
+            now.liblz4_version, old.liblz4_version,
+            "liblz4_version changed; move the RDO ID"
+        );
+        assert_eq!(
+            now.independent_above, old.independent_above,
+            "independent_above changed; move the RDO ID"
+        );
+        assert_eq!(now.lambdas, old.lambdas, "lambdas changed; {rule}");
+        for (key, was) in &old.outputs {
+            let pin = now
+                .outputs
+                .get(key)
+                .unwrap_or_else(|| panic!("{key}: pin removed; {rule}"));
+            assert_eq!(pin.no_level, was.no_level, "{key}.no_level changed; {rule}");
+            assert_eq!(
+                pin.payload_sha256, was.payload_sha256,
+                "{key}.payload_sha256 changed; {rule}"
+            );
+            if let (Some(current), Some(recorded)) = (&pin.avx2, &was.avx2) {
+                assert_eq!(
+                    current, recorded,
+                    "{key}.payload_sha256@avx2 changed; {rule}"
+                );
+            }
+        }
+    }
+    // Only BC7 lacks a plain payload hash. A skipped BC7 observation can reuse a hash from this ID only.
+    for (key, pin) in &mut now.outputs {
+        if pin.payload_sha256.is_none() && pin.avx2.is_none() {
+            if !can_record_bc7 {
+                pin.avx2 = same_id
+                    .and_then(|old| old.outputs.get(key))
+                    .and_then(|was| was.avx2.clone());
+            }
+            assert!(
+                pin.avx2.is_some(),
+                "{key}: record payload_sha256@avx2 on an AMD AVX2 machine"
+            );
+        }
+    }
+    if old.as_ref() != Some(&now) {
+        let text = serde_json::to_string_pretty(&now).unwrap() + "\n";
+        write_atomic(file, text.as_bytes()).unwrap();
+    }
+}
+
+fn rdo_pin_sample() -> RdoPins {
+    RdoPins {
+        rdo_encode_id: "test-t1".into(),
+        table_sha256: "table".into(),
+        bc1_strong_weights_sha256: Some("weights".into()),
+        liblz4_version: 11101,
+        independent_above: 262144,
+        lambdas: BTreeMap::new(),
+        outputs: BTreeMap::from([("bc7_existing".into(), rdo_bc7_pin(Some("amd-hash")))]),
+    }
+}
+
+fn rdo_bc7_pin(avx2: Option<&str>) -> RdoOutputPin {
+    RdoOutputPin {
+        no_level: false,
+        payload_sha256: None,
+        avx2: avx2.map(str::to_owned),
+    }
+}
+
+fn assert_rdo_pin_rejected(file: &Path, now: RdoPins, can_record_bc7: bool, expected: &str) {
+    let before = std::fs::read(file).unwrap();
+    let result = std::panic::catch_unwind(|| check_rdo_pins(file, now, can_record_bc7));
+    assert!(
+        std::fs::read(file).unwrap() == before,
+        "rejected pin rewrote the file"
+    );
+    let panic = result.expect_err("pin update should have been rejected");
+    let message = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap();
+    assert!(message.contains(expected), "{message}");
+}
+
+#[test]
+fn rdo_pin_intel_refuses_a_new_id() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("rdo.json");
+    check_rdo_pins(&file, rdo_pin_sample(), true);
+    let mut now = rdo_pin_sample();
+    now.rdo_encode_id = "test-t2".into();
+    now.outputs.insert("bc7_existing".into(), rdo_bc7_pin(None));
+    assert_rdo_pin_rejected(
+        &file,
+        now,
+        false,
+        "record RDO ID test-t2 on an AMD AVX2 machine",
+    );
+}
+
+#[test]
+fn rdo_pin_intel_refuses_a_new_bc7_fixture() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("rdo.json");
+    check_rdo_pins(&file, rdo_pin_sample(), true);
+    let mut now = rdo_pin_sample();
+    now.outputs.insert("bc7_existing".into(), rdo_bc7_pin(None));
+    now.outputs.insert("bc7_new".into(), rdo_bc7_pin(None));
+    assert_rdo_pin_rejected(
+        &file,
+        now,
+        false,
+        "bc7_new: record payload_sha256@avx2 on an AMD AVX2 machine",
+    );
+}
+
+#[test]
+fn rdo_pin_same_id_rewrite_keeps_amd_hashes() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("rdo.json");
+    let mut old = rdo_pin_sample();
+    old.outputs
+        .insert("bc7_second".into(), rdo_bc7_pin(Some("second-amd-hash")));
+    check_rdo_pins(&file, old, true);
+    let mut now = rdo_pin_sample();
+    now.table_sha256 = "new-table".into();
+    now.outputs.insert("bc7_existing".into(), rdo_bc7_pin(None));
+    now.outputs.insert("bc7_second".into(), rdo_bc7_pin(None));
+    check_rdo_pins(&file, now, false);
+    let recorded: RdoPins = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(recorded.table_sha256, "new-table");
+    assert_eq!(
+        recorded.outputs["bc7_existing"].avx2.as_deref(),
+        Some("amd-hash")
+    );
+    assert_eq!(
+        recorded.outputs["bc7_second"].avx2.as_deref(),
+        Some("second-amd-hash")
+    );
+}
+
+#[test]
+fn rdo_pin_weights_change_requires_an_id_bump() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("rdo.json");
+    check_rdo_pins(&file, rdo_pin_sample(), true);
+    let mut now = rdo_pin_sample();
+    now.bc1_strong_weights_sha256 = Some("changed-weights".into());
+    assert_rdo_pin_rejected(
+        &file,
+        now,
+        true,
+        "bc1_strong_weights_sha256 changed; move the RDO ID",
+    );
+}
+
+fn can_record_rdo_bc7_hashes() -> bool {
+    if encoders_sys::skip_byte_pins() || engine::manifest::dispatched_isa() != "avx2" {
+        return false;
+    }
+    // CPUID leaf 0 returns the vendor string in EBX, EDX, ECX.
+    let vendor = std::arch::x86_64::__cpuid(0);
+    [
+        vendor.ebx.to_le_bytes(),
+        vendor.edx.to_le_bytes(),
+        vendor.ecx.to_le_bytes(),
+    ] == [*b"Auth", *b"enti", *b"cAMD"]
+}
+
+fn bc1_strong_weights_sha256() -> String {
+    let mut hash = Sha256::new();
+    for bits in bcrdo::bc1_strong_weight_bits() {
+        hash.update(bits.to_le_bytes());
+    }
+    hex::encode(hash.finalize())
+}
+
+#[test]
+fn rdo_outputs_are_pinned_or_the_rdo_id_moved() {
+    let d = tempfile::tempdir().unwrap();
+    let sets = rdo_fixtures(d.path());
+    let out = d.path().join("out");
+    let mut req = BatchRequest::new(vec![d.path().join("in")], out.clone(), Target::Cs);
+    req.validate = true;
+    req.recursive = true;
+    req.accept = AcceptSuggestions::High;
+    req.project_config_inline =
+        Some(toml::from_str("[defaults]\nencoder.rdo = \"balanced\"\n").unwrap());
+    req.overrides = sets
+        .iter()
+        .map(|s| engine::overrides::parse_set(s).unwrap())
+        .collect();
+
+    let engine = Engine::new().unwrap();
+    let cancel = CancelToken::default();
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), "rdo-pins");
+    let plan = engine.plan(req, &rep, &cancel).unwrap();
+    let jobs: Vec<_> = plan
+        .jobs
+        .iter()
+        .map(|job| {
+            let name = job.input.file_stem().unwrap().to_str().unwrap().to_owned();
+            let level = if name == "bc1_colour_strong" {
+                RdoLevel::Strong
+            } else {
+                RdoLevel::Balanced
+            };
+            assert_eq!(job.profile.encoder.rdo, level, "{name}");
+            let path = job.output.clone();
+            let no_level = rdo::lambda(&job.profile).is_none();
+            (name, path, job.profile.format, no_level)
+        })
+        .collect();
+    assert_eq!(jobs.len(), 11, "{:#?}", sink.take());
+    let summary = {
+        let _encode = FIXTURE_ENCODE.lock().unwrap();
+        engine.run(plan, &rep, &cancel).unwrap()
+    };
+    assert_eq!(
+        (summary.failed, summary.skipped, summary.validation_failed),
+        (0, 0, 0),
+        "{:#?}",
+        sink.take()
+    );
+
+    let records = Manifest::at(&out).read().unwrap();
+    let can_record_bc7 = can_record_rdo_bc7_hashes();
+    let mut outputs = BTreeMap::new();
+    for (name, path, format, no_level) in jobs {
+        let key = engine::manifest::output_key(&out, &path);
+        let record = &records[&key];
+        assert_eq!(
+            record.rdo.as_deref(),
+            (!no_level).then_some(RDO_ENCODE_ID),
+            "{name}"
+        );
+        assert_eq!(record.raw.get("rdo").is_none(), no_level, "{name}");
+        let bytes = std::fs::read(path).unwrap();
+        let dds = engine::dds::read_dds(&bytes).unwrap();
+        if matches!(name.as_str(), "bc7_colour" | "bc7_colour_independent") {
+            // Hand values for each full BC7 chain, including its three one-block mips.
+            let expected = if name == "bc7_colour" {
+                21_872
+            } else {
+                349_552
+            };
+            assert_eq!(dds.data.len(), expected, "{name}: wrong chain size");
+            assert_eq!(
+                bytes.len() > lz4f::INDEPENDENT_ABOVE,
+                name == "bc7_colour_independent",
+                "{name}: wrong Pack regime"
+            );
+        }
+        let hash = || hex::encode(Sha256::digest(&dds.data));
+        let pin = RdoOutputPin {
+            no_level,
+            payload_sha256: (format != Format::Bc7).then(hash),
+            avx2: (format == Format::Bc7 && can_record_bc7).then(hash),
+        };
+        assert!(outputs.insert(name, pin).is_none());
+    }
+    let mut lambdas = BTreeMap::<_, BTreeMap<_, _>>::new();
+    for (class, level, bits) in rdo::table_lambda_bits() {
+        let level = match level {
+            RdoLevel::Light => "light",
+            RdoLevel::Balanced => "balanced",
+            RdoLevel::Strong => "strong",
+            RdoLevel::Off => unreachable!("Off does not have a lambda table column"),
+        };
+        lambdas
+            .entry(format!("{class:?}"))
+            .or_default()
+            .insert(level.to_owned(), bits.map(|b| format!("0x{b:08x}")));
+    }
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/encode_versions/rdo.json");
+    check_rdo_pins(
+        &file,
+        RdoPins {
+            rdo_encode_id: RDO_ENCODE_ID.into(),
+            table_sha256: TABLE_SHA256.into(),
+            bc1_strong_weights_sha256: Some(bc1_strong_weights_sha256()),
+            liblz4_version: lz4f::liblz4_version(),
+            independent_above: lz4f::INDEPENDENT_ABOVE,
+            lambdas,
+            outputs,
+        },
+        can_record_bc7,
+    );
+}
+
+fn rdo_fixtures(dir: &Path) -> Vec<String> {
+    let mut sets = vec![];
+    let mut add = |name: &str, img, fields: &[&str]| {
+        put(
+            dir,
+            &format!("textures/rdo/{name}.png"),
+            DynamicImage::ImageRgba8(img),
+        );
+        for field in fields {
+            sets.push(format!("file:**/rdo/{name}.png.{field}"));
+        }
+    };
+    let colour = |size| rdo_support::bc1_noise(size, size, 963, 4);
+    let alpha = |f: fn(u32, u32) -> u8| {
+        let mut img = colour(128);
+        for (x, y, pixel) in img.enumerate_pixels_mut() {
+            pixel[3] = f(x, y);
+        }
+        img
+    };
+    let cutout = |x, y| ((x * 29 + y * 13) % 256) as u8;
+    let smooth_alpha = |x, y| (32 + (x * 3 + y * 5) % 192) as u8;
+    let opaque_bc7 = &["subtype=diffuse", "format=bc7", "alpha.policy=remove"];
+    add("bc7_colour", colour(128), opaque_bc7);
+    add("bc7_colour_independent", colour(512), opaque_bc7);
+    for (name, policy) in [
+        ("bc7_cutout", "cutout"),
+        ("bc7_blend", "blend"),
+        ("bc7_data_alpha", "data"),
+    ] {
+        let img = if policy == "cutout" {
+            alpha(cutout)
+        } else {
+            alpha(smooth_alpha)
+        };
+        add(
+            name,
+            img,
+            &[
+                "subtype=diffuse",
+                "format=bc7",
+                &format!("alpha.policy={policy}"),
+            ],
+        );
+    }
+    add(
+        "bc7_normal",
+        ImageBuffer::from_fn(128, 128, |x, y| {
+            Rgba([
+                (104 + (x * 11 + y * 3) % 49) as u8,
+                (104 + (x * 5 + y * 7) % 49) as u8,
+                253,
+                255,
+            ])
+        }),
+        &["subtype=normal", "format=bc7"],
+    );
+    let mut rmaos = alpha(smooth_alpha);
+    for (x, _, pixel) in rmaos.enumerate_pixels_mut() {
+        pixel[1] = if x < 64 { 0 } else { 255 };
+    }
+    add("bc7_rmaos", rmaos, &["subtype=rmaos", "format=bc7"]);
+    add(
+        "bc1_colour",
+        colour(128),
+        &["subtype=diffuse", "format=bc1", "alpha.policy=remove"],
+    );
+    // Same noise recipe as bc1_strong_prefilters_each_mip, at the pin fixture size.
+    add(
+        "bc1_colour_strong",
+        colour(128),
+        &[
+            "subtype=diffuse",
+            "format=bc1",
+            "alpha.policy=remove",
+            "encoder.rdo=strong",
+        ],
+    );
+    add(
+        "bc3_cutout",
+        alpha(cutout),
+        &["subtype=diffuse", "format=bc3", "alpha.policy=cutout"],
+    );
+    add(
+        "bc3_subsurface_data_alpha",
+        alpha(smooth_alpha),
+        &["subtype=pbr_subsurface", "format=bc3", "alpha.policy=data"],
+    );
+    sets
 }
 
 #[test]

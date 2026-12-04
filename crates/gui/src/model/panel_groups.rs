@@ -109,7 +109,7 @@ pub fn panel_group(field: &str) -> Option<PanelGroup> {
         | "encoder.bc1_alpha" | "alpha.parallax" => Some(PanelGroup::Alpha),
         "resize" | "resize_relative_to" | "resize_floor" => Some(PanelGroup::Size),
         "color.tag" | "color.content" | "encoder.effort" | WEIGHTING | BC1_WEIGHTING
-        | CHANNEL_GUARD | "header" => Some(PanelGroup::Compression),
+        | CHANNEL_GUARD | "encoder.rdo" | "header" => Some(PanelGroup::Compression),
         _ => None,
     }
 }
@@ -306,6 +306,15 @@ fn summary_text(
                 .iter()
                 .find_map(|f| row(f))
                 .map(|v| format!("Effort {}", label(v))),
+            row("encoder.rdo")
+                .filter(|v| v.mixed || v.value.as_str() != Some("off"))
+                .map(|v| {
+                    if v.mixed {
+                        label(v)
+                    } else {
+                        format!("{}: {}", v.title, label(v))
+                    }
+                }),
             row("header")
                 .filter(|v| v.mixed || v.value.as_str() != Some("auto"))
                 .map(label),
@@ -444,7 +453,7 @@ pub const FIX_FIELDS: &[(&str, &str)] = &[
     ("TAG-UNORM-PBR", "color.tag"),
     ("TAG-SRGB-LOD", "color.tag"),
     ("TAG-CONTENT-MISMATCH", "color.content"),
-    // Note LY4: the BC7 row's id stands for both weighting rows; `go_to_field` lands on the one the format shows.
+    // Note NF4: the BC7 row's id stands for both weighting rows; `go_to_field` lands on the one the format shows.
     ("FMT-PERCEPTUAL-DATA", WEIGHTING),
     ("VAL-MIP-ERROR", "mips.filter"),
     ("DIM-TOO-LARGE", "resize"),

@@ -1092,7 +1092,7 @@ fn per_block(px: &[[u8; 4]], w: u32, h: u32, f: &dyn Fn(&[[u8; 4]; 16]) -> Vec<u
         .collect()
 }
 
-/// The channel-weighted BC1 bytes of `px` at the default search (Note LY1).
+/// The channel-weighted BC1 bytes of `px` at the default search (Note NF1).
 fn channel_bc1(px: &[[u8; 4]], w: u32, h: u32) -> Vec<u8> {
     per_block(px, w, h, &|b| {
         bcenc::bc1_encode_block_channel_with(b, bcenc::Bc1Search::Default).to_vec()
@@ -1175,7 +1175,7 @@ fn warning_codes(events: &[engine::events::EngineEvent]) -> Vec<engine::codes::C
 /// One block's bytes for the profile the plan resolved.
 type BlockFn = dyn Fn(&Profile, &[[u8; 4]; 16]) -> Vec<u8>;
 
-/// Note LY2: `encoder.bc1_weights = channel` on plain BC1 `_rmaos` reaches every mip: each level's blocks are the
+/// Note NF2: `encoder.bc1_weights = channel` on plain BC1 `_rmaos` reaches every mip: each level's blocks are the
 /// channel entry's encode of that level's quantised input (built with the engine's own mip and quantise steps), and
 /// an intermediate level differs from `linear`'s. Unset and `linear` write the plain encode.
 #[test]
@@ -1192,7 +1192,7 @@ fn channel_weights_reach_every_mip() {
     );
 }
 
-/// Note LY5: on BC3 (`_rmaos` with a varying data alpha) `channel` reaches every mip of the colour half, on the
+/// Note NF5: on BC3 (`_rmaos` with a varying data alpha) `channel` reaches every mip of the colour half, on the
 /// radius search and on `max`: every block is the BC3 channel entry's, whose alpha half is the plain one.
 #[test]
 fn bc3_channel_weights_reach_every_mip() {
@@ -1313,10 +1313,10 @@ fn channel_reaches_every_mip(
     );
 }
 
-/// Note LY2: `channel` changes nothing where it does not apply. Each fixture is one the channel entry would encode
+/// Note NF2: `channel` changes nothing where it does not apply. Each fixture is one the channel entry would encode
 /// differently (asserted first), yet the output is the path's own: perceptual BC1 is the perceptual encode, BC1 with
 /// 1-bit alpha is the alpha entry, BC7 is the unset profile's bytes. Perceptual BC3 is the perceptual BC3 encode
-/// (Note LY5: BC3 takes the weights only without perceptual).
+/// (Note NF5: BC3 takes the weights only without perceptual).
 #[test]
 fn channel_weights_are_ignored_where_they_do_not_apply() {
     let (w, h) = (64, 64);

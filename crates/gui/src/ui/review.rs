@@ -9,7 +9,8 @@ use crate::model::code_text::{
 use crate::model::items::{alpha_asked, Decision};
 use crate::model::picker::{self, PickerPurpose, PickerSpec};
 use crate::model::review::{
-    DiskState, JsonKind, JsonLine, ReviewWrites, NOT_CHOSEN_ROOT, NO_EXPORT_FOLDER,
+    DiskState, JsonKind, JsonLine, ReviewWrites, LINK_TEXT, NOT_CHOSEN_ROOT, NO_EXPORT_FOLDER,
+    SIDECAR_LINK_TEXT,
 };
 use crate::model::{also, pbr_export, sets, Answer, AppModel};
 use eframe::egui;
@@ -239,7 +240,6 @@ enum Act {
     GoTo(String),
     Row(RowPick),
     AcceptAll,
-    Json(bool),
     Nif(String, bool, [u8; 32]),
     NifDiff(String),
     Export,
@@ -269,13 +269,16 @@ fn json_line_text(l: &JsonLine, unchosen: Option<&Path>) -> String {
         (DiskState::New, _) => format!("{path}: will be written"),
         (DiskState::Ours, _) => format!("{path}: will be replaced (written by Tessalith)"),
         (DiskState::Edited, JsonKind::PgPatcher) => format!("{path}: edited outside Tessalith"),
-        (DiskState::Edited, _) => format!("{path}: edited outside Tessalith — kept, with a note"),
+        (DiskState::Edited, _) => {
+            format!("{path}: edited outside Tessalith; kept and listed under Not written")
+        }
         (DiskState::Unreadable, _) => format!("{path}: cannot be read; kept"),
+        (DiskState::Link, _) => format!("{path}: {LINK_TEXT}"),
     }
 }
 
-/// Note FC5: one overwrite question in Blockers: the sentence (red until answered), then Review's two radios, neither
-/// preselected. Returns Some(overwrite) on a click.
+/// Note FC5: one NIF overwrite question in Blockers: the sentence (red until answered), then Review's two radios,
+/// neither preselected. Returns Some(overwrite) on a click.
 fn overwrite_row(ui: &mut egui::Ui, text: &str, answer: Option<bool>) -> Option<bool> {
     let mut pick = None;
     ui.horizontal_wrapped(|ui| {
@@ -329,6 +332,8 @@ enum Footer<'a> {
     NifSkipped(&'a crate::model::meshes::NifReviewRow),
     Written(String),
     File(&'a Path, bool),
+    /// FS-C58: a record file that is a link, which the export never replaces.
+    Link(&'a Path),
     Json(&'a JsonLine),
     /// E7: the files besides the outputs the export saves or records (`AppModel::review_writes`).
     Also(&'a Arc<ReviewWrites>),
@@ -357,11 +362,7 @@ fn output_row(w: &ReviewWrites, mut index: usize) -> Footer<'_> {
         }
         index -= w.outputs.len() + 1;
     }
-    for (name, paths) in [
-        ("Up to date", &w.current),
-        ("Kept", &w.kept),
-        ("Protected", &w.protected),
-    ] {
+    for (name, paths) in [("Up to date", &w.current), ("Kept", &w.kept)] {
         if paths.is_empty() {
             continue;
         }
@@ -373,7 +374,20 @@ fn output_row(w: &ReviewWrites, mut index: usize) -> Footer<'_> {
         }
         index -= paths.len() + 1;
     }
-    Footer::Heading(String::new())
+    // Spec C8: the outputs Tessalith did not write, then the record files that are links (FS-C58).
+    if w.protected.is_empty() && w.links.is_empty() {
+        return Footer::Heading(String::new());
+    }
+    if index == 0 {
+        return Footer::Heading("Not Tessalith's".into());
+    }
+    match w.protected.get(index - 1) {
+        Some(path) => Footer::File(path, false),
+        None => w
+            .links
+            .get(index - 1 - w.protected.len())
+            .map_or_else(|| Footer::Heading(String::new()), |p| Footer::Link(p)),
+    }
 }
 
 /// E7 (ruling 3c-49): the width of each entry's text and of the `…`, measured once per list and font (kept in the
@@ -803,7 +817,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
             if !writes.also_updated.is_empty() {
                 list.push(Footer::Also(&writes));
             }
-            let paths = [writes.outputs.len(), writes.current.len(), writes.kept.len(), writes.protected.len()]
+            let paths = [writes.outputs.len(), writes.current.len(), writes.kept.len(), writes.protected.len() + writes.links.len()]
                 .into_iter().filter(|&n| n > 0).map(|n| n + 1).sum::<usize>();
             let row_h = ui.spacing().interact_size.y;
             let stride = row_h + ui.spacing().item_spacing.y;
@@ -865,6 +879,9 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                                     let text = if *marked { format!("{shown} (depends on this export)") } else { shown };
                                     ui.add(egui::Label::new(text).truncate());
                                 }
+                                Footer::Link(path) => {
+                                    ui.add(egui::Label::new(format!("{}: {SIDECAR_LINK_TEXT}", path.display())).truncate());
+                                }
                                 Footer::Json(l) => {
                                     let fallback = (!folder_chosen).then(|| m.export_root());
                                     ui.add(egui::Label::new(json_line_text(l, fallback.as_deref())).truncate());
@@ -923,7 +940,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                 });
             });
         });
-    // Note FB4: the missing export folder counts, because the gate enforces it; Note FC5: so does an unanswered
+    // Note FB4: the missing export folder counts, because the gate enforces it; Note FC5: so does an unanswered NIF
     // overwrite question.
     let also_row = also_err
         .as_deref()
@@ -934,13 +951,9 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         + usize::from(preset_row.is_some())
         + usize::from(toml_row.is_some())
         + m.unanswered_overwrites().len();
-    let json_answer = review.json_answer.as_ref();
-    let questions = json
+    let questions = nif_rows
         .iter()
-        .any(|l| l.kind == JsonKind::PgPatcher && l.state == DiskState::Edited)
-        || nif_rows
-            .iter()
-            .any(|r| r.blocked.is_none() && r.foreign.is_some());
+        .any(|r| r.blocked.is_none() && r.foreign.is_some());
     let n_cols = if also_on { 3 } else { 2 };
     let heading = |i: usize| match i {
         0 => ("Blockers", Some(format!("Blockers ({blockers})"))),
@@ -1003,18 +1016,8 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                     }
                 });
             }
-            // Note FC5 (C4): Export waits for an answer to each overwrite question; none is picked until clicked.
-            for l in json
-                .iter()
-                .filter(|l| l.kind == JsonKind::PgPatcher && l.state == DiskState::Edited)
-            {
-                let answer = json_answer.filter(|a| a.answers(l)).map(|a| a.overwrite);
-                let name = l.path.file_name().unwrap_or_default().to_string_lossy();
-                let text = format!("{name} was edited outside Tessalith");
-                if let Some(o) = overwrite_row(ui, &text, answer) {
-                    act = Some(Act::Json(o));
-                }
-            }
+            // Note FC5 (C4): Export waits for an answer to each NIF overwrite question; none is picked until clicked.
+            // An edited PGPatcher JSON asks nothing here: the export lists it as not written (spec C9).
             for r in nif_rows.iter().filter(|r| r.blocked.is_none()) {
                 let Some(sha) = r.foreign else { continue };
                 let answer = r
@@ -1159,7 +1162,6 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         }
         Some(Act::Row(p)) => apply(model, p),
         Some(Act::AcceptAll) => model.accept_all_suggestions(),
-        Some(Act::Json(overwrite)) => model.answer_review_json(overwrite),
         Some(Act::Nif(path, overwrite, sha)) => model.answer_review_nif(&path, overwrite, sha),
         Some(Act::NifDiff(path)) => super::navigate(ui.ctx(), model, move |ctx, m| {
             m.nif_diff_request = Some(path);

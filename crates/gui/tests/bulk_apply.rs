@@ -823,6 +823,8 @@ fn a_bulk_bc1_search_skips_other_formats() {
     decide_all(&mut m);
     m.set_target(engine::config::Target::Vanilla);
     idle(&mut m);
+    m.set_field(LEAF, "alpha.policy", json!("blend"));
+    idle(&mut m);
     for (k, f) in [
         (ROCK, Format::Bc1),
         (LEAF, Format::Bc3),

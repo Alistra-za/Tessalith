@@ -909,9 +909,8 @@ fn a_files_only_edit_recovers_the_recorded_type_with_its_listing() {
     assert!(dialog
         .query_by_label("sdc.toml, sdc-project.toml")
         .is_none());
-    for (path, text) in files {
-        std::fs::write(sdc_gui::crash_log::recovery_path(&path), text).unwrap();
-    }
+    // What the panic hook writes (indexed, Note LY).
+    sdc_gui::crash_log::write_recovery(&files);
     let restored = opened_without_export(d.path());
     assert_eq!(restored.undo_label(), Some("Restore crash edits"));
     assert_eq!(
@@ -989,9 +988,8 @@ fn claiming_a_new_recording_prompts_recovers_and_reopens_user_owned() {
     assert!(recovery
         .iter()
         .any(|(p, text)| p.ends_with("sdc.toml") && text == &m.project.as_ref().unwrap().text()));
-    for (path, text) in recovery {
-        std::fs::write(sdc_gui::crash_log::recovery_path(&path), text).unwrap();
-    }
+    // What the panic hook writes (indexed, Note LY).
+    sdc_gui::crash_log::write_recovery(&recovery);
     check_close(&mut m, (true, false), (true, true));
     m.undo();
     settle(&mut m);

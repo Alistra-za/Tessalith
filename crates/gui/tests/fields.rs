@@ -257,6 +257,8 @@ fn keep_help_covers_coat_and_lower_mips() {
         "up to what XYZ can hold",
         "full-size level only",
         "Advanced Skin detail normals always start from unit length",
+        "Community Shaders renormalises tangent-space normals before lighting, so their authored length does not affect lighting.",
+        "See Normal length by output in the wiki for exceptions.",
     ] {
         assert!(help.contains(detail), "missing {detail:?} in {help}");
     }
@@ -824,7 +826,7 @@ fn value_of_agrees_with_the_field_views() {
     let job = m.item("landscape/leaf.png").unwrap().job.clone().unwrap();
     let doc = serde_json::to_value(&job.profile).unwrap();
     let mut unserialised = 0;
-    // The weighting rows' values are not profile values (Notes CP, LY4).
+    // The weighting rows' values are not profile values (Notes CP, NF4).
     for (key, _) in all_fields().into_iter().filter(|(f, _)| !is_weighting(f)) {
         let Some(view) = field_view(m.target, &job, key) else {
             continue;

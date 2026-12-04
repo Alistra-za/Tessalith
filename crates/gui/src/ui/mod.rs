@@ -1,6 +1,7 @@
 //! egui drawing of the model (M3a spec §2). No logic beyond mapping input to model calls.
 pub mod actions;
 pub mod also_tab;
+pub mod archives;
 pub mod bottom;
 pub mod bulk_panel;
 pub mod centre_tabs;
@@ -246,11 +247,11 @@ pub fn draw_with_scan(
     // The column sets it again if it draws; a hidden or collapsed column leaves Up and Down off.
     model.nav.cols = 0;
     if let Some(m) = scan {
-        header::draw(ui, model, Some(&mut *m));
+        header::draw(ui, model, Some(&mut *m), None);
         new_project_line(ui, model);
         scan_feedback(ui, m);
     } else {
-        header::draw(ui, model, None);
+        header::draw(ui, model, None, None);
         new_project_line(ui, model);
     }
     // A9: what is left under the header and the scan row, for windows that must not cover them.
@@ -456,9 +457,12 @@ pub fn set_editor_shown(model: &AppModel, three_d: bool) -> bool {
                 && model.resolved_selection().index.is_some())
 }
 
-/// GH8: a pending NIF edit in Meshes uses the header and bottom tabs without a texture project.
+/// GH8: a pending NIF edit in Meshes uses the header and bottom tabs without a texture project. Note IL4: none in
+/// Archives, where nothing they act on is shown.
 fn edit_controls_visible(ctx: &egui::Context, model: &AppModel) -> bool {
-    model.root.is_some() || (header::meshes_view_active(ctx) && !model.nif_review_rows().is_empty())
+    !header::archives_view_active(ctx)
+        && (model.root.is_some()
+            || (header::meshes_view_active(ctx) && !model.nif_review_rows().is_empty()))
 }
 
 pub fn no_project_banner(ui: &mut egui::Ui, model: &mut AppModel) {

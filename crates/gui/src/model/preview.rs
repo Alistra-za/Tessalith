@@ -26,6 +26,8 @@ const ERRORED: &str = "This texture has an error; fix its settings to preview it
 const SUGGESTED: &str = "Preview of the suggested settings";
 const DDS_NO_SOURCE: &str = "DDS input: no source image";
 const WAITS_FOR_EXPORT: &str = "Preview encoding waits for the export to finish";
+pub(crate) const RDO_SKIPPED: &str =
+    "Live encode leaves out Archive size. Encode now shows the exported bytes.";
 /// What the viewports say when eframe found no usable GPU adapter (M3a spec §7).
 pub const NO_GPU: &str = "No usable GPU: the preview is off; everything else works";
 
@@ -498,6 +500,7 @@ pub fn dds_preview(path: &std::path::Path, max: u32) -> Result<PreviewOut, Strin
     // Decoded as the file's own layout: for a format sdc never writes, `format` above is only the display kind.
     let (n, own_layout) = (levels.len() / usize::from(faces), f.format);
     let result = PreviewResult {
+        rdo_skipped: false,
         source: SourcePreview {
             first_level,
             dims,
@@ -752,12 +755,13 @@ impl AppModel {
         }
         let p = &mut self.preview;
         if (p.encode_pending && p.live || p.encode_after_export) && self.export.running.is_none() {
+            let rdo = p.encode_after_export;
             p.encode_pending = false;
             p.encode_after_export = false;
             if self.preview.base_notice.as_deref() == Some(WAITS_FOR_EXPORT) {
                 self.set_base_notice(None);
             }
-            self.start_encode();
+            self.start_encode(rdo);
         }
         if !self.preview.scheduled() {
             self.preview.pending_since = None;
@@ -784,7 +788,7 @@ impl AppModel {
         }
         self.preview.encode_pending = false;
         self.preview.encode_after_export = false;
-        self.start_encode();
+        self.start_encode(true);
     }
 
     pub fn set_live(&mut self, on: bool) {
@@ -833,7 +837,7 @@ impl AppModel {
         );
     }
 
-    fn start_encode(&mut self) {
+    fn start_encode(&mut self, rdo: bool) {
         if !self.gpu_available {
             return;
         }
@@ -849,7 +853,7 @@ impl AppModel {
         let (token, cancel) = self.preview.fresh_token();
         self.preview.inflight_encode = Some((token, cancel.clone()));
         self.preview.encoded = EncodedState::Encoding { previous };
-        spawn_encode(self.tx.clone(), session, *job, max, cancel, token);
+        spawn_encode(self.tx.clone(), session, *job, max, cancel, token, rdo);
     }
 
     fn start_dds(&mut self, path: std::path::PathBuf) {
@@ -1018,6 +1022,7 @@ mod tests {
             }),
             unknown_suffix: false,
             format_from_preset: false,
+            bc1_alpha_before_storage: None,
             hdr_source: false,
         }
     }

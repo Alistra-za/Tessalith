@@ -1,7 +1,7 @@
 //! Task 9 (owner, 2026-10-13; DECISIONS Z11), Note JG (owner, 2026-11-15): encoding follows type. A texture whose
 //! resolved format and tag its sub-type does not allow (`format_rule::allowed`) is fixed on the settled plan: an
 //! explicit pair is cleared, so the type's default applies; else the best allowed pair is pinned.
-use super::fields::format_label;
+use super::fields::{format_label, requested_pair};
 use super::format_rule::{allowed, best};
 use super::{history, AppModel};
 use crate::project::ProjectDoc;
@@ -120,7 +120,7 @@ impl AppModel {
         for i in &self.items {
             let Some(j) = &i.job else { continue };
             let st = j.profile.subtype;
-            let e = (j.profile.format, j.profile.color.tag);
+            let e = requested_pair(&j.profile);
             let list = lists.entry(st).or_insert_with(|| allowed(st, self.target));
             if list.is_empty() || list.contains(&e) {
                 continue;
@@ -191,7 +191,7 @@ impl AppModel {
                 .last()
                 .is_some_and(|last| (cause || round == 2) && last.after == before)
         };
-        // Note LY4: a follow-up a fix queues (a Format reset's dropped weighting) joins the step the cleanup lands in:
+        // Note NF4: a follow-up a fix queues (a Format reset's dropped weighting) joins the step the cleanup lands in:
         // under that step's merge key when it has one, else under a key that step then takes.
         self.batch_merge = folds(self)
             .then(|| self.history.undo.last().and_then(|last| last.merge.clone()))
@@ -264,7 +264,10 @@ impl AppModel {
                 let now = self
                     .item(&f.key)
                     .and_then(|i| i.job.as_ref())
-                    .map(|j| format_label(j.profile.format, j.profile.color.tag))
+                    .map(|j| {
+                        let (format, tag) = requested_pair(&j.profile);
+                        format_label(format, tag)
+                    })
                     .unwrap_or_else(|| "the type's".into());
                 if f.pinned {
                     format!(

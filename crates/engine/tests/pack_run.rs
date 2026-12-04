@@ -90,6 +90,7 @@ fn plan_with(
         fill: None,
         unknown_suffix: false,
         format_from_preset: false,
+        bc1_alpha_before_storage: None,
         hdr_source: false,
     };
     Plan {
@@ -108,6 +109,7 @@ fn plan_with(
         helpers: vec![],
         no_set: Default::default(),
         no_set_sets: Default::default(),
+        carried_not_written: vec![],
     }
 }
 

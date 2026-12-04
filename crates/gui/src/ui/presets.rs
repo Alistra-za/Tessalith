@@ -41,7 +41,10 @@ enum Act {
     Reload,
     KeepEditing,
     Revert,
-    Delete,
+    /// The preset and the hash its file had when the question opened (spec C12).
+    Delete(String, String),
+    /// The file could not be read when Delete… was pressed, so no question opened.
+    DeleteUnread(String),
     ResetAll,
 }
 
@@ -167,12 +170,16 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
                 pm.revert();
                 None
             }
-            Act::Delete => {
-                if let Err(e) = pm.delete() {
+            Act::Delete(orig, seen) => {
+                if let Err(e) = pm.delete(&orig, &seen) {
                     pm.error = Some(e);
                 } else {
                     saved = true;
                 }
+                None
+            }
+            Act::DeleteUnread(e) => {
+                pm.error = Some(e);
                 None
             }
             Act::ResetAll => {
@@ -330,19 +337,26 @@ fn top_bar(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
         if pm.deletable() {
             // Trace #22: per preset, so picking another one never shows the question already asked.
             let id = ui.make_persistent_id(("presets-delete-ask", pm.id()));
-            let asking = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-            if asking {
+            // Spec C12: the question holds the hash the file had when it opened; Delete removes only those bytes.
+            let asking = ui.data(|d| d.get_temp::<(String, String)>(id));
+            if let Some((orig, seen)) = asking {
                 let file = pm.source_file().unwrap_or_else(|| pm.id());
                 ui.colored_label(RED, format!("Delete {file}?"));
                 if ui.button("Delete the file").clicked() {
-                    acts.push(Act::Delete);
-                    ui.data_mut(|d| d.remove::<bool>(id));
+                    acts.push(Act::Delete(orig, seen));
+                    ui.data_mut(|d| d.remove::<(String, String)>(id));
                 }
                 if ui.button("Keep").clicked() {
-                    ui.data_mut(|d| d.remove::<bool>(id));
+                    ui.data_mut(|d| d.remove::<(String, String)>(id));
                 }
             } else if ui.button("Delete…").clicked() {
-                ui.data_mut(|d| d.insert_temp(id, true));
+                // One read, on the click that opens the question.
+                match pm.delete_seen() {
+                    Ok(seen) => {
+                        ui.data_mut(|d| d.insert_temp(id, seen));
+                    }
+                    Err(e) => acts.push(Act::DeleteUnread(e)),
+                }
             }
         }
         match pm.status() {
@@ -493,7 +507,7 @@ fn tree(
                 field_row(ui, pm, row, p, scope, f, l, acts);
             }
             // Final review (GUI M2): vanilla-quality sets perceptual (FM42, FM43), so a copy can turn it off here.
-            // Note LY4: BC1 and BC3 pick it in the texture panel's dropdown; BC7 keeps the tick (the editor has no
+            // Note NF4: BC1 and BC3 pick it in the texture panel's dropdown; BC7 keeps the tick (the editor has no
             // BC7 weighting row).
             if !field_hidden(p, BC1_WEIGHTING) {
                 weighting_row(ui, pm, row, p, scope, acts);
@@ -789,7 +803,7 @@ fn threshold_row(
     ui.end_row();
 }
 
-/// Note LY4: the texture panel's BC1/BC3 weighting dropdown (`settings_panel::weighting_combo`, the same options,
+/// Note NF4: the texture panel's BC1/BC3 weighting dropdown (`settings_panel::weighting_combo`, the same options,
 /// hovers and locks) over the scope's own `encoder.perceptual` and `encoder.bc1_weights`. A pick writes CP10's pair
 /// (`fields::weighting_writes`) over what the scope resolves to without its own two keys (the sub-type: the draft's
 /// `[defaults]` included, `Row::weighting_inherited`; a branch: every other rule, a base's of the same shape included,

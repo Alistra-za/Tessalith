@@ -124,6 +124,7 @@ pub fn code_sentence(code: Code) -> &'static str {
         InUnreadable => "A file in the folder could not be read and was skipped — check it",
         InAliasInvalid => "A name alias was refused — fix it in the preset",
         OutUnknownExisting => "An existing output file isn't ours — move or remove it",
+        OutChangedExisting => "An output file is no longer the one Tessalith wrote, so it was kept — move or remove it",
         PackDefaulted => "A packed channel had no input and got a default — add the missing map",
         PackSizeMismatch => "The packed maps have different aspect ratios — use maps of the same proportions",
         PackConflict => "A packed file collides with another output — remove one of them",
@@ -172,7 +173,7 @@ pub fn row_class(code: Code) -> RowClass {
     use RowClass::{Note, Problem};
     match code {
         // The Info codes, but the two the user acts on (CHK-GREEN-GUESS, DERIVE-NIF-SUGGEST).
-        FmtHdrSource | CfgFileUnmatched | CfgFilterIgnored | CfgFilterRange | DimResized
+        FmtBc3AsBc1 | FmtHdrSource | CfgFileUnmatched | CfgFilterIgnored | CfgFilterRange | DimResized
         | ResizeNoReference
         | SetMissingCompanion | SetEditStale | InDdsSkipped | InGreenUnstated | InAliasStale
         | OutKeptOlderEncode | OutKeptLowerTarget | PackSourceResized | ShaderAuto
@@ -209,6 +210,7 @@ pub fn row_class(code: Code) -> RowClass {
         | InUnreadable
         | InAliasInvalid
         | OutUnknownExisting
+        | OutChangedExisting
         | PackConflict
         | PackRecipeConflict
         | PackRecipeUnbuildable
@@ -251,9 +253,10 @@ pub fn note_sentence(w: &engine::codes::Warning) -> String {
         Code::ShaderExtraMap => member_and_shader(w).map(|(member, shader)| {
             format!("{member} isn't read by the {shader} shader. It is still converted, so nothing breaks.")
         }),
+        Code::FmtBc3AsBc1 => Some("BC3 is stored as BC1 because alpha is removed.".into()),
         Code::DimNpot | Code::EncWeightsIgnored => Some(code_sentence(w.code).to_string()),
-        // `"... has no effect: {why}"` (`engine/src/policy.rs`, Note LY2): the row keeps the engine's reason and names
-        // the texture panel's entry (Note LY4).
+        // `"... has no effect: {why}"` (`engine/src/policy.rs`, Note NF2): the row keeps the engine's reason and names
+        // the texture panel's entry (Note NF4).
         Code::EncBc1WeightsIgnored => w.message.split_once("has no effect: ").map(|(_, why)| {
             format!("Channel weighted (the BC1/BC3 weighting) has no effect: {why}, so it is ignored. The file is fine.")
         }),
@@ -415,7 +418,7 @@ pub fn without_codes(text: &str) -> String {
 }
 
 /// Note HC2 (amends FB8): the codes whose engine text names the map, channel or file at fault, which their sentence
-/// cannot. ENC-BC1-WEIGHTS-IGNORED's text names the reason (Note LY2), so its Note row keeps it too, and
+/// cannot. ENC-BC1-WEIGHTS-IGNORED's text names the reason (Note NF2), so its Note row keeps it too, and
 /// FMT-BC6H-SOURCE's names the source's depth or alpha (Note NC5).
 fn names_its_map(code: Code) -> bool {
     matches!(
@@ -494,7 +497,7 @@ mod tests {
         }
     }
 
-    /// Note LY2: the BC1 weighting's row is a Note and keeps the engine's reason; a message without one falls back to
+    /// Note NF2: the BC1 weighting's row is a Note and keeps the engine's reason; a message without one falls back to
     /// the engine's text.
     #[test]
     fn the_bc1_weighting_note_keeps_the_engines_reason() {

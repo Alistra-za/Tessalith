@@ -139,7 +139,7 @@ pub fn close_question(ctx: &egui::Context, model: &mut AppModel) {
 }
 
 /// The label column, so the four rows' values start at one x.
-fn field_label(ui: &mut egui::Ui, text: &str) -> egui::Response {
+pub(super) fn field_label(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.allocate_ui_with_layout(
         egui::vec2(LABEL_WIDTH, ui.spacing().interact_size.y),
         egui::Layout::left_to_right(egui::Align::Center),
@@ -153,7 +153,7 @@ fn field_label(ui: &mut egui::Ui, text: &str) -> egui::Response {
 
 /// A path row: the path cut in the middle so its last folders show (`header::elide_middle`), the whole path on hover
 /// and in its name, and its Choose… button.
-fn path_row(
+pub(super) fn path_row(
     ui: &mut egui::Ui,
     what: &str,
     path: &std::path::Path,
@@ -185,7 +185,7 @@ fn path_row(
 }
 
 /// A labelled one-line text field, linked to its label.
-fn text_row(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) {
+pub(super) fn text_row(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) {
     ui.horizontal(|ui| {
         let l = field_label(ui, label);
         ui.add(
@@ -334,7 +334,7 @@ fn summary(ui: &mut egui::Ui, r: &PackReport) {
 
 /// Every loose file with its reason, one fixed-height row each. The block takes its whole height in the scroll area;
 /// only the rows inside `viewport` (the visible part, in content coordinates) are drawn, as `show_rows` does.
-fn loose_rows(ui: &mut egui::Ui, loose: &[Loose], viewport: egui::Rect) {
+pub(super) fn loose_rows(ui: &mut egui::Ui, loose: &[Loose], viewport: egui::Rect) {
     ui.label(format!("Loose: {}", counted(loose.len(), "file", "files")));
     let n = loose.len();
     if n == 0 {

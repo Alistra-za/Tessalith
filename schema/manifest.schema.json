@@ -413,7 +413,7 @@
               "type": "null"
             }
           ],
-          "description": "Plain BC1 and BC3's colour half (Notes LY2, LY3, LY5): `channel` weights each block's colour error by its own\nchannel ranges, for packed maps. BC1 with 1-bit alpha and other formats ignore it, and `perceptual` wins over it.\nNot serialised when unset, so existing profile hashes hold."
+          "description": "Plain BC1 and BC3's colour half (Notes NF2, NF3, NF5): `channel` weights each block's colour error by its own\nchannel ranges, for packed maps. BC1 with 1-bit alpha and other formats ignore it, and `perceptual` wins over it.\nNot serialised when unset, so existing profile hashes hold."
         },
         "bc45_search_radius": {
           "$ref": "#/$defs/SearchRadius"
@@ -442,6 +442,10 @@
         },
         "perceptual": {
           "type": "boolean"
+        },
+        "rdo": {
+          "$ref": "#/$defs/RdoLevel",
+          "description": "Archive size (Note LP): the RDO pass after the encode, priced as Pack stores the file, at the class's measured\nlambda. Not serialised at `off`, so existing profile hashes hold."
         }
       },
       "required": [
@@ -616,6 +620,12 @@
         "auto",
         "dx10",
         "legacy"
+      ],
+      "type": "string"
+    },
+    "ManifestSpelling": {
+      "enum": [
+        "exact"
       ],
       "type": "string"
     },
@@ -833,6 +843,17 @@
         "format": {
           "$ref": "#/$defs/Format"
         },
+        "format_requested": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Format"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The authored format when the planner stores its colour blocks in another format (Note NH)."
+        },
         "header": {
           "$ref": "#/$defs/HeaderForm"
         },
@@ -924,6 +945,15 @@
         "rmaos",
         "fuzzweight",
         "subsurfaceweight"
+      ],
+      "type": "string"
+    },
+    "RdoLevel": {
+      "enum": [
+        "off",
+        "light",
+        "balanced",
+        "strong"
       ],
       "type": "string"
     },
@@ -1257,8 +1287,15 @@
       "type": "string"
     },
     "output": {
-      "description": "The canonical key from [`output_key`].",
+      "description": "The root-relative output path with slash separators.",
       "type": "string"
+    },
+    "output_sha256": {
+      "description": "SHA-256 of the bytes written (Note LY): what makes the file on disk Tessalith's. `None` in records written\nbefore it.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "output_stamp": {
       "anyOf": [
@@ -1285,6 +1322,13 @@
         "$ref": "#/$defs/Provenance"
       },
       "type": "object"
+    },
+    "rdo": {
+      "description": "Note LP: [`crate::rdo::RDO_ENCODE_ID`] when RDO ran on this output (class and level set); absent otherwise.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "schema": {
       "format": "uint32",
@@ -1314,6 +1358,17 @@
         "$ref": "#/$defs/SourceRef"
       },
       "type": "array"
+    },
+    "spelling": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ManifestSpelling"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Exact path spelling in new records. Legacy records omit this field and store a lowercased path."
     },
     "ts": {
       "description": "RFC 3339, UTC.",

@@ -1,7 +1,9 @@
 //! Batch manifest (spec §3.6): one JSON Lines file per output root, last record per output wins.
 use crate::config::{NormalMips, Profile, RawMap, Subtype};
+use crate::policy::SourceStamp;
 use crate::presets::{PresetFile, PresetRegistry, Provenance};
 use crate::profile::{self, Stage as Timing};
+use crate::publish::{is_reparse_point, FileLock};
 use crate::validate::ValidationSummary;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -10,6 +12,7 @@ use std::collections::BTreeMap;
 use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 pub use crate::events::now_rfc3339;
 
@@ -336,6 +339,12 @@ pub(crate) fn recorded_sources(job: &crate::policy::ResolvedJob) -> Result<Vec<S
     Ok(sources)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ManifestSpelling {
+    Exact,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ManifestRecord {
     pub schema: u32,
@@ -358,19 +367,29 @@ pub struct ManifestRecord {
     /// single-source output that does not bake (`source` is then the only one).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<SourceRef>,
-    /// The canonical key from [`output_key`].
+    /// The root-relative output path with slash separators.
     pub output: String,
+    /// Exact path spelling in new records. Legacy records omit this field and store a lowercased path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spelling: Option<ManifestSpelling>,
     pub validation: ValidationSummary,
     /// The BC1 target ([`BC1_ENCODE_ID`]) that rgbcx encoded the BC1 colour blocks for (BC1 and BC3). 1.x records hold
     /// the decoder model the batch chose; `None` in records written before the field existed.
     #[serde(default)]
     pub bc1_model: Option<String>,
+    /// Note LP: [`crate::rdo::RDO_ENCODE_ID`] when RDO ran on this output (class and level set); absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rdo: Option<String>,
     /// The set's shader and why (M6 spec §4.4); `None` in records written before shaders existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shader: Option<crate::shader::ShaderPick>,
     /// Size and mtime of the output as written (audit 5, DECISIONS Note Y1); `None` in records written before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_stamp: Option<crate::policy::SourceStamp>,
+    /// SHA-256 of the bytes written (Note LY): what makes the file on disk Tessalith's. `None` in records written
+    /// before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_sha256: Option<String>,
     /// Track A (Note CN): a Vanilla-folder copy of a PBR-folder output records the PBR file's `output_stamp` it was
     /// copied from, so the copy is redone when the PBR file changes. Absent on every encoded output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -386,7 +405,7 @@ pub const BC1_ENCODE_ID: &str = "dual";
 #[derive(Debug, Clone, PartialEq)]
 pub struct ManifestEntry {
     pub schema: u32,
-    /// The canonical key (re-normalised on load).
+    /// The root-relative output path with slash separators, preserving its spelling.
     pub output: String,
     pub source_sha256: String,
     pub sources: Vec<SourceRef>,
@@ -397,7 +416,10 @@ pub struct ManifestEntry {
     pub encoders: Option<EncoderVersions>,
     pub preset: Option<PresetRef>,
     pub bc1_model: Option<String>,
+    pub rdo: Option<String>,
     pub output_stamp: Option<crate::policy::SourceStamp>,
+    /// `ManifestRecord::output_sha256`.
+    pub output_sha256: Option<String>,
     /// `ManifestRecord::copied_from`.
     pub copied_from: Option<crate::policy::SourceStamp>,
     pub raw: serde_json::Value,
@@ -408,6 +430,11 @@ impl ManifestEntry {
     /// not comparable (and warn) rather than as up to date.
     pub fn is_newer_schema(&self) -> bool {
         self.schema > MANIFEST_SCHEMA
+    }
+
+    fn uses_legacy_spelling(&self) -> bool {
+        // A spelling mode this reader does not understand must never grant a folded match.
+        self.raw.get("spelling").is_none()
     }
 
     /// `None` when the line is not a manifest record (no string `output`, no integer `schema`).
@@ -423,7 +450,7 @@ impl ManifestEntry {
             serde_json::from_value(raw.get(k)?.clone()).ok()
         }
         let schema = get("schema")?.as_u64()?.try_into().unwrap_or(u32::MAX);
-        let output = normalize_key(get("output")?.as_str()?);
+        let output = normalize_spelling(get("output")?.as_str()?);
         Some(ManifestEntry {
             schema,
             output,
@@ -437,31 +464,29 @@ impl ManifestEntry {
             encoders: lenient(&raw, "encoders"),
             preset: lenient(&raw, "preset"),
             bc1_model: lenient(&raw, "bc1_model"),
+            rdo: lenient(&raw, "rdo"),
             output_stamp: lenient(&raw, "output_stamp"),
+            output_sha256: lenient(&raw, "output_sha256"),
             copied_from: lenient(&raw, "copied_from"),
             raw,
         })
     }
 }
 
-/// Folds a root-relative path into the manifest key form: `/` separators, no empty or `.` segments (so no leading
-/// `./`), and Unicode lower case, because Windows paths are case-insensitive.
-fn normalize_key(rel: &str) -> String {
-    rel.replace('\\', "/")
-        .split('/')
+fn normalized_segments(rel: &str) -> impl Iterator<Item = &str> {
+    rel.split(['\\', '/'])
         .filter(|seg| !seg.is_empty() && *seg != ".")
-        .collect::<Vec<_>>()
-        .join("/")
-        .to_lowercase()
 }
 
-/// The canonical manifest key for `output` under `output_root`: root-relative, `/` separators, no leading `./`,
-/// case-folded. `ManifestRecord::output` stores it and `Manifest::load` is keyed by it, so the up-to-date check
-/// (Task 37) must look records up with this function and nothing else. An `output` that is not under
-/// `output_root` keeps its whole (normalised) path.
+fn normalize_spelling(rel: &str) -> String {
+    normalized_segments(rel).collect::<Vec<_>>().join("/")
+}
+
+/// The folded job key for `output` under `output_root`: root-relative, `/` separators, no leading `./`, and
+/// Unicode lower case. An output outside the root keeps its whole normalised path.
 pub fn output_key(output_root: &Path, output: &Path) -> String {
-    let root = normalize_key(&output_root.to_string_lossy());
-    let out = normalize_key(&output.to_string_lossy());
+    let root = normalize_spelling(&output_root.to_string_lossy()).to_lowercase();
+    let out = normalize_spelling(&output.to_string_lossy()).to_lowercase();
     if root.is_empty() {
         return out;
     }
@@ -471,11 +496,42 @@ pub fn output_key(output_root: &Path, output: &Path) -> String {
     }
 }
 
-/// Audit EC-5 (Note BJ): `load` rewrites a manifest bigger than this whose line count is over 3x its entry count.
+pub(crate) fn record_path(output_root: &Path, output: &Path) -> String {
+    let relative = output.strip_prefix(output_root).unwrap_or(output);
+    normalize_spelling(&relative.to_string_lossy())
+}
+
+/// LY19: match exact paths and fall back to the 3.2 lowercase key for legacy records.
+pub(crate) fn output_record<'a>(
+    entries: &'a BTreeMap<String, ManifestEntry>,
+    output_root: &Path,
+    output: &Path,
+) -> Option<&'a ManifestEntry> {
+    let relative = output.strip_prefix(output_root).ok()?.to_str()?;
+    if relative.contains('\u{fffd}') {
+        return None;
+    }
+    let spelling = normalize_spelling(relative);
+    entries.get(&spelling).or_else(|| {
+        entries
+            .get(&spelling.to_lowercase())
+            .filter(|entry| entry.uses_legacy_spelling())
+    })
+}
+
+/// Audit EC-5 (Note BJ): `load` compacts a manifest bigger than this whose record lines number over 3x its entries;
+/// foreign lines do not count (FS-C20, `Manifest::compact`).
 pub const COMPACT_MIN_BYTES: u64 = 32 << 20;
 
-/// Serialises appends from every `Manifest` in the process, so two values on one root cannot interleave either.
+/// Serialises appends and compaction from every `Manifest` in the process, so two values on one root cannot
+/// interleave either; taken only through [`with_locks`], before the cross-process `_sdc/manifest.lock`.
 static APPEND_LOCK: Mutex<()> = Mutex::new(());
+
+/// How long an append waits for another process's hold on `_sdc/manifest.lock`.
+#[cfg(test)]
+const APPEND_WAIT: Duration = Duration::from_millis(200);
+#[cfg(not(test))]
+const APPEND_WAIT: Duration = Duration::from_secs(5);
 
 pub struct Manifest {
     path: PathBuf,
@@ -492,37 +548,58 @@ impl Manifest {
         &self.path
     }
 
-    /// Appends one line. Safe to call from several worker threads: the whole line goes out in one write under a
-    /// process-wide lock. If an earlier crashed writer left the file without a final newline, a newline is written
-    /// first so the torn line cannot swallow this record.
-    pub fn append(&self, r: &ManifestRecord) -> io::Result<()> {
-        let mut line = serde_json::to_vec(r).map_err(io::Error::other)?;
-        line.push(b'\n');
-        let _g = {
-            let _span = profile::span(Timing::ManifestWait);
-            APPEND_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-        };
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .read(true)
-            .append(true)
-            .open(&self.path)?;
-        if f.metadata()?.len() > 0 {
-            let mut last = [0u8; 1];
-            f.seek(SeekFrom::End(-1))?;
-            f.read_exact(&mut last)?;
-            if last[0] != b'\n' {
-                line.insert(0, b'\n');
-            }
-        }
-        f.write_all(&line)
+    /// The folder holding the manifest and its lock file.
+    fn dir(&self) -> &Path {
+        self.path.parent().unwrap_or(Path::new(""))
     }
 
-    /// The latest entry per canonical output key. Lines that are not a manifest record (torn, foreign, not UTF-8)
-    /// are skipped; records of a newer schema are kept (see [`ManifestEntry::is_newer_schema`]).
+    fn checked_metadata(&self) -> io::Result<Option<std::fs::Metadata>> {
+        if checked_entry(self.dir(), true)?.is_none() {
+            return Ok(None);
+        }
+        checked_entry(&self.path, false)
+    }
+
+    /// Appends one line. Safe to call from several worker threads and processes: the whole line goes out in one write
+    /// under `with_locks`, which waits up to `APPEND_WAIT` for another process's hold and then fails with "manifest
+    /// is locked by another Tessalith". If an earlier crashed writer left the file without a final newline, a newline
+    /// is written first so the torn line cannot swallow this record.
+    pub fn append(&self, r: &ManifestRecord) -> io::Result<()> {
+        self.checked_metadata()?;
+        let mut line = serde_json::to_vec(r).map_err(io::Error::other)?;
+        line.push(b'\n');
+        with_locks(self.dir(), APPEND_WAIT, || {
+            self.checked_metadata()?;
+            // On Windows the lock created the folder; elsewhere the lock is a no-op.
+            #[cfg(not(windows))]
+            std::fs::create_dir_all(self.dir())?;
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .read(true)
+                .append(true)
+                .open(&self.path)?;
+            if f.metadata()?.len() > 0 {
+                let mut last = [0u8; 1];
+                f.seek(SeekFrom::End(-1))?;
+                f.read_exact(&mut last)?;
+                if last[0] != b'\n' {
+                    line.insert(0, b'\n');
+                }
+            }
+            f.write_all(&line)
+        })?
+        .unwrap_or_else(|| {
+            Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                "manifest is locked by another Tessalith",
+            ))
+        })
+    }
+
+    /// The latest entry per output path, keyed by exact spelling for new records and lowercase for legacy records.
+    /// Lines that are not a manifest record (torn, foreign, not UTF-8) are skipped. Records of a newer schema are kept (see
+    /// [`ManifestEntry::is_newer_schema`]). A file past
+    /// [`COMPACT_MIN_BYTES`] may be compacted first (`Manifest::compact`).
     pub fn load(&self) -> io::Result<BTreeMap<String, ManifestEntry>> {
         self.scan(true)
     }
@@ -534,41 +611,133 @@ impl Manifest {
     }
 
     fn scan(&self, compact: bool) -> io::Result<BTreeMap<String, ManifestEntry>> {
-        let mut map = BTreeMap::new();
-        let big = match std::fs::metadata(&self.path) {
-            Ok(m) => compact && m.len() > COMPACT_MIN_BYTES,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(map),
-            Err(e) => return Err(e),
+        let Some(metadata) = self.checked_metadata()? else {
+            return Ok(BTreeMap::new());
         };
-        // A big manifest may be rewritten below: hold the append lock from the read to the rewrite, so no append in
-        // this process lands in between and is lost.
-        let _g = big.then(|| APPEND_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
-        let f = match std::fs::File::open(&self.path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(map),
-            Err(e) => return Err(e),
-        };
-        let mut lines = 0usize;
-        for line in io::BufReader::new(f).split(b'\n') {
-            lines += 1;
-            let Ok(raw) = serde_json::from_slice::<serde_json::Value>(&line?) else {
-                continue;
-            };
-            if let Some(e) = ManifestEntry::from_value(raw) {
-                map.insert(e.output.clone(), e);
+        // A lock that is not free at once, or cannot be taken at all, skips compaction this time: a plain read follows.
+        if compact && metadata.len() > COMPACT_MIN_BYTES {
+            if let Ok(Some(map)) = with_locks(self.dir(), Duration::ZERO, || self.compact()) {
+                return map;
             }
         }
-        if big && lines > 3 * map.len() {
-            let mut bytes = vec![];
-            for e in map.values() {
-                serde_json::to_writer(&mut bytes, &e.raw).map_err(io::Error::other)?;
-                bytes.push(b'\n');
-            }
-            // A failed rewrite leaves the old file whole; the next load tries again.
-            let _ = crate::dds::write_atomic(&self.path, &bytes);
+        let Some(f) = self.open()? else {
+            return Ok(BTreeMap::new());
+        };
+        Ok(records(f, None)?.0)
+    }
+
+    /// The manifest opened for reading; `None` when it is gone.
+    fn open(&self) -> io::Result<Option<std::fs::File>> {
+        if self.checked_metadata()?.is_none() {
+            return Ok(None);
         }
+        match std::fs::File::open(&self.path) {
+            Ok(f) => Ok(Some(f)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Audit EC-5 (Note BJ): reads the manifest and, when it has more than 3 record lines per entry (FS-C20: foreign
+    /// lines never count, so a file with no record, or with no record to drop, is never rewritten), rewrites it as
+    /// the latest records followed by every line it does not recognise, byte for byte in their order with the
+    /// delimiter each was read with. Runs under [`with_locks`] from the read through the rename, so no cooperating
+    /// append lands in between; the rewrite is staged first and skipped when the stamp changed since the read.
+    fn compact(&self) -> io::Result<BTreeMap<String, ManifestEntry>> {
+        let Some(f) = self.open()? else {
+            return Ok(BTreeMap::new());
+        };
+        let stamp = SourceStamp::of_metadata(&f.metadata()?);
+        let mut foreign = vec![];
+        let (map, record_lines) = records(f, Some(&mut foreign))?;
+        let Some(stamp) = stamp.filter(|_| record_lines > 3 * map.len()) else {
+            return Ok(map);
+        };
+        let mut bytes = vec![];
+        for e in map.values() {
+            serde_json::to_writer(&mut bytes, &e.raw).map_err(io::Error::other)?;
+            bytes.push(b'\n');
+        }
+        bytes.extend_from_slice(&foreign);
+        self.checked_metadata()?;
+        // A failed rewrite leaves the old file whole; the next load tries again.
+        let _ = crate::publish::replace_if_unchanged(&self.path, &bytes, stamp);
         Ok(map)
     }
+}
+
+fn checked_entry(path: &Path, directory: bool) -> io::Result<Option<std::fs::Metadata>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if !is_reparse_point(&m) && if directory { m.is_dir() } else { m.is_file() } => {
+            Ok(Some(m))
+        }
+        Ok(_) => {
+            let kind = if directory { "directory" } else { "file" };
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} must be a regular {kind}", path.display()),
+            ))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The latest entry per key in `f`, and how many of its lines are records. With `foreign`, every line that is not a
+/// record is copied to it with the delimiter read (none for an unterminated last line).
+fn records(
+    f: std::fs::File,
+    mut foreign: Option<&mut Vec<u8>>,
+) -> io::Result<(BTreeMap<String, ManifestEntry>, usize)> {
+    let mut map = BTreeMap::new();
+    let mut legacy = BTreeMap::new();
+    let mut record_lines = 0usize;
+    let mut r = io::BufReader::new(f);
+    let mut line = vec![];
+    loop {
+        line.clear();
+        if r.read_until(b'\n', &mut line)? == 0 {
+            break;
+        }
+        let body = line.strip_suffix(b"\n").unwrap_or(&line);
+        let entry = serde_json::from_slice::<serde_json::Value>(body)
+            .ok()
+            .and_then(ManifestEntry::from_value);
+        match (entry, foreign.as_deref_mut()) {
+            (Some(e), _) => {
+                record_lines += 1;
+                if e.uses_legacy_spelling() {
+                    legacy.insert(e.output.to_lowercase(), e);
+                } else {
+                    map.insert(e.output.clone(), e);
+                }
+            }
+            (None, Some(keep)) => keep.extend_from_slice(&line),
+            (None, None) => {}
+        }
+    }
+    if !legacy.is_empty() {
+        // An exact record supersedes the old claim for its folded spelling (LY19).
+        for spelling in map.keys() {
+            legacy.remove(&spelling.to_lowercase());
+        }
+        map.append(&mut legacy);
+    }
+    Ok((map, record_lines))
+}
+
+/// Runs `f` holding the process's [`APPEND_LOCK`], then `dir`'s cross-process `manifest.lock`: the one place either
+/// lock is taken, so every path takes them in that order. `None` when the file lock stayed held past `wait`.
+fn with_locks<T>(dir: &Path, wait: Duration, f: impl FnOnce() -> T) -> io::Result<Option<T>> {
+    let locks = {
+        let _span = profile::span(Timing::ManifestWait);
+        let process = APPEND_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        checked_entry(dir, true)?;
+        // Fields drop in order: the file lock is released before the mutex, so a thread woken by the mutex never meets
+        // this process's own handle on the lock file and waits out a retry while holding the mutex.
+        FileLock::take(&dir.join("manifest.lock"), wait)?.map(|file| (file, process))
+    };
+    Ok(locks.map(|_held| f()))
 }
 
 pub fn sha256_file(path: &Path) -> io::Result<String> {
@@ -803,5 +972,425 @@ mod tests {
         let mut q = p.clone();
         q.mips.normal = NormalMips::RenormalizeBake;
         assert_eq!(profile_sha256(&p).unwrap(), profile_sha256(&q).unwrap());
+    }
+
+    #[cfg(windows)]
+    fn record(output: &str) -> ManifestRecord {
+        let reg = PresetRegistry::builtin().unwrap();
+        let profile = reg
+            .profile("cs-quality", Target::Cs, Subtype::Diffuse)
+            .unwrap();
+        ManifestRecord {
+            schema: MANIFEST_SCHEMA,
+            ts: crate::events::now_rfc3339(),
+            engine_version: ENGINE_VERSION.into(),
+            encode_version: Some(encode_version(profile.subtype).into()),
+            engine_commit: engine_commit().into(),
+            encoders: EncoderVersions::current(),
+            isa: dispatched_isa().into(),
+            preset: PresetRef::for_preset(&reg, "cs-quality", None).unwrap(),
+            profile_sha256: profile_sha256(&profile).unwrap(),
+            profile,
+            provenance: Default::default(),
+            source: "in/x.png".into(),
+            source_sha256: "s".into(),
+            sources: vec![],
+            output: output.into(),
+            spelling: Some(ManifestSpelling::Exact),
+            validation: Default::default(),
+            bc1_model: None,
+            rdo: None,
+            shader: None,
+            output_stamp: None,
+            output_sha256: None,
+            copied_from: None,
+        }
+    }
+
+    /// The record line for `r<i>.dds`, padded with spaces to 64 KiB so a file past `COMPACT_MIN_BYTES` has few lines.
+    fn padded_record(i: usize) -> Vec<u8> {
+        let mut line = format!(r#"{{"schema":1,"output":"r{i}.dds"}}"#).into_bytes();
+        line.resize(1 << 16, b' ');
+        line.push(b'\n');
+        line
+    }
+
+    /// Four records repeated until the file is past `COMPACT_MIN_BYTES`, with `between` after the first half.
+    fn compactable(between: &[u8]) -> Vec<u8> {
+        let block: Vec<u8> = (0..4).flat_map(padded_record).collect();
+        let n = COMPACT_MIN_BYTES as usize / block.len() + 1;
+        let mut bytes = block.repeat(n / 2);
+        bytes.extend_from_slice(between);
+        bytes.extend(block.repeat(n - n / 2));
+        bytes
+    }
+
+    fn write_manifest(m: &Manifest, bytes: &[u8]) {
+        std::fs::create_dir_all(m.path().parent().unwrap()).unwrap();
+        std::fs::write(m.path(), bytes).unwrap();
+    }
+
+    /// `write_manifest` with the file's mtime set to a fixed old time, which a rewrite would change; returns it.
+    fn write_aged(m: &Manifest, bytes: &[u8]) -> std::time::SystemTime {
+        write_manifest(m, bytes);
+        let t = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        let f = std::fs::File::options().write(true).open(m.path()).unwrap();
+        f.set_modified(t).unwrap();
+        t
+    }
+
+    fn mtime(m: &Manifest) -> std::time::SystemTime {
+        std::fs::metadata(m.path()).unwrap().modified().unwrap()
+    }
+
+    #[cfg(windows)]
+    fn link_manifest(manifest: &Manifest, target: &Manifest) -> Result<PathBuf, String> {
+        std::fs::create_dir_all(manifest.dir()).unwrap();
+        let file_error = match std::os::windows::fs::symlink_file(target.path(), manifest.path()) {
+            Ok(()) => return Ok(manifest.path().to_owned()),
+            Err(e) => e,
+        };
+        std::fs::remove_dir(manifest.dir()).unwrap();
+        let junction = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(manifest.dir())
+            .arg(target.dir())
+            .output();
+        if junction.as_ref().is_ok_and(|o| o.status.success()) {
+            Ok(manifest.dir().to_owned())
+        } else {
+            Err(format!(
+                "file symlink unavailable ({file_error}); junction failed ({junction:?})"
+            ))
+        }
+    }
+
+    #[test]
+    fn exact_record_retires_the_legacy_unicode_lowercase_claim() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let m = Manifest::at(root);
+        let exact = "\u{130}/wall.dds";
+        let lower = "i\u{307}/wall.dds";
+        let legacy = serde_json::json!({"schema": MANIFEST_SCHEMA, "output": lower});
+        write_manifest(&m, format!("{legacy}\n").as_bytes());
+        let entries = m.read().unwrap();
+        assert_eq!(
+            output_record(&entries, root, &root.join(exact))
+                .unwrap()
+                .output,
+            lower
+        );
+
+        let upgraded = serde_json::json!({
+            "schema": MANIFEST_SCHEMA, "output": exact, "spelling": "exact"
+        });
+        let legacy_lines = format!("{legacy}\n").repeat(4);
+        let lines = format!("{legacy_lines}{upgraded}\n");
+        write_manifest(&m, lines.as_bytes());
+        let entries = m.compact().unwrap();
+        assert_eq!(entries.len(), 1, "keys: {:?}", entries.keys());
+        assert_eq!(
+            std::fs::read_to_string(m.path()).unwrap(),
+            format!("{upgraded}\n")
+        );
+        assert_eq!(m.read().unwrap(), entries);
+        assert!(output_record(&entries, root, &root.join(lower)).is_none());
+        assert_eq!(
+            output_record(&entries, root, &root.join(exact))
+                .unwrap()
+                .raw,
+            upgraded
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn manifest_append_refuses_a_link() {
+        let d = tempfile::tempdir().unwrap();
+        let manifest = Manifest::at(&d.path().join("out"));
+        let target = Manifest::at(&d.path().join("other"));
+        let bytes = b"{\"user\":\"keep\"}\n";
+        write_manifest(&target, bytes);
+        let link = match link_manifest(&manifest, &target) {
+            Ok(link) => link,
+            Err(e) => {
+                eprintln!("skipped: {e}");
+                return;
+            }
+        };
+        let linked_to = std::fs::read_link(&link).unwrap();
+
+        let result = manifest.append(&record("wall.dds"));
+        assert!(
+            result.is_err(),
+            "append through {link:?} returned {result:?}"
+        );
+        assert_eq!(std::fs::read(target.path()).unwrap(), bytes);
+        assert_eq!(std::fs::read_link(&link).unwrap(), linked_to);
+        assert!(!target.dir().join("manifest.lock").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn manifest_compaction_refuses_a_link() {
+        let d = tempfile::tempdir().unwrap();
+        let manifest = Manifest::at(&d.path().join("out"));
+        let target = Manifest::at(&d.path().join("other"));
+        let bytes = compactable(b"");
+        write_manifest(&target, &bytes);
+        let link = match link_manifest(&manifest, &target) {
+            Ok(link) => link,
+            Err(e) => {
+                eprintln!("skipped: {e}");
+                return;
+            }
+        };
+        let linked_to = std::fs::read_link(&link).unwrap();
+
+        assert!(
+            manifest.load().is_err(),
+            "loaded a compactable manifest through {link:?}"
+        );
+        assert_eq!(std::fs::read_link(&link).unwrap(), linked_to);
+        assert!(
+            std::fs::read(target.path()).unwrap() == bytes,
+            "target changed"
+        );
+        assert!(!target.dir().join("manifest.lock").exists());
+    }
+
+    /// A big file with no record is never compacted: compaction would leave nothing of it, and rewriting the same
+    /// bytes is a needless write (the mtime shows it).
+    #[test]
+    fn a_big_file_of_foreign_lines_is_never_emptied() {
+        let d = tempfile::tempdir().unwrap();
+        let m = Manifest::at(d.path());
+        let line = b"not a record\n";
+        let t = write_aged(&m, &line.repeat((33 << 20) / line.len()));
+        let before = std::fs::metadata(m.path()).unwrap().len();
+        assert!(m.load().unwrap().is_empty());
+        assert_eq!(std::fs::metadata(m.path()).unwrap().len(), before);
+        assert_eq!(mtime(&m), t, "rewritten");
+    }
+
+    /// FS-C20: only record lines compaction would drop count toward its trigger. A big file of mostly foreign lines
+    /// with a few unique records has none to drop, so loads read it and never rewrite it.
+    #[test]
+    fn a_big_file_of_mostly_foreign_lines_is_not_rewritten() {
+        let d = tempfile::tempdir().unwrap();
+        let m = Manifest::at(d.path());
+        let line = b"not a record\n";
+        let half = line.repeat((17 << 20) / line.len());
+        let mut bytes = half.clone();
+        for i in 0..3 {
+            bytes.extend(format!("{{\"schema\":1,\"output\":\"r{i}.dds\"}}\n").bytes());
+        }
+        bytes.extend_from_slice(&half);
+        let t = write_aged(&m, &bytes);
+        for _ in 0..2 {
+            assert_eq!(m.load().unwrap().len(), 3);
+        }
+        assert!(std::fs::read(m.path()).unwrap() == bytes, "rewritten");
+        assert_eq!(mtime(&m), t, "rewritten");
+    }
+
+    /// Compaction copies each foreign line with the delimiter it was read with: an unterminated final fragment (not
+    /// UTF-8 either) stays unterminated.
+    #[test]
+    fn compaction_keeps_an_unterminated_foreign_fragment_as_it_is() {
+        let d = tempfile::tempdir().unwrap();
+        let m = Manifest::at(d.path());
+        let tail = b"\xff\xfe torn";
+        let mut bytes = compactable(b"");
+        bytes.extend_from_slice(tail);
+        write_manifest(&m, &bytes);
+        assert_eq!(m.load().unwrap().len(), 4);
+        let after = std::fs::read(m.path()).unwrap();
+        assert!(after.len() < 1024, "{} bytes left", after.len());
+        let (head, end) = after.split_at(after.len() - tail.len());
+        assert_eq!(end, tail);
+        let lines: Vec<&[u8]> = head.split(|&b| b == b'\n').collect();
+        assert_eq!(lines.len(), 5, "{:?}", String::from_utf8_lossy(&after));
+        for (i, line) in lines[..4].iter().enumerate() {
+            let v: serde_json::Value = serde_json::from_slice(line).unwrap();
+            assert_eq!(v["output"], format!("r{i}.dds"));
+        }
+    }
+
+    /// FS-T1 R1: the stamp is compared after the compacted file is staged and flushed, right before the rename. An
+    /// append that lands after staging survives, the compaction is skipped, and its staged file is removed.
+    #[test]
+    fn an_append_after_staging_survives_compaction() {
+        let d = tempfile::tempdir().unwrap();
+        let m = Manifest::at(d.path());
+        let bytes = compactable(b"");
+        write_manifest(&m, &bytes);
+        let late = b"{\"other\":\"late\"}\n";
+        let path = m.path().to_path_buf();
+        let _hook = crate::publish::on_before_swap(m.path(), move || {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            f.write_all(late).unwrap();
+        });
+        assert_eq!(m.load().unwrap().len(), 4);
+        let mut want = bytes;
+        want.extend_from_slice(late);
+        assert!(
+            std::fs::read(m.path()).unwrap() == want,
+            "the late append was not kept as the only change"
+        );
+        let mut names: Vec<String> = std::fs::read_dir(m.path().parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        let lock = if cfg!(windows) {
+            vec!["manifest.lock"]
+        } else {
+            vec![]
+        };
+        assert_eq!(names, [vec!["manifest.jsonl"], lock].concat());
+    }
+
+    /// FS-T1 R1, Windows: tempfile's `persist` clears the staged file's TEMPORARY attribute before its move, a filesystem
+    /// call after the stamp check. The staged file's attributes are final when the before-swap hook runs, so only the
+    /// swap follows the check, and a foreign append made there survives. Catches `persist` after the check.
+    #[cfg(windows)]
+    #[test]
+    fn nothing_but_the_swap_follows_the_stamp_check() {
+        use std::os::windows::fs::MetadataExt;
+        const TEMPORARY: u32 = 0x100;
+        let d = tempfile::tempdir().unwrap();
+        let m = Manifest::at(d.path());
+        let bytes = compactable(b"");
+        write_manifest(&m, &bytes);
+        let late = b"{\"other\":\"late\"}\n";
+        let path = m.path().to_path_buf();
+        let dir = path.parent().unwrap().to_path_buf();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s = seen.clone();
+        let _hook = crate::publish::on_before_swap(m.path(), move || {
+            for e in std::fs::read_dir(&dir).unwrap() {
+                let e = e.unwrap();
+                if e.file_name().to_string_lossy().starts_with(".sdc-") {
+                    s.lock()
+                        .unwrap()
+                        .push(e.metadata().unwrap().file_attributes());
+                }
+            }
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            f.write_all(late).unwrap();
+        });
+        assert_eq!(m.load().unwrap().len(), 4);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "one staged file at the hook");
+        assert_eq!(
+            seen[0] & TEMPORARY,
+            0,
+            "the staged file was still TEMPORARY"
+        );
+        let mut want = bytes;
+        want.extend_from_slice(late);
+        assert!(std::fs::read(m.path()).unwrap() == want);
+    }
+
+    /// FS-C21: a lock file that cannot be opened at all (a folder at its path) is not contention. `load` skips the
+    /// compaction and reads normally; `append` returns the I/O error and writes nothing.
+    #[cfg(windows)]
+    #[test]
+    fn an_unopenable_lock_skips_compaction_and_fails_an_append() {
+        let d = tempfile::tempdir().unwrap();
+        let m = Manifest::at(d.path());
+        let bytes = compactable(b"");
+        let t = write_aged(&m, &bytes);
+        std::fs::create_dir(m.path().with_file_name("manifest.lock")).unwrap();
+        assert_eq!(m.load().unwrap().len(), 4);
+        let e = m.append(&record("b.dds")).unwrap_err();
+        assert!(
+            e.kind() != io::ErrorKind::ResourceBusy && e.raw_os_error().is_some(),
+            "not the lock file's own error: {e:?}"
+        );
+        assert!(std::fs::read(m.path()).unwrap() == bytes, "rewritten");
+        assert_eq!(mtime(&m), t, "rewritten");
+    }
+
+    /// Compaction writes the latest records, then every line it does not recognise, byte for byte and in order.
+    #[test]
+    fn compaction_keeps_unrecognised_lines() {
+        let d = tempfile::tempdir().unwrap();
+        let m = Manifest::at(d.path());
+        let mut bytes = b"{\"other\":1}\n".to_vec();
+        bytes.extend(compactable(b"{\"other\": 2}\n"));
+        write_manifest(&m, &bytes);
+        assert_eq!(m.load().unwrap().len(), 4);
+        let after = std::fs::read(m.path()).unwrap();
+        assert!(after.len() < 1024, "{} bytes left", after.len());
+        let lines: Vec<&[u8]> = after.split(|&b| b == b'\n').collect();
+        assert_eq!(lines.len(), 7, "{}", String::from_utf8_lossy(&after));
+        for (i, line) in lines[..4].iter().enumerate() {
+            let v: serde_json::Value = serde_json::from_slice(line).unwrap();
+            assert_eq!(v["output"], format!("r{i}.dds"));
+        }
+        assert_eq!(lines[4..], [&b"{\"other\":1}"[..], b"{\"other\": 2}", b""]);
+    }
+
+    /// Compaction takes the cross-process lock only at once; held by another process, the file is left as it is.
+    #[cfg(windows)]
+    #[test]
+    fn compaction_skips_when_another_process_holds_the_lock() {
+        use crate::publish::test_support::LockChild;
+        let d = tempfile::tempdir().unwrap();
+        let m = Manifest::at(d.path());
+        let bytes = compactable(b"");
+        write_manifest(&m, &bytes);
+        let child = LockChild::spawn(
+            "publish::tests::lock_child",
+            &m.path().with_file_name("manifest.lock"),
+        );
+        assert_eq!(m.load().unwrap().len(), 4);
+        assert!(
+            std::fs::read(m.path()).unwrap() == bytes,
+            "compacted under another process's lock"
+        );
+        child.release();
+        m.load().unwrap();
+        assert!(std::fs::metadata(m.path()).unwrap().len() < 1024);
+    }
+
+    /// An append waits `APPEND_WAIT` for the cross-process lock, then fails and writes nothing; once the other
+    /// process lets go, it appends.
+    #[cfg(windows)]
+    #[test]
+    fn an_append_fails_while_another_process_holds_the_lock() {
+        use crate::publish::test_support::LockChild;
+        let d = tempfile::tempdir().unwrap();
+        let m = Manifest::at(d.path());
+        m.append(&record("a.dds")).unwrap();
+        let before = std::fs::read(m.path()).unwrap();
+        let child = LockChild::spawn(
+            "publish::tests::lock_child",
+            &m.path().with_file_name("manifest.lock"),
+        );
+        let start = std::time::Instant::now();
+        let e = m.append(&record("b.dds")).unwrap_err();
+        assert!(
+            start.elapsed() >= APPEND_WAIT,
+            "gave up after {:?}",
+            start.elapsed()
+        );
+        assert!(e.to_string().contains("locked"), "{e}");
+        assert!(
+            std::fs::read(m.path()).unwrap() == before,
+            "appended under another process's lock"
+        );
+        child.release();
+        m.append(&record("b.dds")).unwrap();
+        assert!(m.load().unwrap().contains_key("b.dds"));
     }
 }

@@ -13,9 +13,9 @@
 //! default; the `_with` functions take a [`Bc1Search`], whose `Fast` is a lower level (Note HY16). Each call runs on
 //! the widest code path the CPU has, picked per call; `Path` and the `_on` entries are hidden, for tests and the speed
 //! example.
-//! `bc1_encode_block_channel_with` runs the same search with weights chosen per block from its channel ranges (Note LY1);
+//! `bc1_encode_block_channel_with` runs the same search with weights chosen per block from its channel ranges (Note NF1);
 //! `bc3_encode_block_channel_with` and `bc3_encode_block_max_channel_with` give BC3's colour half those weights too,
-//! four-colour only (Note LY5).
+//! four-colour only (Note NF5).
 //! The `_max` functions run a search the C++ does not have (Note LI); their reference is
 //! `bc4::tests::search_max_reference`, a literal port of the bench measurement, and `tests/bc4.rs` pins bytes taken
 //! from the bench code itself.
@@ -187,11 +187,16 @@ pub fn bc1_encode_block_on(
     }
 }
 
-/// The three-colour-allowed BC1 encode with per-block channel weights ([`bc1::channel::channel_weights`], Note LY1) at
+/// The three-colour-allowed BC1 encode with per-block channel weights ([`bc1::channel::channel_weights`], Note NF1) at
 /// the rgbcx level `search` stands for: rgbcx's search unchanged, only its error weights differ from
 /// [`bc1_encode_block_with`]`(px, true, false, search)`.
 pub fn bc1_encode_block_channel_with(px: &[[u8; 4]; 16], search: Bc1Search) -> [u8; 8] {
     bc1_encode_block_channel_on(Path::best(), px, search)
+}
+
+/// The four-colour BC1 block with per-block channel weights, equal to BC3's colour half (Note NH).
+pub fn bc1_encode_block_channel_four_with(px: &[[u8; 4]; 16], search: Bc1Search) -> [u8; 8] {
+    channel_on(Path::best(), px, false, search)
 }
 
 /// [`bc1_encode_block_channel_with`] on `path`. Panics if this machine cannot run `path`.
@@ -201,8 +206,8 @@ pub fn bc1_encode_block_channel_on(path: Path, px: &[[u8; 4]; 16], search: Bc1Se
     channel_on(path, px, true, search)
 }
 
-/// The channel-weighted BC1 encode with or without three-colour blocks: `true` for plain BC1 (Note LY1), `false` for
-/// BC3's colour half (Note LY5). The caller has checked `path`.
+/// The channel-weighted BC1 encode with or without three-colour blocks: `true` for plain BC1 (Note NF1), `false` for
+/// BC3's colour half (Note NF5). The caller has checked `path`.
 fn channel_on(path: Path, px: &[[u8; 4]; 16], allow_3color: bool, search: Bc1Search) -> [u8; 8] {
     let w = bc1::channel::channel_weights(px);
     match search {
@@ -385,7 +390,7 @@ pub fn bc3_encode_block_max_on(
     out
 }
 
-/// [`bc3_encode_block_with`] with the colour half channel-weighted (Note LY5): bytes 0..8 are the same alpha half,
+/// [`bc3_encode_block_with`] with the colour half channel-weighted (Note NF5): bytes 0..8 are the same alpha half,
 /// bytes 8..16 the four-colour BC1 encode with [`bc1::channel::channel_weights`] at the level `search` stands for.
 pub fn bc3_encode_block_channel_with(
     px: &[[u8; 4]; 16],

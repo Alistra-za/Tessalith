@@ -1763,3 +1763,49 @@ fn legacy_n_prefers_the_pbr_normal_in_either_order() {
         );
     }
 }
+
+#[test]
+fn a_derived_diffuse_requested_as_bc3_with_remove_writes_marked_bc1() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in");
+    dirt(&inputs, false);
+    let (p, events) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), |req, derive| {
+        if derive.is_some() {
+            req.overrides.extend([
+                parse_set("subtype:landscape_diffuse.format=bc3").unwrap(),
+                parse_set("subtype:landscape_diffuse.alpha.policy=remove").unwrap(),
+            ]);
+        }
+    });
+    let key = "textures/landscape/dirt.dds";
+    let j = out_job(&p, key).unwrap();
+    assert!(j.derive.is_some());
+    assert_eq!(j.profile.format, Format::Bc1);
+    assert_eq!(j.profile.format_requested, Some(Format::Bc3));
+    assert_eq!(
+        j.warnings
+            .iter()
+            .filter(|w| w.code == Code::FmtBc3AsBc1)
+            .count(),
+        1
+    );
+    let out = p.request.output_root.clone();
+    let s = Engine::new()
+        .unwrap()
+        .run(
+            p,
+            &Reporter::new(Arc::new(NullSink), "derive"),
+            &CancelToken::default(),
+        )
+        .unwrap();
+    assert_eq!(s.converted, 2);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(&e.kind, EventKind::Warning(w) if w.code == Code::FmtBc3AsBc1))
+            .count(),
+        1
+    );
+    let dds = read_dds(&std::fs::read(out.join(key)).unwrap()).unwrap();
+    assert_eq!(dds.format, engine::dds::DdsPixelFormat::Bc1 { srgb: false });
+}

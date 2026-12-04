@@ -1796,12 +1796,9 @@ fn the_dim_box_offers_no_resize_button() {
 fn an_accepted_suggestion_reads_auto_with_its_reason_on_hover() {
     let d = tempfile::tempdir().unwrap();
     let root = mod_folder(d.path());
-    // The crash-restore step keeps the accepted suggestion visible before it is recorded (FB5).
-    std::fs::write(
-        sdc_gui::crash_log::recovery_path(&root.join("sdc.toml")),
-        "# recovered\n",
-    )
-    .unwrap();
+    // The crash-restore step keeps the accepted suggestion visible before it is recorded (FB5). Written as the
+    // panic hook writes it (indexed, Note LY).
+    sdc_gui::crash_log::write_recovery_one(&root.join("sdc.toml"), "# recovered\n").unwrap();
     let mut model = opened_as_the_app(root, d.path().join("export"));
     assert_eq!(model.undo_label(), Some("Restore crash edits"));
     model.select_item("landscape/rock01.png");

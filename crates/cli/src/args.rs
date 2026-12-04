@@ -57,6 +57,8 @@ pub enum Command {
     Dilate(DilateArgs),
     /// Pack exported textures into Skyrim SE BSA archives.
     Pack(PackArgs),
+    /// List, extract or create Skyrim SE BSA archives.
+    Bsa(BsaArgs),
 }
 
 #[derive(Args)]
@@ -97,6 +99,68 @@ pub struct PackArgs {
     /// Also write a blank <Name>.esp that loads the archives.
     #[arg(long)]
     pub loader_plugin: bool,
+}
+
+#[derive(Args)]
+pub struct BsaArgs {
+    #[command(subcommand)]
+    pub cmd: BsaCmd,
+}
+
+#[derive(Subcommand)]
+pub enum BsaCmd {
+    /// List the files in an archive.
+    List {
+        archive: PathBuf,
+        /// Also print each file's SHA-256 (reads and decodes every file).
+        #[arg(long)]
+        sha256: bool,
+    },
+    /// Extract files from an archive.
+    Extract {
+        archive: PathBuf,
+        /// The folder the files go into.
+        #[arg(long)]
+        out: PathBuf,
+        /// Extract only this folder of the archive and everything below it.
+        #[arg(long, conflicts_with = "file")]
+        folder: Option<String>,
+        /// Extract only this file, by its stored name; may be given more than once.
+        #[arg(long)]
+        file: Vec<String>,
+        /// Replace files that are already there and differ.
+        #[arg(long)]
+        overwrite: bool,
+    },
+    /// Pack a folder of any files into archives: <Name>.bsa first, then <Name> - Textures.bsa, then numbered ones.
+    Create {
+        /// The folder to pack; its sub-folders become the archives' folders.
+        folder: PathBuf,
+        /// Base name of the archives (default: the folder's name).
+        #[arg(long)]
+        name: Option<String>,
+        /// Where the archives go.
+        #[arg(long)]
+        out: PathBuf,
+        /// Largest archive, in bytes or with K/M/G (default 2115271393, 1.97 GiB).
+        #[arg(long, value_parser = vfs::pack::parse_size)]
+        max_size: Option<u64>,
+        /// Store every file as it is instead of LZ4.
+        #[arg(long)]
+        uncompressed: bool,
+        /// Also write a blank <Name>.esp that loads the archives.
+        #[arg(long)]
+        loader_plugin: bool,
+        /// Replace or remove archives that are already at the output names. Answers both questions in advance.
+        #[arg(long)]
+        overwrite: bool,
+        /// Leave matching files out (repeatable): *.psd, source\**, or one path below the folder.
+        #[arg(long)]
+        exclude: Vec<String>,
+        /// Pack matching files although an --exclude rule matches them (repeatable).
+        #[arg(long = "except")]
+        except: Vec<String>,
+    },
 }
 
 #[derive(Args)]
@@ -219,6 +283,10 @@ pub struct ConvertArgs {
     /// has no record of.
     #[arg(long, value_enum, default_value = "if-changed")]
     pub on_existing: OnExistingArg,
+    /// Also write each output this run finds is not Tessalith's (changed since written, or never recorded), not only
+    /// the ones the last run listed. Each is checked again right before it is written. Needs --on-existing if-changed.
+    #[arg(long)]
+    pub overwrite_foreign: bool,
     /// With --on-existing if-changed, also re-encode an output written by an older encode version (a Tessalith update
     /// that changes that type of output). Without it such outputs are kept and counted.
     #[arg(long = "ev", visible_alias = "encoder-version")]
@@ -324,6 +392,10 @@ pub enum PresetsCmd {
         which: SchemaArg,
         #[arg(long)]
         out: Option<PathBuf>,
+        /// With --out, replace a schema file that differs from the generated one (without it such a file is kept and
+        /// listed).
+        #[arg(long, requires = "out")]
+        overwrite: bool,
     },
 }
 
@@ -439,6 +511,9 @@ pub struct MarkerArgs {
     /// The DDS file to write.
     #[arg(short = 'o', long)]
     pub out: PathBuf,
+    /// Replace the file even when it is not a marker Tessalith could have written.
+    #[arg(long)]
+    pub overwrite: bool,
 }
 
 fn parse_rgb(s: &str) -> Result<[u8; 3], String> {

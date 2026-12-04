@@ -52,7 +52,7 @@ fn every_panel_field_has_one_place() {
 #[test]
 fn the_whole_field_to_group_table_is_pinned() {
     use PanelGroup::*;
-    let table: [(&str, Option<PanelGroup>); 36] = [
+    let table: [(&str, Option<PanelGroup>); 37] = [
         ("subtype", None),
         ("format", None),
         ("channels.green_convention", None),
@@ -83,8 +83,9 @@ fn the_whole_field_to_group_table_is_pinned() {
         ("encoder.channel_guard.g", Some(Compression)),
         ("encoder.channel_guard.b", Some(Compression)),
         ("alpha.exact_opaque", Some(Compression)),
-        // Note LY4: no row of its own; the two weighting rows above write it.
+        // Note NF4: no row of its own; the two weighting rows above write it.
         ("encoder.perceptual", None),
+        ("encoder.rdo", Some(Compression)),
         ("header", Some(Compression)),
         ("encoder.bc3_search", Some(Compression)),
         ("encoder.bc45_search_radius", Some(Compression)),
@@ -961,6 +962,7 @@ fn a_format_write_alone_does_not_mark_compression_changed() {
     // write is not what flips Compression, so that case proves `effort_view` feeds `changed`.
     let d = tempfile::tempdir().unwrap();
     let mut m = rock(d.path());
+    set(&mut m, &[("alpha.policy", json!("blend"))]);
     set(&mut m, &[("format", json!("bc3"))]);
     assert!(!sum(&m, PanelGroup::Compression).changed);
     set(&mut m, &[("encoder.bc1_search", json!("fast"))]);
@@ -995,6 +997,7 @@ fn changed_covers_every_row_source() {
         // "bc3" (lowercase serde name); Bc1Search is only default or fast (engine config.rs:172).
         (
             vec![
+                ("alpha.policy", json!("blend")),
                 ("format", json!("bc3")),
                 ("encoder.bc1_search", json!("fast")),
             ],

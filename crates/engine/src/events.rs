@@ -72,7 +72,8 @@ pub enum SkipKind {
     DdsInput,
     /// A raw map not packed (`IN-PACKING-INPUT`, `PACK-UNUSED-INPUT`).
     PackingInput,
-    /// `OUT-UNKNOWN-EXISTING`.
+    /// An existing output kept as not Tessalith's: without a manifest record (`OUT-UNKNOWN-EXISTING`), or recorded but
+    /// changed, unproven or unreadable (`OUT-CHANGED-EXISTING`).
     UnknownExisting,
     /// `PACK-CONFLICT`: a pre-packed file replaced under `packing.prefer = raw`.
     PackConflict,
@@ -150,7 +151,20 @@ pub enum EventKind {
         failed: u32,
         validation_failed: u32,
         cancelled: Vec<String>,
+        /// Outputs not written because the file there is not Tessalith's (Note LY), sorted by path. Absent when
+        /// empty, and in older streams.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        not_written: Vec<NotWrittenEvent>,
     },
+}
+
+/// One file a batch did not write, as `batch_done` lists it (Note LY).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NotWrittenEvent {
+    /// The output, '/'-separated, as `file_done`'s `output`.
+    pub path: String,
+    /// Why, in the words of the end-of-export list.
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

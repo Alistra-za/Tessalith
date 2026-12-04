@@ -50,7 +50,7 @@ pub fn to_text(kind: Kind, values: &Map<String, Json>) -> String {
 }
 
 use super::cs_pbr::{valid_value, CsBlock, StaticsStatus};
-use super::history::{orphans, records_at};
+use super::history::{normalized_records, orphans};
 use super::pbr_export::{file_name_problem, json_entries};
 use super::AppModel;
 use crate::sets_doc::SetEntry;
@@ -256,20 +256,28 @@ fn mirror(values: &mut Map<String, Json>, entry: &Json, rejected: &[String]) {
 
 /// After a clean export (design §5, ruling R4): write each file unless it was edited outside sdc, then report the
 /// files sdc wrote before that no block binds any more (never deleted). `shas` = the record (path → hash of what
-/// sdc last wrote there); returns the new record.
+/// sdc last wrote there); returns the new record. A file kept adds its row to `refused`; `approvals` are the export's
+/// (Note LY). `done` gets each file the publish step wrote or adopted (FS-C61).
 pub fn finish(
     p: &PendingCs,
     shas: &BTreeMap<String, String>,
+    approvals: &super::json_finish::Approvals,
     notes: &mut Vec<String>,
+    refused: &mut Vec<super::export::NotWrittenRow>,
+    done: &mut Vec<PathBuf>,
 ) -> BTreeMap<String, String> {
+    use super::json_finish::{approved_for, guarded_write};
     notes.extend(p.notes.iter().cloned());
     // Audit 08c-1: every record is kept, whatever folder it names and whether its file is there.
-    let mut out = records_at(shas, &p.root);
+    let mut out = normalized_records(shas);
     let mut written = 0;
     for (rel, text) in &p.files {
         let path = p.root.join(rel);
-        if super::json_finish::guarded_write(&path, text, &mut out, notes) {
+        let approved = approved_for(approvals, &path);
+        let kind = super::review::JsonKind::CsPbr;
+        if guarded_write(&path, text, kind, approved, &mut out, notes, refused) {
             written += 1;
+            done.push(path);
         }
     }
     if written > 0 {
@@ -313,19 +321,17 @@ impl super::json_finish::Guarded for PendingCs {
     fn write(
         &self,
         recorded: &BTreeMap<String, String>,
+        approvals: &super::json_finish::Approvals,
         notes: &mut Vec<String>,
+        refused: &mut Vec<super::export::NotWrittenRow>,
+        done: &mut Vec<PathBuf>,
     ) -> BTreeMap<String, String> {
-        finish(self, recorded, notes)
+        finish(self, recorded, approvals, notes, refused, done)
     }
     fn current(&self) -> Vec<PathBuf> {
         super::also::current_files(&self.root, &self.files)
     }
-    fn record(
-        d: &mut crate::sets_doc::SetsDoc,
-        shas: &BTreeMap<String, String>,
-    ) -> std::io::Result<()> {
-        d.set_cs_pbr_shas(shas)
-    }
+    const TABLE: crate::sets_doc::HashTable = crate::sets_doc::HashTable::CsPbr;
     fn planned(
         &self,
         _: &dyn Fn(&std::path::Path) -> bool,
@@ -336,9 +342,6 @@ impl super::json_finish::Guarded for PendingCs {
             .map(|(rel, text)| (self.root.join(rel), Some(text.clone())))
             .collect();
         vec![(self.root.clone(), files)]
-    }
-    fn preview(r: &mut crate::sets_doc::RecordPreview, shas: &BTreeMap<String, String>) {
-        r.set_cs_pbr_shas(shas);
     }
 }
 

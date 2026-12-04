@@ -55,8 +55,10 @@ fn a_crash_restore_on_the_cancel_reopen_keeps_its_history() {
     let saved = std::fs::read_to_string(&toml).unwrap();
     let od = tempfile::tempdir().unwrap();
     m.open_folder(mod_folder(od.path()));
-    let rec = sdc_gui::crash_log::recovery_path(&toml);
-    std::fs::write(&rec, format!("{saved}\n# kept by the crash\n")).unwrap();
+    // Written as the panic hook writes it (indexed, Note LY).
+    let (rec, _) =
+        sdc_gui::crash_log::write_recovery_one(&toml, &format!("{saved}\n# kept by the crash\n"))
+            .unwrap();
     m.cancel_open();
     assert!(m.wait_idle(Duration::from_secs(60)));
     assert_eq!(m.undo_label(), Some("Restore crash edits"));

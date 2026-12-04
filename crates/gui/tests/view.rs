@@ -105,6 +105,7 @@ fn preview_out(
     sdc_gui::model::preview::PreviewOut {
         note: None,
         result: PreviewResult {
+            rdo_skipped: false,
             source: SourcePreview {
                 first_level,
                 dims: vec![(8, 8), (4, 4), (2, 2)],

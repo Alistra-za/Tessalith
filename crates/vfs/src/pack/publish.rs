@@ -7,15 +7,13 @@
 //! power loss (not a process crash) can lose the last rename or record write; upgrade if a user reports a damaged
 //! record after a power cut.
 //!
-//! shortcut (accepted limit 1, narrowed): Pack opens the moved-aside copy with no sharing, then hashes and deletes it
-//! through that one handle. A handle another program still holds then makes Pack keep the copy, and a write closed
-//! before that open is in the hash, so on Windows an edit is not lost this way; outside Windows the delete goes by
-//! name after the check. Upgrade if a user reports a lost edit.
+// shortcut: outside Windows the delete goes by name after the check (accepted limit 1, narrowed),
+// upgrade if a user reports a lost edit. On Windows, Pack hashes and deletes through one exclusive handle
+// and keeps the copy if another program holds it open.
 //!
-//! shortcut (accepted limit 5): `_sdc` is Pack's private folder while `pack.lock` is held. Another program creating,
-//! replacing or re-linking entries inside it during a run (in `tmp\`, this run's `displaced\<id>\`, the record) is out
-//! of scope; what is there at the start, and every path outside `_sdc`, keeps the full rule. Upgrade if a user reports
-//! another tool writing into `_sdc`.
+// shortcut: another program's changes inside _sdc while pack.lock is held are out of scope (accepted limit 5),
+// upgrade if a user reports another tool writing there. The full rule covers what is there at the start
+// and every path outside _sdc.
 use super::record::{hash_read, FileEntry, Record, Tuple};
 use super::{Hooks, Op, PackError, Step};
 use std::fs::File;
@@ -480,7 +478,7 @@ impl Withdraw<'_> {
 /// Moves whatever entry is at `path` right now to `aside` in this run's fresh folder, never replacing a file there
 /// (`AlreadyExists`); `false` when there is none. The entry moved is the entry Pack then checks, so an edit that lands
 /// before the move is seen.
-fn displace(path: &Path, aside: &Path) -> io::Result<bool> {
+pub(super) fn displace(path: &Path, aside: &Path) -> io::Result<bool> {
     match move_no_replace(path, aside) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -524,18 +522,18 @@ fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
 /// file). The moved-aside name is never removed afterwards (a reopen by name could meet another file), so the error
 /// names it either way. The link's result is returned as it is: `AlreadyExists` when another file took `path`, other
 /// errors for other reasons (access, another program holding the file, a file system without hard links).
-fn restore(aside: &Path, path: &Path) -> io::Result<()> {
+pub(super) fn restore(aside: &Path, path: &Path) -> io::Result<()> {
     std::fs::hard_link(aside, path)
 }
 
 /// A moved-aside file Pack has checked, open so that no other program can open, rename or delete it until it is
 /// deleted through this handle or dropped.
-struct Held {
+pub(super) struct Held {
     file: File,
     path: PathBuf,
 }
 
-enum Check {
+pub(super) enum Check {
     Match(Held),
     /// It holds other bytes.
     Mismatch,
@@ -547,7 +545,7 @@ enum Check {
 
 /// Opens the entry at `path` itself, not what a link points to, exclusively (Windows: no sharing, delete access),
 /// keeps a link or folder as found, and hashes a file through that handle.
-fn check_held(path: &Path, ok: &[Tuple]) -> io::Result<Check> {
+pub(super) fn check_held(path: &Path, ok: &[Tuple]) -> io::Result<Check> {
     // Elsewhere the open follows links, so the entry is looked at first.
     #[cfg(not(windows))]
     if !std::fs::symlink_metadata(path)?.file_type().is_file() {
@@ -611,7 +609,7 @@ fn is_sharing_violation(e: &io::Error) -> bool {
 impl Held {
     /// Deletes the checked file through its own handle, so the file deleted is the one hashed.
     #[cfg(windows)]
-    fn delete(self) -> io::Result<()> {
+    pub(super) fn delete(self) -> io::Result<()> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Storage::FileSystem::{
             FileDispositionInfo, SetFileInformationByHandle, FILE_DISPOSITION_INFO,
@@ -637,7 +635,7 @@ impl Held {
 
     /// shortcut: elsewhere the file is deleted by name after the check; upgrade if Pack is used outside Windows.
     #[cfg(not(windows))]
-    fn delete(self) -> io::Result<()> {
+    pub(super) fn delete(self) -> io::Result<()> {
         drop(self.file);
         std::fs::remove_file(&self.path)
     }
@@ -653,8 +651,8 @@ fn is_sharing_violation(_: &io::Error) -> bool {
     false
 }
 
-/// A new temp file in `tmp` (Pack's staging folder), named with this run's prefix.
-pub(super) fn new_temp(tmp: &Path, prefix: &str) -> io::Result<tempfile::NamedTempFile> {
+/// A new temp file in `tmp` (Pack's staging folder, or an extract target's folder), named with this run's prefix.
+pub(crate) fn new_temp(tmp: &Path, prefix: &str) -> io::Result<tempfile::NamedTempFile> {
     let dir = temp_dir_form(tmp, prefix)?;
     let mut builder = tempfile::Builder::new();
     builder.prefix(prefix).suffix(".tmp").rand_bytes(RAND_LEN);
@@ -669,7 +667,7 @@ pub(super) fn new_temp(tmp: &Path, prefix: &str) -> io::Result<tempfile::NamedTe
 /// shortcut: between that re-read and the replacing `persist` another program could write the record, and its write
 /// would be lost. The record lives in Pack's `_sdc` folder and is written under `pack.lock`, so only a program that
 /// ignores both can hit the window; upgrade to a handle-held check if a user reports a lost record.
-fn write_record(
+pub(super) fn write_record(
     dirs: &Dirs,
     run: &Run,
     path: &Path,
@@ -736,7 +734,7 @@ fn temp_dir_form(dir: &Path, prefix: &str) -> io::Result<PathBuf> {
 }
 
 /// The form of a final path for a persist: long at MAX_PATH (260, counting the NUL) or more.
-fn file_form(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn file_form(path: &Path) -> io::Result<PathBuf> {
     if os_len(path)? >= FILE_LIMIT {
         long_form(path)
     } else {
@@ -774,6 +772,109 @@ fn long_form(p: &Path) -> io::Result<PathBuf> {
 #[cfg(not(windows))]
 fn long_form(p: &Path) -> io::Result<PathBuf> {
     Ok(p.to_path_buf())
+}
+
+pub(super) enum Hold {
+    File {
+        held: Held,
+        seen: crate::archive::Seen,
+        tuple: Tuple,
+    },
+    InUse,
+    NotAFile,
+    Missing,
+}
+
+/// Opens the entry itself. The observation and hash both describe the open file.
+pub(super) fn hold(path: &Path) -> io::Result<Hold> {
+    #[cfg(not(windows))]
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if !m.is_file() => return Ok(Hold::NotAFile),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Hold::Missing),
+        Err(e) => return Err(e),
+    }
+    let file = match open_exclusive(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Hold::Missing),
+        Err(e) if is_sharing_violation(&e) => return Ok(Hold::InUse),
+        Err(e) => return Err(e),
+    };
+    let meta = file.metadata()?;
+    if !is_plain_file(&meta) {
+        return Ok(Hold::NotAFile);
+    }
+    let seen = crate::archive::Seen {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    };
+    let tuple = hash_read(&file)?;
+    Ok(Hold::File {
+        held: Held {
+            file,
+            path: path.to_path_buf(),
+        },
+        seen,
+        tuple,
+    })
+}
+
+impl Held {
+    /// A failed move returns the same handle at its original path.
+    #[cfg(windows)]
+    pub(super) fn move_to(mut self, to: &Path) -> Result<Held, (Held, io::Error)> {
+        use std::mem::{offset_of, size_of};
+        use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FileRenameInfo, SetFileInformationByHandle, FILE_RENAME_INFO,
+        };
+
+        let path = match file_form(to) {
+            Ok(path) => path,
+            Err(e) => return Err((self, e)),
+        };
+        let name: Vec<u16> = path.as_os_str().encode_wide().collect();
+        let name_bytes = name.len() * size_of::<u16>();
+        let header_bytes = offset_of!(FILE_RENAME_INFO, FileName);
+        let bytes =
+            (header_bytes + name_bytes + size_of::<u16>()).max(size_of::<FILE_RENAME_INFO>());
+        let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
+        let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+        // SAFETY: storage has pointer alignment and room for the header and UTF-16 tail.
+        // Zero initialization leaves ReplaceIfExists false and RootDirectory null for the absolute path.
+        let ok = unsafe {
+            (*info).FileNameLength = name_bytes as u32;
+            std::ptr::copy_nonoverlapping(
+                name.as_ptr(),
+                info.cast::<u8>().add(header_bytes).cast::<u16>(),
+                name.len(),
+            );
+            SetFileInformationByHandle(
+                self.file.as_raw_handle(),
+                FileRenameInfo,
+                info.cast(),
+                bytes as u32,
+            )
+        };
+        if ok == 0 {
+            return Err((self, io::Error::last_os_error()));
+        }
+        self.path = to.to_path_buf();
+        Ok(self)
+    }
+
+    /// shortcut: outside Windows the move and delete use a pathname without handle exclusion.
+    /// Upgrade to a platform-specific no-replace move and an identity check when supported there.
+    #[cfg(not(windows))]
+    pub(super) fn move_to(mut self, to: &Path) -> Result<Held, (Held, io::Error)> {
+        match move_no_replace(&self.path, to) {
+            Ok(()) => {
+                self.path = to.to_path_buf();
+                Ok(self)
+            }
+            Err(e) => Err((self, e)),
+        }
+    }
 }
 
 #[cfg(test)]

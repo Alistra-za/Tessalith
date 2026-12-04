@@ -124,6 +124,35 @@ fn an_idle_cs_cards_lookup_does_not_copy_the_settings() {
     assert!(few <= 40, "a lookup made {few} allocation calls");
 }
 #[test]
+fn the_rdo_notice_does_not_add_allocations_to_the_3d_status_text() {
+    use sdc_gui::model::set_preview::{EncState, Encoded};
+    use std::sync::Arc;
+
+    let state = |rdo_skipped| {
+        EncState::Fresh(Arc::new(Encoded {
+            id: 1,
+            dds: Arc::new(Vec::new()),
+            ms: 123.0,
+            rdo_skipped,
+        }))
+    };
+    let ordinary = state(false);
+    let skipped = state(true);
+    let (ordinary_label, ordinary_calls, ordinary_bytes) = counted(|| ordinary.label());
+    let (skipped_label, skipped_calls, skipped_bytes) = counted(|| skipped.label());
+    assert_eq!(
+        (skipped_calls, skipped_bytes),
+        (ordinary_calls, ordinary_bytes),
+        "the fixed notice added allocation work to the member status"
+    );
+    assert_eq!(skipped_label, ordinary_label);
+    let (notice, calls, bytes) = counted(|| skipped.rdo_notice());
+    assert!(notice.is_some());
+    assert_eq!((calls, bytes), (0, 0));
+    assert_eq!(ordinary.rdo_notice(), None);
+}
+
+#[test]
 fn a_settled_frame_stays_within_its_allocation_budget() {
     let tmp = tempfile::tempdir().unwrap();
     app_harness::redirect_app_data(tmp.path());

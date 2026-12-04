@@ -16,6 +16,15 @@ fn files(dir: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// What the Delete question holds (spec C12): the shown preset's id and the hash of its file when the question opened.
+fn seen(pm: &PresetsModel) -> (String, String) {
+    let src = pm.source_file().expect("a user preset");
+    (
+        pm.id(),
+        engine::publish::sha256_hex(&std::fs::read(src).unwrap()),
+    )
+}
+
 fn copy_of_quality(dir: &Path) -> PresetsModel {
     let mut pm = PresetsModel::new(Some(dir.to_path_buf()), Target::Cs);
     pm.select("cs-quality");
@@ -184,7 +193,8 @@ fn delete_removes_the_file_and_the_listing() {
     let d = tempfile::tempdir().unwrap();
     let mut pm = copy_of_quality(d.path());
     pm.save().unwrap();
-    pm.delete().unwrap();
+    let (orig, sha) = seen(&pm);
+    pm.delete(&orig, &sha).unwrap();
     assert!(files(d.path()).is_empty());
     assert!(!pm.list().iter().any(|(id, _)| id == "cs-quality-copy"));
     pm.select("cs-quality");
@@ -386,7 +396,8 @@ fn a_deleted_preset_named_in_sdc_toml_falls_back_with_a_banner() {
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     assert_eq!(m.batch_preset, "gone");
     assert_eq!(m.banner, None);
-    m.presets_model().delete().unwrap();
+    let (orig, sha) = seen(m.presets_model());
+    m.presets_model().delete(&orig, &sha).unwrap();
     m.replan();
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     // The plan still runs on the fallback for the views, but the export is blocked by a red row, not a banner
@@ -684,4 +695,145 @@ fn a_new_preset_is_not_saved_over_a_file_that_did_not_load() {
     assert!(e.contains("already exists"), "{e}");
     assert_eq!(std::fs::read(&broken).unwrap(), b"not a preset [");
     assert_eq!(files(dir.path()), ["x.toml"], "nothing else was written");
+}
+
+const HAND: &str =
+    "schema_version = 1\nid = \"hand\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n";
+
+/// Spec C12: a new preset is published no-clobber, so a file another program puts at its name after the existence
+/// check is kept. Catches the check, then `write_atomic`.
+#[test]
+fn two_new_presets_with_one_name_keep_the_first() {
+    let d = tempfile::tempdir().unwrap();
+    let mut pm = copy_of_quality(d.path());
+    pm.set_id("twin");
+    let path = d.path().join("twin.toml");
+    let q = path.clone();
+    let _hook =
+        engine::publish::on_before_swap(&path, move || std::fs::write(&q, b"theirs").unwrap());
+    let e = pm.save().unwrap_err();
+    assert!(
+        e.contains("already exists") && e.contains("choose another name"),
+        "{e}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
+    assert_eq!(files(d.path()), ["twin.toml"], "no temporary file is left");
+}
+
+/// Spec C12, review C5: Save is bound to the hash of the text the preset was loaded from, so an edit that keeps the
+/// file's size and mtime is still seen. Catches the stamp-only check.
+#[test]
+fn saving_an_existing_preset_keeps_a_same_stamp_edit() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("hand.toml");
+    std::fs::write(&path, HAND).unwrap();
+    let mut pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+    pm.select("hand");
+    pm.set_field(Subtype::Normal, "resize", json!("half"));
+    let stamp = engine::policy::SourceStamp::of(&path);
+    let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let theirs = HAND.replace("1.0.0", "2.0.0");
+    std::fs::write(&path, &theirs).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    assert_eq!(
+        engine::policy::SourceStamp::of(&path),
+        stamp,
+        "the edit keeps size and mtime"
+    );
+    let e = pm.save().unwrap_err();
+    assert!(e.contains("changed on disk"), "{e}");
+    assert!(pm.changed_on_disk);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), theirs);
+}
+
+/// Spec C12: Delete removes the file only while it holds the bytes it had when the question opened.
+#[test]
+fn deleting_a_replaced_preset_keeps_it() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("hand.toml");
+    std::fs::write(&path, HAND).unwrap();
+    let mut pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+    pm.select("hand");
+    let (orig, sha) = seen(&pm);
+    let theirs = HAND.replace("1.0.0", "2.0.0");
+    std::fs::write(&path, &theirs).unwrap();
+    let e = pm.delete(&orig, &sha).unwrap_err();
+    assert!(
+        e.contains("changed on disk since you chose to delete it; not deleted"),
+        "{e}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), theirs);
+    assert_eq!(files(d.path()), ["hand.toml"]);
+}
+
+/// Review r3 I1: a changed preset whose name is taken while it is moved aside is kept under a `.kept-<n>` name, and
+/// the error says where.
+#[test]
+fn a_delete_whose_name_is_retaken_names_where_the_file_went() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("hand.toml");
+    std::fs::write(&path, HAND).unwrap();
+    let mut pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+    pm.select("hand");
+    let (orig, sha) = seen(&pm);
+    let theirs = HAND.replace("1.0.0", "2.0.0");
+    std::fs::write(&path, &theirs).unwrap();
+    let src = std::path::PathBuf::from(pm.source_file().unwrap());
+    let q = src.clone();
+    let _hook = engine::publish::on_after_aside(&src, move || std::fs::write(&q, b"new").unwrap());
+    let e = pm.delete(&orig, &sha).unwrap_err();
+    let kept = d.path().join("hand.toml.kept-1");
+    assert!(
+        e.contains(&format!("it is now at {}", kept.display())),
+        "{e}"
+    );
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), theirs);
+    assert_eq!(std::fs::read(&path).unwrap(), b"new");
+}
+
+/// FS-C96: an edit that lands between the folder scan and the read `select` makes is never approved and then reverted:
+/// the editable table and the hash come from one read, so Save of another field keeps the edit. Catches a table from
+/// the scan with the hash of a later read.
+#[test]
+fn an_edit_between_the_scan_and_the_read_survives_a_save() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("hand.toml");
+    std::fs::write(&path, HAND).unwrap();
+    let mut pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+    let theirs = HAND.replace("1.0.0", "2.0.0");
+    let (q, t) = (path.clone(), theirs.clone());
+    sdc_gui::model::presets::set_select_hook(Some(Box::new(move || {
+        std::fs::write(&q, &t).unwrap()
+    })));
+    pm.select("hand");
+    sdc_gui::model::presets::set_select_hook(None);
+    pm.set_field(Subtype::Normal, "resize", json!("half"));
+    let saved = pm.save();
+    let now = std::fs::read_to_string(&path).unwrap();
+    assert!(now.contains("\"2.0.0\""), "{saved:?}: {now}");
+}
+
+/// Spec C12: `Remove aliases from {id}` is bound to the hash of the text it read, so an edit made before its swap is
+/// kept. Catches a read, then `write_atomic`.
+#[test]
+fn alias_removal_keeps_a_concurrent_edit() {
+    let d = tempfile::tempdir().unwrap();
+    let presets = d.path().join("presets");
+    std::fs::create_dir_all(&presets).unwrap();
+    let file = presets.join("b.toml");
+    let text = format!("{HAND}\n[suffix_aliases]\nzz9 = \"n\"\n");
+    std::fs::write(&file, &text).unwrap();
+    let mut m = sdc_gui::model::AppModel::placeholder(sdc_gui::settings::GuiSettings::default());
+    m.user_presets = Some(presets);
+    let theirs = format!("{text}# their edit\n");
+    let (q, t) = (file.clone(), theirs.clone());
+    let _hook = engine::publish::on_before_swap(&file, move || std::fs::write(&q, &t).unwrap());
+    let e = m.remove_preset_aliases(&file).unwrap_err();
+    assert!(e.contains("changed on disk"), "{e}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
 }

@@ -911,13 +911,23 @@ fn every_other_dialogs_enter() {
     // CopySettings: Enter does nothing, even with Apply enabled.
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
+    let from = "landscape/rock01.png";
+    m.project
+        .as_mut()
+        .unwrap()
+        .set_file_value(from, "resize", &json!("half"));
     let copy = Dialog::CopySettings {
-        from: "landscape/rock01".into(),
+        from: from.into(),
         to: vec!["landscape/leaf.png".into()],
         fields: vec![("resize".into(), true)],
     };
     m.dialog = Some(copy.clone());
     let mut h = harness(m);
+    h.run();
+    assert!(!h
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Apply")
+        .accesskit_node()
+        .is_disabled());
     press_enter(&mut h);
     assert_eq!(
         h.state().dialog,

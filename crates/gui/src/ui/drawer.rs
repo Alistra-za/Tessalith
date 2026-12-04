@@ -1,5 +1,6 @@
 //! The Files tab of the bottom panel (M3a spec 2.5, layout v2 A1): progress and the report of the last export, by file.
-//! Open export folder, Show in Explorer, the progress line with pace, and a virtualised Files list with filters.
+//! Open export folder, Show in Explorer, the progress line with pace, the Not written section (Note LY) and a
+//! virtualised Files list with filters.
 //! DECISIONS AG34-AG37, CA16. A file's warnings show on hover of its row (R9).
 use crate::model::bottom::open_export_warnings;
 use crate::model::code_text::counted;
@@ -76,6 +77,8 @@ fn toolbar(ui: &mut egui::Ui, model: &mut AppModel, stats: &mut StatCache) {
             ui.colored_label(ui.visuals().error_fg_color, e);
         }
     });
+    // Spec C8: above Export details.
+    not_written_section(ui, model);
     // Audit 08c-4: the Export details list can run to hundreds of lines ("not in JSON: …"), so it scrolls inside a capped area.
     if !model.export.notes.is_empty() {
         egui::CollapsingHeader::new(format!("Export details ({})", model.export.notes.len()))
@@ -159,15 +162,228 @@ fn toolbar(ui: &mut egui::Ui, model: &mut AppModel, stats: &mut StatCache) {
             filters: &[("JSON Lines", &["jsonl"]), ("Markdown", &["md"])],
             dir: None,
         };
+        // Spec C11: the export this report is for; a newer one by the time the dialog answers refuses the save.
+        let generation = model.drawer_epoch;
         model.pick(
             ui.ctx(),
-            PickerPurpose::SaveReport,
+            PickerPurpose::SaveReport { generation },
             PickerSpec {
                 kind,
                 ..PickerSpec::folder()
             },
         );
     }
+}
+
+/// Note LY (C8): the list's line once the project changed since the export (rule 7.2); both buttons say it too.
+const STALE: &str = "The project changed since this export; export again to choose";
+/// The hover of a row whose file could not be hashed, so no overwrite can be bound to its bytes.
+const UNREADABLE_HOVER: &str = "This file could not be read, so it cannot be overwritten from here";
+/// The hover of a row that is a link (FS-C6, FS-C58).
+const LINK_HOVER: &str = "Tessalith never replaces a link";
+const NO_TICK_HOVER: &str = "Tick the files to overwrite first";
+
+/// Note LY (spec C8): the files the last export did not write because they were not Tessalith's, with the one row
+/// that stands from the load on: a linked `_sdc/generated.json` (FS-C58). Drawn when no export runs and something is
+/// listed, above Export details. A row is ticked to approve the bytes it showed; **Overwrite** runs the same export
+/// again with those approvals, **Keep** clears the list. Enter presses neither (rule 5.2). Every frame while the
+/// drawer is open: the rows' texts are cached (`NotWrittenTexts`) and only the rows on screen are laid out (rule 9.2).
+pub fn not_written_section(ui: &mut egui::Ui, model: &mut AppModel) {
+    if model.export.running.is_some() {
+        return;
+    }
+    let x = &mut model.export;
+    x.not_written_texts
+        .refresh(&x.not_written, x.revision, model.sets_doc.as_ref());
+    let listed = model.export.not_written.len();
+    let stale = listed > 0 && model.not_written_stale();
+    // FS-C70: a stale list shows none of its rows, so its own row for a linked sidecar cannot stand in for this one.
+    let standing = model.export.not_written_texts.standing(!stale).is_some();
+    // The linked sidecar counts once, whether the list's row or the standing row stands for it.
+    let n = model.export.not_written_texts.files(listed);
+    if n == 0 {
+        return;
+    }
+    let (mut overwrite, mut keep) = (false, false);
+    egui::CollapsingHeader::new(format!("Not written ({n})"))
+        .id_salt("export_not_written")
+        .default_open(true)
+        .show(ui, |ui| {
+            if stale {
+                ui.label(STALE);
+            } else if listed > 0 {
+                select_all(ui, &mut model.export);
+            }
+            // A stale list shows no rows to tick; the standing row is about the disk, not the export.
+            let rows = if stale { 0 } else { listed };
+            not_written_rows(ui, &mut model.export, rows, standing);
+            if listed > 0 {
+                let (_, ticked) = model.export.not_written_texts.counts();
+                (overwrite, keep) = not_written_buttons(ui, ticked, listed, stale);
+            }
+        });
+    if overwrite {
+        if let Err(e) = model.overwrite_not_written() {
+            model
+                .messages
+                .notify(crate::model::messages::Severity::Warning, e);
+        }
+    }
+    if keep {
+        model.keep_not_written();
+    }
+}
+
+/// "Select all": ticks every row that can be approved, or clears every tick once they all are; an unreadable row is
+/// never ticked. Reads the kept counts (FS-C72); only a click walks the rows, to set their ticks.
+fn select_all(ui: &mut egui::Ui, x: &mut crate::model::export::ExportModel) {
+    let (approvable, ticked) = x.not_written_texts.counts();
+    let mut all = approvable > 0 && ticked == approvable;
+    let r = ui.add_enabled(approvable > 0, egui::Checkbox::new(&mut all, "Select all"));
+    let r = super::name_input(r, "Select all files not written");
+    if approvable == 0 {
+        super::disabled_reason(r, UNREADABLE_HOVER);
+    } else if r.changed() {
+        for row in x.not_written.iter_mut() {
+            row.selected = all && row.approvable();
+        }
+        x.not_written_texts.tick_all(all);
+    }
+}
+
+/// The rows, `listed` of the list then the standing row, each exactly one row tall in a capped scroll area.
+fn not_written_rows(
+    ui: &mut egui::Ui,
+    x: &mut crate::model::export::ExportModel,
+    listed: usize,
+    standing: bool,
+) {
+    let row_h = ui.spacing().interact_size.y;
+    let total = listed + usize::from(standing);
+    if total == 0 {
+        return;
+    }
+    ui.scope(|ui| {
+        ui.spacing_mut().scroll = crate::look::thin_scroll();
+        egui::ScrollArea::vertical()
+            .id_salt("export_not_written_scroll")
+            .max_height(160.0)
+            .auto_shrink([false, true])
+            .show_rows(ui, row_h, total, |ui, range| {
+                for i in range {
+                    let size = egui::vec2(ui.available_width(), row_h);
+                    let layout = egui::Layout::left_to_right(egui::Align::Center);
+                    if i < listed {
+                        let Some(t) = x.not_written_texts.row(i, &x.not_written) else {
+                            continue;
+                        };
+                        let row = &mut x.not_written[i];
+                        let hover = if row.entry.reason == engine::publish::NotWrittenReason::Link {
+                            LINK_HOVER
+                        } else {
+                            UNREADABLE_HOVER
+                        };
+                        let enabled = if row.approvable() { Ok(()) } else { Err(hover) };
+                        let changed = ui
+                            .allocate_ui_with_layout(size, layout, |ui| {
+                                not_written_row(ui, t, &mut row.selected, enabled)
+                            })
+                            .inner;
+                        if changed {
+                            x.not_written_texts.tick(row.selected);
+                        }
+                    } else if let Some(t) = x.not_written_texts.standing(false) {
+                        // Past `listed` only when the section decided the standing row shows.
+                        ui.allocate_ui_with_layout(size, layout, |ui| {
+                            not_written_row(ui, t, &mut false, Err(LINK_HOVER));
+                        });
+                    }
+                }
+            });
+    });
+}
+
+/// One row: the box (disabled with `enabled`'s reason), the path cut at the end, and the reason on the right in weak
+/// text, its hover the whole entry (rule 3.3: `Sides` lays the reason out first, the path takes what is left). Returns
+/// whether the box changed.
+fn not_written_row(
+    ui: &mut egui::Ui,
+    t: &crate::model::export::NotWrittenText,
+    selected: &mut bool,
+    enabled: Result<(), &str>,
+) -> bool {
+    let half = ui.available_width() / 2.0;
+    let (changed, ()) = egui::Sides::new().shrink_left().truncate().show(
+        ui,
+        |ui| {
+            let r = ui.add_enabled(enabled.is_ok(), egui::Checkbox::without_text(selected));
+            let r = super::name_input(r, &t.name);
+            let changed = r.changed();
+            if let Err(why) = enabled {
+                super::disabled_reason(r, why);
+            }
+            ui.add(egui::Label::new(&t.shown).truncate());
+            changed
+        },
+        |ui| {
+            // Clear of the scroll bar (mistakes/gui.md 2026-11-09).
+            let scroll = ui.spacing().scroll;
+            ui.add_space(scroll.bar_width + scroll.bar_outer_margin + ui.spacing().item_spacing.x);
+            ui.set_max_width(half);
+            ui.add(
+                egui::Label::new(egui::RichText::new(&t.reason).weak())
+                    .truncate()
+                    .show_tooltip_when_elided(false),
+            )
+            .on_hover_ui(|ui| {
+                ui.label(&t.whole);
+            });
+        },
+    );
+    changed
+}
+
+/// **Overwrite {k} selected file(s)** (disabled at 0 and when stale) and **Keep these {n} file(s)** (disabled when
+/// stale), each a pointer click only (`pointer_click`). `k` is the kept count of ticked rows (FS-C72), `n` the list's
+/// length. Returns (overwrite, keep).
+fn not_written_buttons(ui: &mut egui::Ui, k: usize, n: usize, stale: bool) -> (bool, bool) {
+    let mut out = (false, false);
+    ui.horizontal(|ui| {
+        let text = format!(
+            "Overwrite {}",
+            counted(k, "selected file", "selected files")
+        );
+        let b = egui::Button::new(text).stroke(egui::Stroke::new(1.5, super::status::RED));
+        let r = ui.add_enabled(!stale && k > 0, b);
+        let off = if stale {
+            Some(STALE)
+        } else if k == 0 {
+            Some(NO_TICK_HOVER)
+        } else {
+            None
+        };
+        out.0 = pointer_click(ui, r, off);
+        let text = if n == 1 {
+            "Keep this file".to_string()
+        } else {
+            format!("Keep these {n} files")
+        };
+        let r = ui.add_enabled(!stale, egui::Button::new(text));
+        out.1 = pointer_click(ui, r, stale.then_some(STALE));
+    });
+    out
+}
+
+/// FS-C69: a click on `r` by pointer or AccessKit, never egui's click for Enter or Space on a focused button (rule
+/// 5.2, as `problems::click_only_button`); `off` is the disabled reason, shown on hover.
+fn pointer_click(ui: &egui::Ui, r: egui::Response, off: Option<&str>) -> bool {
+    let by_key = r.has_focus()
+        && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
+    let r = match off {
+        Some(why) => super::disabled_reason(r, why),
+        None => r,
+    };
+    r.clicked() && !by_key
 }
 
 /// The report text for `path`: `.md` is the Markdown report, anything else the JSON Lines event stream.
@@ -182,9 +398,12 @@ pub fn report_text(model: &AppModel, path: &Path) -> String {
     }
 }
 
-/// Write the report on the calling thread (tests; the app writes it on a worker, `AppModel::save_report`).
+/// Write the report on the calling thread (tests; the app writes it on a worker, `AppModel::save_report`), bound to
+/// what is at `path` now, through `picker::write_report_file`.
 pub fn write_report(model: &AppModel, path: &Path) -> std::io::Result<()> {
-    std::fs::write(path, report_text(model, path))
+    let observed = engine::publish::observe(path);
+    picker::write_report_file(path, &report_text(model, path), &observed)
+        .map_err(std::io::Error::other)
 }
 
 /// The hover of a Files row's "n warnings": one `warning_line` per warning, the marked ones last under `MARKED_LINE`

@@ -4236,8 +4236,11 @@ impl AppModel {
                 Ok(())
             }
             None => {
-                let _ = std::fs::remove_file(&dst);
-                Err("the set did not change".into())
+                let note = discard_copy(&dst, &sha256);
+                Err(match note {
+                    Some(note) => format!("the set did not change. {note}"),
+                    None => "the set did not change".into(),
+                })
             }
         }
     }
@@ -5465,6 +5468,77 @@ pub(crate) fn item_output_key_in(
 }
 
 /// `build_views`'s sort as it was before `sort_by_saved_order`: a linear `same_id` lookup per comparison.
+/// Remove the copy a Duplicate wrote when no undo step will own it, only while it still has the bytes written
+/// (`remove_if`). The text says where a file that stays is, or `None` when there is nothing to tell: it is gone, or
+/// was never there.
+fn discard_copy(dst: &Path, sha256: &str) -> Option<String> {
+    use engine::publish::Removed;
+    let shown = dst.display();
+    match engine::publish::remove_if(dst, sha256) {
+        Ok(Removed::Removed | Removed::Absent) => None,
+        Ok(Removed::Different) => Some(format!(
+            "{shown} changed after it was copied, so it was kept."
+        )),
+        Ok(Removed::KeptAs(kept)) => Some(format!(
+            "{shown} changed after it was copied; it was kept as {}.",
+            kept.display()
+        )),
+        Ok(Removed::Unreadable { kept_at, error }) => Some(format!(
+            "{shown} could not be checked ({error}), so it was kept at {}.",
+            kept_at.display()
+        )),
+        Err(e) => Some(format!("the copy at {shown} could not be removed: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
+
+    fn hash(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(bytes))
+    }
+
+    /// The copy was replaced before it is discarded: the replacement stays, and the user is told it was kept.
+    #[test]
+    fn discard_copy_keeps_a_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let dst = dir.path().join("copy.png");
+        std::fs::write(&dst, b"foreign").unwrap();
+        let note = discard_copy(&dst, &hash(b"image")).expect("a note");
+        assert_eq!(std::fs::read(&dst).unwrap(), b"foreign");
+        assert!(note.contains("copy.png") && note.contains("kept"), "{note}");
+    }
+
+    #[test]
+    fn discard_copy_removes_its_own_file_and_ignores_an_absent_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let dst = dir.path().join("copy.png");
+        std::fs::write(&dst, b"image").unwrap();
+        assert_eq!(discard_copy(&dst, &hash(b"image")), None);
+        assert!(!dst.exists());
+        assert_eq!(discard_copy(&dst, &hash(b"image")), None);
+    }
+
+    /// The name was taken while the replacement was aside: it is kept under a new name, and the note names it.
+    #[test]
+    fn discard_copy_names_where_a_kept_file_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let dst = dir.path().join("copy.png");
+        std::fs::write(&dst, b"foreign").unwrap();
+        let (taken, name) = (dst.clone(), dst.clone());
+        let _hook = engine::publish::on_after_aside(&dst, move || {
+            std::fs::write(&taken, b"newer").unwrap();
+        });
+        let note = discard_copy(&name, &hash(b"image")).expect("a note");
+        assert_eq!(std::fs::read(&dst).unwrap(), b"newer");
+        let kept = dir.path().join("copy.png.kept-1");
+        assert_eq!(std::fs::read(&kept).unwrap(), b"foreign");
+        assert!(note.contains(&kept.display().to_string()), "{note}");
+    }
+}
+
 #[cfg(test)]
 mod order_tests {
     use super::*;

@@ -121,14 +121,14 @@ image.workspace = true
 # The monitor rectangles at start (layout.rs, AG18) and the cursor at a file drop (ui::drop_pos, AG98). 0.61.2 is the
 # version eframe's winit already uses.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_System_SystemInformation"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_System_SystemInformation", "Win32_System_Time"] }
 
 [features]
 # Test seams and the counters they read (DECISIONS Notes FM27, GJ2 and HZ). Off by default and never enabled by a release
 # build; the dev-dependency below turns it on for `cargo test` and `--all-targets` (resolver 2 keeps dev-dependency
-# features out of `cargo build`). The engine does the same. It forwards the NIF-side crates' own seams and the encoders'
-# AVX2 cap.
-test-hooks = ["render3d/test-hooks", "modscan/test-hooks", "pgpsim/test-hooks", "encoders-sys/test-hooks"]
+# features out of `cargo build`). The engine does the same. It forwards the NIF-side crates' own seams, the encoders'
+# AVX2 cap and the engine's own seams (engine::publish's hooks, Note LY).
+test-hooks = ["render3d/test-hooks", "modscan/test-hooks", "pgpsim/test-hooks", "encoders-sys/test-hooks", "engine/test-hooks"]
 
 [dev-dependencies]
 sdc-gui = { path = ".", features = ["test-hooks"] }
@@ -136,6 +136,7 @@ egui_kittest = { version = "=0.37.0", features = ["wgpu"] }
 tempfile.workspace = true
 walkdir.workspace = true
 crc32fast.workspace = true
+lz4f.workspace = true
 
 [lints]
 workspace = true

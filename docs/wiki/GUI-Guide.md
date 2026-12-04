@@ -10,7 +10,7 @@ The picture shows a small made-up mod. Double-clicking a tile replaces the centr
 
 1. **Open, Undo, Redo**: [Main window](GUI-Main-Window.md#header).
 2. **MO2…**, **Preset** and **Tools ▾** share this part of the header. [Header menus](GUI-Main-Window.md#header). The Mode (the target, `cs` or `vanilla`) is set in the [Settings tab](GUI-Main-Window.md#settings-tab); what modes and presets do: [Presets and targets](Presets-and-Targets.md).
-3. **Textures / Meshes tabs**: [Main window](GUI-Main-Window.md#header); the Meshes view is [Mod scanning](Mod-Scanning.md).
+3. **Textures / Meshes / Archives tabs**: [Main window](GUI-Main-Window.md#header); the Meshes view is [Mod scanning](Mod-Scanning.md), the Archives view opens and extracts a BSA, and packs a folder into BSAs ([The Archives view](GUI-Main-Window.md#the-archives-view)).
 4. **Export to ▾**: [Export to](GUI-Main-Window.md#export-to).
 5. **Save**: writes `sdc.toml` and `sdc-project.toml`.
 6. **Review n files…**: [Review and Export](GUI-Review-and-Export.md#the-export-button).
@@ -50,7 +50,7 @@ While a text field has the keyboard, only **Ctrl+K**, **Ctrl+S** and **Esc** act
 
 ### All shortcuts
 
-For Ctrl+A in Textures and Sets, see [Selecting several](GUI-Bulk-and-Rename.md#selecting-several).
+For Ctrl+A in Textures and Sets, see [Selecting several](GUI-Bulk-and-Rename.md#selecting-several). In Archives, the global Messages, Undo and Redo shortcuts are off (a focused text field still undoes its own typing).
 
 | Area | Keys | Action |
 |---|---|---|

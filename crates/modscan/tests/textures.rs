@@ -83,6 +83,9 @@ fn v1_database_is_rebuilt_at_current_schema() {
         let c = rusqlite::Connection::open(&p).unwrap();
         c.execute_batch("CREATE TABLE path (id INTEGER PRIMARY KEY, p TEXT NOT NULL UNIQUE); PRAGMA user_version = 1;")
             .unwrap();
+        // Tessalith's own store (Note LY18): a database it cannot prove its own is never rebuilt.
+        c.pragma_update(None, "application_id", modscan::store::SCAN_APP_ID)
+            .unwrap();
     }
     let store = modscan::store::Store::open(&p).unwrap();
     let n: i64 = store

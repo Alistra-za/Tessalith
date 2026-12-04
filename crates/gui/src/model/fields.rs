@@ -5,9 +5,21 @@ use engine::presets::AlphaContent;
 use engine::suggest::Confidence;
 use serde_json::Value;
 
+/// The format and tag checked against the author's allowed choices (Note NH).
+pub(crate) fn requested_pair(profile: &Profile) -> (Format, ColorTag) {
+    let format = if profile.stores_bc3_colour_as_bc1() {
+        Format::Bc3
+    } else {
+        profile.format
+    };
+    (format, profile.color.tag)
+}
+
+pub(crate) const BC3_STORAGE_LABEL: &str = "BC1 (from BC3)";
+
 /// The editable fields, with the label each row shows (Note JI3: the drawer's DDS header and Size rows included). The
 /// panel draws them by group (`panel_groups::panel_group`, in `PanelGroup::ALL` order), in this order within a group.
-pub const FIELDS: [(&str, &str); 21] = [
+pub const FIELDS: [(&str, &str); 22] = [
     ("subtype", "Texture type"),
     // Note IA2: shown only for `msn` (`hidden_reason`).
     (MSN_SOURCE, "Baked in"),
@@ -26,8 +38,9 @@ pub const FIELDS: [(&str, &str); 21] = [
     ("color.content", "Input content"),
     ("encoder.effort", "Effort"),
     (WEIGHTING, "BC7 weighting"),
-    // Note LY4: BC1 and BC3 pick Perceptual or Channel weighted here (`hidden_reason`), as BC7 does in its row.
+    // Note NF4: BC1 and BC3 pick Perceptual or Channel weighted here (`hidden_reason`), as BC7 does in its row.
     (BC1_WEIGHTING, BC1_WEIGHTING_LABEL),
+    ("encoder.rdo", "Archive size"),
     // Task 6g (Note LR, LR8): R, G, B and A in one row, over `GUARD_FIELDS`.
     (CHANNEL_GUARD, "Channel guard"),
     ("header", "DDS header"),
@@ -37,10 +50,27 @@ pub const FIELDS: [(&str, &str); 21] = [
     ("resize_floor", "Size floor"),
 ];
 
+pub(crate) const RDO_LEVELS: [(RdoLevel, &str, &str); 4] = [
+    (RdoLevel::Off, "off", "Off"),
+    (RdoLevel::Light, "light", "Light"),
+    (RdoLevel::Balanced, "balanced", "Balanced"),
+    (RdoLevel::Strong, "strong", "Strong"),
+];
+
+pub(crate) fn rdo_id(level: RdoLevel) -> &'static str {
+    RDO_LEVELS[level as usize].1
+}
+
+pub(crate) fn rdo_label(level: RdoLevel) -> &'static str {
+    RDO_LEVELS[level as usize].2
+}
+
+pub(crate) const RDO_HELP: &str = "Makes textures pack smaller in a BSA for a small, measured quality loss. Balanced stops where more loss stops paying off. Off writes the textures as before.";
+
 /// The model-space normal's baker row (Note IA2), in the Normal map group.
 pub const MSN_SOURCE: &str = "channels.msn_source";
 
-/// Hover text of the BC1/BC3 weighting row's Perceptual entry (FM42, Note LY4) and of the preset editor's BC7
+/// Hover text of the BC1/BC3 weighting row's Perceptual entry (FM42, Note NF4) and of the preset editor's BC7
 /// Perceptual tick.
 pub const PERCEPTUAL_HOVER: &str =
     "On: colour error is weighted by luma (Rec.709), so brightness keeps more detail and colour a little less. Colour maps without data alpha only";
@@ -132,7 +162,7 @@ pub const WEIGHTING_OPTIONS: [(&str, &str, &str); 8] = [
     ),
 ];
 
-/// The BC1/BC3 weighting row (Note LY4): one dropdown over `encoder.perceptual` and `encoder.bc1_weights`, as the BC7
+/// The BC1/BC3 weighting row (Note NF4): one dropdown over `encoder.perceptual` and `encoder.bc1_weights`, as the BC7
 /// row is over `encoder.bc7_weights`.
 pub const BC1_WEIGHTING: &str = "encoder.bc1_weights";
 
@@ -150,10 +180,10 @@ pub const BC1_WEIGHTING_OPTIONS: [(&str, &str, &str); 3] = [
     ),
 ];
 
-/// Why Channel weighted cannot be picked on BC1 with 1-bit alpha: the engine ignores the weights there (Note LY4).
+/// Why Channel weighted cannot be picked on BC1 with 1-bit alpha: the engine ignores the weights there (Note NF4).
 pub const BC1_CHANNEL_LOCK: &str = "1-bit alpha BC1 keeps the plain or perceptual weights";
 
-/// Whether `field` is one of the two weighting rows (BC7's, Note CP; BC1/BC3's, Note LY4): a dropdown over
+/// Whether `field` is one of the two weighting rows (BC7's, Note CP; BC1/BC3's, Note NF4): a dropdown over
 /// `encoder.perceptual` and the row's own weights field, which is also the row's id.
 pub fn is_weighting(field: &str) -> bool {
     field == WEIGHTING || field == BC1_WEIGHTING
@@ -280,7 +310,7 @@ pub fn weighting_writes(
 
 /// The weighting row `row`'s value for `p`: perceptual wins (bc7e then uses its own weights; the engine ignores
 /// channel weights), else the row's weights, else `"linear"`. A Channel pick 1-bit alpha makes inert still shows as
-/// Channel (Note LY4: ENC-BC1-WEIGHTS-IGNORED says why).
+/// Channel (Note NF4: ENC-BC1-WEIGHTS-IGNORED says why).
 pub fn weighting_value(row: &str, p: &Profile) -> Value {
     use engine::config::Bc1Weights;
     if p.encoder.perceptual {
@@ -486,7 +516,7 @@ pub const NOT_VALID: &str = " (not valid for this map)";
 /// pair, marked `NOT_VALID`, when it is not one of them (only until the settled plan fixes it, or in a read-only
 /// project, Note JG3).
 pub fn encoding_options(target: Target, p: &Profile) -> Vec<((Format, ColorTag), String)> {
-    let cur = (p.format, p.color.tag);
+    let cur = requested_pair(p);
     let allowed = super::format_rule::allowed(p.subtype, target);
     let stray = (!allowed.contains(&cur))
         .then(|| (cur, format!("{}{NOT_VALID}", format_label(cur.0, cur.1))));
@@ -501,7 +531,7 @@ pub fn encoding_options(target: Target, p: &Profile) -> Vec<((Format, ColorTag),
 /// name alone. Its value keeps the current tag when the format allows it, else takes the format's first allowed pair;
 /// the current format's value is the current pair, marked `NOT_VALID` when it is a stray, so the combo still shows it.
 pub fn format_choices(target: Target, p: &Profile) -> Vec<((Format, ColorTag), String)> {
-    let cur = (p.format, p.color.tag);
+    let cur = requested_pair(p);
     let all = encoding_options(target, p);
     let stray = all.iter().any(|(e, l)| *e == cur && l.ends_with(NOT_VALID));
     let mut out: Vec<((Format, ColorTag), String)> = vec![];
@@ -544,7 +574,7 @@ pub fn hidden_reason(p: &Profile, field: &str) -> Option<&'static str> {
         MSN_SOURCE if p.subtype != Subtype::Msn => Some("model-space normal (msn) only"),
         // Note CP: the weights reach bc7e only; the engine warns ENC-WEIGHTS-IGNORED anywhere else.
         WEIGHTING if !weighting_applies(WEIGHTING, p.format) => Some("BC7 only"),
-        // Note LY4: channel weights reach plain BC1 and BC3's colour half; elsewhere ENC-BC1-WEIGHTS-IGNORED.
+        // Note NF4: channel weights reach plain BC1 and BC3's colour half; elsewhere ENC-BC1-WEIGHTS-IGNORED.
         BC1_WEIGHTING if !weighting_applies(BC1_WEIGHTING, p.format) => Some("BC1 and BC3 only"),
         // Task 6g: the guard reaches bc7e only (the engine ignores it silently elsewhere, LR8); its four fields
         // are hidden and skipped by a bulk write alike.
@@ -556,6 +586,9 @@ pub fn hidden_reason(p: &Profile, field: &str) -> Option<&'static str> {
             if p.format != Format::Bc7 =>
         {
             Some("BC7 only")
+        }
+        "encoder.bc1_alpha" if p.stores_bc3_colour_as_bc1() => {
+            Some("alpha is removed from the BC3 request")
         }
         "encoder.bc1_alpha" if p.format != Format::Bc1 => Some("BC1 only"),
         "alpha.parallax" if p.subtype != Subtype::ComplexMaterial => {
@@ -608,7 +641,7 @@ pub fn field_lock(target: Target, p: &Profile, field: &str) -> Option<&'static s
         "encoder.bc1_search" if !matches!(p.format, Format::Bc1 | Format::Bc3) => {
             Some("BC1 and BC3 only")
         }
-        // Note CP (fix round 1, I2), LY4: shown for a format it does not apply to, a weighting row is locked.
+        // Note CP (fix round 1, I2), NF4: shown for a format it does not apply to, a weighting row is locked.
         WEIGHTING | BC1_WEIGHTING => hidden_reason(p, field),
         CHANNEL_GUARD => hidden_reason(p, CHANNEL_GUARD),
         // The row's ticks lock one by one (`guard_channel_lock`): only A, only while on.
@@ -626,6 +659,7 @@ pub fn field_lock(target: Target, p: &Profile, field: &str) -> Option<&'static s
 /// are never locked, so Copy settings still carries them (Note FM44).
 pub fn no_effect_reason(p: &Profile, field: &str) -> Option<&'static str> {
     match field {
+        "encoder.rdo" => rdo_no_effect_reason(p),
         "resize" | "resize_relative_to" | "resize_floor" if p.subtype == Subtype::Cubemap => {
             Some("no effect on a cubemap: Face size sizes it")
         }
@@ -634,6 +668,47 @@ pub fn no_effect_reason(p: &Profile, field: &str) -> Option<&'static str> {
         }
         _ => None,
     }
+}
+
+fn rdo_no_effect_reason(p: &Profile) -> Option<&'static str> {
+    use engine::rdo::{class, predicted};
+
+    if let Some(class) = class(p) {
+        return RDO_LEVELS
+            .iter()
+            .all(|&(level, _, _)| predicted(class, level).is_none())
+            .then_some("no effect: no measured level for this texture type");
+    }
+    let category = p.subtype.category();
+    if matches!(category, Category::Grayscale | Category::Hdr)
+        || matches!(
+            p.subtype,
+            Subtype::ComplexMaterial | Subtype::ComplexGrass | Subtype::Cubemap
+        )
+    {
+        return Some("no effect: not used for this texture type");
+    }
+    let supported_format = match p.format {
+        Format::Bc7 => true,
+        Format::Bc1 => {
+            category == Category::Color
+                && p.alpha.policy == AlphaPolicy::Remove
+                && !p.bc1_one_bit_alpha()
+        }
+        Format::Bc3 => category == Category::Color && p.alpha.policy != AlphaPolicy::Remove,
+        _ => false,
+    };
+    if !supported_format {
+        return Some("no effect: not used for this format");
+    }
+    if p.encoder.perceptual {
+        return Some("no effect: not used with Perceptual");
+    }
+    if p.format == Format::Bc7 && !matches!(p.encoder.bc7_weights, None | Some(Bc7Weights::Linear))
+    {
+        return Some("no effect: not used with BC7 weighting");
+    }
+    Some("no effect: not used for this format")
 }
 
 /// Hover text of the "Enable parallax" check box (DECISIONS AH2).
@@ -716,7 +791,7 @@ pub fn field_help(field: &str) -> Option<&'static str> {
         "mips.filter" => "How each smaller mipmap is averaged. Box is the default. Tent, Mitchell and Kaiser are for sRGB colour. BC6H and RGBA16F colour takes Tent, or Kaiser for an image whose values stay within 0 to 1 (Tent otherwise). With see-through alpha, sRGB colour takes Box or Tent, and RGBA16F takes Box only.",
         "mips.edge" => "How Tent, Mitchell and Kaiser read past the texture's edge: Wrap for a tiling texture, Clamp for one that doesn't tile. Box ignores it.",
         "mips.normal" => "How normal-map mipmaps are built. The bake option puts the detail each mipmap loses into the roughness stored in the same texture, or into a complex material's gloss.",
-        "mips.normal_base" => "Renormalise to unit length is the default. Keep as authored preserves the average authored length in lower mips of XYZ tangent-space base normals and coat normals, up to what XYZ can hold. Advanced Skin detail normals always start from unit length, as do tangent normal outputs in formats that drop Z. On other normal maps Keep preserves the full-size level only.",
+        "mips.normal_base" => "Renormalise to unit length is the default. Keep as authored preserves the average authored length in lower mips of XYZ tangent-space base normals and coat normals, up to what XYZ can hold. Advanced Skin detail normals always start from unit length, as do tangent normal outputs in formats that drop Z. On other normal maps Keep preserves the full-size level only. Community Shaders renormalises tangent-space normals before lighting, so their authored length does not affect lighting. See Normal length by output in the wiki for exceptions.",
         "format" => "The block format of the DDS. The DDS tag row below sets its tag.",
         "encoder.effort" => "How long the encoder searches. Slower gives better quality at the same file size.",
         WEIGHTING => "How much the BC7 encoder weighs alpha against colour. Each entry in the list says what it does.",
@@ -728,6 +803,7 @@ pub fn field_help(field: &str) -> Option<&'static str> {
         }
         "encoder.bc45_search_radius" => "How long the encoder searches. On BC4 and BC5 it sets how widely it searches for endpoints: Fast a radius of 4, Default 5, Slowest 10. Max runs the Slowest search, then tries every endpoint pair near the block's values; it takes longer for a small gain.",
         "encoder.bc1_search" => "How long the encoder searches. On BC1 it sets the colour search: Fast takes a fraction of the time and is a little less exact; use it for previews.",
+        "encoder.rdo" => RDO_HELP,
         BC3_SEARCH => "How long the encoder searches. On BC3 it sets both the BC1 colour search and the BC4 alpha radius. Fast is quick and a little less exact, Slowest searches the alpha at radius 10, and Max also tries every alpha endpoint pair near the block's values.",
         "header" => "The form of the DDS header. Auto writes a legacy header for BC1, BC3 and RGBA8 without the _SRGB tag, and the DX10 header for everything else.",
         "resize" => "Halves both sides once, twice or three times, while the longer side stays at or above the size floor.",
@@ -812,6 +888,7 @@ pub(crate) fn unset_default(field: &str) -> Value {
             Value::from(false)
         }
         "encoder.bc1_search" => Value::from("default"),
+        "encoder.rdo" => Value::from("off"),
         MSN_SOURCE => Value::from("skyrim"),
         _ => Value::Null,
     }
@@ -865,7 +942,7 @@ pub(crate) fn views_of(
 }
 
 /// A weighting row's view (`row` is `WEIGHTING` or `BC1_WEIGHTING`): its value and provenance come from whichever of
-/// its two fields decides it, and either one set in the texture's own entry marks it edited (Notes CP, LY4).
+/// its two fields decides it, and either one set in the texture's own entry marks it edited (Notes CP, NF4).
 fn weighting_view(
     target: Target,
     job: &ResolvedJob,

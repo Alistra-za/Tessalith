@@ -1,5 +1,6 @@
-//! Note FC5: Review waits for every overwrite answer (the edited PGPatcher JSON is pinned in review.rs, next to its
-//! fixtures), NIF edits are Review rows, and the NIF export is due once after the run Review's Export started.
+//! Note FC5: Review waits for every NIF overwrite answer (an edited PGPatcher JSON asks nothing, spec C9: pinned in
+//! review.rs and not_written.rs), NIF edits are Review rows, and the NIF export is due once after the run Review's
+//! Export started.
 mod support;
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
@@ -94,15 +95,19 @@ fn nif_export_is_due_once_after_the_run_ends() {
     assert!(m.export.summary.is_some(), "{}", m.status_line);
     assert!(m.take_nif_export_due(), "due after the run");
     assert!(!m.take_nif_export_due(), "once");
-    m.nif_export_result(Ok(1));
+    m.nif_export_result(sdc_gui::model::NifExportResult {
+        written: 1,
+        ..Default::default()
+    });
     assert!(m
         .export
         .notes
         .iter()
         .any(|n| n == "NIF edits written: 1 file"));
-    m.nif_export_result(Err(
-        r"meshes\y.nif: changed on disk since you answered".into()
-    ));
+    m.nif_export_result(sdc_gui::model::NifExportResult {
+        error: Some(r"meshes\y.nif: changed on disk since you answered".into()),
+        ..Default::default()
+    });
     assert!(m
         .messages
         .entries()

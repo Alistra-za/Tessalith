@@ -479,7 +479,10 @@ fn an_old_shaders_key_is_dropped_by_the_merging_save() {
     .unwrap();
     let (mut s, err) = GuiSettings::load(&p);
     assert_eq!(err, None);
-    let mut base = Some((s.clone(), engine::policy::SourceStamp::of(&p)));
+    let mut base = Some((
+        s.clone(),
+        Some(engine::publish::sha256_hex(&std::fs::read(&p).unwrap())),
+    ));
     // A hand edit while the app runs: still carries the old key.
     std::fs::write(
         &p,
@@ -496,6 +499,163 @@ fn an_old_shaders_key_is_dropped_by_the_merging_save() {
     let back = GuiSettings::load(&p).0;
     assert!(back.set_view_3d, "the hand-edited field survives: {text}");
     assert!(!back.live_encode, "the app's change is written: {text}");
+}
+
+/// Spec C12: the merging save publishes bound to the hash of the text it merged; a hand edit made before its swap is
+/// refused, read again and merged once more, so it survives. Catches a merge, then `write_atomic`.
+#[test]
+fn gui_toml_merge_keeps_an_edit_made_during_the_save() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("sdc/gui.toml");
+    GuiSettings::default().save(&p).unwrap();
+    let (mut s, err) = GuiSettings::load(&p);
+    assert_eq!(err, None);
+    let mut base = Some((
+        s.clone(),
+        Some(engine::publish::sha256_hex(&std::fs::read(&p).unwrap())),
+    ));
+    let text = std::fs::read_to_string(&p).unwrap();
+    assert!(
+        !text.contains("analysis_cache_mb"),
+        "the key is not in the file yet: {text}"
+    );
+    // Top-level keys go before the first table; the hook runs once, so the save's second publish is not disturbed.
+    let once = std::sync::atomic::AtomicBool::new(false);
+    let q = p.clone();
+    let _hook = engine::publish::on_before_swap(&p, move || {
+        if !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let text = std::fs::read_to_string(&q).unwrap();
+            std::fs::write(&q, format!("analysis_cache_mb = 1000\n{text}")).unwrap();
+        }
+    });
+    s.live_encode = true;
+    assert_eq!(
+        s.save_merged(&p, &mut base).unwrap(),
+        Saved::default(),
+        "nothing kept as .bad, no temporary file left"
+    );
+    let (back, err) = GuiSettings::load(&p);
+    assert_eq!(err, None);
+    assert_eq!(
+        back.analysis_cache_mb,
+        Some(1000),
+        "the edit made during the save is kept"
+    );
+    assert!(back.live_encode, "the app's change is written");
+    assert_eq!(s, back, "the app now holds what it wrote");
+}
+
+/// FS-C93: the retry merges the second read into the app's own settings, never into the first merge. A hand edit
+/// before the save makes the first attempt merge it (1000); an edit during that publish (2000) is what the file then
+/// holds, and the first merge's 1000 must not come back as if the app had set it.
+#[test]
+fn gui_toml_retry_merges_from_the_apps_own_settings() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("sdc/gui.toml");
+    GuiSettings::default().save(&p).unwrap();
+    let (mut s, err) = GuiSettings::load(&p);
+    assert_eq!(err, None);
+    let mut base = Some((
+        s.clone(),
+        Some(engine::publish::sha256_hex(&std::fs::read(&p).unwrap())),
+    ));
+    let mut hand = GuiSettings::load(&p).0;
+    hand.analysis_cache_mb = Some(1000);
+    hand.save(&p).unwrap();
+    let once = std::sync::atomic::AtomicBool::new(false);
+    let q = p.clone();
+    let _hook = engine::publish::on_before_swap(&p, move || {
+        if !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let text = std::fs::read_to_string(&q).unwrap();
+            assert!(text.contains("analysis_cache_mb = 1000"), "{text}");
+            let edited = text.replace("analysis_cache_mb = 1000", "analysis_cache_mb = 2000");
+            std::fs::write(&q, edited).unwrap();
+        }
+    });
+    s.live_encode = true;
+    assert_eq!(s.save_merged(&p, &mut base).unwrap(), Saved::default());
+    let (back, err) = GuiSettings::load(&p);
+    assert_eq!(err, None);
+    assert_eq!(
+        back.analysis_cache_mb,
+        Some(2000),
+        "the edit made during the save wins over the first merge's value"
+    );
+    assert!(back.live_encode, "the app's change is written");
+    assert_eq!(s, back, "the app now holds what it wrote");
+}
+
+/// FS-C97: the merge base is the read that supplied the settings. An edit made between that load and the model's
+/// start is merged by the first save, not overwritten with the value loaded at startup. Catches a base hash taken by
+/// a second read when the model starts.
+#[test]
+fn a_gui_toml_edit_made_while_the_app_starts_survives_the_first_save() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("sdc/gui.toml");
+    GuiSettings {
+        analysis_cache_mb: Some(1000),
+        ..GuiSettings::default()
+    }
+    .save(&p)
+    .unwrap();
+    let (s, err, sha) = GuiSettings::load_hashed(&p);
+    assert_eq!(err, None);
+    // While the engine session starts, the user changes the file.
+    let mut hand = GuiSettings::load(&p).0;
+    hand.analysis_cache_mb = Some(2000);
+    hand.save(&p).unwrap();
+    let mut m =
+        sdc_gui::model::AppModel::with_loaded_settings(s, Some(p.clone()), sha, support::session());
+    m.settings.live_encode = true;
+    m.save_settings();
+    let back = GuiSettings::load(&p).0;
+    assert_eq!(back.analysis_cache_mb, Some(2000), "the edit is merged");
+    assert!(back.live_encode, "the app's change is written");
+}
+
+/// FS-C98: a save that merged a disk value and then failed changes nothing in memory. The next save merges again from
+/// the app's own settings, so a hand edit made after the failure survives with the user's new value. Catches a merge
+/// kept in the app's settings although its publish failed.
+#[cfg(windows)]
+#[test]
+fn a_failed_gui_toml_save_changes_nothing_in_memory() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("sdc/gui.toml");
+    GuiSettings::default().save(&p).unwrap();
+    let (mut s, _, sha) = GuiSettings::load_hashed(&p);
+    let mut base = Some((s.clone(), sha));
+    let set_read_only = |on: bool| {
+        let mut perms = std::fs::metadata(&p).unwrap().permissions();
+        perms.set_readonly(on);
+        std::fs::set_permissions(&p, perms).unwrap();
+    };
+    let mut hand = GuiSettings::load(&p).0;
+    hand.analysis_cache_mb = Some(1000);
+    hand.save(&p).unwrap();
+    set_read_only(true);
+    s.live_encode = true;
+    let failed = s.save_merged(&p, &mut base);
+    set_read_only(false);
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(
+        s.analysis_cache_mb, None,
+        "the failed save merged nothing in"
+    );
+    let mut hand = GuiSettings::load(&p).0;
+    hand.analysis_cache_mb = Some(2000);
+    hand.save(&p).unwrap();
+    s.set_view_3d = true;
+    s.save_merged(&p, &mut base).unwrap();
+    let back = GuiSettings::load(&p).0;
+    assert_eq!(
+        back.analysis_cache_mb,
+        Some(2000),
+        "the later hand edit is kept"
+    );
+    assert!(
+        back.live_encode && back.set_view_3d,
+        "the user's values are written"
+    );
 }
 
 /// Review Focus 2, spec 7.3 (Note JI7): a gui.toml from before the drawer went still loads, and its `advanced_open`
@@ -520,4 +680,51 @@ fn old_advanced_keys_load_and_are_dropped_on_save() {
     let text = std::fs::read_to_string(&p).unwrap();
     assert!(!text.contains("advanced"), "{text}");
     assert!(text.contains("textures = 300"), "{text}");
+}
+
+#[test]
+fn settings_save_refuses_a_directory() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("gui.toml");
+    std::fs::create_dir(&p).unwrap();
+    let sentinel = p.join("keep.txt");
+    std::fs::write(&sentinel, b"keep").unwrap();
+
+    let result = GuiSettings::default().save(&p);
+    assert!(
+        result.is_err(),
+        "saving over a directory returned {result:?}"
+    );
+    assert_eq!(std::fs::read(sentinel).unwrap(), b"keep");
+    assert!(!p.with_extension("toml.bad").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn settings_save_refuses_a_link() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("gui.toml");
+    let target_dir = d.path().join("target");
+    std::fs::create_dir(&target_dir).unwrap();
+    let sentinel = target_dir.join("broken.toml");
+    let bytes = b"broken = [";
+    std::fs::write(&sentinel, bytes).unwrap();
+    if let Err(e) = std::os::windows::fs::symlink_file(&sentinel, &p) {
+        let junction = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&p)
+            .arg(&target_dir)
+            .output();
+        if !junction.as_ref().is_ok_and(|o| o.status.success()) {
+            eprintln!("skipped: file symlink unavailable ({e}); junction failed ({junction:?})");
+            return;
+        }
+    }
+    let linked_to = std::fs::read_link(&p).unwrap();
+
+    let result = GuiSettings::default().save_merged(&p, &mut None);
+    assert!(result.is_err(), "saving over a link returned {result:?}");
+    assert_eq!(std::fs::read_link(&p).unwrap(), linked_to);
+    assert_eq!(std::fs::read(sentinel).unwrap(), bytes);
+    assert!(!p.with_extension("toml.bad").exists());
 }

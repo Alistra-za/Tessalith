@@ -12,6 +12,10 @@ encoders-sys.workspace = true
 # The BC1, BC3, BC4 and BC5 block encoders (Note HY7).
 bcenc.workspace = true
 rrefine.workspace = true
+# LZ4-native RDO on encoded blocks (Note LP).
+bcrdo.workspace = true
+# Pack's LZ4 frame pricing for the RDO guard (Note LP).
+lz4f.workspace = true
 texcore = { workspace = true, features = ["load"] }
 serde.workspace = true
 # float_roundtrip: a cached Analysis must read back bit for bit (Note DZ).
@@ -27,13 +31,20 @@ sha2.workspace = true
 hex.workspace = true
 globset.workspace = true
 walkdir.workspace = true
+# engine::publish::same_file: file identity (volume serial and file index) for case-only renames (spec C14); already in
+# the lock through walkdir.
+same-file.workspace = true
 humantime.workspace = true
 tempfile.workspace = true
 # The analysis cache's thumbnails are stored deflated (Note HV); already in the lock through esp.
 flate2.workspace = true
 
+# engine::publish's no-replace move and delete-through-handle (Note LY); 0.61.2 is already in the lock through tempfile.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
 [features]
-# Env-driven test hooks (SDC_TEST_PANIC_ON, SDC_TEST_PANIC_ON_PLAN, SDC_TEST_FAIL_VALIDATION, SDC_TEST_CANCEL_ON, SDC_TEST_ENCODE_INPUT_DIR) and the encoders' AVX2 cap. Off by default and never enabled by a
+# Env-driven test hooks (SDC_TEST_PANIC_ON, SDC_TEST_PANIC_ON_PLAN, SDC_TEST_FAIL_VALIDATION, SDC_TEST_CANCEL_ON, SDC_TEST_ENCODE_INPUT_DIR), engine::publish's race hooks (Note LY) and the encoders' AVX2 cap. Off by default and never enabled by a
 # release build; the dev-dependency below turns it on for `cargo test` (resolver 2 keeps dev-dependency
 # features out of `cargo build`). DECISIONS Notes K and HZ.
 test-hooks = ["encoders-sys/test-hooks", "rrefine/test-hooks"]

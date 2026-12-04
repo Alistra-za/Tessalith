@@ -16,8 +16,9 @@ pub enum PickerPurpose {
     ChooseMo2,
     /// Meshes page: a loose folder to scan.
     ScanFolder,
-    /// Export drawer: where to write the report.
-    SaveReport,
+    /// Export drawer: where to write the report. `generation` is `AppModel::drawer_epoch` at the click, so a report
+    /// for an export that was replaced meanwhile is refused.
+    SaveReport { generation: u64 },
     /// Review's Also section: where the PBR, Vanilla and CM folders go (TA10).
     AlsoLocation,
     /// Where the marker cube is saved.
@@ -30,6 +31,18 @@ pub enum PickerPurpose {
     PackInput(u64),
     /// The Pack dialog's destination, for the dialog opened as this generation.
     PackDest(u64),
+    /// The Archives view: an archive to browse (Note IL4).
+    ArchiveOpen,
+    /// The Archives view: where an Extract button's job writes, for the pick made as this generation.
+    ArchiveExtractDest(u64),
+    /// The Archives view: the header's extract folder.
+    ArchiveExtractFolder,
+    /// The Create tab: the folder to pack, for the pick made as this generation.
+    ArchiveCreateInput(u64),
+    /// The Create tab: where the archives go, for the pick made as this generation.
+    ArchiveCreateDest(u64),
+    /// The Create tab: a file to leave out, for the draft with this id.
+    ArchiveCreateExclude(u64),
 }
 
 /// The file picker of the HDRI background: the title and the filter it opens with.
@@ -126,6 +139,32 @@ impl PickerBackend for Native {
     }
 }
 
+/// A Save dialog's look at the chosen `path` (spec C11, FS-C75): the entry itself first, so a link there (a symbolic
+/// link or junction, dangling or not) is never followed. It is carried as `Unreadable` with the engine's link reason,
+/// which the write refuses with; anything else is observed by its bytes.
+fn observe_entry(path: &std::path::Path) -> engine::publish::Observation {
+    use engine::publish::{link_at, observe, Observation};
+    let probe = link_at(path);
+    match entry_refusal(&probe) {
+        Some(e) => Observation::Unreadable(e),
+        // Nothing there: absent, without a read through whatever appears next.
+        None if probe.is_err() => Observation::Absent,
+        None => observe(path),
+    }
+}
+
+/// What the probe of a chosen entry (`engine::publish::link_at`) decides for a Save report: a link is refused with the
+/// engine's link reason, and an entry whose type the probe could not tell with the probe's error (FS-C81), never read
+/// through. `None` (not a link, or nothing there) leaves the decision to the bytes there.
+pub fn entry_refusal(probe: &std::io::Result<bool>) -> Option<String> {
+    match probe {
+        Ok(true) => Some(engine::publish::NotWrittenReason::Link.to_string()),
+        Ok(false) => None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => Some(e.to_string()),
+    }
+}
+
 /// A finished picker. `path` is `None` when the user cancelled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picked {
@@ -135,6 +174,8 @@ pub struct Picked {
     /// The requester (`Picker::owner`); only it takes the result.
     owner: u64,
     pub path: Option<PathBuf>,
+    /// A [`PickerKind::Save`] result only: what was at `path` when the dialog returned (spec C11).
+    pub observed: Option<engine::publish::Observation>,
 }
 
 struct State {
@@ -214,17 +255,21 @@ impl Picker {
             s.backend.clone()
         };
         let (me, ctx, owner) = (self.clone(), ctx.clone(), self.1);
+        let save = matches!(spec.kind, PickerKind::Save { .. });
         let work = move || {
             // A panicking dialog must not leave the buttons disabled for good.
-            let path = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (path, observed) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut spec = spec;
                 if !spec.start_candidates.is_empty() {
                     spec.start = spec.start_candidates.iter().find(|p| p.is_dir()).cloned();
                 }
-                backend.pick(&spec)
+                let path = backend.pick(&spec);
+                // shortcut: FS-T1 R4 - a file arriving between the dialog's OK and this observation is taken as the one
+                // the dialog confirmed; the OS dialog reports nothing earlier to bind to.
+                let observed = path.as_deref().filter(|_| save).map(observe_entry);
+                (path, observed)
             }))
-            .ok()
-            .flatten();
+            .unwrap_or((None, None));
             {
                 let mut s = me.lock();
                 s.open = None;
@@ -233,6 +278,7 @@ impl Picker {
                     purpose,
                     scope,
                     path,
+                    observed,
                 });
             }
             ctx.request_repaint();
@@ -275,7 +321,7 @@ impl PickerPurpose {
         matches!(
             self,
             PickerPurpose::ExportFolder
-                | PickerPurpose::SaveReport
+                | PickerPurpose::SaveReport { .. }
                 | PickerPurpose::AlsoLocation
                 | PickerPurpose::TargetMod
         )
@@ -312,7 +358,7 @@ impl AppModel {
             PickerPurpose::AlsoLocation | PickerPurpose::TargetMod => {
                 spec.start = self.project_start();
             }
-            PickerPurpose::SaveReport => {
+            PickerPurpose::SaveReport { .. } => {
                 if let PickerKind::Save { dir, .. } = &mut spec.kind {
                     *dir = self.project_start();
                 }
@@ -409,26 +455,54 @@ impl AppModel {
             }
             // Refused (with the status line) while an export runs, as every Also edit is.
             PickerPurpose::AlsoLocation => self.set_also_location(&path),
-            PickerPurpose::SaveReport => self.save_report(path),
+            PickerPurpose::SaveReport { generation } => {
+                self.save_report(path, generation, d.observed);
+            }
             PickerPurpose::MakeMarker => self.marker_picked(&path),
             PickerPurpose::TargetMod => self.target_picked(path),
             PickerPurpose::PackInput(_) | PickerPurpose::PackDest(_) => {
                 self.pack_picked(d.purpose, path)
             }
-            // The meshes model and each 3D viewport handle their own.
-            PickerPurpose::ChooseMo2 | PickerPurpose::ScanFolder | PickerPurpose::HdriFile => {}
+            // The meshes model, the archives model and each 3D viewport handle their own.
+            PickerPurpose::ChooseMo2
+            | PickerPurpose::ScanFolder
+            | PickerPurpose::HdriFile
+            | PickerPurpose::ArchiveOpen
+            | PickerPurpose::ArchiveExtractDest(_)
+            | PickerPurpose::ArchiveExtractFolder
+            | PickerPurpose::ArchiveCreateInput(_)
+            | PickerPurpose::ArchiveCreateDest(_)
+            | PickerPurpose::ArchiveCreateExclude(_) => {}
         }
     }
 }
 
 impl AppModel {
-    /// AG130: the report text is built here, the file is written on a worker; the result goes to the status line
-    /// and a toast (`report_saved`).
-    pub fn save_report(&mut self, path: std::path::PathBuf) {
+    /// AG130, spec C11: the report text is built here, at delivery, and the file is written on a worker; the result
+    /// goes to the status line and a toast (`report_saved`). `generation` is the `drawer_epoch` the Save click saw: a
+    /// newer export, or one running now, refuses, as the report would describe another run. The write is bound to
+    /// `observed`, the picker thread's look at `path` (`write_report_file`); a result without one is refused.
+    pub fn save_report(
+        &mut self,
+        path: std::path::PathBuf,
+        generation: u64,
+        observed: Option<engine::publish::Observation>,
+    ) {
+        if generation != self.drawer_epoch || self.export.running.is_some() {
+            let note = "The export changed while the Save dialog was open; save the report again";
+            self.status_line = note.into();
+            self.messages
+                .notify(super::messages::Severity::Warning, note);
+            return;
+        }
+        let Some(observed) = observed else {
+            let e = "the file was not looked at when the dialog closed; save the report again";
+            return self.report_saved(&path, Err(e.into()));
+        };
         let text = crate::ui::drawer::report_text(self, &path);
         self.report_saving = true;
         crate::worker::spawn_guarded(self.tx.clone(), "save-report", move |tx| {
-            let result = std::fs::write(&path, text).map_err(|e| e.to_string());
+            let result = write_report_file(&path, &text, &observed);
             let _ = tx.send(crate::worker::WorkerMsg::ReportSaved { path, result });
         });
     }
@@ -447,5 +521,80 @@ impl AppModel {
         };
         self.status_line.clone_from(&note);
         self.messages.notify(sev, note);
+    }
+}
+
+/// Write the report `text` to `path`, bound to `observed`, what the Save dialog's thread saw there (spec C11). Seen
+/// absent, it is published no-clobber, so a file that appeared since is kept. Seen present, the dialog's replace
+/// prompt approved those bytes: it replaces them only while they are unchanged. Reports are not on the Not written
+/// list (P4): a refusal is an error, and the retry is Save report again. The error leaves the path out, as
+/// `report_saved` names the file once (FS-C78).
+pub fn write_report_file(
+    path: &std::path::Path,
+    text: &str,
+    observed: &engine::publish::Observation,
+) -> Result<(), String> {
+    use engine::publish::{link_at, publish, publish_new, Claim, NewFile, Observation, Outcome};
+    // FS-C75: a link put at the path since the dialog's look is kept, whatever the look saw.
+    // shortcut: FS-T1 rule 2 - a link put here between this check and `publish`'s own read is followed by its
+    // equal-bytes adoption (no spec §3.7 line yet); upgrade by asking the entry inside that adoption if it is ever seen.
+    if let Some(e) = entry_refusal(&link_at(path)) {
+        return Err(e);
+    }
+    match observed {
+        Observation::Absent => match publish_new(path, text.as_bytes()) {
+            Ok(NewFile::Created(_)) => Ok(()),
+            Ok(NewFile::Exists) => Err("a file appeared there; save the report again".into()),
+            Err(e) => Err(cause(path, &e)),
+        },
+        Observation::Present { sha256 } => {
+            let claim = Claim {
+                approved_sha256: Some(sha256),
+                ..Claim::default()
+            };
+            match publish(path, text.as_bytes(), &claim, Some(observed.clone())) {
+                Ok(Outcome::Done { .. }) => Ok(()),
+                Ok(Outcome::NotWritten(nw)) => Err(report_refusal(&nw)),
+                Err(e) => Err(cause(path, &e)),
+            }
+        }
+        Observation::Unreadable(e) => Err(e.clone()),
+    }
+}
+
+/// The text of a report `publish` did not write, without its path (FS-C78): a change since the dialog's look is "it
+/// changed after you chose it" with the retry; another refusal (a link, a file that could not be read at the re-check)
+/// is the engine's reason. A staged file the engine left in place is named after the reason, in the engine's words
+/// (FS-C77).
+pub fn report_refusal(nw: &engine::publish::NotWritten) -> String {
+    use engine::publish::{NotWritten, NotWrittenReason};
+    // What the engine's text adds for `staged_left`: its whole text less the text without it.
+    let full = nw.to_string();
+    let bare = NotWritten {
+        staged_left: None,
+        ..nw.clone()
+    }
+    .to_string();
+    let left = full.strip_prefix(&bare).unwrap_or_default();
+    match &nw.reason {
+        NotWrittenReason::ChangedDuringExport
+        | NotWrittenReason::ChangedSinceApproved
+        | NotWrittenReason::AppearedDuringExport => {
+            format!("it changed after you chose it{left}; save the report again")
+        }
+        reason => format!("{reason}{left}"),
+    }
+}
+
+/// `e`'s text without `path`, which the status line names once (FS-C78, FS-C83): the "{path}: " the engine's writers
+/// put in front is dropped, "{path} is a folder" becomes "it is a folder", and any other mention becomes "the file".
+fn cause(path: &std::path::Path, e: &std::io::Error) -> String {
+    let (text, shown) = (e.to_string(), path.display().to_string());
+    if let Some(rest) = text.strip_prefix(&format!("{shown}: ")) {
+        rest.to_owned()
+    } else if let Some(rest) = text.strip_prefix(&format!("{shown} ")) {
+        format!("it {rest}")
+    } else {
+        text.replace(&shown, "the file")
     }
 }
