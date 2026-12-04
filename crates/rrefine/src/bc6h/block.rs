@@ -460,13 +460,13 @@ pub fn unpack(b: &[u8; 16]) -> Result<Model, BlockError> {
     }
     let a = anchors(&m);
     let ib = index_bits(two);
-    for t in 0..16 {
+    for (t, index) in m.idx.iter_mut().enumerate() {
         let w = if t == 0 || (two && t == a[1]) {
             ib - 1
         } else {
             ib
         };
-        m.idx[t] = bits(v, pos, w) as u8;
+        *index = bits(v, pos, w) as u8;
         pos += w;
     }
     debug_assert_eq!(pos, 128);
@@ -529,13 +529,13 @@ pub fn pack(m: &Model) -> Result<[u8; 16], BlockError> {
         v |= u128::from(m.part) << 77;
         pos = 82;
     }
-    for t in 0..16 {
+    for (t, &index) in m.idx.iter().enumerate() {
         let w = if t == 0 || (two && t == a[1]) {
             ib - 1
         } else {
             ib
         };
-        v |= u128::from(m.idx[t]) << pos;
+        v |= u128::from(index) << pos;
         pos += w;
     }
     Ok(v.to_le_bytes())

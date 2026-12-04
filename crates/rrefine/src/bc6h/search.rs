@@ -170,12 +170,12 @@ impl<M: Metric> Search<'_, M> {
     fn moved_rgb(&self, r: usize, e: usize, d: i32) -> Option<Model> {
         let top = (1i32 << MODES[self.cur.mode as usize].epb) - 1;
         let mut m = self.cur;
-        for c in 0..3 {
-            let v = i32::from(m.ep[r][e][c]) + d;
+        for channel in &mut m.ep[r][e] {
+            let v = i32::from(*channel) + d;
             if !(0..=top).contains(&v) {
                 return None;
             }
-            m.ep[r][e][c] = v as u16;
+            *channel = v as u16;
         }
         Some(m)
     }

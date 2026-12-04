@@ -258,8 +258,7 @@ fn build_refs(prep: &Prepared, p: &Profile, ref_dir: &Path) -> ScoreResult<Refs>
     if class == Class::Cutout {
         refs.base_alpha = base.px.iter().map(|q| unorm8(q[3])).collect();
     }
-    for i in 1..level_count(prep) {
-        let (w, h) = prep.dims[i];
+    for (i, &(w, h)) in prep.dims[..level_count(prep)].iter().enumerate().skip(1) {
         match class {
             Class::Colour => {
                 let wrap = srgb_codes(&lanczos8_level(base, (w, h), MipEdge::Wrap));

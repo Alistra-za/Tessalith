@@ -139,9 +139,7 @@ pub fn stream_for(m: &Mesh, semantic: &str, index: u32) -> (DXGI_FORMAT, u32, Ve
         }
         // EYE: `float EyeParameter : TEXCOORD2`.
         ("TEXCOORD", 2) if !m.eye.is_empty() => {
-            for i in 0..n {
-                f32s(&mut out, &[m.eye[i]]);
-            }
+            f32s(&mut out, &m.eye[..n]);
             (DXGI_FORMAT_R32_FLOAT, 4, out)
         }
         _ => {

@@ -30,9 +30,9 @@ A new note goes at the end of this file and adds its letter to the index line of
 - lz4f: IJ, LP
 - esp: GG, GO, GQ, IG
 - nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG
-- render3d: BT, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH
+- render3d: BT, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ
 - pgpsim: AU, CM, GE, IG
-- Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI
+- Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ
 
 ## Digest
 
@@ -2982,3 +2982,7 @@ RDO prices encoded texture bytes using Pack's LZ4 entry rule.
 ## Note NI - Tessalith 3.3.0 release (owner, 2026-12-03)
 
 - **NI1 Release commit (owner, 2026-12-03: "Let me know when ci passes. You can tag it then").** The workspace version was already 3.3.0 for this cycle and ships as 3.3.0, a MINOR release because it adds features (Note DM8). `RELEASED_ENGINE_VERSION` is "3.3.0", so `bumped()` is false for every sub-type and `encode_versions` is strict from here on; `identity.json`, `encode_inputs.json`, `profile_hashes.json` and `rdo.json` are unchanged. The `encode_version` arms that return `ENGINE_VERSION` (`HdrSky` and the eleven BC6H colour sub-types, Notes NC2 and NG5) read 3.3.0, as intended: those types changed this cycle, so a 3.2.0 record of them is an older encode (Note JA). The next cycle's version bump writes those arms as the literal "3.3.0" before it moves anything. `docs/presets-changelog.md` keeps its entry `2026-11-30 - sdc 3.3.0` (new `cs-standard` and `cs-max` 3.3.0). CHANGELOG's `## Unreleased` is `## 3.3.0` in release shape (`docs/DOCUMENTATION.md` section 6), and RELEASE-NOTES.md is headed `## 3.3.0`, its bullets edited by the owner. The release tag `v3.3.0` goes on this commit once CI passes; `release.yml` uploads it to the Nexus page.
+
+## Note NJ - Rust toolchain and workspace MSRV (owner, 2026-12-04)
+
+- **NJ1 Build with the Rust toolchain pinned in the repository and use the workspace MSRV for all crates.** The Rust 1.100 upgrade applies a mechanical Clippy fix to the eye-parameter stream in `crates/render3d/src/mesh.rs`. The upload still writes the first vertex-count eye parameters as little-endian floats.

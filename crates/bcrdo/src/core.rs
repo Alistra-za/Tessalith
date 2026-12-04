@@ -292,12 +292,12 @@ impl Ctx<'_> {
                     return None;
                 }
                 let (mut e0, mut e1) = (0u32, 0u32);
-                for t in 0..16 {
+                for (t, &px) in self.px.iter().enumerate() {
                     let s = decode::bc1_sel(b, t);
                     if three && s == 3 {
                         return None;
                     }
-                    let (a, b) = dual_error(self.px[t], pal[0][s], pal[1][s]);
+                    let (a, b) = dual_error(px, pal[0][s], pal[1][s]);
                     e0 += a;
                     e1 += b;
                 }
@@ -395,14 +395,14 @@ impl Ctx<'_> {
                 }
                 let (mut e0, mut e1) = (0u32, 0u32);
                 let k = (1.0f32 / 3.0f32) / 16.0f32;
-                for row in 0..4 {
-                    for t in row * 4..row * 4 + 4 {
-                        let s = decode::bc1_sel(b, t);
+                for (row, pixels) in self.px.as_chunks::<4>().0.iter().enumerate() {
+                    for (column, &px) in pixels.iter().enumerate() {
+                        let s = decode::bc1_sel(b, row * 4 + column);
                         if three && s == 3 {
                             hit!(Hit::TransparentReject);
                             return None;
                         }
-                        let (a, b) = dual_error(self.px[t], pal[0][s], pal[1][s]);
+                        let (a, b) = dual_error(px, pal[0][s], pal[1][s]);
                         e0 += a;
                         e1 += b;
                     }

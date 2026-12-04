@@ -110,8 +110,8 @@ fn random_model(rng: &mut Rng, mode: u8) -> Model {
         ep: [[[0; 3]; 2]; 2],
         idx: [0; 16],
     };
-    for c in 0..3 {
-        m.ep[0][0][c] = code(rng, info.epb);
+    for channel in &mut m.ep[0][0] {
+        *channel = code(rng, info.epb);
     }
     for e in 1..2 * regions {
         for c in 0..3 {
@@ -124,8 +124,8 @@ fn random_model(rng: &mut Rng, mode: u8) -> Model {
         }
     }
     let ib = model_index_bits(mode);
-    for t in 0..16 {
-        m.idx[t] = rng.below(1 << ib) as u8;
+    for index in &mut m.idx {
+        *index = rng.below(1 << ib) as u8;
     }
     let a = anchors(&m);
     for &t in &a[..regions] {
@@ -520,8 +520,8 @@ fn an_anchor_with_its_top_bit_set_is_refused_and_normalised() {
         for _ in 0..2_000 {
             let mut m = random_model(&mut rng, mode);
             let ib = model_index_bits(mode);
-            for t in 0..16 {
-                m.idx[t] = rng.below(1 << ib) as u8;
+            for index in &mut m.idx {
+                *index = rng.below(1 << ib) as u8;
             }
             match normalise_anchors(&m) {
                 Some(n) => {
@@ -556,9 +556,7 @@ fn unquantise_edges_match_texcore() {
         // wrapped delta -1 and (top, 0) the wrapped +1.
         for (a, b) in [(0, 0), (top, top), (0, top), (top, 0)] {
             let mut m = flat(mode, a);
-            for r in 0..info.regions as usize {
-                m.ep[r] = [[a; 3], [b; 3]];
-            }
+            m.ep[..info.regions as usize].fill([[a; 3], [b; 3]]);
             m.idx = std::array::from_fn(|t| (t % n_entries) as u8);
             for &t in &anchors(&m)[..info.regions as usize] {
                 m.idx[t] = 0;

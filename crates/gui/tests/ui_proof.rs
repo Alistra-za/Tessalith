@@ -434,9 +434,9 @@ fn label(l: &str) -> Target {
 
 fn two_d_buttons(ui: &mut egui::Ui, s: &mut Tiny) {
     ui.horizontal(|ui| {
-        for i in 0..2 {
+        for clicks in &mut s.clicks[..2] {
             if ui.button("D").clicked() {
-                s.clicks[i] += 1;
+                *clicks += 1;
             }
         }
     });
@@ -534,9 +534,9 @@ fn an_off_screen_target_is_scrolled_into_view_first() {
         egui::ScrollArea::vertical()
             .max_height(100.0)
             .show(ui, |ui| {
-                for i in 0..50 {
+                for (i, clicks) in s.clicks[..50].iter_mut().enumerate() {
                     if ui.button(format!("Item {i}")).clicked() {
-                        s.clicks[i] += 1;
+                        *clicks += 1;
                     }
                 }
             });
