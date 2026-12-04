@@ -8,259 +8,259 @@
     "subtype": "diffuse"
   },
   "textures/h/backlight_tint.dds": {
-    "sha256": "a8a4071c313d6843e68f4f64ba25a35960b3f76def918d87304465624bc2a29e",
+    "sha256": "012db9c9698d71a997bce3bb1827fcd280b597076db0425882de4e24c55d395f",
     "subtype": "backlight_tint"
   },
   "textures/h/coat_n.dds": {
-    "sha256": "f2ce31099e79e5ba5d2cba25219883d6168138692e8006f197bec1ede0a6605b",
+    "sha256": "477189c724da58159114a6f8a1906a2f086fd4951fbe93ddd27046815d0035b1",
     "subtype": "coat_normal"
   },
   "textures/h/complex_grass.dds": {
-    "sha256": "fe3aa1b138138d5fbbadbc8f50bbaace4e18508005177ea2e7fce6b98c012cfd",
+    "sha256": "9b4610ccd94fb12e589ef4f531a70e314b5a4836b2365f416ee339d8c5c4b755",
     "subtype": "complex_grass"
   },
   "textures/h/complex_material.dds": {
-    "sha256": "56a76721ecf5c86ad5ba9024b6d927221f67e0e6500a181db6fb0b093c88b562",
+    "sha256": "83f1bb5165d240a3a75bfe1168b30cea612c04d0586e11a671cabe69cf0bdfce",
     "subtype": "complex_material"
   },
   "textures/h/cubemap.dds": {
-    "sha256": "d6fb28726fbcd33bbd5e922c2ad5ae6ef798b6a474adac02533ef978cb1563aa",
+    "sha256": "8f84b22fca8d6e0358492d4c6e8df1e5f499bd0928626145c471fecb19382ca3",
     "subtype": "cubemap"
   },
   "textures/h/detail_n.dds": {
-    "sha256": "d35aa9482ab5df6339fdd2b1685b80470d43bcdcaaef1a228f2ee7aee996894c",
+    "sha256": "c86368ee1fa682b7e10d32303a09ddc0fb77435ccbb6e6ae07703511a9dba7b9",
     "subtype": "detail_normal"
   },
   "textures/h/diffuse.dds": {
-    "sha256": "3d64b3e0ca84b5cb404c97e500700fef3b0a74dee1b7359070fc144e688f905f",
+    "sha256": "662c804b7b94ce0617c1d91336cca5f4d86f78442a588162f5a3c21342932fae",
     "subtype": "diffuse"
   },
   "textures/h/envmask.dds": {
-    "sha256": "acd80d3665de46d07818f360f7cb77fcc513cc78abd4d3efa190d82bb41381e2",
+    "sha256": "d06c8304917da55dad380fcb819ee2a95e83d094c9542af23a5f2c3541a9249f",
     "subtype": "envmask"
   },
   "textures/h/flow.dds": {
-    "sha256": "25f290bde196256e71a35c063810113721f6fb24b37dd329f75ee185567adffc",
+    "sha256": "a1b26bcbd990cc5de8edc01078894c723d886d538ca2e8ac0dee79e1f8762e7b",
     "subtype": "flow"
   },
   "textures/h/generic_data.dds": {
-    "sha256": "1d89e9a402de22cadf180fd7fd4c67c0d92faf316a266222b03481fb62b8118a",
+    "sha256": "52cdee7d6e2593dd5c825f0807ab187e5de9ee9dcb9a0d1b156d978c0b96e1c0",
     "subtype": "generic_data"
   },
   "textures/h/generic_two_channel.dds": {
-    "sha256": "4e03e0dcbbffd84e644cc90105201bc911792489de753f3ac9b45fb3e6c7ac0a",
+    "sha256": "aa1fbedf7e7810ef4ad62afcf4ebf84a6d8bc7422a3c6bcdf49986fc6574080c",
     "subtype": "generic_two_channel"
   },
   "textures/h/glow.dds": {
-    "sha256": "5c0d49986668124732a9c6f8d06771de86a2916319700dd4c5a64c00669cc522",
+    "sha256": "5f5aa1853acc953997367f9858c36deb3512a2f520b6a0d4c1e9a30897ea1e8f",
     "subtype": "glow"
   },
   "textures/h/gray.dds": {
-    "sha256": "971d58cd6273478f752bbd4d72630ed1ef2ae0d92e3f5a55d959635d30bc4939",
+    "sha256": "a40690b67e844168d5cb97021932ee59b9fc8400d89f87dab1f3cdca4d36bb2d",
     "subtype": "gray"
   },
   "textures/h/hdr_sky.dds": {
-    "sha256": "ae9bf4fd2e15f816dccb48a83f1d72cfbdd8c0219b38fc0db52acb978771faac",
+    "sha256": "64e345ab945d6e5846f809aed4fad96851365a785bac06712f07ad827d576bdf",
     "subtype": "hdr_sky"
   },
   "textures/h/height.dds": {
-    "sha256": "204fe8b71577e82c653e8fbd4d2e55892b9e8af97e40ff84452e44c41ac552d3",
+    "sha256": "c9c4366667e8724acffb8ebb891e6a4ec66112df74a179226d58af3f2e4050b9",
     "subtype": "height"
   },
   "textures/h/landscape.dds": {
-    "sha256": "524a231d76639443bcd3e86712a6e8f4afcfda06f880fda432850f22ac130153",
+    "sha256": "5fc9681926de6b2d58ef4e0de70ce42920c006d247da8c4f430e87824d62fcf3",
     "subtype": "landscape_diffuse"
   },
   "textures/h/landscape_n.dds": {
-    "sha256": "ba84563c8f012402c30769688e0ed0e87f24cb7242286dfe55934ee9dd12510b",
+    "sha256": "124ddb78c6ced7919f3e1535f32a3c40cd2bb0e85c4eb614bc905a6b8a833071",
     "subtype": "landscape_normal"
   },
   "textures/h/msn.dds": {
-    "sha256": "b02c6bf2f7cdbea628150344397ffd5f3073993786bf40a5f6c93c831778a89f",
+    "sha256": "9284274371ca3bddabbb4e66b686dd32edf5ea1d621c7fdaf6f89505a0332b47",
     "subtype": "msn"
   },
   "textures/h/msn_specular.dds": {
-    "sha256": "0dbde37ce88a946b28839201144b2958267ab2e59972e2f0ae71fa088a336bcc",
+    "sha256": "0821d2cee5a6d2687a1917859a786dff0f2b952c714a20d3eb14e914108a6038",
     "subtype": "msn_specular"
   },
   "textures/h/normal.dds": {
-    "sha256": "0e3bfd9de9180d669ec4951be8777a5debbb1386068c1cd0681d820e0c637064",
+    "sha256": "416aa6e49c791698477593fc7b427b001525c87d8c0221276042b988ab7d174e",
     "subtype": "normal"
   },
   "textures/h/pbr.dds": {
-    "sha256": "f9d3cba4ea865646bf325eaa2324c165d7d0257022e7efc7c8117d583aa6eb12",
+    "sha256": "48ecd25032525024067bed17f37f1de1f10a7bbbb3a7629ba4133bbb05632578",
     "subtype": "pbr_albedo"
   },
   "textures/h/pbr_f.dds": {
-    "sha256": "66fd51e2e4f94c92956b091a59c0f061897dee5ce06063a81855a92cdf37b2e4",
+    "sha256": "ccc2161cd1f305550fa1fd8531572321d5815a3303d2bf70b731aafc1021fd49",
     "subtype": "pbr_fuzz"
   },
   "textures/h/pbr_g.dds": {
-    "sha256": "6ce16c3374d725bb630ddaa1773668c2429cdaeccc50c237aab6e68c048c54fb",
+    "sha256": "a3e859ed05bee3eed11e193dd6d81e0aef5f7bd969bc26a4f9afea8d3a976c08",
     "subtype": "pbr_emissive"
   },
   "textures/h/pbr_n.dds": {
-    "sha256": "e163245b83dfac7a0a163b82e44827c537cf4995e290aa9e0d0998a287116ebc",
+    "sha256": "2ee3d3b15fff0382b81f6521d81f3a3380cdc56e0c18221f0728f9649272c093",
     "subtype": "pbr_normal"
   },
   "textures/h/pbr_subsurface.dds": {
-    "sha256": "b968a08d8eff12d4c31e3ed0df09e3a2a9a61df190c28d455fe59c2d0df35816",
+    "sha256": "c5ca03571054a5c4ad8fae7a42ecc66b1167008f4c7251376f827b5d45927c87",
     "subtype": "pbr_subsurface"
   },
   "textures/h/projected_noise.dds": {
-    "sha256": "a0c4020fc272203a90b27ca6af54f312d23515fe03fccda4dd7d372c913e3dcf",
+    "sha256": "7168feafb34a2a9d20280c7acbeed00c0b1bfc00e8db81522a85712d27db540b",
     "subtype": "projected_noise"
   },
   "textures/h/rmaos.dds": {
-    "sha256": "457083724e1240ad518d48c34308d5de05f6ee60b6f2f3b699e9a38c660bbd2e",
+    "sha256": "c3031fc48e96ffaeea29976a82dae51e6c3b7db19ca403b3c8f2e96d061fa210",
     "subtype": "rmaos"
   },
   "textures/h/skin.dds": {
-    "sha256": "0ba0f74f81a967caf8a1c32d3330e48f282ba80164a2f2f56394540646aadffc",
+    "sha256": "205857f4f3886c63b6115de228fbeb26f40eed0308c544c522224e6ed4fdfaab",
     "subtype": "skin_albedo"
   },
   "textures/h/skin_detail.dds": {
-    "sha256": "6b116f692469d519f7b751b24ca5e155e532e8d21aacba7871d3ece15022680f",
+    "sha256": "74fba315e609989dd877842a6601f3414f0ec75134e725544a6568a7dbd133d9",
     "subtype": "skin_detail"
   },
   "textures/h/skin_rfaos.dds": {
-    "sha256": "04db26c31e611a74d3915900ec6d73415fb4c7b44dafb44d82b433b44a281352",
+    "sha256": "3f02b483eaa0a690cae8af6ce83e8f3a91a9b690aa936ef9d9dc2519eced2d0b",
     "subtype": "skin_rfaos"
   },
   "textures/h/skin_sk.dds": {
-    "sha256": "7344f12a326f86ed34b457f17ad01f1b9689daf89849616c05aea57e04d1292d",
+    "sha256": "575384900bd0cc358995e6d1cf5eb67e5b2d7583010da38a1e3e5dcd3f02ee18",
     "subtype": "skin_sk"
   },
   "textures/h/skin_wet.dds": {
-    "sha256": "585776950de44b3b3adfea520b39cf9d17a64ddf37fedf3d827996e5fc7c3b0b",
+    "sha256": "c47b998e9738bf3fda1900c3479db5201c60b36127084781196dc19a6d5d23a3",
     "subtype": "skin_wet"
   },
   "textures/h/subsurface_tint.dds": {
-    "sha256": "08b3c15ad8587e1efeb4bde791ef4a929b147e44882874d172b5653003c35b54",
+    "sha256": "70ff70b03d4e388478be26b474c648b40301ba7620c7cfdd1a3200e86b9d4966",
     "subtype": "subsurface_tint"
   },
   "textures/h/ui_sky.dds": {
-    "sha256": "b9a496b55e173b25acd70289f9dfd0ac498d1ab2897c484441b56d2cd19e4efa",
+    "sha256": "5641df34af0efca7b643d77f940ca1ff2506bdda841e723d19e32df26523348a",
     "subtype": "ui_sky"
   },
   "textures/pbr/rock.dds": {
-    "sha256": "a936ae985378be89d0b42834c3e6efebbb2a47f38a47257e2f4dc170ed0d47b8",
+    "sha256": "11468267faa2bc508bd283d7c5f9b02f207721af8124b928df2a41605911b282",
     "subtype": "pbr_albedo"
   },
   "textures/pbr/rock_n.dds": {
-    "sha256": "aaf78b606a89f810e9f2137ba49ec1cbd0003ee36759ff004931e9d21115c67b",
+    "sha256": "63bf55cc5df8c82800c3979b06a80224daba74f30cfa2b9fc0946097af14e341",
     "subtype": "pbr_normal"
   },
   "textures/pbr/rock_rmaos.dds": {
-    "sha256": "222e3cb603e438d1a777ea8c1a0155fa9807d319a31bb890b8453749ff12e0da",
+    "sha256": "d378836446570aedbc09861bbc32698aed5fcd0f7a3599d6b43dcb453396554a",
     "subtype": "rmaos"
   },
   "textures/rnm/iron.dds": {
-    "sha256": "7782c5ba2a44d5bafc6252f6e8f7ff93ab4cf74b7690a42c3b1457f64af94837",
+    "sha256": "76262adab8fee9f0bec181473fe97904f45882b13d4512c81e511572eed6242b",
     "subtype": "pbr_albedo"
   },
   "textures/rnm/iron_n.dds": {
-    "sha256": "3b6e6a94d2d25332f95440cb2b275390240fb50de961f8682e60695bc5b603a8",
+    "sha256": "92b8e16930475cb7a145a51d34a7e8b344066ad735a7b2a5308d293377edf808",
     "subtype": "pbr_normal"
   },
   "textures/rnm/iron_rmaos.dds": {
-    "sha256": "89c217dd418956328e162121245f9c8fe56fe3c378749005aac97f2bf158306a",
+    "sha256": "dc7a74fcb15aa507e5c01ad9183322d87bb44d617df10fd7ccb6b076087455fb",
     "subtype": "rmaos"
   },
   "vanilla/textures/h/backlight_tint.dds": {
-    "sha256": "4df034cc1f279574ce1c35ce9fca059b568233ac3396e7aa246e530ba00f06f6",
+    "sha256": "928c006265adc11ecb3053384d08aded506203debf4f9be9592109fd033a991a",
     "subtype": "backlight_tint"
   },
   "vanilla/textures/h/complex_grass.dds": {
-    "sha256": "ca0767b0a080ba432649f08c545c72bd1fe3fc150ea0d4110929857dc71dd8d0",
+    "sha256": "914e2f31ddaf9799e7d6dff4d2e67c0d3a8d45aa4807a608cb773abc226c75e6",
     "subtype": "complex_grass"
   },
   "vanilla/textures/h/complex_material.dds": {
-    "sha256": "c404af86bc4fa7ee892c06fbf4255f4e64efbeb4b79261f955b8fd837dd4bb3b",
+    "sha256": "80a7942dc14733cacc5c7ef59e8b9b862c313ab824c221858025bf809cfc10ad",
     "subtype": "complex_material"
   },
   "vanilla/textures/h/cubemap.dds": {
-    "sha256": "32c0cdebc9221a5406f4601ff5b55d69ac9c2c73f55ad34ef5f920245394400c",
+    "sha256": "7873fec61ac06e64cbf2528601ac20430058811dc16b4867ee862033b258f042",
     "subtype": "cubemap"
   },
   "vanilla/textures/h/detail_n.dds": {
-    "sha256": "fc72b1e09b85aa845983ed7fb464e434fbecf5a7eb7647efb567b905f466db5e",
+    "sha256": "334a04c6af22ba5ed59a4f849b5be4174685bb5f368c1db5d694e8ebc8aef70c",
     "subtype": "detail_normal"
   },
   "vanilla/textures/h/diffuse.dds": {
-    "sha256": "98ef162a00e2f829345cae10f85243854280fc2e713273d5de1984010a0553cf",
+    "sha256": "413b010402ebefd72b5475c9a429732e2ed5a57d32c99511a9e6b21ea96a8eb8",
     "subtype": "diffuse"
   },
   "vanilla/textures/h/envmask.dds": {
-    "sha256": "43353869e9adeed9175d926fff19f82fd8c540d92021eaedda820c255757a93e",
+    "sha256": "7f9ae77472b63626a467345d10348f4bdf55cfb6658ced24f8bd2a007418de40",
     "subtype": "envmask"
   },
   "vanilla/textures/h/generic_data.dds": {
-    "sha256": "b9c358053025606b94b22ea56ff87f9491850c4fe82debb3717a5ed2817a0bb5",
+    "sha256": "b4e1141d17b09a94394b22cfd03e46b87aa06f41dade8df35bd5179c73960980",
     "subtype": "generic_data"
   },
   "vanilla/textures/h/generic_two_channel.dds": {
-    "sha256": "f42265976a5b034d0a627eb4789d6f92a2be1ad8d8b18c9b960ae8910a860e24",
+    "sha256": "67c8d4b28cf8e691dcc7fea88c3fd41731fd5dfc90009e44cde9982191c08a89",
     "subtype": "generic_two_channel"
   },
   "vanilla/textures/h/glow.dds": {
-    "sha256": "2e3750f3572c7700bec7b57aefbd1318e71d7e33b870794768268cfede627c8a",
+    "sha256": "d33fe9f798eda68c306fce5c37e07bd718a3c44b8bb3e21e1c8e8e7e00cf432f",
     "subtype": "glow"
   },
   "vanilla/textures/h/gray.dds": {
-    "sha256": "4f252e2d4876667d92d927499c35808bd98ee53e030c67e54b6bb3bbec54b266",
+    "sha256": "e71eca40f533fc4f2e7b24ff754f50fe8855ba737c8d2f12045ae58081b926ba",
     "subtype": "gray"
   },
   "vanilla/textures/h/height.dds": {
-    "sha256": "817470ea5fe3396125a9ac039da3b83d3a11291c03035cd077b5a8fd96759f8f",
+    "sha256": "c2f6b322db26460768577cafb3d24011fcf0ee2ae16ddcb24d03d1e895e2fdb1",
     "subtype": "height"
   },
   "vanilla/textures/h/landscape.dds": {
-    "sha256": "9f030588f7cc21fb66646df671f548dba8066e25a4041f8f729c9a82edcd05c3",
+    "sha256": "43f5940273e931a809de9a9531dc8bcbae1a98df8a1c3cd18dcd3dd046a0b2f3",
     "subtype": "landscape_diffuse"
   },
   "vanilla/textures/h/landscape_n.dds": {
-    "sha256": "18069d2426dbcf0ccef406d2839609371e39f71c5e173d1f1ff4d17106f8ce3f",
+    "sha256": "b1ad9ae135aed537b1d8fd2fc6c9ec2b4996c8a32322e8b6c1b3a3f2811a6e72",
     "subtype": "landscape_normal"
   },
   "vanilla/textures/h/msn.dds": {
-    "sha256": "fd1594e5c263a20ec3ae2b754069b47c53963a0daef4cb5e47e653939ad8e99f",
+    "sha256": "2d98163759fd5be809cb919746394ed9b41c4b11fee0533888ecdba702428d80",
     "subtype": "msn"
   },
   "vanilla/textures/h/msn_specular.dds": {
-    "sha256": "c58402d2871759cb7694cbb96cf77718a40f6ecc590c38335804aa66e1e78ce4",
+    "sha256": "b4cebd87896134e6c5b6368196390a80735a9b65583f0609263124aba3efda3c",
     "subtype": "msn_specular"
   },
   "vanilla/textures/h/normal.dds": {
-    "sha256": "84059da85ff3155491ba7cb3db54aee94e0e96aa814080bd2f4a11cad4ce9c14",
+    "sha256": "8bb8ee9c3362f62d5845ee89ea0f6e571b9eb8200af876ae1687974da310faab",
     "subtype": "normal"
   },
   "vanilla/textures/h/projected_noise.dds": {
-    "sha256": "0654593c3b4c1d20ef34a2d462f1b55d943eefa0d7a814b22b6ea714bbe8dbc6",
+    "sha256": "7c3a606a03213cbf5cca6768c60db74317aadd153faf903cee92970689e568c2",
     "subtype": "projected_noise"
   },
   "vanilla/textures/h/subsurface_tint.dds": {
-    "sha256": "edd1d4ad35ebf8fd081627e7ef21b1c8b90e41ecd6a00bcf1862a029c1db50f0",
+    "sha256": "bbdf99868650f0a1007cc9176a2ef992eee01fa0f47e61160db7b48c36a6797c",
     "subtype": "subsurface_tint"
   },
   "vanilla/textures/h/ui_sky.dds": {
-    "sha256": "d35c8419203a3ada6ead43c94a24b0433d0047763d21c9ca8608c9043e9309b8",
+    "sha256": "70a45d7abb285bb993d7f8578e66b6945b597a85a5606db54408205b94e78822",
     "subtype": "ui_sky"
   },
   "vanilla/textures/pbr/rock.dds": {
-    "sha256": "096ffcbba40badb881d180d18a4851710149d810fe4bc8653a866983a180c2c2",
+    "sha256": "f23e2447076253f631194ae560c21869e84e03a85ae86d335f6e5d46385e015e",
     "subtype": "diffuse"
   },
   "vanilla/textures/pbr/rock_n.dds": {
-    "sha256": "f013c840f010698cb8cd3c883f282f13627d9a3c8f26eb0d8b9f6d666d251e40",
+    "sha256": "aaa5636abcf40dd27c283b3baabdd5907ca2cd2660aefc02225dc9967fe9b865",
     "subtype": "normal"
   },
   "vanilla/textures/rnm/iron.dds": {
-    "sha256": "95d4651f61ff937a0c66e2ad5f9ad4a69053295592561723cc28d0c63aba969b",
+    "sha256": "4079fa405fe4b95dbb7303fc9889ad9d6a4968749905e651e61d52d7b807d8ec",
     "subtype": "diffuse"
   },
   "vanilla/textures/rnm/iron_n.dds": {
-    "sha256": "f4d77192ac4ace45c8d2aa9612f579b534dab49a72144dbf6ec1d0679e7c4a9c",
+    "sha256": "2de000a68f17164a59df2e953b6c716e8b856aff2ed463449a0995ebbf776f30",
     "subtype": "normal"
   }
 }

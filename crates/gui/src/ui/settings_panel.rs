@@ -18,7 +18,7 @@ use crate::model::fields::{
 };
 use crate::model::items::{Decision, ItemKind, ItemStatus};
 use crate::model::labels::{
-    effort_label, type_hover, GREEN_TO_DIRECTX, GREEN_TO_OPENGL, RENORM_BAKE_HOVER,
+    effort_choice, type_hover, GREEN_TO_DIRECTX, GREEN_TO_OPENGL, RENORM_BAKE_HOVER,
     RENORM_BAKE_LABEL, UNORM_HOVER, UNORM_LABEL, VARIANCE_BAKE_HOVER,
 };
 use crate::model::nav::RevealField;
@@ -34,6 +34,7 @@ use engine::config::{
 use engine::helper::HelperRole;
 use engine::policy::{offered, Provenance, ResolvedJob};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -303,7 +304,18 @@ pub fn alpha_hint(policy: AlphaPolicy) -> &'static str {
 
 /// Options for the fields that pick from a list; `None` for the checkboxes and the slider.
 pub(crate) fn options_of(field: &str, target: Target, p: &Profile) -> Option<Options> {
-    Some(match field {
+    picker_options(field, target, p).map(Cow::into_owned)
+}
+
+pub(super) fn picker_options(
+    field: &str,
+    target: Target,
+    p: &Profile,
+) -> Option<Cow<'static, [(Value, String)]>> {
+    if let Some(options) = effort_options(field, p) {
+        return Some(Cow::Borrowed(options));
+    }
+    Some(Cow::Owned(match field {
         "subtype" => subtype_groups(|s| s == p.subtype || offered(target, s))
             .into_iter()
             .flat_map(|(heading, members)| {
@@ -411,38 +423,7 @@ pub(crate) fn options_of(field: &str, target: Target, p: &Profile) -> Option<Opt
             .into_iter()
             .map(|(e, label)| (json!(e), label))
             .collect(),
-        // The variants are listed by name, so a missing or misspelt level fails to compile; the id is the stored one.
-        "encoder.effort" => [
-            Effort::Ultrafast,
-            Effort::Veryfast,
-            Effort::Fast,
-            Effort::Basic,
-            Effort::Veryslow,
-            Effort::Slowest,
-            Effort::Max,
-        ]
-        .into_iter()
-        .map(|e| {
-            let id = json!(e);
-            let label = effort_label(id.as_str().unwrap_or_default());
-            (id, label.to_string())
-        })
-        .collect(),
-        // Note JI4: the Effort row's choices on BC4 and BC5, BC1, and BC3 (both fields, `BC3_CHOICES`).
-        "encoder.bc45_search_radius" => search_options(true),
-        "encoder.bc1_search" => search_options(false),
         "encoder.rdo" => RDO_OPTIONS.clone(),
-        BC3_SEARCH => {
-            let mut v = search_options(true);
-            let (bc1, radius) = bc3_pair(p);
-            if !BC3_CHOICES.iter().any(|c| c.1 == bc1 && c.2 == radius) {
-                v.push((
-                    json!(BC3_CUSTOM),
-                    format!("Custom: search {bc1}, radius {radius}"),
-                ));
-            }
-            v
-        }
         "header" => vec![
             opt(json!("auto"), "Auto"),
             opt(json!("dx10"), "DX10 extended header"),
@@ -480,31 +461,66 @@ pub(crate) fn options_of(field: &str, target: Target, p: &Profile) -> Option<Opt
             opt(json!(FaceFlip::V), "Flip V"),
         ],
         _ => return None,
-    })
+    }))
 }
 
-/// The label `options_of` gives `value` for `field`, or `None` for a field with no list or a value not in it. It builds
-/// the whole list, so a caller runs it only when its inputs change (the panel's summary cache), never per frame.
+/// The summary label for a known value, including hidden Effort values. Other fields may build their whole picker
+/// list, so callers use this only when the summary cache's inputs change.
 pub(crate) fn option_label(
     field: &str,
     target: Target,
     p: &Profile,
     value: &Value,
 ) -> Option<String> {
-    options_of(field, target, p)?
-        .into_iter()
+    if let Some((_, label)) = value.as_str().and_then(|id| effort_choice(field, id)) {
+        return Some(label.to_owned());
+    }
+    picker_options(field, target, p)?
+        .iter()
         .find(|(v, _)| v == value)
-        .map(|(_, label)| label)
+        .map(|(_, label)| label.clone())
 }
 
-/// Note JI4, Note LI: Fast and Default, then (with `slow`) Slowest and Max, the search fields' choices in that order.
-fn search_options(slow: bool) -> Options {
-    let mut v = vec![opt(json!("fast"), "Fast"), opt(json!("default"), "Default")];
-    if slow {
-        v.push(opt(json!("slowest"), "Slowest"));
-        v.push(opt(json!("max"), "Max"));
+static EFFORT_OPTIONS: std::sync::LazyLock<Options> = std::sync::LazyLock::new(|| {
+    BC3_CHOICES
+        .iter()
+        .map(|&(id, _, _)| opt(Value::from(id), effort_choice(BC3_SEARCH, id).unwrap().1))
+        .collect()
+});
+
+pub(super) fn effort_value(effort: Effort) -> &'static Value {
+    static ULTRAFAST: std::sync::LazyLock<Value> =
+        std::sync::LazyLock::new(|| Value::from("ultrafast"));
+    match effort {
+        Effort::Ultrafast => &ULTRAFAST,
+        Effort::Fast => &EFFORT_OPTIONS[0].0,
+        Effort::Default => &EFFORT_OPTIONS[1].0,
+        Effort::Max => &EFFORT_OPTIONS[2].0,
     }
-    v
+}
+
+fn effort_options(field: &str, p: &Profile) -> Option<&'static [(Value, String)]> {
+    static CUSTOM: std::sync::LazyLock<[Options; 3]> = std::sync::LazyLock::new(|| {
+        [("fast", "default"), ("fast", "max"), ("default", "fast")].map(|(bc1, radius)| {
+            let mut options = EFFORT_OPTIONS.clone();
+            options.push((
+                Value::from(BC3_CUSTOM),
+                format!("Custom: search {bc1}, radius {radius}"),
+            ));
+            options
+        })
+    });
+    Some(match field {
+        "encoder.effort" | "encoder.bc45_search_radius" => &EFFORT_OPTIONS[..],
+        "encoder.bc1_search" => &EFFORT_OPTIONS[..2],
+        BC3_SEARCH => match bc3_pair(p) {
+            ("fast", "default") => &CUSTOM[0],
+            ("fast", "max") => &CUSTOM[1],
+            ("default", "fast") => &CUSTOM[2],
+            _ => &EFFORT_OPTIONS[..],
+        },
+        _ => return None,
+    })
 }
 
 static RDO_OPTIONS: std::sync::LazyLock<Options> = std::sync::LazyLock::new(|| {
@@ -516,7 +532,7 @@ static RDO_OPTIONS: std::sync::LazyLock<Options> = std::sync::LazyLock::new(|| {
 
 /// Note JI4: the hover of the BC3 Effort row's read-only entry for a pair no choice names.
 const CUSTOM_HOVER: &str =
-    "Mixed values from a preset or [files]; pick Fast, Default, Slowest or Max to set both";
+    "Mixed values from a preset or [files]; pick Fast, Default or Max to set both";
 
 /// The layouts a user can pick, in display order. `Faces` (a six-file set) is not chosen but detected.
 const PICKABLE_LAYOUTS: [(CubeLayout, &str); 4] = [
@@ -538,7 +554,7 @@ pub(super) fn combo(
     ui: &mut egui::Ui,
     id: egui::Id,
     current: &Value,
-    options: &Options,
+    options: &[(Value, String)],
     mixed: bool,
 ) -> (Option<Value>, egui::Response) {
     combo_for("", ui, id, current, options, mixed)
@@ -550,7 +566,7 @@ pub(super) fn combo_for(
     ui: &mut egui::Ui,
     id: egui::Id,
     current: &Value,
-    options: &Options,
+    options: &[(Value, String)],
     mixed: bool,
 ) -> (Option<Value>, egui::Response) {
     let shown = mixed.then(|| egui::RichText::new("— mixed").weak());
@@ -559,12 +575,12 @@ pub(super) fn combo_for(
 
 /// [`combo_for`] with a per-option lock: an option `lock` gives a reason for is drawn disabled with that reason on
 /// hover (Note NC5: the texture panel's Format row). `lock` runs only while the list is open, once per option.
-fn combo_locked(
+pub(super) fn combo_locked(
     field: &str,
     ui: &mut egui::Ui,
     id: egui::Id,
     current: &Value,
-    options: &Options,
+    options: &[(Value, String)],
     shown: Option<egui::RichText>,
     lock: impl Fn(&Value) -> Option<String>,
 ) -> (Option<Value>, egui::Response) {
@@ -573,6 +589,8 @@ fn combo_locked(
         if current.is_null() {
             // A null option is a group heading, so a null value never matches one.
             egui::RichText::new("— not set").weak()
+        } else if let Some((_, label)) = current.as_str().and_then(|id| effort_choice(field, id)) {
+            egui::RichText::new(label)
         } else {
             match options.iter().find(|(v, _)| v == current) {
                 // Rule 3.5: "Slot 8 · Back-light / specular" held its panel ~90 px past its edge, so the closed combo
@@ -586,7 +604,7 @@ fn combo_locked(
         }
     });
     // Rule 3.4: the BC3 row's Custom entry is longer than the combo, so the closed combo shows it whole on hover.
-    let custom = field == BC3_SEARCH && *current == json!(BC3_CUSTOM);
+    let custom = field == BC3_SEARCH && current.as_str() == Some(BC3_CUSTOM);
     let full = (field == "resize_relative_to" || custom)
         .then(|| options.iter().find(|(v, _)| v == current))
         .flatten()
@@ -599,7 +617,7 @@ fn combo_locked(
                 // A null value is a non-selectable group heading.
                 if v.is_null() {
                     ui.label(egui::RichText::new(label).weak());
-                } else if field == BC3_SEARCH && *v == json!(BC3_CUSTOM) {
+                } else if field == BC3_SEARCH && v.as_str() == Some(BC3_CUSTOM) {
                     // Note JI4: the mixed pair is shown, never picked.
                     ui.add_enabled(false, egui::Button::selectable(v == current, label))
                         .on_disabled_hover_text(CUSTOM_HOVER);
@@ -908,17 +926,19 @@ pub(super) fn editor(
             (r.changed().then(|| json!(b)), r)
         }
         field => {
-            let options = options_of(field, target, &job.profile).unwrap_or_default();
+            let options = picker_options(field, target, &job.profile).unwrap_or_default();
+            let format;
             let current = if field == "format" {
-                json!(requested_pair(&job.profile))
+                format = json!(requested_pair(&job.profile));
+                &format
             } else {
-                f.value.clone()
+                &f.value
             };
             combo_for(
                 field,
                 ui,
                 egui::Id::unique((key, field)),
-                &current,
+                current,
                 &options,
                 mixed,
             )

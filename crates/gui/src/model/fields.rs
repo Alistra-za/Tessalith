@@ -341,10 +341,9 @@ pub const SEARCH_FIELDS: [(&str, &str); 2] = [
 pub const BC3_SEARCH: &str = "encoder.bc3_search";
 
 /// Spec goal 4, BC3 row: (choice, encoder.bc1_search, encoder.bc45_search_radius).
-pub const BC3_CHOICES: [(&str, &str, &str); 4] = [
+pub const BC3_CHOICES: [(&str, &str, &str); 3] = [
     ("fast", "fast", "fast"),
     ("default", "default", "default"),
-    ("slowest", "default", "slowest"),
     ("max", "default", "max"),
 ];
 
@@ -373,19 +372,18 @@ pub fn effort_field(p: &Profile) -> Option<&'static str> {
     }
 }
 
-/// A search field's value as its serde name (`"fast"`, `"default"`, `"slowest"`, `"max"`).
-fn search_name<T: serde::Serialize>(v: T) -> String {
-    serde_json::to_value(v)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_default()
-}
-
 /// The (bc1_search, radius) pair `p` resolves to, as serde names.
-pub fn bc3_pair(p: &Profile) -> (String, String) {
+pub fn bc3_pair(p: &Profile) -> (&'static str, &'static str) {
     (
-        search_name(p.encoder.bc1_search),
-        search_name(p.encoder.bc45_search_radius),
+        match p.encoder.bc1_search {
+            Bc1Search::Fast => "fast",
+            Bc1Search::Default => "default",
+        },
+        match p.encoder.bc45_search_radius {
+            SearchRadius::Fast => "fast",
+            SearchRadius::Default => "default",
+            SearchRadius::Max => "max",
+        },
     )
 }
 
@@ -801,10 +799,10 @@ pub fn field_help(field: &str) -> Option<&'static str> {
         "encoder.channel_guard.r" | "encoder.channel_guard.g" | "encoder.channel_guard.b" => {
             GUARD_RGB_HOVER
         }
-        "encoder.bc45_search_radius" => "How long the encoder searches. On BC4 and BC5 it sets how widely it searches for endpoints: Fast a radius of 4, Default 5, Slowest 10. Max runs the Slowest search, then tries every endpoint pair near the block's values; it takes longer for a small gain.",
+        "encoder.bc45_search_radius" => "How long the encoder searches. On BC4 and BC5, Fast uses radius 4, Default 5. Max starts at radius 10 and tries every endpoint pair near the block's values.",
         "encoder.bc1_search" => "How long the encoder searches. On BC1 it sets the colour search: Fast takes a fraction of the time and is a little less exact; use it for previews.",
         "encoder.rdo" => RDO_HELP,
-        BC3_SEARCH => "How long the encoder searches. On BC3 it sets both the BC1 colour search and the BC4 alpha radius. Fast is quick and a little less exact, Slowest searches the alpha at radius 10, and Max also tries every alpha endpoint pair near the block's values.",
+        BC3_SEARCH => "How long the encoder searches. On BC3 it sets both the BC1 colour search and the BC4 alpha radius. Fast uses both fast searches. Max also tries every alpha endpoint pair near the block's values.",
         "header" => "The form of the DDS header. Auto writes a legacy header for BC1, BC3 and RGBA8 without the _SRGB tag, and the DX10 header for everything else.",
         "resize" => "Halves both sides once, twice or three times, while the longer side stays at or above the size floor.",
         "resize_relative_to" => "What Resize is measured from: this texture's own size, or the size of the set's map in a texture-set slot.",

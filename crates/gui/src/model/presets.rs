@@ -151,10 +151,7 @@ pub struct Row {
     pub subtype: Subtype,
     pub profile: Result<Profile, String>,
     pub base: Option<Profile>,
-    /// Note FM43: `profile` / `base` show `slowest` because the sub-type is BC6H and no layer above the hidden base set
-    /// the effort. The stored preset values are unchanged.
-    pub peak: bool,
-    pub base_peak: bool,
+    pub(crate) own_effort: Option<(&'static str, &'static str)>,
     /// Note NC9: `profile`'s `mips.filter` came from an unscoped layer (a `[defaults]` table) and `profile` may not use
     /// it, so its jobs use another filter (`policy::unscoped_filter_fallback`). The stored value is unchanged.
     pub filter_fallback: Option<FilterFallback>,
@@ -171,6 +168,7 @@ pub struct Branch {
     /// The canonical suffix or the alias, without '_'.
     pub suffix: String,
     pub alias: bool,
+    pub(crate) own_effort: Option<(&'static str, &'static str)>,
     /// What a file with this suffix gets (AP11): the row's document, then every rule a plan would apply to it in
     /// order (the chain's and the draft's, so a canonical suffix's branch under an alias's), this branch included.
     pub profile: Result<Profile, String>,
@@ -351,6 +349,11 @@ fn get_at<'a>(t: &'a toml::Table, path: &[&str]) -> Option<&'a toml::Value> {
 }
 
 impl PresetsModel {
+    fn preset_effort(layer: Option<&toml::Table>) -> Option<(&'static str, &'static str)> {
+        let id = get_at(layer?, &["encoder", "effort"])?.as_str()?;
+        super::labels::effort_choice("encoder.effort", id)
+    }
+
     pub fn new(dir: Option<PathBuf>, fallback: Target) -> PresetsModel {
         let mut m = PresetsModel {
             dir,
@@ -957,8 +960,6 @@ impl PresetsModel {
         let rows = Subtype::ALL
             .into_iter()
             .map(|st| {
-                // The layer that set the effort last, for the BC6H default (Note FM43).
-                let mut effort_from = None;
                 // Whether the layer that set `mips.filter` last is a `[defaults]` table (Note NC9).
                 let mut filter_unscoped = false;
                 let mut weighting_doc = None;
@@ -970,10 +971,7 @@ impl PresetsModel {
                         // `layers_of` gives every non-null `defaults` table first, then the sub-type tables.
                         let generic = all.iter().filter(|x| !x.defaults.is_null()).count();
                         let mut doc = Value::Object(Map::new());
-                        for (i, (source, patch)) in layers.iter().enumerate() {
-                            if patch.pointer("/encoder/effort").is_some() {
-                                effort_from = Some(source.clone());
-                            }
+                        for (i, (_, patch)) in layers.iter().enumerate() {
                             if patch.pointer("/mips/filter").is_some() {
                                 filter_unscoped = i < generic;
                             }
@@ -1009,22 +1007,8 @@ impl PresetsModel {
                     }
                     (Err(e), _) | (_, Err(e)) => Err(e.clone()),
                 };
-                // A rule that sets the effort is a layer above the base: branches then keep what the rules gave.
-                let rule_effort = rules
-                    .iter()
-                    .any(|r| r.overrides.pointer("/encoder/effort").is_some());
                 let finish =
                     |doc: Value| finish_profile(doc, target, st).map_err(|e| e.to_string());
-                let peak_of =
-                    |p: &mut Profile| engine::presets::bc6h_peak_default(p, effort_from.as_ref());
-                let finish_branch = |doc: Value| {
-                    finish(doc).map(|mut p| {
-                        if !rule_effort {
-                            peak_of(&mut p);
-                        }
-                        p
-                    })
-                };
                 let own_suffixes = self.suffixes(st);
                 let branches = own_suffixes
                     .iter()
@@ -1084,9 +1068,7 @@ impl PresetsModel {
                                     })
                             })
                             .and_then(|(_, _, i, _)| {
-                                layered(true, Some(*i))
-                                    .and_then(|(d, _)| finish_branch(d))
-                                    .ok()
+                                layered(true, Some(*i)).and_then(|(d, _)| finish(d)).ok()
                             });
                         // A rule that sets the filter is scoped: its filter is kept, never replaced (S-mips-13).
                         let rule_filter = rules.iter().any(|r| {
@@ -1097,7 +1079,7 @@ impl PresetsModel {
                         let unless_rule = rules.iter().any(|r| {
                             facts.applies(r) != Some(true) && may_change_filter(r, st, Some(&canon))
                         });
-                        let profile = with_own.and_then(|(d, _)| finish_branch(d));
+                        let profile = with_own.and_then(|(d, _)| finish(d));
                         let filter_fallback = profile
                             .as_ref()
                             .ok()
@@ -1110,8 +1092,9 @@ impl PresetsModel {
                             });
                         Branch {
                             overrides: own.map_or(0, |(_, _, _, t)| count_fields(t)),
+                            own_effort: Self::preset_effort(own.map(|(_, _, _, t)| *t)),
                             profile,
-                            inherited: layered(false, None).and_then(|(d, _)| finish_branch(d)),
+                            inherited: layered(false, None).and_then(|(d, _)| finish(d)),
                             weighting_inherited,
                             by_alpha,
                             filter_fallback,
@@ -1120,15 +1103,10 @@ impl PresetsModel {
                         }
                     })
                     .collect();
-                let (base, base_peak) = (!base.is_empty())
-                    .then(|| self.registry.effective_profile(&base, target, st).ok())
-                    .flatten()
-                    .map_or((None, false), |(p, on)| (Some(p), on));
-                let mut peak = false;
-                let profile = doc.and_then(finish).map(|mut p| {
-                    peak = peak_of(&mut p);
-                    p
-                });
+                let base = (!base.is_empty())
+                    .then(|| self.registry.profile(&base, target, st).ok())
+                    .flatten();
+                let profile = doc.and_then(finish);
                 let weighting_inherited = weighting_doc.and_then(|d| finish(d).ok());
                 // The row's profile applies no rule, so any rule that may reach this sub-type may change the outcome.
                 let unless_rule = rules.iter().any(|r| may_change_filter(r, st, None));
@@ -1146,8 +1124,7 @@ impl PresetsModel {
                     subtype: st,
                     profile,
                     base,
-                    peak,
-                    base_peak,
+                    own_effort: Self::preset_effort(self.scope(st, None)),
                     filter_fallback,
                     weighting_inherited,
                     branches,

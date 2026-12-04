@@ -1144,8 +1144,86 @@ fn noise(fx: &Fx, name: &str) {
         .unwrap();
 }
 
-/// Note LI (BC45-R13): each spelling of `encoder.bc45_search_radius` reaches the encoder. `fast`, `default` and
-/// `slowest` write rgbcx's radius 4, 5 and 10 (`slowest` is what `max` wrote before); `max` writes other bytes.
+#[test]
+fn convert_help_lists_canonical_effort_values() {
+    let o = Fx::new()
+        .sdc()
+        .args(["convert", "--help"])
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 0);
+    let help = text(&o.stdout);
+    for example in [
+        "encoder.effort=fast",
+        "encoder.bc1_search=default",
+        "encoder.bc45_search_radius=max",
+        "ultrafast, fast, default, max",
+    ] {
+        assert!(help.contains(example), "{example}: {help}");
+    }
+    for alias in ["veryfast", "basic", "veryslow", "slowest"] {
+        assert!(!help.contains(alias), "{alias}: {help}");
+    }
+}
+
+#[test]
+fn effort_spellings_resolve_and_encode_through_convert() {
+    let fx = Fx::new();
+    let mut next = lcg(137);
+    ImageBuffer::from_fn(32, 32, |_, _| Rgb([next(), next(), next()]))
+        .save(fx.p("in/textures/a/swatch.png"))
+        .unwrap();
+    let mut previous = BTreeMap::new();
+    for (input, canonical) in [
+        ("ultrafast", "ultrafast"),
+        ("fast", "fast"),
+        ("default", "default"),
+        ("max", "max"),
+        ("veryfast", "fast"),
+        ("basic", "fast"),
+        ("veryslow", "default"),
+        ("slowest", "default"),
+        ("slow", "default"),
+    ] {
+        let out = format!("out_{input}");
+        let o = fx.convert_to(
+            &out,
+            &[
+                "--set",
+                "subtype=diffuse",
+                "--set",
+                "format=bc7",
+                "--set",
+                "encoder.rdo=off",
+                "--set",
+                &format!("encoder.effort={input}"),
+            ],
+        );
+        assert_eq!(code(&o), 0, "{input}: {}", text(&o.stderr));
+        let log = std::fs::read_to_string(fx.p(&out).join("_sdc/manifest.jsonl")).unwrap();
+        let record: Value = serde_json::from_str(log.trim()).unwrap();
+        assert_eq!(record["profile"]["encoder"]["effort"], canonical, "{input}");
+        let bytes = std::fs::read(fx.p(&out).join("textures/a/swatch.dds")).unwrap();
+        if let Some(other) = previous.get(canonical) {
+            assert!(other == &bytes, "{input} must match {canonical}");
+        } else {
+            assert!(
+                previous.values().all(|other| other != &bytes),
+                "{canonical} must produce distinct DDS bytes"
+            );
+            previous.insert(canonical, bytes);
+        }
+    }
+    let o = fx.convert(&["--set", "encoder.effort=impossible"]);
+    assert_eq!(code(&o), 2);
+    assert!(
+        text(&o.stderr).contains("impossible"),
+        "{}",
+        text(&o.stderr)
+    );
+}
+
+/// The published radius spellings reach distinct searches. The legacy spelling resolves to Default.
 #[test]
 fn bc45_search_radius_spellings_reach_the_encoder() {
     let fx = Fx::new();
@@ -1160,7 +1238,7 @@ fn bc45_search_radius_spellings_reach_the_encoder() {
     let spellings = [
         ("fast", Some(4)),
         ("default", Some(5)),
-        ("slowest", Some(10)),
+        ("slowest", None),
         ("max", None),
     ];
     // Each spelling with an rgbcx radius checks its payload (64 BC4 blocks) against the pin of rgbcx's bytes, written
@@ -1198,7 +1276,12 @@ fn bc45_search_radius_spellings_reach_the_encoder() {
             .collect();
         assert_eq!(records.len(), 1, "{spelling}: {manifest}");
         assert_eq!(
-            records[0]["profile"]["encoder"]["bc45_search_radius"], spelling,
+            records[0]["profile"]["encoder"]["bc45_search_radius"],
+            if spelling == "slowest" {
+                "default"
+            } else {
+                spelling
+            },
             "{spelling}"
         );
         let dds = std::fs::read_dir(fx.p(&out).join("textures/a"))
@@ -1216,7 +1299,9 @@ fn bc45_search_radius_spellings_reach_the_encoder() {
         }
         payloads.insert(spelling, payload);
     }
-    assert_ne!(payloads["max"], payloads["slowest"]);
+    assert_eq!(payloads["slowest"], payloads["default"]);
+    assert_ne!(payloads["fast"], payloads["default"]);
+    assert_ne!(payloads["max"], payloads["default"]);
     pins.finish(&want_pins);
 }
 

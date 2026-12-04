@@ -1,13 +1,16 @@
 //! The preset creator (Note AM, owner design §2): a centre-column tab, or its own window when popped out (Note FB7).
 //! Drawing only: every edit is collected and applied to the `PresetsModel` after the view is drawn.
 use super::columns::RED;
-use super::settings_panel::{combo_for, options_of, subtype_label, weighting_combo, Options};
+use super::settings_panel::{
+    effort_value, options_of, picker_options, subtype_label, weighting_combo, Options,
+};
 use crate::look::Combo036 as _;
 use crate::model::fields::{
     encoding_options, field_hidden, field_lock, filter_option_lock, format_label, is_cutout,
     weighting_value, weighting_writes, FieldView, BC1_ALPHA_HOVER, BC1_WEIGHTING,
     BC1_WEIGHTING_LABEL, BC1_WEIGHTING_OPTIONS, PERCEPTUAL_HOVER,
 };
+use crate::model::labels::effort_choice;
 use crate::model::presets::{
     is_data, layout, PresetsModel, Row, FAMILIES, FILL_ROLES, ORM_EXAMPLE, SWIZZLE_SOURCES,
 };
@@ -646,7 +649,7 @@ pub fn field_options(field: &str, t: Target, p: &Profile) -> Options {
     }
 }
 
-fn label_of(opts: &Options, v: &Value) -> String {
+fn label_of(opts: &[(Value, String)], v: &Value) -> String {
     opts.iter().find(|(o, _)| o == v).map_or_else(
         || v.to_string().trim_matches('"').to_string(),
         |(_, l)| l.clone(),
@@ -672,8 +675,19 @@ fn field_row(
     let st = row.subtype;
     let t = pm.target;
     let l = ui.label(label);
-    let opts = field_options(field, t, p);
-    let cur = value_of(p, field);
+    let opts = if field == "encoder.effort" {
+        picker_options(field, t, p).unwrap_or_default()
+    } else {
+        std::borrow::Cow::Owned(field_options(field, t, p))
+    };
+    let effort = field == "encoder.effort";
+    let value;
+    let cur = if effort {
+        effort_value(p.encoder.effort)
+    } else {
+        value = value_of(p, field);
+        &value
+    };
     let lock = field_lock(t, p, field);
     // Note NC9: a filter an unscoped layer set that this type may not use shows what its jobs use instead, qualified
     // when a rule the shown profile leaves out may change that for some files; the stored value and the options' own
@@ -690,12 +704,12 @@ fn field_row(
     } else {
         None
     };
-    let shown_opts: std::borrow::Cow<'_, Options> = match fallback {
+    let shown_opts = match fallback {
         Some(f) => {
-            let mut o = opts.clone();
+            let mut o = opts.to_vec();
             let to_label = label_of(&opts, &json!(f.to));
             for (v, l) in &mut o {
-                if *v == cur {
+                if v == cur {
                     *l = if f.unless_rule {
                         format!("{l} ({to_label} unless a rule applies)")
                     } else {
@@ -705,29 +719,35 @@ fn field_row(
             }
             std::borrow::Cow::Owned(o)
         }
-        None => std::borrow::Cow::Borrowed(&opts),
+        None => std::borrow::Cow::Borrowed(opts.as_ref()),
     };
+    let own_effort = if effort {
+        scope.map_or(row.own_effort, |suffix| {
+            row.branches
+                .iter()
+                .find(|b| b.suffix == suffix)
+                .and_then(|b| b.own_effort)
+        })
+    } else {
+        None
+    };
+    let raw_label = own_effort
+        .filter(|(id, _)| cur.as_str() == Some(*id))
+        .map(|(_, label)| egui::RichText::new(label));
     let r = ui.add_enabled_ui(lock.is_none(), |ui| {
-        let (v, c) = combo_for(
+        let (v, c) = super::settings_panel::combo_locked(
             field,
             ui,
             egui::Id::unique(("preset-field", st, scope, field)),
-            &cur,
+            cur,
             &shown_opts,
-            false,
+            raw_label,
+            |_| None,
         );
         (v, c.labelled_by(l.id))
     });
-    // Note FM43: Slowest on a BC6H row that sets no effort is the engine's default, not a stored value.
-    let default_effort = field == "encoder.effort"
-        && scope.is_none()
-        && row.peak
-        && !own_value(pm, st, scope, field);
     if let Some(why) = lock {
         r.response.on_disabled_hover_text(why);
-    } else if default_effort {
-        r.response
-            .on_hover_text("BC6H default: no preset sets the effort, so BC6H encodes at slowest (the peak-preserving mode). Pick Very slow for the plain mode, except on non-PBR colour with sRGB content, where a mip with no value above 1.0 gets the same search at both.");
     } else if let Some(f) = fallback {
         r.response.on_hover_ui(|ui| {
             let to = label_of(&opts, &json!(f.to));
@@ -748,14 +768,21 @@ fn field_row(
         acts.push(set(st, scope, field, v));
     }
     let (h, name) = hint_profile(row, scope);
-    let mut shown = h.map(|b| label_of(&opts, &value_of(b, field)));
-    if field == "encoder.effort" && scope.is_none() && row.base_peak {
-        shown = shown.map(|s| format!("{s} (BC6H default)"));
-    }
-    hint(ui, name, shown);
-    reset(ui, own_value(pm, st, scope, field), || {
-        acts.push(clear(st, scope, field))
+    let shown = h.map(|b| {
+        if effort {
+            let id = effort_value(b.encoder.effort).as_str().unwrap();
+            effort_choice(field, id).unwrap().1.to_owned()
+        } else {
+            label_of(&opts, &value_of(b, field))
+        }
     });
+    hint(ui, name, shown);
+    let edited = if effort {
+        own_effort.is_some()
+    } else {
+        own_value(pm, st, scope, field)
+    };
+    reset(ui, edited, || acts.push(clear(st, scope, field)));
     ui.end_row();
 }
 

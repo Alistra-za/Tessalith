@@ -309,9 +309,8 @@ fn perceptual_keeps_its_lock_and_the_row_is_bc7_only() {
     );
 }
 
-/// FM43: a BC6H texture shows Effort `Slowest` (the default), and the dropdown still lists `Veryslow` and `Slowest`.
 #[test]
-fn the_bc6h_effort_dropdown_still_offers_veryslow() {
+fn the_bc6h_effort_dropdown_shares_the_visible_ladder() {
     let d = tempfile::tempdir().unwrap();
     let mut m = ready(d.path());
     m.set_field(ROCK, "subtype", json!("hdr_sky"));
@@ -321,19 +320,16 @@ fn the_bc6h_effort_dropdown_still_offers_veryslow() {
     m.select_item(ROCK);
     let mut h = harness(m);
     h.run();
-    // The Effort combo has no accessible name of its own (its row label is a neighbour); a combo's text is its value.
-    {
-        let combos: Vec<_> = h
-            .query_all_by_role(Role::ComboBox)
-            .filter(|n| n.accesskit_node().value().as_deref() == Some("Slowest"))
-            .collect();
-        assert_eq!(combos.len(), 1, "the Effort combo shows Slowest");
-        combos[0].click();
-    }
+    let combo = h.get_by_role_and_label(Role::ComboBox, "Effort");
+    assert_eq!(combo.accesskit_node().value().as_deref(), Some("Default"));
+    combo.click();
     h.run();
-    h.get_by_label("Very slow");
-    assert!(h.query_all_by_label("Slowest").count() >= 1);
-    assert!(h.query_by_label("Veryslow").is_none());
+    let combo = h.get_by_role_and_label(Role::ComboBox, "Effort");
+    let labels: Vec<_> = combo
+        .query_all_by_role(Role::Button)
+        .filter_map(|n| n.accesskit_node().label())
+        .collect();
+    assert_eq!(labels, ["Fast", "Default", "Max"]);
 }
 
 /// Fix round 1, M1: leaving BC7 drops the texture's own weighting, so no hidden value keeps warning.

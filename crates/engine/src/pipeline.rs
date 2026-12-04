@@ -936,16 +936,18 @@ pub(crate) fn commit_check(
     cancel: &CancelToken,
     manifest: &Manifest,
 ) -> Result<(), FileError> {
-    let mut record: ManifestRecord = serde_json::from_value(entry.raw.clone())
-        .map_err(|e| fail(Stage::Validate)(e.to_string()))?;
-    record.validation = report.summary.clone();
-    record.ts = now_rfc3339();
+    let mut record = entry.raw.clone();
+    let fields = record
+        .as_object_mut()
+        .ok_or_else(|| fail(Stage::Validate)("manifest record is not an object".into()))?;
+    fields.insert("validation".into(), serde_json::json!(&report.summary));
+    fields.insert("ts".into(), now_rfc3339().into());
     if cancel.is_cancelled() {
         return Err(FileError::Cancelled);
     }
     check_output_stamp(job, entry)?;
     manifest
-        .append(&record)
+        .append_raw(&record)
         .map_err(|e| fail(Stage::Validate)(format!("manifest {}: {e}", manifest.path().display())))
 }
 

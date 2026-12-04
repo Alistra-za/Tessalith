@@ -151,21 +151,23 @@ pub const LEGEND: [&str; 18] = [
     "Empty slots: the letters shown while you drag have no file yet.",
 ];
 
-/// The Effort choice for an `Effort` id (`ultrafast` ... `max`), as the combo and the presets editor show it.
-pub fn effort_label(id: &str) -> &'static str {
-    match id {
-        "ultrafast" => "Ultra fast",
-        "veryfast" => "Very fast",
-        "fast" => "Fast",
-        "basic" => "Basic",
-        "veryslow" => "Very slow",
-        "slowest" => "Slowest",
-        "max" => "Max",
-        other => {
-            debug_assert!(false, "no label for the effort id {other:?}");
-            "Unknown effort"
+/// Canonical id and display label for an Effort field, including legacy input spellings.
+pub fn effort_choice(field: &str, id: &str) -> Option<(&'static str, &'static str)> {
+    Some(match (field, id) {
+        ("encoder.effort", "ultrafast") => ("ultrafast", "Ultra fast"),
+        ("encoder.effort", "fast" | "veryfast" | "basic") => ("fast", "Fast"),
+        ("encoder.effort", "default" | "veryslow" | "slowest" | "slow") => ("default", "Default"),
+        ("encoder.bc45_search_radius", "default" | "slowest") => ("default", "Default"),
+        ("encoder.effort" | "encoder.bc45_search_radius" | super::fields::BC3_SEARCH, "max") => {
+            ("max", "Max")
         }
-    }
+        (
+            "encoder.bc1_search" | "encoder.bc45_search_radius" | super::fields::BC3_SEARCH,
+            "fast",
+        ) => ("fast", "Fast"),
+        ("encoder.bc1_search" | super::fields::BC3_SEARCH, "default") => ("default", "Default"),
+        _ => return None,
+    })
 }
 
 /// The green-convention words, shared by the single panel and the bulk Green row.

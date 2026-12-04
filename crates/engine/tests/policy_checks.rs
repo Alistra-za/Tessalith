@@ -369,7 +369,7 @@ fn effort_max_plans_cleanly() {
     );
     assert_eq!(j.profile.encoder.effort, Effort::Max);
     assert!(!codes(&j).contains(&Code::CfgInvalid), "{:?}", j.warnings);
-    // The level maps to bc7e's level 7 and puts BC6H on the max peak level, one above `slowest`'s peak-preserving
+    // The level maps to bc7e's level 7 and puts BC6H on the max peak level, one above Default's peak-preserving
     // mode (Note FF).
     assert_eq!(
         engine::encode::bc7_level(Effort::Max),
@@ -380,7 +380,7 @@ fn effort_max_plans_cleanly() {
         engine::encode::Bc6hRoute::MaxPeak
     );
     assert_eq!(
-        engine::encode::bc6h_level(Effort::Slowest),
+        engine::encode::bc6h_level(Effort::Default),
         engine::encode::Bc6hRoute::Ispc(encoders_sys::Bc6hLevel::VeryslowPeak)
     );
 }

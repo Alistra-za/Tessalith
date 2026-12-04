@@ -253,7 +253,7 @@ fn exact_opaque_covers_rotated_mode4_and_mode5_on_opaque_noise() {
     let mut p = profile(Subtype::ComplexMaterial);
     p.alpha.policy = AlphaPolicy::Remove;
     p.encoder.perceptual = false; // modes 4/5 are only tried for opaque blocks without perceptual
-    p.encoder.effort = Effort::Veryslow;
+    p.encoder.effort = Effort::Default;
     assert!(p.alpha.exact_opaque);
     let raw_params = encoders_sys::Bc7Params {
         level: bc7_level(p.encoder.effort),
@@ -599,14 +599,13 @@ fn with_radius(mut p: Profile, r: &str) -> Profile {
     p
 }
 
-/// Note LI: `max` runs the pair search, `slowest` is rgbcx's radius 10 (what `max` wrote before).
+/// The Max endpoint pair search, the historical radius-10 pin and the alias to radius 5.
 #[test]
-fn max_routes_to_the_pair_search_and_slowest_keeps_radius_10() {
+fn max_routes_to_the_pair_search_and_slowest_aliases_default() {
     let px = noise(32, 32, 0x5EA7_C0DE_0000_0001);
     let input = EncoderInput::Ldr(px.clone());
     let blocks = encoders_sys::gather_blocks(&px, 32, 32);
-    // `slowest`'s output against the pin of rgbcx's radius 10 (written while it was also compared with the vendored
-    // C++); `max` keeps its Rust reference.
+    // Keep the original kernel pin independently of the public radius selector.
     let mut pins = Pins::open(
         &pins::test_dir("encode"),
         "max_routes_to_the_pair_search_and_slowest_keeps_radius_10",
@@ -632,11 +631,29 @@ fn max_routes_to_the_pair_search_and_slowest_keeps_radius_10() {
         p.format = fmt;
         let perceptual = p.encoder.perceptual;
         let max = encode(&input, 32, 32, &with_radius(p.clone(), "max"));
-        let slowest = encode(&input, 32, 32, &with_radius(p, "slowest"));
+        let alias = encode(&input, 32, 32, &with_radius(p.clone(), "slowest"));
+        assert!(
+            alias == encode(&input, 32, 32, &with_radius(p, "default")),
+            "{fmt:?}: slowest aliases Default"
+        );
+        let mut radius10 = Vec::with_capacity(max.len());
         let bs = fmt.block_bytes().unwrap();
         assert_eq!(max.len(), blocks.len() / 16 * bs);
         for (i, src) in blocks.chunks(16).enumerate() {
             let src: &[[u8; 4]; 16] = src.try_into().unwrap();
+            let historical = match fmt {
+                Format::Bc4 => bcenc::bc4_encode_block(src, 0, 10).to_vec(),
+                Format::Bc5 => bcenc::bc5_encode_block(src, 10).to_vec(),
+                _ => bcenc::bc3_encode_block_with(
+                    src,
+                    10,
+                    std::num::NonZeroU8::new(128).unwrap(),
+                    perceptual,
+                    bcenc::Bc1Search::Default,
+                )
+                .to_vec(),
+            };
+            radius10.extend(historical);
             let want_max: Vec<u8> = match fmt {
                 Format::Bc4 => bcenc::bc4_encode_block_max(src, 0).to_vec(),
                 Format::Bc5 => bcenc::bc5_encode_block_max(src).to_vec(),
@@ -654,13 +671,17 @@ fn max_routes_to_the_pair_search_and_slowest_keeps_radius_10() {
                 "{fmt:?} max block {i}"
             );
         }
+        assert_ne!(
+            radius10, alias,
+            "{fmt:?}: the fixture distinguishes radius 5 and 10"
+        );
         pins.check(
             &slowest_key(fmt, perceptual),
-            &slowest,
+            &radius10,
             (blocks.len() / 16) as u64,
         );
         assert_ne!(
-            max, slowest,
+            max, radius10,
             "{fmt:?}: the fixture must tell Max from Slowest"
         );
     }
@@ -758,23 +779,21 @@ fn cancellation_stops_the_level() {
 
 #[test]
 fn effort_and_radius_mappings() {
-    assert_eq!(
-        bc7_level(Effort::Veryslow),
-        encoders_sys::Bc7Level::Veryslow
-    );
-    assert_eq!(
-        bc6h_level(Effort::Veryslow),
-        Bc6hRoute::Ispc(encoders_sys::Bc6hLevel::Veryslow)
-    );
-    // Slowest uses the ISPC peak-preserving mode. Max adds the Rust pass.
-    assert_eq!(
-        bc6h_level(Effort::Slowest),
-        Bc6hRoute::Ispc(encoders_sys::Bc6hLevel::VeryslowPeak)
-    );
-    assert_eq!(bc6h_level(Effort::Max), Bc6hRoute::MaxPeak);
+    use encoders_sys::{Bc6hLevel as H, Bc7Level as L};
+
+    // Hand values from the effort ladder, with native kernel names.
+    for (token, bc7, bc6h) in [
+        ("ultrafast", L::Ultrafast, Bc6hRoute::Ispc(H::Veryfast)),
+        ("fast", L::Basic, Bc6hRoute::Ispc(H::Basic)),
+        ("default", L::Veryslow, Bc6hRoute::Ispc(H::VeryslowPeak)),
+        ("max", L::Max, Bc6hRoute::MaxPeak),
+    ] {
+        let effort = serde_json::from_value(serde_json::json!(token)).unwrap();
+        assert_eq!(bc7_level(effort), bc7, "{token}");
+        assert_eq!(bc6h_level(effort), bc6h, "{token}");
+    }
     assert_eq!(radius(SearchRadius::Default), 5);
     assert_eq!(radius(SearchRadius::Max), 10);
-    assert_eq!(radius(SearchRadius::Slowest), 10);
     assert_eq!(radius(SearchRadius::Fast), 4);
 }
 
@@ -786,8 +805,8 @@ fn bc6h_profile(st: Subtype, e: Effort) -> Profile {
     p
 }
 
-/// Notes NC4 and NG. Veryslow, Slowest and Max take the value route on sRGB-encoded mips whose RGB halves
-/// stay at or below 1.0. RGB above that threshold and linear storage use the effort's fallback route.
+/// Notes NC4 and NG. Default and Max take the value route on sRGB-encoded mips whose RGB halves
+/// stay at or below 1.0.
 #[test]
 fn bc6h_level_for_picks_the_value_level_for_in_range_encoded_colour() {
     use encoders_sys::Bc6hLevel as L;
@@ -807,12 +826,9 @@ fn bc6h_level_for_picks_the_value_level_for_in_range_encoded_colour() {
     let ispc = Bc6hRoute::Ispc;
     for (e, value, fallback) in [
         (Effort::Ultrafast, ispc(L::Veryfast), ispc(L::Veryfast)),
-        (Effort::Veryfast, ispc(L::Veryfast), ispc(L::Veryfast)),
-        (Effort::Fast, ispc(L::Fast), ispc(L::Fast)),
-        (Effort::Basic, ispc(L::Basic), ispc(L::Basic)),
-        (Effort::Veryslow, ispc(L::VeryslowValue), ispc(L::Veryslow)),
+        (Effort::Fast, ispc(L::Basic), ispc(L::Basic)),
         (
-            Effort::Slowest,
+            Effort::Default,
             ispc(L::VeryslowValue),
             ispc(L::VeryslowPeak),
         ),
@@ -849,20 +865,20 @@ fn bc6h_level_for_picks_the_value_level_for_in_range_encoded_colour() {
     }
 }
 
-/// Note NC4: the level is chosen per mip in `encode_level`. A 32 x 32 float glow at Slowest (tent, three levels) has
+/// Note NC4: the level is chosen per mip in `encode_level`. A 32 x 32 float glow at Default (tent, three levels) has
 /// one texel at linear 1.5 (stored about 1.19) over mid-tones, so its base holds a half above 1.0 and its two lower
 /// mips do not. Each level's payload equals an encode of that level's halves at the level it needs: `VeryslowPeak` for
 /// the base, `VeryslowValue` below. On every level the two give different bytes, so a whole-file choice either way
-/// fails. At Max the same chain takes `MaxPeak` and `MaxValue`, and Slowest's payloads are the ones above.
+/// fails. At Max the same chain takes `MaxPeak` and `MaxValue`, and Default's payloads are the ones above.
 #[test]
 fn a_mixed_range_chain_uses_the_level_each_mip_needs() {
     use encoders_sys::Bc6hLevel as L;
-    let slowest = mixed_chain_payloads(Effort::Slowest, L::VeryslowPeak, L::VeryslowValue);
+    let default = mixed_chain_payloads(Effort::Default, L::VeryslowPeak, L::VeryslowValue);
     let max = mixed_chain_payloads(Effort::Max, L::VeryslowPeak, L::MaxValue);
-    // Max's levels are new bytes: no mip of Max's chain may be the Slowest payload on every mip.
+    // Max's levels are new bytes: no mip of Max's chain may be the Default payload on every mip.
     assert!(
-        slowest.iter().zip(&max).any(|(a, b)| a != b),
-        "Max writes Slowest's chain"
+        default.iter().zip(&max).any(|(a, b)| a != b),
+        "Max writes Default's chain"
     );
 }
 
@@ -1807,14 +1823,14 @@ fn rmaos_keeps_flat_metal_exact() {
 
 /// Note LR (LR8): `complex_material` keeps A (exact opaque) and guards G. With alpha 255 every decoded alpha is 255;
 /// G = 255 is exact in every block (the forced p-bit 1 decodes it), and G = 0 in every block whose mode is not 6,
-/// where the forced p-bits may lose it (A wins, BC7-C4). The resolved effort is `sdc-base`'s veryslow, which has
+/// where the forced p-bits may lose it (A wins, BC7-C4). The resolved effort is `sdc-base`'s Default, which has
 /// p-bit-free opaque modes, so few or no mode-6 blocks are expected; the counts are printed.
 #[test]
 fn complex_material_keeps_alpha_and_flat_metal() {
     let p = profile(Subtype::ComplexMaterial);
     assert_eq!(p.format, Format::Bc7);
     assert!(p.alpha.exact_opaque);
-    assert_eq!(p.encoder.effort, Effort::Veryslow);
+    assert_eq!(p.encoder.effort, Effort::Default);
     for g in [0u8, 255] {
         let px = xc_fixture(EXACT_SEED, [None, Some(g), None]);
         let out = encode(&EncoderInput::Ldr(px), 64, 64, &p);
@@ -2124,11 +2140,8 @@ fn zero_m_run(a: bool) -> (Vec<String>, usize, usize) {
     let (mut bad, mut zero, mut flat) = (vec![], 0, 0);
     for effort in [
         Effort::Ultrafast,
-        Effort::Veryfast,
         Effort::Fast,
-        Effort::Basic,
-        Effort::Veryslow,
-        Effort::Slowest,
+        Effort::Default,
         Effort::Max,
     ] {
         let p = zero_m_profile(effort, a);
@@ -2186,12 +2199,7 @@ fn alpha_zero_m_with_a_off_keeps_alpha_and_g() {
         bad.len(),
         &bad[..bad.len().min(6)]
     );
-    for effort in [
-        Effort::Ultrafast,
-        Effort::Basic,
-        Effort::Veryslow,
-        Effort::Max,
-    ] {
+    for effort in [Effort::Ultrafast, Effort::Default, Effort::Max] {
         let (on, off) = (zero_m_profile(effort, true), zero_m_profile(effort, false));
         let work = preprocess(alpha_zero_m(false), &on);
         for level in build_chain(&work, &on).iter() {

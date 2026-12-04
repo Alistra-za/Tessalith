@@ -251,6 +251,10 @@ pub struct BatchArgs {
     pub config: Option<PathBuf>,
     /// Field override: field=value, subtype:<id>.field=value, file:<glob>.field=value. `set:<id>.shader=<shader>`
     /// picks a set's shader (ids as `inspect` prints them after `set`).
+    ///
+    /// Use `--set encoder.effort=fast` (ultrafast, fast, default, max),
+    /// `--set encoder.bc1_search=default` (fast, default),
+    /// `--set encoder.bc45_search_radius=max` (fast, default, max).
     #[arg(long = "set")]
     pub set: Vec<String>,
     #[arg(long, value_enum, default_value = "none")]

@@ -401,12 +401,9 @@ fn the_presets_tab_has_no_project_block() {
         .is_none());
 }
 
-/// Note FM43: the editor shows the effort a BC6H sub-type encodes at (Slowest) and says it is the default, without
-/// storing it; a stored Veryslow shows as itself.
 #[test]
-fn the_editor_shows_the_bc6h_default_effort_and_says_why() {
+fn the_editor_resolves_default_effort_and_keeps_explicit_choices() {
     use engine::config::{Effort, Subtype};
-    use sdc_gui::ui::settings_panel::subtype_label;
     let mut m = AppModel::placeholder(GuiSettings::default());
     m.open_presets();
     m.presets_model().select("cs-quality");
@@ -416,36 +413,124 @@ fn the_editor_shows_the_bc6h_default_effort_and_says_why() {
     for st in [Subtype::PbrEmissive, Subtype::HdrSky] {
         let row = pm.row(st).unwrap();
         let (p, base) = (row.profile.as_ref().unwrap(), row.base.as_ref().unwrap());
-        assert_eq!(p.encoder.effort, Effort::Slowest, "{st:?}");
-        assert_eq!(base.encoder.effort, Effort::Slowest, "{st:?}");
-        assert!(row.peak && row.base_peak, "{st:?}");
+        assert_eq!(p.encoder.effort, Effort::Default, "{st:?}");
+        assert_eq!(base.encoder.effort, Effort::Default, "{st:?}");
         assert_eq!(pm.field(st, "encoder.effort"), None, "stored value");
     }
     let d = pm.row(Subtype::Diffuse).unwrap();
-    assert_eq!(d.profile.as_ref().unwrap().encoder.effort, Effort::Veryslow);
-    assert!(!d.peak && !d.base_peak);
+    assert_eq!(d.profile.as_ref().unwrap().encoder.effort, Effort::Default);
     assert_eq!(pm.toml_text(), before, "showing the default stores nothing");
     // A stored effort is the user's choice, not the default.
     pm.set_field(
         Subtype::PbrEmissive,
         "encoder.effort",
-        serde_json::json!("veryslow"),
+        serde_json::json!("basic"),
     );
+    let row = pm.row(Subtype::PbrEmissive).unwrap();
+    assert_eq!(row.profile.as_ref().unwrap().encoder.effort, Effort::Fast);
+    pm.clear_field(Subtype::PbrEmissive, "encoder.effort");
     let row = pm.row(Subtype::PbrEmissive).unwrap();
     assert_eq!(
         row.profile.as_ref().unwrap().encoder.effort,
-        Effort::Veryslow
+        Effort::Default
     );
-    assert!(!row.peak && row.base_peak);
-    pm.clear_field(Subtype::PbrEmissive, "encoder.effort");
-    assert!(pm.row(Subtype::PbrEmissive).unwrap().peak);
-    // The row says why.
+}
+
+#[test]
+fn preset_effort_pickers_keep_hidden_and_legacy_layer_values() {
+    use eframe::egui::accesskit::Role;
+    use engine::config::Subtype;
+    use serde_json::json;
+
+    const FIELD: &str = "encoder.effort";
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("effort-layer.toml");
+    std::fs::write(
+        &path,
+        r#"schema_version = 1
+id = "effort-layer"
+version = "1.0.0"
+base = "cs-quality"
+
+[subtypes.diffuse.encoder]
+effort = "veryslow" # hand-written
+"#,
+    )
+    .unwrap();
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    m.user_presets = Some(d.path().to_path_buf());
+    m.open_presets();
+    let pm = m.presets_model();
+    pm.select("effort-layer");
+    pm.set_branch_field(Subtype::Diffuse, "d", FIELD, json!("ultrafast"));
+    pm.save().unwrap();
+
     let mut h = harness(m);
     h.run();
-    h.get_by_label_contains(&format!("{} —", subtype_label(Subtype::PbrEmissive)))
+    collapse_pbr(&mut h);
+    h.get_by_label("Diffuse — BC7 · linear").click();
+    h.run();
+    let row = h.get_by_role_and_label(Role::ComboBox, "Effort");
+    assert_eq!(row.accesskit_node().value().as_deref(), Some("Default"));
+    row.click();
+    h.run();
+    let row = h.get_by_role_and_label(Role::ComboBox, "Effort");
+    let choices = |n: &egui_kittest::Node<'_>| -> Vec<String> {
+        n.query_all_by_role(Role::Button)
+            .filter_map(|n| n.accesskit_node().label())
+            .collect()
+    };
+    assert_eq!(choices(&row), ["Fast", "Default", "Max"]);
+    h.key_press(eframe::egui::Key::Escape);
+    h.run();
+    h.get_by_label("_d — BC7 · linear (overrides 1)").click();
+    h.run();
+    let branch = h
+        .query_all_by_role_and_label(Role::ComboBox, "Effort")
+        .find(|n| n.accesskit_node().value().as_deref() == Some("Ultra fast"))
+        .expect("the raw branch value is labeled");
+    let branch_rect = branch.rect();
+    branch.click();
+    h.run();
+    let branch = h
+        .query_all_by_role_and_label(Role::ComboBox, "Effort")
+        .find(|n| n.rect() == branch_rect)
+        .unwrap();
+    assert_eq!(choices(&branch), ["Fast", "Default", "Max"]);
+    h.key_press(eframe::egui::Key::Escape);
+    h.run();
+    let pm = h.state_mut().presets_model();
+    pm.set_field(Subtype::Diffuse, "resize", json!("half"));
+    pm.save().unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains(r#"effort = "veryslow" # hand-written"#),
+        "{text}"
+    );
+    pm.select("effort-layer");
+    assert_eq!(pm.field(Subtype::Diffuse, FIELD), Some(json!("veryslow")));
+    assert_eq!(
+        pm.branch_field(Subtype::Diffuse, "d", FIELD),
+        Some(json!("ultrafast"))
+    );
+    h.run();
+    h.query_all_by_role_and_label(Role::ComboBox, "Effort")
+        .find(|n| n.accesskit_node().value().as_deref() == Some("Ultra fast"))
+        .unwrap()
         .click();
     h.run();
-    h.get_by_label_contains("base: Slowest (BC6H default)");
+    h.query_all_by_role_and_label(Role::ComboBox, "Effort")
+        .find(|n| n.accesskit_node().value().as_deref() == Some("Ultra fast"))
+        .unwrap()
+        .get_by_role_and_label(Role::Button, "Max")
+        .click();
+    h.run();
+    let pm = h.state_mut().presets_model();
+    assert_eq!(
+        pm.branch_field(Subtype::Diffuse, "d", FIELD),
+        Some(json!("max"))
+    );
+    assert_eq!(pm.field(Subtype::Diffuse, FIELD), Some(json!("veryslow")));
 }
 
 /// Note NC9: `cs-max` sets Kaiser in `[defaults]`; a normal map cannot use it, so every Normal job falls back to box.

@@ -1740,14 +1740,12 @@ fn preview_approval(
 ///   BC1/BC3/BC4/BC5, the bc7e fixes only for BC7), a BC1/BC3 `bc1_model` other than [`BC1_ENCODE_ID`], or a
 ///   recorded `rdo` different from the job's expected ID or absence of an ID (Note LP). With `ev` (the run's
 ///   `--ev` scope covers the output) `Stale`, else kept (`older_encode`).
-/// - The profile: the same hash changes nothing, except a `max` record of engine 3.0.0 or older, or of unknown
-///   version, against a job at `max` on a format that reads the radius (Note LI4). Else the record's own profile
-///   (`raw["profile"]`, which must hash to its `profile_sha256`) with the job's three quality targets
-///   (`encoder.effort`, `encoder.bc45_search_radius`, `encoder.bc1_search`) must hash as the job's profile, or `Stale`
-///   (format, weighting or any other field changed); then a target that rose for the job's format is `Stale` and one
-///   that fell keeps it (`lower_target`). In that comparison such an old `max` record counts as `slowest`.
+/// - The profile is authenticated with its recorded tokens when the hashes differ. Only comparable quality targets
+///   can be kept. A target rise is stale and a drop sets `lower_target`.
+/// - Legacy BC7 and BC6H routes set `older_encode` (Note ??), including equal-hash Fast records. The old radius-10
+///   interpretation of `max` also applies at equal hashes (Note LI4).
 ///
-/// Neither flag: `Current`. The engine version is read only for that `max` rule; the record's `isa` is not compared.
+/// Neither flag gives `Current`. The record's `isa` is irrelevant to currency.
 pub(crate) fn currency(
     e: &ManifestEntry,
     job: &ResolvedJob,
@@ -1829,9 +1827,14 @@ fn currency_with(
     if older_encode && ev {
         return Currency::Stale;
     }
-    let Some(lower_target) = target_fell(e, &job.profile) else {
+    let Some(targets) = profile_targets(e, &job.profile) else {
         return Currency::Stale;
     };
+    let older_encode = older_encode || targets.older_route;
+    let lower_target = targets.lower_target;
+    if older_encode && ev {
+        return Currency::Stale;
+    }
     if older_encode || lower_target {
         Currency::Kept {
             older_encode,
@@ -1842,50 +1845,120 @@ fn currency_with(
     }
 }
 
-/// [`currency`]'s profile step: `Some(false)` when the record's profile is the job's or differs only in a quality
-/// target that no format reads or that stayed level, `Some(true)` when a target fell (and none rose), `None` (stale)
-/// otherwise, an unreadable or self-inconsistent record included. Equal hashes return `Some(false)` at once, except
-/// for a job at `max` on a format that reads the radius (BC3, BC4, BC5) against a record not known to be newer than
-/// 3.0.0 (Note LI4): that record reads as `slowest`, so it is stale. When the hashes differ, the rank comparison reads
-/// such a record's radius as `slowest` too (`recorded_radius`).
-fn target_fell(e: &ManifestEntry, p: &Profile) -> Option<bool> {
+struct ProfileTargets {
+    older_route: bool,
+    lower_target: bool,
+}
+
+/// A comparable profile with no target rise. Matching hashes avoid reading the stored Profile.
+fn profile_targets(e: &ManifestEntry, p: &Profile) -> Option<ProfileTargets> {
     let now = profile_sha256(p).ok()?;
-    // Equal hashes mean equal radii, so an old or undated `max` record against a job at `max` must not return here.
-    let max_was_slowest = radius_rank(p.format, p.encoder.bc45_search_radius).is_some()
-        && p.encoder.bc45_search_radius == SearchRadius::Max
-        && old_max(e);
-    if now == e.profile_sha256 && !max_was_slowest {
-        return Some(false);
+    let f = p.format;
+    let new = &p.encoder;
+    if now == e.profile_sha256 {
+        if new.bc45_search_radius == SearchRadius::Max
+            && radius_rank(f, SearchRadius::Max).is_some()
+            && old_max(e)
+        {
+            return None;
+        }
+        return Some(ProfileTargets {
+            older_route: new.effort == Effort::Fast && legacy_fast(e, f),
+            lower_target: false,
+        });
     }
-    let mut was: Profile = serde_json::from_value(e.raw.get("profile")?.clone()).ok()?;
-    if profile_sha256(&was).ok()? != e.profile_sha256 {
+
+    let raw = e.raw.get("profile")?;
+    let encoder = raw.get("encoder")?;
+    let effort = encoder.get("effort")?.as_str()?;
+    let radius = encoder.get("bc45_search_radius")?.as_str()?;
+    let mut was = Profile::deserialize(raw).ok()?;
+    if !authenticated_profile(&was, effort, radius, &e.profile_sha256) {
         return None;
     }
-    let old = was.encoder.clone();
-    let new = &p.encoder;
+    let old_effort = was.encoder.effort;
+    let old_radius = was.encoder.bc45_search_radius;
+    let old_search = was.encoder.bc1_search;
     was.encoder.effort = new.effort;
     was.encoder.bc45_search_radius = new.bc45_search_radius;
     was.encoder.bc1_search = new.bc1_search;
     if profile_sha256(&was).ok()? != now {
         return None;
     }
-    let f = p.format;
+
+    use std::cmp::Ordering::{Greater, Less};
     let moves = [
-        effort_rank(f, new.effort).cmp(&effort_rank(f, old.effort)),
-        radius_rank(f, new.bc45_search_radius)
-            .cmp(&radius_rank(f, recorded_radius(e, old.bc45_search_radius))),
-        search_rank(f, new.bc1_search).cmp(&search_rank(f, old.bc1_search)),
+        effort_rank(f, new.effort).cmp(&effort_rank(f, old_effort)),
+        radius_rank(f, new.bc45_search_radius).cmp(&recorded_radius_rank(e, f, old_radius, radius)),
+        search_rank(f, new.bc1_search).cmp(&search_rank(f, old_search)),
     ];
-    if moves.contains(&std::cmp::Ordering::Greater) {
+    if moves.contains(&Greater) {
         return None;
     }
-    Some(moves.contains(&std::cmp::Ordering::Less))
+    let older_route = match (f, effort) {
+        (Format::Bc7 | Format::Bc6hUf16, "veryfast")
+        | (Format::Bc7, "slowest")
+        | (Format::Bc6hUf16, "veryslow") => true,
+        (_, "fast") => legacy_fast(e, f),
+        _ => false,
+    };
+    Some(ProfileTargets {
+        older_route,
+        lower_target: moves.contains(&Less),
+    })
 }
 
-/// Note LI: through engine 3.0.0, `bc45_search_radius = "max"` was the radius-10 search, today's `slowest`.
-///
-/// shortcut: a 3.0.1 build from before Note LI also wrote `max` for radius 10, and such dev records read as the new
-/// `max`; upgrade (record a build marker in the manifest) when one of those builds is known to have reached users.
+fn authenticated_profile(p: &Profile, effort: &str, radius: &str, hash: &str) -> bool {
+    let effort_member = match effort {
+        "veryfast" | "basic" => Some("fast"),
+        "veryslow" | "slowest" => Some("default"),
+        // No released writer emitted `slow`.
+        "slow" => return false,
+        _ => None,
+    };
+    let Ok(mut json) = crate::manifest::profile_json(p) else {
+        return false;
+    };
+    if effort_member.is_some_and(|canonical| {
+        restore_profile_token(&mut json, "effort", canonical, effort).is_none()
+    }) || (radius == "slowest"
+        && restore_profile_token(&mut json, "bc45_search_radius", "default", radius).is_none())
+    {
+        return false;
+    }
+    crate::publish::sha256_hex(json.as_bytes()) == hash
+}
+
+/// The serialized Profile has unique member names. Require one whole-member match so the
+/// hash cannot authenticate a shape that omits or duplicates the field.
+fn restore_profile_token(json: &mut String, key: &str, canonical: &str, token: &str) -> Option<()> {
+    let member = format!(r#""{key}":"{canonical}""#);
+    let mut positions = json.match_indices(&member);
+    let (start, _) = positions.next()?;
+    if positions.next().is_some() {
+        return None;
+    }
+    let end = start + member.len();
+    json.replace_range(
+        end - canonical.len() - 2..end,
+        &serde_json::to_string(token).ok()?,
+    );
+    Some(())
+}
+
+/// Note ??: through 3.3.x, `fast` selected BC7 L2 or BC6H L1.
+/// shortcut: gap builds labelled 3.4.0 can still emit those routes. Add a build marker if
+/// one of those builds is known to have reached users.
+const FAST_WAS_LEGACY_THROUGH: [u32; 3] = [3, 3, u32::MAX];
+
+fn legacy_fast(e: &ManifestEntry, f: Format) -> bool {
+    matches!(f, Format::Bc7 | Format::Bc6hUf16)
+        && record_age(&e.engine_version, FAST_WAS_LEGACY_THROUGH) != RecordAge::New
+}
+
+/// Note LI4: through engine 3.0.0, `bc45_search_radius = "max"` selected radius 10.
+/// shortcut: 3.0.1 builds from before Note LI also wrote `max` for radius 10. Add a build
+/// marker if one of those builds is known to have reached users.
 const MAX_WAS_SLOWEST_THROUGH: [u32; 3] = [3, 0, 0];
 
 /// Where a record's `engine_version` places it against a last version.
@@ -1902,9 +1975,12 @@ enum RecordAge {
 /// The age of engine version `v` (`X.Y.Z`, a `-pre` or `+build` suffix ignored) against `last`.
 fn record_age(v: &str, last: [u32; 3]) -> RecordAge {
     let core = v.split(['-', '+']).next().unwrap_or_default();
-    let parts: Vec<Option<u32>> = core.split('.').map(|s| s.parse().ok()).collect();
-    match parts[..] {
-        [Some(a), Some(b), Some(c)] => {
+    let mut parts = core.split('.');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(a), Some(b), Some(c), None) => {
+            let (Ok(a), Ok(b), Ok(c)) = (a.parse(), b.parse(), c.parse()) else {
+                return RecordAge::Unknown;
+            };
             if [a, b, c] <= last {
                 RecordAge::Old
             } else {
@@ -1915,14 +1991,19 @@ fn record_age(v: &str, last: [u32; 3]) -> RecordAge {
     }
 }
 
-/// The radius a record's bytes were searched at: a `max` not known to be newer than 3.0.0 was `slowest`. An unknown
-/// age counts as old (BC45-R9), so a `max` job re-encodes it rather than trusting bytes it cannot date.
-fn recorded_radius(e: &ManifestEntry, r: SearchRadius) -> SearchRadius {
-    if r == SearchRadius::Max && old_max(e) {
-        SearchRadius::Slowest
-    } else {
-        r
-    }
+fn recorded_radius_rank(
+    e: &ManifestEntry,
+    f: Format,
+    radius: SearchRadius,
+    token: &str,
+) -> Option<u8> {
+    radius_rank(f, radius).map(|rank| {
+        if token == "slowest" || (radius == SearchRadius::Max && old_max(e)) {
+            2
+        } else {
+            rank
+        }
+    })
 }
 
 /// Whether the record was written by engine 3.0.0 or older, or by one that cannot be dated. It checks the age only;
@@ -1931,37 +2012,16 @@ fn old_max(e: &ManifestEntry) -> bool {
     record_age(&e.engine_version, MAX_WAS_SLOWEST_THROUGH) != RecordAge::New
 }
 
-/// How hard format `f` searches at `effort`: BC7 by its bc7e level, BC6H by its route.
-/// BC6H Slowest ranks 5 and both Max routes rank 6. Other formats return `None`.
+/// The four Effort variants are declared in increasing target order.
 fn effort_rank(f: Format, effort: Effort) -> Option<u8> {
-    use crate::encode::Bc6hRoute;
-    use encoders_sys::Bc6hLevel as L;
-    match f {
-        Format::Bc7 => Some(crate::encode::bc7_level(effort) as u8),
-        // Exhaustive, so a new level fails to compile instead of reading as "not applicable".
-        Format::Bc6hUf16 => Some(match crate::encode::bc6h_level(effort) {
-            Bc6hRoute::MaxValue | Bc6hRoute::MaxPeak => 6,
-            Bc6hRoute::Ispc(level) => match level {
-                L::Veryfast => 0,
-                L::Fast => 1,
-                L::Basic => 2,
-                L::Slow => 3,
-                L::Veryslow | L::VeryslowValue => 4,
-                L::VeryslowPeak => 5,
-                L::MaxValue => 6,
-            },
-        }),
-        _ => None,
-    }
+    matches!(f, Format::Bc7 | Format::Bc6hUf16).then_some(effort as u8)
 }
 
-/// How hard format `f` searches its BC4 endpoints (BC3's alpha, BC4, BC5): `fast` < `default` < `slowest` < `max`
-/// (Note LI), not the declared order and not the radius (Slowest and Max both start at 10); `None` elsewhere.
+/// Rank 2 is reserved for historic standalone radius-10 records.
 fn radius_rank(f: Format, r: SearchRadius) -> Option<u8> {
     matches!(f, Format::Bc3 | Format::Bc4 | Format::Bc5).then_some(match r {
         SearchRadius::Fast => 0,
         SearchRadius::Default => 1,
-        SearchRadius::Slowest => 2,
         SearchRadius::Max => 3,
     })
 }
@@ -7863,7 +7923,7 @@ mod tests {
         req.write_only = Some([crate::sets::set_key(&req.output_root, "a")].into());
         let mut plan = engine.plan(req.clone(), &rep, &cancel).unwrap();
         for job in &mut plan.jobs {
-            job.profile.encoder.effort = Effort::Veryslow;
+            job.profile.encoder.effort = Effort::Default;
         }
         assert_eq!(engine.run(plan, &rep, &cancel).unwrap().converted, 1);
         let manifest = Manifest::at(&req.output_root);
@@ -7924,7 +7984,7 @@ mod tests {
         p.color.content = crate::config::ColorContent::Srgb;
         p.mips.levels = crate::config::MipLevels::Count(3);
         assert_eq!(bc6h_reference_bytes(&p, 9, 5), 12 * (45 + 8 + 2));
-        p.encoder.effort = Effort::Slowest;
+        p.encoder.effort = Effort::Default;
         assert_eq!(bc6h_reference_bytes(&p, 9, 5), 0);
         p.encoder.effort = Effort::Max;
         p.color.content = crate::config::ColorContent::Linear;
@@ -7932,12 +7992,23 @@ mod tests {
     }
 
     #[test]
-    fn bc6h_max_ranks_above_slowest_format_wide() {
-        // `effort_rank` sees no pixels, so Max ranks above Slowest for every BC6H mip, in range or not.
-        let r = |e| effort_rank(Format::Bc6hUf16, e).unwrap();
-        assert!(r(Effort::Max) > r(Effort::Slowest));
-        assert!(r(Effort::Slowest) > r(Effort::Veryslow));
-        assert_eq!(effort_rank(Format::Bc1, Effort::Max), None);
+    fn effort_ranks_follow_the_four_rungs_for_both_codecs() {
+        let efforts = [
+            Effort::Ultrafast,
+            Effort::Fast,
+            Effort::Default,
+            Effort::Max,
+        ];
+        for f in [Format::Bc7, Format::Bc6hUf16] {
+            assert_eq!(
+                efforts.map(|effort| effort_rank(f, effort)),
+                [Some(0), Some(1), Some(2), Some(3)]
+            );
+        }
+        assert_eq!(
+            efforts.map(|effort| effort_rank(Format::Bc1, effort)),
+            [None; 4]
+        );
     }
 
     #[test]
@@ -8304,7 +8375,7 @@ mod tests {
         }
         row(
             "effort raised on BC7",
-            &effort(Effort::Veryslow),
+            &effort(Effort::Default),
             &effort(Effort::Fast),
             as_is,
             [Stale, Stale],
@@ -8312,7 +8383,7 @@ mod tests {
         row(
             "effort lowered on BC7",
             &effort(Effort::Fast),
-            &effort(Effort::Veryslow),
+            &effort(Effort::Default),
             as_is,
             [TGT, TGT],
         );
@@ -8323,32 +8394,32 @@ mod tests {
             as_is,
             [Current, Current],
         );
-        // Both logical Max routes rank above Slowest for the entire format.
+        // Both logical Max routes rank above Default for the entire format.
         row(
-            "BC6H slowest to max",
+            "BC6H default to max",
             &|p| both(&fmt(Format::Bc6hUf16), &effort(Effort::Max), p),
-            &effort(Effort::Slowest),
+            &effort(Effort::Default),
             as_is,
             [Stale, Stale],
         );
         row(
-            "BC6H max to slowest",
-            &|p| both(&fmt(Format::Bc6hUf16), &effort(Effort::Slowest), p),
+            "BC6H max to default",
+            &|p| both(&fmt(Format::Bc6hUf16), &effort(Effort::Default), p),
             &effort(Effort::Max),
             as_is,
             [TGT, TGT],
         );
         row(
-            "BC6H fast to veryslow",
-            &|p| both(&fmt(Format::Bc6hUf16), &effort(Effort::Veryslow), p),
+            "BC6H fast to default",
+            &|p| both(&fmt(Format::Bc6hUf16), &effort(Effort::Default), p),
             &effort(Effort::Fast),
             as_is,
             [Stale, Stale],
         );
         row(
-            "BC6H veryslow to basic",
-            &|p| both(&fmt(Format::Bc6hUf16), &effort(Effort::Basic), p),
-            &effort(Effort::Veryslow),
+            "BC6H default to ultrafast",
+            &|p| both(&fmt(Format::Bc6hUf16), &effort(Effort::Ultrafast), p),
+            &effort(Effort::Default),
             as_is,
             [TGT, TGT],
         );
@@ -8389,30 +8460,30 @@ mod tests {
             [TGT, TGT],
         );
         row(
-            "radius slowest to max on BC4",
+            "radius default to max on BC4",
             &|p| both(&fmt(Format::Bc4), &radius(SearchRadius::Max), p),
-            &radius(SearchRadius::Slowest),
-            as_is,
-            [Stale, Stale],
-        );
-        row(
-            "radius max to slowest on BC4",
-            &|p| both(&fmt(Format::Bc4), &radius(SearchRadius::Slowest), p),
-            &radius(SearchRadius::Max),
-            as_is,
-            [TGT, TGT],
-        );
-        row(
-            "radius default to slowest on BC3",
-            &|p| both(&fmt(Format::Bc3), &radius(SearchRadius::Slowest), p),
             &radius(SearchRadius::Default),
             as_is,
             [Stale, Stale],
         );
         row(
-            "radius slowest to default on BC5",
-            &|p| both(&fmt(Format::Bc5), &radius(SearchRadius::Default), p),
-            &radius(SearchRadius::Slowest),
+            "radius max to default on BC4",
+            &|p| both(&fmt(Format::Bc4), &radius(SearchRadius::Default), p),
+            &radius(SearchRadius::Max),
+            as_is,
+            [TGT, TGT],
+        );
+        row(
+            "radius default to max on BC3",
+            &|p| both(&fmt(Format::Bc3), &radius(SearchRadius::Max), p),
+            &radius(SearchRadius::Default),
+            as_is,
+            [Stale, Stale],
+        );
+        row(
+            "radius default to fast on BC5",
+            &|p| both(&fmt(Format::Bc5), &radius(SearchRadius::Fast), p),
+            &radius(SearchRadius::Default),
             as_is,
             [TGT, TGT],
         );
@@ -8487,14 +8558,14 @@ mod tests {
         row(
             "raw profile a string",
             &effort(Effort::Fast),
-            &effort(Effort::Veryslow),
+            &effort(Effort::Default),
             &|e| e.raw["profile"] = "cs-quality".into(),
             [Stale, Stale],
         );
         row(
             "a profile that parses but hashes otherwise",
             &effort(Effort::Fast),
-            &effort(Effort::Veryslow),
+            &effort(Effort::Default),
             &|e| e.profile_sha256 = "0".repeat(64),
             [Stale, Stale],
         );
@@ -8522,7 +8593,7 @@ mod tests {
         row(
             "encode version changed and target lowered",
             &effort(Effort::Fast),
-            &effort(Effort::Veryslow),
+            &effort(Effort::Default),
             &ev("0.9.0"),
             [BOTH, Stale],
         );
@@ -8542,11 +8613,11 @@ mod tests {
             [Stale, Stale],
         );
         row(
-            "3.0.0 record at max against slowest on BC4",
-            &at(Format::Bc4, SearchRadius::Slowest),
+            "3.0.0 record at max against default on BC4",
+            &at(Format::Bc4, SearchRadius::Default),
             &radius(SearchRadius::Max),
             &dated("3.0.0"),
-            [Current, Current],
+            [TGT, TGT],
         );
         row(
             "2.0.0 record at max against max on BC3",
@@ -8578,11 +8649,11 @@ mod tests {
             [Stale, Stale],
         );
         row(
-            "record without engine_version at max against slowest on BC4",
-            &at(Format::Bc4, SearchRadius::Slowest),
+            "record without engine_version at max against default on BC4",
+            &at(Format::Bc4, SearchRadius::Default),
             &radius(SearchRadius::Max),
             &dated(""),
-            [Current, Current],
+            [TGT, TGT],
         );
         row(
             "record without engine_version at max against max on BC7",
@@ -8593,8 +8664,8 @@ mod tests {
         );
         // BC45-R14: only a recorded `max` of unknown age reads as `slowest`.
         row(
-            "record without engine_version at fast against slowest on BC4",
-            &at(Format::Bc4, SearchRadius::Slowest),
+            "record without engine_version at fast against default on BC4",
+            &at(Format::Bc4, SearchRadius::Default),
             &radius(SearchRadius::Fast),
             &dated(""),
             [Stale, Stale],
@@ -8635,8 +8706,16 @@ mod tests {
         let read = Manifest::at(root).read().unwrap();
         let loaded = output_record(&read, root, &bc4.output).expect("the record is read back");
         assert_eq!(loaded.engine_version, "");
-        let mut slowest = bc4.clone();
-        at(Format::Bc4, SearchRadius::Slowest)(&mut slowest.profile);
+        assert_eq!(
+            recorded_radius_rank(loaded, Format::Bc4, SearchRadius::Max, "max"),
+            Some(2)
+        );
+        assert_eq!(
+            recorded_radius_rank(loaded, Format::Bc4, SearchRadius::Default, "slowest"),
+            Some(2)
+        );
+        let mut default = bc4.clone();
+        at(Format::Bc4, SearchRadius::Default)(&mut default.profile);
         for ev in [false, true] {
             assert_eq!(
                 currency(loaded, &bc4, &enc, ev),
@@ -8644,9 +8723,9 @@ mod tests {
                 "undated max against max, ev {ev}"
             );
             assert_eq!(
-                currency(loaded, &slowest, &enc, ev),
-                Current,
-                "undated max against slowest, ev {ev}"
+                currency(loaded, &default, &enc, ev),
+                TGT,
+                "undated max against default, ev {ev}"
             );
         }
     }

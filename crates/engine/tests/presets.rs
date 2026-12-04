@@ -6,6 +6,73 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 
 #[test]
+fn effort_aliases_resolve_and_serialize_to_canonical_tokens() {
+    let registry = PresetRegistry::builtin().unwrap();
+    let mut profile = serde_json::to_value(
+        registry
+            .profile("cs-quality", Target::Cs, Subtype::Diffuse)
+            .unwrap(),
+    )
+    .unwrap();
+    for (input, canonical) in [
+        ("ultrafast", "ultrafast"),
+        ("veryfast", "fast"),
+        ("fast", "fast"),
+        ("basic", "fast"),
+        ("veryslow", "default"),
+        ("slowest", "default"),
+        ("slow", "default"),
+        ("default", "default"),
+        ("max", "max"),
+    ] {
+        profile["encoder"]["effort"] = json!(input);
+        profile["encoder"]["bc45_search_radius"] = json!("slowest");
+        let typed: Profile = serde_json::from_value(profile.clone()).unwrap();
+        let saved = serde_json::to_value(typed).unwrap();
+        assert_eq!(saved["encoder"]["effort"], canonical, "{input}");
+        assert_eq!(saved["encoder"]["bc45_search_radius"], "default");
+        assert!(saved["encoder"].get("bc1_search").is_none());
+    }
+    for field in ["effort", "bc45_search_radius"] {
+        let mut missing = profile.clone();
+        missing["encoder"].as_object_mut().unwrap().remove(field);
+        assert!(
+            serde_json::from_value::<Profile>(missing).is_err(),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn effort_override_tokens_are_checked_by_field() {
+    use engine::overrides::parse_set;
+
+    assert!(parse_set("encoder.effort=slow").is_ok());
+    assert!(parse_set("encoder.bc45_search_radius=slowest").is_ok());
+    for (field, invalid) in [
+        ("effort", "medium"),
+        ("bc1_search", "slowest"),
+        ("bc1_search", "slow"),
+        ("bc1_search", "ultrafast"),
+        ("bc45_search_radius", "slow"),
+        ("bc45_search_radius", "ultrafast"),
+    ] {
+        let setting = format!("encoder.{field}={invalid}");
+        let value = parse_set(&setting).unwrap().value;
+        let rejected = match field {
+            "effort" => serde_json::from_value::<Effort>(value).is_err(),
+            "bc1_search" => serde_json::from_value::<Bc1Search>(value).is_err(),
+            _ => serde_json::from_value::<SearchRadius>(value).is_err(),
+        };
+        assert!(rejected, "{setting}");
+    }
+    assert!(parse_set("encoder.quality=default").is_err());
+    assert!(parse_set("encoder.backend=nvtt")
+        .unwrap_err()
+        .contains("removed"));
+}
+
+#[test]
 fn merge_is_deep_and_leaf_paths_are_dotted() {
     let mut a = json!({"alpha": {"policy": "remove", "threshold": 127}, "format": "bc7"});
     merge_json(&mut a, &json!({"alpha": {"policy": "data"}}));
@@ -77,7 +144,7 @@ fn builtin_defaults_match_spec_table_4_2() {
             p.encoder.effort,
             p.encoder.perceptual
         ),
-        (AlphaPolicy::Data, 127, Effort::Veryslow, false)
+        (AlphaPolicy::Data, 127, Effort::Default, false)
     );
 }
 
@@ -423,12 +490,15 @@ fn add_file_registers_a_preset() {
     let p = dir.path().join("mine.toml");
     std::fs::write(
         &p,
-        "schema_version = 1\nid = \"filed\"\nversion = \"1\"\nbase = \"sdc-base\"\n",
+        "schema_version = 1\nid = \"filed\"\nversion = \"1\"\nbase = \"sdc-base\"\n[defaults.encoder]\neffort = \"slow\"\nbc45_search_radius = \"slowest\"\n",
     )
     .unwrap();
     let mut r = PresetRegistry::builtin().unwrap();
     assert_eq!(r.add_file(&p).unwrap(), "filed");
     assert!(r.get("filed").is_some());
+    let profile = r.profile("filed", Target::Cs, Subtype::Diffuse).unwrap();
+    assert_eq!(profile.encoder.effort, Effort::Default);
+    assert_eq!(profile.encoder.bc45_search_radius, SearchRadius::Default);
 }
 
 #[test]
@@ -1542,7 +1612,7 @@ fn the_vanilla_presets_mark_three_colour_types_perceptual() {
             let p = r.profile(id, Target::Cs, st).unwrap();
             let on = matches!(st, Subtype::Diffuse | Subtype::Glow | Subtype::SkinAlbedo);
             assert_eq!(p.encoder.perceptual, on, "{id} {st:?}");
-            assert_eq!(p.encoder.effort, Effort::Veryslow, "{id} {st:?}");
+            assert_eq!(p.encoder.effort, Effort::Default, "{id} {st:?}");
         }
     }
     let d = r

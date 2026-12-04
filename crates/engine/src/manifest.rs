@@ -565,6 +565,15 @@ impl Manifest {
     /// is locked by another Tessalith". If an earlier crashed writer left the file without a final newline, a newline
     /// is written first so the torn line cannot swallow this record.
     pub fn append(&self, r: &ManifestRecord) -> io::Result<()> {
+        self.append_line(r)
+    }
+
+    /// Append a record patch while preserving the fields supplied by the original writer.
+    pub(crate) fn append_raw(&self, r: &serde_json::Value) -> io::Result<()> {
+        self.append_line(r)
+    }
+
+    fn append_line(&self, r: &impl Serialize) -> io::Result<()> {
         self.checked_metadata()?;
         let mut line = serde_json::to_vec(r).map_err(io::Error::other)?;
         line.push(b'\n');
@@ -759,6 +768,11 @@ pub fn sha256_json<T: Serialize>(v: &T) -> Result<String, serde_json::Error> {
 /// M4 final review Minor 2). A `normal`'s opt-in gloss bake (Note CL40) hashes the same way, for the same reason. A
 /// `coat_normal`'s self-bake does change its bytes and keeps its own hash.
 pub fn profile_sha256(p: &Profile) -> Result<String, serde_json::Error> {
+    Ok(crate::publish::sha256_hex(profile_json(p)?.as_bytes()))
+}
+
+/// The normalized compact Profile in struct order, shared by current and historic hashes.
+pub(crate) fn profile_json(p: &Profile) -> Result<String, serde_json::Error> {
     if matches!(
         p.subtype,
         Subtype::PbrNormal | Subtype::Normal | Subtype::LandscapeNormal
@@ -766,9 +780,9 @@ pub fn profile_sha256(p: &Profile) -> Result<String, serde_json::Error> {
     {
         let mut q = p.clone();
         q.mips.normal = NormalMips::Renormalize;
-        return sha256_json(&q);
+        return serde_json::to_string(&q);
     }
-    sha256_json(p)
+    serde_json::to_string(p)
 }
 
 #[cfg(test)]

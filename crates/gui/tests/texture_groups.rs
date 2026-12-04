@@ -819,10 +819,15 @@ fn summaries_read_like_the_table() {
     );
     // The brief writes `color.tag = srgb` here, but under cs a plain Diffuse blocks _SRGB (TAG-SRGB-NONPBR), so
     // `format_write_ok` refuses the write: the diffuse keeps its UNORM tag, and the _SRGB case is the next test's.
-    set(&mut m, &[("encoder.effort", json!("veryslow"))]);
+    set(&mut m, &[("encoder.effort", json!("default"))]);
     assert_eq!(
         sum(&m, Compression).text,
-        "UNORM (as stored), Effort Very slow"
+        "UNORM (as stored), Effort Default"
+    );
+    set(&mut m, &[("encoder.effort", json!("ultrafast"))]);
+    assert_eq!(
+        sum(&m, Compression).text,
+        "UNORM (as stored), Effort Ultra fast"
     );
     assert_eq!(sum(&m, Sources).text, "How each value was chosen");
 }
@@ -834,10 +839,10 @@ fn a_pbr_colour_reads_its_srgb_tag() {
     let mut m = rock(d.path());
     m.decide(KEY, Answer::Subtype(engine::config::Subtype::PbrAlbedo));
     assert!(m.wait_idle(Duration::from_secs(60)));
-    set(&mut m, &[("encoder.effort", json!("veryslow"))]);
+    set(&mut m, &[("encoder.effort", json!("default"))]);
     assert_eq!(
         sum(&m, PanelGroup::Compression).text,
-        "_SRGB, Effort Very slow"
+        "_SRGB, Effort Default"
     );
 }
 

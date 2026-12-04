@@ -427,10 +427,10 @@ struct Converted {
     dds: DdsFile,
 }
 
-/// Converts everything under `dir/in` under cs, validating, at effort veryslow with the tent filter unless `sets` says
+/// Converts everything under `dir/in` under cs, validating, at Default effort with the tent filter unless `sets` says
 /// otherwise; every job must be Ready and one file is written, at `out`.
 fn convert_to(dir: &Path, sets: &[&str], out: &str) -> Converted {
-    let all: Vec<&str> = ["encoder.effort=veryslow", "mips.filter=tent"]
+    let all: Vec<&str> = ["encoder.effort=default", "mips.filter=tent"]
         .into_iter()
         .chain(sets.iter().copied())
         .collect();
@@ -626,7 +626,7 @@ fn a_float_glow_above_one_keeps_its_highlight() {
 /// highlight: the decoded peak is at least 0.8 of the source's (hand value). A pin of the outcome, not of the level:
 /// on this fixture plain Veryslow (0.986) and the value level keep the peak too, as encoded storage narrows the range.
 #[test]
-fn an_isolated_bright_texel_keeps_its_peak_at_slowest() {
+fn an_isolated_bright_texel_keeps_its_peak_at_default() {
     let d = tempfile::tempdir().unwrap();
     let glow = DynamicImage::ImageRgb32F(ImageBuffer::from_fn(16, 16, |x, y| {
         if (x, y) == (6, 9) {
@@ -641,7 +641,7 @@ fn an_isolated_bright_texel_keeps_its_peak_at_slowest() {
         "subtype=glow",
         "format=bc6h_uf16",
         "color.tag=n/a",
-        "encoder.effort=slowest",
+        "encoder.effort=default",
     ];
     let o = convert_to(d.path(), &sets, "textures/a/lamp.dds");
     let ratio = o

@@ -261,10 +261,8 @@ fn help_names_the_user_presets_folder() {
     }
 }
 
-/// Note FM43: `presets show` gives the effort a BC6H sub-type encodes at (`slowest`) and says why; the stored preset
-/// value (`veryslow`, from the base) is what the other sub-types show, and a preset that sets the effort keeps it.
 #[test]
-fn presets_show_gives_the_bc6h_default_effort_and_its_reason() {
+fn presets_show_explains_effort_with_ordinary_provenance() {
     let show = |args: &[&str]| -> serde_json::Value {
         let mut a = vec!["presets", "show"];
         a.extend_from_slice(args);
@@ -274,19 +272,17 @@ fn presets_show_gives_the_bc6h_default_effort_and_its_reason() {
     };
     for st in ["pbr_emissive", "hdr_sky"] {
         let v = show(&["cs-quality", "--subtype", st]);
-        assert_eq!(v["profile"]["encoder"]["effort"], "slowest", "{st}");
-        assert_eq!(
-            v["provenance"]["encoder.effort"], "builtin (BC6H default)",
-            "{st}"
-        );
-        // Every field the effort row shares with the stored value is untouched.
+        assert_eq!(v["profile"]["encoder"]["effort"], "default", "{st}");
+        assert_eq!(v["provenance"]["encoder.effort"], "builtin", "{st}");
         assert_eq!(v["profile"]["format"], "bc6h_uf16", "{st}");
     }
     let v = show(&["cs-quality", "--subtype", "diffuse"]);
-    assert_eq!(v["profile"]["encoder"]["effort"], "veryslow");
+    assert_eq!(v["profile"]["encoder"]["effort"], "default");
     assert_eq!(v["provenance"]["encoder.effort"], "builtin");
-    // fast-preview sets the effort itself: it is not the BC6H default.
     let v = show(&["fast-preview", "--subtype", "pbr_emissive"]);
     assert_eq!(v["profile"]["encoder"]["effort"], "fast");
-    assert_ne!(v["provenance"]["encoder.effort"], "builtin (BC6H default)");
+    assert_eq!(v["provenance"]["encoder.effort"], "preset:fast-preview");
+    let v = show(&["cs-max", "--subtype", "pbr_emissive"]);
+    assert_eq!(v["profile"]["encoder"]["effort"], "max");
+    assert_eq!(v["provenance"]["encoder.effort"], "preset:cs-max");
 }
