@@ -53,7 +53,7 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         // shortcut: a format = "bc6h_uf16" set by hand on any other sub-type is not marked. If that is reported, add a
         // BC6H-scoped `ispctc_patch` tag compared like `rgbcx_patch` (in api::currency) instead of moving more arms.
         // 3.3: MaxPeak uses the L5 base plus Rust peak refinement for HDR sky (Note NG).
-        Subtype::HdrSky => ENGINE_VERSION,
+        Subtype::HdrSky => "3.3.0",
         // 3.3: BC6H on a colour map needs a 16-bit or deeper source without alpha (FMT-BC6H-SOURCE, Note NC2), which
         // changes the validation verdict of every colour sub-type but the cubemap, whose BC6H stays refused.
         // BC6H Max also uses Rust refinement on these types, with L7 for in-range sRGB mips and L5 otherwise (Note NG).
@@ -76,7 +76,7 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         | Subtype::SubsurfaceTint
         | Subtype::BacklightTint
         | Subtype::PbrSubsurface
-        | Subtype::PbrFuzz => ENGINE_VERSION,
+        | Subtype::PbrFuzz => "3.3.0",
         // 3.2: `sdc-base` gives these the per-type BC7 flat tolerance (Note LR, LR8), which changes their profile hash
         // and may change their BC7 bytes. Every other type it sets that for is on `ENGINE_VERSION` below already.
         Subtype::Msn | Subtype::SkinWet => "3.2.0",
@@ -829,7 +829,7 @@ mod tests {
                     | Subtype::PbrFuzz
                     | Subtype::HdrSky
             ) {
-                ENGINE_VERSION
+                "3.3.0"
             } else if matches!(
                 st,
                 Subtype::Normal
