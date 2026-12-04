@@ -4,7 +4,7 @@ Bug reports and pull requests are welcome. For a large change, open an issue fir
 
 ## Build and gates
 
-Rust stable with the MSVC Build Tools (see [Build from source](#build-from-source)); `rust-toolchain.toml` pins the rest. No ISPC install is needed.
+For the Rust toolchain and MSVC Build Tools, see [Build from source](#build-from-source). No ISPC install is needed.
 
 ```
 cargo build --release -p sdc -p sdc-gui
@@ -25,8 +25,8 @@ Most people should use the [release zip](docs/wiki/Installation.md). Build from 
 | Requirement | Detail |
 |---|---|
 | Operating system | Windows, x86-64. The build target is fixed to `x86_64-pc-windows-msvc`. Other platforms are not supported. |
-| Rust | Installed through `rustup`. The repository's `rust-toolchain.toml` selects the stable channel, the MSVC target, and the `clippy` and `rustfmt` components. |
-| Minimum Rust version | 1.88 for the workspace. The GUI crate needs 1.95 or later because of its `eframe` 0.37.0 dependency. A current stable toolchain covers both. |
+| Rust | Installed through `rustup`. The repository's `rust-toolchain.toml` pins Rust 1.100.1, the MSVC target, and the `clippy` and `rustfmt` components. |
+| Minimum Rust version | 1.100 for every workspace crate. |
 | C++ compiler | Microsoft Visual C++ Build Tools (MSVC) with C++17 support. The `encoders-sys` crate compiles the ISPC Texture Compressor host code and a small C++ shim. |
 | ISPC | Not needed for a normal build. See [ISPC objects](#ispc-objects). |
 
