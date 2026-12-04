@@ -786,19 +786,8 @@ fn bc6h_profile(st: Subtype, e: Effort) -> Profile {
     p
 }
 
-const EFFORTS: [Effort; 7] = [
-    Effort::Ultrafast,
-    Effort::Veryfast,
-    Effort::Fast,
-    Effort::Basic,
-    Effort::Veryslow,
-    Effort::Slowest,
-    Effort::Max,
-];
-
-/// Note NC4 (P3): sRGB-encoded colour (`Domain::HdrSrgb`) at Veryslow, Slowest and Max takes the value level for a mip
-/// whose RGB halves are all at or below 1.0 (`0x3C00`); a half above it, a lower effort or a linear storage keeps
-/// `bc6h_level`. Alpha is not read.
+/// Notes NC4 and NG. Veryslow, Slowest and Max take the value route on sRGB-encoded mips whose RGB halves
+/// stay at or below 1.0. RGB above that threshold and linear storage use the effort's fallback route.
 #[test]
 fn bc6h_level_for_picks_the_value_level_for_in_range_encoded_colour() {
     use encoders_sys::Bc6hLevel as L;
@@ -809,32 +798,53 @@ fn bc6h_level_for_picks_the_value_level_for_in_range_encoded_colour() {
         .collect();
     let mut at_one = in_range.clone();
     at_one[5][1] = 0x3C00;
-    let mut above = in_range.clone();
-    above[9][2] = 0x3C01;
+    let mut red_above = in_range.clone();
+    red_above[9][0] = 0x3C01;
+    let mut blue_above = in_range.clone();
+    blue_above[9][2] = 0x3C01;
     let mut alpha_high = in_range.clone();
     alpha_high[3][3] = 0x4400;
-    for e in EFFORTS {
-        let want = if e == Effort::Max {
-            Bc6hRoute::MaxValue
-        } else if matches!(e, Effort::Veryslow | Effort::Slowest) {
-            Bc6hRoute::Ispc(L::VeryslowValue)
-        } else {
-            bc6h_level(e)
-        };
-        let p = bc6h_profile(Subtype::Diffuse, e);
+    let ispc = Bc6hRoute::Ispc;
+    for (e, value, fallback) in [
+        (Effort::Ultrafast, ispc(L::Veryfast), ispc(L::Veryfast)),
+        (Effort::Veryfast, ispc(L::Veryfast), ispc(L::Veryfast)),
+        (Effort::Fast, ispc(L::Fast), ispc(L::Fast)),
+        (Effort::Basic, ispc(L::Basic), ispc(L::Basic)),
+        (Effort::Veryslow, ispc(L::VeryslowValue), ispc(L::Veryslow)),
+        (
+            Effort::Slowest,
+            ispc(L::VeryslowValue),
+            ispc(L::VeryslowPeak),
+        ),
+        (Effort::Max, Bc6hRoute::MaxValue, Bc6hRoute::MaxPeak),
+    ] {
+        let mut p = bc6h_profile(Subtype::Diffuse, e);
+        p.color.content = ColorContent::Srgb;
         assert_eq!(domain_for(&p), Domain::HdrSrgb);
-        assert_eq!(bc6h_level_for(&p, &in_range), want, "{e:?}: in range");
-        assert_eq!(bc6h_level_for(&p, &at_one), want, "{e:?}: a half at 1.0");
-        assert_eq!(bc6h_level_for(&p, &alpha_high), want, "{e:?}: alpha 4.0");
+        assert_eq!(bc6h_level_for(&p, &in_range), value, "{e:?}: in range");
+        assert_eq!(bc6h_level_for(&p, &at_one), value, "{e:?}: a half at 1.0");
+        assert_eq!(bc6h_level_for(&p, &alpha_high), value, "{e:?}: alpha 4.0");
         assert_eq!(
-            bc6h_level_for(&p, &above),
-            bc6h_level(e),
-            "{e:?}: a half above 1.0"
+            bc6h_level_for(&p, &red_above),
+            fallback,
+            "{e:?}: red at 0x3C01"
         );
+        assert_eq!(
+            bc6h_level_for(&p, &blue_above),
+            fallback,
+            "{e:?}: blue at 0x3C01"
+        );
+        p.color.content = ColorContent::Linear;
+        assert_eq!(
+            bc6h_level_for(&p, &in_range),
+            fallback,
+            "linear Diffuse {e:?}"
+        );
+        assert_eq!(domain_for(&p), Domain::Hdr);
         for st in [Subtype::PbrAlbedo, Subtype::HdrSky] {
             let p = bc6h_profile(st, e);
             assert_eq!(domain_for(&p), Domain::Hdr, "{st:?}");
-            assert_eq!(bc6h_level_for(&p, &in_range), bc6h_level(e), "{st:?} {e:?}");
+            assert_eq!(bc6h_level_for(&p, &in_range), fallback, "{st:?} {e:?}");
         }
     }
 }
