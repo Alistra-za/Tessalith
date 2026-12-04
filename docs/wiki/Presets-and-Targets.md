@@ -28,13 +28,13 @@ What a target changes lives with the thing it changes:
 
 | Id | Target | What it does |
 |---|---|---|
-| `cs-quality` | `cs` | The default. Community Shaders including TruePBR; bc7e at `veryslow`; BC6H for HDR emissive. Adds nothing to the base defaults. |
+| `cs-quality` | `cs` | The default. Community Shaders including TruePBR; BC6H for HDR emissive. Adds nothing to the base defaults. |
 | `cs-compact` | `cs` | Smaller files: BC1 for opaque colour maps at full size, other maps at half size, BC4/BC5 search radius `fast`. |
 | `cs-standard` | `cs` | Between `cs-quality` and `cs-compact`. An opaque PBR albedo is perceptual BC1; opaque means what it means in `cs-compact` (no alpha, alpha at or near 255, or varying alpha that its meshes, or a file-level `alpha.policy = "remove"`, drop). An `_rmaos` with no alpha channel, or alpha 255 on every texel, is channel-weighted BC1; any other `_rmaos` stays BC7 and keeps its alpha as specular. `_rmaos`, `_s`, `_f` and `_cnr` shrink to half the albedo's size, but not below 512 on the larger side, and a smaller map is never enlarged. Every other map is as in `cs-quality`. <!-- D:NC8 --> |
-| `cs-max` | `cs` | The slowest: every encoder search at its top (effort `max`, see [its row](Project-Config-Fields.md#encoder); BC4/BC5 search radius `max`, BC1 search `default`). A colour map from a 16-bit or float source with no alpha (no alpha channel, or alpha at or near 255) is BC6H. `_s`, `_f` and a landscape diffuse keep their alpha as data, so they go BC6H only with no alpha channel or alpha 255 on every texel. Cubemaps and 8-bit maps keep the format `cs-quality` gives them. Mips use Kaiser wherever a map allows it, box elsewhere, and tent on a BC6H map whose float source goes above 1.0. <!-- D:NC9 --> |
+| `cs-max` | `cs` | The highest [encoder searches](Project-Config-Fields.md#encoder). A colour map from a 16-bit or float source with no alpha (no alpha channel, or alpha at or near 255) is BC6H. `_s`, `_f` and a landscape diffuse keep their alpha as data, so they go BC6H only with no alpha channel or alpha 255 on every texel. Cubemaps and 8-bit maps keep the format `cs-quality` gives them. Mips use Kaiser wherever a map allows it, box elsewhere, and tent on a BC6H map whose float source goes above 1.0. <!-- D:NC9 --> |
 | `vanilla-quality` | `vanilla` | Bethesda shaders. No `_SRGB`, no BC6H. `diffuse` and `glow` use perceptual encoding in BC1, BC3 and BC7. <!-- D:FM43 --> |
 | `vanilla-compact` | `vanilla` | The vanilla version of `cs-compact`, with perceptual BC1. |
-| `fast-preview` | none (uses the batch target) | bc7e `fast`, BC4/BC5 search radius `fast`, BC1 search `fast`, PSNR validation on the smallest mip only. <!-- D:HY17 --> |
+| `fast-preview` | none (uses the batch target) | Fast on all three [encoder settings](Project-Config-Fields.md#encoder), with PSNR validation on the smallest mip only. <!-- D:HY17 --> |
 
 The preset is chosen from the first of these that is set:
 
@@ -77,10 +77,10 @@ id = "my-armor"
 version = "1.0.0"
 base = "cs-quality"
 target = "cs"
-description = "Armour textures: slowest bc7e, cutout diffuse with coverage, Kaiser mips on colour."
+description = "Armour textures with Max effort, cutout diffuse with coverage and Kaiser mips on colour."
 
 [defaults]
-encoder = { effort = "slowest" }
+encoder = { effort = "max" }
 
 [subtypes.diffuse]
 alpha = { policy = "cutout", threshold = 128 }

@@ -1742,7 +1742,7 @@ fn preview_approval(
 ///   `--ev` scope covers the output) `Stale`, else kept (`older_encode`).
 /// - The profile is authenticated with its recorded tokens when the hashes differ. Only comparable quality targets
 ///   can be kept. A target rise is stale and a drop sets `lower_target`.
-/// - Legacy BC7 and BC6H routes set `older_encode` (Note ??), including equal-hash Fast records. The old radius-10
+/// - Legacy BC7 and BC6H routes set `older_encode` (Note NK3), including equal-hash Fast records. The old radius-10
 ///   interpretation of `max` also applies at equal hashes (Note LI4).
 ///
 /// Neither flag gives `Current`. The record's `isa` is irrelevant to currency.
@@ -1946,7 +1946,7 @@ fn restore_profile_token(json: &mut String, key: &str, canonical: &str, token: &
     Some(())
 }
 
-/// Note ??: through 3.3.x, `fast` selected BC7 L2 or BC6H L1.
+/// Note NK3: through 3.3.x, `fast` selected BC7 L2 or BC6H L1.
 /// shortcut: gap builds labelled 3.4.0 can still emit those routes. Add a build marker if
 /// one of those builds is known to have reached users.
 const FAST_WAS_LEGACY_THROUGH: [u32; 3] = [3, 3, u32::MAX];
@@ -8599,7 +8599,7 @@ mod tests {
             &ev("0.9.0"),
             [BOTH, Stale],
         );
-        // Note LI: through engine 3.0.0 a `max` record was the radius-10 search, today's `slowest`.
+        // Note LI: through engine 3.0.0 a `max` record was the historical radius-10 search.
         let dated = |v: &'static str| move |e: &mut ManifestEntry| e.engine_version = v.into();
         let at = |f: Format, r: SearchRadius| {
             move |p: &mut Profile| {
@@ -8664,7 +8664,7 @@ mod tests {
             &dated(""),
             [Current, Current],
         );
-        // BC45-R14: only a recorded `max` of unknown age reads as `slowest`.
+        // BC45-R14: a recorded `max` of unknown age has the historical radius-10 rank.
         row(
             "record without engine_version at fast against default on BC4",
             &at(Format::Bc4, SearchRadius::Default),

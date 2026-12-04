@@ -402,7 +402,7 @@ pub const BC1_ENCODE_ID: &str = "dual";
 /// What the up-to-date check needs from a stored record, read tolerantly: a field added to or removed from
 /// `Profile`, `ValidationSummary` or the other embedded types never makes an older record unreadable.
 /// `raw` is the whole line as JSON.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct ManifestEntry {
     pub schema: u32,
     /// The root-relative output path with slash separators, preserving its spelling.
@@ -424,6 +424,27 @@ pub struct ManifestEntry {
     pub copied_from: Option<crate::policy::SourceStamp>,
     pub raw: serde_json::Value,
     pub(crate) raw_line: Box<[u8]>,
+}
+
+impl PartialEq for ManifestEntry {
+    fn eq(&self, other: &Self) -> bool {
+        // Compaction can change the line's serialization without changing the parsed record.
+        self.schema == other.schema
+            && self.output == other.output
+            && self.source_sha256 == other.source_sha256
+            && self.sources == other.sources
+            && self.profile_sha256 == other.profile_sha256
+            && self.engine_version == other.engine_version
+            && self.encode_version == other.encode_version
+            && self.encoders == other.encoders
+            && self.preset == other.preset
+            && self.bc1_model == other.bc1_model
+            && self.rdo == other.rdo
+            && self.output_stamp == other.output_stamp
+            && self.output_sha256 == other.output_sha256
+            && self.copied_from == other.copied_from
+            && self.raw == other.raw
+    }
 }
 
 impl ManifestEntry {

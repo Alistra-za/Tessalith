@@ -333,7 +333,7 @@ pub fn validate(inp: &ValidationInput) -> ValidationReport {
     }
 
     // Design §3.6 (ruling R8): CS (and, by owner ruling, ENB) detects complex grass from the decoded bottom-left texel
-    // of mip 0; the encoder re-encoded that block once at the slowest level when it failed.
+    // of mip 0; a failed corner already received the native BC7 L6 retry (Note NK1).
     if p.subtype == Subtype::ComplexGrass {
         if let Some((lw, lh, Decoded::Ldr(px))) = decoded.first() {
             let q = px[((lh - 1) * lw) as usize];
@@ -344,7 +344,7 @@ pub fn validate(inp: &ValidationInput) -> ValidationReport {
                         Code::ValGrassDetect,
                         format!(
                             "decoded bottom-left texel ({}, {}, {}) has |L-1| = {e:.4} >= 0.02 after re-encoding at \
-                             the slowest BC7 level: Community Shaders may not detect this texture as complex grass",
+                             BC7 level 6: Community Shaders may not detect this texture as complex grass",
                             q[0], q[1], q[2]
                         ),
                     )

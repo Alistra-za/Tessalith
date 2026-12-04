@@ -66,15 +66,15 @@ I'd reach for ×8 as the alternative to BC3 on delicate alpha, because it keeps 
 
 | Texture's format | The row offers, and writes |
 |---|---|
-| BC7, BC6H | The seven levels from **Ultra fast** to **Max**, as `encoder.effort`. |
+| BC7, BC6H | **Fast**, **Default** or **Max**, as `encoder.effort`. A loaded **Ultra fast** setting appears in the closed row. |
 | BC1 | **Fast** or **Default**, as `encoder.bc1_search`. |
-| BC3 | Four choices that set both keys: **Fast** sets both to `fast`, **Default** both to `default`, **Slowest** the radius to `slowest` and **Max** the radius to `max`, each with the BC1 search at `default`. |
-| BC4, BC5 | The same four choices as BC3, written to `encoder.bc45_search_radius` alone. |
+| BC3 | **Fast** sets both searches to `fast`. **Default** sets both to `default`. **Max** sets radius to `max` and BC1 search to `default`. |
+| BC4, BC5 | **Fast**, **Default** or **Max** set the [endpoint search](Project-Config-Fields.md#encoder). |
 | Any other | Nothing: the row is greyed with "this format has no search setting". |
 
-- **Fast** on BC1 and BC3 is for a quick look: a fraction of the time, a little less exact. The `fast-preview` preset sets it. What each value does: [Project config](Project-Config-Fields.md#encoder).
-- **Max** takes longer than **Slowest** for a small gain ([how much](Project-Config-Fields.md#encoder)): for a mod's release build, not while you work. <!-- D:LI -->
-- A BC3 pair no choice names (from a preset or by hand in `[files]`) reads **Custom: search fast, radius max**, with its own values. Pick a choice to set both.
+The texture, bulk and preset panels use the same choices. For the searches and their costs, see [Encoder settings](Project-Config-Fields.md#encoder). <!-- D:NK5,JI4 -->
+
+A BC3 pair outside these choices reads **Custom: search fast, radius max**, with its own values. Pick a choice to set both.
 
 ### Resize and size floor
 

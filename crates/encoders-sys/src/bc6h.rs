@@ -14,14 +14,12 @@ pub enum Bc6hLevel {
     // Veryslow plus the peak-preserving mode (kernel.ispc sdc patch 0001): in a block whose brightest texel is at
     // least 32x the block's geometric-mean luminance, candidates that decode that texel below 0.9 of its source
     // luminance rank last, and a second search on a lifted block competes. Other blocks encode as Veryslow.
-    // The engine's Slowest and Max efforts map here; Slowest is the BC6H default unless a preset, config, rule or
-    // `--set` names an effort (Notes FF and FM43). An in-range mip of sRGB-encoded colour takes `VeryslowValue`
-    // instead (Note NC4).
+    // The engine uses this for Default's peak route (Note NK1) and as the base of MaxPeak (Note NG1).
     VeryslowPeak = 5,
     // Veryslow with the value-domain metric (kernel.ispc sdc patch 0008, flag bit 17): candidates rank by squared
     // error in the stored half value, not in the half bit pattern, and the projection and the endpoint refit are
     // weighted the same way. Peak mode stays off. The engine uses it for each mip of sRGB-encoded colour whose RGB
-    // halves are all at or below 1.0, at Veryslow and Slowest (Note NC4).
+    // halves are all at or below 1.0, at Default (Note NC4).
     VeryslowValue = 6,
     // `VeryslowValue` plus the max discriminator (kernel.ispc sdc patch 0009, flag bit 23): after the final pick, a
     // neighbour search steps each quantised endpoint channel of the winner by -1, +1, -2 and +2, re-indexes, and keeps

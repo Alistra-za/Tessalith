@@ -298,7 +298,7 @@ fn bc3_choices_write_the_spec_pairs() {
 }
 
 /// Max on BC3, BC4 and BC5 writes the radius; every Effort pick, on any format, undoes as "Change Effort" and its
-/// reset as "Reset Effort" (Note LI1), not as the raw key.
+/// reset as "Reset Effort" (Note NK5), not as the raw key.
 #[test]
 fn max_writes_max_and_undoes_as_effort_on_bc3_bc4_and_bc5() {
     let d = tempfile::tempdir().unwrap();

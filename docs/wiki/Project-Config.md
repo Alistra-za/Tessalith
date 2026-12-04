@@ -19,7 +19,7 @@ target = "cs"
 
 # Applies to every texture, before type tables
 [defaults]
-encoder.effort = "veryslow"
+encoder.effort = "default"
 mips.filter = "box"
 
 # Applies to one type
@@ -125,7 +125,7 @@ subtype = "generic_data"
 # In sets that have a parallax map, keep the diffuse at full effort
 [[rules]]
 match = { set_has = "p", suffix = "" }
-overrides = { encoder = { effort = "slowest" } }
+overrides = { encoder = { effort = "max" } }
 ```
 
 ## [files]

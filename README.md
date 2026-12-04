@@ -52,7 +52,7 @@ Each format uses the encoder that measured best. Why, with the numbers: [Researc
 
 ### BC7
 
-![Back-to-back bar chart of BC7 encoders. Left bars show speed in seconds per megapixel on a log scale, where shorter is faster. Right bars show quality in dB against bc7e u6. Tessalith's default, veryslow, scores plus 0.18 dB RGB and plus 0.05 dB premultiplied RGB on smooth-alpha textures at 0.11 s per megapixel, a third of u6's 0.34 s in the same run. Its opt-in max scores plus 0.36 and plus 0.14 at 0.28 s. NVTT Production, Compressonator and texconv CPU take 14 to 33 s and score below u6. GPU encoders take 0.03 to 0.09 s and lose 0.75 to 2.8 dB.](docs/img/encoder-bc7.svg)
+![Back-to-back bar chart of BC7 encoders. Left bars show speed in seconds per megapixel on a log scale, where shorter is faster. Right bars show quality in dB against bc7e u6. Tessalith's Default (bc7e level 5) scores plus 0.18 dB RGB and plus 0.05 dB premultiplied RGB on smooth-alpha textures at 0.11 s per megapixel, a third of u6's 0.34 s in the same run. Its opt-in max scores plus 0.36 and plus 0.14 at 0.28 s. NVTT Production, Compressonator and texconv CPU take 14 to 33 s and score below u6. GPU encoders take 0.03 to 0.09 s and lose 0.75 to 2.8 dB.](docs/img/encoder-bc7.svg)
 
 `max` is opt-in. NVTT isn't part of Tessalith; it's charted as a reference.
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Shared encoder effort.** BC7 and BC6H use `ultrafast`, `fast`, `default` and `max`. Texture, bulk and preset pickers show Fast, Default and Max where available. A loaded Ultra fast remains visible. Default BC7 and BC6H outputs keep their bytes on the same encoder dispatch path.
+  - In `encoder.effort`, `veryfast` and `basic` load as `fast`. `veryslow`, `slowest` and `slow` load as `default`. Fast itself uses a different search. Fast Preview takes longer on BC7 because it moves from level 2 to level 3, which improves cutout RGB and alpha quality on the level sweep. On BC6H it moves from level 1 to level 2.
+  - In `encoder.bc45_search_radius`, `slowest` loads as `default`. A new encode with that setting uses radius 5 in place of radius 10 for BC3 alpha, BC4 and BC5. The smaller search can change the bytes and lower quality. Choose Max for a deeper search. Comparable radius-10 outputs are kept when the requested target drops to Default. If a record at `max` was written by 3.0.0 or earlier or has an unknown writer version, a job at Max re-encodes it as a quality-target rise under `if-changed`.
+  - Ordinary exports keep comparable older encodes from the affected BC7 and BC6H routes. To refresh them, run `sdc convert … --on-existing if-changed --ev --property bc7 --property bc6h_uf16`. The unchanged default routes stay current.
+  - Authored TOML keeps untouched settings on save and writes canonical values for Effort edits. The canonical-only manifest and event schemas can flag record tokens that Tessalith still reads.
+
 ## 3.3.0
 
 ### Main
