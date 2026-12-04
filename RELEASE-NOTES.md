@@ -1,6 +1,6 @@
 ## Unreleased
 
-- **Writing BC3 without alpha is now illegal.** A BC3 texture with its alpha removed is written as BC1, at half the DDS payload size. To pick this up from the original source, run `sdc convert <project> --recursive --on-existing if-changed`.
+- **Writing BC3 without alpha is now illegal.**
 - **Skyrim SE BSAs and LZ4-optimised RDO.**
   - Open a BSA in **Archives** to see what's inside and extract the files you select, or use `sdc bsa list` and `sdc bsa extract`. Pack a whole mod folder with **Archives > Create** or `sdc bsa create`, with rules for files you want to keep loose and an optional blank loader plugin. For just your exported textures, use **Pack…** or `sdc pack`.
   - Compressed archives are filled up to the size cap by their compressed size, not their source size.
