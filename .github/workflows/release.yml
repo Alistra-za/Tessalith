@@ -70,8 +70,8 @@ jobs:
           $zip = Get-ChildItem dist -Filter "Tessalith-$version-win-x64.zip" | Select-Object -First 1
           if (-not $zip) { throw "dist/Tessalith-$version-win-x64.zip is missing: the tag and the workspace version differ" }
           # Fails unless RELEASE-NOTES.md is headed "## <version>".
-          # Nexus renders BBCode, not Markdown.
-          ./tools/release-notes.ps1 -Version $version -Out notes.md -Format bbcode
+          # Nexus changelog entries render neither Markdown nor BBCode.
+          ./tools/release-notes.ps1 -Version $version -Out notes.md -Format plain
           $notes =(Get-Content notes.md -Raw -Encoding utf8).Trim()
           $eof = "EOF$([guid]::NewGuid().ToString('N'))"
           "version=$version" >> $env:GITHUB_OUTPUT
