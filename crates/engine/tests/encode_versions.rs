@@ -2,12 +2,12 @@
 //! without its `encode_version` arm being bumped.
 use engine::analyse::code8;
 use engine::api::*;
-use engine::config::{Subtype, Target};
+use engine::config::{Format, Subtype, Target};
 use engine::dds::write_atomic;
 use engine::events::*;
 use engine::image::Rgba32F;
 use engine::manifest::{encode_version, ENGINE_VERSION, RELEASED_ENGINE_VERSION};
-use engine::policy::AcceptSuggestions;
+use engine::policy::{AcceptSuggestions, ResolvedJob};
 use image::{DynamicImage, ImageBuffer, Rgb, Rgba};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -216,6 +216,95 @@ fn hdr64() -> DynamicImage {
     DynamicImage::ImageRgb32F(ImageBuffer::from_fn(64, 64, |x, y| {
         Rgb([4.0 * x as f32 / 63.0, 2.0 * y as f32 / 63.0, 0.25])
     }))
+}
+
+fn max_bc6h_fixture(dir: &Path) -> Vec<String> {
+    let noise = |x: u32, y: u32| {
+        (x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663)).wrapping_mul(2_654_435_761) >> 21
+    };
+    // Asymmetric 16-bit colour with within-block noise for the L7 value search.
+    let value = DynamicImage::ImageRgb16(ImageBuffer::from_fn(64, 64, |x, y| {
+        let ramp = |v| 3000 + v * 56000 / 64;
+        Rgb([
+            (ramp(x) + noise(x, y)) as u16,
+            (ramp(y) + noise(y, x)) as u16,
+            (20000 + noise(x + 7, y)) as u16,
+        ])
+    }));
+    // The generated HDR witness from cs_max.rs, with sparse bright texels for the L5 peak search.
+    let peak = DynamicImage::ImageRgb32F(ImageBuffer::from_fn(16, 16, |x, y| {
+        let bits = noise(x + 68, y + 124);
+        let low = (1 + bits % 31) as f32 / 128.0;
+        let spike = if (x + 2 * y + 4).is_multiple_of(13) {
+            (8 + bits % 25) as f32
+        } else {
+            0.0
+        };
+        Rgb([
+            low + spike,
+            low * 0.7 + spike * 0.83,
+            low * 0.4 + spike * 0.37,
+        ])
+    }));
+    put(dir, "textures/bc6h/max_value.png", value);
+    put(dir, "textures/bc6h/max_peak.tif", peak);
+    [
+        "file:**/bc6h/max_value.png.subtype=diffuse",
+        "file:**/bc6h/max_value.png.format=bc6h_uf16",
+        "file:**/bc6h/max_value.png.color.tag=n/a",
+        "file:**/bc6h/max_value.png.encoder.effort=max",
+        "file:**/bc6h/max_peak.tif.subtype=hdr_sky",
+        "file:**/bc6h/max_peak.tif.encoder.effort=max",
+    ]
+    .map(str::to_owned)
+    .into()
+}
+
+/// Check the written first mips against their own ISPC-only controls, on the same CPU and target.
+fn check_max_bc6h_refinement(jobs: &[ResolvedJob]) {
+    use encoders_sys::Bc6hLevel;
+    use engine::encode::{bc6h_level_for, Bc6hRoute};
+    use engine::ops::{preprocess_with, SourceTransfer};
+    use engine::quantize::{to_encoder_input, EncoderInput};
+
+    assert_eq!(jobs.len(), 2);
+    let mut unrefined = Vec::new();
+    for (subtype, route, level) in [
+        (Subtype::Diffuse, Bc6hRoute::MaxValue, Bc6hLevel::MaxValue),
+        (Subtype::HdrSky, Bc6hRoute::MaxPeak, Bc6hLevel::VeryslowPeak),
+    ] {
+        let job = jobs
+            .iter()
+            .find(|job| job.profile.subtype == subtype)
+            .unwrap();
+        let p = &job.profile;
+        assert_eq!(p.format, Format::Bc6hUf16);
+        let (img, info) = engine::load::load_image(&job.input).unwrap();
+        let work = preprocess_with(img, p, SourceTransfer::for_profile(&info, p));
+        let chain = engine::mips::build_chain(&work, p);
+        let mip = &chain[0];
+        let EncoderInput::Hdr(halves) = to_encoder_input(mip, &work, p) else {
+            panic!("{subtype:?} fixture did not produce half-float BC6H input");
+        };
+        assert_eq!(bc6h_level_for(p, &halves), route);
+        let mut base = vec![0; (mip.width * mip.height) as usize];
+        encoders_sys::bc6h_compress_rows(&halves, mip.width, mip.height, &mut base, level);
+
+        let written = std::fs::read(&job.output).unwrap();
+        let dds = engine::dds::read_dds(&written).unwrap();
+        let (width, height, range) = dds.levels[0].clone();
+        assert_eq!(
+            (width, height, range.len()),
+            (mip.width, mip.height, base.len())
+        );
+        if dds.data[range] == base {
+            unrefined.push(route);
+        }
+    }
+    assert!(
+        unrefined.is_empty(),
+        "BC6H Max fixtures equal their ISPC bases: {unrefined:?}"
+    );
 }
 
 /// A 64×128 complex-grass source as complex_grass.rs builds one: top = colour with a cutout alpha, bottom = unit
@@ -514,6 +603,7 @@ fn run_target(
     let rep = Reporter::new(sink.clone(), "encode-versions");
     let e = Engine::new().unwrap();
     let plan = e.plan(req, &rep, &CancelToken::default()).unwrap();
+    let max_jobs = (prefix == "max/").then(|| plan.jobs.clone());
     let summary = e.run(plan, &rep, &CancelToken::default()).unwrap();
     std::env::remove_var("SDC_TEST_ENCODE_INPUT_DIR");
     let events: Vec<_> = sink
@@ -526,6 +616,14 @@ fn run_target(
             )
         })
         .collect();
+    if let Some(jobs) = max_jobs {
+        assert_eq!(
+            (summary.failed, summary.skipped, summary.validation_failed),
+            (0, 0, 0),
+            "{events:#?}"
+        );
+        check_max_bc6h_refinement(&jobs);
+    }
     let mut observed = BTreeMap::new();
     for f in std::fs::read_dir(hooks.path()).unwrap() {
         let f = f.unwrap().path();
@@ -644,6 +742,18 @@ fn encode_inputs_are_pinned_or_their_type_was_bumped() {
     );
     identity.extend(identity_entries(d.path(), "vanilla/", &vanilla));
     observed.extend(vanilla);
+
+    // Note NG5: production Max needs both the input fingerprint and the strict written payload pin.
+    let max = tempfile::tempdir().unwrap();
+    let (_, _, max_inputs) = run_target(
+        max.path(),
+        &max_bc6h_fixture(max.path()),
+        Target::Cs,
+        "max/",
+    );
+    assert_eq!(max_inputs.len(), 2);
+    identity.extend(identity_entries(max.path(), "max/", &max_inputs));
+    observed.extend(max_inputs);
 
     // Byte-identity coverage (Note FM1): formats and alpha policies the fixtures above may not reach.
     let c = tempfile::tempdir().unwrap();

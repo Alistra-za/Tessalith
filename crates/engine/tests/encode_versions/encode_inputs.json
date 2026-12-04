@@ -1,4 +1,12 @@
 {
+  "max/textures/bc6h/max_peak.dds": {
+    "sha256": "015d62a374bd136cfc74a94baa7e1550e8f6bd56ee6bc334c4dd565b7b962cf1",
+    "subtype": "hdr_sky"
+  },
+  "max/textures/bc6h/max_value.dds": {
+    "sha256": "0644f02989cfad05cbe458c185a20d19c196fa1e09be15478a154f19c325efe7",
+    "subtype": "diffuse"
+  },
   "textures/h/backlight_tint.dds": {
     "sha256": "a8a4071c313d6843e68f4f64ba25a35960b3f76def918d87304465624bc2a29e",
     "subtype": "backlight_tint"

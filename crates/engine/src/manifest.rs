@@ -27,8 +27,9 @@ pub const RELEASED_ENGINE_VERSION: &str = "3.2.0";
 /// with the BC6H kernel fixes (Note LO) and moved again with ISPC TC patch 0007 (Note LT); `msn` and `skin_wet` moved
 /// to the current version with the per-type BC7 settings (Note LR); the colour types that can reach Kaiser moved to
 /// the current version with its texel-mean taps (Note LX8). Those moves shipped in 3.2.0. In 3.3 every colour type but
-/// the cubemap moves to the current version with FMT-BC6H-SOURCE (Note NC2), and `hdr_sky` with the BC6H max levels. No `_` arm: a new `Subtype` fails to compile
-/// until it gets one.
+/// the cubemap moves to the current version with FMT-BC6H-SOURCE (Note NC2). These colour types and `hdr_sky` share
+/// the 3.3.0 arm for the BC6H Max refinement (Note NG5), including outputs written earlier on the unreleased 3.3.0
+/// branch. No `_` arm: a new `Subtype` fails to compile until it gets one.
 /// An output whose record names an older arm is kept by `if-changed` unless the run's `--ev` covers it (Note JA).
 pub const fn encode_version(st: Subtype) -> &'static str {
     match st {
@@ -48,10 +49,11 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         // older encode too (ruling BC6H-Q1); `--ev --property bc6h_uf16` re-encodes only the BC6H outputs.
         // shortcut: a format = "bc6h_uf16" set by hand on any other sub-type is not marked. If that is reported, add a
         // BC6H-scoped `ispctc_patch` tag compared like `rgbcx_patch` (in api::currency) instead of moving more arms.
-        // 3.3: `max` encodes BC6H at the max levels (ISPC TC patch 0009), so `hdr_sky` moves with the colour types below.
+        // 3.3: MaxPeak uses the L5 base plus Rust peak refinement for HDR sky (Note NG).
         Subtype::HdrSky => ENGINE_VERSION,
         // 3.3: BC6H on a colour map needs a 16-bit or deeper source without alpha (FMT-BC6H-SOURCE, Note NC2), which
         // changes the validation verdict of every colour sub-type but the cubemap, whose BC6H stays refused.
+        // BC6H Max also uses Rust refinement on these types, with L7 for in-range sRGB mips and L5 otherwise (Note NG).
         // Before that, `pbr_emissive` was on 3.2.0 with `hdr_sky` (above), and the other ten were on 3.2.0 because
         // Kaiser's taps became the kernel's mean over each source texel (Note LX8): each can reach Kaiser (sRGB colour
         // through the polyphase chain or a down-resize; `ui_sky` through a resize even with mips off). The cubemap's
