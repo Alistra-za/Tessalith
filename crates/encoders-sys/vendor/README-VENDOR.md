@@ -14,7 +14,8 @@ refuses any other ISPC version and the removed `-Ispc512`, passes `--arch=x86-64
 runs with the repo root as working directory and a repo-relative source path, and normalises line 2 of the generated
 headers, so a rebuild on any machine is byte-identical. Run `tools/regen-ispc.ps1 -Ispc <1.32.0>` to check (exit 0 =
 all MATCH, 10/10). A vendored `.obj` the build does not produce (a dropped target's) is reported as `EXTRA` and counts
-as a difference; `-Update` never deletes one. After `-Update`, run `tools/hash-vendor.ps1`.
+as a difference; `-Update` never deletes one. After `-Update`, run `tools/hash-vendor.ps1` to refresh the recorded
+hashes in [SHA256SUMS](SHA256SUMS).
 
 Provenance of the first objects: the bc7e objects are byte-identical to the ones the bench measured
 (`<bench>/build/bc7enc_rdo`). The ISPC TC objects were rebuilt from `ispctc/kernel.ispc`
