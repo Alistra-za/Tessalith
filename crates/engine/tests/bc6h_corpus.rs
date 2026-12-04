@@ -270,6 +270,10 @@ fn gen_source(name: &str) -> Source {
 
 fn sources(c: &Cfg) -> Vec<Source> {
     let text = String::from_utf8(read(&c.images)).unwrap();
+    assert!(
+        !text.trim().is_empty(),
+        "SDC_BC6H_IMAGES must list at least one image"
+    );
     let mut seen = std::collections::BTreeSet::new();
     text.lines()
         .filter(|l| !l.trim().is_empty())
@@ -448,6 +452,7 @@ fn headers(
 }
 
 fn parity(c: &Cfg) {
+    let srcs = sources(c);
     let tone = sha(&bc6h_tone_table_bytes_for_test());
     std::fs::write(c.out.join("tone-table.txt"), format!("{tone}\n")).unwrap();
     assert_eq!(
@@ -459,7 +464,6 @@ fn parity(c: &Cfg) {
         qlist, QMASK_LIST_SHA256,
         "the qmask list differs from the trial's pin"
     );
-    let srcs = sources(c);
     assert!(
         srcs.iter().all(|s| s.kind != Kind::Gen),
         "generated mips are for time mode"
@@ -787,6 +791,38 @@ fn timing(c: &Cfg) {
         format!("{head}{inputs}{cols}\n{rows}"),
     )
     .unwrap();
+}
+
+#[test]
+fn parity_rejects_blank_image_lists_before_writing_results() {
+    let scratch = tempfile::tempdir().unwrap();
+    let c = Cfg {
+        mode: "parity".into(),
+        bench: scratch.path().join("bench"),
+        images: scratch.path().join("images.txt"),
+        out: scratch.path().join("out"),
+        dumps: scratch.path().join("dumps"),
+        data: scratch.path().join("data"),
+        commit: "test".into(),
+        workers: 1,
+        arm: "max".into(),
+        reps: 1,
+    };
+    std::fs::create_dir(&c.out).unwrap();
+
+    for list in ["", " \t\r\n\n"] {
+        std::fs::write(&c.images, list).unwrap();
+        let result = std::panic::catch_unwind(|| parity(&c));
+        assert!(
+            std::fs::read_dir(&c.out).unwrap().next().is_none(),
+            "parity wrote results for an empty image list"
+        );
+        let panic = result.expect_err("parity accepted an empty image list");
+        assert_eq!(
+            panic.downcast_ref::<&str>().copied(),
+            Some("SDC_BC6H_IMAGES must list at least one image")
+        );
+    }
 }
 
 #[test]
