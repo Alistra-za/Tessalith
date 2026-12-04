@@ -1,4 +1,4 @@
-## Unreleased
+## 3.3.0
 
 - **Writing BC3 without alpha is now illegal.**
 - **Skyrim SE BSAs and LZ4-optimised RDO.**
