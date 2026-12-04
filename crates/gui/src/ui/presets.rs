@@ -2,16 +2,17 @@
 //! Drawing only: every edit is collected and applied to the `PresetsModel` after the view is drawn.
 use super::columns::RED;
 use super::settings_panel::{
-    effort_label, effort_value, options_of, picker_options, subtype_label, weighting_combo, Options,
+    effort_value, options_of, picker_options, subtype_label, weighting_combo, Options,
 };
 use crate::look::Combo036 as _;
 use crate::model::fields::{
-    effort_field, encoding_options, field_hidden, field_lock, filter_option_lock, format_label,
-    is_cutout, weighting_value, weighting_writes, FieldView, BC1_ALPHA_HOVER, BC1_WEIGHTING,
+    encoding_options, field_hidden, field_lock, filter_option_lock, format_label, is_cutout,
+    weighting_value, weighting_writes, FieldView, BC1_ALPHA_HOVER, BC1_WEIGHTING,
     BC1_WEIGHTING_LABEL, BC1_WEIGHTING_OPTIONS, EFFORT_FIELDS, PERCEPTUAL_HOVER,
 };
 use crate::model::presets::{
-    is_data, layout, PresetsModel, Row, FAMILIES, FILL_ROLES, ORM_EXAMPLE, SWIZZLE_SOURCES,
+    is_data, layout, OwnEffort, PresetsModel, Row, FAMILIES, FILL_ROLES, ORM_EXAMPLE,
+    SWIZZLE_SOURCES,
 };
 use crate::model::AppModel;
 use eframe::egui;
@@ -505,7 +506,7 @@ fn tree(
     let st = row.subtype;
     sub(ui, st, scope, "Compression", |ui| {
         grid(ui, st, scope, "c", |ui| {
-            let effort = effort_field(p).unwrap_or("encoder.effort");
+            let effort = own_effort(row, scope).map_or("encoder.effort", |own| own.field);
             for (f, l) in [("format", "Format"), (effort, "Effort")] {
                 field_row(ui, pm, row, p, scope, f, l, acts);
             }
@@ -599,6 +600,17 @@ fn hint_profile<'a>(row: &'a Row, scope: Scope) -> (Option<&'a Profile>, &'stati
     }
 }
 
+fn own_effort<'a>(row: &'a Row, scope: Scope) -> Option<&'a OwnEffort> {
+    match scope {
+        None => row.own_effort.as_ref(),
+        Some(suffix) => row
+            .branches
+            .iter()
+            .find(|b| b.suffix == suffix)
+            .and_then(|b| b.own_effort.as_ref()),
+    }
+}
+
 /// The scope's own value of `field`, when it sets one.
 fn scoped(pm: &PresetsModel, st: Subtype, scope: Scope, field: &str) -> Option<Value> {
     match scope {
@@ -676,6 +688,7 @@ fn field_row(
     let t = pm.target;
     let l = ui.label(label);
     let effort = EFFORT_FIELDS.contains(&field);
+    let own = effort.then(|| own_effort(row, scope)).flatten();
     let opts = if effort {
         picker_options(field, t, p).unwrap_or_default()
     } else {
@@ -728,7 +741,8 @@ fn field_row(
             egui::Id::unique(("preset-field", st, scope, field)),
             cur,
             &shown_opts,
-            None,
+            own.and_then(|own| own.locked_label)
+                .map(egui::RichText::new),
             |_| None,
         );
         (v, c.labelled_by(l.id))
@@ -754,26 +768,11 @@ fn field_row(
     if let Some(v) = r.inner.0 {
         acts.push(set(st, scope, field, v));
     }
-    let (h, name) = hint_profile(row, scope);
     let edited = if effort {
-        let own = match scope {
-            None => Some(&row.own_effort),
-            Some(suffix) => row
-                .branches
-                .iter()
-                .find(|b| b.suffix == suffix)
-                .map(|b| &b.own_effort),
-        };
-        let inherited = h.and_then(|base| effort_label(field, base));
-        let authored = own.and_then(|own| own.overridden.as_deref());
-        match (inherited, authored) {
-            (Some(base), Some(authored)) => ui.weak(format!("{name}: {base}\n{authored}")),
-            (Some(base), None) => ui.weak(format!("{name}: {base}")),
-            (None, Some(authored)) => ui.weak(authored),
-            (None, None) => ui.weak(""),
-        };
+        ui.weak(own.map_or("", |own| own.hint.as_str()));
         own.is_some_and(|own| own.edited)
     } else {
+        let (h, name) = hint_profile(row, scope);
         hint(
             ui,
             name,

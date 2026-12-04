@@ -170,6 +170,10 @@ pub fn effort_choice(field: &str, id: &str) -> Option<(&'static str, &'static st
     })
 }
 
+pub(crate) fn bc3_custom_label(bc1: &str, radius: &str) -> String {
+    format!("Custom: search {bc1}, radius {radius}")
+}
+
 /// The green-convention words, shared by the single panel and the bulk Green row.
 pub const GREEN_TO_OPENGL: &str = "Treat as OpenGL (flip green)";
 pub const GREEN_TO_DIRECTX: &str = "Treat as DirectX";

@@ -18,8 +18,8 @@ use crate::model::fields::{
 };
 use crate::model::items::{Decision, ItemKind, ItemStatus};
 use crate::model::labels::{
-    effort_choice, type_hover, GREEN_TO_DIRECTX, GREEN_TO_OPENGL, RENORM_BAKE_HOVER,
-    RENORM_BAKE_LABEL, UNORM_HOVER, UNORM_LABEL, VARIANCE_BAKE_HOVER,
+    bc3_custom_label, effort_choice, type_hover, GREEN_TO_DIRECTX, GREEN_TO_OPENGL,
+    RENORM_BAKE_HOVER, RENORM_BAKE_LABEL, UNORM_HOVER, UNORM_LABEL, VARIANCE_BAKE_HOVER,
 };
 use crate::model::nav::RevealField;
 use crate::model::panel_groups::{self, GroupSummary, PanelGroup, SummaryExtra};
@@ -503,25 +503,11 @@ pub(super) fn effort_value(field: &str, p: &Profile) -> &'static Value {
     }
 }
 
-pub(super) fn effort_label(field: &str, p: &Profile) -> Option<&'static str> {
-    let id = crate::model::fields::effort_id(field, p);
-    effort_choice(field, id)
-        .map(|(_, label)| label)
-        .or_else(|| {
-            effort_options(field, p)?
-                .iter()
-                .find_map(|(value, label)| (value.as_str() == Some(id)).then_some(label.as_str()))
-        })
-}
-
 fn effort_options(field: &str, p: &Profile) -> Option<&'static [(Value, String)]> {
     static CUSTOM: std::sync::LazyLock<[Options; 3]> = std::sync::LazyLock::new(|| {
         [("fast", "default"), ("fast", "max"), ("default", "fast")].map(|(bc1, radius)| {
             let mut options = EFFORT_OPTIONS.clone();
-            options.push((
-                Value::from(BC3_CUSTOM),
-                format!("Custom: search {bc1}, radius {radius}"),
-            ));
+            options.push((Value::from(BC3_CUSTOM), bc3_custom_label(bc1, radius)));
             options
         })
     });

@@ -153,6 +153,56 @@ fn the_rdo_notice_does_not_add_allocations_to_the_3d_status_text() {
 }
 
 #[test]
+fn a_settled_preset_frame_reuses_the_effort_hint() {
+    use sdc_gui::{model::AppModel, settings::GuiSettings};
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("effort-hint.toml"),
+        r#"schema_version = 1
+id = "effort-hint"
+version = "1"
+base = "cs-quality"
+
+[[rules]]
+match = { suffix = 'd', subtypes = ['diffuse'] }
+overrides = { encoder = { effort = 'ultrafast' } }
+
+[[rules]]
+match = { suffix = 'd' }
+overrides = { encoder = { effort = 'max' } }
+"#,
+    )
+    .unwrap();
+    let mut model = AppModel::placeholder(GuiSettings::default());
+    model.user_presets = Some(dir.path().to_path_buf());
+    model.open_presets();
+    model.presets_model().select("effort-hint");
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1400.0, 1000.0))
+        .build_ui_state(sdc_gui::ui::draw, model);
+    h.run();
+    h.get_by_label("PBR / Community Shaders").click();
+    h.run();
+    h.get_by_label_contains("Diffuse — ").click();
+    h.run();
+    h.get_by_label_contains("_d — ").click();
+    h.run();
+    h.get_by_label_contains("inherits: Max\nSet here: Ultra fast");
+
+    let calls = std::array::from_fn::<_, 5, _>(|_| counted(|| h.step()).1);
+    let largest = *calls.iter().max().unwrap();
+    eprintln!("settled preset frame: calls {calls:?}, largest {largest} calls");
+    assert!(
+        largest <= 4_960,
+        "the preset frame made {largest} allocation calls"
+    );
+}
+
+#[test]
 fn a_settled_frame_stays_within_its_allocation_budget() {
     let tmp = tempfile::tempdir().unwrap();
     app_harness::redirect_app_data(tmp.path());

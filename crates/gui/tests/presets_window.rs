@@ -599,6 +599,61 @@ const EFFORT_FIELDS: [&str; 3] = [
     "encoder.bc45_search_radius",
 ];
 
+#[test]
+fn saving_an_inline_rule_keeps_the_other_rule_as_authored() {
+    use engine::config::{Subtype, Target};
+    use sdc_gui::model::presets::PresetsModel;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("inline-rules.toml");
+    let untouched = r#" # Armor rules follow.
+    # Try the longer search on armor.
+    { match = { glob = '**/armor/**', subtypes = ['diffuse'] }, overrides = { encoder.effort = 'veryslow' } }, # keep this spelling"#;
+    let authored = format!(
+        r#"schema_version = 1
+id = "inline-rules"
+version = "1"
+base = "cs-quality"
+rules = [
+    {{ match = {{ suffix = 'd', subtypes = ['diffuse'] }}, overrides = {{ encoder.effort = 'fast' }} }},{untouched}
+]
+"#
+    );
+    std::fs::write(&path, authored).unwrap();
+    let mut pm = PresetsModel::new(Some(dir.path().to_path_buf()), Target::Cs);
+    pm.select("inline-rules");
+    assert_eq!(pm.status(), &Ok(()));
+
+    let effort = "encoder.effort";
+    for (expected, count) in [(Some("max"), 2), (None, 1), (Some("fast"), 2), (None, 1)] {
+        if let Some(value) = expected {
+            pm.set_branch_field(Subtype::Diffuse, "d", effort, json!(value));
+        } else {
+            pm.clear_branch_field(Subtype::Diffuse, "d", effort);
+        }
+        pm.save().unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            saved.contains(untouched),
+            "untouched rule changed:\n{saved}"
+        );
+        let doc = saved.parse::<toml_edit::DocumentMut>().unwrap();
+        assert_eq!(doc["rules"].as_array().unwrap().len(), count);
+        if expected == Some("max") {
+            assert!(
+                saved.contains("match = { suffix = 'd', subtypes = ['diffuse'] }"),
+                "editing Effort rewrote the rule's matcher:\n{saved}"
+            );
+        }
+        pm.select("inline-rules");
+        assert_eq!(
+            pm.branch_field(Subtype::Diffuse, "d", effort),
+            expected.map(|value| json!(value))
+        );
+    }
+}
+
 fn open_diffuse_preset(dir: &std::path::Path, id: &str) -> Harness<'static, AppModel> {
     let mut m = AppModel::placeholder(GuiSettings::default());
     m.user_presets = Some(dir.to_path_buf());
@@ -627,6 +682,48 @@ fn reset_preset_effort(h: &mut Harness<'static, AppModel>) {
         .expect("Reset on the Effort row")
         .click();
     h.run();
+}
+
+#[test]
+fn preset_effort_can_be_reset_after_switching_to_rgba8() {
+    use eframe::egui::accesskit::Role;
+    use engine::config::Subtype;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = open_diffuse_preset(dir.path(), "cs-quality");
+    h.get_by_label("Duplicate").click();
+    h.run();
+
+    for (format, field) in [("bc7", "encoder.effort"), ("bc1", "encoder.bc1_search")] {
+        h.state_mut().presets_model().set_field(
+            Subtype::Diffuse,
+            "format",
+            json!([format, "unorm"]),
+        );
+        h.run();
+        effort_combo(&h).click();
+        h.run();
+        effort_combo(&h)
+            .get_by_role_and_label(Role::Button, "Fast")
+            .click();
+        h.run();
+        let pm = h.state_mut().presets_model();
+        assert_eq!(pm.field(Subtype::Diffuse, field), Some(json!("fast")));
+        pm.set_field(Subtype::Diffuse, "format", json!(["rgba8", "unorm"]));
+        h.run();
+
+        assert!(effort_combo(&h).accesskit_node().is_disabled());
+        assert_eq!(
+            effort_combo(&h).accesskit_node().value().as_deref(),
+            Some("Fast")
+        );
+        reset_preset_effort(&mut h);
+        assert_eq!(
+            h.state_mut().presets_model().field(Subtype::Diffuse, field),
+            None
+        );
+    }
 }
 
 fn preset_format_effort(
