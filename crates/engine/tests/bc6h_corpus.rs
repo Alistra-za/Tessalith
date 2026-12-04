@@ -2,11 +2,12 @@
 //! (Note NG). It feeds stored RGB through the same preparation and band encode as the ordinary encoder, using the
 //! `test-hooks` entry, so what it writes is what the engine writes.
 //!
-//! Run (release, one image list per run):
+//! Run (release, one image list and an empty output directory per run):
 //!   SDC_BC6H_CORPUS=parity|time SDC_BC6H_BENCH=<bench root> SDC_BC6H_IMAGES=<list> SDC_BC6H_OUT=<scratch folder>
 //!   cargo test --release --offline -p engine -p sdc --test bc6h_corpus -- --nocapture
 //! The list holds `<set> <image>` lines: `A1k` and `B512` (in-range, `Effort::Max` takes MaxValue), `hdr_real`
-//! (linear HDR, takes MaxPeak) and, in `time` mode only, `gen <name>` for the generated mips.
+//! (linear HDR, takes MaxPeak) and, in `time` mode only, `gen <name>` for the generated mips. A timing list
+//! can contain only one BC6H route.
 //! Optional: SDC_BC6H_DUMPS (default `<bench>/bc6h-max/dumps-t4`), SDC_BC6H_DATA (default `<bench>/bc6h-max/refine-data`),
 //! SDC_BC6H_COMMIT (the engine commit recorded in the headers), SDC_BC6H_WORKERS (Rayon workers, default Rayon's),
 //! and for `time`: SDC_BC6H_ARM=control|max (control = `Effort::Slowest`: L6 value or L5 peak, ISPC only) and
@@ -88,6 +89,18 @@ struct Cfg {
     reps: usize,
 }
 
+fn prepare_output_dir(out: &Path) {
+    std::fs::create_dir_all(out).unwrap();
+    assert!(
+        std::fs::read_dir(out).unwrap().next().is_none(),
+        "SDC_BC6H_OUT must be empty: {}",
+        out.display()
+    );
+    // Claim the directory exclusively if two runners both saw it empty.
+    std::fs::File::create_new(out.join(".bc6h-corpus-run"))
+        .unwrap_or_else(|e| panic!("cannot claim SDC_BC6H_OUT {}: {e}", out.display()));
+}
+
 fn cfg() -> Option<Cfg> {
     let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let mode = var("SDC_BC6H_CORPUS")?;
@@ -96,7 +109,7 @@ fn cfg() -> Option<Cfg> {
     };
     let bench = need("SDC_BC6H_BENCH");
     let out = need("SDC_BC6H_OUT");
-    std::fs::create_dir_all(&out).unwrap();
+    prepare_output_dir(&out);
     Some(Cfg {
         dumps: var("SDC_BC6H_DUMPS")
             .map_or_else(|| bench.join("bc6h-max").join("dumps-t4"), PathBuf::from),
@@ -657,7 +670,7 @@ fn secs(d: Duration) -> f64 {
     d.as_secs_f64()
 }
 
-fn timing(c: &Cfg) {
+fn timing(c: &Cfg, encode: impl Fn(&Source, Effort, Bc6hProbeOptions) -> Bc6hProbeOutput + Sync) {
     let effort = match c.arm.as_str() {
         "control" => Effort::Slowest,
         "max" => Effort::Max,
@@ -693,9 +706,16 @@ fn timing(c: &Cfg) {
             let (dt, o) = run(Bc6hProbeOptions::default());
             totals.push(dt);
             hashes.insert(sha(&o.payload));
-            route = Some(o.route);
+            assert_eq!(
+                o.route,
+                *route.get_or_insert(o.route),
+                "{}/{}: timing list mixes BC6H routes",
+                s.set,
+                s.image
+            );
         }
         assert_eq!(hashes.len(), 1, "{}/{}: repeats differ", s.set, s.image);
+        let timed_hash = hashes.into_iter().next().unwrap();
         let (mut prep, mut peak, mut ispc, mut refine, mut probed) =
             (vec![], vec![], vec![], vec![], vec![]);
         for _ in 0..c.reps {
@@ -722,6 +742,13 @@ fn timing(c: &Cfg) {
                 },
             )
         });
+        assert_eq!(
+            sha(&obs.payload),
+            timed_hash,
+            "{}/{}: diagnostic payload differs from timed payload",
+            s.set,
+            s.image
+        );
         let (grid, wide, wide_changed) = match obs.blocks.as_ref() {
             Some(b) if obs.route == Bc6hRoute::MaxValue => {
                 let (g, w) = counts(b);
@@ -746,14 +773,13 @@ fn timing(c: &Cfg) {
         };
         writeln!(
             rows,
-            "{},{},{},{},{level},{},avx2,{:.6},{},{:.6},{:.6},{:.6},{:.6},{:.6},{grid},{wide},{wide_changed}",
+            "{},{},{},{},{level},{},avx2,{:.6},{timed_hash},{:.6},{:.6},{:.6},{:.6},{:.6},{grid},{wide},{wide_changed}",
             s.set,
             s.image,
             s.w,
             s.h,
             l.tagged(l.flags),
             median(totals.clone()),
-            sha(&obs.payload),
             median(prep),
             median(peak),
             median(ispc),
@@ -793,22 +819,27 @@ fn timing(c: &Cfg) {
     .unwrap();
 }
 
-#[test]
-fn parity_rejects_blank_image_lists_before_writing_results() {
-    let scratch = tempfile::tempdir().unwrap();
+fn fixture_cfg(scratch: &Path, mode: &str) -> Cfg {
     let c = Cfg {
-        mode: "parity".into(),
-        bench: scratch.path().join("bench"),
-        images: scratch.path().join("images.txt"),
-        out: scratch.path().join("out"),
-        dumps: scratch.path().join("dumps"),
-        data: scratch.path().join("data"),
+        mode: mode.into(),
+        bench: scratch.join("bench"),
+        images: scratch.join("images.txt"),
+        out: scratch.join("out"),
+        dumps: scratch.join("dumps"),
+        data: scratch.join("data"),
         commit: "test".into(),
         workers: 1,
         arm: "max".into(),
         reps: 1,
     };
     std::fs::create_dir(&c.out).unwrap();
+    c
+}
+
+#[test]
+fn parity_rejects_blank_image_lists_before_writing_results() {
+    let scratch = tempfile::tempdir().unwrap();
+    let c = fixture_cfg(scratch.path(), "parity");
 
     for list in ["", " \t\r\n\n"] {
         std::fs::write(&c.images, list).unwrap();
@@ -826,6 +857,62 @@ fn parity_rejects_blank_image_lists_before_writing_results() {
 }
 
 #[test]
+#[should_panic(expected = "SDC_BC6H_OUT must be empty")]
+fn runner_rejects_a_previous_runs_artifacts() {
+    let scratch = tempfile::tempdir().unwrap();
+    let out = scratch.path();
+    std::fs::create_dir(out.join("payloads")).unwrap();
+    for name in [
+        "engine-hdr.csv",
+        "payloads/hdr_real_prior_4x4.bin",
+        "mask-failures.txt",
+    ] {
+        std::fs::write(out.join(name), b"previous run").unwrap();
+    }
+    prepare_output_dir(out);
+}
+
+// Model the two routes and the probe options without requiring an AVX2 encoder or a corpus.
+fn fixture_encode(s: &Source, _: Effort, options: Bc6hProbeOptions) -> Bc6hProbeOutput {
+    Bc6hProbeOutput {
+        route: if s.domain == Domain::Hdr {
+            Bc6hRoute::MaxPeak
+        } else {
+            Bc6hRoute::MaxValue
+        },
+        payload: vec![0; 16],
+        base: None,
+        blocks: None,
+        phases: options.time_phases.then(Default::default),
+    }
+}
+
+#[test]
+#[should_panic(expected = "diagnostic payload differs from timed payload")]
+fn timing_rejects_diagnostic_payload_drift() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut c = fixture_cfg(scratch.path(), "time");
+    c.reps = 2;
+    std::fs::write(&c.images, "gen odd-4x4\n").unwrap();
+    timing(&c, |s, effort, options| {
+        let mut out = fixture_encode(s, effort, options);
+        if !options.observe_blocks && !options.time_phases {
+            out.payload[0] = 1;
+        }
+        out
+    });
+}
+
+#[test]
+#[should_panic(expected = "timing list mixes BC6H routes")]
+fn timing_rejects_a_mixed_route_list() {
+    let scratch = tempfile::tempdir().unwrap();
+    let c = fixture_cfg(scratch.path(), "time");
+    std::fs::write(&c.images, "gen odd-4x4\ngen oddhdr-4x4\n").unwrap();
+    timing(&c, fixture_encode);
+}
+
+#[test]
 fn bc6h_max_corpus_parity_and_timing() {
     let Some(c) = cfg() else {
         eprintln!(
@@ -835,7 +922,7 @@ fn bc6h_max_corpus_parity_and_timing() {
     };
     match c.mode.as_str() {
         "parity" => parity(&c),
-        "time" => timing(&c),
+        "time" => timing(&c, encode),
         other => panic!("SDC_BC6H_CORPUS {other}: parity or time"),
     }
 }
