@@ -1011,7 +1011,9 @@ Against both HDR controls, peak-texel failures fell from 22 to 16, with zero inc
 | Intel i9-13900K VM under Wine, one Rayon worker | 5.636× / 5.634×, 4.565 vs 0.810 s/MP | 21.836× / 21.855×, 15.494 vs 0.710 s/MP |
 | AMD Ryzen 7 9800X3D PC, default 16-thread Rayon pool | 5.48×, 0.588 vs 0.107 s/MP | 21.3×, 1.979 vs 0.093 s/MP |
 
-The timed path includes transfer and reference preparation, peak scanning and masking where applicable, and both encode passes. A generated in-range mip with dark off-grid values took 1.19× its on-grid sibling's time on the VM. The in-range 1 MP memory sample added 12.5 MB of peak memory, while HDR was within sampling noise.
+The timed path includes transfer and reference preparation, peak scanning and masking where applicable, and both encode passes. A generated in-range mip with dark off-grid values took 1.19× its on-grid sibling's time on the VM. On the one-worker VM, the in-range 1 MP memory sample of MaxValue used 12.5 MB more peak memory than the L6 `slowest` control, while HDR was within sampling noise.
+
+**Known limits.** The Rust trial's VM ratios are estimates: the Intel VM refined ISPC blocks recorded on the AMD PC, and the effect of that substitution on timing was not measured on its own. The production ratios above time the full encoder on the VM's own blocks. Exact production payload parity was checked on AMD AVX2 only; full-corpus production parity on SSE2 and AVX-512 is unmeasured (Intel bytes differ by Note JC).
 
 #### Trial history
 
