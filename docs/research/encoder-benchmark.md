@@ -982,9 +982,44 @@ Mean mPSNR is 50.42 dB. The lowest peak ratio of the 18 is 0.91, where upstream 
 
 ### BC6H max levels (2026-12-01, Note NG)
 
-`max` used to encode BC6H like `slowest`. It now has a level per type (ISPC TC patch 0009), each the type's default level plus search items that were tried one at a time on a spike branch:
-- **In-range sRGB-encoded colour:** `MaxValue` = `VeryslowValue` + NEIGH. The sets are the 15 skin bakes of the value-level work, each reduced to 1024 px on the long side (A1k), and the 100 blurred photos reduced to 512 px (B512). Scored as the value level's measurement was (Note NC4 in `.claude/DECISIONS.md`): the decoded value against the source value before the half conversion, RGB PSNR on the 0 to 255 scale, SSIMULACRA2 on 16-bit PNGs.
-- **Real HDR:** `MaxPeak` = `VeryslowPeak` + Q3N + REFINE + WIDE3, on the 18 `hdr_real` images, scored with this section's own metrics (mPSNR, RMSLE, peak ratio and the peak-texel count of the guard).
+#### Production refinement (2026-12-03)
+
+Release build `2cfc2f0da`, measured with corpus runner `ed21e2b98` and compared with frozen trial `rt-71319d8b` (4.4r). Max selects a route per mip (Note NG).
+
+| Route | Source domain and corpus | Production search |
+|---|---|---|
+| MaxValue | Stored sRGB (`HdrSrgb`), RGB halves at or below 1.0. A1k (15 skin bakes) and B512 (100 blurred photos), loaded as 16-bit RGB divided by 65535 and cropped to whole blocks. | L7 NEIGH plus Rust joint search (`0x08`), scored against pre-half stored RGB. |
+| MaxPeak | Every other Max mip, including linear RGB at or below 1.0. The `hdr_real` run used 18 linear HDR (`Hdr`) images loaded and clamped as half-floats. | L5 `VeryslowPeak` plus Rust neighbour and joint search (`0x0A`). Final peak admission is active and guard-aware re-indexing is off. |
+
+Paired mean gains [95% interval], by corpus:
+
+| Comparison | RGB PSNR or multi-exposure PSNR (dB) | SSIMULACRA2 |
+|---|---|---|
+| MaxValue vs L6 default | A1k +0.4455 [0.3684, 0.5226], B512 +0.4361 [0.3865, 0.4857]. Pooled +0.4373, 115/115 better. | A1k +0.1064 [0.0798, 0.1331], B512 +0.6056 [0.4926, 0.7187]. |
+| MaxValue vs L7 NEIGH ISPC-only | A1k +0.2051 [0.1532, 0.2570], B512 +0.2153 [0.1863, 0.2442]. Pooled +0.2139, 115/115 better. | A1k +0.0357 [0.0166, 0.0549], B512 +0.1647 [0.1236, 0.2059]. |
+| MaxPeak vs L5 default | +0.3622 [0.2615, 0.4628], 18/18 better. | |
+| MaxPeak vs historical L8q | +0.3412 [0.2392, 0.4432], 18/18 better. | |
+
+Against both HDR controls, peak-texel failures fell from 22 to 16, with zero increases per image. Both comparisons give the same worst capped peak ratio, 0.909892. Each image matched or exceeded its L8q capped peak ratio.
+
+**Payload parity.** Forced AMD AVX2 on the Ryzen 7 9800X3D is the production gate. Fresh L7 and L5 ISPC bases matched the frozen dumps on 115/115 and 18/18 images. Refined payload SHA-256 matched the trial on the same sets with both the default Rayon pool and one worker. The tone-table and qualification-mask list hashes passed, as did the comparison of all 589,824 HDR block masks. Intel wrote different bytes on all 133 images, for Max and the ISPC controls (Note JC). The same-base trial replay matched across the two hosts.
+
+**Per-mip time.** Forced AVX2, median of three. Ratios are Max time divided by the same route's Slowest control time. The VM ratios use the controls run before and after Max. Use the VM times for comparisons within that VM.
+
+| Environment | MaxValue vs L6 default | MaxPeak vs L5 default |
+|---|---|---|
+| Intel i9-13900K VM under Wine, one Rayon worker | 5.636× / 5.634×, 4.565 vs 0.810 s/MP | 21.836× / 21.855×, 15.494 vs 0.710 s/MP |
+| AMD Ryzen 7 9800X3D PC, default 16-thread Rayon pool | 5.48×, 0.588 vs 0.107 s/MP | 21.3×, 1.979 vs 0.093 s/MP |
+
+The timed path includes transfer and reference preparation, peak scanning and masking where applicable, and both encode passes. A generated in-range mip with dark off-grid values took 1.19× its on-grid sibling's time on the VM. The in-range 1 MP memory sample added 12.5 MB of peak memory, while HDR was within sampling noise.
+
+#### Trial history
+
+The frozen Rust trial `rt-71319d8b` included L8q (the ISPC-only HDR Max control) and guard-aware re-indexing on as historical comparison arms. In the Task 4.6 AMD AVX-512 trial on the Ryzen 7 9800X3D, HDR `0x0A` gained +0.0001 dB mPSNR against AVX2 across the four HDR arms with the same peak-texel failure counts. In-range `0x08` was within 0.0035 dB. Payloads differed on every image. AVX-512 was reported outside the parity gate.
+
+**Task 2 ISPC-only trial (2026-12-01, `spike/bc6h-max` builds `efdc2536` through `5c1bf218`, patch 0009).** Each level adds search items to its default ISPC level.
+- **In-range sRGB-encoded colour:** L7 = `VeryslowValue` + NEIGH, on A1k (1024 px long side) and B512 (512 px). RGB PSNR uses the 0 to 255 scale and compares the decoded value with the source before half conversion. SSIMULACRA2 uses 16-bit PNGs.
+- **Real HDR:** L8q = `VeryslowPeak` + Q3N + REFINE + WIDE3, on the same `hdr_real` set, scored with mPSNR, RMSLE, peak ratio and peak-texel failures.
 - **Items:** NEIGH moves the winner's quantised endpoints by 1 or 2 steps (up to 4 sweeps) and keeps a step only when the error drops and the mode's delta range still holds. Q3N refines up to four two-region partition candidates, REFINE runs four refine passes for one and two partitions, WIDE3 tries every widened channel, IDXERR scores every index by the level's own error.
 - **Keep rule:** per image against the type's default level, 95 % Student-t interval on the mean difference. In range: SSIMULACRA2 above 0 on A1k or B512, with no mean below 0 and no PSNR interval below 0. HDR: mPSNR above 0, the set's worst peak ratio (capped at 1) not lower and the peak-texel failures not higher. AVX2 decides; the AVX-512 numbers are listed beside them, not gated.
 - **Time:** encode only, one thread, median of 3, on the Linux VM (i9-13900K) under Wine; only ratios are used. Defaults take 32.75 s (in range, A1k + B512) and 6.71 s (HDR).
@@ -999,20 +1034,19 @@ Each item alone, against the default level:
 | NEIGH | **+0.071 / +0.441** | **keep** | 1.35 | +0.1587 [+0.1147, +0.2027] | drop | 1.42 |
 | IDXERR | −0.007 / −0.005 | drop | 2.05 | +0.0009 [−0.0009, +0.0028] | drop | 2.14 |
 
-**What ships**
+**Selected ISPC-only trial levels**
 
 | Level | Type | Items | Gain over the default (AVX2) | Time |
 |---|---|---|---|---|
-| `MaxValue` | in-range colour | NEIGH | SSIMULACRA2 +0.0707 [+0.0501, +0.0913] (A1k), +0.4409 [+0.3597, +0.5220] (B512); RGB PSNR +0.24 and +0.22 dB | 1.35 |
-| `MaxPeak` | real HDR | Q3N + REFINE + WIDE3 | mPSNR +0.0210 dB [+0.0166, +0.0253]; worst peak ratio stays 0.909892, 22 peak-texel failures before and after | 2.32 |
+| L7 NEIGH | in-range colour | NEIGH | SSIMULACRA2 +0.0707 [+0.0501, +0.0913] (A1k), +0.4409 [+0.3597, +0.5220] (B512); RGB PSNR +0.24 and +0.22 dB | 1.35 |
+| L8q | real HDR | Q3N + REFINE + WIDE3 | mPSNR +0.0210 dB [+0.0166, +0.0253]; worst peak ratio stays 0.909892, 22 peak-texel failures before and after | 2.32 |
 
-- **Neither is a large gain.** The bar was +0.8 SSIMULACRA2 on a set, or +0.3 dB mPSNR on HDR. The owner shipped both anyway. Each is a consistent paired win: SSIMULACRA2 up on 15 of 15 A1k and 93 of 100 B512 images, mPSNR up on 18 of 18 HDR images, at 2.4 times the default's time or less.
+- **Paired wins.** SSIMULACRA2 rose on 15 of 15 A1k and 93 of 100 B512 images, and mPSNR rose on all 18 HDR images. Both gains fell below the trial's quality thresholds of +0.8 SSIMULACRA2 and +0.3 dB mPSNR.
 - **AVX-512** (not gated): in range +0.1007 [+0.0799, +0.1216] (A1k) and +0.4472 [+0.3660, +0.5285] (B512) SSIMULACRA2; HDR +0.0210 dB [+0.0167, +0.0254].
 - **NEIGH on HDR** gains more (+0.1587 dB, +0.1680 with the other three) but the worst peak ratio of the set falls from 0.909892 to 0.900096 (dreifaltigkeitsberg; the capped ratio falls on 3 images), so HDR does not take it. The owner agreed: "drop for hdr".
 - **REFINE on in-range:** its A1k SSIMULACRA2 mean is −0.004 (interval across 0) and B512's is +0.035, so it is a drop; its worst image by PSNR, ScatteredLeaves008 (−0.62 dB), has a blue channel spanning codes 0000 to 2411 with zeros. The value metric weights a zero-exponent texel at about 2^-26, so a decode landing that channel many octaves too high costs almost nothing in the kernel. That is a limit of the metric REFINE exposes, not a REFINE fault.
 - **Q3N on in-range** gained on the full-size sets (A +0.0077, B +0.0104) and does not on A1k and B512 (both intervals cross 0). The owner asked for smaller sets to keep the trial runs short, so the full-size runs were stopped and are not used.
 - **Bytes:** levels 0 to 6 on SSE2, AVX2 and AVX-512 write the same bytes as before (2793 of 2793 corpus hashes).
-- **A Rust refinement of the same blocks is still being measured.** It may change which level a type uses; this section is amended then.
 
 ## Other findings
 
