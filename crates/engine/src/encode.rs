@@ -46,11 +46,8 @@ pub struct Cancelled;
 pub fn bc7_level(e: Effort) -> Bc7Level {
     match e {
         Effort::Ultrafast => Bc7Level::Ultrafast,
-        Effort::Veryfast => Bc7Level::Veryfast,
-        Effort::Fast => Bc7Level::Fast,
-        Effort::Basic => Bc7Level::Basic,
-        Effort::Veryslow => Bc7Level::Veryslow,
-        Effort::Slowest => Bc7Level::Slowest,
+        Effort::Fast => Bc7Level::Basic,
+        Effort::Default => Bc7Level::Veryslow,
         Effort::Max => Bc7Level::Max,
     }
 }
@@ -64,11 +61,9 @@ pub enum Bc6hRoute {
 
 pub fn bc6h_level(e: Effort) -> Bc6hRoute {
     Bc6hRoute::Ispc(match e {
-        Effort::Ultrafast | Effort::Veryfast => Bc6hLevel::Veryfast,
-        Effort::Fast => Bc6hLevel::Fast,
-        Effort::Basic => Bc6hLevel::Basic,
-        Effort::Veryslow => Bc6hLevel::Veryslow,
-        Effort::Slowest => Bc6hLevel::VeryslowPeak,
+        Effort::Ultrafast => Bc6hLevel::Veryfast,
+        Effort::Fast => Bc6hLevel::Basic,
+        Effort::Default => Bc6hLevel::VeryslowPeak,
         Effort::Max => return Bc6hRoute::MaxPeak,
     })
 }
@@ -77,9 +72,7 @@ pub fn bc6h_level(e: Effort) -> Bc6hRoute {
 pub(crate) fn bc6h_value_route(effort: Effort, domain: Domain) -> Option<Bc6hRoute> {
     match (domain, effort) {
         (Domain::HdrSrgb, Effort::Max) => Some(Bc6hRoute::MaxValue),
-        (Domain::HdrSrgb, Effort::Veryslow | Effort::Slowest) => {
-            Some(Bc6hRoute::Ispc(Bc6hLevel::VeryslowValue))
-        }
+        (Domain::HdrSrgb, Effort::Default) => Some(Bc6hRoute::Ispc(Bc6hLevel::VeryslowValue)),
         _ => None,
     }
 }
@@ -179,7 +172,7 @@ fn bc1_search(s: Bc1Search) -> bcenc::Bc1Search {
 pub const BC45_RADIUS_FAST: u32 = 4;
 /// Search radius of `default`: the radius the bench used for `-3/-4/-5` (rdo_bc_params::m_bc345_search_rad = 5).
 pub const BC45_RADIUS_DEFAULT: u32 = 5;
-/// Search radius of `slowest`, and the radius `max` starts from (bench `-hr10`; Note LI).
+/// Start radius for the BC4-family Max search (bench `-hr10`, Note LI).
 pub const BC45_RADIUS_MAX: u32 = 10;
 
 const _: () = assert!(
@@ -196,7 +189,7 @@ mod test_pins;
 pub fn radius(r: SearchRadius) -> u32 {
     match r {
         SearchRadius::Default => BC45_RADIUS_DEFAULT,
-        SearchRadius::Slowest | SearchRadius::Max => BC45_RADIUS_MAX,
+        SearchRadius::Max => BC45_RADIUS_MAX,
         SearchRadius::Fast => BC45_RADIUS_FAST,
     }
 }
@@ -246,33 +239,36 @@ fn bc7_tune(e: &EncoderSpec) -> Option<Bc7Tune> {
 /// block whose alpha still decodes above 0 ([`bc7_opaque_fix`]). The route reads the profile only, so it holds for a
 /// parallax-off profile; a parallax-on `_m` whose source has no alpha channel (alpha 0 written, a policy warning) keeps
 /// the profile's A and has no fix, as before.
+fn encode_bc7_band(b: &[[u8; 4]], o: &mut [u8], p: &Profile, level: Bc7Level) {
+    let e = &p.encoder;
+    // The channel guard's A (Note LR, LR17), or the alpha-0 `_m` route.
+    // shortcut: reads the profile, not the source, so a parallax-on `_m` whose source has no alpha channel
+    // (alpha 0 written, AlphaParallaxNoAlpha) keeps the profile's A and gets no fix; thread `has_alpha` through
+    // `EncodeCtx` to cover it (BC7-C36). The pipeline always resolves `alpha.parallax` for an `_m` (policy sets it
+    // from the analysis unless explicit), so `zero_fix`'s `!= Some(true)` and this `== Some(false)` agree there.
+    let params = Bc7Params {
+        level,
+        perceptual: e.perceptual,
+        exact_opaque: p.alpha.exact_opaque || crate::ops::complex_alpha_zero(p, true),
+    };
+    // Resolved once per band, before the 64-block calls.
+    let tune = bc7_tune(e);
+    for (oc, bc) in o
+        .chunks_mut(BC7_BLOCKS_PER_CALL * BC7_BLOCK_BYTES)
+        .zip(b.chunks(BC7_BLOCKS_PER_CALL * BLOCK_TEXELS))
+    {
+        match tune {
+            Some(t) => bc7e_compress_blocks_tuned(bc, oc, params, t),
+            None => bc7e_compress_blocks(bc, oc, params),
+        }
+    }
+    bc7_opaque_fix(o, b, zero_fix(p));
+}
+
 fn encode_band(b: &[[u8; 4]], o: &mut [u8], p: &Profile) {
     let e = &p.encoder;
     match p.format {
-        Format::Bc7 => {
-            // The channel guard's A (Note LR, LR17), or the alpha-0 `_m` route.
-            // shortcut: reads the profile, not the source, so a parallax-on `_m` whose source has no alpha channel
-            // (alpha 0 written, AlphaParallaxNoAlpha) keeps the profile's A and gets no fix; thread `has_alpha` through
-            // `EncodeCtx` to cover it (BC7-C36). The pipeline always resolves `alpha.parallax` for an `_m` (policy sets it
-            // from the analysis unless explicit), so `zero_fix`'s `!= Some(true)` and this `== Some(false)` agree there.
-            let params = Bc7Params {
-                level: bc7_level(e.effort),
-                perceptual: e.perceptual,
-                exact_opaque: p.alpha.exact_opaque || crate::ops::complex_alpha_zero(p, true),
-            };
-            // Resolved once per band, before the 64-block calls.
-            let tune = bc7_tune(e);
-            for (oc, bc) in o
-                .chunks_mut(BC7_BLOCKS_PER_CALL * BC7_BLOCK_BYTES)
-                .zip(b.chunks(BC7_BLOCKS_PER_CALL * BLOCK_TEXELS))
-            {
-                match tune {
-                    Some(t) => bc7e_compress_blocks_tuned(bc, oc, params, t),
-                    None => bc7e_compress_blocks(bc, oc, params),
-                }
-            }
-            bc7_opaque_fix(o, b, zero_fix(p));
-        }
+        Format::Bc7 => encode_bc7_band(b, o, p, bc7_level(e.effort)),
         f => {
             let bs = f.block_bytes().expect("block format");
             let max = e.bc45_search_radius == SearchRadius::Max;
@@ -852,8 +848,8 @@ fn encode_bc6h_mip(
 }
 
 /// Design §3.6 (ruling R8): the decoded bottom-left texel of a complex-grass level must stay a unit vector within
-/// `CS_GRASS_THRESHOLD - GRASS_GUARD_MARGIN`; when it does not, that one block is encoded again at bc7e's slowest
-/// level (with the same opaque fix-ups). `validate` reports `VAL-GRASS-DETECT` when even that fails.
+/// `CS_GRASS_THRESHOLD - GRASS_GUARD_MARGIN`. A failing block is encoded again at native BC7 L6 with the same
+/// opaque fix-ups. `validate` reports `VAL-GRASS-DETECT` if the retry fails the guard.
 fn guard_grass_corner(out: &mut [u8], blocks: &[[u8; 4]], w: u32, h: u32, p: &Profile) {
     let i = (h.div_ceil(4) as usize - 1) * w.div_ceil(4) as usize; // column 0 of the last block row
     let texel = ((h - 1) % 4) as usize * 4; // x = 0 inside that block
@@ -861,12 +857,11 @@ fn guard_grass_corner(out: &mut [u8], blocks: &[[u8; 4]], w: u32, h: u32, p: &Pr
     if grass_corner_ok(blk, texel) {
         return;
     }
-    let mut best = p.clone();
-    best.encoder.effort = Effort::Slowest;
-    encode_band(
+    encode_bc7_band(
         &blocks[i * BLOCK_TEXELS..(i + 1) * BLOCK_TEXELS],
         blk,
-        &best,
+        p,
+        Bc7Level::Slowest,
     );
 }
 
@@ -1069,6 +1064,29 @@ mod tests {
         assert_eq!(out[..16], top[..], "the top block is left alone");
     }
 
+    #[test]
+    fn grass_corner_retry_uses_native_level_six() {
+        let p = PresetRegistry::builtin()
+            .unwrap()
+            .profile("cs-quality", Target::Cs, Subtype::ComplexGrass)
+            .unwrap();
+        let blocks = search_blocks(false);
+        let (block, mut initial, l6) = blocks
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .find_map(|block| {
+                let mut l5 = [0; 16];
+                let mut l6 = [0; 16];
+                encode_bc7_band(block, &mut l5, &p, Bc7Level::Veryslow);
+                encode_bc7_band(block, &mut l6, &p, Bc7Level::Slowest);
+                (!grass_corner_ok(&l5, 12) && l5 != l6).then_some((block, l5, l6))
+            })
+            .expect("the noisy block must fail the guard and distinguish L5 from L6");
+        guard_grass_corner(&mut initial, block, 4, 4, &p);
+        assert_eq!(initial, l6);
+    }
+
     /// A 64 x 64 image of noise on top and a gradient below, as the encoder's blocks. With `holes`, the texels of
     /// rows 0..32 with `(x + 2 y) % 5 == 0` are transparent (alpha 0, the rest 255): every noise block then holds
     /// some transparent texels, and the gradient blocks stay opaque.
@@ -1129,19 +1147,11 @@ mod tests {
         for search in [Bc1Search::Default, Bc1Search::Fast] {
             for effort in [
                 Effort::Ultrafast,
-                Effort::Veryfast,
                 Effort::Fast,
-                Effort::Basic,
-                Effort::Veryslow,
-                Effort::Slowest,
+                Effort::Default,
                 Effort::Max,
             ] {
-                for radius in [
-                    SearchRadius::Default,
-                    SearchRadius::Max,
-                    SearchRadius::Fast,
-                    SearchRadius::Slowest,
-                ] {
+                for radius in [SearchRadius::Default, SearchRadius::Max, SearchRadius::Fast] {
                     for perceptual in [false, true] {
                         let mut direct = search_profile(Format::Bc1, search);
                         direct.alpha.policy = AlphaPolicy::Remove;

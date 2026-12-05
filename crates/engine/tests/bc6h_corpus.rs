@@ -10,7 +10,7 @@
 //! can contain only one BC6H route.
 //! Optional: SDC_BC6H_DUMPS (default `<bench>/bc6h-max/dumps-t4`), SDC_BC6H_DATA (default `<bench>/bc6h-max/refine-data`),
 //! SDC_BC6H_COMMIT (the engine commit recorded in the headers), SDC_BC6H_WORKERS (Rayon workers, default Rayon's),
-//! and for `time`: SDC_BC6H_ARM=control|max (control = `Effort::Slowest`: L6 value or L5 peak, ISPC only) and
+//! and for `time`: SDC_BC6H_ARM=control|max (control = `Effort::Default`: L6 value or L5 peak, ISPC only) and
 //! SDC_BC6H_REPS (default 3).
 //! `parity` forces AVX2, checks the live tone table, then each image's fresh ISPC base against the archived dump, then
 //! refines and compares every HDR block mask with the trial's. It writes per-image payloads and trial-schema CSVs to the
@@ -672,7 +672,7 @@ fn secs(d: Duration) -> f64 {
 
 fn timing(c: &Cfg, encode: impl Fn(&Source, Effort, Bc6hProbeOptions) -> Bc6hProbeOutput + Sync) {
     let effort = match c.arm.as_str() {
-        "control" => Effort::Slowest,
+        "control" => Effort::Default,
         "max" => Effort::Max,
         other => panic!("SDC_BC6H_ARM {other}: control or max"),
     };

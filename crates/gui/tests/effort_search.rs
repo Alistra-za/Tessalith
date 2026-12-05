@@ -1,5 +1,5 @@
-//! Note JI4: the texture panel's Effort row offers what the texture's format reads and writes that field: the seven
-//! levels (`encoder.effort`) on BC7 and BC6H, the radius on BC4 and BC5, the BC1 search on BC1, and a pair of both on
+//! Note JI4: the texture panel's Effort row offers what the texture's format reads and writes that field: Effort
+//! on BC7 and BC6H, the radius on BC4 and BC5, the BC1 search on BC1, and a pair of both on
 //! BC3. The bulk panel's Effort row follows the field every selected texture reads.
 mod support;
 use eframe::egui::{self, accesskit::Role, Rect};
@@ -19,15 +19,7 @@ const RADIUS: &str = "encoder.bc45_search_radius";
 const BC1: &str = "encoder.bc1_search";
 /// The BC3 row's id (`fields::BC3_SEARCH`), spelt out so these tests compile before it exists.
 const BC3: &str = "encoder.bc3_search";
-const LEVELS: [&str; 7] = [
-    "Ultra fast",
-    "Very fast",
-    "Fast",
-    "Basic",
-    "Very slow",
-    "Slowest",
-    "Max",
-];
+const LEVELS: [&str; 3] = ["Fast", "Default", "Max"];
 
 fn idle(m: &mut AppModel) {
     assert!(
@@ -145,20 +137,21 @@ fn named(h: &Harness<'static, AppModel>) -> Vec<(String, Rect, bool)> {
 
 /// Opens the Effort combo; its popup's entries, top to bottom (the nodes the click added).
 fn open_effort(h: &mut Harness<'static, AppModel>) -> Vec<(String, Rect, bool)> {
-    let before: Vec<(String, Rect)> = named(h).into_iter().map(|(n, r, _)| (n, r)).collect();
     let r = effort(h);
     h.query_all(by().role(Role::ComboBox).label("Effort"))
         .find(|n| n.rect() == r)
         .unwrap()
         .click();
     h.run();
-    let mut new: Vec<_> = named(h)
-        .into_iter()
-        .filter(|(n, r, _)| !before.contains(&(n.clone(), *r)))
-        .collect();
-    new.sort_by(|a, b| a.1.min.y.total_cmp(&b.1.min.y));
-    new.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
-    new
+    h.query_all(by().role(Role::ComboBox).label("Effort"))
+        .find(|n| n.rect() == r)
+        .unwrap()
+        .query_all_by_role(Role::Button)
+        .filter_map(|n| {
+            let a = n.accesskit_node();
+            Some((a.label()?, n.rect(), a.is_disabled()))
+        })
+        .collect()
 }
 
 fn labels(entries: &[(String, Rect, bool)]) -> Vec<&str> {
@@ -182,7 +175,7 @@ fn pick(h: &mut Harness<'static, AppModel>, entries: &[(String, Rect, bool)], la
 
 #[test]
 fn effort_offers_what_each_format_reads() {
-    let ladder = ["Fast", "Default", "Slowest", "Max"];
+    let ladder = LEVELS;
     for (format, offered, writes) in [
         (Format::Bc7, &LEVELS[..], &["encoder.effort"][..]),
         (Format::Bc4, &ladder[..], &[RADIUS][..]),
@@ -210,13 +203,75 @@ fn effort_offers_what_each_format_reads() {
 }
 
 #[test]
+fn hidden_effort_has_a_closed_value_and_survives_undo() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = single(d.path(), Format::Bc7);
+    m.set_field(ROCK, "encoder.effort", json!("ultrafast"));
+    idle(&mut m);
+    let mut h = harness(m);
+    assert_eq!(effort_value(&h).as_deref(), Some("Ultra fast"));
+    let entries = open_effort(&mut h);
+    assert_eq!(labels(&entries), LEVELS);
+    assert_eq!(
+        file(h.state(), ROCK, "encoder.effort"),
+        Some(json!("ultrafast"))
+    );
+    let (_, rect, _) = entries.last().unwrap();
+    h.query_all(by().role(Role::Button).label("Max"))
+        .find(|n| n.rect() == *rect)
+        .unwrap()
+        .focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    settle(&mut h);
+    assert_eq!(file(h.state(), ROCK, "encoder.effort"), Some(json!("max")));
+    h.state_mut().undo();
+    settle(&mut h);
+    assert_eq!(effort_value(&h).as_deref(), Some("Ultra fast"));
+}
+
+#[test]
+fn an_unrelated_fast_re_plan_keeps_hidden_effort() {
+    use engine::config::{Effort, MipEdge};
+    use sdc_gui::worker::WorkerMsg;
+
+    let d = tempfile::tempdir().unwrap();
+    let mut m = single(d.path(), Format::Bc7);
+    m.set_field(ROCK, "encoder.effort", json!("ultrafast"));
+    idle(&mut m);
+    let profile = |m: &AppModel| {
+        let p = &m.item(ROCK).unwrap().job.as_ref().unwrap().profile;
+        (p.encoder.effort, p.mips.edge)
+    };
+    assert_eq!(profile(&m).0, Effort::Ultrafast, "full plan");
+    assert_ne!(profile(&m).1, MipEdge::Clamp, "fixture");
+    m.hold_plan_results = true;
+    m.set_field(ROCK, "mips.edge", json!("clamp"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        assert!(std::time::Instant::now() < deadline, "partial did not land");
+        m.poll();
+        if let Some(partial) = m
+            .take_held()
+            .into_iter()
+            .find(|msg| matches!(msg, WorkerMsg::Partial { seq, .. } if *seq == m.edit_seq))
+        {
+            m.handle_held(partial);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(profile(&m), (Effort::Ultrafast, MipEdge::Clamp));
+}
+
+#[test]
 fn bc3_choices_write_the_spec_pairs() {
     let d = tempfile::tempdir().unwrap();
     let mut h = harness(single(d.path(), Format::Bc3));
     for (choice, label, bc1, radius) in [
         ("fast", "Fast", "fast", "fast"),
         ("default", "Default", "default", "default"),
-        ("slowest", "Slowest", "default", "slowest"),
         ("max", "Max", "default", "max"),
     ] {
         // A pair no choice names, so every pick changes both fields.
@@ -242,15 +297,15 @@ fn bc3_choices_write_the_spec_pairs() {
     }
 }
 
-/// Slowest on BC3, BC4 and BC5 writes the radius; every Effort pick, on any format, undoes as "Change Effort" and its
-/// reset as "Reset Effort" (Note LI1), not as the raw key.
+/// Max on BC3, BC4 and BC5 writes the radius; every Effort pick, on any format, undoes as "Change Effort" and its
+/// reset as "Reset Effort" (Note NK5), not as the raw key.
 #[test]
-fn slowest_writes_slowest_and_undoes_as_effort_on_bc3_bc4_and_bc5() {
+fn max_writes_max_and_undoes_as_effort_on_bc3_bc4_and_bc5() {
     let d = tempfile::tempdir().unwrap();
     let mut h = harness(single(d.path(), Format::Bc4));
     let entries = open_effort(&mut h);
-    pick(&mut h, &entries, "Slowest");
-    assert_eq!(file(h.state(), ROCK, RADIUS), Some(json!("slowest")));
+    pick(&mut h, &entries, "Max");
+    assert_eq!(file(h.state(), ROCK, RADIUS), Some(json!("max")));
     assert_eq!(h.state().undo_label(), Some("Change Effort"));
     h.state_mut().clear_field(ROCK, RADIUS);
     assert_eq!(h.state().undo_label(), Some("Reset Effort"));
@@ -259,16 +314,16 @@ fn slowest_writes_slowest_and_undoes_as_effort_on_bc3_bc4_and_bc5() {
     let d = tempfile::tempdir().unwrap();
     let mut h = harness(single(d.path(), Format::Bc5));
     let entries = open_effort(&mut h);
-    pick(&mut h, &entries, "Slowest");
-    assert_eq!(file(h.state(), ROCK, RADIUS), Some(json!("slowest")));
+    pick(&mut h, &entries, "Max");
+    assert_eq!(file(h.state(), ROCK, RADIUS), Some(json!("max")));
     assert_eq!(h.state().undo_label(), Some("Change Effort"));
 
     let d = tempfile::tempdir().unwrap();
     let mut h = harness(single(d.path(), Format::Bc3));
     let entries = open_effort(&mut h);
-    pick(&mut h, &entries, "Slowest");
+    pick(&mut h, &entries, "Max");
     assert_eq!(file(h.state(), ROCK, BC1), Some(json!("default")));
-    assert_eq!(file(h.state(), ROCK, RADIUS), Some(json!("slowest")));
+    assert_eq!(file(h.state(), ROCK, RADIUS), Some(json!("max")));
     assert_eq!(h.state().undo_label(), Some("Change Effort"));
 }
 
@@ -302,12 +357,9 @@ fn a_mixed_bc3_pair_shows_custom_and_a_pick_writes_both() {
     const CUSTOM: &str = "Custom: search fast, radius max";
     assert_eq!(effort_value(&h).as_deref(), Some(CUSTOM));
     let entries = open_effort(&mut h);
-    assert_eq!(
-        labels(&entries),
-        ["Fast", "Default", "Slowest", "Max", CUSTOM]
-    );
-    assert!(entries[4].2, "Custom is shown, never picked");
-    assert!(entries[..4].iter().all(|e| !e.2), "{entries:?}");
+    assert_eq!(labels(&entries), ["Fast", "Default", "Max", CUSTOM]);
+    assert!(entries[3].2, "Custom is shown, never picked");
+    assert!(entries[..3].iter().all(|e| !e.2), "{entries:?}");
     pick(&mut h, &entries, "Default");
     assert_eq!(file(h.state(), ROCK, BC1), Some(json!("default")));
     assert_eq!(file(h.state(), ROCK, RADIUS), Some(json!("default")));
@@ -349,7 +401,7 @@ fn every_bc3_pair_maps_to_one_entry() {
     for (bc1, radius, entry) in [
         ("fast", "fast", "fast"),
         ("default", "default", "default"),
-        ("default", "slowest", "slowest"),
+        ("default", "slowest", "default"),
         ("default", "max", "max"),
         ("fast", "slowest", "custom"),
         ("fast", "default", "custom"),
@@ -368,14 +420,13 @@ fn every_bc3_pair_maps_to_one_entry() {
         help.contains("On BC3 it sets both the BC1 colour search and the BC4 alpha radius."),
         "{help}"
     );
-    // The Slowest and Max sentences (Note LI).
     assert!(
-        help.contains("Slowest searches the alpha at radius 10, and Max also tries every alpha endpoint pair near the block's values."),
+        help.contains("Max also tries every alpha endpoint pair near the block's values."),
         "{help}"
     );
     let radius_help = sdc_gui::model::fields::field_help(RADIUS).unwrap();
     assert!(
-        radius_help.contains("Fast a radius of 4, Default 5, Slowest 10. Max runs the Slowest search, then tries every endpoint pair near the block's values; it takes longer for a small gain."),
+        radius_help.contains("Fast uses radius 4, Default 5. Max starts at radius 10"),
         "{radius_help}"
     );
     for f in [RADIUS, BC1] {
@@ -445,12 +496,12 @@ fn an_uncompressed_texture_greys_effort() {
 
 #[test]
 fn bulk_effort_follows_the_shared_field() {
-    // Two BC4 textures: the radius's four choices, written to both in one step.
+    // Two BC4 textures share the radius setting.
     let d = tempfile::tempdir().unwrap();
     let mut h = harness(pair(d.path(), Format::Bc4, Format::Bc4));
     h.get_by_label("2 textures selected");
     let entries = open_effort(&mut h);
-    assert_eq!(labels(&entries), ["Fast", "Default", "Slowest", "Max"]);
+    assert_eq!(labels(&entries), LEVELS);
     pick(&mut h, &entries, "Max");
     for k in [ROCK, LEAF] {
         assert_eq!(file(h.state(), k, RADIUS), Some(json!("max")), "{k}");
@@ -486,9 +537,13 @@ fn bulk_effort_follows_the_shared_field() {
         "on the Effort row"
     );
 
-    // BC7 and RGBA8: the seven levels, for the one texture that reads them.
+    // BC7 and RGBA8: the choices apply to the one texture that reads Effort.
     let d = tempfile::tempdir().unwrap();
-    let mut h = harness(pair(d.path(), Format::Bc7, Format::Rgba8));
+    let mut m = pair(d.path(), Format::Bc7, Format::Rgba8);
+    m.set_field(ROCK, "encoder.effort", json!("ultrafast"));
+    idle(&mut m);
+    let mut h = harness(m);
+    assert_eq!(effort_value(&h).as_deref(), Some("Ultra fast"));
     let row = effort(&h);
     assert!(
         named(&h).iter().any(|(n, r, _)| n == "applies to 1 of 2"
@@ -498,6 +553,10 @@ fn bulk_effort_follows_the_shared_field() {
     );
     let entries = open_effort(&mut h);
     assert_eq!(labels(&entries), LEVELS);
+    assert_eq!(
+        file(h.state(), ROCK, "encoder.effort"),
+        Some(json!("ultrafast"))
+    );
 
     // BC4 and RGBA8: the radius for the BC4 one; the panel and the write skip RGBA8 for the same reason.
     use sdc_gui::model::bulk::{bulk_fields, plan_bulk_edit, BulkOp, Change};
@@ -527,7 +586,7 @@ fn a_bulk_bc3_pick_writes_both_fields_on_every_texture() {
     let mut h = harness(pair(d.path(), Format::Bc3, Format::Bc3));
     h.get_by_label("2 textures selected");
     let entries = open_effort(&mut h);
-    assert_eq!(labels(&entries), ["Fast", "Default", "Slowest", "Max"]);
+    assert_eq!(labels(&entries), LEVELS);
     pick(&mut h, &entries, "Max");
     for k in [ROCK, LEAF] {
         assert_eq!(file(h.state(), k, BC1), Some(json!("default")), "{k}");

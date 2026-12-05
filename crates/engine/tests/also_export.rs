@@ -1870,37 +1870,73 @@ fn a_copy_refusal_reaches_the_phase_failure_when_the_vanilla_run_fails() {
     assert_eq!(s.combined().not_written[0].path, copy);
 }
 
+#[path = "currency/wire.rs"]
+mod wire;
+
 /// The copy records its own bytes and exact spelling even when its current twin has a legacy record.
 #[test]
 fn a_copy_records_the_hash_of_its_own_bytes() {
+    let released = include_str!("currency/released-bc7-normal-v330.json");
     let (_d, m, loc) = project(cup);
     let sp = spec(&loc, &[AlsoTarget::Vanilla]);
-    also(request(&m, &loc), &sp).0.unwrap();
+    let mut req = request(&m, &loc);
+    // The released normal fixture has no alpha data.
+    req.overrides
+        .push(parse_set("file:**/cup_n.png.alpha.policy=remove").unwrap());
+    also(req.clone(), &sp).0.unwrap();
     let (pbr, van) = (loc.join("Mod PBR"), loc.join("Mod Vanilla"));
     let manifest = Manifest::at(&pbr);
     let mut records = manifest.read().unwrap();
     let twin = &mut records.get_mut(CUP_N).unwrap().raw;
+    let old: serde_json::Value =
+        serde_json::from_str(include_str!("currency/legacy-effort.json")).unwrap();
+    let old = &old["records"]["bc7-normal-v330"];
+    let canonical: engine::config::Profile =
+        serde_json::from_value(old["profile"].clone()).unwrap();
+    assert_eq!(serde_json::to_value(&canonical).unwrap(), twin["profile"]);
+    for key in [
+        "profile",
+        "profile_sha256",
+        "engine_version",
+        "encode_version",
+    ] {
+        twin[key] = old[key].clone();
+    }
     let other = engine::publish::sha256_hex(b"not the twin's bytes");
     twin["output_sha256"] = serde_json::json!(other);
     twin.as_object_mut().unwrap().remove("spelling").unwrap();
     let lines: String = records
         .into_values()
-        .map(|entry| format!("{}\n", entry.raw))
+        .map(|entry| {
+            if entry.output == CUP_N {
+                wire::seed(&entry.raw, released)
+            } else {
+                format!("{}\n", entry.raw)
+            }
+        })
         .collect();
     std::fs::write(manifest.path(), lines).unwrap();
     std::fs::remove_file(van.join(CUP_N)).unwrap();
-    let s = also(request(&m, &loc), &sp).0.unwrap();
+    let s = also(req, &sp).0.unwrap();
     assert_eq!(phase(&s, Phase::Pbr).converted, 0, "the twin is current");
     assert_eq!(s.copied, 1, "{s:#?}");
     let now = std::fs::read(van.join(CUP_N)).unwrap();
-    let copy = std::fs::read_to_string(Manifest::at(&van).path())
-        .unwrap()
+    let lines = std::fs::read_to_string(Manifest::at(&van).path()).unwrap();
+    let (line, copy) = lines
         .lines()
         .rev()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-        .find(|entry| entry["output"] == CUP_N)
+        .map(|line| {
+            (
+                line,
+                serde_json::from_str::<serde_json::Value>(line).unwrap(),
+            )
+        })
+        .find(|(_, entry)| entry["output"] == CUP_N)
         .unwrap();
+    wire::assert_members(line, released);
     assert_eq!(copy["spelling"], "exact");
+    assert_eq!(copy["profile"], old["profile"]);
+    assert_eq!(copy["profile_sha256"], old["profile_sha256"]);
     let got = copy["output_sha256"].as_str();
     assert_ne!(got, Some(other.as_str()));
     assert_eq!(got, Some(engine::publish::sha256_hex(&now).as_str()));

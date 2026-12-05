@@ -402,7 +402,7 @@ pub const BC1_ENCODE_ID: &str = "dual";
 /// What the up-to-date check needs from a stored record, read tolerantly: a field added to or removed from
 /// `Profile`, `ValidationSummary` or the other embedded types never makes an older record unreadable.
 /// `raw` is the whole line as JSON.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct ManifestEntry {
     pub schema: u32,
     /// The root-relative output path with slash separators, preserving its spelling.
@@ -423,6 +423,28 @@ pub struct ManifestEntry {
     /// `ManifestRecord::copied_from`.
     pub copied_from: Option<crate::policy::SourceStamp>,
     pub raw: serde_json::Value,
+    pub(crate) raw_line: Box<[u8]>,
+}
+
+impl PartialEq for ManifestEntry {
+    fn eq(&self, other: &Self) -> bool {
+        // Compaction can change the line's serialization without changing the parsed record.
+        self.schema == other.schema
+            && self.output == other.output
+            && self.source_sha256 == other.source_sha256
+            && self.sources == other.sources
+            && self.profile_sha256 == other.profile_sha256
+            && self.engine_version == other.engine_version
+            && self.encode_version == other.encode_version
+            && self.encoders == other.encoders
+            && self.preset == other.preset
+            && self.bc1_model == other.bc1_model
+            && self.rdo == other.rdo
+            && self.output_stamp == other.output_stamp
+            && self.output_sha256 == other.output_sha256
+            && self.copied_from == other.copied_from
+            && self.raw == other.raw
+    }
 }
 
 impl ManifestEntry {
@@ -438,7 +460,7 @@ impl ManifestEntry {
     }
 
     /// `None` when the line is not a manifest record (no string `output`, no integer `schema`).
-    fn from_value(raw: serde_json::Value) -> Option<Self> {
+    fn from_value(raw: serde_json::Value, line: &[u8]) -> Option<Self> {
         let get = |k: &str| raw.get(k);
         let text = |k: &str| {
             get(k)
@@ -469,6 +491,7 @@ impl ManifestEntry {
             output_sha256: lenient(&raw, "output_sha256"),
             copied_from: lenient(&raw, "copied_from"),
             raw,
+            raw_line: line.into(),
         })
     }
 }
@@ -565,8 +588,22 @@ impl Manifest {
     /// is locked by another Tessalith". If an earlier crashed writer left the file without a final newline, a newline
     /// is written first so the torn line cannot swallow this record.
     pub fn append(&self, r: &ManifestRecord) -> io::Result<()> {
+        self.append_line(serde_json::to_vec(r).map_err(io::Error::other)?)
+    }
+
+    /// Append a record patch while preserving the fields supplied by the original writer.
+    pub(crate) fn append_raw(
+        &self,
+        entry: &ManifestEntry,
+        fields: &serde_json::Map<String, serde_json::Value>,
+    ) -> io::Result<()> {
+        let mut line = Vec::with_capacity(entry.raw_line.len());
+        write_raw_record(&mut line, entry, fields).map_err(io::Error::other)?;
+        self.append_line(line)
+    }
+
+    fn append_line(&self, mut line: Vec<u8>) -> io::Result<()> {
         self.checked_metadata()?;
-        let mut line = serde_json::to_vec(r).map_err(io::Error::other)?;
         line.push(b'\n');
         with_locks(self.dir(), APPEND_WAIT, || {
             self.checked_metadata()?;
@@ -655,7 +692,12 @@ impl Manifest {
         };
         let mut bytes = vec![];
         for e in map.values() {
-            serde_json::to_writer(&mut bytes, &e.raw).map_err(io::Error::other)?;
+            write_raw_record(
+                &mut bytes,
+                e,
+                e.raw.as_object().expect("a parsed manifest record"),
+            )
+            .map_err(io::Error::other)?;
             bytes.push(b'\n');
         }
         bytes.extend_from_slice(&foreign);
@@ -664,6 +706,71 @@ impl Manifest {
         let _ = crate::publish::replace_if_unchanged(&self.path, &bytes, stamp);
         Ok(map)
     }
+}
+
+fn write_raw_record(
+    line: &mut Vec<u8>,
+    entry: &ManifestEntry,
+    fields: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Result<()> {
+    let profile_members = wire_profile_members(&entry.raw_line)?;
+    line.push(b'{');
+    for (i, (key, value)) in fields.iter().enumerate() {
+        if i != 0 {
+            line.push(b',');
+        }
+        let original = match key.as_str() {
+            "profile" => profile_members[0],
+            "profile_sha256" => profile_members[1],
+            _ => None,
+        };
+        if let Some(member) = original {
+            line.extend_from_slice(member);
+        } else {
+            serde_json::to_writer(&mut *line, key)?;
+            line.push(b':');
+            serde_json::to_writer(&mut *line, value)?;
+        }
+    }
+    line.push(b'}');
+    Ok(())
+}
+
+/// Collect the original top-level profile members from a line already accepted by serde_json.
+fn wire_profile_members(line: &[u8]) -> serde_json::Result<[Option<&[u8]>; 2]> {
+    let mut remaining = line
+        .trim_ascii_start()
+        .strip_prefix(b"{")
+        .unwrap_or_default();
+    let mut members = [None; 2];
+    loop {
+        let member = remaining.trim_ascii_start();
+        if member.is_empty() || member.starts_with(b"}") {
+            break;
+        }
+        let mut keys = serde_json::Deserializer::from_slice(member).into_iter::<String>();
+        let key = keys.next().expect("a parsed record key")?;
+        let after_key = &member[keys.byte_offset()..];
+        let value = after_key
+            .trim_ascii_start()
+            .strip_prefix(b":")
+            .expect("a parsed record colon");
+        let mut values =
+            serde_json::Deserializer::from_slice(value).into_iter::<serde::de::IgnoredAny>();
+        values.next().expect("a parsed record value")?;
+        let rest = &value[values.byte_offset()..];
+        let raw = &member[..member.len() - rest.len()];
+        match key.as_str() {
+            "profile" => members[0] = Some(raw),
+            "profile_sha256" => members[1] = Some(raw),
+            _ => {}
+        }
+        let Some(next) = rest.trim_ascii_start().strip_prefix(b",") else {
+            break;
+        };
+        remaining = next;
+    }
+    Ok(members)
 }
 
 fn checked_entry(path: &Path, directory: bool) -> io::Result<Option<std::fs::Metadata>> {
@@ -702,7 +809,7 @@ fn records(
         let body = line.strip_suffix(b"\n").unwrap_or(&line);
         let entry = serde_json::from_slice::<serde_json::Value>(body)
             .ok()
-            .and_then(ManifestEntry::from_value);
+            .and_then(|value| ManifestEntry::from_value(value, body));
         match (entry, foreign.as_deref_mut()) {
             (Some(e), _) => {
                 record_lines += 1;
@@ -759,6 +866,11 @@ pub fn sha256_json<T: Serialize>(v: &T) -> Result<String, serde_json::Error> {
 /// M4 final review Minor 2). A `normal`'s opt-in gloss bake (Note CL40) hashes the same way, for the same reason. A
 /// `coat_normal`'s self-bake does change its bytes and keeps its own hash.
 pub fn profile_sha256(p: &Profile) -> Result<String, serde_json::Error> {
+    Ok(crate::publish::sha256_hex(profile_json(p)?.as_bytes()))
+}
+
+/// The normalized compact Profile in struct order, shared by current and historic hashes.
+pub(crate) fn profile_json(p: &Profile) -> Result<String, serde_json::Error> {
     if matches!(
         p.subtype,
         Subtype::PbrNormal | Subtype::Normal | Subtype::LandscapeNormal
@@ -766,9 +878,9 @@ pub fn profile_sha256(p: &Profile) -> Result<String, serde_json::Error> {
     {
         let mut q = p.clone();
         q.mips.normal = NormalMips::Renormalize;
-        return sha256_json(&q);
+        return serde_json::to_string(&q);
     }
-    sha256_json(p)
+    serde_json::to_string(p)
 }
 
 #[cfg(test)]

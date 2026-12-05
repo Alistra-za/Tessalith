@@ -184,16 +184,32 @@ pub(crate) fn stores_xyz(format: Format) -> bool {
         | Format::Rgba16f => true,
     }
 }
-// bc7e quality level. `max` is sdc patch 0002 (veryslow's search plus a fully refined, wider partition ranking,
-// uber 4, two least-squares passes and a quantised endpoint search); the vendored objects always carry it
-// (docs/research/bc7e-tuning.md).
-cfg_enum!(Effort, "lowercase" { Ultrafast, Veryfast, Fast, Basic, Veryslow, Slowest, Max });
-// BC4 search (Note LI): `fast` radius 4, `default` 5, `slowest` 10, `max` the radius-10 search then every endpoint
-// pair near the block. `//`, not `///`: a variant doc turns the schema into `oneOf`.
-cfg_enum!(SearchRadius, "lowercase" { Default, Max, Fast, Slowest });
-// BC1 search depth (Note HY17): `default` is rgbcx level 18; `fast` is bcenc's fast level. No `///` on a variant: it
-// would turn the schema into `oneOf`.
-cfg_enum!(#[derive(Default)] Bc1Search, "lowercase" { #[default] Default, Fast });
+cfg_enum!(
+    /// BC7 and BC6H effort. Legacy values veryfast and basic read as fast.
+    /// Veryslow, slowest and slow read as default.
+    Effort, "lowercase" {
+        Ultrafast,
+        #[serde(alias = "veryfast", alias = "basic")]
+        Fast,
+        #[serde(alias = "veryslow", alias = "slowest", alias = "slow")]
+        Default,
+        Max,
+    }
+);
+cfg_enum!(
+    /// BC3 alpha and BC4/BC5 search. Legacy slowest reads as default.
+    SearchRadius, "lowercase" {
+        Fast,
+        #[serde(alias = "slowest")]
+        Default,
+        Max,
+    }
+);
+cfg_enum!(
+    /// BC1 and BC3 colour search. Fast uses level 12. Default uses level 18 and may be omitted.
+    #[derive(Default)]
+    Bc1Search, "lowercase" { Fast, #[default] Default }
+);
 impl Bc1Search {
     pub fn is_default(&self) -> bool {
         *self == Bc1Search::Default

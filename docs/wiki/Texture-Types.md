@@ -167,7 +167,7 @@ Set **Format** to BC6H (or `format = "bc6h_uf16"`) on a smooth 16-bit colour bak
 
 A source that fails the second test greys BC6H in the picker and blocks it with `FMT-BC6H-SOURCE`; `--allow FMT-BC6H-SOURCE` lets that file through. The cubemap refuses BC6H outright.
 
-**When it helps.** Smooth bakes of non-PBR colour with encoded storage. On 15 16-bit skin bakes, BC6H at `veryslow` or higher scores 63.4 dB RGB and 66.5 dB luma, where BC7 at `veryslow` scores 56.9 and 59.1: 6.4 dB and 7.4 dB closer to the source. These figures cover encoded storage only; they say nothing about PBR colour or an explicit `color.content = "linear"`, which store other values.
+**When it helps.** Smooth bakes of non-PBR colour with encoded storage. On 15 16-bit skin bakes, BC6H at Default scores 63.4 dB RGB and 66.5 dB luma, where BC7 at Default scores 56.9 and 59.1: 6.4 dB and 7.4 dB closer to the source. These figures cover encoded storage only; they say nothing about PBR colour or an explicit `color.content = "linear"`, which store other values.
 
 **When it doesn't.**
 - Detailed textures are close to a toss-up: on 100 blurred photos BC6H beat BC7 on 54, tied on 1 and lost on 45.
@@ -176,7 +176,7 @@ A source that fails the second test greys BC6H in the picker and blocks it with 
 
 **What it costs.** The same file size as BC7, and no alpha channel in the file.
 
-**How it was measured.** PSNR against the source on the sRGB 0 to 255 scale, per image, for BC6H's value search at `veryslow` (`slowest` writes the same bytes; `max` adds a search, see [its row](Project-Config-Fields.md#encoder)) against BC7 at `veryslow`. Lower BC6H efforts were not measured (Note NC4 has the method and the time cost). <!-- D:NC10 -->
+**How it was measured.** Per-image PSNR against the source on the sRGB 0 to 255 scale, using Default's stored-value search for BC6H and level 5 for BC7. [Encoder settings](Project-Config-Fields.md#encoder) <!-- D:NC10 -->
 
 ### BC7 per-type settings
 

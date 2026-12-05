@@ -1,5 +1,4 @@
 {
   "format=bc4:spelling=default:radius=5": {"fnv": "e5925c7bb6419837", "bytes": 512, "blocks": 64},
-  "format=bc4:spelling=fast:radius=4": {"fnv": "ea02dd30d09ea832", "bytes": 512, "blocks": 64},
-  "format=bc4:spelling=slowest:radius=10": {"fnv": "278b1ee088d07905", "bytes": 512, "blocks": 64}
+  "format=bc4:spelling=fast:radius=4": {"fnv": "ea02dd30d09ea832", "bytes": 512, "blocks": 64}
 }

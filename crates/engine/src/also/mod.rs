@@ -730,7 +730,7 @@ fn do_copies(
                 continue;
             }
         };
-        let mut rec: ManifestRecord = match serde_json::from_value(c.twin.raw.clone()) {
+        let rec = match <ManifestRecord as serde::Deserialize>::deserialize(&c.twin.raw) {
             Ok(r) => r,
             Err(e) => {
                 fail(
@@ -770,14 +770,32 @@ fn do_copies(
                     continue;
                 }
             };
-        rec.output = record_path(root, &job.output);
-        rec.spelling = Some(ManifestSpelling::Exact);
-        rec.ts = crate::manifest::now_rfc3339();
-        rec.output_sha256 = Some(sha256.clone());
-        rec.output_stamp = stamp;
-        rec.copied_from = c.twin.output_stamp;
-        rec.encode_version = Some(crate::manifest::encode_version(rec.profile.subtype).into());
-        if let Err(e) = manifest.append(&rec) {
+        let mut raw = c.twin.raw.clone();
+        let fields = raw
+            .as_object_mut()
+            .expect("the parsed manifest record is an object");
+        fields.insert("output".into(), record_path(root, &job.output).into());
+        fields.insert(
+            "spelling".into(),
+            serde_json::json!(ManifestSpelling::Exact),
+        );
+        fields.insert("ts".into(), crate::manifest::now_rfc3339().into());
+        fields.insert("output_sha256".into(), serde_json::json!(sha256));
+        for (key, value) in [
+            ("output_stamp", stamp),
+            ("copied_from", c.twin.output_stamp),
+        ] {
+            if let Some(value) = value {
+                fields.insert(key.into(), serde_json::json!(value));
+            } else {
+                fields.remove(key);
+            }
+        }
+        fields.insert(
+            "encode_version".into(),
+            crate::manifest::encode_version(rec.profile.subtype).into(),
+        );
+        if let Err(e) = manifest.append_raw(&c.twin, fields) {
             // As `run_one`: a created output is removed only while it is still the bytes written; a replaced one is
             // kept, and the failure says so.
             let kept = kept_note(

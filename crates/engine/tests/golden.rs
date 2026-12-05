@@ -3821,15 +3821,12 @@ fn vanilla_compact_bc1_colour_is_perceptual_and_data_is_not() {
     );
 }
 
-/// FM43: BC6H encodes at `slowest` (the peak-preserving mode, `bc6h_level`) where no layer above the hidden base chose
-/// the effort: a float emissive, `hdr_sky`, and any file whose format is forced to BC6H. The resolve step keys on the
-/// final format, so an LDR emissive (BC7 by the HDR choice) and every other format keep `veryslow`, and the BC4/BC5
-/// radius and `perceptual` are untouched.
+/// The shared Default applies to built-in BC6H profiles and to a forced BC6H format.
 #[test]
 fn bc6h_subtypes_default_to_the_peak_mode() {
     use engine::encode::{bc6h_level, Bc6hRoute};
     assert_eq!(
-        bc6h_level(engine::config::Effort::Slowest),
+        bc6h_level(engine::config::Effort::Default),
         Bc6hRoute::Ispc(encoders_sys::Bc6hLevel::VeryslowPeak)
     );
     let d = tempfile::tempdir().unwrap();
@@ -3852,7 +3849,7 @@ fn bc6h_subtypes_default_to_the_peak_mode() {
             let j = planned(&o, name);
             let e = &j["profile"]["encoder"];
             assert_eq!(j["profile"]["format"], "bc6h_uf16", "{preset} {name}");
-            assert_eq!(e["effort"], "slowest", "{preset} {name}");
+            assert_eq!(e["effort"], "default", "{preset} {name}");
             // Nothing else in the encoder table moves.
             assert_eq!(e["perceptual"], false, "{preset} {name}");
             assert_eq!(
@@ -3862,8 +3859,8 @@ fn bc6h_subtypes_default_to_the_peak_mode() {
         }
         let ldr = planned(&o, "ldr_g.png");
         assert_eq!(ldr["profile"]["format"], "bc7", "{preset}");
-        assert_eq!(ldr["profile"]["encoder"]["effort"], "veryslow", "{preset}");
-        assert_eq!(diffuse["profile"]["encoder"]["effort"], "veryslow");
+        assert_eq!(ldr["profile"]["encoder"]["effort"], "default", "{preset}");
+        assert_eq!(diffuse["profile"]["encoder"]["effort"], "default");
     }
     // A format forced to BC6H on another sub-type gets the same default (a rule cannot match a resolved format). The
     // 8-bit `wall.png` is then blocked (FMT-BC6H-SOURCE, Note NC2), but its resolved profile is what this reads.
@@ -3879,14 +3876,12 @@ fn bc6h_subtypes_default_to_the_peak_mode() {
             j["profile"]["format"].as_str(),
             j["profile"]["encoder"]["effort"].as_str()
         ),
-        (Some("bc6h_uf16"), Some("slowest"))
+        (Some("bc6h_uf16"), Some("default"))
     );
 }
 
-/// FM43: `veryslow` stays selectable: set on the texture, by a config or on the CLI it is kept, and fast-preview's own
-/// effort (a built-in preset above the base) is kept too.
 #[test]
-fn an_explicit_veryslow_on_bc6h_stays_veryslow() {
+fn explicit_effort_aliases_resolve_on_bc6h() {
     let d = tempfile::tempdir().unwrap();
     put(d.path(), "textures/pbr/lamp_g.tif", hdr_emissive());
     let effort = |preset: &str, sets: &[&str]| {
@@ -3898,15 +3893,59 @@ fn an_explicit_veryslow_on_bc6h_stays_veryslow() {
             .unwrap()
             .to_string()
     };
-    assert_eq!(effort("cs-quality", &[]), "slowest");
+    assert_eq!(effort("cs-quality", &[]), "default");
     for set in [
         "file:**/lamp_g.tif.encoder.effort=veryslow",
-        "encoder.effort=veryslow",
+        "encoder.effort=slow",
     ] {
-        assert_eq!(effort("cs-quality", &[set]), "veryslow", "{set}");
+        assert_eq!(effort("cs-quality", &[set]), "default", "{set}");
     }
     assert_eq!(effort("cs-quality", &["encoder.effort=fast"]), "fast");
     assert_eq!(effort("fast-preview", &[]), "fast");
+}
+
+#[test]
+fn effort_aliases_keep_their_project_rule_file_and_set_provenance() {
+    let d = tempfile::tempdir().unwrap();
+    for name in ["wall", "rule", "file", "cli"] {
+        put(d.path(), &format!("textures/a/{name}.png"), rgb(64));
+    }
+    std::fs::write(
+        d.path().join("in/sdc.toml"),
+        r#"
+[defaults.encoder]
+effort = "slow"
+
+[[rules]]
+match = { glob = "**/rule.png" }
+overrides = { encoder = { effort = "veryfast" } }
+
+[files."textures/a/file.png".encoder]
+effort = "slowest"
+bc45_search_radius = "slowest"
+"#,
+    )
+    .unwrap();
+    let out = plan_preset(
+        d.path(),
+        Target::Cs,
+        "cs-quality",
+        &["subtype=diffuse", "file:**/cli.png.encoder.effort=basic"],
+    );
+    for (name, effort, provenance) in [
+        ("wall.png", "default", "project_config"),
+        ("rule.png", "fast", "rule:project#0"),
+        ("file.png", "default", "project_file"),
+        ("cli.png", "fast", "user"),
+    ] {
+        let job = planned(&out, name);
+        assert_eq!(job["profile"]["encoder"]["effort"], effort, "{name}");
+        assert_eq!(
+            job["profile"]["encoder"]["bc45_search_radius"], "default",
+            "{name}"
+        );
+        assert_eq!(job["provenance"]["encoder.effort"], provenance, "{name}");
+    }
 }
 
 /// FM43 (owner, 2026-11-03): under the vanilla quality and compact presets a diffuse and a glow are perceptual whether

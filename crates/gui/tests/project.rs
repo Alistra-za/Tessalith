@@ -26,6 +26,52 @@ fn doc_with(text: &str) -> (tempfile::TempDir, ProjectDoc) {
 }
 
 #[test]
+fn effort_values_survive_an_unrelated_project_save_and_reopen() {
+    let (d, mut doc) = doc_with(
+        r#"
+[files."a.png".encoder]
+effort = "ultrafast" # tool-only choice
+
+[files."b.png".encoder]
+effort = "basic" # old Fast spelling
+bc45_search_radius = "slowest" # old radius spelling
+"#,
+    );
+    assert!(!doc.read_only());
+    doc.set_target(Target::Vanilla);
+    doc.save(false).unwrap();
+    let text = std::fs::read_to_string(d.path().join("sdc.toml")).unwrap();
+    for line in [
+        r#"effort = "ultrafast" # tool-only choice"#,
+        r#"effort = "basic" # old Fast spelling"#,
+        r#"bc45_search_radius = "slowest" # old radius spelling"#,
+    ] {
+        assert!(text.contains(line), "{text}");
+    }
+    let mut doc = ProjectDoc::open(d.path());
+    assert!(!doc.read_only());
+    assert_eq!(
+        doc.file_value("b.png", "encoder.effort"),
+        Some(json!("basic"))
+    );
+    doc.set_file_value("b.png", "encoder.effort", &json!("fast"));
+    doc.save(false).unwrap();
+    let doc = ProjectDoc::open(d.path());
+    assert_eq!(
+        doc.file_value("a.png", "encoder.effort"),
+        Some(json!("ultrafast"))
+    );
+    assert_eq!(
+        doc.file_value("b.png", "encoder.effort"),
+        Some(json!("fast"))
+    );
+    assert_eq!(
+        doc.file_value("b.png", "encoder.bc45_search_radius"),
+        Some(json!("slowest"))
+    );
+}
+
+#[test]
 fn edits_keep_every_hand_written_byte() {
     let (d, mut doc) = doc_with(HAND_WRITTEN);
     doc.set_target(Target::Vanilla);

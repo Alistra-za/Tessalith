@@ -20,6 +20,53 @@ fn committed_schemas_match_the_types() {
     }
 }
 
+#[test]
+fn effort_fields_use_flat_canonical_enums() {
+    use serde_json::{json, Value};
+
+    for kind in [
+        SchemaKind::Profile,
+        SchemaKind::Config,
+        SchemaKind::Preset,
+        SchemaKind::Manifest,
+        SchemaKind::Event,
+    ] {
+        let file = kind.file_name();
+        let schema: Value =
+            serde_json::from_slice(&std::fs::read(schema_dir().join(&file)).unwrap()).unwrap();
+        let defs = &schema["$defs"];
+        for (key, name, values) in [
+            (
+                "effort",
+                "Effort",
+                json!(["ultrafast", "fast", "default", "max"]),
+            ),
+            ("bc1_search", "Bc1Search", json!(["fast", "default"])),
+            (
+                "bc45_search_radius",
+                "SearchRadius",
+                json!(["fast", "default", "max"]),
+            ),
+        ] {
+            let enumeration = &defs[name];
+            assert_eq!(enumeration["type"], "string", "{file} {name}");
+            assert_eq!(enumeration["enum"], values, "{file} {name}");
+            assert!(enumeration.get("oneOf").is_none(), "{file} {name}");
+            let reference = format!("#/$defs/{name}");
+            assert_eq!(
+                defs["EncoderSpec"]["properties"][key]["$ref"], reference,
+                "{file} {key}"
+            );
+            if matches!(kind, SchemaKind::Config | SchemaKind::Preset) {
+                assert_eq!(
+                    defs["PartialEncoderSpec"]["properties"][key]["$ref"], reference,
+                    "{file} {key}"
+                );
+            }
+        }
+    }
+}
+
 /// Unit enums already written as `oneOf` in a committed schema: (file, path of the definition). Ruling R4
 /// (skill-checks plan): the committed schema stays as it is, and switching these variants' docs to `//` is
 /// the owner's call.

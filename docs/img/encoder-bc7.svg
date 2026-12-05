@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 568" width="780" height="568" role="img" aria-labelledby="t d">
 <title id="t">BC7 encoders: speed against quality</title>
-<desc id="d">Back-to-back bar chart of BC7 encoders. Left bars show speed in seconds per megapixel on a log scale, shorter is faster. Right bars show quality in dB against bc7e u6. Tessalith's default, veryslow (in bold), scores +0.18 dB RGB and +0.05 dB premultiplied RGB on smooth-alpha textures at 0.11 s per megapixel, a third of u6's 0.34 s in the same run. Its opt-in max scores +0.36 and +0.14 at 0.28 s. NVTT Production, Compressonator and texconv CPU take 14 to 33 s and score below u6. GPU encoders take 0.03 to 0.09 s and lose 0.75 to 2.8 dB.</desc>
+<desc id="d">Back-to-back bar chart of BC7 encoders. Left bars show speed in seconds per megapixel on a log scale, shorter is faster. Right bars show quality in dB against bc7e u6. Tessalith's Default (bc7e level 5, in bold) scores +0.18 dB RGB and +0.05 dB premultiplied RGB on smooth-alpha textures at 0.11 s per megapixel, a third of u6's 0.34 s in the same run. Its opt-in max scores +0.36 and +0.14 at 0.28 s. NVTT Production, Compressonator and texconv CPU take 14 to 33 s and score below u6. GPU encoders take 0.03 to 0.09 s and lose 0.75 to 2.8 dB.</desc>
 <style>
 svg{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;
 --ink:#1f2328;--mute:#59636e;--grid:#d1d9e0;--bg:#ffffff;--c0:#2a78d6;--c1:#eb6834;--c2:#1baf7a;--c3:#6250d6;--c4:#e87ba4;}
@@ -51,7 +51,7 @@ text{fill:var(--ink);font-size:12px;paint-order:stroke;stroke:var(--bg);stroke-w
 <text x="742.3" y="127.0" class="s" text-anchor="start">+0.36</text>
 <rect x="715.6" y="130.0" width="8.5" height="10" class="f0 lt"/>
 <text x="729.0" y="139.0" class="s" text-anchor="start">+0.14</text>
-<text x="302.0" y="167.0" class="b" text-anchor="start">Tessalith veryslow (default)</text>
+<text x="302.0" y="167.0" class="b" text-anchor="start">Tessalith Default (L5)</text>
 <rect x="224.9" y="156.0" width="65.1" height="14" class="f0"/>
 <text x="219.9" y="167.0" class="s" text-anchor="end">0.11</text>
 <rect x="715.6" y="152.0" width="10.9" height="10" class="f0"/>

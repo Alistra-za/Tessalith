@@ -3,6 +3,10 @@
 //! edited as its own TOML table, so whatever the creator does not show (defaults, other rules, a description) is
 //! kept, and it is loaded through the engine's preset loader (`PresetRegistry::add_toml` + `check_preset`, the path
 //! the presets folder takes) before any file is written.
+use super::fields::{
+    bc3_choice, bc3_pair, effort_field, effort_id, BC3_CHOICES, BC3_SEARCH, EFFORT_FIELDS,
+};
+use super::labels::{bc3_custom_label, effort_choice};
 use engine::config::{Category, MipFilter, Profile, Subtype, Target};
 use engine::presets::{finish_profile, merge_json, PresetFile, PresetRegistry};
 use engine::publish::{
@@ -151,10 +155,7 @@ pub struct Row {
     pub subtype: Subtype,
     pub profile: Result<Profile, String>,
     pub base: Option<Profile>,
-    /// Note FM43: `profile` / `base` show `slowest` because the sub-type is BC6H and no layer above the hidden base set
-    /// the effort. The stored preset values are unchanged.
-    pub peak: bool,
-    pub base_peak: bool,
+    pub(crate) own_effort: Option<OwnEffort>,
     /// Note NC9: `profile`'s `mips.filter` came from an unscoped layer (a `[defaults]` table) and `profile` may not use
     /// it, so its jobs use another filter (`policy::unscoped_filter_fallback`). The stored value is unchanged.
     pub filter_fallback: Option<FilterFallback>,
@@ -171,6 +172,7 @@ pub struct Branch {
     /// The canonical suffix or the alias, without '_'.
     pub suffix: String,
     pub alias: bool,
+    pub(crate) own_effort: Option<OwnEffort>,
     /// What a file with this suffix gets (AP11): the row's document, then every rule a plan would apply to it in
     /// order (the chain's and the draft's, so a canonical suffix's branch under an alias's), this branch included.
     pub profile: Result<Profile, String>,
@@ -957,8 +959,6 @@ impl PresetsModel {
         let rows = Subtype::ALL
             .into_iter()
             .map(|st| {
-                // The layer that set the effort last, for the BC6H default (Note FM43).
-                let mut effort_from = None;
                 // Whether the layer that set `mips.filter` last is a `[defaults]` table (Note NC9).
                 let mut filter_unscoped = false;
                 let mut weighting_doc = None;
@@ -970,10 +970,7 @@ impl PresetsModel {
                         // `layers_of` gives every non-null `defaults` table first, then the sub-type tables.
                         let generic = all.iter().filter(|x| !x.defaults.is_null()).count();
                         let mut doc = Value::Object(Map::new());
-                        for (i, (source, patch)) in layers.iter().enumerate() {
-                            if patch.pointer("/encoder/effort").is_some() {
-                                effort_from = Some(source.clone());
-                            }
+                        for (i, (_, patch)) in layers.iter().enumerate() {
                             if patch.pointer("/mips/filter").is_some() {
                                 filter_unscoped = i < generic;
                             }
@@ -1009,22 +1006,8 @@ impl PresetsModel {
                     }
                     (Err(e), _) | (_, Err(e)) => Err(e.clone()),
                 };
-                // A rule that sets the effort is a layer above the base: branches then keep what the rules gave.
-                let rule_effort = rules
-                    .iter()
-                    .any(|r| r.overrides.pointer("/encoder/effort").is_some());
                 let finish =
                     |doc: Value| finish_profile(doc, target, st).map_err(|e| e.to_string());
-                let peak_of =
-                    |p: &mut Profile| engine::presets::bc6h_peak_default(p, effort_from.as_ref());
-                let finish_branch = |doc: Value| {
-                    finish(doc).map(|mut p| {
-                        if !rule_effort {
-                            peak_of(&mut p);
-                        }
-                        p
-                    })
-                };
                 let own_suffixes = self.suffixes(st);
                 let branches = own_suffixes
                     .iter()
@@ -1084,9 +1067,7 @@ impl PresetsModel {
                                     })
                             })
                             .and_then(|(_, _, i, _)| {
-                                layered(true, Some(*i))
-                                    .and_then(|(d, _)| finish_branch(d))
-                                    .ok()
+                                layered(true, Some(*i)).and_then(|(d, _)| finish(d)).ok()
                             });
                         // A rule that sets the filter is scoped: its filter is kept, never replaced (S-mips-13).
                         let rule_filter = rules.iter().any(|r| {
@@ -1097,7 +1078,7 @@ impl PresetsModel {
                         let unless_rule = rules.iter().any(|r| {
                             facts.applies(r) != Some(true) && may_change_filter(r, st, Some(&canon))
                         });
-                        let profile = with_own.and_then(|(d, _)| finish_branch(d));
+                        let profile = with_own.and_then(|(d, _)| finish(d));
                         let filter_fallback = profile
                             .as_ref()
                             .ok()
@@ -1108,10 +1089,17 @@ impl PresetsModel {
                                 why,
                                 unless_rule,
                             });
+                        let inherited = layered(false, None).and_then(|(d, _)| finish(d));
                         Branch {
                             overrides: own.map_or(0, |(_, _, _, t)| count_fields(t)),
+                            own_effort: OwnEffort::resolve(
+                                own.map(|(_, _, _, t)| *t),
+                                profile.as_ref().ok(),
+                                inherited.as_ref().ok(),
+                                "inherits",
+                            ),
                             profile,
-                            inherited: layered(false, None).and_then(|(d, _)| finish_branch(d)),
+                            inherited,
                             weighting_inherited,
                             by_alpha,
                             filter_fallback,
@@ -1120,15 +1108,10 @@ impl PresetsModel {
                         }
                     })
                     .collect();
-                let (base, base_peak) = (!base.is_empty())
-                    .then(|| self.registry.effective_profile(&base, target, st).ok())
-                    .flatten()
-                    .map_or((None, false), |(p, on)| (Some(p), on));
-                let mut peak = false;
-                let profile = doc.and_then(finish).map(|mut p| {
-                    peak = peak_of(&mut p);
-                    p
-                });
+                let base = (!base.is_empty())
+                    .then(|| self.registry.profile(&base, target, st).ok())
+                    .flatten();
+                let profile = doc.and_then(finish);
                 let weighting_inherited = weighting_doc.and_then(|d| finish(d).ok());
                 // The row's profile applies no rule, so any rule that may reach this sub-type may change the outcome.
                 let unless_rule = rules.iter().any(|r| may_change_filter(r, st, None));
@@ -1144,10 +1127,14 @@ impl PresetsModel {
                     });
                 Row {
                     subtype: st,
+                    own_effort: OwnEffort::resolve(
+                        self.scope(st, None),
+                        profile.as_ref().ok(),
+                        base.as_ref(),
+                        "base",
+                    ),
                     profile,
                     base,
-                    peak,
-                    base_peak,
                     filter_fallback,
                     weighting_inherited,
                     branches,
@@ -1385,6 +1372,19 @@ fn json_target(t: Target) -> String {
 
 /// Write `field` into a scope table. A format pick (`[format, tag]`) writes both.
 fn put_field(sub: &mut toml::Table, field: &str, value: &Value) {
+    if field == BC3_SEARCH {
+        let Some(&(_, bc1, radius)) = BC3_CHOICES
+            .iter()
+            .find(|(id, _, _)| value.as_str() == Some(id))
+        else {
+            return;
+        };
+        if let Some(encoder) = table_at(sub, &["encoder"], true) {
+            encoder.insert("bc1_search".into(), bc1.into());
+            encoder.insert("bc45_search_radius".into(), radius.into());
+        }
+        return;
+    }
     let put = |sub: &mut toml::Table, path: &str, v: &Value| {
         let parts: Vec<&str> = path.split('.').collect();
         let (last, parents) = parts.split_last().expect("a field path");
@@ -1403,10 +1403,114 @@ fn put_field(sub: &mut toml::Table, field: &str, value: &Value) {
 
 /// Remove `field` from a scope table (a format takes its tag with it) and the tables it leaves empty.
 fn drop_field(sub: &mut toml::Table, field: &str) {
+    if field == BC3_SEARCH {
+        remove_at(sub, &["encoder", "bc1_search"]);
+        remove_at(sub, &["encoder", "bc45_search_radius"]);
+        return;
+    }
     if field == "format" {
         remove_at(sub, &["color", "tag"]);
     }
     remove_at(sub, &field.split('.').collect::<Vec<_>>());
+}
+
+pub(crate) struct OwnEffort {
+    pub field: &'static str,
+    pub edited: bool,
+    pub locked_label: Option<&'static str>,
+    pub hint: String,
+}
+
+impl OwnEffort {
+    fn resolve(
+        layer: Option<&toml::Table>,
+        profile: Option<&Profile>,
+        inherited: Option<&Profile>,
+        name: &str,
+    ) -> Option<Self> {
+        let p = profile?;
+        let authored = |f: &str| {
+            let key = f.strip_prefix("encoder.")?;
+            let token = get_at(layer?, &["encoder", key])?.as_str()?;
+            effort_choice(f, token)
+        };
+        let active = effort_field(p);
+        let field = active.unwrap_or_else(|| {
+            EFFORT_FIELDS
+                .into_iter()
+                .find(|f| *f != BC3_SEARCH && authored(f).is_some())
+                .unwrap_or("encoder.effort")
+        });
+        let (edited, overridden, locked_label) = if field == BC3_SEARCH {
+            let bc1 = authored("encoder.bc1_search");
+            let radius = authored("encoder.bc45_search_radius");
+            (
+                bc1.is_some() || radius.is_some(),
+                bc3_overridden(p, bc1, radius),
+                None,
+            )
+        } else {
+            let own = authored(field);
+            let overridden = own
+                .filter(|(id, _)| active.is_some() && *id != effort_id(field, p))
+                .map(|(_, label)| label.to_owned());
+            let locked_label = if active.is_none() {
+                own.map(|(_, label)| label)
+            } else {
+                None
+            };
+            (own.is_some(), overridden, locked_label)
+        };
+        let mut hint = inherited.map_or_else(String::new, |base| {
+            let id = effort_id(field, base);
+            if let Some((_, label)) = effort_choice(field, id) {
+                format!("{name}: {label}")
+            } else {
+                let (bc1, radius) = bc3_pair(base);
+                format!("{name}: {}", bc3_custom_label(bc1, radius))
+            }
+        });
+        if let Some(label) = overridden {
+            if !hint.is_empty() {
+                hint.push('\n');
+            }
+            hint.push_str("Set here: ");
+            hint.push_str(&label);
+        }
+        Some(Self {
+            field,
+            edited,
+            locked_label,
+            hint,
+        })
+    }
+}
+
+fn bc3_overridden(
+    p: &Profile,
+    bc1: Option<(&str, &str)>,
+    radius: Option<(&str, &str)>,
+) -> Option<String> {
+    let (effective_bc1, effective_radius) = bc3_pair(p);
+    if bc1.is_some_and(|(id, _)| id != effective_bc1)
+        || radius.is_some_and(|(id, _)| id != effective_radius)
+    {
+        match (bc1, radius) {
+            (Some((b, b_label)), Some((r, r_label))) => Some(
+                bc3_choice(b, r)
+                    .and_then(|id| effort_choice(BC3_SEARCH, id))
+                    .map_or_else(
+                        || format!("BC1 search {b_label}, radius {r_label}"),
+                        |(_, label)| label.to_owned(),
+                    ),
+            ),
+            (Some((_, label)), None) => Some(format!("BC1 search {label}")),
+            (None, Some((_, label))) => Some(format!("radius {label}")),
+            (None, None) => None,
+        }
+    } else {
+        None
+    }
 }
 
 /// A new, empty branch rule (AP3): a built-in suffix matches `match.suffix`; an alias matches its glob, since
@@ -1464,9 +1568,8 @@ fn output(d: &Draft) -> Result<String, String> {
     Ok(doc.to_string())
 }
 
-/// Make `doc` (whose values are `old`) hold `new`, touching only the keys that differ: a table on both sides is
-/// synced key by key, anything else that changed is replaced.
-/// `inline`: `doc` is an inline table, so what goes in must be a value.
+/// Keep the original representation of unchanged values and of rules still in the draft.
+/// Inline insertions also keep new nested groups under the right `[[rules]]` header.
 fn sync(
     doc: &mut dyn toml_edit::TableLike,
     inline: bool,
@@ -1492,6 +1595,17 @@ fn sync(
                 continue;
             }
         }
+        if let ("rules", Some(toml::Value::Array(o)), toml::Value::Array(n), Some(rules)) =
+            (k.as_str(), old.get(k), v, doc.get_mut(k))
+        {
+            let rules = match rules {
+                toml_edit::Item::ArrayOfTables(tables) => RuleArray::Tables(tables),
+                toml_edit::Item::Value(toml_edit::Value::Array(array)) => RuleArray::Inline(array),
+                _ => unreachable!("the original rules array"),
+            };
+            sync_rules(rules, o, n)?;
+            continue;
+        }
         let item = item_of(k, v)?;
         let item = if inline {
             toml_edit::Item::Value(item.into_value().map_err(|_| format!("{k}: not a value"))?)
@@ -1499,6 +1613,248 @@ fn sync(
             item
         };
         doc.insert(k, item);
+    }
+    Ok(())
+}
+
+enum RuleArray<'a> {
+    Tables(&'a mut toml_edit::ArrayOfTables),
+    Inline(&'a mut toml_edit::Array),
+}
+
+impl RuleArray<'_> {
+    fn table(&mut self, i: usize) -> &mut dyn toml_edit::TableLike {
+        match self {
+            Self::Tables(tables) => tables.get_mut(i).expect("original rule"),
+            Self::Inline(array) => array
+                .get_mut(i)
+                .and_then(toml_edit::Value::as_inline_table_mut)
+                .expect("original inline rule"),
+        }
+    }
+
+    fn remove(&mut self, i: usize) {
+        match self {
+            Self::Tables(tables) => {
+                tables.remove(i);
+            }
+            Self::Inline(array) => {
+                let removed = array.remove(i);
+                if i == array.len() && !array.trailing_comma() {
+                    let suffix = removed
+                        .decor()
+                        .suffix()
+                        .and_then(toml_edit::RawString::as_str);
+                    array.set_trailing(split_rule_comment(suffix.unwrap_or_default()).1);
+                }
+                let (comment, _) = split_rule_comment(inline_prefix(&removed));
+                if i > 0 && !comment.is_empty() {
+                    let next = inline_rule_gap(array, i);
+                    let gap = with_inline_rule_comment(comment, next);
+                    set_inline_rule_gap(array, i, gap);
+                }
+            }
+        }
+    }
+
+    fn move_to(&mut self, from: usize, to: usize) {
+        match self {
+            Self::Tables(tables) => {
+                let mut table = tables.remove(from);
+                let position = tables.get(to).and_then(toml_edit::Table::position);
+                toml_edit::visit_mut::VisitMut::visit_table_mut(
+                    &mut RulePosition(position),
+                    &mut table,
+                );
+                tables.insert(to, table);
+            }
+            Self::Inline(array) => {
+                let mut value = array.remove(from);
+                let (before, prefix) = split_rule_comment(inline_prefix(&value));
+                let gap = inline_rule_gap(array, from);
+                let suffix = if from == array.len() && !array.trailing_comma() {
+                    value
+                        .decor()
+                        .suffix()
+                        .and_then(toml_edit::RawString::as_str)
+                        .unwrap_or_default()
+                } else {
+                    ""
+                };
+                let gap = format!("{suffix}{gap}");
+                let (after, rest) = split_rule_comment(&gap);
+                let prefix = prefix.to_owned();
+                let old_gap = with_inline_rule_comment(before, rest);
+                if from == array.len() && !array.trailing_comma() {
+                    value.decor_mut().set_suffix("");
+                }
+                set_inline_rule_gap(array, from, old_gap);
+
+                let (previous, next) = split_rule_comment(inline_rule_gap(array, to));
+                value
+                    .decor_mut()
+                    .set_prefix(with_inline_rule_comment(previous, &prefix));
+                let new_gap = with_inline_rule_comment(after, next);
+                set_inline_rule_gap(array, to, new_gap);
+                array.insert(to, value);
+            }
+        }
+    }
+
+    fn insert(&mut self, i: usize, table: toml_edit::InlineTable) {
+        match self {
+            Self::Tables(tables) => {
+                let mut table = table.into_table();
+                table.set_position(tables.get(i).and_then(toml_edit::Table::position));
+                tables.insert(i, table);
+            }
+            Self::Inline(array) => {
+                let mut value = toml_edit::Value::InlineTable(table);
+                if i > 0 {
+                    let (comment, rest) = split_rule_comment(inline_rule_gap(array, i));
+                    let sibling = array.get(i).or_else(|| array.get(i - 1));
+                    let indent = sibling
+                        .and_then(|s| inline_prefix(s).rsplit_once('\n'))
+                        .map(|(_, indent)| indent);
+                    if let Some(indent) = indent {
+                        value.decor_mut().set_prefix(format!("{comment}\n{indent}"));
+                    } else if !comment.is_empty() {
+                        value.decor_mut().set_prefix(format!("{comment}\n"));
+                    }
+                    if !comment.is_empty() {
+                        let gap = rest.to_owned();
+                        set_inline_rule_gap(array, i, gap);
+                    }
+                }
+                array.insert(i, value);
+            }
+        }
+    }
+}
+
+struct RulePosition(Option<isize>);
+
+impl toml_edit::visit_mut::VisitMut for RulePosition {
+    fn visit_table_mut(&mut self, table: &mut toml_edit::Table) {
+        // toml_edit sorts document headers by position, including a rule's nested tables.
+        table.set_position(self.0);
+        toml_edit::visit_mut::visit_table_mut(self, table);
+    }
+}
+
+fn inline_prefix(value: &toml_edit::Value) -> &str {
+    value
+        .decor()
+        .prefix()
+        .and_then(toml_edit::RawString::as_str)
+        .unwrap_or_default()
+}
+
+// A same-line comment may annotate the preceding rule, even though toml_edit stores it after the comma.
+fn split_rule_comment(gap: &str) -> (&str, &str) {
+    if gap.trim_start_matches([' ', '\t']).starts_with('#') {
+        gap.split_at(gap.find('\n').unwrap_or(gap.len()))
+    } else {
+        ("", gap)
+    }
+}
+
+fn with_inline_rule_comment(comment: &str, gap: &str) -> String {
+    let newline = if comment.is_empty() || gap.starts_with(['\n', '\r']) {
+        ""
+    } else {
+        "\n"
+    };
+    format!("{comment}{newline}{gap}")
+}
+
+fn inline_rule_gap(array: &toml_edit::Array, i: usize) -> &str {
+    array.get(i).map_or_else(
+        || array.trailing().as_str().unwrap_or_default(),
+        inline_prefix,
+    )
+}
+
+fn set_inline_rule_gap(array: &mut toml_edit::Array, i: usize, gap: String) {
+    if let Some(value) = array.get_mut(i) {
+        value.decor_mut().set_prefix(gap);
+    } else {
+        array.set_trailing(gap);
+    }
+}
+
+fn sync_rules(
+    mut rules: RuleArray<'_>,
+    old: &[toml::Value],
+    new: &[toml::Value],
+) -> Result<(), String> {
+    let mut destinations = vec![None; old.len()];
+    for (i, rule) in new.iter().enumerate() {
+        let same_rule = |other: &toml::Value| {
+            other.get("match") == rule.get("match") && other.get("subtype") == rule.get("subtype")
+        };
+        let mut matches = old
+            .iter()
+            .enumerate()
+            .filter(|(index, other)| destinations[*index].is_none() && same_rule(other));
+        // The editor edits or removes the first rule when a matcher is repeated.
+        let remaining = new[i..].iter().filter(|other| same_rule(other)).count();
+        let removed = matches.clone().count().saturating_sub(remaining);
+        if let Some((index, _)) = matches.nth(removed) {
+            destinations[index] = Some(i);
+        }
+    }
+
+    let mut pending = Vec::new();
+    for (index, destination) in destinations.iter().enumerate().rev() {
+        if destination.is_some() {
+            pending.push(index);
+        } else {
+            rules.remove(index);
+        }
+    }
+    pending.reverse();
+
+    for (i, rule) in new.iter().enumerate() {
+        if let Some(mut offset) = pending
+            .iter()
+            .position(|&index| destinations[index] == Some(i))
+        {
+            let original = &old[pending[offset]];
+            // When an edited rule moves later, leave the unchanged rule it crossed in place.
+            while offset > 0 && original == rule {
+                let first = pending[0];
+                let destination = destinations[first].expect("retained rule");
+                if old[first] == new[destination] {
+                    break;
+                }
+                let after = pending
+                    .iter()
+                    .rposition(|&index| destinations[index] < Some(destination))
+                    .expect("the unchanged rule comes before the edited rule");
+                rules.move_to(i, i + after);
+                pending[..=after].rotate_left(1);
+                offset -= 1;
+            }
+            if offset > 0 {
+                rules.move_to(i + offset, i);
+            }
+            pending.remove(offset);
+            if original != rule {
+                sync(
+                    rules.table(i),
+                    true,
+                    original.as_table().expect("original rule table"),
+                    rule.as_table().expect("edited rule table"),
+                )?;
+            }
+        } else {
+            let table = item_of("rule", rule)?
+                .into_table()
+                .expect("new rule table")
+                .into_inline_table();
+            rules.insert(i, table);
+        }
     }
     Ok(())
 }

@@ -34,7 +34,7 @@ fn equal_values_show_and_differing_ones_are_mixed() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     let ks = strings(&[ROCK, ODD]);
-    m.set_field(ROCK, "encoder.effort", json!("veryfast"));
+    m.set_field(ROCK, "encoder.effort", json!("fast"));
     idle(&mut m);
     let r = row(&m, &ks, "encoder.effort");
     assert_eq!(
@@ -42,10 +42,10 @@ fn equal_values_show_and_differing_ones_are_mixed() {
         (None, 2, 1, 2)
     );
     assert_eq!(r.note(), "\u{2014} mixed · applies to 2 of 2");
-    m.set_field(ODD, "encoder.effort", json!("veryfast"));
+    m.set_field(ODD, "encoder.effort", json!("fast"));
     idle(&mut m);
     let r = row(&m, &ks, "encoder.effort");
-    assert_eq!((r.value.clone(), r.edited), (Some(json!("veryfast")), 2));
+    assert_eq!((r.value.clone(), r.edited), (Some(json!("fast")), 2));
     assert_eq!(r.note(), "applies to 2 of 2");
 }
 

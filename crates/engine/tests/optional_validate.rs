@@ -389,7 +389,7 @@ fn a_lower_target_keep_is_not_checked_in_place() {
     fixture(d.path());
     let mut req = request(d.path(), "out", false, OnExisting::IfChanged);
     req.overrides
-        .push(engine::overrides::parse_set("encoder.effort=slowest").unwrap());
+        .push(engine::overrides::parse_set("encoder.effort=max").unwrap());
     assert_eq!(run(req).0.exit_code(), 0);
     let (s, events) = run(request(d.path(), "out", true, OnExisting::IfChanged));
     let reasons = skips(&events);

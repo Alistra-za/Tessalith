@@ -906,10 +906,6 @@ fn layered_profile_with(
         sources.format_from_preset = false;
     }
     let bc1_alpha_before_storage = resolve_bc3_storage(&mut profile);
-    // Note FM43: BC6H encodes in the peak-preserving mode unless a layer above the hidden base chose the effort.
-    // Runs on the final format, so an LDR emissive that fell back to BC7 keeps the base effort. An in-range mip of
-    // sRGB-encoded colour then takes the value level instead (`encode::bc6h_level_for`, Note NC4).
-    crate::presets::bc6h_peak_default(&mut profile, prov.get("encoder.effort"));
     // Note FM43: a built-in preset's `perceptual` default (vanilla diffuse) yields to data alpha, which would refuse it
     // (FMT-PERCEPTUAL-DATA); an explicit `perceptual = true` is kept and reported.
     if profile.encoder.perceptual

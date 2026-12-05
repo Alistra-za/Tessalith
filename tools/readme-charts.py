@@ -130,7 +130,7 @@ def chart_bc7():
     T = [
         ("Tessalith max‡ (opt-in)", (BC7_SPEED[1], None), speed_label(BC7_SPEED[1]), 0.36, 0.14, BLUE,
          "+0.36", "+0.14"),
-        ("Tessalith veryslow (default)", (BC7_SPEED[0], None), speed_label(BC7_SPEED[0]), 0.18, 0.05, BLUE,
+        ("Tessalith Default (L5)", (BC7_SPEED[0], None), speed_label(BC7_SPEED[0]), 0.18, 0.05, BLUE,
          "+0.18", "+0.05"),
         ("bc7e u6, upstream (reference)", (U6_SPEED, None), speed_label(U6_SPEED), 0.0, 0.0, BLUE, "0", "0"),
         ("Compressonator q1.0", (33, None), "~33", -0.16, -1.50, VIOLET, M + "0.16", M + "1.50"),
@@ -171,7 +171,7 @@ def chart_bc7():
     for i, (name, (lo, hi), slab, d, a, c, dl, al) in enumerate(T):
         y = top + i * RH
         cy = y + RH / 2
-        b += text(302, cy + 4, name, "b" if "default" in name else "")
+        b += text(302, cy + 4, name, "b" if "Default" in name else "")
         # speed bar: solid to the faster end, pale from there to the slower end of a range
         if lo is None:
             b += text(SX0 - 5, cy + 4, "not timed", "s", "end")
@@ -201,7 +201,7 @@ def chart_bc7():
               "and texconv GPU.", "s")
     desc = ("Back-to-back bar chart of BC7 encoders. Left bars show speed in seconds per megapixel "
             "on a log scale, shorter is faster. Right bars show quality in dB against bc7e u6. "
-            "Tessalith's default, veryslow (in bold), scores +0.18 dB RGB and +0.05 dB premultiplied RGB on "
+            "Tessalith's Default (bc7e level 5, in bold) scores +0.18 dB RGB and +0.05 dB premultiplied RGB on "
             "smooth-alpha textures at 0.11 s per megapixel, a third of u6's 0.34 s in the same run. Its opt-in max "
             "scores +0.36 and +0.14 at 0.28 s. NVTT Production, Compressonator and texconv CPU take 14 to 33 s and "
             "score below u6. GPU encoders take 0.03 to 0.09 s and lose 0.75 to 2.8 dB.")

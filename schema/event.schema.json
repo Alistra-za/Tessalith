@@ -172,9 +172,10 @@
       "type": "object"
     },
     "Bc1Search": {
+      "description": "BC1 and BC3 colour search. Fast uses level 12. Default uses level 18 and may be omitted.",
       "enum": [
-        "default",
-        "fast"
+        "fast",
+        "default"
       ],
       "type": "string"
     },
@@ -852,13 +853,11 @@
       "type": "object"
     },
     "Effort": {
+      "description": "BC7 and BC6H effort. Legacy values veryfast and basic read as fast.\nVeryslow, slowest and slow read as default.",
       "enum": [
         "ultrafast",
-        "veryfast",
         "fast",
-        "basic",
-        "veryslow",
-        "slowest",
+        "default",
         "max"
       ],
       "type": "string"
@@ -1931,11 +1930,11 @@
       "type": "object"
     },
     "SearchRadius": {
+      "description": "BC3 alpha and BC4/BC5 search. Legacy slowest reads as default.",
       "enum": [
-        "default",
-        "max",
         "fast",
-        "slowest"
+        "default",
+        "max"
       ],
       "type": "string"
     },

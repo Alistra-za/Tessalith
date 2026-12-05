@@ -59,6 +59,356 @@ fn run(req: BatchRequest) -> (BatchSummary, Vec<EngineEvent>) {
     (s, sink.take())
 }
 
+#[path = "currency/wire.rs"]
+mod wire;
+
+mod legacy_effort {
+    use super::*;
+    use engine::config::{Effort, Format, Profile, SearchRadius};
+    use engine::manifest::profile_sha256;
+    use serde_json::Value;
+
+    fn records() -> Value {
+        serde_json::from_str(include_str!("currency/legacy-effort.json")).unwrap()
+    }
+
+    struct Conversion {
+        _dir: tempfile::TempDir,
+        req: BatchRequest,
+        engine: Engine,
+        sink: Arc<VecSink>,
+        reporter: Reporter,
+        cancel: CancelToken,
+        profile: Profile,
+        manifest: Manifest,
+        output: PathBuf,
+        original: Value,
+    }
+
+    impl Conversion {
+        fn seed(old: &Value) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let input = dir.path().join("swatch.png");
+            let profile: Profile = serde_json::from_value(old["profile"].clone()).unwrap();
+            if profile.format.is_hdr() {
+                ImageBuffer::from_fn(32, 32, |x, y| {
+                    let v = (x + y) as u16 * 600;
+                    Rgb([v + 5000, v + 9000, v + 17000])
+                })
+                .save(&input)
+                .unwrap();
+            } else {
+                ImageBuffer::from_fn(32, 32, |x, y| {
+                    let v = (x + y) as u8 * 2;
+                    Rgba([v + 25, v + 45, v + 80, if x < 17 { 255 } else { 0 }])
+                })
+                .save(&input)
+                .unwrap();
+            }
+            let mut req = BatchRequest::new(vec![input], dir.path().join("out"), Target::Cs);
+            req.overrides.push(parse_set("subtype=diffuse").unwrap());
+            req.on_existing = OnExisting::IfChanged;
+            req.validate = false;
+            let engine = Engine::new().unwrap();
+            let sink = Arc::new(VecSink::default());
+            let reporter = Reporter::new(sink.clone(), "legacy-effort");
+            let cancel = CancelToken::default();
+            let mut plan = engine.plan(req.clone(), &reporter, &cancel).unwrap();
+            assert_eq!(plan.jobs.len(), 1);
+            let output = plan.jobs[0].output.clone();
+            // The real writer supplied this profile. The synthetic source serves the
+            // output and ownership paths independently of the project's policy.
+            plan.jobs[0].profile = profile.clone();
+            plan.jobs[0].status = engine::policy::JobStatus::Ready;
+            let root = plan.request.output_root.clone();
+            let summary = engine.run(plan, &reporter, &cancel).unwrap();
+            assert_eq!(summary.converted, 1, "{summary:#?}");
+            sink.take();
+            let manifest = Manifest::at(&root);
+            let entries = manifest.read().unwrap();
+            assert_eq!(entries.len(), 1);
+            let mut original = entries.into_values().next().unwrap().raw;
+            for key in [
+                "profile",
+                "profile_sha256",
+                "engine_version",
+                "encode_version",
+            ] {
+                original[key] = old[key].clone();
+            }
+            if old["engine_version"] == "3.2.0" {
+                let fields = original.as_object_mut().unwrap();
+                fields.remove("output_sha256");
+                fields.remove("spelling");
+            }
+            let conversion = Self {
+                _dir: dir,
+                req,
+                engine,
+                sink,
+                reporter,
+                cancel,
+                profile,
+                manifest,
+                output,
+                original,
+            };
+            conversion.write_record(&conversion.original);
+            conversion
+        }
+
+        fn write_record(&self, record: &Value) {
+            std::fs::write(self.manifest.path(), format!("{record}\n")).unwrap();
+        }
+
+        fn plan(&self, ev: EvScope, validate: bool) -> Plan {
+            let mut req = self.req.clone();
+            req.ev = ev;
+            req.validate = validate;
+            let mut plan = self.engine.plan(req, &self.reporter, &self.cancel).unwrap();
+            plan.jobs[0].profile = self.profile.clone();
+            plan.jobs[0].status = engine::policy::JobStatus::Ready;
+            self.sink.take();
+            plan
+        }
+
+        fn preview(&self, plan: &Plan) -> PreviewVerdict {
+            let verdicts = self.engine.currency_preview(plan, &self.cancel).unwrap();
+            assert_eq!(verdicts.len(), 1);
+            *verdicts.values().next().unwrap()
+        }
+
+        fn run(&self, plan: Plan) -> (BatchSummary, Vec<EngineEvent>) {
+            let summary = self.engine.run(plan, &self.reporter, &self.cancel).unwrap();
+            (summary, self.sink.take())
+        }
+    }
+
+    fn assert_counters(summary: &BatchSummary, events: &[EngineEvent], older: bool, lower: bool) {
+        assert_eq!(summary.converted, 0, "{summary:#?}");
+        assert_eq!(summary.up_to_date, 1, "{summary:#?}");
+        assert_eq!(summary.kept_older_encode, u32::from(older), "{summary:#?}");
+        assert_eq!(summary.kept_lower_target, u32::from(lower), "{summary:#?}");
+        assert_eq!(
+            warnings(events, Code::OutKeptOlderEncode).len(),
+            usize::from(older)
+        );
+        assert_eq!(
+            warnings(events, Code::OutKeptLowerTarget).len(),
+            usize::from(lower)
+        );
+    }
+
+    #[test]
+    fn old_writer_profiles_keep_only_the_changed_routes_and_lower_targets() {
+        for (name, record) in records()["records"].as_object().unwrap() {
+            let conversion = Conversion::seed(record);
+            let encoder = &record["profile"]["encoder"];
+            let effort = encoder["effort"].as_str().unwrap();
+            let (older, lower, property) = match conversion.profile.format {
+                Format::Bc7 => (
+                    matches!(effort, "veryfast" | "fast" | "slowest"),
+                    false,
+                    "bc7",
+                ),
+                Format::Bc6hUf16 => (
+                    matches!(effort, "veryfast" | "fast" | "veryslow"),
+                    false,
+                    "bc6h_uf16",
+                ),
+                Format::Bc1 => (false, false, "bc1"),
+                Format::Bc3 => (false, encoder["bc45_search_radius"] == "slowest", "bc3"),
+                Format::Bc4 => (false, encoder["bc45_search_radius"] == "slowest", "bc4"),
+                Format::Bc5 => (false, encoder["bc45_search_radius"] == "slowest", "bc5"),
+                other => panic!("{name}: unexpected format {other:?}"),
+            };
+            if name.ends_with("fast-preview") {
+                assert_eq!(
+                    profile_sha256(&conversion.profile).unwrap(),
+                    record["profile_sha256"]
+                );
+            }
+            let same_target = if older || lower {
+                PreviewVerdict::Kept {
+                    older_encode: older,
+                    lower_target: lower,
+                }
+            } else {
+                PreviewVerdict::Current
+            };
+            let ordinary = conversion.plan(EvScope::Off, false);
+            assert_eq!(conversion.preview(&ordinary), same_target, "{name}");
+            let (summary, events) = conversion.run(ordinary);
+            assert_counters(&summary, &events, older, lower);
+            let scoped = conversion.plan(scope(&[property]), false);
+            if older {
+                assert_eq!(
+                    conversion.preview(&scoped),
+                    PreviewVerdict::WillWrite,
+                    "{name}"
+                );
+                assert_eq!(conversion.run(scoped).0.converted, 1, "{name}");
+                let repeat = conversion.plan(scope(&[property]), false);
+                let (summary, events) = conversion.run(repeat);
+                assert_counters(&summary, &events, false, false);
+            } else {
+                assert_eq!(conversion.preview(&scoped), same_target, "{name}");
+                let (summary, events) = conversion.run(scoped);
+                assert_counters(&summary, &events, false, lower);
+            }
+        }
+    }
+
+    #[test]
+    fn same_hash_fast_preview_uses_the_writers_numeric_age_and_format_scope() {
+        let old = records();
+        for (name, property, other) in [
+            ("bc7-fast-preview", "bc7", "bc6h_uf16"),
+            ("bc6h-hdr-fast-preview", "bc6h_uf16", "bc7"),
+        ] {
+            let conversion = Conversion::seed(&old["records"][name]);
+            for age in [None, Some("3.3.9"), Some("3.3.0-pre"), Some("3.4.0")] {
+                let mut record = conversion.original.clone();
+                if let Some(age) = age {
+                    record["engine_version"] = age.into();
+                } else {
+                    record.as_object_mut().unwrap().remove("engine_version");
+                }
+                conversion.write_record(&record);
+                let old = age != Some("3.4.0");
+                let (summary, events) = conversion.run(conversion.plan(scope(&[other]), false));
+                assert_counters(&summary, &events, old, false);
+                let plan = conversion.plan(scope(&[property]), false);
+                assert_eq!(
+                    matches!(conversion.preview(&plan), PreviewVerdict::WillWrite),
+                    old
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_wire_hash_rejects_altered_tokens_fields_and_hashes() {
+        let old = records();
+        let conversion = Conversion::seed(&old["records"]["bc7-veryslow"]);
+        assert!(!matches!(
+            conversion.preview(&conversion.plan(EvScope::default(), false)),
+            PreviewVerdict::WillWrite
+        ));
+        for edit in ["missing", "unknown", "altered", "unemitted", "hash"] {
+            let mut record = conversion.original.clone();
+            let encoder = record["profile"]["encoder"].as_object_mut().unwrap();
+            match edit {
+                "missing" => {
+                    encoder.remove("effort");
+                }
+                "unknown" => {
+                    encoder.insert("effort_typo".into(), "veryslow".into());
+                }
+                "altered" => {
+                    encoder.insert("effort".into(), "slowest".into());
+                }
+                "unemitted" => {
+                    encoder.insert("effort".into(), "slow".into());
+                }
+                "hash" => {
+                    record["profile_sha256"] = "0".repeat(64).into();
+                }
+                _ => unreachable!(),
+            }
+            conversion.write_record(&record);
+            let plan = conversion.plan(EvScope::default(), false);
+            assert_eq!(
+                conversion.preview(&plan),
+                PreviewVerdict::WillWrite,
+                "{edit}"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_route_and_radius_ranks_keep_their_independent_flags() {
+        let old = records();
+        let mut bc7 = Conversion::seed(&old["records"]["bc7-slowest"]);
+        bc7.profile.encoder.effort = Effort::Fast;
+        let plan = bc7.plan(EvScope::default(), false);
+        assert_eq!(
+            bc7.preview(&plan),
+            PreviewVerdict::Kept {
+                older_encode: true,
+                lower_target: true,
+            }
+        );
+        let (summary, events) = bc7.run(plan);
+        assert_counters(&summary, &events, true, true);
+        assert_eq!(
+            bc7.preview(&bc7.plan(scope(&["bc7"]), false)),
+            PreviewVerdict::WillWrite
+        );
+
+        let mut bc4 = Conversion::seed(&old["records"]["bc4-slowest"]);
+        bc4.profile.encoder.bc45_search_radius = SearchRadius::Max;
+        assert_eq!(
+            bc4.preview(&bc4.plan(scope(&["bc4"]), false)),
+            PreviewVerdict::WillWrite
+        );
+    }
+
+    #[test]
+    fn validating_in_place_preserves_the_legacy_profile_and_hash() {
+        let old = records();
+        for (name, released) in [
+            (
+                "bc7-skipped",
+                include_str!("currency/released-bc7-skipped.json"),
+            ),
+            (
+                "bc6h-srgb-skipped",
+                include_str!("currency/released-bc6h-srgb-skipped.json"),
+            ),
+        ] {
+            let conversion = Conversion::seed(&old["records"][name]);
+            std::fs::write(
+                conversion.manifest.path(),
+                wire::seed(&conversion.original, released),
+            )
+            .unwrap();
+            let dds = std::fs::read(&conversion.output).unwrap();
+            let stamp = engine::policy::SourceStamp::of(&conversion.output);
+            let (summary, events) = conversion.run(conversion.plan(EvScope::All, true));
+            assert_counters(&summary, &events, false, false);
+            assert_eq!(summary.checked, 1, "{name}: {summary:#?}");
+            let lines = std::fs::read_to_string(conversion.manifest.path()).unwrap();
+            wire::assert_members(lines.lines().last().unwrap(), released);
+            let latest = conversion
+                .manifest
+                .read()
+                .unwrap()
+                .into_values()
+                .next()
+                .unwrap()
+                .raw;
+            for key in ["profile", "profile_sha256"] {
+                assert_eq!(latest[key], conversion.original[key], "{name}: {key}");
+            }
+            let mut prior = conversion.original.clone();
+            prior["validation"] = latest["validation"].clone();
+            prior["ts"] = latest["ts"].clone();
+            assert_eq!(
+                latest, prior,
+                "{name}: only validation and timestamp may change"
+            );
+            assert_eq!(latest["validation"]["passed"], true, "{name}");
+            assert!(latest["validation"].get("skipped").is_none(), "{name}");
+            let (summary, events) = conversion.run(conversion.plan(EvScope::All, true));
+            assert_counters(&summary, &events, false, false);
+            assert_eq!(summary.checked, 0, "{name}: {summary:#?}");
+            assert_eq!(engine::policy::SourceStamp::of(&conversion.output), stamp);
+            assert!(std::fs::read(&conversion.output).unwrap() == dds);
+        }
+    }
+}
+
 fn files_with_ext(root: &Path, ext: &str) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = walkdir::WalkDir::new(root)
         .into_iter()
