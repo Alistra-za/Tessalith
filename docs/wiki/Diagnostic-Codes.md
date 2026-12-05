@@ -125,7 +125,7 @@ The rules and thresholds are on [Validation and output](Validation-and-Output.md
 | `VAL-M-HEIGHT-CLIP` | warning | Large `_m` alpha areas with no parallax. | Remap the height. |
 | `VAL-PGPATCHER-50` | warning | A plain `_m` with alpha is 50% or more non-white; PGPatcher would treat it as complex. | Use BC4, or turn channel guard A (`alpha.exact_opaque`) on. |
 | `VAL-BC6H-PEAK` | warning | A BC6H texture's peak ratio is below 0.8. | Choose **Default** or **Max** for [BC6H peak preservation](Project-Config-Fields.md#encoder). |
-| `VAL-GRASS-DETECT` | error | The encoded complex-grass corner texel still fails detection after the native BC7 level-6 retry. The file is written. | Fix the source corner. |
+| `VAL-GRASS-DETECT` | error | The decoded bottom-left texel fails the complex-grass corner check. During conversion, a failed BC7 corner gets a level 6 retry before validation. | Fix the source corner. |
 
 ## Encoders and output
 

@@ -9,7 +9,7 @@ For modders who ask why Tessalith picked a format, encoder or filter. One bullet
 
 ## Why these encoders?
 
-- **BC7:** Default uses bc7e level 5 with the finer ranking from patch 0005. [Kernel fixes](../research/bc7e-tuning.md#kernel-fixes-patch-0005-2026-11-25-note-lr) and [bench comparison](../research/encoder-benchmark.md#tessalith-32s-bc7-against-the-bench-2026-11-30).
+- **BC7:** Patch 0005 gives Default finer candidate ranking. See the [encoder settings table](Project-Config-Fields.md#encoder), [kernel fixes](../research/bc7e-tuning.md#kernel-fixes-patch-0005-2026-11-25-note-lr) and [bench comparison](../research/encoder-benchmark.md#tessalith-32s-bc7-against-the-bench-2026-11-30).
 - **BC7 `max`:** an opt-in level. On 150 Skyrim textures it gained 0.18 dB RGB on diffuse and 0.24 dB on alpha over Default, at 2.7 to 2.9 times the time. Those figures predate patch 0005; [before and after it, per level](../research/bc7e-tuning.md#before-and-after-per-level) gives what it changed at `max`.
 - **BC7 alpha weights:** a weighted BC7 can stand in for BC3 on data maps whose alpha matters ([the setting](GUI-Texture-Panel.md#bc7-weighting-against-bc3)). The chart below dates from before patch 0005; [the patch 0005 alpha weights](../research/bc7e-tuning.md#x16-on-colour-and-the-alpha-weights-again-2026-11-24-note-lr) give the current figures.
 

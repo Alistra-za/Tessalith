@@ -1650,14 +1650,53 @@ impl RuleArray<'_> {
                 let (comment, _) = split_rule_comment(inline_prefix(&removed));
                 if i > 0 && !comment.is_empty() {
                     let next = inline_rule_gap(array, i);
-                    let separator = if next.starts_with(['\n', '\r']) {
-                        ""
-                    } else {
-                        "\n"
-                    };
-                    let gap = format!("{comment}{separator}{next}");
+                    let gap = with_inline_rule_comment(comment, next);
                     set_inline_rule_gap(array, i, gap);
                 }
+            }
+        }
+    }
+
+    fn move_to(&mut self, from: usize, to: usize) {
+        match self {
+            Self::Tables(tables) => {
+                let mut table = tables.remove(from);
+                let position = tables.get(to).and_then(toml_edit::Table::position);
+                toml_edit::visit_mut::VisitMut::visit_table_mut(
+                    &mut RulePosition(position),
+                    &mut table,
+                );
+                tables.insert(to, table);
+            }
+            Self::Inline(array) => {
+                let mut value = array.remove(from);
+                let (before, prefix) = split_rule_comment(inline_prefix(&value));
+                let gap = inline_rule_gap(array, from);
+                let suffix = if from == array.len() && !array.trailing_comma() {
+                    value
+                        .decor()
+                        .suffix()
+                        .and_then(toml_edit::RawString::as_str)
+                        .unwrap_or_default()
+                } else {
+                    ""
+                };
+                let gap = format!("{suffix}{gap}");
+                let (after, rest) = split_rule_comment(&gap);
+                let prefix = prefix.to_owned();
+                let old_gap = with_inline_rule_comment(before, rest);
+                if from == array.len() && !array.trailing_comma() {
+                    value.decor_mut().set_suffix("");
+                }
+                set_inline_rule_gap(array, from, old_gap);
+
+                let (previous, next) = split_rule_comment(inline_rule_gap(array, to));
+                value
+                    .decor_mut()
+                    .set_prefix(with_inline_rule_comment(previous, &prefix));
+                let new_gap = with_inline_rule_comment(after, next);
+                set_inline_rule_gap(array, to, new_gap);
+                array.insert(to, value);
             }
         }
     }
@@ -1672,11 +1711,7 @@ impl RuleArray<'_> {
             Self::Inline(array) => {
                 let mut value = toml_edit::Value::InlineTable(table);
                 if i > 0 {
-                    let (comment, rest) = if i == array.len() {
-                        split_rule_comment(inline_rule_gap(array, i))
-                    } else {
-                        ("", "")
-                    };
+                    let (comment, rest) = split_rule_comment(inline_rule_gap(array, i));
                     let sibling = array.get(i).or_else(|| array.get(i - 1));
                     let indent = sibling
                         .and_then(|s| inline_prefix(s).rsplit_once('\n'))
@@ -1697,6 +1732,16 @@ impl RuleArray<'_> {
     }
 }
 
+struct RulePosition(Option<isize>);
+
+impl toml_edit::visit_mut::VisitMut for RulePosition {
+    fn visit_table_mut(&mut self, table: &mut toml_edit::Table) {
+        // toml_edit sorts document headers by position, including a rule's nested tables.
+        table.set_position(self.0);
+        toml_edit::visit_mut::visit_table_mut(self, table);
+    }
+}
+
 fn inline_prefix(value: &toml_edit::Value) -> &str {
     value
         .decor()
@@ -1712,6 +1757,15 @@ fn split_rule_comment(gap: &str) -> (&str, &str) {
     } else {
         ("", gap)
     }
+}
+
+fn with_inline_rule_comment(comment: &str, gap: &str) -> String {
+    let newline = if comment.is_empty() || gap.starts_with(['\n', '\r']) {
+        ""
+    } else {
+        "\n"
+    };
+    format!("{comment}{newline}{gap}")
 }
 
 fn inline_rule_gap(array: &toml_edit::Array, i: usize) -> &str {
@@ -1731,21 +1785,61 @@ fn set_inline_rule_gap(array: &mut toml_edit::Array, i: usize, gap: String) {
 
 fn sync_rules(
     mut rules: RuleArray<'_>,
-    mut old: &[toml::Value],
+    old: &[toml::Value],
     new: &[toml::Value],
 ) -> Result<(), String> {
+    let mut destinations = vec![None; old.len()];
     for (i, rule) in new.iter().enumerate() {
         let same_rule = |other: &toml::Value| {
             other.get("match") == rule.get("match") && other.get("subtype") == rule.get("subtype")
         };
-        let mut matches = old.iter().enumerate().filter(|(_, other)| same_rule(other));
+        let mut matches = old
+            .iter()
+            .enumerate()
+            .filter(|(index, other)| destinations[*index].is_none() && same_rule(other));
         // The editor edits or removes the first rule when a matcher is repeated.
         let remaining = new[i..].iter().filter(|other| same_rule(other)).count();
         let removed = matches.clone().count().saturating_sub(remaining);
-        if let Some((offset, original)) = matches.nth(removed) {
-            for _ in 0..offset {
-                rules.remove(i);
+        if let Some((index, _)) = matches.nth(removed) {
+            destinations[index] = Some(i);
+        }
+    }
+
+    let mut pending = Vec::new();
+    for (index, destination) in destinations.iter().enumerate().rev() {
+        if destination.is_some() {
+            pending.push(index);
+        } else {
+            rules.remove(index);
+        }
+    }
+    pending.reverse();
+
+    for (i, rule) in new.iter().enumerate() {
+        if let Some(mut offset) = pending
+            .iter()
+            .position(|&index| destinations[index] == Some(i))
+        {
+            let original = &old[pending[offset]];
+            // When an edited rule moves later, leave the unchanged rule it crossed in place.
+            while offset > 0 && original == rule {
+                let first = pending[0];
+                let destination = destinations[first].expect("retained rule");
+                if old[first] == new[destination] {
+                    break;
+                }
+                let after = pending
+                    .iter()
+                    .rposition(|&index| destinations[index] < Some(destination))
+                    .expect("the unchanged rule comes before the edited rule");
+                rules.move_to(i, i + after);
+                pending[..=after].rotate_left(1);
+                offset -= 1;
             }
+            if offset > 0 {
+                rules.move_to(i + offset, i);
+            }
+            pending.remove(offset);
             if original != rule {
                 sync(
                     rules.table(i),
@@ -1754,7 +1848,6 @@ fn sync_rules(
                     rule.as_table().expect("edited rule table"),
                 )?;
             }
-            old = &old[offset + 1..];
         } else {
             let table = item_of("rule", rule)?
                 .into_table()
@@ -1762,9 +1855,6 @@ fn sync_rules(
                 .into_inline_table();
             rules.insert(i, table);
         }
-    }
-    for _ in old {
-        rules.remove(new.len());
     }
     Ok(())
 }

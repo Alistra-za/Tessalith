@@ -593,6 +593,68 @@ overrides = {{ encoder = {{ effort = "fast" }} }}
     assert_eq!(saved.matches("[[rules]]").count(), 2);
 }
 
+#[test]
+fn resetting_and_reselecting_effort_preserves_the_adjacent_rule_table() {
+    let alias = r#"# Try the longer search on this alias.
+[[rules]]
+match = { glob = '*_foo.*', subtypes = ['diffuse'] }
+overrides = { encoder = { effort = 'veryslow' } } # keep this spelling"#;
+    let canonical = r#"[[rules]]
+match = { suffix = "d", subtypes = ["diffuse"] }
+overrides = { encoder = { effort = "fast" } }"#;
+    check_reset_and_reselect(&format!("{alias}\n\n{canonical}\n"), alias);
+}
+
+#[test]
+fn resetting_and_reselecting_effort_preserves_the_adjacent_inline_rule() {
+    let alias = r#"    # Try the longer search on this alias.
+    { match = { glob = '*_foo.*', subtypes = ['diffuse'] }, overrides = { encoder.effort = 'veryslow' } }, # keep this spelling"#;
+    let canonical = r#"    { match = { suffix = "d", subtypes = ["diffuse"] }, overrides = { encoder.effort = "fast" } },"#;
+    check_reset_and_reselect(&format!("rules = [\n{alias}\n{canonical}\n]\n"), alias);
+}
+
+fn check_reset_and_reselect(rules: &str, alias: &str) {
+    use engine::config::{Subtype, Target};
+    use sdc_gui::model::presets::PresetsModel;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("keep-alias.toml");
+    std::fs::write(
+        &path,
+        format!("schema_version = 1\nid = 'keep-alias'\nversion = '1'\nbase = 'cs-quality'\nsuffix_aliases = {{ foo = 'd' }}\n\n{rules}"),
+    )
+    .unwrap();
+    let mut pm = PresetsModel::new(Some(dir.path().to_path_buf()), Target::Cs);
+    pm.select("keep-alias");
+    assert_eq!(pm.status(), &Ok(()));
+    let effort = "encoder.effort";
+    assert_eq!(
+        pm.branch_field(Subtype::Diffuse, "d", effort),
+        Some(json!("fast"))
+    );
+    pm.clear_branch_field(Subtype::Diffuse, "d", effort);
+    assert_eq!(pm.branch_field(Subtype::Diffuse, "d", effort), None);
+    pm.set_branch_field(Subtype::Diffuse, "d", effort, json!("max"));
+    pm.save().unwrap();
+
+    let saved = std::fs::read_to_string(&path).unwrap();
+    let parsed: toml::Table = toml::from_str(&saved).unwrap();
+    let saved_rules = parsed["rules"].as_array().unwrap();
+    assert_eq!(saved_rules.len(), 2, "{saved}");
+    assert_eq!(saved_rules[0]["match"]["suffix"].as_str(), Some("d"));
+    assert_eq!(saved_rules[1]["match"]["glob"].as_str(), Some("*_foo.*"));
+    assert!(
+        saved.contains(alias),
+        "untouched alias rule changed:\n{saved}"
+    );
+    pm.select("keep-alias");
+    assert_eq!(
+        pm.branch_field(Subtype::Diffuse, "d", effort),
+        Some(json!("max"))
+    );
+}
+
 const EFFORT_FIELDS: [&str; 3] = [
     "encoder.effort",
     "encoder.bc1_search",

@@ -332,19 +332,19 @@ pub fn validate(inp: &ValidationInput) -> ValidationReport {
         }
     }
 
-    // Design §3.6 (ruling R8): CS (and, by owner ruling, ENB) detects complex grass from the decoded bottom-left texel
-    // of mip 0; a failed corner already received the native BC7 L6 retry (Note NK1).
+    // CS and ENB use the decoded bottom-left texel of mip 0 to detect complex grass (Design §3.6, ruling R8).
     if p.subtype == Subtype::ComplexGrass {
         if let Some((lw, lh, Decoded::Ldr(px))) = decoded.first() {
             let q = px[((lh - 1) * lw) as usize];
             let e = crate::grass::unit_err([q[0], q[1], q[2]].map(|c| f32::from(c) / 255.0));
-            if e >= crate::grass::CS_GRASS_THRESHOLD - crate::grass::GRASS_GUARD_MARGIN {
+            let limit = crate::grass::CS_GRASS_THRESHOLD - crate::grass::GRASS_GUARD_MARGIN;
+            if e >= limit {
                 w.push(
                     Warning::new(
                         Code::ValGrassDetect,
                         format!(
-                            "decoded bottom-left texel ({}, {}, {}) has |L-1| = {e:.4} >= 0.02 after re-encoding at \
-                             BC7 level 6: Community Shaders may not detect this texture as complex grass",
+                            "decoded bottom-left texel ({}, {}, {}) fails the complex grass corner check \
+                             (|L-1| = {e:.4}, limit {limit:.2}). Community Shaders may not detect this texture as complex grass",
                             q[0], q[1], q[2]
                         ),
                     )

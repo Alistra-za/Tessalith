@@ -318,6 +318,42 @@ fn validate(args: &[&str], dds: &Path) -> Output {
 }
 
 #[test]
+fn validate_reports_a_bad_grass_corner_without_claiming_a_retry() {
+    use engine::config::Format;
+    use engine::dds::{dds_bytes, DdsDesc, ResolvedHeader};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("grass.dds");
+    let desc = DdsDesc {
+        width: 4,
+        height: 4,
+        format: Format::Bc7,
+        srgb: false,
+        header: ResolvedHeader::Dx10,
+    };
+    let mut block = vec![0; 16];
+    block[0] = 0x40; // BC7 mode 6 with zero endpoints, indices and p-bits.
+    std::fs::write(&path, dds_bytes(&desc, &[block]).unwrap()).unwrap();
+
+    let result = validate(&["--subtype", "complex_grass"], &path);
+    assert_eq!(code(&result), 4, "{}", text(&result.stderr));
+    let stdout = text(&result.stdout);
+    let diagnostic = stdout
+        .lines()
+        .find(|line| line.contains("VAL-GRASS-DETECT"))
+        .unwrap_or_else(|| panic!("missing grass diagnostic:\n{stdout}"));
+    assert!(
+        diagnostic.contains("decoded bottom-left texel (0, 0, 0)"),
+        "{diagnostic}"
+    );
+    assert!(!diagnostic.contains("re-encod"), "{diagnostic}");
+    assert!(
+        diagnostic.contains("fails the complex grass corner check"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
 fn validate_judges_a_file_that_stores_alpha_by_the_alpha_it_stores() {
     // Review I1: any file with real alpha used to fail VAL-ALPHA-GUARANTEE under the subtype's `remove`.
     let d = tempfile::tempdir().unwrap();
