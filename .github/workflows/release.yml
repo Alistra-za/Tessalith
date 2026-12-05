@@ -25,12 +25,73 @@ jobs:
       - name: Install toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      # Builds sdc-gui and sdc in release for the triple in .cargo/config, then writes
-      # dist/Tessalith-<version>-win-x64.zip and dist/SHA256SUMS.txt. No ISPC needed: encoders are vendored.
-      - name: Build and package
+      - name: Package manual branch build
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         run: tools/package-release.ps1
         shell: pwsh
-      # The zip is what SignPath would sign. A SignPath submit step would go here, after this upload.
+      - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        with:
+          name: tessalith-win-x64
+          path: |
+            dist/Tessalith-*-win-x64.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Build release executables
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: cargo build --release -p sdc-gui -p sdc
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: unsigned-executables
+          path: |
+            target/x86_64-pc-windows-msvc/release/tessalith.exe
+            target/x86_64-pc-windows-msvc/release/sdc.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    environment: release-signing
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-executables
+          path: ${{ runner.temp }}/release-exes
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
+        with:
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
+          files: |
+            ${{ runner.temp }}\release-exes\tessalith.exe
+            ${{ runner.temp }}\release-exes\sdc.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Verify signatures and package signed executables
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'release-exes'
+          foreach ($exe in 'tessalith.exe', 'sdc.exe') {
+            $signature = Get-AuthenticodeSignature -LiteralPath (Join-Path $dir $exe)
+            if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate) {
+              throw "$exe is missing a valid timestamped signature ($($signature.Status))"
+            }
+          }
+          ./tools/package-release.ps1 -NoBuild -TargetDir $dir
       - uses: actions/upload-artifact@v4
         with:
           name: tessalith-win-x64
@@ -45,7 +106,7 @@ jobs:
   # CHANGELOG.md is linked from the notes' last line). The API key is the secret NEXUSMODS_API_KEY of the "nexus"
   # deployment environment; the owner sets it, never the workflow.
   nexus:
-    needs: package
+    needs: sign
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment:
@@ -97,7 +158,7 @@ jobs:
   # Publish. A release the owner already made for the tag gets the same notes and the attachments (an asset of the
   # same name is replaced); its title and state are kept.
   github:
-    needs: package
+    needs: sign
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
