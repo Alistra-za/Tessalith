@@ -3,7 +3,7 @@ id = "cs-max"
 version = "3.3.0"
 base = "cs-quality"
 target = "cs"
-description = "CS - Max effort, BC6H for 16-bit colour without alpha and Kaiser mips where allowed."
+description = "CS – Max: BC6H for 16-bit colour without alpha, Kaiser mips where allowed, every encoder search at its maximum."
 
 # The three settings with a search order, at their top (owner, 2026-11-30; DECISIONS Note NC9): BC1's `default` is its
 # deepest search. The weights, `perceptual`, the flat tolerance and the channel guard stay as in cs-quality. Kaiser is

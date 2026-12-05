@@ -2,7 +2,7 @@ schema_version = 1
 id = "fast-preview"
 version = "3.0.0"
 base = "sdc-base"
-description = "Fast preview - Fast effort, smallest-mip validation only. For checking a mod quickly."
+description = "Fast preview: Fast effort, smallest-mip validation only. For checking a mod quickly, not for release."
 
 # No target: the batch target decides (DECISIONS Note T1).
 [defaults]
