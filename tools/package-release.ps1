@@ -10,11 +10,31 @@ param(
     [switch]$NoBuild,
     [switch]$AllowDirty,
     [string]$TargetDir,
-    [string]$Suffix = ''
+    [string]$Suffix = '',
+    [string]$CheckZip
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
+
+# The entries every release ZIP must hold below its Tessalith-<version>/ folder.
+$required = 'tessalith.exe', 'sdc.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_LICENSES.md', 'CHANGELOG.md', 'README.txt',
+    'LICENSES/Apache-2.0-bc7e.txt', 'LICENSES/ISPCTextureCompressor-license.txt', 'LICENSES/bc7enc_rdo-LICENSE.txt'
+
+# The required entries missing from $zip. The comparison is case-sensitive: the ZIP is read on case-sensitive systems too.
+function Get-MissingEntries([string]$zip, [string]$name) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+    try { $entries = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\', '/') }) } finally { $archive.Dispose() }
+    @($required | Where-Object { $entries -cnotcontains "$name/$_" } | ForEach-Object { "$name/$_" })
+}
+
+# tools/package-release.tests.ps1 drives the check on scratch ZIPs; nothing is built or written.
+if ($CheckZip) {
+    $missing = Get-MissingEntries $CheckZip ([IO.Path]::GetFileName($CheckZip) -replace '-win-x64\.zip$', '')
+    $missing
+    exit ($missing ? 1 : 0)
+}
 
 if (-not $AllowDirty -and (git status --porcelain)) {
     throw 'git tree is dirty; commit or pass -AllowDirty'
@@ -52,12 +72,7 @@ Copy-Item (Join-Path $dist 'README.txt') (Join-Path $stage 'README.txt')
 Compress-Archive -Path $stage -DestinationPath $zip
 
 # The notices travel with the binaries: read the finished ZIP, not the stage folder, before any checksum is written.
-$required = 'tessalith.exe', 'sdc.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_LICENSES.md', 'CHANGELOG.md', 'README.txt',
-    'LICENSES/Apache-2.0-bc7e.txt', 'LICENSES/ISPCTextureCompressor-license.txt', 'LICENSES/bc7enc_rdo-LICENSE.txt'
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
-try { $entries = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\', '/') }) } finally { $archive.Dispose() }
-$missing = @($required | Where-Object { $entries -notcontains "$name/$_" } | ForEach-Object { "$name/$_" })
+$missing = Get-MissingEntries $zip $name
 if ($missing) {
     Remove-Item -Force $zip
     throw "release ZIP is missing required entries: $($missing -join ', ')"
