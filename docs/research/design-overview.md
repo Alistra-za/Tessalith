@@ -84,7 +84,7 @@ The first plan listed mesh (NIF) parsing and BSA reading as non-goals. Both were
 | DirectXTex / texconv | Test oracle only | Not shipped. |
 | Compressonator, Oodle | Not used | |
 
-The vendored files and patches are listed in [`README-VENDOR.md`](../../crates/encoders-sys/vendor/README-VENDOR.md).
+The vendored files, the BC7 and BC6H kernel forks and the history of their retired patch files are listed in [`README-VENDOR.md`](../../crates/encoders-sys/vendor/README-VENDOR.md).
 
 ### Spike S4: a scalar bc7e (2026-10-09)
 

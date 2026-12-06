@@ -239,7 +239,7 @@ function Invoke-SelfTest {
             $text = [IO.File]::ReadAllText($PSCommandPath)
             $names = [regex]::Matches($text, '(?m)^\s*function\s+([\w-]+)') | ForEach-Object { $_.Groups[1].Value }
             $aliases = @(Get-Alias | ForEach-Object Name)
-            -not @($names | Where-Object { $aliases -contains $_ })
+            -not @($names | Where-Object { $aliases -contains $_ })  # case-insensitive: PowerShell resolves aliases without regard to case
         }
     } finally {
         if (Test-Path -LiteralPath $big) { [IO.File]::Delete($big) }

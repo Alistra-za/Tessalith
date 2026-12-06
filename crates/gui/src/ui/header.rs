@@ -716,6 +716,17 @@ fn marker_item(ui: &mut egui::Ui, model: &mut AppModel) {
     }
 }
 
+fn about_item(ui: &mut egui::Ui, model: &mut AppModel) {
+    if ui
+        .button(super::about::ABOUT_ITEM)
+        .on_hover_text("The licence, the third-party notices and the source of this build")
+        .clicked()
+    {
+        model.dialog = Some(crate::model::Dialog::About);
+        ui.close();
+    }
+}
+
 fn tools_menu(ui: &mut egui::Ui, model: &mut AppModel) {
     let config = egui::menu::MenuConfig::find(ui)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
@@ -741,6 +752,7 @@ fn tools_menu(ui: &mut egui::Ui, model: &mut AppModel) {
         {
             model.set_reencode_all(reencode);
         }
+        about_item(ui, model);
     });
     menu.response.accessible_name("Tools");
 }
@@ -1159,6 +1171,7 @@ fn export_to_menu(ui: &mut egui::Ui, model: &mut AppModel, text: String, full: O
         tick = also_items(ui, model, running);
         if model.root.is_none() {
             marker_item(ui, model);
+            about_item(ui, model);
         }
         if choose || open {
             ui.close();

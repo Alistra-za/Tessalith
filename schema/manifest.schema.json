@@ -457,14 +457,14 @@
     "EncoderVersions": {
       "properties": {
         "bc7e_fixes": {
-          "description": "`<patch name>@sha256:<hash of the patch file>`; `None` before patch 0005, so BC7 outputs written before it\nre-encode under `--ev`.",
+          "description": "The frozen identity of bc7e patch 0005, `<patch name>@sha256:<hash of the patch file>`, compared on BC7 only;\n`None` in records written before the patch, so BC7 outputs written before it re-encode under `--ev`.",
           "type": [
             "string",
             "null"
           ]
         },
         "bc7e_patch": {
-          "description": "`<patch name>@sha256:<hash of the patch file>`; `None` when the vendored bc7e is unpatched.",
+          "description": "The frozen identity of bc7e patch 0001, `<patch name>@sha256:<hash of the patch file>`, compared on every format;\n`None` in records written before the patch.",
           "type": [
             "string",
             "null"

@@ -14,6 +14,9 @@ pub enum ShellRequest {
     Open(PathBuf),
     /// `explorer.exe /select,<file>`.
     Reveal(PathBuf),
+    /// `explorer.exe <url>`: Explorer hands it to the default browser. Only `ui::about` builds one, from its fixed
+    /// GitHub address and a checked tag or commit, so no user text reaches the command line.
+    Url(String),
 }
 
 /// The path with the separators Explorer expects (`/select,` fails with forward slashes).
@@ -34,6 +37,7 @@ pub fn args(req: &ShellRequest) -> Vec<OsString> {
     match req {
         ShellRequest::Open(dir) => vec![windows_path(dir).into_os_string()],
         ShellRequest::Reveal(file) => vec![select_arg(file)],
+        ShellRequest::Url(url) => vec![url.into()],
     }
 }
 

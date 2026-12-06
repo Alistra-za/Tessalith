@@ -89,7 +89,7 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 half.workspace = true
-# Default features minus default_fonts and system_fonts: fonts.rs picks the fonts and installs the system font provider itself (Note JM). wgpu is used only through eframe::egui_wgpu::wgpu. No "links": the GUI never opens a URL (Explorer actions spawn explorer.exe, AG34), so a future ui.hyperlink would do nothing.
+# Default features minus default_fonts and system_fonts: fonts.rs picks the fonts and installs the system font provider itself (Note JM). wgpu is used only through eframe::egui_wgpu::wgpu. No "links": egui's own hyperlink would do nothing. The About box's source and licence links go through `ShellRequest::Url`, which spawns explorer.exe like the other Explorer actions (AG34).
 eframe = { version = "=0.37.0", default-features = false, features = ["accesskit", "wgpu"] }
 # The embedded floor fonts (Ubuntu-Light, Hack, egui-icons) when no system font is found (fonts.rs). Licences in LICENSES/.
 epaint_default_fonts = "=0.37.0"

@@ -15,6 +15,7 @@ Documentation describes the build on `main` as it is now. History lives only in 
 - **Banned in user-facing docs:**
   - "now", "no longer", "was renamed";
   - "used to", "previously", "since `<version>`", "in earlier versions" and "(new)" badges, which `tools/doc-lint.py` fails on.
+- A name in `tools/retired-names.txt` (a removed file, switch or define), used as a current instruction in the README, CONTRIBUTING, the wiki, `docs/research`, README-VENDOR or `.claude/DECISIONS.md`: doc-lint fails it (rule `retired`). A line passes when it links a commit-pinned blob or tree, says within 80 characters of the name that it is removed or refused, sits in a README-VENDOR history section, or is listed on purpose as an `@allow` line in `tools/retired-names.txt` (an entry that matches no line fails).
   
   A feature is described as what it is, not as what changed.
 - **Where an upgrade note goes:** a user who upgrades needs to know what changed, for example "the Resize option was renamed". That goes in the version's CHANGELOG.md entry. A doc page may link to that entry ("Upgrading from 1.1: see CHANGELOG 1.2.0") but doesn't repeat it.
