@@ -1906,13 +1906,15 @@ fn bare_std_encoders() -> serde_json::Value {
 /// The copy records its own bytes and exact spelling even when its current twin has a legacy record, and today's bare
 /// encoder names (Note NL5). The twins are stock (`textures/terrain/` takes no direction weights, R2-2), so they are
 /// copied: a BC7 `_n` under the released Remove profile whose tags are 3.3 spellings of today's names, and a BC1 whose
-/// tags are the 3.3 cut's literals (its `0005-bc7e-fixes` is ignored off BC7).
+/// tags are the 3.3 cut's literals (its `0005-bc7e-fixes` is ignored off BC7). Each twin's `encoders` also holds a
+/// member this build does not know, which the copy keeps beside the three names it rewrites.
 #[test]
 fn a_copy_records_the_hash_of_its_own_bytes() {
     const TERRAIN_N: &str = "textures/terrain/clutter/cup_n.dds";
     const TERRAIN_BC1: &str = "textures/terrain/clutter/cup.dds";
     const PATCH: &str = "0001-exact-opaque-alpha@sha256:a15f9db48ec502a0fefb0d93a40b7e9e704f099fc2a0e94fb1d136c57b3809d4";
     const RGBCX: &str = "bc4-round-to-nearest+bc4-search+bc1-dual+bc4-guard-cut+bc1-alpha+bc1-perceptual@sha256:14b2900111525b03f1fec6c3d1ae2df6e0024ab34818e3da6dd9dc035f963135";
+    const UNKNOWN: (&str, &str) = ("later_tool", "x1");
     let released = include_str!("currency/released-bc7-normal-v330.json");
     let (_d, m, loc) = project(|m| {
         let d = m.join("textures/terrain/clutter");
@@ -1952,6 +1954,7 @@ fn a_copy_records_the_hash_of_its_own_bytes() {
         twin["encoders"]["bc7e_patch"] = PATCH.into();
         twin["encoders"]["rgbcx_patch"] = RGBCX.into();
         twin["encoders"]["bc7e_fixes"] = format!("bc7e-r1-std@sha256:{other}").into();
+        twin["encoders"][UNKNOWN.0] = UNKNOWN.1.into();
     }
     {
         let twin = &mut records.get_mut(TERRAIN_BC1).unwrap().raw;
@@ -1961,6 +1964,7 @@ fn a_copy_records_the_hash_of_its_own_bytes() {
         twin["encoders"]["bc7e_fixes"] =
             "0005-bc7e-fixes@sha256:09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740d"
                 .into();
+        twin["encoders"][UNKNOWN.0] = UNKNOWN.1.into();
     }
     let twins: std::collections::BTreeMap<String, serde_json::Value> = [TERRAIN_N, TERRAIN_BC1]
         .map(|k| (k.to_string(), records[k].raw.clone()))
@@ -1998,7 +2002,9 @@ fn a_copy_records_the_hash_of_its_own_bytes() {
             .find(|(_, entry)| entry["output"] == key)
             .unwrap();
         assert_eq!(copy["spelling"], "exact", "{key}");
-        assert_eq!(copy["encoders"], bare_std_encoders(), "{key}");
+        let mut encoders = bare_std_encoders();
+        encoders[UNKNOWN.0] = UNKNOWN.1.into();
+        assert_eq!(copy["encoders"], encoders, "{key}");
         assert_eq!(kept_fields(&copy), kept_fields(&twins[key]), "{key}");
         assert!(!copy["copied_from"].is_null(), "{key}");
         let got = copy["output_sha256"].as_str();
