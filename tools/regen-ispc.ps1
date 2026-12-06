@@ -46,7 +46,6 @@ function Normalize-Header([string]$path) {
   [IO.File]::WriteAllLines($path, $lines, (New-Object Text.UTF8Encoding($false)))
 }
 
-# Builds the compile unit into $out\combined.
 function Build-Objects([string]$exe, [string]$out) {
   New-Item -ItemType Directory "$out\combined" | Out-Null
   Push-Location $repo
@@ -76,24 +75,35 @@ if ($notBuilt) {
 
 $diff = 0
 $extra = 0
+# Windows resolves a path case-insensitively, but vendor_manifest and the Linux build need the exact spelling, so the
+# files on disk are listed with their real names and compared with -c operators. A directory on an artifact path
+# would take the copy as a child, so it counts as EXTRA too.
+$present = @()
+$dirOnArtifact = @()
+if (Test-Path -LiteralPath "$vendor\ispc-objs") {
+  foreach ($v in Get-ChildItem "$vendor\ispc-objs" -Recurse -Force) {
+    $rel = $v.FullName.Substring("$vendor\ispc-objs\".Length).Replace([string][char]92, "/")
+    if ($v.PSIsContainer) { if ($rel -in $artifacts) { $dirOnArtifact += $rel } }
+    else { $present += $rel }
+  }
+}
 foreach ($a in $artifacts) {
   $old = "$vendor\ispc-objs\$a"
-  if (-not (Test-Path -LiteralPath $old -PathType Leaf)) { $state = "MISSING" }
+  if ($a -in $dirOnArtifact) { $state = "MISSING" }
+  elseif ($a -cnotin $present) { $state = "MISSING" }
   elseif ((Get-FileHash -LiteralPath $old).Hash -eq (Get-FileHash -LiteralPath "$tmp\$a").Hash) { $state = "MATCH" }
   else { $state = "DIFF" }
   if ($state -ne "MATCH") { $diff++ }
   "{0,-7} {1}" -f $state, $a
 }
 # Any other vendored file (a dropped target's object, a stray header) is a difference too, so a stale one cannot hide.
-if (Test-Path -LiteralPath "$vendor\ispc-objs") {
-  foreach ($v in Get-ChildItem "$vendor\ispc-objs" -Recurse -File -Force) {
-    $rel = $v.FullName.Substring("$vendor\ispc-objs\".Length).Replace([string][char]92, "/")
-    if ($rel -notin $artifacts) { $diff++; $extra++; "{0,-7} {1}" -f "EXTRA", $rel }
-  }
+foreach ($rel in $present) {
+  if ($rel -cnotin $artifacts) { $diff++; $extra++; "{0,-7} {1}" -f "EXTRA", $rel }
 }
+foreach ($rel in $dirOnArtifact) { $diff++; $extra++; "{0,-7} {1} (a directory)" -f "EXTRA", $rel }
 if ($Update -and $extra) {
   Remove-Item -Recurse -Force $tmp
-  Write-Error "vendor/ispc-objs holds $extra file(s) outside the five artifacts (EXTRA above); nothing was copied. Remove them with git rm, then rerun -Update."
+  Write-Error "vendor/ispc-objs holds $extra file(s) that are not the five artifacts at their exact paths (EXTRA above); nothing was copied. Remove them with git rm, then rerun -Update."
   exit 1
 }
 if ($Update) {
