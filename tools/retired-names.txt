@@ -1,0 +1,10 @@
+# Names the live docs must not use as current instructions (tools/doc-lint.py, rule "retired"). One name per line, a
+# short why after "#". The directive below dates the retirement: the vendor fork merge (Note NM).
+#! retired 2026-12-05
+patches/              # encoders-sys vendor patch series: the fork edits the sources in place, no .patch files (Note NM)
+-DSDC_BC6H_ONLY       # ISPC define of the pruned-kernel guards: the fork deleted the guarded code (Note JB5, NM3)
+bc7e_ispc.h           # per-kernel header: replaced by ispc-objs/combined/encoders_ispc.h (Note NM2)
+kernel_ispc.h         # per-kernel header: replaced by ispc-objs/combined/encoders_ispc.h (Note NM2)
+ispc_texcomp.cpp      # Intel's wrapper source: its BC6H code moved into shim/sdc_shim.cpp (Note NM)
+-Bc7eOnly             # regen-ispc.ps1 switch: refused, one combined build (Note NM2)
+-Bc7eSource           # regen-ispc.ps1 switch: refused, one combined build (Note NM2)

@@ -19,6 +19,14 @@ Fail rules:
   release-notes
                RELEASE-NOTES.md: no BOM; one "## " heading, "Unreleased" or a version, as the first line; one to
                twelve top-level bullets; the last line is exactly RELEASE_LINK (section 6). Code fences are skipped.
+  retired      README.md, CONTRIBUTING.md, docs/wiki/*.md, docs/research/*.md, crates/encoders-sys/vendor/README-VENDOR.md
+               and .claude/DECISIONS.md: a name from tools/retired-names.txt (one name per line, why after "#",
+               and a "#! retired <date>" line). DECISIONS-ARCHIVE.md and DECISIONS-1.x.md are never read. A line is
+               history, and passes, when it carries a date up to the retirement date, links a /blob/<sha>/ or
+               /tree/<sha>/ URL, says the name is removed, refused, retired, rejected, fails, "no longer" or "since
+               <Note letters>", or sits under a heading dated before the retirement date (a dated report or note), or
+               in README-VENDOR's "Object hash history", "Retired patch files", "BC7 patch history", "BC6H patch
+               history" or "rgbcx patch history" section.
 Warning rules: six or more top-level bullets in a row on a wiki page (_Sidebar.md excluded); a general wiki page
 past the warning size of section 4.
 """
@@ -59,6 +67,54 @@ BULLET_RUN = 6
 RELEASE_HEAD = re.compile(r"^## (?:Unreleased|\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)$")
 RELEASE_BULLETS = 12
 RELEASE_LINK = "Full changelog: https://github.com/Alistra-za/Tessalith/blob/main/CHANGELOG.md"
+
+
+RETIRED_FILES = ["README.md", "CONTRIBUTING.md", "crates/encoders-sys/vendor/README-VENDOR.md", ".claude/DECISIONS.md"]
+RETIRED_GLOBS = ["docs/wiki/*.md", "docs/research/*.md"]
+VENDOR_README = "crates/encoders-sys/vendor/README-VENDOR.md"
+VENDOR_HISTORY = {"Object hash history", "Retired patch files", "BC7 patch history", "BC6H patch history",
+                  "rgbcx patch history"}
+DATE = re.compile(r"\b(20\d\d-\d\d-\d\d)\b")
+PERMALINK = re.compile(r"/(?:blob|tree)/[0-9a-f]{40}/")
+SAYS_RETIRED = re.compile(r"\b(?:removed|refused|retired|rejected|fails|no longer)\b|\bsince [A-Z]{2}\d*\b", re.I)
+HEADING = re.compile(r"^(#{1,6}) +(.*?)\s*$")
+
+
+def read_retired(path):
+    """([name], retirement date) from tools/retired-names.txt; ([], None) when the file is missing."""
+    if not path.exists():
+        return [], None
+    names, date = [], None
+    for line in read(path)[1].split("\n"):
+        m = re.match(r"#! retired (\d{4}-\d\d-\d\d)\s*$", line)
+        if m:
+            date = m.group(1)
+        elif line.strip() and not line.startswith("#"):
+            names.append(line.split("#")[0].strip())
+    return names, date
+
+
+def retired_hits(rel, text, names, date):
+    """[(line number, name)] for live uses of a retired name in one doc; see the "retired" rule in the docstring."""
+    hits, stack, in_code = [], [], False
+    for n, line in enumerate(text.split("\n"), 1):
+        if line.startswith("```"):
+            in_code = not in_code
+        m = None if in_code else HEADING.match(line)
+        if m:
+            level = len(m.group(1))
+            stack = [h for h in stack if h[0] < level] + [(level, m.group(2))]
+        found = [x for x in names if x in line]
+        if not found:
+            continue
+        if rel == VENDOR_README and any(h[1] in VENDOR_HISTORY for h in stack):
+            continue
+        if any(d < date for h in stack for d in DATE.findall(h[1])):
+            continue
+        if any(d <= date for d in DATE.findall(line)) or PERMALINK.search(line) or SAYS_RETIRED.search(line):
+            continue
+        hits.extend((n, x) for x in found)
+    return hits
 
 
 def read(path):
@@ -197,6 +253,14 @@ def lint(root):
             bad(1, f"{bullets} top-level bullets; release notes have one to {RELEASE_BULLETS}")
         if lines[-1] != RELEASE_LINK:
             bad(len(lines), f"the last line links the full changelog, exactly \"{RELEASE_LINK}\"")
+    names, date = read_retired(root / "tools/retired-names.txt")
+    if names:
+        docs = [root / f for f in RETIRED_FILES] + [q for g in RETIRED_GLOBS for q in sorted(root.glob(g))]
+        for p in docs:
+            if p.exists():
+                for n, name in retired_hits(rel(p), read(p)[1], names, date):
+                    fails.append(f"{rel(p)}:{n}: retired: \"{name}\" is retired (tools/retired-names.txt says why); "
+                                 f"name the current thing, or say the old one is gone, or date the line.")
     return fails, warns, len(wiki)
 
 
