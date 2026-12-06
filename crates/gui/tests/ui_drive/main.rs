@@ -221,6 +221,7 @@ fn run(a: Args, roots: &ProtectedRoots) -> Result<i32, String> {
             _ => return Err("--goal must be exactly one expect or check line".into()),
         },
     };
+    archives_environment(&a.fixture, roots)?;
     let mut reached: Option<usize> = None;
     std::fs::create_dir_all(&a.out).map_err(|e| e.to_string())?;
     // Only what the last run wrote goes; anything else in `out` is the caller's and stops the run if it is in the way.
@@ -349,12 +350,17 @@ fn run(a: Args, roots: &ProtectedRoots) -> Result<i32, String> {
 
 /// The two variables of the `archives` fixture, read here and nowhere else (Note IM1). `SDC_ARCHIVES_BSA` is a folder
 /// of real `.bsa` files, only read. `SDC_ARCHIVES_CRAFTED` is a new folder that gets the fixture's generated files.
-fn archives_environment(roots: &ProtectedRoots) -> Result<(), String> {
-    if let Some(src) = std::env::var_os("SDC_ARCHIVES_BSA") {
-        fixtures::set_real_archives(PathBuf::from(src));
+fn archives_environment(fixture: &str, roots: &ProtectedRoots) -> Result<(), String> {
+    let plan = fixtures::archives_env_plan(
+        fixture,
+        std::env::var_os("SDC_ARCHIVES_BSA"),
+        std::env::var_os("SDC_ARCHIVES_CRAFTED"),
+    );
+    if let Some(src) = plan.bsa {
+        std::fs::read_dir(&src).map_err(|e| format!("SDC_ARCHIVES_BSA {}: {e}", src.display()))?;
+        fixtures::set_real_archives(src);
     }
-    if let Some(out) = std::env::var_os("SDC_ARCHIVES_CRAFTED") {
-        let out = PathBuf::from(out);
+    if let Some(out) = plan.crafted {
         roots
             .check(&out)
             .map_err(|e| format!("SDC_ARCHIVES_CRAFTED: {e}"))?;
@@ -382,12 +388,10 @@ fn main() {
             }
             0
         }
-        Ok(Parsed::Run(a)) => archives_environment(&roots)
-            .and_then(|()| run(a, &roots))
-            .unwrap_or_else(|e| {
-                eprintln!("ui_drive: {e}");
-                2
-            }),
+        Ok(Parsed::Run(a)) => run(a, &roots).unwrap_or_else(|e| {
+            eprintln!("ui_drive: {e}");
+            2
+        }),
         Err(e) => {
             eprintln!("ui_drive: {e}");
             2

@@ -47,31 +47,75 @@ pub fn set_real_archives(dir: PathBuf) {
 /// Writes the `archives` fixture's generated files (not the demo project) into a new folder `dir`, for the CLI.
 /// Fails when `dir` already exists, so it never writes over a file and two runs never share a folder.
 pub fn export_crafted(dir: &Path) -> std::io::Result<()> {
+    export_with(dir, REAL_ARCHIVES.get().map(PathBuf::as_path))
+}
+
+pub fn export_with(dir: &Path, real: Option<&Path>) -> std::io::Result<()> {
     std::fs::create_dir(dir)?;
-    archives_files(dir);
-    Ok(())
+    archives_files(dir, real).inspect_err(|_| {
+        // only the folder created just above: a refused (existing) folder returned before this
+        let _ = std::fs::remove_dir_all(dir);
+    })
+}
+
+/// What a driver run does with `SDC_ARCHIVES_BSA` and `SDC_ARCHIVES_CRAFTED` (`main` reads them and passes the values).
+#[derive(Debug, PartialEq, Eq)]
+pub struct ArchivesEnv {
+    pub bsa: Option<PathBuf>,
+    pub crafted: Option<PathBuf>,
+}
+
+/// Only a run of the `archives` fixture uses the variables; any other fixture ignores them, so a variable left set in
+/// the shell cannot fail or export from a `demo` run.
+pub fn archives_env_plan(
+    fixture: &str,
+    bsa: Option<std::ffi::OsString>,
+    crafted: Option<std::ffi::OsString>,
+) -> ArchivesEnv {
+    let on = fixture == "archives";
+    ArchivesEnv {
+        bsa: bsa.filter(|_| on).map(PathBuf::from),
+        crafted: crafted.filter(|_| on).map(PathBuf::from),
+    }
 }
 
 /// The demo project plus the Archives page's inputs: archives in `bsa/`, folders to pack in `pack/`, a destination that
 /// already holds files in `dest_existing/` and an empty `out/`. A separate fixture because changing `demo` would move
 /// every count the goals pin (Note HN8).
 fn archives_opened(dir: &Path) -> AppModel {
-    archives_files(dir);
+    archives_files(dir, REAL_ARCHIVES.get().map(PathBuf::as_path))
+        .unwrap_or_else(|e| panic!("the archives fixture: {e}"));
     demo_opened(dir)
 }
 
-fn archives_files(dir: &Path) {
+/// Writes the generated files. A write error stops the later writes and is returned, naming the path.
+fn archives_files(dir: &Path, real: Option<&Path>) -> std::io::Result<()> {
     use bsa_fixture::{build, compressible, noise, Rec};
+    let failed = std::cell::RefCell::new(None);
     let put = |rel: &str, bytes: &[u8]| {
+        if failed.borrow().is_some() {
+            return;
+        }
         let p = dir.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, bytes).unwrap();
+        let r = std::fs::create_dir_all(p.parent().expect("a relative path with a folder"))
+            .and_then(|()| std::fs::write(&p, bytes));
+        if let Err(e) = r {
+            *failed.borrow_mut() = Some(std::io::Error::new(
+                e.kind(),
+                format!("{}: {e}", p.display()),
+            ));
+        }
     };
-    std::fs::create_dir_all(dir.join("bsa")).unwrap();
-    if let Some(src) = REAL_ARCHIVES.get() {
-        for e in std::fs::read_dir(src).unwrap().flatten() {
+    std::fs::create_dir_all(dir.join("bsa"))?;
+    if let Some(src) = real {
+        for e in std::fs::read_dir(src)
+            .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", src.display())))?
+            .flatten()
+        {
             if e.path().extension().is_some_and(|x| x == "bsa") {
-                std::fs::copy(e.path(), dir.join("bsa").join(e.file_name())).unwrap();
+                std::fs::copy(e.path(), dir.join("bsa").join(e.file_name())).map_err(|x| {
+                    std::io::Error::new(x.kind(), format!("{}: {x}", e.path().display()))
+                })?;
             }
         }
     }
@@ -144,9 +188,8 @@ fn archives_files(dir: &Path) {
     put("bsa/hostile.bsa", &build(&recs, false, false, 0x2));
     put("bsa/notabsa.bsa", b"this is not an archive");
     put("bsa/empty.bsa", &build(&[], true, false, 0));
-    // pack folders
-    std::fs::create_dir_all(dir.join("pack/empty")).unwrap();
-    std::fs::create_dir_all(dir.join("out")).unwrap();
+    std::fs::create_dir_all(dir.join("pack/empty"))?;
+    std::fs::create_dir_all(dir.join("out"))?;
     for i in 0..3u64 {
         put(
             &format!("pack/texonly/textures/big{i}.dds"),
@@ -182,6 +225,7 @@ fn archives_files(dir: &Path) {
     );
     put("dest_existing/mixed.esp", b"someone else's plugin");
     put("dest_existing/mixed1.esp", b"stale numbered plugin");
+    failed.into_inner().map_or(Ok(()), Err)
 }
 
 /// Answers file dialogs from a queue; an empty queue is Cancel. `asked` records every dialog and its answer.

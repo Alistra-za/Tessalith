@@ -592,6 +592,39 @@ fn the_crafted_export_refuses_an_existing_folder() {
     assert!(fresh.join("bsa").join("clean.bsa").is_file());
 }
 
+#[test]
+fn a_failed_export_removes_the_folder_it_made_but_not_a_taken_one() {
+    let d = tempfile::tempdir().unwrap();
+    let missing = d.path().join("no-such-source");
+    let out = d.path().join("out");
+    assert!(fixtures::export_with(&out, Some(&missing)).is_err());
+    assert!(!out.exists(), "a retry would be refused");
+    fixtures::export_with(&out, None).unwrap();
+    let taken = d.path().join("taken");
+    std::fs::create_dir(&taken).unwrap();
+    assert!(fixtures::export_with(&taken, None).is_err());
+    assert!(taken.is_dir(), "a folder the export did not make stays");
+}
+
+#[test]
+fn the_archives_variables_matter_only_for_the_archives_fixture() {
+    use fixtures::{archives_env_plan as plan, ArchivesEnv};
+    let (b, c) = (Some("src".into()), Some("out".into()));
+    let none = ArchivesEnv {
+        bsa: None,
+        crafted: None,
+    };
+    assert_eq!(plan("demo", None, c.clone()), none);
+    assert_eq!(plan("nope", b.clone(), c.clone()), none);
+    assert_eq!(
+        plan("archives", b, c),
+        ArchivesEnv {
+            bsa: Some("src".into()),
+            crafted: Some("out".into())
+        }
+    );
+}
+
 /// Only `ui_drive/main.rs` reads `SDC_ARCHIVES_BSA` and `SDC_ARCHIVES_CRAFTED`. A test cannot set a variable (process
 /// state, see `it::process_state_needles_match_the_files_kept_apart`), so the source is what is checked.
 #[test]
