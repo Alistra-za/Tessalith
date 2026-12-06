@@ -941,7 +941,7 @@ use sdc_gui::ui::archives::{CLOSE_QUESTION, STOPPING_HOVER};
 use sdc_gui::ui::header::{CHOOSE_EXTRACT_TEXT, EXTRACT_FOLDER_NAME};
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
-use vfs::archive::ExtractReport;
+use vfs::archive::{ExtractReport, Scope};
 
 /// A folder dialog: it records its title, waits for the test's gate when it has one, then answers the next queued
 /// path (a cancel once the queue is empty). While it waits the shared picker is busy, so a request shows at once.
@@ -1150,14 +1150,15 @@ fn the_extract_buttons_say_why_they_are_off() {
     }
     drop(release);
     wait(&mut h, "the extract", extracted);
-    // A result shows.
+    // A result shows: it gives no start button a reason, and Extract all is on.
     for b in starts {
-        assert_eq!(
+        assert_ne!(
             off(&h, b).as_deref(),
             Some("Close the last result first"),
             "{b}"
         );
     }
+    assert_eq!(off(&h, starts[0]), None);
     h.get_by_role_and_label(Role::Button, "Close").click();
     h.run();
     assert!(matches!(h.state().job, Job::Idle));
@@ -1775,7 +1776,7 @@ use bsa_fixture::mod_folder;
 use sdc_gui::app::SdcApp;
 use sdc_gui::model::archives::{
     max_size_from_gb, CreateFailure, BEING_CREATED, CREATE_STOPPED, EXCEPTED, KEPT_BOTH, KEPT_DEST,
-    KEPT_NAME, NO_DEST, NO_INPUT, OUTSIDE_INPUT, RESULT_SHOWING, SIZE_FORMAT, SIZE_OVER,
+    KEPT_NAME, NO_DEST, NO_INPUT, OUTSIDE_INPUT, OVERWRITE_FIRST, SIZE_FORMAT, SIZE_OVER,
 };
 use sdc_gui::settings::{ArchivesSettings, GuiSettings};
 use sdc_gui::ui::archives::{
@@ -2666,31 +2667,318 @@ fn a_create_worker_that_ends_without_its_result() {
     assert!(!h.state().drop_result, "the hook is for one job");
 }
 
+const FORM_BUTTONS: [&str; 3] = [
+    "Choose the folder to pack",
+    "Choose where the archives go",
+    EXCLUDE_FILE,
+];
+
 #[test]
-fn the_fields_are_off_until_the_result_is_closed() {
+fn the_fields_are_off_only_while_a_create_runs() {
     let fx = Fx::new();
     let input = my_mod(&fx);
     let (mut h, _dest) = create_tab(&fx, &input);
-    let buttons = [
-        "Choose the folder to pack",
-        "Choose where the archives go",
-        EXCLUDE_FILE,
-    ];
-    run_create(&mut h);
-    for b in buttons {
-        assert!(disabled(&h, Role::Button, b), "{b} with a result showing");
+    let release = held_create(&mut h, hold_page);
+    for b in FORM_BUTTONS {
+        assert!(disabled(&h, Role::Button, b), "{b} while a create runs");
     }
     assert!(disabled(&h, Role::TextInput, "Name"));
     assert!(disabled(&h, Role::MultilineTextInput, EXCLUDE_NAME));
-    assert_eq!(off(&h, "Create").as_deref(), Some(RESULT_SHOWING));
-    h.get_by_role_and_label(Role::Button, "Close").click();
-    h.run();
-    for b in buttons {
-        assert!(!disabled(&h, Role::Button, b), "{b} after Close");
+    assert_eq!(
+        off(&h, "Create").as_deref(),
+        Some("An archive job is running")
+    );
+    drop(release);
+    wait(&mut h, "the create", created);
+    for b in FORM_BUTTONS {
+        assert!(!disabled(&h, Role::Button, b), "{b} with a result showing");
     }
     assert!(!disabled(&h, Role::TextInput, "Name"));
     assert!(!disabled(&h, Role::MultilineTextInput, EXCLUDE_NAME));
     assert_eq!(off(&h, "Create"), None);
+}
+
+#[test]
+fn create_fields_stay_on_while_a_result_shows() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    run_create(&mut h);
+    assert!(!disabled(&h, Role::TextInput, "Name"));
+    assert!(!disabled(&h, Role::Button, "Choose the folder to pack"));
+    assert_eq!(off(&h, "Create"), None);
+}
+
+#[test]
+fn leave_out_a_file_works_while_a_result_shows() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    run_create(&mut h);
+    dialogs(
+        h.state(),
+        vec![Some(input.join("meshes").join("a").join("one.nif"))],
+    );
+    h.get_by_role_and_label(Role::Button, EXCLUDE_FILE).click();
+    answered(&mut h);
+    h.run();
+    assert_eq!(h.state().create.exclude_files, ["meshes\\a\\one.nif"]);
+    assert!(
+        created(h.state()),
+        "the result stays until a job replaces it"
+    );
+}
+
+#[test]
+fn a_create_result_does_not_block_extract() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    run_create(&mut h);
+    h.state_mut().open(five(&fx));
+    wait(&mut h, "the archive", done);
+    h.state_mut().set_tab(PageTab::Browse);
+    let out = fx.dir.path().join("x-out");
+    h.state_mut().extract_dest = Some(out.clone());
+    h.run();
+    assert_eq!(off(&h, "Extract all"), None);
+    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    wait(&mut h, "the extract", extracted);
+    assert_eq!(files_below(&out).len(), 5);
+}
+
+#[test]
+fn the_first_extract_folder_answer_starts_while_a_result_shows() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    run_create(&mut h);
+    h.state_mut().open(five(&fx));
+    wait(&mut h, "the archive", done);
+    h.state_mut().set_tab(PageTab::Browse);
+    h.run();
+    let out = fx.dir.path().join("first-out");
+    dialogs(h.state(), vec![Some(out.clone())]);
+    h.get_by_role_and_label(Role::Button, "Extract all…")
+        .click();
+    wait(&mut h, "the extract", extracted);
+    assert_eq!(files_below(&out).len(), 5);
+    assert_eq!(h.state().extract_dest.as_deref(), Some(out.as_path()));
+}
+
+#[test]
+fn a_second_extract_replaces_the_first_result() {
+    let fx = Fx::new();
+    let mut h = open_done(five(&fx));
+    let (one, two) = (fx.dir.path().join("one"), fx.dir.path().join("two"));
+    h.state_mut().extract_dest = Some(one.clone());
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    wait(&mut h, "the first extract", extracted);
+    h.state_mut().extract_dest = Some(two.clone());
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    let into_two = {
+        let two = two.clone();
+        move |m: &ArchivesModel| matches!(&m.job, Job::Extracted { request, .. } if request.dest == two)
+    };
+    wait(&mut h, "the second extract", into_two);
+    h.get_by_label(&format!("Extracted 5 files (700 B) to {}", two.display()));
+    assert!(h
+        .query_by_label_contains(&one.display().to_string())
+        .is_none());
+    assert_eq!(files_below(&two).len(), 5);
+}
+
+#[test]
+fn overwrite_rows_hold_extract_until_dismissed() {
+    let fx = Fx::new();
+    let dest = fx.dir.path().join("out");
+    let (mut h, t1) = one_listed(&fx, &dest);
+    assert_eq!(off(&h, "Extract all").as_deref(), Some(OVERWRITE_FIRST));
+    h.get_by_label(OVERWRITE_FIRST);
+    assert_eq!(h.state().extract_gate(), Some(OVERWRITE_FIRST));
+    // A request that skips the button is held too: the result and its offer stay.
+    let ctx = h.ctx.clone();
+    h.state_mut().request_extract(&ctx, Scope::All);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Overwrite 1 file");
+    assert_eq!(std::fs::read(&t1).unwrap(), noise(300, 99), "kept");
+    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.run();
+    assert_eq!(off(&h, "Extract all"), None);
+    assert!(h.query_by_label(OVERWRITE_FIRST).is_none());
+}
+
+#[test]
+fn overwrite_uses_its_own_archive_after_another_opens() {
+    let fx = Fx::new();
+    let dest = fx.dir.path().join("out");
+    let (mut h, t1) = one_listed(&fx, &dest);
+    let b = fx.put(
+        "b.bsa",
+        &build(
+            &[
+                rec(b"textures", b"t1.dds", &noise(300, 50), false),
+                rec(b"textures", b"only_b.dds", b"bbb", false),
+            ],
+            false,
+            false,
+            0x2,
+        ),
+    );
+    h.state_mut().open(b.clone());
+    wait(
+        &mut h,
+        "archive b",
+        |m| matches!(&m.browse, Browse::Open(o) if o.sizes_done && o.archive.path() == b.as_path()),
+    );
+    let elsewhere = fx.dir.path().join("elsewhere");
+    h.state_mut().extract_dest = Some(elsewhere.clone());
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Overwrite 1 file")
+        .click();
+    wait(&mut h, "the overwrite", replaced_one);
+    assert_eq!(
+        std::fs::read(&t1).unwrap(),
+        compressible(300, 2),
+        "a's bytes"
+    );
+    assert!(!dest.join("textures").join("only_b.dds").exists());
+    assert!(!elsewhere.exists(), "nothing at the new folder");
+    // A fresh offer from b into the new folder, dismissed: nothing is left to overwrite.
+    let t1b = elsewhere.join("textures").join("t1.dds");
+    std::fs::create_dir_all(t1b.parent().unwrap()).unwrap();
+    std::fs::write(&t1b, noise(300, 98)).unwrap();
+    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    let into_elsewhere = {
+        let elsewhere = elsewhere.clone();
+        move |m: &ArchivesModel| matches!(&m.job, Job::Extracted { request, .. } if request.dest == elsewhere)
+    };
+    wait(&mut h, "the second extract", into_elsewhere);
+    h.get_by_role_and_label(Role::Button, "Overwrite 1 file");
+    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.run();
+    assert!(h.query_by_label_contains("Overwrite").is_none());
+    h.state_mut().overwrite_listed();
+    h.run_steps(3);
+    assert_eq!(std::fs::read(&t1b).unwrap(), noise(300, 98), "not written");
+    assert!(matches!(h.state().job, Job::Idle));
+}
+
+#[test]
+fn a_running_job_still_blocks_the_others() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    h.state_mut().open(five(&fx));
+    wait(&mut h, "the archive", done);
+    let release = held_create(&mut h, hold_page);
+    h.state_mut().set_tab(PageTab::Browse);
+    h.run();
+    assert_eq!(
+        off(&h, "Extract all…").as_deref(),
+        Some("An archive job is running")
+    );
+    drop(release);
+    wait(&mut h, "the create", created);
+    // And the other way: a running extract refuses a Create.
+    let (release, hold) = channel();
+    h.state_mut().hold_after_first_file = Some(hold);
+    h.state_mut().extract_dest = Some(fx.dir.path().join("held-out"));
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    wait(
+        &mut h,
+        "the first file",
+        |m| matches!(&m.job, Job::Extracting { progress, .. } if progress.files_done > 0),
+    );
+    assert_eq!(
+        h.state().create_problem().as_deref(),
+        Some("An archive job is running")
+    );
+    h.state_mut().start_create();
+    assert!(matches!(h.state().job, Job::Extracting { .. }));
+    drop(release);
+    wait(&mut h, "the extract", extracted);
+}
+
+#[test]
+fn a_failed_create_can_be_fixed_and_run_again() {
+    let fx = Fx::new();
+    let bare = fx.dir.path().join("Bare");
+    std::fs::create_dir_all(bare.join("meshes")).unwrap();
+    std::fs::write(bare.join("readme.txt"), b"r").unwrap();
+    let (mut h, _dest) = create_tab(&fx, &bare);
+    run_create(&mut h);
+    assert!(matches!(
+        create_err(h.state()),
+        CreateFailure::NothingToPack { .. }
+    ));
+    dialogs(h.state(), vec![Some(my_mod(&fx))]);
+    h.get_by_role_and_label(Role::Button, "Choose the folder to pack")
+        .click();
+    answered(&mut h);
+    h.run();
+    assert_eq!(off(&h, "Create"), None);
+    h.get_by_role_and_label(Role::Button, "Create").click();
+    wait(&mut h, "the second create", |m| {
+        matches!(&m.job, Job::Created { result: Ok(_), .. })
+    });
+    assert_eq!(summary(create_ok(h.state())), mymod_only(7, 3, 4));
+}
+
+#[test]
+fn the_counts_follow_the_rules_while_a_result_shows() {
+    let fx = Fx::new();
+    let (mut h, _) = create_tab(&fx, &counted(&fx));
+    h.state_mut().create.exclude_text = "*.psd".into();
+    wait(&mut h, "the first count", |m| exclude_hits(m).is_some());
+    run_create(&mut h);
+    h.state_mut().create.exclude_text = "*.nif".into();
+    wait(&mut h, "the count after the edit", |m| {
+        exclude_hits(m) == Some(vec![("*.nif".to_string(), 3)])
+    });
+    assert!(created(h.state()), "the result stays while the count runs");
+}
+
+#[test]
+fn a_picked_folder_never_shows_the_old_folders_counts() {
+    let fx = Fx::new();
+    let (one, two) = (fx.dir.path().join("a"), fx.dir.path().join("b"));
+    for (dir, files) in [(&one, 3), (&two, 1)] {
+        let folder = dir.join("Same").join("meshes");
+        std::fs::create_dir_all(&folder).unwrap();
+        for i in 0..files {
+            std::fs::write(folder.join(format!("f{i}.nif")), b"x").unwrap();
+        }
+    }
+    let (one, two) = (one.join("Same"), two.join("Same"));
+    let (mut h, _) = create_tab(&fx, &one);
+    h.state_mut().create.exclude_text = "*.nif".into();
+    wait(&mut h, "the count of the first folder", |m| {
+        exclude_hits(m) == Some(vec![("*.nif".to_string(), 3)])
+    });
+    let (_d, gate) = gated_dialogs(h.state(), vec![Some(two.clone())]);
+    h.get_by_role_and_label(Role::Button, "Choose the folder to pack")
+        .click();
+    h.run();
+    gate.send(()).unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    while h.state().create.input.as_deref() != Some(two.as_path()) {
+        assert!(Instant::now() < end, "the answer never landed");
+        h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The first frame that holds the new folder.
+    assert!(
+        h.query_by_label_contains("3 files").is_none(),
+        "the old folder's count is still drawn"
+    );
+    assert_ne!(
+        exclude_hits(h.state()),
+        Some(vec![("*.nif".to_string(), 3)])
+    );
 }
 
 /// The result's Open folder and Open read the destination the run was started with, not the draft's. Guard for the
@@ -3608,7 +3896,10 @@ fn a_create_start_cancels_the_survey() {
     while !created(h.state()) {
         assert!(Instant::now() < end, "the create never ended");
         h.run_steps(1);
-        assert!(matches!(h.state().survey_shown(), SurveyShown::Off));
+        // Once the result shows, a new count of the same draft is wanted again.
+        if h.state().job_running() {
+            assert!(matches!(h.state().survey_shown(), SurveyShown::Off));
+        }
         std::thread::sleep(Duration::from_millis(5));
     }
 }

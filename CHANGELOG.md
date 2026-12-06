@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Archives.** A finished extract or create no longer locks the page until you click Close: you can start the next job, edit the Create form and add files to leave out while a result shows, and a new job replaces the result. Files listed for Overwrite still hold the next extract until you overwrite or close them. Before, every control waited for Close.
 - **Archives, Create.** Name and Destination follow the folder you choose, unless you changed them; a line says when your value was kept. Before, a second mod was packed under the first one's name and met its archive.
 - **Archives, Create.** `sdc bsa create` warns about an Exclude rule that matched no file and an Except rule that kept no excluded file, and says why when it can (`textures` needs `textures\**` to mean the folder). The warnings also print when nothing was packed. Before, such a rule was ignored without a word.
 - **Archives, Create.** A file Create would pack that can't fit on its own in an empty archive (the archive's overhead counts) stops the run with a message that says what to do: the GUI gives the size in GB, as the field does, and a value that fits; `sdc bsa create` gives the size in KiB, MiB or GiB and a `--max-size <k>K` that fits, or `--exclude` for the file. Before, it printed byte counts. Pack's message is unchanged.

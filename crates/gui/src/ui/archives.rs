@@ -203,7 +203,7 @@ fn apply(ui: &egui::Ui, m: &mut ArchivesModel, act: Option<Act>) {
         Some(Act::Cancel) => m.cancel_job(),
         Some(Act::Overwrite) => m.overwrite_listed(),
         Some(Act::OpenFolder(dest)) => m.open_folder_request = Some(dest),
-        Some(Act::CloseResult) => m.close_result(),
+        Some(Act::CloseResult) => m.dismiss_result(),
         Some(Act::Resolve(stop)) => m.resolve_close(stop),
         Some(Act::Tab(tab)) => m.set_tab(tab),
         Some(Act::PickInput) => {
@@ -400,6 +400,9 @@ fn job(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
                     ui.colored_label(ui.visuals().error_fg_color, e.as_str());
                 }
             }
+            if let Some(why) = m.extract_gate() {
+                ui.label(why);
+            }
             ui.horizontal(|ui| {
                 let k = m.offered();
                 if k > 0 {
@@ -557,12 +560,12 @@ fn create_page(ui: &mut egui::Ui, m: &mut ArchivesModel, act: &mut Option<Act>) 
         });
 }
 
-/// The fields, each on only while no job runs or shows, so a picker answer always has a draft to land in.
+/// The fields, each on unless a job runs, so a picker answer always has a draft to land in.
 fn create_form(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft, act: &mut Option<Act>) {
     let warn = ui.visuals().warn_fg_color;
     let busy = m.picker.busy();
     let not_chosen = Path::new(NOT_CHOSEN);
-    ui.add_enabled_ui(matches!(m.job, Job::Idle), |ui| {
+    ui.add_enabled_ui(!m.job_running(), |ui| {
         ui.set_max_width(FORM_WIDTH);
         let input = d.input.as_deref().unwrap_or(not_chosen);
         if path_row(ui, "Folder", input, "Choose the folder to pack", busy) {

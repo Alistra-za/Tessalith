@@ -36,7 +36,7 @@ pub const NO_ARCHIVE: &str = "Open an archive first";
 pub const NO_FOLDER: &str = "Select a folder first";
 pub const NO_FILES: &str = "Select files first";
 pub const JOB_RUNNING: &str = "An archive job is running";
-pub const RESULT_SHOWING: &str = "Close the last result first";
+pub const OVERWRITE_FIRST: &str = "Overwrite or dismiss the files listed below first.";
 /// What a create worker that ended without its result leaves.
 pub const CREATE_STOPPED: &str = "the create stopped";
 /// Why Create is off (with the name's, the size's and a rule's own errors, and the reasons above).
@@ -1025,7 +1025,7 @@ pub struct ArchivesModel {
     pub open_folder_request: Option<PathBuf>,
     /// Where the Extract buttons write once chosen: kept while the app runs, never saved.
     pub extract_dest: Option<PathBuf>,
-    /// Moves on an open, a job start, `close_result` and a tab switch, so a destination picked before any of them
+    /// Moves on an open, a job start, `dismiss_result` and a tab switch, so a destination picked before any of them
     /// starts nothing.
     pick_generation: u64,
     /// The Extract button's folder dialog waiting for its answer: its generation and its scope.
@@ -1285,7 +1285,7 @@ impl ArchivesModel {
     /// Takes this frame's picker answers and worker messages; true when something changed. Runs every frame.
     pub fn poll(&mut self) -> bool {
         let mut changed = self.poll_job();
-        changed |= self.survey_tick();
+        // Answers first, so a newly picked folder is never drawn with the old folder's counts.
         for d in self.picker.take() {
             changed = true;
             match (d.purpose, d.path) {
@@ -1302,6 +1302,7 @@ impl ArchivesModel {
                 _ => {}
             }
         }
+        changed |= self.survey_tick();
         let Some(rx) = self.rx.take() else {
             return changed;
         };
@@ -1484,12 +1485,12 @@ impl ArchivesModel {
         self.rebuild_rows();
     }
 
-    /// A survey is wanted while a folder and a destination are set, the Create tab shows on a shown page, no job runs
-    /// or shows, and at least one rule line is accepted (Part 1). Needs the check made for the draft.
+    /// A survey is wanted while a folder and a destination are set, the Create tab shows on a shown page, no job runs,
+    /// and at least one rule line is accepted (Part 1). Needs the check made for the draft.
     fn survey_wanted(&self) -> bool {
         self.tab == PageTab::Create
             && !self.page_hidden
-            && matches!(self.job, Job::Idle)
+            && self.no_job_runs()
             && self.create.input.is_some()
             && self.create.dest.is_some()
             && self.check.is_for(&self.create)
@@ -1668,15 +1669,26 @@ impl ArchivesModel {
         if !matches!(self.browse, Browse::Open(_)) {
             return Some(NO_ARCHIVE);
         }
-        self.job_problem()
+        self.job_problem().or_else(|| self.extract_gate())
     }
 
-    /// Why no job can start now: one runs, a result is not closed, or a file dialog is open.
+    /// `Some(OVERWRITE_FIRST)` while an extract result offers Overwrite rows: the next Extract waits for Overwrite or
+    /// the result's dismissal.
+    pub fn extract_gate(&self) -> Option<&'static str> {
+        (self.offered() > 0).then_some(OVERWRITE_FIRST)
+    }
+
+    /// No extract or create runs; a shown result never counts. Every start and every picker answer asks this.
+    fn no_job_runs(&self) -> bool {
+        !self.job_running()
+    }
+
+    /// Why no job can start now: one runs, or a file dialog is open. A shown result does not block a start.
     fn job_problem(&self) -> Option<&'static str> {
-        match self.job {
-            Job::Extracting { .. } | Job::Creating { .. } => Some(JOB_RUNNING),
-            Job::Extracted { .. } | Job::Created { .. } => Some(RESULT_SHOWING),
-            Job::Idle => self.picker.busy().then_some(BUSY_HOVER),
+        if self.job_running() {
+            Some(JOB_RUNNING)
+        } else {
+            self.picker.busy().then_some(BUSY_HOVER)
         }
     }
 
@@ -1743,9 +1755,9 @@ impl ArchivesModel {
         self.check.excepted.get(i).copied().unwrap_or(false)
     }
 
-    /// A Create-tab folder answer of generation `g` applies only while `g` is current and no job runs or shows.
+    /// A Create-tab folder answer of generation `g` applies only while `g` is current and no job runs.
     fn create_pick_ok(&self, g: u64) -> bool {
-        g == self.pick_generation && matches!(self.job, Job::Idle)
+        g == self.pick_generation && self.no_job_runs()
     }
 
     /// The Create tab's Folder Choose…. False when a dialog is open already.
@@ -1777,13 +1789,13 @@ impl ArchivesModel {
             .request(ctx, PickerPurpose::ArchiveCreateDest(g), None, spec)
     }
 
-    /// Exclude file…: one file, opened at the folder to pack. False with no folder chosen, while a job runs or shows,
-    /// or when a dialog is open already.
+    /// Exclude file…: one file, opened at the folder to pack. False with no folder chosen, while a job runs, or when a
+    /// dialog is open already.
     pub fn pick_create_exclude(&mut self, ctx: &egui::Context) -> bool {
         let Some(input) = self.create.input.clone() else {
             return false;
         };
-        if !matches!(self.job, Job::Idle) {
+        if !self.no_job_runs() {
             return false;
         }
         let spec = PickerSpec {
@@ -1808,9 +1820,9 @@ impl ArchivesModel {
 
     /// Chooses the folder to pack: an empty name becomes `default_name(folder)` and an empty destination
     /// `<folder> packed` beside it, as in the Pack dialog. Choosing a different folder clears its picked files.
-    /// Nothing changes while a job runs or a result shows.
+    /// Nothing changes while a job runs.
     pub fn set_create_input(&mut self, folder: PathBuf) {
-        if !matches!(self.job, Job::Idle) {
+        if !self.no_job_runs() {
             return;
         }
         let d = &mut self.create;
@@ -1876,17 +1888,14 @@ impl ArchivesModel {
         })
     }
 
-    /// An Exclude file… answer: for the current draft and generation, while no job runs or shows, a file below the
+    /// An Exclude file… answer: for the current draft and generation, while no job runs, a file below the
     /// folder is added once as its `exclude_key`; another file, or a name `exclude_key` refuses, only leaves a note.
     fn exclude_picked(&mut self, id: u64, path: Option<PathBuf>) {
         let asked = self.exclude_pending.take();
         let Some(path) = path else {
             return;
         };
-        if id != self.draft_id
-            || asked != Some(self.pick_generation)
-            || !matches!(self.job, Job::Idle)
-        {
+        if id != self.draft_id || asked != Some(self.pick_generation) || !self.no_job_runs() {
             return;
         }
         let Some(input) = &self.create.input else {
@@ -1914,7 +1923,7 @@ impl ArchivesModel {
 
     /// A picked file's Remove.
     pub fn remove_picked(&mut self, i: usize) {
-        if i < self.create.exclude_files.len() && matches!(self.job, Job::Idle) {
+        if i < self.create.exclude_files.len() && self.no_job_runs() {
             self.create.exclude_files.remove(i);
         }
     }
@@ -2148,10 +2157,14 @@ impl ArchivesModel {
         let Some((asked, scope)) = self.pending.take() else {
             return;
         };
-        let (Some(dest), Browse::Open(o), Job::Idle) = (path, &self.browse, &self.job) else {
+        let (Some(dest), Browse::Open(o)) = (path, &self.browse) else {
             return;
         };
-        if g != asked || asked != self.pick_generation {
+        if g != asked
+            || asked != self.pick_generation
+            || !self.no_job_runs()
+            || self.extract_gate().is_some()
+        {
             return;
         }
         let request = ExtractRequest {
@@ -2285,8 +2298,8 @@ impl ArchivesModel {
         }
     }
 
-    /// The result's Close, for an extract's or a create's (whatever it says).
-    pub fn close_result(&mut self) {
+    /// The result's x, for an extract's or a create's (whatever it says); it drops an Overwrite offer with it.
+    pub fn dismiss_result(&mut self) {
         if matches!(self.job, Job::Extracted { .. } | Job::Created { .. }) {
             self.job = Job::Idle;
             self.pick_generation += 1;

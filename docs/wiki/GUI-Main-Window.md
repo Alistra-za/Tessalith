@@ -109,13 +109,13 @@ Tessalith remembers that folder until you quit. The header shows it as **Extract
 
 ![An extract's result: six files written, and one not written because another entry extracts to the same path.](../img/gui/GUI-Main-Window/archives-result.png)
 
-**Replaced** and **Unchanged** appear when they aren't 0; **Unchanged** files were already there byte for byte and are left alone. **Cancel** stops before the next batch of files ([batch size](CLI-Reference.md#sdc-bsa-extract)). Files already written stay, and the result says **Cancelled** when files were left out.
+**Replaced** and **Unchanged** (already there byte for byte, left alone) appear when they aren't 0. **Cancel** stops before the next batch of files ([batch size](CLI-Reference.md#sdc-bsa-extract)). Files already written stay, and the result says **Cancelled** when files were left out.
 
 **Not written** lists each file Tessalith kept off your disk, with its reason, for example an unsafe name, two entries for one path, a link or folder in the way, or a different file already there. `sdc bsa extract` follows the same rules: [what it will not write](CLI-Reference.md#sdc-bsa-extract).
 
-A different file that is already there is never replaced on its own. **Overwrite** (**Overwrite 3 files**, with the count of such rows) replaces exactly the listed ones, from the archive the result came from, and only while each still has the size and time Tessalith saw. While the page shows another archive or none, a **From** line names the result's archive. A file whose time can't be read isn't offered; `sdc bsa extract --overwrite` replaces it.
+A different file that is already there is never replaced on its own. **Overwrite** (**Overwrite 3 files**, with the count of such rows) replaces exactly the listed ones, from the archive the result came from, only while each still has the size and time Tessalith saw. A **From** line names that archive when the page shows another or none. A file whose time can't be read isn't offered; `sdc bsa extract --overwrite` replaces it.
 
-**Open folder** shows the folder in Explorer. **Close** clears the result, so the next extract can start. Closing the window mid-job asks first: **Stop and close** or **Keep going**.
+**Open folder** shows the folder in Explorer. **Close** clears the result; any next job replaces it anyway, except that files listed for **Overwrite** hold the next extract until you overwrite or close them. <!-- D:IN6 --> Closing the window mid-job asks first: **Stop and close** or **Keep going**.
 
 ### Creating archives
 
