@@ -72,9 +72,10 @@ const PANEL_KEY: &str = "architecture/stone/stonewall.png";
 const PANEL_FRAME_CALLS: u64 = 7_500;
 
 // The calls an open About Tessalith… dialog adds to a settled frame (its modal, ten labels and two links: egui's own
-// widget text, none of the dialog's own formatting). Measured 2026-12-05: 198 beyond the panel frame in each of 5
-// frames; 198 * 1.10 = 218, rounded up to two significant figures.
-const ABOUT_EXTRA_CALLS: u64 = 220;
+// widget text; the dialog's own code allocates nothing, its one-button footer included). The count is exact and the same
+// in each frame, so the budget has no margin: a Vec added to the dialog's draw fails it. Measured 2026-12-05: 196 beyond
+// the panel frame in each of 5 frames.
+const ABOUT_EXTRA_CALLS: u64 = 196;
 
 #[test]
 fn the_counter_counts_each_allocation() {
