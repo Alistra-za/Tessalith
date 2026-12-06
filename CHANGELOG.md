@@ -8,7 +8,7 @@
   - Ordinary exports keep comparable older encodes from the affected BC7 and BC6H routes. To refresh them from the project folder, run `sdc convert . --on-existing if-changed --ev --property bc7 --property bc6h_uf16`. The unchanged default routes stay current.
   - Authored TOML keeps untouched settings on save and writes canonical values for Effort edits. The canonical-only manifest and event schemas can flag record tokens that Tessalith still reads.
 - **About Tessalith and the source.** **Tools** and the **More** menu have an **About Tessalith...** dialog with the copyright, the no-warranty line, the licence links and a link to the source of your build. A release build links its tag, other builds link their commit, and a build with no known revision says so.
-- **Encoders built from Tessalith's own fork.** BC7 and BC6H now come from Tessalith's GPL-3.0-or-later forks of bc7e and Intel's BC6H kernel, built together in one compile unit. Encoded output is unchanged on SSE2, AVX2 and AVX-512, and your existing outputs stay current. The release ZIP build now fails when a required licence file is missing from the package.
+- **Encoders built from Tessalith's own fork.** BC7 and BC6H now come from Tessalith's GPL-3.0-or-later forks of bc7e and Intel's BC6H kernel, built together in one compile unit. Encoded output is unchanged on SSE2, AVX2 and AVX-512, and each existing output keeps the currency verdict it had before. The release ZIP build now fails when a required licence file is missing from the package.
 
 ## 3.3.0
 
