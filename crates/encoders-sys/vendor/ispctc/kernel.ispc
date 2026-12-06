@@ -68,6 +68,9 @@
 // when fastSkipTreshold bit 23 is set. After the final pick, bc6h_neigh steps each quantised endpoint channel
 // by -1, +1, -2 and +2, keeping a representable step on a strict value-error drop.
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+// Modified for Tessalith (refine, Note N?, ../README-VENDOR.md (BC6H patch history)): the BC6H Max refine, one
+// section after CompressBlocksBC6H_ispc whose names start with bc6r_; no existing function changes.
+///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 #ifndef ISPC_UINT_IS_DEFINED
 //these are defined in ISPC version 1.13.0 and later
@@ -3051,6 +3054,194 @@ export void CompressBlocksBC6H_ispc(uniform rgba_surface src[], uniform uint8 ds
     foreach(xx = 0 ... src->width / 4)
     {
         CompressBlockBC6H(src, xx, yy, dst, settings);
+    }
+}
+
+///////////////////////////////////////////////////////////
+//                 BC6H Max refine (Tessalith, Note N?)
+//
+// Ports crates/rrefine's unsigned BC6H search, whose output must not depend on the ISPC target (plan
+// 3.4-bc6h-ispc-refine D1 and D4). The value metric is integer arithmetic; the HDR and luminance sums keep Rust's
+// order and association; every inexact product feeding an add or subtract passes bc6r_bar or bc6r_barf, which OR the
+// export's fp_barrier (the host always passes 0) into its bits: an identity the compiler cannot prove, so the backend
+// cannot fuse the product into an FMA on AVX2 and AVX-512 as it otherwise does. No floating-point division, sqrt, rcp,
+// rsqrt or stdlib half conversion.
+
+// One per block, 112 bytes, no implicit padding (the shim and the Rust mirror assert the layout).
+struct bc6h_refine_probe
+{
+    uint64 value_err[2];   // value metric, u128 as (low, high), in units of 2^-64
+    double hdr_err;        // HDR metric
+    float floor[16];       // guard floors (0 on non-qualifying texels)
+    float max_floor;
+    uint32 status;         // 0 ok, 1 the base does not unpack
+    uint8 repacked[16];    // pack(unpack(base))
+};
+
+inline double bc6r_bar(double p, uniform int64 fp_barrier)
+{
+    return doublebits(intbits(p) | (uniform unsigned int64)fp_barrier);
+}
+
+inline float bc6r_barf(float p, uniform int64 fp_barrier)
+{
+    return floatbits(intbits(p) | (uniform unsigned int32)fp_barrier);
+}
+
+// binary16 bits to f32, exact, from the bits alone.
+inline float bc6r_h2f(uint32 h)
+{
+    uint32 e = (h >> 10) & 0x1F;
+    uint32 m = h & 0x3FF;
+    uint32 bits = ((e + 112) << 23) | (m << 13);
+    if (e == 31) bits = 0x7F800000 | (m << 13);
+    if (e == 0)
+    {
+        // m * 2^-24: converting m is exact, and taking 24 from that float's exponent stays normal.
+        bits = 0;
+        if (m != 0) bits = intbits((float)(int32)m) - (24 << 23);
+    }
+    return floatbits(((h & 0x8000) << 16) | bits);
+}
+
+// |d| in units of 2^-32 for an f32 d on the 2^-32 grid: with the 24-bit significand (implicit bit included) and the
+// biased exponent e, |d| = significand * 2^(e - 150), so the shift is left by e - 118 or right by 118 - e; on the grid
+// the right shift drops only zero bits. Widened to 64 bits first: the left shift reaches 32 (|d| < 2^24). Both shift
+// counts stay below 64 on every lane; zero (and the off-grid subnormals) come out 0.
+inline uint64 bc6r_units(float d)
+{
+    uint32 bits = intbits(d) & 0x7FFFFFFF;
+    uint32 e = bits >> 23;
+    uint64 significand = (uint64)((bits & 0x7FFFFF) | 0x800000);
+    uint32 left = e >= 118 ? min(e - 118, (uniform uint32)63) : 0;
+    uint32 right = e >= 118 ? 0 : min(118 - e, (uniform uint32)63);
+    return (significand << left) >> right;
+}
+
+// acc += m * m for m < 2^56, acc a u128 (low, high): 32-bit halves, so every product fits 64 bits.
+inline void bc6r_add_square(uint64 acc[2], uint64 m)
+{
+    uint64 lo = (m << 32) >> 32;
+    uint64 hi = m >> 32;
+    uint64 cross = lo * hi; // below 2^56, counted twice at 2^32
+    uint64 lo2 = lo * lo;
+    uint64 low = lo2 + (cross << 33);
+    uint64 high = hi * hi + (cross >> 31) + (low < lo2 ? (uint64)1 : (uint64)0);
+    uint64 sum = acc[0] + low;
+    acc[1] = acc[1] + high + (sum < acc[0] ? (uint64)1 : (uint64)0);
+    acc[0] = sum;
+}
+
+// One texel of rrefine's Grid value metric (metric.rs InRange::texel) added to acc, channels R, G, B: s the scaled
+// source, d the decode's halves (at most 0x7BFF).
+inline void bc6r_value_texel(uint64 acc[2], const float s[], const uint32 d[], uniform int64 fp_barrier)
+{
+    for (uniform int c = 0; c < 3; c++)
+    {
+        // h2f(d) * 255 is exact (at most 19 significant bits); the barrier only keeps the subtraction a subtraction.
+        float scaled = bc6r_barf(bc6r_h2f(d[c]) * 255.0f, fp_barrier);
+        bc6r_add_square(acc, bc6r_units(s[c] - scaled));
+    }
+}
+
+// One texel of rrefine's HDR metric (metric.rs Hdr::texel): exposures outer, channels inner, one running f64 sum from
+// 0. tones: half-major, 13 exposures per half; s and d are halves (at most 0x7BFF).
+inline double bc6r_hdr_texel(uniform const double tones[], const uint32 s[], const uint32 d[],
+    uniform int64 fp_barrier)
+{
+    double acc = 0;
+    for (uniform int x = 0; x < 13; x++)
+        for (uniform int c = 0; c < 3; c++)
+        {
+            double diff = tones[s[c] * 13 + x] - tones[d[c] * 13 + x];
+            acc = acc + bc6r_bar(diff * diff, fp_barrier);
+        }
+    return acc;
+}
+
+// rrefine's luminance (guard.rs lum): three f32 products added left to right.
+inline float bc6r_lum(const uint32 rgb[], uniform int64 fp_barrier)
+{
+    float r = bc6r_barf(0.2126f * bc6r_h2f(rgb[0]), fp_barrier);
+    float g = bc6r_barf(0.7152f * bc6r_h2f(rgb[1]), fp_barrier);
+    float b = bc6r_barf(0.0722f * bc6r_h2f(rgb[2]), fp_barrier);
+    return (r + g) + b;
+}
+
+// rrefine's guard floors (guard.rs PeakGuard::from_mask) of decode dec against source src: on a texel of qmask the
+// lower of the two luminances, else 0. Returns the max floor, the lower of dec's peak luminance and mip_peak.
+inline float bc6r_floors(float floors[16], const uint32 src[], const uint32 dec[], uint32 qmask,
+    uniform float mip_peak, uniform int64 fp_barrier)
+{
+    float peak = 0;
+    for (uniform int t = 0; t < 16; t++)
+    {
+        float base = bc6r_lum(&dec[3 * t], fp_barrier);
+        peak = max(peak, base);
+        floors[t] = 0;
+        if (((qmask >> t) & 1) != 0) floors[t] = min(base, bc6r_lum(&src[3 * t], fp_barrier));
+    }
+    return min(peak, mip_peak);
+}
+
+// The RGB halves of block xx of the 4-row band, texel-major.
+inline void bc6r_load(uint32 h[48], uniform rgba_surface* uniform src, int xx)
+{
+    for (uniform int y = 0; y < 4; y++)
+    {
+        uniform uint16* uniform row = (uniform uint16* uniform)&src->ptr[y * src->stride];
+        for (uniform int x = 0; x < 4; x++)
+            for (uniform int c = 0; c < 3; c++)
+                h[3 * (4 * y + x) + c] = row[(xx * 4 + x) * 4 + c];
+    }
+}
+
+// Metric probe (tests; ships in the objects): per block of the 4-row band, the value error of value_src against dec
+// (skipped when value_src is NULL), the HDR error of the band's halves against dec (skipped when tones is NULL) and the
+// guard floors of dec for qmask and mip_peak. dec: 48 halves per block, texel-major RGB, at most 0x7BFF; value_src: 48
+// scaled stored values per block; qmask: one per block; with tones, every source half is at most 0x7BFF. status and
+// repacked are 0.
+export void ProbeMetricBC6H_ispc(uniform rgba_surface src[], uniform const uint16 dec[],
+    uniform const float value_src[], uniform const double tones[], uniform const uint16 qmask[],
+    uniform float mip_peak, uniform int64 fp_barrier, uniform bc6h_refine_probe out[])
+{
+    foreach (xx = 0 ... src->width / 4)
+    {
+        uint32 s[48];
+        uint32 d[48];
+        bc6r_load(s, src, xx);
+        for (uniform int i = 0; i < 48; i++) d[i] = dec[xx * 48 + i];
+
+        uint64 value[2];
+        value[0] = 0;
+        value[1] = 0;
+        if (value_src != NULL)
+        {
+            for (uniform int t = 0; t < 16; t++)
+            {
+                float sv[3];
+                for (uniform int c = 0; c < 3; c++) sv[c] = value_src[xx * 48 + 3 * t + c];
+                bc6r_value_texel(value, sv, &d[3 * t], fp_barrier);
+            }
+        }
+
+        // rrefine's fold: ((0 + e0) + e1) + ... + e15.
+        double hdr = 0;
+        if (tones != NULL)
+        {
+            for (uniform int t = 0; t < 16; t++) hdr = hdr + bc6r_hdr_texel(tones, &s[3 * t], &d[3 * t], fp_barrier);
+        }
+
+        float floors[16];
+        float max_floor = bc6r_floors(floors, s, d, qmask[xx], mip_peak, fp_barrier);
+
+        out[xx].value_err[0] = value[0];
+        out[xx].value_err[1] = value[1];
+        out[xx].hdr_err = hdr;
+        for (uniform int t = 0; t < 16; t++) out[xx].floor[t] = floors[t];
+        out[xx].max_floor = max_floor;
+        out[xx].status = 0;
+        for (uniform int i = 0; i < 16; i++) out[xx].repacked[i] = 0;
     }
 }
 

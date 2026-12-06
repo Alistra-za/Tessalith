@@ -1,7 +1,6 @@
 use super::super::oracle::witness::{
     alternating_case, block_peak, fallback_case, flat, generated_model as generated,
-    lowest_index_case, peak_fixture, qualifying_drop, same_direction_case, FINAL_CHECK_HDR,
-    FINAL_CHECK_VALUE,
+    lowest_index_case, peak_fixture, qualifying_drop, same_direction_case, stale_score_case,
 };
 use super::*;
 use crate::h2f;
@@ -449,11 +448,10 @@ fn hdr_diagnostic_reports_the_mask_used_by_admission() {
 // A correct search's cached score equals the fresh score after every accept.
 // Inject a stale score at the write decision to exercise the defensive re-score.
 pub(in crate::bc6h) fn check_final_with_stale_score() {
-    let (model, src) = generated(FINAL_CHECK_VALUE.1);
-    let (candidate, _) = generated(1);
-    let base = pack(&model).unwrap();
-    let packed_candidate = pack(&candidate).unwrap();
-    assert_ne!(base, packed_candidate);
+    let case = stale_score_case();
+    let model = unpack(&case.base).unwrap();
+    let candidate = unpack(&case.candidate).unwrap();
+    assert_ne!(case.base, case.candidate);
     fn finish<M: Metric>(
         metric: &M,
         src: &[M::Src; 16],
@@ -485,14 +483,18 @@ pub(in crate::bc6h) fn check_final_with_stale_score() {
     }
     finish(
         &InRange,
-        &value_source(src),
+        &case.value_src,
         model,
         candidate,
-        &base,
-        packed_candidate,
+        &case.base,
+        case.candidate,
     );
-
-    let (model, src) = generated(FINAL_CHECK_HDR.1);
-    let base = pack(&model).unwrap();
-    finish(&Hdr::new(), &src, model, candidate, &base, packed_candidate);
+    finish(
+        &Hdr::new(),
+        &case.src,
+        model,
+        candidate,
+        &case.base,
+        case.candidate,
+    );
 }

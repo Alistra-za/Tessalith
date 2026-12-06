@@ -134,6 +134,134 @@ fn compress_rows(
     };
 }
 
+/// Rows of the BC6H refine's HDR tone table: one per finite unsigned binary16 bit pattern (`rrefine::bc6h::tone_table`).
+pub const BC6H_TONE_ROWS: usize = 0x7C00;
+
+/// The BC6H refine kernel's per-block report (`bc6h_refine_probe` in `kernel.ispc`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Bc6hRefineProbe {
+    /// The Grid value error as a u128 in units of 2^-64, (low, high).
+    pub value_err: [u64; 2],
+    pub hdr_err: f64,
+    /// Guard floors, 0 on texels outside the qualification mask.
+    pub floor: [f32; 16],
+    pub max_floor: f32,
+    /// 0 ok, 1 the base does not unpack.
+    pub status: u32,
+    /// `pack(unpack(base))`.
+    pub repacked: [u8; 16],
+}
+
+// The shim asserts the same layout against ISPC's struct (hand values).
+const _: () = {
+    assert!(std::mem::size_of::<Bc6hRefineProbe>() == 112);
+    assert!(std::mem::offset_of!(Bc6hRefineProbe, hdr_err) == 16);
+    assert!(std::mem::offset_of!(Bc6hRefineProbe, floor) == 24);
+    assert!(std::mem::offset_of!(Bc6hRefineProbe, max_floor) == 88);
+    assert!(std::mem::offset_of!(Bc6hRefineProbe, status) == 92);
+    assert!(std::mem::offset_of!(Bc6hRefineProbe, repacked) == 96);
+};
+
+/// Test only. What the metric probe scores, per block of the band.
+#[cfg(feature = "test-hooks")]
+#[derive(Clone, Copy, Debug)]
+pub struct Bc6hMetricProbeInputs<'a> {
+    /// The decodes to score: texel-major RGB halves, each at most `0x7BFF`.
+    pub dec: &'a [[[u16; 3]; 16]],
+    /// The Grid value route's sources (stored values times 255, texel-major RGB); `None` skips the value error.
+    pub value_src: Option<&'a [[f32; 48]]>,
+    /// `rrefine`'s half-major tone table; `None` skips the HDR error.
+    pub tones: Option<&'a [[f64; 13]]>,
+    /// The guard's qualification mask, one bit per texel in raster order.
+    pub qmask: &'a [u16],
+    pub mip_peak: f32,
+}
+
+/// Test only. The kernel's metric probe on `target` over one 4-row band of `width` texels: per block, the value error
+/// of its `value_src` against its `dec`, the HDR error of the band's halves against its `dec`, and the guard floors of
+/// its `dec` for its `qmask` and `mip_peak`, as `rrefine`'s oracles compute them. `status` and `repacked` are 0.
+/// Panics when `width` is not a positive multiple of 4, a slice has the wrong length, a decode half exceeds `0x7BFF`,
+/// a source RGB half exceeds `0x7BFF` while `tones` is given (the row past the table's end), or the CPU cannot run
+/// `target`.
+#[cfg(feature = "test-hooks")]
+pub fn bc6h_metric_probe_on(
+    rgba_f16: &[[u16; 4]],
+    width: u32,
+    inputs: Bc6hMetricProbeInputs<'_>,
+    target: IspcTarget,
+) -> Vec<Bc6hRefineProbe> {
+    assert!(
+        target.supported(),
+        "this CPU cannot run the {target:?} BC6H path"
+    );
+    assert!(
+        width > 0 && width.is_multiple_of(4),
+        "width must be a positive multiple of 4"
+    );
+    let w = width as usize;
+    let blocks = w / 4;
+    assert_eq!(rgba_f16.len(), w * 4, "pixel count does not match width*4");
+    assert_eq!(inputs.dec.len(), blocks, "one decode per block");
+    assert_eq!(
+        inputs.qmask.len(),
+        blocks,
+        "one qualification mask per block"
+    );
+    if let Some(value_src) = inputs.value_src {
+        assert_eq!(value_src.len(), blocks, "one value source per block");
+    }
+    assert!(
+        inputs.dec.iter().flatten().flatten().all(|&h| h <= 0x7BFF),
+        "a decode half exceeds 0x7BFF"
+    );
+    if let Some(tones) = inputs.tones {
+        assert_eq!(
+            tones.len(),
+            BC6H_TONE_ROWS,
+            "the tone table has 0x7C00 rows"
+        );
+        assert!(
+            rgba_f16.iter().all(|p| p[..3].iter().all(|&h| h <= 0x7BFF)),
+            "a source RGB half exceeds 0x7BFF"
+        );
+    }
+    // ISPC's varying offsets are 32-bit: the band's input offsets, and the value sources (48 floats of 4 bytes per
+    // block), the largest new buffer.
+    assert!(
+        strip_offsets_fit_i32(width, 4) && 48 * (w as u64) <= i32::MAX as u64,
+        "band exceeds the kernel's 32-bit offsets"
+    );
+    let stride = i32::try_from(w * 8).expect("row stride exceeds i32");
+    let width_i = i32::try_from(width).expect("width exceeds i32");
+    let mut out = vec![Bc6hRefineProbe::default(); blocks];
+    // SAFETY: `rgba_f16` holds 4 rows of `width` RGBA16F texels with row pitch `stride`, and the kernel reads 4 rows;
+    // `dec`, `qmask` and a given `value_src` hold one entry per block (48 halves, 1 mask, 48 floats), and `out` one
+    // 112-byte probe per block, the layout the shim asserts; a given `tones` has 0x7C00 rows of 13, and every half
+    // the kernel looks up in it is at most 0x7BFF (asserted above); null pointers stand for `None`, which the kernel
+    // reads as "skip"; the offsets fit 32 bits (asserted above); `target` was checked by `supported()`.
+    unsafe {
+        ffi::sdc_bc6h_probe_metric(
+            rgba_f16.as_ptr() as *const u16,
+            width_i,
+            stride,
+            inputs.dec.as_ptr() as *const u16,
+            inputs
+                .value_src
+                .map_or(std::ptr::null(), |v| v.as_ptr() as *const f32),
+            inputs
+                .tones
+                .map_or(std::ptr::null(), |t| t.as_ptr() as *const f64),
+            inputs.qmask.as_ptr(),
+            inputs.mip_peak,
+            0,
+            out.as_mut_ptr(),
+            forced(target),
+        )
+    };
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::strip_offsets_fit_i32;

@@ -1,4 +1,5 @@
 use super::{prepare_value, Hdr, InRange, Metric, PreparedValue, WideError, WideValue};
+use crate::bc6h::oracle::witness::association_blocks;
 use crate::{h2f, Rgb};
 
 struct Rng(u64);
@@ -267,14 +268,12 @@ fn hdr_order_matches_the_scorer_on_close_decodes() {
 #[test]
 fn hdr_block_error_keeps_the_trial_association() {
     let hdr = Hdr::new();
-    let mut rng = Rng(0xabcd_ef01_2345_6789);
     let mut total = 0.0;
     let mut exposure_major = 0.0;
     let mut different_association = false;
-    for _ in 0..256 {
-        let src: [Rgb; 16] =
-            std::array::from_fn(|_| std::array::from_fn(|_| rng.below(0x7c00) as u16));
-        let dec = src.map(|p| p.map(|h| (i32::from(h) + rng.signed(64)).clamp(0, 0x7bff) as u16));
+    let blocks = association_blocks();
+    assert_eq!(blocks.len(), 256);
+    for (src, dec) in blocks {
         let mut expected: f64 = 0.0;
         for (reference, decoded) in src.iter().zip(&dec) {
             let mut texel_error = 0.0;

@@ -116,6 +116,19 @@ AVX-512).
 | encoders_avx512skx.obj | 374,078 | b649bb94c11d3fbbbf7cb777d21b066b1c03ae7f6516990060e2209a996851b2 |
 | encoders_ispc.h | 7,421 | 698c768b75e3421e73956fa15a5f8d1ecc46507d16be95089440c8c9cdbae949 |
 
+The BC6H Max refine's metric probe ("BC6H patch history", "Refine") rebuilt the same five files from the edited
+`ispctc/kernel.ispc`, and a verify run gave five MATCH. It adds an export and changes no existing function: every
+`bc6h`, `bc7`, `level_identity` and `target` test passed unchanged on SSE2 (the explicit rows), AVX2 and AVX-512, as did
+the engine goldens and `encode_versions` on AVX2 and AVX-512 (`encode_versions` returns early on AVX-512).
+
+| File under `ispc-objs/combined/` | Bytes (refine probe) | SHA-256 (refine probe) |
+| --- | ---: | --- |
+| encoders.obj | 9,465 | 106239a0f0eb51cd4fdd51afe465921a3c8bbc8e76ed370d21b9b2ac051e7346 |
+| encoders_sse2.obj | 759,220 | 4e009d6cacff96f573a2f6a24f1d51b57f2482604649291d2ed98a229ce48b3a |
+| encoders_avx2.obj | 632,679 | fcdb8511cb958f2a7d2c3e1e572909d8d47106b100c23a24686f3df62e0ffaa1 |
+| encoders_avx512skx.obj | 399,361 | 5bef4face779d0c59745334605c651585ce99757165814902e1bc46d96c8a622 |
+| encoders_ispc.h | 7,918 | c90f4c0a76cf6bc31d858968e956ed4592980322c98e14d098e160dda9dd4094 |
+
 Builds before the cut: the bc7e objects were rebuilt on Windows on 2026-10-18 (patch 0002), for each kernel change of
 patch 0005 (2026-11-23 to 2026-11-25) and for ISPC 1.32.0 on 2026-11-26; the fifth target was added on 2026-11-13 and
 SSE4 and AVX were dropped on 2026-11-14. The Intel objects were rebuilt on Windows on 2026-10-31 (patch 0001), trimmed
@@ -630,6 +643,15 @@ file's own `clamp`, and `block_quant` and `opt_endpoints`, which no BC6H path ca
 1.32.0 `-E` with the regen options and `-DSDC_BC6H_ONLY` gave the same text for the guarded and the pruned file on
 SSE2, AVX2 and AVX-512 once line markers and blank lines were stripped (deleting one active BC6H line made that check
 fail). The three Intel target objects changed bytes; see "Object hash history".
+
+Refine (plan 3.4-bc6h-ispc-refine, Note N?): one section after `CompressBlocksBC6H_ispc`, every name in it starting with
+`bc6r_` apart from the exports, ports `crates/rrefine`'s BC6H Max metric bit for bit on every target. The value metric is
+integer arithmetic on the f32 difference's bits, the HDR and luminance sums keep Rust's order and association, and every
+inexact product feeding an add or subtract has a runtime zero (`fp_barrier`, always 0 from the host) ORed into its bits,
+which stops the backend fusing it into an FMA on AVX2 and AVX-512; the assembly of the section holds no FMA, `rcp`,
+`rsqrt` or `cvttsd2si` on any target. So far it exports the metric probe `ProbeMetricBC6H_ispc` (tests;
+`encoders_sys::bc6h_metric_probe_on`), which `tests/bc6h_refine.rs` checks against `rrefine` on SSE2, AVX2 and AVX-512.
+No BC6H byte changes.
 
 ## rgbcx patch history
 

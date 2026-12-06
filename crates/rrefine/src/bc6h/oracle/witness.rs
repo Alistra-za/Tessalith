@@ -68,8 +68,55 @@ pub const MOVE_ORDER_HDR: &[(&str, u32)] = &[
     ("move_order_hdr_9", 9),
 ];
 
-pub const FINAL_CHECK_VALUE: (&str, u32) = ("final_check_value", 0);
-pub const FINAL_CHECK_HDR: (&str, u32) = ("final_check_hdr", 0);
+// Ordinary seed-0 controls. They cannot detect a skipped final re-score: skipping it changed no output of a valid
+// search in 8192 seeds per route; `stale_score_case` exercises the re-score.
+pub const SEED_0_CONTROL_VALUE: (&str, u32) = ("seed_0_control_value", 0);
+pub const SEED_0_CONTROL_HDR: (&str, u32) = ("seed_0_control_hdr", 0);
+
+/// The final write decision with a stale cached score: a search holds `candidate` with a cached block error of zero,
+/// which beats the base's, while a fresh decode of `candidate` scores no better than the base on either route. The
+/// final re-score keeps `base`; writing without it gives `candidate`.
+pub struct StaleScoreCase {
+    pub base: [u8; 16],
+    pub candidate: [u8; 16],
+    pub src: [Rgb; 16],
+    pub value_src: [[f32; 3]; 16],
+    pub mip_peak: f32,
+}
+
+pub fn stale_score_case() -> StaleScoreCase {
+    let (base, src) = generated(0);
+    let (candidate, _) = generated(1);
+    StaleScoreCase {
+        base,
+        candidate,
+        src,
+        value_src: src.map(|rgb| rgb.map(h2f)),
+        mip_peak: block_peak(&src),
+    }
+}
+
+/// The 256 source and decode blocks of `metric/tests.rs` `hdr_block_error_keeps_the_trial_association`: random
+/// finite halves, each decode within 64 codes of its source.
+pub fn association_blocks() -> Vec<([Rgb; 16], [Rgb; 16])> {
+    let mut state = 0xabcd_ef01_2345_6789_u64;
+    let mut below = |upper: u32| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 32) as u32 % upper
+    };
+    (0..256)
+        .map(|_| {
+            let src: [Rgb; 16] =
+                std::array::from_fn(|_| std::array::from_fn(|_| below(0x7c00) as u16));
+            let dec = src.map(|p| {
+                p.map(|h| (i32::from(h) + below(129) as i32 - 64).clamp(0, 0x7bff) as u16)
+            });
+            (src, dec)
+        })
+        .collect()
+}
 
 const RESERVED: [u8; 16] = [0b10011, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
@@ -88,7 +135,7 @@ pub fn value_cases() -> Vec<ValueCase> {
         value_case("reserved_mode", RESERVED, [[0; 3]; 16]),
     ];
     cases.extend(
-        [CURRENT_MODEL_VALUE, TIE_VALUE, &[FINAL_CHECK_VALUE]]
+        [CURRENT_MODEL_VALUE, TIE_VALUE, &[SEED_0_CONTROL_VALUE]]
             .into_iter()
             .flatten()
             .map(|&(name, seed)| {
@@ -136,7 +183,7 @@ pub fn hdr_cases() -> Vec<HdrCase> {
             TIE_HDR,
             MARGIN_HDR,
             MOVE_ORDER_HDR,
-            &[FINAL_CHECK_HDR],
+            &[SEED_0_CONTROL_HDR],
         ]
         .into_iter()
         .flatten()

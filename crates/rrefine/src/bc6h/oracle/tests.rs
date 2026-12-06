@@ -19,6 +19,13 @@ fn value_grid_source_scales_on_grid_and_refuses_off_grid() {
             assert_eq!(scaled[3 * t + c].to_bits(), (v * 255.0).to_bits());
         }
     }
+    // Hand values: 0.5 + 2^-16 is no binary16 (it rounds to 0.5), but times 255 it is 127.5 + 255 * 2^-16, exact in f32
+    // (bits 0x42FF01FE) and on the 2^-32 grid, so a stored value between two halves stays on the Grid.
+    let between = 0.5 + 2f32.powi(-16);
+    assert_eq!(half::f16::from_f32(between).to_bits(), 0x3800);
+    src[2][0] = between;
+    let scaled = value_grid_source(&src).expect("0.5 + 2^-16 fits the value grid");
+    assert_eq!(scaled[6].to_bits(), 0x42FF_01FE);
     // Hand value: the f32 255e-9 has an ulp of 2^-45 and is off the 2^-32 grid.
     src[5][1] = 1e-9;
     assert_eq!(value_grid_source(&src), None);
@@ -72,9 +79,11 @@ fn production_refine_keeps_its_released_outputs() {
 
 #[test]
 fn items_at_the_production_masks_are_the_released_outputs() {
+    // Hand values: the kernel's item mask (plan D3) is 0x02 neighbour, 0x08 joint; production passes 0x08 and 0x0A.
+    assert_eq!((ITEM_NEIGH, ITEM_JOINT), (0x02, 0x08));
     assert_released(output_hashes(
-        |src, base| refine_value_block_items(src, base, ITEM_JOINT),
-        |src, base, peak| refine_hdr_block_items(src, base, peak, ITEM_NEIGH | ITEM_JOINT),
+        |src, base| refine_value_block_items(src, base, 0x08),
+        |src, base, peak| refine_hdr_block_items(src, base, peak, 0x0A),
     ));
 }
 
@@ -269,7 +278,7 @@ mod mutation_cases {
     }
 
     pub(super) fn check_lists(value: &[ValueCase], hdr: &[HdrCase]) {
-        for &(name, seed) in [CURRENT_MODEL_VALUE, TIE_VALUE, &[FINAL_CHECK_VALUE]]
+        for &(name, seed) in [CURRENT_MODEL_VALUE, TIE_VALUE, &[SEED_0_CONTROL_VALUE]]
             .into_iter()
             .flatten()
         {
@@ -283,7 +292,7 @@ mod mutation_cases {
             TIE_HDR,
             MARGIN_HDR,
             MOVE_ORDER_HDR,
-            &[FINAL_CHECK_HDR],
+            &[SEED_0_CONTROL_HDR],
         ]
         .into_iter()
         .flatten()
