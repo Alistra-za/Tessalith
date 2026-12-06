@@ -109,8 +109,8 @@ function Read-DdsHeader([string]$path) {
         elseif ($dxgi -ge 82 -and $dxgi -le 84) { $fmt = 'BC5' }
         elseif ($dxgi -ge 94 -and $dxgi -le 96) { $fmt = 'BC6H' }
         elseif ($dxgi -ge 97 -and $dxgi -le 99) { $fmt = 'BC7'; $alpha = $true }
-        elseif ($dxgi -in 28, 29) { $fmt = 'RGBA8'; $alpha = $true }
-        elseif ($dxgi -in 87, 91) { $fmt = 'BGRA8'; $alpha = $true }
+        elseif ($dxgi -in 28, 29) { $fmt = 'RGBA8'; $alpha = $true }  # case-insensitive: integers
+        elseif ($dxgi -in 87, 91) { $fmt = 'BGRA8'; $alpha = $true }  # case-insensitive: integers
         else { $fmt = "DXGI$dxgi" }
     } elseif ($fcc) {
         switch ($fcc) {
@@ -119,8 +119,8 @@ function Read-DdsHeader([string]$path) {
             'DXT3' { $fmt = 'BC2'; $alpha = $true }
             'DXT4' { $fmt = 'BC3'; $alpha = $true }
             'DXT5' { $fmt = 'BC3'; $alpha = $true }
-            { $_ -in 'ATI1', 'BC4U', 'BC4S' } { $fmt = 'BC4' }
-            { $_ -in 'ATI2', 'BC5U', 'BC5S' } { $fmt = 'BC5' }
+            { $_ -in 'ATI1', 'BC4U', 'BC4S' } { $fmt = 'BC4' }  # case-insensitive: FourCC labels match the switch's other labels in any case
+            { $_ -in 'ATI2', 'BC5U', 'BC5S' } { $fmt = 'BC5' }  # case-insensitive: FourCC labels match the switch's other labels in any case
             default { $fmt = "FOURCC-$fcc" }
         }
     } elseif ($d3d) {
@@ -237,7 +237,7 @@ function Select-Corpus([string]$mods, [int]$seed, [double]$maxGB) {
             $rel = $f.Substring($modsFull.Length + 1)
             switch ([IO.Path]::GetExtension($f).ToLowerInvariant()) {
                 '.dds' { $dds.Add($rel) }
-                { $_ -in '.png', '.tga', '.tif', '.tiff' } { $img.Add($rel) }
+                { $_ -cin '.png', '.tga', '.tif', '.tiff' } { $img.Add($rel) }
             }
         }
     }
@@ -283,7 +283,7 @@ function Select-Corpus([string]$mods, [int]$seed, [double]$maxGB) {
     $fol = @($dds | Where-Object {
             $parts = $_.Split('\')
             $parts.Count -ge 4 -and -not ($_.EndsWith('_n.dds', [StringComparison]::OrdinalIgnoreCase) -or $_.EndsWith('_rmaos.dds', [StringComparison]::OrdinalIgnoreCase)) -and
-            (@($parts[2..($parts.Count - 2)] | Where-Object { $_ -in 'landscape', 'plants', 'trees' }).Count -gt 0)
+            (@($parts[2..($parts.Count - 2)] | Where-Object { $_ -in 'landscape', 'plants', 'trees' }).Count -gt 0)  # case-insensitive: Windows folder names
         })
     $script:Ctx.Cov['foliage'].Candidates = $fol.Count
     Pick-Files 'foliage' $fol 60 { param($h) $h.Alpha }
@@ -369,7 +369,7 @@ function Add-Bytes([byte[]]$a, [int]$off, [uint32]$v) { [BitConverter]::GetBytes
 
 # kind: DXT1, DXT1A, DXT5, BC7, BC5, BC1O (DX10 BC1, opaque), BC1S (DX10 BC1, straight alpha)
 function New-Dds([string]$path, [int]$w, [int]$h, [string]$kind) {
-    $dx10 = $kind -in 'BC7', 'BC5', 'BC1O', 'BC1S'
+    $dx10 = $kind -cin 'BC7', 'BC5', 'BC1O', 'BC1S'
     $b = New-Object byte[] ($(if ($dx10) { 148 } else { 128 }) + 16)
     Add-Bytes $b 0 0x20534444; Add-Bytes $b 4 124; Add-Bytes $b 8 0x1007; Add-Bytes $b 12 $h; Add-Bytes $b 16 $w
     Add-Bytes $b 76 32
@@ -556,7 +556,7 @@ function Invoke-SelfTest {
         $inside = (Get-DestProblem (Join-Path $mx 'sub') $mods $list $mx) -like '*existing mixed corpus*'
         $new -and $no -and $inside -and (Get-ChildItem -LiteralPath $mx -Force).Count -eq 0
     }
-    Case 'the real mixed-corpus entry comes from the shared protected list' { $MixedCorpus -and (Get-ProtectedList) -contains $MixedCorpus -and $MixedCorpus -like '*mixed-corpus' }
+    Case 'the real mixed-corpus entry comes from the shared protected list' { $MixedCorpus -and (Get-ProtectedList) -contains $MixedCorpus -and $MixedCorpus -like '*mixed-corpus' }  # case-insensitive: Windows paths
     Case 'the real protected list refuses its own folders as -Dest (string check, nothing created)' {
         (Get-DestProblem 'G:\Acherus\corpus-never' $mods @(Get-ProtectedList)) -and (Get-DestProblem 'B:\testdata\x-never' $mods @(Get-ProtectedList))
     }

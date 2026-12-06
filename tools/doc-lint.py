@@ -19,6 +19,14 @@ Fail rules:
   release-notes
                RELEASE-NOTES.md: no BOM; one "## " heading, "Unreleased" or a version, as the first line; one to
                twelve top-level bullets; the last line is exactly RELEASE_LINK (section 6). Code fences are skipped.
+  retired      README.md, CONTRIBUTING.md, docs/wiki/*.md, docs/research/*.md, crates/encoders-sys/vendor/README-VENDOR.md
+               and .claude/DECISIONS.md: a name from tools/retired-names.txt (one name per line, why after "#",
+               and "@allow <file> | <fragment of the line> | <reason>" lines). DECISIONS-ARCHIVE.md and
+               DECISIONS-1.x.md are never read. A line passes when it links a /blob/<sha>/ or /tree/<sha>/ URL, says
+               (within 80 characters of every use of the name) it is removed, refused, retired, rejected, fails, "no longer" or "since <Note letters>", sits in
+               README-VENDOR's "Object hash history", "Retired patch files", "BC7 patch history", "BC6H patch
+               history" or "rgbcx patch history" section, or is allowed by an @allow entry. An @allow entry that
+               matches no line fails too, so the list shrinks with the docs.
 Warning rules: six or more top-level bullets in a row on a wiki page (_Sidebar.md excluded); a general wiki page
 past the warning size of section 4.
 """
@@ -59,6 +67,63 @@ BULLET_RUN = 6
 RELEASE_HEAD = re.compile(r"^## (?:Unreleased|\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)$")
 RELEASE_BULLETS = 12
 RELEASE_LINK = "Full changelog: https://github.com/Alistra-za/Tessalith/blob/main/CHANGELOG.md"
+
+
+RETIRED_FILES = ["README.md", "CONTRIBUTING.md", "crates/encoders-sys/vendor/README-VENDOR.md", ".claude/DECISIONS.md"]
+RETIRED_GLOBS = ["docs/wiki/*.md", "docs/research/*.md"]
+VENDOR_README = "crates/encoders-sys/vendor/README-VENDOR.md"
+VENDOR_HISTORY = {"Object hash history", "Retired patch files", "BC7 patch history", "BC6H patch history",
+                  "rgbcx patch history"}
+PERMALINK = re.compile(r"/(?:blob|tree)/[0-9a-f]{40}/")
+SAYS_RETIRED = re.compile(r"\b(?:removed|refused|retired|rejected|fails|no longer)\b|\bsince [A-Z]{2}\d*\b", re.I)
+NEAR = 80  # characters either side of a retired name in which the "removed" wording must stand
+HEADING = re.compile(r"^(#{1,6}) +(.*?)\s*$")
+
+
+def read_retired(path):
+    """([name], [(file, fragment, reason)]) from tools/retired-names.txt; ([], []) when the file is missing."""
+    if not path.exists():
+        return [], []
+    names, allow = [], []
+    for line in read(path)[1].split("\n"):
+        if line.startswith("@allow "):
+            f, rest = line[len("@allow "):].split(" | ", 1)  # the fragment may hold " | " (a table row); the reason is after the last one
+            frag, why = rest.rsplit(" | ", 1)
+            f, frag, why = f.strip(), frag.strip(), why.strip()
+            allow.append((f, frag, why))
+        elif line.strip() and not line.startswith("#"):
+            names.append(line.split("#")[0].strip())
+    return names, allow
+
+
+def retired_hits(rel, text, names, allow, used):
+    """[(line number, name)] for live uses of a retired name in one doc; see the "retired" rule in the docstring.
+    `used` collects the indexes of the allow entries that matched a line."""
+    hits, stack, in_code = [], [], False
+    for n, line in enumerate(text.split("\n"), 1):
+        if line.startswith("```"):
+            in_code = not in_code
+        m = None if in_code else HEADING.match(line)
+        if m:
+            level = len(m.group(1))
+            stack = [h for h in stack if h[0] < level] + [(level, m.group(2))]
+        found = [x for x in names if x in line]
+        if not found:
+            continue
+        if rel == VENDOR_README and any(h[1] in VENDOR_HISTORY for h in stack):
+            continue
+        allowed = [i for i, (f, frag, _) in enumerate(allow) if f == rel and frag in line]
+        if allowed:
+            used.update(allowed)
+            continue
+        if PERMALINK.search(line):
+            continue
+        # The wording must stand next to the name: a "no longer" three sentences away says nothing about it.
+        for x in found:
+            near = [line[max(0, i - NEAR):i + len(x) + NEAR] for i in (m.start() for m in re.finditer(re.escape(x), line))]
+            if not all(SAYS_RETIRED.search(w) for w in near):
+                hits.append((n, x))
+    return hits
 
 
 def read(path):
@@ -197,6 +262,18 @@ def lint(root):
             bad(1, f"{bullets} top-level bullets; release notes have one to {RELEASE_BULLETS}")
         if lines[-1] != RELEASE_LINK:
             bad(len(lines), f"the last line links the full changelog, exactly \"{RELEASE_LINK}\"")
+    names, allow = read_retired(root / "tools/retired-names.txt")
+    used = set()
+    if names:
+        docs = [root / f for f in RETIRED_FILES] + [q for g in RETIRED_GLOBS for q in sorted(root.glob(g))]
+        for p in docs:
+            if p.exists():
+                for n, name in retired_hits(rel(p), read(p)[1], names, allow, used):
+                    fails.append(f"{rel(p)}:{n}: retired: \"{name}\" is retired (tools/retired-names.txt says why); "
+                                 f"name the current thing, or say the old one is gone, or add an @allow line to "
+                                 f"tools/retired-names.txt on purpose.")
+        fails += [f"tools/retired-names.txt: retired: the @allow entry for {f} \"{frag}\" matches no line; delete it."
+                  for i, (f, frag, _) in enumerate(allow) if i not in used]
     return fails, warns, len(wiki)
 
 

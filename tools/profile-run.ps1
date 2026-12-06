@@ -371,7 +371,7 @@ function Invoke-SelfTest {
     Case 'the real protected list holds every spec 7.8 entry (string check only)' {
         $real = Get-ProtectedList
         $need = 'B:\testdata', 'G:\', 'C:\_mount', 'F:\ai\dds\converter', 'F:\ai\dds\nifparseref', 'F:\ai\dds\PBR landscape modders resource', 'F:\ai\dds\complexgrass', 'F:\ai\dds\bench\profile\mixed-corpus', (Join-Path $env:APPDATA 'sdc'), (Join-Path $env:LOCALAPPDATA 'sdc')
-        -not @($need | Where-Object { $real -notcontains $_ })
+        -not @($need | Where-Object { $real -notcontains $_ })  # case-insensitive: Windows paths
     }
 
     $long = 'a' * 33
@@ -572,7 +572,7 @@ function Invoke-SelfTest {
         $less = & $ksv (@($okLog | Where-Object { $_ -notlike 'skip  C:/c/textures/b.png*' -and -not $_.StartsWith('done: ') }) + 'done: 1 converted, 0 up to date, 1 skipped (0 on purpose), 0 failed, validation off, 0 cancelled')
         $more = & $ksv (@('skip  C:/c/textures/z.png: SUG-LOW-CONFIDENCE unknown suffix') + (& $withDone 'done: 1 converted, 0 up to date, 3 skipped (0 on purpose), 0 failed, validation off, 0 cancelled'))
         $m = @{ finished = $true; exitCode = 1; knownSkips = $less }
-        (-not $less.ok) -and $less.missing -eq 1 -and $less.reason -like '*not skipped*' -and ($less.examples -contains 'textures/b.dds') -and
+        (-not $less.ok) -and $less.missing -eq 1 -and $less.reason -like '*not skipped*' -and ($less.examples -ccontains 'textures/b.dds') -and
         (-not $more.ok) -and $more.unmapped -eq 1 -and $more.reason -like '*did not skip*' -and -not (Test-AttemptFinished $m)
     }
     Case 'known skips: a failed file is refused (done count and FAIL line)' {
@@ -635,8 +635,8 @@ function Invoke-SelfTest {
     $ioRows = {
         param([int[]]$spikeAt, [int]$count = 300)   # 5 minutes: up to 11 spike seconds keep the mean under the baseline + 20 MB/s
         foreach ($i in 1..$count) {
-            [pscustomobject]@{ t_ms = $i * 1000; ctr_ms = 1000000 + $i * 1000; total = 0; exempt = 0; other_cpu = 0; other_io = $(if ($spikeAt -contains $i) { 300MB } else { 1MB })
-                sys_cpu = 0; sys_io = 0; banned = ''; top_other_io = $(if ($spikeAt -contains $i) { "tiworker(77):300.0 MB/s" } else { "svchost(9):1.0 MB/s" }) }
+            [pscustomobject]@{ t_ms = $i * 1000; ctr_ms = 1000000 + $i * 1000; total = 0; exempt = 0; other_cpu = 0; other_io = $(if ($spikeAt -contains $i) { 300MB } else { 1MB })  # case-insensitive: integers
+                sys_cpu = 0; sys_io = 0; banned = ''; top_other_io = $(if ($spikeAt -contains $i) { "tiworker(77):300.0 MB/s" } else { "svchost(9):1.0 MB/s" }) }  # case-insensitive: integers
         }
     }
     Case 'I/O spikes: 5 single seconds spread out are clean, and each is recorded' {
@@ -919,7 +919,7 @@ function Invoke-SelfTest {
     Case '-Validate adds --validate once to the convert command' {
         $a = Get-ConvertArgs 'C:\c' 'C:\o' @('reencode=true') (Get-ExtraArgs 'warm-fresh' 'clamp' $true)
         $b = Get-ConvertArgs 'C:\c' 'C:\o' @() (Get-ExtraArgs 'warm-fresh' 'clamp' $false)
-        (@($a | Where-Object { $_ -eq '--validate' }).Count -eq 1) -and ($a -contains 'reencode=true') -and ($b -notcontains '--validate')
+        (@($a | Where-Object { $_ -eq '--validate' }).Count -eq 1) -and ($a -ccontains 'reencode=true') -and ($b -cnotcontains '--validate')
     }
     Case 'warm-stale keeps its edge setting and gets no --validate' {
         $s = Get-ExtraArgs 'warm-stale' 'wrap' $false
@@ -1186,7 +1186,7 @@ function Get-BannedRunning($exempt) {
         if ($exempt.Contains([int]$p.Id)) { continue }
         $path = $null
         try { $path = $p.Path } catch { }
-        if ($BannedNames -contains $p.ProcessName.ToLowerInvariant() -or ($path -and $path -match $TargetPathRx)) {
+        if ($BannedNames -ccontains $p.ProcessName.ToLowerInvariant() -or ($path -and $path -match $TargetPathRx)) {
             $found += ('{0}({1})' -f $p.ProcessName, $p.Id)
         }
     }
@@ -1887,7 +1887,7 @@ function Stop-Child($c) {
 # EP-C8: --validate is for fresh runs only; a noop or stale run, or any copy, routes files through check_one.
 function Get-ValidateProblem([bool]$validate, [string]$cohort, [string]$copyFrom) {
     if (-not $validate) { return $null }
-    if ($cohort -in 'warm-noop', 'warm-stale') { return "-Validate is refused for $cohort (EP-C8: fresh runs only)" }
+    if ($cohort -in 'warm-noop', 'warm-stale') { return "-Validate is refused for $cohort (EP-C8: fresh runs only)" }  # case-insensitive: cohort comes from a ValidateSet parameter, any case
     if ($copyFrom) { return '-Validate is refused with -CopyFrom (EP-C8: fresh runs only)' }
     $null
 }
@@ -1950,7 +1950,7 @@ function Invoke-Attempt([hashtable]$A, [bool]$dry) {
     if ($A.Calibrate) { if (Test-Path -LiteralPath $baselinePath) { $problems += 'baseline.json already exists in this RunRoot (it is never overwritten)' } }
     elseif (-not (Test-Path -LiteralPath $baselinePath)) { $problems += 'no baseline.json: run a -Calibrate attempt on a fixture project first' }
     else { $bp = Get-BaselineProblem (Read-Json $baselinePath); if ($bp) { $problems += $bp } }
-    $copies = $cohort -in 'warm-noop', 'warm-stale'
+    $copies = $cohort -in 'warm-noop', 'warm-stale'  # case-insensitive: cohort comes from a ValidateSet parameter, any case
     if ($copies) {
         if (-not $A.CopyFrom) { $problems += "-CopyFrom is required for $cohort" }
         else { $cp = Get-CopyFromProblem $A.RunRoot $A.CopyFrom $A.Corpus $exeSha; if ($cp) { $problems += "-CopyFrom $($A.CopyFrom): $cp" } }
@@ -1958,7 +1958,7 @@ function Invoke-Attempt([hashtable]$A, [bool]$dry) {
     if ($A.Samply -and -not (Test-Path -LiteralPath $A.Samply -PathType Leaf)) { $problems += "samply not found: $($A.Samply)" }
     # refuse at once what no amount of waiting for a quiet machine can fix (a missing stamp or predecessor)
     if ($cohort -eq 'cold-fresh' -and -not (Get-ColdStamp $A.RunRoot (Get-Date) $A.Corpus)) { $problems += $NoColdStamp }
-    if ($cohort -in $WarmCohorts) { $pp = Get-PredecessorProblem $A.RunRoot $A.Corpus (Get-Date); if ($pp) { $problems += $pp } }
+    if ($cohort -in $WarmCohorts) { $pp = Get-PredecessorProblem $A.RunRoot $A.Corpus (Get-Date); if ($pp) { $problems += $pp } }  # case-insensitive: cohort comes from a ValidateSet parameter, any case
     $figure = Get-ExpectedBytesFigure $A.RunRoot $A.Corpus $A.Build ([int64]$A.ExpectedBytes)
     if ($null -eq $figure) { $problems += 'no earlier attempt of this corpus and build in RunRoot to size the free-space check from: pass -ExpectedBytes (the corpus is never read outside the command)' }
 
@@ -1969,7 +1969,7 @@ function Invoke-Attempt([hashtable]$A, [bool]$dry) {
     $attempt = Join-Path $A.RunRoot $name
     $out = Join-Path $attempt 'out'
     $cmdArgs = Get-ConvertArgs $A.Corpus $out $A.Set $extra
-    $useProfile = $A.Build -in 'release', 'profiling'
+    $useProfile = $A.Build -in 'release', 'profiling'  # case-insensitive: build comes from a ValidateSet parameter, any case
     $profileDir = Join-Path $attempt 'profile'
     $exeToRun = $A.Exe
     $fullArgs = $cmdArgs
@@ -1994,7 +1994,7 @@ function Invoke-Attempt([hashtable]$A, [bool]$dry) {
     # quiet check; a warm chain whose check needed a retry gets a warmup first (spec 7.3)
     $qs = Get-Date
     $quiet = Wait-Quiet $A.RunRoot $needed
-    if (-not $quiet.PassedFirstTry -and ($cohort -in $WarmCohorts)) {
+    if (-not $quiet.PassedFirstTry -and ($cohort -in $WarmCohorts)) {  # case-insensitive: cohort comes from a ValidateSet parameter, any case
         Say 'the quiet check needed a retry: running a warmup first'
         $w = $A.Clone(); $w.Cohort = 'warmup'; $w.CopyFrom = $null; $w.Calibrate = $false; $w.Samply = $null
         $wr = Invoke-Attempt $w $false
@@ -2003,7 +2003,7 @@ function Invoke-Attempt([hashtable]$A, [bool]$dry) {
         $quiet = Wait-Quiet $A.RunRoot $needed
         if (-not $quiet.PassedFirstTry) { throw 'stopping: the quiet check after the warmup did not pass at its first try' }
     }
-    if ($cohort -in $WarmCohorts -and -not $copies) {
+    if ($cohort -in $WarmCohorts -and -not $copies) {  # case-insensitive: cohort comes from a ValidateSet parameter, any case
         $pp = Get-PredecessorProblem $A.RunRoot $A.Corpus $qs
         if ($pp) { throw "refused: $pp" }
     }

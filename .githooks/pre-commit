@@ -90,4 +90,16 @@ for f in $(git -c core.quotePath=false diff --cached --name-only --diff-filter=A
     done
 done
 
+# PowerShell's -in, -notin, -contains and -notcontains ignore case, so a path or name that differs only in case matches.
+# In staged tools/*.ps1 and *.psm1 use -cin, -cnotin, -ccontains or -cnotcontains, or end the line with
+# `# case-insensitive: <why>` where the match is meant to ignore case (.claude/mistakes/general.md, 2026-12-05).
+# shortcut: a comment-only line is skipped; the operator inside a string literal still counts, so mark such a line too.
+for f in $(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR -- 'tools/*.ps1' 'tools/*.psm1'); do
+    badc=$(git show ":$f" | tr -d '\r' | LC_ALL=C grep -nEi '(^|[[:space:](,;{|])-(in|notin|contains|notcontains)([[:space:]]|$)' \
+        | LC_ALL=C grep -vE '^[0-9]+:[[:space:]]*#' | LC_ALL=C grep -v '# case-insensitive: ..*' | cut -d: -f1)
+    for ln in $badc; do
+        echo "pre-commit: $f:$ln: -in, -notin, -contains and -notcontains ignore case; use -cin, -cnotin, -ccontains or -cnotcontains, or end the line with '# case-insensitive: <why>' (.claude/mistakes/general.md)." >&2
+        fail=1
+    done
+done
 exit $fail

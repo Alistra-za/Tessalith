@@ -262,6 +262,21 @@ def deleted_lines(old, new):
     return [l[1:] for l in out.split("\n") if l.startswith("-") and not l.startswith("---")]
 
 
+def block_of(lines, heading):
+    """The lines under the `## <heading>` line up to the next `## ` line; [] when there is none."""
+    if heading not in lines:
+        return []
+    i = lines.index(heading) + 1
+    j = next((k for k in range(i, len(lines)) if lines[k].startswith("## ")), len(lines))
+    return lines[i:j]
+
+
+def index_letters(line):
+    """(label, set of note letters) of an Index line `- <label>: A, B, C`, or None."""
+    m = re.fullmatch(r"- ([^:]+): ([A-Z][A-Za-z]*(?:, [A-Z][A-Za-z]*)*)", line.strip())
+    return (m.group(1), set(m.group(2).split(", "))) if m else None
+
+
 def check(base_text, live_text, archive_text, research_text, rows, frozen_text=""):
     fails = []
     live = live_text.replace("\r\n", "\n").split("\n")
@@ -284,9 +299,18 @@ def check(base_text, live_text, archive_text, research_text, rows, frozen_text="
         except LookupError2 as e:
             fails.append(str(e))
     kept = set(arc) | set(frozen) | set(research_text.replace("\r\n", "\n").split("\n"))
-    for l in deleted_lines(base_text.replace("\r\n", "\n"), "\n".join(live)):
-        if l.strip() and l not in kept:
-            fails.append(f"deleted and not archived: {l[:120]}")
+    base = base_text.replace("\r\n", "\n").split("\n")
+    # Two kinds of deleted line are not a lost ruling: an Index line whose live twin (same label) holds every letter
+    # it held, and a Digest line (the digest summarises the frozen 1.x record; the 1.x wording is in DECISIONS-1.x.md).
+    digest = set(block_of(base, "## Digest"))
+    live_index = {x[0]: x[1] for x in map(index_letters, block_of(live, "## Index")) if x}
+    for l in deleted_lines("\n".join(base), "\n".join(live)):
+        if not l.strip() or l in kept or l in digest:
+            continue
+        old_index = index_letters(l) if l in block_of(base, "## Index") else None
+        if old_index and old_index[1] <= live_index.get(old_index[0], set()):
+            continue
+        fails.append(f"deleted and not archived: {l[:120]}")
     return fails
 
 
@@ -526,6 +550,16 @@ def self_test():
         ok("--check passes", check(FIXTURE, live, arc, res, ROWS) == [])
         hand = live.replace("- **H3 Next.** x\n", "")
         ok("a hand-deleted live line fails --check", any("H3 Next" in f for f in check(FIXTURE, hand, arc, res, ROWS)))
+        # Index lines that only gained letters and edited Digest lines are not lost rulings; a real item edit still is.
+        base_t = ("## Index\n\n- Engine: A, B\n- Process: A, C\n\n## Digest\n\n- Summary old. [AG1]\n\n"
+                  "## Note H - x (2026-10-09)\n\n- **H1 Live.** old wording\n")
+        live_t = base_t.replace("- Engine: A, B\n", "- Engine: A, B, H\n").replace("Summary old.", "Summary new.")
+        ok("--check: an Index line that only gained letters and an edited Digest line are not reported",
+           check(base_t, live_t, "", "", []) == [])
+        ok("--check: an Index line that lost a letter is reported",
+           any("Process: A, C" in f for f in check(base_t, base_t.replace("- Process: A, C", "- Process: A"), "", "", [])))
+        ok("--check: a 2.x item edited with no archive entry is reported, beside the exempt lines",
+           [f for f in check(base_t, live_t.replace("old wording", "new wording"), "", "", [])] == ["deleted and not archived: - **H1 Live.** old wording"])
         try:
             apply(root, [{"id": "H3", "note": "H", "class": "research"}])
             refused = False

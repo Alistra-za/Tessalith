@@ -86,13 +86,13 @@ $badRoot = @(Get-ChildItem $vendor -Directory -Force | Where-Object { $_.Name -i
 if (Test-Path -LiteralPath "$vendor\ispc-objs") {
   foreach ($v in Get-ChildItem "$vendor\ispc-objs" -Recurse -Force) {
     $rel = $v.FullName.Substring("$vendor\ispc-objs\".Length).Replace([string][char]92, "/")
-    if ($v.PSIsContainer) { if ($rel -in $artifacts) { $dirOnArtifact += $rel } }
+    if ($v.PSIsContainer) { if ($rel -cin $artifacts) { $dirOnArtifact += $rel } }
     else { $present += $rel }
   }
 }
 foreach ($a in $artifacts) {
   $old = "$vendor\ispc-objs\$a"
-  if ($a -in $dirOnArtifact) { $state = "MISSING" }
+  if ($a -cin $dirOnArtifact) { $state = "MISSING" }
   elseif ($a -cnotin $present) { $state = "MISSING" }
   elseif ((Get-FileHash -LiteralPath $old).Hash -eq (Get-FileHash -LiteralPath "$tmp\$a").Hash) { $state = "MATCH" }
   else { $state = "DIFF" }

@@ -1,0 +1,25 @@
+# Names the live docs must not use as current instructions (tools/doc-lint.py, rule "retired"). One name per line, a
+# short why after "#". The directive below dates the retirement: the vendor fork merge (Note NM).
+patches/              # encoders-sys vendor patch series: the fork edits the sources in place, no .patch files (Note NM)
+-DSDC_BC6H_ONLY       # ISPC define of the pruned-kernel guards: the fork deleted the guarded code (Note JB5, NM3)
+bc7e_ispc.h           # per-kernel header: replaced by ispc-objs/combined/encoders_ispc.h (Note NM2)
+kernel_ispc.h         # per-kernel header: replaced by ispc-objs/combined/encoders_ispc.h (Note NM2)
+ispc_texcomp.cpp      # Intel's wrapper source: its BC6H code moved into shim/sdc_shim.cpp (Note NM)
+-Bc7eOnly             # regen-ispc.ps1 switch: refused, one combined build (Note NM2)
+-Bc7eSource           # regen-ispc.ps1 switch: refused, one combined build (Note NM2)
+
+# Lines that name a retired name and stay: "@allow <file> | <fragment unique to the line> | <reason>". A new line that
+# names one fails until it is added here on purpose; an entry that matches no line fails too.
+@allow .claude/DECISIONS.md | **JB2 No CPU's bytes change.** | history
+@allow .claude/DECISIONS.md | **JB5 Trimming the ISPC TC kernel | history
+@allow .claude/DECISIONS.md | **LO2 #6 `bc6h_bounds` | history
+@allow .claude/DECISIONS.md | **LR3 Q2t: a flat tolerance per call.** | history
+@allow .claude/DECISIONS.md | **LR12 Exact constants (XC).** | history
+@allow .claude/DECISIONS.md | **NM2 One compile unit and the combined regeneration baseline | refused
+@allow docs/research/avx512-ispc.md | `bc7e/bc7e_ispc.h` | 5,490 | 5,490 | yes | measurement
+@allow docs/research/avx512-ispc.md | `ispctc/kernel_ispc.h` | 4,629 | 4,629 | yes | measurement
+@allow docs/research/avx512-ispc.md | `bc7e/bc7e_ispc.h` (was 5,490 B) | measurement
+@allow docs/research/avx512-ispc.md | `ispctc/kernel_ispc.h` (was 4,629 B) | measurement
+@allow docs/research/avx512-ispc.md | `bc7e/bc7e_ispc.h` | 6,625 | measurement
+@allow docs/research/avx512-ispc.md | `ispctc/kernel_ispc.h` | 4,567 | measurement
+@allow docs/research/bc7e-tuning.md | (`tools/regen-ispc.ps1 -Update -Bc7eOnly`, then `tools/hash-vendor.ps1`) | history
