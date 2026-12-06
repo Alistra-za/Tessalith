@@ -100,6 +100,34 @@ fn a1_a_second_folder_packs_under_its_own_name() {
 }
 
 #[test]
+fn a4_a_folder_rule_says_it_matched_nothing() {
+    use egui_kittest::kittest::Queryable;
+    use sdc_gui::model::archives::SurveyShown;
+    let mut j = Journey::start();
+    j.play(&[
+        r#"{"op":"click","at":{"label":"Archives view"}}"#,
+        r#"{"op":"click","at":{"label":"Create tab"}}"#,
+        r#"{"op":"pick","path":"pack/mixed"}"#,
+        r#"{"op":"click","at":{"label":"Choose the folder to pack"}}"#,
+    ]);
+    j.until("the folder to fill Create", |a| a.create.name == "mixed");
+    j.play(&[
+        r#"{"op":"click","at":{"label":"Exclude rules","role":"MultilineTextInput"}}"#,
+        r#"{"op":"type","text":"*.psd\ntextures","at":{"label":"Exclude rules","role":"MultilineTextInput"}}"#,
+    ]);
+    j.until("the survey", |a| {
+        matches!(a.survey_shown(), SurveyShown::Ready(_))
+    });
+    j.h.run();
+    j.h.get_by_label("*.psd - 2 files");
+    j.h.get_by_label("textures - matched no file; for a folder, write textures\\**");
+    assert!(
+        j.h.query_by_label_contains("Nothing is counted").is_none(),
+        "the old sentence is gone"
+    );
+}
+
+#[test]
 fn the_archives_fixture_fills_create_and_opens_clean() {
     let mut j = Journey::start();
     j.play(&[

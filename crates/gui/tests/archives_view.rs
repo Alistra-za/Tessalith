@@ -2694,7 +2694,7 @@ fn nothing_to_pack_shows_the_reasons() {
     let (mut h, _dest) = create_tab(&fx, &input);
     run_create(&mut h);
     let message = match create_err(h.state()) {
-        CreateFailure::Other { message, loose } => {
+        CreateFailure::NothingToPack { message, loose, .. } => {
             assert_eq!(loose.len(), 2, "{loose:?}");
             message.clone()
         }
@@ -3588,4 +3588,164 @@ fn dropping_the_page_while_counting_joins_the_survey() {
         exit.try_recv().is_ok(),
         "the worker ended before the join returned"
     );
+}
+
+// ---- Note IM8: each rule's count under its box, and the run's diagnostics ----
+
+use sdc_gui::model::archives::RuleRow;
+use vfs::archive::{LeftOut, RuleKind};
+
+/// `<fx>\Mixed`: two `.psd` files (one in `source`, one in `textures`), `source\keep.txt`, `meshes\arch\wall.nif` and
+/// `meshes\arch\other.nif`, and a script.
+fn rules_mod(fx: &Fx) -> PathBuf {
+    let p = fx.dir.path().join("Mixed");
+    for (f, body) in [
+        (r"source\art.psd", "a"),
+        (r"source\keep.txt", "k"),
+        (r"textures\notes.psd", "n"),
+        (r"meshes\arch\wall.nif", "w"),
+        (r"meshes\arch\other.nif", "o"),
+        (r"scripts\a.pex", "p"),
+    ] {
+        let path = p.join(f);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+    p
+}
+
+fn ready(m: &ArchivesModel) -> bool {
+    matches!(m.survey_shown(), SurveyShown::Ready(_))
+}
+
+fn texts(rows: &[RuleRow]) -> Vec<&str> {
+    rows.iter().map(|r| r.text.as_str()).collect()
+}
+
+#[test]
+fn each_rule_says_how_many_files_it_leaves_out() {
+    let fx = Fx::new();
+    let (mut h, _) = create_tab(&fx, &rules_mod(&fx));
+    h.state_mut().create.exclude_text = "source\\**".into();
+    h.state_mut().create.except_text = "source\\keep.txt".into();
+    wait(&mut h, "the count", ready);
+    let m = h.state();
+    assert_eq!(
+        texts(m.rule_rows(RuleKind::Exclude)),
+        ["source\\** - 2 files"]
+    );
+    assert_eq!(
+        texts(m.rule_rows(RuleKind::Except)),
+        ["source\\keep.txt - 1 file packed anyway"]
+    );
+    h.get_by_label("source\\keep.txt - 1 file packed anyway");
+    assert!(h.state().rule_status().is_none());
+}
+
+#[test]
+fn an_invalid_line_shows_its_error_in_place() {
+    let fx = Fx::new();
+    let (mut h, _) = create_tab(&fx, &rules_mod(&fx));
+    h.state_mut().create.exclude_text = "*.psd\n..\\x".into();
+    wait(&mut h, "the count", ready);
+    let m = h.state();
+    assert_eq!(
+        texts(m.rule_rows(RuleKind::Exclude)),
+        ["*.psd - 2 files", "the rule \"..\\x\" has a . or .. part"]
+    );
+    assert!(m.rule_rows(RuleKind::Exclude)[1].warn);
+    assert!(m.create_off().is_some());
+    // The counts follow the accepted lines, not the typed positions: a bad line first shifts nothing.
+    h.state_mut().create.exclude_text = "..\\x\n*.psd".into();
+    wait(&mut h, "the count", ready);
+    assert_eq!(
+        texts(h.state().rule_rows(RuleKind::Exclude)),
+        ["the rule \"..\\x\" has a . or .. part", "*.psd - 2 files"]
+    );
+}
+
+#[test]
+fn rows_without_a_destination_are_only_the_line_errors() {
+    let fx = Fx::new();
+    let mut m = ArchivesModel::default();
+    m.set_tab(PageTab::Create);
+    m.set_create_input(rules_mod(&fx));
+    m.create.dest = None;
+    m.create.exclude_text = "*.psd\n..\\x".into();
+    m.refresh_check();
+    assert_eq!(
+        texts(m.rule_rows(RuleKind::Exclude)),
+        ["the rule \"..\\x\" has a . or .. part"]
+    );
+    assert!(m.rule_status().is_none());
+}
+
+#[test]
+fn the_result_keeps_the_runs_diagnostics() {
+    let fx = Fx::new();
+    let input = rules_mod(&fx);
+    let (mut h, _) = create_tab(&fx, &input);
+    {
+        let c = &mut h.state_mut().create;
+        c.exclude_text = "*.psd\nzzz\nsource\\**".into();
+        c.except_text = "source\\keep.txt".into();
+        c.exclude_files = vec!["meshes\\arch\\wall.nif".into()];
+    }
+    h.run();
+    run_create(&mut h);
+    let warning = "Exclude rule \"zzz\" matched no file in a sub-folder";
+    let r = create_ok(h.state());
+    assert!(
+        r.pack.warnings.iter().any(|w| w == warning),
+        "{:?}",
+        r.pack.warnings
+    );
+    assert_eq!(
+        r.left_out,
+        LeftOut {
+            by_pattern: 2,
+            picked: 1
+        }
+    );
+    h.get_by_label(&format!("Warning: {warning}"));
+    // The draft changes while the result shows: the result does not.
+    let other = fx.dir.path().join("Other");
+    std::fs::create_dir_all(&other).unwrap();
+    {
+        let c = &mut h.state_mut().create;
+        c.exclude_text.clear();
+        c.except_text.clear();
+        c.exclude_files.clear();
+        c.input = Some(other);
+    }
+    h.run_steps(3);
+    let r = create_ok(h.state());
+    assert!(r.pack.warnings.iter().any(|w| w == warning));
+    assert_eq!(
+        r.left_out,
+        LeftOut {
+            by_pattern: 2,
+            picked: 1
+        }
+    );
+    h.get_by_label(&format!("Warning: {warning}"));
+    // A run that packs nothing keeps them too.
+    close_result(&mut h);
+    {
+        let c = &mut h.state_mut().create;
+        c.input = Some(input);
+        c.exclude_text = "**\nzzz".into();
+    }
+    h.run();
+    run_create(&mut h);
+    match create_err(h.state()) {
+        CreateFailure::NothingToPack {
+            warnings, left_out, ..
+        } => {
+            assert!(warnings.iter().any(|w| w == warning), "{warnings:?}");
+            assert!(left_out.by_pattern > 0, "{left_out:?}");
+        }
+        e => panic!("want nothing to pack, got {e:?}"),
+    }
+    h.get_by_label(&format!("Warning: {warning}"));
 }

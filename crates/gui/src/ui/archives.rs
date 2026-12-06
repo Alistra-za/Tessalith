@@ -5,7 +5,7 @@ use super::pack_dialog::{field_label, loose_rows, path_row, text_row};
 use crate::model::archives::{
     count_text, counted, created_text, extracted_text, not_written_text, overwrite_text,
     ArchivesModel, Browse, CreateDraft, CreateFailure, ExtractRequest, Job, Opened, PageTab,
-    SizeCell, EXCEPTED, NO_FILES, NO_FOLDER, NO_INPUT, SIZE_LABEL,
+    RuleRow, SizeCell, EXCEPTED, NO_FILES, NO_FOLDER, NO_INPUT, SIZE_LABEL,
 };
 use crate::model::export::{fmt_duration, Pace};
 use crate::model::picker::BUSY_HOVER;
@@ -13,7 +13,7 @@ use eframe::egui;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
-use vfs::archive::{ExtractReport, Mode, Progress, Scope};
+use vfs::archive::{ExtractReport, Mode, Progress, RuleKind, Scope};
 
 /// The view's heading.
 pub const HEADING: &str = "Archives";
@@ -62,10 +62,6 @@ pub const EXCLUDE_NAME: &str = "Exclude rules";
 pub const EXCEPT_NAME: &str = "Exclude exceptions";
 /// The button that picks one file to leave out.
 pub const EXCLUDE_FILE: &str = "Exclude file…";
-/// Under the rules once a folder is chosen and they are valid: no walk happens before the run.
-pub const NOT_COUNTED: &str =
-    "Nothing is counted before the run; the result lists each file left out as <path> \
-                               (excluded).";
 /// A refused Create's first and last lines.
 pub const IN_THE_WAY: &str = "No archives or plugins were written. These files are in the way:";
 pub const MOVE_THEM: &str = "They cannot be replaced: move them and create again.";
@@ -619,9 +615,6 @@ fn create_form(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft, act: &
         ));
         rule_boxes(ui, m, d);
         exclude_files(ui, m, d, act);
-        if d.input.is_some() && m.exclude_error().is_none() && m.except_error().is_none() {
-            ui.weak(NOT_COUNTED);
-        }
     });
 }
 
@@ -640,18 +633,18 @@ fn rule_boxes(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft) {
             EXCLUDE_NAME,
             &mut d.exclude_text,
             "*.psd\nsource\\**",
-            m.exclude_error(),
+            m.rule_rows(RuleKind::Exclude),
         ),
         (
             "Except (packed although a rule matches)",
             EXCEPT_NAME,
             &mut d.except_text,
             "thismodsupports.json",
-            m.except_error(),
+            m.rule_rows(RuleKind::Except),
         ),
     ];
     ui.horizontal_top(|ui| {
-        for (title, name, text, hint, error) in boxes {
+        for (title, name, text, hint, rows) in boxes {
             ui.allocate_ui_with_layout(
                 egui::vec2(width, 0.0),
                 egui::Layout::top_down(egui::Align::Min),
@@ -671,13 +664,25 @@ fn rule_boxes(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft) {
                             );
                             super::name_input(r, name);
                         });
-                    if let Some(e) = error {
-                        ui.colored_label(warn, e);
+                    for row in rows {
+                        rule_row(ui, row, warn);
                     }
                 },
             );
         }
     });
+    if let Some(status) = m.rule_status() {
+        rule_row(ui, status, warn);
+    }
+}
+
+/// A rule row or the count's status: a warning in the warning colour (the words say it too), the rest weak.
+fn rule_row(ui: &mut egui::Ui, row: &RuleRow, warn: egui::Color32) {
+    if row.warn {
+        ui.colored_label(warn, row.text.as_str());
+    } else {
+        ui.weak(row.text.as_str());
+    }
 }
 
 /// Exclude file…, then each picked file with its Remove (and a note when an Except rule matches it), then what the last
@@ -796,6 +801,18 @@ fn created(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>, viewport
         }
         Err(CreateFailure::Moved(message)) => {
             ui.colored_label(error, message.as_str());
+        }
+        Err(CreateFailure::NothingToPack {
+            message,
+            loose: l,
+            warnings,
+            ..
+        }) => {
+            ui.colored_label(error, message.as_str());
+            for w in warnings {
+                ui.colored_label(warn, format!("Warning: {w}"));
+            }
+            loose = l;
         }
         Err(CreateFailure::Other { message, loose: l }) => {
             ui.colored_label(error, message.as_str());

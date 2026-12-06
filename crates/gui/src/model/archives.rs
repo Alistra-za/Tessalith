@@ -13,9 +13,9 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
 use vfs::archive::{
-    check_exclude, create, exclude_key, excluded, extract, Archive, CreateError, CreateOptions,
-    CreateReport, ExtractError, ExtractOptions, ExtractReport, ForeignFile, Mode, NotWritten,
-    Overwrite, Progress, Scope, Sizes, Survey, Why,
+    check_exclude, create, exclude_key, excluded, extract, rule_hint, Archive, CreateError,
+    CreateOptions, CreateReport, ExtractError, ExtractOptions, ExtractReport, ForeignFile, LeftOut,
+    Mode, NotWritten, Overwrite, Progress, RuleHit, RuleKind, Scope, Sizes, Survey, Why,
 };
 use vfs::pack::{
     check_pack_name, default_name, ArchiveSummary, ForeignWhy, Loose, PackError, DEFAULT_MAX_SIZE,
@@ -244,7 +244,15 @@ pub enum CreateFailure {
     Cancelled,
     /// A stopped publication needs its full recovery report.
     Moved(String),
-    /// Everything else, with the loose files of a run that had nothing to pack.
+    /// A run that packed nothing: its loose files, rule warnings and left-out counts, as the run made them (the draft
+    /// may change while this shows).
+    NothingToPack {
+        message: String,
+        loose: Vec<Loose>,
+        warnings: Vec<String>,
+        left_out: LeftOut,
+    },
+    /// Everything else.
     Other {
         message: String,
         loose: Vec<Loose>,
@@ -272,7 +280,17 @@ impl From<CreateError> for CreateFailure {
             CreateError::Declined(files) => CreateFailure::Declined(files),
             // `create`'s own word, never the flag: a cancel that came once publishing had started is no cancel.
             CreateError::Pack(PackError::Cancelled) => CreateFailure::Cancelled,
-            CreateError::NothingToPack { loose, .. } => CreateFailure::Other { message, loose },
+            CreateError::NothingToPack {
+                loose,
+                warnings,
+                left_out,
+                ..
+            } => CreateFailure::NothingToPack {
+                message,
+                loose,
+                warnings,
+                left_out,
+            },
             CreateError::Moved { .. } => CreateFailure::Moved(message),
             CreateError::Pack(_) => CreateFailure::Other {
                 message,
@@ -326,6 +344,53 @@ impl SurveyKey {
             && c.accepted_exclude == self.exclude
             && c.accepted_except == self.except
             && d.exclude_files == self.files
+    }
+}
+
+/// One line under a rule box: what its rule matches, or why it is refused (Note IM8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleRow {
+    pub text: String,
+    pub warn: bool,
+}
+
+/// One row per non-blank `text` line, in order: an invalid line shows its error, a valid one its count from `hits`
+/// (given in the order of the valid lines) when the survey is ready.
+fn rule_rows_of(text: &str, kind: RuleKind, hits: Option<&[RuleHit]>) -> Vec<RuleRow> {
+    let mut valid = 0;
+    let mut rows = Vec::new();
+    for line in rule_iter(text) {
+        if let Err(e) = check_exclude(line) {
+            rows.push(RuleRow {
+                text: e.to_string(),
+                warn: true,
+            });
+            continue;
+        }
+        let hit = hits.and_then(|h| h.get(valid));
+        valid += 1;
+        let Some(hit) = hit else { continue };
+        let n = hit.files;
+        let (text, warn) = match (kind, n) {
+            (RuleKind::Exclude, 0) => (with_hint(line, "matched no file", hit), true),
+            (RuleKind::Except, 0) => (with_hint(line, "matches no excluded file", hit), true),
+            (RuleKind::Exclude, 1) => (format!("{line} - 1 file"), false),
+            (RuleKind::Exclude, n) => (format!("{line} - {} files", super::thousands(n)), false),
+            (RuleKind::Except, 1) => (format!("{line} - 1 file packed anyway"), false),
+            (RuleKind::Except, n) => (
+                format!("{line} - {} files packed anyway", super::thousands(n)),
+                false,
+            ),
+        };
+        rows.push(RuleRow { text, warn });
+    }
+    rows
+}
+
+fn with_hint(line: &str, what: &str, hit: &RuleHit) -> String {
+    match rule_hint(line, hit.folder) {
+        Some(h) => format!("{line} - {what}; {h}"),
+        None => format!("{line} - {what}"),
     }
 }
 
@@ -996,6 +1061,11 @@ pub struct ArchivesModel {
     survey: Option<SurveyEntry>,
     survey_job: Option<SurveyJob>,
     surveys_started: u64,
+    /// The rows under the Exclude and Except boxes and the count's status line, built when the check or the count
+    /// changes (`rebuild_rows`); `rows_wanted` is `survey_wanted()` as they were built.
+    rule_rows: [Vec<RuleRow>; 2],
+    rule_status: Option<RuleRow>,
+    rows_wanted: bool,
     /// Set by `page_shown(false)`; the default, false, counts as shown.
     page_hidden: bool,
     /// Tests: the next survey worker waits here after its first progress call, waking every 10 ms to check its stop
@@ -1318,6 +1388,60 @@ impl ArchivesModel {
         }
     }
 
+    /// The lines under a rule box, one per non-blank line. Counts show only while the survey of the draft is ready.
+    pub fn rule_rows(&self, kind: RuleKind) -> &[RuleRow] {
+        match kind {
+            RuleKind::Exclude => &self.rule_rows[0],
+            RuleKind::Except => &self.rule_rows[1],
+        }
+    }
+
+    /// The line under the boxes: the count running, or why it failed.
+    pub fn rule_status(&self) -> Option<&RuleRow> {
+        self.rule_status.as_ref()
+    }
+
+    /// Builds the rows and the status from the check and the survey as they stand.
+    fn rebuild_rows(&mut self) {
+        let (exclude, except, status) = {
+            let shown = self.survey_shown();
+            let hits = |k: RuleKind| match &shown {
+                SurveyShown::Ready(s) => Some(match k {
+                    RuleKind::Exclude => s.hits.exclude.as_slice(),
+                    RuleKind::Except => s.hits.except.as_slice(),
+                }),
+                _ => None,
+            };
+            let status = match &shown {
+                SurveyShown::Counting(n) => Some(RuleRow {
+                    text: format!("Counting the files… {}", super::thousands(*n)),
+                    warn: false,
+                }),
+                SurveyShown::Failed(e) => Some(RuleRow {
+                    text: format!("Could not count the files: {e}"),
+                    warn: true,
+                }),
+                _ => None,
+            };
+            (
+                rule_rows_of(
+                    &self.check.exclude_text,
+                    RuleKind::Exclude,
+                    hits(RuleKind::Exclude),
+                ),
+                rule_rows_of(
+                    &self.check.except_text,
+                    RuleKind::Except,
+                    hits(RuleKind::Except),
+                ),
+                status,
+            )
+        };
+        self.rule_rows = [exclude, except];
+        self.rule_status = status;
+        self.rows_wanted = self.survey_wanted();
+    }
+
     /// How many survey threads have started.
     pub fn surveys_started(&self) -> u64 {
         self.surveys_started
@@ -1334,6 +1458,7 @@ impl ArchivesModel {
                 state: SurveyState::Ready(s),
             });
         }
+        self.rebuild_rows();
     }
 
     /// A survey is wanted while a folder and a destination are set, the Create tab shows on a shown page, no job runs
@@ -1354,6 +1479,7 @@ impl ArchivesModel {
         if let Some(j) = &self.survey_job {
             j.cancel.store(true, Ordering::Relaxed);
         }
+        self.rebuild_rows();
     }
 
     /// Each frame: stops a survey whose key is no longer the draft's, takes the running one's messages, and starts
@@ -1415,6 +1541,9 @@ impl ArchivesModel {
         if wanted && self.survey_job.is_none() && self.survey.is_none() {
             self.start_survey();
             changed = true;
+        }
+        if changed || self.rows_wanted != self.survey_wanted() {
+            self.rebuild_rows();
         }
         changed
     }
@@ -1534,6 +1663,7 @@ impl ArchivesModel {
     pub fn refresh_check(&mut self) {
         if !self.check.is_for(&self.create) {
             self.check = DraftCheck::new(&self.create);
+            self.rebuild_rows();
         }
     }
 
