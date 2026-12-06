@@ -8,8 +8,8 @@
 # object, one object per target and the main header, the ten files in $artifacts. A build that does not produce all
 # ten fails before any comparison or -Update copy (ISPC's per-target headers are not vendored and are ignored). In
 # verify mode a vendored file of the ten that is absent is reported as MISSING, and any other file under
-# vendor/ispc-objs as EXTRA; both count as differences. -Update never deletes a vendored file: remove an EXTRA one
-# with `git rm`.
+# vendor/ispc-objs as EXTRA; both count as differences. -Update never deletes a vendored file and refuses while an EXTRA one exists: remove it
+# with `git rm` first.
 #
 # kernel.ispc is built with -DSDC_BC6H_ONLY (ISPC TC patch 0003). The fork removed the guarded non-BC6H encoders, so
 # no line of the source reads it; the flag stays until the two kernels are combined into one compile unit.
@@ -82,6 +82,7 @@ if ($notBuilt) {
 }
 
 $diff = 0
+$extra = 0
 foreach ($a in $artifacts) {
   $old = "$vendor\ispc-objs\$a"
   if (-not (Test-Path -LiteralPath $old -PathType Leaf)) { $state = "MISSING" }
@@ -93,7 +94,12 @@ foreach ($a in $artifacts) {
 # Any other vendored file (a dropped target's object, a stray header) is a difference too, so a stale one cannot hide.
 foreach ($v in Get-ChildItem "$vendor\ispc-objs" -Recurse -File -Force) {
   $rel = $v.FullName.Substring("$vendor\ispc-objs\".Length).Replace([string][char]92, "/")
-  if ($rel -notin $artifacts) { $diff++; "{0,-7} {1}" -f "EXTRA", $rel }
+  if ($rel -notin $artifacts) { $diff++; $extra++; "{0,-7} {1}" -f "EXTRA", $rel }
+}
+if ($Update -and $extra) {
+  Remove-Item -Recurse -Force $tmp
+  Write-Error "vendor/ispc-objs holds $extra file(s) outside the ten artifacts (EXTRA above); nothing was copied. Remove them with git rm, then rerun -Update."
+  exit 1
 }
 if ($Update) {
   foreach ($a in $artifacts) {
