@@ -16762,9 +16762,11 @@ fn the_meshes_cap_keeps_160_px_at_1280x720() {
 fn slot_list_session(
     size: egui::Vec2,
     tab: sdc_gui::model::bottom::BottomTab,
-) -> (tempfile::TempDir, AppH) {
+) -> ((tempfile::TempDir, tempfile::TempDir), AppH) {
     use sdc_gui::model::bottom::BottomTab;
     app_data();
+    // The mod folder lives as long as the session: a re-plan after it is gone reports input not found in a modal
+    // Error dialog that lands over the footer and takes clicks meant for it.
     let t = tempfile::tempdir().unwrap();
     let model = support::opened(&t.path().join("mod"));
     // Built tall, so the head has room for the click on its header; the window shrinks to `size` after it.
@@ -16803,7 +16805,7 @@ fn slot_list_session(
         h.query_by_label_contains("Revert 1:").is_some(),
         "no pending row after the window shrank"
     );
-    (d, h)
+    ((d, t), h)
 }
 
 /// Every slot field whose rect reaches below `limit` is clipped there (its `interact_rect` ends at `limit`, or is
