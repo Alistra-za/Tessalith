@@ -566,6 +566,9 @@ fn create_form(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft, act: &
         if path_row(ui, "Folder", input, "Choose the folder to pack", busy) {
             *act = Some(Act::PickInput);
         }
+        if let Some(note) = m.kept_note(d) {
+            ui.colored_label(warn, note);
+        }
         text_row(ui, "Name", &mut d.name, "the archive name");
         // An empty name before any folder is chosen is not news.
         if let Some(e) = m

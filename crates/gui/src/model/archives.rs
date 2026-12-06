@@ -80,6 +80,21 @@ pub fn max_size_from_gb(text: &str) -> Result<u64, String> {
     }
 }
 
+pub const KEPT_NAME: &str =
+    "Kept the Name you set for the last folder. Change it if this is another mod.";
+pub const KEPT_DEST: &str =
+    "Kept the Destination you set for the last folder. Change it if this is another mod.";
+pub const KEPT_BOTH: &str = "Kept the Name and Destination you set for the last folder. Change them if this is another mod.";
+
+/// Which fields a new folder left alone, and the values they and the other field had then.
+#[derive(Debug, Clone, PartialEq)]
+struct Kept {
+    name: bool,
+    dest: bool,
+    at_name: String,
+    at_dest: Option<PathBuf>,
+}
+
 /// The Create tab's fields. `max_size_text` is a number of GB (`max_size_from_gb`); `exclude_text` and `except_text`
 /// hold one rule per line; `exclude_files` holds the picked files' `exclude_key`s, for one run only.
 #[derive(Debug, Clone, PartialEq)]
@@ -820,6 +835,10 @@ pub struct ArchivesModel {
     draft_id: u64,
     /// The pick generation an Exclude file… dialog was opened in.
     exclude_pending: Option<u64>,
+    /// The Name and Destination `set_create_input` last filled in; a field still equal to it follows the next folder.
+    filled: (String, Option<PathBuf>),
+    /// Set when a new folder left a typed Name or Destination alone.
+    kept: Option<Kept>,
     /// The open worker of the archive on the page, and its stop flag (checked between its blocks of sizes).
     open_worker: Option<JoinHandle<()>>,
     open_stop: Arc<AtomicBool>,
@@ -1257,22 +1276,66 @@ impl ArchivesModel {
             return;
         }
         let d = &mut self.create;
-        if d.name.is_empty() {
-            d.name = default_name(&folder);
-        }
-        if d.dest.is_none() {
-            d.dest = packed_beside(&folder);
-        }
         let same = d.input.as_deref().is_some_and(|input| {
             input == folder.as_path() || same_folder(input, &folder) == Some(true)
         });
-        d.input = Some(folder);
+        let had_folder = d.input.is_some();
         if same {
+            if d.name.is_empty() {
+                d.name = default_name(&folder);
+                self.filled.0 = d.name.clone();
+            }
+            if d.dest.is_none() {
+                d.dest = packed_beside(&folder);
+                self.filled.1 = d.dest.clone();
+            }
+            d.input = Some(folder);
             return;
         }
+        // Name and Destination follow the folder while they still hold what was filled in for the last one (Note IM).
+        let follow_name = d.name.is_empty() || d.name == self.filled.0;
+        let follow_dest = d.dest.is_none() || d.dest == self.filled.1;
+        if follow_name {
+            d.name = default_name(&folder);
+        }
+        if follow_dest {
+            d.dest = packed_beside(&folder);
+        }
+        self.kept = (had_folder && !(follow_name && follow_dest)).then(|| Kept {
+            name: !follow_name,
+            dest: !follow_dest,
+            at_name: d.name.clone(),
+            at_dest: d.dest.clone(),
+        });
+        self.filled = (
+            if follow_name {
+                d.name.clone()
+            } else {
+                self.filled.0.clone()
+            },
+            if follow_dest {
+                d.dest.clone()
+            } else {
+                self.filled.1.clone()
+            },
+        );
+        d.input = Some(folder);
         d.exclude_files.clear();
         self.exclude_note = None;
         self.draft_id += 1;
+    }
+
+    /// The note for a Name or Destination `set_create_input` kept, while `d` still has the values it was made for.
+    pub fn kept_note(&self, d: &CreateDraft) -> Option<&'static str> {
+        let k = self.kept.as_ref()?;
+        if d.name != k.at_name || d.dest != k.at_dest {
+            return None;
+        }
+        Some(match (k.name, k.dest) {
+            (true, true) => KEPT_BOTH,
+            (true, false) => KEPT_NAME,
+            _ => KEPT_DEST,
+        })
     }
 
     /// An Exclude file… answer: for the current draft and generation, while no job runs or shows, a file below the
@@ -1374,6 +1437,7 @@ impl ArchivesModel {
         }
         self.create.exclude_files.clear();
         self.exclude_note = None;
+        self.kept = None;
         self.draft_id += 1;
         self.pick_generation += 1;
         self.pending = None;

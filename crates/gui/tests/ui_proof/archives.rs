@@ -1,7 +1,7 @@
 //! Journeys on the Archives page, driven through the `archives` fixture.
 
 use crate::{app_harness, fixtures};
-use sdc_gui::model::archives::{ArchivesModel, Browse};
+use sdc_gui::model::archives::{ArchivesModel, Browse, Job};
 use std::time::{Duration, Instant};
 
 /// One run of the `archives` fixture. It owns the `fixtures::Run`, which a later `pick` needs: `crate::replay` drops it.
@@ -45,6 +45,55 @@ impl Journey {
     pub fn page(&self) -> &ArchivesModel {
         &self.h.state().archives
     }
+}
+
+/// Review A1: the second folder was packed under the first one's name and met its archive (Note IM).
+#[test]
+fn a1_a_second_folder_packs_under_its_own_name() {
+    let mut j = Journey::start();
+    j.play(&[
+        r#"{"op":"click","at":{"label":"Archives view"}}"#,
+        r#"{"op":"click","at":{"label":"Create tab"}}"#,
+        r#"{"op":"pick","path":"pack/mixed"}"#,
+        r#"{"op":"click","at":{"label":"Choose the folder to pack"}}"#,
+    ]);
+    j.until("the folder to fill Create", |a| a.create.name == "mixed");
+    j.play(&[r#"{"op":"click","at":{"label":"Create"}}"#]);
+    j.until("the first create to end", |a| {
+        matches!(a.job, Job::Created { .. })
+    });
+    let first = j.dir.path().join("pack").join("mixed packed");
+    let archive = first.join("mixed.bsa");
+    let record = first.join("_sdc").join("pack-mixed.json");
+    let (bytes, rec) = (
+        std::fs::read(&archive).unwrap(),
+        std::fs::read(&record).unwrap(),
+    );
+    j.play(&[
+        r#"{"op":"click","at":{"label":"Close"}}"#,
+        r#"{"op":"pick","path":"pack/texonly"}"#,
+        r#"{"op":"click","at":{"label":"Choose the folder to pack"}}"#,
+    ]);
+    j.until("the second folder to fill Create", |a| {
+        a.create.name == "texonly"
+    });
+    let c = &j.page().create;
+    assert_eq!(c.name, "texonly");
+    assert_eq!(
+        c.dest.as_deref().and_then(|d| d.file_name()),
+        Some(std::ffi::OsStr::new("texonly packed"))
+    );
+    j.play(&[r#"{"op":"click","at":{"label":"Create"}}"#]);
+    j.until("the second create to end", |a| {
+        matches!(a.job, Job::Created { .. })
+    });
+    let Job::Created { result, .. } = &j.page().job else {
+        unreachable!("until saw it end");
+    };
+    let report = result.as_ref().expect("the second create succeeds");
+    assert_eq!(report.pack.archives[0].file_name, "texonly.bsa");
+    assert_eq!(std::fs::read(&archive).unwrap(), bytes);
+    assert_eq!(std::fs::read(&record).unwrap(), rec);
 }
 
 #[test]

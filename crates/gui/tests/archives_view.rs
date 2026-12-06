@@ -1747,8 +1747,8 @@ fn a_folder_stored_with_a_slash_is_labelled_by_its_last_part() {
 use bsa_fixture::mod_folder;
 use sdc_gui::app::SdcApp;
 use sdc_gui::model::archives::{
-    max_size_from_gb, CreateFailure, BEING_CREATED, CREATE_STOPPED, EXCEPTED, NO_DEST, NO_INPUT,
-    OUTSIDE_INPUT, RESULT_SHOWING, SIZE_FORMAT, SIZE_OVER,
+    max_size_from_gb, CreateFailure, BEING_CREATED, CREATE_STOPPED, EXCEPTED, KEPT_DEST, KEPT_NAME,
+    NO_DEST, NO_INPUT, OUTSIDE_INPUT, RESULT_SHOWING, SIZE_FORMAT, SIZE_OVER,
 };
 use sdc_gui::settings::{ArchivesSettings, GuiSettings};
 use sdc_gui::ui::archives::{
@@ -1938,17 +1938,138 @@ fn choosing_the_folder_fills_name_and_destination() {
     );
     path_label(&h, &format!("Folder: {}", input.display()));
     path_label(&h, &format!("Destination: {}", packed.display()));
-    // A name typed by hand and a destination already set stay when another folder is chosen.
+    // A name typed by hand stays when another folder is chosen; the destination still follows.
     retype(&mut h, Role::TextInput, "Name", &["Renamed"]);
     h.get_by_role_and_label(Role::Button, "Choose the folder to pack")
         .click();
     answered(&mut h);
     h.run();
+    let second_packed = fx.dir.path().join("Second packed");
     let c = &h.state().create;
     assert_eq!(
         (c.input.as_deref(), c.name.as_str(), c.dest.as_deref()),
-        (Some(second.as_path()), "Renamed", Some(packed.as_path()))
+        (
+            Some(second.as_path()),
+            "Renamed",
+            Some(second_packed.as_path())
+        )
     );
+    assert_eq!(h.state().kept_note(c), Some(KEPT_NAME));
+    h.get_by_label(KEPT_NAME);
+}
+
+/// Picks `folder` through the Folder button.
+fn pick_folder(h: &mut H, folder: &Path) {
+    dialogs(h.state(), vec![Some(folder.to_path_buf())]);
+    h.get_by_role_and_label(Role::Button, "Choose the folder to pack")
+        .click();
+    answered(h);
+    h.run();
+}
+
+fn pick_dest(h: &mut H, dest: &Path) {
+    dialogs(h.state(), vec![Some(dest.to_path_buf())]);
+    h.get_by_role_and_label(Role::Button, "Choose where the archives go")
+        .click();
+    answered(h);
+    h.run();
+}
+
+fn two_folders(fx: &Fx) -> (PathBuf, PathBuf) {
+    let second = fx.dir.path().join("Second");
+    std::fs::create_dir_all(&second).unwrap();
+    (my_mod(fx), second)
+}
+
+#[test]
+fn a_chosen_destination_stays_for_a_second_folder() {
+    let fx = Fx::new();
+    let (input, second) = two_folders(&fx);
+    let chosen = fx.dir.path().join("X");
+    let mut h = harness(ArchivesModel::default());
+    h.state_mut().set_tab(PageTab::Create);
+    h.run();
+    pick_folder(&mut h, &input);
+    pick_dest(&mut h, &chosen);
+    pick_folder(&mut h, &second);
+    let c = &h.state().create;
+    assert_eq!(
+        (c.name.as_str(), c.dest.as_deref()),
+        ("Second", Some(chosen.as_path()))
+    );
+    assert_eq!(h.state().kept_note(c), Some(KEPT_DEST));
+    h.get_by_label(KEPT_DEST);
+}
+
+#[test]
+fn a_destination_equal_to_the_filled_one_follows() {
+    let fx = Fx::new();
+    let (input, second) = two_folders(&fx);
+    let mut h = harness(ArchivesModel::default());
+    h.state_mut().set_tab(PageTab::Create);
+    h.run();
+    pick_folder(&mut h, &input);
+    pick_dest(&mut h, &fx.dir.path().join("MyMod packed"));
+    pick_folder(&mut h, &second);
+    let c = &h.state().create;
+    let want = fx.dir.path().join("Second packed");
+    assert_eq!(
+        (c.name.as_str(), c.dest.as_deref()),
+        ("Second", Some(want.as_path()))
+    );
+    assert_eq!(h.state().kept_note(c), None);
+}
+
+#[test]
+fn the_kept_note_goes_when_the_field_changes() {
+    let fx = Fx::new();
+    let (input, second) = two_folders(&fx);
+    let mut h = harness(ArchivesModel::default());
+    h.state_mut().set_tab(PageTab::Create);
+    h.run();
+    pick_folder(&mut h, &input);
+    retype(&mut h, Role::TextInput, "Name", &["Renamed"]);
+    pick_folder(&mut h, &second);
+    assert_eq!(h.state().kept_note(&h.state().create), Some(KEPT_NAME));
+    retype(&mut h, Role::TextInput, "Name", &["Other"]);
+    assert_eq!(h.state().kept_note(&h.state().create), None);
+    assert!(h.query_by_label(KEPT_NAME).is_none());
+}
+
+#[test]
+#[cfg(windows)]
+fn a_junction_then_its_real_path_then_another_folder_follows() {
+    let fx = Fx::new();
+    let (input, second) = two_folders(&fx);
+    let alias = fx.dir.path().join("Alias");
+    let output = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&alias)
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let mut m = ArchivesModel::default();
+    m.set_tab(PageTab::Create);
+    m.set_create_input(alias.clone());
+    let alias_packed = fx.dir.path().join("Alias packed");
+    assert_eq!(
+        (m.create.name.as_str(), m.create.dest.as_deref()),
+        ("Alias", Some(alias_packed.as_path()))
+    );
+    m.set_create_input(input.clone());
+    assert_eq!(
+        (m.create.name.as_str(), m.create.dest.as_deref()),
+        ("Alias", Some(alias_packed.as_path()))
+    );
+    assert_eq!(m.create.input.as_deref(), Some(input.as_path()));
+    m.set_create_input(second.clone());
+    let second_packed = fx.dir.path().join("Second packed");
+    assert_eq!(
+        (m.create.name.as_str(), m.create.dest.as_deref()),
+        ("Second", Some(second_packed.as_path()))
+    );
+    assert_eq!(m.kept_note(&m.create), None);
 }
 
 #[test]
