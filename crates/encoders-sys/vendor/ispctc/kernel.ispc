@@ -12,15 +12,15 @@
 // TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE 
 // SOFTWARE.
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-// Modified for Tessalith (sdc patch 0001, 2026-10-31, patches/0001-bc6h-peak-mode.patch): BC6H peak-preserving mode,
-// on when a bc6h_enc_settings has both slow_mode and fast_mode set (no upstream profile does). Every upstream
-// profile encoded as before (until patch 0004). Changes are marked "sdc patch 0001".
+// Modified by Tessalith on 2026-12-05.
+// Copyright (C) 2026 Tessalith contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Upstream MIT licence: LICENSES/ISPCTextureCompressor-license.txt.
+// Patches 0001 and 0003 and their original header notes: ../README-VENDOR.md (BC6H patch history).
+//
+//
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-// Modified for Tessalith (sdc patch 0003, 2026-11-14, patches/0003-bc6h-only.patch): with SDC_BC6H_ONLY defined, only
-// the BC6H encoder and the helpers it uses are compiled; every other encoder sits inside `#ifndef SDC_BC6H_ONLY` blocks
-// marked "sdc patch 0003". Without the define the file compiles as before.
-///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-// Modified for Tessalith (sdc patch 0004, 2026-11-22, patches/0004-bc6h-kernel-fixes.patch): BC6H kernel fixes found by
+// Modified for Tessalith (sdc patch 0004, 2026-11-22, ../README-VENDOR.md (BC6H patch history)): BC6H kernel fixes found by
 // an audit. Changes are marked "sdc patch 0004". #5, #1, #3 and #2 change BC6H bytes; #6 and #7 do not.
 // #6 bc6h_bounds' rgb_span holds three floats.
 // #7 bc6h_enc_2p clamps the partition count to the 32 entries of part_list.
@@ -29,7 +29,7 @@
 // #3 bc6h_enc_1p submits the best of its first quantisation and refinements (it submitted the last).
 // #2 ep_quant_bc6h takes the endpoint code the decoder rebuilds nearest (its rounding missed it near both ends).
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-// Modified for Tessalith (sdc patch 0006, 2026-11-24, patches/0006-bc6h-speed.patch): byte-neutral BC6H work from a
+// Modified for Tessalith (sdc patch 0006, 2026-11-24, ../README-VENDOR.md (BC6H patch history)): byte-neutral BC6H work from a
 // second audit. Changes are marked "sdc patch 0006". BC6H bytes do not change.
 // R2 the endpoint quantiser and dequantiser, block_pca_axis and get_pca_bound no longer read or write unused slots.
 // zero-div block_quant never divides by a zero endpoint distance.
@@ -39,7 +39,7 @@
 // 7a qbounds-once bc6h_build_qbounds builds the endpoint bounds once per encode, not once per admitted selector.
 // S4 prune the slow levels skip a mode whose endpoint window cannot beat the best error so far.
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-// Modified for Tessalith (sdc patch 0007, 2026-11-25, patches/0007-bc6h-quality.patch): BC6H quality fixes from a
+// Modified for Tessalith (sdc patch 0007, 2026-11-25, ../README-VENDOR.md (BC6H patch history)): BC6H quality fixes from a
 // second audit. Changes are marked "sdc patch 0007". They change BC6H bytes; the S4 guard does not.
 // PCA re-seed compute_axis restarts the power iteration at the largest-variance coordinate when the norm is zero.
 // Q5 centre   bc6h_setup aims each channel at the centre of its half code's decode range, not at the bottom edge.
@@ -54,7 +54,7 @@
 // S4 guard    best_err starts at the finite 1e30f, not 1e99, and bc6h_mode_cannot_win prunes only once it is below it.
 // S3 quant    bc6h_block_quant loads each region's endpoints and reciprocal distance once per call, not per texel.
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-// Modified for Tessalith (sdc patch 0008, 2026-11-30, patches/0008-bc6h-value-metric.patch): a value-domain error
+// Modified for Tessalith (sdc patch 0008, 2026-11-30, ../README-VENDOR.md (BC6H patch history)): a value-domain error
 // metric for BC6H, on when bc6h_enc_settings.fastSkipTreshold has bit 16 (v1) or bit 17 (v2) set; no upstream
 // profile sets either, and bc6h_enc_copy_settings masks both off. Changes are marked "sdc patch 0008". BC6H bytes
 // of every other profile do not change. The shim's veryslow_value profile sets bit 17.
@@ -64,7 +64,7 @@
 // v2 refit   bit 17 also weights the projection that seeds the two index candidates (bc6h_block_quant_w) and
 //            refits endpoints by per-channel weighted least squares (bc6h_opt_endpoints_w, via bc6h_refit).
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-// Modified for Tessalith (sdc patch 0009, patches/0009-bc6h-max.patch): L7 NEIGH runs on the value metric
+// Modified for Tessalith (sdc patch 0009, ../README-VENDOR.md (BC6H patch history)): L7 NEIGH runs on the value metric
 // when fastSkipTreshold bit 23 is set. After the final pick, bc6h_neigh steps each quantised endpoint channel
 // by -1, +1, -2 and +2, keeping a representable step on a strict value-error drop.
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////

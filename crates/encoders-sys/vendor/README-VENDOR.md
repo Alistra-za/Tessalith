@@ -26,6 +26,22 @@ Two vendored encoders carry sdc patches: bc7e (patches 0001 and 0002 below) and 
 rgbcx carried the BC4 round-to-nearest, BC4 search, BC1 dual, BC4 guard cut, BC1 alpha and BC1 perceptual patches at
 the end of this file until it left the build after commit e2423519.
 
+## BC7 patch history
+
+Until 2026-12-05 lines 1-9 of `bc7e/bc7e.ispc` held these notes (verbatim); the fork notice holds those lines now:
+
+```text
+// MODIFIED by the sdc project (patch 0001-exact-opaque-alpha, 2026-10-09), per Apache-2.0 section 4(b).
+// bc7e_compress_block_params::m_exact_opaque_alpha (formerly m_unused0) makes mode-6 encodes of opaque
+// blocks use p-bits = 1, so alpha decodes to exactly 255. With the flag false the output is bit-identical
+// to bc7enc_rdo b943862.
+// MODIFIED by the sdc project (patch 0002-sdc-max-level, 2026-10-18), per Apache-2.0 section 4(b): adds the trailing
+// fields bc7e_compress_block_params::m_endpoint_search (a greedy +-1 search over the quantised endpoints after the
+// least-squares and uber stages) and m_refine_partitions (full refinement while ranking partitions), plus the level
+// bc7e_compress_block_params_init_sdc_max that turns them on. With both flags false every level is bit-identical to
+// the patch-0001 source.
+```
+
 Patch 0001 "exact opaque alpha" (`bc7e/patches/0001-exact-opaque-alpha.patch`) changes bc7e. `bc7e/bc7e.ispc` is the pristine `bc7enc_rdo/bc7e.ispc` with that patch applied:
 it renames the unused `bc7e_compress_block_params::m_unused0` to `m_exact_opaque_alpha` (same struct
 layout) and, when that flag is set, restricts the mode-6 encodes of opaque blocks to p-bits = 1 so bc7e
@@ -155,6 +171,21 @@ texel's error as a float; dropped by the third measurement's keep rule under one
 change at the witness's setting, perceptual basic, while at veryslow 55 synthetic blocks decoded closer and 8 farther;
 owner ruling BC7-O29 (g)). The audits' other items are left for a later plan (docs/research/bc7e-tuning.md, "Kernel
 fixes").
+
+## BC6H patch history
+
+Until 2026-12-05 lines 15-21 of `ispctc/kernel.ispc` held these notes (verbatim); the fork notice holds those lines
+now, and the kernel's notes for patches 0004 to 0009 name this section in place of their patch files:
+
+```text
+// Modified for Tessalith (sdc patch 0001, 2026-10-31, patches/0001-bc6h-peak-mode.patch): BC6H peak-preserving mode,
+// on when a bc6h_enc_settings has both slow_mode and fast_mode set (no upstream profile does). Every upstream
+// profile encoded as before (until patch 0004). Changes are marked "sdc patch 0001".
+///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+// Modified for Tessalith (sdc patch 0003, 2026-11-14, patches/0003-bc6h-only.patch): with SDC_BC6H_ONLY defined, only
+// the BC6H encoder and the helpers it uses are compiled; every other encoder sits inside `#ifndef SDC_BC6H_ONLY` blocks
+// marked "sdc patch 0003". Without the define the file compiles as before.
+```
 
 ISPC TC patch 0001 "BC6H peak mode" (`ispctc/patches/0001-bc6h-peak-mode.patch`, 2026-10-31) changes
 `ispctc/kernel.ispc` (`git diff main -- crates/encoders-sys/vendor/ispctc/kernel.ispc` at the time). It adds a
@@ -442,6 +473,8 @@ through `bc6h_quant` for up to four sweeps. A step must lower error strictly and
 The engine uses L5 `VeryslowPeak` as its MaxPeak base and applies the Rust search after ISPC.
 `tests/bc6h.rs` retains the AMD level pins, including `RECORDED_PEAK` and `RECORDED_MAX_VALUE`,
 and the L7 and narrow-span L6 witness blocks.
+
+## rgbcx patch history
 
 The rgbcx patches below are a record. The patched C++ (`bc7enc_rdo/rgbcx.h`, `rgbcx.cpp`, `rgbcx_table4.h`) and the
 shim and Rust wrappers over it left the build after commit e2423519; the `bench` branch keeps a copy. `bcenc` ports
