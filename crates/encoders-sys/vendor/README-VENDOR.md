@@ -1,29 +1,61 @@
-# Vendored encoder sources and objects
+# Tessalith BC7 and BC6H kernel forks
 
-| Path | Upstream | Commit | Licence |
+Tessalith maintains its own forks of two ISPC kernels, at the paths the compiler reads: bc7e for BC7, and the BC6H
+encoder of Intel's ISPC Texture Compressor. Each source holds Tessalith's changes directly, with the fork notice at
+the top and the upstream notices kept verbatim. The live patch series and the pristine bc7e copy were retired on
+2026-12-05; "Retired patch files" below keeps an immutable copy of each patch. The licences and attributions are in
+[THIRD_PARTY_NOTICES.md](../../../THIRD_PARTY_NOTICES.md) and `LICENSES/`.
+
+| Path | What it is | Upstream | Licence |
 |---|---|---|---|
-| bc7enc_rdo/ (bc7e.ispc pristine; LICENSE, which also covers rgbcx, the C++ `bcenc` ports) | https://github.com/richgel999/bc7enc_rdo | b9438627eef73a1157e84201b6fa6eb2ffd6d9f0 | rgbcx: MIT or Unlicense; bc7e.ispc: Apache-2.0 |
-| ispctc/ (kernel.ispc with patches/0001-bc6h-peak-mode.patch, patches/0003-bc6h-only.patch, patches/0004-bc6h-kernel-fixes.patch, patches/0006-bc6h-speed.patch, patches/0007-bc6h-quality.patch, patches/0008-bc6h-value-metric.patch and patches/0009-bc6h-max.patch; ispc_texcomp.h trimmed to the BC6H host interface; the five BC6H profile builders and `CompressBlocksBC6H` of ispc_texcomp.cpp moved unchanged into `shim/sdc_shim.cpp` under Intel's notice, and the rest of that file removed, by Tessalith on 2026-12-05) | https://github.com/GameTechDev/ISPCTextureCompressor | 79ddbc9 + patches 0001, 0003, 0004, 0006, 0007, 0008, 0009 | MIT (kernel.ispc, ispc_texcomp.h and the moved host code modified; change notices at the top and above the moved code) |
-| bc7e/ (bc7e.ispc, patches/0001-exact-opaque-alpha.patch, patches/0002-sdc-max-level.patch, patches/0005-bc7e-fixes.patch) | bc7enc_rdo/bc7e.ispc + sdc patches 0001, 0002 and 0005 | b9438627eef73a1157e84201b6fa6eb2ffd6d9f0 + patches 0001, 0002, 0005 | Apache-2.0 (modified; change notices at the top of the file) |
-| ispc-objs/bc7e/ | built from bc7e/bc7e.ispc (pristine + patches 0001, 0002 and 0005, rebuilt on Windows 2026-10-18, fifth target added 2026-11-13, SSE4 and AVX dropped 2026-11-14, rebuilt 2026-11-23 to 2026-11-25 with patch 0005, rebuilt 2026-11-26 with ISPC 1.32.0): `-O2 --target=sse2,avx2,avx512skx-x16 --opt=fast-math --opt=disable-assertions`; every file ISPC 1.32.0 | — | Apache-2.0 |
-| ispc-objs/ispctc/ | built from ispctc/kernel.ispc (with patches 0001 and 0003, rebuilt on Windows 2026-10-31, fifth target added 2026-11-13, SSE4 and AVX dropped 2026-11-14, trimmed to BC6H 2026-11-14 (patch 0003), rebuilt 2026-11-22 with patch 0004, rebuilt 2026-11-24 with patch 0006, rebuilt 2026-11-25 with patch 0007, rebuilt 2026-11-26 with ISPC 1.32.0, rebuilt 2026-11-30 with patch 0008, rebuilt 2026-12-01 with patch 0009, rebuilt 2026-12-03 with its L7-only revision, rebuilt 2026-12-05 from the pruned fork kernel, which changed the three target objects and no encoded output; see "Object hash history"): `-O2 --target=sse2,avx2,avx512skx-x16 --opt=fast-math -DSDC_BC6H_ONLY`; every file ISPC 1.32.0 | — | MIT |
+| bc7e/bc7e.ispc | The BC7 fork: Binomial LLC's bc7e with Tessalith's changes ("BC7 patch history") | [richgel999/bc7enc_rdo](https://github.com/richgel999/bc7enc_rdo/tree/b9438627eef73a1157e84201b6fa6eb2ffd6d9f0) at b9438627eef73a1157e84201b6fa6eb2ffd6d9f0 | Apache-2.0 for the original (`LICENSES/Apache-2.0-bc7e.txt`); Tessalith's modifications GPL-3.0-or-later |
+| bc7enc_rdo/LICENSE | bc7enc_rdo's licence, which also covers rgbcx (the Rust `bcenc` crate ports it, and `crates/bcenc/src/lib.rs` cites this file) | same | bc7e.ispc: Apache-2.0; rgbcx: MIT or Unlicense |
+| ispctc/kernel.ispc | The BC6H fork: Intel's ISPC kernel with Tessalith's changes, holding only the BC6H encoder and the helpers it uses ("BC6H patch history") | [GameTechDev/ISPCTextureCompressor](https://github.com/GameTechDev/ISPCTextureCompressor/tree/79ddbc9) at 79ddbc9 | MIT for the original (`LICENSES/ISPCTextureCompressor-license.txt`); Tessalith's modifications GPL-3.0-or-later |
+| ispctc/ispc_texcomp.h | Intel's host header, trimmed to `rgba_surface`, `bc6h_enc_settings` and the six functions the shim defines | same | as kernel.ispc |
+| ispctc/license.txt | The ISPC Texture Compressor licence | same | MIT |
+| `../shim/sdc_shim.cpp` (outside `vendor/`) | Tessalith's C ABI over both kernels. It holds Intel's five BC6H profile builders and `CompressBlocksBC6H`, moved unchanged from `ispc_texcomp.cpp` under Intel's notice on 2026-12-05; the rest of that file was removed | same | as kernel.ispc |
+| ispc-objs/bc7e/ | Built from bc7e/bc7e.ispc: `-O2 --target=sse2,avx2,avx512skx-x16 --opt=fast-math --opt=disable-assertions` | none | as the source |
+| ispc-objs/ispctc/ | Built from ispctc/kernel.ispc: `-O2 --target=sse2,avx2,avx512skx-x16 --opt=fast-math -DSDC_BC6H_ONLY` (no line of the source reads the define any more) | none | as the source |
 
-All objects are produced by `tools/regen-ispc.ps1` for the three ISPC targets, with one compiler: ISPC 1.32.0
-(`-Ispc`) builds every file (Note LU3); it also fixes an AVX-512 miscompile of 1.31.0 (ISPC issue 3891). The script
-refuses any other ISPC version and the removed `-Ispc512`, passes `--arch=x86-64 --target-os=windows`,
-runs with the repo root as working directory and a repo-relative source path, and normalises line 2 of the generated
-headers, so a rebuild on any machine is byte-identical. Run `tools/regen-ispc.ps1 -Ispc <1.32.0>` to check (exit 0 =
-all MATCH, 10/10). The script names the ten files; a build that does not produce all of them fails before any
-comparison or copy. A vendored file of the ten that is absent is reported as `MISSING`, and any other file under
-`ispc-objs/` as `EXTRA`; both count as differences, and `-Update` never deletes a file. After `-Update`, run
-`tools/hash-vendor.ps1` to refresh the recorded hashes in [SHA256SUMS](SHA256SUMS).
+## Regeneration and checks
+
+`tools/regen-ispc.ps1` builds every object for the three ISPC targets with one compiler, ISPC 1.32.0 (`-Ispc`; Note
+LU3), which also fixes an AVX-512 miscompile of 1.31.0 (ISPC issue 3891). The script refuses any other ISPC version and
+the removed `-Ispc512`, passes `--arch=x86-64 --target-os=windows`, runs with the repo root as working directory and a
+repo-relative source path, and normalises line 2 of the generated headers, so a rebuild on any machine is
+byte-identical. Run `tools/regen-ispc.ps1 -Ispc <1.32.0>` to check (exit 0 = all MATCH, 10/10). The script names the
+ten files; a build that does not produce all of them fails before any comparison or copy. A vendored file of the ten
+that is absent is reported as `MISSING`, and any other file under `ispc-objs/` as `EXTRA`; both count as differences,
+and `-Update` never deletes a file. After `-Update`, run `tools/hash-vendor.ps1` to refresh
+[SHA256SUMS](SHA256SUMS).
+
+`SHA256SUMS` lists every file under this folder, hidden ones included, except itself. `tools/hash-vendor.ps1` writes
+it and `crates/encoders-sys/tests/vendor_manifest.rs` checks it both ways: a listed file missing or changed, an
+unlisted file, a path listed twice, a `patches/` path, a `.patch` file or a pristine `bc7enc_rdo/bc7e.ispc` fails.
+A kernel change is judged by its encoded output on SSE2, AVX2 and AVX-512 (`SDC_TEST_AVX512=1`): the `encoders-sys`
+pins (`bc6h`, `bc7`, `level_identity`), the engine goldens and `encode_versions`.
+
+## Frozen identities
+
+The manifest's two bc7e tags keep the exact strings records carry since patches 0001 and 0005. They were frozen when
+the patch files were retired: the names in `encoders_sys::versions()` and the digests in `engine::manifest`
+(`BC7E_PATCH_DIGEST`, `BC7E_FIXES_DIGEST`), each the SHA-256 of the raw patch file at the cut. `bc7e_patch` is
+compared on every format, `bc7e_fixes` on BC7 only (Note LR).
+
+```text
+bc7e_patch = 0001-exact-opaque-alpha@sha256:a15f9db48ec502a0fefb0d93a40b7e9e704f099fc2a0e94fb1d136c57b3809d4
+bc7e_fixes = 0005-bc7e-fixes@sha256:09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740d
+```
+
+`engine` `api::tests::records_with_the_frozen_bc7e_tags_stay_current` (a cut record's verdicts) and
+`tests/events_manifest.rs` `encoder_versions_come_from_the_encoders_crate` (the written object) hold them as literals.
 
 ## Object hash history
 
-The cut is `13260c12353224a5efdcf635975a06dc033b0ed6` (3.4.0 with the live patch series). The standalone fork
-regenerated the objects from the pruned Intel kernel (BC6H patch history, "Fork prune"): the three Intel target
-objects changed, the Intel dispatcher object, both generated headers and every bc7e file did not, and every output
-pin, golden, `level_identity` and `encode_versions` test passed unchanged on SSE2, AVX2 and AVX-512.
+The cut is `13260c12353224a5efdcf635975a06dc033b0ed6` (3.4.0 with the live patch series). The standalone fork,
+commit `81f9f6b64964d1245c6dac46752397c374e7c351`, regenerated the objects from the pruned Intel kernel (BC6H patch history, "Fork prune"): the three Intel target objects changed, the Intel
+dispatcher object, both generated headers and every bc7e file did not, and every output pin, golden,
+`level_identity` and `encode_versions` test passed unchanged on SSE2, AVX2 and AVX-512.
 
 | File under `ispc-objs/` | Cut SHA-256 | Standalone fork SHA-256 |
 | --- | --- | --- |
@@ -38,14 +70,37 @@ pin, golden, `level_identity` and `encode_versions` test passed unchanged on SSE
 | ispctc/kernel_avx512skx.obj | 93e85d27fea4b169fa6e2b139e177c98a65c5346cb93cde385873ad7ab9ca478 | fa3088e393aeb1a0f4ce700666b1983105b0ffa34ce160d50b98cac67fda1483 |
 | ispctc/kernel_ispc.h | a3629998be013e0ec1bb908eaf5ad204a205ae39b5204ff78bc7ce4d2208a19d | unchanged |
 
+Builds before the cut: the bc7e objects were rebuilt on Windows on 2026-10-18 (patch 0002), for each kernel change of
+patch 0005 (2026-11-23 to 2026-11-25) and for ISPC 1.32.0 on 2026-11-26; the fifth target was added on 2026-11-13 and
+SSE4 and AVX were dropped on 2026-11-14. The Intel objects were rebuilt on Windows on 2026-10-31 (patch 0001), trimmed
+to BC6H on 2026-11-14 (patch 0003) and rebuilt for patches 0004, 0006, 0007, 0008 and 0009 (2026-11-22 to 2026-12-03,
+the last for 0009's L7-only revision) and for ISPC 1.32.0 on 2026-11-26.
+
 Provenance of the first objects: the bc7e objects are byte-identical to the ones the bench measured
 (`<bench>/build/bc7enc_rdo`). The ISPC TC objects were rebuilt from `ispctc/kernel.ispc`
 because the bench's copies embed the bench's absolute source path; same source and flags,
 but the files differ from the bench's.
 
-Two vendored encoders carry sdc patches: bc7e (patches 0001 and 0002 below) and ISPC TC (patches 0001 and 0003 below).
-rgbcx carried the BC4 round-to-nearest, BC4 search, BC1 dual, BC4 guard cut, BC1 alpha and BC1 perceptual patches at
-the end of this file until it left the build after commit e2423519.
+## Retired patch files
+
+Each patch is readable at the cut through its link; "Base" is the commit whose kernel the patch was made against.
+
+| Patch file at the cut | Change | Base | Blob | Raw SHA-256 |
+| --- | --- | --- | --- | --- |
+| [`bc7e/patches/0001-exact-opaque-alpha.patch`](https://github.com/Alistra-za/Tessalith/blob/13260c12353224a5efdcf635975a06dc033b0ed6/crates/encoders-sys/vendor/bc7e/patches/0001-exact-opaque-alpha.patch) | BC7 0001: exact opaque mode-6 alpha through the reused ABI field. | `855e44cb23f6a87f84035d7bf0ab1e55372d76a9` | `02d046c8b6bc8298e2a6b694a518078e176ce232` | `a15f9db48ec502a0fefb0d93a40b7e9e704f099fc2a0e94fb1d136c57b3809d4` |
+| [`bc7e/patches/0002-sdc-max-level.patch`](https://github.com/Alistra-za/Tessalith/blob/13260c12353224a5efdcf635975a06dc033b0ed6/crates/encoders-sys/vendor/bc7e/patches/0002-sdc-max-level.patch) | BC7 0002: the Max level, greedy endpoint search and refined partition ranking. | `838e2c9805a45145c9fced1dea595a6d81ea65ae` | `304edb37624d369b4fd18963f39b524d8c237e45` | `6b98369aaaf2b1ae334dfe4b0c21504143e4c31a0d7c5d679ff7fa1c92a16f54` |
+| [`bc7e/patches/0005-bc7e-fixes.patch`](https://github.com/Alistra-za/Tessalith/blob/13260c12353224a5efdcf635975a06dc033b0ed6/crates/encoders-sys/vendor/bc7e/patches/0005-bc7e-fixes.patch) | BC7 0005: scoring, constants, weighted selection, rotated and solid cases, linear scaling and equivalent shortcuts (Note LR). | `c10c569311c666fcce53b65f40346bbc3b423aae` | `0e92f31d7fe5ebe390757df572c29fa53e9c63d6` | `09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740d` |
+| [`ispctc/patches/0001-bc6h-peak-mode.patch`](https://github.com/Alistra-za/Tessalith/blob/13260c12353224a5efdcf635975a06dc033b0ed6/crates/encoders-sys/vendor/ispctc/patches/0001-bc6h-peak-mode.patch) | BC6H 0001: highlight qualification, peak-preserving ranking and lifted-channel retry (Notes FE, FF). | `239c6913f8a70a3fb4f01edc70ad9409caaf85e5` | `a5b55606d114602c1a4b533f1a7abe1500dc44f7` | `724efef22e81c7165692f521470bc5cb4e2325f4d495883aab390ee9c084085d` |
+| [`ispctc/patches/0003-bc6h-only.patch`](https://github.com/Alistra-za/Tessalith/blob/13260c12353224a5efdcf635975a06dc033b0ed6/crates/encoders-sys/vendor/ispctc/patches/0003-bc6h-only.patch) | BC6H 0003: `SDC_BC6H_ONLY` guards around the other kernels and host wrappers. | `8bc0cc474da4e21d7d93b9dbd7ff02059708b2be` | `f583a4cacf82fbb63127155717d5d43e233a0c8e` | `74f88e7d08c214a96f53062d5758ff5fdd0c647170df00ff9f1d10c5a77af91b` |
+| [`ispctc/patches/0004-bc6h-kernel-fixes.patch`](https://github.com/Alistra-za/Tessalith/blob/13260c12353224a5efdcf635975a06dc033b0ed6/crates/encoders-sys/vendor/ispctc/patches/0004-bc6h-kernel-fixes.patch) | BC6H 0004: bounds, partitions, float span and error, best one-region candidate and nearest endpoint code (Note LO). | `fca6cb41a6703aaad61461700e083670cbcc3bd6` | `16f624bf89feb6f0af68d25a5d4f17f11db08b0a` | `933d6daffbc165522a091eea7b9654a8e3c2af31e1c88baa45ee70a08eee7398` |
+| [`ispctc/patches/0006-bc6h-speed.patch`](https://github.com/Alistra-za/Tessalith/blob/13260c12353224a5efdcf635975a06dc033b0ed6/crates/encoders-sys/vendor/ispctc/patches/0006-bc6h-speed.patch) | BC6H 0006: byte-preserving speed phase (Note LT3-LT11). | `6a5d39c4acf71a75f5a33bd63aff62237c2c618d` | `ae2036c563b4a39176013d4b5dd16a209e39c3fd` | `460b38036c183ea33bf88b98697e25ffccbd3bcb9523295a3e7db6d8ce228211` |
+| [`ispctc/patches/0007-bc6h-quality.patch`](https://github.com/Alistra-za/Tessalith/blob/13260c12353224a5efdcf635975a06dc033b0ed6/crates/encoders-sys/vendor/ispctc/patches/0007-bc6h-quality.patch) | BC6H 0007: PCA re-seed, half-code centre and the other accepted quality items (Note LT12 on). | `f60ec92c69307d580bcfa3fdf03e893729cc7358` | `b4b8bfb3a941fdf688ecb986f97697b1b5ff3b99` | `4be8677b5ef4c6ea0f39d0375763eae9d39581a0604f82aeb339c2c887593ff0` |
+| [`ispctc/patches/0008-bc6h-value-metric.patch`](https://github.com/Alistra-za/Tessalith/blob/13260c12353224a5efdcf635975a06dc033b0ed6/crates/encoders-sys/vendor/ispctc/patches/0008-bc6h-value-metric.patch) | BC6H 0008: value-domain search for sRGB-domain inputs bounded by 1.0 (Note NC). | `8b9c497404605ed22017c2847b4ec8ede48d090b` | `d91c79edf7720b285328e127a862daf79ae22407` | `657ce6643137ac4a07c42e9c375fad96c96039c7a297e37e52c85b567b71b303` |
+| [`ispctc/patches/0009-bc6h-max.patch`](https://github.com/Alistra-za/Tessalith/blob/13260c12353224a5efdcf635975a06dc033b0ed6/crates/encoders-sys/vendor/ispctc/patches/0009-bc6h-max.patch) | BC6H 0009: the MaxValue L7 NEIGH endpoint search (its L7-only revision). | `d9d2a07040ff9b41ccf23ee30d962f003493fb7a` | `116914936a7c41bf5fa939a70edd96cc59fd9970` | `0d0558fd79cf4f48511551e38e32ea3a9376a5945d7ad56a29d4bda6c1975fc3` |
+
+The history sections below are kept as written while the series was live: their present tense ("is produced with",
+"applies on top of") describes the patch files at the cut. The rgbcx patches were edits in place, not patch files;
+their history is the last section.
 
 ## BC7 patch history
 
@@ -63,7 +118,7 @@ Until 2026-12-05 lines 1-9 of `bc7e/bc7e.ispc` held these notes (verbatim); the 
 // the patch-0001 source.
 ```
 
-Patch 0001 "exact opaque alpha" (`bc7e/patches/0001-exact-opaque-alpha.patch`) changes bc7e. `bc7e/bc7e.ispc` is the pristine `bc7enc_rdo/bc7e.ispc` with that patch applied:
+Patch 0001 "exact opaque alpha" ([`bc7e/patches/0001-exact-opaque-alpha.patch`](https://github.com/Alistra-za/Tessalith/blob/13260c12353224a5efdcf635975a06dc033b0ed6/crates/encoders-sys/vendor/bc7e/patches/0001-exact-opaque-alpha.patch)) changes bc7e. `bc7e/bc7e.ispc` is the pristine `bc7enc_rdo/bc7e.ispc` with that patch applied:
 it renames the unused `bc7e_compress_block_params::m_unused0` to `m_exact_opaque_alpha` (same struct
 layout) and, when that flag is set, restricts the mode-6 encodes of opaque blocks to p-bits = 1 so bc7e
 optimises RGB under the constraint and alpha decodes to exactly 255. With the flag false the output was
@@ -71,7 +126,7 @@ bit-identical to upstream until patch 0005 (the `exact-opaque-native` gate of th
 `git diff --no-index --text crates/encoders-sys/vendor/bc7enc_rdo/bc7e.ispc crates/encoders-sys/vendor/bc7e/bc7e.ispc`.
 Since patch 0001 the bc7e objects are built from the patched source and no longer match the bench's.
 
-Patch 0002 "sdc_max level" (`bc7e/patches/0002-sdc-max-level.patch`, 2026-10-18) applies on top of patch 0001. It adds
+Patch 0002 "sdc_max level" ([`bc7e/patches/0002-sdc-max-level.patch`](https://github.com/Alistra-za/Tessalith/blob/13260c12353224a5efdcf635975a06dc033b0ed6/crates/encoders-sys/vendor/bc7e/patches/0002-sdc-max-level.patch), 2026-10-18) applies on top of patch 0001. It adds
 four trailing `bool` fields to `bc7e_compress_block_params` (`m_endpoint_search`, `m_refine_partitions`, two unused), so
 the struct grows and the generated header changes; `bc7e_compress_block_params_init` clears them. `m_endpoint_search` runs
 a greedy +-1 search over the quantised endpoints (one channel of one endpoint at a time, selectors re-assigned) at the end
@@ -92,7 +147,7 @@ its avx2 path and its avx512skx path encode differently; engine goldens 95/95). 
 when it was added and re-recorded with every row from the patch 0005 objects; a test build reads it only with the AVX2
 cap lifted (`SDC_TEST_AVX512=1`).
 
-bc7e patch 0005 "bc7e fixes" (`bc7e/patches/0005-bc7e-fixes.patch`, 2026-11-23) applies on top of 0001 and 0002. The patch
+bc7e patch 0005 "bc7e fixes" ([`bc7e/patches/0005-bc7e-fixes.patch`](https://github.com/Alistra-za/Tessalith/blob/13260c12353224a5efdcf635975a06dc033b0ed6/crates/encoders-sys/vendor/bc7e/patches/0005-bc7e-fixes.patch), 2026-11-23) applies on top of 0001 and 0002. The patch
 file is produced with `git diff --output=<patch file> <base> -- crates/encoders-sys/vendor/bc7e/bc7e.ispc`, where `<base>`
 is the commit the fixes branch was cut from, and the objects are built with ISPC 1.32.0 as above. One sentence per
 change follows. S1: `handle_alpha_block_mode4` writes the end state of an alpha slot that is 255 on every texel (the
@@ -184,8 +239,7 @@ for Alpha xN) and weights x16 would rank at x256; proof test `tests/level_identi
 `linear_calls_write_the_x16_bytes` (the plain call and `[1, 1, 1, N]` write the bytes recorded from the x16 calls before
 L16); changes bytes of linear outputs from veryfast up (ultrafast runs neither site). The other changes alter BC7 bytes
 (the pins in `tests/level_identity.rs`, `identity.json` and the measured images). The engine's BC7-only tag `bc7e_fixes`
-hashes this patch file whole, so the file is frozen once merged: a later bc7e change goes in a new patch file with its
-own tag. Dropped findings, with no kernel line, notice line or marker: Q5 (rotated opaque modes 4 and 5 pay for the
+holds this patch file's SHA-256, its `index` line included, frozen since the file was retired ("Frozen identities"). Dropped findings, with no kernel line, notice line or marker: Q5 (rotated opaque modes 4 and 5 pay for the
 alpha the engine rewrites; under 0.005 dB everywhere in the spike, dropped by the owner); Q6 (opaque mode 6's average
 candidate is charged alpha; 314 of 23.6 million blocks, dropped by the owner); PA (perceptual one-colour packers sum each
 texel's error as a float; dropped by the third measurement's keep rule under one reading of its rule (2): no decode
@@ -208,7 +262,7 @@ now, and the kernel's notes for patches 0004 to 0009 name this section in place 
 // marked "sdc patch 0003". Without the define the file compiles as before.
 ```
 
-ISPC TC patch 0001 "BC6H peak mode" (`ispctc/patches/0001-bc6h-peak-mode.patch`, 2026-10-31) changes
+ISPC TC patch 0001 "BC6H peak mode" ([`ispctc/patches/0001-bc6h-peak-mode.patch`](https://github.com/Alistra-za/Tessalith/blob/13260c12353224a5efdcf635975a06dc033b0ed6/crates/encoders-sys/vendor/ispctc/patches/0001-bc6h-peak-mode.patch), 2026-10-31) changes
 `ispctc/kernel.ispc` (`git diff main -- crates/encoders-sys/vendor/ispctc/kernel.ispc` at the time). It adds a
 peak-preserving BC6H mode that is on when a `bc6h_enc_settings` has both `slow_mode` and `fast_mode` set, a combination
 no upstream profile uses (`fast_mode` is read only when `slow_mode` is off), so the settings struct,
@@ -227,7 +281,7 @@ AVX-512 path, read only with the test builds' AVX2 cap lifted (`SDC_TEST_AVX512=
 measurements: .claude/DECISIONS.md (Note FE, "BC6H peak-preserving mode") and docs/research/encoder-benchmark.md
 ("BC6H (HDR)").
 
-ISPC TC patch 0003 "BC6H only" (`ispctc/patches/0003-bc6h-only.patch`, 2026-11-14) applies on top of patch 0001. It is
+ISPC TC patch 0003 "BC6H only" ([`ispctc/patches/0003-bc6h-only.patch`](https://github.com/Alistra-za/Tessalith/blob/13260c12353224a5efdcf635975a06dc033b0ed6/crates/encoders-sys/vendor/ispctc/patches/0003-bc6h-only.patch), 2026-11-14) applies on top of patch 0001. It is
 numbered 0003 because 0001 and 0002 are bc7e's and 0001 is also ISPC TC's: 0003 is the next number not used anywhere
 under `vendor/`. It puts `#ifndef SDC_BC6H_ONLY` around the BC1-BC5, BC7 and ETC1 kernels and the helpers only they use
 in `ispctc/kernel.ispc`, and around their wrappers in `ispctc/ispc_texcomp.cpp` (marked "sdc patch 0003"); no line is
@@ -253,7 +307,7 @@ image, and 18 Poly Haven HDR files (1024x512) at all six levels. Object sizes be
 `clamp` takes its place): only the regeneration check (10 MATCH) and the real-file hashes catch that, not the synthetic
 pins (Note JB5).
 
-ISPC TC patch 0004 "BC6H kernel fixes" (`ispctc/patches/0004-bc6h-kernel-fixes.patch`, 2026-11-22) applies on top of
+ISPC TC patch 0004 "BC6H kernel fixes" ([`ispctc/patches/0004-bc6h-kernel-fixes.patch`](https://github.com/Alistra-za/Tessalith/blob/13260c12353224a5efdcf635975a06dc033b0ed6/crates/encoders-sys/vendor/ispctc/patches/0004-bc6h-kernel-fixes.patch), 2026-11-22) applies on top of
 patches 0001 and 0003. It is produced with
 `git diff --output=<patch> <base> -- crates/encoders-sys/vendor/ispctc/kernel.ispc` against the post-0003 kernel at
 `fca6cb41a6703aaad61461700e083670cbcc3bd6` (the patch file is always regenerated whole, never edited by hand), and it
@@ -286,7 +340,7 @@ levels changed all 22 measured images (18 `hdr_real` and 4 `hdr_grad`: 0 identic
 `tests/bc6h.rs` moved at #5 (15 of 18), #3 (12) and #2 (18), not at #1 (Note LO6). Quality and counts: Note LO10 and
 docs/research/encoder-benchmark.md ("Kernel fixes (patch 0004, 2026-11-22, Note LO)").
 
-ISPC TC patch 0006 "BC6H speed" (`ispctc/patches/0006-bc6h-speed.patch`, 2026-11-24) applies on top of patches 0001,
+ISPC TC patch 0006 "BC6H speed" ([`ispctc/patches/0006-bc6h-speed.patch`](https://github.com/Alistra-za/Tessalith/blob/13260c12353224a5efdcf635975a06dc033b0ed6/crates/encoders-sys/vendor/ispctc/patches/0006-bc6h-speed.patch), 2026-11-24) applies on top of patches 0001,
 0003 and 0004. It is produced with `git diff --output=<patch> 8f98807a -- crates/encoders-sys/vendor/ispctc/kernel.ispc`
 (the patch file is always regenerated whole, never edited by hand), and it is built with ISPC 1.32.0 like every object. BC6H
 bytes do not change: after each item below, every pin, the random strips and the 22 measured images on SSE2, AVX2 and
@@ -340,7 +394,7 @@ error fired no assert, on the 22 measured images at the three slow levels and in
 `random_blocks_encode_at_every_level_on_every_path` on SSE2, AVX2 and AVX-512 (counts:
 docs/research/encoder-benchmark.md, "Mutations and proofs").
 
-ISPC TC patch 0007 "BC6H quality" (`ispctc/patches/0007-bc6h-quality.patch`, 2026-11-25) applies on top of patches
+ISPC TC patch 0007 "BC6H quality" ([`ispctc/patches/0007-bc6h-quality.patch`](https://github.com/Alistra-za/Tessalith/blob/13260c12353224a5efdcf635975a06dc033b0ed6/crates/encoders-sys/vendor/ispctc/patches/0007-bc6h-quality.patch), 2026-11-25) applies on top of patches
 0001, 0003, 0004 and 0006. It is produced with
 `git diff --output=<patch> 9c452929 -- crates/encoders-sys/vendor/ispctc/kernel.ispc` (9c452929 is the speed phase's
 last kernel; the patch file is always regenerated whole, never edited by hand), and it is built with ISPC 1.32.0 like
@@ -460,7 +514,7 @@ astra #2 (skipped by the owner): giving a guarded block's peak texel a palette e
 luminance or more was not built; the bench holds 2 blocks whose peak texel decodes below that (both in satara_night),
 and no other index reaches 0.9 for either, so no byte and no test come from it.
 
-ISPC TC patch 0008 "BC6H value metric" (`ispctc/patches/0008-bc6h-value-metric.patch`, 2026-11-30) applies on top of
+ISPC TC patch 0008 "BC6H value metric" ([`ispctc/patches/0008-bc6h-value-metric.patch`](https://github.com/Alistra-za/Tessalith/blob/13260c12353224a5efdcf635975a06dc033b0ed6/crates/encoders-sys/vendor/ispctc/patches/0008-bc6h-value-metric.patch), 2026-11-30) applies on top of
 patches 0001, 0003, 0004, 0006 and 0007. It is produced with
 `git diff --output=<patch> 8b9c4974 -- crates/encoders-sys/vendor/ispctc/kernel.ispc` (8b9c4974 is the commit before
 the kernel edit; the patch file is always regenerated whole, never edited by hand), and it is built with ISPC 1.32.0
@@ -490,6 +544,9 @@ ISPC TC patch 0009 adds L7 NEIGH, the ISPC base of the engine's MaxValue route. 
 The shim copies `VeryslowValue` for `Bc6hLevel::MaxValue` and sets bit 23 of `fastSkipTreshold`.
 After the final pick, `bc6h_neigh` steps the winner's quantised endpoint channels by -1, +1, -2 and +2 and re-indexes
 through `bc6h_quant` for up to four sweeps. A step must lower error strictly and fit the mode after anchor swaps.
+The first 0009 (`31b5b5585fbbd061e9baaa383305b6edfd2d95fd`) also held a temporary HDR L8 search; the Rust HDR
+integration (`be908ecf88a9093305fc7b47c823fcb9a744803c`) retired it, and the cut's patch is the L7-only revision, made
+against `d9d2a07040ff9b41ccf23ee30d962f003493fb7a`.
 
 The engine uses L5 `VeryslowPeak` as its MaxPeak base and applies the Rust search after ISPC.
 `tests/bc6h.rs` retains the AMD level pins, including `RECORDED_PEAK` and `RECORDED_MAX_VALUE`,

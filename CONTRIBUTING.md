@@ -79,7 +79,7 @@ To build only one of them, use `cargo build --release -p sdc` or `cargo build --
 
 The bc7e BC7 encoder and the ISPC Texture Compressor are written in ISPC. Building them from source needs the ISPC compiler, so the repository ships them precompiled in `crates/encoders-sys/vendor/ispc-objs`. A normal `cargo build` links those objects and never runs ISPC.
 
-Every vendored file is listed with its SHA-256 hash in `crates/encoders-sys/vendor/SHA256SUMS`. `crates/encoders-sys/vendor/README-VENDOR.md` says where each piece comes from.
+Every vendored file is listed with its SHA-256 hash in `crates/encoders-sys/vendor/SHA256SUMS`. The two ISPC sources are Tessalith's forks of bc7e and of the ISPC Texture Compressor's BC6H encoder, edited in place; `crates/encoders-sys/vendor/README-VENDOR.md` says where each piece comes from and keeps the history of the retired patch files.
 
 #### Which ISPC path tests run on
 
@@ -115,7 +115,7 @@ The script compiles for x86-64 Windows with the three targets, from the reposito
 
 #### tools\hash-vendor.ps1
 
-After you change anything under `crates\encoders-sys\vendor`, run `.\tools\hash-vendor.ps1` to rewrite `SHA256SUMS`. It takes no parameters and hashes every vendored file except `SHA256SUMS` itself.
+After you change anything under `crates\encoders-sys\vendor`, run `.\tools\hash-vendor.ps1` to rewrite `SHA256SUMS`. It takes no parameters and hashes every file under that folder, hidden ones included, except `SHA256SUMS` itself, so remove stray or untracked files first. The `vendor_manifest` test checks the list both ways and fails on a retired patch path.
 
 ## Conventions
 

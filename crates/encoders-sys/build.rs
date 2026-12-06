@@ -8,15 +8,16 @@ fn main() {
 
     let header = std::fs::read_to_string(bc7e.join("bc7e_ispc.h"))
         .expect("vendor/ispc-objs/bc7e/bc7e_ispc.h");
-    // Both bc7e patches are required (DECISIONS Note FM): 0001 adds `m_exact_opaque_alpha`, 0002 (the sdc_max level)
-    // adds `m_endpoint_search`. A tree whose objects lack either marker does not build; regenerate with tools/regen-ispc.ps1.
-    for (marker, patch) in [
+    // Both fields are required (DECISIONS Note FM): `m_exact_opaque_alpha` (bc7e change 0001) and `m_endpoint_search`
+    // (0002, the sdc_max level). A tree whose objects lack either marker does not build; regenerate with
+    // tools/regen-ispc.ps1.
+    for (marker, change) in [
         ("m_exact_opaque_alpha", "0001-exact-opaque-alpha"),
         ("m_endpoint_search", "0002-sdc-max-level"),
     ] {
         assert!(
             header.contains(marker),
-            "vendor/ispc-objs/bc7e/bc7e_ispc.h lacks `{marker}`: the bc7e objects are missing patch {patch} (tools/regen-ispc.ps1)"
+            "vendor/ispc-objs/bc7e/bc7e_ispc.h lacks `{marker}`: the bc7e objects predate change {change} of vendor/bc7e/bc7e.ispc (tools/regen-ispc.ps1)"
         );
     }
 

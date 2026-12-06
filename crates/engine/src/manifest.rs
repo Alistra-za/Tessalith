@@ -102,10 +102,12 @@ pub const MANIFEST_SCHEMA: u32 = 2;
 
 /// The SHA-256 of bc7e patch 0001's raw file (`0001-exact-opaque-alpha.patch`), frozen: the `bc7e_patch` tag's hash
 /// on every format. Records written since the patch carry it, so it stays this value whatever the kernel source holds.
+/// The patch files left the tree with the vendor fork (README-VENDOR.md, "Retired patch files", keeps them);
+/// `api::tests::records_with_the_frozen_bc7e_tags_stay_current` keeps a record carrying the tag current.
 const BC7E_PATCH_DIGEST: &str = "a15f9db48ec502a0fefb0d93a40b7e9e704f099fc2a0e94fb1d136c57b3809d4";
 
-/// The SHA-256 of bc7e patch 0005's raw file (`0005-bc7e-fixes.patch`, its `index` line included), frozen: the
-/// BC7-only `bc7e_fixes` tag's hash (Note LR).
+/// The SHA-256 of bc7e patch 0005's raw file (`0005-bc7e-fixes.patch`, its `index` line included), frozen like
+/// [`BC7E_PATCH_DIGEST`]: the BC7-only `bc7e_fixes` tag's hash (Note LR).
 const BC7E_FIXES_DIGEST: &str = "09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740d";
 
 /// The SHA-256 of the patched vendored `rgbcx.h` followed by `rgbcx.cpp` (the patches were applied in place, so both
@@ -898,29 +900,6 @@ mod tests {
             .map(|p| p.parse().expect("numeric version part"))
             .collect();
         (parts.try_into().expect("three version parts"), pre)
-    }
-
-    /// Each frozen bc7e digest is the SHA-256 of its raw patch file. `vendor/**` is `-text` in `.gitattributes`, so the
-    /// bytes do not depend on the checkout.
-    #[test]
-    fn frozen_bc7e_digests_match_the_patch_files() {
-        let files: [(&str, &[u8], &str); 2] = [
-            (
-                "0001-exact-opaque-alpha.patch",
-                include_bytes!(
-                    "../../encoders-sys/vendor/bc7e/patches/0001-exact-opaque-alpha.patch"
-                ),
-                BC7E_PATCH_DIGEST,
-            ),
-            (
-                "0005-bc7e-fixes.patch",
-                include_bytes!("../../encoders-sys/vendor/bc7e/patches/0005-bc7e-fixes.patch"),
-                BC7E_FIXES_DIGEST,
-            ),
-        ];
-        for (name, bytes, digest) in files {
-            assert_eq!(hex::encode(Sha256::digest(bytes)), digest, "{name}");
-        }
     }
 
     #[test]
