@@ -179,6 +179,19 @@ fn the_hostile_archive_lists_every_refusal_with_its_reason() {
     let (n, dup) = why(r"textures\dup\same.dds");
     assert_eq!(n, 1);
     assert!(matches!(dup, Some(Why::SamePath(_))));
+    let Browse::Open(opened) = &j.page().browse else {
+        unreachable!("the archive stays open");
+    };
+    let same: Vec<usize> = (0..opened.archive.items().len())
+        .filter(|&i| opened.archive.stored_name(i) == r"textures\dup\same.dds")
+        .collect();
+    assert_eq!(same.len(), 2, "both copies are in the archive");
+    let refused = report
+        .not_written
+        .iter()
+        .find(|n| n.stored == r"textures\dup\same.dds")
+        .unwrap();
+    assert_eq!(refused.item, same[1], "the second copy is the refused one");
     let out = j.dir.path().join("out");
     assert!(out.join("textures").join("ok.dds").is_file());
     // `textures\..\..\up\evil2.txt` would land here, one level above `out`.
@@ -188,6 +201,46 @@ fn the_hostile_archive_lists_every_refusal_with_its_reason() {
     j.h.run();
     j.h.get_by_label_contains(
         r"..\..\escape\evil.txt - the stored name is not safe to write (a `.` or `..` part)",
+    );
+    // The list draws only the rows in view: a later refusal shows once the list scrolls to it.
+    let Job::Extracted {
+        request, result, ..
+    } = &j.page().job
+    else {
+        unreachable!("the result stays");
+    };
+    let texts: Vec<String> = result
+        .as_ref()
+        .unwrap()
+        .not_written
+        .iter()
+        .map(|n| sdc_gui::model::archives::not_written_text(n, &request.dest))
+        .collect();
+    let last = texts.last().unwrap().clone();
+    // A text widget carries its words as the value.
+    let text = |n: &egui_kittest::Node<'_>| {
+        let a = egui_kittest::kittest::NodeT::accesskit_node(n);
+        a.label().or_else(|| a.value())
+    };
+    let drawn = |h: &app_harness::H| -> Vec<String> {
+        h.query_all_by_label_contains(" - ")
+            .filter_map(|n| text(&n))
+            .collect()
+    };
+    for _ in 0..60 {
+        if drawn(&j.h).contains(&last) {
+            break;
+        }
+        let anchor =
+            j.h.query_all_by_label_contains(" - ")
+                .find(|n| text(n).is_some_and(|l| texts.contains(&l)))
+                .expect("a refusal row is drawn");
+        anchor.scroll_down();
+        j.h.run_steps(2);
+    }
+    assert!(
+        drawn(&j.h).contains(&last),
+        "the last refusal never showed: {last}"
     );
 }
 

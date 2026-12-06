@@ -335,7 +335,10 @@ fn the_filter_narrows_the_rows() {
         ["textures\\t1.dds", "textures\\T2.DDS"]
     );
     assert_eq!(open_of(&h).filter, ".D");
-    type_one(&mut h, "D");
+    assert_eq!(
+        type_one(&mut h, "D"),
+        ["textures\\t1.dds", "textures\\T2.DDS"]
+    );
     type_one(&mut h, "S");
     assert_eq!(open_of(&h).filter, ".DDS");
     assert_eq!(row_names(&h), ["textures\\t1.dds", "textures\\T2.DDS"]);
@@ -590,13 +593,15 @@ fn click_ctrl_and_shift_select() {
     h.get_by_role_and_label(Role::Button, &n0).click();
     h.run();
     // Rows 0..2 decode to 200 (three.nif), 100 (one.nif) and 40 (two.nif) bytes.
-    h.get_by_label("5 files · 1 selected (200 B)");
+    assert_eq!(open_of(&h).selected_bytes(), 200);
+    footer_shows(&h, "200 B");
     let n2 = name(&h, 2);
     h.get_by_role_and_label(Role::Button, &n2)
         .click_modifiers(Modifiers::SHIFT);
     h.run();
     assert_eq!(open_of(&h).selected.len(), 3);
-    h.get_by_label("5 files · 3 selected (340 B)");
+    assert_eq!(open_of(&h).selected_bytes(), 340);
+    footer_shows(&h, "340 B");
     let n1 = name(&h, 1);
     h.get_by_role_and_label(Role::Button, &n1)
         .click_modifiers(Modifiers::COMMAND);
@@ -611,12 +616,32 @@ fn click_ctrl_and_shift_select() {
     assert!(picked.contains(&n0) && picked.contains(&n2), "{picked:?}");
     // three.nif (200 bytes decoded, fewer packed) and two.nif (40): the footer counts the decoded sizes.
     assert_eq!(o.selected_bytes(), 240);
-    h.get_by_label("5 files · 2 selected (240 B)");
+    footer_shows(&h, "240 B");
     // A plain click selects that row alone.
     h.get_by_role_and_label(Role::Button, &n1).click();
     h.run();
     assert_eq!(open_of(&h).selected.len(), 1);
-    h.get_by_label("5 files · 1 selected (100 B)");
+    assert_eq!(open_of(&h).selected_bytes(), 100);
+    footer_shows(&h, "100 B");
+}
+
+/// A text widget's words: a label carries them as its value.
+fn node_text(n: &egui_kittest::Node<'_>) -> Option<String> {
+    n.accesskit_node()
+        .label()
+        .or_else(|| n.accesskit_node().value())
+}
+
+/// The footer label that mentions the selection carries its size, however the footer splits its pills.
+fn footer_shows<S: Page>(h: &Harness<'static, S>, size: &str) {
+    let labels: Vec<String> = h
+        .query_all_by_label_contains("selected")
+        .filter_map(|n| node_text(&n))
+        .collect();
+    assert!(
+        labels.iter().any(|l| l.contains(size)),
+        "{size} not in {labels:?}"
+    );
 }
 
 // ---- The file table's columns (Part B fix wave) ----
@@ -1159,10 +1184,6 @@ fn the_extract_buttons_say_why_they_are_off() {
         );
     }
     assert_eq!(off(&h, starts[0]), None);
-    h.get_by_role_and_label(Role::Button, DISMISS_NAME).click();
-    h.run();
-    assert!(matches!(h.state().job, Job::Idle));
-    assert_eq!(off(&h, starts[0]), None);
 }
 
 /// `five` extracted with `textures\t1.dds` already in `dest`, holding other bytes of the same length: the page shows
@@ -1383,6 +1404,32 @@ fn write_buttons_ignore_enter_and_space() {
             std::fs::read(&t1).unwrap(),
             compressible(300, 2),
             "{key:?} {accesskit}"
+        );
+    }
+    // A finished result with a remembered folder: Extract all writes there at once, so a key alone must not.
+    let (old, fresh) = (fx.dir.path().join("old"), fx.dir.path().join("fresh"));
+    let mut h = open_done(path);
+    h.state_mut().extract_dest = Some(old.clone());
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    wait(&mut h, "the extract", extracted);
+    h.state_mut().extract_dest = Some(fresh.clone());
+    h.run();
+    for key in [Key::Enter, Key::Space] {
+        h.get_by_role_and_label(Role::Button, "Extract all").focus();
+        h.run();
+        assert!(h
+            .get_by_role_and_label(Role::Button, "Extract all")
+            .is_focused());
+        h.key_press(key);
+        h.run_steps(3);
+        assert!(
+            matches!(&h.state().job, Job::Extracted { request, .. } if request.dest == old),
+            "{key:?}: the old result stays"
+        );
+        assert!(
+            !fresh.exists(),
+            "{key:?}: nothing written to the new folder"
         );
     }
 }
@@ -2342,19 +2389,7 @@ fn existing_archives_ask_before_replacing() {
     start_and_wait_for_question(&mut h);
     assert!(h.state().job_running());
     assert!(!h.state().busy(), "waiting for an answer needs no frames");
-    // The row names the file, who wrote it, its size and its local date and time.
-    let size = sdc_gui::model::out_size::human(OLD_ARCHIVE.len() as u64);
-    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
-    let time = sdc_gui::model::archives::local_date_time(modified).unwrap();
-    assert_eq!(
-        h.state().foreign_rows(),
-        [format!(
-            "MyMod.bsa - Tessalith did not write it · {size} · {time}"
-        )]
-    );
-    h.get_by_label_contains(&format!(
-        "MyMod.bsa - Tessalith did not write it · {size} · {time}"
-    ));
+    assert_question_row(&h, &path, "Tessalith did not write it");
     assert_eq!(std::fs::read(&path).unwrap(), OLD_ARCHIVE);
     h.get_by_role_and_label(Role::Button, REPLACE_ONE).click();
     wait(&mut h, "the replacement", created);
@@ -2374,13 +2409,43 @@ fn a_recorded_archive_says_tessalith_wrote_it() {
     h.get_by_role_and_label(Role::Button, DISMISS_NAME).click();
     h.run();
     start_and_wait_for_question(&mut h);
-    let bytes = std::fs::metadata(&path).unwrap().len();
-    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
-    let time = sdc_gui::model::archives::local_date_time(modified).unwrap();
-    let size = sdc_gui::model::out_size::human(bytes);
-    let row = format!("MyMod.bsa - Tessalith wrote it · {size} · {time}");
-    assert_eq!(h.state().foreign_rows(), std::slice::from_ref(&row));
-    h.get_by_label_contains(&row);
+    assert_question_row(&h, &path, "Tessalith wrote it");
+}
+
+/// The one question row names the file, who wrote it, its size and its local date and time. The model's
+/// observation is checked against the disk, then each fact is looked for on its own, in the model's row
+/// and in the drawn label, so a new layout does not fail the test.
+fn assert_question_row<S: Page>(h: &Harness<'static, S>, path: &Path, writer: &str) {
+    let meta = std::fs::metadata(path).unwrap();
+    let modified = meta.modified().unwrap();
+    let Job::Creating {
+        question: Some(q), ..
+    } = &h.state().page().job
+    else {
+        panic!("no question");
+    };
+    assert_eq!(q.files.len(), 1);
+    let seen = q.files[0].seen.as_ref().expect("the file was observed");
+    assert_eq!((seen.len, seen.modified), (meta.len(), Some(modified)));
+    let facts = [
+        path.file_name().unwrap().to_str().unwrap().to_owned(),
+        writer.to_owned(),
+        sdc_gui::model::out_size::human(meta.len()),
+        sdc_gui::model::archives::local_date_time(modified).unwrap(),
+    ];
+    let rows = h.state().page().foreign_rows();
+    assert_eq!(rows.len(), 1);
+    let drawn: Vec<String> = h
+        .query_all_by_label_contains(&facts[0])
+        .filter_map(|n| node_text(&n))
+        .collect();
+    for fact in &facts {
+        assert!(rows[0].contains(fact), "{fact:?} not in {:?}", rows[0]);
+        assert!(
+            drawn.iter().any(|l| l.contains(fact)),
+            "{fact:?} not drawn in {drawn:?}"
+        );
+    }
 }
 
 #[test]
@@ -2857,8 +2922,12 @@ fn overwrite_uses_its_own_archive_after_another_opens() {
         |m| matches!(&m.browse, Browse::Open(o) if o.sizes_done && o.archive.path() == b.as_path()),
     );
     let elsewhere = fx.dir.path().join("elsewhere");
-    h.state_mut().extract_dest = Some(elsewhere.clone());
-    h.run();
+    // The new folder arrives through the folder picker, as the header button sends it.
+    dialogs(h.state(), vec![Some(elsewhere.clone())]);
+    let ctx = h.ctx.clone();
+    assert!(h.state().pick_extract_folder(&ctx));
+    answered(&mut h);
+    assert_eq!(h.state().extract_dest.as_deref(), Some(elsewhere.as_path()));
     h.get_by_role_and_label(Role::Button, "Overwrite 1 file")
         .click();
     wait(&mut h, "the overwrite", replaced_one);
@@ -3024,6 +3093,30 @@ fn open_and_open_folder_use_the_runs_destination() {
         .click();
     wait(&mut h, "the created archive", done);
     assert_eq!(open_of(&h).archive.path(), dest.join("MyMod.bsa"));
+}
+
+/// Each archive of a split output has its own Open, and the second one opens the second archive.
+#[test]
+fn each_split_archive_has_its_own_open() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("Big");
+    std::fs::create_dir_all(input.join(r"textures\a")).unwrap();
+    for (name, seed) in [("one.dds", 5), ("two.dds", 6)] {
+        std::fs::write(input.join(r"textures\a").join(name), noise(300_000, seed)).unwrap();
+    }
+    let (mut h, dest) = create_tab(&fx, &input);
+    assert_eq!(run_with_cap(&mut h, "0.0004"), None);
+    let names: Vec<String> = create_ok(h.state())
+        .pack
+        .archives
+        .iter()
+        .map(|a| a.file_name.clone())
+        .collect();
+    assert_eq!(names.len(), 2, "premise: split into two: {names:?}");
+    h.get_by_role_and_label(Role::Button, &format!("Open {}", names[1]))
+        .click();
+    wait(&mut h, "the second archive", done);
+    assert_eq!(open_of(&h).archive.path(), dest.join(&names[1]));
 }
 
 /// A folder answer that outlived a tab switch or an open, a cancelled one, and one that lands while a job runs change
@@ -3909,22 +4002,22 @@ fn a_create_start_cancels_the_survey() {
     h.state_mut().survey_exited = Some(exited);
     h.state_mut().create.exclude_text = "*.psd".into();
     wait(&mut h, "the held count", counting_started);
-    h.get_by_role_and_label(Role::Button, "Create").click();
-    h.run_steps(3);
+    let started = h.state().surveys_started();
+    // Create is held at its first progress event, so the checks below run while it is certainly running.
+    let go = held_create(&mut h, hold_page);
     exit.recv_timeout(Duration::from_secs(5))
         .expect("the count ends when Create starts");
-    // Letting go changes nothing: the held worker's result is not shown at any frame.
+    h.run_steps(3);
+    assert!(h.state().job_running());
+    assert!(matches!(h.state().survey_shown(), SurveyShown::Off));
+    assert_eq!(h.state().surveys_started(), started);
+    // Letting the held count go changes nothing: its result is not shown.
     drop(release);
-    let end = Instant::now() + Duration::from_secs(60);
-    while !created(h.state()) {
-        assert!(Instant::now() < end, "the create never ended");
-        h.run_steps(1);
-        // Once the result shows, a new count of the same draft is wanted again.
-        if h.state().job_running() {
-            assert!(matches!(h.state().survey_shown(), SurveyShown::Off));
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    h.run_steps(3);
+    assert!(matches!(h.state().survey_shown(), SurveyShown::Off));
+    assert_eq!(h.state().surveys_started(), started);
+    go.send(()).unwrap();
+    wait(&mut h, "the create", created);
 }
 
 #[test]

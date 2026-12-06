@@ -2548,6 +2548,22 @@ fn consent_rows_carry_their_fate() {
         ]
     );
 
+    // The fate follows the name, not the row's place: with the main archive gone, the first row is a numbered one.
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    std::fs::remove_file(fx.dest.join("X.bsa")).unwrap();
+    let mut rerun = Vec::new();
+    let result = ask_with(&opts, TestHooks::default(), &mut |rows| {
+        rerun = rows.iter().map(|r| (r.name.clone(), r.fate)).collect();
+        false
+    });
+    assert!(matches!(result, Err(CreateError::Declined(_))));
+    assert_eq!(
+        rerun,
+        [("X1.bsa".to_owned(), Some(Fate::ReplacedOrRemoved))]
+    );
+
     // The second question names an archive the run writes, so it is always replaced.
     let fx = Fx::new();
     let opts = two_mains(&fx);
@@ -3014,7 +3030,7 @@ fn a_late_row_that_changes_before_hold_is_refused() {
         true
     });
     assert!(
-        matches!(&result, Err(CreateError::Foreign(v)) if names_and_reasons(v) == [("X1.bsa", ForeignWhy::Changed)]),
+        matches!(&result, Err(CreateError::Foreign(v)) if names_and_reasons(v) == [("X1.bsa", ForeignWhy::Changed)] && v[0].fate.is_none()),
         "{result:?}"
     );
     assert_eq!(fx.read("X1.bsa"), bytes);
