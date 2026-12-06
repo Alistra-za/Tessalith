@@ -81,7 +81,7 @@ dispatcher object, both generated headers and every bc7e file did not, and every
 
 The combined compile unit (owner ruling O4, 2026-12-05; the `ispc-objs` Git tree
 `5c98083dcfd2b6ede9221f66be93842b3279344f`) replaced those ten files with the five below, built from the standalone
-fork's two sources with bc7e's macro scope and the include added. The object bytes changed. Every output pin, golden,
+fork's two sources with bc7e's macro scope and the include added. The object bytes changed. Every applicable pin, golden,
 `level_identity` and `encode_versions` test passed unchanged on AVX2 and on AVX-512 (the explicit SSE2 rows of the
 encoder suites ran inside both), and on a forced SSE2 route the 118 goldens passed. `encode_versions` ran on AVX2 and
 AVX-512 only, and `identity.json` has no AVX-512 pins. The paired comparison covers the routes without pins: 105 engine
