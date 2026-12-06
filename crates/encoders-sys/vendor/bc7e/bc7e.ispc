@@ -1,4 +1,4 @@
-// Modified by Tessalith on 2026-12-05.
+// Modified by Tessalith since 2026-10-09.
 // Copyright (C) 2026 Tessalith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Patches 0001 and 0002 and their original header notes: ../README-VENDOR.md (BC7 patch history).

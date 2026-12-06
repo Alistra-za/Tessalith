@@ -19,7 +19,7 @@
 // FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
 // IN THE SOFTWARE.
 ////////////////////////////////////////////////////////////////////////////////
-// Modified by Tessalith on 2026-12-05.
+// Modified by Tessalith since 2026-10-09.
 // Copyright (C) 2026 Tessalith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Trimmed to the BC6H types and the six functions shim/sdc_shim.cpp defines; see README-VENDOR.md.
