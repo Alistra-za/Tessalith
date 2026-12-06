@@ -62,7 +62,35 @@ pub fn bc7e_compress_blocks_routed(
     compress(pixels, out, p, shim_number(route));
 }
 
+/// Blocks per kernel call. The AVX2 kernel computes each 64-byte source-block offset with a 32-bit shift
+/// (bc7e.ispc, `compress_blocks_kernel`), which wraps at block 2^25; a call this size stays far below it. Blocks are
+/// independent, so the split never changes a byte (A1-C19).
+const CHUNK_BLOCKS: usize = 1 << 20;
+
+/// `(first block, block count)` of each chunk of an `n`-block call, in order.
+fn chunk_ranges(n: usize, chunk: usize) -> impl Iterator<Item = (usize, usize)> {
+    assert!(chunk > 0, "a chunk holds at least one block");
+    (0..n)
+        .step_by(chunk)
+        .map(move |start| (start, chunk.min(n - start)))
+}
+
+/// Stages one chunk's texels as u32 so the ISPC code sees naturally aligned data.
+fn stage(pixels: &[[u8; 4]]) -> Vec<u32> {
+    pixels.iter().map(|c| u32::from_le_bytes(*c)).collect()
+}
+
+fn unstage(dst: &[u64], out: &mut [u8]) {
+    for (i, w) in dst.iter().enumerate() {
+        out[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
+    }
+}
+
 fn compress(pixels: &[[u8; 4]], out: &mut [u8], p: Bc7Params, target: i32) {
+    compress_chunked(pixels, out, p, target, CHUNK_BLOCKS);
+}
+
+fn compress_chunked(pixels: &[[u8; 4]], out: &mut [u8], p: Bc7Params, target: i32, chunk: usize) {
     assert_eq!(pixels.len() % 16, 0, "pixels must hold whole 4x4 blocks");
     let n = pixels.len() / 16;
     assert_eq!(out.len(), n * 16, "out must hold 16 bytes per block");
@@ -70,26 +98,41 @@ fn compress(pixels: &[[u8; 4]], out: &mut [u8], p: Bc7Params, target: i32) {
         return;
     }
     init();
-    // Copy into u32/u64 buffers so the ISPC code sees naturally aligned data.
-    let src: Vec<u32> = pixels.iter().map(|c| u32::from_le_bytes(*c)).collect();
-    let mut dst = vec![0u64; n * 2];
-    // SAFETY: `src` holds 16 * n texels and `dst` 2 * n u64 (16 bytes per block); `level` comes
-    // from the closed `Bc7Level` enum (0..=7), which the shim indexes without a range check; a forced
-    // `target` was checked against the CPU by `bc7e_compress_blocks_on` or `shim_number`.
-    unsafe {
-        ffi::sdc_bc7e_compress(
-            n as u32,
-            dst.as_mut_ptr(),
-            src.as_ptr(),
-            p.level as i32,
-            p.perceptual as i32,
-            p.exact_opaque as i32,
-            target,
-        )
-    };
-    for (i, w) in dst.iter().enumerate() {
-        out[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
+    for (start, len) in chunk_ranges(n, chunk) {
+        let src = stage(&pixels[start * 16..(start + len) * 16]);
+        let mut dst = vec![0u64; len * 2];
+        // SAFETY: `src` holds 16 * len texels and `dst` 2 * len u64 (16 bytes per block); `level` comes
+        // from the closed `Bc7Level` enum (0..=7), which the shim indexes without a range check; a forced
+        // `target` was checked against the CPU by `bc7e_compress_blocks_on` or `shim_number`.
+        unsafe {
+            ffi::sdc_bc7e_compress(
+                len as u32,
+                dst.as_mut_ptr(),
+                src.as_ptr(),
+                p.level as i32,
+                p.perceptual as i32,
+                p.exact_opaque as i32,
+                target,
+            )
+        };
+        unstage(&dst, &mut out[start * 16..(start + len) * 16]);
     }
+}
+
+/// Test only: `bc7e_compress_blocks_on` with `chunk` blocks per kernel call.
+#[cfg(feature = "test-hooks")]
+pub fn bc7e_compress_blocks_chunked(
+    pixels: &[[u8; 4]],
+    out: &mut [u8],
+    p: Bc7Params,
+    target: IspcTarget,
+    chunk: usize,
+) {
+    assert!(
+        target.supported(),
+        "this CPU cannot run the {target:?} bc7e path"
+    );
+    compress_chunked(pixels, out, p, forced(target), chunk);
 }
 
 /// The default flat tolerance of bc7e patch 0005 (Q2t, T_d), in the kernel's 0..1 domain: every level's
@@ -171,6 +214,30 @@ pub fn bc7e_compress_blocks_tuned_on(
     tune: Bc7Tune,
     target: IspcTarget,
 ) {
+    compress_tuned_chunked(pixels, out, p, tune, target, CHUNK_BLOCKS);
+}
+
+/// Test only: `bc7e_compress_blocks_tuned_on` with `chunk` blocks per kernel call.
+#[cfg(feature = "test-hooks")]
+pub fn bc7e_compress_blocks_tuned_chunked(
+    pixels: &[[u8; 4]],
+    out: &mut [u8],
+    p: Bc7Params,
+    tune: Bc7Tune,
+    target: IspcTarget,
+    chunk: usize,
+) {
+    compress_tuned_chunked(pixels, out, p, tune, target, chunk);
+}
+
+fn compress_tuned_chunked(
+    pixels: &[[u8; 4]],
+    out: &mut [u8],
+    p: Bc7Params,
+    tune: Bc7Tune,
+    target: IspcTarget,
+    chunk: usize,
+) {
     assert!(
         target.supported(),
         "this CPU cannot run the {target:?} bc7e path"
@@ -195,23 +262,23 @@ pub fn bc7e_compress_blocks_tuned_on(
         return;
     }
     init();
-    let src: Vec<u32> = pixels.iter().map(|c| u32::from_le_bytes(*c)).collect();
-    let mut dst = vec![0u64; n * 2];
-    // SAFETY: as in `bc7e_compress_blocks`; `t` is 16 ints, which is what the shim reads; `target` was checked above.
-    unsafe {
-        ffi::sdc_bc7e_compress_tuned(
-            n as u32,
-            dst.as_mut_ptr(),
-            src.as_ptr(),
-            p.level as i32,
-            p.perceptual as i32,
-            p.exact_opaque as i32,
-            t.as_ptr(),
-            forced(target),
-        )
-    };
-    for (i, w) in dst.iter().enumerate() {
-        out[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
+    for (start, len) in chunk_ranges(n, chunk) {
+        let src = stage(&pixels[start * 16..(start + len) * 16]);
+        let mut dst = vec![0u64; len * 2];
+        // SAFETY: as in `compress_chunked`; `t` is 16 ints, which is what the shim reads; `target` was checked above.
+        unsafe {
+            ffi::sdc_bc7e_compress_tuned(
+                len as u32,
+                dst.as_mut_ptr(),
+                src.as_ptr(),
+                p.level as i32,
+                p.perceptual as i32,
+                p.exact_opaque as i32,
+                t.as_ptr(),
+                forced(target),
+            )
+        };
+        unstage(&dst, &mut out[start * 16..(start + len) * 16]);
     }
 }
 
@@ -258,6 +325,32 @@ pub fn bc7e_compress_blocks_weighted_on(
     weights: &[[u32; 4]],
     target: IspcTarget,
 ) {
+    compress_weighted_chunked(pixels, out, p, tune, weights, target, CHUNK_BLOCKS);
+}
+
+/// Test only: `bc7e_compress_blocks_weighted_on` with `chunk` blocks per kernel call.
+#[cfg(feature = "test-hooks")]
+pub fn bc7e_compress_blocks_weighted_chunked(
+    pixels: &[[u8; 4]],
+    out: &mut [u8],
+    p: Bc7Params,
+    tune: Bc7Tune,
+    weights: &[[u32; 4]],
+    target: IspcTarget,
+    chunk: usize,
+) {
+    compress_weighted_chunked(pixels, out, p, tune, weights, target, chunk);
+}
+
+fn compress_weighted_chunked(
+    pixels: &[[u8; 4]],
+    out: &mut [u8],
+    p: Bc7Params,
+    tune: Bc7Tune,
+    weights: &[[u32; 4]],
+    target: IspcTarget,
+    chunk: usize,
+) {
     assert!(
         target.supported(),
         "this CPU cannot run the {target:?} bc7e path"
@@ -289,23 +382,38 @@ pub fn bc7e_compress_blocks_weighted_on(
         return;
     }
     init();
-    let src: Vec<u32> = pixels.iter().map(|c| u32::from_le_bytes(*c)).collect();
-    let mut dst = vec![0u64; n * 2];
-    // SAFETY: as in `bc7e_compress_blocks_tuned`; `weights` was checked to hold n tuples, so the flattened slice is the
-    // 4 * n contiguous u32 the shim reads.
-    unsafe {
-        ffi::sdc_bc7e_compress_weighted(
-            n as u32,
-            dst.as_mut_ptr(),
-            src.as_ptr(),
-            p.level as i32,
-            p.exact_opaque as i32,
-            t.as_ptr(),
-            weights.as_flattened().as_ptr(),
-            forced(target),
-        )
-    };
-    for (i, w) in dst.iter().enumerate() {
-        out[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
+    for (start, len) in chunk_ranges(n, chunk) {
+        let src = stage(&pixels[start * 16..(start + len) * 16]);
+        let mut dst = vec![0u64; len * 2];
+        // SAFETY: as in `compress_tuned_chunked`; `weights` was checked to hold n tuples, so this chunk's slice is the
+        // 4 * len contiguous u32 the shim reads.
+        unsafe {
+            ffi::sdc_bc7e_compress_weighted(
+                len as u32,
+                dst.as_mut_ptr(),
+                src.as_ptr(),
+                p.level as i32,
+                p.exact_opaque as i32,
+                t.as_ptr(),
+                weights[start..start + len].as_flattened().as_ptr(),
+                forced(target),
+            )
+        };
+        unstage(&dst, &mut out[start * 16..(start + len) * 16]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::chunk_ranges;
+
+    #[test]
+    fn chunks_cover_the_batch_in_order() {
+        let r: Vec<_> = chunk_ranges(10, 4).collect();
+        assert_eq!(r, [(0, 4), (4, 4), (8, 2)]);
+        assert_eq!(chunk_ranges(8, 4).collect::<Vec<_>>(), [(0, 4), (4, 4)]);
+        assert_eq!(chunk_ranges(3, 4).collect::<Vec<_>>(), [(0, 3)]);
+        assert_eq!(chunk_ranges(0, 4).count(), 0);
+        assert_eq!(chunk_ranges(1, 1).collect::<Vec<_>>(), [(0, 1)]);
     }
 }

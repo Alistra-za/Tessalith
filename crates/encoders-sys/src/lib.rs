@@ -13,7 +13,10 @@ pub use bc7::{
     BC7_FLAT_TOLERANCE_DEFAULT,
 };
 #[cfg(feature = "test-hooks")]
-pub use bc7::{bc7e_compress_blocks_routed, bc7e_level_flat_tolerance};
+pub use bc7::{
+    bc7e_compress_blocks_chunked, bc7e_compress_blocks_routed, bc7e_compress_blocks_tuned_chunked,
+    bc7e_compress_blocks_weighted_chunked, bc7e_level_flat_tolerance,
+};
 #[cfg(feature = "test-hooks")]
 pub use target::{intel_cpu, skip_byte_pins, ShimRoute};
 pub use target::{ispc_target, IspcTarget};

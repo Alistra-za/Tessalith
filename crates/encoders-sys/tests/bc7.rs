@@ -2573,6 +2573,59 @@ fn weighted_blocks_equal_singleton_tuned_calls() {
     );
 }
 
+/// A1-C19: the AVX2 kernel's 32-bit source-block offset wraps at block 2^25, so every wrapper hands the kernel bounded
+/// chunks. A call split into chunks of 1, 5 and 16 blocks (37 is no multiple of 5 or 16) writes the bytes of the
+/// whole-batch call, plain, tuned and weighted, on every path. The weighted tuples differ per block, so a chunk that
+/// reads another chunk's tuples (weights not advanced with the pixels) changes bytes.
+#[test]
+fn chunked_calls_write_the_whole_batch_bytes() {
+    use encoders_sys::{
+        bc7e_compress_blocks_chunked, bc7e_compress_blocks_on, bc7e_compress_blocks_tuned_chunked,
+        bc7e_compress_blocks_tuned_on, bc7e_compress_blocks_weighted_chunked,
+        bc7e_compress_blocks_weighted_on, Bc7FlatTolerance, Bc7Tune,
+    };
+    let n = 37;
+    let px: Vec<[u8; 4]> = (0..n).flat_map(weighted_pool_block).collect();
+    let tuples: Vec<[u32; 4]> = (0..n).map(|i| A1_TUPLES[i % 6]).collect();
+    let tune = Bc7Tune {
+        weights: Some([3, 5, 7, 11]),
+        flat_tolerance: Some(Bc7FlatTolerance::Data),
+        exact_constants: None,
+    };
+    let mut bad = vec![];
+    for level in [Bc7Level::Basic, Bc7Level::Veryslow] {
+        let p = Bc7Params { level, ..U5 };
+        for target in paths() {
+            let mut plain = vec![0u8; n * 16];
+            let mut tuned = vec![0u8; n * 16];
+            let mut weighted = vec![0u8; n * 16];
+            bc7e_compress_blocks_on(&px, &mut plain, p, target);
+            bc7e_compress_blocks_tuned_on(&px, &mut tuned, p, tune, target);
+            let wt = Bc7Tune {
+                weights: None,
+                ..tune
+            };
+            bc7e_compress_blocks_weighted_on(&px, &mut weighted, p, wt, &tuples, target);
+            for chunk in [1, 5, 16] {
+                let mut o = vec![0u8; n * 16];
+                bc7e_compress_blocks_chunked(&px, &mut o, p, target, chunk);
+                if o != plain {
+                    bad.push(format!("plain {level:?} {target:?} chunk {chunk}"));
+                }
+                bc7e_compress_blocks_tuned_chunked(&px, &mut o, p, tune, target, chunk);
+                if o != tuned {
+                    bad.push(format!("tuned {level:?} {target:?} chunk {chunk}"));
+                }
+                bc7e_compress_blocks_weighted_chunked(&px, &mut o, p, wt, &tuples, target, chunk);
+                if o != weighted {
+                    bad.push(format!("weighted {level:?} {target:?} chunk {chunk}"));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "chunked calls differ:\n{}", bad.join("\n"));
+}
+
 /// bc7e-r1: a block's output follows its own tuple wherever it sits in the call. The 64-block pool and its tuples,
 /// permuted together (position j takes block `(29 * j + 5) % 64`, so no block keeps its position), write the
 /// unpermuted call's block at each position, at basic, veryslow and max on every path.
