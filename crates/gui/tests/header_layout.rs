@@ -184,6 +184,54 @@ fn the_textures_header_never_overlaps() {
     }
 }
 
+/// Note IN12: in Archives the header holds the view tabs and Settings… and nothing else, so no width moves anything
+/// into More, and no project control is drawn.
+#[test]
+fn the_archives_header_is_tabs_and_settings_only() {
+    let d = tempfile::tempdir().unwrap();
+    for w in WIDTHS {
+        let mut m = pbr_opened(&d.path().join(format!("{w}")));
+        m.status_line = "12 files → 7 textures".into();
+        let mut meshes = MeshesModel::new(None, MeshesSettings::default());
+        meshes.procs = sdc_gui::model::meshes::no_procs;
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            })
+            .with_size(egui::vec2(w, 800.0))
+            .build_ui_state(
+                |ui, (m, _, me): &mut (AppModel, State, MeshesModel)| {
+                    sdc_gui::ui::header::set_archives_view(ui.ctx(), true);
+                    sdc_gui::ui::header::draw(ui, m, Some(&mut *me));
+                },
+                (m, State::default(), meshes),
+            );
+        h.run_steps(4);
+        let panel = outer(&h, "header");
+        for gone in ["Open", "MO2…", "Tools", "Save", MORE] {
+            assert!(
+                h.query_by_label(gone).is_none(),
+                "at {w} Archives still has {gone}"
+            );
+        }
+        assert!(h
+            .query_by_role_and_label(Role::ComboBox, "Preset")
+            .is_none());
+        assert!(
+            h.query_by_label_contains("12 files").is_none(),
+            "at {w} the count line is drawn"
+        );
+        assert!(panel_never_built(&h.ctx, "status"));
+        for kept in ["Textures view", "Meshes view", "Archives view", "Settings…"] {
+            let r = widget(&h, Role::Button, kept).rect();
+            assert!(
+                panel.contains_rect(r) && r.right() <= w,
+                "{kept} at {w}: {r:?}"
+            );
+        }
+    }
+}
+
 fn outer(h: &H, id: &str) -> egui::Rect {
     support::panel(&h.ctx, id)
 }

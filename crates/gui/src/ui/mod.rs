@@ -458,12 +458,15 @@ pub fn set_editor_shown(model: &AppModel, three_d: bool) -> bool {
                 && model.resolved_selection().index.is_some())
 }
 
-/// GH8: a pending NIF edit in Meshes uses the header and bottom tabs without a texture project. Note IL4: none in
-/// Archives, where nothing they act on is shown.
+/// GH8: a pending NIF edit in Meshes uses the header and bottom tabs without a texture project. Note IL4: no header
+/// edit controls in Archives, where nothing they act on is shown; the bottom bar stays (`bottom_bar_visible`).
 fn edit_controls_visible(ctx: &egui::Context, model: &AppModel) -> bool {
-    !header::archives_view_active(ctx)
-        && (model.root.is_some()
-            || (header::meshes_view_active(ctx) && !model.nif_review_rows().is_empty()))
+    !header::archives_view_active(ctx) && bottom_bar_visible(ctx, model)
+}
+
+/// The bottom bar's rule, the same in every view (Note IN12).
+fn bottom_bar_visible(ctx: &egui::Context, model: &AppModel) -> bool {
+    model.root.is_some() || (header::meshes_view_active(ctx) && !model.nif_review_rows().is_empty())
 }
 
 pub fn no_project_banner(ui: &mut egui::Ui, model: &mut AppModel) {

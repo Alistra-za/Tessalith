@@ -892,39 +892,22 @@ fn project_keys_do_nothing_in_archives() {
     assert_ne!(moved, first, "Right in Textures moves on");
 }
 
-/// The header's MO2… is in Archives too: a Choose… that picks no MO2 instance shows its error there, under the header
-/// as in Textures, and Dismiss clears it.
+/// The mod scan's row stays in Archives (the header's MO2… does not, Note IN12): a scan error shows there, under the
+/// header as in Textures, and Dismiss clears it.
 #[test]
-fn an_invalid_mo2_pick_shows_its_error_in_archives() {
+fn a_mod_scan_error_shows_in_archives_and_dismisses() {
     app_data();
-    let d = tempfile::tempdir().unwrap();
     let mut h = app_harness::plain_harness_no_mo2(model());
     app_harness::settle(&mut h, 3);
     enter_archives(&mut h);
-    let invalid = d.path().join("missing-instance");
-    let (backend, requests) = support::recording_picker(Some(invalid.clone()));
-    h.state().meshes.picker.set_backend(backend);
-    h.get_by_label("MO2…").click();
+    assert!(h.query_by_label("MO2…").is_none(), "no MO2… in Archives");
+    let error = "MO2 instance not found: C:\\missing-instance".to_string();
+    h.state_mut().meshes.error = Some(error.clone());
     h.run_steps(3);
-    h.get_by_label("Choose…").click();
-    h.run_steps(2);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while h.state().meshes.error.is_none() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the MO2 pick did not return an error"
-        );
-        app_harness::settle(&mut h, 1);
-    }
-    assert_eq!(requests.lock().unwrap().len(), 1);
-    h.key_press(Key::Escape);
-    h.run_steps(3);
-    assert!(archives_on(&h), "the pick stays in Archives");
-    let error = h.state().meshes.error.clone().unwrap();
-    assert!(error.contains(invalid.to_str().unwrap()));
+    assert!(archives_on(&h), "the error stays in Archives");
     let message = h
         .query_by_label(&error)
-        .expect("the MO2 error must be visible in Archives");
+        .expect("the scan error must be visible in Archives");
     let heading = h.get_by_label(sdc_gui::ui::archives::HEADING).rect();
     assert!(
         message.rect().bottom() <= heading.top(),
@@ -1107,8 +1090,104 @@ fn off_actions_do_nothing_in_archives() {
     assert!(h.state().model.nav.palette.is_some(), "Ctrl+K in Archives");
 }
 
+/// The header's widgets named `label` (any role), as the header panel holds them.
+fn header_has(h: &app_harness::H, label: &str) -> bool {
+    let panel = support::panel(&h.ctx, "header");
+    h.query_all_by_label(label)
+        .any(|n| panel.contains_rect(n.rect()))
+}
+
+/// Note IN12: Archives has no MO2…, Preset, Tools or Save in its header and no count line under it, since none of
+/// them acts on a project there; the mod scan's row still shows.
 #[test]
-fn save_works_in_archives() {
+fn archives_hides_project_only_header_controls() {
+    const COUNT: &str = "12 files → 7 textures";
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(support::opened(d.path()));
+    h.set_size(egui::vec2(1600.0, 800.0));
+    h.state_mut().model.status_line = COUNT.into();
+    app_harness::settle(&mut h, 3);
+    let project_only = |h: &app_harness::H| {
+        [
+            header_has(h, "MO2…"),
+            header_has(h, "Preset"),
+            header_has(h, "Tools"),
+            header_has(h, "Save"),
+            h.query_by_label_contains(COUNT).is_some(),
+            h.query_by_label_contains("VRAM").is_some(),
+        ]
+    };
+    assert_eq!(project_only(&h), [true; 6], "premise: Textures draws them");
+    enter_archives(&mut h);
+    app_harness::settle(&mut h, 3);
+    assert_eq!(project_only(&h), [false; 6], "in Archives");
+    assert!(header_has(&h, "Settings…"), "the shared tabs stay");
+    assert!(support::panel_never_built(&h.ctx, "textures-scan"));
+    h.state_mut().meshes.error = Some("Scan failed: the lock is held".into());
+    app_harness::settle(&mut h, 2);
+    assert!(!support::panel_never_built(&h.ctx, "textures-scan"));
+    h.get_by_label("Scan failed: the lock is held");
+}
+
+/// Note IN12: the bottom bar (Problems, Messages, Files) is drawn in Archives as in Textures, at the same place and
+/// height, with the page above it.
+#[test]
+fn the_bottom_bar_stays_in_archives() {
+    use egui::accesskit::Role;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut textures = app_harness::plain_harness(support::opened(d.path()));
+    app_harness::settle(&mut textures, 3);
+    let mut h = app_harness::plain_harness(support::opened(d.path()));
+    enter_archives(&mut h);
+    app_harness::settle(&mut h, 3);
+    assert!(
+        !support::panel_never_built(&h.ctx, "header"),
+        "premise: the header is built"
+    );
+    assert!(
+        !support::panel_never_built(&h.ctx, "bottom-strip"),
+        "the bottom bar is drawn in Archives"
+    );
+    h.get_by_label_contains("Problems");
+    h.get_by_label_contains("Files");
+    let (a, t) = (
+        support::panel(&h.ctx, "bottom-strip"),
+        support::panel(&textures.ctx, "bottom-strip"),
+    );
+    assert_eq!(a, t, "the same bar, so the same central height");
+    for n in h.query_all(egui_kittest::kittest::by().predicate(|n| n.bounding_box().is_some())) {
+        let kind = n.accesskit_node().role();
+        if matches!(
+            kind,
+            Role::Button | Role::Label | Role::TextInput | Role::CheckBox
+        ) && !a.contains_rect(n.rect())
+        {
+            assert!(
+                !n.rect().shrink(1.0).intersects(a),
+                "{:?} {:?} runs under the bar {a:?}",
+                n.accesskit_node().label(),
+                n.rect()
+            );
+        }
+    }
+    // An open panel takes the same room in both views.
+    for app in [&mut h, &mut textures] {
+        app.state_mut()
+            .model
+            .toggle_tab(sdc_gui::model::bottom::BottomTab::Messages);
+        app_harness::settle(app, 2);
+    }
+    assert_eq!(
+        support::panel(&h.ctx, "bottom"),
+        support::panel(&textures.ctx, "bottom"),
+        "the open panel"
+    );
+}
+
+#[test]
+fn ctrl_s_still_saves_in_archives() {
     app_data();
     let d = tempfile::tempdir().unwrap();
     let mut m = support::opened(d.path());
@@ -1123,6 +1202,8 @@ fn save_works_in_archives() {
     let mut h = app_harness::plain_harness(m);
     app_harness::settle(&mut h, 3);
     enter_archives(&mut h);
+    // The key is the way to save here: the header has no Save button.
+    assert!(!header_has(&h, "Save"), "no Save button in Archives");
     h.key_press_modifiers(Modifiers::COMMAND, Key::S);
     app_harness::settle(&mut h, 3);
     assert!(!h.state().model.unsaved());
@@ -1287,7 +1368,7 @@ fn the_header_hides_export_and_open_in_archives() {
         app_harness::settle(&mut h, 3);
         assert!(archives_on(&h));
         assert_eq!(shown(&h), [false; 3], "in Archives");
-        assert!(in_header(&h, "Save"));
+        assert!(!in_header(&h, "Save"), "Save is a project control");
         h.get_by_label(back).click();
         app_harness::settle(&mut h, 3);
         assert_eq!(shown(&h), [true; 3], "back in {back}");
@@ -2104,13 +2185,10 @@ fn the_header_has_no_extract_or_export_control_in_archives() {
     assert!(h
         .query_by_role_and_label(Role::Button, "Choose the extract folder")
         .is_none());
-    assert!(
-        in_header(&h, "Save") > 0 || h.state().model.root.is_none(),
-        "Save stays"
-    );
+    assert_eq!(in_header(&h, "Save"), 0, "no Save control in Archives");
 }
 
-/// With a project open, the Archives header's controls (Save among them) share one row at 1,055 px.
+/// With a project open, the Archives header's controls (the view tabs and Settings…) share one row at 1,055 px.
 #[test]
 fn the_archives_header_is_one_row_at_1055() {
     use egui::accesskit::Role;
@@ -2128,7 +2206,10 @@ fn the_archives_header_is_one_row_at_1055() {
         .filter(|n| panel.contains_rect(n.rect()))
         .map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect()))
         .collect();
-    assert!(ws.iter().any(|(l, _)| l == "Save"), "Save is drawn: {ws:?}");
+    for kept in ["Archives view", "Settings…"] {
+        assert!(ws.iter().any(|(l, _)| l == kept), "{kept} is drawn: {ws:?}");
+    }
+    assert!(!ws.iter().any(|(l, _)| l == "Save"), "no Save: {ws:?}");
     let rows: std::collections::BTreeSet<i32> = ws
         .iter()
         .map(|(_, r)| r.center().y.round() as i32)

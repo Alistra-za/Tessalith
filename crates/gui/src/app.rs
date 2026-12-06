@@ -659,11 +659,12 @@ impl eframe::App for SdcApp {
             crate::ui::header::set_archives_view(&ctx, false);
         }
         if crate::ui::header::archives_view_active(&ctx) {
-            // Note IL4: the shared header, the mod scan's row and MO2 question as in Textures (the header's MO2… is
-            // here too), then the view; no bottom panel, no project line and no "no project" banner.
+            // Notes IL4, IN12: the shared header (tabs and Settings… only), the mod scan's row, the bottom bar as in
+            // Textures, then the view; no project line and no "no project" banner.
             crate::ui::actions::keys(&ctx, &mut self.model, self.state.drops.pending.is_some());
             crate::ui::header::draw(ui, &mut self.model, Some(&mut self.meshes));
             crate::ui::scan_feedback(ui, &mut self.meshes);
+            crate::ui::bottom::draw(ui, &mut self.model, &mut self.state.drawer, false);
             crate::ui::archives::show(ui, &mut self.archives);
             // A Create the tab accepts: its rules go to `gui.toml` first, then the run starts.
             if let Some((exclude, exclude_except)) = self.archives.take_create_request() {

@@ -58,7 +58,7 @@ pub fn draw(
     drawer: &mut drawer::DrawerState,
     nif_preview: bool,
 ) {
-    if !super::edit_controls_visible(ui.ctx(), model) {
+    if !super::bottom_bar_visible(ui.ctx(), model) {
         if model.messages.is_open() {
             model.collapse_bottom();
         }

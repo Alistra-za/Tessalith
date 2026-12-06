@@ -2405,3 +2405,7 @@ ARCHIVED (wording before the edit; superseded in part by Note IN8, 2026-12-06)
 
 ARCHIVED (wording before the edit; superseded in part by Note IN8, 2026-12-06)
 - **IL8** In the Archives view (Note IL4), a filter edit and a row click that land in one frame select nothing, and the selection is always a subset of the shown rows (IN8).
+
+ARCHIVED (wording before the edit; superseded in part by Note IN12, 2026-12-06)
+- **IL4** While Archives shows, the header draws no Open menu, Undo, Redo, export destination menu (with no project, More export options with Make marker cube…) or Export button and reserves no width for them; Save follows the open project as in the other views, the bottom bar shows (IN4), there is no project line or no-project banner, the mod scan's row (its progress with Cancel, its status and an MO2 error with Dismiss) shows under the header and the MO2 question as a dialog, as in Textures, and a drop opens only the first dropped file whose name ends in `.bsa` (ASCII case-insensitive), and selects Browse and extract.
+- **IL4** Only the `palette`, `sheet`, `open` (Ctrl+K → Open folder…), `save`, `view`, `json-editor` and `presets` actions run there, by key, palette or direct dispatch alike (`actions::off_in_archives`), so a NIF Undo is never queued for a return to Meshes; the recent folders are reached from Textures or Meshes, and so is Make marker cube… while no project is open (with a project it stays in Tools ▾, which Archives keeps).

@@ -1,6 +1,6 @@
 //! The header (layout v2 A4): one row, Open ▾ · Undo · Redo | MO2… · Preset · Tools | the view tabs · Settings…, then
 //! Export to ▾ · Save · Export at the right edge; then the status line and banner. Drawn in every view (C7); Archives
-//! leaves out Open ▾ and every export control (Note IL4).
+//! keeps only the view tabs and Settings… (Notes IL4, IN).
 use super::meshes::UndoTarget;
 use crate::look::Combo036 as _;
 use crate::model::code_text::counted;
@@ -132,7 +132,10 @@ pub fn draw(
         #[cfg(feature = "test-hooks")]
         model.capture_opening_writes();
     }
-    status(ui, model);
+    // Note IN12: the count line and banner describe the project, so Archives has neither.
+    if !archives_view_active(ui.ctx()) {
+        status(ui, model);
+    }
 }
 
 /// A4, left to right: Open ▾ · Undo · Redo | MO2… · Preset · Tools | the view tabs · Settings…, then Export to ▾ · Save ·
@@ -148,11 +151,18 @@ fn row(
     if model.root.is_some() && ui.available_width() < 1280.0 {
         ui.spacing_mut().item_spacing.x = crate::look::COMPACT_HEADER_GAP;
     }
-    // Note IL4: in Archives the header has no Open menu and no export destination; nothing there acts on them.
+    // Notes IL4, IN12: Archives is the view tabs and Settings… only (same row height); Open, MO2…, Preset, Tools, Save
+    // and the export destination act on a project, which this view does not show.
     let archives = archives_view_active(ui.ctx());
-    if !archives {
-        open_menu(ui, model);
+    if archives {
+        // The separator before the tabs, as in the other views; it also sets the row's height, so the tabs and
+        // Settings… share one line.
+        ui.separator();
+        view_toggle(ui, model);
+        settings_button(ui, model);
+        return;
     }
+    open_menu(ui, model);
     let edits = super::edit_controls_visible(ui.ctx(), model);
     if edits {
         undo_redo(ui, model);
@@ -170,11 +180,7 @@ fn row(
             + view_tabs_width(ui)
             + button_width(ui, "Settings…")
             + gap
-            + if archives {
-                end.buttons_width
-            } else {
-                end.give_way_width
-            },
+            + end.give_way_width,
         tools: if model.root.is_some() {
             button_width(ui, "Tools ▾") + gap
         } else {
@@ -208,7 +214,7 @@ fn row(
     ui.separator();
     view_toggle(ui, model);
     settings_button(ui, model);
-    right_end(ui, model, edits, end, archives);
+    right_end(ui, model, edits, end);
 }
 
 fn overflow_menu(
@@ -299,21 +305,11 @@ fn measure_export_end(ui: &egui::Ui, model: &AppModel, edits: bool) -> ExportEnd
     }
 }
 
-/// Export to ▾, Save and Export against the row's right edge; Save and Export two rows tall (A4). In Archives Save
-/// alone, while a project is open (Note IL4).
-fn right_end(ui: &mut egui::Ui, model: &mut AppModel, edits: bool, end: ExportEnd, archives: bool) {
+/// Export to ▾, Save and Export against the row's right edge; Save and Export two rows tall (A4).
+fn right_end(ui: &mut egui::Ui, model: &mut AppModel, edits: bool, end: ExportEnd) {
     let gap = ui.spacing().item_spacing.x;
     let h = 2.0 * ui.spacing().interact_size.y;
     let save_w = button_width(ui, "Save");
-    if archives {
-        if model.root.is_some() {
-            fit(ui, save_w);
-            ui.set_row_height(h);
-            push_right(ui, save_w);
-            save_button(ui, model, egui::vec2(save_w, h));
-        }
-        return;
-    }
     fit(ui, end.min_width);
     // end_row resets the height. Centre the chip on Save and Export on the new row too.
     ui.set_row_height(h);

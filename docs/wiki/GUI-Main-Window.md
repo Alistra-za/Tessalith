@@ -24,7 +24,7 @@ When the rejected value came from a GUI edit, that edit is the top **Undo** step
 
 - **Undo** and **Redo** go up to 200 steps (**Ctrl+Z**, **Ctrl+Y**). Hover either button for the step it will apply.
 - **MO2…** picks the scan source: [Mod scanning](Mod-Scanning.md). **Preset** picks the preset the folder converts with and saves it as `preset` in `sdc.toml`; its last entry, **Presets…**, opens the **Presets** tab: [Presets and targets](Presets-and-Targets.md).
-- **Textures**, **Meshes** and **Archives** switch the view. The header is the same in each, except that [Archives](#the-archives-view) has no **Open**, **Undo**, **Redo** or export controls. <!-- D:IL4 -->
+- **Textures**, **Meshes** and **Archives** switch the view. The header is the same in each, except that [Archives](#the-archives-view) shows only the tabs and **Settings…**. <!-- D:IN12 -->
 - **Settings…** opens the [Settings tab](#settings-tab), where the Mode is set.
 - **Save** (**Ctrl+S**) writes your project edits, including the value in the field you're typing in. A dot in the title means unsaved edits. Type and alpha choices you make or undo need a save even if the value matches disk. For a new project with settings to write, **Write project files now** saves them before the first export. <!-- D:JY6 --> The button beside **Save**: [Review and Export](GUI-Review-and-Export.md#the-export-button).
 
