@@ -42,7 +42,7 @@ With a project open, **Tools ▾** holds **PGPatcher JSON editor…**, **Make ma
 
 ![Tools menu with the JSON editor, marker cube, one-export re-encode switch and About.](../img/gui/GUI-Main-Window/tools-menu.png)
 
-**About Tessalith…** shows the copyright, the no-warranty line, the GPL-3.0-or-later licence link and the **Third-party licences** of the BC7 and BC6H encoder forks. Its last link opens this build's source in your browser: **Source for this release** (the tag), **Source for this build** (the commit) or, when none is recorded, **Source revision unavailable**. **Close**, Esc and Enter close it.
+**About Tessalith…** shows the copyright, the no-warranty line, the GPL-3.0-or-later licence link and the **Third-party licences** of the BC7 and BC6H forks. The last line opens this build's source: **Source for this release** (the tag) or **Source for this build** (the commit), or plain text **Source revision unavailable** when none is recorded. **Close** and Esc close it, and so does Enter unless a link has focus: then Enter opens that link.
 
 ### Status line and banner
 
