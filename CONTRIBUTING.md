@@ -111,7 +111,7 @@ Use this script only to check the vendored objects or to change the ISPC sources
 | `-Update` | off | Copy the rebuilt objects and headers into `vendor\ispc-objs`. |
 | `-Bc7eOnly` | off | With `-Update`, replace only the bc7e objects. |
 
-The script compiles for x86-64 Windows with the three targets, from the repository root with repository-relative paths so the output is reproducible. It reports `MATCH` or `DIFF` for each of the ten files and exits with 0 when every one reports `MATCH`. A vendored object the build does not produce is reported as `EXTRA` and fails the check; `-Update` never deletes one. The ISPC Texture Compressor kernel is compiled with `-DSDC_BC6H_ONLY` (ISPC TC patch 0003, BC6H only).
+The script compiles for x86-64 Windows with the three targets, from the repository root with repository-relative paths so the output is reproducible. It names the ten files it expects (per kernel the dispatcher object, one object per target and the generated header) and fails before comparing or copying anything when the build does not produce all ten. It reports `MATCH`, `DIFF` or `MISSING` (no vendored copy) for each of them and `EXTRA` for any other file under `vendor\ispc-objs`, and exits with 0 only when all ten report `MATCH` and nothing is extra; `-Update` never deletes a file. The ISPC Texture Compressor kernel is still compiled with `-DSDC_BC6H_ONLY` (ISPC TC patch 0003), though the source no longer reads it: the disabled non-BC6H code it guarded has been removed.
 
 #### tools\hash-vendor.ps1
 

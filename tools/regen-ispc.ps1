@@ -5,12 +5,15 @@
 # only so that an old command line fails with a message instead of binding to nothing.
 #
 # Targets: sse2, avx2 and avx512skx-x16 (`--target=sse2,avx2,avx512skx-x16`): each source gives one dispatcher
-# object, one object per target and the main header. A vendored `.obj` the build does not produce (a dropped
-# target's) is reported as EXTRA and counted as a difference. -Update never deletes a vendored file: remove an
-# EXTRA object with `git rm`.
+# object, one object per target and the main header, the ten files in $artifacts. A build that does not produce all
+# ten fails before any comparison or -Update copy (ISPC's per-target headers are not vendored and are ignored). In
+# verify mode a vendored file of the ten that is absent is reported as MISSING, and any other file under
+# vendor/ispc-objs as EXTRA; both count as differences. -Update never deletes a vendored file: remove an EXTRA one
+# with `git rm`.
 #
-# kernel.ispc is built with -DSDC_BC6H_ONLY (ISPC TC patch 0003): its objects hold the BC6H
-# encoder only. bc7e.ispc does not get the define.
+# kernel.ispc is built with -DSDC_BC6H_ONLY (ISPC TC patch 0003). The fork removed the guarded non-BC6H encoders, so
+# no line of the source reads it; the flag stays until the two kernels are combined into one compile unit.
+# bc7e.ispc does not get the define.
 #
 # Reproducibility: ISPC embeds the source path it was given, so it is always run with the working
 # directory at the repo root and a repo-relative source path, with the target pinned explicitly
@@ -64,30 +67,38 @@ function Build-Objects([string]$exe, [string]$out) {
   Normalize-Header "$out\ispctc\kernel_ispc.h"
 }
 
+$artifacts = @(
+  "bc7e/bc7e.obj", "bc7e/bc7e_sse2.obj", "bc7e/bc7e_avx2.obj", "bc7e/bc7e_avx512skx.obj", "bc7e/bc7e_ispc.h",
+  "ispctc/kernel.obj", "ispctc/kernel_sse2.obj", "ispctc/kernel_avx2.obj", "ispctc/kernel_avx512skx.obj", "ispctc/kernel_ispc.h"
+)
+
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("sdc-ispc-" + [guid]::NewGuid())
 Build-Objects $Ispc $tmp
 
+$notBuilt = @($artifacts | Where-Object { -not (Test-Path -LiteralPath "$tmp\$_" -PathType Leaf) })
+if ($notBuilt) {
+  Remove-Item -Recurse -Force $tmp
+  throw "ISPC did not produce $($notBuilt -join ', '); nothing was compared or copied"
+}
+
 $diff = 0
-foreach ($dir in "bc7e", "ispctc") {
-  # the per-target headers ISPC also emits are not vendored; compare objects and the main header
-  $outputs = Get-ChildItem "$tmp\$dir" | Where-Object { $_.Extension -eq ".obj" -or $_.Name -in "bc7e_ispc.h", "kernel_ispc.h" }
-  foreach ($o in $outputs) {
-    $new = "$tmp\$dir\$($o.Name)"
-    $old = "$vendor\ispc-objs\$dir\$($o.Name)"
-    $same = (Test-Path $old) -and ((Get-FileHash $old).Hash -eq (Get-FileHash $new).Hash)
-    if (-not $same) { $diff++ }
-    "{0,-5} {1}/{2}" -f ($(if ($same) { "MATCH" } else { "DIFF" })), $dir, $o.Name
-  }
-  # a vendored object the build no longer produces (a dropped target) is a difference too, so a stale one cannot hide
-  $built = $outputs | ForEach-Object { $_.Name }
-  foreach ($v in Get-ChildItem "$vendor\ispc-objs\$dir" -Filter "*.obj") {
-    if ($v.Name -notin $built) { $diff++; "{0,-5} {1}/{2}" -f "EXTRA", $dir, $v.Name }
-  }
+foreach ($a in $artifacts) {
+  $old = "$vendor\ispc-objs\$a"
+  if (-not (Test-Path -LiteralPath $old -PathType Leaf)) { $state = "MISSING" }
+  elseif ((Get-FileHash -LiteralPath $old).Hash -eq (Get-FileHash -LiteralPath "$tmp\$a").Hash) { $state = "MATCH" }
+  else { $state = "DIFF" }
+  if ($state -ne "MATCH") { $diff++ }
+  "{0,-7} {1}" -f $state, $a
+}
+# Any other vendored file (a dropped target's object, a stray header) is a difference too, so a stale one cannot hide.
+foreach ($v in Get-ChildItem "$vendor\ispc-objs" -Recurse -File -Force) {
+  $rel = $v.FullName.Substring("$vendor\ispc-objs\".Length).Replace([string][char]92, "/")
+  if ($rel -notin $artifacts) { $diff++; "{0,-7} {1}" -f "EXTRA", $rel }
 }
 if ($Update) {
-  foreach ($dir in $(if ($Bc7eOnly) { @("bc7e") } else { @("bc7e", "ispctc") })) {
-    $outputs = Get-ChildItem "$tmp\$dir" | Where-Object { $_.Extension -eq ".obj" -or $_.Name -in "bc7e_ispc.h", "kernel_ispc.h" }
-    foreach ($o in $outputs) { Copy-Item "$tmp\$dir\$($o.Name)" "$vendor\ispc-objs\$dir\" -Force }
+  foreach ($a in $artifacts) {
+    if ($Bc7eOnly -and -not $a.StartsWith("bc7e/")) { continue }
+    Copy-Item -LiteralPath "$tmp\$a" -Destination "$vendor\ispc-objs\$a" -Force
   }
   "Updated vendor/ispc-objs. Now run tools/hash-vendor.ps1."
 }

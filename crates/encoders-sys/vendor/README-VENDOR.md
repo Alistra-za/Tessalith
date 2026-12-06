@@ -6,16 +6,37 @@
 | ispctc/ (kernel.ispc with patches/0001-bc6h-peak-mode.patch, patches/0003-bc6h-only.patch, patches/0004-bc6h-kernel-fixes.patch, patches/0006-bc6h-speed.patch, patches/0007-bc6h-quality.patch, patches/0008-bc6h-value-metric.patch and patches/0009-bc6h-max.patch; ispc_texcomp.h trimmed to the BC6H host interface; the five BC6H profile builders and `CompressBlocksBC6H` of ispc_texcomp.cpp moved unchanged into `shim/sdc_shim.cpp` under Intel's notice, and the rest of that file removed, by Tessalith on 2026-12-05) | https://github.com/GameTechDev/ISPCTextureCompressor | 79ddbc9 + patches 0001, 0003, 0004, 0006, 0007, 0008, 0009 | MIT (kernel.ispc, ispc_texcomp.h and the moved host code modified; change notices at the top and above the moved code) |
 | bc7e/ (bc7e.ispc, patches/0001-exact-opaque-alpha.patch, patches/0002-sdc-max-level.patch, patches/0005-bc7e-fixes.patch) | bc7enc_rdo/bc7e.ispc + sdc patches 0001, 0002 and 0005 | b9438627eef73a1157e84201b6fa6eb2ffd6d9f0 + patches 0001, 0002, 0005 | Apache-2.0 (modified; change notices at the top of the file) |
 | ispc-objs/bc7e/ | built from bc7e/bc7e.ispc (pristine + patches 0001, 0002 and 0005, rebuilt on Windows 2026-10-18, fifth target added 2026-11-13, SSE4 and AVX dropped 2026-11-14, rebuilt 2026-11-23 to 2026-11-25 with patch 0005, rebuilt 2026-11-26 with ISPC 1.32.0): `-O2 --target=sse2,avx2,avx512skx-x16 --opt=fast-math --opt=disable-assertions`; every file ISPC 1.32.0 | — | Apache-2.0 |
-| ispc-objs/ispctc/ | built from ispctc/kernel.ispc (with patches 0001 and 0003, rebuilt on Windows 2026-10-31, fifth target added 2026-11-13, SSE4 and AVX dropped 2026-11-14, trimmed to BC6H 2026-11-14 (patch 0003), rebuilt 2026-11-22 with patch 0004, rebuilt 2026-11-24 with patch 0006, rebuilt 2026-11-25 with patch 0007, rebuilt 2026-11-26 with ISPC 1.32.0, rebuilt 2026-11-30 with patch 0008, rebuilt 2026-12-01 with patch 0009, rebuilt 2026-12-03 with its L7-only revision): `-O2 --target=sse2,avx2,avx512skx-x16 --opt=fast-math -DSDC_BC6H_ONLY`; every file ISPC 1.32.0 | — | MIT |
+| ispc-objs/ispctc/ | built from ispctc/kernel.ispc (with patches 0001 and 0003, rebuilt on Windows 2026-10-31, fifth target added 2026-11-13, SSE4 and AVX dropped 2026-11-14, trimmed to BC6H 2026-11-14 (patch 0003), rebuilt 2026-11-22 with patch 0004, rebuilt 2026-11-24 with patch 0006, rebuilt 2026-11-25 with patch 0007, rebuilt 2026-11-26 with ISPC 1.32.0, rebuilt 2026-11-30 with patch 0008, rebuilt 2026-12-01 with patch 0009, rebuilt 2026-12-03 with its L7-only revision, rebuilt 2026-12-05 from the pruned fork kernel, which changed the three target objects and no encoded output; see "Object hash history"): `-O2 --target=sse2,avx2,avx512skx-x16 --opt=fast-math -DSDC_BC6H_ONLY`; every file ISPC 1.32.0 | — | MIT |
 
 All objects are produced by `tools/regen-ispc.ps1` for the three ISPC targets, with one compiler: ISPC 1.32.0
 (`-Ispc`) builds every file (Note LU3); it also fixes an AVX-512 miscompile of 1.31.0 (ISPC issue 3891). The script
 refuses any other ISPC version and the removed `-Ispc512`, passes `--arch=x86-64 --target-os=windows`,
 runs with the repo root as working directory and a repo-relative source path, and normalises line 2 of the generated
 headers, so a rebuild on any machine is byte-identical. Run `tools/regen-ispc.ps1 -Ispc <1.32.0>` to check (exit 0 =
-all MATCH, 10/10). A vendored `.obj` the build does not produce (a dropped target's) is reported as `EXTRA` and counts
-as a difference; `-Update` never deletes one. After `-Update`, run `tools/hash-vendor.ps1` to refresh the recorded
-hashes in [SHA256SUMS](SHA256SUMS).
+all MATCH, 10/10). The script names the ten files; a build that does not produce all of them fails before any
+comparison or copy. A vendored file of the ten that is absent is reported as `MISSING`, and any other file under
+`ispc-objs/` as `EXTRA`; both count as differences, and `-Update` never deletes a file. After `-Update`, run
+`tools/hash-vendor.ps1` to refresh the recorded hashes in [SHA256SUMS](SHA256SUMS).
+
+## Object hash history
+
+The cut is `13260c12353224a5efdcf635975a06dc033b0ed6` (3.4.0 with the live patch series). The standalone fork
+regenerated the objects from the pruned Intel kernel (BC6H patch history, "Fork prune"): the three Intel target
+objects changed, the Intel dispatcher object, both generated headers and every bc7e file did not, and every output
+pin, golden, `level_identity` and `encode_versions` test passed unchanged on SSE2, AVX2 and AVX-512.
+
+| File under `ispc-objs/` | Cut SHA-256 | Standalone fork SHA-256 |
+| --- | --- | --- |
+| bc7e/bc7e.obj | 96d965f22250a7bba96866f88e66d1c2a164214003b4b67f3f7143c67742a160 | unchanged |
+| bc7e/bc7e_sse2.obj | ff5930fdbcaa668f29314ea90c7cc344f7fd0a899d5e3c7aba1842386eda91b3 | unchanged |
+| bc7e/bc7e_avx2.obj | 67becafd3256c6f4065b3db4243cdc97a3db36c7a89d0bc27b76935204a9429f | unchanged |
+| bc7e/bc7e_avx512skx.obj | 6f5e47d06e3f792e6036c21e938a4e39909877f2f33647da14e647d3819a8c44 | unchanged |
+| bc7e/bc7e_ispc.h | 5fdc21e0cc1e479c865e5504d0d58feb6db1b8a788916bbe3ba58e3d56befd72 | unchanged |
+| ispctc/kernel.obj | db3ce6816acd0eb2413f75e5a2f38cfe7d140e01795031b0dcb2941baa629879 | unchanged |
+| ispctc/kernel_sse2.obj | 0a4a0dd5a6cea438347774b81dbc4c4eced2a6cbc4bdded183c19a47da6d0541 | 72b3b9f5ed4d96e36c7c425aee030ad47e94fd446a6aaeb24a4f977cea06a41b |
+| ispctc/kernel_avx2.obj | 777a32978269a858827afa7842ffc845e0b3c7d9c04d2b4a3ccb3fddc5672e81 | 259ea1ee8e5228ef8a84f6aa926a3f20f0091f7fb1fd44624e54b31699783e07 |
+| ispctc/kernel_avx512skx.obj | 93e85d27fea4b169fa6e2b139e177c98a65c5346cb93cde385873ad7ab9ca478 | fa3088e393aeb1a0f4ce700666b1983105b0ffa34ce160d50b98cac67fda1483 |
+| ispctc/kernel_ispc.h | a3629998be013e0ec1bb908eaf5ad204a205ae39b5204ff78bc7ce4d2208a19d | unchanged |
 
 Provenance of the first objects: the bc7e objects are byte-identical to the ones the bench measured
 (`<bench>/build/bc7enc_rdo`). The ISPC TC objects were rebuilt from `ispctc/kernel.ispc`
@@ -473,6 +494,17 @@ through `bc6h_quant` for up to four sweeps. A step must lower error strictly and
 The engine uses L5 `VeryslowPeak` as its MaxPeak base and applies the Rust search after ISPC.
 `tests/bc6h.rs` retains the AMD level pins, including `RECORDED_PEAK` and `RECORDED_MAX_VALUE`,
 and the L7 and narrow-span L6 witness blocks.
+
+Fork prune (2026-12-05, owner ruling O3). The fourteen `#ifndef SDC_BC6H_ONLY` ... `#endif // SDC_BC6H_ONLY` spans
+that patch 0003 had put around Intel's BC1-BC5, BC7 and ETC1 kernels and the helpers only they use were deleted
+whole, guard lines included (1966 lines; at the notice-only revision lines 82-89, 108-118, 181-210, 231-266, 277-284,
+301-324, 368-849, 1076-1087, 1124-1135, 1161-1315, 1624-1722, 1745-2050, 2168-2400 and 4476-5025). The spans were
+derived by scanning the preprocessor directives (flat, branch-free, none nested), every other byte and line ending
+was kept, and the separate `ISPC_UINT_IS_DEFINED` block, every BC6H line and the shared helpers (among them the
+file's own `clamp`, and `block_quant` and `opt_endpoints`, which no BC6H path calls since patch 0007) stay. ISPC
+1.32.0 `-E` with the regen options and `-DSDC_BC6H_ONLY` gave the same text for the guarded and the pruned file on
+SSE2, AVX2 and AVX-512 once line markers and blank lines were stripped (deleting one active BC6H line made that check
+fail). The three Intel target objects changed bytes; see "Object hash history".
 
 ## rgbcx patch history
 
