@@ -3,11 +3,12 @@ use std::path::PathBuf;
 fn main() {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let v = root.join("vendor");
-    let bc7e = v.join("ispc-objs/bc7e");
-    let tc = v.join("ispc-objs/ispctc");
+    // bc7e and the Intel BC6H kernel are one ISPC compile unit: a dispatcher object, one object per target and one
+    // header (tools/regen-ispc.ps1).
+    let objs = v.join("ispc-objs/combined");
 
-    let header = std::fs::read_to_string(bc7e.join("bc7e_ispc.h"))
-        .expect("vendor/ispc-objs/bc7e/bc7e_ispc.h");
+    let header = std::fs::read_to_string(objs.join("encoders_ispc.h"))
+        .expect("vendor/ispc-objs/combined/encoders_ispc.h");
     // Both fields are required (DECISIONS Note FM): `m_exact_opaque_alpha` (bc7e change 0001) and `m_endpoint_search`
     // (0002, the sdc_max level). A tree whose objects lack either marker does not build; regenerate with
     // tools/regen-ispc.ps1.
@@ -17,8 +18,33 @@ fn main() {
     ] {
         assert!(
             header.contains(marker),
-            "vendor/ispc-objs/bc7e/bc7e_ispc.h lacks `{marker}`: the bc7e objects predate change {change} of vendor/bc7e/bc7e.ispc (tools/regen-ispc.ps1)"
+            "vendor/ispc-objs/combined/encoders_ispc.h lacks `{marker}`: the objects predate change {change} of vendor/bc7e/bc7e.ispc (tools/regen-ispc.ps1)"
         );
+    }
+
+    // The shim calls the dispatcher's exports and, for a forced target, the sse2 and avx2 entry points by name; the
+    // dispatcher reaches the avx512skx ones. Naming a missing one here beats an unresolved symbol at link time.
+    let per_target = [
+        "bc7e_compress_block_init",
+        "bc7e_compress_blocks",
+        "CompressBlocksBC6H_ispc",
+    ];
+    for (file, suffix) in [
+        ("encoders.obj", ""),
+        ("encoders_sse2.obj", "_sse2"),
+        ("encoders_avx2.obj", "_avx2"),
+        ("encoders_avx512skx.obj", "_avx512skx"),
+    ] {
+        let bytes = std::fs::read(objs.join(file))
+            .unwrap_or_else(|e| panic!("vendor/ispc-objs/combined/{file}: {e}"));
+        for name in per_target {
+            // A COFF string-table entry: the name, then a NUL.
+            let entry = format!("{name}{suffix}\0");
+            assert!(
+                bytes.windows(entry.len()).any(|w| w == entry.as_bytes()),
+                "vendor/ispc-objs/combined/{file} lacks the symbol `{name}{suffix}` (tools/regen-ispc.ps1)"
+            );
+        }
     }
 
     let mut b = cc::Build::new();
@@ -31,12 +57,10 @@ fn main() {
         .define("NOMINMAX", None)
         .define("NDEBUG", None)
         .include(v.join("ispctc"))
-        .include(&bc7e)
-        .include(&tc)
+        .include(&objs)
         .file(root.join("shim/sdc_shim.cpp"));
     for s in ["", "_sse2", "_avx2", "_avx512skx"] {
-        b.object(bc7e.join(format!("bc7e{s}.obj")));
-        b.object(tc.join(format!("kernel{s}.obj")));
+        b.object(objs.join(format!("encoders{s}.obj")));
     }
     b.compile("sdc_encoders");
 

@@ -77,9 +77,9 @@ To build only one of them, use `cargo build --release -p sdc` or `cargo build --
 
 ### ISPC objects
 
-The bc7e BC7 encoder and the ISPC Texture Compressor are written in ISPC. Building them from source needs the ISPC compiler, so the repository ships them precompiled in `crates/encoders-sys/vendor/ispc-objs`. A normal `cargo build` links those objects and never runs ISPC.
+The bc7e BC7 encoder and the ISPC Texture Compressor are written in ISPC. Building them from source needs the ISPC compiler, so the repository ships them precompiled in `crates/encoders-sys/vendor/ispc-objs/combined`. A normal `cargo build` links those objects and never runs ISPC.
 
-Every vendored file is listed with its SHA-256 hash in `crates/encoders-sys/vendor/SHA256SUMS`. The two ISPC sources are Tessalith's forks of bc7e and of the ISPC Texture Compressor's BC6H encoder, edited in place; `crates/encoders-sys/vendor/README-VENDOR.md` says where each piece comes from and keeps the history of the retired patch files.
+Every vendored file is listed with its SHA-256 hash in `crates/encoders-sys/vendor/SHA256SUMS`. The two ISPC sources are Tessalith's forks of bc7e and of the ISPC Texture Compressor's BC6H encoder, and they are one compile unit: `crates/encoders-sys/vendor/bc7e/bc7e.ispc` includes `crates/encoders-sys/vendor/ispctc/kernel.ispc` at its end. To change either kernel, edit that file in place and rebuild with `tools\regen-ispc.ps1 -Update`. `crates/encoders-sys/vendor/README-VENDOR.md` says where each piece comes from and keeps the history of the retired patch files.
 
 #### Which ISPC path tests run on
 
@@ -96,26 +96,21 @@ Use this script only to check the vendored objects or to change the ISPC sources
 # Rebuild into a temporary folder and compare with the vendored objects
 .\tools\regen-ispc.ps1 -Ispc C:\tools\ispc-1.32.0\bin\ispc.exe
 
-# Rebuild and replace the vendored objects and headers
+# Rebuild and replace the vendored objects and header
 .\tools\regen-ispc.ps1 -Ispc C:\tools\ispc-1.32.0\bin\ispc.exe -Update
-
-# With -Update: replace only the bc7e objects, leave the ISPC Texture Compressor objects alone
-.\tools\regen-ispc.ps1 -Ispc C:\tools\ispc-1.32.0\bin\ispc.exe -Update -Bc7eOnly
 ```
 
 | Parameter | Default | Meaning |
 |---|---|---|
 | `-Ispc` | `ispc.exe` (from `PATH`) | Path to the ISPC 1.32.0 compiler. |
-| `-Ispc512` | none | Removed: passing it is an error. |
-| `-Bc7eSource` | `crates\encoders-sys\vendor\bc7e\bc7e.ispc` | The bc7e source to compile. |
-| `-Update` | off | Copy the rebuilt objects and headers into `vendor\ispc-objs`. |
-| `-Bc7eOnly` | off | With `-Update`, replace only the bc7e objects. |
+| `-Update` | off | Copy the rebuilt objects and header into `vendor\ispc-objs\combined`. |
+| `-Ispc512`, `-Bc7eSource`, `-Bc7eOnly` | none | Removed: passing any of them is an error. |
 
-The script compiles for x86-64 Windows with the three targets, from the repository root with repository-relative paths so the output is reproducible. It names the ten files it expects (per kernel the dispatcher object, one object per target and the generated header) and fails before comparing or copying anything when the build does not produce all ten. It reports `MATCH`, `DIFF` or `MISSING` (no vendored copy) for each of them and `EXTRA` for any other file under `vendor\ispc-objs`, and exits with 0 only when all ten report `MATCH` and nothing is extra; `-Update` never deletes a file. The ISPC Texture Compressor kernel is still compiled with `-DSDC_BC6H_ONLY` (ISPC TC patch 0003), though the source no longer reads it: the disabled non-BC6H code it guarded has been removed.
+The script compiles `bc7e.ispc`, and with it the included `kernel.ispc`, in one ISPC call for x86-64 Windows with the three targets, from the repository root with a repository-relative path so the output is reproducible. Assertions stay on: the Intel kernel's asserts are live, and `bc7e.ispc` turns its own into no-ops up to the include. The script names the five files it expects (`encoders.obj`, the dispatcher; `encoders_sse2.obj`, `encoders_avx2.obj` and `encoders_avx512skx.obj`, one per target; and the generated header `encoders_ispc.h`) and fails before comparing or copying anything when the build does not produce all five. It reports `MATCH`, `DIFF` or `MISSING` (no vendored copy) for each of them and `EXTRA` for any other file under `vendor\ispc-objs`, and exits with 0 only when all five report `MATCH` and nothing is extra; `-Update` never deletes a file and refuses while an `EXTRA` file exists.
 
 #### tools\hash-vendor.ps1
 
-After you change anything under `crates\encoders-sys\vendor`, run `.\tools\hash-vendor.ps1` to rewrite `SHA256SUMS`. It takes no parameters and hashes every file under that folder, hidden ones included, except `SHA256SUMS` itself, so remove stray or untracked files first. The `vendor_manifest` test checks the list both ways and fails on a retired patch path.
+After you change anything under `crates\encoders-sys\vendor`, run `.\tools\hash-vendor.ps1` to rewrite `SHA256SUMS`. It takes no parameters and hashes every file under that folder, hidden ones included, except `SHA256SUMS` itself, so remove stray or untracked files first. The `vendor_manifest` test checks the list both ways, fails on a retired patch path and requires `vendor\ispc-objs` to hold exactly the five files above.
 
 ## Conventions
 

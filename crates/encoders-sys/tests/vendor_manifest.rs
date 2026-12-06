@@ -118,6 +118,26 @@ fn the_vendor_tree_and_sha256sums_match_both_ways() {
     assert_eq!(problems(&root), Vec::<String>::new());
 }
 
+/// bc7e and the Intel BC6H kernel are one ISPC compile unit: `ispc-objs` holds exactly the five files
+/// `tools/regen-ispc.ps1` writes and `build.rs` links, so a per-kernel object left behind fails here too.
+#[test]
+fn the_ispc_objects_are_the_five_combined_artifacts() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor");
+    let mut found = inventory(&root);
+    found.retain(|rel| rel.starts_with("ispc-objs/"));
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            "ispc-objs/combined/encoders.obj",
+            "ispc-objs/combined/encoders_avx2.obj",
+            "ispc-objs/combined/encoders_avx512skx.obj",
+            "ispc-objs/combined/encoders_ispc.h",
+            "ispc-objs/combined/encoders_sse2.obj",
+        ]
+    );
+}
+
 /// Each kind of drift `problems` must report, on a temp tree with two listed files.
 #[test]
 fn every_kind_of_vendor_drift_is_reported() {

@@ -3,12 +3,27 @@
 // Modified by Tessalith on 2026-12-05.
 // Copyright (C) 2026 Tessalith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
-#include "bc7e_ispc.h"
+#include "encoders_ispc.h"
 #include "ispc_texcomp.h"
-#include "kernel_ispc.h"
+
+// CompressBlocksBC6H and the per-target BC6H entry points pass Intel's C++ structs where ISPC declares its own.
+#define SDC_SAME_FIELD(T, f) static_assert(offsetof(T, f) == offsetof(ispc::T, f), #T "::" #f " differs from ISPC's")
+static_assert(sizeof(rgba_surface) == sizeof(ispc::rgba_surface), "rgba_surface differs from ISPC's");
+SDC_SAME_FIELD(rgba_surface, ptr);
+SDC_SAME_FIELD(rgba_surface, width);
+SDC_SAME_FIELD(rgba_surface, height);
+SDC_SAME_FIELD(rgba_surface, stride);
+static_assert(sizeof(bc6h_enc_settings) == sizeof(ispc::bc6h_enc_settings), "bc6h_enc_settings differs from ISPC's");
+SDC_SAME_FIELD(bc6h_enc_settings, slow_mode);
+SDC_SAME_FIELD(bc6h_enc_settings, fast_mode);
+SDC_SAME_FIELD(bc6h_enc_settings, refineIterations_1p);
+SDC_SAME_FIELD(bc6h_enc_settings, refineIterations_2p);
+SDC_SAME_FIELD(bc6h_enc_settings, fastSkipTreshold);
+#undef SDC_SAME_FIELD
 
 ////////////////////////////////////////////////////////////////////////////////
 // Copyright (c) 2016-2019, Intel Corporation

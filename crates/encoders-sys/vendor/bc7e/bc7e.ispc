@@ -49,6 +49,13 @@
 // --opt=fast-math is optional (doesn't make much if any measurable difference). 
 // Thanks to ArasP for the determinism fix.
 // Upstream Apache 2.0: LICENSES/Apache-2.0-bc7e.txt. The repository root LICENSE contains Tessalith's GPL text.
+// Tessalith: this file and ../ispctc/kernel.ispc, which its last line includes, are one ISPC compile unit built
+// with assertions on. bc7e's asserts compile to nothing here, as upstream's --opt=disable-assertions build did,
+// and every macro bc7e defines ends before the include, so the Intel kernel sees what it saw when built alone.
+#pragma push_macro("assert")
+#pragma push_macro("UINT_MAX")
+#undef assert
+#define assert(...)
 #define BC7E_NON_DETERMINISTIC (0)
 #define BC7E_2SUBSET_CHECKERBOARD_PARTITION_INDEX (34)
 #define BC7E_BLOCK_SIZE (16)
@@ -5527,3 +5534,23 @@ export void bc7e_compress_block_params_init_ultrafast(bc7e_compress_block_params
 	p->m_pbit_search = false;
 	p->m_uber_level = 0;
 }
+
+// End of bc7e's assert no-op and macros (top of this file); the Intel BC6H kernel follows in the same compile unit.
+#pragma pop_macro("assert")
+#pragma pop_macro("UINT_MAX")
+#undef BC7E_NON_DETERMINISTIC
+#undef BC7E_2SUBSET_CHECKERBOARD_PARTITION_INDEX
+#undef BC7E_BLOCK_SIZE
+#undef BC7E_MAX_PARTITIONS0
+#undef BC7E_MAX_PARTITIONS1
+#undef BC7E_MAX_PARTITIONS2
+#undef BC7E_MAX_PARTITIONS3
+#undef BC7E_MAX_PARTITIONS7
+#undef BC7E_MAX_UBER_LEVEL
+#undef XC_LOST_R
+#undef XC_LOST_B
+#undef XC_LOST_G
+#undef XC_LOST_A
+#undef XC_FLAG_LOST
+#undef XC_FLAG_COLOR_LOST
+#include "../ispctc/kernel.ispc"

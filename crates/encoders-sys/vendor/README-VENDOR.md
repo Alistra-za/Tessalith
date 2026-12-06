@@ -2,7 +2,8 @@
 
 Tessalith maintains its own forks of two ISPC kernels, at the paths the compiler reads: bc7e for BC7, and the BC6H
 encoder of Intel's ISPC Texture Compressor. Each source holds Tessalith's changes directly, with the fork notice at
-the top and the upstream notices kept verbatim. The live patch series and the pristine bc7e copy were retired on
+the top and the upstream notices kept verbatim; edit them in place. The two are one ISPC compile unit: `bc7e/bc7e.ispc`
+includes `ispctc/kernel.ispc` at its end. The live patch series and the pristine bc7e copy were retired on
 2026-12-05; "Retired patch files" below keeps an immutable copy of each patch. The licences and attributions are in
 [THIRD_PARTY_NOTICES.md](../../../THIRD_PARTY_NOTICES.md) and `LICENSES/`.
 
@@ -14,24 +15,33 @@ the top and the upstream notices kept verbatim. The live patch series and the pr
 | ispctc/ispc_texcomp.h | Intel's host header, trimmed to `rgba_surface`, `bc6h_enc_settings` and the six functions the shim defines | same | as kernel.ispc |
 | ispctc/license.txt | The ISPC Texture Compressor licence | same | MIT |
 | `../shim/sdc_shim.cpp` (outside `vendor/`) | Tessalith's C ABI over both kernels. It holds Intel's five BC6H profile builders and `CompressBlocksBC6H`, moved unchanged from `ispc_texcomp.cpp` under Intel's notice on 2026-12-05; the rest of that file was removed | same | as kernel.ispc |
-| ispc-objs/bc7e/ | Built from bc7e/bc7e.ispc: `-O2 --target=sse2,avx2,avx512skx-x16 --opt=fast-math --opt=disable-assertions` | none | as the source |
-| ispc-objs/ispctc/ | Built from ispctc/kernel.ispc: `-O2 --target=sse2,avx2,avx512skx-x16 --opt=fast-math -DSDC_BC6H_ONLY` (no line of the source reads the define any more) | none | as the source |
+| ispc-objs/combined/ | Built from bc7e/bc7e.ispc and the ispctc/kernel.ispc it includes, in one call: `-O2 --target=sse2,avx2,avx512skx-x16 --opt=fast-math`, assertions on (bc7e's asserts are no-ops inside its own file, as its former `--opt=disable-assertions` build had them; Intel's stay live). `encoders.obj` (the dispatcher), `encoders_sse2.obj`, `encoders_avx2.obj`, `encoders_avx512skx.obj` and the header `encoders_ispc.h` | none | as the sources |
 
 ## Regeneration and checks
 
-`tools/regen-ispc.ps1` builds every object for the three ISPC targets with one compiler, ISPC 1.32.0 (`-Ispc`; Note
-LU3), which also fixes an AVX-512 miscompile of 1.31.0 (ISPC issue 3891). The script refuses any other ISPC version and
-the removed `-Ispc512`, passes `--arch=x86-64 --target-os=windows`, runs with the repo root as working directory and a
-repo-relative source path, and normalises line 2 of the generated headers, so a rebuild on any machine is
-byte-identical. Run `tools/regen-ispc.ps1 -Ispc <1.32.0>` to check (exit 0 = all MATCH, 10/10). The script names the
-ten files; a build that does not produce all of them fails before any comparison or copy. A vendored file of the ten
-that is absent is reported as `MISSING`, and any other file under `ispc-objs/` as `EXTRA`; both count as differences,
-and `-Update` never deletes a file. After `-Update`, run `tools/hash-vendor.ps1` to refresh
-[SHA256SUMS](SHA256SUMS).
+`tools/regen-ispc.ps1` builds every object for the three ISPC targets in one call with one compiler, ISPC 1.32.0
+(`-Ispc`; Note LU3), which also fixes an AVX-512 miscompile of 1.31.0 (ISPC issue 3891). The script refuses any other
+ISPC version and the removed `-Ispc512`, `-Bc7eSource` and `-Bc7eOnly`, passes `--arch=x86-64 --target-os=windows`,
+runs with the repo root as working directory and the repo-relative path of `bc7e/bc7e.ispc`, and normalises line 2 of
+the generated header, so a rebuild on any machine is byte-identical. Run `tools/regen-ispc.ps1 -Ispc <1.32.0>` to check
+(exit 0 = all MATCH, 5/5). The script names the five files; a build that does not produce all of them fails before any
+comparison or copy. A vendored file of the five that is absent is reported as `MISSING`, and any other file under
+`ispc-objs/` as `EXTRA`; both count as differences, and `-Update` never deletes a file and refuses while an `EXTRA`
+file exists. After `-Update`, run `tools/hash-vendor.ps1` to refresh [SHA256SUMS](SHA256SUMS).
+
+In the compile unit, `bc7e.ispc` saves the state of `assert` (an ISPC macro) and of `UINT_MAX` (which ISPC 1.32.0
+leaves undefined and bc7e defines) with `#pragma push_macro`, makes `assert` a no-op for its own code and restores
+both, then undefines every other macro it defined before its last line includes `kernel.ispc`, so the Intel kernel
+compiles with its asserts live and sees no bc7e macro. Being included last, the
+kernel's names (its `clamp(float, int, int)` overload of ISPC's `clamp` among them) are declared after every bc7e use,
+and the kernel uses no bc7e name.
 
 `SHA256SUMS` lists every file under this folder, hidden ones included, except itself. `tools/hash-vendor.ps1` writes
 it and `crates/encoders-sys/tests/vendor_manifest.rs` checks it both ways: a listed file missing or changed, an
-unlisted file, a path listed twice, a `patches/` path, a `.patch` file or a pristine `bc7enc_rdo/bc7e.ispc` fails.
+unlisted file, a path listed twice, a `patches/` path, a `.patch` file or a pristine `bc7enc_rdo/bc7e.ispc` fails, and
+so does any file under `ispc-objs/` other than the five. `build.rs` checks the header for both bc7e ABI markers and
+each object for the entry points the shim and the dispatcher call, and the shim checks that Intel's C++ structs
+(`ispctc/ispc_texcomp.h`) have ISPC's layout.
 A kernel change is judged by its encoded output on SSE2, AVX2 and AVX-512 (`SDC_TEST_AVX512=1`): the `encoders-sys`
 pins (`bc6h`, `bc7`, `level_identity`), the engine goldens and `encode_versions`.
 
@@ -68,6 +78,20 @@ dispatcher object, both generated headers and every bc7e file did not, and every
 | ispctc/kernel_avx2.obj | 777a32978269a858827afa7842ffc845e0b3c7d9c04d2b4a3ccb3fddc5672e81 | 259ea1ee8e5228ef8a84f6aa926a3f20f0091f7fb1fd44624e54b31699783e07 |
 | ispctc/kernel_avx512skx.obj | 93e85d27fea4b169fa6e2b139e177c98a65c5346cb93cde385873ad7ab9ca478 | fa3088e393aeb1a0f4ce700666b1983105b0ffa34ce160d50b98cac67fda1483 |
 | ispctc/kernel_ispc.h | a3629998be013e0ec1bb908eaf5ad204a205ae39b5204ff78bc7ce4d2208a19d | unchanged |
+
+The combined compile unit (owner ruling O4, 2026-12-05; the `ispc-objs` Git tree
+`5c98083dcfd2b6ede9221f66be93842b3279344f`) replaced those ten files with the five below, built from the standalone
+fork's two sources with bc7e's macro scope and the include added. The object bytes changed. Every output pin, golden,
+`level_identity` and `encode_versions` test passed unchanged on SSE2, AVX2 and AVX-512, and 105 engine fixtures per
+path (94 identity outputs and 11 RDO outputs, full DDS and payload SHA-256) matched the cut and the standalone fork.
+
+| File under `ispc-objs/combined/` | Bytes | SHA-256 |
+| --- | ---: | --- |
+| encoders.obj | 8,411 | 6dfd6ec117b61cd066d19305268a25e7bd67d073f093da60154ceca7ffb6ee4f |
+| encoders_sse2.obj | 686,386 | 12766ded5fb6159aa681e2f922ec1098a7c480c0c123fdb27fe6f5519337e6d7 |
+| encoders_avx2.obj | 576,734 | db2ccbc63197eaea9ef4890bcae0515ce4b13af5ef8cad1d35e24585be62b110 |
+| encoders_avx512skx.obj | 335,755 | 1710ef305f6081a627817d4aea003e3d329c926de246bd1c9c8d4cbd160d94a0 |
+| encoders_ispc.h | 7,214 | 0e93f1e09c5ee31b6c9e8fdd61157a3c7656b0fc99ade5485e5ec229f7662e16 |
 
 Builds before the cut: the bc7e objects were rebuilt on Windows on 2026-10-18 (patch 0002), for each kernel change of
 patch 0005 (2026-11-23 to 2026-11-25) and for ISPC 1.32.0 on 2026-11-26; the fifth target was added on 2026-11-13 and
