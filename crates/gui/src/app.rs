@@ -620,6 +620,8 @@ impl eframe::App for SdcApp {
         self.model.set_nif_problems(self.meshes.nif_problems());
         let scanning = self.meshes.scanning();
         self.meshes.poll();
+        self.archives
+            .page_shown(crate::ui::header::archives_view_active(&ctx));
         self.archives.poll();
         // The archive job that held a close has ended: the ordinary close runs again, so an unsaved edit, an export
         // or a Pack still asks.

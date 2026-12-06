@@ -565,6 +565,126 @@ fn create_splits_and_writes_plugins() {
 }
 
 #[test]
+fn the_suggested_max_size_fits() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("Big");
+    std::fs::create_dir_all(input.join(r"textures\a")).unwrap();
+    std::fs::write(input.join(r"textures\a\big.dds"), noise(300_000, 3)).unwrap();
+    let create = |size: String| {
+        run(&[
+            "create",
+            &s(&input),
+            "--out",
+            &s(&fx.out()),
+            "--overwrite",
+            "--max-size",
+            &size,
+        ])
+    };
+    let (code, _, err) = create("100K".into());
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.contains(r"textures\a\big.dds needs ")
+            && err.contains("more than the largest archive allowed (100.0 KiB)"),
+        "{err}"
+    );
+    let k: u64 = err
+        .split("use --max-size ")
+        .nth(1)
+        .and_then(|t| t.split("K or more, or --exclude ").next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("no suggestion in {err}"));
+    assert!(err.contains(r"or --exclude textures\a\big.dds"), "{err}");
+    let (code, _, err) = create(format!("{}K", k - 1));
+    assert_eq!(code, 2, "{err}");
+    let (code, so, err) = create(format!("{k}K"));
+    assert_eq!(code, 0, "{so}\n{err}");
+}
+
+/// `c.dds` fails at 315K in the main layout, and at the size that layout needs it fails again in a textures archive.
+#[test]
+fn the_suggested_max_size_holds_a_texture_that_moves() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("Three");
+    std::fs::create_dir_all(input.join("textures")).unwrap();
+    for (n, len, seed) in [("a", 240_000, 1), ("b", 240_000, 2), ("c", 751_461, 3)] {
+        std::fs::write(input.join(format!(r"textures\{n}.dds")), noise(len, seed)).unwrap();
+    }
+    let create = |size: &str| {
+        run(&[
+            "create",
+            &s(&input),
+            "--out",
+            &s(&fx.out()),
+            "--max-size",
+            size,
+        ])
+    };
+    let (code, _, err) = create("315K");
+    assert_eq!(code, 2, "{err}");
+    let k: u64 = err
+        .split("use --max-size ")
+        .nth(1)
+        .and_then(|t| t.split("K or more").next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("no suggestion in {err}"));
+    let (code, so, err) = create(&format!("{k}K"));
+    assert_eq!(code, 0, "{k}K: {so}\n{err}");
+}
+
+#[test]
+fn the_exclude_hint_quotes_a_name_with_a_space() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("Spaced");
+    std::fs::create_dir_all(input.join("textures")).unwrap();
+    std::fs::write(input.join(r"textures\rock wall.dds"), noise(5_000, 4)).unwrap();
+    let (code, _, err) = run(&[
+        "create",
+        &s(&input),
+        "--out",
+        &s(&fx.out()),
+        "--max-size",
+        "1K",
+    ]);
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.contains(r#"--exclude "textures\rock wall.dds""#),
+        "{err}"
+    );
+}
+
+#[test]
+fn the_exclude_hint_never_inlines_a_name_a_shell_would_evaluate() {
+    for (i, name) in ["wall$(1+1).dds", "wall`x.dds", "wall%PATH%.dds", "it's.dds"]
+        .into_iter()
+        .enumerate()
+    {
+        let fx = Fx::new();
+        let input = fx.dir.path().join(format!("Shell{i}"));
+        std::fs::create_dir_all(input.join("textures")).unwrap();
+        std::fs::write(input.join("textures").join(name), noise(5_000, 4)).unwrap();
+        let (code, _, err) = run(&[
+            "create",
+            &s(&input),
+            "--out",
+            &s(&fx.out()),
+            "--max-size",
+            "1K",
+        ]);
+        assert_eq!(code, 2, "{name}: {err}");
+        // Stored names are lower case.
+        let name = name.to_ascii_lowercase();
+        assert!(err.contains(&name), "the message names the file: {err}");
+        let hint = err.rsplit("use --max-size ").next().unwrap().trim_end();
+        assert!(
+            hint.ends_with("K or more, or exclude that file with --exclude"),
+            "{name}: {err}"
+        );
+        assert!(!hint.contains(&name), "{name}: {err}");
+    }
+}
+
+#[test]
 fn create_then_extract_gives_the_files_back() {
     let fx = Fx::new();
     let (input, files) = mod_input(&fx);
@@ -871,6 +991,61 @@ fn create_exclude_leaves_files_loose() {
     assert!(listed
         .iter()
         .all(|n| !n.ends_with(".pex") && !n.ends_with(".fuz")));
+}
+
+/// A folder shaped like the `archives` driver fixture's `pack\mixed`: files in `textures`, `source` and four other
+/// folders, and `readme.txt` at the root.
+fn mixed_input(fx: &Fx) -> PathBuf {
+    let input = fx.dir.path().join("mixed");
+    for n in [
+        r"meshes\arch\wall.nif",
+        r"textures\arch\wall.dds",
+        r"textures\notes.psd",
+        r"sound\fx\hit.wav",
+        r"scripts\a.pex",
+        r"interface\thismodsupports.json",
+        r"source\art.psd",
+        r"source\keep.txt",
+        "readme.txt",
+    ] {
+        let p = input.join(n);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, noise(200, 7)).unwrap();
+    }
+    input
+}
+
+#[test]
+fn a_rule_that_matches_nothing_warns_and_exits_0() {
+    let fx = Fx::new();
+    let input = mixed_input(&fx);
+    let want = r#"sdc: warning: Exclude rule "textures" matched no file in a sub-folder; for a folder, write textures\**"#;
+    let (code, so, err) = run(&[
+        "create",
+        &s(&input),
+        "--out",
+        &s(&fx.out()),
+        "--exclude",
+        "textures",
+    ]);
+    assert_eq!(code, 0, "{so}\n{err}");
+    assert!(err.lines().any(|l| l == want), "{err}");
+
+    let out2 = fx.dir.path().join("out2");
+    let (code, so, err) = run(&[
+        "create",
+        &s(&input),
+        "--out",
+        &s(&out2),
+        "--exclude",
+        "**",
+        "--exclude",
+        "zzz",
+    ]);
+    assert_eq!(code, 2, "{so}\n{err}");
+    assert!(err.contains("nothing to pack"), "{err}");
+    let zzz = r#"sdc: warning: Exclude rule "zzz" matched no file in a sub-folder"#;
+    assert!(err.lines().any(|l| l == zzz), "{err}");
 }
 
 #[test]

@@ -13,12 +13,220 @@ use sdc_gui::model::AppModel;
 use sdc_gui::settings::GuiSettings;
 use std::collections::VecDeque;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 pub type Fixture = fn(&Path) -> AppModel;
 
-pub const FIXTURES: &[(&str, Fixture)] = &[("demo", demo_opened), ("helpers", helpers_opened)];
+pub const FIXTURES: &[(&str, Fixture)] = &[
+    ("demo", demo_opened),
+    ("helpers", helpers_opened),
+    ("archives", archives_opened),
+];
+
+#[allow(
+    dead_code,
+    reason = "the shared archive builder offers more helpers than this fixture uses"
+)]
+#[path = "../../../vfs/tests/common/mod.rs"]
+mod bsa_fixture;
+
+/// A folder of real `.bsa` files that `archives_files` copies into `bsa/`; only `ui_drive`'s `main` sets it.
+static REAL_ARCHIVES: OnceLock<PathBuf> = OnceLock::new();
+
+/// Names the folder whose `.bsa` files the `archives` fixture copies in (it is only read). Set once, before a fixture
+/// starts.
+#[allow(
+    dead_code,
+    reason = "only tests/ui_drive/main.rs calls it; ui_proof includes this file too"
+)]
+pub fn set_real_archives(dir: PathBuf) {
+    let _ = REAL_ARCHIVES.set(dir);
+}
+
+/// Writes the `archives` fixture's generated files (not the demo project) into a new folder `dir`, for the CLI.
+/// Fails when `dir` already exists, so it never writes over a file and two runs never share a folder.
+pub fn export_crafted(dir: &Path) -> std::io::Result<()> {
+    export_with(dir, REAL_ARCHIVES.get().map(PathBuf::as_path))
+}
+
+pub fn export_with(dir: &Path, real: Option<&Path>) -> std::io::Result<()> {
+    std::fs::create_dir(dir)?;
+    archives_files(dir, real).inspect_err(|_| {
+        // only the folder created just above: a refused (existing) folder returned before this
+        let _ = std::fs::remove_dir_all(dir);
+    })
+}
+
+/// What a driver run does with `SDC_ARCHIVES_BSA` and `SDC_ARCHIVES_CRAFTED` (`main` reads them and passes the values).
+#[derive(Debug, PartialEq, Eq)]
+pub struct ArchivesEnv {
+    pub bsa: Option<PathBuf>,
+    pub crafted: Option<PathBuf>,
+}
+
+/// Only a run of the `archives` fixture uses the variables; any other fixture ignores them, so a variable left set in
+/// the shell cannot fail or export from a `demo` run.
+pub fn archives_env_plan(
+    fixture: &str,
+    bsa: Option<std::ffi::OsString>,
+    crafted: Option<std::ffi::OsString>,
+) -> ArchivesEnv {
+    let on = fixture == "archives";
+    ArchivesEnv {
+        bsa: bsa.filter(|_| on).map(PathBuf::from),
+        crafted: crafted.filter(|_| on).map(PathBuf::from),
+    }
+}
+
+/// The demo project plus the Archives page's inputs: archives in `bsa/`, folders to pack in `pack/`, a destination that
+/// already holds files in `dest_existing/` and an empty `out/`. A separate fixture because changing `demo` would move
+/// every count the goals pin (Note HN8).
+fn archives_opened(dir: &Path) -> AppModel {
+    archives_files(dir, REAL_ARCHIVES.get().map(PathBuf::as_path))
+        .unwrap_or_else(|e| panic!("the archives fixture: {e}"));
+    demo_opened(dir)
+}
+
+/// Writes the generated files. A write error stops the later writes and is returned, naming the path.
+fn archives_files(dir: &Path, real: Option<&Path>) -> std::io::Result<()> {
+    use bsa_fixture::{build, compressible, noise, Rec};
+    let failed = std::cell::RefCell::new(None);
+    let put = |rel: &str, bytes: &[u8]| {
+        if failed.borrow().is_some() {
+            return;
+        }
+        let p = dir.join(rel);
+        let r = std::fs::create_dir_all(p.parent().expect("a relative path with a folder"))
+            .and_then(|()| std::fs::write(&p, bytes));
+        if let Err(e) = r {
+            *failed.borrow_mut() = Some(std::io::Error::new(
+                e.kind(),
+                format!("{}: {e}", p.display()),
+            ));
+        }
+    };
+    std::fs::create_dir_all(dir.join("bsa"))?;
+    if let Some(src) = real {
+        for e in std::fs::read_dir(src)
+            .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", src.display())))?
+            .flatten()
+        {
+            if e.path().extension().is_some_and(|x| x == "bsa") {
+                std::fs::copy(e.path(), dir.join("bsa").join(e.file_name())).map_err(|x| {
+                    std::io::Error::new(x.kind(), format!("{}: {x}", e.path().display()))
+                })?;
+            }
+        }
+    }
+    // 7 files like `doc_shots::archives_view`'s StoneWork.bsa: textures LZ4, the rest stored
+    let clean: [(&str, &str, usize); 7] = [
+        ("meshes\\arch", "wall.nif", 3100),
+        ("textures\\arch", "wall.dds", 44_000),
+        ("textures\\arch", "wall_n.dds", 44_000),
+        ("textures\\plants", "fern.dds", 22_000),
+        ("scripts", "a.pex", 700),
+        ("scripts", "b.pex", 900),
+        ("interface", "menu.swf", 1200),
+    ];
+    let clean_data: Vec<Vec<u8>> = clean
+        .iter()
+        .enumerate()
+        .map(|(i, (f, _, len))| {
+            if f.starts_with("textures") {
+                compressible(*len, i as u64 + 1)
+            } else {
+                noise(*len, i as u64 + 1)
+            }
+        })
+        .collect();
+    let clean_recs: Vec<Rec> = clean
+        .iter()
+        .zip(&clean_data)
+        .map(|((f, n, _), data)| Rec {
+            folder: f.as_bytes(),
+            file: n.as_bytes(),
+            data,
+            lz4: f.starts_with("textures"),
+        })
+        .collect();
+    put("bsa/clean.bsa", &build(&clean_recs, true, false, 0x3));
+    let d = b"payload-0123456789";
+    let uni = "\u{dc}n\u{ef}c\u{f6}d\u{e9}_\u{65e5}\u{672c}.dds";
+    let names: Vec<(&[u8], &[u8])> = vec![
+        (b"textures", b"ok.dds"),
+        (b"..\\..\\escape", b"evil.txt"),
+        (b"textures\\..\\..\\up", b"evil2.txt"),
+        (b"C:\\abs", b"abs.txt"),
+        (b"\\rooted", b"r.txt"),
+        (b"textures\\dev", b"CON.dds"),
+        (b"textures\\dev", b"nul"),
+        (b"textures\\dev", b"trail. "),
+        (b"textures\\dot.", b"x.dds"),
+        (b"textures\\dev", b"a:stream.dds"),
+        (b"textures\\Case", b"File.dds"),
+        (b"textures\\case", b"file.dds"),
+        (b"textures\\dup", b"same.dds"),
+        (b"textures\\dup", b"same.dds"),
+        (b"textures\\uni", uni.as_bytes()),
+        (b"textures\\uni", b"caf\xE9.dds"),
+        (b"textures/fwd", b"slash.dds"),
+        (b"", b"rootfile.txt"),
+        (b"textures\\sep", b"a\\..\\..\\..\\b.txt"),
+        (b"textures\\sep", b".."),
+        (b"textures\\q", b"what?.dds"),
+    ];
+    let recs: Vec<Rec> = names
+        .iter()
+        .map(|(f, n)| Rec {
+            folder: f,
+            file: n,
+            data: d,
+            lz4: false,
+        })
+        .collect();
+    put("bsa/hostile.bsa", &build(&recs, false, false, 0x2));
+    put("bsa/notabsa.bsa", b"this is not an archive");
+    put("bsa/empty.bsa", &build(&[], true, false, 0));
+    std::fs::create_dir_all(dir.join("pack/empty"))?;
+    std::fs::create_dir_all(dir.join("out"))?;
+    for i in 0..3u64 {
+        put(
+            &format!("pack/texonly/textures/big{i}.dds"),
+            &noise(300_000, i + 1),
+        );
+    }
+    put("pack/mixed/meshes/arch/wall.nif", &noise(4000, 11));
+    put(
+        "pack/mixed/textures/arch/wall.dds",
+        &compressible(90_000, 12),
+    );
+    put(
+        "pack/mixed/textures/arch/wall_n.dds",
+        &compressible(90_000, 13),
+    );
+    put(
+        &format!("pack/mixed/textures/arch/{uni}"),
+        &compressible(9_000, 14),
+    );
+    put("pack/mixed/sound/fx/hit.wav", &compressible(5000, 15));
+    put("pack/mixed/scripts/a.pex", &noise(700, 16));
+    put("pack/mixed/interface/thismodsupports.json", b"{}");
+    put("pack/mixed/source/art.psd", &noise(2000, 17));
+    put("pack/mixed/source/keep.txt", b"keep me");
+    put("pack/mixed/readme.txt", b"root level file");
+    put("pack/mixed/textures/notes.psd", &noise(500, 18));
+    // a destination that already holds archives and a plugin nobody recorded
+    put("dest_existing/mixed.bsa", b"someone else's archive");
+    put("dest_existing/mixed1.bsa", b"stale numbered archive");
+    put(
+        "dest_existing/mixed - Textures.bsa",
+        b"stale textures archive",
+    );
+    put("dest_existing/mixed.esp", b"someone else's plugin");
+    put("dest_existing/mixed1.esp", b"stale numbered plugin");
+    failed.into_inner().map_or(Ok(()), Err)
+}
 
 /// Answers file dialogs from a queue; an empty queue is Cancel. `asked` records every dialog and its answer.
 #[derive(Default)]

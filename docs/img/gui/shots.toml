@@ -189,6 +189,12 @@ scenario = "archives_view"
 used_by = ["GUI-Main-Window.md"]
 
 [[shot]]
+id = "archives-result"
+page = "GUI-Main-Window"
+scenario = "archives_result"
+used_by = ["GUI-Main-Window.md"]
+
+[[shot]]
 id = "archives-create"
 page = "GUI-Main-Window"
 scenario = "archives_create"

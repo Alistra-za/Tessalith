@@ -5,7 +5,8 @@ mod publish;
 mod record;
 
 use crate::archive::{
-    check_exclude, exclude_key, excluded, file_flags, is_texture, stored_by_rule, Mode, Seen,
+    check_exclude, exclude_key, file_flags, is_texture, stored_by_rule, Decision, LeftOut, Mode,
+    RuleHits, Seen,
 };
 use crate::bsa::MAX_ENTRY;
 use crate::bsa_write::{
@@ -300,6 +301,8 @@ pub struct ForeignFile {
 pub struct CreateReport {
     pub pack: PackReport,
     pub replaced: Vec<String>,
+    /// The eligible files the run's rules and picks left out.
+    pub left_out: LeftOut,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -334,8 +337,14 @@ impl CreateReport {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CreateError {
+    /// `warnings` are the rule warnings (`RuleHits::unmatched`); `left_out` counts as `CreateReport::left_out` does.
     #[error("{}", nothing_text(input, loose))]
-    NothingToPack { input: PathBuf, loose: Vec<Loose> },
+    NothingToPack {
+        input: PathBuf,
+        loose: Vec<Loose>,
+        warnings: Vec<String>,
+        left_out: LeftOut,
+    },
     #[error("{}", foreign_text(.0))]
     Foreign(Vec<ForeignFile>),
     #[error("{}", declined_text(.0))]
@@ -411,6 +420,17 @@ fn create_text(e: &PackError) -> String {
     }
 }
 
+/// The cap a file that failed `PackError::TooBig` as `packed` bytes needs so that no slot it could land in refuses it.
+/// A higher cap can send a texture to a textures archive, which embeds its name (length byte + path); `packed` already
+/// holds that when the failed slot was one, so a texture's figure may be 1 + name bytes high, never low.
+pub fn too_big_needs(name: &str, packed: u64) -> u64 {
+    if is_texture(name) {
+        packed + 1 + name.len() as u64
+    } else {
+        packed
+    }
+}
+
 fn create_pack_text(e: &PackError, show_empty: bool) -> String {
     let done = |written: &[_]| {
         if show_empty || !written.is_empty() {
@@ -447,6 +467,12 @@ fn create_pack_text(e: &PackError, show_empty: bool) -> String {
                     k.display()
                 ))
                 .unwrap_or_default(),
+        ),
+        PackError::TooBig { name, packed, cap } => format!(
+            "{name} needs {} on its own, more than the largest archive allowed ({}). No archive was written. \
+             Raise the largest archive size or leave that file out.",
+            size_text(too_big_needs(name, *packed)),
+            size_text(*cap),
         ),
         e => e.to_string(),
     }
@@ -680,13 +706,15 @@ pub(crate) enum Recipe {
     Create(Mode),
 }
 
-/// Create's exclude rules, exceptions and picked files, each already checked and keyed (`archive::exclude_key`).
-/// Empty for Pack.
+/// Create's exclude rules, exceptions and picked files, each already checked and keyed (`archive::exclude_key`), and
+/// the rules as given, for the run's warnings. Empty for Pack.
 #[derive(Default)]
 struct Excludes {
     rules: Vec<String>,
     except: Vec<String>,
     files: Vec<String>,
+    given_rules: Vec<String>,
+    given_except: Vec<String>,
 }
 
 /// One run: the fields of `PackOptions` or `CreateOptions`, and the recipe.
@@ -742,6 +770,8 @@ impl Job {
                 rules: rules(&o.exclude)?,
                 except: rules(&o.exclude_except)?,
                 files,
+                given_rules: o.exclude.clone(),
+                given_except: o.exclude_except.clone(),
             },
         })
     }
@@ -1031,7 +1061,7 @@ impl From<TestHooks> for Hooks {
     }
 }
 
-/// Errors from the shared pipeline and from Create's consent and recovery steps.
+/// Errors from the shared pipeline and from Create's own steps: consent, recovery and an empty run.
 #[derive(Debug)]
 enum Stop {
     Pack(PackError),
@@ -1053,7 +1083,7 @@ impl From<PackError> for Stop {
 fn pack_result(r: Result<CreateReport, Stop>) -> Result<PackReport, PackError> {
     r.map(|r| r.pack).map_err(|s| match s {
         Stop::Pack(e) => e,
-        Stop::Create(_) => unreachable!("only Create asks about archives"),
+        Stop::Create(_) => unreachable!("only a Create run makes a Create error"),
     })
 }
 
@@ -1061,9 +1091,6 @@ fn create_result(r: Result<CreateReport, Stop>) -> Result<CreateReport, CreateEr
     match r {
         Ok(report) => Ok(report),
         Err(Stop::Create(e)) => Err(e),
-        Err(Stop::Pack(PackError::NothingToPack { input, loose })) => {
-            Err(CreateError::NothingToPack { input, loose })
-        }
         Err(Stop::Pack(e)) => Err(CreateError::Pack(e)),
     }
 }
@@ -1283,11 +1310,7 @@ fn pack_impl(
     }
     hooks.at(Step::AfterWalk, &dirs.sdc);
     if walk.files.is_empty() {
-        return Err(PackError::NothingToPack {
-            input,
-            loose: walk.loose,
-        }
-        .into());
+        return Err(nothing_to_pack(job.recipe, input, walk));
     }
 
     // Only earlier runs' markers can authorize cleanup before this run claims its staging names.
@@ -1376,11 +1399,7 @@ fn pack_impl(
     }
 
     if fill.packed == 0 {
-        return Err(PackError::NothingToPack {
-            input,
-            loose: walk.loose,
-        }
-        .into());
+        return Err(nothing_to_pack(job.recipe, input, walk));
     }
     let packed_bytes = fill.packed_bytes;
     let mut archives = fill.done;
@@ -1572,7 +1591,11 @@ fn pack_impl(
         }
     };
 
-    let mut warnings = Vec::new();
+    // Rule warnings lead: the person acts on them before rerunning. Pack has none.
+    let mut warnings = walk
+        .hits
+        .as_ref()
+        .map_or_else(Vec::new, RuleHits::unmatched);
     for (folder, names) in &leftovers {
         warnings.push(format!(
             "kept by an interrupted Pack in {}: {}; check them before deleting",
@@ -1622,7 +1645,29 @@ fn pack_impl(
             warnings,
         },
         replaced: published.replaced,
+        left_out: walk.left_out,
     })
+}
+
+/// The empty-run error: Pack's as it always was; Create's with the rule warnings and the left-out counts.
+fn nothing_to_pack(recipe: Recipe, input: PathBuf, walk: Walk) -> Stop {
+    match recipe {
+        Recipe::Pack => PackError::NothingToPack {
+            input,
+            loose: walk.loose,
+        }
+        .into(),
+        Recipe::Create(_) => CreateError::NothingToPack {
+            input,
+            loose: walk.loose,
+            warnings: walk
+                .hits
+                .as_ref()
+                .map_or_else(Vec::new, RuleHits::unmatched),
+            left_out: walk.left_out,
+        }
+        .into(),
+    }
 }
 
 type Ask<'a> = dyn FnMut(&[ForeignFile]) -> bool + 'a;
@@ -2325,12 +2370,15 @@ struct Walk {
     /// In fill order (`fill_order`).
     files: Vec<Candidate>,
     loose: Vec<Loose>,
+    /// Create's rule counts over the files `classify` accepted; `None` for Pack, which has no rules.
+    hits: Option<RuleHits>,
+    left_out: LeftOut,
 }
 
-/// Lists `input`: files to pack (by the recipe's `classify`, then Create's exclude rules) and loose files with their
-/// reasons. `_sdc` folders and a destination inside the input are skipped silently, and so are links: the walk does
-/// not go into a linked folder or junction, and a link is never a candidate. `outputs` (the record, when the
-/// destination is the input) names Pack's own files at the top.
+/// Lists `input`: files to pack (by the recipe's `classify`, then Create's exclude rules, counted in `hits` and
+/// `left_out`) and loose files with their reasons. `_sdc` folders and a destination inside the input are skipped
+/// silently, and so are links: the walk does not go into a linked folder or junction, and a link is never a
+/// candidate. `outputs` (the record, when the destination is the input) names Pack's own files at the top.
 fn walk(
     job: &Job,
     input: &Path,
@@ -2343,6 +2391,10 @@ fn walk(
     let dest_key = path_key(dest);
     let mut files = Vec::new();
     let mut loose = Vec::new();
+    let x = &job.excludes;
+    let mut hits = matches!(job.recipe, Recipe::Create(_))
+        .then(|| RuleHits::new(&x.given_rules, &x.given_except));
+    let mut left_out = LeftOut::default();
     let entries = walkdir::WalkDir::new(input)
         .sort_by_file_name()
         .into_iter()
@@ -2376,33 +2428,176 @@ fn walk(
         })?;
         match classify(job.recipe, &rel, input_is_textures, size.len(), max_entry) {
             // A stored name is already its own exclude key (`\`-joined, ASCII-lowercased, checked by `check_name`);
-            // the rules run after the walk-time refusals and before any read. Pack's lists are empty.
-            Ok(name)
-                if excluded(
-                    &job.excludes.rules,
-                    &job.excludes.except,
-                    &job.excludes.files,
-                    &name,
-                ) =>
-            {
-                loose.push(Loose {
+            // the rules run after the walk-time refusals and before any read. Pack runs none.
+            Ok(name) => match hits.as_mut().map_or(Decision::Keep, |h| {
+                h.decide(&x.rules, &x.except, &x.files, &name)
+            }) {
+                Decision::Keep => files.push(Candidate {
+                    path: e.into_path(),
                     rel,
-                    reason: LooseReason::Excluded,
-                })
-            }
-            Ok(name) => files.push(Candidate {
-                path: e.into_path(),
-                rel,
-                name,
-                size: size.len(),
-            }),
+                    name,
+                    size: size.len(),
+                }),
+                out => {
+                    if out == Decision::Picked {
+                        left_out.picked += 1;
+                    } else {
+                        left_out.by_pattern += 1;
+                    }
+                    loose.push(Loose {
+                        rel,
+                        reason: LooseReason::Excluded,
+                    })
+                }
+            },
             Err(reason) => loose.push(Loose { rel, reason }),
         }
     }
     Ok(Walk {
         files: fill_order(job.recipe, files, &mut loose),
         loose,
+        hits,
+        left_out,
     })
+}
+
+/// What Create would do with each regular file of its folder, counted only (Note IM5). Advisory: a run never reads
+/// it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Survey {
+    /// Handed to packing; a file the archive layout later refuses is still counted.
+    pub eligible: usize,
+    /// Regular files directly in the input, Tessalith's earlier outputs included when the destination is the input.
+    pub at_root: usize,
+    /// Left out by Exclude rules (not saved by an Except rule).
+    pub by_pattern: usize,
+    /// Left out because they were picked.
+    pub picked: usize,
+    /// Left loose for their name, the reader limit or a duplicate stored name.
+    pub refused: usize,
+    pub hits: RuleHits,
+}
+
+/// Create's walk, counted only: its own `ReadDir` stack, no sort, no candidate list, no read, no lock, no record, no
+/// write. `cancelled` is called before each entry is read; `progress` gets the entries seen, every 256 and once at
+/// the end. A bad rule is `Usage`, as in a run.
+pub fn survey(
+    opts: &CreateOptions,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    progress: &mut dyn FnMut(usize),
+) -> Result<Survey, PackError> {
+    survey_impl(opts, cancelled, progress, &mut |_| {})
+}
+
+/// `survey` that shows `read` each entry as it is taken from its folder, for tests.
+#[cfg(feature = "fault-inject")]
+#[doc(hidden)]
+pub fn survey_with_hooks(
+    opts: &CreateOptions,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    progress: &mut dyn FnMut(usize),
+    read: &mut dyn FnMut(&std::fs::DirEntry),
+) -> Result<Survey, PackError> {
+    survey_impl(opts, cancelled, progress, read)
+}
+
+/// The next entry of `folder`, shown to `read` in the same step that takes it, so a test sees every entry the survey
+/// takes, wherever a cancel check sits after it.
+fn next_entry(
+    folder: &mut std::fs::ReadDir,
+    read: &mut dyn FnMut(&std::fs::DirEntry),
+) -> Option<io::Result<std::fs::DirEntry>> {
+    let e = folder.next();
+    if let Some(Ok(e)) = &e {
+        read(e);
+    }
+    e
+}
+
+/// `walk`'s skips and decisions for Create, on an explicit stack of open folders: `walkdir` reads the rest of its
+/// oldest open folder into memory once more than 10 are open, which a cancel cannot interrupt (Note IM5). Unlike a
+/// run, it neither refuses a destination inside the input (it skips it, as `walk` does) nor reads the record, so
+/// earlier outputs at the top of the input count in `at_root`.
+fn survey_impl(
+    opts: &CreateOptions,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    progress: &mut dyn FnMut(usize),
+    read: &mut dyn FnMut(&std::fs::DirEntry),
+) -> Result<Survey, PackError> {
+    let job = Job::create(opts)?;
+    let input = match std::fs::metadata(&job.input) {
+        Ok(m) if m.is_dir() => canon(&job.input).map_err(io_at(&job.input))?,
+        Ok(_) => {
+            return Err(PackError::Usage(format!(
+                "{} is not a folder",
+                job.input.display()
+            )))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(PackError::Usage(format!(
+                "{} does not exist",
+                job.input.display()
+            )))
+        }
+        Err(e) => return Err(io_at(&job.input)(e)),
+    };
+    let dest = resolve(&job.dest).map_err(io_at(&job.dest))?;
+    let skip_dest = !same_path(&dest, &input) && within(&dest, &input);
+    let dest_key = path_key(&dest);
+    let x = &job.excludes;
+    let mut s = Survey {
+        hits: RuleHits::new(&x.given_rules, &x.given_except),
+        ..Survey::default()
+    };
+    let mut names = HashSet::new();
+    let mut seen = 0usize;
+    let first = std::fs::read_dir(&input).map_err(io_at(&input))?;
+    let mut open = vec![(input.clone(), first)];
+    while let Some((at, folder)) = open.last_mut() {
+        if cancelled() {
+            return Err(PackError::Cancelled);
+        }
+        let Some(e) = next_entry(folder, read) else {
+            open.pop();
+            continue;
+        };
+        let e = e.map_err(io_at(at))?;
+        let path = e.path();
+        seen += 1;
+        if seen.is_multiple_of(256) {
+            progress(seen);
+        }
+        // Not followed: a link or junction is neither a folder nor a file here.
+        let kind = e.file_type().map_err(io_at(&path))?;
+        if kind.is_dir() {
+            if !(e.file_name().eq_ignore_ascii_case(SDC)
+                || skip_dest && path_key(&path) == dest_key)
+            {
+                let folder = std::fs::read_dir(&path).map_err(io_at(&path))?;
+                open.push((path, folder));
+            }
+            continue;
+        }
+        if !kind.is_file() {
+            continue;
+        }
+        let size = e.metadata().map_err(io_at(&path))?.len();
+        let rel = path.strip_prefix(&input).unwrap_or(&path);
+        match classify(job.recipe, rel, false, size, MAX_ENTRY) {
+            Ok(name) => match s.hits.decide(&x.rules, &x.except, &x.files, &name) {
+                Decision::Keep if names.insert(name) => s.eligible += 1,
+                Decision::Keep => s.refused += 1,
+                Decision::Picked => s.picked += 1,
+                Decision::Pattern => s.by_pattern += 1,
+            },
+            Err(LooseReason::AtRoot) => s.at_root += 1,
+            Err(_) => s.refused += 1,
+        }
+    }
+    if seen == 0 || !seen.is_multiple_of(256) {
+        progress(seen);
+    }
+    Ok(s)
 }
 
 /// `files` in the recipe's fill order (Pack: by stored name; Create: the files that are not textures by stored name,
@@ -3074,6 +3269,29 @@ mod tests {
         assert_eq!(files, [3, 3, 1]);
         let names: Vec<&str> = r.archives.iter().map(|a| a.file_name.as_str()).collect();
         assert_eq!(names, ["X - Textures.bsa", "X.bsa", "X1 - Textures.bsa"]);
+    }
+
+    #[test]
+    fn pack_walk_keeps_no_rule_accounting_and_create_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("in");
+        std::fs::create_dir_all(input.join("textures")).unwrap();
+        std::fs::write(input.join(r"textures\a.dds"), [1u8; 10]).unwrap();
+        let opts = PackOptions {
+            input: input.clone(),
+            name: "X".into(),
+            dest: dir.path().join("out"),
+            max_size: DEFAULT_MAX_SIZE,
+            keep_main_free: false,
+            loader_plugin: false,
+        };
+        let mut job = Job::pack(&opts);
+        let w = walk(&job, &input, false, &opts.dest, None, MAX_ENTRY).unwrap();
+        assert_eq!(w.files.len(), 1);
+        assert!(w.hits.is_none());
+        job.recipe = Recipe::Create(Mode::Lz4);
+        let w = walk(&job, &input, false, &opts.dest, None, MAX_ENTRY).unwrap();
+        assert!(w.hits.is_some());
     }
 
     /// Files of `on_disk` bytes each, listed with `walked` as their size at the walk.
