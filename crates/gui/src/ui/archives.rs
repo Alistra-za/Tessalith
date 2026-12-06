@@ -3,8 +3,8 @@
 //! file I/O, and draws only the rows on screen.
 use super::pack_dialog::{field_label, loose_rows, path_row, text_row};
 use crate::model::archives::{
-    created_text, ArchivesModel, Browse, CreateDraft, CreateFailure, Job, Mark, Opened, PageTab,
-    RuleRow, SizeCell, EXCEPTED, NO_INPUT, OVERWRITE_FIRST, SIZE_LABEL,
+    created_text, ArchivesModel, Browse, Column, CreateDraft, CreateFailure, Job, Mark, Opened,
+    PageTab, RuleRow, SizeCell, EXCEPTED, NO_INPUT, OVERWRITE_FIRST, SIZE_LABEL,
 };
 use crate::model::export::{fmt_duration, Pace};
 use crate::model::picker::BUSY_HOVER;
@@ -69,9 +69,11 @@ const TREE_MIN: f32 = 160.0;
 const TREE_DEFAULT: f32 = 260.0;
 /// Each tree level's indent.
 const INDENT: f32 = 12.0;
-/// The Size, Packed and Stored as columns.
+/// The Size, Packed and Compressed columns; Compressed holds "not compressed" and its heading with the sort arrow.
 const SIZE_W: f32 = 76.0;
-const STORED_W: f32 = 64.0;
+const COMPRESSED_W: f32 = 112.0;
+/// The Name column's cap: a wide window gives the rest to Folder.
+const NAME_MAX_W: f32 = 480.0;
 /// The Name and Folder columns together keep at least this.
 const NAMES_MIN: f32 = 200.0;
 /// Rule 3.7: room left at the right of a row, so a row never fills its column exactly.
@@ -81,12 +83,12 @@ const DETAILS_SHARE: f32 = 0.4;
 /// The dismiss button's accessible name; it reads "x".
 pub const DISMISS_NAME: &str = "Dismiss result";
 
-/// The width of the Size, Packed and Stored as columns, the four gaps between the five columns, the table's scroll bar
+/// The width of the Size, Packed and Compressed columns, the four gaps between the five columns, the table's scroll bar
 /// (`look::thin_scroll`, which `files` sets) and the row margin.
 fn fixed_width(ui: &egui::Ui) -> f32 {
     let gap = ui.spacing().item_spacing.x;
     let bar = crate::look::thin_scroll().allocated_width();
-    2.0 * SIZE_W + STORED_W + 4.0 * gap + bar + ROW_MARGIN
+    2.0 * SIZE_W + COMPRESSED_W + 4.0 * gap + bar + ROW_MARGIN
 }
 
 /// Rule 2.3: what the file table keeps beside the tree, so every column keeps its minimum: the columns, and the central
@@ -101,6 +103,7 @@ enum Act {
     Pick,
     Folder(Option<usize>),
     Click(usize, bool, bool),
+    Sort(Column),
     /// The Extract click, with the scope it was drawn with.
     Extract(Scope),
     PickExtractDest,
@@ -202,6 +205,7 @@ fn apply(ui: &egui::Ui, m: &mut ArchivesModel, act: Option<Act>) {
         }
         Some(Act::Folder(row)) => m.select_folder(row),
         Some(Act::Click(item, ctrl, shift)) => m.click_row(item, ctrl, shift),
+        Some(Act::Sort(column)) => m.sort_by_column(column),
         Some(Act::Extract(scope)) => m.request_extract(scope),
         Some(Act::PickExtractDest) => {
             m.pick_extract_folder(ui.ctx());
@@ -1015,6 +1019,24 @@ fn tree(ui: &mut egui::Ui, o: &Opened, act: &mut Option<Act>) {
         });
 }
 
+/// The part of `folder` below the selected tree folder (all of it with none selected); empty for a file directly in it.
+/// A tree path and the folders below it are cut at the same byte offsets (`game_path` keeps them).
+fn below_selection<'a>(o: &Opened, folder: &'a str) -> &'a str {
+    let cut = o.folder.map_or(0, |f| o.tree[f].path.len());
+    folder
+        .get(cut..)
+        .map_or("", |s| s.trim_start_matches(['\\', '/']))
+}
+
+/// Whether `text` in `style`'s font is wider than `width`. Laid out only for the hovered row.
+fn is_cut(ui: &egui::Ui, text: &str, style: egui::TextStyle, width: f32) -> bool {
+    let font = style.resolve(ui.style());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER);
+    galley.size().x > width
+}
+
 /// The filter box, then the table of the rows on screen.
 fn files(ui: &mut egui::Ui, o: &mut Opened, act: &mut Option<Act>, filter: &mut Option<String>) {
     ui.spacing_mut().scroll = crate::look::thin_scroll();
@@ -1034,14 +1056,27 @@ fn files(ui: &mut egui::Ui, o: &mut Opened, act: &mut Option<Act>, filter: &mut 
         o.filter = text;
     }
     let flexible = (ui.available_width() - fixed_width(ui)).max(NAMES_MIN);
-    let (name_w, folder_w) = (flexible * 0.55, flexible * 0.45);
-    let widths = [name_w, folder_w, SIZE_W, SIZE_W, STORED_W];
+    let name_w = (flexible * 0.55).min(NAME_MAX_W);
+    let folder_w = flexible - name_w;
+    let widths = [name_w, folder_w, SIZE_W, SIZE_W, COMPRESSED_W];
     ui.horizontal(|ui| {
-        for (w, title) in widths
-            .into_iter()
-            .zip(["Name", "Folder", "Size", "Packed", "Stored as"])
-        {
-            cell(ui, w, |ui| ui.strong(title));
+        for (c, w) in Column::ALL.into_iter().zip(widths) {
+            let b = cell(ui, w, |ui| {
+                let text = (
+                    egui::RichText::new(o.heading(c)).strong(),
+                    egui::Atom::grow(),
+                );
+                ui.add(
+                    egui::Button::new(text)
+                        .frame(false)
+                        .truncate()
+                        .min_size(egui::vec2(ui.available_width(), 0.0)),
+                )
+            });
+            b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, c.sort_name()));
+            if b.clicked() {
+                *act = Some(Act::Sort(c));
+            }
         }
     });
     let row_h = ui.spacing().interact_size.y;
@@ -1082,11 +1117,26 @@ fn files(ui: &mut egui::Ui, o: &mut Opened, act: &mut Option<Act>, filter: &mut 
                                 o.archive.stored_name(i),
                             )
                         });
+                        let pad = 2.0 * ui.spacing().button_padding.x;
+                        if b.hovered()
+                            && is_cut(ui, &item.name, egui::TextStyle::Button, name_w - pad)
+                        {
+                            b.clone().on_hover_text(o.archive.stored_name(i));
+                        }
                         let clicked = b.clicked();
+                        let full = folders[item.folder as usize].as_str();
+                        let mut folder_cell = egui::Rect::NOTHING;
                         cell(ui, folder_w, |ui| {
-                            ui.add(
-                                egui::Label::new(folders[item.folder as usize].as_str()).truncate(),
-                            )
+                            folder_cell = ui.max_rect();
+                            let shown = below_selection(o, full);
+                            let r = ui.add(
+                                egui::Label::new(shown)
+                                    .truncate()
+                                    .show_tooltip_when_elided(false),
+                            );
+                            if r.hovered() && is_cut(ui, shown, egui::TextStyle::Body, folder_w) {
+                                r.on_hover_text(o.archive.stored_name(i));
+                            }
                         });
                         let human = crate::model::out_size::human;
                         let picks: [fn(vfs::archive::Sizes) -> u64; 2] =
@@ -1104,15 +1154,28 @@ fn files(ui: &mut egui::Ui, o: &mut Opened, act: &mut Option<Act>, filter: &mut 
                                 }
                             });
                         }
-                        cell(ui, STORED_W, |ui| {
-                            ui.label(if item.compressed { "LZ4" } else { "as is" })
+                        cell(ui, COMPRESSED_W, |ui| {
+                            ui.label(if item.compressed {
+                                "LZ4"
+                            } else {
+                                "not compressed"
+                            })
                         });
-                        clicked
+                        (clicked, folder_cell)
                     })
                 });
-                if row.inner.inner || row.response.clicked() {
+                let (clicked, folder_cell) = row.inner.inner;
+                if clicked || row.response.clicked() {
                     let mods = ui.input(|input| input.modifiers);
                     *act = Some(Act::Click(i, mods.command, mods.shift));
+                }
+                // A double-click on the Folder cell enters that folder.
+                if row.response.double_clicked()
+                    && ui
+                        .input(|input| input.pointer.interact_pos())
+                        .is_some_and(|p| folder_cell.contains(p))
+                {
+                    *act = Some(Act::Folder(Some(o.folder_row(i))));
                 }
             }
         });

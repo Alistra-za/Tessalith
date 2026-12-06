@@ -877,6 +877,61 @@ fn folder_text(label: &str, files: usize) -> String {
     format!("{label} · {}", plural(files, "file", "files"))
 }
 
+/// A column of the file table; a heading sorts by it (Note IN10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Column {
+    Name,
+    Folder,
+    Size,
+    Packed,
+    Compressed,
+}
+
+impl Column {
+    pub const ALL: [Column; 5] = [
+        Column::Name,
+        Column::Folder,
+        Column::Size,
+        Column::Packed,
+        Column::Compressed,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Column::Name => "Name",
+            Column::Folder => "Folder",
+            Column::Size => "Size",
+            Column::Packed => "Packed",
+            Column::Compressed => "Compressed",
+        }
+    }
+
+    /// The heading button's accessible name.
+    pub fn sort_name(self) -> &'static str {
+        match self {
+            Column::Name => "Sort by Name",
+            Column::Folder => "Sort by Folder",
+            Column::Size => "Sort by Size",
+            Column::Packed => "Sort by Packed",
+            Column::Compressed => "Sort by Compressed",
+        }
+    }
+
+    /// A first click sorts the columns that rank (sizes, LZ4) from the top.
+    fn starts_descending(self) -> bool {
+        matches!(self, Column::Size | Column::Packed | Column::Compressed)
+    }
+}
+
+/// The five heading texts: the title, with ▲ (ascending) or ▼ after the sorted column's.
+fn headings_for((sorted, descending): (Column, bool)) -> [String; 5] {
+    Column::ALL.map(|c| match (c == sorted, descending) {
+        (false, _) => c.title().to_string(),
+        (true, false) => format!("{} ▲", c.title()),
+        (true, true) => format!("{} ▼", c.title()),
+    })
+}
+
 /// An archive on the page, with what the view derives from it.
 pub struct Opened {
     pub archive: Arc<Archive>,
@@ -911,6 +966,14 @@ pub struct Opened {
     selected_builds: u64,
     /// Where a Shift+click range starts.
     anchor: Option<usize>,
+    /// The sorted column and whether it runs descending; `(Name, false)` is the archive's name order.
+    pub sort: (Column, bool),
+    /// Per item: its place in the name order, which breaks every tie.
+    rank: Vec<usize>,
+    /// By `Column::ALL`, built when the sort changes.
+    heads: [String; 5],
+    /// A block of sizes landed since the rows were last ordered.
+    sizes_landed: bool,
     /// What the one Extract button writes and says, rebuilt when the selection, filter, folder or archive changes.
     extract: ExtractPlan,
     /// `<archive stem> extracted` beside the archive: where Extract writes until a folder is chosen.
@@ -1063,6 +1126,10 @@ impl Opened {
             .collect();
         let mut order: Vec<usize> = (0..items.len()).collect();
         order.sort_by(|&a, &b| keys[a].cmp(&keys[b]));
+        let mut rank = vec![0usize; order.len()];
+        for (at, &i) in order.iter().enumerate() {
+            rank[i] = at;
+        }
         let facts = facts_text(&archive);
         let details = details_text(&archive);
         let all_text = folder_text("All folders", items.len());
@@ -1093,6 +1160,10 @@ impl Opened {
             selected_bytes: 0,
             selected_builds: 0,
             anchor: None,
+            sort: (Column::Name, false),
+            rank,
+            heads: headings_for((Column::Name, false)),
+            sizes_landed: false,
             extract: ExtractPlan {
                 scope: None,
                 label: String::new(),
@@ -1139,6 +1210,16 @@ impl Opened {
     /// The items shown, sorted by ASCII-lowercased stored name.
     pub fn rows(&self) -> &[usize] {
         &self.rows
+    }
+
+    /// The tree row of `item`'s folder.
+    pub fn folder_row(&self, item: usize) -> usize {
+        self.item_row[item]
+    }
+
+    /// The heading text of `c`.
+    pub fn heading(&self, c: Column) -> &str {
+        &self.heads[c as usize]
     }
 
     /// How often `rows` was built.
@@ -1194,10 +1275,66 @@ impl Opened {
             })
             .collect();
         self.row_builds += 1;
+        if self.sort != (Column::Name, false) {
+            self.reorder();
+        }
         self.selected.clear();
         self.anchor = None;
         self.sum_selected();
         self.refresh_extract();
+    }
+
+    /// Orders `rows` by the active sort and nothing else: the selection and the anchor are item ids and stay. Sizes
+    /// that are not known sort last in both directions, and every tie falls back to the name order.
+    fn reorder(&mut self) {
+        let (column, descending) = self.sort;
+        let (rank, item_row, sizes) = (&self.rank, &self.item_row, &self.sizes);
+        let items = self.archive.items();
+        let known = |i: usize| match sizes[i] {
+            SizeCell::Ready(s) if column == Column::Packed => Some(s.stored),
+            SizeCell::Ready(s) => Some(s.decoded),
+            _ => None,
+        };
+        self.rows.sort_unstable_by(|&a, &b| {
+            let primary = match column {
+                Column::Name => rank[a].cmp(&rank[b]),
+                Column::Folder => item_row[a].cmp(&item_row[b]),
+                Column::Compressed => items[a].compressed.cmp(&items[b].compressed),
+                Column::Size | Column::Packed => match (known(a), known(b)) {
+                    (Some(x), Some(y)) => x.cmp(&y),
+                    (Some(_), None) => return std::cmp::Ordering::Less,
+                    (None, Some(_)) => return std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                },
+            };
+            let primary = if descending {
+                primary.reverse()
+            } else {
+                primary
+            };
+            primary.then_with(|| rank[a].cmp(&rank[b]))
+        });
+    }
+
+    /// A click on `c`'s heading: the sorted column reverses, another one sorts in its own first direction.
+    fn click_heading(&mut self, c: Column) {
+        self.sort = if self.sort.0 == c {
+            (c, !self.sort.1)
+        } else {
+            (c, c.starts_descending())
+        };
+        self.heads = headings_for(self.sort);
+        self.reorder();
+        self.refresh_extract();
+    }
+
+    /// Sizes landed under a size sort: order the rows once for the whole poll.
+    fn sizes_settled(&mut self) {
+        let landed = std::mem::take(&mut self.sizes_landed);
+        if landed && matches!(self.sort.0, Column::Size | Column::Packed) {
+            self.reorder();
+            self.refresh_extract();
+        }
     }
 
     fn sum_selected(&mut self) {
@@ -1219,6 +1356,7 @@ impl Opened {
             };
             *slot = cell;
             if let SizeCell::Ready(s) = cell {
+                self.sizes_landed = true;
                 if self.selected.contains(&i) {
                     self.selected_bytes += s.decoded;
                 }
@@ -1535,6 +1673,13 @@ impl ArchivesModel {
         }
     }
 
+    /// A click on `c`'s heading (Note IN10).
+    pub fn sort_by_column(&mut self, c: Column) {
+        if let Browse::Open(o) = &mut self.browse {
+            o.click_heading(c);
+        }
+    }
+
     /// Shows the files whose stored name holds `text`, compared as game paths. Clears the selection.
     pub fn set_filter(&mut self, text: String) {
         let Browse::Open(o) = &mut self.browse else {
@@ -1578,6 +1723,15 @@ impl ArchivesModel {
 
     /// Takes this frame's picker answers and worker messages; true when something changed. Runs every frame.
     pub fn poll(&mut self) -> bool {
+        let changed = self.poll_messages();
+        // Once per poll, whichever way the loop ended: a last block and `Done` drain together.
+        if let Browse::Open(o) = &mut self.browse {
+            o.sizes_settled();
+        }
+        changed
+    }
+
+    fn poll_messages(&mut self) -> bool {
         let mut changed = self.poll_job();
         // Answers first, so a newly picked folder is never drawn with the old folder's counts.
         for d in self.picker.take() {

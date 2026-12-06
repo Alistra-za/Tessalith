@@ -97,13 +97,13 @@ The pills *Undecided*, *Warnings*, *Failed* and *Not in a set* show how many tex
 **Archives**, the third header tab, opens a Skyrim SE archive (`.bsa`, version 105) to see what a mod ships and extract files (**Browse and extract**), and packs a folder of your mod into archives (**Create**). Browsing never changes the archive or your project. <!-- D:IL4 -->
 
 1. Click **Open archive…**, or drop a `.bsa` on the window.
-2. Read the facts line: name, files, size, **LZ4** or **not compressed**; hover **Details** for flags. <!-- D:IN9 -->
-3. Click a folder in the tree to list it and everything below it, or type part of a path in the filter. Click a row to select it; **Ctrl** adds one, **Shift** a range. The footer counts the files and the selection's size.
+2. The facts line: name, files, size, **LZ4** or **not compressed**; hover **Details** for flags. <!-- D:IN9 -->
+3. Click a tree folder to list it and everything below it, or type part of a path in the filter. Click a row to select it; **Ctrl** adds one, **Shift** a range. Click a heading to sort, again to reverse; double-click a **Folder** cell to enter it. The footer counts files and selected size. <!-- D:IN10 -->
 4. Click **Extract**; its text says what it writes at once: **Extract 3 files** (selected), **Extract 14 shown** (the filter), **Extract scripts (62 files)** (the clicked folder), else **Extract all 116 files**.
 
 ![The Archives view, the stone folder and two files selected, and the Extract button ready.](../img/gui/GUI-Main-Window/archives-view.png)
 
-The files go to the path after **to**: `<archive name> extracted` beside the archive, or the folder you pick by clicking it (until you quit). **Open folder when done** opens it. With no file shown, **Extract** is grey and says why. <!-- D:IL4,IN8 -->
+The files go to the path after **to**: `<archive name> extracted` beside the archive, or a folder you pick there (until you quit). **Open folder when done** opens it. With no file shown, **Extract** is grey and says why. <!-- D:IL4,IN8 -->
 
 ### Reading the result
 
@@ -111,13 +111,13 @@ The files go to the path after **to**: `<archive name> extracted` beside the arc
 
 The result is a band in the facts line's row: a dot (green done, amber with files left out, red failed or cancelled), one sentence (files **already there**, files **not written**), **Open folder**, a details toggle (**Show 3 files**) and an **x** that clears it. Details open over the table. While a job runs, it is a progress bar with **Cancel** at its right end. <!-- D:IN7 -->
 
-**Cancel** stops before the next [batch](CLI-Reference.md#sdc-bsa-extract) of files; files already written stay. The band says **Cancelled after 64 files**.
+**Cancel** stops before the next [batch](CLI-Reference.md#sdc-bsa-extract) of files (**Cancelled after 64 files**); written files stay.
 
 **Not written** lists each file Tessalith kept off your disk, with its reason: an unsafe name, two entries for one path, a link or folder in the way, or a different file there. `sdc bsa extract` follows [the same rules](CLI-Reference.md#sdc-bsa-extract).
 
-A different file already there is never replaced on its own. **Overwrite 3 files** replaces exactly the listed ones, from the result's archive, only while each still has the size and time Tessalith saw; the details name that archive (**From**) and the folder. A file with an unreadable time isn't offered; `sdc bsa extract --overwrite` replaces it.
+A different file already there is never replaced on its own. **Overwrite 3 files** replaces exactly the listed ones, from the result's archive, only while each still has the size and time Tessalith saw; the details name that archive (**From**) and the folder. An unreadable time isn't offered; `sdc bsa extract --overwrite` replaces it.
 
-**Open folder** opens it in Explorer. Any next job replaces the result, but files listed for **Overwrite** hold the next extract until you overwrite or dismiss them. <!-- D:IN6 --> Closing the window mid-job asks: **Stop and close** or **Keep going**.
+Any next job replaces the result, but files listed for **Overwrite** hold the next extract until you overwrite or dismiss them. <!-- D:IN6 --> Closing the window mid-job asks: **Stop and close** or **Keep going**.
 
 ### Creating archives
 

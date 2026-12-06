@@ -7,7 +7,9 @@ use bsa_fixture::{build, compressible, noise, Rec};
 use eframe::egui::{self, accesskit::Role, Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
-use sdc_gui::model::archives::{ArchivesModel, Browse, Job, Mark, Opened, SizeCell, STOPPED};
+use sdc_gui::model::archives::{
+    ArchivesModel, Browse, Column, Job, Mark, Opened, SizeCell, STOPPED,
+};
 use sdc_gui::ui::archives::{DISMISS_NAME, FILTER_NAME, OPEN_BUTTON, UNKNOWN_HOVER};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Sender};
@@ -40,21 +42,29 @@ fn harness(m: ArchivesModel) -> H {
 
 /// [`harness`] in a window `width` wide.
 fn harness_at(m: ArchivesModel, width: f32) -> H {
-    Harness::builder()
-        .with_context_setup(|ctx| {
-            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
-        })
-        .with_size(egui::vec2(width, 800.0))
-        .build_ui_state(
-            |ui, m: &mut ArchivesModel| {
-                m.poll();
-                sdc_gui::ui::archives::show(ui, m);
-                if m.take_create_request().is_some() {
-                    m.start_create();
-                }
-            },
-            m,
-        )
+    harness_stepping(m, width, None)
+}
+
+/// [`harness_at`] with each frame `dt` seconds long: two clicks must land within egui's double-click delay.
+fn harness_stepping(m: ArchivesModel, width: f32, dt: Option<f32>) -> H {
+    let mut b = Harness::builder();
+    if let Some(dt) = dt {
+        b = b.with_step_dt(dt);
+    }
+    b.with_context_setup(|ctx| {
+        sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+    })
+    .with_size(egui::vec2(width, 800.0))
+    .build_ui_state(
+        |ui, m: &mut ArchivesModel| {
+            m.poll();
+            sdc_gui::ui::archives::show(ui, m);
+            if m.take_create_request().is_some() {
+                m.start_create();
+            }
+        },
+        m,
+    )
 }
 
 /// Steps frames until `done` holds (at most 60 s), then lets the page settle.
@@ -370,7 +380,7 @@ fn sizes_arrive_after_the_names() {
     assert!(h.state().busy(), "the sizes are still to come");
     assert_eq!(
         row_cells(&h, "meshes\\a\\two.nif"),
-        ["meshes\\a", "…", "…", "as is"]
+        ["meshes\\a", "…", "…", "not compressed"]
     );
     // A selection made before its sizes are in counts them once they are.
     h.get_by_role_and_label(Role::Button, "meshes\\a\\b\\three.nif")
@@ -387,7 +397,7 @@ fn sizes_arrive_after_the_names() {
     // A stored file: its size and its packed size are equal.
     assert_eq!(
         row_cells(&h, "meshes\\a\\two.nif"),
-        ["meshes\\a", "40 B", "40 B", "as is"]
+        ["meshes\\a", "40 B", "40 B", "not compressed"]
     );
     // An LZ4 file: packed is its LZ4 frame.
     let data = compressible(200, 4);
@@ -426,11 +436,11 @@ fn a_size_that_cannot_be_read_shows_as_unknown() {
     assert!(!h.state().busy());
     assert_eq!(
         row_cells(&h, "meshes\\bad.nif"),
-        ["meshes", "?", "?", "as is"]
+        ["meshes", "?", "?", "not compressed"]
     );
     assert_eq!(
         row_cells(&h, "meshes\\z.nif"),
-        ["meshes", "10 B", "10 B", "as is"]
+        ["meshes", "10 B", "10 B", "not compressed"]
     );
     let unknown: Vec<_> = h
         .query_all_by_role(Role::Label)
@@ -575,7 +585,7 @@ fn a_reader_that_stops_after_the_archive_lands() {
     assert!(!h.state().busy());
     assert_eq!(
         row_cells(&h, "meshes\\a\\two.nif"),
-        ["meshes\\a", "?", "?", "as is"]
+        ["meshes\\a", "?", "?", "not compressed"]
     );
 }
 
@@ -641,7 +651,7 @@ fn footer_shows<S: Page>(h: &Harness<'static, S>, size: &str) {
 
 // ---- The file table's columns (Part B fix wave) ----
 
-const HEADINGS: [&str; 5] = ["Name", "Folder", "Size", "Packed", "Stored as"];
+const HEADINGS: [&str; 5] = ["Name", "Folder", "Size", "Packed", "Compressed"];
 
 /// Three rows whose names, folders and sizes differ in length, so a cell as wide as its text moves every cell after it.
 /// In row order: `meshes\m.nif` (500 B), `textures\deep\stonewall_normal_long.dds` (2,000 B, LZ4) and `x\a.dds`
@@ -665,7 +675,7 @@ fn uneven(fx: &Fx) -> PathBuf {
 
 /// The table's headings, left to right.
 fn heading_rects<S>(h: &Harness<'static, S>) -> [egui::Rect; 5] {
-    HEADINGS.map(|t| h.get_by_label(t).rect())
+    HEADINGS.map(|t| h.get_by_label(&format!("Sort by {t}")).rect())
 }
 
 /// The labels on the row whose name button is `stored`, left to right after the button: their rects and texts.
@@ -734,7 +744,7 @@ fn drag_tree(h: &mut H, to_x: f32) {
     h.run();
 }
 
-/// Every row's Folder, Size, Packed and Stored as cells start under their heading, and the Name button spans its column.
+/// Every row's Folder, Size, Packed and Compressed cells start under their heading, and the Name button spans its column.
 /// With the tree dragged as wide as it goes in a narrow window, the last heading stays inside the page.
 #[test]
 fn table_columns_line_up_under_their_headings() {
@@ -785,13 +795,13 @@ fn table_columns_line_up_under_their_headings() {
     let stored_as = heading_rects(&h)[4];
     assert!(
         stored_as.right() <= page.right() + 0.5,
-        "Stored as ends at {}, the page at {} (tree {tree:?})",
+        "Compressed ends at {}, the page at {} (tree {tree:?})",
         stored_as.right(),
         page.right()
     );
 }
 
-/// A click on a row's Folder, Size, Packed or Stored as cell selects the row as its name button does, Ctrl included;
+/// A click on a row's Folder, Size, Packed or Compressed cell selects the row as its name button does, Ctrl included;
 /// the name button's AccessKit Click still selects.
 #[test]
 fn a_click_anywhere_on_a_row_selects_it() {
@@ -832,7 +842,7 @@ fn a_click_anywhere_on_a_row_selects_it() {
     assert_eq!(selected(&h), [items[1]], "the Packed cell of row 2");
     let p = at(&h, 2, 4);
     click_at(&mut h, p, Modifiers::NONE);
-    assert_eq!(selected(&h), [items[2]], "the Stored as cell of row 3");
+    assert_eq!(selected(&h), [items[2]], "the Compressed cell of row 3");
     h.get_by_role_and_label(Role::Button, &rows[0])
         .click_accesskit();
     h.run();
@@ -845,6 +855,513 @@ fn a_click_anywhere_on_a_row_selects_it() {
     let p = row_labels(&h, &rows[1])[0].0.center();
     click_at(&mut h, p, Modifiers::NONE);
     assert_eq!(selected(&h), [items[1]], "the Folder text of row 2");
+}
+
+// ---- Sorting, entering a folder and full names (Note IN10) ----
+
+/// `a\big.dds` (3,000 B), `a\small.dds` (100 B), `a\zz_big.dds` (5,000 B) and `b\other.txt` (1,000 B), all stored as
+/// they are: the size order differs from the name order.
+fn sorty(fx: &Fx) -> PathBuf {
+    let (big, small, zz, other) = (
+        noise(3000, 21),
+        noise(100, 22),
+        noise(5000, 23),
+        noise(1000, 24),
+    );
+    fx.put(
+        "sorty.bsa",
+        &build(
+            &[
+                rec(b"a", b"big.dds", &big, false),
+                rec(b"a", b"small.dds", &small, false),
+                rec(b"a", b"zz_big.dds", &zz, false),
+                rec(b"b", b"other.txt", &other, false),
+            ],
+            false,
+            false,
+            0x3,
+        ),
+    )
+}
+
+/// A click on the heading `title`.
+fn sort_click<S>(h: &mut Harness<'static, S>, title: &str) {
+    h.get_by_role_and_label(Role::Button, &format!("Sort by {title}"))
+        .click();
+    h.run();
+}
+
+fn heading_of(h: &H, c: Column) -> String {
+    open_of(h).heading(c).to_string()
+}
+
+/// Whether the last frame painted a text exactly `text` (the heading buttons carry the name "Sort by …", not the text).
+fn painted(h: &H, text: &str) -> bool {
+    h.output().shapes.iter().any(|c| match &c.shape {
+        egui::Shape::Text(t) => t.galley.job.text == text,
+        _ => false,
+    })
+}
+
+#[test]
+fn clicking_a_heading_sorts_and_again_reverses() {
+    let fx = Fx::new();
+    let mut h = open_done(five(&fx));
+    let by_name: Vec<String> = row_names(&h);
+    assert_eq!(heading_of(&h, Column::Name), "Name ▲");
+    assert_eq!(heading_of(&h, Column::Size), "Size");
+    // The active heading reverses.
+    sort_click(&mut h, "Name");
+    let mut reversed = by_name.clone();
+    reversed.reverse();
+    assert_eq!(row_names(&h), reversed);
+    assert_eq!(open_of(&h).sort, (Column::Name, true));
+    assert_eq!(heading_of(&h, Column::Name), "Name ▼");
+    sort_click(&mut h, "Name");
+    assert_eq!(row_names(&h), by_name);
+    assert_eq!(heading_of(&h, Column::Name), "Name ▲");
+    // Another heading sorts, and the old one loses its arrow; Size starts descending.
+    sort_click(&mut h, "Size");
+    assert_eq!(open_of(&h).sort, (Column::Size, true));
+    assert_eq!(heading_of(&h, Column::Size), "Size ▼");
+    assert_eq!(heading_of(&h, Column::Name), "Name");
+    assert!(
+        painted(&h, "Size ▼") && painted(&h, "Name"),
+        "the drawn headings"
+    );
+    sort_click(&mut h, "Size");
+    assert_eq!(open_of(&h).sort, (Column::Size, false));
+    assert_eq!(heading_of(&h, Column::Size), "Size ▲");
+    // Folder starts ascending, in the tree's order.
+    sort_click(&mut h, "Folder");
+    assert_eq!(open_of(&h).sort, (Column::Folder, false));
+    assert_eq!(
+        row_names(&h),
+        [
+            "meshes\\a\\one.nif",
+            "meshes\\a\\two.nif",
+            "meshes\\a\\b\\three.nif",
+            "textures\\t1.dds",
+            "textures\\T2.DDS"
+        ]
+    );
+}
+
+#[test]
+fn size_sorts_largest_first() {
+    let fx = Fx::new();
+    let mut h = open_done(sorty(&fx));
+    sort_click(&mut h, "Size");
+    let largest_first = [
+        "a\\zz_big.dds",
+        "a\\big.dds",
+        "b\\other.txt",
+        "a\\small.dds",
+    ];
+    assert_eq!(row_names(&h), largest_first);
+    sort_click(&mut h, "Size");
+    let mut smallest_first = largest_first;
+    smallest_first.reverse();
+    assert_eq!(row_names(&h), smallest_first);
+    // Packed is its own key: the LZ4 files of `five` pack smaller than they decode.
+    let fx = Fx::new();
+    let mut h = open_done(five(&fx));
+    sort_click(&mut h, "Packed");
+    let o = open_of(&h);
+    let packed: Vec<u64> = o
+        .rows()
+        .iter()
+        .map(|&i| match o.sizes[i] {
+            SizeCell::Ready(s) => s.stored,
+            _ => panic!("every size is in"),
+        })
+        .collect();
+    assert!(packed.windows(2).all(|w| w[0] >= w[1]), "{packed:?}");
+    // Compressed: the LZ4 files first on the first click, each group in name order.
+    sort_click(&mut h, "Compressed");
+    assert_eq!(
+        row_names(&h),
+        [
+            "meshes\\a\\b\\three.nif",
+            "textures\\t1.dds",
+            "meshes\\a\\one.nif",
+            "meshes\\a\\two.nif",
+            "textures\\T2.DDS"
+        ]
+    );
+}
+
+/// Unknown sizes (`?`, or `…` while pending) sort last in both directions.
+#[test]
+fn sorting_by_size_with_sizes_pending_keeps_unknowns_last() {
+    let fx = Fx::new();
+    let mut bytes = build(
+        &[
+            rec(b"meshes", b"z.nif", b"good bytes", false),
+            rec(b"meshes", b"bad.nif", b"never read", false),
+        ],
+        false,
+        false,
+        0x1,
+    );
+    // As `a_size_that_cannot_be_read_shows_as_unknown`: the second record's offset field.
+    let at = 68 + 16 + 12;
+    bytes[at..at + 4].copy_from_slice(&0x7FFF_FFF0u32.to_le_bytes());
+    let mut h = open_done(fx.put("t.bsa", &bytes));
+    assert!(
+        open_of(&h).sizes.contains(&SizeCell::Failed),
+        "premise: one size is unknown"
+    );
+    for pass in ["descending", "ascending"] {
+        sort_click(&mut h, "Size");
+        assert_eq!(
+            row_names(&h),
+            ["meshes\\z.nif", "meshes\\bad.nif"],
+            "{pass}"
+        );
+    }
+    // While every size is pending the rows keep the name order, and the sizes then sort them.
+    let mut m = ArchivesModel::default();
+    let (hold, rx) = channel();
+    m.hold_messages.push_back(rx);
+    let mut h = harness(m);
+    h.state_mut().open(sorty(&fx));
+    release(&mut h, &hold, "the archive", |m| opened(m).is_some());
+    let by_name = row_names(&h);
+    sort_click(&mut h, "Size");
+    assert_eq!(row_names(&h), by_name, "no size is known yet");
+    release(&mut h, &hold, "the sizes", |m| {
+        opened(m).is_some_and(|o| o.sizes.iter().all(|c| *c != SizeCell::Pending))
+    });
+    assert_eq!(
+        row_names(&h),
+        [
+            "a\\zz_big.dds",
+            "a\\big.dds",
+            "b\\other.txt",
+            "a\\small.dds"
+        ]
+    );
+}
+
+#[test]
+fn sizes_landing_under_a_sort_keep_the_selection() {
+    let fx = Fx::new();
+    let dest = fx.dir.path().join("out");
+    let mut m = ArchivesModel::default();
+    let (hold, rx) = channel();
+    m.hold_messages.push_back(rx);
+    let mut h = harness(m);
+    h.state_mut().open(sorty(&fx));
+    release(&mut h, &hold, "the archive", |m| opened(m).is_some());
+    h.get_by_role_and_label(Role::Button, "a\\small.dds")
+        .click();
+    h.run();
+    sort_click(&mut h, "Size");
+    release(&mut h, &hold, "the sizes", |m| {
+        opened(m).is_some_and(|o| o.sizes.iter().all(|c| *c != SizeCell::Pending))
+    });
+    release(&mut h, &hold, "done", done);
+    // The rows moved: `small` was the second row and is the last now.
+    assert_eq!(row_names(&h)[3], "a\\small.dds");
+    let o = open_of(&h);
+    let picked: Vec<String> = o
+        .selected
+        .iter()
+        .map(|&i| o.archive.stored_name(i))
+        .collect();
+    assert_eq!(picked, ["a\\small.dds"]);
+    h.state_mut().extract_dest = Some(dest.clone());
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Extract 1 file")
+        .click();
+    wait(&mut h, "the extract", extracted);
+    assert_eq!(
+        files_below(&dest),
+        BTreeSet::from(["a\\small.dds".to_string()])
+    );
+}
+
+/// The last block of sizes and "done" can be taken in one poll, which then ends on `Done`.
+#[test]
+fn a_block_and_done_in_one_poll_still_sort() {
+    let fx = Fx::new();
+    let mut m = ArchivesModel::default();
+    let (hold, rx) = channel();
+    m.hold_messages.push_back(rx);
+    let mut h = harness(m);
+    h.state_mut().open(sorty(&fx));
+    release(&mut h, &hold, "the archive", |m| opened(m).is_some());
+    sort_click(&mut h, "Size");
+    hold.send(()).unwrap();
+    hold.send(()).unwrap();
+    // No frame runs meanwhile, so both messages wait for the same poll.
+    std::thread::sleep(Duration::from_millis(300));
+    wait(&mut h, "done", done);
+    assert_eq!(
+        row_names(&h),
+        [
+            "a\\zz_big.dds",
+            "a\\big.dds",
+            "b\\other.txt",
+            "a\\small.dds"
+        ]
+    );
+}
+
+/// The sort belongs to the table, not to one build of its rows (I7).
+#[test]
+fn the_sort_survives_a_filter_and_a_folder_change() {
+    let fx = Fx::new();
+    let mut h = open_done(sorty(&fx));
+    assert_eq!(
+        row_names(&h),
+        [
+            "a\\big.dds",
+            "a\\small.dds",
+            "a\\zz_big.dds",
+            "b\\other.txt"
+        ],
+        "premise: the name order"
+    );
+    sort_click(&mut h, "Size");
+    h.get_by_role_and_label(Role::TextInput, FILTER_NAME)
+        .focus();
+    h.run();
+    h.get_by_role_and_label(Role::TextInput, FILTER_NAME)
+        .type_text(".dds");
+    h.run();
+    let dds = ["a\\zz_big.dds", "a\\big.dds", "a\\small.dds"];
+    assert_eq!(row_names(&h), dds);
+    assert_eq!(heading_of(&h, Column::Size), "Size ▼");
+    h.get_by_role_and_label(Role::Button, "a · 3 files").click();
+    h.run();
+    assert_eq!(row_names(&h), dds);
+    assert_eq!(heading_of(&h, Column::Size), "Size ▼");
+    h.get_by_role_and_label(Role::Button, "All folders · 4 files")
+        .click();
+    h.run();
+    h.state_mut().set_filter(String::new());
+    h.run();
+    assert_eq!(
+        row_names(&h),
+        [
+            "a\\zz_big.dds",
+            "a\\big.dds",
+            "b\\other.txt",
+            "a\\small.dds"
+        ]
+    );
+    assert_eq!(heading_of(&h, Column::Size), "Size ▼");
+}
+
+#[test]
+fn a_heading_click_keeps_the_anchor() {
+    let fx = Fx::new();
+    let mut h = open_done(five(&fx));
+    h.get_by_role_and_label(Role::Button, "meshes\\a\\one.nif")
+        .click();
+    h.run();
+    sort_click(&mut h, "Name");
+    assert_eq!(
+        row_names(&h),
+        [
+            "textures\\T2.DDS",
+            "textures\\t1.dds",
+            "meshes\\a\\two.nif",
+            "meshes\\a\\one.nif",
+            "meshes\\a\\b\\three.nif"
+        ]
+    );
+    h.get_by_role_and_label(Role::Button, "textures\\t1.dds")
+        .click_modifiers(Modifiers::SHIFT);
+    h.run();
+    let o = open_of(&h);
+    let picked: BTreeSet<String> = o
+        .selected
+        .iter()
+        .map(|&i| o.archive.stored_name(i))
+        .collect();
+    let want: BTreeSet<String> = [
+        "textures\\t1.dds",
+        "meshes\\a\\two.nif",
+        "meshes\\a\\one.nif",
+    ]
+    .map(String::from)
+    .into();
+    assert_eq!(picked, want, "the range runs from one.nif's new place");
+}
+
+/// Two clicks at `at` within one frame, as a double-click.
+fn double_click_at(h: &mut H, at: egui::Pos2) {
+    h.hover_at(at);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+    }
+    h.run();
+}
+
+#[test]
+fn double_clicking_a_folder_cell_enters_it() {
+    let fx = Fx::new();
+    let path = five(&fx);
+    // One harness per double-click: egui counts clicks across them by time and place.
+    let fresh = || {
+        let mut h = harness_stepping(ArchivesModel::default(), 1400.0, Some(0.02));
+        h.state_mut().open(path.clone());
+        wait(&mut h, "the sizes", done);
+        h
+    };
+    // A double-click elsewhere on the row (its Size cell) only selects it.
+    let mut h = fresh();
+    let sizes = heading_rects(&h)[2];
+    let y = h
+        .get_by_role_and_label(Role::Button, "meshes\\a\\one.nif")
+        .rect()
+        .center()
+        .y;
+    double_click_at(&mut h, egui::pos2(sizes.center().x, y));
+    assert_eq!(open_of(&h).folder, None);
+    assert_eq!(open_of(&h).selected.len(), 1);
+    let mut h = fresh();
+    let at = row_labels(&h, "meshes\\a\\one.nif")[0].0.center();
+    double_click_at(&mut h, at);
+    assert_eq!(open_of(&h).folder, Some(1), "the tree row `meshes\\a`");
+    assert_eq!(
+        row_names(&h),
+        [
+            "meshes\\a\\b\\three.nif",
+            "meshes\\a\\one.nif",
+            "meshes\\a\\two.nif"
+        ]
+    );
+    // A subfolder's file leads into its own folder.
+    let mut h = fresh();
+    let at = row_labels(&h, "meshes\\a\\b\\three.nif")[0].0.center();
+    double_click_at(&mut h, at);
+    assert_eq!(open_of(&h).folder, Some(2));
+    assert_eq!(row_names(&h), ["meshes\\a\\b\\three.nif"]);
+}
+
+/// A name or folder wider than its column; `short.nif` fits.
+fn long_names(fx: &Fx) -> (PathBuf, String, String) {
+    let name = format!("{}.nif", "n".repeat(240));
+    let folder = "d".repeat(240);
+    let p = fx.put(
+        "long.bsa",
+        &build(
+            &[
+                rec(b"meshes", name.as_bytes(), b"x", false),
+                rec(folder.as_bytes(), b"short.nif", b"y", false),
+            ],
+            false,
+            false,
+            0x1,
+        ),
+    );
+    (p, format!("meshes\\{name}"), format!("{folder}\\short.nif"))
+}
+
+/// The tooltip's text, as a label of its own.
+fn tooltips(h: &H, text: &str) -> usize {
+    h.query_all_by_role(Role::Label)
+        .filter(|n| n.value().as_deref() == Some(text))
+        .count()
+}
+
+#[test]
+fn a_cut_name_shows_its_whole_path_on_hover() {
+    let fx = Fx::new();
+    let (p, long_name, long_folder) = long_names(&fx);
+    let mut h = harness_at(ArchivesModel::default(), 900.0);
+    h.state_mut().open(p);
+    wait(&mut h, "the sizes", done);
+    assert_eq!(tooltips(&h, &long_name) + tooltips(&h, &long_folder), 0);
+    // A cut name.
+    let at = h
+        .get_by_role_and_label(Role::Button, &long_name)
+        .rect()
+        .center();
+    h.hover_at(at);
+    h.run();
+    assert_eq!(tooltips(&h, &long_name), 1, "the whole stored path");
+    // A cut folder.
+    let at = row_labels(&h, &long_folder)[0].0.center();
+    h.hover_at(at);
+    h.run();
+    assert_eq!(tooltips(&h, &long_folder), 1, "the whole stored path");
+    assert_eq!(tooltips(&h, &long_name), 0);
+    // A name that fits has no tooltip.
+    let at = h
+        .get_by_role_and_label(Role::Button, &long_folder)
+        .rect()
+        .center();
+    h.hover_at(at);
+    h.run();
+    assert_eq!(tooltips(&h, &long_folder), 0, "short.nif is not cut");
+}
+
+#[test]
+fn the_folder_column_shows_the_part_below_the_selection() {
+    let fx = Fx::new();
+    let mut h = open_done(five(&fx));
+    let folder_cell = |h: &H, stored: &str| row_labels(h, stored).into_iter().next().map(|c| c.1);
+    assert_eq!(
+        folder_cell(&h, "meshes\\a\\b\\three.nif").as_deref(),
+        Some("meshes\\a\\b")
+    );
+    h.get_by_role_and_label(Role::Button, "meshes\\a · 3 files")
+        .click();
+    h.run();
+    assert_eq!(
+        folder_cell(&h, "meshes\\a\\b\\three.nif").as_deref(),
+        Some("b")
+    );
+    // A file directly in the folder has an empty Folder cell: the next label is its Size.
+    assert_eq!(
+        row_cells(&h, "meshes\\a\\one.nif")
+            .iter()
+            .filter(|t| t.contains("meshes"))
+            .count(),
+        0,
+        "{:?}",
+        row_cells(&h, "meshes\\a\\one.nif")
+    );
+    h.get_by_role_and_label(Role::Button, "meshes · 3 files")
+        .click();
+    h.run();
+    assert_eq!(
+        folder_cell(&h, "meshes\\a\\b\\three.nif").as_deref(),
+        Some("a\\b")
+    );
+    assert_eq!(folder_cell(&h, "meshes\\a\\one.nif").as_deref(), Some("a"));
+}
+
+#[test]
+fn at_1920_the_name_column_is_capped() {
+    let fx = Fx::new();
+    let mut h = harness_at(ArchivesModel::default(), 1920.0);
+    h.state_mut().open(uneven(&fx));
+    wait(&mut h, "the sizes", done);
+    let heads = heading_rects(&h);
+    assert!(
+        heads[0].width() <= 480.0 + 0.5,
+        "the Name heading is {} wide",
+        heads[0].width()
+    );
+    let limit = 480.0 + heads[1].width() + 3.0 * gap(&h);
+    assert!(
+        heads[2].left() - heads[0].left() < limit,
+        "Size starts {} from the table's left, the limit is {limit}",
+        heads[2].left() - heads[0].left()
+    );
 }
 
 /// The facts line reads in words with no folder count; the flags sit behind a Details label, and the archive's file
@@ -945,7 +1462,7 @@ fn the_facts_line_names_a_stored_archive_with_embedded_names() {
     );
     assert_eq!(
         row_cells(&h, "textures\\a.dds"),
-        ["textures", "5 B", "5 B", "as is"]
+        ["textures", "5 B", "5 B", "not compressed"]
     );
 }
 
@@ -4538,7 +5055,7 @@ fn overlay_rect<S>(h: &Harness<'static, S>) -> Option<egui::Rect> {
 
 /// The header of the file table: where the table starts.
 fn table_top(h: &H) -> f32 {
-    h.get_by_label("Name").rect().min.y
+    h.get_by_label("Sort by Name").rect().min.y
 }
 
 /// A harness 1055 x 770 over `m`.

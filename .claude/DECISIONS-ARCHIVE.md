@@ -2396,3 +2396,6 @@ ARCHIVED (wording before the edit; superseded in part by Note IN8, 2026-12-06)
 
 ARCHIVED (wording before the edit; superseded in part by Note IN9, 2026-12-06)
 - **IL4** The facts line counts distinct folders by game path, not folder records; a file is listed when its folder is the selected tree row or below it and the filter is a substring of its stored name compared as game paths, a folder or filter change clears the selection (unlike the Textures filters, which never deselect), a pointer click anywhere on a file row selects it as a click on its name button does, Ctrl and Shift included, and the footer's total is the selected files' decoded sizes.
+
+ARCHIVED (wording before the edit; superseded in part by Note IN10, 2026-12-06)
+- **IL4** The row list is rebuilt only when the archive lands or the folder or filter changes, the selection's total is summed again only when the selection changes (a block of sizes adds its selected files), and only the rows on screen are drawn.
