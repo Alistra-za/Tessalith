@@ -128,7 +128,7 @@ function Get-Args([string]$compiler, $j, [string]$in, [string]$bin, [bool]$hv201
 }
 
 $ext = @{ fxc = 'dxbc'; dxil = 'dxil'; spirv = 'spv'; glslang = 'spv' }
-$compilers = @('fxc', 'dxil', 'spirv', 'glslang') | Where-Object { $skipSet -notcontains $_ }
+$compilers = @('fxc', 'dxil', 'spirv', 'glslang') | Where-Object { $skipSet -notcontains $_ }  # case-insensitive: compiler names from the -Skip parameter, any case
 
 # Probe: does this dxc have SPIR-V codegen? And the process-spawn floor on a trivial shader (median of 5).
 $tmp = Join-Path $Out 'tmp'
@@ -153,7 +153,7 @@ if ($notes -match 'SPIR-V CodeGen not available') {
 }
 
 $jsons = Get-ChildItem $Dump -Filter *.json | Sort-Object { [int]$_.BaseName }
-if ($Only) { $ids = $Only -split ','; $jsons = $jsons | Where-Object { $ids -contains $_.BaseName } }
+if ($Only) { $ids = $Only -split ','; $jsons = $jsons | Where-Object { $ids -contains $_.BaseName } }  # case-insensitive: numeric ids
 if ($Limit -gt 0) { $jsons = $jsons | Select-Object -First $Limit }
 $rows = [System.Collections.Generic.List[object]]::new()
 $n = 0
@@ -163,7 +163,7 @@ foreach ($f in $jsons) {
     $in = Join-Path $Dump "$($f.BaseName).hlsl"
     foreach ($c in $compilers) {
         $tries = @($false)
-        if ($c -in 'dxil', 'spirv') { $tries += $true }
+        if ($c -cin 'dxil', 'spirv') { $tries += $true }
         foreach ($hv in $tries) {
             $name = if ($hv) { "$c-hv2018" } else { $c }
             $bin = Join-Path $Out "bin\$($f.BaseName).$name.$($ext[$c])"

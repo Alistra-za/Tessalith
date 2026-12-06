@@ -86,7 +86,7 @@ function Convert-Page([string]$text, [string]$self, [System.Collections.Generic.
         if ($anchor -and $inWiki -and -not (Get-PageSlugs $full).Contains($anchor)) {
             $errors.Add("broken anchor in ${where}: $page.md#$anchor")
         }
-        if ((Split-Path $self -Parent) -eq $src -and $path -notmatch '[\\/]' -and $inWiki -and $names -contains $page) {
+        if ((Split-Path $self -Parent) -eq $src -and $path -notmatch '[\\/]' -and $inWiki -and $names -contains $page) {  # case-insensitive: Windows file names
             return "$bang[$label]($page$hash)"
         }
         # anything else is a repo file relative to the page
@@ -153,7 +153,7 @@ try {
     git clone --quiet "https://github.com/$Repo.wiki.git" $work
     if ($LASTEXITCODE -ne 0) { throw "could not clone https://github.com/$Repo.wiki.git (create the wiki's first page on github.com once)" }
     if ($Prune) {
-        $extra = @(Get-ChildItem $work -Filter *.md -File | Where-Object { $names -notcontains $_.BaseName -and $_.Name -notin 'Home.md', '_Sidebar.md' })
+        $extra = @(Get-ChildItem $work -Filter *.md -File | Where-Object { $names -notcontains $_.BaseName -and $_.Name -notin 'Home.md', '_Sidebar.md' })  # case-insensitive: Windows file names
         if (-not $Yes) {
             if ($extra.Count) { "Wiki pages docs/wiki does not have (re-run with -Prune -Yes to delete them):"; $extra | ForEach-Object { "  $($_.Name)" } }
             else { 'No wiki page is missing from docs/wiki.' }
