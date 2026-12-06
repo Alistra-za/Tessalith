@@ -674,6 +674,10 @@ struct Band {
     open: bool,
     /// Extract details lines above the not-written rows: the offer's source and destination, the replaced count.
     lines: Vec<String>,
+    /// An extract's Overwrite caption, its "Not written (n)" heading and each row's text, built once for the painting.
+    overwrite: Option<String>,
+    not_written_heading: String,
+    not_written_rows: Vec<String>,
 }
 
 impl Band {
@@ -684,6 +688,9 @@ impl Band {
             open: open && details.is_some(),
             toggle: details,
             lines: Vec::new(),
+            overwrite: None,
+            not_written_heading: String::new(),
+            not_written_rows: Vec::new(),
         }
     }
 }
@@ -700,6 +707,7 @@ fn multi_line(text: &str) -> bool {
 
 fn extract_band(
     request: &ExtractRequest,
+    done: usize,
     cancelled: bool,
     result: &Result<ExtractReport, String>,
     offered: usize,
@@ -713,7 +721,7 @@ fn extract_band(
     };
     let not_written = r.not_written.len();
     let (mark, headline) = if cancelled {
-        let n = plural(r.written + r.replaced, "file", "files");
+        let n = plural(done, "file", "files");
         (Mark::Failed, format!("Cancelled after {n}"))
     } else {
         let mut line = extracted_text(r, &request.dest);
@@ -745,6 +753,17 @@ fn extract_band(
     }
     if r.replaced != 0 {
         band.lines.push(count_text("Replaced", r.replaced));
+    }
+    if offered > 0 {
+        band.overwrite = Some(overwrite_text(offered));
+    }
+    if not_written != 0 {
+        band.not_written_heading = counted("Not written", not_written);
+        band.not_written_rows = r
+            .not_written
+            .iter()
+            .map(|nw| not_written_text(nw, &request.dest))
+            .collect();
     }
     band
 }
@@ -2596,8 +2615,11 @@ impl ArchivesModel {
 
     fn job_ended(&mut self, cancelled: bool, result: Result<ExtractReport, String>) {
         self.join_worker();
-        if let Job::Extracting { request, .. } = std::mem::take(&mut self.job) {
-            self.land_extract(request, cancelled, result);
+        if let Job::Extracting {
+            request, progress, ..
+        } = std::mem::take(&mut self.job)
+        {
+            self.land_extract_done(request, progress.files_done, cancelled, result);
         }
         self.after_job();
     }
@@ -2610,8 +2632,26 @@ impl ArchivesModel {
         cancelled: bool,
         result: Result<ExtractReport, String>,
     ) {
+        let done = result.as_ref().map_or(0, |r| r.written + r.replaced);
+        self.land_extract_done(request, done, cancelled, result);
+    }
+
+    /// `land_extract` with the files the run had finished (identical ones included), which a cancelled headline counts.
+    fn land_extract_done(
+        &mut self,
+        request: ExtractRequest,
+        done: usize,
+        cancelled: bool,
+        result: Result<ExtractReport, String>,
+    ) {
         self.offered = result.as_ref().map_or(0, |r| r.approvals().0.len());
-        self.band = Some(extract_band(&request, cancelled, &result, self.offered));
+        self.band = Some(extract_band(
+            &request,
+            done,
+            cancelled,
+            &result,
+            self.offered,
+        ));
         self.job = Job::Extracted {
             request,
             cancelled,
@@ -2669,11 +2709,30 @@ impl ArchivesModel {
         self.shown_band().map_or(&[], |b| b.lines.as_slice())
     }
 
+    /// The Overwrite button's caption, built when the result landed.
+    pub fn overwrite_caption(&self) -> Option<&str> {
+        self.shown_band().and_then(|b| b.overwrite.as_deref())
+    }
+
+    /// The "Not written (n)" heading and the rows' texts of an extract result, built when it landed.
+    pub fn not_written_text(&self) -> (&str, &[String]) {
+        self.shown_band().map_or(("", &[]), |b| {
+            (
+                b.not_written_heading.as_str(),
+                b.not_written_rows.as_slice(),
+            )
+        })
+    }
+
     pub fn details_open(&self) -> bool {
         self.shown_band().is_some_and(|b| b.open)
     }
 
     pub fn toggle_details(&mut self) {
+        // An offer's source, destination and rows stay in view while Overwrite can act.
+        if self.offered() > 0 {
+            return;
+        }
         if let Some(b) = self.band.as_mut().filter(|b| b.toggle.is_some()) {
             b.open = !b.open;
         }

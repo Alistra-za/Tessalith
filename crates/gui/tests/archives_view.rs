@@ -1472,11 +1472,16 @@ fn a_late_picker_answer_is_dropped() {
 
 /// 130 small files are batches of 64, 64 and 2. The worker holds after its first count (the first batch is written by
 /// then); a Cancel stops it before the second batch. With 64 files the held count is in the last batch, and a Cancel
-/// then changes nothing.
+/// then changes nothing. A third run finds the first 64 files already there byte for byte: the cancelled headline still
+/// counts the 64 files done.
 #[test]
 fn cancel_while_running_reports_what_was_written() {
     let fx = Fx::new();
-    for (n, stops) in [(130usize, true), (64, false)] {
+    for (n, stops, same) in [
+        (130usize, true, false),
+        (64, false, false),
+        (130, true, true),
+    ] {
         let names: Vec<String> = (0..n).map(|i| format!("f{i:03}.nif")).collect();
         let data: Vec<Vec<u8>> = (0..n).map(|i| noise(50 + i, i as u64)).collect();
         let recs: Vec<Rec> = names
@@ -1485,7 +1490,13 @@ fn cancel_while_running_reports_what_was_written() {
             .map(|(f, d)| rec(b"m", f.as_bytes(), d, false))
             .collect();
         let mut h = open_done(fx.put(&format!("many{n}.bsa"), &build(&recs, false, false, 0x1)));
-        let dest = fx.dir.path().join(format!("out{n}"));
+        let dest = fx.dir.path().join(format!("out{n}-{same}"));
+        if same {
+            std::fs::create_dir_all(dest.join("m")).unwrap();
+            for i in 0..64 {
+                std::fs::write(dest.join("m").join(&names[i]), &data[i]).unwrap();
+            }
+        }
         let (release, hold) = channel();
         h.state_mut().hold_after_first_file = Some(hold);
         h.state_mut().extract_dest = Some(dest.clone());
@@ -1505,7 +1516,11 @@ fn cancel_while_running_reports_what_was_written() {
         release.send(()).unwrap();
         wait(&mut h, "the end", extracted);
         let (r, cancelled) = result_of(h.state());
-        assert_eq!((r.written, cancelled), (64, stops), "{n} files");
+        assert_eq!(
+            (r.written, r.unchanged, cancelled),
+            (if same { 0 } else { 64 }, if same { 64 } else { 0 }, stops),
+            "{n} files, identical {same}"
+        );
         assert_eq!(
             h.query_by_label_contains("Cancelled after 64 files")
                 .is_some(),
@@ -4451,20 +4466,52 @@ fn the_table_never_moves() {
         "the overlay covers the table, it does not push it"
     );
     assert!((table_top(&h) - y0).abs() < 0.5, "expanded band");
-    h.get_by_role_and_label(Role::Button, "Show 120 files")
-        .click();
+    // While Overwrite can act its source stays in view: there is no toggle, and a toggle request does nothing.
+    assert!(h
+        .query_by_role_and_label(Role::Button, "Show 120 files")
+        .is_none());
+    h.state_mut().toggle_details();
     h.run();
-    assert!(!h.state().details_open() && overlay_rect(&h).is_none());
-    assert!((table_top(&h) - y0).abs() < 0.5, "collapsed band");
-    h.get_by_role_and_label(Role::Button, "Show 120 files")
-        .click();
-    h.run();
-    assert!(overlay_rect(&h).is_some());
-    assert!((table_top(&h) - y0).abs() < 0.5, "expanded again");
+    assert!(h.state().details_open() && overlay_rect(&h).is_some());
+    assert!((table_top(&h) - y0).abs() < 0.5, "still expanded");
     h.get_by_role_and_label(Role::Button, DISMISS_NAME).click();
     h.run();
     assert!(overlay_rect(&h).is_none());
     assert!((table_top(&h) - y0).abs() < 0.5, "no result");
+    // A refusal Overwrite does not offer collapses and expands without moving the table.
+    let dest = fx.dir.path().join("out-refused");
+    std::fs::create_dir_all(dest.join("m").join("a")).unwrap();
+    let p = fx.put(
+        "refused.bsa",
+        &build(
+            &[
+                rec(b"m", b"a", b"file a", false),
+                rec(b"m\\a", b"x.nif", b"xx", false),
+            ],
+            false,
+            false,
+            0x1,
+        ),
+    );
+    let mut h = harness_1055(ArchivesModel::default());
+    h.state_mut().open(p);
+    wait(&mut h, "the sizes", done);
+    h.state_mut().extract_dest = Some(dest);
+    h.run();
+    let y0 = table_top(&h);
+    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    wait(&mut h, "the extract", extracted);
+    assert_eq!(h.state().offered(), 0);
+    assert!(!h.state().details_open() && overlay_rect(&h).is_none());
+    assert!((table_top(&h) - y0).abs() < 0.5, "collapsed band");
+    h.get_by_role_and_label(Role::Button, "Show 1 file").click();
+    h.run();
+    assert!(overlay_rect(&h).is_some());
+    assert!((table_top(&h) - y0).abs() < 0.5, "expanded band");
+    h.get_by_role_and_label(Role::Button, "Show 1 file").click();
+    h.run();
+    assert!(overlay_rect(&h).is_none());
+    assert!((table_top(&h) - y0).abs() < 0.5, "collapsed again");
 }
 
 #[test]
@@ -4495,10 +4542,23 @@ fn a_running_job_shows_a_progress_bar_with_cancel_at_its_end() {
         h.get_by_role_and_label(Role::Button, "Cancel").rect(),
     );
     assert!(
-        cancel.min.x >= bar_rect.max.x
-            && cancel.min.y < bar_rect.max.y
-            && bar_rect.min.y < cancel.max.y,
-        "Cancel at the row's right end: {cancel:?} against {bar_rect:?}"
+        cancel.min.y < bar_rect.max.y && bar_rect.min.y < cancel.max.y,
+        "one row: {cancel:?} against {bar_rect:?}"
+    );
+    // The harness leaves 8 px around the page.
+    const HARNESS_MARGIN: f32 = 8.0;
+    let content = h.ctx.content_rect();
+    let margin = egui::Frame::central_panel(&h.ctx.global_style())
+        .total_margin()
+        .right;
+    assert!(
+        (content.max.x - HARNESS_MARGIN - margin - cancel.max.x).abs() < 1.0,
+        "Cancel ends the row: {cancel:?} in {content:?}"
+    );
+    let gap = h.ctx.global_style().spacing.item_spacing.x;
+    assert!(
+        (bar_rect.max.x - (cancel.min.x - gap)).abs() < 0.5,
+        "the bar ends a gap before Cancel: {bar_rect:?} {cancel:?}"
     );
     drop(release);
     wait(&mut h, "the extract", extracted);
@@ -4559,9 +4619,15 @@ fn the_overwrite_offer_names_its_source_before_the_click() {
         inside(h, &from_a);
         inside(h, &format!("To {}", dest.display()));
         inside(h, &format!("{} - a different file is there", t1.display()));
+        inside(h, OVERWRITE_FIRST);
     };
-    // While A is the open archive, and again once B is.
+    // While A is the open archive, and again once B is; a try to collapse the offer changes nothing.
     named(&h);
+    assert!(h
+        .query_by_role_and_label(Role::Button, "Show 1 file")
+        .is_none());
+    h.state_mut().toggle_details();
+    h.run();
     h.state_mut().open(b.clone());
     wait(
         &mut h,

@@ -3,9 +3,9 @@
 //! file I/O, and draws only the rows on screen.
 use super::pack_dialog::{field_label, loose_rows, path_row, text_row};
 use crate::model::archives::{
-    counted, created_text, not_written_text, overwrite_text, ArchivesModel, Browse, CreateDraft,
-    CreateFailure, Job, Mark, Opened, PageTab, RuleRow, SizeCell, EXCEPTED, NO_FILES, NO_FOLDER,
-    NO_INPUT, OVERWRITE_FIRST, SIZE_LABEL,
+    counted, created_text, ArchivesModel, Browse, CreateDraft, CreateFailure, Job, Mark, Opened,
+    PageTab, RuleRow, SizeCell, EXCEPTED, NO_FILES, NO_FOLDER, NO_INPUT, OVERWRITE_FIRST,
+    SIZE_LABEL,
 };
 use crate::model::export::{fmt_duration, Pace};
 use crate::model::picker::BUSY_HOVER;
@@ -423,7 +423,8 @@ fn band(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
             if x.clicked() {
                 *act = Some(Act::CloseResult);
             }
-            if let Some(toggle) = m.details_toggle() {
+            // An offer's details stay open while Overwrite can act.
+            if let (Some(toggle), 0) = (m.details_toggle(), m.offered()) {
                 let open = m.details_open();
                 if ui.add(egui::Button::selectable(open, toggle)).clicked() {
                     *act = Some(Act::ToggleDetails);
@@ -432,9 +433,8 @@ fn band(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
             if ui.button("Open folder").clicked() {
                 *act = Some(Act::OpenFolder(dest.to_path_buf()));
             }
-            let k = m.offered();
-            if k > 0 {
-                let r = ui.button(overwrite_text(k));
+            if let Some(caption) = m.overwrite_caption() {
+                let r = ui.button(caption);
                 if write_click(ui, &r) {
                     *act = Some(Act::Overwrite);
                 }
@@ -500,14 +500,11 @@ fn details_overlay(ui: &egui::Ui, m: &ArchivesModel, row: egui::Rect) {
 /// What the overlay holds: the Overwrite reason and the offer's source and destination, the replaced count, then every
 /// file the extract did not write, in a list drawn only where it is on screen; or a failure's whole text.
 fn extract_details(ui: &mut egui::Ui, m: &ArchivesModel, cap: f32) {
-    let Job::Extracted {
-        request, result, ..
-    } = &m.job
-    else {
+    let Job::Extracted { result, .. } = &m.job else {
         return;
     };
-    let report = match result {
-        Ok(r) => r,
+    match result {
+        Ok(_) => {}
         Err(text) => {
             egui::ScrollArea::vertical()
                 .id_salt("archives-failure-text")
@@ -525,20 +522,20 @@ fn extract_details(ui: &mut egui::Ui, m: &ArchivesModel, cap: f32) {
     for line in m.details_lines() {
         ui.add(egui::Label::new(line.as_str()).truncate());
     }
-    let n = report.not_written.len();
-    if n == 0 {
+    let (heading, rows) = m.not_written_text();
+    if rows.is_empty() {
         return;
     }
-    ui.label(counted("Not written", n));
+    ui.label(heading);
     let row_h = ui.text_style_height(&egui::TextStyle::Body);
     let room = (cap - ui.min_rect().height() - ui.spacing().item_spacing.y).max(3.0 * row_h);
     egui::ScrollArea::vertical()
         .id_salt("archives-not-written")
         .max_height(room)
         .auto_shrink([false, true])
-        .show_rows(ui, row_h, n, |ui, range| {
-            for nw in &report.not_written[range] {
-                ui.add(egui::Label::new(not_written_text(nw, &request.dest)).truncate());
+        .show_rows(ui, row_h, rows.len(), |ui, range| {
+            for row in &rows[range] {
+                ui.add(egui::Label::new(row.as_str()).truncate());
             }
         });
 }
