@@ -464,21 +464,19 @@ pub(crate) fn create_error_text(e: &CreateError) -> (i32, String) {
             (code, text)
         }
         CreateError::Pack(PackError::TooBig { name, packed, .. }) => {
+            // A name is third-party input; any character a shell treats as syntax stays out of the pasteable text.
             let plain = name
                 .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "_-.\\/:".contains(c));
-            let arg = if plain {
-                name.clone()
+                .all(|c| c.is_ascii_alphanumeric() || " _-.\\/".contains(c));
+            let k = too_big_needs(name, *packed).div_ceil(1024);
+            let tail = if !plain {
+                "exclude that file with --exclude".to_string()
+            } else if name.contains(' ') {
+                format!("--exclude \"{name}\"")
             } else {
-                format!("\"{name}\"")
+                format!("--exclude {name}")
             };
-            (
-                2,
-                format!(
-                    "{e}\nuse --max-size {}K or more, or --exclude {arg}",
-                    too_big_needs(name, *packed).div_ceil(1024)
-                ),
-            )
+            (2, format!("{e}\nuse --max-size {k}K or more, or {tail}"))
         }
         CreateError::Pack(inner) => {
             let code = map_error(inner).0;

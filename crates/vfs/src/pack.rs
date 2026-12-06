@@ -1591,8 +1591,11 @@ fn pack_impl(
         }
     };
 
-    // Rule warnings lead: the person acts on them before rerunning. Pack's lists are empty.
-    let mut warnings = walk.hits.unmatched();
+    // Rule warnings lead: the person acts on them before rerunning. Pack has none.
+    let mut warnings = walk
+        .hits
+        .as_ref()
+        .map_or_else(Vec::new, RuleHits::unmatched);
     for (folder, names) in &leftovers {
         warnings.push(format!(
             "kept by an interrupted Pack in {}: {}; check them before deleting",
@@ -1657,7 +1660,10 @@ fn nothing_to_pack(recipe: Recipe, input: PathBuf, walk: Walk) -> Stop {
         Recipe::Create(_) => CreateError::NothingToPack {
             input,
             loose: walk.loose,
-            warnings: walk.hits.unmatched(),
+            warnings: walk
+                .hits
+                .as_ref()
+                .map_or_else(Vec::new, RuleHits::unmatched),
             left_out: walk.left_out,
         }
         .into(),
@@ -2364,8 +2370,8 @@ struct Walk {
     /// In fill order (`fill_order`).
     files: Vec<Candidate>,
     loose: Vec<Loose>,
-    /// Create's rule counts over the files `classify` accepted; empty lists for Pack.
-    hits: RuleHits,
+    /// Create's rule counts over the files `classify` accepted; `None` for Pack, which has no rules.
+    hits: Option<RuleHits>,
     left_out: LeftOut,
 }
 
@@ -2386,7 +2392,8 @@ fn walk(
     let mut files = Vec::new();
     let mut loose = Vec::new();
     let x = &job.excludes;
-    let mut hits = RuleHits::new(&x.given_rules, &x.given_except);
+    let mut hits = matches!(job.recipe, Recipe::Create(_))
+        .then(|| RuleHits::new(&x.given_rules, &x.given_except));
     let mut left_out = LeftOut::default();
     let entries = walkdir::WalkDir::new(input)
         .sort_by_file_name()
@@ -2421,8 +2428,10 @@ fn walk(
         })?;
         match classify(job.recipe, &rel, input_is_textures, size.len(), max_entry) {
             // A stored name is already its own exclude key (`\`-joined, ASCII-lowercased, checked by `check_name`);
-            // the rules run after the walk-time refusals and before any read. Pack's lists are empty.
-            Ok(name) => match hits.decide(&x.rules, &x.except, &x.files, &name) {
+            // the rules run after the walk-time refusals and before any read. Pack runs none.
+            Ok(name) => match hits.as_mut().map_or(Decision::Keep, |h| {
+                h.decide(&x.rules, &x.except, &x.files, &name)
+            }) {
                 Decision::Keep => files.push(Candidate {
                     path: e.into_path(),
                     rel,
@@ -3260,6 +3269,29 @@ mod tests {
         assert_eq!(files, [3, 3, 1]);
         let names: Vec<&str> = r.archives.iter().map(|a| a.file_name.as_str()).collect();
         assert_eq!(names, ["X - Textures.bsa", "X.bsa", "X1 - Textures.bsa"]);
+    }
+
+    #[test]
+    fn pack_walk_keeps_no_rule_accounting_and_create_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("in");
+        std::fs::create_dir_all(input.join("textures")).unwrap();
+        std::fs::write(input.join(r"textures\a.dds"), [1u8; 10]).unwrap();
+        let opts = PackOptions {
+            input: input.clone(),
+            name: "X".into(),
+            dest: dir.path().join("out"),
+            max_size: DEFAULT_MAX_SIZE,
+            keep_main_free: false,
+            loader_plugin: false,
+        };
+        let mut job = Job::pack(&opts);
+        let w = walk(&job, &input, false, &opts.dest, None, MAX_ENTRY).unwrap();
+        assert_eq!(w.files.len(), 1);
+        assert!(w.hits.is_none());
+        job.recipe = Recipe::Create(Mode::Lz4);
+        let w = walk(&job, &input, false, &opts.dest, None, MAX_ENTRY).unwrap();
+        assert!(w.hits.is_some());
     }
 
     /// Files of `on_disk` bytes each, listed with `walked` as their size at the walk.

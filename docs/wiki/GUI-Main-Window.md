@@ -120,8 +120,8 @@ A different file that is already there is never replaced on its own. **Overwrite
 **Create** packs your mod's files into Skyrim SE archives. <!-- D:IL4 -->
 
 1. Click **Choose…** beside **Folder** and pick the folder that holds `meshes`, `textures` and the rest. **Name** and **Destination** follow the folder you choose, unless you changed them. <!-- D:IM2 -->
-2. Set **Largest archive** in GB (2 at most, which leaves a small margin). A single file larger than this stops the run and says the smallest size that fits. <!-- D:IM6 -->
-3. Pick **LZ4** (smaller; the folders the game's own archives keep uncompressed stay as they are, [which ones](CLI-Reference.md#sdc-bsa-create)) or **Not compressed** (every file as it is).
+2. Set **Largest archive** in GB (2 at most, which leaves a small margin). A file that can't fit in an empty archive stops the run and gives the size that does. <!-- D:IM6 -->
+3. Pick **LZ4** (smaller; the folders the game's own archives keep uncompressed stay as they are, [which ones](CLI-Reference.md#sdc-bsa-create)) or **Not compressed** (each file as is).
 4. Click **Create**. Both tabs show progress and **Cancel** while it runs.
 
 ![The Create tab with a folder chosen, two Exclude rules, one Except rule and one file picked to leave out.](../img/gui/GUI-Main-Window/archives-create.png)

@@ -354,6 +354,13 @@ pub struct RuleRow {
     pub warn: bool,
 }
 
+fn counting_row(n: usize) -> RuleRow {
+    RuleRow {
+        text: format!("Counting the files… {}", super::thousands(n)),
+        warn: false,
+    }
+}
+
 /// One row per non-blank `text` line, in order: an invalid line shows its error, a valid one its count from `hits`
 /// (given in the order of the valid lines) when the survey is ready.
 fn rule_rows_of(text: &str, kind: RuleKind, hits: Option<&[RuleHit]>) -> Vec<RuleRow> {
@@ -1432,10 +1439,7 @@ impl ArchivesModel {
                 _ => None,
             };
             let status = match &shown {
-                SurveyShown::Counting(n) => Some(RuleRow {
-                    text: format!("Counting the files… {}", super::thousands(*n)),
-                    warn: false,
-                }),
+                SurveyShown::Counting(n) => Some(counting_row(*n)),
                 SurveyShown::Failed(e) => Some(RuleRow {
                     text: format!("Could not count the files: {e}"),
                     warn: true,
@@ -1514,6 +1518,9 @@ impl ArchivesModel {
             self.cancel_survey();
         }
         let mut changed = false;
+        // Progress alone moves the entries-seen number; the rule rows stay.
+        let mut progressed = false;
+        let mut rebuild = false;
         if let Some(job) = &self.survey_job {
             let mut ended = false;
             loop {
@@ -1528,12 +1535,16 @@ impl ArchivesModel {
                         };
                         changed = true;
                         match msg {
-                            SurveyMsg::Progress(n) => e.state = SurveyState::Counting(n),
+                            SurveyMsg::Progress(n) => {
+                                e.state = SurveyState::Counting(n);
+                                progressed = true;
+                            }
                             SurveyMsg::Done(r) => {
                                 e.state = match r {
                                     Ok(s) => SurveyState::Ready(s),
                                     Err(m) => SurveyState::Failed(m),
                                 };
+                                rebuild = true;
                             }
                         }
                     }
@@ -1553,6 +1564,7 @@ impl ArchivesModel {
                     if matches!(e.state, SurveyState::Counting(_)) {
                         e.state = SurveyState::Failed("the count stopped".into());
                         changed = true;
+                        rebuild = true;
                     }
                 }
             }
@@ -1560,9 +1572,18 @@ impl ArchivesModel {
         if wanted && self.survey_job.is_none() && self.survey.is_none() {
             self.start_survey();
             changed = true;
+            rebuild = true;
         }
-        if changed || self.rows_wanted != self.survey_wanted() {
+        if rebuild || self.rows_wanted != self.survey_wanted() {
             self.rebuild_rows();
+        } else if progressed {
+            if let Some(SurveyEntry {
+                state: SurveyState::Counting(n),
+                ..
+            }) = &self.survey
+            {
+                self.rule_status = Some(counting_row(*n));
+            }
         }
         changed
     }
@@ -2491,6 +2512,49 @@ impl Drop for ArchivesModel {
             self.job_rx = None;
             self.join_worker();
         }
+    }
+}
+
+#[cfg(test)]
+mod survey_rows_tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    #[test]
+    fn progress_moves_the_status_and_no_rule_row_is_rebuilt() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("Mod");
+        let dest = dir.path().join("out");
+        std::fs::create_dir_all(input.join("meshes")).unwrap();
+        std::fs::create_dir(&dest).unwrap();
+        std::fs::write(input.join("meshes").join("a.nif"), b"x").unwrap();
+        let (_release, hold) = channel();
+        let mut m = ArchivesModel::default();
+        m.set_tab(PageTab::Create);
+        m.set_create_input(input);
+        m.create.dest = Some(dest);
+        m.create.exclude_text = "*.psd".into();
+        m.hold_survey = Some(hold);
+        m.poll();
+        assert!(m.survey_job.is_some(), "premise: the count started");
+        // Stand in for the worker's messages.
+        let (tx, rx) = channel();
+        m.survey_job.as_mut().unwrap().rx = rx;
+        let built = m.rows_built();
+        tx.send(SurveyMsg::Progress(1_500)).unwrap();
+        tx.send(SurveyMsg::Progress(2_500)).unwrap();
+        assert!(m.poll(), "a progress message is a change");
+        assert_eq!(m.rows_built(), built, "progress rebuilt the rows");
+        assert_eq!(
+            m.rule_status().map(|r| r.text.clone()),
+            Some(format!(
+                "Counting the files… {}",
+                super::super::thousands(2_500)
+            ))
+        );
+        tx.send(SurveyMsg::Done(Ok(Survey::default()))).unwrap();
+        m.poll();
+        assert_eq!(m.rows_built(), built + 1, "a result rebuilds the rows once");
     }
 }
 

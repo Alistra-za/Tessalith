@@ -654,6 +654,37 @@ fn the_exclude_hint_quotes_a_name_with_a_space() {
 }
 
 #[test]
+fn the_exclude_hint_never_inlines_a_name_a_shell_would_evaluate() {
+    for (i, name) in ["wall$(1+1).dds", "wall`x.dds", "wall%PATH%.dds", "it's.dds"]
+        .into_iter()
+        .enumerate()
+    {
+        let fx = Fx::new();
+        let input = fx.dir.path().join(format!("Shell{i}"));
+        std::fs::create_dir_all(input.join("textures")).unwrap();
+        std::fs::write(input.join("textures").join(name), noise(5_000, 4)).unwrap();
+        let (code, _, err) = run(&[
+            "create",
+            &s(&input),
+            "--out",
+            &s(&fx.out()),
+            "--max-size",
+            "1K",
+        ]);
+        assert_eq!(code, 2, "{name}: {err}");
+        // Stored names are lower case.
+        let name = name.to_ascii_lowercase();
+        assert!(err.contains(&name), "the message names the file: {err}");
+        let hint = err.rsplit("use --max-size ").next().unwrap().trim_end();
+        assert!(
+            hint.ends_with("K or more, or exclude that file with --exclude"),
+            "{name}: {err}"
+        );
+        assert!(!hint.contains(&name), "{name}: {err}");
+    }
+}
+
+#[test]
 fn create_then_extract_gives_the_files_back() {
     let fx = Fx::new();
     let (input, files) = mod_input(&fx);

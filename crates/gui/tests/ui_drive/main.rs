@@ -10,6 +10,7 @@
 //! The `archives` fixture reads two environment variables, here and nowhere else (Note IM1): SDC_ARCHIVES_BSA, a
 //! folder whose .bsa files are copied into the fixture's bsa/ (only read), and SDC_ARCHIVES_CRAFTED, a folder that must
 //! not exist yet: it is created and filled with the fixture's generated files for the CLI before the run.
+//! SDC_ARCHIVES_BSA copies every .bsa of whatever folder it names (read only).
 //! Exit 0: every step ran. 1: a step failed (its frame and run.json are still written). 2: bad arguments or fixture,
 //! or a frame could not be written (run.json is still written, with that step marked failed).
 //!
@@ -351,10 +352,15 @@ fn run(a: Args, roots: &ProtectedRoots) -> Result<i32, String> {
 /// The two variables of the `archives` fixture, read here and nowhere else (Note IM1). `SDC_ARCHIVES_BSA` is a folder
 /// of real `.bsa` files, only read. `SDC_ARCHIVES_CRAFTED` is a new folder that gets the fixture's generated files.
 fn archives_environment(fixture: &str, roots: &ProtectedRoots) -> Result<(), String> {
+    let read = |name| {
+        (fixture == "archives")
+            .then(|| std::env::var_os(name))
+            .flatten()
+    };
     let plan = fixtures::archives_env_plan(
         fixture,
-        std::env::var_os("SDC_ARCHIVES_BSA"),
-        std::env::var_os("SDC_ARCHIVES_CRAFTED"),
+        read("SDC_ARCHIVES_BSA"),
+        read("SDC_ARCHIVES_CRAFTED"),
     );
     if let Some(src) = plan.bsa {
         std::fs::read_dir(&src).map_err(|e| format!("SDC_ARCHIVES_BSA {}: {e}", src.display()))?;
