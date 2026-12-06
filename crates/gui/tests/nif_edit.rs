@@ -16766,7 +16766,7 @@ fn slot_list_session(
     use sdc_gui::model::bottom::BottomTab;
     app_data();
     // The mod folder lives as long as the session: a re-plan after it is gone reports input not found in a modal
-    // Error dialog that lands over the footer (it hid Close from the click at about 1 run in 4 under load).
+    // Error dialog that lands over the footer and takes clicks meant for it.
     let t = tempfile::tempdir().unwrap();
     let model = support::opened(&t.path().join("mod"));
     // Built tall, so the head has room for the click on its header; the window shrinks to `size` after it.
