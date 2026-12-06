@@ -1370,25 +1370,51 @@ fn at_1920_the_name_column_is_capped() {
 fn the_facts_line_speaks_words_and_hides_flags_behind_details() {
     let fx = Fx::new();
     let p = five(&fx);
-    let h = open_done(p.clone());
+    let mut h = open_done(p.clone());
     let o = open_of(&h);
-    assert!(
-        o.facts().starts_with("five.bsa · 5 files · "),
-        "{}",
-        o.facts()
-    );
-    assert!(o.facts().ends_with(" · LZ4"), "{}", o.facts());
-    assert!(!o.facts().contains("folder"), "{}", o.facts());
-    assert!(!o.facts().contains("flags"), "{}", o.facts());
+    let len = std::fs::metadata(&p).unwrap().len();
     assert_eq!(
-        o.details(),
-        "flags 0x7 (folder names, file names, compressed) · file flags 0x3 (meshes, textures)"
+        o.facts(),
+        format!(
+            "five.bsa · 5 files · {} · LZ4",
+            sdc_gui::model::out_size::human(len)
+        )
     );
-    h.get_by_label("Details");
-    // The file name is the heading in the row where "Archives" was.
+    let details =
+        "flags 0x7 (folder names, file names, compressed) · file flags 0x3 (meshes, textures)";
+    assert_eq!(o.details(), details);
+    // The facts line is drawn whole, and the file name is the heading in the row where "Archives" was.
+    let facts = h.get_by_label(o.facts()).rect();
+    let details_rect = h.get_by_label("Details").rect();
+    let heading = h.get_by_label("five.bsa").rect();
     assert_eq!(o.file_name(), "five.bsa");
-    h.get_by_label("five.bsa");
     assert!(h.query_by_label("Archives").is_none());
+    assert!(
+        heading.height() > facts.height() + 2.0,
+        "the heading is {} tall, the facts line {}",
+        heading.height(),
+        facts.height()
+    );
+    // Each widget carries its own hover: the full path on the facts line, the flags on Details.
+    let path = p.to_string_lossy().into_owned();
+    let before = h.query_all_by_label(&path).count();
+    assert!(
+        hover_count(&mut h, facts.center(), &path) > before,
+        "hovering the facts line shows the path"
+    );
+    assert!(
+        hover_count(&mut h, details_rect.center(), details) > 0,
+        "hovering Details shows the flags"
+    );
+}
+
+/// Hovers `at` for eight frames (a tooltip shows on the 4th, see `egui_gotchas`), then counts the nodes labelled `text`.
+fn hover_count(h: &mut H, at: egui::Pos2, text: &str) -> usize {
+    h.hover_at(at);
+    for _ in 0..8 {
+        h.step();
+    }
+    h.query_all_by_label(text).count()
 }
 
 #[test]
@@ -2059,14 +2085,25 @@ fn open_folder_when_done_is_asked_of_the_shell_once_an_extract_ends() {
 /// `five` extracted with `textures\t1.dds` already in `dest`, holding other bytes of the same length: the page shows
 /// one `Exists` row.
 fn one_listed(fx: &Fx, dest: &std::path::Path) -> (H, PathBuf) {
+    one_listed_from(fx, dest, "")
+}
+
+/// [`one_listed`], the extract started from the files `filter` shows (all of them when it is empty).
+fn one_listed_from(fx: &Fx, dest: &std::path::Path, filter: &str) -> (H, PathBuf) {
     let t1 = dest.join("textures").join("t1.dds");
     std::fs::create_dir_all(t1.parent().unwrap()).unwrap();
     std::fs::write(&t1, noise(300, 99)).unwrap();
     let mut h = open_done(five(fx));
     h.state_mut().extract_dest = Some(dest.to_path_buf());
+    h.state_mut().set_filter(filter.into());
     h.run();
-    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
-        .click();
+    let label = extract_text(&h);
+    assert_eq!(
+        label.starts_with("Extract all"),
+        filter.is_empty(),
+        "{label}"
+    );
+    h.get_by_role_and_label(Role::Button, &label).click();
     wait(&mut h, "the extract", extracted);
     (h, t1)
 }
@@ -2107,7 +2144,12 @@ fn a_different_file_is_listed_then_overwritten_by_a_click() {
 fn overwrite_acts_on_the_archive_it_listed() {
     let fx = Fx::new();
     let dest = fx.dir.path().join("out");
-    let (mut h, t1) = one_listed(&fx, &dest);
+    // The first extract is a filtered one (Scope::Items: t1.dds, which differs, and T2.DDS); its retry reads that result.
+    let (mut h, t1) = one_listed_from(&fx, &dest, ".dds");
+    assert!(
+        dest.join("textures").join("T2.DDS").exists() && !dest.join("meshes").exists(),
+        "only the filtered files were written"
+    );
     let from_a = format!("From {}", fx.dir.path().join("five.bsa").display());
     let from_lines = |h: &H| {
         h.query_all_by_role(Role::Label)
@@ -2140,8 +2182,8 @@ fn overwrite_acts_on_the_archive_it_listed() {
     );
     // partB-I1: with b shown, the result names a, the archive Overwrite reads.
     assert_eq!(from_lines(&h), [from_a]);
-    let one = dest.join("meshes").join("a").join("one.nif");
-    std::fs::remove_file(&one).unwrap();
+    let t2 = dest.join("textures").join("T2.DDS");
+    std::fs::remove_file(&t2).unwrap();
     h.get_by_role_and_label(Role::Button, "Overwrite 1 file")
         .click();
     wait(&mut h, "the overwrite", replaced_one);
@@ -2150,7 +2192,7 @@ fn overwrite_acts_on_the_archive_it_listed() {
         compressible(300, 2),
         "a's bytes"
     );
-    assert!(!one.exists(), "only the listed row is written again");
+    assert!(!t2.exists(), "only the listed row is written again");
     assert!(
         !dest.join("textures").join("only_b.dds").exists(),
         "nothing of b"
@@ -2722,6 +2764,23 @@ fn create_writes_the_archive_and_shows_the_summary() {
         .value()
         .unwrap();
     assert!(facts.ends_with(" · LZ4"), "{facts}");
+    // The Browse row keeps the result's way back and still carries the facts line's hovers.
+    let (facts_rect, details_rect) = (
+        h.get_by_label_contains("MyMod.bsa · 7 files · ").rect(),
+        h.get_by_label("Details").rect(),
+    );
+    h.get_by_role_and_label(Role::Button, "Show the result");
+    let path = dest.join("MyMod.bsa").to_string_lossy().into_owned();
+    let before = h.query_all_by_label(&path).count();
+    assert!(
+        hover_count(&mut h, facts_rect.center(), &path) > before,
+        "hovering the facts line shows the path"
+    );
+    let flags = open_of(&h).details().to_owned();
+    assert!(
+        hover_count(&mut h, details_rect.center(), &flags) > 0,
+        "hovering Details shows the flags"
+    );
 }
 
 #[test]
@@ -4885,6 +4944,8 @@ fn the_result_keeps_the_runs_diagnostics() {
         c.exclude_files = vec!["meshes\\arch\\wall.nif".into()];
     }
     h.run();
+    // The count's rows move the Create button when they land, and a click presses where the button was.
+    wait(&mut h, "the count", ready);
     run_create(&mut h);
     let warning = "Exclude rule \"zzz\" matched no file in a sub-folder";
     let r = create_ok(h.state());
@@ -4930,6 +4991,7 @@ fn the_result_keeps_the_runs_diagnostics() {
         c.exclude_text = "**\nzzz".into();
     }
     h.run();
+    wait(&mut h, "the count", ready);
     run_create(&mut h);
     match create_err(h.state()) {
         CreateFailure::NothingToPack {
@@ -5421,6 +5483,7 @@ fn a_failure_that_is_not_nothing_to_pack_shows_no_old_warnings() {
     let (mut h, _) = create_tab(&fx, &rules_mod(&fx));
     h.state_mut().create.exclude_text = "*.psd\nzzz\nsource\\**".into();
     h.run();
+    wait(&mut h, "the count", ready);
     run_create(&mut h);
     let warning = "Exclude rule \"zzz\" matched no file in a sub-folder";
     assert!(h

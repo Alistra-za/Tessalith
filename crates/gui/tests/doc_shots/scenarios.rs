@@ -537,7 +537,12 @@ fn archives_view(dir: &Path) -> Frame {
         "the header still has the extract folder button"
     );
     h.get_by_label("4 files · 2 selected (128.9 KiB)");
-    h.get_by_label_contains("StoneWork.bsa · ");
+    // The whole facts line: seven files, the archive's real length, and the wiki's literal LZ4.
+    let len = std::fs::metadata(dir.join("StoneWork.bsa")).unwrap().len();
+    h.get_by_label(&format!(
+        "StoneWork.bsa · 7 files · {} · LZ4",
+        sdc_gui::model::out_size::human(len)
+    ));
     h.get_by_label("Details");
     // The wiki says a heading sorts and a Folder cell opens its folder.
     for c in sdc_gui::model::archives::Column::ALL {

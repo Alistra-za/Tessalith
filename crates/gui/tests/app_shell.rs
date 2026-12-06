@@ -2109,6 +2109,33 @@ fn the_header_has_no_extract_or_export_control_in_archives() {
         "Save stays"
     );
 }
+
+/// With a project open, the Archives header's controls (Save among them) share one row at 1,055 px.
+#[test]
+fn the_archives_header_is_one_row_at_1055() {
+    use egui::accesskit::Role;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(support::opened(d.path()));
+    h.set_size(egui::vec2(1055.0, 800.0));
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    app_harness::settle(&mut h, 2);
+    let panel = support::panel(&h.ctx, "header");
+    let ws: Vec<(String, egui::Rect)> = h
+        .query_all_by_role(Role::Button)
+        .chain(h.query_all_by_role(Role::ComboBox))
+        .filter(|n| panel.contains_rect(n.rect()))
+        .map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect()))
+        .collect();
+    assert!(ws.iter().any(|(l, _)| l == "Save"), "Save is drawn: {ws:?}");
+    let rows: std::collections::BTreeSet<i32> = ws
+        .iter()
+        .map(|(_, r)| r.center().y.round() as i32)
+        .collect();
+    assert_eq!(rows.len(), 1, "one header row: {ws:?}");
+}
+
 /// The Extract row with a long folder: the destination button is cut, and nothing in the row overlaps or runs off the
 /// window.
 #[test]

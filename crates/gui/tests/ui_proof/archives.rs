@@ -216,7 +216,7 @@ fn the_hostile_archive_lists_every_refusal_with_its_reason() {
     let out = j.dir.path().join("bsa").join("hostile extracted");
     assert!(out.join("textures").join("ok.dds").is_file());
     // `textures\..\..\up\evil2.txt` would land here, one level above `out`.
-    assert!(!j.dir.path().join("up").exists());
+    assert!(!out.parent().unwrap().join("up").exists());
     // The rows are in the result's details, closed until the band's toggle opens them.
     j.play(&[r#"{"op":"click","at":{"label":"Show 15 files"}}"#]);
     j.h.run();

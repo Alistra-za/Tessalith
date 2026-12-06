@@ -359,16 +359,8 @@ fn status(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
             if let (PageTab::Browse, Browse::Open(o)) = (m.tab, &m.browse) {
                 egui::Sides::new().shrink_left().truncate().show(
                     ui,
-                    |ui| {
-                        ui.add(egui::Label::new(o.facts()).truncate())
-                            .on_hover_ui(|ui| {
-                                ui.label(o.archive.path().to_string_lossy());
-                            });
-                    },
-                    |ui| {
-                        ui.add(egui::Label::new("Details").sense(egui::Sense::hover()))
-                            .on_hover_text(o.details());
-                    },
+                    |ui| facts_label(ui, o),
+                    |ui| details_label(ui, o),
                 );
             }
         }
@@ -413,15 +405,24 @@ fn status(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
             PageTab::Browse,
         ),
         // The archive's facts stay in view while a result waits on the other tab.
-        Job::Created { .. } if m.tab == PageTab::Browse => other_result(
-            ui,
-            act,
-            match &m.browse {
-                Browse::Open(o) => o.facts(),
-                _ => "The last create's result is on the Create tab.",
-            },
-            PageTab::Create,
-        ),
+        Job::Created { .. } if m.tab == PageTab::Browse => match &m.browse {
+            Browse::Open(o) => {
+                egui::Sides::new().shrink_left().truncate().show(
+                    ui,
+                    |ui| facts_label(ui, o),
+                    |ui| {
+                        show_result_button(ui, act, PageTab::Create);
+                        details_label(ui, o);
+                    },
+                );
+            }
+            _ => other_result(
+                ui,
+                act,
+                "The last create's result is on the Create tab.",
+                PageTab::Create,
+            ),
+        },
         Job::Extracted { .. } | Job::Created { .. } => band(ui, m, act),
     }
 }
@@ -637,12 +638,28 @@ fn other_result(ui: &mut egui::Ui, act: &mut Option<Act>, line: &str, tab: PageT
         |ui| {
             ui.add(egui::Label::new(line).truncate());
         },
-        |ui| {
-            if ui.button("Show the result").clicked() {
-                *act = Some(Act::Tab(tab));
-            }
-        },
+        |ui| show_result_button(ui, act, tab),
     );
+}
+
+fn show_result_button(ui: &mut egui::Ui, act: &mut Option<Act>, tab: PageTab) {
+    if ui.button("Show the result").clicked() {
+        *act = Some(Act::Tab(tab));
+    }
+}
+
+/// The open archive's facts line; hovering it shows the archive's full path.
+fn facts_label(ui: &mut egui::Ui, o: &Opened) {
+    ui.add(egui::Label::new(o.facts()).truncate())
+        .on_hover_ui(|ui| {
+            ui.label(o.archive.path().to_string_lossy());
+        });
+}
+
+/// The **Details** control: hovering it shows the archive's flags.
+fn details_label(ui: &mut egui::Ui, o: &Opened) {
+    ui.add(egui::Label::new("Details").sense(egui::Sense::hover()))
+        .on_hover_text(o.details());
 }
 
 /// The Create tab: its fields, the Create button and the last create's result, in one scroll area; the result's loose

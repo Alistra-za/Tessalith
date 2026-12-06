@@ -2399,3 +2399,9 @@ ARCHIVED (wording before the edit; superseded in part by Note IN9, 2026-12-06)
 
 ARCHIVED (wording before the edit; superseded in part by Note IN10, 2026-12-06)
 - **IL4** The row list is rebuilt only when the archive lands or the folder or filter changes, the selection's total is summed again only when the selection changes (a block of sizes adds its selected files), and only the rows on screen are drawn.
+
+ARCHIVED (wording before the edit; superseded in part by Note IN8, 2026-12-06)
+- **IM3 The Archives doc shots show what their steps describe (D1).** The `archives-view` shot is the page before an extract (stone folder shown, `cobble.dds` and `stonewall.dds` selected, no result, extract folder not chosen) and `archives-result` is a hand-set `Job::Extracted` result; both scenarios assert the text the wiki names before they render, so a drift fails the render.
+
+ARCHIVED (wording before the edit; superseded in part by Note IN8, 2026-12-06)
+- **IL8** In the Archives view (Note IL4), a filter edit and a row click that land in one frame select nothing, and the selection is always a subset of the shown rows (IN8).
