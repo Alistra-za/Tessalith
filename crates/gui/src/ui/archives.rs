@@ -5,7 +5,7 @@ use super::pack_dialog::{field_label, loose_rows, path_row, text_row};
 use crate::model::archives::{
     count_text, counted, created_text, extracted_text, not_written_text, overwrite_text,
     ArchivesModel, Browse, CreateDraft, CreateFailure, ExtractRequest, Job, Opened, PageTab,
-    SizeCell, EXCEPTED, NO_FILES, NO_FOLDER, NO_INPUT,
+    SizeCell, EXCEPTED, NO_FILES, NO_FOLDER, NO_INPUT, SIZE_LABEL,
 };
 use crate::model::export::{fmt_duration, Pace};
 use crate::model::picker::BUSY_HOVER;
@@ -588,7 +588,7 @@ fn create_form(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft, act: &
             *act = Some(Act::PickDest);
         }
         ui.horizontal(|ui| {
-            let l = field_label(ui, "Largest archive");
+            let l = field_label(ui, SIZE_LABEL);
             ui.add(
                 egui::TextEdit::singleline(&mut d.max_size_text)
                     .margin(crate::look::TEXT_EDIT_MARGIN)

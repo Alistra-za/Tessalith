@@ -2706,6 +2706,87 @@ fn nothing_to_pack_shows_the_reasons() {
     h.get_by_label("readme.txt (not in a folder)");
 }
 
+/// A folder holding one noise texture of `len` bytes, for the Largest archive runs.
+fn big_texture(fx: &Fx, len: usize) -> PathBuf {
+    let input = fx.dir.path().join("Big");
+    std::fs::create_dir_all(input.join(r"textures\a")).unwrap();
+    std::fs::write(input.join(r"textures\a\big.dds"), noise(len, 5)).unwrap();
+    input
+}
+
+/// Runs Create with `cap` in the Largest archive field; the failure's message when the run failed.
+fn run_with_cap(h: &mut H, cap: &str) -> Option<String> {
+    h.state_mut().create.max_size_text = cap.to_owned();
+    h.run();
+    run_create(h);
+    match create_err_or_ok(h.state()) {
+        Err(CreateFailure::Other { message, .. }) => Some(message.clone()),
+        Err(e) => panic!("want a failure message, got {e:?}"),
+        Ok(()) => None,
+    }
+}
+
+fn create_err_or_ok(m: &ArchivesModel) -> Result<(), &CreateFailure> {
+    match &m.job {
+        Job::Created { result: Err(e), .. } => Err(e),
+        Job::Created { result: Ok(_), .. } => Ok(()),
+        _ => panic!("no create result"),
+    }
+}
+
+fn close_result(h: &mut H) {
+    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.run();
+}
+
+#[test]
+fn the_suggested_size_fits() {
+    let fx = Fx::new();
+    let input = big_texture(&fx, 300_000);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    let message = run_with_cap(&mut h, "0.0001").expect("too big");
+    assert!(
+        message.contains("more than Largest archive (0.0001 GB)"),
+        "{message}"
+    );
+    h.get_by_label(&message);
+    let v = message
+        .split("Set Largest archive to ")
+        .nth(1)
+        .and_then(|t| t.split(" or more").next())
+        .unwrap_or_else(|| panic!("no recommendation in {message}"))
+        .to_owned();
+    close_result(&mut h);
+    let below = format!("{:.4}", v.parse::<f64>().unwrap() - 0.0001);
+    let message = run_with_cap(&mut h, &below).expect("one step below still too big");
+    assert!(message.contains("Set Largest archive to "), "{message}");
+    close_result(&mut h);
+    assert_eq!(run_with_cap(&mut h, &v), None, "{v} must fit");
+}
+
+#[test]
+fn the_cap_is_stated_as_typed() {
+    let fx = Fx::new();
+    let input = big_texture(&fx, 130_000);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    assert_eq!(max_size_from_gb("0.00011"), Ok(118_112));
+    let message = run_with_cap(&mut h, "0.00011").expect("too big");
+    assert!(
+        message.contains("more than Largest archive (0.00011 GB)"),
+        "{message}"
+    );
+    assert!(
+        message.contains("Set Largest archive to 0.0002 or more"),
+        "{message}"
+    );
+    // An edit of the field leaves the shown text as the run's.
+    h.state_mut().create.max_size_text = "1".into();
+    h.run();
+    h.get_by_label(&message);
+    close_result(&mut h);
+    assert_eq!(run_with_cap(&mut h, "1"), None);
+}
+
 /// Starting Create releases the archive Browse holds in the destination. An archive from another folder stays open.
 #[test]
 fn create_again_over_an_archive_open_in_browse() {

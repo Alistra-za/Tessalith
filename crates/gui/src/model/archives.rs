@@ -45,6 +45,8 @@ pub const NO_DEST: &str = "Choose where the archives go";
 /// The Largest archive field's two errors.
 pub const SIZE_FORMAT: &str = "Enter a size in GB, for example 2";
 pub const SIZE_OVER: &str = "An archive cannot be larger than 2 GB";
+/// The field's label, and the name its messages call it by.
+pub const SIZE_LABEL: &str = "Largest archive";
 /// What Browse says for an archive opened in a running Create's destination.
 pub const BEING_CREATED: &str =
     "Archives are being created in this folder. Open it when the run is done.";
@@ -78,6 +80,35 @@ pub fn max_size_from_gb(text: &str) -> Result<u64, String> {
         0 => Err(SIZE_FORMAT.into()),
         bytes => Ok(bytes.min(DEFAULT_MAX_SIZE)),
     }
+}
+
+/// The smallest GB text, with at most 4 decimals, that `max_size_from_gb` accepts and that holds `bytes`; `None` when
+/// no value up to 2 does. The cap's own bytes come from the parser, so the recommendation never undershoots.
+fn smallest_gb_that_fits(bytes: u64) -> Option<String> {
+    const TEN_THOUSANDTHS: u64 = 10_000;
+    let start = (bytes as u128 * TEN_THOUSANDTHS as u128 >> 30) as u64;
+    (start..=2 * TEN_THOUSANDTHS).find_map(|n| {
+        let text = format!("{}.{:04}", n / TEN_THOUSANDTHS, n % TEN_THOUSANDTHS);
+        let text = text.trim_end_matches('0').trim_end_matches('.');
+        matches!(max_size_from_gb(text), Ok(b) if b >= bytes).then(|| text.to_owned())
+    })
+}
+
+/// Create's too-big message in the field's unit. `cap_text` is the Largest archive text the run started with, so a
+/// later edit of the field does not change it.
+pub fn too_big_text(name: &str, packed: u64, cap_text: &str) -> String {
+    let fit = smallest_gb_that_fits(packed);
+    let own = fit
+        .clone()
+        .unwrap_or_else(|| format!("{:.2}", packed as f64 / (1u64 << 30) as f64));
+    let fix = match fit {
+        Some(v) => format!("Set {SIZE_LABEL} to {v} or more, or exclude that file."),
+        None => "No archive the game loads can hold it; exclude that file.".to_owned(),
+    };
+    format!(
+        "{name} needs {own} GB on its own, more than {SIZE_LABEL} ({} GB). No archive was written. {fix}",
+        cap_text.trim()
+    )
 }
 
 pub const KEPT_NAME: &str =
@@ -204,6 +235,19 @@ pub enum CreateFailure {
     },
 }
 
+impl CreateFailure {
+    /// `From`, except that a too-big file is worded in the field's unit with the text the run started with.
+    fn for_run(e: CreateError, cap_text: &str) -> Self {
+        match e {
+            CreateError::Pack(PackError::TooBig { name, packed, .. }) => CreateFailure::Other {
+                message: too_big_text(&name, packed, cap_text),
+                loose: Vec::new(),
+            },
+            e => e.into(),
+        }
+    }
+}
+
 impl From<CreateError> for CreateFailure {
     fn from(e: CreateError) -> Self {
         let message = e.to_string();
@@ -250,6 +294,26 @@ fn packed_beside(folder: &Path) -> Option<PathBuf> {
 fn below(folder: &Path, file: &Path) -> Option<PathBuf> {
     let rest = file.strip_prefix(folder).ok()?;
     (!rest.as_os_str().is_empty()).then(|| rest.to_path_buf())
+}
+
+#[cfg(test)]
+#[test]
+fn smallest_gb_never_undershoots() {
+    for bytes in [1, 107_374, 300_130, 322_123, 1 << 30, 2_115_271_393] {
+        let v = smallest_gb_that_fits(bytes).unwrap_or_else(|| panic!("{bytes} has no fit"));
+        assert!(max_size_from_gb(&v).unwrap() >= bytes, "{v} for {bytes}");
+        let below = v.parse::<f64>().unwrap() - 0.0001;
+        if below > 0.00005 {
+            let below = format!("{below:.4}");
+            assert!(
+                max_size_from_gb(&below).is_ok_and(|b| b < bytes),
+                "{below} for {bytes}"
+            );
+        }
+    }
+    assert_eq!(smallest_gb_that_fits(322_123).as_deref(), Some("0.0003"));
+    assert_eq!(smallest_gb_that_fits(107_374).as_deref(), Some("0.0001"));
+    assert_eq!(smallest_gb_that_fits(2_115_271_394), None);
 }
 
 #[cfg(test)]
@@ -1412,6 +1476,7 @@ impl ArchivesModel {
         ) else {
             return;
         };
+        let cap_text = d.max_size_text.trim().to_owned();
         let options = CreateOptions {
             input,
             name: d.name.clone(),
@@ -1497,7 +1562,9 @@ impl ArchivesModel {
             }
             #[cfg(feature = "test-hooks")]
             let r = create_result_override.map_or(r, Err);
-            let _ = tx.send(JobMsg::Created(r.map_err(CreateFailure::from)));
+            let _ = tx.send(JobMsg::Created(
+                r.map_err(|e| CreateFailure::for_run(e, &cap_text)),
+            ));
         };
         match std::thread::Builder::new()
             .name("archive-create".into())

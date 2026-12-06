@@ -565,6 +565,43 @@ fn create_splits_and_writes_plugins() {
 }
 
 #[test]
+fn the_suggested_max_size_fits() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("Big");
+    std::fs::create_dir_all(input.join(r"textures\a")).unwrap();
+    std::fs::write(input.join(r"textures\a\big.dds"), noise(300_000, 3)).unwrap();
+    let create = |size: String| {
+        run(&[
+            "create",
+            &s(&input),
+            "--out",
+            &s(&fx.out()),
+            "--overwrite",
+            "--max-size",
+            &size,
+        ])
+    };
+    let (code, _, err) = create("100K".into());
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.contains(r"textures\a\big.dds needs ")
+            && err.contains("more than the largest archive allowed (100.0 KiB)"),
+        "{err}"
+    );
+    let k: u64 = err
+        .split("use --max-size ")
+        .nth(1)
+        .and_then(|t| t.split("K or more, or --exclude ").next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("no suggestion in {err}"));
+    assert!(err.contains(r"or --exclude textures\a\big.dds"), "{err}");
+    let (code, _, err) = create(format!("{}K", k - 1));
+    assert_eq!(code, 2, "{err}");
+    let (code, so, err) = create(format!("{k}K"));
+    assert_eq!(code, 0, "{so}\n{err}");
+}
+
+#[test]
 fn create_then_extract_gives_the_files_back() {
     let fx = Fx::new();
     let (input, files) = mod_input(&fx);

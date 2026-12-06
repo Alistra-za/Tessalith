@@ -11,7 +11,7 @@ use vfs::archive::{
     archive_flags_text, create, extract, file_flags_text, Archive, CreateError, CreateOptions,
     ExtractError, ExtractOptions, ExtractReport, Mode, Overwrite, Scope, Why,
 };
-use vfs::pack::{default_name, ForeignFile, DEFAULT_MAX_SIZE};
+use vfs::pack::{default_name, ForeignFile, PackError, DEFAULT_MAX_SIZE};
 use vfs::VfsError;
 
 macro_rules! out {
@@ -463,6 +463,13 @@ pub(crate) fn create_error_text(e: &CreateError) -> (i32, String) {
                 .join("\n");
             (code, text)
         }
+        CreateError::Pack(PackError::TooBig { name, packed, .. }) => (
+            2,
+            format!(
+                "{e}\nuse --max-size {}K or more, or --exclude {name}",
+                packed.div_ceil(1024)
+            ),
+        ),
         CreateError::Pack(inner) => {
             let code = map_error(inner).0;
             let text = if code == 1 {

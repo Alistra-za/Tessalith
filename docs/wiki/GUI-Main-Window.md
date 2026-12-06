@@ -92,7 +92,7 @@ The pills *Undecided*, *Warnings*, *Failed* and *Not in a set* show how many tex
 
 ## The Archives view
 
-**Archives**, the third header tab, opens a Skyrim SE archive (`.bsa`, version 105) to see what a mod ships and take files out (**Browse and extract**), and packs a folder of your mod into archives (**Create**). Browsing never changes the archive; your project stays open under it. <!-- D:IL4 -->
+**Archives**, the third header tab, opens a Skyrim SE archive (`.bsa`, version 105) to see what a mod ships and take files out (**Browse and extract**), and packs a folder of your mod into archives (**Create**). Browsing never changes the archive; your project stays open. <!-- D:IL4 -->
 
 1. Click **Open archive…**, or drop a `.bsa` on the window.
 2. Read the facts line: files and folders, the archive's size, **LZ4** or **not compressed**, then its archive flags and file flags.
@@ -107,20 +107,20 @@ Tessalith remembers that folder until you quit. The header shows it as **Extract
 
 ![An extract's result: six files written, and one not written because another entry extracts to the same path.](../img/gui/GUI-Main-Window/archives-result.png)
 
-**Replaced** and **Unchanged** appear when they aren't 0; **Unchanged** files were already there byte for byte, and Tessalith leaves them alone. **Cancel** stops before the next batch of files ([batch size](CLI-Reference.md#sdc-bsa-extract)). Files already written stay, and the result says **Cancelled** when files were left out.
+**Replaced** and **Unchanged** appear when they aren't 0; **Unchanged** files were already there byte for byte and are left alone. **Cancel** stops before the next batch of files ([batch size](CLI-Reference.md#sdc-bsa-extract)). Files already written stay, and the result says **Cancelled** when files were left out.
 
 **Not written** lists each file Tessalith kept off your disk, with its reason, for example an unsafe name, two entries for one path, a link or folder in the way, or a different file already there. `sdc bsa extract` follows the same rules: [what it will not write](CLI-Reference.md#sdc-bsa-extract).
 
 A different file that is already there is never replaced on its own. **Overwrite** (**Overwrite 3 files**, with the count of such rows) replaces exactly the listed ones, from the archive the result came from, and only while each still has the size and time Tessalith saw. While the page shows another archive or none, a **From** line names the result's archive. A file whose time can't be read isn't offered; `sdc bsa extract --overwrite` replaces it.
 
-**Open folder** shows the folder in Explorer. **Close** clears the result, so the next extract can start. Closing the window during an extract or a create asks first: **Stop and close** or **Keep going**.
+**Open folder** shows the folder in Explorer. **Close** clears the result, so the next extract can start. Closing the window mid-job asks first: **Stop and close** or **Keep going**.
 
 ### Creating archives
 
 **Create** packs your mod's files into Skyrim SE archives. <!-- D:IL4 -->
 
 1. Click **Choose…** beside **Folder** and pick the folder that holds `meshes`, `textures` and the rest. **Name** and **Destination** follow the folder you choose, unless you changed them. <!-- D:IM2 -->
-2. Set **Largest archive** in GB. The game can't load an archive over 2 GB, so more than 2 is refused, and 2 leaves a small margin.
+2. Set **Largest archive** in GB (2 at most, which leaves a small margin). A single file larger than this stops the run and says the smallest size that fits. <!-- D:IM6 -->
 3. Pick **LZ4** (smaller; the folders the game's own archives keep uncompressed stay as they are, [which ones](CLI-Reference.md#sdc-bsa-create)) or **Not compressed** (every file as it is).
 4. Click **Create**. Both tabs show progress and **Cancel** while it runs.
 
