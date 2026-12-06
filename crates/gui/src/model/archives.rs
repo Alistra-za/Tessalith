@@ -949,7 +949,6 @@ pub struct Opened {
     facts: String,
     /// The Details label's hover: embedded names (when set), then the two flag fields.
     details: String,
-    file_name: String,
     /// The tree's first row, `All folders · 5 files`.
     pub all_text: String,
     /// Every item, sorted by its game path, then by record order.
@@ -967,6 +966,9 @@ pub struct Opened {
     reorders: u64,
     selected_bytes: u64,
     selected_builds: u64,
+    /// The footer's two pills, rebuilt by `refresh_pills`.
+    files_pill: String,
+    selected_pill: String,
     /// Where a Shift+click range starts.
     anchor: Option<usize>,
     /// The keyboard's row, an item id like the selection, so a sort keeps it; a rebuild of the rows clears it.
@@ -1155,7 +1157,6 @@ impl Opened {
             selected: BTreeSet::new(),
             facts,
             details,
-            file_name: file_name_of(&archive).into_owned(),
             all_text,
             rows: order.clone(),
             row_builds: 1,
@@ -1168,6 +1169,8 @@ impl Opened {
             tree,
             selected_bytes: 0,
             selected_builds: 0,
+            files_pill: String::new(),
+            selected_pill: String::new(),
             anchor: None,
             cursor: None,
             reveal: false,
@@ -1184,6 +1187,7 @@ impl Opened {
             archive,
         };
         opened.refresh_extract();
+        opened.refresh_pills();
         opened
     }
 
@@ -1276,19 +1280,24 @@ impl Opened {
         &self.details
     }
 
-    /// The archive's file name, drawn as the page's heading.
-    pub fn file_name(&self) -> &str {
-        &self.file_name
+    /// The footer's first pill: the shown rows, `116 files`.
+    pub fn files_pill(&self) -> &str {
+        &self.files_pill
     }
 
-    /// `<shown> files · <k> selected (<size>)`.
-    pub fn footer(&self) -> String {
-        format!(
-            "{} · {} selected ({})",
-            plural(self.rows.len(), "file", "files"),
+    /// The footer's second pill: the selection's count and decoded size together, `3 selected · 243 KiB`.
+    pub fn selected_pill(&self) -> &str {
+        &self.selected_pill
+    }
+
+    /// Rebuilds both pills' text: when the rows, the selection or a size changes, never per frame.
+    fn refresh_pills(&mut self) {
+        self.files_pill = plural(self.rows.len(), "file", "files");
+        self.selected_pill = format!(
+            "{} selected · {}",
             super::thousands(self.selected.len()),
             super::out_size::human(self.selected_bytes)
-        )
+        );
     }
 
     fn rebuild_rows(&mut self) {
@@ -1382,6 +1391,7 @@ impl Opened {
             })
             .sum();
         self.selected_builds += 1;
+        self.refresh_pills();
     }
 
     fn take_sizes(&mut self, start: usize, cells: Vec<SizeCell>) {
@@ -1397,6 +1407,7 @@ impl Opened {
                 }
             }
         }
+        self.refresh_pills();
     }
 
     /// The reader is gone: what it never sent cannot be read.

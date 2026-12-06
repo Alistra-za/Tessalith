@@ -13,8 +13,10 @@ use std::path::Path;
 use std::time::Instant;
 use vfs::archive::{Mode, Progress, RuleKind, Scope};
 
-/// The view's heading.
-pub const HEADING: &str = "Archives";
+/// What a focused accent write button shows for 3 s after Enter or Space, which never start a write (Note IN13).
+pub const CLICK_TO_RUN: &str = "Click to run: Enter does not start a write";
+/// How long `CLICK_TO_RUN` shows, in seconds of the frame clock.
+const HINT_SECS: f64 = 3.0;
 /// What the empty view says.
 pub const EMPTY_TEXT: &str = "Open a Skyrim SE archive (.bsa) to see what is inside.";
 /// The button that opens the file dialog.
@@ -81,6 +83,8 @@ const NAME_MAX_W: f32 = 480.0;
 const NAMES_MAX_W: f32 = 800.0;
 /// The Name and Folder columns together keep at least this.
 const NAMES_MIN: f32 = 200.0;
+/// A pill's side padding, as the Sets pills have it.
+const PILL_PAD_X: i8 = 6;
 /// Rule 3.7: room left at the right of a row, so a row never fills its column exactly.
 const ROW_MARGIN: f32 = 8.0;
 /// The details overlay is at most this share of the window's content height, so the tree and table stay in view.
@@ -153,6 +157,48 @@ fn pointer_click(ui: &egui::Ui, r: &egui::Response) -> bool {
             || ui.input(|i| i.has_accesskit_action_request(r.id, egui::accesskit::Action::Click)))
 }
 
+/// The page's accent button (Note IN13): the accent fill, two rows tall, for the one control the state is about.
+fn accent<'a>(ui: &egui::Ui, content: impl egui::IntoAtoms<'a>) -> egui::Button<'a> {
+    super::accent_fill(ui, egui::Button::new(content))
+        .min_size(egui::vec2(0.0, super::accent_height(ui)))
+}
+
+/// A count in the Sets pills' frame: a rounded outline, small text (`sets_column::status_pill`).
+fn pill(ui: &mut egui::Ui, text: &str) {
+    egui::Frame::new()
+        .corner_radius(8.0)
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .inner_margin(egui::Margin::symmetric(PILL_PAD_X, 1))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(text).small());
+        });
+}
+
+/// An accent write button's click: a pointer or AccessKit click only (Note FC5), with its focus ring. Enter or Space on
+/// it writes nothing and shows `CLICK_TO_RUN` beside it for 3 s (decision 10), on the frame clock; only the hint's
+/// expiry asks for a repaint.
+fn accent_write_click(ui: &mut egui::Ui, r: &egui::Response) -> bool {
+    super::accent_focus_ring(ui, r);
+    let id = r.id.with("click-to-run");
+    let now = ui.input(|i| i.time);
+    if write_click(ui, r) {
+        ui.data_mut(|d| d.remove_temp::<f64>(id));
+        return true;
+    }
+    if r.clicked() {
+        ui.data_mut(|d| d.insert_temp(id, now + HINT_SECS));
+    }
+    if let Some(until) = ui.data(|d| d.get_temp::<f64>(id)) {
+        if until > now {
+            ui.label(CLICK_TO_RUN);
+            ui.ctx().request_repaint_after_secs((until - now) as f32);
+        } else {
+            ui.data_mut(|d| d.remove_temp::<f64>(id));
+        }
+    }
+    false
+}
+
 /// The centre of the Archives view, under the shared header.
 pub fn show(ui: &mut egui::Ui, m: &mut ArchivesModel) {
     let mut act = None;
@@ -188,7 +234,12 @@ fn browse_page(
             // Rule 2.1: the footer before the tree, so it spans the page.
             super::panel_ids::bottom(ui, "archives-footer")
                 .resizable(false)
-                .show(ui, |ui| ui.label(o.footer()));
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        pill(ui, o.files_pill());
+                        pill(ui, o.selected_pill());
+                    });
+                });
             let max = (ui.available_width() - table_min(ui)).max(TREE_MIN);
             super::panel_ids::left(ui, "archives-tree")
                 .default_size(TREE_DEFAULT)
@@ -270,18 +321,15 @@ fn apply(ui: &egui::Ui, m: &mut ArchivesModel, act: Option<Act>) {
     }
 }
 
-/// The heading and the inner tabs; in Browse and extract, Open archive… and the archive's path, the Extract row and
-/// the status row; on Create, the running job's row and the other tab's result line; then the close question.
+/// The inner tabs, drawn as the header's view tabs; in Browse and extract, Open archive… and the archive's path, the
+/// Extract row and the status row; on Create, the running job's row and the other tab's result line; then the close
+/// question. The page has no heading: the facts line names the archive.
 fn bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
-    match (&m.browse, m.tab) {
-        (Browse::Open(o), PageTab::Browse) => ui.heading(o.file_name()),
-        _ => ui.heading(HEADING),
-    };
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
         for (tab, text, name) in TABS {
             let on = m.tab == tab;
-            let r = ui.add(egui::Button::selectable(on, text));
-            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
+            let r = super::header::view_tab(ui, on, text, name);
             if r.clicked() && !on {
                 *act = Some(Act::Tab(tab));
             }
@@ -312,7 +360,19 @@ fn bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
 /// Open archive… and the archive's path, the Extract row and the status row.
 fn browse_bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
     ui.horizontal(|ui| {
-        if crate::model::picker::button(ui, &m.picker, egui::Button::new(OPEN_BUTTON)) {
+        // The accent while no archive is open: Open archive… is then the page's one action. It opens a picker and takes
+        // Enter and Space like any button, so it needs no click-to-run hint.
+        let accented = !matches!(m.browse, Browse::Open(_));
+        let open = if accented {
+            accent(ui, OPEN_BUTTON)
+        } else {
+            egui::Button::new(OPEN_BUTTON)
+        };
+        let r = ui.add_enabled(!m.picker.busy(), open);
+        if accented {
+            super::accent_focus_ring(ui, &r);
+        }
+        if r.on_disabled_hover_text(BUSY_HOVER).clicked() {
             *act = Some(Act::Pick);
         }
         let path = match &m.browse {
@@ -347,7 +407,13 @@ fn extract_stop() -> egui::Id {
 fn extract_row(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
     let off = m.extract_problem();
     ui.horizontal_wrapped(|ui| {
-        let r = ui.add_enabled(off.is_none(), egui::Button::new(m.extract_label()));
+        // The accent only with an archive open; before that Open archive… has it, and this one is off.
+        let extract = if matches!(m.browse, Browse::Open(_)) {
+            accent(ui, m.extract_label())
+        } else {
+            egui::Button::new(m.extract_label())
+        };
+        let r = ui.add_enabled(off.is_none(), extract);
         // The table's Tab goes to this button (the page draws it above the table), while it can take focus.
         // Updated in place: a fresh insert would box a value every frame.
         ui.data_mut(|d| {
@@ -359,7 +425,7 @@ fn extract_row(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
             None => r,
         };
         // Built on the click only: the scope is the page's state at that moment.
-        if write_click(ui, &r) {
+        if accent_write_click(ui, &r) {
             *act = m.extract_scope().map(Act::Extract);
         }
         if let Some(why) = m.extract_no_files() {
@@ -722,11 +788,13 @@ fn create_page(ui: &mut egui::Ui, m: &mut ArchivesModel, act: &mut Option<Act>) 
         );
         archive_rows(ui, m.foreign_rows());
         ui.horizontal(|ui| {
+            // The one accent action, outlined red like Stop and close: it replaces files.
             let replace = ui.add_enabled(
                 question.can_replace,
-                egui::Button::new(question.replace_caption.as_str()),
+                accent(ui, question.replace_caption.as_str())
+                    .stroke(egui::Stroke::new(1.5, super::status::RED)),
             );
-            if write_click(ui, &replace) {
+            if accent_write_click(ui, &replace) {
                 *act = Some(Act::AnswerReplace(true));
             }
             if ui.button("Keep them").clicked() {
@@ -747,15 +815,17 @@ fn create_page(ui: &mut egui::Ui, m: &mut ArchivesModel, act: &mut Option<Act>) 
             create_form(ui, m, &mut d, act);
             m.create = d;
             let off = m.create_off();
-            let r = ui.add_enabled(off.is_none(), egui::Button::new(CREATE_BUTTON));
-            let r = match off {
-                Some(why) => super::disabled_reason(r, why),
-                None => r,
-            };
-            // Note FC5: a pointer or AccessKit click only, never Enter or Space.
-            if write_click(ui, &r) {
-                *act = Some(Act::Create);
-            }
+            ui.horizontal(|ui| {
+                let r = ui.add_enabled(off.is_none(), accent(ui, CREATE_BUTTON));
+                let r = match off {
+                    Some(why) => super::disabled_reason(r, why),
+                    None => r,
+                };
+                // Note FC5: a pointer or AccessKit click only, never Enter or Space (which show the hint).
+                if accent_write_click(ui, &r) {
+                    *act = Some(Act::Create);
+                }
+            });
             created(ui, m, act, viewport);
         });
 }

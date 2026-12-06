@@ -1025,6 +1025,41 @@ fn save_sits_next_to_export_at_its_height() {
     }
 }
 
+/// The fill the last frame painted for a widget's frame: the rect shape that has exactly the widget's rect.
+fn painted_fill<S>(h: &Harness<'static, S>, rect: egui::Rect) -> Option<egui::Color32> {
+    h.output().shapes.iter().find_map(|c| match &c.shape {
+        egui::Shape::Rect(r)
+            if r.rect.expand(0.5).contains_rect(rect) && rect.expand(0.5).contains_rect(r.rect) =>
+        {
+            Some(r.fill)
+        }
+        _ => None,
+    })
+}
+
+/// Note IN13: `accent_fill` is the one place the accent is chosen, and the header's Review button keeps what it had:
+/// the accent fill while the answer says accent (the inactive fill otherwise), two rows tall.
+#[test]
+fn the_review_button_keeps_its_fill_and_resting_height() {
+    let d = tempfile::tempdir().unwrap();
+    let h = harness(pbr_opened(&d.path().join("review-look")), 1600.0, false);
+    let button = h.get_by_label(&header_export_label(&h)).rect();
+    let style = h.ctx.global_style();
+    let accent = h.state().0.header_answer().accent;
+    let want = if accent {
+        style.visuals.selection.bg_fill
+    } else {
+        style.visuals.widgets.inactive.weak_bg_fill
+    };
+    assert_eq!(painted_fill(&h, button), Some(want), "accent {accent}");
+    assert!(accent, "the fixture is the accent case");
+    assert_eq!(
+        button.height(),
+        2.0 * style.spacing.interact_size.y,
+        "{button:?}"
+    );
+}
+
 /// A4, K1, K8: a long export folder is cut in the middle so Export to, Save and Export stay on one row; the hover and
 /// the accessible name keep the whole path.
 #[test]

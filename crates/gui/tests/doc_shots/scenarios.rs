@@ -536,7 +536,15 @@ fn archives_view(dir: &Path) -> Frame {
             .is_none(),
         "the header still has the extract folder button"
     );
-    h.get_by_label("4 files · 2 selected (128.9 KiB)");
+    // Two pills (Note IN13): the shown count, and the selection's count and size on one label.
+    h.get_by_label("4 files");
+    h.get_by_label("2 selected · 128.9 KiB");
+    assert!(
+        h.query_all_by_role(eframe::egui::accesskit::Role::Heading)
+            .next()
+            .is_none(),
+        "the page has a heading"
+    );
     // The whole facts line: seven files, the archive's real length, and the wiki's literal LZ4.
     let len = std::fs::metadata(dir.join("StoneWork.bsa")).unwrap().len();
     h.get_by_label(&format!(

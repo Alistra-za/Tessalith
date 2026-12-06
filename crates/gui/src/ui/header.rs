@@ -308,7 +308,7 @@ fn measure_export_end(ui: &egui::Ui, model: &AppModel, edits: bool) -> ExportEnd
 /// Export to ▾, Save and Export against the row's right edge; Save and Export two rows tall (A4).
 fn right_end(ui: &mut egui::Ui, model: &mut AppModel, edits: bool, end: ExportEnd) {
     let gap = ui.spacing().item_spacing.x;
-    let h = 2.0 * ui.spacing().interact_size.y;
+    let h = super::accent_height(ui);
     let save_w = button_width(ui, "Save");
     fit(ui, end.min_width);
     // end_row resets the height. Centre the chip on Save and Export on the new row too.
@@ -459,7 +459,7 @@ fn export_button(ui: &mut egui::Ui, model: &mut AppModel, size: egui::Vec2) {
     let mut export = egui::Button::new(egui::RichText::new(model.export_text(&answer)).strong())
         .min_size(egui::vec2(size.x, button_h));
     if answer.accent {
-        export = export.fill(ui.visuals().selection.bg_fill);
+        export = super::accent_fill(ui, export);
     }
     ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Center), |ui| {
         // A12: the hover counts the files and the problems. FB1: and, while it reads Review, what is still open.
@@ -934,25 +934,6 @@ fn preset_menu(ui: &mut egui::Ui, model: &mut AppModel) {
 fn view_toggle(ui: &mut egui::Ui, model: &mut AppModel) {
     let meshes = meshes_view_active(ui.ctx());
     let archives = archives_view_active(ui.ctx());
-    let tab = |ui: &mut egui::Ui, on: bool, text: &str, name: &str| {
-        let rich = egui::RichText::new(text);
-        let w = button_width(ui, "Textures") + 12.0;
-        let h = ui.spacing().interact_size.y + 6.0;
-        let r = ui.add(
-            egui::Button::selectable(on, if on { rich.strong() } else { rich })
-                .frame_when_inactive(true)
-                .corner_radius(egui::CornerRadius {
-                    nw: 6,
-                    ne: 6,
-                    sw: 0,
-                    se: 0,
-                })
-                .min_size(egui::vec2(w, h)),
-        );
-        let enabled = ui.is_enabled();
-        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, name));
-        r
-    };
     fit(ui, view_tabs_width(ui));
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
@@ -963,7 +944,7 @@ fn view_toggle(ui: &mut egui::Ui, model: &mut AppModel) {
             (None, "Archives", "Archives view"),
         ] {
             let on = target.map_or(archives, |t| !archives && meshes == t);
-            let r = tab(ui, on, text, name);
+            let r = view_tab(ui, on, text, name);
             super::blur_on_press(ui, r.rect);
             if r.clicked() {
                 super::navigate(ui.ctx(), model, move |ctx, m| match target {
@@ -978,9 +959,37 @@ fn view_toggle(ui: &mut egui::Ui, model: &mut AppModel) {
     });
 }
 
+/// One tab of the view toggle, which the Archives page's inner tabs share (Note IN13): a button 6 pt taller than a row,
+/// rounded on top only, filled even when off, the one in front filled with the accent and bold. `name` is its accessible
+/// name; it is at least as wide as "Textures" with its padding, and wider for longer text.
+pub(crate) fn view_tab(ui: &mut egui::Ui, on: bool, text: &str, name: &str) -> egui::Response {
+    let rich = egui::RichText::new(text);
+    let w = view_tab_width(ui);
+    let h = ui.spacing().interact_size.y + 6.0;
+    let r = ui.add(
+        egui::Button::selectable(on, if on { rich.strong() } else { rich })
+            .frame_when_inactive(true)
+            .corner_radius(egui::CornerRadius {
+                nw: 6,
+                ne: 6,
+                sw: 0,
+                se: 0,
+            })
+            .min_size(egui::vec2(w, h)),
+    );
+    let enabled = ui.is_enabled();
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, name));
+    r
+}
+
+/// The width of one view tab: "Textures" and its padding, plus 12.
+fn view_tab_width(ui: &egui::Ui) -> f32 {
+    button_width(ui, "Textures") + 12.0
+}
+
 /// The width `view_toggle` takes: three tabs and the spacing after them.
 fn view_tabs_width(ui: &egui::Ui) -> f32 {
-    3.0 * (button_width(ui, "Textures") + 12.0) + 2.0 * 2.0 + ui.spacing().item_spacing.x
+    3.0 * view_tab_width(ui) + 2.0 * 2.0 + ui.spacing().item_spacing.x
 }
 
 /// Switch the view (also the saved one coming back at start, AG17). Either view leaves Archives (Note IL4).

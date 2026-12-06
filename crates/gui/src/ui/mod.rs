@@ -404,6 +404,30 @@ pub(crate) fn commit_click(
     }
 }
 
+/// The accent (Note IN13): `b` filled with the selection colour, the header Review button's fill. It is the one place
+/// that colour is chosen for a button, and a page gives it to one control per state.
+pub(crate) fn accent_fill<'a>(ui: &egui::Ui, b: egui::Button<'a>) -> egui::Button<'a> {
+    b.fill(ui.visuals().selection.bg_fill)
+}
+
+/// The height of an accent button: two rows, what the header's Review button rests at.
+pub(crate) fn accent_height(ui: &egui::Ui) -> f32 {
+    2.0 * ui.spacing().interact_size.y
+}
+
+/// The ring a keyboard-focused accent button wears: 2 px in the selection stroke's colour, outside the button, since
+/// the button's own focus stroke is as light as the fill it sits on.
+pub(crate) fn accent_focus_ring(ui: &egui::Ui, r: &egui::Response) {
+    if r.has_focus() {
+        ui.painter().rect_stroke(
+            r.rect.expand(2.0),
+            ui.visuals().widgets.inactive.corner_radius,
+            egui::Stroke::new(2.0, ui.visuals().selection.stroke.color),
+            egui::StrokeKind::Outside,
+        );
+    }
+}
+
 /// E28: names an input widget for AccessKit (screen readers, kittest finders) when nothing visible beside it does.
 /// The name says what the field is for; a combo's choice and a box's text stay its value. It wins over the hover
 /// sentence egui 0.37 copies into an empty name in either order: the hover fills only an empty name

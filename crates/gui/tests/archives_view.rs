@@ -298,7 +298,7 @@ fn selecting_a_folder_lists_it_and_below() {
         open_of(&h).selected.is_empty(),
         "a folder change clears the selection"
     );
-    h.get_by_label("1 file · 0 selected (0 B)");
+    pills(&h, "1 file", "0 selected · 0 B");
     h.get_by_role_and_label(Role::Button, "All folders · 5 files")
         .click();
     h.run();
@@ -351,7 +351,7 @@ fn the_filter_narrows_the_rows() {
         open_of(&h).selected.is_empty(),
         "a filter change clears the selection"
     );
-    h.get_by_label("2 files · 0 selected (0 B)");
+    pills(&h, "2 files", "0 selected · 0 B");
     // Compared as game paths: `/` reads as `\`, and case does not count.
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.get_by_role_and_label(Role::TextInput, FILTER_NAME)
@@ -386,7 +386,7 @@ fn sizes_arrive_after_the_names() {
     h.get_by_role_and_label(Role::Button, "meshes\\a\\b\\three.nif")
         .click();
     h.run();
-    h.get_by_label("5 files · 1 selected (0 B)");
+    pills(&h, "5 files", "1 selected · 0 B");
     // One block of sizes, then "done".
     release(&mut h, &hold, "the sizes", |m| {
         opened(m).is_some_and(|o| o.sizes.iter().all(|c| *c != SizeCell::Pending))
@@ -413,7 +413,7 @@ fn sizes_arrive_after_the_names() {
             "LZ4".into()
         ]
     );
-    h.get_by_label("5 files · 1 selected (200 B)");
+    pills(&h, "5 files", "1 selected · 200 B");
 }
 
 #[test]
@@ -462,7 +462,7 @@ fn an_empty_archive_is_not_busy() {
     h.state_mut().open(path);
     release(&mut h, &hold, "the archive", |m| opened(m).is_some());
     assert!(!h.state().busy());
-    h.get_by_label("0 files · 0 selected (0 B)");
+    pills(&h, "0 files", "0 selected · 0 B");
     h.get_by_role_and_label(Role::Button, "All folders · 0 files");
 }
 
@@ -599,14 +599,14 @@ fn click_ctrl_and_shift_select() {
     h.run();
     // Rows 0..2 decode to 200 (three.nif), 100 (one.nif) and 40 (two.nif) bytes.
     assert_eq!(open_of(&h).selected_bytes(), 200);
-    footer_shows(&h, "200 B");
+    pills(&h, "5 files", "1 selected · 200 B");
     let n2 = name(&h, 2);
     h.get_by_role_and_label(Role::Button, &n2)
         .click_modifiers(Modifiers::SHIFT);
     h.run();
     assert_eq!(open_of(&h).selected.len(), 3);
     assert_eq!(open_of(&h).selected_bytes(), 340);
-    footer_shows(&h, "340 B");
+    pills(&h, "5 files", "3 selected · 340 B");
     let n1 = name(&h, 1);
     h.get_by_role_and_label(Role::Button, &n1)
         .click_modifiers(Modifiers::COMMAND);
@@ -621,13 +621,13 @@ fn click_ctrl_and_shift_select() {
     assert!(picked.contains(&n0) && picked.contains(&n2), "{picked:?}");
     // three.nif (200 bytes decoded, fewer packed) and two.nif (40): the footer counts the decoded sizes.
     assert_eq!(o.selected_bytes(), 240);
-    footer_shows(&h, "240 B");
+    pills(&h, "5 files", "2 selected · 240 B");
     // A plain click selects that row alone.
     h.get_by_role_and_label(Role::Button, &n1).click();
     h.run();
     assert_eq!(open_of(&h).selected.len(), 1);
     assert_eq!(open_of(&h).selected_bytes(), 100);
-    footer_shows(&h, "100 B");
+    pills(&h, "5 files", "1 selected · 100 B");
 }
 
 /// A text widget's words: a label carries them as its value.
@@ -637,15 +637,24 @@ fn node_text(n: &egui_kittest::Node<'_>) -> Option<String> {
         .or_else(|| n.accesskit_node().value())
 }
 
-/// The footer label that mentions the selection carries its size, however the footer splits its pills.
-fn footer_shows<S: Page>(h: &Harness<'static, S>, size: &str) {
+/// The footer's two pills (Note IN13): the shown count (`files`), and the selection's count and size together on one
+/// label (`selected`, a whole label, or its start when it ends in the separator, for a size the test does not pin).
+fn pills<S: Page>(h: &Harness<'static, S>, files: &str, selected: &str) {
+    h.get_by_label(files);
     let labels: Vec<String> = h
         .query_all_by_label_contains("selected")
         .filter_map(|n| node_text(&n))
         .collect();
+    let on_one_label = |l: &String| {
+        if selected.ends_with(' ') {
+            l.starts_with(selected) && l.len() > selected.len()
+        } else {
+            l == selected
+        }
+    };
     assert!(
-        labels.iter().any(|l| l.contains(size)),
-        "{size} not in {labels:?}"
+        labels.iter().any(on_one_label),
+        "{selected:?} not on one label in {labels:?}"
     );
 }
 
@@ -828,7 +837,7 @@ fn a_click_anywhere_on_a_row_selects_it() {
     let p = at(&h, 1, 1);
     click_at(&mut h, p, Modifiers::NONE);
     assert_eq!(selected(&h), [items[1]], "the Folder cell of row 2");
-    h.get_by_label_contains("3 files · 1 selected");
+    pills(&h, "3 files", "1 selected · ");
     let p = at(&h, 0, 2);
     click_at(&mut h, p, Modifiers::NONE);
     assert_eq!(selected(&h), [items[0]], "the Size cell of row 1");
@@ -1586,8 +1595,7 @@ fn sizes_still_pending_sort_after_the_known_ones() {
     }
 }
 
-/// The facts line reads in words with no folder count; the flags sit behind a Details label, and the archive's file
-/// name is the page's heading.
+/// The facts line reads in words with no folder count, and the flags sit behind a Details label.
 #[test]
 fn the_facts_line_speaks_words_and_hides_flags_behind_details() {
     let fx = Fx::new();
@@ -1607,16 +1615,12 @@ fn the_facts_line_speaks_words_and_hides_flags_behind_details() {
     assert_eq!(o.details(), details);
     let facts = h.get_by_label(o.facts()).rect();
     let details_rect = h.get_by_label("Details").rect();
-    assert_eq!(o.file_name(), "five.bsa");
     assert!(h.query_by_label("Archives").is_none());
-    let heading_size = egui::TextStyle::Heading.resolve(&h.ctx.global_style()).size;
-    let painted_size = h.output().shapes.iter().find_map(|c| match &c.shape {
-        egui::Shape::Text(t) if t.galley.job.text == "five.bsa" => {
-            t.galley.job.sections.first().map(|s| s.format.font_id.size)
-        }
-        _ => None,
-    });
-    assert_eq!(painted_size, Some(heading_size), "the page heading's size");
+    // Note IN13: no page heading; the facts line is where the file name reads.
+    assert!(
+        h.query_by_label("five.bsa").is_none(),
+        "a heading names the archive"
+    );
     // Another widget can already carry the path, so only a count above `before` shows the facts line's own tooltip.
     let path = p.to_string_lossy().into_owned();
     let before = h.query_all_by_label(&path).count();
@@ -1784,7 +1788,7 @@ fn a_large_archive_stays_cheap() {
     let o = open_of(&h);
     assert_eq!(o.row_builds(), rows, "a frame rebuilt the rows");
     assert_eq!(o.selected_builds(), sums, "a frame summed the selection");
-    h.get_by_label("100,000 files · 100,000 selected (97.7 KiB)");
+    pills(&h, "100,000 files", "100,000 selected · 97.7 KiB");
 }
 
 // ---- Extract (Task B3) ----
@@ -2250,7 +2254,7 @@ fn a_row_click_in_the_filter_frame_selects_nothing() {
         open_of(&h).selected.is_empty(),
         "the hidden row is selected"
     );
-    h.get_by_label_contains("3 files · 0 selected");
+    pills(&h, "3 files", "0 selected · ");
     assert_eq!(extract_text(&h), "Extract 3 shown");
     // A separate frame: Extract writes the 3 shown rows, and no a.pex.
     h.get_by_role_and_label(Role::Button, "Extract 3 shown")
@@ -2474,6 +2478,7 @@ fn write_buttons_ignore_enter_and_space() {
         h.run_steps(3);
         assert!(!keyed.exists(), "{key:?} wrote a folder");
         assert!(matches!(h.state().job, Job::Idle), "{key:?} started a job");
+        h.get_by_label(CLICK_TO_RUN);
     }
     h.get_by_role_and_label(Role::Button, button)
         .click_accesskit();
@@ -3306,6 +3311,7 @@ fn create_ignores_enter_and_space() {
             matches!(h.state().job, Job::Idle),
             "{key:?} started a create"
         );
+        h.get_by_label(CLICK_TO_RUN);
     }
     h.get_by_role_and_label(Role::Button, "Create")
         .click_accesskit();
@@ -3567,7 +3573,18 @@ fn replace_ignores_enter_and_space() {
         h.run_steps(2);
         assert!(is_asked(h.state()), "{key:?} answered the question");
         assert_eq!(std::fs::read(&path).unwrap(), OLD_ARCHIVE);
+        h.get_by_label(CLICK_TO_RUN);
     }
+    // Replace is the page's one accent action, outlined red like Stop and close, and shows its focus.
+    let style = h.ctx.global_style();
+    let replace = h.get_by_role_and_label(Role::Button, REPLACE_ONE).rect();
+    let shape = frame_shape(&h, replace).expect("Replace paints a frame");
+    assert_eq!(shape.fill, style.visuals.selection.bg_fill);
+    assert_eq!(
+        shape.stroke,
+        egui::Stroke::new(1.5, sdc_gui::ui::status::RED)
+    );
+    assert!(focus_ring(&h, replace), "Replace shows no focus ring");
     h.get_by_role_and_label(Role::Button, REPLACE_ONE)
         .click_accesskit();
     wait(&mut h, "the accessible replacement", created);
@@ -5768,7 +5785,7 @@ fn ctrl_a_selects_every_shown_row() {
     assert_eq!(picked(&h), [names[2].clone()]);
     press(&mut h, Modifiers::COMMAND, Key::A);
     assert_eq!(picked(&h), names);
-    h.get_by_label_contains("7 files · 7 selected");
+    pills(&h, "7 files", "7 selected · ");
     assert_eq!(extract_text(&h), "Extract 7 files");
     // A filter that shows two rows: Ctrl+A takes those two.
     let filter = h.get_by_role_and_label(Role::TextInput, FILTER_NAME);
@@ -5850,7 +5867,7 @@ fn arrows_move_and_shift_extends() {
     press(&mut h, Modifiers::SHIFT, Key::End);
     assert_eq!(picked(&h), n, "Shift+End extends to the last row");
     // The footer and the Extract label follow the keys.
-    h.get_by_label_contains("7 files · 7 selected");
+    pills(&h, "7 files", "7 selected · ");
     assert_eq!(extract_text(&h), "Extract 7 files");
 }
 
@@ -5864,7 +5881,7 @@ fn escape_clears_the_selection() {
     assert_eq!(picked(&h).len(), 2);
     press(&mut h, Modifiers::NONE, Key::Escape);
     assert!(picked(&h).is_empty());
-    h.get_by_label_contains("7 files · 0 selected");
+    pills(&h, "7 files", "0 selected · ");
     assert!(table_focused(&h), "Escape leaves the focus on the table");
     // The cursor stays on row 1: Down moves on from it.
     press(&mut h, Modifiers::NONE, Key::ArrowDown);
@@ -6060,4 +6077,271 @@ fn the_focused_table_names_the_cursor_file() {
     press(&mut h, Modifiers::NONE, Key::ArrowDown);
     assert_ne!(value(&h), script, "the cursor moved");
     assert!(n.len() == 7);
+}
+
+// ---- One accent action, view-style tabs, pills (Task 15b, Note IN13) ----
+
+/// What a focused accent write button shows after Enter or Space (decision 10).
+const CLICK_TO_RUN: &str = "Click to run: Enter does not start a write";
+
+/// The rect shape the last frame painted with exactly this widget's rect.
+fn frame_shape<S>(h: &Harness<'static, S>, rect: egui::Rect) -> Option<egui::epaint::RectShape> {
+    let near = |a: egui::Rect, b: egui::Rect| {
+        a.expand(0.5).contains_rect(b) && b.expand(0.5).contains_rect(a)
+    };
+    h.output().shapes.iter().find_map(|c| match &c.shape {
+        egui::Shape::Rect(r) if near(r.rect, rect) => Some(r.clone()),
+        _ => None,
+    })
+}
+
+/// Every Button's name and rect.
+fn button_rects<S>(h: &Harness<'static, S>) -> Vec<(String, egui::Rect)> {
+    h.query_all_by_role(Role::Button)
+        .filter_map(|n| Some((node_text(&n)?, n.rect())))
+        .collect()
+}
+
+/// The intended button has the accent fill and the Review button's resting height; no other button on the page has the
+/// accent (tabs, headings, tree and table rows excluded by name: a selected one is filled by design).
+fn one_accent<S>(h: &Harness<'static, S>, primary: &str, rows: &[String]) {
+    let style = h.ctx.global_style();
+    let accent = style.visuals.selection.bg_fill;
+    let inactive = style.visuals.widgets.inactive.weak_bg_fill;
+    let mut seen = false;
+    for (label, rect) in button_rects(h) {
+        let tree_or_row = label.contains(" · ") || rows.contains(&label);
+        if label.ends_with(" tab") || label.starts_with("Sort by") || tree_or_row {
+            continue;
+        }
+        let fill = frame_shape(h, rect).map(|s| s.fill);
+        if label == primary {
+            seen = true;
+            assert_eq!(fill, Some(accent), "{label}");
+            let want = 2.0 * style.spacing.interact_size.y;
+            assert!(
+                (rect.height() - want).abs() < 0.5,
+                "{label}: {rect:?} vs {want}"
+            );
+        } else {
+            // A button that is off is painted faded, so it is only checked for the accent's blue.
+            let off = h
+                .get_by_role_and_label(Role::Button, &label)
+                .accesskit_node()
+                .is_disabled();
+            let blue = fill.is_some_and(|c| c.b() > c.r().saturating_add(20));
+            assert!(
+                !blue && (off || fill.is_none() || fill == Some(inactive)),
+                "{label} has fill {fill:?}, not the inactive {inactive:?}"
+            );
+        }
+    }
+    assert!(seen, "no button {primary}: {:?}", button_rects(h));
+}
+
+#[test]
+fn the_primary_action_has_the_accent() {
+    let fx = Fx::new();
+    // No archive: Open archive….
+    let mut h = harness(ArchivesModel::default());
+    h.run();
+    one_accent(&h, OPEN_BUTTON, &[]);
+    // An archive is open: Extract.
+    let h = open_done(five(&fx));
+    one_accent(&h, "Extract all 5 files", &row_names(&h));
+    // The Create tab: Create.
+    let (h, _) = create_tab(&fx, &my_mod(&fx));
+    one_accent(&h, "Create", &[]);
+}
+
+/// Whether the last frame painted a keyboard-focus ring around `rect`: a stroke of at least 2 px in the selection
+/// colour, outside it.
+fn focus_ring<S>(h: &Harness<'static, S>, rect: egui::Rect) -> bool {
+    let want = h.ctx.global_style().visuals.selection.stroke.color;
+    h.output().shapes.iter().any(|c| match &c.shape {
+        egui::Shape::Rect(r) => {
+            r.stroke.width >= 2.0 && r.stroke.color == want && r.rect.contains_rect(rect)
+        }
+        _ => false,
+    })
+}
+
+#[test]
+fn the_accent_button_shows_focus() {
+    let fx = Fx::new();
+    // Extract: reached by Tab from the filter, through the table.
+    let mut h = open_done(five(&fx));
+    let extract = h
+        .get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .rect();
+    assert!(!focus_ring(&h, extract), "a ring before any focus");
+    h.get_by_role_and_label(Role::TextInput, FILTER_NAME)
+        .focus();
+    h.run();
+    for _ in 0..2 {
+        h.key_press(Key::Tab);
+        h.run();
+    }
+    assert!(h
+        .get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .is_focused());
+    assert!(focus_ring(&h, extract), "Extract shows no focus ring");
+    // Open archive… and Create.
+    let mut h = harness(ArchivesModel::default());
+    h.run();
+    let open = h.get_by_role_and_label(Role::Button, OPEN_BUTTON).rect();
+    h.get_by_role_and_label(Role::Button, OPEN_BUTTON).focus();
+    h.run();
+    assert!(focus_ring(&h, open), "Open archive… shows no focus ring");
+    let (mut h, _) = create_tab(&fx, &my_mod(&fx));
+    let create = h.get_by_role_and_label(Role::Button, "Create").rect();
+    h.get_by_role_and_label(Role::Button, "Create").focus();
+    h.run();
+    assert!(focus_ring(&h, create), "Create shows no focus ring");
+}
+
+#[test]
+fn the_inner_tabs_look_like_the_view_tabs() {
+    let mut h = harness(ArchivesModel::default());
+    h.run();
+    let style = h.ctx.global_style();
+    for (name, on) in [("Browse and extract tab", true), ("Create tab", false)] {
+        let rect = h.get_by_role_and_label(Role::Button, name).rect();
+        // Taller than a row by 6, rounded on top only, filled even when off; the one in front takes the accent.
+        assert!(
+            (rect.height() - (style.spacing.interact_size.y + 6.0)).abs() < 0.5,
+            "{name}: {rect:?}"
+        );
+        let shape = frame_shape(&h, rect).unwrap_or_else(|| panic!("{name} paints no frame"));
+        let r = shape.corner_radius;
+        assert_eq!((r.nw, r.ne, r.sw, r.se), (6, 6, 0, 0), "{name}");
+        let fill = if on {
+            style.visuals.selection.bg_fill
+        } else {
+            style.visuals.widgets.inactive.weak_bg_fill
+        };
+        assert_eq!(shape.fill, fill, "{name}");
+    }
+}
+
+#[test]
+fn the_page_has_no_archives_heading() {
+    let fx = Fx::new();
+    let headings = |h: &H| h.query_all_by_role(Role::Heading).count();
+    let mut h = harness(ArchivesModel::default());
+    h.run();
+    assert_eq!(headings(&h), 0, "an empty page has a heading");
+    assert!(h.query_by_label("Archives").is_none());
+    let h = open_done(five(&fx));
+    assert_eq!(headings(&h), 0, "an open archive has a heading");
+    let (h, _) = create_tab(&fx, &my_mod(&fx));
+    assert_eq!(headings(&h), 0, "the Create tab has a heading");
+    assert!(h.query_by_label("Archives").is_none());
+}
+
+#[test]
+fn the_footer_counts_are_pills() {
+    let fx = Fx::new();
+    let mut h = open_done(clean7(&fx));
+    for (i, name) in row_names(&h).iter().take(3).enumerate() {
+        let mods = if i > 0 {
+            Modifiers::COMMAND
+        } else {
+            Modifiers::NONE
+        };
+        h.get_by_role_and_label(Role::Button, name)
+            .click_modifiers(mods);
+        h.run();
+    }
+    let size = sdc_gui::model::out_size::human(open_of(&h).selected_bytes());
+    let selected = format!("3 selected · {size}");
+    pills(&h, "7 files", &selected);
+    for text in ["7 files", selected.as_str()] {
+        let label = h.get_by_label(text).rect();
+        let pill = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Rect(r)
+                    if r.rect.contains_rect(label)
+                        && r.rect.width() <= label.width() + 24.0
+                        && r.rect.height() <= label.height() + 8.0 =>
+                {
+                    Some(r.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{text:?} sits on no pill: {label:?}"));
+        assert!(
+            pill.corner_radius.nw >= 6 && pill.stroke.width > 0.0,
+            "{text}: {pill:?}"
+        );
+    }
+}
+
+/// One frame with Enter or Space on the focused `label`, then `steps` more frames.
+fn keyed_frames<S>(h: &mut Harness<'static, S>, label: &str, key: Key) {
+    h.get_by_role_and_label(Role::Button, label).focus();
+    h.run();
+    assert!(h.get_by_role_and_label(Role::Button, label).is_focused());
+    assert!(
+        h.query_by_label(CLICK_TO_RUN).is_none(),
+        "the hint shows on focus alone"
+    );
+    h.key_press(key);
+    h.step();
+}
+
+#[test]
+fn enter_on_an_accent_write_button_says_click_to_run() {
+    let fx = Fx::new();
+    let keyed = fx.dir.path().join("keyed");
+    // Every frame is half a second long on the frame clock.
+    let mut h = harness_stepping(ArchivesModel::default(), 1400.0, Some(0.5));
+    h.state_mut().open(five(&fx));
+    wait(&mut h, "the sizes", done);
+    h.state_mut().extract_dest = Some(keyed.clone());
+    h.run();
+    for key in [Key::Enter, Key::Space] {
+        keyed_frames(&mut h, "Extract all 5 files", key);
+        h.get_by_label(CLICK_TO_RUN);
+        assert!(!keyed.exists(), "{key:?} wrote a folder");
+        assert!(matches!(h.state().job, Job::Idle), "{key:?} started a job");
+        // The page settles with the hint up: its expiry is a timed repaint, not a frame every tick.
+        let mut elapsed = 0.5 * (1 + h.run()) as f64;
+        h.get_by_label(CLICK_TO_RUN);
+        // It lasts 3 s, no less and no more.
+        while h.query_by_label(CLICK_TO_RUN).is_some() {
+            assert!(elapsed < 4.0, "{key:?}: the hint stays");
+            h.step();
+            elapsed += 0.5;
+        }
+        assert!(
+            (3.0..=3.5).contains(&elapsed),
+            "{key:?}: gone after {elapsed} s"
+        );
+        h.run();
+    }
+    // A pointer click acts and shows no hint.
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .click();
+    wait(&mut h, "the extract", extracted);
+    assert_eq!(files_below(&keyed).len(), 5);
+    assert!(h.query_by_label(CLICK_TO_RUN).is_none());
+}
+
+#[test]
+fn enter_on_open_archive_asks_for_a_file_and_shows_no_hint() {
+    let m = ArchivesModel::default();
+    let d = dialogs(&m, vec![None]);
+    let mut h = harness(m);
+    h.run();
+    h.get_by_role_and_label(Role::Button, OPEN_BUTTON).focus();
+    h.run();
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    answered(&mut h);
+    assert_eq!(asked(&d), ["Open a BSA archive"]);
+    assert!(h.query_by_label(CLICK_TO_RUN).is_none());
 }

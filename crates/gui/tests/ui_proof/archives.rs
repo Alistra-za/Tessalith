@@ -386,7 +386,8 @@ fn a3_select_all_with_the_keyboard() {
     ]);
     j.h.run();
     j.h.get_by_role_and_label(eframe::egui::accesskit::Role::Button, "Extract 7 files");
-    j.h.get_by_label_contains("7 files · 7 selected");
+    j.h.get_by_label("7 files");
+    j.h.get_by_label_contains("7 selected · ");
     assert!(
         matches!(&j.page().browse, Browse::Open(o) if o.selected.len() == 7),
         "the page's selection"

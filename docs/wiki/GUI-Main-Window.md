@@ -99,11 +99,11 @@ The pills *Undecided*, *Warnings*, *Failed* and *Not in a set* show how many tex
 1. Click **Open archive…**, or drop a `.bsa` on the window.
 2. The facts line: name, files, size, **LZ4** or **not compressed**; hover **Details** for flags. <!-- D:IN9 -->
 3. Click a tree folder to list it and below, or type part of a path in the filter. Click a row to select it (**Ctrl** adds, **Shift** a range); then **Ctrl+A**, the arrows (**Shift** extends), **Home**, **End**, **Esc** and **Enter** (enters its folder) work. Click a heading to sort, again to reverse; double-click a **Folder** cell to enter it. <!-- D:IN10,IN11 -->
-4. Click **Extract**; it says what it writes: **Extract 2 files** (selected), **Extract 14 shown** (the filter), **Extract scripts (62 files)** (the clicked folder), else **Extract all 116 files**.
+4. Click **Extract**; it says what it writes: **Extract 2 files** (selected), **Extract 14 shown** (the filter), **Extract scripts (62 files)** (the clicked folder), else **Extract all 116 files**. **Enter** never writes; it says "Click to run". <!-- D:IN13 -->
 
 ![The Archives view with two files selected.](../img/gui/GUI-Main-Window/archives-view.png)
 
-The files go to the path after **to**: `<archive name> extracted` beside the archive, or a folder you pick there (until you quit). **Open folder when done** opens it. With no file shown, **Extract** is grey and says why. <!-- D:IL4,IN8 -->
+The files go to the path after **to**: `<archive name> extracted` beside the archive, or a folder you pick there. **Open folder when done** opens it. With no file shown, **Extract** is grey and says why. <!-- D:IL4,IN8 -->
 
 ### Reading the result
 
@@ -111,7 +111,7 @@ The files go to the path after **to**: `<archive name> extracted` beside the arc
 
 The result is a band in the facts line's row: a dot (green done, amber with files left out, red failed or cancelled), one sentence (files **already there**, files **not written**), **Open folder**, a details toggle (**Show 3 files**) and an **x** that clears it. Details open over the table. While a job runs, it is a progress bar with **Cancel** at its right end. <!-- D:IN7 -->
 
-**Cancel** stops before the next [batch](CLI-Reference.md#sdc-bsa-extract) of files (**Cancelled after 64 files**); written files stay.
+**Cancel** stops before the next [batch](CLI-Reference.md#sdc-bsa-extract) of files; written files stay.
 
 **Not written** lists each file Tessalith kept off your disk, with its reason: an unsafe name, two entries for one path, a link or folder in the way, or a different file there. `sdc bsa extract` follows [the same rules](CLI-Reference.md#sdc-bsa-extract).
 
@@ -134,4 +134,4 @@ Files fill `<Name>.bsa`; textures that don't fit go to `<Name> - Textures.bsa`, 
 
 To leave files out, type rules in **Exclude**, one per line: `*.psd` matches a file name in any folder, `source\**` everything below `source`. **Except** packs files a rule matched anyway, like `thismodsupports.json` when `*.json` is excluded. **Create** saves both lists in `gui.toml`. **Exclude file…** leaves out one file you pick, for the next run only, even when an **Except** rule matches it. Each rule shows under its box its file count, or why none. <!-- D:IM8 -->
 
-Create asks before replacing or removing archives, listing name, size, time and reason. **Replace N files** approves the list; **Keep them** ends the run, publishing nothing. Packing may find more and ask again. A folder, link or file appearing at an archive name during packing blocks Create; at a stale archive name, Create keeps the entry and warns. [Loader plugins follow their own rules.](CLI-Reference.md#sdc-bsa-create) The result lists replacements and each archive's size, files and flags; **Open** browses it. For textures only, use [Pack](GUI-Review-and-Export.md#packing-the-export-into-bsas). <!-- D:IL9 -->
+Create asks before replacing or removing archives, listing name, size, time and reason. **Replace N files** approves the list; **Keep them** ends the run, publishing nothing. A folder, link or file appearing at an archive name during packing blocks Create; at a stale archive name, Create keeps the entry and warns. [Loader plugins follow their own rules.](CLI-Reference.md#sdc-bsa-create) The result lists replacements and each archive's size, files and flags; **Open** browses it. For textures only, use [Pack](GUI-Review-and-Export.md#packing-the-export-into-bsas). <!-- D:IL9 -->

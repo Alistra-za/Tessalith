@@ -809,7 +809,6 @@ fn the_archives_tab_opens_the_archives_view() {
     h.get_by_label(ARCHIVES_VIEW).click();
     app_harness::settle(&mut h, 3);
     assert!(archives_on(&h));
-    h.get_by_label(sdc_gui::ui::archives::HEADING);
     h.get_by_label(sdc_gui::ui::archives::EMPTY_TEXT);
     assert_eq!(selected_tabs(&h), [ARCHIVES_VIEW]);
 }
@@ -863,7 +862,9 @@ fn a_reveal_leaves_archives_for_its_target() {
         assert_eq!(h.state().model.centre_front(), CentreTab::Settings);
         assert_eq!(h.state().model.centre_over_meshes, meshes);
         h.get_by_label("Close Settings");
-        assert!(h.query_by_label(sdc_gui::ui::archives::HEADING).is_none());
+        assert!(h
+            .query_by_label(sdc_gui::ui::archives::EMPTY_TEXT)
+            .is_none());
     }
 }
 
@@ -908,7 +909,7 @@ fn a_mod_scan_error_shows_in_archives_and_dismisses() {
     let message = h
         .query_by_label(&error)
         .expect("the scan error must be visible in Archives");
-    let heading = h.get_by_label(sdc_gui::ui::archives::HEADING).rect();
+    let heading = h.get_by_label(sdc_gui::ui::archives::OPEN_BUTTON).rect();
     assert!(
         message.rect().bottom() <= heading.top(),
         "the error {:?} is under the header, above the page {heading:?}",
@@ -1255,7 +1256,9 @@ fn opening_a_project_leaves_archives() {
     assert_eq!(asked.lock().unwrap().len(), 1);
     assert!(!archives_on(&h));
     assert_eq!(h.state().model.root.as_deref(), Some(dir.path()));
-    assert!(h.query_by_label(sdc_gui::ui::archives::HEADING).is_none());
+    assert!(h
+        .query_by_label(sdc_gui::ui::archives::EMPTY_TEXT)
+        .is_none());
     h.get_by_label("Save");
     // An open held while it loads, then cancelled: back to the folder before.
     enter_archives(&mut h);
