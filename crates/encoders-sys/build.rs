@@ -9,12 +9,13 @@ fn main() {
 
     let header = std::fs::read_to_string(objs.join("encoders_ispc.h"))
         .expect("vendor/ispc-objs/combined/encoders_ispc.h");
-    // Both fields are required (DECISIONS Note FM): `m_exact_opaque_alpha` (bc7e change 0001) and `m_endpoint_search`
-    // (0002, the sdc_max level). A tree whose objects lack either marker does not build; regenerate with
-    // tools/regen-ispc.ps1.
+    // Three markers are required: the fields `m_exact_opaque_alpha` (bc7e change 0001) and `m_endpoint_search` (0002,
+    // the sdc_max level; DECISIONS Note FM), and the per-block weight export `bc7e_compress_blocks_weighted` (bc7e-r1).
+    // A tree whose objects lack any marker does not build; regenerate with tools/regen-ispc.ps1.
     for (marker, change) in [
         ("m_exact_opaque_alpha", "0001-exact-opaque-alpha"),
         ("m_endpoint_search", "0002-sdc-max-level"),
+        ("bc7e_compress_blocks_weighted", "bc7e-r1"),
     ] {
         assert!(
             header.contains(marker),
@@ -27,6 +28,7 @@ fn main() {
     let per_target = [
         "bc7e_compress_block_init",
         "bc7e_compress_blocks",
+        "bc7e_compress_blocks_weighted",
         "CompressBlocksBC6H_ispc",
     ];
     for (file, suffix) in [

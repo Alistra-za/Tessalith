@@ -1,0 +1,189 @@
+//! A1 direction weights (Note NL): which BC7 jobs encode with per-block direction weights, the bc7e fixes route name
+//! each job records, and the per-block weight tuple.
+use super::BLOCK_TEXELS;
+use crate::config::{AlphaPolicy, Effort, Format, Profile, Subtype, Target};
+use crate::policy::ResolvedJob;
+use crate::shader::Shader;
+
+/// A row of the admitted-route table (Note NL1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum A1Row {
+    PbrNormal,
+    CoatNormal,
+    /// `normal` with `alpha.policy = remove`; a `normal` with any other policy (`n_spec`) has no row.
+    NormalRemove,
+}
+
+/// The admitted cells (Note NL1, measured in A1 r2 Task 3). Ultrafast is never admitted.
+pub const A1_ADMITTED: [(A1Row, Effort); 9] = [
+    (A1Row::PbrNormal, Effort::Fast),
+    (A1Row::PbrNormal, Effort::Default),
+    (A1Row::PbrNormal, Effort::Max),
+    (A1Row::CoatNormal, Effort::Fast),
+    (A1Row::CoatNormal, Effort::Default),
+    (A1Row::CoatNormal, Effort::Max),
+    (A1Row::NormalRemove, Effort::Fast),
+    (A1Row::NormalRemove, Effort::Default),
+    (A1Row::NormalRemove, Effort::Max),
+];
+
+/// The route a BC7 output's `bc7e_fixes` name ends with (Note NL4): `bc7e-r1-<suffix>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bc7Route {
+    /// Per-block direction weights (an admitted cell).
+    Nm,
+    /// A packed data map (A1-C14), encoded as `Std` is.
+    Pdm,
+    Std,
+}
+
+impl Bc7Route {
+    pub const ALL: [Bc7Route; 3] = [Bc7Route::Nm, Bc7Route::Pdm, Bc7Route::Std];
+
+    pub const fn suffix(self) -> &'static str {
+        match self {
+            Bc7Route::Nm => "nm",
+            Bc7Route::Pdm => "pdm",
+            Bc7Route::Std => "std",
+        }
+    }
+}
+
+fn row(p: &Profile) -> Option<A1Row> {
+    match p.subtype {
+        Subtype::PbrNormal => Some(A1Row::PbrNormal),
+        Subtype::CoatNormal => Some(A1Row::CoatNormal),
+        Subtype::Normal if p.alpha.policy == AlphaPolicy::Remove => Some(A1Row::NormalRemove),
+        _ => None,
+    }
+}
+
+const TERRAIN: &[u8] = b"textures/terrain/";
+
+/// R2-2: terrain LOD textures are drawn by the land LOD shader, which A1 was not measured for.
+// shortcut: reads the game path, so an input moved across a `textures` folder changes the route of the same file; fold
+// the terrain classification into the route name if that is ever reported.
+fn terrain(game_path: &str) -> bool {
+    game_path
+        .as_bytes()
+        .get(..TERRAIN.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(TERRAIN))
+}
+
+/// The route `job` takes at `effort` (Note NL1, NL4): `Nm` for an admitted (row, effort) cell under the job
+/// conditions (Community Shaders, BC7, linear, not under `textures/terrain/`, no landscape shader pick), else `Pdm`
+/// for a BC7 `rmaos`, `skin_rfaos` or `complex_material`, else `Std` (every non-BC7 output included).
+pub fn route_at(job: &ResolvedJob, effort: Effort) -> Bc7Route {
+    let p = &job.profile;
+    if p.format != Format::Bc7 {
+        return Bc7Route::Std;
+    }
+    let admitted = row(p).is_some_and(|r| A1_ADMITTED.contains(&(r, effort)))
+        && p.target == Target::Cs
+        && !p.encoder.perceptual
+        && !terrain(&job.game_path)
+        && !job
+            .shader
+            .as_ref()
+            .is_some_and(|s| matches!(s.shader, Shader::Landscape | Shader::PbrLandscape));
+    if admitted {
+        Bc7Route::Nm
+    } else if matches!(
+        p.subtype,
+        Subtype::Rmaos | Subtype::SkinRfaos | Subtype::ComplexMaterial
+    ) {
+        Bc7Route::Pdm
+    } else {
+        Bc7Route::Std
+    }
+}
+
+/// The route `job` encodes with, at its own effort. Runs once per file; the export records the value it encoded with.
+pub fn route(job: &ResolvedJob) -> Bc7Route {
+    route_at(job, job.profile.encoder.effort)
+}
+
+/// Whether `job` encodes with per-block direction weights (`route(job) == Nm`).
+pub fn a1_applies(job: &ResolvedJob) -> bool {
+    route(job) == Bc7Route::Nm
+}
+
+/// The tuple's alpha weight N: an `alphaN` setting's N, else 1 (O5: `linear` and unset give 1).
+pub(super) fn alpha_n(p: &Profile) -> u32 {
+    p.encoder.bc7_weights.map_or(1, |w| w.weights()[3])
+}
+
+/// Q16 fixed point for the unit components.
+const Q: u64 = 65_536;
+/// The squared length of 16 unit vectors summed in Q16: the arithmetic mean's normaliser.
+const MEAN_NORM_SQUARED: u64 = (BLOCK_TEXELS as u64 * Q).pow(2);
+
+/// `|value| / sqrt(squared_norm)` in Q16, rounded half up, with `value`'s sign. Integer only, so every CPU agrees.
+fn unit_component(value: i32, squared_norm: u64) -> i64 {
+    let numerator = (u64::from(value.unsigned_abs()) * Q).pow(2);
+    let floor = (numerator / squared_norm).isqrt();
+    let rounded = floor + u64::from(4 * numerator >= squared_norm * (2 * floor + 1).pow(2));
+    i64::from(value.signum()) * rounded as i64
+}
+
+/// One block's weights `[q_r, q_g, q_b, 100·N]` (Note NL2): each texel's RGB read as a signed direction
+/// `2·byte − 255`, made unit, summed per channel as `S_c`; `q_c = max(5, round(100·(1 − (S_c / 16)²)))`. A channel
+/// the block's directions agree on gets a low weight. Runs once per block.
+pub(super) fn tuple(block: &[[u8; 4]], alpha_n: u32) -> [u32; 4] {
+    debug_assert_eq!(block.len(), BLOCK_TEXELS);
+    let mut sum = [0i64; 3];
+    for &[r, g, b, _] in block {
+        let signed = [r, g, b].map(|byte| 2 * i32::from(byte) - 255);
+        // Each value is odd, so the norm is never 0.
+        let squared_norm = signed.iter().map(|v| v.pow(2) as u64).sum();
+        for (total, value) in sum.iter_mut().zip(signed) {
+            *total += unit_component(value, squared_norm);
+        }
+    }
+    let [r, g, b] = sum.map(|component| {
+        let v = component.unsigned_abs().pow(2);
+        ((100 * (MEAN_NORM_SQUARED - v) + MEAN_NORM_SQUARED / 2) / MEAN_NORM_SQUARED).max(5) as u32
+    });
+    [r, g, b, alpha_n * 100]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Hand values (A1 r1 Task 1, `a1_weights.rs`): flat, two opposite halves, and a mixed block at alpha 16.
+    #[test]
+    fn tuple_hand_values() {
+        let flat = [128, 128, 255, 255];
+        assert_eq!(tuple(&[flat; 16], 1), [100, 100, 5, 100]);
+        let mut block = [flat; 16];
+        block[8..].fill([127, 127, 0, 255]);
+        assert_eq!(tuple(&block, 1), [100, 100, 100, 100]);
+        block[8..].fill([255, 128, 128, 0]);
+        assert_eq!(tuple(&block, 16), [75, 100, 75, 1600]);
+        // Red is 99.49994 by direct floating point, which rounds to 99; the Q16 sum is the rule and gives 100.
+        assert_eq!(tuple(&[[135, 144, 232, 255]; 16], 1), [100, 98, 5, 100]);
+    }
+
+    #[test]
+    fn suffixes_are_the_encoders_crates() {
+        assert_eq!(
+            Bc7Route::ALL.map(Bc7Route::suffix),
+            encoders_sys::versions().bc7e_fixes_routes
+        );
+    }
+
+    #[test]
+    fn terrain_is_a_prefix_of_the_game_path() {
+        for (path, want) in [
+            ("textures/terrain/tamriel/tamriel.4.0.0_n.dds", true),
+            ("Textures/Terrain/x_n.dds", true),
+            ("textures/terrainx/x_n.dds", false),
+            ("textures/landscape/x_n.dds", false),
+            ("textures/terrain", false),
+            ("x/textures/terrain/x_n.dds", false),
+        ] {
+            assert_eq!(terrain(path), want, "{path}");
+        }
+    }
+}

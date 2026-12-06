@@ -11,7 +11,7 @@ use crate::bake::NormalVariance;
 use crate::config::{Format, Profile, RdoLevel, Subtype};
 use crate::coverage::{coverage_fraction, fit_coverage};
 use crate::dds::{dds_bytes, dds_bytes_cube, resolve_header, DdsDesc};
-use crate::encode::{encode_prepared_level, EncodeCtx};
+use crate::encode::{encode_prepared_level, Bc7Route, EncodeCtx};
 use crate::events::{EventKind, Reporter, Stage};
 use crate::image::Rgba32F;
 use crate::load::load_image_as;
@@ -552,7 +552,7 @@ pub(crate) fn dds_desc(p: &Profile, width: u32, height: u32) -> DdsDesc {
 }
 
 /// Encode `prep.inputs[i]` at `prep.dims[prep.first_level + i]`, emitting a `Compress` progress event per mip
-/// (`done` 1..=n, carrying `job_key`).
+/// (`done` 1..=n, carrying `job_key`). `a1` is the job's [`crate::encode::a1_applies`], decided once per file.
 #[allow(
     clippy::too_many_arguments,
     reason = "the encode and its progress event context"
@@ -560,6 +560,7 @@ pub(crate) fn dds_desc(p: &Profile, width: u32, height: u32) -> DdsDesc {
 pub(crate) fn encode_levels(
     prep: &Prepared,
     p: &Profile,
+    a1: bool,
     rdo: bool,
     cancel: &CancelToken,
     rep: &Reporter,
@@ -569,6 +570,7 @@ pub(crate) fn encode_levels(
 ) -> Result<Vec<Vec<u8>>, FileError> {
     let ectx = EncodeCtx {
         cancel: Some(cancel.flag()),
+        a1,
     };
     let flag = ectx
         .cancel
@@ -721,9 +723,21 @@ pub fn process_file(
     let (width, height) = prep.dims[0];
 
     enter(Stage::Compress);
+    // Decided once per file: the encode and the record's `bc7e_fixes` name take this one value (Note NL4).
+    let route = crate::encode::route(job);
     let levels = {
         let _span = profile::span(Timing::Encode);
-        encode_levels(&prep, p, true, cancel, rep, &key, set, path)?
+        encode_levels(
+            &prep,
+            p,
+            route == Bc7Route::Nm,
+            true,
+            cancel,
+            rep,
+            &key,
+            set,
+            path,
+        )?
     };
     let total = levels_per_face(&prep);
 
@@ -797,7 +811,7 @@ pub fn process_file(
             engine_version: ENGINE_VERSION.into(),
             encode_version: Some(crate::manifest::encode_version(p.subtype).into()),
             engine_commit: engine_commit().into(),
-            encoders: EncoderVersions::current(),
+            encoders: EncoderVersions::current(route),
             isa: dispatched_isa().into(),
             preset: preset.clone(),
             profile: p.clone(),

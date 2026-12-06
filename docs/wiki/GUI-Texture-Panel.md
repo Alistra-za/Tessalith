@@ -47,9 +47,9 @@ When you set BC3 and remove alpha, **Format** shows **BC1 (from BC3)**. The pick
 
 | Option | Use | Writes |
 |---|---|---|
-| **Linear** (default) | Every channel weighs the same. | Clears `encoder.perceptual` and `encoder.bc7_weights`; over an inherited value it writes `perceptual = false` and `bc7_weights = "linear"`. |
+| **Linear** (default) | Every channel weighs the same. The exception is a `pbr_normal`, `coat_normal` or `normal` with its alpha removed, at Fast, Default or Max under Community Shaders: BC7 weighs each block's RGB by its [normal directions](../research/bc7e-tuning.md#direction-aware-weights-for-normal-maps-a1-2026-12-06-note-nl), whatever you pick here. Files under `textures/terrain/` and a `Landscape` or `PbrLandscape` shader pick keep stock BC7. <!-- D:NL1,NL2 --> | Clears `encoder.perceptual` and `encoder.bc7_weights`; over an inherited value it writes `perceptual = false` and `bc7_weights = "linear"`. |
 | **Perceptual** | bc7e's own weights. Greyed on anything but colour without data alpha. | `perceptual = true` |
-| **Alpha ×2**, **×4**, **×8**, **×16**, **×32**, **×64** | Alpha error counts 2, 4, 8, 16, 32 or 64 times. | `bc7_weights` |
+| **Alpha ×2**, **×4**, **×8**, **×16**, **×32**, **×64** | Alpha error counts 2, 4, 8, 16, 32 or 64 times. On those normal-map routes the RGB weights still follow the block's directions, and this sets the alpha weight. | `bc7_weights` |
 
 I'd reach for ×8 as the alternative to BC3 on delicate alpha, because it keeps more RGB than BC3 does. ×16 suits a `_n` with specular in its alpha. ×32 and ×64 trade more colour for a little more alpha: on colour with smooth alpha they gain +0.45 and +0.75 dB of alpha over ×16, for 0.45 and 0.8 dB of RGB ([measurements](../research/bc7e-tuning.md#x16-on-colour-and-the-alpha-weights-again-2026-11-24-note-lr)).
 
