@@ -67,9 +67,11 @@ pub fn bc7e_compress_blocks_routed(
 /// independent, so the split never changes a byte (A1-C19).
 const CHUNK_BLOCKS: usize = 1 << 20;
 
-/// `(first block, block count)` of each chunk of an `n`-block call, in order.
+/// `(first block, block count)` of each chunk of an `n`-block call, in order. A requested chunk above
+/// `CHUNK_BLOCKS` is capped there, so the test hooks cannot reach the kernel's offset wrap either.
 fn chunk_ranges(n: usize, chunk: usize) -> impl Iterator<Item = (usize, usize)> {
     assert!(chunk > 0, "a chunk holds at least one block");
+    let chunk = chunk.min(CHUNK_BLOCKS);
     (0..n)
         .step_by(chunk)
         .map(move |start| (start, chunk.min(n - start)))
@@ -415,5 +417,16 @@ mod tests {
         assert_eq!(chunk_ranges(3, 4).collect::<Vec<_>>(), [(0, 3)]);
         assert_eq!(chunk_ranges(0, 4).count(), 0);
         assert_eq!(chunk_ranges(1, 1).collect::<Vec<_>>(), [(0, 1)]);
+    }
+
+    #[test]
+    fn a_chunk_larger_than_the_cap_is_split_at_the_cap() {
+        let n = (1 << 25) + 1;
+        let r: Vec<_> = chunk_ranges(n, n).collect();
+        assert!(
+            r.iter().all(|&(_, len)| len <= super::CHUNK_BLOCKS),
+            "{r:?}"
+        );
+        assert_eq!(r.iter().map(|&(_, len)| len).sum::<usize>(), n);
     }
 }
