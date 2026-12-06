@@ -297,7 +297,8 @@ impl Bc6hRefineItems {
 
 /// BC6H Max refine of one 4-row band of a `width`-wide RGBA16F mip (raw half bits, row-major): `out` holds the band's
 /// ISPC base blocks in raster order and is rewritten in place. A block that does not unpack (a reserved mode) is left.
-/// The kernel makes no move yet (the `shortcut:` in `RefineBlocksBC6H_ispc`), so every block keeps its bytes.
+/// On the value route every block that unpacks and is not kept takes `rrefine`'s MaxValue joint search; the peak route
+/// makes no move yet (the `shortcut:` in `RefineBlocksBC6H_ispc`), so its blocks keep their bytes.
 /// Panics when `width` is not a positive multiple of 4, a slice has the wrong length (`rgba_f16` 4 rows, `out` 16 bytes
 /// per block, `tones` 0x7C00 rows, every other slice one entry per block), a peak-route source RGB half exceeds
 /// `0x7BFF`, or the band exceeds the kernel's 32-bit offsets.

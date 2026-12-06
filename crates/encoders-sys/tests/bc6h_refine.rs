@@ -1,19 +1,26 @@
 //! The BC6H refine kernel against `rrefine`, its Rust reference: the metric probe's value error, HDR error and guard
 //! floors equal the oracles bit for bit on every path, including blocks where a fused multiply-add or another
-//! association would change the bits (plan 3.4-bc6h-ispc-refine D4). The refine must not depend on the ISPC path, so
-//! nothing here skips on an Intel CPU. The refine export's block model (unpack, pack, decode) is checked against
-//! `bcdec_rs`, an independent decoder.
+//! association would change the bits (plan 3.4-bc6h-ispc-refine D4), and the MaxValue joint search writes the blocks
+//! `rrefine` writes. Equality across the ISPC paths is what these tests measure (BI-C8 makes a difference a reported
+//! quality effect, not a stop), so nothing here skips on an Intel CPU. The refine export's block model (unpack, pack,
+//! decode) is checked against `bcdec_rs`, an independent decoder.
 //!
 //! Each parity check prints one `PARITY <test> <path> blocks=<n> mismatches=<m> max_rel_diff=<r>` line per path, and each
-//! refine check one `REFINE <test> <route> <path> blocks=<n> mismatches=<m>` line (read with `--nocapture`).
+//! refine check one `REFINE <test> <route> <path> blocks=<n> mismatches=<m>` line (read with `--nocapture`); a value
+//! search check adds `kernel_worse=<k> max_rel_err=<r>`, the quality effect of its mismatches.
 
 use encoders_sys::{
-    bc6h_metric_probe_on, bc6h_refine_band, bc6h_refine_band_on, bc6h_refine_band_probe_on,
-    ispc_target, Bc6hMetricProbeInputs, Bc6hRefine, Bc6hRefineItems, Bc6hRefineProbe, IspcTarget,
-    BC6H_TONE_ROWS,
+    bc6h_compress_rows_on, bc6h_metric_probe_on, bc6h_refine_band, bc6h_refine_band_on,
+    bc6h_refine_band_probe_on, ispc_target, Bc6hLevel, Bc6hMetricProbeInputs, Bc6hRefine,
+    Bc6hRefineItems, Bc6hRefineProbe, IspcTarget, BC6H_TONE_ROWS,
 };
-use rrefine::bc6h::oracle::witness::{association_blocks, generated, random_block};
-use rrefine::bc6h::oracle::{decode_block, guard_floors, hdr_error, value_error};
+use rrefine::bc6h::oracle::witness::{
+    association_blocks, generated, random_block, value_cases, ValueCase,
+};
+use rrefine::bc6h::oracle::{
+    decode_block, guard_floors, hdr_error, refine_value_block_items, repack, value_error,
+    ITEM_JOINT,
+};
 use rrefine::bc6h::{peak_qmask, tone_table, value_grid_source};
 use rrefine::{h2f, Rgb};
 
@@ -108,10 +115,9 @@ fn bits(p: &Bc6hRefineProbe) -> Bits {
 /// The largest relative difference between the probe's numbers and the oracle's (0 when every one is equal), so a
 /// mismatch report says how far a path is off.
 fn max_rel_diff(got: &Bc6hRefineProbe, want: &Bc6hRefineProbe) -> f64 {
-    let value = |p: &Bc6hRefineProbe| {
-        (u128::from(p.value_err[1]) << 64 | u128::from(p.value_err[0])) as f64
-    };
-    let pairs = [(value(got), value(want)), (got.hdr_err, want.hdr_err)]
+    // The u128 difference is taken before f64, which would round both errors first.
+    let value = rel_err(probe_value(got), probe_value(want));
+    let pairs = [(got.hdr_err, want.hdr_err)]
         .into_iter()
         .chain(
             got.floor
@@ -128,7 +134,20 @@ fn max_rel_diff(got: &Bc6hRefineProbe, want: &Bc6hRefineProbe) -> f64 {
                 (g - w).abs() / w.abs().max(f64::MIN_POSITIVE)
             }
         })
-        .fold(0.0, f64::max)
+        .fold(value, f64::max)
+}
+
+fn probe_value(p: &Bc6hRefineProbe) -> u128 {
+    u128::from(p.value_err[1]) << 64 | u128::from(p.value_err[0])
+}
+
+/// `|got - want| / want` of two Grid value errors, the difference taken exactly; 0 when equal.
+fn rel_err(got: u128, want: u128) -> f64 {
+    if got == want {
+        0.0
+    } else {
+        got.abs_diff(want) as f64 / (want as f64).max(f64::MIN_POSITIVE)
+    }
 }
 
 /// Probes every case on every path, alone with its block's own peak and in bands of 37 blocks (not a lane multiple)
@@ -220,7 +239,7 @@ fn value_err(case: &Case, target: IspcTarget) -> [u64; 2] {
 #[test]
 fn the_value_metric_shifts_both_ways() {
     let tiny = h2f(0x0001) * 255.0;
-    // Hand values: half 0x0001 is 2^-24, so the difference is 255 * 2^-24 = 0xFF0000 * 2^-48 with biased exponent 110,
+    // Hand values: half 0x0001 is 2^-24, so the difference is 255 * 2^-24 = 0xFF0000 * 2^-40 with biased exponent 110,
     // which is 0xFF0000 >> 8 = 65,280 units of 2^-32, squared 4,261,478,400.
     let shifted_right = [
         one_channel(tiny, 0x0001, 0x0000),
@@ -274,6 +293,26 @@ fn the_value_metric_is_exact_at_the_largest_difference() {
         );
     }
     check("largest", &[case], false);
+}
+
+#[test]
+fn the_value_metric_rounds_the_difference_to_f32() {
+    // Hand values: 255 - 255 * 2^-24 rounds in f32 (spacing 2^-16 at 255) to 255 - 2^-16, which is
+    // 255 * 2^32 - 2^16 = 1,095,216,594,944 units of 2^-32; the exact (f64) difference would give 255 * 2^32 - 255 * 2^8 =
+    // 1,095,216,595,200. Half 0x5BF8 is 255.0.
+    let units: u128 = 1_095_216_594_944;
+    let exact = (255.0_f64 - f64::from(h2f(0x0001)) * 255.0) * 2f64.powi(32);
+    assert_eq!(exact, 1_095_216_595_200.0);
+    let square = units * units;
+    let case = one_channel(255.0, 0x5bf8, 0x0001);
+    for target in paths() {
+        assert_eq!(
+            value_err(&case, target),
+            [square as u64, (square >> 64) as u64],
+            "{target:?}"
+        );
+    }
+    check("rounding", &[case], false);
 }
 
 /// `hdr_error` with every product fused into its sum, as FMA contraction would compute it.
@@ -523,47 +562,70 @@ fn refine(
     (out.as_chunks::<16>().0.to_vec(), probe)
 }
 
-/// The probe of a block the kernel leaves unmoved, from the oracles on `bcdec`'s decode: a kept block's is all zero, a
-/// reserved one's status 1 and otherwise zero.
-fn unmoved_probe(block: &Block, route: Route, mip_peak: f32) -> Bc6hRefineProbe {
+fn split(value: u128) -> [u64; 2] {
+    [value as u64, (value >> 64) as u64]
+}
+
+/// Stored RGB of a block of halves: the value route's source before half rounding.
+fn stored(src: &[Rgb; 16]) -> [[f32; 3]; 16] {
+    src.map(|rgb| rgb.map(h2f))
+}
+
+/// What the kernel writes for `block` on `route` with item mask `items`, and its probe, from the oracles on `bcdec`'s
+/// decode: a kept block (value route) is left with an all-zero probe, a reserved one is left with status 1 and the rest
+/// zero. On the value route the kernel reads only the joint bit (0x08) of `items` and writes `rrefine`'s joint search;
+/// the peak route makes no move yet.
+fn expected_block(
+    block: &Block,
+    route: Route,
+    mip_peak: f32,
+    items: u32,
+) -> ([u8; 16], Bc6hRefineProbe) {
     if block.keep && matches!(route, Route::Value) {
-        return Bc6hRefineProbe::default();
+        return (block.base, Bc6hRefineProbe::default());
     }
     if reserved(&block.base) {
-        return Bc6hRefineProbe {
+        let probe = Bc6hRefineProbe {
             status: 1,
             ..Bc6hRefineProbe::default()
         };
+        return (block.base, probe);
     }
-    let dec = bcdec(&block.base);
     match route {
         Route::Value => {
-            let value = value_error(&widened(&block.src), &dec);
-            Bc6hRefineProbe {
-                value_err: [value as u64, (value >> 64) as u64],
+            let written =
+                refine_value_block_items(&stored(&block.src), &block.base, items & ITEM_JOINT);
+            let value = value_error(&widened(&block.src), &bcdec(&written));
+            let probe = Bc6hRefineProbe {
+                value_err: split(value),
                 repacked: block.base,
                 ..Bc6hRefineProbe::default()
-            }
+            };
+            (written, probe)
         }
-        Route::Peak => {
-            let (floor, max_floor) = guard_floors(&block.src, &dec, block.qmask, mip_peak);
-            Bc6hRefineProbe {
-                hdr_err: hdr_error(&block.src, &dec),
-                floor,
-                max_floor,
-                repacked: block.base,
-                ..Bc6hRefineProbe::default()
-            }
-        }
+        Route::Peak => (block.base, unmoved_peak_probe(block, mip_peak)),
     }
 }
 
-/// Item masks a band of the unmoved-model tests runs with, in turn: none of them moves a block yet.
+/// The peak route's probe of a block it leaves (no peak move exists yet).
+fn unmoved_peak_probe(block: &Block, mip_peak: f32) -> Bc6hRefineProbe {
+    let dec = bcdec(&block.base);
+    let (floor, max_floor) = guard_floors(&block.src, &dec, block.qmask, mip_peak);
+    Bc6hRefineProbe {
+        hdr_err: hdr_error(&block.src, &dec),
+        floor,
+        max_floor,
+        repacked: block.base,
+        ..Bc6hRefineProbe::default()
+    }
+}
+
+/// Item masks a band of the block-model tests runs with, in turn.
 const ITEMS: [u32; 5] = [0x08, 0x0a, 0x18, 0x1a, 0xff];
 
 /// Refines `blocks` in bands of `per_band` on both routes and every path, the peak route against each band's own peak,
-/// and panics listing the blocks whose bytes changed or whose probe differs from `unmoved_probe`, after all ran.
-fn check_unmoved(test: &str, blocks: &[Block], per_band: usize) {
+/// and panics listing the blocks whose bytes or probe differ from `expected_block`, after all ran.
+fn check_model(test: &str, blocks: &[Block], per_band: usize) {
     let mut failures = Vec::new();
     for target in paths() {
         for route in [Route::Value, Route::Peak] {
@@ -574,13 +636,13 @@ fn check_unmoved(test: &str, blocks: &[Block], per_band: usize) {
                 let items = ITEMS[i % ITEMS.len()];
                 let (out, probe) = refine(chunk, route, peak, items, target);
                 for (k, b) in chunk.iter().enumerate() {
-                    let want = unmoved_probe(b, route, peak);
-                    if out[k] != b.base || bits(&probe[k]) != bits(&want) {
+                    let (want_out, want) = expected_block(b, route, peak, items);
+                    if out[k] != want_out || bits(&probe[k]) != bits(&want) {
                         mismatches += 1;
                         if failures.len() < 8 {
                             failures.push(format!(
-                                "{target:?} {route:?} band {i} block {k} items {items:#x}: base {:?} out {:?}, got \
-                                 {:?}, want {want:?}",
+                                "{target:?} {route:?} band {i} block {k} items {items:#x}: base {:?} out {:?} want \
+                                 {want_out:?}, got {:?}, want {want:?}",
                                 b.base, out[k], probe[k]
                             ));
                         }
@@ -605,7 +667,7 @@ fn the_model_repacks_and_decodes_every_mode() {
                 .map(move |seed| block(random_block(seed, mode), seed * 14 + u64::from(mode)))
         })
         .collect();
-    check_unmoved("every-mode", &blocks, 16);
+    check_model("every-mode", &blocks, 16);
 }
 
 #[test]
@@ -622,7 +684,7 @@ fn a_reserved_mode_is_reported_and_kept() {
         }
     }
     assert_eq!(blocks.iter().filter(|b| reserved(&b.base)).count(), 16);
-    check_unmoved("reserved", &blocks, 16);
+    check_model("reserved", &blocks, 16);
 }
 
 #[test]
@@ -634,7 +696,7 @@ fn a_kept_block_is_left_unscored() {
         })
         .collect();
     // Only the value route has keep flags; on the peak route every block is scored.
-    check_unmoved("keep", &blocks, 16);
+    check_model("keep", &blocks, 16);
 }
 
 #[test]
@@ -661,8 +723,8 @@ fn a_band_of_mixed_regions_matches_block_by_block() {
                 .map(|b| refine(std::slice::from_ref(b), route, peak, items, target))
                 .collect();
             for (k, (b, (out, probe))) in blocks.iter().zip(&singles).enumerate() {
-                let want = unmoved_probe(b, route, peak);
-                if out[0] != b.base || bits(&probe[0]) != bits(&want) {
+                let (want_out, want) = expected_block(b, route, peak, items);
+                if out[0] != want_out || bits(&probe[0]) != bits(&want) {
                     failures.push(format!(
                         "{target:?} {route:?} single {k}: got {:?}, want {want:?}",
                         probe[0]
@@ -690,9 +752,9 @@ fn a_band_of_mixed_regions_matches_block_by_block() {
 }
 
 #[test]
-fn the_production_entry_leaves_every_block() {
-    // A control (no move exists yet): the entry the engine calls, without a probe, on a band of mixed modes with a
-    // reserved block and a kept one, on both routes and both item sets.
+fn the_production_entry_writes_the_expected_blocks() {
+    // The entry the engine calls, without a probe, on a band of mixed modes with a reserved block and a kept one, on
+    // both routes and both item sets: the value route writes rrefine's joint search, the peak route no move yet.
     let mut blocks: Vec<_> = (0..14u64)
         .map(|mode| block(random_block(9000 + mode, mode as u8), 9000 + mode))
         .collect();
@@ -723,11 +785,373 @@ fn the_production_entry_leaves_every_block() {
             ] {
                 let mut out = base.clone();
                 bc6h_refine_band_on(&rgba, width, &mut out, refine, items, target);
-                let peak_route = matches!(refine, Bc6hRefine::Peak { .. });
-                assert_eq!(out, base, "{target:?} {items:?} peak route {peak_route}");
+                let (route, mask) = match refine {
+                    Bc6hRefine::Value { .. } => (Route::Value, 0x08),
+                    Bc6hRefine::Peak { .. } => (Route::Peak, 0x0a),
+                };
+                let want: Vec<u8> = blocks
+                    .iter()
+                    .flat_map(|b| expected_block(b, route, peak, mask).0)
+                    .collect();
+                assert_eq!(out, want, "{target:?} {items:?} {route:?}");
+                assert_eq!(
+                    out != base,
+                    matches!(route, Route::Value),
+                    "{target:?} {items:?} {route:?}: only the value route moves a block"
+                );
             }
         }
     }
+}
+
+/// A MaxValue block: its base and its stored RGB (the source before half rounding).
+#[derive(Clone, Copy)]
+struct ValueBlock {
+    base: [u8; 16],
+    src: [[f32; 3]; 16],
+}
+
+impl ValueBlock {
+    fn of_halves(base: [u8; 16], src: &[Rgb; 16]) -> Self {
+        ValueBlock {
+            base,
+            src: stored(src),
+        }
+    }
+
+    fn of_case(case: &ValueCase) -> Self {
+        ValueBlock {
+            base: case.base,
+            src: case.src,
+        }
+    }
+
+    fn value_src(&self) -> [f32; 48] {
+        value_grid_source(&self.src).expect("value search sources lie on the value grid")
+    }
+
+    /// The band's halves; the value route scores `value_src` and does not read them.
+    fn halves(&self) -> [Rgb; 16] {
+        self.src
+            .map(|rgb| rgb.map(|v| half::f16::from_f32(v).to_bits()))
+    }
+
+    /// The Grid error of `bytes` against this block's source; 0 for a block that does not unpack.
+    fn error_of(&self, bytes: &[u8; 16]) -> u128 {
+        decode_block(bytes).map_or(0, |dec| value_error(&self.value_src(), &dec))
+    }
+}
+
+/// `rrefine`'s joint search of `b` (item mask 0x08, the MaxValue production mask) and the Grid error of what it writes.
+fn rust_value(b: &ValueBlock) -> ([u8; 16], u128) {
+    let out = refine_value_block_items(&b.src, &b.base, ITEM_JOINT);
+    (out, b.error_of(&out))
+}
+
+/// The kernel's value route on one band of `blocks` with item mask 0x08: the blocks after the call and the probe.
+fn kernel_value(
+    blocks: &[ValueBlock],
+    target: IspcTarget,
+) -> (Vec<[u8; 16]>, Vec<Bc6hRefineProbe>) {
+    let halves: Vec<_> = blocks.iter().map(ValueBlock::halves).collect();
+    let (rgba, width) = band_of(&halves);
+    let mut out: Vec<u8> = blocks.iter().flat_map(|b| b.base).collect();
+    let src: Vec<_> = blocks.iter().map(ValueBlock::value_src).collect();
+    let keep = vec![false; blocks.len()];
+    let no_repick = vec![true; blocks.len()];
+    let refine = Bc6hRefine::Value {
+        src: &src,
+        keep: &keep,
+        no_repick: &no_repick,
+    };
+    let probe = bc6h_refine_band_probe_on(&rgba, width, &mut out, refine, 0x08, target);
+    (out.as_chunks::<16>().0.to_vec(), probe)
+}
+
+/// Blocks compared and how the kernel's differ: `kernel_worse` counts mismatches whose written error exceeds Rust's,
+/// `max_rel_err` is the largest `|kernel - rust| / rust` of the two errors (the quality effect of a difference).
+#[derive(Default)]
+struct Tally {
+    blocks: usize,
+    mismatches: usize,
+    kernel_worse: usize,
+    max_rel_err: f64,
+}
+
+/// Refines `blocks` on `target` in bands of `per_band` and compares each written block and its probe with `oracle`
+/// (`rust_value` of each block), adding to `tally` and to `failures` (the first 8).
+fn compare_value(
+    blocks: &[ValueBlock],
+    oracle: &[([u8; 16], u128)],
+    per_band: usize,
+    target: IspcTarget,
+    tally: &mut Tally,
+    failures: &mut Vec<String>,
+) {
+    for (i, chunk) in blocks.chunks(per_band).enumerate() {
+        let (out, probe) = kernel_value(chunk, target);
+        for (k, b) in chunk.iter().enumerate() {
+            let (want, want_err) = oracle[i * per_band + k];
+            let got_err = b.error_of(&out[k]);
+            let want_probe = match repack(&b.base) {
+                Some(repacked) => Bc6hRefineProbe {
+                    value_err: split(got_err),
+                    repacked,
+                    ..Bc6hRefineProbe::default()
+                },
+                None => Bc6hRefineProbe {
+                    status: 1,
+                    ..Bc6hRefineProbe::default()
+                },
+            };
+            tally.blocks += 1;
+            if out[k] != want || bits(&probe[k]) != bits(&want_probe) {
+                tally.mismatches += 1;
+                tally.kernel_worse += usize::from(got_err > want_err);
+                tally.max_rel_err = tally.max_rel_err.max(rel_err(got_err, want_err));
+                if failures.len() < 8 {
+                    failures.push(format!(
+                        "{target:?} band {i} block {k} of {}: base {:?}, kernel {:?} (error {got_err}), rust {want:?} \
+                         (error {want_err}), probe {:?}",
+                        chunk.len(),
+                        b.base,
+                        out[k],
+                        probe[k]
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn report(test: &str, target: IspcTarget, tally: &Tally) {
+    println!(
+        "REFINE {test} Value {} blocks={} mismatches={} kernel_worse={} max_rel_err={:e}",
+        target.name(),
+        tally.blocks,
+        tally.mismatches,
+        tally.kernel_worse,
+        tally.max_rel_err
+    );
+}
+
+/// Refines `blocks` on every path in bands of each size in `bands` and panics listing the blocks that differ from
+/// `rrefine`'s joint search, after all ran.
+fn check_value(test: &str, blocks: &[ValueBlock], bands: &[usize]) {
+    assert!(!blocks.is_empty());
+    let oracle: Vec<_> = blocks.iter().map(rust_value).collect();
+    let mut failures = Vec::new();
+    for target in paths() {
+        let mut tally = Tally::default();
+        for &per_band in bands {
+            compare_value(blocks, &oracle, per_band, target, &mut tally, &mut failures);
+        }
+        report(test, target, &tally);
+    }
+    assert!(failures.is_empty(), "{test}: {failures:#?}");
+}
+
+fn generated_value(seed: u32) -> ValueBlock {
+    let (base, src) = generated(seed);
+    ValueBlock::of_halves(base, &src)
+}
+
+#[test]
+fn value_refine_matches_rust_on_witnesses() {
+    let cases = value_cases();
+    for prefix in ["current_model_value_", "tie_value_", "seed_0_control_value"] {
+        assert!(
+            cases.iter().any(|c| c.name.starts_with(prefix)),
+            "no {prefix} witness"
+        );
+    }
+    let blocks: Vec<_> = cases.iter().map(ValueBlock::of_case).collect();
+    // Each alone, then side by side in bands of 16.
+    check_value("witnesses", &blocks, &[1, 16]);
+}
+
+#[test]
+fn value_refine_matches_rust_on_generated_blocks() {
+    let blocks: Vec<_> = (0..8192).map(generated_value).collect();
+    check_value("generated", &blocks, &[16]);
+}
+
+/// The decode of `base` with each RGB half moved by up to 6 codes, and one texel in 8 by up to 96, within
+/// `0..=0x7BFF`.
+fn perturbed(base: &[u8; 16], seed: u64) -> [Rgb; 16] {
+    let dec = decode_block(base).expect("random blocks unpack");
+    let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut next = |n: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) % n
+    };
+    dec.map(|rgb| {
+        let reach = if next(8) == 0 { 96 } else { 6 };
+        rgb.map(|h| {
+            (i64::from(h) + next(2 * reach + 1) as i64 - reach as i64).clamp(0, 0x7bff) as u16
+        })
+    })
+}
+
+#[test]
+fn value_refine_matches_rust_on_random_mode_bases() {
+    let blocks: Vec<_> = (0..14u8)
+        .flat_map(|mode| {
+            (0..256u64).map(move |seed| {
+                let base = random_block(seed * 14 + u64::from(mode) + 1, mode);
+                ValueBlock::of_halves(base, &perturbed(&base, seed * 14 + u64::from(mode)))
+            })
+        })
+        .collect();
+    check_value("random-modes", &blocks, &[16]);
+}
+
+/// In-range colour blocks (MaxValue's input), as `tests/bc6h.rs` `in_range_block` makes them: per channel a random base
+/// and span (up to 400 half codes), each texel random within them, halves 0x2C00..=0x3C00.
+fn in_range(i: u32) -> [Rgb; 16] {
+    let mut state = i.wrapping_mul(0x27d4_eb2f) ^ 0x1656_67b1;
+    let mut range = |lo: u32, hi: u32| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        lo + (state >> 8) % (hi - lo + 1)
+    };
+    let mut src = [[0u16; 3]; 16];
+    for c in 0..3 {
+        let base = range(0x2c00, 0x3c00 - 400);
+        let span = range(0, 400);
+        for texel in &mut src {
+            texel[c] = (base + range(0, span)) as u16;
+        }
+    }
+    src
+}
+
+#[test]
+fn value_refine_matches_rust_on_kernel_bases() {
+    // 16 strips of 256 blocks; each path refines the MaxValue base it encoded itself (bases differ by path).
+    let sources: Vec<_> = (0..4096).map(in_range).collect();
+    let mut failures = Vec::new();
+    for target in paths() {
+        let mut tally = Tally::default();
+        for strip in sources.chunks(256) {
+            let (rgba, width) = band_of(strip);
+            let mut bases = vec![0u8; strip.len() * 16];
+            bc6h_compress_rows_on(&rgba, width, 4, &mut bases, Bc6hLevel::MaxValue, target);
+            let blocks: Vec<_> = strip
+                .iter()
+                .zip(bases.as_chunks::<16>().0)
+                .map(|(src, &base)| ValueBlock::of_halves(base, src))
+                .collect();
+            let oracle: Vec<_> = blocks.iter().map(rust_value).collect();
+            compare_value(
+                &blocks,
+                &oracle,
+                strip.len(),
+                target,
+                &mut tally,
+                &mut failures,
+            );
+        }
+        report("kernel-bases", target, &tally);
+    }
+    assert!(failures.is_empty(), "kernel-bases: {failures:#?}");
+}
+
+#[test]
+fn a_narrow_band_and_diverging_lanes_match() {
+    let movers: Vec<_> = (0..)
+        .map(generated_value)
+        .filter(|b| rust_value(b).0 != b.base)
+        .take(3)
+        .collect();
+    // Widths 4, 8 and 12: fewer blocks than any path's lanes.
+    for n in 1..=3 {
+        check_value(&format!("narrow-{}", 4 * n), &movers[..n], &[n]);
+    }
+    // A block whose search still accepts a move in its 8th sweep: searching again from its output moves it further.
+    let capped = (0..1 << 14)
+        .map(generated_value)
+        .find(|b| {
+            let (once, _) = rust_value(b);
+            refine_value_block_items(&b.src, &once, ITEM_JOINT) != once
+        })
+        .expect("no generated block reaches the sweep cap");
+    // A block whose first sweep accepts nothing: its source is its own decode.
+    let still = value_cases()
+        .iter()
+        .find(|c| c.name == "exact_value")
+        .map(ValueBlock::of_case)
+        .expect("the exact_value witness");
+    assert_eq!(rust_value(&still).0, still.base);
+    // The still block on lane 0 of every gang (4, 8 or 16 lanes) and the capped one beside it, so a sweep loop that
+    // stops when lane 0 stops, or that lets one lane's stop end another's search, writes a different block.
+    let band: Vec<_> = (0..16u32)
+        .map(|i| match i % 4 {
+            0 => still,
+            1 => capped,
+            _ => movers[i as usize % 3],
+        })
+        .collect();
+    check_value("diverging", &band, &[16]);
+}
+
+/// Hand-packed D3D mode 11 (model mode 10: one region, 10-bit endpoints stored as they are): mode field 0b00011, A then
+/// B (R, G, B, 10 bits each), then the 16 indices (texel 0's 3 bits, the rest 4).
+fn pack_mode_10(a: [u16; 3], b: [u16; 3], idx: [u8; 16]) -> [u8; 16] {
+    let mut v: u128 = 0b00011;
+    let mut pos = 5;
+    for code in a.into_iter().chain(b) {
+        v |= u128::from(code) << pos;
+        pos += 10;
+    }
+    for (t, &i) in idx.iter().enumerate() {
+        v |= u128::from(i) << pos;
+        pos += if t == 0 { 3 } else { 4 };
+    }
+    assert_eq!(pos, 128);
+    let bytes = v.to_le_bytes();
+    assert_eq!(repack(&bytes), Some(bytes), "not a mode 10 block");
+    bytes
+}
+
+#[test]
+fn a_move_past_the_code_range_is_refused() {
+    // Each base has region 0's A at an end of the code range (0 or 1023) on R. The joint move of both R endpoints by
+    // -1 (or +1) would take A out of range, so rrefine refuses it; clamped, A stays and only B moves, which is the
+    // source's own model (error 0). A kernel that clamps writes that model; rrefine's search cannot reach it.
+    let idx = std::array::from_fn(|t| t as u8);
+    let fixtures = [
+        ([0, 400, 400], [300, 400, 400], [299, 400, 400]),
+        ([1023, 400, 400], [600, 400, 400], [601, 400, 400]),
+    ];
+    let blocks: Vec<_> = fixtures
+        .iter()
+        .map(|&(a, b, clamped_b)| {
+            let clamped = pack_mode_10(a, clamped_b, idx);
+            let block = ValueBlock::of_halves(
+                pack_mode_10(a, b, idx),
+                &decode_block(&clamped).expect("mode 10 unpacks"),
+            );
+            assert_eq!(block.error_of(&clamped), 0);
+            let (rust, rust_err) = rust_value(&block);
+            assert!(
+                rust != clamped && rust_err > 0,
+                "rrefine reaches the clamped model"
+            );
+            block
+        })
+        .collect();
+    // Each edge block beside a block whose search moves, so a refused lane cannot stop or corrupt its neighbour.
+    let movers = (0..)
+        .map(generated_value)
+        .filter(|b| rust_value(b).0 != b.base);
+    let mixed: Vec<_> = blocks
+        .iter()
+        .zip(movers)
+        .flat_map(|(&edge, mover)| [edge, mover])
+        .collect();
+    check_value("code-range", &mixed, &[1, 4]);
 }
 
 /// One block of zero source and its own base, for the refusal tests.
@@ -792,6 +1216,45 @@ fn a_probe_decode_with_an_infinite_half_is_refused() {
         Bc6hMetricProbeInputs {
             dec: &[dec],
             value_src: None,
+            tones: None,
+            qmask: &[0],
+            mip_peak: 1.0,
+        },
+        ispc_target(),
+    );
+}
+
+#[test]
+#[should_panic(expected = "a source RGB half exceeds 0x7BFF")]
+fn a_probe_of_the_hdr_metric_with_an_infinite_source_half_is_refused() {
+    let (mut rgba, _) = one_block();
+    rgba[15][1] = 0x7c00;
+    bc6h_metric_probe_on(
+        &rgba,
+        4,
+        Bc6hMetricProbeInputs {
+            dec: &[[[0x3c00; 3]; 16]],
+            value_src: None,
+            tones: Some(tone_table()),
+            qmask: &[0],
+            mip_peak: 1.0,
+        },
+        ispc_target(),
+    );
+}
+
+#[test]
+#[should_panic(expected = "a decode half exceeds 0x7BFF")]
+fn a_probe_of_the_value_metric_with_an_infinite_decode_half_is_refused() {
+    let (rgba, _) = one_block();
+    let mut dec = [[0u16; 3]; 16];
+    dec[7][0] = 0x7c00;
+    bc6h_metric_probe_on(
+        &rgba,
+        4,
+        Bc6hMetricProbeInputs {
+            dec: &[dec],
+            value_src: Some(&[[0.0; 48]]),
             tones: None,
             qmask: &[0],
             mip_peak: 1.0,

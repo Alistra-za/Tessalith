@@ -140,6 +140,18 @@ files the same way, with a verify run giving five MATCH and every test above pas
 | encoders_avx512skx.obj | 467,035 | 8b31e563545728eb49d0103f263886884771e1d28fd3c1b8e5e1c2a67259f4fe |
 | encoders_ispc.h | 8,193 | 3462e8913697f2d5fb11bcd1d950f6d163fc3490fdfdb15fb2f2a94061e6fb3e |
 
+The refine's MaxValue joint search ("BC6H patch history", "Refine") rebuilt the same five files the same way, with a
+verify run giving five MATCH and every test above passing unchanged on the same paths; `encoders.obj` and the header
+did not change.
+
+| File under `ispc-objs/combined/` | Bytes (refine joint) | SHA-256 (refine joint) |
+| --- | ---: | --- |
+| encoders.obj | 9,969 | a9d49b962c283b9067ef79b4259a85dc037dcf63e52b52a24d5618ed06536334 |
+| encoders_sse2.obj | 1,090,432 | 6118b47c0f1cbac50c5173e23af23a95a682144b664e311e1ed1da7c11a14786 |
+| encoders_avx2.obj | 871,863 | 4b686f63acf6b9b0b358f2cd54cd4062357f5e2741abc89efa117e7fb174c508 |
+| encoders_avx512skx.obj | 605,672 | 8b882c442e391b75cb14e77ca84565162f35dd14f2e0908ff99d4761dd86980a |
+| encoders_ispc.h | 8,193 | 3462e8913697f2d5fb11bcd1d950f6d163fc3490fdfdb15fb2f2a94061e6fb3e |
+
 Builds before the cut: the bc7e objects were rebuilt on Windows on 2026-10-18 (patch 0002), for each kernel change of
 patch 0005 (2026-11-23 to 2026-11-25) and for ISPC 1.32.0 on 2026-11-26; the fifth target was added on 2026-11-13 and
 SSE4 and AVX were dropped on 2026-11-14. The Intel objects were rebuilt on Windows on 2026-10-31 (patch 0001), trimmed
@@ -664,8 +676,11 @@ which stops the backend fusing it into an FMA on AVX2 and AVX-512; the assembly 
 `encoders_sys::bc6h_metric_probe_on`), which `tests/bc6h_refine.rs` checks against `rrefine` on SSE2, AVX2 and AVX-512,
 and the refine `RefineBlocksBC6H_ispc` (`encoders_sys::bc6h_refine_band`) over `rrefine`'s block model: unpack, pack
 and decode of all 14 modes from one layout table generated from `block.rs`, checked against `bcdec_rs` on every path.
-The refine makes no move yet: it writes each block that unpacks back as its own repack, the same bytes, and no caller
-uses it. No BC6H byte changes.
+On the value route (item 0x08) the refine runs `rrefine`'s MaxValue joint search: re-index with the lower-half
+fallback, the four joint move families from the current model, up to 8 sweeps, the final re-score; a move that takes a
+code out of the mode's range is refused, never clamped. `tests/bc6h_refine.rs` measures its blocks equal to
+`rrefine`'s on SSE2, AVX2 and AVX-512. The peak route makes no move yet, and no caller uses the refine, so no BC6H
+output byte changes.
 
 ## rgbcx patch history
 

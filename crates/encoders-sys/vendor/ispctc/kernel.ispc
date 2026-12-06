@@ -3060,9 +3060,10 @@ export void CompressBlocksBC6H_ispc(uniform rgba_surface src[], uniform uint8 ds
 ///////////////////////////////////////////////////////////
 //                 BC6H Max refine (Tessalith, Note N?)
 //
-// Ports crates/rrefine's unsigned BC6H search, whose output must not depend on the ISPC target (plan
-// 3.4-bc6h-ispc-refine D1 and D4). The value metric is integer arithmetic; the HDR and luminance sums keep Rust's
-// order and association; every inexact product feeding an add or subtract passes bc6r_bar or bc6r_barf, which OR the
+// Ports crates/rrefine's unsigned BC6H search (plan 3.4-bc6h-ispc-refine D1 and D4). Its tests measure the output
+// equal to rrefine's on SSE2, AVX2 and AVX-512; a difference would be reported with its quality effect, not refused
+// (BI-C8). The value metric is integer arithmetic; the HDR and luminance sums keep Rust's order and association;
+// every inexact product feeding an add or subtract passes bc6r_bar or bc6r_barf, which OR the
 // export's fp_barrier (the host always passes 0) into its bits: an identity the compiler cannot prove, so the backend
 // cannot fuse the product into an FMA on AVX2 and AVX-512 as it otherwise does. No floating-point division, sqrt, rcp,
 // rsqrt or stdlib half conversion.
@@ -3562,17 +3563,306 @@ inline void bc6r_decode(uint32 dec[48], const varying bc6r_model* uniform m)
     }
 }
 
+// d of the joint moves, in rrefine's order (search.rs DELTAS).
+static uniform const int bc6r_deltas[4] = { -1, 1, -2, 2 };
+
+// One joint move (search.rs Search::joint): sign[q] adds sign[q] * d to endpoint q = 2 * region + (0 A, 1 B) on each
+// channel in the channel mask; rmask is the regions it re-indexes, regions the regions a block needs for it.
+struct bc6r_move
+{
+    int sign[4];
+    int channels;
+    int d;
+    int rmask;
+    int regions;
+};
+
+// The joint moves in rrefine's order, k in 0 .. BC6R_JOINT_MOVES: 0..23 (a) both endpoints of region k / 12 on channel
+// k / 4 % 3; 24..39 (b) endpoint (k - 24) / 4 % 2 of region (k - 24) / 8 on R, G and B; 40..63 (c) A by d and B by -d,
+// as (a); 64..75 (d) all four endpoints on channel (k - 64) / 4, two-region blocks only. d is bc6r_deltas[k % 4]. Per
+// sweep a two-region block tries 76 candidates (24 + 16 + 24 + 12) and a one-region block 32 (12 + 8 + 12; hand values).
+#define BC6R_JOINT_MOVES 76
+inline uniform bc6r_move bc6r_joint_move(uniform int k)
+{
+    uniform bc6r_move mv;
+    uniform int family = k < 24 ? 0 : (k < 40 ? 1 : (k < 64 ? 2 : 3));
+    uniform int j = k - (family == 0 ? 0 : (family == 1 ? 24 : (family == 2 ? 40 : 64)));
+    mv.d = bc6r_deltas[j & 3];
+    for (uniform int q = 0; q < 4; q++) mv.sign[q] = 0;
+    if (family == 1)
+    {
+        uniform int r = j / 8;
+        mv.sign[2 * r + ((j / 4) & 1)] = 1;
+        mv.channels = 7;
+        mv.rmask = 1 << r;
+        mv.regions = r + 1;
+    }
+    else if (family == 3)
+    {
+        for (uniform int q = 0; q < 4; q++) mv.sign[q] = 1;
+        mv.channels = 1 << (j / 4);
+        mv.rmask = 3;
+        mv.regions = 2;
+    }
+    else
+    {
+        uniform int r = j / 12;
+        mv.sign[2 * r] = 1;
+        mv.sign[2 * r + 1] = family == 0 ? 1 : -1;
+        mv.channels = 1 << ((j / 4) % 3);
+        mv.rmask = 1 << r;
+        mv.regions = r + 1;
+    }
+    return mv;
+}
+
+// rrefine's moved / moved_rgb (search.rs) into cand: cur with the move applied. False when a code leaves
+// 0 .. 2^epb - 1: the move is refused, never clamped, which also keeps every decode half at most 0x7BFF (the tone
+// table's last row).
+inline bool bc6r_moved(varying bc6r_model* uniform cand, const varying bc6r_model* uniform cur,
+    const uniform bc6r_move* uniform mv)
+{
+    *cand = *cur;
+    int top = (1 << bc6r_epb[cur->mode]) - 1;
+    bool ok = true;
+    for (uniform int q = 0; q < 4; q++)
+        for (uniform int c = 0; c < 3; c++)
+            if (mv->sign[q] != 0 && ((mv->channels >> c) & 1) != 0)
+            {
+                int v = cand->ep[q >> 1][q & 1][c] + mv->sign[q] * mv->d;
+                if (v < 0 || v > top) ok = false;
+                cand->ep[q >> 1][q & 1][c] = v;
+            }
+    return ok;
+}
+
+// a < b for u128s held as (low, high).
+inline bool bc6r_less(const uint64 a[2], const uint64 b[2])
+{
+    return a[1] < b[1] || (a[1] == b[1] && a[0] < b[0]);
+}
+
+// rrefine's fold of 16 texel errors (u128, exact, so the order cannot change it).
+inline void bc6r_fold(uint64 err[2], const uint64 elo[16], const uint64 ehi[16])
+{
+    err[0] = 0;
+    err[1] = 0;
+    for (uniform int t = 0; t < 16; t++)
+    {
+        uint64 low = err[0] + elo[t];
+        err[1] = err[1] + ehi[t] + (low < err[0] ? (uint64)1 : (uint64)0);
+        err[0] = low;
+    }
+}
+
+// The Grid value errors of m's decode against sv (48 scaled stored values), per texel as (elo, ehi).
+inline void bc6r_value_errors(uint64 elo[16], uint64 ehi[16], const varying bc6r_model* uniform m, const float sv[48],
+    uniform int64 fp_barrier)
+{
+    uint32 d[48];
+    bc6r_decode(d, m);
+    for (uniform int t = 0; t < 16; t++)
+    {
+        uint64 acc[2];
+        acc[0] = 0;
+        acc[1] = 0;
+        bc6r_value_texel(acc, &sv[3 * t], &d[3 * t], fp_barrier);
+        elo[t] = acc[0];
+        ehi[t] = acc[1];
+    }
+}
+
+// rrefine's reindex_regions (search.rs) on the Grid value metric: each texel of a region in rmask takes its best palette
+// entry by the true error, the first of equal errors, and its error in (elo, ehi); then normalise_anchors. Region 0's
+// anchor (texel 0) takes the upper half only through the swap; when that swap breaks a delta, texel 0 falls back to its
+// best lower-half entry. False when no anchor form is valid; m is then unspecified. Cost: one palette per region in
+// rmask, then per re-indexed texel 16 (one region) or 8 (two) entries of three squares.
+inline bool bc6r_reindex(varying bc6r_model* uniform m, uint64 elo[16], uint64 ehi[16], const float sv[48],
+    uniform int rmask, uniform int64 fp_barrier)
+{
+    bool two = bc6r_regions[m->mode] == 2;
+    int n = two ? 8 : 16;
+    int half = n >> 1;
+    // Each entry scaled as bc6r_value_texel scales a decode; region 1's only on two-region lanes.
+    float dp[2][48];
+    for (uniform int r = 0; r < 2; r++)
+    {
+        if (((rmask >> r) & 1) != 0 && (r == 0 || two))
+        {
+            uint32 pal[48];
+            bc6r_palette(pal, m, r);
+            for (uniform int i = 0; i < 48; i++) dp[r][i] = bc6r_barf(bc6r_h2f(pal[i]) * 255.0f, fp_barrier);
+        }
+    }
+    int lower_k = 0;
+    uint64 lower_lo = 0;
+    uint64 lower_hi = 0;
+    for (uniform int t = 0; t < 16; t++)
+    {
+        int r = bc6r_region_of(m, t);
+        if (((rmask >> r) & 1) != 0)
+        {
+            int best = 0;
+            uint64 blo = 0;
+            uint64 bhi = 0;
+            for (uniform int k = 0; k < 16; k++)
+            {
+                if (k < n)
+                {
+                    uint64 acc[2];
+                    acc[0] = 0;
+                    acc[1] = 0;
+                    for (uniform int c = 0; c < 3; c++)
+                    {
+                        float d = r == 0 ? dp[0][3 * k + c] : dp[1][3 * k + c];
+                        bc6r_add_square(acc, bc6r_units(sv[3 * t + c] - d));
+                    }
+                    if (k == 0 || acc[1] < bhi || (acc[1] == bhi && acc[0] < blo))
+                    {
+                        best = k;
+                        blo = acc[0];
+                        bhi = acc[1];
+                    }
+                    if (t == 0 && k + 1 == half)
+                    {
+                        lower_k = best;
+                        lower_lo = blo;
+                        lower_hi = bhi;
+                    }
+                }
+            }
+            m->idx[t] = best;
+            elo[t] = blo;
+            ehi[t] = bhi;
+        }
+    }
+    // Normalised into nm: bc6r_normalise_anchors leaves its output unspecified on failure, and the fallback starts from
+    // the re-indexed m.
+    bc6r_model nm;
+    bool ok = bc6r_normalise_anchors(&nm, m);
+    if (!ok && (rmask & 1) != 0 && m->idx[0] >= half)
+    {
+        m->idx[0] = lower_k;
+        elo[0] = lower_lo;
+        ehi[0] = lower_hi;
+        ok = bc6r_normalise_anchors(&nm, m);
+    }
+    if (ok) *m = nm;
+    return ok;
+}
+
+// rrefine's try_move (search.rs) on the value route, on lanes where live: the candidate must pass the delta pre-filter
+// (as it is or, for a move that re-indexes region 0, with region 0's endpoints swapped), re-index, lower the block error
+// strictly and pack; it then becomes the current model with its texel errors, error and bytes. Returns whether it did.
+inline bool bc6r_try_move(varying bc6r_model* uniform cur, uint64 elo[16], uint64 ehi[16], uint64 err[2],
+    uint64 bytes[2], varying bc6r_model* uniform cand, bool live, uniform int rmask, const float sv[48],
+    uniform int64 fp_barrier)
+{
+    bool ok = live;
+    if (ok)
+    {
+        bc6r_model swapped = *cand;
+        for (uniform int c = 0; c < 3; c++)
+        {
+            swapped.ep[0][0][c] = cand->ep[0][1][c];
+            swapped.ep[0][1][c] = cand->ep[0][0][c];
+        }
+        ok = bc6r_delta_fits(cand) || ((rmask & 1) != 0 && bc6r_delta_fits(&swapped));
+    }
+    uint64 nlo[16];
+    uint64 nhi[16];
+    if (ok)
+    {
+        for (uniform int t = 0; t < 16; t++)
+        {
+            nlo[t] = elo[t];
+            nhi[t] = ehi[t];
+        }
+        ok = bc6r_reindex(cand, nlo, nhi, sv, rmask, fp_barrier);
+    }
+    uint64 nerr[2];
+    if (ok)
+    {
+        bc6r_fold(nerr, nlo, nhi);
+        ok = bc6r_less(nerr, err);
+    }
+    uint64 packed[2];
+    if (ok) ok = bc6r_pack(packed, cand);
+    if (ok)
+    {
+        *cur = *cand;
+        for (uniform int t = 0; t < 16; t++)
+        {
+            elo[t] = nlo[t];
+            ehi[t] = nhi[t];
+        }
+        err[0] = nerr[0];
+        err[1] = nerr[1];
+        bytes[0] = packed[0];
+        bytes[1] = packed[1];
+    }
+    return ok;
+}
+
+// rrefine's MaxValue search after unpack (search.rs refine, item 0x08) on lanes where live: up to 8 sweeps of the joint
+// moves, each candidate from the current model, until a sweep accepts none. Returns whether the search's bytes are
+// written: they differ from base and a fresh score of their decode beats the base's error e0 (search.rs finish); cur
+// is then the written model. Per block: up to 8 sweeps of 76 or 32 candidates.
+inline bool bc6r_value_search(varying bc6r_model* uniform cur, uint64 bytes[2], const uint64 base[2], bool live,
+    const float sv[48], uniform int64 fp_barrier)
+{
+    uint64 elo[16];
+    uint64 ehi[16];
+    bc6r_value_errors(elo, ehi, cur, sv, fp_barrier);
+    uint64 e0[2];
+    bc6r_fold(e0, elo, ehi);
+    uint64 err[2];
+    err[0] = e0[0];
+    err[1] = e0[1];
+    bytes[0] = base[0];
+    bytes[1] = base[1];
+    bool active = live;
+    for (uniform int sweep = 0; sweep < 8; sweep++)
+    {
+        if (!any(active)) break;
+        bool accepted = false;
+        for (uniform int k = 0; k < BC6R_JOINT_MOVES; k++)
+        {
+            uniform bc6r_move mv = bc6r_joint_move(k);
+            bc6r_model cand;
+            bool valid = active && bc6r_regions[cur->mode] >= mv.regions;
+            if (valid) valid = bc6r_moved(&cand, cur, &mv);
+            if (bc6r_try_move(cur, elo, ehi, err, bytes, &cand, valid, mv.rmask, sv, fp_barrier)) accepted = true;
+        }
+        active = accepted;
+    }
+    bool write = live && (bytes[0] != base[0] || bytes[1] != base[1]);
+    if (write)
+    {
+        uint64 flo[16];
+        uint64 fhi[16];
+        bc6r_value_errors(flo, fhi, cur, sv, fp_barrier);
+        uint64 fresh[2];
+        bc6r_fold(fresh, flo, fhi);
+        write = bc6r_less(fresh, e0);
+    }
+    return write;
+}
+
 // The BC6H Max refine over one 4-row band, its blocks rewritten in place; a block that does not unpack is left.
 // flags[b]: bit 0 leaves block b (no work, its probe all zero); bit 1 (Part 2) no re-pick for block b. items: 0x02
-// neighbour, 0x08 joint, 0x10 re-pick. The value route (peak false) scores value_src, 48 scaled stored values per block;
-// the peak route the band's halves (each at most 0x7BFF) through tones, with qmask (one per block) and mip_peak for the
-// guard floors. probe may be NULL; otherwise per block: the error of the block written (value_err on the value route,
-// hdr_err, floor and max_floor on the peak route), status 1 for a block that does not unpack (the rest of its probe 0),
-// and pack(unpack(base)).
+// neighbour, 0x08 joint, 0x10 re-pick. The value route (peak false) scores value_src, 48 scaled stored values per block,
+// and runs the joint search when items has 0x08; the peak route scores the band's halves (each at most 0x7BFF) through
+// tones, with qmask (one per block) and mip_peak for the guard floors. probe may be NULL; otherwise per block: the error
+// of the block written (value_err on the value route, hdr_err, floor and max_floor on the peak route), status 1 for a
+// block that does not unpack (the rest of its probe 0), and pack(unpack(base)).
 export void RefineBlocksBC6H_ispc(uniform rgba_surface src[], uniform uint8 blocks[], uniform const uint8 flags[],
     uniform bool peak, uniform const float value_src[], uniform const double tones[], uniform const uint16 qmask[],
     uniform float mip_peak, uniform int items, uniform int64 fp_barrier, uniform bc6h_refine_probe probe[])
 {
+    // shortcut: the value route reads only 0x08 and the peak route makes no move yet; the plan's Tasks 6 and 12 add
+    // the neighbour moves, the peak route's joint search and the re-pick.
+    uniform bool joint = !peak && (items & 0x08) != 0;
     foreach (xx = 0 ... src->width / 4)
     {
         bool keep = (flags[xx] & 1) != 0;
@@ -3584,12 +3874,21 @@ export void RefineBlocksBC6H_ispc(uniform rgba_surface src[], uniform uint8 bloc
         bc6r_model m;
         bool unpacked = bc6r_unpack(&m, base);
         bool live = unpacked && !keep;
-        // shortcut: no move is implemented yet, so every items mask writes back pack(unpack(base)), which is the base;
-        // the plan's Tasks 4, 6 and 12 add the joint, neighbour and re-pick moves.
         uint64 packed[2];
-        bool write = bc6r_pack(packed, &m) && live;
-        if (write)
-            for (uniform int i = 0; i < 16; i++) blocks[xx * 16 + i] = (uint8)(packed[i >> 3] >> (8 * (i & 7)));
+        bool repacked = bc6r_pack(packed, &m) && live;
+
+        // The model of the block written: the search's, or the base's.
+        bc6r_model fin = m;
+        if (joint && live)
+        {
+            float sv[48];
+            for (uniform int i = 0; i < 48; i++) sv[i] = value_src[xx * 48 + i];
+            uint64 bytes[2];
+            if (bc6r_value_search(&fin, bytes, base, live, sv, fp_barrier))
+                for (uniform int i = 0; i < 16; i++) blocks[xx * 16 + i] = (uint8)(bytes[i >> 3] >> (8 * (i & 7)));
+            else
+                fin = m;
+        }
 
         if (probe != NULL)
         {
@@ -3603,7 +3902,7 @@ export void RefineBlocksBC6H_ispc(uniform rgba_surface src[], uniform uint8 bloc
             if (live)
             {
                 uint32 d[48];
-                bc6r_decode(d, &m);
+                bc6r_decode(d, &fin);
                 if (!peak)
                 {
                     for (uniform int t = 0; t < 16; t++)
@@ -3630,7 +3929,7 @@ export void RefineBlocksBC6H_ispc(uniform rgba_surface src[], uniform uint8 bloc
             probe[xx].max_floor = max_floor;
             probe[xx].status = (!keep && !unpacked) ? 1 : 0;
             for (uniform int i = 0; i < 16; i++)
-                probe[xx].repacked[i] = write ? (uint8)(packed[i >> 3] >> (8 * (i & 7))) : (uint8)0;
+                probe[xx].repacked[i] = repacked ? (uint8)(packed[i >> 3] >> (8 * (i & 7))) : (uint8)0;
         }
     }
 }
