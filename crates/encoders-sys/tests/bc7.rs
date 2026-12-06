@@ -2482,7 +2482,7 @@ fn weighted_class(out: &[u8], src: &[[u8; 4]; 16]) -> Option<WeightedClass> {
 /// that block alone with its tuple as `weights` and the same tolerance and guard. Calls of 1, 37 and 64 blocks from
 /// `weighted_pool_block` with the repeating `A1_TUPLES` pattern, at every level, with the Data tolerance on and off,
 /// the RGB guard (mask 0b111) on and off and exact opaque on and off, on every path this CPU runs (SSE2 forced, AVX2,
-/// and AVX-512 with `SDC_TEST_AVX512=1`). The outputs must reach every `WeightedClass`, so the estimators' per-lane
+/// and AVX-512 with `SDC_TEST_AVX512=1`). The outputs must reach every `WeightedClass` on each path, so the estimators' per-lane
 /// weights (multi-subset and mode 7 winners), the mode 6/7 multipliers and the rotation swaps are all exercised.
 #[test]
 fn weighted_blocks_equal_singleton_tuned_calls() {
@@ -2492,7 +2492,8 @@ fn weighted_blocks_equal_singleton_tuned_calls() {
     let pool: Vec<[[u8; 4]; 16]> = (0..64).map(weighted_pool_block).collect();
     let tuples: Vec<[u32; 4]> = (0..64).map(|i| A1_TUPLES[i % 6]).collect();
     let mut bad = vec![];
-    let mut classes = std::collections::BTreeSet::new();
+    let mut classes: std::collections::BTreeMap<String, std::collections::BTreeSet<WeightedClass>> =
+        std::collections::BTreeMap::new();
     let mut calls = 0;
     for level in LEVELS {
         for flat_tolerance in [None, Some(Bc7FlatTolerance::Data)] {
@@ -2535,7 +2536,10 @@ fn weighted_blocks_equal_singleton_tuned_calls() {
                             );
                             calls += 1;
                             for (i, got) in out.chunks(16).enumerate() {
-                                classes.extend(weighted_class(got, &pool[i]));
+                                classes
+                                    .entry(format!("{target:?}"))
+                                    .or_default()
+                                    .extend(weighted_class(got, &pool[i]));
                                 if got != alone[i] {
                                     bad.push(format!(
                                         "{level:?} tol={flat_tolerance:?} mask={exact_constants:?} \
@@ -2567,10 +2571,16 @@ fn weighted_blocks_equal_singleton_tuned_calls() {
         WeightedClass::RotatedMode45,
         WeightedClass::Mode7,
     ];
-    assert!(
-        all.iter().all(|c| classes.contains(c)),
-        "the pool reached only {classes:?}"
-    );
+    for target in paths() {
+        let reached = classes
+            .get(&format!("{target:?}"))
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            all.iter().all(|c| reached.contains(c)),
+            "the pool reached only {reached:?} on {target:?}"
+        );
+    }
 }
 
 /// A1-C19: the AVX2 kernel's 32-bit source-block offset wraps at block 2^25, so every wrapper hands the kernel bounded
