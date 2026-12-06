@@ -148,5 +148,5 @@
 <line x1="487.6" y1="540.0" x2="487.6" y2="550.0" stroke="#1f2328" stroke-width="1.2"/>
 <text x="466.0" y="550.0" font-size="12" fill="#1f2328" text-anchor="end">−3.00 dB  2.45°</text>
 <text x="24.0" y="602.0" font-size="11.5" fill="#59636e" text-anchor="start">100 ambientCG normal maps, mip 0. Error: angle to the source normal; BC7 stored XYZ renormalised, BC5 Z rebuilt from X, Y. dB = −20·log10(angle / NVTT BC7's).</text>
-<text x="24.0" y="619.0" font-size="11.5" fill="#59636e" text-anchor="start">Tessalith's lead is mostly from renormalising non-unit sources before encoding; the others got the raw PNGs.</text>
+<text x="24.0" y="619.0" font-size="11.5" fill="#59636e" text-anchor="start">Renormalising non-unit sources is about 0.66 dB of Tessalith BC7's 1.88 dB lead; the others got the raw PNGs.</text>
 </svg>

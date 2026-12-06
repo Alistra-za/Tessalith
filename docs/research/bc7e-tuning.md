@@ -742,7 +742,7 @@ Measured 2026-11-23 with Task 3's harness, `veryslow`, both ISAs. Corpus and met
 
 ## Direction-aware weights for normal maps (A1, 2026-12-06, Note NL)
 
-Measured 2026-12-05 and 06 on the tree before the weights landed (`d96b5b693`, bc7e-r1 forked kernel) and the shipped chain after (`38afeaf35`). Quality is decoded angle against the source normal on an AMD Ryzen 7 9800X3D with AVX2 forced, which decides (A1-C4); AVX-512 is scored beside it and never gates. Timing is on the Linux test VM under Wine, as ratios of one process against another, never as seconds. Every number below is a `VERDICT` line from the scripts' own result files.
+Measured 2026-12-05 and 06 on the tree before the weights landed (`d96b5b693`, the stock comparator; its kernel identifies as `0005-bc7e-fixes`) and the shipped chain after (`38afeaf35`). Quality is decoded angle against the source normal on an AMD Ryzen 7 9800X3D with AVX2 forced, which decides (A1-C4); AVX-512 is scored beside it and never gates. Timing is on the Linux test VM under Wine, as ratios of one process against another, never as seconds. Every number below is a `VERDICT` line from the scripts' own result files.
 
 The question: bc7e weighs a normal map's R, G and B error equally. Can it weigh each block's channels by how much that block's directions disagree on them, and keep the encode within 1.25× of today's time?
 
@@ -793,7 +793,7 @@ Positive dB is worse. `n_spec` keeps today's encode.
 
 ### Same bytes as the grouped trial, with no grouping
 
-The first design grouped blocks with equal weights into one call per tuple; it was too slow (A1-C8). The shipped kernel takes four weights per block (`bc7e_compress_blocks_weighted`) and encodes the whole row in one call. Its bytes equal the grouped trial's:
+The first design grouped blocks with equal weights into one call per tuple; it was too slow (A1-C8). The shipped kernel takes four weights per block (`bc7e_compress_blocks_weighted`) and encodes each row in calls of at most 64 blocks (a 1,024-pixel row takes four). Its bytes equal the grouped trial's:
 
 | ISA | Rows | Blocks compared | Mismatched blocks |
 |---|---:|---:|---:|

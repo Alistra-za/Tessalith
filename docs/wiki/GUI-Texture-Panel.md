@@ -47,7 +47,7 @@ When you set BC3 and remove alpha, **Format** shows **BC1 (from BC3)**. The pick
 
 | Option | Use | Writes |
 |---|---|---|
-| **Linear** (default) | Every channel weighs the same. The exception is a `pbr_normal`, `coat_normal` or `normal` with its alpha removed, at Fast, Default or Max under Community Shaders: BC7 weighs each block's RGB by its [normal directions](../research/bc7e-tuning.md#direction-aware-weights-for-normal-maps-a1-2026-12-06-note-nl), whatever you pick here. <!-- D:NL1,NL2 --> | Clears `encoder.perceptual` and `encoder.bc7_weights`; over an inherited value it writes `perceptual = false` and `bc7_weights = "linear"`. |
+| **Linear** (default) | Every channel weighs the same. The exception is a `pbr_normal`, `coat_normal` or `normal` with its alpha removed, at Fast, Default or Max under Community Shaders: BC7 weighs each block's RGB by its [normal directions](../research/bc7e-tuning.md#direction-aware-weights-for-normal-maps-a1-2026-12-06-note-nl), whatever you pick here. Files under `textures/terrain/` and a `Landscape` or `PbrLandscape` shader pick keep stock BC7. <!-- D:NL1,NL2 --> | Clears `encoder.perceptual` and `encoder.bc7_weights`; over an inherited value it writes `perceptual = false` and `bc7_weights = "linear"`. |
 | **Perceptual** | bc7e's own weights. Greyed on anything but colour without data alpha. | `perceptual = true` |
 | **Alpha ×2**, **×4**, **×8**, **×16**, **×32**, **×64** | Alpha error counts 2, 4, 8, 16, 32 or 64 times. On those normal-map routes the RGB weights still follow the block's directions, and this sets the alpha weight. | `bc7_weights` |
 
