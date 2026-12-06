@@ -10,7 +10,7 @@ the top and the upstream notices kept verbatim. The live patch series and the pr
 |---|---|---|---|
 | bc7e/bc7e.ispc | The BC7 fork: Binomial LLC's bc7e with Tessalith's changes ("BC7 patch history") | [richgel999/bc7enc_rdo](https://github.com/richgel999/bc7enc_rdo/tree/b9438627eef73a1157e84201b6fa6eb2ffd6d9f0) at b9438627eef73a1157e84201b6fa6eb2ffd6d9f0 | Apache-2.0 for the original (`LICENSES/Apache-2.0-bc7e.txt`); Tessalith's modifications GPL-3.0-or-later |
 | bc7enc_rdo/LICENSE | bc7enc_rdo's licence, which also covers rgbcx (the Rust `bcenc` crate ports it, and `crates/bcenc/src/lib.rs` cites this file) | same | bc7e.ispc: Apache-2.0; rgbcx: MIT or Unlicense |
-| ispctc/kernel.ispc | The BC6H fork: Intel's ISPC kernel with Tessalith's changes, holding only the BC6H encoder and the helpers it uses ("BC6H patch history") | [GameTechDev/ISPCTextureCompressor](https://github.com/GameTechDev/ISPCTextureCompressor/tree/79ddbc9) at 79ddbc9 | MIT for the original (`LICENSES/ISPCTextureCompressor-license.txt`); Tessalith's modifications GPL-3.0-or-later |
+| ispctc/kernel.ispc | The BC6H fork: Intel's ISPC kernel with Tessalith's changes, holding the BC6H encoder and its unguarded helpers; `block_quant` and `opt_endpoints` are retained but no BC6H path calls them ("BC6H patch history") | [GameTechDev/ISPCTextureCompressor](https://github.com/GameTechDev/ISPCTextureCompressor/tree/79ddbc9) at 79ddbc9 | MIT for the original (`LICENSES/ISPCTextureCompressor-license.txt`); Tessalith's modifications GPL-3.0-or-later |
 | ispctc/ispc_texcomp.h | Intel's host header, trimmed to `rgba_surface`, `bc6h_enc_settings` and the six functions the shim defines | same | as kernel.ispc |
 | ispctc/license.txt | The ISPC Texture Compressor licence | same | MIT |
 | `../shim/sdc_shim.cpp` (outside `vendor/`) | Tessalith's C ABI over both kernels. It holds Intel's five BC6H profile builders and `CompressBlocksBC6H`, moved unchanged from `ispc_texcomp.cpp` under Intel's notice on 2026-12-05; the rest of that file was removed | same | as kernel.ispc |
@@ -52,8 +52,7 @@ bc7e_fixes = 0005-bc7e-fixes@sha256:09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce
 
 ## Object hash history
 
-The cut is `13260c12353224a5efdcf635975a06dc033b0ed6` (3.4.0 with the live patch series). The standalone fork,
-commit `81f9f6b64964d1245c6dac46752397c374e7c351`, regenerated the objects from the pruned Intel kernel (BC6H patch history, "Fork prune"): the three Intel target objects changed, the Intel
+The cut is `13260c12353224a5efdcf635975a06dc033b0ed6` (3.4.0 with the live patch series). The standalone fork, the `crates/encoders-sys/vendor/ispc-objs` Git tree `495017fe1845cea3a56085127cefe8ffc3e970a0` (the content that survives a rebase; it was first tested at commit `81f9f6b64964d1245c6dac46752397c374e7c351`), regenerated the objects from the pruned Intel kernel (BC6H patch history, "Fork prune"): the three Intel target objects changed, the Intel
 dispatcher object, both generated headers and every bc7e file did not, and every output pin, golden,
 `level_identity` and `encode_versions` test passed unchanged on SSE2, AVX2 and AVX-512.
 
