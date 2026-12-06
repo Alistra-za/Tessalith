@@ -1668,10 +1668,17 @@ mod about_tessalith {
     #[test]
     fn the_dialog_shows_the_o6_lines_and_the_third_party_licences() {
         let h = open_dialog();
+        // The owner-approved O6 wording, written out here and not read from the constants the dialog renders (Task 4
+        // hand-off), so a change to the dialog's text fails this test.
+        for text in [
+            "Copyright (C) 2026 Tessalith contributors",
+            "Tessalith comes with no warranty.",
+        ] {
+            h.get_by_label(text);
+        }
+        h.get_by_role_and_label(Role::Link, "GPL-3.0-or-later licence");
         for text in [
             about::ABOUT_TITLE,
-            about::COPYRIGHT,
-            about::NO_WARRANTY,
             about::THIRD_PARTY_HEADING,
             about::BC7_NOTICE,
             about::BC6H_NOTICE,
@@ -1679,7 +1686,6 @@ mod about_tessalith {
         ] {
             h.get_by_label(text);
         }
-        h.get_by_role_and_label(Role::Link, about::LICENCE_LABEL);
         h.get_by_role_and_label(Role::Button, about::CLOSE);
     }
 
