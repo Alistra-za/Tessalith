@@ -9174,13 +9174,14 @@ mod tests {
     }
 
     /// Review r3 Critical (A1-C17): a record written at Default under a PbrLandscape pick (`bc7e-r1-std`), and today's
-    /// ordinary pick at Ultrafast. Today's own route is `std` too, but the ordinary pick at the recorded effort gives
-    /// `nm`, so the output is stale, with `--ev` off and on.
+    /// ordinary pick at Default and at Ultrafast. Today's own route at Ultrafast is `std` too, but the ordinary pick at
+    /// the recorded effort gives `nm`, so the output is stale in both, with `--ev` off and on.
     #[test]
     fn a_landscape_to_ordinary_pick_with_an_effort_drop_is_stale() {
         let (dir, job, rec) = a1_converted(&A1_DEFAULT, true);
         assert_eq!(pick(&job), Some(crate::shader::Shader::PbrLandscape));
         assert_eq!(recorded_route(&rec), Some("std"));
+        let enc = EncoderVersions::current(Bc7Route::Std);
         // The pick leaves the profile alone: only the route tells the two jobs apart.
         let (ordinary, _) = a1_replan(dir.path(), &A1_DEFAULT, false, false);
         assert_ne!(pick(&ordinary), Some(crate::shader::Shader::PbrLandscape));
@@ -9188,6 +9189,14 @@ mod tests {
             profile_sha256(&ordinary.profile).unwrap(),
             rec.profile_sha256
         );
+        assert_eq!(crate::encode::route(&ordinary), Bc7Route::Nm);
+        for ev in [false, true] {
+            assert_eq!(
+                currency(&rec, &ordinary, &enc, ev),
+                Currency::Stale,
+                "at Default, ev {ev}"
+            );
+        }
         let (today, _) = a1_replan(dir.path(), &A1_ULTRAFAST, false, false);
         assert_eq!(pick(&today), pick(&ordinary));
         assert_eq!(
@@ -9196,7 +9205,40 @@ mod tests {
             "today's own route"
         );
         assert_eq!(route_at(&today, Effort::Default), Bc7Route::Nm);
+        for ev in [false, true] {
+            assert_eq!(currency(&rec, &today, &enc, ev), Currency::Stale, "ev {ev}");
+        }
+    }
+
+    /// Note NL4: the Default `nm` record and today's PbrLandscape pick at Ultrafast. The effort drop alone would keep
+    /// the output as a lower target, but the pick's route at the recorded effort is `std`, so it is stale, with `--ev`
+    /// off and on.
+    #[test]
+    fn an_ordinary_to_landscape_pick_with_an_effort_drop_is_stale() {
+        let (dir, _, rec) = a1_converted(&A1_DEFAULT, false);
+        assert_eq!(recorded_route(&rec), Some("nm"));
+        let (today, _) = a1_replan(dir.path(), &A1_ULTRAFAST, true, false);
+        assert_eq!(pick(&today), Some(crate::shader::Shader::PbrLandscape));
+        assert_ne!(profile_sha256(&today.profile).unwrap(), rec.profile_sha256);
+        assert_eq!(route_at(&today, Effort::Default), Bc7Route::Std);
         let enc = EncoderVersions::current(Bc7Route::Std);
+        for ev in [false, true] {
+            assert_eq!(currency(&rec, &today, &enc, ev), Currency::Stale, "ev {ev}");
+        }
+    }
+
+    /// Note NL4: a stock record written at Ultrafast (`bc7e-r1-std`, the effort every row is stock at), and today's same
+    /// job at Default, an admitted effort. The route at the recorded effort is still `std`, but the effort rose, so the
+    /// output is stale, with `--ev` off and on.
+    #[test]
+    fn an_effort_rise_into_an_admitted_effort_is_stale() {
+        let (dir, job, rec) = a1_converted(&A1_ULTRAFAST, false);
+        assert_eq!(job.profile.encoder.effort, Effort::Ultrafast);
+        assert_eq!(recorded_route(&rec), Some("std"));
+        let (today, _) = a1_replan(dir.path(), &A1_DEFAULT, false, false);
+        assert_eq!(crate::encode::route(&today), Bc7Route::Nm);
+        assert_eq!(route_at(&today, Effort::Ultrafast), Bc7Route::Std);
+        let enc = EncoderVersions::current(Bc7Route::Nm);
         for ev in [false, true] {
             assert_eq!(currency(&rec, &today, &enc, ev), Currency::Stale, "ev {ev}");
         }
