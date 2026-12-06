@@ -47,7 +47,6 @@ impl Journey {
     }
 }
 
-/// Review A1: the second folder was packed under the first one's name and met its archive (Note IM).
 #[test]
 fn a1_a_second_folder_packs_under_its_own_name() {
     let mut j = Journey::start();
@@ -79,6 +78,10 @@ fn a1_a_second_folder_packs_under_its_own_name() {
     });
     let c = &j.page().create;
     assert_eq!(c.name, "texonly");
+    assert_eq!(
+        c.input.as_deref(),
+        Some(j.dir.path().join("pack").join("texonly").as_path())
+    );
     assert_eq!(
         c.dest.as_deref().and_then(|d| d.file_name()),
         Some(std::ffi::OsStr::new("texonly packed"))

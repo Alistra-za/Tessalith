@@ -1747,8 +1747,8 @@ fn a_folder_stored_with_a_slash_is_labelled_by_its_last_part() {
 use bsa_fixture::mod_folder;
 use sdc_gui::app::SdcApp;
 use sdc_gui::model::archives::{
-    max_size_from_gb, CreateFailure, BEING_CREATED, CREATE_STOPPED, EXCEPTED, KEPT_DEST, KEPT_NAME,
-    NO_DEST, NO_INPUT, OUTSIDE_INPUT, RESULT_SHOWING, SIZE_FORMAT, SIZE_OVER,
+    max_size_from_gb, CreateFailure, BEING_CREATED, CREATE_STOPPED, EXCEPTED, KEPT_BOTH, KEPT_DEST,
+    KEPT_NAME, NO_DEST, NO_INPUT, OUTSIDE_INPUT, RESULT_SHOWING, SIZE_FORMAT, SIZE_OVER,
 };
 use sdc_gui::settings::{ArchivesSettings, GuiSettings};
 use sdc_gui::ui::archives::{
@@ -1958,7 +1958,6 @@ fn choosing_the_folder_fills_name_and_destination() {
     h.get_by_label(KEPT_NAME);
 }
 
-/// Picks `folder` through the Folder button.
 fn pick_folder(h: &mut H, folder: &Path) {
     dialogs(h.state(), vec![Some(folder.to_path_buf())]);
     h.get_by_role_and_label(Role::Button, "Choose the folder to pack")
@@ -1999,6 +1998,27 @@ fn a_chosen_destination_stays_for_a_second_folder() {
     );
     assert_eq!(h.state().kept_note(c), Some(KEPT_DEST));
     h.get_by_label(KEPT_DEST);
+}
+
+#[test]
+fn a_hand_set_name_and_destination_both_stay() {
+    let fx = Fx::new();
+    let (input, second) = two_folders(&fx);
+    let chosen = fx.dir.path().join("X");
+    let mut h = harness(ArchivesModel::default());
+    h.state_mut().set_tab(PageTab::Create);
+    h.run();
+    pick_folder(&mut h, &input);
+    retype(&mut h, Role::TextInput, "Name", &["Renamed"]);
+    pick_dest(&mut h, &chosen);
+    pick_folder(&mut h, &second);
+    let c = &h.state().create;
+    assert_eq!(
+        (c.name.as_str(), c.dest.as_deref()),
+        ("Renamed", Some(chosen.as_path()))
+    );
+    assert_eq!(h.state().kept_note(c), Some(KEPT_BOTH));
+    h.get_by_label(KEPT_BOTH);
 }
 
 #[test]
