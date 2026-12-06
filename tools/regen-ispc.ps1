@@ -80,6 +80,9 @@ $extra = 0
 # would take the copy as a child, so it counts as EXTRA too.
 $present = @()
 $dirOnArtifact = @()
+# The walk below strips the root by length, so a differently spelled ispc-objs directory would pass unseen; its
+# on-disk name is read from vendor\ instead.
+$badRoot = @(Get-ChildItem $vendor -Directory -Force | Where-Object { $_.Name -ieq "ispc-objs" -and $_.Name -cne "ispc-objs" })
 if (Test-Path -LiteralPath "$vendor\ispc-objs") {
   foreach ($v in Get-ChildItem "$vendor\ispc-objs" -Recurse -Force) {
     $rel = $v.FullName.Substring("$vendor\ispc-objs\".Length).Replace([string][char]92, "/")
@@ -101,6 +104,7 @@ foreach ($rel in $present) {
   if ($rel -cnotin $artifacts) { $diff++; $extra++; "{0,-7} {1}" -f "EXTRA", $rel }
 }
 foreach ($rel in $dirOnArtifact) { $diff++; $extra++; "{0,-7} {1} (a directory)" -f "EXTRA", $rel }
+foreach ($d in $badRoot) { $diff++; $extra++; "{0,-7} {1} (the directory must be spelled ispc-objs)" -f "EXTRA", $d.Name }
 if ($Update -and $extra) {
   Remove-Item -Recurse -Force $tmp
   Write-Error "vendor/ispc-objs holds $extra file(s) that are not the five artifacts at their exact paths (EXTRA above); nothing was copied. Remove them with git rm, then rerun -Update."

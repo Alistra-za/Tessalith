@@ -48,6 +48,14 @@ try {
     $r = Run-Script $dir -Update:($mode -eq "update")
     Check "directory at an artifact path fails $mode" ($r.Code -ne 0) $r
     Check "directory at an artifact path is left alone by $mode" ((Get-ChildItem "$objs\encoders_ispc.h" -Force).Count -eq 0) $r
+
+    $root2 = New-Layout "root-$mode"
+    $vend = "$root2\crates\encoders-sys\vendor"
+    Rename-Item "$vend\ispc-objs" "tmp-objs"
+    Rename-Item "$vend\tmp-objs" "ISPC-OBJS"
+    $r = Run-Script $root2 -Update:($mode -eq "update")
+    Check "wrong-case ispc-objs directory fails $mode" ($r.Code -ne 0 -and $r.Out -match "EXTRA\s+ISPC-OBJS") $r
+    Check "wrong-case ispc-objs directory is left alone by $mode" ((Get-ChildItem $vend -Directory).Name -ccontains "ISPC-OBJS") $r
   }
 }
 finally { Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue }
