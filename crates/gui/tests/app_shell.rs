@@ -2120,3 +2120,41 @@ fn the_extract_folder_is_not_saved() {
     let h = app_harness::restored_harness(m);
     assert_eq!(h.state().archives.extract_dest, None);
 }
+
+/// Note IM7: a survey counts only while the Archives view is on screen.
+#[test]
+fn leaving_the_page_cancels_the_survey() {
+    use sdc_gui::model::archives::{PageTab, SurveyShown};
+    let mut h = app_harness::plain_harness(model());
+    enter_archives(&mut h);
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("Counted");
+    std::fs::create_dir_all(&input).unwrap();
+    std::fs::write(input.join("a.psd"), b"x").unwrap();
+    let dest = dir.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let (_release, hold) = std::sync::mpsc::channel();
+    let (exited, exit) = std::sync::mpsc::channel();
+    let a = &mut h.state_mut().archives;
+    a.set_tab(PageTab::Create);
+    a.set_create_input(input);
+    a.create.dest = Some(dest);
+    a.create.exclude_text = "*.psd".into();
+    a.hold_survey = Some(hold);
+    a.survey_exited = Some(exited);
+    step_until(
+        &mut h,
+        "the held count",
+        |app| matches!(app.archives.survey_shown(), SurveyShown::Counting(n) if n > 0),
+    );
+    header::set_archives_view(&h.ctx, false);
+    h.run_steps(2);
+    exit.recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the count ends when the page is left");
+    h.run_steps(3);
+    assert!(matches!(
+        h.state().archives.survey_shown(),
+        SurveyShown::Off
+    ));
+    assert_eq!(h.state().archives.surveys_started(), 1);
+}

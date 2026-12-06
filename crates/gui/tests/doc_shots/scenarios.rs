@@ -635,6 +635,8 @@ fn archives_create(_dir: &Path) -> Frame {
         exclude_files: vec!["textures\\architecture\\stone\\wall_test.dds".into()],
         ..CreateDraft::default()
     };
+    // The folder is a name only: a set count keeps the page from walking a real one.
+    a.set_survey(vfs::archive::Survey::default());
     settle(&mut h, 6);
     // The inner tabs to the Create button, as wide as the fields (`crop` adds 16 px around the rect).
     let tabs = rect_of(&h, "Browse and extract tab");

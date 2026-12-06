@@ -15,7 +15,7 @@ use std::time::Instant;
 use vfs::archive::{
     check_exclude, create, exclude_key, excluded, extract, Archive, CreateError, CreateOptions,
     CreateReport, ExtractError, ExtractOptions, ExtractReport, ForeignFile, Mode, NotWritten,
-    Overwrite, Progress, Scope, Sizes, Why,
+    Overwrite, Progress, Scope, Sizes, Survey, Why,
 };
 use vfs::pack::{
     check_pack_name, default_name, ArchiveSummary, ForeignWhy, Loose, PackError, DEFAULT_MAX_SIZE,
@@ -181,17 +181,32 @@ struct DraftCheck {
     except_error: Option<String>,
     /// Per picked file: an Except rule matches it.
     excepted: Vec<bool>,
+    /// The lines `check_exclude` accepts, as typed (trimmed): what the survey is given, so one bad line never hides
+    /// the others' counts.
+    accepted_exclude: Vec<String>,
+    accepted_except: Vec<String>,
+}
+
+fn accepted_lines(text: &str) -> Vec<String> {
+    rule_iter(text)
+        .filter(|l| check_exclude(l).is_ok())
+        .map(String::from)
+        .collect()
 }
 
 impl DraftCheck {
     fn new(d: &CreateDraft) -> DraftCheck {
         let first_bad = |text: &str| rule_iter(text).find_map(|l| check_exclude(l).err());
+        let accepted_exclude = accepted_lines(&d.exclude_text);
+        let accepted_except = accepted_lines(&d.except_text);
         // As `create` keys them: checked, then keyed.
-        let except: Vec<String> = rule_iter(&d.except_text)
-            .filter(|l| check_exclude(l).is_ok())
+        let except: Vec<String> = accepted_except
+            .iter()
             .filter_map(|l| exclude_key(l).ok())
             .collect();
         DraftCheck {
+            accepted_exclude,
+            accepted_except,
             name: d.name.clone(),
             size_text: d.max_size_text.clone(),
             exclude_text: d.exclude_text.clone(),
@@ -280,6 +295,74 @@ fn copy_options(o: &CreateOptions) -> CreateOptions {
         exclude_except: o.exclude_except.clone(),
         exclude_files: o.exclude_files.clone(),
     }
+}
+
+/// What the Create survey counted for: the folder, the destination, the accepted rule lines and the picked files.
+#[derive(Debug, Clone, PartialEq)]
+struct SurveyKey {
+    input: PathBuf,
+    dest: PathBuf,
+    exclude: Vec<String>,
+    except: Vec<String>,
+    files: Vec<String>,
+}
+
+impl SurveyKey {
+    /// The key of draft `d`, whose text fields `c` was made from.
+    fn of(d: &CreateDraft, c: &DraftCheck) -> Option<SurveyKey> {
+        Some(SurveyKey {
+            input: d.input.clone()?,
+            dest: d.dest.clone()?,
+            exclude: c.accepted_exclude.clone(),
+            except: c.accepted_except.clone(),
+            files: d.exclude_files.clone(),
+        })
+    }
+
+    /// `of(d, c)` equals this key, without building one: a frame asks this.
+    fn is_for(&self, d: &CreateDraft, c: &DraftCheck) -> bool {
+        d.input.as_ref() == Some(&self.input)
+            && d.dest.as_ref() == Some(&self.dest)
+            && c.accepted_exclude == self.exclude
+            && c.accepted_except == self.except
+            && d.exclude_files == self.files
+    }
+}
+
+/// The survey of the current key, as the Create tab shows it.
+#[derive(Debug)]
+pub enum SurveyShown<'a> {
+    /// No count is wanted now (or none for the draft as it stands).
+    Off,
+    /// Entries seen so far.
+    Counting(usize),
+    Ready(&'a Survey),
+    /// The folder could not be counted; Create is not held back.
+    Failed(&'a str),
+}
+
+enum SurveyState {
+    Counting(usize),
+    Ready(Survey),
+    Failed(String),
+}
+
+/// The count of one key, kept until the draft no longer matches it.
+struct SurveyEntry {
+    key: SurveyKey,
+    state: SurveyState,
+}
+
+enum SurveyMsg {
+    Progress(usize),
+    Done(Result<Survey, String>),
+}
+
+/// The "archive-survey" thread, at most one: its stop flag and its messages.
+struct SurveyJob {
+    cancel: Arc<AtomicBool>,
+    rx: Receiver<SurveyMsg>,
+    handle: JoinHandle<()>,
 }
 
 /// `<folder> packed`, beside the folder (as the Pack dialog's destination); `None` for a folder with no name.
@@ -909,6 +992,19 @@ pub struct ArchivesModel {
     open_stop: Arc<AtomicBool>,
     /// Older open workers, each told to stop; joined before a Create starts.
     stale_open: Vec<JoinHandle<()>>,
+    /// The Create survey's count for the current key, and the thread that makes it (Note IM7).
+    survey: Option<SurveyEntry>,
+    survey_job: Option<SurveyJob>,
+    surveys_started: u64,
+    /// Set by `page_shown(false)`; the default, false, counts as shown.
+    page_hidden: bool,
+    /// Tests: the next survey worker waits here after its first progress call, waking every 10 ms to check its stop
+    /// flag; a stop ends the wait.
+    #[cfg(feature = "test-hooks")]
+    pub hold_survey: Option<Receiver<()>>,
+    /// Tests: the next survey worker sends once, as the last thing before it returns.
+    #[cfg(feature = "test-hooks")]
+    pub survey_exited: Option<Sender<()>>,
     /// Tests: each open takes the next receiver, and its worker waits for one unit before each message it sends;
     /// a dropped sender ends the worker there.
     #[cfg(feature = "test-hooks")]
@@ -1104,6 +1200,7 @@ impl ArchivesModel {
     /// Takes this frame's picker answers and worker messages; true when something changed. Runs every frame.
     pub fn poll(&mut self) -> bool {
         let mut changed = self.poll_job();
+        changed |= self.survey_tick();
         for d in self.picker.take() {
             changed = true;
             match (d.purpose, d.path) {
@@ -1180,19 +1277,207 @@ impl ArchivesModel {
         matches!(
             self.job,
             Job::Extracting { .. } | Job::Creating { question: None, .. }
-        ) || match &self.browse {
-            Browse::Opening(_) => true,
-            Browse::Open(o) => !o.sizes_done,
-            _ => false,
-        }
+        ) || self.survey_job.is_some()
+            || match &self.browse {
+                Browse::Opening(_) => true,
+                Browse::Open(o) => !o.sizes_done,
+                _ => false,
+            }
     }
 
-    /// Shows the page's inner tab `tab`; a switch drops a destination still being picked.
+    /// Shows the page's inner tab `tab`; a switch drops a destination still being picked and stops the survey.
     pub fn set_tab(&mut self, tab: PageTab) {
         if self.tab != tab {
             self.tab = tab;
             self.pick_generation += 1;
+            self.cancel_survey();
         }
+    }
+
+    /// `SdcApp::ui` says each frame whether the Archives view is on screen; a hidden page stops its survey. A model
+    /// that nothing tells counts as shown.
+    pub fn page_shown(&mut self, shown: bool) {
+        self.page_hidden = !shown;
+        if !shown {
+            self.cancel_survey();
+        }
+    }
+
+    /// The survey of the draft as it stands now, never one made for an earlier draft.
+    pub fn survey_shown(&self) -> SurveyShown<'_> {
+        if !self.survey_wanted() {
+            return SurveyShown::Off;
+        }
+        match &self.survey {
+            Some(e) if e.key.is_for(&self.create, &self.check) => match &e.state {
+                SurveyState::Counting(n) => SurveyShown::Counting(*n),
+                SurveyState::Ready(s) => SurveyShown::Ready(s),
+                SurveyState::Failed(m) => SurveyShown::Failed(m),
+            },
+            _ => SurveyShown::Counting(0),
+        }
+    }
+
+    /// How many survey threads have started.
+    pub fn surveys_started(&self) -> u64 {
+        self.surveys_started
+    }
+
+    /// Tests: the current key's result, as if a survey had finished; a running one is stopped.
+    #[cfg(feature = "test-hooks")]
+    pub fn set_survey(&mut self, s: Survey) {
+        self.refresh_check();
+        self.cancel_survey();
+        if let Some(key) = SurveyKey::of(&self.create, &self.check) {
+            self.survey = Some(SurveyEntry {
+                key,
+                state: SurveyState::Ready(s),
+            });
+        }
+    }
+
+    /// A survey is wanted while a folder and a destination are set, the Create tab shows on a shown page, no job runs
+    /// or shows, and at least one rule line is accepted (Part 1). Needs the check made for the draft.
+    fn survey_wanted(&self) -> bool {
+        self.tab == PageTab::Create
+            && !self.page_hidden
+            && matches!(self.job, Job::Idle)
+            && self.create.input.is_some()
+            && self.create.dest.is_some()
+            && self.check.is_for(&self.create)
+            && !(self.check.accepted_exclude.is_empty() && self.check.accepted_except.is_empty())
+    }
+
+    /// Tells the running survey to stop and forgets its count; the thread is joined by `survey_tick` once it ends.
+    fn cancel_survey(&mut self) {
+        self.survey = None;
+        if let Some(j) = &self.survey_job {
+            j.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Each frame: stops a survey whose key is no longer the draft's, takes the running one's messages, and starts
+    /// the current key's once the older thread has exited. True when the count changed.
+    fn survey_tick(&mut self) -> bool {
+        self.refresh_check();
+        let wanted = self.survey_wanted();
+        if self
+            .survey
+            .as_ref()
+            .is_some_and(|e| !(wanted && e.key.is_for(&self.create, &self.check)))
+        {
+            self.cancel_survey();
+        }
+        let mut changed = false;
+        if let Some(job) = &self.survey_job {
+            let mut ended = false;
+            loop {
+                match job.rx.try_recv() {
+                    Ok(msg) => {
+                        // A stopped thread's messages show nothing.
+                        if job.cancel.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        let Some(e) = &mut self.survey else {
+                            continue;
+                        };
+                        changed = true;
+                        match msg {
+                            SurveyMsg::Progress(n) => e.state = SurveyState::Counting(n),
+                            SurveyMsg::Done(r) => {
+                                e.state = match r {
+                                    Ok(s) => SurveyState::Ready(s),
+                                    Err(m) => SurveyState::Failed(m),
+                                };
+                            }
+                        }
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        ended = true;
+                        break;
+                    }
+                }
+            }
+            if ended {
+                if let Some(job) = self.survey_job.take() {
+                    let _ = job.handle.join();
+                }
+                // A thread that ended without a result leaves its key counting for ever.
+                if let Some(e) = &mut self.survey {
+                    if matches!(e.state, SurveyState::Counting(_)) {
+                        e.state = SurveyState::Failed("the count stopped".into());
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if wanted && self.survey_job.is_none() && self.survey.is_none() {
+            self.start_survey();
+            changed = true;
+        }
+        changed
+    }
+
+    /// Counts the draft's folder on the "archive-survey" thread, with the rule lines `check_exclude` accepts.
+    fn start_survey(&mut self) {
+        let Some(key) = SurveyKey::of(&self.create, &self.check) else {
+            return;
+        };
+        let d = &self.create;
+        let opts = CreateOptions {
+            input: key.input.clone(),
+            name: d.name.clone(),
+            dest: key.dest.clone(),
+            max_size: max_size_from_gb(&d.max_size_text).unwrap_or(DEFAULT_MAX_SIZE),
+            mode: d.mode,
+            loader_plugin: d.loader_plugin,
+            exclude: key.exclude.clone(),
+            exclude_except: key.except.clone(),
+            exclude_files: key.files.clone(),
+        };
+        #[cfg(feature = "test-hooks")]
+        let hold = self.hold_survey.take();
+        #[cfg(not(feature = "test-hooks"))]
+        let hold: Option<Receiver<()>> = None;
+        #[cfg(feature = "test-hooks")]
+        let exited = self.survey_exited.take();
+        #[cfg(not(feature = "test-hooks"))]
+        let exited: Option<Sender<()>> = None;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let work = move || {
+            let mut hold = hold;
+            let r = vfs::archive::survey(&opts, &|| stop.load(Ordering::Relaxed), &mut |n| {
+                let _ = tx.send(SurveyMsg::Progress(n));
+                if let Some(h) = hold.take() {
+                    loop {
+                        match h.recv_timeout(std::time::Duration::from_millis(10)) {
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                                if !stop.load(Ordering::Relaxed) => {}
+                            _ => break,
+                        }
+                    }
+                }
+            });
+            let _ = tx.send(SurveyMsg::Done(r.map_err(|e| e.to_string())));
+            if let Some(x) = exited {
+                let _ = x.send(());
+            }
+        };
+        self.surveys_started += 1;
+        let state = match std::thread::Builder::new()
+            .name("archive-survey".into())
+            .spawn(work)
+        {
+            Ok(handle) => {
+                self.survey_job = Some(SurveyJob { cancel, rx, handle });
+                SurveyState::Counting(0)
+            }
+            Err(_) => SurveyState::Failed("the count could not start".into()),
+        };
+        self.survey = Some(SurveyEntry { key, state });
     }
 
     /// Why the three Extract buttons are off, or `None`. Each button also needs its own scope.
@@ -1505,6 +1790,7 @@ impl ArchivesModel {
         for h in self.stale_open.drain(..) {
             let _ = h.join();
         }
+        self.cancel_survey();
         self.create.exclude_files.clear();
         self.exclude_note = None;
         self.kept = None;
@@ -2011,6 +2297,11 @@ impl ArchivesModel {
 
 impl Drop for ArchivesModel {
     fn drop(&mut self) {
+        // The survey checks its flag before each entry (and every 10 ms while a test holds it), so the join is short.
+        if let Some(job) = self.survey_job.take() {
+            job.cancel.store(true, Ordering::Relaxed);
+            let _ = job.handle.join();
+        }
         if matches!(self.job, Job::Creating { .. }) {
             self.cancel_job();
             // A question still in the channel owns its reply sender too.

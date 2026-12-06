@@ -3406,3 +3406,186 @@ fn picked_files_are_excluded_and_not_remembered() {
     h.run_steps(3);
     assert!(h.state().archives.create.exclude_files.is_empty());
 }
+
+// ---- Note IM7: the Create survey's lifecycle ----
+
+use sdc_gui::model::archives::SurveyShown;
+
+/// `<fx>\Counted`: a.psd, b.nif, c.nif and d.nif in `meshes` (a file at the top is never matched by a rule).
+fn counted(fx: &Fx) -> PathBuf {
+    let p = fx.dir.path().join("Counted");
+    std::fs::create_dir_all(p.join("meshes")).unwrap();
+    for f in ["a.psd", "b.nif", "c.nif", "d.nif"] {
+        std::fs::write(p.join("meshes").join(f), b"x").unwrap();
+    }
+    p
+}
+
+/// The pairs of the survey's Exclude hits, when it is ready.
+fn exclude_hits(m: &ArchivesModel) -> Option<Vec<(String, usize)>> {
+    match m.survey_shown() {
+        SurveyShown::Ready(s) => Some(
+            s.hits
+                .exclude
+                .iter()
+                .map(|h| (h.rule.clone(), h.files))
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// The worker has made its first progress call and is held there.
+fn counting_started(m: &ArchivesModel) -> bool {
+    matches!(m.survey_shown(), SurveyShown::Counting(n) if n > 0)
+}
+
+#[test]
+fn a_newer_rule_text_wins_over_a_running_count() {
+    let fx = Fx::new();
+    let (mut h, _) = create_tab(&fx, &counted(&fx));
+    let (release, hold) = channel();
+    h.state_mut().hold_survey = Some(hold);
+    h.state_mut().create.exclude_text = "*.psd".into();
+    wait(&mut h, "the held count", counting_started);
+    h.state_mut().create.exclude_text = "*.nif".into();
+    // The held worker finishes with the old rules' count while the new key starts.
+    release.send(()).unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        assert!(
+            !matches!(h.state().survey_shown(), SurveyShown::Ready(_)),
+            "a count shows before the frame that sees the edit"
+        );
+        h.run_steps(1);
+        match exclude_hits(h.state()) {
+            Some(hits) => {
+                assert_eq!(hits, [("*.nif".to_string(), 3)]);
+                break;
+            }
+            None => assert!(Instant::now() < end, "the new count never landed"),
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(h.state().surveys_started(), 2);
+}
+
+#[test]
+fn a_folder_that_cannot_be_counted_leaves_create_on() {
+    let fx = Fx::new();
+    let input = counted(&fx);
+    let (mut h, _) = create_tab(&fx, &input);
+    std::fs::remove_dir_all(&input).unwrap();
+    h.state_mut().create.exclude_text = "*.psd".into();
+    wait(&mut h, "the failed count", |m| {
+        matches!(m.survey_shown(), SurveyShown::Failed(_))
+    });
+    assert_eq!(h.state().create_off(), None);
+    assert_eq!(h.state().surveys_started(), 1);
+}
+
+#[test]
+fn no_survey_without_rules() {
+    let fx = Fx::new();
+    let (mut h, _) = create_tab(&fx, &counted(&fx));
+    h.run_steps(10);
+    assert_eq!(h.state().surveys_started(), 0);
+    assert!(matches!(h.state().survey_shown(), SurveyShown::Off));
+    // A line the grammar refuses is no rule either.
+    h.state_mut().create.exclude_text = "a**b".into();
+    h.run_steps(10);
+    assert_eq!(h.state().surveys_started(), 0);
+}
+
+#[test]
+fn only_the_accepted_lines_are_counted() {
+    let fx = Fx::new();
+    let (mut h, _) = create_tab(&fx, &counted(&fx));
+    h.state_mut().create.exclude_text = "*.psd\na**b".into();
+    wait(&mut h, "the count", |m| exclude_hits(m).is_some());
+    assert_eq!(
+        exclude_hits(h.state()),
+        Some(vec![("*.psd".to_string(), 1)])
+    );
+    assert!(
+        h.state().create_off().is_some(),
+        "the bad line still blocks Create"
+    );
+}
+
+#[test]
+fn a_create_start_cancels_the_survey() {
+    let fx = Fx::new();
+    let (mut h, _) = create_tab(&fx, &counted(&fx));
+    let (release, hold) = channel();
+    let (exited, exit) = channel();
+    h.state_mut().hold_survey = Some(hold);
+    h.state_mut().survey_exited = Some(exited);
+    h.state_mut().create.exclude_text = "*.psd".into();
+    wait(&mut h, "the held count", counting_started);
+    h.get_by_role_and_label(Role::Button, "Create").click();
+    h.run_steps(3);
+    exit.recv_timeout(Duration::from_secs(5))
+        .expect("the count ends when Create starts");
+    // Letting go changes nothing: the held worker's result is not shown at any frame.
+    drop(release);
+    let end = Instant::now() + Duration::from_secs(60);
+    while !created(h.state()) {
+        assert!(Instant::now() < end, "the create never ended");
+        h.run_steps(1);
+        assert!(matches!(h.state().survey_shown(), SurveyShown::Off));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn counting_keeps_frames_coming() {
+    let fx = Fx::new();
+    let (mut h, _) = create_tab(&fx, &counted(&fx));
+    let (_release, hold) = channel();
+    h.state_mut().hold_survey = Some(hold);
+    h.state_mut().create.exclude_text = "*.psd".into();
+    wait(&mut h, "the held count", counting_started);
+    assert!(h.state().busy());
+}
+
+#[test]
+fn dropping_the_page_while_counting_joins_the_survey() {
+    let fx = Fx::new();
+    let big = fx.dir.path().join("Big");
+    std::fs::create_dir_all(&big).unwrap();
+    for i in 0..2000 {
+        std::fs::write(big.join(format!("f{i}.nif")), b"x").unwrap();
+    }
+    let dest = fx.dir.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let (_release, hold) = channel();
+    let (exited, exit) = channel();
+    let mut m = ArchivesModel::default();
+    m.set_tab(PageTab::Create);
+    m.set_create_input(big);
+    m.create.dest = Some(dest);
+    m.create.exclude_text = "*.psd".into();
+    m.hold_survey = Some(hold);
+    m.survey_exited = Some(exited);
+    let end = Instant::now() + Duration::from_secs(30);
+    // Held after its first progress call, 256 entries into the walk.
+    while !matches!(m.survey_shown(), SurveyShown::Counting(256)) {
+        assert!(Instant::now() < end, "the count never reached its hold");
+        m.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(exit.try_recv().is_err(), "premise: the worker is mid-walk");
+    let (done, dropped) = channel();
+    std::thread::spawn(move || {
+        drop(m);
+        let _ = done.send(());
+    });
+    dropped
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the drop returns");
+    assert!(
+        exit.try_recv().is_ok(),
+        "the worker ended before the join returned"
+    );
+}
