@@ -949,6 +949,7 @@ pub struct Opened {
     facts: String,
     /// The Details label's hover: embedded names (when set), then the two flag fields.
     details: String,
+    file_name: String,
     /// The tree's first row, `All folders · 5 files`.
     pub all_text: String,
     /// Every item, sorted by its game path, then by record order.
@@ -1157,6 +1158,7 @@ impl Opened {
             selected: BTreeSet::new(),
             facts,
             details,
+            file_name: file_name_of(&archive).into_owned(),
             all_text,
             rows: order.clone(),
             row_builds: 1,
@@ -1278,6 +1280,11 @@ impl Opened {
     /// The Details hover: `[embedded names · ]flags … · file flags …`.
     pub fn details(&self) -> &str {
         &self.details
+    }
+
+    /// The archive's file name, drawn as the page's heading.
+    pub fn file_name(&self) -> &str {
+        &self.file_name
     }
 
     /// The footer's first pill: the shown rows, `116 files`.

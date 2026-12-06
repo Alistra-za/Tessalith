@@ -387,7 +387,12 @@ fn a3_select_all_with_the_keyboard() {
     j.h.run();
     j.h.get_by_role_and_label(eframe::egui::accesskit::Role::Button, "Extract 7 files");
     j.h.get_by_label("7 files");
-    j.h.get_by_label_contains("7 selected · ");
+    // The whole pill: the count and the size on one label.
+    let Browse::Open(o) = &j.page().browse else {
+        panic!("no archive open");
+    };
+    let size = sdc_gui::model::out_size::human(o.selected_bytes());
+    j.h.get_by_label(&format!("7 selected · {size}"));
     assert!(
         matches!(&j.page().browse, Browse::Open(o) if o.selected.len() == 7),
         "the page's selection"

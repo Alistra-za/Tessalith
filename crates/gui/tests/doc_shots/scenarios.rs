@@ -550,10 +550,8 @@ fn archives_view(dir: &Path) -> Frame {
     h.get_by_label("4 files");
     h.get_by_label("2 selected · 128.9 KiB");
     assert!(
-        h.query_all_by_role(eframe::egui::accesskit::Role::Heading)
-            .next()
-            .is_none(),
-        "the page has a heading"
+        h.query_by_label("Archives").is_none(),
+        "the page has the generic Archives title"
     );
     // The whole facts line: seven files, the archive's real length, and the wiki's literal LZ4.
     let len = std::fs::metadata(dir.join("StoneWork.bsa")).unwrap().len();

@@ -638,26 +638,26 @@ fn node_text(n: &egui_kittest::Node<'_>) -> Option<String> {
 }
 
 /// The footer's two pills (Note IN13): the shown count (`files`), and the selection's count and size together on one
-/// label (`selected`, a whole label, or its start when it ends in the separator, for a size the test does not pin).
+/// whole label (`selected`).
 fn pills<S: Page>(h: &Harness<'static, S>, files: &str, selected: &str) {
     h.get_by_label(files);
     let labels: Vec<String> = h
         .query_all_by_label_contains("selected")
         .filter_map(|n| node_text(&n))
         .collect();
-    let on_one_label = |l: &String| {
-        if selected.ends_with(' ') {
-            l.starts_with(selected) && l.len() > selected.len()
-        } else {
-            l == selected
-        }
-    };
     assert!(
-        labels.iter().any(on_one_label),
+        labels.iter().any(|l| l == selected),
         "{selected:?} not on one label in {labels:?}"
     );
 }
 
+/// `n selected · {size}` for the open archive's current selection.
+fn selected_of(h: &H, n: usize) -> String {
+    format!(
+        "{n} selected · {}",
+        sdc_gui::model::out_size::human(open_of(h).selected_bytes())
+    )
+}
 // ---- The file table's columns (Part B fix wave) ----
 
 const HEADINGS: [&str; 5] = ["Name", "Folder", "Size", "Packed", "Compressed"];
@@ -837,7 +837,7 @@ fn a_click_anywhere_on_a_row_selects_it() {
     let p = at(&h, 1, 1);
     click_at(&mut h, p, Modifiers::NONE);
     assert_eq!(selected(&h), [items[1]], "the Folder cell of row 2");
-    pills(&h, "3 files", "1 selected · ");
+    pills(&h, "3 files", &selected_of(&h, 1));
     let p = at(&h, 0, 2);
     click_at(&mut h, p, Modifiers::NONE);
     assert_eq!(selected(&h), [items[0]], "the Size cell of row 1");
@@ -1616,11 +1616,16 @@ fn the_facts_line_speaks_words_and_hides_flags_behind_details() {
     let facts = h.get_by_label(o.facts()).rect();
     let details_rect = h.get_by_label("Details").rect();
     assert!(h.query_by_label("Archives").is_none());
-    // Note IN13: no page heading; the facts line is where the file name reads.
-    assert!(
-        h.query_by_label("five.bsa").is_none(),
-        "a heading names the archive"
-    );
+    assert_eq!(open_of(&h).file_name(), "five.bsa");
+    assert!(h.query_by_label("Archives").is_none());
+    let heading_size = egui::TextStyle::Heading.resolve(&h.ctx.global_style()).size;
+    let painted_size = h.output().shapes.iter().find_map(|c| match &c.shape {
+        egui::Shape::Text(t) if t.galley.job.text == "five.bsa" => {
+            t.galley.job.sections.first().map(|s| s.format.font_id.size)
+        }
+        _ => None,
+    });
+    assert_eq!(painted_size, Some(heading_size), "the page heading's size");
     // Another widget can already carry the path, so only a count above `before` shows the facts line's own tooltip.
     let path = p.to_string_lossy().into_owned();
     let before = h.query_all_by_label(&path).count();
@@ -2254,7 +2259,7 @@ fn a_row_click_in_the_filter_frame_selects_nothing() {
         open_of(&h).selected.is_empty(),
         "the hidden row is selected"
     );
-    pills(&h, "3 files", "0 selected · ");
+    pills(&h, "3 files", "0 selected · 0 B");
     assert_eq!(extract_text(&h), "Extract 3 shown");
     // A separate frame: Extract writes the 3 shown rows, and no a.pex.
     h.get_by_role_and_label(Role::Button, "Extract 3 shown")
@@ -3312,6 +3317,10 @@ fn create_ignores_enter_and_space() {
             "{key:?} started a create"
         );
         h.get_by_label(CLICK_TO_RUN);
+        assert!(
+            files_below(&dest).is_empty(),
+            "{key:?} wrote into the output folder"
+        );
     }
     h.get_by_role_and_label(Role::Button, "Create")
         .click_accesskit();
@@ -5785,7 +5794,7 @@ fn ctrl_a_selects_every_shown_row() {
     assert_eq!(picked(&h), [names[2].clone()]);
     press(&mut h, Modifiers::COMMAND, Key::A);
     assert_eq!(picked(&h), names);
-    pills(&h, "7 files", "7 selected · ");
+    pills(&h, "7 files", &selected_of(&h, 7));
     assert_eq!(extract_text(&h), "Extract 7 files");
     // A filter that shows two rows: Ctrl+A takes those two.
     let filter = h.get_by_role_and_label(Role::TextInput, FILTER_NAME);
@@ -5867,7 +5876,7 @@ fn arrows_move_and_shift_extends() {
     press(&mut h, Modifiers::SHIFT, Key::End);
     assert_eq!(picked(&h), n, "Shift+End extends to the last row");
     // The footer and the Extract label follow the keys.
-    pills(&h, "7 files", "7 selected · ");
+    pills(&h, "7 files", &selected_of(&h, 7));
     assert_eq!(extract_text(&h), "Extract 7 files");
 }
 
@@ -5881,7 +5890,7 @@ fn escape_clears_the_selection() {
     assert_eq!(picked(&h).len(), 2);
     press(&mut h, Modifiers::NONE, Key::Escape);
     assert!(picked(&h).is_empty());
-    pills(&h, "7 files", "0 selected · ");
+    pills(&h, "7 files", "0 selected · 0 B");
     assert!(table_focused(&h), "Escape leaves the focus on the table");
     // The cursor stays on row 1: Down moves on from it.
     press(&mut h, Modifiers::NONE, Key::ArrowDown);
@@ -6332,21 +6341,42 @@ fn the_inner_tabs_look_like_the_view_tabs() {
     }
 }
 
+/// The texts the last frame painted at the heading size.
+fn heading_texts<S>(h: &Harness<'static, S>) -> Vec<String> {
+    let size = egui::TextStyle::Heading.resolve(&h.ctx.global_style()).size;
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(t)
+                if t.galley
+                    .job
+                    .sections
+                    .first()
+                    .is_some_and(|s| s.format.font_id.size == size) =>
+            {
+                Some(t.galley.job.text.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
 fn the_page_has_no_archives_heading() {
     let fx = Fx::new();
-    let headings = |h: &H| h.query_all_by_role(Role::Heading).count();
     let mut h = harness(ArchivesModel::default());
     h.run();
-    assert_eq!(headings(&h), 0, "an empty page has a heading");
+    assert!(heading_texts(&h).is_empty(), "{:?}", heading_texts(&h));
     assert!(h.query_by_label("Archives").is_none());
+    // An open archive's file name is its heading, and the only one: no generic "Archives" title beside it.
     let h = open_done(five(&fx));
-    assert_eq!(headings(&h), 0, "an open archive has a heading");
+    assert_eq!(heading_texts(&h), ["five.bsa"]);
+    assert!(h.query_by_label("Archives").is_none());
     let (h, _) = create_tab(&fx, &my_mod(&fx));
-    assert_eq!(headings(&h), 0, "the Create tab has a heading");
+    assert!(heading_texts(&h).is_empty(), "{:?}", heading_texts(&h));
     assert!(h.query_by_label("Archives").is_none());
 }
-
 #[test]
 fn the_footer_counts_are_pills() {
     let fx = Fx::new();
@@ -6419,6 +6449,12 @@ fn enter_on_an_accent_write_button_says_click_to_run() {
         // The page settles with the hint up: its expiry is a timed repaint, not a frame every tick.
         let mut elapsed = 0.5 * (1 + h.run()) as f64;
         h.get_by_label(CLICK_TO_RUN);
+        // The settled frame asks to be woken for the expiry, within the hint's 3 s and not at once.
+        let wake = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert!(
+            wake > Duration::ZERO && wake <= Duration::from_secs(3),
+            "{key:?}: no delayed wake-up for the expiry ({wake:?})"
+        );
         // It lasts 3 s, no less and no more.
         while h.query_by_label(CLICK_TO_RUN).is_some() {
             assert!(elapsed < 4.0, "{key:?}: the hint stays");
@@ -6452,4 +6488,85 @@ fn enter_on_open_archive_asks_for_a_file_and_shows_no_hint() {
     answered(&mut h);
     assert_eq!(asked(&d), ["Open a BSA archive"]);
     assert!(h.query_by_label(CLICK_TO_RUN).is_none());
+}
+
+/// Review 15B-I1: an expanded result keeps the page at one accent button; its disclosure is not filled.
+#[test]
+fn an_expanded_result_keeps_one_accent() {
+    let fx = Fx::new();
+    // A Create result, its details open: Create is the accent, Show/Hide details is not.
+    let (mut h, _) = create_tab(&fx, &my_mod(&fx));
+    run_create(&mut h);
+    // A pointer left over the last click would paint a hover fill.
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run();
+    one_accent(&h, "Create", &[]);
+    // A Browse result with a not-written row and no Overwrite offer, expanded.
+    let dest = fx.dir.path().join("out2");
+    std::fs::create_dir_all(dest.join("m").join("a")).unwrap();
+    let p = fx.put(
+        "t2.bsa",
+        &build(
+            &[
+                rec(b"m", b"a", b"file a", false),
+                rec(b"m\\a", b"x.nif", b"xx", false),
+            ],
+            false,
+            false,
+            0x1,
+        ),
+    );
+    let mut h = open_done(p);
+    h.state_mut().extract_dest = Some(dest);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Extract all 2 files")
+        .click();
+    wait(&mut h, "the extract", extracted);
+    h.get_by_role_and_label(Role::Button, "Show 1 file").click();
+    h.run();
+    assert!(h.state().details_open());
+    let rows = row_names(&h);
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run();
+    one_accent(&h, "Extract all 2 files", &rows);
+}
+
+/// Review 15B-I3: the hint's label going away must not move the next button's id: Keep them keeps the focus across it.
+#[test]
+fn the_hint_expiring_leaves_keep_them_focused() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let dest = fx.dir.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let mut h = harness_stepping(ArchivesModel::default(), 1400.0, Some(0.5));
+    let m = h.state_mut();
+    m.set_tab(PageTab::Create);
+    m.set_create_input(input);
+    m.create.dest = Some(dest.clone());
+    h.run();
+    let old = dest.join("MyMod.bsa");
+    std::fs::write(&old, OLD_ARCHIVE).unwrap();
+    start_and_wait_for_question(&mut h);
+    h.get_by_role_and_label(Role::Button, REPLACE_ONE).focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.step();
+    h.get_by_label(CLICK_TO_RUN);
+    h.get_by_role_and_label(Role::Button, "Keep them").focus();
+    h.step();
+    assert!(h
+        .get_by_role_and_label(Role::Button, "Keep them")
+        .is_focused());
+    for _ in 0..10 {
+        h.step();
+    }
+    assert!(h.query_by_label(CLICK_TO_RUN).is_none(), "the hint stays");
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Keep them")
+            .is_focused(),
+        "Keep them lost the focus when the hint went"
+    );
+    h.key_press(Key::Enter);
+    wait(&mut h, "Keep them", created);
+    assert_eq!(std::fs::read(&old).unwrap(), OLD_ARCHIVE);
 }

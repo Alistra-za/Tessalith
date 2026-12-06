@@ -188,11 +188,14 @@ fn accent_write_click(ui: &mut egui::Ui, r: &egui::Response) -> bool {
     if r.clicked() {
         ui.data_mut(|d| d.insert_temp(id, now + HINT_SECS));
     }
-    if let Some(until) = ui.data(|d| d.get_temp::<f64>(id)) {
-        if until > now {
-            ui.label(CLICK_TO_RUN);
-            ui.ctx().request_repaint_after_secs((until - now) as f32);
-        } else {
+    let until = ui.data(|d| d.get_temp::<f64>(id));
+    if let Some(until) = until.filter(|&u| u > now) {
+        ui.label(CLICK_TO_RUN);
+        ui.ctx().request_repaint_after_secs((until - now) as f32);
+    } else {
+        // The label takes one automatic id; the widgets after this one keep theirs (and their focus) when it goes.
+        ui.skip_ahead_auto_ids(1);
+        if until.is_some() {
             ui.data_mut(|d| d.remove_temp::<f64>(id));
         }
     }
@@ -323,8 +326,11 @@ fn apply(ui: &egui::Ui, m: &mut ArchivesModel, act: Option<Act>) {
 
 /// The inner tabs, drawn as the header's view tabs; in Browse and extract, Open archive… and the archive's path, the
 /// Extract row and the status row; on Create, the running job's row and the other tab's result line; then the close
-/// question. The page has no heading: the facts line names the archive.
+/// question. An open archive's file name is the heading on Browse; there is no generic "Archives" title.
 fn bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
+    if let (Browse::Open(o), PageTab::Browse) = (&m.browse, m.tab) {
+        ui.heading(o.file_name());
+    }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         for (tab, text, name) in TABS {
@@ -571,7 +577,16 @@ fn band(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
             // An offer's details stay open while Overwrite can act.
             if let (Some(toggle), 0) = (m.details_toggle(), m.offered()) {
                 let open = m.details_open();
-                if ui.add(egui::Button::selectable(open, toggle)).clicked() {
+                // Not `selectable`: its fill is the accent, which the page's one action holds. An open one has an outline.
+                let mut b = egui::Button::new(toggle);
+                if open {
+                    b = b.stroke(egui::Stroke::new(1.0, ui.visuals().selection.stroke.color));
+                }
+                let r = ui.add(b);
+                r.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::Button, true, open, toggle)
+                });
+                if r.clicked() {
                     *act = Some(Act::ToggleDetails);
                 }
             }
