@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
       # A tag whose RELEASE-NOTES.md is still a draft or another version's fails here, before the build.
       - name: Release notes match the tag
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-signtest')
         shell: pwsh
         run: ./tools/release-notes.ps1 -Version ('${{ github.ref_name }}'.TrimStart('v')) -Out "$env:RUNNER_TEMP/notes.md"
       # Installs the channel, target and components pinned in rust-toolchain.toml.
@@ -109,9 +109,11 @@ jobs:
   # version, sets the mod version and posts RELEASE-NOTES.md as its changelog (owner 2026-11-23; the long
   # CHANGELOG.md is linked from the notes' last line). The API key is the secret NEXUSMODS_API_KEY of the "nexus"
   # deployment environment; the owner sets it, never the workflow.
+  # Owner 2026-12-05: a v* tag containing "-signtest" (e.g. v3.4.0-signtest.1) only builds, signs and verifies; it
+  # skips the release-notes check, Nexus and the GitHub release. The release-signing environment admits v* tags only.
   nexus:
     needs: sign
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-signtest')
     runs-on: ubuntu-latest
     environment:
       name: nexus
@@ -163,7 +165,7 @@ jobs:
   # same name is replaced); its title and state are kept.
   github:
     needs: sign
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-signtest')
     runs-on: ubuntu-latest
     permissions:
       contents: write
