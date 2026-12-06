@@ -1,6 +1,6 @@
 # Rewrites crates/encoders-sys/vendor/SHA256SUMS ("<sha256>  <relative/path>", sorted, ASCII): every file under
 # vendor, hidden ones included, except the root SHA256SUMS; crates/encoders-sys/tests/vendor_manifest.rs walks the
-# same set. Clean the folder first: a stray or untracked file gets listed, and a retired patch path still fails that test.
+# same set and rejects any other spelling of a path (a `.` or `..` segment, a backslash). Clean the folder first: a stray or untracked file gets listed, and a retired patch path still fails that test.
 $ErrorActionPreference = "Stop"
 $v = (Resolve-Path "$PSScriptRoot\..\crates\encoders-sys\vendor").Path
 $sums = Join-Path $v "SHA256SUMS"

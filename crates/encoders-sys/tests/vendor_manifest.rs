@@ -36,6 +36,16 @@ fn retired(rel: &str) -> bool {
         || rel == "bc7enc_rdo/bc7e.ispc"
 }
 
+/// The spelling the walk produces: `/`-separated, no empty, `.` or `..` segment, not absolute. Another spelling of a
+/// listed file reads the same bytes, so the exact path sets of the list and the walk must agree.
+fn is_normal(rel: &str) -> bool {
+    !rel.contains('\\')
+        && !rel.contains(':')
+        && rel
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
 /// Every problem with `root` against its `SHA256SUMS`: a listed file missing or with other bytes, a file on disk not
 /// listed, a path listed twice, a retired path.
 fn problems(root: &Path) -> Vec<String> {
@@ -50,14 +60,19 @@ fn problems(root: &Path) -> Vec<String> {
             out.push(format!("{rel} is listed twice"));
         }
     }
+    let on_disk = inventory(root);
     for (rel, hash) in &listed {
+        if !is_normal(rel) {
+            out.push(format!("{rel} is not a normal path"));
+            continue;
+        }
         match std::fs::read(root.join(rel)) {
+            Ok(_) if !on_disk.contains(rel) => out.push(format!("{rel} is not in the walk")),
             Ok(bytes) if hex::encode(Sha256::digest(&bytes)) == *hash => {}
             Ok(_) => out.push(format!("hash mismatch: {rel}")),
             Err(e) => out.push(format!("{rel}: {e}")),
         }
     }
-    let on_disk = inventory(root);
     for rel in &on_disk {
         if !listed.contains_key(rel) {
             out.push(format!("{rel} is not in SHA256SUMS"));
@@ -142,6 +157,21 @@ fn every_kind_of_vendor_drift_is_reported() {
 
     let twice = tree(&line("a.txt", b"a"));
     assert_eq!(problems(twice.path()), ["a.txt is listed twice"]);
+
+    // The same file under another spelling reads the same bytes but the walk names it once.
+    for spelled in ["k/./b.obj", "k/../a.txt", "k\\b.obj", "k//b.obj", "./a.txt"] {
+        let bytes: &[u8] = if spelled.contains("a.txt") {
+            b"a"
+        } else {
+            b"b"
+        };
+        let d = tree(&line(spelled, bytes));
+        assert_eq!(
+            problems(d.path()),
+            [format!("{spelled} is not a normal path")],
+            "{spelled}"
+        );
+    }
 
     for retired in ["bc7e/patches/0001-x.patch", "bc7enc_rdo/bc7e.ispc"] {
         let d = tree(&line(retired, b"p"));
