@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use vfs::archive::{
     check_exclude, create, exclude_key, excluded, stored_by_rule, Archive, CreateError,
-    CreateOptions, CreateReport, ForeignFile, ForeignWhy, Mode, OldFile, OldState,
+    CreateOptions, CreateReport, ForeignFile, ForeignWhy, LeftOut, Mode, OldFile, OldState,
 };
 use vfs::bsa_hash::file_hash;
 use vfs::bsa_write::{Body, Entry, Layout, NameError, Tally};
@@ -281,6 +281,7 @@ fn everything_fits_in_one_archive() {
     let nothing = CreateReport {
         pack: Default::default(),
         replaced: Vec::new(),
+        left_out: LeftOut::default(),
     };
     assert_eq!(nothing.saving_line(), None);
     let r = report.pack;
@@ -914,7 +915,7 @@ fn nothing_to_pack() {
     std::fs::write(fx.input.join("readme.txt"), b"hello").unwrap();
     let e = run(&fx.opts()).unwrap_err();
     match &e {
-        CreateError::NothingToPack { input, loose } => {
+        CreateError::NothingToPack { input, loose, .. } => {
             assert_eq!(input, &fx.input);
             assert_eq!(rows(loose), [("readme.txt".into(), LooseReason::AtRoot)]);
         }
@@ -1815,6 +1816,158 @@ fn a_picked_file_stays_out_even_when_an_exception_matches() {
         swfs_packed(&fx, 0, &[], &["*.swf"], &[r"interface\keep.swf"]),
         (false, true)
     );
+}
+
+/// The shape of the `archives` driver fixture's `pack\mixed`: 9 eligible files (textures 3, source 2, then meshes,
+/// sound, scripts and interface 1 each), a non-ASCII name and `readme.txt` at the root.
+fn mixed_folder(fx: &Fx) {
+    for (i, n) in [
+        r"meshes\arch\wall.nif",
+        r"textures\arch\wall.dds",
+        r"textures\arch\wall_n.dds",
+        "textures\\arch\\\u{dc}n\u{ef}c\u{f6}d\u{e9}.dds",
+        r"textures\notes.psd",
+        r"sound\fx\hit.wav",
+        r"scripts\a.pex",
+        r"interface\thismodsupports.json",
+        r"source\art.psd",
+        r"source\keep.txt",
+        "readme.txt",
+    ]
+    .iter()
+    .enumerate()
+    {
+        fx.add(n, &noise(100 + 10 * i, 60 + i as u64));
+    }
+}
+
+fn mixed_with(exclude: &[&str], except: &[&str]) -> (Fx, CreateOptions) {
+    let fx = Fx::new();
+    mixed_folder(&fx);
+    let mut o = fx.opts();
+    o.exclude = strs(exclude);
+    o.exclude_except = strs(except);
+    (fx, o)
+}
+
+const TEXTURES_WARNING: &str =
+    r#"Exclude rule "textures" matched no file in a sub-folder; for a folder, write textures\**"#;
+const ZZZ_WARNING: &str = r#"Exclude rule "zzz" matched no file in a sub-folder"#;
+
+#[test]
+fn rule_warnings_lead_and_the_run_leaves_out_what_it_says() {
+    let (_fx, o) = mixed_with(&["*.psd", r"source\**", "textures"], &[r"source\keep.txt"]);
+    let r = run(&o).unwrap();
+    assert_eq!(
+        r.pack.warnings.first().map(String::as_str),
+        Some(TEXTURES_WARNING),
+        "{:?}",
+        r.pack.warnings
+    );
+    let out: Vec<(String, LooseReason)> = rows(&r.pack.loose)
+        .into_iter()
+        .filter(|(_, why)| *why == LooseReason::Excluded)
+        .collect();
+    assert_eq!(
+        out,
+        excluded_rows(&[r"source\art.psd", r"textures\notes.psd"])
+    );
+    assert_eq!(
+        r.left_out,
+        LeftOut {
+            by_pattern: 2,
+            picked: 0
+        }
+    );
+}
+
+#[test]
+fn picked_files_are_counted_apart_from_pattern_ones() {
+    let (_fx, mut o) = mixed_with(&["*.psd"], &[]);
+    o.exclude_files = strs(&[r"scripts\a.pex", r"source\art.psd"]);
+    let r = run(&o).unwrap();
+    assert_eq!(
+        r.left_out,
+        LeftOut {
+            by_pattern: 1,
+            picked: 2
+        }
+    );
+}
+
+#[test]
+fn a_rule_that_matches_nothing_is_a_warning() {
+    let (_fx, o) = mixed_with(&["textures", r"C:\abs", "[bad"], &[]);
+    let r = run(&o).unwrap();
+    let first: Vec<&str> = r.pack.warnings.iter().take(3).map(String::as_str).collect();
+    assert_eq!(
+        first,
+        [
+            TEXTURES_WARNING,
+            r#"Exclude rule "C:\abs" matched no file in a sub-folder; a rule is a path below the folder being packed, not a full path"#,
+            r#"Exclude rule "[bad" matched no file in a sub-folder; only * and ? are wildcards"#,
+        ],
+        "{:?}",
+        r.pack.warnings
+    );
+}
+
+#[test]
+fn an_except_rule_that_saves_nothing_is_a_warning() {
+    let (_fx, o) = mixed_with(&["*.psd"], &["*.json"]);
+    let r = run(&o).unwrap();
+    assert!(
+        r.pack
+            .warnings
+            .iter()
+            .any(|w| w == r#"Except rule "*.json" matched no excluded file"#),
+        "{:?}",
+        r.pack.warnings
+    );
+}
+
+#[test]
+fn an_all_excluded_run_still_names_the_unmatched_rule() {
+    let (_fx, o) = mixed_with(&["**", "zzz"], &[]);
+    match run(&o).unwrap_err() {
+        CreateError::NothingToPack {
+            warnings, left_out, ..
+        } => {
+            assert_eq!(warnings, [ZZZ_WARNING]);
+            assert_eq!(
+                left_out,
+                LeftOut {
+                    by_pattern: 9,
+                    picked: 0
+                }
+            );
+        }
+        other => panic!("want NothingToPack, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_fill_that_packs_nothing_carries_the_warnings() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\b.nif", &noise(1000, 2));
+    let grown = fx.input.join(r"meshes\a\b.nif");
+    let grow = move || std::fs::write(&grown, noise(5000, 4)).unwrap();
+    let mut hooks = pause(Step::AfterWalk, grow);
+    hooks.max_entry = Some(4096);
+    let mut o = fx.opts();
+    o.exclude = strs(&["zzz"]);
+    match hooked(&o, hooks).unwrap_err() {
+        CreateError::NothingToPack {
+            loose, warnings, ..
+        } => {
+            assert_eq!(
+                rows(&loose),
+                [(r"meshes\a\b.nif".into(), LooseReason::OverReaderLimit)]
+            );
+            assert_eq!(warnings, [ZZZ_WARNING]);
+        }
+        other => panic!("want NothingToPack, got {other:?}"),
+    }
 }
 
 #[test]

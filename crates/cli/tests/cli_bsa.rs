@@ -873,6 +873,61 @@ fn create_exclude_leaves_files_loose() {
         .all(|n| !n.ends_with(".pex") && !n.ends_with(".fuz")));
 }
 
+/// A folder shaped like the `archives` driver fixture's `pack\mixed`: files in `textures`, `source` and four other
+/// folders, and `readme.txt` at the root.
+fn mixed_input(fx: &Fx) -> PathBuf {
+    let input = fx.dir.path().join("mixed");
+    for n in [
+        r"meshes\arch\wall.nif",
+        r"textures\arch\wall.dds",
+        r"textures\notes.psd",
+        r"sound\fx\hit.wav",
+        r"scripts\a.pex",
+        r"interface\thismodsupports.json",
+        r"source\art.psd",
+        r"source\keep.txt",
+        "readme.txt",
+    ] {
+        let p = input.join(n);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, noise(200, 7)).unwrap();
+    }
+    input
+}
+
+#[test]
+fn a_rule_that_matches_nothing_warns_and_exits_0() {
+    let fx = Fx::new();
+    let input = mixed_input(&fx);
+    let want = r#"sdc: warning: Exclude rule "textures" matched no file in a sub-folder; for a folder, write textures\**"#;
+    let (code, so, err) = run(&[
+        "create",
+        &s(&input),
+        "--out",
+        &s(&fx.out()),
+        "--exclude",
+        "textures",
+    ]);
+    assert_eq!(code, 0, "{so}\n{err}");
+    assert!(err.lines().any(|l| l == want), "{err}");
+
+    let out2 = fx.dir.path().join("out2");
+    let (code, so, err) = run(&[
+        "create",
+        &s(&input),
+        "--out",
+        &s(&out2),
+        "--exclude",
+        "**",
+        "--exclude",
+        "zzz",
+    ]);
+    assert_eq!(code, 2, "{so}\n{err}");
+    assert!(err.contains("nothing to pack"), "{err}");
+    let zzz = r#"sdc: warning: Exclude rule "zzz" matched no file in a sub-folder"#;
+    assert!(err.lines().any(|l| l == zzz), "{err}");
+}
+
 #[test]
 fn create_except_packs_the_named_file() {
     let fx = Fx::new();

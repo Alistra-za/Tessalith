@@ -100,6 +100,169 @@ pub fn excluded(rules: &[String], except: &[String], files: &[String], key: &str
     files.iter().any(|f| f == key) || (rules.iter().any(hit) && !except.iter().any(hit))
 }
 
+/// Which list a rule came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleKind {
+    Exclude,
+    Except,
+}
+
+/// Where a one-part rule matched a folder of a walked file: the stored name's first part, or a deeper one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderAt {
+    Top,
+    Nested,
+}
+
+/// One rule's count over a run's walked files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleHit {
+    /// The rule as given, before keying.
+    pub rule: String,
+    pub files: usize,
+    pub folder: Option<FolderAt>,
+}
+
+/// Every Exclude and Except rule's count, each list in given order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RuleHits {
+    pub exclude: Vec<RuleHit>,
+    pub except: Vec<RuleHit>,
+}
+
+/// The eligible files a run left out: by an Exclude rule, and picked by hand.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    pub by_pattern: usize,
+    pub picked: usize,
+}
+
+/// A walked file's exclusion decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    Keep,
+    Picked,
+    Pattern,
+}
+
+impl RuleHits {
+    pub(crate) fn new(exclude: &[String], except: &[String]) -> RuleHits {
+        let hits = |list: &[String]| {
+            list.iter()
+                .map(|r| RuleHit {
+                    rule: r.clone(),
+                    files: 0,
+                    folder: None,
+                })
+                .collect()
+        };
+        RuleHits {
+            exclude: hits(exclude),
+            except: hits(except),
+        }
+    }
+
+    /// The exclusion decision for one walked key, counting hits in the same pass; `Picked` wins over an Except rule.
+    pub(crate) fn decide(
+        &mut self,
+        rules: &[String],
+        except: &[String],
+        files: &[String],
+        key: &str,
+    ) -> Decision {
+        let picked = files.iter().any(|f| f == key);
+        // Every rule is tried, without stopping at the first match, so a rule that only overlaps another still counts.
+        let mut matched = false;
+        for (hit, rule) in self.exclude.iter_mut().zip(rules) {
+            if rule_matches(rule, key) {
+                hit.files += 1;
+                matched = true;
+            }
+            hit.note_folder(rule, key);
+        }
+        let mut saved = false;
+        for (hit, rule) in self.except.iter_mut().zip(except) {
+            // A picked file stays out whatever an Except rule says (IL6), so it saves nothing.
+            if matched && rule_matches(rule, key) {
+                saved = true;
+                if !picked {
+                    hit.files += 1;
+                }
+            }
+            hit.note_folder(rule, key);
+        }
+        if picked {
+            Decision::Picked
+        } else if matched && !saved {
+            Decision::Pattern
+        } else {
+            Decision::Keep
+        }
+    }
+
+    /// One warning per rule with `files == 0`: Exclude rules first, each list in given order.
+    pub fn unmatched(&self) -> Vec<String> {
+        let exclude = self.exclude.iter().map(|h| (h, RuleKind::Exclude));
+        let except = self.except.iter().map(|h| (h, RuleKind::Except));
+        exclude
+            .chain(except)
+            .filter(|(h, _)| h.files == 0)
+            .map(|(h, kind)| {
+                let mut w = match kind {
+                    RuleKind::Exclude => {
+                        format!(
+                            "Exclude rule \"{}\" matched no file in a sub-folder",
+                            h.rule
+                        )
+                    }
+                    RuleKind::Except => {
+                        format!("Except rule \"{}\" matched no excluded file", h.rule)
+                    }
+                };
+                if let Some(hint) = rule_hint(&h.rule, h.folder) {
+                    w.push_str("; ");
+                    w.push_str(&hint);
+                }
+                w
+            })
+            .collect()
+    }
+}
+
+impl RuleHit {
+    /// Records where a one-part rule matches a folder part of `key` (every part but the last); `Top` wins.
+    fn note_folder(&mut self, rule: &str, key: &str) {
+        if self.folder == Some(FolderAt::Top) || rule.contains('\\') {
+            return;
+        }
+        let Some((folders, _)) = key.rsplit_once('\\') else {
+            return;
+        };
+        for (i, part) in folders.split('\\').enumerate() {
+            if glob(rule.as_bytes(), part.as_bytes()) {
+                if i == 0 {
+                    self.folder = Some(FolderAt::Top);
+                    return;
+                }
+                self.folder = Some(FolderAt::Nested);
+            }
+        }
+    }
+}
+
+/// A folder name (`Top` or `Nested`), then a full path (`:`), then `[` or `]`.
+pub fn rule_hint(rule: &str, folder: Option<FolderAt>) -> Option<String> {
+    Some(match folder {
+        Some(FolderAt::Top) => format!("for a folder, write {rule}\\**"),
+        Some(FolderAt::Nested) => format!("for a folder, write **\\{rule}\\**"),
+        None if rule.contains(':') => {
+            "a rule is a path below the folder being packed, not a full path".into()
+        }
+        None if rule.contains(['[', ']']) => "only * and ? are wildcards".into(),
+        None => return None,
+    })
+}
+
 fn rule_matches(rule: &str, key: &str) -> bool {
     if rule.contains('\\') {
         parts_match(rule, key)
@@ -172,4 +335,109 @@ fn glob(pattern: &[u8], text: &[u8]) -> bool {
         }
     }
     pattern[p..].iter().all(|&c| c == b'*')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys(list: &[&str]) -> Vec<String> {
+        list.iter().map(|r| exclude_key(r).unwrap()).collect()
+    }
+
+    fn given(list: &[&str]) -> Vec<String> {
+        list.iter().map(|r| r.to_string()).collect()
+    }
+
+    #[test]
+    fn decide_counts_and_decides_in_one_pass() {
+        let exclude = ["*.psd", r"source\**", "textures", "archive"];
+        let except = [r"source\keep.txt"];
+        let picked = [r"source\keep.txt"];
+        let (rules, saves, files) = (keys(&exclude), keys(&except), keys(&picked));
+        let mut hits = RuleHits::new(&given(&exclude), &given(&except));
+        let mut decide = |key: &str| {
+            let d = hits.decide(&rules, &saves, &files, key);
+            assert_eq!(
+                d != Decision::Keep,
+                excluded(&rules, &saves, &files, key),
+                "{key}"
+            );
+            d
+        };
+        assert_eq!(decide(r"source\keep.txt"), Decision::Picked);
+        assert_eq!(decide(r"source\art.psd"), Decision::Pattern);
+        assert_eq!(decide(r"textures\a.dds"), Decision::Keep);
+        assert_eq!(decide(r"meshes\archive\wall.nif"), Decision::Keep);
+        fn counts(list: &[RuleHit]) -> Vec<(&str, usize, Option<FolderAt>)> {
+            list.iter()
+                .map(|h| (h.rule.as_str(), h.files, h.folder))
+                .collect()
+        }
+        // `source\art.psd` counts for both rules it matches; the picked `keep.txt` counts for `source\**` only.
+        assert_eq!(
+            counts(&hits.exclude),
+            [
+                ("*.psd", 1, None),
+                (r"source\**", 2, None),
+                ("textures", 0, Some(FolderAt::Top)),
+                ("archive", 0, Some(FolderAt::Nested)),
+            ]
+        );
+        assert_eq!(counts(&hits.except), [(r"source\keep.txt", 0, None)]);
+        let hint = rule_hint("archive", Some(FolderAt::Nested)).unwrap();
+        assert_eq!(hint, r"for a folder, write **\archive\**");
+        assert_eq!(
+            hits.unmatched(),
+            [
+                r#"Exclude rule "textures" matched no file in a sub-folder; for a folder, write textures\**"#,
+                r#"Exclude rule "archive" matched no file in a sub-folder; for a folder, write **\archive\**"#,
+                r#"Except rule "source\keep.txt" matched no excluded file"#,
+            ]
+        );
+
+        // The hinted form excludes the file; the `Top` form would not.
+        let wall = r"meshes\archive\wall.nif";
+        let mut fed = RuleHits::new(&given(&[r"**\archive\**"]), &[]);
+        let nested = keys(&[r"**\archive\**"]);
+        assert_eq!(fed.decide(&nested, &[], &[], wall), Decision::Pattern);
+        assert_eq!(fed.exclude[0].files, 1);
+        let top = keys(&[r"archive\**"]);
+        let mut fed = RuleHits::new(&given(&[r"archive\**"]), &[]);
+        assert_eq!(fed.decide(&top, &[], &[], wall), Decision::Keep);
+    }
+
+    #[test]
+    fn a_nested_folder_becomes_top_when_a_later_file_has_it_first() {
+        let rules = keys(&["art"]);
+        let mut hits = RuleHits::new(&given(&["art"]), &[]);
+        hits.decide(&rules, &[], &[], r"meshes\art\a.nif");
+        assert_eq!(hits.exclude[0].folder, Some(FolderAt::Nested));
+        hits.decide(&rules, &[], &[], r"art\b.nif");
+        assert_eq!(hits.exclude[0].folder, Some(FolderAt::Top));
+        hits.decide(&rules, &[], &[], r"meshes\art\c.nif");
+        assert_eq!(hits.exclude[0].folder, Some(FolderAt::Top));
+    }
+
+    #[test]
+    fn hints_come_in_order() {
+        assert_eq!(
+            rule_hint("textures", Some(FolderAt::Top)).as_deref(),
+            Some(r"for a folder, write textures\**")
+        );
+        // A folder hint first, then a full path, then a bracket.
+        assert_eq!(
+            rule_hint("c:[x", Some(FolderAt::Top)).as_deref(),
+            Some(r"for a folder, write c:[x\**")
+        );
+        assert_eq!(
+            rule_hint(r"C:\[x", None).as_deref(),
+            Some("a rule is a path below the folder being packed, not a full path")
+        );
+        assert_eq!(
+            rule_hint("x]", None).as_deref(),
+            Some("only * and ? are wildcards")
+        );
+        assert_eq!(rule_hint("*.psd", None), None);
+    }
 }

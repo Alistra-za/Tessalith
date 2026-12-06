@@ -5,7 +5,8 @@ mod publish;
 mod record;
 
 use crate::archive::{
-    check_exclude, exclude_key, excluded, file_flags, is_texture, stored_by_rule, Mode, Seen,
+    check_exclude, exclude_key, file_flags, is_texture, stored_by_rule, Decision, LeftOut, Mode,
+    RuleHits, Seen,
 };
 use crate::bsa::MAX_ENTRY;
 use crate::bsa_write::{
@@ -300,6 +301,8 @@ pub struct ForeignFile {
 pub struct CreateReport {
     pub pack: PackReport,
     pub replaced: Vec<String>,
+    /// The eligible files the run's rules and picks left out.
+    pub left_out: LeftOut,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -334,8 +337,14 @@ impl CreateReport {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CreateError {
+    /// `warnings` are the rule warnings (`RuleHits::unmatched`); `left_out` counts as `CreateReport::left_out` does.
     #[error("{}", nothing_text(input, loose))]
-    NothingToPack { input: PathBuf, loose: Vec<Loose> },
+    NothingToPack {
+        input: PathBuf,
+        loose: Vec<Loose>,
+        warnings: Vec<String>,
+        left_out: LeftOut,
+    },
     #[error("{}", foreign_text(.0))]
     Foreign(Vec<ForeignFile>),
     #[error("{}", declined_text(.0))]
@@ -680,13 +689,15 @@ pub(crate) enum Recipe {
     Create(Mode),
 }
 
-/// Create's exclude rules, exceptions and picked files, each already checked and keyed (`archive::exclude_key`).
-/// Empty for Pack.
+/// Create's exclude rules, exceptions and picked files, each already checked and keyed (`archive::exclude_key`), and
+/// the rules as given, for the run's warnings. Empty for Pack.
 #[derive(Default)]
 struct Excludes {
     rules: Vec<String>,
     except: Vec<String>,
     files: Vec<String>,
+    given_rules: Vec<String>,
+    given_except: Vec<String>,
 }
 
 /// One run: the fields of `PackOptions` or `CreateOptions`, and the recipe.
@@ -742,6 +753,8 @@ impl Job {
                 rules: rules(&o.exclude)?,
                 except: rules(&o.exclude_except)?,
                 files,
+                given_rules: o.exclude.clone(),
+                given_except: o.exclude_except.clone(),
             },
         })
     }
@@ -1031,7 +1044,7 @@ impl From<TestHooks> for Hooks {
     }
 }
 
-/// Errors from the shared pipeline and from Create's consent and recovery steps.
+/// Errors from the shared pipeline and from Create's own steps: consent, recovery and an empty run.
 #[derive(Debug)]
 enum Stop {
     Pack(PackError),
@@ -1053,7 +1066,7 @@ impl From<PackError> for Stop {
 fn pack_result(r: Result<CreateReport, Stop>) -> Result<PackReport, PackError> {
     r.map(|r| r.pack).map_err(|s| match s {
         Stop::Pack(e) => e,
-        Stop::Create(_) => unreachable!("only Create asks about archives"),
+        Stop::Create(_) => unreachable!("only a Create run makes a Create error"),
     })
 }
 
@@ -1061,9 +1074,6 @@ fn create_result(r: Result<CreateReport, Stop>) -> Result<CreateReport, CreateEr
     match r {
         Ok(report) => Ok(report),
         Err(Stop::Create(e)) => Err(e),
-        Err(Stop::Pack(PackError::NothingToPack { input, loose })) => {
-            Err(CreateError::NothingToPack { input, loose })
-        }
         Err(Stop::Pack(e)) => Err(CreateError::Pack(e)),
     }
 }
@@ -1283,11 +1293,7 @@ fn pack_impl(
     }
     hooks.at(Step::AfterWalk, &dirs.sdc);
     if walk.files.is_empty() {
-        return Err(PackError::NothingToPack {
-            input,
-            loose: walk.loose,
-        }
-        .into());
+        return Err(nothing_to_pack(job.recipe, input, walk));
     }
 
     // Only earlier runs' markers can authorize cleanup before this run claims its staging names.
@@ -1376,11 +1382,7 @@ fn pack_impl(
     }
 
     if fill.packed == 0 {
-        return Err(PackError::NothingToPack {
-            input,
-            loose: walk.loose,
-        }
-        .into());
+        return Err(nothing_to_pack(job.recipe, input, walk));
     }
     let packed_bytes = fill.packed_bytes;
     let mut archives = fill.done;
@@ -1572,7 +1574,8 @@ fn pack_impl(
         }
     };
 
-    let mut warnings = Vec::new();
+    // Rule warnings lead: the person acts on them before rerunning. Pack's lists are empty.
+    let mut warnings = walk.hits.unmatched();
     for (folder, names) in &leftovers {
         warnings.push(format!(
             "kept by an interrupted Pack in {}: {}; check them before deleting",
@@ -1622,7 +1625,26 @@ fn pack_impl(
             warnings,
         },
         replaced: published.replaced,
+        left_out: walk.left_out,
     })
+}
+
+/// The empty-run error: Pack's as it always was; Create's with the rule warnings and the left-out counts.
+fn nothing_to_pack(recipe: Recipe, input: PathBuf, walk: Walk) -> Stop {
+    match recipe {
+        Recipe::Pack => PackError::NothingToPack {
+            input,
+            loose: walk.loose,
+        }
+        .into(),
+        Recipe::Create(_) => CreateError::NothingToPack {
+            input,
+            loose: walk.loose,
+            warnings: walk.hits.unmatched(),
+            left_out: walk.left_out,
+        }
+        .into(),
+    }
 }
 
 type Ask<'a> = dyn FnMut(&[ForeignFile]) -> bool + 'a;
@@ -2325,12 +2347,15 @@ struct Walk {
     /// In fill order (`fill_order`).
     files: Vec<Candidate>,
     loose: Vec<Loose>,
+    /// Create's rule counts over the files `classify` accepted; empty lists for Pack.
+    hits: RuleHits,
+    left_out: LeftOut,
 }
 
-/// Lists `input`: files to pack (by the recipe's `classify`, then Create's exclude rules) and loose files with their
-/// reasons. `_sdc` folders and a destination inside the input are skipped silently, and so are links: the walk does
-/// not go into a linked folder or junction, and a link is never a candidate. `outputs` (the record, when the
-/// destination is the input) names Pack's own files at the top.
+/// Lists `input`: files to pack (by the recipe's `classify`, then Create's exclude rules, counted in `hits` and
+/// `left_out`) and loose files with their reasons. `_sdc` folders and a destination inside the input are skipped
+/// silently, and so are links: the walk does not go into a linked folder or junction, and a link is never a
+/// candidate. `outputs` (the record, when the destination is the input) names Pack's own files at the top.
 fn walk(
     job: &Job,
     input: &Path,
@@ -2343,6 +2368,9 @@ fn walk(
     let dest_key = path_key(dest);
     let mut files = Vec::new();
     let mut loose = Vec::new();
+    let x = &job.excludes;
+    let mut hits = RuleHits::new(&x.given_rules, &x.given_except);
+    let mut left_out = LeftOut::default();
     let entries = walkdir::WalkDir::new(input)
         .sort_by_file_name()
         .into_iter()
@@ -2377,31 +2405,35 @@ fn walk(
         match classify(job.recipe, &rel, input_is_textures, size.len(), max_entry) {
             // A stored name is already its own exclude key (`\`-joined, ASCII-lowercased, checked by `check_name`);
             // the rules run after the walk-time refusals and before any read. Pack's lists are empty.
-            Ok(name)
-                if excluded(
-                    &job.excludes.rules,
-                    &job.excludes.except,
-                    &job.excludes.files,
-                    &name,
-                ) =>
-            {
-                loose.push(Loose {
+            // A stored name is already its own exclude key (`\`-joined, ASCII-lowercased, checked by `check_name`);
+            // the rules run after the walk-time refusals and before any read. Pack's lists are empty.
+            Ok(name) => match hits.decide(&x.rules, &x.except, &x.files, &name) {
+                Decision::Keep => files.push(Candidate {
+                    path: e.into_path(),
                     rel,
-                    reason: LooseReason::Excluded,
-                })
-            }
-            Ok(name) => files.push(Candidate {
-                path: e.into_path(),
-                rel,
-                name,
-                size: size.len(),
-            }),
+                    name,
+                    size: size.len(),
+                }),
+                out => {
+                    if out == Decision::Picked {
+                        left_out.picked += 1;
+                    } else {
+                        left_out.by_pattern += 1;
+                    }
+                    loose.push(Loose {
+                        rel,
+                        reason: LooseReason::Excluded,
+                    })
+                }
+            },
             Err(reason) => loose.push(Loose { rel, reason }),
         }
     }
     Ok(Walk {
         files: fill_order(job.recipe, files, &mut loose),
         loose,
+        hits,
+        left_out,
     })
 }
 

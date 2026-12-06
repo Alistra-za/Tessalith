@@ -431,11 +431,16 @@ pub(crate) fn create_error_text(e: &CreateError) -> (i32, String) {
             text.push_str("\nrun again with --overwrite to replace or remove them");
             (2, text)
         }
-        CreateError::NothingToPack { loose, .. } => {
+        CreateError::NothingToPack {
+            loose, warnings, ..
+        } => {
             let mut text = format!("sdc: {}", shown(&e.to_string()));
             for l in loose {
                 let row = shown(&format!("{} ({})", l.rel.display(), l.reason));
                 let _ = write!(text, "\n  {row}");
+            }
+            for w in warnings {
+                let _ = write!(text, "\nsdc: warning: {}", shown(w));
             }
             (2, text)
         }

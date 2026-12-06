@@ -622,6 +622,8 @@ Packs a folder of any files (meshes, textures, sounds, scripts, interface) into 
 | `--exclude <rule>` | Leave matching files out. Give it more than once. A rule is `*.psd` (a name, `*` and `?` as wildcards, matched on the file's name at any depth), `source\**` (a path below the folder; `**` stands for any number of folders) or one exact path. Upper and lower case are the same. |
 | `--except <rule>` | Pack matching files although an `--exclude` rule matches them. Give it more than once. |
 
+An `--exclude` rule that matches no file, or an `--except` rule that keeps no excluded file, prints a warning that says why, for example that a folder needs `\**`. <!-- D:IM4 -->
+
 Files fill the archives in this order: everything that is not a texture first, then the textures, each in the byte order of its lowercase path. The first archive is `<Name>.bsa`. A texture that doesn't fit the open `<Name>.bsa` goes into `<Name> - Textures.bsa`, and a file that doesn't fit what is open starts `<Name>1.bsa`, then `<Name>1 - Textures.bsa`, `<Name>2.bsa` and so on. The numbered archives need a plugin of their own name to load, so Create writes `<Name>1.esp`, `<Name>2.esp` and so on; `--loader-plugin` adds `<Name>.esp` for the first ones.
 
 LZ4 archives store seven folders as they are: `interface`, `music`, `scripts`, `seq`, `shadersfx`, `sound` and `strings`. The 17 stock game archives keep every file in those folders uncompressed, so Create does the same. Everything else is LZ4. A texture over 256 KiB is stored in independent blocks, as in `sdc pack`.
