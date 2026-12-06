@@ -624,6 +624,8 @@ fn archives_create(_dir: &Path) -> Frame {
     let mut h = harness(AppModel::new(settings(), None, support::session()));
     settle(&mut h, 3);
     sdc_gui::ui::header::set_archives_view(&h.ctx, true);
+    // A frame on the shown page, before any folder is set, so the model counts the page as shown (no walk starts).
+    settle(&mut h, 3);
     let a = &mut h.state_mut().archives;
     a.set_tab(PageTab::Create);
     a.create = CreateDraft {
@@ -635,9 +637,46 @@ fn archives_create(_dir: &Path) -> Frame {
         exclude_files: vec!["textures\\architecture\\stone\\wall_test.dds".into()],
         ..CreateDraft::default()
     };
-    // The folder is a name only: a set count keeps the page from walking a real one.
-    a.set_survey(vfs::archive::Survey::default());
+    // The folder is a name only: a set count keeps the page from walking a real one. `set_survey` rebuilds the rule
+    // rows, so the counts show under their boxes.
+    let hit = |rule: &str, files| vfs::archive::RuleHit {
+        rule: rule.into(),
+        files,
+        folder: None,
+    };
+    a.set_survey(vfs::archive::Survey {
+        eligible: 186,
+        by_pattern: 14,
+        picked: 1,
+        hits: vfs::archive::RuleHits {
+            exclude: vec![hit("*.psd", 3), hit("source\\**", 12)],
+            except: vec![hit("source\\keep.txt", 1)],
+        },
+        ..vfs::archive::Survey::default()
+    });
+    // Asserted before the render, so a wording drift fails here and not in a screenshot nobody reads.
+    let rows = |a: &sdc_gui::model::archives::ArchivesModel, k| {
+        a.rule_rows(k)
+            .iter()
+            .map(|r| r.text.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        rows(a, vfs::archive::RuleKind::Exclude),
+        ["*.psd - 3 files", "source\\** - 12 files"]
+    );
+    assert_eq!(
+        rows(a, vfs::archive::RuleKind::Except),
+        ["source\\keep.txt - 1 file packed anyway"]
+    );
     settle(&mut h, 6);
+    for label in [
+        "*.psd - 3 files",
+        "source\\** - 12 files",
+        "source\\keep.txt - 1 file packed anyway",
+    ] {
+        h.get_by_label(label);
+    }
     // The inner tabs to the Create button, as wide as the fields (`crop` adds 16 px around the rect).
     let tabs = rect_of(&h, "Browse and extract tab");
     let choose = rect_of(&h, "Choose the folder to pack");
