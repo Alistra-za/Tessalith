@@ -27,7 +27,7 @@ Most people should use the [release zip](docs/wiki/Installation.md). Build from 
 | Operating system | Windows, x86-64. The build target is fixed to `x86_64-pc-windows-msvc`. Other platforms are not supported. |
 | Rust | Installed through `rustup`. The repository's `rust-toolchain.toml` pins Rust 1.100.1, the MSVC target, and the `clippy` and `rustfmt` components. |
 | Minimum Rust version | 1.100 for every workspace crate. |
-| C++ compiler | Microsoft Visual C++ Build Tools (MSVC) with C++17 support. The `encoders-sys` crate compiles the ISPC Texture Compressor host code and a small C++ shim. |
+| C++ compiler | Microsoft Visual C++ Build Tools (MSVC) with C++17 support. The `encoders-sys` crate compiles a small C++ shim, which also holds the ISPC Texture Compressor's BC6H host code. |
 | ISPC | Not needed for a normal build. See [ISPC objects](#ispc-objects). |
 
 ### Build steps
@@ -111,7 +111,7 @@ Use this script only to check the vendored objects or to change the ISPC sources
 | `-Update` | off | Copy the rebuilt objects and headers into `vendor\ispc-objs`. |
 | `-Bc7eOnly` | off | With `-Update`, replace only the bc7e objects. |
 
-The script compiles for x86-64 Windows with the three targets, from the repository root with repository-relative paths so the output is reproducible. It reports `MATCH` or `DIFF` for each of the ten files and exits with 0 when every one reports `MATCH`. A vendored object the build does not produce is reported as `EXTRA` and fails the check; `-Update` never deletes one. The ISPC Texture Compressor kernel is compiled with `-DSDC_BC6H_ONLY` (ISPC TC patch 0003, BC6H only), and `build.rs` sets the same symbol for `ispc_texcomp.cpp`.
+The script compiles for x86-64 Windows with the three targets, from the repository root with repository-relative paths so the output is reproducible. It reports `MATCH` or `DIFF` for each of the ten files and exits with 0 when every one reports `MATCH`. A vendored object the build does not produce is reported as `EXTRA` and fails the check; `-Update` never deletes one. The ISPC Texture Compressor kernel is compiled with `-DSDC_BC6H_ONLY` (ISPC TC patch 0003, BC6H only).
 
 #### tools\hash-vendor.ps1
 

@@ -1,10 +1,88 @@
 // C ABI over bc7e (ISPC) and ISPC Texture Compressor for the sdc encoders-sys crate.
 // Parameter structs stay on the C++ side, so Rust never mirrors ISPC struct layouts.
+// Modified by Tessalith on 2026-12-05.
+// Copyright (C) 2026 Tessalith contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include <cstdint>
 #include <cstring>
 #include <mutex>
 #include "bc7e_ispc.h"
 #include "ispc_texcomp.h"
+#include "kernel_ispc.h"
+
+////////////////////////////////////////////////////////////////////////////////
+// Copyright (c) 2016-2019, Intel Corporation
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to
+// deal in the Software without restriction, including without limitation the
+// rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+// sell copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+// FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+// IN THE SOFTWARE.
+////////////////////////////////////////////////////////////////////////////////
+// Moved unchanged by Tessalith from ISPC Texture Compressor's ispc_texcomp.cpp (79ddbc9, README-VENDOR.md):
+// the five BC6H profile builders and CompressBlocksBC6H, with C linkage from ispc_texcomp.h.
+
+void GetProfile_bc6h_veryfast(bc6h_enc_settings* settings)
+{
+    settings->slow_mode = false;
+    settings->fast_mode = true;
+    settings->fastSkipTreshold = 0;
+    settings->refineIterations_1p = 0;
+    settings->refineIterations_2p = 0;
+}
+
+void GetProfile_bc6h_fast(bc6h_enc_settings* settings)
+{
+    settings->slow_mode = false;
+    settings->fast_mode = true;
+    settings->fastSkipTreshold = 2;
+    settings->refineIterations_1p = 0;
+    settings->refineIterations_2p = 1;
+}
+
+void GetProfile_bc6h_basic(bc6h_enc_settings* settings)
+{
+    settings->slow_mode = false;
+    settings->fast_mode = false;
+    settings->fastSkipTreshold = 4;
+    settings->refineIterations_1p = 2;
+    settings->refineIterations_2p = 2;
+}
+
+void GetProfile_bc6h_slow(bc6h_enc_settings* settings)
+{
+    settings->slow_mode = true;
+    settings->fast_mode = false;
+    settings->fastSkipTreshold = 10;
+    settings->refineIterations_1p = 2;
+    settings->refineIterations_2p = 2;
+}
+
+void GetProfile_bc6h_veryslow(bc6h_enc_settings* settings)
+{
+    settings->slow_mode = true;
+    settings->fast_mode = false;
+    settings->fastSkipTreshold = 32;
+    settings->refineIterations_1p = 2;
+    settings->refineIterations_2p = 2;
+}
+
+void CompressBlocksBC6H(const rgba_surface* src, uint8_t* dst, bc6h_enc_settings* settings)
+{
+    ispc::CompressBlocksBC6H_ispc((ispc::rgba_surface*)src, dst, (ispc::bc6h_enc_settings*)settings);
+}
 
 namespace {
 ispc::bc7e_compress_block_params g_bc7[8][2][2];  // [level u0..u6, 7 = sdc_max][perceptual][exact_opaque]
@@ -35,8 +113,8 @@ extern "C" {
 SDC_BC7E_TARGET(sse2)
 SDC_BC7E_TARGET(avx2)
 
-// The texture compressor's per-target BC6H kernels, which ispc_texcomp.cpp's CompressBlocksBC6H reaches through the
-// dispatcher with the same two structs. They need no init.
+// The texture compressor's per-target BC6H kernels, which CompressBlocksBC6H above reaches through the dispatcher
+// with the same two structs. They need no init.
 #define SDC_BC6H_TARGET(t) void CompressBlocksBC6H_ispc_##t(rgba_surface*, uint8_t*, bc6h_enc_settings*);
 SDC_BC6H_TARGET(sse2)
 SDC_BC6H_TARGET(avx2)

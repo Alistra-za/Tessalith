@@ -28,15 +28,11 @@ fn main() {
         // kept so the code generated for the units below (and so the BC6H bytes) does not change.
         .flag("/fp:precise")
         .define("NOMINMAX", None)
-        // sdc patch 0003: the ISPC TC kernel objects hold BC6H only; ispc_texcomp.cpp must not compile the other
-        // wrappers. No other file in this build reads the symbol.
-        .define("SDC_BC6H_ONLY", None)
         .define("NDEBUG", None)
         .include(v.join("ispctc"))
         .include(&bc7e)
         .include(&tc)
-        .file(root.join("shim/sdc_shim.cpp"))
-        .file(v.join("ispctc/ispc_texcomp.cpp"));
+        .file(root.join("shim/sdc_shim.cpp"));
     for s in ["", "_sse2", "_avx2", "_avx512skx"] {
         b.object(bc7e.join(format!("bc7e{s}.obj")));
         b.object(tc.join(format!("kernel{s}.obj")));
