@@ -42,7 +42,7 @@ With a project open, **Tools ▾** holds **PGPatcher JSON editor…**, **Make ma
 
 ![Tools menu with the JSON editor, marker cube, one-export re-encode switch and About.](../img/gui/GUI-Main-Window/tools-menu.png)
 
-**About Tessalith…** shows the copyright, the no-warranty line, the GPL-3.0-or-later licence link and the **Third-party licences** of the BC7 and BC6H forks. The last line links this build's source: **Source for this release** (the tag) or **Source for this build** (the commit); with no revision recorded it reads **Source revision unavailable** as plain text. **Close** and Esc close it, and so does Enter, unless a link has focus: then Enter opens that link.
+**About Tessalith…** shows the copyright, the no-warranty line, the GPL-3.0-or-later licence link and the **Third-party licences** of the BC7 and BC6H forks. The last line links this build's source: **Source for this release** (the tag) or **Source for this build** (the commit); with no revision recorded it reads **Source revision unavailable** as plain text. **Close** and Esc close it, and so does Enter, unless a link has focus: then Enter opens that link. <!-- D:NM7 -->
 
 ### Status line and banner
 
@@ -109,9 +109,9 @@ Tessalith remembers that folder until you quit. The header shows it as **Extract
 
 The page says how many files went where. **Replaced** and **Unchanged** appear when they aren't 0; **Unchanged** counts files already there byte for byte, which Tessalith doesn't touch. **Cancel** stops before the next batch of files ([batch size](CLI-Reference.md#sdc-bsa-extract)); files already written stay, and the result says **Cancelled** when files were left out.
 
-**Not written** lists each file Tessalith kept off your disk, with its reason: an unsafe name, two entries for one path, a link or folder in the way, or a different file already there. The rules are those of `sdc bsa extract`: [what it will not write](CLI-Reference.md#sdc-bsa-extract).
+**Not written** lists each file Tessalith kept off your disk, with its reason, for example an unsafe name, two entries for one path, a link or folder in the way, or a different file already there. The rules are those of `sdc bsa extract`: [what it will not write](CLI-Reference.md#sdc-bsa-extract).
 
-A different file that is already there is never replaced on its own. **Overwrite** (**Overwrite 3 files**, with the count of such rows) replaces exactly the listed ones, from the archive the result came from, and only while each still has the size and time Tessalith saw. While the page shows another archive, or none, a **From** line names that archive. A file whose time can't be read isn't offered; `sdc bsa extract --overwrite` replaces it.
+A different file that is already there is never replaced on its own. **Overwrite** (**Overwrite 3 files**, with the count of such rows) replaces exactly the listed ones, from the archive the result came from, and only while each still has the size and time Tessalith saw. While the page shows another archive, or none, a **From** line above the result names that archive. A file whose time can't be read isn't offered; `sdc bsa extract --overwrite` replaces it.
 
 **Open folder** shows the folder in Explorer. **Close** clears the result so the next extract can start. Closing the window during an extract or a create asks first: **Stop and close** or **Keep going**.
 
