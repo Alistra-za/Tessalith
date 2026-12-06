@@ -26,7 +26,7 @@ if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = 4 }
 
 New-Item -ItemType Directory -Force $Out | Out-Null
 $logs = 'progress', 'fmt', 'clippy-all', 'clippy', 'render3d-alone', 'test', 'avx512', 'render', 'doc-dupes', 'doc-lint', 'doc-markers'
-foreach ($name in $logs) {
+foreach ($name in $logs + @(Get-ChildItem -LiteralPath "$top/tools" -Filter '*.tests.ps1' -File | ForEach-Object { "selftest-$($_.BaseName)" })) {
     $path = Join-Path $Out "$name.txt"
     if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path }
 }
@@ -65,7 +65,15 @@ if ($failed) {
 Step doc-dupes { py -3.13 -I "$top/tools/doc-dupes.py" --root $top }
 Step doc-lint { py -3.13 -I "$top/tools/doc-lint.py" --root $top }
 Step doc-markers { pwsh -NoProfile -File "$top/tools/doc-markers.ps1" -Root $top }
-Step release-notes { pwsh -NoProfile -File "$top/tools/release-notes.tests.ps1" }
-Step package-release { pwsh -NoProfile -File "$top/tools/package-release.tests.ps1" }
+# Every tools/*.tests.ps1 runs the way the GitHub Actions pwsh shell runs a step: dot-sourced in a fresh pwsh, then
+# `exit $LASTEXITCODE` when the variable exists. `pwsh -File` would pass a script whose last command leaves a nonzero
+# $LASTEXITCODE (no final `exit 0`), which fails CI. A self-test that needs a tool this gate does not carry is listed in
+# $needsTools and skipped: regen-ispc.tests.ps1 needs ISPC 1.32.0 (-Ispc), so it is not run here and not in ci.yml.
+$needsTools = 'regen-ispc.tests.ps1'
+foreach ($t in Get-ChildItem -LiteralPath "$top/tools" -Filter '*.tests.ps1' -File | Sort-Object Name) {
+    if ($t.Name -in $needsTools) { Note "$($t.BaseName) skipped (needs a tool this gate does not carry)"; continue } # case-insensitive: file names on Windows
+    $ci = ". '$($t.FullName.Replace("'", "''"))'; if ((Test-Path -LiteralPath variable:\LASTEXITCODE)) { exit `$LASTEXITCODE }"
+    Step "selftest-$($t.BaseName)" { pwsh -NoProfile -Command $ci }.GetNewClosure()
+}
 Note "gate $(if ($failed) { 'FAIL' } else { 'PASS' })"
 exit $(if ($failed) { 1 } else { 0 })
