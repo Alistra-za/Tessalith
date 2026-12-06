@@ -1553,14 +1553,30 @@ fn a_check_in_a_later_also_phase_keys_its_events_with_the_phase_prefix() {
 
 /// Note LY (review r2 I3): a Vanilla copy the export keeps (its file was edited, size and mtime unchanged) is listed once
 /// on the Vanilla phase's `batch_done` line, not twice and not on another phase's. Catches the copy summary's list
-/// added to the run's again, and the row carried on another phase's line.
+/// added to the run's again, and the row carried on another phase's line. The file is under `textures/terrain/`, which
+/// takes no direction weights (R2-2), so its Vanilla twin is a copy (Note NL5).
 #[test]
 fn an_also_copy_refusal_is_one_json_line_row() {
+    const KEY: &str = "textures/terrain/clutter/mug_n.dds";
     let fx = Fx::new();
     fx.pbr_and_plain();
+    let mug = fx.p("in/textures/terrain/clutter/mug_n.png");
+    std::fs::create_dir_all(mug.parent().unwrap()).unwrap();
+    ImageBuffer::from_pixel(16, 16, Rgb([128u8, 128, 255]))
+        .save(&mug)
+        .unwrap();
     fx.project_config("[export]\nalso = [\"vanilla\"]\n");
     assert_eq!(code(&fx.convert_cmd("out", &HI).output().unwrap()), 0);
-    let copy = fx.dds("in Vanilla/textures/clutter/cup_n.dds");
+    let van = fx.dds("in Vanilla");
+    let record = engine::manifest::Manifest::at(&van)
+        .read()
+        .unwrap()
+        .into_values()
+        .find(|entry| entry.output == KEY)
+        .unwrap()
+        .raw;
+    assert!(!record["copied_from"].is_null(), "premise: a copy");
+    let copy = van.join(KEY);
     let mtime = std::fs::metadata(&copy).unwrap().modified().unwrap();
     let mut bytes = std::fs::read(&copy).unwrap();
     let last = bytes.len() - 1;
@@ -1573,7 +1589,7 @@ fn an_also_copy_refusal_is_one_json_line_row() {
         .set_modified(mtime)
         .unwrap();
     ImageBuffer::from_pixel(16, 16, Rgb([100u8, 150, 255]))
-        .save(fx.p("in/textures/clutter/cup_n.png"))
+        .save(&mug)
         .unwrap();
     let o = fx.convert_cmd("out", &HI).output().unwrap();
     let ev = events(&o);
@@ -1586,9 +1602,7 @@ fn an_also_copy_refusal_is_one_json_line_row() {
     // The Vanilla phase's line: the batch of the copy's own skip event.
     let skip = ev
         .iter()
-        .find(|e| {
-            e["kind"] == "file_skipped" && e["job_key"] == "in Vanilla/textures/clutter/cup_n.dds"
-        })
+        .find(|e| e["kind"] == "file_skipped" && e["job_key"] == format!("in Vanilla/{KEY}"))
         .expect("the copy's skip event");
     assert_eq!(carrying[0]["batch"], skip["batch"]);
     let rows = carrying[0]["not_written"].as_array().unwrap();
@@ -1597,7 +1611,7 @@ fn an_also_copy_refusal_is_one_json_line_row() {
         rows[0]["path"]
             .as_str()
             .unwrap()
-            .ends_with("in Vanilla/textures/clutter/cup_n.dds"),
+            .ends_with(&format!("in Vanilla/{KEY}")),
         "{rows:?}"
     );
     assert_eq!(std::fs::read(&copy).unwrap(), bytes, "the edit stays");
