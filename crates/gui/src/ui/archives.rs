@@ -782,8 +782,8 @@ fn created(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>, viewport
                 ui.label(line);
             }
             // Not colour alone: the words say it too.
-            for w in &p.warnings {
-                ui.colored_label(warn, format!("Warning: {w}"));
+            for w in m.warning_rows() {
+                ui.colored_label(warn, w.as_str());
             }
             loose = &p.loose;
         }
@@ -803,14 +803,11 @@ fn created(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>, viewport
             ui.colored_label(error, message.as_str());
         }
         Err(CreateFailure::NothingToPack {
-            message,
-            loose: l,
-            warnings,
-            ..
+            message, loose: l, ..
         }) => {
             ui.colored_label(error, message.as_str());
-            for w in warnings {
-                ui.colored_label(warn, format!("Warning: {w}"));
+            for w in m.warning_rows() {
+                ui.colored_label(warn, w.as_str());
             }
             loose = l;
         }

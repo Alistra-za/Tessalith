@@ -1034,6 +1034,8 @@ pub struct ArchivesModel {
     offered: usize,
     /// Create's question or refusal rows, formatted when they land so frames do no local time conversion.
     foreign_rows: Vec<String>,
+    /// A created result's rule warnings, formatted when it lands.
+    warning_rows: Vec<String>,
     pub(crate) replaced_summary: Option<String>,
     /// The Create tab's fields.
     pub create: CreateDraft,
@@ -1075,6 +1077,12 @@ pub struct ArchivesModel {
     /// Tests: the next survey worker sends once, as the last thing before it returns.
     #[cfg(feature = "test-hooks")]
     pub survey_exited: Option<Sender<()>>,
+    /// Tests: the next survey worker adds one for each directory entry it takes.
+    #[cfg(feature = "test-hooks")]
+    pub survey_reads: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    /// Tests: how many times the rows were built.
+    #[cfg(feature = "test-hooks")]
+    rows_built: u64,
     /// Tests: each open takes the next receiver, and its worker waits for one unit before each message it sends;
     /// a dropped sender ends the worker there.
     #[cfg(feature = "test-hooks")]
@@ -1367,10 +1375,16 @@ impl ArchivesModel {
     /// `SdcApp::ui` says each frame whether the Archives view is on screen; a hidden page stops its survey. A model
     /// that nothing tells counts as shown.
     pub fn page_shown(&mut self, shown: bool) {
-        self.page_hidden = !shown;
-        if !shown {
+        let was_hidden = std::mem::replace(&mut self.page_hidden, !shown);
+        if !shown && !was_hidden {
             self.cancel_survey();
         }
+    }
+
+    /// Tests: how many times the rows were built.
+    #[cfg(feature = "test-hooks")]
+    pub fn rows_built(&self) -> u64 {
+        self.rows_built
     }
 
     /// The survey of the draft as it stands now, never one made for an earlier draft.
@@ -1401,8 +1415,13 @@ impl ArchivesModel {
         self.rule_status.as_ref()
     }
 
-    /// Builds the rows and the status from the check and the survey as they stand.
+    /// The rows and status are a cache of `check`, the survey and `survey_wanted()`: call this after any of them
+    /// changes, and never per frame (a frame reads `rule_rows`).
     fn rebuild_rows(&mut self) {
+        #[cfg(feature = "test-hooks")]
+        {
+            self.rows_built += 1;
+        }
         let (exclude, except, status) = {
             let shown = self.survey_shown();
             let hits = |k: RuleKind| match &shown {
@@ -1576,9 +1595,12 @@ impl ArchivesModel {
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
         let (tx, rx) = std::sync::mpsc::channel();
+        #[cfg(feature = "test-hooks")]
+        let reads = self.survey_reads.take();
         let work = move || {
             let mut hold = hold;
-            let r = vfs::archive::survey(&opts, &|| stop.load(Ordering::Relaxed), &mut |n| {
+            let cancelled = || stop.load(Ordering::Relaxed);
+            let mut progress = |n| {
                 let _ = tx.send(SurveyMsg::Progress(n));
                 if let Some(h) = hold.take() {
                     loop {
@@ -1589,18 +1611,29 @@ impl ArchivesModel {
                         }
                     }
                 }
-            });
+            };
+            #[cfg(feature = "test-hooks")]
+            let r = match reads {
+                Some(reads) => {
+                    vfs::pack::survey_with_hooks(&opts, &cancelled, &mut progress, &mut |_| {
+                        reads.fetch_add(1, Ordering::Relaxed);
+                    })
+                }
+                None => vfs::archive::survey(&opts, &cancelled, &mut progress),
+            };
+            #[cfg(not(feature = "test-hooks"))]
+            let r = vfs::archive::survey(&opts, &cancelled, &mut progress);
             let _ = tx.send(SurveyMsg::Done(r.map_err(|e| e.to_string())));
             if let Some(x) = exited {
                 let _ = x.send(());
             }
         };
-        self.surveys_started += 1;
         let state = match std::thread::Builder::new()
             .name("archive-survey".into())
             .spawn(work)
         {
             Ok(handle) => {
+                self.surveys_started += 1;
                 self.survey_job = Some(SurveyJob { cancel, rx, handle });
                 SurveyState::Counting(0)
             }
@@ -2253,6 +2286,14 @@ impl ArchivesModel {
         }
     }
 
+    /// The result's rule warnings as drawn (`Warning: {w}`), formatted when the result landed.
+    pub fn warning_rows(&self) -> &[String] {
+        match self.job {
+            Job::Created { .. } => &self.warning_rows,
+            _ => &[],
+        }
+    }
+
     /// How many files the result's Overwrite replaces; 0 hides it.
     pub fn offered(&self) -> usize {
         match self.job {
@@ -2394,6 +2435,18 @@ impl ArchivesModel {
                 Some(format!("Replaced: {}", report.replaced.join(", ")))
             }
             _ => None,
+        };
+        self.warning_rows = match &result {
+            Ok(r) => r
+                .pack
+                .warnings
+                .iter()
+                .map(|w| format!("Warning: {w}"))
+                .collect(),
+            Err(CreateFailure::NothingToPack { warnings, .. }) => {
+                warnings.iter().map(|w| format!("Warning: {w}")).collect()
+            }
+            Err(_) => Vec::new(),
         };
         self.foreign_rows = match &result {
             Err(CreateFailure::Foreign(files)) => files.iter().map(foreign_text).collect(),

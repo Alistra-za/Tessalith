@@ -3568,6 +3568,8 @@ fn dropping_the_page_while_counting_joins_the_survey() {
     m.create.exclude_text = "*.psd".into();
     m.hold_survey = Some(hold);
     m.survey_exited = Some(exited);
+    let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    m.survey_reads = Some(reads.clone());
     let end = Instant::now() + Duration::from_secs(30);
     // Held after its first progress call, 256 entries into the walk.
     while !matches!(m.survey_shown(), SurveyShown::Counting(256)) {
@@ -3576,6 +3578,8 @@ fn dropping_the_page_while_counting_joins_the_survey() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(exit.try_recv().is_err(), "premise: the worker is mid-walk");
+    let held_at = reads.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(held_at, 256, "premise: held after 256 entries");
     let (done, dropped) = channel();
     std::thread::spawn(move || {
         drop(m);
@@ -3588,6 +3592,8 @@ fn dropping_the_page_while_counting_joins_the_survey() {
         exit.try_recv().is_ok(),
         "the worker ended before the join returned"
     );
+    // The stop flag reached the walk: no entry was read after the drop began.
+    assert_eq!(reads.load(std::sync::atomic::Ordering::Relaxed), held_at);
 }
 
 // ---- Note IM8: each rule's count under its box, and the run's diagnostics ----
@@ -3743,9 +3749,106 @@ fn the_result_keeps_the_runs_diagnostics() {
             warnings, left_out, ..
         } => {
             assert!(warnings.iter().any(|w| w == warning), "{warnings:?}");
-            assert!(left_out.by_pattern > 0, "{left_out:?}");
+            assert_eq!(
+                *left_out,
+                LeftOut {
+                    by_pattern: 6,
+                    picked: 0
+                }
+            );
         }
         e => panic!("want nothing to pack, got {e:?}"),
     }
     h.get_by_label(&format!("Warning: {warning}"));
+    // The draft changes while the failure shows: the failure does not.
+    {
+        let c = &mut h.state_mut().create;
+        c.exclude_text.clear();
+        c.exclude_files = vec!["meshes\\arch\\wall.nif".into()];
+    }
+    h.run_steps(3);
+    match create_err(h.state()) {
+        CreateFailure::NothingToPack {
+            warnings, left_out, ..
+        } => {
+            assert!(warnings.iter().any(|w| w == warning), "{warnings:?}");
+            assert_eq!(
+                *left_out,
+                LeftOut {
+                    by_pattern: 6,
+                    picked: 0
+                }
+            );
+        }
+        e => panic!("want nothing to pack, got {e:?}"),
+    }
+    h.get_by_label(&format!("Warning: {warning}"));
+}
+
+#[test]
+fn the_count_status_says_counting_and_failing() {
+    let fx = Fx::new();
+    let input = rules_mod(&fx);
+    let (mut h, _) = create_tab(&fx, &input);
+    let (_release, hold) = channel();
+    h.state_mut().hold_survey = Some(hold);
+    h.state_mut().create.exclude_text = "*.psd".into();
+    wait(&mut h, "the held count", counting_started);
+    let SurveyShown::Counting(n) = h.state().survey_shown() else {
+        unreachable!("counting_started saw it")
+    };
+    let want = format!("Counting the files… {n}");
+    let s = h.state().rule_status().expect("a status while counting");
+    assert_eq!((s.text.as_str(), s.warn), (want.as_str(), false));
+    h.get_by_label(&want);
+    // A folder that cannot be read.
+    let fx = Fx::new();
+    let input = rules_mod(&fx);
+    let (mut h, _) = create_tab(&fx, &input);
+    std::fs::remove_dir_all(&input).unwrap();
+    h.state_mut().create.exclude_text = "*.psd".into();
+    wait(&mut h, "the failed count", |m| {
+        matches!(m.survey_shown(), SurveyShown::Failed(_))
+    });
+    let SurveyShown::Failed(e) = h.state().survey_shown() else {
+        unreachable!()
+    };
+    let want = format!("Could not count the files: {e}");
+    let s = h.state().rule_status().expect("a status after a failure");
+    assert_eq!((s.text.as_str(), s.warn), (want.as_str(), true));
+    h.get_by_label(&want);
+}
+
+#[test]
+fn an_unchanged_hidden_page_builds_no_rows() {
+    let fx = Fx::new();
+    let (mut h, _) = create_tab(&fx, &rules_mod(&fx));
+    h.state_mut().create.exclude_text = "*.psd\n..\\x".into();
+    wait(&mut h, "the count", ready);
+    h.state_mut().page_shown(false);
+    h.run_steps(2);
+    let built = h.state().rows_built();
+    for _ in 0..3 {
+        h.state_mut().page_shown(false);
+        h.run_steps(1);
+    }
+    assert_eq!(h.state().rows_built(), built);
+}
+
+/// A result of an earlier rule text never shows for the edited one, even before the next poll.
+#[test]
+fn a_ready_count_is_gone_the_moment_the_rules_change() {
+    let fx = Fx::new();
+    let (mut h, _) = create_tab(&fx, &counted(&fx));
+    h.state_mut().create.exclude_text = "*.psd".into();
+    wait(&mut h, "the count", |m| exclude_hits(m).is_some());
+    assert_eq!(
+        exclude_hits(h.state()),
+        Some(vec![("*.psd".to_string(), 1)])
+    );
+    h.state_mut().create.exclude_text = "*.nif".into();
+    assert!(
+        !matches!(h.state().survey_shown(), SurveyShown::Ready(_)),
+        "the *.psd count shows for *.nif"
+    );
 }
