@@ -110,7 +110,7 @@ $names = @($cfgs | ForEach-Object { $_.name })
 foreach ($n in $names) { if ($n -isnot [string] -or $n -cnotmatch '^[a-z0-9_-]{1,32}\z' -or $n -ceq 'ref') { throw "bad configuration name: '$n'" } }
 if (@($names | Sort-Object -Unique).Count -ne $names.Count) { throw "duplicate configuration name in $Configs" }
 if ($Baseline) {
-    if ($names -notcontains $Baseline) { throw "baseline $Baseline is not a configuration" }
+    if ($names -cnotcontains $Baseline) { throw "baseline $Baseline is not a configuration" }
     $Baseline = @($names | Where-Object { $_ -eq $Baseline })[0]   # the configuration's own spelling, whatever case was typed
 }
 
@@ -178,7 +178,7 @@ foreach ($p in $convertPlans) {
     Invoke-WithEnv @{ APPDATA = $appdata } {
         & $Sdc @($p.Args) *> $p.Log
     }
-    if ($LASTEXITCODE -notin 0, 1, 4) { throw "convert $($p.Name) exited ${LASTEXITCODE}: see $($p.Log)" }
+    if ($LASTEXITCODE -notin 0, 1, 4) { throw "convert $($p.Name) exited ${LASTEXITCODE}: see $($p.Log)" }  # case-insensitive: integers
     Write-Output "  exit $LASTEXITCODE"
 }
 

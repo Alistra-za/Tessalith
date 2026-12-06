@@ -34,7 +34,7 @@ if ($Accept) {
         $row = $rows | Where-Object { $_.id -eq $id } | Select-Object -First 1
         if (-not $row) { "${id}: not in $From\summary.tsv"; continue }
         if ($row.status -eq 'unchanged') { "${id}: unchanged: committed bytes kept"; continue }
-        if ($row.status -notin 'changed', 'size', 'new') { "${id}: $($row.status), not accepted"; continue }
+        if ($row.status -cnotin 'changed', 'size', 'new') { "${id}: $($row.status), not accepted"; continue }
         $dst = Join-Path $root "docs\img\gui\$($row.page)\$id.png"
         New-Item -ItemType Directory -Force (Split-Path $dst -Parent) | Out-Null
         Copy-Item (Join-Path $From "$($row.page)\$id.png") $dst -Force
