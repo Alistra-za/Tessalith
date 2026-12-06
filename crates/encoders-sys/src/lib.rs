@@ -32,8 +32,10 @@ pub struct Versions {
     pub bc7enc_rdo: &'static str,
     pub ispctc: &'static str,
     pub ispc: &'static str,
+    /// bc7e patch 0001's name (`0001-exact-opaque-alpha`), frozen: the name half of the manifest's `bc7e_patch` tag,
+    /// which every record carries.
     pub bc7e_patch: Option<&'static str>,
-    /// bc7e patch 0005 (`0005-bc7e-fixes`), which changes BC7 bytes; the engine tags BC7 records with it (Note LR).
+    /// bc7e patch 0005's name (`0005-bc7e-fixes`), frozen: the name half of the BC7-only `bc7e_fixes` tag (Note LR).
     pub bc7e_fixes: Option<&'static str>,
     /// The sdc patches of rgbcx (BC4 palette rounded to nearest, M6 Track D; BC4 block search; BC1 dual; BC3 alpha guard cutoff in `mode_flag` bits 8..15; BC1 1-bit alpha; BC1 perceptual weights), which `bcenc` ports; README-VENDOR.md. The C++ left the build after commit e2423519; the name stays, as the manifest tag's.
     pub rgbcx_patch: Option<&'static str>,

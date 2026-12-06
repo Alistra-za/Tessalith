@@ -327,21 +327,21 @@ fn encoder_versions_come_from_the_encoders_crate() {
         (e.bc7enc_rdo.as_str(), e.ispctc.as_str(), e.ispc.as_str()),
         (v.bc7enc_rdo, v.ispctc, v.ispc)
     );
-    let patch = e.bc7e_patch.expect("the vendored bc7e is patched");
-    let hash = sha256_file(std::path::Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../encoders-sys/vendor/bc7e/patches/0001-exact-opaque-alpha.patch"
-    )))
-    .unwrap();
-    assert_eq!(patch, format!("{}@sha256:{hash}", v.bc7e_patch.unwrap()));
-    // The BC7-only tag hashes the whole patch 0005 file (Note LR).
-    let fixes = e.bc7e_fixes.expect("the vendored bc7e carries patch 0005");
-    let hash = sha256_file(std::path::Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../encoders-sys/vendor/bc7e/patches/0005-bc7e-fixes.patch"
-    )))
-    .unwrap();
-    assert_eq!(fixes, format!("{}@sha256:{hash}", v.bc7e_fixes.unwrap()));
+    // The two bc7e tags are frozen: the patch files' names and raw SHA-256 (the BC7-only tag's file hashed whole,
+    // Note LR). The written `encoders` object is the one in a record the vendor-fork cut's `sdc` wrote, typed here.
+    assert_eq!(v.bc7e_patch, Some("0001-exact-opaque-alpha"));
+    assert_eq!(v.bc7e_fixes, Some("0005-bc7e-fixes"));
+    assert_eq!(
+        serde_json::to_value(&e).unwrap(),
+        serde_json::json!({
+            "bc7enc_rdo": "b943862",
+            "ispctc": "79ddbc9",
+            "ispc": "1.32.0",
+            "bc7e_patch": "0001-exact-opaque-alpha@sha256:a15f9db48ec502a0fefb0d93a40b7e9e704f099fc2a0e94fb1d136c57b3809d4",
+            "rgbcx_patch": "bc4-round-to-nearest+bc4-search+bc1-dual+bc4-guard-cut+bc1-alpha+bc1-perceptual@sha256:14b2900111525b03f1fec6c3d1ae2df6e0024ab34818e3da6dd9dc035f963135",
+            "bc7e_fixes": "0005-bc7e-fixes@sha256:09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740d",
+        })
+    );
     // A manifest from before the rgbcx BC4 round-to-nearest patch must not match, so its BC3/BC4/BC5 re-encode.
     // The tag's hash is the SHA-256 of the patched rgbcx.h and rgbcx.cpp (T13), frozen when the C++ left the build
     // after commit e2423519 (`manifest::RGBCX_DIGEST`), so it stays this literal.
