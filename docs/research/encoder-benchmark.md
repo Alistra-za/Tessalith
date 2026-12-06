@@ -318,6 +318,42 @@ Mean angle with the stored Z in round 3 (100 images), sign flipped so + favours 
 
 NVTT Production is slightly better than bc7e on BC7 normals, on angle and on height. On the height channel (alpha), SSIM ×10³ −4.16 (9/91) and VIF ×10² −0.62 (23/77) agree with PSNR.
 
+#### Tessalith 3.4 at Max against the bench (2026-12-06, Note NL)
+
+Tessalith 3.4.0 at `38afeaf35`, with the [A1 direction weights](bc7e-tuning.md#direction-aware-weights-for-normal-maps-a1-2026-12-06-note-nl), effort Max. It encoded the same 100 normal maps (`normal_real`, rounds 2 and 3), and every other row is that encoder's stored bench file. Each angle is between the source normal and the decoded one, both renormalised, at mip 0:
+- BC7 is read from its stored XYZ, as Community Shaders reads a BC7 `_n`.
+- BC5 rebuilds Z from X and Y.
+
+angle-dB is −20·log10 of a row's pooled mean angle over NVTT Production's, so higher means less error. The intervals resample material families, as round 3's do.
+
+![Bar chart of angle-dB against NVTT 3 BC7 Production for 18 encoder rows, best at the top. Tessalith Max BC5 leads at +4.60 dB, Tessalith Max BC7 is second at +1.88 dB and its raw-input row third at +1.22 dB. The other BC7 encoders sit between −0.08 and −3.00 dB, the other BC5 encoders between −0.54 and −1.21 dB.](../img/research/a1-normals/normals-angle-db.svg)
+
+| Rank | Format | Encoder and setting | angle-dB [95% CI] | Pooled mean angle | Pooled p99 angle |
+|---:|---|---|---|---:|---:|
+| 1 | BC5 | **Tessalith Max** | +4.60 [+3.87, +5.32] | 1.020° | 5.11° |
+| 2 | BC7 | **Tessalith Max (A1)** | +1.88 [+1.39, +2.43] | 1.395° | 7.76° |
+| 3 | BC7 | **Tessalith Max (A1), raw input vectors** | +1.22 [+0.91, +1.58] | 1.505° | 8.92° |
+| 4 | BC7 | NVTT 3 Production | 0 (reference) | 1.733° | 10.40° |
+| 5 | BC7 | Tessalith Max, 2026-10-31 bench build, raw input | −0.08 [−0.10, −0.07] | 1.749° | 10.53° |
+| 6 | BC7 | bc7e u6 | −0.25 [−0.31, −0.20] | 1.784° | 10.63° |
+| 7 | BC7 | bc7e u5 | −0.30 [−0.36, −0.26] | 1.794° | 10.71° |
+| 8 | BC7 | ISPC slow | −0.40 [−0.45, −0.36] | 1.814° | 10.63° |
+| 9 | BC5 | rgbcx `-hr10` | −0.54 [−1.68, +0.80] | 1.843° | 17.15° |
+| 10 | BC5 | rgbcx | −0.57 [−1.70, +0.76] | 1.851° | 17.14° |
+| 11 | BC5 | Compressonator | −0.75 [−1.84, +0.49] | 1.889° | 17.16° |
+| 12 | BC5 | NVTT 3 `-highest` | −0.86 [−1.93, +0.37] | 1.913° | 17.46° |
+| 13 | BC5 | Tessalith Default, 2026-11-01 bench build, raw input | −0.89 [−1.95, +0.33] | 1.919° | 17.34° |
+| 14 | BC5 | ISPC | −1.21 [−2.21, −0.08] | 1.991° | 17.43° |
+| 15 | BC5 | texconv | −1.21 [−2.21, −0.11] | 1.992° | 17.28° |
+| 16 | BC7 | bc7e u6 perceptual | −1.87 [−2.26, −1.45] | 2.148° | 13.38° |
+| 17 | BC7 | texconv CPU `-bc x` | −2.16 [−2.46, −1.87] | 2.222° | 12.62° |
+| 18 | BC7 | texconv GPU | −3.00 [−3.25, −2.78] | 2.449° | 15.11° |
+
+- **Most of Tessalith's lead is the renormalise step, not the block encoder.** Many ambientCG maps aren't unit length: rebuilding Z from a source's own X and Y already misses by 1.40° on average. Tessalith stores unit vectors at mip 0 by default (`mips.normal_base = renormalize`), while the other encoders got the raw PNGs. NVTT's `-normal` flag scores the same as without it on the 7 round-2 maps where it was run. With `mips.normal_base = keep`, the raw-input row, Tessalith's BC7 still leads NVTT Production by 1.22 dB.
+- **A1 itself is worth +0.15 dB [+0.12, +0.18]** (97 of 100 maps), against the same build with the weights off. The rest of the gap between the raw-input row and the 2026-10-31 build is not split here. The two bench-build rows are [`bc7e_max`](#bc7-at-the-max-level-2026-10-31) and [`sdc_bc5_rounded`](#bc3-bc4-and-bc5-tessaliths-encoder-against-the-others), which encoded the raw PNGs.
+- **On the 48 near-unit maps** (their own Z-rebuild error is under 0.5°), Tessalith's BC5 is 3rd. It is −0.31 dB [−0.80, +0.21] against rgbcx `-hr10` and better on 17 of 48 maps, though its 99th percentile is lower (2.38° against 3.52°). Its BC7 is still the best BC7 there, +1.40 dB [+0.95, +1.93] over NVTT Production.
+- **This run took the AVX-512 kernels.** BC7 bytes differ on an AVX2 CPU ([Note HZ](avx512-ispc.md)); the A1 gain was measured on both.
+
 ### Perceptual mode
 
 - bc7e's perceptual mode measures error in a scaled YCbCr space (default weights Y 128, Cr 64, Cb 16, A 256) and also skips modes 4 and 5 on opaque blocks.
@@ -607,6 +643,7 @@ Round 3, n = 100, angular error with Z rebuilt (+ means A has less error). Last 
 - **When the shader rebuilds Z, BC5 is the better normal format** at the same 8 bits per texel. BC5 gives X and Y two independent channels; BC7 shares endpoints across X, Y and Z.
 - Round 2 had compared BC7's stored Z with BC5's rebuilt Z. That method is biased, because many ambientCG normal maps are not unit length: rebuilding Z from the source's own XY already differs by 0.43° on average for the round-2 maps and 1.47° for the new ones. The fair test rebuilds Z for both. Scored the round-2 way, the round 3 pair is a tie (+0.10°); with Z rebuilt for both, BC5 leads on the mean angle and on the 99th percentile above.
 - **Skyrim's shaders do not rebuild Z.** They read the blue channel directly, so the BC5 result does not apply to a Skyrim `_n` ([Skyrim texture rules](design-overview.md#skyrim-texture-rules)).
+- Tessalith 3.4's BC5 at Max against these encoders is in [Tessalith 3.4 at Max against the bench](#tessalith-34-at-max-against-the-bench-2026-12-06-note-nl): first on all 100 maps, third on the near-unit ones.
 
 ### BC3, BC4 and BC5: Tessalith's encoder against the others
 

@@ -775,6 +775,8 @@ AVX-512 reports the same picture where it was scored: `pbr_normal` L3 -0.251 dB,
 
 `bake_mid` is the owner-bake class that runs as `pbr_normal`; it passes every effort and admits `pbr_normal`. `normal` with alpha removed encodes in effect like `pbr_normal`, so the owner called its own measurement redundant (A1-C22) and kept it admitted. The three rows above are that measurement anyway: 40 normal maps with alpha forced to 255.
 
+The shipped Max against the other encoders on the bench's 100 normal maps: [Tessalith 3.4 at Max against the bench](encoder-benchmark.md#tessalith-34-at-max-against-the-bench-2026-12-06-note-nl).
+
 ### Normal maps with specular in alpha stay stock
 
 `normal` with data alpha (`n_spec`) loses on all nine of its cells (three efforts at stock alpha, six alpha weights at Default): the angle gets worse on most files while alpha PSNR rises. Both tuple variants failed them.
