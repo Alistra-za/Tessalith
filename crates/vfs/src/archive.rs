@@ -10,7 +10,8 @@ mod extract;
 mod rules;
 pub use crate::pack::Progress;
 pub use crate::pack::{
-    create, CreateError, CreateOptions, CreateReport, ForeignFile, ForeignWhy, OldFile, OldState,
+    create, survey, CreateError, CreateOptions, CreateReport, ForeignFile, ForeignWhy, OldFile,
+    OldState, Survey,
 };
 pub use extract::*;
 pub use rules::*;

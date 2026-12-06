@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use vfs::archive::{
     check_exclude, create, exclude_key, excluded, stored_by_rule, Archive, CreateError,
-    CreateOptions, CreateReport, ForeignFile, ForeignWhy, Mode, OldFile, OldState,
+    CreateOptions, CreateReport, ForeignFile, ForeignWhy, LeftOut, Mode, OldFile, OldState,
 };
 use vfs::bsa_hash::file_hash;
 use vfs::bsa_write::{Body, Entry, Layout, NameError, Tally};
@@ -281,6 +281,7 @@ fn everything_fits_in_one_archive() {
     let nothing = CreateReport {
         pack: Default::default(),
         replaced: Vec::new(),
+        left_out: LeftOut::default(),
     };
     assert_eq!(nothing.saving_line(), None);
     let r = report.pack;
@@ -914,7 +915,7 @@ fn nothing_to_pack() {
     std::fs::write(fx.input.join("readme.txt"), b"hello").unwrap();
     let e = run(&fx.opts()).unwrap_err();
     match &e {
-        CreateError::NothingToPack { input, loose } => {
+        CreateError::NothingToPack { input, loose, .. } => {
             assert_eq!(input, &fx.input);
             assert_eq!(rows(loose), [("readme.txt".into(), LooseReason::AtRoot)]);
         }
@@ -952,6 +953,97 @@ fn one_file_over_the_limit_is_too_big() {
     }
     assert!(listing(&fx.dest).is_empty());
     assert!(temps(&fx.dest).is_empty());
+}
+
+#[test]
+fn a_file_over_the_cap_says_what_to_do() {
+    let fx = Fx::new();
+    fx.add(r"textures\big0.dds", &noise(300_000, 1));
+    let mut o = fx.opts();
+    o.max_size = 107_374;
+    let text = run(&o).unwrap_err().to_string();
+    assert!(text.starts_with(r"textures\big0.dds needs "), "{text}");
+    assert!(
+        text.contains(
+            " on its own, more than the largest archive allowed (104.9 KiB). No archive was written."
+        ),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("Raise the largest archive size or leave that file out."),
+        "{text}"
+    );
+    assert!(!text.contains("-byte"), "{text}");
+}
+
+/// Three textures where the cap that fits the failed layout moves the last one into a textures archive, which embeds
+/// its name: the size the error recommends must hold it there too.
+fn trap_fixture(fx: &Fx) {
+    fx.add(r"textures\a.dds", &noise(240_000, 1));
+    fx.add(r"textures\b.dds", &noise(240_000, 2));
+    fx.add(r"textures\c.dds", &noise(751_461, 3));
+}
+
+#[test]
+fn the_recommended_cap_holds_a_texture_that_moves_to_a_textures_archive() {
+    let fx = Fx::new();
+    trap_fixture(&fx);
+    let mut o = fx.opts();
+    o.max_size = 322_123;
+    let Err(CreateError::Pack(PackError::TooBig { name, packed, .. })) = run(&o) else {
+        panic!("want TooBig");
+    };
+    assert_eq!(name, r"textures\c.dds");
+    o.max_size = packed;
+    assert!(
+        matches!(run(&o), Err(CreateError::Pack(PackError::TooBig { .. }))),
+        "the layout's own figure must fail again here, or this fixture proves nothing"
+    );
+    o.max_size = vfs::pack::too_big_needs(&name, packed);
+    run(&o).unwrap();
+    assert!(fx.dest.join("X - Textures.bsa").is_file());
+}
+
+/// Every file under `dir`, `_sdc` included, by relative path.
+fn whole_tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    walkdir::WalkDir::new(dir)
+        .into_iter()
+        .map(|e| e.unwrap())
+        .filter(|e| e.file_type().is_file())
+        .map(|e| {
+            let rel = e.path().strip_prefix(dir).unwrap().display().to_string();
+            (rel, std::fs::read(e.path()).unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn a_too_big_run_after_consent_changes_nothing() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\a.nif", &noise(500, 1));
+    run(&fx.opts()).unwrap();
+    let before = whole_tree(&fx.dest);
+    let record = std::fs::read(fx.record_path()).unwrap();
+    // New mesh bytes, so an early install of the closed archive would change X.bsa.
+    fx.add(r"meshes\a\a.nif", &noise(500, 9));
+    fx.add(r"textures\big0.dds", &noise(300_000, 2));
+    let mut o = fx.opts();
+    o.max_size = 107_374;
+    let mut asked = 0;
+    let result = ask_with(&o, TestHooks::default(), &mut |_| {
+        asked += 1;
+        true
+    });
+    assert_eq!(asked, 1, "the recorded X.bsa must be asked about");
+    assert!(
+        matches!(result, Err(CreateError::Pack(PackError::TooBig { .. }))),
+        "{result:?}"
+    );
+    assert_eq!(whole_tree(&fx.dest), before);
+    assert_eq!(std::fs::read(fx.record_path()).unwrap(), record);
+    assert!(std::fs::read_dir(fx.dest.join(r"_sdc\displaced"))
+        .map(|mut d| d.next().is_none())
+        .unwrap_or(true));
 }
 
 #[test]
@@ -1814,6 +1906,485 @@ fn a_picked_file_stays_out_even_when_an_exception_matches() {
     assert_eq!(
         swfs_packed(&fx, 0, &[], &["*.swf"], &[r"interface\keep.swf"]),
         (false, true)
+    );
+}
+
+/// The shape of the `archives` driver fixture's `pack\mixed`: 9 eligible files (textures 3, source 2, then meshes,
+/// sound, scripts and interface 1 each), a non-ASCII name and `readme.txt` at the root.
+fn mixed_folder(fx: &Fx) {
+    for (i, n) in [
+        r"meshes\arch\wall.nif",
+        r"textures\arch\wall.dds",
+        r"textures\arch\wall_n.dds",
+        "textures\\arch\\\u{dc}n\u{ef}c\u{f6}d\u{e9}.dds",
+        r"textures\notes.psd",
+        r"sound\fx\hit.wav",
+        r"scripts\a.pex",
+        r"interface\thismodsupports.json",
+        r"source\art.psd",
+        r"source\keep.txt",
+        "readme.txt",
+    ]
+    .iter()
+    .enumerate()
+    {
+        fx.add(n, &noise(100 + 10 * i, 60 + i as u64));
+    }
+}
+
+fn mixed_with(exclude: &[&str], except: &[&str]) -> (Fx, CreateOptions) {
+    let fx = Fx::new();
+    mixed_folder(&fx);
+    let mut o = fx.opts();
+    o.exclude = strs(exclude);
+    o.exclude_except = strs(except);
+    (fx, o)
+}
+
+const TEXTURES_WARNING: &str =
+    r#"Exclude rule "textures" matched no file in a sub-folder; for a folder, write textures\**"#;
+const ZZZ_WARNING: &str = r#"Exclude rule "zzz" matched no file in a sub-folder"#;
+
+#[test]
+fn rule_warnings_lead_and_the_run_leaves_out_what_it_says() {
+    let (_fx, o) = mixed_with(&["*.psd", r"source\**", "textures"], &[r"source\keep.txt"]);
+    let r = run(&o).unwrap();
+    // The exception saved `source\keep.txt`, so it has no warning.
+    assert_eq!(
+        r.pack.warnings,
+        [
+            TEXTURES_WARNING,
+            "these archives load only beside a plugin named X.esp, .esm or .esl"
+        ]
+    );
+    let out: Vec<(String, LooseReason)> = rows(&r.pack.loose)
+        .into_iter()
+        .filter(|(_, why)| *why == LooseReason::Excluded)
+        .collect();
+    assert_eq!(
+        out,
+        excluded_rows(&[r"source\art.psd", r"textures\notes.psd"])
+    );
+    assert_eq!(
+        r.left_out,
+        LeftOut {
+            by_pattern: 2,
+            picked: 0
+        }
+    );
+}
+
+#[test]
+fn picked_files_are_counted_apart_from_pattern_ones() {
+    let (_fx, mut o) = mixed_with(&["*.psd"], &[]);
+    o.exclude_files = strs(&[r"scripts\a.pex", r"source\art.psd"]);
+    let r = run(&o).unwrap();
+    assert_eq!(
+        r.left_out,
+        LeftOut {
+            by_pattern: 1,
+            picked: 2
+        }
+    );
+}
+
+#[test]
+fn a_rule_that_matches_nothing_is_a_warning() {
+    let (_fx, o) = mixed_with(&["textures", r"C:\abs", "[bad"], &[]);
+    let r = run(&o).unwrap();
+    let first: Vec<&str> = r.pack.warnings.iter().take(3).map(String::as_str).collect();
+    assert_eq!(
+        first,
+        [
+            TEXTURES_WARNING,
+            r#"Exclude rule "C:\abs" matched no file in a sub-folder; a rule is a path below the folder being packed, not a full path"#,
+            r#"Exclude rule "[bad" matched no file in a sub-folder; only * and ? are wildcards"#,
+        ],
+        "{:?}",
+        r.pack.warnings
+    );
+}
+
+#[test]
+fn an_except_rule_that_saves_nothing_is_a_warning() {
+    let (_fx, o) = mixed_with(&["*.psd"], &["*.json"]);
+    let r = run(&o).unwrap();
+    assert!(
+        r.pack
+            .warnings
+            .iter()
+            .any(|w| w == r#"Except rule "*.json" matched no excluded file"#),
+        "{:?}",
+        r.pack.warnings
+    );
+}
+
+#[test]
+fn an_except_hint_names_the_folder_of_an_excluded_file() {
+    let fx = Fx::new();
+    fx.add(r"textures\wall.dds", &noise(300, 1));
+    fx.add(r"meshes\textures\art.psd", &noise(300, 2));
+    let mut o = fx.opts();
+    o.exclude = strs(&["*.psd"]);
+    o.exclude_except = strs(&["textures"]);
+    let r = run(&o).unwrap().pack;
+    assert!(
+        r.warnings.iter().any(|w| w
+            == r#"Except rule "textures" matched no excluded file; for a folder, write **\textures\**"#),
+        "{:?}",
+        r.warnings
+    );
+    // The hinted rule saves the file.
+    o.dest = fx.root.join("out2");
+    o.exclude_except = strs(&[r"**\textures\**"]);
+    let r = run(&o).unwrap().pack;
+    assert!(
+        !r.warnings.iter().any(|w| w.starts_with("Except rule")),
+        "{:?}",
+        r.warnings
+    );
+    assert!(members(&o.dest.join("X.bsa")).contains(&r"meshes\textures\art.psd".to_string()));
+}
+
+#[test]
+fn an_all_excluded_run_still_names_the_unmatched_rule() {
+    let (_fx, o) = mixed_with(&["**", "zzz"], &[]);
+    match run(&o).unwrap_err() {
+        CreateError::NothingToPack {
+            warnings, left_out, ..
+        } => {
+            assert_eq!(warnings, [ZZZ_WARNING]);
+            assert_eq!(
+                left_out,
+                LeftOut {
+                    by_pattern: 9,
+                    picked: 0
+                }
+            );
+        }
+        other => panic!("want NothingToPack, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_fill_that_packs_nothing_carries_the_warnings() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\b.nif", &noise(1000, 2));
+    fx.add(r"meshes\a\skip.psd", &noise(100, 3));
+    let grown = fx.input.join(r"meshes\a\b.nif");
+    let grow = move || std::fs::write(&grown, noise(5000, 4)).unwrap();
+    let mut hooks = pause(Step::AfterWalk, grow);
+    hooks.max_entry = Some(4096);
+    let mut o = fx.opts();
+    o.exclude = strs(&["zzz", "*.psd"]);
+    match hooked(&o, hooks).unwrap_err() {
+        CreateError::NothingToPack {
+            loose,
+            warnings,
+            left_out,
+            ..
+        } => {
+            assert_eq!(
+                rows(&loose),
+                [
+                    (r"meshes\a\b.nif".into(), LooseReason::OverReaderLimit),
+                    (r"meshes\a\skip.psd".into(), LooseReason::Excluded)
+                ]
+            );
+            assert_eq!(warnings, [ZZZ_WARNING]);
+            assert_eq!(
+                left_out,
+                LeftOut {
+                    by_pattern: 1,
+                    picked: 0
+                }
+            );
+        }
+        other => panic!("want NothingToPack, got {other:?}"),
+    }
+}
+
+fn survey_of(o: &CreateOptions) -> vfs::archive::Survey {
+    vfs::archive::survey(o, &|| false, &mut |_| {}).unwrap()
+}
+
+/// A survey cancelled from its fifth check on: it has read four entries by then.
+fn survey_cancelled(o: &CreateOptions) {
+    let calls = AtomicUsize::new(0);
+    let r = vfs::archive::survey(
+        o,
+        &|| calls.fetch_add(1, Ordering::SeqCst) >= 4,
+        &mut |_| {},
+    );
+    assert!(matches!(r, Err(PackError::Cancelled)), "{r:?}");
+}
+
+/// (rule as given, files) for each rule of a list.
+fn hit_counts(hits: &[vfs::archive::RuleHit]) -> Vec<(&str, usize)> {
+    hits.iter().map(|h| (h.rule.as_str(), h.files)).collect()
+}
+
+/// Every entry under `dir`, `_sdc` included, by relative path: a folder as `None`, a file with its bytes.
+fn every_entry(dir: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
+    walkdir::WalkDir::new(dir)
+        .min_depth(1)
+        .into_iter()
+        .map(|e| {
+            let e = e.unwrap();
+            let rel = e.path().strip_prefix(dir).unwrap().display().to_string();
+            let bytes = e
+                .file_type()
+                .is_file()
+                .then(|| std::fs::read(e.path()).unwrap());
+            (rel, bytes)
+        })
+        .collect()
+}
+
+#[test]
+fn a_survey_counts_like_the_run() {
+    let (fx, o) = mixed_with(&["*.psd", r"source\**"], &[r"source\keep.txt"]);
+    let mut seen = Vec::new();
+    let s = vfs::archive::survey(&o, &|| false, &mut |n| seen.push(n)).unwrap();
+    assert_eq!(
+        (s.eligible, s.by_pattern, s.picked, s.at_root, s.refused),
+        (7, 2, 0, 1, 1),
+        "{s:?}"
+    );
+    assert_eq!(
+        hit_counts(&s.hits.exclude),
+        [("*.psd", 2), (r"source\**", 2)]
+    );
+    assert_eq!(hit_counts(&s.hits.except), [(r"source\keep.txt", 1)]);
+    // 9 folders and 11 files, under 256: one call, at the end.
+    assert_eq!(seen, [20]);
+
+    let r = run(&o).unwrap();
+    assert_eq!(r.pack.archives.iter().map(|a| a.files).sum::<usize>(), 7);
+    let mut packed: Vec<String> = r
+        .pack
+        .archives
+        .iter()
+        .flat_map(|a| members(&fx.dest.join(&a.file_name)))
+        .collect();
+    packed.sort();
+    assert_eq!(
+        packed,
+        [
+            r"interface\thismodsupports.json",
+            r"meshes\arch\wall.nif",
+            r"scripts\a.pex",
+            r"sound\fx\hit.wav",
+            r"source\keep.txt",
+            r"textures\arch\wall.dds",
+            r"textures\arch\wall_n.dds",
+        ]
+    );
+    let loose = rows(&r.pack.loose);
+    let of = |why: &dyn Fn(&LooseReason) -> bool| {
+        loose
+            .iter()
+            .filter(|(_, r)| why(r))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        of(&|r| *r == LooseReason::Excluded),
+        excluded_rows(&[r"source\art.psd", r"textures\notes.psd"])
+    );
+    assert_eq!(
+        of(&|r| *r == LooseReason::AtRoot),
+        [("readme.txt".to_string(), LooseReason::AtRoot)]
+    );
+    assert_eq!(
+        of(&|r| !matches!(r, LooseReason::Excluded | LooseReason::AtRoot)).len(),
+        s.refused
+    );
+    assert_eq!(
+        r.left_out,
+        LeftOut {
+            by_pattern: 2,
+            picked: 0
+        }
+    );
+}
+
+#[test]
+fn picked_and_pattern_are_counted_apart() {
+    let (_fx, mut o) = mixed_with(&["*.psd", r"source\**"], &[r"source\keep.txt"]);
+    o.exclude_files = strs(&[r"source\keep.txt"]);
+    let s = survey_of(&o);
+    assert_eq!((s.eligible, s.by_pattern, s.picked), (6, 2, 1), "{s:?}");
+    assert_eq!(hit_counts(&s.hits.except), [(r"source\keep.txt", 0)]);
+}
+
+#[test]
+fn a_survey_stops_mid_walk() {
+    let fx = Fx::new();
+    // `walkdir` keeps at most 10 folders open and reads the rest of the oldest one in full when it opens another; the
+    // hold is 13 folders deep, in the last of 12 nested folders, whatever order `top` lists its own files in.
+    let top = fx.input.join("top");
+    let mut deep = top.clone();
+    for i in 1..=12 {
+        deep.push(format!("c{i:02}"));
+    }
+    std::fs::create_dir_all(&deep).unwrap();
+    for dir in [&top, &deep] {
+        for i in 0..1500 {
+            std::fs::write(dir.join(format!("f{i:04}.bin")), b"x").unwrap();
+        }
+    }
+    // Cancelled from the 50th entry taken from the deepest folder on.
+    let held = std::sync::atomic::AtomicBool::new(false);
+    let calls = AtomicUsize::new(0);
+    let mut in_deep = 0;
+    let mut read = Vec::new();
+    let mut at_hold = None;
+    let mut seen = Vec::new();
+    let r = vfs::pack::survey_with_hooks(
+        &fx.opts(),
+        &|| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            held.load(Ordering::SeqCst)
+        },
+        &mut |n| seen.push(n),
+        &mut |e| {
+            read.push(e.path());
+            if e.path().parent() == Some(deep.as_path()) {
+                in_deep += 1;
+                if in_deep == 50 {
+                    at_hold = Some(read.len());
+                    held.store(true, Ordering::SeqCst);
+                }
+            }
+        },
+    );
+    assert!(matches!(r, Err(PackError::Cancelled)), "{r:?}");
+    let at_hold = at_hold.expect("the walk reached the deepest folder");
+    assert_eq!(read.len(), at_hold, "an entry was taken after the cancel");
+    // One check before each entry taken, and the one that stopped the walk.
+    assert_eq!(calls.load(Ordering::SeqCst), at_hold + 1);
+    let every_256: Vec<usize> = (1..=at_hold / 256).map(|k| k * 256).collect();
+    assert_eq!(seen, every_256);
+}
+
+#[test]
+#[cfg(windows)]
+fn a_survey_does_not_enter_a_junction() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\one.nif", &noise(300, 1));
+    let outside = fx.root.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    for i in 0..10 {
+        std::fs::write(outside.join(format!("{i}.nif")), noise(300, i)).unwrap();
+    }
+    if !junction(&fx.input.join(r"meshes\linked"), &outside) {
+        eprintln!("skipped: this system refused to make a junction");
+        return;
+    }
+    let s = survey_of(&fx.opts());
+    assert_eq!(
+        (s.eligible, s.at_root, s.refused, s.by_pattern, s.picked),
+        (1, 0, 0, 0, 0),
+        "{s:?}"
+    );
+}
+
+#[test]
+fn a_survey_touches_nothing() {
+    let (fx, o) = mixed_with(&["*.psd"], &[]);
+    let sdc = fx.dest.join("_sdc");
+    std::fs::create_dir_all(sdc.join(r"displaced\r1")).unwrap();
+    std::fs::write(fx.dest.join("X.bsa"), b"sentinel archive").unwrap();
+    std::fs::write(sdc.join("pack-x.json"), b"sentinel record").unwrap();
+    std::fs::write(sdc.join(r"displaced\r1\old.bsa"), b"sentinel aside").unwrap();
+    let before = every_entry(&fx.dest);
+    let input = every_entry(&fx.input);
+    survey_of(&o);
+    survey_cancelled(&o);
+    assert_eq!(every_entry(&fx.dest), before);
+    assert_eq!(every_entry(&fx.input), input);
+    assert!(!sdc.join("pack.lock").exists());
+}
+
+#[test]
+fn a_survey_creates_no_destination() {
+    let fx = Fx::new();
+    mixed_folder(&fx);
+    let mut o = fx.opts();
+    o.dest = fx.root.join(r"new\deeper");
+    survey_of(&o);
+    survey_cancelled(&o);
+    assert!(!fx.root.join("new").exists());
+}
+
+#[test]
+fn a_survey_of_the_destination_itself_counts_root_files_honestly() {
+    let fx = Fx::new();
+    mixed_folder(&fx);
+    let o = opts_for(&fx.input, &fx.input);
+    run(&o).unwrap();
+    assert!(fx.input.join("X.bsa").is_file());
+    let s = survey_of(&o);
+    // `readme.txt` and the earlier `X.bsa`; `_sdc\` is never counted.
+    assert_eq!((s.at_root, s.eligible, s.refused), (2, 9, 1), "{s:?}");
+}
+
+#[test]
+fn a_survey_skips_a_destination_inside_the_input() {
+    let fx = Fx::new();
+    mixed_folder(&fx);
+    fx.add(r"out\sub\old.bin", b"an earlier output");
+    let s = survey_of(&opts_for(&fx.input, &fx.input.join("out")));
+    // A run refuses this destination; the survey counts the folder as if it were not there.
+    assert_eq!((s.at_root, s.eligible, s.refused), (1, 9, 1), "{s:?}");
+}
+
+#[test]
+fn a_survey_refuses_a_file_over_the_reader_limit() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a.nif", b"small");
+    // Sized, not written: the survey reads the length only.
+    let big = std::fs::File::create(fx.input.join(r"meshes\big.bin")).unwrap();
+    big.set_len((512 << 20) + 1).unwrap();
+    drop(big);
+    let s = survey_of(&fx.opts());
+    assert_eq!((s.eligible, s.refused), (1, 1), "{s:?}");
+}
+
+#[test]
+#[cfg(windows)]
+fn a_survey_refuses_a_duplicate_stored_name() {
+    let fx = Fx::new();
+    let meshes = fx.input.join("meshes");
+    std::fs::create_dir_all(&meshes).unwrap();
+    let _ = std::process::Command::new("fsutil")
+        .args(["file", "setCaseSensitiveInfo"])
+        .arg(&meshes)
+        .arg("enable")
+        .output();
+    // fsutil can report success without making the folder case-sensitive; only a second exclusive create proves it.
+    let twin = |name: &str| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(meshes.join(name))
+            .is_ok()
+    };
+    assert!(twin("A.nif"));
+    if !twin("a.nif") {
+        eprintln!("skipped: this system refused a case-sensitive folder");
+        return;
+    }
+    let s = survey_of(&fx.opts());
+    assert_eq!((s.eligible, s.refused), (1, 1), "{s:?}");
+    let r = run(&fx.opts()).unwrap();
+    assert_eq!(
+        rows(&r.pack.loose)
+            .into_iter()
+            .filter(|(_, why)| *why == LooseReason::Name(NameError::Duplicate))
+            .count(),
+        1
     );
 }
 

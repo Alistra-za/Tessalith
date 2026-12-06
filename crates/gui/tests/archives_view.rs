@@ -1747,8 +1747,8 @@ fn a_folder_stored_with_a_slash_is_labelled_by_its_last_part() {
 use bsa_fixture::mod_folder;
 use sdc_gui::app::SdcApp;
 use sdc_gui::model::archives::{
-    max_size_from_gb, CreateFailure, BEING_CREATED, CREATE_STOPPED, EXCEPTED, NO_DEST, NO_INPUT,
-    OUTSIDE_INPUT, RESULT_SHOWING, SIZE_FORMAT, SIZE_OVER,
+    max_size_from_gb, CreateFailure, BEING_CREATED, CREATE_STOPPED, EXCEPTED, KEPT_BOTH, KEPT_DEST,
+    KEPT_NAME, NO_DEST, NO_INPUT, OUTSIDE_INPUT, RESULT_SHOWING, SIZE_FORMAT, SIZE_OVER,
 };
 use sdc_gui::settings::{ArchivesSettings, GuiSettings};
 use sdc_gui::ui::archives::{
@@ -1938,17 +1938,158 @@ fn choosing_the_folder_fills_name_and_destination() {
     );
     path_label(&h, &format!("Folder: {}", input.display()));
     path_label(&h, &format!("Destination: {}", packed.display()));
-    // A name typed by hand and a destination already set stay when another folder is chosen.
+    // A name typed by hand stays when another folder is chosen; the destination still follows.
     retype(&mut h, Role::TextInput, "Name", &["Renamed"]);
     h.get_by_role_and_label(Role::Button, "Choose the folder to pack")
         .click();
     answered(&mut h);
     h.run();
+    let second_packed = fx.dir.path().join("Second packed");
     let c = &h.state().create;
     assert_eq!(
         (c.input.as_deref(), c.name.as_str(), c.dest.as_deref()),
-        (Some(second.as_path()), "Renamed", Some(packed.as_path()))
+        (
+            Some(second.as_path()),
+            "Renamed",
+            Some(second_packed.as_path())
+        )
     );
+    assert_eq!(h.state().kept_note(c), Some(KEPT_NAME));
+    h.get_by_label(KEPT_NAME);
+}
+
+fn pick_folder(h: &mut H, folder: &Path) {
+    dialogs(h.state(), vec![Some(folder.to_path_buf())]);
+    h.get_by_role_and_label(Role::Button, "Choose the folder to pack")
+        .click();
+    answered(h);
+    h.run();
+}
+
+fn pick_dest(h: &mut H, dest: &Path) {
+    dialogs(h.state(), vec![Some(dest.to_path_buf())]);
+    h.get_by_role_and_label(Role::Button, "Choose where the archives go")
+        .click();
+    answered(h);
+    h.run();
+}
+
+fn two_folders(fx: &Fx) -> (PathBuf, PathBuf) {
+    let second = fx.dir.path().join("Second");
+    std::fs::create_dir_all(&second).unwrap();
+    (my_mod(fx), second)
+}
+
+#[test]
+fn a_chosen_destination_stays_for_a_second_folder() {
+    let fx = Fx::new();
+    let (input, second) = two_folders(&fx);
+    let chosen = fx.dir.path().join("X");
+    let mut h = harness(ArchivesModel::default());
+    h.state_mut().set_tab(PageTab::Create);
+    h.run();
+    pick_folder(&mut h, &input);
+    pick_dest(&mut h, &chosen);
+    pick_folder(&mut h, &second);
+    let c = &h.state().create;
+    assert_eq!(
+        (c.name.as_str(), c.dest.as_deref()),
+        ("Second", Some(chosen.as_path()))
+    );
+    assert_eq!(h.state().kept_note(c), Some(KEPT_DEST));
+    h.get_by_label(KEPT_DEST);
+}
+
+#[test]
+fn a_hand_set_name_and_destination_both_stay() {
+    let fx = Fx::new();
+    let (input, second) = two_folders(&fx);
+    let chosen = fx.dir.path().join("X");
+    let mut h = harness(ArchivesModel::default());
+    h.state_mut().set_tab(PageTab::Create);
+    h.run();
+    pick_folder(&mut h, &input);
+    retype(&mut h, Role::TextInput, "Name", &["Renamed"]);
+    pick_dest(&mut h, &chosen);
+    pick_folder(&mut h, &second);
+    let c = &h.state().create;
+    assert_eq!(
+        (c.name.as_str(), c.dest.as_deref()),
+        ("Renamed", Some(chosen.as_path()))
+    );
+    assert_eq!(h.state().kept_note(c), Some(KEPT_BOTH));
+    h.get_by_label(KEPT_BOTH);
+}
+
+#[test]
+fn a_destination_equal_to_the_filled_one_follows() {
+    let fx = Fx::new();
+    let (input, second) = two_folders(&fx);
+    let mut h = harness(ArchivesModel::default());
+    h.state_mut().set_tab(PageTab::Create);
+    h.run();
+    pick_folder(&mut h, &input);
+    pick_dest(&mut h, &fx.dir.path().join("MyMod packed"));
+    pick_folder(&mut h, &second);
+    let c = &h.state().create;
+    let want = fx.dir.path().join("Second packed");
+    assert_eq!(
+        (c.name.as_str(), c.dest.as_deref()),
+        ("Second", Some(want.as_path()))
+    );
+    assert_eq!(h.state().kept_note(c), None);
+}
+
+#[test]
+fn the_kept_note_goes_when_the_field_changes() {
+    let fx = Fx::new();
+    let (input, second) = two_folders(&fx);
+    let mut h = harness(ArchivesModel::default());
+    h.state_mut().set_tab(PageTab::Create);
+    h.run();
+    pick_folder(&mut h, &input);
+    retype(&mut h, Role::TextInput, "Name", &["Renamed"]);
+    pick_folder(&mut h, &second);
+    assert_eq!(h.state().kept_note(&h.state().create), Some(KEPT_NAME));
+    retype(&mut h, Role::TextInput, "Name", &["Other"]);
+    assert_eq!(h.state().kept_note(&h.state().create), None);
+    assert!(h.query_by_label(KEPT_NAME).is_none());
+}
+
+#[test]
+#[cfg(windows)]
+fn a_junction_then_its_real_path_then_another_folder_follows() {
+    let fx = Fx::new();
+    let (input, second) = two_folders(&fx);
+    let alias = fx.dir.path().join("Alias");
+    let output = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&alias)
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let mut m = ArchivesModel::default();
+    m.set_tab(PageTab::Create);
+    m.set_create_input(alias.clone());
+    let alias_packed = fx.dir.path().join("Alias packed");
+    assert_eq!(
+        (m.create.name.as_str(), m.create.dest.as_deref()),
+        ("Alias", Some(alias_packed.as_path()))
+    );
+    m.set_create_input(input.clone());
+    assert_eq!(
+        (m.create.name.as_str(), m.create.dest.as_deref()),
+        ("Alias", Some(alias_packed.as_path()))
+    );
+    assert_eq!(m.create.input.as_deref(), Some(input.as_path()));
+    m.set_create_input(second.clone());
+    let second_packed = fx.dir.path().join("Second packed");
+    assert_eq!(
+        (m.create.name.as_str(), m.create.dest.as_deref()),
+        ("Second", Some(second_packed.as_path()))
+    );
+    assert_eq!(m.kept_note(&m.create), None);
 }
 
 #[test]
@@ -2553,7 +2694,7 @@ fn nothing_to_pack_shows_the_reasons() {
     let (mut h, _dest) = create_tab(&fx, &input);
     run_create(&mut h);
     let message = match create_err(h.state()) {
-        CreateFailure::Other { message, loose } => {
+        CreateFailure::NothingToPack { message, loose, .. } => {
             assert_eq!(loose.len(), 2, "{loose:?}");
             message.clone()
         }
@@ -2563,6 +2704,121 @@ fn nothing_to_pack_shows_the_reasons() {
     h.get_by_label(&message);
     h.get_by_label("Loose: 2 files");
     h.get_by_label("readme.txt (not in a folder)");
+}
+
+/// A folder holding one noise texture of `len` bytes, for the Largest archive runs.
+fn big_texture(fx: &Fx, len: usize) -> PathBuf {
+    let input = fx.dir.path().join("Big");
+    std::fs::create_dir_all(input.join(r"textures\a")).unwrap();
+    std::fs::write(input.join(r"textures\a\big.dds"), noise(len, 5)).unwrap();
+    input
+}
+
+/// Runs Create with `cap` in the Largest archive field; the failure's message when the run failed.
+fn run_with_cap(h: &mut H, cap: &str) -> Option<String> {
+    cap.clone_into(&mut h.state_mut().create.max_size_text);
+    h.run();
+    run_create(h);
+    match create_err_or_ok(h.state()) {
+        Err(CreateFailure::Other { message, .. }) => Some(message.clone()),
+        Err(e) => panic!("want a failure message, got {e:?}"),
+        Ok(()) => None,
+    }
+}
+
+fn create_err_or_ok(m: &ArchivesModel) -> Result<(), &CreateFailure> {
+    match &m.job {
+        Job::Created { result: Err(e), .. } => Err(e),
+        Job::Created { result: Ok(_), .. } => Ok(()),
+        _ => panic!("no create result"),
+    }
+}
+
+fn close_result(h: &mut H) {
+    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.run();
+}
+
+#[test]
+fn the_suggested_size_fits() {
+    let fx = Fx::new();
+    let input = big_texture(&fx, 300_000);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    let message = run_with_cap(&mut h, "0.0001").expect("too big");
+    assert!(
+        message.contains("more than Largest archive (0.0001 GB)"),
+        "{message}"
+    );
+    assert!(
+        message.contains(" No archive was written. Set "),
+        "{message}"
+    );
+    h.get_by_label(&message);
+    let v = message
+        .split("Set Largest archive to ")
+        .nth(1)
+        .and_then(|t| t.split(" or more").next())
+        .unwrap_or_else(|| panic!("no recommendation in {message}"))
+        .to_owned();
+    close_result(&mut h);
+    let below = format!("{:.4}", v.parse::<f64>().unwrap() - 0.0001);
+    let message = run_with_cap(&mut h, &below).expect("one step below still too big");
+    assert!(message.contains("Set Largest archive to "), "{message}");
+    close_result(&mut h);
+    assert_eq!(run_with_cap(&mut h, &v), None, "{v} must fit");
+}
+
+/// `c.dds` fails at 0.0003 GB in the main layout; at the size that layout needs it would fail again in a textures
+/// archive, which embeds the name.
+#[test]
+fn the_suggested_size_holds_a_texture_that_moves() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("Three");
+    std::fs::create_dir_all(input.join("textures")).unwrap();
+    for (n, len, seed) in [("a", 240_000, 1), ("b", 240_000, 2), ("c", 751_461, 3)] {
+        std::fs::write(input.join(format!(r"textures\{n}.dds")), noise(len, seed)).unwrap();
+    }
+    let (mut h, _dest) = create_tab(&fx, &input);
+    let message = run_with_cap(&mut h, "0.0003").expect("too big");
+    assert!(
+        message.contains(" No archive was written. Set "),
+        "{message}"
+    );
+    let v = message
+        .split("Set Largest archive to ")
+        .nth(1)
+        .and_then(|t| t.split(" or more").next())
+        .unwrap_or_else(|| panic!("no recommendation in {message}"))
+        .to_owned();
+    close_result(&mut h);
+    assert_eq!(run_with_cap(&mut h, &v), None, "{v} must fit");
+}
+
+#[test]
+fn the_cap_is_stated_as_typed() {
+    let fx = Fx::new();
+    let input = big_texture(&fx, 130_000);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    assert_eq!(max_size_from_gb("0.00011"), Ok(118_112));
+    let message = run_with_cap(&mut h, "0.00011").expect("too big");
+    assert!(
+        message.contains("more than Largest archive (0.00011 GB)"),
+        "{message}"
+    );
+    assert!(
+        message.contains("Set Largest archive to 0.0002 or more"),
+        "{message}"
+    );
+    assert!(
+        message.contains(" No archive was written. Set "),
+        "{message}"
+    );
+    // An edit of the field leaves the shown text as the run's.
+    h.state_mut().create.max_size_text = "1".into();
+    h.run();
+    h.get_by_label(&message);
+    close_result(&mut h);
+    assert_eq!(run_with_cap(&mut h, "1"), None);
 }
 
 /// Starting Create releases the archive Browse holds in the destination. An archive from another folder stays open.
@@ -3149,4 +3405,450 @@ fn picked_files_are_excluded_and_not_remembered() {
         .click();
     h.run_steps(3);
     assert!(h.state().archives.create.exclude_files.is_empty());
+}
+
+// ---- Note IM7: the Create survey's lifecycle ----
+
+use sdc_gui::model::archives::SurveyShown;
+
+/// `<fx>\Counted`: a.psd, b.nif, c.nif and d.nif in `meshes` (a file at the top is never matched by a rule).
+fn counted(fx: &Fx) -> PathBuf {
+    let p = fx.dir.path().join("Counted");
+    std::fs::create_dir_all(p.join("meshes")).unwrap();
+    for f in ["a.psd", "b.nif", "c.nif", "d.nif"] {
+        std::fs::write(p.join("meshes").join(f), b"x").unwrap();
+    }
+    p
+}
+
+/// The pairs of the survey's Exclude hits, when it is ready.
+fn exclude_hits(m: &ArchivesModel) -> Option<Vec<(String, usize)>> {
+    match m.survey_shown() {
+        SurveyShown::Ready(s) => Some(
+            s.hits
+                .exclude
+                .iter()
+                .map(|h| (h.rule.clone(), h.files))
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// The worker has made its first progress call and is held there.
+fn counting_started(m: &ArchivesModel) -> bool {
+    matches!(m.survey_shown(), SurveyShown::Counting(n) if n > 0)
+}
+
+#[test]
+fn a_newer_rule_text_wins_over_a_running_count() {
+    let fx = Fx::new();
+    let (mut h, _) = create_tab(&fx, &counted(&fx));
+    let (release, hold) = channel();
+    h.state_mut().hold_survey = Some(hold);
+    h.state_mut().create.exclude_text = "*.psd".into();
+    wait(&mut h, "the held count", counting_started);
+    h.state_mut().create.exclude_text = "*.nif".into();
+    // The held worker finishes with the old rules' count while the new key starts.
+    release.send(()).unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        assert!(
+            !matches!(h.state().survey_shown(), SurveyShown::Ready(_)),
+            "a count shows before the frame that sees the edit"
+        );
+        h.run_steps(1);
+        match exclude_hits(h.state()) {
+            Some(hits) => {
+                assert_eq!(hits, [("*.nif".to_string(), 3)]);
+                break;
+            }
+            None => assert!(Instant::now() < end, "the new count never landed"),
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(h.state().surveys_started(), 2);
+}
+
+#[test]
+fn a_folder_that_cannot_be_counted_leaves_create_on() {
+    let fx = Fx::new();
+    let input = counted(&fx);
+    let (mut h, _) = create_tab(&fx, &input);
+    std::fs::remove_dir_all(&input).unwrap();
+    h.state_mut().create.exclude_text = "*.psd".into();
+    wait(&mut h, "the failed count", |m| {
+        matches!(m.survey_shown(), SurveyShown::Failed(_))
+    });
+    assert_eq!(h.state().create_off(), None);
+    assert_eq!(h.state().surveys_started(), 1);
+}
+
+#[test]
+fn no_survey_without_rules() {
+    let fx = Fx::new();
+    let (mut h, _) = create_tab(&fx, &counted(&fx));
+    h.run_steps(10);
+    assert_eq!(h.state().surveys_started(), 0);
+    assert!(matches!(h.state().survey_shown(), SurveyShown::Off));
+    // A line the grammar refuses is no rule either.
+    h.state_mut().create.exclude_text = "a**b".into();
+    h.run_steps(10);
+    assert_eq!(h.state().surveys_started(), 0);
+}
+
+#[test]
+fn only_the_accepted_lines_are_counted() {
+    let fx = Fx::new();
+    let (mut h, _) = create_tab(&fx, &counted(&fx));
+    h.state_mut().create.exclude_text = "*.psd\na**b".into();
+    wait(&mut h, "the count", |m| exclude_hits(m).is_some());
+    assert_eq!(
+        exclude_hits(h.state()),
+        Some(vec![("*.psd".to_string(), 1)])
+    );
+    assert!(
+        h.state().create_off().is_some(),
+        "the bad line still blocks Create"
+    );
+}
+
+#[test]
+fn a_create_start_cancels_the_survey() {
+    let fx = Fx::new();
+    let (mut h, _) = create_tab(&fx, &counted(&fx));
+    let (release, hold) = channel();
+    let (exited, exit) = channel();
+    h.state_mut().hold_survey = Some(hold);
+    h.state_mut().survey_exited = Some(exited);
+    h.state_mut().create.exclude_text = "*.psd".into();
+    wait(&mut h, "the held count", counting_started);
+    h.get_by_role_and_label(Role::Button, "Create").click();
+    h.run_steps(3);
+    exit.recv_timeout(Duration::from_secs(5))
+        .expect("the count ends when Create starts");
+    // Letting go changes nothing: the held worker's result is not shown at any frame.
+    drop(release);
+    let end = Instant::now() + Duration::from_secs(60);
+    while !created(h.state()) {
+        assert!(Instant::now() < end, "the create never ended");
+        h.run_steps(1);
+        assert!(matches!(h.state().survey_shown(), SurveyShown::Off));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn counting_keeps_frames_coming() {
+    let fx = Fx::new();
+    let (mut h, _) = create_tab(&fx, &counted(&fx));
+    let (_release, hold) = channel();
+    h.state_mut().hold_survey = Some(hold);
+    h.state_mut().create.exclude_text = "*.psd".into();
+    wait(&mut h, "the held count", counting_started);
+    assert!(h.state().busy());
+}
+
+#[test]
+fn dropping_the_page_while_counting_joins_the_survey() {
+    let fx = Fx::new();
+    let big = fx.dir.path().join("Big");
+    std::fs::create_dir_all(&big).unwrap();
+    for i in 0..2000 {
+        std::fs::write(big.join(format!("f{i}.nif")), b"x").unwrap();
+    }
+    let dest = fx.dir.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let (_release, hold) = channel();
+    let (exited, exit) = channel();
+    let mut m = ArchivesModel::default();
+    m.set_tab(PageTab::Create);
+    m.set_create_input(big);
+    m.create.dest = Some(dest);
+    m.create.exclude_text = "*.psd".into();
+    m.hold_survey = Some(hold);
+    m.survey_exited = Some(exited);
+    let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    m.survey_reads = Some(reads.clone());
+    let end = Instant::now() + Duration::from_secs(30);
+    // Held after its first progress call, 256 entries into the walk.
+    while !matches!(m.survey_shown(), SurveyShown::Counting(256)) {
+        assert!(Instant::now() < end, "the count never reached its hold");
+        m.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(exit.try_recv().is_err(), "premise: the worker is mid-walk");
+    let held_at = reads.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(held_at, 256, "premise: held after 256 entries");
+    let (done, dropped) = channel();
+    std::thread::spawn(move || {
+        drop(m);
+        let _ = done.send(());
+    });
+    dropped
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the drop returns");
+    assert!(
+        exit.try_recv().is_ok(),
+        "the worker ended before the join returned"
+    );
+    // The stop flag reached the walk: no entry was read after the drop began.
+    assert_eq!(reads.load(std::sync::atomic::Ordering::Relaxed), held_at);
+}
+
+// ---- Note IM8: each rule's count under its box, and the run's diagnostics ----
+
+use sdc_gui::model::archives::RuleRow;
+use vfs::archive::{LeftOut, RuleKind};
+
+/// `<fx>\Mixed`: two `.psd` files (one in `source`, one in `textures`), `source\keep.txt`, `meshes\arch\wall.nif` and
+/// `meshes\arch\other.nif`, and a script.
+fn rules_mod(fx: &Fx) -> PathBuf {
+    let p = fx.dir.path().join("Mixed");
+    for (f, body) in [
+        (r"source\art.psd", "a"),
+        (r"source\keep.txt", "k"),
+        (r"textures\notes.psd", "n"),
+        (r"meshes\arch\wall.nif", "w"),
+        (r"meshes\arch\other.nif", "o"),
+        (r"scripts\a.pex", "p"),
+    ] {
+        let path = p.join(f);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+    p
+}
+
+fn ready(m: &ArchivesModel) -> bool {
+    matches!(m.survey_shown(), SurveyShown::Ready(_))
+}
+
+fn texts(rows: &[RuleRow]) -> Vec<&str> {
+    rows.iter().map(|r| r.text.as_str()).collect()
+}
+
+#[test]
+fn each_rule_says_how_many_files_it_leaves_out() {
+    let fx = Fx::new();
+    let (mut h, _) = create_tab(&fx, &rules_mod(&fx));
+    h.state_mut().create.exclude_text = "source\\**".into();
+    h.state_mut().create.except_text = "source\\keep.txt".into();
+    wait(&mut h, "the count", ready);
+    let m = h.state();
+    assert_eq!(
+        texts(m.rule_rows(RuleKind::Exclude)),
+        ["source\\** - 2 files"]
+    );
+    assert_eq!(
+        texts(m.rule_rows(RuleKind::Except)),
+        ["source\\keep.txt - 1 file packed anyway"]
+    );
+    h.get_by_label("source\\keep.txt - 1 file packed anyway");
+    assert!(h.state().rule_status().is_none());
+}
+
+#[test]
+fn an_invalid_line_shows_its_error_in_place() {
+    let fx = Fx::new();
+    let (mut h, _) = create_tab(&fx, &rules_mod(&fx));
+    h.state_mut().create.exclude_text = "*.psd\n..\\x".into();
+    wait(&mut h, "the count", ready);
+    let m = h.state();
+    assert_eq!(
+        texts(m.rule_rows(RuleKind::Exclude)),
+        ["*.psd - 2 files", "the rule \"..\\x\" has a . or .. part"]
+    );
+    assert!(m.rule_rows(RuleKind::Exclude)[1].warn);
+    assert!(m.create_off().is_some());
+    // The counts follow the accepted lines, not the typed positions: a bad line first shifts nothing.
+    h.state_mut().create.exclude_text = "..\\x\n*.psd".into();
+    wait(&mut h, "the count", ready);
+    assert_eq!(
+        texts(h.state().rule_rows(RuleKind::Exclude)),
+        ["the rule \"..\\x\" has a . or .. part", "*.psd - 2 files"]
+    );
+}
+
+#[test]
+fn rows_without_a_destination_are_only_the_line_errors() {
+    let fx = Fx::new();
+    let mut m = ArchivesModel::default();
+    m.set_tab(PageTab::Create);
+    m.set_create_input(rules_mod(&fx));
+    m.create.dest = None;
+    m.create.exclude_text = "*.psd\n..\\x".into();
+    m.refresh_check();
+    assert_eq!(
+        texts(m.rule_rows(RuleKind::Exclude)),
+        ["the rule \"..\\x\" has a . or .. part"]
+    );
+    assert!(m.rule_status().is_none());
+}
+
+#[test]
+fn the_result_keeps_the_runs_diagnostics() {
+    let fx = Fx::new();
+    let input = rules_mod(&fx);
+    let (mut h, _) = create_tab(&fx, &input);
+    {
+        let c = &mut h.state_mut().create;
+        c.exclude_text = "*.psd\nzzz\nsource\\**".into();
+        c.except_text = "source\\keep.txt".into();
+        c.exclude_files = vec!["meshes\\arch\\wall.nif".into()];
+    }
+    h.run();
+    run_create(&mut h);
+    let warning = "Exclude rule \"zzz\" matched no file in a sub-folder";
+    let r = create_ok(h.state());
+    assert!(
+        r.pack.warnings.iter().any(|w| w == warning),
+        "{:?}",
+        r.pack.warnings
+    );
+    assert_eq!(
+        r.left_out,
+        LeftOut {
+            by_pattern: 2,
+            picked: 1
+        }
+    );
+    h.get_by_label(&format!("Warning: {warning}"));
+    // The draft changes while the result shows: the result does not.
+    let other = fx.dir.path().join("Other");
+    std::fs::create_dir_all(&other).unwrap();
+    {
+        let c = &mut h.state_mut().create;
+        c.exclude_text.clear();
+        c.except_text.clear();
+        c.exclude_files.clear();
+        c.input = Some(other);
+    }
+    h.run_steps(3);
+    let r = create_ok(h.state());
+    assert!(r.pack.warnings.iter().any(|w| w == warning));
+    assert_eq!(
+        r.left_out,
+        LeftOut {
+            by_pattern: 2,
+            picked: 1
+        }
+    );
+    h.get_by_label(&format!("Warning: {warning}"));
+    // A run that packs nothing keeps them too.
+    close_result(&mut h);
+    {
+        let c = &mut h.state_mut().create;
+        c.input = Some(input);
+        c.exclude_text = "**\nzzz".into();
+    }
+    h.run();
+    run_create(&mut h);
+    match create_err(h.state()) {
+        CreateFailure::NothingToPack {
+            warnings, left_out, ..
+        } => {
+            assert!(warnings.iter().any(|w| w == warning), "{warnings:?}");
+            assert_eq!(
+                *left_out,
+                LeftOut {
+                    by_pattern: 6,
+                    picked: 0
+                }
+            );
+        }
+        e => panic!("want nothing to pack, got {e:?}"),
+    }
+    h.get_by_label(&format!("Warning: {warning}"));
+    // The draft changes while the failure shows: the failure does not.
+    {
+        let c = &mut h.state_mut().create;
+        c.exclude_text.clear();
+        c.exclude_files = vec!["meshes\\arch\\wall.nif".into()];
+    }
+    h.run_steps(3);
+    match create_err(h.state()) {
+        CreateFailure::NothingToPack {
+            warnings, left_out, ..
+        } => {
+            assert!(warnings.iter().any(|w| w == warning), "{warnings:?}");
+            assert_eq!(
+                *left_out,
+                LeftOut {
+                    by_pattern: 6,
+                    picked: 0
+                }
+            );
+        }
+        e => panic!("want nothing to pack, got {e:?}"),
+    }
+    h.get_by_label(&format!("Warning: {warning}"));
+}
+
+#[test]
+fn the_count_status_says_counting_and_failing() {
+    let fx = Fx::new();
+    let input = rules_mod(&fx);
+    let (mut h, _) = create_tab(&fx, &input);
+    let (_release, hold) = channel();
+    h.state_mut().hold_survey = Some(hold);
+    h.state_mut().create.exclude_text = "*.psd".into();
+    wait(&mut h, "the held count", counting_started);
+    let SurveyShown::Counting(n) = h.state().survey_shown() else {
+        unreachable!("counting_started saw it")
+    };
+    let want = format!("Counting the files… {n}");
+    let s = h.state().rule_status().expect("a status while counting");
+    assert_eq!((s.text.as_str(), s.warn), (want.as_str(), false));
+    h.get_by_label(&want);
+    // A folder that cannot be read.
+    let fx = Fx::new();
+    let input = rules_mod(&fx);
+    let (mut h, _) = create_tab(&fx, &input);
+    std::fs::remove_dir_all(&input).unwrap();
+    h.state_mut().create.exclude_text = "*.psd".into();
+    wait(&mut h, "the failed count", |m| {
+        matches!(m.survey_shown(), SurveyShown::Failed(_))
+    });
+    let SurveyShown::Failed(e) = h.state().survey_shown() else {
+        unreachable!()
+    };
+    let want = format!("Could not count the files: {e}");
+    let s = h.state().rule_status().expect("a status after a failure");
+    assert_eq!((s.text.as_str(), s.warn), (want.as_str(), true));
+    h.get_by_label(&want);
+}
+
+#[test]
+fn an_unchanged_hidden_page_builds_no_rows() {
+    let fx = Fx::new();
+    let (mut h, _) = create_tab(&fx, &rules_mod(&fx));
+    h.state_mut().create.exclude_text = "*.psd\n..\\x".into();
+    wait(&mut h, "the count", ready);
+    h.state_mut().page_shown(false);
+    h.run_steps(2);
+    let built = h.state().rows_built();
+    for _ in 0..3 {
+        h.state_mut().page_shown(false);
+        h.run_steps(1);
+    }
+    assert_eq!(h.state().rows_built(), built);
+}
+
+/// A result of an earlier rule text never shows for the edited one, even before the next poll.
+#[test]
+fn a_ready_count_is_gone_the_moment_the_rules_change() {
+    let fx = Fx::new();
+    let (mut h, _) = create_tab(&fx, &counted(&fx));
+    h.state_mut().create.exclude_text = "*.psd".into();
+    wait(&mut h, "the count", |m| exclude_hits(m).is_some());
+    assert_eq!(
+        exclude_hits(h.state()),
+        Some(vec![("*.psd".to_string(), 1)])
+    );
+    h.state_mut().create.exclude_text = "*.nif".into();
+    assert!(
+        !matches!(h.state().survey_shown(), SurveyShown::Ready(_)),
+        "the *.psd count shows for *.nif"
+    );
 }

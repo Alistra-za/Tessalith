@@ -13,9 +13,9 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
 use vfs::archive::{
-    check_exclude, create, exclude_key, excluded, extract, Archive, CreateError, CreateOptions,
-    CreateReport, ExtractError, ExtractOptions, ExtractReport, ForeignFile, Mode, NotWritten,
-    Overwrite, Progress, Scope, Sizes, Why,
+    check_exclude, create, exclude_key, excluded, extract, rule_hint, Archive, CreateError,
+    CreateOptions, CreateReport, ExtractError, ExtractOptions, ExtractReport, ForeignFile, LeftOut,
+    Mode, NotWritten, Overwrite, Progress, RuleHit, RuleKind, Scope, Sizes, Survey, Why,
 };
 use vfs::pack::{
     check_pack_name, default_name, ArchiveSummary, ForeignWhy, Loose, PackError, DEFAULT_MAX_SIZE,
@@ -45,6 +45,8 @@ pub const NO_DEST: &str = "Choose where the archives go";
 /// The Largest archive field's two errors.
 pub const SIZE_FORMAT: &str = "Enter a size in GB, for example 2";
 pub const SIZE_OVER: &str = "An archive cannot be larger than 2 GB";
+/// The field's label, and the name its messages call it by.
+pub const SIZE_LABEL: &str = "Largest archive";
 /// What Browse says for an archive opened in a running Create's destination.
 pub const BEING_CREATED: &str =
     "Archives are being created in this folder. Open it when the run is done.";
@@ -78,6 +80,51 @@ pub fn max_size_from_gb(text: &str) -> Result<u64, String> {
         0 => Err(SIZE_FORMAT.into()),
         bytes => Ok(bytes.min(DEFAULT_MAX_SIZE)),
     }
+}
+
+/// The smallest GB text, with at most 4 decimals, that `max_size_from_gb` accepts and that holds `bytes`; `None` when
+/// no value up to 2 does. The cap's own bytes come from the parser, so the recommendation never undershoots.
+fn smallest_gb_that_fits(bytes: u64) -> Option<String> {
+    const TEN_THOUSANDTHS: u64 = 10_000;
+    let start = ((bytes as u128 * TEN_THOUSANDTHS as u128) >> 30) as u64;
+    (start..=2 * TEN_THOUSANDTHS).find_map(|n| {
+        let text = format!("{}.{:04}", n / TEN_THOUSANDTHS, n % TEN_THOUSANDTHS);
+        let text = text.trim_end_matches('0').trim_end_matches('.');
+        matches!(max_size_from_gb(text), Ok(b) if b >= bytes).then(|| text.to_owned())
+    })
+}
+
+/// Create's too-big message in the field's unit. `cap_text` is the Largest archive text the run started with, so a
+/// later edit of the field does not change it.
+pub fn too_big_text(name: &str, packed: u64, cap_text: &str) -> String {
+    let needs = vfs::pack::too_big_needs(name, packed);
+    let fit = smallest_gb_that_fits(needs);
+    let own = fit
+        .clone()
+        .unwrap_or_else(|| format!("{:.2}", needs as f64 / (1u64 << 30) as f64));
+    let fix = match fit {
+        Some(v) => format!("Set {SIZE_LABEL} to {v} or more, or exclude that file."),
+        None => "No archive the game loads can hold it; exclude that file.".to_owned(),
+    };
+    format!(
+        "{name} needs {own} GB on its own, more than {SIZE_LABEL} ({} GB). No archive was written. {fix}",
+        cap_text.trim()
+    )
+}
+
+pub const KEPT_NAME: &str =
+    "Kept the Name you set for the last folder. Change it if this is another mod.";
+pub const KEPT_DEST: &str =
+    "Kept the Destination you set for the last folder. Change it if this is another mod.";
+pub const KEPT_BOTH: &str = "Kept the Name and Destination you set for the last folder. Change them if this is another mod.";
+
+/// Which fields a new folder left alone, and the values they and the other field had then.
+#[derive(Debug, Clone, PartialEq)]
+struct Kept {
+    name: bool,
+    dest: bool,
+    at_name: String,
+    at_dest: Option<PathBuf>,
 }
 
 /// The Create tab's fields. `max_size_text` is a number of GB (`max_size_from_gb`); `exclude_text` and `except_text`
@@ -134,17 +181,32 @@ struct DraftCheck {
     except_error: Option<String>,
     /// Per picked file: an Except rule matches it.
     excepted: Vec<bool>,
+    /// The lines `check_exclude` accepts, as typed (trimmed): what the survey is given, so one bad line never hides
+    /// the others' counts.
+    accepted_exclude: Vec<String>,
+    accepted_except: Vec<String>,
+}
+
+fn accepted_lines(text: &str) -> Vec<String> {
+    rule_iter(text)
+        .filter(|l| check_exclude(l).is_ok())
+        .map(String::from)
+        .collect()
 }
 
 impl DraftCheck {
     fn new(d: &CreateDraft) -> DraftCheck {
         let first_bad = |text: &str| rule_iter(text).find_map(|l| check_exclude(l).err());
+        let accepted_exclude = accepted_lines(&d.exclude_text);
+        let accepted_except = accepted_lines(&d.except_text);
         // As `create` keys them: checked, then keyed.
-        let except: Vec<String> = rule_iter(&d.except_text)
-            .filter(|l| check_exclude(l).is_ok())
+        let except: Vec<String> = accepted_except
+            .iter()
             .filter_map(|l| exclude_key(l).ok())
             .collect();
         DraftCheck {
+            accepted_exclude,
+            accepted_except,
             name: d.name.clone(),
             size_text: d.max_size_text.clone(),
             exclude_text: d.exclude_text.clone(),
@@ -182,11 +244,32 @@ pub enum CreateFailure {
     Cancelled,
     /// A stopped publication needs its full recovery report.
     Moved(String),
-    /// Everything else, with the loose files of a run that had nothing to pack.
+    /// A run that packed nothing: its loose files, rule warnings and left-out counts, as the run made them (the draft
+    /// may change while this shows).
+    NothingToPack {
+        message: String,
+        loose: Vec<Loose>,
+        warnings: Vec<String>,
+        left_out: LeftOut,
+    },
+    /// Everything else.
     Other {
         message: String,
         loose: Vec<Loose>,
     },
+}
+
+impl CreateFailure {
+    /// `From`, except that a too-big file is worded in the field's unit with the text the run started with.
+    fn for_run(e: CreateError, cap_text: &str) -> Self {
+        match e {
+            CreateError::Pack(PackError::TooBig { name, packed, .. }) => CreateFailure::Other {
+                message: too_big_text(&name, packed, cap_text),
+                loose: Vec::new(),
+            },
+            e => e.into(),
+        }
+    }
 }
 
 impl From<CreateError> for CreateFailure {
@@ -197,7 +280,17 @@ impl From<CreateError> for CreateFailure {
             CreateError::Declined(files) => CreateFailure::Declined(files),
             // `create`'s own word, never the flag: a cancel that came once publishing had started is no cancel.
             CreateError::Pack(PackError::Cancelled) => CreateFailure::Cancelled,
-            CreateError::NothingToPack { loose, .. } => CreateFailure::Other { message, loose },
+            CreateError::NothingToPack {
+                loose,
+                warnings,
+                left_out,
+                ..
+            } => CreateFailure::NothingToPack {
+                message,
+                loose,
+                warnings,
+                left_out,
+            },
             CreateError::Moved { .. } => CreateFailure::Moved(message),
             CreateError::Pack(_) => CreateFailure::Other {
                 message,
@@ -222,6 +315,128 @@ fn copy_options(o: &CreateOptions) -> CreateOptions {
     }
 }
 
+/// What the Create survey counted for: the folder, the destination, the accepted rule lines and the picked files.
+#[derive(Debug, Clone, PartialEq)]
+struct SurveyKey {
+    input: PathBuf,
+    dest: PathBuf,
+    exclude: Vec<String>,
+    except: Vec<String>,
+    files: Vec<String>,
+}
+
+impl SurveyKey {
+    /// The key of draft `d`, whose text fields `c` was made from.
+    fn of(d: &CreateDraft, c: &DraftCheck) -> Option<SurveyKey> {
+        Some(SurveyKey {
+            input: d.input.clone()?,
+            dest: d.dest.clone()?,
+            exclude: c.accepted_exclude.clone(),
+            except: c.accepted_except.clone(),
+            files: d.exclude_files.clone(),
+        })
+    }
+
+    /// `of(d, c)` equals this key, without building one: a frame asks this.
+    fn is_for(&self, d: &CreateDraft, c: &DraftCheck) -> bool {
+        d.input.as_ref() == Some(&self.input)
+            && d.dest.as_ref() == Some(&self.dest)
+            && c.accepted_exclude == self.exclude
+            && c.accepted_except == self.except
+            && d.exclude_files == self.files
+    }
+}
+
+/// One line under a rule box: what its rule matches, or why it is refused (Note IM8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleRow {
+    pub text: String,
+    pub warn: bool,
+}
+
+fn counting_row(n: usize) -> RuleRow {
+    RuleRow {
+        text: format!("Counting the files… {}", super::thousands(n)),
+        warn: false,
+    }
+}
+
+/// One row per non-blank `text` line, in order: an invalid line shows its error, a valid one its count from `hits`
+/// (given in the order of the valid lines) when the survey is ready.
+fn rule_rows_of(text: &str, kind: RuleKind, hits: Option<&[RuleHit]>) -> Vec<RuleRow> {
+    let mut valid = 0;
+    let mut rows = Vec::new();
+    for line in rule_iter(text) {
+        if let Err(e) = check_exclude(line) {
+            rows.push(RuleRow {
+                text: e.to_string(),
+                warn: true,
+            });
+            continue;
+        }
+        let hit = hits.and_then(|h| h.get(valid));
+        valid += 1;
+        let Some(hit) = hit else { continue };
+        let n = hit.files;
+        let (text, warn) = match (kind, n) {
+            (RuleKind::Exclude, 0) => (with_hint(line, "matched no file", hit), true),
+            (RuleKind::Except, 0) => (with_hint(line, "matches no excluded file", hit), true),
+            (RuleKind::Exclude, 1) => (format!("{line} - 1 file"), false),
+            (RuleKind::Exclude, n) => (format!("{line} - {} files", super::thousands(n)), false),
+            (RuleKind::Except, 1) => (format!("{line} - 1 file packed anyway"), false),
+            (RuleKind::Except, n) => (
+                format!("{line} - {} files packed anyway", super::thousands(n)),
+                false,
+            ),
+        };
+        rows.push(RuleRow { text, warn });
+    }
+    rows
+}
+
+fn with_hint(line: &str, what: &str, hit: &RuleHit) -> String {
+    match rule_hint(line, hit.folder) {
+        Some(h) => format!("{line} - {what}; {h}"),
+        None => format!("{line} - {what}"),
+    }
+}
+
+/// The survey of the current key, as the Create tab shows it.
+#[derive(Debug)]
+pub enum SurveyShown<'a> {
+    /// No count is wanted now (or none for the draft as it stands).
+    Off,
+    /// Entries seen so far.
+    Counting(usize),
+    Ready(&'a Survey),
+    /// The folder could not be counted; Create is not held back.
+    Failed(&'a str),
+}
+
+enum SurveyState {
+    Counting(usize),
+    Ready(Survey),
+    Failed(String),
+}
+
+/// The count of one key, kept until the draft no longer matches it.
+struct SurveyEntry {
+    key: SurveyKey,
+    state: SurveyState,
+}
+
+enum SurveyMsg {
+    Progress(usize),
+    Done(Result<Survey, String>),
+}
+
+/// The "archive-survey" thread, at most one: its stop flag and its messages.
+struct SurveyJob {
+    cancel: Arc<AtomicBool>,
+    rx: Receiver<SurveyMsg>,
+    handle: JoinHandle<()>,
+}
+
 /// `<folder> packed`, beside the folder (as the Pack dialog's destination); `None` for a folder with no name.
 fn packed_beside(folder: &Path) -> Option<PathBuf> {
     folder.file_name().map(|n| {
@@ -235,6 +450,26 @@ fn packed_beside(folder: &Path) -> Option<PathBuf> {
 fn below(folder: &Path, file: &Path) -> Option<PathBuf> {
     let rest = file.strip_prefix(folder).ok()?;
     (!rest.as_os_str().is_empty()).then(|| rest.to_path_buf())
+}
+
+#[cfg(test)]
+#[test]
+fn smallest_gb_never_undershoots() {
+    for bytes in [1, 107_374, 300_130, 322_123, 1 << 30, 2_115_271_393] {
+        let v = smallest_gb_that_fits(bytes).unwrap_or_else(|| panic!("{bytes} has no fit"));
+        assert!(max_size_from_gb(&v).unwrap() >= bytes, "{v} for {bytes}");
+        let below = v.parse::<f64>().unwrap() - 0.0001;
+        if below > 0.00005 {
+            let below = format!("{below:.4}");
+            assert!(
+                max_size_from_gb(&below).is_ok_and(|b| b < bytes),
+                "{below} for {bytes}"
+            );
+        }
+    }
+    assert_eq!(smallest_gb_that_fits(322_123).as_deref(), Some("0.0003"));
+    assert_eq!(smallest_gb_that_fits(107_374).as_deref(), Some("0.0001"));
+    assert_eq!(smallest_gb_that_fits(2_115_271_394), None);
 }
 
 #[cfg(test)]
@@ -806,6 +1041,8 @@ pub struct ArchivesModel {
     offered: usize,
     /// Create's question or refusal rows, formatted when they land so frames do no local time conversion.
     foreign_rows: Vec<String>,
+    /// A created result's rule warnings, formatted when it lands.
+    warning_rows: Vec<String>,
     pub(crate) replaced_summary: Option<String>,
     /// The Create tab's fields.
     pub create: CreateDraft,
@@ -820,11 +1057,39 @@ pub struct ArchivesModel {
     draft_id: u64,
     /// The pick generation an Exclude file… dialog was opened in.
     exclude_pending: Option<u64>,
+    /// The Name and Destination `set_create_input` last filled in; a field still equal to it follows the next folder.
+    filled: (String, Option<PathBuf>),
+    /// Set when a new folder left a typed Name or Destination alone.
+    kept: Option<Kept>,
     /// The open worker of the archive on the page, and its stop flag (checked between its blocks of sizes).
     open_worker: Option<JoinHandle<()>>,
     open_stop: Arc<AtomicBool>,
     /// Older open workers, each told to stop; joined before a Create starts.
     stale_open: Vec<JoinHandle<()>>,
+    /// The Create survey's count for the current key, and the thread that makes it (Note IM7).
+    survey: Option<SurveyEntry>,
+    survey_job: Option<SurveyJob>,
+    surveys_started: u64,
+    /// The rows under the Exclude and Except boxes and the count's status line, built when the check or the count
+    /// changes (`rebuild_rows`); `rows_wanted` is `survey_wanted()` as they were built.
+    rule_rows: [Vec<RuleRow>; 2],
+    rule_status: Option<RuleRow>,
+    rows_wanted: bool,
+    /// Set by `page_shown(false)`; the default, false, counts as shown.
+    page_hidden: bool,
+    /// Tests: the next survey worker waits here after its first progress call, waking every 10 ms to check its stop
+    /// flag; a stop ends the wait.
+    #[cfg(feature = "test-hooks")]
+    pub hold_survey: Option<Receiver<()>>,
+    /// Tests: the next survey worker sends once, as the last thing before it returns.
+    #[cfg(feature = "test-hooks")]
+    pub survey_exited: Option<Sender<()>>,
+    /// Tests: the next survey worker adds one for each directory entry it takes.
+    #[cfg(feature = "test-hooks")]
+    pub survey_reads: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    /// Tests: how many times the rows were built.
+    #[cfg(feature = "test-hooks")]
+    rows_built: u64,
     /// Tests: each open takes the next receiver, and its worker waits for one unit before each message it sends;
     /// a dropped sender ends the worker there.
     #[cfg(feature = "test-hooks")]
@@ -844,6 +1109,10 @@ pub struct ArchivesModel {
     /// Tests: the next job's worker ends without sending its result.
     #[cfg(feature = "test-hooks")]
     pub drop_result: bool,
+    /// Tests: the Open archive… row shows this instead of the open archive's real path (doc shots, so the path reads
+    /// the same on every machine).
+    #[cfg(feature = "test-hooks")]
+    pub shown_archive_path: Option<String>,
 }
 
 impl ArchivesModel {
@@ -1016,6 +1285,7 @@ impl ArchivesModel {
     /// Takes this frame's picker answers and worker messages; true when something changed. Runs every frame.
     pub fn poll(&mut self) -> bool {
         let mut changed = self.poll_job();
+        changed |= self.survey_tick();
         for d in self.picker.take() {
             changed = true;
             match (d.purpose, d.path) {
@@ -1092,19 +1362,305 @@ impl ArchivesModel {
         matches!(
             self.job,
             Job::Extracting { .. } | Job::Creating { question: None, .. }
-        ) || match &self.browse {
-            Browse::Opening(_) => true,
-            Browse::Open(o) => !o.sizes_done,
-            _ => false,
-        }
+        ) || self.survey_job.is_some()
+            || match &self.browse {
+                Browse::Opening(_) => true,
+                Browse::Open(o) => !o.sizes_done,
+                _ => false,
+            }
     }
 
-    /// Shows the page's inner tab `tab`; a switch drops a destination still being picked.
+    /// Shows the page's inner tab `tab`; a switch drops a destination still being picked and stops the survey.
     pub fn set_tab(&mut self, tab: PageTab) {
         if self.tab != tab {
             self.tab = tab;
             self.pick_generation += 1;
+            self.cancel_survey();
         }
+    }
+
+    /// `SdcApp::ui` says each frame whether the Archives view is on screen; a hidden page stops its survey. A model
+    /// that nothing tells counts as shown.
+    pub fn page_shown(&mut self, shown: bool) {
+        let was_hidden = std::mem::replace(&mut self.page_hidden, !shown);
+        if !shown && !was_hidden {
+            self.cancel_survey();
+        }
+    }
+
+    /// Tests: how many times the rows were built.
+    #[cfg(feature = "test-hooks")]
+    pub fn rows_built(&self) -> u64 {
+        self.rows_built
+    }
+
+    /// The survey of the draft as it stands now, never one made for an earlier draft.
+    pub fn survey_shown(&self) -> SurveyShown<'_> {
+        if !self.survey_wanted() {
+            return SurveyShown::Off;
+        }
+        match &self.survey {
+            Some(e) if e.key.is_for(&self.create, &self.check) => match &e.state {
+                SurveyState::Counting(n) => SurveyShown::Counting(*n),
+                SurveyState::Ready(s) => SurveyShown::Ready(s),
+                SurveyState::Failed(m) => SurveyShown::Failed(m),
+            },
+            _ => SurveyShown::Counting(0),
+        }
+    }
+
+    /// The lines under a rule box, one per non-blank line. Counts show only while the survey of the draft is ready.
+    pub fn rule_rows(&self, kind: RuleKind) -> &[RuleRow] {
+        match kind {
+            RuleKind::Exclude => &self.rule_rows[0],
+            RuleKind::Except => &self.rule_rows[1],
+        }
+    }
+
+    /// The line under the boxes: the count running, or why it failed.
+    pub fn rule_status(&self) -> Option<&RuleRow> {
+        self.rule_status.as_ref()
+    }
+
+    /// The rows and status are a cache of `check`, the survey and `survey_wanted()`: call this after any of them
+    /// changes, and never per frame (a frame reads `rule_rows`).
+    fn rebuild_rows(&mut self) {
+        #[cfg(feature = "test-hooks")]
+        {
+            self.rows_built += 1;
+        }
+        let (exclude, except, status) = {
+            let shown = self.survey_shown();
+            let hits = |k: RuleKind| match &shown {
+                SurveyShown::Ready(s) => Some(match k {
+                    RuleKind::Exclude => s.hits.exclude.as_slice(),
+                    RuleKind::Except => s.hits.except.as_slice(),
+                }),
+                _ => None,
+            };
+            let status = match &shown {
+                SurveyShown::Counting(n) => Some(counting_row(*n)),
+                SurveyShown::Failed(e) => Some(RuleRow {
+                    text: format!("Could not count the files: {e}"),
+                    warn: true,
+                }),
+                _ => None,
+            };
+            (
+                rule_rows_of(
+                    &self.check.exclude_text,
+                    RuleKind::Exclude,
+                    hits(RuleKind::Exclude),
+                ),
+                rule_rows_of(
+                    &self.check.except_text,
+                    RuleKind::Except,
+                    hits(RuleKind::Except),
+                ),
+                status,
+            )
+        };
+        self.rule_rows = [exclude, except];
+        self.rule_status = status;
+        self.rows_wanted = self.survey_wanted();
+    }
+
+    /// How many survey threads have started.
+    pub fn surveys_started(&self) -> u64 {
+        self.surveys_started
+    }
+
+    /// Tests: the current key's result, as if a survey had finished; a running one is stopped.
+    #[cfg(feature = "test-hooks")]
+    pub fn set_survey(&mut self, s: Survey) {
+        self.refresh_check();
+        self.cancel_survey();
+        if let Some(key) = SurveyKey::of(&self.create, &self.check) {
+            self.survey = Some(SurveyEntry {
+                key,
+                state: SurveyState::Ready(s),
+            });
+        }
+        self.rebuild_rows();
+    }
+
+    /// A survey is wanted while a folder and a destination are set, the Create tab shows on a shown page, no job runs
+    /// or shows, and at least one rule line is accepted (Part 1). Needs the check made for the draft.
+    fn survey_wanted(&self) -> bool {
+        self.tab == PageTab::Create
+            && !self.page_hidden
+            && matches!(self.job, Job::Idle)
+            && self.create.input.is_some()
+            && self.create.dest.is_some()
+            && self.check.is_for(&self.create)
+            && !(self.check.accepted_exclude.is_empty() && self.check.accepted_except.is_empty())
+    }
+
+    /// Tells the running survey to stop and forgets its count; the thread is joined by `survey_tick` once it ends.
+    fn cancel_survey(&mut self) {
+        self.survey = None;
+        if let Some(j) = &self.survey_job {
+            j.cancel.store(true, Ordering::Relaxed);
+        }
+        self.rebuild_rows();
+    }
+
+    /// Each frame: stops a survey whose key is no longer the draft's, takes the running one's messages, and starts
+    /// the current key's once the older thread has exited. True when the count changed.
+    fn survey_tick(&mut self) -> bool {
+        self.refresh_check();
+        let wanted = self.survey_wanted();
+        if self
+            .survey
+            .as_ref()
+            .is_some_and(|e| !(wanted && e.key.is_for(&self.create, &self.check)))
+        {
+            self.cancel_survey();
+        }
+        let mut changed = false;
+        // Progress alone moves the entries-seen number; the rule rows stay.
+        let mut progressed = false;
+        let mut rebuild = false;
+        if let Some(job) = &self.survey_job {
+            let mut ended = false;
+            loop {
+                match job.rx.try_recv() {
+                    Ok(msg) => {
+                        // A stopped thread's messages show nothing.
+                        if job.cancel.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        let Some(e) = &mut self.survey else {
+                            continue;
+                        };
+                        changed = true;
+                        match msg {
+                            SurveyMsg::Progress(n) => {
+                                e.state = SurveyState::Counting(n);
+                                progressed = true;
+                            }
+                            SurveyMsg::Done(r) => {
+                                e.state = match r {
+                                    Ok(s) => SurveyState::Ready(s),
+                                    Err(m) => SurveyState::Failed(m),
+                                };
+                                rebuild = true;
+                            }
+                        }
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        ended = true;
+                        break;
+                    }
+                }
+            }
+            if ended {
+                if let Some(job) = self.survey_job.take() {
+                    let _ = job.handle.join();
+                }
+                // A thread that ended without a result leaves its key counting for ever.
+                if let Some(e) = &mut self.survey {
+                    if matches!(e.state, SurveyState::Counting(_)) {
+                        e.state = SurveyState::Failed("the count stopped".into());
+                        changed = true;
+                        rebuild = true;
+                    }
+                }
+            }
+        }
+        if wanted && self.survey_job.is_none() && self.survey.is_none() {
+            self.start_survey();
+            changed = true;
+            rebuild = true;
+        }
+        if rebuild || self.rows_wanted != self.survey_wanted() {
+            self.rebuild_rows();
+        } else if progressed {
+            if let Some(SurveyEntry {
+                state: SurveyState::Counting(n),
+                ..
+            }) = &self.survey
+            {
+                self.rule_status = Some(counting_row(*n));
+            }
+        }
+        changed
+    }
+
+    /// Counts the draft's folder on the "archive-survey" thread, with the rule lines `check_exclude` accepts.
+    fn start_survey(&mut self) {
+        let Some(key) = SurveyKey::of(&self.create, &self.check) else {
+            return;
+        };
+        let d = &self.create;
+        let opts = CreateOptions {
+            input: key.input.clone(),
+            name: d.name.clone(),
+            dest: key.dest.clone(),
+            max_size: max_size_from_gb(&d.max_size_text).unwrap_or(DEFAULT_MAX_SIZE),
+            mode: d.mode,
+            loader_plugin: d.loader_plugin,
+            exclude: key.exclude.clone(),
+            exclude_except: key.except.clone(),
+            exclude_files: key.files.clone(),
+        };
+        #[cfg(feature = "test-hooks")]
+        let hold = self.hold_survey.take();
+        #[cfg(not(feature = "test-hooks"))]
+        let hold: Option<Receiver<()>> = None;
+        #[cfg(feature = "test-hooks")]
+        let exited = self.survey_exited.take();
+        #[cfg(not(feature = "test-hooks"))]
+        let exited: Option<Sender<()>> = None;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        #[cfg(feature = "test-hooks")]
+        let reads = self.survey_reads.take();
+        let work = move || {
+            let mut hold = hold;
+            let cancelled = || stop.load(Ordering::Relaxed);
+            let mut progress = |n| {
+                let _ = tx.send(SurveyMsg::Progress(n));
+                if let Some(h) = hold.take() {
+                    loop {
+                        match h.recv_timeout(std::time::Duration::from_millis(10)) {
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                                if !stop.load(Ordering::Relaxed) => {}
+                            _ => break,
+                        }
+                    }
+                }
+            };
+            #[cfg(feature = "test-hooks")]
+            let r = match reads {
+                Some(reads) => {
+                    vfs::pack::survey_with_hooks(&opts, &cancelled, &mut progress, &mut |_| {
+                        reads.fetch_add(1, Ordering::Relaxed);
+                    })
+                }
+                None => vfs::archive::survey(&opts, &cancelled, &mut progress),
+            };
+            #[cfg(not(feature = "test-hooks"))]
+            let r = vfs::archive::survey(&opts, &cancelled, &mut progress);
+            let _ = tx.send(SurveyMsg::Done(r.map_err(|e| e.to_string())));
+            if let Some(x) = exited {
+                let _ = x.send(());
+            }
+        };
+        let state = match std::thread::Builder::new()
+            .name("archive-survey".into())
+            .spawn(work)
+        {
+            Ok(handle) => {
+                self.surveys_started += 1;
+                self.survey_job = Some(SurveyJob { cancel, rx, handle });
+                SurveyState::Counting(0)
+            }
+            Err(_) => SurveyState::Failed("the count could not start".into()),
+        };
+        self.survey = Some(SurveyEntry { key, state });
     }
 
     /// Why the three Extract buttons are off, or `None`. Each button also needs its own scope.
@@ -1161,6 +1717,7 @@ impl ArchivesModel {
     pub fn refresh_check(&mut self) {
         if !self.check.is_for(&self.create) {
             self.check = DraftCheck::new(&self.create);
+            self.rebuild_rows();
         }
     }
 
@@ -1257,22 +1814,66 @@ impl ArchivesModel {
             return;
         }
         let d = &mut self.create;
-        if d.name.is_empty() {
-            d.name = default_name(&folder);
-        }
-        if d.dest.is_none() {
-            d.dest = packed_beside(&folder);
-        }
         let same = d.input.as_deref().is_some_and(|input| {
             input == folder.as_path() || same_folder(input, &folder) == Some(true)
         });
-        d.input = Some(folder);
+        let had_folder = d.input.is_some();
         if same {
+            if d.name.is_empty() {
+                d.name = default_name(&folder);
+                self.filled.0 = d.name.clone();
+            }
+            if d.dest.is_none() {
+                d.dest = packed_beside(&folder);
+                self.filled.1 = d.dest.clone();
+            }
+            d.input = Some(folder);
             return;
         }
+        // Name and Destination follow the folder while they still hold what was filled in for the last one (Note IM).
+        let follow_name = d.name.is_empty() || d.name == self.filled.0;
+        let follow_dest = d.dest.is_none() || d.dest == self.filled.1;
+        if follow_name {
+            d.name = default_name(&folder);
+        }
+        if follow_dest {
+            d.dest = packed_beside(&folder);
+        }
+        self.kept = (had_folder && !(follow_name && follow_dest)).then(|| Kept {
+            name: !follow_name,
+            dest: !follow_dest,
+            at_name: d.name.clone(),
+            at_dest: d.dest.clone(),
+        });
+        self.filled = (
+            if follow_name {
+                d.name.clone()
+            } else {
+                self.filled.0.clone()
+            },
+            if follow_dest {
+                d.dest.clone()
+            } else {
+                self.filled.1.clone()
+            },
+        );
+        d.input = Some(folder);
         d.exclude_files.clear();
         self.exclude_note = None;
         self.draft_id += 1;
+    }
+
+    /// The note for a Name or Destination `set_create_input` kept, while `d` still has the values it was made for.
+    pub fn kept_note(&self, d: &CreateDraft) -> Option<&'static str> {
+        let k = self.kept.as_ref()?;
+        if d.name != k.at_name || d.dest != k.at_dest {
+            return None;
+        }
+        Some(match (k.name, k.dest) {
+            (true, true) => KEPT_BOTH,
+            (true, false) => KEPT_NAME,
+            _ => KEPT_DEST,
+        })
     }
 
     /// An Exclude file… answer: for the current draft and generation, while no job runs or shows, a file below the
@@ -1345,6 +1946,7 @@ impl ArchivesModel {
         ) else {
             return;
         };
+        let cap_text = d.max_size_text.trim().to_owned();
         let options = CreateOptions {
             input,
             name: d.name.clone(),
@@ -1372,8 +1974,10 @@ impl ArchivesModel {
         for h in self.stale_open.drain(..) {
             let _ = h.join();
         }
+        self.cancel_survey();
         self.create.exclude_files.clear();
         self.exclude_note = None;
+        self.kept = None;
         self.draft_id += 1;
         self.pick_generation += 1;
         self.pending = None;
@@ -1429,7 +2033,9 @@ impl ArchivesModel {
             }
             #[cfg(feature = "test-hooks")]
             let r = create_result_override.map_or(r, Err);
-            let _ = tx.send(JobMsg::Created(r.map_err(CreateFailure::from)));
+            let _ = tx.send(JobMsg::Created(
+                r.map_err(|e| CreateFailure::for_run(e, &cap_text)),
+            ));
         };
         match std::thread::Builder::new()
             .name("archive-create".into())
@@ -1701,6 +2307,14 @@ impl ArchivesModel {
         }
     }
 
+    /// The result's rule warnings as drawn (`Warning: {w}`), formatted when the result landed.
+    pub fn warning_rows(&self) -> &[String] {
+        match self.job {
+            Job::Created { .. } => &self.warning_rows,
+            _ => &[],
+        }
+    }
+
     /// How many files the result's Overwrite replaces; 0 hides it.
     pub fn offered(&self) -> usize {
         match self.job {
@@ -1843,6 +2457,18 @@ impl ArchivesModel {
             }
             _ => None,
         };
+        self.warning_rows = match &result {
+            Ok(r) => r
+                .pack
+                .warnings
+                .iter()
+                .map(|w| format!("Warning: {w}"))
+                .collect(),
+            Err(CreateFailure::NothingToPack { warnings, .. }) => {
+                warnings.iter().map(|w| format!("Warning: {w}")).collect()
+            }
+            Err(_) => Vec::new(),
+        };
         self.foreign_rows = match &result {
             Err(CreateFailure::Foreign(files)) => files.iter().map(foreign_text).collect(),
             Err(CreateFailure::Declined(files)) => {
@@ -1875,12 +2501,60 @@ impl ArchivesModel {
 
 impl Drop for ArchivesModel {
     fn drop(&mut self) {
+        // The survey checks its flag before each entry (and every 10 ms while a test holds it), so the join is short.
+        if let Some(job) = self.survey_job.take() {
+            job.cancel.store(true, Ordering::Relaxed);
+            let _ = job.handle.join();
+        }
         if matches!(self.job, Job::Creating { .. }) {
             self.cancel_job();
             // A question still in the channel owns its reply sender too.
             self.job_rx = None;
             self.join_worker();
         }
+    }
+}
+
+#[cfg(test)]
+mod survey_rows_tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    #[test]
+    fn progress_moves_the_status_and_no_rule_row_is_rebuilt() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("Mod");
+        let dest = dir.path().join("out");
+        std::fs::create_dir_all(input.join("meshes")).unwrap();
+        std::fs::create_dir(&dest).unwrap();
+        std::fs::write(input.join("meshes").join("a.nif"), b"x").unwrap();
+        let (_release, hold) = channel();
+        let mut m = ArchivesModel::default();
+        m.set_tab(PageTab::Create);
+        m.set_create_input(input);
+        m.create.dest = Some(dest);
+        m.create.exclude_text = "*.psd".into();
+        m.hold_survey = Some(hold);
+        m.poll();
+        assert!(m.survey_job.is_some(), "premise: the count started");
+        // Stand in for the worker's messages.
+        let (tx, rx) = channel();
+        m.survey_job.as_mut().unwrap().rx = rx;
+        let built = m.rows_built();
+        tx.send(SurveyMsg::Progress(1_500)).unwrap();
+        tx.send(SurveyMsg::Progress(2_500)).unwrap();
+        assert!(m.poll(), "a progress message is a change");
+        assert_eq!(m.rows_built(), built, "progress rebuilt the rows");
+        assert_eq!(
+            m.rule_status().map(|r| r.text.clone()),
+            Some(format!(
+                "Counting the files… {}",
+                super::super::thousands(2_500)
+            ))
+        );
+        tx.send(SurveyMsg::Done(Ok(Survey::default()))).unwrap();
+        m.poll();
+        assert_eq!(m.rows_built(), built + 1, "a result rebuilds the rows once");
     }
 }
 
