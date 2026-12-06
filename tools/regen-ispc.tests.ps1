@@ -61,3 +61,5 @@ try {
 finally { Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue }
 if ($fail) { "$fail check(s) failed"; exit 1 }
 "all checks passed"
+# The last child process fails on purpose; without this the Actions pwsh wrapper returns its exit code.
+exit 0
