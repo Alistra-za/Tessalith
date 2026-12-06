@@ -181,15 +181,17 @@ impl RuleHits {
             hit.note_folder(rule, key);
         }
         let mut saved = false;
+        // A picked file stays out whatever an Except rule says (IL6), so it saves nothing; only a file an Exclude rule
+        // matched and an Except rule could save counts or gives a folder hint.
+        let savable = matched && !picked;
         for (hit, rule) in self.except.iter_mut().zip(except) {
-            // A picked file stays out whatever an Except rule says (IL6), so it saves nothing.
             if matched && rule_matches(rule, key) {
                 saved = true;
-                if !picked {
-                    hit.files += 1;
-                }
+                hit.files += usize::from(savable);
             }
-            hit.note_folder(rule, key);
+            if savable {
+                hit.note_folder(rule, key);
+            }
         }
         if picked {
             Decision::Picked
@@ -238,14 +240,13 @@ impl RuleHit {
         let Some((folders, _)) = key.rsplit_once('\\') else {
             return;
         };
-        for (i, part) in folders.split('\\').enumerate() {
-            if glob(rule.as_bytes(), part.as_bytes()) {
-                if i == 0 {
-                    self.folder = Some(FolderAt::Top);
-                    return;
-                }
-                self.folder = Some(FolderAt::Nested);
-            }
+        let matches = |part: &str| glob(rule.as_bytes(), part.as_bytes());
+        let mut parts = folders.split('\\');
+        if parts.next().is_some_and(matches) {
+            self.folder = Some(FolderAt::Top);
+        } else if self.folder.is_none() && parts.any(matches) {
+            // Once `Nested`, only a first part can still change the hint.
+            self.folder = Some(FolderAt::Nested);
         }
     }
 }
@@ -289,8 +290,17 @@ fn parts_match(rule: &str, key: &str) -> bool {
             None => return parts.next().is_none(),
         }
     }
-    // The first double star makes every remaining prefix reachable.
-    let mut reachable = vec![true; parts.clone().count() + 1];
+    // The first double star makes every remaining prefix reachable. A walked key is at most 255 bytes (`check_name`),
+    // so at most 128 parts: its row fits on the stack, which `decide` needs once per rule per walked file.
+    let len = parts.clone().count() + 1;
+    let mut stack = [true; 129];
+    let mut heap;
+    let reachable: &mut [bool] = if len <= stack.len() {
+        &mut stack[..len]
+    } else {
+        heap = vec![true; len];
+        &mut heap
+    };
     for pattern in patterns {
         if pattern == "**" {
             for index in 1..reachable.len() {
@@ -417,6 +427,27 @@ mod tests {
         assert_eq!(hits.exclude[0].folder, Some(FolderAt::Top));
         hits.decide(&rules, &[], &[], r"meshes\art\c.nif");
         assert_eq!(hits.exclude[0].folder, Some(FolderAt::Top));
+    }
+
+    #[test]
+    fn an_except_hint_comes_only_from_files_an_exclude_rule_matched() {
+        let (rules, saves) = (keys(&["*.psd"]), keys(&["textures"]));
+        let mut hits = RuleHits::new(&given(&["*.psd"]), &given(&["textures"]));
+        let art = r"meshes\textures\art.psd";
+        for key in [r"textures\wall.dds", art] {
+            hits.decide(&rules, &saves, &[], key);
+        }
+        assert_eq!(
+            hits.unmatched(),
+            [
+                r#"Except rule "textures" matched no excluded file; for a folder, write **\textures\**"#
+            ]
+        );
+        // The hinted rule saves the file.
+        let hinted = keys(&[r"**\textures\**"]);
+        let mut fed = RuleHits::new(&given(&["*.psd"]), &given(&[r"**\textures\**"]));
+        assert_eq!(fed.decide(&rules, &hinted, &[], art), Decision::Keep);
+        assert_eq!(fed.except[0].files, 1);
     }
 
     #[test]

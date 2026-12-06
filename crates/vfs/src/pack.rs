@@ -2422,8 +2422,6 @@ fn walk(
         match classify(job.recipe, &rel, input_is_textures, size.len(), max_entry) {
             // A stored name is already its own exclude key (`\`-joined, ASCII-lowercased, checked by `check_name`);
             // the rules run after the walk-time refusals and before any read. Pack's lists are empty.
-            // A stored name is already its own exclude key (`\`-joined, ASCII-lowercased, checked by `check_name`);
-            // the rules run after the walk-time refusals and before any read. Pack's lists are empty.
             Ok(name) => match hits.decide(&x.rules, &x.except, &x.files, &name) {
                 Decision::Keep => files.push(Candidate {
                     path: e.into_path(),

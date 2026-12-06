@@ -1949,11 +1949,13 @@ const ZZZ_WARNING: &str = r#"Exclude rule "zzz" matched no file in a sub-folder"
 fn rule_warnings_lead_and_the_run_leaves_out_what_it_says() {
     let (_fx, o) = mixed_with(&["*.psd", r"source\**", "textures"], &[r"source\keep.txt"]);
     let r = run(&o).unwrap();
+    // The exception saved `source\keep.txt`, so it has no warning.
     assert_eq!(
-        r.pack.warnings.first().map(String::as_str),
-        Some(TEXTURES_WARNING),
-        "{:?}",
-        r.pack.warnings
+        r.pack.warnings,
+        [
+            TEXTURES_WARNING,
+            "these archives load only beside a plugin named X.esp, .esm or .esl"
+        ]
     );
     let out: Vec<(String, LooseReason)> = rows(&r.pack.loose)
         .into_iter()
@@ -2018,6 +2020,33 @@ fn an_except_rule_that_saves_nothing_is_a_warning() {
 }
 
 #[test]
+fn an_except_hint_names_the_folder_of_an_excluded_file() {
+    let fx = Fx::new();
+    fx.add(r"textures\wall.dds", &noise(300, 1));
+    fx.add(r"meshes\textures\art.psd", &noise(300, 2));
+    let mut o = fx.opts();
+    o.exclude = strs(&["*.psd"]);
+    o.exclude_except = strs(&["textures"]);
+    let r = run(&o).unwrap().pack;
+    assert!(
+        r.warnings.iter().any(|w| w
+            == r#"Except rule "textures" matched no excluded file; for a folder, write **\textures\**"#),
+        "{:?}",
+        r.warnings
+    );
+    // The hinted rule saves the file.
+    o.dest = fx.root.join("out2");
+    o.exclude_except = strs(&[r"**\textures\**"]);
+    let r = run(&o).unwrap().pack;
+    assert!(
+        !r.warnings.iter().any(|w| w.starts_with("Except rule")),
+        "{:?}",
+        r.warnings
+    );
+    assert!(members(&o.dest.join("X.bsa")).contains(&r"meshes\textures\art.psd".to_string()));
+}
+
+#[test]
 fn an_all_excluded_run_still_names_the_unmatched_rule() {
     let (_fx, o) = mixed_with(&["**", "zzz"], &[]);
     match run(&o).unwrap_err() {
@@ -2041,21 +2070,35 @@ fn an_all_excluded_run_still_names_the_unmatched_rule() {
 fn a_fill_that_packs_nothing_carries_the_warnings() {
     let fx = Fx::new();
     fx.add(r"meshes\a\b.nif", &noise(1000, 2));
+    fx.add(r"meshes\a\skip.psd", &noise(100, 3));
     let grown = fx.input.join(r"meshes\a\b.nif");
     let grow = move || std::fs::write(&grown, noise(5000, 4)).unwrap();
     let mut hooks = pause(Step::AfterWalk, grow);
     hooks.max_entry = Some(4096);
     let mut o = fx.opts();
-    o.exclude = strs(&["zzz"]);
+    o.exclude = strs(&["zzz", "*.psd"]);
     match hooked(&o, hooks).unwrap_err() {
         CreateError::NothingToPack {
-            loose, warnings, ..
+            loose,
+            warnings,
+            left_out,
+            ..
         } => {
             assert_eq!(
                 rows(&loose),
-                [(r"meshes\a\b.nif".into(), LooseReason::OverReaderLimit)]
+                [
+                    (r"meshes\a\b.nif".into(), LooseReason::OverReaderLimit),
+                    (r"meshes\a\skip.psd".into(), LooseReason::Excluded)
+                ]
             );
             assert_eq!(warnings, [ZZZ_WARNING]);
+            assert_eq!(
+                left_out,
+                LeftOut {
+                    by_pattern: 1,
+                    picked: 0
+                }
+            );
         }
         other => panic!("want NothingToPack, got {other:?}"),
     }
