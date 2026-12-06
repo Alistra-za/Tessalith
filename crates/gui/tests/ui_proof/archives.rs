@@ -69,7 +69,7 @@ fn a1_a_second_folder_packs_under_its_own_name() {
         std::fs::read(&record).unwrap(),
     );
     j.play(&[
-        r#"{"op":"click","at":{"label":"Close"}}"#,
+        r#"{"op":"click","at":{"label":"Dismiss result"}}"#,
         r#"{"op":"pick","path":"pack/texonly"}"#,
         r#"{"op":"click","at":{"label":"Choose the folder to pack"}}"#,
     ]);
@@ -183,6 +183,8 @@ fn the_hostile_archive_lists_every_refusal_with_its_reason() {
     assert!(out.join("textures").join("ok.dds").is_file());
     // `textures\..\..\up\evil2.txt` would land here, one level above `out`.
     assert!(!j.dir.path().join("up").exists());
+    // The rows are in the result's details, closed until the band's toggle opens them.
+    j.play(&[r#"{"op":"click","at":{"label":"Show 15 files"}}"#]);
     j.h.run();
     j.h.get_by_label_contains(
         r"..\..\escape\evil.txt - the stored name is not safe to write (a `.` or `..` part)",

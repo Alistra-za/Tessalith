@@ -559,10 +559,10 @@ fn archives_view(dir: &Path) -> Frame {
 }
 
 /// GUI-Main-Window: an extract's result (Note IL4), hand-set so its folder reads the same on every machine: six files
-/// written and one not, because another entry extracts to the same path. The crop runs from the result's first line
-/// to the bottom of Close.
+/// written and one not, because another entry extracts to the same path. The band's details are opened; the crop runs
+/// from the band's headline to the bottom of the details.
 fn archives_result(dir: &Path) -> Frame {
-    use sdc_gui::model::archives::{Browse, ExtractRequest, Job};
+    use sdc_gui::model::archives::{Browse, ExtractRequest, Mark};
     use vfs::archive::{ExtractReport, NotWritten, Scope, Why};
     let mut h = stonework(dir);
     let Browse::Open(o) = &h.state().archives.browse else {
@@ -572,14 +572,14 @@ fn archives_result(dir: &Path) -> Frame {
     let dest = PathBuf::from("D:\\Mods\\StoneWork\\extracted");
     let a = &mut h.state_mut().archives;
     a.extract_dest = Some(dest.clone());
-    a.job = Job::Extracted {
-        request: ExtractRequest {
+    a.land_extract(
+        ExtractRequest {
             archive,
             dest,
             scope: Scope::All,
         },
-        cancelled: false,
-        result: Ok(ExtractReport {
+        false,
+        Ok(ExtractReport {
             written: 6,
             replaced: 0,
             unchanged: 0,
@@ -591,7 +591,15 @@ fn archives_result(dir: &Path) -> Frame {
                 why: Why::SamePath("textures\\plants\\Fern.dds".into()),
             }],
         }),
-    };
+    );
+    // The landing-time headline and mark, and the toggle that opens the rows.
+    assert_eq!(
+        a.result_headline().map(|(mark, _)| mark),
+        Some(Mark::Partial),
+        "one file is not written"
+    );
+    assert_eq!(a.details_toggle(), Some("Show 1 file"));
+    a.toggle_details();
     settle(&mut h, 6);
     let first = h
         .query_all_by_label_contains("Extracted 6 files")
@@ -604,15 +612,25 @@ fn archives_result(dir: &Path) -> Frame {
         .expect("the Not written row is not drawn")
         .rect();
     h.get_by_label("Not written (1)");
-    let close = rect_of(&h, "Close");
+    h.get_by_label("Result: done with problems");
+    let details = h
+        .ctx
+        .memory(|m| {
+            m.areas()
+                .visible_layer_ids()
+                .into_iter()
+                .filter(|l| l.order == egui::Order::Foreground)
+                .find_map(|l| m.area_rect(l.id))
+        })
+        .expect("the details overlay is not drawn");
     // `crop` adds 16 px on every side: the widest row plus 16 px on the right, and no more than the result's own
     // lines above and below (the rect is inset by the padding vertically).
-    let right = first.right().max(row.right()).max(close.right());
+    let right = first.right().max(row.right()).max(details.right());
     shot(
         &mut h,
         Rect::from_min_max(
             Pos2::new(first.left(), first.top() + 16.0),
-            Pos2::new(right, close.bottom() - 16.0),
+            Pos2::new(right, details.bottom() - 16.0),
         ),
     )
 }

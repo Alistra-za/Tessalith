@@ -652,6 +652,159 @@ enum JobMsg {
     Created(Result<CreateReport, CreateFailure>),
 }
 
+/// How a result ended, as the band's mark paints it: green, amber or red.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    Done,
+    /// Done, with rows not written or warnings.
+    Partial,
+    /// Failed, or cancelled.
+    Failed,
+}
+
+/// The toggle of a result whose details are not a list of files.
+const SHOW_DETAILS: &str = "Show details";
+
+/// What the result band draws, built once when the result lands.
+struct Band {
+    mark: Mark,
+    headline: String,
+    /// The details toggle's text; `None` when the result has no details.
+    toggle: Option<String>,
+    open: bool,
+    /// Extract details lines above the not-written rows: the offer's source and destination, the replaced count.
+    lines: Vec<String>,
+}
+
+impl Band {
+    fn new(mark: Mark, headline: String, details: Option<String>, open: bool) -> Band {
+        Band {
+            mark,
+            headline,
+            open: open && details.is_some(),
+            toggle: details,
+            lines: Vec::new(),
+        }
+    }
+}
+
+/// The first line of a result's text: its headline.
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or_default()
+}
+
+/// A text of more than one line has details to show.
+fn multi_line(text: &str) -> bool {
+    text.lines().nth(1).is_some()
+}
+
+fn extract_band(
+    request: &ExtractRequest,
+    cancelled: bool,
+    result: &Result<ExtractReport, String>,
+    offered: usize,
+) -> Band {
+    let r = match result {
+        Ok(r) => r,
+        Err(e) => {
+            let details = multi_line(e).then(|| SHOW_DETAILS.to_owned());
+            return Band::new(Mark::Failed, first_line(e).to_owned(), details, false);
+        }
+    };
+    let not_written = r.not_written.len();
+    let (mark, headline) = if cancelled {
+        let n = plural(r.written + r.replaced, "file", "files");
+        (Mark::Failed, format!("Cancelled after {n}"))
+    } else {
+        let mut line = extracted_text(r, &request.dest);
+        if r.unchanged != 0 {
+            line = format!("{line} · {} already there", super::thousands(r.unchanged));
+        }
+        if not_written != 0 {
+            line = format!("{line} · {} not written", super::thousands(not_written));
+        }
+        (
+            if not_written == 0 {
+                Mark::Done
+            } else {
+                Mark::Partial
+            },
+            line,
+        )
+    };
+    let details = if not_written != 0 {
+        Some(format!("Show {}", plural(not_written, "file", "files")))
+    } else {
+        (r.replaced != 0).then(|| SHOW_DETAILS.to_owned())
+    };
+    let mut band = Band::new(mark, headline, details, offered > 0);
+    if offered > 0 {
+        band.lines
+            .push(format!("From {}", request.archive.path().display()));
+        band.lines.push(format!("To {}", request.dest.display()));
+    }
+    if r.replaced != 0 {
+        band.lines.push(count_text("Replaced", r.replaced));
+    }
+    band
+}
+
+/// A Create result's band. Its details open at once: on the Create tab they sit in the flow, under the form.
+fn create_band(options: &CreateOptions, result: &Result<CreateReport, CreateFailure>) -> Band {
+    let details = || Some(SHOW_DETAILS.to_owned());
+    match result {
+        Ok(r) => {
+            let n = plural(r.pack.archives.len(), "archive", "archives");
+            let mark = if r.pack.warnings.is_empty() {
+                Mark::Done
+            } else {
+                Mark::Partial
+            };
+            let headline = format!("Created {n} in {}", options.dest.display());
+            Band::new(mark, headline, details(), true)
+        }
+        Err(CreateFailure::Foreign(_)) => {
+            Band::new(Mark::Failed, IN_THE_WAY.into(), details(), true)
+        }
+        Err(CreateFailure::Declined(_)) => Band::new(
+            Mark::Partial,
+            "Nothing was written. You kept these archives.".into(),
+            details(),
+            true,
+        ),
+        Err(CreateFailure::Cancelled) => Band::new(Mark::Failed, "Cancelled".into(), None, false),
+        Err(CreateFailure::Moved(message)) => {
+            Band::new(Mark::Failed, first_line(message).into(), details(), true)
+        }
+        Err(CreateFailure::NothingToPack {
+            message,
+            loose,
+            warnings,
+            ..
+        }) => {
+            let body = multi_line(message) || !loose.is_empty() || !warnings.is_empty();
+            Band::new(
+                Mark::Failed,
+                first_line(message).into(),
+                body.then(details).flatten(),
+                true,
+            )
+        }
+        Err(CreateFailure::Other { message, loose }) => {
+            let body = multi_line(message) || !loose.is_empty();
+            Band::new(
+                Mark::Failed,
+                first_line(message).into(),
+                body.then(details).flatten(),
+                true,
+            )
+        }
+    }
+}
+
+/// A refused Create's first line: the details list the files in the way.
+pub const IN_THE_WAY: &str = "No archives or plugins were written. These files are in the way:";
+
 /// The page's inner tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PageTab {
@@ -1044,6 +1197,8 @@ pub struct ArchivesModel {
     /// A created result's rule warnings, formatted when it lands.
     warning_rows: Vec<String>,
     pub(crate) replaced_summary: Option<String>,
+    /// The shown result's mark, headline and details, built when it lands (`land_extract`, `land_create`).
+    band: Option<Band>,
     /// The Create tab's fields.
     pub create: CreateDraft,
     /// The Create button's click, taken by `SdcApp::ui` (`take_create_request`), which saves the rules first.
@@ -2061,15 +2216,13 @@ impl ArchivesModel {
                 };
             }
             // As a worker that ends without its result.
-            Err(_) => {
-                self.job = Job::Created {
-                    options,
-                    result: Err(CreateFailure::Other {
-                        message: CREATE_STOPPED.into(),
-                        loose: Vec::new(),
-                    }),
-                }
-            }
+            Err(_) => self.land_create(
+                options,
+                Err(CreateFailure::Other {
+                    message: CREATE_STOPPED.into(),
+                    loose: Vec::new(),
+                }),
+            ),
         }
     }
 
@@ -2239,14 +2392,7 @@ impl ArchivesModel {
                 };
             }
             // As a worker that ends without its result.
-            Err(_) => {
-                self.offered = 0;
-                self.job = Job::Extracted {
-                    request,
-                    cancelled: false,
-                    result: Err(JOB_STOPPED.into()),
-                };
-            }
+            Err(_) => self.land_extract(request, false, Err(JOB_STOPPED.into())),
         }
     }
 
@@ -2323,7 +2469,10 @@ impl ArchivesModel {
     /// The result's rule warnings as drawn (`Warning: {w}`), formatted when the result landed.
     pub fn warning_rows(&self) -> &[String] {
         match self.job {
-            Job::Created { .. } => &self.warning_rows,
+            Job::Created {
+                result: Ok(_) | Err(CreateFailure::NothingToPack { .. }),
+                ..
+            } => &self.warning_rows,
             _ => &[],
         }
     }
@@ -2447,23 +2596,35 @@ impl ArchivesModel {
 
     fn job_ended(&mut self, cancelled: bool, result: Result<ExtractReport, String>) {
         self.join_worker();
-        self.offered = result.as_ref().map_or(0, |r| r.approvals().0.len());
         if let Job::Extracting { request, .. } = std::mem::take(&mut self.job) {
-            self.job = Job::Extracted {
-                request,
-                cancelled,
-                result,
-            };
+            self.land_extract(request, cancelled, result);
         }
         self.after_job();
     }
 
-    fn create_ended(&mut self, result: Result<CreateReport, CreateFailure>) {
-        self.join_worker();
-        if matches!(&result, Err(CreateFailure::Moved(_))) && self.close_after {
-            self.close_after = false;
-            self.set_tab(PageTab::Create);
-        }
+    /// An extract's result becomes the page's job, with the Overwrite offer, headline, mark and details lines it
+    /// implies. The one way a result lands (and the way a doc shot sets one).
+    pub fn land_extract(
+        &mut self,
+        request: ExtractRequest,
+        cancelled: bool,
+        result: Result<ExtractReport, String>,
+    ) {
+        self.offered = result.as_ref().map_or(0, |r| r.approvals().0.len());
+        self.band = Some(extract_band(&request, cancelled, &result, self.offered));
+        self.job = Job::Extracted {
+            request,
+            cancelled,
+            result,
+        };
+    }
+
+    /// A create's result becomes the page's job, with every string it draws built here, none per frame.
+    pub fn land_create(
+        &mut self,
+        options: CreateOptions,
+        result: Result<CreateReport, CreateFailure>,
+    ) {
         self.replaced_summary = match &result {
             Ok(report) if !report.replaced.is_empty() => {
                 Some(format!("Replaced: {}", report.replaced.join(", ")))
@@ -2489,8 +2650,50 @@ impl ArchivesModel {
             }
             _ => Vec::new(),
         };
+        self.band = Some(create_band(&options, &result));
+        self.job = Job::Created { options, result };
+    }
+
+    /// The shown result's mark and headline; `None` while no result shows.
+    pub fn result_headline(&self) -> Option<(Mark, &str)> {
+        self.shown_band().map(|b| (b.mark, b.headline.as_str()))
+    }
+
+    /// The details toggle's text ("Show 3 files", "Show details"); `None` when the result has no details.
+    pub fn details_toggle(&self) -> Option<&str> {
+        self.shown_band().and_then(|b| b.toggle.as_deref())
+    }
+
+    /// The Overwrite offer's source and destination lines, and the replaced count, for an extract result's details.
+    pub fn details_lines(&self) -> &[String] {
+        self.shown_band().map_or(&[], |b| b.lines.as_slice())
+    }
+
+    pub fn details_open(&self) -> bool {
+        self.shown_band().is_some_and(|b| b.open)
+    }
+
+    pub fn toggle_details(&mut self) {
+        if let Some(b) = self.band.as_mut().filter(|b| b.toggle.is_some()) {
+            b.open = !b.open;
+        }
+    }
+
+    fn shown_band(&self) -> Option<&Band> {
+        match self.job {
+            Job::Extracted { .. } | Job::Created { .. } => self.band.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn create_ended(&mut self, result: Result<CreateReport, CreateFailure>) {
+        self.join_worker();
+        if matches!(&result, Err(CreateFailure::Moved(_))) && self.close_after {
+            self.close_after = false;
+            self.set_tab(PageTab::Create);
+        }
         if let Job::Creating { options, .. } = std::mem::take(&mut self.job) {
-            self.job = Job::Created { options, result };
+            self.land_create(options, result);
         }
         self.after_job();
     }

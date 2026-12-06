@@ -3,17 +3,16 @@
 //! file I/O, and draws only the rows on screen.
 use super::pack_dialog::{field_label, loose_rows, path_row, text_row};
 use crate::model::archives::{
-    count_text, counted, created_text, extracted_text, not_written_text, overwrite_text,
-    ArchivesModel, Browse, CreateDraft, CreateFailure, ExtractRequest, Job, Opened, PageTab,
-    RuleRow, SizeCell, EXCEPTED, NO_FILES, NO_FOLDER, NO_INPUT, SIZE_LABEL,
+    counted, created_text, not_written_text, overwrite_text, ArchivesModel, Browse, CreateDraft,
+    CreateFailure, Job, Mark, Opened, PageTab, RuleRow, SizeCell, EXCEPTED, NO_FILES, NO_FOLDER,
+    NO_INPUT, OVERWRITE_FIRST, SIZE_LABEL,
 };
 use crate::model::export::{fmt_duration, Pace};
 use crate::model::picker::BUSY_HOVER;
 use eframe::egui;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Instant;
-use vfs::archive::{ExtractReport, Mode, Progress, RuleKind, Scope};
+use vfs::archive::{Mode, Progress, RuleKind, Scope};
 
 /// The view's heading.
 pub const HEADING: &str = "Archives";
@@ -62,8 +61,7 @@ pub const EXCLUDE_NAME: &str = "Exclude rules";
 pub const EXCEPT_NAME: &str = "Exclude exceptions";
 /// The button that picks one file to leave out.
 pub const EXCLUDE_FILE: &str = "Exclude file…";
-/// A refused Create's first and last lines.
-pub const IN_THE_WAY: &str = "No archives or plugins were written. These files are in the way:";
+/// A refused Create's last line (its first is the band's headline, `IN_THE_WAY`).
 pub const MOVE_THEM: &str = "They cannot be replaced: move them and create again.";
 /// The running Create's Cancel, once pressed.
 pub const CREATE_STOPPING_HOVER: &str = "The create is already stopping";
@@ -81,6 +79,10 @@ const STORED_W: f32 = 64.0;
 const NAMES_MIN: f32 = 200.0;
 /// Rule 3.7: room left at the right of a row, so a row never fills its column exactly.
 const ROW_MARGIN: f32 = 8.0;
+/// The details overlay is at most this share of the window's content height, so the tree and table stay in view.
+const DETAILS_SHARE: f32 = 0.4;
+/// The dismiss button's accessible name; it reads "x".
+pub const DISMISS_NAME: &str = "Dismiss result";
 
 /// The width of the Size, Packed and Stored as columns, the four gaps between the five columns, the table's scroll bar
 /// (`look::thin_scroll`, which `files` sets) and the row margin.
@@ -107,6 +109,7 @@ enum Act {
     Overwrite,
     OpenFolder(std::path::PathBuf),
     CloseResult,
+    ToggleDetails,
     /// The close question's answer: Stop and close (true) or Keep going.
     Resolve(bool),
     Tab(PageTab),
@@ -204,6 +207,7 @@ fn apply(ui: &egui::Ui, m: &mut ArchivesModel, act: Option<Act>) {
         Some(Act::Overwrite) => m.overwrite_listed(),
         Some(Act::OpenFolder(dest)) => m.open_folder_request = Some(dest),
         Some(Act::CloseResult) => m.dismiss_result(),
+        Some(Act::ToggleDetails) => m.toggle_details(),
         Some(Act::Resolve(stop)) => m.resolve_close(stop),
         Some(Act::Tab(tab)) => m.set_tab(tab),
         Some(Act::PickInput) => {
@@ -224,8 +228,8 @@ fn apply(ui: &egui::Ui, m: &mut ArchivesModel, act: Option<Act>) {
     }
 }
 
-/// The heading and the inner tabs; in Browse and extract, Open archive… and the archive's path, its facts line and the
-/// Extract buttons; then the job (on both tabs) and the close question.
+/// The heading and the inner tabs; in Browse and extract, Open archive… and the archive's path, the Extract buttons and
+/// the status row; on Create, the running job's row and the other tab's result line; then the close question.
 fn bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
     ui.heading(HEADING);
     ui.horizontal(|ui| {
@@ -240,8 +244,9 @@ fn bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
     });
     if m.tab == PageTab::Browse {
         browse_bar(ui, m, act);
+    } else if !matches!(m.job, Job::Idle | Job::Created { .. }) {
+        fixed_row(ui, |ui| status(ui, m, act));
     }
-    job(ui, m, act);
     if m.close_question {
         ui.horizontal(|ui| {
             ui.colored_label(ui.visuals().warn_fg_color, CLOSE_QUESTION);
@@ -259,7 +264,7 @@ fn bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
     }
 }
 
-/// Open archive… and the archive's path, its facts line and the Extract buttons.
+/// Open archive… and the archive's path, the Extract buttons and the status row.
 fn browse_bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
     ui.horizontal(|ui| {
         if crate::model::picker::button(ui, &m.picker, egui::Button::new(OPEN_BUTTON)) {
@@ -280,10 +285,11 @@ fn browse_bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
             ui.add(egui::Label::new(text).truncate());
         }
     });
-    if let Browse::Open(o) = &m.browse {
-        ui.label(o.facts());
-    }
     extract_buttons(ui, m, act);
+    let row = fixed_row(ui, |ui| status(ui, m, act));
+    if matches!(m.job, Job::Extracted { .. }) && m.details_open() {
+        details_overlay(ui, m, row);
+    }
 }
 
 /// Extract all…, Extract folder… and Extract selected…: each on only when its picker answer (or, with an extract
@@ -326,12 +332,26 @@ fn extract_buttons(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) 
     });
 }
 
-/// The running job's progress line and Cancel, drawn on both tabs; the extract's result (in Browse and extract), or a
-/// line pointing to the other tab's result.
-fn job(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
+/// A row `interact_size.y` tall whatever it holds, so nothing under it moves when its content changes. Returns its rect.
+fn fixed_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) -> egui::Rect {
+    let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
+    add(&mut row);
+    rect
+}
+
+/// The status row (Note IN7): the archive's facts line while idle, the running job's bar with Cancel, or the result's
+/// band; the other tab's result is a line and a way there.
+fn status(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
     match &m.job {
-        Job::Idle => {}
-        Job::Extracting { progress, pace, .. } => running(
+        Job::Idle => {
+            if let (PageTab::Browse, Browse::Open(o)) = (m.tab, &m.browse) {
+                ui.add(egui::Label::new(o.facts()).truncate());
+            }
+        }
+        Job::Extracting { progress, pace, .. } => progress_row(
             ui,
             m,
             act,
@@ -343,22 +363,19 @@ fn job(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
         Job::Creating {
             question: Some(_), ..
         } => {
-            ui.horizontal(|ui| {
-                if m.tab == PageTab::Browse && ui.button("Show the replacement question").clicked()
-                {
-                    *act = Some(Act::Tab(PageTab::Create));
-                }
-                if ui.button("Cancel").clicked() {
-                    *act = Some(Act::Cancel);
-                }
-            });
+            if m.tab == PageTab::Browse && ui.button("Show the replacement question").clicked() {
+                *act = Some(Act::Tab(PageTab::Create));
+            }
+            if ui.button("Cancel").clicked() {
+                *act = Some(Act::Cancel);
+            }
         }
         Job::Creating {
             progress,
             pace,
             question: None,
             ..
-        } => running(
+        } => progress_row(
             ui,
             m,
             act,
@@ -367,104 +384,190 @@ fn job(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
             "Stopping: the create ends at its next file, or once it has put the archives in place.",
             CREATE_STOPPING_HOVER,
         ),
-        // One Close and one Open folder on screen: the other tab's result is a line and a way there.
+        // One band on screen: the other tab's result is a line and a way there.
         Job::Extracted { .. } if m.tab == PageTab::Create => other_result(
             ui,
             act,
             "The last extract's result is on the Browse and extract tab.",
             PageTab::Browse,
         ),
+        // The archive's facts stay in view while a result waits on the other tab.
         Job::Created { .. } if m.tab == PageTab::Browse => other_result(
             ui,
             act,
-            "The last create's result is on the Create tab.",
+            match &m.browse {
+                Browse::Open(o) => o.facts(),
+                _ => "The last create's result is on the Create tab.",
+            },
             PageTab::Create,
         ),
-        // The Create tab draws its own result.
-        Job::Created { .. } => {}
-        Job::Extracted {
-            request,
-            cancelled,
-            result,
-        } => {
-            // Overwrite reads the result's own archive: name it when the page shows no archive or another one.
-            let shown =
-                matches!(&m.browse, Browse::Open(o) if Arc::ptr_eq(&o.archive, &request.archive));
-            if !shown {
-                let from = format!("From {}", request.archive.path().display());
-                ui.add(egui::Label::new(from).truncate());
-            }
-            match result {
-                Ok(r) => report(ui, request, *cancelled, r),
-                Err(e) => {
-                    ui.colored_label(ui.visuals().error_fg_color, e.as_str());
-                }
-            }
-            if let Some(why) = m.extract_gate() {
-                ui.label(why);
-            }
-            ui.horizontal(|ui| {
-                let k = m.offered();
-                if k > 0 {
-                    let r = ui.button(overwrite_text(k));
-                    if write_click(ui, &r) {
-                        *act = Some(Act::Overwrite);
-                    }
-                }
-                if ui.button("Open folder").clicked() {
-                    *act = Some(Act::OpenFolder(request.dest.clone()));
-                }
-                if ui.button("Close").clicked() {
-                    *act = Some(Act::CloseResult);
-                }
-            });
-        }
+        Job::Extracted { .. } | Job::Created { .. } => band(ui, m, act),
     }
 }
 
-/// What a finished extract did, then every file it did not write, in a list at most `DIALOG_LIST_SHARE` of the
-/// window tall, drawn only where it is on screen.
-fn report(ui: &mut egui::Ui, request: &ExtractRequest, cancelled: bool, r: &ExtractReport) {
-    ui.label(extracted_text(r, &request.dest));
-    if r.replaced != 0 || r.unchanged != 0 || cancelled {
-        ui.horizontal(|ui| {
-            if r.replaced != 0 {
-                ui.label(count_text("Replaced", r.replaced));
+/// The result band: its mark, its headline, then Overwrite (an extract that offers rows), Open folder, the details
+/// toggle and the dismiss x.
+fn band(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
+    let (Some((mark, headline)), Some(dest)) = (m.result_headline(), result_dest(m)) else {
+        return;
+    };
+    egui::Sides::new().shrink_left().truncate().show(
+        ui,
+        |ui| {
+            mark_dot(ui, mark);
+            ui.add(egui::Label::new(headline).truncate());
+        },
+        |ui| {
+            let x = ui.button("x");
+            x.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, DISMISS_NAME));
+            if x.clicked() {
+                *act = Some(Act::CloseResult);
             }
-            if r.unchanged != 0 {
-                ui.label(count_text("Unchanged", r.unchanged));
+            if let Some(toggle) = m.details_toggle() {
+                let open = m.details_open();
+                if ui.add(egui::Button::selectable(open, toggle)).clicked() {
+                    *act = Some(Act::ToggleDetails);
+                }
             }
-            if cancelled {
-                // Not colour alone: the word says it too.
-                ui.colored_label(ui.visuals().warn_fg_color, "Cancelled");
+            if ui.button("Open folder").clicked() {
+                *act = Some(Act::OpenFolder(dest.to_path_buf()));
             }
-        });
+            let k = m.offered();
+            if k > 0 {
+                let r = ui.button(overwrite_text(k));
+                if write_click(ui, &r) {
+                    *act = Some(Act::Overwrite);
+                }
+            }
+        },
+    );
+}
+
+/// Where the result's files went.
+fn result_dest(m: &ArchivesModel) -> Option<&Path> {
+    match &m.job {
+        Job::Extracted { request, .. } => Some(&request.dest),
+        Job::Created { options, .. } => Some(&options.dest),
+        _ => None,
     }
-    let n = r.not_written.len();
+}
+
+/// The mark's colour: only the status module's.
+pub fn mark_color(mark: Mark) -> egui::Color32 {
+    match mark {
+        Mark::Done => super::status::GREEN,
+        Mark::Partial => super::status::AMBER,
+        Mark::Failed => super::status::RED,
+    }
+}
+
+/// A dot in the mark's colour; its accessible name carries the meaning, so colour is not the only carrier.
+fn mark_dot(ui: &mut egui::Ui, mark: Mark) {
+    let name = match mark {
+        Mark::Done => "Result: done",
+        Mark::Partial => "Result: done with problems",
+        Mark::Failed => "Result: failed",
+    };
+    let size = egui::Vec2::splat(super::status::DOT_SIZE);
+    let (rect, r) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.painter().circle_filled(
+        rect.center(),
+        super::status::DOT_SIZE / 2.0,
+        mark_color(mark),
+    );
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, name));
+}
+
+/// An extract result's details under the status row, over the tree and the table: an overlay at most
+/// `DETAILS_SHARE` of the window tall, scrolling inside.
+fn details_overlay(ui: &egui::Ui, m: &ArchivesModel, row: egui::Rect) {
+    let ctx = ui.ctx();
+    egui::Area::new(ui.scope_id().with("archives-details"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(row.left_bottom())
+        .show(ctx, |ui| {
+            let frame = egui::Frame::popup(ui.style());
+            let margin = frame.total_margin().sum();
+            let cap = ctx.content_rect().height() * DETAILS_SHARE - margin.y;
+            frame.show(ui, |ui| {
+                ui.set_width(row.width() - margin.x);
+                ui.spacing_mut().scroll = crate::look::thin_scroll();
+                extract_details(ui, m, cap);
+            });
+        });
+}
+
+/// What the overlay holds: the Overwrite reason and the offer's source and destination, the replaced count, then every
+/// file the extract did not write, in a list drawn only where it is on screen; or a failure's whole text.
+fn extract_details(ui: &mut egui::Ui, m: &ArchivesModel, cap: f32) {
+    let Job::Extracted {
+        request, result, ..
+    } = &m.job
+    else {
+        return;
+    };
+    let report = match result {
+        Ok(r) => r,
+        Err(text) => {
+            egui::ScrollArea::vertical()
+                .id_salt("archives-failure-text")
+                .max_height(cap)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.colored_label(ui.visuals().error_fg_color, text.as_str());
+                });
+            return;
+        }
+    };
+    if m.extract_gate().is_some() {
+        ui.label(OVERWRITE_FIRST);
+    }
+    for line in m.details_lines() {
+        ui.add(egui::Label::new(line.as_str()).truncate());
+    }
+    let n = report.not_written.len();
     if n == 0 {
         return;
     }
     ui.label(counted("Not written", n));
-    let height = ui.ctx().content_rect().height() * super::dialogs::DIALOG_LIST_SHARE;
     let row_h = ui.text_style_height(&egui::TextStyle::Body);
-    ui.spacing_mut().scroll = crate::look::thin_scroll();
+    let room = (cap - ui.min_rect().height() - ui.spacing().item_spacing.y).max(3.0 * row_h);
     egui::ScrollArea::vertical()
         .id_salt("archives-not-written")
-        .max_height(height)
-        // As Pack's result: a list that needs the bar takes the whole height at once, so the buttons under it do not
-        // move from frame to frame.
-        .min_scrolled_height(height)
+        .max_height(room)
         .auto_shrink([false, true])
         .show_rows(ui, row_h, n, |ui, range| {
-            for nw in &r.not_written[range] {
+            for nw in &report.not_written[range] {
                 ui.add(egui::Label::new(not_written_text(nw, &request.dest)).truncate());
             }
         });
 }
 
-/// A running job's line (`<verb>: starting…`, `<verb> <done>/<total> · ETA m:ss`, or `stopping` once cancelled) and
-/// its Cancel, off with `stopping_hover` once pressed.
-fn running(
+/// A running job's bar text: `<verb>: starting…` before the first count, then `<verb> <done>/<total>` and ` · ETA
+/// m:ss` while the pace has an estimate; the stopping line once it is stopping.
+pub fn progress_text(
+    verb: &str,
+    progress: &Progress,
+    pace: &Pace,
+    now: Instant,
+    stopping: Option<&str>,
+) -> String {
+    if let Some(line) = stopping {
+        return line.to_owned();
+    }
+    // A count arrives only after a whole batch: none yet is not a stuck job.
+    if progress.files_done == 0 {
+        return format!("{verb}: starting…");
+    }
+    let (done, total) = (progress.files_done, progress.files_total);
+    match pace.eta(done, total, now) {
+        Some(eta) => format!("{verb} {done}/{total} · ETA {}", fmt_duration(eta)),
+        None => format!("{verb} {done}/{total}"),
+    }
+}
+
+/// A running job's bar, with its Cancel at the row's right end (off with `stopping_hover` once pressed).
+fn progress_row(
     ui: &mut egui::Ui,
     m: &ArchivesModel,
     act: &mut Option<Act>,
@@ -474,40 +577,54 @@ fn running(
     stopping_hover: &str,
 ) {
     let stopping = m.job_stopping();
-    let line = if stopping {
-        stopping_line.to_owned()
-    } else if progress.files_done == 0 {
-        // A count arrives only after a whole batch: none yet is not a stuck job.
-        format!("{verb}: starting…")
+    let text = progress_text(
+        verb,
+        progress,
+        pace,
+        Instant::now(),
+        stopping.then_some(stopping_line),
+    );
+    let fraction = if progress.files_total == 0 {
+        0.0
     } else {
-        let (done, total) = (progress.files_done, progress.files_total);
-        match pace.eta(done, total, Instant::now()) {
-            Some(eta) => format!("{verb} {done}/{total} · ETA {}", fmt_duration(eta)),
-            None => format!("{verb} {done}/{total}"),
-        }
+        progress.files_done as f32 / progress.files_total as f32
     };
-    ui.horizontal(|ui| {
-        ui.label(line);
-        let r = ui.add_enabled(!stopping, egui::Button::new("Cancel"));
-        let r = if stopping {
-            super::disabled_reason(r, stopping_hover)
-        } else {
-            r
-        };
-        if r.clicked() {
-            *act = Some(Act::Cancel);
-        }
-    });
+    egui::Sides::new().shrink_left().show(
+        ui,
+        |ui| {
+            ui.add(
+                egui::ProgressBar::new(fraction)
+                    .desired_width(ui.available_width())
+                    .text(text),
+            );
+        },
+        |ui| {
+            let r = ui.add_enabled(!stopping, egui::Button::new("Cancel"));
+            let r = if stopping {
+                super::disabled_reason(r, stopping_hover)
+            } else {
+                r
+            };
+            if r.clicked() {
+                *act = Some(Act::Cancel);
+            }
+        },
+    );
 }
 
 /// The other tab's unclosed result: a line, and a button that shows that tab.
 fn other_result(ui: &mut egui::Ui, act: &mut Option<Act>, line: &str, tab: PageTab) {
-    ui.horizontal(|ui| {
-        ui.label(line);
-        if ui.button("Show the result").clicked() {
-            *act = Some(Act::Tab(tab));
-        }
-    });
+    egui::Sides::new().shrink_left().truncate().show(
+        ui,
+        |ui| {
+            ui.add(egui::Label::new(line).truncate());
+        },
+        |ui| {
+            if ui.button("Show the result").clicked() {
+                *act = Some(Act::Tab(tab));
+            }
+        },
+    );
 }
 
 /// The Create tab: its fields, the Create button and the last create's result, in one scroll area; the result's loose
@@ -542,6 +659,9 @@ fn create_page(ui: &mut egui::Ui, m: &mut ArchivesModel, act: &mut Option<Act>) 
         .id_salt("archives-create")
         .auto_shrink([false, false])
         .show_viewport(ui, |ui, viewport| {
+            if matches!(m.job, Job::Created { .. }) {
+                band(ui, m, act);
+            }
             // Edited out of the model, which keeps the check of the draft as it was at the frame's start.
             let mut d = std::mem::take(&mut m.create);
             create_form(ui, m, &mut d, act);
@@ -742,12 +862,16 @@ fn archive_rows(ui: &mut egui::Ui, rows: &[String]) {
         });
 }
 
-/// The last create's result: each archive with its Open, the plugins, the removed files, the saving line and the
-/// warnings, or why nothing was published; then Open folder and Close; then every loose file with its reason.
+/// The last create's result under the form while its details are open: each archive with its Open, the plugins, the
+/// removed files, the saving line and the warnings, or the files in the way, or a failure's whole text; then every
+/// loose file with its reason. The band at the top of the tab holds the headline, Open folder and the dismiss.
 fn created(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>, viewport: egui::Rect) {
-    let Job::Created { options, result } = &m.job else {
+    let Job::Created { result, .. } = &m.job else {
         return;
     };
+    if !m.details_open() {
+        return;
+    }
     ui.separator();
     let error = ui.visuals().error_fg_color;
     let warn = ui.visuals().warn_fg_color;
@@ -791,42 +915,33 @@ fn created(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>, viewport
             loose = &p.loose;
         }
         Err(CreateFailure::Foreign(_)) => {
-            ui.colored_label(error, IN_THE_WAY);
             archive_rows(ui, m.foreign_rows());
             ui.label(MOVE_THEM);
         }
-        Err(CreateFailure::Declined(_)) => {
-            ui.label("Nothing was written. You kept these archives:");
-            archive_rows(ui, m.foreign_rows());
-        }
-        Err(CreateFailure::Cancelled) => {
-            ui.colored_label(warn, "Cancelled");
-        }
+        Err(CreateFailure::Declined(_)) => archive_rows(ui, m.foreign_rows()),
+        Err(CreateFailure::Cancelled) => {}
+        // The headline holds the first line; the whole text is here.
         Err(CreateFailure::Moved(message)) => {
             ui.colored_label(error, message.as_str());
         }
         Err(CreateFailure::NothingToPack {
             message, loose: l, ..
         }) => {
-            ui.colored_label(error, message.as_str());
+            if message.lines().nth(1).is_some() {
+                ui.colored_label(error, message.as_str());
+            }
             for w in m.warning_rows() {
                 ui.colored_label(warn, w.as_str());
             }
             loose = l;
         }
         Err(CreateFailure::Other { message, loose: l }) => {
-            ui.colored_label(error, message.as_str());
+            if message.lines().nth(1).is_some() {
+                ui.colored_label(error, message.as_str());
+            }
             loose = l;
         }
     }
-    ui.horizontal(|ui| {
-        if ui.button("Open folder").clicked() {
-            *act = Some(Act::OpenFolder(options.dest.clone()));
-        }
-        if ui.button("Close").clicked() {
-            *act = Some(Act::CloseResult);
-        }
-    });
     let failed_empty = result.is_err() && loose.is_empty();
     if !failed_empty {
         loose_rows(ui, loose, viewport);
@@ -993,4 +1108,54 @@ fn files(ui: &mut egui::Ui, o: &mut Opened, act: &mut Option<Act>, filter: &mut 
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::progress_text;
+    use crate::model::export::{fmt_duration, Pace};
+    use std::time::{Duration, Instant};
+    use vfs::archive::Progress;
+
+    fn at(done: usize) -> Progress {
+        Progress {
+            files_done: done,
+            files_total: 10,
+            ..Progress::default()
+        }
+    }
+
+    /// A pin of the text `running` built before: the bar carries it now. `now` is built forward from `t0`, so no
+    /// clock reads.
+    #[test]
+    fn the_progress_text_shows_the_eta_once_a_pace_exists() {
+        let t0 = Instant::now();
+        let mut pace = Pace::new(t0);
+        for s in 1..=3 {
+            pace.finished(t0 + Duration::from_secs(s));
+        }
+        let now = t0 + Duration::from_secs(4);
+        let eta = pace
+            .eta(3, 10, now)
+            .expect("three finishes in four seconds");
+        assert_eq!(
+            progress_text("Extracting", &at(3), &pace, now, None),
+            format!("Extracting 3/10 · ETA {}", fmt_duration(eta))
+        );
+        // Below `ETA_MIN_FILES` and `ETA_MIN_TIME` there is no estimate yet.
+        let early = Pace::new(t0);
+        let soon = t0 + Duration::from_secs(1);
+        assert_eq!(
+            progress_text("Extracting", &at(1), &early, soon, None),
+            "Extracting 1/10"
+        );
+        assert_eq!(
+            progress_text("Creating", &at(0), &early, soon, None),
+            "Creating: starting…"
+        );
+        assert_eq!(
+            progress_text("Extracting", &at(3), &pace, now, Some("Stopping: soon.")),
+            "Stopping: soon."
+        );
+    }
 }

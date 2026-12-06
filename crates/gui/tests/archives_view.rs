@@ -7,8 +7,8 @@ use bsa_fixture::{build, compressible, noise, Rec};
 use eframe::egui::{self, accesskit::Role, Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
-use sdc_gui::model::archives::{ArchivesModel, Browse, Job, Opened, SizeCell, STOPPED};
-use sdc_gui::ui::archives::{FILTER_NAME, OPEN_BUTTON, UNKNOWN_HOVER};
+use sdc_gui::model::archives::{ArchivesModel, Browse, Job, Mark, Opened, SizeCell, STOPPED};
+use sdc_gui::ui::archives::{DISMISS_NAME, FILTER_NAME, OPEN_BUTTON, UNKNOWN_HOVER};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Sender};
 use std::time::{Duration, Instant};
@@ -1159,7 +1159,7 @@ fn the_extract_buttons_say_why_they_are_off() {
         );
     }
     assert_eq!(off(&h, starts[0]), None);
-    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.get_by_role_and_label(Role::Button, DISMISS_NAME).click();
     h.run();
     assert!(matches!(h.state().job, Job::Idle));
     assert_eq!(off(&h, starts[0]), None);
@@ -1188,13 +1188,19 @@ fn a_different_file_is_listed_then_overwritten_by_a_click() {
     let fx = Fx::new();
     let dest = fx.dir.path().join("out");
     let (mut h, t1) = one_listed(&fx, &dest);
-    h.get_by_label(&format!("Extracted 4 files (400 B) to {}", dest.display()));
+    h.get_by_label(&format!(
+        "Extracted 4 files (400 B) to {} · 1 not written",
+        dest.display()
+    ));
     h.get_by_label("Not written (1)");
     h.get_by_label(&format!("{} - a different file is there", t1.display()));
     assert_eq!(std::fs::read(&t1).unwrap(), noise(300, 99), "kept");
     h.get_by_role_and_label(Role::Button, "Overwrite 1 file")
         .click();
     wait(&mut h, "the overwrite", replaced_one);
+    h.get_by_role_and_label(Role::Button, "Show details")
+        .click();
+    h.run();
     h.get_by_label("Replaced 1");
     h.get_by_label(&format!("Extracted 1 file (300 B) to {}", dest.display()));
     assert_eq!(std::fs::read(&t1).unwrap(), compressible(300, 2));
@@ -1217,9 +1223,10 @@ fn overwrite_acts_on_the_archive_it_listed() {
             .filter(|v| v.starts_with("From "))
             .collect::<Vec<_>>()
     };
-    assert!(
-        from_lines(&h).is_empty(),
-        "the result's archive is the one shown"
+    assert_eq!(
+        from_lines(&h),
+        std::slice::from_ref(&from_a),
+        "an offer names its source even when that archive is the one shown"
     );
     let b = fx.put(
         "b.bsa",
@@ -1452,8 +1459,19 @@ fn cancel_while_running_reports_what_was_written() {
         wait(&mut h, "the end", extracted);
         let (r, cancelled) = result_of(h.state());
         assert_eq!((r.written, cancelled), (64, stops), "{n} files");
-        assert_eq!(h.query_by_label("Cancelled").is_some(), stops, "{n} files");
-        h.get_by_label_contains("Extracted 64 files (");
+        assert_eq!(
+            h.query_by_label_contains("Cancelled after 64 files")
+                .is_some(),
+            stops,
+            "{n} files"
+        );
+        assert_eq!(
+            h.query_by_label_contains("Extracted 64 files (").is_some(),
+            !stops,
+            "{n} files"
+        );
+        let want = if stops { Mark::Failed } else { Mark::Done };
+        assert_eq!(h.state().result_headline().map(|(m, _)| m), Some(want));
         assert_eq!(files_below(&dest).len(), 64, "{n} files");
         assert!(!h.state().busy());
     }
@@ -1524,7 +1542,12 @@ fn the_outcome_is_the_runs_report() {
     h.run();
     h.get_by_role_and_label(Role::Button, "Extract all").click();
     wait(&mut h, "the extract", extracted);
-    h.get_by_label(&format!("Extracted 1 file (2 B) to {}", dest.display()));
+    h.get_by_label(&format!(
+        "Extracted 1 file (2 B) to {} · 1 not written",
+        dest.display()
+    ));
+    h.get_by_role_and_label(Role::Button, "Show 1 file").click();
+    h.run();
     h.get_by_label("Not written (1)");
     let a = dest.join("m").join("a");
     h.get_by_label(&format!(
@@ -1621,7 +1644,7 @@ fn the_first_extract_asks_once_and_remembers() {
         "{}",
         folder_button(&h)
     );
-    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.get_by_role_and_label(Role::Button, DISMISS_NAME).click();
     h.run();
     h.get_by_role_and_label(Role::Button, "meshes\\a (3)")
         .click();
@@ -2263,7 +2286,7 @@ fn create_ignores_enter_and_space() {
         .click_accesskit();
     wait(&mut h, "the AccessKit create", created);
     for (key, accesskit) in [(Key::Space, false), (Key::Enter, false), (Key::Space, true)] {
-        h.get_by_role_and_label(Role::Button, "Close").click();
+        h.get_by_role_and_label(Role::Button, DISMISS_NAME).click();
         h.run();
         assert!(matches!(h.state().job, Job::Idle));
         h.state_mut().create.dest = Some(dest.join(format!("{key:?}-{accesskit}")));
@@ -2348,7 +2371,7 @@ fn a_recorded_archive_says_tessalith_wrote_it() {
     run_create(&mut h);
     let path = dest.join("MyMod.bsa");
     assert!(created(h.state()) && path.is_file(), "premise: written");
-    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.get_by_role_and_label(Role::Button, DISMISS_NAME).click();
     h.run();
     start_and_wait_for_question(&mut h);
     let bytes = std::fs::metadata(&path).unwrap().len();
@@ -2481,7 +2504,7 @@ fn keep_them_writes_nothing() {
         matches!(create_err(h.state()), CreateFailure::Declined(files)
         if files.len() == 1 && files[0].name == "MyMod.bsa")
     );
-    h.get_by_label("Nothing was written. You kept these archives:");
+    h.get_by_label("Nothing was written. You kept these archives.");
     h.get_by_label_contains("MyMod.bsa - Tessalith did not write it");
     assert_eq!(std::fs::read(&path).unwrap(), OLD_ARCHIVE);
 }
@@ -2570,7 +2593,7 @@ fn a_folder_in_the_way_shows_the_refusal() {
     assert!(!h.state().foreign_rows()[0].contains(" · "));
     h.get_by_label("They cannot be replaced: move them and create again.");
 
-    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.get_by_role_and_label(Role::Button, DISMISS_NAME).click();
     h.run_steps(2);
     std::fs::remove_dir(&path).unwrap();
     let release = held_create(&mut h, hold_page);
@@ -2804,7 +2827,7 @@ fn overwrite_rows_hold_extract_until_dismissed() {
     h.run_steps(3);
     h.get_by_role_and_label(Role::Button, "Overwrite 1 file");
     assert_eq!(std::fs::read(&t1).unwrap(), noise(300, 99), "kept");
-    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.get_by_role_and_label(Role::Button, DISMISS_NAME).click();
     h.run();
     assert_eq!(off(&h, "Extract all"), None);
     assert!(h.query_by_label(OVERWRITE_FIRST).is_none());
@@ -2857,7 +2880,7 @@ fn overwrite_uses_its_own_archive_after_another_opens() {
     };
     wait(&mut h, "the second extract", into_elsewhere);
     h.get_by_role_and_label(Role::Button, "Overwrite 1 file");
-    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.get_by_role_and_label(Role::Button, DISMISS_NAME).click();
     h.run();
     assert!(h.query_by_label_contains("Overwrite").is_none());
     h.state_mut().overwrite_listed();
@@ -3098,7 +3121,7 @@ fn create_err_or_ok(m: &ArchivesModel) -> Result<(), &CreateFailure> {
 }
 
 fn close_result(h: &mut H) {
-    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.get_by_role_and_label(Role::Button, DISMISS_NAME).click();
     h.run();
 }
 
@@ -3197,7 +3220,7 @@ fn create_again_over_an_archive_open_in_browse() {
     h.get_by_role_and_label(Role::Button, "Show the result")
         .click();
     h.run();
-    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.get_by_role_and_label(Role::Button, DISMISS_NAME).click();
     h.run();
     let new = input.join("meshes").join("b").join("new.nif");
     std::fs::create_dir_all(new.parent().unwrap()).unwrap();
@@ -3289,7 +3312,7 @@ fn picks_last_one_run() {
     assert_eq!(excluded_rows(r), ["meshes\\a\\one.nif"]);
     assert_eq!(summary(r), mymod_only(6, 2, 4));
     h.get_by_label("meshes\\a\\one.nif (excluded)");
-    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.get_by_role_and_label(Role::Button, DISMISS_NAME).click();
     h.run();
     h.state_mut().create.dest = Some(fx.dir.path().join("second-out"));
     run_create(&mut h);
@@ -3759,7 +3782,7 @@ fn picked_files_are_excluded_and_not_remembered() {
         excluded_rows(create_ok(&h.state().archives)),
         ["meshes\\a\\one.nif"]
     );
-    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.get_by_role_and_label(Role::Button, DISMISS_NAME).click();
     h.run_steps(3);
     // On the next draft: picked again, then removed.
     dialogs(&h.state().archives, vec![Some(one)]);
@@ -4217,4 +4240,336 @@ fn a_ready_count_is_gone_the_moment_the_rules_change() {
         !matches!(h.state().survey_shown(), SurveyShown::Ready(_)),
         "the *.psd count shows for *.nif"
     );
+}
+
+// ---- The result band, the progress bar and the status marks (Note IN7) ----
+
+/// The overlay the details open in: the one foreground area.
+fn overlay_rect<S>(h: &Harness<'static, S>) -> Option<egui::Rect> {
+    h.ctx.memory(|m| {
+        m.areas()
+            .visible_layer_ids()
+            .into_iter()
+            .filter(|l| l.order == egui::Order::Foreground)
+            .find_map(|l| m.area_rect(l.id))
+    })
+}
+
+/// The header of the file table: where the table starts.
+fn table_top(h: &H) -> f32 {
+    h.get_by_label("Name").rect().min.y
+}
+
+/// A harness 1055 x 770 over `m`.
+fn harness_1055(m: ArchivesModel) -> H {
+    Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1055.0, 770.0))
+        .build_ui_state(
+            |ui, m: &mut ArchivesModel| {
+                m.poll();
+                sdc_gui::ui::archives::show(ui, m);
+            },
+            m,
+        )
+}
+
+/// `n` stored files of 40 bytes under `m`, each already at `dest` as another file of the same size: an extract lists
+/// every one as a different file there, and offers to overwrite it.
+fn many_listed(fx: &Fx, dest: &std::path::Path, n: usize) -> H {
+    let names: Vec<String> = (0..n).map(|i| format!("f{i:03}.nif")).collect();
+    let data: Vec<Vec<u8>> = (0..n).map(|i| noise(40, i as u64)).collect();
+    let recs: Vec<Rec> = names
+        .iter()
+        .zip(&data)
+        .map(|(f, d)| rec(b"m", f.as_bytes(), d, false))
+        .collect();
+    let path = fx.put("many.bsa", &build(&recs, false, false, 0x1));
+    std::fs::create_dir_all(dest.join("m")).unwrap();
+    for (i, name) in names.iter().enumerate() {
+        std::fs::write(dest.join("m").join(name), noise(40, 1000 + i as u64)).unwrap();
+    }
+    let mut h = harness_1055(ArchivesModel::default());
+    h.state_mut().open(path);
+    wait(&mut h, "the sizes", done);
+    h.state_mut().extract_dest = Some(dest.to_path_buf());
+    h.run();
+    h
+}
+
+#[test]
+fn the_result_band_has_a_mark_a_headline_and_a_dismiss() {
+    let fx = Fx::new();
+    let dest = fx.dir.path().join("out");
+    let mut h = open_done(five(&fx));
+    h.state_mut().extract_dest = Some(dest.clone());
+    h.run();
+    assert!(
+        h.query_by_label_contains(" files in ").is_some(),
+        "the facts line"
+    );
+    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    wait(&mut h, "the extract", extracted);
+    let headline = format!("Extracted 5 files (700 B) to {}", dest.display());
+    h.get_by_label(&headline);
+    h.get_by_label("Result: done");
+    assert_eq!(
+        h.state().result_headline(),
+        Some((Mark::Done, headline.as_str()))
+    );
+    assert!(
+        h.query_by_label_contains(" files in ").is_none(),
+        "the band takes the facts line's row"
+    );
+    h.get_by_role_and_label(Role::Button, "Open folder");
+    h.get_by_role_and_label(Role::Button, DISMISS_NAME).click();
+    h.run();
+    assert!(matches!(h.state().job, Job::Idle));
+    assert_eq!(h.state().result_headline(), None);
+    assert!(h.query_by_label(&headline).is_none());
+    assert!(
+        h.query_by_label_contains(" files in ").is_some(),
+        "the facts line returns"
+    );
+}
+
+#[test]
+fn the_table_never_moves() {
+    let fx = Fx::new();
+    let dest = fx.dir.path().join("out");
+    let mut h = many_listed(&fx, &dest, 120);
+    let y0 = table_top(&h);
+    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    wait(&mut h, "the extract", extracted);
+    // A result that offers rows opens its details at once.
+    assert!(h.state().details_open());
+    let limit = h.ctx.content_rect().height() * 0.4;
+    let open = overlay_rect(&h).expect("the details overlay");
+    assert!(
+        open.height() <= limit + 0.5 && open.height() > 0.2 * h.ctx.content_rect().height(),
+        "{} of {} (40 %): at most that, and a long list fills it",
+        open.height(),
+        limit
+    );
+    assert!(
+        open.max.y > y0,
+        "the overlay covers the table, it does not push it"
+    );
+    assert!((table_top(&h) - y0).abs() < 0.5, "expanded band");
+    h.get_by_role_and_label(Role::Button, "Show 120 files")
+        .click();
+    h.run();
+    assert!(!h.state().details_open() && overlay_rect(&h).is_none());
+    assert!((table_top(&h) - y0).abs() < 0.5, "collapsed band");
+    h.get_by_role_and_label(Role::Button, "Show 120 files")
+        .click();
+    h.run();
+    assert!(overlay_rect(&h).is_some());
+    assert!((table_top(&h) - y0).abs() < 0.5, "expanded again");
+    h.get_by_role_and_label(Role::Button, DISMISS_NAME).click();
+    h.run();
+    assert!(overlay_rect(&h).is_none());
+    assert!((table_top(&h) - y0).abs() < 0.5, "no result");
+}
+
+#[test]
+fn a_running_job_shows_a_progress_bar_with_cancel_at_its_end() {
+    let fx = Fx::new();
+    let mut h = open_done(five(&fx));
+    let (release, hold) = channel();
+    h.state_mut().hold_after_first_file = Some(hold);
+    h.state_mut().extract_dest = Some(fx.dir.path().join("out"));
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    wait(
+        &mut h,
+        "the first count",
+        |m| matches!(&m.job, Job::Extracting { progress, .. } if progress.files_done > 0),
+    );
+    let Job::Extracting { progress, .. } = &h.state().job else {
+        unreachable!()
+    };
+    let (n, total) = (progress.files_done, progress.files_total);
+    assert_eq!((n, total), (1, 5), "the first count, of five");
+    let bar = h.get_by_role(Role::ProgressIndicator);
+    assert_eq!(bar.accesskit_node().numeric_value(), Some(20.0));
+    let text = bar.accesskit_node().label().unwrap_or_default();
+    assert_eq!(text, "Extracting 1/5", "no ETA this early");
+    let (bar_rect, cancel) = (
+        bar.rect(),
+        h.get_by_role_and_label(Role::Button, "Cancel").rect(),
+    );
+    assert!(
+        cancel.min.x >= bar_rect.max.x
+            && cancel.min.y < bar_rect.max.y
+            && bar_rect.min.y < cancel.max.y,
+        "Cancel at the row's right end: {cancel:?} against {bar_rect:?}"
+    );
+    drop(release);
+    wait(&mut h, "the extract", extracted);
+    // No count and no total: an empty bar, no panic.
+    let o = open_of(&h);
+    let request = sdc_gui::model::archives::ExtractRequest {
+        archive: o.archive.clone(),
+        dest: fx.dir.path().join("out2"),
+        scope: vfs::archive::Scope::All,
+    };
+    h.state_mut().job = Job::Extracting {
+        request,
+        progress: vfs::archive::Progress::default(),
+        pace: sdc_gui::model::export::Pace::new(Instant::now()),
+    };
+    h.run();
+    let bar = h.get_by_role(Role::ProgressIndicator);
+    assert_eq!(bar.accesskit_node().numeric_value(), Some(0.0));
+    assert_eq!(
+        bar.accesskit_node().label().unwrap_or_default(),
+        "Extracting: starting…"
+    );
+}
+
+#[test]
+fn the_overwrite_offer_names_its_source_before_the_click() {
+    let fx = Fx::new();
+    let dest = fx.dir.path().join("out");
+    let (mut h, t1) = one_listed(&fx, &dest);
+    let from_a = format!("From {}", fx.dir.path().join("five.bsa").display());
+    let b = fx.put(
+        "b.bsa",
+        &build(
+            &[rec(b"textures", b"t1.dds", &noise(300, 50), false)],
+            false,
+            false,
+            0x2,
+        ),
+    );
+    let inside = |h: &H, what: &str| {
+        let r = overlay_rect(h).expect("the offer's details are open");
+        let at = h.get_by_label_contains(what).rect();
+        assert!(
+            r.contains_rect(at),
+            "{what}: {at:?} outside the details {r:?}"
+        );
+    };
+    let named = |h: &H| {
+        let button = h
+            .get_by_role_and_label(Role::Button, "Overwrite 1 file")
+            .rect();
+        let band = h.get_by_label_contains("Extracted 4 files").rect();
+        assert!(
+            button.min.y < band.max.y && band.min.y < button.max.y,
+            "Overwrite is on the band's row"
+        );
+        h.get_by_label(&from_a);
+        inside(h, &from_a);
+        inside(h, &format!("To {}", dest.display()));
+        inside(h, &format!("{} - a different file is there", t1.display()));
+    };
+    // While A is the open archive, and again once B is.
+    named(&h);
+    h.state_mut().open(b.clone());
+    wait(
+        &mut h,
+        "archive b",
+        |m| matches!(&m.browse, Browse::Open(o) if o.sizes_done && o.archive.path() == b.as_path()),
+    );
+    named(&h);
+    assert_eq!(std::fs::read(&t1).unwrap(), noise(300, 99), "nothing yet");
+    h.get_by_role_and_label(Role::Button, "Overwrite 1 file")
+        .click();
+    wait(&mut h, "the overwrite", replaced_one);
+    assert_eq!(
+        std::fs::read(&t1).unwrap(),
+        compressible(300, 2),
+        "a's bytes"
+    );
+}
+
+/// A pin: no disabled Extract or Create names Close (the result's button is "Dismiss result", and Task 9 took the
+/// "Close the last result first" reason away). A wrong implementation brings the reason back.
+#[test]
+fn no_hover_covers_the_button_it_names() {
+    let fx = Fx::new();
+    let dest = fx.dir.path().join("out");
+    let (mut h, _) = one_listed(&fx, &dest);
+    for label in ["Extract all", "Extract folder", "Extract selected"] {
+        let b = h.get_by_role_and_label(Role::Button, label);
+        let node = b.accesskit_node();
+        let why = node.description().unwrap_or_default();
+        assert!(!why.contains("Close"), "{label}: {why}");
+        assert!(node.is_disabled(), "{label}: an offer holds Extract");
+    }
+    h.get_by_label(OVERWRITE_FIRST);
+    h.state_mut().dismiss_result();
+    let (mut h, _dest) = create_tab(&fx, &my_mod(&fx));
+    run_create(&mut h);
+    let create = h.get_by_role_and_label(Role::Button, "Create");
+    let why = create.accesskit_node().description().unwrap_or_default();
+    assert!(!why.contains("Close"), "Create: {why}");
+}
+
+#[test]
+fn marks_follow_the_outcome() {
+    use sdc_gui::ui::archives::mark_color;
+    use sdc_gui::ui::status::{AMBER, GREEN, RED};
+    assert_eq!(
+        [Mark::Done, Mark::Partial, Mark::Failed].map(mark_color),
+        [GREEN, AMBER, RED]
+    );
+    let mark = |h: &H| h.state().result_headline().map(|(m, _)| m);
+    let fx = Fx::new();
+    // Done.
+    let mut h = open_done(five(&fx));
+    h.state_mut().extract_dest = Some(fx.dir.path().join("clean"));
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    wait(&mut h, "the extract", extracted);
+    assert_eq!(mark(&h), Some(Mark::Done));
+    // Partial: one file not written.
+    let (h, _) = one_listed(&fx, &fx.dir.path().join("partial"));
+    assert_eq!(mark(&h), Some(Mark::Partial));
+    h.get_by_label("Result: done with problems");
+    // Failed: nothing to pack.
+    let input = rules_mod(&fx);
+    let (mut h, _) = create_tab(&fx, &input);
+    h.state_mut().create.exclude_text = "**".into();
+    h.run();
+    run_create(&mut h);
+    assert!(matches!(
+        create_err(h.state()),
+        CreateFailure::NothingToPack { .. }
+    ));
+    assert_eq!(mark(&h), Some(Mark::Failed));
+    h.get_by_label("Result: failed");
+}
+
+#[test]
+fn a_failure_that_is_not_nothing_to_pack_shows_no_old_warnings() {
+    let fx = Fx::new();
+    let (mut h, _) = create_tab(&fx, &rules_mod(&fx));
+    h.state_mut().create.exclude_text = "*.psd\nzzz\nsource\\**".into();
+    h.run();
+    run_create(&mut h);
+    let warning = "Exclude rule \"zzz\" matched no file in a sub-folder";
+    assert!(h
+        .state()
+        .warning_rows()
+        .iter()
+        .any(|w| w.ends_with(warning)));
+    // A refused spawn lands without a run: the old run's warnings must not come with it.
+    let Job::Created { options, .. } = std::mem::take(&mut h.state_mut().job) else {
+        panic!("the create's result");
+    };
+    h.state_mut().job = Job::Created {
+        options,
+        result: Err(CreateFailure::Other {
+            message: "the create stopped".into(),
+            loose: Vec::new(),
+        }),
+    };
+    h.run();
+    assert!(h.state().warning_rows().is_empty());
+    assert!(h.query_by_label_contains("Warning:").is_none());
 }

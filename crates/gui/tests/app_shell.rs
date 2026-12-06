@@ -1926,9 +1926,9 @@ fn closing_the_window_while_asked() {
 }
 
 #[test]
-fn stop_and_close_keeps_the_create_recovery_report() {
+fn a_recovery_report_stays_reachable_after_stop_and_close() {
     use egui::accesskit::Role;
-    use sdc_gui::model::archives::{Job, PageTab};
+    use sdc_gui::model::archives::{CreateFailure, Job, Mark, PageTab};
     use vfs::archive::CreateError;
     use vfs::pack::PackError;
 
@@ -1970,6 +1970,24 @@ fn stop_and_close_keeps_the_create_recovery_report() {
         matches!(a.archives.job, Job::Created { .. })
     });
     assert!(!sent(&h, is_close), "the recovery report must stay visible");
+    let archives = &h.state().archives;
+    let Job::Created {
+        result: Err(CreateFailure::Moved(text)),
+        ..
+    } = &archives.job
+    else {
+        panic!("the result is the recovery failure");
+    };
+    assert!(text.lines().count() > 1, "a multi-line report: {text}");
+    assert_eq!(
+        archives.result_headline(),
+        Some((Mark::Failed, text.lines().next().unwrap()))
+    );
+    assert!(
+        archives.details_open(),
+        "a recovery report opens its details"
+    );
+    h.get_by_label(text);
     h.get_by_label_contains("Run the same create again to finish.");
     h.run_steps(1);
     assert!(!sent(&h, is_close), "the pending close was cleared");
