@@ -258,24 +258,25 @@ fn status_notice(m: &AppModel, item: &TextureItem) -> Option<String> {
 }
 
 /// Profile plus, for a packed output, its recipe and sources (with their stamps), plus the job's bake, derive,
-/// cube and fill inputs ([`extra_inputs_key`]), plus the display mode the panes draw it in (Note NC6: it also reads
-/// the provenance of `color.content`, which a profile-only key misses).
-fn signature(job: &ResolvedJob) -> String {
+/// cube and fill inputs and the item's direction-weights decision `a1` ([`extra_inputs_key`]), plus the display mode
+/// the panes draw it in (Note NC6: it also reads the provenance of `color.content`, which a profile-only key misses).
+fn signature(job: &ResolvedJob, a1: bool) -> String {
     let p = sha256_json(&job.profile).unwrap_or_default();
     let head = match &job.pack {
         Some(pk) => format!("{p}:{}", pack_key(pk).unwrap_or_default()),
         None => format!("{p}:{:?}", job.source),
     };
     let display = engine::session::preview_display(job);
-    format!("{head}:{}:{display:?}", extra_inputs_key(job))
+    format!("{head}:{}:{display:?}", extra_inputs_key(job, a1))
 }
 
 /// What a job reads besides its profile, `source`: the bake's `_n`, the derive's and cube's files
-/// and the fill's helper, each with its settings and stamp (Debug: plain structs, no maps, so equal jobs match).
-/// Shared with the set preview's signature (Note FA1).
-pub fn extra_inputs_key(job: &ResolvedJob) -> String {
+/// and the fill's helper, each with its settings and stamp (Debug: plain structs, no maps, so equal jobs match), and
+/// `a1`, the item's direction-weights decision ([`TextureItem::a1`]), which a shader pick flips with the profile
+/// unchanged (Note NL1). Shared with the set preview's signature (Note FA1).
+pub fn extra_inputs_key(job: &ResolvedJob, a1: bool) -> String {
     format!(
-        "{:?}:{:?}:{:?}:{:?}",
+        "{:?}:{:?}:{:?}:{:?}:a1={a1}",
         job.bake, job.derive, job.cube, job.fill
     )
 }
@@ -654,8 +655,9 @@ impl AppModel {
             }
             Previewable::Job(job) => {
                 let notice = status_notice(self, item);
+                let sig = signature(&job, item.a1);
                 self.set_base_notice(notice);
-                self.preview.profile_sig = Some(signature(&job));
+                self.preview.profile_sig = Some(sig);
                 self.start_source();
                 if self.preview.live {
                     self.preview.encode_pending = true;
@@ -707,7 +709,7 @@ impl AppModel {
                 }
             }
             Previewable::Job(job) => {
-                let sig = signature(&job);
+                let sig = signature(&job, item.a1);
                 match self.preview.profile_sig.clone() {
                     None => self.preview_open(&key),
                     Some(old) if old == sig => self.set_base_notice(notice),
@@ -1032,9 +1034,14 @@ mod tests {
     #[test]
     fn signature_changes_with_fill_bake_derive_cube() {
         let job = job_with_inputs();
-        let a = signature(&job);
-        assert_eq!(a, signature(&job_with_inputs()), "an identical job");
-        assert_eq!(a, signature(&job.clone()), "a re-plan with nothing changed");
+        let a = signature(&job, false);
+        assert_eq!(a, signature(&job_with_inputs(), false), "an identical job");
+        assert_eq!(
+            a,
+            signature(&job.clone(), false),
+            "a re-plan with nothing changed"
+        );
+        assert_ne!(a, signature(&job, true), "direction weights (Note NL1)");
         type Edit = fn(&mut ResolvedJob);
         let edits: [(&str, Edit); 6] = [
             ("fill invert", |j| j.fill.as_mut().unwrap().invert = true),
@@ -1057,7 +1064,7 @@ mod tests {
         for (what, edit) in edits {
             let mut j = job.clone();
             edit(&mut j);
-            assert_ne!(a, signature(&j), "{what}");
+            assert_ne!(a, signature(&j, false), "{what}");
         }
     }
 }
