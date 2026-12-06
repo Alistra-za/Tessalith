@@ -100,15 +100,15 @@ pub const fn encode_version(st: Subtype) -> &'static str {
 /// (see [`ManifestEntry::is_newer_schema`]) instead of interpreting them.
 pub const MANIFEST_SCHEMA: u32 = 2;
 
-/// The vendored bc7e patch 0001 as built into `encoders-sys`; hashed for the manifest's `bc7e_patch` tag on every
-/// format. `vendor/**` is `-text` in `.gitattributes`, so the bytes do not depend on the checkout.
-const BC7E_PATCH: &[u8] =
-    include_bytes!("../../encoders-sys/vendor/bc7e/patches/0001-exact-opaque-alpha.patch");
+/// The SHA-256 of bc7e patch 0001's raw file (`0001-exact-opaque-alpha.patch`), frozen: the `bc7e_patch` tag's hash
+/// on every format. Records written since the patch carry it, so it stays this value whatever the kernel source holds.
+/// The patch files left the tree with the vendor fork (README-VENDOR.md, "Retired patch files", keeps them);
+/// `api::tests::records_with_the_frozen_bc7e_tags_stay_current` keeps a record carrying the tag current.
+const BC7E_PATCH_DIGEST: &str = "a15f9db48ec502a0fefb0d93a40b7e9e704f099fc2a0e94fb1d136c57b3809d4";
 
-/// bc7e patch 0005, which changes BC7 bytes; hashed whole (its `index` line included) into the BC7-only tag
-/// `bc7e_fixes` (Note LR).
-const BC7E_FIXES: &[u8] =
-    include_bytes!("../../encoders-sys/vendor/bc7e/patches/0005-bc7e-fixes.patch");
+/// The SHA-256 of bc7e patch 0005's raw file (`0005-bc7e-fixes.patch`, its `index` line included), frozen like
+/// [`BC7E_PATCH_DIGEST`]: the BC7-only `bc7e_fixes` tag's hash (Note LR).
+const BC7E_FIXES_DIGEST: &str = "09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740d";
 
 /// The SHA-256 of the patched vendored `rgbcx.h` followed by `rgbcx.cpp` (the patches were applied in place, so both
 /// files were hashed, header first; DECISIONS T13), frozen: the `rgbcx_patch` tag's hash. The C++ left the build
@@ -133,13 +133,14 @@ pub struct EncoderVersions {
     pub bc7enc_rdo: String,
     pub ispctc: String,
     pub ispc: String,
-    /// `<patch name>@sha256:<hash of the patch file>`; `None` when the vendored bc7e is unpatched.
+    /// The frozen identity of bc7e patch 0001, `<patch name>@sha256:<hash of the patch file>`, compared on every format;
+    /// `None` in records written before the patch.
     pub bc7e_patch: Option<String>,
     /// `<patch name>@sha256:<hash of the patched rgbcx.h and rgbcx.cpp>`; `None` before the patch, so BC3/BC4/BC5 re-encode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rgbcx_patch: Option<String>,
-    /// `<patch name>@sha256:<hash of the patch file>`; `None` before patch 0005, so BC7 outputs written before it
-    /// re-encode under `--ev`.
+    /// The frozen identity of bc7e patch 0005, `<patch name>@sha256:<hash of the patch file>`, compared on BC7 only;
+    /// `None` in records written before the patch, so BC7 outputs written before it re-encode under `--ev`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bc7e_fixes: Option<String>,
 }
@@ -156,10 +157,10 @@ impl EncoderVersions {
                 .map(|name| format!("{name}@sha256:{RGBCX_DIGEST}")),
             bc7e_patch: v
                 .bc7e_patch
-                .map(|name| format!("{name}@sha256:{}", hex::encode(Sha256::digest(BC7E_PATCH)))),
+                .map(|name| format!("{name}@sha256:{BC7E_PATCH_DIGEST}")),
             bc7e_fixes: v
                 .bc7e_fixes
-                .map(|name| format!("{name}@sha256:{}", hex::encode(Sha256::digest(BC7E_FIXES)))),
+                .map(|name| format!("{name}@sha256:{BC7E_FIXES_DIGEST}")),
         }
     }
 }

@@ -191,8 +191,9 @@ excludes 0.
 - **The default is unchanged.** `crates/encoders-sys/tests/level_identity.rs` pins the output of every shipped
   level for both perceptual and both exact-opaque settings; the patch leaves all of them byte-identical, and
   `cargo test -p engine --test golden` passes.
-- **The patch is `crates/encoders-sys/vendor/bc7e/patches/0002-sdc-max-level.patch`**, described in
-  [`README-VENDOR.md`](../../crates/encoders-sys/vendor/README-VENDOR.md). The vendored Windows objects were
+- **The patch is [`crates/encoders-sys/vendor/bc7e/patches/0002-sdc-max-level.patch`](https://github.com/Alistra-za/Tessalith/blob/13260c12353224a5efdcf635975a06dc033b0ed6/crates/encoders-sys/vendor/bc7e/patches/0002-sdc-max-level.patch)**
+  (retired with the vendor fork, 2026-12-05; the change is in `bc7e.ispc`), described in
+  [`README-VENDOR.md`](../../crates/encoders-sys/vendor/README-VENDOR.md#bc7-patch-history). The vendored Windows objects were
   rebuilt with it on 2026-10-18 (`tools/regen-ispc.ps1 -Update -Bc7eOnly`, then `tools/hash-vendor.ps1`).
   `level_identity.rs` pins every level per ISPC target (see the Windows re-check below).
 - **The measurement path** (`sdc-bench bc7-tune` and the reference encoder) lives on branch `bench` (Note FM8).

@@ -7,6 +7,8 @@
   - In `encoder.bc45_search_radius`, `slowest` loads as `default`. A new encode with that setting uses radius 5 in place of radius 10 for BC3 alpha, BC4 and BC5. The smaller search can change the bytes and lower quality. Choose Max for a deeper search. Comparable radius-10 outputs are kept when the requested target drops to Default. If a record at `max` was written by 3.0.0 or earlier or has an unknown writer version, a job at Max re-encodes it as a quality-target rise under `if-changed`.
   - Ordinary exports keep comparable older encodes from the affected BC7 and BC6H routes. To refresh them from the project folder, run `sdc convert . --on-existing if-changed --ev --property bc7 --property bc6h_uf16`. The unchanged default routes stay current.
   - Authored TOML keeps untouched settings on save and writes canonical values for Effort edits. The canonical-only manifest and event schemas can flag record tokens that Tessalith still reads.
+- **About Tessalith and the source.** **Tools** and the **More** menu have an **About Tessalith...** dialog with the copyright, the no-warranty line, the licence links and a link to the source of your build. A release build links its tag, other builds link their commit, and a build with no known revision says so.
+- **Encoders built from Tessalith's own fork.** BC7 and BC6H now come from Tessalith's GPL-3.0-or-later forks of bc7e and Intel's BC6H kernel, built together in one compile unit. Encoded output is unchanged on SSE2, AVX2 and AVX-512, and each existing output keeps the currency verdict it had before. The release ZIP build now fails when a required licence file is missing from the package.
 
 ## 3.3.0
 

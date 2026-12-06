@@ -455,6 +455,8 @@ pub enum Dialog {
     Rename(rename::RenameDialog),
     /// Make marker cube… (cubemap GUI, Task 6); the draft is AppModel::marker.
     MakeMarker,
+    /// About Tessalith…: the licence, the third-party notices and the source link; it holds no state.
+    About,
     /// Pack… (Note IK9); the draft and the job are AppModel::pack.
     Pack,
     /// Pack is running; closing the window would have to stop it first (Note IK9, as `ExportRunning`).

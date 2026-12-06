@@ -8,12 +8,18 @@ Where a crate offers a choice of licences, `about.toml` records the choice: MIT 
 
 ## Shipped in the executables (non-crate components)
 
-- **bc7e.ispc** (bc7enc_rdo commit b943862), Copyright (C) 2018-2021 Binomial LLC, Apache License 2.0 (`LICENSES/Apache-2.0-bc7e.txt`).
-  Tessalith ships a modified copy: patches `crates/encoders-sys/vendor/bc7e/patches/0001-exact-opaque-alpha.patch`, `0002-sdc-max-level.patch` and `0005-bc7e-fixes.patch` (change notices at the top of `bc7e.ispc`).
+- **BC7 encoder (bc7e fork).** Derived from Binomial LLC's bc7e in bc7enc_rdo at `b9438627eef73a1157e84201b6fa6eb2ffd6d9f0`. The original material is under Apache License 2.0 (`LICENSES/Apache-2.0-bc7e.txt`). Tessalith distributes its modified fork under GPL-3.0-or-later (fork notice at the top of `crates/encoders-sys/vendor/bc7e/bc7e.ispc`; history in `crates/encoders-sys/vendor/README-VENDOR.md`).
+  - Source: Copyright (C) 2018-2020 Binomial LLC, All rights reserved. Apache 2.0 license - see LICENSE.
+  - Distribution: bc7e.ispc uses the Apache 2.0 license and is Copyright (C) 2018-2021 Binomial LLC.
+  - Thanks to ArasP for the determinism fix.
 - **rgbcx** (bc7enc_rdo commit b943862), Richard Geldreich, Jr., MIT or Public Domain (Unlicense); Tessalith uses MIT (`LICENSES/bc7enc_rdo-LICENSE.txt`).
   The `bcenc` crate (BC1, BC3, BC4 and BC5 encoders) and `texcore` (the BC1 decoder) are Rust ports of it, with the patches recorded in `crates/encoders-sys/vendor/README-VENDOR.md`. The C++ source is no longer built or shipped.
-- **Intel ISPC Texture Compressor** (commit 79ddbc9), Copyright (c) 2016-2019 Intel Corporation, MIT (`LICENSES/ISPCTextureCompressor-license.txt`).
-- The ISPC objects of the above were compiled with Intel ISPC 1.32.0 (a BSD-3-Clause compiler; the objects carry the source files' licences).
+- **BC6H encoder (Intel ISPC Texture Compressor fork).** Derived from `79ddbc9`. The original material is under MIT (`LICENSES/ISPCTextureCompressor-license.txt`). Tessalith distributes its modified fork under GPL-3.0-or-later (fork notices in `crates/encoders-sys/vendor/ispctc/kernel.ispc` and `ispc_texcomp.h`, and above the host code moved into `crates/encoders-sys/shim/sdc_shim.cpp`).
+  - ISPC kernel: Copyright (c) 2016, Intel Corporation
+  - Retained host header: Copyright (c) 2016-2019, Intel Corporation
+  - Host implementation moved into the Tessalith shim: Copyright (c) 2016-2019, Intel Corporation
+  - Distribution licence: Copyright 2017 Intel Corporation
+- The BC7 and BC6H objects were compiled with Intel ISPC 1.32.0 (a BSD-3-Clause compiler).
 - **liblz4** 1.11.1 (vendored in `crates/lz4f`, compiled into `vfs` to read and write BSA archives), Copyright (c) 2011-2020 Yann Collet, BSD-2-Clause (`LICENSES/BSD-2-Clause-lz4.txt`). Only the library is compiled; upstream's programs directory (GPLv2) is not.
 - **PGPatcher JSON schemas** `crates/gui/assets/pbr.schema.json` and `crates/gui/assets/complex_material.schema.json` (https://github.com/hakasapl/PGPatcher, (c) hakasapl and contributors, GPL-3.0), vendored unmodified and embedded in the GUI to validate exported JSON. `pbr.schema.json` was fetched from `main` on 2026-10-09; `complex_material.schema.json` is upstream commit 0176567.
 - **XPMF profile schema** `crates/gui/assets/xpmf_profile.schema.json` (https://github.com/hakasapl/xpmf, (c) hakasapl, GPL-3.0 with modding exception), vendored unmodified and embedded in the GUI to validate exported XPMF profiles; upstream 0.8.1, commit 8078e1f.

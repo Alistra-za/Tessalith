@@ -8816,6 +8816,160 @@ mod tests {
         }
     }
 
+    /// The frozen bc7e tags (`manifest::BC7E_PATCH_DIGEST` and `BC7E_FIXES_DIGEST`): the `encoders` object is the one in
+    /// a BC7 and a BC1 record the vendor-fork cut's `sdc` wrote, typed here, never built from
+    /// `EncoderVersions::current()`. Such records stay current with `--ev` off and on; `bc7e_patch` counts on every
+    /// format and `bc7e_fixes` on BC7 only (Note LR), as in `currency_follows_the_owners_rule`.
+    #[test]
+    fn records_with_the_frozen_bc7e_tags_stay_current() {
+        use crate::manifest::{output_key, MANIFEST_SCHEMA};
+        use Currency::{Current, Kept, Stale};
+        const PATCH: &str = "0001-exact-opaque-alpha@sha256:a15f9db48ec502a0fefb0d93a40b7e9e704f099fc2a0e94fb1d136c57b3809d4";
+        const FIXES: &str =
+            "0005-bc7e-fixes@sha256:09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740d";
+        // One hex digit off each: the whole tag is compared, not its name.
+        const OTHER_PATCH: &str = "0001-exact-opaque-alpha@sha256:a15f9db48ec502a0fefb0d93a40b7e9e704f099fc2a0e94fb1d136c57b3809d5";
+        const OTHER_FIXES: &str =
+            "0005-bc7e-fixes@sha256:09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740e";
+        const ENC: Currency = Kept {
+            older_encode: true,
+            lower_target: false,
+        };
+        let cut = serde_json::json!({
+            "bc7enc_rdo": "b943862",
+            "ispctc": "79ddbc9",
+            "ispc": "1.32.0",
+            "bc7e_patch": PATCH,
+            "rgbcx_patch": "bc4-round-to-nearest+bc4-search+bc1-dual+bc4-guard-cut+bc1-alpha+bc1-perceptual@sha256:14b2900111525b03f1fec6c3d1ae2df6e0024ab34818e3da6dd9dc035f963135",
+            "bc7e_fixes": FIXES,
+        });
+        // A field of `cut` set to a value, or removed.
+        type FieldEdit = Option<(&'static str, Option<&'static str>)>;
+        // (what, format, edit, [verdict without --ev, with --ev])
+        let rows: [(&str, Format, FieldEdit, [Currency; 2]); 8] = [
+            ("BC7 cut record", Format::Bc7, None, [Current, Current]),
+            ("BC1 cut record", Format::Bc1, None, [Current, Current]),
+            (
+                "BC7 without bc7e_fixes",
+                Format::Bc7,
+                Some(("bc7e_fixes", None)),
+                [ENC, Stale],
+            ),
+            (
+                "BC7 other bc7e_fixes",
+                Format::Bc7,
+                Some(("bc7e_fixes", Some(OTHER_FIXES))),
+                [ENC, Stale],
+            ),
+            (
+                "BC1 without bc7e_fixes",
+                Format::Bc1,
+                Some(("bc7e_fixes", None)),
+                [Current, Current],
+            ),
+            (
+                "BC1 other bc7e_fixes",
+                Format::Bc1,
+                Some(("bc7e_fixes", Some(OTHER_FIXES))),
+                [Current, Current],
+            ),
+            (
+                "BC7 other bc7e_patch",
+                Format::Bc7,
+                Some(("bc7e_patch", Some(OTHER_PATCH))),
+                [ENC, Stale],
+            ),
+            (
+                "BC1 other bc7e_patch",
+                Format::Bc1,
+                Some(("bc7e_patch", Some(OTHER_PATCH))),
+                [ENC, Stale],
+            ),
+        ];
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let src = root.join("rock.png");
+        std::fs::write(&src, b"source bytes").unwrap();
+        let reg = PresetRegistry::builtin().unwrap();
+        let mut jobs = vec![];
+        let mut lines = String::new();
+        for (i, (_, format, edit, _)) in rows.iter().enumerate() {
+            let mut profile = reg.base_profile(Target::Cs, Subtype::Diffuse);
+            profile.format = *format;
+            let name = format!("rock_{i}.dds");
+            let output = root.join(&name);
+            std::fs::write(&output, b"dds").unwrap();
+            let mut encoders = cut.clone();
+            match edit {
+                Some((field, Some(value))) => encoders[*field] = (*value).into(),
+                Some((field, None)) => {
+                    encoders.as_object_mut().unwrap().remove(*field);
+                }
+                None => {}
+            }
+            let line = serde_json::json!({
+                "schema": MANIFEST_SCHEMA,
+                "output": name,
+                "source_sha256": sha256_file(&src).unwrap(),
+                "sources": [],
+                "profile_sha256": profile_sha256(&profile).unwrap(),
+                "engine_version": ENGINE_VERSION,
+                "encode_version": crate::manifest::encode_version(profile.subtype),
+                "encoders": encoders,
+                "preset": PresetRef::for_preset(&reg, "cs-quality", None),
+                "bc1_model": BC1_ENCODE_ID,
+                "output_stamp": SourceStamp::of(&output),
+                "validation": { "passed": true, "levels": 7 },
+                "profile": profile,
+            });
+            lines.push_str(&line.to_string());
+            lines.push('\n');
+            jobs.push(ResolvedJob {
+                input: src.clone(),
+                output,
+                game_path: "rock".into(),
+                set_key: "x/rock".into(),
+                profile,
+                provenance: Default::default(),
+                suggestions: vec![],
+                warnings: vec![],
+                status: JobStatus::Ready,
+                suffix_alias: None,
+                source: None,
+                pack: None,
+                bake: None,
+                derive: None,
+                shader: None,
+                cube: None,
+                fill: None,
+                unknown_suffix: false,
+                format_from_preset: false,
+                bc1_alpha_before_storage: None,
+                hdr_source: false,
+            });
+        }
+        std::fs::create_dir_all(root.join("_sdc")).unwrap();
+        std::fs::write(root.join("_sdc").join("manifest.jsonl"), lines).unwrap();
+        let read = Manifest::at(root).read().unwrap();
+        let enc = EncoderVersions::current();
+        for ((what, _, edit, want), job) in rows.iter().zip(&jobs) {
+            let rec = read
+                .get(&output_key(root, &job.output))
+                .expect("the record is read back");
+            if edit.is_none() {
+                let tags = rec.encoders.as_ref().unwrap();
+                assert_eq!(
+                    (tags.bc7e_patch.as_deref(), tags.bc7e_fixes.as_deref()),
+                    (Some(PATCH), Some(FIXES)),
+                    "{what}: the fixture carries the literals"
+                );
+            }
+            for (ev, want) in [false, true].into_iter().zip(want) {
+                assert_eq!(currency(rec, job, &enc, ev), *want, "{what}, ev {ev}");
+            }
+        }
+    }
+
     /// The `""` rows of `currency_follows_the_owners_rule` stand for what the reader hands `currency`.
     #[test]
     fn a_record_without_engine_version_reads_as_empty() {

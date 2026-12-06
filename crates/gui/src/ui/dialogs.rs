@@ -29,6 +29,7 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
         Dialog::ConfirmResetAll(keys) => confirm_reset_all(ctx, model, &keys),
         Dialog::Rename(d) => super::rename_dialog::draw(ctx, model, d),
         Dialog::MakeMarker => super::marker_dialog::draw(ctx, model),
+        Dialog::About => super::about::draw(ctx, model),
         Dialog::Pack => super::pack_dialog::draw(ctx, model),
         Dialog::PackRunning => super::pack_dialog::close_question(ctx, model),
     }
@@ -189,7 +190,6 @@ pub fn footer_dialog(
         ui.separator();
         body(ui);
         ui.separator();
-        let roles: Vec<Role> = buttons.iter().map(|b| b.1).collect();
         // K5: right-to-left, so the buttons go in reversed; a long row wraps instead of widening the dialog.
         // I1: rows start one button tall, as `horizontal_wrapped` seeds them. `with_layout` seeded them with last
         // frame's leftover height, and a wrapped footer then doubled the modal's height every frame.
@@ -197,39 +197,19 @@ pub fn footer_dialog(
             egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
             egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
             |ui| {
-                for i in footer_order(&roles).into_iter().rev() {
-                    let (label, role, enabled) = buttons[i];
-                    let b = egui::Button::new(label);
-                    let b = match role {
-                        Role::Plain => b,
-                        Role::Destructive => b.stroke(egui::Stroke::new(1.5, super::status::RED)),
-                        Role::Default => b.fill(ui.visuals().selection.bg_fill),
-                    };
-                    let mut r = ui.add_enabled(enabled, b);
-                    if let Some(Some(h)) = hovers.get(i) {
-                        r = if describe && !enabled {
-                            // As the drawer's: the reason on hover and as the AccessKit description.
-                            super::disabled_reason(r, h)
-                        } else {
-                            r.on_disabled_hover_text(*h)
-                        };
-                    }
-                    // Note FC5: egui turns Enter or Space on a focused button into a click; a Destructive one needs
-                    // a pointer or AccessKit click (as CZ4's NIF guard did).
-                    let by_key = role == Role::Destructive
-                        && r.has_focus()
-                        && ui.input(|i| {
-                            i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)
-                        });
-                    if r.clicked() && !by_key {
+                let mut draw = |ui: &mut egui::Ui, i: usize| {
+                    if let Some(key) = footer_button(ui, buttons[i], hovers.get(i), describe) {
                         clicked = Some(i);
-                        // egui marks Enter or Space on focus and an AccessKit Click alike (a "fake" primary click),
-                        // so the source is read from the click itself: a primary pointer click, or a Click request
-                        // for this button.
-                        key_click = !r.clicked_by(egui::PointerButton::Primary)
-                            && !ui.input(|i| {
-                                i.has_accesskit_action_request(r.id, egui::accesskit::Action::Click)
-                            });
+                        key_click = key;
+                    }
+                };
+                // One button needs no ordering: About draws its footer every frame, so it allocates nothing.
+                if buttons.len() == 1 {
+                    draw(ui, 0);
+                } else {
+                    let roles: Vec<Role> = buttons.iter().map(|b| b.1).collect();
+                    for i in footer_order(&roles).into_iter().rev() {
+                        draw(ui, i);
                     }
                 }
             },
@@ -237,6 +217,45 @@ pub fn footer_dialog(
     });
     keys.key_click = key_click;
     (keys, clicked)
+}
+
+/// Draws one footer button. `Some(key_click)` when it was clicked: `key_click` is true when only Enter or Space on the
+/// focused button made the click, not a pointer or an AccessKit Click.
+fn footer_button(
+    ui: &mut egui::Ui,
+    (label, role, enabled): (&str, Role, bool),
+    hover: Option<&Option<&str>>,
+    describe: bool,
+) -> Option<bool> {
+    let b = egui::Button::new(label);
+    let b = match role {
+        Role::Plain => b,
+        Role::Destructive => b.stroke(egui::Stroke::new(1.5, super::status::RED)),
+        Role::Default => b.fill(ui.visuals().selection.bg_fill),
+    };
+    let mut r = ui.add_enabled(enabled, b);
+    if let Some(Some(h)) = hover {
+        r = if describe && !enabled {
+            // As the drawer's: the reason on hover and as the AccessKit description.
+            super::disabled_reason(r, h)
+        } else {
+            r.on_disabled_hover_text(*h)
+        };
+    }
+    // Note FC5: egui turns Enter or Space on a focused button into a click; a Destructive one needs a pointer or
+    // AccessKit click (as CZ4's NIF guard did).
+    let by_key = role == Role::Destructive
+        && r.has_focus()
+        && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
+    if !r.clicked() || by_key {
+        return None;
+    }
+    // egui marks Enter or Space on focus and an AccessKit Click alike (a "fake" primary click), so the source is read
+    // from the click itself: a primary pointer click, or a Click request for this button.
+    Some(
+        !r.clicked_by(egui::PointerButton::Primary)
+            && !ui.input(|i| i.has_accesskit_action_request(r.id, egui::accesskit::Action::Click)),
+    )
 }
 
 /// `name` cut in the middle for a button label: its first 20 and last 16 characters around `…` when it is longer

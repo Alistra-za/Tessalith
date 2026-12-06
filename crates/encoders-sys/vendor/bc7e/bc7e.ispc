@@ -1,12 +1,12 @@
-// MODIFIED by the sdc project (patch 0001-exact-opaque-alpha, 2026-10-09), per Apache-2.0 section 4(b).
-// bc7e_compress_block_params::m_exact_opaque_alpha (formerly m_unused0) makes mode-6 encodes of opaque
-// blocks use p-bits = 1, so alpha decodes to exactly 255. With the flag false the output is bit-identical
-// to bc7enc_rdo b943862.
-// MODIFIED by the sdc project (patch 0002-sdc-max-level, 2026-10-18), per Apache-2.0 section 4(b): adds the trailing
-// fields bc7e_compress_block_params::m_endpoint_search (a greedy +-1 search over the quantised endpoints after the
-// least-squares and uber stages) and m_refine_partitions (full refinement while ranking partitions), plus the level
-// bc7e_compress_block_params_init_sdc_max that turns them on. With both flags false every level is bit-identical to
-// the patch-0001 source.
+// Modified by Tessalith since 2026-10-09.
+// Copyright (C) 2026 Tessalith contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Patches 0001 and 0002 and their original header notes: ../README-VENDOR.md (BC7 patch history).
+//
+//
+//
+//
+//
 // MODIFIED by the sdc project (patch 0005-bc7e-fixes, 2026-11-23), per Apache-2.0 section 4(b): fixes from an audit of
 // this file and a speed shortcut. Changes are marked "sdc patch 0005":
 // - S1: handle_alpha_block_mode4 writes the end state of an alpha slot that is 255 on every texel.
@@ -42,13 +42,20 @@
 // - L16: a linear (non-perceptual) call ranks errors as the same call with every weight x16 would: the uber threshold
 //   is compared at 1/16 and the partition estimators cast 16 times their float error, which writes exactly the bytes
 //   of the weights x16 (Task 6m2's decomposition); the weights themselves and perceptual calls are unchanged.
-// Patch 0005 changes BC7 bytes; the byte-identity sentences of patches 0001 and 0002 above describe those patches alone.
+// Patch 0005 changes BC7 bytes. The 0001 and 0002 byte-identity statements are in ../README-VENDOR.md (BC7 patch history).
 // bc7e.ispc - Fast high quality SIMD BC7 encoder
 // Copyright (C) 2018-2020 Binomial LLC, All rights reserved. Apache 2.0 license - see LICENSE.
 // Typically compiled as: ispc -g -O2 "%(Filename).ispc" -o "$(TargetDir)%(Filename).obj" -h "$(ProjectDir)%(Filename)_ispc.h" --target=sse2,sse4,avx,avx2 --opt=fast-math --opt=disable-assertions
 // --opt=fast-math is optional (doesn't make much if any measurable difference). 
 // Thanks to ArasP for the determinism fix.
-
+// Upstream Apache 2.0: LICENSES/Apache-2.0-bc7e.txt. The repository root LICENSE contains Tessalith's GPL text.
+// Tessalith: this file and ../ispctc/kernel.ispc, which its last line includes, are one ISPC compile unit built
+// with assertions on. bc7e's asserts compile to nothing here, as upstream's --opt=disable-assertions build did,
+// and every macro bc7e defines ends before the include, so the Intel kernel sees what it saw when built alone.
+#pragma push_macro("assert")
+#pragma push_macro("UINT_MAX")
+#undef assert
+#define assert(...)
 #define BC7E_NON_DETERMINISTIC (0)
 #define BC7E_2SUBSET_CHECKERBOARD_PARTITION_INDEX (34)
 #define BC7E_BLOCK_SIZE (16)
@@ -5527,3 +5534,23 @@ export void bc7e_compress_block_params_init_ultrafast(bc7e_compress_block_params
 	p->m_pbit_search = false;
 	p->m_uber_level = 0;
 }
+
+// End of bc7e's assert no-op and macros (top of this file); the Intel BC6H kernel follows in the same compile unit.
+#pragma pop_macro("assert")
+#pragma pop_macro("UINT_MAX")
+#undef BC7E_NON_DETERMINISTIC
+#undef BC7E_2SUBSET_CHECKERBOARD_PARTITION_INDEX
+#undef BC7E_BLOCK_SIZE
+#undef BC7E_MAX_PARTITIONS0
+#undef BC7E_MAX_PARTITIONS1
+#undef BC7E_MAX_PARTITIONS2
+#undef BC7E_MAX_PARTITIONS3
+#undef BC7E_MAX_PARTITIONS7
+#undef BC7E_MAX_UBER_LEVEL
+#undef XC_LOST_R
+#undef XC_LOST_B
+#undef XC_LOST_G
+#undef XC_LOST_A
+#undef XC_FLAG_LOST
+#undef XC_FLAG_COLOR_LOST
+#include "../ispctc/kernel.ispc"

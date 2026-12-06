@@ -1,4 +1,6 @@
 crates/encoders-sys/vendor/** -text
+# Carries Intel's MIT notice with the cut implementation's CRLF bytes; the whole file is CRLF, so it is not normalised.
+crates/encoders-sys/shim/sdc_shim.cpp -text
 crates/*/tests/fixtures/** -text
 crates/*/tests/data/** -text
 crates/render3d/shaders/cs/** -text

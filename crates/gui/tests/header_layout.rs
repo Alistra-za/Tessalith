@@ -1559,3 +1559,219 @@ fn check_standalone_backup(late_backup: bool) {
         "reopening Review must use the latest supplied row"
     );
 }
+
+mod about_tessalith {
+    use super::*;
+    use sdc_gui::model::shell::{args, ShellRequest};
+    use sdc_gui::model::Dialog;
+    use sdc_gui::ui::about::{self, About};
+
+    const TREE: &str = "https://github.com/Alistra-za/Tessalith/tree/";
+    const BLOB: &str = "https://github.com/Alistra-za/Tessalith/blob/";
+
+    fn source(a: &About) -> Option<(&'static str, String)> {
+        a.source.as_ref().map(|l| (l.label, l.url.clone()))
+    }
+
+    /// A release tag wins over the commit; an untagged build links its commit without `-dirty`; no usable commit
+    /// leaves no source link. A bare `-dirty`, `unknown` and a non-hex word are all "no revision".
+    #[test]
+    fn the_source_link_follows_the_tag_then_the_clean_commit() {
+        let tagged = about::about("v3.4.0", "13260c123532-dirty");
+        assert_eq!(
+            source(&tagged),
+            Some(("Source for this release", format!("{TREE}v3.4.0")))
+        );
+        assert_eq!(tagged.licence.url, format!("{BLOB}v3.4.0/LICENSE"));
+        for (commit, sha) in [
+            ("13260c123532", "13260c123532"),
+            ("13260c123532-dirty", "13260c123532"),
+            ("ABCDEF0", "ABCDEF0"),
+        ] {
+            let a = about::about("", commit);
+            assert_eq!(
+                source(&a),
+                Some(("Source for this build", format!("{TREE}{sha}"))),
+                "{commit}"
+            );
+            assert_eq!(a.licence.url, format!("{BLOB}{sha}/LICENSE"), "{commit}");
+        }
+        for commit in [
+            "unknown",
+            "unknown-dirty",
+            "-dirty",
+            "",
+            "main",
+            "13260c1 35",
+        ] {
+            let a = about::about("", commit);
+            assert_eq!(source(&a), None, "{commit:?}");
+            assert_eq!(a.licence.url, about::GNU_GPL3, "{commit:?}");
+        }
+    }
+
+    #[test]
+    fn a_url_request_hands_explorer_the_url_alone() {
+        let url = format!("{TREE}v3.4.0");
+        assert_eq!(
+            args(&ShellRequest::Url(url.clone())),
+            vec![std::ffi::OsString::from(url)]
+        );
+    }
+
+    fn menu_item(h: &mut H, path: &[&str]) {
+        for label in path {
+            h.get_by_label(label).click();
+            h.run_steps(3);
+        }
+    }
+
+    #[test]
+    fn tools_with_a_project_opens_it() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = harness(opened(d.path()), 1600.0, false);
+        assert!(h.query_by_label(MORE).is_none());
+        menu_item(&mut h, &["Tools", about::ABOUT_ITEM]);
+        assert_eq!(h.state().0.dialog, Some(Dialog::About));
+        h.get_by_label(about::ABOUT_TITLE);
+    }
+
+    #[test]
+    fn the_narrow_overflow_tools_opens_it() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = harness(opened(d.path()), 800.0, false);
+        assert!(
+            h.query_by_role_and_label(Role::Button, "Tools").is_none(),
+            "Tools moved to the overflow"
+        );
+        menu_item(&mut h, &[MORE, "Tools", about::ABOUT_ITEM]);
+        assert_eq!(h.state().0.dialog, Some(Dialog::About));
+    }
+
+    #[test]
+    fn more_with_no_project_opens_it() {
+        let none = AppModel::placeholder(sdc_gui::settings::GuiSettings::default());
+        let mut h = harness(none, 1280.0, false);
+        assert!(h.query_by_label("Tools").is_none());
+        menu_item(&mut h, &["More export options", about::ABOUT_ITEM]);
+        assert_eq!(h.state().0.dialog, Some(Dialog::About));
+    }
+
+    fn open_dialog() -> H {
+        let none = AppModel::placeholder(sdc_gui::settings::GuiSettings::default());
+        let mut h = harness(none, 1280.0, false);
+        h.state_mut().0.dialog = Some(Dialog::About);
+        h.run_steps(3);
+        h
+    }
+
+    #[test]
+    fn the_dialog_shows_the_o6_lines_and_the_third_party_licences() {
+        let h = open_dialog();
+        // The owner-approved O6 wording, written out here and not read from the constants the dialog renders (Task 4
+        // hand-off), so a change to the dialog's text fails this test.
+        for text in [
+            "Copyright (C) 2026 Tessalith contributors",
+            "Tessalith comes with no warranty.",
+        ] {
+            h.get_by_label(text);
+        }
+        h.get_by_role_and_label(Role::Link, "GPL-3.0-or-later licence");
+        for text in [
+            about::ABOUT_TITLE,
+            about::THIRD_PARTY_HEADING,
+            about::BC7_NOTICE,
+            about::BC6H_NOTICE,
+            about::FORKS_NOTICE,
+        ] {
+            h.get_by_label(text);
+        }
+        h.get_by_role_and_label(Role::Button, about::CLOSE);
+    }
+
+    #[test]
+    fn close_escape_and_enter_each_dismiss_it() {
+        for how in ["Close", "Escape", "Enter"] {
+            let mut h = open_dialog();
+            match how {
+                "Close" => h.get_by_role_and_label(Role::Button, about::CLOSE).click(),
+                "Escape" => h.key_press(egui::Key::Escape),
+                _ => h.key_press(egui::Key::Enter),
+            }
+            h.run_steps(3);
+            assert_eq!(h.state().0.dialog, None, "{how}");
+            assert!(h.query_by_label(about::ABOUT_TITLE).is_none(), "{how}");
+        }
+    }
+
+    /// The dialog for `about`, drawn on its own so each build kind can be shown.
+    fn dialog_for(a: About) -> Harness<'static, AppModel> {
+        let mut m = AppModel::placeholder(sdc_gui::settings::GuiSettings::default());
+        m.dialog = Some(Dialog::About);
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            })
+            .with_size(egui::vec2(800.0, 600.0))
+            .build_ui_state(
+                move |ui, m: &mut AppModel| about::draw_with(ui.ctx(), m, &a),
+                m,
+            );
+        h.run_steps(3);
+        h
+    }
+
+    #[test]
+    fn each_build_kind_shows_its_own_source_line_and_the_click_queues_it() {
+        let cases = [
+            (
+                "v3.4.0",
+                "13260c123532",
+                Some(("Source for this release", format!("{TREE}v3.4.0"))),
+            ),
+            (
+                "",
+                "13260c123532-dirty",
+                Some(("Source for this build", format!("{TREE}13260c123532"))),
+            ),
+            ("", "unknown", None),
+        ];
+        for (tag, commit, want) in cases {
+            let mut h = dialog_for(about::about(tag, commit));
+            match want {
+                Some((label, url)) => {
+                    assert!(h.query_by_label(about::SOURCE_UNAVAILABLE).is_none());
+                    h.get_by_role_and_label(Role::Link, label).click();
+                    h.run_steps(3);
+                    assert_eq!(h.state().shell, [ShellRequest::Url(url)], "{tag} {commit}");
+                    assert_eq!(
+                        h.state().dialog,
+                        Some(Dialog::About),
+                        "a link keeps it open"
+                    );
+                }
+                None => {
+                    h.get_by_label(about::SOURCE_UNAVAILABLE);
+                    assert_eq!(
+                        h.query_all_by_role(Role::Link).count(),
+                        1,
+                        "only the licence is a link"
+                    );
+                    assert!(h.state().shell.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_licence_link_queues_the_blob_of_the_same_revision() {
+        let mut h = dialog_for(about::about("v3.4.0", "13260c123532"));
+        h.get_by_role_and_label(Role::Link, about::LICENCE_LABEL)
+            .click();
+        h.run_steps(3);
+        assert_eq!(
+            h.state().shell,
+            [ShellRequest::Url(format!("{BLOB}v3.4.0/LICENSE"))]
+        );
+    }
+}

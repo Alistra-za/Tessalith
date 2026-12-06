@@ -1,4 +1,5 @@
 //! egui drawing of the model (M3a spec §2). No logic beyond mapping input to model calls.
+pub mod about;
 pub mod actions;
 pub mod also_tab;
 pub mod archives;
