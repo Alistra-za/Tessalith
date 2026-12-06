@@ -2373,3 +2373,13 @@ ARCHIVED (wording before the edit; superseded in part by Note NM, 2026-12-05)
 
 ARCHIVED (wording before the edit; superseded in part by Note NM, 2026-12-05)
 - **JB2 No CPU's bytes change.** The SSE2, SSE4 and AVX paths wrote the same BC7 and BC6H bytes (`level_identity` rows, `RECORDED_PRE_AVX2`, and the 16 test textures in four configurations), so a CPU that ran SSE4 or AVX writes the same bytes on SSE2. `tools/regen-ispc.ps1` printed MATCH for the six kept per-target objects before the update; only the two dispatcher objects changed; the headers did not (in that update; JB5's trim then changed the four kernel objects and `kernel_ispc.h`, which now declares only the BC6H export). No `encode_version` arm moves and the version is not bumped (as HZ2).
+
+## Note IL — BSA archives: browse, extract, create (NIF team, 2026-12-01)
+
+ARCHIVED (superseded by Note IN, 2026-12-05)
+- **IL4** Extract all, Extract folder (the selected tree row and below) and Extract selected run `vfs::archive::extract` on the "archive-extract" thread, one job at a time; each button is on only while an archive is open, no job runs, no result shows, no file dialog is open and its scope exists, says why
+- **IL4** ; in the destination's place it draws the extract folder button (owner, 2026-12-01), its width reserved as the destination's is, Save follows
+- **IL4** there is no bottom panel, project line or no-project banner, the mod scan's row
+- **IL4** its fields are off while a job runs or shows, and a folder answer applies only for the current pick generation (an Exclude file… answer also for the current draft id, which moves when another folder is chosen or a start is accepted) while no job runs or shows.
+- **IL4** and while a job runs or shows or a file dialog is open; it acts
+- **IL9** Keep them declines the run, and Cancel or Stop and close ends the wait with cancellation.
