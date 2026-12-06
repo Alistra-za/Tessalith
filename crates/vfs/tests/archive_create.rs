@@ -956,6 +956,67 @@ fn one_file_over_the_limit_is_too_big() {
 }
 
 #[test]
+fn a_file_over_the_cap_says_what_to_do() {
+    let fx = Fx::new();
+    fx.add(r"textures\big0.dds", &noise(300_000, 1));
+    let mut o = fx.opts();
+    o.max_size = 107_374;
+    let text = run(&o).unwrap_err().to_string();
+    assert!(text.starts_with(r"textures\big0.dds needs "), "{text}");
+    assert!(
+        text.contains(
+            " on its own, more than the largest archive allowed (104.9 KiB). No archive was written."
+        ),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("Raise the largest archive size or leave that file out."),
+        "{text}"
+    );
+    assert!(!text.contains("-byte"), "{text}");
+}
+
+/// Every file under `dir`, `_sdc` included, by relative path.
+fn whole_tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    walkdir::WalkDir::new(dir)
+        .into_iter()
+        .map(|e| e.unwrap())
+        .filter(|e| e.file_type().is_file())
+        .map(|e| {
+            let rel = e.path().strip_prefix(dir).unwrap().display().to_string();
+            (rel, std::fs::read(e.path()).unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn a_too_big_run_after_consent_changes_nothing() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\a.nif", &noise(500, 1));
+    run(&fx.opts()).unwrap();
+    let before = whole_tree(&fx.dest);
+    let record = std::fs::read(fx.record_path()).unwrap();
+    fx.add(r"textures\big0.dds", &noise(300_000, 2));
+    let mut o = fx.opts();
+    o.max_size = 107_374;
+    let mut asked = 0;
+    let result = ask_with(&o, TestHooks::default(), &mut |_| {
+        asked += 1;
+        true
+    });
+    assert_eq!(asked, 1, "the recorded X.bsa must be asked about");
+    assert!(
+        matches!(result, Err(CreateError::Pack(PackError::TooBig { .. }))),
+        "{result:?}"
+    );
+    assert_eq!(whole_tree(&fx.dest), before);
+    assert_eq!(std::fs::read(fx.record_path()).unwrap(), record);
+    assert!(std::fs::read_dir(fx.dest.join(r"_sdc\displaced"))
+        .map(|mut d| d.next().is_none())
+        .unwrap_or(true));
+}
+
+#[test]
 fn a_rerun_with_fewer_archives_removes_its_own() {
     let fx = Fx::new();
     fx.add(r"meshes\a\n0.nif", &noise(300, 1));

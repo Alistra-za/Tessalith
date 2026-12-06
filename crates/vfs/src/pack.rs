@@ -457,6 +457,12 @@ fn create_pack_text(e: &PackError, show_empty: bool) -> String {
                 ))
                 .unwrap_or_default(),
         ),
+        PackError::TooBig { name, packed, cap } => format!(
+            "{name} needs {} on its own, more than the largest archive allowed ({}). No archive was written. \
+             Raise the largest archive size or leave that file out.",
+            size_text(*packed),
+            size_text(*cap),
+        ),
         e => e.to_string(),
     }
 }

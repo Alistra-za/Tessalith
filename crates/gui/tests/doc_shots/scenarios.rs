@@ -536,6 +536,20 @@ fn archives_view(dir: &Path) -> Frame {
         assert!(!b.accesskit_node().is_disabled(), "{label} is off");
     }
     h.get_by_label("4 files · 2 selected (128.9 KiB)");
+    // The `_n` files have the same sizes, so the footer alone cannot tell them from the intended rows.
+    let Browse::Open(o) = &h.state().archives.browse else {
+        panic!("the archive did not open");
+    };
+    let picked: Vec<&str> = o
+        .selected
+        .iter()
+        .map(|&i| o.archive.items()[i].name.as_str())
+        .collect();
+    assert_eq!(
+        picked,
+        ["cobble.dds", "stonewall.dds"],
+        "wrong rows selected"
+    );
     assert!(
         h.query_all_by_label_contains("Extracted").next().is_none(),
         "a result is drawn"
@@ -591,11 +605,15 @@ fn archives_result(dir: &Path) -> Frame {
         .rect();
     h.get_by_label("Not written (1)");
     let close = rect_of(&h, "Close");
-    // `crop` adds 16 px around the rect: the widest of the rows plus 16 px on the right.
+    // `crop` adds 16 px on every side: the widest row plus 16 px on the right, and no more than the result's own
+    // lines above and below (the rect is inset by the padding vertically).
     let right = first.right().max(row.right()).max(close.right());
     shot(
         &mut h,
-        Rect::from_min_max(first.min, Pos2::new(right, close.bottom())),
+        Rect::from_min_max(
+            Pos2::new(first.left(), first.top() + 16.0),
+            Pos2::new(right, close.bottom() - 16.0),
+        ),
     )
 }
 

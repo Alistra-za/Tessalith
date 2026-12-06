@@ -92,7 +92,7 @@ The pills *Undecided*, *Warnings*, *Failed* and *Not in a set* show how many tex
 
 ## The Archives view
 
-**Archives**, the third header tab, opens a Skyrim SE archive (`.bsa`, version 105) to see what a mod ships and take files out (**Browse and extract**), and packs a folder of your mod into archives (**Create**). Browsing never changes the archive, and your project stays open under it. <!-- D:IL4 -->
+**Archives**, the third header tab, opens a Skyrim SE archive (`.bsa`, version 105) to see what a mod ships and take files out (**Browse and extract**), and packs a folder of your mod into archives (**Create**). Browsing never changes the archive; your project stays open under it. <!-- D:IL4 -->
 
 1. Click **Open archive…**, or drop a `.bsa` on the window.
 2. Read the facts line: files and folders, the archive's size, **LZ4** or **not compressed**, then its archive flags and file flags.
@@ -101,7 +101,7 @@ The pills *Undecided*, *Warnings*, *Failed* and *Not in a set* show how many tex
 
 ![The Archives view with an archive open, the stone folder and two files selected, and the three Extract buttons ready.](../img/gui/GUI-Main-Window/archives-view.png)
 
-Tessalith remembers that folder until you quit. The header shows it as **Extract to: …** (before the first extract, **Choose extract folder…**), and the three buttons then write there at once, without the **…**. Click the header button to choose another. A grey button says why on hover. <!-- D:IL4 -->
+Tessalith remembers that folder until you quit. The header shows it as **Extract to: …** (before the first extract, **Choose extract folder…**), and the three buttons then write there at once, without the **…**. Click the header button to pick another. A grey button says why on hover. <!-- D:IL4 -->
 
 ### Reading the result
 
@@ -120,9 +120,9 @@ A different file that is already there is never replaced on its own. **Overwrite
 **Create** packs your mod's files into Skyrim SE archives. <!-- D:IL4 -->
 
 1. Click **Choose…** beside **Folder** and pick the folder that holds `meshes`, `textures` and the rest. **Name** and **Destination** follow the folder you choose, unless you changed them. <!-- D:IM2 -->
-2. Set **Largest archive** in GB. The game can't load an archive over 2 GB, so more than 2 is refused.
+2. Set **Largest archive** in GB. The game can't load an archive over 2 GB, so more than 2 is refused, and 2 leaves a small margin.
 3. Pick **LZ4** (smaller; the folders the game's own archives keep uncompressed stay as they are, [which ones](CLI-Reference.md#sdc-bsa-create)) or **Not compressed** (every file as it is).
-4. Click **Create**. Both tabs show progress while packing and **Cancel** while the job runs.
+4. Click **Create**. Both tabs show progress and **Cancel** while it runs.
 
 ![The Create tab with a folder chosen, two Exclude rules, one Except rule and one file picked to leave out.](../img/gui/GUI-Main-Window/archives-create.png)
 
