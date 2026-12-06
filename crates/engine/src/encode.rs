@@ -203,6 +203,7 @@ pub fn radius(r: SearchRadius) -> u32 {
 /// The bc7e tune a BC7 profile's encoder settings give (spec D5; Note LR, LR8), or `None` for the plain call:
 /// - weights: Note CP: perceptual uses bc7e's own weights, so it wins over `bc7_weights`; an `alphaN` passes its
 ///   `[1, 1, 1, N]` (x1-form: bc7e ranks every linear call as x16 would, LR15), unset and `linear` keep the level's.
+///   An A1 band (Note NL3) drops them: its weighted call takes the per-block tuple, whose alpha is `100·N` (NL2).
 /// - `exact_constants`: the channel guard's R, G and B (`None` when none is guarded); A is `Bc7Params::exact_opaque`.
 /// - `flat_tolerance`: `Some(Data)` for `data`; `default` keeps the level's T_d.
 ///
