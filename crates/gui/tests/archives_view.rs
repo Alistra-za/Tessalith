@@ -2716,7 +2716,7 @@ fn big_texture(fx: &Fx, len: usize) -> PathBuf {
 
 /// Runs Create with `cap` in the Largest archive field; the failure's message when the run failed.
 fn run_with_cap(h: &mut H, cap: &str) -> Option<String> {
-    h.state_mut().create.max_size_text = cap.to_owned();
+    cap.clone_into(&mut h.state_mut().create.max_size_text);
     h.run();
     run_create(h);
     match create_err_or_ok(h.state()) {
@@ -2749,6 +2749,10 @@ fn the_suggested_size_fits() {
         message.contains("more than Largest archive (0.0001 GB)"),
         "{message}"
     );
+    assert!(
+        message.contains(" No archive was written. Set "),
+        "{message}"
+    );
     h.get_by_label(&message);
     let v = message
         .split("Set Largest archive to ")
@@ -2760,6 +2764,32 @@ fn the_suggested_size_fits() {
     let below = format!("{:.4}", v.parse::<f64>().unwrap() - 0.0001);
     let message = run_with_cap(&mut h, &below).expect("one step below still too big");
     assert!(message.contains("Set Largest archive to "), "{message}");
+    close_result(&mut h);
+    assert_eq!(run_with_cap(&mut h, &v), None, "{v} must fit");
+}
+
+/// `c.dds` fails at 0.0003 GB in the main layout; at the size that layout needs it would fail again in a textures
+/// archive, which embeds the name.
+#[test]
+fn the_suggested_size_holds_a_texture_that_moves() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("Three");
+    std::fs::create_dir_all(input.join("textures")).unwrap();
+    for (n, len, seed) in [("a", 240_000, 1), ("b", 240_000, 2), ("c", 751_461, 3)] {
+        std::fs::write(input.join(format!(r"textures\{n}.dds")), noise(len, seed)).unwrap();
+    }
+    let (mut h, _dest) = create_tab(&fx, &input);
+    let message = run_with_cap(&mut h, "0.0003").expect("too big");
+    assert!(
+        message.contains(" No archive was written. Set "),
+        "{message}"
+    );
+    let v = message
+        .split("Set Largest archive to ")
+        .nth(1)
+        .and_then(|t| t.split(" or more").next())
+        .unwrap_or_else(|| panic!("no recommendation in {message}"))
+        .to_owned();
     close_result(&mut h);
     assert_eq!(run_with_cap(&mut h, &v), None, "{v} must fit");
 }
@@ -2777,6 +2807,10 @@ fn the_cap_is_stated_as_typed() {
     );
     assert!(
         message.contains("Set Largest archive to 0.0002 or more"),
+        "{message}"
+    );
+    assert!(
+        message.contains(" No archive was written. Set "),
         "{message}"
     );
     // An edit of the field leaves the shown text as the run's.

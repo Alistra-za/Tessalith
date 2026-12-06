@@ -86,7 +86,7 @@ pub fn max_size_from_gb(text: &str) -> Result<u64, String> {
 /// no value up to 2 does. The cap's own bytes come from the parser, so the recommendation never undershoots.
 fn smallest_gb_that_fits(bytes: u64) -> Option<String> {
     const TEN_THOUSANDTHS: u64 = 10_000;
-    let start = (bytes as u128 * TEN_THOUSANDTHS as u128 >> 30) as u64;
+    let start = ((bytes as u128 * TEN_THOUSANDTHS as u128) >> 30) as u64;
     (start..=2 * TEN_THOUSANDTHS).find_map(|n| {
         let text = format!("{}.{:04}", n / TEN_THOUSANDTHS, n % TEN_THOUSANDTHS);
         let text = text.trim_end_matches('0').trim_end_matches('.');
@@ -97,10 +97,11 @@ fn smallest_gb_that_fits(bytes: u64) -> Option<String> {
 /// Create's too-big message in the field's unit. `cap_text` is the Largest archive text the run started with, so a
 /// later edit of the field does not change it.
 pub fn too_big_text(name: &str, packed: u64, cap_text: &str) -> String {
-    let fit = smallest_gb_that_fits(packed);
+    let needs = vfs::pack::too_big_needs(name, packed);
+    let fit = smallest_gb_that_fits(needs);
     let own = fit
         .clone()
-        .unwrap_or_else(|| format!("{:.2}", packed as f64 / (1u64 << 30) as f64));
+        .unwrap_or_else(|| format!("{:.2}", needs as f64 / (1u64 << 30) as f64));
     let fix = match fit {
         Some(v) => format!("Set {SIZE_LABEL} to {v} or more, or exclude that file."),
         None => "No archive the game loads can hold it; exclude that file.".to_owned(),

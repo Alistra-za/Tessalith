@@ -420,6 +420,17 @@ fn create_text(e: &PackError) -> String {
     }
 }
 
+/// The cap a file that failed `PackError::TooBig` as `packed` bytes needs so that no slot it could land in refuses it.
+/// A higher cap can send a texture to a textures archive, which embeds its name (length byte + path); `packed` already
+/// holds that when the failed slot was one, so a texture's figure may be 1 + name bytes high, never low.
+pub fn too_big_needs(name: &str, packed: u64) -> u64 {
+    if is_texture(name) {
+        packed + 1 + name.len() as u64
+    } else {
+        packed
+    }
+}
+
 fn create_pack_text(e: &PackError, show_empty: bool) -> String {
     let done = |written: &[_]| {
         if show_empty || !written.is_empty() {
@@ -460,7 +471,7 @@ fn create_pack_text(e: &PackError, show_empty: bool) -> String {
         PackError::TooBig { name, packed, cap } => format!(
             "{name} needs {} on its own, more than the largest archive allowed ({}). No archive was written. \
              Raise the largest archive size or leave that file out.",
-            size_text(*packed),
+            size_text(too_big_needs(name, *packed)),
             size_text(*cap),
         ),
         e => e.to_string(),

@@ -976,6 +976,34 @@ fn a_file_over_the_cap_says_what_to_do() {
     assert!(!text.contains("-byte"), "{text}");
 }
 
+/// Three textures where the cap that fits the failed layout moves the last one into a textures archive, which embeds
+/// its name: the size the error recommends must hold it there too.
+fn trap_fixture(fx: &Fx) {
+    fx.add(r"textures\a.dds", &noise(240_000, 1));
+    fx.add(r"textures\b.dds", &noise(240_000, 2));
+    fx.add(r"textures\c.dds", &noise(751_461, 3));
+}
+
+#[test]
+fn the_recommended_cap_holds_a_texture_that_moves_to_a_textures_archive() {
+    let fx = Fx::new();
+    trap_fixture(&fx);
+    let mut o = fx.opts();
+    o.max_size = 322_123;
+    let Err(CreateError::Pack(PackError::TooBig { name, packed, .. })) = run(&o) else {
+        panic!("want TooBig");
+    };
+    assert_eq!(name, r"textures\c.dds");
+    o.max_size = packed;
+    assert!(
+        matches!(run(&o), Err(CreateError::Pack(PackError::TooBig { .. }))),
+        "the layout's own figure must fail again here, or this fixture proves nothing"
+    );
+    o.max_size = vfs::pack::too_big_needs(&name, packed);
+    run(&o).unwrap();
+    assert!(fx.dest.join("X - Textures.bsa").is_file());
+}
+
 /// Every file under `dir`, `_sdc` included, by relative path.
 fn whole_tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     walkdir::WalkDir::new(dir)
@@ -996,6 +1024,8 @@ fn a_too_big_run_after_consent_changes_nothing() {
     run(&fx.opts()).unwrap();
     let before = whole_tree(&fx.dest);
     let record = std::fs::read(fx.record_path()).unwrap();
+    // New mesh bytes, so an early install of the closed archive would change X.bsa.
+    fx.add(r"meshes\a\a.nif", &noise(500, 9));
     fx.add(r"textures\big0.dds", &noise(300_000, 2));
     let mut o = fx.opts();
     o.max_size = 107_374;

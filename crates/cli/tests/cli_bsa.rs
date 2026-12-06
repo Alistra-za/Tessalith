@@ -601,6 +601,58 @@ fn the_suggested_max_size_fits() {
     assert_eq!(code, 0, "{so}\n{err}");
 }
 
+/// `c.dds` fails at 315K in the main layout, and at the size that layout needs it fails again in a textures archive.
+#[test]
+fn the_suggested_max_size_holds_a_texture_that_moves() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("Three");
+    std::fs::create_dir_all(input.join("textures")).unwrap();
+    for (n, len, seed) in [("a", 240_000, 1), ("b", 240_000, 2), ("c", 751_461, 3)] {
+        std::fs::write(input.join(format!(r"textures\{n}.dds")), noise(len, seed)).unwrap();
+    }
+    let create = |size: &str| {
+        run(&[
+            "create",
+            &s(&input),
+            "--out",
+            &s(&fx.out()),
+            "--max-size",
+            size,
+        ])
+    };
+    let (code, _, err) = create("315K");
+    assert_eq!(code, 2, "{err}");
+    let k: u64 = err
+        .split("use --max-size ")
+        .nth(1)
+        .and_then(|t| t.split("K or more").next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("no suggestion in {err}"));
+    let (code, so, err) = create(&format!("{k}K"));
+    assert_eq!(code, 0, "{k}K: {so}\n{err}");
+}
+
+#[test]
+fn the_exclude_hint_quotes_a_name_with_a_space() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("Spaced");
+    std::fs::create_dir_all(input.join("textures")).unwrap();
+    std::fs::write(input.join(r"textures\rock wall.dds"), noise(5_000, 4)).unwrap();
+    let (code, _, err) = run(&[
+        "create",
+        &s(&input),
+        "--out",
+        &s(&fx.out()),
+        "--max-size",
+        "1K",
+    ]);
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.contains(r#"--exclude "textures\rock wall.dds""#),
+        "{err}"
+    );
+}
+
 #[test]
 fn create_then_extract_gives_the_files_back() {
     let fx = Fx::new();
