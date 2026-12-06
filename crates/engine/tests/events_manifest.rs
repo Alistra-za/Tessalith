@@ -319,6 +319,45 @@ fn concurrent_appends_write_one_whole_line_each() {
     assert_eq!(m.load().unwrap().len(), THREADS * EACH + 2 * EACH);
 }
 
+/// The `encoders` object the vendor-fork cut's `sdc` wrote, typed here as literals (Note LR for the bc7e tags).
+fn frozen_encoders() -> serde_json::Value {
+    serde_json::json!({
+        "bc7enc_rdo": "b943862",
+        "ispctc": "79ddbc9",
+        "ispc": "1.32.0",
+        "bc7e_patch": "0001-exact-opaque-alpha@sha256:a15f9db48ec502a0fefb0d93a40b7e9e704f099fc2a0e94fb1d136c57b3809d4",
+        "rgbcx_patch": "bc4-round-to-nearest+bc4-search+bc1-dual+bc4-guard-cut+bc1-alpha+bc1-perceptual@sha256:14b2900111525b03f1fec6c3d1ae2df6e0024ab34818e3da6dd9dc035f963135",
+        "bc7e_fixes": "0005-bc7e-fixes@sha256:09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740d",
+    })
+}
+
+/// Tests go through what gets written: the `encoders` object read back from the `manifest.jsonl` a conversion wrote
+/// holds every frozen tag, so dropping one when the pipeline builds its record fails here.
+#[test]
+fn the_written_manifest_carries_the_frozen_encoder_tags() {
+    let d = tempfile::tempdir().unwrap();
+    let textures = d.path().join("textures");
+    std::fs::create_dir_all(&textures).unwrap();
+    image::ImageBuffer::from_fn(64, 64, |x, y| image::Rgb([x as u8 * 4, y as u8 * 4, 90]))
+        .save(textures.join("iron.png"))
+        .unwrap();
+    let mut req = engine::api::BatchRequest::new(vec![textures], d.path().join("out"), Target::Cs);
+    req.overrides = vec![engine::overrides::parse_set("file:**/iron.png.subtype=diffuse").unwrap()];
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), new_batch_id());
+    let engine = engine::api::Engine::new().unwrap();
+    let cancel = engine::api::CancelToken::default();
+    let plan = engine.plan(req, &rep, &cancel).unwrap();
+    let summary = engine.run(plan, &rep, &cancel).unwrap();
+    assert_eq!(summary.converted, 1, "{:#?}", sink.take());
+
+    let text = std::fs::read_to_string(d.path().join("out/textures/_sdc/manifest.jsonl")).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    let written: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(written["encoders"], frozen_encoders());
+}
+
 #[test]
 fn encoder_versions_come_from_the_encoders_crate() {
     let v = encoders_sys::versions();
@@ -331,17 +370,7 @@ fn encoder_versions_come_from_the_encoders_crate() {
     // Note LR). The written `encoders` object is the one in a record the vendor-fork cut's `sdc` wrote, typed here.
     assert_eq!(v.bc7e_patch, Some("0001-exact-opaque-alpha"));
     assert_eq!(v.bc7e_fixes, Some("0005-bc7e-fixes"));
-    assert_eq!(
-        serde_json::to_value(&e).unwrap(),
-        serde_json::json!({
-            "bc7enc_rdo": "b943862",
-            "ispctc": "79ddbc9",
-            "ispc": "1.32.0",
-            "bc7e_patch": "0001-exact-opaque-alpha@sha256:a15f9db48ec502a0fefb0d93a40b7e9e704f099fc2a0e94fb1d136c57b3809d4",
-            "rgbcx_patch": "bc4-round-to-nearest+bc4-search+bc1-dual+bc4-guard-cut+bc1-alpha+bc1-perceptual@sha256:14b2900111525b03f1fec6c3d1ae2df6e0024ab34818e3da6dd9dc035f963135",
-            "bc7e_fixes": "0005-bc7e-fixes@sha256:09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740d",
-        })
-    );
+    assert_eq!(serde_json::to_value(&e).unwrap(), frozen_encoders());
     // A manifest from before the rgbcx BC4 round-to-nearest patch must not match, so its BC3/BC4/BC5 re-encode.
     // The tag's hash is the SHA-256 of the patched rgbcx.h and rgbcx.cpp (T13), frozen when the C++ left the build
     // after commit e2423519 (`manifest::RGBCX_DIGEST`), so it stays this literal.
