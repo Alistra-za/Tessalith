@@ -537,8 +537,13 @@ fn archives_view(dir: &Path) -> Frame {
         "the header still has the extract folder button"
     );
     // The header of Note IN12: the three view tabs and Settings…, and none of the project's controls.
+    let header = support::panel(&h.ctx, "header");
     for name in ["Textures view", "Meshes view", "Archives view", "Settings…"] {
-        h.get_by_label(name);
+        let rect = h.get_by_label(name).rect();
+        assert!(
+            header.contains_rect(rect),
+            "{name} {rect:?} is outside the header {header:?}"
+        );
     }
     for gone in ["MO2…", "Save", "Tools", "Preset"] {
         assert!(

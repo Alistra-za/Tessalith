@@ -917,7 +917,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let button = egui::Button::new(m.review_button_text());
                     match &gate {
-                        _ if archives => {}
+                        Ok(_) if archives => {}
                         Ok(_) => {
                             let r = ui.add(button.fill(ui.visuals().selection.bg_fill));
                             // Note FC8: a focused field commits on the press; the release exports.
@@ -927,7 +927,9 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                             }
                         }
                         Err(why) => {
-                            ui.add_enabled(false, button).on_disabled_hover_text(why);
+                            if !archives {
+                                ui.add_enabled(false, button).on_disabled_hover_text(why);
+                            }
                             // Note FP8: the Blockers column already lists these two reasons.
                             let listed = toml_row.as_deref() == Some(why.as_str())
                                 || preset_row.as_ref().is_some_and(|(t, _)| t == why);

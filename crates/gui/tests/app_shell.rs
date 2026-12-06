@@ -962,6 +962,12 @@ fn a_running_scan_shows_progress_and_cancel_in_archives() {
     let cancel = h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel");
     assert!(row.contains_rect(cancel.rect()));
     assert!(!cancel.accesskit_node().is_disabled());
+    let bar = h
+        .query_all_by_label_contains("Reading 3/10")
+        .find(|n| n.accesskit_node().role() == egui::accesskit::Role::ProgressIndicator)
+        .expect("the scan row's progress bar");
+    assert!(row.contains_rect(bar.rect()), "{:?} in {row:?}", bar.rect());
+    assert_eq!(bar.accesskit_node().numeric_value(), Some(30.0));
     h.state_mut().meshes.set_scanning_for_test(false);
     h.run_steps(3);
     assert!(h.query_by_label("Scanning mods").is_none());
@@ -1350,10 +1356,23 @@ fn archives_draws_no_row_undo() {
     assert_eq!(h.state().model.history.undo.len(), steps);
 }
 
-/// Note IN12: a Files row clicked in Archives selects its texture and shows it in Textures.
+/// Note IN12: a Files row clicked in Archives selects its texture and shows it in Textures; a row whose texture is
+/// gone selects nothing and leaves Archives shown.
 #[test]
 fn a_files_row_click_in_archives_shows_the_texture() {
+    use sdc_gui::model::Selection;
     app_data();
+    let in_archives = |m: AppModel| {
+        let mut m = m;
+        m.bottom.open = true;
+        m.bottom.tab = sdc_gui::model::bottom::BottomTab::Files;
+        let mut h = app_harness::plain_harness(m);
+        app_harness::settle(&mut h, 3);
+        enter_archives(&mut h);
+        app_harness::settle(&mut h, 3);
+        h.state_mut().model.selection = Selection::None;
+        h
+    };
     let d = tempfile::tempdir().unwrap();
     let (m, _) = support::pbr_clean_exported(d.path());
     let key = m
@@ -1363,22 +1382,100 @@ fn a_files_row_click_in_archives_shows_the_texture() {
         .expect("an exported file")
         .job_key
         .clone();
-    let mut m = m;
-    m.bottom.open = true;
-    m.bottom.tab = sdc_gui::model::bottom::BottomTab::Files;
-    let mut h = app_harness::plain_harness(m);
-    app_harness::settle(&mut h, 3);
-    enter_archives(&mut h);
-    app_harness::settle(&mut h, 3);
-    h.state_mut().model.selection = sdc_gui::model::Selection::None;
+    let item = m
+        .items
+        .iter()
+        .find(|i| i.job_key == key)
+        .expect("the row's texture")
+        .key
+        .clone();
+    let mut h = in_archives(m);
     h.get_by_label(&key).click();
     app_harness::settle(&mut h, 3);
     assert!(!archives_on(&h), "Textures is shown");
     assert!(!header::meshes_view_active(&h.ctx));
-    assert!(
-        !matches!(h.state().model.selection, sdc_gui::model::Selection::None),
-        "the texture is selected"
+    assert_eq!(
+        h.state().model.selection,
+        Selection::Item(item),
+        "the row's own texture is selected"
     );
+
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _) = support::pbr_clean_exported(d.path());
+    let gone = "textures/landscape/gone_n.dds".to_string();
+    assert!(m.items.iter().all(|i| i.job_key != gone), "premise");
+    m.export.rows[0].job_key = gone.clone();
+    let mut h = in_archives(m);
+    h.get_by_label(&gone).click();
+    app_harness::settle(&mut h, 3);
+    assert!(archives_on(&h), "no texture matches, so Archives stays");
+    assert_eq!(h.state().model.selection, Selection::None);
+}
+
+/// Note IN12: Archives keeps the Files tab's rows and Keep, and draws no Overwrite, which would start a project export
+/// over the edited file. Catches a drawer that offers Overwrite there: the ticked row's click would replace the bytes.
+#[test]
+fn archives_draws_no_files_overwrite() {
+    use egui::accesskit::Role;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::ready_project(d.path(), &["a"]);
+    let wait = std::time::Duration::from_secs(120);
+    m.export_clicked();
+    assert!(m.wait_idle(wait));
+    let out = m
+        .item("g/a.png")
+        .and_then(|i| i.job.as_ref())
+        .expect("the job")
+        .output
+        .clone();
+    const EDITED: &[u8] = b"edited by hand";
+    std::fs::write(&out, EDITED).unwrap();
+    m.export_clicked();
+    assert!(m.wait_idle(wait));
+    assert_eq!(m.export.not_written.len(), 1, "premise: the edit is listed");
+    m.export.not_written[0].selected = true;
+    m.bottom.open = true;
+    m.bottom.tab = sdc_gui::model::bottom::BottomTab::Files;
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    let overwrite = "Overwrite 1 selected file";
+    assert!(
+        h.query_by_role_and_label(Role::Button, overwrite).is_some(),
+        "premise: Textures offers {overwrite}"
+    );
+    enter_archives(&mut h);
+    app_harness::settle(&mut h, 3);
+    assert!(
+        h.query_by_role_and_label(Role::Button, overwrite).is_none(),
+        "{overwrite} is drawn in Archives"
+    );
+    h.get_by_role_and_label(Role::Button, "Keep this file");
+    assert!(h.state().model.export.running.is_none(), "nothing exports");
+    assert_eq!(std::fs::read(&out).unwrap(), EDITED, "the edit is kept");
+}
+
+/// Note IN12: Archives draws no Review Export button but keeps the reason the footer gives for it.
+#[test]
+fn archives_keeps_the_review_footer_reason() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_unchosen(d.path());
+    m.open_review();
+    let why = m.review_gate().expect_err("premise: Export is gated");
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    let shown = |h: &app_harness::H| {
+        let area = support::panel(&h.ctx, "bottom-review");
+        h.query_all_by_label(&why)
+            .filter(|n| area.contains_rect(n.rect()))
+            .count()
+    };
+    let before = shown(&h);
+    assert!(before >= 1, "premise: Review shows {why:?}");
+    enter_archives(&mut h);
+    app_harness::settle(&mut h, 3);
+    assert_eq!(shown(&h), before, "the reason {why:?} in Archives");
 }
 
 #[test]
