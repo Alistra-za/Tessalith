@@ -64,7 +64,9 @@ bc7e_fixes = 0005-bc7e-fixes@sha256:09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce
 
 The cut is `13260c12353224a5efdcf635975a06dc033b0ed6` (3.4.0 with the live patch series). The standalone fork, the `crates/encoders-sys/vendor/ispc-objs` Git tree `495017fe1845cea3a56085127cefe8ffc3e970a0` (the content that survives a rebase; it was first tested at commit `81f9f6b64964d1245c6dac46752397c374e7c351`), regenerated the objects from the pruned Intel kernel (BC6H patch history, "Fork prune"): the three Intel target objects changed, the Intel
 dispatcher object, both generated headers and every bc7e file did not, and every output pin, golden,
-`level_identity` and `encode_versions` test passed unchanged on SSE2, AVX2 and AVX-512.
+`level_identity` and `encode_versions` test passed unchanged where it applies: on AVX2 and AVX-512, and on SSE2 as 118
+forced-SSE2 goldens, the explicit SSE2 encoder rows and paired fixture comparisons. The `encode_versions` identity
+payload check returns early on AVX-512, so the paired comparisons cover the payloads it does not pin there.
 
 | File under `ispc-objs/` | Cut SHA-256 | Standalone fork SHA-256 |
 | --- | --- | --- |
