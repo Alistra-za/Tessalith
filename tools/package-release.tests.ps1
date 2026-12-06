@@ -47,3 +47,5 @@ try {
     Remove-Item -Recurse -Force $tmp
 }
 if ($failures) { Write-Output "$failures case(s) failed"; exit 1 }
+# The last case leaves $LASTEXITCODE at 1, and the CI pwsh wrapper exits with it.
+exit 0
