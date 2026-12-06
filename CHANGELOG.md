@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Archives.** With no archive open the page is one centred block: **Drop a .bsa here**, **Open archive…**, a line on what the page does and your last five archives as links, each with its folder; click one to open it. A failed open shows the reason, the path and **Open another…**. Before, the page was one line of text above a disabled Extract row, and nothing remembered your archives.
 - **Archives.** The file table takes the keyboard once you click a row or a heading, or Tab to it: **Ctrl+A** selects every shown row, **Up** and **Down** move and select (**Shift** extends), **Home** and **End** jump, **Esc** clears the selection and **Enter** opens the row's folder. Before, the table had no keys, and Tab stopped on every row.
 - **Archives.** A finished extract or create no longer locks the page until you dismiss it: you can start the next job, edit the Create form and add files to leave out while a result shows, and a new job replaces the result. Files listed for Overwrite still hold the next extract until you overwrite or dismiss them. Before, every control waited for Close.
 - **Archives.** The result of an extract or a create is a band with a coloured mark (green done, amber with files left out or warnings, red failed or cancelled), one sentence and an x to dismiss it; its details open over the table, so the table no longer moves, and a running job shows a progress bar with Cancel at its end. Before, the result was a block of lines above the table that pushed it down.

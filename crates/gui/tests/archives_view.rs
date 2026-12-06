@@ -2099,7 +2099,10 @@ fn a_filter_that_shows_nothing_turns_extract_off() {
 fn the_extract_button_says_why_it_is_off() {
     let mut h = harness(ArchivesModel::default());
     h.run();
-    assert_eq!(off(&h, "Extract").as_deref(), Some("Open an archive first"));
+    assert!(
+        h.query_all_by_label_contains("Extract").next().is_none(),
+        "no Extract button before an archive is open (Note IN14)"
+    );
     let fx = Fx::new();
     let mut h = open_done(five(&fx));
     assert_eq!(off(&h, "Extract all 5 files"), None);
@@ -4651,6 +4654,7 @@ fn rules(exclude: &[&str], except: &[&str]) -> ArchivesSettings {
     ArchivesSettings {
         exclude: exclude.iter().map(|s| s.to_string()).collect(),
         exclude_except: except.iter().map(|s| s.to_string()).collect(),
+        ..ArchivesSettings::default()
     }
 }
 
@@ -6367,7 +6371,7 @@ fn the_page_has_no_archives_heading() {
     let fx = Fx::new();
     let mut h = harness(ArchivesModel::default());
     h.run();
-    assert!(heading_texts(&h).is_empty(), "{:?}", heading_texts(&h));
+    assert_eq!(heading_texts(&h), [sdc_gui::ui::archives::DROP_HEADING]);
     assert!(h.query_by_label("Archives").is_none());
     // An open archive's file name is its heading, and the only one: no generic "Archives" title beside it.
     let h = open_done(five(&fx));
@@ -6569,4 +6573,358 @@ fn the_hint_expiring_leaves_keep_them_focused() {
     h.key_press(Key::Enter);
     wait(&mut h, "Keep them", created);
     assert_eq!(std::fs::read(&old).unwrap(), OLD_ARCHIVE);
+}
+
+// ---- Note IN14: the empty page and the recent archives ----
+
+use sdc_gui::ui::archives::{DROP_HEADING, EMPTY_LINE, OPEN_ANOTHER};
+
+/// `names` as one-file archives in `dir`, in that order.
+fn small_archives(dir: &Path, names: &[&str]) -> Vec<PathBuf> {
+    names
+        .iter()
+        .map(|n| {
+            let p = dir.join(format!("{n}.bsa"));
+            let bytes = build(&[rec(b"meshes", b"x.nif", b"x", false)], true, false, 0x1);
+            std::fs::write(&p, bytes).unwrap();
+            p
+        })
+        .collect()
+}
+
+/// A page whose saved recent archives are `recent`.
+fn page_with_recent(recent: &[PathBuf]) -> H {
+    let s = ArchivesSettings {
+        recent: recent.to_vec(),
+        ..ArchivesSettings::default()
+    };
+    harness(ArchivesModel::from_settings(&s))
+}
+
+/// The colour the last frame painted `text` in.
+fn text_color<S>(h: &Harness<'static, S>, text: &str) -> Option<egui::Color32> {
+    h.output().shapes.iter().find_map(|c| match &c.shape {
+        egui::Shape::Text(t) if t.galley.text() == text => {
+            let c = t.galley.job.sections.first()?.format.color;
+            Some(if c == egui::Color32::PLACEHOLDER {
+                t.override_text_color.unwrap_or(t.fallback_color)
+            } else {
+                c
+            })
+        }
+        _ => None,
+    })
+}
+
+/// The dash segments the last frame painted.
+fn dashes<S>(h: &Harness<'static, S>) -> Vec<[egui::Pos2; 2]> {
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::LineSegment { points, .. } => Some(*points),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_empty_page_invites_a_drop() {
+    let mut h = harness(ArchivesModel::default());
+    h.run();
+    let heading = h.get_by_label(DROP_HEADING).rect();
+    let open = h.get_by_role_and_label(Role::Button, OPEN_BUTTON).rect();
+    let line = h.get_by_label(EMPTY_LINE).rect();
+    assert!(
+        heading.bottom() <= open.top() && open.bottom() <= line.top(),
+        "heading {heading:?}, button {open:?}, line {line:?}"
+    );
+    let size = h.ctx.global_style().text_styles[&egui::TextStyle::Heading].size;
+    assert!(
+        heading.height() >= size,
+        "{heading:?} is not heading-sized ({size})"
+    );
+    let page = h.ctx.content_rect();
+    for (what, r) in [("heading", heading), ("button", open), ("line", line)] {
+        assert!(
+            (r.center().x - page.center().x).abs() < 24.0,
+            "{what} {r:?} is not centred in {page:?}"
+        );
+    }
+    one_accent(&h, OPEN_BUTTON, &[]);
+    // The drop outline is dashed (a solid rectangle paints no line segments) and surrounds the block.
+    let dashes = dashes(&h);
+    assert!(dashes.len() >= 8, "{} dashes", dashes.len());
+    let around = heading.union(open).union(line);
+    let hull = dashes.iter().flatten().fold(egui::Rect::NOTHING, |r, p| {
+        r.union(egui::Rect::from_min_max(*p, *p))
+    });
+    assert!(hull.contains_rect(around), "{hull:?} around {around:?}");
+    assert!(h.query_by_role(Role::Link).is_none(), "no recent archives");
+}
+
+#[test]
+fn a_recent_archive_opens_on_click() {
+    let fx = Fx::new();
+    let sub = fx.dir.path().join("older");
+    std::fs::create_dir_all(&sub).unwrap();
+    let first = small_archives(fx.dir.path(), &["first"]).remove(0);
+    let second = small_archives(&sub, &["second"]).remove(0);
+    let mut h = page_with_recent(&[first.clone(), second.clone()]);
+    h.run();
+    // The name is the link; its folder is beside it.
+    h.get_by_label(&fx.dir.path().to_string_lossy());
+    h.get_by_label(&sub.to_string_lossy());
+    h.get_by_role_and_label(Role::Link, "second.bsa").click();
+    wait(&mut h, "the archive", done);
+    assert_eq!(open_of(&h).archive.path(), second.as_path());
+    assert!(
+        h.query_by_role(Role::Link).is_none(),
+        "the empty page is gone"
+    );
+}
+
+#[test]
+fn only_five_recent_archives_are_listed() {
+    let fx = Fx::new();
+    let all = small_archives(fx.dir.path(), &["a1", "a2", "a3", "a4", "a5", "a6", "a7"]);
+    let mut h = page_with_recent(&all);
+    h.run();
+    assert_eq!(h.query_all_by_role(Role::Link).count(), 5);
+}
+
+/// The gui.toml `recent` archives after each of `opened` opens in one window, newest first and cut to five.
+#[test]
+fn recent_archives_are_saved_and_capped_at_five() {
+    let fx = Fx::new();
+    let files = small_archives(fx.dir.path(), &["a1", "a2", "a3", "a4", "a5", "a6"]);
+    let path = fx.dir.path().join("gui.toml");
+    GuiSettings::default().save(&path).unwrap();
+    let mut h = app_on(&path);
+    for f in &files {
+        open_in(&mut h, f);
+    }
+    let want: Vec<PathBuf> = files[1..].iter().rev().cloned().collect();
+    assert_eq!(saved(&path).archives.recent, want);
+}
+
+/// Opens `p` in the window and waits for it to land (the app saves the recent list in that frame).
+fn open_in(h: &mut Ha, p: &Path) {
+    h.state_mut().archives.open(p.to_path_buf());
+    wait(h, "the archive", |m| {
+        opened(m).is_some_and(|o| o.archive.path() == p)
+    });
+}
+
+/// Two windows on one gui.toml that starts with `start` as its recent archives.
+fn two_windows(fx: &Fx, start: &[PathBuf]) -> (PathBuf, Ha, Ha) {
+    let path = fx.dir.path().join("gui.toml");
+    let mut s = GuiSettings::default();
+    s.archives.recent = start.to_vec();
+    s.save(&path).unwrap();
+    let a = app_on(&path);
+    let b = app_on(&path);
+    (path, a, b)
+}
+
+#[test]
+fn two_windows_keep_both_recent_archives() {
+    let fx = Fx::new();
+    let f = small_archives(
+        fx.dir.path(),
+        &["one", "two", "three", "four", "five", "a", "b"],
+    );
+    let (one, two, three, four, five_, a, b) = (&f[0], &f[1], &f[2], &f[3], &f[4], &f[5], &f[6]);
+    let list = |path: &Path| saved(path).archives.recent;
+    // From an empty list.
+    let (path, mut wa, mut wb) = two_windows(&fx, &[]);
+    open_in(&mut wa, a);
+    assert_eq!(list(&path), std::slice::from_ref(a));
+    open_in(&mut wb, b);
+    assert_eq!(list(&path), [b.clone(), a.clone()]);
+    drop((wa, wb));
+    // From a full list: A's entries shift down, B's save adds its own and keeps A's.
+    let full = [one, two, three, four, five_].map(Clone::clone);
+    let (path, mut wa, mut wb) = two_windows(&fx, &full);
+    open_in(&mut wa, a);
+    assert_eq!(
+        list(&path),
+        [a, one, two, three, four].map(Clone::clone),
+        "A's save"
+    );
+    open_in(&mut wb, b);
+    assert_eq!(
+        list(&path),
+        [b, a, one, two, three].map(Clone::clone),
+        "B's save"
+    );
+    drop((wa, wb));
+    // B reopens the entry A pushed off the list: the reopened archive is the newest.
+    let (path, mut wa, mut wb) = two_windows(&fx, &full);
+    open_in(&mut wa, a);
+    open_in(&mut wb, five_);
+    assert_eq!(
+        list(&path),
+        [five_, a, one, two, three].map(Clone::clone),
+        "B reopens the fifth"
+    );
+    drop((wa, wb));
+    // B reopens the entry that is already first: it stays first.
+    let (path, mut wa, mut wb) = two_windows(&fx, &full);
+    open_in(&mut wa, a);
+    open_in(&mut wb, one);
+    assert_eq!(
+        list(&path),
+        [one, a, two, three, four].map(Clone::clone),
+        "B reopens the first"
+    );
+}
+
+/// Note IN14: the archives' own rule matches `[archives].recent` only; the project folders keep their ten.
+#[test]
+fn the_archives_merge_keeps_ten_recent_folders() {
+    let fx = Fx::new();
+    let f = small_archives(fx.dir.path(), &["a", "b"]);
+    let (a, b) = (&f[0], &f[1]);
+    let folders: Vec<PathBuf> = (1..=10)
+        .map(|i| PathBuf::from(format!("D:\\Mods\\f{i}")))
+        .collect();
+    let path = fx.dir.path().join("gui.toml");
+    let s = GuiSettings {
+        recent: folders.clone(),
+        ..GuiSettings::default()
+    };
+    s.save(&path).unwrap();
+    let mut wa = app_on(&path);
+    let mut wb = app_on(&path);
+    open_in(&mut wb, b);
+    wa.state_mut()
+        .model
+        .settings
+        .push_recent(PathBuf::from("D:\\Mods\\f11"));
+    open_in(&mut wa, a);
+    let s = saved(&path);
+    let mut want = vec![PathBuf::from("D:\\Mods\\f11")];
+    want.extend(folders[..9].iter().cloned());
+    assert_eq!(s.recent, want, "ten project folders, newest first");
+    assert_eq!(s.archives.recent, [a.clone(), b.clone()]);
+}
+
+#[test]
+fn an_older_settings_file_loads_no_recent_archives() {
+    let fx = Fx::new();
+    let a = small_archives(fx.dir.path(), &["a"]).remove(0);
+    let path = fx.dir.path().join("gui.toml");
+    std::fs::write(&path, "[archives]\nexclude = ['*.psd']\n").unwrap();
+    let (s, error) = GuiSettings::load(&path);
+    assert_eq!(error, None);
+    assert!(s.archives.recent.is_empty());
+    assert_eq!(s.archives.exclude, ["*.psd"]);
+    let mut h = app_on(&path);
+    open_in(&mut h, &a);
+    let s = saved(&path);
+    assert_eq!(s.archives.recent, [a]);
+    assert_eq!(s.archives.exclude, ["*.psd"], "the rules are kept");
+}
+
+#[test]
+fn a_missing_recent_archive_is_dropped_at_load() {
+    let fx = Fx::new();
+    let kept = small_archives(fx.dir.path(), &["kept"]).remove(0);
+    let gone = fx.dir.path().join("gone.bsa");
+    let path = fx.dir.path().join("gui.toml");
+    let mut s = GuiSettings::default();
+    s.archives.recent = vec![gone, kept.clone()];
+    s.save(&path).unwrap();
+    assert_eq!(saved(&path).archives.recent, std::slice::from_ref(&kept));
+    let mut h = app_on(&path);
+    h.state_mut().archives.set_tab(PageTab::Browse);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Link, "kept.bsa");
+    assert!(h.query_by_label("gone.bsa").is_none());
+}
+
+#[test]
+fn a_failed_open_offers_open_another() {
+    use sdc_gui::model::picker::{PickerBackend, PickerKind, PickerSpec};
+    struct Fake(PathBuf);
+    impl PickerBackend for Fake {
+        fn pick(&self, spec: &PickerSpec) -> Option<PathBuf> {
+            matches!(spec.kind, PickerKind::File { .. }).then(|| self.0.clone())
+        }
+    }
+    let fx = Fx::new();
+    let bad = fx.put("notes.bsa", b"hello, this is text");
+    let good = five(&fx);
+    let m = ArchivesModel::default();
+    m.picker.set_backend(Arc::new(Fake(good.clone())));
+    let mut h = harness(m);
+    h.state_mut().open(bad.clone());
+    wait(
+        &mut h,
+        "the failure",
+        |m| matches!(&m.browse, Browse::Failed { message, .. } if !message.is_empty()),
+    );
+    let reason = h.get_by_label("not a BSA archive").rect();
+    let shown = h.get_by_label(&bad.to_string_lossy()).rect();
+    let another = h.get_by_role_and_label(Role::Button, OPEN_ANOTHER).rect();
+    assert!(
+        reason.bottom() <= shown.top() && shown.bottom() <= another.top(),
+        "reason {reason:?}, path {shown:?}, button {another:?}"
+    );
+    let error = h.ctx.global_style().visuals.error_fg_color;
+    assert_eq!(text_color(&h, "not a BSA archive"), Some(error));
+    assert!(
+        h.query_by_role_and_label(Role::Button, OPEN_BUTTON)
+            .is_none(),
+        "one button opens a file"
+    );
+    one_accent(&h, OPEN_ANOTHER, &[]);
+    h.get_by_role_and_label(Role::Button, OPEN_ANOTHER).click();
+    wait(&mut h, "the other archive", done);
+    assert_eq!(open_of(&h).archive.path(), good.as_path());
+}
+
+#[test]
+fn no_extract_row_until_an_archive_is_open() {
+    let fx = Fx::new();
+    let bad = fx.put("notes.bsa", b"hello, this is text");
+    let good = five(&fx);
+    let none = |h: &H, state: &str| {
+        for what in [
+            "Extract",
+            OPEN_WHEN_DONE,
+            "All folders",
+            "· LZ4",
+            "Filter files",
+        ] {
+            assert!(
+                h.query_all_by_label_contains(what).next().is_none(),
+                "{state}: {what} is drawn"
+            );
+        }
+    };
+    let mut m = ArchivesModel::default();
+    let (hold, rx) = channel();
+    m.hold_messages.push_back(rx);
+    let mut h = harness(m);
+    h.run();
+    none(&h, "empty");
+    h.state_mut().open(good);
+    h.run_steps(2);
+    assert!(matches!(h.state().browse, Browse::Opening(_)));
+    none(&h, "opening");
+    for _ in 0..3 {
+        hold.send(()).unwrap();
+    }
+    wait(&mut h, "the archive", done);
+    h.get_by_label_contains("Extract all 5 files");
+    h.get_by_label("Open folder when done");
+    h.state_mut().open(bad);
+    wait(
+        &mut h,
+        "the failure",
+        |m| matches!(&m.browse, Browse::Failed { message, .. } if !message.is_empty()),
+    );
+    none(&h, "failed");
 }

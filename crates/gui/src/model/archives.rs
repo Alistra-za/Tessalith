@@ -1481,6 +1481,24 @@ enum Msg {
     Done,
 }
 
+/// One recent archive as the empty page shows it: the file name as the link, its folder beside it.
+pub struct RecentRow {
+    pub path: PathBuf,
+    pub name: String,
+    pub folder: String,
+}
+
+impl RecentRow {
+    fn new(path: &Path) -> RecentRow {
+        let text = |p: Option<&std::ffi::OsStr>| p.map(|s| s.to_string_lossy().into_owned());
+        RecentRow {
+            path: path.to_path_buf(),
+            name: text(path.file_name()).unwrap_or_else(|| path.to_string_lossy().into_owned()),
+            folder: text(path.parent().map(Path::as_os_str)).unwrap_or_default(),
+        }
+    }
+}
+
 /// The Archives view's model, held by `SdcApp` beside the Meshes one.
 #[derive(Default)]
 pub struct ArchivesModel {
@@ -1512,6 +1530,10 @@ pub struct ArchivesModel {
     /// Stop and close (or a close while stopping): the window closes once the job has ended.
     close_after: bool,
     close_ready: bool,
+    /// The recent archives the empty page lists, built when the list changes, never per frame.
+    pub recent: Vec<RecentRow>,
+    /// The archive an open just landed on, until `take_recent_push` takes it.
+    recent_push: Option<PathBuf>,
     /// The rows the result's Overwrite offers (`report.approvals()`), counted once when the result lands.
     offered: usize,
     /// Create's question or refusal rows, formatted when they land so frames do no local time conversion.
@@ -1598,7 +1620,26 @@ impl ArchivesModel {
         let mut model = ArchivesModel::default();
         model.create.exclude_text = s.exclude.join("\n");
         model.create.except_text = s.exclude_except.join("\n");
+        model.set_recent(&s.recent);
         model
+    }
+
+    /// The empty page's recent archives: the saved list, newest first.
+    pub fn set_recent(&mut self, recent: &[PathBuf]) {
+        let recent = &recent[..recent.len().min(crate::settings::RECENT_ARCHIVES)];
+        if self.recent.len() == recent.len()
+            && self.recent.iter().zip(recent).all(|(r, p)| &r.path == p)
+        {
+            return;
+        }
+        self.recent = recent.iter().map(|p| RecentRow::new(p)).collect();
+    }
+
+    /// A click on recent archive `i`, which opens it.
+    pub fn open_recent(&mut self, i: usize) {
+        if let Some(path) = self.recent.get(i).map(|r| r.path.clone()) {
+            self.open(path);
+        }
     }
 
     /// Tests: the open worker has sent its last message and ended.
@@ -1910,7 +1951,10 @@ impl ArchivesModel {
 
     fn take(&mut self, msg: Msg) {
         match (msg, &mut self.browse) {
-            (Msg::Opened(o), Browse::Opening(_)) => self.browse = Browse::Open(o),
+            (Msg::Opened(o), Browse::Opening(_)) => {
+                self.recent_push = Some(o.archive.path().to_path_buf());
+                self.browse = Browse::Open(o);
+            }
             (Msg::Failed(message), Browse::Opening(path)) => {
                 let path = std::mem::take(path);
                 self.browse = Browse::Failed { path, message };
@@ -2947,6 +2991,11 @@ impl ArchivesModel {
         } else {
             self.close_ready = true;
         }
+    }
+
+    /// The archive an open just landed on, once, for `SdcApp::ui` to put at the front of the recent archives.
+    pub fn take_recent_push(&mut self) -> Option<PathBuf> {
+        self.recent_push.take()
     }
 
     /// True once after a job that held a close has ended and its thread is joined.

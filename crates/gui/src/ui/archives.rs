@@ -4,7 +4,7 @@
 use super::pack_dialog::{field_label, loose_rows, path_row, text_row};
 use crate::model::archives::{
     created_text, ArchivesModel, Browse, Column, CreateDraft, CreateFailure, Job, Mark, Opened,
-    PageTab, RuleRow, SizeCell, EXCEPTED, NO_INPUT, OVERWRITE_FIRST, SIZE_LABEL,
+    PageTab, RecentRow, RuleRow, SizeCell, EXCEPTED, NO_INPUT, OVERWRITE_FIRST, SIZE_LABEL,
 };
 use crate::model::export::{fmt_duration, Pace};
 use crate::model::picker::BUSY_HOVER;
@@ -17,10 +17,15 @@ use vfs::archive::{Mode, Progress, RuleKind, Scope};
 pub const CLICK_TO_RUN: &str = "Click to run: Enter does not start a write";
 /// How long `CLICK_TO_RUN` shows, in seconds of the frame clock.
 const HINT_SECS: f64 = 3.0;
-/// What the empty view says.
-pub const EMPTY_TEXT: &str = "Open a Skyrim SE archive (.bsa) to see what is inside.";
+/// The empty page's heading, in the dashed drop outline.
+pub const DROP_HEADING: &str = "Drop a .bsa here";
+/// The empty page's line under the button.
+pub const EMPTY_LINE: &str =
+    "See what a mod ships, take files out, or pack your own mod folder on the Create tab.";
 /// The button that opens the file dialog.
 pub const OPEN_BUTTON: &str = "Open archive…";
+/// The same button on the block a failed open leaves.
+pub const OPEN_ANOTHER: &str = "Open another…";
 /// What the page says while the reader opens the archive.
 pub const OPENING_TEXT: &str = "Reading the archive…";
 /// The filter box's accessible name.
@@ -110,6 +115,8 @@ fn table_min(ui: &egui::Ui) -> f32 {
 /// What a pointer click asks of the model, applied once the page is drawn.
 enum Act {
     Pick,
+    /// A recent archive's link, by its place in the list.
+    OpenRecent(usize),
     Folder(Option<usize>),
     Click(usize, bool, bool),
     Sort(Column),
@@ -232,6 +239,7 @@ fn browse_page(
     act: &mut Option<Act>,
     filter: &mut Option<String>,
 ) {
+    let (recent, picking) = (&m.recent, m.picker.busy());
     match &mut m.browse {
         Browse::Open(o) => {
             // Rule 2.1: the footer before the tree, so it spans the page.
@@ -254,19 +262,104 @@ fn browse_page(
             // Rule 2.6: the footer and the tree are not drawn; keep the ids after them where they were.
             ui.skip_ahead_auto_ids(2);
             egui::CentralPanel::default().show(ui, |ui| match other {
-                Browse::Empty => {
-                    ui.label(EMPTY_TEXT);
-                }
+                Browse::Empty => empty_state(ui, recent, picking, act),
                 Browse::Opening(_) => {
                     ui.label(OPENING_TEXT);
                 }
-                Browse::Failed { message, .. } => {
-                    ui.colored_label(ui.visuals().error_fg_color, message.as_str());
-                }
+                Browse::Failed { message, path } => failed_state(ui, message, path, picking, act),
                 Browse::Open(_) => {}
             });
         }
     }
+}
+
+/// The block's inner width.
+const BLOCK_WIDTH: f32 = 440.0;
+/// Space between the block's outline and its content.
+const BLOCK_PAD: i8 = 24;
+
+/// `add` in a centred block with a dashed outline, the page's drop target.
+fn drop_block(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    ui.vertical_centered(|ui| {
+        let frame = egui::Frame::new().inner_margin(egui::Margin::same(BLOCK_PAD));
+        let rect = frame
+            .show(ui, |ui| {
+                ui.set_width(BLOCK_WIDTH.min(ui.available_width()));
+                ui.vertical_centered(add);
+            })
+            .response
+            .rect;
+        let [lt, rt, rb, lb] = [
+            rect.left_top(),
+            rect.right_top(),
+            rect.right_bottom(),
+            rect.left_bottom(),
+        ];
+        let stroke = egui::Stroke::new(1.5, ui.visuals().weak_text_color());
+        ui.painter().extend(egui::Shape::dashed_line(
+            &[lt, rt, rb, lb, lt],
+            stroke,
+            6.0,
+            5.0,
+        ));
+    });
+}
+
+/// The accent button that asks for a file, the page's one action while no archive is open (Note IN13).
+fn open_button(ui: &mut egui::Ui, text: &str, picking: bool, act: &mut Option<Act>) {
+    let r = ui.add_enabled(!picking, accent(ui, text));
+    super::accent_focus_ring(ui, &r);
+    if r.on_disabled_hover_text(BUSY_HOVER).clicked() {
+        *act = Some(Act::Pick);
+    }
+}
+
+/// No archive yet (Note IN14): the drop target, Open archive…, what the page is for, then the recent archives, each
+/// as the file's name with its folder beside it.
+fn empty_state(ui: &mut egui::Ui, recent: &[RecentRow], picking: bool, act: &mut Option<Act>) {
+    ui.add_space(ui.available_height() * 0.1);
+    drop_block(ui, |ui| {
+        ui.label(egui::RichText::new(DROP_HEADING).heading());
+        ui.add_space(ui.spacing().item_spacing.y);
+        open_button(ui, OPEN_BUTTON, picking, act);
+        ui.add_space(ui.spacing().item_spacing.y);
+        ui.add(egui::Label::new(EMPTY_LINE).halign(egui::Align::Center));
+        if recent.is_empty() {
+            return;
+        }
+        ui.add_space(ui.spacing().item_spacing.y * 2.0);
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            for (i, row) in recent.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let link = ui.link(&row.name);
+                    if link.on_hover_text(row.path.to_string_lossy()).clicked() {
+                        *act = Some(Act::OpenRecent(i));
+                    }
+                    ui.add(egui::Label::new(egui::RichText::new(&row.folder).weak()).truncate());
+                });
+            }
+        });
+    });
+}
+
+/// An open that failed (Note IN14): the empty page's block, smaller, with the reason, the path and Open another….
+fn failed_state(
+    ui: &mut egui::Ui,
+    message: &str,
+    path: &Path,
+    picking: bool,
+    act: &mut Option<Act>,
+) {
+    ui.add_space(ui.available_height() * 0.05);
+    drop_block(ui, |ui| {
+        ui.add(
+            egui::Label::new(egui::RichText::new(message).color(ui.visuals().error_fg_color))
+                .halign(egui::Align::Center),
+        );
+        ui.add(egui::Label::new(path.to_string_lossy()).truncate());
+        ui.add_space(ui.spacing().item_spacing.y);
+        open_button(ui, OPEN_ANOTHER, picking, act);
+    });
 }
 
 /// What this frame's click asks of the model, once the page is drawn.
@@ -275,6 +368,7 @@ fn apply(ui: &egui::Ui, m: &mut ArchivesModel, act: Option<Act>) {
         Some(Act::Pick) => {
             m.pick_archive(ui.ctx());
         }
+        Some(Act::OpenRecent(i)) => m.open_recent(i),
         Some(Act::Folder(row)) => m.select_folder(row),
         Some(Act::Click(item, ctrl, shift)) => m.click_row(item, ctrl, shift),
         Some(Act::Sort(column)) => m.sort_by_column(column),
@@ -324,8 +418,7 @@ fn apply(ui: &egui::Ui, m: &mut ArchivesModel, act: Option<Act>) {
     }
 }
 
-/// The inner tabs, drawn as the header's view tabs; in Browse and extract, Open archive… and the archive's path, the
-/// Extract row and the status row; on Create, the running job's row and the other tab's result line; then the close
+/// The inner tabs, drawn as the header's view tabs; in Browse and extract, `browse_bar`'s rows; on Create, the running job's row and the other tab's result line; then the close
 /// question. An open archive's file name is the heading on Browse; there is no generic "Archives" title.
 fn bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
     if let (Browse::Open(o), PageTab::Browse) = (&m.browse, m.tab) {
@@ -363,43 +456,50 @@ fn bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
     }
 }
 
-/// Open archive… and the archive's path, the Extract row and the status row.
+/// Open archive… and the archive's path while one is opening or open, the Extract row once it is open, and the status
+/// row. Before any archive is open (Note IN14) the page's block holds Open archive…, and the status row is drawn only
+/// for a job that is still running or still shows a result.
 fn browse_bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
-    ui.horizontal(|ui| {
-        // The accent while no archive is open: Open archive… is then the page's one action. It opens a picker and takes
-        // Enter and Space like any button, so it needs no click-to-run hint.
-        let accented = !matches!(m.browse, Browse::Open(_));
-        let open = if accented {
-            accent(ui, OPEN_BUTTON)
-        } else {
-            egui::Button::new(OPEN_BUTTON)
-        };
-        let r = ui.add_enabled(!m.picker.busy(), open);
-        ui.data_mut(|d| {
-            *d.get_temp_mut_or_default::<[Option<egui::Id>; 2]>(bypass_ids()) = [Some(r.id), None]
-        });
-        if accented {
-            super::accent_focus_ring(ui, &r);
-        }
-        if r.on_disabled_hover_text(BUSY_HOVER).clicked() {
-            *act = Some(Act::Pick);
-        }
-        let path = match &m.browse {
-            Browse::Empty => None,
-            Browse::Opening(p) | Browse::Failed { path: p, .. } => Some(p.as_path()),
-            Browse::Open(o) => Some(o.archive.path()),
-        };
-        if let Some(p) = path {
-            let text = p.to_string_lossy();
+    let open = matches!(m.browse, Browse::Open(_));
+    if open || matches!(m.browse, Browse::Opening(_)) {
+        ui.horizontal(|ui| {
+            // The accent while the archive is still opening: Open archive… is then the page's one action. It opens a
+            // picker and takes Enter and Space like any button, so it needs no click-to-run hint.
+            let button = if open {
+                egui::Button::new(OPEN_BUTTON)
+            } else {
+                accent(ui, OPEN_BUTTON)
+            };
+            let r = ui.add_enabled(!m.picker.busy(), button);
+            ui.data_mut(|d| {
+                *d.get_temp_mut_or_default::<[Option<egui::Id>; 2]>(bypass_ids()) =
+                    [Some(r.id), None]
+            });
+            if !open {
+                super::accent_focus_ring(ui, &r);
+            }
+            if r.on_disabled_hover_text(BUSY_HOVER).clicked() {
+                *act = Some(Act::Pick);
+            }
+            let path = match &m.browse {
+                Browse::Opening(p) => p.as_path(),
+                Browse::Open(o) => o.archive.path(),
+                Browse::Empty | Browse::Failed { .. } => return,
+            };
+            let text = path.to_string_lossy();
             #[cfg(feature = "test-hooks")]
             let text = m
                 .shown_archive_path
                 .as_deref()
                 .map_or(text, std::borrow::Cow::Borrowed);
             ui.add(egui::Label::new(text).truncate());
+        });
+        if open {
+            extract_row(ui, m, act);
         }
-    });
-    extract_row(ui, m, act);
+    } else if matches!(m.job, Job::Idle) {
+        return;
+    }
     let row = fixed_row(ui, |ui| status(ui, m, act));
     if matches!(m.job, Job::Extracted { .. }) && m.details_open() {
         details_overlay(ui, m, row);

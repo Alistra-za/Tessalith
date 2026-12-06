@@ -86,13 +86,27 @@ pub struct MeshesSettings {
     pub folder: Option<PathBuf>,
 }
 
-/// `[archives]`: the Create tab's Exclude and Except boxes (owner, 2026-12-01), one entry per non-blank line. Files
-/// picked by hand are never kept here.
+/// `[archives]`: the Create tab's Exclude and Except boxes (owner, 2026-12-01), one entry per non-blank line, and the
+/// archives the Browse tab opened last. Files picked by hand are never kept here.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ArchivesSettings {
     pub exclude: Vec<String>,
     pub exclude_except: Vec<String>,
+    /// Most recent first, at most [`RECENT_ARCHIVES`]. Always written, even empty, so the merge sees the key on every
+    /// side.
+    pub recent: Vec<PathBuf>,
+}
+
+/// How many archives the Archives page remembers (Note IN14).
+pub const RECENT_ARCHIVES: usize = 5;
+
+impl ArchivesSettings {
+    pub fn push_recent(&mut self, p: PathBuf) {
+        self.recent.retain(|r| r != &p);
+        self.recent.insert(0, p);
+        self.recent.truncate(RECENT_ARCHIVES);
+    }
 }
 
 /// `%APPDATA%\sdc\gui.toml`.
@@ -125,7 +139,12 @@ impl GuiSettings {
             Ok(bytes) => match std::str::from_utf8(&bytes) {
                 Err(e) => failed(&e),
                 Ok(text) => match parse(text) {
-                    Ok(s) => (s, None, Some(engine::publish::sha256_hex(&bytes))),
+                    Ok(mut s) => {
+                        // Here and not in `parse`, which the merge's read of the file shares.
+                        s.archives.recent.retain(|p| p.is_file());
+                        s.archives.recent.truncate(RECENT_ARCHIVES);
+                        (s, None, Some(engine::publish::sha256_hex(&bytes)))
+                    }
                     Err(e) => failed(&e),
                 },
             },
@@ -171,6 +190,7 @@ impl GuiSettings {
         let mut s = self.clone();
         let ok = |p: &PathBuf| p.to_str().is_some();
         s.recent.retain(ok);
+        s.archives.recent.retain(ok);
         for p in [
             &mut s.export_folder,
             &mut s.last_export_folder,
@@ -208,14 +228,27 @@ impl GuiSettings {
         path: &Path,
         base: &mut Option<MergeBase>,
     ) -> std::io::Result<Saved> {
-        self.merge_and_publish(path, base, |s, disk| s.write_over(path, disk))
+        self.save_merged_promoting(path, base, None)
     }
 
-    /// [`Self::save_merged`] with its publication step `publish` passed in (unit tests stand in a refusal there).
+    /// [`Self::save_merged`] for a save an archive open triggers: `promote`, the archive just opened, is the first of
+    /// `[archives].recent` after a merge too, even when the file's own list had dropped it (Note IN14).
+    pub fn save_merged_promoting(
+        &mut self,
+        path: &Path,
+        base: &mut Option<MergeBase>,
+        promote: Option<&Path>,
+    ) -> std::io::Result<Saved> {
+        self.merge_and_publish(path, base, promote, |s, disk| s.write_over(path, disk))
+    }
+
+    /// [`Self::save_merged_promoting`] with its publication step `publish` passed in (unit tests stand in a refusal
+    /// there).
     fn merge_and_publish(
         &mut self,
         path: &Path,
         base: &mut Option<MergeBase>,
+        promote: Option<&Path>,
         mut publish: impl FnMut(&GuiSettings, &Disk) -> std::io::Result<(Option<PathBuf>, Outcome)>,
     ) -> std::io::Result<Saved> {
         // Each read merges into the app's own settings, never into an earlier merge, whose file values would then
@@ -235,7 +268,7 @@ impl GuiSettings {
                         settings: Some(on_disk),
                     },
                 ) if seen.as_ref() != Some(sha256) => {
-                    merge(b, self, on_disk).unwrap_or_else(|| self.clone())
+                    merge(b, self, on_disk, promote).unwrap_or_else(|| self.clone())
                 }
                 _ => self.clone(),
             };
@@ -267,6 +300,34 @@ impl GuiSettings {
         self.recent.insert(0, p);
         self.recent.truncate(10);
     }
+}
+
+/// The `[archives].recent` list a merge builds from the `base` the app loaded, the app's own list (`mine`) and the
+/// file's (`disk`), each possibly absent (an absent list is empty).
+fn merge_archives_recent(
+    mine: Option<&toml::Value>,
+    base: Option<&toml::Value>,
+    disk: Option<&toml::Value>,
+) -> Vec<toml::Value> {
+    let items = |v: Option<&toml::Value>| -> Vec<toml::Value> {
+        v.and_then(toml::Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let (mine, base, disk) = (items(mine), items(base), items(disk));
+    let mut out: Vec<toml::Value> = Vec::with_capacity(RECENT_ARCHIVES);
+    let mut add = |x: &toml::Value| {
+        if !out.contains(x) {
+            out.push(x.clone());
+        }
+    };
+    mine.iter().filter(|x| !base.contains(x)).for_each(&mut add);
+    disk.iter().filter(|x| !base.contains(x)).for_each(&mut add);
+    mine.iter()
+        .filter(|x| base.contains(x) && disk.contains(x))
+        .for_each(&mut add);
+    out.truncate(RECENT_ARCHIVES);
+    out
 }
 
 /// The settings in `text`; keys of removed settings (Note FM25) are ignored here and left out of the next save.
@@ -365,14 +426,32 @@ fn left_note(left: &Path) -> String {
 }
 
 /// Field by field (tables recursed): `mine` where it differs from `base`, else `disk`. `None` when a side does not
-/// serialise or the result does not deserialise.
-fn merge(base: &GuiSettings, mine: &GuiSettings, disk: &GuiSettings) -> Option<GuiSettings> {
-    fn table(t: &toml::Table, base: &toml::Table, disk: &toml::Table) -> toml::Table {
+/// serialise or the result does not deserialise. `promote`, the archive a save is for, leads `[archives].recent`.
+fn merge(
+    base: &GuiSettings,
+    mine: &GuiSettings,
+    disk: &GuiSettings,
+    promote: Option<&Path>,
+) -> Option<GuiSettings> {
+    /// `path` names the table being merged, from the root.
+    fn table(
+        t: &toml::Table,
+        base: &toml::Table,
+        disk: &toml::Table,
+        path: &[&str],
+    ) -> toml::Table {
         let mut out = disk.clone();
         let keys: std::collections::BTreeSet<&String> = t.keys().chain(base.keys()).collect();
         for k in keys {
             match (t.get(k), base.get(k), disk.get(k)) {
                 (a, b, _) if a == b => {}
+                // Before the folders' arm, which would otherwise take this list: its own order and its own limit.
+                (a, b, d) if path == ["archives"] && k == "recent" => {
+                    out.insert(
+                        k.clone(),
+                        toml::Value::Array(merge_archives_recent(a, b, d)),
+                    );
+                }
                 // Recent folders merge per folder: the file's removals and additions, the app's additions and order.
                 (Some(toml::Value::Array(a)), Some(toml::Value::Array(b)), d) if k == "recent" => {
                     let none = vec![];
@@ -394,7 +473,8 @@ fn merge(base: &GuiSettings, mine: &GuiSettings, disk: &GuiSettings) -> Option<G
                     Some(toml::Value::Table(b)),
                     Some(toml::Value::Table(d)),
                 ) => {
-                    out.insert(k.clone(), toml::Value::Table(table(a, b, d)));
+                    let nested: Vec<&str> = path.iter().copied().chain([k.as_str()]).collect();
+                    out.insert(k.clone(), toml::Value::Table(table(a, b, d, &nested)));
                 }
                 (Some(a), _, _) => {
                     out.insert(k.clone(), a.clone());
@@ -407,7 +487,13 @@ fn merge(base: &GuiSettings, mine: &GuiSettings, disk: &GuiSettings) -> Option<G
         out
     }
     let v = |s: &GuiSettings| toml::Table::try_from(s).ok();
-    table(&v(mine)?, &v(base)?, &v(disk)?).try_into().ok()
+    let mut merged: GuiSettings = table(&v(mine)?, &v(base)?, &v(disk)?, &[])
+        .try_into()
+        .ok()?;
+    if let Some(p) = promote {
+        merged.archives.push_recent(p.to_path_buf());
+    }
+    Some(merged)
 }
 
 #[cfg(test)]
@@ -431,7 +517,7 @@ mod tests {
         let mut base = None;
         let mut first = true;
         let saved = s
-            .merge_and_publish(&p, &mut base, |s, disk| {
+            .merge_and_publish(&p, &mut base, None, |s, disk| {
                 if std::mem::take(&mut first) {
                     let refused = NotWritten {
                         path: p.clone(),
@@ -454,5 +540,123 @@ mod tests {
             "{notes:?}"
         );
         assert!(GuiSettings::load(&p).0.live_encode, "the retry wrote");
+    }
+
+    fn list(names: &[&str]) -> toml::Value {
+        toml::Value::Array(names.iter().map(|n| toml::Value::from(*n)).collect())
+    }
+
+    fn names(v: Vec<toml::Value>) -> Vec<String> {
+        v.iter().map(|x| x.as_str().unwrap().to_string()).collect()
+    }
+
+    fn with_recent(names: &[&str]) -> GuiSettings {
+        let mut s = GuiSettings::default();
+        s.archives.recent = names.iter().map(PathBuf::from).collect();
+        s
+    }
+
+    fn merged(base: &[&str], mine: &[&str], disk: &[&str], promote: Option<&str>) -> Vec<String> {
+        let promote = promote.map(PathBuf::from);
+        let s = merge(
+            &with_recent(base),
+            &with_recent(mine),
+            &with_recent(disk),
+            promote.as_deref(),
+        )
+        .unwrap();
+        s.archives
+            .recent
+            .iter()
+            .map(|p| p.to_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// Note IN14: this window's new archives, the other window's new ones, then this window's remaining ones the file
+    /// still holds; an absent list is empty; five at most. Catches a merge that keeps the file's list only, or
+    /// appends the other window's entries last.
+    #[test]
+    fn archives_recent_merge_order() {
+        let order = |m, b, d| names(merge_archives_recent(m, b, d));
+        let (a, b, ab) = (list(&["a"]), list(&["b"]), list(&["a", "b"]));
+        assert_eq!(order(Some(&a), None, None), ["a"], "base and disk absent");
+        assert_eq!(order(Some(&b), None, Some(&a)), ["b", "a"], "base absent");
+        assert_eq!(
+            order(Some(&a), Some(&ab), None),
+            Vec::<String>::new(),
+            "disk absent"
+        );
+        assert_eq!(order(None, None, Some(&b)), ["b"], "mine absent");
+        assert_eq!(
+            order(Some(&ab), Some(&a), Some(&a)),
+            ["b", "a"],
+            "only new entries"
+        );
+        // A move to the front of an entry the base held.
+        let base = list(&["1", "2", "3", "4", "5"]);
+        let moved = list(&["3", "1", "2", "4", "5"]);
+        assert_eq!(
+            order(Some(&moved), Some(&base), Some(&base)),
+            ["3", "1", "2", "4", "5"]
+        );
+        // The windows' new entries come first (this one's, then the file's), the rest after, cut to five.
+        assert_eq!(
+            merged(
+                &["1", "2", "3", "4", "5"],
+                &["b", "1", "2", "3", "4"],
+                &["a", "1", "2", "3", "4"],
+                None
+            ),
+            ["b", "a", "1", "2", "3"]
+        );
+        assert_eq!(
+            merged(
+                &["1", "2", "3", "4", "5"],
+                &["1", "2", "3", "4", "5"],
+                &["a", "1", "2", "3", "4"],
+                None
+            ),
+            ["a", "1", "2", "3", "4"],
+            "nothing of this window's changed"
+        );
+    }
+
+    /// Note IN14: the archive a save is for goes first even when this window's order never changed, and when the
+    /// file's list had dropped it.
+    #[test]
+    fn a_promoted_archive_leads_the_merged_list() {
+        let (full, a) = (["1", "2", "3", "4", "5"], ["a", "1", "2", "3", "4"]);
+        assert_eq!(
+            merged(&full, &["5", "1", "2", "3", "4"], &a, Some("5")),
+            ["5", "a", "1", "2", "3"],
+            "reopened after the file dropped it"
+        );
+        assert_eq!(
+            merged(&full, &full, &a, Some("1")),
+            ["1", "a", "2", "3", "4"],
+            "already first in this window"
+        );
+        assert_eq!(
+            merged(&full, &["b", "1", "2", "3", "4"], &a, Some("b")),
+            ["b", "a", "1", "2", "3"]
+        );
+    }
+
+    /// Note IN14: the project folders' `recent` keeps its own rule and its ten.
+    #[test]
+    fn the_folders_recent_arm_is_not_the_archives_arm() {
+        let ten: Vec<PathBuf> = (1..=10).map(|i| PathBuf::from(format!("f{i}"))).collect();
+        let mut mine = GuiSettings {
+            recent: ten.clone(),
+            ..GuiSettings::default()
+        };
+        let base = mine.clone();
+        mine.push_recent(PathBuf::from("f11"));
+        let mut disk = base.clone();
+        disk.archives.recent = vec![PathBuf::from("x")];
+        let s = merge(&base, &mine, &disk, None).unwrap();
+        assert_eq!(s.recent.len(), 10);
+        assert_eq!(s.recent[0], PathBuf::from("f11"));
+        assert_eq!(s.archives.recent, [PathBuf::from("x")]);
     }
 }

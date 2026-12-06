@@ -809,7 +809,7 @@ fn the_archives_tab_opens_the_archives_view() {
     h.get_by_label(ARCHIVES_VIEW).click();
     app_harness::settle(&mut h, 3);
     assert!(archives_on(&h));
-    h.get_by_label(sdc_gui::ui::archives::EMPTY_TEXT);
+    h.get_by_label(sdc_gui::ui::archives::DROP_HEADING);
     assert_eq!(selected_tabs(&h), [ARCHIVES_VIEW]);
 }
 
@@ -863,7 +863,7 @@ fn a_reveal_leaves_archives_for_its_target() {
         assert_eq!(h.state().model.centre_over_meshes, meshes);
         h.get_by_label("Close Settings");
         assert!(h
-            .query_by_label(sdc_gui::ui::archives::EMPTY_TEXT)
+            .query_by_label(sdc_gui::ui::archives::DROP_HEADING)
             .is_none());
     }
 }
@@ -1548,7 +1548,7 @@ fn opening_a_project_leaves_archives() {
     assert!(!archives_on(&h));
     assert_eq!(h.state().model.root.as_deref(), Some(dir.path()));
     assert!(h
-        .query_by_label(sdc_gui::ui::archives::EMPTY_TEXT)
+        .query_by_label(sdc_gui::ui::archives::DROP_HEADING)
         .is_none());
     h.get_by_label("Save");
     // An open held while it loads, then cancelled: back to the folder before.

@@ -94,9 +94,9 @@ The pills *Undecided*, *Warnings*, *Failed* and *Not in a set* show how many tex
 
 ## The Archives view
 
-**Archives**, the third header tab, opens a Skyrim SE archive (`.bsa`, version 105) to see what a mod ships and extract files (**Browse and extract**), and packs a folder of your mod into archives (**Create**). Browsing never changes the archive or your project. <!-- D:IL4 -->
+**Archives**, the third header tab, opens a Skyrim SE archive (`.bsa`, version 105) to see what a mod ships and extract files (**Browse and extract**), and packs a folder of your mod into archives (**Create**). Browsing changes nothing. <!-- D:IL4 -->
 
-1. Click **Open archive…**, or drop a `.bsa` on the window.
+1. Click **Open archive…**, one of the last five listed, or drop a `.bsa` on the window. <!-- D:IN14 -->
 2. The facts line: name, files, size, **LZ4** or **not compressed**; hover **Details** for flags. <!-- D:IN9 -->
 3. Click a tree folder to list it and below, or type part of a path in the filter. Click a row to select it (**Ctrl** adds, **Shift** a range); then **Ctrl+A**, the arrows (**Shift** extends), **Home**, **End**, **Esc** and **Enter** (enters its folder) work. Click a heading to sort, again to reverse; double-click a **Folder** cell to enter it. <!-- D:IN10,IN11 -->
 4. Click **Extract**; it says what it writes: **Extract 2 files** (selected), **Extract 14 shown** (the filter), **Extract scripts (62 files)** (the clicked folder), else **Extract all 116 files**. **Enter** never writes; it says "Click to run". <!-- D:IN13 -->
@@ -111,7 +111,7 @@ The files go to the path after **to**: `<archive name> extracted` beside the arc
 
 The result is a band in the facts line's row: a dot (green done, amber with files left out, red failed or cancelled), one sentence (files **already there**, files **not written**), **Open folder**, a details toggle (**Show 3 files**) and an **x** that clears it. Details open over the table. While a job runs, it is a progress bar with **Cancel** at its right end. <!-- D:IN7 -->
 
-**Cancel** stops before the next [batch](CLI-Reference.md#sdc-bsa-extract) of files; written files stay.
+**Cancel** stops before the next [batch](CLI-Reference.md#sdc-bsa-extract); written files stay.
 
 **Not written** lists each file Tessalith kept off your disk, with its reason: an unsafe name, two entries for one path, a link or folder in the way, or a different file there. `sdc bsa extract` follows [the same rules](CLI-Reference.md#sdc-bsa-extract).
 
@@ -126,7 +126,7 @@ Any next job replaces the result, but files listed for **Overwrite** hold the ne
 1. Click **Choose…** beside **Folder** and pick the folder that holds `meshes`, `textures` and the rest. **Name** and **Destination** follow the folder you choose, unless you changed them. <!-- D:IM2 -->
 2. Set **Largest archive** in GB (2 at most, a small margin). A file Create would pack that can't fit in an empty archive stops the run and gives a size that fits. <!-- D:IM6 -->
 3. Pick **LZ4** (smaller; folders the game's own archives keep uncompressed stay so, [which ones](CLI-Reference.md#sdc-bsa-create)) or **Not compressed** (each file as is).
-4. Click **Create**. Both tabs show progress and **Cancel** while it runs.
+4. Click **Create**. Both tabs show progress and **Cancel**.
 
 ![The Create tab with a folder chosen, two Exclude rules, one Except rule and one file picked to leave out.](../img/gui/GUI-Main-Window/archives-create.png)
 

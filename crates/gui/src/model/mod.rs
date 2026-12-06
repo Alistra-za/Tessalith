@@ -1796,10 +1796,18 @@ impl AppModel {
     }
 
     pub fn save_settings(&mut self) {
+        self.save_settings_promoting(None);
+    }
+
+    /// [`Self::save_settings`] for the save an archive open triggers: `promote` is the archive just opened (Note IN14).
+    pub fn save_settings_promoting(&mut self, promote: Option<&Path>) {
         let Some(p) = self.settings_path.clone() else {
             return;
         };
-        match self.settings.save_merged(&p, &mut self.settings_base) {
+        match self
+            .settings
+            .save_merged_promoting(&p, &mut self.settings_base, promote)
+        {
             Ok(saved) => {
                 self.settings_error = None;
                 for note in saved.notes() {
