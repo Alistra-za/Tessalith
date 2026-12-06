@@ -2221,8 +2221,8 @@ fn picked_and_pattern_are_counted_apart() {
 #[test]
 fn a_survey_stops_mid_walk() {
     let fx = Fx::new();
-    // `walkdir` keeps at most 10 folders open and reads the rest of the oldest one in full when it opens another;
-    // `c01` sorts before the `f` files, so the walk is 13 folders deep while `top`'s own files are still unread.
+    // `walkdir` keeps at most 10 folders open and reads the rest of the oldest one in full when it opens another; the
+    // hold is 13 folders deep, in the last of 12 nested folders, whatever order `top` lists its own files in.
     let top = fx.input.join("top");
     let mut deep = top.clone();
     for i in 1..=12 {
@@ -2234,36 +2234,38 @@ fn a_survey_stops_mid_walk() {
             std::fs::write(dir.join(format!("f{i:04}.bin")), b"x").unwrap();
         }
     }
-    let reads = AtomicUsize::new(0);
+    // Cancelled from the 50th entry taken from the deepest folder on.
+    let held = std::sync::atomic::AtomicBool::new(false);
     let calls = AtomicUsize::new(0);
-    let at_hold = AtomicUsize::new(usize::MAX);
+    let mut in_deep = 0;
     let mut read = Vec::new();
+    let mut at_hold = None;
     let mut seen = Vec::new();
     let r = vfs::pack::survey_with_hooks(
         &fx.opts(),
         &|| {
-            let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
-            if n == 300 {
-                at_hold.store(reads.load(Ordering::SeqCst), Ordering::SeqCst);
-            }
-            n >= 300
+            calls.fetch_add(1, Ordering::SeqCst);
+            held.load(Ordering::SeqCst)
         },
         &mut |n| seen.push(n),
-        &mut |p| {
-            reads.fetch_add(1, Ordering::SeqCst);
-            read.push(p.to_path_buf());
+        &mut |e| {
+            read.push(e.path());
+            if e.path().parent() == Some(deep.as_path()) {
+                in_deep += 1;
+                if in_deep == 50 {
+                    at_hold = Some(read.len());
+                    held.store(true, Ordering::SeqCst);
+                }
+            }
         },
     );
     assert!(matches!(r, Err(PackError::Cancelled)), "{r:?}");
-    assert_eq!(calls.load(Ordering::SeqCst), 300);
-    assert_eq!(at_hold.load(Ordering::SeqCst), 299);
-    assert_eq!(read.len(), 299, "an entry was read after the cancel");
-    // Past the depth where `walkdir` would have read `top` in full.
-    assert_eq!(read.last().unwrap().parent(), Some(deep.as_path()));
-    assert!(read
-        .iter()
-        .all(|p| p.parent() != Some(top.as_path()) || p.file_name().unwrap() == "c01"));
-    assert_eq!(seen, [256]);
+    let at_hold = at_hold.expect("the walk reached the deepest folder");
+    assert_eq!(read.len(), at_hold, "an entry was taken after the cancel");
+    // One check before each entry taken, and the one that stopped the walk.
+    assert_eq!(calls.load(Ordering::SeqCst), at_hold + 1);
+    let every_256: Vec<usize> = (1..=at_hold / 256).map(|k| k * 256).collect();
+    assert_eq!(seen, every_256);
 }
 
 #[test]
@@ -2336,6 +2338,54 @@ fn a_survey_skips_a_destination_inside_the_input() {
     let s = survey_of(&opts_for(&fx.input, &fx.input.join("out")));
     // A run refuses this destination; the survey counts the folder as if it were not there.
     assert_eq!((s.at_root, s.eligible, s.refused), (1, 9, 1), "{s:?}");
+}
+
+#[test]
+fn a_survey_refuses_a_file_over_the_reader_limit() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a.nif", b"small");
+    // Sized, not written: the survey reads the length only.
+    let big = std::fs::File::create(fx.input.join(r"meshes\big.bin")).unwrap();
+    big.set_len((512 << 20) + 1).unwrap();
+    drop(big);
+    let s = survey_of(&fx.opts());
+    assert_eq!((s.eligible, s.refused), (1, 1), "{s:?}");
+}
+
+#[test]
+#[cfg(windows)]
+fn a_survey_refuses_a_duplicate_stored_name() {
+    let fx = Fx::new();
+    let meshes = fx.input.join("meshes");
+    std::fs::create_dir_all(&meshes).unwrap();
+    let _ = std::process::Command::new("fsutil")
+        .args(["file", "setCaseSensitiveInfo"])
+        .arg(&meshes)
+        .arg("enable")
+        .output();
+    // fsutil can report success without making the folder case-sensitive; only a second exclusive create proves it.
+    let twin = |name: &str| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(meshes.join(name))
+            .is_ok()
+    };
+    assert!(twin("A.nif"));
+    if !twin("a.nif") {
+        eprintln!("skipped: this system refused a case-sensitive folder");
+        return;
+    }
+    let s = survey_of(&fx.opts());
+    assert_eq!((s.eligible, s.refused), (1, 1), "{s:?}");
+    let r = run(&fx.opts()).unwrap();
+    assert_eq!(
+        rows(&r.pack.loose)
+            .into_iter()
+            .filter(|(_, why)| *why == LooseReason::Name(NameError::Duplicate))
+            .count(),
+        1
+    );
 }
 
 #[test]

@@ -2480,16 +2480,29 @@ pub fn survey(
     survey_impl(opts, cancelled, progress, &mut |_| {})
 }
 
-/// `survey` that shows `read` each entry as it is read from its folder, for tests.
+/// `survey` that shows `read` each entry as it is taken from its folder, for tests.
 #[cfg(feature = "fault-inject")]
 #[doc(hidden)]
 pub fn survey_with_hooks(
     opts: &CreateOptions,
     cancelled: &(dyn Fn() -> bool + Sync),
     progress: &mut dyn FnMut(usize),
-    read: &mut dyn FnMut(&Path),
+    read: &mut dyn FnMut(&std::fs::DirEntry),
 ) -> Result<Survey, PackError> {
     survey_impl(opts, cancelled, progress, read)
+}
+
+/// The next entry of `folder`, shown to `read` in the same step that takes it, so a test sees every entry the survey
+/// takes, wherever a cancel check sits after it.
+fn next_entry(
+    folder: &mut std::fs::ReadDir,
+    read: &mut dyn FnMut(&std::fs::DirEntry),
+) -> Option<io::Result<std::fs::DirEntry>> {
+    let e = folder.next();
+    if let Some(Ok(e)) = &e {
+        read(e);
+    }
+    e
 }
 
 /// `walk`'s skips and decisions for Create, on an explicit stack of open folders: `walkdir` reads the rest of its
@@ -2500,7 +2513,7 @@ fn survey_impl(
     opts: &CreateOptions,
     cancelled: &(dyn Fn() -> bool + Sync),
     progress: &mut dyn FnMut(usize),
-    read: &mut dyn FnMut(&Path),
+    read: &mut dyn FnMut(&std::fs::DirEntry),
 ) -> Result<Survey, PackError> {
     let job = Job::create(opts)?;
     let input = match std::fs::metadata(&job.input) {
@@ -2535,13 +2548,12 @@ fn survey_impl(
         if cancelled() {
             return Err(PackError::Cancelled);
         }
-        let Some(e) = folder.next() else {
+        let Some(e) = next_entry(folder, read) else {
             open.pop();
             continue;
         };
         let e = e.map_err(io_at(at))?;
         let path = e.path();
-        read(&path);
         seen += 1;
         if seen.is_multiple_of(256) {
             progress(seen);
