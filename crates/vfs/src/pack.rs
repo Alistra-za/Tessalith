@@ -285,9 +285,20 @@ impl std::fmt::Display for ForeignWhy {
     }
 }
 
+/// What Create does to an archive it asks about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fate {
+    /// The run writes this archive name.
+    Replaced,
+    /// The run may write this name or, when its input no longer needs it, remove the archive.
+    ReplacedOrRemoved,
+}
+
 /// An archive name shown in a consent request or refusal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForeignFile {
+    /// `Some` on a consent row; `None` on a refusal row, which Create never acts on.
+    pub fate: Option<Fate>,
     pub name: String,
     pub path: PathBuf,
     /// `None` when the entry is refused without reading it.
@@ -1746,6 +1757,7 @@ impl<'a> ArchiveCheck<'a> {
     fn row(&self, path: PathBuf, seen: Option<Seen>, why: ForeignWhy) -> ForeignFile {
         let name = archive_name(&path).to_owned();
         ForeignFile {
+            fate: None,
             also_listed_by: self.claims.records(&name).to_vec(),
             name,
             path,
@@ -1811,7 +1823,12 @@ impl<'a> ArchiveCheck<'a> {
             if let Look::File(mut seen, tuple) = look_and_hash(path).map_err(io_at(path))? {
                 hooks.adjust_seen(&mut seen);
                 let comparable = seen.modified.is_some();
-                let row = self.row(path.clone(), Some(seen), self.reason(name, &tuple));
+                let mut row = self.row(path.clone(), Some(seen), self.reason(name, &tuple));
+                row.fate = Some(if name.eq_ignore_ascii_case(&main) {
+                    Fate::Replaced
+                } else {
+                    Fate::ReplacedOrRemoved
+                });
                 if comparable {
                     rows.push(row.clone());
                 }
@@ -1903,7 +1920,8 @@ impl<'a> ArchiveCheck<'a> {
                 approved.push((row.clone(), written));
             } else if written {
                 let tuple = record::hash_read(&file).map_err(io_at(&path))?;
-                let row = self.row(path, Some(seen), self.reason(name, &tuple));
+                let mut row = self.row(path, Some(seen), self.reason(name, &tuple));
+                row.fate = Some(Fate::Replaced);
                 late.push(row.clone());
                 approved.push((row, true));
             } else {

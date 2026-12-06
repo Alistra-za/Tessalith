@@ -11,7 +11,7 @@ use vfs::archive::{
     archive_flags_text, create, extract, file_flags_text, Archive, CreateError, CreateOptions,
     ExtractError, ExtractOptions, ExtractReport, Mode, Overwrite, Scope, Why,
 };
-use vfs::pack::{default_name, too_big_needs, ForeignFile, PackError, DEFAULT_MAX_SIZE};
+use vfs::pack::{default_name, too_big_needs, Fate, ForeignFile, PackError, DEFAULT_MAX_SIZE};
 use vfs::VfsError;
 
 macro_rules! out {
@@ -401,7 +401,12 @@ fn create_row(file: &ForeignFile) -> String {
             format!("{} B, {time}", seen.len)
         },
     );
-    let mut row = format!("{} ({metadata}, {}", file.path.display(), file.why);
+    let fate = match file.fate {
+        Some(Fate::Replaced) => "will be replaced, ",
+        Some(Fate::ReplacedOrRemoved) => "will be replaced or removed, ",
+        None => "",
+    };
+    let mut row = format!("{} ({fate}{metadata}, {}", file.path.display(), file.why);
     if !file.also_listed_by.is_empty() {
         let _ = write!(row, "; also listed by {}", file.also_listed_by.join(", "));
     }
@@ -565,6 +570,7 @@ mod tests {
         use vfs::pack::{ForeignFile, ForeignWhy};
 
         let (code, text) = create_error_text(&CreateError::Foreign(vec![ForeignFile {
+            fate: None,
             name: "x.bsa".into(),
             path: "release/x.bsa".into(),
             seen: None,

@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use vfs::archive::{
     check_exclude, create, exclude_key, excluded, stored_by_rule, Archive, CreateError,
-    CreateOptions, CreateReport, ForeignFile, ForeignWhy, LeftOut, Mode, OldFile, OldState,
+    CreateOptions, CreateReport, Fate, ForeignFile, ForeignWhy, LeftOut, Mode, OldFile, OldState,
 };
 use vfs::bsa_hash::file_hash;
 use vfs::bsa_write::{Body, Entry, Layout, NameError, Tally};
@@ -2526,6 +2526,57 @@ fn existing_archives_are_asked_about_before_any_read() {
     assert!(matches!(result, Err(CreateError::Declined(rows)) if rows == question));
     assert_eq!(listing(&fx.dest), old);
     assert_eq!(std::fs::read(fx.record_path()).unwrap(), record);
+}
+
+#[test]
+fn consent_rows_carry_their_fate() {
+    let fx = Fx::new();
+    let opts = three_archives(&fx);
+    run(&opts).unwrap();
+    let mut first = Vec::new();
+    let result = ask_with(&opts, TestHooks::default(), &mut |rows| {
+        first = rows.iter().map(|r| (r.name.clone(), r.fate)).collect();
+        false
+    });
+    assert!(matches!(result, Err(CreateError::Declined(_))));
+    assert_eq!(
+        first,
+        [
+            ("X.bsa".to_owned(), Some(Fate::Replaced)),
+            ("X - Textures.bsa".to_owned(), Some(Fate::ReplacedOrRemoved)),
+            ("X1.bsa".to_owned(), Some(Fate::ReplacedOrRemoved)),
+        ]
+    );
+
+    // The second question names an archive the run writes, so it is always replaced.
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    put(&fx, "X1.bsa", b"late");
+    let mut second = Vec::new();
+    let result = ask_with(&opts, TestHooks::default(), &mut |rows| {
+        if rows[0].name == "X.bsa" {
+            return true;
+        }
+        second = rows.iter().map(|r| (r.name.clone(), r.fate)).collect();
+        false
+    });
+    assert!(matches!(result, Err(CreateError::Declined(_))));
+    assert_eq!(second, [("X1.bsa".to_owned(), Some(Fate::Replaced))]);
+}
+
+#[test]
+fn refusal_rows_carry_no_fate() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\a.nif", b"input");
+    std::fs::create_dir_all(fx.dest.join("X.bsa")).unwrap();
+    match run(&fx.opts()) {
+        Err(CreateError::Foreign(rows)) => {
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert_eq!(rows[0].why, ForeignWhy::NotAFile);
+            assert_eq!(rows[0].fate, None);
+        }
+        other => panic!("want Foreign, got {other:?}"),
+    }
 }
 
 #[test]

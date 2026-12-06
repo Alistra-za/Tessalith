@@ -717,7 +717,11 @@ fn a_foreign_archive_is_exit_2_and_untouched() {
     let lines: Vec<_> = err.lines().collect();
     assert_eq!(lines.len(), 3, "{err}");
     assert_eq!(lines[0], "Not written: these archives are already there:");
-    let prefix = format!("  {} ({} B, ", theirs.display(), bytes.len());
+    let prefix = format!(
+        "  {} (will be replaced, {} B, ",
+        theirs.display(),
+        bytes.len()
+    );
     let time = lines[1]
         .strip_prefix(&prefix)
         .and_then(|line| line.strip_suffix(", not written by Tessalith)"))
@@ -813,8 +817,14 @@ fn a_rerun_needs_overwrite() {
     let rows: Vec<_> = decline.lines().collect();
     assert_eq!(rows.len(), 4, "{decline}");
     assert_eq!(rows[0], "Not written: these archives are already there:");
-    for (row, path) in rows[1..3].iter().zip([&main, &stale]) {
-        assert!(row.starts_with(&format!("  {} (", path.display())), "{row}");
+    for (row, (path, fate)) in rows[1..3].iter().zip([
+        (&main, "will be replaced, "),
+        (&stale, "will be replaced or removed, "),
+    ]) {
+        assert!(
+            row.starts_with(&format!("  {} ({fate}", path.display())),
+            "{row}"
+        );
         assert!(row.ends_with(", Tessalith wrote it)"), "{row}");
     }
     assert_eq!(
@@ -880,12 +890,18 @@ fn overwrite_prints_both_questions_before_the_results() {
         .collect();
     assert_eq!(rows.len(), 2, "{output}");
     assert!(
-        rows[0].starts_with(&format!("replacing or removing: {} (", main.display())),
+        rows[0].starts_with(&format!(
+            "replacing or removing: {} (will be replaced, ",
+            main.display()
+        )),
         "{output}"
     );
     assert!(rows[0].ends_with(", not written by Tessalith)"), "{output}");
     assert!(
-        rows[1].starts_with(&format!("replacing or removing: {} (", numbered.display())),
+        rows[1].starts_with(&format!(
+            "replacing or removing: {} (will be replaced, ",
+            numbered.display()
+        )),
         "{output}"
     );
     assert!(
