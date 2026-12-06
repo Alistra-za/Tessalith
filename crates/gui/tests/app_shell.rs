@@ -1661,11 +1661,10 @@ fn archive_open(h: &mut app_harness::H, path: std::path::PathBuf) {
 fn held_extract(h: &mut app_harness::H, dest: std::path::PathBuf) -> std::sync::mpsc::Sender<()> {
     use sdc_gui::model::archives::Job;
     let (release, hold) = std::sync::mpsc::channel();
-    let ctx = h.ctx.clone();
     let a = &mut h.state_mut().archives;
     a.hold_after_first_file = Some(hold);
     a.extract_dest = Some(dest);
-    a.request_extract(&ctx, vfs::archive::Scope::All);
+    a.request_extract(vfs::archive::Scope::All);
     step_until(
         h,
         "the first count",
@@ -2065,76 +2064,79 @@ fn the_archives_open_folder_reaches_the_shell() {
 }
 
 #[test]
-fn the_header_offers_the_extract_folder_in_archives() {
+fn open_folder_when_done_asks_the_shell() {
+    use sdc_gui::model::archives::Job;
+    use sdc_gui::model::shell::ShellRequest;
+    let d = tempfile::tempdir().unwrap();
+    let dest = d.path().join("out");
+    let mut h = app_harness::plain_harness(model());
+    h.state_mut().shell_log = Some(vec![]);
+    archive_open(&mut h, small_archive(d.path()));
+    h.state_mut().archives.open_when_done = true;
+    drop(held_extract(&mut h, dest.clone()));
+    step_until(&mut h, "the extract", |a| {
+        matches!(a.archives.job, Job::Extracted { .. })
+    });
+    h.run_steps(2);
+    assert_eq!(h.state().shell_log, Some(vec![ShellRequest::Open(dest)]));
+    assert_eq!(h.state().archives.open_folder_request, None, "taken");
+}
+
+/// Archives has no Export control and no extract folder in the header: Extract and its destination are on the page.
+#[test]
+fn the_header_has_no_extract_or_export_control_in_archives() {
     use egui::accesskit::Role;
-    use sdc_gui::ui::header::EXTRACT_FOLDER_NAME;
     app_data();
     let d = tempfile::tempdir().unwrap();
     let mut h = app_harness::plain_harness(support::opened(d.path()));
     app_harness::settle(&mut h, 3);
-    let shown = |h: &app_harness::H| {
-        h.query_by_role_and_label(Role::Button, EXTRACT_FOLDER_NAME)
-            .is_some()
-    };
-    let exports = |h: &app_harness::H| {
+    let in_header = |h: &app_harness::H, what: &str| {
         let panel = support::panel(&h.ctx, "header");
-        h.query_all_by_label_contains("Export")
+        h.query_all_by_label_contains(what)
             .filter(|n| panel.contains_rect(n.rect()))
             .count()
     };
-    assert!(!shown(&h), "in Textures");
-    assert!(exports(&h) > 0, "premise: Textures has its export controls");
+    assert!(in_header(&h, "Export") > 0, "premise: Textures exports");
     enter_archives(&mut h);
     app_harness::settle(&mut h, 2);
-    assert!(shown(&h), "in Archives");
-    assert_eq!(exports(&h), 0, "no Export control in Archives");
-    header::set_meshes_view(&h.ctx, true);
-    app_harness::settle(&mut h, 2);
-    assert!(!shown(&h), "in Meshes");
+    assert_eq!(in_header(&h, "Export"), 0, "no Export control in Archives");
+    assert_eq!(in_header(&h, "xtract"), 0, "no extract control");
+    assert!(h
+        .query_by_role_and_label(Role::Button, "Choose the extract folder")
+        .is_none());
+    assert!(
+        in_header(&h, "Save") > 0 || h.state().model.root.is_none(),
+        "Save stays"
+    );
 }
-
-/// The extract button with a long folder: at 640 px nothing overlaps or runs off the window; at 1,055 px the header
-/// is one row. Its readable width is reserved as Export to ▾'s is: at 800 px the optional controls move to ⋯ before
-/// the folder is cut below its drive and last folder.
+/// The Extract row with a long folder: the destination button is cut, and nothing in the row overlaps or runs off the
+/// window.
 #[test]
-fn the_header_fits_the_extract_button() {
+fn the_extract_row_fits_a_long_folder() {
     use egui::accesskit::Role;
-    use sdc_gui::ui::header::EXTRACT_FOLDER_NAME;
     app_data();
-    for w in [640.0, 800.0, 1055.0] {
+    for w in [640.0, 1055.0] {
         let d = tempfile::tempdir().unwrap();
-        let mut h = app_harness::plain_harness(support::opened(d.path()));
+        let mut h = app_harness::plain_harness(model());
         h.set_size(egui::vec2(w, 800.0));
-        app_harness::settle(&mut h, 3);
-        enter_archives(&mut h);
+        archive_open(&mut h, small_archive(d.path()));
         h.state_mut().archives.extract_dest = Some(LONG_FOLDER.into());
         app_harness::settle(&mut h, 3);
-        let panel = support::panel(&h.ctx, "header");
-        let ws: Vec<(String, egui::Rect)> = h
-            .query_all_by_role(Role::Button)
-            .chain(h.query_all_by_role(Role::ComboBox))
-            .filter(|n| panel.contains_rect(n.rect()))
-            .map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect()))
-            .collect();
-        let button = support::widget(&h, Role::Button, EXTRACT_FOLDER_NAME);
-        let value = button.accesskit_node().value().unwrap_or_default();
-        // As Export to ▾: at least the drive and the whole last folder when they fit, else the last folder's tail.
-        let tail = if w >= 800.0 {
-            r"\Landscape textures at full resolution…"
-        } else {
-            "resolution…"
-        };
-        assert!(
-            value.starts_with("Extract to: ") && value.ends_with(tail),
-            "at {w}: {value}"
-        );
-        assert!(
-            value.contains('…') && value.len() < LONG_FOLDER.len(),
-            "at {w}: cut, {value}"
-        );
-        assert!(
-            ws.iter().any(|(l, _)| l == EXTRACT_FOLDER_NAME) && ws.iter().any(|(l, _)| l == "Save")
-        );
+        let name = format!("Extract destination: {LONG_FOLDER}");
+        let ws = [
+            (
+                "Extract",
+                support::widget(&h, Role::Button, "Extract all 5 files").rect(),
+            ),
+            (
+                "destination",
+                support::widget(&h, Role::Button, &name).rect(),
+            ),
+            (
+                "tick",
+                support::widget(&h, Role::CheckBox, "Open folder when done").rect(),
+            ),
+        ];
         for (i, (a, ra)) in ws.iter().enumerate() {
             assert!(
                 ra.right() <= w + 0.5,
@@ -2146,13 +2148,6 @@ fn the_header_fits_the_extract_button() {
                     "at {w}: {a} {ra:?} overlaps {b} {rb:?}"
                 );
             }
-        }
-        if w == 1055.0 {
-            let rows: std::collections::BTreeSet<i32> = ws
-                .iter()
-                .map(|(_, r)| r.center().y.round() as i32)
-                .collect();
-            assert_eq!(rows.len(), 1, "at {w}: {ws:?}");
         }
     }
 }

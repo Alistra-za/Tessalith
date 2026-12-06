@@ -960,10 +960,10 @@ fn a_large_archive_stays_cheap() {
 
 // ---- Extract (Task B3) ----
 
-use sdc_gui::model::archives::{PageTab, JOB_STOPPED};
+use sdc_gui::model::archives::{PageTab, EMPTY_ARCHIVE, FILTER_SHOWS_NOTHING, JOB_STOPPED};
 use sdc_gui::model::picker::{PickerBackend, PickerSpec, BUSY_HOVER};
 use sdc_gui::ui::archives::{CLOSE_QUESTION, STOPPING_HOVER};
-use sdc_gui::ui::header::{CHOOSE_EXTRACT_TEXT, EXTRACT_FOLDER_NAME};
+use sdc_gui::ui::archives::{DEST_NAME, OPEN_WHEN_DONE};
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use vfs::archive::{ExtractReport, Scope};
@@ -1060,16 +1060,53 @@ fn answered<S: Page>(h: &mut Harness<'static, S>) {
     wait(h, "the dialog's answer", |m| !m.picker.busy());
 }
 
+/// Task 1's `bsa/clean.bsa`: 7 files, the textures LZ4, the rest stored.
+fn clean7(fx: &Fx) -> PathBuf {
+    let files: [(&str, &str, usize); 7] = [
+        ("meshes\\arch", "wall.nif", 3100),
+        ("textures\\arch", "wall.dds", 44_000),
+        ("textures\\arch", "wall_n.dds", 44_000),
+        ("textures\\plants", "fern.dds", 22_000),
+        ("scripts", "a.pex", 700),
+        ("scripts", "b.pex", 900),
+        ("interface", "menu.swf", 1200),
+    ];
+    let data: Vec<Vec<u8>> = files
+        .iter()
+        .enumerate()
+        .map(|(i, (f, _, len))| {
+            if f.starts_with("textures") {
+                compressible(*len, i as u64 + 1)
+            } else {
+                noise(*len, i as u64 + 1)
+            }
+        })
+        .collect();
+    let recs: Vec<Rec> = files
+        .iter()
+        .zip(&data)
+        .map(|((f, n, _), d)| rec(f.as_bytes(), n.as_bytes(), d, f.starts_with("textures")))
+        .collect();
+    fx.put("clean.bsa", &build(&recs, true, false, 0x3))
+}
+
+/// The page's Extract button text, which the page also draws.
+fn extract_text(h: &H) -> String {
+    h.state().extract_label().to_string()
+}
+
 #[test]
 fn extract_all_writes_the_files_and_shows_the_summary() {
     let fx = Fx::new();
     let dest = fx.dir.path().join("out");
     let mut h = open_done(five(&fx));
-    let d = dialogs(h.state(), vec![Some(dest.clone())]);
-    h.get_by_role_and_label(Role::Button, "Extract all…")
+    let d = dialogs(h.state(), vec![]);
+    h.state_mut().extract_dest = Some(dest.clone());
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
         .click();
     wait(&mut h, "the extract", extracted);
-    assert_eq!(asked(&d), ["Extract to"]);
+    assert!(asked(&d).is_empty(), "Extract asks for no folder");
     let (r, cancelled) = result_of(h.state());
     assert_eq!(
         (
@@ -1097,7 +1134,61 @@ fn extract_all_writes_the_files_and_shows_the_summary() {
 }
 
 #[test]
-fn extract_folder_and_extract_selected_take_only_their_scope() {
+fn the_label_follows_the_scope() {
+    let fx = Fx::new();
+    let mut h = open_done(five(&fx));
+    let nifs = |h: &H| -> Vec<usize> {
+        let o = open_of(h);
+        o.rows()
+            .iter()
+            .copied()
+            .filter(|&i| o.archive.stored_name(i).ends_with(".nif"))
+            .collect()
+    };
+    assert_eq!(extract_text(&h), "Extract all 5 files");
+    assert_eq!(h.state().extract_scope(), Some(Scope::All));
+    // A tree folder.
+    h.get_by_role_and_label(Role::Button, "meshes\\a (3)")
+        .click();
+    h.run();
+    assert_eq!(extract_text(&h), "Extract a (3 files)");
+    assert_eq!(
+        h.state().extract_scope(),
+        Some(Scope::Folder("meshes\\a".into()))
+    );
+    h.get_by_role_and_label(Role::Button, "Extract a (3 files)");
+    // A filter beats the folder.
+    h.state_mut().set_filter(".nif".into());
+    h.run();
+    assert_eq!(extract_text(&h), "Extract 3 shown");
+    assert_eq!(h.state().extract_scope(), Some(Scope::Items(nifs(&h))));
+    // Selected rows beat the filter.
+    h.get_by_role_and_label(Role::Button, "meshes\\a\\one.nif")
+        .click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "meshes\\a\\two.nif")
+        .click_modifiers(Modifiers::COMMAND);
+    h.run();
+    assert_eq!(extract_text(&h), "Extract 2 files");
+    let picked: Vec<usize> = open_of(&h).selected.iter().copied().collect();
+    assert_eq!(h.state().extract_scope(), Some(Scope::Items(picked)));
+    h.get_by_role_and_label(Role::Button, "Extract 2 files");
+    // One selected row reads "file".
+    h.get_by_role_and_label(Role::Button, "meshes\\a\\two.nif")
+        .click_modifiers(Modifiers::COMMAND);
+    h.run();
+    assert_eq!(extract_text(&h), "Extract 1 file");
+    // Clearing the filter shows every row again: the label is the whole archive's.
+    h.state_mut().set_filter(String::new());
+    h.run();
+    assert_eq!(extract_text(&h), "Extract a (3 files)");
+    h.state_mut().select_folder(None);
+    h.run();
+    assert_eq!(extract_text(&h), "Extract all 5 files");
+}
+
+#[test]
+fn extract_takes_only_the_scope_the_button_says() {
     let fx = Fx::new();
     let path = five(&fx);
     let folder: BTreeSet<String> = [
@@ -1110,49 +1201,76 @@ fn extract_folder_and_extract_selected_take_only_their_scope() {
     let picked: BTreeSet<String> = ["meshes\\a\\two.nif", "textures\\t1.dds"]
         .map(String::from)
         .into();
-    for (button, want) in [("Extract folder…", folder), ("Extract selected…", picked)] {
-        let dest = fx.dir.path().join(button.replace('…', ""));
+    let shown: BTreeSet<String> = ["textures\\T2.DDS", "textures\\t1.dds"]
+        .map(String::from)
+        .into();
+    for (case, want) in [("folder", folder), ("selected", picked), ("shown", shown)] {
+        let dest = fx.dir.path().join(case);
         let mut h = open_done(path.clone());
-        dialogs(h.state(), vec![Some(dest.clone())]);
-        if button == "Extract folder…" {
-            h.get_by_role_and_label(Role::Button, "meshes\\a (3)")
-                .click();
-        } else {
-            h.get_by_role_and_label(Role::Button, "textures\\t1.dds")
-                .click();
-            h.run();
-            h.get_by_role_and_label(Role::Button, "meshes\\a\\two.nif")
-                .click_modifiers(Modifiers::COMMAND);
+        h.state_mut().extract_dest = Some(dest.clone());
+        match case {
+            "folder" => h
+                .get_by_role_and_label(Role::Button, "meshes\\a (3)")
+                .click(),
+            "selected" => {
+                h.get_by_role_and_label(Role::Button, "textures\\t1.dds")
+                    .click();
+                h.run();
+                h.get_by_role_and_label(Role::Button, "meshes\\a\\two.nif")
+                    .click_modifiers(Modifiers::COMMAND);
+            }
+            _ => h.state_mut().set_filter("textures".into()),
         }
         h.run();
-        h.get_by_role_and_label(Role::Button, button).click();
+        let label = extract_text(&h);
+        h.get_by_role_and_label(Role::Button, &label).click();
         wait(&mut h, "the extract", extracted);
-        assert_eq!(files_below(&dest), want, "{button}");
+        assert_eq!(files_below(&dest), want, "{label}");
     }
 }
 
 #[test]
-fn the_extract_buttons_say_why_they_are_off() {
-    let asks = ["Extract all…", "Extract folder…", "Extract selected…"];
-    let starts = ["Extract all", "Extract folder", "Extract selected"];
-    let mut h = harness(ArchivesModel::default());
-    h.run();
-    for b in asks {
-        assert_eq!(off(&h, b).as_deref(), Some("Open an archive first"), "{b}");
-    }
+fn an_empty_archive_has_nothing_to_extract() {
+    let fx = Fx::new();
+    let mut h = open_done(fx.put("empty.bsa", &build(&[], false, false, 0x1)));
+    assert_eq!(h.state().extract_scope(), None);
+    assert_eq!(off(&h, "Extract").as_deref(), Some(EMPTY_ARCHIVE));
+    h.get_by_label(EMPTY_ARCHIVE);
+    h.get_by_role_and_label(Role::Button, "Extract").click();
+    h.run_steps(3);
+    assert!(matches!(h.state().job, Job::Idle));
+    assert!(!fx.dir.path().join("empty extracted").exists());
+}
+
+#[test]
+fn a_filter_that_shows_nothing_turns_extract_off() {
     let fx = Fx::new();
     let mut h = open_done(five(&fx));
-    assert_eq!(off(&h, asks[0]), None);
-    assert_eq!(off(&h, asks[1]).as_deref(), Some("Select a folder first"));
-    assert_eq!(off(&h, asks[2]).as_deref(), Some("Select files first"));
+    h.state_mut().set_filter("zzzz".into());
+    h.run();
+    assert_eq!(extract_text(&h), "Extract");
+    assert_eq!(off(&h, "Extract").as_deref(), Some(FILTER_SHOWS_NOTHING));
+    h.get_by_label(FILTER_SHOWS_NOTHING);
+    // The empty filter shows rows again.
+    h.state_mut().set_filter(String::new());
+    h.run();
+    assert_eq!(off(&h, "Extract all 5 files"), None);
+}
+
+#[test]
+fn the_extract_button_says_why_it_is_off() {
+    let mut h = harness(ArchivesModel::default());
+    h.run();
+    assert_eq!(off(&h, "Extract").as_deref(), Some("Open an archive first"));
+    let fx = Fx::new();
+    let mut h = open_done(five(&fx));
+    assert_eq!(off(&h, "Extract all 5 files"), None);
     // A file dialog is open.
     let (_d, gate) = gated_dialogs(h.state(), vec![]);
     let ctx = h.ctx.clone();
     assert!(h.state().pick_extract_folder(&ctx));
     h.run();
-    for b in asks {
-        assert_eq!(off(&h, b).as_deref(), Some(BUSY_HOVER), "{b}");
-    }
+    assert_eq!(off(&h, "Extract all 5 files").as_deref(), Some(BUSY_HOVER));
     drop(gate);
     answered(&mut h);
     // A job runs.
@@ -1160,30 +1278,201 @@ fn the_extract_buttons_say_why_they_are_off() {
     h.state_mut().hold_after_first_file = Some(hold);
     h.state_mut().extract_dest = Some(fx.dir.path().join("out"));
     h.run();
-    h.get_by_role_and_label(Role::Button, starts[0]).click();
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .click();
     wait(
         &mut h,
         "the first file",
         |m| matches!(&m.job, Job::Extracting { progress, .. } if progress.files_done > 0),
     );
-    for b in starts {
-        assert_eq!(
-            off(&h, b).as_deref(),
-            Some("An archive job is running"),
-            "{b}"
-        );
-    }
+    assert_eq!(
+        off(&h, "Extract all 5 files").as_deref(),
+        Some("An archive job is running")
+    );
     drop(release);
     wait(&mut h, "the extract", extracted);
-    // A result shows: it gives no start button a reason, and Extract all is on.
-    for b in starts {
-        assert_ne!(
-            off(&h, b).as_deref(),
-            Some("Close the last result first"),
-            "{b}"
-        );
-    }
-    assert_eq!(off(&h, starts[0]), None);
+    // A result shows: it gives the button no reason, and Extract is on.
+    assert_eq!(off(&h, "Extract all 5 files"), None);
+}
+
+#[test]
+fn the_destination_follows_the_archive_until_chosen() {
+    let fx = Fx::new();
+    let mut h = open_done(five(&fx));
+    let first = fx.dir.path().join("five extracted");
+    assert_eq!(h.state().extract_dest_shown(), Some(first.clone()));
+    let name = |p: &std::path::Path| format!("{DEST_NAME}{}", p.display());
+    h.get_by_role_and_label(Role::Button, &name(&first));
+    let other = fx.put(
+        "other.bsa",
+        &build(&[rec(b"meshes", b"x.nif", b"x", false)], false, false, 0x1),
+    );
+    h.state_mut().open(other);
+    wait(&mut h, "the other archive", done);
+    let second = fx.dir.path().join("other extracted");
+    assert_eq!(h.state().extract_dest_shown(), Some(second.clone()));
+    h.get_by_role_and_label(Role::Button, &name(&second));
+    // A chosen folder stays across archives.
+    let chosen = fx.dir.path().join("Chosen folder");
+    let d = dialogs(h.state(), vec![Some(chosen.clone())]);
+    h.get_by_role_and_label(Role::Button, &name(&second))
+        .click();
+    wait(&mut h, "the folder", |m| m.extract_dest.is_some());
+    assert_eq!(asked(&d), ["Extract to"]);
+    assert_eq!(h.state().extract_dest_shown(), Some(chosen.clone()));
+    h.state_mut().open(five(&fx));
+    wait(&mut h, "five again", done);
+    assert_eq!(h.state().extract_dest_shown(), Some(chosen.clone()));
+    h.get_by_role_and_label(Role::Button, &name(&chosen));
+    // Extract writes there, with no further question.
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .click();
+    wait(&mut h, "the extract", extracted);
+    assert_eq!(asked(&d), ["Extract to"], "one dialog: the destination's");
+    assert_eq!(files_below(&chosen).len(), 5);
+    assert!(!first.exists(), "nothing beside the archive");
+}
+
+#[test]
+fn a_cancelled_destination_choice_changes_nothing() {
+    let fx = Fx::new();
+    let mut h = open_done(five(&fx));
+    let d = dialogs(h.state(), vec![]);
+    let beside = fx.dir.path().join("five extracted");
+    let name = |p: &std::path::Path| format!("{DEST_NAME}{}", p.display());
+    h.get_by_role_and_label(Role::Button, &name(&beside))
+        .click();
+    h.run_steps(1);
+    answered(&mut h);
+    assert_eq!(h.state().extract_dest, None);
+    assert_eq!(h.state().extract_dest_shown(), Some(beside));
+    // With a folder set, a cancelled choice keeps it.
+    let kept = fx.dir.path().join("kept");
+    h.state_mut().extract_dest = Some(kept.clone());
+    h.run();
+    h.get_by_role_and_label(Role::Button, &name(&kept)).click();
+    h.run_steps(1);
+    answered(&mut h);
+    assert_eq!(h.state().extract_dest.as_deref(), Some(kept.as_path()));
+    assert_eq!(asked(&d).len(), 2);
+    assert!(matches!(h.state().job, Job::Idle));
+}
+
+#[test]
+fn a_different_file_at_the_default_destination_is_listed_not_replaced() {
+    let fx = Fx::new();
+    let t1 = fx
+        .dir
+        .path()
+        .join("five extracted")
+        .join("textures")
+        .join("t1.dds");
+    std::fs::create_dir_all(t1.parent().unwrap()).unwrap();
+    std::fs::write(&t1, noise(300, 99)).unwrap();
+    let mut h = open_done(five(&fx));
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .click();
+    wait(&mut h, "the extract", extracted);
+    let (r, _) = result_of(h.state());
+    assert_eq!((r.written, r.replaced, r.not_written.len()), (4, 0, 1));
+    assert_eq!(std::fs::read(&t1).unwrap(), noise(300, 99), "kept");
+    h.get_by_label("Not written (1)");
+}
+/// One frame that types `text` into the focused Filter files box and clicks the button `label`, which the frame draws
+/// before the filter applies. `label` must name a button of the frame's old rows.
+fn type_and_click(h: &mut H, text: &str, label: &str) {
+    h.get_by_role_and_label(Role::TextInput, FILTER_NAME)
+        .focus();
+    h.run();
+    // An AccessKit click: a pointer press elsewhere would take the focus from the box before it reads the text.
+    h.input_mut().events.push(egui::Event::Text(text.into()));
+    h.get_by_role_and_label(Role::Button, label)
+        .click_accesskit();
+    h.step();
+}
+
+#[test]
+fn a_filter_edit_in_the_click_frame_drops_the_click() {
+    let fx = Fx::new();
+    let mut h = open_done(clean7(&fx));
+    assert_eq!(extract_text(&h), "Extract all 7 files");
+    // "d" narrows the 7 rows to the 3 .dds files.
+    type_and_click(&mut h, "d", "Extract all 7 files");
+    h.run_steps(3);
+    assert!(
+        matches!(h.state().job, Job::Idle),
+        "the click started a job"
+    );
+    assert!(
+        !fx.dir.path().join("clean extracted").exists(),
+        "nothing written"
+    );
+    assert_eq!(extract_text(&h), "Extract 3 shown");
+    h.get_by_role_and_label(Role::Button, "Extract 3 shown");
+}
+
+#[test]
+fn a_row_click_in_the_filter_frame_selects_nothing() {
+    let fx = Fx::new();
+    let mut h = open_done(clean7(&fx));
+    type_and_click(&mut h, ".dds", "scripts\\a.pex");
+    h.run();
+    assert!(
+        open_of(&h).selected.is_empty(),
+        "the hidden row is selected"
+    );
+    h.get_by_label_contains("3 files · 0 selected");
+    assert_eq!(extract_text(&h), "Extract 3 shown");
+    // A separate frame: Extract writes the 3 shown rows, and no a.pex.
+    h.get_by_role_and_label(Role::Button, "Extract 3 shown")
+        .click();
+    wait(&mut h, "the extract", extracted);
+    let shown: Vec<usize> = open_of(&h).rows().to_vec();
+    let Job::Extracted { request, .. } = &h.state().job else {
+        unreachable!("wait saw it end");
+    };
+    assert_eq!(request.scope, Scope::Items(shown));
+    let dest = fx.dir.path().join("clean extracted");
+    assert_eq!(request.dest, dest);
+    assert_eq!(
+        files_below(&dest),
+        [
+            "textures\\arch\\wall.dds",
+            "textures\\arch\\wall_n.dds",
+            "textures\\plants\\fern.dds"
+        ]
+        .map(String::from)
+        .into()
+    );
+}
+
+#[test]
+fn open_folder_when_done_is_asked_of_the_shell_once_an_extract_ends() {
+    let fx = Fx::new();
+    let mut h = open_done(five(&fx));
+    let dest = fx.dir.path().join("five extracted");
+    assert!(!h.state().open_when_done);
+    h.get_by_role_and_label(Role::CheckBox, OPEN_WHEN_DONE)
+        .click();
+    h.run();
+    assert!(h.state().open_when_done);
+    assert_eq!(h.state().open_folder_request, None, "not before it ends");
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .click();
+    wait(&mut h, "the extract", extracted);
+    assert_eq!(
+        h.state().open_folder_request.as_deref(),
+        Some(dest.as_path())
+    );
+    // Without the tick, an extract asks nothing.
+    h.state_mut().open_folder_request = None;
+    h.state_mut().open_when_done = false;
+    h.get_by_role_and_label(Role::Button, DISMISS_NAME).click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .click();
+    wait(&mut h, "the second extract", extracted);
+    assert_eq!(h.state().open_folder_request, None);
 }
 
 /// `five` extracted with `textures\t1.dds` already in `dest`, holding other bytes of the same length: the page shows
@@ -1195,7 +1484,8 @@ fn one_listed(fx: &Fx, dest: &std::path::Path) -> (H, PathBuf) {
     let mut h = open_done(five(fx));
     h.state_mut().extract_dest = Some(dest.to_path_buf());
     h.run();
-    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .click();
     wait(&mut h, "the extract", extracted);
     (h, t1)
 }
@@ -1324,50 +1614,44 @@ fn click_with_key<S>(h: &mut Harness<'static, S>, label: &str, key: Key, accessk
 fn write_buttons_ignore_enter_and_space() {
     let fx = Fx::new();
     let path = five(&fx);
-    for button in ["Extract all…", "Extract folder…", "Extract selected…"] {
-        let mut h = open_done(path.clone());
-        h.get_by_role_and_label(Role::Button, "meshes\\a (3)")
-            .click();
+    // Extract writes at once, so Enter or Space on the focused button leaves the folder absent and the job idle; an
+    // AccessKit click, and a click in a frame that also holds a key, write.
+    let button = "Extract all 5 files";
+    let mut h = open_done(path.clone());
+    let keyed = fx.dir.path().join("keyed");
+    h.state_mut().extract_dest = Some(keyed.clone());
+    h.run();
+    for key in [Key::Enter, Key::Space] {
+        h.get_by_role_and_label(Role::Button, button).focus();
         h.run();
-        h.get_by_role_and_label(Role::Button, "meshes\\a\\one.nif")
-            .click();
-        h.run();
-        let (d, gate) = gated_dialogs(h.state(), vec![]);
-        for key in [Key::Enter, Key::Space] {
-            h.get_by_role_and_label(Role::Button, button).focus();
-            h.run();
-            assert!(h.get_by_role_and_label(Role::Button, button).is_focused());
-            h.key_press(key);
-            h.run();
-            assert!(
-                !h.state().picker.busy(),
-                "{button}: {key:?} asked for a folder"
-            );
-        }
-        h.get_by_role_and_label(Role::Button, button)
-            .click_accesskit();
-        h.run();
-        assert!(h.state().picker.busy(), "{button}: an AccessKit click asks");
-        gate.send(()).unwrap();
-        answered(&mut h);
-        for (key, accesskit) in [(Key::Space, false), (Key::Enter, false), (Key::Space, true)] {
-            h.get_by_role_and_label(Role::Button, button).focus();
-            h.run();
-            click_with_key(&mut h, button, key, accesskit);
-            assert!(
-                h.state().picker.busy(),
-                "{button}: a click with {key:?} (AccessKit {accesskit}) asks"
-            );
-            gate.send(()).unwrap();
-            answered(&mut h);
-        }
-        assert_eq!(asked(&d).len(), 4, "{button}");
-        assert!(
-            matches!(h.state().job, Job::Idle),
-            "{button}: every answer was a cancel"
-        );
+        assert!(h.get_by_role_and_label(Role::Button, button).is_focused());
+        h.key_press(key);
+        h.run_steps(3);
+        assert!(!keyed.exists(), "{key:?} wrote a folder");
+        assert!(matches!(h.state().job, Job::Idle), "{key:?} started a job");
     }
-    // Overwrite: each case on a fresh result with one listed file.
+    h.get_by_role_and_label(Role::Button, button)
+        .click_accesskit();
+    wait(&mut h, "the extract", extracted);
+    assert_eq!(files_below(&keyed).len(), 5, "an AccessKit click writes");
+    for (case, (key, accesskit)) in [(Key::Space, false), (Key::Enter, false), (Key::Space, true)]
+        .into_iter()
+        .enumerate()
+    {
+        let dest = fx.dir.path().join(format!("keyed-click-{case}"));
+        let mut h = open_done(path.clone());
+        h.state_mut().extract_dest = Some(dest.clone());
+        h.run();
+        h.get_by_role_and_label(Role::Button, button).focus();
+        h.run();
+        click_with_key(&mut h, button, key, accesskit);
+        wait(&mut h, "the extract", extracted);
+        assert_eq!(
+            files_below(&dest).len(),
+            5,
+            "a click with {key:?} (AccessKit {accesskit}) writes"
+        );
+    } // Overwrite: each case on a fresh result with one listed file.
     for (case, key) in [Key::Enter, Key::Space].into_iter().enumerate() {
         let dest = fx.dir.path().join(format!("keys{case}"));
         let (mut h, t1) = one_listed(&fx, &dest);
@@ -1411,15 +1695,17 @@ fn write_buttons_ignore_enter_and_space() {
     let mut h = open_done(path);
     h.state_mut().extract_dest = Some(old.clone());
     h.run();
-    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .click();
     wait(&mut h, "the extract", extracted);
     h.state_mut().extract_dest = Some(fresh.clone());
     h.run();
     for key in [Key::Enter, Key::Space] {
-        h.get_by_role_and_label(Role::Button, "Extract all").focus();
+        h.get_by_role_and_label(Role::Button, "Extract all 5 files")
+            .focus();
         h.run();
         assert!(h
-            .get_by_role_and_label(Role::Button, "Extract all")
+            .get_by_role_and_label(Role::Button, "Extract all 5 files")
             .is_focused());
         h.key_press(key);
         h.run_steps(3);
@@ -1431,42 +1717,6 @@ fn write_buttons_ignore_enter_and_space() {
             !fresh.exists(),
             "{key:?}: nothing written to the new folder"
         );
-    }
-}
-
-/// A destination answer that outlived an open or a tab switch starts nothing and sets nothing.
-#[test]
-fn a_late_picker_answer_is_dropped() {
-    let fx = Fx::new();
-    let path = five(&fx);
-    let other = fx.put(
-        "other.bsa",
-        &build(&[rec(b"meshes", b"x.nif", b"x", false)], false, false, 0x1),
-    );
-    for cause in ["open", "tab"] {
-        let dest = fx.dir.path().join(format!("out-{cause}"));
-        let mut h = open_done(path.clone());
-        let (_d, gate) = gated_dialogs(h.state(), vec![Some(dest.clone())]);
-        h.get_by_role_and_label(Role::Button, "Extract all…")
-            .click();
-        h.run();
-        assert!(
-            h.state().picker.busy(),
-            "{cause}: premise, the dialog is open"
-        );
-        if cause == "open" {
-            h.state_mut().open(other.clone());
-            wait(&mut h, "the other archive", done);
-        } else {
-            h.state_mut().set_tab(PageTab::Create);
-            h.state_mut().set_tab(PageTab::Browse);
-        }
-        gate.send(()).unwrap();
-        answered(&mut h);
-        h.run_steps(3);
-        assert!(matches!(h.state().job, Job::Idle), "{cause}: no job");
-        assert_eq!(h.state().extract_dest, None, "{cause}: nothing remembered");
-        assert!(!dest.exists(), "{cause}: nothing written");
     }
 }
 
@@ -1501,7 +1751,8 @@ fn cancel_while_running_reports_what_was_written() {
         h.state_mut().hold_after_first_file = Some(hold);
         h.state_mut().extract_dest = Some(dest.clone());
         h.run();
-        h.get_by_role_and_label(Role::Button, "Extract all").click();
+        h.get_by_role_and_label(Role::Button, &format!("Extract all {n} files"))
+            .click();
         wait(
             &mut h,
             "the first count",
@@ -1546,7 +1797,8 @@ fn a_worker_that_ends_without_its_result() {
     h.state_mut().drop_result = true;
     h.state_mut().extract_dest = Some(fx.dir.path().join("out"));
     h.run();
-    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .click();
     wait(&mut h, "the end", extracted);
     match &h.state().job {
         Job::Extracted {
@@ -1569,7 +1821,8 @@ fn open_folder_asks_the_shell() {
     let mut h = open_done(five(&fx));
     h.state_mut().extract_dest = Some(dest.clone());
     h.run();
-    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .click();
     wait(&mut h, "the extract", extracted);
     assert_eq!(h.state().open_folder_request, None);
     h.get_by_role_and_label(Role::Button, "Open folder").click();
@@ -1602,7 +1855,8 @@ fn the_outcome_is_the_runs_report() {
     let mut h = open_done(p);
     h.state_mut().extract_dest = Some(dest.clone());
     h.run();
-    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    h.get_by_role_and_label(Role::Button, "Extract all 2 files")
+        .click();
     wait(&mut h, "the extract", extracted);
     h.get_by_label(&format!(
         "Extracted 1 file (2 B) to {} · 1 not written",
@@ -1620,164 +1874,6 @@ fn the_outcome_is_the_runs_report() {
     assert_eq!(std::fs::read(a.join("x.nif")).unwrap(), b"xx");
 }
 
-// ---- The extract folder in Export's place (owner, 2026-12-01) ----
-
-type Hh = Harness<'static, (sdc_gui::model::AppModel, ArchivesModel)>;
-
-/// The header and the page as the app's Archives branch draws them, with no project open.
-fn header_harness() -> Hh {
-    let m = sdc_gui::model::AppModel::new(
-        Default::default(),
-        None,
-        Arc::new(engine::session::Session::new().unwrap()),
-    );
-    Harness::builder()
-        .with_context_setup(|ctx| {
-            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
-        })
-        .with_size(egui::vec2(1400.0, 800.0))
-        .build_ui_state(
-            |ui, (m, a): &mut (sdc_gui::model::AppModel, ArchivesModel)| {
-                sdc_gui::ui::header::set_archives_view(ui.ctx(), true);
-                a.poll();
-                sdc_gui::ui::header::draw(ui, m, None, Some(&mut *a));
-                sdc_gui::ui::archives::show(ui, a)
-            },
-            (m, ArchivesModel::default()),
-        )
-}
-
-fn header_open(path: PathBuf) -> Hh {
-    let mut h = header_harness();
-    h.state_mut().1.open(path);
-    wait(&mut h, "the sizes", done);
-    h
-}
-
-/// What the header's extract folder button reads.
-fn folder_button(h: &Hh) -> String {
-    h.get_by_role_and_label(Role::Button, EXTRACT_FOLDER_NAME)
-        .accesskit_node()
-        .value()
-        .unwrap_or_default()
-}
-
-#[test]
-fn choosing_the_extract_folder_sets_it() {
-    let fx = Fx::new();
-    let dest = fx.dir.path().join("Chosen folder");
-    let mut h = header_open(five(&fx));
-    let d = dialogs(&h.state().1, vec![Some(dest.clone())]);
-    assert_eq!(folder_button(&h), CHOOSE_EXTRACT_TEXT);
-    h.get_by_role_and_label(Role::Button, EXTRACT_FOLDER_NAME)
-        .click();
-    wait(&mut h, "the folder", |m| m.extract_dest.is_some());
-    assert_eq!(h.state().1.extract_dest.as_deref(), Some(dest.as_path()));
-    let shown = folder_button(&h);
-    assert!(
-        shown.starts_with("Extract to: ") && shown.ends_with("Chosen folder…"),
-        "{shown}"
-    );
-    let node = h.get_by_role_and_label(Role::Button, EXTRACT_FOLDER_NAME);
-    assert_eq!(
-        node.accesskit_node().description(),
-        Some(dest.display().to_string())
-    );
-    h.get_by_role_and_label(Role::Button, "Extract all").click();
-    h.run_steps(1);
-    assert!(h.state().1.job_running(), "it starts at once");
-    wait(&mut h, "the extract", extracted);
-    assert_eq!(asked(&d), ["Extract to"], "one dialog: the header's");
-    assert_eq!(files_below(&dest).len(), 5);
-}
-
-#[test]
-fn the_first_extract_asks_once_and_remembers() {
-    let fx = Fx::new();
-    let dest = fx.dir.path().join("First answer");
-    let mut h = header_open(five(&fx));
-    let d = dialogs(&h.state().1, vec![Some(dest.clone())]);
-    h.get_by_role_and_label(Role::Button, "Extract all…")
-        .click();
-    wait(&mut h, "the extract", extracted);
-    assert_eq!(files_below(&dest).len(), 5);
-    assert!(
-        folder_button(&h).ends_with("First answer…"),
-        "{}",
-        folder_button(&h)
-    );
-    h.get_by_role_and_label(Role::Button, DISMISS_NAME).click();
-    h.run();
-    h.get_by_role_and_label(Role::Button, "meshes\\a (3)")
-        .click();
-    h.run();
-    h.get_by_role_and_label(Role::Button, "Extract folder")
-        .click();
-    h.run_steps(1);
-    assert!(h.state().1.job_running(), "the second extract asks nothing");
-    wait(&mut h, "the second extract", extracted);
-    assert_eq!(asked(&d), ["Extract to"]);
-    let (r, _) = result_of(&h.state().1);
-    assert_eq!(
-        (r.written, r.unchanged),
-        (0, 3),
-        "the folder's files, already there"
-    );
-}
-
-#[test]
-fn a_cancelled_folder_choice_changes_nothing() {
-    let fx = Fx::new();
-    let mut h = header_open(five(&fx));
-    let d = dialogs(&h.state().1, vec![]);
-    h.get_by_role_and_label(Role::Button, EXTRACT_FOLDER_NAME)
-        .click();
-    h.run_steps(1);
-    answered(&mut h);
-    assert_eq!(h.state().1.extract_dest, None);
-    assert_eq!(folder_button(&h), CHOOSE_EXTRACT_TEXT);
-    h.get_by_role_and_label(Role::Button, "Extract all…")
-        .click();
-    h.run_steps(1);
-    answered(&mut h);
-    h.run_steps(2);
-    assert!(
-        matches!(h.state().1.job, Job::Idle),
-        "a cancelled destination starts nothing"
-    );
-    assert_eq!(h.state().1.extract_dest, None);
-    // With a folder set, a cancelled choice keeps it.
-    let kept = fx.dir.path().join("kept");
-    h.state_mut().1.extract_dest = Some(kept.clone());
-    h.run();
-    h.get_by_role_and_label(Role::Button, EXTRACT_FOLDER_NAME)
-        .click();
-    h.run_steps(1);
-    answered(&mut h);
-    assert_eq!(h.state().1.extract_dest.as_deref(), Some(kept.as_path()));
-    assert_eq!(asked(&d).len(), 3);
-}
-
-#[test]
-fn the_extract_folder_outlives_another_archive() {
-    let fx = Fx::new();
-    let dest = fx.dir.path().join("Kept folder");
-    let mut h = header_open(five(&fx));
-    dialogs(&h.state().1, vec![Some(dest.clone())]);
-    h.get_by_role_and_label(Role::Button, EXTRACT_FOLDER_NAME)
-        .click();
-    wait(&mut h, "the folder", |m| m.extract_dest.is_some());
-    let other = fx.put(
-        "other.bsa",
-        &build(&[rec(b"meshes", b"x.nif", b"x", false)], false, false, 0x1),
-    );
-    h.state_mut().1.open(other);
-    wait(&mut h, "the other archive", done);
-    assert_eq!(h.state().1.extract_dest.as_deref(), Some(dest.as_path()));
-    assert!(folder_button(&h).ends_with("Kept folder…"));
-    h.get_by_role_and_label(Role::Button, "Extract all");
-}
-
 #[test]
 fn the_close_question_is_drawn_on_the_page() {
     let fx = Fx::new();
@@ -1786,7 +1882,8 @@ fn the_close_question_is_drawn_on_the_page() {
     h.state_mut().hold_after_first_file = Some(hold);
     h.state_mut().extract_dest = Some(fx.dir.path().join("out"));
     h.run();
-    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .click();
     wait(&mut h, "the first file", |m| m.job_running());
     assert!(h.state_mut().blocks_close());
     h.run();
@@ -1809,7 +1906,8 @@ fn a_close_while_stopping_takes_the_question_down() {
     h.state_mut().hold_after_first_file = Some(hold);
     h.state_mut().extract_dest = Some(fx.dir.path().join("out"));
     h.run();
-    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .click();
     wait(&mut h, "the first file", |m| m.job_running());
     assert!(h.state_mut().blocks_close());
     assert!(h.state().close_question, "premise: the first close asks");
@@ -2844,14 +2942,15 @@ fn a_create_result_does_not_block_extract() {
     let out = fx.dir.path().join("x-out");
     h.state_mut().extract_dest = Some(out.clone());
     h.run();
-    assert_eq!(off(&h, "Extract all"), None);
-    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    assert_eq!(off(&h, "Extract all 5 files"), None);
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .click();
     wait(&mut h, "the extract", extracted);
     assert_eq!(files_below(&out).len(), 5);
 }
 
 #[test]
-fn the_first_extract_folder_answer_starts_while_a_result_shows() {
+fn extract_with_a_result_showing_writes_beside_the_archive() {
     let fx = Fx::new();
     let input = my_mod(&fx);
     let (mut h, _dest) = create_tab(&fx, &input);
@@ -2860,13 +2959,14 @@ fn the_first_extract_folder_answer_starts_while_a_result_shows() {
     wait(&mut h, "the archive", done);
     h.state_mut().set_tab(PageTab::Browse);
     h.run();
-    let out = fx.dir.path().join("first-out");
-    dialogs(h.state(), vec![Some(out.clone())]);
-    h.get_by_role_and_label(Role::Button, "Extract all…")
+    let d = dialogs(h.state(), vec![]);
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
         .click();
     wait(&mut h, "the extract", extracted);
+    assert!(asked(&d).is_empty(), "Extract asks no folder");
+    let out = fx.dir.path().join("five extracted");
     assert_eq!(files_below(&out).len(), 5);
-    assert_eq!(h.state().extract_dest.as_deref(), Some(out.as_path()));
+    assert_eq!(h.state().extract_dest, None, "nothing was chosen");
 }
 
 #[test]
@@ -2876,11 +2976,13 @@ fn a_second_extract_replaces_the_first_result() {
     let (one, two) = (fx.dir.path().join("one"), fx.dir.path().join("two"));
     h.state_mut().extract_dest = Some(one.clone());
     h.run();
-    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .click();
     wait(&mut h, "the first extract", extracted);
     h.state_mut().extract_dest = Some(two.clone());
     h.run();
-    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .click();
     let into_two = {
         let two = two.clone();
         move |m: &ArchivesModel| matches!(&m.job, Job::Extracted { request, .. } if request.dest == two)
@@ -2898,18 +3000,20 @@ fn overwrite_rows_hold_extract_until_dismissed() {
     let fx = Fx::new();
     let dest = fx.dir.path().join("out");
     let (mut h, t1) = one_listed(&fx, &dest);
-    assert_eq!(off(&h, "Extract all").as_deref(), Some(OVERWRITE_FIRST));
+    assert_eq!(
+        off(&h, "Extract all 5 files").as_deref(),
+        Some(OVERWRITE_FIRST)
+    );
     h.get_by_label(OVERWRITE_FIRST);
     assert_eq!(h.state().extract_gate(), Some(OVERWRITE_FIRST));
     // A request that skips the button is held too: the result and its offer stay.
-    let ctx = h.ctx.clone();
-    h.state_mut().request_extract(&ctx, Scope::All);
+    h.state_mut().request_extract(Scope::All);
     h.run_steps(3);
     h.get_by_role_and_label(Role::Button, "Overwrite 1 file");
     assert_eq!(std::fs::read(&t1).unwrap(), noise(300, 99), "kept");
     h.get_by_role_and_label(Role::Button, DISMISS_NAME).click();
     h.run();
-    assert_eq!(off(&h, "Extract all"), None);
+    assert_eq!(off(&h, "Extract all 5 files"), None);
     assert!(h.query_by_label(OVERWRITE_FIRST).is_none());
 }
 
@@ -2957,7 +3061,8 @@ fn overwrite_uses_its_own_archive_after_another_opens() {
     let t1b = elsewhere.join("textures").join("t1.dds");
     std::fs::create_dir_all(t1b.parent().unwrap()).unwrap();
     std::fs::write(&t1b, noise(300, 98)).unwrap();
-    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    h.get_by_role_and_label(Role::Button, "Extract all 2 files")
+        .click();
     let into_elsewhere = {
         let elsewhere = elsewhere.clone();
         move |m: &ArchivesModel| matches!(&m.job, Job::Extracted { request, .. } if request.dest == elsewhere)
@@ -2984,7 +3089,7 @@ fn a_running_job_still_blocks_the_others() {
     h.state_mut().set_tab(PageTab::Browse);
     h.run();
     assert_eq!(
-        off(&h, "Extract all…").as_deref(),
+        off(&h, "Extract all 5 files").as_deref(),
         Some("An archive job is running")
     );
     drop(release);
@@ -2994,7 +3099,8 @@ fn a_running_job_still_blocks_the_others() {
     h.state_mut().hold_after_first_file = Some(hold);
     h.state_mut().extract_dest = Some(fx.dir.path().join("held-out"));
     h.run();
-    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .click();
     wait(
         &mut h,
         "the first file",
@@ -4418,7 +4524,8 @@ fn the_result_band_has_a_mark_a_headline_and_a_dismiss() {
         h.query_by_label_contains(" files in ").is_some(),
         "the facts line"
     );
-    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .click();
     wait(&mut h, "the extract", extracted);
     let headline = format!("Extracted 5 files (700 B) to {}", dest.display());
     h.get_by_label(&headline);
@@ -4449,7 +4556,8 @@ fn the_table_never_moves() {
     let dest = fx.dir.path().join("out");
     let mut h = many_listed(&fx, &dest, 120);
     let y0 = table_top(&h);
-    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    h.get_by_role_and_label(Role::Button, "Extract all 120 files")
+        .click();
     wait(&mut h, "the extract", extracted);
     // A result that offers rows opens its details at once.
     assert!(h.state().details_open());
@@ -4499,7 +4607,8 @@ fn the_table_never_moves() {
     h.state_mut().extract_dest = Some(dest);
     h.run();
     let y0 = table_top(&h);
-    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    h.get_by_role_and_label(Role::Button, "Extract all 2 files")
+        .click();
     wait(&mut h, "the extract", extracted);
     assert_eq!(h.state().offered(), 0);
     assert!(!h.state().details_open() && overlay_rect(&h).is_none());
@@ -4522,7 +4631,8 @@ fn a_running_job_shows_a_progress_bar_with_cancel_at_its_end() {
     h.state_mut().hold_after_first_file = Some(hold);
     h.state_mut().extract_dest = Some(fx.dir.path().join("out"));
     h.run();
-    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .click();
     wait(
         &mut h,
         "the first count",
@@ -4653,13 +4763,11 @@ fn no_hover_covers_the_button_it_names() {
     let fx = Fx::new();
     let dest = fx.dir.path().join("out");
     let (mut h, _) = one_listed(&fx, &dest);
-    for label in ["Extract all", "Extract folder", "Extract selected"] {
-        let b = h.get_by_role_and_label(Role::Button, label);
-        let node = b.accesskit_node();
-        let why = node.description().unwrap_or_default();
-        assert!(!why.contains("Close"), "{label}: {why}");
-        assert!(node.is_disabled(), "{label}: an offer holds Extract");
-    }
+    let b = h.get_by_role_and_label(Role::Button, "Extract all 5 files");
+    let node = b.accesskit_node();
+    let why = node.description().unwrap_or_default();
+    assert!(!why.contains("Close"), "Extract: {why}");
+    assert!(node.is_disabled(), "an offer holds Extract");
     h.get_by_label(OVERWRITE_FIRST);
     h.state_mut().dismiss_result();
     let (mut h, _dest) = create_tab(&fx, &my_mod(&fx));
@@ -4683,7 +4791,8 @@ fn marks_follow_the_outcome() {
     let mut h = open_done(five(&fx));
     h.state_mut().extract_dest = Some(fx.dir.path().join("clean"));
     h.run();
-    h.get_by_role_and_label(Role::Button, "Extract all").click();
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .click();
     wait(&mut h, "the extract", extracted);
     assert_eq!(mark(&h), Some(Mark::Done));
     // Partial: one file not written.

@@ -33,9 +33,7 @@ pub enum PickerPurpose {
     PackDest(u64),
     /// The Archives view: an archive to browse (Note IL4).
     ArchiveOpen,
-    /// The Archives view: where an Extract button's job writes, for the pick made as this generation.
-    ArchiveExtractDest(u64),
-    /// The Archives view: the header's extract folder.
+    /// The Archives view: the extract destination.
     ArchiveExtractFolder,
     /// The Create tab: the folder to pack, for the pick made as this generation.
     ArchiveCreateInput(u64),
@@ -468,7 +466,6 @@ impl AppModel {
             | PickerPurpose::ScanFolder
             | PickerPurpose::HdriFile
             | PickerPurpose::ArchiveOpen
-            | PickerPurpose::ArchiveExtractDest(_)
             | PickerPurpose::ArchiveExtractFolder
             | PickerPurpose::ArchiveCreateInput(_)
             | PickerPurpose::ArchiveCreateDest(_)

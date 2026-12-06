@@ -105,7 +105,7 @@ fn harness_sized(m: AppModel, size: egui::Vec2, meshes_view: bool) -> H {
                 sdc_gui::ui::header::set_meshes_view(ui.ctx(), meshes_view);
                 if meshes_view {
                     // K6: the app's Meshes branch (K3): the header, the bottom panel, then the view.
-                    sdc_gui::ui::header::draw(ui, m, Some(&mut *me), None);
+                    sdc_gui::ui::header::draw(ui, m, Some(&mut *me));
                     sdc_gui::ui::bottom::draw(ui, m, &mut s.drawer, false);
                     sdc_gui::ui::meshes::show(ui, me);
                 } else {

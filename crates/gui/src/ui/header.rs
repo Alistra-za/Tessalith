@@ -1,6 +1,6 @@
 //! The header (layout v2 A4): one row, Open ▾ · Undo · Redo | MO2… · Preset · Tools | the view tabs · Settings…, then
 //! Export to ▾ · Save · Export at the right edge; then the status line and banner. Drawn in every view (C7); Archives
-//! leaves out Open ▾ and every export control, and shows its extract folder where Export to ▾ is (Note IL4).
+//! leaves out Open ▾ and every export control (Note IL4).
 use super::meshes::UndoTarget;
 use crate::look::Combo036 as _;
 use crate::model::code_text::counted;
@@ -98,18 +98,16 @@ fn set_title(ctx: &egui::Context, title: String) {
     }
 }
 
-/// `archives`: the Archives view's model, whose extract folder the header shows there (Note IL4); `None` elsewhere.
 pub fn draw(
     ui: &mut egui::Ui,
     model: &mut AppModel,
     mut scan: Option<&mut crate::model::meshes::MeshesModel>,
-    archives: Option<&mut crate::model::archives::ArchivesModel>,
 ) {
     set_title(ui.ctx(), window_title(model));
     super::panel_ids::top(ui, "header").show(ui, |ui| {
         // AG126: the row wraps in a narrow window instead of drawing controls on top of each other. A group that is one
         // nested layout (a combo, a disabled scope) is moved whole by `fit`.
-        ui.horizontal_wrapped(|ui| row(ui, model, scan.as_deref_mut(), archives));
+        ui.horizontal_wrapped(|ui| row(ui, model, scan.as_deref_mut()));
     });
     // A header click can open Review in this frame. Freeze before the bottom panel paints its inventory.
     if let Some(review) = model
@@ -143,7 +141,6 @@ fn row(
     ui: &mut egui::Ui,
     model: &mut AppModel,
     mut scan: Option<&mut crate::model::meshes::MeshesModel>,
-    extract: Option<&mut crate::model::archives::ArchivesModel>,
 ) {
     // Save and Export's height from the start, so every control centres on one line (not lower after the taller tabs).
     ui.set_row_height(2.0 * ui.spacing().interact_size.y);
@@ -163,16 +160,6 @@ fn row(
     let separator = ui.separator().rect.width();
     let gap = ui.spacing().item_spacing.x;
     let end = measure_export_end(ui, model, edits);
-    let extract = extract.filter(|_| archives).map(|a| {
-        let dest = a.extract_dest.as_ref().map(|p| p.display().to_string());
-        let (give_way, min) = measure_extract_end(ui, dest.as_deref(), end.buttons_width);
-        ExtractEnd {
-            model: a,
-            dest,
-            give_way,
-            min,
-        }
-    });
     let preset = preset_text(model);
     let combo = (button_width(ui, &preset) + ui.spacing().icon_width + ui.spacing().icon_spacing)
         .max(ui.spacing().combo_width);
@@ -183,10 +170,10 @@ fn row(
             + view_tabs_width(ui)
             + button_width(ui, "Settings…")
             + gap
-            + match (&extract, archives) {
-                (Some(x), _) => x.give_way,
-                (None, true) => end.buttons_width,
-                (None, false) => end.give_way_width,
+            + if archives {
+                end.buttons_width
+            } else {
+                end.give_way_width
             },
         tools: if model.root.is_some() {
             button_width(ui, "Tools ▾") + gap
@@ -221,10 +208,7 @@ fn row(
     ui.separator();
     view_toggle(ui, model);
     settings_button(ui, model);
-    match extract {
-        Some(x) => extract_end(ui, model, end.buttons_width, x),
-        None => right_end(ui, model, edits, end, archives),
-    }
+    right_end(ui, model, edits, end, archives);
 }
 
 fn overflow_menu(
@@ -367,101 +351,6 @@ fn right_end(ui: &mut egui::Ui, model: &mut AppModel, edits: bool, end: ExportEn
     }
     if edits {
         export_button(ui, model, egui::vec2(EXPORT_WIDTH, h));
-    }
-}
-
-/// What the extract folder button reads with no folder chosen (Note IL4).
-pub const CHOOSE_EXTRACT_TEXT: &str = "Choose extract folder…";
-/// The extract folder button's accessible name, whatever it reads.
-pub const EXTRACT_FOLDER_NAME: &str = "Choose the extract folder";
-
-/// Archives' end of the row: the extract folder button where Export to ▾ is elsewhere, then Save.
-struct ExtractEnd<'a> {
-    model: &'a mut crate::model::archives::ArchivesModel,
-    dest: Option<String>,
-    /// Reserved as the export end's `give_way_width`: the narrower of the full and the readable folder, with Save.
-    give_way: f32,
-    /// The narrowest it is cut to before it wraps.
-    min: f32,
-}
-
-fn extract_text(folder: &str) -> String {
-    format!("Extract to: {folder}…")
-}
-
-/// The extract button's widths with `buttons` (Save) after it: (give way, min), as `measure_export_end` gives them.
-fn measure_extract_end(ui: &egui::Ui, dest: Option<&str>, buttons: f32) -> (f32, f32) {
-    let width = |f: &str| button_width(ui, &extract_text(f)) + buttons;
-    match dest {
-        None => {
-            let w = button_width(ui, CHOOSE_EXTRACT_TEXT) + buttons;
-            (w, w)
-        }
-        Some(p) => {
-            let give_way = width(p).min(width(&readable_path(p)));
-            (
-                give_way,
-                give_way.min(width(&elide_middle(cut_base(p), PATH_MIN_CHARS))),
-            )
-        }
-    }
-}
-
-/// The extract folder button and Save against the row's right edge; the folder is cut in the middle to fit, as Export
-/// to ▾ cuts its folder.
-fn extract_end(ui: &mut egui::Ui, model: &mut AppModel, buttons: f32, x: ExtractEnd<'_>) {
-    let h = 2.0 * ui.spacing().interact_size.y;
-    fit(ui, x.min);
-    ui.set_row_height(h);
-    let text = match x.dest.as_deref() {
-        None => CHOOSE_EXTRACT_TEXT.to_string(),
-        Some(p) if button_width(ui, &extract_text(p)) + buttons <= room(ui) => extract_text(p),
-        Some(p) => {
-            let base = cut_base(p);
-            let floor = if x.give_way <= room(ui) {
-                readable_path(p)
-            } else {
-                elide_middle(base, PATH_MIN_CHARS)
-            };
-            let stop = floor.chars().count();
-            let glyph = button_width(ui, "0") - 2.0 * ui.spacing().button_padding.x;
-            let fixed = button_width(ui, &extract_text("")) + buttons + ui.spacing().item_spacing.x;
-            let mut chars = ((room(ui) - fixed) / glyph).floor().max(0.0) as usize;
-            loop {
-                if chars <= stop {
-                    break extract_text(&floor);
-                }
-                let text = extract_text(&elide_middle(base, chars));
-                if button_width(ui, &text) + buttons <= room(ui) - 0.5 {
-                    break text;
-                }
-                chars -= 1;
-            }
-        }
-    };
-    push_right(ui, button_width(ui, &text) + buttons);
-    let busy = x.model.picker.busy();
-    let r = ui.add_enabled(!busy, egui::Button::new(text.as_str()));
-    let r = super::name_input(r, EXTRACT_FOLDER_NAME);
-    // Rule 3.4: the shown text is the value; the whole folder is the hover and the description.
-    ui.ctx().accesskit_node_builder(r.id, |b| b.set_value(text));
-    let r = if busy {
-        super::disabled_reason(r, picker::BUSY_HOVER)
-    } else {
-        let hover = x
-            .dest
-            .unwrap_or_else(|| "Choose where the Extract buttons write".to_string());
-        ui.ctx()
-            .accesskit_node_builder(r.id, |b| b.set_description(hover.as_str()));
-        r.on_hover_text(hover)
-    };
-    // Note FC5: a pointer or AccessKit click; Enter or Space on its focus does nothing.
-    if super::archives::write_click(ui, &r) {
-        x.model.pick_extract_folder(ui.ctx());
-    }
-    if model.root.is_some() {
-        let save_w = button_width(ui, "Save");
-        save_button(ui, model, egui::vec2(save_w, h));
     }
 }
 

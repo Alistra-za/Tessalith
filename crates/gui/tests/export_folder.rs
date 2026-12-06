@@ -350,7 +350,7 @@ fn undo_harness(dir: &std::path::Path) -> UndoH {
                 ui.ctx().data_mut(|d| {
                     d.insert_temp(eframe::egui::Id::unique("nif-undo-target"), target)
                 });
-                sdc_gui::ui::header::draw(ui, m, Some(&mut *me), None);
+                sdc_gui::ui::header::draw(ui, m, Some(&mut *me));
             },
             (fresh(dir), meshes, None),
         );

@@ -248,11 +248,11 @@ pub fn draw_with_scan(
     // The column sets it again if it draws; a hidden or collapsed column leaves Up and Down off.
     model.nav.cols = 0;
     if let Some(m) = scan {
-        header::draw(ui, model, Some(&mut *m), None);
+        header::draw(ui, model, Some(&mut *m));
         new_project_line(ui, model);
         scan_feedback(ui, m);
     } else {
-        header::draw(ui, model, None, None);
+        header::draw(ui, model, None);
         new_project_line(ui, model);
     }
     // A9: what is left under the header and the scan row, for windows that must not cover them.

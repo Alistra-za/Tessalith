@@ -662,12 +662,7 @@ impl eframe::App for SdcApp {
             // Note IL4: the shared header, the mod scan's row and MO2 question as in Textures (the header's MO2… is
             // here too), then the view; no bottom panel, no project line and no "no project" banner.
             crate::ui::actions::keys(&ctx, &mut self.model, self.state.drops.pending.is_some());
-            crate::ui::header::draw(
-                ui,
-                &mut self.model,
-                Some(&mut self.meshes),
-                Some(&mut self.archives),
-            );
+            crate::ui::header::draw(ui, &mut self.model, Some(&mut self.meshes));
             crate::ui::scan_feedback(ui, &mut self.meshes);
             crate::ui::archives::show(ui, &mut self.archives);
             // A Create the tab accepts: its rules go to `gui.toml` first, then the run starts.
@@ -686,7 +681,7 @@ impl eframe::App for SdcApp {
             // The Textures view reads its keys in `ui::draw_with_scan`.
             crate::ui::actions::keys(&ctx, &mut self.model, self.state.drops.pending.is_some());
             // C7: the one header in both views (MO2… framed with Mode), then the bottom panel (R7), then the view.
-            crate::ui::header::draw(ui, &mut self.model, Some(&mut self.meshes), None);
+            crate::ui::header::draw(ui, &mut self.model, Some(&mut self.meshes));
             crate::ui::new_project_line(ui, &mut self.model);
             if self.model.root.is_none() {
                 crate::ui::no_project_banner(ui, &mut self.model);

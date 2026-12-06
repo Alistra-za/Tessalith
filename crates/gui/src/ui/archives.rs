@@ -4,8 +4,7 @@
 use super::pack_dialog::{field_label, loose_rows, path_row, text_row};
 use crate::model::archives::{
     counted, created_text, ArchivesModel, Browse, CreateDraft, CreateFailure, Job, Mark, Opened,
-    PageTab, RuleRow, SizeCell, EXCEPTED, NO_FILES, NO_FOLDER, NO_INPUT, OVERWRITE_FIRST,
-    SIZE_LABEL,
+    PageTab, RuleRow, SizeCell, EXCEPTED, NO_INPUT, OVERWRITE_FIRST, SIZE_LABEL,
 };
 use crate::model::export::{fmt_duration, Pace};
 use crate::model::picker::BUSY_HOVER;
@@ -30,12 +29,10 @@ pub const UNKNOWN_HOVER: &str = "This file's size could not be read";
 pub const STOPPING_HOVER: &str = "The extract is already stopping";
 /// The close question, drawn on the page while the window's close waits for a job.
 pub const CLOSE_QUESTION: &str = "An archive job is still running.";
-/// The three Extract buttons: without an extract folder, then with one (no dialog, so no "…").
-pub const EXTRACT_BUTTONS: [(&str, &str); 3] = [
-    ("Extract all…", "Extract all"),
-    ("Extract folder…", "Extract folder"),
-    ("Extract selected…", "Extract selected"),
-];
+/// The destination button's accessible name is this and the folder.
+pub const DEST_NAME: &str = "Extract destination: ";
+/// The tick beside the destination.
+pub const OPEN_WHEN_DONE: &str = "Open folder when done";
 /// The inner tabs: what each shows and its accessible name (rule 8.4: the Create button is "Create").
 pub const TABS: [(PageTab, &str, &str); 2] = [
     (
@@ -104,7 +101,10 @@ enum Act {
     Pick,
     Folder(Option<usize>),
     Click(usize, bool, bool),
+    /// The Extract click, with the scope it was drawn with.
     Extract(Scope),
+    PickExtractDest,
+    OpenWhenDone(bool),
     Cancel,
     Overwrite,
     OpenFolder(std::path::PathBuf),
@@ -202,7 +202,11 @@ fn apply(ui: &egui::Ui, m: &mut ArchivesModel, act: Option<Act>) {
         }
         Some(Act::Folder(row)) => m.select_folder(row),
         Some(Act::Click(item, ctrl, shift)) => m.click_row(item, ctrl, shift),
-        Some(Act::Extract(scope)) => m.request_extract(ui.ctx(), scope),
+        Some(Act::Extract(scope)) => m.request_extract(scope),
+        Some(Act::PickExtractDest) => {
+            m.pick_extract_folder(ui.ctx());
+        }
+        Some(Act::OpenWhenDone(on)) => m.open_when_done = on,
         Some(Act::Cancel) => m.cancel_job(),
         Some(Act::Overwrite) => m.overwrite_listed(),
         Some(Act::OpenFolder(dest)) => m.open_folder_request = Some(dest),
@@ -228,7 +232,7 @@ fn apply(ui: &egui::Ui, m: &mut ArchivesModel, act: Option<Act>) {
     }
 }
 
-/// The heading and the inner tabs; in Browse and extract, Open archive… and the archive's path, the Extract buttons and
+/// The heading and the inner tabs; in Browse and extract, Open archive… and the archive's path, the Extract row and
 /// the status row; on Create, the running job's row and the other tab's result line; then the close question.
 fn bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
     ui.heading(HEADING);
@@ -264,7 +268,7 @@ fn bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
     }
 }
 
-/// Open archive… and the archive's path, the Extract buttons and the status row.
+/// Open archive… and the archive's path, the Extract row and the status row.
 fn browse_bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
     ui.horizontal(|ui| {
         if crate::model::picker::button(ui, &m.picker, egui::Button::new(OPEN_BUTTON)) {
@@ -285,53 +289,51 @@ fn browse_bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
             ui.add(egui::Label::new(text).truncate());
         }
     });
-    extract_buttons(ui, m, act);
+    extract_row(ui, m, act);
     let row = fixed_row(ui, |ui| status(ui, m, act));
     if matches!(m.job, Job::Extracted { .. }) && m.details_open() {
         details_overlay(ui, m, row);
     }
 }
 
-/// Extract all…, Extract folder… and Extract selected…: each on only when its picker answer (or, with an extract
-/// folder set, its click) would start a job; the reason on hover and as the AccessKit description.
-fn extract_buttons(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
-    let problem = m.extract_problem();
-    let open = match &m.browse {
-        Browse::Open(o) => Some(o),
-        _ => None,
-    };
-    let dest = m.extract_dest.is_some();
-    ui.horizontal(|ui| {
-        for (k, (asks, starts)) in EXTRACT_BUTTONS.into_iter().enumerate() {
-            let own = match (k, open) {
-                (1, Some(o)) if o.folder.is_none() => Some(NO_FOLDER),
-                (2, Some(o)) if o.selected.is_empty() => Some(NO_FILES),
-                _ => None,
-            };
-            let off = problem.or(own);
-            let r = ui.add_enabled(
-                off.is_none(),
-                egui::Button::new(if dest { starts } else { asks }),
-            );
-            let r = match off {
-                Some(why) => super::disabled_reason(r, why),
-                None => r,
-            };
-            if !write_click(ui, &r) {
-                continue;
+/// The one Extract button, "to", the destination button and the Open folder when done tick (Note IN8). The button's
+/// text is the scope it writes; it is off, with the reason beside it, when no file is shown.
+fn extract_row(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
+    let off = m.extract_problem();
+    ui.horizontal_wrapped(|ui| {
+        let r = ui.add_enabled(off.is_none(), egui::Button::new(m.extract_label()));
+        let r = match off {
+            Some(why) => super::disabled_reason(r, why),
+            None => r,
+        };
+        // Built on the click only: the scope is the page's state at that moment.
+        if write_click(ui, &r) {
+            *act = m.extract_scope().map(Act::Extract);
+        }
+        if let Some(why) = m.extract_no_files() {
+            ui.label(why);
+        }
+        if let Some(dest) = m.extract_dest_ref() {
+            ui.label("to");
+            let text = dest.to_string_lossy();
+            let b = egui::Button::new(text.as_ref()).truncate();
+            let busy = m.picker.busy();
+            let r = ui.add_enabled(!busy, b);
+            r.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, !busy, format!("{DEST_NAME}{text}"))
+            });
+            if r.on_disabled_hover_text(crate::model::picker::BUSY_HOVER)
+                .clicked()
+            {
+                *act = Some(Act::PickExtractDest);
             }
-            // Built on the click only: the scope is the page's state at that moment.
-            let scope = match (k, open) {
-                (0, _) => Some(Scope::All),
-                (1, Some(o)) => o.folder.map(|f| Scope::Folder(o.tree[f].path.clone())),
-                (2, Some(o)) => Some(Scope::Items(o.selected.iter().copied().collect())),
-                _ => None,
-            };
-            *act = scope.map(Act::Extract);
+        }
+        let mut when_done = m.open_when_done;
+        if ui.checkbox(&mut when_done, OPEN_WHEN_DONE).changed() {
+            *act = Some(Act::OpenWhenDone(when_done));
         }
     });
 }
-
 /// A row `interact_size.y` tall whatever it holds, so nothing under it moves when its content changes. Returns its rect.
 fn fixed_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) -> egui::Rect {
     let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);

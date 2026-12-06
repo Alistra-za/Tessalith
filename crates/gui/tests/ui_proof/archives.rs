@@ -143,10 +143,12 @@ fn the_hostile_archive_lists_every_refusal_with_its_reason() {
         "hostile.bsa to open with its sizes",
         |a| matches!(&a.browse, Browse::Open(o) if o.sizes_done),
     );
-    j.play(&[
-        r#"{"op":"pick","path":"out"}"#,
-        r#"{"op":"click","at":{"label":"Extract all…"}}"#,
-    ]);
+    let n = match &j.page().browse {
+        Browse::Open(o) => o.archive.items().len(),
+        _ => unreachable!("until saw it open"),
+    };
+    let click = format!(r#"{{"op":"click","at":{{"label":"Extract all {n} files"}}}}"#);
+    j.play(&[&click]);
     j.until("the extract to end", |a| {
         matches!(a.job, Job::Extracted { .. })
     });
@@ -192,7 +194,7 @@ fn the_hostile_archive_lists_every_refusal_with_its_reason() {
         .find(|n| n.stored == r"textures\dup\same.dds")
         .unwrap();
     assert_eq!(refused.item, same[1], "the second copy is the refused one");
-    let out = j.dir.path().join("out");
+    let out = j.dir.path().join("bsa").join("hostile extracted");
     assert!(out.join("textures").join("ok.dds").is_file());
     // `textures\..\..\up\evil2.txt` would land here, one level above `out`.
     assert!(!j.dir.path().join("up").exists());
@@ -268,4 +270,86 @@ fn the_archives_fixture_fills_create_and_opens_clean() {
     };
     assert_eq!(o.archive.items().len(), 7);
     assert!(j.dir.path().join("bsa").join("clean.bsa").is_file());
+}
+
+/// Every file below `dir`, relative to it, with `/` between the parts.
+fn files_below(dir: &std::path::Path) -> std::collections::BTreeSet<String> {
+    fn walk(
+        dir: &std::path::Path,
+        base: &std::path::Path,
+        out: &mut std::collections::BTreeSet<String>,
+    ) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, base, out);
+            } else {
+                let rel = p.strip_prefix(base).unwrap();
+                let parts: Vec<_> = rel
+                    .iter()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .collect();
+                out.insert(parts.join("/"));
+            }
+        }
+    }
+    let mut out = std::collections::BTreeSet::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+fn open_clean(j: &mut Journey) {
+    j.play(&[
+        r#"{"op":"click","at":{"label":"Archives view"}}"#,
+        r#"{"op":"pick","path":"bsa/clean.bsa"}"#,
+        r#"{"op":"click","at":{"label":"Open archive…"}}"#,
+    ]);
+    j.until(
+        "clean.bsa to open with its sizes",
+        |a| matches!(&a.browse, Browse::Open(o) if o.sizes_done),
+    );
+}
+
+#[test]
+fn a2_extract_takes_what_the_filter_shows() {
+    let mut j = Journey::start();
+    open_clean(&mut j);
+    j.play(&[
+        r#"{"op":"type","text":".dds","at":{"label":"Filter files"}}"#,
+        r#"{"op":"click","at":{"label":"Extract 3 shown"}}"#,
+    ]);
+    j.until("the extract to end", |a| {
+        matches!(a.job, Job::Extracted { .. })
+    });
+    let out = j.dir.path().join("bsa").join("clean extracted");
+    let want: std::collections::BTreeSet<String> = [
+        "textures/arch/wall.dds",
+        "textures/arch/wall_n.dds",
+        "textures/plants/fern.dds",
+    ]
+    .map(String::from)
+    .into();
+    assert_eq!(files_below(&out), want);
+}
+
+#[test]
+fn a2_a_filter_that_shows_nothing_extracts_nothing() {
+    use egui_kittest::kittest::Queryable;
+    let mut j = Journey::start();
+    open_clean(&mut j);
+    j.play(&[r#"{"op":"type","text":"zzzz","at":{"label":"Filter files"}}"#]);
+    j.h.run();
+    let button =
+        j.h.get_by_role_and_label(eframe::egui::accesskit::Role::Button, "Extract");
+    let node = egui_kittest::kittest::NodeT::accesskit_node(&button);
+    assert!(node.is_disabled(), "Extract is on");
+    j.h.get_by_label("The filter shows no files");
+    j.h.get_by_role_and_label(eframe::egui::accesskit::Role::Button, "Extract")
+        .click();
+    j.h.run_steps(3);
+    assert!(matches!(j.page().job, Job::Idle), "a job started");
+    assert!(
+        !j.dir.path().join("bsa").join("clean extracted").exists(),
+        "a folder was created"
+    );
 }

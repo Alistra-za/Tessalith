@@ -27,14 +27,15 @@ const SIZES_BLOCK: usize = 4096;
 pub const STOPPED: &str = "the archive could not be opened (the reader stopped)";
 /// The title of the Open archive… file dialog.
 pub const PICK_TITLE: &str = "Open a BSA archive";
-/// The title of the folder dialog of the Extract buttons and of the header's extract folder button.
+/// The title of the extract destination's folder dialog.
 pub const EXTRACT_TITLE: &str = "Extract to";
 /// What an extract worker that ended without its result leaves.
 pub const JOB_STOPPED: &str = "the extract stopped";
-/// Why the Extract buttons are off.
+/// Why the Extract button is off.
 pub const NO_ARCHIVE: &str = "Open an archive first";
-pub const NO_FOLDER: &str = "Select a folder first";
-pub const NO_FILES: &str = "Select files first";
+pub const FILTER_SHOWS_NOTHING: &str = "The filter shows no files";
+pub const FOLDER_HAS_NO_FILES: &str = "This folder has no files";
+pub const EMPTY_ARCHIVE: &str = "The archive has no files";
 pub const JOB_RUNNING: &str = "An archive job is running";
 pub const OVERWRITE_FIRST: &str = "Overwrite or dismiss the files listed below first.";
 /// What a create worker that ended without its result leaves.
@@ -894,7 +895,21 @@ pub struct Opened {
     selected_builds: u64,
     /// Where a Shift+click range starts.
     anchor: Option<usize>,
+    /// What the one Extract button writes and says, rebuilt when the selection, filter, folder or archive changes.
+    extract: ExtractPlan,
+    /// `<archive stem> extracted` beside the archive: where Extract writes until a folder is chosen.
+    default_dest: PathBuf,
 }
+
+/// The Extract button's scope, label and (when it has no scope) why it is off (Note IN8).
+struct ExtractPlan {
+    scope: Option<Scope>,
+    label: String,
+    why: &'static str,
+}
+
+/// The button's name while no archive is open.
+const EXTRACT_IDLE_LABEL: &str = "Extract";
 
 /// ASCII lower case with `/` read as `\` (Note BF), the form two archive names are compared in.
 fn game_path(s: &str) -> String {
@@ -1029,7 +1044,14 @@ impl Opened {
         let mut order: Vec<usize> = (0..items.len()).collect();
         order.sort_by(|&a, &b| keys[a].cmp(&keys[b]));
         let facts = facts_text(&archive, distinct);
-        Opened {
+        let mut name = archive
+            .path()
+            .file_stem()
+            .map(|s| s.to_os_string())
+            .unwrap_or_default();
+        name.push(" extracted");
+        let default_dest = archive.path().with_file_name(name);
+        let mut opened = Opened {
             sizes: vec![SizeCell::Pending; items.len()],
             sizes_done: items.is_empty(),
             folder: None,
@@ -1046,8 +1068,47 @@ impl Opened {
             selected_bytes: 0,
             selected_builds: 0,
             anchor: None,
+            extract: ExtractPlan {
+                scope: None,
+                label: String::new(),
+                why: EMPTY_ARCHIVE,
+            },
+            default_dest,
             archive,
-        }
+        };
+        opened.refresh_extract();
+        opened
+    }
+
+    /// The scope rule, first match wins: the selected rows, a non-empty filter's shown rows, the selected tree
+    /// folder, else the whole archive. No shown row, no scope.
+    fn refresh_extract(&mut self) {
+        let shown = self.rows.len();
+        let (scope, label, why) = if shown == 0 {
+            let why = if !self.filter.is_empty() {
+                FILTER_SHOWS_NOTHING
+            } else if self.folder.is_some() {
+                FOLDER_HAS_NO_FILES
+            } else {
+                EMPTY_ARCHIVE
+            };
+            (None, EXTRACT_IDLE_LABEL.to_string(), why)
+        } else if !self.selected.is_empty() {
+            let items = self.selected.iter().copied().collect();
+            let label = format!("Extract {}", plural(self.selected.len(), "file", "files"));
+            (Some(Scope::Items(items)), label, "")
+        } else if !self.filter.is_empty() {
+            let label = format!("Extract {} shown", super::thousands(shown));
+            (Some(Scope::Items(self.rows.clone())), label, "")
+        } else if let Some(f) = self.folder {
+            let row = &self.tree[f];
+            let label = format!("Extract {} ({})", row.label, plural(shown, "file", "files"));
+            (Some(Scope::Folder(row.path.clone())), label, "")
+        } else {
+            let label = format!("Extract all {}", plural(shown, "file", "files"));
+            (Some(Scope::All), label, "")
+        };
+        self.extract = ExtractPlan { scope, label, why };
     }
 
     /// The items shown, sorted by ASCII-lowercased stored name.
@@ -1101,6 +1162,7 @@ impl Opened {
         self.selected.clear();
         self.anchor = None;
         self.sum_selected();
+        self.refresh_extract();
     }
 
     fn sum_selected(&mut self) {
@@ -1195,13 +1257,14 @@ pub struct ArchivesModel {
     pub close_question: bool,
     /// Open folder: taken by `SdcApp::ui`, which hands it to the shell.
     pub open_folder_request: Option<PathBuf>,
-    /// Where the Extract buttons write once chosen: kept while the app runs, never saved.
+    /// Where Extract writes once a folder is chosen: kept while the app runs, never saved. `extract_dest_shown` is
+    /// the destination in force.
     pub extract_dest: Option<PathBuf>,
-    /// Moves on an open, a job start, `dismiss_result` and a tab switch, so a destination picked before any of them
-    /// starts nothing.
+    /// "Open folder when done": a finished extract asks the shell to open its destination. This session only.
+    pub open_when_done: bool,
+    /// Moves on an open, a job start, `dismiss_result` and a tab switch, so an answer picked before any of them adds
+    /// nothing.
     pick_generation: u64,
-    /// The Extract button's folder dialog waiting for its answer: its generation and its scope.
-    pending: Option<(u64, Scope)>,
     job_rx: Option<Receiver<JobMsg>>,
     /// Joined when the result arrives (its last statement sends it), so a close never cuts the worker short.
     worker: Option<JoinHandle<()>>,
@@ -1433,14 +1496,21 @@ impl ArchivesModel {
     }
 
     /// A click on the row of `item`: that row alone; with Ctrl it toggles; with Shift, the rows from the anchor to it.
+    /// A row the filter or folder no longer shows selects nothing, so the selection is always a subset of the rows.
     pub fn click_row(&mut self, item: usize, ctrl: bool, shift: bool) {
         let Browse::Open(o) = &mut self.browse else {
             return;
         };
         let at = |i: usize| o.rows.iter().position(|&r| r == i);
-        match (shift, o.anchor.and_then(at), at(item)) {
-            (true, Some(a), Some(b)) => {
-                o.selected = o.rows[a.min(b)..=a.max(b)].iter().copied().collect();
+        let Some(clicked) = at(item) else {
+            return;
+        };
+        match (shift, o.anchor.and_then(at)) {
+            (true, Some(a)) => {
+                o.selected = o.rows[a.min(clicked)..=a.max(clicked)]
+                    .iter()
+                    .copied()
+                    .collect();
             }
             _ if ctrl => {
                 if !o.selected.remove(&item) {
@@ -1454,6 +1524,7 @@ impl ArchivesModel {
             }
         }
         o.sum_selected();
+        o.refresh_extract();
     }
 
     /// Takes this frame's picker answers and worker messages; true when something changed. Runs every frame.
@@ -1465,7 +1536,6 @@ impl ArchivesModel {
             match (d.purpose, d.path) {
                 (PickerPurpose::ArchiveOpen, Some(p)) => self.open(p),
                 (PickerPurpose::ArchiveExtractFolder, Some(p)) => self.extract_dest = Some(p),
-                (PickerPurpose::ArchiveExtractDest(g), p) => self.dest_picked(g, p),
                 (PickerPurpose::ArchiveCreateInput(g), Some(p)) if self.create_pick_ok(g) => {
                     self.set_create_input(p)
                 }
@@ -1838,12 +1908,70 @@ impl ArchivesModel {
         self.survey = Some(SurveyEntry { key, state });
     }
 
-    /// Why the three Extract buttons are off, or `None`. Each button also needs its own scope.
+    /// Why the Extract button is off, or `None`: no archive, a job or dialog, an Overwrite offer, or no shown file.
     pub fn extract_problem(&self) -> Option<&'static str> {
-        if !matches!(self.browse, Browse::Open(_)) {
+        let Browse::Open(o) = &self.browse else {
             return Some(NO_ARCHIVE);
+        };
+        self.job_problem()
+            .or_else(|| self.extract_gate())
+            .or_else(|| o.extract.scope.is_none().then_some(o.extract.why))
+    }
+
+    /// Why no file can be extracted from the open archive as shown, or `None`.
+    pub fn extract_no_files(&self) -> Option<&'static str> {
+        match &self.browse {
+            Browse::Open(o) if o.extract.scope.is_none() => Some(o.extract.why),
+            _ => None,
         }
-        self.job_problem().or_else(|| self.extract_gate())
+    }
+
+    /// What Extract would write now (the scope rule, Note IN8); `None` with no archive or no shown file.
+    pub fn extract_scope(&self) -> Option<Scope> {
+        match &self.browse {
+            Browse::Open(o) => o.extract.scope.clone(),
+            _ => None,
+        }
+    }
+
+    /// The Extract button's text, built when the selection, filter, folder or archive changed.
+    pub fn extract_label(&self) -> &str {
+        match &self.browse {
+            Browse::Open(o) => &o.extract.label,
+            _ => EXTRACT_IDLE_LABEL,
+        }
+    }
+
+    /// Where Extract writes: the chosen folder, or else `<archive stem> extracted` beside the open archive.
+    pub fn extract_dest_ref(&self) -> Option<&std::path::Path> {
+        match (&self.extract_dest, &self.browse) {
+            (Some(p), _) => Some(p),
+            (None, Browse::Open(o)) => Some(&o.default_dest),
+            _ => None,
+        }
+    }
+
+    /// `extract_dest_ref`, owned.
+    pub fn extract_dest_shown(&self) -> Option<PathBuf> {
+        self.extract_dest_ref().map(PathBuf::from)
+    }
+
+    /// The destination button's folder dialog, started at the shown destination when it is a folder (checked on the
+    /// picker's thread). False when a dialog is open already.
+    pub fn pick_extract_folder(&self, ctx: &egui::Context) -> bool {
+        let spec = PickerSpec {
+            title: Some(EXTRACT_TITLE),
+            start_candidates: self
+                .extract_dest_ref()
+                .into_iter()
+                .flat_map(|p| [Some(p), p.parent()])
+                .flatten()
+                .map(PathBuf::from)
+                .collect(),
+            ..PickerSpec::folder()
+        };
+        self.picker
+            .request(ctx, PickerPurpose::ArchiveExtractFolder, None, spec)
     }
 
     /// `Some(OVERWRITE_FIRST)` while an extract result offers Overwrite rows: the next Extract waits for Overwrite or
@@ -2163,7 +2291,6 @@ impl ArchivesModel {
         self.kept = None;
         self.draft_id += 1;
         self.pick_generation += 1;
-        self.pending = None;
         self.exclude_pending = None;
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = cancel.clone();
@@ -2271,80 +2398,20 @@ impl ArchivesModel {
         self.open(path);
     }
 
-    /// An Extract button's click: with `extract_dest` set the job starts there at once, else the "Extract to" folder
-    /// dialog asks first.
-    pub fn request_extract(&mut self, ctx: &egui::Context, scope: Scope) {
-        if self.extract_problem().is_some() {
+    /// The Extract click: the job starts at once, writing to the shown destination. A click drawn with a scope the page
+    /// no longer has (a filter or selection edit landed in its frame) writes nothing.
+    pub fn request_extract(&mut self, scope: Scope) {
+        if self.extract_problem().is_some() || self.extract_scope().as_ref() != Some(&scope) {
             return;
         }
-        let Browse::Open(o) = &self.browse else {
+        let (Browse::Open(o), Some(dest)) = (&self.browse, self.extract_dest_shown()) else {
             return;
         };
-        match self.extract_dest.clone() {
-            Some(dest) => {
-                let request = ExtractRequest {
-                    archive: o.archive.clone(),
-                    dest,
-                    scope,
-                };
-                self.start_extract(request, Overwrite::No);
-            }
-            None => {
-                self.pick_extract_dest(ctx, scope);
-            }
-        }
-    }
-
-    /// The "Extract to" folder dialog for an extract of `scope`. False when a dialog is open already.
-    pub fn pick_extract_dest(&mut self, ctx: &egui::Context, scope: Scope) -> bool {
-        let g = self.pick_generation;
-        let spec = PickerSpec {
-            title: Some(EXTRACT_TITLE),
-            ..PickerSpec::folder()
-        };
-        let asked = self
-            .picker
-            .request(ctx, PickerPurpose::ArchiveExtractDest(g), None, spec);
-        if asked {
-            self.pending = Some((g, scope));
-        }
-        asked
-    }
-
-    /// The header's extract folder button: the "Extract to" folder dialog, started at `extract_dest` when it is a
-    /// folder (checked on the picker's thread). False when a dialog is open already.
-    pub fn pick_extract_folder(&self, ctx: &egui::Context) -> bool {
-        let spec = PickerSpec {
-            title: Some(EXTRACT_TITLE),
-            start_candidates: self.extract_dest.iter().cloned().collect(),
-            ..PickerSpec::folder()
-        };
-        self.picker
-            .request(ctx, PickerPurpose::ArchiveExtractFolder, None, spec)
-    }
-
-    /// The Extract buttons' folder answer: it starts the job it was asked for, and becomes `extract_dest`, only while
-    /// its generation is current; a cancel or a stale answer changes nothing.
-    fn dest_picked(&mut self, g: u64, path: Option<PathBuf>) {
-        let Some((asked, scope)) = self.pending.take() else {
-            return;
-        };
-        let (Some(dest), Browse::Open(o)) = (path, &self.browse) else {
-            return;
-        };
-        if g != asked
-            || asked != self.pick_generation
-            || !self.no_job_runs()
-            || self.extract_gate().is_some()
-        {
-            return;
-        }
         let request = ExtractRequest {
             archive: o.archive.clone(),
-            dest: dest.clone(),
+            dest,
             scope,
         };
-        self.extract_dest = Some(dest);
         self.start_extract(request, Overwrite::No);
     }
 
@@ -2354,7 +2421,6 @@ impl ArchivesModel {
             return;
         }
         self.pick_generation += 1;
-        self.pending = None;
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = cancel.clone();
         #[cfg(feature = "test-hooks")]
@@ -2645,6 +2711,9 @@ impl ArchivesModel {
         result: Result<ExtractReport, String>,
     ) {
         self.offered = result.as_ref().map_or(0, |r| r.approvals().0.len());
+        if self.open_when_done && result.is_ok() && !cancelled {
+            self.open_folder_request = Some(request.dest.clone());
+        }
         self.band = Some(extract_band(
             &request,
             done,

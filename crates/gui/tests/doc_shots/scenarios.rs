@@ -508,7 +508,6 @@ fn stonework(dir: &Path) -> H {
 /// two of its files selected, no result. It checks the text the steps name, so a drift fails the render (exit 2).
 fn archives_view(dir: &Path) -> Frame {
     use sdc_gui::model::archives::Browse;
-    use sdc_gui::ui::header::{CHOOSE_EXTRACT_TEXT, EXTRACT_FOLDER_NAME};
     let mut h = stonework(dir);
     let Browse::Open(o) = &h.state().archives.browse else {
         panic!("the archive did not open");
@@ -524,17 +523,19 @@ fn archives_view(dir: &Path) -> Frame {
     let a = &mut h.state_mut().archives;
     a.click_row(cobble, false, false);
     a.click_row(wall, true, false);
+    // A fixed folder, so the destination reads the same on every machine.
+    a.extract_dest = Some(PathBuf::from("D:\\Mods\\StoneWork\\extracted"));
     settle(&mut h, 6);
-    let header = h.get_by_label(EXTRACT_FOLDER_NAME);
-    assert_eq!(
-        header.accesskit_node().value().as_deref(),
-        Some(CHOOSE_EXTRACT_TEXT),
-        "the header button does not read {CHOOSE_EXTRACT_TEXT}"
+    // The wiki's own words, not the page's constants.
+    let button = h.get_by_label("Extract 2 files");
+    assert!(!button.accesskit_node().is_disabled(), "Extract is off");
+    h.get_by_label("Extract destination: D:\\Mods\\StoneWork\\extracted");
+    h.get_by_label("Open folder when done");
+    assert!(
+        h.query_by_label_contains("Choose the extract folder")
+            .is_none(),
+        "the header still has the extract folder button"
     );
-    for (label, _) in sdc_gui::ui::archives::EXTRACT_BUTTONS {
-        let b = h.get_by_label(label);
-        assert!(!b.accesskit_node().is_disabled(), "{label} is off");
-    }
     h.get_by_label("4 files · 2 selected (128.9 KiB)");
     // The `_n` files have the same sizes, so the footer alone cannot tell them from the intended rows.
     let Browse::Open(o) = &h.state().archives.browse else {

@@ -24,7 +24,7 @@ When the rejected value came from a GUI edit, that edit is the top **Undo** step
 
 - **Undo** and **Redo** go up to 200 steps (**Ctrl+Z**, **Ctrl+Y**). Hover either button for the step it will apply.
 - **MO2…** picks the scan source: [Mod scanning](Mod-Scanning.md). **Preset** picks the preset the folder converts with and saves it as `preset` in `sdc.toml`; its last entry, **Presets…**, opens the **Presets** tab: [Presets and targets](Presets-and-Targets.md).
-- **Textures**, **Meshes** and **Archives** switch the view. The header is the same in each, except that [Archives](#the-archives-view) has no **Open**, **Undo**, **Redo** or export controls and shows its extract folder where **Export to ▾** is. <!-- D:IL4 -->
+- **Textures**, **Meshes** and **Archives** switch the view. The header is the same in each, except that [Archives](#the-archives-view) has no **Open**, **Undo**, **Redo** or export controls. <!-- D:IL4 -->
 - **Settings…** opens the [Settings tab](#settings-tab), where the Mode is set.
 - **Save** (**Ctrl+S**) writes your project edits, including the value in the field you're typing in. A dot in the title means unsaved edits. Type and alpha choices you make or undo need a save even if the value matches disk. For a new project with settings to write, **Write project files now** saves them before the first export. <!-- D:JY6 --> The button beside **Save**: [Review and Export](GUI-Review-and-Export.md#the-export-button).
 
@@ -99,11 +99,11 @@ The pills *Undecided*, *Warnings*, *Failed* and *Not in a set* show how many tex
 1. Click **Open archive…**, or drop a `.bsa` on the window.
 2. Read the facts line: files, folders, size, **LZ4** or **not compressed**, flags.
 3. Click a folder in the tree to list it and everything below it, or type part of a path in the filter. Click a row to select it; **Ctrl** adds one, **Shift** a range. The footer counts the files and the selection's size.
-4. Click **Extract all…**, **Extract folder…** (the selected folder and below) or **Extract selected…**, then choose a folder.
+4. Click **Extract**; its text says what it writes at once: **Extract 3 files** (selected), **Extract 14 shown** (the filter), **Extract scripts (62 files)** (the clicked folder), else **Extract all 116 files**.
 
-![The Archives view with an archive open, the stone folder and two files selected, and the Extract buttons ready.](../img/gui/GUI-Main-Window/archives-view.png)
+![The Archives view, the stone folder and two files selected, and the Extract button ready.](../img/gui/GUI-Main-Window/archives-view.png)
 
-Tessalith remembers that folder until you quit; the header shows **Extract to: …** (before the first extract, **Choose extract folder…**), the buttons then write there at once, without the **…**, and the header button picks another. A grey button says why on hover. <!-- D:IL4 -->
+The files go to the path after **to**: `<archive name> extracted` beside the archive, or the folder you pick by clicking it (kept until you quit). **Open folder when done** opens it in Explorer. With no file shown, **Extract** is grey and says why. <!-- D:IL4,IN8 -->
 
 ### Reading the result
 
