@@ -124,7 +124,9 @@ extern "C" {
 // dispatcher's bc7e_compress_block_init fills only for the target it picks.
 #define SDC_BC7E_TARGET(t) \
     void bc7e_compress_block_init_##t(); \
-    void bc7e_compress_blocks_##t(uint32_t, uint64_t*, const uint32_t*, const ispc::bc7e_compress_block_params*);
+    void bc7e_compress_blocks_##t(uint32_t, uint64_t*, const uint32_t*, const ispc::bc7e_compress_block_params*); \
+    void bc7e_compress_blocks_weighted_##t(uint32_t, uint64_t*, const uint32_t*, const ispc::bc7e_compress_block_params*, \
+                                           const uint32_t*);
 SDC_BC7E_TARGET(sse2)
 SDC_BC7E_TARGET(avx2)
 
@@ -167,14 +169,26 @@ void sdc_init() {
 // `target` < 0 lets ISPC dispatch on the CPU; 0 forces the sse2 and 3 the avx2 code path (BC7 and BC6H alike). The
 // numbers are `IspcTarget`'s; 1 and 2 (sse4, avx) were dropped by Note JB and fall to the dispatcher. The caller
 // checks the CPU supports the target and never forces the one the dispatcher uses, so the per-target init below
-// never rewrites tables a dispatched encode is reading.
+// never rewrites tables a dispatched encode is reading. A null `w` encodes with `p`'s weights; otherwise `w` holds four
+// linear weights per block and the call goes to the per-block entry (bc7e-r1).
 static void bc7e_blocks_on(int target, uint32_t n, uint64_t* blocks, const uint32_t* px,
-                           const ispc::bc7e_compress_block_params* p) {
+                           const ispc::bc7e_compress_block_params* p, const uint32_t* w = nullptr) {
     static std::once_flag inited[4];
     switch (target) {
-    case 0: std::call_once(inited[0], bc7e_compress_block_init_sse2); bc7e_compress_blocks_sse2(n, blocks, px, p); break;
-    case 3: std::call_once(inited[3], bc7e_compress_block_init_avx2); bc7e_compress_blocks_avx2(n, blocks, px, p); break;
-    default: ispc::bc7e_compress_blocks(n, blocks, px, p); break;
+    case 0:
+        std::call_once(inited[0], bc7e_compress_block_init_sse2);
+        if (w) bc7e_compress_blocks_weighted_sse2(n, blocks, px, p, w);
+        else bc7e_compress_blocks_sse2(n, blocks, px, p);
+        break;
+    case 3:
+        std::call_once(inited[3], bc7e_compress_block_init_avx2);
+        if (w) bc7e_compress_blocks_weighted_avx2(n, blocks, px, p, w);
+        else bc7e_compress_blocks_avx2(n, blocks, px, p);
+        break;
+    default:
+        if (w) ispc::bc7e_compress_blocks_weighted(n, blocks, px, p, w);
+        else ispc::bc7e_compress_blocks(n, blocks, px, p);
+        break;
     }
 }
 
@@ -189,9 +203,7 @@ void sdc_bc7e_compress(uint32_t n, uint64_t* blocks, const uint32_t* px, int lev
 // then the patch-0002 flags endpoint_search and refine_partitions, a spare (13), the flat tolerance as f32 bits (14)
 // and the exact-constants channel mask (15) (patch 0005, Note LR). Every finite tolerance at or above 0 has a
 // non-negative bit pattern, so -1 still keeps the level's value.
-void sdc_bc7e_compress_tuned(uint32_t n, uint64_t* blocks, const uint32_t* px, int level, int perceptual, int exact,
-                             const int32_t* t, int target) {
-    ispc::bc7e_compress_block_params p = g_bc7[level][perceptual ? 1 : 0][exact ? 1 : 0];
+static void apply_tune(ispc::bc7e_compress_block_params& p, const int32_t* t) {
     if (t[0] >= 0) {
         p.m_opaque_settings.m_max_mode13_partitions_to_try = t[0];
         p.m_opaque_settings.m_max_mode0_partitions_to_try = t[0];
@@ -201,8 +213,6 @@ void sdc_bc7e_compress_tuned(uint32_t n, uint64_t* blocks, const uint32_t* px, i
     if (t[1] >= 0) p.m_uber_level = t[1];
     if (t[2] >= 0) p.m_refinement_passes = t[2];
     if (t[3] >= 0) p.m_pbit_search = t[3] != 0;
-    for (int c = 0; c < 4; c++)
-        if (t[4 + c] >= 0) p.m_weights[c] = t[4 + c];
     if (t[8] >= 0) {
         p.m_max_partitions_mode[1] = t[8];
         p.m_max_partitions_mode[3] = t[8];
@@ -215,7 +225,25 @@ void sdc_bc7e_compress_tuned(uint32_t n, uint64_t* blocks, const uint32_t* px, i
     if (t[14] >= 0) std::memcpy(&p.m_flat_tolerance, &t[14], 4);
     // The tune's mask is R, G and B; A (bit 3) stays the table's, so a tune never clears exact opaque.
     if (t[15] >= 0) p.m_exact_mask = (p.m_exact_mask & 8u) | static_cast<uint32_t>(t[15]);
+}
+
+void sdc_bc7e_compress_tuned(uint32_t n, uint64_t* blocks, const uint32_t* px, int level, int perceptual, int exact,
+                             const int32_t* t, int target) {
+    ispc::bc7e_compress_block_params p = g_bc7[level][perceptual ? 1 : 0][exact ? 1 : 0];
+    apply_tune(p, t);
+    for (int c = 0; c < 4; c++)
+        if (t[4 + c] >= 0) p.m_weights[c] = t[4 + c];
     bc7e_blocks_on(target, n, blocks, px, &p);
+}
+
+// sdc_bc7e_compress_tuned, linear, with one weight tuple per block (bc7e-r1): `w` holds 4 x n weights (R, G, B, A of
+// block 0, then block 1, ...), each 1 to 65535, which the kernel reads in place of the level's. Slots 4-7 of `t` are
+// not read.
+void sdc_bc7e_compress_weighted(uint32_t n, uint64_t* blocks, const uint32_t* px, int level, int exact,
+                                const int32_t* t, const uint32_t* w, int target) {
+    ispc::bc7e_compress_block_params p = g_bc7[level][0][exact ? 1 : 0];
+    apply_tune(p, t);
+    bc7e_blocks_on(target, n, blocks, px, &p, w);
 }
 
 // The level's flat tolerance (patch 0005 Q2t), so a test can pin the Rust constants against the kernel's default.

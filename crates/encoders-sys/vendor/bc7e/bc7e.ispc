@@ -43,6 +43,11 @@
 //   is compared at 1/16 and the partition estimators cast 16 times their float error, which writes exactly the bytes
 //   of the weights x16 (Task 6m2's decomposition); the weights themselves and perceptual calls are unchanged.
 // Patch 0005 changes BC7 bytes. The 0001 and 0002 byte-identity statements are in ../README-VENDOR.md (BC7 patch history).
+// Tessalith bc7e-r1 (2026-12-05): per-block weights. color_cell_compressor_params::m_weights is per lane, and the
+// export bc7e_compress_blocks_weighted takes four linear weights per block, which each lane loads once before it
+// encodes its block. The partition estimators read the lane's weights, and the weight tests of WP, Q3 and the two
+// estimators branch per lane. bc7e_compress_blocks gives every lane the call's weights and writes the bytes it wrote
+// before (../README-VENDOR.md, BC7 patch history). Changes are marked "bc7e-r1".
 // bc7e.ispc - Fast high quality SIMD BC7 encoder
 // Copyright (C) 2018-2020 Binomial LLC, All rights reserved. Apache 2.0 license - see LICENSE.
 // Typically compiled as: ispc -g -O2 "%(Filename).ispc" -o "$(TargetDir)%(Filename).obj" -h "$(ProjectDir)%(Filename)_ispc.h" --target=sse2,sse4,avx,avx2 --opt=fast-math --opt=disable-assertions
@@ -912,7 +917,7 @@ struct color_cell_compressor_params
 	const uint32_t *uniform m_pSelector_weights;
 	const vec4F *uniform m_pSelector_weightsx;
 	uniform uint32_t m_comp_bits;
-	uniform uint32_t m_weights[4];
+	varying uint32_t m_weights[4]; // bc7e-r1: per lane, so one call can weight each block
 	uniform bool m_has_alpha;
 	uniform bool m_has_pbits;
 	uniform bool m_endpoints_share_pbit;
@@ -1059,8 +1064,11 @@ static inline uint32_t xc_lost_channels(const uniform color_cell_compressor_para
 static const float pr_weight = (.5f / (1.0f - .2126f)) * (.5f / (1.0f - .2126f));
 static const float pb_weight = (.5f / (1.0f - .0722f)) * (.5f / (1.0f - .0722f));
 
-static inline uint64_t compute_color_distance_rgb(const varying color_quad_i * uniform pE1, const varying color_quad_i *uniform pE2, uniform bool perceptual, const uint32_t uniform weights[4])
+static inline uint64_t compute_color_distance_rgb(const varying color_quad_i * uniform pE1, const varying color_quad_i *uniform pE2, uniform bool perceptual, const varying uint32_t weights[4]) // bc7e-r1: the lane's weights
 {
+	// bc7e-r1: a weight is at most 65,535 (the mode 6/7 multipliers are 1), so int32 converts it to the float uint32 gave, in one instruction
+	const float w0 = (int32_t)weights[0], w1 = (int32_t)weights[1], w2 = (int32_t)weights[2];
+
 	if (perceptual)
 	{
 		const float l1 = pE1->m_c[0] * .2126f + pE1->m_c[1] * .7152f + pE1->m_c[2] * .0722f;
@@ -1075,7 +1083,7 @@ static inline uint64_t compute_color_distance_rgb(const varying color_quad_i * u
 		float dcr = cr1 - cr2;
 		float dcb = cb1 - cb2;
 
-		return (int64_t)(weights[0] * (dl * dl) + weights[1] * pr_weight * (dcr * dcr) + weights[2] * pb_weight * (dcb * dcb));
+		return (int64_t)(w0 * (dl * dl) + w1 * pr_weight * (dcr * dcr) + w2 * pb_weight * (dcb * dcb));
 	}
 	else
 	{
@@ -1083,14 +1091,17 @@ static inline uint64_t compute_color_distance_rgb(const varying color_quad_i * u
 		float dg = (float)pE1->m_c[1] - (float)pE2->m_c[1];
 		float db = (float)pE1->m_c[2] - (float)pE2->m_c[2];
 		
-		return (int64_t)(weights[0] * dr * dr + weights[1] * dg * dg + weights[2] * db * db);
+		return (int64_t)(w0 * dr * dr + w1 * dg * dg + w2 * db * db);
 	}
 }
 
-static inline uint64_t compute_color_distance_rgba(const varying color_quad_i *uniform pE1, const varying color_quad_i *uniform pE2, uniform bool perceptual, const uint32_t uniform weights[4])
+static inline uint64_t compute_color_distance_rgba(const varying color_quad_i *uniform pE1, const varying color_quad_i *uniform pE2, uniform bool perceptual, const varying uint32_t weights[4]) // bc7e-r1: the lane's weights
 {
+	// bc7e-r1: through int32, as in compute_color_distance_rgb
+	const float w0 = (int32_t)weights[0], w1 = (int32_t)weights[1], w2 = (int32_t)weights[2], w3 = (int32_t)weights[3];
+
 	float da = (float)pE1->m_c[3] - (float)pE2->m_c[3];
-	float a_err = weights[3] * (da * da);
+	float a_err = w3 * (da * da);
 
 	if (perceptual)
 	{
@@ -1106,7 +1117,7 @@ static inline uint64_t compute_color_distance_rgba(const varying color_quad_i *u
 		float dcr = cr1 - cr2;
 		float dcb = cb1 - cb2;
 
-		return (int64_t)(weights[0] * (dl * dl) + weights[1] * pr_weight * (dcr * dcr) + weights[2] * pb_weight * (dcb * dcb) + a_err);
+		return (int64_t)(w0 * (dl * dl) + w1 * pr_weight * (dcr * dcr) + w2 * pb_weight * (dcb * dcb) + a_err);
 	}
 	else
 	{
@@ -1114,7 +1125,7 @@ static inline uint64_t compute_color_distance_rgba(const varying color_quad_i *u
 		float dg = (float)pE1->m_c[1] - (float)pE2->m_c[1];
 		float db = (float)pE1->m_c[2] - (float)pE2->m_c[2];
 		
-		return (int64_t)(weights[0] * dr * dr + weights[1] * dg * dg + weights[2] * db * db + a_err);
+		return (int64_t)(w0 * dr * dr + w1 * dg * dg + w2 * db * db + a_err);
 	}
 }
 
@@ -1383,7 +1394,7 @@ static uint64_t pack_mode6_to_one_color(const uniform color_cell_compressor_para
 
 	// sdc patch 0005 (WP): with unequal linear weights the p-bits are chosen by the weighted error (equal weights and
 	// perceptual: the table sum, unchanged)
-	const uniform bool wp_weighted = !pParams->m_perceptual && !((pParams->m_weights[0] == pParams->m_weights[1]) && (pParams->m_weights[0] == pParams->m_weights[2]) && (pParams->m_weights[0] == pParams->m_weights[3]));
+	const bool wp_weighted = !pParams->m_perceptual && !((pParams->m_weights[0] == pParams->m_weights[1]) && (pParams->m_weights[0] == pParams->m_weights[2]) && (pParams->m_weights[0] == pParams->m_weights[3])); // bc7e-r1: per lane
 	for (uniform uint32_t p = (pParams->m_force_pbit1 ? 3 : 0); p < 4; p++)
 	{
 		uniform uint32_t hi_p = p >> 1;
@@ -1391,7 +1402,7 @@ static uint64_t pack_mode6_to_one_color(const uniform color_cell_compressor_para
 #pragma ignore warning(perf)
 		uint32_t err = g_bc7_mode_6_optimal_endpoints[r][hi_p][lo_p].m_error + g_bc7_mode_6_optimal_endpoints[g][hi_p][lo_p].m_error + g_bc7_mode_6_optimal_endpoints[b][hi_p][lo_p].m_error + g_bc7_mode_6_optimal_endpoints[a][hi_p][lo_p].m_error;
 		// sdc patch 0005 (WP): each entry's m_error is its channel's squared decode error at the packer's selector
-		if (wp_weighted)
+		cif (wp_weighted) // bc7e-r1: cif, as in color_cell_compression_est
 #pragma ignore warning(perf)
 			err = pParams->m_weights[0] * g_bc7_mode_6_optimal_endpoints[r][hi_p][lo_p].m_error + pParams->m_weights[1] * g_bc7_mode_6_optimal_endpoints[g][hi_p][lo_p].m_error + pParams->m_weights[2] * g_bc7_mode_6_optimal_endpoints[b][hi_p][lo_p].m_error + pParams->m_weights[3] * g_bc7_mode_6_optimal_endpoints[a][hi_p][lo_p].m_error;
 		// sdc patch 0005 (XC): the p with the smallest penalty for the subset's flagged constants its entries miss (A3),
@@ -1466,7 +1477,7 @@ static uint64_t pack_mode7_to_one_color(const uniform color_cell_compressor_para
 
 	// sdc patch 0005 (WP): with unequal linear weights the p-bits are chosen by the weighted error (equal weights and
 	// perceptual: the table sum, unchanged)
-	const uniform bool wp_weighted = !pParams->m_perceptual && !((pParams->m_weights[0] == pParams->m_weights[1]) && (pParams->m_weights[0] == pParams->m_weights[2]) && (pParams->m_weights[0] == pParams->m_weights[3]));
+	const bool wp_weighted = !pParams->m_perceptual && !((pParams->m_weights[0] == pParams->m_weights[1]) && (pParams->m_weights[0] == pParams->m_weights[2]) && (pParams->m_weights[0] == pParams->m_weights[3])); // bc7e-r1: per lane
 	for (uniform uint32_t p = 0; p < 4; p++)
 	{
 		uniform uint32_t hi_p = p >> 1;
@@ -1474,7 +1485,7 @@ static uint64_t pack_mode7_to_one_color(const uniform color_cell_compressor_para
 #pragma ignore warning(perf)
 		uint32_t err = g_bc7_mode_7_optimal_endpoints[r][hi_p][lo_p].m_error + g_bc7_mode_7_optimal_endpoints[g][hi_p][lo_p].m_error + g_bc7_mode_7_optimal_endpoints[b][hi_p][lo_p].m_error + g_bc7_mode_7_optimal_endpoints[a][hi_p][lo_p].m_error;
 		// sdc patch 0005 (WP): each entry's m_error is its channel's squared decode error at the packer's selector
-		if (wp_weighted)
+		cif (wp_weighted) // bc7e-r1: cif, as in color_cell_compression_est
 #pragma ignore warning(perf)
 			err = pParams->m_weights[0] * g_bc7_mode_7_optimal_endpoints[r][hi_p][lo_p].m_error + pParams->m_weights[1] * g_bc7_mode_7_optimal_endpoints[g][hi_p][lo_p].m_error + pParams->m_weights[2] * g_bc7_mode_7_optimal_endpoints[b][hi_p][lo_p].m_error + pParams->m_weights[3] * g_bc7_mode_7_optimal_endpoints[a][hi_p][lo_p].m_error;
 		// sdc patch 0005 (XC): the p with the smallest penalty for the subset's flagged constants its entries miss (A3),
@@ -1577,10 +1588,11 @@ static uint64_t evaluate_solution(const varying color_quad_i *uniform pLow, cons
 
 	float total_errf = 0;
 
-	float wr = pParams->m_weights[0];
-	float wg = pParams->m_weights[1];
-	float wb = pParams->m_weights[2];
-	float wa = pParams->m_weights[3];
+	// bc7e-r1: through int32, as in compute_color_distance_rgb
+	float wr = (int32_t)pParams->m_weights[0];
+	float wg = (int32_t)pParams->m_weights[1];
+	float wb = (int32_t)pParams->m_weights[2];
+	float wa = (int32_t)pParams->m_weights[3];
 
 	color_quad_f weightedColors[16];
 	weightedColors[0].m_c[0] = actualMinColor.m_c[0];
@@ -1775,8 +1787,8 @@ static uint64_t evaluate_solution(const varying color_quad_i *uniform pLow, cons
 			// alpha
 			// sdc patch 0005 (Q3): with linear weights that are not all equal, the weighted branch below picks the
 			// index in the weighted metric; equal weights run the original branch, whose projection is then exact.
-			const uniform bool q3_weighted = !((pParams->m_weights[0] == pParams->m_weights[1]) && (pParams->m_weights[0] == pParams->m_weights[2]) && (pParams->m_weights[0] == pParams->m_weights[3]));
-			if ((N == 16) && !q3_weighted) // sdc patch 0005 (Q3)
+			const bool q3_weighted = !((pParams->m_weights[0] == pParams->m_weights[1]) && (pParams->m_weights[0] == pParams->m_weights[2]) && (pParams->m_weights[0] == pParams->m_weights[3])); // bc7e-r1: per lane
+			cif ((N == 16) && !q3_weighted) // sdc patch 0005 (Q3); bc7e-r1: cif, as in color_cell_compression_est
 			{
 				float lr = actualMinColor.m_c[0];
 				float lg = actualMinColor.m_c[1];
@@ -2940,11 +2952,12 @@ static uint64_t color_cell_compression_est(uniform uint32_t mode, const uniform 
 	float total_errf = 0;
 
 	// We don't handle perceptual very well here, but the difference is very slight (<.05 dB avg Luma PSNR across a large corpus) and the perf lost was high (2x slower).
-	if ((pParams->m_weights[0] != 1) || (pParams->m_weights[1] != 1) || (pParams->m_weights[2] != 1))
+	cif ((pParams->m_weights[0] != 1) || (pParams->m_weights[1] != 1) || (pParams->m_weights[2] != 1)) // bc7e-r1: per lane; cif runs a gang whose lanes agree (every bc7e_compress_blocks call) unmasked
 	{
-		float wr = pParams->m_weights[0];
-		float wg = pParams->m_weights[1];
-		float wb = pParams->m_weights[2];
+		// bc7e-r1: through int32, as in compute_color_distance_rgb
+		float wr = (int32_t)pParams->m_weights[0];
+		float wg = (int32_t)pParams->m_weights[1];
+		float wb = (int32_t)pParams->m_weights[2];
 
 		for (uniform uint32_t i = 0; i < num_pixels; i++)
 		{
@@ -3048,12 +3061,13 @@ static uint64_t color_cell_compression_est_mode7(uniform uint32_t mode, const un
 	float total_errf = 0;
 
 	// We don't handle perceptual very well here, but the difference is very slight (<.05 dB avg Luma PSNR across a large corpus) and the perf lost was high (2x slower).
-	if ( (!pParams->m_perceptual) && ((pParams->m_weights[0] != 1) || (pParams->m_weights[1] != 1) || (pParams->m_weights[2] != 1) || (pParams->m_weights[3] != 1)) )
+	cif ( (!pParams->m_perceptual) && ((pParams->m_weights[0] != 1) || (pParams->m_weights[1] != 1) || (pParams->m_weights[2] != 1) || (pParams->m_weights[3] != 1)) ) // bc7e-r1: per lane; cif runs a gang whose lanes agree (every bc7e_compress_blocks call) unmasked
 	{
-		float wr = pParams->m_weights[0];
-		float wg = pParams->m_weights[1];
-		float wb = pParams->m_weights[2];
-		float wa = pParams->m_weights[3];
+		// bc7e-r1: through int32, as in compute_color_distance_rgb
+		float wr = (int32_t)pParams->m_weights[0];
+		float wg = (int32_t)pParams->m_weights[1];
+		float wb = (int32_t)pParams->m_weights[2];
+		float wa = (int32_t)pParams->m_weights[3];
 
 		for (uniform uint32_t i = 0; i < num_pixels; i++)
 		{
@@ -3106,7 +3120,8 @@ static uint64_t color_cell_compression_est_mode7(uniform uint32_t mode, const un
 	return total_err;
 }
 
-static uint32_t estimate_partition(uniform uint32_t mode, const varying color_quad_i *uniform pPixels, const uniform bc7e_compress_block_params *uniform pComp_params)
+static uint32_t estimate_partition(uniform uint32_t mode, const varying color_quad_i *uniform pPixels, const uniform bc7e_compress_block_params *uniform pComp_params,
+	const varying uint32_t *uniform pWeights) // bc7e-r1: the lane's weights
 {
 	const uniform uint32_t total_subsets = g_bc7_num_subsets[mode];
 	uniform uint32_t total_partitions = minimumu(pComp_params->m_max_partitions_mode[mode], 1U << g_bc7_partition_bits[mode]);
@@ -3123,7 +3138,8 @@ static uint32_t estimate_partition(uniform uint32_t mode, const varying color_qu
 	params.m_pSelector_weights = (g_bc7_color_index_bitcount[mode] == 2) ? g_bc7_weights2 : g_bc7_weights3;
 	params.m_num_selector_weights = 1 << g_bc7_color_index_bitcount[mode];
 
-	memcpy(params.m_weights, pComp_params->m_weights, sizeof(params.m_weights));
+	for (uniform uint32_t c = 0; c < 4; c++) // bc7e-r1: the lane's weights
+		params.m_weights[c] = pWeights[c];
 	
 	if (mode >= 6)
 	{
@@ -3195,7 +3211,7 @@ struct solution
 };
 
 static uniform uint32_t estimate_partition_list(uniform uint32_t mode, const varying color_quad_i *uniform pPixels, const uniform bc7e_compress_block_params *uniform pComp_params, 
-	varying solution *uniform pSolutions, uniform int32_t max_solutions)
+	const varying uint32_t *uniform pWeights, varying solution *uniform pSolutions, uniform int32_t max_solutions) // bc7e-r1: the lane's weights
 {
 	const uniform int32_t orig_max_solutions = max_solutions;
 
@@ -3231,7 +3247,8 @@ static uniform uint32_t estimate_partition_list(uniform uint32_t mode, const var
 	params.m_pSelector_weights = (g_bc7_color_index_bitcount[mode] == 2) ? g_bc7_weights2 : g_bc7_weights3;
 	params.m_num_selector_weights = 1 << g_bc7_color_index_bitcount[mode];
 
-	memcpy(params.m_weights, pComp_params->m_weights, sizeof(params.m_weights));
+	for (uniform uint32_t c = 0; c < 4; c++) // bc7e-r1: the lane's weights
+		params.m_weights[c] = pWeights[c];
 
 	if (mode >= 6)
 	{
@@ -4117,7 +4134,7 @@ static void handle_alpha_block(void *varying pBlock, const varying color_quad_i 
 			if ((pComp_params->m_mode4_rotation_mask & (1 << rotation)) == 0)
 				continue;
 
-			memcpy(params4.m_weights, pParams->m_weights, sizeof(params4.m_weights));
+			for (uniform uint32_t c = 0; c < 4; c++) params4.m_weights[c] = pParams->m_weights[c]; // bc7e-r1: per lane
 			if (rotation)
 				swapu(&params4.m_weights[rotation - 1], &params4.m_weights[3]);
 							
@@ -4230,7 +4247,7 @@ static void handle_alpha_block(void *varying pBlock, const varying color_quad_i 
 			if ((pComp_params->m_mode5_rotation_mask & (1 << rotation)) == 0)
 				continue;
 
-			memcpy(params5.m_weights, pParams->m_weights, sizeof(params5.m_weights));
+			for (uniform uint32_t c = 0; c < 4; c++) params5.m_weights[c] = pParams->m_weights[c]; // bc7e-r1: per lane
 			if (rotation)
 				swapu(&params5.m_weights[rotation - 1], &params5.m_weights[3]);
 
@@ -4275,7 +4292,7 @@ static void handle_alpha_block(void *varying pBlock, const varying color_quad_i 
 	if (pComp_params->m_alpha_settings.m_use_mode7)
 	{
 		solution solutions[BC7E_MAX_PARTITIONS7];
-		uniform uint32_t num_solutions = estimate_partition_list(7, pPixels, pComp_params, solutions, pComp_params->m_alpha_settings.m_max_mode7_partitions_to_try);
+		uniform uint32_t num_solutions = estimate_partition_list(7, pPixels, pComp_params, pParams->m_weights, solutions, pComp_params->m_alpha_settings.m_max_mode7_partitions_to_try);
 
 		uniform color_cell_compressor_params params7 = *pParams;
 		
@@ -4497,12 +4514,12 @@ static void handle_opaque_block(void *varying pBlock, const varying color_quad_i
 	{
 		if (pComp_params->m_opaque_settings.m_max_mode13_partitions_to_try == 1)
 		{
-			solutions2[0].m_index = estimate_partition(1, pPixels, pComp_params);
+			solutions2[0].m_index = estimate_partition(1, pPixels, pComp_params, pParams->m_weights);
 			num_solutions2 = 1;
 		}
 		else
 		{
-			num_solutions2 = estimate_partition_list(1, pPixels, pComp_params, solutions2, pComp_params->m_opaque_settings.m_max_mode13_partitions_to_try);
+			num_solutions2 = estimate_partition_list(1, pPixels, pComp_params, pParams->m_weights, solutions2, pComp_params->m_opaque_settings.m_max_mode13_partitions_to_try);
 		}
 	}
 		
@@ -4675,12 +4692,12 @@ static void handle_opaque_block(void *varying pBlock, const varying color_quad_i
 		uniform uint32_t num_solutions3 = 0;
 		if (pComp_params->m_opaque_settings.m_max_mode0_partitions_to_try == 1)
 		{
-			solutions3[0].m_index = estimate_partition(0, pPixels, pComp_params);
+			solutions3[0].m_index = estimate_partition(0, pPixels, pComp_params, pParams->m_weights);
 			num_solutions3 = 1;
 		}
 		else
 		{
-			num_solutions3 = estimate_partition_list(0, pPixels, pComp_params, solutions3, pComp_params->m_opaque_settings.m_max_mode0_partitions_to_try);
+			num_solutions3 = estimate_partition_list(0, pPixels, pComp_params, pParams->m_weights, solutions3, pComp_params->m_opaque_settings.m_max_mode0_partitions_to_try);
 		}
 
 		pParams->m_pSelector_weights = g_bc7_weights3;
@@ -4947,7 +4964,7 @@ static void handle_opaque_block(void *varying pBlock, const varying color_quad_i
 			if ((pComp_params->m_mode5_rotation_mask & (1 << rotation)) == 0)
 				continue;
 
-			memcpy(params5.m_weights, pParams->m_weights, sizeof(params5.m_weights));
+			for (uniform uint32_t c = 0; c < 4; c++) params5.m_weights[c] = pParams->m_weights[c]; // bc7e-r1: per lane
 			if (rotation)
 				swapu(&params5.m_weights[rotation - 1], &params5.m_weights[3]);
 
@@ -4995,12 +5012,12 @@ static void handle_opaque_block(void *varying pBlock, const varying color_quad_i
 		uniform uint32_t num_solutions3 = 0;
 		if (pComp_params->m_opaque_settings.m_max_mode2_partitions_to_try == 1)
 		{
-			solutions3[0].m_index = estimate_partition(2, pPixels, pComp_params);
+			solutions3[0].m_index = estimate_partition(2, pPixels, pComp_params, pParams->m_weights);
 			num_solutions3 = 1;
 		}
 		else
 		{
-			num_solutions3 = estimate_partition_list(2, pPixels, pComp_params, solutions3, pComp_params->m_opaque_settings.m_max_mode2_partitions_to_try);
+			num_solutions3 = estimate_partition_list(2, pPixels, pComp_params, pParams->m_weights, solutions3, pComp_params->m_opaque_settings.m_max_mode2_partitions_to_try);
 		}
 
 		pParams->m_pSelector_weights = g_bc7_weights2;
@@ -5100,7 +5117,7 @@ static void handle_opaque_block(void *varying pBlock, const varying color_quad_i
 			if ((pComp_params->m_mode4_rotation_mask & (1 << rotation)) == 0)
 				continue;
 
-			memcpy(params4.m_weights, pParams->m_weights, sizeof(params4.m_weights));
+			for (uniform uint32_t c = 0; c < 4; c++) params4.m_weights[c] = pParams->m_weights[c]; // bc7e-r1: per lane
 			if (rotation)
 				swapu(&params4.m_weights[rotation - 1], &params4.m_weights[3]);
 							
@@ -5227,7 +5244,10 @@ static void handle_opaque_block_mode6(void *varying pBlock, const varying color_
 	encode_bc7_block_mode6(pBlock, &opt_results);
 }
 
-export void bc7e_compress_blocks(uniform uint32_t num_blocks, uniform uint64_t * uniform pBlocks, const uniform uint32_t * uniform pPixelsRGBA, const uniform bc7e_compress_block_params * uniform pComp_params)
+// bc7e-r1: the body of both exports. pBlockWeights NULL gives every lane pComp_params->m_weights; otherwise it holds
+// four linear weights per block, in block order, and each lane loads its block's once, before the block is encoded.
+static inline void bc7e_compress_blocks_impl(uniform uint32_t num_blocks, uniform uint64_t * uniform pBlocks, const uniform uint32_t * uniform pPixelsRGBA, const uniform bc7e_compress_block_params * uniform pComp_params,
+	const uniform uint32_t * uniform pBlockWeights)
 {
 	if (!g_codec_initialized)
 	{
@@ -5242,7 +5262,9 @@ export void bc7e_compress_blocks(uniform uint32_t num_blocks, uniform uint64_t *
 	uniform color_cell_compressor_params params;
 	color_cell_compressor_params_clear(&params);
 
-	memcpy(params.m_weights, pComp_params->m_weights, sizeof(params.m_weights));
+	if (pBlockWeights == NULL) // bc7e-r1
+		for (uniform uint32_t c = 0; c < 4; c++)
+			params.m_weights[c] = pComp_params->m_weights[c];
 
 	assert(pComp_params->m_mode4_rotation_mask != 0);
 	assert(pComp_params->m_mode4_index_mask != 0);
@@ -5251,6 +5273,13 @@ export void bc7e_compress_blocks(uniform uint32_t num_blocks, uniform uint64_t *
 	
 	foreach (block_index = 0 ... num_blocks)
 	{
+		if (pBlockWeights != NULL) // bc7e-r1: once per block
+		{
+			for (uniform uint32_t c = 0; c < 4; c++)
+#pragma ignore warning(perf)
+				params.m_weights[c] = pBlockWeights[block_index * 4 + c];
+		}
+
 		const uniform color_quad_u8 *varying pSrcPixels = &((const uniform color_quad_u8 *)(pPixelsRGBA))[block_index * 16];
 
 		varying color_quad_i temp_pixels[16];
@@ -5306,6 +5335,21 @@ export void bc7e_compress_blocks(uniform uint32_t num_blocks, uniform uint64_t *
 			}
 		}
 	}
+}
+
+export void bc7e_compress_blocks(uniform uint32_t num_blocks, uniform uint64_t * uniform pBlocks, const uniform uint32_t * uniform pPixelsRGBA, const uniform bc7e_compress_block_params * uniform pComp_params)
+{
+	bc7e_compress_blocks_impl(num_blocks, pBlocks, pPixelsRGBA, pComp_params, NULL);
+}
+
+// bc7e-r1: bc7e_compress_blocks with per-block linear weights: pBlockWeights holds 4 x num_blocks weights (R, G, B, A of
+// block 0, then block 1, ...), each 1 to 65535, which replace pComp_params->m_weights for their block. Linear calls only
+// (m_perceptual false). Block i encodes as a bc7e_compress_blocks call of that block alone with m_weights set to its
+// four weights.
+export void bc7e_compress_blocks_weighted(uniform uint32_t num_blocks, uniform uint64_t * uniform pBlocks, const uniform uint32_t * uniform pPixelsRGBA, const uniform bc7e_compress_block_params * uniform pComp_params,
+	const uniform uint32_t * uniform pBlockWeights)
+{
+	bc7e_compress_blocks_impl(num_blocks, pBlocks, pPixelsRGBA, pComp_params, pBlockWeights);
 }
 
 export void bc7e_compress_block_params_init(bc7e_compress_block_params * uniform p, uniform bool perceptual)

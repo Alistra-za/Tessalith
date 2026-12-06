@@ -14,6 +14,9 @@ mod gen;
 #[path = "support/pins.rs"]
 mod pins;
 
+#[path = "encode/a1.rs"]
+mod a1;
+
 use pins::{expect, Pins};
 
 fn profile(st: Subtype) -> Profile {
@@ -763,6 +766,7 @@ fn max_output_is_identical_for_any_thread_count() {
 fn cancellation_stops_the_level() {
     let ctx = EncodeCtx {
         cancel: Some(Arc::new(AtomicBool::new(true))),
+        a1: false,
     };
     let ldr = EncoderInput::Ldr(gradient(16, 16));
     assert!(encode_level(&ldr, 16, 16, &profile(Subtype::Diffuse), &ctx).is_err());
@@ -773,6 +777,7 @@ fn cancellation_stops_the_level() {
     );
     let idle = EncodeCtx {
         cancel: Some(Arc::new(AtomicBool::new(false))),
+        a1: false,
     };
     assert!(encode_level(&ldr, 16, 16, &profile(Subtype::Diffuse), &idle).is_ok());
 }

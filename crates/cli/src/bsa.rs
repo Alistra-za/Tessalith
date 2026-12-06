@@ -11,7 +11,7 @@ use vfs::archive::{
     archive_flags_text, create, extract, file_flags_text, Archive, CreateError, CreateOptions,
     ExtractError, ExtractOptions, ExtractReport, Mode, Overwrite, Scope, Why,
 };
-use vfs::pack::{default_name, ForeignFile, DEFAULT_MAX_SIZE};
+use vfs::pack::{default_name, too_big_needs, ForeignFile, PackError, DEFAULT_MAX_SIZE};
 use vfs::VfsError;
 
 macro_rules! out {
@@ -431,11 +431,16 @@ pub(crate) fn create_error_text(e: &CreateError) -> (i32, String) {
             text.push_str("\nrun again with --overwrite to replace or remove them");
             (2, text)
         }
-        CreateError::NothingToPack { loose, .. } => {
+        CreateError::NothingToPack {
+            loose, warnings, ..
+        } => {
             let mut text = format!("sdc: {}", shown(&e.to_string()));
             for l in loose {
                 let row = shown(&format!("{} ({})", l.rel.display(), l.reason));
                 let _ = write!(text, "\n  {row}");
+            }
+            for w in warnings {
+                let _ = write!(text, "\nsdc: warning: {}", shown(w));
             }
             (2, text)
         }
@@ -457,6 +462,21 @@ pub(crate) fn create_error_text(e: &CreateError) -> (i32, String) {
                 .collect::<Vec<_>>()
                 .join("\n");
             (code, text)
+        }
+        CreateError::Pack(PackError::TooBig { name, packed, .. }) => {
+            // A name is third-party input; any character a shell treats as syntax stays out of the pasteable text.
+            let plain = name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || " _-.\\/".contains(c));
+            let k = too_big_needs(name, *packed).div_ceil(1024);
+            let tail = if !plain {
+                "exclude that file with --exclude".to_string()
+            } else if name.contains(' ') {
+                format!("--exclude \"{name}\"")
+            } else {
+                format!("--exclude {name}")
+            };
+            (2, format!("{e}\nuse --max-size {k}K or more, or {tail}"))
         }
         CreateError::Pack(inner) => {
             let code = map_error(inner).0;

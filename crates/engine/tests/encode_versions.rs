@@ -558,6 +558,18 @@ fn coverage_fixture(dir: &Path) -> Vec<String> {
             "resize_relative_to=slot1",
         ],
     );
+    // Note NL: a smooth hemisphere bump of unit directions, RGB only, so an opaque `normal` (`alpha.policy = remove`)
+    // at Default: an admitted A1 route, pinned here only.
+    add(
+        "a1_tangent_n",
+        DynamicImage::ImageRgb8(ImageBuffer::from_fn(64, 64, |x, y| {
+            let (dx, dy) = ((f64::from(x) - 31.5) / 40.0, (f64::from(y) - 31.5) / 40.0);
+            let (nx, ny) = (0.6 * dx, 0.6 * dy);
+            let nz = (1.0 - nx * nx - ny * ny).sqrt();
+            Rgb([nx, ny, nz].map(|c| (127.5 + 127.5 * c).round() as u8))
+        })),
+        &["subtype=normal"],
+    );
     // Note FM30: a pack of two sizes. The 32x32 AO is enlarged to the roughness map's 64x64 (the `_rmaos` is BC7).
     let ramp = |w: u32| {
         DynamicImage::ImageRgb8(ImageBuffer::from_fn(w, w, |x, y| {
@@ -821,6 +833,32 @@ fn encode_inputs_are_pinned_or_their_type_was_bumped() {
             );
         }
     }
+    // Note NL: the A1 fixture resolves to the admitted (`normal`, `remove`, Default) cell under an ordinary pick.
+    let a1 = &records["textures/c/a1_tangent_n.dds"].raw;
+    assert_eq!(
+        (
+            &a1["profile"]["target"],
+            &a1["profile"]["subtype"],
+            &a1["profile"]["alpha"]["policy"],
+            &a1["profile"]["encoder"]["effort"],
+            &a1["encoders"]["bc7e_fixes"],
+        ),
+        (
+            &json!("cs"),
+            &json!("normal"),
+            &json!("remove"),
+            &json!("default"),
+            &json!("bc7e-r1-nm"),
+        ),
+        "{a1:#}"
+    );
+    assert!(
+        !matches!(
+            a1["shader"]["shader"].as_str(),
+            Some("landscape" | "pbr_landscape")
+        ),
+        "{a1:#}"
+    );
     let dims = |name: &str| {
         let p = &identity[&format!("cov/textures/c/{name}.dds")];
         (p["width"].as_u64(), p["height"].as_u64())
@@ -869,6 +907,7 @@ fn encode_inputs_are_pinned_or_their_type_was_bumped() {
         "npot_1000_bc1",
         "height_half",
         "relhalf_n",
+        "a1_tangent_n",
         "gray_r8",
         "opaque_rgb8",
         "wide_rgb8",
@@ -1213,6 +1252,19 @@ fn rdo_outputs_are_pinned_or_the_rdo_id_moved() {
             "{name}"
         );
         assert_eq!(record.raw.get("rdo").is_none(), no_level, "{name}");
+        // Note NL: the `normal` fixture keeps data alpha (alpha bytes 255 do not make it `remove`), so it is `n_spec`
+        // and stock, and its pin stays; the `rmaos` is a packed data map.
+        let route = |raw: &Value| {
+            (
+                raw["profile"]["alpha"]["policy"].clone(),
+                raw["encoders"]["bc7e_fixes"].clone(),
+            )
+        };
+        match name.as_str() {
+            "bc7_normal" => assert_eq!(route(&record.raw), (json!("data"), json!("bc7e-r1-std"))),
+            "bc7_rmaos" => assert_eq!(record.raw["encoders"]["bc7e_fixes"], "bc7e-r1-pdm"),
+            _ => {}
+        }
         let bytes = std::fs::read(path).unwrap();
         let dds = engine::dds::read_dds(&bytes).unwrap();
         if matches!(name.as_str(), "bc7_colour" | "bc7_colour_independent") {

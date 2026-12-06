@@ -615,12 +615,14 @@ Packs a folder of any files (meshes, textures, sounds, scripts, interface) into 
 | `<FOLDER>` | The folder to pack. Its sub-folders become the archives' folders, so put `meshes`, `textures` and the rest directly in it. |
 | `--out <dir>` | Where the archives go. Required. |
 | `--name <name>` | The base name of the archives. Default: the folder's name. |
-| `--max-size <size>` | The largest archive, in bytes or with `K`, `M` or `G` (a whole number: `1900M`). Default: 2115271393 (1.97 GiB). |
+| `--max-size <size>` | The largest archive, in bytes or with `K`, `M` or `G` (a whole number: `1900M`). Default: 2115271393 (1.97 GiB). A file Create would pack that can't fit on its own in an empty archive (the archive's overhead counts) stops the run (exit 2); the message gives `--max-size <k>K`, a size in KiB that fits, or `--exclude` for the file. <!-- D:IM6 --> |
 | `--uncompressed` | Store every file as it is instead of LZ4. |
 | `--loader-plugin` | Also write a blank `<Name>.esp` (a light plugin) that loads the archives. |
 | `--overwrite` | Allow Create to replace or remove existing archives. |
 | `--exclude <rule>` | Leave matching files out. Give it more than once. A rule is `*.psd` (a name, `*` and `?` as wildcards, matched on the file's name at any depth), `source\**` (a path below the folder; `**` stands for any number of folders) or one exact path. Upper and lower case are the same. |
 | `--except <rule>` | Pack matching files although an `--exclude` rule matches them. Give it more than once. |
+
+An `--exclude` rule that matches no file prints a warning, and so does an `--except` rule that keeps no excluded file. When Tessalith recognizes a likely cause, the warning adds a hint, for example that a folder needs `\**`. <!-- D:IM4 -->
 
 Files fill the archives in this order: everything that is not a texture first, then the textures, each in the byte order of its lowercase path. The first archive is `<Name>.bsa`. A texture that doesn't fit the open `<Name>.bsa` goes into `<Name> - Textures.bsa`, and a file that doesn't fit what is open starts `<Name>1.bsa`, then `<Name>1 - Textures.bsa`, `<Name>2.bsa` and so on. The numbered archives need a plugin of their own name to load, so Create writes `<Name>1.esp`, `<Name>2.esp` and so on; `--loader-plugin` adds `<Name>.esp` for the first ones.
 

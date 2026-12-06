@@ -16,6 +16,11 @@ Wrapper around the headless UI driver (crates/gui/tests/ui_drive, Note HM). Usag
                              dir\mechanical.json and dir\mechanical.md (Check | Rule | Detail | Where | Size | Seen | First frame); the rule is part of the dedupe key.
   -SelfTest                  -Collect on generated runs: one finding seen twice at one size, one other, the same finding at a
                              second size, and a `filter` finding from two oracles at a third size: expects 5 rows.
+
+Environment variables of the `archives` fixture, read by the driver's main only, and only for an `archives` run (Note IM1):
+  SDC_ARCHIVES_BSA           a folder of real .bsa files; each is copied into the fixture's bsa\ (the folder is only read).
+  SDC_ARCHIVES_CRAFTED       a folder path that does not exist yet; the driver creates it and fills it with the fixture's
+                             generated files for the CLI before the run, and fails when the folder already exists.
 #>
 [CmdletBinding()]
 param(

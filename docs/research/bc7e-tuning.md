@@ -1,6 +1,6 @@
 # BC7: bc7e tuning, the `max` level and alpha weights
 
-BC7 studies of Tessalith's encoder settings: whether bc7e has quality left above `veryslow` (2026-10-18, commit 65c6db00), which became the `max` level; [whether BC7 with a higher alpha weight can replace BC3](#bc7-alpha-weights-against-bc3-2026-10-21) for delicate alpha (2026-10-21, commit dbf54808), which became the *BC7 weighting* options; and bc7e patch 0005 (2026-11-23 to 2026-11-25): [its kernel fixes](#kernel-fixes-patch-0005-2026-11-25-note-lr), [the per-type flat tolerance and channel guard](#per-type-tuning-flat-tolerance-and-the-channel-guard-2026-11-23-note-lr), [×16 on colour and the alpha weights again](#x16-on-colour-and-the-alpha-weights-again-2026-11-24-note-lr) and [the estimators' precision](#estimator-precision-2026-11-23-note-lr). The encoder comparison they build on is [BCn encoders by format](encoder-benchmark.md#bc7).
+BC7 studies of Tessalith's encoder settings: whether bc7e has quality left above `veryslow` (2026-10-18, commit 65c6db00), which became the `max` level; [whether BC7 with a higher alpha weight can replace BC3](#bc7-alpha-weights-against-bc3-2026-10-21) for delicate alpha (2026-10-21, commit dbf54808), which became the *BC7 weighting* options; and bc7e patch 0005 (2026-11-23 to 2026-11-25): [its kernel fixes](#kernel-fixes-patch-0005-2026-11-25-note-lr), [the per-type flat tolerance and channel guard](#per-type-tuning-flat-tolerance-and-the-channel-guard-2026-11-23-note-lr), [×16 on colour and the alpha weights again](#x16-on-colour-and-the-alpha-weights-again-2026-11-24-note-lr) and [the estimators' precision](#estimator-precision-2026-11-23-note-lr); [per-block direction weights for normal maps](#direction-aware-weights-for-normal-maps-a1-2026-12-06-note-nl) (2026-12-05 and 06, Note NL) is the last section. The encoder comparison they build on is [BCn encoders by format](encoder-benchmark.md#bc7).
 
 Every table from Method to the alpha weights study measured bc7e before patch 0005. The patch 0005 sections measure the encoder Tessalith ships.
 
@@ -739,3 +739,107 @@ Measured 2026-11-23 with Task 3's harness, `veryslow`, both ISAs. Corpus and met
 - E-off (E with mode 0 off) matches C16 on barely more blocks than mode 0 off at ×1 does (0.2 to 1.3 points).
 - So the casts are not the whole of ×16 at the slower levels. The third measurement later found the other site, the uber threshold, which L16 scales too ([What changed](#what-changed)).
 - **The owner chose P2** (BC7-O6): ship the per-type settings and leave the casts. The kernel fix alone is a measured option not taken; L16 superseded the per-type ×16 with the direct form for every linear encode.
+
+## Direction-aware weights for normal maps (A1, 2026-12-06, Note NL)
+
+Measured 2026-12-05 and 06 on the tree before the weights landed (`d96b5b693`, the stock comparator; its kernel identifies as `0005-bc7e-fixes`) and the shipped chain after (`38afeaf35`). Quality is decoded angle against the source normal on an AMD Ryzen 7 9800X3D with AVX2 forced, which decides (A1-C4); AVX-512 is scored beside it and never gates. Timing is on the Linux test VM under Wine, as ratios of one process against another, never as seconds. Every number below is a `VERDICT` line from the scripts' own result files.
+
+The question: bc7e weighs a normal map's R, G and B error equally. Can it weigh each block's channels by how much that block's directions disagree on them, and keep the encode within 1.25× of today's time?
+
+### What a block's weights are
+
+Each texel's RGB is read as a signed direction, made unit length and summed over the 16 texels of the block. Channel `c` gets `q_c = max(5, 100 · (1 - m_c²))`, where `m_c` is the mean direction's component (integer arithmetic, so every CPU computes the same tuple). A channel the whole block agrees on, like the Z of a flat normal map, weighs 5; a channel the block's normals cancel on weighs 100. Alpha keeps `100 · N`, with N from an `alphaN` setting, else 1. Hand values: a flat `[128, 128, 255]` block gives `[100, 100, 5, 100]`, two opposite halves `[100, 100, 100, 100]`.
+
+Two variants were tried: this arithmetic mean, and the mean renormalised to unit length. The arithmetic mean passes `normal`; the renormalised sum fails its p99 gate, so only the arithmetic mean shipped.
+
+### Quality
+
+Lower is better; "dB" is 20·log10 of the pooled mean angle ratio, negative where the weights win. The gate is a strictly lower pooled mean angle and a p99 at most 0.10° above stock, on each cell.
+
+| Cell (AVX2) | Inputs | Mean angle stock → weights | dB | p99 stock → weights | Better / equal / worse |
+|---|---:|---|---:|---|---:|
+| `pbr_normal` Fast (L3) | 30 | 0.8656° → 0.8410° | -0.251 | 4.815° → 4.719° | 30 / 0 / 0 |
+| `pbr_normal` Default (L5) | 30 | | -0.281 | 4.713° → 4.605° | 30 / 0 / 0 |
+| `pbr_normal` Max (L7) | 30 | | -0.287 | 4.625° → 4.526° | 30 / 0 / 0 |
+| `bake_mid` Fast (L3) | 105 | 0.7132° → 0.6933° | -0.246 | 3.788° → 3.713° | 105 / 0 / 0 |
+| `bake_mid` Default (L5) | 105 | | -0.280 | 3.707° → 3.619° | 105 / 0 / 0 |
+| `bake_mid` Max (L7) | 105 | | -0.278 | 3.640° → 3.557° | 105 / 0 / 0 |
+| `coat_normal` Fast (L3) | 14 | 0.4561° → 0.4375° | -0.361 | 4.174° → 4.166° | 14 / 0 / 0 |
+| `coat_normal` Default (L5) | 14 | | -0.392 | 4.126° → 4.112° | 14 / 0 / 0 |
+| `coat_normal` Max (L7) | 14 | | -0.391 | 4.084° → 4.077° | 14 / 0 / 0 |
+| `normal` with alpha removed, Fast (L3) | 40 | 0.9645° → 0.9434° | -0.193 | 6.317° → 6.182° | 40 / 0 / 0 |
+| `normal` with alpha removed, Default (L5) | 40 | 0.9226° → 0.8990° | -0.225 | 6.087° → 5.952° | 40 / 0 / 0 |
+| `normal` with alpha removed, Max (L7) | 40 | 0.9040° → 0.8813° | -0.221 | 5.956° → 5.830° | 40 / 0 / 0 |
+
+AVX-512 reports the same picture where it was scored: `pbr_normal` L3 -0.251 dB, `bake_mid` L3 -0.246 dB, `coat_normal` L3 -0.362 dB, and `normal` with alpha removed -0.193, -0.226 and -0.221 dB at L3, L5 and L7, all 0 worse. L5 and L7 of `pbr_normal`, `bake_mid` and `coat_normal` were scored on AVX2 only.
+
+`bake_mid` is the owner-bake class that runs as `pbr_normal`; it passes every effort and admits `pbr_normal`. `normal` with alpha removed encodes in effect like `pbr_normal`, so the owner called its own measurement redundant (A1-C22) and kept it admitted. The three rows above are that measurement anyway: 40 normal maps with alpha forced to 255.
+
+The shipped Max against the other encoders on the bench's 100 normal maps: [Tessalith 3.4 at Max against the bench](encoder-benchmark.md#tessalith-34-at-max-against-the-bench-2026-12-06-note-nl).
+
+### Normal maps with specular in alpha stay stock
+
+`normal` with data alpha (`n_spec`) loses on all nine of its cells (three efforts at stock alpha, six alpha weights at Default): the angle gets worse on most files while alpha PSNR rises. Both tuple variants failed them.
+
+| `n_spec`, arithmetic mean | Fast | Default | Max |
+|---|---:|---:|---:|
+| Angle against stock | +0.043 dB | +0.068 dB | +0.073 dB |
+| Better / equal / worse | 5 / 0 / 25 | 3 / 0 / 27 | 3 / 0 / 27 |
+| Alpha PSNR | 35.21 → 35.63 | 35.49 → 35.93 | 35.58 → 36.01 |
+
+Positive dB is worse. `n_spec` keeps today's encode.
+
+**Tried and parked: a lower alpha weight (A1-C23).** On `n_spec`, an alpha weight near 68·N instead of 100·N (`ab_prop_arithmetic`: alpha keeps its stock share of the total weight) passes all three efforts, 30 / 0 / 0 on angle, -0.39, -0.42 and -0.43 dB, at a cost of -0.49, -0.54 and -0.56 dB of alpha PSNR. A control with the weight fixed at 68·N on the arithmetic RGB weights did as well on angle (-0.417 to -0.455 dB) and lost 0.62 to 0.70 dB of alpha, so the gain comes from the lower alpha weight, not from the per-block balance. The same trade on `coat_normal` and `normal` costs 0.3 to 1.1 dB of alpha. The owner parked it: `n_spec` stays stock, and the results are kept for later (A1-C23).
+
+### Same bytes as the grouped trial, with no grouping
+
+The first design grouped blocks with equal weights into one call per tuple; it was too slow (A1-C8). The shipped kernel takes four weights per block (`bc7e_compress_blocks_weighted`) and encodes each row in calls of at most 64 blocks (a 1,024-pixel row takes four). Its bytes equal the grouped trial's:
+
+| ISA | Rows | Blocks compared | Mismatched blocks |
+|---|---:|---:|---:|
+| AVX2 (all frozen levels) | 5,295 | 70,255,389 | 0 |
+| SSE2 (timing subset) | 276 | 9,961,512 | 0 |
+| AVX-512 (timing subset) | 276 | 9,961,512 | 0 |
+
+The comparer fails when it should: one flipped bit in one block, and a swap of two levels' outputs, each stopped at the exact block (`equivalence-sens-flip`, `equivalence-sens-swap`), and both passed again once restored. The plain and tuned entries keep their bytes on every ISA.
+
+### Time
+
+One process per executable per round, six fork-against-fork rounds for noise, then six alternating rounds, median of the rounds. The gate is 1.25× the stock chain (bc7e from `d96b5b693`) on the same inputs, and a cell whose noise spread reaches 0.25 would be "insufficient".
+
+| Cell | Fast (L3) | Default (L5) | Max (L7) |
+|---|---:|---:|---:|
+| `pbr_normal` | 1.032 / 1.028 | 1.007 / 1.001 | 0.995 / 0.984 |
+| `bake_mid` | 1.041 / 1.042 | 1.018 / 1.010 | 1.006 / 0.991 |
+| `coat_normal` | 1.054 / 1.056 | 1.088 / 1.083 | 1.074 / 1.072 |
+| `normal` with alpha removed | 1.028 / 1.028 | 1.001 / 0.991 | 0.991 / 0.976 |
+
+Each cell shows the spike's ratio first (Task 3: the candidate chain in a harness) and then the production chain's (the recheck: `encode_level` with the weights on, profile lookup and cancel probes included). The worst median is 1.088, the largest noise spread 0.059. Nothing is near the gate. Inside one executable, the weighted chain against its own stock chain runs 0.998 to 1.129 (`coat_normal` at Default is the top); that ratio is reported, not gated.
+
+The calls every other BC7 output makes are the ones the new kernel could have slowed, because the weights are per-lane inside it. Ten uniform-call cells (plain, tuned and perceptual at L3, L5 and L7, plus the stock L5 inputs) of the new build against the `d96b5b693` build on the same VM, gate 1.03:
+
+| Call | Fast (L3) | Default (L5) | Max (L7) |
+|---|---:|---:|---:|
+| Plain | 0.987 | 0.998 | 0.996 |
+| Tuned | 0.986 | 0.998 | 0.989 |
+| Perceptual | 0.995 | 0.998 | 0.989 |
+
+Medians, 0.986 to 0.998. The tuned L3 cell first came back "insufficient" (noise spread 0.0325 against a 0.03 margin) and passed on the rerun (0.9859, spread 0.0097). The stock L5 call on the candidate cells' inputs: 0.9885.
+
+### What changes in the written files
+
+Against `d96b5b693` on the same fixtures, on SSE2, AVX2 and AVX-512 each:
+
+| Fixtures | Result |
+|---|---|
+| The 106 identity and RDO fixtures, less the three below | 103 of 103 byte-equal, whole DDS and payload |
+| Default, admitted (`pbr_normal`, `coat_normal`, and an opaque `normal` hemisphere bump) | 3 of 3 differ |
+| Written DDS of every admitted cell (3 sub-types × Fast, Default, Max) | 9 of 9 differ |
+
+With the kernel built in but the engine not yet using it (`c67ac7710`), all 105 fixtures of the same comparison matched on all three ISAs. A block of a flat normal map can still produce the same bytes either way, so the counts above are the fixtures' and say nothing about how many blocks of a real map change. On the VM's Intel CPU the weighted chain differs from stock in 35,123 of the 131,112 blocks of the timing subset, on the AMD PC in 35,132 (Note JC allows the two vendors to differ).
+
+### What shipped
+
+- **Admitted:** `pbr_normal` and `coat_normal` with any alpha policy, and `normal` with `alpha.policy = remove`, each at Fast, Default and Max, under Community Shaders with linear BC7 outside `textures/terrain/` and without a `Landscape` or `PbrLandscape` shader pick. Ultrafast keeps today's encode.
+- **Stock:** `n_spec`, every other sub-type, and terrain LOD textures (R2-2).
+- **Identity:** the record's `bc7e_fixes` becomes `bc7e-r1-nm`, `bc7e-r1-pdm` or `bc7e-r1-std`; currency compares the name only, never a hash (Note NL4).

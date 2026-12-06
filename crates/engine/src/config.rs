@@ -236,7 +236,8 @@ impl Bc1Weights {
     pub const ALL: [Bc1Weights; 2] = [Bc1Weights::Linear, Bc1Weights::Channel];
 }
 // BC7 linear error weights for bc7e (DECISIONS Note CP): alpha priority. `linear` is bc7e's own 1,1,1,1 (the plain
-// call): it overrides an inherited weighting.
+// call): it overrides an inherited weighting. On an admitted normal route (Note NL1) the RGB weights are per-block
+// direction weights whatever this says, and `alphaN` still sets the alpha weight (NL2).
 cfg_enum!(Bc7Weights, "lowercase" { Linear, Alpha2, Alpha4, Alpha8, Alpha16, Alpha32, Alpha64 });
 impl Bc7Weights {
     /// Every value, in order; `all_lists_every_variant` ties it to the enum.
@@ -758,7 +759,8 @@ pub struct EncoderSpec {
     // Perceptual colour error: bc7e's own weights for BC7, Rec.709 luma weights in rgbcx for BC1 and BC3 colour (FM42).
     pub perceptual: bool,
     /// BC7 linear error weights (bc7e only; ignored when `perceptual` is on). Not serialised when unset, so existing
-    /// profile hashes hold (DECISIONS Note CP).
+    /// profile hashes hold (DECISIONS Note CP). On an admitted normal-map route (Note NL1) the RGB weights are
+    /// per-block direction weights even under `linear` or `alphaN`; `alphaN` still sets the alpha weight.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bc7_weights: Option<Bc7Weights>,
     /// BC7 only: the flat tolerance bc7e spreads a channel past (Note LR): `data` keeps near-constant channels of data
