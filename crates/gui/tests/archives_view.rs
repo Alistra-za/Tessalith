@@ -2954,6 +2954,7 @@ fn create_packs_an_exception_and_lists_the_excluded_file() {
         EXCEPT_NAME,
         &["interface\\keep.swf"],
     );
+    wait(&mut h, "the count", ready);
     run_create(&mut h);
     let archive = vfs::archive::Archive::open(&dest.join("MyMod.bsa")).unwrap();
     let names: BTreeSet<_> = (0..archive.items().len())
@@ -3065,6 +3066,7 @@ fn a_picked_file_row_says_when_an_exception_matches_it() {
     assert!(h.query_by_label(EXCEPTED).is_none());
     retype(&mut h, Role::MultilineTextInput, EXCEPT_NAME, &["*.SWF"]);
     h.get_by_label(EXCEPTED);
+    wait(&mut h, "the count", ready);
     run_create(&mut h);
     let r = create_ok(h.state());
     assert_eq!(excluded_rows(r), ["interface\\menu.swf"]);
@@ -3184,6 +3186,7 @@ fn exclude_rules_are_remembered() {
         EXCEPT_NAME,
         &["keep.json"],
     );
+    wait(&mut h, "the count", ready);
     start_and_wait_for_question(&mut h);
     h.get_by_role_and_label(Role::Button, "Keep them").click();
     wait(&mut h, "the decline", created);
@@ -3229,6 +3232,7 @@ fn an_older_settings_file_loads_empty_lists() {
         assert_eq!(v, "", "{name}");
     }
     retype(&mut h, Role::MultilineTextInput, EXCLUDE_NAME, &["*.psd"]);
+    wait(&mut h, "the count", ready);
     run_create(&mut h);
     create_ok(&h.state().archives);
     let s = saved(&path);
@@ -3259,6 +3263,7 @@ fn two_windows_keep_each_others_other_fields() {
         EXCEPT_NAME,
         &["keep.json"],
     );
+    wait(&mut a, "the count", ready);
     run_create(&mut a);
     let s = saved(&path);
     assert_eq!(s.recent, [PathBuf::from("D:\\Mods\\FromB")]);
@@ -3275,6 +3280,7 @@ fn a_create_keeps_another_windows_rules_when_its_boxes_are_untouched() {
     let mut b = app_create(&path, &input, &fx.dir.path().join("out-b"));
     retype(&mut a, Role::MultilineTextInput, EXCLUDE_NAME, &["*.psd"]);
     retype(&mut a, Role::MultilineTextInput, EXCEPT_NAME, &["keep.psd"]);
+    wait(&mut a, "the count", ready);
     run_create(&mut a);
     let expected = rules(&["*.psd"], &["keep.psd"]);
     assert_eq!(saved(&path).archives, expected);
@@ -3308,6 +3314,7 @@ fn an_unreadable_settings_file_is_kept_when_create_saves() {
     std::fs::write(&path, broken).unwrap();
     let mut h = app_create(&path, &input, &dest);
     retype(&mut h, Role::MultilineTextInput, EXCLUDE_NAME, &["*.psd"]);
+    wait(&mut h, "the count", ready);
     run_create(&mut h);
     assert_eq!(
         std::fs::read(path.with_extension("toml.bad")).unwrap(),
@@ -3698,6 +3705,7 @@ fn the_result_keeps_the_runs_diagnostics() {
         c.exclude_files = vec!["meshes\\arch\\wall.nif".into()];
     }
     h.run();
+    wait(&mut h, "the count", ready);
     run_create(&mut h);
     let warning = "Exclude rule \"zzz\" matched no file in a sub-folder";
     let r = create_ok(h.state());
@@ -3743,6 +3751,7 @@ fn the_result_keeps_the_runs_diagnostics() {
         c.exclude_text = "**\nzzz".into();
     }
     h.run();
+    wait(&mut h, "the count", ready);
     run_create(&mut h);
     match create_err(h.state()) {
         CreateFailure::NothingToPack {
