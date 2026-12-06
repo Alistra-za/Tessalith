@@ -399,7 +399,11 @@ pub fn ui_step<S>(h: &mut Harness<'static, S>, step: &Step) -> Result<(), String
                 )?;
             }
             let s = snapshot(h);
-            if !s.nodes.iter().any(|n| n.role == "TextInput" && n.focused) {
+            if !s
+                .nodes
+                .iter()
+                .any(|n| n.role.ends_with("TextInput") && n.focused)
+            {
                 return Err(
                     "no text field has focus; give the step an \"at\" or click one first".into(),
                 );

@@ -38,6 +38,8 @@ macro_rules! journey {
     };
 }
 
+#[path = "ui_proof/archives.rs"]
+mod archives;
 #[path = "ui_proof/invariants.rs"]
 mod invariants;
 #[path = "ui_proof/screens.rs"]
@@ -88,7 +90,7 @@ pub fn replay_mid(
 }
 
 /// Runs `lines`, numbering steps from `done + 1` (the lines already played).
-fn play(h: &mut app_harness::H, run: &fixtures::Run, lines: &[&str], done: usize) {
+pub(crate) fn play(h: &mut app_harness::H, run: &fixtures::Run, lines: &[&str], done: usize) {
     let script = parse_script(&lines.join("\n")).unwrap();
     for (i, (line, step)) in script.iter().enumerate() {
         let n = done + i + 1;
@@ -559,6 +561,48 @@ fn typing_without_a_focused_field_is_refused() {
     )
     .unwrap();
     assert_eq!(h.state().text, "x");
+}
+
+#[test]
+fn type_reaches_a_focused_multiline_field() {
+    let mut h = tiny(|ui, s| {
+        ui.add(egui::TextEdit::multiline(&mut s.text))
+            .accessible_name("Rules");
+    });
+    step(&mut h, r#"{"op":"click","at":{"label":"Rules"}}"#).unwrap();
+    step(&mut h, r#"{"op":"type","text":"a\nb"}"#).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().text, "a\nb");
+}
+
+#[test]
+fn the_crafted_export_refuses_an_existing_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let taken = d.path().join("taken");
+    std::fs::create_dir_all(taken.join("bsa")).unwrap();
+    std::fs::write(taken.join("bsa").join("hostile.bsa"), b"sentinel bytes").unwrap();
+    assert!(fixtures::export_crafted(&taken).is_err());
+    assert_eq!(
+        std::fs::read(taken.join("bsa").join("hostile.bsa")).unwrap(),
+        b"sentinel bytes"
+    );
+    let fresh = d.path().join("fresh");
+    fixtures::export_crafted(&fresh).unwrap();
+    assert!(fresh.join("bsa").join("hostile.bsa").is_file());
+    assert!(fresh.join("bsa").join("clean.bsa").is_file());
+}
+
+/// Only `ui_drive/main.rs` reads `SDC_ARCHIVES_BSA` and `SDC_ARCHIVES_CRAFTED`. A test cannot set a variable (process
+/// state, see `it::process_state_needles_match_the_files_kept_apart`), so the source is what is checked.
+#[test]
+fn the_archives_fixture_ignores_the_environment() {
+    let src = include_str!("ui_drive/fixtures.rs");
+    for needle in ["env::var", "var_os"] {
+        assert!(
+            !src.contains(needle),
+            "fixtures.rs reads the environment: {needle}"
+        );
+    }
 }
 
 #[test]

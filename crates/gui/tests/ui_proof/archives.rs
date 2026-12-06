@@ -1,0 +1,74 @@
+//! Journeys on the Archives page, driven through the `archives` fixture.
+
+use crate::{app_harness, fixtures};
+use sdc_gui::model::archives::{ArchivesModel, Browse};
+use std::time::{Duration, Instant};
+
+/// One run of the `archives` fixture. It owns the `fixtures::Run`, which a later `pick` needs: `crate::replay` drops it.
+/// Archives state is read through `page()`: `expect` and `check` steps read `AppModel` only, and `settle` waits only
+/// on `AppModel::wait_idle`, so a journey plays up to an action, calls `until`, then plays on.
+pub struct Journey {
+    pub dir: tempfile::TempDir,
+    pub h: app_harness::H,
+    run: fixtures::Run,
+    done: usize,
+}
+
+impl Journey {
+    pub fn start() -> Journey {
+        crate::app_data();
+        let dir = tempfile::tempdir().unwrap();
+        let (h, run) = fixtures::start("archives", dir.path(), false).unwrap();
+        Journey {
+            dir,
+            h,
+            run,
+            done: 0,
+        }
+    }
+
+    pub fn play(&mut self, lines: &[&str]) {
+        crate::play(&mut self.h, &self.run, lines, self.done);
+        self.done += lines.len();
+    }
+
+    /// Frames until `done` holds on the page, 20 ms apart; panics naming `what` after 10 s.
+    pub fn until(&mut self, what: &str, done: impl Fn(&ArchivesModel) -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !done(self.page()) {
+            assert!(Instant::now() < end, "timed out waiting for {what}");
+            self.h.run_steps(1);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    pub fn page(&self) -> &ArchivesModel {
+        &self.h.state().archives
+    }
+}
+
+#[test]
+fn the_archives_fixture_fills_create_and_opens_clean() {
+    let mut j = Journey::start();
+    j.play(&[
+        r#"{"op":"click","at":{"label":"Archives view"}}"#,
+        r#"{"op":"click","at":{"label":"Create tab"}}"#,
+        r#"{"op":"pick","path":"pack/mixed"}"#,
+        r#"{"op":"click","at":{"label":"Choose the folder to pack"}}"#,
+    ]);
+    j.until("the folder to fill Create", |a| a.create.name == "mixed");
+    j.play(&[
+        r#"{"op":"click","at":{"label":"Browse and extract tab"}}"#,
+        r#"{"op":"pick","path":"bsa/clean.bsa"}"#,
+        r#"{"op":"click","at":{"label":"Open archive…"}}"#,
+    ]);
+    j.until(
+        "clean.bsa to open with its sizes",
+        |a| matches!(&a.browse, Browse::Open(o) if o.sizes_done),
+    );
+    let Browse::Open(o) = &j.page().browse else {
+        unreachable!("until saw it open");
+    };
+    assert_eq!(o.archive.items().len(), 7);
+    assert!(j.dir.path().join("bsa").join("clean.bsa").is_file());
+}

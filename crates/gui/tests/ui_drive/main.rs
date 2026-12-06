@@ -7,6 +7,9 @@
 //!       [--size <W>x<H>] [--theme dark|light] [--goal '<one expect or check line>']
 //!   cargo test --offline -p sdc-gui --test ui_drive -- --list      fixture names, then `check <name>` lines
 //!   Any other arguments (cargo test's own, e.g. --skip render_): prints one line and exits 0.
+//! The `archives` fixture reads two environment variables, here and nowhere else (Note IM1): SDC_ARCHIVES_BSA, a
+//! folder whose .bsa files are copied into the fixture's bsa/ (only read), and SDC_ARCHIVES_CRAFTED, a folder that must
+//! not exist yet: it is created and filled with the fixture's generated files for the CLI before the run.
 //! Exit 0: every step ran. 1: a step failed (its frame and run.json are still written). 2: bad arguments or fixture,
 //! or a frame could not be written (run.json is still written, with that step marked failed).
 //!
@@ -344,6 +347,23 @@ fn run(a: Args, roots: &ProtectedRoots) -> Result<i32, String> {
     Ok(code)
 }
 
+/// The two variables of the `archives` fixture, read here and nowhere else (Note IM1). `SDC_ARCHIVES_BSA` is a folder
+/// of real `.bsa` files, only read. `SDC_ARCHIVES_CRAFTED` is a new folder that gets the fixture's generated files.
+fn archives_environment(roots: &ProtectedRoots) -> Result<(), String> {
+    if let Some(src) = std::env::var_os("SDC_ARCHIVES_BSA") {
+        fixtures::set_real_archives(PathBuf::from(src));
+    }
+    if let Some(out) = std::env::var_os("SDC_ARCHIVES_CRAFTED") {
+        let out = PathBuf::from(out);
+        roots
+            .check(&out)
+            .map_err(|e| format!("SDC_ARCHIVES_CRAFTED: {e}"))?;
+        fixtures::export_crafted(&out)
+            .map_err(|e| format!("SDC_ARCHIVES_CRAFTED {}: {e}", out.display()))?;
+    }
+    Ok(())
+}
+
 fn main() {
     // First, before `run` redirects the app-data variables.
     let roots = ProtectedRoots::capture();
@@ -362,10 +382,12 @@ fn main() {
             }
             0
         }
-        Ok(Parsed::Run(a)) => run(a, &roots).unwrap_or_else(|e| {
-            eprintln!("ui_drive: {e}");
-            2
-        }),
+        Ok(Parsed::Run(a)) => archives_environment(&roots)
+            .and_then(|()| run(a, &roots))
+            .unwrap_or_else(|e| {
+                eprintln!("ui_drive: {e}");
+                2
+            }),
         Err(e) => {
             eprintln!("ui_drive: {e}");
             2
