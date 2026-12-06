@@ -1,0 +1,302 @@
+use super::super::block::{decode, pack, unpack};
+use super::super::guard::PeakGuard;
+use super::super::metric::{Hdr, InRange, Metric};
+use super::super::{
+    peak_qmask, refine_hdr_block, refine_value_block, tone_table, unpacks, value_grid_source,
+};
+use super::witness::*;
+use super::*;
+use crate::h2f;
+use sha2::{Digest, Sha256};
+
+#[test]
+fn value_grid_source_scales_on_grid_and_refuses_off_grid() {
+    let (_, halves) = generated(1);
+    let mut src = halves.map(|rgb| rgb.map(h2f));
+    let scaled = value_grid_source(&src).expect("widened halves fit the value grid");
+    for (t, rgb) in src.iter().enumerate() {
+        for (c, &v) in rgb.iter().enumerate() {
+            assert_eq!(scaled[3 * t + c].to_bits(), (v * 255.0).to_bits());
+        }
+    }
+    // Hand value: the f32 255e-9 has an ulp of 2^-45 and is off the 2^-32 grid.
+    src[5][1] = 1e-9;
+    assert_eq!(value_grid_source(&src), None);
+}
+
+#[test]
+fn peak_qmask_is_the_guard_mask() {
+    let mut nonzero = false;
+    for (base, src) in (0..1024).map(generated).chain([{
+        let (base, _) = generated(1);
+        let mut src = [[0; 3]; 16];
+        src[5] = [0x4c00, 0x4900, 0x4100];
+        (base, src)
+    }]) {
+        let dec = decode(&unpack(&base).unwrap());
+        let qmask = PeakGuard::new(&src, &dec, block_peak(&src)).qmask();
+        assert_eq!(peak_qmask(&src), qmask);
+        nonzero |= qmask != 0;
+    }
+    assert!(nonzero);
+}
+
+fn output_hashes(
+    value: impl Fn(&[[f32; 3]; 16], &[u8; 16]) -> [u8; 16],
+    hdr: impl Fn(&[Rgb; 16], &[u8; 16], f32) -> [u8; 16],
+) -> (String, String) {
+    let mut value_hash = Sha256::new();
+    let mut hdr_hash = Sha256::new();
+    for seed in 0..2048 {
+        let (base, src) = generated(seed);
+        value_hash.update(value(&src.map(|rgb| rgb.map(h2f)), &base));
+        hdr_hash.update(hdr(&src, &base, block_peak(&src)));
+    }
+    (
+        format!("{:x}", value_hash.finalize()),
+        format!("{:x}", hdr_hash.finalize()),
+    )
+}
+
+fn assert_released((value, hdr): (String, String)) {
+    assert_eq!(
+        (value.as_str(), hdr.as_str()),
+        (RELEASED_VALUE_SHA256, RELEASED_HDR_SHA256)
+    );
+}
+
+#[test]
+fn production_refine_keeps_its_released_outputs() {
+    assert_released(output_hashes(refine_value_block, refine_hdr_block));
+}
+
+#[test]
+fn items_at_the_production_masks_are_the_released_outputs() {
+    assert_released(output_hashes(
+        |src, base| refine_value_block_items(src, base, ITEM_JOINT),
+        |src, base, peak| refine_hdr_block_items(src, base, peak, ITEM_NEIGH | ITEM_JOINT),
+    ));
+}
+
+#[test]
+fn each_item_alone_moves_its_witness() {
+    let (base, src) = generated(0);
+    let value = src.map(|rgb| rgb.map(h2f));
+    let peak = block_peak(&src);
+    assert_eq!(refine_value_block_items(&value, &base, 0), base);
+    assert_eq!(refine_hdr_block_items(&src, &base, peak, 0), base);
+    for item in [ITEM_NEIGH, ITEM_JOINT] {
+        let out = refine_hdr_block_items(&src, &base, peak, item);
+        assert_ne!(out, base, "HDR item {item:#04x}");
+        assert_ne!(
+            refine_value_block_items(&value, &base, item),
+            base,
+            "value item {item:#04x}"
+        );
+    }
+    assert_ne!(
+        refine_hdr_block_items(&src, &base, peak, ITEM_NEIGH),
+        refine_hdr_block_items(&src, &base, peak, ITEM_JOINT),
+    );
+    assert_ne!(
+        refine_value_block_items(&value, &base, ITEM_NEIGH),
+        refine_value_block_items(&value, &base, ITEM_JOINT),
+    );
+}
+
+#[test]
+fn oracle_errors_are_the_metric() {
+    let (base, src) = generated(1);
+    let dec = decode(&unpack(&base).unwrap());
+    let value = src.map(|rgb| rgb.map(h2f));
+    let scaled = std::array::from_fn(|i| value[i / 3][i % 3] * 255.0);
+    assert_ne!(InRange.block(&value, &dec), 0);
+    assert_eq!(value_error(&scaled, &dec), InRange.block(&value, &dec));
+    let hdr = Hdr::new().block(&src, &dec);
+    assert!(hdr > 0.0);
+    assert_eq!(hdr_error(&src, &dec).to_bits(), hdr.to_bits());
+}
+
+#[test]
+fn guard_floors_follow_the_supplied_mask_and_mip_peak() {
+    // Hand values: equal-channel unit RGB has luminance 1.0 and black has luminance 0.0.
+    let mut src = [[0x3c00; 3]; 16];
+    let mut dec = src;
+    src[1] = [0; 3];
+    dec[4] = [0; 3];
+    let (floors, max_floor) = guard_floors(&src, &dec, (1 << 1) | (1 << 4) | (1 << 6), 0.75);
+    let mut expected = [0.0; 16];
+    expected[6] = 1.0;
+    assert_eq!(floors, expected);
+    assert_eq!(max_floor, 0.75);
+}
+
+#[test]
+fn block_oracles_and_host_validation_handle_valid_and_reserved_modes() {
+    let (base, _) = generated(1);
+    let model = unpack(&base).unwrap();
+    assert!(unpacks(&base));
+    assert_eq!(decode_block(&base), Some(decode(&model)));
+    assert_eq!(repack(&base), Some(pack(&model).unwrap()));
+
+    // Hand value from the BC6H mode field: low five bits 10011 are reserved.
+    let mut reserved = [0; 16];
+    reserved[0] = 0b10011;
+    assert!(!unpacks(&reserved));
+    assert_eq!(decode_block(&reserved), None);
+    assert_eq!(repack(&reserved), None);
+}
+
+#[test]
+fn host_tone_table_is_the_hdr_metric_table() {
+    let table = tone_table();
+    // Hand values: one row for each finite unsigned binary16 bit pattern, 13 exposures.
+    assert_eq!(table.len(), 0x7c00);
+    assert_eq!(table[0], [0.0; 13]);
+    assert!(table[0x2000].windows(2).all(|w| w[0] < w[1]));
+    assert_eq!(
+        value_from_table(table, 0x3c00).to_bits(),
+        Hdr::new()
+            .block(&[[0x3c00; 3]; 16], &[[0; 3]; 16])
+            .to_bits()
+    );
+}
+
+fn value_from_table(table: &[[f64; 13]], half: u16) -> f64 {
+    let mut texel = 0.0;
+    for &x in &table[usize::from(half)] {
+        for _ in 0..3 {
+            texel += x * x;
+        }
+    }
+    (0..16).fold(0.0, |block, _| block + texel)
+}
+
+#[test]
+fn random_block_builds_valid_nonconstant_blocks_in_every_mode() {
+    for mode in 0..14 {
+        let a = random_block(0, mode);
+        let b = random_block(1, mode);
+        assert_eq!(unpack(&a).unwrap().mode, mode);
+        assert_eq!(unpack(&b).unwrap().mode, mode);
+        assert_ne!(a, b);
+    }
+}
+
+#[test]
+fn each_mutation_still_changes_its_witnesses() {
+    mutation_cases::check();
+    crate::bc6h::search::check_final_with_stale_score();
+}
+
+#[test]
+fn witness_lists_hold_every_named_case() {
+    let value = value_cases();
+    let hdr = hdr_cases();
+    for name in [
+        "lower_half_fallback",
+        "same_direction_anchor_swap",
+        "alternating_anchor_swap",
+        "lowest_index_tie",
+        "exact_value",
+        "reserved_mode",
+    ] {
+        assert!(
+            value.iter().any(|case| case.name == name),
+            "missing value {name}"
+        );
+    }
+    for name in [
+        "qualifying_drop",
+        "original_block_peak",
+        "qualifying_overshoot",
+        "nonqualifying_overshoot",
+        "black_mip",
+        "zero_error",
+        "reserved_mode",
+    ] {
+        assert!(
+            hdr.iter().any(|case| case.name == name),
+            "missing HDR {name}"
+        );
+    }
+    mutation_cases::check_lists(&value, &hdr);
+}
+
+mod mutation_cases {
+    use super::*;
+    use crate::bc6h::search::{mutate_hdr, mutate_value, Mutation};
+
+    pub(super) fn check() {
+        for (mutation, seeds) in [
+            (Mutation::StaleStart, CURRENT_MODEL_VALUE),
+            (Mutation::TieLe, TIE_VALUE),
+        ] {
+            assert!(
+                !seeds.is_empty(),
+                "{mutation:?} has no witness for this route"
+            );
+            for &(name, seed) in seeds {
+                let (base, src) = generated(seed);
+                let src = src.map(|rgb| rgb.map(h2f));
+                assert_ne!(
+                    mutate_value(&src, &base, mutation),
+                    refine_value_block(&src, &base),
+                    "{name}"
+                );
+            }
+        }
+        for (mutation, seeds) in [
+            (Mutation::StaleStart, CURRENT_MODEL_HDR),
+            (Mutation::TieLe, TIE_HDR),
+            (Mutation::NoMargin, MARGIN_HDR),
+            (Mutation::JointFirst, MOVE_ORDER_HDR),
+        ] {
+            assert!(
+                !seeds.is_empty(),
+                "{mutation:?} has no witness for this route"
+            );
+            for &(name, seed) in seeds {
+                let (base, src) = generated(seed);
+                let peak = block_peak(&src);
+                assert_ne!(
+                    mutate_hdr(&src, &base, peak, mutation),
+                    refine_hdr_block(&src, &base, peak),
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    pub(super) fn check_lists(value: &[ValueCase], hdr: &[HdrCase]) {
+        for &(name, seed) in [CURRENT_MODEL_VALUE, TIE_VALUE, &[FINAL_CHECK_VALUE]]
+            .into_iter()
+            .flatten()
+        {
+            let (base, src) = generated(seed);
+            let case = value.iter().find(|case| case.name == name).expect(name);
+            assert_eq!(case.base, base, "{name}");
+            assert_eq!(case.src, src.map(|rgb| rgb.map(h2f)), "{name}");
+        }
+        for &(name, seed) in [
+            CURRENT_MODEL_HDR,
+            TIE_HDR,
+            MARGIN_HDR,
+            MOVE_ORDER_HDR,
+            &[FINAL_CHECK_HDR],
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let (base, src) = generated(seed);
+            let case = hdr.iter().find(|case| case.name == name).expect(name);
+            assert_eq!(case.base, base, "{name}");
+            assert_eq!(case.src, src, "{name}");
+            assert_eq!(
+                case.mip_peak.to_bits(),
+                block_peak(&src).to_bits(),
+                "{name}"
+            );
+        }
+    }
+}

@@ -1,21 +1,12 @@
-use super::super::block::anchors;
+use super::super::oracle::witness::{
+    alternating_case, block_peak, fallback_case, flat, generated_model as generated,
+    lowest_index_case, peak_fixture, qualifying_drop, same_direction_case, FINAL_CHECK_HDR,
+    FINAL_CHECK_VALUE,
+};
 use super::*;
 use crate::h2f;
 use texcore::dds::DdsPixelFormat;
 use texcore::decode::{decode_level, Decoded};
-
-fn flat(mode: u8, code: u16) -> Model {
-    let mut model = Model {
-        mode,
-        part: 0,
-        ep: [[[code; 3]; 2]; 2],
-        idx: [0; 16],
-    };
-    if MODES[usize::from(mode)].regions == 1 {
-        model.ep[1] = [[0; 3]; 2];
-    }
-    model
-}
 
 fn texcore_block(b: &[u8; 16]) -> [Rgb; 16] {
     let Decoded::Hdr(px) = decode_level(DdsPixelFormat::Bc6hUf16, 4, 4, b).expect("decode_level")
@@ -29,24 +20,24 @@ fn value_source(halves: [Rgb; 16]) -> [[f32; 3]; 16] {
     halves.map(|rgb| rgb.map(h2f))
 }
 
-fn block_peak(src: &[Rgb; 16]) -> f32 {
-    let rgba = src.map(|[r, g, b]| [r, g, b, 0]);
-    super::super::mip_peak(&rgba, 4, || false).unwrap()
-}
-
 fn reindex<M: Metric>(metric: &M, src: &[M::Src; 16], model: &mut Model) -> M::Err {
     let prepared = src.each_ref().map(|s| metric.src_pre(s));
     let mut errors = [M::Err::default(); 16];
-    assert!(reindex_regions(metric, &prepared, model, &mut errors, 0b11));
+    assert!(reindex_regions(
+        metric,
+        &prepared,
+        model,
+        &mut errors,
+        0b11,
+        false
+    ));
     fold(&errors)
 }
 
 #[test]
 fn ordinary_reindex_uses_lowest_index_for_equal_errors() {
-    let mut model = flat(13, 100); // D3D 14: several low indices finish to the same half.
-    model.ep[0][1] = [105; 3];
-    model.idx = [3; 16];
-    let target = value_source(decode(&model));
+    let (mut model, src) = lowest_index_case();
+    let target = value_source(src);
     assert_eq!(reindex(&InRange, &target, &mut model), 0);
     assert_eq!(model.idx, [0; 16]);
 }
@@ -117,47 +108,6 @@ fn a_zero_error_hdr_block_keeps_its_bytes() {
     assert_eq!(refine_hdr_block(&black, &base, 1e-9), base);
 }
 
-fn generated(seed: u32) -> (Model, [Rgb; 16]) {
-    let mut state = seed;
-    let mut next = |n| {
-        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
-        (state >> 12) % n
-    };
-    let mode = [0, 9, 10][seed as usize % 3];
-    let regions = usize::from(MODES[usize::from(mode)].regions);
-    let entries = if regions == 2 { 8 } else { 16 };
-    let mut model = flat(mode, 0);
-    model.part = if regions == 2 { next(32) as u8 } else { 0 };
-    let (lo, span, spread, noise) = if mode == 9 {
-        (4, 15, 6, 3)
-    } else {
-        (30, 430, 15, 5)
-    };
-    let center = std::array::from_fn::<_, 3, _>(|_| lo + next(span) as u16);
-    for region in &mut model.ep[..regions] {
-        for endpoint in region {
-            for (c, &code) in center.iter().enumerate() {
-                endpoint[c] = code + next(spread) as u16;
-            }
-        }
-    }
-    model.idx = std::array::from_fn(|_| next(entries) as u8);
-    for &anchor in &anchors(&model)[..regions] {
-        model.idx[anchor] %= entries as u8 / 2;
-    }
-    let mut target = model;
-    for region in &mut target.ep[..regions] {
-        for endpoint in region {
-            for code in endpoint {
-                *code = *code + noise - next(u32::from(2 * noise + 1)) as u16;
-            }
-        }
-    }
-    // The target supplies RGB only, so its endpoints and anchors need no packed representation.
-    target.idx = std::array::from_fn(|_| next(entries) as u8);
-    (model, decode(&target))
-}
-
 fn check_output<M: Metric>(
     metric: &M,
     src: &[M::Src; 16],
@@ -190,13 +140,13 @@ fn output_is_legal_deterministic_and_carries_the_improving_model() {
         let value = value_source(src);
         let peak = block_peak(&src);
         let mut observation = Observation::default();
-        let out = value_search(&value, &base, &mut observation);
+        let out = value_search(&value, &base, ITEM_JOINT, &mut observation);
         assert_eq!(refine_value_block(&value, &base), out);
         check_output(&InRange, &value, base, out, &observation.trace);
         changed[0] += usize::from(out != base);
 
         let mut observation = Observation::default();
-        let out = hdr_search(&src, &base, peak, &mut observation);
+        let out = hdr_search(&src, &base, peak, ITEM_NEIGH | ITEM_JOINT, &mut observation);
         assert_eq!(refine_hdr_block(&src, &base, peak), out);
         check_output(&hdr, &src, base, out, &observation.trace);
         assert!(PeakGuard::new(&src, &texcore_block(&base), peak).admits(&texcore_block(&out)));
@@ -227,9 +177,15 @@ fn witnesses_move(kind: usize) {
         let base = pack(&model).unwrap();
         let mut observation = Observation::default();
         let out = if kind == 0 {
-            hdr_search(&src, &base, block_peak(&src), &mut observation)
+            hdr_search(
+                &src,
+                &base,
+                block_peak(&src),
+                ITEM_NEIGH | ITEM_JOINT,
+                &mut observation,
+            )
         } else {
-            value_search(&value_source(src), &base, &mut observation)
+            value_search(&value_source(src), &base, ITEM_JOINT, &mut observation)
         };
         if out != base && observation.trace.accepted[kind] > 0 {
             return;
@@ -294,17 +250,8 @@ fn value_diagnostic_follows_the_evaluating_metric() {
         accumulator: Some(ValueAccumulator::Grid),
         ..Observation::default()
     };
-    let _ = refine::<_, false>(&WideValue, &sp, &base, None, &mut observed);
+    let _ = refine(&WideValue, &sp, &base, None, ITEM_JOINT, &mut observed);
     assert_eq!(observed.accumulator, Some(ValueAccumulator::Wide));
-}
-
-fn peak_fixture(dim: u16, bright: u16, overshoot: u16) -> (Model, Model) {
-    let mut target = flat(10, dim);
-    target.ep[0][1] = [bright; 3];
-    target.idx[6] = 15;
-    let mut base = target;
-    base.ep[0][1] = [bright + overshoot; 3];
-    (base, target)
 }
 
 fn packed_decode(model: &Model) -> [Rgb; 16] {
@@ -408,26 +355,9 @@ fn hdr_search_keeps_the_scorer_floor_on_a_black_mip() {
     );
 }
 
-fn qualifying_drop() -> (Model, [Rgb; 16], [Rgb; 16]) {
-    // At this brightness all tone exposures saturate, allowing the search to
-    // lower the bright texel in order to better fit the 15 dim texels.
-    let mut base = flat(9, 25);
-    base.ep[0][1] = [50; 3];
-    base.ep[1][1] = [58; 3];
-    base.idx = std::array::from_fn(|t| u8::from(region_of(&base, t) == 0));
-    base.idx[5] = 7;
-    base.idx[7] = 7;
-    let mut lowered = base;
-    lowered.ep[0][1] = [48; 3];
-    let candidate = packed_decode(&lowered);
-    let mut source = candidate;
-    source[5] = packed_decode(&base)[5];
-    (base, source, candidate)
-}
-
 #[test]
 fn a_move_that_drops_a_qualifying_texel_is_refused() {
-    let (model, src, candidate) = qualifying_drop();
+    let (model, src, candidate) = qualifying_drop(packed_decode);
     let base = pack(&model).unwrap();
     let original = texcore_block(&base);
     let peak = block_peak(&src);
@@ -443,45 +373,6 @@ fn a_move_that_drops_a_qualifying_texel_is_refused() {
 
     let out = refine_hdr_block(&src, &base, peak);
     assert!(PeakGuard::new(&src, &original, peak).admits(&texcore_block(&out)));
-}
-
-fn fallback_case() -> (Model, [Rgb; 16]) {
-    let mut model = flat(0, 300);
-    model.ep[0] = [[32, 300, 300], [16, 300, 300]];
-    model.ep[1] = [[24, 300, 300]; 2];
-    model.idx = [5, 1, 2, 7, 0, 6, 3, 4, 1, 2, 3, 4, 5, 6, 7, 2];
-    let source = decode(&model);
-    // The original anchor must be in the lower half. Swapping the R endpoints
-    // would require a +16 delta. Give the base a G error for the joint search.
-    model.idx[0] = 0;
-    for endpoint in &mut model.ep[0] {
-        endpoint[1] += 1;
-    }
-    (model, source)
-}
-
-fn same_direction_case() -> (Model, [Rgb; 16]) {
-    let mut base = flat(0, 101);
-    base.ep[0] = [[28, 101, 101], [42, 101, 101]];
-    base.ep[1] = [[43, 101, 101]; 2];
-    let mut moved = base;
-    moved.ep[0][0][0] -= 1;
-    moved.ep[0][1][0] -= 1;
-    // Moving both R endpoints down shifts the best anchor into the upper
-    // half. Region 1's R delta is +16 before the swap and fits after it.
-    assert!(!delta_fits(&moved));
-    assert!(delta_fits(&swap0(&moved)));
-    let original = palette(&base, 0);
-    let want = palette(&moved, 0)[4][0];
-    let mut target = decode(&base);
-    let lower = (0..4)
-        .min_by_key(|&k| original[k][0].abs_diff(want))
-        .unwrap() as u8;
-    for t in [0, 1, 4, 5, 8, 9, 12, 13] {
-        target[t][0] = want;
-        base.idx[t] = lower;
-    }
-    (base, target)
 }
 
 #[test]
@@ -520,25 +411,6 @@ fn a_same_direction_move_can_pack_after_anchor_swap() {
     );
 }
 
-fn alternating_case() -> (Model, [Rgb; 16]) {
-    let base = Model {
-        mode: 0,
-        part: 0,
-        ep: [
-            [[263, 263, 145], [264, 265, 156]],
-            [[261, 263, 159], [268, 261, 144]],
-        ],
-        idx: [1, 6, 6, 2, 2, 4, 3, 6, 4, 3, 3, 6, 5, 4, 3, 0],
-    };
-    let mut target = base;
-    target.ep[0][0][2] = 158;
-    target.ep[0][1][2] = 143;
-    for (i, t) in [0, 1, 4, 5, 8, 9, 12, 13].into_iter().enumerate() {
-        target.idx[t] = if i % 2 == 0 { 0 } else { 7 };
-    }
-    (base, decode(&target))
-}
-
 #[test]
 fn alternating_endpoints_can_pack_after_anchor_swap() {
     let (model, src) = alternating_case();
@@ -566,10 +438,61 @@ fn hdr_search_admits_an_overshoot_reduction_to_the_source() {
 #[cfg(feature = "test-hooks")]
 #[test]
 fn hdr_diagnostic_reports_the_mask_used_by_admission() {
-    let (model, src, _) = qualifying_drop();
+    let (model, src, _) = qualifying_drop(packed_decode);
     let base = pack(&model).unwrap();
     let peak = block_peak(&src);
     let (out, mask) = refine_hdr_block_with_mask(&src, &base, peak);
     assert_eq!(mask, Some((1 << 5) | (1 << 7)));
     assert_eq!(out, refine_hdr_block(&src, &base, peak));
+}
+
+// A correct search's cached score equals the fresh score after every accept.
+// Inject a stale score at the write decision to exercise the defensive re-score.
+pub(in crate::bc6h) fn check_final_with_stale_score() {
+    let (model, src) = generated(FINAL_CHECK_VALUE.1);
+    let (candidate, _) = generated(1);
+    let base = pack(&model).unwrap();
+    let packed_candidate = pack(&candidate).unwrap();
+    assert_ne!(base, packed_candidate);
+    fn finish<M: Metric>(
+        metric: &M,
+        src: &[M::Src; 16],
+        model: Model,
+        candidate: Model,
+        base: &[u8; 16],
+        bytes: [u8; 16],
+    ) {
+        let sp = src.map(|rgb| metric.src_pre(&rgb));
+        let original_error = metric.block_pre(&sp, &decode(&model));
+        let stale_error = M::Err::default();
+        assert!(metric.better(stale_error, original_error));
+        assert!(!metric.better(metric.block_pre(&sp, &decode(&candidate)), original_error));
+        let mut observation = Observation::default();
+        let mut search = Search {
+            metric,
+            sp: &sp,
+            guard: None,
+            cur: candidate,
+            terr: [stale_error; 16],
+            err: stale_error,
+            bytes,
+            sweep_start: None,
+            observation: &mut observation,
+        };
+        assert_eq!(search.finish(base, original_error), *base);
+        search.observation.mutation = Some(Mutation::NoFinalCheck);
+        assert_eq!(search.finish(base, original_error), bytes);
+    }
+    finish(
+        &InRange,
+        &value_source(src),
+        model,
+        candidate,
+        &base,
+        packed_candidate,
+    );
+
+    let (model, src) = generated(FINAL_CHECK_HDR.1);
+    let base = pack(&model).unwrap();
+    finish(&Hdr::new(), &src, model, candidate, &base, packed_candidate);
 }

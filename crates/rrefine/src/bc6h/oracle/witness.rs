@@ -1,0 +1,414 @@
+//! Deterministic inputs shared by Rust and kernel tests.
+
+use super::super::block::{anchors, decode, pack, Model, MODES};
+use super::super::block::{delta_fits, palette, region_of};
+use super::super::search::swap0;
+use crate::{h2f, Rgb};
+
+// Captured at fd3aabe96 over seeds 0..2048 in order, 16 output bytes per seed.
+pub const RELEASED_VALUE_SHA256: &str =
+    "362ddd74fc41e7c227c4a4580f391ff389905d8e0e56fe0474e613f7551861c1";
+pub const RELEASED_HDR_SHA256: &str =
+    "f6b97e3b3a9220fc6fa36de184db6ae42e59565563bbe0ff370f1edcfc3037aa";
+
+pub struct ValueCase {
+    pub name: &'static str,
+    pub src: [[f32; 3]; 16],
+    pub base: [u8; 16],
+}
+
+pub struct HdrCase {
+    pub name: &'static str,
+    pub src: [Rgb; 16],
+    pub base: [u8; 16],
+    pub mip_peak: f32,
+}
+
+// Seeds selected by comparing each switched search with its production counterpart.
+pub const CURRENT_MODEL_VALUE: &[(&str, u32)] = &[
+    ("current_model_value_0", 0),
+    ("current_model_value_1", 1),
+    ("current_model_value_2", 2),
+    ("current_model_value_3", 3),
+    ("current_model_value_4", 4),
+    ("current_model_value_5", 5),
+    ("current_model_value_6", 6),
+    ("current_model_value_7", 7),
+];
+pub const CURRENT_MODEL_HDR: &[(&str, u32)] = &[
+    ("current_model_hdr_0", 0),
+    ("current_model_hdr_1", 1),
+    ("current_model_hdr_2", 2),
+    ("current_model_hdr_3", 3),
+    ("current_model_hdr_4", 4),
+    ("current_model_hdr_5", 5),
+    ("current_model_hdr_6", 6),
+    ("current_model_hdr_7", 7),
+];
+pub const TIE_VALUE: &[(&str, u32)] = &[
+    ("tie_value_506", 506),
+    ("tie_value_1057", 1057),
+    ("tie_value_1261", 1261),
+    ("tie_value_1904", 1904),
+    ("tie_value_2275", 2275),
+    ("tie_value_2354", 2354),
+    ("tie_value_2872", 2872),
+    ("tie_value_3470", 3470),
+];
+pub const TIE_HDR: &[(&str, u32)] = &[("tie_hdr_7087", 7087)];
+pub const MARGIN_HDR: &[(&str, u32)] = &[("margin_hdr_2251", 2251), ("margin_hdr_6040", 6040)];
+pub const MOVE_ORDER_HDR: &[(&str, u32)] = &[
+    ("move_order_hdr_1", 1),
+    ("move_order_hdr_2", 2),
+    ("move_order_hdr_4", 4),
+    ("move_order_hdr_5", 5),
+    ("move_order_hdr_6", 6),
+    ("move_order_hdr_7", 7),
+    ("move_order_hdr_8", 8),
+    ("move_order_hdr_9", 9),
+];
+
+pub const FINAL_CHECK_VALUE: (&str, u32) = ("final_check_value", 0);
+pub const FINAL_CHECK_HDR: (&str, u32) = ("final_check_hdr", 0);
+
+const RESERVED: [u8; 16] = [0b10011, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+/// Grid source fixtures and named value-search edge cases.
+pub fn value_cases() -> Vec<ValueCase> {
+    let (tie, tie_source) = lowest_index_case();
+    let (exact, _) = generated_model(0);
+    let from_model =
+        |name, (model, src): (Model, [Rgb; 16])| value_case(name, pack(&model).unwrap(), src);
+    let mut cases = vec![
+        from_model("lower_half_fallback", fallback_case()),
+        from_model("same_direction_anchor_swap", same_direction_case()),
+        from_model("alternating_anchor_swap", alternating_case()),
+        from_model("lowest_index_tie", (tie, tie_source)),
+        from_model("exact_value", (exact, decode(&exact))),
+        value_case("reserved_mode", RESERVED, [[0; 3]; 16]),
+    ];
+    cases.extend(
+        [CURRENT_MODEL_VALUE, TIE_VALUE, &[FINAL_CHECK_VALUE]]
+            .into_iter()
+            .flatten()
+            .map(|&(name, seed)| {
+                let (base, src) = generated(seed);
+                value_case(name, base, src)
+            }),
+    );
+    cases
+}
+
+fn value_case(name: &'static str, base: [u8; 16], src: [Rgb; 16]) -> ValueCase {
+    ValueCase {
+        name,
+        src: src.map(|rgb| rgb.map(h2f)),
+        base,
+    }
+}
+
+/// Guard and move-order fixtures with their source mip peak.
+pub fn hdr_cases() -> Vec<HdrCase> {
+    let (qualified, qualified_src, _) = qualifying_drop(decode);
+    let (peak, peak_target) = peak_fixture(495, 561, 3);
+    let (over, over_target) = peak_fixture(462, 670, 3);
+    let (nonqual, nonqual_target) = peak_fixture(429, 561, 3);
+    let zero = flat(10, 0);
+    let mut black_mip = zero;
+    black_mip.ep[0][1] = [2; 3];
+    black_mip.idx[3] = 15;
+    let black = [[0; 3]; 16];
+    let from_model = |name, model: Model, src| hdr_case(name, pack(&model).unwrap(), src);
+    let mut max_case = from_model("original_block_peak", peak, decode(&peak_target));
+    max_case.mip_peak = 100.0;
+    let mut cases = vec![
+        from_model("qualifying_drop", qualified, qualified_src),
+        max_case,
+        from_model("qualifying_overshoot", over, decode(&over_target)),
+        from_model("nonqualifying_overshoot", nonqual, decode(&nonqual_target)),
+        from_model("black_mip", black_mip, black),
+        from_model("zero_error", zero, black),
+        hdr_case("reserved_mode", RESERVED, black),
+    ];
+    cases.extend(
+        [
+            CURRENT_MODEL_HDR,
+            TIE_HDR,
+            MARGIN_HDR,
+            MOVE_ORDER_HDR,
+            &[FINAL_CHECK_HDR],
+        ]
+        .into_iter()
+        .flatten()
+        .map(|&(name, seed)| {
+            let (base, src) = generated(seed);
+            hdr_case(name, base, src)
+        }),
+    );
+    cases
+}
+
+fn hdr_case(name: &'static str, base: [u8; 16], src: [Rgb; 16]) -> HdrCase {
+    HdrCase {
+        name,
+        src,
+        base,
+        mip_peak: block_peak(&src),
+    }
+}
+
+/// A valid packed unsigned block for a zero-based BC6H mode in 0..14.
+pub fn random_block(seed: u64, mode: u8) -> [u8; 16] {
+    // Xorshift's all-zero state is absorbing.
+    let mut rng = Rng(if seed == 0 {
+        0x9E37_79B9_7F4A_7C15
+    } else {
+        seed
+    });
+    pack(&random_model(&mut rng, mode)).unwrap()
+}
+
+/// The original Rust search fixture as a packed base and source RGB halves.
+pub fn generated(seed: u32) -> ([u8; 16], [Rgb; 16]) {
+    let (model, src) = generated_model(seed);
+    (pack(&model).unwrap(), src)
+}
+
+pub(in crate::bc6h) fn flat(mode: u8, code: u16) -> Model {
+    let mut model = Model {
+        mode,
+        part: 0,
+        ep: [[[code; 3]; 2]; 2],
+        idx: [0; 16],
+    };
+    if MODES[usize::from(mode)].regions == 1 {
+        model.ep[1] = [[0; 3]; 2];
+    }
+    model
+}
+
+pub(in crate::bc6h) fn generated_model(seed: u32) -> (Model, [Rgb; 16]) {
+    let mut state = seed;
+    let mut next = |n| {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        (state >> 12) % n
+    };
+    let mode = [0, 9, 10][seed as usize % 3];
+    let regions = usize::from(MODES[usize::from(mode)].regions);
+    let entries = if regions == 2 { 8 } else { 16 };
+    let mut model = flat(mode, 0);
+    model.part = if regions == 2 { next(32) as u8 } else { 0 };
+    let (lo, span, spread, noise) = if mode == 9 {
+        (4, 15, 6, 3)
+    } else {
+        (30, 430, 15, 5)
+    };
+    let center = std::array::from_fn::<_, 3, _>(|_| lo + next(span) as u16);
+    for region in &mut model.ep[..regions] {
+        for endpoint in region {
+            for (c, &code) in center.iter().enumerate() {
+                endpoint[c] = code + next(spread) as u16;
+            }
+        }
+    }
+    model.idx = std::array::from_fn(|_| next(entries) as u8);
+    for &anchor in &anchors(&model)[..regions] {
+        model.idx[anchor] %= entries as u8 / 2;
+    }
+    let mut target = model;
+    for region in &mut target.ep[..regions] {
+        for endpoint in region {
+            for code in endpoint {
+                *code = *code + noise - next(u32::from(2 * noise + 1)) as u16;
+            }
+        }
+    }
+    // The target supplies RGB only, so its endpoints and anchors need no packed representation.
+    target.idx = std::array::from_fn(|_| next(entries) as u8);
+    (model, decode(&target))
+}
+
+pub(in crate::bc6h) fn block_peak(src: &[Rgb; 16]) -> f32 {
+    let rgba = src.map(|[r, g, b]| [r, g, b, 0]);
+    super::super::mip_peak(&rgba, 4, || false).unwrap()
+}
+
+pub(in crate::bc6h) fn peak_fixture(dim: u16, bright: u16, overshoot: u16) -> (Model, Model) {
+    let mut target = flat(10, dim);
+    target.ep[0][1] = [bright; 3];
+    target.idx[6] = 15;
+    let mut base = target;
+    base.ep[0][1] = [bright + overshoot; 3];
+    (base, target)
+}
+
+pub(in crate::bc6h) fn qualifying_drop(
+    decode_model: impl Fn(&Model) -> [Rgb; 16],
+) -> (Model, [Rgb; 16], [Rgb; 16]) {
+    // At this brightness all tone exposures saturate, allowing the search to
+    // lower the bright texel in order to better fit the 15 dim texels.
+    let mut base = flat(9, 25);
+    base.ep[0][1] = [50; 3];
+    base.ep[1][1] = [58; 3];
+    base.idx = std::array::from_fn(|t| u8::from(region_of(&base, t) == 0));
+    base.idx[5] = 7;
+    base.idx[7] = 7;
+    let mut lowered = base;
+    lowered.ep[0][1] = [48; 3];
+    let candidate = decode_model(&lowered);
+    let mut source = candidate;
+    source[5] = decode_model(&base)[5];
+    (base, source, candidate)
+}
+
+pub(in crate::bc6h) fn fallback_case() -> (Model, [Rgb; 16]) {
+    let mut model = flat(0, 300);
+    model.ep[0] = [[32, 300, 300], [16, 300, 300]];
+    model.ep[1] = [[24, 300, 300]; 2];
+    model.idx = [5, 1, 2, 7, 0, 6, 3, 4, 1, 2, 3, 4, 5, 6, 7, 2];
+    let source = decode(&model);
+    // The original anchor must be in the lower half. Swapping the R endpoints
+    // would require a +16 delta. Give the base a G error for the joint search.
+    model.idx[0] = 0;
+    for endpoint in &mut model.ep[0] {
+        endpoint[1] += 1;
+    }
+    (model, source)
+}
+
+pub(in crate::bc6h) fn same_direction_case() -> (Model, [Rgb; 16]) {
+    let mut base = flat(0, 101);
+    base.ep[0] = [[28, 101, 101], [42, 101, 101]];
+    base.ep[1] = [[43, 101, 101]; 2];
+    let mut moved = base;
+    moved.ep[0][0][0] -= 1;
+    moved.ep[0][1][0] -= 1;
+    // Moving both R endpoints down shifts the best anchor into the upper
+    // half. Region 1's R delta is +16 before the swap and fits after it.
+    assert!(!delta_fits(&moved));
+    assert!(delta_fits(&swap0(&moved)));
+    let original = palette(&base, 0);
+    let want = palette(&moved, 0)[4][0];
+    let mut target = decode(&base);
+    let lower = (0..4)
+        .min_by_key(|&k| original[k][0].abs_diff(want))
+        .unwrap() as u8;
+    for t in [0, 1, 4, 5, 8, 9, 12, 13] {
+        target[t][0] = want;
+        base.idx[t] = lower;
+    }
+    (base, target)
+}
+
+pub(in crate::bc6h) fn alternating_case() -> (Model, [Rgb; 16]) {
+    let base = Model {
+        mode: 0,
+        part: 0,
+        ep: [
+            [[263, 263, 145], [264, 265, 156]],
+            [[261, 263, 159], [268, 261, 144]],
+        ],
+        idx: [1, 6, 6, 2, 2, 4, 3, 6, 4, 3, 3, 6, 5, 4, 3, 0],
+    };
+    let mut target = base;
+    target.ep[0][0][2] = 158;
+    target.ep[0][1][2] = 143;
+    for (i, t) in [0, 1, 4, 5, 8, 9, 12, 13].into_iter().enumerate() {
+        target.idx[t] = if i % 2 == 0 { 0 } else { 7 };
+    }
+    (base, decode(&target))
+}
+
+pub(in crate::bc6h) fn lowest_index_case() -> (Model, [Rgb; 16]) {
+    // D3D mode 14 has several low indices that finish to the same half.
+    let mut model = flat(13, 100);
+    model.ep[0][1] = [105; 3];
+    model.idx = [3; 16];
+    (model, decode(&model))
+}
+
+pub(in crate::bc6h) struct Rng(pub(in crate::bc6h) u64);
+
+impl Rng {
+    pub(in crate::bc6h) fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+    pub(in crate::bc6h) fn below(&mut self, n: u32) -> u32 {
+        (self.next() % u64::from(n)) as u32
+    }
+}
+
+pub(in crate::bc6h) fn mask(epb: u8) -> u32 {
+    (1u32 << epb) - 1
+}
+
+/// A code with a share of edge values (0, 1, max - 1, max).
+fn code(rng: &mut Rng, epb: u8) -> u16 {
+    let m = mask(epb);
+    (match rng.below(8) {
+        0 => 0,
+        1 => 1,
+        2 => m - 1,
+        3 => m,
+        _ => rng.below(m + 1),
+    }) as u16
+}
+
+/// A signed `d`-bit delta with a share of the range's ends and zero.
+fn delta(rng: &mut Rng, d: u8) -> i32 {
+    let half = 1i32 << (d - 1);
+    match rng.below(8) {
+        0 => -half,
+        1 => half - 1,
+        2 => 0,
+        _ => rng.below(1 << d) as i32 - half,
+    }
+}
+
+pub(in crate::bc6h) fn model_index_bits(mode: u8) -> u8 {
+    if MODES[mode as usize].regions == 2 {
+        3
+    } else {
+        4
+    }
+}
+
+/// A valid model built by construction: base codes, deltas drawn in their signed range and wrapped, anchors' top
+/// bits clear.
+pub(in crate::bc6h) fn random_model(rng: &mut Rng, mode: u8) -> Model {
+    let info = &MODES[mode as usize];
+    let regions = info.regions as usize;
+    let mut m = Model {
+        mode,
+        part: if regions == 2 { rng.below(32) as u8 } else { 0 },
+        ep: [[[0; 3]; 2]; 2],
+        idx: [0; 16],
+    };
+    for channel in &mut m.ep[0][0] {
+        *channel = code(rng, info.epb);
+    }
+    for e in 1..2 * regions {
+        for c in 0..3 {
+            m.ep[e / 2][e % 2][c] = if info.transformed {
+                ((i32::from(m.ep[0][0][c]) + delta(rng, info.delta[c])) as u32 & mask(info.epb))
+                    as u16
+            } else {
+                code(rng, info.epb)
+            };
+        }
+    }
+    let ib = model_index_bits(mode);
+    for index in &mut m.idx {
+        *index = rng.below(1 << ib) as u8;
+    }
+    let a = anchors(&m);
+    for &t in &a[..regions] {
+        m.idx[t] &= (1 << (ib - 1)) - 1;
+    }
+    m
+}

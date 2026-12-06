@@ -1,0 +1,34 @@
+//! Reference inputs and outputs for BC6H kernel differential tests.
+
+use super::block::{decode, pack, unpack};
+use super::metric::{Hdr, InRange, Metric};
+use crate::Rgb;
+
+pub use super::guard::guard_floors;
+pub use super::search::{refine_hdr_block_items, refine_value_block_items, ITEM_JOINT, ITEM_NEIGH};
+
+pub mod witness;
+
+/// Decode a valid unsigned BC6H block to texel-major binary16 RGB.
+pub fn decode_block(base: &[u8; 16]) -> Option<[Rgb; 16]> {
+    unpack(base).ok().map(|model| decode(&model))
+}
+
+/// Pack the model read from a valid unsigned BC6H block.
+pub fn repack(base: &[u8; 16]) -> Option<[u8; 16]> {
+    pack(&unpack(base).ok()?).ok()
+}
+
+/// Sum the exact Grid errors from already scaled source values.
+pub fn value_error(src48: &[f32; 48], dec: &[Rgb; 16]) -> u128 {
+    let src = std::array::from_fn(|t| [src48[3 * t], src48[3 * t + 1], src48[3 * t + 2]]);
+    InRange.block_pre(&src, dec)
+}
+
+/// Sum the HDR errors in metric order over all texels and exposures.
+pub fn hdr_error(src: &[Rgb; 16], dec: &[Rgb; 16]) -> f64 {
+    Hdr::new().block(src, dec)
+}
+
+#[cfg(test)]
+mod tests;

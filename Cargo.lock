@@ -3049,6 +3049,7 @@ name = "rrefine"
 version = "3.4.0"
 dependencies = [
  "half",
+ "sha2",
  "texcore",
 ]
 

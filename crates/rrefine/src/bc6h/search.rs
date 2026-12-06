@@ -10,6 +10,9 @@ use super::guard::PeakGuard;
 use super::metric::{fold, prepare_value, Hdr, InRange, Metric, PreparedValue, WideValue};
 use crate::Rgb;
 
+pub const ITEM_NEIGH: u32 = 0x02;
+pub const ITEM_JOINT: u32 = 0x08;
+
 const DELTAS: [i32; 4] = [-1, 1, -2, 2];
 const MAX_SWEEPS: usize = 8;
 
@@ -22,8 +25,21 @@ struct Trace {
     accepted: [u32; 5],
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Mutation {
+    StaleStart,
+    TieLe,
+    NoFinalCheck,
+    NoMargin,
+    JointFirst,
+}
+
 #[derive(Default)]
 struct Observation {
+    #[cfg(test)]
+    mutation: Option<Mutation>,
+
     #[cfg(test)]
     trace: Trace,
 
@@ -35,7 +51,7 @@ struct Observation {
     guard_time: Option<std::time::Duration>,
 }
 /// Region 0's swapped orientation: `normalise_anchors` swaps region 0 when its anchor's index has the top bit set.
-fn swap0(m: &Model) -> Model {
+pub(super) fn swap0(m: &Model) -> Model {
     let mut s = *m;
     s.ep[0].swap(0, 1);
     s
@@ -51,6 +67,7 @@ fn reindex_regions<M: Metric>(
     m: &mut Model,
     terr: &mut [M::Err; 16],
     rmask: u8,
+    #[cfg(test)] tie_le: bool,
 ) -> bool {
     let two = MODES[m.mode as usize].regions == 2;
     let n = if two { 8 } else { 16 };
@@ -74,7 +91,10 @@ fn reindex_regions<M: Metric>(
         let mut best = (0u8, metric.texel(&sp[t], &dp[r][0]));
         for (k, prepared) in dp[r][..n].iter().enumerate().skip(1) {
             let e = metric.texel(&sp[t], prepared);
-            if e < best.1 {
+            let better = e < best.1;
+            #[cfg(test)]
+            let better = if tie_le { e <= best.1 } else { better };
+            if better {
                 best = (k as u8, e);
             }
             if t == 0 && k + 1 == half {
@@ -108,11 +128,52 @@ struct Search<'a, M: Metric> {
     terr: [M::Err; 16],
     err: M::Err,
     bytes: [u8; 16],
+    #[cfg(test)]
+    sweep_start: Option<Model>,
     #[cfg(any(test, feature = "test-hooks"))]
     observation: &'a mut Observation,
 }
 
 impl<M: Metric> Search<'_, M> {
+    fn better(&self, new: M::Err, old: M::Err) -> bool {
+        #[cfg(test)]
+        if self.observation.mutation == Some(Mutation::NoMargin) {
+            return new < old;
+        }
+        self.metric.better(new, old)
+    }
+
+    fn final_improves(&self, original_error: M::Err) -> bool {
+        #[cfg(test)]
+        if self.observation.mutation == Some(Mutation::NoFinalCheck) {
+            return true;
+        }
+        self.better(
+            self.metric.block_pre(self.sp, &decode(&self.cur)),
+            original_error,
+        )
+    }
+
+    fn finish(&mut self, base: &[u8; 16], original_error: M::Err) -> [u8; 16] {
+        if self.bytes != *base && self.final_improves(original_error) {
+            #[cfg(test)]
+            {
+                self.observation.trace.model = Some(self.cur);
+            }
+            self.bytes
+        } else {
+            *base
+        }
+    }
+
+    fn move_origin(&self) -> Model {
+        #[cfg(test)]
+        if let Some(start) = self.sweep_start {
+            return start;
+        }
+        self.cur
+    }
+
     /// Offers a move after re-indexing and anchor normalization. Keep the incumbent unless
     /// the new model improves its score, satisfies the original guard floors and packs.
     fn try_move(&mut self, mut cand: Model, rmask: u8, _kind: usize) -> bool {
@@ -120,7 +181,17 @@ impl<M: Metric> Search<'_, M> {
             return false;
         }
         let mut terr = self.terr;
+        #[cfg(not(test))]
         let indexed = reindex_regions(self.metric, self.sp, &mut cand, &mut terr, rmask);
+        #[cfg(test)]
+        let indexed = reindex_regions(
+            self.metric,
+            self.sp,
+            &mut cand,
+            &mut terr,
+            rmask,
+            self.observation.mutation == Some(Mutation::TieLe),
+        );
         #[cfg(feature = "test-hooks")]
         {
             self.observation.accumulator = M::VALUE_ACCUMULATOR;
@@ -129,7 +200,7 @@ impl<M: Metric> Search<'_, M> {
             return false;
         }
         let err = fold(&terr);
-        if !self.metric.better(err, self.err)
+        if !self.better(err, self.err)
             || self
                 .guard
                 .as_ref()
@@ -154,8 +225,8 @@ impl<M: Metric> Search<'_, M> {
     /// The current model with `d` added to channel `c` of the listed endpoints (`(region, A|B)`, the `sign` of each
     /// delta); `None` when a code leaves `0..2^epb`.
     fn moved(&self, eps: &[(usize, usize, i32)], c: usize, d: i32) -> Option<Model> {
-        let top = (1i32 << MODES[self.cur.mode as usize].epb) - 1;
-        let mut m = self.cur;
+        let mut m = self.move_origin();
+        let top = (1i32 << MODES[m.mode as usize].epb) - 1;
         for &(r, e, sign) in eps {
             let v = i32::from(m.ep[r][e][c]) + sign * d;
             if !(0..=top).contains(&v) {
@@ -168,8 +239,8 @@ impl<M: Metric> Search<'_, M> {
 
     /// The current model with `d` added to every channel of endpoint `e` of region `r`.
     fn moved_rgb(&self, r: usize, e: usize, d: i32) -> Option<Model> {
-        let top = (1i32 << MODES[self.cur.mode as usize].epb) - 1;
-        let mut m = self.cur;
+        let mut m = self.move_origin();
+        let top = (1i32 << MODES[m.mode as usize].epb) - 1;
         for channel in &mut m.ep[r][e] {
             let v = i32::from(*channel) + d;
             if !(0..=top).contains(&v) {
@@ -249,14 +320,20 @@ impl<M: Metric> Search<'_, M> {
 /// Refines a MaxValue block with the fixed joint moves. Source values are the
 /// stored RGB before half rounding on an in-range mip, with padding replicated.
 pub fn refine_value_block(src: &[[f32; 3]; 16], base: &[u8; 16]) -> [u8; 16] {
-    value_search(src, base, &mut Observation::default())
+    value_search(src, base, ITEM_JOINT, &mut Observation::default())
 }
 
 /// Refines a MaxPeak block with the fixed neighbor and joint moves and peak admission.
 /// Source RGB is canonical unsigned finite binary16 with padding replicated.
 /// The peak comes from the unpadded mip.
 pub fn refine_hdr_block(src: &[Rgb; 16], base: &[u8; 16], mip_peak: f32) -> [u8; 16] {
-    hdr_search(src, base, mip_peak, &mut Observation::default())
+    hdr_search(
+        src,
+        base,
+        mip_peak,
+        ITEM_NEIGH | ITEM_JOINT,
+        &mut Observation::default(),
+    )
 }
 
 /// Reports the accumulator that evaluated candidate palettes, if re-indexing ran.
@@ -266,7 +343,7 @@ pub fn refine_value_block_with_accumulator(
     base: &[u8; 16],
 ) -> ([u8; 16], Option<ValueAccumulator>) {
     let mut observation = Observation::default();
-    let bytes = value_search(src, base, &mut observation);
+    let bytes = value_search(src, base, ITEM_JOINT, &mut observation);
     (bytes, observation.accumulator)
 }
 
@@ -293,7 +370,13 @@ pub fn refine_hdr_block_with_diagnostics(
         guard_time: time_guard.then_some(std::time::Duration::ZERO),
         ..Observation::default()
     };
-    let out = hdr_search(src, base, mip_peak, &mut observation);
+    let out = hdr_search(
+        src,
+        base,
+        mip_peak,
+        ITEM_NEIGH | ITEM_JOINT,
+        &mut observation,
+    );
     (
         out,
         observation.qmask,
@@ -301,10 +384,59 @@ pub fn refine_hdr_block_with_diagnostics(
     )
 }
 
-fn value_search(src: &[[f32; 3]; 16], base: &[u8; 16], observation: &mut Observation) -> [u8; 16] {
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn refine_value_block_items(src: &[[f32; 3]; 16], base: &[u8; 16], items: u32) -> [u8; 16] {
+    value_search(src, base, items, &mut Observation::default())
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn refine_hdr_block_items(
+    src: &[Rgb; 16],
+    base: &[u8; 16],
+    mip_peak: f32,
+    items: u32,
+) -> [u8; 16] {
+    hdr_search(src, base, mip_peak, items, &mut Observation::default())
+}
+
+#[cfg(test)]
+pub(super) fn mutate_value(src: &[[f32; 3]; 16], base: &[u8; 16], mutation: Mutation) -> [u8; 16] {
+    let mut observation = Observation {
+        mutation: Some(mutation),
+        ..Observation::default()
+    };
+    value_search(src, base, ITEM_JOINT, &mut observation)
+}
+
+#[cfg(test)]
+pub(super) fn mutate_hdr(
+    src: &[Rgb; 16],
+    base: &[u8; 16],
+    mip_peak: f32,
+    mutation: Mutation,
+) -> [u8; 16] {
+    let mut observation = Observation {
+        mutation: Some(mutation),
+        ..Observation::default()
+    };
+    hdr_search(
+        src,
+        base,
+        mip_peak,
+        ITEM_NEIGH | ITEM_JOINT,
+        &mut observation,
+    )
+}
+
+fn value_search(
+    src: &[[f32; 3]; 16],
+    base: &[u8; 16],
+    items: u32,
+    observation: &mut Observation,
+) -> [u8; 16] {
     match prepare_value(src) {
-        PreparedValue::Grid(sp) => refine::<_, false>(&InRange, &sp, base, None, observation),
-        PreparedValue::Wide(sp) => refine::<_, false>(&WideValue, &sp, base, None, observation),
+        PreparedValue::Grid(sp) => refine(&InRange, &sp, base, None, items, observation),
+        PreparedValue::Wide(sp) => refine(&WideValue, &sp, base, None, items, observation),
     }
 }
 
@@ -312,18 +444,27 @@ fn hdr_search(
     src: &[Rgb; 16],
     base: &[u8; 16],
     mip_peak: f32,
+    items: u32,
     observation: &mut Observation,
 ) -> [u8; 16] {
     let metric = Hdr::new();
     let sp = src.map(|rgb| metric.src_pre(&rgb));
-    refine::<_, true>(&metric, &sp, base, Some((src, mip_peak)), observation)
+    refine(
+        &metric,
+        &sp,
+        base,
+        Some((src, mip_peak)),
+        items,
+        observation,
+    )
 }
 
-fn refine<M: Metric, const HDR: bool>(
+fn refine<M: Metric>(
     metric: &M,
     sp: &[M::SrcPre; 16],
     base: &[u8; 16],
     peak: Option<(&[Rgb; 16], f32)>,
+    items: u32,
     _observation: &mut Observation,
 ) -> [u8; 16] {
     let Ok(cur) = unpack(base) else {
@@ -348,31 +489,38 @@ fn refine<M: Metric, const HDR: bool>(
         terr,
         err: original_error,
         bytes: *base,
+        #[cfg(test)]
+        sweep_start: None,
         #[cfg(any(test, feature = "test-hooks"))]
         observation: _observation,
     };
+    #[cfg(test)]
+    let joint_first = search.observation.mutation == Some(Mutation::JointFirst);
+    #[cfg(not(test))]
+    let joint_first = false;
     for _ in 0..MAX_SWEEPS {
+        #[cfg(test)]
+        if search.observation.mutation == Some(Mutation::StaleStart) {
+            search.sweep_start = Some(search.cur);
+        }
         let mut any = false;
-        if HDR {
+        if joint_first && items & ITEM_JOINT != 0 {
+            any |= search.joint();
+        }
+        if items & ITEM_NEIGH != 0 {
             any |= search.neigh();
         }
-        any |= search.joint();
+        if !joint_first && items & ITEM_JOINT != 0 {
+            any |= search.joint();
+        }
         if !any {
             break;
         }
     }
-    if search.bytes != *base
-        && metric.better(metric.block_pre(sp, &decode(&search.cur)), original_error)
-    {
-        #[cfg(test)]
-        {
-            search.observation.trace.model = Some(search.cur);
-        }
-        search.bytes
-    } else {
-        *base
-    }
+    search.finish(base, original_error)
 }
 
+#[cfg(test)]
+pub(super) use tests::check_final_with_stale_score;
 #[cfg(test)]
 mod tests;

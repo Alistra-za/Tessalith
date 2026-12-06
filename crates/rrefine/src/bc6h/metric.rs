@@ -30,7 +30,7 @@ pub trait Metric {
 
     fn better(&self, new: Self::Err, old: Self::Err) -> bool;
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     fn block(&self, src: &[Self::Src; 16], dec: &[Rgb; 16]) -> Self::Err {
         let prepared = src.each_ref().map(|s| self.src_pre(s));
         self.block_pre(&prepared, dec)
@@ -80,6 +80,15 @@ pub fn prepare_value(src: &[[f32; 3]; 16]) -> PreparedValue {
     } else {
         PreparedValue::Wide(scaled)
     }
+}
+
+/// Scale stored RGB into texel-major RGB, if every value lies on the value grid.
+/// Sources off the 2^-32 grid after scaling use the Wide Rust search.
+pub fn value_grid_source(src: &[[f32; 3]; 16]) -> Option<[f32; 48]> {
+    let PreparedValue::Grid(scaled) = prepare_value(src) else {
+        return None;
+    };
+    Some(std::array::from_fn(|i| scaled[i / 3][i % 3]))
 }
 
 /// Grid value metric. A scaled finite unsigned half is a multiple of 2^-24
@@ -218,7 +227,8 @@ fn tone(v: f32, c: i32) -> f64 {
     t(v)
 }
 
-fn tone_table() -> &'static [Tones] {
+/// Half-major HDR tone table for finite unsigned binary16, with exposures -6 through 6.
+pub fn tone_table() -> &'static [[f64; 13]] {
     TONE_TABLE.get_or_init(|| {
         let mut table = vec![[0.0; EXPOSURES]; HALVES];
         for c in MIN_EXPOSURE..=MAX_EXPOSURE {
