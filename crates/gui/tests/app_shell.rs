@@ -893,19 +893,37 @@ fn project_keys_do_nothing_in_archives() {
     assert_ne!(moved, first, "Right in Textures moves on");
 }
 
-/// The mod scan's row stays in Archives (the header's MO2… does not, Note IN12): a scan error shows there, under the
-/// header as in Textures, and Dismiss clears it.
+/// The mod scan's row stays in Archives (the header's MO2… does not, Note IN12): an MO2 pick made in Textures that
+/// names no instance leaves its error, which shows under the header in Archives as in Textures, and Dismiss clears it.
 #[test]
 fn a_mod_scan_error_shows_in_archives_and_dismisses() {
     app_data();
+    let d = tempfile::tempdir().unwrap();
     let mut h = app_harness::plain_harness_no_mo2(model());
     app_harness::settle(&mut h, 3);
+    let invalid = d.path().join("missing-instance");
+    let (backend, requests) = support::recording_picker(Some(invalid.clone()));
+    h.state().meshes.picker.set_backend(backend);
+    h.get_by_label("MO2…").click();
+    h.run_steps(3);
+    h.get_by_label("Choose…").click();
+    h.run_steps(2);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while h.state().meshes.error.is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the MO2 pick did not return an error"
+        );
+        app_harness::settle(&mut h, 1);
+    }
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    let error = h.state().meshes.error.clone().unwrap();
+    assert!(error.contains(invalid.to_str().unwrap()));
     enter_archives(&mut h);
     assert!(h.query_by_label("MO2…").is_none(), "no MO2… in Archives");
-    let error = "MO2 instance not found: C:\\missing-instance".to_string();
-    h.state_mut().meshes.error = Some(error.clone());
     h.run_steps(3);
-    assert!(archives_on(&h), "the error stays in Archives");
     let message = h
         .query_by_label(&error)
         .expect("the scan error must be visible in Archives");
@@ -919,6 +937,34 @@ fn a_mod_scan_error_shows_in_archives_and_dismisses() {
     h.run_steps(3);
     assert!(h.state().meshes.error.is_none());
     assert!(archives_on(&h));
+}
+
+/// A running mod scan keeps its spinner, progress and Cancel in Archives, under the header.
+#[test]
+fn a_running_scan_shows_progress_and_cancel_in_archives() {
+    app_data();
+    let mut h = app_harness::plain_harness_no_mo2(model());
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    assert!(support::panel_never_built(&h.ctx, "textures-scan"));
+    h.state_mut().meshes.set_scanning_for_test(true);
+    h.state_mut().meshes.progress = Some(("Reading", 3, 10));
+    h.run_steps(3);
+    assert!(archives_on(&h));
+    assert!(!support::panel_never_built(&h.ctx, "textures-scan"));
+    let row = support::panel(&h.ctx, "textures-scan");
+    let header = support::panel(&h.ctx, "header");
+    assert!(
+        row.top() >= header.bottom() - 0.5,
+        "{row:?} under {header:?}"
+    );
+    h.get_by_label("Scanning mods");
+    let cancel = h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel");
+    assert!(row.contains_rect(cancel.rect()));
+    assert!(!cancel.accesskit_node().is_disabled());
+    h.state_mut().meshes.set_scanning_for_test(false);
+    h.run_steps(3);
+    assert!(h.query_by_label("Scanning mods").is_none());
 }
 
 #[test]
@@ -1173,17 +1219,165 @@ fn the_bottom_bar_stays_in_archives() {
             );
         }
     }
-    // An open panel takes the same room in both views.
-    for app in [&mut h, &mut textures] {
-        app.state_mut()
-            .model
-            .toggle_tab(sdc_gui::model::bottom::BottomTab::Messages);
+    // The Messages tab offers no shortcut in Archives (Ctrl+M is off there, Note IL4) and still opens by a click.
+    support::instant_tips(&h.ctx);
+    support::instant_tips(&textures.ctx);
+    for (app, shortcut) in [(&mut h, false), (&mut textures, true)] {
+        let tab = |app: &app_harness::H| {
+            app.query_all_by_label_contains("Messages")
+                .find(|n| a.contains_rect(n.rect()))
+                .map(|n| n.rect())
+                .expect("the Messages tab")
+        };
+        app.event(egui::Event::PointerMoved(tab(app).center()));
         app_harness::settle(app, 2);
+        let tip = "Notes and results of this session";
+        app.get_by_label_contains(tip);
+        assert_eq!(
+            app.query_by_label_contains("Ctrl+M").is_some(),
+            shortcut,
+            "the Messages tooltip's shortcut"
+        );
+        app.event(egui::Event::PointerButton {
+            pos: tab(app).center(),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        });
+        app.event(egui::Event::PointerButton {
+            pos: tab(app).center(),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        });
+        app_harness::settle(app, 2);
+        assert!(app.state().model.bottom.open, "the click opens the panel");
     }
+    // An open panel takes the same room in both views.
     assert_eq!(
         support::panel(&h.ctx, "bottom"),
         support::panel(&textures.ctx, "bottom"),
         "the open panel"
+    );
+}
+
+/// The Problems tab with a project edit that Undo can take back: `g.png` re-typed from complex grass to PBR leaves an
+/// Info row whose fix is Undo (Note FC3).
+fn project_with_an_undoable_row(dir: &std::path::Path) -> AppModel {
+    use engine::config::{ColorTag, Format};
+    use engine::shader::Shader;
+    let t = dir.join("textures/plants");
+    std::fs::create_dir_all(&t).unwrap();
+    image::ImageBuffer::from_fn(32, 64, |_, y| {
+        image::Rgba([64u8, 128, 38, if y % 3 == 0 { 255 } else { 0 }])
+    })
+    .save(t.join("g.png"))
+    .unwrap();
+    image::ImageBuffer::from_fn(32, 32, |_, _| image::Rgb([100u8, 0, 255]))
+        .save(t.join("g_rmaos.png"))
+        .unwrap();
+    let mut m = support::opened(dir);
+    m.accept = engine::policy::AcceptSuggestions::High;
+    m.replan();
+    let idle = |m: &mut AppModel| assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    idle(&mut m);
+    let set = sdc_gui::model::sets::set_views(&m)
+        .into_iter()
+        .find(|v| v.members.iter().any(|k| k == "plants/g.png"))
+        .expect("the set")
+        .id;
+    m.set_shader(&set, Some(Shader::ComplexGrass));
+    idle(&mut m);
+    m.set_format("plants/g.png", Format::Bc7, ColorTag::Unorm);
+    idle(&mut m);
+    m.set_shader(&set, Some(Shader::Pbr));
+    idle(&mut m);
+    m
+}
+
+/// Note IN12: the bottom bar's project writes are not drawn in Archives, whose action guard keeps Undo and Export out:
+/// Review's Export (Review open when Archives is entered), and, in the next test, a Problems row's Undo.
+#[test]
+fn archives_draws_no_review_export() {
+    app_data();
+    let in_panel = |h: &app_harness::H, panel: &str, label: &str| {
+        let area = support::panel(&h.ctx, panel);
+        h.query_all_by_label(label)
+            .any(|n| area.contains_rect(n.rect()))
+    };
+    // Review's footer.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_opened_chosen_decided(d.path());
+    m.open_review();
+    let export = m.review_button_text();
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    assert!(
+        in_panel(&h, "bottom-review", &export),
+        "premise: Review draws {export}"
+    );
+    enter_archives(&mut h);
+    app_harness::settle(&mut h, 3);
+    assert!(
+        !in_panel(&h, "bottom-review", &export),
+        "Review's Export is drawn in Archives"
+    );
+    assert!(h.state().model.export.running.is_none(), "nothing exports");
+}
+
+#[test]
+fn archives_draws_no_row_undo() {
+    use egui::accesskit::Role;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project_with_an_undoable_row(d.path());
+    m.toggle_tab(sdc_gui::model::bottom::BottomTab::Problems);
+    assert!(m.bottom.open);
+    let steps = m.history.undo.len();
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    let undo = "Undo this change";
+    assert!(
+        h.query_by_role_and_label(Role::Button, undo).is_some(),
+        "premise: the Problems row has Undo"
+    );
+    enter_archives(&mut h);
+    app_harness::settle(&mut h, 3);
+    assert!(
+        h.query_by_role_and_label(Role::Button, undo).is_none(),
+        "the row's Undo is drawn in Archives"
+    );
+    assert_eq!(h.state().model.history.undo.len(), steps);
+}
+
+/// Note IN12: a Files row clicked in Archives selects its texture and shows it in Textures.
+#[test]
+fn a_files_row_click_in_archives_shows_the_texture() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let (m, _) = support::pbr_clean_exported(d.path());
+    let key = m
+        .export
+        .rows
+        .first()
+        .expect("an exported file")
+        .job_key
+        .clone();
+    let mut m = m;
+    m.bottom.open = true;
+    m.bottom.tab = sdc_gui::model::bottom::BottomTab::Files;
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    app_harness::settle(&mut h, 3);
+    h.state_mut().model.selection = sdc_gui::model::Selection::None;
+    h.get_by_label(&key).click();
+    app_harness::settle(&mut h, 3);
+    assert!(!archives_on(&h), "Textures is shown");
+    assert!(!header::meshes_view_active(&h.ctx));
+    assert!(
+        !matches!(h.state().model.selection, sdc_gui::model::Selection::None),
+        "the texture is selected"
     );
 }
 

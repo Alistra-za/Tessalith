@@ -5933,7 +5933,6 @@ fn tab_goes_filter_table_extract() {
             "Tab reaches {name}"
         );
     }
-    // And back: headings, Extract, the table, Filter.
     for t in HEADINGS.iter().rev().skip(1) {
         press(&mut h, Modifiers::SHIFT, Key::Tab);
         let name = format!("Sort by {t}");
@@ -5955,6 +5954,108 @@ fn tab_goes_filter_table_extract() {
     // Enter on the focused Extract writes nothing (Note FC5).
     press(&mut h, Modifiers::NONE, Key::Enter);
     assert!(matches!(h.state().job, Job::Idle));
+}
+
+/// The label of the one focused widget, or `""`.
+fn focused_label(h: &H) -> String {
+    let all: Vec<String> = h
+        .query_all(egui_kittest::kittest::by().predicate(|n| n.is_focused()))
+        .filter_map(|n| n.accesskit_node().label())
+        .collect();
+    all.last().cloned().unwrap_or_default()
+}
+
+#[test]
+fn tab_walks_the_whole_page_both_ways() {
+    let fx = Fx::new();
+    let mut h = open_done(clean7(&fx));
+    let extract = extract_text(&h);
+    let tab = |h: &mut H, modifiers| {
+        press(h, modifiers, Key::Tab);
+        focused_label(h)
+    };
+    h.get_by_role_and_label(Role::Button, OPEN_BUTTON).focus();
+    h.run();
+    // Forward from Open archive: the destination and the tick come first, then the tree and Filter, with no stop on
+    // Extract; its one stop is after the table.
+    assert!(tab(&mut h, Modifiers::NONE).starts_with(DEST_NAME));
+    assert_eq!(tab(&mut h, Modifiers::NONE), OPEN_WHEN_DONE);
+    let mut seen = 0;
+    loop {
+        let at = tab(&mut h, Modifiers::NONE);
+        assert_ne!(at, extract, "Extract is not a stop before the table");
+        seen += 1;
+        assert!(seen < 30, "Filter never reached");
+        if at == FILTER_NAME {
+            break;
+        }
+    }
+    assert!(seen > 2, "the tree has stops");
+    assert_eq!(tab(&mut h, Modifiers::NONE), TABLE_NAME);
+    assert_eq!(tab(&mut h, Modifiers::NONE), extract);
+    for t in HEADINGS {
+        assert_eq!(tab(&mut h, Modifiers::NONE), format!("Sort by {t}"));
+    }
+    // Past the last heading the walk goes on to the page's own tabs and round to Open archive….
+    assert_eq!(tab(&mut h, Modifiers::NONE), "Browse and extract tab");
+    assert_eq!(tab(&mut h, Modifiers::NONE), "Create tab");
+    assert_eq!(tab(&mut h, Modifiers::NONE), OPEN_BUTTON);
+    // Backwards from the first tab: every heading, Extract, the table, Filter, the tree, the tick and the destination.
+    h.get_by_role_and_label(Role::Button, "Browse and extract tab")
+        .focus();
+    h.run();
+    for t in HEADINGS.iter().rev() {
+        assert_eq!(tab(&mut h, Modifiers::SHIFT), format!("Sort by {t}"));
+    }
+    assert_eq!(tab(&mut h, Modifiers::SHIFT), extract);
+    assert_eq!(tab(&mut h, Modifiers::SHIFT), TABLE_NAME);
+    assert_eq!(tab(&mut h, Modifiers::SHIFT), FILTER_NAME);
+    let mut seen = 0;
+    loop {
+        let at = tab(&mut h, Modifiers::SHIFT);
+        assert_ne!(at, extract, "Extract is not a stop before the tree");
+        seen += 1;
+        assert!(seen < 30, "the tick never reached");
+        if at == OPEN_WHEN_DONE {
+            break;
+        }
+    }
+    assert!(tab(&mut h, Modifiers::SHIFT).starts_with(DEST_NAME));
+    assert_eq!(tab(&mut h, Modifiers::SHIFT), OPEN_BUTTON);
+}
+
+/// Extract turns off while a heading holds the Tab claim (a folder click leaves no shown row): Tab and Shift+Tab move on.
+#[test]
+fn a_heading_lets_go_of_tab_when_extract_turns_off() {
+    let fx = Fx::new();
+    let mut h = open_done(clean7(&fx));
+    h.get_by_role_and_label(Role::TextInput, FILTER_NAME)
+        .focus();
+    h.run();
+    h.get_by_role_and_label(Role::TextInput, FILTER_NAME)
+        .type_text("scripts");
+    h.run();
+    for _ in 0..3 {
+        press(&mut h, Modifiers::NONE, Key::Tab);
+    }
+    assert_eq!(focused_label(&h), "Sort by Name");
+    h.get_by_label("meshes · 1 file").click_accesskit();
+    h.run_steps(3);
+    assert!(
+        h.state().extract_problem().is_some(),
+        "premise: Extract is off"
+    );
+    assert_eq!(
+        focused_label(&h),
+        "Sort by Name",
+        "premise: Name kept the focus"
+    );
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    assert_eq!(focused_label(&h), "Sort by Folder");
+    press(&mut h, Modifiers::SHIFT, Key::Tab);
+    assert_eq!(focused_label(&h), "Sort by Name");
+    press(&mut h, Modifiers::SHIFT, Key::Tab);
+    assert_eq!(focused_label(&h), TABLE_NAME);
 }
 
 /// `f/f0000.bin` ... `f/f1999.bin`.
@@ -6066,17 +6167,24 @@ fn the_focused_table_names_the_cursor_file() {
     click_row(&mut h, "scripts\\a.pex");
     press(&mut h, Modifiers::COMMAND, Key::A);
     let script = value(&h);
-    assert!(
-        mesh.as_deref().is_some_and(|v| v.contains("wall.nif")),
-        "{mesh:?}"
-    );
-    assert!(
-        script.as_deref().is_some_and(|v| v.contains("a.pex")),
-        "{script:?}"
-    );
+    assert_eq!(mesh.as_deref(), Some("meshes\\arch\\wall.nif"));
+    assert_eq!(script.as_deref(), Some("scripts\\a.pex"));
+    let at = n.iter().position(|s| s == "scripts\\a.pex").unwrap();
     press(&mut h, Modifiers::NONE, Key::ArrowDown);
-    assert_ne!(value(&h), script, "the cursor moved");
-    assert!(n.len() == 7);
+    assert_eq!(
+        value(&h).as_deref(),
+        Some(n[at + 1].as_str()),
+        "the cursor moved to the next stored path"
+    );
+    // A filter edit rebuilds the rows and clears the cursor, so the table names no file.
+    h.get_by_role_and_label(Role::TextInput, FILTER_NAME)
+        .focus();
+    h.run();
+    h.get_by_role_and_label(Role::TextInput, FILTER_NAME)
+        .type_text("scripts");
+    h.run();
+    assert!(open_of(&h).cursor().is_none());
+    assert!(value(&h).is_none_or(|v| v.is_empty()), "{:?}", value(&h));
 }
 
 // ---- One accent action, view-style tabs, pills (Task 15b, Note IN13) ----

@@ -369,6 +369,9 @@ fn browse_bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
             egui::Button::new(OPEN_BUTTON)
         };
         let r = ui.add_enabled(!m.picker.busy(), open);
+        ui.data_mut(|d| {
+            *d.get_temp_mut_or_default::<[Option<egui::Id>; 2]>(bypass_ids()) = [Some(r.id), None]
+        });
         if accented {
             super::accent_focus_ring(ui, &r);
         }
@@ -400,6 +403,12 @@ fn browse_bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
 /// Where `extract_row` leaves the Extract button's id for the table's Tab.
 fn extract_stop() -> egui::Id {
     egui::Id::unique("archives-extract-stop")
+}
+
+/// Where `browse_bar` and `extract_row` leave the ids of Open archive… and the destination button, the two stops
+/// either side of Extract's native place in the tab order.
+fn bypass_ids() -> egui::Id {
+    egui::Id::unique("archives-extract-bypass")
 }
 
 /// The one Extract button, "to", the destination button and the Open folder when done tick (Note IN8). The button's
@@ -437,6 +446,9 @@ fn extract_row(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
             let b = egui::Button::new(text.as_ref()).truncate();
             let busy = m.picker.busy();
             let r = ui.add_enabled(!busy, b);
+            ui.data_mut(|d| {
+                d.get_temp_mut_or_default::<[Option<egui::Id>; 2]>(bypass_ids())[1] = Some(r.id)
+            });
             r.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Button, !busy, format!("{DEST_NAME}{text}"))
             });
@@ -1402,6 +1414,12 @@ fn tab_chain(ui: &egui::Ui, table_id: egui::Id, heads: [Option<egui::Id>; 5]) {
         .data(|d| d.get_temp::<Option<egui::Id>>(extract_stop()))
         .flatten()
     else {
+        // Extract is off: a heading that still holds the Tab claim would trap Tab and Shift+Tab.
+        ui.memory_mut(|m| {
+            for id in heads.into_iter().flatten() {
+                m.set_focus_lock_filter(id, egui::EventFilter::default());
+            }
+        });
         return;
     };
     let held = |id: egui::Id| ui.memory(|m| m.has_focus(id) && m.had_focus_last_frame(id));
@@ -1433,6 +1451,26 @@ fn tab_chain(ui: &egui::Ui, table_id: egui::Id, heads: [Option<egui::Id>; 5]) {
             go(extract);
         } else if let (true, Some(second)) = (forward(ui), heads[1]) {
             go(second);
+        }
+    }
+    // Extract also sits in egui's own order, between Open archive… and the destination, which would end the walk
+    // there. Focus that arrives from either of them (and not from a click) moves on to the other side of it.
+    let [open, dest] = ui
+        .data(|d| d.get_temp::<[Option<egui::Id>; 2]>(bypass_ids()))
+        .unwrap_or_default();
+    let (gained, from_open, from_dest) = ui.memory(|m| {
+        (
+            m.has_focus(extract) && !m.had_focus_last_frame(extract),
+            open.is_some_and(|o| m.had_focus_last_frame(o)),
+            dest.is_some_and(|d| m.had_focus_last_frame(d)),
+        )
+    });
+    let pointer = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
+    if gained && !pointer {
+        if let (true, Some(to)) = (from_open, dest) {
+            go(to);
+        } else if let (true, Some(to)) = (from_dest, open) {
+            go(to);
         }
     }
 }

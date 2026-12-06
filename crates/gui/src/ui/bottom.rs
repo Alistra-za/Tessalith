@@ -37,10 +37,15 @@ fn tab_buttons(ui: &mut egui::Ui, model: &mut AppModel) {
             }
         }
         if tab == BottomTab::Messages {
-            r = r.on_hover_text(format!(
-                "Notes and results of this session ({})",
-                super::actions::keys_text("messages")
-            ));
+            // The shortcut is off in Archives (Note IL4), so the tip does not offer it there.
+            r = if super::header::archives_view_active(ui.ctx()) {
+                r.on_hover_text("Notes and results of this session")
+            } else {
+                r.on_hover_text(format!(
+                    "Notes and results of this session ({})",
+                    super::actions::keys_text("messages")
+                ))
+            };
         }
         if r.clicked() {
             clicked = Some(tab);

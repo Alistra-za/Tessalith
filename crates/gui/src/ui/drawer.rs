@@ -38,7 +38,12 @@ pub fn files_tab(ui: &mut egui::Ui, model: &mut AppModel, state: &mut DrawerStat
     let (mut picked, mut reveal) = (None, None);
     files(ui, model, state, &mut picked, &mut reveal);
     if let Some(key) = picked {
-        super::navigate(ui.ctx(), model, move |_, m| m.select_job(&key));
+        // Note IN12: from Archives the selected texture is shown in Textures, as a Problems file click does.
+        super::navigate(ui.ctx(), model, move |ctx, m| {
+            if m.select_job(&key) && super::header::archives_view_active(ctx) {
+                super::header::set_meshes_view(ctx, false);
+            }
+        });
     }
     if let Some(p) = reveal {
         let _ = model.reveal(&p);

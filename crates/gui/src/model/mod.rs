@@ -4360,16 +4360,19 @@ impl AppModel {
         }
     }
 
-    /// Select the texture whose output is `job_key`; the centre keeps showing whatever it shows.
-    pub fn select_job(&mut self, job_key: &str) {
-        if let Some(k) = self
+    /// Select the texture whose output is `job_key`; the centre keeps showing whatever it shows. False when no item has
+    /// that output.
+    pub fn select_job(&mut self, job_key: &str) -> bool {
+        let Some(k) = self
             .items
             .iter()
             .find(|i| i.job_key == job_key)
             .map(|i| i.key.clone())
-        {
-            self.select_item(&k);
-        }
+        else {
+            return false;
+        };
+        self.select_item(&k);
+        true
     }
 
     fn apply_plan(&mut self, view: PlanView) {

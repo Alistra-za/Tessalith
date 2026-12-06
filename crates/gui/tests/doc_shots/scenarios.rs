@@ -536,6 +536,16 @@ fn archives_view(dir: &Path) -> Frame {
             .is_none(),
         "the header still has the extract folder button"
     );
+    // The header of Note IN12: the three view tabs and Settings…, and none of the project's controls.
+    for name in ["Textures view", "Meshes view", "Archives view", "Settings…"] {
+        h.get_by_label(name);
+    }
+    for gone in ["MO2…", "Save", "Tools", "Preset"] {
+        assert!(
+            h.query_by_label(gone).is_none(),
+            "the header still has {gone}"
+        );
+    }
     // Two pills (Note IN13): the shown count, and the selection's count and size on one label.
     h.get_by_label("4 files");
     h.get_by_label("2 selected · 128.9 KiB");
