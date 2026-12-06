@@ -316,6 +316,10 @@ fn a1_oracle_tuples_match_hand_values_and_an_f64_reference() {
     assert_eq!(oracle::tuple(&block, 1), [100, 100, 100, 100]);
     block[8..].fill([255, 128, 128, 0]);
     assert_eq!(oracle::tuple(&block, 16), [75, 100, 75, 1600]);
+    // Inside the skipped band below: red is 99.49994 in f64, which rounds to 99, while the Q16 sum gives 100.
+    let tie = [[135, 144, 232, 255]; 16];
+    assert!((oracle::unrounded(&tie)[0] - 99.49994).abs() < 1e-5);
+    assert_eq!(oracle::tuple(&tie, 1), [100, 98, 5, 100]);
     // A channel's value is never an exact .5 (each direction component is odd over an irrational length), so away
     // from a tie the integer tuple is the f64 one rounded. The Q16 sum moves a value by under 0.002, so within 0.005
     // of a tie either rounding may be right.

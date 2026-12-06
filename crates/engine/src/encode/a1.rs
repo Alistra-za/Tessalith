@@ -161,6 +161,8 @@ mod tests {
         assert_eq!(tuple(&block, 1), [100, 100, 100, 100]);
         block[8..].fill([255, 128, 128, 0]);
         assert_eq!(tuple(&block, 16), [75, 100, 75, 1600]);
+        // Red is 99.49994 by direct floating point, which rounds to 99; the Q16 sum is the rule and gives 100.
+        assert_eq!(tuple(&[[135, 144, 232, 255]; 16], 1), [100, 98, 5, 100]);
     }
 
     #[test]
