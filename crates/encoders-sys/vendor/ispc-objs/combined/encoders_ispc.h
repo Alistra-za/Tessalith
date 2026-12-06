@@ -132,6 +132,7 @@ extern "C" {
     extern void bc7e_compress_block_params_init_veryfast(struct bc7e_compress_block_params * p, bool perceptual);
     extern void bc7e_compress_block_params_init_veryslow(struct bc7e_compress_block_params * p, bool perceptual);
     extern void bc7e_compress_blocks(uint32_t num_blocks, uint64_t * pBlocks, const uint32_t * pPixelsRGBA, const struct bc7e_compress_block_params * pComp_params);
+    extern void bc7e_compress_blocks_weighted(uint32_t num_blocks, uint64_t * pBlocks, const uint32_t * pPixelsRGBA, const struct bc7e_compress_block_params * pComp_params, const uint32_t * pBlockWeights);
 #if defined(__cplusplus) && (! defined(__ISPC_NO_EXTERN_C) || !__ISPC_NO_EXTERN_C )
 } /* end extern C */
 #endif // __cplusplus

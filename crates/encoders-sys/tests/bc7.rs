@@ -2397,3 +2397,275 @@ fn a_flat_colour_beside_a_varying_scalar_stays_exact() {
         bad.join("\n")
     );
 }
+
+/// bc7e-r1's witness tuples: block `i` of a weighted call takes `A1_TUPLES[i % 6]`, so adjacent blocks always differ.
+/// The first four are the A1 trial's hand values (flat, opposite and two mixed normals at alpha x16); `[1, 1, 1, 1]`
+/// and `[65535, 1, 1, 1]` are API stress cases at the weight bounds, not normal tuples.
+const A1_TUPLES: [[u32; 4]; 6] = [
+    [100, 100, 5, 100],
+    [100, 100, 100, 100],
+    [75, 100, 75, 1600],
+    [50, 100, 50, 1600],
+    [1, 1, 1, 1],
+    [65535, 1, 1, 1],
+];
+
+/// Block `k` of the weighted-call pool, by `k % 7` (seven kinds against six tuples, so every kind meets every tuple
+/// within 42 blocks): 0 opaque, two noisy colour clusters on texel columns 0-1 and 2-3 (a two-subset winner where
+/// partitions are tried); 1 a `Q3_WITNESSES` block (mode-6 alpha); 2 a `q3_candidate` past the witnesses; 3 an
+/// `M5_OPAQUE_WITNESSES` block (opaque, rotated mode 5); 4 an `M5_ALPHA_WITNESSES` block (mode 5 alpha); 5 a `wp_block`
+/// (a solid subset beside an RGBA ramp, where mode 7 competes); 6 solid. Block 0 is not solid, so the 1-block call
+/// reads its weights (a solid block never does).
+fn weighted_pool_block(k: usize) -> [[u8; 4]; 16] {
+    let j = k / 7;
+    match k % 7 {
+        0 => {
+            let mut x = 0xA1_0001u64 ^ k as u64;
+            let mut u = move |n: u64| gen6_u(&mut x, n);
+            let ends = [[u(256), u(256), u(256)], [u(256), u(256), u(256)]];
+            std::array::from_fn(|t| {
+                let e = ends[usize::from(t % 4 >= 2)];
+                std::array::from_fn(|c| {
+                    if c == 3 {
+                        255
+                    } else {
+                        (e[c] + u(7) - 3).clamp(0, 255) as u8
+                    }
+                })
+            })
+        }
+        1 => q3_candidate(Q3_WITNESSES[j % Q3_WITNESSES.len()].0),
+        2 => q3_candidate(100 + j as u32),
+        3 => m5c_block(M5_OPAQUE_WITNESSES[j % M5_OPAQUE_WITNESSES.len()]),
+        4 => m5_alpha_block(M5_ALPHA_WITNESSES[j % M5_ALPHA_WITNESSES.len()]),
+        5 => wp_block(j),
+        _ => {
+            [[
+                (37 * k) as u8,
+                (91 * k + 7) as u8,
+                (53 * k + 200) as u8,
+                255,
+            ]; 16]
+        }
+    }
+}
+
+/// The output classes the weighted witness must reach (a class it never reaches proves nothing there).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum WeightedClass {
+    Solid,
+    MultiSubsetOpaque,
+    Mode6Alpha,
+    RotatedMode45,
+    Mode7,
+}
+
+fn weighted_class(out: &[u8], src: &[[u8; 4]; 16]) -> Option<WeightedClass> {
+    let mode = out[0].trailing_zeros();
+    let rotation = match mode {
+        4 => (out[0] >> 5) & 3,
+        5 => out[0] >> 6,
+        _ => 0,
+    };
+    let opaque = src.iter().all(|t| t[3] == 255);
+    match mode {
+        _ if src.iter().all(|t| *t == src[0]) => Some(WeightedClass::Solid),
+        0..=3 if opaque => Some(WeightedClass::MultiSubsetOpaque),
+        6 if !opaque => Some(WeightedClass::Mode6Alpha),
+        4 | 5 if rotation != 0 => Some(WeightedClass::RotatedMode45),
+        7 => Some(WeightedClass::Mode7),
+        _ => None,
+    }
+}
+
+/// bc7e-r1: `bc7e_compress_blocks_weighted` writes, for each block, the bytes `bc7e_compress_blocks_tuned_on` writes for
+/// that block alone with its tuple as `weights` and the same tolerance and guard. Calls of 1, 37 and 64 blocks from
+/// `weighted_pool_block` with the repeating `A1_TUPLES` pattern, at every level, with the Data tolerance on and off,
+/// the RGB guard (mask 0b111) on and off and exact opaque on and off, on every path this CPU runs (SSE2 forced, AVX2,
+/// and AVX-512 with `SDC_TEST_AVX512=1`). The outputs must reach every `WeightedClass`, so the estimators' per-lane
+/// weights (multi-subset and mode 7 winners), the mode 6/7 multipliers and the rotation swaps are all exercised.
+#[test]
+fn weighted_blocks_equal_singleton_tuned_calls() {
+    use encoders_sys::{
+        bc7e_compress_blocks_tuned_on, bc7e_compress_blocks_weighted_on, Bc7FlatTolerance, Bc7Tune,
+    };
+    let pool: Vec<[[u8; 4]; 16]> = (0..64).map(weighted_pool_block).collect();
+    let tuples: Vec<[u32; 4]> = (0..64).map(|i| A1_TUPLES[i % 6]).collect();
+    let mut bad = vec![];
+    let mut classes = std::collections::BTreeSet::new();
+    let mut calls = 0;
+    for level in LEVELS {
+        for flat_tolerance in [None, Some(Bc7FlatTolerance::Data)] {
+            for exact_constants in [None, Some(0b111)] {
+                for exact_opaque in [false, true] {
+                    let p = Bc7Params {
+                        level,
+                        perceptual: false,
+                        exact_opaque,
+                    };
+                    let tune = Bc7Tune {
+                        weights: None,
+                        flat_tolerance,
+                        exact_constants,
+                    };
+                    for target in paths() {
+                        let alone: Vec<[u8; 16]> = pool
+                            .iter()
+                            .zip(&tuples)
+                            .map(|(block, &w)| {
+                                let mut o = [0u8; 16];
+                                let t = Bc7Tune {
+                                    weights: Some(w),
+                                    ..tune
+                                };
+                                bc7e_compress_blocks_tuned_on(block, &mut o, p, t, target);
+                                o
+                            })
+                            .collect();
+                        for n in [1, 37, 64] {
+                            let px: Vec<[u8; 4]> = pool[..n].concat();
+                            let mut out = vec![0u8; n * 16];
+                            bc7e_compress_blocks_weighted_on(
+                                &px,
+                                &mut out,
+                                p,
+                                tune,
+                                &tuples[..n],
+                                target,
+                            );
+                            calls += 1;
+                            for (i, got) in out.chunks(16).enumerate() {
+                                classes.extend(weighted_class(got, &pool[i]));
+                                if got != alone[i] {
+                                    bad.push(format!(
+                                        "{level:?} tol={flat_tolerance:?} mask={exact_constants:?} \
+                                         exact_opaque={exact_opaque} {target:?} n={n} block {i} weights {:?}",
+                                        tuples[i]
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "{calls} weighted calls on {} paths, classes reached {classes:?}",
+        paths().len()
+    );
+    assert!(
+        bad.is_empty(),
+        "{} weighted blocks differ from their singleton tuned call, first 20:\n{}",
+        bad.len(),
+        bad[..bad.len().min(20)].join("\n")
+    );
+    let all = [
+        WeightedClass::Solid,
+        WeightedClass::MultiSubsetOpaque,
+        WeightedClass::Mode6Alpha,
+        WeightedClass::RotatedMode45,
+        WeightedClass::Mode7,
+    ];
+    assert!(
+        all.iter().all(|c| classes.contains(c)),
+        "the pool reached only {classes:?}"
+    );
+}
+
+/// bc7e-r1: a block's output follows its own tuple wherever it sits in the call. The 64-block pool and its tuples,
+/// permuted together (position j takes block `(29 * j + 5) % 64`, so no block keeps its position), write the
+/// unpermuted call's block at each position, at basic, veryslow and max on every path.
+#[test]
+fn weighted_calls_permute_with_their_blocks() {
+    use encoders_sys::{bc7e_compress_blocks_weighted_on, Bc7Tune};
+    let pool: Vec<[[u8; 4]; 16]> = (0..64).map(weighted_pool_block).collect();
+    let tuples: Vec<[u32; 4]> = (0..64).map(|i| A1_TUPLES[i % 6]).collect();
+    let perm: Vec<usize> = (0..64).map(|j| (29 * j + 5) % 64).collect();
+    let px: Vec<[u8; 4]> = pool.concat();
+    let px_perm: Vec<[u8; 4]> = perm.iter().flat_map(|&k| pool[k]).collect();
+    let tuples_perm: Vec<[u32; 4]> = perm.iter().map(|&k| tuples[k]).collect();
+    let mut bad = vec![];
+    for level in [Bc7Level::Basic, Bc7Level::Veryslow, Bc7Level::Max] {
+        let p = Bc7Params { level, ..U5 };
+        for target in paths() {
+            let mut out = vec![0u8; 64 * 16];
+            let mut out_perm = vec![0u8; 64 * 16];
+            bc7e_compress_blocks_weighted_on(&px, &mut out, p, Bc7Tune::default(), &tuples, target);
+            bc7e_compress_blocks_weighted_on(
+                &px_perm,
+                &mut out_perm,
+                p,
+                Bc7Tune::default(),
+                &tuples_perm,
+                target,
+            );
+            for (j, &k) in perm.iter().enumerate() {
+                if out_perm[j * 16..j * 16 + 16] != out[k * 16..k * 16 + 16] {
+                    bad.push(format!("{level:?} {target:?}: position {j} (block {k})"));
+                }
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "permuted blocks wrote other bytes:\n{}",
+        bad.join("\n")
+    );
+}
+
+/// bc7e-r1: the weighted call is linear only and takes its weights per block, so a perceptual call and a
+/// `Bc7Tune::weights` value are refused, even with no block to encode.
+#[test]
+#[should_panic(expected = "perceptual is refused")]
+fn weighted_calls_refuse_perceptual() {
+    use encoders_sys::{bc7e_compress_blocks_weighted, Bc7Tune};
+    let p = Bc7Params {
+        perceptual: true,
+        ..U5
+    };
+    bc7e_compress_blocks_weighted(&[], &mut [], p, Bc7Tune::default(), &[]);
+}
+
+#[test]
+#[should_panic(expected = "Bc7Tune::weights is refused")]
+fn weighted_calls_refuse_tune_weights() {
+    use encoders_sys::{bc7e_compress_blocks_weighted, Bc7Tune};
+    let tune = Bc7Tune {
+        weights: Some([1, 1, 1, 1]),
+        ..Bc7Tune::default()
+    };
+    bc7e_compress_blocks_weighted(&[], &mut [], U5, tune, &[]);
+}
+
+/// bc7e-r1: one tuple per block; two blocks with one tuple are refused.
+#[test]
+#[should_panic(expected = "one weight tuple per block")]
+fn weighted_calls_refuse_a_length_mismatch() {
+    use encoders_sys::{bc7e_compress_blocks_weighted, Bc7Tune};
+    let px = vec![[9u8, 9, 9, 255]; 32];
+    let mut out = vec![0u8; 32];
+    bc7e_compress_blocks_weighted(&px, &mut out, U5, Bc7Tune::default(), &[[1; 4]]);
+}
+
+/// bc7e-r1: every weight of every block is 1 to 65535 (Note LR, LR25), so a bad value in a block after the first is
+/// refused: 0 in block 1's G, then 65536 in block 2's A.
+macro_rules! weighted_range_refused {
+    ($($name:ident: $block:expr, $slot:expr, $value:expr;)*) => {$(
+        #[test]
+        #[should_panic(expected = "weights must be 1..=65535")]
+        fn $name() {
+            use encoders_sys::{bc7e_compress_blocks_weighted, Bc7Tune};
+            let px = vec![[9u8, 9, 9, 255]; 3 * 16];
+            let mut out = vec![0u8; 3 * 16];
+            let mut w = [[1u32; 4]; 3];
+            w[$block][$slot] = $value;
+            bc7e_compress_blocks_weighted(&px, &mut out, U5, Bc7Tune::default(), &w);
+        }
+    )*};
+}
+
+weighted_range_refused! {
+    weighted_calls_refuse_zero: 1, 1, 0;
+    weighted_calls_refuse_65536: 2, 3, 65536;
+}

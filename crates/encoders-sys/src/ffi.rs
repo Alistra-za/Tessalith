@@ -20,6 +20,16 @@ extern "C" {
         t: *const i32,
         target: i32,
     );
+    pub fn sdc_bc7e_compress_weighted(
+        n: u32,
+        blocks: *mut u64,
+        px: *const u32,
+        level: i32,
+        exact: i32,
+        t: *const i32,
+        w: *const u32,
+        target: i32,
+    );
     #[cfg(feature = "test-hooks")]
     pub fn sdc_bc7e_level_flat_tolerance(level: i32, perceptual: i32, exact: i32) -> f32;
     pub fn sdc_bc6h_compress(

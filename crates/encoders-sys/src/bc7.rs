@@ -179,27 +179,17 @@ pub fn bc7e_compress_blocks_tuned_on(
     let n = pixels.len() / 16;
     assert_eq!(out.len(), n * 16, "out must hold 16 bytes per block");
     // The tune is checked before the empty-input return, so a refused value is refused whatever the input size.
-    // -1 leaves a slot at the level's value (sdc_shim.cpp).
-    let mut t = [-1i32; 16];
     if let Some(w) = tune.weights {
         assert!(
             w.iter().all(|&x| (1..=65535).contains(&x)),
             "Bc7Tune::weights must be 1..=65535, got {w:?} (Note LR)"
         );
+    }
+    let mut t = tune_slots(tune);
+    if let Some(w) = tune.weights {
         for (slot, x) in t[4..8].iter_mut().zip(w) {
             *slot = x as i32;
         }
-    }
-    if let Some(v) = tune.flat_tolerance {
-        // A finite tolerance at or above 0 has a non-negative bit pattern, so it never reads as "unset".
-        t[14] = v.value().to_bits() as i32;
-    }
-    if let Some(m) = tune.exact_constants {
-        assert!(
-            m & !0b111 == 0,
-            "Bc7Tune::exact_constants is R, G and B only (alpha keeps exact opaque, BC7-O14)"
-        );
-        t[15] = m as i32;
     }
     if n == 0 {
         return;
@@ -217,6 +207,101 @@ pub fn bc7e_compress_blocks_tuned_on(
             p.perceptual as i32,
             p.exact_opaque as i32,
             t.as_ptr(),
+            forced(target),
+        )
+    };
+    for (i, w) in dst.iter().enumerate() {
+        out[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
+    }
+}
+
+/// The shim's 16 tuning ints for `tune`'s flat tolerance (slot 14) and exact constants (15); every other slot is -1,
+/// which leaves it at the level's value (sdc_shim.cpp). Panics on an exact-constants alpha bit.
+fn tune_slots(tune: Bc7Tune) -> [i32; 16] {
+    let mut t = [-1i32; 16];
+    if let Some(v) = tune.flat_tolerance {
+        // A finite tolerance at or above 0 has a non-negative bit pattern, so it never reads as "unset".
+        t[14] = v.value().to_bits() as i32;
+    }
+    if let Some(m) = tune.exact_constants {
+        assert!(
+            m & !0b111 == 0,
+            "Bc7Tune::exact_constants is R, G and B only (alpha keeps exact opaque, BC7-O14)"
+        );
+        t[15] = m as i32;
+    }
+    t
+}
+
+/// `bc7e_compress_blocks_tuned` with one linear weight tuple per block (bc7e-r1): block `i` gets the bytes
+/// `bc7e_compress_blocks_tuned` writes for that block alone with `weights: Some(weights[i])`. `weights` holds one
+/// `[r, g, b, a]` tuple per block, in block order, each weight 1 to 65535 (as [`Bc7Tune::weights`], Note LR); `p` must
+/// be linear (`perceptual` false) and `tune.weights` `None`, since the tuples replace it. Any other input panics,
+/// whatever the input size.
+pub fn bc7e_compress_blocks_weighted(
+    pixels: &[[u8; 4]],
+    out: &mut [u8],
+    p: Bc7Params,
+    tune: Bc7Tune,
+    weights: &[[u32; 4]],
+) {
+    bc7e_compress_blocks_weighted_on(pixels, out, p, tune, weights, ispc_target());
+}
+
+/// `bc7e_compress_blocks_weighted` on one ISPC code path (see `bc7e_compress_blocks_on`). Panics when the CPU cannot
+/// run `target`.
+pub fn bc7e_compress_blocks_weighted_on(
+    pixels: &[[u8; 4]],
+    out: &mut [u8],
+    p: Bc7Params,
+    tune: Bc7Tune,
+    weights: &[[u32; 4]],
+    target: IspcTarget,
+) {
+    assert!(
+        target.supported(),
+        "this CPU cannot run the {target:?} bc7e path"
+    );
+    assert_eq!(pixels.len() % 16, 0, "pixels must hold whole 4x4 blocks");
+    let n = pixels.len() / 16;
+    assert_eq!(out.len(), n * 16, "out must hold 16 bytes per block");
+    assert!(
+        !p.perceptual,
+        "bc7e_compress_blocks_weighted is linear only: perceptual is refused"
+    );
+    assert!(
+        tune.weights.is_none(),
+        "bc7e_compress_blocks_weighted takes its weights per block: Bc7Tune::weights is refused"
+    );
+    assert_eq!(
+        weights.len(),
+        n,
+        "bc7e_compress_blocks_weighted needs one weight tuple per block"
+    );
+    for (i, w) in weights.iter().enumerate() {
+        assert!(
+            w.iter().all(|&x| (1..=65535).contains(&x)),
+            "bc7e_compress_blocks_weighted: block {i}'s weights must be 1..=65535, got {w:?} (Note LR)"
+        );
+    }
+    let t = tune_slots(tune);
+    if n == 0 {
+        return;
+    }
+    init();
+    let src: Vec<u32> = pixels.iter().map(|c| u32::from_le_bytes(*c)).collect();
+    let mut dst = vec![0u64; n * 2];
+    // SAFETY: as in `bc7e_compress_blocks_tuned`; `weights` was checked to hold n tuples, so the flattened slice is the
+    // 4 * n contiguous u32 the shim reads.
+    unsafe {
+        ffi::sdc_bc7e_compress_weighted(
+            n as u32,
+            dst.as_mut_ptr(),
+            src.as_ptr(),
+            p.level as i32,
+            p.exact_opaque as i32,
+            t.as_ptr(),
+            weights.as_flattened().as_ptr(),
             forced(target),
         )
     };

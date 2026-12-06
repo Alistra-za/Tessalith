@@ -39,7 +39,7 @@ and the kernel uses no bc7e name.
 `SHA256SUMS` lists every file under this folder, hidden ones included, except itself. `tools/hash-vendor.ps1` writes
 it and `crates/encoders-sys/tests/vendor_manifest.rs` checks it both ways: a listed file missing or changed, an
 unlisted file, a path listed twice, a `patches/` path, a `.patch` file or a pristine `bc7enc_rdo/bc7e.ispc` fails, and
-so does any file under `ispc-objs/` other than the five. `build.rs` checks the header for both bc7e ABI markers and
+so does any file under `ispc-objs/` other than the five. `build.rs` checks the header for the three bc7e ABI markers and
 each object for the entry points the shim and the dispatcher call, and the shim checks that Intel's C++ structs
 (`ispctc/ispc_texcomp.h`) have ISPC's layout.
 A kernel change is judged by its encoded output on SSE2, AVX2 and AVX-512 (`SDC_TEST_AVX512=1`): the `encoders-sys`
@@ -97,6 +97,21 @@ standalone fork on SSE2, AVX2 and AVX-512.
 | encoders_avx2.obj | 576,734 | db2ccbc63197eaea9ef4890bcae0515ce4b13af5ef8cad1d35e24585be62b110 |
 | encoders_avx512skx.obj | 335,755 | 1710ef305f6081a627817d4aea003e3d329c926de246bd1c9c8d4cbd160d94a0 |
 | encoders_ispc.h | 7,214 | 0e93f1e09c5ee31b6c9e8fdd61157a3c7656b0fc99ade5485e5ec229f7662e16 |
+
+bc7e-r1 ("BC7 patch history") rebuilt the same five files from the edited `bc7e/bc7e.ispc` (SHA-256
+`821005db7035bff42d999cc05f7a289687011665726b71fde44ef37afbc3b22a` when they were built; provenance only, `SHA256SUMS`
+holds the live value) in a disposable worktree, and a verify run in the candidate gave five MATCH. Every `level_identity`,
+`bc7`, `bc6h`, `bc7_fixup`, `forced_first_use` and `target` test passed unchanged on SSE2 (the explicit rows), AVX2 and
+AVX-512, as did the engine goldens and `encode_versions` on AVX2 and AVX-512 (`encode_versions` returns early on
+AVX-512).
+
+| File under `ispc-objs/combined/` | Bytes (bc7e-r1) | SHA-256 (bc7e-r1) |
+| --- | ---: | --- |
+| encoders.obj | 8,947 | 90317b42d2987f91cb982a994ab5101376a2c2440bcc55eccfaf2832aa46f800 |
+| encoders_sse2.obj | 733,350 | c1c7ee1d5500709451af24e35b33d44efbc80776191439efefd907b70a7e74a2 |
+| encoders_avx2.obj | 606,167 | ccacbd056207893f47998283939f5720ea10d637797dac68937b59d665288fc4 |
+| encoders_avx512skx.obj | 374,078 | b649bb94c11d3fbbbf7cb777d21b066b1c03ae7f6516990060e2209a996851b2 |
+| encoders_ispc.h | 7,421 | 698c768b75e3421e73956fa15a5f8d1ecc46507d16be95089440c8c9cdbae949 |
 
 Builds before the cut: the bc7e objects were rebuilt on Windows on 2026-10-18 (patch 0002), for each kernel change of
 patch 0005 (2026-11-23 to 2026-11-25) and for ISPC 1.32.0 on 2026-11-26; the fifth target was added on 2026-11-13 and
@@ -274,6 +289,28 @@ texel's error as a float; dropped by the third measurement's keep rule under one
 change at the witness's setting, perceptual basic, while at veryslow 55 synthetic blocks decoded closer and 8 farther;
 owner ruling BC7-O29 (g)). The audits' other items are left for a later plan (docs/research/bc7e-tuning.md, "Kernel
 fixes").
+
+bc7e-r1 "per-block weights" (2026-12-05, release 3.4.0, the A1 normal-map plan) is an edit of `bc7e/bc7e.ispc` in place,
+marked `bc7e-r1`, after the fork. It adds the export `bc7e_compress_blocks_weighted(num_blocks, pBlocks, pPixelsRGBA,
+pComp_params, pBlockWeights)`: `pBlockWeights` holds four linear weights per block (R, G, B and A, in block order), which
+replace `pComp_params->m_weights` for that block, so one call encodes blocks whose weights differ, where each weight
+tuple needed its own call before. It is linear only; the shim's `sdc_bc7e_compress_weighted` sends perceptual off.
+Path: the single path. `color_cell_compressor_params::m_weights` is per lane (`varying`), and both exports share one
+body: `bc7e_compress_blocks` gives every lane the call's weights, and the weighted export has each lane load its block's
+four weights once, before the block is encoded. The partition estimators (`estimate_partition` and `_list`) copy the
+lane's weights, not `pComp_params->m_weights`; the weight tests of patch 0005's WP (modes 6 and 7), Q3 and the two
+estimators branch per lane (`cif`, so a gang whose lanes agree, as in every `bc7e_compress_blocks` call, runs each
+branch unmasked), and the rotation trials' swaps and the mode 6/7 multipliers act per lane. The per-texel distances
+and the per-candidate float weights convert a weight through `int32`, which gives the float the `uint32` conversion
+gave (a weight is at most 65,535, and the mode 6/7 multipliers are 1) in one instruction. L16's x16 ranking, the
+LR25 bounds, the exact masks and every patch 0005 constant are unchanged. The single path was tried first, as the plan
+asked, and no existing byte moved (the checks under "Object hash history"), so the dual path (every existing function
+unchanged, with per-lane copies for the weighted export only) was not needed. `build.rs` requires the export as a
+third header marker and in every object. Proof test: `tests/bc7.rs` `weighted_blocks_equal_singleton_tuned_calls`
+(every block of a 1-, 37- and 64-block weighted call equals the tuned call of that block alone with its tuple, at every
+level, with the Data tolerance, the RGB guard and exact opaque each on and off, on every path); it failed when the shim
+passed block 0's tuple to every block, and when the estimators read the call's weights. Changes no
+existing output: `bc7e_compress_blocks` and the tuned call write the bytes they wrote before.
 
 ## BC6H patch history
 
