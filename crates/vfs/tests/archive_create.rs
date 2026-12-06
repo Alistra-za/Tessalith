@@ -2031,6 +2031,240 @@ fn a_fill_that_packs_nothing_carries_the_warnings() {
     }
 }
 
+fn survey_of(o: &CreateOptions) -> vfs::archive::Survey {
+    vfs::archive::survey(o, &|| false, &mut |_| {}).unwrap()
+}
+
+/// A survey cancelled from its fifth check on: it has read four entries by then.
+fn survey_cancelled(o: &CreateOptions) {
+    let calls = AtomicUsize::new(0);
+    let r = vfs::archive::survey(
+        o,
+        &|| calls.fetch_add(1, Ordering::SeqCst) >= 4,
+        &mut |_| {},
+    );
+    assert!(matches!(r, Err(PackError::Cancelled)), "{r:?}");
+}
+
+/// (rule as given, files) for each rule of a list.
+fn hit_counts(hits: &[vfs::archive::RuleHit]) -> Vec<(&str, usize)> {
+    hits.iter().map(|h| (h.rule.as_str(), h.files)).collect()
+}
+
+/// Every entry under `dir`, `_sdc` included, by relative path: a folder as `None`, a file with its bytes.
+fn every_entry(dir: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
+    walkdir::WalkDir::new(dir)
+        .min_depth(1)
+        .into_iter()
+        .map(|e| {
+            let e = e.unwrap();
+            let rel = e.path().strip_prefix(dir).unwrap().display().to_string();
+            let bytes = e
+                .file_type()
+                .is_file()
+                .then(|| std::fs::read(e.path()).unwrap());
+            (rel, bytes)
+        })
+        .collect()
+}
+
+#[test]
+fn a_survey_counts_like_the_run() {
+    let (fx, o) = mixed_with(&["*.psd", r"source\**"], &[r"source\keep.txt"]);
+    let mut seen = Vec::new();
+    let s = vfs::archive::survey(&o, &|| false, &mut |n| seen.push(n)).unwrap();
+    assert_eq!(
+        (s.eligible, s.by_pattern, s.picked, s.at_root, s.refused),
+        (7, 2, 0, 1, 1),
+        "{s:?}"
+    );
+    assert_eq!(
+        hit_counts(&s.hits.exclude),
+        [("*.psd", 2), (r"source\**", 2)]
+    );
+    assert_eq!(hit_counts(&s.hits.except), [(r"source\keep.txt", 1)]);
+    // 9 folders and 11 files, under 256: one call, at the end.
+    assert_eq!(seen, [20]);
+
+    let r = run(&o).unwrap();
+    assert_eq!(r.pack.archives.iter().map(|a| a.files).sum::<usize>(), 7);
+    let mut packed: Vec<String> = r
+        .pack
+        .archives
+        .iter()
+        .flat_map(|a| members(&fx.dest.join(&a.file_name)))
+        .collect();
+    packed.sort();
+    assert_eq!(
+        packed,
+        [
+            r"interface\thismodsupports.json",
+            r"meshes\arch\wall.nif",
+            r"scripts\a.pex",
+            r"sound\fx\hit.wav",
+            r"source\keep.txt",
+            r"textures\arch\wall.dds",
+            r"textures\arch\wall_n.dds",
+        ]
+    );
+    let loose = rows(&r.pack.loose);
+    let of = |why: &dyn Fn(&LooseReason) -> bool| {
+        loose
+            .iter()
+            .filter(|(_, r)| why(r))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        of(&|r| *r == LooseReason::Excluded),
+        excluded_rows(&[r"source\art.psd", r"textures\notes.psd"])
+    );
+    assert_eq!(
+        of(&|r| *r == LooseReason::AtRoot),
+        [("readme.txt".to_string(), LooseReason::AtRoot)]
+    );
+    assert_eq!(
+        of(&|r| !matches!(r, LooseReason::Excluded | LooseReason::AtRoot)).len(),
+        s.refused
+    );
+    assert_eq!(
+        r.left_out,
+        LeftOut {
+            by_pattern: 2,
+            picked: 0
+        }
+    );
+}
+
+#[test]
+fn picked_and_pattern_are_counted_apart() {
+    let (_fx, mut o) = mixed_with(&["*.psd", r"source\**"], &[r"source\keep.txt"]);
+    o.exclude_files = strs(&[r"source\keep.txt"]);
+    let s = survey_of(&o);
+    assert_eq!((s.eligible, s.by_pattern, s.picked), (6, 2, 1), "{s:?}");
+    assert_eq!(hit_counts(&s.hits.except), [(r"source\keep.txt", 0)]);
+}
+
+#[test]
+fn a_survey_stops_mid_walk() {
+    let fx = Fx::new();
+    // `walkdir` keeps at most 10 folders open and reads the rest of the oldest one in full when it opens another;
+    // `c01` sorts before the `f` files, so the walk is 13 folders deep while `top`'s own files are still unread.
+    let top = fx.input.join("top");
+    let mut deep = top.clone();
+    for i in 1..=12 {
+        deep.push(format!("c{i:02}"));
+    }
+    std::fs::create_dir_all(&deep).unwrap();
+    for dir in [&top, &deep] {
+        for i in 0..1500 {
+            std::fs::write(dir.join(format!("f{i:04}.bin")), b"x").unwrap();
+        }
+    }
+    let reads = AtomicUsize::new(0);
+    let calls = AtomicUsize::new(0);
+    let at_hold = AtomicUsize::new(usize::MAX);
+    let mut read = Vec::new();
+    let mut seen = Vec::new();
+    let r = vfs::pack::survey_with_hooks(
+        &fx.opts(),
+        &|| {
+            let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 300 {
+                at_hold.store(reads.load(Ordering::SeqCst), Ordering::SeqCst);
+            }
+            n >= 300
+        },
+        &mut |n| seen.push(n),
+        &mut |p| {
+            reads.fetch_add(1, Ordering::SeqCst);
+            read.push(p.to_path_buf());
+        },
+    );
+    assert!(matches!(r, Err(PackError::Cancelled)), "{r:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 300);
+    assert_eq!(at_hold.load(Ordering::SeqCst), 299);
+    assert_eq!(read.len(), 299, "an entry was read after the cancel");
+    // Past the depth where `walkdir` would have read `top` in full.
+    assert_eq!(read.last().unwrap().parent(), Some(deep.as_path()));
+    assert!(read
+        .iter()
+        .all(|p| p.parent() != Some(top.as_path()) || p.file_name().unwrap() == "c01"));
+    assert_eq!(seen, [256]);
+}
+
+#[test]
+#[cfg(windows)]
+fn a_survey_does_not_enter_a_junction() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\one.nif", &noise(300, 1));
+    let outside = fx.root.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    for i in 0..10 {
+        std::fs::write(outside.join(format!("{i}.nif")), noise(300, i)).unwrap();
+    }
+    if !junction(&fx.input.join(r"meshes\linked"), &outside) {
+        eprintln!("skipped: this system refused to make a junction");
+        return;
+    }
+    let s = survey_of(&fx.opts());
+    assert_eq!(
+        (s.eligible, s.at_root, s.refused, s.by_pattern, s.picked),
+        (1, 0, 0, 0, 0),
+        "{s:?}"
+    );
+}
+
+#[test]
+fn a_survey_touches_nothing() {
+    let (fx, o) = mixed_with(&["*.psd"], &[]);
+    let sdc = fx.dest.join("_sdc");
+    std::fs::create_dir_all(sdc.join(r"displaced\r1")).unwrap();
+    std::fs::write(fx.dest.join("X.bsa"), b"sentinel archive").unwrap();
+    std::fs::write(sdc.join("pack-x.json"), b"sentinel record").unwrap();
+    std::fs::write(sdc.join(r"displaced\r1\old.bsa"), b"sentinel aside").unwrap();
+    let before = every_entry(&fx.dest);
+    let input = every_entry(&fx.input);
+    survey_of(&o);
+    survey_cancelled(&o);
+    assert_eq!(every_entry(&fx.dest), before);
+    assert_eq!(every_entry(&fx.input), input);
+    assert!(!sdc.join("pack.lock").exists());
+}
+
+#[test]
+fn a_survey_creates_no_destination() {
+    let fx = Fx::new();
+    mixed_folder(&fx);
+    let mut o = fx.opts();
+    o.dest = fx.root.join(r"new\deeper");
+    survey_of(&o);
+    survey_cancelled(&o);
+    assert!(!fx.root.join("new").exists());
+}
+
+#[test]
+fn a_survey_of_the_destination_itself_counts_root_files_honestly() {
+    let fx = Fx::new();
+    mixed_folder(&fx);
+    let o = opts_for(&fx.input, &fx.input);
+    run(&o).unwrap();
+    assert!(fx.input.join("X.bsa").is_file());
+    let s = survey_of(&o);
+    // `readme.txt` and the earlier `X.bsa`; `_sdc\` is never counted.
+    assert_eq!((s.at_root, s.eligible, s.refused), (2, 9, 1), "{s:?}");
+}
+
+#[test]
+fn a_survey_skips_a_destination_inside_the_input() {
+    let fx = Fx::new();
+    mixed_folder(&fx);
+    fx.add(r"out\sub\old.bin", b"an earlier output");
+    let s = survey_of(&opts_for(&fx.input, &fx.input.join("out")));
+    // A run refuses this destination; the survey counts the folder as if it were not there.
+    assert_eq!((s.at_root, s.eligible, s.refused), (1, 9, 1), "{s:?}");
+}
+
 #[test]
 fn exclude_key_folds_and_refuses() {
     assert_eq!(exclude_key("Meshes/A.NIF").unwrap(), r"meshes\a.nif");

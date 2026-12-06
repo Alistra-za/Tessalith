@@ -2443,6 +2443,133 @@ fn walk(
     })
 }
 
+/// What Create would do with each regular file of its folder, counted only (Note IM5). Advisory: a run never reads
+/// it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Survey {
+    /// Handed to packing; a file the archive layout later refuses is still counted.
+    pub eligible: usize,
+    /// Regular files directly in the input, Tessalith's earlier outputs included when the destination is the input.
+    pub at_root: usize,
+    /// Left out by Exclude rules (not saved by an Except rule).
+    pub by_pattern: usize,
+    /// Left out because they were picked.
+    pub picked: usize,
+    /// Left loose for their name, the reader limit or a duplicate stored name.
+    pub refused: usize,
+    pub hits: RuleHits,
+}
+
+/// Create's walk, counted only: its own `ReadDir` stack, no sort, no candidate list, no read, no lock, no record, no
+/// write. `cancelled` is called before each entry is read; `progress` gets the entries seen, every 256 and once at
+/// the end. A bad rule is `Usage`, as in a run.
+pub fn survey(
+    opts: &CreateOptions,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    progress: &mut dyn FnMut(usize),
+) -> Result<Survey, PackError> {
+    survey_impl(opts, cancelled, progress, &mut |_| {})
+}
+
+/// `survey` that shows `read` each entry as it is read from its folder, for tests.
+#[cfg(feature = "fault-inject")]
+#[doc(hidden)]
+pub fn survey_with_hooks(
+    opts: &CreateOptions,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    progress: &mut dyn FnMut(usize),
+    read: &mut dyn FnMut(&Path),
+) -> Result<Survey, PackError> {
+    survey_impl(opts, cancelled, progress, read)
+}
+
+/// `walk`'s skips and decisions for Create, on an explicit stack of open folders: `walkdir` reads the rest of its
+/// oldest open folder into memory once more than 10 are open, which a cancel cannot interrupt (Note IM5). Unlike a
+/// run, it neither refuses a destination inside the input (it skips it, as `walk` does) nor reads the record, so
+/// earlier outputs at the top of the input count in `at_root`.
+fn survey_impl(
+    opts: &CreateOptions,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    progress: &mut dyn FnMut(usize),
+    read: &mut dyn FnMut(&Path),
+) -> Result<Survey, PackError> {
+    let job = Job::create(opts)?;
+    let input = match std::fs::metadata(&job.input) {
+        Ok(m) if m.is_dir() => canon(&job.input).map_err(io_at(&job.input))?,
+        Ok(_) => {
+            return Err(PackError::Usage(format!(
+                "{} is not a folder",
+                job.input.display()
+            )))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(PackError::Usage(format!(
+                "{} does not exist",
+                job.input.display()
+            )))
+        }
+        Err(e) => return Err(io_at(&job.input)(e)),
+    };
+    let dest = resolve(&job.dest).map_err(io_at(&job.dest))?;
+    let skip_dest = !same_path(&dest, &input) && within(&dest, &input);
+    let dest_key = path_key(&dest);
+    let x = &job.excludes;
+    let mut s = Survey {
+        hits: RuleHits::new(&x.given_rules, &x.given_except),
+        ..Survey::default()
+    };
+    let mut names = HashSet::new();
+    let mut seen = 0usize;
+    let first = std::fs::read_dir(&input).map_err(io_at(&input))?;
+    let mut open = vec![(input.clone(), first)];
+    while let Some((at, folder)) = open.last_mut() {
+        if cancelled() {
+            return Err(PackError::Cancelled);
+        }
+        let Some(e) = folder.next() else {
+            open.pop();
+            continue;
+        };
+        let e = e.map_err(io_at(at))?;
+        let path = e.path();
+        read(&path);
+        seen += 1;
+        if seen.is_multiple_of(256) {
+            progress(seen);
+        }
+        // Not followed: a link or junction is neither a folder nor a file here.
+        let kind = e.file_type().map_err(io_at(&path))?;
+        if kind.is_dir() {
+            if !(e.file_name().eq_ignore_ascii_case(SDC)
+                || skip_dest && path_key(&path) == dest_key)
+            {
+                let folder = std::fs::read_dir(&path).map_err(io_at(&path))?;
+                open.push((path, folder));
+            }
+            continue;
+        }
+        if !kind.is_file() {
+            continue;
+        }
+        let size = e.metadata().map_err(io_at(&path))?.len();
+        let rel = path.strip_prefix(&input).unwrap_or(&path);
+        match classify(job.recipe, rel, false, size, MAX_ENTRY) {
+            Ok(name) => match s.hits.decide(&x.rules, &x.except, &x.files, &name) {
+                Decision::Keep if names.insert(name) => s.eligible += 1,
+                Decision::Keep => s.refused += 1,
+                Decision::Picked => s.picked += 1,
+                Decision::Pattern => s.by_pattern += 1,
+            },
+            Err(LooseReason::AtRoot) => s.at_root += 1,
+            Err(_) => s.refused += 1,
+        }
+    }
+    if seen == 0 || !seen.is_multiple_of(256) {
+        progress(seen);
+    }
+    Ok(s)
+}
+
 /// `files` in the recipe's fill order (Pack: by stored name; Create: the files that are not textures by stored name,
 /// then the textures); a second file with the same stored name goes to `loose`.
 fn fill_order(recipe: Recipe, mut files: Vec<Candidate>, loose: &mut Vec<Loose>) -> Vec<Candidate> {
