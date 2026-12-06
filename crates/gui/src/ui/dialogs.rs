@@ -29,6 +29,7 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
         Dialog::ConfirmResetAll(keys) => confirm_reset_all(ctx, model, &keys),
         Dialog::Rename(d) => super::rename_dialog::draw(ctx, model, d),
         Dialog::MakeMarker => super::marker_dialog::draw(ctx, model),
+        Dialog::About => super::about::draw(ctx, model),
         Dialog::Pack => super::pack_dialog::draw(ctx, model),
         Dialog::PackRunning => super::pack_dialog::close_question(ctx, model),
     }

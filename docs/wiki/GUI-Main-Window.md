@@ -38,9 +38,11 @@ As the header narrows, **Export to ▾** first cuts the export folder in the mid
 
 Click **Choose export folder…** to set the destination. The picker starts in the first folder that exists among this project's destination, your last accepted export folder and the project folder (the most recent project's parent with no project open). The pickers for Also folders, target mod and saving a report start at the project folder or the most recent project's parent. <!-- D:JY14 --> **Open export folder** opens it in Explorer. If the button is grey, the reason appears beside its name. The two ticks here are **Also export as Vanilla** and **Also export as Complex material**. [What each folder holds](Set-Shaders.md#also-export-as-vanilla-and-cm).
 
-With a project open, **Tools ▾** holds **PGPatcher JSON editor…**, **Make marker cube…** and **Re-encode every output**. The JSON editor needs `cs` mode and a loaded sets document. With no project open, **Make marker cube…** is under **More ▾**. <!-- D:JY12 -->
+With a project open, **Tools ▾** holds **PGPatcher JSON editor…**, **Make marker cube…**, **Re-encode every output** and **About Tessalith…**. The JSON editor needs `cs` mode and a loaded sets document. With no project open, **Make marker cube…** and **About Tessalith…** are under **More ▾**. <!-- D:JY12 -->
 
-![Tools menu with the JSON editor, marker cube and one-export re-encode switch.](../img/gui/GUI-Main-Window/tools-menu.png)
+![Tools menu with the JSON editor, marker cube, one-export re-encode switch and About.](../img/gui/GUI-Main-Window/tools-menu.png)
+
+**About Tessalith…** shows the copyright, the no-warranty line, the GPL-3.0-or-later licence link and the **Third-party licences** of the BC7 and BC6H encoder forks. Its last link opens this build's source in your browser: **Source for this release** (the tag), **Source for this build** (the commit) or, when none is recorded, **Source revision unavailable**. **Close**, Esc and Enter close it.
 
 ### Status line and banner
 

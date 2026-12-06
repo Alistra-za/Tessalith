@@ -71,6 +71,11 @@ const PANEL_KEY: &str = "architecture/stone/stonewall.png";
 // the texture panel open. 6786 * 1.10 = 7465, rounded up to two significant figures.
 const PANEL_FRAME_CALLS: u64 = 7_500;
 
+// The calls an open About Tessalith… dialog adds to a settled frame (its modal, ten labels and two links: egui's own
+// widget text, none of the dialog's own formatting). Measured 2026-12-05: 198 beyond the panel frame in each of 5
+// frames; 198 * 1.10 = 218, rounded up to two significant figures.
+const ABOUT_EXTRA_CALLS: u64 = 220;
+
 #[test]
 fn the_counter_counts_each_allocation() {
     let mut keep: Vec<Box<u64>> = Vec::with_capacity(1000);
@@ -258,5 +263,26 @@ fn a_settled_frame_stays_within_its_allocation_budget() {
     assert!(
         largest <= PANEL_FRAME_CALLS,
         "a settled frame with the texture panel open made {largest} allocation calls, budget {PANEL_FRAME_CALLS}"
+    );
+    // The same frame with About Tessalith… open over it: the dialog's own frames, beyond what the panel frame costs.
+    h.state_mut().model.dialog = Some(sdc_gui::model::Dialog::About);
+    app_harness::quiet(&mut h);
+    assert!(
+        h.query_by_label(sdc_gui::ui::about::ABOUT_TITLE).is_some(),
+        "the About dialog is not on screen, so its frame would not be measured"
+    );
+    let with_about: Vec<u64> = (0..5)
+        .map(|_| {
+            let ((), calls, _) = counted(|| {
+                h.step();
+            });
+            calls
+        })
+        .collect();
+    let extra = with_about.iter().max().unwrap().saturating_sub(largest);
+    eprintln!("settled About frame: calls {with_about:?}, {extra} beyond the panel frame");
+    assert!(
+        extra <= ABOUT_EXTRA_CALLS,
+        "the About dialog added {extra} allocation calls to a settled frame, budget {ABOUT_EXTRA_CALLS}"
     );
 }

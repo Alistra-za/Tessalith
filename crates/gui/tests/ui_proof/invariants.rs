@@ -768,6 +768,7 @@ fn undecorated(source: &str) -> &str {
 /// This is a classification of authored labels, not a tolerance of faults: ALLOWED's count and cap do not apply, but an
 /// entry no screen of the walk paints fails (`stale_authored`).
 pub const AUTHORED: &[&str] = &[
+    "About Tessalith…",
     "Assign…",
     "Choose export folder…",
     "Choose where the Also folders go…",
