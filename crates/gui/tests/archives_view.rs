@@ -1356,12 +1356,227 @@ fn at_1920_the_name_column_is_capped() {
         "the Name heading is {} wide",
         heads[0].width()
     );
-    let limit = 480.0 + heads[1].width() + 3.0 * gap(&h);
+    // Name and Folder together are at most 800 px (`NAMES_MAX_W`), so Size starts within 800 px and two gaps of the
+    // names whatever the window: critique rec 9 asks that the sizes do not sit 900 px from them.
+    let limit = 800.0 + 2.0 * gap(&h) + 0.5;
     assert!(
-        heads[2].left() - heads[0].left() < limit,
-        "Size starts {} from the table's left, the limit is {limit}",
+        heads[2].left() - heads[0].left() <= limit,
+        "Size starts {} from Name's left, the limit is {limit}",
         heads[2].left() - heads[0].left()
     );
+}
+
+/// Whether the last frame painted `text` cut short.
+fn painted_elided(h: &H, text: &str) -> bool {
+    h.output().shapes.iter().any(|c| match &c.shape {
+        egui::Shape::Text(t) => t.galley.job.text == text && t.galley.elided,
+        _ => false,
+    })
+}
+
+/// A name that is cut, by however little, shows its whole path on hover; one that fits shows none. The window grows in
+/// 2 px steps across the width where the name starts to fit.
+#[test]
+fn a_clipped_name_always_shows_its_whole_path_on_hover() {
+    let fx = Fx::new();
+    let name = format!("{}.nif", "n".repeat(36));
+    let p = fx.put(
+        "b.bsa",
+        &build(
+            &[rec(b"meshes", name.as_bytes(), b"x", false)],
+            false,
+            false,
+            0x1,
+        ),
+    );
+    let stored = format!("meshes\\{name}");
+    let mut h = harness_at(ArchivesModel::default(), 900.0);
+    h.state_mut().open(p);
+    wait(&mut h, "the sizes", done);
+    let (mut clipped, mut fits) = (0, 0);
+    for w in (900..=1500).step_by(2) {
+        h.hover_at(egui::pos2(1.0, 1.0));
+        h.set_size(egui::vec2(w as f32, 800.0));
+        h.run();
+        let at = h
+            .get_by_role_and_label(Role::Button, &stored)
+            .rect()
+            .center();
+        h.hover_at(at);
+        h.run();
+        let elided = painted_elided(&h, &name);
+        if elided {
+            clipped += 1;
+        } else {
+            fits += 1;
+        }
+        assert_eq!(
+            tooltips(&h, &stored),
+            usize::from(elided),
+            "window {w} wide: elided {elided}"
+        );
+    }
+    assert!(
+        clipped > 3 && fits > 3,
+        "premise: {clipped} cut, {fits} fit"
+    );
+}
+
+#[test]
+fn the_active_heading_says_its_direction() {
+    let fx = Fx::new();
+    let mut h = open_done(five(&fx));
+    let said = |h: &H| -> Vec<Option<String>> {
+        Column::ALL
+            .iter()
+            .map(|c| {
+                h.get_by_role_and_label(Role::Button, c.sort_name())
+                    .accesskit_node()
+                    .description()
+            })
+            .collect()
+    };
+    let some = |s: &str| Some(s.to_string());
+    assert_eq!(said(&h), [some("Sorted ascending"), None, None, None, None]);
+    sort_click(&mut h, "Name");
+    assert_eq!(
+        said(&h),
+        [some("Sorted descending"), None, None, None, None]
+    );
+    sort_click(&mut h, "Size");
+    assert_eq!(
+        said(&h),
+        [None, None, some("Sorted descending"), None, None]
+    );
+    sort_click(&mut h, "Size");
+    assert_eq!(said(&h), [None, None, some("Sorted ascending"), None, None]);
+}
+
+/// All folders shows a stored folder as it is; a selected folder takes off its own prefix and the one slash after it.
+#[test]
+fn the_folder_column_keeps_what_is_stored() {
+    let fx = Fx::new();
+    let p = fx.put(
+        "s.bsa",
+        &build(
+            &[
+                rec(b"\\meshes", b"a.nif", b"a", false),
+                rec(b"meshes", b"b.nif", b"b", false),
+                rec(b"meshes\\sub", b"c.nif", b"c", false),
+            ],
+            false,
+            false,
+            0x1,
+        ),
+    );
+    let mut h = open_done(p);
+    let cell = |h: &H, stored: &str| row_labels(h, stored).into_iter().next().map(|c| c.1);
+    assert_eq!(
+        cell(&h, "\\meshes\\a.nif").as_deref(),
+        Some("\\meshes"),
+        "the leading separator stays"
+    );
+    assert_eq!(cell(&h, "meshes\\b.nif").as_deref(), Some("meshes"));
+    let row = open_of(&h)
+        .tree
+        .iter()
+        .position(|r| r.path == "meshes")
+        .expect("the meshes row");
+    h.state_mut().select_folder(Some(row));
+    h.run();
+    assert_eq!(cell(&h, "meshes\\sub\\c.nif").as_deref(), Some("sub"));
+}
+
+/// 5,000 files in one folder: two blocks of sizes. Each file's size differs, and every file is LZ4 so Packed differs
+/// from Size.
+fn many(fx: &Fx) -> PathBuf {
+    let names: Vec<Vec<u8>> = (0..5000)
+        .map(|i| format!("f{i:05}.bin").into_bytes())
+        .collect();
+    let data: Vec<Vec<u8>> = (0..5000)
+        .map(|i| compressible(300 + (i * 7) % 900, i as u64))
+        .collect();
+    let recs: Vec<Rec> = names
+        .iter()
+        .zip(&data)
+        .map(|(n, d)| rec(b"f", n, d, true))
+        .collect();
+    fx.put("many.bsa", &build(&recs, true, false, 0x1))
+}
+
+/// Two blocks of sizes and "done" taken by one poll are ordered once, and idle frames order nothing.
+#[test]
+fn one_poll_orders_the_rows_once() {
+    let fx = Fx::new();
+    let mut m = ArchivesModel::default();
+    let (hold, rx) = channel();
+    m.hold_messages.push_back(rx);
+    let mut h = harness(m);
+    h.state_mut().open(many(&fx));
+    release(&mut h, &hold, "the archive", |m| opened(m).is_some());
+    sort_click(&mut h, "Size");
+    let before = open_of(&h).reorders();
+    for _ in 0..3 {
+        hold.send(()).unwrap();
+    }
+    // No frame runs meanwhile: the worker queues both blocks and "done" for the one poll below.
+    std::thread::sleep(Duration::from_millis(1500));
+    h.state_mut().poll();
+    assert!(
+        done(h.state()),
+        "the worker was too slow to queue all three"
+    );
+    assert_eq!(open_of(&h).reorders(), before + 1, "one reorder per poll");
+    h.run_steps(5);
+    assert_eq!(open_of(&h).reorders(), before + 1, "an idle frame ordered");
+}
+
+/// Rows whose sizes are known come first in both directions, in size order; the ones still pending come last.
+#[test]
+fn sizes_still_pending_sort_after_the_known_ones() {
+    let fx = Fx::new();
+    let mut m = ArchivesModel::default();
+    let (hold, rx) = channel();
+    m.hold_messages.push_back(rx);
+    let mut h = harness(m);
+    h.state_mut().open(many(&fx));
+    release(&mut h, &hold, "the archive", |m| opened(m).is_some());
+    // The first block only: the second stays held.
+    release(&mut h, &hold, "the first block", |m| {
+        opened(m).is_some_and(|o| o.sizes.iter().any(|c| matches!(c, SizeCell::Ready(_))))
+    });
+    let o = open_of(&h);
+    assert!(
+        o.sizes.contains(&SizeCell::Pending),
+        "premise: some sizes pending"
+    );
+    for (title, packed) in [("Size", false), ("Packed", true)] {
+        for descending in [true, false] {
+            sort_click(&mut h, title);
+            let o = open_of(&h);
+            let keys: Vec<Option<u64>> = o
+                .rows()
+                .iter()
+                .map(|&i| match o.sizes[i] {
+                    SizeCell::Ready(s) => Some(if packed { s.stored } else { s.decoded }),
+                    _ => None,
+                })
+                .collect();
+            let known = keys.iter().take_while(|k| k.is_some()).count();
+            assert!(
+                keys[known..].iter().all(|k| k.is_none()) && known > 0 && known < keys.len(),
+                "{title} {descending}: pending rows are last"
+            );
+            let sorted = keys[..known].windows(2).all(|w| {
+                if descending {
+                    w[0] >= w[1]
+                } else {
+                    w[0] <= w[1]
+                }
+            });
+            assert!(sorted, "{title} {descending}: known sizes in order");
+        }
+    }
 }
 
 /// The facts line reads in words with no folder count; the flags sit behind a Details label, and the archive's file
@@ -1383,19 +1598,20 @@ fn the_facts_line_speaks_words_and_hides_flags_behind_details() {
     let details =
         "flags 0x7 (folder names, file names, compressed) · file flags 0x3 (meshes, textures)";
     assert_eq!(o.details(), details);
-    // The facts line is drawn whole, and the file name is the heading in the row where "Archives" was.
     let facts = h.get_by_label(o.facts()).rect();
     let details_rect = h.get_by_label("Details").rect();
-    let heading = h.get_by_label("five.bsa").rect();
     assert_eq!(o.file_name(), "five.bsa");
     assert!(h.query_by_label("Archives").is_none());
-    assert!(
-        heading.height() > facts.height() + 2.0,
-        "the heading is {} tall, the facts line {}",
-        heading.height(),
-        facts.height()
-    );
-    // Each widget carries its own hover: the full path on the facts line, the flags on Details.
+    // The file name is painted in the heading's font size.
+    let heading_size = egui::TextStyle::Heading.resolve(&h.ctx.global_style()).size;
+    let painted_size = h.output().shapes.iter().find_map(|c| match &c.shape {
+        egui::Shape::Text(t) if t.galley.job.text == "five.bsa" => {
+            t.galley.job.sections.first().map(|s| s.format.font_id.size)
+        }
+        _ => None,
+    });
+    assert_eq!(painted_size, Some(heading_size), "the page heading's size");
+    // Another widget can already carry the path, so only a count above `before` shows the facts line's own tooltip.
     let path = p.to_string_lossy().into_owned();
     let before = h.query_all_by_label(&path).count();
     assert!(
@@ -4427,6 +4643,8 @@ fn exclude_rules_are_remembered() {
         EXCEPT_NAME,
         &["keep.json"],
     );
+    // A click that lands while the survey's count arrives can miss the button.
+    wait(&mut h, "the count", ready);
     start_and_wait_for_question(&mut h);
     h.get_by_role_and_label(Role::Button, "Keep them").click();
     wait(&mut h, "the decline", created);

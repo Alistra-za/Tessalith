@@ -962,6 +962,9 @@ pub struct Opened {
     subtree_end: Vec<usize>,
     rows: Vec<usize>,
     row_builds: u64,
+    /// Tests: how often `reorder` ran.
+    #[cfg(feature = "test-hooks")]
+    reorders: u64,
     selected_bytes: u64,
     selected_builds: u64,
     /// Where a Shift+click range starts.
@@ -1152,6 +1155,8 @@ impl Opened {
             all_text,
             rows: order.clone(),
             row_builds: 1,
+            #[cfg(feature = "test-hooks")]
+            reorders: 0,
             order,
             keys,
             item_row,
@@ -1207,7 +1212,7 @@ impl Opened {
         self.extract = ExtractPlan { scope, label, why };
     }
 
-    /// The items shown, sorted by ASCII-lowercased stored name.
+    /// The shown item IDs in the active sort order.
     pub fn rows(&self) -> &[usize] {
         &self.rows
     }
@@ -1225,6 +1230,12 @@ impl Opened {
     /// How often `rows` was built.
     pub fn row_builds(&self) -> u64 {
         self.row_builds
+    }
+
+    /// Tests: how often the rows were put in the sort's order.
+    #[cfg(feature = "test-hooks")]
+    pub fn reorders(&self) -> u64 {
+        self.reorders
     }
 
     /// The decoded size of every selected file whose sizes are known.
@@ -1287,6 +1298,10 @@ impl Opened {
     /// Orders `rows` by the active sort and nothing else: the selection and the anchor are item ids and stay. Sizes
     /// that are not known sort last in both directions, and every tie falls back to the name order.
     fn reorder(&mut self) {
+        #[cfg(feature = "test-hooks")]
+        {
+            self.reorders += 1;
+        }
         let (column, descending) = self.sort;
         let (rank, item_row, sizes) = (&self.rank, &self.item_row, &self.sizes);
         let items = self.archive.items();

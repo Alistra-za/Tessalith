@@ -72,8 +72,11 @@ const INDENT: f32 = 12.0;
 /// The Size, Packed and Compressed columns; Compressed holds "not compressed" and its heading with the sort arrow.
 const SIZE_W: f32 = 76.0;
 const COMPRESSED_W: f32 = 112.0;
-/// The Name column's cap: a wide window gives the rest to Folder.
+/// The Name column's cap.
 const NAME_MAX_W: f32 = 480.0;
+/// Name and Folder together stop here: Size sits within about this far of the names in any window, and the surplus
+/// stays after the last column.
+const NAMES_MAX_W: f32 = 800.0;
 /// The Name and Folder columns together keep at least this.
 const NAMES_MIN: f32 = 200.0;
 /// Rule 3.7: room left at the right of a row, so a row never fills its column exactly.
@@ -1036,13 +1039,15 @@ fn tree(ui: &mut egui::Ui, o: &Opened, act: &mut Option<Act>) {
         });
 }
 
-/// The part of `folder` below the selected tree folder (all of it with none selected); empty for a file directly in it.
-/// A tree path and the folders below it are cut at the same byte offsets (`game_path` keeps them).
+/// The part of `folder` below the selected tree folder; empty for a file directly in it. With none selected the stored
+/// folder as it is, whatever it starts with. A tree path and the folders below it are cut at the same byte offsets
+/// (`game_path` keeps them), and only the one separator after the prefix goes.
 fn below_selection<'a>(o: &Opened, folder: &'a str) -> &'a str {
-    let cut = o.folder.map_or(0, |f| o.tree[f].path.len());
-    folder
-        .get(cut..)
-        .map_or("", |s| s.trim_start_matches(['\\', '/']))
+    let Some(f) = o.folder else {
+        return folder;
+    };
+    let rest = folder.get(o.tree[f].path.len()..).unwrap_or("");
+    rest.strip_prefix(['\\', '/']).unwrap_or(rest)
 }
 
 /// Whether `text` in `style`'s font is wider than `width`. Laid out only for the hovered row.
@@ -1073,8 +1078,9 @@ fn files(ui: &mut egui::Ui, o: &mut Opened, act: &mut Option<Act>, filter: &mut 
         o.filter = text;
     }
     let flexible = (ui.available_width() - fixed_width(ui)).max(NAMES_MIN);
-    let name_w = (flexible * 0.55).min(NAME_MAX_W);
-    let folder_w = flexible - name_w;
+    let names = flexible.min(NAMES_MAX_W);
+    let name_w = (names * 0.55).min(NAME_MAX_W);
+    let folder_w = names - name_w;
     let widths = [name_w, folder_w, SIZE_W, SIZE_W, COMPRESSED_W];
     ui.horizontal(|ui| {
         for (c, w) in Column::ALL.into_iter().zip(widths) {
@@ -1091,6 +1097,16 @@ fn files(ui: &mut egui::Ui, o: &mut Opened, act: &mut Option<Act>, filter: &mut 
                 )
             });
             b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, c.sort_name()));
+            if o.sort.0 == c {
+                // The arrow is painted; a screen reader gets the direction as the description.
+                let direction = if o.sort.1 {
+                    "Sorted descending"
+                } else {
+                    "Sorted ascending"
+                };
+                b.ctx
+                    .accesskit_node_builder(b.id, |n| n.set_description(direction));
+            }
             if b.clicked() {
                 *act = Some(Act::Sort(c));
             }
@@ -1116,6 +1132,9 @@ fn files(ui: &mut egui::Ui, o: &mut Opened, act: &mut Option<Act>, filter: &mut 
                     ui.horizontal(|ui| {
                         let on = o.selected.contains(&i);
                         let b = cell(ui, name_w, |ui| {
+                            // No gap before the trailing spacer, so the room the text has is exactly the cell less
+                            // the button's padding (`is_cut` below measures against it).
+                            ui.spacing_mut().icon_spacing = 0.0;
                             ui.add(
                                 egui::Button::selectable(
                                     on,
