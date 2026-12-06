@@ -66,5 +66,6 @@ Step doc-dupes { py -3.13 -I "$top/tools/doc-dupes.py" --root $top }
 Step doc-lint { py -3.13 -I "$top/tools/doc-lint.py" --root $top }
 Step doc-markers { pwsh -NoProfile -File "$top/tools/doc-markers.ps1" -Root $top }
 Step release-notes { pwsh -NoProfile -File "$top/tools/release-notes.tests.ps1" }
+Step package-release { pwsh -NoProfile -File "$top/tools/package-release.tests.ps1" }
 Note "gate $(if ($failed) { 'FAIL' } else { 'PASS' })"
 exit $(if ($failed) { 1 } else { 0 })

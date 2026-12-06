@@ -22,9 +22,24 @@ fn rc_exe() -> Option<PathBuf> {
         .find(|p| p.exists())
 }
 
+/// The release tag the About box links to, from `SDC_RELEASE_TAG`. Empty for a build that is not a tagged release.
+/// A value outside a tag's characters fails the build: the tag becomes a URL, and a wrong one would ship unseen.
+fn release_tag() -> String {
+    let tag = env::var("SDC_RELEASE_TAG").unwrap_or_default();
+    let tag = tag.trim();
+    let ok = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+');
+    assert!(
+        tag.chars().all(ok),
+        "SDC_RELEASE_TAG {tag:?} holds characters a release tag does not"
+    );
+    tag.to_string()
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed={ICO}");
+    println!("cargo:rerun-if-env-changed=SDC_RELEASE_TAG");
+    println!("cargo:rustc-env=SDC_RELEASE_TAG={}", release_tag());
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
         || env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc")
     {

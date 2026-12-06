@@ -24,6 +24,7 @@ jobs:
       - run: python -I tools/doc-lint.py
       - run: tools/doc-markers.ps1
       - run: tools/release-notes.tests.ps1
+      - run: tools/package-release.tests.ps1
       # Installs the channel, target and components pinned in rust-toolchain.toml (rustup 1.28+ no longer does this on `rustup show`).
       - name: Install toolchain
         run: rustup toolchain install
