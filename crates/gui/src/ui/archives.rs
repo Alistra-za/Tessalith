@@ -349,7 +349,11 @@ fn extract_row(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
     ui.horizontal_wrapped(|ui| {
         let r = ui.add_enabled(off.is_none(), egui::Button::new(m.extract_label()));
         // The table's Tab goes to this button (the page draws it above the table), while it can take focus.
-        ui.data_mut(|d| d.insert_temp(extract_stop(), off.is_none().then_some(r.id)));
+        // Updated in place: a fresh insert would box a value every frame.
+        ui.data_mut(|d| {
+            *d.get_temp_mut_or_default::<Option<egui::Id>>(extract_stop()) =
+                off.is_none().then_some(r.id)
+        });
         let r = match off {
             Some(why) => super::disabled_reason(r, why),
             None => r,
@@ -1125,6 +1129,12 @@ fn files(ui: &mut egui::Ui, o: &mut Opened, act: &mut Option<Act>, filter: &mut 
         egui::Sense::click(),
     );
     table.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListBox, true, TABLE_NAME));
+    if let Some(cursor) = o.cursor() {
+        // The table is one tab stop, so a screen reader reads the cursor file from the table's value.
+        table.ctx.accesskit_node_builder(table.id, |n| {
+            n.set_value(o.archive.stored_name(cursor));
+        });
+    }
     // Not on the frame it gained the focus: the Tab that brought it here is still in this frame's input.
     if table.has_focus() && !table.gained_focus() {
         table_keys(ui, table_id, filter_id, act);
@@ -1134,6 +1144,7 @@ fn files(ui: &mut egui::Ui, o: &mut Opened, act: &mut Option<Act>, filter: &mut 
     let name_w = (names * 0.55).min(NAME_MAX_W);
     let folder_w = names - name_w;
     let widths = [name_w, folder_w, SIZE_W, SIZE_W, COMPRESSED_W];
+    let mut heads = [None; 5];
     ui.horizontal(|ui| {
         for (c, w) in Column::ALL.into_iter().zip(widths) {
             let b = cell(ui, w, |ui| {
@@ -1148,6 +1159,7 @@ fn files(ui: &mut egui::Ui, o: &mut Opened, act: &mut Option<Act>, filter: &mut 
                         .min_size(egui::vec2(ui.available_width(), 0.0)),
                 )
             });
+            heads[c as usize] = Some(b.id);
             b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, c.sort_name()));
             if o.sort.0 == c {
                 // The arrow is painted; a screen reader gets the direction as the description.
@@ -1168,6 +1180,7 @@ fn files(ui: &mut egui::Ui, o: &mut Opened, act: &mut Option<Act>, filter: &mut 
             }
         }
     });
+    tab_chain(ui, table_id, heads);
     let reveal = o.take_reveal();
     // The height a row really takes (its name button), not just the minimum: show_rows places rows by this, and a
     // smaller figure drifts the last rows out of the scroll range.
@@ -1306,6 +1319,51 @@ fn files(ui: &mut egui::Ui, o: &mut Opened, act: &mut Option<Act>, filter: &mut 
             ui.visuals().selection.stroke,
             egui::StrokeKind::Inside,
         );
+    }
+}
+
+/// Tab through the stops egui's registration order gets wrong: Extract is drawn above the table and the headings after
+/// it, so while Extract is on the walk is Filter, table, Extract, the five headings (the table's own handler does
+/// Filter and Extract). Each stop claims Tab only while it holds the focus and held it last frame too, so the Tab that
+/// brought it there is not read twice.
+fn tab_chain(ui: &egui::Ui, table_id: egui::Id, heads: [Option<egui::Id>; 5]) {
+    use egui::{Key, Modifiers as M};
+    let Some(extract) = ui
+        .data(|d| d.get_temp::<Option<egui::Id>>(extract_stop()))
+        .flatten()
+    else {
+        return;
+    };
+    let held = |id: egui::Id| ui.memory(|m| m.has_focus(id) && m.had_focus_last_frame(id));
+    let claim = |id: egui::Id| {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                id,
+                egui::EventFilter {
+                    tab: true,
+                    ..Default::default()
+                },
+            )
+        })
+    };
+    let go = |to: egui::Id| ui.memory_mut(|m| m.request_focus(to));
+    // Shift first: a pattern without Shift also matches the key pressed with it.
+    let back = |ui: &egui::Ui| ui.input_mut(|i| i.consume_key(M::SHIFT, Key::Tab));
+    let forward = |ui: &egui::Ui| ui.input_mut(|i| i.consume_key(M::NONE, Key::Tab));
+    if held(extract) {
+        claim(extract);
+        if back(ui) {
+            go(table_id);
+        } else if let (true, Some(first)) = (forward(ui), heads[0]) {
+            go(first);
+        }
+    } else if let Some(first) = heads[0].filter(|&h| held(h)) {
+        claim(first);
+        if back(ui) {
+            go(extract);
+        } else if let (true, Some(second)) = (forward(ui), heads[1]) {
+            go(second);
+        }
     }
 }
 

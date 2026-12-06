@@ -5788,7 +5788,14 @@ fn ctrl_a_selects_every_shown_row() {
 fn keys_in_the_filter_box_leave_the_rows_alone() {
     let fx = Fx::new();
     let mut h = open_done(clean7(&fx));
+    h.get_by_role_and_label(Role::TextInput, FILTER_NAME)
+        .focus();
+    h.run();
+    h.get_by_role_and_label(Role::TextInput, FILTER_NAME)
+        .type_text("scripts");
+    h.run();
     let names = row_names(&h);
+    assert_eq!(names.len(), 2);
     click_row(&mut h, &names[1]);
     h.get_by_role_and_label(Role::TextInput, FILTER_NAME)
         .focus();
@@ -5796,9 +5803,22 @@ fn keys_in_the_filter_box_leave_the_rows_alone() {
     assert!(!table_focused(&h));
     press(&mut h, Modifiers::COMMAND, Key::A);
     assert_eq!(picked(&h), [names[1].clone()], "Ctrl+A in Filter");
+    // Ctrl+A selected the field's text: typing replaces it.
+    h.get_by_role_and_label(Role::TextInput, FILTER_NAME)
+        .type_text("meshes");
+    h.run();
+    assert_eq!(open_of(&h).filter, "meshes");
+    h.get_by_role_and_label(Role::TextInput, FILTER_NAME)
+        .focus();
+    h.run();
+    let names = row_names(&h);
+    click_row(&mut h, &names[0]);
+    h.get_by_role_and_label(Role::TextInput, FILTER_NAME)
+        .focus();
+    h.run();
     press(&mut h, Modifiers::NONE, Key::ArrowDown);
     press(&mut h, Modifiers::NONE, Key::Escape);
-    assert_eq!(picked(&h), [names[1].clone()], "Down and Escape in Filter");
+    assert_eq!(picked(&h), [names[0].clone()], "Down and Escape in Filter");
 }
 
 #[test]
@@ -5883,12 +5903,38 @@ fn tab_goes_filter_table_extract() {
     h.run();
     press(&mut h, Modifiers::NONE, Key::Tab);
     assert!(table_focused(&h), "Tab from Filter reaches the table");
-    // The rows are not tab stops: the next stop is the Extract button.
+    // The rows are not tab stops: the next stop is the Extract button, then every sort heading in order.
     press(&mut h, Modifiers::NONE, Key::Tab);
     assert!(!table_focused(&h));
+    let extract = extract_text(&h);
+    assert!(h.get_by_role_and_label(Role::Button, &extract).is_focused());
+    for t in HEADINGS {
+        press(&mut h, Modifiers::NONE, Key::Tab);
+        let name = format!("Sort by {t}");
+        assert!(
+            h.get_by_role_and_label(Role::Button, &name).is_focused(),
+            "Tab reaches {name}"
+        );
+    }
+    // And back: headings, Extract, the table, Filter.
+    for t in HEADINGS.iter().rev().skip(1) {
+        press(&mut h, Modifiers::SHIFT, Key::Tab);
+        let name = format!("Sort by {t}");
+        assert!(
+            h.get_by_role_and_label(Role::Button, &name).is_focused(),
+            "Shift+Tab reaches {name}"
+        );
+    }
+    press(&mut h, Modifiers::SHIFT, Key::Tab);
+    assert!(h.get_by_role_and_label(Role::Button, &extract).is_focused());
+    press(&mut h, Modifiers::SHIFT, Key::Tab);
+    assert!(table_focused(&h));
+    press(&mut h, Modifiers::SHIFT, Key::Tab);
     assert!(h
-        .get_by_role_and_label(Role::Button, &extract_text(&h))
+        .get_by_role_and_label(Role::TextInput, FILTER_NAME)
         .is_focused());
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    press(&mut h, Modifiers::NONE, Key::Tab);
     // Enter on the focused Extract writes nothing (Note FC5).
     press(&mut h, Modifiers::NONE, Key::Enter);
     assert!(matches!(h.state().job, Job::Idle));
@@ -5960,4 +6006,58 @@ fn a_sort_keeps_the_cursor_on_its_file() {
     h.run();
     assert!(open_of(&h).cursor().is_none());
     assert!(picked(&h).is_empty());
+}
+
+#[test]
+fn a_boundary_key_does_not_pull_the_view_back() {
+    let fx = Fx::new();
+    let mut h = open_done(two_thousand(&fx));
+    let n = row_names(&h);
+    click_row(&mut h, &n[0]);
+    press(&mut h, Modifiers::NONE, Key::End);
+    h.get_by_role_and_label(Role::Button, &n[1999]);
+    // The wheel takes the view away from the cursor; a key that leaves the cursor where it is leaves the view too.
+    h.event(egui::Event::PointerMoved(egui::pos2(500.0, 400.0)));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 5000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(30);
+    assert!(h.query_by_role_and_label(Role::Button, &n[1999]).is_none());
+    for key in [Key::End, Key::ArrowDown] {
+        press(&mut h, Modifiers::NONE, key);
+        assert!(
+            h.query_by_role_and_label(Role::Button, &n[1999]).is_none(),
+            "{key:?} at the last row scrolled"
+        );
+        assert_eq!(picked(&h), [n[1999].clone()]);
+    }
+}
+
+#[test]
+fn the_focused_table_names_the_cursor_file() {
+    let fx = Fx::new();
+    let mut h = open_done(clean7(&fx));
+    let n = row_names(&h);
+    let value = |h: &H| h.get_by_role_and_label(Role::ListBox, TABLE_NAME).value();
+    click_row(&mut h, "meshes\\arch\\wall.nif");
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    let mesh = value(&h);
+    click_row(&mut h, "scripts\\a.pex");
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    let script = value(&h);
+    assert!(
+        mesh.as_deref().is_some_and(|v| v.contains("wall.nif")),
+        "{mesh:?}"
+    );
+    assert!(
+        script.as_deref().is_some_and(|v| v.contains("a.pex")),
+        "{script:?}"
+    );
+    press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    assert_ne!(value(&h), script, "the cursor moved");
+    assert!(n.len() == 7);
 }

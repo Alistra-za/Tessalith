@@ -1815,8 +1815,9 @@ impl ArchivesModel {
             o.selected = BTreeSet::from([item]);
             o.anchor = Some(item);
         }
+        // Only a move scrolls: a boundary key that leaves the cursor where it is leaves the view where the user put it.
+        o.reveal |= o.cursor != Some(item);
         o.cursor = Some(item);
-        o.reveal = true;
         o.sum_selected();
         o.refresh_extract();
     }
