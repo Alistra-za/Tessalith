@@ -863,6 +863,10 @@ pub struct ArchivesModel {
     /// Tests: the next job's worker ends without sending its result.
     #[cfg(feature = "test-hooks")]
     pub drop_result: bool,
+    /// Tests: the Open archive… row shows this instead of the open archive's real path (doc shots, so the path reads
+    /// the same on every machine).
+    #[cfg(feature = "test-hooks")]
+    pub shown_archive_path: Option<String>,
 }
 
 impl ArchivesModel {

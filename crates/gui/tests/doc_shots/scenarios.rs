@@ -54,6 +54,7 @@ pub const SCENARIOS: &[(&str, Scenario)] = &[
     ("landscape_card", landscape_card),
     ("pack_dialog", pack_dialog),
     ("archives_view", archives_view),
+    ("archives_result", archives_result),
     ("archives_create", archives_create),
 ];
 
@@ -446,13 +447,10 @@ fn pack_dialog(dir: &Path) -> Frame {
 #[path = "../../../vfs/tests/common/mod.rs"]
 mod bsa_fixture;
 
-/// GUI-Main-Window: the Archives view (Note IL4) with a small made-up archive open, a folder selected and an extract's
-/// result. The result is set, not run, so its folder reads the same on every machine; the crop starts at the facts
-/// line, below the line that shows the archive's temp path.
-fn archives_view(dir: &Path) -> Frame {
+/// The Archives view with a small made-up archive open (its path shown as a fixed one), the stone folder selected.
+fn stonework(dir: &Path) -> H {
     use bsa_fixture::{build, compressible, noise, Rec};
-    use sdc_gui::model::archives::{Browse, ExtractRequest, Job};
-    use vfs::archive::{ExtractReport, NotWritten, Scope, Why};
+    use sdc_gui::model::archives::Browse;
     let (stone, plants) = ("textures\\architecture\\stone", "textures\\plants");
     // (folder, name, size): the mesh is stored as is, the textures as LZ4.
     let files = [
@@ -495,15 +493,70 @@ fn archives_view(dir: &Path) -> Frame {
     let Browse::Open(o) = &h.state().archives.browse else {
         panic!("the archive did not open");
     };
-    let archive = o.archive.clone();
     let row = o
         .tree
         .iter()
         .position(|r| r.path == "textures\\architecture\\stone")
         .expect("the stone folder");
-    let dest = PathBuf::from("D:\\Mods\\StoneWork\\extracted");
     let a = &mut h.state_mut().archives;
     a.select_folder(Some(row));
+    a.shown_archive_path = Some("D:\\Mods\\StoneWork\\StoneWork.bsa".into());
+    h
+}
+
+/// GUI-Main-Window: the Archives view (Note IL4) as the steps leave it before an extract: the stone folder shown and
+/// two of its files selected, no result. It checks the text the steps name, so a drift fails the render (exit 2).
+fn archives_view(dir: &Path) -> Frame {
+    use sdc_gui::model::archives::Browse;
+    use sdc_gui::ui::header::{CHOOSE_EXTRACT_TEXT, EXTRACT_FOLDER_NAME};
+    let mut h = stonework(dir);
+    let Browse::Open(o) = &h.state().archives.browse else {
+        panic!("the archive did not open");
+    };
+    let item = |name: &str| {
+        o.archive
+            .items()
+            .iter()
+            .position(|i| i.name == name)
+            .unwrap_or_else(|| panic!("no {name}"))
+    };
+    let (cobble, wall) = (item("cobble.dds"), item("stonewall.dds"));
+    let a = &mut h.state_mut().archives;
+    a.click_row(cobble, false, false);
+    a.click_row(wall, true, false);
+    settle(&mut h, 6);
+    let header = h.get_by_label(EXTRACT_FOLDER_NAME);
+    assert_eq!(
+        header.accesskit_node().value().as_deref(),
+        Some(CHOOSE_EXTRACT_TEXT),
+        "the header button does not read {CHOOSE_EXTRACT_TEXT}"
+    );
+    for (label, _) in sdc_gui::ui::archives::EXTRACT_BUTTONS {
+        let b = h.get_by_label(label);
+        assert!(!b.accesskit_node().is_disabled(), "{label} is off");
+    }
+    h.get_by_label("4 files · 2 selected (128.9 KiB)");
+    assert!(
+        h.query_all_by_label_contains("Extracted").next().is_none(),
+        "a result is drawn"
+    );
+    let window = Rect::from_min_size(Pos2::ZERO, h.ctx.content_rect().size());
+    shot(&mut h, window)
+}
+
+/// GUI-Main-Window: an extract's result (Note IL4), hand-set so its folder reads the same on every machine: six files
+/// written and one not, because another entry extracts to the same path. The crop runs from the result's first line
+/// to the bottom of Close.
+fn archives_result(dir: &Path) -> Frame {
+    use sdc_gui::model::archives::{Browse, ExtractRequest, Job};
+    use vfs::archive::{ExtractReport, NotWritten, Scope, Why};
+    let mut h = stonework(dir);
+    let Browse::Open(o) = &h.state().archives.browse else {
+        panic!("the archive did not open");
+    };
+    let archive = o.archive.clone();
+    let dest = PathBuf::from("D:\\Mods\\StoneWork\\extracted");
+    let a = &mut h.state_mut().archives;
     a.extract_dest = Some(dest.clone());
     a.job = Job::Extracted {
         request: ExtractRequest {
@@ -526,12 +579,23 @@ fn archives_view(dir: &Path) -> Frame {
         }),
     };
     settle(&mut h, 6);
-    // Below the row of Open archive… and the archive's path (`crop` adds 16 px around the rect).
-    let open = rect_of(&h, sdc_gui::ui::archives::OPEN_BUTTON);
-    let window = Rect::from_min_size(Pos2::ZERO, h.ctx.content_rect().size());
+    let first = h
+        .query_all_by_label_contains("Extracted 6 files")
+        .next()
+        .expect("the Extracted 6 files label is not drawn")
+        .rect();
+    let row = h
+        .query_all_by_label_contains("fern.dds - ")
+        .next()
+        .expect("the Not written row is not drawn")
+        .rect();
+    h.get_by_label("Not written (1)");
+    let close = rect_of(&h, "Close");
+    // `crop` adds 16 px around the rect: the widest of the rows plus 16 px on the right.
+    let right = first.right().max(row.right()).max(close.right());
     shot(
         &mut h,
-        Rect::from_min_max(Pos2::new(window.left(), open.bottom() + 17.0), window.max),
+        Rect::from_min_max(first.min, Pos2::new(right, close.bottom())),
     )
 }
 

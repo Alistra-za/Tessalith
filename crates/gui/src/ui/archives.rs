@@ -275,7 +275,13 @@ fn browse_bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
             Browse::Open(o) => Some(o.archive.path()),
         };
         if let Some(p) = path {
-            ui.add(egui::Label::new(p.to_string_lossy()).truncate());
+            let text = p.to_string_lossy();
+            #[cfg(feature = "test-hooks")]
+            let text = m
+                .shown_archive_path
+                .as_deref()
+                .map_or(text, std::borrow::Cow::Borrowed);
+            ui.add(egui::Label::new(text).truncate());
         }
     });
     if let Browse::Open(o) = &m.browse {
