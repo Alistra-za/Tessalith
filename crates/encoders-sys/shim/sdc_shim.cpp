@@ -147,10 +147,12 @@ SDC_BC7E_TARGET(avx2)
 SDC_BC6H_TARGET(sse2)
 SDC_BC6H_TARGET(avx2)
 
-// The BC6H refine's per-target metric probe (no init).
+// The BC6H refine's per-target metric probe and refine (no init).
 #define SDC_BC6R_TARGET(t) \
     void ProbeMetricBC6H_ispc_##t(ispc::rgba_surface*, const uint16_t*, const float*, const double*, const uint16_t*, \
-                                  float, int64_t, ispc::bc6h_refine_probe*);
+                                  float, int64_t, ispc::bc6h_refine_probe*); \
+    void RefineBlocksBC6H_ispc_##t(ispc::rgba_surface*, uint8_t*, const uint8_t*, bool, const float*, const double*, \
+                                   const uint16_t*, float, int32_t, int64_t, ispc::bc6h_refine_probe*);
 SDC_BC6R_TARGET(sse2)
 SDC_BC6R_TARGET(avx2)
 
@@ -298,6 +300,31 @@ void sdc_bc6h_probe_metric(const uint16_t* rgba16f, int32_t width, int32_t strid
     case 0: ProbeMetricBC6H_ispc_sse2(&s, dec, value_src, tones, qmask, mip_peak, fp_barrier, out); break;
     case 3: ProbeMetricBC6H_ispc_avx2(&s, dec, value_src, tones, qmask, mip_peak, fp_barrier, out); break;
     default: ispc::ProbeMetricBC6H_ispc(&s, dec, value_src, tones, qmask, mip_peak, fp_barrier, out); break;
+    }
+}
+
+// The BC6H Max refine over one 4-row band (`target` as above), `blocks` rewritten in place. `flags` holds one byte per
+// block; the value route (`peak` 0) reads `value_src`, the peak route `tones` and `qmask`; the others may be null, and so
+// may `probe`.
+void sdc_bc6h_refine(const uint16_t* rgba16f, int32_t width, int32_t stride_bytes, uint8_t* blocks, const uint8_t* flags,
+                     int peak, const float* value_src, const double* tones, const uint16_t* qmask, float mip_peak,
+                     int items, int64_t fp_barrier, ispc::bc6h_refine_probe* probe, int target) {
+    ispc::rgba_surface s;
+    s.ptr = reinterpret_cast<uint8_t*>(const_cast<uint16_t*>(rgba16f));
+    s.width = width;
+    s.height = 4;
+    s.stride = stride_bytes;
+    const bool p = peak != 0;
+    switch (target) {
+    case 0:
+        RefineBlocksBC6H_ispc_sse2(&s, blocks, flags, p, value_src, tones, qmask, mip_peak, items, fp_barrier, probe);
+        break;
+    case 3:
+        RefineBlocksBC6H_ispc_avx2(&s, blocks, flags, p, value_src, tones, qmask, mip_peak, items, fp_barrier, probe);
+        break;
+    default:
+        ispc::RefineBlocksBC6H_ispc(&s, blocks, flags, p, value_src, tones, qmask, mip_peak, items, fp_barrier, probe);
+        break;
     }
 }
 

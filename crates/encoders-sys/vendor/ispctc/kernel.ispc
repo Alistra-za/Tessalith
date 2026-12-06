@@ -3245,6 +3245,396 @@ export void ProbeMetricBC6H_ispc(uniform rgba_surface src[], uniform const uint1
     }
 }
 
+// rrefine's block model (block.rs), integer only: modes 0..13 are D3D modes 1..14.
+static uniform const int bc6r_regions[14] = { 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1 };
+// Endpoint precision in bits.
+static uniform const int bc6r_epb[14] = { 10, 7, 11, 11, 11, 9, 8, 8, 8, 6, 10, 11, 12, 16 };
+// Stored bits of a non-base endpoint, R, G, B per mode (the precision itself on the untransformed modes 9 and 10).
+static uniform const int bc6r_delta[14 * 3] = {
+    5, 5, 5, 6, 6, 6, 5, 4, 4, 4, 5, 4, 4, 4, 5, 5, 5, 5, 6, 5, 5,
+    5, 6, 5, 5, 5, 6, 6, 6, 6, 10, 10, 10, 9, 9, 9, 8, 8, 8, 4, 4, 4,
+};
+// Whether the non-base endpoints are stored as deltas from region 0's A.
+static uniform const int bc6r_transformed[14] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1 };
+// Encoded mode fields: two bits for modes 0 and 1, five for the rest.
+static uniform const int bc6r_mode_field[14] = { 0, 1, 2, 6, 10, 14, 18, 22, 26, 30, 3, 7, 11, 15 };
+// Two bits per texel: region = (pattern >> 2t) & 3.
+static uniform const uint32 bc6r_patterns[32] = {
+    0x50505050, 0x40404040, 0x54545454, 0x54505040, 0x50404000, 0x55545450, 0x55545040, 0x54504000,
+    0x50400000, 0x55555450, 0x55544000, 0x54400000, 0x55555440, 0x55550000, 0x55555500, 0x55000000,
+    0x55150100, 0x00004054, 0x15010000, 0x00405054, 0x00004050, 0x15050100, 0x05010000, 0x40505054,
+    0x00404050, 0x05010100, 0x14141414, 0x05141450, 0x01155440, 0x00555500, 0x15014054, 0x05414150,
+};
+// The partition's second anchor texel.
+static uniform const int bc6r_anchor2[32] = {
+    15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+    15, 2, 8, 2, 2, 8, 8, 15, 2, 8, 2, 2, 8, 8, 2, 2,
+};
+static uniform const int bc6r_w3[8] = { 0, 9, 18, 27, 37, 46, 55, 64 };
+static uniform const int bc6r_w4[16] = { 0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64 };
+
+// The endpoint bits of each mode in stream order after the mode field (block.rs L1..L14, generated from it), padded to
+// BC6R_SEGS with empty segments (n = 0) so every lane runs the same loop. A segment is endpoint e (0 region 0 A, 1 region
+// 0 B, 2 region 1 A, 3 region 1 B) | channel c << 2 | field bit lo << 4 | bit count n << 8 | reversed << 12 (the stream
+// holds the field's bits lo .. lo + n high bit first: bcdec's read_bits_r).
+#define BC6R_SEGS 23
+static uniform const uint16 bc6r_layout[14 * BC6R_SEGS] = {
+    0x0146, 0x014A, 0x014B, 0x0A00, 0x0A04, 0x0A08, 0x0501, 0x0147, 0x0406, 0x0505, 0x010B, 0x0407, 0x0509, 0x011B, 0x040A, 0x0502, 0x012B, 0x0503, 0x013B, 0x0000, 0x0000, 0x0000, 0x0000, // L1
+    0x0156, 0x0147, 0x0157, 0x0700, 0x010B, 0x011B, 0x014A, 0x0704, 0x015A, 0x012B, 0x0146, 0x0708, 0x013B, 0x015B, 0x014B, 0x0601, 0x0406, 0x0605, 0x0407, 0x0609, 0x040A, 0x0602, 0x0603, // L2
+    0x0A00, 0x0A04, 0x0A08, 0x0501, 0x01A0, 0x0406, 0x0405, 0x01A4, 0x010B, 0x0407, 0x0409, 0x01A8, 0x011B, 0x040A, 0x0502, 0x012B, 0x0503, 0x013B, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, // L3
+    0x0A00, 0x0A04, 0x0A08, 0x0401, 0x01A0, 0x0147, 0x0406, 0x0505, 0x01A4, 0x0407, 0x0409, 0x01A8, 0x011B, 0x040A, 0x0402, 0x010B, 0x012B, 0x0403, 0x0146, 0x013B, 0x0000, 0x0000, 0x0000, // L4
+    0x0A00, 0x0A04, 0x0A08, 0x0401, 0x01A0, 0x014A, 0x0406, 0x0405, 0x01A4, 0x010B, 0x0407, 0x0509, 0x01A8, 0x040A, 0x0402, 0x011B, 0x012B, 0x0403, 0x014B, 0x013B, 0x0000, 0x0000, 0x0000, // L5
+    0x0900, 0x014A, 0x0904, 0x0146, 0x0908, 0x014B, 0x0501, 0x0147, 0x0406, 0x0505, 0x010B, 0x0407, 0x0509, 0x011B, 0x040A, 0x0502, 0x012B, 0x0503, 0x013B, 0x0000, 0x0000, 0x0000, 0x0000, // L6
+    0x0800, 0x0147, 0x014A, 0x0804, 0x012B, 0x0146, 0x0808, 0x013B, 0x014B, 0x0601, 0x0406, 0x0505, 0x010B, 0x0407, 0x0509, 0x011B, 0x040A, 0x0602, 0x0603, 0x0000, 0x0000, 0x0000, 0x0000, // L7
+    0x0800, 0x010B, 0x014A, 0x0804, 0x0156, 0x0146, 0x0808, 0x0157, 0x014B, 0x0501, 0x0147, 0x0406, 0x0605, 0x0407, 0x0509, 0x011B, 0x040A, 0x0502, 0x012B, 0x0503, 0x013B, 0x0000, 0x0000, // L8
+    0x0800, 0x011B, 0x014A, 0x0804, 0x015A, 0x0146, 0x0808, 0x015B, 0x014B, 0x0501, 0x0147, 0x0406, 0x0505, 0x010B, 0x0407, 0x0609, 0x040A, 0x0502, 0x012B, 0x0503, 0x013B, 0x0000, 0x0000, // L9
+    0x0600, 0x0147, 0x010B, 0x011B, 0x014A, 0x0604, 0x0156, 0x015A, 0x012B, 0x0146, 0x0608, 0x0157, 0x013B, 0x015B, 0x014B, 0x0601, 0x0406, 0x0605, 0x0407, 0x0609, 0x040A, 0x0602, 0x0603, // L10
+    0x0A00, 0x0A04, 0x0A08, 0x0A01, 0x0A05, 0x0A09, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, // L11
+    0x0A00, 0x0A04, 0x0A08, 0x0901, 0x01A0, 0x0905, 0x01A4, 0x0909, 0x01A8, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, // L12
+    0x0A00, 0x0A04, 0x0A08, 0x0801, 0x12A0, 0x0805, 0x12A4, 0x0809, 0x12A8, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, // L13
+    0x0A00, 0x0A04, 0x0A08, 0x0401, 0x16A0, 0x0405, 0x16A4, 0x0409, 0x16A8, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, // L14
+};
+
+// One parsed block (block.rs Model): ep[region][A|B][channel] codes at the mode's precision, after the delta transform
+// is undone; idx[texel] the palette index. A one-region model has part 0 and region 1 all zero.
+struct bc6r_model
+{
+    int mode;
+    int part;
+    int ep[2][2][3];
+    int idx[16];
+};
+
+// Bits pos .. pos + n of a block held as two little-endian words; n <= 16, pos + n <= 128. Every shift count stays
+// below 64 on every lane (a count of 64 is undefined).
+inline uint32 bc6r_get(const uint64 v[2], uint32 pos, uint32 n)
+{
+    uint32 s = pos & 63;
+    uint64 low = (v[0] >> s) | (s == 0 ? (uint64)0 : v[1] << ((64 - s) & 63));
+    uint64 x = pos >= 64 ? v[1] >> s : low;
+    return (uint32)x & ((1u << n) - 1);
+}
+
+// ORs the low n bits of f into bits pos .. pos + n; n <= 16, pos + n <= 128. Shift counts as in bc6r_get.
+inline void bc6r_put(uint64 v[2], uint32 pos, uint32 n, uint32 f)
+{
+    uint32 s = pos & 63;
+    uint64 x = (uint64)(f & ((1u << n) - 1));
+    uint64 carry = s == 0 ? (uint64)0 : x >> ((64 - s) & 63);
+    v[0] |= pos >= 64 ? (uint64)0 : x << s;
+    v[1] |= pos >= 64 ? x << s : carry;
+}
+
+// The low n bits of x in reverse order; n <= 15.
+inline uint32 bc6r_reverse(uint32 x, uint32 n)
+{
+    uint32 r = 0;
+    for (uniform uint32 j = 0; j < 15; j++)
+        r |= j < n ? ((x >> j) & 1) << ((n - 1 - j) & 31) : 0;
+    return r;
+}
+
+// The second anchor texel (block.rs anchors[1]); 0 for one-region modes, whose only anchor is texel 0.
+inline int bc6r_anchors(const varying bc6r_model* uniform m)
+{
+    return bc6r_regions[m->mode] == 2 ? bc6r_anchor2[m->part & 31] : 0;
+}
+
+// The region of texel t (block.rs region_of): 0 for one-region modes.
+inline int bc6r_region_of(const varying bc6r_model* uniform m, int t)
+{
+    return bc6r_regions[m->mode] == 2 ? (int)((bc6r_patterns[m->part & 31] >> (2 * t)) & 3) : 0;
+}
+
+// rrefine's unpack (block.rs unpack): false for the four reserved mode fields, whose lanes parse as mode 0 and leave a
+// model that must not be used.
+inline bool bc6r_unpack(varying bc6r_model* uniform m, const uint64 v[2])
+{
+    int low = (int)(v[0] & 31);
+    int mode = low & 3;
+    uint32 pos = 2;
+    bool ok = true;
+    if (mode >= 2)
+    {
+        ok = false;
+        mode = 0;
+        pos = 5;
+        for (uniform int k = 2; k < 14; k++)
+        {
+            if (low == bc6r_mode_field[k])
+            {
+                mode = k;
+                ok = true;
+            }
+        }
+    }
+    // raw[e][c]: the stored field of endpoint e, channel c
+    int raw[4][3];
+    for (uniform int e = 0; e < 4; e++)
+        for (uniform int c = 0; c < 3; c++) raw[e][c] = 0;
+    for (uniform int k = 0; k < BC6R_SEGS; k++)
+    {
+        uint32 g = bc6r_layout[mode * BC6R_SEGS + k];
+        uint32 n = (g >> 8) & 15;
+        uint32 x = bc6r_get(v, pos, n);
+        if ((g >> 12) != 0) x = bc6r_reverse(x, n);
+        raw[g & 3][(g >> 2) & 3] |= (int)(x << ((g >> 4) & 15));
+        pos += n;
+    }
+    bool two = bc6r_regions[mode] == 2;
+    int mask = (1 << bc6r_epb[mode]) - 1;
+    bool transformed = bc6r_transformed[mode] != 0;
+    for (uniform int e = 0; e < 4; e++)
+        for (uniform int c = 0; c < 3; c++)
+        {
+            int code = raw[e][c];
+            if (e > 0 && transformed)
+            {
+                // sign-extend the d-bit delta, add region 0's A, wrap (bcdec's transform_inverse)
+                uint32 up = 32 - bc6r_delta[mode * 3 + c];
+                code = (((int)((uint32)code << up) >> up) + raw[0][c]) & mask;
+            }
+            m->ep[e >> 1][e & 1][c] = (e < 2 || two) ? code : 0;
+        }
+    m->mode = mode;
+    m->part = two ? (int)bc6r_get(v, 77, 5) : 0;
+    pos = two ? 82 : 65;
+    int a1 = bc6r_anchors(m);
+    uint32 ib = two ? 3 : 4;
+    for (uniform int t = 0; t < 16; t++)
+    {
+        uint32 w = (t == 0 || (two && t == a1)) ? ib - 1 : ib;
+        m->idx[t] = (int)bc6r_get(v, pos, w);
+        pos += w;
+    }
+    return ok;
+}
+
+// block.rs delta_fits: on a transformed mode every non-base endpoint lies within its delta's signed range of region 0's
+// A, modulo 2^epb. m->mode is in 0..13.
+inline bool bc6r_delta_fits(const varying bc6r_model* uniform m)
+{
+    int mode = m->mode;
+    int regions = bc6r_regions[mode];
+    int size = 1 << bc6r_epb[mode];
+    bool fits = true;
+    for (uniform int e = 1; e < 4; e++)
+        for (uniform int c = 0; c < 3; c++)
+        {
+            int r = (m->ep[e >> 1][e & 1][c] - m->ep[0][0][c]) & (size - 1);
+            int half = 1 << (bc6r_delta[mode * 3 + c] - 1);
+            if (e < 2 * regions && r >= half && r < size - half) fits = false;
+        }
+    return bc6r_transformed[mode] == 0 || fits;
+}
+
+// rrefine's pack (block.rs pack) into v: false where Rust returns an error (a field out of range, a delta that does not
+// fit, an anchor index with its top bit set), and v is then unspecified. m->mode is in 0..13.
+inline bool bc6r_pack(uint64 v[2], const varying bc6r_model* uniform m)
+{
+    int mode = m->mode;
+    bool two = bc6r_regions[mode] == 2;
+    int mask = (1 << bc6r_epb[mode]) - 1;
+    int ib = two ? 3 : 4;
+    bool ok = m->part >= 0 && m->part < 32 && (two || m->part == 0);
+    for (uniform int e = 0; e < 4; e++)
+        for (uniform int c = 0; c < 3; c++)
+        {
+            int code = m->ep[e >> 1][e & 1][c];
+            if (code < 0 || code > mask || (e >= 2 && !two && code != 0)) ok = false;
+        }
+    for (uniform int t = 0; t < 16; t++)
+        if (m->idx[t] < 0 || m->idx[t] >= (1 << ib)) ok = false;
+    if (!bc6r_delta_fits(m)) ok = false;
+    int a1 = bc6r_anchors(m);
+    int top = 1 << (ib - 1);
+    if (m->idx[0] >= top || (two && m->idx[a1] >= top)) ok = false;
+
+    bool transformed = bc6r_transformed[mode] != 0;
+    int raw[4][3];
+    for (uniform int e = 0; e < 4; e++)
+        for (uniform int c = 0; c < 3; c++)
+        {
+            int code = m->ep[e >> 1][e & 1][c];
+            raw[e][c] = (e > 0 && transformed) ? (code - m->ep[0][0][c]) & ((1 << bc6r_delta[mode * 3 + c]) - 1) : code;
+        }
+    v[0] = (uint64)bc6r_mode_field[mode];
+    v[1] = 0;
+    uint32 pos = mode < 2 ? 2 : 5;
+    for (uniform int k = 0; k < BC6R_SEGS; k++)
+    {
+        uint32 g = bc6r_layout[mode * BC6R_SEGS + k];
+        uint32 n = (g >> 8) & 15;
+        uint32 x = ((uint32)raw[g & 3][(g >> 2) & 3] >> ((g >> 4) & 15)) & ((1u << n) - 1);
+        if ((g >> 12) != 0) x = bc6r_reverse(x, n);
+        bc6r_put(v, pos, n, x);
+        pos += n;
+    }
+    bc6r_put(v, 77, two ? 5 : 0, (uint32)m->part);
+    pos = two ? 82 : 65;
+    for (uniform int t = 0; t < 16; t++)
+    {
+        uint32 w = (t == 0 || (two && t == a1)) ? ib - 1 : ib;
+        bc6r_put(v, pos, w, (uint32)m->idx[t]);
+        pos += w;
+    }
+    return ok;
+}
+
+// block.rs normalise_anchors into out: swaps a region's A and B and inverts its indices where its anchor's index has
+// the top bit set (the decode is unchanged); false where Rust gives None (an index out of range, or a result that fails
+// delta_fits: swapping region 0 moves the base of every delta), and out is then unspecified.
+inline bool bc6r_normalise_anchors(varying bc6r_model* uniform out, const varying bc6r_model* uniform m)
+{
+    bool two = bc6r_regions[m->mode] == 2;
+    int top = two ? 7 : 15;
+    bool ok = true;
+    for (uniform int t = 0; t < 16; t++)
+        if (m->idx[t] < 0 || m->idx[t] > top) ok = false;
+    *out = *m;
+    int a1 = bc6r_anchors(m);
+    for (uniform int r = 0; r < 2; r++)
+    {
+        int anchor = r == 0 ? 0 : a1;
+        if ((r == 0 || two) && out->idx[anchor] > (top >> 1))
+        {
+            for (uniform int c = 0; c < 3; c++)
+            {
+                int a = out->ep[r][0][c];
+                out->ep[r][0][c] = out->ep[r][1][c];
+                out->ep[r][1][c] = a;
+            }
+            for (uniform int t = 0; t < 16; t++)
+                if (bc6r_region_of(m, t) == r) out->idx[t] = top - out->idx[t];
+        }
+    }
+    return ok && bc6r_delta_fits(out);
+}
+
+// bcdec's UF16 unquantize of an endpoint code.
+inline int bc6r_unquantise(int code, int epb)
+{
+    // unsigned: code << 16 leaves int's range at epb 16, where the result is the code itself
+    int q = (int)((((uint32)code << 16) + 0x8000) >> epb);
+    if (code == 0) q = 0;
+    if (code == (1 << epb) - 1) q = 0xFFFF;
+    if (epb >= 15) q = code;
+    return q;
+}
+
+// Region r's palette as the decoder computes it (block.rs palette): halves R, G, B per entry, entries 0..8 (two
+// regions) or 0..16 (one region), the rest 0.
+inline void bc6r_palette(uint32 pal[48], const varying bc6r_model* uniform m, uniform int r)
+{
+    int epb = bc6r_epb[m->mode];
+    bool two = bc6r_regions[m->mode] == 2;
+    int a[3];
+    int b[3];
+    for (uniform int c = 0; c < 3; c++)
+    {
+        a[c] = bc6r_unquantise(m->ep[r][0][c], epb);
+        b[c] = bc6r_unquantise(m->ep[r][1][c], epb);
+    }
+    for (uniform int i = 0; i < 16; i++)
+    {
+        int w = two ? bc6r_w3[i & 7] : bc6r_w4[i];
+        for (uniform int c = 0; c < 3; c++)
+        {
+            // UF16 finish_unquantize of the interpolated value: (v * 31) >> 6
+            int v = ((64 - w) * a[c] + w * b[c] + 32) >> 6;
+            pal[3 * i + c] = (two && i >= 8) ? 0 : (uint32)((v * 31) >> 6);
+        }
+    }
+}
+
+// The block's decode (block.rs decode): halves, texel-major RGB, each at most 0x7BFF.
+inline void bc6r_decode(uint32 dec[48], const varying bc6r_model* uniform m)
+{
+    uint32 p0[48];
+    uint32 p1[48];
+    bc6r_palette(p0, m, 0);
+    bc6r_palette(p1, m, 1);
+    for (uniform int t = 0; t < 16; t++)
+    {
+        int i = m->idx[t];
+        bool second = bc6r_region_of(m, t) != 0;
+        for (uniform int c = 0; c < 3; c++) dec[3 * t + c] = second ? p1[3 * i + c] : p0[3 * i + c];
+    }
+}
+
+// The BC6H Max refine over one 4-row band, its blocks rewritten in place; a block that does not unpack is left.
+// flags[b]: bit 0 leaves block b (no work, its probe all zero); bit 1 (Part 2) no re-pick for block b. items: 0x02
+// neighbour, 0x08 joint, 0x10 re-pick. The value route (peak false) scores value_src, 48 scaled stored values per block;
+// the peak route the band's halves (each at most 0x7BFF) through tones, with qmask (one per block) and mip_peak for the
+// guard floors. probe may be NULL; otherwise per block: the error of the block written (value_err on the value route,
+// hdr_err, floor and max_floor on the peak route), status 1 for a block that does not unpack (the rest of its probe 0),
+// and pack(unpack(base)).
+export void RefineBlocksBC6H_ispc(uniform rgba_surface src[], uniform uint8 blocks[], uniform const uint8 flags[],
+    uniform bool peak, uniform const float value_src[], uniform const double tones[], uniform const uint16 qmask[],
+    uniform float mip_peak, uniform int items, uniform int64 fp_barrier, uniform bc6h_refine_probe probe[])
+{
+    foreach (xx = 0 ... src->width / 4)
+    {
+        bool keep = (flags[xx] & 1) != 0;
+        uint64 base[2];
+        base[0] = 0;
+        base[1] = 0;
+        for (uniform int i = 0; i < 16; i++) base[i >> 3] |= ((uint64)blocks[xx * 16 + i]) << (8 * (i & 7));
+
+        bc6r_model m;
+        bool unpacked = bc6r_unpack(&m, base);
+        bool live = unpacked && !keep;
+        // shortcut: no move is implemented yet, so every items mask writes back pack(unpack(base)), which is the base;
+        // the plan's Tasks 4, 6 and 12 add the joint, neighbour and re-pick moves.
+        uint64 packed[2];
+        bool write = bc6r_pack(packed, &m) && live;
+        if (write)
+            for (uniform int i = 0; i < 16; i++) blocks[xx * 16 + i] = (uint8)(packed[i >> 3] >> (8 * (i & 7)));
+
+        if (probe != NULL)
+        {
+            uint64 value[2];
+            value[0] = 0;
+            value[1] = 0;
+            double hdr = 0;
+            float floors[16];
+            for (uniform int t = 0; t < 16; t++) floors[t] = 0;
+            float max_floor = 0;
+            if (live)
+            {
+                uint32 d[48];
+                bc6r_decode(d, &m);
+                if (!peak)
+                {
+                    for (uniform int t = 0; t < 16; t++)
+                    {
+                        float sv[3];
+                        for (uniform int c = 0; c < 3; c++) sv[c] = value_src[xx * 48 + 3 * t + c];
+                        bc6r_value_texel(value, sv, &d[3 * t], fp_barrier);
+                    }
+                }
+                else
+                {
+                    uint32 s[48];
+                    bc6r_load(s, src, xx);
+                    // rrefine's fold: ((0 + e0) + e1) + ... + e15.
+                    for (uniform int t = 0; t < 16; t++)
+                        hdr = hdr + bc6r_hdr_texel(tones, &s[3 * t], &d[3 * t], fp_barrier);
+                    max_floor = bc6r_floors(floors, s, d, qmask[xx], mip_peak, fp_barrier);
+                }
+            }
+            probe[xx].value_err[0] = value[0];
+            probe[xx].value_err[1] = value[1];
+            probe[xx].hdr_err = hdr;
+            for (uniform int t = 0; t < 16; t++) probe[xx].floor[t] = floors[t];
+            probe[xx].max_floor = max_floor;
+            probe[xx].status = (!keep && !unpacked) ? 1 : 0;
+            for (uniform int i = 0; i < 16; i++)
+                probe[xx].repacked[i] = write ? (uint8)(packed[i >> 3] >> (8 * (i & 7))) : (uint8)0;
+        }
+    }
+}
+
 ///////////////////////////////////////////////////////////
 //					 ETC encoding
 

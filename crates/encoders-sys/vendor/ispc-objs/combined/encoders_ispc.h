@@ -134,6 +134,7 @@ extern "C" {
 #endif // __cplusplus
     extern void CompressBlocksBC6H_ispc(struct rgba_surface * src, uint8_t * dst, struct bc6h_enc_settings * settings);
     extern void ProbeMetricBC6H_ispc(struct rgba_surface * src, const uint16_t * dec, const float * value_src, const double * tones, const uint16_t * qmask, float mip_peak, int64_t fp_barrier, struct bc6h_refine_probe * out);
+    extern void RefineBlocksBC6H_ispc(struct rgba_surface * src, uint8_t * blocks, const uint8_t * flags, bool peak, const float * value_src, const double * tones, const uint16_t * qmask, float mip_peak, int32_t items, int64_t fp_barrier, struct bc6h_refine_probe * probe);
     extern void bc7e_compress_block_init();
     extern void bc7e_compress_block_params_init(struct bc7e_compress_block_params * p, bool perceptual);
     extern void bc7e_compress_block_params_init_basic(struct bc7e_compress_block_params * p, bool perceptual);

@@ -31,6 +31,7 @@ fn main() {
         "bc7e_compress_blocks_weighted",
         "CompressBlocksBC6H_ispc",
         "ProbeMetricBC6H_ispc",
+        "RefineBlocksBC6H_ispc",
     ];
     for (file, suffix) in [
         ("encoders.obj", ""),

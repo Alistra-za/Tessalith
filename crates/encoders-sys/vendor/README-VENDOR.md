@@ -129,6 +129,17 @@ the engine goldens and `encode_versions` on AVX2 and AVX-512 (`encode_versions` 
 | encoders_avx512skx.obj | 399,361 | 5bef4face779d0c59745334605c651585ce99757165814902e1bc46d96c8a622 |
 | encoders_ispc.h | 7,918 | c90f4c0a76cf6bc31d858968e956ed4592980322c98e14d098e160dda9dd4094 |
 
+The refine's block model and export (`RefineBlocksBC6H_ispc`, "BC6H patch history", "Refine") rebuilt the same five
+files the same way, with a verify run giving five MATCH and every test above passing unchanged on the same paths.
+
+| File under `ispc-objs/combined/` | Bytes (refine export) | SHA-256 (refine export) |
+| --- | ---: | --- |
+| encoders.obj | 9,969 | a9d49b962c283b9067ef79b4259a85dc037dcf63e52b52a24d5618ed06536334 |
+| encoders_sse2.obj | 858,015 | 48df2b94870c532dd1dd98c3874dfba2a6aa7204d65e17c63b3825fe97bf7b5a |
+| encoders_avx2.obj | 709,309 | 56a0cb2b6df74bba135b375b213c957d2a8248520b48357f7c9564bd5cc73a0e |
+| encoders_avx512skx.obj | 467,035 | 8b31e563545728eb49d0103f263886884771e1d28fd3c1b8e5e1c2a67259f4fe |
+| encoders_ispc.h | 8,193 | 3462e8913697f2d5fb11bcd1d950f6d163fc3490fdfdb15fb2f2a94061e6fb3e |
+
 Builds before the cut: the bc7e objects were rebuilt on Windows on 2026-10-18 (patch 0002), for each kernel change of
 patch 0005 (2026-11-23 to 2026-11-25) and for ISPC 1.32.0 on 2026-11-26; the fifth target was added on 2026-11-13 and
 SSE4 and AVX were dropped on 2026-11-14. The Intel objects were rebuilt on Windows on 2026-10-31 (patch 0001), trimmed
@@ -649,9 +660,12 @@ Refine (plan 3.4-bc6h-ispc-refine, Note N?): one section after `CompressBlocksBC
 integer arithmetic on the f32 difference's bits, the HDR and luminance sums keep Rust's order and association, and every
 inexact product feeding an add or subtract has a runtime zero (`fp_barrier`, always 0 from the host) ORed into its bits,
 which stops the backend fusing it into an FMA on AVX2 and AVX-512; the assembly of the section holds no FMA, `rcp`,
-`rsqrt` or `cvttsd2si` on any target. So far it exports the metric probe `ProbeMetricBC6H_ispc` (tests;
-`encoders_sys::bc6h_metric_probe_on`), which `tests/bc6h_refine.rs` checks against `rrefine` on SSE2, AVX2 and AVX-512.
-No BC6H byte changes.
+`rsqrt` or `cvttsd2si` on any target. It exports the metric probe `ProbeMetricBC6H_ispc` (tests;
+`encoders_sys::bc6h_metric_probe_on`), which `tests/bc6h_refine.rs` checks against `rrefine` on SSE2, AVX2 and AVX-512,
+and the refine `RefineBlocksBC6H_ispc` (`encoders_sys::bc6h_refine_band`) over `rrefine`'s block model: unpack, pack
+and decode of all 14 modes from one layout table generated from `block.rs`, checked against `bcdec_rs` on every path.
+The refine makes no move yet: it writes each block that unpacks back as its own repack, the same bytes, and no caller
+uses it. No BC6H byte changes.
 
 ## rgbcx patch history
 
