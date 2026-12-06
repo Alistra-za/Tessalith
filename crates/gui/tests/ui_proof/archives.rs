@@ -127,6 +127,25 @@ fn a4_a_folder_rule_says_it_matched_nothing() {
     );
 }
 
+/// `rootfile.txt` (folder `""`) and `\rooted\r.txt` (its parent is `""` by the subtree rule) make the unnamed folder's
+/// count 2.
+#[test]
+fn the_hostile_archive_names_its_unnamed_folder() {
+    use egui_kittest::kittest::Queryable;
+    let mut j = Journey::start();
+    j.play(&[
+        r#"{"op":"click","at":{"label":"Archives view"}}"#,
+        r#"{"op":"pick","path":"bsa/hostile.bsa"}"#,
+        r#"{"op":"click","at":{"label":"Open archive…"}}"#,
+    ]);
+    j.until(
+        "hostile.bsa to open with its sizes",
+        |a| matches!(&a.browse, Browse::Open(o) if o.sizes_done),
+    );
+    j.h.run();
+    j.h.get_by_label("(no folder) · 2 files");
+}
+
 /// Guard for the Archives redesign: every refused entry has its own reason, in the model first and on a rendered row
 /// second.
 #[test]

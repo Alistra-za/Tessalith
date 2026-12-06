@@ -864,6 +864,17 @@ pub struct FolderRow {
     pub depth: usize,
     /// Files in this folder and below.
     pub files: usize,
+    /// The row as drawn: `meshes · 2 files`.
+    pub text: String,
+    /// The row's accessible name: the whole path, so two `a` folders differ.
+    pub name: String,
+}
+
+/// What a folder stored with an empty name is called.
+pub const NO_FOLDER: &str = "(no folder)";
+
+fn folder_text(label: &str, files: usize) -> String {
+    format!("{label} · {}", plural(files, "file", "files"))
 }
 
 /// An archive on the page, with what the view derives from it.
@@ -881,6 +892,11 @@ pub struct Opened {
     /// Item indices.
     pub selected: BTreeSet<usize>,
     facts: String,
+    /// The Details label's hover: embedded names (when set), then the two flag fields.
+    details: String,
+    file_name: String,
+    /// The tree's first row, `All folders · 5 files`.
+    pub all_text: String,
     /// Every item, sorted by its game path, then by record order.
     order: Vec<usize>,
     /// Per item: its stored name as a game path.
@@ -986,10 +1002,6 @@ impl Opened {
                     .or_insert_with(|| stored[..at].to_string());
             }
         }
-        let distinct = folder_keys
-            .iter()
-            .collect::<std::collections::HashSet<_>>()
-            .len();
         let mut keyed: Vec<(String, String)> = nodes.into_iter().collect();
         // Part by part, so `meshes\a\b` stays under `meshes\a` and before `meshes\a2`.
         keyed.sort_by(|a, b| a.0.split('\\').cmp(b.0.split('\\')));
@@ -1020,12 +1032,20 @@ impl Opened {
         let tree: Vec<FolderRow> = keyed
             .into_iter()
             .zip(files)
-            .map(|((key, path), files)| FolderRow {
-                depth: key.matches('\\').count(),
+            .map(|((key, path), files)| {
                 // `game_path` reads `/` as `\`, so a stored `/` is a separator for the label too.
-                label: path[path.rfind(['\\', '/']).map_or(0, |at| at + 1)..].to_string(),
-                path,
-                files,
+                let mut label = path[path.rfind(['\\', '/']).map_or(0, |at| at + 1)..].to_string();
+                if path.is_empty() {
+                    label = NO_FOLDER.to_string();
+                }
+                FolderRow {
+                    depth: key.matches('\\').count(),
+                    text: folder_text(&label, files),
+                    name: folder_text(if path.is_empty() { NO_FOLDER } else { &path }, files),
+                    label,
+                    path,
+                    files,
+                }
             })
             .collect();
         // A subtree is the rows after its root that are deeper than it.
@@ -1043,7 +1063,9 @@ impl Opened {
             .collect();
         let mut order: Vec<usize> = (0..items.len()).collect();
         order.sort_by(|&a, &b| keys[a].cmp(&keys[b]));
-        let facts = facts_text(&archive, distinct);
+        let facts = facts_text(&archive);
+        let details = details_text(&archive);
+        let all_text = folder_text("All folders", items.len());
         let mut name = archive
             .path()
             .file_stem()
@@ -1058,6 +1080,9 @@ impl Opened {
             filter: String::new(),
             selected: BTreeSet::new(),
             facts,
+            details,
+            file_name: file_name_of(&archive).into_owned(),
+            all_text,
             rows: order.clone(),
             row_builds: 1,
             order,
@@ -1131,9 +1156,19 @@ impl Opened {
         self.selected_builds
     }
 
-    /// `<n> files in <m> folders · <size> · <LZ4 | not compressed> · [embedded names · ]flags … · file flags …`.
+    /// `<file name> · <n> files · <size> · <LZ4 | not compressed>`.
     pub fn facts(&self) -> &str {
         &self.facts
+    }
+
+    /// The Details hover: `[embedded names · ]flags … · file flags …`.
+    pub fn details(&self) -> &str {
+        &self.details
+    }
+
+    /// The archive's file name, drawn as the page's heading.
+    pub fn file_name(&self) -> &str {
+        &self.file_name
     }
 
     /// `<shown> files · <k> selected (<size>)`.
@@ -1202,18 +1237,32 @@ impl Opened {
     }
 }
 
-fn facts_text(archive: &Archive, folders: usize) -> String {
+fn file_name_of(archive: &Archive) -> std::borrow::Cow<'_, str> {
+    archive
+        .path()
+        .file_name()
+        .map_or(std::borrow::Cow::Borrowed(""), |n| n.to_string_lossy())
+}
+
+fn facts_text(archive: &Archive) -> String {
     let f = archive.facts();
     format!(
-        "{} in {} · {} · {} · {}flags {} · file flags {}",
+        "{} · {} · {} · {}",
+        file_name_of(archive),
         plural(f.files, "file", "files"),
-        plural(folders, "folder", "folders"),
         super::out_size::human(f.len),
         if f.archive_flags & 0x4 != 0 {
             "LZ4"
         } else {
             "not compressed"
         },
+    )
+}
+
+fn details_text(archive: &Archive) -> String {
+    let f = archive.facts();
+    format!(
+        "{}flags {} · file flags {}",
         if f.archive_flags & 0x100 != 0 {
             "embedded names · "
         } else {
@@ -2533,8 +2582,15 @@ impl ArchivesModel {
     pub fn dismiss_result(&mut self) {
         if matches!(self.job, Job::Extracted { .. } | Job::Created { .. }) {
             self.job = Job::Idle;
+            self.band = None;
             self.pick_generation += 1;
         }
+    }
+
+    /// Tests: the dismissed band is gone, with its rows and toggle.
+    #[cfg(feature = "test-hooks")]
+    pub fn band_is_cleared(&self) -> bool {
+        self.band.is_none()
     }
 
     /// The cached rows for the current question or result that lists files in the way.
@@ -2690,8 +2746,7 @@ impl ArchivesModel {
         self.after_job();
     }
 
-    /// An extract's result becomes the page's job, with the Overwrite offer, headline, mark and details lines it
-    /// implies. The one way a result lands (and the way a doc shot sets one).
+    /// `land_extract_done` for a caller without worker progress (a doc shot): the files done are the ones written.
     pub fn land_extract(
         &mut self,
         request: ExtractRequest,
@@ -2702,7 +2757,9 @@ impl ArchivesModel {
         self.land_extract_done(request, done, cancelled, result);
     }
 
-    /// `land_extract` with the files the run had finished (identical ones included), which a cancelled headline counts.
+    /// An extract's result becomes the page's job, with the Overwrite offer, headline, mark and details lines it
+    /// implies; the one way a result lands. `done` is the files the run had finished (identical ones included), which
+    /// a cancelled headline counts.
     fn land_extract_done(
         &mut self,
         request: ExtractRequest,

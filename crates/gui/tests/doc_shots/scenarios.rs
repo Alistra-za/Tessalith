@@ -537,6 +537,8 @@ fn archives_view(dir: &Path) -> Frame {
         "the header still has the extract folder button"
     );
     h.get_by_label("4 files · 2 selected (128.9 KiB)");
+    h.get_by_label_contains("StoneWork.bsa · ");
+    h.get_by_label("Details");
     // The `_n` files have the same sizes, so the footer alone cannot tell them from the intended rows.
     let Browse::Open(o) = &h.state().archives.browse else {
         panic!("the archive did not open");

@@ -177,27 +177,21 @@ fn open_shows_facts_and_tree() {
     let fx = Fx::new();
     let h = open_done(five(&fx));
     let facts = h
-        .query_all_by_label_contains("files in")
+        .query_all_by_label_contains("five.bsa · ")
         .filter_map(|n| n.value())
         .collect::<Vec<_>>();
     assert_eq!(facts.len(), 1, "{facts:?}");
     let f = &facts[0];
-    // Five folder records name three folders.
-    assert!(f.starts_with("5 files in 3 folders · "), "{f}");
-    assert!(f.contains(" · LZ4 · "), "{f}");
-    assert!(!f.contains("embedded names ·"), "{f}");
-    assert!(
-        f.contains("flags 0x7 (folder names, file names, compressed)"),
-        "{f}"
-    );
-    assert!(f.ends_with(" · file flags 0x3 (meshes, textures)"), "{f}");
+    assert!(f.starts_with("five.bsa · 5 files · "), "{f}");
+    assert!(f.ends_with(" · LZ4"), "{f}");
+    assert!(!f.contains("flags"), "{f}");
     // Each row is named by its whole path; `meshes` is implied by its subfolders.
     for row in [
-        "All folders (5)",
-        "meshes (3)",
-        "meshes\\a (3)",
-        "meshes\\a\\b (1)",
-        "textures (2)",
+        "All folders · 5 files",
+        "meshes · 3 files",
+        "meshes\\a · 3 files",
+        "meshes\\a\\b · 1 file",
+        "textures · 2 files",
     ] {
         h.get_by_role_and_label(Role::Button, row);
     }
@@ -260,7 +254,8 @@ fn a_subfolder_stays_under_its_parent() {
         want.map(|(p, n)| (p.to_string(), n)),
         "the tree in order"
     );
-    h.get_by_role_and_label(Role::Button, "m\\a (2)").click();
+    h.get_by_role_and_label(Role::Button, "m\\a · 2 files")
+        .click();
     h.run();
     assert_eq!(row_names(&h), ["m\\a\\b\\y.nif", "m\\A\\z.nif"]);
 }
@@ -269,7 +264,7 @@ fn a_subfolder_stays_under_its_parent() {
 fn selecting_a_folder_lists_it_and_below() {
     let fx = Fx::new();
     let mut h = open_done(five(&fx));
-    h.get_by_role_and_label(Role::Button, "meshes\\a (3)")
+    h.get_by_role_and_label(Role::Button, "meshes\\a · 3 files")
         .click();
     h.run();
     assert_eq!(open_of(&h).folder, Some(1));
@@ -285,7 +280,7 @@ fn selecting_a_folder_lists_it_and_below() {
         .click();
     h.run();
     assert_eq!(open_of(&h).selected.len(), 1);
-    h.get_by_role_and_label(Role::Button, "meshes\\a\\b (1)")
+    h.get_by_role_and_label(Role::Button, "meshes\\a\\b · 1 file")
         .click();
     h.run();
     assert_eq!(row_names(&h), ["meshes\\a\\b\\three.nif"]);
@@ -294,7 +289,7 @@ fn selecting_a_folder_lists_it_and_below() {
         "a folder change clears the selection"
     );
     h.get_by_label("1 file · 0 selected (0 B)");
-    h.get_by_role_and_label(Role::Button, "All folders (5)")
+    h.get_by_role_and_label(Role::Button, "All folders · 5 files")
         .click();
     h.run();
     assert_eq!(row_names(&h).len(), 5);
@@ -458,7 +453,7 @@ fn an_empty_archive_is_not_busy() {
     release(&mut h, &hold, "the archive", |m| opened(m).is_some());
     assert!(!h.state().busy());
     h.get_by_label("0 files · 0 selected (0 B)");
-    h.get_by_role_and_label(Role::Button, "All folders (0)");
+    h.get_by_role_and_label(Role::Button, "All folders · 0 files");
 }
 
 #[test]
@@ -528,11 +523,11 @@ fn a_second_open_wins() {
     assert_eq!(o.archive.path(), b.as_path());
     assert_eq!(row_names(&h), ["textures\\p.dds", "textures\\q.dds"]);
     let facts: Vec<String> = h
-        .query_all_by_label_contains("files in")
+        .query_all_by_label_contains(" · 2 files · ")
         .filter_map(|n| n.value())
         .collect();
     assert_eq!(facts.len(), 1);
-    assert!(facts[0].starts_with("2 files in 1 folder · "), "{facts:?}");
+    assert!(facts[0].ends_with(" · not compressed"), "{facts:?}");
     assert!(!h.state().busy());
 }
 
@@ -852,6 +847,76 @@ fn a_click_anywhere_on_a_row_selects_it() {
     assert_eq!(selected(&h), [items[1]], "the Folder text of row 2");
 }
 
+/// The facts line reads in words with no folder count; the flags sit behind a Details label, and the archive's file
+/// name is the page's heading.
+#[test]
+fn the_facts_line_speaks_words_and_hides_flags_behind_details() {
+    let fx = Fx::new();
+    let p = five(&fx);
+    let h = open_done(p.clone());
+    let o = open_of(&h);
+    assert!(
+        o.facts().starts_with("five.bsa · 5 files · "),
+        "{}",
+        o.facts()
+    );
+    assert!(o.facts().ends_with(" · LZ4"), "{}", o.facts());
+    assert!(!o.facts().contains("folder"), "{}", o.facts());
+    assert!(!o.facts().contains("flags"), "{}", o.facts());
+    assert_eq!(
+        o.details(),
+        "flags 0x7 (folder names, file names, compressed) · file flags 0x3 (meshes, textures)"
+    );
+    h.get_by_label("Details");
+    // The file name is the heading in the row where "Archives" was.
+    assert_eq!(o.file_name(), "five.bsa");
+    h.get_by_label("five.bsa");
+    assert!(h.query_by_label("Archives").is_none());
+}
+
+#[test]
+fn tree_rows_say_files() {
+    let fx = Fx::new();
+    let h = open_done(five(&fx));
+    let o = open_of(&h);
+    let texts: Vec<&str> = o.tree.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "meshes · 3 files",
+            "a · 3 files",
+            "b · 1 file",
+            "textures · 2 files"
+        ]
+    );
+    assert_eq!(o.all_text, "All folders · 5 files");
+}
+
+/// A folder stored with an empty name has no label of its own: it reads `(no folder)`, and a one-file count is
+/// singular.
+#[test]
+fn a_folder_with_no_name_reads_no_folder() {
+    let fx = Fx::new();
+    let p = fx.put(
+        "n.bsa",
+        &build(
+            &[
+                rec(b"", b"root.txt", b"r", false),
+                rec(b"a", b"x.txt", b"x", false),
+            ],
+            false,
+            false,
+            0x1,
+        ),
+    );
+    let h = open_done(p);
+    h.get_by_role_and_label(Role::Button, "(no folder) · 1 file");
+    h.get_by_role_and_label(Role::Button, "a · 1 file");
+    let o = open_of(&h);
+    assert_eq!(o.tree[0].path, "");
+    assert_eq!(o.tree[0].label, "(no folder)");
+}
+
 /// Archive flags without LZ4 and with embedded names; one file in one folder.
 #[test]
 fn the_facts_line_names_a_stored_archive_with_embedded_names() {
@@ -867,17 +932,16 @@ fn the_facts_line_names_a_stored_archive_with_embedded_names() {
     );
     let h = open_done(p);
     let facts: Vec<String> = h
-        .query_all_by_label_contains("file in")
+        .query_all_by_label_contains("e.bsa · ")
         .filter_map(|n| n.value())
         .collect();
     assert_eq!(facts.len(), 1, "{facts:?}");
     let f = &facts[0];
-    assert!(f.starts_with("1 file in 1 folder · "), "{f}");
-    assert!(
-        f.ends_with(
-            " · not compressed · embedded names · flags 0x103 (folder names, file names, embedded names) · file flags 0x2 (textures)"
-        ),
-        "{f}"
+    assert!(f.starts_with("e.bsa · 1 file · "), "{f}");
+    assert!(f.ends_with(" · not compressed"), "{f}");
+    assert_eq!(
+        open_of(&h).details(),
+        "embedded names · flags 0x103 (folder names, file names, embedded names) · file flags 0x2 (textures)"
     );
     assert_eq!(
         row_cells(&h, "textures\\a.dds"),
@@ -1148,7 +1212,7 @@ fn the_label_follows_the_scope() {
     assert_eq!(extract_text(&h), "Extract all 5 files");
     assert_eq!(h.state().extract_scope(), Some(Scope::All));
     // A tree folder.
-    h.get_by_role_and_label(Role::Button, "meshes\\a (3)")
+    h.get_by_role_and_label(Role::Button, "meshes\\a · 3 files")
         .click();
     h.run();
     assert_eq!(extract_text(&h), "Extract a (3 files)");
@@ -1210,7 +1274,7 @@ fn extract_takes_only_the_scope_the_button_says() {
         h.state_mut().extract_dest = Some(dest.clone());
         match case {
             "folder" => h
-                .get_by_role_and_label(Role::Button, "meshes\\a (3)")
+                .get_by_role_and_label(Role::Button, "meshes\\a · 3 files")
                 .click(),
             "selected" => {
                 h.get_by_role_and_label(Role::Button, "textures\\t1.dds")
@@ -2136,8 +2200,11 @@ fn create_writes_the_archive_and_shows_the_summary() {
     wait(&mut h, "the created archive", done);
     assert_eq!(h.state().tab, PageTab::Browse);
     assert_eq!(open_of(&h).archive.path(), dest.join("MyMod.bsa"));
-    let facts = h.get_by_label_contains(" files in ").value().unwrap();
-    assert!(facts.starts_with("7 files in "), "{facts}");
+    let facts = h
+        .get_by_label_contains("MyMod.bsa · 7 files · ")
+        .value()
+        .unwrap();
+    assert!(facts.ends_with(" · LZ4"), "{facts}");
 }
 
 #[test]
@@ -4521,7 +4588,7 @@ fn the_result_band_has_a_mark_a_headline_and_a_dismiss() {
     h.state_mut().extract_dest = Some(dest.clone());
     h.run();
     assert!(
-        h.query_by_label_contains(" files in ").is_some(),
+        h.query_by_label_contains("five.bsa · 5 files · ").is_some(),
         "the facts line"
     );
     h.get_by_role_and_label(Role::Button, "Extract all 5 files")
@@ -4535,7 +4602,7 @@ fn the_result_band_has_a_mark_a_headline_and_a_dismiss() {
         Some((Mark::Done, headline.as_str()))
     );
     assert!(
-        h.query_by_label_contains(" files in ").is_none(),
+        h.query_by_label_contains("five.bsa · 5 files · ").is_none(),
         "the band takes the facts line's row"
     );
     h.get_by_role_and_label(Role::Button, "Open folder");
@@ -4545,7 +4612,7 @@ fn the_result_band_has_a_mark_a_headline_and_a_dismiss() {
     assert_eq!(h.state().result_headline(), None);
     assert!(h.query_by_label(&headline).is_none());
     assert!(
-        h.query_by_label_contains(" files in ").is_some(),
+        h.query_by_label_contains("five.bsa · 5 files · ").is_some(),
         "the facts line returns"
     );
 }
@@ -4754,6 +4821,24 @@ fn the_overwrite_offer_names_its_source_before_the_click() {
         compressible(300, 2),
         "a's bytes"
     );
+}
+
+/// Dismissing a result clears its band, not just the job: no headline, rows or toggle stay behind.
+#[test]
+fn a_dismissed_band_holds_no_rows() {
+    let fx = Fx::new();
+    let dest = fx.dir.path().join("out");
+    let (mut h, _) = one_listed(&fx, &dest);
+    assert!(
+        !h.state().details_lines().is_empty(),
+        "the offer lists rows"
+    );
+    assert!(!h.state().band_is_cleared());
+    h.state_mut().dismiss_result();
+    assert!(h.state().band_is_cleared());
+    assert!(h.state().details_lines().is_empty());
+    assert!(h.state().result_headline().is_none());
+    assert!(h.state().details_toggle().is_none());
 }
 
 /// A pin: no disabled Extract or Create names Close (the result's button is "Dismiss result", and Task 9 took the

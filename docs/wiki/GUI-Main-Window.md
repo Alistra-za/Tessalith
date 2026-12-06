@@ -97,19 +97,19 @@ The pills *Undecided*, *Warnings*, *Failed* and *Not in a set* show how many tex
 **Archives**, the third header tab, opens a Skyrim SE archive (`.bsa`, version 105) to see what a mod ships and extract files (**Browse and extract**), and packs a folder of your mod into archives (**Create**). Browsing never changes the archive or your project. <!-- D:IL4 -->
 
 1. Click **Open archive…**, or drop a `.bsa` on the window.
-2. Read the facts line: files, folders, size, **LZ4** or **not compressed**, flags.
+2. Read the facts line: name, files, size, **LZ4** or **not compressed**; hover **Details** for flags. <!-- D:IN9 -->
 3. Click a folder in the tree to list it and everything below it, or type part of a path in the filter. Click a row to select it; **Ctrl** adds one, **Shift** a range. The footer counts the files and the selection's size.
 4. Click **Extract**; its text says what it writes at once: **Extract 3 files** (selected), **Extract 14 shown** (the filter), **Extract scripts (62 files)** (the clicked folder), else **Extract all 116 files**.
 
 ![The Archives view, the stone folder and two files selected, and the Extract button ready.](../img/gui/GUI-Main-Window/archives-view.png)
 
-The files go to the path after **to**: `<archive name> extracted` beside the archive, or the folder you pick by clicking it (kept until you quit). **Open folder when done** opens it in Explorer. With no file shown, **Extract** is grey and says why. <!-- D:IL4,IN8 -->
+The files go to the path after **to**: `<archive name> extracted` beside the archive, or the folder you pick by clicking it (until you quit). **Open folder when done** opens it. With no file shown, **Extract** is grey and says why. <!-- D:IL4,IN8 -->
 
 ### Reading the result
 
 ![An extract's result: six files written, one not written (another entry has the same path).](../img/gui/GUI-Main-Window/archives-result.png)
 
-The result is a band in the facts line's row: a dot (green done, amber with files left out, red failed or cancelled), one sentence (files **already there**, files **not written**), **Open folder**, a details toggle (**Show 3 files**) and an **x** that clears it. Details open over the table, not moving it. While a job runs, the row is a progress bar with **Cancel** at its right end. <!-- D:IN7 -->
+The result is a band in the facts line's row: a dot (green done, amber with files left out, red failed or cancelled), one sentence (files **already there**, files **not written**), **Open folder**, a details toggle (**Show 3 files**) and an **x** that clears it. Details open over the table. While a job runs, it is a progress bar with **Cancel** at its right end. <!-- D:IN7 -->
 
 **Cancel** stops before the next [batch](CLI-Reference.md#sdc-bsa-extract) of files; files already written stay. The band says **Cancelled after 64 files**.
 

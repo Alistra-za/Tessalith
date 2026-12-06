@@ -3,8 +3,8 @@
 //! file I/O, and draws only the rows on screen.
 use super::pack_dialog::{field_label, loose_rows, path_row, text_row};
 use crate::model::archives::{
-    counted, created_text, ArchivesModel, Browse, CreateDraft, CreateFailure, Job, Mark, Opened,
-    PageTab, RuleRow, SizeCell, EXCEPTED, NO_INPUT, OVERWRITE_FIRST, SIZE_LABEL,
+    created_text, ArchivesModel, Browse, CreateDraft, CreateFailure, Job, Mark, Opened, PageTab,
+    RuleRow, SizeCell, EXCEPTED, NO_INPUT, OVERWRITE_FIRST, SIZE_LABEL,
 };
 use crate::model::export::{fmt_duration, Pace};
 use crate::model::picker::BUSY_HOVER;
@@ -235,7 +235,10 @@ fn apply(ui: &egui::Ui, m: &mut ArchivesModel, act: Option<Act>) {
 /// The heading and the inner tabs; in Browse and extract, Open archive… and the archive's path, the Extract row and
 /// the status row; on Create, the running job's row and the other tab's result line; then the close question.
 fn bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
-    ui.heading(HEADING);
+    match (&m.browse, m.tab) {
+        (Browse::Open(o), PageTab::Browse) => ui.heading(o.file_name()),
+        _ => ui.heading(HEADING),
+    };
     ui.horizontal(|ui| {
         for (tab, text, name) in TABS {
             let on = m.tab == tab;
@@ -350,7 +353,19 @@ fn status(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
     match &m.job {
         Job::Idle => {
             if let (PageTab::Browse, Browse::Open(o)) = (m.tab, &m.browse) {
-                ui.add(egui::Label::new(o.facts()).truncate());
+                egui::Sides::new().shrink_left().truncate().show(
+                    ui,
+                    |ui| {
+                        ui.add(egui::Label::new(o.facts()).truncate())
+                            .on_hover_ui(|ui| {
+                                ui.label(o.archive.path().to_string_lossy());
+                            });
+                    },
+                    |ui| {
+                        ui.add(egui::Label::new("Details").sense(egui::Sense::hover()))
+                            .on_hover_text(o.details());
+                    },
+                );
             }
         }
         Job::Extracting { progress, pace, .. } => progress_row(
@@ -976,9 +991,8 @@ fn tree(ui: &mut egui::Ui, o: &Opened, act: &mut Option<Act>) {
             for r in range {
                 let Some(f) = r.checked_sub(1).map(|t| &o.tree[t]) else {
                     let on = o.folder.is_none();
-                    let total = o.archive.items().len();
                     if ui
-                        .add(egui::Button::selectable(on, counted("All folders", total)))
+                        .add(egui::Button::selectable(on, o.all_text.as_str()))
                         .clicked()
                     {
                         *act = Some(Act::Folder(None));
@@ -988,15 +1002,10 @@ fn tree(ui: &mut egui::Ui, o: &Opened, act: &mut Option<Act>) {
                 let on = o.folder == Some(r - 1);
                 ui.horizontal(|ui| {
                     ui.add_space(INDENT * f.depth as f32);
-                    let b = ui.add(egui::Button::selectable(on, counted(&f.label, f.files)));
+                    let b = ui.add(egui::Button::selectable(on, f.text.as_str()));
                     // Rule 8.1: the label is the last part; the name is the whole path, so two `a` folders differ.
                     b.widget_info(|| {
-                        egui::WidgetInfo::selected(
-                            egui::Role::Button,
-                            true,
-                            on,
-                            counted(&f.path, f.files),
-                        )
+                        egui::WidgetInfo::selected(egui::Role::Button, true, on, f.name.as_str())
                     });
                     if b.clicked() {
                         *act = Some(Act::Folder(Some(r - 1)));
