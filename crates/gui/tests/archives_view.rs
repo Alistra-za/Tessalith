@@ -10,7 +10,7 @@ use egui_kittest::Harness;
 use sdc_gui::model::archives::{
     ArchivesModel, Browse, Column, Job, Mark, Opened, SizeCell, STOPPED,
 };
-use sdc_gui::ui::archives::{DISMISS_NAME, FILTER_NAME, OPEN_BUTTON, UNKNOWN_HOVER};
+use sdc_gui::ui::archives::{DISMISS_NAME, FILTER_NAME, OPEN_BUTTON, TABLE_NAME, UNKNOWN_HOVER};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Sender};
 use std::time::{Duration, Instant};
@@ -1463,6 +1463,7 @@ fn the_folder_column_keeps_what_is_stored() {
                 rec(b"\\meshes", b"a.nif", b"a", false),
                 rec(b"meshes", b"b.nif", b"b", false),
                 rec(b"meshes\\sub", b"c.nif", b"c", false),
+                rec(b"meshes\\\\deep", b"d.nif", b"d", false),
             ],
             false,
             false,
@@ -1485,9 +1486,11 @@ fn the_folder_column_keeps_what_is_stored() {
     h.state_mut().select_folder(Some(row));
     h.run();
     assert_eq!(cell(&h, "meshes\\sub\\c.nif").as_deref(), Some("sub"));
+    // Two separators after the selected folder: only the one the tree path ends at goes.
+    assert_eq!(cell(&h, "meshes\\\\deep\\d.nif").as_deref(), Some("\\deep"));
 }
 
-/// 5,000 files in one folder: two blocks of sizes. Each file's size differs, and every file is LZ4 so Packed differs
+/// 5,000 files in one folder: two blocks of sizes. Decoded sizes vary, and every file is LZ4 so Packed differs
 /// from Size.
 fn many(fx: &Fx) -> PathBuf {
     let names: Vec<Vec<u8>> = (0..5000)
@@ -1520,7 +1523,11 @@ fn one_poll_orders_the_rows_once() {
         hold.send(()).unwrap();
     }
     // No frame runs meanwhile: the worker queues both blocks and "done" for the one poll below.
-    std::thread::sleep(Duration::from_millis(1500));
+    let end = Instant::now() + Duration::from_secs(60);
+    while !h.state().open_worker_finished() {
+        assert!(Instant::now() < end, "timed out waiting for the worker");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     h.state_mut().poll();
     assert!(
         done(h.state()),
@@ -1602,7 +1609,6 @@ fn the_facts_line_speaks_words_and_hides_flags_behind_details() {
     let details_rect = h.get_by_label("Details").rect();
     assert_eq!(o.file_name(), "five.bsa");
     assert!(h.query_by_label("Archives").is_none());
-    // The file name is painted in the heading's font size.
     let heading_size = egui::TextStyle::Heading.resolve(&h.ctx.global_style()).size;
     let painted_size = h.output().shapes.iter().find_map(|c| match &c.shape {
         egui::Shape::Text(t) if t.galley.job.text == "five.bsa" => {
@@ -5723,4 +5729,235 @@ fn a_failure_that_is_not_nothing_to_pack_shows_no_old_warnings() {
     h.run();
     assert!(h.state().warning_rows().is_empty());
     assert!(h.query_by_label_contains("Warning:").is_none());
+}
+
+// ---- The table's keyboard (Note IN11, review A3) ----
+
+/// A click on the row `stored`, which gives the table the keyboard focus.
+fn click_row(h: &mut H, stored: &str) {
+    h.get_by_role_and_label(Role::Button, stored).click();
+    h.run();
+}
+
+/// The stored names of the selected rows, in row order.
+fn picked(h: &H) -> Vec<String> {
+    let o = open_of(h);
+    o.rows()
+        .iter()
+        .filter(|i| o.selected.contains(i))
+        .map(|&i| o.archive.stored_name(i))
+        .collect()
+}
+
+fn table_focused(h: &H) -> bool {
+    h.get_by_role_and_label(Role::ListBox, TABLE_NAME)
+        .is_focused()
+}
+
+fn press(h: &mut H, modifiers: Modifiers, key: Key) {
+    h.key_press_modifiers(modifiers, key);
+    h.run();
+}
+
+#[test]
+fn ctrl_a_selects_every_shown_row() {
+    let fx = Fx::new();
+    let mut h = open_done(clean7(&fx));
+    let names = row_names(&h);
+    click_row(&mut h, &names[2]);
+    assert_eq!(picked(&h), [names[2].clone()]);
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    assert_eq!(picked(&h), names);
+    h.get_by_label_contains("7 files · 7 selected");
+    assert_eq!(extract_text(&h), "Extract 7 files");
+    // A filter that shows two rows: Ctrl+A takes those two.
+    let filter = h.get_by_role_and_label(Role::TextInput, FILTER_NAME);
+    filter.focus();
+    h.run();
+    h.get_by_role_and_label(Role::TextInput, FILTER_NAME)
+        .type_text("scripts");
+    h.run();
+    let first = row_names(&h)[0].clone();
+    click_row(&mut h, &first);
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    assert_eq!(picked(&h).len(), 2);
+    assert_eq!(extract_text(&h), "Extract 2 files");
+}
+
+#[test]
+fn keys_in_the_filter_box_leave_the_rows_alone() {
+    let fx = Fx::new();
+    let mut h = open_done(clean7(&fx));
+    let names = row_names(&h);
+    click_row(&mut h, &names[1]);
+    h.get_by_role_and_label(Role::TextInput, FILTER_NAME)
+        .focus();
+    h.run();
+    assert!(!table_focused(&h));
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    assert_eq!(picked(&h), [names[1].clone()], "Ctrl+A in Filter");
+    press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert_eq!(picked(&h), [names[1].clone()], "Down and Escape in Filter");
+}
+
+#[test]
+fn arrows_move_and_shift_extends() {
+    let fx = Fx::new();
+    let mut h = open_done(clean7(&fx));
+    let n = row_names(&h);
+    click_row(&mut h, &n[1]);
+    assert!(table_focused(&h), "a row click focuses the table");
+    press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(picked(&h), [n[2].clone()]);
+    press(&mut h, Modifiers::NONE, Key::ArrowUp);
+    assert_eq!(picked(&h), [n[1].clone()]);
+    // Shift extends from the anchor (row 1), and comes back.
+    press(&mut h, Modifiers::SHIFT, Key::ArrowDown);
+    press(&mut h, Modifiers::SHIFT, Key::ArrowDown);
+    assert_eq!(picked(&h), n[1..=3]);
+    press(&mut h, Modifiers::SHIFT, Key::ArrowUp);
+    assert_eq!(picked(&h), n[1..=2]);
+    press(&mut h, Modifiers::SHIFT, Key::ArrowUp);
+    press(&mut h, Modifiers::SHIFT, Key::ArrowUp);
+    assert_eq!(picked(&h), n[0..=1], "past the anchor the range flips");
+    press(&mut h, Modifiers::NONE, Key::End);
+    assert_eq!(picked(&h), [n[6].clone()]);
+    press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(picked(&h), [n[6].clone()], "Down at the end stays");
+    press(&mut h, Modifiers::NONE, Key::Home);
+    assert_eq!(picked(&h), [n[0].clone()]);
+    press(&mut h, Modifiers::SHIFT, Key::End);
+    assert_eq!(picked(&h), n, "Shift+End extends to the last row");
+    // The footer and the Extract label follow the keys.
+    h.get_by_label_contains("7 files · 7 selected");
+    assert_eq!(extract_text(&h), "Extract 7 files");
+}
+
+#[test]
+fn escape_clears_the_selection() {
+    let fx = Fx::new();
+    let mut h = open_done(clean7(&fx));
+    let n = row_names(&h);
+    click_row(&mut h, &n[0]);
+    press(&mut h, Modifiers::SHIFT, Key::ArrowDown);
+    assert_eq!(picked(&h).len(), 2);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(picked(&h).is_empty());
+    h.get_by_label_contains("7 files · 0 selected");
+    assert!(table_focused(&h), "Escape leaves the focus on the table");
+    // The cursor stays on row 1: Down moves on from it.
+    press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(picked(&h), [n[2].clone()]);
+}
+
+#[test]
+fn enter_on_the_cursor_row_enters_its_folder() {
+    let fx = Fx::new();
+    let mut h = open_done(clean7(&fx));
+    let n = row_names(&h);
+    let target = n
+        .iter()
+        .position(|s| s == "meshes\\arch\\wall.nif")
+        .unwrap();
+    click_row(&mut h, &n[target]);
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    let o = open_of(&h);
+    assert_eq!(
+        o.folder.map(|f| o.tree[f].path.clone()),
+        Some("meshes\\arch".to_string())
+    );
+    assert_eq!(row_names(&h), ["meshes\\arch\\wall.nif"]);
+    assert!(matches!(h.state().job, Job::Idle), "Enter writes nothing");
+    // No cursor, no folder change.
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert_eq!(row_names(&h).len(), 1);
+}
+
+#[test]
+fn tab_goes_filter_table_extract() {
+    let fx = Fx::new();
+    let mut h = open_done(clean7(&fx));
+    h.get_by_role_and_label(Role::TextInput, FILTER_NAME)
+        .focus();
+    h.run();
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    assert!(table_focused(&h), "Tab from Filter reaches the table");
+    // The rows are not tab stops: the next stop is the Extract button.
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    assert!(!table_focused(&h));
+    assert!(h
+        .get_by_role_and_label(Role::Button, &extract_text(&h))
+        .is_focused());
+    // Enter on the focused Extract writes nothing (Note FC5).
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert!(matches!(h.state().job, Job::Idle));
+}
+
+/// `f/f0000.bin` ... `f/f1999.bin`.
+fn two_thousand(fx: &Fx) -> PathBuf {
+    let names: Vec<Vec<u8>> = (0..2000)
+        .map(|i| format!("f{i:04}.bin").into_bytes())
+        .collect();
+    let data = noise(16, 9);
+    let recs: Vec<Rec> = names.iter().map(|n| rec(b"f", n, &data, false)).collect();
+    fx.put("two_thousand.bsa", &build(&recs, false, false, 0x1))
+}
+
+#[test]
+fn the_cursor_row_scrolls_into_view() {
+    let fx = Fx::new();
+    let mut h = open_done(two_thousand(&fx));
+    let n = row_names(&h);
+    assert_eq!(n.len(), 2000);
+    click_row(&mut h, &n[0]);
+    press(&mut h, Modifiers::NONE, Key::End);
+    let table = h.get_by_role_and_label(Role::ListBox, TABLE_NAME).rect();
+    let last = h.get_by_role_and_label(Role::Button, &n[1999]).rect();
+    assert!(
+        last.min.y >= table.min.y && last.max.y <= table.max.y + 1.0,
+        "{last:?} not inside {table:?}"
+    );
+    assert!(h.query_by_role_and_label(Role::Button, &n[0]).is_none());
+    // A step of Up keeps it in view without jumping.
+    press(&mut h, Modifiers::NONE, Key::ArrowUp);
+    h.get_by_role_and_label(Role::Button, &n[1998]);
+    press(&mut h, Modifiers::NONE, Key::Home);
+    h.get_by_role_and_label(Role::Button, &n[0]);
+    assert!(h.query_by_role_and_label(Role::Button, &n[1999]).is_none());
+}
+
+#[test]
+fn a_sort_keeps_the_cursor_on_its_file() {
+    let fx = Fx::new();
+    let mut h = open_done(sorty(&fx));
+    let n = row_names(&h);
+    assert_eq!(n[1], "a\\small.dds");
+    click_row(&mut h, &n[0]);
+    press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    let o = open_of(&h);
+    assert_eq!(
+        o.cursor().map(|i| o.archive.stored_name(i)),
+        Some(n[1].clone())
+    );
+    // Size, largest first: zz_big, big, other, small. The cursor stays on small.dds, now the last row.
+    sort_click(&mut h, "Size");
+    assert_eq!(row_names(&h)[3], n[1]);
+    let o = open_of(&h);
+    assert_eq!(
+        o.cursor().map(|i| o.archive.stored_name(i)),
+        Some(n[1].clone())
+    );
+    press(&mut h, Modifiers::NONE, Key::ArrowUp);
+    assert_eq!(picked(&h), [row_names(&h)[2].clone()]);
+    assert_eq!(picked(&h), ["b\\other.txt"]);
+    // A filter edit rebuilds the rows and clears the cursor with the selection.
+    h.get_by_role_and_label(Role::TextInput, FILTER_NAME)
+        .focus();
+    h.run();
+    h.get_by_role_and_label(Role::TextInput, FILTER_NAME)
+        .type_text("a");
+    h.run();
+    assert!(open_of(&h).cursor().is_none());
+    assert!(picked(&h).is_empty());
 }

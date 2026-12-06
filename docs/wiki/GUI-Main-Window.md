@@ -98,10 +98,10 @@ The pills *Undecided*, *Warnings*, *Failed* and *Not in a set* show how many tex
 
 1. Click **Open archive…**, or drop a `.bsa` on the window.
 2. The facts line: name, files, size, **LZ4** or **not compressed**; hover **Details** for flags. <!-- D:IN9 -->
-3. Click a tree folder to list it and everything below it, or type part of a path in the filter. Click a row to select it; **Ctrl** adds one, **Shift** a range. Click a heading to sort, again to reverse; double-click a **Folder** cell to enter it. The footer counts files and selected size. <!-- D:IN10 -->
-4. Click **Extract**; its text says what it writes at once: **Extract 2 files** (selected), **Extract 14 shown** (the filter), **Extract scripts (62 files)** (the clicked folder), else **Extract all 116 files**.
+3. Click a tree folder to list it and below, or type part of a path in the filter. Click a row to select it (**Ctrl** adds, **Shift** a range); then **Ctrl+A**, the arrows (**Shift** extends), **Home**, **End**, **Esc** and **Enter** (enters its folder) work. Click a heading to sort, again to reverse; double-click a **Folder** cell to enter it. <!-- D:IN10,IN11 -->
+4. Click **Extract**; it says what it writes: **Extract 2 files** (selected), **Extract 14 shown** (the filter), **Extract scripts (62 files)** (the clicked folder), else **Extract all 116 files**.
 
-![The Archives view, the stone folder and two files selected, and the Extract button ready.](../img/gui/GUI-Main-Window/archives-view.png)
+![The Archives view with two files selected.](../img/gui/GUI-Main-Window/archives-view.png)
 
 The files go to the path after **to**: `<archive name> extracted` beside the archive, or a folder you pick there (until you quit). **Open folder when done** opens it. With no file shown, **Extract** is grey and says why. <!-- D:IL4,IN8 -->
 

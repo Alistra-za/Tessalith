@@ -372,3 +372,23 @@ fn a2_a_filter_that_shows_nothing_extracts_nothing() {
         "a folder was created"
     );
 }
+
+/// Review A3 (`browse3.jsonl` steps 5-9): a row click gives the table the keyboard, Ctrl+A takes every shown row, and
+/// Extract then says so.
+#[test]
+fn a3_select_all_with_the_keyboard() {
+    use egui_kittest::kittest::Queryable;
+    let mut j = Journey::start();
+    open_clean(&mut j);
+    j.play(&[
+        r#"{"op":"click","at":{"label":"scripts\\a.pex"}}"#,
+        r#"{"op":"key","key":"Ctrl+A"}"#,
+    ]);
+    j.h.run();
+    j.h.get_by_role_and_label(eframe::egui::accesskit::Role::Button, "Extract 7 files");
+    j.h.get_by_label_contains("7 files · 7 selected");
+    assert!(
+        matches!(&j.page().browse, Browse::Open(o) if o.selected.len() == 7),
+        "the page's selection"
+    );
+}

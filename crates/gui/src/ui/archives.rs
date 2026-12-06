@@ -23,6 +23,8 @@ pub const OPEN_BUTTON: &str = "Open archive…";
 pub const OPENING_TEXT: &str = "Reading the archive…";
 /// The filter box's accessible name.
 pub const FILTER_NAME: &str = "Filter files";
+/// The file table's accessible name: the one widget that takes the table's keys.
+pub const TABLE_NAME: &str = "Archive files table";
 /// The hover of a size the reader could not read.
 pub const UNKNOWN_HOVER: &str = "This file's size could not be read";
 /// The running job's Cancel, once pressed.
@@ -107,6 +109,14 @@ enum Act {
     Folder(Option<usize>),
     Click(usize, bool, bool),
     Sort(Column),
+    /// Ctrl+A in the table.
+    SelectAll,
+    /// Up, Down, Home or End in the table: rows to move (`isize::MIN` and `MAX` for the ends), and whether Shift extends.
+    Cursor(isize, bool),
+    /// Escape in the table.
+    ClearSelection,
+    /// Enter in the table.
+    EnterFolder,
     /// The Extract click, with the scope it was drawn with.
     Extract(Scope),
     PickExtractDest,
@@ -133,6 +143,11 @@ enum Act {
 /// Note FC5: a pointer click, or an AccessKit Click on this button. egui also turns Enter or Space on a focused button
 /// into a click; a button that leads to a write ignores that one (`dialogs::Keys::key_click`'s rule).
 pub(super) fn write_click(ui: &egui::Ui, r: &egui::Response) -> bool {
+    pointer_click(ui, r)
+}
+
+/// A click by the pointer or by AccessKit, not the Enter or Space egui turns into a click on a focused button.
+fn pointer_click(ui: &egui::Ui, r: &egui::Response) -> bool {
     r.clicked()
         && (r.clicked_by(egui::PointerButton::Primary)
             || ui.input(|i| i.has_accesskit_action_request(r.id, egui::accesskit::Action::Click)))
@@ -209,6 +224,22 @@ fn apply(ui: &egui::Ui, m: &mut ArchivesModel, act: Option<Act>) {
         Some(Act::Folder(row)) => m.select_folder(row),
         Some(Act::Click(item, ctrl, shift)) => m.click_row(item, ctrl, shift),
         Some(Act::Sort(column)) => m.sort_by_column(column),
+        Some(Act::SelectAll) => {
+            m.select_all_shown();
+            ui.ctx().request_repaint();
+        }
+        Some(Act::Cursor(delta, extend)) => {
+            m.move_cursor(delta, extend);
+            ui.ctx().request_repaint();
+        }
+        Some(Act::ClearSelection) => {
+            m.clear_selection();
+            ui.ctx().request_repaint();
+        }
+        Some(Act::EnterFolder) => {
+            m.enter_cursor_folder();
+            ui.ctx().request_repaint();
+        }
         Some(Act::Extract(scope)) => m.request_extract(scope),
         Some(Act::PickExtractDest) => {
             m.pick_extract_folder(ui.ctx());
@@ -306,12 +337,19 @@ fn browse_bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
     }
 }
 
+/// Where `extract_row` leaves the Extract button's id for the table's Tab.
+fn extract_stop() -> egui::Id {
+    egui::Id::unique("archives-extract-stop")
+}
+
 /// The one Extract button, "to", the destination button and the Open folder when done tick (Note IN8). The button's
 /// text is the scope it writes; it is off, with the reason beside it, when no file is shown.
 fn extract_row(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
     let off = m.extract_problem();
     ui.horizontal_wrapped(|ui| {
         let r = ui.add_enabled(off.is_none(), egui::Button::new(m.extract_label()));
+        // The table's Tab goes to this button (the page draws it above the table), while it can take focus.
+        ui.data_mut(|d| d.insert_temp(extract_stop(), off.is_none().then_some(r.id)));
         let r = match off {
             Some(why) => super::disabled_reason(r, why),
             None => r,
@@ -1072,10 +1110,24 @@ fn files(ui: &mut egui::Ui, o: &mut Opened, act: &mut Option<Act>, filter: &mut 
             .desired_width(f32::INFINITY),
     );
     let r = super::name_input(r, FILTER_NAME);
+    let filter_id = r.id;
+    let table_id = ui.scope_id().with("archives-table");
     if r.changed() {
         *filter = Some(text);
     } else {
         o.filter = text;
+    }
+    // One focusable widget around the headings and rows, registered before them so Tab goes Filter, table (the rows are
+    // not tab stops; a heading is, after the table), and a row click gives it the focus (review A3).
+    let table = ui.interact(
+        ui.available_rect_before_wrap(),
+        table_id,
+        egui::Sense::click(),
+    );
+    table.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListBox, true, TABLE_NAME));
+    // Not on the frame it gained the focus: the Tab that brought it here is still in this frame's input.
+    if table.has_focus() && !table.gained_focus() {
+        table_keys(ui, table_id, filter_id, act);
     }
     let flexible = (ui.available_width() - fixed_width(ui)).max(NAMES_MIN);
     let names = flexible.min(NAMES_MAX_W);
@@ -1109,112 +1161,210 @@ fn files(ui: &mut egui::Ui, o: &mut Opened, act: &mut Option<Act>, filter: &mut 
             }
             if b.clicked() {
                 *act = Some(Act::Sort(c));
+                // A heading belongs to the table: a click keeps its keys, a key-press on the heading does not move focus.
+                if pointer_click(ui, &b) {
+                    ui.memory_mut(|m| m.request_focus(table_id));
+                }
             }
         }
     });
-    let row_h = ui.spacing().interact_size.y;
+    let reveal = o.take_reveal();
+    // The height a row really takes (its name button), not just the minimum: show_rows places rows by this, and a
+    // smaller figure drifts the last rows out of the scroll range.
+    let row_h =
+        ui.spacing().interact_size.y.max(
+            ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y,
+        );
     let items = o.archive.items();
     let folders = o.archive.folders();
     // A click on a cell's text reaches the row (selectable labels would take it).
     ui.style_mut().interaction.selectable_labels = false;
-    egui::ScrollArea::vertical()
+    // No gap before a name's trailing spacer, so the room the text has is exactly the cell less the button's padding
+    // (`is_cut` measures against it). Set once: a per-row change would clone the style for every row.
+    ui.spacing_mut().icon_spacing = 0.0;
+    let mut area = egui::ScrollArea::vertical()
         .id_salt("archives-files-scroll")
-        .auto_shrink([false, false])
-        .show_rows(ui, row_h, o.rows().len(), |ui, range| {
-            for &i in &o.rows()[range] {
-                let item = &items[i];
-                // The whole row takes a click, registered before its cells so the name button keeps its own; not
-                // focusable, so Tab still stops once per row, on the name button.
-                let row = egui::UiBuilder::new()
-                    .id_salt(("archives-row", i))
-                    .sense(egui::Sense::CLICK);
-                let row = ui.scope_builder(row, |ui| {
-                    ui.horizontal(|ui| {
-                        let on = o.selected.contains(&i);
-                        let b = cell(ui, name_w, |ui| {
-                            // No gap before the trailing spacer, so the room the text has is exactly the cell less
-                            // the button's padding (`is_cut` below measures against it).
-                            ui.spacing_mut().icon_spacing = 0.0;
-                            ui.add(
-                                egui::Button::selectable(
-                                    on,
-                                    (item.name.as_str(), egui::Atom::grow()),
-                                )
+        .auto_shrink([false, false]);
+    if let Some(at) = reveal {
+        // The cursor row may not be drawn: set the offset from the row's place, once, by the key that moved it.
+        let state = egui::scroll_area::State::load(
+            ui.ctx(),
+            ui.make_persistent_id(egui::IdSalt::new("archives-files-scroll")),
+        );
+        let offset = state.map_or(0.0, |s| s.clamped_offset().y);
+        let step = row_h + ui.spacing().item_spacing.y;
+        let (top, view) = (at as f32 * step, ui.available_height());
+        let bottom = top + row_h;
+        if top < offset {
+            area = area.vertical_scroll_offset(top);
+        } else if bottom > offset + view {
+            area = area.vertical_scroll_offset(bottom - view);
+        }
+    }
+    area.show_rows(ui, row_h, o.rows().len(), |ui, range| {
+        for &i in &o.rows()[range] {
+            let item = &items[i];
+            // The whole row takes a click, registered before its cells so the name button keeps its own; neither is
+            // focusable, the table is.
+            let row = egui::UiBuilder::new()
+                .id_salt(("archives-row", i))
+                .sense(egui::Sense::CLICK);
+            let row = ui.scope_builder(row, |ui| {
+                ui.horizontal(|ui| {
+                    let on = o.selected.contains(&i);
+                    let b = cell(ui, name_w, |ui| {
+                        ui.add(
+                            egui::Button::selectable(on, (item.name.as_str(), egui::Atom::grow()))
                                 .truncate()
+                                // Not a tab stop: the table is, once.
+                                .sense(egui::Sense::CLICK)
                                 .min_size(egui::vec2(ui.available_width(), 0.0)),
-                            )
-                        });
-                        // Rule 8.4: the stored name, which no other row has, names the row.
-                        b.widget_info(|| {
-                            egui::WidgetInfo::selected(
-                                egui::Role::Button,
-                                true,
-                                on,
-                                o.archive.stored_name(i),
-                            )
-                        });
-                        let pad = 2.0 * ui.spacing().button_padding.x;
-                        if b.hovered()
-                            && is_cut(ui, &item.name, egui::TextStyle::Button, name_w - pad)
-                        {
-                            b.clone().on_hover_text(o.archive.stored_name(i));
+                        )
+                    });
+                    // Rule 8.4: the stored name, which no other row has, names the row.
+                    b.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::Role::Button,
+                            true,
+                            on,
+                            o.archive.stored_name(i),
+                        )
+                    });
+                    let pad = 2.0 * ui.spacing().button_padding.x;
+                    if b.hovered() && is_cut(ui, &item.name, egui::TextStyle::Button, name_w - pad)
+                    {
+                        b.clone().on_hover_text(o.archive.stored_name(i));
+                    }
+                    let clicked = b.clicked();
+                    let full = folders[item.folder as usize].as_str();
+                    let mut folder_cell = egui::Rect::NOTHING;
+                    cell(ui, folder_w, |ui| {
+                        folder_cell = ui.max_rect();
+                        let shown = below_selection(o, full);
+                        let r = ui.add(
+                            egui::Label::new(shown)
+                                .truncate()
+                                .show_tooltip_when_elided(false),
+                        );
+                        if r.hovered() && is_cut(ui, shown, egui::TextStyle::Body, folder_w) {
+                            r.on_hover_text(o.archive.stored_name(i));
                         }
-                        let clicked = b.clicked();
-                        let full = folders[item.folder as usize].as_str();
-                        let mut folder_cell = egui::Rect::NOTHING;
-                        cell(ui, folder_w, |ui| {
-                            folder_cell = ui.max_rect();
-                            let shown = below_selection(o, full);
-                            let r = ui.add(
-                                egui::Label::new(shown)
-                                    .truncate()
-                                    .show_tooltip_when_elided(false),
-                            );
-                            if r.hovered() && is_cut(ui, shown, egui::TextStyle::Body, folder_w) {
-                                r.on_hover_text(o.archive.stored_name(i));
+                    });
+                    let human = crate::model::out_size::human;
+                    let picks: [fn(vfs::archive::Sizes) -> u64; 2] = [|s| s.decoded, |s| s.stored];
+                    for pick in picks {
+                        cell(ui, SIZE_W, |ui| match o.sizes[i] {
+                            SizeCell::Ready(s) => {
+                                ui.label(human(pick(s)));
+                            }
+                            SizeCell::Pending => {
+                                ui.label("…");
+                            }
+                            SizeCell::Failed => {
+                                ui.label("?").on_hover_text(UNKNOWN_HOVER);
                             }
                         });
-                        let human = crate::model::out_size::human;
-                        let picks: [fn(vfs::archive::Sizes) -> u64; 2] =
-                            [|s| s.decoded, |s| s.stored];
-                        for pick in picks {
-                            cell(ui, SIZE_W, |ui| match o.sizes[i] {
-                                SizeCell::Ready(s) => {
-                                    ui.label(human(pick(s)));
-                                }
-                                SizeCell::Pending => {
-                                    ui.label("…");
-                                }
-                                SizeCell::Failed => {
-                                    ui.label("?").on_hover_text(UNKNOWN_HOVER);
-                                }
-                            });
-                        }
-                        cell(ui, COMPRESSED_W, |ui| {
-                            ui.label(if item.compressed {
-                                "LZ4"
-                            } else {
-                                "not compressed"
-                            })
-                        });
-                        (clicked, folder_cell)
-                    })
-                });
-                let (clicked, folder_cell) = row.inner.inner;
-                if clicked || row.response.clicked() {
-                    let mods = ui.input(|input| input.modifiers);
-                    *act = Some(Act::Click(i, mods.command, mods.shift));
-                }
-                // A double-click on the Folder cell enters that folder.
-                if row.response.double_clicked()
-                    && ui
-                        .input(|input| input.pointer.interact_pos())
-                        .is_some_and(|p| folder_cell.contains(p))
-                {
-                    *act = Some(Act::Folder(Some(o.folder_row(i))));
-                }
+                    }
+                    cell(ui, COMPRESSED_W, |ui| {
+                        ui.label(if item.compressed {
+                            "LZ4"
+                        } else {
+                            "not compressed"
+                        })
+                    });
+                    (clicked, folder_cell)
+                })
+            });
+            let (clicked, folder_cell) = row.inner.inner;
+            if clicked || row.response.clicked() {
+                let mods = ui.input(|input| input.modifiers);
+                *act = Some(Act::Click(i, mods.command, mods.shift));
+                ui.memory_mut(|m| m.request_focus(table_id));
             }
-        });
+            if o.cursor() == Some(i) {
+                ui.painter().rect_stroke(
+                    row.response.rect,
+                    2.0,
+                    ui.visuals().selection.stroke,
+                    egui::StrokeKind::Inside,
+                );
+            }
+            // A double-click on the Folder cell enters that folder.
+            if row.response.double_clicked()
+                && ui
+                    .input(|input| input.pointer.interact_pos())
+                    .is_some_and(|p| folder_cell.contains(p))
+            {
+                *act = Some(Act::Folder(Some(o.folder_row(i))));
+            }
+        }
+    });
+    if table.has_focus() {
+        ui.painter().rect_stroke(
+            table.rect,
+            0.0,
+            ui.visuals().selection.stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+/// The table's keys, read only while it has the focus, so typing in Filter or a Create box never reaches them. The
+/// table claims Up, Down and Escape from egui's focus moves; with Extract on, it also claims Tab, which goes to
+/// Extract (the page draws that button above the table, so egui's own order would wrap round), and Shift+Tab, which
+/// goes back to Filter. Enter only enters a folder: no write (Note FC5).
+fn table_keys(ui: &egui::Ui, table_id: egui::Id, filter_id: egui::Id, act: &mut Option<Act>) {
+    use egui::{Key, Modifiers as M};
+    let extract = ui
+        .data(|d| d.get_temp::<Option<egui::Id>>(extract_stop()))
+        .flatten();
+    ui.memory_mut(|m| {
+        m.set_focus_lock_filter(
+            table_id,
+            egui::EventFilter {
+                tab: extract.is_some(),
+                horizontal_arrows: false,
+                vertical_arrows: true,
+                escape: true,
+            },
+        )
+    });
+    // Shift first: a pattern without Shift also matches the key pressed with it.
+    if let Some(extract) = extract {
+        if ui.input_mut(|i| i.consume_key(M::SHIFT, Key::Tab)) {
+            ui.memory_mut(|m| m.request_focus(filter_id));
+        } else if ui.input_mut(|i| i.consume_key(M::NONE, Key::Tab)) {
+            ui.memory_mut(|m| m.request_focus(extract));
+        }
+    }
+    let pressed = ui.input_mut(|i| {
+        if i.consume_key(M::COMMAND, Key::A) {
+            return Some(Act::SelectAll);
+        }
+        let moves = [
+            (Key::ArrowUp, -1),
+            (Key::ArrowDown, 1),
+            (Key::Home, isize::MIN),
+            (Key::End, isize::MAX),
+        ];
+        for (key, delta) in moves {
+            if i.consume_key(M::SHIFT, key) {
+                return Some(Act::Cursor(delta, true));
+            }
+            if i.consume_key(M::NONE, key) {
+                return Some(Act::Cursor(delta, false));
+            }
+        }
+        if i.consume_key(M::NONE, Key::Escape) {
+            return Some(Act::ClearSelection);
+        }
+        i.consume_key(M::NONE, Key::Enter)
+            .then_some(Act::EnterFolder)
+    });
+    // One key a frame, and a click of the same frame wins: the page carries one Act per frame.
+    if act.is_none() {
+        *act = pressed;
+    }
 }
 
 #[cfg(test)]

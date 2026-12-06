@@ -969,6 +969,10 @@ pub struct Opened {
     selected_builds: u64,
     /// Where a Shift+click range starts.
     anchor: Option<usize>,
+    /// The keyboard's row, an item id like the selection, so a sort keeps it; a rebuild of the rows clears it.
+    cursor: Option<usize>,
+    /// The cursor moved by a key since the table last scrolled to it.
+    reveal: bool,
     /// The sorted column and whether it runs descending; `(Name, false)` is the archive's name order.
     pub sort: (Column, bool),
     /// Per item: its place in the name order, which breaks every tie.
@@ -1165,6 +1169,8 @@ impl Opened {
             selected_bytes: 0,
             selected_builds: 0,
             anchor: None,
+            cursor: None,
+            reveal: false,
             sort: (Column::Name, false),
             rank,
             heads: headings_for((Column::Name, false)),
@@ -1215,6 +1221,18 @@ impl Opened {
     /// The shown item IDs in the active sort order.
     pub fn rows(&self) -> &[usize] {
         &self.rows
+    }
+
+    /// The cursor row's item id.
+    pub fn cursor(&self) -> Option<usize> {
+        self.cursor
+    }
+
+    /// The cursor's place in the rows when a key moved it and the table has not scrolled to it yet; asking clears it.
+    pub fn take_reveal(&mut self) -> Option<usize> {
+        let cursor = self.cursor.filter(|_| self.reveal)?;
+        self.reveal = false;
+        self.rows.iter().position(|&r| r == cursor)
     }
 
     /// The tree row of `item`'s folder.
@@ -1291,6 +1309,8 @@ impl Opened {
         }
         self.selected.clear();
         self.anchor = None;
+        self.cursor = None;
+        self.reveal = false;
         self.sum_selected();
         self.refresh_extract();
     }
@@ -1563,6 +1583,12 @@ impl ArchivesModel {
         model
     }
 
+    /// Tests: the open worker has sent its last message and ended.
+    #[cfg(feature = "test-hooks")]
+    pub fn open_worker_finished(&self) -> bool {
+        self.open_worker.as_ref().is_none_or(|h| h.is_finished())
+    }
+
     /// Opens `path` on the "archive-open" thread; a newer open wins. The worker sends the archive (or why it could not
     /// be opened), then every file's sizes in blocks, then "done". While a Create runs, an archive in its destination
     /// is refused (`BEING_CREATED`).
@@ -1714,6 +1740,7 @@ impl ArchivesModel {
         let Some(clicked) = at(item) else {
             return;
         };
+        o.cursor = Some(item);
         match (shift, o.anchor.and_then(at)) {
             (true, Some(a)) => {
                 o.selected = o.rows[a.min(clicked)..=a.max(clicked)]
@@ -1734,6 +1761,76 @@ impl ArchivesModel {
         }
         o.sum_selected();
         o.refresh_extract();
+    }
+
+    /// Ctrl+A in the table: every shown row. No shown row changes nothing.
+    pub fn select_all_shown(&mut self) {
+        let Browse::Open(o) = &mut self.browse else {
+            return;
+        };
+        if o.rows.is_empty() {
+            return;
+        }
+        o.selected = o.rows.iter().copied().collect();
+        o.sum_selected();
+        o.refresh_extract();
+    }
+
+    /// Escape in the table: no row selected. The cursor stays where it is.
+    pub fn clear_selection(&mut self) {
+        let Browse::Open(o) = &mut self.browse else {
+            return;
+        };
+        o.selected.clear();
+        o.anchor = None;
+        o.sum_selected();
+        o.refresh_extract();
+    }
+
+    /// Up, Down, Home and End in the table (`delta` is `isize::MIN` or `isize::MAX` for the ends): the cursor moves
+    /// `delta` rows, stopping at the first and last, and selects its row; with `extend`, the rows from the anchor to it.
+    /// With no cursor yet, Down lands on the first row and Up on the last.
+    pub fn move_cursor(&mut self, delta: isize, extend: bool) {
+        let Browse::Open(o) = &mut self.browse else {
+            return;
+        };
+        let Some(last) = o.rows.len().checked_sub(1) else {
+            return;
+        };
+        let at = |i: usize| o.rows.iter().position(|&r| r == i);
+        let here = o.cursor.and_then(at);
+        let base = here.map_or(if delta < 0 { o.rows.len() as isize } else { -1 }, |p| {
+            p as isize
+        });
+        let to = base.saturating_add(delta).clamp(0, last as isize) as usize;
+        let item = o.rows[to];
+        if extend {
+            let from = o.anchor.and_then(at).or(here).unwrap_or(to);
+            o.anchor = Some(o.rows[from]);
+            o.selected = o.rows[from.min(to)..=from.max(to)]
+                .iter()
+                .copied()
+                .collect();
+        } else {
+            o.selected = BTreeSet::from([item]);
+            o.anchor = Some(item);
+        }
+        o.cursor = Some(item);
+        o.reveal = true;
+        o.sum_selected();
+        o.refresh_extract();
+    }
+
+    /// Enter in the table: shows the folder of the cursor row and below. No write; no cursor changes nothing.
+    pub fn enter_cursor_folder(&mut self) {
+        let Browse::Open(o) = &self.browse else {
+            return;
+        };
+        let Some(item) = o.cursor.filter(|i| o.rows.contains(i)) else {
+            return;
+        };
+        let row = o.folder_row(item);
+        self.select_folder(Some(row));
     }
 
     /// Takes this frame's picker answers and worker messages; true when something changed. Runs every frame.
