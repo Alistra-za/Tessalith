@@ -687,6 +687,32 @@ fn a_reserved_mode_is_reported_and_kept() {
     check_model("reserved", &blocks, 16);
 }
 
+/// A block both kept and in a reserved mode is left with an all-zero report (status 0: keep wins), beside a reserved
+/// block that is not kept (status 1). A pin of the export's order (plan Task 5 addendum from the Task 3 review).
+#[test]
+fn a_kept_reserved_block_reports_status_0() {
+    let mut base = random_block(11, 3);
+    base[0] = (base[0] & !0x1f) | RESERVED_FIELDS[0];
+    assert!(reserved(&base));
+    let blocks = [
+        Block {
+            keep: true,
+            ..block(base, 11)
+        },
+        block(base, 12),
+    ];
+    for target in paths() {
+        let (out, probe) = refine(&blocks, Route::Value, 0.0, 0x08, target);
+        assert_eq!(out, [base; 2], "{target:?}");
+        assert!(
+            bits(&probe[0]) == bits(&Bc6hRefineProbe::default()),
+            "{target:?}: {:?}",
+            probe[0]
+        );
+        assert_eq!(probe[1].status, 1, "{target:?}");
+    }
+}
+
 #[test]
 fn a_kept_block_is_left_unscored() {
     let blocks: Vec<_> = (0..16u64)
@@ -1301,6 +1327,25 @@ fn a_short_band_is_refused() {
 fn a_short_out_is_refused() {
     let (rgba, mut out) = one_block();
     refuse_value(&rgba, 4, &mut out[..15], &[[0.0; 48]], &[false], &[true]);
+}
+
+/// The probe hook checks the band before it sizes the probe from `width` (a pin: the export's own check also refuses).
+#[test]
+#[should_panic(expected = "out must hold 16 bytes per block")]
+fn the_probe_hook_refuses_a_short_out() {
+    let (rgba, mut out) = one_block();
+    bc6h_refine_band_probe_on(
+        &rgba,
+        4,
+        &mut out[..15],
+        Bc6hRefine::Value {
+            src: &[[0.0; 48]],
+            keep: &[false],
+            no_repick: &[true],
+        },
+        0x08,
+        ispc_target(),
+    );
 }
 
 #[test]

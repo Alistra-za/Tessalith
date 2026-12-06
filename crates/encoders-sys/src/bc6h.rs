@@ -147,7 +147,7 @@ pub struct Bc6hRefineProbe {
     /// Guard floors, 0 on texels outside the qualification mask.
     pub floor: [f32; 16],
     pub max_floor: f32,
-    /// 0 ok, 1 the base does not unpack.
+    /// 1 when a block that is not kept does not unpack, else 0: a kept block reports 0 whatever its base (keep wins).
     pub status: u32,
     /// `pack(unpack(base))`.
     pub repacked: [u8; 16],
@@ -339,7 +339,8 @@ pub fn bc6h_refine_band_on(
 
 /// Test only. `bc6h_refine_band_on` with any item mask, returning the kernel's per-block report: the error of the block
 /// it wrote (the value error on the value route, the HDR error and the guard floors on the peak route), status 1 for a
-/// block that does not unpack, and `pack(unpack(base))`. A kept block's report is all zero.
+/// block that does not unpack, and `pack(unpack(base))`. A kept block's report is all zero, also when its base does not
+/// unpack.
 #[cfg(feature = "test-hooks")]
 pub fn bc6h_refine_band_probe_on(
     rgba_f16: &[[u16; 4]],
@@ -353,8 +354,8 @@ pub fn bc6h_refine_band_probe_on(
         target.supported(),
         "this CPU cannot run the {target:?} BC6H path"
     );
-    band_geometry(width);
-    let mut probe = vec![Bc6hRefineProbe::default(); width as usize / 4];
+    let (_, _, blocks) = check_band(rgba_f16, width, out);
+    let mut probe = vec![Bc6hRefineProbe::default(); blocks];
     refine_band(
         rgba_f16,
         width,
@@ -383,6 +384,19 @@ fn band_geometry(width: u32) -> (i32, i32) {
     (width as i32 * 8, width as i32)
 }
 
+/// `band_geometry` and the block count, after checking that `rgba_f16` holds 4 rows and `out` 16 bytes per block.
+fn check_band(rgba_f16: &[[u16; 4]], width: u32, out: &[u8]) -> (i32, i32, usize) {
+    let (stride, width_i) = band_geometry(width);
+    let blocks = width as usize / 4;
+    assert_eq!(
+        rgba_f16.len(),
+        width as usize * 4,
+        "pixel count does not match width*4"
+    );
+    assert_eq!(out.len(), blocks * 16, "out must hold 16 bytes per block");
+    (stride, width_i, blocks)
+}
+
 /// The shim number is already validated by `forced` after `supported()`.
 fn refine_band(
     rgba_f16: &[[u16; 4]],
@@ -393,14 +407,7 @@ fn refine_band(
     probe: Option<&mut [Bc6hRefineProbe]>,
     shim: i32,
 ) {
-    let (stride, width_i) = band_geometry(width);
-    let blocks = width as usize / 4;
-    assert_eq!(
-        rgba_f16.len(),
-        width as usize * 4,
-        "pixel count does not match width*4"
-    );
-    assert_eq!(out.len(), blocks * 16, "out must hold 16 bytes per block");
+    let (stride, width_i, blocks) = check_band(rgba_f16, width, out);
     if let Some(probe) = &probe {
         assert_eq!(probe.len(), blocks, "one probe per block");
     }

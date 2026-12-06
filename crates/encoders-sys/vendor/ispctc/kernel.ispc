@@ -3850,7 +3850,7 @@ inline bool bc6r_value_search(varying bc6r_model* uniform cur, uint64 bytes[2], 
 }
 
 // The BC6H Max refine over one 4-row band, its blocks rewritten in place; a block that does not unpack is left.
-// flags[b]: bit 0 leaves block b (no work, its probe all zero); bit 1 (Part 2) no re-pick for block b. items: 0x02
+// flags[b]: bit 0 leaves block b (no search, its probe all zero); bit 1 (Part 2) no re-pick for block b. items: 0x02
 // neighbour, 0x08 joint, 0x10 re-pick. The value route (peak false) scores value_src, 48 scaled stored values per block,
 // and runs the joint search when items has 0x08; the peak route scores the band's halves (each at most 0x7BFF) through
 // tones, with qmask (one per block) and mip_peak for the guard floors. probe may be NULL; otherwise per block: the error

@@ -10,14 +10,16 @@
 //! can contain only one BC6H route.
 //! Optional: SDC_BC6H_DUMPS (default `<bench>/bc6h-max/dumps-t4`), SDC_BC6H_DATA (default `<bench>/bc6h-max/refine-data`),
 //! SDC_BC6H_COMMIT (the engine commit recorded in the headers), SDC_BC6H_WORKERS (Rayon workers, default Rayon's),
-//! and for `time`: SDC_BC6H_ARM=control|max (control = `Effort::Default`: L6 value or L5 peak, ISPC only) and
-//! SDC_BC6H_REPS (default 3).
+//! SDC_BC6H_REFINE=kernel|rust (default kernel; `rust` refines MaxValue with `rrefine`'s per-block search, the kernel's
+//! oracle, recorded in the headers as `# refine-path`), and for `time`: SDC_BC6H_ARM=control|max (control =
+//! `Effort::Default`: L6 value or L5 peak, ISPC only) and SDC_BC6H_REPS (default 3).
 //! `parity` forces AVX2, checks the live tone table, then each image's fresh ISPC base against the archived dump, then
 //! refines and compares every HDR block mask with the trial's. It writes per-image payloads and trial-schema CSVs to the
 //! scratch folder, and fails on any difference, naming the image and block.
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use encoders_sys::{Bc6hLevel, IspcTarget};
@@ -87,6 +89,17 @@ struct Cfg {
     workers: usize,
     arm: String,
     reps: usize,
+    rust_refine: bool,
+}
+
+impl Cfg {
+    /// The probe options every encode of the run starts from.
+    fn options(&self) -> Bc6hProbeOptions {
+        Bc6hProbeOptions {
+            rust_refine: self.rust_refine,
+            ..Default::default()
+        }
+    }
 }
 
 fn prepare_output_dir(out: &Path) {
@@ -120,6 +133,11 @@ fn cfg() -> Option<Cfg> {
         workers: var("SDC_BC6H_WORKERS").map_or(0, |v| v.parse().unwrap()),
         arm: var("SDC_BC6H_ARM").unwrap_or_else(|| "max".into()),
         reps: var("SDC_BC6H_REPS").map_or(3, |v| v.parse().unwrap()),
+        rust_refine: match var("SDC_BC6H_REFINE").as_deref() {
+            None | Some("kernel") => false,
+            Some("rust") => true,
+            Some(other) => panic!("SDC_BC6H_REFINE {other}: kernel or rust"),
+        },
         mode,
         bench,
         out,
@@ -446,6 +464,10 @@ fn headers(
         format!("# reps {reps}")
     });
     w(format!("# refine {}", l.refine));
+    w(format!(
+        "# refine-path {}",
+        if c.rust_refine { "rust" } else { "kernel" }
+    ));
     w(format!("# knobs {KNOBS}"));
     w(dumps_source.into());
     w(format!("# engine-commit {}", c.commit));
@@ -500,7 +522,7 @@ fn parity(c: &Cfg) {
                 Effort::Max,
                 Bc6hProbeOptions {
                     base_only: true,
-                    ..Default::default()
+                    ..c.options()
                 },
             )
         });
@@ -549,7 +571,7 @@ fn parity(c: &Cfg) {
                 Bc6hProbeOptions {
                     observe_blocks: true,
                     capture_base: true,
-                    ..Default::default()
+                    ..c.options()
                 },
             )
         });
@@ -703,7 +725,7 @@ fn timing(c: &Cfg, encode: impl Fn(&Source, Effort, Bc6hProbeOptions) -> Bc6hPro
         let mut totals = Vec::new();
         let mut hashes = std::collections::BTreeSet::new();
         for _ in 0..c.reps {
-            let (dt, o) = run(Bc6hProbeOptions::default());
+            let (dt, o) = run(c.options());
             totals.push(dt);
             hashes.insert(sha(&o.payload));
             assert_eq!(
@@ -721,7 +743,7 @@ fn timing(c: &Cfg, encode: impl Fn(&Source, Effort, Bc6hProbeOptions) -> Bc6hPro
         for _ in 0..c.reps {
             let (dt, o) = run(Bc6hProbeOptions {
                 time_phases: true,
-                ..Default::default()
+                ..c.options()
             });
             let p = o.phases.unwrap();
             prep.push(secs(p.prepare));
@@ -730,7 +752,8 @@ fn timing(c: &Cfg, encode: impl Fn(&Source, Effort, Bc6hProbeOptions) -> Bc6hPro
             refine.push(secs(p.refine));
             probed.push(dt);
         }
-        // Outside every timer: block accumulators, and how many wide-accumulator blocks the search changed.
+        // Outside every timer: the Grid and Wide MaxValue blocks (`rrefine::bc6h::value_grid_source` of each block's
+        // source), and how many Wide blocks the refine changed.
         let obs = pool.install(|| {
             encode(
                 s,
@@ -738,7 +761,7 @@ fn timing(c: &Cfg, encode: impl Fn(&Source, Effort, Bc6hProbeOptions) -> Bc6hPro
                 Bc6hProbeOptions {
                     observe_blocks: true,
                     capture_base: true,
-                    ..Default::default()
+                    ..c.options()
                 },
             )
         });
@@ -831,6 +854,7 @@ fn fixture_cfg(scratch: &Path, mode: &str) -> Cfg {
         workers: 1,
         arm: "max".into(),
         reps: 1,
+        rust_refine: false,
     };
     std::fs::create_dir(&c.out).unwrap();
     c
@@ -901,6 +925,34 @@ fn timing_rejects_diagnostic_payload_drift() {
         }
         out
     });
+}
+
+/// `SDC_BC6H_REFINE=rust` reaches every encode of a timing run (the timed, the probed and the observed ones) and the
+/// header.
+#[test]
+fn timing_passes_the_rust_refine_choice_to_every_encode() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut c = fixture_cfg(scratch.path(), "time");
+    c.reps = 2;
+    c.rust_refine = true;
+    std::fs::write(&c.images, "gen odd-4x4\n").unwrap();
+    let (calls, kernel) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    timing(&c, |s, effort, options| {
+        calls.fetch_add(1, Ordering::Relaxed);
+        if !options.rust_refine {
+            kernel.fetch_add(1, Ordering::Relaxed);
+        }
+        fixture_encode(s, effort, options)
+    });
+    // Two timed and two probed runs of 200 encodes each (a generated mip under 4096 texels), and one observed encode.
+    assert_eq!(calls.load(Ordering::Relaxed), 801);
+    assert_eq!(
+        kernel.load(Ordering::Relaxed),
+        0,
+        "encodes without the choice"
+    );
+    let csv = std::fs::read_to_string(c.out.join("time-max.csv")).unwrap();
+    assert!(csv.contains("\n# refine-path rust\n"), "{csv}");
 }
 
 #[test]

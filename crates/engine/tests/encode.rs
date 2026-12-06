@@ -2257,14 +2257,20 @@ fn refine_test_payload(
     }
 }
 
-#[test]
-fn max_bc6h_bands_keep_block_masks_and_worker_count_independent() {
-    use engine::ops::Domain;
-
-    let (w, h) = (8, 9);
-    let mut rgb = vec![[0.015625; 3]; (w * h) as usize];
-    rgb[(w + 2) as usize] = [32.0, 24.0, 12.0];
-    rgb[(5 * w + 4) as usize] = [8.0, 7.0, 4.0];
+/// The Max encode of stored `rgb` in `domain`, observed and with its base captured, from the default Rayon pool and
+/// from a one-worker pool (asserted equal), checked against a `base_only` and a `time_phases` encode: the route, the
+/// block observations, the payload and the base.
+fn max_bands_checked(
+    rgb: &[[f32; 3]],
+    w: u32,
+    h: u32,
+    domain: engine::ops::Domain,
+) -> (
+    Bc6hRoute,
+    Vec<Option<Bc6hBlockObservation>>,
+    Vec<u8>,
+    Vec<u8>,
+) {
     let options = Bc6hProbeOptions {
         observe_blocks: true,
         capture_base: true,
@@ -2275,7 +2281,7 @@ fn max_bc6h_bands_keep_block_masks_and_worker_count_independent() {
             rgb.iter().copied(),
             w,
             h,
-            Domain::Hdr,
+            domain,
             Effort::Max,
             options,
             &EncodeCtx::default(),
@@ -2290,11 +2296,6 @@ fn max_bc6h_bands_keep_block_masks_and_worker_count_independent() {
         .install(|| encode(options));
     assert_eq!(plain.payload, one.payload);
     assert_eq!(plain.blocks, one.blocks);
-    assert_eq!(plain.route, Bc6hRoute::MaxPeak);
-    assert_eq!(
-        plain.blocks.unwrap(),
-        [1 << 6, 0, 0, 1 << 4, 0, 0].map(|mask| Some(Bc6hBlockObservation::Peak(mask)))
-    );
     let base = encode(Bc6hProbeOptions {
         base_only: true,
         ..options
@@ -2309,6 +2310,252 @@ fn max_bc6h_bands_keep_block_masks_and_worker_count_independent() {
         })
         .payload
     );
+    (
+        plain.route,
+        plain.blocks.unwrap(),
+        plain.payload,
+        base.payload,
+    )
+}
+
+#[test]
+fn max_bc6h_bands_keep_block_masks_and_worker_count_independent() {
+    use engine::ops::Domain;
+    use rrefine::bc6h::ValueAccumulator::{Grid, Wide};
+
+    let (w, h) = (8, 9);
+    let mut rgb = vec![[0.015625; 3]; (w * h) as usize];
+    rgb[(w + 2) as usize] = [32.0, 24.0, 12.0];
+    rgb[(5 * w + 4) as usize] = [8.0, 7.0, 4.0];
+    let (route, blocks, _, _) = max_bands_checked(&rgb, w, h, Domain::Hdr);
+    assert_eq!(route, Bc6hRoute::MaxPeak);
+    assert_eq!(
+        blocks,
+        [1 << 6, 0, 0, 1 << 4, 0, 0].map(|mask| Some(Bc6hBlockObservation::Peak(mask)))
+    );
+
+    // In range: MaxValue over three bands of four blocks, block 6 (band 1) near-black green off the value grid.
+    let (w, h) = (16, 12);
+    let mut rgb = in_range_rgb(w, h, 0xBA4D);
+    for t in 0..16u32 {
+        rgb[((4 + t / 4) * w + 8 + t % 4) as usize][1] = 2.0e-7 * (1 + t) as f32;
+    }
+    let (route, blocks, payload, base) = max_bands_checked(&rgb, w, h, Domain::HdrSrgb);
+    assert_eq!(route, Bc6hRoute::MaxValue);
+    let want: Vec<_> = (0..12)
+        .map(|b| {
+            Some(Bc6hBlockObservation::Value(if b == 6 {
+                Wide
+            } else {
+                Grid
+            }))
+        })
+        .collect();
+    assert_eq!(blocks, want);
+    assert_ne!(payload, base, "the MaxValue refine moved no block");
+}
+
+/// In-range stored RGB on the 16-bit grid (`v / 65535`, v from 8000 to 62000): a diagonal ramp per channel with
+/// noise, so the blocks hold no exact BC6H line, and every value scaled by 255 lies on the value grid.
+fn in_range_rgb(w: u32, h: u32, seed: u64) -> Vec<[f32; 3]> {
+    let mut rng = gen::Rng(seed);
+    (0..w * h)
+        .map(|i| {
+            let t = (i % w + i / w) as f32 / (w + h) as f32;
+            [0.0f32, 0.3, 0.6].map(|phase| {
+                let v = (t + phase).fract() * 50000.0 + 8000.0 + rng.below(4000) as f32;
+                v.floor() / 65535.0
+            })
+        })
+        .collect()
+}
+
+fn stored_max(
+    rgb: &[[f32; 3]],
+    w: u32,
+    h: u32,
+    options: Bc6hProbeOptions,
+    ctx: &EncodeCtx,
+) -> Result<Bc6hProbeOutput, Cancelled> {
+    encode_bc6h_stored_for_test(
+        rgb.iter().copied(),
+        w,
+        h,
+        engine::ops::Domain::HdrSrgb,
+        Effort::Max,
+        options,
+        ctx,
+    )
+}
+
+/// The first 16-byte block where `a` and `b` differ.
+fn first_block_diff(a: &[u8], b: &[u8]) -> Option<usize> {
+    a.chunks(16).zip(b.chunks(16)).position(|(x, y)| x != y)
+}
+
+/// Plan 3.4-bc6h-ispc-refine Task 5: the kernel refines a MaxValue mip as `rrefine`'s per-block search does
+/// (`rust_refine`, the oracle), on the CPU's path and on forced SSE2 and AVX2, at a whole size and two padded ones.
+#[test]
+fn max_value_kernel_refine_equals_the_rust_refine() {
+    use encoders_sys::IspcTarget;
+    let ctx = EncodeCtx::default();
+    let targets = [None, Some(IspcTarget::Sse2), Some(IspcTarget::Avx2)];
+    for (w, h) in [(64u32, 32u32), (9, 7), (13, 5)] {
+        let rgb = in_range_rgb(w, h, 0x5000 + u64::from(w * h));
+        for target in targets
+            .into_iter()
+            .filter(|t| t.is_none_or(IspcTarget::supported))
+        {
+            let encode = |rust_refine| {
+                let options = Bc6hProbeOptions {
+                    target,
+                    capture_base: true,
+                    rust_refine,
+                    ..Default::default()
+                };
+                stored_max(&rgb, w, h, options, &ctx).unwrap()
+            };
+            let (kernel, rust) = (encode(false), encode(true));
+            let what = format!("{w}x{h} {target:?}");
+            assert_eq!(kernel.route, Bc6hRoute::MaxValue, "{what}");
+            assert_eq!(kernel.base, rust.base, "{what}: the two sides' bases");
+            assert_ne!(
+                Some(&rust.payload),
+                rust.base.as_ref(),
+                "{what}: the Rust refine moved no block"
+            );
+            assert!(
+                kernel.payload == rust.payload,
+                "{what}: block {:?} differs from the Rust refine",
+                first_block_diff(&kernel.payload, &rust.payload)
+            );
+        }
+    }
+}
+
+/// Task 5: the raw path (no stored values, so the halves are the source) refines in the kernel, malformed halves
+/// repaired first, as `raw_max_bc6h_matches_explicitly_canonical_rgb` does.
+#[test]
+fn raw_max_value_refines_in_the_kernel() {
+    let p = bc6h_profile(Subtype::Diffuse, Effort::Max);
+    let (w, h) = (9u32, 7u32);
+    let mut canonical: Vec<[u16; 4]> = in_range_rgb(w, h, 0x7A11)
+        .iter()
+        .map(|c| {
+            let [r, g, b] = c.map(|v| half::f16::from_f32(v).to_bits());
+            [r, g, b, 0x3C00]
+        })
+        .collect();
+    let mut raw = canonical.clone();
+    // Hand values: halves the repair maps to 0, spread over blocks and channels.
+    for (i, bad) in [0x8000u16, 0xBC00, 0xFC00, 0x7E00, 0xFE01]
+        .into_iter()
+        .enumerate()
+    {
+        let t = 13 * i + 2;
+        raw[t][i % 3] = bad;
+        canonical[t][i % 3] = 0;
+    }
+    assert_eq!(bc6h_level_for(&p, &raw), Bc6hRoute::MaxValue);
+    let (pw, ph) = (12u32, 8u32);
+    let padded: Vec<[u16; 4]> = (0..ph)
+        .flat_map(|y| (0..pw).map(move |x| (x, y)))
+        .map(|(x, y)| canonical[(y.min(h - 1) * w + x.min(w - 1)) as usize])
+        .collect();
+    let mut want = vec![0u8; (pw / 4 * (ph / 4) * 16) as usize];
+    encoders_sys::bc6h_compress_rows(
+        &padded,
+        pw,
+        ph,
+        &mut want,
+        encoders_sys::Bc6hLevel::MaxValue,
+    );
+    let base = want.clone();
+    refine_test_payload(&padded, pw, &mut want, Bc6hRoute::MaxValue, 0.0);
+    assert_ne!(want, base, "the Rust refine moved no block");
+    let got = encode(&EncoderInput::Hdr(raw), w, h, &p);
+    assert!(
+        got == want,
+        "block {:?} differs from the Rust refine of the canonical halves",
+        first_block_diff(&got, &want)
+    );
+}
+
+/// Task 5 (BI-C3): a block off the value grid (Wide) is left by the kernel and refined by `rrefine` after it, beside
+/// Grid blocks in the same band. The test searches generated near-black blocks for one whose Rust refine moves its
+/// base.
+#[test]
+fn a_wide_block_is_refined_by_rust_beside_grid_blocks() {
+    use rrefine::bc6h::ValueAccumulator::{Grid, Wide};
+    use rrefine::bc6h::{refine_value_block, value_grid_source};
+    let (w, h) = (16u32, 4u32);
+    let ramp = in_range_rgb(w, h, 0x31DE);
+    let ctx = EncodeCtx::default();
+    let options = Bc6hProbeOptions {
+        observe_blocks: true,
+        capture_base: true,
+        ..Default::default()
+    };
+    let (out, base, rust) = (0..64u64)
+        .find_map(|seed| {
+            let mut rng = gen::Rng(0xDA2C_0000 + seed);
+            let mut rgb = ramp.clone();
+            for t in 0..16 {
+                // Green below 2^-9 / 255: scaled by 255 it falls between the value grid's 2^-32 steps.
+                rgb[(t / 4) * w as usize + 4 + t % 4][1] = (1 + rng.below(64)) as f32 * 1.0e-7;
+            }
+            let block: [[f32; 3]; 16] =
+                std::array::from_fn(|t| rgb[(t / 4) * w as usize + 4 + t % 4]);
+            assert!(
+                value_grid_source(&block).is_none(),
+                "seed {seed}: block 1 is on the grid"
+            );
+            let out = stored_max(&rgb, w, h, options, &ctx).unwrap();
+            let base: [u8; 16] = out.base.as_ref().unwrap()[16..32].try_into().unwrap();
+            let rust = refine_value_block(&block, &base);
+            (rust != base).then_some((out, base, rust))
+        })
+        .expect("no generated near-black block whose Rust refine moves its base");
+    assert_eq!(
+        out.blocks.unwrap(),
+        [Grid, Wide, Grid, Grid].map(|a| Some(Bc6hBlockObservation::Value(a)))
+    );
+    assert_ne!(out.payload[16..32], base, "block 1 kept its base");
+    assert_eq!(out.payload[16..32], rust, "block 1 is not Rust's refine");
+}
+
+/// Task 5: a cancel raised after a band's refine fails the mip, whether later bands are still to start (after the first
+/// of three) or all have run (after the third: only the end-of-mip check sees it); a hook that never fires changes
+/// nothing.
+#[test]
+fn a_cancel_after_the_first_band_returns_cancelled() {
+    use std::sync::atomic::Ordering;
+    let (w, h) = (16u32, 12u32);
+    let rgb = in_range_rgb(w, h, 0xCA2C);
+    let run = |cancel_at| {
+        let flag = Arc::new(AtomicBool::new(false));
+        let ctx = EncodeCtx {
+            cancel: Some(flag.clone()),
+            ..Default::default()
+        };
+        let options = Bc6hProbeOptions {
+            cancel_at,
+            ..Default::default()
+        };
+        let out = stored_max(&rgb, w, h, options, &ctx).map(|o| o.payload);
+        (out, flag.load(Ordering::Relaxed))
+    };
+    let (plain, set) = run(None);
+    assert!(!set);
+    let plain = plain.unwrap();
+    for n in [1, 3] {
+        let (out, set) = run(Some(Bc6hCancelAt::AfterBands(n)));
+        assert!(set, "AfterBands({n}) did not set the flag");
+        assert_eq!(out, Err(Cancelled), "AfterBands({n})");
+    }
+    let (out, set) = run(Some(Bc6hCancelAt::AfterBands(4)));
+    assert!(!set, "AfterBands(4) fired on a mip of three bands");
+    assert_eq!(out, Ok(plain));
 }
 
 #[test]
