@@ -1317,9 +1317,13 @@ fn export_preview_and_rebuild_agree_on_the_a1_route() {
             "{}: preview levels",
             job.game_path
         );
-        let row = score_job(job, &out).row;
+        // The rebuild ran and matched: not skipped for the ISA, no reason, and a row for each of the 64² chain's levels.
+        let score = score_job(job, &out);
+        let row = &score.row;
+        assert!(!score.isa_skipped, "{}: {row}", job.game_path);
+        assert!(row.get("why").is_none(), "{row}");
         assert!(row.get("mismatched_levels").is_none(), "{row}");
-        assert_ne!(row["why"], "rebuild mismatch", "{row}");
+        assert_eq!(row["per_level"].as_array().map(Vec::len), Some(7), "{row}");
     }
 }
 
