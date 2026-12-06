@@ -664,7 +664,8 @@ impl Session {
             &FileTracker::default(),
             Keep::Preview { max_size },
         )?;
-        let levels = encode_levels(&prep, p, rdo, cancel, &rep, "", None, None)?;
+        let a1 = crate::encode::a1_applies(job);
+        let levels = encode_levels(&prep, p, a1, rdo, cancel, &rep, "", None, None)?;
         let (width, height) = prep.dims[prep.first_level];
         let desc = dds_desc(p, width, height);
         let faces = prep.faces as u8;

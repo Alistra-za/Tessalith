@@ -100,22 +100,6 @@ pub const fn encode_version(st: Subtype) -> &'static str {
 /// (see [`ManifestEntry::is_newer_schema`]) instead of interpreting them.
 pub const MANIFEST_SCHEMA: u32 = 2;
 
-/// The SHA-256 of bc7e patch 0001's raw file (`0001-exact-opaque-alpha.patch`), frozen: the `bc7e_patch` tag's hash
-/// on every format. Records written since the patch carry it, so it stays this value whatever the kernel source holds.
-/// The patch files left the tree with the vendor fork (README-VENDOR.md, "Retired patch files", keeps them);
-/// `api::tests::records_with_the_frozen_bc7e_tags_stay_current` keeps a record carrying the tag current.
-const BC7E_PATCH_DIGEST: &str = "a15f9db48ec502a0fefb0d93a40b7e9e704f099fc2a0e94fb1d136c57b3809d4";
-
-/// The SHA-256 of bc7e patch 0005's raw file (`0005-bc7e-fixes.patch`, its `index` line included), frozen like
-/// [`BC7E_PATCH_DIGEST`]: the BC7-only `bc7e_fixes` tag's hash (Note LR).
-const BC7E_FIXES_DIGEST: &str = "09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740d";
-
-/// The SHA-256 of the patched vendored `rgbcx.h` followed by `rgbcx.cpp` (the patches were applied in place, so both
-/// files were hashed, header first; DECISIONS T13), frozen: the `rgbcx_patch` tag's hash. The C++ left the build
-/// after commit e2423519, whose `rgbcx_digest_matches_the_vendored_files` checked this value against the files;
-/// `api::tests::a_record_with_todays_tag_is_current` keeps a record carrying the tag current.
-pub const RGBCX_DIGEST: &str = "14b2900111525b03f1fec6c3d1ae2df6e0024ab34818e3da6dd9dc035f963135";
-
 /// Git commit of the source tree at build time (12 hex digits, plus `-dirty` when tracked files had uncommitted
 /// changes when the build script last ran), or `unknown` (no git, or not a checkout; see `build.rs`).
 pub fn engine_commit() -> &'static str {
@@ -133,36 +117,47 @@ pub struct EncoderVersions {
     pub bc7enc_rdo: String,
     pub ispctc: String,
     pub ispc: String,
-    /// The frozen identity of bc7e patch 0001, `<patch name>@sha256:<hash of the patch file>`, compared on every format;
-    /// `None` in records written before the patch.
+    /// bc7e patch 0001's name, compared by name on every format (Note NL4: the part before any `@sha256:`, which
+    /// records written before 3.4 carry); `None` in records written before the patch.
     pub bc7e_patch: Option<String>,
-    /// `<patch name>@sha256:<hash of the patched rgbcx.h and rgbcx.cpp>`; `None` before the patch, so BC3/BC4/BC5 re-encode.
+    /// The rgbcx patches' name, compared by name on BC1/BC3/BC4/BC5 (Note NL4); `None` before the patch, so
+    /// BC3/BC4/BC5 re-encode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rgbcx_patch: Option<String>,
-    /// The frozen identity of bc7e patch 0005, `<patch name>@sha256:<hash of the patch file>`, compared on BC7 only;
-    /// `None` in records written before the patch, so BC7 outputs written before it re-encode under `--ev`.
+    /// The bc7e kernel's identity and the route this output took, `bc7e-r1-<nm|pdm|std>` (Note NL4), compared on BC7
+    /// only. A BC7 record with no `bc7e-r1-` name (none, or a 3.3 `0005-bc7e-fixes@sha256:…`) reads as an older encode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bc7e_fixes: Option<String>,
 }
 
 impl EncoderVersions {
-    pub fn current() -> Self {
+    /// The tags a record written today carries, for an output that took `route` (Note NL4: bare names).
+    pub fn current(route: crate::encode::Bc7Route) -> Self {
         let v = encoders_sys::versions();
         EncoderVersions {
             bc7enc_rdo: v.bc7enc_rdo.into(),
             ispctc: v.ispctc.into(),
             ispc: v.ispc.into(),
-            rgbcx_patch: v
-                .rgbcx_patch
-                .map(|name| format!("{name}@sha256:{RGBCX_DIGEST}")),
-            bc7e_patch: v
-                .bc7e_patch
-                .map(|name| format!("{name}@sha256:{BC7E_PATCH_DIGEST}")),
+            rgbcx_patch: v.rgbcx_patch.map(Into::into),
+            bc7e_patch: v.bc7e_patch.map(Into::into),
             bc7e_fixes: v
                 .bc7e_fixes
-                .map(|name| format!("{name}@sha256:{BC7E_FIXES_DIGEST}")),
+                .map(|stem| format!("{stem}-{}", route.suffix())),
         }
     }
+}
+
+/// An encoder tag's name: the text before any `@sha256:` (Note NL4). Records written before 3.4 carry
+/// `<name>@sha256:<digest>`; currency ignores the digest.
+pub fn tag_name(tag: &str) -> &str {
+    tag.split_once("@sha256:").map_or(tag, |(name, _)| name)
+}
+
+/// The route suffix of a `bc7e_fixes` tag of today's kernel revision (`bc7e-r1-<suffix>`), or `None` for any other
+/// name: none, a 3.3 `0005-bc7e-fixes` or another revision.
+pub fn bc7e_fixes_route(tag: Option<&str>) -> Option<&str> {
+    let stem = encoders_sys::versions().bc7e_fixes?;
+    tag_name(tag?).strip_prefix(stem)?.strip_prefix('-')
 }
 
 /// The preset that resolved a file. For a file matched by a suffix alias this is the alias preset, with
@@ -1099,7 +1094,7 @@ mod tests {
             engine_version: ENGINE_VERSION.into(),
             encode_version: Some(encode_version(profile.subtype).into()),
             engine_commit: engine_commit().into(),
-            encoders: EncoderVersions::current(),
+            encoders: EncoderVersions::current(crate::encode::Bc7Route::Std),
             isa: dispatched_isa().into(),
             preset: PresetRef::for_preset(&reg, "cs-quality", None).unwrap(),
             profile_sha256: profile_sha256(&profile).unwrap(),

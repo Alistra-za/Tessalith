@@ -9,6 +9,7 @@ use crate::analyse::analyse_with;
 use crate::codes::{Code, Warning};
 use crate::config::*;
 use crate::discover::{canonicalise_outputs, discover_reporting, InputFile, InputKind};
+use crate::encode::{route_at, Bc7Route};
 use crate::events::{EventKind, Reporter, SkipKind, Stage};
 use crate::group::{
     group_sets_with, join_detail_n, join_skin_wet, member_split, SuffixSplit, TextureSet,
@@ -16,8 +17,8 @@ use crate::group::{
 use crate::image::SourceInfo;
 use crate::load::{load_image_meta, LoadError};
 use crate::manifest::{
-    encode_version, output_key, output_record, profile_sha256, recorded_sources, sha256_file,
-    EncoderVersions, Manifest, ManifestEntry, PresetRef, BC1_ENCODE_ID,
+    bc7e_fixes_route, encode_version, output_key, output_record, profile_sha256, recorded_sources,
+    sha256_file, tag_name, EncoderVersions, Manifest, ManifestEntry, PresetRef, BC1_ENCODE_ID,
 };
 use crate::overrides::{project_rel, to_patch, FileScopes, KeyForms, Scope, SetOverride};
 use crate::pack;
@@ -1377,7 +1378,7 @@ fn classify_ready_jobs<'a>(
 ) -> Vec<Classified<'a>> {
     use rayon::prelude::*;
     let req = &plan.request;
-    let encoders = EncoderVersions::current();
+    let encoders = EncoderVersions::current(Bc7Route::Std);
     let ready: Vec<_> = plan.ready_jobs().collect();
     pool.install(|| {
         ready
@@ -1736,12 +1737,15 @@ fn preview_approval(
 ///   encode version (a 1.x record, Note DM).
 /// - `Stale`: another output stamp (Note Y1), a failed or missing validation (ruling O2), other sources or pack
 ///   roles, or another source SHA-256.
-/// - The encode version: another `encode_version` for the sub-type, another encoder tag (the rgbcx patch only for
-///   BC1/BC3/BC4/BC5, the bc7e fixes only for BC7), a BC1/BC3 `bc1_model` other than [`BC1_ENCODE_ID`], or a
-///   recorded `rdo` different from the job's expected ID or absence of an ID (Note LP). With `ev` (the run's
-///   `--ev` scope covers the output) `Stale`, else kept (`older_encode`).
+/// - The encode version: another `encode_version` for the sub-type, another encoder tag name (Note NL4: the part
+///   before any `@sha256:`; the rgbcx patch only for BC1/BC3/BC4/BC5; on BC7 a `bc7e_fixes` that is not a
+///   `bc7e-r1-<route>` name), a BC1/BC3 `bc1_model` other than [`BC1_ENCODE_ID`], or a recorded `rdo` different from
+///   the job's expected ID or absence of an ID (Note LP). With `ev` (the run's `--ev` scope covers the output)
+///   `Stale`, else kept (`older_encode`). `encoders.bc7e_fixes` is not read: the expected route is the job's.
 /// - The profile is authenticated with its recorded tokens when the hashes differ. Only comparable quality targets
 ///   can be kept. A target rise is stale and a drop sets `lower_target`.
+/// - A BC7 record's route suffix that differs from the job's route at the recorded effort (`route_at`) is `Stale`
+///   (Note NL4).
 /// - Legacy BC7 and BC6H routes set `older_encode` (Note NK3), including equal-hash Fast records. The old radius-10
 ///   interpretation of `max` also applies at equal hashes (Note LI4).
 ///
@@ -1812,15 +1816,20 @@ fn currency_with(
         format,
         Format::Bc1 | Format::Bc3 | Format::Bc4 | Format::Bc5
     );
+    // Note NL4: encoder tags are compared by name, the part before any `@sha256:`.
+    fn name(tag: &Option<String>) -> Option<&str> {
+        tag.as_deref().map(tag_name)
+    }
+    // The bc7e kernel changes only BC7 bytes, so other formats ignore `bc7e_fixes` (Note LR, NL4).
+    let route = (format == Format::Bc7).then(|| bc7e_fixes_route(rec.bc7e_fixes.as_deref()));
     let older_encode = !encode_current(e, encode_version(job.profile.subtype))
-        || (&rec.bc7enc_rdo, &rec.ispctc, &rec.bc7e_patch)
-            != (&encoders.bc7enc_rdo, &encoders.ispctc, &encoders.bc7e_patch)
+        || (&rec.bc7enc_rdo, &rec.ispctc) != (&encoders.bc7enc_rdo, &encoders.ispctc)
+        || name(&rec.bc7e_patch) != name(&encoders.bc7e_patch)
         // The ISPC compiler builds only the bc7e (BC7) and ISPC TC (BC6H) objects, so other formats ignore the tag
         // (Note LU2).
         || (matches!(format, Format::Bc6hUf16 | Format::Bc7) && rec.ispc != encoders.ispc)
-        || (rgbcx && rec.rgbcx_patch != encoders.rgbcx_patch)
-        // bc7e patch 0005 changes only BC7 bytes, so other formats ignore the tag (Note LR).
-        || (format == Format::Bc7 && rec.bc7e_fixes != encoders.bc7e_fixes)
+        || (rgbcx && name(&rec.rgbcx_patch) != name(&encoders.rgbcx_patch))
+        || route == Some(None)
         || (matches!(format, Format::Bc1 | Format::Bc3)
             && e.bc1_model.as_deref() != Some(BC1_ENCODE_ID))
         || e.rdo.as_deref() != crate::rdo::lambda(&job.profile).map(|_| crate::rdo::RDO_ENCODE_ID);
@@ -1830,6 +1839,15 @@ fn currency_with(
     let Some(targets) = profile_targets(e, &job.profile) else {
         return Currency::Stale;
     };
+    // Note NL4 (A1-C17): one comparison, at the effort the record was written at, so a pure effort drop keeps a
+    // weighted output as a lower target, while a shader pick, terrain path or route-table change is stale even when
+    // the effort dropped too.
+    if route
+        .flatten()
+        .is_some_and(|suffix| suffix != route_at(job, targets.recorded_effort).suffix())
+    {
+        return Currency::Stale;
+    }
     let older_encode = older_encode || targets.older_route;
     let lower_target = targets.lower_target;
     if older_encode && ev {
@@ -1848,6 +1866,8 @@ fn currency_with(
 struct ProfileTargets {
     older_route: bool,
     lower_target: bool,
+    /// The effort the record was written at: the job's own at equal profile hashes, else the authenticated one.
+    recorded_effort: Effort,
 }
 
 /// A comparable profile with no target rise. Matching hashes avoid reading the stored Profile.
@@ -1865,6 +1885,7 @@ fn profile_targets(e: &ManifestEntry, p: &Profile) -> Option<ProfileTargets> {
         return Some(ProfileTargets {
             older_route: new.effort == Effort::Fast && legacy_fast(e, f),
             lower_target: false,
+            recorded_effort: new.effort,
         });
     }
 
@@ -1905,6 +1926,7 @@ fn profile_targets(e: &ManifestEntry, p: &Profile) -> Option<ProfileTargets> {
     Some(ProfileTargets {
         older_route,
         lower_target: moves.contains(&Less),
+        recorded_effort: old_effort,
     })
 }
 
@@ -4237,7 +4259,7 @@ impl Engine {
             EngineError::Fatal(format!("manifest {}: {e}", manifest.path().display()))
         })?;
         let pool = thread_pool(plan.request.jobs)?;
-        let encoders = EncoderVersions::current();
+        let encoders = EncoderVersions::current(Bc7Route::Std);
         let verdicts = classify_ready_jobs(None, plan, &existing, &pool, cancel)
             .into_iter()
             .take_while(|_| !cancel.is_cancelled())
@@ -4543,7 +4565,7 @@ impl Engine {
             Check(&'a ResolvedJob, String, &'a ManifestEntry),
         }
         let mut todo = vec![];
-        let encoders = EncoderVersions::current();
+        let encoders = EncoderVersions::current(Bc7Route::Std);
         for (job, job_key, record, recorded, look) in {
             let _span = profile::span(Timing::RunClassify);
             classify_ready_jobs(run_call, &plan, &existing, &pool, cancel)
@@ -7882,7 +7904,7 @@ mod tests {
         std::fs::remove_file(&job.output).unwrap();
         std::fs::create_dir(&job.output).unwrap();
         let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-        let encoders = EncoderVersions::current();
+        let encoders = EncoderVersions::current(Bc7Route::Std);
         let got: Vec<_> = [
             (Look::Judged(unreadable(&denied)), Currency::Stale),
             (Look::Unread, Currency::Current),
@@ -8057,7 +8079,7 @@ mod tests {
         };
         assert_eq!(job0.profile.format, Format::Bc7);
         std::fs::write(&job0.output, b"dds").unwrap();
-        let enc = EncoderVersions::current();
+        let enc = EncoderVersions::current(Bc7Route::Std);
         // The record the run writes for `job` when the profile was `job`'s edited by `rec`.
         let entry = |job: &ResolvedJob, rec: &dyn Fn(&mut Profile)| {
             let mut p = job.profile.clone();
@@ -8070,7 +8092,8 @@ mod tests {
                 profile_sha256: profile_sha256(&p).unwrap(),
                 engine_version: ENGINE_VERSION.into(),
                 encode_version: Some(crate::manifest::encode_version(job.profile.subtype).into()),
-                encoders: Some(enc.clone()),
+                // The job's route (`pdm` for the complex material rows, Note NL4).
+                encoders: Some(EncoderVersions::current(crate::encode::route(job))),
                 preset: PresetRef::for_preset(&reg, "cs-quality", None),
                 bc1_model: Some(BC1_ENCODE_ID.into()),
                 rdo: None,
@@ -8732,9 +8755,9 @@ mod tests {
         }
     }
 
-    /// The frozen `rgbcx_patch` tag (`manifest::RGBCX_DIGEST`): a record written while the C++ rgbcx was in the build
-    /// carries this exact tag, and stays current on every format the tag reaches, with `--ev` off and on. The tag is
-    /// the literal on disk, never built from `EncoderVersions::current()`.
+    /// The `rgbcx_patch` tag a record written while the C++ rgbcx was in the build carries (`<name>@sha256:<the
+    /// patched rgbcx.h and rgbcx.cpp>`): it stays current by name on every format the tag reaches, with `--ev` off and
+    /// on (Note NL4). The tag is the literal on disk, never built from `EncoderVersions::current`.
     #[test]
     fn a_record_with_todays_tag_is_current() {
         use crate::manifest::{output_key, MANIFEST_SCHEMA};
@@ -8744,7 +8767,7 @@ mod tests {
         let src = root.join("rock.png");
         std::fs::write(&src, b"source bytes").unwrap();
         let reg = PresetRegistry::builtin().unwrap();
-        let enc = EncoderVersions::current();
+        let enc = EncoderVersions::current(Bc7Route::Std);
         let mut encoders = serde_json::to_value(&enc).unwrap();
         encoders["rgbcx_patch"] = TAG.into();
         let formats = [Format::Bc1, Format::Bc3, Format::Bc4, Format::Bc5];
@@ -8816,21 +8839,25 @@ mod tests {
         }
     }
 
-    /// The frozen bc7e tags (`manifest::BC7E_PATCH_DIGEST` and `BC7E_FIXES_DIGEST`): the `encoders` object is the one in
-    /// a BC7 and a BC1 record the vendor-fork cut's `sdc` wrote, typed here, never built from
-    /// `EncoderVersions::current()`. Such records stay current with `--ev` off and on; `bc7e_patch` counts on every
-    /// format and `bc7e_fixes` on BC7 only (Note LR), as in `currency_follows_the_owners_rule`.
+    /// Note NL4: encoder tags are compared by name, the part before any `@sha256:`. The `encoders` objects are typed
+    /// here, never built from `EncoderVersions::current`: the 3.3 cut's tags (a BC7 record reads as an older encode,
+    /// since its `bc7e_fixes` name is `0005-bc7e-fixes`, not `bc7e-r1-*`), today's bare names, and today's names with
+    /// any digest. `bc7e_patch` counts on every format, `rgbcx_patch` on BC1/BC3/BC4/BC5, `bc7e_fixes` on BC7 only.
     #[test]
-    fn records_with_the_frozen_bc7e_tags_stay_current() {
+    fn records_compare_encoder_names_only() {
         use crate::manifest::{output_key, MANIFEST_SCHEMA};
         use Currency::{Current, Kept, Stale};
         const PATCH: &str = "0001-exact-opaque-alpha@sha256:a15f9db48ec502a0fefb0d93a40b7e9e704f099fc2a0e94fb1d136c57b3809d4";
         const FIXES: &str =
             "0005-bc7e-fixes@sha256:09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740d";
-        // One hex digit off each: the whole tag is compared, not its name.
+        const RGBCX: &str =
+            "bc4-round-to-nearest+bc4-search+bc1-dual+bc4-guard-cut+bc1-alpha+bc1-perceptual";
+        // One hex digit off each: the name is the same.
         const OTHER_PATCH: &str = "0001-exact-opaque-alpha@sha256:a15f9db48ec502a0fefb0d93a40b7e9e704f099fc2a0e94fb1d136c57b3809d5";
         const OTHER_FIXES: &str =
             "0005-bc7e-fixes@sha256:09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740e";
+        const OTHER_DIGEST: &str =
+            "@sha256:0000000000000000000000000000000000000000000000000000000000000001";
         const ENC: Currency = Kept {
             older_encode: true,
             lower_target: false,
@@ -8840,52 +8867,149 @@ mod tests {
             "ispctc": "79ddbc9",
             "ispc": "1.32.0",
             "bc7e_patch": PATCH,
-            "rgbcx_patch": "bc4-round-to-nearest+bc4-search+bc1-dual+bc4-guard-cut+bc1-alpha+bc1-perceptual@sha256:14b2900111525b03f1fec6c3d1ae2df6e0024ab34818e3da6dd9dc035f963135",
+            "rgbcx_patch": format!("{RGBCX}@sha256:14b2900111525b03f1fec6c3d1ae2df6e0024ab34818e3da6dd9dc035f963135"),
             "bc7e_fixes": FIXES,
         });
-        // A field of `cut` set to a value, or removed.
-        type FieldEdit = Option<(&'static str, Option<&'static str>)>;
-        // (what, format, edit, [verdict without --ev, with --ev])
-        let rows: [(&str, Format, FieldEdit, [Currency; 2]); 8] = [
-            ("BC7 cut record", Format::Bc7, None, [Current, Current]),
-            ("BC1 cut record", Format::Bc1, None, [Current, Current]),
-            (
-                "BC7 without bc7e_fixes",
-                Format::Bc7,
-                Some(("bc7e_fixes", None)),
-                [ENC, Stale],
-            ),
-            (
-                "BC7 other bc7e_fixes",
-                Format::Bc7,
-                Some(("bc7e_fixes", Some(OTHER_FIXES))),
-                [ENC, Stale],
-            ),
-            (
-                "BC1 without bc7e_fixes",
-                Format::Bc1,
-                Some(("bc7e_fixes", None)),
-                [Current, Current],
-            ),
-            (
-                "BC1 other bc7e_fixes",
-                Format::Bc1,
-                Some(("bc7e_fixes", Some(OTHER_FIXES))),
-                [Current, Current],
-            ),
-            (
-                "BC7 other bc7e_patch",
-                Format::Bc7,
-                Some(("bc7e_patch", Some(OTHER_PATCH))),
-                [ENC, Stale],
-            ),
-            (
-                "BC1 other bc7e_patch",
-                Format::Bc1,
-                Some(("bc7e_patch", Some(OTHER_PATCH))),
-                [ENC, Stale],
-            ),
-        ];
+        let bare = serde_json::json!({
+            "bc7enc_rdo": "b943862",
+            "ispctc": "79ddbc9",
+            "ispc": "1.32.0",
+            "bc7e_patch": "0001-exact-opaque-alpha",
+            "rgbcx_patch": RGBCX,
+            "bc7e_fixes": "bc7e-r1-std",
+        });
+        let with = |base: &serde_json::Value, edits: &[(&str, Option<String>)]| {
+            let mut e = base.clone();
+            for (field, value) in edits {
+                match value {
+                    Some(v) => e[*field] = v.clone().into(),
+                    None => {
+                        e.as_object_mut().unwrap().remove(*field);
+                    }
+                }
+            }
+            e
+        };
+        let s = |v: &str| Some(v.to_string());
+        // (what, format, encoders, [verdict without --ev, with --ev])
+        let mut rows: Vec<(String, Format, serde_json::Value, [Currency; 2])> = vec![];
+        for f in [Format::Bc7, Format::Bc1, Format::Bc5, Format::Bc6hUf16] {
+            let bc7 = f == Format::Bc7;
+            let fixes_counts = |v: [Currency; 2]| if bc7 { v } else { [Current, Current] };
+            rows.extend([
+                (
+                    format!("{f:?} cut record"),
+                    f,
+                    cut.clone(),
+                    fixes_counts([ENC, Stale]),
+                ),
+                (
+                    format!("{f:?} cut record, other 0005 digest"),
+                    f,
+                    with(&cut, &[("bc7e_fixes", s(OTHER_FIXES))]),
+                    fixes_counts([ENC, Stale]),
+                ),
+                (
+                    format!("{f:?} 0005@sha256:00"),
+                    f,
+                    with(&bare, &[("bc7e_fixes", s("0005-bc7e-fixes@sha256:00"))]),
+                    fixes_counts([ENC, Stale]),
+                ),
+                (
+                    format!("{f:?} without bc7e_fixes"),
+                    f,
+                    with(&bare, &[("bc7e_fixes", None)]),
+                    fixes_counts([ENC, Stale]),
+                ),
+                (
+                    format!("{f:?} a later revision bc7e-r2-std"),
+                    f,
+                    with(&bare, &[("bc7e_fixes", s("bc7e-r2-std"))]),
+                    fixes_counts([ENC, Stale]),
+                ),
+                (
+                    format!("{f:?} bc7e-r10-std is not r1"),
+                    f,
+                    with(&bare, &[("bc7e_fixes", s("bc7e-r10-std"))]),
+                    fixes_counts([ENC, Stale]),
+                ),
+                (
+                    format!("{f:?} bare names"),
+                    f,
+                    bare.clone(),
+                    [Current, Current],
+                ),
+                (
+                    format!("{f:?} bc7e-r1-std with a digest"),
+                    f,
+                    with(
+                        &bare,
+                        &[("bc7e_fixes", Some(format!("bc7e-r1-std{OTHER_DIGEST}")))],
+                    ),
+                    [Current, Current],
+                ),
+                // The diffuse job's route is `std`.
+                (
+                    format!("{f:?} bc7e-r1-nm on a std route"),
+                    f,
+                    with(&bare, &[("bc7e_fixes", s("bc7e-r1-nm"))]),
+                    if bc7 {
+                        [Stale, Stale]
+                    } else {
+                        [Current, Current]
+                    },
+                ),
+                (
+                    format!("{f:?} the cut's bc7e_patch"),
+                    f,
+                    with(&bare, &[("bc7e_patch", s(PATCH))]),
+                    [Current, Current],
+                ),
+                (
+                    format!("{f:?} OTHER_PATCH"),
+                    f,
+                    with(&bare, &[("bc7e_patch", s(OTHER_PATCH))]),
+                    [Current, Current],
+                ),
+                (
+                    format!("{f:?} another bc7e_patch name"),
+                    f,
+                    with(&bare, &[("bc7e_patch", s("0002-endpoint-search"))]),
+                    [ENC, Stale],
+                ),
+            ]);
+        }
+        for f in [Format::Bc1, Format::Bc5] {
+            rows.extend([
+                (
+                    format!("{f:?} the cut's rgbcx_patch"),
+                    f,
+                    with(
+                        &bare,
+                        &[("rgbcx_patch", cut["rgbcx_patch"].as_str().map(Into::into))],
+                    ),
+                    [Current, Current],
+                ),
+                (
+                    format!("{f:?} rgbcx_patch with another digest"),
+                    f,
+                    with(
+                        &bare,
+                        &[("rgbcx_patch", Some(format!("{RGBCX}{OTHER_DIGEST}")))],
+                    ),
+                    [Current, Current],
+                ),
+                (
+                    format!("{f:?} a shortened rgbcx_patch name"),
+                    f,
+                    with(
+                        &bare,
+                        &[("rgbcx_patch", s("bc4-round-to-nearest@sha256:00"))],
+                    ),
+                    [ENC, Stale],
+                ),
+            ]);
+        }
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
         let src = root.join("rock.png");
@@ -8893,20 +9017,12 @@ mod tests {
         let reg = PresetRegistry::builtin().unwrap();
         let mut jobs = vec![];
         let mut lines = String::new();
-        for (i, (_, format, edit, _)) in rows.iter().enumerate() {
+        for (i, (_, format, encoders, _)) in rows.iter().enumerate() {
             let mut profile = reg.base_profile(Target::Cs, Subtype::Diffuse);
             profile.format = *format;
             let name = format!("rock_{i}.dds");
             let output = root.join(&name);
             std::fs::write(&output, b"dds").unwrap();
-            let mut encoders = cut.clone();
-            match edit {
-                Some((field, Some(value))) => encoders[*field] = (*value).into(),
-                Some((field, None)) => {
-                    encoders.as_object_mut().unwrap().remove(*field);
-                }
-                None => {}
-            }
             let line = serde_json::json!({
                 "schema": MANIFEST_SCHEMA,
                 "output": name,
@@ -8951,21 +9067,215 @@ mod tests {
         std::fs::create_dir_all(root.join("_sdc")).unwrap();
         std::fs::write(root.join("_sdc").join("manifest.jsonl"), lines).unwrap();
         let read = Manifest::at(root).read().unwrap();
-        let enc = EncoderVersions::current();
-        for ((what, _, edit, want), job) in rows.iter().zip(&jobs) {
+        let enc = EncoderVersions::current(Bc7Route::Std);
+        for ((what, _, encoders, want), job) in rows.iter().zip(&jobs) {
             let rec = read
                 .get(&output_key(root, &job.output))
                 .expect("the record is read back");
-            if edit.is_none() {
-                let tags = rec.encoders.as_ref().unwrap();
-                assert_eq!(
-                    (tags.bc7e_patch.as_deref(), tags.bc7e_fixes.as_deref()),
-                    (Some(PATCH), Some(FIXES)),
-                    "{what}: the fixture carries the literals"
-                );
-            }
+            assert_eq!(
+                serde_json::to_value(rec.encoders.as_ref().unwrap()).unwrap(),
+                *encoders,
+                "{what}: the fixture carries the literals"
+            );
             for (ev, want) in [false, true].into_iter().zip(want) {
                 assert_eq!(currency(rec, job, &enc, ev), *want, "{what}, ev {ev}");
+            }
+        }
+    }
+
+    /// A CS project with one 64 x 64 tangent normal `textures/a/x_n.png`, converted with `sets` (and a PbrLandscape pick
+    /// on its set when `landscape`): the folder, the converted job and its record.
+    fn a1_converted(
+        sets: &[&str],
+        landscape: bool,
+    ) -> (tempfile::TempDir, ResolvedJob, ManifestEntry) {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("in/textures/a/x_n.png");
+        std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+        image::RgbImage::from_fn(64, 64, |x, y| {
+            image::Rgb([(64 + x * 2) as u8, (200 - y * 2) as u8, 230])
+        })
+        .save(&src)
+        .unwrap();
+        let (job, rec) = a1_replan(dir.path(), sets, landscape, true);
+        (dir, job, rec.expect("the conversion wrote a record"))
+    }
+
+    /// Plans `dir`'s project with `sets` (and the pick), and runs it when `run`: the one job and its record, if any.
+    fn a1_replan(
+        dir: &std::path::Path,
+        sets: &[&str],
+        landscape: bool,
+        run: bool,
+    ) -> (ResolvedJob, Option<ManifestEntry>) {
+        use crate::events::VecSink;
+        let out = dir.join("out");
+        let mut req = BatchRequest::new(vec![dir.join("in")], out.clone(), Target::Cs);
+        req.recursive = true;
+        req.accept = crate::policy::AcceptSuggestions::High;
+        req.on_existing = OnExisting::Overwrite;
+        req.overrides = sets
+            .iter()
+            .map(|s| crate::overrides::parse_set(s).unwrap())
+            .collect();
+        if landscape {
+            req.set_shaders
+                .insert("textures/a/x".into(), crate::shader::Shader::PbrLandscape);
+        }
+        let engine = Engine::new().unwrap();
+        let rep = Reporter::new(Arc::new(VecSink::default()), "a1 route");
+        let cancel = Default::default();
+        let plan = engine.plan(req, &rep, &cancel).unwrap();
+        assert_eq!(plan.jobs.len(), 1);
+        let job = plan.jobs[0].clone();
+        if run {
+            assert_eq!(engine.run(plan, &rep, &cancel).unwrap().converted, 1);
+        }
+        let records = Manifest::at(&out).read().unwrap_or_default();
+        let rec = output_record(&records, &out, &job.output).cloned();
+        (job, rec)
+    }
+
+    fn recorded_route(e: &ManifestEntry) -> Option<&str> {
+        bc7e_fixes_route(e.encoders.as_ref()?.bc7e_fixes.as_deref())
+    }
+
+    fn pick(job: &ResolvedJob) -> Option<crate::shader::Shader> {
+        job.shader.as_ref().map(|s| s.shader)
+    }
+
+    const A1_DEFAULT: [&str; 2] = ["subtype=pbr_normal", "encoder.effort=default"];
+    const A1_ULTRAFAST: [&str; 2] = ["subtype=pbr_normal", "encoder.effort=ultrafast"];
+    const LOWER: Currency = Currency::Kept {
+        older_encode: false,
+        lower_target: true,
+    };
+
+    /// Note NL4: a weighted output (`bc7e-r1-nm`, written at Default, an admitted effort of `pbr_normal`) and today's
+    /// same job at Ultrafast, the effort every row is stock at (no other table-stock effort ranks below Default). At
+    /// the recorded effort the route is still `nm`, so a pure effort drop keeps the output as a lower target, with
+    /// `--ev` off and on.
+    #[test]
+    fn an_effort_drop_keeps_the_weighted_output_as_lower_target() {
+        let (dir, job, rec) = a1_converted(&A1_DEFAULT, false);
+        assert_eq!(recorded_route(&rec), Some("nm"));
+        assert_eq!(route_at(&job, Effort::Default), Bc7Route::Nm);
+        let (today, _) = a1_replan(dir.path(), &A1_ULTRAFAST, false, false);
+        assert_eq!(today.profile.encoder.effort, Effort::Ultrafast);
+        assert_eq!(
+            crate::encode::route(&today),
+            Bc7Route::Std,
+            "today's own route"
+        );
+        let enc = EncoderVersions::current(Bc7Route::Std);
+        for ev in [false, true] {
+            assert_eq!(currency(&rec, &today, &enc, ev), LOWER, "ev {ev}");
+        }
+    }
+
+    /// Review r3 Critical (A1-C17): a record written at Default under a PbrLandscape pick (`bc7e-r1-std`), and today's
+    /// ordinary pick at Ultrafast. Today's own route is `std` too, but the ordinary pick at the recorded effort gives
+    /// `nm`, so the output is stale, with `--ev` off and on.
+    #[test]
+    fn a_landscape_to_ordinary_pick_with_an_effort_drop_is_stale() {
+        let (dir, job, rec) = a1_converted(&A1_DEFAULT, true);
+        assert_eq!(pick(&job), Some(crate::shader::Shader::PbrLandscape));
+        assert_eq!(recorded_route(&rec), Some("std"));
+        // The pick leaves the profile alone: only the route tells the two jobs apart.
+        let (ordinary, _) = a1_replan(dir.path(), &A1_DEFAULT, false, false);
+        assert_ne!(pick(&ordinary), Some(crate::shader::Shader::PbrLandscape));
+        assert_eq!(
+            profile_sha256(&ordinary.profile).unwrap(),
+            rec.profile_sha256
+        );
+        let (today, _) = a1_replan(dir.path(), &A1_ULTRAFAST, false, false);
+        assert_eq!(pick(&today), pick(&ordinary));
+        assert_eq!(
+            crate::encode::route(&today),
+            Bc7Route::Std,
+            "today's own route"
+        );
+        assert_eq!(route_at(&today, Effort::Default), Bc7Route::Nm);
+        let enc = EncoderVersions::current(Bc7Route::Std);
+        for ev in [false, true] {
+            assert_eq!(currency(&rec, &today, &enc, ev), Currency::Stale, "ev {ev}");
+        }
+    }
+
+    /// Note NL4: the Default `nm` record and today's job at Default under a PbrLandscape pick, then with the file's game
+    /// path below `textures/terrain/`: the route at the recorded effort is `std`, so the output is stale, with `--ev`
+    /// off and on. The job as it was reads current.
+    #[test]
+    fn a_shader_or_path_flip_makes_a_weighted_output_stale() {
+        let (dir, job, rec) = a1_converted(&A1_DEFAULT, false);
+        assert_eq!(recorded_route(&rec), Some("nm"));
+        let enc = EncoderVersions::current(Bc7Route::Std);
+        for ev in [false, true] {
+            assert_eq!(
+                currency(&rec, &job, &enc, ev),
+                Currency::Current,
+                "as it was"
+            );
+        }
+        let (landscape, _) = a1_replan(dir.path(), &A1_DEFAULT, true, false);
+        assert_eq!(pick(&landscape), Some(crate::shader::Shader::PbrLandscape));
+        let mut terrain = job.clone();
+        terrain.game_path = "textures/terrain/a/x_n.png".into();
+        for (what, today) in [("landscape pick", &landscape), ("terrain path", &terrain)] {
+            assert_eq!(route_at(today, Effort::Default), Bc7Route::Std, "{what}");
+            for ev in [false, true] {
+                assert_eq!(
+                    currency(&rec, today, &enc, ev),
+                    Currency::Stale,
+                    "{what}, ev {ev}"
+                );
+            }
+        }
+    }
+
+    /// A1-C14: a BC7 `rmaos` records `bc7e-r1-pdm`, which reads current with any digest after it. The same job with the
+    /// recorded suffix `std`, and a BC7 diffuse (`std`) with the recorded suffix `pdm`, are stale (the only difference
+    /// is the suffix).
+    #[test]
+    fn a_pdm_route_flip_is_stale() {
+        let with = |rec: &ManifestEntry, name: &str| {
+            let mut e = rec.clone();
+            e.encoders.as_mut().unwrap().bc7e_fixes = Some(name.into());
+            e
+        };
+        let enc = EncoderVersions::current(Bc7Route::Std);
+        let (_pdm_dir, pdm, pdm_rec) = a1_converted(
+            &["subtype=rmaos", "format=bc7", "alpha.policy=remove"],
+            false,
+        );
+        assert_eq!(recorded_route(&pdm_rec), Some("pdm"));
+        let (_std_dir, std, std_rec) = a1_converted(&["subtype=diffuse", "format=bc7"], false);
+        assert_eq!(recorded_route(&std_rec), Some("std"));
+        let other = "@sha256:0000000000000000000000000000000000000000000000000000000000000001";
+        for ev in [false, true] {
+            for (what, rec, job, want) in [
+                ("pdm as written", pdm_rec.clone(), &pdm, Currency::Current),
+                (
+                    "pdm with a digest",
+                    with(&pdm_rec, &format!("bc7e-r1-pdm{other}")),
+                    &pdm,
+                    Currency::Current,
+                ),
+                (
+                    "pdm job, std record",
+                    with(&pdm_rec, "bc7e-r1-std"),
+                    &pdm,
+                    Currency::Stale,
+                ),
+                ("std as written", std_rec.clone(), &std, Currency::Current),
+                (
+                    "std job, pdm record",
+                    with(&std_rec, "bc7e-r1-pdm"),
+                    &std,
+                    Currency::Stale,
+                ),
+            ] {
+                assert_eq!(currency(&rec, job, &enc, ev), want, "{what}, ev {ev}");
             }
         }
     }

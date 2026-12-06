@@ -25,10 +25,16 @@ const BLOCK_TEXELS: usize = 16;
 /// Bytes per BC7 block.
 const BC7_BLOCK_BYTES: usize = 16;
 
+mod a1;
+pub use a1::{a1_applies, route, route_at, A1Row, Bc7Route, A1_ADMITTED};
+
 #[derive(Debug, Clone, Default)]
 pub struct EncodeCtx {
     /// Stops an in-flight level at the next band boundary, or during the MaxPeak mip scan.
     pub cancel: Option<Arc<AtomicBool>>,
+    /// BC7 bands take per-block direction weights (Note NL): [`a1_applies`] of the job, decided once per file before
+    /// the mip loop. Off by default, so a profile-only caller encodes the stock route.
+    pub a1: bool,
 }
 
 impl EncodeCtx {
@@ -239,7 +245,10 @@ fn bc7_tune(e: &EncoderSpec) -> Option<Bc7Tune> {
 /// block whose alpha still decodes above 0 ([`bc7_opaque_fix`]). The route reads the profile only, so it holds for a
 /// parallax-off profile; a parallax-on `_m` whose source has no alpha channel (alpha 0 written, a policy warning) keeps
 /// the profile's A and has no fix, as before.
-fn encode_bc7_band(b: &[[u8; 4]], o: &mut [u8], p: &Profile, level: Bc7Level) {
+///
+/// With `a1` (Note NL) each block takes its own direction weights ([`a1::tuple`]) through the weighted entry, with the
+/// band's tune minus its weights: an `alphaN` setting's N goes into the tuple's alpha weight instead.
+fn encode_bc7_band(b: &[[u8; 4]], o: &mut [u8], p: &Profile, level: Bc7Level, a1: bool) {
     let e = &p.encoder;
     // The channel guard's A (Note LR, LR17), or the alpha-0 `_m` route.
     // shortcut: reads the profile, not the source, so a parallax-on `_m` whose source has no alpha channel
@@ -253,22 +262,38 @@ fn encode_bc7_band(b: &[[u8; 4]], o: &mut [u8], p: &Profile, level: Bc7Level) {
     };
     // Resolved once per band, before the 64-block calls.
     let tune = bc7_tune(e);
-    for (oc, bc) in o
+    let chunks = o
         .chunks_mut(BC7_BLOCKS_PER_CALL * BC7_BLOCK_BYTES)
-        .zip(b.chunks(BC7_BLOCKS_PER_CALL * BLOCK_TEXELS))
-    {
-        match tune {
-            Some(t) => bc7e_compress_blocks_tuned(bc, oc, params, t),
-            None => bc7e_compress_blocks(bc, oc, params),
+        .zip(b.chunks(BC7_BLOCKS_PER_CALL * BLOCK_TEXELS));
+    if a1 {
+        let tune = Bc7Tune {
+            weights: None,
+            ..tune.unwrap_or_default()
+        };
+        let n = a1::alpha_n(p);
+        let mut weights = [[0u32; 4]; BC7_BLOCKS_PER_CALL];
+        for (oc, bc) in chunks {
+            let k = bc.len() / BLOCK_TEXELS;
+            for (slot, block) in weights.iter_mut().zip(bc.as_chunks::<BLOCK_TEXELS>().0) {
+                *slot = a1::tuple(block, n);
+            }
+            bc7e_compress_blocks_weighted(bc, oc, params, tune, &weights[..k]);
+        }
+    } else {
+        for (oc, bc) in chunks {
+            match tune {
+                Some(t) => bc7e_compress_blocks_tuned(bc, oc, params, t),
+                None => bc7e_compress_blocks(bc, oc, params),
+            }
         }
     }
     bc7_opaque_fix(o, b, zero_fix(p));
 }
 
-fn encode_band(b: &[[u8; 4]], o: &mut [u8], p: &Profile) {
+fn encode_band(b: &[[u8; 4]], o: &mut [u8], p: &Profile, a1: bool) {
     let e = &p.encoder;
     match p.format {
-        Format::Bc7 => encode_bc7_band(b, o, p, bc7_level(e.effort)),
+        Format::Bc7 => encode_bc7_band(b, o, p, bc7_level(e.effort), a1),
         f => {
             let bs = f.block_bytes().expect("block format");
             let max = e.bc45_search_radius == SearchRadius::Max;
@@ -451,7 +476,7 @@ pub fn encode_level(
     p: &Profile,
     ctx: &EncodeCtx,
 ) -> Result<Vec<u8>, Cancelled> {
-    encode_level_with(input, w, h, p, &|| ctx.cancelled())
+    encode_level_with(input, w, h, p, ctx.a1, &|| ctx.cancelled())
 }
 
 /// `encode_level` with the cancellation probe as a closure (called before each band and at the end).
@@ -460,6 +485,7 @@ fn encode_level_with(
     w: u32,
     h: u32,
     p: &Profile,
+    a1: bool,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<u8>, Cancelled> {
     assert_eq!(
@@ -513,7 +539,7 @@ fn encode_level_with(
                 .zip(blocks.par_chunks(bw * BLOCK_TEXELS))
                 .filter(|_| go());
             let encode = |(o, b): (&mut [u8], &[[u8; 4]])| {
-                encode_band(b, o, p);
+                encode_band(b, o, p, a1);
             };
             match profile::capture() {
                 None => rows.for_each(encode),
@@ -585,6 +611,27 @@ pub(crate) fn encode_prepared_level(
         #[cfg(feature = "test-hooks")]
         None,
     )
+}
+
+/// The encoder input and size of each mip `job`'s export encodes, from the export's own preparation (Note NL's
+/// written-DDS witnesses build their expected payload from it).
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn encoder_inputs_for_test(job: &crate::policy::ResolvedJob) -> Vec<(u32, u32, EncoderInput)> {
+    use crate::pipeline::{prepare, FileTracker, Keep};
+    let prep = prepare(
+        job,
+        &crate::api::CancelToken::default(),
+        &FileTracker::default(),
+        Keep::Encode,
+    )
+    .expect("the job prepares");
+    let dims = prep.dims[prep.first_level..].to_vec();
+    prep.inputs
+        .into_iter()
+        .zip(dims)
+        .map(|(input, (w, h))| (w, h, input))
+        .collect()
 }
 
 #[cfg(feature = "test-hooks")]
@@ -862,6 +909,7 @@ fn guard_grass_corner(out: &mut [u8], blocks: &[[u8; 4]], w: u32, h: u32, p: &Pr
         blk,
         p,
         Bc7Level::Slowest,
+        false,
     );
 }
 
@@ -948,7 +996,7 @@ mod tests {
             let calls = AtomicUsize::new(0);
             let first_only = || calls.fetch_add(1, Ordering::Relaxed) == 0;
             assert_eq!(
-                encode_level_with(&input, 16, 16, &p, &first_only),
+                encode_level_with(&input, 16, 16, &p, false, &first_only),
                 Err(Cancelled),
                 "{fmt:?}"
             );
@@ -959,7 +1007,7 @@ mod tests {
         let mut p = bc7_exact_profile();
         p.format = Format::Bc6hUf16;
         assert_eq!(
-            encode_level_with(&hdr, 8, 8, &p, &first_only),
+            encode_level_with(&hdr, 8, 8, &p, false, &first_only),
             Err(Cancelled)
         );
     }
@@ -978,7 +1026,7 @@ mod tests {
             let calls = AtomicUsize::new(0);
             let cancel = || calls.fetch_add(1, Ordering::Relaxed) == stop_at;
             assert_eq!(
-                encode_level_with(&input, 8, 8, &p, &cancel),
+                encode_level_with(&input, 8, 8, &p, false, &cancel),
                 Err(Cancelled),
                 "probe {stop_at}"
             );
@@ -1049,7 +1097,7 @@ mod tests {
             .collect();
         let blocks = gather_blocks(&px, 4, 8);
         let mut out = vec![0u8; 32];
-        encode_band(&blocks, &mut out, &p);
+        encode_band(&blocks, &mut out, &p, false);
         let top = out[..16].to_vec();
         assert!(
             grass_corner_ok(&out[16..], 12),
@@ -1057,7 +1105,7 @@ mod tests {
         );
         // A red block in the corner's place decodes to (1, -1, -1): far from unit length.
         let red = gather_blocks(&[[255, 0, 0, 12]; 16], 4, 4);
-        encode_band(&red, &mut out[16..], &p);
+        encode_band(&red, &mut out[16..], &p, false);
         assert!(!grass_corner_ok(&out[16..], 12));
         guard_grass_corner(&mut out, &blocks, 4, 8, &p);
         assert!(grass_corner_ok(&out[16..], 12));
@@ -1078,8 +1126,8 @@ mod tests {
             .find_map(|block| {
                 let mut l5 = [0; 16];
                 let mut l6 = [0; 16];
-                encode_bc7_band(block, &mut l5, &p, Bc7Level::Veryslow);
-                encode_bc7_band(block, &mut l6, &p, Bc7Level::Slowest);
+                encode_bc7_band(block, &mut l5, &p, Bc7Level::Veryslow, false);
+                encode_bc7_band(block, &mut l6, &p, Bc7Level::Slowest, false);
                 (!grass_corner_ok(&l5, 12) && l5 != l6).then_some((block, l5, l6))
             })
             .expect("the noisy block must fail the guard and distinguish L5 from L6");
@@ -1128,7 +1176,7 @@ mod tests {
 
     fn encode_blocks(b: &[[u8; 4]], p: &Profile) -> Vec<u8> {
         let mut out = vec![0u8; b.len() / BLOCK_TEXELS * p.format.block_bytes().unwrap()];
-        encode_band(b, &mut out, p);
+        encode_band(b, &mut out, p, false);
         out
     }
 

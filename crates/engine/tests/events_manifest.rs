@@ -19,7 +19,7 @@ fn record(
         engine_version: ENGINE_VERSION.into(),
         encode_version: Some(encode_version(profile.subtype).into()),
         engine_commit: engine_commit().into(),
-        encoders: EncoderVersions::current(),
+        encoders: EncoderVersions::current(engine::encode::Bc7Route::Std),
         isa: dispatched_isa().into(),
         preset,
         profile_sha256: sha256_json(&profile).unwrap(),
@@ -319,71 +319,180 @@ fn concurrent_appends_write_one_whole_line_each() {
     assert_eq!(m.load().unwrap().len(), THREADS * EACH + 2 * EACH);
 }
 
-/// The `encoders` object the vendor-fork cut's `sdc` wrote, typed here as literals (Note LR for the bc7e tags).
+/// The `encoders` object an ordinary BC7 conversion writes, typed here as literals (Note NL4: bare names; the
+/// `bc7e_fixes` route `std`).
 fn frozen_encoders() -> serde_json::Value {
     serde_json::json!({
         "bc7enc_rdo": "b943862",
         "ispctc": "79ddbc9",
         "ispc": "1.32.0",
-        "bc7e_patch": "0001-exact-opaque-alpha@sha256:a15f9db48ec502a0fefb0d93a40b7e9e704f099fc2a0e94fb1d136c57b3809d4",
-        "rgbcx_patch": "bc4-round-to-nearest+bc4-search+bc1-dual+bc4-guard-cut+bc1-alpha+bc1-perceptual@sha256:14b2900111525b03f1fec6c3d1ae2df6e0024ab34818e3da6dd9dc035f963135",
-        "bc7e_fixes": "0005-bc7e-fixes@sha256:09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740d",
+        "bc7e_patch": "0001-exact-opaque-alpha",
+        "rgbcx_patch": "bc4-round-to-nearest+bc4-search+bc1-dual+bc4-guard-cut+bc1-alpha+bc1-perceptual",
+        "bc7e_fixes": "bc7e-r1-std",
     })
 }
 
-/// Tests go through what gets written: the `encoders` object read back from the `manifest.jsonl` a conversion wrote
-/// holds every frozen tag, so dropping one when the pipeline builds its record fails here.
-#[test]
-fn the_written_manifest_carries_the_frozen_encoder_tags() {
+/// The `encoders` object of the one record a CS conversion of `img`, saved as `textures/<name>` with the per-file
+/// `fields`, wrote, and the format it was written in.
+fn written_encoders(
+    name: &str,
+    img: image::DynamicImage,
+    fields: &[&str],
+) -> (serde_json::Value, Format) {
     let d = tempfile::tempdir().unwrap();
     let textures = d.path().join("textures");
     std::fs::create_dir_all(&textures).unwrap();
-    image::ImageBuffer::from_fn(64, 64, |x, y| image::Rgb([x as u8 * 4, y as u8 * 4, 90]))
-        .save(textures.join("iron.png"))
-        .unwrap();
+    img.save(textures.join(name)).unwrap();
     let mut req = engine::api::BatchRequest::new(vec![textures], d.path().join("out"), Target::Cs);
-    req.overrides = vec![engine::overrides::parse_set("file:**/iron.png.subtype=diffuse").unwrap()];
+    req.accept = engine::policy::AcceptSuggestions::High;
+    req.overrides = fields
+        .iter()
+        .map(|f| engine::overrides::parse_set(&format!("file:**/{name}.{f}")).unwrap())
+        .collect();
     let sink = Arc::new(VecSink::default());
     let rep = Reporter::new(sink.clone(), new_batch_id());
     let engine = engine::api::Engine::new().unwrap();
     let cancel = engine::api::CancelToken::default();
     let plan = engine.plan(req, &rep, &cancel).unwrap();
+    assert_eq!(plan.jobs.len(), 1, "{name}: {:#?}", sink.take());
+    let format = plan.jobs[0].profile.format;
     let summary = engine.run(plan, &rep, &cancel).unwrap();
-    assert_eq!(summary.converted, 1, "{:#?}", sink.take());
+    assert_eq!(summary.converted, 1, "{name}: {:#?}", sink.take());
 
     let text = std::fs::read_to_string(d.path().join("out/textures/_sdc/manifest.jsonl")).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 1, "{text}");
     let written: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
-    assert_eq!(written["encoders"], frozen_encoders());
+    (written["encoders"].clone(), format)
+}
+
+fn rgb64() -> image::DynamicImage {
+    image::DynamicImage::ImageRgb8(image::ImageBuffer::from_fn(64, 64, |x, y| {
+        image::Rgb([x as u8 * 4, y as u8 * 4, 90])
+    }))
+}
+
+/// A complex grass texture: colour with a cutout over a normal half with specular 12 (as `encode_versions`' fixture).
+fn grass64() -> image::DynamicImage {
+    image::DynamicImage::ImageRgba8(image::ImageBuffer::from_fn(64, 128, |x, y| {
+        if y < 64 {
+            let a = if (x * 7 + y * 13) % 10 < 3 { 255 } else { 0 };
+            image::Rgba([64, 128, 38, a])
+        } else {
+            let t = (x as f32 / 64.0 - 0.5) * 0.8;
+            let c = |v: f32| ((v * 0.5 + 0.5) * 255.0).round() as u8;
+            image::Rgba([c(t.sin()), 128, c(t.cos()), 12])
+        }
+    }))
+}
+
+fn rgba64() -> image::DynamicImage {
+    image::DynamicImage::ImageRgba8(image::ImageBuffer::from_fn(64, 64, |x, y| {
+        image::Rgba([x as u8 * 4, y as u8 * 4, 90, (x * 2 + y * 2) as u8])
+    }))
+}
+
+/// Tests go through what gets written: the `encoders` object read back from the `manifest.jsonl` a conversion wrote
+/// holds every tag, so dropping one when the pipeline builds its record fails here.
+#[test]
+fn the_written_manifest_carries_the_encoder_names() {
+    let (written, format) = written_encoders("iron.png", rgb64(), &["subtype=diffuse"]);
+    assert_eq!(format, Format::Bc7);
+    assert_eq!(written, frozen_encoders());
+}
+
+/// Note NL4: an admitted A1 route writes `bc7e-r1-nm`; each `pdm` sub-type (A1-C14) as BC7 writes `bc7e-r1-pdm`; a
+/// BC7 complex grass (data in alpha, not a member) and a BC1 `rmaos` write `bc7e-r1-std`.
+#[test]
+fn the_written_bc7e_fixes_name_follows_the_route() {
+    let fixes = |name: &str, img, fields: &[&str], want_format: Format| {
+        let (written, format) = written_encoders(name, img, fields);
+        assert_eq!(format, want_format, "{name}");
+        let mut rest = written.clone();
+        rest["bc7e_fixes"] = frozen_encoders()["bc7e_fixes"].clone();
+        assert_eq!(rest, frozen_encoders(), "{name}: the other tags");
+        written["bc7e_fixes"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(
+        fixes("rock_n.png", rgb64(), &["subtype=pbr_normal"], Format::Bc7),
+        "bc7e-r1-nm"
+    );
+    assert_eq!(
+        fixes(
+            "rock_rmaos.png",
+            rgba64(),
+            &["subtype=rmaos", "format=bc7", "alpha.policy=data"],
+            Format::Bc7
+        ),
+        "bc7e-r1-pdm"
+    );
+    assert_eq!(
+        fixes(
+            "skin_rfaos.png",
+            rgba64(),
+            &["subtype=skin_rfaos", "format=bc7", "alpha.policy=data"],
+            Format::Bc7
+        ),
+        "bc7e-r1-pdm"
+    );
+    assert_eq!(
+        fixes(
+            "plate_m.png",
+            rgba64(),
+            &["subtype=complex_material", "format=bc7"],
+            Format::Bc7
+        ),
+        "bc7e-r1-pdm"
+    );
+    assert_eq!(
+        fixes(
+            "grass.png",
+            grass64(),
+            &["subtype=complex_grass", "format=bc7"],
+            Format::Bc7
+        ),
+        "bc7e-r1-std"
+    );
+    assert_eq!(
+        fixes(
+            "iron_rmaos.png",
+            rgba64(),
+            &["subtype=rmaos", "format=bc1", "alpha.policy=remove"],
+            Format::Bc1
+        ),
+        "bc7e-r1-std"
+    );
 }
 
 #[test]
 fn encoder_versions_come_from_the_encoders_crate() {
     let v = encoders_sys::versions();
-    let e = EncoderVersions::current();
+    let e = EncoderVersions::current(engine::encode::Bc7Route::Std);
     assert_eq!(
         (e.bc7enc_rdo.as_str(), e.ispctc.as_str(), e.ispc.as_str()),
         (v.bc7enc_rdo, v.ispctc, v.ispc)
     );
-    // The two bc7e tags are frozen: the patch files' names and raw SHA-256 (the BC7-only tag's file hashed whole,
-    // Note LR). The written `encoders` object is the one in a record the vendor-fork cut's `sdc` wrote, typed here.
+    // Note NL4: bare names, compared by name. A 3.3 record's `<name>@sha256:<digest>` still matches by name.
     assert_eq!(v.bc7e_patch, Some("0001-exact-opaque-alpha"));
-    assert_eq!(v.bc7e_fixes, Some("0005-bc7e-fixes"));
+    assert_eq!(v.bc7e_fixes, Some("bc7e-r1"));
+    assert_eq!(v.bc7e_fixes_routes, ["nm", "pdm", "std"]);
     assert_eq!(serde_json::to_value(&e).unwrap(), frozen_encoders());
+    for (route, name) in [
+        (engine::encode::Bc7Route::Nm, "bc7e-r1-nm"),
+        (engine::encode::Bc7Route::Pdm, "bc7e-r1-pdm"),
+        (engine::encode::Bc7Route::Std, "bc7e-r1-std"),
+    ] {
+        assert_eq!(
+            EncoderVersions::current(route).bc7e_fixes.as_deref(),
+            Some(name)
+        );
+    }
     // A manifest from before the rgbcx BC4 round-to-nearest patch must not match, so its BC3/BC4/BC5 re-encode.
-    // The tag's hash is the SHA-256 of the patched rgbcx.h and rgbcx.cpp (T13), frozen when the C++ left the build
-    // after commit e2423519 (`manifest::RGBCX_DIGEST`), so it stays this literal.
     assert_eq!(
         v.rgbcx_patch,
         Some("bc4-round-to-nearest+bc4-search+bc1-dual+bc4-guard-cut+bc1-alpha+bc1-perceptual")
     );
-    assert_eq!(
-        e.rgbcx_patch.as_deref(),
-        Some(
-            "bc4-round-to-nearest+bc4-search+bc1-dual+bc4-guard-cut+bc1-alpha+bc1-perceptual@sha256:14b2900111525b03f1fec6c3d1ae2df6e0024ab34818e3da6dd9dc035f963135"
-        )
-    );
+    assert_eq!(e.rgbcx_patch.as_deref(), v.rgbcx_patch);
 }
 
 #[test]

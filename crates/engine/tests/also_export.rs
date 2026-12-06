@@ -1873,42 +1873,103 @@ fn a_copy_refusal_reaches_the_phase_failure_when_the_vanilla_run_fails() {
 #[path = "currency/wire.rs"]
 mod wire;
 
-/// The copy records its own bytes and exact spelling even when its current twin has a legacy record.
+/// The raw record fields a copy keeps from its twin: all but the copy's own metadata and the encoder tags.
+fn kept_fields(raw: &serde_json::Value) -> serde_json::Value {
+    let mut raw = raw.clone();
+    for key in [
+        "output",
+        "spelling",
+        "ts",
+        "copied_from",
+        "output_stamp",
+        "output_sha256",
+        "encode_version",
+        "encoders",
+    ] {
+        raw.as_object_mut().unwrap().remove(key);
+    }
+    raw
+}
+
+/// Today's bare encoder names for a copy that took the `std` route (Note NL5), typed here.
+fn bare_std_encoders() -> serde_json::Value {
+    serde_json::json!({
+        "bc7enc_rdo": "b943862",
+        "ispctc": "79ddbc9",
+        "ispc": "1.32.0",
+        "bc7e_patch": "0001-exact-opaque-alpha",
+        "rgbcx_patch": "bc4-round-to-nearest+bc4-search+bc1-dual+bc4-guard-cut+bc1-alpha+bc1-perceptual",
+        "bc7e_fixes": "bc7e-r1-std",
+    })
+}
+
+/// The copy records its own bytes and exact spelling even when its current twin has a legacy record, and today's bare
+/// encoder names (Note NL5). The twins are stock (`textures/terrain/` takes no direction weights, R2-2), so they are
+/// copied: a BC7 `_n` under the released Remove profile whose tags are 3.3 spellings of today's names, and a BC1 whose
+/// tags are the 3.3 cut's literals (its `0005-bc7e-fixes` is ignored off BC7).
 #[test]
 fn a_copy_records_the_hash_of_its_own_bytes() {
+    const TERRAIN_N: &str = "textures/terrain/clutter/cup_n.dds";
+    const TERRAIN_BC1: &str = "textures/terrain/clutter/cup.dds";
+    const PATCH: &str = "0001-exact-opaque-alpha@sha256:a15f9db48ec502a0fefb0d93a40b7e9e704f099fc2a0e94fb1d136c57b3809d4";
+    const RGBCX: &str = "bc4-round-to-nearest+bc4-search+bc1-dual+bc4-guard-cut+bc1-alpha+bc1-perceptual@sha256:14b2900111525b03f1fec6c3d1ae2df6e0024ab34818e3da6dd9dc035f963135";
     let released = include_str!("currency/released-bc7-normal-v330.json");
-    let (_d, m, loc) = project(cup);
+    let (_d, m, loc) = project(|m| {
+        let d = m.join("textures/terrain/clutter");
+        gradient(&d.join("cup.png"));
+        png(&d.join("cup_n.png"), 16, 16, [128, 128, 255, 255]);
+    });
     let sp = spec(&loc, &[AlsoTarget::Vanilla]);
     let mut req = request(&m, &loc);
     // The released normal fixture has no alpha data.
-    req.overrides
-        .push(parse_set("file:**/cup_n.png.alpha.policy=remove").unwrap());
+    req.overrides.extend([
+        parse_set("file:**/cup_n.png.alpha.policy=remove").unwrap(),
+        parse_set("file:**/cup.png.format=bc1").unwrap(),
+    ]);
     also(req.clone(), &sp).0.unwrap();
     let (pbr, van) = (loc.join("Mod PBR"), loc.join("Mod Vanilla"));
     let manifest = Manifest::at(&pbr);
     let mut records = manifest.read().unwrap();
-    let twin = &mut records.get_mut(CUP_N).unwrap().raw;
     let old: serde_json::Value =
         serde_json::from_str(include_str!("currency/legacy-effort.json")).unwrap();
     let old = &old["records"]["bc7-normal-v330"];
-    let canonical: engine::config::Profile =
-        serde_json::from_value(old["profile"].clone()).unwrap();
-    assert_eq!(serde_json::to_value(&canonical).unwrap(), twin["profile"]);
-    for key in [
-        "profile",
-        "profile_sha256",
-        "engine_version",
-        "encode_version",
-    ] {
-        twin[key] = old[key].clone();
-    }
     let other = engine::publish::sha256_hex(b"not the twin's bytes");
-    twin["output_sha256"] = serde_json::json!(other);
-    twin.as_object_mut().unwrap().remove("spelling").unwrap();
+    {
+        let twin = &mut records.get_mut(TERRAIN_N).unwrap().raw;
+        let canonical: engine::config::Profile =
+            serde_json::from_value(old["profile"].clone()).unwrap();
+        assert_eq!(serde_json::to_value(&canonical).unwrap(), twin["profile"]);
+        for key in [
+            "profile",
+            "profile_sha256",
+            "engine_version",
+            "encode_version",
+        ] {
+            twin[key] = old[key].clone();
+        }
+        twin["output_sha256"] = serde_json::json!(other);
+        twin.as_object_mut().unwrap().remove("spelling").unwrap();
+        twin["encoders"]["bc7e_patch"] = PATCH.into();
+        twin["encoders"]["rgbcx_patch"] = RGBCX.into();
+        twin["encoders"]["bc7e_fixes"] = format!("bc7e-r1-std@sha256:{other}").into();
+    }
+    {
+        let twin = &mut records.get_mut(TERRAIN_BC1).unwrap().raw;
+        assert_eq!(twin["profile"]["format"], "bc1");
+        twin["encoders"]["bc7e_patch"] = PATCH.into();
+        twin["encoders"]["rgbcx_patch"] = RGBCX.into();
+        twin["encoders"]["bc7e_fixes"] =
+            "0005-bc7e-fixes@sha256:09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740d"
+                .into();
+    }
+    let twins: std::collections::BTreeMap<String, serde_json::Value> = [TERRAIN_N, TERRAIN_BC1]
+        .map(|k| (k.to_string(), records[k].raw.clone()))
+        .into_iter()
+        .collect();
     let lines: String = records
         .into_values()
         .map(|entry| {
-            if entry.output == CUP_N {
+            if entry.output == TERRAIN_N {
                 wire::seed(&entry.raw, released)
             } else {
                 format!("{}\n", entry.raw)
@@ -1916,33 +1977,104 @@ fn a_copy_records_the_hash_of_its_own_bytes() {
         })
         .collect();
     std::fs::write(manifest.path(), lines).unwrap();
-    std::fs::remove_file(van.join(CUP_N)).unwrap();
+    for key in [TERRAIN_N, TERRAIN_BC1] {
+        std::fs::remove_file(van.join(key)).unwrap();
+    }
     let s = also(req, &sp).0.unwrap();
-    assert_eq!(phase(&s, Phase::Pbr).converted, 0, "the twin is current");
-    assert_eq!(s.copied, 1, "{s:#?}");
-    let now = std::fs::read(van.join(CUP_N)).unwrap();
+    assert_eq!(phase(&s, Phase::Pbr).converted, 0, "the twins are current");
+    assert_eq!(s.copied, 2, "{s:#?}");
     let lines = std::fs::read_to_string(Manifest::at(&van).path()).unwrap();
-    let (line, copy) = lines
-        .lines()
-        .rev()
-        .map(|line| {
-            (
-                line,
-                serde_json::from_str::<serde_json::Value>(line).unwrap(),
-            )
-        })
-        .find(|(_, entry)| entry["output"] == CUP_N)
-        .unwrap();
-    wire::assert_members(line, released);
-    assert_eq!(copy["spelling"], "exact");
-    assert_eq!(copy["profile"], old["profile"]);
-    assert_eq!(copy["profile_sha256"], old["profile_sha256"]);
-    let got = copy["output_sha256"].as_str();
-    assert_ne!(got, Some(other.as_str()));
-    assert_eq!(got, Some(engine::publish::sha256_hex(&now).as_str()));
+    for key in [TERRAIN_N, TERRAIN_BC1] {
+        let now = std::fs::read(van.join(key)).unwrap();
+        let (line, copy) = lines
+            .lines()
+            .rev()
+            .map(|line| {
+                (
+                    line,
+                    serde_json::from_str::<serde_json::Value>(line).unwrap(),
+                )
+            })
+            .find(|(_, entry)| entry["output"] == key)
+            .unwrap();
+        assert_eq!(copy["spelling"], "exact", "{key}");
+        assert_eq!(copy["encoders"], bare_std_encoders(), "{key}");
+        assert_eq!(kept_fields(&copy), kept_fields(&twins[key]), "{key}");
+        assert!(!copy["copied_from"].is_null(), "{key}");
+        let got = copy["output_sha256"].as_str();
+        assert_ne!(got, Some(other.as_str()));
+        assert_eq!(got, Some(engine::publish::sha256_hex(&now).as_str()));
+        if key == TERRAIN_N {
+            wire::assert_members(line, released);
+            assert_eq!(copy["profile"], old["profile"]);
+            assert_eq!(copy["profile_sha256"], old["profile_sha256"]);
+        }
+    }
+}
+
+/// Note NL5: a cs `_n` with its alpha removed at Default is an admitted route (`bc7e-r1-nm`). Its vanilla twin is
+/// never weighted, so it is not copied: the Vanilla phase encodes it, as a vanilla export alone writes it
+/// (`bc7e-r1-std`). The same `_n` with data alpha (`n_spec`, stock on both targets) is still copied.
+#[test]
+fn a_weighted_twin_is_not_copied() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let mut req = request(&m, &loc);
+    req.overrides.extend([
+        parse_set("file:**/cup_n.png.alpha.policy=remove").unwrap(),
+        parse_set("file:**/cup_n.png.encoder.effort=default").unwrap(),
+    ]);
+    req.on_existing = OnExisting::IfChanged;
+    also(req.clone(), &sp).0.unwrap();
+    let (pbr, van) = (loc.join("Mod PBR"), loc.join("Mod Vanilla"));
+    let twin = record(&pbr, CUP_N);
+    assert_eq!(twin.raw["encoders"]["bc7e_fixes"], "bc7e-r1-nm");
+    assert_eq!(twin.raw["profile"]["alpha"]["policy"], "remove");
+    let copy = record(&van, CUP_N);
+    assert!(copy.raw["copied_from"].is_null(), "the twin took weights");
+    assert_eq!(copy.raw["encoders"]["bc7e_fixes"], "bc7e-r1-std");
+    // A second run finds the twin current, and still encodes nothing from it.
+    let s = also(req.clone(), &sp).0.unwrap();
+    assert_eq!(phase(&s, Phase::Pbr).converted, 0, "the twin is current");
+    assert!(record(&van, CUP_N).raw["copied_from"].is_null());
+    // A vanilla export alone writes the same bytes.
+    let alone = tempfile::tempdir().unwrap();
+    let mut vreq = req.clone();
+    vreq.target = Some(Target::Vanilla);
+    vreq.output_root = alone.path().to_path_buf();
+    let engine = Engine::new().unwrap();
+    let rep = Reporter::new(Arc::new(VecSink::default()), "vanilla alone");
+    let cancel = CancelToken::default();
+    let plan = engine.plan(vreq, &rep, &cancel).unwrap();
+    engine.run(plan, &rep, &cancel).unwrap();
+    assert!(
+        std::fs::read(van.join(CUP_N)).unwrap() == std::fs::read(alone.path().join(CUP_N)).unwrap(),
+        "the Vanilla phase's encode equals a vanilla export"
+    );
+
+    // Control: data alpha is `n_spec`, stock on both targets, so the twin is copied with its bytes.
+    let (_d, m, loc) = project(cup);
+    let mut req = request(&m, &loc);
+    req.overrides
+        .push(parse_set("file:**/cup_n.png.encoder.effort=default").unwrap());
+    also(req, &sp_for(&loc)).0.unwrap();
+    let (pbr, van) = (loc.join("Mod PBR"), loc.join("Mod Vanilla"));
+    let twin = record(&pbr, CUP_N);
+    assert_ne!(twin.raw["profile"]["alpha"]["policy"], "remove");
+    assert_eq!(twin.raw["encoders"]["bc7e_fixes"], "bc7e-r1-std");
+    assert!(
+        !record(&van, CUP_N).raw["copied_from"].is_null(),
+        "a stock twin is copied"
+    );
+    assert!(std::fs::read(van.join(CUP_N)).unwrap() == std::fs::read(pbr.join(CUP_N)).unwrap());
+}
+
+fn sp_for(loc: &Path) -> AlsoSpec {
+    spec(loc, &[AlsoTarget::Vanilla])
 }
 
 #[test]
+
 fn a_marked_bc1_diffuse_keeps_its_request_in_the_also_copy() {
     use engine::dds::{read_dds, DdsPixelFormat};
 

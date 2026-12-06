@@ -8,6 +8,7 @@ use crate::api::{
 use crate::codes::{Code, Warning};
 use crate::config::{GraySource, Profile, RawMap, Subtype, Target};
 use crate::derive::{vanilla_rel, DeriveKind, DeriveMode, DeriveRequest, DeriveSet};
+use crate::encode::a1_applies;
 use crate::events::{
     new_batch_id, EngineEvent, EventKind, EventSink, PrefixSink, Reporter, SkipKind, Stage,
 };
@@ -477,7 +478,8 @@ pub fn derive_sets(
 
 /// O4: the Vanilla job writes what its cs twin wrote, so the PBR folder's file can be copied: both ready, same input,
 /// the same key relative to their roots (the cs key folded by `vanilla_rel`, TA12; O6's landscape `_p`), the same
-/// pack and bake, not derived, and the same profile but for the target.
+/// pack and bake, not derived, the same profile but for the target, and the same A1 decision (Note NL5: a vanilla job is
+/// never weighted, so a cs twin that took direction weights is never copied).
 pub fn same_identity(cs: &ResolvedJob, cs_root: &Path, van: &ResolvedJob, van_root: &Path) -> bool {
     let folded = vanilla_rel(Path::new(&output_key(cs_root, &cs.output)), &cs.game_path)
         .to_string_lossy()
@@ -493,6 +495,7 @@ pub fn same_identity(cs: &ResolvedJob, cs_root: &Path, van: &ResolvedJob, van_ro
             target: Target::Cs,
             ..van.profile.clone()
         } == cs.profile
+        && a1_applies(cs) == a1_applies(van)
 }
 
 /// Drops batch-level warnings (no job key) of the Vanilla and CM phases: each re-plans the same inputs, and the PBR
@@ -795,6 +798,20 @@ fn do_copies(
             "encode_version".into(),
             crate::manifest::encode_version(rec.profile.subtype).into(),
         );
+        // Note NL5: today's bare encoder names, `bc7e_fixes` for this job's route; the twin may carry 3.3 spellings.
+        if let Some(serde_json::Value::Object(tags)) = fields.get_mut("encoders") {
+            let now = EncoderVersions::current(crate::encode::route(job));
+            for (key, value) in [
+                ("bc7e_patch", now.bc7e_patch),
+                ("rgbcx_patch", now.rgbcx_patch),
+                ("bc7e_fixes", now.bc7e_fixes),
+            ] {
+                match value {
+                    Some(v) => tags.insert(key.into(), v.into()),
+                    None => tags.remove(key),
+                };
+            }
+        }
         if let Err(e) = manifest.append_raw(&c.twin, fields) {
             // As `run_one`: a created output is removed only while it is still the bytes written; a replaced one is
             // kept, and the failure says so.
@@ -1053,7 +1070,7 @@ fn run_phases(
     s.sets.extend(skipped_sets(&vplan, &sets));
     let pbr_root = &folders[0];
     let pbr_records = Manifest::at(pbr_root).read().unwrap_or_default();
-    let encoders = EncoderVersions::current();
+    let encoders = EncoderVersions::current(crate::encode::Bc7Route::Std);
     let mut by_input: BTreeMap<&Path, Vec<&ResolvedJob>> = BTreeMap::new();
     for j in &pbr_jobs {
         by_input.entry(j.input.as_path()).or_default().push(j);

@@ -73,6 +73,8 @@ fn version_lists_the_encoders() {
     for (line, label) in lines.iter().zip(labels) {
         assert!(line.starts_with(label), "{label:?} line: {out}");
     }
+    // Note NL4: the kernel revision and its route suffixes, no hash.
+    assert_eq!(lines[5], "bc7e fixes bc7e-r1 (nm, pdm, std)", "{out}");
 }
 
 /// FM: the verbs and flags that 2.0 removed are refused with clap's own message (exit 2, nothing on stdout).

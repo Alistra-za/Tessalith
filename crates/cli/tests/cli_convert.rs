@@ -1477,18 +1477,25 @@ fn convert_validate_checks_in_place_and_exits_4_on_a_failure() {
     assert!(text(&o.stderr).contains("[VALIDATION FAILED]"));
 }
 
+/// The checked file sits under `textures/terrain/`, which takes no direction weights (R2-2), so its vanilla twin is a
+/// copy; the fixture's `clutter/cup_n` takes weights in the cs phase and is never copied (Note NL5).
 #[test]
 fn a_failed_pbr_check_reencodes_the_vanilla_copy() {
     let fx = Fx::new();
     fx.pbr_and_plain();
+    let mug = fx.p("in/textures/terrain/clutter/mug_n.png");
+    std::fs::create_dir_all(mug.parent().unwrap()).unwrap();
+    ImageBuffer::from_pixel(16, 16, Rgb([128u8, 128, 255]))
+        .save(mug)
+        .unwrap();
     fx.project_config(ALSO_ALL);
     let run = |args: &[&str]| {
         fx.convert_cmd("out", args)
-            .env("SDC_TEST_FAIL_VALIDATION", "cup_n")
+            .env("SDC_TEST_FAIL_VALIDATION", "mug_n")
             .output()
             .unwrap()
     };
-    let key = "textures/clutter/cup_n.dds";
+    let key = "textures/terrain/clutter/mug_n.dds";
     let van = fx.dds("in Vanilla");
     let latest = |folder: &Path| {
         engine::manifest::Manifest::at(folder)

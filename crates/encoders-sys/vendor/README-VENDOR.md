@@ -47,18 +47,21 @@ pins (`bc6h`, `bc7`, `level_identity`), the engine goldens and `encode_versions`
 
 ## Frozen identities
 
-The manifest's two bc7e tags keep the exact strings records carry since patches 0001 and 0005. They were frozen when
-the patch files were retired: the names in `encoders_sys::versions()` and the digests in `engine::manifest`
-(`BC7E_PATCH_DIGEST`, `BC7E_FIXES_DIGEST`), each the SHA-256 of the raw patch file at the cut. `bc7e_patch` is
-compared on every format, `bc7e_fixes` on BC7 only (Note LR).
+The manifest's bc7e tags are bare names from `encoders_sys::versions()`, compared by name (Note NL4): `bc7e_patch` on
+every format, `bc7e_fixes` on BC7 only (Note LR). `bc7e_fixes` names the kernel revision and the output's route
+(`nm`, `pdm` or `std`).
 
 ```text
-bc7e_patch = 0001-exact-opaque-alpha@sha256:a15f9db48ec502a0fefb0d93a40b7e9e704f099fc2a0e94fb1d136c57b3809d4
-bc7e_fixes = 0005-bc7e-fixes@sha256:09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740d
+bc7e_patch = 0001-exact-opaque-alpha
+bc7e_fixes = bc7e-r1-<nm|pdm|std>
 ```
 
-`engine` `api::tests::records_with_the_frozen_bc7e_tags_stay_current` (a cut record's verdicts) and
-`tests/events_manifest.rs` `encoder_versions_come_from_the_encoders_crate` (the written object) hold them as literals.
+Records written before 3.4 carry `<name>@sha256:<digest>`, the digest being the SHA-256 of the raw patch file at the
+cut: `a15f9db48ec502a0fefb0d93a40b7e9e704f099fc2a0e94fb1d136c57b3809d4` for 0001 and
+`09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740d` for `0005-bc7e-fixes`. Currency ignores the digest;
+a BC7 record whose `bc7e_fixes` name is not `bc7e-r1-…` reads as an older encode. `engine`
+`api::tests::records_compare_encoder_names_only` (the verdicts) and `tests/events_manifest.rs`
+`encoder_versions_come_from_the_encoders_crate` (the written object) hold them as literals.
 
 ## Object hash history
 
@@ -282,7 +285,7 @@ for Alpha xN) and weights x16 would rank at x256; proof test `tests/level_identi
 `linear_calls_write_the_x16_bytes` (the plain call and `[1, 1, 1, N]` write the bytes recorded from the x16 calls before
 L16); changes bytes of linear outputs from veryfast up (ultrafast runs neither site). The other changes alter BC7 bytes
 (the pins in `tests/level_identity.rs`, `identity.json` and the measured images). The engine's BC7-only tag `bc7e_fixes`
-holds this patch file's SHA-256, its `index` line included, frozen since the file was retired ("Frozen identities"). Dropped findings, with no kernel line, notice line or marker: Q5 (rotated opaque modes 4 and 5 pay for the
+was this patch's name with the patch file's SHA-256, its `index` line included, until bc7e-r1 ("Frozen identities"). Dropped findings, with no kernel line, notice line or marker: Q5 (rotated opaque modes 4 and 5 pay for the
 alpha the engine rewrites; under 0.005 dB everywhere in the spike, dropped by the owner); Q6 (opaque mode 6's average
 candidate is charged alpha; 314 of 23.6 million blocks, dropped by the owner); PA (perceptual one-colour packers sum each
 texel's error as a float; dropped by the third measurement's keep rule under one reading of its rule (2): no decode
@@ -633,8 +636,8 @@ fail). The three Intel target objects changed bytes; see "Object hash history".
 The rgbcx patches below are a record. The patched C++ (`bc7enc_rdo/rgbcx.h`, `rgbcx.cpp`, `rgbcx_table4.h`) and the
 shim and Rust wrappers over it left the build after commit e2423519; the `bench` branch keeps a copy. `bcenc` ports
 the patched code, and its tests compare with pinned hashes of the C++'s bytes, written while each test also compared
-with the C++. The manifest's `rgbcx_patch` tag keeps the patch names and the frozen SHA-256 of the patched `rgbcx.h`
-followed by `rgbcx.cpp` (`engine::manifest::RGBCX_DIGEST`). The files, tests and functions named below are those of
+with the C++. The manifest's `rgbcx_patch` tag keeps the patch names, compared by name (Note NL4); records written
+before 3.4 also carry the SHA-256 of the patched `rgbcx.h` followed by `rgbcx.cpp`. The files, tests and functions named below are those of
 that commit.
 
 Patch "rgbcx BC4 round-to-nearest" (M6 Track D, 2026-10-12) edits `bc7enc_rdo/rgbcx.h` in place, marked
