@@ -311,9 +311,33 @@ fn the_filter_narrows_the_rows() {
     h.get_by_role_and_label(Role::TextInput, FILTER_NAME)
         .focus();
     h.run();
-    h.get_by_role_and_label(Role::TextInput, FILTER_NAME)
-        .type_text(".DDS");
-    h.run();
+    let type_one = |h: &mut H, c: &str| {
+        h.get_by_role_and_label(Role::TextInput, FILTER_NAME)
+            .type_text(c);
+        h.run();
+        row_names(h)
+    };
+    assert_eq!(
+        type_one(&mut h, "t"),
+        [
+            "meshes\\a\\b\\three.nif",
+            "meshes\\a\\two.nif",
+            "textures\\t1.dds",
+            "textures\\T2.DDS"
+        ]
+    );
+    assert_eq!(type_one(&mut h, "h"), ["meshes\\a\\b\\three.nif"]);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    assert_eq!(type_one(&mut h, ".").len(), 5, "'.' is in every name");
+    assert_eq!(open_of(&h).filter, ".");
+    assert_eq!(
+        type_one(&mut h, "D"),
+        ["textures\\t1.dds", "textures\\T2.DDS"]
+    );
+    assert_eq!(open_of(&h).filter, ".D");
+    type_one(&mut h, "D");
+    type_one(&mut h, "S");
+    assert_eq!(open_of(&h).filter, ".DDS");
     assert_eq!(row_names(&h), ["textures\\t1.dds", "textures\\T2.DDS"]);
     assert!(
         open_of(&h).selected.is_empty(),
@@ -565,11 +589,14 @@ fn click_ctrl_and_shift_select() {
     let n0 = name(&h, 0);
     h.get_by_role_and_label(Role::Button, &n0).click();
     h.run();
+    // Rows 0..2 decode to 200 (three.nif), 100 (one.nif) and 40 (two.nif) bytes.
+    h.get_by_label("5 files · 1 selected (200 B)");
     let n2 = name(&h, 2);
     h.get_by_role_and_label(Role::Button, &n2)
         .click_modifiers(Modifiers::SHIFT);
     h.run();
     assert_eq!(open_of(&h).selected.len(), 3);
+    h.get_by_label("5 files · 3 selected (340 B)");
     let n1 = name(&h, 1);
     h.get_by_role_and_label(Role::Button, &n1)
         .click_modifiers(Modifiers::COMMAND);
@@ -1879,6 +1906,8 @@ fn disabled<S>(h: &Harness<'static, S>, role: Role, name: &str) -> bool {
         .is_disabled()
 }
 
+// Guard (Archives redesign): sound, scripts and interface files are never compressed; only `meshes\` and
+// `textures\` entries are LZ4. The summary count and the reopened archive's per-entry flags both pin it.
 #[test]
 fn create_writes_the_archive_and_shows_the_summary() {
     let fx = Fx::new();
@@ -1898,6 +1927,19 @@ fn create_writes_the_archive_and_shows_the_summary() {
     let start = Instant::now();
     run_create(&mut h);
     assert!(start.elapsed() < Duration::from_secs(30), "within 30 s");
+    let written = vfs::archive::Archive::open(&dest.join("MyMod.bsa")).unwrap();
+    let mut seen_stored = BTreeSet::new();
+    for (i, item) in written.items().iter().enumerate() {
+        let name = written.stored_name(i);
+        let lz4 = name.starts_with(r"meshes\") || name.starts_with(r"textures\");
+        assert_eq!(item.compressed, lz4, "{name}");
+        if !lz4 {
+            seen_stored.insert(name.split('\\').next().unwrap().to_owned());
+        }
+    }
+    for dir in ["sound", "scripts", "interface"] {
+        assert!(seen_stored.contains(dir), "no {dir} entry: {seen_stored:?}");
+    }
     assert_eq!(summary(create_ok(h.state())), mymod_only(7, 3, 4));
     let line = h.get_by_label_contains("MyMod.bsa  ").value().unwrap();
     assert!(
@@ -2276,13 +2318,45 @@ fn existing_archives_ask_before_replacing() {
     start_and_wait_for_question(&mut h);
     assert!(h.state().job_running());
     assert!(!h.state().busy(), "waiting for an answer needs no frames");
-    h.get_by_label_contains("MyMod.bsa - Tessalith did not write it");
+    // The row names the file, who wrote it, its size and its local date and time.
+    let size = sdc_gui::model::out_size::human(OLD_ARCHIVE.len() as u64);
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let time = sdc_gui::model::archives::local_date_time(modified).unwrap();
+    assert_eq!(
+        h.state().foreign_rows(),
+        [format!(
+            "MyMod.bsa - Tessalith did not write it · {size} · {time}"
+        )]
+    );
+    h.get_by_label_contains(&format!(
+        "MyMod.bsa - Tessalith did not write it · {size} · {time}"
+    ));
     assert_eq!(std::fs::read(&path).unwrap(), OLD_ARCHIVE);
     h.get_by_role_and_label(Role::Button, REPLACE_ONE).click();
     wait(&mut h, "the replacement", created);
     assert_eq!(create_ok(h.state()).replaced, ["MyMod.bsa"]);
     h.get_by_label("Replaced: MyMod.bsa");
     assert!(vfs::archive::Archive::open(&path).is_ok());
+}
+
+/// An archive Tessalith itself wrote is also asked about, and the row says so (with its size and date).
+#[test]
+fn a_recorded_archive_says_tessalith_wrote_it() {
+    let fx = Fx::new();
+    let (mut h, dest) = create_tab(&fx, &my_mod(&fx));
+    run_create(&mut h);
+    let path = dest.join("MyMod.bsa");
+    assert!(created(h.state()) && path.is_file(), "premise: written");
+    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.run();
+    start_and_wait_for_question(&mut h);
+    let bytes = std::fs::metadata(&path).unwrap().len();
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let time = sdc_gui::model::archives::local_date_time(modified).unwrap();
+    let size = sdc_gui::model::out_size::human(bytes);
+    let row = format!("MyMod.bsa - Tessalith wrote it · {size} · {time}");
+    assert_eq!(h.state().foreign_rows(), std::slice::from_ref(&row));
+    h.get_by_label_contains(&row);
 }
 
 #[test]
@@ -2619,7 +2693,8 @@ fn the_fields_are_off_until_the_result_is_closed() {
     assert_eq!(off(&h, "Create"), None);
 }
 
-/// The result's Open folder and Open read the destination the run was started with, not the draft's.
+/// The result's Open folder and Open read the destination the run was started with, not the draft's. Guard for the
+/// Archives redesign: the per-row Open on a created archive keeps opening that archive.
 #[test]
 fn open_and_open_folder_use_the_runs_destination() {
     let fx = Fx::new();

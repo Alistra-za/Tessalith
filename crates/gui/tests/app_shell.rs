@@ -1409,6 +1409,52 @@ fn a_drop_in_archives_opens_only_a_bsa_file() {
     );
 }
 
+/// Guard for the Archives redesign: a `.bsa` dropped in Archives opens in Browse and leaves an unsaved project open.
+#[test]
+fn a_dropped_archive_keeps_a_dirty_project_open() {
+    use sdc_gui::model::archives::{Browse, PageTab};
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened(d.path());
+    m.set_field(
+        "landscape/rock01.png",
+        "subtype",
+        serde_json::json!("diffuse"),
+    );
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    assert!(m.is_dirty(), "premise: the project has an unsaved edit");
+    let root = m.root.clone();
+    assert!(root.is_some(), "premise: a project is open");
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    let a = tempfile::tempdir().unwrap();
+    let bsa = small_archive(a.path());
+    #[derive(Debug)]
+    struct Dropped(std::path::PathBuf);
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            std::fs::read(&self.0).map_err(|e| e.to_string())
+        }
+    }
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(bsa.clone())));
+    app_harness::settle(&mut h, 1);
+    step_until(
+        &mut h,
+        "the dropped archive",
+        |a| matches!(&a.archives.browse, Browse::Open(o) if o.archive.path() == bsa),
+    );
+    assert_eq!(h.state().archives.tab, PageTab::Browse);
+    assert_eq!(h.state().model.root, root, "the project stays open");
+    assert!(h.state().model.is_dirty(), "and keeps its unsaved edit");
+    assert!(archives_on(&h));
+}
+
 /// Note FC8 in Archives: Ctrl+S with the file filter focused saves the project, and the filter keeps its text.
 #[test]
 fn ctrl_s_in_the_filter_saves_the_project() {

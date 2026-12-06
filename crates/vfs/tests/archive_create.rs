@@ -260,6 +260,8 @@ fn usage(r: Result<CreateReport, CreateError>) -> String {
     }
 }
 
+// Guard (Archives redesign): sound, scripts and interface files are never compressed; only `meshes\` and `textures\`
+// entries are LZ4. The loop below reopens the archive and checks each entry's flag by stored name.
 #[test]
 fn everything_fits_in_one_archive() {
     let fx = Fx::new();

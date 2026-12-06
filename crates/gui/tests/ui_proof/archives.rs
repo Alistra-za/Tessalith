@@ -127,6 +127,68 @@ fn a4_a_folder_rule_says_it_matched_nothing() {
     );
 }
 
+/// Guard for the Archives redesign: every refused entry has its own reason, in the model first and on a rendered row
+/// second.
+#[test]
+fn the_hostile_archive_lists_every_refusal_with_its_reason() {
+    use egui_kittest::kittest::Queryable;
+    use vfs::archive::{UnsafeName, Why};
+    let mut j = Journey::start();
+    j.play(&[
+        r#"{"op":"click","at":{"label":"Archives view"}}"#,
+        r#"{"op":"pick","path":"bsa/hostile.bsa"}"#,
+        r#"{"op":"click","at":{"label":"Open archive…"}}"#,
+    ]);
+    j.until(
+        "hostile.bsa to open with its sizes",
+        |a| matches!(&a.browse, Browse::Open(o) if o.sizes_done),
+    );
+    j.play(&[
+        r#"{"op":"pick","path":"out"}"#,
+        r#"{"op":"click","at":{"label":"Extract all…"}}"#,
+    ]);
+    j.until("the extract to end", |a| {
+        matches!(a.job, Job::Extracted { .. })
+    });
+    let Job::Extracted { result, .. } = &j.page().job else {
+        unreachable!("until saw it end");
+    };
+    let report = result.as_ref().expect("the extract ran");
+    let why = |stored: &str| {
+        let hits: Vec<&Why> = report
+            .not_written
+            .iter()
+            .filter(|n| n.stored == stored)
+            .map(|n| &n.why)
+            .collect();
+        (hits.len(), hits.first().map(|w| (*w).clone()))
+    };
+    assert_eq!(report.not_written.len(), 15);
+    assert_eq!(
+        why(r"..\..\escape\evil.txt"),
+        (1, Some(Why::Unsafe(UnsafeName::Dots)))
+    );
+    let (n, device) = why(r"textures\dev\CON.dds");
+    assert_eq!(n, 1);
+    assert!(matches!(device, Some(Why::Unsafe(UnsafeName::Device(_)))));
+    assert_eq!(
+        why(r"textures\case\file.dds"),
+        (1, Some(Why::SamePath(r"textures\Case\File.dds".into())))
+    );
+    // Both `textures\dup\same.dds` entries are in the archive; only the second is refused.
+    let (n, dup) = why(r"textures\dup\same.dds");
+    assert_eq!(n, 1);
+    assert!(matches!(dup, Some(Why::SamePath(_))));
+    let out = j.dir.path().join("out");
+    assert!(out.join("textures").join("ok.dds").is_file());
+    // `textures\..\..\up\evil2.txt` would land here, one level above `out`.
+    assert!(!j.dir.path().join("up").exists());
+    j.h.run();
+    j.h.get_by_label_contains(
+        r"..\..\escape\evil.txt - the stored name is not safe to write (a `.` or `..` part)",
+    );
+}
+
 #[test]
 fn the_archives_fixture_fills_create_and_opens_clean() {
     let mut j = Journey::start();
