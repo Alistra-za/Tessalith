@@ -25,7 +25,7 @@ if ($freeGb -lt 20) { "Stopped: $freeGb GB free on the build drive (CLAUDE.md, D
 if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = 4 }
 
 New-Item -ItemType Directory -Force $Out | Out-Null
-$logs = 'progress', 'fmt', 'clippy-all', 'clippy', 'render3d-alone', 'test', 'avx512', 'render', 'doc-dupes', 'doc-lint', 'doc-markers'
+$logs = 'progress', 'fmt', 'clippy-all', 'clippy', 'render3d-alone', 'test', 'avx512', 'render', 'doc-dupes', 'doc-lint', 'decisions-archive', 'doc-markers'
 foreach ($name in $logs + @(Get-ChildItem -LiteralPath "$top/tools" -Filter '*.tests.ps1' -File | ForEach-Object { "selftest-$($_.BaseName)" })) {
     $path = Join-Path $Out "$name.txt"
     if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path }
@@ -64,6 +64,7 @@ if ($failed) {
 }
 Step doc-dupes { py -3.13 -I "$top/tools/doc-dupes.py" --root $top }
 Step doc-lint { py -3.13 -I "$top/tools/doc-lint.py" --root $top }
+Step decisions-archive { py -3.13 -I -B -X utf8 "$top/tools/decisions-archive.py" --check --base origin/main --root $top }
 Step doc-markers { pwsh -NoProfile -File "$top/tools/doc-markers.ps1" -Root $top }
 # Every tools/*.tests.ps1 runs the way the GitHub Actions pwsh shell runs a step: dot-sourced in a fresh pwsh, then
 # `exit $LASTEXITCODE` when the variable exists. `pwsh -File` would pass a script whose last command leaves a nonzero
