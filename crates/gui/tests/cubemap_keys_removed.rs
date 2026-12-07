@@ -1,6 +1,9 @@
 //! Note IO1: PGPatcher 2.5.0 removed `cubemap` and `lock_cubemap`. Opening or reloading a project drops them from the
 //! sets and the extra PGPatcher sections in memory, says so once, and the next Save writes the project without them.
 mod support;
+use eframe::egui::{self, accesskit::Role};
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use egui_kittest::Harness;
 use sdc_gui::model::AppModel;
 use serde_json::json;
 use std::path::Path;
@@ -99,4 +102,144 @@ fn reloading_a_project_drops_the_removed_keys_the_same_way() {
     m.reload_documents();
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     assert_eq!(lines(&m).len(), 1, "a clean reload adds no line");
+}
+
+/// A reload whose only removed key is `lock_cubemap`, in an extra section: the line names that key alone and the saved
+/// table keeps its other key.
+#[test]
+fn a_section_holding_only_lock_cubemap_is_reported_and_saved_by_that_key_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_unchosen(d.path());
+    let root = d.path().join("textures");
+    std::fs::write(
+        project_path(&root),
+        "[[pgp_sections]]\nmatch1 = 'landscape/zzz'\nlock_cubemap = true\nroughness_scale = 0.25\n",
+    )
+    .unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let said = lines(&m);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(
+        said[0],
+        "sdc-project.toml: dropped lock_cubemap (removed in PGPatcher 2.5.0)"
+    );
+    m.save().unwrap();
+    let text = std::fs::read_to_string(project_path(&root)).unwrap();
+    assert!(!text.contains("cubemap"), "{text}");
+    assert!(text.contains("[[pgp_sections]]"), "{text}");
+    assert!(text.contains("roughness_scale = 0.25"), "{text}");
+}
+
+fn harness(m: AppModel) -> Harness<'static, AppModel> {
+    Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1400.0, 900.0))
+        .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m)
+}
+
+/// An opened migration-only project: the close prompt stays quiet (no edit of the user's), yet Save can write it. The
+/// folder holds no source image, so no automatic record writes the file first.
+fn migrated_project(d: &Path) -> (std::path::PathBuf, AppModel) {
+    let root = d.join("textures");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(project_path(&root), PROJECT).unwrap();
+    // No export folder is chosen: choosing one writes the project file itself.
+    let mut m = AppModel::new(sdc_gui::settings::GuiSettings::default(), None, session());
+    m.open_folder(root.clone());
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    assert_migrated(&m);
+    assert!(!m.unsaved(), "closing asks nothing about the migration");
+    assert!(
+        std::fs::read_to_string(project_path(&root))
+            .unwrap()
+            .contains("cubemap"),
+        "nothing has written the file yet"
+    );
+    assert!(m.migration_pending());
+    (root, m)
+}
+
+fn assert_file_clean_and_reopen_silent(root: &Path, d: &Path) {
+    let text = std::fs::read_to_string(project_path(root)).unwrap();
+    assert!(!text.contains("cubemap"), "{text}");
+    let again = opened_as_the_app(root.to_path_buf(), d.join("export"));
+    assert!(lines(&again).is_empty(), "{:?}", lines(&again));
+}
+
+#[test]
+fn the_save_button_writes_a_project_whose_only_change_is_the_migration() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, m) = migrated_project(d.path());
+    let mut h = harness(m);
+    h.run();
+    assert!(
+        !h.get_by_role_and_label(Role::Button, "Save")
+            .accesskit_node()
+            .is_disabled(),
+        "Save is live"
+    );
+    h.get_by_role_and_label(Role::Button, "Save").click();
+    h.run();
+    assert_file_clean_and_reopen_silent(&root, d.path());
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Save")
+            .accesskit_node()
+            .is_disabled(),
+        "nothing left to save"
+    );
+}
+
+#[test]
+fn ctrl_s_writes_a_project_whose_only_change_is_the_migration() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, m) = migrated_project(d.path());
+    let mut h = harness(m);
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+    h.run();
+    assert_file_clean_and_reopen_silent(&root, d.path());
+}
+
+/// An older crash recovery of the sets text still holds `cubemap`: it is stripped before it replaces the document,
+/// the unrelated recovered edit stays and Save writes it, and the load still says so once.
+#[test]
+fn a_crash_recovery_with_a_removed_key_does_not_bring_it_back() {
+    for reload in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let root = mod_folder(d.path());
+        let path = project_path(&root);
+        let first = reload.then(|| opened_unchosen(d.path()));
+        std::fs::write(
+            &path,
+            "[[sets]]\nid = 'landscape/rock01'\nemissive = true\n",
+        )
+        .unwrap();
+        let recovered = "[[sets]]\nid = 'landscape/rock01'\nemissive = true\n\
+                         cubemap = 'textures\\cubemaps\\a_e.dds'\nroughness_scale = 0.5\n";
+        sdc_gui::crash_log::write_recovery_one(&path, recovered).unwrap();
+        let mut m = if let Some(mut m) = first {
+            m.reload_documents();
+            assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+            m
+        } else {
+            opened_as_the_app(root.clone(), d.path().join("export"))
+        };
+        let e = m.sets_doc.as_ref().unwrap().entries();
+        let rock = e.iter().find(|e| e.id == "landscape/rock01").unwrap();
+        assert!(!rock.settings.contains_key("cubemap"), "reload {reload}");
+        assert_eq!(rock.settings["roughness_scale"], json!(0.5), "kept edit");
+        assert!(m.unsaved(), "the recovered edit is still unsaved");
+        let said = lines(&m);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("dropped cubemap "), "{said:?}");
+        m.save().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("cubemap"), "reload {reload}: {text}");
+        assert!(text.contains("roughness_scale = 0.5"), "{text}");
+        let again = opened_as_the_app(root, d.path().join("export"));
+        assert!(lines(&again).is_empty(), "{:?}", lines(&again));
+    }
 }

@@ -372,4 +372,27 @@ mod tests {
             assert_eq!(material.slots[0].raw, ".dds", "{entry}");
         }
     }
+
+    /// The explicit `slot5` path takes part in the texture check: with it alone missing the shape is skipped, with it
+    /// present the final material holds it. (`rename: ""` would not give this empty prefix: preprocessing turns it into
+    /// a single backslash in both PGPatcher and `prep`, so the prefix is injected here.)
+    #[test]
+    fn the_slot5_path_of_an_empty_prefix_entry_is_checked_and_then_written() {
+        let e = json!({"slot5": "Fx\\Black.dds"})
+            .as_object()
+            .unwrap()
+            .clone();
+        let missing = "textures\\fx\\black.dds";
+        let without = |p: &str| p != missing;
+        assert_eq!(
+            run(&[(&e, String::new())], &source(), &without),
+            SimResult::Skip(format!("{missing} missing"))
+        );
+        let SimResult::Patched { material, .. } =
+            run(&[(&e, String::new())], &source(), &|_: &str| true)
+        else {
+            panic!("patched");
+        };
+        assert_eq!(material.slots[4].raw, missing);
+    }
 }

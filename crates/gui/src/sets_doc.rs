@@ -615,10 +615,39 @@ pub struct SetsDoc {
     side_refused: bool,
     /// Note IO1: the removed PGPatcher keys the last open or reload dropped, until the model reports them.
     dropped_keys: Vec<&'static str>,
+    /// The load dropped keys and no Save has written the file since (`migration_pending`).
+    keys_unsaved: bool,
 }
 
 /// Entry keys PGPatcher 2.5.0 removed; a project holding one loses it on open and reload (Note IO1).
 const REMOVED_PGP_KEYS: [&str; 2] = ["cubemap", "lock_cubemap"];
+
+/// Remove the removed keys from every `[[sets]]` and `[[pgp_sections]]` table of `doc`; the distinct keys, sorted.
+fn strip_removed_keys(doc: &mut toml_edit::DocumentMut) -> Vec<&'static str> {
+    let mut found: Vec<&'static str> = Vec::new();
+    for name in ["sets", SECTIONS] {
+        let Some(tables) = doc.get_mut(name).and_then(Item::as_array_of_tables_mut) else {
+            continue;
+        };
+        for t in tables.iter_mut() {
+            for key in REMOVED_PGP_KEYS {
+                if t.remove(key).is_some() && !found.contains(&key) {
+                    found.push(key);
+                }
+            }
+        }
+    }
+    found.sort_unstable();
+    found
+}
+
+/// Note IO1: `text` (a recovered `sdc-project.toml`) without the removed keys, and which it held; `None` when it holds
+/// none or does not parse.
+pub(crate) fn strip_removed_keys_in_text(text: &str) -> Option<(String, Vec<&'static str>)> {
+    let mut doc: toml_edit::DocumentMut = text.parse().ok()?;
+    let keys = strip_removed_keys(&mut doc);
+    (!keys.is_empty()).then(|| (doc.to_string(), keys))
+}
 
 /// Note FC11: the `[project]` key of the current PGPatcher JSON's hash (also a sidecar key).
 const LAST_SHA: &str = "last_json_sha256";
@@ -777,6 +806,7 @@ impl SetsDoc {
             side_link: false,
             side_refused: false,
             dropped_keys: Vec::new(),
+            keys_unsaved: false,
         };
         d.load_sidecar();
         d.drop_removed_keys();
@@ -794,31 +824,16 @@ impl SetsDoc {
     /// Save write it. Must run after `load_sidecar`, which resets the pending-save flag.
     fn drop_removed_keys(&mut self) {
         self.dropped_keys.clear();
+        self.keys_unsaved = false;
         if self.read_only() {
             return;
         }
-        for name in ["sets", SECTIONS] {
-            let Some(tables) = self
-                .f
-                .doc
-                .get_mut(name)
-                .and_then(Item::as_array_of_tables_mut)
-            else {
-                continue;
-            };
-            for t in tables.iter_mut() {
-                for key in REMOVED_PGP_KEYS {
-                    if t.remove(key).is_some() && !self.dropped_keys.contains(&key) {
-                        self.dropped_keys.push(key);
-                    }
-                }
-            }
-        }
+        self.dropped_keys = strip_removed_keys(&mut self.f.doc);
         if self.dropped_keys.is_empty() {
             return;
         }
-        self.dropped_keys.sort_unstable();
         self.sidecar_pending_save = true;
+        self.keys_unsaved = true;
         self.f.saved_text = self.text();
         self.f.baseline_text.clone_from(&self.f.saved_text);
         self.f.rev = next_rev();
@@ -827,6 +842,22 @@ impl SetsDoc {
     /// Note IO1: the removed keys the last open or reload dropped, once: the model says so in one Messages line.
     pub(crate) fn take_dropped_keys(&mut self) -> Vec<&'static str> {
         std::mem::take(&mut self.dropped_keys)
+    }
+
+    /// Note IO1: keys stripped from a recovered text join the load's list, so its one line names them too.
+    pub(crate) fn add_dropped_keys(&mut self, keys: &[&'static str]) {
+        for k in keys {
+            if !self.dropped_keys.contains(k) {
+                self.dropped_keys.push(k);
+            }
+        }
+        self.dropped_keys.sort_unstable();
+    }
+
+    /// Note IO1: the load dropped keys that no Save has written yet. Save is live for it although the user made no
+    /// edit, and the close prompt (`user_dirty`) stays quiet.
+    pub(crate) fn migration_pending(&self) -> bool {
+        self.keys_unsaved && !self.read_only()
     }
 
     /// Note FC11: `<project root>/_sdc/generated.json`, beside `sdc-project.toml`.
@@ -1181,6 +1212,7 @@ impl SetsDoc {
     pub fn save(&mut self, force: bool) -> Result<(), SaveError> {
         self.f.save(force)?;
         self.sidecar_pending_save = false;
+        self.keys_unsaved = false;
         // Review must see a successful save even when the dirty flag was already clear.
         self.f.rev = next_rev();
         Ok(())

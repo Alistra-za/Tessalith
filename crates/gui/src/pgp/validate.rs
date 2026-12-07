@@ -8,7 +8,8 @@ use super::schema::SCHEMA_JSON;
 use serde_json::Value;
 use std::sync::OnceLock;
 
-/// PGPatcher's complex material schema (tag 2.3.1, with the `disabled` key; Note GE9), vendored byte for byte.
+/// PGPatcher's complex material schema (with the `disabled` key, Note GE9; the same blob, `fc322c38`, as at tag 2.5.0),
+/// vendored byte for byte.
 pub const CM_SCHEMA_JSON: &str = include_str!("../../assets/complex_material.schema.json");
 
 /// XPMF's profile schema (0.9.0, commit 348df5b9a; Notes GI, IO), vendored byte for byte.

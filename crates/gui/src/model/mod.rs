@@ -1747,7 +1747,6 @@ impl AppModel {
         let project = ProjectDoc::open(&root);
         self.project = Some(project);
         self.sets_doc = Some(crate::sets_doc::SetsDoc::open(&root));
-        self.say_dropped_pgp_keys();
         self.drop_undo_note();
         // Note FC12: the previous folder's history and selection are kept until this open completes (Cancel).
         let kept = (std::mem::take(&mut self.history), self.selection.clone());
@@ -1783,6 +1782,7 @@ impl AppModel {
             self.export = export::ExportModel::default();
         }
         self.apply_recovery();
+        self.say_dropped_pgp_keys();
         self.refresh_banner(); // a read-only document's held recovery file
         self.refresh_target_mod();
         self.replan();
@@ -5856,9 +5856,13 @@ impl AppModel {
                 }
             }
             if let Some((t, rec)) = sets {
+                // Note IO1: a recovery from before the upgrade must not put the removed keys back.
+                let (t, keys) =
+                    crate::sets_doc::strip_removed_keys_in_text(&t).unwrap_or((t, Vec::new()));
                 let old = s.text();
                 s.restore(&t);
                 if s.text() != old {
+                    s.add_dropped_keys(&keys);
                     restored.push(rec);
                 }
             }
@@ -6501,6 +6505,19 @@ impl AppModel {
                 .is_some_and(crate::sets_doc::SetsDoc::user_dirty)
     }
 
+    /// Note IO1: the load dropped removed PGPatcher keys that no Save has written. Not the user's edit, so `unsaved`
+    /// and the close prompt ignore it.
+    pub fn migration_pending(&self) -> bool {
+        self.sets_doc
+            .as_ref()
+            .is_some_and(crate::sets_doc::SetsDoc::migration_pending)
+    }
+
+    /// Whether Save has something to write for the user: their unsaved edits, or a pending migration.
+    pub fn save_pending(&self) -> bool {
+        self.unsaved() || self.migration_pending()
+    }
+
     pub fn needs_write(&self) -> bool {
         self.project.as_ref().is_some_and(ProjectDoc::is_dirty)
             || self
@@ -6768,13 +6785,13 @@ impl AppModel {
         if let Some(s) = self.sets_doc.as_mut() {
             s.reload();
         }
-        self.say_dropped_pgp_keys();
         self.ignored_by_plan = false;
         self.drop_undo_note();
         self.history.clear();
         // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
         self.reset_fuzz_switch();
         self.apply_recovery();
+        self.say_dropped_pgp_keys();
         self.refresh_banner();
         self.replan();
     }
