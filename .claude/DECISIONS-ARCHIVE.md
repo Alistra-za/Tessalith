@@ -2389,3 +2389,6 @@ ARCHIVED (wording before the edit; superseded in part by Note NL, 2026-12-06)
 
 ARCHIVED (wording before the edit; superseded in part by Note IO, 2026-12-06)
 - **IO3 XPMF 0.9.0 tile sizes (XPMF release 0.9.0, commit `348df5b9a`; feature commit `9e56e5777`).** Profiles carry `materialUVScale` and `detailUVScale` (a number above 0, or null) as card rows with Override beside `noiseUVScale` (Override starts at twice the noise scale and at the noise scale over 1.2, the schema's own figures for the game's default tiling), in the key list, the writer and set-to-set copy, and the vendored `xpmf_profile.schema.json` is the 0.9.0 file (blob `b2733607`).
+
+ARCHIVED (wording before the edit; superseded in part by Note IO, 2026-12-06)
+- **IO4 After an Empty recovery is discarded, the same load looks at the next older one.** The migration can make a newest sets recovery equal to the loaded document; it is discarded alone (FS-C105) and discovery then offers the next older candidate under the same rules in that load, so a Save in that session can no longer delete an older edit that was never offered.

@@ -5802,7 +5802,7 @@ impl AppModel {
     /// An empty or equal one is discarded by itself (FS-C105); a read-only document is left alone (the banner names its file). The files
     /// themselves go only when the user saves or takes the restore back.
     pub fn apply_recovery(&mut self) {
-        use crate::crash_log::{discard_chosen, recovery_text, recovery_text_held, Recovery};
+        use crate::crash_log::{discard_chosen, recovery_text, recovery_text_skipping, Recovery};
         const LABEL: &str = "Restore crash edits";
         self.crash_restore = None;
         let docs = [
@@ -5827,7 +5827,8 @@ impl AppModel {
                 continue;
             }
             let held = self.held_recovery.remove(&path);
-            let mut next = recovery_text_held(&path, held);
+            let mut examined = vec![];
+            let mut next = recovery_text_skipping(&path, held, &examined);
             // An empty recovery goes alone (FS-C105), and discovery runs again so the next older one is offered in this
             // load: a Save before the next open removes every indexed recovery, unseen ones included.
             while let Some(rec) = next.take() {
@@ -5856,8 +5857,10 @@ impl AppModel {
                         for note in discard_chosen(&rec) {
                             self.messages.log(messages::Severity::Warning, note);
                         }
-                        // A file that could not be removed stays recorded and would be found again: stop there.
-                        next = recovery_text_held(&path, held).filter(|n| n.chosen != rec.chosen);
+                        // A file that could not be removed stays recorded: it is skipped, not found again. The age
+                        // exemption of a held document is for the first candidate only.
+                        examined.push(rec.chosen);
+                        next = recovery_text_skipping(&path, false, &examined);
                     }
                     Recovery::None => {}
                 }
