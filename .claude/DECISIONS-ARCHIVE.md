@@ -2449,3 +2449,6 @@ ARCHIVED (wording before the edit; superseded in part by Note IN15, 2026-12-06)
 
 ARCHIVED (wording before the edit; superseded in part by Note IN16, 2026-12-06)
 - **IN16 A dropped folder and the project's export folder fill the Mod folder (rec 4).** While the Create tab shows, the first folder of a drop that holds no `.bsa` is the Mod folder, and a drop with a `.bsa` opens it in Browse and leaves the Mod folder alone (IL4); the **Use the open project's export folder** link under the Mod folder row, drawn while a project is open and its export folder exists, sets that folder. The drop, the link and Choose… all call `set_create_input`, so they check and fill Name and Destination alike (Note IM); `SdcApp::ui` hands the export folder over only when it changes, and whether it exists is looked up then, when the Create tab comes up and when the page is shown again, never per frame.
+
+ARCHIVED (wording before the edit; superseded in part by Note IN19, 2026-12-06)
+- **IL9** Each batch lists the files with size, local time, why they are in the batch and the names of any peer records that also list them.

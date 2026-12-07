@@ -2167,6 +2167,52 @@ fn a_drop_after_the_dialog_closed_beats_the_undrained_answer() {
     );
 }
 
+/// Note IN16, the link as the drop: a click on **Use the open project's export folder** after the dialog closed and
+/// before its answer was taken stands, and the old answer is discarded.
+#[test]
+fn the_link_after_the_dialog_closed_beats_the_undrained_answer() {
+    use sdc_gui::model::picker::{PickerBackend, PickerSpec};
+    use sdc_gui::ui::archives::USE_EXPORT;
+    struct Held(
+        std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        std::path::PathBuf,
+    );
+    impl PickerBackend for Held {
+        fn pick(&self, _: &PickerSpec) -> Option<std::path::PathBuf> {
+            let _ = self.0.lock().unwrap().recv();
+            Some(self.1.clone())
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, export) = project_on_create(d.path());
+    let answer = d.path().join("answer");
+    std::fs::create_dir_all(&answer).unwrap();
+    let (release, gate) = std::sync::mpsc::channel();
+    h.state_mut()
+        .archives
+        .picker
+        .set_backend(std::sync::Arc::new(Held(
+            std::sync::Mutex::new(gate),
+            answer,
+        )));
+    h.get_by_label("Choose the folder to pack").click();
+    h.run_steps(2);
+    assert!(h.state().archives.picker.busy(), "premise: dialog open");
+    release.send(()).unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while h.state().archives.picker.busy() {
+        assert!(std::time::Instant::now() < end, "the picker never closed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.get_by_label(USE_EXPORT).click();
+    app_harness::settle(&mut h, 3);
+    assert_eq!(
+        h.state().archives.create.input.as_deref(),
+        Some(&*export),
+        "the later link stands"
+    );
+}
+
 /// Guard for the Archives redesign: a `.bsa` dropped in Archives opens in Browse and leaves an unsaved project open.
 #[test]
 fn a_dropped_archive_keeps_a_dirty_project_open() {
@@ -2676,6 +2722,51 @@ fn closing_the_window_while_asked() {
         &h.state().archives.job,
         Job::Created {
             result: Err(CreateFailure::Cancelled),
+            ..
+        }
+    ));
+    assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
+}
+
+/// Note IN19: in the whole app Escape answers the replace question (nothing else in the view reads it first), and
+/// Don't replace has the focus.
+#[test]
+fn escape_answers_the_replace_question_in_the_app() {
+    use sdc_gui::model::archives::{CreateFailure, Job, PageTab};
+
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let input = d.path().join("MyMod");
+    bsa_fixture::mod_folder(&input);
+    let dest = d.path().join("out");
+    std::fs::create_dir(&dest).unwrap();
+    let archive = dest.join("MyMod.bsa");
+    std::fs::write(&archive, b"old archive").unwrap();
+    let mut h = app_harness::plain_harness(model());
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    let a = &mut h.state_mut().archives;
+    a.set_tab(PageTab::Create);
+    a.set_create_input(input);
+    a.create.dest = Some(dest);
+    a.create_request = true;
+    step_until(&mut h, "a replacement question", |a| {
+        a.archives.asked() || matches!(a.archives.job, Job::Created { .. })
+    });
+    assert!(h.state().archives.asked(), "Create must wait for an answer");
+    h.run_steps(2);
+    assert!(
+        support::widget(&h, egui::accesskit::Role::Button, "Don't replace").is_focused(),
+        "Don't replace has no focus"
+    );
+    h.key_press(egui::Key::Escape);
+    step_until(&mut h, "the decline", |a| {
+        matches!(a.archives.job, Job::Created { .. })
+    });
+    assert!(matches!(
+        &h.state().archives.job,
+        Job::Created {
+            result: Err(CreateFailure::Declined(_)),
             ..
         }
     ));

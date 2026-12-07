@@ -15,8 +15,8 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 use vfs::archive::{
     check_exclude, create, exclude_key, excluded, extract, rule_hint, Archive, CreateError,
-    CreateOptions, CreateReport, ExtractError, ExtractOptions, ExtractReport, ForeignFile, LeftOut,
-    Mode, NotWritten, Overwrite, Progress, RuleHit, RuleKind, Scope, Sizes, Survey, Why,
+    CreateOptions, CreateReport, ExtractError, ExtractOptions, ExtractReport, Fate, ForeignFile,
+    LeftOut, Mode, NotWritten, Overwrite, Progress, RuleHit, RuleKind, Scope, Sizes, Survey, Why,
 };
 use vfs::pack::{
     check_pack_name, default_name, ArchiveSummary, ForeignWhy, Loose, PackError, DEFAULT_MAX_SIZE,
@@ -751,24 +751,67 @@ fn question_row(f: &ForeignFile) -> (String, bool) {
 }
 
 fn archive_row(mut s: String, f: &ForeignFile, needs_time: bool) -> (String, bool) {
-    if let Some(seen) = &f.seen {
+    let (facts, shows_time) = file_facts(f, needs_time);
+    if !facts.is_empty() {
         s.push_str(" · ");
+        s.push_str(&facts);
+    }
+    for record in &f.also_listed_by {
+        s.push_str(" · ");
+        s.push_str(&peer_line(record));
+    }
+    (s, shows_time)
+}
+
+/// `{size} · {date}` of a file that was looked at, and whether the date shows. A file whose time cannot be shown reads
+/// `Time unavailable`, and one that was not read shows nothing unless the question needs its time.
+fn file_facts(f: &ForeignFile, needs_time: bool) -> (String, bool) {
+    let mut s = String::new();
+    if let Some(seen) = &f.seen {
         s.push_str(&super::out_size::human(seen.len));
     }
     let modified = f.seen.as_ref().and_then(|seen| seen.modified);
     let time = modified.and_then(local_date_time);
     if let Some(time) = &time {
-        s.push_str(" · ");
+        if !s.is_empty() {
+            s.push_str(" · ");
+        }
         s.push_str(time);
     } else if needs_time || modified.is_some() {
-        s.push_str(" · Time unavailable");
-    }
-    for record in &f.also_listed_by {
-        s.push_str(" · ");
-        s.push_str(record);
-        s.push_str(" also lists it");
+        if !s.is_empty() {
+            s.push_str(" · ");
+        }
+        s.push_str("Time unavailable");
     }
     (s, time.is_some())
+}
+
+/// `pack-<other>.json also lists it`.
+fn peer_line(record: &str) -> String {
+    format!("{record} also lists it")
+}
+
+/// What Create does to an archive it asks about, in words.
+pub const FATE_REPLACED: &str = "will be replaced";
+pub const FATE_REPLACED_OR_REMOVED: &str = "will be replaced or removed";
+
+fn question_row_of(f: &ForeignFile) -> QuestionRow {
+    QuestionRow {
+        name: f.name.clone(),
+        facts: file_facts(f, true).0,
+        fate: match f.fate {
+            Some(Fate::Replaced) => FATE_REPLACED,
+            Some(Fate::ReplacedOrRemoved) => FATE_REPLACED_OR_REMOVED,
+            None => "",
+        },
+        reason: if matches!(f.why, ForeignWhy::NotOurs) {
+            "Tessalith did not write it".into()
+        } else {
+            f.why.to_string()
+        },
+        foreign: matches!(f.why, ForeignWhy::NotOurs | ForeignWhy::Changed),
+        peers: f.also_listed_by.iter().map(|r| peer_line(r)).collect(),
+    }
 }
 
 fn unix_nanoseconds(t: std::time::SystemTime) -> i128 {
@@ -834,12 +877,33 @@ pub struct ExtractRequest {
     pub scope: Scope,
 }
 
+/// One archive of the replace question, formatted when the question lands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuestionRow {
+    pub name: String,
+    /// `{size} · {date}`, or what the file's time could not be.
+    pub facts: String,
+    /// What Create does to the archive (`FATE_REPLACED` or `FATE_REPLACED_OR_REMOVED`).
+    pub fate: &'static str,
+    /// Why it is in the batch (IL9).
+    pub reason: String,
+    /// The reason is the foreign mark: Tessalith did not write the bytes there, or they changed.
+    pub foreign: bool,
+    /// Peer records that also list it, as `pack-<other>.json also lists it`.
+    pub peers: Vec<String>,
+}
+
 /// The files waiting for the user's replacement decision.
 pub struct Question {
     pub files: Vec<ForeignFile>,
     reply: Sender<bool>,
     pub(crate) replace_caption: String,
     pub(crate) can_replace: bool,
+    /// `{dest} already holds {n} archive(s)`.
+    pub(crate) headline: String,
+    pub(crate) rows: Vec<QuestionRow>,
+    /// Which question of the page this is: each batch is asked on its own, so each takes the focus again.
+    pub(crate) serial: u64,
 }
 
 /// The page's archive job.
@@ -1016,8 +1080,11 @@ fn create_band(options: &CreateOptions, result: &Result<CreateReport, CreateFail
             Band::new(Mark::Failed, IN_THE_WAY.into(), details(), true)
         }
         Err(CreateFailure::Declined(_)) => Band::new(
-            Mark::Partial,
-            "Nothing was written. You kept these archives.".into(),
+            Mark::Done,
+            format!(
+                "Nothing was written. You kept the archives in {}.",
+                options.dest.display()
+            ),
             details(),
             true,
         ),
@@ -1752,6 +1819,8 @@ pub struct ArchivesModel {
     /// Moves on an open, a job start, `dismiss_result` and a tab switch, so an answer picked before any of them adds
     /// nothing.
     pick_generation: u64,
+    /// Counts the questions this page has been asked.
+    question_serial: u64,
     job_rx: Option<Receiver<JobMsg>>,
     /// Joined when the result arrives (its last statement sends it), so a close never cuts the worker short.
     worker: Option<JoinHandle<()>>,
@@ -1852,6 +1921,9 @@ pub struct ArchivesModel {
     /// Tests: the ask waits here before sending its first question.
     #[cfg(feature = "test-hooks")]
     pub hold_before_question: Option<Receiver<()>>,
+    /// Tests: the questions this model's runs ask show no modified time for any file.
+    #[cfg(feature = "test-hooks")]
+    pub strip_question_times: bool,
     /// Tests: substitute a result after the worker reaches its normal result send.
     #[cfg(feature = "test-hooks")]
     pub create_result_override: Option<CreateError>,
@@ -2230,6 +2302,17 @@ impl ArchivesModel {
         }
     }
 
+    /// A Create waits for the answer to a replace question.
+    pub fn asked(&self) -> bool {
+        matches!(
+            self.job,
+            Job::Creating {
+                question: Some(_),
+                ..
+            }
+        )
+    }
+
     /// Whether polling needs more frames. A job awaiting a replacement answer resumes on user input.
     pub fn busy(&self) -> bool {
         matches!(
@@ -2276,12 +2359,14 @@ impl ArchivesModel {
     /// A folder that has gone since the last look changes nothing and hides the link; an open dialog ignores the
     /// activation, and a closed dialog's undrained Mod folder answer is discarded, being the earlier choice.
     pub fn use_project_export(&mut self) {
-        if !self.claim_input_choice() {
+        if self.picker.busy() {
             return;
         }
         self.recheck_project_export();
         if let Some(folder) = self.project_export_link().map(Path::to_owned) {
-            self.set_create_input(folder);
+            if self.claim_input_choice() {
+                self.set_create_input(folder);
+            }
         }
     }
 
@@ -3085,6 +3170,10 @@ impl ArchivesModel {
         #[cfg(not(feature = "test-hooks"))]
         let hold_before_question: Option<Receiver<()>> = None;
         #[cfg(feature = "test-hooks")]
+        let strip_times = self.strip_question_times;
+        #[cfg(not(feature = "test-hooks"))]
+        let strip_times = false;
+        #[cfg(feature = "test-hooks")]
         let create_result_override = self.create_result_override.take();
         #[cfg(feature = "test-hooks")]
         let drop_result = std::mem::take(&mut self.drop_result);
@@ -3111,11 +3200,20 @@ impl ArchivesModel {
                         let _ = h.recv_timeout(std::time::Duration::from_secs(30));
                     }
                     let (reply, answer) = std::sync::mpsc::channel();
+                    let mut files = files.to_vec();
+                    if strip_times {
+                        for seen in files.iter_mut().filter_map(|f| f.seen.as_mut()) {
+                            seen.modified = None;
+                        }
+                    }
                     let question = Question {
-                        files: files.to_vec(),
+                        files,
                         reply,
                         replace_caption: String::new(),
                         can_replace: false,
+                        headline: String::new(),
+                        rows: Vec::new(),
+                        serial: 0,
                     };
                     tx.send(JobMsg::Question(question)).is_ok() && answer.recv().unwrap_or(false)
                 },
@@ -3326,13 +3424,10 @@ impl ArchivesModel {
         self.band.is_none()
     }
 
-    /// The cached rows for the current question or result that lists files in the way.
+    /// The cached rows for the current result that lists files in the way.
     pub fn foreign_rows(&self) -> &[String] {
         match &self.job {
-            Job::Creating {
-                question: Some(_), ..
-            }
-            | Job::Created {
+            Job::Created {
                 result: Err(CreateFailure::Foreign(_) | CreateFailure::Declined(_)),
                 ..
             } => &self.foreign_rows,
@@ -3468,19 +3563,17 @@ impl ArchivesModel {
                 }
                 Ok(JobMsg::Question(_)) if self.job_stopping() => {}
                 Ok(JobMsg::Question(mut new)) => {
-                    if let Job::Creating { question, .. } = &mut self.job {
-                        let mut can_replace = true;
-                        self.foreign_rows = new
-                            .files
-                            .iter()
-                            .map(|file| {
-                                let (row, shows_time) = question_row(file);
-                                can_replace &= shows_time;
-                                row
-                            })
-                            .collect();
-                        new.can_replace = can_replace;
-                        new.replace_caption = count_text("Replace", new.files.len()) + " files";
+                    if let Job::Creating {
+                        question, options, ..
+                    } = &mut self.job
+                    {
+                        self.question_serial += 1;
+                        new.serial = self.question_serial;
+                        new.rows = new.files.iter().map(question_row_of).collect();
+                        new.can_replace = new.files.iter().all(|f| file_facts(f, true).1);
+                        let n = plural(new.files.len(), "archive", "archives");
+                        new.replace_caption = format!("Replace {n}");
+                        new.headline = format!("{} already holds {n}", options.dest.display());
                         *question = Some(new);
                         changed = true;
                     }
@@ -3838,6 +3931,15 @@ mod consent_tests {
             ),
             "the question must not accept a yes without a displayed time"
         );
-        assert!(model.foreign_rows()[0].contains("Time unavailable"));
+        let Job::Creating {
+            question: Some(q), ..
+        } = &model.job
+        else {
+            panic!("no question");
+        };
+        assert!(q.rows[0].facts.contains("Time unavailable"));
+        assert!(!q.can_replace);
+        assert_eq!(q.replace_caption, "Replace 1 archive");
+        assert!(q.headline.ends_with(" already holds 1 archive"));
     }
 }

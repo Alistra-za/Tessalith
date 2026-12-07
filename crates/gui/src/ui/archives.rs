@@ -4,7 +4,7 @@
 use super::pack_dialog::loose_rows;
 use crate::model::archives::{
     ArchivesModel, Browse, Column, CreateDraft, CreateFailure, Job, Mark, Opened, PageTab,
-    RecentRow, RuleRow, SizeCell, EXCEPTED, NO_INPUT, OVERWRITE_FIRST, SIZE_LABEL,
+    Question, RecentRow, RuleRow, SizeCell, EXCEPTED, NO_INPUT, OVERWRITE_FIRST, SIZE_LABEL,
 };
 use crate::model::export::{fmt_duration, Pace};
 use crate::model::picker::BUSY_HOVER;
@@ -479,7 +479,7 @@ fn bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
     });
     if m.tab == PageTab::Browse {
         browse_bar(ui, m, act);
-    } else if !matches!(m.job, Job::Idle | Job::Created { .. }) {
+    } else if !matches!(m.job, Job::Idle | Job::Created { .. }) && !m.asked() {
         fixed_row(ui, |ui| status(ui, m, act));
     }
     if m.close_question {
@@ -652,9 +652,6 @@ fn status(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
         } => {
             if m.tab == PageTab::Browse && ui.button("Show the replacement question").clicked() {
                 *act = Some(Act::Tab(PageTab::Create));
-            }
-            if ui.button("Cancel").clicked() {
-                *act = Some(Act::Cancel);
             }
         }
         Job::Creating {
@@ -945,26 +942,7 @@ fn create_page(ui: &mut egui::Ui, m: &mut ArchivesModel, act: &mut Option<Act>) 
         ..
     } = &m.job
     {
-        ui.colored_label(
-            ui.visuals().warn_fg_color,
-            "These archives are already here. Create will replace or remove them:",
-        );
-        archive_rows(ui, m.foreign_rows());
-        ui.horizontal(|ui| {
-            // The one accent action, outlined red like Stop and close: it replaces files.
-            let replace = ui.add_enabled(
-                question.can_replace,
-                accent(ui, question.replace_caption.as_str())
-                    .stroke(egui::Stroke::new(1.5, super::status::RED)),
-            );
-            if accent_write_click(ui, &replace) {
-                *act = Some(Act::AnswerReplace(true));
-            }
-            if ui.button("Keep them").clicked() {
-                *act = Some(Act::AnswerReplace(false));
-            }
-        });
-        return;
+        question_panel(ui, question, act);
     }
     egui::ScrollArea::vertical()
         .id_salt("archives-create")
@@ -982,6 +960,158 @@ fn create_page(ui: &mut egui::Ui, m: &mut ArchivesModel, act: &mut Option<Act>) 
                 created(ui, m, act, viewport, false);
             }
         });
+}
+
+/// The one way to decline the replace question; Escape does the same.
+pub const DONT_REPLACE: &str = "Don't replace";
+/// Why Replace is off while a row's time could not be read.
+const REPLACE_NEEDS_TIME: &str = "Replace needs every archive's date and time to show.";
+
+/// The replace question (IL9, Note IN19): the destination folder, a row for each archive and the two answers, above the
+/// form, which stays below it dimmed and off while the job waits. Don't replace takes the focus when each question
+/// comes up, answers on Enter and on Escape, and Tab never leaves the two buttons. Rows are drawn from their cached
+/// pieces; a frame only draws while the person acts, since the wait needs no repaint.
+fn question_panel(ui: &mut egui::Ui, q: &Question, act: &mut Option<Act>) {
+    let focused_for = egui::Id::unique("archives-question-focus");
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(egui::RichText::new(q.headline.as_str()).strong());
+        question_rows(ui, q);
+        ui.horizontal(|ui| {
+            // The one accent action, outlined red like Stop and close: it replaces files.
+            let replace = ui.add_enabled(
+                q.can_replace,
+                accent(ui, q.replace_caption.as_str())
+                    .stroke(egui::Stroke::new(1.5, super::status::RED)),
+            );
+            let replace = if q.can_replace {
+                replace
+            } else {
+                super::disabled_reason(replace, REPLACE_NEEDS_TIME)
+            };
+            if accent_write_click(ui, &replace) {
+                *act = Some(Act::AnswerReplace(true));
+            }
+            let no = ui.button(DONT_REPLACE);
+            if no.clicked() {
+                *act = Some(Act::AnswerReplace(false));
+            }
+            let first = ui.data_mut(|d| {
+                let last = d.get_temp::<u64>(focused_for);
+                d.insert_temp(focused_for, q.serial);
+                last != Some(q.serial)
+            });
+            if first {
+                ui.memory_mut(|m| m.request_focus(no.id));
+            }
+            question_tabs(ui, q.can_replace.then_some(replace.id), no.id);
+        });
+    });
+    if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        *act = Some(Act::AnswerReplace(false));
+    }
+}
+
+/// A question's row labels, laid out as jobs once per question, text colour, weak colour, warning colour and font.
+struct QuestionJobs {
+    key: (u64, [egui::Color32; 3], egui::FontId),
+    jobs: Vec<std::sync::Arc<egui::text::LayoutJob>>,
+}
+
+/// One label per archive, so a row's name, size, date, fate and reason are one widget; a reason that marks a foreign
+/// file is in the warning colour, and a peer record that also lists the archive gets a line of its own. The jobs are
+/// kept in the frame data, so a frame clones no text; a label takes the shared job as it is.
+fn question_rows(ui: &mut egui::Ui, q: &Question) {
+    let height = ui.ctx().content_rect().height() * super::dialogs::DIALOG_LIST_SHARE;
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let colors = [
+        ui.visuals().text_color(),
+        ui.visuals().weak_text_color(),
+        ui.visuals().warn_fg_color,
+    ];
+    let key = (q.serial, colors, font);
+    let slot = egui::Id::unique("archives-question-jobs");
+    let kept: Option<std::sync::Arc<QuestionJobs>> = ui.data(|d| d.get_temp(slot));
+    let kept = match kept {
+        Some(k) if k.key == key => k,
+        _ => {
+            let [text, weak, warn] = colors;
+            let format = |color| egui::TextFormat::simple(key.2.clone(), color);
+            let jobs = q
+                .rows
+                .iter()
+                .map(|row| {
+                    let mut job = egui::text::LayoutJob::default();
+                    for (part, color) in [
+                        (row.name.as_str(), text),
+                        (" · ", weak),
+                        (row.facts.as_str(), weak),
+                        (" · ", weak),
+                        (row.fate, text),
+                        (" · ", weak),
+                        (row.reason.as_str(), if row.foreign { warn } else { weak }),
+                    ] {
+                        job.append(part, 0.0, format(color));
+                    }
+                    for peer in &row.peers {
+                        job.append("\n", 0.0, format(weak));
+                        job.append(peer, 0.0, format(weak));
+                    }
+                    std::sync::Arc::new(job)
+                })
+                .collect();
+            let built = std::sync::Arc::new(QuestionJobs { key, jobs });
+            ui.data_mut(|d| d.insert_temp(slot, built.clone()));
+            built
+        }
+    };
+    egui::ScrollArea::vertical()
+        .id_salt("archive-replacement-rows")
+        .max_height(height)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for job in &kept.jobs {
+                ui.add(egui::Label::new(job.clone()));
+            }
+        });
+}
+/// Tab and Shift+Tab move between Replace (while it is on) and Don't replace and stop there. A stop claims Tab while it
+/// holds the focus, and reads it only once it held the focus last frame too, so the Tab that brought it there is not
+/// read twice. A Tab pressed while neither holds the focus (after a click elsewhere) lands on one of them.
+fn question_tabs(ui: &egui::Ui, replace: Option<egui::Id>, no: egui::Id) {
+    use egui::{Key, Modifiers as M};
+    let inside = ui.memory(|m| m.has_focus(no) || replace.is_some_and(|r| m.has_focus(r)));
+    if !inside {
+        let back = ui.input_mut(|i| i.consume_key(M::SHIFT, Key::Tab));
+        if back || ui.input_mut(|i| i.consume_key(M::NONE, Key::Tab)) {
+            let to = if back { replace.unwrap_or(no) } else { no };
+            ui.memory_mut(|m| m.request_focus(to));
+        }
+    }
+    let walk = |from: egui::Id, to: egui::Id| {
+        ui.memory_mut(|m| {
+            if m.has_focus(from) {
+                m.set_focus_lock_filter(
+                    from,
+                    egui::EventFilter {
+                        tab: true,
+                        ..Default::default()
+                    },
+                );
+            }
+        });
+        if ui.memory(|m| m.has_focus(from) && m.had_focus_last_frame(from)) {
+            // Shift first: a pattern without Shift also matches the key pressed with it.
+            let back = ui.input_mut(|i| i.consume_key(M::SHIFT, Key::Tab));
+            if back || ui.input_mut(|i| i.consume_key(M::NONE, Key::Tab)) {
+                ui.memory_mut(|m| m.request_focus(to));
+            }
+        }
+    };
+    walk(no, replace.unwrap_or(no));
+    if let Some(replace) = replace {
+        walk(replace, no);
+    }
 }
 
 fn is_wide(width: f32) -> bool {
@@ -1083,11 +1213,12 @@ fn create_form(
         if let Some(note) = m.kept_note(d) {
             ui.colored_label(warn, note);
         }
-        // Left by the rule box of the pass this one replaces: a text edit that changed no accepted rule leaves the
-        // survey key as it was, so only this flag tells that the sentences were drawn before the edit.
-        let edited = ui
-            .data_mut(|data| data.remove_temp::<bool>(egui::Id::unique(OUTCOME_HIDDEN)))
-            .is_some();
+        // Left by the rule box of a pass of this frame that was discarded: a text edit that changed no accepted rule
+        // leaves the survey key as it was, so only this tells that the sentences were drawn before the edit. egui may
+        // discard more than once, so it holds for every pass of the frame and no longer.
+        let frame = ui.ctx().cumulative_frame_nr();
+        let edited =
+            ui.data(|data| data.get_temp::<u64>(egui::Id::unique(OUTCOME_HIDDEN))) == Some(frame);
         if edited {
             ui.ctx().request_repaint();
         }
@@ -1354,7 +1485,7 @@ fn fitted(full: &str, chars: Option<usize>) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// The frame-data slot that carries a rule-box edit across the discarded pass (see `create_form`).
+/// The frame-data slot that carries a rule-box edit across the discarded passes of its frame (see `create_form`).
 const OUTCOME_HIDDEN: &str = "archives-outcome-hidden";
 
 /// A box's rows are its text's only once `refresh_check` has caught up with an edit.
@@ -1424,7 +1555,8 @@ fn rule_boxes(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft) {
         && m.rows_current(RuleKind::Except, &d.except_text))
     {
         ui.ctx().request_discard("a rule box was edited");
-        ui.data_mut(|data| data.insert_temp(egui::Id::unique(OUTCOME_HIDDEN), true));
+        let frame = ui.ctx().cumulative_frame_nr();
+        ui.data_mut(|data| data.insert_temp(egui::Id::unique(OUTCOME_HIDDEN), frame));
     }
     ui.weak(RULE_EXAMPLES);
 }

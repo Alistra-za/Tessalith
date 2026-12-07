@@ -3361,9 +3361,8 @@ fn create_ignores_enter_and_space() {
     }
 }
 
-const REPLACE_ONE: &str = "Replace 1 files";
-const REPLACE_QUESTION: &str =
-    "These archives are already here. Create will replace or remove them:";
+const REPLACE_ONE: &str = "Replace 1 archive";
+const DONT_REPLACE: &str = "Don't replace";
 const OLD_ARCHIVE: &[u8] = b"not Tessalith's";
 
 fn with_existing_archive(fx: &Fx) -> (H, PathBuf) {
@@ -3383,6 +3382,11 @@ fn is_asked(m: &ArchivesModel) -> bool {
     )
 }
 
+/// The question is up and its first row is the archive `name`.
+fn asked_about(m: &ArchivesModel, name: &str) -> bool {
+    matches!(&m.job, Job::Creating { question: Some(q), .. } if q.files.first().is_some_and(|f| f.name == name))
+}
+
 fn start_and_wait_for_question<S: Page>(h: &mut Harness<'static, S>) {
     wait(h, "the count", count_done);
     h.get_by_role_and_label(Role::Button, CREATE_BUTTON).click();
@@ -3393,7 +3397,7 @@ fn start_and_wait_for_question<S: Page>(h: &mut Harness<'static, S>) {
         is_asked(h.state().page()),
         "Create must ask before replacing"
     );
-    h.get_by_label(REPLACE_QUESTION);
+    h.get_by_label_contains(" already holds ");
 }
 
 #[test]
@@ -3412,6 +3416,193 @@ fn existing_archives_ask_before_replacing() {
     assert!(vfs::archive::Archive::open(&path).is_ok());
 }
 
+/// IL9 and rec 8: the question is headed by the folder, and each row says what happens to its archive and why it is
+/// in the batch. A Create's two archives are rewritten: the main one is replaced, the numbered one may also go.
+#[test]
+fn the_question_names_the_folder_and_each_fate() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("MyMod");
+    std::fs::create_dir_all(input.join("meshes")).unwrap();
+    std::fs::write(input.join("meshes/a.nif"), noise(6000, 23)).unwrap();
+    std::fs::write(input.join("meshes/b.nif"), noise(6000, 29)).unwrap();
+    let (mut h, dest) = create_tab(&fx, &input);
+    retype(&mut h, Role::TextInput, SIZE_FIELD, &["0.00001"]);
+    run_create(&mut h);
+    let (main, second) = (dest.join("MyMod.bsa"), dest.join("MyMod1.bsa"));
+    assert!(main.is_file() && second.is_file(), "premise: two archives");
+    h.get_by_role_and_label(Role::Button, DISMISS_NAME).click();
+    h.run();
+    let main_bytes = std::fs::read(&main).unwrap();
+    std::fs::write(&second, OLD_ARCHIVE).unwrap();
+    start_and_wait_for_question(&mut h);
+    h.get_by_label(&format!("{} already holds 2 archives", dest.display()));
+    h.get_by_role_and_label(Role::Button, "Replace 2 archives");
+    assert_dont_replace_is_the_only_no(&h);
+    let warn = h.ctx.global_style().visuals.warn_fg_color;
+
+    let (row, galley) = question_row(&h, "MyMod.bsa");
+    assert!(row.contains("will be replaced"), "{row:?}");
+    assert!(!row.contains("or removed"), "{row:?}");
+    assert!(row.contains("Tessalith wrote it"), "{row:?}");
+    assert_ne!(part_color(&galley, "Tessalith wrote it"), warn);
+
+    let (row, galley) = question_row(&h, "MyMod1.bsa");
+    assert!(row.contains("will be replaced or removed"), "{row:?}");
+    assert!(row.contains("changed since Tessalith wrote it"), "{row:?}");
+    assert_eq!(part_color(&galley, "changed since"), warn);
+    assert_eq!(std::fs::read(&main).unwrap(), main_bytes);
+    assert_eq!(std::fs::read(&second).unwrap(), OLD_ARCHIVE);
+}
+
+/// A foreign archive's reason is the foreign mark too.
+#[test]
+fn a_foreign_archive_is_marked_in_the_warning_colour() {
+    let fx = Fx::new();
+    let (mut h, path) = with_existing_archive(&fx);
+    start_and_wait_for_question(&mut h);
+    let warn = h.ctx.global_style().visuals.warn_fg_color;
+    let (_, galley) = question_row(&h, "MyMod.bsa");
+    assert_eq!(part_color(&galley, "Tessalith did not write it"), warn);
+    assert_eq!(std::fs::read(&path).unwrap(), OLD_ARCHIVE);
+}
+
+#[test]
+fn replace_one_archive_reads_singular() {
+    let fx = Fx::new();
+    let (mut h, path) = with_existing_archive(&fx);
+    start_and_wait_for_question(&mut h);
+    let dest = path.parent().unwrap().display().to_string();
+    h.get_by_label(&format!("{dest} already holds 1 archive"));
+    h.get_by_role_and_label(Role::Button, "Replace 1 archive");
+    assert!(h
+        .query_by_role_and_label(Role::Button, "Replace 1 archives")
+        .is_none());
+}
+
+#[test]
+fn dont_replace_is_the_only_no() {
+    let fx = Fx::new();
+    let (mut h, path) = with_existing_archive(&fx);
+    start_and_wait_for_question(&mut h);
+    assert_dont_replace_is_the_only_no(&h);
+    h.get_by_role_and_label(Role::Button, DONT_REPLACE).click();
+    wait(&mut h, "the decline", created);
+    assert!(
+        matches!(create_err(h.state()), CreateFailure::Declined(files)
+        if files.len() == 1 && files[0].name == "MyMod.bsa")
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), OLD_ARCHIVE);
+    let dest = path.parent().unwrap().display().to_string();
+    let (mark, text) = h.state().result_headline().expect("a result shows");
+    assert_eq!(mark, Mark::Done);
+    assert_eq!(
+        text,
+        format!("Nothing was written. You kept the archives in {dest}.")
+    );
+}
+
+#[test]
+fn escape_answers_dont_replace() {
+    for focus_replace in [false, true] {
+        let fx = Fx::new();
+        let (mut h, path) = with_existing_archive(&fx);
+        start_and_wait_for_question(&mut h);
+        if focus_replace {
+            h.get_by_role_and_label(Role::Button, REPLACE_ONE).focus();
+            h.run_steps(2);
+        }
+        h.key_press(Key::Escape);
+        wait(&mut h, "the decline", created);
+        assert!(
+            matches!(create_err(h.state()), CreateFailure::Declined(_)),
+            "Escape with Replace focused: {focus_replace}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), OLD_ARCHIVE);
+    }
+}
+
+#[test]
+fn the_question_takes_focus() {
+    let fx = Fx::new();
+    let (mut h, _path) = with_existing_archive(&fx);
+    h.get_by_role_and_label(Role::TextInput, "Name").focus();
+    h.run_steps(2);
+    start_and_wait_for_question(&mut h);
+    h.run_steps(2);
+    assert!(
+        h.get_by_role_and_label(Role::Button, DONT_REPLACE)
+            .is_focused(),
+        "Don't replace has no focus"
+    );
+}
+
+/// The form stays in view under the question, dimmed and off: no pointer or keyboard input reaches it.
+#[test]
+fn the_form_below_the_question_takes_no_input() {
+    let fx = Fx::new();
+    let (mut h, path) = with_existing_archive(&fx);
+    start_and_wait_for_question(&mut h);
+    let draft = (
+        h.state().create.input.clone(),
+        h.state().create.name.clone(),
+    );
+    let nodes = [
+        (Role::TextInput, "Name"),
+        (Role::Button, "Choose the folder to pack"),
+        (Role::Button, "Choose where the archives go"),
+        (Role::Button, CREATE_BUTTON),
+    ];
+    for (role, name) in nodes {
+        let node = h.get_by_role_and_label(role, name);
+        assert!(node.accesskit_node().is_disabled(), "{name} is on");
+        node.click();
+    }
+    h.get_by_role_and_label(Role::TextInput, "Name")
+        .type_text("x");
+    h.run_steps(2);
+    assert!(!h.state().picker.busy(), "a Choose… opened a dialog");
+    assert_eq!(
+        (
+            h.state().create.input.clone(),
+            h.state().create.name.clone()
+        ),
+        draft
+    );
+    assert!(is_asked(h.state()), "the question was answered or replaced");
+    assert_eq!(std::fs::read(&path).unwrap(), OLD_ARCHIVE);
+}
+
+/// Tab and Shift+Tab walk Replace and Don't replace and never leave the panel.
+#[test]
+fn tab_stays_in_the_question() {
+    let fx = Fx::new();
+    let (mut h, _path) = with_existing_archive(&fx);
+    start_and_wait_for_question(&mut h);
+    h.run_steps(2);
+    let focused = |h: &H| {
+        [REPLACE_ONE, DONT_REPLACE]
+            .into_iter()
+            .map(|b| h.get_by_role_and_label(Role::Button, b).is_focused())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(focused(&h), [false, true]);
+    for (shift, want) in [
+        (false, [true, false]),
+        (false, [false, true]),
+        (true, [true, false]),
+        (true, [false, true]),
+    ] {
+        let mods = if shift {
+            Modifiers::SHIFT
+        } else {
+            Modifiers::NONE
+        };
+        h.key_press_modifiers(mods, Key::Tab);
+        h.run_steps(2);
+        assert_eq!(focused(&h), want, "Tab (shift: {shift})");
+    }
+}
+
 /// An archive Tessalith itself wrote is also asked about, and the row says so (with its size and date).
 #[test]
 fn a_recorded_archive_says_tessalith_wrote_it() {
@@ -3426,9 +3617,45 @@ fn a_recorded_archive_says_tessalith_wrote_it() {
     assert_question_row(&h, &path, "Tessalith wrote it");
 }
 
+/// The one drawn question row for the archive `name`: its label text and its painted galley. Exactly one widget
+/// carries the name, so every fact checked on it belongs to that row.
+fn question_row<S>(
+    h: &Harness<'static, S>,
+    name: &str,
+) -> (String, std::sync::Arc<egui::epaint::Galley>) {
+    let rows: Vec<String> = h
+        .query_all_by_label_contains(name)
+        .filter_map(|n| node_text(&n))
+        .filter(|text| text.starts_with(name) && text.contains("will be replaced"))
+        .collect();
+    assert_eq!(rows.len(), 1, "one row names {name:?}: {rows:?}");
+    let galley = h
+        .output()
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.job.text.starts_with(name) => Some(t.galley.clone()),
+            _ => None,
+        })
+        .expect("the row is painted");
+    (rows.into_iter().next().unwrap(), galley)
+}
+
+/// The colour of the part of a painted row that reads `part`.
+fn part_color(galley: &egui::epaint::Galley, part: &str) -> egui::Color32 {
+    let at = galley.job.text.find(part).expect("the part is in the row");
+    galley
+        .job
+        .sections
+        .iter()
+        .find(|s| s.byte_range.contains(&egui::epaint::text::ByteIndex(at)))
+        .expect("a section holds the part")
+        .format
+        .color
+}
+
 /// The one question row names the file, who wrote it, its size and its local date and time. The model's
-/// observation is checked against the disk, then each fact is looked for on its own, in the model's row
-/// and in the drawn label, so a new layout does not fail the test.
+/// observation is checked against the disk, then every fact is looked for in the one drawn row.
 fn assert_question_row<S: Page>(h: &Harness<'static, S>, path: &Path, writer: &str) {
     let meta = std::fs::metadata(path).unwrap();
     let modified = meta.modified().unwrap();
@@ -3441,23 +3668,29 @@ fn assert_question_row<S: Page>(h: &Harness<'static, S>, path: &Path, writer: &s
     assert_eq!(q.files.len(), 1);
     let seen = q.files[0].seen.as_ref().expect("the file was observed");
     assert_eq!((seen.len, seen.modified), (meta.len(), Some(modified)));
+    let name = path.file_name().unwrap().to_str().unwrap();
+    let (row, _) = question_row(h, name);
     let facts = [
-        path.file_name().unwrap().to_str().unwrap().to_owned(),
+        name.to_owned(),
         writer.to_owned(),
-        sdc_gui::model::out_size::human(meta.len()),
-        sdc_gui::model::archives::local_date_time(modified).unwrap(),
+        format!(
+            "{} · {}",
+            sdc_gui::model::out_size::human(meta.len()),
+            sdc_gui::model::archives::local_date_time(modified).unwrap()
+        ),
     ];
-    let rows = h.state().page().foreign_rows();
-    assert_eq!(rows.len(), 1);
-    let drawn: Vec<String> = h
-        .query_all_by_label_contains(&facts[0])
-        .filter_map(|n| node_text(&n))
-        .collect();
     for fact in &facts {
-        assert!(rows[0].contains(fact), "{fact:?} not in {:?}", rows[0]);
+        assert!(row.contains(fact), "{fact:?} not in the row {row:?}");
+    }
+}
+
+/// The question's two buttons are the only way to answer it: no Keep them and no Cancel.
+fn assert_dont_replace_is_the_only_no<S>(h: &Harness<'static, S>) {
+    h.get_by_role_and_label(Role::Button, DONT_REPLACE);
+    for gone in ["Keep them", "Cancel"] {
         assert!(
-            drawn.iter().any(|l| l.contains(fact)),
-            "{fact:?} not drawn in {drawn:?}"
+            h.query_by_role_and_label(Role::Button, gone).is_none(),
+            "{gone} is drawn beside the question"
         );
     }
 }
@@ -3481,9 +3714,9 @@ fn the_replace_question_shows_a_pre_epoch_file_time() {
     );
     let expected = local_new_years_eve_1969();
     start_and_wait_for_question(&mut h);
-    let row = &h.state().foreign_rows()[0];
+    let (row, _) = question_row(&h, "MyMod.bsa");
     assert!(
-        row.ends_with(&expected),
+        row.contains(&expected),
         "expected local time {expected} in {row:?}"
     );
     h.get_by_label_contains(&expected);
@@ -3548,20 +3781,40 @@ fn the_peer_claimed_second_batch_needs_its_own_answer() {
     retype(&mut h, Role::TextInput, SIZE_FIELD, &["0.00001"]);
 
     start_and_wait_for_question(&mut h);
-    assert_eq!(h.state().foreign_rows().len(), 1);
-    h.get_by_label_contains("MyMod.bsa - Tessalith did not write it");
+    h.get_by_label(&format!("{} already holds 1 archive", dest.display()));
+    let (row, _) = question_row(&h, "MyMod.bsa");
+    assert!(
+        row.contains("will be replaced") && !row.contains("or removed"),
+        "{row:?}"
+    );
+    assert!(row.contains("Tessalith did not write it"), "{row:?}");
     h.get_by_role_and_label(Role::Button, REPLACE_ONE).click();
     wait(&mut h, "the second question or result", |m| {
-        created(m) || is_asked(m) && m.foreign_rows()[0].starts_with("MyMod1.bsa")
+        created(m) || asked_about(m, "MyMod1.bsa")
     });
     assert!(
         is_asked(h.state()),
         "the first answer must not approve the second batch"
     );
-    h.get_by_label_contains("pack-mymod1.json also lists it");
+    h.get_by_label(&format!("{} already holds 1 archive", dest.display()));
+    let (row, galley) = question_row(&h, "MyMod1.bsa");
+    assert!(
+        row.contains("will be replaced") && !row.contains("or removed"),
+        "{row:?}"
+    );
+    assert!(row.contains("Tessalith did not write it"), "{row:?}");
+    assert!(row.contains("pack-mymod1.json also lists it"), "{row:?}");
+    let warn = h.ctx.global_style().visuals.warn_fg_color;
+    assert_eq!(part_color(&galley, "Tessalith did not write it"), warn);
+    h.run_steps(2);
+    assert!(
+        h.get_by_role_and_label(Role::Button, DONT_REPLACE)
+            .is_focused(),
+        "the second question takes the focus"
+    );
     assert_eq!(std::fs::read(&first).unwrap(), OLD_ARCHIVE);
     assert_eq!(std::fs::read(&second).unwrap(), second_bytes);
-    h.get_by_role_and_label(Role::Button, "Keep them").click();
+    h.get_by_role_and_label(Role::Button, DONT_REPLACE).click();
     wait(&mut h, "the second batch's decline", created);
     assert!(
         matches!(create_err(h.state()), CreateFailure::Declined(rows) if rows.len() == 1 && rows[0].name == "MyMod1.bsa")
@@ -3577,13 +3830,16 @@ fn keep_them_writes_nothing() {
     let fx = Fx::new();
     let (mut h, path) = with_existing_archive(&fx);
     start_and_wait_for_question(&mut h);
-    h.get_by_role_and_label(Role::Button, "Keep them").click();
+    h.get_by_role_and_label(Role::Button, DONT_REPLACE).click();
     wait(&mut h, "the decline", created);
     assert!(
         matches!(create_err(h.state()), CreateFailure::Declined(files)
         if files.len() == 1 && files[0].name == "MyMod.bsa")
     );
-    h.get_by_label("Nothing was written. You kept these archives.");
+    let dest = path.parent().unwrap().display().to_string();
+    h.get_by_label(&format!(
+        "Nothing was written. You kept the archives in {dest}."
+    ));
     h.get_by_label_contains("MyMod.bsa - Tessalith did not write it");
     assert_eq!(std::fs::read(&path).unwrap(), OLD_ARCHIVE);
 }
@@ -3602,6 +3858,7 @@ fn replace_ignores_enter_and_space() {
         h.key_press(key);
         h.run_steps(2);
         assert!(is_asked(h.state()), "{key:?} answered the question");
+        assert!(h.state().job_running(), "{key:?} ended the job");
         assert_eq!(std::fs::read(&path).unwrap(), OLD_ARCHIVE);
         h.get_by_label(CLICK_TO_RUN);
     }
@@ -3626,10 +3883,104 @@ fn cancel_while_asked_says_cancelled_and_writes_nothing() {
     let fx = Fx::new();
     let (mut h, path) = with_existing_archive(&fx);
     start_and_wait_for_question(&mut h);
-    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    assert!(h.state_mut().blocks_close());
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Stop and close")
+        .click();
     wait(&mut h, "the cancelled replacement", created);
     assert!(matches!(create_err(h.state()), CreateFailure::Cancelled));
     h.get_by_label("Cancelled");
+    assert_eq!(std::fs::read(&path).unwrap(), OLD_ARCHIVE);
+}
+
+/// IL9: with Cancel gone from the question, Stop and close is what still ends the wait with a cancellation.
+#[test]
+fn stop_and_close_still_cancels_while_asked() {
+    let fx = Fx::new();
+    let (mut h, path) = with_existing_archive(&fx);
+    start_and_wait_for_question(&mut h);
+    assert!(h.state_mut().blocks_close());
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Keep going").click();
+    h.run_steps(2);
+    assert!(is_asked(h.state()), "Keep going left the question");
+    assert!(h.state_mut().blocks_close());
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Stop and close")
+        .click();
+    wait(&mut h, "the cancelled replacement", created);
+    assert!(matches!(create_err(h.state()), CreateFailure::Cancelled));
+    assert_eq!(std::fs::read(&path).unwrap(), OLD_ARCHIVE);
+}
+
+/// Review Focus: a dismiss that was queued for the result before a new Create started must not end that Create's
+/// question, drop its reply channel or touch its archive.
+#[test]
+fn a_stale_dismiss_leaves_the_question() {
+    let fx = Fx::new();
+    let (mut h, dest) = create_tab(&fx, &my_mod(&fx));
+    run_create(&mut h);
+    assert!(created(h.state()), "premise: a result shows");
+    let path = dest.join("MyMod.bsa");
+    std::fs::write(&path, OLD_ARCHIVE).unwrap();
+    start_and_wait_for_question(&mut h);
+    h.state_mut().dismiss_result();
+    h.run_steps(2);
+    assert!(is_asked(h.state()), "the dismiss ended the question");
+    h.get_by_role_and_label(Role::Button, REPLACE_ONE);
+    assert_eq!(std::fs::read(&path).unwrap(), OLD_ARCHIVE);
+    h.get_by_role_and_label(Role::Button, REPLACE_ONE).click();
+    wait(&mut h, "the replacement", created);
+    assert_eq!(create_ok(h.state()).replaced, ["MyMod.bsa"]);
+}
+
+/// IL9: Replace needs every row to show its time. The row says so, Replace stays off, Tab has nowhere else to go
+/// than Don't replace, and Don't replace still answers.
+#[test]
+fn a_row_without_a_time_keeps_replace_off() {
+    let fx = Fx::new();
+    let (mut h, path) = with_existing_archive(&fx);
+    h.state_mut().strip_question_times = true;
+    start_and_wait_for_question(&mut h);
+    let (row, _) = question_row(&h, "MyMod.bsa");
+    assert!(row.contains("Time unavailable"), "{row:?}");
+    let replace = h.get_by_role_and_label(Role::Button, REPLACE_ONE);
+    assert!(replace.accesskit_node().is_disabled());
+    replace.click();
+    h.run_steps(2);
+    assert!(
+        is_asked(h.state()),
+        "a click on the disabled Replace answered"
+    );
+    for shift in [false, true] {
+        let mods = if shift {
+            Modifiers::SHIFT
+        } else {
+            Modifiers::NONE
+        };
+        h.key_press_modifiers(mods, Key::Tab);
+        h.run_steps(2);
+        assert!(
+            h.get_by_role_and_label(Role::Button, DONT_REPLACE)
+                .is_focused(),
+            "Tab (shift: {shift}) left Don't replace"
+        );
+    }
+    h.get_by_role_and_label(Role::Button, DONT_REPLACE).click();
+    wait(&mut h, "the decline", created);
+    assert_eq!(std::fs::read(&path).unwrap(), OLD_ARCHIVE);
+}
+
+#[test]
+fn enter_on_dont_replace_answers_it() {
+    let fx = Fx::new();
+    let (mut h, path) = with_existing_archive(&fx);
+    start_and_wait_for_question(&mut h);
+    h.get_by_role_and_label(Role::Button, DONT_REPLACE).focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    wait(&mut h, "the decline", created);
+    assert!(matches!(create_err(h.state()), CreateFailure::Declined(_)));
     assert_eq!(std::fs::read(&path).unwrap(), OLD_ARCHIVE);
 }
 
@@ -4362,7 +4713,8 @@ fn create_again_over_an_archive_open_in_browse() {
     std::fs::write(&new, noise(500, 77)).unwrap();
     start_and_wait_for_question(&mut h);
     assert!(matches!(h.state().browse, Browse::Empty));
-    h.get_by_label_contains("MyMod.bsa - Tessalith wrote it");
+    let (row, _) = question_row(&h, "MyMod.bsa");
+    assert!(row.contains("Tessalith wrote it"), "{row:?}");
     h.get_by_role_and_label(Role::Button, REPLACE_ONE).click();
     wait(&mut h, "the replacement", created);
     assert_eq!(create_ok(h.state()).replaced, ["MyMod.bsa"]);
@@ -4723,7 +5075,7 @@ fn exclude_rules_are_remembered() {
     // A click that lands while the survey's count arrives can miss the button.
     wait(&mut h, "the count", ready);
     start_and_wait_for_question(&mut h);
-    h.get_by_role_and_label(Role::Button, "Keep them").click();
+    h.get_by_role_and_label(Role::Button, DONT_REPLACE).click();
     wait(&mut h, "the decline", created);
     assert!(matches!(
         create_err(&h.state().archives),
@@ -6727,9 +7079,9 @@ fn an_expanded_result_keeps_one_accent() {
     one_accent(&h, "Extract all 2 files", &rows);
 }
 
-/// Review 15B-I3: the hint's label going away must not move the next button's id: Keep them keeps the focus across it.
+/// Review 15B-I3: the hint's label going away must not move the next button's id: Don't replace keeps the focus across it.
 #[test]
-fn the_hint_expiring_leaves_keep_them_focused() {
+fn the_hint_expiring_leaves_dont_replace_focused() {
     let fx = Fx::new();
     let input = my_mod(&fx);
     let dest = fx.dir.path().join("out");
@@ -6748,22 +7100,22 @@ fn the_hint_expiring_leaves_keep_them_focused() {
     h.key_press(Key::Enter);
     h.step();
     h.get_by_label(CLICK_TO_RUN);
-    h.get_by_role_and_label(Role::Button, "Keep them").focus();
+    h.get_by_role_and_label(Role::Button, DONT_REPLACE).focus();
     h.step();
     assert!(h
-        .get_by_role_and_label(Role::Button, "Keep them")
+        .get_by_role_and_label(Role::Button, DONT_REPLACE)
         .is_focused());
     for _ in 0..10 {
         h.step();
     }
     assert!(h.query_by_label(CLICK_TO_RUN).is_none(), "the hint stays");
     assert!(
-        h.get_by_role_and_label(Role::Button, "Keep them")
+        h.get_by_role_and_label(Role::Button, DONT_REPLACE)
             .is_focused(),
-        "Keep them lost the focus when the hint went"
+        "Don't replace lost the focus when the hint went"
     );
     h.key_press(Key::Enter);
-    wait(&mut h, "Keep them", created);
+    wait(&mut h, "Don't replace", created);
     assert_eq!(std::fs::read(&old).unwrap(), OLD_ARCHIVE);
 }
 
@@ -7241,7 +7593,7 @@ fn an_edited_rule_never_shows_the_old_count_under_it() {
 }
 
 /// T18-R2-04: any edit of a rule box hides both outcome sentences on the frame it first shows, also one that leaves the
-/// accepted rules as they were (a space after the pattern), and they come back on the next frame.
+/// accepted rules as they were (a space after the pattern, a blank line after it), and they come back on the next frame.
 #[test]
 fn a_text_only_edit_hides_both_outcome_sentences_for_one_frame() {
     let fx = Fx::new();
@@ -7258,28 +7610,51 @@ fn a_text_only_edit_hides_both_outcome_sentences_for_one_frame() {
         "4 files can be packed, in meshes, scripts, textures",
         "2 files left out by your patterns",
     );
-    h.get_by_label(folder);
-    h.get_by_label(left_out);
-    h.get_by_role_and_label(Role::MultilineTextInput, EXCLUDE_NAME)
-        .type_text(" ");
-    h.step();
-    let shown = h
-        .get_by_role_and_label(Role::MultilineTextInput, EXCLUDE_NAME)
-        .value()
-        .unwrap_or_default();
-    assert!(
-        shown.ends_with(' '),
-        "premise: the box shows the space: {shown:?}"
-    );
-    for old in [folder, left_out] {
-        assert!(!painted(&h, old), "{old:?} shows on the edit's frame");
-    }
-    h.run();
-    for back in [folder, left_out] {
-        assert!(painted(&h, back), "{back:?} did not come back");
+    for blank_line in [false, true] {
+        h.get_by_label(folder);
+        h.get_by_label(left_out);
+        let before = h
+            .get_by_role_and_label(Role::MultilineTextInput, EXCLUDE_NAME)
+            .value()
+            .unwrap_or_default();
+        if blank_line {
+            // One event, so the one frame this step runs is the frame that takes the key.
+            h.input_mut().events.push(egui::Event::Key {
+                key: Key::Enter,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+                repeat: false,
+                physical_key: None,
+            });
+        } else {
+            h.get_by_role_and_label(Role::MultilineTextInput, EXCLUDE_NAME)
+                .type_text(" ");
+        }
+        h.step();
+        let shown = h
+            .get_by_role_and_label(Role::MultilineTextInput, EXCLUDE_NAME)
+            .value()
+            .unwrap_or_default();
+        assert_ne!(shown, before, "premise: the box took the edit");
+        for old in [folder, left_out] {
+            assert!(
+                !painted(&h, old),
+                "{old:?} shows on the edit's frame (blank line: {blank_line})"
+            );
+        }
+        h.input_mut().events.push(egui::Event::Key {
+            key: Key::Enter,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+            repeat: false,
+            physical_key: None,
+        });
+        h.run();
+        for back in [folder, left_out] {
+            assert!(painted(&h, back), "{back:?} did not come back");
+        }
     }
 }
-
 /// T18-R2-01: the outcome sentences are laid out through egui's own cache, so a font reset (the glyph atlas is
 /// rebuilt) lays them out again instead of painting a galley kept from before it.
 #[test]
