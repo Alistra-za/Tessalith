@@ -53,12 +53,12 @@ pub const SIZE_LABEL: &str = "Split archives at";
 pub const BEING_CREATED: &str =
     "Archives are being created in this folder. Open it when the run is done.";
 /// The Leave out a file… answers that add nothing.
-pub const OUTSIDE_INPUT: &str = "Only files in the folder being packed can be excluded";
+pub const OUTSIDE_INPUT: &str = "Only files in the folder being packed can be left out";
 /// What a pick of a file directly in the folder says: Create never packs those, so there is nothing to leave out.
 pub const ROOT_LEVEL_PICK: &str =
     "Files directly in the folder are never packed; no need to leave this one out.";
 /// A picked file's row when a still-pack pattern matches it.
-pub const EXCEPTED: &str = "an exception rule matches this file; it is still left out";
+pub const EXCEPTED: &str = "a still-pack pattern matches this file; it is still left out";
 
 /// The Split archives at field (owner, 2026-12-01: "written as gb with a failure over 2", and 2 means the real maximum
 /// less a margin). 1 GB is 1,073,741,824 bytes. In order: the text is trimmed and read with `str::parse::<f64>` (so
@@ -108,8 +108,8 @@ pub fn too_big_text(name: &str, packed: u64, cap_text: &str) -> String {
         .clone()
         .unwrap_or_else(|| format!("{:.2}", needs as f64 / (1u64 << 30) as f64));
     let fix = match fit {
-        Some(v) => format!("Set \"{SIZE_LABEL}\" to {v} or more, or exclude that file."),
-        None => "No archive the game loads can hold it; exclude that file.".to_owned(),
+        Some(v) => format!("Set \"{SIZE_LABEL}\" to {v} or more, or leave that file out."),
+        None => "No archive the game loads can hold it; leave that file out.".to_owned(),
     };
     format!(
         "{name} needs {own} GB on its own, more than the \"{SIZE_LABEL}\" size ({} GB). No archive was written. {fix}",
@@ -200,8 +200,8 @@ fn options_summary(d: &CreateDraft) -> String {
     s
 }
 
-/// What Create writes and where, from the Name and Destination (Note IN15). Create asks for the numbered pair's plugin
-/// whatever the loader tick says, and keeps one that is not Tessalith's, so the line promises no more than that.
+/// What Create writes and where, from the Name and Destination (Note IN15). Create asks for a numbered set's plugin
+/// whatever the loader tick says, and keeps one that is not Tessalith's; a textures archive appears only when textures overflow, so the line names no archive as certain.
 fn output_line(d: &CreateDraft) -> Option<String> {
     if d.name.is_empty() {
         return None;
@@ -212,7 +212,7 @@ fn output_line(d: &CreateDraft) -> Option<String> {
         .as_deref()
         .map_or_else(|| "the destination".to_owned(), |p| p.display().to_string());
     Some(format!(
-        "Writes {n}.bsa in {dest}. Past the size limit, textures go to {n} - Textures.bsa, and more files to numbered archives ({n}1.bsa, {n}1 - Textures.bsa) with a {n}1.esp to load them."
+        "Writes {n}.bsa in {dest}. Past the size limit, more archives follow ({n} - Textures.bsa, {n}1.bsa and so on), with a numbered plugin such as {n}1.esp to load each numbered set."
     ))
 }
 
@@ -2557,14 +2557,21 @@ impl ArchivesModel {
         self.form_text.as_ref().map_or("", |t| &t.summary)
     }
 
-    /// The line that says what Create writes and where; `None` until the Name is set.
-    pub fn output_line(&self) -> Option<&str> {
-        self.form_text.as_ref()?.output.as_deref()
+    /// The line that says what Create writes and where for the draft `d` the frame is editing; `None` until the Name is set.
+    /// The cached line is used while it is for `d`; on the frame an edit first shows it is made again, so it never names the old Name.
+    pub fn output_line_for(&self, d: &CreateDraft) -> Option<std::borrow::Cow<'_, str>> {
+        match &self.form_text {
+            Some(t) if t.draft == *d => t.output.as_deref().map(std::borrow::Cow::Borrowed),
+            _ => output_line(d).map(std::borrow::Cow::Owned),
+        }
     }
 
-    /// The loader tick's text; `None` until the Name is set.
-    pub fn loader_tick(&self) -> Option<&str> {
-        self.form_text.as_ref()?.tick.as_deref()
+    /// The loader tick's text for `d`, as `output_line_for`.
+    pub fn loader_tick_for(&self, d: &CreateDraft) -> Option<std::borrow::Cow<'_, str>> {
+        match &self.form_text {
+            Some(t) if t.draft == *d => t.tick.as_deref().map(std::borrow::Cow::Borrowed),
+            _ => loader_tick(d).map(std::borrow::Cow::Owned),
+        }
     }
 
     /// Whether the rows under the `kind` box were built for `text`. They are not on the frame an edit first shows:
@@ -2642,7 +2649,7 @@ impl ArchivesModel {
             return false;
         }
         let spec = PickerSpec {
-            title: Some("Exclude a file"),
+            title: Some("Leave out a file"),
             kind: PickerKind::File {
                 filter: ("All files", &["*"]),
             },

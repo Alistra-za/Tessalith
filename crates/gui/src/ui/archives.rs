@@ -1,7 +1,7 @@
 //! The Archives view (Note IL4): a Skyrim SE archive's contents and the extract job (the Browse and extract tab), and
 //! the Create tab. Runs every frame: it reads the model's cached rows, tree, totals, draft check and job state, does no
 //! file I/O, and draws only the rows on screen.
-use super::pack_dialog::{field_label_width, loose_rows};
+use super::pack_dialog::loose_rows;
 use crate::model::archives::{
     created_text, ArchivesModel, Browse, Column, CreateDraft, CreateFailure, Job, Mark, Opened,
     PageTab, RecentRow, RuleRow, SizeCell, EXCEPTED, NO_INPUT, OVERWRITE_FIRST, SIZE_LABEL,
@@ -81,8 +81,8 @@ pub const CREATE_STOPPING_HOVER: &str = "The create is already stopping";
 
 /// The Create tab's fields at most this wide, so each Choose… stays beside its path in a wide window.
 const FORM_WIDTH: f32 = 760.0;
-/// The Create form's label column, wide enough for its longest label, so every value starts at one x.
-const LABEL_COLUMN: f32 = 104.0;
+/// The Create form's label column, as wide as Pack's: a longer label wraps, so every value starts at one x.
+const LABEL_COLUMN: f32 = 80.0;
 const TREE_MIN: f32 = 160.0;
 const TREE_DEFAULT: f32 = 260.0;
 /// Each tree level's indent.
@@ -974,8 +974,7 @@ fn create_page(ui: &mut egui::Ui, m: &mut ArchivesModel, act: &mut Option<Act>) 
         });
 }
 
-/// The form's three sections: Mod folder, Output (with the Create button) and the folded Options. Each field is on
-/// unless a job runs, so a picker answer always has a draft to land in.
+/// Each field is on unless a job runs, so a picker answer always has a draft to land in.
 fn create_form(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft, act: &mut Option<Act>) {
     let warn = ui.visuals().warn_fg_color;
     let busy = m.picker.busy();
@@ -1002,7 +1001,7 @@ fn create_form(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft, act: &
         ui.add_space(ui.spacing().item_spacing.y);
         ui.label(egui::RichText::new("Output").strong());
         ui.horizontal(|ui| {
-            let l = field_label_width(ui, "Name", LABEL_COLUMN);
+            let l = field_label(ui, "Name", LABEL_COLUMN);
             ui.add(
                 egui::TextEdit::singleline(&mut d.name)
                     .margin(crate::look::TEXT_EDIT_MARGIN)
@@ -1030,14 +1029,11 @@ fn create_form(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft, act: &
         if dest_row {
             *act = Some(Act::PickDest);
         }
-        // Both lines name the Name; with none there is nothing true to say.
-        if !d.name.is_empty() {
-            if let Some(tick) = m.loader_tick() {
-                ui.checkbox(&mut d.loader_plugin, tick);
-            }
-            if let Some(line) = m.output_line() {
-                ui.weak(line);
-            }
+        if let Some(tick) = m.loader_tick_for(d) {
+            ui.checkbox(&mut d.loader_plugin, tick.as_ref());
+        }
+        if let Some(line) = m.output_line_for(d) {
+            ui.weak(line.as_ref());
         }
     });
     create_button(ui, m, d, act);
@@ -1047,7 +1043,6 @@ fn create_form(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft, act: &
     });
 }
 
-/// The accent Create archives, at the bottom right of the Output section.
 fn create_button(ui: &mut egui::Ui, m: &ArchivesModel, d: &CreateDraft, act: &mut Option<Act>) {
     let off = m.create_off_for(d);
     ui.scope(|ui| {
@@ -1070,8 +1065,7 @@ fn create_button(ui: &mut egui::Ui, m: &ArchivesModel, d: &CreateDraft, act: &mu
     });
 }
 
-/// The disclosure and, open, the split size, the compression, the pattern boxes and this run's picked files; folded,
-/// its values in one line, and the first error a folded field would otherwise hide.
+/// Folded, the summary line, and the first error that a folded field would otherwise hide.
 fn options(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft, act: &mut Option<Act>) {
     let warn = ui.visuals().warn_fg_color;
     let open = m.options_open;
@@ -1094,7 +1088,7 @@ fn options(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft, act: &mut 
         return;
     }
     ui.horizontal(|ui| {
-        let l = field_label_width(ui, SIZE_LABEL, LABEL_COLUMN);
+        let l = field_label(ui, SIZE_LABEL, LABEL_COLUMN);
         ui.add(
             egui::TextEdit::singleline(&mut d.max_size_text)
                 .margin(crate::look::TEXT_EDIT_MARGIN)
@@ -1108,7 +1102,7 @@ fn options(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft, act: &mut 
         ui.colored_label(warn, e);
     }
     ui.horizontal(|ui| {
-        field_label_width(ui, "Compression", LABEL_COLUMN);
+        field_label(ui, "Compression", LABEL_COLUMN);
         ui.radio_value(&mut d.mode, Mode::Lz4, "LZ4");
         ui.radio_value(&mut d.mode, Mode::Stored, "Not compressed");
     });
@@ -1130,8 +1124,21 @@ fn disclosure(ui: &mut egui::Ui, text: &str, open: bool) -> egui::Response {
     ui.add(b)
 }
 
-/// A path row: the label (when it has one) in the label column, the path cut in the middle only as far as the row's
-/// free width needs, its whole text on hover and in its accessible name, and its Choose… button.
+/// A field's label in a cell `width` wide; a longer text wraps, so every value starts at one x.
+fn field_label(ui: &mut egui::Ui, text: &str, width: f32) -> egui::Response {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, ui.spacing().interact_size.y),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_width(width);
+            ui.add(egui::Label::new(text).wrap())
+        },
+    )
+    .inner
+}
+
+/// A path row: the path is cut in the middle only as far as the room left by `Sides` needs, its whole text is on hover
+/// and in its accessible name.
 fn path_row(
     ui: &mut egui::Ui,
     label: Option<&str>,
@@ -1146,9 +1153,9 @@ fn path_row(
         ui,
         |ui| {
             if let Some(label) = label {
-                field_label_width(ui, label, LABEL_COLUMN);
+                field_label(ui, label, LABEL_COLUMN);
             }
-            let shown = fit_path(ui, id, &full, ui.available_width() - ROW_MARGIN);
+            let shown = fit_path(ui, id, &full, ui.available_width());
             let r = ui.add(egui::Label::new(shown.as_ref()).truncate());
             super::name_input(r, &format!("{what}: {full}")).on_hover_ui(|ui| {
                 ui.label(&full);
@@ -1167,8 +1174,28 @@ fn path_row(
     clicked
 }
 
-/// `full` cut in the middle (`header::elide_middle`) to the most characters that fit `room`. The count is kept for the
-/// path and width it was measured for, so a steady frame lays out no text.
+/// The most characters of `full` that `elide_middle` can keep while `too_wide` still says the result fits; at least 1
+/// (the ellipsis alone) when even that is too wide, and all of them when `full` fits. Each step halves `over - fits`,
+/// so it ends for every length.
+fn fit_chars(full: &str, too_wide: impl Fn(&str) -> bool) -> usize {
+    let total = full.chars().count();
+    if total <= 1 || !too_wide(full) {
+        return total;
+    }
+    let (mut fits, mut over) = (0, total);
+    while over - fits > 1 {
+        let mid = (fits + over) / 2;
+        if too_wide(&super::header::elide_middle(full, mid)) {
+            over = mid;
+        } else {
+            fits = mid;
+        }
+    }
+    fits.max(1)
+}
+
+/// `full` cut in the middle (`header::elide_middle`) to fit `room`. The count is kept for the path, width and body font
+/// it was measured for, so a steady frame lays out no text.
 fn fit_path<'a>(
     ui: &egui::Ui,
     id: egui::Id,
@@ -1176,30 +1203,17 @@ fn fit_path<'a>(
     room: f32,
 ) -> std::borrow::Cow<'a, str> {
     use std::hash::{DefaultHasher, Hash, Hasher};
+    let font = egui::TextStyle::Body.resolve(ui.style());
     let mut hasher = DefaultHasher::new();
     full.hash(&mut hasher);
+    font.hash(&mut hasher);
     let key = (hasher.finish(), room.floor() as i32);
     let total = full.chars().count();
     let cached = ui.data(|d| d.get_temp::<((u64, i32), usize)>(id));
     let chars = match cached {
         Some((k, chars)) if k == key => chars,
         _ => {
-            let font = egui::TextStyle::Body;
-            let chars = if !is_cut(ui, full, font.clone(), room) {
-                total
-            } else {
-                let (mut fits, mut over) = (4, total);
-                while over - fits > 1 {
-                    let mid = (fits + over) / 2;
-                    let cut = super::header::elide_middle(full, mid);
-                    if is_cut(ui, &cut, font.clone(), room) {
-                        over = mid;
-                    } else {
-                        fits = mid;
-                    }
-                }
-                fits
-            };
+            let chars = fit_chars(full, |s| is_cut(ui, s, egui::TextStyle::Body, room));
             ui.data_mut(|d| d.insert_temp(id, (key, chars)));
             chars
         }
@@ -1210,9 +1224,7 @@ fn fit_path<'a>(
         std::borrow::Cow::Owned(super::header::elide_middle(full, chars))
     }
 }
-
-/// The two pattern boxes side by side, each about four lines tall with its own scroll bar, its rows under it, then
-/// the examples.
+/// A box's rows are its text's only once `refresh_check` has caught up with an edit.
 fn rule_boxes(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft) {
     let warn = ui.visuals().warn_fg_color;
     let gap = ui.spacing().item_spacing.x;
@@ -1235,6 +1247,8 @@ fn rule_boxes(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft) {
             RuleKind::Except,
         ),
     ];
+    // The still-pack count is of the files a leave-out pattern matched, so it needs both texts' rows.
+    let exclude_current = std::cell::Cell::new(true);
     ui.horizontal_top(|ui| {
         for (title, name, text, kind) in boxes {
             ui.allocate_ui_with_layout(
@@ -1256,7 +1270,11 @@ fn rule_boxes(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft) {
                             super::name_input(r, name);
                         });
                     // The rows are the old text's until `refresh_check` runs on the next frame.
-                    if m.rows_current(kind, text) {
+                    let current = m.rows_current(kind, text);
+                    if kind == RuleKind::Exclude {
+                        exclude_current.set(current);
+                    }
+                    if current && exclude_current.get() {
                         for row in m.rule_rows(kind) {
                             rule_row(ui, row, warn);
                         }
@@ -1267,8 +1285,7 @@ fn rule_boxes(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft) {
             );
         }
     });
-    let current = m.rows_current(RuleKind::Exclude, &d.exclude_text)
-        && m.rows_current(RuleKind::Except, &d.except_text);
+    let current = exclude_current.get() && m.rows_current(RuleKind::Except, &d.except_text);
     if let Some(status) = m.rule_status().filter(|_| current) {
         rule_row(ui, status, warn);
     }
@@ -1284,8 +1301,7 @@ fn rule_row(ui: &mut egui::Ui, row: &RuleRow, warn: egui::Color32) {
     }
 }
 
-/// Under "Left out this run": the file picker's button, then each picked file with its × (and a note when a still-pack
-/// pattern matches it), then what the last pick could not add, in the warning colour.
+/// The files picked for this run only (they are never saved), apart from the patterns.
 fn exclude_files(ui: &mut egui::Ui, m: &ArchivesModel, d: &CreateDraft, act: &mut Option<Act>) {
     let busy = m.picker.busy();
     ui.label(egui::RichText::new("Left out this run").small());
@@ -1302,18 +1318,9 @@ fn exclude_files(ui: &mut egui::Ui, m: &ArchivesModel, d: &CreateDraft, act: &mu
     if r.clicked() {
         *act = Some(Act::PickExclude);
     }
-    let enabled = ui.is_enabled();
     for (i, key) in d.exclude_files.iter().enumerate() {
         ui.horizontal(|ui| {
-            let r = ui.button("×");
-            // Rule 8.4: each × names its file.
-            r.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::Role::Button,
-                    enabled,
-                    format!("Stop leaving out {key}"),
-                )
-            });
+            let r = super::name_input(ui.button("×"), &format!("Stop leaving out {key}"));
             if r.clicked() {
                 *act = Some(Act::Remove(i));
             }
@@ -1493,7 +1500,7 @@ fn below_selection<'a>(o: &Opened, folder: &'a str) -> &'a str {
     rest.strip_prefix(['\\', '/']).unwrap_or(rest)
 }
 
-/// Whether `text` in `style`'s font is wider than `width`. Laid out only for the hovered row.
+/// Whether `text` in `style`'s font is wider than `width`. It lays the text out, so a caller on every frame keeps its answer.
 fn is_cut(ui: &egui::Ui, text: &str, style: egui::TextStyle, width: f32) -> bool {
     let font = style.resolve(ui.style());
     let galley = ui
@@ -1854,11 +1861,25 @@ fn table_keys(ui: &egui::Ui, table_id: egui::Id, filter_id: egui::Id, act: &mut 
 
 #[cfg(test)]
 mod tests {
-    use super::progress_text;
+    use super::{fit_chars, progress_text};
     use crate::model::export::{fmt_duration, Pace};
     use std::time::{Duration, Instant};
     use vfs::archive::Progress;
 
+    /// T17-01: every length ends, with at least the ellipsis, even when nothing fits.
+    #[test]
+    fn fitting_a_path_ends_for_every_length() {
+        for len in 0..=6 {
+            let path: String = "C:\\abc".chars().take(len).collect();
+            let chars = fit_chars(&path, |_| true);
+            assert_eq!(chars, len.min(1), "{path:?}");
+        }
+        // Width 7 per character in a 40 px room: 5 characters fit.
+        let path = "D:\\Mods\\Skyrim\\Collection";
+        let chars = fit_chars(path, |s| s.chars().count() * 7 > 40);
+        assert_eq!(chars, 5);
+        assert_eq!(fit_chars(path, |_| false), path.chars().count());
+    }
     fn at(done: usize) -> Progress {
         Progress {
             files_done: done,

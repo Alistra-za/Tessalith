@@ -733,6 +733,7 @@ fn archives_create(_dir: &Path) -> Frame {
     for label in [
         "Mod folder",
         "Output",
+        "Options",
         sdc_gui::ui::archives::CREATE_BUTTON,
         "Left out this run",
     ] {

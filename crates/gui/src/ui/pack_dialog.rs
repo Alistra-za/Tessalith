@@ -140,16 +140,11 @@ pub fn close_question(ctx: &egui::Context, model: &mut AppModel) {
 
 /// The label column, so the four rows' values start at one x.
 pub(super) fn field_label(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    field_label_width(ui, text, LABEL_WIDTH)
-}
-
-/// [`field_label`] in a column `width` wide.
-pub(super) fn field_label_width(ui: &mut egui::Ui, text: &str, width: f32) -> egui::Response {
     ui.allocate_ui_with_layout(
-        egui::vec2(width, ui.spacing().interact_size.y),
+        egui::vec2(LABEL_WIDTH, ui.spacing().interact_size.y),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
-            ui.set_min_width(width);
+            ui.set_min_width(LABEL_WIDTH);
             ui.label(text)
         },
     )

@@ -4314,6 +4314,7 @@ fn the_cap_is_stated_as_typed() {
         message.contains("Set \"Split archives at\" to 0.0002 or more"),
         "{message}"
     );
+    assert!(message.contains("or leave that file out."), "{message}");
     assert!(
         message.contains(" No archive was written. Set "),
         "{message}"
@@ -4385,7 +4386,7 @@ fn a_picked_file_keys_like_the_walk() {
     leave_out_file(&mut h);
     answered(&mut h);
     h.run();
-    assert_eq!(asked(&d), ["Exclude a file"]);
+    assert_eq!(asked(&d), ["Leave out a file"]);
     assert_eq!(h.state().create.exclude_files, ["meshes\\a.nif"]);
     h.get_by_label("meshes\\a.nif");
     h.get_by_role_and_label(Role::Button, "Stop leaving out meshes\\a.nif");
@@ -4743,6 +4744,7 @@ fn an_older_settings_file_loads_empty_lists() {
         assert_eq!(v, "", "{name}");
     }
     retype(&mut h, Role::MultilineTextInput, EXCLUDE_NAME, &["*.psd"]);
+    wait(&mut h, "the count", ready);
     run_create(&mut h);
     create_ok(&h.state().archives);
     let s = saved(&path);
@@ -4773,6 +4775,7 @@ fn two_windows_keep_each_others_other_fields() {
         EXCEPT_NAME,
         &["keep.json"],
     );
+    wait(&mut a, "the count", ready);
     run_create(&mut a);
     let s = saved(&path);
     assert_eq!(s.recent, [PathBuf::from("D:\\Mods\\FromB")]);
@@ -4789,6 +4792,7 @@ fn a_create_keeps_another_windows_rules_when_its_boxes_are_untouched() {
     let mut b = app_create(&path, &input, &fx.dir.path().join("out-b"));
     retype(&mut a, Role::MultilineTextInput, EXCLUDE_NAME, &["*.psd"]);
     retype(&mut a, Role::MultilineTextInput, EXCEPT_NAME, &["keep.psd"]);
+    wait(&mut a, "the count", ready);
     run_create(&mut a);
     let expected = rules(&["*.psd"], &["keep.psd"]);
     assert_eq!(saved(&path).archives, expected);
@@ -4822,6 +4826,7 @@ fn an_unreadable_settings_file_is_kept_when_create_saves() {
     std::fs::write(&path, broken).unwrap();
     let mut h = app_create(&path, &input, &dest);
     retype(&mut h, Role::MultilineTextInput, EXCLUDE_NAME, &["*.psd"]);
+    wait(&mut h, "the count", ready);
     run_create(&mut h);
     assert_eq!(
         std::fs::read(path.with_extension("toml.bad")).unwrap(),
@@ -6682,7 +6687,7 @@ fn the_details_toggle_emits_one_click() {
 /// The Split archives at field's name.
 const SIZE_FIELD: &str = "Split archives at";
 
-/// Opens the Options section when it is folded. A page without the section (the old form) is left as it is.
+/// Opens the Options section when it is folded.
 fn ensure_options<S>(h: &mut Harness<'static, S>) {
     if h.query_by_label("Split archives at").is_some() {
         return;
@@ -6742,7 +6747,14 @@ fn create_shows_three_sections_with_options_folded() {
         h.get_by_role_and_label(Role::MultilineTextInput, name);
     }
     assert!(top_of(&h, Role::Label, "Split archives at") > options);
-    h.get_by_label_contains("Files left out are listed after packing.");
+    for example in [
+        "*.psd",
+        "source\\**",
+        "thismodsupports.json",
+        "Files left out are listed after packing.",
+    ] {
+        h.get_by_label_contains(example);
+    }
 }
 
 #[test]
@@ -6802,9 +6814,43 @@ fn the_output_line_names_the_destination_and_the_pairs() {
     let fx = Fx::new();
     let (h, dest) = create_tab(&fx, &my_mod(&fx));
     h.get_by_label(&format!(
-        "Writes MyMod.bsa in {}. Past the size limit, textures go to MyMod - Textures.bsa, and more files to numbered archives (MyMod1.bsa, MyMod1 - Textures.bsa) with a MyMod1.esp to load them.",
+        "Writes MyMod.bsa in {}. Past the size limit, more archives follow (MyMod - Textures.bsa, MyMod1.bsa and so on), with a numbered plugin such as MyMod1.esp to load each numbered set.",
         dest.display()
     ));
+}
+
+/// T17-04: on the frame a key first changes the Name, the tick and the output line name the new one only.
+#[test]
+fn a_name_edit_shows_only_the_new_name_on_its_first_frame() {
+    let fx = Fx::new();
+    let (mut h, _dest) = create_tab(&fx, &my_mod(&fx));
+    h.get_by_role_and_label(Role::TextInput, "Name").focus();
+    h.run_steps(2);
+    h.key_press(Key::End);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Name")
+        .type_text("2");
+    h.step();
+    let shown = h
+        .get_by_role_and_label(Role::TextInput, "Name")
+        .value()
+        .unwrap_or_default();
+    assert!(
+        shown.contains('2'),
+        "premise: the field shows the key: {shown:?}"
+    );
+    let on_page: Vec<String> = h
+        .query_all_by_label_contains("MyMod")
+        .filter_map(|n| node_text(&n))
+        .filter(|t| t.starts_with("Also write") || t.starts_with("Writes "))
+        .collect();
+    assert_eq!(on_page.len(), 2, "{on_page:?}");
+    for t in &on_page {
+        assert!(
+            t.contains("MyMod2") && !t.contains("MyMod.") && !t.contains("MyMod1"),
+            "an old name on the first frame: {t}"
+        );
+    }
 }
 
 #[test]
@@ -6844,6 +6890,9 @@ fn field_labels_share_one_column() {
         ),
     ];
     let value_left = values[0].1.min.x;
+    // B18: the fields start 104 px from the window's left (a 16 px page margin, an 80 px label cell, the gap).
+    assert!((value_left - 104.0).abs() <= 1.0, "{value_left}");
+    assert!((left - 16.0).abs() <= 1.0, "{left}");
     for (name, rect) in values {
         assert!((rect.min.x - value_left).abs() <= 1.0, "{name}: {rect:?}");
         assert!(
@@ -6888,6 +6937,70 @@ fn a_path_uses_the_free_width_before_it_is_cut() {
         .shapes
         .iter()
         .any(|c| matches!(&c.shape, egui::Shape::Text(t) if t.galley.job.text.contains('…') && t.galley.job.text.ends_with("Packed Archives For Release"))));
+}
+
+/// The destination row's path label and Choose… button.
+fn dest_row<S>(h: &Harness<'static, S>) -> (egui::Rect, egui::Rect) {
+    let path = h
+        .query_all_by_role(Role::Label)
+        .find(|n| node_text(n).is_some_and(|t| t.starts_with("Destination: ")))
+        .expect("the destination path")
+        .rect();
+    let choose = h
+        .get_by_role_and_label(Role::Button, "Choose where the archives go")
+        .rect();
+    (path, choose)
+}
+
+/// T17-06: a path that fits in the row's last pixels is not cut; Choose… and its gap are already reserved.
+#[test]
+fn a_path_that_fits_the_last_pixels_is_not_cut() {
+    let fx = Fx::new();
+    let path = PathBuf::from(r"D:\Mods\Skyrim\Some Collection");
+    let full = path.display().to_string();
+    let page = |width: f32| {
+        let mut h = harness_at(ArchivesModel::default(), width);
+        let m = h.state_mut();
+        m.set_tab(PageTab::Create);
+        m.set_create_input(my_mod(&fx));
+        m.create.dest = Some(path.clone());
+        h.run();
+        h
+    };
+    let wide = page(700.0);
+    assert!(painted(&wide, &full), "premise: it fits at 700 px");
+    let (label, choose) = dest_row(&wide);
+    let natural = wide
+        .output()
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.job.text == full => Some(t.galley.size().x),
+            _ => None,
+        })
+        .expect("the path is painted");
+    let room = choose.min.x - wide.ctx.global_style().spacing.item_spacing.x - label.min.x;
+    // Leave 4 px: inside the 8 px the old margin took.
+    let narrow = page(700.0 - (room - natural) + 4.0);
+    assert!(
+        painted(&narrow, &full),
+        "the path was cut with room to spare"
+    );
+}
+
+/// T17-01: a path of up to four characters in a row narrower than its ellipsis still lays out.
+#[test]
+fn a_short_path_in_a_row_too_narrow_for_it_lays_out() {
+    let fx = Fx::new();
+    let mut h = harness_at(ArchivesModel::default(), 150.0);
+    let m = h.state_mut();
+    m.set_tab(PageTab::Create);
+    m.set_create_input(my_mod(&fx));
+    for p in ["", "C", "C:", "C:\\", "C:\\a"] {
+        h.state_mut().create.dest = Some(PathBuf::from(p));
+        h.run();
+        path_label(&h, &format!("Destination: {p}"));
+    }
 }
 
 #[test]
@@ -6950,6 +7063,35 @@ fn an_edited_rule_never_shows_the_old_count_under_it() {
     );
 }
 
+/// T17-02: the still-pack count depends on the leave-out rules, so it goes with the old text of either box.
+#[test]
+fn an_edited_leave_out_rule_never_leaves_the_old_still_pack_count() {
+    let fx = Fx::new();
+    let (mut h, _dest) = create_tab(&fx, &rules_mod(&fx));
+    retype(
+        &mut h,
+        Role::MultilineTextInput,
+        EXCEPT_NAME,
+        &["source\\keep.txt"],
+    );
+    retype(
+        &mut h,
+        Role::MultilineTextInput,
+        EXCLUDE_NAME,
+        &["source\\**"],
+    );
+    wait(&mut h, "the count", ready);
+    h.run();
+    h.get_by_label("source\\keep.txt - 1 file packed anyway");
+    h.get_by_role_and_label(Role::MultilineTextInput, EXCLUDE_NAME)
+        .type_text("x");
+    h.step();
+    assert!(
+        !painted(&h, "source\\keep.txt - 1 file packed anyway"),
+        "the old still-pack count shows under the edited leave-out rule"
+    );
+}
+
 #[test]
 fn stop_leaving_out_removes_the_row() {
     let fx = Fx::new();
@@ -6968,6 +7110,15 @@ fn stop_leaving_out_removes_the_row() {
     assert!(h.query_by_label("Remove meshes\\a\\one.nif").is_none());
     h.get_by_role_and_label(Role::Button, "Stop leaving out meshes\\a\\one.nif")
         .click();
+    h.step();
+    let clicks = h
+        .output()
+        .platform_output
+        .events
+        .iter()
+        .filter(|e| matches!(e, egui::output::OutputEvent::Clicked(i) if matches!(i.label.as_deref(), Some("×" | "Stop leaving out meshes\\a\\one.nif"))))
+        .count();
+    assert_eq!(clicks, 1, "{:?}", h.output().platform_output.events);
     h.run();
     assert!(h.state().create.exclude_files.is_empty());
     assert!(h.query_by_label("meshes\\a\\one.nif").is_none());
