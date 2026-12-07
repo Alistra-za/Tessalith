@@ -226,15 +226,22 @@ fn loader_tick(d: &CreateDraft) -> Option<String> {
 
 struct Spelling {
     dest: PathBuf,
+    /// The destination's folder identity when the result landed; `None` when it cannot be resolved.
+    dest_id: Option<PathBuf>,
     name: String,
     note: String,
 }
 
 impl Spelling {
-    /// The Name as the run's first archive spells it (a record from an earlier run can keep another case than the Name typed).
+    /// The Name as the run's first archive spells it (a record from an earlier run can keep another case than the Name
+    /// typed), and the archive's file name as the packer reuses it: its extension may be in any case.
     fn of(options: &CreateOptions, r: &CreateReport) -> Option<Spelling> {
         let file = &r.pack.archives.first()?.file_name;
-        let stem = file.strip_suffix(".bsa")?;
+        let path = Path::new(file);
+        if !path.extension()?.eq_ignore_ascii_case("bsa") {
+            return None;
+        }
+        let stem = path.file_stem()?.to_str()?;
         let n = options.name.len();
         let spelled = stem
             .get(..n)
@@ -242,9 +249,10 @@ impl Spelling {
             .unwrap_or(&options.name);
         Some(Spelling {
             dest: options.dest.clone(),
+            dest_id: std::fs::canonicalize(&options.dest).ok(),
             name: spelled.to_owned(),
             note: format!(
-                "An earlier run in this folder wrote {spelled}.bsa, so Create keeps that spelling."
+                "An earlier run in this folder wrote {file}, so Create keeps that spelling."
             ),
         })
     }
@@ -1847,6 +1855,8 @@ pub struct ArchivesModel {
     /// The Name spelling the last successful Create wrote in its destination, which a rerun there keeps whatever the
     /// case of the new Name (the pack record is compared ASCII case-insensitively).
     spelling: Option<Spelling>,
+    /// The draft's destination and its folder identity, resolved by `refresh_check` only while `spelling` is set.
+    dest_id: Option<(PathBuf, Option<PathBuf>)>,
     pub(crate) replaced_summary: Option<String>,
     /// The shown result's mark, headline and details, built when it lands (`land_extract`, `land_create`).
     band: Option<Band>,
@@ -2852,6 +2862,12 @@ impl ArchivesModel {
         {
             self.form_text = Some(FormText::new(&self.create));
         }
+        if self.spelling.is_some() {
+            let dest = self.create.dest.as_ref();
+            if self.dest_id.as_ref().map(|(d, _)| d) != dest {
+                self.dest_id = dest.map(|d| (d.clone(), std::fs::canonicalize(d).ok()));
+            }
+        }
     }
 
     /// The folded Options line, as of the last `refresh_check`.
@@ -3478,10 +3494,12 @@ impl ArchivesModel {
     /// Said under the Name when it differs only in case from what the last Create wrote in this destination.
     pub fn spelling_note_for(&self, d: &CreateDraft) -> Option<&str> {
         let s = self.spelling.as_ref()?;
-        (d.dest.as_deref() == Some(s.dest.as_path())
-            && d.name != s.name
-            && d.name.eq_ignore_ascii_case(&s.name))
-        .then_some(s.note.as_str())
+        let dest = d.dest.as_deref()?;
+        let same_folder = dest == s.dest
+            || matches!((&self.dest_id, &s.dest_id), (Some((at, Some(id))), Some(then))
+                if at == dest && id == then);
+        (same_folder && d.name != s.name && d.name.eq_ignore_ascii_case(&s.name))
+            .then_some(s.note.as_str())
     }
 
     /// How many files the result's Overwrite replaces; 0 hides it.
@@ -3689,6 +3707,7 @@ impl ArchivesModel {
         if let Ok(r) = &result {
             self.spelling = Spelling::of(&options, r);
         }
+        // Not colour alone: the words say it too.
         self.warning_rows = match &result {
             Ok(r) => r
                 .pack

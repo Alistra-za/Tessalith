@@ -749,7 +749,7 @@ fn archives_create(_dir: &Path) -> Frame {
     }
     h.get_by_role_and_label(Role::Button, "Options");
     assert!(h.query_by_label_contains("split at").is_none());
-    // The inner tabs to the picked file's row, as wide as the fields (`crop` adds 16 px around the rect).
+    // `crop` adds 16 px around the rect.
     let tabs = rect_of(&h, "Browse and extract tab");
     let choose = rect_of(&h, "Choose the folder to pack");
     let last = rect_of(&h, "textures\\architecture\\stone\\wall_test.dds");

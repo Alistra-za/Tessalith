@@ -8651,7 +8651,7 @@ fn crossing_the_threshold_keeps_the_focus_in_name() {
 #[test]
 fn a_wide_name_edit_shows_only_the_new_name_on_its_first_frame() {
     let fx = Fx::new();
-    let (mut h, _dest) = create_tab(&fx, &my_mod(&fx));
+    let (mut h, dest) = create_tab(&fx, &my_mod(&fx));
     h.state_mut().create.loader_plugin = true;
     h.run();
     h.get_by_role_and_label(Role::TextInput, "Name").focus();
@@ -8677,14 +8677,13 @@ fn a_wide_name_edit_shows_only_the_new_name_on_its_first_frame() {
         })
         .collect();
     assert_eq!(on_page.len(), 4, "{on_page:?}");
-    for t in &on_page {
-        assert!(
-            t.contains("MyMod2")
-                && !t.contains("MyMod.")
-                && !t.contains("MyMod - ")
-                && !t.contains("MyMod1."),
-            "an old name on the first frame: {t}"
-        );
+    for expected in [
+        tick_text("MyMod2"),
+        format!("MyMod2.bsa in {}", dest.display()),
+        esp_line("MyMod2"),
+        more_line("MyMod2"),
+    ] {
+        assert!(on_page.contains(&expected), "{expected} not in {on_page:?}");
     }
     retype(&mut h, Role::TextInput, "Name", &[""]);
     for gone in ["which loads it", "Also write", "If it grows", ".bsa in"] {
@@ -8708,7 +8707,6 @@ fn a_case_only_rerun_says_the_existing_spelling_is_kept() {
     assert!(h.query_by_label_contains("keeps that spelling").is_none());
     retype(&mut h, Role::TextInput, "Name", &["mymod"]);
     h.get_by_label(SPELLING_KEPT);
-    // The run keeps the recorded spelling.
     h.get_by_role_and_label(Role::Button, DISMISS_NAME).click();
     h.run();
     h.get_by_role_and_label(Role::Button, CREATE_BUTTON).click();
@@ -8725,6 +8723,46 @@ fn a_case_only_rerun_says_the_existing_spelling_is_kept() {
         .collect();
     assert_eq!(bsas, ["MyMod.bsa"]);
     assert_eq!(create_ok(h.state()).pack.archives[0].file_name, "MyMod.bsa");
+}
+
+/// T19-R2-03: the packer reuses a recorded `MyMod.BSA` as spelled, so the note names that file, not a lower-case one.
+#[test]
+fn the_spelling_note_names_a_recorded_upper_case_extension() {
+    let fx = Fx::new();
+    let (mut h, _dest) = create_tab(&fx, &my_mod(&fx));
+    run_create(&mut h);
+    let m = h.state_mut();
+    let Job::Created {
+        options,
+        mut result,
+    } = std::mem::replace(&mut m.job, Job::Idle)
+    else {
+        panic!("no create result");
+    };
+    result.as_mut().unwrap().pack.archives[0].file_name = "MyMod.BSA".into();
+    m.land_create(options, result);
+    h.run();
+    retype(&mut h, Role::TextInput, "Name", &["mymod"]);
+    h.get_by_label("An earlier run in this folder wrote MyMod.BSA, so Create keeps that spelling.");
+}
+
+/// T19-R2-04: the note follows the destination's folder, not its spelling: another spelling of the same folder
+/// keeps it, and a different folder does not.
+#[test]
+fn the_spelling_note_compares_folders_not_spellings() {
+    let fx = Fx::new();
+    let (mut h, dest) = create_tab(&fx, &my_mod(&fx));
+    run_create(&mut h);
+    let elsewhere = fx.dir.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    retype(&mut h, Role::TextInput, "Name", &["mymod"]);
+    h.get_by_label(SPELLING_KEPT);
+    h.state_mut().create.dest = Some(dest.join("..").join("out"));
+    h.run_steps(3);
+    h.get_by_label(SPELLING_KEPT);
+    h.state_mut().create.dest = Some(elsewhere);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("keeps that spelling").is_none());
 }
 
 /// A directory at the numbered plugin's name is kept like a foreign file: the archives are still written.
