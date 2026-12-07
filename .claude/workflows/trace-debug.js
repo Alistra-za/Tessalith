@@ -5,7 +5,7 @@ export const meta = {
   phases: [
     { title: 'Scout', detail: 'map every crates/*/src file to a section; flag unassigned files' },
     { title: 'Trace', detail: 'one tracer per section, entry point to sink' },
-    { title: 'Review', detail: 'one skeptical reviewer per finding, defaults to refuted' },
+    { title: 'Review', detail: 'one skeptical reviewer per finding, defaults to refuted', model: 'claude-sonnet-5-5' },
     { title: 'Handoff', detail: 'fix brief per confirmed bug, then one report file' },
   ],
 }
@@ -192,6 +192,8 @@ const BRIEF = {
 // Skills each agent loads with the Skill tool before starting. Rust CLI Skills (plugin `rust-cli-skills`) are optional:
 // loaded only when the Skill tool lists them, so the workflow runs the same without the plugin.
 const RUST = n => `rust-cli-skills:rust-${n}`
+// .claude/agents/workflow-skeptic.md: Sonnet 5.5, no edit tools. quality-audit.js's Check stage uses it too.
+const SKEPTIC = 'workflow-skeptic'
 const SECTION_SKILLS = {
   E1: [RUST('concurrency'), RUST('errors')],                        // batch threads, cancellation
   E2: [RUST('concurrency'), RUST('filesystem'), RUST('errors')],   // manifest lock and compaction
@@ -302,10 +304,13 @@ Failing case: ${f.failing_case}
 Evidence: ${f.evidence}
 Check: does the traced path really reach that line with that input? Is there a guard elsewhere (caller validation, earlier return, type invariant)? Is it intended (.claude/DECISIONS.md ruling, a \`shortcut:\` comment within its limit)? Is the failing case reachable by a real user? Reproduce if a targeted existing test or a tiny probe can show it; set reproduced=true only if you saw it fail. Re-grade severity honestly.
 ${RULES}`,
-          { label: `review:${s.id}:${f.file.split('/').pop()}:${f.line}`, phase: 'Review', schema: VERDICT, effort: 'high' })
+          { label: `review:${s.id}:${f.file.split('/').pop()}:${f.line}`, phase: 'Review', schema: VERDICT, effort: 'high', agentType: SKEPTIC })
           .then(v => ({ f, s: s.id, v }))))
     },
-    async reviews => {
+    async (reviews, s) => {
+      // An agent type that fails to load returns no verdict; without this line every finding reads as refuted.
+      const lost = (reviews || []).filter(r => !r || !r.v).length
+      if (lost) log(`${s.id}: ${lost} reviews returned no verdict (is .claude/agents/${SKEPTIC}.md loaded?)`)
       for (const r of (reviews || []).filter(Boolean)) {
         if (!r.v || r.v.refuted || r.v.duplicate_of) { refuted.push(r); continue }
         if (r.v.severity === 'minor' && !MINOR_BRIEFS) {

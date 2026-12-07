@@ -5,7 +5,7 @@ export const meta = {
   phases: [
     { title: 'Scout', detail: 'map every crates/*/src file to a section; gather mechanical signals' },
     { title: 'Assess', detail: 'one assessor per section plus whole-repo sweeps' },
-    { title: 'Check', detail: 'one skeptic per finding, defaults to rejected' },
+    { title: 'Check', detail: 'one skeptic per finding, defaults to rejected', model: 'claude-sonnet-5-5' },
     { title: 'Report', detail: 'refactor briefs for the best payoffs, then one report file' },
   ],
 }
@@ -216,6 +216,8 @@ const BRIEF = {
 
 // Skills each agent loads before starting. Rust CLI Skills (plugin `rust-cli-skills`) are optional.
 const RUST = n => `rust-cli-skills:rust-${n}`
+// .claude/agents/workflow-skeptic.md: Sonnet 5.5, no edit tools. trace-debug.js's Review stage uses it too.
+const SKEPTIC = 'workflow-skeptic'
 const skillsFor = s => {
   const opt = [RUST('design'), RUST('idiomatic')]
   if (s.hot) opt.push(RUST('performance'), RUST('memory'))
@@ -346,10 +348,13 @@ Claimed payoff ${f.payoff}, effort ${f.effort}.
 How to check this kind: ${lenses[f.kind] || lenses.design}
 Run the check yourself and put it in "verified". Re-grade payoff and effort honestly.
 ${RULES}`,
-        { label: `check:${s.id}:${f.file.split('/').pop()}:${f.line}`, phase: 'Check', schema: VERDICT, effort: 'medium' })
+        { label: `check:${s.id}:${f.file.split('/').pop()}:${f.line}`, phase: 'Check', schema: VERDICT, effort: 'medium', agentType: SKEPTIC })
         .then(v => ({ f, s: s.id, v }))))
   },
   checks => {
+    // An agent type that fails to load returns no verdict; without this line every finding reads as rejected.
+    const lost = (checks || []).filter(r => !r || !r.v).length
+    if (lost) log(`${lost} checks returned no verdict (is .claude/agents/${SKEPTIC}.md loaded?)`)
     for (const r of (checks || []).filter(Boolean)) {
       if (!r.v || r.v.rejected || r.v.duplicate_of) rejected.push(r)
       else kept.push({ section: r.s, kind: r.f.kind, payoff: r.v.payoff, effort: r.v.effort, finding: r.f, verified: r.v.verified, reason: r.v.reason })
