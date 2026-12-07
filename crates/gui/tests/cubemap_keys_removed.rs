@@ -203,8 +203,8 @@ fn ctrl_s_writes_a_project_whose_only_change_is_the_migration() {
     assert_file_clean_and_reopen_silent(&root, d.path());
 }
 
-/// An older crash recovery of the sets text still holds `cubemap`: it is stripped before it replaces the document,
-/// the unrelated recovered edit stays and Save writes it, and the load still says so once.
+/// The newer crash recovery of the sets text holds `cubemap` where the file holds `lock_cubemap`: both are stripped
+/// before it replaces the document, the unrelated recovered edit stays and Save writes it, and the one line names both.
 #[test]
 fn a_crash_recovery_with_a_removed_key_does_not_bring_it_back() {
     for reload in [false, true] {
@@ -214,9 +214,10 @@ fn a_crash_recovery_with_a_removed_key_does_not_bring_it_back() {
         let first = reload.then(|| opened_unchosen(d.path()));
         std::fs::write(
             &path,
-            "[[sets]]\nid = 'landscape/rock01'\nemissive = true\n",
+            "[[sets]]\nid = 'landscape/rock01'\nemissive = true\nlock_cubemap = true\n",
         )
         .unwrap();
+        age(&path, 86_400);
         let recovered = "[[sets]]\nid = 'landscape/rock01'\nemissive = true\n\
                          cubemap = 'textures\\cubemaps\\a_e.dds'\nroughness_scale = 0.5\n";
         sdc_gui::crash_log::write_recovery_one(&path, recovered).unwrap();
@@ -234,7 +235,10 @@ fn a_crash_recovery_with_a_removed_key_does_not_bring_it_back() {
         assert!(m.unsaved(), "the recovered edit is still unsaved");
         let said = lines(&m);
         assert_eq!(said.len(), 1, "{said:?}");
-        assert!(said[0].contains("dropped cubemap "), "{said:?}");
+        assert_eq!(
+            said[0],
+            "sdc-project.toml: dropped cubemap, lock_cubemap (removed in PGPatcher 2.5.0)"
+        );
         m.save().unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("cubemap"), "reload {reload}: {text}");
@@ -242,4 +246,41 @@ fn a_crash_recovery_with_a_removed_key_does_not_bring_it_back() {
         let again = opened_as_the_app(root, d.path().join("export"));
         assert!(lines(&again).is_empty(), "{:?}", lines(&again));
     }
+}
+
+fn age(p: &Path, secs: u64) {
+    std::fs::File::options()
+        .write(true)
+        .open(p)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+        .unwrap();
+}
+
+/// Ctrl+S with a text field focused saves a project whose only change is the migration, the same as the button does.
+#[test]
+fn ctrl_s_in_a_focused_field_writes_a_project_whose_only_change_is_the_migration() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, m) = migrated_project(d.path());
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(400.0, 300.0))
+        .build_ui_state(
+            |ui, (m, text): &mut (AppModel, String)| {
+                sdc_gui::ui::actions::keys(ui.ctx(), m, false);
+                let r = ui.text_edit_singleline(text).accessible_name("Test field");
+                if !r.has_focus() {
+                    r.request_focus();
+                }
+            },
+            (m, "x".to_string()),
+        );
+    h.run();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+    h.run();
+    h.run();
+    assert_file_clean_and_reopen_silent(&root, d.path());
 }

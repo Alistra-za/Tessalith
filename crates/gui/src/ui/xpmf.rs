@@ -89,11 +89,7 @@ pub fn card(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, noise_uv: Opti
                     return;
                 }
                 // The effective noise scale as the preview takes it: the profile's own when usable, else the record's.
-                let own = b
-                    .get("noiseUVScale")
-                    .and_then(Value::as_f64)
-                    .map(|x| x as f32)
-                    .filter(|x| *x > 0.0 && (1.0 / x).is_finite());
+                let own = own_noise(b);
                 let cx = Cx {
                     m,
                     v,
@@ -226,6 +222,14 @@ fn bool_value(
     }
 }
 
+/// The profile's own `noiseUVScale` when the preview would use it (Note IO3).
+fn own_noise(b: &Map<String, Value>) -> Option<f32> {
+    b.get("noiseUVScale")
+        .and_then(Value::as_f64)
+        .map(|x| x as f32)
+        .filter(|x| x.is_finite() && *x > 0.0 && (1.0 / x).is_finite())
+}
+
 /// The DragValue range: `None` for a key with no finite bound (`falloffScale`, `falloffBias`), so the drag is
 /// unbounded. An exclusive minimum is stored at least 0.01 above it (the drag step); no bound is infinite.
 fn range(kind: FieldKind) -> Option<std::ops::RangeInclusive<f64>> {
@@ -248,7 +252,7 @@ fn range(kind: FieldKind) -> Option<std::ops::RangeInclusive<f64>> {
 
 /// M8: where Override starts. `noiseUVScale` takes the picked record's value, else vanilla's usual 48 (vanilla runs
 /// 20 to 1500, so 1 would be a long drag away), and the two tile sizes follow the effective noise scale (Note IO3);
-/// the other keys take XPMF's numeric default where it has one, else 1. Always inside the range.
+/// the other keys take XPMF's numeric default where it has one, else 1. Inside the range, except the tile sizes.
 fn override_start(
     f: &Field,
     noise_uv: Option<f32>,
@@ -257,12 +261,14 @@ fn override_start(
     let noise = noise_uv.map_or(48.0, f64::from);
     // The preview tiles the diffuse and normal at 0.2 and the detail at 0.8 textures per noise tile, so a tile of
     // N / 0.2 and N / 0.8 world units leaves it as it is.
+    // The two tile sizes skip the clamp: the schema takes any positive value, and lifting one to the drag floor would
+    // change the tiling the click is meant to keep.
     let start = if f.key == "noiseUVScale" {
         noise
     } else if f.key == "materialUVScale" {
-        noise * 5.0
+        return noise * 5.0;
     } else if f.key == "detailUVScale" {
-        noise * 1.25
+        return noise * 1.25;
     } else {
         f.default.and_then(|d| d.parse().ok()).unwrap_or(1.0)
     };
@@ -567,6 +573,32 @@ mod tests {
         assert_eq!(override_start(m, Some(60.0), &super::range(m.kind)), 300.0);
         assert_eq!(override_start(d, None, &super::range(d.kind)), 60.0);
         assert_eq!(override_start(d, Some(60.0), &super::range(d.kind)), 75.0);
+    }
+
+    /// A noise scale below the drag floor still seeds the tile sizes as computed, so the click leaves the tiling alone.
+    #[test]
+    fn tile_size_overrides_are_not_lifted_to_the_drag_floor() {
+        let (m, d) = (field("materialUVScale"), field("detailUVScale"));
+        let noise = 0.001f32;
+        let n = f64::from(noise);
+        assert_eq!(
+            override_start(m, Some(noise), &super::range(m.kind)),
+            n * 5.0
+        );
+        assert_eq!(
+            override_start(d, Some(noise), &super::range(d.kind)),
+            n * 1.25
+        );
+    }
+
+    /// A noise value that is not an `f32` the preview takes falls back like a missing one.
+    #[test]
+    fn an_unusable_profile_noise_scale_is_not_the_cards() {
+        let own = |v: serde_json::Value| super::own_noise(v.as_object().unwrap());
+        assert_eq!(own(serde_json::json!({"noiseUVScale": 60.0})), Some(60.0));
+        assert_eq!(own(serde_json::json!({"noiseUVScale": 1e39})), None);
+        assert_eq!(own(serde_json::json!({"noiseUVScale": 0.0})), None);
+        assert_eq!(own(serde_json::json!({})), None);
     }
 
     /// M8: a key with no finite maximum drags in proportion to its value; a bounded one in 256 steps.

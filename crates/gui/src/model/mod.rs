@@ -5814,7 +5814,9 @@ impl AppModel {
                 .map(|s| (s.path().to_path_buf(), s.text(), s.read_only())),
         ];
         let mut found: [Option<(String, crate::crash_log::RecoveryFound)>; 2] = [None, None];
-        for (slot, doc) in found.iter_mut().zip(docs) {
+        // Note IO1: the retired keys taken out of the recovered sets text, for the load's one Messages line.
+        let mut recovered_keys: Vec<&'static str> = vec![];
+        for (i, (slot, doc)) in found.iter_mut().zip(docs).enumerate() {
             let Some((path, doc_text, read_only)) = doc else {
                 continue;
             };
@@ -5828,7 +5830,25 @@ impl AppModel {
             let Some(rec) = recovery_text_held(&path, held) else {
                 continue;
             };
-            match rec.kind(&path, Some(&doc_text)) {
+            // The sets document (index 1) compares without the retired keys: a recovery that differs from the cleaned
+            // document by them alone is empty, and goes alone like any equal one (older backups stay offered).
+            let stripped = (i == 1)
+                .then(|| crate::sets_doc::strip_removed_keys_in_text(&rec.text))
+                .flatten();
+            let kind = match &stripped {
+                Some((clean, _)) => rec.kind_of(clean, &path, Some(&doc_text)),
+                None => rec.kind(&path, Some(&doc_text)),
+            };
+            if let Some((_, keys)) = &stripped {
+                if kind == Recovery::Empty {
+                    if let Some(s) = self.sets_doc.as_mut() {
+                        s.add_dropped_keys(keys);
+                    }
+                } else {
+                    recovered_keys.clone_from(keys);
+                }
+            }
+            match kind {
                 Recovery::Pending(t) => *slot = Some((t, rec)),
                 // FS-C105: only the empty one goes; older backups the user never saw stay.
                 Recovery::Empty => {
@@ -5856,13 +5876,11 @@ impl AppModel {
                 }
             }
             if let Some((t, rec)) = sets {
-                // Note IO1: a recovery from before the upgrade must not put the removed keys back.
-                let (t, keys) =
-                    crate::sets_doc::strip_removed_keys_in_text(&t).unwrap_or((t, Vec::new()));
+                // `t` is already without the retired keys (Note IO1), so a recovery never puts them back.
                 let old = s.text();
                 s.restore(&t);
                 if s.text() != old {
-                    s.add_dropped_keys(&keys);
+                    s.add_dropped_keys(&recovered_keys);
                     restored.push(rec);
                 }
             }

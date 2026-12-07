@@ -410,37 +410,59 @@ fn material_and_detail_uv_scales_override_and_reset() {
     assert!(!b.contains_key("materialUVScale") && b.contains_key("detailUVScale"));
 }
 
-/// Note IO3: with the profile's own `noiseUVScale` (60) over the record's (here the 48 fallback), Override writes 300
-/// and 75, and the preview's `ProjectedUVParams3` stays at the captured 0.2 and 0.8 across the click.
+/// The card drawn alone, as the set editor does with the 3D preview's picked record's noise scale (`record`).
+fn card_harness(m: AppModel, record: Option<f32>) -> H {
+    let key = set_views(&m).into_iter().find(|v| v.id == ID).unwrap().key;
+    Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1400.0, 2400.0))
+        .build_ui_state(
+            move |ui, m: &mut AppModel| {
+                let v = set_views(m).into_iter().find(|v| v.key == key).unwrap();
+                sdc_gui::ui::xpmf::card(ui, m, &v, record);
+            },
+            m,
+        )
+}
+
+/// Note IO3: the profile's own `noiseUVScale` (60) wins over the picked record's (48), so Override writes 300 and
+/// 75, and the preview's `ProjectedUVParams3` stays at the captured 0.2 and 0.8 after each click. A profile value
+/// the preview does not take (1e39) leaves the record's: 30 gives 150 and 37.5.
 #[test]
 fn override_keeps_the_previews_tiling_under_the_profiles_noise_scale() {
     use sdc_gui::model::set_preview::{apply_profile, layer_from_block};
-    let params = |b: &Map<String, Json>| {
+    let params = |b: &Map<String, Json>, record: Option<f32>| {
         let mut l = layer_from_block(&Map::new(), None);
+        l.noise_uv_scale = record.unwrap_or(48.0);
         apply_profile(&mut l, b);
         render3d::material::projected_uv_params_3(&l)
     };
-    let d = tempfile::tempdir().unwrap();
-    let mut m = opened(d.path());
-    set_block(&mut m, json!({"noiseUVScale": 60}));
-    let before = params(&block(&m).unwrap());
-    let mut h = tall(m);
-    h.run_steps(4);
-    for key in ["materialUVScale", "detailUVScale"] {
-        h.get_by_role_and_label(Role::Button, &format!("Override {key}"))
-            .click();
+    for (profile, record, want) in [
+        (json!(60), 48.0, (300.0, 75.0)),
+        (json!(1e39), 30.0, (150.0, 37.5)),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = opened(d.path());
+        set_block(&mut m, json!({"noiseUVScale": profile}));
+        let before = params(&block(&m).unwrap(), Some(record));
+        let mut h = card_harness(m, Some(record));
         h.run_steps(4);
+        for (key, w) in [("materialUVScale", want.0), ("detailUVScale", want.1)] {
+            h.get_by_role_and_label(Role::Button, &format!("Override {key}"))
+                .click();
+            h.run_steps(4);
+            let b = block(h.state()).unwrap();
+            assert_eq!(b[key], json!(w), "{b:?}");
+            let after = params(&b, Some(record));
+            for i in 0..4 {
+                assert!((after[i] - before[i]).abs() < 1e-6, "{before:?} {after:?}");
+            }
+        }
+        assert_eq!(&before[..2], &[0.2, 0.8]);
     }
-    let b = block(h.state()).unwrap();
-    assert_eq!(b["materialUVScale"], json!(300.0), "{b:?}");
-    assert_eq!(b["detailUVScale"], json!(75.0), "{b:?}");
-    let after = params(&b);
-    for i in 0..4 {
-        assert!((after[i] - before[i]).abs() < 1e-6, "{before:?} {after:?}");
-    }
-    assert_eq!(&before[..2], &[0.2, 0.8]);
 }
-
 /// Enter in a pattern box adds the pattern.
 #[test]
 fn enter_in_pattern_box_adds() {

@@ -374,6 +374,53 @@ fn an_empty_newest_recovery_leaves_an_older_backup() {
     assert_eq!((next.text.as_str(), &next.chosen), (CRASHED, &backup[0]));
 }
 
+/// Note IO1: a newest recovery that differs from the project only by a retired key is empty once the key is taken out.
+/// It is discarded alone (its key joins the load's one line), so the older backup with a real edit is offered by the
+/// next open and is never deleted.
+#[test]
+fn a_newest_sets_recovery_that_differs_only_by_a_retired_key_leaves_the_older_edit() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc-project.toml");
+    let disk = "[[sets]]\nid = 'landscape/rock01'\nlock_cubemap = true\n";
+    let edit = "[[sets]]\nid = 'landscape/rock01'\nlock_cubemap = true\nroughness_scale = 0.5\n";
+    let only_key = "[[sets]]\nid = 'landscape/rock01'\ncubemap = 'x_e.dds'\n";
+    std::fs::write(&file, disk).unwrap();
+    age(&file, 86_400);
+    crash(&file, edit);
+    let newest = crash(&file, only_key);
+    let m = open(root.clone());
+    let sets = |m: &AppModel| m.sets_doc.as_ref().unwrap().text();
+    assert!(!sets(&m).contains("cubemap"), "{}", sets(&m));
+    assert!(
+        !sets(&m).contains("roughness_scale"),
+        "the older edit is not offered yet"
+    );
+    assert!(
+        !newest.exists(),
+        "the empty newest recovery is discarded alone"
+    );
+    let said: Vec<_> = m
+        .messages
+        .entries()
+        .map(|e| e.text.clone())
+        .filter(|t| t.contains("PGPatcher 2.5.0"))
+        .collect();
+    assert_eq!(
+        said,
+        ["sdc-project.toml: dropped cubemap, lock_cubemap (removed in PGPatcher 2.5.0)"]
+    );
+    drop(m);
+    let again = open(root);
+    assert!(
+        sets(&again).contains("roughness_scale = 0.5"),
+        "{}",
+        sets(&again)
+    );
+    assert!(!sets(&again).contains("cubemap"), "{}", sets(&again));
+    assert!(restore_toast(&again));
+}
+
 /// Review Focus 3: a document that does not parse cannot take the edits; the file is not touched, and the banner
 /// says where they are. Once the file is fixed and reloaded they come back.
 #[test]
