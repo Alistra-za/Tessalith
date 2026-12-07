@@ -1147,7 +1147,7 @@ impl ValueBlock {
         value_grid_source(&self.src).expect("value search sources lie on the value grid")
     }
 
-    /// The band's halves; the value route scores `value_src` and does not read them.
+    /// The band's halves; the value route scores `value_src`, and its re-pick (item 0x10) seeds from these halves.
     fn halves(&self) -> [Rgb; 16] {
         self.src
             .map(|rgb| rgb.map(|v| half::f16::from_f32(v).to_bits()))

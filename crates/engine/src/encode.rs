@@ -648,9 +648,10 @@ pub struct Bc6hProbeOptions {
     /// MaxValue and MaxPeak refine every block with `rrefine`'s per-block search (the kernel's oracle) instead of the
     /// kernel.
     pub rust_refine: bool,
-    /// MaxValue and MaxPeak add the re-pick (items `0x18` and `0x1A`) on every block the production skip keeps
-    /// (`rrefine::bc6h::skips_repick` against the mip's `skip_threshold`, from a first pass over its ISPC bases).
-    /// Only with `rust_refine`: the engine passes the kernel no re-pick flags yet, and an encode asking for it panics.
+    /// MaxValue and MaxPeak run `Bc6hRefineItems::MaxRepick` (items `0x18` and `0x1A`) in the two-pass flow production
+    /// uses for it: a base pass, then the refine with the re-pick on every block the skip keeps
+    /// (`rrefine::bc6h::skips_repick` against the mip's `skip_threshold`). With `rust_refine`, `rrefine`'s re-pick
+    /// reference refines each block under the same flags.
     pub repick: bool,
     /// Sets `EncodeCtx::cancel`, which must be given, at that point of the run.
     pub cancel_at: Option<Bc6hCancelAt>,
@@ -661,6 +662,8 @@ pub struct Bc6hProbeOptions {
 pub enum Bc6hCancelAt {
     /// Once `n` bands have finished their refine.
     AfterBands(usize),
+    /// Once the base pass of a mip that re-picks has finished, before any band refines; never on a mip without one.
+    AfterBasePass,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -709,6 +712,15 @@ impl Bc6hProbe {
             if self.bands_done.fetch_add(1, Ordering::Relaxed) + 1 == n {
                 flag.store(true, Ordering::Relaxed);
             }
+        }
+    }
+
+    /// Called once the base pass of a re-picking mip has finished; raises the cancel flag at `AfterBasePass`.
+    fn base_pass_done(&self) {
+        if let (Some(Bc6hCancelAt::AfterBasePass), Some(flag)) =
+            (self.options.cancel_at, self.cancel.as_ref())
+        {
+            flag.store(true, Ordering::Relaxed);
         }
     }
 }
@@ -798,49 +810,21 @@ fn bc6h_value_block(
     }
 }
 
-/// The re-pick test hook's first pass (plan D8): each block's `natural` on a fresh ISPC base of the padded mip, in
-/// raster order, and the mip's skip threshold. Encodes every base a second time; test hook only.
-#[cfg(feature = "test-hooks")]
-fn bc6h_repick_skips(
-    padded: &[[u16; 4]],
-    (w, h, pw): (u32, u32, u32),
-    level: Bc6hLevel,
-    route: Bc6hRoute,
-    reference: Option<&[[f32; 3]]>,
-    target: Option<IspcTarget>,
-) -> (Vec<Option<f64>>, f64) {
-    let width = pw as usize;
-    let mut bases = vec![0; padded.len()];
-    bases
-        .par_chunks_mut(width * 4)
-        .zip(padded.par_chunks(width * 4))
-        .for_each(|(o, rows)| match target {
-            Some(target) => bc6h_compress_rows_on(rows, pw, 4, o, level, target),
-            None => bc6h_compress_rows(rows, pw, 4, o, level),
-        });
-    let naturals: Vec<Option<f64>> = bases
-        .chunks(width * 4)
-        .zip(padded.chunks(width * 4))
-        .enumerate()
-        .flat_map(|(band, (o, rows))| {
-            o.as_chunks::<16>()
-                .0
-                .iter()
-                .enumerate()
-                .map(move |(x, base)| match route {
-                    Bc6hRoute::MaxValue => rrefine::bc6h::value_natural(
-                        &bc6h_value_block(reference, (w, h), rows, width, band, x),
-                        base,
-                    ),
-                    _ => rrefine::bc6h::hdr_natural(
-                        &bc6h_block(rows, width, 4, x * 4, 0).map(|[r, g, b, _]| [r, g, b]),
-                        base,
-                    ),
-                })
-        })
-        .collect();
-    let threshold = rrefine::bc6h::skip_threshold(naturals.iter().copied());
-    (naturals, threshold)
+/// The refine items production Max runs on MaxValue and MaxPeak mips. `MaxRepick` runs the two-pass flow (plan D8).
+const BC6H_MAX_ITEMS: Bc6hRefineItems = Bc6hRefineItems::Max;
+
+/// Runs `encode` on every band of `bands`, under the profiler's band spans when it is capturing.
+fn for_each_band<I: ParallelIterator>(bands: I, encode: impl Fn(I::Item) + Sync + Send) {
+    match profile::capture() {
+        None => bands.for_each(encode),
+        Some(cap) => {
+            let _join = profile::span(Timing::RowJoin);
+            bands.for_each(|band| {
+                let _band = cap.span(Timing::EncodeBand);
+                encode(band);
+            });
+        }
+    }
 }
 
 fn encode_bc6h_mip(
@@ -883,57 +867,59 @@ fn encode_bc6h_mip(
 
     let width = pw as usize;
     let band_bytes = width * 4;
+    let refining = run_refine && !matches!(route, Bc6hRoute::Ispc(_));
     #[cfg(feature = "test-hooks")]
-    let repick = probe
-        .filter(|p| p.options.repick && run_refine && !matches!(route, Bc6hRoute::Ispc(_)))
-        .map(|p| {
-            assert!(
-                p.options.rust_refine,
-                "Bc6hProbeOptions::repick needs rust_refine: the engine passes the kernel no re-pick flags yet"
-            );
-            bc6h_repick_skips(
-                &padded,
-                (w, h, pw),
-                level,
-                route,
-                reference,
-                p.options.target,
-            )
-        });
-    // shortcut: no Max block re-picks yet; the plan's Part 2 (Tasks 13 and 15) sets these per block.
-    let no_repick = if run_refine && !matches!(route, Bc6hRoute::Ispc(_)) {
-        vec![true; width / 4]
+    let items = if probe.is_some_and(|p| p.options.repick) {
+        Bc6hRefineItems::MaxRepick
     } else {
-        Vec::new()
+        BC6H_MAX_ITEMS
     };
-    let mut out = vec![0; band_bytes * (ph / 4) as usize];
-    let skipped = AtomicBool::new(false);
-    let rows = out
-        .par_chunks_mut(band_bytes)
-        .zip(padded.par_chunks(width * 4))
-        .enumerate()
-        .filter(|_| {
-            let stop = cancelled();
-            if stop {
-                skipped.store(true, Ordering::Relaxed);
-            }
-            !stop
-        });
-    let encode = |(band, (o, rows)): (usize, (&mut [u8], &[[u16; 4]]))| {
+    #[cfg(not(feature = "test-hooks"))]
+    let items = BC6H_MAX_ITEMS;
+    let repick = refining && items == Bc6hRefineItems::MaxRepick;
+    #[cfg(feature = "test-hooks")]
+    let target = probe.and_then(|p| p.options.target);
+    #[cfg(not(feature = "test-hooks"))]
+    let target: Option<IspcTarget> = None;
+
+    let base_band = |o: &mut [u8], rows: &[[u16; 4]]| {
         #[cfg(feature = "test-hooks")]
         let start_ispc = phase_times.map(|_| Instant::now());
-        #[cfg(feature = "test-hooks")]
-        let target = probe.and_then(|p| p.options.target);
-        #[cfg(not(feature = "test-hooks"))]
-        let target: Option<IspcTarget> = None;
         if let Some(target) = target {
             bc6h_compress_rows_on(rows, pw, 4, o, level, target);
         } else {
             bc6h_compress_rows(rows, pw, 4, o, level);
         }
-
         #[cfg(feature = "test-hooks")]
-        let ispc_time = start_ispc.map_or(Duration::ZERO, |start| start.elapsed());
+        if let Some((phases, start)) = phase_times.zip(start_ispc) {
+            phases.lock().unwrap().ispc += start.elapsed();
+        }
+    };
+    // Plan D8's skip input: per block of the band, the base's error per metric term (`None` for a base that does not
+    // unpack or a Wide MaxValue block).
+    let band_naturals = |band: usize, o: &[u8], rows: &[[u16; 4]], naturals: &mut [Option<f64>]| {
+        #[cfg(feature = "test-hooks")]
+        let start = phase_times.map(|_| Instant::now());
+        for (x, (base, natural)) in o.as_chunks::<16>().0.iter().zip(naturals).enumerate() {
+            *natural = match route {
+                Bc6hRoute::MaxValue => rrefine::bc6h::value_natural(
+                    &bc6h_value_block(reference, (w, h), rows, width, band, x),
+                    base,
+                ),
+                _ => rrefine::bc6h::hdr_natural(
+                    &bc6h_block(rows, width, 4, x * 4, 0).map(|[r, g, b, _]| [r, g, b]),
+                    base,
+                ),
+            };
+        }
+        #[cfg(feature = "test-hooks")]
+        if let Some((phases, start)) = phase_times.zip(start) {
+            phases.lock().unwrap().refine += start.elapsed();
+        }
+    };
+    // `o` holds the band's bases on entry. `no_repick[x]`: block `x` of the band skips the re-pick (all true unless
+    // `items` is `MaxRepick`).
+    let refine_band = |band: usize, o: &mut [u8], rows: &[[u16; 4]], no_repick: &[bool]| {
         #[cfg(feature = "test-hooks")]
         if let Some(base) = probe.and_then(|p| p.base.as_ref()) {
             base.lock().unwrap()[band * band_bytes..(band + 1) * band_bytes].copy_from_slice(o);
@@ -941,7 +927,7 @@ fn encode_bc6h_mip(
         #[cfg(feature = "test-hooks")]
         let mut observations = probe
             .and_then(|p| p.blocks.as_ref())
-            .filter(|_| run_refine && !matches!(route, Bc6hRoute::Ispc(_)))
+            .filter(|_| refining)
             .map(|_| Vec::with_capacity(width / 4));
         #[cfg(feature = "test-hooks")]
         let start_refine = phase_times.map(|_| Instant::now());
@@ -953,13 +939,12 @@ fn encode_bc6h_mip(
         let rust_refine = false;
 
         #[cfg(feature = "test-hooks")]
-        let repick_items = |x: usize, sweeps: u32| match &repick {
-            Some((naturals, threshold))
-                if !rrefine::bc6h::skips_repick(naturals[band * (width / 4) + x], *threshold) =>
-            {
+        let repick_items = |x: usize, sweeps: u32| {
+            if no_repick[x] {
+                sweeps
+            } else {
                 rrefine::bc6h::oracle::ITEM_REPICK | sweeps
             }
-            _ => sweeps,
         };
         if run_refine && route == Bc6hRoute::MaxValue {
             let block_rgb = |x: usize| bc6h_value_block(reference, (w, h), rows, width, band, x);
@@ -986,7 +971,7 @@ fn encode_bc6h_mip(
                     *base = refined;
                 }
             } else {
-                refine_value_band(rows, pw, o, block_rgb, &no_repick, target);
+                refine_value_band(rows, pw, o, block_rgb, no_repick, items, target);
             }
         } else if let Some(peak) = peak {
             // The canonical padded halves: the kernel reads the same band as its source.
@@ -999,7 +984,7 @@ fn encode_bc6h_mip(
                 for (x, base) in o.as_chunks_mut::<16>().0.iter_mut().enumerate() {
                     use rrefine::bc6h::oracle::{refine_hdr_block_items, ITEM_JOINT, ITEM_NEIGH};
                     let src = block_rgb(x);
-                    let (bytes, mask, guard_time) = if repick.is_some() {
+                    let (bytes, mask, guard_time) = if repick {
                         let items = repick_items(x, ITEM_NEIGH | ITEM_JOINT);
                         let mask = rrefine::bc6h::unpacks(base).then(|| peak_qmask(&src));
                         (
@@ -1041,11 +1026,11 @@ fn encode_bc6h_mip(
                     tones: rrefine::bc6h::tone_table(),
                     mip_peak: peak,
                     qmask: &qmask,
-                    no_repick: &no_repick,
+                    no_repick,
                 };
                 match target {
-                    Some(t) => bc6h_refine_band_on(rows, pw, o, refine, Bc6hRefineItems::Max, t),
-                    None => bc6h_refine_band(rows, pw, o, refine, Bc6hRefineItems::Max),
+                    Some(t) => bc6h_refine_band_on(rows, pw, o, refine, items, t),
+                    None => bc6h_refine_band(rows, pw, o, refine, items),
                 }
             }
         }
@@ -1054,7 +1039,6 @@ fn encode_bc6h_mip(
         if let Some((phases, start)) = phase_times.zip(start_refine) {
             let elapsed = start.elapsed().saturating_sub(mask_time);
             let mut phases = phases.lock().unwrap();
-            phases.ispc += ispc_time;
             phases.peak_and_mask += mask_time;
             phases.refine += elapsed;
         }
@@ -1070,15 +1054,67 @@ fn encode_bc6h_mip(
             probe.band_done();
         }
     };
-    match profile::capture() {
-        None => rows.for_each(encode),
-        Some(cap) => {
-            let _join = profile::span(Timing::RowJoin);
-            rows.for_each(|row| {
-                let _row = cap.span(Timing::EncodeBand);
-                encode(row);
-            });
+
+    let mut out = vec![0; band_bytes * (ph / 4) as usize];
+    let skipped = AtomicBool::new(false);
+    let go = || {
+        let stop = cancelled();
+        if stop {
+            skipped.store(true, Ordering::Relaxed);
         }
+        !stop
+    };
+    if repick {
+        // Plan D8: the skip threshold needs every base of the mip, so the bases come first, then the refine.
+        let blocks_x = width / 4;
+        let mut naturals = vec![None; out.len() / 16];
+        for_each_band(
+            out.par_chunks_mut(band_bytes)
+                .zip(padded.par_chunks(width * 4))
+                .zip(naturals.par_chunks_mut(blocks_x))
+                .enumerate()
+                .filter(|_| go()),
+            |(band, ((o, rows), naturals))| {
+                base_band(o, rows);
+                band_naturals(band, o, rows, naturals);
+            },
+        );
+        #[cfg(feature = "test-hooks")]
+        if let Some(probe) = probe {
+            probe.base_pass_done();
+        }
+        if skipped.load(Ordering::Relaxed) || cancelled() {
+            return Err(Cancelled);
+        }
+        let threshold = rrefine::bc6h::skip_threshold(naturals.iter().copied());
+        let no_repick: Vec<bool> = naturals
+            .iter()
+            .map(|&natural| rrefine::bc6h::skips_repick(natural, threshold))
+            .collect();
+        for_each_band(
+            out.par_chunks_mut(band_bytes)
+                .zip(padded.par_chunks(width * 4))
+                .zip(no_repick.par_chunks(blocks_x))
+                .enumerate()
+                .filter(|_| go()),
+            |(band, ((o, rows), no_repick))| refine_band(band, o, rows, no_repick),
+        );
+    } else {
+        let no_repick = if refining {
+            vec![true; width / 4]
+        } else {
+            Vec::new()
+        };
+        for_each_band(
+            out.par_chunks_mut(band_bytes)
+                .zip(padded.par_chunks(width * 4))
+                .enumerate()
+                .filter(|_| go()),
+            |(band, (o, rows))| {
+                base_band(o, rows);
+                refine_band(band, o, rows, &no_repick);
+            },
+        );
     }
     if skipped.load(Ordering::Relaxed) || cancelled() {
         Err(Cancelled)
@@ -1096,6 +1132,7 @@ fn refine_value_band(
     out: &mut [u8],
     block_rgb: impl Fn(usize) -> [[f32; 3]; 16],
     no_repick: &[bool],
+    items: Bc6hRefineItems,
     target: Option<IspcTarget>,
 ) {
     let n = width as usize / 4;
@@ -1113,8 +1150,8 @@ fn refine_value_band(
         no_repick,
     };
     match target {
-        Some(t) => bc6h_refine_band_on(rows, width, out, refine, Bc6hRefineItems::Max, t),
-        None => bc6h_refine_band(rows, width, out, refine, Bc6hRefineItems::Max),
+        Some(t) => bc6h_refine_band_on(rows, width, out, refine, items, t),
+        None => bc6h_refine_band(rows, width, out, refine, items),
     }
     // A block off the value grid (Wide) needs the six-limb metric, which stays in Rust (plan ruling BI-C3).
     for (x, base) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
