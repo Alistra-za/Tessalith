@@ -241,7 +241,7 @@ pub fn show(ui: &mut egui::Ui, m: &mut ArchivesModel) {
     apply(ui, m, act);
 }
 
-/// The Browse and extract tab under the bar: the footer, the tree and the file table, or the page's one line.
+/// The Browse and extract tab under the bar: the footer, the tree and the file table, or the block of the page's state.
 fn browse_page(
     ui: &mut egui::Ui,
     m: &mut ArchivesModel,
@@ -287,30 +287,51 @@ const BLOCK_WIDTH: f32 = 440.0;
 /// Space between the block's outline and its content.
 const BLOCK_PAD: i8 = 24;
 
-/// `add` in a centred block with a dashed outline, the page's drop target.
+/// `add` in a block with a dashed outline, the page's drop target: centred across, and down the page while it fits,
+/// else scrolling. The block's height comes from the last frame, so the first frame is placed at the top.
 fn drop_block(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    ui.vertical_centered(|ui| {
-        let frame = egui::Frame::new().inner_margin(egui::Margin::same(BLOCK_PAD));
-        let rect = frame
+    let height_id = ui.scope_id().with("drop-block-height");
+    let (room, last) = (
+        ui.available_height(),
+        ui.data(|d| d.get_temp::<f32>(height_id)).unwrap_or(0.0),
+    );
+    ui.scope(|ui| {
+        ui.spacing_mut().scroll = crate::look::thin_scroll();
+        egui::ScrollArea::vertical()
+            .id_salt("archives-empty")
+            .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.set_width(BLOCK_WIDTH.min(ui.available_width()));
-                ui.vertical_centered(add);
-            })
-            .response
-            .rect;
-        let [lt, rt, rb, lb] = [
-            rect.left_top(),
-            rect.right_top(),
-            rect.right_bottom(),
-            rect.left_bottom(),
-        ];
-        let stroke = egui::Stroke::new(1.5, ui.visuals().weak_text_color());
-        ui.painter().extend(egui::Shape::dashed_line(
-            &[lt, rt, rb, lb, lt],
-            stroke,
-            6.0,
-            5.0,
-        ));
+                ui.add_space(((room - last) / 2.0).max(0.0));
+                let top = ui.cursor().top();
+                ui.vertical_centered(|ui| {
+                    let frame = egui::Frame::new().inner_margin(egui::Margin::same(BLOCK_PAD));
+                    let rect = frame
+                        .show(ui, |ui| {
+                            ui.set_width(BLOCK_WIDTH.min(ui.available_width()));
+                            ui.vertical_centered(add);
+                        })
+                        .response
+                        .rect;
+                    let [lt, rt, rb, lb] = [
+                        rect.left_top(),
+                        rect.right_top(),
+                        rect.right_bottom(),
+                        rect.left_bottom(),
+                    ];
+                    let stroke = egui::Stroke::new(1.5, ui.visuals().weak_text_color());
+                    ui.painter().extend(egui::Shape::dashed_line(
+                        &[lt, rt, rb, lb, lt],
+                        stroke,
+                        6.0,
+                        5.0,
+                    ));
+                });
+                let height = ui.min_rect().bottom() - top;
+                if (height - last).abs() > 0.5 {
+                    ui.data_mut(|d| d.insert_temp(height_id, height));
+                    ui.ctx().request_repaint();
+                }
+            });
     });
 }
 
@@ -326,7 +347,6 @@ fn open_button(ui: &mut egui::Ui, text: &str, picking: bool, act: &mut Option<Ac
 /// No archive yet (Note IN14): the drop target, Open archive…, what the page is for, then the recent archives, each
 /// as the file's name with its folder beside it.
 fn empty_state(ui: &mut egui::Ui, recent: &[RecentRow], picking: bool, act: &mut Option<Act>) {
-    ui.add_space(ui.available_height() * 0.1);
     drop_block(ui, |ui| {
         ui.label(egui::RichText::new(DROP_HEADING).heading());
         ui.add_space(ui.spacing().item_spacing.y);
@@ -359,7 +379,6 @@ fn failed_state(
     picking: bool,
     act: &mut Option<Act>,
 ) {
-    ui.add_space(ui.available_height() * 0.05);
     drop_block(ui, |ui| {
         ui.add(
             egui::Label::new(egui::RichText::new(message).color(ui.visuals().error_fg_color))

@@ -7103,7 +7103,7 @@ fn recent_archives_are_saved_and_capped_at_five() {
         open_in(&mut h, f);
     }
     let want: Vec<PathBuf> = files[1..].iter().rev().cloned().collect();
-    assert_eq!(saved(&path).archives.recent, want);
+    assert_eq!(raw_recent(&path), strs(&want.iter().collect::<Vec<_>>()));
 }
 
 /// Opens `p` in the window and waits for it to land (the app saves the recent list in that frame).
@@ -7325,4 +7325,237 @@ fn no_extract_row_until_an_archive_is_open() {
         |m| matches!(&m.browse, Browse::Failed { message, .. } if !message.is_empty()),
     );
     none(&h, "failed");
+}
+
+// ---- Note IN14, review fixes ----
+
+/// The `[archives].recent` array as the file holds it, not as `GuiSettings::load` reads it (which drops missing files
+/// and cuts to five).
+fn raw_recent(path: &Path) -> Vec<String> {
+    raw_table(path)["archives"]["recent"]
+        .as_array()
+        .expect("[archives].recent is written")
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect()
+}
+
+fn raw_table(path: &Path) -> toml::Table {
+    toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn strs(paths: &[&PathBuf]) -> Vec<String> {
+    paths
+        .iter()
+        .map(|p| p.to_str().unwrap().to_string())
+        .collect()
+}
+
+/// A path that is not Unicode (a lone surrogate), as a file or folder name can be on Windows.
+fn lone_surrogate(dir: &Path, name: &str) -> PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    let mut wide: Vec<u16> = name.encode_utf16().collect();
+    wide.insert(1, 0xD800);
+    dir.join(std::ffi::OsString::from_wide(&wide))
+}
+
+#[test]
+fn a_non_unicode_archive_cannot_erase_the_other_windows_save() {
+    let fx = Fx::new();
+    let good = small_archives(fx.dir.path(), &["good"]).remove(0);
+    let bad = lone_surrogate(fx.dir.path(), "x.bsa");
+    std::fs::write(
+        &bad,
+        build(&[rec(b"meshes", b"x.nif", b"x", false)], true, false, 0x1),
+    )
+    .unwrap();
+    assert!(bad.to_str().is_none(), "premise: the name is not Unicode");
+    let (path, mut wa, mut wb) = two_windows(&fx, &[]);
+    open_in(&mut wa, &good);
+    wa.state_mut().model.settings.archives.exclude = vec!["*.psd".into()];
+    wa.state_mut().model.save_settings();
+    open_in(&mut wb, &bad);
+    let raw = raw_table(&path);
+    assert_eq!(
+        raw["archives"]["exclude"].as_array().unwrap(),
+        &[toml::Value::from("*.psd")],
+        "A's rule survives B's open"
+    );
+    assert_eq!(raw_recent(&path), strs(&[&good]), "A's history survives");
+    assert!(
+        !wb.state().model.settings.archives.recent.contains(&bad),
+        "a path the file cannot hold stays out of the settings"
+    );
+}
+
+#[test]
+fn a_non_unicode_project_folder_cannot_erase_the_other_windows_save() {
+    let fx = Fx::new();
+    let (path, mut wa, mut wb) = two_windows(&fx, &[]);
+    wa.state_mut().model.settings.archives.exclude = vec!["*.psd".into()];
+    wa.state_mut().model.save_settings();
+    let bad = lone_surrogate(fx.dir.path(), "folder");
+    let b = &mut wb.state_mut().model;
+    b.settings.push_recent(bad);
+    b.save_settings();
+    assert_eq!(
+        raw_table(&path)["archives"]["exclude"].as_array().unwrap(),
+        &[toml::Value::from("*.psd")]
+    );
+}
+
+#[test]
+fn a_reopened_archive_leads_even_when_the_other_window_never_saw_it_move() {
+    let fx = Fx::new();
+    let f = small_archives(fx.dir.path(), &["one", "two", "three", "four", "five", "b"]);
+    let full = [&f[0], &f[1], &f[2], &f[3], &f[4]].map(Clone::clone);
+    let (path, mut wa, mut wb) = two_windows(&fx, &full);
+    open_in(&mut wa, &f[4]);
+    assert_eq!(
+        raw_recent(&path),
+        strs(&[&f[4], &f[0], &f[1], &f[2], &f[3]])
+    );
+    open_in(&mut wb, &f[5]);
+    assert_eq!(
+        raw_recent(&path),
+        strs(&[&f[5], &f[4], &f[0], &f[1], &f[2]])
+    );
+}
+
+#[test]
+fn the_empty_page_follows_another_windows_save() {
+    let fx = Fx::new();
+    let a = small_archives(fx.dir.path(), &["opened_elsewhere"]).remove(0);
+    let (_path, mut wa, mut wb) = two_windows(&fx, &[]);
+    wb.state_mut().archives.set_tab(PageTab::Browse);
+    wb.run_steps(3);
+    assert!(wb.query_by_role(Role::Link).is_none(), "premise");
+    open_in(&mut wa, &a);
+    wb.state_mut().model.set_analysis_cache_mb(600);
+    wb.run_steps(3);
+    wb.get_by_role_and_label(Role::Link, "opened_elsewhere.bsa");
+}
+
+#[test]
+fn an_unrelated_save_publishes_a_clean_archive_list() {
+    let fx = Fx::new();
+    let f = small_archives(fx.dir.path(), &["p1", "p2", "p3", "p4", "p5", "p6"]);
+    let (path, _wa, mut wb) = two_windows(&fx, &[]);
+    let quoted: Vec<String> = [&f[0], &f[0], &f[1], &f[2], &f[3], &f[4], &f[5]]
+        .iter()
+        .map(|p| format!("'{}'", p.display()))
+        .collect();
+    std::fs::write(
+        &path,
+        format!("[archives]\nrecent = [{}]\n", quoted.join(", ")),
+    )
+    .unwrap();
+    wb.state_mut().model.set_analysis_cache_mb(600);
+    assert_eq!(
+        raw_recent(&path),
+        strs(&[&f[0], &f[1], &f[2], &f[3], &f[4]]),
+        "no duplicate, five at most, in the file's order"
+    );
+    // A load shows an archive once.
+    std::fs::write(
+        &path,
+        format!("[archives]\nrecent = [{0}, {0}]\n", quoted[0]),
+    )
+    .unwrap();
+    assert_eq!(saved(&path).archives.recent, [f[0].clone()]);
+}
+
+#[test]
+fn the_fifth_recent_link_scrolls_into_reach_in_a_short_window() {
+    let fx = Fx::new();
+    let all = small_archives(fx.dir.path(), &["a1", "a2", "a3", "a4", "a5"]);
+    let mut h = page_with_recent(&all);
+    h.set_size(egui::vec2(1400.0, 240.0));
+    h.run();
+    let page = h.ctx.content_rect();
+    let last = h.get_by_role_and_label(Role::Link, "a5.bsa");
+    assert!(
+        last.rect().bottom() > page.bottom(),
+        "premise: the fifth link is below the window"
+    );
+    last.scroll_to_me();
+    h.run();
+    let last = h.get_by_role_and_label(Role::Link, "a5.bsa");
+    assert!(
+        page.contains_rect(last.rect()),
+        "{:?} in {page:?}",
+        last.rect()
+    );
+    last.click();
+    wait(&mut h, "the archive", done);
+    assert_eq!(open_of(&h).archive.path(), all[4].as_path());
+}
+
+#[test]
+fn the_empty_block_is_centred_vertically_when_it_fits() {
+    let mut h = harness(ArchivesModel::default());
+    h.run();
+    let page = h.ctx.content_rect();
+    let heading = h.get_by_label(DROP_HEADING).rect();
+    let line = h.get_by_label(EMPTY_LINE).rect();
+    let block = heading.union(line);
+    let (above, below) = (block.top() - page.top(), page.bottom() - block.bottom());
+    // The tabs above take room; the block sits in what is left, so the gaps match within a few rows.
+    assert!(above > 20.0 && below > 20.0, "{above} above, {below} below");
+    assert!(
+        (above - below).abs() < 160.0,
+        "{above} above, {below} below"
+    );
+}
+
+#[test]
+fn recent_archives_are_reached_by_tab_with_their_folder_beside() {
+    let fx = Fx::new();
+    let sub = fx.dir.path().join("older");
+    std::fs::create_dir_all(&sub).unwrap();
+    let first = small_archives(fx.dir.path(), &["first"]).remove(0);
+    let second = small_archives(&sub, &["second"]).remove(0);
+    let mut h = page_with_recent(&[first.clone(), second.clone()]);
+    h.run();
+    h.get_by_role_and_label(Role::Button, OPEN_BUTTON).focus();
+    h.run();
+    for want in ["first.bsa", "second.bsa"] {
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+        assert!(
+            h.get_by_role_and_label(Role::Link, want).is_focused(),
+            "Tab did not reach {want}"
+        );
+    }
+    let link = h.get_by_role_and_label(Role::Link, "second.bsa").rect();
+    let folder = h.get_by_label(&sub.to_string_lossy()).rect();
+    assert!(
+        (folder.center().y - link.center().y).abs() < 4.0 && folder.left() >= link.right(),
+        "folder {folder:?} is not beside {link:?}"
+    );
+    h.key_press(Key::Enter);
+    wait(&mut h, "the archive", done);
+    assert_eq!(open_of(&h).archive.path(), second.as_path());
+}
+
+/// An archive that disappears after both windows loaded stays in the file while a merge reads it; only a load drops it.
+#[test]
+fn a_merge_read_keeps_a_vanished_archive_and_a_load_drops_it() {
+    let fx = Fx::new();
+    let f = small_archives(fx.dir.path(), &["stay", "vanish"]);
+    let start = [f[0].clone(), f[1].clone()];
+    let (path, mut wa, mut wb) = two_windows(&fx, &start);
+    std::fs::remove_file(&f[1]).unwrap();
+    wa.state_mut().model.set_analysis_cache_mb(700);
+    wb.state_mut().model.set_analysis_cache_mb(800);
+    assert_eq!(raw_recent(&path), strs(&[&f[0], &f[1]]));
+    assert_eq!(saved(&path).archives.recent, [f[0].clone()]);
+}
+
+#[test]
+fn an_empty_recent_list_is_written_as_an_empty_array() {
+    let fx = Fx::new();
+    let path = fx.dir.path().join("gui.toml");
+    GuiSettings::default().save(&path).unwrap();
+    assert_eq!(raw_recent(&path), Vec::<String>::new());
 }

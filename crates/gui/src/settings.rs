@@ -107,6 +107,18 @@ impl ArchivesSettings {
         self.recent.insert(0, p);
         self.recent.truncate(RECENT_ARCHIVES);
     }
+
+    /// Each archive once, first place kept.
+    fn dedupe_recent(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.recent.retain(|p| seen.insert(p.clone()));
+    }
+
+    /// Each archive once, at most [`RECENT_ARCHIVES`].
+    fn normalize_recent(&mut self) {
+        self.dedupe_recent();
+        self.recent.truncate(RECENT_ARCHIVES);
+    }
 }
 
 /// `%APPDATA%\sdc\gui.toml`.
@@ -141,6 +153,7 @@ impl GuiSettings {
                 Ok(text) => match parse(text) {
                     Ok(mut s) => {
                         // Here and not in `parse`, which the merge's read of the file shares.
+                        s.archives.dedupe_recent();
                         s.archives.recent.retain(|p| p.is_file());
                         s.archives.recent.truncate(RECENT_ARCHIVES);
                         (s, None, Some(engine::publish::sha256_hex(&bytes)))
@@ -149,6 +162,26 @@ impl GuiSettings {
                 },
             },
         }
+    }
+
+    /// What the file can hold. TOML holds Unicode only: a path that is not (a lone surrogate in a folder name) is left
+    /// out rather than failing every save (trace #31), and the merge converts this form too, so it never falls back to
+    /// the window's whole copy because of a path. The archive list is cut to its own rules.
+    fn publishable(&self) -> GuiSettings {
+        let mut s = self.clone();
+        let ok = |p: &PathBuf| p.to_str().is_some();
+        s.recent.retain(ok);
+        s.archives.recent.retain(ok);
+        s.archives.normalize_recent();
+        for p in [
+            &mut s.export_folder,
+            &mut s.last_export_folder,
+            &mut s.meshes.instance,
+            &mut s.meshes.folder,
+        ] {
+            *p = p.take().filter(ok);
+        }
+        s
     }
 
     /// Write the file: a temporary file, then a move bound to one read of it (spec C12), so a file changed since that
@@ -185,21 +218,7 @@ impl GuiSettings {
                 (Some(kept), None)
             }
         };
-        // TOML holds Unicode only: a path that is not (a lone surrogate in a folder name) is left out of the file
-        // rather than failing every save (trace #31).
-        let mut s = self.clone();
-        let ok = |p: &PathBuf| p.to_str().is_some();
-        s.recent.retain(ok);
-        s.archives.recent.retain(ok);
-        for p in [
-            &mut s.export_folder,
-            &mut s.last_export_folder,
-            &mut s.meshes.instance,
-            &mut s.meshes.folder,
-        ] {
-            *p = p.take().filter(ok);
-        }
-        let text = toml::to_string_pretty(&s).map_err(std::io::Error::other)?;
+        let text = toml::to_string_pretty(&self.publishable()).map_err(std::io::Error::other)?;
         let claim = Claim {
             approved_sha256: approved.map(String::as_str),
             ..Claim::default()
@@ -486,12 +505,16 @@ fn merge(
         }
         out
     }
-    let v = |s: &GuiSettings| toml::Table::try_from(s).ok();
+    let v = |s: &GuiSettings| toml::Table::try_from(s.publishable()).ok();
     let mut merged: GuiSettings = table(&v(mine)?, &v(base)?, &v(disk)?, &[])
         .try_into()
         .ok()?;
+    merged.archives.normalize_recent();
     if let Some(p) = promote {
-        merged.archives.push_recent(p.to_path_buf());
+        // An open's save puts the archive on the file's latest list; the windows' three-way rule is for other saves.
+        let mut latest = disk.publishable().archives;
+        latest.push_recent(p.to_path_buf());
+        merged.archives.recent = latest.recent;
     }
     Some(merged)
 }
@@ -592,14 +615,12 @@ mod tests {
             ["b", "a"],
             "only new entries"
         );
-        // A move to the front of an entry the base held.
         let base = list(&["1", "2", "3", "4", "5"]);
         let moved = list(&["3", "1", "2", "4", "5"]);
         assert_eq!(
             order(Some(&moved), Some(&base), Some(&base)),
             ["3", "1", "2", "4", "5"]
         );
-        // The windows' new entries come first (this one's, then the file's), the rest after, cut to five.
         assert_eq!(
             merged(
                 &["1", "2", "3", "4", "5"],

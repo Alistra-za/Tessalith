@@ -94,7 +94,7 @@ The pills *Undecided*, *Warnings*, *Failed* and *Not in a set* show how many tex
 
 ## The Archives view
 
-**Archives**, the third header tab, opens a Skyrim SE archive (`.bsa`, version 105) to see what a mod ships and extract files (**Browse and extract**), and packs a folder of your mod into archives (**Create**). Browsing changes nothing. <!-- D:IL4 -->
+**Archives**, the third header tab, opens a Skyrim SE archive (`.bsa`, version 105) to see what a mod ships and extract files (**Browse and extract**), and packs a folder of your mod into archives (**Create**). Browsing leaves the archive and project untouched. <!-- D:IL4 -->
 
 1. Click **Open archive…**, one of the last five listed, or drop a `.bsa` on the window. <!-- D:IN14 -->
 2. The facts line: name, files, size, **LZ4** or **not compressed**; hover **Details** for flags. <!-- D:IN9 -->
@@ -107,7 +107,7 @@ The files go to the path after **to**: `<archive name> extracted` beside the arc
 
 ### Reading the result
 
-![An extract's result: six files written, one not written (another entry has the same path).](../img/gui/GUI-Main-Window/archives-result.png)
+![An extract's result: six files written, one not written.](../img/gui/GUI-Main-Window/archives-result.png)
 
 The result is a band in the facts line's row: a dot (green done, amber with files left out, red failed or cancelled), one sentence, **Open folder**, a details toggle (**Show 3 files**) and an **x** that clears it. Details open over the table. While a job runs, a progress bar with **Cancel** takes its place. <!-- D:IN7 -->
 

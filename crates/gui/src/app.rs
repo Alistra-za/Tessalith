@@ -626,12 +626,17 @@ impl eframe::App for SdcApp {
             .page_shown(crate::ui::header::archives_view_active(&ctx));
         self.archives.poll();
         // Note IN14: saved in whichever view the open lands, as the rules are on a Create.
-        if let Some(opened) = self.archives.take_recent_push() {
+        // A path the file cannot hold is not remembered: it would send every later merge down its fallback.
+        if let Some(opened) = self
+            .archives
+            .take_recent_push()
+            .filter(|p| p.to_str().is_some())
+        {
             self.model.settings.archives.push_recent(opened.clone());
             self.model.save_settings_promoting(Some(&opened));
-            self.archives
-                .set_recent(&self.model.settings.archives.recent);
         }
+        self.archives
+            .set_recent(&self.model.settings.archives.recent);
         // The archive job that held a close has ended: the ordinary close runs again, so an unsaved edit, an export
         // or a Pack still asks.
         if self.archives.take_close_ready() && self.model.request_close() {
