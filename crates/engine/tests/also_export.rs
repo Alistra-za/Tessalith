@@ -2129,3 +2129,58 @@ fn a_marked_bc1_diffuse_keeps_its_request_in_the_also_copy() {
         assert_eq!(rec.raw["profile"]["format_requested"], "bc3");
     }
 }
+
+/// Note IP2: a BC5 PBR `_n` does not hand its format to the Vanilla `_n`. The export writes the PBR `_n` as BC5
+/// UNORM and the Vanilla `_n` as BC7 UNORM with the bytes (specular alpha included) it has without the override.
+#[test]
+fn a_bc5_pbr_n_leaves_the_vanilla_n_bc7_with_its_specular_alpha() {
+    use engine::dds::{read_dds, DdsPixelFormat};
+    let van_n = |overrides: &[&str]| {
+        let (_d, m, loc) = project(steel);
+        let mut r = request(&m, &loc.join("Mod PBR"));
+        r.overrides
+            .extend(overrides.iter().map(|s| parse_set(s).unwrap()));
+        let s = also(r, &spec(&loc, &[AlsoTarget::Vanilla])).0.unwrap();
+        assert!(
+            s.error.is_none() && s.phases.iter().all(|(_, b)| b.failed == 0),
+            "{s:#?}"
+        );
+        let pbr = std::fs::read(loc.join("Mod PBR/textures/pbr/arm/steel_n.dds")).unwrap();
+        let van = std::fs::read(loc.join("Mod Vanilla/textures/arm/steel_n.dds")).unwrap();
+        (pbr, van)
+    };
+    let (own, base) = van_n(&[]);
+    assert_eq!(
+        read_dds(&own).unwrap().format,
+        DdsPixelFormat::Bc7 { srgb: false }
+    );
+    let (own, van) = van_n(&["file:**/steel_n.png.format=bc5"]);
+    assert_eq!(read_dds(&own).unwrap().format, DdsPixelFormat::Bc5);
+    assert_eq!(
+        read_dds(&van).unwrap().format,
+        DdsPixelFormat::Bc7 { srgb: false }
+    );
+    assert_eq!(
+        van, base,
+        "the specular alpha and every byte are the preset's"
+    );
+}
+
+/// Note IP2 (T1-R2-02): a format aimed at the Vanilla output's own folded path (the PBR source does not match it) is
+/// the destination's choice, so an acknowledged BC5 is written there.
+#[test]
+fn a_format_aimed_at_the_vanilla_n_alone_is_written() {
+    use engine::dds::{read_dds, DdsPixelFormat};
+    let (_d, m, loc) = project(steel);
+    let mut r = request(&m, &loc.join("Mod PBR"));
+    r.overrides
+        .push(parse_set("file:textures/arm/steel_n.png.format=bc5").unwrap());
+    r.allow.extend([
+        engine::codes::Code::FmtBc5Normal,
+        engine::codes::Code::LossAlphaData,
+    ]);
+    let s = also(r, &spec(&loc, &[AlsoTarget::Vanilla])).0.unwrap();
+    assert!(s.error.is_none(), "{s:#?}");
+    let van = std::fs::read(loc.join("Mod Vanilla/textures/arm/steel_n.dds")).unwrap();
+    assert_eq!(read_dds(&van).unwrap().format, DdsPixelFormat::Bc5);
+}

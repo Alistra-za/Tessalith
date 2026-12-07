@@ -713,6 +713,7 @@ fn a_grass_stack_on_an_opaque_albedo_keeps_its_spec_alpha() {
     let c = DeriveCandidate {
         set_key: "k".into(),
         input,
+        inherits: None,
         job: job.clone(),
         notes: vec![],
         resized: None,
@@ -1721,6 +1722,106 @@ fn an_own_plain_normal_feeds_the_also_legacy_n() {
     );
 }
 
+/// Note IP2 (agent ruling): a per-file `format = "bc5"` on a TruePBR set's `_n` is the `pbr_normal`'s, not its Also ->
+/// Vanilla `legacy_n`'s (a `normal`, which BC5 would block and which stores the specular in alpha). The twin takes the
+/// preset's format; only the format the type forbids is dropped. The RED is the `legacy_n` status assertion.
+#[test]
+fn a_bc5_pbr_n_does_not_hand_its_format_to_the_legacy_n() {
+    for via_files in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let inputs = d.path().join("in");
+        steel(&inputs, "textures/pbr/arm", Some([128, 0, 255, 255]), false);
+        let tweak = |r: &mut BatchRequest, _: Option<&mut DeriveRequest>| {
+            if !via_files {
+                r.overrides = vec![parse_set("file:**/steel_n.png.format=bc5").unwrap()];
+            }
+        };
+        if via_files {
+            std::fs::write(
+                inputs.join("sdc.toml"),
+                "[files.\"textures/pbr/arm/steel_n.png\"]\nformat = \"bc5\"\n",
+            )
+            .unwrap();
+        }
+        let mut r = request(&inputs, &d.path().join("pbr"), Target::Cs);
+        tweak(&mut r, None);
+        let (cs, _) = plan(r);
+        let own = out_job(&cs, "textures/pbr/arm/steel_n.dds").expect("the pbr _n");
+        assert_eq!(
+            (own.profile.subtype, own.profile.format),
+            (Subtype::PbrNormal, Format::Bc5),
+            "files {via_files}: {:?}",
+            own.warnings
+        );
+        let (p, _) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), tweak);
+        let twin = out_job(&p, "textures/arm/steel_n.dds").expect("the legacy_n");
+        assert_eq!(twin.profile.subtype, Subtype::Normal, "files {via_files}");
+        assert_eq!(
+            (twin.profile.format, twin.status.clone()),
+            (Format::Bc7, JobStatus::Ready),
+            "files {via_files}: {:?}",
+            twin.warnings
+        );
+        assert!(!has(twin, Code::FmtBc5Normal), "{:?}", twin.warnings);
+    }
+}
+
+/// Note IP2 (T1-02): only a format inherited from a source of another type is dropped. An explicitly typed plain
+/// `normal` supplying the `legacy_n` is the same type, so its acknowledged BC5 is written as before. The RED is the
+/// format assertion.
+#[test]
+fn a_same_type_normals_acknowledged_bc5_reaches_the_legacy_n() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in");
+    steel(&inputs, "textures/pbr/arm", Some([128, 0, 255, 255]), false);
+    let tweak = |r: &mut BatchRequest, _: Option<&mut DeriveRequest>| {
+        r.overrides = vec![
+            parse_set("file:**/steel_n.png.subtype=normal").unwrap(),
+            parse_set("file:**/steel_n.png.format=bc5").unwrap(),
+        ];
+        r.allow.extend([Code::FmtBc5Normal, Code::LossAlphaData]);
+    };
+    let (p, _) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), tweak);
+    let twin = out_job(&p, "textures/arm/steel_n.dds").expect("the legacy_n");
+    assert_eq!(twin.profile.subtype, Subtype::Normal);
+    assert_eq!(twin.profile.format, Format::Bc5, "{:?}", twin.warnings);
+    assert!(has(twin, Code::FmtBc5Normal), "acknowledged, so still said");
+}
+
+/// A 16-bit opaque `steel.png`, so a PBR albedo may be BC6H.
+fn steel_albedo_16(inputs: &Path) {
+    let p = inputs.join("textures/pbr/arm/steel.png");
+    image::ImageBuffer::from_pixel(16, 16, image::Rgb::<u16>([40000, 30000, 20000]))
+        .save(p)
+        .unwrap();
+}
+
+/// Note IP2 (T1-05): the format a derived diffuse drops comes with its tag when the fallback format cannot take it.
+/// A BC6H `n/a` PBR albedo gives the Vanilla diffuse the preset's BC7, not BC7 with `n/a`. The RED is the status.
+#[test]
+fn a_dropped_bc6h_takes_its_na_tag_with_it() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in");
+    steel(&inputs, "textures/pbr/arm", Some([128, 0, 255, 255]), false);
+    steel_albedo_16(&inputs);
+    std::fs::write(
+        inputs.join("sdc.toml"),
+        "[files.\"textures/pbr/arm/steel.png\"]\nformat = \"bc6h_uf16\"\ncolor.tag = \"n/a\"\n",
+    )
+    .unwrap();
+    let (cs, _) = plan(request(&inputs, &d.path().join("pbr"), Target::Cs));
+    let own = out_job(&cs, "textures/pbr/arm/steel.dds").expect("the albedo");
+    assert_eq!(own.profile.format, Format::Bc6hUf16, "{:?}", own.warnings);
+    let (p, _) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), no_tweak);
+    let diffuse = out_job(&p, "textures/arm/steel.dds").expect("the derived diffuse");
+    assert_eq!(
+        (diffuse.profile.format, diffuse.status.clone()),
+        (Format::Bc7, JobStatus::Ready),
+        "{:?}",
+        diffuse.warnings
+    );
+}
+
 /// N-8 (Note JS4): with a `pbr_normal` and a plain normal in one PBR set, `legacy_n` reads the `pbr_normal` whichever
 /// sorts first. Before the role widens only the `pbr_normal` fills `_n`, so this passes then too (a pin).
 #[test]
@@ -1808,4 +1909,33 @@ fn a_derived_diffuse_requested_as_bc3_with_remove_writes_marked_bc1() {
     );
     let dds = read_dds(&std::fs::read(out.join(key)).unwrap()).unwrap();
     assert_eq!(dds.format, engine::dds::DdsPixelFormat::Bc1 { srgb: false });
+}
+
+/// Note IP2 (T1-R2-02): a `color.tag` that matches only the derived output's own folded path is the destination's
+/// own choice, even beside an inherited BC6H format dropped from the source: it keeps its CFG-INVALID.
+#[test]
+fn a_tag_aimed_at_the_vanilla_output_alone_keeps_its_diagnostic() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in");
+    steel(&inputs, "textures/pbr/arm", Some([128, 0, 255, 255]), false);
+    steel_albedo_16(&inputs);
+    std::fs::write(
+        inputs.join("sdc.toml"),
+        "[files.\"textures/pbr/arm/steel.png\"]\nformat = \"bc6h_uf16\"\ncolor.tag = \"n/a\"\n",
+    )
+    .unwrap();
+    let tweak = |r: &mut BatchRequest, d: Option<&mut DeriveRequest>| {
+        if d.is_some() {
+            r.overrides = vec![parse_set("file:textures/arm/steel.png.color.tag=n/a").unwrap()];
+        }
+    };
+    let (p, _) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), tweak);
+    let diffuse = out_job(&p, "textures/arm/steel.dds").expect("the derived diffuse");
+    assert_eq!(
+        diffuse.profile.format,
+        Format::Bc7,
+        "{:?}",
+        diffuse.warnings
+    );
+    assert!(has(diffuse, Code::CfgInvalid), "{:?}", diffuse.warnings);
 }

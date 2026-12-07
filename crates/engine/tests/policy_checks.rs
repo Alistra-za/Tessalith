@@ -90,6 +90,68 @@ fn run_info(
     )
 }
 
+/// `run` for a file of a set whose shader pick is `shader` (what pass 2 gives `ResolveCtx::shaders`).
+fn run_picked(
+    shader: engine::shader::Shader,
+    game: &str,
+    img: Rgba32F,
+    sets_cli: &[&str],
+    allow: &[Code],
+) -> ResolvedJob {
+    let reg = PresetRegistry::builtin().unwrap();
+    let overrides: Vec<_> = sets_cli.iter().map(|s| parse_set(s).unwrap()).collect();
+    let allow: BTreeSet<Code> = allow.iter().copied().collect();
+    let shaders = std::collections::BTreeMap::from([(
+        "k".to_string(),
+        engine::shader::ShaderPick {
+            shader,
+            provenance: engine::shader::ShaderOrigin::Set,
+            wanted: None,
+        },
+    )]);
+    let ctx = ResolveCtx {
+        target: Target::Cs,
+        registry: &reg,
+        preset: default_preset_for(Target::Cs),
+        user_config: None,
+        project_config: None,
+        overrides: &overrides,
+        accept: AcceptSuggestions::High,
+        allow: &allow,
+        files: &NO_FILE_SCOPES,
+        shaders: &shaders,
+        mesh_alpha: &NO_MESH_ALPHA,
+    };
+    let name = game.rsplit('/').next().unwrap();
+    let f = InputFile {
+        path: name.into(),
+        rel: name.into(),
+        game_path: game.into(),
+        output: PathBuf::from(name).with_extension("dds"),
+        kind: InputKind::Image,
+        real_rel: None,
+    };
+    let set = TextureSet {
+        key: "k".into(),
+        members: vec![0],
+        suffixes: ["n".to_string()].into_iter().collect(),
+        shared_skin: false,
+        shares: vec![],
+    };
+    let a = analyse(&img, &RGBA8);
+    resolve_file(
+        &ctx,
+        &FileFacts {
+            input: &f,
+            suffix: Some("n"),
+            alias: None,
+            set: &set,
+            analysis: &a,
+            info: &RGBA8,
+        },
+    )
+}
+
 fn codes(j: &ResolvedJob) -> Vec<Code> {
     j.warnings.iter().map(|w| w.code).collect()
 }
@@ -141,6 +203,128 @@ fn bc5_on_normal_blocks_unless_allowed() {
     );
     assert_eq!(j.status, JobStatus::Ready);
     assert!(codes(&j).contains(&Code::FmtBc5Normal));
+}
+
+/// Note IP1: Community Shaders rebuilds a `pbr_normal`'s Z when it samples blue 0, so BC5 passes there (the RED is the
+/// first assertion). Every other XY-only pair on a `pbr_normal`, and BC5 on any other normal type, still blocks.
+#[test]
+fn bc5_on_a_pbr_normal_passes_and_every_other_xy_only_pair_still_blocks() {
+    use engine::shader::Shader::Pbr;
+    let fmt = |st: &str, format: &str| {
+        run_picked(
+            Pbr,
+            "textures/a/x_n.png",
+            opaque(),
+            &[
+                &format!("subtype={st}"),
+                &format!("format={format}"),
+                "color.tag=unorm",
+            ],
+            &[],
+        )
+    };
+    let j = fmt("pbr_normal", "bc5");
+    assert_eq!(j.profile.format, Format::Bc5);
+    assert!(!codes(&j).contains(&Code::FmtBc5Normal), "{:?}", j.warnings);
+    assert_eq!(j.status, JobStatus::Ready, "{:?}", j.warnings);
+    for (st, format) in [
+        ("pbr_normal", "bc4"),
+        ("pbr_normal", "r8"),
+        ("pbr_normal", "rg8"),
+        ("normal", "bc5"),
+        ("landscape_normal", "bc5"),
+        ("coat_normal", "bc5"),
+    ] {
+        let j = fmt(st, format);
+        assert_eq!(j.profile.format.id(), format, "{st}");
+        assert_eq!(
+            j.status,
+            JobStatus::Blocked {
+                codes: vec![Code::FmtBc5Normal]
+            },
+            "{st} {format}: {:?}",
+            j.warnings
+        );
+    }
+}
+
+/// Note IP1 (agent ruling): CS rebuilds Z only under `TRUE_PBR`, and an Advanced Skin set's `_n` is a `pbr_normal`
+/// that CS shades without it, so BC5 there blocks. Without a shader pick (nothing known) the type's own rule holds.
+#[test]
+fn bc5_on_an_advanced_skin_normal_still_blocks() {
+    use engine::shader::Shader;
+    for (shader, blocked) in [
+        (Shader::AdvancedSkin, true),
+        (Shader::Default, true),
+        (Shader::Pbr, false),
+        (Shader::PbrGrass, false),
+        (Shader::PbrLandscape, false),
+    ] {
+        let j = run_picked(
+            shader,
+            "textures/a/x_n.png",
+            opaque(),
+            &["subtype=pbr_normal", "format=bc5", "color.tag=unorm"],
+            &[],
+        );
+        assert_eq!(
+            codes(&j).contains(&Code::FmtBc5Normal),
+            blocked,
+            "{shader:?}: {:?}",
+            j.warnings
+        );
+    }
+    let j = run(
+        Target::Cs,
+        "textures/a/x_n.png",
+        Some("n"),
+        &["n"],
+        opaque(),
+        &["subtype=pbr_normal", "format=bc5", "color.tag=unorm"],
+        &[],
+    );
+    assert!(!codes(&j).contains(&Code::FmtBc5Normal), "{:?}", j.warnings);
+}
+
+/// Note IP4: BC5 stores no alpha. A `pbr_normal`'s dropped alpha is silent (P25), so an inferred or explicit `remove`
+/// raises nothing; an explicit `data` the format cannot keep is LOSS-ALPHA-DATA (the RED is the second assertion).
+#[test]
+fn a_bc5_pbr_normal_loses_an_explicit_data_alpha_with_a_code() {
+    use engine::shader::Shader::Pbr;
+    let alpha = |sets: &[&str]| {
+        let mut all = vec!["subtype=pbr_normal", "format=bc5", "color.tag=unorm"];
+        all.extend_from_slice(sets);
+        run_picked(
+            Pbr,
+            "textures/a/x_n.png",
+            alpha_codes(&[10, 120, 250]),
+            &all,
+            &[],
+        )
+    };
+    for sets in [&[][..], &["alpha.policy=remove"][..]] {
+        let j = alpha(sets);
+        assert!(
+            !codes(&j).contains(&Code::LossAlphaData),
+            "{:?}",
+            j.warnings
+        );
+        assert_eq!(j.status, JobStatus::Ready, "{sets:?}: {:?}", j.warnings);
+    }
+    let j = alpha(&["alpha.policy=data"]);
+    assert!(codes(&j).contains(&Code::LossAlphaData), "{:?}", j.warnings);
+    let j = run_picked(
+        engine::shader::Shader::Pbr,
+        "textures/a/x_n.png",
+        alpha_codes(&[10, 120, 250]),
+        &["subtype=pbr_normal", "format=bc7", "alpha.policy=data"],
+        &[],
+    );
+    assert!(
+        !codes(&j).contains(&Code::LossAlphaData),
+        "{:?}",
+        j.warnings
+    );
 }
 
 #[test]

@@ -122,7 +122,7 @@ One row per type: the first column is the id `sdc.toml` and the command line use
 | `cubemap` | Cubemap | Color | BC7 (BC1 for `vanilla_metal` and `room`) | UNORM | remove | yes | See [Cubemaps](Cubemaps.md). BC1, BC3, BC7, RGBA8 or RGB8 only. |
 | `normal` | Normal map | Normal | BC7 | UNORM | data | yes | Alpha often holds specular. See [Variance and gloss bake](Texture-Packing.md#variance-and-gloss-bake). |
 | `landscape_normal` | Landscape normal | Normal | BC7 | UNORM | data | yes | |
-| `pbr_normal` | PBR normal | Normal | BC7 | UNORM | remove | `normal` | `cs` only. The default drops specular alpha silently. Pick **Data** on the Alpha row to keep it. For shared normals, see [Sharing specular alpha](GUI-Sets-Column.md#sharing-specular-alpha). <!-- D:JS8 --> |
+| `pbr_normal` | PBR normal | Normal | BC7 | UNORM | remove | `normal` | `cs` only. The default drops specular alpha silently. Pick **Data** on the Alpha row to keep it; with BC5 it is blocked when the source alpha varies ([`LOSS-ALPHA-DATA`](Diagnostic-Codes.md)). For shared normals, see [Sharing specular alpha](GUI-Sets-Column.md#sharing-specular-alpha). <!-- D:JS8 --> |
 | `detail_normal` | Detail normal | Normal | BC7 | UNORM | data | yes | A landscape set's detail normal ([Detail names](#detail-names)). |
 | `msn` | Model-space normal | Normal | BC7 | UNORM | remove | yes | Pick the baker with [`channels.msn_source`](Project-Config-Fields.md#channels) (*Baked in* in the GUI). |
 | `coat_normal` | PBR coat normal | Normal | BC7 | UNORM | data | no | `cs` only. Coat roughness in alpha. |
@@ -197,7 +197,7 @@ Skyrim reads DirectX normals. A file named only `_normal`, `_nrm` or `_norm` doe
 
 ### Formats and mips
 
-- **Use XYZ storage for a base normal.** Skyrim reads Z from blue. BC5, RG8, BC4 and R8 discard Z and alpha, so `FMT-BC5-NORMAL` blocks conversion until acknowledged. The Advanced Skin loader accepts BC5 for [`skin_detail`](#detail-names).
+- **Use XYZ storage for a base normal.** Skyrim reads Z from blue. BC5, RG8, BC4 and R8 discard Z and alpha, so `FMT-BC5-NORMAL` blocks conversion until acknowledged. The Advanced Skin loader accepts BC5 for [`skin_detail`](#detail-names). Under `cs` a PBR set's `pbr_normal` may be BC5, which only Community Shaders builds with PR 3385 (its `dev` branch from 2026-12-07) read; older CS renders it dark. The presets keep BC7. <!-- D:IP1 -->
 - **Normal mips default to unit length.** For deliberately short normals, see [Normal length by output](Project-Config-Fields.md#normal-length-by-output). A set can bake the spread of normal directions into its [roughness mips](Texture-Packing.md#variance-and-gloss-bake).
 
 ### Model-space normals (MSN)
@@ -246,7 +246,7 @@ The three detail spellings all mean the set's detail normal. What the file becom
 | `cutout_blend` | Both. | Coverage preserved. |
 | `data` | Alpha is data (specular, height, a mask). | A plain channel. |
 
-Throwing away varying alpha by accident is blocked (`LOSS-ALPHA-DATA`), unless you chose `remove` yourself or the file is a `pbr_normal`.
+Throwing away varying alpha by accident is blocked (`LOSS-ALPHA-DATA`), unless you chose `remove` yourself or the file is a `pbr_normal` (a BC5 `pbr_normal` set to **Data** with varying alpha is blocked: [`LOSS-ALPHA-DATA`](Diagnostic-Codes.md)).
 
 ### BC1 and 1-bit alpha
 

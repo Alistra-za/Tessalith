@@ -5,7 +5,7 @@ use engine::codes::{Code, Severity};
 use engine::config::*;
 use engine::events::*;
 use engine::overrides::parse_set;
-use engine::policy::{AcceptSuggestions, ResolvedJob};
+use engine::policy::{AcceptSuggestions, JobStatus, ResolvedJob};
 use engine::sets::SetEdit;
 use image::{ImageBuffer, Luma, Rgb, Rgba};
 use std::path::Path;
@@ -867,8 +867,24 @@ fn a_blocked_bc5_n_still_bakes_from_its_source() {
     let d = tempfile::tempdir().unwrap();
     normal(d.path(), "textures/pbr/iron_n.png", 64, 64);
     rough(d.path(), "textures/pbr/iron_rmaos.png", 64, 64);
-    let (p, _) = plan(req(d.path(), &["file:**/iron_n.png.format=bc5"]));
+    let (p, _) = plan(req(d.path(), &["file:**/iron_n.png.format=bc4"]));
     assert!(codes(job(&p, "iron_n.png")).contains(&Code::FmtBc5Normal));
+    assert!(job(&p, "iron_rmaos.png").bake.is_some());
+}
+
+/// Note IP: BC5 is allowed for a `pbr_normal` in a PBR set (the RED is the first assertion), and the bake still reads
+/// the `_n` source whatever the `_n` is written as (R9).
+#[test]
+fn a_bc5_pbr_n_is_ready_and_still_bakes_from_its_source() {
+    let d = tempfile::tempdir().unwrap();
+    normal(d.path(), "textures/pbr/iron_n.png", 64, 64);
+    rough(d.path(), "textures/pbr/iron_rmaos.png", 64, 64);
+    let (p, _) = plan(req(d.path(), &["file:**/iron_n.png.format=bc5"]));
+    let n = job(&p, "iron_n.png");
+    assert_eq!(n.profile.subtype, Subtype::PbrNormal);
+    assert_eq!(n.profile.format, Format::Bc5);
+    assert!(!codes(n).contains(&Code::FmtBc5Normal), "{:?}", n.warnings);
+    assert_eq!(n.status, JobStatus::Ready, "{:?}", n.warnings);
     assert!(job(&p, "iron_rmaos.png").bake.is_some());
 }
 
@@ -1417,4 +1433,102 @@ fn a_pbr_normals_varying_alpha_is_dropped_without_a_message() {
     assert!(control[0][3].abs_diff(0) <= 2 && control.last().unwrap()[3].abs_diff(252) <= 2);
     // BC7 Remove permits 254 when exact_opaque is off.
     assert!(written("iron_n.dds").iter().all(|p| p[3] >= 254));
+}
+
+/// A PBR lender `02/cloak` with an opaque BC5 `_n`, and a borrower `07/cloak` read under `shader`; the lender's `_n`.
+fn bc5_lent_to(shader: engine::shader::Shader) -> Vec<Code> {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = req(d.path(), &["file:**/02/cloak_n.png.format=bc5"]);
+    let (lender, borrower) = ("textures/pbr/02/cloak", "textures/pbr/07/cloak");
+    normal(d.path(), &format!("{lender}_n.png"), 64, 64);
+    gray(d.path(), &format!("{lender}_d.png"), 100);
+    gray(d.path(), &format!("{borrower}_d.png"), 100);
+    r.set_shaders
+        .insert(lender.into(), engine::shader::Shader::Pbr);
+    r.set_shaders.insert(borrower.into(), shader);
+    r.borrowed_normal.insert(borrower.into(), lender.into());
+    let (p, _) = plan(r);
+    let n = job(&p, "02/cloak_n.png");
+    assert_eq!(n.profile.subtype, Subtype::PbrNormal, "{:?}", n.warnings);
+    assert_eq!(n.profile.format, Format::Bc5);
+    codes(n)
+}
+
+/// Note IP2 (T1-01): a borrower reads the lender's finished `_n` under its own shader, so BC5 needs every reader to
+/// rebuild Z. A non-PBR borrower keeps FMT-BC5-NORMAL on the lender's `_n`; a PBR borrower does not.
+#[test]
+fn a_bc5_pbr_n_lent_to_a_non_pbr_set_still_blocks() {
+    use engine::shader::Shader;
+    for shader in [Shader::AdvancedSkin, Shader::Default] {
+        assert!(
+            bc5_lent_to(shader).contains(&Code::FmtBc5Normal),
+            "{shader:?}"
+        );
+    }
+    let ok = bc5_lent_to(Shader::Pbr);
+    assert!(!ok.contains(&Code::FmtBc5Normal), "{ok:?}");
+}
+
+/// Note IP2 (T1-02): a format set on a generated `_rfaos`'s own key is that output's, so the skin loader's refusal is
+/// still reported for it (a packed output is a recipe job too, but inherits no source's setting).
+#[test]
+fn a_packed_rfaos_keeps_its_own_invalid_format_and_says_so() {
+    let d = tempfile::tempdir().unwrap();
+    normal(d.path(), "textures/actors/skin/b_n.png", 64, 64);
+    gray(d.path(), "textures/actors/skin/b_roughness.png", 120);
+    gray(d.path(), "textures/actors/skin/b_fuzz.png", 30);
+    std::fs::write(
+        d.path().join("in/sdc.toml"),
+        format!("{B_RFAOS}[files.\"textures/actors/skin/b_rfaos\"]\nformat = \"bc5\"\n"),
+    )
+    .unwrap();
+    let (p, _) = plan(req(d.path(), &[]));
+    let b = p
+        .jobs
+        .iter()
+        .find(|j| j.pack.is_some())
+        .expect("a packed rfaos");
+    assert_eq!(b.profile.format, Format::Bc5, "{:?}", b.warnings);
+    assert!(
+        codes(b).contains(&Code::FmtCsSkinLoader),
+        "{:?}",
+        b.warnings
+    );
+}
+
+/// Note IP2 (T1-R2-01): a borrower never changes the lender's resolve. Lent to an Eye set (which retypes a
+/// `pbr_normal` to `msn`), the lender keeps its type, its BC5 profile and every warning of the unshared run, and gains
+/// FMT-BC5-NORMAL. The RED is the type.
+#[test]
+fn a_borrower_that_retypes_the_n_leaves_the_lenders_resolve_alone() {
+    use engine::shader::Shader;
+    let run = |share: bool| {
+        let d = tempfile::tempdir().unwrap();
+        let mut r = req(
+            d.path(),
+            &["subtype:pbr_normal.format=bc5", "subtype:msn.format=bc7"],
+        );
+        let (lender, borrower) = ("textures/pbr/02/cloak", "textures/pbr/07/cloak");
+        normal(d.path(), &format!("{lender}_n.png"), 64, 64);
+        gray(d.path(), &format!("{lender}_d.png"), 100);
+        gray(d.path(), &format!("{borrower}_d.png"), 100);
+        r.set_shaders.insert(lender.into(), Shader::Pbr);
+        r.set_shaders.insert(borrower.into(), Shader::Eye);
+        if share {
+            r.borrowed_normal.insert(borrower.into(), lender.into());
+        }
+        let (p, _) = plan(r);
+        let n = job(&p, "02/cloak_n.png");
+        let mut c = codes(n);
+        c.sort();
+        (n.profile.subtype, n.profile.format, c)
+    };
+    let (st, f, mut control) = run(false);
+    assert_eq!((st, f), (Subtype::PbrNormal, Format::Bc5));
+    assert!(!control.contains(&Code::FmtBc5Normal));
+    let (st, f, shared) = run(true);
+    assert_eq!((st, f), (Subtype::PbrNormal, Format::Bc5));
+    control.push(Code::FmtBc5Normal);
+    control.sort();
+    assert_eq!(shared, control);
 }
