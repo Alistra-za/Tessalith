@@ -5827,37 +5827,40 @@ impl AppModel {
                 continue;
             }
             let held = self.held_recovery.remove(&path);
-            let Some(rec) = recovery_text_held(&path, held) else {
-                continue;
-            };
-            // The sets document (index 1) compares without the retired keys: a recovery that differs from the cleaned
-            // document by them alone is empty, and goes alone like any equal one (older backups stay offered).
-            let stripped = (i == 1)
-                .then(|| crate::sets_doc::strip_removed_keys_in_text(&rec.text))
-                .flatten();
-            let kind = match &stripped {
-                Some((clean, _)) => rec.kind_of(clean, &path, Some(&doc_text)),
-                None => rec.kind(&path, Some(&doc_text)),
-            };
-            if let Some((_, keys)) = &stripped {
-                if kind == Recovery::Empty {
-                    if let Some(s) = self.sets_doc.as_mut() {
-                        s.add_dropped_keys(keys);
-                    }
-                } else {
-                    recovered_keys.clone_from(keys);
-                }
-            }
-            match kind {
-                Recovery::Pending(t) => *slot = Some((t, rec)),
-                // FS-C105: only the empty one goes; older backups the user never saw stay.
-                Recovery::Empty => {
-                    // FS-C111: a file kept under another name, or an index left as it was, is named in the log.
-                    for note in discard_chosen(&rec) {
-                        self.messages.log(messages::Severity::Warning, note);
+            let mut next = recovery_text_held(&path, held);
+            // An empty recovery goes alone (FS-C105), and discovery runs again so the next older one is offered in this
+            // load: a Save before the next open removes every indexed recovery, unseen ones included.
+            while let Some(rec) = next.take() {
+                // The sets document (index 1) compares without the retired keys: a recovery that differs from the
+                // cleaned document by them alone is empty like an equal one (Note IO1).
+                let stripped = (i == 1)
+                    .then(|| crate::sets_doc::strip_removed_keys_in_text(&rec.text))
+                    .flatten();
+                let kind = match &stripped {
+                    Some((clean, _)) => rec.kind_of(clean, &path, Some(&doc_text)),
+                    None => rec.kind(&path, Some(&doc_text)),
+                };
+                if let Some((_, keys)) = &stripped {
+                    if kind == Recovery::Empty {
+                        if let Some(s) = self.sets_doc.as_mut() {
+                            s.add_dropped_keys(keys);
+                        }
+                    } else {
+                        recovered_keys.clone_from(keys);
                     }
                 }
-                Recovery::None => {}
+                match kind {
+                    Recovery::Pending(t) => *slot = Some((t, rec)),
+                    Recovery::Empty => {
+                        // FS-C111: a file kept under another name, or an index left as it was, is named in the log.
+                        for note in discard_chosen(&rec) {
+                            self.messages.log(messages::Severity::Warning, note);
+                        }
+                        // A file that could not be removed stays recorded and would be found again: stop there.
+                        next = recovery_text_held(&path, held).filter(|n| n.chosen != rec.chosen);
+                    }
+                    Recovery::None => {}
+                }
             }
         }
         if found.iter().all(Option::is_none) {
