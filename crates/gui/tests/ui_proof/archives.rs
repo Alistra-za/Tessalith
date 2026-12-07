@@ -241,7 +241,10 @@ fn the_hostile_archive_lists_every_refusal_with_its_reason() {
     assert!(out.join("textures").join("ok.dds").is_file());
     // `textures\..\..\up\evil2.txt` would land here, one level above `out`.
     assert!(!out.parent().unwrap().join("up").exists());
-    // The rows are in the result's details, closed until the band's toggle opens them.
+    // The rows are in the result's details, closed until the band's toggle opens them. The window is short, so the
+    // details (at most 40 % of the page) cannot hold all 15 rows.
+    j.h.set_size(eframe::egui::vec2(1100.0, 460.0));
+    j.h.run();
     j.play(&[r#"{"op":"click","at":{"label":"Show 15 files"}}"#]);
     j.h.run();
     j.h.get_by_label_contains(
@@ -269,6 +272,10 @@ fn the_hostile_archive_lists_every_refusal_with_its_reason() {
             .filter_map(|n| text(&n))
             .collect()
     };
+    assert!(
+        !drawn(&j.h).contains(&last),
+        "premise: the last refusal is out of view before any scroll: {last}"
+    );
     for _ in 0..60 {
         if drawn(&j.h).contains(&last) {
             break;

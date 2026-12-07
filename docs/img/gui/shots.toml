@@ -200,6 +200,24 @@ page = "GUI-Main-Window"
 scenario = "archives_create"
 used_by = ["GUI-Main-Window.md"]
 
+[[shot]]
+id = "archives-created"
+page = "GUI-Main-Window"
+scenario = "archives_created"
+used_by = ["GUI-Main-Window.md"]
+
+[[shot]]
+id = "archives-empty"
+page = "GUI-Main-Window"
+scenario = "archives_empty"
+used_by = ["GUI-Main-Window.md"]
+
+[[shot]]
+id = "archives-replace"
+page = "GUI-Main-Window"
+scenario = "archives_replace"
+used_by = ["GUI-Main-Window.md"]
+
 [[exempt]]
 what = "3D set preview content"
 page = "Previews"
