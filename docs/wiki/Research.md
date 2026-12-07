@@ -25,7 +25,7 @@ For modders who ask why Tessalith picked a format, encoder or filter. One bullet
 
 ## Why this format and tag?
 
-- **BC7 keeps the blue channel.** Skyrim reads Z from blue on a base `_n`. BC5 drops both Z and specular alpha. Benchmarks that rebuild Z from BC5 measure a different shader path. See [Formats and mips](Texture-Types.md#formats-and-mips).
+- **BC7 keeps the blue channel.** Skyrim reads Z from blue on a base `_n`. BC5 drops both Z and specular alpha, and only a TruePBR shader that rebuilds Z can read it. Benchmarks that rebuild Z from BC5 measure a different shader path. See [Formats and mips](Texture-Types.md#formats-and-mips).
 - **`_SRGB` only for TruePBR colour under `cs`.** Vanilla diffuse stores gamma-encoded colour in UNORM files, and an `_SRGB` tag darkens it in vanilla shaders, CS non-PBR paths and LOD. TruePBR expects albedo tagged `_SRGB`. `_SRGB` under a `lod` path is flagged ([the rule](Texture-Types.md#srgb-or-unorm)).
 - **BC1 alpha is opt-in.** On cutouts it lost anti-aliased edges and visible RGB quality against BC7, so the compact presets use BC1 only for colour without alpha.
 - **Small BC7 textures keep their format.** Full chains from 16 to 128 px ran in game without a crash (spike S2), so there's no fallback.
