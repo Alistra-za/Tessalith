@@ -45,6 +45,12 @@ pub struct Versions {
     /// The route suffixes a `bc7e_fixes` tag ends with: `nm` (per-block direction weights), `pdm` (a packed data map)
     /// and `std` (Note NL).
     pub bc7e_fixes_routes: [&'static str; 3],
+    /// Today's full name of the Max BC6H in-range route (MaxValue), `fork-bc6h-rN-ir`, or `None` when it is not named.
+    /// Each route's name moves on its own, when that route's output changes (Note NN).
+    pub bc6h_max_ir: Option<&'static str>,
+    /// Today's full name of the Max BC6H HDR route (MaxPeak), `fork-bc6h-rN-hdr`, or `None` when it is not named
+    /// (Note NN).
+    pub bc6h_max_hdr: Option<&'static str>,
     /// The sdc patches of rgbcx (BC4 palette rounded to nearest, M6 Track D; BC4 block search; BC1 dual; BC3 alpha guard cutoff in `mode_flag` bits 8..15; BC1 1-bit alpha; BC1 perceptual weights), which `bcenc` ports; README-VENDOR.md. The C++ left the build after commit e2423519; the name stays, as the manifest tag's.
     pub rgbcx_patch: Option<&'static str>,
 }
@@ -60,6 +66,8 @@ pub fn versions() -> Versions {
         bc7e_patch: Some("0001-exact-opaque-alpha"),
         bc7e_fixes: Some("bc7e-r1"),
         bc7e_fixes_routes: ["nm", "pdm", "std"],
+        bc6h_max_ir: None,
+        bc6h_max_hdr: None,
     }
 }
 

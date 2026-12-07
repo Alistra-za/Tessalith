@@ -456,6 +456,13 @@
     },
     "EncoderVersions": {
       "properties": {
+        "bc6h_max": {
+          "description": "The Max BC6H routes this output's mips took, `+`-joined in the order in-range then HDR (`fork-bc6h-r1-ir`,\n`fork-bc6h-r1-hdr`), each compared by name with today's name of its route; read only on a BC6H record written at\nMax (Note NN). A Max BC6H record without it reads as an older encode once either route is named.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "bc7e_fixes": {
           "description": "The bc7e kernel's identity and the route this output took, `bc7e-r1-<nm|pdm|std>` (Note NL4), compared on BC7\nonly. A BC7 record with no `bc7e-r1-` name (none, or a 3.3 `0005-bc7e-fixes@sha256:…`) reads as an older encode.",
           "type": [
