@@ -703,7 +703,8 @@ fn xpmf_values_copy_within_bounds_and_each_profile_keeps_its_own() {
             ROCK,
             block(
                 json!({"shelterFade": 32, "shelterRandomness": 500, "editorIds": ["Rock*"],
-                "name": "rock", "diffuseTexture": "textures\\r.dds", "pbr": false}),
+                "name": "rock", "diffuseTexture": "textures\\r.dds", "pbr": false,
+                "materialUVScale": 80, "detailUVScale": 0}),
             ),
         );
         s.set_xpmf(
@@ -721,14 +722,16 @@ fn xpmf_values_copy_within_bounds_and_each_profile_keeps_its_own() {
         .collect();
     assert_eq!(
         xpmf,
-        ["shelterFade"],
-        "neither the out-of-range number nor pbr"
+        ["materialUVScale", "shelterFade"],
+        "the tile size inside its bounds copies; neither the out-of-range numbers (shelterRandomness 500, detailUVScale 0) nor pbr"
     );
     m.apply_copy_set_json("rock", false, &[LEAF.to_string()], &rows);
     idle(&mut m);
     let leaf = entry(&m, LEAF).unwrap();
     let p = profile(&m, &leaf).unwrap_or_else(|e| panic!("leaf's profile is refused: {e}"));
     assert_eq!(p["shelterFade"].as_f64(), Some(32.0));
+    assert_eq!(p["materialUVScale"].as_f64(), Some(80.0));
+    assert!(p.get("detailUVScale").is_none());
     assert_eq!(p["editorIds"], json!(["Leaf*"]));
     assert_eq!(p["name"], json!("leaf"));
     assert_eq!(p["diffuseTexture"], json!("textures\\l.dds"));

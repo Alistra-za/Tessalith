@@ -47,6 +47,10 @@ pub struct ProjectedLayer {
     pub falloff_scale: f32,
     pub falloff_bias: f32,
     pub noise_uv_scale: f32,
+    /// XPMF's `materialUVScale` and `detailUVScale`: world units per tile of the projected diffuse and normal map and
+    /// of the detail normal. `None`: the game's ratio to the noise (the captured `ProjectedUVParams3`).
+    pub material_uv_scale: Option<f32>,
+    pub detail_uv_scale: Option<f32>,
     pub colour: [f32; 3],
     pub base_color_scale: [f32; 3],
     pub roughness: f32,
@@ -87,8 +91,23 @@ pub fn write_projected(w: &mut CbWriter, l: &ProjectedLayer, pbr: bool, model: &
         "ProjectedUVParams2",
         &[l.colour[0], l.colour[1], l.colour[2], 1.0],
     );
-    // Diffuse/normal tiling 0.2, detail tiling 0.8, projected normals on.
-    w.set("ProjectedUVParams3", &[0.2, 0.8, 0.0, 1.0]);
+    // Diffuse/normal tiling 0.2, detail tiling 0.8 (captured), projected normals on; XPMF's tile sizes replace the
+    // first two as `ProjectedTextures::tilesPerNoiseTile` does, in f32: `1 / (size * noise frequency)`, kept only when
+    // finite and above 0.
+    let tiles = |size: Option<f32>, captured: f32| {
+        size.map(|s| 1.0f32 / (s * inv_noise))
+            .filter(|t| t.is_finite() && *t > 0.0)
+            .unwrap_or(captured)
+    };
+    w.set(
+        "ProjectedUVParams3",
+        &[
+            tiles(l.material_uv_scale, 0.2),
+            tiles(l.detail_uv_scale, 0.8),
+            0.0,
+            1.0,
+        ],
+    );
     // Rows 0-1: the captured matrix (they feed TexCoord0.zw, unused on the triplanar path). Row 2: the VS turns it
     // into World3x3 · row, and the model's row 2 makes that s²·world up for any rotation (Note GZ2).
     let up = &model[2];

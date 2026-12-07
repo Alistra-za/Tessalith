@@ -63,6 +63,61 @@ fn apply_profile_overrides_coverage() {
     }
 }
 
+/// Note IO3: the profile's tile sizes reach the layer when they are usable; an unusable, null or absent one leaves it
+/// unset (the renderer then keeps the game's ratio to the noise).
+#[test]
+fn apply_profile_takes_the_two_tile_sizes() {
+    let tiles = |l: &ProjectedLayer| (l.material_uv_scale, l.detail_uv_scale);
+    assert_eq!(tiles(&layer()), (None, None));
+    let mut l = layer();
+    let doc = json!({"materialUVScale": 80, "detailUVScale": 20.5})
+        .as_object()
+        .unwrap()
+        .clone();
+    apply_profile(&mut l, &doc);
+    assert_eq!(tiles(&l), (Some(80.0), Some(20.5)));
+    let only_m = json!({"materialUVScale": 80}).as_object().unwrap().clone();
+    let mut l = layer();
+    apply_profile(&mut l, &only_m);
+    assert_eq!(tiles(&l), (Some(80.0), None));
+    for bad in [
+        json!({"materialUVScale": 0, "detailUVScale": -1}),
+        json!({"materialUVScale": null, "detailUVScale": "x"}),
+        json!({"materialUVScale": 1e39}),
+    ] {
+        let mut l = layer();
+        apply_profile(&mut l, bad.as_object().unwrap());
+        assert_eq!(l, layer(), "{bad}");
+    }
+}
+
+/// Note IO3: a live edit of either tile size reaches the viewport's layer on the next frame, and Reset takes it back.
+#[test]
+fn a_live_edit_of_the_tile_sizes_reaches_the_layer_and_reset_clears_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut m, mut s) = opened(dir.path(), None);
+    m.set_xpmf_on(ID, true);
+    s.set_mato_layer(true);
+    run(&mut s, &m);
+    let tiles = |s: &SetPreview| {
+        let l = s.v3.projected().expect("a layer");
+        (l.material_uv_scale, l.detail_uv_scale)
+    };
+    assert_eq!(tiles(&s), (None, None));
+    m.set_xpmf_value(ID, "materialUVScale", Some(json!(80)));
+    run(&mut s, &m);
+    assert_eq!(tiles(&s), (Some(80.0), None));
+    m.set_xpmf_value(ID, "detailUVScale", Some(json!(20)));
+    run(&mut s, &m);
+    assert_eq!(tiles(&s), (Some(80.0), Some(20.0)));
+    m.set_xpmf_value(ID, "materialUVScale", None);
+    run(&mut s, &m);
+    assert_eq!(tiles(&s), (None, Some(20.0)));
+    m.set_xpmf_value(ID, "detailUVScale", None);
+    run(&mut s, &m);
+    assert_eq!(tiles(&s), (None, None));
+}
+
 /// `support::pbr_opened` (rock01 is a PBR Landscape set) with a noise map and a detail normal, a Mato block and
 /// the preview following the set.
 fn opened(dir: &Path, db: Option<PathBuf>) -> (AppModel, SetPreview) {

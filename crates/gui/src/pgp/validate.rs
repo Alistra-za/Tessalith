@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 /// PGPatcher's complex material schema (tag 2.3.1, with the `disabled` key; Note GE9), vendored byte for byte.
 pub const CM_SCHEMA_JSON: &str = include_str!("../../assets/complex_material.schema.json");
 
-/// XPMF's profile schema (0.8.1, commit 8078e1f; Note GI), vendored byte for byte.
+/// XPMF's profile schema (0.9.0, commit 348df5b9a; Notes GI, IO), vendored byte for byte.
 pub const XPMF_SCHEMA_JSON: &str = include_str!("../../assets/xpmf_profile.schema.json");
 
 pub const KEYWORDS: &[&str] = &[

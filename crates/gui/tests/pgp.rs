@@ -144,6 +144,15 @@ fn the_embedded_pgpatcher_schemas_are_the_2_5_0_blobs() {
     );
 }
 
+/// Note IO3: the embedded XPMF profile schema is upstream's `schema/profile.schema.json` at 0.9.0 (commit 348df5b9a).
+#[test]
+fn the_embedded_xpmf_schema_is_the_0_9_0_blob() {
+    assert_eq!(
+        git_blob_id(XPMF_SCHEMA_JSON.as_bytes()),
+        "b273360701e25a134da61ac0e716b4c7fbfb3e44"
+    );
+}
+
 /// Note IO1: PGPatcher 2.5.0 rejects `cubemap` and `lock_cubemap`; a document supplied as it is fails and names the
 /// key's path, while `match5` and `slot5` stay valid.
 #[test]

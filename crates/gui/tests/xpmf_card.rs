@@ -384,6 +384,32 @@ fn controls_are_named_by_their_key() {
     );
 }
 
+/// Note IO3: XPMF 0.9.0's `materialUVScale` and `detailUVScale` are rows with Override and a Reset; Override starts
+/// from what the game's default tiling gives for the noise scale (twice it, and it divided by 1.2).
+#[test]
+fn material_and_detail_uv_scales_override_and_reset() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    set_block(&mut m, json!({}));
+    let mut h = tall(m);
+    h.run_steps(4);
+    assert!(has(&h, "Material UV scale") && has(&h, "Detail UV scale"));
+    h.get_by_role_and_label(Role::Button, "Override materialUVScale")
+        .click();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "Override detailUVScale")
+        .click();
+    h.run_steps(4);
+    let b = block(h.state()).unwrap();
+    assert_eq!(b["materialUVScale"], json!(96.0), "{b:?}");
+    assert_eq!(b["detailUVScale"], json!(40.0), "{b:?}");
+    h.get_by_role_and_label(Role::Button, "Reset materialUVScale")
+        .click();
+    h.run_steps(4);
+    let b = block(h.state()).unwrap();
+    assert!(!b.contains_key("materialUVScale") && b.contains_key("detailUVScale"));
+}
+
 /// Enter in a pattern box adds the pattern.
 #[test]
 fn enter_in_pattern_box_adds() {

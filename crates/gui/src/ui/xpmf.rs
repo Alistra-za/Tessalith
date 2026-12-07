@@ -237,15 +237,22 @@ fn range(kind: FieldKind) -> Option<std::ops::RangeInclusive<f64>> {
 }
 
 /// M8: where Override starts. `noiseUVScale` takes the picked record's value, else vanilla's usual 48 (vanilla runs
-/// 20 to 1500, so 1 would be a long drag away); the other keys take XPMF's numeric default where it has one, else 1.
+/// 20 to 1500, so 1 would be a long drag away), and the two tile sizes follow it (Note IO3); the other keys take XPMF's numeric default where it has one, else 1.
 /// Always inside the range.
 fn override_start(
     f: &Field,
     noise_uv: Option<f32>,
     r: &Option<std::ops::RangeInclusive<f64>>,
 ) -> f64 {
+    let noise = noise_uv.map_or(48.0, f64::from);
+    // The schema's own figures for the game's default tiling (0.5 and 1.2 times the noise frequency), so Override
+    // starts where the preview already is.
     let start = if f.key == "noiseUVScale" {
-        noise_uv.map_or(48.0, f64::from)
+        noise
+    } else if f.key == "materialUVScale" {
+        noise * 2.0
+    } else if f.key == "detailUVScale" {
+        (noise / 1.2 * 100.0).round() / 100.0
     } else {
         f.default.and_then(|d| d.parse().ok()).unwrap_or(1.0)
     };
@@ -539,6 +546,17 @@ mod tests {
             64.0
         );
         assert_eq!(override_start(field("falloffScale"), None, &None), 1.0);
+    }
+
+    /// Note IO3: the tile sizes start where the game's default tiling puts them (schema text: twice the noise scale
+    /// for the diffuse and normal, the noise scale over 1.2 for the detail normal), so Override changes nothing visible.
+    #[test]
+    fn tile_size_overrides_start_at_the_games_default_ratio() {
+        let (m, d) = (field("materialUVScale"), field("detailUVScale"));
+        assert_eq!(override_start(m, None, &super::range(m.kind)), 96.0);
+        assert_eq!(override_start(m, Some(60.0), &super::range(m.kind)), 120.0);
+        assert_eq!(override_start(d, None, &super::range(d.kind)), 40.0);
+        assert_eq!(override_start(d, Some(60.0), &super::range(d.kind)), 50.0);
     }
 
     /// M8: a key with no finite maximum drags in proportion to its value; a bounded one in 256 steps.
