@@ -111,7 +111,7 @@ The files go to the path after **to**: `<archive name> extracted` beside the arc
 
 ![An extract's result: six files written, one not written.](../img/gui/GUI-Main-Window/archives-result.png)
 
-The result is a band in the row under **Extract**: a dot (green done, amber with files left out, red failed or cancelled), a sentence (files **already there**, **not written**), **Open folder**, a details toggle (**Show 1 file**) that opens them over the table, and an **x** that clears it. A running job shows a progress bar in that row; **Cancel** at its right end stops before the next [batch](CLI-Reference.md#sdc-bsa-extract), and written files stay. <!-- D:IN7 -->
+The result is a band in the row under **Extract**: a dot (green, amber with files left out, red failed or cancelled), a sentence (**already there**, **not written**), **Open folder**, a details toggle (**Show 1 file**), an **x**. A job shows a progress bar there; **Cancel** stops before the next [batch](CLI-Reference.md#sdc-bsa-extract), written files stay. <!-- D:IN7 -->
 
 **Not written** lists each file kept off your disk and why: an unsafe name, two entries for one path, a link or folder in the way, a different file there ([the CLI's rules](CLI-Reference.md#sdc-bsa-extract) are the same).
 
@@ -122,7 +122,7 @@ A next job replaces the result; files listed for **Overwrite** hold the next ext
 ### Creating archives
 
 1. **Mod folder:** click **Choose…**, drop the folder on the window or use **Use the open project's export folder**. A line under it counts the files. <!-- D:IM2,IN16,IN17 -->
-2. **Output:** **Name** must be ASCII (it names every archive and plugin). **Name** and **Destination** follow the folder until you edit them; a second folder then keeps what you typed and says so. <!-- D:IK2,IM2 --> A line under **Output**, or the **Will write** column in a wide window, shows `<Name>.bsa` in the destination and, past the size limit, `<Name> - Textures.bsa`, `<Name>1.bsa` and so on, with a plugin for each numbered set; the next line counts what is left out. The tick writes `<Name>.esp` too. Click **Create archives**; both tabs show progress and **Cancel**. <!-- D:IN15,IN18 -->
+2. **Output:** **Name** must be ASCII (it names every archive and plugin). **Name** and **Destination** follow the folder until you edit them; a second folder then keeps what you typed and says so. <!-- D:IK2,IM2 --> A line under **Output** (the **Will write** column when wide) shows `<Name>.bsa` in the destination and, past the limit, `<Name> - Textures.bsa`, `<Name>1.bsa` and so on, a plugin per numbered set; the next counts files left out. The tick asks for `<Name>.esp`; one Tessalith did not write is kept with a warning. Click **Create archives**; both tabs show progress and **Cancel**. Closing the window mid-Create asks **Stop and close** or **Keep going**. <!-- D:IN15,IN18 -->
 3. **Options**, folded to one line: **Split archives at** in GB (2 at most; a file too big for an **empty** archive stops the run and names a size that fits), **LZ4** or **Not compressed** ([which folders stay uncompressed](CLI-Reference.md#sdc-bsa-create)), and the pattern boxes. <!-- D:IM6 -->
 
 ![The Create tab with a folder and patterns chosen.](../img/gui/GUI-Main-Window/archives-create.png)

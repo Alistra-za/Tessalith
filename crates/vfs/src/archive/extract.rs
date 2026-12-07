@@ -1050,8 +1050,8 @@ struct Blocked {
 
 impl Blocked {
     /// The reason. Two entries whose stored names fold to one name are the archive holding that name twice, and the row
-    /// names the earlier one; two different names on one destination are a physical alias (a Windows short name), which
-    /// has no earlier name to give.
+    /// names the earlier one; two different names on one destination are a physical alias (a Windows short name), and the
+    /// message omits the earlier spelling: the folded names differ, so `Why::SamePath` would claim a duplicate that is not one.
     fn why(&self, archive: &Archive, item: usize) -> Why {
         let first = archive.stored_name(self.first);
         match self.kind {

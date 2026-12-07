@@ -465,9 +465,14 @@ fn wiki(name: &str) -> &str {
 }
 
 /// The instant whose local date and time read `civil` (`YYYY-MM-DD HH:MM`) on this machine, so the picture shows the
-/// same text in every time zone.
+/// same text in every time zone. The search is centred on that clock time in UTC: every zone from UTC-12 to UTC+14 reads
+/// it at some instant within 14 hours of that, so the window of 18 hours holds it. `civil` must be 2023-11-14 14:13.
 fn at_local(civil: &str) -> std::time::SystemTime {
-    let base = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    assert_eq!(
+        civil, "2023-11-14 14:13",
+        "the search is centred on this time"
+    );
+    let base = std::time::UNIX_EPOCH + Duration::from_secs(1_699_971_180);
     (-18 * 60..=18 * 60)
         .map(|m: i64| {
             if m < 0 {
@@ -495,7 +500,7 @@ fn painted_texts(h: &H) -> Vec<String> {
 /// The harness for the Create shots: the Archives view on its Create tab with the StoneWork folder set by hand (a name
 /// only, so no walk starts) and the survey it would have counted, so the counts read the same on every machine. With
 /// `ran`, the form is what the run of `stonework_options(true)` started from: the loader tick on, a split cap that
-/// makes the textures archive separate, and no picked file (a start clears the picks).
+/// makes the textures archive separate, no picked file (a start clears the picks) and no file directly in the folder.
 fn create_tab(options_open: bool, ran: bool) -> H {
     use sdc_gui::model::archives::{CreateDraft, PageTab};
     let mut h = harness(AppModel::new(settings(), None, support::session()));
@@ -531,7 +536,7 @@ fn create_tab(options_open: bool, ran: bool) -> H {
     };
     a.set_survey(vfs::archive::Survey {
         eligible: 186,
-        at_root: 1,
+        at_root: usize::from(!ran),
         by_pattern: 14,
         picked: usize::from(!ran),
         top_folders: vec![
@@ -561,7 +566,11 @@ fn stonework_options(ran: bool) -> vfs::archive::CreateOptions {
         loader_plugin: ran,
         exclude: vec!["*.psd".into(), "source\\**".into()],
         exclude_except: vec!["source\\keep.txt".into()],
-        exclude_files: vec!["textures\\architecture\\stone\\wall_test.dds".into()],
+        exclude_files: if ran {
+            Vec::new()
+        } else {
+            vec!["textures\\architecture\\stone\\wall_test.dds".into()]
+        },
     }
 }
 
@@ -929,14 +938,16 @@ fn archives_created(_dir: &Path) -> Frame {
                 ..PackReport::default()
             },
             replaced: Vec::new(),
-            left_out: LeftOut::default(),
+            left_out: LeftOut {
+                by_pattern: 14,
+                picked: 0,
+            },
         }),
     );
     let (mark, headline) = a.result_headline().expect("a result shows");
     assert_eq!(mark, Mark::Done, "nothing is left out of the result");
     assert_eq!(headline, CREATED_HEADLINE);
     settle(&mut h, 6);
-    // The form shows what the run started from.
     h.get_by_label("14 files left out by your patterns");
     assert!(
         h.query_by_label_contains("left out by hand").is_none(),
@@ -1059,7 +1070,6 @@ fn archives_replace(_dir: &Path) -> Frame {
     );
     settle(&mut h, 6);
     h.get_by_label("D:\\Mods\\StoneWork packed already holds 2 archives");
-    // The wiki's caption with the question's count in place of N.
     let replace = h
         .get_by_role_and_label(Role::Button, &wiki("Replace N archives").replace('N', "2"))
         .rect();
