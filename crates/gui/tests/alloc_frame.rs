@@ -403,6 +403,85 @@ fn a_settled_wide_create_result_stays_within_its_allocation_budget() {
     );
 }
 
+/// The replace question with 300 archives (T20B-05): a settled frame builds only the rows on screen.
+#[test]
+fn a_settled_replace_question_with_many_rows_stays_within_its_allocation_budget() {
+    use sdc_gui::{
+        model::archives::{CreateDraft, PageTab},
+        model::AppModel,
+        settings::GuiSettings,
+    };
+    use vfs::archive::{CreateOptions, Fate, ForeignFile, ForeignWhy, Mode, Seen};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut h = app_harness::plain_harness(AppModel::placeholder(GuiSettings::default()));
+    sdc_gui::ui::header::set_archives_view(&h.ctx, true);
+    app_harness::quiet(&mut h);
+    let dest = tmp.path().join("Mod packed");
+    let a = &mut h.state_mut().archives;
+    a.set_tab(PageTab::Create);
+    a.create = CreateDraft {
+        input: Some(tmp.path().join("Mod")),
+        name: "Mod".into(),
+        dest: Some(dest.clone()),
+        ..CreateDraft::default()
+    };
+    let files = (0..300)
+        .map(|i| ForeignFile {
+            fate: Some(Fate::ReplacedOrRemoved),
+            name: format!("Mod{i}.bsa"),
+            path: dest.join(format!("Mod{i}.bsa")),
+            seen: Some(Seen {
+                len: 4096,
+                modified: Some(
+                    std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
+                ),
+            }),
+            why: ForeignWhy::NotOurs,
+            also_listed_by: vec!["pack-other.json".into()],
+        })
+        .collect();
+    a.show_question_for_tests(
+        CreateOptions {
+            input: tmp.path().join("Mod"),
+            name: "Mod".into(),
+            dest,
+            max_size: 2_000_000_000,
+            mode: Mode::Lz4,
+            loader_plugin: false,
+            exclude: Vec::new(),
+            exclude_except: Vec::new(),
+            exclude_files: Vec::new(),
+        },
+        files,
+    );
+    app_harness::quiet(&mut h);
+    assert!(
+        h.query_by_label_contains("Mod0.bsa").is_some()
+            && h.query_by_label_contains("Mod299.bsa").is_none(),
+        "the first rows are drawn and the last are not, so the frame would not measure the list"
+    );
+    let calls: Vec<u64> = (0..5)
+        .map(|_| {
+            let ((), calls, _) = counted(|| {
+                h.step();
+            });
+            calls
+        })
+        .collect();
+    let largest = *calls.iter().max().unwrap();
+    eprintln!("settled replace question (300 rows): calls {calls:?}, largest {largest} calls");
+    assert!(
+        largest <= QUESTION_FRAME_CALLS,
+        "a settled replace question made {largest} allocation calls, budget {QUESTION_FRAME_CALLS}"
+    );
+}
+
+// Measured 2026-12-07, 5 frames: 1195 calls in each (the panel with its visible rows and the dimmed form). 1195 * 1.10 =
+// 1315, rounded up to two significant figures.
+const QUESTION_FRAME_CALLS: u64 = 1_400;
+
 // Measured 2026-12-06, 5 frames: 646 calls in each. 646 * 1.10 = 711, rounded up to two significant figures.
 const CREATE_RESULT_FRAME_CALLS: u64 = 720;
 

@@ -2455,3 +2455,6 @@ ARCHIVED (wording before the edit; superseded in part by Note IN19, 2026-12-06)
 
 ARCHIVED (wording before the edit; superseded in part by Note IN18, 2026-12-06)
 - **IN18 Create beside its archives (rec 9, Create half).** On a Create page at least 760 + 360 px wide the form keeps its 760 px and a second column shows "Will write" (`{Name}.bsa in {destination}`, with the loader tick the `{Name}.esp` line that says a plugin Tessalith did not write is kept, and one line on the archives that follow past the size limit, each numbered set with its own plugin that is kept when it is not Tessalith's) until a Create's details show; then the column holds the warnings, one card per archive (name, size, files, flags and **Open**, which shows it in Browse), the plugins, replaced and removed files, the saving line and the loose files. Narrower, the single column stays with IN15's output line, which the wide layout does not draw. The column's lines are built when the Name or Destination changes, and the cards' text when the result lands.
+
+ARCHIVED (wording before the edit; superseded in part by Note IN16, 2026-12-06)
+-

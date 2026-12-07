@@ -1836,6 +1836,9 @@ pub struct ArchivesModel {
     pick_generation: u64,
     /// Counts the questions this page has been asked.
     question_serial: u64,
+    /// A modal layer (the palette, the shortcut sheet or a dialog) is open above the page, so the replace question
+    /// reads no key.
+    modal_above: bool,
     job_rx: Option<Receiver<JobMsg>>,
     /// Joined when the result arrives (its last statement sends it), so a close never cuts the worker short.
     worker: Option<JoinHandle<()>>,
@@ -2288,6 +2291,46 @@ impl ArchivesModel {
         changed
     }
 
+    /// Shows `new` as the running Create's question, formatted once here; false when no Create runs.
+    fn land_question(&mut self, mut new: Question) -> bool {
+        let Job::Creating {
+            question, options, ..
+        } = &mut self.job
+        else {
+            return false;
+        };
+        self.question_serial += 1;
+        new.serial = self.question_serial;
+        new.rows = new.files.iter().map(question_row_of).collect();
+        new.can_replace = new.files.iter().all(|f| file_facts(f, true).1);
+        let n = plural(new.files.len(), "archive", "archives");
+        new.replace_caption = format!("Replace {n}");
+        new.headline = format!("{} already holds {n}", options.dest.display());
+        *question = Some(new);
+        true
+    }
+
+    /// Tests: a running Create (never started) that asks about `files`, as the worker's question lands.
+    #[cfg(feature = "test-hooks")]
+    pub fn show_question_for_tests(&mut self, options: CreateOptions, files: Vec<ForeignFile>) {
+        let (reply, _answer) = std::sync::mpsc::channel();
+        self.job = Job::Creating {
+            options,
+            progress: Progress::default(),
+            pace: Pace::new(Instant::now()),
+            question: None,
+        };
+        self.land_question(Question {
+            files,
+            reply,
+            replace_caption: String::new(),
+            can_replace: false,
+            headline: String::new(),
+            rows: Vec::new(),
+            serial: 0,
+        });
+    }
+
     fn take(&mut self, msg: Msg) {
         match (msg, &mut self.browse) {
             (Msg::Opened(o), Browse::Opening(_)) => {
@@ -2317,6 +2360,15 @@ impl ArchivesModel {
             Browse::Open(o) if !o.sizes_done => o.sizes_stopped(),
             _ => {}
         }
+    }
+
+    /// SdcApp::ui says before each frame whether a modal layer is open above the page.
+    pub fn set_modal_above(&mut self, above: bool) {
+        self.modal_above = above;
+    }
+
+    pub fn modal_above(&self) -> bool {
+        self.modal_above
     }
 
     /// A Create waits for the answer to a replace question.
@@ -3587,21 +3639,8 @@ impl ArchivesModel {
                     }
                 }
                 Ok(JobMsg::Question(_)) if self.job_stopping() => {}
-                Ok(JobMsg::Question(mut new)) => {
-                    if let Job::Creating {
-                        question, options, ..
-                    } = &mut self.job
-                    {
-                        self.question_serial += 1;
-                        new.serial = self.question_serial;
-                        new.rows = new.files.iter().map(question_row_of).collect();
-                        new.can_replace = new.files.iter().all(|f| file_facts(f, true).1);
-                        let n = plural(new.files.len(), "archive", "archives");
-                        new.replace_caption = format!("Replace {n}");
-                        new.headline = format!("{} already holds {n}", options.dest.display());
-                        *question = Some(new);
-                        changed = true;
-                    }
+                Ok(JobMsg::Question(new)) => {
+                    changed |= self.land_question(new);
                 }
                 Ok(JobMsg::Done { cancelled, result }) => {
                     self.job_ended(cancelled, result);
@@ -3935,6 +3974,46 @@ mod consent_tests {
                 "drop stalled with displayed={displayed}"
             );
             thread.join().unwrap();
+        }
+    }
+
+    /// A Choose… answer that is queued when the link is used: a link that applies discards it, one whose folder has
+    /// gone leaves it for the poll.
+    #[test]
+    fn the_link_discards_a_queued_answer_only_when_it_applies() {
+        use crate::model::picker::{PickerBackend, PickerSpec};
+        struct Fixed(PathBuf);
+        impl PickerBackend for Fixed {
+            fn pick(&self, _: &PickerSpec) -> Option<PathBuf> {
+                Some(self.0.clone())
+            }
+        }
+        for gone in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (export, answer) = (dir.path().join("export"), dir.path().join("answer"));
+            std::fs::create_dir_all(&export).unwrap();
+            std::fs::create_dir_all(&answer).unwrap();
+            let mut model = ArchivesModel::default();
+            model.set_tab(PageTab::Create);
+            model.picker.set_backend(Arc::new(Fixed(answer.clone())));
+            model.set_project_export(Some(&export));
+            assert!(model.pick_create_input(&egui::Context::default()));
+            let end = Instant::now() + Duration::from_secs(5);
+            while model.picker.busy() {
+                assert!(Instant::now() < end, "the picker never closed");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if gone {
+                std::fs::remove_dir(&export).unwrap();
+            }
+            model.use_project_export();
+            model.poll();
+            let want = if gone { &answer } else { &export };
+            assert_eq!(
+                model.create.input.as_deref(),
+                Some(want.as_path()),
+                "gone: {gone}"
+            );
         }
     }
 

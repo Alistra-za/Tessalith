@@ -2773,6 +2773,98 @@ fn escape_answers_the_replace_question_in_the_app() {
     assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
 }
 
+/// The whole app on the Create tab with a replace question up over `MyMod.bsa` (old bytes `b"old archive"`).
+fn asked_app(d: &std::path::Path) -> (app_harness::H, std::path::PathBuf) {
+    use sdc_gui::model::archives::{Job, PageTab};
+
+    app_data();
+    let input = d.join("MyMod");
+    bsa_fixture::mod_folder(&input);
+    let dest = d.join("out");
+    std::fs::create_dir(&dest).unwrap();
+    let archive = dest.join("MyMod.bsa");
+    std::fs::write(&archive, b"old archive").unwrap();
+    let mut h = app_harness::plain_harness(model());
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    let a = &mut h.state_mut().archives;
+    a.set_tab(PageTab::Create);
+    a.set_create_input(input);
+    a.create.dest = Some(dest);
+    a.create_request = true;
+    step_until(&mut h, "a replacement question", |a| {
+        a.archives.asked() || matches!(a.archives.job, Job::Created { .. })
+    });
+    assert!(h.state().archives.asked(), "Create must wait for an answer");
+    h.run_steps(2);
+    (h, archive)
+}
+
+/// T20B-01: Escape in the Ctrl+K palette closes the palette; the question stays.
+#[test]
+fn escape_in_the_palette_leaves_the_replace_question() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, archive) = asked_app(d.path());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    h.run_steps(3);
+    assert!(h.state().model.nav.palette.is_some(), "premise: palette");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().model.nav.palette.is_none(), "the palette stayed");
+    assert!(h.state().archives.asked(), "Escape declined the question");
+    assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
+}
+
+/// T20B-02: with the window's close prompt up, the keys answer it, not the question.
+#[test]
+fn the_close_prompt_has_the_keyboard_over_the_replace_question() {
+    use egui::accesskit::Role;
+    use sdc_gui::model::archives::{CreateFailure, Job};
+
+    // Keep going by Enter: the question is still pending and gets its focus back.
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, archive) = asked_app(d.path());
+    assert!(h.state_mut().archives.blocks_close());
+    h.run_steps(3);
+    assert!(
+        support::widget(&h, Role::Button, "Keep going").is_focused(),
+        "Keep going has no focus"
+    );
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(
+        !h.state().archives.close_question,
+        "Keep going did not answer"
+    );
+    assert!(h.state().archives.asked(), "Enter declined the question");
+    assert!(
+        support::widget(&h, Role::Button, "Don't replace").is_focused(),
+        "the question did not take the focus back"
+    );
+    assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
+
+    // Stop and close by keys: Shift+Tab from Keep going, Enter.
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, archive) = asked_app(d.path());
+    assert!(h.state_mut().archives.blocks_close());
+    h.run_steps(3);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(3);
+    assert!(support::widget(&h, Role::Button, "Stop and close").is_focused());
+    h.key_press(Key::Enter);
+    step_until(&mut h, "the cancelled create", |a| {
+        matches!(a.archives.job, Job::Created { .. })
+    });
+    assert!(matches!(
+        &h.state().archives.job,
+        Job::Created {
+            result: Err(CreateFailure::Cancelled),
+            ..
+        }
+    ));
+    assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
+}
+
 #[test]
 fn a_recovery_report_stays_reachable_after_stop_and_close() {
     use egui::accesskit::Role;

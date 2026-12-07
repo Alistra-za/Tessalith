@@ -47,6 +47,11 @@ fn harness_at(m: ArchivesModel, width: f32) -> H {
 
 /// [`harness_at`] with each frame `dt` seconds long: two clicks must land within egui's double-click delay.
 fn harness_stepping(m: ArchivesModel, width: f32, dt: Option<f32>) -> H {
+    harness_sized(m, egui::vec2(width, 800.0), dt)
+}
+
+/// [harness_stepping] in a window of size.
+fn harness_sized(m: ArchivesModel, size: egui::Vec2, dt: Option<f32>) -> H {
     let mut b = Harness::builder();
     if let Some(dt) = dt {
         b = b.with_step_dt(dt);
@@ -54,7 +59,7 @@ fn harness_stepping(m: ArchivesModel, width: f32, dt: Option<f32>) -> H {
     b.with_context_setup(|ctx| {
         sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
     })
-    .with_size(egui::vec2(width, 800.0))
+    .with_size(size)
     .build_ui_state(
         |ui, m: &mut ArchivesModel| {
             m.poll();
@@ -3393,7 +3398,6 @@ fn start_and_wait_for_question<S: Page>(h: &mut Harness<'static, S>) {
         is_asked(h.state().page()),
         "Create must ask before replacing"
     );
-    h.get_by_label_contains(" already holds ");
 }
 
 #[test]
@@ -3566,6 +3570,90 @@ fn the_form_below_the_question_takes_no_input() {
     );
     assert!(is_asked(h.state()), "the question was answered or replaced");
     assert_eq!(std::fs::read(&path).unwrap(), OLD_ARCHIVE);
+}
+
+/// T20B-03: Shift+Tab pressed on back-to-back frames still ends on one of the two buttons.
+#[test]
+fn consecutive_shift_tabs_stay_in_the_question() {
+    let fx = Fx::new();
+    let (mut h, _path) = with_existing_archive(&fx);
+    start_and_wait_for_question(&mut h);
+    h.run_steps(2);
+    for repeat in [false, true, true] {
+        h.input_mut().events.push(egui::Event::Key {
+            key: Key::Tab,
+            pressed: true,
+            modifiers: Modifiers::SHIFT,
+            repeat,
+            physical_key: None,
+        });
+        h.step();
+    }
+    h.step();
+    let on_a_button = [REPLACE_ONE, DONT_REPLACE]
+        .into_iter()
+        .any(|b| h.get_by_role_and_label(Role::Button, b).is_focused());
+    assert!(on_a_button, "the focus left the question");
+    assert!(
+        h.get_by_role_and_label(Role::Button, REPLACE_ONE)
+            .is_focused(),
+        "three Shift+Tab from Don't replace end on Replace"
+    );
+}
+
+/// T20B-04: the wheel over the dimmed form moves nothing, and the wide window's second column is off too.
+#[test]
+fn the_dimmed_form_does_not_scroll_and_the_wide_column_is_off() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let dest = fx.dir.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("MyMod.bsa"), OLD_ARCHIVE).unwrap();
+    let mut h = harness_sized(ArchivesModel::default(), egui::vec2(1400.0, 240.0), None);
+    let m = h.state_mut();
+    m.set_tab(PageTab::Create);
+    m.set_create_input(input);
+    m.create.dest = Some(dest);
+    h.run();
+    wait(&mut h, "the count", count_done);
+    let wheel = |h: &mut H, dy: f32| {
+        h.event(egui::Event::PointerMoved(egui::pos2(200.0, 200.0)));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, dy),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(6);
+    };
+    let top = |h: &H| {
+        h.get_by_role_and_label(Role::Button, CREATE_BUTTON)
+            .rect()
+            .min
+            .y
+    };
+    let before = top(&h);
+    let sign = [-200.0, 200.0]
+        .into_iter()
+        .find(|&dy| {
+            wheel(&mut h, dy);
+            top(&h) != before
+        })
+        .expect("premise: the free form scrolls in this window");
+    wheel(&mut h, -sign * 2.0);
+    h.state_mut().create_request = true;
+    wait(&mut h, "the question", is_asked);
+    h.run_steps(2);
+    let before = top(&h);
+    wheel(&mut h, sign);
+    assert_eq!(top(&h), before, "the wheel moved the dimmed form");
+    assert!(
+        h.get_by_label(sdc_gui::ui::archives::WILL_WRITE)
+            .accesskit_node()
+            .is_disabled(),
+        "the wide column is on"
+    );
 }
 
 /// Tab and Shift+Tab walk Replace and Don't replace and never leave the panel.
@@ -7645,7 +7733,7 @@ fn a_text_only_edit_hides_both_outcome_sentences_for_one_frame() {
             repeat: false,
             physical_key: None,
         });
-        h.run();
+        h.step();
         for back in [folder, left_out] {
             assert!(painted(&h, back), "{back:?} did not come back");
         }

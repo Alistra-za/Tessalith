@@ -684,6 +684,11 @@ impl eframe::App for SdcApp {
             crate::ui::header::draw(ui, &mut self.model, Some(&mut self.meshes));
             crate::ui::scan_feedback(ui, &mut self.meshes);
             crate::ui::bottom::draw(ui, &mut self.model, &mut self.state.drawer, false);
+            self.archives.set_modal_above(
+                self.model.nav.palette.is_some()
+                    || self.model.nav.sheet
+                    || self.model.dialog.is_some(),
+            );
             crate::ui::archives::show(ui, &mut self.archives);
             // A Create the tab accepts: its rules go to `gui.toml` first, then the run starts.
             if let Some((exclude, exclude_except)) = self.archives.take_create_request() {
