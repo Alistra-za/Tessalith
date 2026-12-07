@@ -1190,9 +1190,12 @@ fn a_layout_capture_after_a_merging_save_keeps_the_other_windows_sort() {
     a.sync_layout_at(&ctx_a, t0);
     b.sync_layout_at(&ctx_b, t0);
     a.model.prefs.sort = SortKey::Size;
+    a.meshes.v3.look.sun = 2.5;
     a.sync_layout_at(&ctx_a, t0 + Duration::from_secs(1));
     a.sync_layout_at(&ctx_a, t0 + Duration::from_secs(4));
+    let a_look = GuiSettings::load(&path).0.layout.look;
     assert_eq!(GuiSettings::load(&path).0.layout.sort, "size");
+    assert!(a_look.is_some(), "premise: A saved a look");
 
     b.model
         .save_settings_promoting(Some(&d.path().join("a.bsa")));
@@ -1211,5 +1214,6 @@ fn a_layout_capture_after_a_merging_save_keeps_the_other_windows_sort() {
     b.sync_layout_at(&ctx_b, t0 + Duration::from_secs(8));
     let saved = GuiSettings::load(&path).0.layout;
     assert_eq!(saved.sort, "size", "the resize published a stale sort");
+    assert_eq!(saved.look, a_look, "the resize published the default look");
     assert_eq!(tile(&saved), Some(450.0), "this window's own change");
 }

@@ -253,8 +253,10 @@ pub fn show(ui: &mut egui::Ui, m: &mut ArchivesModel) {
 /// below that epaint fades the line a second time and the edge drops under 1.5:1 at 80 % zoom.
 fn text_box(ui: &mut egui::Ui, edit: egui::TextEdit<'_>) -> egui::Response {
     let r = ui.add(edit);
+    // egui paints its focus stroke on the frame the focus is lost; lost_focus stays true one frame longer.
+    let had_focus_last_frame = ui.ctx().memory(|m| m.had_focus_last_frame(r.id));
     if !ui.visuals().dark_mode
-        && !(ui.is_enabled() && (r.hovered() || r.has_focus() || r.lost_focus()))
+        && !(ui.is_enabled() && (r.hovered() || r.has_focus() || had_focus_last_frame))
     {
         let edge = ui.visuals().widgets.noninteractive.bg_stroke.color;
         let width = 1.0_f32.max(1.0 / ui.ctx().pixels_per_point());

@@ -9456,6 +9456,8 @@ fn light_theme_enter_in_a_field_paints_one_edge() {
     });
     h.step();
     assert_eq!(edges(&h), 1, "the Enter frame painted two edges");
+    h.step();
+    assert_eq!(edges(&h), 1, "the frame after Enter painted no edge");
 }
 
 /// The dim form under a replace question (Task 20b) stays readable in the light theme: the Name text and the folder

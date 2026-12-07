@@ -178,7 +178,9 @@ impl SdcApp {
         if self.layout_probe.as_ref() != Some(&probe) || hdri_file.is_some() {
             let mut cur = crate::layout::capture(
                 ctx,
-                &self.model.settings.layout,
+                self.layout_live
+                    .as_ref()
+                    .unwrap_or(&self.model.settings.layout),
                 &self.model.filter,
                 &self.model.prefs,
                 &self.model.sets_filter,
