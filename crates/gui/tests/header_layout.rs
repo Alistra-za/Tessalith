@@ -105,7 +105,7 @@ fn harness_sized(m: AppModel, size: egui::Vec2, meshes_view: bool) -> H {
                 sdc_gui::ui::header::set_meshes_view(ui.ctx(), meshes_view);
                 if meshes_view {
                     // K6: the app's Meshes branch (K3): the header, the bottom panel, then the view.
-                    sdc_gui::ui::header::draw(ui, m, Some(&mut *me), None);
+                    sdc_gui::ui::header::draw(ui, m, Some(&mut *me));
                     sdc_gui::ui::bottom::draw(ui, m, &mut s.drawer, false);
                     sdc_gui::ui::meshes::show(ui, me);
                 } else {
@@ -181,6 +181,54 @@ fn the_textures_header_never_overlaps() {
                 .any(|n| header.contains_rect(n.rect())),
             "at {w} the header still has a text field"
         );
+    }
+}
+
+/// Note IN12: in Archives the header holds the view tabs and Settings… and nothing else, so no width moves anything
+/// into More, and no project control is drawn.
+#[test]
+fn the_archives_header_is_tabs_and_settings_only() {
+    let d = tempfile::tempdir().unwrap();
+    for w in WIDTHS {
+        let mut m = pbr_opened(&d.path().join(format!("{w}")));
+        m.status_line = "12 files → 7 textures".into();
+        let mut meshes = MeshesModel::new(None, MeshesSettings::default());
+        meshes.procs = sdc_gui::model::meshes::no_procs;
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            })
+            .with_size(egui::vec2(w, 800.0))
+            .build_ui_state(
+                |ui, (m, _, me): &mut (AppModel, State, MeshesModel)| {
+                    sdc_gui::ui::header::set_archives_view(ui.ctx(), true);
+                    sdc_gui::ui::header::draw(ui, m, Some(&mut *me));
+                },
+                (m, State::default(), meshes),
+            );
+        h.run_steps(4);
+        let panel = outer(&h, "header");
+        for gone in ["Open", "MO2…", "Tools", "Save", MORE] {
+            assert!(
+                h.query_by_label(gone).is_none(),
+                "at {w} Archives still has {gone}"
+            );
+        }
+        assert!(h
+            .query_by_role_and_label(Role::ComboBox, "Preset")
+            .is_none());
+        assert!(
+            h.query_by_label_contains("12 files").is_none(),
+            "at {w} the count line is drawn"
+        );
+        assert!(panel_never_built(&h.ctx, "status"));
+        for kept in ["Textures view", "Meshes view", "Archives view", "Settings…"] {
+            let r = widget(&h, Role::Button, kept).rect();
+            assert!(
+                panel.contains_rect(r) && r.right() <= w,
+                "{kept} at {w}: {r:?}"
+            );
+        }
     }
 }
 
@@ -975,6 +1023,41 @@ fn save_sits_next_to_export_at_its_height() {
         );
         assert!(e.width() >= 230.0, "at {w}: {e:?}");
     }
+}
+
+/// The fill the last frame painted for a widget's frame: the rect shape that has exactly the widget's rect.
+fn painted_fill<S>(h: &Harness<'static, S>, rect: egui::Rect) -> Option<egui::Color32> {
+    h.output().shapes.iter().find_map(|c| match &c.shape {
+        egui::Shape::Rect(r)
+            if r.rect.expand(0.5).contains_rect(rect) && rect.expand(0.5).contains_rect(r.rect) =>
+        {
+            Some(r.fill)
+        }
+        _ => None,
+    })
+}
+
+/// Note IN13: `accent_fill` is the one place the accent is chosen, and the header's Review button keeps what it had:
+/// the accent fill while the answer says accent (the inactive fill otherwise), two rows tall.
+#[test]
+fn the_review_button_keeps_its_fill_and_resting_height() {
+    let d = tempfile::tempdir().unwrap();
+    let h = harness(pbr_opened(&d.path().join("review-look")), 1600.0, false);
+    let button = h.get_by_label(&header_export_label(&h)).rect();
+    let style = h.ctx.global_style();
+    let accent = h.state().0.header_answer().accent;
+    let want = if accent {
+        style.visuals.selection.bg_fill
+    } else {
+        style.visuals.widgets.inactive.weak_bg_fill
+    };
+    assert_eq!(painted_fill(&h, button), Some(want), "accent {accent}");
+    assert!(accent, "the fixture is the accent case");
+    assert_eq!(
+        button.height(),
+        2.0 * style.spacing.interact_size.y,
+        "{button:?}"
+    );
 }
 
 /// A4, K1, K8: a long export folder is cut in the middle so Export to, Save and Export stay on one row; the hover and

@@ -1797,10 +1797,18 @@ impl AppModel {
     }
 
     pub fn save_settings(&mut self) {
+        self.save_settings_promoting(None);
+    }
+
+    /// [`Self::save_settings`] for the save an archive open triggers: `promote` is the archive just opened (Note IN14).
+    pub fn save_settings_promoting(&mut self, promote: Option<&Path>) {
         let Some(p) = self.settings_path.clone() else {
             return;
         };
-        match self.settings.save_merged(&p, &mut self.settings_base) {
+        match self
+            .settings
+            .save_merged_promoting(&p, &mut self.settings_base, promote)
+        {
             Ok(saved) => {
                 self.settings_error = None;
                 for note in saved.notes() {
@@ -1859,6 +1867,15 @@ impl AppModel {
     /// `gui.toml` (Note BV6), so that is the choice.
     pub fn export_folder_chosen(&self) -> Option<PathBuf> {
         self.export_folder_ref().map(Path::to_owned)
+    }
+
+    /// The open project's own export folder: nothing without a usable project document, whose `gui.toml` fallback
+    /// belongs to no mod.
+    pub(crate) fn project_export_ref(&self) -> Option<&Path> {
+        self.sets_doc
+            .as_ref()
+            .filter(|d| !d.read_only())
+            .and_then(|d| d.export_folder_ref())
     }
 
     pub(crate) fn export_folder_ref(&self) -> Option<&Path> {
@@ -4361,16 +4378,19 @@ impl AppModel {
         }
     }
 
-    /// Select the texture whose output is `job_key`; the centre keeps showing whatever it shows.
-    pub fn select_job(&mut self, job_key: &str) {
-        if let Some(k) = self
+    /// Select the texture whose output is `job_key`; the centre keeps showing whatever it shows. False when no item has
+    /// that output.
+    pub fn select_job(&mut self, job_key: &str) -> bool {
+        let Some(k) = self
             .items
             .iter()
             .find(|i| i.job_key == job_key)
             .map(|i| i.key.clone())
-        {
-            self.select_item(&k);
-        }
+        else {
+            return false;
+        };
+        self.select_item(&k);
+        true
     }
 
     fn apply_plan(&mut self, view: PlanView) {

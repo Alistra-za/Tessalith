@@ -33,9 +33,7 @@ pub enum PickerPurpose {
     PackDest(u64),
     /// The Archives view: an archive to browse (Note IL4).
     ArchiveOpen,
-    /// The Archives view: where an Extract button's job writes, for the pick made as this generation.
-    ArchiveExtractDest(u64),
-    /// The Archives view: the header's extract folder.
+    /// The Archives view: the extract destination.
     ArchiveExtractFolder,
     /// The Create tab: the folder to pack, for the pick made as this generation.
     ArchiveCreateInput(u64),
@@ -235,6 +233,19 @@ impl Picker {
     /// Is a dialog open? Every picker button is disabled with [`BUSY_HOVER`] meanwhile.
     pub fn busy(&self) -> bool {
         self.lock().open.is_some()
+    }
+
+    /// A later choice than any dialog: `false` while a dialog is open, otherwise `true` after dropping this handle's
+    /// undrained answers that `stale` selects. One lock covers both, because a closing dialog clears `open` and queues
+    /// its answer together, so a separate `busy()` read would miss an answer still waiting for its poll.
+    pub fn claim_free(&self, stale: impl Fn(PickerPurpose) -> bool) -> bool {
+        let me = self.1;
+        let mut s = self.lock();
+        if s.open.is_some() {
+            return false;
+        }
+        s.inbox.retain(|p| p.owner != me || !stale(p.purpose));
+        true
     }
 
     /// Open the dialog on a thread; `false` (nothing started) when one is open already. `scope` is the opened
@@ -468,7 +479,6 @@ impl AppModel {
             | PickerPurpose::ScanFolder
             | PickerPurpose::HdriFile
             | PickerPurpose::ArchiveOpen
-            | PickerPurpose::ArchiveExtractDest(_)
             | PickerPurpose::ArchiveExtractFolder
             | PickerPurpose::ArchiveCreateInput(_)
             | PickerPurpose::ArchiveCreateDest(_)

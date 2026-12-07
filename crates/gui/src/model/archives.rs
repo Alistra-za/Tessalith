@@ -6,6 +6,7 @@ use super::export::Pace;
 use super::picker::{PickerKind, PickerPurpose, PickerSpec, BUSY_HOVER};
 use eframe::egui;
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
@@ -14,11 +15,12 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 use vfs::archive::{
     check_exclude, create, exclude_key, excluded, extract, rule_hint, Archive, CreateError,
-    CreateOptions, CreateReport, ExtractError, ExtractOptions, ExtractReport, ForeignFile, LeftOut,
-    Mode, NotWritten, Overwrite, Progress, RuleHit, RuleKind, Scope, Sizes, Survey, Why,
+    CreateOptions, CreateReport, ExtractError, ExtractOptions, ExtractReport, Fate, ForeignFile,
+    LeftOut, Mode, NotWritten, Overwrite, Progress, RuleHit, RuleKind, Scope, Sizes, Survey, Why,
 };
 use vfs::pack::{
-    check_pack_name, default_name, ArchiveSummary, ForeignWhy, Loose, PackError, DEFAULT_MAX_SIZE,
+    check_pack_name, default_name, ArchiveSummary, ForeignWhy, Loose, LooseReason, PackError,
+    DEFAULT_MAX_SIZE,
 };
 
 /// Files whose sizes go to the page in one message.
@@ -27,35 +29,39 @@ const SIZES_BLOCK: usize = 4096;
 pub const STOPPED: &str = "the archive could not be opened (the reader stopped)";
 /// The title of the Open archive… file dialog.
 pub const PICK_TITLE: &str = "Open a BSA archive";
-/// The title of the folder dialog of the Extract buttons and of the header's extract folder button.
+/// The title of the extract destination's folder dialog.
 pub const EXTRACT_TITLE: &str = "Extract to";
 /// What an extract worker that ended without its result leaves.
 pub const JOB_STOPPED: &str = "the extract stopped";
-/// Why the Extract buttons are off.
+/// Why the Extract button is off.
 pub const NO_ARCHIVE: &str = "Open an archive first";
-pub const NO_FOLDER: &str = "Select a folder first";
-pub const NO_FILES: &str = "Select files first";
+pub const FILTER_SHOWS_NOTHING: &str = "The filter shows no files";
+pub const FOLDER_HAS_NO_FILES: &str = "This folder has no files";
+pub const EMPTY_ARCHIVE: &str = "The archive has no files";
 pub const JOB_RUNNING: &str = "An archive job is running";
-pub const RESULT_SHOWING: &str = "Close the last result first";
+pub const OVERWRITE_FIRST: &str = "Overwrite or dismiss the files listed below first.";
 /// What a create worker that ended without its result leaves.
 pub const CREATE_STOPPED: &str = "the create stopped";
 /// Why Create is off (with the name's, the size's and a rule's own errors, and the reasons above).
 pub const NO_INPUT: &str = "Choose a folder to pack";
 pub const NO_DEST: &str = "Choose where the archives go";
-/// The Largest archive field's two errors.
+/// The Split archives at field's two errors.
 pub const SIZE_FORMAT: &str = "Enter a size in GB, for example 2";
 pub const SIZE_OVER: &str = "An archive cannot be larger than 2 GB";
-/// The field's label, and the name its messages call it by.
-pub const SIZE_LABEL: &str = "Largest archive";
+/// The size field's label, and the name its messages call it by.
+pub const SIZE_LABEL: &str = "Split archives at";
 /// What Browse says for an archive opened in a running Create's destination.
 pub const BEING_CREATED: &str =
     "Archives are being created in this folder. Open it when the run is done.";
-/// The Exclude file… answers that add nothing.
-pub const OUTSIDE_INPUT: &str = "Only files in the folder being packed can be excluded";
-/// A picked file's row when an Except rule matches it.
-pub const EXCEPTED: &str = "an exception rule matches this file; it is still left out";
+/// The Leave out a file… answers that add nothing.
+pub const OUTSIDE_INPUT: &str = "Only files in the folder being packed can be left out";
+/// What a pick of a file directly in the folder says: Create never packs those, so there is nothing to leave out.
+pub const ROOT_LEVEL_PICK: &str =
+    "Files directly in the folder are never packed; no need to leave this one out.";
+/// A picked file's row when a still-pack pattern matches it.
+pub const EXCEPTED: &str = "a still-pack pattern matches this file; it is still left out";
 
-/// The Largest archive field (owner, 2026-12-01: "written as gb with a failure over 2", and 2 means the real maximum
+/// The Split archives at field (owner, 2026-12-01: "written as gb with a failure over 2", and 2 means the real maximum
 /// less a margin). 1 GB is 1,073,741,824 bytes. In order: the text is trimmed and read with `str::parse::<f64>` (so
 /// `.` is the decimal point and an exponent is allowed; `2,5` fails); a parse failure, a value that is not finite, or
 /// one not above 0 is `SIZE_FORMAT`. Then, on the GB value before any conversion, above 2 is `SIZE_OVER`. Then the
@@ -94,7 +100,7 @@ fn smallest_gb_that_fits(bytes: u64) -> Option<String> {
     })
 }
 
-/// Create's too-big message in the field's unit. `cap_text` is the Largest archive text the run started with, so a
+/// Create's too-big message in the field's unit. `cap_text` is the Split archives at text the run started with, so a
 /// later edit of the field does not change it.
 pub fn too_big_text(name: &str, packed: u64, cap_text: &str) -> String {
     let needs = vfs::pack::too_big_needs(name, packed);
@@ -103,11 +109,11 @@ pub fn too_big_text(name: &str, packed: u64, cap_text: &str) -> String {
         .clone()
         .unwrap_or_else(|| format!("{:.2}", needs as f64 / (1u64 << 30) as f64));
     let fix = match fit {
-        Some(v) => format!("Set {SIZE_LABEL} to {v} or more, or exclude that file."),
-        None => "No archive the game loads can hold it; exclude that file.".to_owned(),
+        Some(v) => format!("Set \"{SIZE_LABEL}\" to {v} or more, or leave that file out."),
+        None => "No archive the game loads can hold it; leave that file out.".to_owned(),
     };
     format!(
-        "{name} needs {own} GB on its own, more than {SIZE_LABEL} ({} GB). No archive was written. {fix}",
+        "{name} needs {own} GB on its own, more than the \"{SIZE_LABEL}\" size ({} GB). No archive was written. {fix}",
         cap_text.trim()
     )
 }
@@ -165,6 +171,175 @@ pub fn rule_lines(text: &str) -> Vec<String> {
 
 fn rule_iter(text: &str) -> impl Iterator<Item = &str> {
     text.lines().map(str::trim).filter(|l| !l.is_empty())
+}
+
+/// The folded Options line: the compression, the split size as typed, then the patterns and picked files that are set.
+fn options_summary(d: &CreateDraft) -> String {
+    let mode = match d.mode {
+        Mode::Lz4 => "LZ4",
+        Mode::Stored => "Not compressed",
+    };
+    let mut s = format!("{mode} · split at {} GB", d.max_size_text.trim());
+    let mut part = |n: usize, one: &str, many: &str| {
+        let _ = match n {
+            0 => Ok(()),
+            1 => write!(s, " · 1 {one}"),
+            n => write!(s, " · {n} {many}"),
+        };
+    };
+    part(
+        rule_iter(&d.exclude_text).count(),
+        "leave-out pattern",
+        "leave-out patterns",
+    );
+    part(
+        rule_iter(&d.except_text).count(),
+        "still-pack pattern",
+        "still-pack patterns",
+    );
+    part(d.exclude_files.len(), "picked file", "picked files");
+    s
+}
+
+/// What Create writes and where, from the Name and Destination (Note IN15). Create asks for a numbered set's plugin
+/// whatever the loader tick says, and keeps one that is not Tessalith's; a textures archive appears only when textures overflow, so the line names no archive as certain.
+fn output_line(d: &CreateDraft) -> Option<String> {
+    if d.name.is_empty() {
+        return None;
+    }
+    let n = &d.name;
+    let dest = d
+        .dest
+        .as_deref()
+        .map_or_else(|| "the destination".to_owned(), |p| p.display().to_string());
+    Some(format!(
+        "Writes {n}.bsa in {dest}. Past the size limit, more archives follow ({n} - Textures.bsa, {n}1.bsa and so on), with a numbered plugin such as {n}1.esp to load each numbered set."
+    ))
+}
+
+/// The loader tick's text; `None` until the Name is set.
+fn loader_tick(d: &CreateDraft) -> Option<String> {
+    let n = &d.name;
+    (!n.is_empty()).then(|| {
+        format!("Also write {n}.esp so the game loads the archives. A {n}.esp that Tessalith did not write is kept.")
+    })
+}
+
+struct Spelling {
+    dest: PathBuf,
+    /// The destination's folder identity when the result landed; `None` when it cannot be resolved.
+    dest_id: Option<PathBuf>,
+    name: String,
+    note: String,
+}
+
+impl Spelling {
+    /// The Name as the run's first archive spells it (a record from an earlier run can keep another case than the Name
+    /// typed), and the archive's file name as the packer reuses it: its extension may be in any case.
+    fn of(options: &CreateOptions, r: &CreateReport) -> Option<Spelling> {
+        let file = &r.pack.archives.first()?.file_name;
+        let path = Path::new(file);
+        if !path.extension()?.eq_ignore_ascii_case("bsa") {
+            return None;
+        }
+        let stem = path.file_stem()?.to_str()?;
+        let n = options.name.len();
+        let spelled = stem
+            .get(..n)
+            .filter(|s| s.eq_ignore_ascii_case(&options.name))
+            .unwrap_or(&options.name);
+        Some(Spelling {
+            dest: options.dest.clone(),
+            dest_id: std::fs::canonicalize(&options.dest).ok(),
+            name: spelled.to_owned(),
+            note: format!(
+                "An earlier run in this folder wrote {file}, so Create keeps that spelling."
+            ),
+        })
+    }
+}
+
+/// The lines of the Create page's "Will write" column, from the Name and Destination (Note IN18). The base plugin line is
+/// shown only while the loader tick is on; the numbered plugins are requested whatever the tick says, and a plugin that
+/// Tessalith did not write is kept, so the last line promises no layout.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WillWrite {
+    pub archive: String,
+    pub plugin: String,
+    pub more: String,
+}
+
+fn will_write(d: &CreateDraft) -> Option<WillWrite> {
+    if d.name.is_empty() {
+        return None;
+    }
+    let n = &d.name;
+    let dest = d
+        .dest
+        .as_deref()
+        .map_or_else(|| "the destination".to_owned(), |p| p.display().to_string());
+    Some(WillWrite {
+        archive: format!("{n}.bsa in {dest}"),
+        plugin: format!("{n}.esp, which loads it. A {n}.esp that Tessalith did not write is kept, with a warning after the run"),
+        more: format!("If it grows past the limit, more archives follow: {n} - Textures.bsa for textures, then numbered archives ({n}1.bsa, {n}1 - Textures.bsa and on). Create asks for a plugin for each numbered set, {n}1.esp and on; one that Tessalith did not write is kept, with a warning."),
+    })
+}
+
+/// What the form's sentences read from a draft: the picked files only by their count, which is all the Options line
+/// says of them (review B-05).
+struct FormKey {
+    name: String,
+    dest: Option<PathBuf>,
+    max_size_text: String,
+    mode: Mode,
+    exclude_text: String,
+    except_text: String,
+    picks: usize,
+}
+
+impl FormKey {
+    fn of(d: &CreateDraft) -> FormKey {
+        FormKey {
+            name: d.name.clone(),
+            dest: d.dest.clone(),
+            max_size_text: d.max_size_text.clone(),
+            mode: d.mode,
+            exclude_text: d.exclude_text.clone(),
+            except_text: d.except_text.clone(),
+            picks: d.exclude_files.len(),
+        }
+    }
+
+    fn is_for(&self, d: &CreateDraft) -> bool {
+        self.name == d.name
+            && self.dest == d.dest
+            && self.max_size_text == d.max_size_text
+            && self.mode == d.mode
+            && self.exclude_text == d.exclude_text
+            && self.except_text == d.except_text
+            && self.picks == d.exclude_files.len()
+    }
+}
+
+/// The Create form's sentences for the draft they were made from (`ArchivesModel::refresh_check`).
+struct FormText {
+    key: FormKey,
+    summary: String,
+    output: Option<String>,
+    tick: Option<String>,
+    will_write: Option<WillWrite>,
+}
+
+impl FormText {
+    fn new(d: &CreateDraft) -> FormText {
+        FormText {
+            key: FormKey::of(d),
+            summary: options_summary(d),
+            output: output_line(d),
+            tick: loader_tick(d),
+            will_write: will_write(d),
+        }
+    }
 }
 
 /// What the draft's text fields say, kept with the texts it was made from, so a frame reads it without checking again.
@@ -285,12 +460,18 @@ impl From<CreateError> for CreateFailure {
                 warnings,
                 left_out,
                 ..
-            } => CreateFailure::NothingToPack {
-                message,
-                loose,
-                warnings,
-                left_out,
-            },
+            } => {
+                let refused = loose
+                    .iter()
+                    .filter(|l| !matches!(l.reason, LooseReason::Excluded | LooseReason::AtRoot))
+                    .count();
+                CreateFailure::NothingToPack {
+                    message: nothing_to_pack_text(left_out.by_pattern, left_out.picked, refused),
+                    loose,
+                    warnings,
+                    left_out,
+                }
+            }
             CreateError::Moved { .. } => CreateFailure::Moved(message),
             CreateError::Pack(_) => CreateFailure::Other {
                 message,
@@ -361,6 +542,98 @@ fn counting_row(n: usize) -> RuleRow {
     }
 }
 
+/// What the Create tab says the folder holds once its count is ready (Note IN17): the sentence under the Mod folder
+/// row, and the one under Output.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Outcome {
+    folder: Option<RuleRow>,
+    output: Option<String>,
+}
+
+/// Shown when the folder has no file in any sub-folder.
+pub const NOTHING_IN_SUBFOLDERS: &str = "Nothing to pack. This folder has no sub-folders with files - choose the folder that holds meshes, textures and so on.";
+
+/// Why nothing can be packed, from what was left out by patterns and by hand and what cannot be packed; the one
+/// sentence the survey and a run that packed nothing both say.
+fn nothing_to_pack_text(patterns: usize, hand: usize, refused: usize) -> String {
+    if patterns + hand + refused == 0 {
+        return NOTHING_IN_SUBFOLDERS.to_owned();
+    }
+    let mut left = Vec::new();
+    if patterns > 0 {
+        left.push(format!("{patterns} by patterns"));
+    }
+    if hand > 0 {
+        left.push(format!("{hand} by hand"));
+    }
+    let mut text = String::from("Nothing to pack: every file ");
+    if !left.is_empty() {
+        let _ = write!(text, "is left out ({})", left.join(", "));
+        if refused > 0 {
+            text.push_str(" or ");
+        }
+    }
+    if refused > 0 {
+        let _ = write!(text, "cannot be packed ({refused})");
+    }
+    text.push('.');
+    text
+}
+
+fn files_text(n: usize) -> String {
+    match n {
+        1 => "1 file".into(),
+        n => format!("{} files", super::thousands(n)),
+    }
+}
+
+impl Outcome {
+    fn of(s: &Survey) -> Outcome {
+        let (patterns, hand, refused) = (s.by_pattern, s.picked, s.refused);
+        if s.eligible == 0 {
+            return Outcome {
+                folder: Some(RuleRow {
+                    text: nothing_to_pack_text(patterns, hand, refused),
+                    warn: true,
+                }),
+                output: None,
+            };
+        }
+        let mut text = format!("{} can be packed, in ", files_text(s.eligible));
+        let names: Vec<&str> = s.top_folders.iter().map(|(n, _)| n.as_str()).collect();
+        text.push_str(&names.join(", "));
+        let more = s.folder_count.saturating_sub(names.len());
+        if more > 0 {
+            let _ = write!(text, " and {more} more");
+        }
+        if s.at_root > 0 {
+            let verb = if s.at_root == 1 { "is" } else { "are" };
+            let _ = write!(
+                text,
+                " · {} directly in the folder {verb} not packed",
+                files_text(s.at_root)
+            );
+        }
+        let mut out = Vec::new();
+        if patterns > 0 {
+            out.push(format!(
+                "{} left out by your patterns",
+                files_text(patterns)
+            ));
+        }
+        if hand > 0 {
+            out.push(format!("{hand} left out by hand"));
+        }
+        if refused > 0 {
+            out.push(format!("{refused} cannot be packed (listed after the run)"));
+        }
+        Outcome {
+            folder: Some(RuleRow { text, warn: false }),
+            output: (!out.is_empty()).then(|| out.join(" · ")),
+        }
+    }
+}
+
 /// One row per non-blank `text` line, in order: an invalid line shows its error, a valid one its count from `hits`
 /// (given in the order of the valid lines) when the survey is ready.
 fn rule_rows_of(text: &str, kind: RuleKind, hits: Option<&[RuleHit]>) -> Vec<RuleRow> {
@@ -415,8 +688,23 @@ pub enum SurveyShown<'a> {
 
 enum SurveyState {
     Counting(usize),
-    Ready(Survey),
+    Ready(Box<Counted>),
     Failed(String),
+}
+
+/// A finished count with the sentences it makes, built once when it lands.
+struct Counted {
+    survey: Survey,
+    outcome: Outcome,
+}
+
+impl Counted {
+    fn new(survey: Survey) -> Box<Counted> {
+        Box::new(Counted {
+            outcome: Outcome::of(&survey),
+            survey,
+        })
+    }
 }
 
 /// The count of one key, kept until the draft no longer matches it.
@@ -492,10 +780,10 @@ fn same_folder(a: &Path, b: &Path) -> Option<bool> {
     Some(std::fs::canonicalize(a).ok()? == std::fs::canonicalize(b).ok()?)
 }
 
-/// One archive of a Create result: `<file name>  <size>  <n> files (<a> LZ4, <b> stored) · flags … · file flags …`.
+/// One archive of a Create result: `<file name>  <size>  <n> files (<a> LZ4, <b> not compressed) · flags … · file flags …`.
 pub fn created_text(a: &ArchiveSummary) -> String {
     format!(
-        "{}  {}  {} ({} LZ4, {} stored) · flags {} · file flags {}",
+        "{}  {}  {} ({} LZ4, {} not compressed) · flags {} · file flags {}",
         a.file_name,
         super::out_size::human(a.bytes),
         plural(a.files, "file", "files"),
@@ -521,24 +809,67 @@ fn question_row(f: &ForeignFile) -> (String, bool) {
 }
 
 fn archive_row(mut s: String, f: &ForeignFile, needs_time: bool) -> (String, bool) {
-    if let Some(seen) = &f.seen {
+    let (facts, shows_time) = file_facts(f, needs_time);
+    if !facts.is_empty() {
         s.push_str(" · ");
+        s.push_str(&facts);
+    }
+    for record in &f.also_listed_by {
+        s.push_str(" · ");
+        s.push_str(&peer_line(record));
+    }
+    (s, shows_time)
+}
+
+/// `{size} · {date}` of a file that was looked at, and whether the date shows. A file whose time cannot be shown reads
+/// `Time unavailable`, and one that was not read shows nothing unless the question needs its time.
+fn file_facts(f: &ForeignFile, needs_time: bool) -> (String, bool) {
+    let mut s = String::new();
+    if let Some(seen) = &f.seen {
         s.push_str(&super::out_size::human(seen.len));
     }
     let modified = f.seen.as_ref().and_then(|seen| seen.modified);
     let time = modified.and_then(local_date_time);
     if let Some(time) = &time {
-        s.push_str(" · ");
+        if !s.is_empty() {
+            s.push_str(" · ");
+        }
         s.push_str(time);
     } else if needs_time || modified.is_some() {
-        s.push_str(" · Time unavailable");
-    }
-    for record in &f.also_listed_by {
-        s.push_str(" · ");
-        s.push_str(record);
-        s.push_str(" also lists it");
+        if !s.is_empty() {
+            s.push_str(" · ");
+        }
+        s.push_str("Time unavailable");
     }
     (s, time.is_some())
+}
+
+/// `pack-<other>.json also lists it`.
+fn peer_line(record: &str) -> String {
+    format!("{record} also lists it")
+}
+
+/// What Create does to an archive it asks about, in words.
+pub const FATE_REPLACED: &str = "will be replaced";
+pub const FATE_REPLACED_OR_REMOVED: &str = "will be replaced or removed";
+
+fn question_row_of(f: &ForeignFile) -> QuestionRow {
+    QuestionRow {
+        name: f.name.clone(),
+        facts: file_facts(f, true).0,
+        fate: match f.fate {
+            Some(Fate::Replaced) => FATE_REPLACED,
+            Some(Fate::ReplacedOrRemoved) => FATE_REPLACED_OR_REMOVED,
+            None => "",
+        },
+        reason: if matches!(f.why, ForeignWhy::NotOurs) {
+            "Tessalith did not write it".into()
+        } else {
+            f.why.to_string()
+        },
+        foreign: matches!(f.why, ForeignWhy::NotOurs | ForeignWhy::Changed),
+        peers: f.also_listed_by.iter().map(|r| peer_line(r)).collect(),
+    }
 }
 
 fn unix_nanoseconds(t: std::time::SystemTime) -> i128 {
@@ -604,12 +935,33 @@ pub struct ExtractRequest {
     pub scope: Scope,
 }
 
+/// One archive of the replace question, formatted when the question lands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuestionRow {
+    pub name: String,
+    /// `{size} · {date}`, or what the file's time could not be.
+    pub facts: String,
+    /// What Create does to the archive (`FATE_REPLACED` or `FATE_REPLACED_OR_REMOVED`).
+    pub fate: &'static str,
+    /// Why it is in the batch (IL9).
+    pub reason: String,
+    /// The reason is the foreign mark: Tessalith did not write the bytes there, or they changed.
+    pub foreign: bool,
+    /// Peer records that also list it, as `pack-<other>.json also lists it`.
+    pub peers: Vec<String>,
+}
+
 /// The files waiting for the user's replacement decision.
 pub struct Question {
     pub files: Vec<ForeignFile>,
     reply: Sender<bool>,
     pub(crate) replace_caption: String,
     pub(crate) can_replace: bool,
+    /// `{dest} already holds {n} archive(s)`.
+    pub(crate) headline: String,
+    pub(crate) rows: Vec<QuestionRow>,
+    /// Which question of the page this is: each batch is asked on its own, so each takes the focus again.
+    pub(crate) serial: u64,
 }
 
 /// The page's archive job.
@@ -652,6 +1004,177 @@ enum JobMsg {
     Created(Result<CreateReport, CreateFailure>),
 }
 
+/// How a result ended, as the band's mark paints it: green, amber or red.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    Done,
+    /// Done, with rows not written or warnings.
+    Partial,
+    /// Failed, or cancelled.
+    Failed,
+}
+
+/// The toggle of a result whose details are not a list of files.
+const SHOW_DETAILS: &str = "Show details";
+
+/// What the result band draws, built once when the result lands.
+struct Band {
+    mark: Mark,
+    headline: String,
+    /// The details toggle's text; `None` when the result has no details.
+    toggle: Option<String>,
+    open: bool,
+    /// Extract details lines above the not-written rows: the offer's source and destination, the replaced count.
+    lines: Vec<String>,
+    /// An extract's Overwrite caption, its "Not written (n)" heading and each row's text, built once for the painting.
+    overwrite: Option<String>,
+    not_written_heading: String,
+    not_written_rows: Vec<String>,
+}
+
+impl Band {
+    fn new(mark: Mark, headline: String, details: Option<String>, open: bool) -> Band {
+        Band {
+            mark,
+            headline,
+            open: open && details.is_some(),
+            toggle: details,
+            lines: Vec::new(),
+            overwrite: None,
+            not_written_heading: String::new(),
+            not_written_rows: Vec::new(),
+        }
+    }
+}
+
+/// The first line of a result's text: its headline.
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or_default()
+}
+
+/// A text of more than one line has details to show.
+fn multi_line(text: &str) -> bool {
+    text.lines().nth(1).is_some()
+}
+
+fn extract_band(
+    request: &ExtractRequest,
+    done: usize,
+    cancelled: bool,
+    result: &Result<ExtractReport, String>,
+    offered: usize,
+) -> Band {
+    let r = match result {
+        Ok(r) => r,
+        Err(e) => {
+            let details = multi_line(e).then(|| SHOW_DETAILS.to_owned());
+            return Band::new(Mark::Failed, first_line(e).to_owned(), details, false);
+        }
+    };
+    let not_written = r.not_written.len();
+    let (mark, headline) = if cancelled {
+        let n = plural(done, "file", "files");
+        (Mark::Failed, format!("Cancelled after {n}"))
+    } else {
+        let mut line = extracted_text(r, &request.dest);
+        if r.unchanged != 0 {
+            line = format!("{line} · {} already there", super::thousands(r.unchanged));
+        }
+        if not_written != 0 {
+            line = format!("{line} · {} not written", super::thousands(not_written));
+        }
+        (
+            if not_written == 0 {
+                Mark::Done
+            } else {
+                Mark::Partial
+            },
+            line,
+        )
+    };
+    let details = if not_written != 0 {
+        Some(format!("Show {}", plural(not_written, "file", "files")))
+    } else {
+        (r.replaced != 0).then(|| SHOW_DETAILS.to_owned())
+    };
+    let mut band = Band::new(mark, headline, details, offered > 0);
+    if offered > 0 {
+        band.lines
+            .push(format!("From {}", request.archive.path().display()));
+        band.lines.push(format!("To {}", request.dest.display()));
+    }
+    if r.replaced != 0 {
+        band.lines.push(count_text("Replaced", r.replaced));
+    }
+    if offered > 0 {
+        band.overwrite = Some(overwrite_text(offered));
+    }
+    if not_written != 0 {
+        band.not_written_heading = counted("Not written", not_written);
+        band.not_written_rows = r.not_written.iter().map(not_written_text).collect();
+    }
+    band
+}
+
+/// A Create result's band. Its details open at once: on the Create tab they sit in the flow, under the form.
+fn create_band(options: &CreateOptions, result: &Result<CreateReport, CreateFailure>) -> Band {
+    let details = || Some(SHOW_DETAILS.to_owned());
+    match result {
+        Ok(r) => {
+            let n = plural(r.pack.archives.len(), "archive", "archives");
+            let mark = if r.pack.warnings.is_empty() {
+                Mark::Done
+            } else {
+                Mark::Partial
+            };
+            let headline = format!("Created {n} in {}", options.dest.display());
+            Band::new(mark, headline, details(), true)
+        }
+        Err(CreateFailure::Foreign(_)) => {
+            Band::new(Mark::Failed, IN_THE_WAY.into(), details(), true)
+        }
+        Err(CreateFailure::Declined(_)) => Band::new(
+            Mark::Done,
+            format!(
+                "Nothing was written. You kept the archives in {}.",
+                options.dest.display()
+            ),
+            details(),
+            true,
+        ),
+        Err(CreateFailure::Cancelled) => Band::new(Mark::Failed, "Cancelled".into(), None, false),
+        Err(CreateFailure::Moved(message)) => {
+            Band::new(Mark::Failed, first_line(message).into(), details(), true)
+        }
+        Err(CreateFailure::NothingToPack {
+            message,
+            loose,
+            warnings,
+            ..
+        }) => {
+            let body = multi_line(message) || !loose.is_empty() || !warnings.is_empty();
+            Band::new(
+                Mark::Failed,
+                first_line(message).into(),
+                body.then(details).flatten(),
+                true,
+            )
+        }
+        Err(CreateFailure::Other { message, loose }) => {
+            let body = multi_line(message) || !loose.is_empty();
+            Band::new(
+                Mark::Failed,
+                first_line(message).into(),
+                body.then(details).flatten(),
+                true,
+            )
+        }
+    }
+}
+
+/// A refused Create's first line: the details list the files in the way.
+pub const IN_THE_WAY: &str = "No archives or plugins were written. These files are in the way:";
+
 /// The page's inner tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PageTab {
@@ -691,6 +1214,72 @@ pub struct FolderRow {
     pub depth: usize,
     /// Files in this folder and below.
     pub files: usize,
+    /// The row as drawn: `meshes · 2 files`.
+    pub text: String,
+    /// The row's accessible name: the whole path, so two `a` folders differ.
+    pub name: String,
+}
+
+/// What a folder stored with an empty name is called.
+pub const NO_FOLDER: &str = "(no folder)";
+
+fn folder_text(label: &str, files: usize) -> String {
+    format!("{label} · {}", plural(files, "file", "files"))
+}
+
+/// A column of the file table; a heading sorts by it (Note IN10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Column {
+    Name,
+    Folder,
+    Size,
+    Packed,
+    Compressed,
+}
+
+impl Column {
+    pub const ALL: [Column; 5] = [
+        Column::Name,
+        Column::Folder,
+        Column::Size,
+        Column::Packed,
+        Column::Compressed,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Column::Name => "Name",
+            Column::Folder => "Folder",
+            Column::Size => "Size",
+            Column::Packed => "Packed",
+            Column::Compressed => "Compressed",
+        }
+    }
+
+    /// The heading button's accessible name.
+    pub fn sort_name(self) -> &'static str {
+        match self {
+            Column::Name => "Sort by Name",
+            Column::Folder => "Sort by Folder",
+            Column::Size => "Sort by Size",
+            Column::Packed => "Sort by Packed",
+            Column::Compressed => "Sort by Compressed",
+        }
+    }
+
+    /// A first click sorts the columns that rank (sizes, LZ4) from the top.
+    fn starts_descending(self) -> bool {
+        matches!(self, Column::Size | Column::Packed | Column::Compressed)
+    }
+}
+
+/// The five heading texts: the title, with ▲ (ascending) or ▼ after the sorted column's.
+fn headings_for((sorted, descending): (Column, bool)) -> [String; 5] {
+    Column::ALL.map(|c| match (c == sorted, descending) {
+        (false, _) => c.title().to_string(),
+        (true, false) => format!("{} ▲", c.title()),
+        (true, true) => format!("{} ▼", c.title()),
+    })
 }
 
 /// An archive on the page, with what the view derives from it.
@@ -708,6 +1297,11 @@ pub struct Opened {
     /// Item indices.
     pub selected: BTreeSet<usize>,
     facts: String,
+    /// The Details label's hover: embedded names (when set), then the two flag fields.
+    details: String,
+    file_name: String,
+    /// The tree's first row, `All folders · 5 files`.
+    pub all_text: String,
     /// Every item, sorted by its game path, then by record order.
     order: Vec<usize>,
     /// Per item: its stored name as a game path.
@@ -718,11 +1312,43 @@ pub struct Opened {
     subtree_end: Vec<usize>,
     rows: Vec<usize>,
     row_builds: u64,
+    /// Tests: how often `reorder` ran.
+    #[cfg(feature = "test-hooks")]
+    reorders: u64,
     selected_bytes: u64,
     selected_builds: u64,
+    /// The footer's two pills, rebuilt by `refresh_pills`.
+    files_pill: String,
+    selected_pill: String,
     /// Where a Shift+click range starts.
     anchor: Option<usize>,
+    /// The keyboard's row, an item id like the selection, so a sort keeps it; a rebuild of the rows clears it.
+    cursor: Option<usize>,
+    /// The cursor moved by a key since the table last scrolled to it.
+    reveal: bool,
+    /// The sorted column and whether it runs descending; `(Name, false)` is the archive's name order.
+    pub sort: (Column, bool),
+    /// Per item: its place in the name order, which breaks every tie.
+    rank: Vec<usize>,
+    /// By `Column::ALL`, built when the sort changes.
+    heads: [String; 5],
+    /// A block of sizes landed since the rows were last ordered.
+    sizes_landed: bool,
+    /// What the one Extract button writes and says, rebuilt when the selection, filter, folder or archive changes.
+    extract: ExtractPlan,
+    /// `<archive stem> extracted` beside the archive: where Extract writes until a folder is chosen.
+    default_dest: PathBuf,
 }
+
+/// The Extract button's scope, label and (when it has no scope) why it is off (Note IN8).
+struct ExtractPlan {
+    scope: Option<Scope>,
+    label: String,
+    why: &'static str,
+}
+
+/// The button's name while no archive is open.
+const EXTRACT_IDLE_LABEL: &str = "Extract";
 
 /// ASCII lower case with `/` read as `\` (Note BF), the form two archive names are compared in.
 fn game_path(s: &str) -> String {
@@ -766,15 +1392,12 @@ pub fn overwrite_text(k: usize) -> String {
 pub const NOT_OFFERED: &str =
     " (its time cannot be read, so it is not offered here; sdc bsa extract --overwrite replaces it)";
 
-/// One "Not written" row: `<path or stored name> - <reason>`.
-pub fn not_written_text(n: &NotWritten, dest: &std::path::Path) -> String {
-    let label = match &n.rel {
-        Some(rel) => dest.join(rel).display().to_string(),
-        None => n.stored.clone(),
-    };
+/// One "Not written" row: `<stored name>: <reason>`, the archive's own name first whatever folder it would go to.
+pub fn not_written_text(n: &NotWritten) -> String {
     let not_offered = matches!(&n.why, Why::Exists(s) if s.modified.is_none());
     format!(
-        "{label} - {}{}",
+        "{}: {}{}",
+        n.stored,
         n.why,
         if not_offered { NOT_OFFERED } else { "" }
     )
@@ -799,10 +1422,6 @@ impl Opened {
                     .or_insert_with(|| stored[..at].to_string());
             }
         }
-        let distinct = folder_keys
-            .iter()
-            .collect::<std::collections::HashSet<_>>()
-            .len();
         let mut keyed: Vec<(String, String)> = nodes.into_iter().collect();
         // Part by part, so `meshes\a\b` stays under `meshes\a` and before `meshes\a2`.
         keyed.sort_by(|a, b| a.0.split('\\').cmp(b.0.split('\\')));
@@ -833,12 +1452,20 @@ impl Opened {
         let tree: Vec<FolderRow> = keyed
             .into_iter()
             .zip(files)
-            .map(|((key, path), files)| FolderRow {
-                depth: key.matches('\\').count(),
+            .map(|((key, path), files)| {
                 // `game_path` reads `/` as `\`, so a stored `/` is a separator for the label too.
-                label: path[path.rfind(['\\', '/']).map_or(0, |at| at + 1)..].to_string(),
-                path,
-                files,
+                let mut label = path[path.rfind(['\\', '/']).map_or(0, |at| at + 1)..].to_string();
+                if path.is_empty() {
+                    label = NO_FOLDER.to_string();
+                }
+                FolderRow {
+                    depth: key.matches('\\').count(),
+                    text: folder_text(&label, files),
+                    name: folder_text(if path.is_empty() { NO_FOLDER } else { &path }, files),
+                    label,
+                    path,
+                    files,
+                }
             })
             .collect();
         // A subtree is the rows after its root that are deeper than it.
@@ -856,16 +1483,34 @@ impl Opened {
             .collect();
         let mut order: Vec<usize> = (0..items.len()).collect();
         order.sort_by(|&a, &b| keys[a].cmp(&keys[b]));
-        let facts = facts_text(&archive, distinct);
-        Opened {
+        let mut rank = vec![0usize; order.len()];
+        for (at, &i) in order.iter().enumerate() {
+            rank[i] = at;
+        }
+        let facts = facts_text(&archive);
+        let details = details_text(&archive);
+        let all_text = folder_text("All folders", items.len());
+        let mut name = archive
+            .path()
+            .file_stem()
+            .map(|s| s.to_os_string())
+            .unwrap_or_default();
+        name.push(" extracted");
+        let default_dest = archive.path().with_file_name(name);
+        let mut opened = Opened {
             sizes: vec![SizeCell::Pending; items.len()],
             sizes_done: items.is_empty(),
             folder: None,
             filter: String::new(),
             selected: BTreeSet::new(),
             facts,
+            details,
+            file_name: file_name_of(&archive).into_owned(),
+            all_text,
             rows: order.clone(),
             row_builds: 1,
+            #[cfg(feature = "test-hooks")]
+            reorders: 0,
             order,
             keys,
             item_row,
@@ -873,19 +1518,95 @@ impl Opened {
             tree,
             selected_bytes: 0,
             selected_builds: 0,
+            files_pill: String::new(),
+            selected_pill: String::new(),
             anchor: None,
+            cursor: None,
+            reveal: false,
+            sort: (Column::Name, false),
+            rank,
+            heads: headings_for((Column::Name, false)),
+            sizes_landed: false,
+            extract: ExtractPlan {
+                scope: None,
+                label: String::new(),
+                why: EMPTY_ARCHIVE,
+            },
+            default_dest,
             archive,
-        }
+        };
+        opened.refresh_extract();
+        opened.refresh_pills();
+        opened
     }
 
-    /// The items shown, sorted by ASCII-lowercased stored name.
+    /// The scope rule, first match wins: the selected rows, a non-empty filter's shown rows, the selected tree
+    /// folder, else the whole archive. No shown row, no scope.
+    fn refresh_extract(&mut self) {
+        let shown = self.rows.len();
+        let (scope, label, why) = if shown == 0 {
+            let why = if !self.filter.is_empty() {
+                FILTER_SHOWS_NOTHING
+            } else if self.folder.is_some() {
+                FOLDER_HAS_NO_FILES
+            } else {
+                EMPTY_ARCHIVE
+            };
+            (None, EXTRACT_IDLE_LABEL.to_string(), why)
+        } else if !self.selected.is_empty() {
+            let items = self.selected.iter().copied().collect();
+            let label = format!("Extract {}", plural(self.selected.len(), "file", "files"));
+            (Some(Scope::Items(items)), label, "")
+        } else if !self.filter.is_empty() {
+            let label = format!("Extract {} shown", super::thousands(shown));
+            (Some(Scope::Items(self.rows.clone())), label, "")
+        } else if let Some(f) = self.folder {
+            let row = &self.tree[f];
+            let label = format!("Extract {} ({})", row.label, plural(shown, "file", "files"));
+            (Some(Scope::Folder(row.path.clone())), label, "")
+        } else {
+            let label = format!("Extract all {}", plural(shown, "file", "files"));
+            (Some(Scope::All), label, "")
+        };
+        self.extract = ExtractPlan { scope, label, why };
+    }
+
+    /// The shown item IDs in the active sort order.
     pub fn rows(&self) -> &[usize] {
         &self.rows
+    }
+
+    /// The cursor row's item id.
+    pub fn cursor(&self) -> Option<usize> {
+        self.cursor
+    }
+
+    /// The cursor's place in the rows when a key moved it and the table has not scrolled to it yet; asking clears it.
+    pub fn take_reveal(&mut self) -> Option<usize> {
+        let cursor = self.cursor.filter(|_| self.reveal)?;
+        self.reveal = false;
+        self.rows.iter().position(|&r| r == cursor)
+    }
+
+    /// The tree row of `item`'s folder.
+    pub fn folder_row(&self, item: usize) -> usize {
+        self.item_row[item]
+    }
+
+    /// The heading text of `c`.
+    pub fn heading(&self, c: Column) -> &str {
+        &self.heads[c as usize]
     }
 
     /// How often `rows` was built.
     pub fn row_builds(&self) -> u64 {
         self.row_builds
+    }
+
+    /// Tests: how often the rows were put in the sort's order.
+    #[cfg(feature = "test-hooks")]
+    pub fn reorders(&self) -> u64 {
+        self.reorders
     }
 
     /// The decoded size of every selected file whose sizes are known.
@@ -898,19 +1619,39 @@ impl Opened {
         self.selected_builds
     }
 
-    /// `<n> files in <m> folders · <size> · <LZ4 | not compressed> · [embedded names · ]flags … · file flags …`.
+    /// `<file name> · <n> files · <size> · <LZ4 | not compressed>`.
     pub fn facts(&self) -> &str {
         &self.facts
     }
 
-    /// `<shown> files · <k> selected (<size>)`.
-    pub fn footer(&self) -> String {
-        format!(
-            "{} · {} selected ({})",
-            plural(self.rows.len(), "file", "files"),
+    /// The Details hover: `[embedded names · ]flags … · file flags …`.
+    pub fn details(&self) -> &str {
+        &self.details
+    }
+
+    /// The archive's file name, drawn as the page's heading.
+    pub fn file_name(&self) -> &str {
+        &self.file_name
+    }
+
+    /// The footer's first pill: the shown rows, `116 files`.
+    pub fn files_pill(&self) -> &str {
+        &self.files_pill
+    }
+
+    /// The footer's second pill: the selection's count and decoded size together, `3 selected · 243 KiB`.
+    pub fn selected_pill(&self) -> &str {
+        &self.selected_pill
+    }
+
+    /// Rebuilds both pills' text: when the rows, the selection or a size changes, never per frame.
+    fn refresh_pills(&mut self) {
+        self.files_pill = plural(self.rows.len(), "file", "files");
+        self.selected_pill = format!(
+            "{} selected · {}",
             super::thousands(self.selected.len()),
             super::out_size::human(self.selected_bytes)
-        )
+        );
     }
 
     fn rebuild_rows(&mut self) {
@@ -926,9 +1667,72 @@ impl Opened {
             })
             .collect();
         self.row_builds += 1;
+        if self.sort != (Column::Name, false) {
+            self.reorder();
+        }
         self.selected.clear();
         self.anchor = None;
+        self.cursor = None;
+        self.reveal = false;
         self.sum_selected();
+        self.refresh_extract();
+    }
+
+    /// Orders `rows` by the active sort and nothing else: the selection and the anchor are item ids and stay. Sizes
+    /// that are not known sort last in both directions, and every tie falls back to the name order.
+    fn reorder(&mut self) {
+        #[cfg(feature = "test-hooks")]
+        {
+            self.reorders += 1;
+        }
+        let (column, descending) = self.sort;
+        let (rank, item_row, sizes) = (&self.rank, &self.item_row, &self.sizes);
+        let items = self.archive.items();
+        let known = |i: usize| match sizes[i] {
+            SizeCell::Ready(s) if column == Column::Packed => Some(s.stored),
+            SizeCell::Ready(s) => Some(s.decoded),
+            _ => None,
+        };
+        self.rows.sort_unstable_by(|&a, &b| {
+            let primary = match column {
+                Column::Name => rank[a].cmp(&rank[b]),
+                Column::Folder => item_row[a].cmp(&item_row[b]),
+                Column::Compressed => items[a].compressed.cmp(&items[b].compressed),
+                Column::Size | Column::Packed => match (known(a), known(b)) {
+                    (Some(x), Some(y)) => x.cmp(&y),
+                    (Some(_), None) => return std::cmp::Ordering::Less,
+                    (None, Some(_)) => return std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                },
+            };
+            let primary = if descending {
+                primary.reverse()
+            } else {
+                primary
+            };
+            primary.then_with(|| rank[a].cmp(&rank[b]))
+        });
+    }
+
+    /// A click on `c`'s heading: the sorted column reverses, another one sorts in its own first direction.
+    fn click_heading(&mut self, c: Column) {
+        self.sort = if self.sort.0 == c {
+            (c, !self.sort.1)
+        } else {
+            (c, c.starts_descending())
+        };
+        self.heads = headings_for(self.sort);
+        self.reorder();
+        self.refresh_extract();
+    }
+
+    /// Sizes landed under a size sort: order the rows once for the whole poll.
+    fn sizes_settled(&mut self) {
+        let landed = std::mem::take(&mut self.sizes_landed);
+        if landed && matches!(self.sort.0, Column::Size | Column::Packed) {
+            self.reorder();
+            self.refresh_extract();
+        }
     }
 
     fn sum_selected(&mut self) {
@@ -941,6 +1745,7 @@ impl Opened {
             })
             .sum();
         self.selected_builds += 1;
+        self.refresh_pills();
     }
 
     fn take_sizes(&mut self, start: usize, cells: Vec<SizeCell>) {
@@ -950,11 +1755,13 @@ impl Opened {
             };
             *slot = cell;
             if let SizeCell::Ready(s) = cell {
+                self.sizes_landed = true;
                 if self.selected.contains(&i) {
                     self.selected_bytes += s.decoded;
                 }
             }
         }
+        self.refresh_pills();
     }
 
     /// The reader is gone: what it never sent cannot be read.
@@ -968,18 +1775,32 @@ impl Opened {
     }
 }
 
-fn facts_text(archive: &Archive, folders: usize) -> String {
+fn file_name_of(archive: &Archive) -> std::borrow::Cow<'_, str> {
+    archive
+        .path()
+        .file_name()
+        .map_or(std::borrow::Cow::Borrowed(""), |n| n.to_string_lossy())
+}
+
+fn facts_text(archive: &Archive) -> String {
     let f = archive.facts();
     format!(
-        "{} in {} · {} · {} · {}flags {} · file flags {}",
+        "{} · {} · {} · {}",
+        file_name_of(archive),
         plural(f.files, "file", "files"),
-        plural(folders, "folder", "folders"),
         super::out_size::human(f.len),
         if f.archive_flags & 0x4 != 0 {
             "LZ4"
         } else {
             "not compressed"
         },
+    )
+}
+
+fn details_text(archive: &Archive) -> String {
+    let f = archive.facts();
+    format!(
+        "{}flags {} · file flags {}",
         if f.archive_flags & 0x100 != 0 {
             "embedded names · "
         } else {
@@ -1007,6 +1828,24 @@ enum Msg {
     Done,
 }
 
+/// One recent archive as the empty page shows it: the file name as the link, its folder beside it.
+pub struct RecentRow {
+    pub path: PathBuf,
+    pub name: String,
+    pub folder: String,
+}
+
+impl RecentRow {
+    fn new(path: &Path) -> RecentRow {
+        let text = |p: Option<&std::ffi::OsStr>| p.map(|s| s.to_string_lossy().into_owned());
+        RecentRow {
+            path: path.to_path_buf(),
+            name: text(path.file_name()).unwrap_or_else(|| path.to_string_lossy().into_owned()),
+            folder: text(path.parent().map(Path::as_os_str)).unwrap_or_default(),
+        }
+    }
+}
+
 /// The Archives view's model, held by `SdcApp` beside the Meshes one.
 #[derive(Default)]
 pub struct ArchivesModel {
@@ -1023,13 +1862,19 @@ pub struct ArchivesModel {
     pub close_question: bool,
     /// Open folder: taken by `SdcApp::ui`, which hands it to the shell.
     pub open_folder_request: Option<PathBuf>,
-    /// Where the Extract buttons write once chosen: kept while the app runs, never saved.
+    /// Where Extract writes once a folder is chosen: kept while the app runs, never saved. `extract_dest_shown` is
+    /// the destination in force.
     pub extract_dest: Option<PathBuf>,
-    /// Moves on an open, a job start, `close_result` and a tab switch, so a destination picked before any of them
-    /// starts nothing.
+    /// "Open folder when done": a finished extract asks the shell to open its destination. This session only.
+    pub open_when_done: bool,
+    /// Moves on an open, a job start, `dismiss_result` and a tab switch, so an answer picked before any of them adds
+    /// nothing.
     pick_generation: u64,
-    /// The Extract button's folder dialog waiting for its answer: its generation and its scope.
-    pending: Option<(u64, Scope)>,
+    /// Counts the questions this page has been asked.
+    question_serial: u64,
+    /// A modal layer (the palette, the shortcut sheet or a dialog) is open above the page, so the replace question
+    /// reads no key.
+    modal_above: bool,
     job_rx: Option<Receiver<JobMsg>>,
     /// Joined when the result arrives (its last statement sends it), so a close never cuts the worker short.
     worker: Option<JoinHandle<()>>,
@@ -1037,30 +1882,55 @@ pub struct ArchivesModel {
     /// Stop and close (or a close while stopping): the window closes once the job has ended.
     close_after: bool,
     close_ready: bool,
+    /// The recent archives the empty page lists, built when the list changes, never per frame.
+    pub recent: Vec<RecentRow>,
+    /// The archive an open just landed on, until `take_recent_push` takes it.
+    recent_push: Option<PathBuf>,
     /// The rows the result's Overwrite offers (`report.approvals()`), counted once when the result lands.
     offered: usize,
     /// Create's question or refusal rows, formatted when they land so frames do no local time conversion.
     foreign_rows: Vec<String>,
     /// A created result's rule warnings, formatted when it lands.
     warning_rows: Vec<String>,
+    /// One `created_text` per archive a Create wrote, formatted when the result lands.
+    created_rows: Vec<String>,
+    /// The shown Create result's `Wrote`, `Removed` and saving lines, formatted when it lands.
+    wrote_rows: Vec<String>,
+    removed_rows: Vec<String>,
+    saving_row: Option<String>,
+    /// The Name spelling the last successful Create wrote in its destination, which a rerun there keeps whatever the
+    /// case of the new Name (the pack record is compared ASCII case-insensitively).
+    spelling: Option<Spelling>,
+    /// The draft's destination and its folder identity, resolved by `refresh_check` only while `spelling` is set.
+    dest_id: Option<(PathBuf, Option<PathBuf>)>,
     pub(crate) replaced_summary: Option<String>,
+    /// The shown result's mark, headline and details, built when it lands (`land_extract`, `land_create`).
+    band: Option<Band>,
     /// The Create tab's fields.
     pub create: CreateDraft,
     /// The Create button's click, taken by `SdcApp::ui` (`take_create_request`), which saves the rules first.
     pub create_request: bool,
-    /// What the last Exclude file… answer could not add, shown under the picked files.
+    /// What the last Leave out a file… answer could not add, shown under the picked files.
     pub exclude_note: Option<String>,
     /// The draft's text fields checked, for the frames (`refresh_check`).
     check: DraftCheck,
-    /// Moves when another folder is chosen and when a start is accepted: an Exclude file… answer for an older draft
+    /// The Options summary and the output line, made with `check`.
+    form_text: Option<FormText>,
+    /// The Create tab's Options section is open. This session only.
+    pub options_open: bool,
+    /// Moves when another folder is chosen and when a start is accepted: a Leave out a file… answer for an older draft
     /// adds nothing.
     draft_id: u64,
-    /// The pick generation an Exclude file… dialog was opened in.
+    /// The pick generation a Leave out a file… dialog was opened in.
     exclude_pending: Option<u64>,
     /// The Name and Destination `set_create_input` last filled in; a field still equal to it follows the next folder.
     filled: (String, Option<PathBuf>),
     /// Set when a new folder left a typed Name or Destination alone.
     kept: Option<Kept>,
+    /// The open project's own export folder (`set_project_export`).
+    pub project_export: Option<PathBuf>,
+    /// Whether `project_export` is a folder, looked up when it changes, when the Create tab comes up, when the page is shown again, when the window regains focus and when the link is used, never per frame.
+    project_export_there: bool,
     /// The open worker of the archive on the page, and its stop flag (checked between its blocks of sizes).
     open_worker: Option<JoinHandle<()>>,
     open_stop: Arc<AtomicBool>,
@@ -1070,8 +1940,8 @@ pub struct ArchivesModel {
     survey: Option<SurveyEntry>,
     survey_job: Option<SurveyJob>,
     surveys_started: u64,
-    /// The rows under the Exclude and Except boxes and the count's status line, built when the check or the count
-    /// changes (`rebuild_rows`); `rows_wanted` is `survey_wanted()` as they were built.
+    /// The rows under the leave-out and still-pack boxes, and the count's status line, built when
+    /// the check or the count changes (`rebuild_rows`); `rows_wanted` is `survey_wanted()` as they were built.
     rule_rows: [Vec<RuleRow>; 2],
     rule_status: Option<RuleRow>,
     rows_wanted: bool,
@@ -1087,6 +1957,10 @@ pub struct ArchivesModel {
     /// Tests: the next survey worker adds one for each directory entry it takes.
     #[cfg(feature = "test-hooks")]
     pub survey_reads: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    /// Tests: the next survey worker panics at once when it runs on this thread (the UI thread's), instead of
+    /// blocking it in a hold.
+    #[cfg(feature = "test-hooks")]
+    pub survey_not_on: Option<std::thread::ThreadId>,
     /// Tests: how many times the rows were built.
     #[cfg(feature = "test-hooks")]
     rows_built: u64,
@@ -1103,6 +1977,9 @@ pub struct ArchivesModel {
     /// Tests: the ask waits here before sending its first question.
     #[cfg(feature = "test-hooks")]
     pub hold_before_question: Option<Receiver<()>>,
+    /// Tests: the questions this model's runs ask show no modified time for any file.
+    #[cfg(feature = "test-hooks")]
+    pub strip_question_times: bool,
     /// Tests: substitute a result after the worker reaches its normal result send.
     #[cfg(feature = "test-hooks")]
     pub create_result_override: Option<CreateError>,
@@ -1116,12 +1993,37 @@ pub struct ArchivesModel {
 }
 
 impl ArchivesModel {
-    /// The view as the app first builds it: the Create tab's Exclude and Except boxes hold the saved rules.
+    /// The view as the app first builds it: the Create tab's leave-out and still-pack boxes hold the saved rules.
     pub fn from_settings(s: &crate::settings::ArchivesSettings) -> ArchivesModel {
         let mut model = ArchivesModel::default();
         model.create.exclude_text = s.exclude.join("\n");
         model.create.except_text = s.exclude_except.join("\n");
+        model.set_recent(&s.recent);
         model
+    }
+
+    /// The empty page's recent archives: the saved list, newest first.
+    pub fn set_recent(&mut self, recent: &[PathBuf]) {
+        let recent = &recent[..recent.len().min(crate::settings::RECENT_ARCHIVES)];
+        if self.recent.len() == recent.len()
+            && self.recent.iter().zip(recent).all(|(r, p)| &r.path == p)
+        {
+            return;
+        }
+        self.recent = recent.iter().map(|p| RecentRow::new(p)).collect();
+    }
+
+    /// A click on recent archive `i`, which opens it.
+    pub fn open_recent(&mut self, i: usize) {
+        if let Some(path) = self.recent.get(i).map(|r| r.path.clone()) {
+            self.open(path);
+        }
+    }
+
+    /// Tests: the open worker has sent its last message and ended.
+    #[cfg(feature = "test-hooks")]
+    pub fn open_worker_finished(&self) -> bool {
+        self.open_worker.as_ref().is_none_or(|h| h.is_finished())
     }
 
     /// Opens `path` on the "archive-open" thread; a newer open wins. The worker sends the archive (or why it could not
@@ -1249,6 +2151,13 @@ impl ArchivesModel {
         }
     }
 
+    /// A click on `c`'s heading (Note IN10).
+    pub fn sort_by_column(&mut self, c: Column) {
+        if let Browse::Open(o) = &mut self.browse {
+            o.click_heading(c);
+        }
+    }
+
     /// Shows the files whose stored name holds `text`, compared as game paths. Clears the selection.
     pub fn set_filter(&mut self, text: String) {
         let Browse::Open(o) = &mut self.browse else {
@@ -1259,14 +2168,22 @@ impl ArchivesModel {
     }
 
     /// A click on the row of `item`: that row alone; with Ctrl it toggles; with Shift, the rows from the anchor to it.
+    /// A row the filter or folder no longer shows selects nothing, so the selection is always a subset of the rows.
     pub fn click_row(&mut self, item: usize, ctrl: bool, shift: bool) {
         let Browse::Open(o) = &mut self.browse else {
             return;
         };
         let at = |i: usize| o.rows.iter().position(|&r| r == i);
-        match (shift, o.anchor.and_then(at), at(item)) {
-            (true, Some(a), Some(b)) => {
-                o.selected = o.rows[a.min(b)..=a.max(b)].iter().copied().collect();
+        let Some(clicked) = at(item) else {
+            return;
+        };
+        o.cursor = Some(item);
+        match (shift, o.anchor.and_then(at)) {
+            (true, Some(a)) => {
+                o.selected = o.rows[a.min(clicked)..=a.max(clicked)]
+                    .iter()
+                    .copied()
+                    .collect();
             }
             _ if ctrl => {
                 if !o.selected.remove(&item) {
@@ -1280,18 +2197,98 @@ impl ArchivesModel {
             }
         }
         o.sum_selected();
+        o.refresh_extract();
+    }
+
+    /// Ctrl+A in the table: every shown row. No shown row changes nothing.
+    pub fn select_all_shown(&mut self) {
+        let Browse::Open(o) = &mut self.browse else {
+            return;
+        };
+        if o.rows.is_empty() {
+            return;
+        }
+        o.selected = o.rows.iter().copied().collect();
+        o.sum_selected();
+        o.refresh_extract();
+    }
+
+    /// Escape in the table: no row selected. The cursor stays where it is.
+    pub fn clear_selection(&mut self) {
+        let Browse::Open(o) = &mut self.browse else {
+            return;
+        };
+        o.selected.clear();
+        o.anchor = None;
+        o.sum_selected();
+        o.refresh_extract();
+    }
+
+    /// Up, Down, Home and End in the table (`delta` is `isize::MIN` or `isize::MAX` for the ends): the cursor moves
+    /// `delta` rows, stopping at the first and last, and selects its row; with `extend`, the rows from the anchor to it.
+    /// With no cursor yet, Down lands on the first row and Up on the last.
+    pub fn move_cursor(&mut self, delta: isize, extend: bool) {
+        let Browse::Open(o) = &mut self.browse else {
+            return;
+        };
+        let Some(last) = o.rows.len().checked_sub(1) else {
+            return;
+        };
+        let at = |i: usize| o.rows.iter().position(|&r| r == i);
+        let here = o.cursor.and_then(at);
+        let base = here.map_or(if delta < 0 { o.rows.len() as isize } else { -1 }, |p| {
+            p as isize
+        });
+        let to = base.saturating_add(delta).clamp(0, last as isize) as usize;
+        let item = o.rows[to];
+        if extend {
+            let from = o.anchor.and_then(at).or(here).unwrap_or(to);
+            o.anchor = Some(o.rows[from]);
+            o.selected = o.rows[from.min(to)..=from.max(to)]
+                .iter()
+                .copied()
+                .collect();
+        } else {
+            o.selected = BTreeSet::from([item]);
+            o.anchor = Some(item);
+        }
+        // Only a move scrolls: a boundary key that leaves the cursor where it is leaves the view where the user put it.
+        o.reveal |= o.cursor != Some(item);
+        o.cursor = Some(item);
+        o.sum_selected();
+        o.refresh_extract();
+    }
+
+    /// Enter in the table: shows the folder of the cursor row and below. No write; no cursor changes nothing.
+    pub fn enter_cursor_folder(&mut self) {
+        let Browse::Open(o) = &self.browse else {
+            return;
+        };
+        let Some(item) = o.cursor.filter(|i| o.rows.contains(i)) else {
+            return;
+        };
+        let row = o.folder_row(item);
+        self.select_folder(Some(row));
     }
 
     /// Takes this frame's picker answers and worker messages; true when something changed. Runs every frame.
     pub fn poll(&mut self) -> bool {
+        let changed = self.poll_messages();
+        // Once per poll, whichever way the loop ended: a last block and `Done` drain together.
+        if let Browse::Open(o) = &mut self.browse {
+            o.sizes_settled();
+        }
+        changed
+    }
+
+    fn poll_messages(&mut self) -> bool {
         let mut changed = self.poll_job();
-        changed |= self.survey_tick();
+        // Answers first, so a newly picked folder is never drawn with the old folder's counts.
         for d in self.picker.take() {
             changed = true;
             match (d.purpose, d.path) {
                 (PickerPurpose::ArchiveOpen, Some(p)) => self.open(p),
                 (PickerPurpose::ArchiveExtractFolder, Some(p)) => self.extract_dest = Some(p),
-                (PickerPurpose::ArchiveExtractDest(g), p) => self.dest_picked(g, p),
                 (PickerPurpose::ArchiveCreateInput(g), Some(p)) if self.create_pick_ok(g) => {
                     self.set_create_input(p)
                 }
@@ -1302,6 +2299,7 @@ impl ArchivesModel {
                 _ => {}
             }
         }
+        changed |= self.survey_tick();
         let Some(rx) = self.rx.take() else {
             return changed;
         };
@@ -1329,9 +2327,52 @@ impl ArchivesModel {
         changed
     }
 
+    /// Shows `new` as the running Create's question, formatted once here; false when no Create runs.
+    fn land_question(&mut self, mut new: Question) -> bool {
+        let Job::Creating {
+            question, options, ..
+        } = &mut self.job
+        else {
+            return false;
+        };
+        self.question_serial += 1;
+        new.serial = self.question_serial;
+        new.rows = new.files.iter().map(question_row_of).collect();
+        new.can_replace = new.files.iter().all(|f| file_facts(f, true).1);
+        let n = plural(new.files.len(), "archive", "archives");
+        new.replace_caption = format!("Replace {n}");
+        new.headline = format!("{} already holds {n}", options.dest.display());
+        *question = Some(new);
+        true
+    }
+
+    /// Tests: a running Create (never started) that asks about `files`, as the worker's question lands.
+    #[cfg(feature = "test-hooks")]
+    pub fn show_question_for_tests(&mut self, options: CreateOptions, files: Vec<ForeignFile>) {
+        let (reply, _answer) = std::sync::mpsc::channel();
+        self.job = Job::Creating {
+            options,
+            progress: Progress::default(),
+            pace: Pace::new(Instant::now()),
+            question: None,
+        };
+        self.land_question(Question {
+            files,
+            reply,
+            replace_caption: String::new(),
+            can_replace: false,
+            headline: String::new(),
+            rows: Vec::new(),
+            serial: 0,
+        });
+    }
+
     fn take(&mut self, msg: Msg) {
         match (msg, &mut self.browse) {
-            (Msg::Opened(o), Browse::Opening(_)) => self.browse = Browse::Open(o),
+            (Msg::Opened(o), Browse::Opening(_)) => {
+                self.recent_push = Some(o.archive.path().to_path_buf());
+                self.browse = Browse::Open(o);
+            }
             (Msg::Failed(message), Browse::Opening(path)) => {
                 let path = std::mem::take(path);
                 self.browse = Browse::Failed { path, message };
@@ -1357,6 +2398,26 @@ impl ArchivesModel {
         }
     }
 
+    /// SdcApp::ui says before each frame whether a modal layer is open above the page.
+    pub fn set_modal_above(&mut self, above: bool) {
+        self.modal_above = above;
+    }
+
+    pub fn modal_above(&self) -> bool {
+        self.modal_above
+    }
+
+    /// A Create waits for the answer to a replace question.
+    pub fn asked(&self) -> bool {
+        matches!(
+            self.job,
+            Job::Creating {
+                question: Some(_),
+                ..
+            }
+        )
+    }
+
     /// Whether polling needs more frames. A job awaiting a replacement answer resumes on user input.
     pub fn busy(&self) -> bool {
         matches!(
@@ -1376,6 +2437,55 @@ impl ArchivesModel {
             self.tab = tab;
             self.pick_generation += 1;
             self.cancel_survey();
+            if tab == PageTab::Create {
+                self.recheck_project_export();
+            }
+        }
+    }
+
+    /// `SdcApp::ui` hands over the open project's own export folder (none without a usable project document) every
+    /// frame; a steady frame only compares paths, with no clone and no stat.
+    pub fn set_project_export(&mut self, export: Option<&Path>) {
+        if self.project_export.as_deref() == export {
+            return;
+        }
+        self.project_export = export.map(Path::to_owned);
+        self.recheck_project_export();
+    }
+
+    /// The export folder the Create tab offers as the Mod folder: the project's, while it is a folder.
+    pub fn project_export_link(&self) -> Option<&Path> {
+        self.project_export
+            .as_deref()
+            .filter(|_| self.project_export_there)
+    }
+
+    /// The link under the Mod folder row: chooses the project's export folder as Choose… would.
+    /// A folder that has gone since the last look changes nothing and hides the link; an open dialog ignores the
+    /// activation, and a closed dialog's undrained Mod folder answer is discarded, being the earlier choice.
+    pub fn use_project_export(&mut self) {
+        if self.picker.busy() {
+            return;
+        }
+        self.recheck_project_export();
+        if let Some(folder) = self.project_export_link().map(Path::to_owned) {
+            if self.claim_input_choice() {
+                self.set_create_input(folder);
+            }
+        }
+    }
+
+    /// A folder dropped while the Create tab shows: the Mod folder, as Choose… sets it. The first folder of a drop;
+    /// nothing while a dialog is open, whose later answer would undo it.
+    pub fn drop_folders(&mut self, paths: &[PathBuf]) {
+        if self.tab != PageTab::Create {
+            return;
+        }
+        let Some(folder) = paths.iter().find(|p| p.is_dir()) else {
+            return;
+        };
+        if self.claim_input_choice() {
+            self.set_create_input(folder.clone());
         }
     }
 
@@ -1386,6 +2496,21 @@ impl ArchivesModel {
         if !shown && !was_hidden {
             self.cancel_survey();
         }
+        if shown && was_hidden {
+            self.recheck_project_export();
+        }
+    }
+
+    /// Whether a drop or the link may set the Mod folder now; an answer of a closed Choose… that this model has not
+    /// polled yet is discarded, so it cannot replace this later choice.
+    fn claim_input_choice(&self) -> bool {
+        self.picker
+            .claim_free(|p| matches!(p, PickerPurpose::ArchiveCreateInput(_)))
+    }
+
+    /// The export folder may have been made or removed since it was last looked up.
+    pub fn recheck_project_export(&mut self) {
+        self.project_export_there = self.project_export.as_deref().is_some_and(Path::is_dir);
     }
 
     /// Tests: how many times the rows were built.
@@ -1396,13 +2521,18 @@ impl ArchivesModel {
 
     /// The survey of the draft as it stands now, never one made for an earlier draft.
     pub fn survey_shown(&self) -> SurveyShown<'_> {
-        if !self.survey_wanted() {
+        self.survey_shown_for(&self.create)
+    }
+
+    /// [`Self::survey_shown`] for draft `d`, which a page that took the draft out of the model reads (Note IN17).
+    fn survey_shown_for(&self, d: &CreateDraft) -> SurveyShown<'_> {
+        if !self.survey_wanted_for(d) {
             return SurveyShown::Off;
         }
         match &self.survey {
-            Some(e) if e.key.is_for(&self.create, &self.check) => match &e.state {
+            Some(e) if e.key.is_for(d, &self.check) => match &e.state {
                 SurveyState::Counting(n) => SurveyShown::Counting(*n),
-                SurveyState::Ready(s) => SurveyShown::Ready(s),
+                SurveyState::Ready(c) => SurveyShown::Ready(&c.survey),
                 SurveyState::Failed(m) => SurveyShown::Failed(m),
             },
             _ => SurveyShown::Counting(0),
@@ -1417,9 +2547,24 @@ impl ArchivesModel {
         }
     }
 
-    /// The line under the boxes: the count running, or why it failed.
+    /// The count running, or why it failed.
     pub fn rule_status(&self) -> Option<&RuleRow> {
         self.rule_status.as_ref()
+    }
+
+    /// The sentence under the Mod folder row (the count's status while it runs or after it failed, else what the folder
+    /// holds) and the one under Output, for draft `d` (Note IN17).
+    pub fn outcome_text(&self, d: &CreateDraft) -> (Option<&RuleRow>, Option<&str>) {
+        if matches!(self.survey_shown_for(d), SurveyShown::Ready(_)) {
+            if let Some(SurveyEntry {
+                state: SurveyState::Ready(c),
+                ..
+            }) = &self.survey
+            {
+                return (c.outcome.folder.as_ref(), c.outcome.output.as_deref());
+            }
+        }
+        (self.rule_status.as_ref(), None)
     }
 
     /// The rows and status are a cache of `check`, the survey and `survey_wanted()`: call this after any of them
@@ -1478,22 +2623,26 @@ impl ArchivesModel {
         if let Some(key) = SurveyKey::of(&self.create, &self.check) {
             self.survey = Some(SurveyEntry {
                 key,
-                state: SurveyState::Ready(s),
+                state: SurveyState::Ready(Counted::new(s)),
             });
         }
         self.rebuild_rows();
     }
 
-    /// A survey is wanted while a folder and a destination are set, the Create tab shows on a shown page, no job runs
-    /// or shows, and at least one rule line is accepted (Part 1). Needs the check made for the draft.
+    /// A survey is wanted while a folder and a destination are set, the Create tab shows on a shown page and no job
+    /// runs: the rules are not needed, as the count also says what the folder holds (Note IN17). Needs the check made
+    /// for the draft.
     fn survey_wanted(&self) -> bool {
+        self.survey_wanted_for(&self.create)
+    }
+
+    fn survey_wanted_for(&self, d: &CreateDraft) -> bool {
         self.tab == PageTab::Create
             && !self.page_hidden
-            && matches!(self.job, Job::Idle)
-            && self.create.input.is_some()
-            && self.create.dest.is_some()
-            && self.check.is_for(&self.create)
-            && !(self.check.accepted_exclude.is_empty() && self.check.accepted_except.is_empty())
+            && self.no_job_runs()
+            && d.input.is_some()
+            && d.dest.is_some()
+            && self.check.is_for(d)
     }
 
     /// Tells the running survey to stop and forgets its count; the thread is joined by `survey_tick` once it ends.
@@ -1541,7 +2690,7 @@ impl ArchivesModel {
                             }
                             SurveyMsg::Done(r) => {
                                 e.state = match r {
-                                    Ok(s) => SurveyState::Ready(s),
+                                    Ok(s) => SurveyState::Ready(Counted::new(s)),
                                     Err(m) => SurveyState::Failed(m),
                                 };
                                 rebuild = true;
@@ -1618,7 +2767,15 @@ impl ArchivesModel {
         let (tx, rx) = std::sync::mpsc::channel();
         #[cfg(feature = "test-hooks")]
         let reads = self.survey_reads.take();
+        #[cfg(feature = "test-hooks")]
+        let not_on = self.survey_not_on.take();
         let work = move || {
+            #[cfg(feature = "test-hooks")]
+            assert_ne!(
+                not_on,
+                Some(std::thread::current().id()),
+                "the count ran on the UI thread"
+            );
             let mut hold = hold;
             let cancelled = || stop.load(Ordering::Relaxed);
             let mut progress = |n| {
@@ -1663,20 +2820,89 @@ impl ArchivesModel {
         self.survey = Some(SurveyEntry { key, state });
     }
 
-    /// Why the three Extract buttons are off, or `None`. Each button also needs its own scope.
+    /// Why the Extract button is off, or `None`: no archive, a job or dialog, an Overwrite offer, or no shown file.
     pub fn extract_problem(&self) -> Option<&'static str> {
-        if !matches!(self.browse, Browse::Open(_)) {
+        let Browse::Open(o) = &self.browse else {
             return Some(NO_ARCHIVE);
-        }
+        };
         self.job_problem()
+            .or_else(|| self.extract_gate())
+            .or_else(|| o.extract.scope.is_none().then_some(o.extract.why))
     }
 
-    /// Why no job can start now: one runs, a result is not closed, or a file dialog is open.
+    /// Why no file can be extracted from the open archive as shown, or `None`.
+    pub fn extract_no_files(&self) -> Option<&'static str> {
+        match &self.browse {
+            Browse::Open(o) if o.extract.scope.is_none() => Some(o.extract.why),
+            _ => None,
+        }
+    }
+
+    /// What Extract would write now (the scope rule, Note IN8); `None` with no archive or no shown file.
+    pub fn extract_scope(&self) -> Option<Scope> {
+        match &self.browse {
+            Browse::Open(o) => o.extract.scope.clone(),
+            _ => None,
+        }
+    }
+
+    /// The Extract button's text, built when the selection, filter, folder or archive changed.
+    pub fn extract_label(&self) -> &str {
+        match &self.browse {
+            Browse::Open(o) => &o.extract.label,
+            _ => EXTRACT_IDLE_LABEL,
+        }
+    }
+
+    /// Where Extract writes: the chosen folder, or else `<archive stem> extracted` beside the open archive.
+    pub fn extract_dest_ref(&self) -> Option<&std::path::Path> {
+        match (&self.extract_dest, &self.browse) {
+            (Some(p), _) => Some(p),
+            (None, Browse::Open(o)) => Some(&o.default_dest),
+            _ => None,
+        }
+    }
+
+    /// `extract_dest_ref`, owned.
+    pub fn extract_dest_shown(&self) -> Option<PathBuf> {
+        self.extract_dest_ref().map(PathBuf::from)
+    }
+
+    /// The destination button's folder dialog, started at the shown destination when it is a folder (checked on the
+    /// picker's thread). False when a dialog is open already.
+    pub fn pick_extract_folder(&self, ctx: &egui::Context) -> bool {
+        let spec = PickerSpec {
+            title: Some(EXTRACT_TITLE),
+            start_candidates: self
+                .extract_dest_ref()
+                .into_iter()
+                .flat_map(|p| [Some(p), p.parent()])
+                .flatten()
+                .map(PathBuf::from)
+                .collect(),
+            ..PickerSpec::folder()
+        };
+        self.picker
+            .request(ctx, PickerPurpose::ArchiveExtractFolder, None, spec)
+    }
+
+    /// `Some(OVERWRITE_FIRST)` while an extract result offers Overwrite rows: the next Extract waits for Overwrite or
+    /// the result's dismissal.
+    pub fn extract_gate(&self) -> Option<&'static str> {
+        (self.offered() > 0).then_some(OVERWRITE_FIRST)
+    }
+
+    /// No extract or create runs; a shown result never counts. Every start and every picker answer asks this.
+    fn no_job_runs(&self) -> bool {
+        !self.job_running()
+    }
+
+    /// Why no job can start now: one runs, or a file dialog is open. A shown result does not block a start.
     fn job_problem(&self) -> Option<&'static str> {
-        match self.job {
-            Job::Extracting { .. } | Job::Creating { .. } => Some(JOB_RUNNING),
-            Job::Extracted { .. } | Job::Created { .. } => Some(RESULT_SHOWING),
-            Job::Idle => self.picker.busy().then_some(BUSY_HOVER),
+        if self.job_running() {
+            Some(JOB_RUNNING)
+        } else {
+            self.picker.busy().then_some(BUSY_HOVER)
         }
     }
 
@@ -1689,19 +2915,24 @@ impl ArchivesModel {
             fresh = DraftCheck::new(&self.create);
             &fresh
         };
-        self.problem_with(check).map(str::to_owned)
+        self.problem_with(check, &self.create).map(str::to_owned)
     }
 
     /// `create_problem` from the check `refresh_check` last made: what the Create button reads each frame.
     pub fn create_off(&self) -> Option<&str> {
-        self.problem_with(&self.check)
+        self.problem_with(&self.check, &self.create)
     }
 
-    fn problem_with<'a>(&'a self, c: &'a DraftCheck) -> Option<&'a str> {
-        if self.create.input.is_none() {
+    /// `create_off` for the draft the frame is editing, which the page takes out of `create` while the form draws.
+    pub fn create_off_for(&self, d: &CreateDraft) -> Option<&str> {
+        self.problem_with(&self.check, d)
+    }
+
+    fn problem_with<'a>(&'a self, c: &'a DraftCheck, d: &CreateDraft) -> Option<&'a str> {
+        if d.input.is_none() {
             return Some(NO_INPUT);
         }
-        if self.create.dest.is_none() {
+        if d.dest.is_none() {
             return Some(NO_DEST);
         }
         c.name_error
@@ -1719,9 +2950,65 @@ impl ArchivesModel {
             self.check = DraftCheck::new(&self.create);
             self.rebuild_rows();
         }
+        if self
+            .form_text
+            .as_ref()
+            .is_none_or(|t| !t.key.is_for(&self.create))
+        {
+            self.form_text = Some(FormText::new(&self.create));
+        }
+        if self.spelling.is_some() {
+            let dest = self.create.dest.as_ref();
+            if self.dest_id.as_ref().map(|(d, _)| d) != dest {
+                self.dest_id = dest.map(|d| (d.clone(), std::fs::canonicalize(d).ok()));
+            }
+        }
     }
 
-    /// The errors under the Name, Largest archive, Exclude and Except fields, from the last `refresh_check`.
+    /// The folded Options line, as of the last `refresh_check`.
+    pub fn options_summary(&self) -> &str {
+        self.form_text.as_ref().map_or("", |t| &t.summary)
+    }
+
+    /// The line that says what Create writes and where for the draft `d` the frame is editing; `None` until the Name is set.
+    /// The cached line is used while it is for `d`; on the frame an edit first shows it is made again, so it never names the old Name.
+    pub fn output_line_for(&self, d: &CreateDraft) -> Option<std::borrow::Cow<'_, str>> {
+        match &self.form_text {
+            Some(t) if t.key.name == d.name && t.key.dest == d.dest => {
+                t.output.as_deref().map(std::borrow::Cow::Borrowed)
+            }
+            _ => output_line(d).map(std::borrow::Cow::Owned),
+        }
+    }
+
+    /// The "Will write" lines for `d`, as `output_line_for`.
+    pub fn will_write_for(&self, d: &CreateDraft) -> Option<std::borrow::Cow<'_, WillWrite>> {
+        match &self.form_text {
+            Some(t) if t.key.name == d.name && t.key.dest == d.dest => {
+                t.will_write.as_ref().map(std::borrow::Cow::Borrowed)
+            }
+            _ => will_write(d).map(std::borrow::Cow::Owned),
+        }
+    }
+
+    /// The loader tick's text for `d`, as `output_line_for`.
+    pub fn loader_tick_for(&self, d: &CreateDraft) -> Option<std::borrow::Cow<'_, str>> {
+        match &self.form_text {
+            Some(t) if t.key.name == d.name => t.tick.as_deref().map(std::borrow::Cow::Borrowed),
+            _ => loader_tick(d).map(std::borrow::Cow::Owned),
+        }
+    }
+
+    /// Whether the rows under the `kind` box were built for `text`. They are not on the frame an edit first shows:
+    /// `refresh_check` rebuilds them at the start of the next one, and the old count must not stand under the new rule.
+    pub fn rows_current(&self, kind: RuleKind, text: &str) -> bool {
+        match kind {
+            RuleKind::Exclude => self.check.exclude_text == text,
+            RuleKind::Except => self.check.except_text == text,
+        }
+    }
+
+    /// The errors under the Name, Split archives at and pattern fields, from the last `refresh_check`.
     pub fn name_error(&self) -> Option<&str> {
         self.check.name_error.as_deref()
     }
@@ -1738,14 +3025,14 @@ impl ArchivesModel {
         self.check.except_error.as_deref()
     }
 
-    /// Whether an Except rule matches the picked file at `i` (it is still left out), from the last `refresh_check`.
+    /// Whether a still-pack pattern matches the picked file at `i` (it is still left out), from the last `refresh_check`.
     pub fn excepted(&self, i: usize) -> bool {
         self.check.excepted.get(i).copied().unwrap_or(false)
     }
 
-    /// A Create-tab folder answer of generation `g` applies only while `g` is current and no job runs or shows.
+    /// A Create-tab folder answer of generation `g` applies only while `g` is current and no job runs.
     fn create_pick_ok(&self, g: u64) -> bool {
-        g == self.pick_generation && matches!(self.job, Job::Idle)
+        g == self.pick_generation && self.no_job_runs()
     }
 
     /// The Create tab's Folder Choose…. False when a dialog is open already.
@@ -1777,17 +3064,17 @@ impl ArchivesModel {
             .request(ctx, PickerPurpose::ArchiveCreateDest(g), None, spec)
     }
 
-    /// Exclude file…: one file, opened at the folder to pack. False with no folder chosen, while a job runs or shows,
-    /// or when a dialog is open already.
+    /// Leave out a file…: one file, opened at the folder to pack. False with no folder chosen, while a job runs, or when a
+    /// dialog is open already.
     pub fn pick_create_exclude(&mut self, ctx: &egui::Context) -> bool {
         let Some(input) = self.create.input.clone() else {
             return false;
         };
-        if !matches!(self.job, Job::Idle) {
+        if !self.no_job_runs() {
             return false;
         }
         let spec = PickerSpec {
-            title: Some("Exclude a file"),
+            title: Some("Leave out a file"),
             kind: PickerKind::File {
                 filter: ("All files", &["*"]),
             },
@@ -1808,9 +3095,9 @@ impl ArchivesModel {
 
     /// Chooses the folder to pack: an empty name becomes `default_name(folder)` and an empty destination
     /// `<folder> packed` beside it, as in the Pack dialog. Choosing a different folder clears its picked files.
-    /// Nothing changes while a job runs or a result shows.
+    /// Nothing changes while a job runs.
     pub fn set_create_input(&mut self, folder: PathBuf) {
-        if !matches!(self.job, Job::Idle) {
+        if !self.no_job_runs() {
             return;
         }
         let d = &mut self.create;
@@ -1876,17 +3163,14 @@ impl ArchivesModel {
         })
     }
 
-    /// An Exclude file… answer: for the current draft and generation, while no job runs or shows, a file below the
+    /// A Leave out a file… answer: for the current draft and generation, while no job runs, a file below the
     /// folder is added once as its `exclude_key`; another file, or a name `exclude_key` refuses, only leaves a note.
     fn exclude_picked(&mut self, id: u64, path: Option<PathBuf>) {
         let asked = self.exclude_pending.take();
         let Some(path) = path else {
             return;
         };
-        if id != self.draft_id
-            || asked != Some(self.pick_generation)
-            || !matches!(self.job, Job::Idle)
-        {
+        if id != self.draft_id || asked != Some(self.pick_generation) || !self.no_job_runs() {
             return;
         }
         let Some(input) = &self.create.input else {
@@ -1901,6 +3185,11 @@ impl ArchivesModel {
             self.exclude_note = Some(OUTSIDE_INPUT.into());
             return;
         };
+        // Create packs nothing that sits directly in the folder, so a pick there would be a rule that never matches.
+        if rel.components().count() == 1 {
+            self.exclude_note = Some(ROOT_LEVEL_PICK.into());
+            return;
+        }
         match exclude_key(&rel.to_string_lossy()) {
             Ok(key) => {
                 if !self.create.exclude_files.contains(&key) {
@@ -1914,12 +3203,12 @@ impl ArchivesModel {
 
     /// A picked file's Remove.
     pub fn remove_picked(&mut self, i: usize) {
-        if i < self.create.exclude_files.len() && matches!(self.job, Job::Idle) {
+        if i < self.create.exclude_files.len() && self.no_job_runs() {
             self.create.exclude_files.remove(i);
         }
     }
 
-    /// The Create button's request, for `SdcApp::ui`: the Exclude and Except boxes' rules when the draft passes the
+    /// The Create button's request, for `SdcApp::ui`: the leave-out and still-pack boxes' rules when the draft passes the
     /// tab's checks (the app saves them, then calls `start_create`), else `None` and nothing to save.
     pub fn take_create_request(&mut self) -> Option<(Vec<String>, Vec<String>)> {
         if !std::mem::take(&mut self.create_request) || self.create_problem().is_some() {
@@ -1980,7 +3269,6 @@ impl ArchivesModel {
         self.kept = None;
         self.draft_id += 1;
         self.pick_generation += 1;
-        self.pending = None;
         self.exclude_pending = None;
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = cancel.clone();
@@ -1992,6 +3280,10 @@ impl ArchivesModel {
         let hold_before_question = self.hold_before_question.take();
         #[cfg(not(feature = "test-hooks"))]
         let hold_before_question: Option<Receiver<()>> = None;
+        #[cfg(feature = "test-hooks")]
+        let strip_times = self.strip_question_times;
+        #[cfg(not(feature = "test-hooks"))]
+        let strip_times = false;
         #[cfg(feature = "test-hooks")]
         let create_result_override = self.create_result_override.take();
         #[cfg(feature = "test-hooks")]
@@ -2019,11 +3311,20 @@ impl ArchivesModel {
                         let _ = h.recv_timeout(std::time::Duration::from_secs(30));
                     }
                     let (reply, answer) = std::sync::mpsc::channel();
+                    let mut files = files.to_vec();
+                    if strip_times {
+                        for seen in files.iter_mut().filter_map(|f| f.seen.as_mut()) {
+                            seen.modified = None;
+                        }
+                    }
                     let question = Question {
-                        files: files.to_vec(),
+                        files,
                         reply,
                         replace_caption: String::new(),
                         can_replace: false,
+                        headline: String::new(),
+                        rows: Vec::new(),
+                        serial: 0,
                     };
                     tx.send(JobMsg::Question(question)).is_ok() && answer.recv().unwrap_or(false)
                 },
@@ -2052,15 +3353,13 @@ impl ArchivesModel {
                 };
             }
             // As a worker that ends without its result.
-            Err(_) => {
-                self.job = Job::Created {
-                    options,
-                    result: Err(CreateFailure::Other {
-                        message: CREATE_STOPPED.into(),
-                        loose: Vec::new(),
-                    }),
-                }
-            }
+            Err(_) => self.land_create(
+                options,
+                Err(CreateFailure::Other {
+                    message: CREATE_STOPPED.into(),
+                    loose: Vec::new(),
+                }),
+            ),
         }
     }
 
@@ -2090,76 +3389,20 @@ impl ArchivesModel {
         self.open(path);
     }
 
-    /// An Extract button's click: with `extract_dest` set the job starts there at once, else the "Extract to" folder
-    /// dialog asks first.
-    pub fn request_extract(&mut self, ctx: &egui::Context, scope: Scope) {
-        if self.extract_problem().is_some() {
+    /// The Extract click: the job starts at once, writing to the shown destination. A click drawn with a scope the page
+    /// no longer has (a filter or selection edit landed in its frame) writes nothing.
+    pub fn request_extract(&mut self, scope: Scope) {
+        if self.extract_problem().is_some() || self.extract_scope().as_ref() != Some(&scope) {
             return;
         }
-        let Browse::Open(o) = &self.browse else {
+        let (Browse::Open(o), Some(dest)) = (&self.browse, self.extract_dest_shown()) else {
             return;
         };
-        match self.extract_dest.clone() {
-            Some(dest) => {
-                let request = ExtractRequest {
-                    archive: o.archive.clone(),
-                    dest,
-                    scope,
-                };
-                self.start_extract(request, Overwrite::No);
-            }
-            None => {
-                self.pick_extract_dest(ctx, scope);
-            }
-        }
-    }
-
-    /// The "Extract to" folder dialog for an extract of `scope`. False when a dialog is open already.
-    pub fn pick_extract_dest(&mut self, ctx: &egui::Context, scope: Scope) -> bool {
-        let g = self.pick_generation;
-        let spec = PickerSpec {
-            title: Some(EXTRACT_TITLE),
-            ..PickerSpec::folder()
-        };
-        let asked = self
-            .picker
-            .request(ctx, PickerPurpose::ArchiveExtractDest(g), None, spec);
-        if asked {
-            self.pending = Some((g, scope));
-        }
-        asked
-    }
-
-    /// The header's extract folder button: the "Extract to" folder dialog, started at `extract_dest` when it is a
-    /// folder (checked on the picker's thread). False when a dialog is open already.
-    pub fn pick_extract_folder(&self, ctx: &egui::Context) -> bool {
-        let spec = PickerSpec {
-            title: Some(EXTRACT_TITLE),
-            start_candidates: self.extract_dest.iter().cloned().collect(),
-            ..PickerSpec::folder()
-        };
-        self.picker
-            .request(ctx, PickerPurpose::ArchiveExtractFolder, None, spec)
-    }
-
-    /// The Extract buttons' folder answer: it starts the job it was asked for, and becomes `extract_dest`, only while
-    /// its generation is current; a cancel or a stale answer changes nothing.
-    fn dest_picked(&mut self, g: u64, path: Option<PathBuf>) {
-        let Some((asked, scope)) = self.pending.take() else {
-            return;
-        };
-        let (Some(dest), Browse::Open(o), Job::Idle) = (path, &self.browse, &self.job) else {
-            return;
-        };
-        if g != asked || asked != self.pick_generation {
-            return;
-        }
         let request = ExtractRequest {
             archive: o.archive.clone(),
-            dest: dest.clone(),
+            dest,
             scope,
         };
-        self.extract_dest = Some(dest);
         self.start_extract(request, Overwrite::No);
     }
 
@@ -2169,7 +3412,6 @@ impl ArchivesModel {
             return;
         }
         self.pick_generation += 1;
-        self.pending = None;
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = cancel.clone();
         #[cfg(feature = "test-hooks")]
@@ -2226,14 +3468,7 @@ impl ArchivesModel {
                 };
             }
             // As a worker that ends without its result.
-            Err(_) => {
-                self.offered = 0;
-                self.job = Job::Extracted {
-                    request,
-                    cancelled: false,
-                    result: Err(JOB_STOPPED.into()),
-                };
-            }
+            Err(_) => self.land_extract(request, false, Err(JOB_STOPPED.into())),
         }
     }
 
@@ -2285,21 +3520,25 @@ impl ArchivesModel {
         }
     }
 
-    /// The result's Close, for an extract's or a create's (whatever it says).
-    pub fn close_result(&mut self) {
+    /// The result's x, for an extract's or a create's (whatever it says); it drops an Overwrite offer with it.
+    pub fn dismiss_result(&mut self) {
         if matches!(self.job, Job::Extracted { .. } | Job::Created { .. }) {
             self.job = Job::Idle;
+            self.band = None;
             self.pick_generation += 1;
         }
     }
 
-    /// The cached rows for the current question or result that lists files in the way.
+    /// Tests: the dismissed band is gone, with its rows and toggle.
+    #[cfg(feature = "test-hooks")]
+    pub fn band_is_cleared(&self) -> bool {
+        self.band.is_none()
+    }
+
+    /// The cached rows for the current result that lists files in the way.
     pub fn foreign_rows(&self) -> &[String] {
         match &self.job {
-            Job::Creating {
-                question: Some(_), ..
-            }
-            | Job::Created {
+            Job::Created {
                 result: Err(CreateFailure::Foreign(_) | CreateFailure::Declined(_)),
                 ..
             } => &self.foreign_rows,
@@ -2310,9 +3549,52 @@ impl ArchivesModel {
     /// The result's rule warnings as drawn (`Warning: {w}`), formatted when the result landed.
     pub fn warning_rows(&self) -> &[String] {
         match self.job {
-            Job::Created { .. } => &self.warning_rows,
+            Job::Created {
+                result: Ok(_) | Err(CreateFailure::NothingToPack { .. }),
+                ..
+            } => &self.warning_rows,
             _ => &[],
         }
+    }
+
+    /// The shown Create result's archives as `created_text` lines, in the order the report lists them.
+    pub fn created_rows(&self) -> &[String] {
+        match self.job {
+            Job::Created { result: Ok(_), .. } => &self.created_rows,
+            _ => &[],
+        }
+    }
+
+    pub fn wrote_rows(&self) -> &[String] {
+        match self.job {
+            Job::Created { result: Ok(_), .. } => &self.wrote_rows,
+            _ => &[],
+        }
+    }
+
+    pub fn removed_rows(&self) -> &[String] {
+        match self.job {
+            Job::Created { result: Ok(_), .. } => &self.removed_rows,
+            _ => &[],
+        }
+    }
+
+    pub fn saving_row(&self) -> Option<&str> {
+        match self.job {
+            Job::Created { result: Ok(_), .. } => self.saving_row.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Said under the Name when it differs only in case from what the last Create wrote in this destination.
+    pub fn spelling_note_for(&self, d: &CreateDraft) -> Option<&str> {
+        let s = self.spelling.as_ref()?;
+        let dest = d.dest.as_deref()?;
+        let same_folder = dest == s.dest
+            || matches!((&self.dest_id, &s.dest_id), (Some((at, Some(id))), Some(then))
+                if at == dest && id == then);
+        (same_folder && d.name != s.name && d.name.eq_ignore_ascii_case(&s.name))
+            .then_some(s.note.as_str())
     }
 
     /// How many files the result's Overwrite replaces; 0 hides it.
@@ -2361,6 +3643,11 @@ impl ArchivesModel {
         }
     }
 
+    /// The archive an open just landed on, once, for `SdcApp::ui` to put at the front of the recent archives.
+    pub fn take_recent_push(&mut self) -> Option<PathBuf> {
+        self.recent_push.take()
+    }
+
     /// True once after a job that held a close has ended and its thread is joined.
     pub fn take_close_ready(&mut self) -> bool {
         std::mem::take(&mut self.close_ready)
@@ -2388,23 +3675,8 @@ impl ArchivesModel {
                     }
                 }
                 Ok(JobMsg::Question(_)) if self.job_stopping() => {}
-                Ok(JobMsg::Question(mut new)) => {
-                    if let Job::Creating { question, .. } = &mut self.job {
-                        let mut can_replace = true;
-                        self.foreign_rows = new
-                            .files
-                            .iter()
-                            .map(|file| {
-                                let (row, shows_time) = question_row(file);
-                                can_replace &= shows_time;
-                                row
-                            })
-                            .collect();
-                        new.can_replace = can_replace;
-                        new.replace_caption = count_text("Replace", new.files.len()) + " files";
-                        *question = Some(new);
-                        changed = true;
-                    }
+                Ok(JobMsg::Question(new)) => {
+                    changed |= self.land_question(new);
                 }
                 Ok(JobMsg::Done { cancelled, result }) => {
                     self.job_ended(cancelled, result);
@@ -2434,29 +3706,90 @@ impl ArchivesModel {
 
     fn job_ended(&mut self, cancelled: bool, result: Result<ExtractReport, String>) {
         self.join_worker();
-        self.offered = result.as_ref().map_or(0, |r| r.approvals().0.len());
-        if let Job::Extracting { request, .. } = std::mem::take(&mut self.job) {
-            self.job = Job::Extracted {
-                request,
-                cancelled,
-                result,
-            };
+        if let Job::Extracting {
+            request, progress, ..
+        } = std::mem::take(&mut self.job)
+        {
+            self.land_extract_done(request, progress.files_done, cancelled, result);
         }
         self.after_job();
     }
 
-    fn create_ended(&mut self, result: Result<CreateReport, CreateFailure>) {
-        self.join_worker();
-        if matches!(&result, Err(CreateFailure::Moved(_))) && self.close_after {
-            self.close_after = false;
-            self.set_tab(PageTab::Create);
+    /// `land_extract_done` for a caller without worker progress (a doc shot): the files done are the ones written.
+    pub fn land_extract(
+        &mut self,
+        request: ExtractRequest,
+        cancelled: bool,
+        result: Result<ExtractReport, String>,
+    ) {
+        let done = result.as_ref().map_or(0, |r| r.written + r.replaced);
+        self.land_extract_done(request, done, cancelled, result);
+    }
+
+    /// An extract's result becomes the page's job, with the Overwrite offer, headline, mark and details lines it
+    /// implies; the one way a result lands. `done` is the files the run had finished (identical ones included), which
+    /// a cancelled headline counts.
+    fn land_extract_done(
+        &mut self,
+        request: ExtractRequest,
+        done: usize,
+        cancelled: bool,
+        result: Result<ExtractReport, String>,
+    ) {
+        self.offered = result.as_ref().map_or(0, |r| r.approvals().0.len());
+        if self.open_when_done && result.is_ok() && !cancelled {
+            self.open_folder_request = Some(request.dest.clone());
         }
+        self.band = Some(extract_band(
+            &request,
+            done,
+            cancelled,
+            &result,
+            self.offered,
+        ));
+        self.job = Job::Extracted {
+            request,
+            cancelled,
+            result,
+        };
+    }
+
+    /// A create's result becomes the page's job, with every string it draws built here, none per frame.
+    pub fn land_create(
+        &mut self,
+        options: CreateOptions,
+        result: Result<CreateReport, CreateFailure>,
+    ) {
         self.replaced_summary = match &result {
             Ok(report) if !report.replaced.is_empty() => {
                 Some(format!("Replaced: {}", report.replaced.join(", ")))
             }
             _ => None,
         };
+        self.created_rows = match &result {
+            Ok(r) => r.pack.archives.iter().map(created_text).collect(),
+            Err(_) => Vec::new(),
+        };
+        (self.wrote_rows, self.removed_rows, self.saving_row) = match &result {
+            Ok(r) => (
+                r.pack
+                    .plugins
+                    .iter()
+                    .map(|p| format!("Wrote {p}"))
+                    .collect(),
+                r.pack
+                    .removed
+                    .iter()
+                    .map(|n| format!("Removed {n}"))
+                    .collect(),
+                r.saving_line(),
+            ),
+            Err(_) => (Vec::new(), Vec::new(), None),
+        };
+        if let Ok(r) = &result {
+            self.spelling = Spelling::of(&options, r);
+        }
+        // Not colour alone: the words say it too.
         self.warning_rows = match &result {
             Ok(r) => r
                 .pack
@@ -2476,8 +3809,69 @@ impl ArchivesModel {
             }
             _ => Vec::new(),
         };
+        self.band = Some(create_band(&options, &result));
+        self.job = Job::Created { options, result };
+    }
+
+    /// The shown result's mark and headline; `None` while no result shows.
+    pub fn result_headline(&self) -> Option<(Mark, &str)> {
+        self.shown_band().map(|b| (b.mark, b.headline.as_str()))
+    }
+
+    /// The details toggle's text ("Show 3 files", "Show details"); `None` when the result has no details.
+    pub fn details_toggle(&self) -> Option<&str> {
+        self.shown_band().and_then(|b| b.toggle.as_deref())
+    }
+
+    /// The Overwrite offer's source and destination lines, and the replaced count, for an extract result's details.
+    pub fn details_lines(&self) -> &[String] {
+        self.shown_band().map_or(&[], |b| b.lines.as_slice())
+    }
+
+    /// The Overwrite button's caption, built when the result landed.
+    pub fn overwrite_caption(&self) -> Option<&str> {
+        self.shown_band().and_then(|b| b.overwrite.as_deref())
+    }
+
+    /// The "Not written (n)" heading and the rows' texts of an extract result, built when it landed.
+    pub fn not_written_text(&self) -> (&str, &[String]) {
+        self.shown_band().map_or(("", &[]), |b| {
+            (
+                b.not_written_heading.as_str(),
+                b.not_written_rows.as_slice(),
+            )
+        })
+    }
+
+    pub fn details_open(&self) -> bool {
+        self.shown_band().is_some_and(|b| b.open)
+    }
+
+    pub fn toggle_details(&mut self) {
+        // An offer's source, destination and rows stay in view while Overwrite can act.
+        if self.offered() > 0 {
+            return;
+        }
+        if let Some(b) = self.band.as_mut().filter(|b| b.toggle.is_some()) {
+            b.open = !b.open;
+        }
+    }
+
+    fn shown_band(&self) -> Option<&Band> {
+        match self.job {
+            Job::Extracted { .. } | Job::Created { .. } => self.band.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn create_ended(&mut self, result: Result<CreateReport, CreateFailure>) {
+        self.join_worker();
+        if matches!(&result, Err(CreateFailure::Moved(_))) && self.close_after {
+            self.close_after = false;
+            self.set_tab(PageTab::Create);
+        }
         if let Job::Creating { options, .. } = std::mem::take(&mut self.job) {
-            self.job = Job::Created { options, result };
+            self.land_create(options, result);
         }
         self.after_job();
     }
@@ -2619,6 +4013,46 @@ mod consent_tests {
         }
     }
 
+    /// A Choose… answer that is queued when the link is used: a link that applies discards it, one whose folder has
+    /// gone leaves it for the poll.
+    #[test]
+    fn the_link_discards_a_queued_answer_only_when_it_applies() {
+        use crate::model::picker::{PickerBackend, PickerSpec};
+        struct Fixed(PathBuf);
+        impl PickerBackend for Fixed {
+            fn pick(&self, _: &PickerSpec) -> Option<PathBuf> {
+                Some(self.0.clone())
+            }
+        }
+        for gone in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (export, answer) = (dir.path().join("export"), dir.path().join("answer"));
+            std::fs::create_dir_all(&export).unwrap();
+            std::fs::create_dir_all(&answer).unwrap();
+            let mut model = ArchivesModel::default();
+            model.set_tab(PageTab::Create);
+            model.picker.set_backend(Arc::new(Fixed(answer.clone())));
+            model.set_project_export(Some(&export));
+            assert!(model.pick_create_input(&egui::Context::default()));
+            let end = Instant::now() + Duration::from_secs(5);
+            while model.picker.busy() {
+                assert!(Instant::now() < end, "the picker never closed");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if gone {
+                std::fs::remove_dir(&export).unwrap();
+            }
+            model.use_project_export();
+            model.poll();
+            let want = if gone { &answer } else { &export };
+            assert_eq!(
+                model.create.input.as_deref(),
+                Some(want.as_path()),
+                "gone: {gone}"
+            );
+        }
+    }
+
     #[test]
     fn a_row_without_a_time_cannot_be_approved() {
         let (_dir, mut model, mut question) = queued_question();
@@ -2638,6 +4072,15 @@ mod consent_tests {
             ),
             "the question must not accept a yes without a displayed time"
         );
-        assert!(model.foreign_rows()[0].contains("Time unavailable"));
+        let Job::Creating {
+            question: Some(q), ..
+        } = &model.job
+        else {
+            panic!("no question");
+        };
+        assert!(q.rows[0].facts.contains("Time unavailable"));
+        assert!(!q.can_replace);
+        assert_eq!(q.replace_caption, "Replace 1 archive");
+        assert!(q.headline.ends_with(" already holds 1 archive"));
     }
 }

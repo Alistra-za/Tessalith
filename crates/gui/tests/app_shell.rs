@@ -809,8 +809,7 @@ fn the_archives_tab_opens_the_archives_view() {
     h.get_by_label(ARCHIVES_VIEW).click();
     app_harness::settle(&mut h, 3);
     assert!(archives_on(&h));
-    h.get_by_label(sdc_gui::ui::archives::HEADING);
-    h.get_by_label(sdc_gui::ui::archives::EMPTY_TEXT);
+    h.get_by_label(sdc_gui::ui::archives::DROP_HEADING);
     assert_eq!(selected_tabs(&h), [ARCHIVES_VIEW]);
 }
 
@@ -863,7 +862,9 @@ fn a_reveal_leaves_archives_for_its_target() {
         assert_eq!(h.state().model.centre_front(), CentreTab::Settings);
         assert_eq!(h.state().model.centre_over_meshes, meshes);
         h.get_by_label("Close Settings");
-        assert!(h.query_by_label(sdc_gui::ui::archives::HEADING).is_none());
+        assert!(h
+            .query_by_label(sdc_gui::ui::archives::DROP_HEADING)
+            .is_none());
     }
 }
 
@@ -892,15 +893,14 @@ fn project_keys_do_nothing_in_archives() {
     assert_ne!(moved, first, "Right in Textures moves on");
 }
 
-/// The header's MO2… is in Archives too: a Choose… that picks no MO2 instance shows its error there, under the header
-/// as in Textures, and Dismiss clears it.
+/// The mod scan's row stays in Archives (the header's MO2… does not, Note IN12): an MO2 pick made in Textures that
+/// names no instance leaves its error, which shows under the header in Archives as in Textures, and Dismiss clears it.
 #[test]
-fn an_invalid_mo2_pick_shows_its_error_in_archives() {
+fn a_mod_scan_error_shows_in_archives_and_dismisses() {
     app_data();
     let d = tempfile::tempdir().unwrap();
     let mut h = app_harness::plain_harness_no_mo2(model());
     app_harness::settle(&mut h, 3);
-    enter_archives(&mut h);
     let invalid = d.path().join("missing-instance");
     let (backend, requests) = support::recording_picker(Some(invalid.clone()));
     h.state().meshes.picker.set_backend(backend);
@@ -919,13 +919,15 @@ fn an_invalid_mo2_pick_shows_its_error_in_archives() {
     assert_eq!(requests.lock().unwrap().len(), 1);
     h.key_press(Key::Escape);
     h.run_steps(3);
-    assert!(archives_on(&h), "the pick stays in Archives");
     let error = h.state().meshes.error.clone().unwrap();
     assert!(error.contains(invalid.to_str().unwrap()));
+    enter_archives(&mut h);
+    assert!(h.query_by_label("MO2…").is_none(), "no MO2… in Archives");
+    h.run_steps(3);
     let message = h
         .query_by_label(&error)
-        .expect("the MO2 error must be visible in Archives");
-    let heading = h.get_by_label(sdc_gui::ui::archives::HEADING).rect();
+        .expect("the scan error must be visible in Archives");
+    let heading = h.get_by_label(sdc_gui::ui::archives::OPEN_BUTTON).rect();
     assert!(
         message.rect().bottom() <= heading.top(),
         "the error {:?} is under the header, above the page {heading:?}",
@@ -935,6 +937,40 @@ fn an_invalid_mo2_pick_shows_its_error_in_archives() {
     h.run_steps(3);
     assert!(h.state().meshes.error.is_none());
     assert!(archives_on(&h));
+}
+
+/// A running mod scan keeps its spinner, progress and Cancel in Archives, under the header.
+#[test]
+fn a_running_scan_shows_progress_and_cancel_in_archives() {
+    app_data();
+    let mut h = app_harness::plain_harness_no_mo2(model());
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    assert!(support::panel_never_built(&h.ctx, "textures-scan"));
+    h.state_mut().meshes.set_scanning_for_test(true);
+    h.state_mut().meshes.progress = Some(("Reading", 3, 10));
+    h.run_steps(3);
+    assert!(archives_on(&h));
+    assert!(!support::panel_never_built(&h.ctx, "textures-scan"));
+    let row = support::panel(&h.ctx, "textures-scan");
+    let header = support::panel(&h.ctx, "header");
+    assert!(
+        row.top() >= header.bottom() - 0.5,
+        "{row:?} under {header:?}"
+    );
+    h.get_by_label("Scanning mods");
+    let cancel = h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel");
+    assert!(row.contains_rect(cancel.rect()));
+    assert!(!cancel.accesskit_node().is_disabled());
+    let bar = h
+        .query_all_by_label_contains("Reading 3/10")
+        .find(|n| n.accesskit_node().role() == egui::accesskit::Role::ProgressIndicator)
+        .expect("the scan row's progress bar");
+    assert!(row.contains_rect(bar.rect()), "{:?} in {row:?}", bar.rect());
+    assert_eq!(bar.accesskit_node().numeric_value(), Some(30.0));
+    h.state_mut().meshes.set_scanning_for_test(false);
+    h.run_steps(3);
+    assert!(h.query_by_label("Scanning mods").is_none());
 }
 
 #[test]
@@ -1107,8 +1143,362 @@ fn off_actions_do_nothing_in_archives() {
     assert!(h.state().model.nav.palette.is_some(), "Ctrl+K in Archives");
 }
 
+/// The header's widgets named `label` (any role), as the header panel holds them.
+fn header_has(h: &app_harness::H, label: &str) -> bool {
+    let panel = support::panel(&h.ctx, "header");
+    h.query_all_by_label(label)
+        .any(|n| panel.contains_rect(n.rect()))
+}
+
+/// Note IN12: Archives has no MO2…, Preset, Tools or Save in its header and no count line under it, since none of
+/// them acts on a project there; the mod scan's row still shows.
 #[test]
-fn save_works_in_archives() {
+fn archives_hides_project_only_header_controls() {
+    const COUNT: &str = "12 files → 7 textures";
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(support::opened(d.path()));
+    h.set_size(egui::vec2(1600.0, 800.0));
+    h.state_mut().model.status_line = COUNT.into();
+    app_harness::settle(&mut h, 3);
+    let project_only = |h: &app_harness::H| {
+        [
+            header_has(h, "MO2…"),
+            header_has(h, "Preset"),
+            header_has(h, "Tools"),
+            header_has(h, "Save"),
+            h.query_by_label_contains(COUNT).is_some(),
+            h.query_by_label_contains("VRAM").is_some(),
+        ]
+    };
+    assert_eq!(project_only(&h), [true; 6], "premise: Textures draws them");
+    enter_archives(&mut h);
+    app_harness::settle(&mut h, 3);
+    assert_eq!(project_only(&h), [false; 6], "in Archives");
+    assert!(header_has(&h, "Settings…"), "the shared tabs stay");
+    assert!(support::panel_never_built(&h.ctx, "textures-scan"));
+    h.state_mut().meshes.error = Some("Scan failed: the lock is held".into());
+    app_harness::settle(&mut h, 2);
+    assert!(!support::panel_never_built(&h.ctx, "textures-scan"));
+    h.get_by_label("Scan failed: the lock is held");
+}
+
+/// Note IN12: the bottom bar (Problems, Messages, Files) is drawn in Archives as in Textures, at the same place and
+/// height, with the page above it.
+#[test]
+fn the_bottom_bar_stays_in_archives() {
+    use egui::accesskit::Role;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut textures = app_harness::plain_harness(support::opened(d.path()));
+    app_harness::settle(&mut textures, 3);
+    let mut h = app_harness::plain_harness(support::opened(d.path()));
+    enter_archives(&mut h);
+    app_harness::settle(&mut h, 3);
+    assert!(
+        !support::panel_never_built(&h.ctx, "header"),
+        "premise: the header is built"
+    );
+    assert!(
+        !support::panel_never_built(&h.ctx, "bottom-strip"),
+        "the bottom bar is drawn in Archives"
+    );
+    h.get_by_label_contains("Problems");
+    h.get_by_label_contains("Files");
+    let (a, t) = (
+        support::panel(&h.ctx, "bottom-strip"),
+        support::panel(&textures.ctx, "bottom-strip"),
+    );
+    assert_eq!(a, t, "the same bar, so the same central height");
+    for n in h.query_all(egui_kittest::kittest::by().predicate(|n| n.bounding_box().is_some())) {
+        let kind = n.accesskit_node().role();
+        if matches!(
+            kind,
+            Role::Button | Role::Label | Role::TextInput | Role::CheckBox
+        ) && !a.contains_rect(n.rect())
+        {
+            assert!(
+                !n.rect().shrink(1.0).intersects(a),
+                "{:?} {:?} runs under the bar {a:?}",
+                n.accesskit_node().label(),
+                n.rect()
+            );
+        }
+    }
+    // The Messages tab offers no shortcut in Archives (Ctrl+M is off there, Note IL4) and still opens by a click.
+    support::instant_tips(&h.ctx);
+    support::instant_tips(&textures.ctx);
+    for (app, shortcut) in [(&mut h, false), (&mut textures, true)] {
+        let tab = |app: &app_harness::H| {
+            app.query_all_by_label_contains("Messages")
+                .find(|n| a.contains_rect(n.rect()))
+                .map(|n| n.rect())
+                .expect("the Messages tab")
+        };
+        app.event(egui::Event::PointerMoved(tab(app).center()));
+        app_harness::settle(app, 2);
+        let tip = "Notes and results of this session";
+        app.get_by_label_contains(tip);
+        assert_eq!(
+            app.query_by_label_contains("Ctrl+M").is_some(),
+            shortcut,
+            "the Messages tooltip's shortcut"
+        );
+        app.event(egui::Event::PointerButton {
+            pos: tab(app).center(),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        });
+        app.event(egui::Event::PointerButton {
+            pos: tab(app).center(),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        });
+        app_harness::settle(app, 2);
+        assert!(app.state().model.bottom.open, "the click opens the panel");
+    }
+    // An open panel takes the same room in both views.
+    assert_eq!(
+        support::panel(&h.ctx, "bottom"),
+        support::panel(&textures.ctx, "bottom"),
+        "the open panel"
+    );
+}
+
+/// The Problems tab with a project edit that Undo can take back: `g.png` re-typed from complex grass to PBR leaves an
+/// Info row whose fix is Undo (Note FC3).
+fn project_with_an_undoable_row(dir: &std::path::Path) -> AppModel {
+    use engine::config::{ColorTag, Format};
+    use engine::shader::Shader;
+    let t = dir.join("textures/plants");
+    std::fs::create_dir_all(&t).unwrap();
+    image::ImageBuffer::from_fn(32, 64, |_, y| {
+        image::Rgba([64u8, 128, 38, if y % 3 == 0 { 255 } else { 0 }])
+    })
+    .save(t.join("g.png"))
+    .unwrap();
+    image::ImageBuffer::from_fn(32, 32, |_, _| image::Rgb([100u8, 0, 255]))
+        .save(t.join("g_rmaos.png"))
+        .unwrap();
+    let mut m = support::opened(dir);
+    m.accept = engine::policy::AcceptSuggestions::High;
+    m.replan();
+    let idle = |m: &mut AppModel| assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    idle(&mut m);
+    let set = sdc_gui::model::sets::set_views(&m)
+        .into_iter()
+        .find(|v| v.members.iter().any(|k| k == "plants/g.png"))
+        .expect("the set")
+        .id;
+    m.set_shader(&set, Some(Shader::ComplexGrass));
+    idle(&mut m);
+    m.set_format("plants/g.png", Format::Bc7, ColorTag::Unorm);
+    idle(&mut m);
+    m.set_shader(&set, Some(Shader::Pbr));
+    idle(&mut m);
+    m
+}
+
+/// Note IN12: the bottom bar's project writes are not drawn in Archives, whose action guard keeps Undo and Export out:
+/// Review's Export (Review open when Archives is entered), and, in the next test, a Problems row's Undo.
+#[test]
+fn archives_draws_no_review_export() {
+    app_data();
+    let in_panel = |h: &app_harness::H, panel: &str, label: &str| {
+        let area = support::panel(&h.ctx, panel);
+        h.query_all_by_label(label)
+            .any(|n| area.contains_rect(n.rect()))
+    };
+    // Review's footer.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_opened_chosen_decided(d.path());
+    m.open_review();
+    let export = m.review_button_text();
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    assert!(
+        in_panel(&h, "bottom-review", &export),
+        "premise: Review draws {export}"
+    );
+    enter_archives(&mut h);
+    app_harness::settle(&mut h, 3);
+    assert!(
+        !in_panel(&h, "bottom-review", &export),
+        "Review's Export is drawn in Archives"
+    );
+    assert!(h.state().model.export.running.is_none(), "nothing exports");
+}
+
+#[test]
+fn archives_draws_no_row_undo() {
+    use egui::accesskit::Role;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project_with_an_undoable_row(d.path());
+    m.toggle_tab(sdc_gui::model::bottom::BottomTab::Problems);
+    assert!(m.bottom.open);
+    let steps = m.history.undo.len();
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    let undo = "Undo this change";
+    assert!(
+        h.query_by_role_and_label(Role::Button, undo).is_some(),
+        "premise: the Problems row has Undo"
+    );
+    enter_archives(&mut h);
+    app_harness::settle(&mut h, 3);
+    assert!(
+        h.query_by_role_and_label(Role::Button, undo).is_none(),
+        "the row's Undo is drawn in Archives"
+    );
+    assert_eq!(h.state().model.history.undo.len(), steps);
+}
+
+/// Note IN12: a Files row clicked in Archives selects its texture and shows it in Textures; a row whose texture is
+/// gone selects nothing and leaves Archives shown.
+#[test]
+fn a_files_row_click_in_archives_shows_the_texture() {
+    use sdc_gui::model::Selection;
+    app_data();
+    let in_archives = |m: AppModel| {
+        let mut m = m;
+        m.bottom.open = true;
+        m.bottom.tab = sdc_gui::model::bottom::BottomTab::Files;
+        let mut h = app_harness::plain_harness(m);
+        app_harness::settle(&mut h, 3);
+        enter_archives(&mut h);
+        app_harness::settle(&mut h, 3);
+        h.state_mut().model.selection = Selection::None;
+        h
+    };
+    let d = tempfile::tempdir().unwrap();
+    let (m, _) = support::pbr_clean_exported(d.path());
+    let key = m
+        .export
+        .rows
+        .first()
+        .expect("an exported file")
+        .job_key
+        .clone();
+    let item = m
+        .items
+        .iter()
+        .find(|i| i.job_key == key)
+        .expect("the row's texture")
+        .key
+        .clone();
+    // Review B-03: another texture is expanded, and the centre draws the expanded one before the selected one.
+    let mut m = m;
+    let other = m
+        .items
+        .iter()
+        .find(|i| i.key != item)
+        .expect("a second texture")
+        .key
+        .clone();
+    m.expand(&other);
+    let mut h = in_archives(m);
+    assert_eq!(h.state().model.expanded.as_deref(), Some(other.as_str()));
+    h.get_by_label(&key).click();
+    app_harness::settle(&mut h, 3);
+    assert!(!archives_on(&h), "Textures is shown");
+    assert!(!header::meshes_view_active(&h.ctx));
+    assert_eq!(
+        h.state().model.selection,
+        Selection::Item(item.clone()),
+        "the row's own texture is selected"
+    );
+    assert!(
+        h.state()
+            .model
+            .expanded
+            .as_deref()
+            .is_none_or(|e| e == item),
+        "the centre still draws the other texture's preview"
+    );
+
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _) = support::pbr_clean_exported(d.path());
+    let gone = "textures/landscape/gone_n.dds".to_string();
+    assert!(m.items.iter().all(|i| i.job_key != gone), "premise");
+    m.export.rows[0].job_key = gone.clone();
+    let mut h = in_archives(m);
+    h.get_by_label(&gone).click();
+    app_harness::settle(&mut h, 3);
+    assert!(archives_on(&h), "no texture matches, so Archives stays");
+    assert_eq!(h.state().model.selection, Selection::None);
+}
+
+/// Note IN12: Archives keeps the Files tab's rows and Keep, and draws no Overwrite, which would start a project export
+/// over the edited file. Catches a drawer that offers Overwrite there: the ticked row's click would replace the bytes.
+#[test]
+fn archives_draws_no_files_overwrite() {
+    use egui::accesskit::Role;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::ready_project(d.path(), &["a"]);
+    let wait = std::time::Duration::from_secs(120);
+    m.export_clicked();
+    assert!(m.wait_idle(wait));
+    let out = m
+        .item("g/a.png")
+        .and_then(|i| i.job.as_ref())
+        .expect("the job")
+        .output
+        .clone();
+    const EDITED: &[u8] = b"edited by hand";
+    std::fs::write(&out, EDITED).unwrap();
+    m.export_clicked();
+    assert!(m.wait_idle(wait));
+    assert_eq!(m.export.not_written.len(), 1, "premise: the edit is listed");
+    m.export.not_written[0].selected = true;
+    m.bottom.open = true;
+    m.bottom.tab = sdc_gui::model::bottom::BottomTab::Files;
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    let overwrite = "Overwrite 1 selected file";
+    assert!(
+        h.query_by_role_and_label(Role::Button, overwrite).is_some(),
+        "premise: Textures offers {overwrite}"
+    );
+    enter_archives(&mut h);
+    app_harness::settle(&mut h, 3);
+    assert!(
+        h.query_by_role_and_label(Role::Button, overwrite).is_none(),
+        "{overwrite} is drawn in Archives"
+    );
+    h.get_by_role_and_label(Role::Button, "Keep this file");
+    assert!(h.state().model.export.running.is_none(), "nothing exports");
+    assert_eq!(std::fs::read(&out).unwrap(), EDITED, "the edit is kept");
+}
+
+/// Note IN12: Archives draws no Review Export button but keeps the reason the footer gives for it.
+#[test]
+fn archives_keeps_the_review_footer_reason() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_unchosen(d.path());
+    m.open_review();
+    let why = m.review_gate().expect_err("premise: Export is gated");
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    let shown = |h: &app_harness::H| {
+        let area = support::panel(&h.ctx, "bottom-review");
+        h.query_all_by_label(&why)
+            .filter(|n| area.contains_rect(n.rect()))
+            .count()
+    };
+    let before = shown(&h);
+    assert!(before >= 1, "premise: Review shows {why:?}");
+    enter_archives(&mut h);
+    app_harness::settle(&mut h, 3);
+    assert_eq!(shown(&h), before, "the reason {why:?} in Archives");
+}
+
+#[test]
+fn ctrl_s_still_saves_in_archives() {
     app_data();
     let d = tempfile::tempdir().unwrap();
     let mut m = support::opened(d.path());
@@ -1123,6 +1513,8 @@ fn save_works_in_archives() {
     let mut h = app_harness::plain_harness(m);
     app_harness::settle(&mut h, 3);
     enter_archives(&mut h);
+    // The key is the way to save here: the header has no Save button.
+    assert!(!header_has(&h, "Save"), "no Save button in Archives");
     h.key_press_modifiers(Modifiers::COMMAND, Key::S);
     app_harness::settle(&mut h, 3);
     assert!(!h.state().model.unsaved());
@@ -1174,7 +1566,9 @@ fn opening_a_project_leaves_archives() {
     assert_eq!(asked.lock().unwrap().len(), 1);
     assert!(!archives_on(&h));
     assert_eq!(h.state().model.root.as_deref(), Some(dir.path()));
-    assert!(h.query_by_label(sdc_gui::ui::archives::HEADING).is_none());
+    assert!(h
+        .query_by_label(sdc_gui::ui::archives::DROP_HEADING)
+        .is_none());
     h.get_by_label("Save");
     // An open held while it loads, then cancelled: back to the folder before.
     enter_archives(&mut h);
@@ -1287,7 +1681,7 @@ fn the_header_hides_export_and_open_in_archives() {
         app_harness::settle(&mut h, 3);
         assert!(archives_on(&h));
         assert_eq!(shown(&h), [false; 3], "in Archives");
-        assert!(in_header(&h, "Save"));
+        assert!(!in_header(&h, "Save"), "Save is a project control");
         h.get_by_label(back).click();
         app_harness::settle(&mut h, 3);
         assert_eq!(shown(&h), [true; 3], "back in {back}");
@@ -1407,6 +1801,511 @@ fn a_drop_in_archives_opens_only_a_bsa_file() {
         matches!(h.state().archives.tab, PageTab::Browse),
         "the dropped archive must be visible in Browse"
     );
+}
+
+#[derive(Debug)]
+struct DroppedPath(std::path::PathBuf);
+impl egui::DroppedFile for DroppedPath {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+fn drop_paths(h: &mut app_harness::H, paths: &[&std::path::Path]) {
+    for p in paths {
+        h.input_mut()
+            .dropped_files
+            .push(std::sync::Arc::new(DroppedPath(p.to_path_buf())));
+    }
+}
+
+type Draft = (
+    Option<std::path::PathBuf>,
+    String,
+    Option<std::path::PathBuf>,
+    Option<&'static str>,
+);
+
+fn draft_of(h: &app_harness::H) -> Draft {
+    let a = &h.state().archives;
+    let c = &a.create;
+    (
+        c.input.clone(),
+        c.name.clone(),
+        c.dest.clone(),
+        a.kept_note(c),
+    )
+}
+
+fn on_create(h: &mut app_harness::H) {
+    enter_archives(h);
+    h.state_mut()
+        .archives
+        .set_tab(sdc_gui::model::archives::PageTab::Create);
+    app_harness::settle(h, 1);
+}
+
+/// A Create tab with `first` chosen and a Name and Destination the person typed over the filled-in ones.
+fn edited_create(h: &mut app_harness::H, first: &std::path::Path, dest: &std::path::Path) {
+    let a = &mut h.state_mut().archives;
+    a.set_create_input(first.to_owned());
+    a.create.name = "Typed Name".into();
+    a.create.dest = Some(dest.to_owned());
+    app_harness::settle(h, 1);
+}
+
+fn wait_picker(h: &mut app_harness::H) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while h.state().archives.picker.busy() {
+        assert!(std::time::Instant::now() < end, "the picker never closed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    app_harness::settle(h, 2);
+}
+
+fn choose(h: &mut app_harness::H, folder: &std::path::Path) {
+    let (backend, _) = support::recording_picker(Some(folder.to_owned()));
+    h.state_mut().archives.picker.set_backend(backend);
+    h.get_by_label("Choose the folder to pack").click();
+    h.run_steps(2);
+    wait_picker(h);
+}
+
+/// A project harness whose export folder `export` exists, and whose Create tab shows.
+fn project_on_create(d: &std::path::Path) -> (app_harness::H, std::path::PathBuf) {
+    app_data();
+    let m = support::opened(d);
+    let export = d.join("export");
+    assert_eq!(m.export_folder_chosen().as_deref(), Some(&*export));
+    std::fs::create_dir_all(&export).unwrap();
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    on_create(&mut h);
+    (h, export)
+}
+
+/// Note IN16: a folder dropped while Create shows is the Mod folder; a `.bsa` in the same drop still opens in Browse
+/// and leaves the Mod folder alone; a drop in Browse changes nothing; of several folders the first wins.
+#[test]
+fn a_dropped_folder_on_create_sets_the_mod_folder() {
+    use sdc_gui::model::archives::{Browse, PageTab};
+    let mut h = app_harness::plain_harness(model());
+    app_harness::settle(&mut h, 3);
+    on_create(&mut h);
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Sunken Keep");
+    let second = dir.path().join("Second Mod");
+    std::fs::create_dir_all(folder.join("textures")).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    let notes = dir.path().join("notes.txt");
+    std::fs::write(&notes, b"notes").unwrap();
+    drop_paths(&mut h, &[&notes, &folder, &second]);
+    app_harness::settle(&mut h, 1);
+    let (input, name, dest, _) = draft_of(&h);
+    assert_eq!(input.as_deref(), Some(&*folder));
+    assert!(!name.is_empty());
+    assert!(dest.is_some());
+    assert_eq!(h.state().archives.tab, PageTab::Create);
+
+    let bsa = small_archive(dir.path());
+    drop_paths(&mut h, &[&second, &bsa]);
+    app_harness::settle(&mut h, 1);
+    step_until(
+        &mut h,
+        "the archive dropped with a folder",
+        |a| matches!(&a.archives.browse, Browse::Open(o) if o.archive.path() == bsa),
+    );
+    assert_eq!(h.state().archives.tab, PageTab::Browse);
+    assert_eq!(h.state().archives.create.input.as_deref(), Some(&*folder));
+
+    drop_paths(&mut h, &[&second]);
+    app_harness::settle(&mut h, 1);
+    assert_eq!(h.state().archives.create.input.as_deref(), Some(&*folder));
+}
+
+/// Review B-04: a folder dropped while the Ctrl+K palette owns the window changes nothing in the Create draft.
+#[test]
+fn a_folder_dropped_over_the_palette_leaves_the_create_draft() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(model());
+    app_harness::settle(&mut h, 3);
+    on_create(&mut h);
+    let first = d.path().join("first mod");
+    let typed_dest = d.path().join("typed destination");
+    let second = d.path().join("second mod");
+    std::fs::create_dir_all(&second).unwrap();
+    edited_create(&mut h, &first, &typed_dest);
+    h.state_mut()
+        .archives
+        .create
+        .exclude_files
+        .push("textures/skip.dds".into());
+    app_harness::settle(&mut h, 1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    h.run_steps(3);
+    assert!(h.state().model.nav.palette.is_some(), "premise: palette");
+    drop_paths(&mut h, &[&second]);
+    app_harness::settle(&mut h, 2);
+    let a = &h.state().archives.create;
+    assert_eq!(a.input.as_deref(), Some(&*first), "the Mod folder changed");
+    assert_eq!(a.dest.as_deref(), Some(&*typed_dest));
+    assert_eq!(a.exclude_files, ["textures/skip.dds"], "the picks went");
+    assert!(h.state().model.nav.palette.is_some(), "the palette closed");
+}
+
+/// Note IN16: a drop, the link and Choose… start from the same edited draft and the same folder, and reach the same
+/// draft, kept Name and Destination and kept note.
+#[test]
+fn the_drop_the_link_and_choose_reach_the_same_draft() {
+    use sdc_gui::ui::archives::USE_EXPORT;
+    let d = tempfile::tempdir().unwrap();
+    let (mut link, export) = project_on_create(d.path());
+    let first = d.path().join("first mod");
+    let typed_dest = d.path().join("typed destination");
+    let notes = d.path().join("notes.txt");
+    std::fs::write(&notes, b"notes").unwrap();
+
+    edited_create(&mut link, &first, &typed_dest);
+    link.get_by_label(USE_EXPORT).click();
+    link.run_steps(2);
+
+    let mut drop = app_harness::plain_harness(model());
+    app_harness::settle(&mut drop, 3);
+    on_create(&mut drop);
+    edited_create(&mut drop, &first, &typed_dest);
+    drop_paths(&mut drop, &[&notes, &export, &first]);
+    app_harness::settle(&mut drop, 1);
+
+    let mut pick = app_harness::plain_harness(model());
+    app_harness::settle(&mut pick, 3);
+    on_create(&mut pick);
+    edited_create(&mut pick, &first, &typed_dest);
+    choose(&mut pick, &export);
+
+    let want = draft_of(&pick);
+    assert_eq!(want.0.as_deref(), Some(&*export));
+    assert_eq!(want.1, "Typed Name", "a typed Name is kept");
+    assert_eq!(
+        want.2.as_deref(),
+        Some(&*typed_dest),
+        "a typed Destination is kept"
+    );
+    assert!(want.3.is_some(), "and the note says so");
+    assert_eq!(draft_of(&link), want);
+    assert_eq!(draft_of(&drop), want);
+}
+
+/// Note IN16: the link is there only with an open project whose own export folder exists.
+#[test]
+fn the_project_export_link_fills_the_mod_folder() {
+    use sdc_gui::ui::archives::USE_EXPORT;
+    let link = |h: &app_harness::H| h.query_by_label(USE_EXPORT).is_some();
+    let d = tempfile::tempdir().unwrap();
+
+    // No project, but a global export folder that exists: not a mod's, so no link.
+    let global = d.path().join("global");
+    std::fs::create_dir_all(&global).unwrap();
+    app_data();
+    let mut settings = support::settings_with_meshes_view();
+    settings.export_folder = Some(global);
+    let mut h = app_harness::plain_harness(AppModel::new(settings, None, support::session()));
+    app_harness::settle(&mut h, 3);
+    on_create(&mut h);
+    assert!(!link(&h), "no project, no link");
+
+    let p = tempfile::tempdir().unwrap();
+    let m = support::opened(p.path());
+    let export = p.path().join("export");
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    on_create(&mut h);
+    assert!(!link(&h), "the export folder does not exist yet");
+
+    std::fs::create_dir_all(&export).unwrap();
+    let tab = |h: &mut app_harness::H, t| h.state_mut().archives.set_tab(t);
+    tab(&mut h, sdc_gui::model::archives::PageTab::Browse);
+    tab(&mut h, sdc_gui::model::archives::PageTab::Create);
+    app_harness::settle(&mut h, 1);
+    assert!(link(&h), "an existing export folder offers the link");
+    h.get_by_label(USE_EXPORT).click();
+    h.run_steps(2);
+    assert_eq!(h.state().archives.create.input.as_deref(), Some(&*export));
+
+    {
+        let m = &mut h.state_mut().model;
+        m.root = None;
+        m.sets_doc = None;
+    }
+    app_harness::settle(&mut h, 2);
+    assert!(!link(&h), "a closed project takes its link with it");
+}
+
+/// Note IN16: a project file that does not parse leaves the export folder in `gui.toml`, which belongs to no mod.
+#[test]
+fn a_read_only_project_offers_no_export_link() {
+    use sdc_gui::ui::archives::USE_EXPORT;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let global = d.path().join("global");
+    std::fs::create_dir_all(&global).unwrap();
+    let root = support::mod_folder(d.path());
+    std::fs::write(root.join("sdc-project.toml"), "target = [\n").unwrap();
+    let settings = sdc_gui::settings::GuiSettings {
+        export_folder: Some(global),
+        ..sdc_gui::settings::GuiSettings::default()
+    };
+    let mut m = AppModel::new(settings, None, support::session());
+    m.open_folder(root);
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    assert!(m.sets_doc.as_ref().unwrap().read_only(), "premise");
+    assert!(m.export_folder_chosen().is_some_and(|f| f.is_dir()));
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    on_create(&mut h);
+    assert!(h.query_by_label(USE_EXPORT).is_none());
+}
+
+/// Note IN16: an export folder removed while Create stays open changes nothing when the link is used, and the link
+/// goes; a window focus regain finds it first.
+#[test]
+fn a_removed_export_folder_leaves_the_draft_alone() {
+    use sdc_gui::ui::archives::USE_EXPORT;
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, export) = project_on_create(d.path());
+    let first = d.path().join("first mod");
+    let typed_dest = d.path().join("typed destination");
+    edited_create(&mut h, &first, &typed_dest);
+    let before = draft_of(&h);
+    assert!(h.query_by_label(USE_EXPORT).is_some(), "premise");
+
+    std::fs::remove_dir_all(&export).unwrap();
+    h.get_by_label(USE_EXPORT).click();
+    h.run_steps(2);
+    assert_eq!(draft_of(&h), before);
+    assert!(h.query_by_label(USE_EXPORT).is_none());
+
+    std::fs::create_dir_all(&export).unwrap();
+    h.state_mut()
+        .archives
+        .set_tab(sdc_gui::model::archives::PageTab::Browse);
+    h.state_mut()
+        .archives
+        .set_tab(sdc_gui::model::archives::PageTab::Create);
+    app_harness::settle(&mut h, 1);
+    assert!(h.query_by_label(USE_EXPORT).is_some(), "premise: back");
+    std::fs::remove_dir_all(&export).unwrap();
+    h.input_mut().focused = false;
+    h.run_steps(1);
+    h.input_mut().focused = true;
+    h.run_steps(2);
+    assert!(
+        h.query_by_label(USE_EXPORT).is_none(),
+        "a focus regain looks again"
+    );
+}
+
+/// Note IN16: while a Choose… dialog is open a drop and the link do nothing, so its answer is not undone by them
+/// and does not undo them.
+#[test]
+fn a_dropped_folder_and_the_link_wait_for_a_held_picker() {
+    use sdc_gui::model::picker::{PickerBackend, PickerSpec};
+    use sdc_gui::ui::archives::USE_EXPORT;
+    struct Held(
+        std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        std::path::PathBuf,
+    );
+    impl PickerBackend for Held {
+        fn pick(&self, _: &PickerSpec) -> Option<std::path::PathBuf> {
+            let _ = self.0.lock().unwrap().recv();
+            Some(self.1.clone())
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, _export) = project_on_create(d.path());
+    let answer = d.path().join("answer");
+    let dropped = d.path().join("dropped");
+    std::fs::create_dir_all(&answer).unwrap();
+    std::fs::create_dir_all(&dropped).unwrap();
+    let (release, gate) = std::sync::mpsc::channel();
+    h.state_mut()
+        .archives
+        .picker
+        .set_backend(std::sync::Arc::new(Held(
+            std::sync::Mutex::new(gate),
+            answer.clone(),
+        )));
+    h.get_by_label("Choose the folder to pack").click();
+    h.run_steps(2);
+    assert!(
+        h.state().archives.picker.busy(),
+        "premise: the dialog is open"
+    );
+
+    drop_paths(&mut h, &[&dropped]);
+    h.run_steps(2);
+    assert!(
+        h.get_by_label(USE_EXPORT).accesskit_node().is_disabled(),
+        "the link is off while the dialog is open"
+    );
+    h.get_by_label(USE_EXPORT).click();
+    h.run_steps(2);
+    assert_eq!(h.state().archives.create.input, None, "held: nothing set");
+
+    release.send(()).unwrap();
+    wait_picker(&mut h);
+    assert_eq!(
+        h.state().archives.create.input.as_deref(),
+        Some(&*answer),
+        "the answer applies"
+    );
+}
+
+/// Note IN16: between the dialog closing and Archives taking its answer, a dropped folder is a later choice than
+/// that answer, so the drop wins and the old answer is discarded.
+#[test]
+fn a_drop_after_the_dialog_closed_beats_the_undrained_answer() {
+    use sdc_gui::model::picker::{PickerBackend, PickerSpec};
+    struct Held(
+        std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        std::path::PathBuf,
+    );
+    impl PickerBackend for Held {
+        fn pick(&self, _: &PickerSpec) -> Option<std::path::PathBuf> {
+            let _ = self.0.lock().unwrap().recv();
+            Some(self.1.clone())
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, _export) = project_on_create(d.path());
+    let answer = d.path().join("answer");
+    let dropped = d.path().join("dropped");
+    std::fs::create_dir_all(&answer).unwrap();
+    std::fs::create_dir_all(&dropped).unwrap();
+    let (release, gate) = std::sync::mpsc::channel();
+    h.state_mut()
+        .archives
+        .picker
+        .set_backend(std::sync::Arc::new(Held(
+            std::sync::Mutex::new(gate),
+            answer.clone(),
+        )));
+    h.get_by_label("Choose the folder to pack").click();
+    h.run_steps(2);
+    assert!(h.state().archives.picker.busy(), "premise: dialog open");
+
+    release.send(()).unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while h.state().archives.picker.busy() {
+        assert!(std::time::Instant::now() < end, "the picker never closed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(
+        h.state().archives.create.input,
+        None,
+        "premise: the answer is queued, not yet taken"
+    );
+    drop_paths(&mut h, &[&dropped]);
+    app_harness::settle(&mut h, 3);
+    assert_eq!(
+        h.state().archives.create.input.as_deref(),
+        Some(&*dropped),
+        "the later drop stands"
+    );
+}
+
+/// Note IN16, the link as the drop: a click on **Use the open project's export folder** after the dialog closed and
+/// before its answer was taken stands, and the old answer is discarded.
+#[test]
+fn the_link_after_the_dialog_closed_beats_the_undrained_answer() {
+    use sdc_gui::model::picker::{PickerBackend, PickerSpec};
+    use sdc_gui::ui::archives::USE_EXPORT;
+    struct Held(
+        std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        std::path::PathBuf,
+    );
+    impl PickerBackend for Held {
+        fn pick(&self, _: &PickerSpec) -> Option<std::path::PathBuf> {
+            let _ = self.0.lock().unwrap().recv();
+            Some(self.1.clone())
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, export) = project_on_create(d.path());
+    let answer = d.path().join("answer");
+    std::fs::create_dir_all(&answer).unwrap();
+    let (release, gate) = std::sync::mpsc::channel();
+    h.state_mut()
+        .archives
+        .picker
+        .set_backend(std::sync::Arc::new(Held(
+            std::sync::Mutex::new(gate),
+            answer,
+        )));
+    h.get_by_label("Choose the folder to pack").click();
+    h.run_steps(2);
+    assert!(h.state().archives.picker.busy(), "premise: dialog open");
+    release.send(()).unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while h.state().archives.picker.busy() {
+        assert!(std::time::Instant::now() < end, "the picker never closed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.get_by_label(USE_EXPORT).click();
+    app_harness::settle(&mut h, 3);
+    assert_eq!(
+        h.state().archives.create.input.as_deref(),
+        Some(&*export),
+        "the later link stands"
+    );
+}
+
+/// Guard for the Archives redesign: a `.bsa` dropped in Archives opens in Browse and leaves an unsaved project open.
+#[test]
+fn a_dropped_archive_keeps_a_dirty_project_open() {
+    use sdc_gui::model::archives::{Browse, PageTab};
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened(d.path());
+    m.set_field(
+        "landscape/rock01.png",
+        "subtype",
+        serde_json::json!("diffuse"),
+    );
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    assert!(m.is_dirty(), "premise: the project has an unsaved edit");
+    let root = m.root.clone();
+    assert!(root.is_some(), "premise: a project is open");
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    let a = tempfile::tempdir().unwrap();
+    let bsa = small_archive(a.path());
+    #[derive(Debug)]
+    struct Dropped(std::path::PathBuf);
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            std::fs::read(&self.0).map_err(|e| e.to_string())
+        }
+    }
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(bsa.clone())));
+    app_harness::settle(&mut h, 1);
+    step_until(
+        &mut h,
+        "the dropped archive",
+        |a| matches!(&a.archives.browse, Browse::Open(o) if o.archive.path() == bsa),
+    );
+    assert_eq!(h.state().archives.tab, PageTab::Browse);
+    assert_eq!(h.state().model.root, root, "the project stays open");
+    assert!(h.state().model.is_dirty(), "and keeps its unsaved edit");
+    assert!(archives_on(&h));
 }
 
 /// Note FC8 in Archives: Ctrl+S with the file filter focused saves the project, and the filter keeps its text.
@@ -1615,11 +2514,10 @@ fn archive_open(h: &mut app_harness::H, path: std::path::PathBuf) {
 fn held_extract(h: &mut app_harness::H, dest: std::path::PathBuf) -> std::sync::mpsc::Sender<()> {
     use sdc_gui::model::archives::Job;
     let (release, hold) = std::sync::mpsc::channel();
-    let ctx = h.ctx.clone();
     let a = &mut h.state_mut().archives;
     a.hold_after_first_file = Some(hold);
     a.extract_dest = Some(dest);
-    a.request_extract(&ctx, vfs::archive::Scope::All);
+    a.request_extract(vfs::archive::Scope::All);
     step_until(
         h,
         "the first count",
@@ -1879,10 +2777,352 @@ fn closing_the_window_while_asked() {
     assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
 }
 
+/// Note IN19: in the whole app Escape answers the replace question (nothing else in the view reads it first), and
+/// Don't replace has the focus.
 #[test]
-fn stop_and_close_keeps_the_create_recovery_report() {
-    use egui::accesskit::Role;
+fn escape_answers_the_replace_question_in_the_app() {
+    use sdc_gui::model::archives::{CreateFailure, Job, PageTab};
+
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let input = d.path().join("MyMod");
+    bsa_fixture::mod_folder(&input);
+    let dest = d.path().join("out");
+    std::fs::create_dir(&dest).unwrap();
+    let archive = dest.join("MyMod.bsa");
+    std::fs::write(&archive, b"old archive").unwrap();
+    let mut h = app_harness::plain_harness(model());
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    let a = &mut h.state_mut().archives;
+    a.set_tab(PageTab::Create);
+    a.set_create_input(input);
+    a.create.dest = Some(dest);
+    a.create_request = true;
+    step_until(&mut h, "a replacement question", |a| {
+        a.archives.asked() || matches!(a.archives.job, Job::Created { .. })
+    });
+    assert!(h.state().archives.asked(), "Create must wait for an answer");
+    h.run_steps(2);
+    assert!(
+        support::widget(&h, egui::accesskit::Role::Button, "Don't replace").is_focused(),
+        "Don't replace has no focus"
+    );
+    h.key_press(egui::Key::Escape);
+    step_until(&mut h, "the decline", |a| {
+        matches!(a.archives.job, Job::Created { .. })
+    });
+    assert!(matches!(
+        &h.state().archives.job,
+        Job::Created {
+            result: Err(CreateFailure::Declined(_)),
+            ..
+        }
+    ));
+    assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
+}
+
+/// The whole app on the Create tab with a replace question up over `MyMod.bsa` (old bytes `b"old archive"`).
+fn asked_app(d: &std::path::Path) -> (app_harness::H, std::path::PathBuf) {
     use sdc_gui::model::archives::{Job, PageTab};
+
+    app_data();
+    let input = d.join("MyMod");
+    bsa_fixture::mod_folder(&input);
+    let dest = d.join("out");
+    std::fs::create_dir(&dest).unwrap();
+    let archive = dest.join("MyMod.bsa");
+    std::fs::write(&archive, b"old archive").unwrap();
+    let mut h = app_harness::plain_harness(model());
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    let a = &mut h.state_mut().archives;
+    a.set_tab(PageTab::Create);
+    a.set_create_input(input);
+    a.create.dest = Some(dest);
+    a.create_request = true;
+    step_until(&mut h, "a replacement question", |a| {
+        a.archives.asked() || matches!(a.archives.job, Job::Created { .. })
+    });
+    assert!(h.state().archives.asked(), "Create must wait for an answer");
+    h.run_steps(2);
+    (h, archive)
+}
+
+/// T20B-01: Escape in the Ctrl+K palette closes the palette; the question stays.
+#[test]
+fn escape_in_the_palette_leaves_the_replace_question() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, archive) = asked_app(d.path());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    h.run_steps(3);
+    assert!(h.state().model.nav.palette.is_some(), "premise: palette");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().model.nav.palette.is_none(), "the palette stayed");
+    assert!(h.state().archives.asked(), "Escape declined the question");
+    assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
+}
+
+/// T20B-R2-04: a native folder picker the palette opened has the keyboard; its Escape is not the question's.
+#[test]
+fn escape_with_a_picker_open_leaves_the_replace_question() {
+    use sdc_gui::model::picker::{PickerBackend, PickerSpec};
+    struct Held(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+    impl PickerBackend for Held {
+        fn pick(&self, _: &PickerSpec) -> Option<std::path::PathBuf> {
+            let _ = self.0.lock().unwrap().recv();
+            None
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, archive) = asked_app(d.path());
+    let (release, gate) = std::sync::mpsc::channel();
+    h.state()
+        .model
+        .picker
+        .set_backend(std::sync::Arc::new(Held(std::sync::Mutex::new(gate))));
+    palette_search(&mut h, "Open folder");
+    let row = "Open folder…   ";
+    let mut rows: Vec<_> = h
+        .query_all_by_label_contains(row)
+        .filter(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.starts_with(row))
+        })
+        .collect();
+    assert_eq!(rows.len(), 1, "the palette's Open folder… row");
+    rows.pop().unwrap().click();
+    h.run_steps(3);
+    assert!(h.state().model.picker.busy(), "premise: the dialog is open");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().archives.asked(), "Escape declined the question");
+    assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
+    // T23-04: Enter on the focused Don't replace is a click the button would take; the picker has the keyboard.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Don't replace")
+        .focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().archives.asked(), "Enter declined the question");
+    assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
+    release.send(()).unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while h.state().model.picker.busy() {
+        assert!(std::time::Instant::now() < end, "the picker never closed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// T23-01: Shift+Tab from the shared header's Archives tab, which registers before the page, lands on Replace and
+/// stays there on the pass after (no queued move to the Meshes tab).
+#[test]
+fn shift_tab_from_the_header_tab_enters_the_question_and_stays() {
+    use egui::accesskit::Role;
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, _archive) = asked_app(d.path());
+    h.get_by_role_and_label(Role::Button, "Archives view")
+        .focus();
+    h.run_steps(2);
+    assert!(h
+        .get_by_role_and_label(Role::Button, "Archives view")
+        .is_focused());
+    h.input_mut().events.push(egui::Event::Key {
+        key: Key::Tab,
+        pressed: true,
+        modifiers: Modifiers::SHIFT,
+        repeat: false,
+        physical_key: None,
+    });
+    h.step();
+    h.step();
+    h.step();
+    assert!(
+        support::widget(&h, Role::Button, "Replace 1 archive").is_focused(),
+        "the focus did not stay on Replace"
+    );
+}
+
+/// T23-02: Ctrl+K with the close prompt up opens no palette, and Enter then answers the prompt.
+#[test]
+fn ctrl_k_leaves_the_close_prompt_its_keyboard() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, archive) = asked_app(d.path());
+    assert!(h.state_mut().archives.blocks_close());
+    h.run_steps(3);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    h.run_steps(3);
+    assert!(h.state().model.nav.palette.is_none(), "the palette opened");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(!h.state().archives.close_question, "Enter did not answer");
+    assert!(h.state().archives.asked(), "the question was answered");
+    assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
+}
+
+/// T20B-02: with the window's close prompt up, the keys answer it, not the question.
+#[test]
+fn the_close_prompt_has_the_keyboard_over_the_replace_question() {
+    use egui::accesskit::Role;
+    use sdc_gui::model::archives::{CreateFailure, Job};
+
+    // Keep going by Enter: the question is still pending and gets its focus back.
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, archive) = asked_app(d.path());
+    assert!(h.state_mut().archives.blocks_close());
+    h.run_steps(3);
+    assert!(
+        support::widget(&h, Role::Button, "Keep going").is_focused(),
+        "Keep going has no focus"
+    );
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(
+        !h.state().archives.close_question,
+        "Keep going did not answer"
+    );
+    assert!(h.state().archives.asked(), "Enter declined the question");
+    assert!(
+        support::widget(&h, Role::Button, "Don't replace").is_focused(),
+        "the question did not take the focus back"
+    );
+    assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
+
+    // Stop and close by keys: Shift+Tab from Keep going, Enter.
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, archive) = asked_app(d.path());
+    assert!(h.state_mut().archives.blocks_close());
+    h.run_steps(3);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(3);
+    assert!(support::widget(&h, Role::Button, "Stop and close").is_focused());
+    h.key_press(Key::Enter);
+    step_until(&mut h, "the cancelled create", |a| {
+        matches!(a.archives.job, Job::Created { .. })
+    });
+    assert!(matches!(
+        &h.state().archives.job,
+        Job::Created {
+            result: Err(CreateFailure::Cancelled),
+            ..
+        }
+    ));
+    assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
+}
+
+/// Review T23-R2-01: Shift+Tab from the header's Archives tab on the frame the first question lands, before its
+/// buttons have ids, queues no move to the Meshes tab.
+#[test]
+fn shift_tab_on_the_frame_the_first_question_lands_stays_off_the_meshes_tab() {
+    use egui::accesskit::Role;
+    use vfs::archive::{CreateOptions, Fate, ForeignFile, ForeignWhy, Mode};
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(model());
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    h.state_mut()
+        .archives
+        .set_tab(sdc_gui::model::archives::PageTab::Create);
+    h.run_steps(2);
+    support::widget(&h, Role::Button, "Archives view").focus();
+    h.run_steps(2);
+    assert!(support::widget(&h, Role::Button, "Archives view").is_focused());
+    let options = CreateOptions {
+        input: d.path().join("Mod"),
+        name: "Mod".into(),
+        dest: d.path().join("packed"),
+        max_size: 2_000_000_000,
+        mode: Mode::Lz4,
+        loader_plugin: false,
+        exclude: Vec::new(),
+        exclude_except: Vec::new(),
+        exclude_files: Vec::new(),
+    };
+    let files = vec![ForeignFile {
+        fate: Some(Fate::ReplacedOrRemoved),
+        name: "Mod.bsa".into(),
+        path: d.path().join("packed").join("Mod.bsa"),
+        seen: None,
+        why: ForeignWhy::NotOurs,
+        also_listed_by: Vec::new(),
+    }];
+    h.state_mut()
+        .archives
+        .show_question_for_tests(options, files);
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Tab,
+        pressed: true,
+        modifiers: Modifiers::SHIFT,
+        repeat: false,
+        physical_key: None,
+    });
+    h.step();
+    for pass in 0..3 {
+        h.step();
+        assert!(
+            !support::widget(&h, Role::Button, "Meshes view").is_focused(),
+            "the Meshes tab took the focus on pass {pass}"
+        );
+    }
+    assert!(
+        support::widget(&h, Role::Button, "Don't replace").is_focused(),
+        "the question's default did not keep the focus"
+    );
+}
+
+/// Review B-02: with the close prompt up over a waiting question, Tab and Shift+Tab cycle between its two buttons and
+/// never reach a header tab; Enter answers it and the question is still pending.
+#[test]
+fn tab_with_the_close_prompt_up_stays_on_its_two_buttons() {
+    use egui::accesskit::Role;
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, archive) = asked_app(d.path());
+    assert!(h.state_mut().archives.blocks_close());
+    h.run_steps(3);
+    let on = |h: &app_harness::H| {
+        ["Stop and close", "Keep going"]
+            .into_iter()
+            .find(|name| support::widget(h, Role::Button, name).is_focused())
+            .unwrap_or("neither")
+    };
+    assert_eq!(on(&h), "Keep going", "premise");
+    let press = |h: &mut app_harness::H, modifiers: Modifiers| {
+        h.input_mut().events.push(egui::Event::Key {
+            key: Key::Tab,
+            pressed: true,
+            modifiers,
+            repeat: false,
+            physical_key: None,
+        });
+        h.step();
+    };
+    for (modifiers, then) in [
+        (Modifiers::NONE, "Stop and close"),
+        (Modifiers::NONE, "Keep going"),
+        (Modifiers::NONE, "Stop and close"),
+        (Modifiers::SHIFT, "Keep going"),
+        (Modifiers::SHIFT, "Stop and close"),
+        (Modifiers::SHIFT, "Keep going"),
+    ] {
+        press(&mut h, modifiers);
+        assert_eq!(on(&h), then, "after {modifiers:?} Tab");
+        h.step();
+        assert_eq!(on(&h), then, "the pass after {modifiers:?} Tab");
+    }
+    assert!(h.state().archives.close_question, "the prompt was left");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(!h.state().archives.close_question, "Enter did not answer");
+    assert!(h.state().archives.asked(), "the question was answered");
+    assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
+}
+
+#[test]
+fn a_recovery_report_stays_reachable_after_stop_and_close() {
+    use egui::accesskit::Role;
+    use sdc_gui::model::archives::{CreateFailure, Job, Mark, PageTab};
     use vfs::archive::CreateError;
     use vfs::pack::PackError;
 
@@ -1924,6 +3164,24 @@ fn stop_and_close_keeps_the_create_recovery_report() {
         matches!(a.archives.job, Job::Created { .. })
     });
     assert!(!sent(&h, is_close), "the recovery report must stay visible");
+    let archives = &h.state().archives;
+    let Job::Created {
+        result: Err(CreateFailure::Moved(text)),
+        ..
+    } = &archives.job
+    else {
+        panic!("the result is the recovery failure");
+    };
+    assert!(text.lines().count() > 1, "a multi-line report: {text}");
+    assert_eq!(
+        archives.result_headline(),
+        Some((Mark::Failed, text.lines().next().unwrap()))
+    );
+    assert!(
+        archives.details_open(),
+        "a recovery report opens its details"
+    );
+    h.get_by_label(text);
     h.get_by_label_contains("Run the same create again to finish.");
     h.run_steps(1);
     assert!(!sent(&h, is_close), "the pending close was cleared");
@@ -2001,76 +3259,106 @@ fn the_archives_open_folder_reaches_the_shell() {
 }
 
 #[test]
-fn the_header_offers_the_extract_folder_in_archives() {
+fn open_folder_when_done_asks_the_shell() {
+    use sdc_gui::model::archives::Job;
+    use sdc_gui::model::shell::ShellRequest;
+    let d = tempfile::tempdir().unwrap();
+    let dest = d.path().join("out");
+    let mut h = app_harness::plain_harness(model());
+    h.state_mut().shell_log = Some(vec![]);
+    archive_open(&mut h, small_archive(d.path()));
+    h.state_mut().archives.open_when_done = true;
+    drop(held_extract(&mut h, dest.clone()));
+    step_until(&mut h, "the extract", |a| {
+        matches!(a.archives.job, Job::Extracted { .. })
+    });
+    h.run_steps(2);
+    assert_eq!(h.state().shell_log, Some(vec![ShellRequest::Open(dest)]));
+    assert_eq!(h.state().archives.open_folder_request, None, "taken");
+}
+
+/// Archives has no Export control and no extract folder in the header: Extract and its destination are on the page.
+#[test]
+fn the_header_has_no_extract_or_export_control_in_archives() {
     use egui::accesskit::Role;
-    use sdc_gui::ui::header::EXTRACT_FOLDER_NAME;
     app_data();
     let d = tempfile::tempdir().unwrap();
     let mut h = app_harness::plain_harness(support::opened(d.path()));
     app_harness::settle(&mut h, 3);
-    let shown = |h: &app_harness::H| {
-        h.query_by_role_and_label(Role::Button, EXTRACT_FOLDER_NAME)
-            .is_some()
-    };
-    let exports = |h: &app_harness::H| {
+    let in_header = |h: &app_harness::H, what: &str| {
         let panel = support::panel(&h.ctx, "header");
-        h.query_all_by_label_contains("Export")
+        h.query_all_by_label_contains(what)
             .filter(|n| panel.contains_rect(n.rect()))
             .count()
     };
-    assert!(!shown(&h), "in Textures");
-    assert!(exports(&h) > 0, "premise: Textures has its export controls");
+    assert!(in_header(&h, "Export") > 0, "premise: Textures exports");
     enter_archives(&mut h);
     app_harness::settle(&mut h, 2);
-    assert!(shown(&h), "in Archives");
-    assert_eq!(exports(&h), 0, "no Export control in Archives");
-    header::set_meshes_view(&h.ctx, true);
-    app_harness::settle(&mut h, 2);
-    assert!(!shown(&h), "in Meshes");
+    assert_eq!(in_header(&h, "Export"), 0, "no Export control in Archives");
+    assert_eq!(in_header(&h, "xtract"), 0, "no extract control");
+    assert!(h
+        .query_by_role_and_label(Role::Button, "Choose the extract folder")
+        .is_none());
+    assert_eq!(in_header(&h, "Save"), 0, "no Save control in Archives");
 }
 
-/// The extract button with a long folder: at 640 px nothing overlaps or runs off the window; at 1,055 px the header
-/// is one row. Its readable width is reserved as Export to ▾'s is: at 800 px the optional controls move to ⋯ before
-/// the folder is cut below its drive and last folder.
+/// With a project open, the Archives header's controls (the view tabs and Settings…) share one row at 1,055 px.
 #[test]
-fn the_header_fits_the_extract_button() {
+fn the_archives_header_is_one_row_at_1055() {
     use egui::accesskit::Role;
-    use sdc_gui::ui::header::EXTRACT_FOLDER_NAME;
     app_data();
-    for w in [640.0, 800.0, 1055.0] {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(support::opened(d.path()));
+    h.set_size(egui::vec2(1055.0, 800.0));
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    app_harness::settle(&mut h, 2);
+    let panel = support::panel(&h.ctx, "header");
+    let ws: Vec<(String, egui::Rect)> = h
+        .query_all_by_role(Role::Button)
+        .chain(h.query_all_by_role(Role::ComboBox))
+        .filter(|n| panel.contains_rect(n.rect()))
+        .map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect()))
+        .collect();
+    for kept in ["Archives view", "Settings…"] {
+        assert!(ws.iter().any(|(l, _)| l == kept), "{kept} is drawn: {ws:?}");
+    }
+    assert!(!ws.iter().any(|(l, _)| l == "Save"), "no Save: {ws:?}");
+    let rows: std::collections::BTreeSet<i32> = ws
+        .iter()
+        .map(|(_, r)| r.center().y.round() as i32)
+        .collect();
+    assert_eq!(rows.len(), 1, "one header row: {ws:?}");
+}
+
+/// The Extract row with a long folder: the destination button is cut, and nothing in the row overlaps or runs off the
+/// window.
+#[test]
+fn the_extract_row_fits_a_long_folder() {
+    use egui::accesskit::Role;
+    app_data();
+    for w in [640.0, 1055.0] {
         let d = tempfile::tempdir().unwrap();
-        let mut h = app_harness::plain_harness(support::opened(d.path()));
+        let mut h = app_harness::plain_harness(model());
         h.set_size(egui::vec2(w, 800.0));
-        app_harness::settle(&mut h, 3);
-        enter_archives(&mut h);
+        archive_open(&mut h, small_archive(d.path()));
         h.state_mut().archives.extract_dest = Some(LONG_FOLDER.into());
         app_harness::settle(&mut h, 3);
-        let panel = support::panel(&h.ctx, "header");
-        let ws: Vec<(String, egui::Rect)> = h
-            .query_all_by_role(Role::Button)
-            .chain(h.query_all_by_role(Role::ComboBox))
-            .filter(|n| panel.contains_rect(n.rect()))
-            .map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect()))
-            .collect();
-        let button = support::widget(&h, Role::Button, EXTRACT_FOLDER_NAME);
-        let value = button.accesskit_node().value().unwrap_or_default();
-        // As Export to ▾: at least the drive and the whole last folder when they fit, else the last folder's tail.
-        let tail = if w >= 800.0 {
-            r"\Landscape textures at full resolution…"
-        } else {
-            "resolution…"
-        };
-        assert!(
-            value.starts_with("Extract to: ") && value.ends_with(tail),
-            "at {w}: {value}"
-        );
-        assert!(
-            value.contains('…') && value.len() < LONG_FOLDER.len(),
-            "at {w}: cut, {value}"
-        );
-        assert!(
-            ws.iter().any(|(l, _)| l == EXTRACT_FOLDER_NAME) && ws.iter().any(|(l, _)| l == "Save")
-        );
+        let name = format!("Extract destination: {LONG_FOLDER}");
+        let ws = [
+            (
+                "Extract",
+                support::widget(&h, Role::Button, "Extract all 5 files").rect(),
+            ),
+            (
+                "destination",
+                support::widget(&h, Role::Button, &name).rect(),
+            ),
+            (
+                "tick",
+                support::widget(&h, Role::CheckBox, "Open folder when done").rect(),
+            ),
+        ];
         for (i, (a, ra)) in ws.iter().enumerate() {
             assert!(
                 ra.right() <= w + 0.5,
@@ -2082,13 +3370,6 @@ fn the_header_fits_the_extract_button() {
                     "at {w}: {a} {ra:?} overlaps {b} {rb:?}"
                 );
             }
-        }
-        if w == 1055.0 {
-            let rows: std::collections::BTreeSet<i32> = ws
-                .iter()
-                .map(|(_, r)| r.center().y.round() as i32)
-                .collect();
-            assert_eq!(rows.len(), 1, "at {w}: {ws:?}");
         }
     }
 }
@@ -2119,6 +3400,63 @@ fn the_extract_folder_is_not_saved() {
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     let h = app_harness::restored_harness(m);
     assert_eq!(h.state().archives.extract_dest, None);
+}
+
+/// The Archives page on the Create tab with a folder and a destination, no rules, and its first count ready.
+fn counted_create_page() -> (app_harness::H, tempfile::TempDir) {
+    use sdc_gui::model::archives::{PageTab, SurveyShown};
+    let mut h = app_harness::plain_harness(model());
+    enter_archives(&mut h);
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("Counted");
+    std::fs::create_dir_all(input.join("meshes")).unwrap();
+    std::fs::write(input.join("meshes").join("a.nif"), b"x").unwrap();
+    let dest = dir.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let a = &mut h.state_mut().archives;
+    a.set_tab(PageTab::Create);
+    a.set_create_input(input);
+    a.create.dest = Some(dest);
+    step_until(&mut h, "the first count", |app| {
+        matches!(app.archives.survey_shown(), SurveyShown::Ready(_))
+    });
+    assert_eq!(h.state().archives.surveys_started(), 1);
+    (h, dir)
+}
+
+/// Note IN17: coming back to the Create tab counts the folder again; nothing watches it meanwhile.
+#[test]
+fn entering_create_counts_again() {
+    use sdc_gui::model::archives::{PageTab, SurveyShown};
+    let (mut h, _dir) = counted_create_page();
+    h.run_steps(5);
+    assert_eq!(
+        h.state().archives.surveys_started(),
+        1,
+        "no timer counts again"
+    );
+    h.state_mut().archives.set_tab(PageTab::Browse);
+    h.run_steps(3);
+    h.state_mut().archives.set_tab(PageTab::Create);
+    step_until(&mut h, "the second count", |app| {
+        matches!(app.archives.survey_shown(), SurveyShown::Ready(_))
+    });
+    assert_eq!(h.state().archives.surveys_started(), 2);
+}
+
+/// Note IN17: coming back to the Archives view from another view counts the folder again.
+#[test]
+fn entering_archives_counts_again() {
+    use sdc_gui::model::archives::SurveyShown;
+    let (mut h, _dir) = counted_create_page();
+    header::set_archives_view(&h.ctx, false);
+    h.run_steps(3);
+    assert!(!archives_on(&h), "premise: the view is left");
+    enter_archives(&mut h);
+    step_until(&mut h, "the second count", |app| {
+        matches!(app.archives.survey_shown(), SurveyShown::Ready(_))
+    });
+    assert_eq!(h.state().archives.surveys_started(), 2);
 }
 
 /// Note IM7: a survey counts only while the Archives view is on screen.
