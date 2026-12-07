@@ -208,6 +208,48 @@ overrides = { encoder = { effort = 'max' } }
     );
 }
 
+/// The empty Browse page with five recent archives (the drop block, its scroll area and outline): settled frames
+/// allocate no rows.
+#[test]
+fn a_settled_empty_archives_page_stays_within_its_allocation_budget() {
+    use sdc_gui::{model::archives::PageTab, model::AppModel, settings::GuiSettings};
+
+    let tmp = tempfile::tempdir().unwrap();
+    app_harness::redirect_app_data(tmp.path());
+    let mut settings = GuiSettings::default();
+    for i in 1..=5 {
+        let p = tmp.path().join(format!("a{i}.bsa"));
+        std::fs::write(&p, b"x").unwrap();
+        settings.archives.recent.push(p);
+    }
+    let mut h = app_harness::plain_harness(AppModel::placeholder(settings));
+    sdc_gui::ui::header::set_archives_view(&h.ctx, true);
+    h.state_mut().archives.set_tab(PageTab::Browse);
+    app_harness::quiet(&mut h);
+    assert_eq!(
+        h.query_all_by_role_and_label(Role::Link, "a5.bsa").count(),
+        1,
+        "the fifth recent link is not drawn, so the frame would not measure the page"
+    );
+    let calls: Vec<u64> = (0..5)
+        .map(|_| {
+            let ((), calls, _) = counted(|| {
+                h.step();
+            });
+            calls
+        })
+        .collect();
+    let largest = *calls.iter().max().unwrap();
+    eprintln!("settled empty Archives frame: calls {calls:?}, largest {largest} calls");
+    assert!(
+        largest <= ARCHIVES_EMPTY_FRAME_CALLS,
+        "a settled empty Archives frame made {largest} allocation calls, budget {ARCHIVES_EMPTY_FRAME_CALLS}"
+    );
+}
+
+// Measured 2026-12-06, 5 frames: 439 calls in each. 439 * 1.10 = 483, rounded up to two significant figures.
+const ARCHIVES_EMPTY_FRAME_CALLS: u64 = 490;
+
 #[test]
 fn a_settled_frame_stays_within_its_allocation_budget() {
     let tmp = tempfile::tempdir().unwrap();

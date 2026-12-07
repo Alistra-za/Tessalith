@@ -166,21 +166,30 @@ impl GuiSettings {
 
     /// What the file can hold. TOML holds Unicode only: a path that is not (a lone surrogate in a folder name) is left
     /// out rather than failing every save (trace #31), and the merge converts this form too, so it never falls back to
-    /// the window's whole copy because of a path. The archive list is cut to its own rules.
-    fn publishable(&self) -> GuiSettings {
+    /// the window's whole copy because of a path. The archive list keeps each archive once and is not cut: the merge
+    /// cuts only the list it chooses.
+    fn representable(&self) -> GuiSettings {
         let mut s = self.clone();
         let ok = |p: &PathBuf| p.to_str().is_some();
         s.recent.retain(ok);
         s.archives.recent.retain(ok);
-        s.archives.normalize_recent();
+        s.archives.dedupe_recent();
         for p in [
             &mut s.export_folder,
             &mut s.last_export_folder,
             &mut s.meshes.instance,
             &mut s.meshes.folder,
+            &mut s.layout.hdri_file,
         ] {
             *p = p.take().filter(ok);
         }
+        s
+    }
+
+    /// [`Self::representable`] with the archive list cut to its own limit.
+    fn publishable(&self) -> GuiSettings {
+        let mut s = self.representable();
+        s.archives.normalize_recent();
         s
     }
 
@@ -288,6 +297,20 @@ impl GuiSettings {
                     },
                 ) if seen.as_ref() != Some(sha256) => {
                     merge(b, self, on_disk, promote).unwrap_or_else(|| self.clone())
+                }
+                // An unchanged hash does not mean an unchanged history: an earlier open's write may have failed after
+                // its push, so the open's archive still goes onto the file's own list.
+                (
+                    _,
+                    Disk::Text {
+                        settings: Some(on_disk),
+                        ..
+                    },
+                ) if promote.is_some() => {
+                    let mut c = self.clone();
+                    c.archives.recent = promote
+                        .map_or_else(Vec::new, |p| promoted_recent(&on_disk.archives.recent, p));
+                    c
                 }
                 _ => self.clone(),
             };
@@ -505,18 +528,31 @@ fn merge(
         }
         out
     }
-    let v = |s: &GuiSettings| toml::Table::try_from(s.publishable()).ok();
+    let v = |s: &GuiSettings| toml::Table::try_from(s.representable()).ok();
     let mut merged: GuiSettings = table(&v(mine)?, &v(base)?, &v(disk)?, &[])
         .try_into()
         .ok()?;
     merged.archives.normalize_recent();
     if let Some(p) = promote {
         // An open's save puts the archive on the file's latest list; the windows' three-way rule is for other saves.
-        let mut latest = disk.publishable().archives;
-        latest.push_recent(p.to_path_buf());
-        merged.archives.recent = latest.recent;
+        merged.archives.recent = promoted_recent(&disk.archives.recent, p);
     }
     Some(merged)
+}
+
+/// `latest` (the file's archive list) with `p` first: each archive once, only paths the file can hold, five at most.
+fn promoted_recent(latest: &[PathBuf], p: &Path) -> Vec<PathBuf> {
+    let mut a = ArchivesSettings {
+        recent: latest
+            .iter()
+            .filter(|r| r.to_str().is_some())
+            .cloned()
+            .collect(),
+        ..ArchivesSettings::default()
+    };
+    a.dedupe_recent();
+    a.push_recent(p.to_path_buf());
+    a.recent
 }
 
 #[cfg(test)]
@@ -661,6 +697,63 @@ mod tests {
             merged(&full, &["b", "1", "2", "3", "4"], &a, Some("b")),
             ["b", "a", "1", "2", "3"]
         );
+    }
+
+    /// T16-R2-03: the file's list is cut after the merge chooses, not before it reads it.
+    #[test]
+    fn the_merge_reads_the_whole_file_list_before_it_cuts() {
+        assert_eq!(
+            merged(
+                &["1", "2", "3", "4", "5"],
+                &["x", "1", "2", "3", "4"],
+                &["1", "2", "3", "4", "5", "a"],
+                None
+            ),
+            ["x", "a", "1", "2", "3"]
+        );
+    }
+
+    fn file_recent(p: &Path) -> Vec<PathBuf> {
+        toml::from_str::<GuiSettings>(&std::fs::read_to_string(p).unwrap())
+            .unwrap()
+            .archives
+            .recent
+    }
+
+    /// T16-R2-02: an open's archive goes onto the file's own list even when the file is as this window last saw it.
+    /// Catches a save that publishes the window's list when the hash is unchanged.
+    #[test]
+    fn an_open_after_a_failed_save_leads_the_files_own_list() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("gui.toml");
+        let mut s = with_recent(&["a"]);
+        s.save(&p).unwrap();
+        let (loaded, _, hash) = GuiSettings::load_hashed(&p);
+        let mut base = Some((loaded, hash));
+        s.archives.push_recent(PathBuf::from("x"));
+        let failed = s.merge_and_publish(&p, &mut base, Some(Path::new("x")), |_, _| {
+            Err(std::io::Error::other("write refused"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(file_recent(&p), [PathBuf::from("a")], "premise");
+        s.archives.push_recent(PathBuf::from("y"));
+        s.save_merged_promoting(&p, &mut base, Some(Path::new("y")))
+            .unwrap();
+        assert_eq!(file_recent(&p), [PathBuf::from("y"), PathBuf::from("a")]);
+    }
+
+    /// T16-R2-01: a save with a path the file cannot hold never falls back to the window's whole copy.
+    #[test]
+    fn a_non_unicode_hdri_path_is_left_out_not_fatal() {
+        use std::os::windows::ffi::OsStringExt;
+        let wide = [0x61u16, 0xD800, 0x62];
+        let bad = PathBuf::from(std::ffi::OsString::from_wide(&wide));
+        assert!(bad.to_str().is_none(), "premise");
+        let mut s = GuiSettings::default();
+        s.layout.hdri_file = Some(bad);
+        let kept = s.publishable();
+        assert_eq!(kept.layout.hdri_file, None);
+        assert!(toml::to_string_pretty(&kept).is_ok());
     }
 
     /// Note IN14: the project folders' `recent` keeps its own rule and its ten.

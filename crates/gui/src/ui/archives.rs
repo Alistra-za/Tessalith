@@ -291,7 +291,8 @@ const BLOCK_WIDTH: f32 = 440.0;
 const BLOCK_PAD: i8 = 24;
 
 /// `add` in a block with a dashed outline, the page's drop target: centred across, and down the page while it fits,
-/// else scrolling. The block's height comes from the last frame, so the first frame is placed at the top.
+/// else scrolling. The block's height comes from the last frame: until it is stored the spacer is half the room, so
+/// the first frame sits low and the next one centres it.
 fn drop_block(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     let height_id = ui.scope_id().with("drop-block-height");
     let (room, last) = (

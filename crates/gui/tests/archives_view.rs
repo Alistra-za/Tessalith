@@ -4626,12 +4626,21 @@ impl Page for SdcApp {
 
 /// The app on the `gui.toml` at `path` (read as `main` reads it), in Archives' Create tab.
 fn app_on(path: &Path) -> Ha {
+    app_with(model_on(path))
+}
+
+/// The app model on the `gui.toml` at `path`.
+fn model_on(path: &Path) -> sdc_gui::model::AppModel {
     let (settings, _) = GuiSettings::load(path);
-    let m = sdc_gui::model::AppModel::new(
+    sdc_gui::model::AppModel::new(
         settings,
         Some(path.to_path_buf()),
         Arc::new(engine::session::Session::new().unwrap()),
-    );
+    )
+}
+
+/// `app_on` for a model the test set up first (a project open, a drawer shown).
+fn app_with(m: sdc_gui::model::AppModel) -> Ha {
     let mut app = SdcApp::new(m);
     app.meshes.procs = sdc_gui::model::meshes::no_procs;
     let mut frame = eframe::Frame::_new_kittest();
@@ -7555,6 +7564,35 @@ fn a_non_unicode_project_folder_cannot_erase_the_other_windows_save() {
     );
 }
 
+/// T16-R2-01: B's own edit is saved, A's rule survives, and the HDRI path the file cannot hold is left out.
+#[test]
+fn a_non_unicode_hdri_path_cannot_block_the_other_windows_save() {
+    let fx = Fx::new();
+    let (path, mut wa, mut wb) = two_windows(&fx, &[]);
+    wa.state_mut().model.settings.archives.exclude = vec!["*.psd".into()];
+    wa.state_mut().model.save_settings();
+    let bad = lone_surrogate(fx.dir.path(), "sky.hdr");
+    assert!(bad.to_str().is_none(), "premise");
+    let b = &mut wb.state_mut().model;
+    b.settings.layout.hdri_file = Some(bad);
+    b.set_analysis_cache_mb(600);
+    let raw = raw_table(&path);
+    assert_eq!(
+        raw["analysis_cache_mb"].as_integer(),
+        Some(600),
+        "B's own edit is saved"
+    );
+    assert_eq!(
+        raw["archives"]["exclude"].as_array().unwrap(),
+        &[toml::Value::from("*.psd")],
+        "A's rule survives"
+    );
+    assert!(
+        raw.get("layout").and_then(|l| l.get("hdri_file")).is_none(),
+        "the path the file cannot hold is left out"
+    );
+}
+
 #[test]
 fn a_reopened_archive_leads_even_when_the_other_window_never_saw_it_move() {
     let fx = Fx::new();
@@ -7620,42 +7658,69 @@ fn an_unrelated_save_publishes_a_clean_archive_list() {
 fn the_fifth_recent_link_scrolls_into_reach_in_a_short_window() {
     let fx = Fx::new();
     let all = small_archives(fx.dir.path(), &["a1", "a2", "a3", "a4", "a5"]);
-    let mut h = page_with_recent(&all);
-    h.set_size(egui::vec2(1400.0, 240.0));
-    h.run();
-    let page = h.ctx.content_rect();
+    let path = fx.dir.path().join("gui.toml");
+    let mut s = GuiSettings::default();
+    s.archives.recent = all.clone();
+    s.save(&path).unwrap();
+    let project = fx.dir.path().join("project");
+    std::fs::create_dir_all(project.join("textures")).unwrap();
+    image::RgbImage::from_pixel(4, 4, image::Rgb([9, 9, 9]))
+        .save(project.join("textures").join("a.png"))
+        .unwrap();
+    let mut m = model_on(&path);
+    m.open_folder(project);
+    assert!(m.wait_idle(Duration::from_secs(60)), "planning finished");
+    m.toggle_tab(sdc_gui::model::bottom::BottomTab::Problems);
+    assert!(m.bottom.open, "premise: the drawer is open");
+    let mut h = app_with(m);
+    h.state_mut().archives.set_tab(PageTab::Browse);
+    h.set_size(egui::vec2(1400.0, 520.0));
+    h.run_steps(4);
+    // The drawer's collapse button sits inside its top edge, so a link above the button is above the drawer.
+    let drawer_top = h.get_by_label("▼").rect().top();
     let last = h.get_by_role_and_label(Role::Link, "a5.bsa");
     assert!(
-        last.rect().bottom() > page.bottom(),
-        "premise: the fifth link is below the window"
+        last.rect().bottom() > drawer_top,
+        "premise: the fifth link is behind the drawer ({:?}, drawer at {drawer_top})",
+        last.rect()
     );
     last.scroll_to_me();
-    h.run();
+    h.run_steps(4);
     let last = h.get_by_role_and_label(Role::Link, "a5.bsa");
     assert!(
-        page.contains_rect(last.rect()),
-        "{:?} in {page:?}",
+        last.rect().bottom() <= drawer_top,
+        "{:?} is behind the drawer at {drawer_top}",
         last.rect()
     );
     last.click();
     wait(&mut h, "the archive", done);
-    assert_eq!(open_of(&h).archive.path(), all[4].as_path());
+    let open = opened(&h.state().archives).expect("the archive is open");
+    assert_eq!(open.archive.path(), all[4].as_path());
 }
 
 #[test]
 fn the_empty_block_is_centred_vertically_when_it_fits() {
     let mut h = harness(ArchivesModel::default());
     h.run();
+    h.run_steps(3);
     let page = h.ctx.content_rect();
-    let heading = h.get_by_label(DROP_HEADING).rect();
-    let line = h.get_by_label(EMPTY_LINE).rect();
-    let block = heading.union(line);
-    let (above, below) = (block.top() - page.top(), page.bottom() - block.bottom());
-    // The tabs above take room; the block sits in what is left, so the gaps match within a few rows.
-    assert!(above > 20.0 && below > 20.0, "{above} above, {below} below");
+    // The Browse viewport starts under the tab bar, whose lowest widget is the tab itself.
+    let tabs = h.get_by_label("Browse and extract tab").rect();
+    let viewport = egui::Rect::from_min_max(egui::pos2(page.left(), tabs.bottom()), page.max);
+    // Only the outline's short dashes: the tab bar's rule is a long line segment too.
+    let hull = dashes(&h)
+        .iter()
+        .filter(|s| (s[1] - s[0]).length() < 20.0)
+        .flatten()
+        .fold(egui::Rect::NOTHING, |r, p| {
+            r.union(egui::Rect::from_min_max(*p, *p))
+        });
+    let off = hull.center().y - viewport.center().y;
     assert!(
-        (above - below).abs() < 160.0,
-        "{above} above, {below} below"
+        off.abs() < 12.0,
+        "the outline's centre {:?} is {off} px from the viewport's {:?} (page {page:?}, tabs {tabs:?}, hull {hull:?})",
+        hull.center(),
+        viewport.center()
     );
 }
 
