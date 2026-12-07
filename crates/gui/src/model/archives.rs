@@ -285,9 +285,45 @@ fn will_write(d: &CreateDraft) -> Option<WillWrite> {
     })
 }
 
+/// What the form's sentences read from a draft: the picked files only by their count, which is all the Options line
+/// says of them (review B-05).
+struct FormKey {
+    name: String,
+    dest: Option<PathBuf>,
+    max_size_text: String,
+    mode: Mode,
+    exclude_text: String,
+    except_text: String,
+    picks: usize,
+}
+
+impl FormKey {
+    fn of(d: &CreateDraft) -> FormKey {
+        FormKey {
+            name: d.name.clone(),
+            dest: d.dest.clone(),
+            max_size_text: d.max_size_text.clone(),
+            mode: d.mode,
+            exclude_text: d.exclude_text.clone(),
+            except_text: d.except_text.clone(),
+            picks: d.exclude_files.len(),
+        }
+    }
+
+    fn is_for(&self, d: &CreateDraft) -> bool {
+        self.name == d.name
+            && self.dest == d.dest
+            && self.max_size_text == d.max_size_text
+            && self.mode == d.mode
+            && self.exclude_text == d.exclude_text
+            && self.except_text == d.except_text
+            && self.picks == d.exclude_files.len()
+    }
+}
+
 /// The Create form's sentences for the draft they were made from (`ArchivesModel::refresh_check`).
 struct FormText {
-    draft: CreateDraft,
+    key: FormKey,
     summary: String,
     output: Option<String>,
     tick: Option<String>,
@@ -297,7 +333,7 @@ struct FormText {
 impl FormText {
     fn new(d: &CreateDraft) -> FormText {
         FormText {
-            draft: d.clone(),
+            key: FormKey::of(d),
             summary: options_summary(d),
             output: output_line(d),
             tick: loader_tick(d),
@@ -2917,7 +2953,7 @@ impl ArchivesModel {
         if self
             .form_text
             .as_ref()
-            .is_none_or(|t| t.draft != self.create)
+            .is_none_or(|t| !t.key.is_for(&self.create))
         {
             self.form_text = Some(FormText::new(&self.create));
         }
@@ -2938,7 +2974,7 @@ impl ArchivesModel {
     /// The cached line is used while it is for `d`; on the frame an edit first shows it is made again, so it never names the old Name.
     pub fn output_line_for(&self, d: &CreateDraft) -> Option<std::borrow::Cow<'_, str>> {
         match &self.form_text {
-            Some(t) if t.draft.name == d.name && t.draft.dest == d.dest => {
+            Some(t) if t.key.name == d.name && t.key.dest == d.dest => {
                 t.output.as_deref().map(std::borrow::Cow::Borrowed)
             }
             _ => output_line(d).map(std::borrow::Cow::Owned),
@@ -2948,7 +2984,7 @@ impl ArchivesModel {
     /// The "Will write" lines for `d`, as `output_line_for`.
     pub fn will_write_for(&self, d: &CreateDraft) -> Option<std::borrow::Cow<'_, WillWrite>> {
         match &self.form_text {
-            Some(t) if t.draft.name == d.name && t.draft.dest == d.dest => {
+            Some(t) if t.key.name == d.name && t.key.dest == d.dest => {
                 t.will_write.as_ref().map(std::borrow::Cow::Borrowed)
             }
             _ => will_write(d).map(std::borrow::Cow::Owned),
@@ -2958,7 +2994,7 @@ impl ArchivesModel {
     /// The loader tick's text for `d`, as `output_line_for`.
     pub fn loader_tick_for(&self, d: &CreateDraft) -> Option<std::borrow::Cow<'_, str>> {
         match &self.form_text {
-            Some(t) if t.draft.name == d.name => t.tick.as_deref().map(std::borrow::Cow::Borrowed),
+            Some(t) if t.key.name == d.name => t.tick.as_deref().map(std::borrow::Cow::Borrowed),
             _ => loader_tick(d).map(std::borrow::Cow::Owned),
         }
     }

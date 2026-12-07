@@ -58,6 +58,9 @@ pub struct SdcApp {
     layout_save: crate::layout::SaveDebounce,
     /// What the layout looked like last frame; `None` before the first.
     layout_probe: Option<crate::layout::Probe>,
+    /// The last live capture. A save that merged another window's values moves `model.settings.layout` but not the
+    /// live state, so a later capture applies only what changed from this one (review B-01).
+    layout_live: Option<crate::settings::LayoutSettings>,
     /// The HDRI file a 3D panel took this frame (`route_3d`): the next `sync_layout_at` saves it.
     hdri_taken: Option<std::path::PathBuf>,
     /// `model.folder_epoch` as the last frame saw it: an open that started since leaves Archives (Note IL4).
@@ -118,6 +121,7 @@ impl SdcApp {
             paused_mesh_focus: None,
             layout_save: Default::default(),
             layout_probe: None,
+            layout_live: None,
             hdri_taken: None,
             #[cfg(feature = "test-hooks")]
             shell_log: None,
@@ -184,6 +188,14 @@ impl SdcApp {
             if hdri_file.is_some() {
                 cur.hdri_file = hdri_file;
             }
+            let live = cur.clone();
+            let cur = match &self.layout_live {
+                Some(before) if *before != self.model.settings.layout => {
+                    crate::settings::merge_layout(before, &cur, &self.model.settings.layout)
+                }
+                _ => cur,
+            };
+            self.layout_live = Some(live);
             // The first frame is the starting point: what it reads that the file did not have is no change to write.
             if cur != self.model.settings.layout {
                 self.model.settings.layout = cur;
@@ -490,12 +502,21 @@ impl eframe::App for SdcApp {
         // view is under it.
         if !dropped.is_empty() {
             if crate::ui::header::archives_view_active(&ctx) {
-                if let Some(p) = crate::model::archives::dropped_archive(&dropped) {
-                    self.archives
-                        .set_tab(crate::model::archives::PageTab::Browse);
-                    self.archives.open(p.clone());
-                } else {
-                    self.archives.drop_folders(&dropped);
+                // Review B-04: a modal that owns the window keeps the Create draft; the shell's guard decides.
+                let blocked = crate::ui::drop_blocked(
+                    &ctx,
+                    &self.model,
+                    &self.state.drops,
+                    &self.state.slot_cmds,
+                );
+                match crate::model::archives::dropped_archive(&dropped) {
+                    _ if blocked => {}
+                    Some(p) => {
+                        self.archives
+                            .set_tab(crate::model::archives::PageTab::Browse);
+                        self.archives.open(p.clone());
+                    }
+                    None => self.archives.drop_folders(&dropped),
                 }
             } else if crate::ui::header::meshes_view_active(&ctx) {
                 self.model.dropped(&dropped);

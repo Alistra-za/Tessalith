@@ -174,7 +174,7 @@ pub(crate) fn new_project_line(ui: &mut egui::Ui, model: &mut AppModel) {
 }
 
 /// A pending or visible modal owns the window, including Explorer and in-app drops (Note JW2).
-fn drop_blocked(
+pub(crate) fn drop_blocked(
     ctx: &egui::Context,
     model: &AppModel,
     drops: &sets_column::DropState,

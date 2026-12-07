@@ -7680,6 +7680,15 @@ fn the_folded_options_summarise_their_values() {
     h.get_by_label(
         "Not compressed · split at 1.5 GB · 1 leave-out pattern · 1 still-pack pattern · 1 picked file",
     );
+    // Another pick alone moves the count the line reads.
+    h.state_mut()
+        .create
+        .exclude_files
+        .push("meshes\\a\\two.nif".into());
+    h.run();
+    h.get_by_label(
+        "Not compressed · split at 1.5 GB · 1 leave-out pattern · 1 still-pack pattern · 2 picked files",
+    );
     // Open, the summary is the section's own content.
     h.get_by_role_and_label(Role::Button, "Options").click();
     h.run();
@@ -9403,6 +9412,50 @@ fn light_theme_text_boxes_have_a_visible_border() {
             assert!(edge_contrast(&p) >= 1.5, "{what} at {ppp}: {:?}", p.edge);
         }
     }
+}
+
+/// Review T22-R2-01: on the frame Enter surrenders a field's focus, egui still paints its focus stroke, so the page's
+/// own edge is not painted on top of it.
+#[test]
+fn light_theme_enter_in_a_field_paints_one_edge() {
+    let (mut h, _fx) = themed_idle(egui::Theme::Light);
+    h.get_by_role_and_label(Role::TextInput, "Name").focus();
+    h.run_steps(3);
+    assert!(h
+        .get_by_role_and_label(Role::TextInput, "Name")
+        .is_focused());
+    let edges = |h: &H| {
+        let field = h.get_by_role_and_label(Role::TextInput, "Name").rect();
+        let mut flat = Vec::new();
+        for c in &h.output().shapes {
+            flat_shapes(&c.shape, c, &mut flat);
+        }
+        flat.iter()
+            .filter(|(_, s)| match s {
+                egui::Shape::Rect(r) => {
+                    r.stroke.width > 0.0
+                        && r.stroke.color.a() > 0
+                        && r.rect.expand(4.0).contains_rect(field)
+                        && field.expand(4.0).contains_rect(r.rect)
+                }
+                _ => false,
+            })
+            .count()
+    };
+    assert_eq!(
+        edges(&h),
+        1,
+        "premise: a focused field paints its focus edge"
+    );
+    h.input_mut().events.push(egui::Event::Key {
+        key: Key::Enter,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+        repeat: false,
+        physical_key: None,
+    });
+    h.step();
+    assert_eq!(edges(&h), 1, "the Enter frame painted two edges");
 }
 
 /// The dim form under a replace question (Task 20b) stays readable in the light theme: the Name text and the folder

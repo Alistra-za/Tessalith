@@ -1163,3 +1163,53 @@ fn an_old_presets_window_key_loads_quietly() {
     assert_eq!(s.layout.sort, "size");
     assert_eq!(s.layout.settings_window, Some([300.0, 140.0, 460.0, 600.0]));
 }
+
+/// Review B-01: an archive open's save merges another window's sort into the settings; the live column preferences
+/// still hold the old one, so a later capture must not publish it over the merged value. This window's own change
+/// still publishes.
+#[test]
+fn a_layout_capture_after_a_merging_save_keeps_the_other_windows_sort() {
+    use sdc_gui::app::SdcApp;
+    use sdc_gui::model::texture_view::SortKey;
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("sdc/gui.toml");
+    GuiSettings::default().save(&path).unwrap();
+    let window = || {
+        let (s, _, sha) = GuiSettings::load_hashed(&path);
+        let model = sdc_gui::model::AppModel::with_loaded_settings(
+            s,
+            Some(path.clone()),
+            sha,
+            support::session(),
+        );
+        (SdcApp::new(model), egui::Context::default())
+    };
+    let (mut a, ctx_a) = window();
+    let (mut b, ctx_b) = window();
+    let t0 = Instant::now();
+    a.sync_layout_at(&ctx_a, t0);
+    b.sync_layout_at(&ctx_b, t0);
+    a.model.prefs.sort = SortKey::Size;
+    a.sync_layout_at(&ctx_a, t0 + Duration::from_secs(1));
+    a.sync_layout_at(&ctx_a, t0 + Duration::from_secs(4));
+    assert_eq!(GuiSettings::load(&path).0.layout.sort, "size");
+
+    b.model
+        .save_settings_promoting(Some(&d.path().join("a.bsa")));
+    assert_eq!(b.model.settings.layout.sort, "size", "the merge took it");
+
+    let tile = |l: &LayoutSettings| l.widths.get("textures").copied();
+    sdc_gui::layout::restore_ctx(
+        &ctx_b,
+        &LayoutSettings {
+            widths: [("textures".to_string(), 450.0)].into(),
+            ..LayoutSettings::default()
+        },
+        false,
+    );
+    b.sync_layout_at(&ctx_b, t0 + Duration::from_secs(5));
+    b.sync_layout_at(&ctx_b, t0 + Duration::from_secs(8));
+    let saved = GuiSettings::load(&path).0.layout;
+    assert_eq!(saved.sort, "size", "the resize published a stale sort");
+    assert_eq!(tile(&saved), Some(450.0), "this window's own change");
+}

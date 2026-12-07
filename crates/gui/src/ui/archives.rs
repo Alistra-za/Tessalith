@@ -253,7 +253,9 @@ pub fn show(ui: &mut egui::Ui, m: &mut ArchivesModel) {
 /// below that epaint fades the line a second time and the edge drops under 1.5:1 at 80 % zoom.
 fn text_box(ui: &mut egui::Ui, edit: egui::TextEdit<'_>) -> egui::Response {
     let r = ui.add(edit);
-    if !ui.visuals().dark_mode && !(ui.is_enabled() && (r.hovered() || r.has_focus())) {
+    if !ui.visuals().dark_mode
+        && !(ui.is_enabled() && (r.hovered() || r.has_focus() || r.lost_focus()))
+    {
         let edge = ui.visuals().widgets.noninteractive.bg_stroke.color;
         let width = 1.0_f32.max(1.0 / ui.ctx().pixels_per_point());
         ui.painter().rect_stroke(
@@ -563,6 +565,7 @@ fn bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
             if keep.clicked() {
                 *act = Some(Act::Resolve(false));
             }
+            ui.data_mut(|d| d.insert_temp(close_stops_slot(), [Some(stop.id), Some(keep.id)]));
             // The prompt takes the keyboard when it comes up: Enter keeps going, never the question's default.
             let slot = egui::Id::unique("archives-close-focus");
             if ui.data(|d| d.get_temp::<bool>(slot)).is_none() {
@@ -571,8 +574,16 @@ fn bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
             }
         });
     } else {
-        ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("archives-close-focus")));
+        ui.data_mut(|d| {
+            d.remove_temp::<bool>(egui::Id::unique("archives-close-focus"));
+            d.remove_temp::<[Option<egui::Id>; 2]>(close_stops_slot());
+        });
     }
+}
+
+/// Where the window's close prompt leaves the ids of Stop and close and Keep going for `question_keys`.
+fn close_stops_slot() -> egui::Id {
+    egui::Id::unique("archives-close-stops")
 }
 
 /// Open archive… and the archive's path while one is opening or open, the Extract row once it is open, and the status
@@ -1055,18 +1066,25 @@ fn question_stops_slot() -> egui::Id {
 
 /// Tab inside the replace question, read before the bar and the form register their controls: a control that holds
 /// the focus queues the move to its neighbour when it registers, and a request made after that leaves the queued move
-/// standing for the next pass. The app calls it before the shared header registers too. With a modal layer open or the
-/// close prompt up the question reads no key.
+/// standing for the next pass. The app calls it before the shared header registers too. With a modal layer open
+/// neither the question nor the close prompt reads a key; with the close prompt up its two buttons own Tab (review
+/// B-02) and the question reads none. A Tab on the pass a prompt or question lands is claimed before its buttons have
+/// ids, so a focused header tab cannot queue its neighbour (review T23-R2-01).
 pub fn question_keys(ctx: &egui::Context, m: &ArchivesModel) {
-    if m.tab != PageTab::Create || !m.asked() || m.modal_above() || m.close_question {
+    if m.modal_above() {
         return;
     }
-    let [replace, no] = ctx
-        .data(|d| d.get_temp::<[Option<egui::Id>; 2]>(question_stops_slot()))
+    let slot = if m.close_question {
+        close_stops_slot()
+    } else if m.tab == PageTab::Create && m.asked() {
+        question_stops_slot()
+    } else {
+        return;
+    };
+    let [first, last] = ctx
+        .data(|d| d.get_temp::<[Option<egui::Id>; 2]>(slot))
         .unwrap_or_default();
-    if let Some(no) = no {
-        question_tabs(ctx, replace, no);
-    }
+    question_tabs(ctx, first, last);
 }
 
 /// The replace question (IL9, Note IN19): the destination folder, a row for each archive and the two answers, above the
@@ -1303,13 +1321,17 @@ fn question_rows(ui: &mut egui::Ui, q: &Question) {
 /// Tab and Shift+Tab move between Replace (while it is on) and Don't replace and stop there. It runs before the
 /// buttons are drawn and clears the move egui read from the key, so neither a fresh focus record nor a Tab on every
 /// frame in a row can carry the focus out. A Tab with neither button focused (after a click elsewhere) lands on one.
-fn question_tabs(ctx: &egui::Context, replace: Option<egui::Id>, no: egui::Id) {
+fn question_tabs(ctx: &egui::Context, replace: Option<egui::Id>, no: Option<egui::Id>) {
     use egui::{Key, Modifiers as M};
     // Shift first: a pattern without Shift also matches the key pressed with it.
     let back = ctx.input_mut(|i| i.consume_key(M::SHIFT, Key::Tab));
     if !back && !ctx.input_mut(|i| i.consume_key(M::NONE, Key::Tab)) {
         return;
     }
+    let Some(no) = no else {
+        ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        return;
+    };
     let to = ctx.memory(|m| {
         if m.has_focus(no) {
             replace.unwrap_or(no)

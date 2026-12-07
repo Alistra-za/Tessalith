@@ -540,6 +540,20 @@ fn merge(
     Some(merged)
 }
 
+/// `[layout]` after a live capture when a save has merged other windows' values in since the capture before it: the
+/// parts `mine` changed from `base` (the earlier capture) win, every other part keeps `disk`'s (the merged settings).
+pub fn merge_layout(
+    base: &LayoutSettings,
+    mine: &LayoutSettings,
+    disk: &LayoutSettings,
+) -> LayoutSettings {
+    let wrap = |layout: &LayoutSettings| GuiSettings {
+        layout: layout.clone(),
+        ..GuiSettings::default()
+    };
+    merge(&wrap(base), &wrap(mine), &wrap(disk), None).map_or_else(|| mine.clone(), |m| m.layout)
+}
+
 /// `latest` (the file's archive list) with `p` first: each archive once, only paths the file can hold, five at most.
 fn promoted_recent(latest: &[PathBuf], p: &Path) -> Vec<PathBuf> {
     let mut a = ArchivesSettings {

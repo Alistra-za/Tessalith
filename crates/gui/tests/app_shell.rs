@@ -1389,15 +1389,34 @@ fn a_files_row_click_in_archives_shows_the_texture() {
         .expect("the row's texture")
         .key
         .clone();
+    // Review B-03: another texture is expanded, and the centre draws the expanded one before the selected one.
+    let mut m = m;
+    let other = m
+        .items
+        .iter()
+        .find(|i| i.key != item)
+        .expect("a second texture")
+        .key
+        .clone();
+    m.expand(&other);
     let mut h = in_archives(m);
+    assert_eq!(h.state().model.expanded.as_deref(), Some(other.as_str()));
     h.get_by_label(&key).click();
     app_harness::settle(&mut h, 3);
     assert!(!archives_on(&h), "Textures is shown");
     assert!(!header::meshes_view_active(&h.ctx));
     assert_eq!(
         h.state().model.selection,
-        Selection::Item(item),
+        Selection::Item(item.clone()),
         "the row's own texture is selected"
+    );
+    assert!(
+        h.state()
+            .model
+            .expanded
+            .as_deref()
+            .is_none_or(|e| e == item),
+        "the centre still draws the other texture's preview"
     );
 
     let d = tempfile::tempdir().unwrap();
@@ -1905,6 +1924,36 @@ fn a_dropped_folder_on_create_sets_the_mod_folder() {
     drop_paths(&mut h, &[&second]);
     app_harness::settle(&mut h, 1);
     assert_eq!(h.state().archives.create.input.as_deref(), Some(&*folder));
+}
+
+/// Review B-04: a folder dropped while the Ctrl+K palette owns the window changes nothing in the Create draft.
+#[test]
+fn a_folder_dropped_over_the_palette_leaves_the_create_draft() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(model());
+    app_harness::settle(&mut h, 3);
+    on_create(&mut h);
+    let first = d.path().join("first mod");
+    let typed_dest = d.path().join("typed destination");
+    let second = d.path().join("second mod");
+    std::fs::create_dir_all(&second).unwrap();
+    edited_create(&mut h, &first, &typed_dest);
+    h.state_mut()
+        .archives
+        .create
+        .exclude_files
+        .push("textures/skip.dds".into());
+    app_harness::settle(&mut h, 1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    h.run_steps(3);
+    assert!(h.state().model.nav.palette.is_some(), "premise: palette");
+    drop_paths(&mut h, &[&second]);
+    app_harness::settle(&mut h, 2);
+    let a = &h.state().archives.create;
+    assert_eq!(a.input.as_deref(), Some(&*first), "the Mod folder changed");
+    assert_eq!(a.dest.as_deref(), Some(&*typed_dest));
+    assert_eq!(a.exclude_files, ["textures/skip.dds"], "the picks went");
+    assert!(h.state().model.nav.palette.is_some(), "the palette closed");
 }
 
 /// Note IN16: a drop, the link and Choose… start from the same edited draft and the same folder, and reach the same
@@ -2960,6 +3009,113 @@ fn the_close_prompt_has_the_keyboard_over_the_replace_question() {
             ..
         }
     ));
+    assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
+}
+
+/// Review T23-R2-01: Shift+Tab from the header's Archives tab on the frame the first question lands, before its
+/// buttons have ids, queues no move to the Meshes tab.
+#[test]
+fn shift_tab_on_the_frame_the_first_question_lands_stays_off_the_meshes_tab() {
+    use egui::accesskit::Role;
+    use vfs::archive::{CreateOptions, Fate, ForeignFile, ForeignWhy, Mode};
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(model());
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    h.state_mut()
+        .archives
+        .set_tab(sdc_gui::model::archives::PageTab::Create);
+    h.run_steps(2);
+    support::widget(&h, Role::Button, "Archives view").focus();
+    h.run_steps(2);
+    assert!(support::widget(&h, Role::Button, "Archives view").is_focused());
+    let options = CreateOptions {
+        input: d.path().join("Mod"),
+        name: "Mod".into(),
+        dest: d.path().join("packed"),
+        max_size: 2_000_000_000,
+        mode: Mode::Lz4,
+        loader_plugin: false,
+        exclude: Vec::new(),
+        exclude_except: Vec::new(),
+        exclude_files: Vec::new(),
+    };
+    let files = vec![ForeignFile {
+        fate: Some(Fate::ReplacedOrRemoved),
+        name: "Mod.bsa".into(),
+        path: d.path().join("packed").join("Mod.bsa"),
+        seen: None,
+        why: ForeignWhy::NotOurs,
+        also_listed_by: Vec::new(),
+    }];
+    h.state_mut()
+        .archives
+        .show_question_for_tests(options, files);
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Tab,
+        pressed: true,
+        modifiers: Modifiers::SHIFT,
+        repeat: false,
+        physical_key: None,
+    });
+    h.step();
+    for pass in 0..3 {
+        h.step();
+        assert!(
+            !support::widget(&h, Role::Button, "Meshes view").is_focused(),
+            "the Meshes tab took the focus on pass {pass}"
+        );
+    }
+    assert!(
+        support::widget(&h, Role::Button, "Don't replace").is_focused(),
+        "the question's default did not keep the focus"
+    );
+}
+
+/// Review B-02: with the close prompt up over a waiting question, Tab and Shift+Tab cycle between its two buttons and
+/// never reach a header tab; Enter answers it and the question is still pending.
+#[test]
+fn tab_with_the_close_prompt_up_stays_on_its_two_buttons() {
+    use egui::accesskit::Role;
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, archive) = asked_app(d.path());
+    assert!(h.state_mut().archives.blocks_close());
+    h.run_steps(3);
+    let on = |h: &app_harness::H| {
+        ["Stop and close", "Keep going"]
+            .into_iter()
+            .find(|name| support::widget(h, Role::Button, name).is_focused())
+            .unwrap_or("neither")
+    };
+    assert_eq!(on(&h), "Keep going", "premise");
+    let press = |h: &mut app_harness::H, modifiers: Modifiers| {
+        h.input_mut().events.push(egui::Event::Key {
+            key: Key::Tab,
+            pressed: true,
+            modifiers,
+            repeat: false,
+            physical_key: None,
+        });
+        h.step();
+    };
+    for (modifiers, then) in [
+        (Modifiers::NONE, "Stop and close"),
+        (Modifiers::NONE, "Keep going"),
+        (Modifiers::NONE, "Stop and close"),
+        (Modifiers::SHIFT, "Keep going"),
+        (Modifiers::SHIFT, "Stop and close"),
+        (Modifiers::SHIFT, "Keep going"),
+    ] {
+        press(&mut h, modifiers);
+        assert_eq!(on(&h), then, "after {modifiers:?} Tab");
+        h.step();
+        assert_eq!(on(&h), then, "the pass after {modifiers:?} Tab");
+    }
+    assert!(h.state().archives.close_question, "the prompt was left");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(!h.state().archives.close_question, "Enter did not answer");
+    assert!(h.state().archives.asked(), "the question was answered");
     assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
 }
 

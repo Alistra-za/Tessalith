@@ -42,6 +42,13 @@ pub fn files_tab(ui: &mut egui::Ui, model: &mut AppModel, state: &mut DrawerStat
         super::navigate(ui.ctx(), model, move |ctx, m| {
             if m.select_job(&key) && super::header::archives_view_active(ctx) {
                 super::header::set_meshes_view(ctx, false);
+                // The centre draws the expanded texture first, so another one would hide the one clicked.
+                if m.expanded
+                    .as_ref()
+                    .is_some_and(|e| m.selection != crate::model::Selection::Item(e.clone()))
+                {
+                    m.collapse();
+                }
             }
         });
     }
