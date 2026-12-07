@@ -7240,6 +7240,78 @@ fn an_edited_rule_never_shows_the_old_count_under_it() {
     }
 }
 
+/// T18-R2-04: any edit of a rule box hides both outcome sentences on the frame it first shows, also one that leaves the
+/// accepted rules as they were (a space after the pattern), and they come back on the next frame.
+#[test]
+fn a_text_only_edit_hides_both_outcome_sentences_for_one_frame() {
+    let fx = Fx::new();
+    let (mut h, _dest) = create_tab(&fx, &rules_mod(&fx));
+    retype(
+        &mut h,
+        Role::MultilineTextInput,
+        EXCLUDE_NAME,
+        &["source\\**"],
+    );
+    wait(&mut h, "the count", ready);
+    h.run();
+    let (folder, left_out) = (
+        "4 files can be packed, in meshes, scripts, textures",
+        "2 files left out by your patterns",
+    );
+    h.get_by_label(folder);
+    h.get_by_label(left_out);
+    h.get_by_role_and_label(Role::MultilineTextInput, EXCLUDE_NAME)
+        .type_text(" ");
+    h.step();
+    let shown = h
+        .get_by_role_and_label(Role::MultilineTextInput, EXCLUDE_NAME)
+        .value()
+        .unwrap_or_default();
+    assert!(
+        shown.ends_with(' '),
+        "premise: the box shows the space: {shown:?}"
+    );
+    for old in [folder, left_out] {
+        assert!(!painted(&h, old), "{old:?} shows on the edit's frame");
+    }
+    h.run();
+    for back in [folder, left_out] {
+        assert!(painted(&h, back), "{back:?} did not come back");
+    }
+}
+
+/// T18-R2-01: the outcome sentences are laid out through egui's own cache, so a font reset (the glyph atlas is
+/// rebuilt) lays them out again instead of painting a galley kept from before it.
+#[test]
+fn an_outcome_sentence_is_laid_out_again_after_a_font_reset() {
+    let fx = Fx::new();
+    let (mut h, _dest) = create_tab(&fx, &rules_mod(&fx));
+    retype(
+        &mut h,
+        Role::MultilineTextInput,
+        EXCLUDE_NAME,
+        &["source\\**"],
+    );
+    wait(&mut h, "the count", ready);
+    h.run();
+    let line = "2 files left out by your patterns";
+    let galley_of = |h: &H| {
+        h.output().shapes.iter().find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.job.text == line => Some(t.galley.clone()),
+            _ => None,
+        })
+    };
+    let before = galley_of(&h).expect("the sentence is painted");
+    h.ctx.set_fonts(egui::FontDefinitions::default());
+    h.step();
+    h.step();
+    let after = galley_of(&h).expect("the sentence is still painted");
+    assert!(
+        !std::sync::Arc::ptr_eq(&before, &after),
+        "the sentence still paints the galley laid out before the font reset"
+    );
+}
+
 /// T17-02: the still-pack count depends on the leave-out rules, so it goes with the old text of either box.
 #[test]
 fn an_edited_leave_out_rule_never_leaves_the_old_still_pack_count() {

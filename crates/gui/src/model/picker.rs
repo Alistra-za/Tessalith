@@ -235,6 +235,19 @@ impl Picker {
         self.lock().open.is_some()
     }
 
+    /// A later choice than any dialog: `false` while a dialog is open, otherwise `true` after dropping this handle's
+    /// undrained answers that `stale` selects. One lock covers both, because a closing dialog clears `open` and queues
+    /// its answer together, so a separate `busy()` read would miss an answer still waiting for its poll.
+    pub fn claim_free(&self, stale: impl Fn(PickerPurpose) -> bool) -> bool {
+        let me = self.1;
+        let mut s = self.lock();
+        if s.open.is_some() {
+            return false;
+        }
+        s.inbox.retain(|p| p.owner != me || !stale(p.purpose));
+        true
+    }
+
     /// Open the dialog on a thread; `false` (nothing started) when one is open already. `scope` is the opened
     /// folder for a result that must be dropped if the folder changed. A repaint is requested when it lands.
     pub fn request(

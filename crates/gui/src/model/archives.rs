@@ -2273,10 +2273,10 @@ impl ArchivesModel {
     }
 
     /// The link under the Mod folder row: chooses the project's export folder as Choose… would.
-    /// A folder that has gone since the last look changes nothing and hides the link; so does an open dialog, whose
-    /// later answer would undo this choice.
+    /// A folder that has gone since the last look changes nothing and hides the link; an open dialog ignores the
+    /// activation, and a closed dialog's undrained Mod folder answer is discarded, being the earlier choice.
     pub fn use_project_export(&mut self) {
-        if self.picker.busy() {
+        if !self.claim_input_choice() {
             return;
         }
         self.recheck_project_export();
@@ -2288,10 +2288,13 @@ impl ArchivesModel {
     /// A folder dropped while the Create tab shows: the Mod folder, as Choose… sets it. The first folder of a drop;
     /// nothing while a dialog is open, whose later answer would undo it.
     pub fn drop_folders(&mut self, paths: &[PathBuf]) {
-        if self.tab != PageTab::Create || self.picker.busy() {
+        if self.tab != PageTab::Create {
             return;
         }
-        if let Some(folder) = paths.iter().find(|p| p.is_dir()) {
+        let Some(folder) = paths.iter().find(|p| p.is_dir()) else {
+            return;
+        };
+        if self.claim_input_choice() {
             self.set_create_input(folder.clone());
         }
     }
@@ -2306,6 +2309,13 @@ impl ArchivesModel {
         if shown && was_hidden {
             self.recheck_project_export();
         }
+    }
+
+    /// Whether a drop or the link may set the Mod folder now; an answer of a closed Choose… that this model has not
+    /// polled yet is discarded, so it cannot replace this later choice.
+    fn claim_input_choice(&self) -> bool {
+        self.picker
+            .claim_free(|p| matches!(p, PickerPurpose::ArchiveCreateInput(_)))
     }
 
     /// The export folder may have been made or removed since it was last looked up.

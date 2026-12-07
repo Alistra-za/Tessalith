@@ -2097,6 +2097,10 @@ fn a_dropped_folder_and_the_link_wait_for_a_held_picker() {
 
     drop_paths(&mut h, &[&dropped]);
     h.run_steps(2);
+    assert!(
+        h.get_by_label(USE_EXPORT).accesskit_node().is_disabled(),
+        "the link is off while the dialog is open"
+    );
     h.get_by_label(USE_EXPORT).click();
     h.run_steps(2);
     assert_eq!(h.state().archives.create.input, None, "held: nothing set");
@@ -2107,6 +2111,59 @@ fn a_dropped_folder_and_the_link_wait_for_a_held_picker() {
         h.state().archives.create.input.as_deref(),
         Some(&*answer),
         "the answer applies"
+    );
+}
+
+/// Note IN16: between the dialog closing and Archives taking its answer, a dropped folder is a later choice than
+/// that answer, so the drop wins and the old answer is discarded.
+#[test]
+fn a_drop_after_the_dialog_closed_beats_the_undrained_answer() {
+    use sdc_gui::model::picker::{PickerBackend, PickerSpec};
+    struct Held(
+        std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        std::path::PathBuf,
+    );
+    impl PickerBackend for Held {
+        fn pick(&self, _: &PickerSpec) -> Option<std::path::PathBuf> {
+            let _ = self.0.lock().unwrap().recv();
+            Some(self.1.clone())
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, _export) = project_on_create(d.path());
+    let answer = d.path().join("answer");
+    let dropped = d.path().join("dropped");
+    std::fs::create_dir_all(&answer).unwrap();
+    std::fs::create_dir_all(&dropped).unwrap();
+    let (release, gate) = std::sync::mpsc::channel();
+    h.state_mut()
+        .archives
+        .picker
+        .set_backend(std::sync::Arc::new(Held(
+            std::sync::Mutex::new(gate),
+            answer.clone(),
+        )));
+    h.get_by_label("Choose the folder to pack").click();
+    h.run_steps(2);
+    assert!(h.state().archives.picker.busy(), "premise: dialog open");
+
+    release.send(()).unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while h.state().archives.picker.busy() {
+        assert!(std::time::Instant::now() < end, "the picker never closed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(
+        h.state().archives.create.input,
+        None,
+        "premise: the answer is queued, not yet taken"
+    );
+    drop_paths(&mut h, &[&dropped]);
+    app_harness::settle(&mut h, 3);
+    assert_eq!(
+        h.state().archives.create.input.as_deref(),
+        Some(&*dropped),
+        "the later drop stands"
     );
 }
 

@@ -51,6 +51,16 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static COUNTING: Counting = Counting;
 
+/// Redirects the app-data folders to `tmp` and holds the lock for as long as the guard lives: the variables are
+/// process-wide, and a sibling test's redirect between the `set_var` and a read would put this one's scan store in
+/// the sibling's folder.
+fn redirected_app_data(tmp: &std::path::Path) -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    app_harness::redirect_app_data(tmp);
+    guard
+}
+
 /// The allocation calls and bytes `f` made on this thread (freed bytes still count), and its result.
 fn counted<R>(f: impl FnOnce() -> R) -> (R, u64, u64) {
     let (c0, b0) = (CALLS.with(Cell::get), BYTES.with(Cell::get));
@@ -215,7 +225,7 @@ fn a_settled_empty_archives_page_stays_within_its_allocation_budget() {
     use sdc_gui::{model::archives::PageTab, model::AppModel, settings::GuiSettings};
 
     let tmp = tempfile::tempdir().unwrap();
-    app_harness::redirect_app_data(tmp.path());
+    let _redirect = redirected_app_data(tmp.path());
     let mut settings = GuiSettings::default();
     for i in 1..=5 {
         let p = tmp.path().join(format!("a{i}.bsa"));
@@ -247,7 +257,7 @@ fn a_settled_empty_archives_page_stays_within_its_allocation_budget() {
     );
 }
 
-/// The Create tab with a ready count (both outcome sentences drawn): a settled frame copies no sentence (T18-02).
+/// The Create tab with a ready count (both outcome sentences drawn): a settled frame stays near the measured cost (T18-02).
 #[test]
 fn a_settled_create_page_with_its_outcome_stays_within_its_allocation_budget() {
     use sdc_gui::{
@@ -257,7 +267,7 @@ fn a_settled_create_page_with_its_outcome_stays_within_its_allocation_budget() {
     };
 
     let tmp = tempfile::tempdir().unwrap();
-    app_harness::redirect_app_data(tmp.path());
+    let _redirect = redirected_app_data(tmp.path());
     let mut h = app_harness::plain_harness(AppModel::placeholder(GuiSettings::default()));
     sdc_gui::ui::header::set_archives_view(&h.ctx, true);
     app_harness::quiet(&mut h);
@@ -317,7 +327,7 @@ fn a_settled_wide_create_result_stays_within_its_allocation_budget() {
     use vfs::pack::{ArchiveSummary, PackReport};
 
     let tmp = tempfile::tempdir().unwrap();
-    app_harness::redirect_app_data(tmp.path());
+    let _redirect = redirected_app_data(tmp.path());
     let mut h = app_harness::plain_harness(AppModel::placeholder(GuiSettings::default()));
     sdc_gui::ui::header::set_archives_view(&h.ctx, true);
     app_harness::quiet(&mut h);
@@ -396,8 +406,10 @@ fn a_settled_wide_create_result_stays_within_its_allocation_budget() {
 // Measured 2026-12-06, 5 frames: 646 calls in each. 646 * 1.10 = 711, rounded up to two significant figures.
 const CREATE_RESULT_FRAME_CALLS: u64 = 720;
 
-// Measured 2026-12-06, 5 frames: 536 calls in each. 536 * 1.10 = 590.
-const CREATE_OUTCOME_FRAME_CALLS: u64 = 590;
+// Measured 2026-12-06, 5 frames: 544 calls in each, the two outcome sentences drawn as egui's own labels (egui lays
+// them out through its galley cache; the label copies each text). 544 * 1.10 = 599, rounded up to two significant
+// figures.
+const CREATE_OUTCOME_FRAME_CALLS: u64 = 600;
 
 // Measured 2026-12-06, 5 frames: 439 calls in each. 439 * 1.10 = 483, rounded up to two significant figures.
 const ARCHIVES_EMPTY_FRAME_CALLS: u64 = 490;
@@ -405,7 +417,7 @@ const ARCHIVES_EMPTY_FRAME_CALLS: u64 = 490;
 #[test]
 fn a_settled_frame_stays_within_its_allocation_budget() {
     let tmp = tempfile::tempdir().unwrap();
-    app_harness::redirect_app_data(tmp.path());
+    let _redirect = redirected_app_data(tmp.path());
     let root = app_harness::demo(tmp.path());
     let m = support::opened_as_the_app(root, tmp.path().join("export"));
     let mut h = app_harness::harness(m);

@@ -1083,7 +1083,19 @@ fn create_form(
         if let Some(note) = m.kept_note(d) {
             ui.colored_label(warn, note);
         }
-        let (folder_line, left_out_line) = m.outcome_text(d);
+        // Left by the rule box of the pass this one replaces: a text edit that changed no accepted rule leaves the
+        // survey key as it was, so only this flag tells that the sentences were drawn before the edit.
+        let edited = ui
+            .data_mut(|data| data.remove_temp::<bool>(egui::Id::unique(OUTCOME_HIDDEN)))
+            .is_some();
+        if edited {
+            ui.ctx().request_repaint();
+        }
+        let (folder_line, left_out_line) = if edited {
+            (None, None)
+        } else {
+            m.outcome_text(d)
+        };
         match folder_line {
             Some(row) => {
                 let color = if row.warn {
@@ -1091,7 +1103,7 @@ fn create_form(
                 } else {
                     ui.visuals().weak_text_color()
                 };
-                sentence(ui, "outcome-folder", &row.text, color);
+                ui.label(egui::RichText::new(row.text.as_str()).color(color));
             }
             // Each sentence's label takes one auto id when it is there, so the fields after it keep theirs (and their
             // focus) when it comes and goes.
@@ -1140,7 +1152,9 @@ fn create_form(
             ui.weak(note);
         }
         match left_out_line {
-            Some(line) => sentence(ui, "outcome-left-out", line, ui.visuals().weak_text_color()),
+            Some(line) => {
+                ui.label(egui::RichText::new(line).color(ui.visuals().weak_text_color()));
+            }
             None => ui.skip_ahead_auto_ids(1),
         }
     });
@@ -1340,6 +1354,9 @@ fn fitted(full: &str, chars: Option<usize>) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// The frame-data slot that carries a rule-box edit across the discarded pass (see `create_form`).
+const OUTCOME_HIDDEN: &str = "archives-outcome-hidden";
+
 /// A box's rows are its text's only once `refresh_check` has caught up with an edit.
 fn rule_boxes(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft) {
     let warn = ui.visuals().warn_fg_color;
@@ -1407,36 +1424,9 @@ fn rule_boxes(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft) {
         && m.rows_current(RuleKind::Except, &d.except_text))
     {
         ui.ctx().request_discard("a rule box was edited");
+        ui.data_mut(|data| data.insert_temp(egui::Id::unique(OUTCOME_HIDDEN), true));
     }
     ui.weak(RULE_EXAMPLES);
-}
-
-/// A sentence of the Create form that changes only when a count lands: laid out once per text, width, font and colour
-/// and kept in the frame data, so a settled frame copies no text (`WidgetText` from a borrowed `&str` would).
-fn sentence(ui: &mut egui::Ui, slot: &str, text: &str, color: egui::Color32) {
-    let (width, ppp) = (ui.available_width(), ui.ctx().pixels_per_point());
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let id = ui.make_persistent_id(slot);
-    let kept: Option<std::sync::Arc<egui::Galley>> = ui.data(|d| d.get_temp(id));
-    let galley = match kept {
-        Some(g)
-            if g.text() == text
-                && g.job.wrap.max_width == width
-                && g.pixels_per_point == ppp
-                && g.job
-                    .sections
-                    .first()
-                    .is_some_and(|s| s.format.color == color && s.format.font_id == font) =>
-        {
-            g
-        }
-        _ => {
-            let g = ui.painter().layout(text.to_owned(), font, color, width);
-            ui.data_mut(|d| d.insert_temp(id, g.clone()));
-            g
-        }
-    };
-    ui.add(egui::Label::new(galley));
 }
 
 /// A rule row or the count's status: a warning in the warning colour (the words say it too), the rest weak.

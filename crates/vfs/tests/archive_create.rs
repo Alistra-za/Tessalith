@@ -2278,6 +2278,30 @@ fn a_survey_stops_while_it_ranks_the_folders() {
     // second of its checks (at folder 1,024) cancels.
     let armed = std::sync::atomic::AtomicBool::new(false);
     let checks = AtomicUsize::new(0);
+    // A survey that is never stopped: the ranking pass makes three armed checks (folder 0, folder 1,024, the return),
+    // so the cancelling run below cannot reach its second check through a different one.
+    let counted = AtomicUsize::new(0);
+    let armed_ok = std::sync::atomic::AtomicBool::new(false);
+    vfs::archive::survey(
+        &fx.opts(),
+        &|| {
+            if armed_ok.load(Ordering::SeqCst) {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }
+            false
+        },
+        &mut |n| {
+            if n == 2200 {
+                armed_ok.store(true, Ordering::SeqCst);
+            }
+        },
+    )
+    .expect("the unstopped survey succeeds");
+    assert_eq!(
+        counted.load(Ordering::SeqCst),
+        3,
+        "folder 0, folder 1,024 and the final check"
+    );
     let r = vfs::archive::survey(
         &fx.opts(),
         &|| armed.load(Ordering::SeqCst) && checks.fetch_add(1, Ordering::SeqCst) >= 1,
