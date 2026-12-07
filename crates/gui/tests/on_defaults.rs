@@ -605,7 +605,7 @@ fn the_mesh_fallback_reads_as_the_meshs_own_and_reset_brings_the_default_back() 
     let mut h = panel(model(d.path(), &[]));
     h.get_by_label("Advanced TruePBR settings").click();
     h.run();
-    h.get_by_label("UV and cubemap").click();
+    h.get_by_label("UV").click();
     h.run();
     let n = h.get_by_role_and_label(Role::SpinButton, "UV scale");
     assert_eq!(n.value().as_deref(), Some("not set"));
@@ -619,6 +619,24 @@ fn the_mesh_fallback_reads_as_the_meshs_own_and_reset_brings_the_default_back() 
         .and_then(|v| v.as_f64())
         .unwrap();
     assert!(x > 0.9 && x < 1.0, "started from 1: {x}");
+}
+
+/// Note IO1: PGPatcher 2.5.0 removed `cubemap` and `lock_cubemap`; the Advanced groups name no cubemap and offer
+/// neither key.
+#[test]
+fn the_advanced_groups_offer_no_cubemap_key() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = panel(model(d.path(), &[]));
+    h.get_by_label("Advanced TruePBR settings").click();
+    h.run();
+    assert!(h.query_by_label("UV and cubemap").is_none());
+    h.get_by_label("UV").click();
+    h.run();
+    h.get_by_label("Texture locks").click();
+    h.run();
+    h.get_by_role_and_label(Role::SpinButton, "UV scale");
+    assert!(h.query_all_by_label_contains("Lock RMAOS").next().is_some());
+    assert_eq!(h.query_all_by_label_contains("ubemap").count(), 0);
 }
 
 /// NA5 (owner): PGPatcher would take an unset subsurface or coat value from a mesh field made for something else

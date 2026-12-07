@@ -474,7 +474,6 @@ fn the_rows_are_material_values_only() {
         ("match2", json!("landscape/rock01_n")),
         ("rename", json!("stone")),
         ("lock_diffuse", json!(true)),
-        ("cubemap", json!("textures\\cube.dds")),
         ("slot3", json!("textures\\x_g.dds")),
     ] {
         set(&mut m, ROCK, k, v);
@@ -551,7 +550,6 @@ fn every_group_copies_material_values_and_keeps_the_targets_own() {
         ("match2", json!("landscape/rock01_n")),
         ("rename", json!("stone")),
         ("lock_diffuse", json!(true)),
-        ("cubemap", json!("textures\\cube.dds")),
         ("slot3", json!("textures\\x_g.dds")),
     ] {
         set(&mut m, ROCK, k, v);
@@ -565,7 +563,6 @@ fn every_group_copies_material_values_and_keeps_the_targets_own() {
         ("match2", json!("landscape/leaf_n")),
         ("rename", json!("maple")),
         ("lock_diffuse", json!(false)),
-        ("cubemap", json!("textures\\leafcube.dds")),
         ("slot3", json!("textures\\leaf_g.dds")),
     ] {
         set(&mut m, LEAF, k, v);
@@ -600,7 +597,6 @@ fn every_group_copies_material_values_and_keeps_the_targets_own() {
         ("match2", json!("landscape/leaf_n")),
         ("rename", json!("maple")),
         ("lock_diffuse", json!(false)),
-        ("cubemap", json!("textures\\leafcube.dds")),
         ("slot3", json!("textures\\leaf_g.dds")),
     ] {
         assert_eq!(leaf.settings.get(k), Some(&v), "{k} is leaf's own");

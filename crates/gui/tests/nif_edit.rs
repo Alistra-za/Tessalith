@@ -15007,10 +15007,10 @@ fn string_extra_value_keeps_its_document_shape() {
 /// GD7: "In game (simulated)" says what it simulates, from the one const: on hover and as the first line under it.
 #[test]
 fn in_game_label_reads_simulated_as() {
-    // GE7: the text names 2.3.1.
+    // GE7: the text names 2.3.1; Note IO2: and says slot 5 follows 2.5.0.
     assert_eq!(
         pgpsim::SIMULATED_AS,
-        "Simulated as PGPatcher 2.3.1: loose JSON only, no modrules priority, read at the last scan"
+        "Simulated as PGPatcher 2.3.1, slot 5 as 2.5.0: loose JSON only, no modrules priority, read at the last scan"
     );
     let (_d, mut m) = pg_session();
     let (shape, _) = lit_shape(m.edit.as_ref().unwrap());

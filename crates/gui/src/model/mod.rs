@@ -1747,6 +1747,7 @@ impl AppModel {
         let project = ProjectDoc::open(&root);
         self.project = Some(project);
         self.sets_doc = Some(crate::sets_doc::SetsDoc::open(&root));
+        self.say_dropped_pgp_keys();
         self.drop_undo_note();
         // Note FC12: the previous folder's history and selection are kept until this open completes (Cancel).
         let kept = (std::mem::take(&mut self.history), self.selection.clone());
@@ -6767,6 +6768,7 @@ impl AppModel {
         if let Some(s) = self.sets_doc.as_mut() {
             s.reload();
         }
+        self.say_dropped_pgp_keys();
         self.ignored_by_plan = false;
         self.drop_undo_note();
         self.history.clear();
@@ -6775,6 +6777,24 @@ impl AppModel {
         self.apply_recovery();
         self.refresh_banner();
         self.replan();
+    }
+
+    /// Note IO1: one Messages line for the removed PGPatcher keys the project's last load dropped from memory.
+    fn say_dropped_pgp_keys(&mut self) {
+        let keys = self
+            .sets_doc
+            .as_mut()
+            .map(crate::sets_doc::SetsDoc::take_dropped_keys)
+            .unwrap_or_default();
+        if !keys.is_empty() {
+            self.messages.notify(
+                messages::Severity::Info,
+                format!(
+                    "sdc-project.toml: dropped {} (removed in PGPatcher 2.5.0)",
+                    keys.join(", ")
+                ),
+            );
+        }
     }
 
     fn pending_files_save(&self) -> Option<FilesSave> {
@@ -6882,6 +6902,7 @@ impl AppModel {
                     }
                 } else {
                     s.reload();
+                    self.say_dropped_pgp_keys();
                     self.drop_undo_note();
                     self.history.clear();
                     self.refresh_banner();

@@ -1,11 +1,19 @@
 //! The PGPatcher PBR schema keys and how the GUI treats each (M3b spec §5.1–5.2). `KEYS` lists the entry keys in
 //! schema order (the writer writes in this order), then the nested `glint.*` and `fuzz.*` keys.
+/// PGPatcher's PBR schema (tag 2.5.0, blob 9defd09f), vendored byte for byte (Note IO).
 pub const SCHEMA_JSON: &str = include_str!("../../assets/pbr.schema.json");
 pub const SCHEMA_URL: &str =
     "https://raw.githubusercontent.com/hakasapl/PGPatcher/main/schema/pbr.schema.json";
 
-/// Never written: removed by PGPatcher 2.0.0.
-pub const REMOVED: &[&str] = &["pbr", "env_mapping", "env_map_scale", "env_map_scale_mult"];
+/// Never written: removed by PGPatcher 2.0.0, and `cubemap` and `lock_cubemap` by 2.5.0 (Note IO1).
+pub const REMOVED: &[&str] = &[
+    "pbr",
+    "env_mapping",
+    "env_map_scale",
+    "env_map_scale_mult",
+    "cubemap",
+    "lock_cubemap",
+];
 /// Not offered: `delete` is a later round (spec §9); `texture`, `match_diffuse` and `match_normal` are the partial
 /// ends-with matches, no longer offered (M6 F1 spec §3.1, DECISIONS V2). The writer adds `match_diffuse` itself next to a
 /// rename (DECISIONS AA8).
@@ -292,8 +300,6 @@ pub const KEYS: &[KeySpec] = &[
         "Displacement scale",
     )
     .with(DragSpec::new(0.01, 2, true)),
-    k("cubemap", K::Text, G::Uv, true, "Cubemap path"),
-    k("lock_cubemap", K::Tri, G::Locks, true, "Clear cubemap"),
     k("lock_rmaos", K::Tri, G::Locks, true, "Lock RMAOS"),
     k("specular_level", MIN0, G::Material, false, "Specular level")
         .with(DragSpec::new(0.001, 5, true)),

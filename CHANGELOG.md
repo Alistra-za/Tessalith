@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **PGPatcher 2.5.0.** PGPatcher removed the `cubemap` and `lock_cubemap` PBR JSON keys. Tessalith no longer offers them, the vendored PGPatcher schema is the 2.5.0 file, and opening a project drops both keys from its sets and extra PGPatcher entries with one line in Messages; the next Save writes the project without them. A JSON that still has them fails validation, and the In game simulation ignores them: slot 5 is always cleared unless `slot5` sets it. Before, a leftover `cubemap` path was written and simulated.
 - **Archives, Create.** Name and Destination follow the folder you choose, unless you changed them; a line says when your value was kept. Before, a second mod was packed under the first one's name and met its archive.
 - **Archives, Create.** `sdc bsa create` warns about an Exclude rule that matched no file and an Except rule that kept no excluded file, and says why when it can (`textures` needs `textures\**` to mean the folder). The warnings also print when nothing was packed. Before, such a rule was ignored without a word.
 - **Archives, Create.** A file Create would pack that can't fit on its own in an empty archive (the archive's overhead counts) stops the run with a message that says what to do: the GUI gives the size in GB, as the field does, and a value that fits; `sdc bsa create` gives the size in KiB, MiB or GiB and a `--max-size <k>K` that fits, or `--exclude` for the file. Before, it printed byte counts. Pack's message is unchanged.

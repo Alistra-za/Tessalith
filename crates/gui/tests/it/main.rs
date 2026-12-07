@@ -90,6 +90,8 @@ mod cs_skin_json;
 mod cube_preview;
 #[path = "../cubemap_gui.rs"]
 mod cubemap_gui;
+#[path = "../cubemap_keys_removed.rs"]
+mod cubemap_keys_removed;
 #[path = "../dds_thumbs.rs"]
 mod dds_thumbs;
 #[path = "../detail_tails.rs"]

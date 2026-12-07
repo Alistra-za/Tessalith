@@ -605,7 +605,7 @@ pub struct SetsDoc {
     /// history (the JSON hash tables), under the same keys as in this document. Written when a record is made, so it
     /// holds even when the document is never saved; a table it holds wins over the document's.
     side: serde_json::Map<String, Json>,
-    /// The clean baseline includes sidecar hashes that the TOML on disk does not yet hold.
+    /// The clean baseline includes sidecar hashes and dropped keys (Note IO1) that the TOML on disk does not yet hold.
     sidecar_pending_save: bool,
     /// FS-C58: the last open, reload or read under the lock saw a link at `_sdc/generated.json`.
     side_link: bool,
@@ -613,7 +613,12 @@ pub struct SetsDoc {
     /// object), so Review's copy never counts it as changed. FS-C66: set on open and reload, and again by every read
     /// under the lock; a write or an adopted valid object clears it.
     side_refused: bool,
+    /// Note IO1: the removed PGPatcher keys the last open or reload dropped, until the model reports them.
+    dropped_keys: Vec<&'static str>,
 }
+
+/// Entry keys PGPatcher 2.5.0 removed; a project holding one loses it on open and reload (Note IO1).
+const REMOVED_PGP_KEYS: [&str; 2] = ["cubemap", "lock_cubemap"];
 
 /// Note FC11: the `[project]` key of the current PGPatcher JSON's hash (also a sidecar key).
 const LAST_SHA: &str = "last_json_sha256";
@@ -771,14 +776,57 @@ impl SetsDoc {
             sidecar_pending_save: false,
             side_link: false,
             side_refused: false,
+            dropped_keys: Vec::new(),
         };
         d.load_sidecar();
+        d.drop_removed_keys();
         d
     }
 
     pub fn reload(&mut self) {
         self.f.reload();
         self.load_sidecar();
+        self.drop_removed_keys();
+    }
+
+    /// Note IO1: remove the keys PGPatcher 2.5.0 dropped from every `[[sets]]` and `[[pgp_sections]]` table. The change
+    /// is not the user's edit, so the document stays clean (as for a sidecar record) and `needs_save` makes the next
+    /// Save write it. Must run after `load_sidecar`, which resets the pending-save flag.
+    fn drop_removed_keys(&mut self) {
+        self.dropped_keys.clear();
+        if self.read_only() {
+            return;
+        }
+        for name in ["sets", SECTIONS] {
+            let Some(tables) = self
+                .f
+                .doc
+                .get_mut(name)
+                .and_then(Item::as_array_of_tables_mut)
+            else {
+                continue;
+            };
+            for t in tables.iter_mut() {
+                for key in REMOVED_PGP_KEYS {
+                    if t.remove(key).is_some() && !self.dropped_keys.contains(&key) {
+                        self.dropped_keys.push(key);
+                    }
+                }
+            }
+        }
+        if self.dropped_keys.is_empty() {
+            return;
+        }
+        self.dropped_keys.sort_unstable();
+        self.sidecar_pending_save = true;
+        self.f.saved_text = self.text();
+        self.f.baseline_text.clone_from(&self.f.saved_text);
+        self.f.rev = next_rev();
+    }
+
+    /// Note IO1: the removed keys the last open or reload dropped, once: the model says so in one Messages line.
+    pub(crate) fn take_dropped_keys(&mut self) -> Vec<&'static str> {
+        std::mem::take(&mut self.dropped_keys)
     }
 
     /// Note FC11: `<project root>/_sdc/generated.json`, beside `sdc-project.toml`.

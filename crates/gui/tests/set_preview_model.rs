@@ -1852,11 +1852,18 @@ fn a_material_edit_naming_a_new_slot_path_pushes_the_scene_instead_of_set_materi
     poll_once(&mut s, &m);
     assert_eq!(sets(&cmds), 1);
     assert_eq!(builtin_key(&s), k0, "no scene push");
-    // A new slot path (the worker would not resolve it from the frozen texture map): a full push.
-    m.set_json_value(
-        "landscape/rock01",
-        "cubemap",
-        Some(json!("textures/cubemaps/new_e.dds")),
+    // A material edit whose simulation names a texture the worker does not hold (`emissive` writes `<prefix>_g.dds`):
+    // a full push. The edit stays a material-only change, not a path change (`slotN` would reload).
+    let key = rock(&m).0.key;
+    let before = fingerprint(&m, &key).unwrap();
+    m.set_json_value("landscape/rock01", "emissive", Some(json!(true)));
+    let after = fingerprint(&m, &key).unwrap();
+    assert_eq!(
+        classify(Some(&before), &after, &default_block()),
+        Delta {
+            material: true,
+            ..Default::default()
+        }
     );
     poll_once(&mut s, &m);
     poll_once(&mut s, &m);

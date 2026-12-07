@@ -312,7 +312,8 @@ pub fn default_prefix(s: &Settings, derived: &str) -> Option<String> {
     .ok()
 }
 
-/// The PGPatcher lock key of slot `n` (DECISIONS AN5). Slot 5 has none: `lock_cubemap` clears the cubemap.
+/// The PGPatcher lock key of slot `n` (DECISIONS AN5). Slot 5 has none: PGPatcher always clears it unless `slot5` sets
+/// it (Note IO1).
 pub fn lock_key(n: u8) -> Option<&'static str> {
     Some(match n {
         1 => "lock_diffuse",
