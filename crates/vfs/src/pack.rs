@@ -2493,6 +2493,11 @@ pub struct Survey {
     pub picked: usize,
     /// Left loose for their name, the reader limit or a duplicate stored name.
     pub refused: usize,
+    /// The three top-level folders holding the most eligible files (count descending, then name ascending), each named
+    /// as first spelled; a folder is one per ASCII-lowercase first part of the stored name.
+    pub top_folders: Vec<(String, usize)>,
+    /// How many top-level folders hold an eligible file.
+    pub folder_count: usize,
     pub hits: RuleHits,
 }
 
@@ -2568,6 +2573,8 @@ fn survey_impl(
         ..Survey::default()
     };
     let mut names = HashSet::new();
+    // One counter per top-level folder, keyed by the stored name's first part: its first spelling and its count.
+    let mut folders: HashMap<String, (String, usize)> = HashMap::new();
     let mut seen = 0usize;
     let first = std::fs::read_dir(&input).map_err(io_at(&input))?;
     let mut open = vec![(input.clone(), first)];
@@ -2603,8 +2610,22 @@ fn survey_impl(
         let rel = path.strip_prefix(&input).unwrap_or(&path);
         match classify(job.recipe, rel, false, size, MAX_ENTRY) {
             Ok(name) => match s.hits.decide(&x.rules, &x.except, &x.files, &name) {
-                Decision::Keep if names.insert(name) => s.eligible += 1,
-                Decision::Keep => s.refused += 1,
+                Decision::Keep if names.contains(&name) => s.refused += 1,
+                Decision::Keep => {
+                    // `classify` gave Create's name at least two parts, so the first part ends at a `\`.
+                    let top = &name[..name.find('\\').unwrap_or(name.len())];
+                    match folders.get_mut(top) {
+                        Some(f) => f.1 += 1,
+                        None => {
+                            let spelt = rel.components().next().map_or_else(String::new, |c| {
+                                c.as_os_str().to_string_lossy().into_owned()
+                            });
+                            folders.insert(top.to_owned(), (spelt, 1));
+                        }
+                    }
+                    names.insert(name);
+                    s.eligible += 1;
+                }
                 Decision::Picked => s.picked += 1,
                 Decision::Pattern => s.by_pattern += 1,
             },
@@ -2615,6 +2636,25 @@ fn survey_impl(
     if seen == 0 || !seen.is_multiple_of(256) {
         progress(seen);
     }
+    // The ranking pass is cancellable too: it checks the flag every 1,024 folders.
+    s.folder_count = folders.len();
+    // (count, key, spelling), best first.
+    let mut top: Vec<(usize, &str, &str)> = Vec::with_capacity(4);
+    for (i, (key, (spelt, n))) in folders.iter().enumerate() {
+        if i % 1024 == 0 && cancelled() {
+            return Err(PackError::Cancelled);
+        }
+        let rank = (std::cmp::Reverse(*n), key.as_str());
+        let at = top.partition_point(|t| (std::cmp::Reverse(t.0), t.1) < rank);
+        if at < 3 {
+            top.insert(at, (*n, key, spelt));
+            top.truncate(3);
+        }
+    }
+    s.top_folders = top
+        .into_iter()
+        .map(|(n, _, spelt)| (spelt.to_owned(), n))
+        .collect();
     Ok(s)
 }
 

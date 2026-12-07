@@ -128,6 +128,29 @@ fn a4_a_folder_rule_says_it_matched_nothing() {
     );
 }
 
+/// Textures 3, source 2, then meshes, sound, scripts and interface 1 each (interface first by name), `readme.txt` at
+/// the root, and a non-ASCII name the archive layout refuses.
+#[test]
+fn choosing_a_folder_shows_what_it_holds() {
+    use egui_kittest::kittest::Queryable;
+    use sdc_gui::model::archives::SurveyShown;
+    let mut j = Journey::start();
+    j.play(&[
+        r#"{"op":"click","at":{"label":"Archives view"}}"#,
+        r#"{"op":"click","at":{"label":"Create tab"}}"#,
+        r#"{"op":"pick","path":"pack/mixed"}"#,
+        r#"{"op":"click","at":{"label":"Choose the folder to pack"}}"#,
+    ]);
+    j.until("the survey", |a| {
+        matches!(a.survey_shown(), SurveyShown::Ready(_))
+    });
+    j.h.run();
+    j.h.get_by_label(
+        "9 files can be packed, in textures, source, interface and 3 more · 1 file directly in the folder is not packed",
+    );
+    j.h.get_by_label("1 cannot be packed (listed after the run)");
+}
+
 /// `rootfile.txt` (folder `""`) and `\rooted\r.txt` (its parent is `""` by the subtree rule) make the unnamed folder's
 /// count 2.
 #[test]

@@ -999,6 +999,13 @@ fn create_form(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft, act: &
         if let Some(note) = m.kept_note(d) {
             ui.colored_label(warn, note);
         }
+        let (folder_line, left_out_line) = m.outcome_text(d);
+        match folder_line {
+            Some(row) => rule_row(ui, row, warn),
+            // Each sentence's label takes one auto id when it is there, so the fields after it keep theirs (and their
+            // focus) when it comes and goes.
+            None => ui.skip_ahead_auto_ids(1),
+        }
         ui.add_space(ui.spacing().item_spacing.y);
         ui.label(egui::RichText::new("Output").strong());
         ui.horizontal(|ui| {
@@ -1035,6 +1042,12 @@ fn create_form(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft, act: &
         }
         if let Some(line) = m.output_line_for(d) {
             ui.weak(line.as_ref());
+        }
+        match left_out_line {
+            Some(line) => {
+                ui.weak(line);
+            }
+            None => ui.skip_ahead_auto_ids(1),
         }
     });
     create_button(ui, m, d, act);
@@ -1286,10 +1299,6 @@ fn rule_boxes(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft) {
             );
         }
     });
-    let current = exclude_current.get() && m.rows_current(RuleKind::Except, &d.except_text);
-    if let Some(status) = m.rule_status().filter(|_| current) {
-        rule_row(ui, status, warn);
-    }
     ui.weak(RULE_EXAMPLES);
 }
 

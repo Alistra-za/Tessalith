@@ -1896,6 +1896,8 @@ fn files_below(dir: &std::path::Path) -> BTreeSet<String> {
 /// Steps until the dialog has answered and the page has taken the answer.
 fn answered<S: Page>(h: &mut Harness<'static, S>) {
     wait(h, "the dialog's answer", |m| !m.picker.busy());
+    // An answer that changes the draft starts a count, and its sentences move what is under them.
+    wait(h, "the count", count_settled);
 }
 
 /// Task 1's `bsa/clean.bsa`: 7 files, the textures LZ4, the rest stored.
@@ -2846,6 +2848,7 @@ fn create_tab(fx: &Fx, input: &Path) -> (H, PathBuf) {
     m.set_create_input(input.to_path_buf());
     m.create.dest = Some(dest.clone());
     h.run();
+    wait(&mut h, "the count", count_settled);
     (h, dest)
 }
 
@@ -2891,8 +2894,15 @@ fn excluded_rows(r: &CreateReport) -> Vec<String> {
         .collect()
 }
 
+/// The count has not just started: when it lands, the sentences under the fields move the Create button, and a click
+/// presses where the button was.
+fn count_settled(m: &ArchivesModel) -> bool {
+    !matches!(m.survey_shown(), SurveyShown::Counting(0))
+}
+
 /// Clicks Create, then steps until the run's result is on the page.
 fn run_create<S: Page>(h: &mut Harness<'static, S>) {
+    wait(h, "the count", count_settled);
     h.get_by_role_and_label(Role::Button, CREATE_BUTTON).click();
     wait(h, "the create", created);
 }
@@ -2904,6 +2914,7 @@ fn held_create<S: Page>(
 ) -> Sender<()> {
     let (release, hold) = channel();
     hold_on(h.state_mut(), hold);
+    wait(h, "the count", count_settled);
     h.get_by_role_and_label(Role::Button, CREATE_BUTTON).click();
     wait(
         h,
@@ -3374,6 +3385,7 @@ fn is_asked(m: &ArchivesModel) -> bool {
 }
 
 fn start_and_wait_for_question<S: Page>(h: &mut Harness<'static, S>) {
+    wait(h, "the count", count_settled);
     h.get_by_role_and_label(Role::Button, CREATE_BUTTON).click();
     wait(h, "a replacement question or result", |m| {
         is_asked(m) || created(m)
@@ -3713,6 +3725,8 @@ fn cancel_while_creating_says_cancelled() {
     assert!(matches!(create_err(h.state()), CreateFailure::Cancelled));
     h.get_by_label("Cancelled");
     assert!(!dest.join("MyMod.bsa").exists(), "nothing published");
+    // The count of the unchanged draft starts again once no job runs.
+    wait(&mut h, "the count", ready);
     assert!(!h.state().busy());
 }
 
@@ -3765,6 +3779,8 @@ fn a_create_worker_that_ends_without_its_result() {
         e => panic!("want the stopped worker's failure, got {e:?}"),
     }
     h.get_by_label(CREATE_STOPPED);
+    // The count of the unchanged draft starts again once no job runs.
+    wait(&mut h, "the count", ready);
     assert!(!h.state().busy());
     assert!(!h.state().drop_result, "the hook is for one job");
 }
@@ -4666,6 +4682,7 @@ fn app_create(path: &Path, input: &Path, dest: &Path) -> Ha {
     a.set_create_input(input.to_path_buf());
     a.create.dest = Some(dest.to_path_buf());
     h.run_steps(3);
+    wait(&mut h, "the count", count_settled);
     h
 }
 
@@ -4972,6 +4989,7 @@ fn counting_started(m: &ArchivesModel) -> bool {
 fn a_newer_rule_text_wins_over_a_running_count() {
     let fx = Fx::new();
     let (mut h, _) = create_tab(&fx, &counted(&fx));
+    wait(&mut h, "the count of no rules", ready);
     let (release, hold) = channel();
     h.state_mut().hold_survey = Some(hold);
     h.state_mut().create.exclude_text = "*.psd".into();
@@ -4995,7 +5013,7 @@ fn a_newer_rule_text_wins_over_a_running_count() {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(h.state().surveys_started(), 2);
+    assert_eq!(h.state().surveys_started(), 3, "none, *.psd, *.nif");
 }
 
 #[test]
@@ -5003,26 +5021,161 @@ fn a_folder_that_cannot_be_counted_leaves_create_on() {
     let fx = Fx::new();
     let input = counted(&fx);
     let (mut h, _) = create_tab(&fx, &input);
+    wait(&mut h, "the count of no rules", ready);
     std::fs::remove_dir_all(&input).unwrap();
     h.state_mut().create.exclude_text = "*.psd".into();
     wait(&mut h, "the failed count", |m| {
         matches!(m.survey_shown(), SurveyShown::Failed(_))
     });
     assert_eq!(h.state().create_off(), None);
-    assert_eq!(h.state().surveys_started(), 1);
+    assert_eq!(h.state().surveys_started(), 2);
 }
 
 #[test]
-fn no_survey_without_rules() {
+fn a_folder_without_rules_is_counted() {
     let fx = Fx::new();
     let (mut h, _) = create_tab(&fx, &counted(&fx));
-    h.run_steps(10);
-    assert_eq!(h.state().surveys_started(), 0);
-    assert!(matches!(h.state().survey_shown(), SurveyShown::Off));
-    // A line the grammar refuses is no rule either.
+    wait(&mut h, "the count", ready);
+    assert_eq!(h.state().surveys_started(), 1);
+    // A line the grammar refuses is no rule: the key stays, so the count is not made again.
     h.state_mut().create.exclude_text = "a**b".into();
     h.run_steps(10);
-    assert_eq!(h.state().surveys_started(), 0);
+    assert_eq!(h.state().surveys_started(), 1);
+    assert!(ready(h.state()));
+}
+
+/// The outcome sentences under the Mod folder row and Output (Note IN17), and the colour of the first.
+fn says(h: &H, text: &str) -> Option<egui::Color32> {
+    h.get_by_label(text);
+    text_color(h, text)
+}
+
+#[test]
+fn a_root_only_folder_says_choose_another() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("RootOnly");
+    std::fs::create_dir_all(&input).unwrap();
+    std::fs::write(input.join("readme.txt"), b"x").unwrap();
+    let (mut h, _) = create_tab(&fx, &input);
+    wait(&mut h, "the count", ready);
+    h.run();
+    let warn = h.ctx.global_style().visuals.warn_fg_color;
+    assert_eq!(
+        says(&h, sdc_gui::model::archives::NOTHING_IN_SUBFOLDERS),
+        Some(warn)
+    );
+    assert!(h.query_by_label_contains("can be packed").is_none());
+}
+
+#[test]
+fn an_all_excluded_folder_says_left_out() {
+    let fx = Fx::new();
+    let (mut h, _) = create_tab(&fx, &rules_mod(&fx));
+    {
+        let c = &mut h.state_mut().create;
+        c.exclude_text = "*.psd".into();
+        c.exclude_files = [
+            r"meshes\arch\wall.nif",
+            r"meshes\arch\other.nif",
+            r"scripts\a.pex",
+            r"source\keep.txt",
+        ]
+        .map(String::from)
+        .to_vec();
+    }
+    wait(&mut h, "the count", ready);
+    h.run();
+    let warn = h.ctx.global_style().visuals.warn_fg_color;
+    assert_eq!(
+        says(
+            &h,
+            "Nothing to pack: every file is left out (2 by patterns, 4 by hand)."
+        ),
+        Some(warn)
+    );
+}
+
+#[test]
+fn an_all_refused_folder_says_cannot_be_packed() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("Refused");
+    let name = "\u{dc}n\u{ef}c\u{f6}d\u{e9}.dds";
+    std::fs::create_dir_all(input.join("textures")).unwrap();
+    std::fs::write(input.join("textures").join(name), b"x").unwrap();
+    let (mut h, _) = create_tab(&fx, &input);
+    wait(&mut h, "the count", ready);
+    h.run();
+    let warn = h.ctx.global_style().visuals.warn_fg_color;
+    assert_eq!(
+        says(&h, "Nothing to pack: every file cannot be packed (1)."),
+        Some(warn)
+    );
+}
+
+/// What a ready count of `rules_mod` says, and the line under Output when files are left out.
+#[test]
+fn a_ready_count_says_what_the_folder_holds_and_what_is_left_out() {
+    let fx = Fx::new();
+    let (mut h, _) = create_tab(&fx, &rules_mod(&fx));
+    wait(&mut h, "the count", ready);
+    h.run();
+    let weak = h.ctx.global_style().visuals.weak_text_color();
+    assert_eq!(
+        says(
+            &h,
+            "6 files can be packed, in meshes, source, scripts and 1 more"
+        ),
+        Some(weak)
+    );
+    assert!(h.query_by_label_contains("left out").is_none());
+    {
+        let c = &mut h.state_mut().create;
+        c.exclude_text = "*.psd".into();
+        c.exclude_files = vec![r"scripts\a.pex".into()];
+    }
+    wait(&mut h, "the new count", ready);
+    h.run();
+    h.get_by_label("3 files can be packed, in meshes, source");
+    h.get_by_label("2 files left out by your patterns · 1 left out by hand");
+    let root = fx.dir.path().join("OneRoot");
+    std::fs::create_dir_all(root.join("meshes")).unwrap();
+    std::fs::write(root.join("meshes").join("a.nif"), b"x").unwrap();
+    std::fs::write(root.join("readme.txt"), b"x").unwrap();
+    {
+        let c = &mut h.state_mut().create;
+        c.exclude_text.clear();
+        c.exclude_files.clear();
+    }
+    h.state_mut().set_create_input(root);
+    wait(&mut h, "the third count", ready);
+    h.run();
+    h.get_by_label("1 file can be packed, in meshes · 1 file directly in the folder is not packed");
+}
+
+#[test]
+fn the_count_runs_off_the_ui_thread() {
+    let fx = Fx::new();
+    let dest = fx.dir.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let (release, hold) = channel();
+    let mut h = harness(ArchivesModel::default());
+    {
+        let m = h.state_mut();
+        m.hold_survey = Some(hold);
+        m.set_tab(PageTab::Create);
+        m.set_create_input(rules_mod(&fx));
+        m.create.dest = Some(dest);
+    }
+    wait(&mut h, "the held count", counting_started);
+    h.run_steps(10);
+    h.get_by_label_contains("Counting the files…");
+    assert_eq!(h.state().create_off(), None, "Create stays usable");
+    assert!(!ready(h.state()));
+    release.send(()).unwrap();
+    wait(&mut h, "the count", ready);
+    h.run();
+    h.get_by_label("6 files can be packed, in meshes, source, scripts and 1 more");
+    assert!(h.query_by_label_contains("Counting the files…").is_none());
 }
 
 #[test]
@@ -6708,7 +6861,8 @@ fn ensure_options<S>(h: &mut Harness<'static, S>) {
 }
 
 /// Leave out a file…, with the Options section open.
-fn leave_out_file<S>(h: &mut Harness<'static, S>) {
+fn leave_out_file<S: Page>(h: &mut Harness<'static, S>) {
+    wait(h, "the count", count_settled);
     ensure_options(h);
     h.get_by_role_and_label(Role::Button, EXCLUDE_FILE).click();
 }

@@ -437,6 +437,91 @@ fn counting_row(n: usize) -> RuleRow {
     }
 }
 
+/// What the Create tab says the folder holds once its count is ready (Note IN17): the sentence under the Mod folder
+/// row, and the one under Output.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Outcome {
+    folder: Option<RuleRow>,
+    output: Option<String>,
+}
+
+/// Shown when the folder has no file in any sub-folder.
+pub const NOTHING_IN_SUBFOLDERS: &str = "Nothing to pack. This folder has no sub-folders with files - choose the folder that holds meshes, textures and so on.";
+
+fn files_text(n: usize) -> String {
+    match n {
+        1 => "1 file".into(),
+        n => format!("{} files", super::thousands(n)),
+    }
+}
+
+impl Outcome {
+    fn of(s: &Survey) -> Outcome {
+        let (patterns, hand, refused) = (s.by_pattern, s.picked, s.refused);
+        if s.eligible == 0 {
+            let text = if patterns + hand + refused == 0 {
+                NOTHING_IN_SUBFOLDERS.to_owned()
+            } else {
+                let mut left = Vec::new();
+                if patterns > 0 {
+                    left.push(format!("{patterns} by patterns"));
+                }
+                if hand > 0 {
+                    left.push(format!("{hand} by hand"));
+                }
+                let mut text = String::from("Nothing to pack: every file ");
+                if !left.is_empty() {
+                    let _ = write!(text, "is left out ({})", left.join(", "));
+                    if refused > 0 {
+                        text.push_str(" or ");
+                    }
+                }
+                if refused > 0 {
+                    let _ = write!(text, "cannot be packed ({refused})");
+                }
+                text.push('.');
+                text
+            };
+            return Outcome {
+                folder: Some(RuleRow { text, warn: true }),
+                output: None,
+            };
+        }
+        let mut text = format!("{} can be packed, in ", files_text(s.eligible));
+        let names: Vec<&str> = s.top_folders.iter().map(|(n, _)| n.as_str()).collect();
+        text.push_str(&names.join(", "));
+        let more = s.folder_count.saturating_sub(names.len());
+        if more > 0 {
+            let _ = write!(text, " and {more} more");
+        }
+        if s.at_root > 0 {
+            let verb = if s.at_root == 1 { "is" } else { "are" };
+            let _ = write!(
+                text,
+                " · {} directly in the folder {verb} not packed",
+                files_text(s.at_root)
+            );
+        }
+        let mut out = Vec::new();
+        if patterns > 0 {
+            out.push(format!(
+                "{} left out by your patterns",
+                files_text(patterns)
+            ));
+        }
+        if hand > 0 {
+            out.push(format!("{hand} left out by hand"));
+        }
+        if refused > 0 {
+            out.push(format!("{refused} cannot be packed (listed after the run)"));
+        }
+        Outcome {
+            folder: Some(RuleRow { text, warn: false }),
+            output: (!out.is_empty()).then(|| out.join(" · ")),
+        }
+    }
+}
+
 /// One row per non-blank `text` line, in order: an invalid line shows its error, a valid one its count from `hits`
 /// (given in the order of the valid lines) when the survey is ready.
 fn rule_rows_of(text: &str, kind: RuleKind, hits: Option<&[RuleHit]>) -> Vec<RuleRow> {
@@ -1652,10 +1737,11 @@ pub struct ArchivesModel {
     survey: Option<SurveyEntry>,
     survey_job: Option<SurveyJob>,
     surveys_started: u64,
-    /// The rows under the leave-out and still-pack boxes and the count's status line, built when the check or the count
-    /// changes (`rebuild_rows`); `rows_wanted` is `survey_wanted()` as they were built.
+    /// The rows under the leave-out and still-pack boxes, the count's status line and the outcome sentences, built when
+    /// the check or the count changes (`rebuild_rows`); `rows_wanted` is `survey_wanted()` as they were built.
     rule_rows: [Vec<RuleRow>; 2],
     rule_status: Option<RuleRow>,
+    outcome: Outcome,
     rows_wanted: bool,
     /// Set by `page_shown(false)`; the default, false, counts as shown.
     page_hidden: bool,
@@ -2146,11 +2232,16 @@ impl ArchivesModel {
 
     /// The survey of the draft as it stands now, never one made for an earlier draft.
     pub fn survey_shown(&self) -> SurveyShown<'_> {
-        if !self.survey_wanted() {
+        self.survey_shown_for(&self.create)
+    }
+
+    /// [`Self::survey_shown`] for draft `d`, which a page that took the draft out of the model reads (Note IN17).
+    fn survey_shown_for(&self, d: &CreateDraft) -> SurveyShown<'_> {
+        if !self.survey_wanted_for(d) {
             return SurveyShown::Off;
         }
         match &self.survey {
-            Some(e) if e.key.is_for(&self.create, &self.check) => match &e.state {
+            Some(e) if e.key.is_for(d, &self.check) => match &e.state {
                 SurveyState::Counting(n) => SurveyShown::Counting(*n),
                 SurveyState::Ready(s) => SurveyShown::Ready(s),
                 SurveyState::Failed(m) => SurveyShown::Failed(m),
@@ -2167,9 +2258,18 @@ impl ArchivesModel {
         }
     }
 
-    /// The line under the boxes: the count running, or why it failed.
+    /// The count running, or why it failed.
     pub fn rule_status(&self) -> Option<&RuleRow> {
         self.rule_status.as_ref()
+    }
+
+    /// The sentence under the Mod folder row (the count's status while it runs or after it failed, else what the folder
+    /// holds) and the one under Output, for draft `d` (Note IN17).
+    pub fn outcome_text(&self, d: &CreateDraft) -> (Option<&RuleRow>, Option<&str>) {
+        if !matches!(self.survey_shown_for(d), SurveyShown::Ready(_)) {
+            return (self.rule_status.as_ref(), None);
+        }
+        (self.outcome.folder.as_ref(), self.outcome.output.as_deref())
     }
 
     /// The rows and status are a cache of `check`, the survey and `survey_wanted()`: call this after any of them
@@ -2179,8 +2279,12 @@ impl ArchivesModel {
         {
             self.rows_built += 1;
         }
-        let (exclude, except, status) = {
+        let (exclude, except, status, outcome) = {
             let shown = self.survey_shown();
+            let outcome = match &shown {
+                SurveyShown::Ready(s) => Outcome::of(s),
+                _ => Outcome::default(),
+            };
             let hits = |k: RuleKind| match &shown {
                 SurveyShown::Ready(s) => Some(match k {
                     RuleKind::Exclude => s.hits.exclude.as_slice(),
@@ -2208,10 +2312,12 @@ impl ArchivesModel {
                     hits(RuleKind::Except),
                 ),
                 status,
+                outcome,
             )
         };
         self.rule_rows = [exclude, except];
         self.rule_status = status;
+        self.outcome = outcome;
         self.rows_wanted = self.survey_wanted();
     }
 
@@ -2234,16 +2340,20 @@ impl ArchivesModel {
         self.rebuild_rows();
     }
 
-    /// A survey is wanted while a folder and a destination are set, the Create tab shows on a shown page, no job runs,
-    /// and at least one rule line is accepted (Part 1). Needs the check made for the draft.
+    /// A survey is wanted while a folder and a destination are set, the Create tab shows on a shown page and no job
+    /// runs: the rules are not needed, as the count also says what the folder holds (Note IN17). Needs the check made
+    /// for the draft.
     fn survey_wanted(&self) -> bool {
+        self.survey_wanted_for(&self.create)
+    }
+
+    fn survey_wanted_for(&self, d: &CreateDraft) -> bool {
         self.tab == PageTab::Create
             && !self.page_hidden
             && self.no_job_runs()
-            && self.create.input.is_some()
-            && self.create.dest.is_some()
-            && self.check.is_for(&self.create)
-            && !(self.check.accepted_exclude.is_empty() && self.check.accepted_except.is_empty())
+            && d.input.is_some()
+            && d.dest.is_some()
+            && self.check.is_for(d)
     }
 
     /// Tells the running survey to stop and forgets its count; the thread is joined by `survey_tick` once it ends.

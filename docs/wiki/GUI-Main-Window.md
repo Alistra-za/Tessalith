@@ -94,7 +94,7 @@ The pills *Undecided*, *Warnings*, *Failed* and *Not in a set* show how many tex
 
 ## The Archives view
 
-**Archives**, the third header tab, opens a Skyrim SE archive (`.bsa`, version 105) to see what a mod ships and extract files (**Browse and extract**), and packs your mod folder into archives (**Create**). Browsing changes nothing. <!-- D:IL4 -->
+**Archives**, the third header tab, opens a Skyrim SE archive (`.bsa`, version 105) to see what a mod ships and extract files (**Browse and extract**), and packs your mod folder into archives (**Create**). <!-- D:IL4 -->
 
 1. Click **Open archive…**, one of the last five listed, or drop a `.bsa` on the window. <!-- D:IN14 -->
 2. The facts line: name, files, size, **LZ4** or **not compressed**; hover **Details** for flags. <!-- D:IN9 -->
@@ -103,13 +103,13 @@ The pills *Undecided*, *Warnings*, *Failed* and *Not in a set* show how many tex
 
 ![The Archives view with two files selected.](../img/gui/GUI-Main-Window/archives-view.png)
 
-The files go to the path after **to**: `<archive name> extracted` beside the archive, or a folder you pick there. **Open folder when done** opens it. With no file shown, **Extract** is grey and says why. <!-- D:IL4,IN8 -->
+The files go to the path after **to**: `<archive name> extracted` beside the archive, or a folder you pick there. With no file shown, **Extract** is grey and says why. <!-- D:IL4,IN8 -->
 
 ### Reading the result
 
 ![An extract's result: six files written, one not written.](../img/gui/GUI-Main-Window/archives-result.png)
 
-The result is a band in the facts line's row: a dot (green done, amber with files left out, red failed or cancelled), one sentence (files **already there**, files **not written**), **Open folder**, a details toggle (**Show 3 files**) and an **x** that clears it. Details open over the table. A running job shows a progress bar, **Cancel** at its right end. <!-- D:IN7 -->
+The result is a band in the facts line's row: a dot (green done, amber with files left out, red failed or cancelled), one sentence (files **already there**, files **not written**), **Open folder**, a details toggle (**Show 3 files**) and an **x** that clears it. A running job shows a progress bar, **Cancel** at its right end. <!-- D:IN7 -->
 
 **Cancel** stops before the next [batch](CLI-Reference.md#sdc-bsa-extract); written files stay.
 
@@ -123,14 +123,14 @@ A next job replaces the result; files listed for **Overwrite** hold the next ext
 
 **Create** packs your mod's files into Skyrim SE archives. <!-- D:IL4 -->
 
-1. **Mod folder:** click **Choose…**, drop the folder on the window or use **Use the open project's export folder**. **Name** and **Destination** follow it unless edited. <!-- D:IM2 --> <!-- D:IN16 -->
-2. **Output:** the line under them says what is written where. The tick writes `<Name>.esp` too. Click **Create archives**; both tabs show progress and **Cancel**. <!-- D:IN15 -->
+1. **Mod folder:** click **Choose…**, drop the folder on the window or use **Use the open project's export folder**. **Name** and **Destination** follow it unless edited. A line under it counts the files (`9 files can be packed, in textures, source, interface and 3 more`). <!-- D:IM2,IN16,IN17 -->
+2. **Output:** a line says what is written where, another what is left out. The tick writes `<Name>.esp` too. Click **Create archives**; both tabs show progress and **Cancel**. <!-- D:IN15 -->
 3. **Options**, folded to a line like `LZ4 · split at 2 GB`: **Split archives at** in GB (2 at most; a file too big for an empty archive stops the run and gives a size that fits), **LZ4** or **Not compressed** ([which folders stay uncompressed](CLI-Reference.md#sdc-bsa-create)), and the pattern boxes. <!-- D:IM6 -->
 
 ![The Create tab with a folder chosen, two leave-out patterns, one still-pack pattern and one file picked to leave out.](../img/gui/GUI-Main-Window/archives-create.png)
 
 Files fill `<Name>.bsa`; past the size limit more archives follow (`<Name> - Textures.bsa`, `<Name>1.bsa` and so on), each numbered set with a plugin such as `<Name>1.esp`. With a separate **Destination** and the tick off, ship a plugin named like the archive. A file directly in the folder, or one Create can't store, stays loose ([the rules](CLI-Reference.md#sdc-bsa-create)).
 
-To leave files out, type patterns under **Leave out**, one per line: `*.psd` matches a file name in any folder, `source\**` everything below `source`. **But still pack** packs files a pattern matched anyway. **Create archives** saves both lists in `gui.toml`. **Leave out a file…** leaves out one file you pick, for the next run only, even when a still-pack pattern matches it; **×** takes it back, and a file directly in the folder is refused, as Create never packs one. Each box shows its patterns' file counts, or why none. <!-- D:IM8 -->
+To leave files out, type patterns under **Leave out**, one per line: `*.psd` matches a file name in any folder, `source\**` everything below `source`. **But still pack** packs files a pattern matched anyway. **Create archives** saves both lists in `gui.toml`. **Leave out a file…** leaves out one file you pick, for the next run only, even when a still-pack pattern matches it; **×** takes it back; a file directly in the folder is refused. Each box shows its patterns' file counts, or why none. <!-- D:IM8 -->
 
 Create asks before replacing or removing archives, listing name, size, time and reason. **Replace N files** approves the list; **Keep them** ends the run, publishing nothing. A folder, link or file appearing at an archive name during packing blocks Create; at a stale archive name, Create keeps the entry and warns. The result lists replacements and each archive's size, files and flags; **Open** browses it. For textures only, use [Pack](GUI-Review-and-Export.md#packing-the-export-into-bsas). <!-- D:IL9 -->

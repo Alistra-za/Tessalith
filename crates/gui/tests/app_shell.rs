@@ -2741,6 +2741,63 @@ fn the_extract_folder_is_not_saved() {
     assert_eq!(h.state().archives.extract_dest, None);
 }
 
+/// The Archives page on the Create tab with a folder and a destination, no rules, and its first count ready.
+fn counted_create_page() -> (app_harness::H, tempfile::TempDir) {
+    use sdc_gui::model::archives::{PageTab, SurveyShown};
+    let mut h = app_harness::plain_harness(model());
+    enter_archives(&mut h);
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("Counted");
+    std::fs::create_dir_all(input.join("meshes")).unwrap();
+    std::fs::write(input.join("meshes").join("a.nif"), b"x").unwrap();
+    let dest = dir.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let a = &mut h.state_mut().archives;
+    a.set_tab(PageTab::Create);
+    a.set_create_input(input);
+    a.create.dest = Some(dest);
+    step_until(&mut h, "the first count", |app| {
+        matches!(app.archives.survey_shown(), SurveyShown::Ready(_))
+    });
+    assert_eq!(h.state().archives.surveys_started(), 1);
+    (h, dir)
+}
+
+/// Note IN17: coming back to the Create tab counts the folder again; nothing watches it meanwhile.
+#[test]
+fn entering_create_counts_again() {
+    use sdc_gui::model::archives::{PageTab, SurveyShown};
+    let (mut h, _dir) = counted_create_page();
+    h.run_steps(5);
+    assert_eq!(
+        h.state().archives.surveys_started(),
+        1,
+        "no timer counts again"
+    );
+    h.state_mut().archives.set_tab(PageTab::Browse);
+    h.run_steps(3);
+    h.state_mut().archives.set_tab(PageTab::Create);
+    step_until(&mut h, "the second count", |app| {
+        matches!(app.archives.survey_shown(), SurveyShown::Ready(_))
+    });
+    assert_eq!(h.state().archives.surveys_started(), 2);
+}
+
+/// Note IN17: coming back to the Archives view from another view counts the folder again.
+#[test]
+fn entering_archives_counts_again() {
+    use sdc_gui::model::archives::SurveyShown;
+    let (mut h, _dir) = counted_create_page();
+    header::set_archives_view(&h.ctx, false);
+    h.run_steps(3);
+    assert!(!archives_on(&h), "premise: the view is left");
+    enter_archives(&mut h);
+    step_until(&mut h, "the second count", |app| {
+        matches!(app.archives.survey_shown(), SurveyShown::Ready(_))
+    });
+    assert_eq!(h.state().archives.surveys_started(), 2);
+}
+
 /// Note IM7: a survey counts only while the Archives view is on screen.
 #[test]
 fn leaving_the_page_cancels_the_survey() {

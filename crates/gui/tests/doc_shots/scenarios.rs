@@ -698,8 +698,15 @@ fn archives_create(_dir: &Path) -> Frame {
     };
     a.set_survey(vfs::archive::Survey {
         eligible: 186,
+        at_root: 1,
         by_pattern: 14,
         picked: 1,
+        top_folders: vec![
+            ("textures".into(), 120),
+            ("meshes".into(), 40),
+            ("scripts".into(), 20),
+        ],
+        folder_count: 5,
         hits: vfs::archive::RuleHits {
             exclude: vec![hit("*.psd", 3), hit("source\\**", 12)],
             except: vec![hit("source\\keep.txt", 1)],
@@ -726,6 +733,8 @@ fn archives_create(_dir: &Path) -> Frame {
         "*.psd - 3 files",
         "source\\** - 12 files",
         "source\\keep.txt - 1 file packed anyway",
+        "186 files can be packed, in textures, meshes, scripts and 2 more · 1 file directly in the folder is not packed",
+        "14 files left out by your patterns · 1 left out by hand",
     ] {
         h.get_by_label(label);
     }

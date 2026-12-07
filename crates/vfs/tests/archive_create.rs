@@ -2211,6 +2211,70 @@ fn a_survey_counts_like_the_run() {
     );
 }
 
+/// The mixed folder's eligible files by top folder: textures 3, source 2, and meshes, sound, scripts and interface 1
+/// each; only the first three by rank are kept, and a cancelled survey has none to keep.
+#[test]
+fn a_survey_counts_top_folders() {
+    let (_fx, o) = mixed_with(&[], &[]);
+    let s = survey_of(&o);
+    assert_eq!(s.eligible, 9, "{s:?}");
+    assert_eq!(
+        s.top_folders,
+        [
+            ("textures".to_string(), 3),
+            ("source".to_string(), 2),
+            ("interface".to_string(), 1)
+        ]
+    );
+    assert_eq!(s.folder_count, 6);
+    survey_cancelled(&o);
+}
+
+/// Ties go by name, a name keeps the spelling it was found in, and a left-out file counts for no folder.
+#[test]
+fn top_folders_tie_by_name_and_keep_their_spelling() {
+    let (_fx, o) = mixed_with(&[r"source\**"], &[]);
+    let s = survey_of(&o);
+    assert_eq!(s.folder_count, 5, "source is left out: {s:?}");
+    assert_eq!(s.top_folders[0], ("textures".to_string(), 3));
+    let fx = Fx::new();
+    for f in [r"Zeta\a.bin", r"alpha\a.bin", r"Mid\a.bin", r"beta\a.bin"] {
+        fx.add(f, b"x");
+    }
+    let s = survey_of(&fx.opts());
+    assert_eq!(
+        s.top_folders,
+        [
+            ("alpha".to_string(), 1),
+            ("beta".to_string(), 1),
+            ("Mid".to_string(), 1)
+        ],
+        "ranked by lowercase name, spelled as found"
+    );
+    assert_eq!(s.folder_count, 4);
+}
+
+/// The ranking pass checks the cancel flag too: after the walk's own checks, one at its first folder and one at the
+/// 1,025th. 1,100 folders of one file each: the walk makes 1 + 1,100 pops and 2,200 entries, so 3,301 checks.
+#[test]
+fn a_survey_stops_while_it_ranks_the_folders() {
+    let fx = Fx::new();
+    for i in 0..1100 {
+        fx.add(&format!("f{i:04}\\a.bin"), b"x");
+    }
+    let calls = AtomicUsize::new(0);
+    let r = vfs::archive::survey(
+        &fx.opts(),
+        &|| calls.fetch_add(1, Ordering::SeqCst) >= 3302,
+        &mut |_| {},
+    );
+    assert!(matches!(r, Err(PackError::Cancelled)), "{r:?}");
+    assert!(calls.load(Ordering::SeqCst) >= 3303);
+    let s = survey_of(&fx.opts());
+    assert_eq!(s.folder_count, 1100);
+    assert_eq!(s.top_folders.len(), 3);
+}
+
 #[test]
 fn picked_and_pattern_are_counted_apart() {
     let (_fx, mut o) = mixed_with(&["*.psd", r"source\**"], &[r"source\keep.txt"]);
