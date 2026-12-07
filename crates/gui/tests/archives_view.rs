@@ -6453,11 +6453,12 @@ fn enter_on_an_accent_write_button_says_click_to_run() {
         // The page settles with the hint up: its expiry is a timed repaint, not a frame every tick.
         let mut elapsed = 0.5 * (1 + h.run()) as f64;
         h.get_by_label(CLICK_TO_RUN);
-        // The settled frame asks to be woken for the expiry, within the hint's 3 s and not at once.
+        // The settled frame asks to be woken exactly when the hint runs out, not a flat 3 s after a later frame.
         let wake = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        let left = Duration::from_secs_f64(3.0 - elapsed);
         assert!(
-            wake > Duration::ZERO && wake <= Duration::from_secs(3),
-            "{key:?}: no delayed wake-up for the expiry ({wake:?})"
+            wake.abs_diff(left) < Duration::from_millis(50),
+            "{key:?}: woken in {wake:?}, the hint has {left:?} left"
         );
         // It lasts 3 s, no less and no more.
         while h.query_by_label(CLICK_TO_RUN).is_some() {
@@ -6573,6 +6574,87 @@ fn the_hint_expiring_leaves_keep_them_focused() {
     h.key_press(Key::Enter);
     wait(&mut h, "Keep them", created);
     assert_eq!(std::fs::read(&old).unwrap(), OLD_ARCHIVE);
+}
+
+/// Review 15B-R2-I1: the file-name heading is gone on the Create tab; the tab row keeps its ids, so Enter on the focused
+/// Create tab leaves that tab focused.
+#[test]
+fn a_keyboard_tab_switch_keeps_the_focus() {
+    let fx = Fx::new();
+    let mut h = open_done(five(&fx));
+    h.get_by_role_and_label(Role::Button, "Create tab").focus();
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(h.state().tab, PageTab::Create);
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Create tab")
+            .is_focused(),
+        "the tab lost the focus when the heading went"
+    );
+}
+
+/// Review 15B-R2-I2: in a row too narrow for the hint, the Extract row's labels still take one id each, so the
+/// destination keeps the focus when the hint expires.
+#[test]
+fn the_hint_expiring_leaves_the_destination_focused() {
+    let fx = Fx::new();
+    let keyed = fx.dir.path().join("keyed");
+    let mut h = harness_stepping(ArchivesModel::default(), 380.0, Some(0.5));
+    h.state_mut().open(five(&fx));
+    wait(&mut h, "the sizes", done);
+    h.state_mut().extract_dest = Some(keyed.clone());
+    h.run();
+    keyed_frames(&mut h, "Extract all 5 files", Key::Enter);
+    h.get_by_label(CLICK_TO_RUN);
+    let dest = format!("{}{}", sdc_gui::ui::archives::DEST_NAME, keyed.display());
+    h.get_by_role_and_label(Role::Button, &dest).focus();
+    h.step();
+    assert!(h.get_by_role_and_label(Role::Button, &dest).is_focused());
+    for _ in 0..10 {
+        h.step();
+    }
+    assert!(h.query_by_label(CLICK_TO_RUN).is_none(), "the hint stays");
+    assert!(
+        h.get_by_role_and_label(Role::Button, &dest).is_focused(),
+        "the destination lost the focus when the hint went"
+    );
+}
+
+/// Review 15B-R2-M1: one click on the details toggle is one click event.
+#[test]
+fn the_details_toggle_emits_one_click() {
+    let fx = Fx::new();
+    let dest = fx.dir.path().join("out3");
+    std::fs::create_dir_all(dest.join("m").join("a")).unwrap();
+    let p = fx.put(
+        "t3.bsa",
+        &build(
+            &[
+                rec(b"m", b"a", b"file a", false),
+                rec(b"m\\a", b"x.nif", b"xx", false),
+            ],
+            false,
+            false,
+            0x1,
+        ),
+    );
+    let mut h = open_done(p);
+    h.state_mut().extract_dest = Some(dest);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Extract all 2 files")
+        .click();
+    wait(&mut h, "the extract", extracted);
+    h.get_by_role_and_label(Role::Button, "Show 1 file").click();
+    h.step();
+    let clicks = h
+        .output()
+        .platform_output
+        .events
+        .iter()
+        .filter(|e| matches!(e, egui::output::OutputEvent::Clicked(i) if i.label.as_deref() == Some("Show 1 file")))
+        .count();
+    assert_eq!(clicks, 1, "{:?}", h.output().platform_output.events);
 }
 
 // ---- Note IN14: the empty page and the recent archives ----

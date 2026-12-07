@@ -188,25 +188,26 @@ fn accent_write_click(ui: &mut egui::Ui, r: &egui::Response) -> bool {
     super::accent_focus_ring(ui, r);
     let id = r.id.with("click-to-run");
     let now = ui.input(|i| i.time);
-    if write_click(ui, r) {
+    let clicked = write_click(ui, r);
+    if clicked {
         ui.data_mut(|d| d.remove_temp::<f64>(id));
-        return true;
-    }
-    if r.clicked() {
+    } else if r.clicked() {
         ui.data_mut(|d| d.insert_temp(id, now + HINT_SECS));
     }
     let until = ui.data(|d| d.get_temp::<f64>(id));
     if let Some(until) = until.filter(|&u| u > now) {
-        ui.label(CLICK_TO_RUN);
+        // One label that never wraps, so it takes one automatic id on every row width; it moves whole to the next row.
+        ui.add(egui::Label::new(CLICK_TO_RUN).wrap_mode(egui::TextWrapMode::Extend));
         ui.ctx().request_repaint_after_secs((until - now) as f32);
     } else {
-        // The label takes one automatic id; the widgets after this one keep theirs (and their focus) when it goes.
+        // The label takes one automatic id on every path: the widgets after this one keep theirs (and their focus)
+        // when it goes.
         ui.skip_ahead_auto_ids(1);
         if until.is_some() {
             ui.data_mut(|d| d.remove_temp::<f64>(id));
         }
     }
-    false
+    clicked
 }
 
 /// The centre of the Archives view, under the shared header.
@@ -423,6 +424,9 @@ fn apply(ui: &egui::Ui, m: &mut ArchivesModel, act: Option<Act>) {
 fn bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
     if let (Browse::Open(o), PageTab::Browse) = (&m.browse, m.tab) {
         ui.heading(o.file_name());
+    } else {
+        // The heading takes one automatic id; the tab row keeps its ids (and the focused tab its focus) without it.
+        ui.skip_ahead_auto_ids(1);
     }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
@@ -543,11 +547,13 @@ fn extract_row(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
         if accent_write_click(ui, &r) {
             *act = m.extract_scope().map(Act::Extract);
         }
+        // Labels that never wrap: a wrapped one takes an automatic id per row, and the ids after it (the destination's
+        // focus) would move with the row width.
         if let Some(why) = m.extract_no_files() {
-            ui.label(why);
+            ui.add(egui::Label::new(why).wrap_mode(egui::TextWrapMode::Extend));
         }
         if let Some(dest) = m.extract_dest_ref() {
-            ui.label("to");
+            ui.add(egui::Label::new("to").wrap_mode(egui::TextWrapMode::Extend));
             let text = dest.to_string_lossy();
             let b = egui::Button::new(text.as_ref()).truncate();
             let busy = m.picker.busy();
@@ -677,15 +683,14 @@ fn band(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
             // An offer's details stay open while Overwrite can act.
             if let (Some(toggle), 0) = (m.details_toggle(), m.offered()) {
                 let open = m.details_open();
-                // Not `selectable`: its fill is the accent, which the page's one action holds. An open one has an outline.
-                let mut b = egui::Button::new(toggle);
+                // `selected` names the state to AccessKit; its fill is the accent, which the page's one action holds, so
+                // the class is cleared and an open one has an outline.
+                let mut b = egui::Button::new(toggle).selected(open);
+                egui::class::HasClasses::set_class(&mut b, egui::Button::CLASS_SELECTED, false);
                 if open {
                     b = b.stroke(egui::Stroke::new(1.0, ui.visuals().selection.stroke.color));
                 }
                 let r = ui.add(b);
-                r.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::Role::Button, true, open, toggle)
-                });
                 if r.clicked() {
                     *act = Some(Act::ToggleDetails);
                 }
