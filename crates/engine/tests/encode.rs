@@ -2353,6 +2353,41 @@ fn max_bc6h_bands_keep_block_masks_and_worker_count_independent() {
         first_block_diff(&payload, &rust.payload)
     );
 
+    // Two 64x highlights in every other block: the per-texel guard decides blocks and the refine moves some, so the
+    // pool comparison covers a MaxPeak payload that must change.
+    let (w, h) = (32, 16);
+    let rgb = hdr_rgb(w, h, 0x7064, Some(64.0));
+    let (route, blocks, payload, base) = max_bands_checked(&rgb, w, h, Domain::Hdr);
+    assert_eq!(route, Bc6hRoute::MaxPeak);
+    let both = Some(Bc6hBlockObservation::Peak((1 << 5) | (1 << 10)));
+    assert!(
+        blocks.contains(&both),
+        "no block qualifies twice: {blocks:?}"
+    );
+    assert_ne!(
+        payload, base,
+        "the two-highlight MaxPeak refine moved no block"
+    );
+    let rust = stored_max_in(
+        Domain::Hdr,
+        &rgb,
+        w,
+        h,
+        Bc6hProbeOptions {
+            rust_refine: true,
+            observe_blocks: true,
+            ..Default::default()
+        },
+        &EncodeCtx::default(),
+    )
+    .unwrap();
+    assert_eq!(rust.blocks.as_deref(), Some(blocks.as_slice()));
+    assert!(
+        payload == rust.payload,
+        "two-highlight MaxPeak block {:?} differs from the Rust refine",
+        first_block_diff(&payload, &rust.payload)
+    );
+
     // In range: MaxValue over three bands of four blocks, block 6 (band 1) near-black green off the value grid.
     let (w, h) = (16, 12);
     let mut rgb = in_range_rgb(w, h, 0xBA4D);

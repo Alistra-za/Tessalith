@@ -785,7 +785,7 @@ fn encode_bc6h_mip(
     cancelled: &(dyn Fn() -> bool + Sync),
     #[cfg(feature = "test-hooks")] probe: Option<&Bc6hProbe>,
 ) -> Result<Vec<u8>, Cancelled> {
-    use rrefine::bc6h::{mip_peak, peak_qmask, refine_hdr_block, refine_value_block};
+    use rrefine::bc6h::{mip_peak, peak_qmask, refine_value_block};
     #[cfg(feature = "test-hooks")]
     use std::time::{Duration, Instant};
 
@@ -900,17 +900,21 @@ fn encode_bc6h_mip(
             let block_rgb =
                 |x: usize| bc6h_block(rows, width, 4, x * 4, 0).map(|[r, g, b, _]| [r, g, b]);
             if rust_refine {
+                // The oracle qualifies each block once, inside `rrefine`; its guard setup counts as mask time.
                 #[cfg(feature = "test-hooks")]
-                if let Some(observations) = observations.as_mut() {
-                    observations.extend(o.as_chunks::<16>().0.iter().enumerate().map(
-                        |(x, base)| {
-                            rrefine::bc6h::unpacks(base)
-                                .then(|| Bc6hBlockObservation::Peak(peak_qmask(&block_rgb(x))))
-                        },
-                    ));
-                }
                 for (x, base) in o.as_chunks_mut::<16>().0.iter_mut().enumerate() {
-                    *base = refine_hdr_block(&block_rgb(x), base, peak);
+                    let (bytes, mask, guard_time) =
+                        rrefine::bc6h::refine_hdr_block_with_diagnostics(
+                            &block_rgb(x),
+                            base,
+                            peak,
+                            phase_times.is_some(),
+                        );
+                    *base = bytes;
+                    mask_time += guard_time;
+                    if let Some(observations) = observations.as_mut() {
+                        observations.push(mask.map(Bc6hBlockObservation::Peak));
+                    }
                 }
             } else {
                 #[cfg(feature = "test-hooks")]
